@@ -46,8 +46,12 @@ export default ({ folk, living, tall, stand, pages, was }) => {
   }
   /** Who a sound is on: the rule's own actor by its name, anyone else as world.people names them. */
   const body = (rule, on) => (typeof on === 'string' && on.length <= 64 ? folk.get(`${rule.id}/${on}`) ?? folk.get(on) : undefined)
-  /** A living thing by full id or the rule's own short name (`${rule.id}-${on}`), as rules/things.mjs resolves it. */
-  const thingId = (rule, on) => (typeof on === 'string' && on.length <= 64 ? (living?.(on) ? on : living?.(`${rule.id}-${on}`) ? `${rule.id}-${on}` : null) : null)
+  /** A living thing by the rule's own short name (`${rule.id}-${on}` sliced to 40 chars, matching rules/things.mjs) or full id. */
+  const thingId = (rule, on) => {
+    if (typeof on !== 'string' || on.length > 64) return null
+    const own = `${rule.id}-${on}`.slice(0, 40)
+    return living?.(own) ? own : living?.(on) ? on : null
+  }
   /** How hard, how big, how far: each left as it was if it is wrong, and the rule told. */
   const shape = (w, out, wrong) => {
     if (w.force !== undefined) { if (num(w.force, 0, 1)) out.force = Math.max(0.02, w.force); else wrong('force is 0 to 1') }

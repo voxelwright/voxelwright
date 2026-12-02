@@ -64,8 +64,8 @@ export function rules({ people, residents = () => [], things = () => [], city = 
   /** The next thing that waits is sent, if the rule is free. */
   const send = (rule) => {
     if (rule.stopped || !rule.listens || rule.at || !rule.waiting.length || still(rule.id)) return
-    const { event, e } = rule.waiting.shift(), now = Date.now()
-    rule.at = { n: ++rule.sent, event }
+    const { event, e, meta } = rule.waiting.shift(), now = Date.now()
+    rule.at = { n: ++rule.sent, event, meta }
     rule.owed = { left: CALL_MOST, why: `stopped: a call (${event}) took over ${CALL_MOST} ms` }
     rule.thread.postMessage({ n: rule.at.n, json: JSON.stringify({ event, e, now: now / 1000, people: people(rule.id), residents: residents(), things: things(rule.id), city: city(rule.id), keep: rule.keep, does: does(), others: others(rule), voiced: voiced(), realm: realm() }) })
   }
@@ -74,7 +74,7 @@ export function rules({ people, residents = () => [], things = () => [], city = 
     if (m.listens) { rule.owed = null; rule.listens = new Set(Array.isArray(m.listens) ? m.listens.filter((n) => typeof n === 'string').slice(0, 32) : []); rule.waiting = rule.waiting.filter((w) => rule.listens.has(w.event)); return send(rule) }
     if (!rule.at || m.n !== rule.at.n) return
     rule.owed = null
-    const took = Number.isFinite(m.ms) ? m.ms : 0, event = rule.at.event
+    const took = Number.isFinite(m.ms) ? m.ms : 0, event = rule.at.event, meta = rule.at.meta
     rule.at = null
     rule.calls++; rule.ms += took; rule.worst = Math.max(rule.worst, took)
     if (m.broken) return stop(rule, String(m.error).slice(0, 300))
@@ -87,7 +87,7 @@ export function rules({ people, residents = () => [], things = () => [], city = 
       else rule.strikes = Math.max(0, rule.strikes - MENDS)
       // What it keeps is its own, and only so much of it: more than that and it keeps what it had.
       if (wants.keep && typeof wants.keep === 'object' && !Array.isArray(wants.keep)) { if (JSON.stringify(wants.keep).length <= KEEP_MOST) rule.keep = wants.keep; else rule.error = `what the rule keeps is over ${KEEP_MOST} characters: it keeps what it had` }
-      if (!rule.stopped && !still(rule.id)) obey(rule, wants.out, event)
+      if (!rule.stopped && !still(rule.id)) obey(rule, wants.out, event, meta)
     }
     send(rule)
   }
@@ -123,7 +123,7 @@ export function rules({ people, residents = () => [], things = () => [], city = 
     /** A rule is taken out. */
     drop(id) { const rule = all.get(id); if (!rule) return; rule.replaced = true; rule.owed = null; void rule.thread?.terminate(); all.delete(id) },
     /** Something happened: every rule that listens for it (or the one rule `only`, if it does) is sent it, when it is free. A tick is not kept for a rule still at work on the last one. */
-    happen(event, e, only, but) {
+    happen(event, e, only, but, meta) {
       for (const rule of all.values()) {
         if ((only !== undefined && rule.id !== only) || (but !== undefined && rule.id === but)) continue
         if (rule.stopped || (rule.listens && !rule.listens.has(event)) || still(rule.id)) continue
@@ -134,7 +134,7 @@ export function rules({ people, residents = () => [], things = () => [], city = 
           else rule.waiting.shift()
           rule.error = `more than ${WAITING_MOST} things waited for the rule: the oldest was left out`
         }
-        rule.waiting.push({ event, e })
+        rule.waiting.push({ event, e, meta })
         send(rule)
       }
     },
