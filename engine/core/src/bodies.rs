@@ -31,7 +31,7 @@ mod contacts;
 mod pileup;
 #[cfg(test)]
 mod sleeping;
-pub use living::{Foot, Live, Struck};
+pub use living::{Foot, Live, Struck, panel_local_box};
 
 /// How fast things fall faster: cells a second, each second.
 pub const G: f32 = 98.0;
@@ -3720,6 +3720,11 @@ pub struct Body {
     pub passing: bool,
     /// Where its low corner was in the world when it came loose: its cells keep the shades they had.
     pub born: [i32; 3],
+    /// Original uncropped low corner (`born` on spawn) kept across repeated carves/splits so `SKIN_CLIP`
+    /// offsets and cut primitives always live in the original vehicle's 10 cm local frame (#584).
+    pub orig_born: [i32; 3],
+    /// Root skinned vehicle id (`0` for non-skinned bodies; parent vehicle id on carved/detached vehicle pieces, #584).
+    pub skin_parent: u32,
     /// What makes it a living thing (living.rs), if it is one: it is then never put down as cells for lying still.
     pub live: Option<Box<Live>>,
     /// Whether it sleeps: a living thing or persistent rigid body left alone is not stepped until something stirs it.
@@ -3786,7 +3791,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(),
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(),
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -4275,8 +4280,54 @@ pub const LIVE: u32 = 11; // for each living thing awake: id, speed along its fr
 pub const FIGURE: u32 = 12; // someone's body is born (living.rs `figure`): id, size (3), middle of mass (3 floats). It is in MOVES as every body is, and is drawn by whoever draws people
 pub const TOOK: u32 = 13; // a ghost was struck (living.rs `ghost`): id, the speed the blow would have given it (3 floats, cells a second)
 pub const EDIT_BOXES: u32 = 15; // low corner (3), high corner (3), then boxes of x0, x1, y0, y1, z0, z1, kind
+pub const SKIN_CLIP: u32 = 16; // child_id, parent_id, off_xyz (3 i32), size_xyz (3), cut_kind, p0..p7 (8 f32), then ceil(sx*sy*sz/32) packed occupancy mask words (#584)
+pub const SKIN_CUT_MASK_ONLY: u32 = 0;
+pub const SKIN_CUT_SPHERE: u32 = 1;
+pub const SKIN_CUT_PLANE: u32 = 2;
+pub const SKIN_CUT_CAPSULE: u32 = 3;
+pub const SKIN_CUT_WRECK_HULK: u32 = 4;
+pub const SKIN_CUT_BREAKAWAY_PANEL: u32 = 5;
 pub const BURST: u32 = 9; // where (3, as floats), radius: a blast the solver set off itself (something went up), for its fire and smoke
 pub const POSE: u32 = 14; // ragdoll pose: ragdoll_id, followed by 17 u32 words packing the 67-byte ragdoll::pack_pose buffer (padded to 68 bytes)
+
+/// Builds the payload words for a `SKIN_CLIP = 16` wire record: 17-word fixed header plus packed
+/// `ceil((sx * sy * sz) / 32)` occupancy bitmask (`bit x + sx * (z + sz * y)` = 1 when solid).
+pub(crate) fn build_skin_clip_words(child: &Body, parent_id: u32, cut_kind: u32, params: [f32; 8]) -> Option<Vec<u32>> {
+    let [sx, sy, sz] = child.size;
+    if sx == 0 || sy == 0 || sz == 0 || sx > 256 || sy > 256 || sz > 256 {
+        return None;
+    }
+    let total = sx * sy * sz;
+    let mask_words = total.div_ceil(32);
+    let off = [
+        child.born[0].wrapping_sub(child.orig_born[0]),
+        child.born[1].wrapping_sub(child.orig_born[1]),
+        child.born[2].wrapping_sub(child.orig_born[2]),
+    ];
+    let mut words = Vec::with_capacity(17 + mask_words);
+    words.extend_from_slice(&[
+        child.id,
+        parent_id,
+        off[0] as u32,
+        off[1] as u32,
+        off[2] as u32,
+        sx as u32,
+        sy as u32,
+        sz as u32,
+        cut_kind,
+    ]);
+    for p in params {
+        words.push(p.to_bits());
+    }
+    let mask_start = words.len();
+    words.resize(mask_start + mask_words, 0);
+    for (i, &k) in child.cells.iter().enumerate() {
+        if k != 0 {
+            words[mask_start + (i >> 5)] |= 1u32 << (i & 31);
+        }
+    }
+    Some(words)
+}
 
 /// High-bit tag identifying a ragdoll bone target in `ballistics::DynamicTarget` / `beams::BeamTarget`.
 const RAGDOLL_TARGET_BIT: u32 = 1 << 31;
@@ -5862,33 +5913,77 @@ impl Bodies {
         if self.list[idx].live.as_ref().is_some_and(|l| l.figure || l.ghost) {
             return 0;
         }
-        let (old_pos, old_rot, old_com, old_radius, old_born) = {
+        let (old_pos, old_rot, old_com, old_radius, old_born, orig_born, skin_parent) = {
             let b = &self.list[idx];
-            (b.pos, b.rot, b.com, b.radius, b.born)
+            let sp = if b.skin_parent != 0 {
+                b.skin_parent
+            } else if b.live.as_ref().is_some_and(|l| l.rides()) {
+                b.id
+            } else {
+                0
+            };
+            (b.pos, b.rot, b.com, b.radius, b.born, b.orig_born, sp)
         };
+        let is_skinned = skin_parent != 0;
+        let pre_off = [
+            old_born[0].wrapping_sub(orig_born[0]) as f32,
+            old_born[1].wrapping_sub(orig_born[1]) as f32,
+            old_born[2].wrapping_sub(orig_born[2]) as f32,
+        ];
         let mut next = self.next;
         let report = f(&mut self.list[idx], &mut next);
         self.next = next;
         if report.removed == 0 {
             return 0;
         }
+        let mut orig_params = report.cut_params;
+        match report.cut_kind {
+            SKIN_CUT_SPHERE | SKIN_CUT_PLANE => {
+                orig_params[0] += pre_off[0];
+                orig_params[1] += pre_off[1];
+                orig_params[2] += pre_off[2];
+            }
+            SKIN_CUT_CAPSULE => {
+                orig_params[0] += pre_off[0];
+                orig_params[1] += pre_off[1];
+                orig_params[2] += pre_off[2];
+                orig_params[3] += pre_off[0];
+                orig_params[4] += pre_off[1];
+                orig_params[5] += pre_off[2];
+            }
+            _ => {}
+        }
         self.broadphase_stale = true;
         // Its fire is in its old cells: it is taken, and given back to whichever piece each burning cell is now in.
         let burning = self.fire.take_body(body_id);
-        let n = report.removed_cells.len();
-        let chunks = (n / 16).clamp(1, 8);
-        let step = n.div_ceil(chunks);
-        for chunk in report.removed_cells.chunks(step) {
-            let mut sum = [0.0f32; 3];
-            for &(c, _) in chunk {
-                let local = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
-                let world = add(old_pos, turn(old_rot, sub(local, old_com)));
-                sum = add(sum, world);
+        let emit_dust_group = |bodies: &mut Bodies, cells: &[([usize; 3], Kind)]| {
+            if cells.is_empty() {
+                return;
             }
-            let p = scale(sum, 1.0 / chunk.len() as f32);
-            let kind = chunk[0].1;
-            let p = self.origin.words(p);
-            self.record(DUST, &[p[0], p[1], p[2], kind as u32, chunk.len() as u32]);
+            let n = cells.len();
+            let chunks = (n / 16).clamp(1, 8);
+            let step = n.div_ceil(chunks);
+            for chunk in cells.chunks(step) {
+                let mut sum = [0.0f32; 3];
+                for &(c, _) in chunk {
+                    let local = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
+                    let world = add(old_pos, turn(old_rot, sub(local, old_com)));
+                    sum = add(sum, world);
+                }
+                let p = scale(sum, 1.0 / chunk.len() as f32);
+                let kind = chunk[0].1;
+                let p = bodies.origin.words(p);
+                bodies.record(DUST, &[p[0], p[1], p[2], kind as u32, chunk.len() as u32]);
+            }
+        };
+        if is_skinned {
+            // Keep MAT_GLASS dust chunks separate from steel/paint dust on vehicles so the page spawns sparkling glass shards (#584).
+            let (glass_cells, other_cells): (Vec<_>, Vec<_>) =
+                report.removed_cells.iter().copied().partition(|&(_, k)| material(k) == GLASS);
+            emit_dust_group(self, &glass_cells);
+            emit_dust_group(self, &other_cells);
+        } else {
+            emit_dust_group(self, &report.removed_cells);
         }
         let reach = old_radius.ceil() as i32 + 2;
         let center = self.origin.cell(old_pos);
@@ -5916,11 +6011,19 @@ impl Bodies {
         self.keep_joints_on(idx, old_born, old_com);
         // It lives on, cut: told as born again under its own id (the page draws it anew, and a car keeps its rider and
         // its look). It did not break: `BROKE` would tell the page it is no more (#332).
-        let (id, count, size, com, born, faces) = {
+        let (id, count, size, com, born, faces, skin_words) = {
             let b = &self.list[idx];
-            (b.id, b.count, b.size, b.com, b.born, carve::rebuild_faces(b))
+            let sw = if is_skinned {
+                build_skin_clip_words(b, skin_parent, report.cut_kind, orig_params)
+            } else {
+                None
+            };
+            (b.id, b.count, b.size, b.com, b.born, carve::rebuild_faces(b), sw)
         };
         self.emit_born(id, count, size, com, born, faces);
+        if let Some(words) = skin_words {
+            self.record(SKIN_CLIP, &words);
+        }
         let mut placed: Vec<u32> = Vec::with_capacity(8 * (1 + report.split_bodies.len()));
         placed.extend(self.origin.placed(&self.list[idx]));
         let mut kept: Vec<(u32, [i32; 3], [usize; 3])> = vec![(id, born, size)];
@@ -5954,6 +6057,11 @@ impl Bodies {
             island.rouse();
             let faces = carve::rebuild_faces(&island);
             self.emit_born(island.id, island.count, island.size, island.com, island.born, faces);
+            if is_skinned {
+                if let Some(words) = build_skin_clip_words(&island, skin_parent, report.cut_kind, orig_params) {
+                    self.record(SKIN_CLIP, &words);
+                }
+            }
             placed.extend(self.origin.placed(&island));
             kept.push((island.id, island.born, island.size));
             debris += 1;
@@ -7987,7 +8095,14 @@ impl Bodies {
 
     /// A body knocked harder than it can take comes apart where it is: its cells go to whichever of a few points in
     /// it is nearest, and each share is a body moving as that part of the whole was. Crumbs of it are dust.
+    /// Rolling vehicles instead stay one intact charred wreck hulk with glass blown out, lamps extinguished, and
+    /// 2–4 breakaway panels ejected (#584).
     fn shatter(&mut self, whole: Body) {
+        let from_vehicle = whole.live.as_ref().is_some_and(|l| l.rides());
+        if from_vehicle {
+            self.shatter_vehicle(whole);
+            return;
+        }
         let solid: Vec<[usize; 3]> = (0..whole.cells.len()).filter(|&i| whole.cells[i] != 0).map(|i| [i % whole.size[0], i / (whole.size[0] * whole.size[2]), i / whole.size[0] % whole.size[2]]).collect();
         let parts = (whole.count / 40).clamp(2, 5);
         let seeds: Vec<[usize; 3]> = (0..parts).map(|k| solid[hash3(whole.born[0], whole.born[1] + k as i32, whole.born[2], whole.id) as usize % solid.len()]).collect();
@@ -7996,7 +8111,6 @@ impl Bodies {
             let near = (0..parts).min_by_key(|&k| (0..3).map(|a| (c[a] as i32 - seeds[k][a] as i32).pow(2)).sum::<i32>()).unwrap();
             shares[near].push(*c);
         }
-        let from_vehicle = whole.live.as_ref().is_some_and(|l| l.rides());
         self.detach_removed_body(whole.id);
         self.record(BROKE, &[whole.id]);
         let body_cap = self.body_limit();
@@ -8044,11 +8158,7 @@ impl Bodies {
             let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
             let mut grid = vec![0 as Kind; size[0] * size[1] * size[2]];
             for c in &share {
-                let mut cell_kind = whole.cells[whole.at(c[0], c[1], c[2])];
-                // Extinguish headlight/taillight voxels on wrecked vehicle chunks so detached wrecks never glow.
-                if from_vehicle && material(cell_kind) == crate::kinds::LAMP {
-                    cell_kind = crate::kinds::kind(GLASS, crate::kinds::grey(11));
-                }
+                let cell_kind = whole.cells[whole.at(c[0], c[1], c[2])];
                 grid[c[0] - lo[0] + size[0] * (c[2] - lo[2] + size[2] * (c[1] - lo[1]))] = cell_kind;
             }
             let born = [whole.born[0] + lo[0] as i32, whole.born[1] + lo[1] as i32, whole.born[2] + lo[2] as i32];
@@ -8061,17 +8171,319 @@ impl Bodies {
             body.vel = add(whole.speed_at(own), scale(unit(r), 6.0));
             body.spin = whole.spin;
             body.broken = whole.broken + 1;
-            // Wrecked vehicle chunks tumble dramatically then clear into dust instead of baking jagged debris into roads.
-            body.passing = whole.passing || from_vehicle || body.count < 40;
+            body.passing = whole.passing || body.count < 40;
             body.lump = whole.lump || body.count < 80;
             body.limit_points(if body.count < 80 { LUMP_POINTS } else { 48 });
-            if !from_vehicle && (self.persist_debris || whole.persist_sleep) {
+            if self.persist_debris || whole.persist_sleep {
                 body.persist_sleep = body.qualifies_for_persist_sleep();
             }
             debris += 1;
             self.born(&body);
             made_here.push(body.id);
             self.list.push(body);
+            self.broadphase_stale = true;
+        }
+    }
+
+    /// Fatal vehicle destruction (#584): emits `BROKE` for `whole.id`, spawns 1 intact charred chassis hulk
+    /// (glass stripped into explicit `MAT_GLASS` `DUST` bursts, `LAMP` voxels extinguished to dark char `grey(14)`,
+    /// `passing = true`, `SKIN_CLIP` `cut_kind = 4`), plus 2–4 deterministically ejected breakaway panels
+    /// (`passing = true`, `SKIN_CLIP` `cut_kind = 5`) skipping panels already detached in `detached_panels`.
+    fn shatter_vehicle(&mut self, whole: Body) {
+        let (front, already_detached) = whole
+            .live
+            .as_ref()
+            .map_or((0u8, 0u8), |l| (l.front, l.detached_panels));
+        let parent_id = if whole.skin_parent != 0 { whole.skin_parent } else { whole.id };
+        let orig_born = whole.orig_born;
+        let char_kind = crate::kinds::kind(crate::kinds::STEEL, crate::kinds::grey(14));
+
+        self.detach_removed_body(whole.id);
+        self.record(BROKE, &[whole.id]);
+
+        let body_cap = self.body_limit();
+        let small_cap = self.debris_small_limit();
+        let mut debris = self.list.iter().filter(|b| b.live.is_none() && !b.asleep).count();
+        let retire_on_cap = self.tier == Tier::Phone;
+        let focus = Some(self.origin.cell(whole.pos));
+        let mut made_here: Vec<u32> = Vec::new();
+
+        // Pick 2–4 breakaway panels deterministically from [hood, frontBumper, rearBumper, doorL, doorR],
+        // skipping any already detached before the fatal hit.
+        const CANDIDATES: [usize; 5] = [2, 0, 1, 4, 5];
+        let mut available = Vec::with_capacity(5);
+        for &p in &CANDIDATES {
+            if (already_detached & (1u8 << p)) == 0 {
+                available.push(p);
+            }
+        }
+        let seed_base = whole.id ^ 0x5041_4E4C;
+        let want_panels = 2 + (hash3(whole.born[0], whole.born[1], whole.born[2], seed_base) as usize % 3);
+        let mut ejected_panels = Vec::with_capacity(want_panels.min(available.len()));
+        if !available.is_empty() {
+            let start = hash3(whole.born[0] + 7, whole.born[1], whole.born[2], seed_base.wrapping_add(1)) as usize
+                % available.len();
+            let count = want_panels.min(available.len());
+            for k in 0..count {
+                ejected_panels.push(available[(start + k) % available.len()]);
+            }
+        }
+        let mut all_detached_panels = already_detached;
+        for &p in &ejected_panels {
+            all_detached_panels |= 1u8 << p;
+        }
+
+        // Build 1 intact wrecked chassis hulk: strip all GLASS (collect for explicit glass-shard DUST bursts)
+        // and extinguish all LAMP voxels to dark char (`grey(14)`).
+        let [wx, wy, wz] = whole.size;
+        let mut glass_cells: Vec<([usize; 3], Kind)> = Vec::new();
+        let mut lo = [usize::MAX; 3];
+        let mut hi = [0usize; 3];
+        let mut hulk_count = 0usize;
+        for y in 0..wy {
+            for z in 0..wz {
+                for x in 0..wx {
+                    let k = whole.cells[whole.at(x, y, z)];
+                    if k == 0 {
+                        continue;
+                    }
+                    if material(k) == GLASS {
+                        glass_cells.push(([x, y, z], k));
+                        continue;
+                    }
+                    lo[0] = lo[0].min(x);
+                    lo[1] = lo[1].min(y);
+                    lo[2] = lo[2].min(z);
+                    hi[0] = hi[0].max(x + 1);
+                    hi[1] = hi[1].max(y + 1);
+                    hi[2] = hi[2].max(z + 1);
+                    hulk_count += 1;
+                }
+            }
+        }
+        if !glass_cells.is_empty() {
+            let chunks = (glass_cells.len() / 12).clamp(1, 6);
+            let step = glass_cells.len().div_ceil(chunks);
+            for chunk in glass_cells.chunks(step) {
+                let mut sum = [0.0f32; 3];
+                for &(c, _) in chunk {
+                    let local = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
+                    let world = add(whole.pos, turn(whole.rot, sub(local, whole.com)));
+                    sum = add(sum, world);
+                }
+                let p = self.origin.words(scale(sum, 1.0 / chunk.len() as f32));
+                self.record(DUST, &[p[0], p[1], p[2], chunk[0].1 as u32, chunk.len() as u32]);
+            }
+        }
+
+        let h_signed = |salt: u32| {
+            hash3(whole.born[0], whole.born[1], whole.born[2], whole.id.wrapping_add(salt)) as f32
+                / u32::MAX as f32
+                - 0.5
+        };
+
+        // Spawn the intact wrecked chassis hulk.
+        if hulk_count >= 4 {
+            let mut can_spawn_hulk = true;
+            if self.list.len() >= body_cap {
+                let outcome = if retire_on_cap {
+                    self.retire_oldest_debris_for(&made_here, focus)
+                } else {
+                    sleep::RetireOutcome::None
+                };
+                match outcome {
+                    sleep::RetireOutcome::Awake => debris = debris.saturating_sub(1),
+                    sleep::RetireOutcome::Asleep => {}
+                    sleep::RetireOutcome::None => can_spawn_hulk = false,
+                }
+            }
+            if can_spawn_hulk {
+                let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+                let mut grid = vec![0 as Kind; size[0] * size[1] * size[2]];
+                for y in lo[1]..hi[1] {
+                    for z in lo[2]..hi[2] {
+                        for x in lo[0]..hi[0] {
+                            let mut k = whole.cells[whole.at(x, y, z)];
+                            if k == 0 || material(k) == GLASS {
+                                continue;
+                            }
+                            if material(k) == crate::kinds::LAMP {
+                                k = char_kind;
+                            }
+                            grid[x - lo[0] + size[0] * (z - lo[2] + size[2] * (y - lo[1]))] = k;
+                        }
+                    }
+                }
+                let born = [
+                    whole.born[0] + lo[0] as i32,
+                    whole.born[1] + lo[1] as i32,
+                    whole.born[2] + lo[2] as i32,
+                ];
+                let mut hulk = Body::new(self.next, grid, size, born).seat(self.origin);
+                self.next += 1;
+                let own = turn(
+                    whole.rot,
+                    sub(add([lo[0] as f32, lo[1] as f32, lo[2] as f32], hulk.com), whole.com),
+                );
+                hulk.pos = add(whole.pos, own);
+                hulk.rot = whole.rot;
+                // Deliberate explosion upward/tumble blast kick on the intact wreck hulk.
+                let kick_vel = [h_signed(11) * 16.0, 22.0 + h_signed(12).abs() * 14.0, h_signed(13) * 16.0];
+                let kick_spin = [h_signed(14) * 3.6, h_signed(15) * 4.2, h_signed(16) * 3.6];
+                hulk.vel = add(whole.speed_at(own), kick_vel);
+                hulk.spin = add(whole.spin, kick_spin);
+                hulk.broken = whole.broken + 1;
+                hulk.passing = true;
+                hulk.lump = whole.lump || hulk.count < 80;
+                hulk.orig_born = orig_born;
+                hulk.skin_parent = parent_id;
+                hulk.limit_points(if hulk.count < 80 { LUMP_POINTS } else { 48 });
+                debris += 1;
+                self.born(&hulk);
+                if let Some(words) = build_skin_clip_words(
+                    &hulk,
+                    parent_id,
+                    SKIN_CUT_WRECK_HULK,
+                    [all_detached_panels as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ) {
+                    self.record(SKIN_CLIP, &words);
+                }
+                made_here.push(hulk.id);
+                self.list.push(hulk);
+                self.broadphase_stale = true;
+            } else {
+                let p = self.origin.words(whole.pos);
+                self.record(DUST, &[p[0], p[1], p[2], char_kind as u32, hulk_count as u32]);
+            }
+        }
+
+        // Spawn 2–4 ejected breakaway panels with outward explosion impulse + SKIN_CLIP (cut_kind = 5).
+        for (pi, &panel_idx) in ejected_panels.iter().enumerate() {
+            let (p_lo, p_hi) = living::panel_local_box(whole.size, front, panel_idx);
+            let mut c_lo = [usize::MAX; 3];
+            let mut c_hi = [0usize; 3];
+            let mut p_count = 0usize;
+            for y in p_lo[1]..p_hi[1].min(wy) {
+                for z in p_lo[2]..p_hi[2].min(wz) {
+                    for x in p_lo[0]..p_hi[0].min(wx) {
+                        let k = whole.cells[whole.at(x, y, z)];
+                        if k != 0 && material(k) != GLASS {
+                            c_lo[0] = c_lo[0].min(x);
+                            c_lo[1] = c_lo[1].min(y);
+                            c_lo[2] = c_lo[2].min(z);
+                            c_hi[0] = c_hi[0].max(x + 1);
+                            c_hi[1] = c_hi[1].max(y + 1);
+                            c_hi[2] = c_hi[2].max(z + 1);
+                            p_count += 1;
+                        }
+                    }
+                }
+            }
+            let (use_lo, use_hi, synth) = if p_count >= 4 {
+                (c_lo, c_hi, false)
+            } else {
+                // Fallback compact 2x1x2 charred panel chunk centered in the panel zone when cells were hollow/carved.
+                let mx = (p_lo[0] + p_hi[0]) / 2;
+                let my = (p_lo[1] + p_hi[1]) / 2;
+                let mz = (p_lo[2] + p_hi[2]) / 2;
+                let x0 = mx.min(wx.saturating_sub(2));
+                let y0 = my.min(wy.saturating_sub(1));
+                let z0 = mz.min(wz.saturating_sub(2));
+                ([x0, y0, z0], [(x0 + 2).min(wx).max(x0 + 1), (y0 + 1).min(wy).max(y0 + 1), (z0 + 2).min(wz).max(z0 + 1)], true)
+            };
+            let p_size = [use_hi[0] - use_lo[0], use_hi[1] - use_lo[1], use_hi[2] - use_lo[2]];
+            let panel_cells = if synth { p_size[0] * p_size[1] * p_size[2] } else { p_count };
+            if panel_cells < SMALL && debris >= small_cap {
+                let mid = [
+                    (use_lo[0] + use_hi[0]) as f32 * 0.5,
+                    (use_lo[1] + use_hi[1]) as f32 * 0.5,
+                    (use_lo[2] + use_hi[2]) as f32 * 0.5,
+                ];
+                let r = turn(whole.rot, sub(mid, whole.com));
+                let p = self.origin.words(add(whole.pos, r));
+                self.record(DUST, &[p[0], p[1], p[2], char_kind as u32, panel_cells as u32]);
+                continue;
+            }
+            if self.list.len() >= body_cap {
+                let outcome = if retire_on_cap {
+                    self.retire_oldest_debris_for(&made_here, focus)
+                } else {
+                    sleep::RetireOutcome::None
+                };
+                match outcome {
+                    sleep::RetireOutcome::Awake => debris = debris.saturating_sub(1),
+                    sleep::RetireOutcome::Asleep => {}
+                    sleep::RetireOutcome::None => {
+                        let p = self.origin.words(whole.pos);
+                        self.record(DUST, &[p[0], p[1], p[2], char_kind as u32, panel_cells as u32]);
+                        continue;
+                    }
+                }
+            }
+            let mut grid = vec![0 as Kind; p_size[0] * p_size[1] * p_size[2]];
+            if synth {
+                grid.fill(char_kind);
+            } else {
+                for y in use_lo[1]..use_hi[1] {
+                    for z in use_lo[2]..use_hi[2] {
+                        for x in use_lo[0]..use_hi[0] {
+                            let mut k = whole.cells[whole.at(x, y, z)];
+                            if k == 0 || material(k) == GLASS {
+                                continue;
+                            }
+                            if material(k) == crate::kinds::LAMP {
+                                k = char_kind;
+                            }
+                            grid[x - use_lo[0] + p_size[0] * (z - use_lo[2] + p_size[2] * (y - use_lo[1]))] = k;
+                        }
+                    }
+                }
+            }
+            let born = [
+                whole.born[0] + use_lo[0] as i32,
+                whole.born[1] + use_lo[1] as i32,
+                whole.born[2] + use_lo[2] as i32,
+            ];
+            let mut panel = Body::new(self.next, grid, p_size, born).seat(self.origin);
+            self.next += 1;
+            let own = turn(
+                whole.rot,
+                sub(add([use_lo[0] as f32, use_lo[1] as f32, use_lo[2] as f32], panel.com), whole.com),
+            );
+            panel.pos = add(whole.pos, own);
+            panel.rot = whole.rot;
+            let out_dir = if dot(own, own) > 1e-4 { unit(own) } else { [0.0, 1.0, 0.0] };
+            let salt = 40 + (pi as u32) * 7;
+            // Deliberate outward + upward explosion impulse on each ejected breakaway panel.
+            let eject_out = 26.0 + h_signed(salt).abs() * 16.0;
+            let eject_up = 24.0 + h_signed(salt + 1).abs() * 14.0;
+            panel.vel = add(whole.speed_at(own), add(scale(out_dir, eject_out), [0.0, eject_up, 0.0]));
+            let tumble_axis = unit(cross(out_dir, [0.0, 1.0, 0.0]));
+            panel.spin = add(
+                whole.spin,
+                add(
+                    scale(tumble_axis, 5.5 + h_signed(salt + 2).abs() * 4.5),
+                    [h_signed(salt + 3) * 2.0, h_signed(salt + 4) * 3.0, h_signed(salt + 5) * 2.0],
+                ),
+            );
+            panel.broken = whole.broken + 1;
+            panel.passing = true;
+            panel.lump = true;
+            panel.orig_born = orig_born;
+            panel.skin_parent = parent_id;
+            panel.limit_points(LUMP_POINTS);
+            debris += 1;
+            self.born(&panel);
+            if let Some(words) = build_skin_clip_words(
+                &panel,
+                parent_id,
+                SKIN_CUT_BREAKAWAY_PANEL,
+                [panel_idx as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ) {
+                self.record(SKIN_CLIP, &words);
+            }
+            made_here.push(panel.id);
+            self.list.push(panel);
             self.broadphase_stale = true;
         }
     }
@@ -8934,6 +9346,12 @@ impl Bodies {
             }
             tried_pair[at] = true;
             let (a, b) = (&self.list[i], &self.list[j]);
+            // A detached passing panel/lump copied from a vehicle's own skin must not self-collide with its parent (#584).
+            if (b.passing && b.lump && b.skin_parent != 0 && b.skin_parent == a.id)
+                || (a.passing && a.lump && a.skin_parent != 0 && a.skin_parent == b.id)
+            {
+                continue;
+            }
             let apart = sub(b.pos, a.pos);
             let reach = a.radius + b.radius;
             if dot(apart, apart) > reach * reach {
@@ -19010,5 +19428,216 @@ mod tests {
             scratch <= 8192,
             "phone SUPPORT_SCRATCH must trim back <= 8 KiB when idle (got {scratch} bytes)"
         );
+    }
+
+    /// Helper to parse all `SKIN_CLIP = 16` records from `bodies.out`.
+    fn collect_skin_clips(out: &[u32]) -> Vec<(u32, u32, [i32; 3], [u32; 3], u32, [f32; 8], Vec<u32>)> {
+        let mut res = Vec::new();
+        let mut i = 0;
+        while i + 2 <= out.len() {
+            let tag = out[i];
+            let n = out[i + 1] as usize;
+            let at = i + 2;
+            if at + n > out.len() {
+                break;
+            }
+            if tag == SKIN_CLIP {
+                assert!(n >= 17, "SKIN_CLIP header must be >= 17 words");
+                let child_id = out[at];
+                let parent_id = out[at + 1];
+                let off = [out[at + 2] as i32, out[at + 3] as i32, out[at + 4] as i32];
+                let size = [out[at + 5], out[at + 6], out[at + 7]];
+                let cut_kind = out[at + 8];
+                let mut params = [0.0f32; 8];
+                for p in 0..8 {
+                    params[p] = f32::from_bits(out[at + 9 + p]);
+                }
+                let expected_mask = (size[0] as usize * size[1] as usize * size[2] as usize).div_ceil(32);
+                assert_eq!(n, 17 + expected_mask, "SKIN_CLIP length must equal 17 + ceil(sx*sy*sz/32)");
+                res.push((child_id, parent_id, off, size, cut_kind, params, out[at + 17..at + n].to_vec()));
+            }
+            i = at + n;
+        }
+        res
+    }
+
+    /// Helper to parse all `DUST = 4` records `(kind, amount)` from `bodies.out`.
+    fn collect_dust(out: &[u32]) -> Vec<(Kind, u32)> {
+        let mut res = Vec::new();
+        let mut i = 0;
+        while i + 2 <= out.len() {
+            let tag = out[i];
+            let n = out[i + 1] as usize;
+            let at = i + 2;
+            if at + n > out.len() {
+                break;
+            }
+            if tag == DUST && n == 5 {
+                res.push((out[at + 3] as Kind, out[at + 4]));
+            }
+            i = at + n;
+        }
+        res
+    }
+
+    #[test]
+    fn skin_clip_emitted_on_vehicle_carve_split_and_repeat_carve() {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        let orig_born = bodies.list.iter().find(|b| b.id == id).unwrap().orig_born;
+        assert_eq!(orig_born, low);
+
+        // 1. Slice the car cleanly across X = 20 (cuts through both steel body and glass cabin).
+        let cut_world = {
+            let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+            bodies.origin.told(carve::local_to_world(b, [20.0, 5.0, 9.0]))
+        };
+        bodies.out.clear();
+        let removed = bodies.carve_plane(id, cut_world, [1.0, 0.0, 0.0], 2.2);
+        assert!(removed > 0, "plane cut must remove cells");
+
+        let clips = collect_skin_clips(&bodies.out);
+        assert!(clips.len() >= 2, "plane split must emit SKIN_CLIP for surviving car and split island: got {}", clips.len());
+        let dust = collect_dust(&bodies.out);
+        assert!(
+            dust.iter().any(|&(k, _)| material(k) == GLASS),
+            "carving vehicle glass must emit explicit MAT_GLASS DUST: {dust:?}"
+        );
+        assert!(
+            dust.iter().any(|&(k, _)| material(k) != GLASS),
+            "carving vehicle steel must keep non-glass DUST separate: {dust:?}"
+        );
+
+        let mut island_id = 0u32;
+        for &(cid, pid, off, sz, ck, params, ref mask) in &clips {
+            assert_eq!(pid, id, "all split SKIN_CLIPs must reference original vehicle id");
+            assert_eq!(ck, SKIN_CUT_PLANE);
+            assert!((params[0] - 20.0).abs() < 0.2, "plane point X must be in orig_born coords: {}", params[0]);
+            let b = bodies.list.iter().find(|b| b.id == cid).expect("child body exists");
+            assert_eq!(b.orig_born, orig_born, "orig_born must be preserved across split");
+            assert_eq!(b.skin_parent, id, "skin_parent must track root vehicle id");
+            assert_eq!(off, [b.born[0] - orig_born[0], b.born[1] - orig_born[1], b.born[2] - orig_born[2]]);
+            assert_eq!(sz, [b.size[0] as u32, b.size[1] as u32, b.size[2] as u32]);
+            // Verify occupancy bitmask matches body.cells bit-for-bit.
+            for (ci, &cell_k) in b.cells.iter().enumerate() {
+                let bit = (mask[ci >> 5] >> (ci & 31)) & 1;
+                assert_eq!(bit != 0, cell_k != 0, "bitmask mismatch at cell {ci}");
+            }
+            if cid != id {
+                island_id = cid;
+            }
+        }
+        assert_ne!(island_id, 0, "split must spawn at least one skinned island");
+
+        // 2. Repeated carve on the already-skinned island (off != [0,0,0] or shifted) must emit SKIN_CLIP
+        //    with `parent_id == id` and capsule endpoints in `orig_born` 10 cm cell coordinates.
+        let (cap_a_w, cap_b_w, expected_a_orig, expected_b_orig) = {
+            let isl = bodies.list.iter().find(|b| b.id == island_id).unwrap();
+            let off = [
+                (isl.born[0] - orig_born[0]) as f32,
+                (isl.born[1] - orig_born[1]) as f32,
+                (isl.born[2] - orig_born[2]) as f32,
+            ];
+            let la = [isl.size[0] as f32 * 0.5, 2.0, 2.0];
+            let lb = [isl.size[0] as f32 * 0.5, 5.0, (isl.size[2].saturating_sub(2)) as f32];
+            (
+                bodies.origin.told(carve::local_to_world(isl, la)),
+                bodies.origin.told(carve::local_to_world(isl, lb)),
+                [la[0] + off[0], la[1] + off[1], la[2] + off[2]],
+                [lb[0] + off[0], lb[1] + off[1], lb[2] + off[2]],
+            )
+        };
+        bodies.out.clear();
+        let rem2 = bodies.carve_capsule(island_id, cap_a_w, cap_b_w, 1.8);
+        assert!(rem2 > 0, "capsule carve on skinned island must remove cells");
+        let clips2 = collect_skin_clips(&bodies.out);
+        assert!(!clips2.is_empty(), "carving an already-skinned vehicle chunk must emit SKIN_CLIP");
+        for &(_, pid, _, _, ck, params, _) in &clips2 {
+            assert_eq!(pid, id, "repeat carve on island must keep root vehicle parent_id");
+            assert_eq!(ck, SKIN_CUT_CAPSULE);
+            for a in 0..3 {
+                assert!(
+                    (params[a] - expected_a_orig[a]).abs() < 0.25,
+                    "capsule A[{a}] must be in orig_born space: got {} vs {}",
+                    params[a],
+                    expected_a_orig[a]
+                );
+                assert!(
+                    (params[3 + a] - expected_b_orig[a]).abs() < 0.25,
+                    "capsule B[{a}] must be in orig_born space: got {} vs {}",
+                    params[3 + a],
+                    expected_b_orig[a]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fatal_vehicle_shatter_spawns_intact_hulk_and_breakaway_panels_not_voronoi() {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+        // Pre-mark frontBumper (panel 0) as already detached so shatter skips it.
+        bodies.list[idx].live.as_mut().unwrap().detached_panels = 1 << 0;
+        let total_non_glass = bodies.list[idx]
+            .cells
+            .iter()
+            .filter(|&&c| c != 0 && material(c) != GLASS)
+            .count();
+        let total_glass = bodies.list[idx]
+            .cells
+            .iter()
+            .filter(|&&c| c != 0 && material(c) == GLASS)
+            .count();
+        assert!(total_glass > 0, "test car must contain glass cells");
+
+        let whole = bodies.list.remove(idx);
+        bodies.out.clear();
+        bodies.shatter(whole);
+
+        assert!(has_record(&bodies.out, BROKE, id), "fatal shatter must emit BROKE for vehicle");
+        let dust = collect_dust(&bodies.out);
+        assert!(
+            dust.iter().any(|&(k, _)| material(k) == GLASS),
+            "fatal vehicle shatter must emit MAT_GLASS DUST bursts for stripped glass"
+        );
+
+        let clips = collect_skin_clips(&bodies.out);
+        let hulks: Vec<_> = clips.iter().filter(|c| c.4 == SKIN_CUT_WRECK_HULK).collect();
+        let panels: Vec<_> = clips.iter().filter(|c| c.4 == SKIN_CUT_BREAKAWAY_PANEL).collect();
+
+        assert_eq!(hulks.len(), 1, "fatal vehicle shatter must spawn exactly 1 intact wreck hulk, not Voronoi chunks");
+        assert!(
+            (2..=4).contains(&panels.len()),
+            "fatal vehicle shatter must eject 2-4 breakaway panels (got {})",
+            panels.len()
+        );
+
+        let hulk_clip = hulks[0];
+        assert_eq!(hulk_clip.1, id, "hulk parent_id must be vehicle id");
+        let hulk = bodies.list.iter().find(|b| b.id == hulk_clip.0).expect("hulk body exists");
+        assert!(hulk.passing, "wreck hulk must be passing = true");
+        assert_eq!(hulk.count, total_non_glass, "wreck hulk must preserve all non-glass chassis cells intact");
+        assert!(!hulk.cells.iter().any(|&c| material(c) == GLASS), "wreck hulk must strip all GLASS cells");
+        assert!(!hulk.cells.iter().any(|&c| material(c) == crate::kinds::LAMP), "wreck hulk must extinguish all LAMP cells");
+        assert!(hulk.vel[1] > 15.0, "wreck hulk must receive upward blast kick (vy={})", hulk.vel[1]);
+        for (ci, &cell_k) in hulk.cells.iter().enumerate() {
+            let bit = (hulk_clip.6[ci >> 5] >> (ci & 31)) & 1;
+            assert_eq!(bit != 0, cell_k != 0, "hulk SKIN_CLIP mask mismatch at {ci}");
+        }
+
+        let mut seen_panels = 0u8;
+        for p_clip in panels {
+            assert_eq!(p_clip.1, id, "ejected panel parent_id must be vehicle id");
+            let p_idx = p_clip.5[0].round() as u8;
+            assert_ne!(p_idx, 0, "already-detached panel 0 (frontBumper) must be skipped");
+            assert_eq!(seen_panels & (1 << p_idx), 0, "ejected panels must be distinct");
+            seen_panels |= 1 << p_idx;
+            let p_body = bodies.list.iter().find(|b| b.id == p_clip.0).expect("panel body exists");
+            assert!(p_body.passing, "ejected panel must be passing = true");
+            assert!(p_body.vel[1] > 15.0, "ejected panel must have upward blast impulse (vy={})", p_body.vel[1]);
+        }
     }
 }
