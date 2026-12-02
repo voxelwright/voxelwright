@@ -8059,7 +8059,7 @@ impl Bodies {
                         stiff_whole = true;
                     } else {
                         (body.pos, body.rot) = (orig_pos, orig_rot);
-                        if self.stiff_stays_whole(&body, orig_lo, orig_hi, true) {
+                        if self.stiff_stays_whole(&body, orig_lo, orig_hi, false) {
                             square = false;
                             stiff_whole = true;
                         } else {
@@ -8276,6 +8276,10 @@ impl Bodies {
         // (where each landed, if a fire waits to be lit where one was: `carry_settled_fire`, #334)
         let (carry, mut landed) = (!self.fire.laying.is_empty(), Vec::new());
         const DIRS8: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)];
+        const ESCAPE_RADII_BASE: [i32; 11] = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24];
+        const ESCAPE_RADII_HIGH: [i32; 6] = [4, 8, 12, 16, 20, 24];
+        const MAX_FAILED_ESCAPE_PROBES: usize = 24_576;
+        const MAX_TOTAL_ESCAPE_PROBES: usize = 98_304;
         let side_candidates = |b_lo: [i32; 3], b_hi: [i32; 3], c: [i32; 3], h: u32| -> [[i32; 3]; 4] {
             let mut opts = [
                 ((c[0] - (b_lo[0] - 1)).max(0), (h + 0) & 3, [b_lo[0] - 1, c[1], c[2]]),
@@ -8368,37 +8372,77 @@ impl Bodies {
             let full = |cols: &[Vec<(i32, Kind)>], ground: &mut Ground, c: [i32; 3]| -> bool {
                 col_has(cols, c[0], c[1], c[2]) || ground.solid(c[0], c[1], c[2]) || body_at(c).is_some()
             };
+            let mut buried_col: Vec<i32> = Vec::new();
+            let (mut total_escape_probes, mut failed_escape_probes) = (0usize, 0usize);
             for &(at, kind) in loose {
-                let mut c = at;
-                let mut up = 0;
-                while full(&cols, ground, c) && up < HEAP_CLIMB {
-                    c[1] += 1;
-                    up += 1;
+                let ci_at = (at[0] - gx0) as usize + gw * (at[2] - gz0) as usize;
+                if !buried_col.is_empty() && at[1] <= buried_col[ci_at] {
+                    continue;
                 }
-                if full(&cols, ground, c) {
+                let mut c = at;
+                let climb_max = at[1] + HEAP_CLIMB;
+                let mut climbed_free = !full(&cols, ground, c);
+                if !climbed_free {
+                    for _ in 0..4 {
+                        c[1] += 1;
+                        if !full(&cols, ground, c) {
+                            climbed_free = true;
+                            break;
+                        }
+                    }
+                    while !climbed_free && c[1] < climb_max {
+                        let prev = c[1];
+                        c[1] = (c[1] + 4).min(climb_max);
+                        if !full(&cols, ground, c) {
+                            while c[1] > prev + 1 && !full(&cols, ground, [c[0], c[1] - 1, c[2]]) {
+                                c[1] -= 1;
+                            }
+                            climbed_free = true;
+                        }
+                    }
+                }
+                if !climbed_free {
+                    if failed_escape_probes >= MAX_FAILED_ESCAPE_PROBES || total_escape_probes >= MAX_TOTAL_ESCAPE_PROBES {
+                        continue;
+                    }
                     // Column blocked past HEAP_CLIMB (e.g. tall build placed over queued rubble): search outward sideways.
                     let h = hash3(at[0], at[1], at[2], 53) as usize;
                     let mut escaped = false;
-                    'escape: for base_y in [at[1], at[1] + 12, at[1] + 24] {
-                        for r in 1..=SLIDES as i32 {
+                    let mut cell_probes = 0usize;
+                    'escape: for &(base_y, radii) in &[
+                        (at[1], &ESCAPE_RADII_BASE[..]),
+                        (at[1] + 12, &ESCAPE_RADII_HIGH[..]),
+                        (at[1] + 24, &ESCAPE_RADII_HIGH[..]),
+                    ] {
+                        for &r in radii {
                             for d in 0..8 {
                                 let (dx, dz) = DIRS8[(h + d) & 7];
                                 let cand = [at[0] + dx * r, base_y, at[2] + dz * r];
-                                if in_grid(cand[0], cand[2]) && !full(&cols, ground, cand) {
-                                    c = cand;
-                                    escaped = true;
-                                    break 'escape;
+                                if in_grid(cand[0], cand[2]) {
+                                    cell_probes += 1;
+                                    if !full(&cols, ground, cand) {
+                                        c = cand;
+                                        escaped = true;
+                                        break 'escape;
+                                    }
                                 }
                             }
                         }
                     }
+                    total_escape_probes += cell_probes;
                     if !escaped {
+                        failed_escape_probes += cell_probes;
+                        if buried_col.is_empty() {
+                            buried_col.resize(gw * gd, i32::MIN);
+                        }
+                        buried_col[ci_at] = buried_col[ci_at].max(at[1] + 24);
                         continue;
                     }
                 }
                 let floor = c[1] - FALLS;
+                let mut slide = 0usize;
                 let mut deflections = 0u8;
-                for slide in 0..=SLIDES {
+                loop {
                     let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
                     let col_max_below = cols[ci].iter().map(|&(py, _)| py).filter(|&py| py < c[1]).max();
                     let mut stop_y = col_max_below.map_or(floor, |py| (py + 1).max(floor));
@@ -8459,9 +8503,11 @@ impl Bodies {
                     if !slid {
                         break;
                     }
+                    slide += 1;
                 }
-                // Never commit rubble inside a body's AABB or floating on top of one.
-                if full(&cols, ground, c) || body_at([c[0], c[1] - 1, c[2]]).is_some() {
+                // Never commit rubble inside a solid/body cell, on top of a protected body, or floating in empty air.
+                let below = [c[0], c[1] - 1, c[2]];
+                if full(&cols, ground, c) || body_at(below).is_some() || !full(&cols, ground, below) {
                     continue;
                 }
                 let d = hash3(c[0] >> 2, c[1] >> 1, c[2] >> 1, 91);
@@ -8487,21 +8533,51 @@ impl Bodies {
             let mut full = |put: &Map<[i32; 3], Kind>, c: [i32; 3]| {
                 put.contains_key(&c) || ground.solid(c[0], c[1], c[2]) || body_at(c).is_some()
             };
+            let mut buried_col: Map<[i32; 2], i32> = Map::default();
+            let (mut total_escape_probes, mut failed_escape_probes) = (0usize, 0usize);
             for &(at, kind) in loose {
-                let mut c = at;
-                let mut up = 0;
-                while full(&put, c) && up < HEAP_CLIMB {
-                    c[1] += 1;
-                    up += 1;
+                if buried_col.get(&[at[0], at[2]]).is_some_and(|&top| at[1] <= top) {
+                    continue;
                 }
-                if full(&put, c) {
+                let mut c = at;
+                let climb_max = at[1] + HEAP_CLIMB;
+                let mut climbed_free = !full(&put, c);
+                if !climbed_free {
+                    for _ in 0..4 {
+                        c[1] += 1;
+                        if !full(&put, c) {
+                            climbed_free = true;
+                            break;
+                        }
+                    }
+                    while !climbed_free && c[1] < climb_max {
+                        let prev = c[1];
+                        c[1] = (c[1] + 4).min(climb_max);
+                        if !full(&put, c) {
+                            while c[1] > prev + 1 && !full(&put, [c[0], c[1] - 1, c[2]]) {
+                                c[1] -= 1;
+                            }
+                            climbed_free = true;
+                        }
+                    }
+                }
+                if !climbed_free {
+                    if failed_escape_probes >= MAX_FAILED_ESCAPE_PROBES || total_escape_probes >= MAX_TOTAL_ESCAPE_PROBES {
+                        continue;
+                    }
                     let h = hash3(at[0], at[1], at[2], 53) as usize;
                     let mut escaped = false;
-                    'escape_map: for base_y in [at[1], at[1] + 12, at[1] + 24] {
-                        for r in 1..=SLIDES as i32 {
+                    let mut cell_probes = 0usize;
+                    'escape_map: for &(base_y, radii) in &[
+                        (at[1], &ESCAPE_RADII_BASE[..]),
+                        (at[1] + 12, &ESCAPE_RADII_HIGH[..]),
+                        (at[1] + 24, &ESCAPE_RADII_HIGH[..]),
+                    ] {
+                        for &r in radii {
                             for d in 0..8 {
                                 let (dx, dz) = DIRS8[(h + d) & 7];
                                 let cand = [at[0] + dx * r, base_y, at[2] + dz * r];
+                                cell_probes += 1;
                                 if !full(&put, cand) {
                                     c = cand;
                                     escaped = true;
@@ -8510,13 +8586,20 @@ impl Bodies {
                             }
                         }
                     }
+                    total_escape_probes += cell_probes;
                     if !escaped {
+                        failed_escape_probes += cell_probes;
+                        buried_col
+                            .entry([at[0], at[2]])
+                            .and_modify(|top| *top = (*top).max(at[1] + 24))
+                            .or_insert(at[1] + 24);
                         continue;
                     }
                 }
                 let floor = c[1] - FALLS;
+                let mut slide = 0usize;
                 let mut deflections = 0u8;
-                for slide in 0..=SLIDES {
+                loop {
                     while c[1] > floor && !full(&put, [c[0], c[1] - 1, c[2]]) {
                         c[1] -= 1;
                     }
@@ -8563,8 +8646,10 @@ impl Bodies {
                     if !slid {
                         break;
                     }
+                    slide += 1;
                 }
-                if full(&put, c) || body_at([c[0], c[1] - 1, c[2]]).is_some() {
+                let below = [c[0], c[1] - 1, c[2]];
+                if full(&put, c) || body_at(below).is_some() || !full(&put, below) {
                     continue;
                 }
                 let d = hash3(c[0] >> 2, c[1] >> 1, c[2] >> 1, 91);
@@ -8837,6 +8922,17 @@ fn body_cell_bounds(origin: Origin, body: &Body, pos: V, rot: Q) -> ([i32; 3], [
     (origin.out(lo.map(|v| (v + 0.01).floor() as i32)), origin.out(hi.map(|v| (v - 0.01).ceil() as i32)))
 }
 
+/// Whether `rot` is genuinely tilted past ~10 deg from every world-vertical axis (independent of yaw around Y).
+/// Keeps nearly-flat cantilevers (0.8-1.0 deg, or yawed flat roofs) from using lateral wall grazes as props.
+fn tilted_to_lean(rot: Q) -> bool {
+    let up = [
+        turn(rot, [1.0, 0.0, 0.0])[1].abs(),
+        turn(rot, [0.0, 1.0, 0.0])[1].abs(),
+        turn(rot, [0.0, 0.0, 1.0])[1].abs(),
+    ];
+    up[0].max(up[1]).max(up[2]) < 0.985
+}
+
 impl Bodies {
     /// Counts how many solid cells of `body` overlap solid standing world cells at its current pose.
     fn buried_cells(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3]) -> usize {
@@ -8855,10 +8951,10 @@ impl Bodies {
     }
 
     /// Fast early-out for a `stiff` body (wood, steel: `mostly_masonry` is not) before Voronoi chunking: returns
-    /// `true` when the body has vertical support under it (standing world or a ground-held resting loose body in
-    /// `self.list`) and its horizontal middle lies within two cells of the eight-sided bound round its vertical
-    /// support — or, when `leaning` (tilted past `squared`), its vertical support combined with non-pinched lateral
-    /// wall contacts (touching one side of an axis, not wedged between opposing walls).
+    /// `true` when the body has vertical support under it (standing world or a permanent, non-pouring, grounded loose
+    /// body in `self.list`) and its horizontal middle lies within two cells of the eight-sided bound round its
+    /// vertical support — or, when genuinely `leaning` (tilted past ~10 deg from vertical), its vertical support
+    /// combined with non-pinched upper lateral wall contacts strictly above the foot zone (`y > min_floor_y + 1`).
     /// Scans layer by layer with two 2D slices and returns early as soon as vertical support alone covers the middle.
     fn stiff_stays_whole(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], leaning: bool) -> bool {
         let across = (hi[0] - lo[0]).max(0) as usize;
@@ -8866,16 +8962,39 @@ impl Bodies {
         if across == 0 || deep == 0 || lo[1] >= hi[1] {
             return false;
         }
+        let leaning = leaning && tilted_to_lean(body.rot);
         let origin = self.origin;
         let mid = origin.world(body.pos);
         let (mx, mz) = (mid[0].floor() as i32, mid[2].floor() as i32);
         let mid_v = [mx, mz, mx + mz, mx - mz];
         let reach = Aabb::new(origin.corner(lo.map(|v| v - 1)), origin.corner(hi.map(|v| v + 1)));
-        // Only count loose bodies in `self.list` that are genuinely resting on the ground (not freshly broken chunks
-        // spawned in mid-air at zero velocity during a house collapse!).
+        // Only count permanent, non-pouring, non-spinning, grounded loose bodies in `self.list` (never freshly broken
+        // chunks in mid-air, askew/pouring masonry pillars that collapse to flat rubble on `rest()`, spinning bodies,
+        // or un-sat big bodies whose own middle is not squarely over solid ground).
         let mut loose_support: Vec<usize> = Vec::new();
         for (i, b) in self.list.iter().enumerate() {
-            if b.live.is_some() || b.passing || dot(b.vel, b.vel) >= 25.0 || !reach.intersects(&b.aabb()) {
+            if b.live.is_some()
+                || b.passing
+                || b.ghostly()
+                || pours(b.stuff)
+                || mostly_masonry(b)
+                || dot(b.vel, b.vel) >= 25.0
+                || dot(b.spin, b.spin) >= 1.0
+                || !reach.intersects(&b.aabb())
+            {
+                continue;
+            }
+            let settled_shape = b.asleep || b.persist_sleep || b.count < BREAKS || {
+                squared(b.rot).1 && {
+                    let a = b.aabb();
+                    let blo = origin.out(a.min.map(|v| v.floor() as i32));
+                    let bm = origin.world(b.pos);
+                    let (bmx, bmz) = (bm[0].floor() as i32, bm[2].floor() as i32);
+                    let y = blo[1] - 1;
+                    (-2..=2).any(|dz| (-2..=2).any(|dx| self.ground.solid(bmx + dx, y, bmz + dz)))
+                }
+            };
+            if !settled_shape {
                 continue;
             }
             let grounded = b.asleep || b.hold.is_on_ground() || {
@@ -8906,7 +9025,7 @@ impl Bodies {
         };
         let mut prev_layer = vec![false; across * deep];
         let mut curr_layer = vec![false; across * deep];
-        let mut has_under = false;
+        let mut min_floor_y: Option<i32> = None;
         let empty_bound = [i32::MAX, i32::MIN, i32::MAX, i32::MIN, i32::MAX, i32::MIN, i32::MAX, i32::MIN];
         let mut held_under = empty_bound;
         let mut held_wx = empty_bound;
@@ -8931,6 +9050,9 @@ impl Bodies {
                     curr_layer[row + xi] = body.solid(cell) && !ground.solid(x, y, z);
                 }
             }
+            // Only count upper lateral wall contacts strictly above the foot zone (`y > min_floor_y + 1`) so neither
+            // a horizontal wall graze at floor height nor a 1-2 cell kerb behind a leaning plank's foot counts.
+            let upper_lean = leaning && min_floor_y.is_some_and(|fy| y > fy + 1);
             for zi in 0..deep {
                 let z = lo[2] + zi as i32;
                 let row = zi * across;
@@ -8941,10 +9063,10 @@ impl Bodies {
                     }
                     let x = lo[0] + xi as i32;
                     if (y == lo[1] || !prev_layer[idx]) && (ground.solid(x, y - 1, z) || loose_solid(list, x, y - 1, z)) {
-                        has_under = true;
+                        min_floor_y.get_or_insert(y);
                         expand(&mut held_under, x, z);
                     }
-                    if leaning {
+                    if upper_lean {
                         let xm = (xi == 0 || !curr_layer[idx - 1]) && (ground.solid(x - 1, y, z) || loose_solid(list, x - 1, y, z));
                         let xp = (xi + 1 == across || !curr_layer[idx + 1]) && (ground.solid(x + 1, y, z) || loose_solid(list, x + 1, y, z));
                         if xm {
@@ -8968,12 +9090,12 @@ impl Bodies {
                     }
                 }
             }
-            if has_under && covers(&held_under) {
+            if min_floor_y.is_some() && covers(&held_under) {
                 return true;
             }
             std::mem::swap(&mut prev_layer, &mut curr_layer);
         }
-        if !has_under {
+        if min_floor_y.is_none() {
             return false;
         }
         let mut combined = held_under;
@@ -11715,6 +11837,330 @@ mod tests {
         assert_eq!(bodies.list.len(), 1);
         bodies.advance(1.0 / 30.0);
         assert_eq!(bodies.list.len(), 0);
+    }
+
+    /// #420 r3 fix 1: a rubble cell deflected off a parked vehicle AABB on the final slide (`slide == SLIDES`) must
+    /// still drop to solid ground (or be dropped cleanly) and never commit floating rubble in empty air (both grid and
+    /// map paths).
+    #[test]
+    fn spilt_rubble_deflection_on_final_slide_never_commits_floating_cells() {
+        let ground = city::ground(X, Z);
+        let floor_y = ground + 20;
+        for force_map in [false, true] {
+            let mut bodies = Bodies::new();
+            let mut build: Vec<Run> = Vec::new();
+            // Wide concrete apron under the channel and parked car so deflected cells have solid ground to land on.
+            for z in Z - 30..Z + 30 {
+                build.push(Run { x0: X - 10, x1: X + 80, y: floor_y, z, kind: kind(CONCRETE, OWN) });
+            }
+            // Back wall at X - 1 and side walls at Z - 1 / Z + 1 along the 24-step descending chute (X..X+24) so
+            // rubble slides strictly +X for all 24 slides before landing on the parked car at X + 24.
+            for y in floor_y + 1..floor_y + 80 {
+                build.push(Run { x0: X - 1, x1: X, y, z: Z, kind: kind(CONCRETE, OWN) });
+                build.push(Run { x0: X - 1, x1: X + SLIDES as i32, y, z: Z - 1, kind: kind(CONCRETE, OWN) });
+                build.push(Run { x0: X - 1, x1: X + SLIDES as i32, y, z: Z + 1, kind: kind(CONCRETE, OWN) });
+            }
+            // 24 descending steps (2 cells drop per step so every step satisfies the 2-cell slide clearance).
+            for step in 0..SLIDES as i32 {
+                let top_y = floor_y + 60 - 2 * step;
+                for y in floor_y + 1..=top_y {
+                    build.push(Run { x0: X + step, x1: X + step + 1, y, z: Z, kind: kind(CONCRETE, OWN) });
+                }
+            }
+            bodies.ground.push(Edit::Runs(build), false, None);
+            // Parked vehicle directly at the exit of the 24-step channel (`X + SLIDES`), sitting on `floor_y + 1`.
+            let car_id = living::tests::car(&mut bodies, [X + SLIDES as i32, floor_y + 1, Z - 6]);
+            for _ in 0..180 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+            }
+            let car_aabb = bodies.list.iter().find(|b| b.id == car_id).unwrap().aabb();
+            let b_lo = bodies.origin.out(car_aabb.min.map(|v| v.floor() as i32));
+            let b_hi = bodies.origin.out(car_aabb.max.map(|v| v.ceil() as i32));
+            // Verify the channel exit sits over the car's horizontal footprint and above its roof.
+            let exit_x = X + SLIDES as i32;
+            assert!(
+                exit_x >= b_lo[0] && exit_x < b_hi[0] && Z >= b_lo[2] && Z < b_hi[2],
+                "force_map={force_map}: channel exit ({exit_x}, {Z}) missed car AABB {b_lo:?}..{b_hi:?}"
+            );
+            assert!(floor_y + 60 - 2 * (SLIDES as i32 - 1) > b_hi[1], "channel exit must clear car roof");
+            for dy in 0..8 {
+                bodies.spilt.push(([X, floor_y + 61 + dy, Z], kind(BRICK, OWN)));
+            }
+            if force_map {
+                // One distant cell forces `gw * gd > 262_144` so `heap()` takes the HashMap fallback path.
+                bodies.spilt.push(([X + 600, ground + 40, Z + 600], kind(BRICK, OWN)));
+            }
+            bodies.lay_spilt(HEAPS);
+            assert!(bodies.spilt.is_empty());
+            let mut laid = 0usize;
+            let mut floating = 0usize;
+            let mut in_car = 0usize;
+            for y in floor_y + 1..floor_y + 75 {
+                for z in Z - 30..Z + 30 {
+                    for x in X - 10..X + 80 {
+                        if rubble(bodies.ground.kind(x, y, z)) {
+                            laid += 1;
+                            if !bodies.ground.solid(x, y - 1, z) {
+                                floating += 1;
+                            }
+                            if x >= b_lo[0] && x < b_hi[0] && y >= b_lo[1] && y < b_hi[1] && z >= b_lo[2] && z < b_hi[2] {
+                                in_car += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(laid > 0, "force_map={force_map}: expected deflected rubble laid beside car");
+            assert_eq!(in_car, 0, "force_map={force_map}: {in_car} rubble cells committed inside car AABB");
+            assert_eq!(floating, 0, "force_map={force_map}: {floating} floating rubble cells committed after final-slide deflection");
+        }
+    }
+
+    /// #420 r3 fix 2: a 40x3x20 nearly-flat wood roof (1.0 deg tilt) resting on a 4-cell left stub wall and grazing
+    /// a vertical wall at `X + 40` must NOT bake whole across 3.6 m of empty air.
+    #[test]
+    fn nearly_flat_cantilevered_wood_roof_grazing_wall_does_not_stay_whole() {
+        let ground = city::ground(X, Z);
+        let floor_y = ground + 10;
+        let mut bodies = Bodies::new();
+        let mut build: Vec<Run> = Vec::new();
+        for z in Z - 4..Z + 24 {
+            build.push(Run { x0: X - 4, x1: X + 48, y: floor_y, z, kind: kind(CONCRETE, OWN) });
+        }
+        // 4-cell left stub wall supporting only the left edge of the 40-cell roof.
+        for y in floor_y + 1..floor_y + 21 {
+            for z in Z..Z + 20 {
+                build.push(Run { x0: X, x1: X + 4, y, z, kind: kind(CONCRETE, OWN) });
+            }
+        }
+        // Vertical wall at X + 40 that the roof's right tip grazes horizontally.
+        for y in floor_y + 1..floor_y + 40 {
+            for z in Z..Z + 20 {
+                build.push(Run { x0: X + 40, x1: X + 44, y, z, kind: kind(CONCRETE, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(build), false, None);
+        let size = [40, 3, 20];
+        let mut roof = Body::new(1, block(size, kind(WOOD, OWN)), size, [X, floor_y + 21, Z]).seat(bodies.origin);
+        let angle = 1.0_f32.to_radians();
+        let rot = [0.0, 0.0, (angle * 0.5).sin(), (angle * 0.5).cos()];
+        assert!(squared(rot).1, "1.0 deg roof must be inside squared()'s threshold");
+        roof.rot = rot;
+        let corner = bodies.origin.corner([X, floor_y + 21, Z]);
+        roof.pos = add(corner, turn(rot, roof.com));
+        bodies.next = 2;
+        bodies.rest(roof);
+        assert!(
+            !bodies.list.is_empty(),
+            "1.0 deg cantilevered roof grazing a vertical wall at X+40 must chunk/fall rather than baking whole"
+        );
+        let unsupported = bodies
+            .ground
+            .region([X + 16, floor_y + 20, Z], [24, 6, 20])
+            .cells
+            .iter()
+            .filter(|&&k| material(k) == WOOD)
+            .count();
+        assert_eq!(unsupported, 0, "baked {unsupported} cantilevered wood roof cells over 2.4+ m of empty air");
+    }
+
+    /// #420 r3 fix 3: a 50x3x10 wood plank leaning at 45 deg on a floor with a 1-cell kerb behind its foot and a wall
+    /// at its top stays whole, while a tilted slab pinched between two tall opposing walls at upper height still chunks.
+    #[test]
+    fn leaning_wood_plank_with_foot_kerb_stays_whole() {
+        let ground = city::ground(X, Z);
+        // 3a: 45 deg leaning plank with a 1-cell kerb directly behind its foot (`x = min_foot_x - 1, y = ground + 1`).
+        {
+            let mut bodies = Bodies::new();
+            let mut build: Vec<Run> = Vec::new();
+            for y in ground + 1..ground + 60 {
+                for z in Z - 2..Z + 12 {
+                    build.push(Run { x0: X + 40, x1: X + 44, y, z, kind: kind(CONCRETE, OWN) });
+                }
+            }
+            for z in Z - 2..Z + 12 {
+                build.push(Run { x0: X - 10, x1: X + 44, y: ground, z, kind: kind(CONCRETE, OWN) });
+            }
+            let size = [50, 3, 10];
+            let mut plank = Body::new(1, block(size, kind(WOOD, OWN)), size, [X, ground + 1, Z]).seat(bodies.origin);
+            let angle = std::f32::consts::FRAC_PI_4;
+            let rot = [0.0, 0.0, (angle * 0.5).sin(), (angle * 0.5).cos()];
+            plank.rot = rot;
+            let foot_x = (X + 40) as f32 - (size[0] as f32) * angle.cos();
+            let corner = [foot_x - bodies.origin.x as f32, (ground + 1) as f32, (Z - bodies.origin.z) as f32];
+            plank.pos = add(corner, turn(rot, plank.com));
+            // Find the plank's exact leftmost cell on the foot layer (`y = ground + 1`) and put a 1-cell kerb behind it.
+            let (lo, hi) = body_cell_bounds(bodies.origin, &plank, plank.pos, plank.rot);
+            let min_foot_x = (lo[0]..hi[0])
+                .find(|&x| (lo[2]..hi[2]).any(|z| plank.solid(plank.cell_at(bodies.origin.middle([x, ground + 1, z])).0)))
+                .expect("plank must have solid foot cells at y = ground + 1");
+            for z in Z - 2..Z + 12 {
+                build.push(Run { x0: min_foot_x - 1, x1: min_foot_x, y: ground + 1, z, kind: kind(CONCRETE, OWN) });
+            }
+            bodies.ground.push(Edit::Runs(build), false, None);
+            bodies.next = 2;
+            bodies.rest(plank);
+            assert!(
+                bodies.list.is_empty() && bodies.spilt.is_empty(),
+                "45 deg leaning plank with 1-cell foot kerb shattered into {} bodies and {} spilt cells",
+                bodies.list.len(),
+                bodies.spilt.len()
+            );
+            let laid = bodies.ground.region([X - 10, ground + 1, Z - 1], [55, 50, 12]).cells.iter().filter(|&&k| material(k) == WOOD).count();
+            assert!(laid > 1200, "expected leaning plank with foot kerb laid whole (~1500 cells), got {laid}");
+        }
+        // 3b: a tilted slab truly pinched between two tall opposing walls above the foot zone still chunks.
+        {
+            let mut bodies = Bodies::new();
+            let mut build: Vec<Run> = Vec::new();
+            for z in Z - 2..Z + 12 {
+                build.push(Run { x0: X - 12, x1: X + 52, y: ground, z, kind: kind(CONCRETE, OWN) });
+            }
+            // A 40x10x10 slab tilted +20 deg rests its bottom-left corner on the floor (`y = ground + 1`), while its
+            // global leftmost solid cell (top-left corner, ~y + 10) and rightmost solid cell (bottom-right corner,
+            // ~y + 14) both sit well above the foot zone and wedge against tall opposing vertical walls.
+            let size = [40, 10, 10];
+            let mut slab = Body::new(1, block(size, kind(WOOD, OWN)), size, [X, ground + 1, Z]).seat(bodies.origin);
+            let angle = 20.0_f32.to_radians();
+            let rot = [0.0, 0.0, (angle * 0.5).sin(), (angle * 0.5).cos()];
+            slab.rot = rot;
+            let corner = bodies.origin.corner([X, ground + 1, Z]);
+            slab.pos = add(corner, turn(rot, slab.com));
+            let (lo, hi) = body_cell_bounds(bodies.origin, &slab, slab.pos, slab.rot);
+            let mut actual_min_x = i32::MAX;
+            let mut actual_max_x = i32::MIN;
+            for y in lo[1]..hi[1] {
+                for z in lo[2]..hi[2] {
+                    for x in lo[0]..hi[0] {
+                        if slab.solid(slab.cell_at(bodies.origin.middle([x, y, z])).0) {
+                            actual_min_x = actual_min_x.min(x);
+                            actual_max_x = actual_max_x.max(x);
+                        }
+                    }
+                }
+            }
+            for y in ground + 1..hi[1] + 5 {
+                for z in Z - 2..Z + 12 {
+                    build.push(Run { x0: actual_min_x - 4, x1: actual_min_x, y, z, kind: kind(CONCRETE, OWN) });
+                    build.push(Run { x0: actual_max_x + 1, x1: actual_max_x + 5, y, z, kind: kind(CONCRETE, OWN) });
+                }
+            }
+            bodies.ground.push(Edit::Runs(build), false, None);
+            bodies.next = 2;
+            bodies.rest(slab);
+            assert!(!bodies.list.is_empty(), "slab pinched between tall opposing walls above the foot zone must chunk");
+        }
+    }
+
+    /// #420 r3 fix 4: an 80x3x6 wood plank spanning a 1.5 m concrete post and an askew 20 deg 6x15x6 brick pillar
+    /// must NOT treat the pouring brick pillar as permanent support and bake floating wood over empty air.
+    #[test]
+    fn plank_spanning_post_and_askew_pouring_brick_pillar_does_not_bake_floating() {
+        let ground = city::ground(X, Z);
+        let floor_y = ground + 10;
+        let mut bodies = Bodies::new();
+        let mut build: Vec<Run> = Vec::new();
+        for z in Z - 20..Z + 26 {
+            build.push(Run { x0: X - 20, x1: X + 110, y: floor_y, z, kind: kind(CONCRETE, OWN) });
+        }
+        // 1.5 m (15 cells) concrete post on the left end (`floor_y + 1 .. floor_y + 16`).
+        for y in floor_y + 1..floor_y + 16 {
+            for z in Z..Z + 6 {
+                build.push(Run { x0: X, x1: X + 4, y, z, kind: kind(CONCRETE, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(build), false, None);
+        // Askew 20 deg 6x15x6 brick pillar (`pours(BRICK) == true`, `!squared`) grounded on `floor_y` under the right
+        // end of the plank.
+        let pillar_size = [6, 15, 6];
+        let mut pillar = Body::new(1, block(pillar_size, kind(BRICK, OWN)), pillar_size, [X + 74, floor_y + 1, Z]).seat(bodies.origin);
+        let angle = 20.0_f32.to_radians();
+        let rot = [0.0, 0.0, (angle * 0.5).sin(), (angle * 0.5).cos()];
+        assert!(!squared(rot).1, "20 deg brick pillar must be askew so it pours on rest()");
+        pillar.rot = rot;
+        // Seat the rotated pillar so its lowest corner sits directly on `floor_y + 1`.
+        let (p_lo, _) = body_cell_bounds(bodies.origin, &pillar, pillar.pos, pillar.rot);
+        pillar.pos[1] += (floor_y + 1 - p_lo[1]) as f32;
+        let (p_lo, p_hi) = body_cell_bounds(bodies.origin, &pillar, pillar.pos, pillar.rot);
+        assert_eq!(p_lo[1], floor_y + 1, "pillar must rest on floor_y");
+        // Verify the askew brick pillar touches directly beneath the plank at `y = floor_y + 15`.
+        let touches_plank_bottom = (p_lo[2]..p_hi[2])
+            .any(|z| (X + 60..X + 80).any(|x| pillar.solid(pillar.cell_at(bodies.origin.middle([x, floor_y + 15, z])).0)));
+        assert!(touches_plank_bottom, "test setup: askew brick pillar must reach under the plank at y={}", floor_y + 15);
+        bodies.list.push(pillar);
+        // 80x3x6 wood plank resting across the 1.5 m post and the askew 20 deg brick pillar.
+        let plank_size = [80, 3, 6];
+        let plank = Body::new(2, block(plank_size, kind(WOOD, OWN)), plank_size, [X, floor_y + 16, Z]).seat(bodies.origin);
+        bodies.next = 3;
+        bodies.rest(plank);
+        // The plank must NOT bake whole over the pouring pillar: unsupported span must chunk into falling bodies.
+        assert!(
+            bodies.list.len() > 1,
+            "plank spanning post + askew pouring brick pillar baked permanently whole instead of chunking"
+        );
+        // Now rest the askew brick pillar so it pours to flat rubble, and settle all falling wood chunks.
+        let pillar_body = bodies.list.remove(0);
+        bodies.rest(pillar_body);
+        let mut t = 0.0f32;
+        while bodies.busy() > 0 && t < 10.0 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            t += 1.0 / 60.0;
+        }
+        assert_eq!(bodies.busy(), 0, "chunks and poured rubble must finish settling");
+        // Zero floating wood cells left at plank height above the poured pillar.
+        let floating_wood = bodies
+            .ground
+            .region([X + 20, floor_y + 15, Z - 2], [64, 6, 10])
+            .cells
+            .iter()
+            .filter(|&&k| material(k) == WOOD)
+            .count();
+        assert_eq!(floating_wood, 0, "left {floating_wood} floating wood cells over the poured brick pillar");
+    }
+
+    /// #420 r3 fix 5: 4,096 brick cells buried inside a 100x100x100 concrete block must run `lay_spilt(HEAPS * 2)`
+    /// in under 5 ms native (was 40-48 ms before climb striding, buried-column memoization, and escape probe caps).
+    #[test]
+    fn buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms() {
+        let ground = city::ground(X, Z);
+        let base_y = ground + 1;
+        for (label, shape) in [("16x16x16", [16i32, 16, 16]), ("64x1x64", [64i32, 1, 64])] {
+            let mut bodies = Bodies::new();
+            let mut block_runs: Vec<Run> = Vec::new();
+            for y in base_y..base_y + 100 {
+                for z in Z..Z + 100 {
+                    block_runs.push(Run { x0: X, x1: X + 100, y, z, kind: kind(CONCRETE, OWN) });
+                }
+            }
+            bodies.ground.push(Edit::Runs(block_runs), false, None);
+            // Warm overlapping sectors so the timer measures `lay_spilt`, not first-touch city sector generation.
+            for sy in (base_y - 64..=base_y + 164).step_by(64) {
+                for sz in (Z - 64..=Z + 164).step_by(64) {
+                    for sx in (X - 64..=X + 164).step_by(64) {
+                        let _ = bodies.ground.solid(sx, sy, sz);
+                    }
+                }
+            }
+            let ox = X + (100 - shape[0]) / 2;
+            let oy = base_y + 10;
+            let oz = Z + (100 - shape[2]) / 2;
+            for dy in 0..shape[1] {
+                for dz in 0..shape[2] {
+                    for dx in 0..shape[0] {
+                        bodies.spilt.push(([ox + dx, oy + dy, oz + dz], kind(BRICK, OWN)));
+                    }
+                }
+            }
+            assert_eq!(bodies.spilt.len(), HEAPS * 2);
+            let t0 = std::time::Instant::now();
+            bodies.lay_spilt(HEAPS * 2);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("buried 4096-cell lay_spilt ({label}): {ms:.2} ms");
+            assert!(bodies.spilt.is_empty());
+            assert!(ms < 5.0, "buried 4096-cell lay_spilt ({label}) took {ms:.2} ms (budget < 5 ms)");
+        }
     }
 
     /// #350's bar: newly released bodies adjacent to standing walls on both faces must not flip `floor(pos + r)` into

@@ -61,20 +61,23 @@ Numbers are from opened sources in [../sources.md](../sources.md) unless marked 
    grid, or poured as a heap (masonry and glass). Every big body (`BREAKS`, 600 cells) is first asked what holds
    it up (`sitting`), whatever it is made of, capped to at most one big `sitting` rest per `advance` call. A body
    under half masonry by its cells (`mostly_masonry` is not) is stiff: `stiff_stays_whole` checks it layer by
-   layer before any Voronoi work, keeping it whole when it has vertical support (standing world or a grounded
-   resting loose body in `self.list`) and its middle lies within two cells of the eight-sided bound round that
-   vertical support — plus non-pinched lateral wall contacts when leaning (tilted past `squared`, touching one
-   side of an axis rather than wedged between opposing walls). Otherwise it is taken as 24-cell chunks (`CHUNK`)
+   layer before any Voronoi work, keeping it whole when it has vertical support (standing world or a permanent,
+   non-pouring, non-spinning, grounded loose body in `self.list`) and its middle lies within two cells of the
+   eight-sided bound round that vertical support — plus non-pinched upper lateral wall contacts (`y > min_floor_y + 1`,
+   touching one side of an axis rather than wedged between opposing walls) when genuinely leaning (tilted past ~10°
+   from vertical, so neither a nearly-flat cantilever wall graze nor a 1–2 cell kerb behind a leaning plank's foot
+   triggers the wrong branch). Otherwise it is taken as 24-cell chunks (`CHUNK`)
    like masonry: a chunk stays when half its underside is on the world or on a chunk that stays, and the rest
    fall again. Chunks that cannot be bodies (the list is full, or under four cells) wait in `spilt` and are laid
    as rubble by `heap`, 2,048 cells (`HEAPS`) a 60 Hz slice; `busy` counts a non-empty `spilt` queue as 1 active
    job (never raw cell count) and `advance` preserves `queue_owed` while `spilt` drains. `heap` deflects rubble
-   clear of active cars, people, persistent/sleeping props, and full loose bodies so they are never encased or
-   capped with floating rubble, and climbs up to `HEAP_CLIMB` (64 cells) or searches outward horizontally when a
-   newer build covers queued cells.
+   clear of active cars, people, persistent/sleeping props, and full loose bodies (always dropping deflected cells to
+   solid support before commit so they are never encased or capped with floating rubble), and climbs up to
+   `HEAP_CLIMB` (64 cells, striding by 4 after 4 cells) or searches outward horizontally under a per-call probe budget
+   with buried-column memoization when a newer build covers queued cells.
    Asked only of masonry, a wood house's pieces of 10,000 to 48,000 cells were put back whole with nothing
-   under them and it stood 47% on average, 62% at worst; asked of everything it stands 25% (40% worst), and a
-   house three fifths masonry 9% (11% worst) (#420; the charged-house test's 24 runs each).
+   under them and it stood 47% on average, 62% at worst; asked of everything it stands 21% (29% worst), and a
+   house three fifths masonry 9% (12% worst) (#420; the charged-house test's 24 runs each).
 7. **Page-only damage.** `engine/page/crash-opening.ts` cuts a lamp or grille pocket in a car's drawn skin and
    keeps the cells for repair; `avbd-rubble.ts` throws up to `MAX_RUBBLE_BODIES = 4096` GPU boxes. Neither is
    read back into the core. They must stay cosmetic.
