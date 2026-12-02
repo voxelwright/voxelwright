@@ -86,8 +86,9 @@ html.entry-going #minimap { opacity: 0 !important; pointer-events: none !importa
 html.map-dive #first .corner,
 html.map-dive #realm .fold { opacity: 0 !important; pointer-events: none !important; }
 
-/* Back to the view wraps neatly inside the Sky settings panel footer. */
+/* Back to the view wraps neatly inside the Sky settings panel footer, and keeps a 44 px touch target on coarse pointers. */
 #realm .sky .foot { flex-wrap: wrap; row-gap: calc(var(--vx) * 3); min-inline-size: 0; }
+@media (pointer: coarse) { #realm .sky .foot > .home { min-block-size: 44px; } }
 
 /* Fleeting Vox Zakon arrival title. */
 #entry-title {
