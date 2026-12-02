@@ -45,9 +45,11 @@ export function decodePng(png) {
   const idat = []
   while (off + 12 <= buf.length) {
     const len = buf.readUInt32BE(off)
+    if (off + 12 + len > buf.length) throw new Error('truncated PNG chunk')
     const type = buf.subarray(off + 4, off + 8).toString('ascii')
     const chunk = buf.subarray(off + 8, off + 8 + len)
     if (type === 'IHDR') {
+      if (len < 13) throw new Error('truncated PNG IHDR')
       w = chunk.readUInt32BE(0); h = chunk.readUInt32BE(4)
       bitDepth = chunk[8]; colorType = chunk[9]; interlace = chunk[12]
     } else if (type === 'IDAT') idat.push(chunk)
@@ -55,8 +57,9 @@ export function decodePng(png) {
     off += 12 + len
   }
   const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 0 ? 1 : 0
-  if (bitDepth !== 8 || !bpp || interlace !== 0) throw new Error(`unsupported PNG depth=${bitDepth} colorType=${colorType} interlace=${interlace}`)
+  if (!w || !h || bitDepth !== 8 || !bpp || interlace !== 0) throw new Error(`unsupported PNG ${w}x${h} depth=${bitDepth} colorType=${colorType} interlace=${interlace}`)
   const stride = w * bpp, raw = inflateSync(Buffer.concat(idat)), data = new Uint8Array(w * h * 4)
+  if (raw.length < h * (stride + 1)) throw new Error(`truncated PNG data (${raw.length} < ${h * (stride + 1)})`)
   const prev = new Uint8Array(stride), cur = new Uint8Array(stride)
   for (let y = 0; y < h; y++) {
     const f = raw[y * (stride + 1)], rowOff = y * (stride + 1) + 1

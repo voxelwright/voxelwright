@@ -63,8 +63,9 @@ export const MARKS: Record<string, Mark> = {
       pen.restore()
     },
     // (The hairline of light inside its broad stroke, as its halo lights it; under 28 px that is under a pixel, and
-    // the stroke is solid. Its halo is a pixel round it.)
-    pixels: { square: (w, h) => [(w - h * 0.9) / 2, (h - h * 0.9) / 2, h * 0.9], across: [0, 24], up: [1.153, 22.846], finer: 22, halo: '#ffffff', paint: (pen, fine) => { pen.fillStyle = '#0d0d0d'; pen.fill(new Path2D(X_SOLID)); if (fine) { pen.fillStyle = '#ffffff'; pen.fill(new Path2D(X_HAIRLINE)) } } },
+    // the stroke is solid. Its halo is a pixel round it; `art` already reserves that 1 px margin via `clear = 1`,
+    // so cap `side` at `min(h, (h + 2) * 0.9)` to match `draw`'s 0.9 box without double-shrinking small sizes.)
+    pixels: { square: (w, h) => { const side = Math.min(h, (h + 2) * 0.9); return [(w - side) / 2, (h - side) / 2, side] }, across: [0, 24], up: [1.153, 22.846], finer: 22, halo: '#ffffff', paint: (pen, fine) => { pen.fillStyle = '#0d0d0d'; pen.fill(new Path2D(X_SOLID)); if (fine) { pen.fillStyle = '#ffffff'; pen.fill(new Path2D(X_HAIRLINE)) } } },
   },
   // Its mark: the white "in" in its blue square, as the top of its offices carries it. (Its wordmark was tried, #450:
   // "Linked" beside the square is 3.7 times as wide as it is tall, so tall enough to be read from the park it was

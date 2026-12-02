@@ -68,8 +68,8 @@ if (!has('no-build')) {
 }
 mkdirSync(shots, { recursive: true })
 const file = seated(JSON.parse(readFileSync(join(here, 'sf/boards.json'), 'utf8')))
-/** The boards that are cells of the world (a logo is a face alone), and the logos. */
-const built = file.boards.filter((b) => b.type !== 'logo'), logos = file.boards.filter((b) => b.type === 'logo')
+/** The boards that are cells of the world (logos and neon signs are faces alone), and the logos. */
+const built = file.boards.filter((b) => b.type !== 'logo' && b.type !== 'neon'), logos = file.boards.filter((b) => b.type === 'logo')
 /** Each mark's two colours as its sign shows them (page/logos.ts). */
 /** How much of a logo's box in a picture is each of its brand's two colours: [the mark's, what it stands on]. `w` is where the logo is (boards.where), `within` how near a colour counts (from near, by day, a lit mark spreads into a glow that pales its colour: a wider measure there). */
 const brandShare = (picture, w, logo, within = 90) => {
@@ -206,7 +206,7 @@ const CROWN = () => {
   const boxes = e.boards.records.flatMap((r) => { const w = e.boards.where(r.id); return !w ? [] : w.parts?.length ? w.parts : [{ x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 }] })
   for (const p of e.boards.planes ?? (e.boards.plane ? [e.boards.plane] : [])) if (p.box) boxes.push(p.box)
   const clear = (dx) => x0 + dx >= 0 && x1 + dx <= rect.width && !boxes.some((p) => x0 + dx < p.x1 + 4 && x1 + dx > p.x0 - 4 && cy0 < p.y1 + 4 && cy1 > p.y0 - 4)
-  return { x0, x1, y0: cy0, y1: cy1, sky: clear(span) ? span : -span }
+  return { x0, x1, y0: cy0, y1: cy1, sky: clear(span) ? span : clear(-span) ? -span : -span }
 }
 // The host: a page with the realm in a frame over the whole of it, keeping what the realm tells it.
 const HOST = `<!doctype html><meta charset="utf-8"><title>host</title><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><style>html,body{margin:0;height:100%;overflow:hidden}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>
@@ -373,11 +373,14 @@ try {
     const on = (c) => { const v = e.view(), d = [c[0] - v.eye[0], c[1] - v.eye[1], c[2] - v.eye[2]], far = d[0] * v.forward[0] + d[1] * v.forward[1] + d[2] * v.forward[2]; return { x: (((d[0] * v.right[0] + d[1] * v.right[1] + d[2] * v.right[2]) / (v.tanHalf * (rect.width / rect.height) * far) + 1) / 2) * rect.width, y: ((1 - (d[0] * v.up[0] + d[1] * v.up[1] + d[2] * v.up[2]) / (v.tanHalf * far)) / 2) * rect.height, far } }
     const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
     const scoreAt = async (phase) => { p.hold = ((phase % 1) + 1) % 1; await frame(); const c = on(p.cloth.at); return c.far > 0 ? Math.abs(c.x - rect.width / 2) + c.far / 10 : Infinity }
+    const wasScale = e.scale
+    e.scale = Math.min(wasScale, 0.5)
     let best = null
     // Coarse-to-fine scan across the round (40 coarse + 25 fine at 1/400 resolution) instead of 400 full steps.
     for (let i = 0; i < 40; i++) { const phase = i / 40, score = await scoreAt(phase); if (score < (best?.score ?? Infinity)) best = { phase, score } }
     const center = Math.round((best?.phase ?? 0) * 400)
     for (let d = -12; d <= 12; d++) { const phase = ((((center + d) % 400) + 400) % 400) / 400, score = await scoreAt(phase); if (score < (best?.score ?? Infinity)) best = { phase, score } }
+    e.scale = wasScale
     p.hold = best.phase; await frame()
     const c = p.cloth, ends = [-1, 1].map((k) => on([c.at[0] + c.hu[0] * k, c.at[1] + c.hu[1] * k, c.at[2] + c.hu[2] * k])), mid = on(c.at), top = on([c.at[0], c.at[1] + c.hv[1], c.at[2]]), nose = on(p.at)
     const high = Math.abs(top.y - mid.y)
@@ -497,7 +500,7 @@ try {
     check(rows.litPct >= 2 && rows.ratio >= 1.25, `the towers' lit windows from the park are rows: their light changes ${rows.ratio} times as much up a wall as along it (bound 1.25; round 4's blocks were 0.56), ${rows.litPct}% of the band lit (band ${band.x0},${band.y0} to ${band.x1},${band.y1})`)
     // Salesforce Tower's crown, where its own light's numbers say it is, against the sky beside it.
     const crown = await realm.evaluate(CROWN)
-    const meanLight = (x0, y0, x1, y1) => { let n = 0, sum = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * night.w + x) * 4; sum += 0.2126 * night.data[i] + 0.7152 * night.data[i + 1] + 0.0722 * night.data[i + 2]; n++ } return sum / Math.max(1, n) }
+    const meanLight = (x0, y0, x1, y1) => { const h = night.data.length / 4 / night.w; let n = 0, sum = 0; for (let y = Math.max(0, y0); y < Math.min(h, y1); y++) for (let x = Math.max(0, x0); x < Math.min(night.w, x1); x++) { const i = (y * night.w + x) * 4; sum += 0.2126 * night.data[i] + 0.7152 * night.data[i + 1] + 0.0722 * night.data[i + 2]; n++ } return sum / Math.max(1, n) }
     const lit = crown ? meanLight(crown.x0, crown.y0, crown.x1, crown.y1) : 0, sky = crown ? meanLight(crown.x0 + crown.sky, crown.y0, crown.x1 + crown.sky, crown.y1) : 0
     results.night.crown = { box: crown, light: round(lit), sky: round(sky) }
     check(!!crown && lit >= 110 && lit >= sky * 2, `Salesforce Tower's crown is lit: its mean light ${round(lit)} of 255 against the sky's ${round(sky)} beside it (bound 110, and twice the sky; unlit it was 38)${crown ? `, at ${crown.x0},${crown.y0} to ${crown.x1},${crown.y1}` : ': the page has no light for it'}`)

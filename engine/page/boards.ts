@@ -897,8 +897,8 @@ export async function boards(o: Needs): Promise<Boards> {
       if (!mark) throw new Error(`the logo "${b.logo}" of the board ${b.id} is none of ${Object.keys(MARKS).join(', ')}`)
       // (Lit as channel letters are, not as a screen is: a screen's light on a mark's white was a blot by night from before it.)
       const roof = b.mount === 'roof', wide = Math.round((LOGO_PX * mark.wide) / 4) * 4, legs = roof ? Math.round((LOGO_PX * (STAND + SUNK / ((b.size as number) * M))) / 4) * 4 : 0
-      // (A roof sign is read from behind too, the right way round, as the banner is. `day: 1.5` lifts daytime white above AgX mid-grey so faces and halos stay distinct from pale and overcast skies without changing night brightness.)
-      s.screen = drawn.add({ pixels: [wide, LOGO_PX + legs], both: roof, style: { ground: '#000', ink: '#fff', glows: true, glow: 0.3, dim: 0.72, day: 1.5 } })
+      // (A roof sign is read from behind too, the right way round, as the banner is. `day: 1.35` lifts daytime white above AgX mid-grey so faces and halos stay distinct from pale and overcast skies while staying near the daytime bloom threshold and leaving night brightness unchanged.)
+      s.screen = drawn.add({ pixels: [wide, LOGO_PX + legs], both: roof, style: { ground: '#000', ink: '#fff', glows: true, glow: 0.3, dim: 0.72, day: 1.35 } })
       s.sharp = (seen) => s.screen!.paint((pen, w, h) => signOf(pen, mark, w, h - legs, legs, seen)); s.wide = mark.wide
       s.screen.paint((pen, w, h) => signOf(pen, mark, w, h - legs, legs))
       stood.set(b.id, s)

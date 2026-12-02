@@ -231,7 +231,7 @@ const thereAndBack = async (options, phone) => {
   try {
     const began = await eye(realm), first = await view(), before = await settledShot('back-before')
     check(!first.engaged && first.state === 'idle' && first.landing, 'the first view as it opens: nobody in, the board idle, the first view\'s mode live')
-    await realm.evaluate(() => { for (const p of globalThis.engine.boards.planes ?? []) { p.hold = null; p.overrideText?.(null) } })
+    await realm.evaluate(() => { for (const p of globalThis.engine.boards.planes ?? (globalThis.engine.boards.plane ? [globalThis.engine.boards.plane] : [])) { p.hold = null; p.overrideText?.(null) } })
 
     // ── In, and back by the way back's own control ──
     const went = await enter()
@@ -257,7 +257,7 @@ const thereAndBack = async (options, phone) => {
     check(!sky.locked && !sky.engaged && sky.state === 'idle' && (phone || lockedIn), `a ${phone ? 'tap' : 'click'} on the sky takes no pointer and brings nothing${phone ? '' : `, the pointer let go on the way back (it was ${lockedIn ? 'the picture\'s' : 'NOT the picture\'s'} when the key was pressed)`}`)
 
     // ── In again, a cell broken, and out again by the panel's key ──
-    await realm.evaluate(() => { for (const p of globalThis.engine.boards.planes ?? []) { p.hold = null; p.overrideText?.(null) } })
+    await realm.evaluate(() => { for (const p of globalThis.engine.boards.planes ?? (globalThis.engine.boards.plane ? [globalThis.engine.boards.plane] : [])) { p.hold = null; p.overrideText?.(null) } })
     const again = await enter()
     const inside = await realm.evaluate(() => ({ home: document.querySelectorAll('#realm .home').length, walks: document.querySelectorAll('#realm .walks').length, help: document.querySelectorAll('#realm .help').length, engaged: globalThis.engine.first.engaged, first: document.documentElement.classList.contains('first') }))
     await page.screenshot({ path: join(shots, `back-again-${size}.png`) })
