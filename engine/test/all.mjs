@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { arg, CHROME, has, hasEveryTurn, here, killProcessTree, loadPlaywright, parseOnly, serve, turn } from './kit.mjs'
+import { arg, CHROME, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, serve, turn } from './kit.mjs'
 import { pick } from './changed.mjs'
 
 const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
@@ -259,9 +259,8 @@ if (needsCore) {
 }
 let server = null, browser = null
 if (drawing.length) {
-  const { chromium } = await loadPlaywright()
   server = await serve()
-  browser = await chromium.launchServer(CHROME)
+  browser = await launchChromeServer(CHROME)
 }
 const env = browser ? { ...process.env, ENGINE_KIT: JSON.stringify({ url: server.url, ws: browser.wsEndpoint() }) } : process.env
 

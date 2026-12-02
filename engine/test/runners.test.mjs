@@ -2,12 +2,13 @@
 // Run with: node --test engine/test/runners.test.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
-import { here } from './kit.mjs'
+import * as kit from './kit.mjs'
+const { here } = kit
 
 const runNode = (script, args, extraEnv = {}) =>
   spawnSync(process.execPath, [script, ...args], {
@@ -164,4 +165,53 @@ test('changed.mjs narrows server/rules/make files and covers car checks on engin
   // Helper imports inside engine/test/ propagate regardless of quote style.
   const picked = pick([['sf-drive', 'drive-soak'], ['sf-chaos', 'chaos-soak']], 'origin/main', ['engine/test/phone-memory.mjs'])
   assert.ok(picked.run.includes('sf-drive') && picked.run.includes('sf-chaos'))
+})
+
+test('kit.mjs launches Chrome under a 120-char TMPDIR without mutating process.env.TMPDIR (#431)', () => {
+  const longTmp = join('/tmp', `vw-long-tmp-${'a'.repeat(103)}`)
+  assert.equal(Buffer.byteLength(longTmp, 'utf8'), 120)
+  mkdirSync(longTmp, { recursive: true })
+  try {
+    // Unit check for chromeLaunchEnv: short TMPDIR stays untouched; long TMPDIR gets a short private dir cleaned up.
+    assert.equal(typeof kit.chromeLaunchEnv, 'function', 'kit.mjs should export chromeLaunchEnv')
+    const shortRes = kit.chromeLaunchEnv({ TMPDIR: '/tmp' })
+    assert.equal(shortRes.dir, null)
+    const beforeTmp = process.env.TMPDIR
+    const longRes = kit.chromeLaunchEnv({ TMPDIR: longTmp })
+    try {
+      assert.ok(longRes.dir && Buffer.byteLength(longRes.dir, 'utf8') <= kit.MAX_CHROME_TMPDIR_BYTES, `expected short dir <= ${kit.MAX_CHROME_TMPDIR_BYTES} bytes, got ${longRes.dir}`)
+      assert.equal(longRes.env.TMPDIR, longRes.dir)
+      assert.equal(process.env.TMPDIR, beforeTmp, 'chromeLaunchEnv must not mutate process.env.TMPDIR')
+      assert.ok(existsSync(longRes.dir))
+    } finally {
+      longRes.cleanup()
+    }
+    assert.ok(!existsSync(longRes.dir), 'cleanup() must remove the temporary Chrome dir')
+
+    // End-to-end launch through browsers.chrome() in a child with a 120-char TMPDIR.
+    const r = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { browsers } from './test/kit.mjs'
+const before = process.env.TMPDIR
+const browser = await browsers.chrome()
+try {
+  const page = await browser.newPage()
+  const ok = await page.evaluate(() => 2 + 2)
+  console.log(JSON.stringify({ ok, sameTmp: process.env.TMPDIR === before }))
+} finally {
+  await browser.close()
+}`,
+      ],
+      { cwd: here, env: { ...process.env, TMPDIR: longTmp }, encoding: 'utf8', timeout: 30_000 },
+    )
+    assert.equal(r.status, 0, `expected Chrome to start under 120-char TMPDIR:\nstdout: ${r.stdout}\nstderr: ${r.stderr}`)
+    const out = JSON.parse(r.stdout.trim().split('\n').at(-1))
+    assert.equal(out.ok, 4)
+    assert.equal(out.sameTmp, true)
+  } finally {
+    rmSync(longTmp, { recursive: true, force: true })
+  }
 })
