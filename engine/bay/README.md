@@ -72,7 +72,11 @@ Beside each ZIP are gzip JSON sidecars, each naming its `square`:
 
 - **Buildings.** Outlines come from DataSF, repaired where lidar shows a building the outlines miss. Each square's `audits/<square>.json` records source ids with low lidar coverage and what remained after repair.
 - **Facades.** Near packs carry facade cues in each outline vertex's flags: an eave height, and residential bays, cornice, garage, stoop, awning and fire escape. They are inferred from parcel use, building age, storeys, units, frontage and the ground-floor classifier.
-- **Streets.** Kerbs and flush crossings are class bits on pavement samples. At level 0 the road surface follows the ground in 2.5 cm steps.
+- **Streets.** `bake.py` grows a carriageway out from every DataSF centreline, and paper streets and stair streets have one with no road under it. `street_detail.py` (`carriageway`) keeps road only where an OSM drivable road reaches it, on every pack (the pilot's frozen ones too):
+  - Within half the road's width (1.75 m a lane of the whole road and 3.5 m for parking, at least 7 m) it is always road.
+  - Beyond that it is road where the OSM centreline reaches it through road, kerbs being walls, before a DataSF centreline that runs with no OSM road under it does. It never reaches past the end of an OSM road that no road carries straight on from (at a T, past the road across and 1.5 m), nor more than 6 m beyond half the width.
+  - The rest becomes pavement, or grass where the aerial picture is leafy. Open paving and planting within 15 m of a paper street's DataSF centreline (one that runs where no OSM road does) takes its ground from one smooth profile along the centreline it is nearest. Where its paving climbs more than one in ten it is marked steps (64 on a pavement sample), so the treads run straight across the street; raw ground is never terraced. Along OSM's flights of steps elsewhere (park stairs) the ground rises steadily and never falls back, and they are marked steps too. Nothing within 3 m of a road is marked, so a stepped sidewalk along a road keeps its ramp and a flight's foot is a paved landing with its kerb. The core draws steps unramped, in treads of two cells (20 cm).
+- **Kerbs.** Kerbs and flush crossings are class bits on pavement samples. At level 0 the road surface follows the ground in 2.5 cm steps, except on a flight of steps.
 - **Trees.** Trunks are aligned to the DataSF tree inventory, crown heights reject isolated returns, and the leaf colour comes from NAIP colour and near-infrared.
 - **Fixtures.** Lamps, poles, signs and wires go in each pack's `SFST` trailer. Heights of masts, signs and hydrants are typical values, not measured. A utility span inferred from lidar needs narrow raised returns along it and photo-supported poles at both ends.
 
@@ -129,8 +133,11 @@ It works under `~/.village/engine/bay/450-city-paint/`. Workers survey street wi
 
 ```sh
 ~/.village/engine/bay/venv/bin/python -m unittest discover -s engine/bay -p 'test_*.py'
+node engine/sf/check-carriageway.mjs --dist /path/to/built-sf   # a build of the release (sf/build.mjs --fast --out is enough)
 ```
 
-A change to `bake.py` or `tiles.py` changes tile bytes, so it needs a new release and a panel pass before the pin moves.
+A change to `bake.py`, `street_detail.py` or `tiles.py` changes tile bytes, so it needs a new release and a panel pass before the pin moves.
+
+`check-carriageway.mjs` reads a built release's level-0 tiles through this checkout's core (`npm --prefix engine run core`). It fails where a 40 m square holds 3 or more asphalt samples (every 2 m) steeper than 25% and more than half a road's width and 6 m from an OSM drivable road: the paper-street ramps of #364. It also lists the OSM ways steeper than 35% over 3 m or bumpier than 4 cm, and fails on them with `--strict-grades`; release 28814519 has 472 such ways, so they are listed rather than failed. `npm run check` runs it on `engine/dist-sf` where that build exists. `--line x0,z0,x1,z1` prints the surface every metre along a line.
 
 Both terrain bakes read inland water from the street-detail survey. An OSM multipolygon retains its outer shore and any islands. Eight mapped water features in Golden Gate Park and at the Palace of Fine Arts are retained in `sf-garden-water.json` for older archives of the three survey squares. Each polygon uses the same projected cells as the building footprints. Six still ponds also have measured levels in metres NAVD88. Run `~/.village/engine/bay/venv/bin/python engine/bay/mapped_water.py <inputs-dir>` to reproduce them from retained lidar. Near and distant ground both read these levels.

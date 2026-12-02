@@ -697,6 +697,9 @@ const YARD: u8 = 6;
 const CANOPY: u8 = 8;
 /// In a pack with no outlines (a coarse one, bay/tiles.py): a building stands over this sample.
 const BUILT: u8 = 16;
+/// On a PAVEMENT sample: a flight of OSM's steps (bay/street_detail.py `paths`, #364). Its ground rises steadily and is
+/// left unramped, so its 10 cm cells are level treads. (On a ROAD sample the same bit is a rail.)
+const STEPS: u8 = 64;
 /// Buildings are found by the patch of 12.8 m they reach into, and what stands is summed in patches of 6.4 m.
 const PATCH: i32 = 7;
 const BLOCK: i32 = 6;
@@ -2411,6 +2414,48 @@ impl Pack {
         (self.top[here] != NONE).then(|| self.top[here] as i32)
     }
 
+    /// Whether a ROAD sample lies within `reach` samples of sample `here` (a square round it).
+    fn road_within(&self, here: usize, reach: i32) -> bool {
+        let tw = self.tw as usize;
+        let (i, j) = ((here % tw) as i32, (here / tw) as i32);
+        (-reach..=reach).any(|dj| {
+            let nj = j + dj;
+            nj >= 0 && nj < self.tw && (-reach..=reach).any(|di| {
+                let ni = i + di;
+                ni >= 0 && ni < self.tw && self.class[nj as usize * tw + ni as usize] & 7 == ROAD
+            })
+        })
+    }
+
+    /// The top of a column's ground in whole cells: the nearest, or on a flight of steps the nearest tread of two cells
+    /// (20 cm), so a flight reads as steps and each riser meets a wheel as a kerb (`living.rs` takes a step of a cell
+    /// and a half at once), where risers of one cell let a car crawl up them as up a ramp (#364).
+    fn ground_cells(&self, x: i32, z: i32, ground_height: f32) -> i32 {
+        if self.cell(x, z).is_some_and(|k| self.tread(k)) {
+            (ground_height / 2.0 + 0.5).floor() as i32 * 2
+        } else {
+            (ground_height + 0.5).floor() as i32
+        }
+    }
+
+    /// Whether a column settled as pavement (`class`) is on a flight of steps: its own sample must be a pavement's
+    /// marked STEPS, since a rail's road sample a kerb turns to pavement keeps the same bit.
+    fn steps(&self, x: i32, z: i32, class: u8) -> bool {
+        class & 7 == PAVEMENT && self.cell(x, z).is_some_and(|k| self.tread(k))
+    }
+
+    /// Whether sample `k` is a tread: a pavement's marked STEPS, among steps, with no road within a metre, so the foot of
+    /// every flight is a ramped pavement with its kerb, and a kerb that settles road beside it never meets a tread.
+    fn tread(&self, k: usize) -> bool {
+        let step = |k: usize| self.class[k] & (7 | STEPS) == PAVEMENT | STEPS;
+        let tw = self.tw as usize;
+        let (i, j) = (k % tw, k / tw);
+        // And steps all round it: a lone sample at a flight's edge is paving, not a slab standing out of it.
+        step(k) && i > 0 && j > 0 && i + 1 < tw && j + 1 < tw
+            && [k - tw - 1, k - tw, k - tw + 1, k - 1, k + 1, k + tw - 1, k + tw, k + tw + 1].into_iter().all(step)
+            && !self.road_within(k, 2)
+    }
+
     /// What the ground is at a column, and the colour of its top. Road against pavement is settled between samples,
     /// so a kerb runs straight and not in steps of half a metre.
     fn surface(&self, x: i32, z: i32) -> (u8, u8) {
@@ -2428,13 +2473,19 @@ impl Pack {
         let Some(here) = self.cell(x, z) else { return (GRASS_HERE, 0, None) };
         let (c, tint) = (self.class[here], self.tint[here]);
         let sort = c & 7;
+        // A kerb settles where road meets pavement. It never lays road where the bake has none within a metre, as along
+        // the kerbs of a paper street or a stairway (#364).
+        let kerb_sdf = kerb_sdf.filter(|_| sort != PAVEMENT || self.road_within(here, 2));
+        // A sample settled as another surface keeps its leaves, its building and its paint, but not what only its own
+        // surface means: a kerb (128), and on pavement the steps (64), which on a road would be a rail.
+        let settled = |surface: u8| if surface == sort { c & !7 } else if sort == PAVEMENT { c & !(135 | STEPS) } else { c & !135 };
         // Street kerb override (`ROAD <-> PAVEMENT`) owns the kerb strip (`sdf < 1.0`).
         // Past 1 cell inside the sidewalk (`sdf >= 1.0`) or without a kerb, smooth diagonal
         // `PAVEMENT <-> GRASS_HERE / YARD` plaza/park borders at 10 cm cell precision instead of 50 cm staircases.
         if (sort == ROAD || sort == PAVEMENT) && kerb_sdf.is_some_and(|s| s < 1.0) {
             let sdf = kerb_sdf.unwrap();
             let surface = if sdf < 0.0 { ROAD } else { PAVEMENT };
-            let flags = if surface == sort { c & !7 } else { c & !135 };
+            let flags = settled(surface);
             return (flags | surface, tint, Some(sdf));
         }
         if matches!(sort, PAVEMENT | GRASS_HERE | YARD) && self.tw >= 2 {
@@ -2471,7 +2522,7 @@ impl Pack {
                 } else {
                     GRASS_HERE
                 };
-                let flags = if surface == sort { c & !7 } else { c & !135 };
+                let flags = settled(surface);
                 let out_tint = if surface == YARD && sort != YARD {
                     let (mut best_w, mut best_t) = (-1.0f32, tint);
                     for m in 0..4 {
@@ -2490,7 +2541,7 @@ impl Pack {
         if sort == ROAD || sort == PAVEMENT {
             if let Some(sdf) = kerb_sdf {
                 let surface = if sdf < 0.0 { ROAD } else { PAVEMENT };
-                let flags = if surface == sort { c & !7 } else { c & !135 };
+                let flags = settled(surface);
                 return (flags | surface, tint, Some(sdf));
             }
             let half = self.tstep as f32 / 2.0;
@@ -2507,7 +2558,7 @@ impl Pack {
             );
             let road = a + (b - a) * u + (d0 + (d1 - d0) * u - (a + (b - a) * u)) * v;
             let surface = if road > 0.5 { ROAD } else { PAVEMENT };
-            let flags = if surface == sort { c & !7 } else { c & !135 };
+            let flags = settled(surface);
             return (flags | surface, tint, None);
         }
         (c, tint, None)
@@ -3416,7 +3467,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let p = &packs[pi];
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
-    let g = (ground_height + 0.5).floor() as i32;
+    let g = p.ground_cells(x, z, ground_height);
     let raw_sdf = signed_distance_in_slice(kerbs, x as f32 + 0.5, z as f32 + 0.5);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
@@ -3549,7 +3600,8 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
             Some(t) if t > g + 4 => {
                 let tall = t - g;
                 let ragged = (hash(x >> 2, z >> 2, 7) % 7) as i32;
-                let on_road = class & 7 == ROAD;
+                // Nothing short grows on a road or a flight of steps, and a tree keeps its height over both (#364).
+                let on_road = class & 7 == ROAD || p.steps(x, z, class);
                 match p.trunk(x, z) {
                     Some((_, stem)) if tall >= 28 && heroes.iter().flatten().any(|(h, _, _)|
                         h.sort == heroes::CONSERVATORY && {
@@ -3588,7 +3640,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
         }
         other => other,
     };
-    let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
+    let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
     let curb = if ramped && !bridges.has_deck() {
         kerb_sdf.filter(|&d| d.abs() < 0.78).map(|_| {
@@ -3966,7 +4018,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     };
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
-    let g = (ground_height + 0.5).floor() as i32;
+    let g = p.ground_cells(x, z, ground_height);
     let raw_class = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here]);
     let kerb_eligible = size <= 2 && matches!(raw_class & 7, ROAD | PAVEMENT);
     let need_kerbs = kerb_eligible && (min_y.is_none_or(|y| y <= g + 1) || raw_class & CANOPY != 0);
@@ -4124,7 +4176,8 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
             Some(t) if t > g + 4 => {
                 let tall = t - g;
                 let ragged = (hash(x >> 2, z >> 2, 7) % 7) as i32;
-                let on_road = class & 7 == ROAD;
+                // Nothing short grows on a road or a flight of steps, and a tree keeps its height over both (#364).
+                let on_road = class & 7 == ROAD || p.steps(x, z, class);
                 match p.trunk(x, z) {
                     Some((_, stem)) if tall >= 28 && heroes.iter().flatten().any(|(h, _, _)|
                         h.sort == heroes::CONSERVATORY && {
@@ -4167,7 +4220,8 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     // The ground's top in quarter cells, for the finest cells' ramp (`grade_rows`): a road's, a pavement's (over its
     // kerb, so the kerb keeps its height up a hill) and a bank's, wherever the ground is open to the sky. Only the
     // measured asphalt had it, and every pavement and bank up Nob Hill and Telegraph Hill was a stair of 10 cm (#450).
-    let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !matches!(what, What::In(.., false) | What::Mass(..));
+    // A flight of steps is that stair on purpose (#364).
+    let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, What::In(.., false) | What::Mass(..));
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
     let mut fixtures = p.fixture_spans(x, z, size);
     clear_cables(&mut fixtures, g);
@@ -5585,7 +5639,7 @@ fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     };
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
-    let g = (ground_height + 0.5).floor() as i32;
+    let g = p.ground_cells(x, z, ground_height);
     let mut skybridge_bi: Option<usize> = None;
     if let Some((bi, probe)) = p.building_inside(x, z) {
         let b = &p.buildings[bi];
@@ -5814,6 +5868,16 @@ pub fn top(x: i32, z: i32) -> Kind {
         }
     }
     PACKS.with_borrow(|packs| column(packs, x, z, 1).ground)
+}
+
+/// Where the ground's surface is at a column, in quarter cells (2.5 cm): its graded top (`road_top4`, what a wheel or
+/// a foot meets) where it is graded, else the top of its top cell. What sf/check-carriageway.mjs reads a road's grade
+/// from (#364).
+pub fn surface4(x: i32, z: i32) -> i32 {
+    PACKS.with_borrow(|packs| {
+        let c = column(packs, x, z, 1);
+        c.road_top4.unwrap_or((c.g + 1 + c.kerb) * 4)
+    })
 }
 
 /// Which building a column is in, as a number the same in every pack that holds it (its footprint's corners), or
@@ -6445,6 +6509,54 @@ mod tests {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
         marks()
+    }
+
+    #[test]
+    fn a_kerb_lays_road_only_beside_road() {
+        // The pack's road ends at z 100 and its pavement runs to z 150. A kerb along z 102 settles the road's edge; one
+        // along z 145, as along a paper street, has the bake's road 4.5 m away and lays none (#364).
+        with_pack(|| {
+            assert_eq!(take_kerbs(&[(false, vec![[0, 102], [600, 102]]), (false, vec![[0, 145], [600, 145]])]), 2);
+            let asphalt = |z: i32| (0..600).filter(|&x| material(top(x, z)) == ASPHALT).count();
+            let (edge, paper) = (asphalt(101), (138..145).map(asphalt).sum::<usize>());
+            println!("asphalt columns on pavement: {edge} beside the road's kerb, {paper} beside the far one");
+            assert!(edge > 500, "the kerb along the road's edge lays its road");
+            assert_eq!(paper, 0, "a kerb with no road beside it laid asphalt on the pavement");
+        });
+        KERBS.with_borrow_mut(|k| *k = Kerbs::default());
+    }
+
+    #[test]
+    fn a_flight_of_steps_rises_in_level_treads_of_two_cells() {
+        // The pack's pavement (z 100 to 150) climbs two cells a metre along x. Marked as steps west of x 320, its top goes
+        // up two cells at a time with level treads a metre deep between; east of it the pavement is ramped (#364).
+        let mut b = pack();
+        let class = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+        for j in 20..30 {
+            for i in 0..64 {
+                b[class + j * 128 + i] |= STEPS;
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), room(b.len()), b.len()); }
+        assert_eq!(load(), 1);
+        let flight: Vec<i32> = (5..315).map(|x| surface4(x, 125)).collect();
+        assert!(flight.iter().all(|&y| y % 8 == 0), "a tread between whole pairs of cells");
+        assert!(flight.windows(2).all(|w| w[1] == w[0] || w[1] == w[0] + 8), "each riser two cells up");
+        let risers = flight.windows(2).filter(|w| w[1] != w[0]).count();
+        assert!((29..=32).contains(&risers), "a rise of 62 cells over 31 m makes about 31 risers, not {risers}");
+        assert!((330..600).any(|x| surface4(x, 125) % 4 != 0), "the pavement beyond the flight is ramped");
+        // A kerb 4 cells into the flight settles its first samples as road: road, not a rail of steel.
+        assert_eq!(take_kerbs(&[(false, vec![[0, 104], [600, 104]])]), 1);
+        let settled = (0..315).flat_map(|x| (100..104).map(move |z| (x, z)));
+        let (road, steel) = settled.clone().fold((0, 0), |(r, s), (x, z)| match material(top(x, z)) {
+            ASPHALT => (r + 1, s),
+            STEEL => (r, s + 1),
+            _ => (r, s),
+        });
+        KERBS.with_borrow_mut(|k| *k = Kerbs::default());
+        assert!(road > 1000, "the kerb settles the flight's first samples as road ({road})");
+        assert_eq!(steel, 0, "a step settled as road kept its mark and became a rail");
+        clear();
     }
 
     #[test]
