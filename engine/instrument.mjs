@@ -31,7 +31,9 @@ for (let dy = 0; dy < size[1]; dy++) for (let dz = 0; dz < size[2]; dz++) {
   rows.push(x0, x1, ground + dy, z + dz, which === 'ocarina' && !post ? BLUE : top ? PALE : WOOD)
 }
 const id = `${which ?? 'instrument'}-${Date.now().toString(36).slice(-4)}`
-const made = await post({ edit: [1, rows.length / 5, ...rows], release: [x, ground, z], thing: { id, name: arg('name', which ?? 'instrument'), wish: '', at: [x, ground, z + (size[2] >> 1)], size, facing: 'south' } })
-if (made.status >= 300) { console.error(`the world did not take it: ${made.status} ${made.text}`); process.exit(1) }
+const made = await post({ wait: true, edit: [1, rows.length / 5, ...rows], release: [x, ground, z], thing: { id, name: arg('name', which ?? 'instrument'), wish: '', at: [x, ground, z + (size[2] >> 1)], size, facing: 'south' } })
+let laid = false; try { laid = made.status < 300 && !!JSON.parse(made.text).laid } catch { /* non-JSON reply */ }
+if (!laid) { console.error(`the world did not take it: ${made.status} ${made.text}`); process.exit(1) }
 const voiced = await post({ thing: { id, sounds: given } })
-console.log(voiced.status < 300 ? `${id} stands at ${x}, ${ground}, ${z}: open ${world}/city?shared=1&at=${x / 10},${(ground + 16) / 10},${(z + 30) / 10}&look=0,-10 and press E` : `it stands, but its sounds were not taken: ${voiced.status} ${voiced.text}`)
+if (voiced.status >= 300) { console.error(`it stands, but its sounds were not taken: ${voiced.status} ${voiced.text}`); process.exit(1) }
+console.log(`${id} stands at ${x}, ${ground}, ${z}: open ${world}/city?shared=1&at=${x / 10},${(ground + 16) / 10},${(z + 30) / 10}&look=0,-10 and press E`)

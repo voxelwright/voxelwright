@@ -3679,39 +3679,45 @@ mod tests {
 
     #[test]
     fn performance_16_simultaneous_active_ragdolls_under_1_5ms() {
-        let mut ragdolls: Vec<Ragdoll> = (0..16)
-            .map(|i| {
-                let x = (i % 4) as f32 * 12.0;
-                let z = (i / 4) as f32 * 12.0;
-                let mut r = Ragdoll::standing([x, 0.0, z], (i as f32) * 0.4);
-                if i % 4 == 3 {
-                    // Mix in some tumbling ragdolls alongside active standing ones.
-                    r.set_mode(RagdollMode::FullRagdoll);
-                    r.bones[BoneId::Chest.index()].vel = [10.0, 5.0, -8.0];
-                }
-                r
-            })
-            .collect();
+        let make = || -> Vec<Ragdoll> {
+            (0..16)
+                .map(|i| {
+                    let x = (i % 4) as f32 * 12.0;
+                    let z = (i / 4) as f32 * 12.0;
+                    let mut r = Ragdoll::standing([x, 0.0, z], (i as f32) * 0.4);
+                    if i % 4 == 3 {
+                        // Mix in some tumbling ragdolls alongside active standing ones.
+                        r.set_mode(RagdollMode::FullRagdoll);
+                        r.bones[BoneId::Chest.index()].vel = [10.0, 5.0, -8.0];
+                    }
+                    r
+                })
+                .collect()
+        };
 
         let dt = 1.0 / 120.0;
-        // Warmup 10 ticks.
-        for _ in 0..10 {
-            for r in &mut ragdolls {
-                r.step(dt, flat_floor);
-            }
-        }
-
         const TICKS: usize = 60;
-        let began = Instant::now();
-        for _ in 0..TICKS {
-            for r in &mut ragdolls {
-                r.step(dt, flat_floor);
+        // Best of five runs from the same start, as melee.rs and nav/mod.rs time theirs: one run judged alone fails
+        // when `cargo test --release` has every core busy (#374). Each run is the same work: warm 10 ticks, time 60.
+        let mut per_tick_ms = f64::INFINITY;
+        let mut ragdolls: Vec<Ragdoll> = Vec::new();
+        for _ in 0..5 {
+            ragdolls = make();
+            for _ in 0..10 {
+                for r in &mut ragdolls {
+                    r.step(dt, flat_floor);
+                }
             }
+            let began = Instant::now();
+            for _ in 0..TICKS {
+                for r in &mut ragdolls {
+                    r.step(dt, flat_floor);
+                }
+            }
+            per_tick_ms = per_tick_ms.min(began.elapsed().as_secs_f64() * 1000.0 / TICKS as f64);
         }
-        let total_ms = began.elapsed().as_secs_f64() * 1000.0;
-        let per_tick_ms = total_ms / TICKS as f64;
         eprintln!(
-            "ragdoll_perf: 16 active ragdolls @ 120 Hz = {:.3} ms/tick ({:.1} us/ragdoll)",
+            "ragdoll_perf: 16 active ragdolls @ 120 Hz = {:.3} ms/tick ({:.1} us/ragdoll), best of 5",
             per_tick_ms,
             per_tick_ms * 1000.0 / 16.0
         );

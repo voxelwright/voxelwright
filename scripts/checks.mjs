@@ -25,7 +25,7 @@ export const CHECKS = [
   // Static
   { name: 'skills', cwd: 'home', run: ['node', '../scripts/skills.mjs', 'check'], seconds: 1 },
   { name: 'docs', cwd: 'home', run: ['node', '../scripts/docs.mjs'], seconds: 4 },
-  { name: 'docs-mentions', cwd: 'home', run: ['node', '--test', '../scripts/doc-mentions.test.mjs', '../scripts/doc-coverage.test.mjs', '../scripts/skills.test.mjs'], seconds: 1 },
+  { name: 'docs-mentions', cwd: 'home', run: ['node', '--test', '../scripts/doc-mentions.test.mjs', '../scripts/doc-coverage.test.mjs', '../scripts/skills.test.mjs', '../scripts/checks.test.mjs'], seconds: 1 },
   { name: 'docs-coverage', cwd: 'home', run: ['node', '../scripts/doc-coverage.mjs'], seconds: 2 },
   { name: 'docs-site', cwd: 'home', run: ['node', '../scripts/mint.mjs'], seconds: 30 },
   { name: 'hygiene', cwd: 'home', run: ['node', '--test', '../scripts/hygiene.test.mjs'], seconds: 5 },
@@ -53,6 +53,7 @@ export const CHECKS = [
   { name: 'route-inside', cwd: 'home', run: ['node', 'scripts/check-route-inside.mjs'], seconds: 20 },
   { name: 'engine-no-page', cwd: 'home', run: ['node', 'scripts/check-engine-no-page.mjs'], seconds: 20 },
   { name: 'sf-carriageway', cwd: 'engine', run: ['node', 'sf/check-carriageway.mjs'], needsFile: 'engine/dist-sf/sf/current.json', local: 'reads the built SF release (engine/dist-sf, 6 GB, not in git) through engine/page/core.wasm (npm --prefix engine run core)', seconds: 90 },
+  { name: 'sf-steps', cwd: 'engine', run: ['node', 'sf/check-steps.mjs'], needsFile: 'engine/dist-sf/sf/current.json', local: 'reads the built SF release (engine/dist-sf, 6 GB, not in git) through engine/page/core.wasm (npm --prefix engine run core)', seconds: 5 },
 
   // The street (#118): its world process and page
   { name: 'voxels', cwd: 'home', run: ['node', 'scripts/check-voxels.mjs', '300'], seconds: 20 },
@@ -102,3 +103,21 @@ export const CHECKS = [
   { name: 'theme-ask', cwd: 'home', run: ['node', 'scripts/check-theme-ask.mjs', '--dev={dev}', '--host={host}'], local: SOFTWARE_GL, seconds: 60 },
   { name: 'villager', cwd: 'home', run: ['node', 'scripts/check-villager.mjs', '--dev={dev}', '--host={host}'], local: SOFTWARE_GL, seconds: 60 },
 ]
+
+const FAIL_LINE = /^\s*(FAIL\b|not ok\b|✖|✗|AssertionError\b|(?:[A-Z]\w*)?Error:)|\berror TS\d+:/
+
+/**
+ * Excerpt a failed check's output for the terminal/CI log: always include the tail, and prepend
+ * the first failing lines when they fell above the tail (e.g. a check that prints many PASS lines
+ * after one FAIL).
+ */
+export function failureExcerpt(output, { tail = 15, fails = 10 } = {}) {
+  const lines = output.trimEnd().split('\n')
+  const tailStart = Math.max(0, lines.length - tail)
+  const tailLines = lines.slice(tailStart)
+  const earlierFails = lines.slice(0, tailStart).filter((l) => FAIL_LINE.test(l))
+  if (!earlierFails.length) return tailLines.join('\n')
+  const shown = earlierFails.slice(0, fails)
+  const more = earlierFails.length - shown.length
+  return [...shown, ...(more ? [`... (${more} more failing line${more === 1 ? '' : 's'})`] : []), '--- tail ---', ...tailLines].join('\n')
+}

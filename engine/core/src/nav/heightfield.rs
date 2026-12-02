@@ -299,7 +299,7 @@ pub fn classify_transition<S: VoxelSource>(
 /// - `y_hi + 7..=y_hi + 10` -> `2` (waist bar -> `MOVE_VAULT`)
 /// - `y_hi + 3..=y_hi + 6` -> `1` (knee bar -> `MOVE_VAULT`)
 #[inline]
-fn probe_barrier_dense(mut is_solid: impl FnMut(i32) -> bool, y_hi: i32) -> u8 {
+pub(crate) fn probe_barrier_dense(mut is_solid: impl FnMut(i32) -> bool, y_hi: i32) -> u8 {
     for dy in 11..AGENT_TALL {
         if is_solid(y_hi + dy) {
             return 3;

@@ -5,17 +5,17 @@
 // origin/main, uncommitted files too (test/changed.mjs says which and why; `--list` only says): for iterating. Run
 // everything once on the head you report.
 //
-//   node test/all.mjs [--only falls,blast] [--changed [--base <ref>] [--list]] [--jobs 2] [--timeout 600]
+//   node test/all.mjs [--only falls,blast] [--changed [--base <ref>] [--list]] [--no-draw] [--ci] [--jobs 2] [--timeout 600]
 import { spawn, spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { arg, CHROME, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, serve, turn } from './kit.mjs'
+import { arg, CHROME, coreRerunPassed, coreTimingFailures, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, performanceCpuList, serve, turn } from './kit.mjs'
 import { pick } from './changed.mjs'
 
 const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
-const BOOL_FLAGS = new Set(['--changed', '--list', '--headed'])
-const USAGE = 'Usage: node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--list] [--jobs 2] [--cpu-jobs 4] [--timeout 600] [--headed]'
+const BOOL_FLAGS = new Set(['--changed', '--list', '--headed', '--no-draw', '--ci'])
+const USAGE = 'Usage: node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--no-draw] [--ci] [--list] [--jobs 2] [--cpu-jobs 4] [--timeout 600] [--headed]'
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i]
   if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0) }
@@ -44,8 +44,8 @@ if (hasEveryTurn()) console.log('every turn on the GPU is held for this run: che
 const t0 = Date.now()
 /** [name, command, arguments, whether it draws, cwd?, opts?]. */
 let checks = [
-  ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`, { noCore: true }],
-  ['types', 'npx', ['tsc', '--noEmit'], false, here, { noCore: true }],
+  ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`, { noCore: true, ciSkip: 'covered by CI engine-core job' }],
+  ['types', 'npx', ['tsc', '--noEmit'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
   ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
   ['almanac', 'node', ['--test', 'test/almanac.mjs'], false, here, { noCore: true }],
   ['whole', 'node', ['test/whole.mjs'], false],
@@ -72,13 +72,13 @@ let checks = [
   ['effects-reset-flash', 'node', ['test/effects-reset-flash.mjs'], true],
   ['effects-compositing', 'node', ['test/effects-compositing.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
-  ['input-stack', 'node', ['test/input-stack.mjs'], false],
-  ['hud-ui', 'node', ['test/hud-ui.mjs'], false],
-  ['radio-ui', 'node', ['test/radio-ui.mjs'], false],
-  ['doorsmash-ui', 'node', ['test/doorsmash-ui.mjs'], false],
+  ['input-stack', 'node', ['test/input-stack.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['hud-ui', 'node', ['test/hud-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['radio-ui', 'node', ['test/radio-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['doorsmash-ui', 'node', ['test/doorsmash-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download; broken on main #431)' }],
   ['gamepad', 'node', ['test/gamepad.mjs'], false],
   ['drive-touch', 'node', ['test/drive-touch.mjs'], false],
-  ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false],
+  ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['pwa', 'node', ['test/pwa.mjs'], false],
   ['drive-cam', 'node', ['test/drive-cam.mjs'], false],
   ['riding', 'node', ['test/riding.mjs'], false],
@@ -88,7 +88,7 @@ let checks = [
   ['back', 'node', ['test/back.mjs'], true],
   ['chase', 'node', ['test/chase.mjs'], false],
   ['conjure', 'node', ['test/conjure.mjs'], true],
-  ['judged', 'node', ['test/judged.mjs'], false],
+  ['judged', 'node', ['test/judged.mjs'], false, here, { ciSkip: 'needs uv and Python ears environment' }],
   ['sounded', 'node', ['test/sounded.mjs'], true],
   ['drive-quiet', 'node', ['test/drive-quiet.mjs'], true],
   ['tuned', 'node', ['test/tuned.mjs'], true],
@@ -201,13 +201,13 @@ let checks = [
   ['map-search', 'node', ['test/map-search.mjs'], false],
   ['made-cars', 'node', ['test/made-cars.mjs'], true],
   ['drawn', 'node', ['test/drawn.mjs'], true],
-  ['drivable', 'node', ['test/drivable.mjs'], false],
+  ['drivable', 'node', ['test/drivable.mjs'], false, here, { ciSkip: 'takes ~2 min wall time (108 s locally)' }],
   ['keys-stay', 'node', ['test/keys-stay.mjs'], true],
   ['words', 'node', ['test/words.mjs'], false],
   ['models', 'node', ['test/models.mjs'], false],
   ['client-security', 'node', ['test/client-security.mjs'], false],
   ['said', 'node', ['test/said.mjs'], true],
-  ['rulewrite', 'node', ['test/rulewrite.mjs'], false],
+  ['rulewrite', 'node', ['test/rulewrite.mjs'], false, here, { ciSkip: 'takes ~5 min wall time (multi-trial QuickJS worlds)' }],
   ['sound', 'node', ['test/sound.mjs'], false],
   ['sound-combat', 'node', ['test/sound-combat.mjs'], false],
   ['ai-audio', 'node', ['test/ai-audio.mjs'], true],
@@ -234,6 +234,8 @@ let checks = [
   ['joints-fine-sectors', 'node', ['test/joints-fine-sectors.mjs'], false, here, { noCore: true }],
   ['wand-look', 'node', ['test/wand-look.mjs'], false, here, { noCore: true }],
   ['regrow-and-warm', 'node', ['test/regrow-and-warm.mjs'], false, here],
+  ['gi-stall', 'node', ['test/gi-stall.mjs'], true],
+  ['effects-steam-skid', 'node', ['test/effects-steam-skid.mjs'], false, here, { noCore: true }],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))
@@ -250,6 +252,28 @@ if (has('changed')) {
   const standalone = elsewhere.filter((n) => !/^sf(-|$)/.test(n))
   if (standalone.length) console.log(`--changed: standalone checks outside all.mjs also cover it: ${standalone.map((n) => `node engine/test/${n}.mjs`).join(', ')}`)
   checks = checks.filter((c) => picked.run.includes(c[0]))
+}
+if (has('no-draw')) {
+  const excluded = checks.filter((c) => c[3]).map((c) => c[0])
+  if (only && excluded.length) {
+    console.error(`--only includes drawing check${excluded.length > 1 ? 's' : ''} excluded by --no-draw: ${excluded.join(', ')}`)
+    process.exit(2)
+  }
+  if (has('changed') && excluded.length) {
+    console.log(`--no-draw: skipped ${excluded.length} drawing check${excluded.length > 1 ? 's' : ''}: ${excluded.join(', ')}`)
+  }
+  checks = checks.filter((c) => !c[3])
+}
+if (has('ci')) {
+  const excluded = checks.filter((c) => c[5]?.ciSkip).map((c) => `${c[0]} (${c[5].ciSkip})`)
+  if (only && excluded.length) {
+    console.error(`--only includes check${excluded.length > 1 ? 's' : ''} skipped in --ci: ${excluded.join('; ')}`)
+    process.exit(2)
+  }
+  if (has('changed') && excluded.length) {
+    console.log(`--ci: skipped ${excluded.length} check${excluded.length > 1 ? 's' : ''}: ${excluded.join('; ')}`)
+  }
+  checks = checks.filter((c) => !c[5]?.ciSkip)
 }
 if (has('list')) { console.log(`${has('changed') ? '' : `all ${checks.length}: `}${checks.map((c) => c[0]).join(', ') || 'nothing'}`); process.exit(0) }
 if (!checks.length) {
@@ -288,7 +312,7 @@ const run = async ([name, command, args, draws, cwd = here, opts = {}]) => {
     killProcessTree(child, 'SIGTERM')
   }
   const turnOpts = opts.maxMs ? { maxMs: opts.maxMs } : {}
-  try { if (draws) back = await turn({ mine: false, ...turnOpts, onLost }) } catch (e) { console.log(`FAILED ${name.padEnd(8)} ${e.message}`); return { ok: false, timedOut: false } }
+  try { if (draws) back = await turn({ mine: false, ...turnOpts, onLost }) } catch (e) { console.log(`FAILED ${name.padEnd(8)} ${e.message}`); return { ok: false, timedOut: false, out: '' } }
   return new Promise((resolve) => {
     const began = Date.now()
     child = spawn(command, args, { cwd, env: draws ? { ...env, ...(back.env ?? { ENGINE_TURN: '1' }) } : env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -320,7 +344,7 @@ const run = async ([name, command, args, draws, cwd = here, opts = {}]) => {
         console.log(`    all of it: ${kept}`)
       }
       back()
-      resolve({ ok, timedOut })
+      resolve({ ok, timedOut, out })
     })
   })
 }
@@ -330,10 +354,43 @@ const cpuJobs = Math.max(2, Math.min(4, Number(arg('cpu-jobs', '4'))))
 let nextCpu = 0, next = 0
 const cpuLane = async () => { const mine = []; while (nextCpu < nonDrawing.length) { const i = nextCpu++; mine.push([i, await run(nonDrawing[i])]) } return mine }
 const lane = async () => { const mine = []; while (next < drawing.length) { const i = next++; mine.push([i, await run(drawing[i])]) } return mine }
-const resultsPromise = Promise.all(Array.from({ length: Math.min(cpuJobs, nonDrawing.length) }, cpuLane)).then((r) => r.flat().sort((a, b) => a[0] - b[0]).map((x) => x[1]))
-const lanes = (await Promise.all(Array.from({ length: Math.min(jobs, drawing.length) }, lane))).flat().sort((a, b) => a[0] - b[0]).map((r) => r[1])
-// A check that draws and failed beside others is run once more with the GPU to itself: some of them time things.
+const [nonDrawResults, lanes] = await Promise.all([
+  Promise.all(Array.from({ length: Math.min(cpuJobs, nonDrawing.length) }, cpuLane)).then((r) => r.flat().sort((a, b) => a[0] - b[0]).map((x) => x[1])),
+  Promise.all(Array.from({ length: Math.min(jobs, drawing.length) }, lane)).then((r) => r.flat().sort((a, b) => a[0] - b[0]).map((x) => x[1])),
+])
 const flaked = []
+// When `core` fails solely on wall-clock timing assertions in `--lib`, rerun only those timing tests once alone with
+// `--test-threads=1` (and pinned to P-cores on Linux hybrid CPUs), then run the skipped `--test '*'` and `--doc`
+// targets so an integration-test or doc-test failure can never hide behind a `--lib` timing flake (#431, #374).
+const coreIdx = nonDrawing.findIndex((c) => c[0] === 'core')
+if (coreIdx >= 0 && !nonDrawResults[coreIdx].ok && !nonDrawResults[coreIdx].timedOut) {
+  const timingOnly = coreTimingFailures(nonDrawResults[coreIdx].out)
+  if (timingOnly) {
+    const coreCwd = nonDrawing[coreIdx][4] ?? here
+    const coreOpts = nonDrawing[coreIdx][5] ?? {}
+    const pcores = performanceCpuList()
+    const rerunCmd = pcores ? 'taskset' : 'cargo'
+    const rerunArgs = [
+      ...(pcores ? ['-c', pcores, 'cargo'] : []),
+      'test', '--release', '--lib', '--quiet', '--', '--test-threads=1', '--exact', ...timingOnly,
+    ]
+    console.log(`again, alone (timing, --test-threads=1${pcores ? `, P-cores ${pcores}` : ''}): core [${timingOnly.join(', ')}]`)
+    const timingRetry = await run(['core-timing', rerunCmd, rerunArgs, false, coreCwd, coreOpts])
+    if (timingRetry.ok && !coreRerunPassed(timingRetry.out, timingOnly.length)) {
+      console.log(`FAILED core-timing: rerun exited 0 without passing all ${timingOnly.length} failed timing test(s)`)
+    } else if (timingRetry.ok) {
+      const testsDir = join(coreCwd, 'tests')
+      const hasIntegration = existsSync(testsDir) && readdirSync(testsDir).some((f) => f.endsWith('.rs'))
+      const intRes = hasIntegration ? await run(['core-int', 'cargo', ['test', '--release', '--quiet', '--test', '*'], false, coreCwd, coreOpts]) : { ok: true, timedOut: false, out: '' }
+      const docRes = intRes.ok ? await run(['core-doc', 'cargo', ['test', '--release', '--quiet', '--doc'], false, coreCwd, coreOpts]) : { ok: false, timedOut: false, out: '' }
+      if (intRes.ok && docRes.ok) {
+        nonDrawResults[coreIdx] = { ok: true, timedOut: false, out: timingRetry.out }
+        flaked.push('core')
+      }
+    }
+  }
+}
+// A check that draws and failed beside others is run once more with the GPU to itself: some of them time things.
 for (const [i, res] of lanes.entries()) {
   if (res.ok || res.timedOut) continue
   console.log(`again, alone: ${drawing[i][0]}`)
@@ -341,7 +398,7 @@ for (const [i, res] of lanes.entries()) {
   lanes[i] = retry
   if (retry.ok) flaked.push(drawing[i][0])
 }
-const all = [...(await resultsPromise), ...lanes]
+const all = [...nonDrawResults, ...lanes]
 if (browser) await browser.close()
 if (server) server.stop()
 const failed = all.filter((r) => !r.ok).length

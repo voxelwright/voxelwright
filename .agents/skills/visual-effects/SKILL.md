@@ -166,7 +166,7 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
     shake that jitters like noise; aim thrown off by a shake that moves the view. *Spot:* repeated full-screen
     `white`, `blaze` or `ink`; shake from `Math.random()`. *Does not apply:* tiny flashes under the area limit.
 
-17. **Name what runs.** `createGpuParticles`, the tracks' light spills, the `hole` effect, cleave's
+17. **Name what runs.** `createGpuParticles`, the `hole` effect, cleave's
     `shake` and `exportBitmask` are unused by the page (some only by tests); comments claim puffs skip TAA. *Broken:*
     builders extend dead code or tune for behaviour that is not there. *Spot:* find the call site of anything a
     comment promises. *Does not apply:* code marked as not wired.

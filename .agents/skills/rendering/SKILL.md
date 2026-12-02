@@ -35,7 +35,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 ## Our ground truth (detail in references/facts.md)
 
 - **Units.** 1 cell = 10 cm. San Francisco is near x 516,000, z 664,000 cells, where an f32 is up to 0.0625 cells apart.
-  The march is anchor-relative (`floor(eye / 64) * 64` subtracted in f64); `gi.ts`, `fog.ts`, `froxel-fog.ts`,
+  The march is anchor-relative (`floor(eye / 64) * 64` subtracted in f64); `gi.ts` subtracts a whole-period trace base in f64 and marches its clipmap DDA relative to each cascade origin (#397/#407); `fog.ts`, `froxel-fog.ts`,
   `storefront-signs.ts` and `dynamic-shadows.ts` still send absolute f32 positions.
 - **Depth.** `depth24plus`, standard (not reversed) Z, `NEAR = 1`, `FAR = 100000` cells. Only `far.ts` keeps a
   reversed-Z `depth32float`. A 24-bit step at distance d is about d² × 6e-8 cells: 0.06 cells at 100 m, 1.5 cells at
@@ -76,9 +76,10 @@ our code where it is wrong and change this file. What does not bend: float spaci
    and every subtraction, depth reconstruction and shadow lookup on top of that loses more. *Broken:* shadows and
    GI that swim or step as the eye moves in San Francisco but not at the origin; edges that crawl; reprojection that
    never quite agrees, so history is rejected or ghosts. *Spot:* `view.eye`, `pos` or a body transform written into a
-   `Float32Array` without the anchor subtracted in f64 first (`gi.ts` `traceF32`, `fog.ts`, `dynamic-shadows.ts`);
-   and any epsilon or nudge added to such a position: `gi.ts` `traceClipmapDDA` steps past a boundary by
-   `s * 0.002` = 0.016 cells, under the 0.0625-cell spacing, so rays stall there (#407). *Does not apply:*
+   `Float32Array` without the anchor subtracted in f64 first (`fog.ts`, `dynamic-shadows.ts`);
+   and any epsilon or nudge added to such a position (`gi.ts` `traceClipmapDDA` stepped past a boundary by
+   `s * 0.002` = 0.016 cells in absolute f32, under the 0.0625-cell spacing, stalling −x/−z rays in San Francisco
+   until #397/#407 moved the DDA relative to each cascade origin and subtracted a whole-period `traceBase` in f64). *Does not apply:*
    directions, and quantities whose error and whose every epsilon are far above the spacing; check the epsilons, not
    only the cell size. Same root as #321 on the physics side.
    The converse is the same rule: anything that must stay fixed to the world (noise, ripples, glints, hashes, a

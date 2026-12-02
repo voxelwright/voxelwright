@@ -897,7 +897,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     })
 
     // NPC Workers behind the counter (yaw 0 faces -z toward customers at the entrance).
-    // Keep worker-cook clearly separated from worker-main (>= 1.25 m) so narrow rooms never stack them (#304).
+    // Keep worker-cook clearly separated from worker-main (>= 1.25 m) while staying in the kitchen aisle clear of back-wall fixtures (#304, #431).
     const mainWorkerX = mx(counterXRaw)
     const mainWorkerZ = counterZ + 0.80
     npcs.push({ id: 'worker-main', role: 'worker', x: mainWorkerX, z: mainWorkerZ, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
@@ -910,7 +910,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
         else if (rightCand <= widthM - 1.15) cookXRaw = rightCand
       }
       const cookX = mx(cookXRaw)
-      const cookZ = Math.min(depthM - 1.05, counterZ + 1.10)
+      const cookZ = Math.min(depthM - 1.05, counterZ + 0.86)
       if (Math.hypot(cookX - mainWorkerX, cookZ - mainWorkerZ) >= 1.10) {
         npcs.push({ id: 'worker-cook', role: 'worker', x: cookX, z: cookZ, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
       }
@@ -949,17 +949,31 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     style: { bg: '#111827', ink: '#6ee7b7', accent: '#10b981', trim: '#064e3b', font: 'bold', glow: true },
   })
 
-  // Guarantee pairwise NPC separation (>= 0.80 m) in every synthesized blueprint (#304).
+  // Guarantee pairwise NPC separation (>= 0.80 m) and solid-module clearance for standing NPCs (#304, #431).
+  const kit = getInteriorModuleKit()
+  const npcPad = 0.30
+  const solidBoxes = modules.flatMap((m) => {
+    const asset = kit[m.kind]
+    if (!asset?.solid) return []
+    const rot = Math.abs(Math.sin(m.yaw ?? 0)) > 0.5
+    const hx = m.collider ? m.collider[0] : (rot ? asset.halfZ : asset.halfX)
+    const hz = m.collider ? m.collider[1] : (rot ? asset.halfX : asset.halfZ)
+    return [{ x0: m.x - hx, x1: m.x + hx, z0: m.z - hz, z1: m.z + hz }]
+  })
+  const hitsSolid = (cx: number, cz: number) =>
+    solidBoxes.some((b) => cx + npcPad > b.x0 && cx - npcPad < b.x1 && cz + npcPad > b.z0 && cz - npcPad < b.z1)
   const spacedNpcs: InteriorNpcPlacement[] = []
   for (const n of npcs) {
     let nx = n.x, nz = n.z
+    const standing = n.role !== 'patron_sit'
     const tooClose = (cx: number, cz: number) => spacedNpcs.some((o) => Math.hypot(cx - o.x, cz - o.z) < 0.80)
-    if (tooClose(nx, nz)) {
+    const blocked = (cx: number, cz: number) => tooClose(cx, cz) || (standing && hitsSolid(cx, cz))
+    if (blocked(nx, nz)) {
       let placed = false
-      for (const [dx, dz] of [[0.9, 0], [-0.9, 0], [0, -0.9], [0, 0.9], [1.2, -0.6], [-1.2, -0.6]] as const) {
+      for (const [dx, dz] of [[0, -0.24], [0.9, 0], [-0.9, 0], [0, -0.9], [0, 0.9], [1.2, -0.6], [-1.2, -0.6]] as const) {
         const cx = Math.max(0.75, Math.min(widthM - 0.75, nx + dx))
         const cz = Math.max(1.4, Math.min(depthM - 0.75, nz + dz))
-        if (!tooClose(cx, cz)) { nx = cx; nz = cz; placed = true; break }
+        if (!blocked(cx, cz)) { nx = cx; nz = cz; placed = true; break }
       }
       if (!placed) continue
     }
