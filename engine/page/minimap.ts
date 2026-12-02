@@ -823,6 +823,10 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   font-size: 13px;
   text-align: center;
 }
+#world-map.entry-pick :is(.wm-places, .wm-cat-strip) {
+  padding-inline-end: 18px;
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+}
 @media (min-width: 681px) and (min-height: 481px) and (pointer: fine) {
   #world-map.entry-pick .wm-route-card {
     position: fixed;
@@ -1030,10 +1034,6 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   #world-map .wm-hover-pill { display: none; }
   #world-map.search-open .wm-dock { display: none; }
   #world-map.entry-pick:not(.search-open) .wm-cat-strip { display: none; }
-  #world-map.entry-pick .wm-places {
-    padding-inline-end: 18px;
-    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
-  }
   #world-map.search-open .wm-search {
     position: fixed;
     left: max(8px, env(safe-area-inset-left));
