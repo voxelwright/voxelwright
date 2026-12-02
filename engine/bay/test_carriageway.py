@@ -98,10 +98,9 @@ def grey_zip(tw):
 class CarriagewayKept(unittest.TestCase):
     def test_closed_carriageway_stays_road(self):
         g = build_graph({"1": (MARKET, [(E0, N), (E1, N)])})
-        (x0, z), (x1, _) = g["closed"][0]["line"]
-        x0, x1 = min(x0, x1), max(x0, x1)
-        mid = (x0 + x1) // 2
-        sq = FakeSquare(mid - 500, z - 500)
+        # The tile from the street's own coordinates, not from the graph, so a graph without Market fails on demotion.
+        (x0, z), (x1, _) = (street_graph.cells(*lonlat(e, N)) for e in (E0, E1))
+        sq = FakeSquare((x0 + x1) // 2 - 500, z - 500)
         stats = Counter()
         carriageway(sq, grey_zip(sq.h[9]), g, stats)
         # Within its half width (4 lanes: 10.5 m less half a metre) Market Street is road, not pavement.

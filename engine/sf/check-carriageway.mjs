@@ -56,7 +56,8 @@ const size = level0.size
 const segments = new Map()
 for (const name of Object.keys(manifest.graph)) {
   const graph = JSON.parse(readFileSync(join(release, manifest.graph[name].path), 'utf8'))
-  for (const r of graph.roads) {
+  // Carriageways closed to cars (`closed`, #580: busways, car-free Market Street) are roads here too; older releases have none.
+  for (const r of [...graph.roads, ...(graph.closed ?? [])]) {
     const way = r.id.split('/')[0], ends = r.nodes[0] < r.nodes[1] ? [0, 1] : [1, 0]
     const key = `${way}/${r.nodes[ends[0]]}/${r.nodes[ends[1]]}`
     const had = segments.get(key)
