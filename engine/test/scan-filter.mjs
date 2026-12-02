@@ -7,7 +7,10 @@ import { join } from 'node:path'
 import { here } from './kit.mjs'
 import { listInbox, saveFeedback, saveSession } from '../inbox.mjs'
 import { isFaultInjectionSession, scanInbox } from '../scan.mjs'
-import { createRecorder } from '../page/recorder.ts'
+import { createRecorder, formatConsoleArg, CRASH_STORAGE_KEY } from '../page/recorder.ts'
+import { pushGpuFault } from '../probe/gpu.ts'
+import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
+import { ground as bayGround, hold as bayHold, tally as bayTally, tile as bayTile } from '../page/bay.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -165,6 +168,188 @@ try {
   check(cliIncluded.status === 0 && cliIncludedJson.totals?.sessionCount === 2 && cliIncludedJson.totals?.skippedFaultInjectionSessions === 0, 'CLI scan.mjs --include-fault-injection includes tagged sessions')
 } finally {
   rmSync(inboxDir, { recursive: true, force: true })
+}
+
+// 4. Trace failure reporting regressions (#392)
+{
+  const memStore = new Map()
+  const storage = {
+    getItem: (k) => (memStore.has(k) ? memStore.get(k) : null),
+    setItem: (k, v) => { memStore.set(k, String(v)) },
+    removeItem: (k) => { memStore.delete(k) },
+  }
+  const gpuFaults = []
+  const gpuCounts = new Map()
+  const mendState = {
+    movers: 0,
+    makers: 0,
+    shadows: 0,
+    smoothers: 0,
+    makerFailure: null,
+    moverFailure: null,
+    shadowReason: '',
+    smootherReason: '',
+  }
+  let fakeTileFails = 0
+  let fakeTileErr = ''
+  const baseDeps = () => ({
+    build: 'unit', localRealm: null, bay: false,
+    env: () => ({}), release: async () => null, gpuFaults: () => gpuFaults,
+    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
+    pose: { x: 10, y: 12, z: 10, yaw: 0, pitch: 0 },
+    fov: () => 70,
+    view: () => ({ eye: [100, 120, 100], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pick: async () => null },
+    me: { on: false, feet: null, aloft: false, canopy: false },
+    alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 10, poolWords: 100, full: 0, crashed: mendState.makers }),
+    mended: () => ({ ...mendState }),
+    tileFails: () => fakeTileFails,
+    tileLastError: () => fakeTileErr,
+    perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 0.75, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 0,
+    groundAt: () => 0, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'Market St',
+    endpointBase: null,
+    storage,
+    crashBlackbox: true,
+  })
+
+  const rec = createRecorder(baseDeps())
+
+  // 4a. Per-frame GPU error deduplication & cooldown prevents event-ring flooding (#392)
+  for (let i = 0; i < 400; i++) pushGpuFault(gpuFaults, gpuCounts, 'error: bad bindGroup')
+  rec.frame(0.016, 16, 1000)
+  const gpuEvents = rec.events.filter((e) => e.kind === 'gpu_fault')
+  const gpuAnoms = rec.anomalies.filter((a) => a.kind === 'gpu_fault')
+  check(gpuFaults.length === 1 && gpuFaults[0] === 'error: bad bindGroup (x400)' && gpuEvents.length === 1 && gpuAnoms.length === 1, `per-frame GPU errors collapse to 1 fault with repeat count and 1 event (${gpuFaults[0]}, events=${gpuEvents.length})`)
+
+  // 4b. Frame errors preserve stacks and record every distinct message (#392)
+  const err1 = new Error('first frame trap')
+  const err2 = new Error('second frame trap')
+  rec.error(err1, 'frame')
+  rec.error(err1, 'frame') // duplicate within cooldown must not flood
+  rec.error(err2, 'frame')
+  const rtAnoms = rec.anomalies.filter((a) => a.kind === 'runtime_error')
+  check(
+    rtAnoms.length === 2 &&
+    rtAnoms[0].detail.message === 'first frame trap' && typeof rtAnoms[0].detail.stack === 'string' && rtAnoms[0].detail.stack.includes('first frame trap') &&
+    rtAnoms[1].detail.message === 'second frame trap' && typeof rtAnoms[1].detail.stack === 'string' && rtAnoms[1].detail.stack.includes('second frame trap'),
+    `recorder.error records each distinct frame error with stack and throttles repeats (count=${rtAnoms.length})`,
+  )
+  const formattedErr = formatConsoleArg(new Error('console stack check'))
+  check(formattedErr.includes('console stack check') && formattedErr.includes('\n'), 'formatConsoleArg preserves Error stack frames')
+
+  // 4c. Maker, mover, shadow, and smoother losses reach worker_lost with structured detail (#392)
+  mendState.makers = 1
+  mendState.makerFailure = { cause: 'failed', message: 'RuntimeError: unreachable', stack: 'RuntimeError: unreachable\n  at wasm://core:1:2', level: 0, sx: 12, sz: -4 }
+  mendState.movers = 1
+  mendState.moverFailure = { cause: 'failed', message: 'OOM in mover', stack: 'Error: OOM in mover\n  at bodies_advance' }
+  mendState.shadows = 1
+  mendState.shadowReason = 'shadow silent (11000 ms)'
+  mendState.smoothers = 1
+  mendState.smootherReason = 'streetfaces worker error: crash'
+  fakeTileFails = 1
+  fakeTileErr = '/tiles/0/1_2.bay: size mismatch (got 10, expected 64)'
+  rec.frame(0.016, 16, 1500)
+  const workerAnoms = rec.anomalies.filter((a) => a.kind === 'worker_lost')
+  const makerAnom = workerAnoms.find((a) => a.detail.which === 'maker')
+  const moverAnom = workerAnoms.find((a) => a.detail.which === 'mover')
+  const shadowAnom = workerAnoms.find((a) => a.detail.which === 'shadow')
+  const smootherAnom = workerAnoms.find((a) => a.detail.which === 'smoother')
+  const tileAnom = rec.anomalies.find((a) => a.kind === 'tile_load_failure')
+  check(
+    makerAnom?.detail?.cause === 'failed' && makerAnom?.detail?.sx === 12 && makerAnom?.detail?.sz === -4 && String(makerAnom?.detail?.stack || '').includes('wasm://core'),
+    'maker worker_lost carries cause, column (level/sx/sz), message and stack',
+  )
+  check(
+    moverAnom?.detail?.cause === 'failed' && String(moverAnom?.detail?.stack || '').includes('bodies_advance') &&
+    shadowAnom?.detail?.reason === 'shadow silent (11000 ms)' &&
+    smootherAnom?.detail?.reason === 'streetfaces worker error: crash' &&
+    tileAnom?.detail?.lastError === fakeTileErr,
+    'mover stack, shadow/smoother losses, and tile lastError reach trace anomalies',
+  )
+
+  // 4d. Device loss pushes critical gpu_fault, keeps breadcrumb clean:false + lost, and next boot reports unclean_exit (#392)
+  rec.deviceLost({ reason: 'unknown', message: 'Metal device reset' })
+  const lostAnom = rec.anomalies.find((a) => a.kind === 'gpu_fault' && a.detail.deviceLost === true)
+  const storedCrumb = JSON.parse(storage.getItem(CRASH_STORAGE_KEY) || 'null')
+  check(
+    lostAnom?.severity === 'critical' && lostAnom?.detail?.reason === 'unknown' &&
+    storedCrumb?.clean === false && storedCrumb?.lost?.reason === 'unknown',
+    'deviceLost records critical gpu_fault anomaly and marks crash breadcrumb lost/unclean',
+  )
+  rec.enabled = false
+  const nextBoot = createRecorder(baseDeps())
+  const recovered = nextBoot.anomalies.find((a) => a.kind === 'unclean_exit')
+  check(
+    Boolean(recovered && recovered.detail?.lost?.reason === 'unknown' && recovered.summary.includes('device lost: unknown')),
+    `next boot recovers deviceLost session as unclean_exit (${recovered?.summary})`,
+  )
+  nextBoot.enabled = false
+
+  // 4e. fineCoreStatus exposes wasm vs ts mode and error (#392)
+  useFineCore({})
+  const fcStatus = fineCoreStatus()
+  check(fcStatus.mode === 'ts' && typeof fcStatus.error === 'string' && fcStatus.error.includes('missing'), `fineCoreStatus reports ts fallback and reason (${JSON.stringify(fcStatus)})`)
+
+  // 4f. bay.ts names size/sha mismatch instead of "200" and tallies wasm bay_load failures (#392)
+  const manifest = {
+    version: 1,
+    frame: '10n4250',
+    credits: [],
+    levels: [
+      { level: 0, size: 1280, gstep: 1, sea: [], tiles: { '0_0': { path: 'tiles/0/0_0.bay', bytes: 64, sha256: 'a'.repeat(64) }, '1_0': { path: 'tiles/0/1_0.bay', bytes: 4, sha256: '' } } },
+      { level: 1, size: 2560, gstep: 2, sea: [], tiles: {} },
+      { level: 2, size: 5120, gstep: 4, sea: [], tiles: {} },
+    ],
+    names: {},
+  }
+  const manifestBytes = Buffer.from(JSON.stringify(manifest))
+  const pointer = { version: 1, release: '0'.repeat(64), manifest: 'manifest.json' }
+  const { createHash } = await import('node:crypto')
+  pointer.release = createHash('sha256').update(manifestBytes).digest('hex')
+  const pointerBytes = Buffer.from(JSON.stringify(pointer))
+  const tile1Bytes = Buffer.from([1, 2, 3, 4])
+  manifest.levels[0].tiles['1_0'].sha256 = createHash('sha256').update(tile1Bytes).digest('hex')
+  const manifestBytes2 = Buffer.from(JSON.stringify(manifest))
+  pointer.release = createHash('sha256').update(manifestBytes2).digest('hex')
+  const pointerBytes2 = Buffer.from(JSON.stringify(pointer))
+
+  await bayHold({
+    pointer: 'https://example.test/release/current.json',
+    heroes: [],
+    squares: null,
+    read: async (rawUrl) => {
+      const url = String(rawUrl)
+      if (url.endsWith('current.json')) return new Response(pointerBytes2, { status: 200 })
+      if (url.endsWith('manifest.json')) return new Response(manifestBytes2, { status: 200 })
+      if (url.endsWith('0_0.bay')) return new Response(Buffer.from([1, 2, 3]), { status: 200 }) // size mismatch: 3 vs 64
+      if (url.endsWith('1_0.bay')) return new Response(tile1Bytes, { status: 200 }) // valid fetch, will fail bay_load
+      return new Response(null, { status: 404 })
+    },
+  })
+  let mismatchMsg = ''
+  try { await bayTile(0, '0_0') } catch (e) { mismatchMsg = e instanceof Error ? e.message : String(e) }
+  check(mismatchMsg.includes('size mismatch') && !mismatchMsg.endsWith(': 200'), `bay.ts fetchTile names size mismatch instead of 200 (${mismatchMsg})`)
+
+  const failsBeforeTake = bayTally.failed
+  const fakeCore = {
+    memory: new WebAssembly.Memory({ initial: 1 }),
+    bay_begin() {},
+    bay_landmarks() {},
+    bay_hero() {},
+    bay_marks() { return 0 },
+    bay_room() { return 0 },
+    bay_load() { return -1 },
+    bay_drop() {},
+  }
+  const groundRes = await bayGround(fakeCore, 1500, 200, 1510, 210, 1)
+  check(
+    groundRes === 'failed' && bayTally.failed === failsBeforeTake + 1 && bayTally.lastError.includes('a tile this core does not read'),
+    `bay.ts ground catch tallies wasm take failure (${bayTally.lastError})`,
+  )
 }
 
 if (failures.length) {

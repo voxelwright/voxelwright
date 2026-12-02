@@ -230,6 +230,40 @@ export function attachGpuLedger(device: GPUDevice): GpuLedger {
 /** The limits the probe's work depends on. Asked for by name: a device opened with none has the specification's lowest. */
 const LIMITS = ['maxTextureDimension2D', 'maxTextureDimension3D', 'maxBufferSize', 'maxStorageBufferBindingSize', 'maxUniformBufferBindingSize'] as const
 
+/**
+ * Records a WebGPU fault into `faults` while deduplicating identical messages with repeat counts and capping
+ * unique entries so a per-frame validation error cannot grow unboundedly or flood the event ring (#392).
+ */
+export function pushGpuFault(
+  faults: string[],
+  seen: Map<string, { index: number; count: number }>,
+  entry: string,
+  maxUnique = 64,
+): boolean {
+  const prev = seen.get(entry)
+  if (prev) {
+    prev.count++
+    if (prev.index >= 0 && prev.index < faults.length) {
+      faults[prev.index] = `${entry} (x${prev.count})`
+    }
+    return false
+  }
+  if (seen.size >= maxUnique) {
+    const over = seen.get('__overflow__')
+    if (over) {
+      over.count++
+      faults[over.index] = `error: ${over.count} additional unique WebGPU faults omitted`
+    } else {
+      const idx = faults.push('error: 1 additional unique WebGPU faults omitted') - 1
+      seen.set('__overflow__', { index: idx, count: 1 })
+    }
+    return false
+  }
+  const index = faults.push(entry) - 1
+  seen.set(entry, { index, count: 1 })
+  return true
+}
+
 export async function openGpu(): Promise<Gpu> {
   if (!navigator.gpu) throw new Error('this browser has no WebGPU')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
@@ -246,11 +280,14 @@ export async function openGpu(): Promise<Gpu> {
   const device = await adapter.requestDevice({ requiredLimits, requiredFeatures })
   const ledger = attachGpuLedger(device)
   const faults: string[] = []
-  device.addEventListener('uncapturederror', (e) => faults.push(`error: ${(e as GPUUncapturedErrorEvent).error.message}`))
+  const faultCounts = new Map<string, { index: number; count: number }>()
+  device.addEventListener('uncapturederror', (e) => {
+    pushGpuFault(faults, faultCounts, `error: ${(e as GPUUncapturedErrorEvent).error.message}`)
+  })
   let gone: { reason: string; message: string } | null = null
   const hearing = new Set<(info: { reason: string; message: string }) => void>()
   void device.lost.then((info) => {
-    faults.push(`lost: ${info.reason} ${info.message}`)
+    pushGpuFault(faults, faultCounts, `lost: ${info.reason} ${info.message}`)
     gone = { reason: String(info.reason ?? 'unknown'), message: String(info.message ?? '') }
     for (const each of hearing) try { each(gone) } catch (e) { console.error(e) }
     hearing.clear()

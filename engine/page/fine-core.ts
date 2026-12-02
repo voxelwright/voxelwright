@@ -66,6 +66,7 @@ export interface FineOjaiParams {
 let active: FineCore | null = null
 let loading: Promise<FineCore | null> | null = null
 let nodeTried = false
+let loadError: string | null = null
 const asciiDecoder = new TextDecoder('ascii')
 
 function hasFineExports(x: unknown): x is FineCore {
@@ -73,9 +74,19 @@ function hasFineExports(x: unknown): x is FineCore {
   return !!c && typeof c.fine_faces === 'function' && typeof c.fine_sculpt_ojai === 'function' && c.memory instanceof WebAssembly.Memory
 }
 
+/** Reports whether fine-voxel operations are running on `core.wasm` or fell back to TypeScript, plus any load error (#392). */
+export function fineCoreStatus(): { mode: 'wasm' | 'ts'; error: string | null } {
+  return { mode: active ? 'wasm' : 'ts', error: active ? null : loadError }
+}
+
 /** Registers an already-instantiated `core.wasm` exports object (e.g. from `main.ts`) for fine-voxel operations. */
 export function useFineCore(exports: unknown): void {
-  if (hasFineExports(exports)) active = exports
+  if (hasFineExports(exports)) {
+    active = exports
+    loadError = null
+  } else {
+    loadError = 'core.wasm missing fine exports'
+  }
 }
 
 /** Synchronously returns the active `FineCore` (in Node, lazily loads `./core.wasm` once without static Node imports). */
@@ -89,9 +100,11 @@ export function getFineCore(): FineCore | null {
     const fs = proc.getBuiltinModule('node:fs') as { readFileSync(p: URL): Uint8Array }
     const bytes = fs.readFileSync(new URL('./core.wasm', import.meta.url))
     const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes as BufferSource))
-    if (hasFineExports(inst.exports)) active = inst.exports
-  } catch {
+    if (hasFineExports(inst.exports)) { active = inst.exports; loadError = null }
+    else loadError = 'core.wasm missing fine exports'
+  } catch (e) {
     // Missing or unreadable wasm: fall back to pure TypeScript implementations.
+    loadError = e instanceof Error ? e.message : String(e)
   }
   return active
 }
@@ -117,9 +130,11 @@ export function loadFineCore(): Promise<FineCore | null> {
           const bytes = await (await fetch(url)).arrayBuffer()
           inst = (await WebAssembly.instantiate(bytes)).instance
         }
-        if (hasFineExports(inst.exports)) active = inst.exports
-      } catch {
+        if (hasFineExports(inst.exports)) { active = inst.exports; loadError = null }
+        else loadError = 'core.wasm missing fine exports'
+      } catch (e) {
         // Offline or unsupported: fall back cleanly to TypeScript.
+        loadError = e instanceof Error ? e.message : String(e)
       }
       return active
     })()

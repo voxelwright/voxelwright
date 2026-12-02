@@ -151,6 +151,16 @@ const mod = (a: number, n: number) => ((a % n) + n) % n
 /** One number for a column of sectors. */
 const column = (sx: number, sz: number) => (sx + 0x200000) * 0x400000 + (sz + 0x200000)
 
+/** Structured reason for the most recent sector-maker loss (#392). */
+export interface MakerFailure {
+  cause: 'failed' | 'error' | 'stalled' | 'silent'
+  message: string
+  stack?: string
+  level?: number
+  sx?: number
+  sz?: number
+}
+
 export interface WorldStats {
   ready: number
   wanted: number
@@ -166,6 +176,8 @@ export interface WorldStats {
   refused: number
   /** Makers of sectors that failed and were hired again (#450). */
   crashed: number
+  /** Cause, message, optional stack and column of the latest maker loss (#392). */
+  lastFailure: MakerFailure | null
   /** Columns made while a tile they need had not come: each is made again later. */
   lacking: number
   wholeLevels: number
@@ -186,7 +198,7 @@ function holdsFiner(words: Int32Array): boolean {
 }
 
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, and how to let it go. */
-interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; wasmBytes: number; lose: () => void }
+interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; wasmBytes: number; lose: (failure?: MakerFailure) => void }
 
 export class World {
   levels: Level[]
@@ -218,14 +230,14 @@ export class World {
     this.pool = new Pool(poolWords)
     this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     this.topBuffer = device.createBuffer({ label: 'boxes', size: this.stride * levels * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-    this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })) }
+    this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })) }
     for (let i = 0; i < options.workers; i++) this.workers.push(this.hire())
   }
 
   /** A maker of sectors (worker.ts). One that fails is let go and another hired: what it was making is asked again. */
   private hire(): Maker {
     const worker = share(new Worker(new URL(`./worker.ts${BAY}`, import.meta.url), { type: 'module' }))
-    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), wasmBytes: 0, lose: () => {} }
+    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), wasmBytes: 0, lose: () => {} }
     if (this.core) worker.postMessage({ core: this.core })
     worker.onmessage = (e: MessageEvent<Answer>) => {
       if (e.data.failed) {
@@ -239,20 +251,37 @@ export class World {
           this.coreReverted = true
           this.onCoreReverted?.({ url: droppedUrl, failures: this.coreFails, message: String(e.data.failed) })
         }
-        lose()
+        lose({
+          cause: 'failed',
+          message: String(e.data.failed).slice(0, 400),
+          ...(e.data.stack ? { stack: String(e.data.stack).slice(0, 2048) } : {}),
+          level: e.data.level,
+          sx: e.data.sx,
+          sz: e.data.sz,
+        })
         return
       }
       if (typeof e.data.wasmBytes === 'number') slot.wasmBytes = e.data.wasmBytes
       slot.busy = Math.max(0, slot.busy - 1)
       slot.asked.delete(e.data.id)
       slot.askedAt.delete(e.data.id)
+      slot.askedInfo.delete(e.data.id)
       this.take(e.data)
     }
-    worker.onerror = (e) => { e.preventDefault(); lose() }
-    const lose = (slot.lose = () => {
+    worker.onerror = (e) => {
+      e.preventDefault()
+      const firstInfo = slot.askedInfo.values().next().value
+      lose({
+        cause: 'error',
+        message: (e.message || 'worker error').slice(0, 400),
+        ...(firstInfo ?? {}),
+      })
+    }
+    const lose = (slot.lose = (failure?: MakerFailure) => {
       if (!this.workers.includes(slot)) return
       worker.terminate()
       this.stats.crashed++
+      if (failure) this.stats.lastFailure = failure
       const lost = slot.asked
       this.workers[this.workers.indexOf(slot)] = this.hire()
       for (const level of this.levels) for (let i = 0; i < level.state.length; i++) {
@@ -497,9 +526,18 @@ export class World {
     // A worker that has gone silent, or whose in-flight column ask has stalled past the watchdog, is replaced.
     const askLimit = Math.max(this.patience, 15_000)
     for (const w of this.workers) {
-      let stalled = false
-      for (const sent of w.askedAt.values()) if (now - sent > askLimit) { stalled = true; break }
-      if (silent(w.worker) > this.patience || stalled) w.lose()
+      let stalledId: number | null = null
+      let stalledMs = 0
+      for (const [id, sent] of w.askedAt) if (now - sent > askLimit) { stalledId = id; stalledMs = Math.round(now - sent); break }
+      const silentMs = silent(w.worker)
+      if (silentMs > this.patience || stalledId !== null) {
+        const info = stalledId !== null ? w.askedInfo.get(stalledId) : w.askedInfo.values().next().value
+        w.lose({
+          cause: stalledId !== null ? 'stalled' : 'silent',
+          message: stalledId !== null ? `column ask stalled ${stalledMs} ms` : `worker silent ${silentMs} ms`,
+          ...(info ?? {}),
+        })
+      }
     }
     if (this.plan) this.replan(eye)
     this.send()
@@ -596,6 +634,7 @@ export class World {
         const askId = this.nextId++
         w.asked.add(askId)
         w.askedAt.set(askId, performance.now())
+        w.askedInfo.set(askId, { level: ask.level, sx: ask.sx, sz: ask.sz })
         w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks } satisfies Ask, [edits.buffer, heights.buffer])
       }
     }
