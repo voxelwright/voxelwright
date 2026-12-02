@@ -1,4 +1,4 @@
-// #37. Run: cd engine && node test/deform.mjs. No server, model, or software GPU.
+// #37. Run: cd engine && node test/deform.mjs [--cpu-only]. No server, model, or software GPU.
 // Linux requires AMD RDNA 3; Mac accepts its hardware adapter. GPU timings describe
 // this explicit mesh/workload, not a complete game frame or arbitrary vertex counts.
 import assert from 'node:assert/strict'
@@ -58,6 +58,21 @@ for (const args of [
   [body, hood, [0, 0, 0], 80, 1, cabin], [{ ...body, rot: [0, 0, 0, 0] }, hood, normal, 80, 1, cabin],
   [body, hood, normal, 80, 1, { min: [2, 0, 0], max: [1, 1, 1] }],
 ]) { assert.equal(tracker.recordImpact(1, ...args), state); assert.equal(JSON.stringify(state), snapshot) }
+
+// The first cropped mesh is coarse and has a new corner. The next crop moves that corner again.
+const cropTracker = new VehicleDeformation(), cropId = 1
+const old = cropTracker.recordImpact(cropId, body, [68, 15, 20], [1, 0, 0], 100, 8000, cabin)
+const probe = [69, 15, 20], outward = [1, 0, 0]
+const bent = deformPointCpu(probe, outward, old)
+assert.ok(Math.abs(bent.pos[0] - probe[0]) > 0.2, 'probe is inside the damaged panel')
+assert.equal(typeof cropTracker.reframeVehicle, 'function', 'carving can move existing dents to the surviving grid')
+const offset = [-2, -1, -3], cropAgain = [-1, 0, -2]
+cropTracker.reframeVehicle(cropId, 0.25, offset)
+cropTracker.reframeVehicle(cropId, 1, cropAgain)
+const crop = v => v.map((value, a) => value * 0.25 + offset[a] + cropAgain[a])
+const bentAfterCarve = deformPointCpu(crop(probe), outward, cropTracker.get(cropId))
+vector(bentAfterCarve.pos, crop(bent.pos), 1e-7)
+vector(bentAfterCarve.norm, bent.norm, 1e-7)
 
 // Severity curves, progressive saturation, all four front axes and window zones.
 const depths = [], health = [], hoods = [], glass = []
@@ -315,7 +330,9 @@ for (const p of [[57, 15, 14], [65, 15, 22], [72, 15, 28], [20, 18, 20]]) {
 }
 const healthyCpu = deformPointCpu([60, 15, 20], [0, 1, 0], undefined)
 vector(healthyCpu.pos, [60, 15, 20], 0); vector(healthyCpu.norm, [0, 1, 0], 0)
-console.log('CPU: transforms, merging/replacement, survival box, damage curves, repair, malformed input, 208-byte layout, deformPointCpu PASS')
+console.log('CPU: transforms, merging/replacement, survival box, damage curves, repair, malformed input, 208-byte layout, deformPointCpu and carve reframing PASS')
+
+if (process.argv.includes('--cpu-only')) process.exit(0)
 
 const linux = process.platform === 'linux'
 const browser = await chromium.launch({ headless: true, ...(process.platform === 'darwin' ? { channel: 'chrome' } : {}), args: linux ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--ignore-gpu-blocklist'] : ['--enable-unsafe-webgpu', '--use-angle=metal'] })

@@ -345,7 +345,8 @@ fn combineIndirectGI(albedo: vec3f, indirectLight: vec3f, strength: f32) -> vec3
   return clampedAlb * max(indirectLight, vec3f(0.0)) * max(strength, 0.0);
 }
 
-// Full surface combine helper replacing the legacy ROOM_LIGHT heuristic with voxel-native GI.
+// Full surface combine helper for standalone GI consumers. The live march (march.ts shadePbrAo) replaces
+// ROOM_LIGHT and the outdoor ambient with GI directly, keeping only nightFill + GI_FLOOR as a sealed-room floor.
 fn applyVoxelGI(
   directColor: vec3f,
   albedo: vec3f,
@@ -708,15 +709,19 @@ fn traceClipmapDDA(
       continue;
     }
     let s = voxSizes[curC];
-    let p = ro + rd * t;
-    let pf = p / s;
-    let v = vec3i(floor(pf));
-    let rel = v - orig.xyz;
+    // March relative to the active cascade origin (#397, #407): at San Francisco coordinates
+    // (x ~ 516,000, z ~ 664,000 cells) an absolute f32 is 0.0625 cells apart, so the 0.002 * s
+    // push past a -x/-z face rounded back onto the face and stalled rays until their step budget
+    // ran out. Subtracting orig * s (exact in f32) keeps pC inside [0, dim * s) everywhere.
+    let roC = ro - vec3f(orig.xyz) * s;
+    let pC = roC + rd * t;
+    let rel = vec3i(floor(pC / s));
     // Stay 1 voxel inside the outer toroidal wrap seam before handing off to the coarser cascade.
     if (any(rel < vec3i(1)) || any(rel >= dimI - vec3i(1))) {
       curC += 1u;
       continue;
     }
+    let v = orig.xyz + rel;
 
     let tc = toroidalCoord(v, dimU);
     var skipSize = 1;
@@ -738,11 +743,11 @@ fn traceClipmapDDA(
       }
     }
 
-    // Advance ray to the exit plane of the skipped 1x1x1, 2x2x2, or 4x4x4 block.
+    // Advance ray to the exit plane of the skipped 1x1x1, 2x2x2, or 4x4x4 block in cascade-local cells.
     let mask = ~(skipSize - 1);
-    let blockMin = vec3f(v & vec3i(mask));
-    let exitBoundary = (blockMin + ahead * f32(skipSize)) * s;
-    let rawExit = (exitBoundary - ro) * invRd;
+    let blockMinRel = (v & vec3i(mask)) - orig.xyz;
+    let exitBoundaryC = (vec3f(blockMinRel) + ahead * f32(skipSize)) * s;
+    let rawExit = (exitBoundaryC - roC) * invRd;
     let tExit = select(vec3f(1e20), rawExit, abs(rd) >= vec3f(1e-6));
 
     var tNext = tExit.x;
@@ -856,6 +861,9 @@ fn traceSingleCone(
   return vec4f(cleanRgb(accRgb), skyVis);
 }
 `
+
+/** Shared clipmap DDA + cone trace WGSL used by both inject and screen-space GI trace passes (exported for GPU tests). */
+export const GI_CLIPMAP_DDA_WGSL = `${COMMON_GI_WGSL}\n${CLIPMAP_TRACE_WGSL}`
 
 // ── Pass 1: cs_inject_radiance ───────────────────────────────────────────────
 
@@ -1119,6 +1127,10 @@ fn injectCell(w: vec3i, tc: vec3u, isNewSlab: bool, doGather: bool) {
       }
     } else if (prevValid && !isNewSlab && feedback > 1e-4) {
       let basis = makeBasis(fNorm);
+      // Start gather rays just outside the voxel's own exposed face (0.55 * casVoxel, strictly inside
+      // the verified-air neighbor voxel) instead of its center (1.0 * casVoxel), so room ceilings and
+      // floors do not lose 36 cm of window aperture when gathering bounce light from outdoors.
+      let gatherOrigin = worldCenter + fNorm * (casVoxel * 0.55);
       var skyGather = vec3f(0.0);
       var bounceGather = vec3f(0.0);
       let invCount = 1.0 / f32(gatherCount);
@@ -1131,7 +1143,7 @@ fn injectCell(w: vec3i, tc: vec3u, isNewSlab: bool, doGather: bool) {
         let localDir = vec3f(rad * cos(phi), rad * sin(phi), sqrt(max(0.0, 1.0 - u1)));
         let rayDir = normalize(basis * localDir);
         let hit = traceClipmapDDA(
-          neighborWorld,
+          gatherOrigin,
           rayDir,
           20u,
           dimU,
@@ -1649,9 +1661,10 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
   let maxDistV = max(toEyeLen - 0.5, 0.0);
   let voxSizes = array<f32, 3>(params.cascadeVoxels.x, params.cascadeVoxels.y, params.cascadeVoxels.z);
   let dimI = vec3i(dimU);
-  // Start with a tight fine-cascade normal offset (0.52 * vox0 = 42 cm) so mid-field Cascade-1
-  // alcoves do not overshoot 1.7 m out into sunlit streets when already in Cascade-1 air.
-  var startPos = worldPos + n * (vox0 * 0.52);
+  // Start 1 fine cell (0.125 * vox0 = 10 cm) off the surface so floor rays in normal-height rooms
+  // do not jump 42 cm toward the ceiling when already in Cascade-0 air, while still clearing depth
+  // quantization and letting the solid-voxel escape below step out cleanly when inside a solid cell.
+  var startPos = worldPos + n * (vox0 * 0.125);
   var startC = 3u;
   for (var ciC = 0u; ciC < 3u; ciC++) {
     let origC = params.cascadeOrigins[ciC];
@@ -2609,6 +2622,17 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
   const traceF32 = new Float32Array(traceRaw)
   const traceU32 = new Uint32Array(traceRaw)
   const traceI32 = new Int32Array(traceRaw)
+  /** Trace-frame base (cells): a whole multiple of every cascade's toroidal period per axis (#397, #407). */
+  const traceBase = [0, 0, 0]
+  const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a)
+  const tracePeriod: [number, number, number] = [dimX, dimY, dimZ].map((d) =>
+    cascadeVoxelCells.reduce((l, v) => {
+      const vi = Math.round(v)
+      if (!Number.isFinite(v) || Math.abs(v - vi) > 1e-6 || vi <= 0) return 0
+      const p = vi * d
+      return l === 0 ? 0 : (l / gcd(l, p)) * p
+    }, 1),
+  ) as [number, number, number]
 
   const temporalUbo = device.createBuffer({ label: 'gi-temporal-ubo', size: TEMPORAL_UBO_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const temporalRaw = new ArrayBuffer(TEMPORAL_UBO_BYTES)
@@ -3271,9 +3295,15 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       traceF32[6] = 1 / allocW
       traceF32[7] = 1 / allocH
 
-      traceF32[8] = input.camera.eye[0]
-      traceF32[9] = input.camera.eye[1]
-      traceF32[10] = input.camera.eye[2]
+      // Subtract a base that is a whole number of every cascade's toroidal period in f64 (#397, #407)
+      // so screen-space worldPos reconstruction, solid-voxel escape, VCT, and DDA all stay local
+      // while toroidal addresses remain identical (cascade origins shift by whole wraps).
+      for (let a = 0; a < 3; a++) {
+        traceBase[a] = tracePeriod[a] > 0 ? Math.floor(input.camera.eye[a] / tracePeriod[a]) * tracePeriod[a] : 0
+      }
+      traceF32[8] = input.camera.eye[0] - traceBase[0]
+      traceF32[9] = input.camera.eye[1] - traceBase[1]
+      traceF32[10] = input.camera.eye[2] - traceBase[2]
       traceF32[11] = nearDist
 
       traceF32[12] = input.camera.forward[0]
@@ -3303,9 +3333,9 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
 
       for (let c = 0; c < GI_CASCADE_COUNT; c++) {
         const base = 32 + c * 4
-        traceI32[base] = curOrigins[c][0]
-        traceI32[base + 1] = curOrigins[c][1]
-        traceI32[base + 2] = curOrigins[c][2]
+        traceI32[base] = curOrigins[c][0] - traceBase[0] / cascadeVoxelCells[c]
+        traceI32[base + 1] = curOrigins[c][1] - traceBase[1] / cascadeVoxelCells[c]
+        traceI32[base + 2] = curOrigins[c][2] - traceBase[2] / cascadeVoxelCells[c]
         traceI32[base + 3] = casValid ? 1 : 0
       }
 

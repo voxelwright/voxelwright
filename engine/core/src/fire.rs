@@ -29,6 +29,34 @@ const MAX_DYNAMIC_TOTAL: usize = 8_192;
 /// weighs it again, and tells it to every page as born again with all its faces, which a shared world keeps in its
 /// file. A cell whose fuel is spent before then burns on at its last turn (#332).
 const BURNOUT_TURNS: u32 = 10;
+/// Neighbor offsets for static fire spread: 4 horizontal, 1 below, 1 above, 2 above.
+const SPREAD_DIRS: [[i32; 3]; 7] = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+    [0, -1, 0],
+    [0, 1, 0],
+    [0, 2, 0],
+];
+/// Highest `catches` value across all burnable materials (`kinds::burns(LEAVES).1 == 60`).
+/// Lets `burn` reject impossible spread rolls before probing `alight` or `Ground`.
+const MAX_CATCHES: u8 = burns(crate::kinds::LEAVES).1;
+
+#[inline]
+const fn spread_chance(dir_i: usize, catches: u8) -> u32 {
+    match dir_i {
+        5 => catches as u32 * 2,
+        4 | 6 => catches as u32 / 2,
+        _ => catches as u32,
+    }
+}
+
+/// 64^3 `Ground` sector key matching `Ground::slot` (`[x >> 6, y >> 6, z >> 6]`).
+#[inline]
+const fn sector_of(c: [i32; 3]) -> [i32; 3] {
+    [c[0] >> 6, c[1] >> 6, c[2] >> 6]
+}
 
 /// World-space position where water, sea, or rain extinguished a flame (for steam emission).
 pub type SteamPuff = [f32; 3];
@@ -166,6 +194,12 @@ pub struct Fire {
     burnt: usize,
     last: [i32; 3],
     since: f32,
+    /// Reused per-tick snapshot of `(cell, turns_left)` sorted by `Ground` sector key (#541).
+    burn_cells: Vec<([i32; 3], u16)>,
+    /// Reused per-tick deferred cross-sector spread candidates `(neighbor, dir_i, hash_mod_256)` (#541).
+    cross_spread: Vec<([i32; 3], u8, u8)>,
+    /// Reused `FIRE` record word buffer for `tell_fire` to avoid per-tick heap churn.
+    fire_words: Vec<u32>,
 }
 
 impl Fire {
@@ -239,19 +273,23 @@ impl Fire {
         let rain_threshold = (rain * 7200.0) as u32;
         let seed = self.turn.wrapping_mul(31).wrapping_add(self.rain_step.wrapping_mul(17)).wrapping_add(97);
         let mut quenched: Vec<[i32; 3]> = Vec::new();
-        let mut steam: Vec<[f32; 3]> = Vec::new();
         for &c in self.alight.keys() {
             let wpos = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
             let by_water = water.touches(wpos[0], wpos[1], wpos[2], sea_level);
             let by_rain = !by_water && rain_threshold > 0 && (hash3(c[0], c[1], c[2], seed) & 0xFFFF) < rain_threshold;
             if by_water || by_rain {
                 quenched.push(c);
-                steam.push(wpos);
             }
         }
+        if quenched.is_empty() {
+            return Vec::new();
+        }
+        quenched.sort_unstable_by_key(|c| (c[0], c[1], c[2]));
+        let mut steam: Vec<[f32; 3]> = Vec::with_capacity(quenched.len());
         for c in quenched {
             self.alight.remove(&c);
             self.order_gen.remove(&c);
+            steam.push([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]);
         }
         self.compact_order();
         steam
@@ -733,7 +771,11 @@ impl Bodies {
     /// Moves the fire on by `dt` seconds, in whole turns. Tells the page where it burns.
     pub(crate) fn burn(&mut self, dt: f32) {
         if !self.fire.settled.is_empty() {
-            for c in std::mem::take(&mut self.fire.settled) {
+            let mut settled = std::mem::take(&mut self.fire.settled);
+            if settled.len() > 1 {
+                settled.sort_unstable_by_key(|c| (c[0] >> 6, c[2] >> 6, c[1] >> 6, c[1], c[2], c[0]));
+            }
+            for c in settled {
                 self.light(c, 0);
             }
         }
@@ -764,11 +806,41 @@ impl Bodies {
                         self.record(DUST, &[p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), steam_kind, 3]);
                     }
                 }
+                if self.fire.alight.is_empty() {
+                    self.fire.compact_order();
+                    continue;
+                }
                 let turn = self.fire.turn;
                 let cap = self.fire_cap();
-                let cells: Vec<([i32; 3], u16)> = self.fire.alight.iter().map(|(c, left)| (*c, *left)).collect();
-                let mut gone: Vec<Run> = Vec::new();
-                for (c, left) in cells {
+                // Group active burning cells by 64^3 `Ground` sector key `(sx, sz, sy)` so each sector is built at most
+                // once per turn instead of thrashing the phone 64-slot `Sector::Bits` cache in random HashMap order (#541).
+                // Alternate sector direction on odd/even turns (ping-pong) so >64 active sectors reuse the hot tail
+                // of the LRU cache instead of missing every sector on every tick, while keeping `(y, z, x)` ascending
+                // inside each sector so emitted `Run`s are pre-sorted for `Bodies::change`.
+                let reverse_sectors = (turn & 1) == 1;
+                let mut cells = std::mem::take(&mut self.fire.burn_cells);
+                cells.clear();
+                cells.extend(self.fire.alight.iter().map(|(&c, &left)| (c, left)));
+                cells.sort_unstable_by(|&(a, _), &(b, _)| {
+                    let sa = (a[0] >> 6, a[2] >> 6, a[1] >> 6);
+                    let sb = (b[0] >> 6, b[2] >> 6, b[1] >> 6);
+                    let scmp = if reverse_sectors { sb.cmp(&sa) } else { sa.cmp(&sb) };
+                    scmp.then_with(|| (a[1], a[2], a[0]).cmp(&(b[1], b[2], b[0])))
+                });
+                let mut cross = std::mem::take(&mut self.fire.cross_spread);
+                cross.clear();
+                let mut sector_gone: Vec<Run> = Vec::new();
+                let mut cur_sector = [i32::MIN; 3];
+                for &(c, left) in &cells {
+                    let sec = sector_of(c);
+                    if sec != cur_sector {
+                        // Emit burnt-out cells per 64^3 sector so distant fire sites never merge into one
+                        // city-spanning `Edit::Runs` AABB that wakes distant sleepers or bloats `World.touch` (#541).
+                        if !sector_gone.is_empty() {
+                            self.change(std::mem::take(&mut sector_gone));
+                        }
+                        cur_sector = sec;
+                    }
                     if !self.fire.alight.contains_key(&c) {
                         continue;
                     }
@@ -780,18 +852,29 @@ impl Bodies {
                     }
                     // It may set each neighbour alight (unless already at the tier cap: spread never evicts existing embers).
                     if self.fire.alight.len() < cap {
-                        for (i, d) in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0], [0, 1, 0], [0, 2, 0]].into_iter().enumerate() {
+                        for (i, d) in SPREAD_DIRS.into_iter().enumerate() {
                             if self.fire.alight.len() >= cap {
                                 break;
                             }
                             let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
-                            // Most neighbours are air or will not burn: that is asked first, and quickly.
-                            if !self.ground.fuel(n[0], n[1], n[2]) || self.fire.alight.contains_key(&n) {
+                            let h = hash3(n[0], n[1], n[2], turn.wrapping_mul(7).wrapping_add(i as u32)) % 256;
+                            if h >= spread_chance(i, MAX_CATCHES) {
+                                continue;
+                            }
+                            if self.fire.alight.contains_key(&n) {
+                                continue;
+                            }
+                            // Defer cross-sector spread probes so nothing can evict `cur_sector` while its cells run.
+                            if sector_of(n) != sec {
+                                cross.push((n, i as u8, h as u8));
+                                continue;
+                            }
+                            if !self.ground.fuel(n[0], n[1], n[2]) {
                                 continue;
                             }
                             let (_, catches) = burns(self.ground.fuel_stuff(n[0], n[1], n[2]));
-                            let chance = match i { 5 => catches as u32 * 2, 6 => catches as u32 / 2, 4 => catches as u32 / 2, _ => catches as u32 };
-                            if chance > 0 && hash3(n[0], n[1], n[2], turn.wrapping_mul(7).wrapping_add(i as u32)) % 256 < chance {
+                            let chance = spread_chance(i, catches);
+                            if chance > 0 && h < chance {
                                 self.light(n, 0);
                             }
                         }
@@ -810,13 +893,58 @@ impl Bodies {
                         WOOD if hash3(c[0], c[1], c[2], 33) % 5 < 2 => kind(ROCK, grey(2)),
                         _ => 0,
                     };
-                    gone.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: now });
+                    if let Some(prev) = sector_gone.last_mut()
+                        && prev.y == c[1]
+                        && prev.z == c[2]
+                        && prev.x1 == c[0]
+                        && prev.kind == now
+                    {
+                        prev.x1 = c[0] + 1;
+                    } else {
+                        sector_gone.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: now });
+                    }
                     if now == 0 {
                         self.fire.burnt += 1;
                         self.fire.last = c;
                     }
                 }
-                self.change(gone);
+                if !sector_gone.is_empty() {
+                    self.change(sector_gone);
+                }
+                if !cross.is_empty() && self.fire.alight.len() < cap {
+                    // Process deferred cross-sector probes grouped by target sector, starting from the end of Pass 1
+                    // so recently touched sectors hit cache before evicting anything.
+                    cross.sort_unstable_by(|&(a, ai, _), &(b, bi, _)| {
+                        let sa = (a[0] >> 6, a[2] >> 6, a[1] >> 6);
+                        let sb = (b[0] >> 6, b[2] >> 6, b[1] >> 6);
+                        let scmp = if reverse_sectors { sa.cmp(&sb) } else { sb.cmp(&sa) };
+                        scmp.then_with(|| (a[1], a[2], a[0], ai).cmp(&(b[1], b[2], b[0], bi)))
+                    });
+                    for &(n, i, h) in &cross {
+                        if self.fire.alight.len() >= cap {
+                            break;
+                        }
+                        if self.fire.alight.contains_key(&n) || !self.ground.fuel(n[0], n[1], n[2]) {
+                            continue;
+                        }
+                        let (_, catches) = burns(self.ground.fuel_stuff(n[0], n[1], n[2]));
+                        let chance = spread_chance(i as usize, catches);
+                        if chance > 0 && (h as u32) < chance {
+                            self.light(n, 0);
+                        }
+                    }
+                }
+                cells.clear();
+                let keep_cells = self.fire.alight.len().saturating_mul(2).max(256);
+                if cells.capacity() > keep_cells.saturating_mul(2) {
+                    cells.shrink_to(keep_cells);
+                }
+                self.fire.burn_cells = cells;
+                cross.clear();
+                if cross.capacity() > 512 {
+                    cross.shrink_to(512);
+                }
+                self.fire.cross_spread = cross;
                 self.fire.compact_order();
             }
             // What the fire ate may have held something up: asked once a second, where it last ate.
@@ -837,7 +965,11 @@ impl Bodies {
         let n_dyn = self.fire.dynamic_flames.len();
         let n = n_static + n_dyn;
         let skip = n / SHOWN + 1;
-        let mut words: Vec<u32> = Vec::with_capacity(SHOWN * 3 + 1);
+        let mut words = std::mem::take(&mut self.fire.fire_words);
+        words.clear();
+        if words.capacity() < SHOWN * 3 + 1 {
+            words.reserve(SHOWN * 3 + 1 - words.capacity());
+        }
         words.push(n as u32);
         let phase = self.fire.turn.wrapping_add(self.fire.dynamic_turn) as usize;
         for (i, c) in self.fire.alight.keys().enumerate() {
@@ -852,6 +984,8 @@ impl Bodies {
         }
         self.fire.told_some = n > 0;
         self.record(FIRE, &words);
+        words.clear();
+        self.fire.fire_words = words;
     }
 }
 
@@ -1304,5 +1438,249 @@ mod tests {
             }
         }
         panic!("the body's flame never went out (lit {lit})");
+    }
+
+    #[test]
+    fn burn_multi_site_sector_locality_avoids_cache_thrashing() {
+        use crate::Edit;
+        use crate::bodies::{Bodies, Tier};
+        use crate::kinds::{OWN, WOOD, kind};
+        use crate::scratch::Run;
+        use std::time::Instant;
+
+        let mut bodies = Bodies::new();
+        // Phone mover budget: 64-slot `Sector::Bits` cache (`keep_limit <= 16`) and 1,200 max burning cells.
+        bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+        let wood = kind(WOOD, OWN);
+
+        // 20 distant SF-scale fire sites separated by 256 cells (25.6 m), each straddling a 2x2 sector corner
+        // (80 distinct 64^3 Ground sectors > 64-slot phone cache, 1,040 burning cells total across 80 sectors).
+        let mut active_sectors = 0usize;
+        let mut seeded = 0usize;
+        for site_z in 0..4i32 {
+            for site_x in 0..5i32 {
+                // Place site right on a 64-cell sector corner `(bx, bz)` separated by 256 cells (4 sectors).
+                let bx = 640 + site_x * 256;
+                let bz = 3_968 + site_z * 256;
+                // Choose a Y well inside a single 64-cell vertical sector (ly = 20) above local terrain so
+                // vertical spread neighbors `[0, ±1, 0]` / `[0, 2, 0]` stay in the same vertical sector.
+                let g = city::ground(bx, bz).max(city::SEA);
+                let y = (((g + 24) >> 6) + 1) * 64 + 20;
+
+                // Small 6x2x4 wood slab straddling `(bx-3..bx+3, y..y+2, bz-2..bz+2)` -> 48 cells across 4 sectors.
+                // Each sector gets 12 burning cells (12 * 80 = 960 cells; add 1 more row -> 1,040 cells).
+                let mut runs = Vec::new();
+                for dy in 0..2 {
+                    for dz in -2..2 {
+                        runs.push(Run { x0: bx - 3, x1: bx + 4, y: y + dy, z: bz + dz, kind: wood });
+                    }
+                }
+                bodies.ground.push(Edit::Runs(runs), false, None);
+                active_sectors += 4;
+                for dy in 0..2 {
+                    for dz in -2..2 {
+                        for dx in -3..4 {
+                            // 56 cells per site across 4 sectors (14 per sector; 20 * 52..56 -> cap at 1,040).
+                            if seeded < 1_040 {
+                                let c = [bx + dx, y + dy, bz + dz];
+                                bodies.fire.alight.insert(c, 50);
+                                seeded += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(active_sectors, 80);
+        assert_eq!(bodies.fire.alight.len(), 1_040);
+
+        // Start from a cold sector cache and run 3 burn ticks, measuring sector fills and wall-clock ms.
+        bodies.ground.forget_all();
+        let mut tick_fills = Vec::new();
+        let mut tick_ms = Vec::new();
+        for _ in 0..3 {
+            bodies.out.clear();
+            let f0 = bodies.ground.fills;
+            let t0 = Instant::now();
+            bodies.burn(super::TICK);
+            tick_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            tick_fills.push(bodies.ground.fills - f0);
+        }
+        eprintln!(
+            "multi-site burn ({seeded} cells, {active_sectors} sectors, 64-slot cache): fills={tick_fills:?}, ms=[{:.2}, {:.2}, {:.2}]",
+            tick_ms[0], tick_ms[1], tick_ms[2]
+        );
+        // Tick 1 (cold cache) must fill at most ~1x per active sector (no per-cell thrashing).
+        assert!(
+            tick_fills[0] <= active_sectors as u64,
+            "cold burn tick thrashed sector cache: {} fills for {} active sectors (tick_fills={tick_fills:?})",
+            tick_fills[0],
+            active_sectors
+        );
+        // Subsequent ticks with ping-pong sector order reuse the 64 hot sectors -> far fewer than active_sectors fills.
+        assert!(
+            tick_fills[1] <= 24 && tick_fills[2] <= 24,
+            "warm burn ticks should reuse cached sectors via ping-pong order: tick_fills={tick_fills:?}"
+        );
+    }
+
+    #[test]
+    fn max_catches_covers_all_materials() {
+        for m in 0..=u8::MAX {
+            assert!(
+                crate::kinds::burns(m).1 <= super::MAX_CATCHES,
+                "material {m} has catches={} > MAX_CATCHES={}",
+                crate::kinds::burns(m).1,
+                super::MAX_CATCHES
+            );
+        }
+    }
+
+    #[test]
+    fn burn_out_edits_are_spatially_clustered_and_do_not_wake_distant_sleepers() {
+        use crate::Edit;
+        use crate::bodies::{Bodies, EDIT};
+        use crate::kinds::{LEAVES, OWN, WOOD, kind};
+        use crate::scratch::Run;
+
+        let mut bodies = Bodies::new();
+        let z = 4_070;
+        let x_a = 700;
+        let x_b = 1_200; // 500 cells away from site A
+        let x_mid = 950; // halfway between A and B (250 cells from each)
+        let y = city::ground(x_a, z)
+            .max(city::ground(x_b, z))
+            .max(city::ground(x_mid, z))
+            + 30;
+
+        // Place burnable leaves at site A and site B.
+        bodies.ground.push(
+            Edit::Runs(vec![
+                Run { x0: x_a, x1: x_a + 3, y, z, kind: kind(LEAVES, OWN) },
+            ]),
+            false,
+            None,
+        );
+        bodies.ground.push(
+            Edit::Runs(vec![
+                Run { x0: x_b, x1: x_b + 3, y, z, kind: kind(LEAVES, OWN) },
+            ]),
+            false,
+            None,
+        );
+
+        // Spawn a body halfway between A and B and put it to sleep.
+        let mid_id = bodies.spawn(vec![kind(WOOD, OWN); 8], [2, 2, 2], [x_mid, y, z], false);
+        let mid_idx = bodies.list.iter().position(|b| b.id == mid_id).expect("mid sleeper spawned");
+        bodies.list[mid_idx].asleep = true;
+        bodies.list[mid_idx].vel = [0.0; 3];
+        bodies.list[mid_idx].spin = [0.0; 3];
+        bodies.rebuild_broadphase();
+        assert!(bodies.list[mid_idx].asleep, "mid body starts asleep");
+
+        // Ignite cells at both sites with 1 turn left so both burn out on the same burn tick.
+        for dx in 0..3 {
+            assert!(bodies.light([x_a + dx, y, z], 0));
+            bodies.fire.alight.insert([x_a + dx, y, z], 1);
+            assert!(bodies.light([x_b + dx, y, z], 0));
+            bodies.fire.alight.insert([x_b + dx, y, z], 1);
+        }
+
+        bodies.out.clear();
+        bodies.burn(super::TICK);
+
+        // Parse emitted EDIT records: payload is [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, runs...].
+        let mut edit_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+        let mut i = 0;
+        while i + 2 <= bodies.out.len() {
+            let tag = bodies.out[i];
+            let n = bodies.out[i + 1] as usize;
+            if tag == EDIT && n >= 6 {
+                let lo = [
+                    bodies.out[i + 2] as i32,
+                    bodies.out[i + 3] as i32,
+                    bodies.out[i + 4] as i32,
+                ];
+                let hi = [
+                    bodies.out[i + 5] as i32,
+                    bodies.out[i + 6] as i32,
+                    bodies.out[i + 7] as i32,
+                ];
+                edit_boxes.push((lo, hi));
+            }
+            i += 2 + n;
+        }
+
+        assert!(
+            edit_boxes.len() >= 2,
+            "two burn-out sites 500 cells apart must emit separate local EDIT records, got {:?}",
+            edit_boxes
+        );
+        for &(lo, hi) in &edit_boxes {
+            let span = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+            assert!(
+                span[0] <= 64 && span[1] <= 64 && span[2] <= 64,
+                "burn-out EDIT has non-local city-spanning AABB: lo={lo:?} hi={hi:?} span={span:?}"
+            );
+        }
+        assert!(
+            bodies.list[mid_idx].asleep,
+            "sleeping body 250 cells from both burn-out sites must NOT be woken by burn-out edits (edit_boxes={edit_boxes:?})"
+        );
+    }
+
+    #[test]
+    fn water_volume_quench_in_burn_records_steam_dust() {
+        use crate::Edit;
+        use crate::bodies::{Bodies, DUST, FIRE};
+        use crate::kinds::{OWN, WATER, WHITE, WOOD, kind};
+        use crate::scratch::Run;
+
+        let mut bodies = Bodies::new();
+        let (x, z) = (700, 4_070);
+        let y = city::ground(x, z) + 12;
+        bodies.ground.push(
+            Edit::Runs(vec![Run { x0: x, x1: x + 3, y, z, kind: kind(WOOD, OWN) }]),
+            false,
+            None,
+        );
+        for dx in 0..3 {
+            assert!(bodies.light([x + dx, y, z], 0));
+        }
+        // Seed shallow water volume (depth 0.8 > EXTINGUISH_DEPTH) covering the burning cells, with no sea/rain.
+        bodies.set_env(None, 0.0);
+        bodies.water.seed_column(x, z, y as f32, 0.8, [0.0, 0.0]);
+        bodies.water.seed_column(x + 2, z, y as f32, 0.8, [0.0, 0.0]);
+        assert!(bodies.water.wet() > 0);
+
+        bodies.out.clear();
+        bodies.burn(super::TICK);
+
+        assert!(bodies.fire.alight.is_empty(), "water volume must quench all submerged static fire cells");
+        let steam_kind = kind(WATER, WHITE) as u32;
+        let mut steam_positions: Vec<[f32; 3]> = Vec::new();
+        let mut saw_empty_fire = false;
+        let mut i = 0;
+        while i + 2 <= bodies.out.len() {
+            let tag = bodies.out[i];
+            let n = bodies.out[i + 1] as usize;
+            if tag == DUST && n >= 5 && bodies.out[i + 5] == steam_kind {
+                steam_positions.push([
+                    f32::from_bits(bodies.out[i + 2]),
+                    f32::from_bits(bodies.out[i + 3]),
+                    f32::from_bits(bodies.out[i + 4]),
+                ]);
+            } else if tag == FIRE && n == 1 && bodies.out[i + 2] == 0 {
+                saw_empty_fire = true;
+            }
+            i += 2 + n;
+        }
+        assert_eq!(
+            steam_positions.len(),
+            3,
+            "Bodies::burn must record one steam DUST puff per water-volume quenched cell, got {:?}",
+            steam_positions
+        );
+        assert!(saw_empty_fire, "quenched fire must also emit FIRE [0]");
     }
 }

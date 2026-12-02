@@ -37,12 +37,14 @@ simulation belongs to the core lanes (#353); this is about how it looks.
 
 ## Fire's look
 
-- Fire is emissive and lights its surroundings. Ours: puffs of fire up to `(9.2, 4.9, 0.85)`, billow fire about
-  `(6.1, 4.9, 2.7)`, flame tongues within 24 m, and up to 6 merged lights from hot puffs (heat ≥ 0.16), plus GI
-  injection from burning cells (`giFlames`).
-- Lights must follow what is seen. A fire's light comes from puffs over the heat cutoff: flame puffs spawn at heat 0.62 and
-  light, the occasional ambient glow puff (heat 0.11) does not. A blast's light comes from its flash (heat 1) and
-  heart (0.95), so it lasts as long as those puffs, not as long as its billows.
+- Fire is emissive and lights its surroundings. Ours: fire puffs peak near `(5.8, 2.9, 0.42)` with emission-absorption
+  optical thickness (`fireOpac`) so overlapping flames converge instead of clipping flat white-yellow, billow fire peaks
+  near `(3.5, 2.5, 1.2)` inside crevices while outer lobes cool to dark soot, flame tongues draw within 24 m, and up to
+  6 merged lights come from hot puffs (heat ≥ 0.16), plus GI injection from burning cells (`giFlames`).
+- Lights must follow what is seen. A fire's light comes from puffs over the heat cutoff: flame puffs spawn at heat 0.44 and
+  light, the occasional ambient glow puff (heat 0.11) does not. When billows are enabled, a blast's light comes from its
+  primary flash (heat 1) and two inner ember puffs (heat 0.42), without stacking redundant fireball billboards over the
+  3D billows.
 - Smoke is lit, fire is not shadowed: puffs sample the sun map and local lights; billows and tongues do neither, so
   billow smoke glows the same in a building's shadow as in the sun.
 

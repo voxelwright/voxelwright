@@ -35,6 +35,14 @@ seconds and kilograms.
 
 ## Our ground truth
 
+- **Vehicle crash faces.** `Bodies::meetings` uses the solved impulse to pick one impact per car per step, scaling
+  loose-body hits by the car's actual velocity change at the struck point (so light debris never crushes a hull or
+  shears a wheel) and gating normal upright road landings and driveable ramp entries under `BELLY_CRUSH_FROM` (120
+  cells/s). A hard hit on standing cells or heavy loose bodies can shorten a hull face, and the sampled collision
+  points move inside it. `Hull::keep_crush` carries the face through a carve's change of corner and mass centre.
+  Hull pairs keep their face support during car-to-car knocks. `living_repair` rebuilds contact points, restores
+  the hull from the surviving cells, and backs the car clear of any wall the restored face would penetrate.
+
 - **Units.** A cell is 10 cm; times are seconds. `G = 98.0` cells/s² and `STEP = 1/120` s in
   `engine/core/src/bodies.rs`. A cell is a litre, and `weighs` in `engine/core/src/kinds.rs` is its mass against
   water, so masses are kilograms (a steel cell 7.8 kg). Inertia is kg·cell², impulses kg·cells/s.
@@ -121,8 +129,8 @@ seconds and kilograms.
    to `rot` is unit: normalised in `step` and `set_pose`, built exactly from axes in `squared`.
 
 4. **Damping is a rate with a unit, applied once.** Ours: spin `× (1 − 0.4·h)` per step, about 0.4/s; no linear
-   damping, so only contacts, coasting, surface and overspeed drag in the `living.rs` wheel loop, and water take speed
-   away. *Broken:* damping per frame, or in
+   damping, so only contacts, rolling resistance, aerodynamic/overspeed/off-road drag and overrun engine braking in
+   the `living.rs` wheel loop, and water take speed away. *Broken:* damping per frame, or in
    two places, changes with frame rate or doubles quietly; damping used to hide jitter hides a solver fault.
    *Spot:* `scale(b.vel, …)` or `scale(b.spin, …)` outside `step`'s gravity line. *Does not apply:* the page rubble's own damping
    (`exp(-k·dt)`), which is frame-rate safe and cosmetic.

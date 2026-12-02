@@ -23,6 +23,13 @@
 //                 wall   flush on a wall under the crown, lying whichever way that wall looks. A tower of the skyline
 //                        is drawn by the far model from the park and as cells from near, and the two walls are metres
 //                        apart: the sign is seated on whichever is drawn from where the eye is (`seat`).
+//   neon        a theatre's blade sign (#429, neon.ts): an enamel blade with its words stacked down it in neon
+//               letters and a jewel at its point, under a big arched arrow lined with running bulbs whose head points
+//               down into it, its letters running a chase as the Castro Theatre's do. A face and no cells, lit of
+//               itself, as a logo is; turned to face the park (`turn`), `at` the middle of its point, `size` how tall
+//               it is from its arrow's top to its point, and on an upright phone taller (`upright`). Its text's first
+//               line is the arrow's word and its second the blade's. The way into the realm is one (`does`): PLAY over
+//               FREE ROAM. Its picture is clear round the blade and the arrow, and a click there is on what is behind.
 //   banner      a plane towing a strip of cloth with words or a picture. Its own round is far off, past the towers and
 //               over the bay, small in a corner of the sky as a painter's name is in a corner of a painting; when it has
 //               something to say that must be read (an egg's line) it comes in to a round close before the park.
@@ -30,18 +37,19 @@
 // What each says is set through signs.ts (`realm.signs.set`), which this file brings every sign to.
 // A click or tap on a board from where the pointer is free flies the eye to it and then tells the host page where to
 // go (host.ts `navigate`); flying free, O opens the board ahead. Each board is also a link in the page, for a
-// keyboard and a screen reader. A board that leads nowhere may do something instead (`does`): the EXPLORE board
-// takes the visitor into the realm, and whoever does that (explore.ts) is told of a click on it, and lights it.
+// keyboard and a screen reader. A board that leads nowhere may do something instead (`does`): the PLAY sign (id
+// `explore`) takes the visitor into the realm, and whoever does that (explore.ts) is told of a click on it, and lights it.
 import { rows, type Edit } from './edits.ts'
 import { thing } from './fine.ts'
 import { embedded, hear, tell } from './host.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
-import type { View } from './march.ts'
+import type { NeonLight, View } from './march.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import { screens as screensOf, type Screen, type Style } from './screens.ts'
 import { signs, type Content } from './signs.ts'
 import { MARKS, sign as signOf } from './logos.ts'
+import { bladeAt, bladeOf, bladeParts, bladeWide, chase, neonEmitter, neonPainter } from './neon.ts'
 import { DISPLAY_CAP, lettering as letteringFace, lettersAsked, type Lettering, type Size } from './typeface.ts'
 import { DEVICE } from './bay.ts'
 import { ARMS, letterLight, type LetterLight, type LitLetter } from './letterlight.ts'
@@ -77,10 +85,10 @@ export interface Board {
   id: string
   /** Its accessible name: what a link to it is called. */
   name: string
-  type: 'lettering' | 'digital' | 'logo'
+  type: 'lettering' | 'digital' | 'logo' | 'neon'
   /** Its building: a point on its roof, in the frame's cells (x east, z south). */
   building: [number, number]
-  /** Where it stands: the middle of its foot on that roof, cells. */
+  /** Where it stands: the middle of its foot on that roof, cells. A neon sign: the middle of its point, its lowest end. */
   at: [number, number, number]
   /** Which way its face looks: 0 west, 1 north, 2 east, 3 south. A logo lies on a wall that may look any way: `turn` is where its face looks, degrees clockwise from north. */
   facing: 0 | 1 | 2 | 3
@@ -91,7 +99,7 @@ export interface Board {
   search?: number
   /** A logo's mark: one of logos.ts `MARKS`. */
   logo?: string
-  /** Lettering: how tall a capital is, metres, as near as whole cells of its face allow (shape). Digital: how wide and how tall its housing is, metres. A logo: how tall its sign is, metres (how wide follows from its mark, logos.ts). */
+  /** Lettering: how tall a capital is, metres, as near as whole cells of its face allow (shape). Digital: how wide and how tall its housing is, metres. A logo: how tall its sign is, metres (how wide follows from its mark, logos.ts). A neon sign: how tall it is from its crest to its point, metres (how wide follows from what it says, neon.ts). */
   size: number | [number, number]
   /** Lettering: which of the face's sets it is set in (typeface.ts), where the address does not ask: the display set on a wide screen where a capital is four of its cells or more, else the compact set. A board read from far off may ask for the compact set's stouter strokes everywhere. */
   letters?: Size
@@ -106,6 +114,12 @@ export interface Board {
   does?: 'explore'
   /** Where whoever it takes into the realm stands on its roof, and which way they look: [x, z] in cells, and degrees clockwise from north. Before its middle, looking as it looks, where not said. */
   stand?: [number, number, number]
+  /**
+   * A neon sign where the picture is taller than it is wide (a phone held upright): where it stands, how tall it is
+   * and which way it looks there, whatever of them it says. Such a picture has a tall sky and a third of a wide one's
+   * width: the sign may be taller in it.
+   */
+  upright?: { at?: [number, number, number]; size?: number; turn?: number }
 }
 export interface Banner {
   id?: string
@@ -159,6 +173,8 @@ const DEEP = 6
 const NORMALS = [[-1, 0], [0, -1], [1, 0], [0, 1]] as const
 /** A roof sign's frame: how tall its legs are for the sign's height, and how far they go down into the roof, cells (the far model's roof and the cells' are not at one height). */
 export const STAND = 0.16, SUNK = 30
+/** How many pixels tall a neon sign's picture is at most (from near), and how much of a screen's glow by night it has (screens.ts `glow`). */
+const NEON_PX = 1024, NEON_GLOW = 2
 /** How many pixels tall a logo's sign is on its picture (its frame's legs are more). */
 const LOGO_PX = 256
 /** What a lettering board can say in its face: capitals where the face has only capitals, a character it has no glyph for a space, 14 at most. */
@@ -167,7 +183,7 @@ export const lettered = (text: string, face: Lettering) => [...(face.set.upper ?
 /** A letter of a lettering board as laid: along the face from its left edge (cells), where its panel starts and how far to the next, its square of the face's grid, and the middle of each of the glyph's squares with whether it is lamp. */
 interface Laid { ch: string; k0: number; pitch: number; mid: number; /** How wide its glyph is, cells. */ wide: number; /** Half way up its capitals, cells. */ up: number; squares: { along: number; y: number; lit: boolean }[] }
 /** What a board is made of: its cells as rows, the box they lie in, and its face (middle, half its width along its right, how high, where its foot is). A lettering board: its letters, one for each character of what it says (a space none), and how tall a capital is. */
-interface Shape { runs: Int32Array<ArrayBuffer>; box: Edit['box']; middle: [number, number, number]; right: [number, number, number]; normal: [number, number, number]; wide: number; high: number; letters?: (Laid | null)[]; cap?: number; /** A lettering board: world cells a cell of its face. */ px?: number }
+interface Shape { /** A face that is not all sign (a neon sign's): the parts of it that are, [u0, v0, u1, v1] across from its left edge and up from its foot, as shares of it. */ parts?: [number, number, number, number][]; runs: Int32Array<ArrayBuffer>; box: Edit['box']; middle: [number, number, number]; right: [number, number, number]; normal: [number, number, number]; wide: number; high: number; letters?: (Laid | null)[]; cap?: number; /** A lettering board: world cells a cell of its face. */ px?: number }
 
 /** Cells as rows: sorted by y, then z, then x, neighbours of one kind joined. */
 function asRowsFlat(xs: Int32Array, ys: Int32Array, zs: Int32Array, ks: Uint16Array, count: number, box: readonly [number, number, number, number, number, number]): Int32Array<ArrayBuffer> {
@@ -221,11 +237,13 @@ function asRowsFlat(xs: Int32Array, ys: Int32Array, zs: Int32Array, ks: Uint16Ar
  * letters and not a smear of them.
  */
 export function shape(b: Board, text = 'text' in b.content ? b.content.text : '', face?: Lettering): Shape {
-  if (b.type === 'logo') {
+  if (b.type === 'logo' || b.type === 'neon') {
     // A face alone, flat on a wall: `at` is the middle of its lower edge, a little out from the wall.
-    // (On a roof it stands on its frame's legs: its own lower edge is that much over the roof.)
-    const t = ((b.turn ?? 270) * Math.PI) / 180, n: [number, number, number] = [Math.sin(t), 0, -Math.cos(t)], high = (b.size as number) * M, wide = high * (MARKS[b.logo ?? '']?.wide ?? 1), y0 = b.at[1] + (b.lift ?? 0) * M + (b.mount === 'roof' ? high * STAND : 0)
-    return { runs: new Int32Array(0), box: [b.at[0], y0, b.at[2], b.at[0] + 1, y0 + 1, b.at[2] + 1], middle: [b.at[0], y0 + high / 2, b.at[2]], right: [n[2], 0, -n[0]], normal: n, wide, high }
+    // (On a roof it stands on its frame's legs: its own lower edge is that much over the roof. A neon sign's lower edge is its point.)
+    const t = ((b.turn ?? 270) * Math.PI) / 180, n: [number, number, number] = [Math.sin(t), 0, -Math.cos(t)], high = (b.size as number) * M, wide = high * (b.type === 'neon' ? bladeWide(bladeOf(text)) : MARKS[b.logo ?? '']?.wide ?? 1), y0 = b.at[1] + (b.lift ?? 0) * M + (b.type === 'logo' && b.mount === 'roof' ? high * STAND : 0)
+    // (A neon sign's picture is not round its point: its arrow reaches out to one side. Its middle is that far along.)
+    const r: [number, number, number] = [n[2], 0, -n[0]], off = b.type === 'neon' ? (0.5 - bladeAt(bladeOf(text))) * wide : 0
+    return { runs: new Int32Array(0), box: [b.at[0], y0, b.at[2], b.at[0] + 1, y0 + 1, b.at[2] + 1], middle: [b.at[0] + r[0] * off, y0 + high / 2, b.at[2] + r[2] * off], right: r, normal: n, wide, high, parts: b.type === 'neon' ? bladeParts(bladeOf(text)) : undefined }
   }
   const [nx, nz] = NORMALS[b.facing], rx = nz, rz = -nx, snap = (v: number) => Math.round(v / 8) * 8
   // (Its face on a plane of 16: the coarsest cells it is seen in, on a phone, are that big.)
@@ -442,7 +460,7 @@ export interface Boards {
   /** The box a board's cells lie in (finest cells, low corner and high), or null: for whoever flies an eye round it. */
   box(id: string): readonly number[] | null
   /** Where a board is on the picture now, client px (its middle and its box), or null if it is behind the eye: for the checks and the host. */
-  where(id: string): { x: number; y: number; wide: number; high: number; /** How tall its face is down its middle, px. */ tall: number; far: number } | null
+  where(id: string): { x: number; y: number; wide: number; high: number; /** How tall its face is down its middle, px. */ tall: number; far: number; /** A face that is not all sign (a neon sign's): the boxes of the parts that are, client px. */ parts?: { x0: number; y0: number; x1: number; y1: number }[] } | null
   marks(id: string): { x: number; y: number; lit: boolean; /** Which of its letters the square is of (spaces counted). */ letter: number }[]
   /** Whether the logos are drawn: a check reads a logo off the picture as what it changes there (test/sf-logos.mjs). */
   logos: boolean
@@ -508,6 +526,8 @@ export interface Needs {
   lights?(): number
   /** Tells the march the lettering boards' own light (letterlight.ts, march.ts `letters`). */
   letters?(data: Float32Array | null): void
+  /** Tells the march the neon blade signs' wall-wash lights (`march.ts` `neonLights`, #429). */
+  neonLights?(lights: readonly NeonLight[]): void
   /** The far model's depth as its last draw left it, if there is one (far.ts). */
   faced(): GPUTextureView | null
   /** How far cloud, rain or fog take the daylight off what the day lights, 0 to 1. */
@@ -565,7 +585,7 @@ export async function boards(o: Needs): Promise<Boards> {
   const seen = (id: string) => { const w = where(id), r = o.canvas.getBoundingClientRect(); return !!w && w.x > r.left && w.x < r.right && w.y > r.top && w.y < r.bottom }
   const records: Board[] = o.file.boards.map((b) => ({ ...b }))
   /** A board as it stands: its record, its cells as laid, its screen if it has one. */
-  interface Stood { b: Board; shape: Shape | null; text: string; screen: Screen | null; content: Content | null; tiles: [number, number]; gone: () => void; /** A lettering board's face (FACE): how big its picture is, how much of each pixel of it is panel, post and lamp (three shares of 255), whether the world changed since it was painted, whether it is shown now in place of the cells, and how far its letters are lit (`light`). */ far?: Screen; farSize?: string; farKinds?: Uint8Array; stale?: boolean; faced?: boolean; lit?: number; /** Which letter each of its picture's columns is (-1 none), and how lit its letters were when it was last inked (letterlight.ts, in eighths). */ farLetter?: Int16Array; dusk?: string; /** A logo: how far out from `at` along its normal its face is now, cells (`seat`), and when its wall as cells was last looked for. */ out?: number; /** A logo: how many pixels of the picture across and up its sign was last painted for (`sharpen`), and how to paint it for a size. */ seen?: string; sharp?: (seen?: [number, number]) => void; /** A logo: how wide its mark is for its height (logos.ts). */ wide?: number; looked?: number; cells?: number | null; /** A roof sign: how far over `at` the cells' roof is, cells, while the eye is near enough for the tower to be cells. */ up?: number }
+  interface Stood { b: Board; shape: Shape | null; text: string; screen: Screen | null; content: Content | null; tiles: [number, number]; gone: () => void; /** A lettering board's face (FACE): how big its picture is, how much of each pixel of it is panel, post and lamp (three shares of 255), whether the world changed since it was painted, whether it is shown now in place of the cells, and how far its letters are lit (`light`). */ far?: Screen; farSize?: string; farKinds?: Uint8Array; stale?: boolean; faced?: boolean; lit?: number; /** Which letter each of its picture's columns is (-1 none), and how lit its letters were when it was last inked (letterlight.ts, in eighths). */ farLetter?: Int16Array; dusk?: string; /** A logo: how far out from `at` along its normal its face is now, cells (`seat`), and when its wall as cells was last looked for. */ out?: number; /** A logo: how many pixels of the picture across and up its sign was last painted for (`sharpen`), and how to paint it for a size. */ seen?: string; sharp?: (seen?: [number, number]) => void; /** A logo: how wide its mark is for its height (logos.ts). */ wide?: number; looked?: number; cells?: number | null; /** A roof sign: how far over `at` the cells' roof is, cells, while the eye is near enough for the tower to be cells. */ up?: number; /** A neon sign: how tall its picture is now (pixels, for how big it is seen), how it was lit when it was last painted (neon.ts `chase`), and whether it stands as it does in an upright picture (`upright`). */ tall?: number; painted?: string; upright?: boolean; /** A neon sign: its painter (neon.ts `neonPainter`) and the text it paints. */ painter?: ReturnType<typeof neonPainter>; paints?: string; neonLit?: { fill: number[]; arrow: number[]; night: number; hot: number; key: string } }
   const stood = new Map<string, Stood>()
   let laid = 0
   const lay = (edit: Edit) => { laid++; o.lay(edit) }
@@ -578,6 +598,7 @@ export async function boards(o: Needs): Promise<Boards> {
   const place = (s: Stood) => {
     const sh = s.shape!, sc = s.screen
     if (!sc) return
+    if (s.b.type === 'neon') { sc.at = [...sh.middle]; sc.hu = [sh.right[0] * sh.wide / 2, 0, sh.right[2] * sh.wide / 2]; sc.hv = [0, sh.high / 2, 0]; return }
     if (s.b.type === 'logo') {
       const out = s.out ?? 0
       // A roof sign's picture is the sign over its frame: the legs under it, down into the roof.
@@ -728,13 +749,15 @@ export async function boards(o: Needs): Promise<Boards> {
   }
   let seenEdits = -1
   let standingEdits = -1
+  /** A board as it stands for the picture: a neon sign in an upright picture where it says it stands otherwise (`upright`). */
+  const seatOf = (s: Stood): Board => (s.upright && s.b.upright ? { ...s.b, ...s.b.upright } : s.b)
   const stand = (s: Stood, again = false) => {
-    const b = s.b, face = faceOf(b), text = b.type === 'lettering' ? lettered(s.content && 'text' in s.content ? s.content.text : '', face!) : ''
+    const b = s.b, face = faceOf(b), text = b.type === 'lettering' ? lettered(s.content && 'text' in s.content ? s.content.text : '', face!) : b.type === 'neon' ? said(s) : ''
     if (!again && s.shape && s.text === text) return
-    if (!again && s.shape) lay(emptied(s.shape))
+    if (!again && s.shape?.runs.length) lay(emptied(s.shape))
     const reuse = again && !!s.shape && s.text === text
     if (!reuse) {
-      s.shape = shape(b, text, face ?? undefined); s.text = text
+      s.shape = shape(seatOf(s), text, face ?? undefined); s.text = text
     }
     if (s.shape!.runs.length) lay(rows(s.shape!.runs, s.shape!.box))
     if (!reuse) place(s)
@@ -795,9 +818,79 @@ export async function boards(o: Needs): Promise<Boards> {
       glow.standing(s.b.id, sh.letters.filter((l): l is Laid => !!l).map((l) => l.squares.filter((q) => q.lit).map(({ along, y }) => (o.kind(Math.floor(sh.middle[0] + sh.right[0] * along - sh.normal[0] * 0.5), Math.floor(y), Math.floor(sh.middle[2] + sh.right[2] * along - sh.normal[2] * 0.5)) & 15) === LAMP)))
     }
   }, 500)
+  /** What a neon sign says now: what was set on it (signs.ts), or its own. */
+  const said = (s: Stood) => (s.content && 'text' in s.content ? s.content.text : 'text' in s.b.content ? s.b.content.text : '')
+  /**
+   * A neon sign's picture, `tall` pixels tall: made again as the size it is seen at changes (`lightNeon`), so that it is
+   * painted at about a pixel of it a pixel of the picture drawn. Bigger and sampled many times over, its tubes, a few
+   * pixels wide from the park, fell between the samples; the logos learnt that first (logos.ts `sign`).
+   */
+  const neonPicture = (s: Stood, tall: number) => {
+    const sh = s.shape!, wide = Math.max(8, Math.round((tall * sh.wide) / sh.high))
+    s.screen?.destroy()
+    // (Lit of itself, brighter by night than a logo: its tubes are what the bloom spreads. Read from behind too, the right way round.)
+    s.screen = drawn.add({ pixels: [wide, tall], both: true, style: { ground: '#000', ink: '#fff', glows: true, glow: NEON_GLOW, dim: 0.8 } })
+    s.screen.unlit = dark
+    s.tall = tall; s.painted = ''
+    place(s)
+  }
+  const still = matchMedia('(prefers-reduced-motion: reduce)')
+  /**
+   * A neon sign, each frame: its picture as big as it is seen (in steps, so that a flight to it makes few), and
+   * painted again when its chase steps, the city's lights change, it is hovered or asked (`light`), or it goes dark.
+   */
+  const lightNeon = (s: Stood, view: View, size: readonly number[]) => {
+    // Upright or wide, it stands where it stands for that picture: laid again when the picture turns.
+    const upright = size[1] > size[0]
+    if (upright !== !!s.upright && s.b.upright) { s.upright = upright; s.shape = shape(seatOf(s), s.text); place(s); s.tall = 0 }
+    const sh = s.shape!, k = size[1] / (2 * view.tanHalf)
+    const on = (v: number) => { const d = [sh.middle[0] - view.eye[0], sh.middle[1] + v - view.eye[1], sh.middle[2] - view.eye[2]], far = d[0] * view.forward[0] + d[1] * view.forward[1] + d[2] * view.forward[2]; return far > 1 ? (k * (d[0] * view.up[0] + d[1] * view.up[1] + d[2] * view.up[2])) / far : null }
+    const t = on(sh.high / 2), b = on(-sh.high / 2), seen = t === null || b === null ? NEON_PX : Math.abs(t - b)
+    if (!s.tall || seen > s.tall || seen < s.tall * 0.6) neonPicture(s, Math.min(NEON_PX, Math.max(64, Math.ceil((seen * 1.15) / 32) * 32)))
+    const text = said(s), blade = bladeOf(text), hot = glow.hot === s.b.id || (s.lit ?? 0) > 0 ? 1 : 0
+    if (s.paints !== text) { s.painter = neonPainter(blade); s.paints = text }
+    const lit = dark ? { fill: [...blade.word].map(() => 0), arrow: [...blade.arrow].map(() => 0), bulbs: 0, key: 'dark' } : chase(performance.now() / 1000, blade, hot, still.matches)
+    const night = dark ? 0 : Math.round(lights() * 8) / 8, key = `${lit.key} ${night} ${hot}`
+    s.neonLit = { fill: lit.fill, arrow: lit.arrow, night: dark ? 0 : lights(), hot, key }
+    if (key === s.painted) return
+    s.painted = key
+    s.screen!.paint((pen, w, h) => s.painter!(pen, w, h, { fill: lit.fill, arrow: lit.arrow, bulbs: lit.bulbs, night, hot }))
+  }
+  let lastNeonSig = ''
+  /** Publishes every active neon blade sign's wall-wash emitter to the march and far model (`march.ts` `neonLights`). */
+  const syncNeonLights = (force = false) => {
+    if (!o.neonLights) return
+    const nightNow = dark ? 0 : lights()
+    let sig = `${dark ? 1 : 0}:${Math.round(nightNow * 32)}`
+    const emitters: NeonLight[] = []
+    if (nightNow > 0) {
+      for (const s of stood.values()) {
+        if (s.b.type !== 'neon' || !s.shape) continue
+        const blade = bladeOf(said(s)), hot = glow.hot === s.b.id || (s.lit ?? 0) > 0 ? 1 : 0
+        const cur = s.neonLit ?? (() => { const c = chase(performance.now() / 1000, blade, hot, still.matches); return { fill: c.fill, arrow: c.arrow, night: nightNow, hot, key: c.key } })()
+        const em = neonEmitter(s.shape, blade, { fill: cur.fill, arrow: cur.arrow, night: nightNow, hot })
+        if (em) {
+          emitters.push(em)
+          sig += `|${s.b.id}:${em.mask}:${em.topPower.toFixed(2)}:${s.shape.high}:${s.shape.middle[1]}`
+        }
+      }
+    }
+    if (!force && sig === lastNeonSig) return
+    lastNeonSig = sig
+    o.neonLights(emitters)
+  }
   const bring = (b: Board) => {
     if (b.type === 'lettering' && !faceOf(b)) return
     const s: Stood = { b, shape: null, text: '', screen: null, content: null, tiles: [1, 1], gone: () => {} }
+    if (b.type === 'neon') {
+      stood.set(b.id, s)
+      s.faced = true
+      s.gone = signs.add({ id: b.id, kind: 'neon', name: b.name, accepts: ['text'], own: b.content, show: (content) => { s.content = content; s.tall = 0; stand(s); if (!s.screen) neonPicture(s, NEON_PX / 4) } })
+      if (!s.shape) stand(s)
+      if (!s.screen) neonPicture(s, NEON_PX / 4)
+      syncNeonLights(true)
+      return
+    }
     if (b.type === 'logo') {
       const mark = MARKS[b.logo ?? '']
       if (!mark) throw new Error(`the logo "${b.logo}" of the board ${b.id} is none of ${Object.keys(MARKS).join(', ')}`)
@@ -821,7 +914,7 @@ export async function boards(o: Needs): Promise<Boards> {
     stood.set(b.id, s)
     s.gone = signs.add({ id: b.id, kind: b.type, name: b.name, accepts: b.type === 'lettering' ? ['text'] : ['text', 'image', 'video'], own: b.content, show: (content) => { s.content = content; if (b.type === 'lettering') stand(s); else { if (!s.shape) stand(s); s.screen!.show(content) } } })
   }
-  const drop = (id: string) => { const s = stood.get(id); if (!s) return; if (s.shape) lay(emptied(s.shape)); s.screen?.destroy(); s.far?.destroy(); s.gone(); stood.delete(id); keep(); glow.board(id, null) }
+  const drop = (id: string) => { const s = stood.get(id); if (!s) return; if (s.shape) lay(emptied(s.shape)); s.screen?.destroy(); s.far?.destroy(); s.gone(); stood.delete(id); keep(); glow.board(id, null); if (s.b.type === 'neon') syncNeonLights(true) }
   let bringSlice = performance.now()
   for (const b of records) {
     bring(b)
@@ -847,6 +940,7 @@ export async function boards(o: Needs): Promise<Boards> {
     if (!s?.shape) return { letters: '', whole: false }
     if (s.b.type === 'lettering') { const letters = [...s.text].filter((_, i) => letterStands(s, i)).join(''); return { letters, whole: letters === s.text } }
     if (s.b.type === 'logo') return { letters: s.b.logo ?? '', whole: true }
+    if (s.b.type === 'neon') { const n = bladeOf(said(s)); return { letters: [n.arrow, n.word].filter(Boolean).join(' '), whole: true } }
     const n = s.tiles[0] * s.tiles[1]
     let lit = 0
     for (let i = 0; i < n; i++) if ((s.screen!.mask >>> i) & 1) lit++
@@ -1630,9 +1724,11 @@ export async function boards(o: Needs): Promise<Boards> {
   }
 
   // ── Where a board is on the picture, and the flight to it ──
-  const corners = (sh: Shape, grow = 0): [number, number, number][] => {
-    const hw = sh.wide / 2 + grow, hh = sh.high / 2 + grow
-    return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [sh.middle[0] + sh.right[0] * hw * i, sh.middle[1] + hh * j, sh.middle[2] + sh.right[2] * hw * i])
+  /** The corners of a board's face, a little grown, or of a part of it ([u0, v0, u1, v1], `Shape.parts`). */
+  const corners = (sh: Shape, grow = 0, part: readonly number[] = [0, 0, 1, 1]): [number, number, number][] => {
+    const hw = ((part[2] - part[0]) * sh.wide) / 2 + grow, hh = ((part[3] - part[1]) * sh.high) / 2 + grow
+    const cu = ((part[0] + part[2]) / 2 - 0.5) * sh.wide, cv = ((part[1] + part[3]) / 2 - 0.5) * sh.high
+    return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [sh.middle[0] + sh.right[0] * (cu + hw * i), sh.middle[1] + cv + hh * j, sh.middle[2] + sh.right[2] * (cu + hw * i)])
   }
   const where = (id: string) => {
     const s = stood.get(id), rect = o.canvas.getBoundingClientRect()
@@ -1642,7 +1738,14 @@ export async function boards(o: Needs): Promise<Boards> {
     const xs = ps.map((p) => rect.left + ((p!.x + 1) / 2) * rect.width), ys = ps.map((p) => rect.top + ((1 - p!.y) / 2) * rect.height)
     // How tall its face is on the picture down its middle: its box is taller where it is seen from one side.
     const tall = ((s.shape.high / ((ps[0]!.far + ps[1]!.far) / 2)) / v.tanHalf / 2) * rect.height
-    return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2, wide: Math.max(...xs) - Math.min(...xs), high: Math.max(...ys) - Math.min(...ys), tall, far: ps[0]!.far / M }
+    // (A face that is not all sign says the boxes of the parts that are: what else is in its box is not under it.)
+    const parts = s.shape.parts?.map((part) => {
+      const qs = corners(s.shape!, 0, part).map((p) => onPicture(p, v, rect.width / rect.height))
+      if (qs.some((p) => !p)) return null
+      const qx = qs.map((p) => rect.left + ((p!.x + 1) / 2) * rect.width), qy = qs.map((p) => rect.top + ((1 - p!.y) / 2) * rect.height)
+      return { x0: Math.min(...qx), y0: Math.min(...qy), x1: Math.max(...qx), y1: Math.max(...qy) }
+    }).filter((p) => !!p)
+    return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2, wide: Math.max(...xs) - Math.min(...xs), high: Math.max(...ys) - Math.min(...ys), tall, far: ps[0]!.far / M, parts }
   }
   /** The board a point of the page is on (client px): the nearest of those whose face it is inside, a little grown. */
   const under = (x: number, y: number): Stood | null => {
@@ -1654,12 +1757,15 @@ export async function boards(o: Needs): Promise<Boards> {
       // Under a thumb, by 20 px of the picture all round as well: a logo 19 px tall on an upright phone is then a 59 px target,
       // over the 44 a touch target wants, #450.)
       const far = Math.hypot(s.shape.middle[0] - v.eye[0], s.shape.middle[1] - v.eye[1], s.shape.middle[2] - v.eye[2])
-      const ps = corners(s.shape, Math.max(6, 0.008 * far, thumb.matches ? (20 / rect.height) * 2 * v.tanHalf * far : 0)).map((p) => onPicture(p, v, rect.width / rect.height))
-      if (ps.some((p) => !p)) continue
-      // Inside all four edges, whichever way round they run.
-      let sign = 0, inside = true
-      for (let i = 0; i < 4 && inside; i++) { const a = ps[i]!, b = ps[(i + 1) % 4]!, side = Math.sign((b.x - a.x) * (my - a.y) - (b.y - a.y) * (mx - a.x)); if (side && sign && side !== sign) inside = false; if (side) sign = side }
-      if (inside && ps[0]!.far < nearest) { nearest = ps[0]!.far; best = s }
+      // (A face that is not all sign: on one of the parts that are, each grown as the whole would be.)
+      for (const part of s.shape.parts ?? [undefined]) {
+        const ps = corners(s.shape, Math.max(6, 0.008 * far, thumb.matches ? (20 / rect.height) * 2 * v.tanHalf * far : 0), part).map((p) => onPicture(p, v, rect.width / rect.height))
+        if (ps.some((p) => !p)) continue
+        // Inside all four edges, whichever way round they run.
+        let sign = 0, inside = true
+        for (let i = 0; i < 4 && inside; i++) { const a = ps[i]!, b = ps[(i + 1) % 4]!, side = Math.sign((b.x - a.x) * (my - a.y) - (b.y - a.y) * (mx - a.x)); if (side && sign && side !== sign) inside = false; if (side) sign = side }
+        if (inside && ps[0]!.far < nearest) { nearest = ps[0]!.far; best = s }
+      }
     }
     return best
   }
@@ -1681,7 +1787,7 @@ export async function boards(o: Needs): Promise<Boards> {
     const sh = s.shape, rect = o.canvas.getBoundingClientRect(), v = o.view(), across = Math.atan(v.tanHalf * (rect.width / Math.max(1, rect.height)))
     // Far enough off that the whole face is in the picture, and not further than 90 m: a narrow picture sees less of it.
     // A logo's tower is the far model's from the park: the flight to it ends past the far model's handover there (and a little), before the same wall the sign was seen on.
-    const least = s.b.type === 'logo' ? Math.min(1700, o.handover(sh.middle[0], sh.middle[2]) * 1.15) : 80
+    const least = s.b.type === 'logo' || s.b.type === 'neon' ? Math.min(1700, o.handover(sh.middle[0], sh.middle[2]) * 1.15) : 80
     const off = Math.min(s.b.type === 'logo' ? (s.b.mount === 'roof' ? 4000 : 1800) : 900, Math.max(least, (sh.wide * 0.9) / Math.tan(across), (sh.high * (s.b.mount === 'roof' ? 1.5 : 1.1)) / v.tanHalf))
     // Before it on the line to where the realm begins, where that is before its face at all: a board is placed to be
     // seen from there, so that line is clear, while straight out from its face another roof may stand (one did, #450).
@@ -1897,8 +2003,10 @@ export async function boards(o: Needs): Promise<Boards> {
         if (!s.screen.hidden) { const cell = o.cell(s.shape.middle[0], s.shape.middle[1], s.shape.middle[2]); s.screen.push = Number.isFinite(cell) ? cell * 1.8 : 0 }
       }
       else if (s.b.type === 'logo') { seat(s, view.eye); sharpen(s, view, to.size) }
+      else if (s.b.type === 'neon') lightNeon(s, view, to.size)
     }
     if (turned) keep()
+    syncNeonLights()
     // The letters' own light: the march is told it for the next frame, and their halos are drawn over this one.
     // (Dark, the lamps on arms are said to be off too: the march washes no panel with them and lights no bulb of theirs.)
     const told = glow.step(lights(), seen)
@@ -1913,7 +2021,7 @@ export async function boards(o: Needs): Promise<Boards> {
     get edits() { return laid },
     relay() { laid = 0; for (const s of stood.values()) stand(s, true); keep(); seenEdits = o.done(); standingEdits = seenEdits },
     fly, open, where, marks, standing, propose, listed, glow,
-    light(id, lit) { const s = stood.get(id); if (!s?.far || (s.lit ?? 0) === lit) return; s.lit = lit; inkFar(s) },
+    light(id, lit) { const s = stood.get(id); if (s?.b.type === 'neon') { s.lit = lit; const b = bladeOf(said(s)); const hot = glow.hot === s.b.id || lit > 0 ? 1 : 0; const c = chase(performance.now() / 1000, b, hot, still.matches); s.neonLit = { fill: c.fill, arrow: c.arrow, night: dark ? 0 : lights(), hot, key: c.key }; syncNeonLights(true); return } if (!s?.far || (s.lit ?? 0) === lit) return; s.lit = lit; inkFar(s) },
     faced: (id) => stood.get(id)?.faced === true,
     box: (id) => stood.get(id)?.shape?.box ?? null,
     letters(id) {
@@ -1930,7 +2038,7 @@ export async function boards(o: Needs): Promise<Boards> {
     get logos() { return [...stood.values()].some((s) => s.b.type === 'logo' && !s.screen?.hidden) },
     set logos(on: boolean) { for (const s of stood.values()) if (s.b.type === 'logo' && s.screen) s.screen.hidden = !on },
     get dark() { return dark },
-    set dark(on: boolean) { dark = on },
+    set dark(on: boolean) { dark = on; syncNeonLights(true) },
     editor,
   }
 }

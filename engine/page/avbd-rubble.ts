@@ -24,7 +24,7 @@
 // The render pipeline reads directly from `bodies` storage buffer with zero-copy instancing,
 // depth-tested against `to.depth`, lit via Voxelwright's `LIGHT`/`SUNLIT` plus hot ember tint.
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { GLOBALS, LIGHT, MAX_LEVELS, SUNLIT, type Marcher, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, type Marcher, type View } from './march.ts'
 
 export const MAX_RUBBLE_BODIES = 4096
 /** Boxes a burst may throw: one slab of the 16. */
@@ -44,7 +44,6 @@ const HASH_BUCKET_CAP = 16
 const MAX_CANDIDATES = 128
 const MAX_NEIGHBORS = 32
 const AVBD_ITERATIONS = 4 // even count so ping-pong ends back in bodiesA
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32
 
 const AVBD_STRUCT_WGSL = /* wgsl */ `
 struct AvbdBody {

@@ -9,6 +9,8 @@ import type { View } from './march.ts'
 
 /** Maximum concurrent GPU-simulated debris crumbs and sparks (power of 2 for 256 x 64 workgroups). */
 const MOST = 16384
+/** The core's material number for water (`kinds.rs` WATER): its dust is steam (#414). */
+const WATER = 5, WHITE = 1, STEAM = WATER | (WHITE << 8)
 /** Maximum carried cubes (gather.ts) drawn alongside GPU crumbs. */
 const CARRIED_MOST = 4096
 /** Floats per particle in the unified 64-byte GPU storage buffer. */
@@ -318,7 +320,7 @@ ${compactBlock}
 const RENDER_COMMON_WGSL = /* wgsl */ `
 ${PARTICLE_STRUCT_WGSL}
 
-struct U { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, pad0: f32, forward: vec3f, pad1: f32, sun: vec3f, day: f32 }
+struct U { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, direct: f32, forward: vec3f, pad1: f32, sun: vec3f, day: f32 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 
@@ -404,11 +406,11 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
     return vec4f(in.colour * in.emissive * 2.4, 1.0);
   }
   let above = 0.5 + 0.5 * in.n.y;
-  var col = in.colour * (vec3f(1.0, 0.94, 0.84) * max(dot(in.n, u.sun), 0.0) * 2.4 * u.day + mix(vec3f(0.1, 0.095, 0.09), vec3f(0.3, 0.38, 0.5), above) * mix(0.06, 1.0, u.day));
+  var col = in.colour * (vec3f(1.0, 0.94, 0.84) * max(dot(in.n, u.sun), 0.0) * 2.4 * u.day * u.direct + mix(vec3f(0.1, 0.095, 0.09), vec3f(0.3, 0.38, 0.5), above) * mix(0.06, 1.0, u.day));
   if (in.glossy > 0.5) {
     let rd = normalize(in.seen);
     let hv = normalize(u.sun - rd);
-    col += vec3f(1.0, 0.96, 0.88) * pow(max(dot(in.n, hv), 0.0), 42.0) * 1.4 * u.day;
+    col += vec3f(1.0, 0.96, 0.88) * pow(max(dot(in.n, hv), 0.0), 42.0) * 1.4 * u.day * u.direct;
   }
   return vec4f(max(col, vec3f(0.0)), 1.0);
 }
@@ -453,8 +455,13 @@ export interface Crumbs {
   /** Throws `count` crumbs of one colour (linear red, green, blue) out of a ball at `at` (finest cells, the world's), `radius` cells across. */
   /** `lasts` is how many seconds they are there for (a few, unless said); `fast` how hard they are thrown, 1 as a blast throws. */
   burst(at: readonly [number, number, number], radius: number, count: number, colour: readonly [number, number, number], edge: number, lasts?: number, fast?: number, shard?: boolean | 'splinter'): void
-  /** Small bits released by the core. Wood and foliage break into matte slivers. */
+  /**
+   * Small bits released by the core. Wood and foliage break into matte slivers. Water is no bits at all: the core
+   * tells quenched fire's steam as dust of kind WATER (#414), and it goes to `steam` instead of falling as cubes.
+   */
   dust(at: readonly [number, number, number], kind: number, amount: number, colour: readonly [number, number, number]): void
+  /** Where water's dust goes (`dust`): a rising puff of steam, set by whoever owns the smoke. Unset, it is dropped. */
+  steam: ((at: readonly [number, number, number], amount: number) => void) | null
   /** Throws bright incandescent sparks (metallic parry sparks, ricochet sparks, molten plasma droplets) with GPU depth-bounce physics (#166). */
   spark(at: readonly [number, number, number], count?: number, options?: SparkOptions): void
   /**
@@ -481,7 +488,7 @@ export interface Crumbs {
   record(pass: GPURenderPassEncoder): void
   draw(encoder: GPUCommandEncoder, to: Target, view: View): void
   /** Where the light comes from and how much of the day it is. */
-  light(sun: readonly number[], day: number): void
+  light(sun: readonly number[], day: number, direct?: number): void
   readonly live: number
   /** True when integration and frustum compaction run in the WebGPU compute pipeline (0 ms main-thread particle stepping). */
   readonly gpuCompute: boolean
@@ -756,7 +763,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
     return Number.isFinite(g) ? g : NO_GROUND
   }
   let next = 0, cpuLive = 0
-  let sun: readonly number[] = [0.52, 0.62, 0.59], sunLength = Math.hypot(sun[0], sun[1], sun[2]), day = 1
+  let sun: readonly number[] = [0.52, 0.62, 0.59], sunLength = Math.hypot(sun[0], sun[1], sun[2]), day = 1, direct = 1
   const carried: Crumbs['carried'] = new Set()
 
   const emitParticle = (
@@ -868,7 +875,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
     get capacity() { return MOST },
     get usesSubgroups() { return useGpu && usesSubgroups },
     get indirectBuffer() { return useGpu ? indirectBuf : null },
-    light(from, isDay) { sun = from; sunLength = Math.hypot(sun[0], sun[1], sun[2]) || 1; day = isDay },
+    light(from, isDay, isDirect = 1) { sun = from; sunLength = Math.hypot(sun[0], sun[1], sun[2]) || 1; day = isDay; direct = isDirect },
     get live() {
       if (!useGpu) return cpuLive
       return simTime < maxExpire ? gpuAliveHint : 0
@@ -916,8 +923,11 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       customViewProj = viewProj ? Float32Array.from(viewProj) : null
       customInvViewProj = invViewProj ? Float32Array.from(invViewProj) : null
     },
+    steam: null,
     dust(this: Crumbs, at, kind, amount, colour) {
       const material = kind & 15
+      // Only quenched fire's record (kind(WATER, WHITE), fire.rs) is steam; a bullet chipping water or a blasted water prop still splashes.
+      if (kind === STEAM) { this.steam?.(at, amount); return }
       if (material === 10 || material === 13) {
         this.burst(at, 1.3, Math.min(28, amount), colour, 0.24, 2.5, 0.38, 'splinter')
       } else {
@@ -1174,7 +1184,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       renderUniformF32[8] = view.up[0]
       renderUniformF32[9] = view.up[1]
       renderUniformF32[10] = view.up[2]
-      renderUniformF32[11] = 0
+      renderUniformF32[11] = direct
       renderUniformF32[12] = view.forward[0]
       renderUniformF32[13] = view.forward[1]
       renderUniformF32[14] = view.forward[2]

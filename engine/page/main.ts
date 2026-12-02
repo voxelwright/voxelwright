@@ -26,7 +26,7 @@ import { createFroxelFog, type FroxelFogPass } from './froxel-fog.ts'
 import { createVoxelGI, type VoxelGIPass } from './gi.ts'
 import { createRestirDI, type RestirDIPass } from './restir.ts'
 import { fill } from '../probe/fill.ts'
-import { COUNT, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Moon, type View } from './march.ts'
+import { COUNT, DEFAULT_SKY_EXPOSURE, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Moon, type View } from './march.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { Heavens } from './almanac.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
@@ -369,6 +369,8 @@ async function main() {
     tracks(device, gpu.sceneFormat),
     releasedPromise,
   ])
+  // Quenched fire's steam comes as dust of kind WATER (#414): it rises from the smoke, not as cubes from the debris.
+  debris.steam = (at, amount) => smoke.steam(at, amount)
   let froxelFog: FroxelFogPass | null = initFroxelFog
   let froxelFogOpening: Promise<void> | null = null
   const ensureFroxelFog = () => {
@@ -409,7 +411,6 @@ async function main() {
   let taaPrevFwd: readonly [number, number, number] | null = null
   let taaPrevTanHalf: number | null = null
   let taaPrevFlags = -1, taaPrevMaps = true, taaPrevUnder = false
-  let moonshotPrevHalfW = 0, moonshotPrevHalfH = 0
   let restirPass: RestirDIPass | null = null
   const resetGi = () => { giNeedsReset = true; giForceFullFrames = 2; giPass?.reset() }
   const resetRestir = () => { restirNeedsReset = true; restirPass?.reset() }
@@ -780,6 +781,15 @@ async function main() {
     const sun: [number, number, number] = day === 0 ? [0.45, 0.7, -0.55] : [rawSun[0], Math.max(rawSun[1], 0.06), rawSun[2]]
     return { sun, rawSun, day, low }
   }
+  /** How much of the sun's own light is left as it nears the horizon: the march holds its direction at y >= 0.06 (#407). */
+  const directOf = (y: number) => { const t = Math.max(0, Math.min(1, y / 0.06)); return t * t * (3 - 2 * t) }
+  /** Moon state for twilight and night: no disc or light while any day is left, fading in smoothly over rawSun.y -0.10..-0.18 (#407). */
+  const moonFor = (day: number, rawSunY: number, moon: Moon = WHOLE_MOON): Moon => {
+    const nightT = Math.max(0, Math.min(1, (-rawSunY - 0.1) / 0.08))
+    const moonFade = day > 0 ? 0 : nightT * nightT * (3 - 2 * nightT)
+    if (day > 0 || moonFade === 0) return { sun: moon.sun, disc: -1, light: 0, fade: 0 }
+    return moonFade < 1 ? { sun: moon.sun, disc: moon.disc, light: moon.light * moonFade, fade: moonFade } : moon
+  }
   /** Where the light comes from at an hour, how much of the day it is and how low the sun: null is the sun where it always stood. */
   const sunOf = (h: number | null) => {
     if (h === null) {
@@ -796,18 +806,24 @@ async function main() {
   /** The passes the engine's plugins add to a frame (plugins.ts). */
   const pluginDraws = pluginPasses()
   /** Lights everything from `sun` (towards it): the march, its moon, and what is drawn beside it; the grade the hour's unless told. */
-  let shown = { sun: [0.52, 0.62, 0.59] as readonly number[], rawSun: [0.5197, 0.6197, 0.5897] as readonly [number, number, number], day: 1, low: 0 }
+  let shown = { sun: [0.52, 0.62, 0.59] as readonly number[], rawSun: [0.5197, 0.6197, 0.5897] as readonly [number, number, number], day: 1, low: 0, direct: 1 }
   const lightBy = (sun: readonly [number, number, number], day: number, low: number, moon: Moon = WHOLE_MOON, own?: [number, number], rawSun?: readonly [number, number, number]) => {
     const rsLen = rawSun ? (Math.hypot(rawSun[0], rawSun[1], rawSun[2]) || 1) : (Math.hypot(sun[0], sun[1], sun[2]) || 1)
     const rs: [number, number, number] = rawSun ? [rawSun[0] / rsLen, rawSun[1] / rsLen, rawSun[2] / rsLen] : [sun[0] / rsLen, sun[1] / rsLen, sun[2] / rsLen]
-    shown = { sun, rawSun: rs, day, low }
-    march.light(sun, day, low)
-    march.moon = moon
+    // One sun (#407): the march holds the sun's direction at y >= 0.06 for its shadow maps, so the sun's own light fades
+    // to nothing as the sky's sun goes from 0.06 to the horizon (`direct`), while `day` (the sky, exposure, stars, lamps)
+    // keeps its own pace through twilight. The moon lights along the same one direction, so it has none while any of
+    // the day is left, and comes in once the day is gone (rawSun.y -0.10 to -0.18).
+    const direct = directOf(rs[1])
+    const effMoon = moonFor(day, rs[1], moon)
+    shown = { sun, rawSun: rs, day, low, direct }
+    march.light(sun, day, low, direct)
+    march.moon = effMoon
     // Full day is 1, dusk and night 0.
     const noon = day * (1 - low)
     grade = own ?? [1.25 - 0.2 * noon, 0.35 - 0.1 * noon]
     smoke.light(sun, day)
-    debris.light(sun, day)
+    debris.light(sun, day, direct)
     water.light(sun, day)
     carWheels.light(sun, day)
     grass?.light(sun, day)
@@ -1417,8 +1433,6 @@ async function main() {
     const fwdDot = taaPrevFwd ? v.forward[0] * taaPrevFwd[0] + v.forward[1] * taaPrevFwd[1] + v.forward[2] * taaPrevFwd[2] : 1
     const fovJump = taaPrevTanHalf !== null ? Math.abs(v.tanHalf - taaPrevTanHalf) : 0
     const stateChanged = flags !== taaPrevFlags || march.maps !== taaPrevMaps || march.under !== taaPrevUnder
-    const halfNowW = Math.max(1, (to.size[0] + 1) >> 1), halfNowH = Math.max(1, (to.size[1] + 1) >> 1)
-    const halfResized = halfNowW !== moonshotPrevHalfW || halfNowH !== moonshotPrevHalfH
     const cameraCut = eyeJumpM > 5 || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
     const extView = indoors ? (interiorSys?.exteriorView(v, FINE) ?? v) : v
     const taaActive = Boolean(!indoors && taaPass && taaEnabled && !off.has('taa') && pose.y <= SPACE && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
@@ -1444,14 +1458,17 @@ async function main() {
       const isDebugOrPlain = (flags & (PICK | COUNT | HEAT | PLAIN)) !== 0 || march.under
       const fogLvl = Math.max(march.fog, marine.strength)
       const overcast = Math.max(march.rain, march.cloud, 0.72 * fogLvl)
-      const dayT = Math.max(0, Math.min(1, march.day / 0.22))
+      const physSun = shown.rawSun
+      // Keep physical sky LUT, clouds, aerial perspective, and fog ambient lit through civil twilight (rawSun.y in [-0.1, 0.1]) even after direct sunlight fades at the horizon (#407).
+      const twT = Math.max(0, Math.min(1, (physSun[1] + 0.1) / 0.2))
+      const twilight = Math.max(march.day, twT * twT * (3 - 2 * twT))
+      const dayT = Math.max(0, Math.min(1, twilight / 0.22))
       const dayFade = dayT * dayT * (3 - 2 * dayT)
       const camAltKm = Math.max(0.005, (extView.eye[1] / (M * FINE)) * 0.001)
-      const physSun = shown.rawSun
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15
 
       const clusterActive = Boolean(clusterLightsEnabled && march.localLights.clustered && !off.has('lights') && !off.has('clusterLights'))
-      const dynShadowActive = Boolean(!indoors && dynShadowsEnabled && dynShadows && preset !== 'low' && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && march.sun.s[1] > 0.04)
+      const dynShadowActive = Boolean(!indoors && dynShadowsEnabled && dynShadows && preset !== 'low' && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && shown.direct > 0.01 && march.sun.s[1] > 0.04)
       const skyLutActive = Boolean(skyLutEnabled && skyLut && !isDebugOrPlain && !off.has('skyLut'))
       const volCloudsActive = Boolean(!indoors && volCloudsEnabled && volClouds && preset !== 'low' && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
       if (!indoors && froxelFogEnabled && !froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
@@ -1488,7 +1505,7 @@ async function main() {
       }
 
       // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
-      let skyExposure = 1.12
+      let skyExposure = DEFAULT_SKY_EXPOSURE
       let aerialStrength = 0
       if (skyLutActive && skyLut) {
         const altQuantKm = Math.round(Math.max(0.01, camAltKm) * 100) / 100
@@ -1506,7 +1523,7 @@ async function main() {
         })
         // Calibrate physical Hillaire radiance to vibrant California clear-day blue (~1.12) and a gentle
         // golden-hour boost (~1.26 max) so sunset stays rich amber without clipping or bleaching downtown.
-        skyExposure = (1.12 + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
+        skyExposure = (DEFAULT_SKY_EXPOSURE + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
         aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogLvl * 0.85)) * (1.0 - 0.38 * shown.low)
       }
 
@@ -1608,9 +1625,10 @@ async function main() {
         if (dynShadows.stats().active) dynShadowRan = true
       }
 
-      const giDoReset = giNeedsReset || cameraCut || halfResized
+      // GI's clipmap is world-space and both SVGF and ReSTIR reproject across dynamic render-scale steps via prevRenderInfo (#407).
+      const giDoReset = giNeedsReset || cameraCut
       const giDoForceFull = giForceFullFrames > 0 || giDoReset
-      const restirDoReset = restirNeedsReset || cameraCut || halfResized
+      const restirDoReset = restirNeedsReset || cameraCut
       march.draw(
         encoder,
         to,
@@ -1683,8 +1701,6 @@ async function main() {
         restirNeedsReset = false
         restirFrame++
       }
-      moonshotPrevHalfW = halfNowW
-      moonshotPrevHalfH = halfNowH
       windowed = portalDraw?.(encoder, to, v, seconds, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined) === true
       if (!march.under) {
         farModel.draw(encoder, to, extView)
@@ -1781,31 +1797,36 @@ async function main() {
         // contrast and intersection traffic stays readable while distant skyscrapers dissolve into mist.
         const nearDist = fogLvl > 0.05 ? 190 : 110
         const wNoise = fogLvl > 0.05 ? 0.65 : (march.rain > 0.05 ? 0.52 : 0.32)
-        // froxel-fog.ts multiplies ambientSky/ambientGround by INV_4PI (1 / 12.566), so scale by 4*PI
-        // for cool coastal Karl-the-Fog mist while keeping night fog moody & dark navy.
+        // froxel-fog.ts multiplies ambientSky/ambientGround by INV_4PI (1 / 12.566): the day's ambient is scaled by 4*PI
+        // for cool coastal mist, while night fog stays moody, dark navy (unscaled). Day and night were switched at
+        // day = 0.03, a step of about x17 (#407): they are now blended through twilight, the ambient geometrically so
+        // that each moment of dawn is the same small ratio brighter than the one before.
         const FOUR_PI = 12.5663706
+        const fogDayT = Math.max(0, Math.min(1, twilight / 0.5))
+        const fogDayBlend = fogDayT * fogDayT * (3 - 2 * fogDayT)
+        const geo = (night: number, dayLevel: number) => night * Math.pow(Math.max(dayLevel, 1e-6) / night, fogDayT)
         const sunVis = Math.max(0, (1.0 - fogLvl * 0.85) * (1.0 - march.rain * 0.55) * (1.0 - march.cloud * 0.35))
         const sunAniso = 0.65 * (1.0 - fogLvl) + 0.25 * fogLvl
-        const sunMul = march.day * (1.0 - fogLvl * 0.65) * (1.0 - march.rain * 0.45) * (1.0 - march.cloud * 0.30)
+        const sunMul = march.day * shown.direct * (1.0 - fogLvl * 0.65) * (1.0 - march.rain * 0.45) * (1.0 - march.cloud * 0.30)
         const lowMix = shown.low * (1.0 - fogLvl * 0.85)
-        const fSunCol: [number, number, number] = march.day > 0.03
-          ? [
-              ((3.4 + 1.4 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul,
-              ((3.4 - 0.3 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul,
-              ((3.4 - 1.1 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul,
-            ]
-          : [0.055 * march.moon.light, 0.075 * march.moon.light, 0.13 * march.moon.light]
-        const dayLit = 0.16 + 0.84 * march.day
+        const daySunR = ((3.4 + 1.4 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.84 * fogLvl) * sunMul
+        const daySunG = ((3.4 - 0.3 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.88 * fogLvl) * sunMul
+        const daySunB = ((3.4 - 1.1 * lowMix) * (1.0 - fogLvl) + 2.2 * 0.95 * fogLvl) * sunMul
+        const nightSunR = 0.055 * march.moon.light
+        const nightSunG = 0.075 * march.moon.light
+        const nightSunB = 0.13 * march.moon.light
+        const fSunCol: [number, number, number] = [
+          nightSunR + (daySunR - nightSunR) * fogDayBlend,
+          nightSunG + (daySunG - nightSunG) * fogDayBlend,
+          nightSunB + (daySunB - nightSunB) * fogDayBlend,
+        ]
+        const dayLit = 0.16 + 0.84 * twilight
         const rainDim = 1.0 - 0.24 * march.rain
         const coolSkyR = (0.66 * (1.0 - fogLvl) + 0.84 * fogLvl) * dayLit * rainDim * FOUR_PI
         const coolSkyG = (0.72 * (1.0 - fogLvl) + 0.88 * fogLvl) * dayLit * rainDim * FOUR_PI
         const coolSkyB = (0.80 * (1.0 - fogLvl) + 0.95 * fogLvl) * dayLit * rainDim * FOUR_PI
-        const fAmbSky: [number, number, number] = march.day > 0.03
-          ? [coolSkyR, coolSkyG, coolSkyB]
-          : [0.09, 0.12, 0.21]
-        const fAmbGnd: [number, number, number] = march.day > 0.03
-          ? [coolSkyR * 0.78, coolSkyG * 0.79, coolSkyB * 0.81]
-          : [0.08, 0.09, 0.13]
+        const fAmbSky: [number, number, number] = [geo(0.09, coolSkyR), geo(0.12, coolSkyG), geo(0.21, coolSkyB)]
+        const fAmbGnd: [number, number, number] = [geo(0.08, coolSkyR * 0.78), geo(0.09, coolSkyG * 0.79), geo(0.13, coolSkyB * 0.81)]
         const fogSkyWeight = Math.min(1, Math.max(0, fogLvl * 1.15 + march.rain * 0.65 + cloudMist * 0.45))
         froxelFog.update(encoder, {
           view: v,
@@ -4077,7 +4098,7 @@ async function main() {
     lay: (edit) => { telemetry?.noteUnreplayableEdit('lay'); put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true },
     // Their letters are cells: the far model's wedge, which takes over from 100 m, leaves their box to them.
     kept: (box) => farModel.keep(box),
-    lights: () => march.lights, letters: (data) => march.letters(data),
+    lights: () => march.lights, letters: (data) => march.letters(data), neonLights: (data) => { march.neonLights = data },
     reach: () => farModel.reach * M, handover: (x, z) => (farModel.reach > 0 ? farModel.handover(x, z) : Infinity),
     cell: (x, y, z) => { const p = [x, y, z]; for (const l of world.levels) { const size = SIDE << l.index; if (p.every((v, a) => v >= l.origin[a] * size && v < (l.origin[a] + l.grid[a]) * size)) return 1 << l.index } return Infinity },
     done: () => world.done().length,
@@ -4691,7 +4712,7 @@ async function main() {
     marcher: async (w) => { const m = await marcher(device, gpu.sceneFormat, w, true); w.onFine = () => void m.reshade((wgsl) => wgsl); return m },
     people: (m) => people(device, gpu.sceneFormat, m),
     residents: (look, taken) => query.get('people') === '0' ? () => [] : townsfolk(core, () => look()?.hour ?? 11, () => look()?.rain ?? 0, () => folkClock.now(), [], taken),
-    light: (m, l) => { const s = sunOf(l?.hour !== undefined ? l.hour : ownLook.hour); m.light(s.sun, s.day, s.low) },
+    light: (m, l) => { const s = sunOf(l?.hour !== undefined ? l.hour : ownLook.hour); m.light(s.sun, s.day, s.low, directOf(s.rawSun[1])); m.moon = moonFor(s.day, s.rawSun[1]) },
     pause: (on) => { paused = on },
     feet: () => me.feet,
     riding: (to) => { if (to) me.view = to; return me.view },

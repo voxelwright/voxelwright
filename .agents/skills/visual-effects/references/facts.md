@@ -20,8 +20,8 @@ combat primitives (`combat-tools.ts`); spells (`cleave.ts`, `rewind.ts`, and `gl
 ## How they are fed
 
 - From the core's records, through `main.ts` and `shots.ts`: bursts, settled pieces, dust, fire (up to 260 burning
-  cells a frame from `fire.rs`), flows and moves. Steam from quenched fire arrives as `DUST` and is drawn as falling
-  crumbs; fire quenched by water volumes inside `fire.rs` `burn` loses its steam before it is recorded (#353's
+  cells a frame from `fire.rs`), flows and moves. Steam from quenched fire arrives as `DUST` of kind WATER, which
+  `crumbs.ts` `dust` hands to `puffs.ts` `steam` (rising pale puffs, not crumbs; #414); fire quenched by water volumes inside `fire.rs` `burn` loses its steam before it is recorded (#353's
   side).
 - From the page: tools (blast, cleft, spells, combat) and cars (`living.ts` `fx`: tyre smoke, exhaust, tracks,
   sparks, crash). Car scrapes (`living.ts` `fx.sparks`) and street crashes (`street.ts` `onCrash`) call `debris.spark`, emitting linear HDR glowing streaks that bloom.
@@ -32,7 +32,7 @@ combat primitives (`combat-tools.ts`); spells (`cleave.ts`, `rewind.ts`, and `gl
 
 All before TAA, in render-size linear HDR, except rain (after the tone map) and the cockpit canvas:
 march (road marks inside), far model, clouds, marine fog; water; grass and rubble (opaque); one overlay pass
-(under, tracks, wheels, pieces, signs, people, crumbs, glass); billows then flame tongues, then puffs (a pass with no
+(under, tracks, wheels, pieces, signs, people, crumbs, glass); flame tongues then billows, then puffs (a pass with no
 depth attachment, fading against `to.depth` by hand); combat (likewise); froxel fog over all of it; spells; TAA;
 `glow.ts`.
 
@@ -61,10 +61,12 @@ depth attachment, fading against `to.depth` by hand); combat (likewise); froxel 
 - Lit by the sun maps: puffs, flowing water, grass, rubble. By local lights: puffs, water, froxels. Crumbs, billows,
   tongues and combat get neither.
 - Brightness is set against fixed exposure and the bloom threshold (2.35 by day, 1.10 at night after exposure, in
-  `glow.ts`): fire puffs reach about 9, billow fire about 6, combat cores 3 to 9. Crumb sparks peak at about 5 in
-  linear HDR and bloom (#467).
-- Effects add light only through `smoke.lights`: hot puffs (heat ≥ 0.16; flame puffs are 0.62) merged into at most 6
-  lights, within the preset's extra-light budget (`lights.ts` `TIER`: 3, 8, 14). Combat and rubble add none.
+  `glow.ts`): fire puffs peak near 5.8 with emission-absorption optical thickness (and skip redundant blast fireball
+  billboards when 3D billows are enabled), billow fire peaks near 3.5 in hot crevices while outer lobes cool to dark
+  soot, and combat cores reach 3 to 9. Crumb sparks peak at about 5 in linear HDR and bloom (#467).
+- Effects add light only through `smoke.lights`: hot puffs (heat ≥ 0.16; flame puffs spawn at 0.44, blast ember puffs at
+  0.42) merged into at most 6 lights, within the preset's extra-light budget (`lights.ts` `TIER`: 3, 8, 14). Combat and
+  rubble add none.
 
 ## State that outlives the effect
 
@@ -79,7 +81,7 @@ local or off in a shared world (`if (far)`). Gameplay reads no effect output exc
 
 ## Unused or mislabelled
 
-The tracks' light spills (`fx.light` is never called); `PostFx.hole` (always 0);
+`PostFx.hole` (always 0);
 cleave's returned `shake`; `smoke-grid` `exportBitmask` (tests only; the bitmask is rebuilt every step anyway). The
 driving blur exists twice with different constants (`lastRgb`, `lastFx`). `avbd-rubble.ts`'s header says gravity
 98.1; the code uses 98.

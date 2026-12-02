@@ -15,7 +15,7 @@
 // shadows (`SUNLIT`), wind gusts, blast/cleave shockwave flattening rings, player push, burnt-to-ash
 // glowing ember tips, and backlit sun translucency.
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { GLOBALS, MAX_LEVELS, SUNLIT, type Marcher, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type View } from './march.ts'
 
 export const PATCH_TEXELS = 128
 export const CELLS_PER_TEXEL = 5 // 0.5 m per texel
@@ -31,7 +31,6 @@ export const FLOWER_TALLEST = 4.6 * 0.75 * 1.25
 export const GRASS_COUNT = 24000
 export const FLOWER_COUNT = 3000
 const GRASS_SEGS = 3
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -253,9 +252,11 @@ fn evalLean(gW: vec2f, wmXZ: vec2f, seed: vec4f, flattened: f32) -> LeanResult {
   return out;
 }
 
+// worldPos is from grass's own corner (512-cell tiles across, 64 up); the march's sun maps are read from the march's
+// corner (g.eye is from there), so the point goes over by way of the eye (#407, #414).
 fn evalSunShadow(worldPos: vec3f) -> f32 {
   if (u.hasWorld > 0.5 && g.levels > 0u) {
-    let sunny = sunlit(worldPos, vec3f(0.0, 1.0, 0.0), 0u);
+    let sunny = sunlit(worldPos - u.eye + g.eye, vec3f(0.0, 1.0, 0.0), 0u);
     if (sunny >= 0.0) { return sunny; }
   }
   return 1.0;
