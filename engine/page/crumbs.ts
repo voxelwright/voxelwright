@@ -9,6 +9,8 @@ import type { View } from './march.ts'
 
 /** Maximum concurrent GPU-simulated debris crumbs and sparks (power of 2 for 256 x 64 workgroups). */
 const MOST = 16384
+/** The core's material number for water (`kinds.rs` WATER): its dust is steam (#414). */
+const WATER = 5
 /** Maximum carried cubes (gather.ts) drawn alongside GPU crumbs. */
 const CARRIED_MOST = 4096
 /** Floats per particle in the unified 64-byte GPU storage buffer. */
@@ -453,8 +455,13 @@ export interface Crumbs {
   /** Throws `count` crumbs of one colour (linear red, green, blue) out of a ball at `at` (finest cells, the world's), `radius` cells across. */
   /** `lasts` is how many seconds they are there for (a few, unless said); `fast` how hard they are thrown, 1 as a blast throws. */
   burst(at: readonly [number, number, number], radius: number, count: number, colour: readonly [number, number, number], edge: number, lasts?: number, fast?: number, shard?: boolean | 'splinter'): void
-  /** Small bits released by the core. Wood and foliage break into matte slivers. */
+  /**
+   * Small bits released by the core. Wood and foliage break into matte slivers. Water is no bits at all: the core
+   * tells quenched fire's steam as dust of kind WATER (#414), and it goes to `steam` instead of falling as cubes.
+   */
   dust(at: readonly [number, number, number], kind: number, amount: number, colour: readonly [number, number, number]): void
+  /** Where water's dust goes (`dust`): a rising puff of steam, set by whoever owns the smoke. Unset, it is dropped. */
+  steam: ((at: readonly [number, number, number], amount: number) => void) | null
   /** Throws bright incandescent sparks (metallic parry sparks, ricochet sparks, molten plasma droplets) with GPU depth-bounce physics (#166). */
   spark(at: readonly [number, number, number], count?: number, options?: SparkOptions): void
   /**
@@ -916,8 +923,10 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       customViewProj = viewProj ? Float32Array.from(viewProj) : null
       customInvViewProj = invViewProj ? Float32Array.from(invViewProj) : null
     },
+    steam: null,
     dust(this: Crumbs, at, kind, amount, colour) {
       const material = kind & 15
+      if (material === WATER) { this.steam?.(at, amount); return }
       if (material === 10 || material === 13) {
         this.burst(at, 1.3, Math.min(28, amount), colour, 0.24, 2.5, 0.38, 'splinter')
       } else {
