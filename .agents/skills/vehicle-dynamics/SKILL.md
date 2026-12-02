@@ -64,6 +64,10 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   longitudinal/lateral grip caps remain on rung 1 until the combined friction circle lands alongside archetype test
   re-baselining. Name the rung before judging a line.
 
+- **Wheel damage.** A hard contact near a hub can shear off a wheel. A lost wheel casts no suspension ray,
+  stops counting toward suspension and drive shares, and is hidden by the wheel mask in `LIVE`. Solo Repair
+  restores crash-detached wheels and leaves wheels with carved-away mounts off.
+
 ## The fidelity ladder
 
 | Rung | Tyre and wheel | What it buys | What it costs |

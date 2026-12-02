@@ -193,20 +193,18 @@ pub fn reweigh(body: &mut Body) {
     after_crop(body, [0; 3], old_com, old_hull, 0);
 }
 
-/// A vehicle's hull before a carve: its box in its own axes from its middle of mass, if it had been crushed in.
-fn crushed_hull(body: &Body) -> Option<(V, V)> {
-    let hull = body.live.as_ref()?.hull.as_ref()?;
-    let (half, orig) = (hull.half(), hull.orig_half());
-    (0..3).any(|a| half[a] < orig[a] - 1e-4).then(|| hull.bounds())
+/// Which of a vehicle's faces were crushed before a carve, in its old center-of-mass frame.
+fn crushed_hull(body: &Body) -> Option<super::hull::CrushPlanes> {
+    Some(body.live.as_ref()?.hull.as_ref()?.crush_planes())
 }
 
 /// What a carve leaves of a body that keeps living, once its cells are cropped from `lo` of the old grid and its
 /// middle of mass is worked out again (`old_com` was the old one):
-/// - feet and hitches are counted from the new corner and middle;
+/// - feet are counted from the new corner;
 /// - a foot with no cell of the body left round it is a wheel carved off (#332): it is marked detached, so the motor
 ///   casts no ray from it and the car does not ride on a wheel that is not there;
 /// - its hull is made again from its cells, and a crush it had taken stays (`old_hull`, in the old middle's axes).
-fn after_crop(body: &mut Body, lo: [usize; 3], old_com: V, old_hull: Option<(V, V)>, feet_held: u8) {
+fn after_crop(body: &mut Body, lo: [usize; 3], old_com: V, old_hull: Option<super::hull::CrushPlanes>, feet_held: u8) {
     let shift = [lo[0] as f32 + body.com[0] - old_com[0], lo[1] as f32 + body.com[1] - old_com[1], lo[2] as f32 + body.com[2] - old_com[2]];
     let lo_f = [lo[0] as f32, lo[1] as f32, lo[2] as f32];
     let (size, cells) = (body.size, &body.cells);
@@ -216,34 +214,22 @@ fn after_crop(body: &mut Body, lo: [usize; 3], old_com: V, old_hull: Option<(V, 
             foot.at = sub(foot.at, lo_f);
             if i < 8 && feet_held & (1 << i) != 0 && !solid_near(cells, size, foot.at, foot_reach(foot)) {
                 gone |= 1 << i;
+                live.on = live.on.saturating_sub(u32::from(foot.road.is_finite()));
                 foot.pressed = 0.0;
                 foot.road = f32::NAN;
                 foot.rise = 0.0;
             }
         }
+        live.carved_wheels |= gone;
         live.detached_wheels |= gone;
-        live.front_hitch.local_anchor = sub(live.front_hitch.local_anchor, shift);
-        live.rear_hitch.local_anchor = sub(live.rear_hitch.local_anchor, shift);
     }
     sync_hull_after_carve(body);
-    if let (Some((old_lo, old_hi)), Some(hull)) = (old_hull, body.live.as_mut().and_then(|l| l.hull.as_mut())) {
-        let (old_lo, old_hi) = (sub(old_lo, shift), sub(old_hi, shift));
-        for a in 0..3 {
-            let mut n = [0.0; 3];
-            n[a] = 1.0;
-            let (lo, _) = hull.bounds();
-            if old_lo[a] > lo[a] + 1e-4 {
-                hull.crush_local(lo, n, old_lo[a] - lo[a]);
-            }
-            let (_, hi) = hull.bounds();
-            if old_hi[a] < hi[a] - 1e-4 {
-                hull.crush_local(hi, n, hi[a] - old_hi[a]);
-            }
-        }
+    if let (Some(planes), Some(hull)) = (old_hull, body.live.as_mut().and_then(|l| l.hull.as_mut())) {
+        hull.keep_crush(planes, shift);
     }
-    // Its points were made again from all its cells: those under its wheels are taken away again, as its motor took
-    // them (`living::off_the_wheels`). Given back, a cut car caught on every kerb (#332).
+    // Rebuilt points lose the wheel samples and follow any surviving crush planes.
     super::living::off_the_wheels(body);
+    super::living::fit_points_to_hull(body);
 }
 
 /// Burns cells out of a body (`Fire::step_dynamic_bodies`' burnt-out cells, in its own cells): each becomes its
@@ -1654,6 +1640,9 @@ mod tests {
         assert!(!live.wheel_detached(0) && !live.wheel_detached(1), "rear wheels stay: {:#06b}", live.detached_wheels);
         assert_eq!(records_of(&bodies.out, BROKE).len(), 0, "the car is not broken: it keeps its rider and its look");
         assert!(has_born(&bodies.out, id));
+        assert!(bodies.repair(id));
+        let live = bodies.list.iter().find(|b| b.id == id).unwrap().live.as_ref().unwrap();
+        assert_eq!(live.detached_wheels, 0b1100, "repair leaves structurally missing wheels detached");
     }
 
     #[test]
@@ -1688,16 +1677,19 @@ mod tests {
         let low = living::tests::level(&mut bodies);
         let id = living::tests::car(&mut bodies, low);
         let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
-        let (lo0, _) = bodies.list[idx].live.as_ref().unwrap().hull.as_ref().unwrap().bounds();
         let hull = bodies.list[idx].live.as_mut().unwrap().hull.as_mut().unwrap();
-        assert!(hull.crush_local(lo0, [1.0, 0.0, 0.0], 4.0) > 3.9);
+        hull.crush_local([-1.0, 0.0, 0.0], 4.0);
         let (crushed, _) = hull.bounds();
-        // A cell or two off the roof: the outline along x is the same.
+        // Cut the other end shorter so the middle of mass moves but the crushed rear stays put.
         let b = &bodies.list[idx];
-        let top = bodies.origin.told(local_to_world(b, [20.0, 9.5, 9.0]));
-        assert!(bodies.carve_sphere(id, top, 1.0) > 0);
+        let old_com = b.com;
+        let nose = bodies.origin.told(local_to_world(b, [41.0, 5.0, 9.0]));
+        assert!(bodies.carve_plane(id, nose, [1.0, 0.0, 0.0], 4.0) > 0);
         let b = bodies.list.iter().find(|b| b.id == id).unwrap();
         let (lo, _) = b.live.as_ref().unwrap().hull.as_ref().unwrap().bounds();
-        assert!((lo[0] - crushed[0]).abs() < 0.2, "its crushed back stays crushed: {} against {} (uncrushed {})", lo[0], crushed[0], lo0[0]);
+        assert!((old_com[0] - b.com[0]).abs() > 1.0, "the crop moves the center of mass");
+        assert!((lo[0] + b.com[0] - crushed[0] - old_com[0]).abs() < 1e-4, "the crushed back stays put in the grid");
+        let rearmost = b.points.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+        assert!((rearmost - lo[0]).abs() < 1e-4, "after carving, world contact follows the crushed back: {rearmost} vs {}", lo[0]);
     }
 }

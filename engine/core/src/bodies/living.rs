@@ -45,37 +45,11 @@ pub(super) const QUIET: f32 = 1.0;
 /// Which way a thing faces in its own cells.
 const FRONTS: [V; 4] = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
 
-/// Bitmask flags for detachable vehicle body panels (`Live::detached_panels`).
-pub const PANEL_HOOD: u8 = 1;
-pub const PANEL_TRUNK: u8 = 2;
-pub const PANEL_DOOR_L: u8 = 4;
-pub const PANEL_DOOR_R: u8 = 8;
-
-/// Thresholds for heavy vehicles ramming cleanly through brittle wood/glass/plaster walls.
-pub const RAM_CARVE_MIN_SPEED: f32 = 45.0;
-pub const RAM_CARVE_MIN_MASS: f32 = 4000.0;
-pub const RAM_CARVE_MIN_IMPULSE: f32 = 400_000.0;
-
-/// Which vehicle component sheared off during a severe localized impact.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DetachedKind {
-    /// One of the vehicle's wheels (`0..4`, matching `Live::feet` index and bit `1 << index`).
-    Wheel(u8),
-    /// Front hood / bonnet (`PANEL_HOOD = 1`).
-    Hood,
-    /// Rear trunk / tailgate (`PANEL_TRUNK = 2`).
-    Trunk,
-    /// Left-side door (`PANEL_DOOR_L = 4`).
-    DoorL,
-    /// Right-side door (`PANEL_DOOR_R = 8`).
-    DoorR,
-}
-
-/// Specification for a sheared-off wheel or body panel so the caller/solver can spawn
-/// an independent tumbling voxel `Body` inheriting chassis velocity and angular spin.
+/// A wheel sheared off a vehicle in a crash (`Live::apply_impact`): its foot's index, the box of the chassis' cells it
+/// is copied from, and how it leaves (where, turned how, how fast, spinning how), for `Bodies::spawn_detached_part`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetachedPart {
-    pub kind: DetachedKind,
+    pub wheel: u8,
     /// Local voxel bounding box `(min_cell, max_cell)` (inclusive-exclusive) in chassis grid coordinates.
     pub local_box: ([usize; 3], [usize; 3]),
     /// World-space spawn center of the detached part (cells).
@@ -88,65 +62,24 @@ pub struct DetachedPart {
     pub spin: V,
 }
 
-/// Tow / winch anchor on a vehicle chassis, ready to bind to `joints.rs` ropes/cables.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TowingHitch {
-    /// Anchor position in body-local coordinates relative to the body's center of mass (cells).
-    pub local_anchor: [f32; 3],
-    /// Maximum cable tension (mass * cells/s^2) before the tow hitch shears free.
-    pub max_tension: f32,
-    /// Whether a tow line / winch cable is currently bound to this hitch.
-    pub active: bool,
+struct VehicleImpact {
+    body: usize,
+    point: V,
+    outward: V,
+    speed: f32,
+    push: f32,
+    against_hull: bool,
 }
 
-impl TowingHitch {
-    pub const fn new(local_anchor: [f32; 3], max_tension: f32) -> Self {
-        Self { local_anchor, max_tension, active: false }
-    }
-
-    /// World-space position of this hitch anchor for a given chassis pose `(pos, rot)`.
-    #[inline]
-    pub fn world_anchor(&self, pos: V, rot: Q) -> V {
-        add(pos, turn(rot, self.local_anchor))
-    }
-
-    /// World-space position of this hitch anchor for the given chassis `Body`.
-    #[inline]
-    pub fn world_anchor_of(&self, b: &Body) -> V {
-        self.world_anchor(b.pos, b.rot)
-    }
-
-    /// Whether an applied cable tension exceeds this hitch's structural limit.
-    #[inline]
-    pub fn exceeds_tension(&self, tension: f32) -> bool {
-        self.active && tension.is_finite() && tension > self.max_tension
-    }
-}
-
-/// Pure mapping from crash closing speed (cells/s) and impulse `push` to physical `Hull::crush_local`
-/// indentation depth in coarse 10 cm cells. Mirrors `engine/page/deform.ts` `crushDepthForImpact`.
-pub fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
-    if !closing_speed.is_finite() || closing_speed < 35.0 || !push.is_finite() || push < 0.0 {
+/// How far a crash pushes a vehicle's hull in (`Hull::crush_local`, cells), from how fast it closed on what it hit
+/// (cells a second) and its impulse: nothing under 35 cells a second (12.6 km/h), up to 2.32 cells (23 cm).
+/// The severity follows the page's `recordImpact` curve. Collision works on whole faces and the fine look dents locally.
+fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
+    if !closing_speed.is_finite() || closing_speed < CRUSH_FROM || !push.is_finite() || push < 0.0 {
         return 0.0;
     }
     let severity = ((closing_speed - 18.0) / 110.0).clamp(0.0, 1.0) * (0.85 + 0.15 * push / (push + 8000.0));
-    ((0.08 + 2.5 * severity) * 0.9).clamp(0.0, 6.0)
-}
-
-/// Returns the ramming-carve impulse when a heavy vehicle is moving fast enough to chew cleanly
-/// through brittle wood, glass, or plaster walls; `None` for slow or lightweight impacts.
-pub fn ram_carve_impulse(speed: f32, mass: f32) -> Option<f32> {
-    if !speed.is_finite() || !mass.is_finite() || speed < RAM_CARVE_MIN_SPEED || mass < RAM_CARVE_MIN_MASS {
-        return None;
-    }
-    let impulse = speed * mass;
-    (impulse >= RAM_CARVE_MIN_IMPULSE).then_some(impulse)
-}
-
-/// Whether a wall material is brittle enough for a ramming heavy vehicle to carve cleanly through.
-#[inline]
-pub const fn is_ram_carvable_material(mat: u8) -> bool {
-    matches!(mat, WOOD | GLASS | PLASTER | LEAVES)
+    (0.08 + 2.5 * severity) * 0.9
 }
 
 /// A foot: where the ray starts (from the body's own low corner, in cells), how far down it reaches, and whether it
@@ -272,19 +205,13 @@ pub struct Live {
     /// its speed other vehicles' hulls took from it in the step.
     pub(super) hull: Option<Box<super::hull::Hull>>,
     pub(super) given: V,
-    /// Detachable vehicle wheels bitmask (bit `i` = `1 << i` for foot `i` in `0..4`).
+    /// Wheels gone (bit `i` for foot `i` of the first eight): knocked off in a crash (`apply_impact`) or carved off
+    /// (`carve::after_crop`). A gone wheel's foot casts no ray and carries nothing.
     pub detached_wheels: u8,
-    /// Detachable body panels bitmask (`PANEL_HOOD=1`, `PANEL_TRUNK=2`, `PANEL_DOOR_L=4`, `PANEL_DOOR_R=8`).
-    pub detached_panels: u8,
-    /// Remaining structural health (`0.0..=1.0`) for each of the 4 wheels.
+    /// Wheels permanently missing because a carve removed their mounts.
+    pub(super) carved_wheels: u8,
+    /// What each of the first four wheels can still take (`1.0` whole, `0.0` sheared off).
     pub wheel_health: [f32; 4],
-    /// Remaining structural health (`0.0..=1.0`) for body panels `[Hood, Trunk, DoorL, DoorR]`.
-    pub panel_health: [f32; 4],
-    /// Front and rear towing / winch hitches ready to bind to `joints.rs` ropes/cables.
-    #[allow(private_interfaces)]
-    pub front_hitch: TowingHitch,
-    #[allow(private_interfaces)]
-    pub rear_hitch: TowingHitch,
 }
 
 impl Live {
@@ -296,9 +223,7 @@ impl Live {
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
             wetness: 0.0, surface_grip: 0.0, surf_cell: [i32::MIN; 2], surf_ground: 0.0, surf_raw: 1.0, surf_base: 1.0, wheelbase: 28.0, hull: None, given: [0.0; 3],
-            detached_wheels: 0, detached_panels: 0, wheel_health: [1.0; 4], panel_health: [1.0; 4],
-            front_hitch: TowingHitch::new([0.0; 3], 250_000.0),
-            rear_hitch: TowingHitch::new([0.0; 3], 250_000.0),
+            detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
         }
     }
 
@@ -321,9 +246,8 @@ impl Live {
         self.tough = n[10].clamp(10.0, 2000.0);
         self.feet = n[11..].chunks_exact(6).take(16).map(|f| Foot { at: [f[0], f[1], f[2]], reach: f[3].clamp(1.0, 24.0), steers: f[4] != 0.0, drives: f[5] != 0.0, pressed: 0.0, spun: 0.0, road: f32::NAN, rise: 0.0 }).collect();
         self.detached_wheels = 0;
-        self.detached_panels = 0;
+        self.carved_wheels = 0;
         self.wheel_health = [1.0; 4];
-        self.panel_health = [1.0; 4];
         self.steer_rad = 0.0;
         let fwd = FRONTS[self.front as usize];
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
@@ -342,79 +266,21 @@ impl Live {
         index < 8 && (self.detached_wheels & (1u8 << index)) != 0
     }
 
-    /// Whether a body panel (`PANEL_HOOD`, `PANEL_TRUNK`, `PANEL_DOOR_L`, `PANEL_DOOR_R`) has detached.
-    #[inline]
-    pub fn panel_detached(&self, panel_bit: u8) -> bool {
-        (self.detached_panels & panel_bit) != 0
-    }
-
     /// Number of wheels still attached to the chassis.
     #[inline]
     pub fn attached_wheel_count(&self) -> usize {
         (0..self.feet.len()).filter(|&i| !self.wheel_detached(i)).count()
     }
 
-    /// Restores all detachable wheels and body panels to full structural health.
-    pub fn repair_parts(&mut self) {
-        self.detached_wheels = 0;
-        self.detached_panels = 0;
-        self.wheel_health = [1.0; 4];
-        self.panel_health = [1.0; 4];
-    }
-
-    /// World-space anchor position of the front (`rear == false`) or rear (`rear == true`) towing hitch.
+    /// How many feet it stands on: for what rolls, the wheels it still has; anything else has all its feet.
     #[inline]
-    pub fn hitch_world_pos(&self, b: &Body, rear: bool) -> V {
-        if rear { self.rear_hitch.world_anchor_of(b) } else { self.front_hitch.world_anchor_of(b) }
-    }
-
-    /// Binds or releases the front or rear towing hitch.
-    #[inline]
-    pub fn bind_hitch(&mut self, rear: bool, active: bool) {
-        if rear {
-            self.rear_hitch.active = active;
-        } else {
-            self.front_hitch.active = active;
-        }
-    }
-
-    /// Threshold check for heavy vehicles ramming cleanly through brittle wood/glass/plaster walls.
-    #[inline]
-    pub fn ram_carve_impulse(speed: f32, mass: f32) -> Option<f32> {
-        ram_carve_impulse(speed, mass)
-    }
-
-    /// Whether a wall material is brittle enough for a ramming heavy vehicle to carve cleanly through.
-    #[inline]
-    pub const fn is_ram_carvable_material(mat: u8) -> bool {
-        is_ram_carvable_material(mat)
-    }
-
-    /// Evaluates whether this vehicle's current forward speed and mass exceed the ram-carve threshold.
-    #[inline]
-    pub fn current_ram_carve_impulse(&self, b: &Body) -> Option<f32> {
-        if !self.rides() || b.inv_mass <= 0.0 {
-            return None;
-        }
-        let front = turn(b.rot, FRONTS[self.front as usize]);
-        let fwd_speed = dot(b.vel, front).abs();
-        ram_carve_impulse(fwd_speed, 1.0 / b.inv_mass)
-    }
-
-    /// Deforms the vehicle's physical `Hull` half-extents at a body-local COM-relative point.
-    pub fn crush_hull_local(&mut self, point: V, normal: V, depth: f32) -> f32 {
-        self.hull.as_mut().map_or(0.0, |hull| hull.crush_local(point, normal, depth))
-    }
-
-    /// Deforms the vehicle's physical `Hull` half-extents at a world-space impact point and normal.
-    pub fn crush_hull_world(&mut self, b: &Body, world_point: V, world_normal: V, depth: f32) -> f32 {
-        let local_point = back(b.rot, sub(world_point, b.pos));
-        let local_normal = back(b.rot, world_normal);
-        self.crush_hull_local(local_point, local_normal, depth)
+    fn standing(&self) -> usize {
+        if self.rides() { self.attached_wheel_count() } else { self.feet.len() }
     }
 
     /// Current physical `Hull` half-extents `(hx, hy, hz)` if this living thing has a vehicle hull.
     #[inline]
+    #[cfg(test)]
     pub fn hull_half(&self) -> Option<V> {
         self.hull.as_ref().map(|h| h.half())
     }
@@ -423,28 +289,6 @@ impl Live {
     #[inline]
     pub fn hull_bounds(&self) -> Option<(V, V)> {
         self.hull.as_ref().map(|h| h.bounds())
-    }
-
-    /// Computes default front/rear towing hitch anchors from chassis dimensions and mass.
-    fn configure_hitches(&mut self, b: &Body) {
-        let fwd = FRONTS[self.front as usize];
-        let long_axis = if self.front < 2 { 0 } else { 2 };
-        let lat_axis = if self.front < 2 { 2 } else { 0 };
-        let y = (b.size[1] as f32 * 0.30).clamp(1.0, b.size[1] as f32 - 1.0);
-        let lat_mid = b.size[lat_axis] as f32 * 0.5;
-        let long_sign = fwd[long_axis];
-        let mut front_grid = [0.0f32; 3];
-        let mut rear_grid = [0.0f32; 3];
-        front_grid[1] = y;
-        rear_grid[1] = y;
-        front_grid[lat_axis] = lat_mid;
-        rear_grid[lat_axis] = lat_mid;
-        front_grid[long_axis] = if long_sign > 0.0 { b.size[long_axis] as f32 } else { 0.0 };
-        rear_grid[long_axis] = if long_sign > 0.0 { 0.0 } else { b.size[long_axis] as f32 };
-        let mass = if b.inv_mass > 0.0 { 1.0 / b.inv_mass } else { 10_000.0 };
-        let max_tension = (mass * G * 4.0).max(50_000.0);
-        self.front_hitch = TowingHitch::new(sub(front_grid, b.com), max_tension);
-        self.rear_hitch = TowingHitch::new(sub(rear_grid, b.com), max_tension);
     }
 
     /// Computes a wheel's local voxel bounding box `(min, max)` in chassis grid coordinates.
@@ -467,96 +311,56 @@ impl Live {
         (lo, hi)
     }
 
-    /// Computes a body panel's local voxel bounding box `(min, max)` in chassis grid coordinates.
-    fn panel_local_box(&self, b: &Body, kind: DetachedKind) -> ([usize; 3], [usize; 3]) {
-        let [sx, sy, sz] = b.size;
-        let along_x = self.front < 2;
-        let fwd_pos = self.front % 2 == 0;
-        let long_s = if along_x { sx } else { sz }.max(1);
-        let lat_s = if along_x { sz } else { sx }.max(1);
-        // Right side in local grid along `lat_axis`:
-        // front 0 (+x): right = +z (high lat); front 1 (-x): right = -z (low lat)
-        // front 2 (+z): right = -x (low lat);  front 3 (-z): right = +x (high lat)
-        let right_is_high = self.front == 0 || self.front == 3;
-        let (l0, l1, w0, w1, y0, y1) = match kind {
-            DetachedKind::Hood => {
-                let len = (long_s * 28 / 100).max(2).min(long_s);
-                let (a0, a1) = if fwd_pos { (long_s - len, long_s) } else { (0, len) };
-                (a0, a1, 1.min(lat_s - 1), lat_s.saturating_sub(1).max(1), sy * 30 / 100, (sy * 70 / 100).max(sy * 30 / 100 + 1).min(sy))
-            }
-            DetachedKind::Trunk => {
-                let len = (long_s * 24 / 100).max(2).min(long_s);
-                let (a0, a1) = if fwd_pos { (0, len) } else { (long_s - len, long_s) };
-                (a0, a1, 1.min(lat_s - 1), lat_s.saturating_sub(1).max(1), sy * 30 / 100, (sy * 70 / 100).max(sy * 30 / 100 + 1).min(sy))
-            }
-            DetachedKind::DoorL | DetachedKind::DoorR => {
-                let is_right = matches!(kind, DetachedKind::DoorR);
-                let high_side = is_right == right_is_high;
-                let a0 = long_s * 28 / 100;
-                let a1 = (long_s * 70 / 100).max(a0 + 1).min(long_s);
-                let thick = 2.min(lat_s);
-                let (b0, b1) = if high_side { (lat_s - thick, lat_s) } else { (0, thick) };
-                (a0, a1, b0, b1, sy * 20 / 100, (sy * 85 / 100).max(sy * 20 / 100 + 1).min(sy))
-            }
-            DetachedKind::Wheel(idx) => return self.wheel_local_box(b, idx as usize),
-        };
-        let y0 = y0.min(sy.saturating_sub(1));
-        let y1 = y1.max(y0 + 1).min(sy.max(1));
-        let w1 = w1.max(w0 + 1).min(lat_s);
-        let l1 = l1.max(l0 + 1).min(long_s);
-        if along_x { ([l0, y0, w0], [l1, y1, w1]) } else { ([w0, y0, l0], [w1, y1, l1]) }
-    }
-
-    /// Evaluates a localized world-space impact on a rolling vehicle:
-    /// - Syncs physical `Hull::crush_local` for substantial hits (`impact_speed >= 35` cells/s).
-    /// - Ignores curb chatter and moderate bumps (`impact_speed <= tough * 0.55`) for part detachment.
-    /// - Damages and shears off struck wheels (disabling their `Foot` suspension ray) or body panels
-    ///   (Hood/Trunk/DoorL/DoorR), returning `DetachedPart` specs carrying inherited velocity & spin.
-    #[allow(private_interfaces)]
-    pub fn apply_impact(
+    /// A crash on a rolling vehicle at a point of the world, its outward normal there, how fast it closed and how hard
+    /// (`Bodies::meetings` calls it, by way of `Bodies::apply_vehicle_impact`, #332):
+    /// - from 35 cells a second a strike on the world or a loose body can push in the struck face. Hull pairs
+    ///   retain their box support during car-to-car impacts, where a whole face moving exaggerates a local dent;
+    /// - over `tough * 0.55` the wheels near the point lose health, and one with none left is sheared off: its foot
+    ///   carries nothing and casts no ray, and what is to fly off is answered (`DetachedPart`).
+    fn apply_impact(
         &mut self,
         b: &Body,
-        world_point: V,
-        world_normal: V,
-        impact_speed: f32,
-        push: f32,
+        impact: VehicleImpact,
     ) -> Vec<DetachedPart> {
+        let VehicleImpact { point, outward, speed: impact_speed, push, against_hull, .. } = impact;
         let mut detached = Vec::new();
-        if !self.rides()
+        if self.hull.is_none() || !self.rides()
             || !impact_speed.is_finite()
             || impact_speed <= 0.0
             || !push.is_finite()
             || push < 0.0
-            || world_point.iter().any(|v| !v.is_finite())
-            || world_normal.iter().any(|v| !v.is_finite())
+            || point.iter().any(|v| !v.is_finite())
+            || outward.iter().any(|v| !v.is_finite())
         {
             return detached;
         }
-        let local_com = back(b.rot, sub(world_point, b.pos));
+        let local_com = back(b.rot, sub(point, b.pos));
         let local_grid = add(local_com, b.com);
-        let local_norm = if dot(world_normal, world_normal) > 1e-10 {
-            unit(back(b.rot, world_normal))
+        let local_norm = if dot(outward, outward) > 1e-10 {
+            unit(back(b.rot, outward))
         } else {
             unit(local_com)
         };
 
-        // 1. Physical hull crush sync (matches deform.ts `crushDepthForImpact`).
         let hull_depth = crush_depth_for_impact(impact_speed, push);
-        if hull_depth > 0.0 {
-            self.crush_hull_local(local_com, local_norm, hull_depth);
+        if hull_depth > 0.0 && !against_hull {
+            if let Some(hull) = &mut self.hull {
+                hull.crush_local(local_norm, hull_depth);
+            }
         }
 
-        // 2. Curb chatter and moderate bumps never damage or shear off wheels or panels.
+        // Curb chatter and moderate bumps leave the wheels attached.
         let tough = self.tough.max(40.0);
         let quiet_limit = tough * 0.55;
-        if impact_speed <= quiet_limit {
+        // Two-wheelers keep their sculpted wheels. Only cars with separate wheel meshes shed one.
+        if impact_speed <= quiet_limit || self.upright > 0.0 || self.feet.len() < 2 {
             return detached;
         }
         let excess = (impact_speed - quiet_limit) / (tough * 0.65);
         let mass_mod = 0.85 + 0.15 * (push / (push + 8000.0));
         let damage = (excess * excess * mass_mod).max(0.0);
 
-        let build_part = |kind: DetachedKind, local_box: ([usize; 3], [usize; 3]), eject_up: f32| -> DetachedPart {
+        let build_part = |wheel: u8, local_box: ([usize; 3], [usize; 3]), eject_up: f32| -> DetachedPart {
             let mid_local = [
                 (local_box.0[0] + local_box.1[0]) as f32 * 0.5,
                 (local_box.0[1] + local_box.1[1]) as f32 * 0.5,
@@ -570,10 +374,9 @@ impl Live {
             let vel = add(b.speed_at(r_world), add(scale(out_dir, eject_spd), [0.0, eject_up, 0.0]));
             let tumble_axis = unit(cross(out_dir, [0.0, 1.0, 0.0]));
             let spin = add(b.spin, scale(tumble_axis, (impact_speed * 0.03).clamp(2.0, 8.0)));
-            DetachedPart { kind, local_box, world_pos, rot: b.rot, vel, spin }
+            DetachedPart { wheel, local_box, world_pos, rot: b.rot, vel, spin }
         };
 
-        // 3. Localized wheel shear check.
         let wheel_count = self.feet.len().min(4);
         for i in 0..wheel_count {
             if self.wheel_detached(i) {
@@ -594,45 +397,12 @@ impl Live {
             self.wheel_health[i] = (self.wheel_health[i] - damage * prox).max(0.0);
             if self.wheel_health[i] <= 0.0 {
                 self.detached_wheels |= 1u8 << i;
+                self.on = self.on.saturating_sub(u32::from(self.feet[i].road.is_finite()));
                 self.feet[i].pressed = 0.0;
                 self.feet[i].road = f32::NAN;
                 self.feet[i].rise = 0.0;
                 let local_box = self.wheel_local_box(b, i);
-                detached.push(build_part(DetachedKind::Wheel(i as u8), local_box, 12.0));
-            }
-        }
-
-        // 4. Localized body panel rip-off check (Hood=1, Trunk=2, DoorL=4, DoorR=8).
-        let fwd = FRONTS[self.front as usize];
-        let right_local = [-fwd[2], 0.0, fwd[0]];
-        let long_axis = if self.front < 2 { 0 } else { 2 };
-        let lat_axis = if self.front < 2 { 2 } else { 0 };
-        let center = [b.size[0] as f32 * 0.5, b.size[1] as f32 * 0.5, b.size[2] as f32 * 0.5];
-        let rel = sub(local_grid, center);
-        let along = dot(rel, fwd) / (b.size[long_axis] as f32 * 0.5).max(1.0);
-        let across = dot(rel, right_local) / (b.size[lat_axis] as f32 * 0.5).max(1.0);
-
-        let panel_hit = if along >= 0.35 && along.abs() >= across.abs() * 0.75 {
-            Some((0usize, PANEL_HOOD, DetachedKind::Hood))
-        } else if along <= -0.35 && along.abs() >= across.abs() * 0.75 {
-            Some((1usize, PANEL_TRUNK, DetachedKind::Trunk))
-        } else if across <= -0.35 {
-            Some((2usize, PANEL_DOOR_L, DetachedKind::DoorL))
-        } else if across >= 0.35 {
-            Some((3usize, PANEL_DOOR_R, DetachedKind::DoorR))
-        } else {
-            None
-        };
-
-        if let Some((idx, bit, kind)) = panel_hit {
-            if !self.panel_detached(bit) {
-                self.panel_health[idx] = (self.panel_health[idx] - damage).max(0.0);
-                if self.panel_health[idx] <= 0.0 {
-                    self.detached_panels |= bit;
-                    let local_box = self.panel_local_box(b, kind);
-                    let eject_up = if matches!(kind, DetachedKind::Hood | DetachedKind::Trunk) { 22.0 } else { 10.0 };
-                    detached.push(build_part(kind, local_box, eject_up));
-                }
+                detached.push(build_part(i as u8, local_box, 12.0));
             }
         }
 
@@ -654,7 +424,8 @@ impl Live {
     /// asking what is under a living thing that sleeps (`Bodies::asleep_unsupported`); its motor asks for itself.
     pub(super) fn foot_rays(&self, b: &Body) -> Vec<(V, V, f32)> {
         let down = turn(b.rot, [0.0, -1.0, 0.0]);
-        self.feet.iter().map(|f| (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, f.reach)).collect()
+        self.feet.iter().enumerate().filter(|&(i, _)| !self.wheel_detached(i))
+            .map(|(_, f)| (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, f.reach)).collect()
     }
 
     /// Whether it needs nothing under it: it flies and is in the air, where its motor holds it (a broom left
@@ -829,13 +600,14 @@ impl Live {
             let spread_r = rr - r * r / k.max(1.0);
             let rg = if rolling && spread_a > 4.0 { ((ay - a * y / k) / spread_a).clamp(-HILL, HILL) } else { 0.0 };
             let rc = if rolling && spread_r > 4.0 { ((ry - r * y / k) / spread_r).clamp(-HILL, HILL) } else { 0.0 };
-            (rg * k / self.feet.len().max(1) as f32, rg, rc)
+            (rg * k / self.standing().max(1) as f32, rg, rc)
         };
         // Given before the feet push, so that one told nothing holds it where it stopped.
         b.vel = sub(b.vel, scale(flat, G * self.fall * grade * h));
         let flies = self.lift > 0.0 || self.hover > 0.0;
-        let n = self.feet.len().max(1) as f32;
-        let drivers = self.feet.iter().filter(|f| f.drives).count().max(1) as f32;
+        // Its weight and its drive are shared by the feet it has: a wheel knocked or carved off carries none (#333).
+        let n = self.standing().max(1) as f32;
+        let drivers = self.feet.iter().enumerate().filter(|&(i, f)| f.drives && !(rolling && self.wheel_detached(i))).count().max(1) as f32;
         // What goes on legs reaches down along its frame's down, not its body's: turning to a new floor, the body
         // takes a moment to come round, and its legs must find the floor meanwhile.
         let down = if self.steer == 0.0 && self.upright > 0.0 { [0.0, -1.0, 0.0] } else { turn(b.rot, [0.0, -1.0, 0.0]) };
@@ -1305,7 +1077,7 @@ impl Live {
                 }
                 // Expressive, flip-safe weight transfer: rear squats on launch/burnout/boost, nose dives on brakes,
                 // chassis rolls in corners (heavy buses/trucks stay planted with reduced body roll).
-                if self.on as usize >= self.feet.len() {
+                if self.on as usize >= n as usize {
                     let local_right = cross(FRONTS[self.front as usize], [0.0, 1.0, 0.0]);
                     let body_right = turn(b.rot, local_right);
                     let cur_pitch = front[1] - grade;
@@ -1569,6 +1341,7 @@ pub struct Struck {
 }
 /// The slowest two things may meet and be told of (cells a second), and how many meetings a call tells of.
 pub const STRUCK_FROM: f32 = 8.0;
+const CRUSH_FROM: f32 = 35.0;
 pub const STRUCK_MOST: usize = 8;
 
 impl Body {
@@ -1591,13 +1364,29 @@ impl Body {
 /// given its motor, and whenever its points are made again from its cells (a cut, a char: `carve::after_crop`, #332).
 pub(crate) fn off_the_wheels(b: &mut Body) {
     let Some(live) = b.live.as_ref() else { return };
-    // (Not under a wheel that is gone, #332: its foot casts no ray, and its floor meets the road by its points.)
-    let feet: Vec<(V, f32)> = live.feet.iter().enumerate().filter(|&(i, _)| !live.wheel_detached(i)).map(|(_, f)| (f.at, f.reach)).collect();
+    // A carve already took out the old wheel's cells, so leave the floor samples round that cut. A wheel lost in a
+    // crash still has its original cells in the source grid. Those samples must stay out when the points rebuild.
+    let feet: Vec<(V, f32)> = live.feet.iter().enumerate().filter(|&(i, _)| i >= 8 || live.carved_wheels & (1 << i) == 0)
+        .map(|(_, f)| (f.at, f.reach)).collect();
     let com = b.com;
     b.points.retain(|p| {
         let q = add(*p, com);
         !feet.iter().any(|(at, reach)| q[1] < at[1] && (q[0] - at[0]).abs() <= *reach && (q[2] - at[2]).abs() <= *reach)
     });
+}
+
+/// A vehicle meets the world by its points and another vehicle by its hull (hull.rs): when a crash pushes its hull in
+/// (`Hull::crush_local`), its points are brought inside it too, onto the face that moved, so a crushed nose meets a
+/// wall where its hull does and not where its cells were (#332). Points are counted from its middle of mass, as the hull is.
+pub(crate) fn fit_points_to_hull(b: &mut Body) {
+    let Some((lo, hi)) = b.live.as_ref().and_then(|l| l.hull.as_ref()).map(|h| h.bounds()) else { return };
+    for p in &mut b.points {
+        for a in 0..3 {
+            p[a] = p[a].clamp(lo[a], hi[a]);
+        }
+    }
+    b.turned.clear();
+    b.turned.extend(b.points.iter().map(|&p| turn(b.rot, p)));
 }
 
 impl Bodies {
@@ -1711,46 +1500,58 @@ impl Bodies {
         off_the_wheels(b);
         b.rouse();
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
-        if b.live.as_ref().unwrap().rides() {
-            let mut live = b.live.take().unwrap();
-            live.hull = hull;
-            live.configure_hitches(b);
-            b.live = Some(live);
-        } else {
-            b.live.as_mut().unwrap().hull = hull;
-        }
+        b.live.as_mut().unwrap().hull = hull;
         true
     }
 
-    /// Evaluates a localized impact on vehicle `id`, syncing physical hull crush and detaching
-    /// sheared wheels or panels. Returns `DetachedPart` specs for the caller/solver to spawn.
-    #[allow(private_interfaces)]
-    pub fn apply_vehicle_impact(
-        &mut self,
-        id: u32,
-        world_point: V,
-        world_normal: V,
-        impact_speed: f32,
-        push: f32,
-    ) -> Vec<DetachedPart> {
-        let Some(idx) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else {
+    /// A crash on vehicle `id` (`Live::apply_impact`): its hull pushed in where it was struck, and its points with it
+    /// (`fit_points_to_hull`), so it meets the world and other vehicles by the outline it is drawn with. Answers the
+    /// wheels it lost, for `spawn_detached_part`.
+    fn apply_vehicle_impact(&mut self, impact: VehicleImpact) -> Vec<DetachedPart> {
+        let b = &mut self.list[impact.body];
+        let Some(mut live) = b.live.take() else {
             return Vec::new();
         };
-        let Some(mut live) = self.list[idx].live.take() else {
-            return Vec::new();
-        };
-        let detached = live.apply_impact(&self.list[idx], world_point, world_normal, impact_speed, push);
-        if !detached.is_empty() {
-            self.list[idx].rouse();
+        let before = live.hull_bounds();
+        let detached = live.apply_impact(b, impact);
+        let dented = live.hull_bounds() != before;
+        b.live = Some(live);
+        if dented {
+            fit_points_to_hull(b);
         }
-        self.list[idx].live = Some(live);
+        if !detached.is_empty() {
+            b.rouse();
+        }
         detached
+    }
+
+    /// Makes a vehicle whole again (#333, the page's Repair, KeyF): its hull and its points as its cells make them, its
+    /// chassis' wear gone, and every wheel back that a crash took. A wheel carved off stays off: its cells are gone.
+    /// Answers whether it was a vehicle.
+    pub fn repair(&mut self, id: u32) -> bool {
+        let Some(b) = self.living(id) else { return false };
+        if !b.live.as_ref().is_some_and(|l| l.rides()) {
+            return false;
+        }
+        let live = b.live.as_mut().unwrap();
+        live.detached_wheels = live.carved_wheels;
+        live.wheel_health = [1.0; 4];
+        if let Some(hull) = &mut live.hull {
+            hull.clear_crush();
+        }
+        b.wear = 0.0;
+        // Its points are made again from its cells, and those under the wheels it has taken away (`off_the_wheels`).
+        super::carve::reweigh(b);
+        b.rouse();
+        true
     }
 
     /// Spawns an independent tumbling voxel `Body` for a `DetachedPart` sheared from `vehicle_id`,
     /// inheriting the part's world pose, linear velocity, and angular spin.
-    #[allow(private_interfaces)]
-    pub fn spawn_detached_part(&mut self, vehicle_id: u32, part: &DetachedPart) -> Option<u32> {
+    fn spawn_detached_part(&mut self, vehicle_id: u32, part: &DetachedPart) -> Option<u32> {
+        if self.list.len() >= self.body_limit() {
+            return None;
+        }
         let src = self.list.iter().find(|b| b.id == vehicle_id)?;
         let (lo, hi) = part.local_box;
         let size = [
@@ -1790,6 +1591,8 @@ impl Bodies {
         body.vel = part.vel;
         body.spin = part.spin;
         body.lump = true;
+        // A piece of the visual wheel can tumble and collide, then disappears instead of adding cells to the road.
+        body.passing = true;
         body.limit_points(LUMP_POINTS);
         let id = body.id;
         self.born(&body);
@@ -2020,6 +1823,8 @@ impl Bodies {
     pub(super) fn meetings(&mut self) -> usize {
         let from = self.struck.len();
         let mut found: Vec<(Struck, usize)> = Vec::new();
+        // Damage follows the solver even when a particularly busy step drops some of its cosmetic STRUCK events.
+        let mut crashes: Vec<VehicleImpact> = Vec::new();
         let mut t = 0;
         while t < self.touches.len() {
             let (a, b) = (self.touches[t].a, self.touches[t].b);
@@ -2032,6 +1837,7 @@ impl Bodies {
                 push += self.touches[end].pushed;
                 end += 1;
             }
+            let start = t;
             t = end;
             let touch = &self.touches[hardest];
             if -touch.closing < STRUCK_FROM {
@@ -2045,6 +1851,30 @@ impl Bodies {
                 | if fig_a { 8 } else { 0 }
                 | if fig_b { 16 } else { 0 };
             found.push((Struck { a: body.id, b: if b == NONE { 0 } else { self.list[b].id }, at: add(body.pos, touch.ra), speed: -touch.closing, push, kinds: [0, 0], flags }, hardest));
+            if push <= 0.0 || -touch.closing < CRUSH_FROM || flags & 24 != 0 {
+                continue;
+            }
+            for (idx, other) in [(a, b), (b, a)] {
+                if idx == NONE || self.list[idx].live.as_ref().is_none_or(|live| live.hull.is_none() || live.ghost)
+                    || (other != NONE && self.list[other].ghostly())
+                {
+                    continue;
+                }
+                let Some(hit) = self.touches[start..end].iter()
+                    .filter(|t| t.pushed > 0.0 && -t.closing >= CRUSH_FROM)
+                    .max_by(|x, y| y.closing.total_cmp(&x.closing).then(x.pushed.total_cmp(&y.pushed)))
+                else { continue };
+                let (r, outward) = if idx == a { (hit.ra, scale(hit.n, -1.0)) } else { (hit.rb, hit.n) };
+                let against_hull = other != NONE && self.list[other].live.as_ref().is_some_and(|l| l.hull.is_some());
+                let crash = VehicleImpact { body: idx, point: add(self.list[idx].pos, r), outward, speed: -hit.closing, push, against_hull };
+                if let Some(previous) = crashes.iter_mut().find(|c| c.body == idx) {
+                    if push > previous.push {
+                        *previous = crash;
+                    }
+                } else {
+                    crashes.push(crash);
+                }
+            }
         }
         // Only the hardest few of a call are told, so only those of this step that could be among them are finished:
         // what the world is made of is not cheap to ask.
@@ -2061,6 +1891,12 @@ impl Bodies {
             };
             s.kinds = [self.list[a].kind_at(ra), theirs];
             self.struck.push(s);
+        }
+        for crash in crashes {
+            let id = self.list[crash.body].id;
+            for part in self.apply_vehicle_impact(crash) {
+                self.spawn_detached_part(id, &part);
+            }
         }
         from
     }
@@ -2097,10 +1933,10 @@ impl Bodies {
             if live.rides() {
                 if live.boost_on { flags |= 2; }
                 if live.launch_timer > 0.0 { flags |= 4; }
+                if live.detached_wheels & !live.carved_wheels != 0 || live.hull.as_ref().is_some_and(|h| h.is_crushed()) { flags |= 8; }
                 flags |= ((live.boost_fuel.clamp(0.0, 1.0) * 255.0).round() as u32) << 8;
                 flags |= ((live.burnout_charge.clamp(0.0, 1.0) * 255.0).round() as u32) << 16;
                 flags |= ((live.detached_wheels & 0x0f) as u32) << 24;
-                flags |= ((live.detached_panels & 0x0f) as u32) << 28;
             }
             words.extend([b.id, dot(b.vel, front).to_bits(), live.on, touches, told[0].to_bits(), told[1].to_bits(), told[2].to_bits(), flags, q[0].to_bits(), q[1].to_bits(), q[2].to_bits(), q[3].to_bits()]);
         }
@@ -3435,6 +3271,65 @@ pub mod tests {
     }
 
     #[test]
+    fn wall_crash_compresses_the_struck_face() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let (before_lo, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+        let wall_x = low[0] + 47;
+        let wall: Vec<Run> = (2400..2425).flat_map(|y| (low[2] - 5..low[2] + 25).map(move |z| Run {
+            x0: wall_x, x1: wall_x + 5, y, z, kind: kind(STEEL, OWN),
+        })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        assert!(bodies.kick(id, [105.0, 0.0, 0.0]));
+        for _ in 0..20 {
+            bodies.advance(STEP);
+        }
+        let body = the(&bodies, id);
+        let (lo, hi) = body.live.as_ref().unwrap().hull_bounds().unwrap();
+        assert!(before_hi[0] - hi[0] > 1.0, "wall crushes the nose by over one cell: {before_hi:?} -> {hi:?}");
+        assert!((0..3).all(|a| (lo[a] - before_lo[a]).abs() < 1e-4), "opposite faces stay where they were: {before_lo:?} -> {lo:?}");
+        assert!((1..3).all(|a| (hi[a] - before_hi[a]).abs() < 1e-4), "other faces stay where they were: {before_hi:?} -> {hi:?}");
+        let furthest = body.points.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+        assert!((furthest - hi[0]).abs() < 1e-4, "world contact follows the dented nose: {furthest} vs {}", hi[0]);
+    }
+
+    #[test]
+    fn corner_wall_crash_removes_one_supporting_wheel() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let wall: Vec<Run> = (2400..2420).flat_map(|y| (low[2] + 20..low[2] + 23).map(move |z| Run {
+            x0: low[0] + 29, x1: low[0] + 39, y, z, kind: kind(STEEL, OWN),
+        })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        assert!(bodies.kick(id, [0.0, 0.0, 165.0]));
+        for _ in 0..12 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+        }
+        let body = the(&bodies, id);
+        let live = body.live.as_ref().unwrap();
+        assert_eq!(live.detached_wheels, 1 << 3, "a wall hit beside the front-right hub shears off its wheel");
+        assert_eq!(live.attached_wheel_count(), 3);
+        assert_eq!(live.foot_rays(body).len(), 3);
+        assert!(live.on <= 3 && live.feet[3].road.is_nan() && live.feet[3].pressed == 0.0);
+        assert!(bodies.list.iter().any(|b| b.id != id && b.passing && b.live.is_none()), "the wheel tumbles as debris");
+        assert!(bodies.repair(id), "the surviving chassis can be repaired");
+        let body = the(&bodies, id);
+        let live = body.live.as_ref().unwrap();
+        assert_eq!(live.detached_wheels, 0, "repair restores the crash-detached wheel");
+        assert_eq!(live.wheel_health, [1.0; 4]);
+        assert_eq!(live.foot_rays(body).len(), 4);
+        let (_, hi) = live.hull_bounds().unwrap();
+        assert!((hi[2] + body.com[2] - CAR[2] as f32).abs() < 1e-4, "repair restores the crushed side");
+        let outermost = body.points.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+        assert!((outermost - hi[2]).abs() < 1e-4, "the repaired side meets the world by its original outline");
+    }
+
+    #[test]
     fn severe_corner_impact_detaches_front_right_wheel() {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
@@ -3457,8 +3352,9 @@ pub mod tests {
             let r_world = turn(b.rot, sub(foot_at, b.com));
             (add(b.pos, r_world), turn(b.rot, [0.6, 0.0, 0.8]), add(b.pos, r_world), b.speed_at(r_world))
         };
-        let parts = bodies.apply_vehicle_impact(id, hit_world, norm_world, 165.0, 32_000.0);
-        let wheel_part = parts.iter().find(|p| p.kind == DetachedKind::Wheel(3)).expect("front-right wheel (index 3) must detach");
+        let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+        let parts = bodies.apply_vehicle_impact(VehicleImpact { body: idx, point: hit_world, outward: norm_world, speed: 165.0, push: 32_000.0, against_hull: false });
+        let wheel_part = parts.iter().find(|p| p.wheel == 3).expect("front-right wheel (index 3) must detach");
         {
             let b = the(&bodies, id);
             let live = b.live.as_ref().unwrap();
@@ -3499,65 +3395,7 @@ pub mod tests {
     }
 
     #[test]
-    fn catastrophic_front_crash_detaches_hood_and_crushes_hull() {
-        let mut bodies = Bodies::new();
-        let low = level(&mut bodies);
-        let id = car(&mut bodies, low);
-        run(&mut bodies, 1.0, id, [0.0; 3]);
-
-        let (orig_lo, orig_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().expect("car has hull");
-        let orig_half = the(&bodies, id).live.as_ref().unwrap().hull_half().expect("car has hull");
-
-        // Dead-center catastrophic front bumper impact: rips off hood and shortens front hull extent.
-        let (hit_world, norm_world) = {
-            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
-            b.asleep = false;
-            b.vel = [180.0, 0.0, 0.0];
-            let local_front = sub([41.0, 5.0, 9.0], b.com);
-            (add(b.pos, turn(b.rot, local_front)), turn(b.rot, [1.0, 0.0, 0.0]))
-        };
-        let parts = bodies.apply_vehicle_impact(id, hit_world, norm_world, 180.0, 40_000.0);
-        assert!(parts.iter().any(|p| p.kind == DetachedKind::Hood), "catastrophic front crash detaches hood: {parts:?}");
-
-        let b = the(&bodies, id);
-        let live = b.live.as_ref().unwrap();
-        assert!(live.panel_detached(PANEL_HOOD) && (live.detached_panels & PANEL_HOOD) != 0);
-        assert_eq!(live.panel_health[0], 0.0);
-        assert_eq!(live.detached_wheels, 0, "dead-center front hit leaves corner wheels attached");
-
-        let (new_lo, new_hi) = live.hull_bounds().unwrap();
-        let new_half = live.hull_half().unwrap();
-        let expected_depth = crush_depth_for_impact(180.0, 40_000.0);
-        assert!(expected_depth > 2.0, "expected substantial crush depth: {expected_depth}");
-        assert!((orig_hi[0] - new_hi[0] - expected_depth).abs() < 1e-3, "front +x hull face shortened by {expected_depth:.2}: was {:.2}, now {:.2}", orig_hi[0], new_hi[0]);
-        assert!((new_lo[0] - orig_lo[0]).abs() < 1e-3, "rear -x hull face stays intact: was {:.2}, now {:.2}", orig_lo[0], new_lo[0]);
-        assert!(new_half[0] < orig_half[0] - 1.0, "hull half-extent shortened: {:.2} -> {:.2}", orig_half[0], new_half[0]);
-
-        // Repeated extreme hits respect the 55% cabin survival floor and never invert the hull.
-        for _ in 0..25 {
-            bodies.apply_vehicle_impact(id, hit_world, norm_world, 220.0, 60_000.0);
-        }
-        let clamped_half = the(&bodies, id).live.as_ref().unwrap().hull_half().unwrap();
-        assert!(clamped_half[0] >= orig_half[0] * 0.55 - 1e-3, "cabin survival floor preserved: {:.2} vs {:.2}", clamped_half[0], orig_half[0] * 0.55);
-
-        // Verify Trunk, DoorL, and DoorR detach cleanly on severe rear/left/right impacts.
-        for (local_pt, norm, expected_bit, expected_kind) in [
-            ([1.0, 5.0, 9.0], [-1.0, 0.0, 0.0], PANEL_TRUNK, DetachedKind::Trunk),
-            ([21.0, 5.0, 1.0], [0.0, 0.0, -1.0], PANEL_DOOR_L, DetachedKind::DoorL),
-            ([21.0, 5.0, 17.0], [0.0, 0.0, 1.0], PANEL_DOOR_R, DetachedKind::DoorR),
-        ] {
-            let b = the(&bodies, id);
-            let wp = add(b.pos, turn(b.rot, sub(local_pt, b.com)));
-            let wn = turn(b.rot, norm);
-            let detached = bodies.apply_vehicle_impact(id, wp, wn, 180.0, 35_000.0);
-            assert!(detached.iter().any(|p| p.kind == expected_kind), "expected {expected_kind:?} to detach");
-            assert!(the(&bodies, id).live.as_ref().unwrap().panel_detached(expected_bit));
-        }
-        assert_eq!(the(&bodies, id).live.as_ref().unwrap().detached_panels, PANEL_HOOD | PANEL_TRUNK | PANEL_DOOR_L | PANEL_DOOR_R);
-    }
-
-    #[test]
-    fn moderate_curb_bump_leaves_wheels_and_panels_intact() {
+    fn moderate_curb_bump_leaves_wheels_intact() {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = car(&mut bodies, low);
@@ -3570,83 +3408,17 @@ pub mod tests {
                 let b = the(&bodies, id);
                 let wp = add(b.pos, turn(b.rot, sub(local_pt, b.com)));
                 let wn = turn(b.rot, [1.0, 0.0, 0.0]);
-                let parts = bodies.apply_vehicle_impact(id, wp, wn, speed, 6_000.0);
+                let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+                let parts = bodies.apply_vehicle_impact(VehicleImpact { body: idx, point: wp, outward: wn, speed, push: 6_000.0, against_hull: false });
                 assert!(parts.is_empty(), "moderate bump at speed {speed} must not detach anything: {parts:?}");
             }
         }
         let live = the(&bodies, id).live.as_ref().unwrap();
         assert_eq!(live.detached_wheels, 0);
-        assert_eq!(live.detached_panels, 0);
         assert_eq!(live.wheel_health, [1.0; 4]);
-        assert_eq!(live.panel_health, [1.0; 4]);
         assert_eq!(live.attached_wheel_count(), 4);
         // Curb bumps below 35 cells/s also leave physical hull untouched (55 cells/s only causes minor crease).
         assert!(live.hull_half().unwrap()[0] > orig_half[0] * 0.85);
-    }
-
-    #[test]
-    fn towing_hitch_world_anchor_transforms_with_chassis_pose() {
-        let mut bodies = Bodies::new();
-        let low = level(&mut bodies);
-        let id = car(&mut bodies, low);
-
-        // Verify default front & rear hitches are configured at bumpers with sensible max_tension.
-        {
-            let b = the(&bodies, id);
-            let live = b.live.as_ref().unwrap();
-            assert!(!live.front_hitch.active && !live.rear_hitch.active);
-            assert!(live.front_hitch.local_anchor[0] > 15.0, "front hitch is at +x bumper: {:?}", live.front_hitch.local_anchor);
-            assert!(live.rear_hitch.local_anchor[0] < -15.0, "rear hitch is at -x bumper: {:?}", live.rear_hitch.local_anchor);
-            assert!(live.front_hitch.max_tension >= 50_000.0);
-        }
-
-        // Test binding and tension limit check.
-        {
-            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
-            let live = b.live.as_mut().unwrap();
-            let limit = live.rear_hitch.max_tension;
-            assert!(!live.rear_hitch.exceeds_tension(limit * 2.0), "inactive hitch does not trip tension limit");
-            live.bind_hitch(true, true);
-            assert!(live.rear_hitch.active);
-            assert!(!live.rear_hitch.exceeds_tension(limit * 0.5));
-            assert!(live.rear_hitch.exceeds_tension(limit * 1.1));
-        }
-
-        // Test accurate world transform across multiple translated and rotated chassis poses.
-        let poses: [(V, Q); 4] = [
-            ([1000.0, 2410.0, 4100.0], [0.0, 0.0, 0.0, 1.0]),
-            ([1250.0, 2425.0, 3980.0], about(1, std::f32::consts::FRAC_PI_2)),
-            ([900.0, 2405.0, 4200.0], about(1, std::f32::consts::PI)),
-            ([1111.5, 2418.25, 4042.75], {
-                let q = qmul(qmul(about(1, 0.7), about(2, -0.2)), about(0, 0.15));
-                let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-                q.map(|v| v / l)
-            }),
-        ];
-        for (pos, rot) in poses {
-            assert!(bodies.place(id, pos, rot));
-            let b = the(&bodies, id);
-            let live = b.live.as_ref().unwrap();
-            let front_w = live.hitch_world_pos(b, false);
-            let rear_w = live.hitch_world_pos(b, true);
-            let expect_front = add(b.pos, turn(b.rot, live.front_hitch.local_anchor));
-            let expect_rear = add(b.pos, turn(b.rot, live.rear_hitch.local_anchor));
-            for a in 0..3 {
-                assert!((front_w[a] - expect_front[a]).abs() < 1e-4, "front hitch mismatch on axis {a}");
-                assert!((rear_w[a] - expect_rear[a]).abs() < 1e-4, "rear hitch mismatch on axis {a}");
-            }
-            let span = sub(front_w, rear_w);
-            let dist = dot(span, span).sqrt();
-            assert!((dist - CAR[0] as f32).abs() < 1e-3, "rigid hitch span preserved under pose transform: {dist}");
-        }
-
-        // Verify ram_carve_impulse thresholds and material filter.
-        assert_eq!(Live::ram_carve_impulse(30.0, 20_000.0), None);
-        assert_eq!(Live::ram_carve_impulse(120.0, 2_000.0), None);
-        assert_eq!(Live::ram_carve_impulse(f32::NAN, 20_000.0), None);
-        assert_eq!(Live::ram_carve_impulse(100.0, 20_000.0), Some(2_000_000.0));
-        assert!(is_ram_carvable_material(WOOD) && is_ram_carvable_material(GLASS) && is_ram_carvable_material(PLASTER));
-        assert!(!is_ram_carvable_material(STEEL) && !is_ram_carvable_material(CONCRETE));
     }
 
     /// Delivery fleet vehicles matching `engine/page/delivery-vehicles.ts` (`prius`, `turbo`, `scooter`, `moped`).
