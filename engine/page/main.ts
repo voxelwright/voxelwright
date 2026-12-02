@@ -2628,9 +2628,19 @@ async function main() {
     debris.burst(at, radius * (glass ? 2 : 1), Math.min(900, radius * radius * (glass ? 9 : 4)), [colour[0], colour[1], colour[2]], glass ? 0.5 : 1.1)
     return { at, ...hit }
   }
+  let shieldToldAt = -Infinity
+  const blockIfShielded = (): boolean => {
+    if (!(globalThis as unknown as { engine?: { eggs?: { shielded?(): boolean } } }).engine?.eggs?.shielded?.()) return false
+    const now = performance.now()
+    if (now - shieldToldAt > 1500) {
+      shieldToldAt = now
+      over.notice('IDDQD: the city cannot be broken. Say iddqd again to let it.', 3000)
+    }
+    return true
+  }
   /** A blast at a place (the world's finest cells), whatever is or is not there. */
   const strike = (at: readonly [number, number, number], radius = force, spark = sparks) => {
-    if (resetInProgress) return
+    if (resetInProgress || blockIfShielded()) return
     telemetry?.edit({ op: 'strike', at: [at[0], at[1], at[2]], radius, spark })
     fell.asks++
     waiting++
@@ -3018,7 +3028,7 @@ async function main() {
 
   /** Sets alight what can burn round what is straight ahead. Returns where, or null for sky. */
   const ignite = async (radius = 4) => {
-    if (resetInProgress) return null
+    if (resetInProgress || blockIfShielded()) return null
     const age = moverAge, v = view(), hit = await march.pick(v)
     if (!hit || resetInProgress || moverAge !== age) return null
     const at = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit.t + 1))) as [number, number, number]
@@ -3030,7 +3040,7 @@ async function main() {
 
   /** A cannon's shot: a steel ball 80 cm across, sent the way the eye looks at 42 m a second. What it strikes breaks. */
   const shoot = () => {
-    if (resetInProgress) return
+    if (resetInProgress || blockIfShielded()) return
     const v = view()
     const h = weaponHolder()
     let from: [number, number, number]
@@ -3129,10 +3139,10 @@ async function main() {
     return body ?? world
   }
   /** A weapon's work, told to the mover and answered as a blast is. */
-  const fight = (c: Combat) => { if (far || resetInProgress) return; waiting++; mover.postMessage({ combat: c } satisfies Ask); bodies = Math.max(bodies, 1) }
+  const fight = (c: Combat) => { if (far || resetInProgress || blockIfShielded()) return; waiting++; mover.postMessage({ combat: c } satisfies Ask); bodies = Math.max(bodies, 1) }
   /** Emptied cells (x, y, z each, as the melee arena tells them), as one edit of the world. */
   const carveCells = (cells: Int32Array) => {
-    if (far || resetInProgress || cells.length < 3) return
+    if (far || resetInProgress || blockIfShielded() || cells.length < 3) return
     const runs: number[] = [], box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
     for (let i = 0; i + 2 < cells.length; i += 3) {
       const x = cells[i], y = cells[i + 1], z = cells[i + 2]
@@ -3153,7 +3163,7 @@ async function main() {
   const LIMP_MOST = 12
   /** People within `radius` of a place go limp, thrown out from it (`power`: their speed, cells a second); with `cut`, a blade's. */
   const knock = (at: readonly number[], radius: number, power: number, cut = 0) => {
-    if (far || query.get('ragdolls') === '0') return
+    if (far || query.get('ragdolls') === '0' || blockIfShielded()) return
     for (const p of folkSeen.values()) {
       if (limp.size >= LIMP_MOST) return
       const o = [p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2]], d = Math.hypot(o[0], o[1], o[2])
@@ -3186,7 +3196,7 @@ async function main() {
 
   /** The cut made (cleave.ts `onCut`): told to the mover, and its marks on the world beside it. */
   const cleft = (cut: CleaveCut) => {
-    if (far || resetInProgress) return
+    if (far || resetInProgress || blockIfShielded()) return
     waiting++
     mover.postMessage({ cleave: cut } satisfies Ask)
     // Where it struck in the middle of the stroke: the road there is closed, the grass laid flat, rubble thrown and people cut down.
@@ -3313,7 +3323,7 @@ async function main() {
         }
         knock(b, 10, 20, 300)
       },
-      igniteCell: (cell) => { const now = performance.now(); if (far || resetInProgress || now - litAt < 200) return; litAt = now; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
+      igniteCell: (cell) => { const now = performance.now(); if (far || resetInProgress || blockIfShielded() || now - litAt < 200) return; litAt = now; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
       ballisticsFire: (caliber, from, dir) => { fight({ op: 'ballistics', caliber, from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]] }); shootFolk(from, dir, rayHit(from, dir, 4000)?.dist ?? 4000, 60); return 0 },
       shockwaveBlast: (at, radius, pressure, shrapnel) => { fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel }); strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true); return 1 },
       beamsFire: (from, dir, power, dt) => { fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt }); shootFolk(from, dir, rayHit(from, dir, 512)?.dist ?? 512, 10, 200) },
@@ -3404,8 +3414,15 @@ async function main() {
   // What a click, a tap on the red button, or the space of a touch does: one of these, picked by key or from the bar.
   // The first seven keep their keys (1 to 7); the weapons (#166) come after them.
   const FIGHTS: Readonly<Record<string, ToolName>> = { Lightsaber: 'saber', Rifle: 'rifle', Rocket: 'rocket', Laser: 'laser', Grapple: 'grapple', Tennis: 'tennis' }
+  const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'laser', 'grapple'])
+  let toldLocalWeapon = false
+  const noteLocalWeapon = (weapon: ToolName | null) => {
+    if (!far || toldLocalWeapon || !weapon || !LOCAL_ONLY_WEAPONS.has(weapon)) return
+    toldLocalWeapon = true
+    over.notice('This weapon is only a look here: the world keeps its own shape.', 4500)
+  }
   /** A weapon used once (a tap, a check): pressed and let go. */
-  const fire = () => { const v = view(); combat?.primary(v.eye, v.forward, true); combat?.primary(v.eye, v.forward, false); return null }
+  const fire = () => { noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, v.forward, true); combat?.primary(v.eye, v.forward, false); return null }
   const tools: { name: string; use: () => unknown }[] = [
     { name: 'Hammer', use: () => blast(5, false) },
     { name: 'Charge', use: () => blast(12) },
@@ -3419,7 +3436,7 @@ async function main() {
   /** While a weapon is in hand the picture's button is its: held, a laser burns on, and the second button is its other use. */
   const fighting: Mode = {
     name: 'fighting',
-    pointerDown: () => { const v = view(); combat?.primary(v.eye, v.forward, true); return true },
+    pointerDown: () => { noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, v.forward, true); return true },
     pointerUp: () => { const v = view(); combat?.primary(v.eye, v.forward, false); return true },
     rightClick: () => { const v = view(); combat?.secondary(v.eye, v.forward); return true },
     wheel: (deltaY) => { if (combat?.tool !== 'grapple') return false; combat.reel(deltaY < 0 ? 1 : -1); return true },
@@ -3433,6 +3450,7 @@ async function main() {
     // The Cleave's gesture is the picture's while it is in hand; put away, whatever was begun comes to nothing.
     if (name === 'Cleave' && cleave) { putCleaveAway ??= controls.push(cleave.mode()) } else { cleave?.cancel(); putCleaveAway?.(); putCleaveAway = null }
     const weapon = FIGHTS[name] ?? null
+    noteLocalWeapon(weapon)
     combat?.select(weapon)
     if (!weapon) { weaponEquipTool = null; weaponHeldFor = 0; me.weapon = null }
     if (weapon && combat) { putWeaponAway ??= controls.push(fighting) } else { putWeaponAway?.(); putWeaponAway = null }
@@ -3569,7 +3587,7 @@ async function main() {
   // in hand at what is aimed at, and words on the ask bar that call a known spell take it in hand and cast it.
   const magic = caster({
     kind: staff.kind, feet: (x, z) => core.feet_at(x, z), make, strike,
-    light: (at, radius) => { mover.postMessage({ ignite: at, radius, tick: 0 } satisfies Ask) },
+    light: (at, radius) => { if (resetInProgress || blockIfShielded()) return; mover.postMessage({ ignite: at, radius, tick: 0 } satisfies Ask) },
     ball: smoke.ball, flash: smoke.glint,
   })
   let inHand: Spell = LIBRARY[0]
@@ -4116,7 +4134,7 @@ async function main() {
         mover.postMessage({ forget: true } satisfies Ask)
         moverAge++
         // What the spells and weapons held of the world before (#226, #166) is let go with it.
-        cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
+        cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.clear(); magic.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
         for (const done of ragdollMade.splice(0)) done(0)
         pickTool(tool)
         // Push solid input block after pickTool() so movement/tools are blocked during frames 0-3 while Backspace still queues.
@@ -4520,7 +4538,7 @@ async function main() {
       return true
     })
   }
-  resetting.add(() => { carSummon.clear(); if (interiorSys?.active) interiorSys.exit(); walkInSys?.reset(); telemetry?.edit({ op: 'reset' }) })
+  resetting.add(() => { stuntHud.reset(); carSummon.clear(); if (interiorSys?.active) interiorSys.exit(); walkInSys?.reset(); telemetry?.edit({ op: 'reset' }) })
   // Black-box gameplay flight recorder & passive anomaly watchers + F8 / /bug feedback UI (#64).
   telemetry = createRecorder({
     build: 'city-4',

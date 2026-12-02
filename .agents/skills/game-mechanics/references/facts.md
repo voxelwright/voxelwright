@@ -104,18 +104,16 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 
 | Mechanic | Where | Seen by others | Stepped while paused | Undone by Reset world |
 |---|---|---|---|---|
-| Stunts | `stunts.ts` (`createStuntEngine`, `stunts`); `localStorage` `voxelwright.stunts.v1` | no | no | no hook; `alive.forget` ends the ride, which banks the combo |
+| Stunts | `stunts.ts` (`createStuntEngine`, `stunts`); `localStorage` `voxelwright.stunts.v1` | no | no | `resetting` calls `stuntHud.reset()` before `alive.forget()`, discarding live runs |
 | Delivery | `delivery*.ts`; `localStorage` `vw.doorsmash.v1`; phone on `KeyP` only when `!far` | no | no (`frame` advances `playMs` from `dt`; wall timestamps sync on resume) | no hook |
-| Combat tools | `combat-tools.ts`; `fight`, `carveCells`, `igniteCell` and `knock` in `main.ts` return when `far` (`shootFolk` reaches people only through `knock`) | the rocket's crater only (see Authority) | no | `combat.select(null)` |
-| Tennis | `sports-court.ts`, `core/src/sports.rs`; off unless `FINE === 1`; the court ignores world cells (`useWorld` false) | no | no; `stepFight` passes `dt * worldRate` | no |
-| Wand and spells | `wand.ts`, `spells.ts`; `KeyQ`, not while mounted | edits, blasts and fire: yes; the aim and the fireball's flight: no | no | flights are not emptied; `strike` returns while `resetInProgress` |
+| Combat tools | `combat-tools.ts`; `fight`, `carveCells`, `igniteCell` and `knock` in `main.ts` return when `far` (a warm one-time notice explains local-only weapons when picked/used in a shared world) | the rocket's crater only (see Authority) | no | `combat?.clear()` + `combat?.select(null)` |
+| Tennis | `sports-court.ts`, `core/src/sports.rs`; off unless `FINE === 1`; the court ignores world cells (`useWorld` false) | no | no; `stepFight` passes `dt * worldRate` | `combat?.clear()` clears trails/racket |
+| Wand and spells | `wand.ts`, `spells.ts`; `KeyQ`, not while mounted | edits, blasts and fire: yes; the aim and the fireball's flight: no | no | `magic.clear()` empties in-flight fireballs |
 | The Cleave | `cleave.ts`; `cleft` in `main.ts` returns when `far` | no; stepped by frame `dt` in `stepSpells`, not scaled by `world.clock` | `cleave?.clear()` |
 | Build tools | `build-tools.ts`: a library no page module imports (#226) | n/a | n/a | n/a |
 | Easter eggs | `eggs*.ts`, loaded when `LOCAL` | no | yes: `page.watch` runs with the raw gap | `page.onReset` calls `undo(true)` |
 
-- **Reset world** (`reset` in `main.ts`) runs the `resetting` hooks; only `eggs.ts` and one line in `main.ts`
-  (`carSummon.clear`, the interior and walk-in) add any. In a shared world it does nothing but say "A shared world
-  is put back by its keeper, not by one page".
+- **Reset world** (`reset` in `main.ts`) runs the `resetting` hooks (`eggs.ts`, `stuntHud.reset()`, `carSummon.clear()`, interiors/walk-ins) before `alive.forget()`, and calls `cleave?.clear()`, `rewind?.end()`, `rewind?.forget()`, `rubble?.clear()`, `combat?.clear()`, `magic.clear()`, and `combat?.select(null)`. In a shared world it does nothing but say "A shared world is put back by its keeper, not by one page".
 - **Input** (`engine/page/input.ts`): a stack of modes; `blur` and a hidden tab release held keys and a held press
   (`release`, `clearAll`), and losing pointer lock calls each mode's `cancel`.
 - **Crash events.** `street.ts` reports `StreetCrash.speed` as `relSpeed`, cells/s, and `main.ts` passes it on
