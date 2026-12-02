@@ -673,21 +673,16 @@ impl Bodies {
     }
 
     /// A body alight that comes to rest keeps burning (#334): each of its burning cells is the world's cell it now lies
-    /// in, set alight once `rest` has put its cells there (on the next `burn`). The hook `rest` calls first, while the
-    /// body still holds its fire (not for one passing, which leaves nothing); it reckons where the body lies as `rest`
-    /// will, squared to the world's cells. They wait in `laying`, this body's alone, until `fire_laid`.
+    /// in, set alight once `rest` has put its cells there (on the next `burn`). The hook `rest` calls once it has
+    /// settled the body's final pose (`body.pos`, `body.rot`, snapped or unsnapped) and while the body still holds its
+    /// fire (not for one passing, which leaves nothing). They wait in `laying`, this body's alone, until `fire_laid`.
     /// `rest` and `pour` lay a body down by asking of each of the world's cells which of its cells that cell's middle
     /// is in: the same is asked here of the world's cells round each burning cell, so that its fire is where it is
     /// laid (askew, that may be the cell beside its middle, or two cells, or none). Rubble poured is moved on in `heap`
     /// (`carry_settled_fire`).
     pub(crate) fn keep_burning_at_rest(&mut self, body: &Body) {
         let Some(cells) = self.fire.take_body(body.id) else { return };
-        let (rot, square) = crate::bodies::squared(body.rot);
-        let mut pos = body.pos;
-        if square {
-            let lever = q_turn(rot, body.com);
-            pos = std::array::from_fn(|a| pos[a] + (pos[a] - lever[a]).round() - (pos[a] - lever[a]));
-        }
+        let (rot, pos) = (body.rot, body.pos);
         let back = [-rot[0], -rot[1], -rot[2], rot[3]];
         for (c, _) in cells {
             let at = q_turn(rot, std::array::from_fn(|a| c[a] as f32 + 0.5 - body.com[a]));
