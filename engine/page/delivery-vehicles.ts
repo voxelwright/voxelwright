@@ -278,10 +278,14 @@ function sculptScooter(paint: number, up: VehicleUpgrades): { cells: Uint16Array
   if (up.cargoRack > 0) {
     const hBox = up.cargoRack >= 2 ? 0.68 : 0.54
     g.box(0.06, 0.42, 0.28, hBox, cz - 0.20, cz + 0.20, K.boxRed)
+    // Hollow thermal box interior so cargo racks behave like insulated bags rather than solid dead-weight behind the rear axle.
+    g.box(0.10, 0.38, 0.32, hBox - 0.06, cz - 0.16, cz + 0.16, 0)
     g.box(0.05, 0.43, hBox - 0.06, hBox + 0.02, cz - 0.21, cz + 0.21, K.boxWhite)
   }
   if (up.liquidMount > 0) {
-    g.box(0.84, 0.98, 0.82, 0.96, cz + 0.16, cz + 0.26, K.chrome)
+    // Centered gimbal cupholder on the steering stem so lateral COM stays on `z = bd * 0.5`.
+    g.box(0.84, 0.96, 0.82, 0.96, cz - 0.06, cz + 0.06, K.chrome)
+    g.box(0.86, 0.94, 0.86, 0.97, cz - 0.04, cz + 0.04, 0)
   }
   if (lit.underglowRgb && lit.ledKind) {
     g.box(0.32, 0.98, 0.10, 0.13, cz - 0.14, cz - 0.11, lit.ledKind)
@@ -558,8 +562,8 @@ export function buildDeliveryVehicle(vehicleId: DeliveryVehicleId, up: VehicleUp
     motorParams = { grip: 1.06, power: 58, top: 435, steer: 0.60, upright: 0, tough: 440 + shockBoost, reach: 5.8, footY: 3.1, awd: true }
   } else {
     sculpted = sculptHatchback({ L: 4.42, H: 1.36, W: 1.90, wheels: [0.92, 3.48], priusWedge: false, spoiler: true }, paint, up)
-    // Performance courier rally hatch: ~4.5 s 0-100 km/h, ~35.0 m 100-0 km/h, highest fleet grip.
-    motorParams = { grip: 1.12, power: 84, top: 540, steer: 0.62, upright: 0, tough: 510 + shockBoost, reach: 5.8, footY: 3.1, awd: true }
+    // Performance courier rally hatch: ~4.5 s 0-100 km/h, ~35.4 m 100-0 km/h (>= 35 m ADAC floor), highest fleet grip.
+    motorParams = { grip: 1.11, power: 84, top: 540, steer: 0.62, upright: 0, tough: 510 + shockBoost, reach: 5.8, footY: 3.1, awd: true }
   }
 
   const body = coarser(sculpted.cells, sculpted.size, def.per)

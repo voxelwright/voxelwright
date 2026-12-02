@@ -119,8 +119,8 @@ function createHarness(boxes) {
     return told
   }
 
-  const spawn = (vehicleId, low) => {
-    const making = buildDeliveryVehicle(vehicleId, defaultUpgrades())
+  const spawn = (vehicleId, low, upgrades = defaultUpgrades()) => {
+    const making = buildDeliveryVehicle(vehicleId, upgrades)
     const [w, h, d] = making.size
     writeInt32(making.cells)
     const n = core.living_spawn(w, h, d, low[0], low[1], low[2], 0)
@@ -180,9 +180,9 @@ function buildKerbBoxes() {
   ]
 }
 
-function measureAccelAndTop(vehicleId) {
+function measureAccelAndTop(vehicleId, upgrades = defaultUpgrades()) {
   const h = createHarness(FLAT_STRIP)
-  const { id, making } = h.spawn(vehicleId, [200, PAD_Y + 3, 4040])
+  const { id, making } = h.spawn(vehicleId, [200, PAD_Y + 3, 4040], upgrades)
   h.settle(id, 1.0)
   const isCar = vehicleId === 'prius' || vehicleId === 'turbo'
   const targetCells = isCar ? 100 / 0.36 : making.motor.top * 0.9
@@ -383,37 +383,45 @@ function measureHillClimb(vehicleId, grade) {
   }
 }
 
-function measureTwoWheelerStability(vehicleId) {
-  const making = buildDeliveryVehicle(vehicleId, defaultUpgrades())
+function measureTwoWheelerFullLock(vehicleId, upgrades = defaultUpgrades()) {
+  const making = buildDeliveryVehicle(vehicleId, upgrades)
+  const h = createHarness(SKIDPAD)
+  const { id } = h.spawn(vehicleId, [2200, PAD_Y + 3, 4500], upgrades)
+  h.settle(id, 0.8)
+  for (let k = 0; k < Math.round(2.5 / DT); k++) {
+    const s = h.step(id, 0.85, 0, 0)
+    if (s.speed >= making.motor.top * 0.8) break
+  }
+  let minUpY = 1
+  let minFeet = 99
+  let minRolls = Infinity
+  let maxYawRateRad = 0
+  let totalYaw = 0
+  let yawFlips = 0
+  let prevSign = 0
+  for (let k = 0; k < Math.round(3.0 / DT); k++) {
+    const s = h.step(id, 0.8, 1.0, 0)
+    const up = rotateVec(s.rot, [0, 1, 0])
+    const fwd = rotateVec(s.rot, [1, 0, 0])
+    const fLen = Math.hypot(fwd[0], fwd[2]) || 1
+    const rolls = (s.vel[0] * fwd[0] + s.vel[2] * fwd[2]) / fLen
+    minUpY = Math.min(minUpY, up[1])
+    minFeet = Math.min(minFeet, s.feet)
+    minRolls = Math.min(minRolls, rolls)
+    maxYawRateRad = Math.max(maxYawRateRad, Math.abs(s.yawRate))
+    totalYaw += s.yawRate * DT
+    if (Math.abs(s.yawRate) > 0.15) {
+      const sg = Math.sign(s.yawRate)
+      if (prevSign !== 0 && sg !== prevSign) yawFlips++
+      prevSign = sg
+    }
+  }
+  return { minUpY, minFeet, minRolls, maxYawRateRad, totalYawRad: Math.abs(totalYaw), yawFlips, broken: h.isBroken(id) }
+}
 
+function measureTwoWheelerStability(vehicleId) {
   // 1. Full-lock turn at speed (~80% top)
-  const fullLock = (() => {
-    const h = createHarness(SKIDPAD)
-    const { id } = h.spawn(vehicleId, [2200, PAD_Y + 3, 4500])
-    h.settle(id, 0.8)
-    for (let k = 0; k < Math.round(2.5 / DT); k++) {
-      const s = h.step(id, 0.85, 0, 0)
-      if (s.speed >= making.motor.top * 0.8) break
-    }
-    let minUpY = 1
-    let minFeet = 99
-    let totalYaw = 0
-    let yawFlips = 0
-    let prevSign = 0
-    for (let k = 0; k < Math.round(3.0 / DT); k++) {
-      const s = h.step(id, 0.8, 1.0, 0)
-      const up = rotateVec(s.rot, [0, 1, 0])
-      minUpY = Math.min(minUpY, up[1])
-      minFeet = Math.min(minFeet, s.feet)
-      totalYaw += s.yawRate * DT
-      if (Math.abs(s.yawRate) > 0.15) {
-        const sg = Math.sign(s.yawRate)
-        if (prevSign !== 0 && sg !== prevSign) yawFlips++
-        prevSign = sg
-      }
-    }
-    return { minUpY, minFeet, totalYawRad: Math.abs(totalYaw), yawFlips, broken: h.isBroken(id) }
-  })()
+  const fullLock = measureTwoWheelerFullLock(vehicleId, defaultUpgrades())
 
   // 2. S-turn at speed (+1 -> -1 -> 0 settle)
   const sTurn = (() => {
@@ -500,10 +508,38 @@ for (const id of ['scooter', 'moped']) {
   const { twoW, accel, brake } = results[id]
   console.log(
     `  2-wheeler ${id}: straight(minUpY=${accel.minUpY.toFixed(3)}, maxZ=${accel.maxAbsZ.toFixed(2)}, roll=${(accel.maxRollRad * 57.3).toFixed(1)}°)`
-    + ` fullLock(minUpY=${twoW.fullLock.minUpY.toFixed(3)}, feet>=${twoW.fullLock.minFeet}, yaw=${twoW.fullLock.totalYawRad.toFixed(2)}rad, flips=${twoW.fullLock.yawFlips})`
+    + ` fullLock(minUpY=${twoW.fullLock.minUpY.toFixed(3)}, feet>=${twoW.fullLock.minFeet}, minFwd=${twoW.fullLock.minRolls.toFixed(1)}, maxYaw=${(twoW.fullLock.maxYawRateRad * 57.3).toFixed(0)}°/s, yaw=${twoW.fullLock.totalYawRad.toFixed(2)}rad, flips=${twoW.fullLock.yawFlips})`
     + ` sTurn(minUpY=${twoW.sTurn.minUpY.toFixed(3)}, settleYaw=${twoW.sTurn.settleYawRate.toFixed(2)})`
     + ` brake(minUpY=${brake.minUpY.toFixed(3)}, restSpd=${brake.restMaxSpeed.toFixed(2)})`
     + ` kerb(cleared=${twoW.kerb.cleared}, minUpY=${twoW.kerb.minUpY.toFixed(3)}, roll=${(twoW.kerb.maxRollRad * 57.3).toFixed(1)}°)`,
+  )
+}
+
+const ALL_MAX_UPGRADES = {
+  paint: 'stealth',
+  lighting: 'cyber',
+  cargoRack: 2,
+  pizzaWarmer: 1,
+  liquidMount: 1,
+  fragileShock: 2,
+}
+const TWO_WHEELER_VARIANTS = [
+  { label: 'scooter cargoRack:1', id: 'scooter', upgrades: { ...defaultUpgrades(), cargoRack: 1 } },
+  { label: 'scooter cargoRack:2', id: 'scooter', upgrades: { ...defaultUpgrades(), cargoRack: 2 } },
+  { label: 'scooter allMax', id: 'scooter', upgrades: ALL_MAX_UPGRADES, checkStraight: true },
+  { label: 'moped stealth', id: 'moped', upgrades: { ...defaultUpgrades(), paint: 'stealth' } },
+  { label: 'moped allMax', id: 'moped', upgrades: ALL_MAX_UPGRADES, checkStraight: true },
+]
+const variantResults = []
+console.log('\nUpgraded & painted 2-wheeler stability:')
+console.log('| Variant | minUpY | minFeet | minFwd (c/s) | maxYaw (°/s) | totalYaw (rad) | flips | straight maxZ | straight roll (°) |')
+console.log('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
+for (const v of TWO_WHEELER_VARIANTS) {
+  const fullLock = measureTwoWheelerFullLock(v.id, v.upgrades)
+  const straight = v.checkStraight ? measureAccelAndTop(v.id, v.upgrades) : null
+  variantResults.push({ ...v, fullLock, straight })
+  console.log(
+    `| ${v.label} | ${fullLock.minUpY.toFixed(3)} | ${fullLock.minFeet} | ${fullLock.minRolls.toFixed(1)} | ${(fullLock.maxYawRateRad * 57.3).toFixed(1)} | ${fullLock.totalYawRad.toFixed(2)} | ${fullLock.yawFlips} | ${straight ? straight.maxAbsZ.toFixed(3) : '-'} | ${straight ? (straight.maxRollRad * 57.3).toFixed(2) : '-'} |`,
   )
 }
 
@@ -601,8 +637,8 @@ for (const id of ['scooter', 'moped']) {
     `${id} straight-line acceleration stays upright & straight (minUpY=${r.accel.minUpY.toFixed(3)}, maxZ=${r.accel.maxAbsZ.toFixed(2)})`,
   )
   check(
-    !r.twoW.fullLock.broken && r.twoW.fullLock.minUpY > 0.85 && r.twoW.fullLock.minFeet === 2 && r.twoW.fullLock.totalYawRad > 1.0 && r.twoW.fullLock.yawFlips === 0,
-    `${id} full-lock turn at speed stays upright & grounded (minUpY=${r.twoW.fullLock.minUpY.toFixed(3)}, feet>=${r.twoW.fullLock.minFeet}, yaw=${r.twoW.fullLock.totalYawRad.toFixed(2)} rad)`,
+    !r.twoW.fullLock.broken && r.twoW.fullLock.minUpY > 0.85 && r.twoW.fullLock.minFeet === 2 && r.twoW.fullLock.minRolls > 20 && r.twoW.fullLock.maxYawRateRad < 4.5 && r.twoW.fullLock.totalYawRad > 1.0 && r.twoW.fullLock.yawFlips === 0,
+    `${id} full-lock turn at speed stays upright & grounded (minUpY=${r.twoW.fullLock.minUpY.toFixed(3)}, feet>=${r.twoW.fullLock.minFeet}, minFwd=${r.twoW.fullLock.minRolls.toFixed(1)}, maxYaw=${(r.twoW.fullLock.maxYawRateRad * 57.3).toFixed(0)}°/s, yaw=${r.twoW.fullLock.totalYawRad.toFixed(2)} rad, flips=${r.twoW.fullLock.yawFlips})`,
   )
   check(
     !r.twoW.sTurn.broken && r.twoW.sTurn.minUpY > 0.85 && r.twoW.sTurn.yawPosPeak > 0.5 && r.twoW.sTurn.yawNegPeak > 0.5 && r.twoW.sTurn.settleYawRate < 0.25,
@@ -637,7 +673,23 @@ for (const id of VEHICLES) {
   )
 }
 
-// 5. Cars still have 4 feet
+// 5. Upgraded & painted 2-wheelers: full-lock cornering stability (zero spinout / reversal) and centered allMax COM
+for (const v of variantResults) {
+  const fl = v.fullLock
+  check(
+    !fl.broken && fl.minUpY > 0.85 && fl.minFeet === 2 && fl.minRolls > 20 && fl.maxYawRateRad < 4.5 && fl.totalYawRad > 1.0 && fl.yawFlips === 0,
+    `${v.label} full-lock turn stays stable with zero spinout (minUpY=${fl.minUpY.toFixed(3)}, minFwd=${fl.minRolls.toFixed(1)}, maxYaw=${(fl.maxYawRateRad * 57.3).toFixed(0)}°/s, flips=${fl.yawFlips})`,
+  )
+  if (v.straight) {
+    const rollDeg = v.straight.maxRollRad * 57.3
+    check(
+      !v.straight.broken && v.straight.maxAbsZ < 0.2 && rollDeg < 0.5,
+      `${v.label} straight-line accel has centered COM (maxZ=${v.straight.maxAbsZ.toFixed(3)} < 0.2, roll=${rollDeg.toFixed(2)}° < 0.5°)`,
+    )
+  }
+}
+
+// 6. Cars still have 4 feet
 for (const id of ['prius', 'turbo']) {
   const m = results[id].accel.making.motor
   check(m.feet.length === 4, `${id} keeps 4 wheel feet (${m.feet.length})`)

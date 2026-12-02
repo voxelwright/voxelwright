@@ -615,7 +615,7 @@ const carvedCache = new WeakMap<Uint16Array, { kinds: Uint16Array; profile: Whee
 /**
  * Whether a driven thing rolls on car wheels this pass draws (and carves wells for): two or more feet and nothing
  * keeping it upright. A thing kept upright balances (`upright > 0`): legs (`steer` 0) or a two-wheeler, the
- * scooter and the moped, whose four physics feet are not four car wheels. Those keep their own sculpted wheels (#333).
+ * scooter and the moped, whose two centerline physics feet are not car wheels. Those keep their own sculpted wheels (#333).
  */
 export const rollsOnCarWheels = (motor: Pick<Motor, 'feet' | 'upright'>, controls: string = 'drive') =>
   controls === 'drive' && motor.feet.length >= 2 && motor.upright === 0
