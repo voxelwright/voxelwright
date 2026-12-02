@@ -316,18 +316,23 @@ if (has('page')) {
     await page.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 5000 })
     await tap('KeyV')
     await page.waitForTimeout(1200)
+    // Pause temporal/stochastic world passes (TAA, GI, ReSTIR) and step a few animation frames between the two
+    // captures so background street/cloud noise (~0.30% A/A) does not mask or flake the cabin/pillar comparison.
+    const frames = (n = 4) => page.evaluate((n) => new Promise((done) => { let k = 0; const step = () => { if (++k >= n) done(); else requestAnimationFrame(step) }; requestAnimationFrame(step) }), n)
+    await page.evaluate(() => { const e = globalThis.engine; e.off.add('taa'); e.off.add('gi'); e.off.add('restir') })
+    await frames(4)
     const seat = []
     for (const on of [false, true]) {
       await page.evaluate((on) => { globalThis.engine.falling.smooth = on }, on)
-      await page.waitForTimeout(600)
+      await frames(4)
       const png = await shotBuffer(page)
       if (out) writeFileSync(`${out}/seat-${on ? 'smooth' : 'square'}.png`, png)
       seat.push(png.toString('base64'))
     }
     // Above the bonnet (the top 45% of the picture: the pillars, the roof's edge, the doors' tops and the street through
     // the glass), nothing changes smooth against square: the bonnet below is outside and smooth, the rest is the cabin
-    // or seen through glass. The pillars' outsides, seen through the glass, once mirrored the sky and glowed lavender:
-    // 7.7% of those pixels changed by more than 12 of 255.
+    // or seen through glass. The pillars' outsides, seen through the glass, once mirrored the sky and glowed lavender
+    // (7.7% changed); outer windscreen stair faces drawn when smooth was off (#431) changed ~0.24%.
     const changed = await page.evaluate(async (pngs) => {
       const read = async (png) => { const b = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), c = new OffscreenCanvas(b.width, b.height).getContext('2d'); c.drawImage(b, 0, 0); return c.getImageData(0, 0, b.width, Math.floor(b.height * 0.45)) }
       const [a, b] = await Promise.all(pngs.map(read))
@@ -338,7 +343,7 @@ if (has('page')) {
       }
       return n / (a.data.length / 4)
     }, seat)
-    kit.check(changed < 0.005, `from the seat, above the bonnet, ${(changed * 100).toFixed(2)}% of the picture changes smooth against square: the cabin and the pillars are drawn as they were`)
+    kit.check(changed < 0.001, `from the seat, above the bonnet, ${(changed * 100).toFixed(2)}% of the picture changes smooth against square: the cabin and the pillars are drawn as they were`)
     kit.check(gpu.length === 0, `no errors from the page or WebGPU (${gpu.slice(0, 3).join(' | ') || 'none'})`)
   } catch (e) { kit.check(false, `the page: ${e.message}`) }
   kit.failures.push(...failures)
