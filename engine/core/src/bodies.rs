@@ -178,6 +178,10 @@ pub(crate) mod probe420 {
             v.split(',').map(|w| match w.trim() { "inset" => INSET, "tie" => TIE, "aim" => AIM, "nowarm" => NOWARM, "x5" => NOEASE, "x6" => SAMPLE, "x1" => X1, "x2" => X2, "x3" => X3, "x4" => X4, "" => 0, other => panic!("PROBE_420: no switch {other}") }).fold(0, |a, b| a | b)
         }) & flag != 0
     }
+    pub fn no_crush() -> bool {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *OFF.get_or_init(|| std::env::var_os("PROBE_NOCRUSH").is_some())
+    }
     /// `PROBE_ECHO=count`: every step tells of the bodies of that many cells, as it goes.
     pub fn echo() -> Option<usize> {
         static ECHO: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
@@ -7608,6 +7612,17 @@ impl Bodies {
                 self.list[t.b].touched += 1;
             }
         }
+        // Where each world touch of an echoed body is, the way it pushes, and which of the six cells round its cell
+        // are solid (-x +x -y +y -z +z): what `way_back` chose between.
+        #[cfg(test)]
+        if let Some(count) = probe420::echo() {
+            let at: Vec<(V, V, f32)> = self.touches.iter().filter(|t| t.b == NONE && self.list[t.a].count == count).map(|t| (add(self.list[t.a].pos, t.ra), t.n, t.depth)).collect();
+            for (p, n, depth) in at {
+                let (w, c) = (self.origin.world(p), self.origin.cell(p));
+                let round: String = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]].iter().map(|d| if self.ground.solid(c[0] + d[0], c[1] + d[1], c[2] + d[2]) { '#' } else { '.' }).collect();
+                eprintln!("  touch s={} at=[{:.4} {:.4} {:.4}] cell={c:?} solid={} n=[{:.2} {:.2} {:.2}] depth={depth:.4} round={round}", self.solver_step + 0, w[0], w[1], w[2], self.ground.solid(c[0], c[1], c[2]), n[0], n[1], n[2]);
+            }
+        }
         #[cfg(test)]
         if let Some(count) = probe420::echo() {
             if self.solver_step == 1 { eprintln!("NEW origin={:?}", self.origin); }
@@ -7619,6 +7634,10 @@ impl Bodies {
                     if t.b != NONE && (self.list[t.a].id == b.id || self.list[t.b].id == b.id) { pairs += &format!(" pair(n=[{:.3} {:.3} {:.3}] d={:.4} p={:.0})", t.n[0], t.n[1], t.n[2], t.depth, t.pushed); }
                 }
                 let p = self.origin.world(b.pos);
+                // Each world touch's own push, hardest first: `HARD` is asked of one touch, not of a face.
+                let mut each: Vec<f32> = self.touches.iter().filter(|t| t.b == NONE && self.list[t.a].id == b.id).map(|t| t.pushed).collect();
+                each.sort_by(|x, y| y.partial_cmp(x).unwrap());
+                let pairs = format!(" each={:?} crushes={} bodies={}{pairs}", each.iter().take(6).map(|p| p.round() as i32).collect::<Vec<_>>(), self.crushes, self.list.len());
                 eprintln!("s={} id={} p=[{:.5} {:.5} {:.5}] vel=[{:.4} {:.4} {:.4}] spin=[{:.4} {:.4} {:.4}] | {}{}", self.solver_step, b.id, p[0], p[1], p[2], b.vel[0], b.vel[1], b.vel[2], b.spin[0], b.spin[1], b.spin[2], f.say(), pairs);
             }
         }
@@ -7766,6 +7785,9 @@ impl Bodies {
         // What met hard enough to be told of (living.rs), before anything of it is broken.
         let met = self.meetings();
         // Where a big body struck the standing world hardest, the world breaks too: one such place a step, a few a second.
+        // `PROBE_NOCRUSH=1`: nothing that lands breaks the standing world (#390's look at the shoved slab).
+        #[cfg(test)]
+        if probe420::no_crush() { self.since_crush = -1.0; }
         self.since_crush += h;
         let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
         if self.since_crush > crush_gap && self.list.len() < self.body_limit() {
@@ -10372,6 +10394,60 @@ mod tests {
         assert!(apart(free, at) < 1.5, "with the origin held at the first cell the ball ends {:.3} cells from where it does with the origin free", apart(free, at));
     }
 
+    /// #390's look: how far a start a hundred-thousandth of a cell off, an origin held 500 cells off and an origin
+    /// moved before every call each take the bouncing ball, over 24 throws from whole cells and 24 from between
+    /// them, so that one throw's path does not stand for the contact step. Run it with and without `PROBE_420=inset`
+    /// (and `inset,tie`).
+    #[test]
+    #[ignore = "probe"]
+    fn probe_390_ball_spread() {
+        let scene = |origin: Option<[i32; 2]>, hops: bool, nudge: V, from: V, speed: f32| {
+            let ground = city::ground(X, Z);
+            let mut bodies = Bodies::new();
+            if let Some(o) = origin {
+                bodies.fixed = true;
+                bodies.recentre_on(Origin { x: o[0], z: o[1] });
+            }
+            bodies.next = 4;
+            let car = living::tests::car(&mut bodies, [X - 10, ground + 1, Z + 30]);
+            let mut touching = 0;
+            for frame in 0..150 {
+                if hops {
+                    let to = [[X + 300, Z - 400], [X, Z], [X - 500, Z + 500], [X + 64, Z + 64]][frame % 4];
+                    bodies.recentre_on(Origin { x: to[0], z: to[1] });
+                }
+                if frame == 10 {
+                    bodies.throw_ball([(X - 4) as f32 + from[0], (ground + 8) as f32 + from[1], (Z + 60) as f32 + from[2]], [0.0, 0.0, speed], 2, kind(crate::kinds::STEEL, OWN));
+                    let b = bodies.list.last_mut().unwrap();
+                    b.pos = add(b.pos, nudge);
+                }
+                bodies.drive(car, 1.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                touching += bodies.list.iter().find(|b| b.id == 5).is_some_and(|b| b.touched > 0) as usize;
+            }
+            (bodies.list.iter().find(|b| b.id == 5).map(|b| bodies.place_of(b)), touching)
+        };
+        let apart = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| match (a, b) { (Some(a), Some(b)) => (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt(), _ => f64::NAN };
+        for (family, whole) in [("whole cells", true), ("between cells", false)] {
+            let (mut hair, mut held, mut hopping, mut touched) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for k in 0..24 {
+                let f = k as f32;
+                let (from, speed) = if whole { ([(k % 3) as f32, (k % 4) as f32, (k / 2) as f32], -160.0 + 20.0 * (k % 5) as f32) } else { ([0.37 * f % 1.0, 0.61 * f % 3.0, 0.83 * f % 5.0], -160.0 + 7.3 * f) };
+                let (free, t) = scene(None, false, [0.0; 3], from, speed);
+                hair.push(apart(free, scene(None, false, [0.0, 0.0, 1e-5], from, speed).0));
+                held.push(apart(free, scene(Some([X + 300, Z - 400]), false, [0.0; 3], from, speed).0));
+                hopping.push(apart(free, scene(None, true, [0.0; 3], from, speed).0));
+                touched.push(t as f64);
+            }
+            let say = |v: &mut Vec<f64>| { v.retain(|x| !x.is_nan()); v.sort_by(|a, b| a.partial_cmp(b).unwrap()); format!("median {:.4}, 3 in 4 under {:.4}, most {:.4} ({} throws, {} over 0.1)", v[v.len() / 2], v[v.len() * 3 / 4], v[v.len() - 1], v.len(), v.iter().filter(|&&x| x > 0.1).count()) };
+            eprintln!("SPREAD {family}: frames touching {}", say(&mut touched));
+            eprintln!("SPREAD {family}: a start 1e-5 off: {}", say(&mut hair));
+            eprintln!("SPREAD {family}: origin held 500 off: {}", say(&mut held));
+            eprintln!("SPREAD {family}: origin moved every call: {}", say(&mut hopping));
+        }
+    }
+
     /// The same ball with no car in its way: thrown from a whole cell at four thirds of a cell a step and not
     /// turning, its points are on the faces of cells every third step, and it first lands in such a step. Which cell
     /// a point on a face is in is the last bit of its place, which the origin changes: with the origin 64 cells off
@@ -11109,16 +11185,18 @@ mod tests {
             let dump = std::env::var("PROBE_SLAB").is_ok_and(|v| v == format!("{dx},{dz}"));
             if dump { probe420::LOG.with(|log| { let mut log = log.borrow_mut(); *log = Default::default(); log.on = true; log.trace = vec![1056]; }); }
             let mut bodies = Bodies::with_origin_shift(dx, dz);
+            // `PROBE_ROCK=1`: walls of rock, which nothing that lands on it breaks (`crush` leaves the ground alone).
+            let stone = if std::env::var_os("PROBE_ROCK").is_some() { crate::kinds::ROCK } else { CONCRETE };
             let mut walls: Vec<Run> = Vec::new();
             for z_wall in [Z - 1, Z + 10] {
                 for y in base_y - 6..base_y + 18 {
-                    walls.push(Run { x0: X - 2, x1: X + 12, y, z: z_wall, kind: kind(CONCRETE, OWN) });
+                    walls.push(Run { x0: X - 2, x1: X + 12, y, z: z_wall, kind: kind(stone, OWN) });
                 }
             }
             // A floor a little under it, and the storey over it, flush on its top.
             for z in Z - 1..Z + 11 {
-                walls.push(Run { x0: X - 2, x1: X + 12, y: base_y - 3, z, kind: kind(CONCRETE, OWN) });
-                walls.push(Run { x0: X - 2, x1: X + 12, y: base_y + 12, z, kind: kind(CONCRETE, OWN) });
+                walls.push(Run { x0: X - 2, x1: X + 12, y: base_y - 3, z, kind: kind(stone, OWN) });
+                walls.push(Run { x0: X - 2, x1: X + 12, y: base_y + 12, z, kind: kind(stone, OWN) });
             }
             bodies.ground.push(Edit::Runs(walls), false, None);
             // A wood L, so its middle is not on a whole cell, and it lands whole.
@@ -11137,7 +11215,7 @@ mod tests {
             }
             let mut left: Vec<(usize, [f64; 3])> = bodies.list.iter().map(|b| (b.count, bodies.place_of(b))).collect();
             left.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            if dump { probe420::LOG.with(|log| { let mut log = log.borrow_mut(); for l in &log.lines { eprintln!("{l}"); } for r in &log.rests { eprintln!("REST {r:?}"); } log.on = false; }); }
+            if dump { probe420::LOG.with(|log| { let mut log = log.borrow_mut(); for l in &log.births { eprintln!("BORN {l}"); } for l in &log.lines { eprintln!("{l}"); } for r in &log.rests { eprintln!("REST {r:?}"); } log.on = false; }); }
             (bodies.ground.region([X - 12, ground - 4, Z - 12], [36, 64, 36]).cells, left)
         };
         let (cells, left) = run(0, 0);
