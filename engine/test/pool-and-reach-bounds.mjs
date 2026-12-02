@@ -183,7 +183,7 @@ await check('#543c: World.take reuses stale slot own pool range after flushing t
 await check('#543d: World.take evicts lower-priority outer-rim sectors to coalesce fragmented runs and avoids thrash', async () => {
   // 2 levels, 4x4x4 grid. Pool capacity = 1024 words.
   // Fill level 0 outer-rim sectors so pool is fragmented with free runs < 384 words, then deliver an inner center sector of 384 words.
-  await withMockWorld({ poolWords: 64 + 1024, levels: 2, grid: [4, 4, 4], workers: 4 }, async ({ world, workers }) => {
+  await withMockWorld({ poolWords: 64 + 1024, levels: 2, grid: [4, 4, 4], workers: 4 }, async ({ world, workers, writes }) => {
     world.update([0, 0, 0])
     // Drain all sent asks from workers and pick level-0 outer rim columns vs center column.
     const allAsks = () => workers.flatMap((w) => w.sent.map((m) => ({ w, m })))
@@ -228,6 +228,7 @@ await check('#543d: World.take evicts lower-priority outer-rim sectors to coales
     const sizes = new Uint32Array(m.y1 - m.y0 + 1)
     const innerSyIdx = Math.min(1, sizes.length - 1)
     sizes[innerSyIdx] = 384
+    writes.length = 0
     w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words: treeWords(384), ms: 1, refused: 0 } })
     world.flush()
 
@@ -235,14 +236,68 @@ await check('#543d: World.take evicts lower-priority outer-rim sectors to coales
     assert.equal(world.stats.full, 0, `inner sector must fit via outer-rim eviction with stats.full=0 (got ${world.stats.full})`)
     assert.equal(l0.state[innerSlot], 3, 'inner sector is READY')
     assert.ok(l0.at[innerSlot] >= 64, 'inner sector allocated in pool')
+    const firstBoxesWrite = writes.findIndex((wr) => wr.buf === 'boxes')
+    const innerTreesWrite = writes.findIndex((wr) => wr.buf === 'trees' && wr.offset === l0.at[innerSlot] * 4)
+    assert.ok(firstBoxesWrite >= 0 && innerTreesWrite > firstBoxesWrite,
+      `topBuffer write (${firstBoxesWrite}) must precede poolBuffer write into evicted space (${innerTreesWrite})`)
     const evictedCols = filledRimCols.filter((c) => l0.state[l0.slot(c.sx, c.sy, c.sz)] === 0)
     assert.ok(evictedCols.length >= 1, `at least 1 filled outer-rim sector was evicted (evicted=${evictedCols.length})`)
-    // Evicted rim column(s) must be held off (not immediately re-asked on next update -> no thrash).
+    // Trigger an unrelated deferred free (e.g. from a STALE_FLYING slot replacing its old tree on the same frame)
+    // and assert evicted rim columns STAY held off rather than being woken by drainFreed() and thrashing (#543).
+    const remainingRim = filledRimCols.find((c) => l0.state[l0.slot(c.sx, c.sy, c.sz)] === 3)
+    assert.ok(remainingRim, 'at least 1 rim sector still resident')
+    world.edit(ball(remainingRim.sx * 64 + 8, remainingRim.sy * 64 + 8, remainingRim.sz * 64 + 8, 1, 8))
     const sentBefore = workers.reduce((n, wk) => n + wk.sent.length, 0)
+    world.update([0, 0, 0])
+    const staleAsk = workers.flatMap((wk) => wk.sent).slice(sentBefore).find((a) => a.level === 0 && a.sx === remainingRim.sx && a.sz === remainingRim.sz)
+    if (staleAsk) {
+      const wk = workers.find((x) => x.sent.includes(staleAsk))
+      wk.onmessage({ data: { id: staleAsk.id, level: 0, sx: staleAsk.sx, sz: staleAsk.sz, y0: staleAsk.y0, sizes: new Uint32Array(staleAsk.y1 - staleAsk.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0 } })
+      world.flush()
+    }
     world.update([0, 0, 0])
     const newlySent = workers.flatMap((wk) => wk.sent).slice(sentBefore)
     const evictedRimResent = newlySent.filter((a) => a.level === 0 && evictedCols.some((c) => c.sx === a.sx && c.sz === a.sz))
-    assert.equal(evictedRimResent.length, 0, `evicted rim columns must be held off to prevent thrash (re-sent=${evictedRimResent.length})`)
+    assert.equal(evictedRimResent.length, 0, `evicted rim columns must stay held off even after same-frame deferred frees (re-sent=${evictedRimResent.length})`)
+  })
+})
+
+// ── 4b. #543: Cross-level priority guard (coarser level never evicts finer level) ────────────────
+await check('#543e: World.evictFor never evicts a finer level on behalf of a coarser level', async () => {
+  await withMockWorld({ poolWords: 64 + 512, levels: 3, grid: [4, 4, 4], workers: 4 }, async ({ world, workers }) => {
+    world.update([0, 0, 0])
+    const l0 = world.levels[0]
+    const o0 = l0.origin, g0 = l0.grid
+    const isRim0 = (sx, sz) => sx === o0[0] || sx === o0[0] + g0[0] - 1 || sz === o0[2] || sz === o0[2] + g0[2] - 1
+    let l0Filled = 0
+    let l1CenterAsk = null
+    for (let round = 0; round < 60 && (l0Filled < 2 || !l1CenterAsk); round++) {
+      for (const w of workers) {
+        for (const m of w.sent) {
+          if (m._done) continue
+          m._done = true
+          if (m.level === 0 && isRim0(m.sx, m.sz) && l0Filled < 2) {
+            const sizes = new Uint32Array(m.y1 - m.y0 + 1); sizes[0] = 256
+            w.onmessage({ data: { id: m.id, level: 0, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words: treeWords(256), ms: 1, refused: 0 } })
+            l0Filled++
+          } else if (m.level === 1 && !l1CenterAsk && m.sx === world.levels[1].origin[0] + 1 && m.sz === world.levels[1].origin[2] + 1) {
+            l1CenterAsk = { w, m }
+          } else {
+            w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0 } })
+          }
+        }
+      }
+      world.update([0, 0, 0])
+    }
+    world.flush()
+    assert.equal(l0Filled, 2, 'level 0 holds 512/512 pool words')
+    assert.ok(l1CenterAsk, 'captured level 1 center ask')
+    const { w, m } = l1CenterAsk
+    const sizes = new Uint32Array(m.y1 - m.y0 + 1); sizes[1] = 256
+    w.onmessage({ data: { id: m.id, level: 1, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words: treeWords(256), ms: 1, refused: 0 } })
+    world.flush()
+    assert.equal(world.stats.full, 1, 'coarser level 1 must fail allocation instead of evicting finer level 0')
+    assert.equal(world.stats.boxes[0].words, 512, 'level 0 resident trees remain completely untouched')
   })
 })
 
@@ -284,6 +339,52 @@ await check('#544a: World.tidy compacts interleaved Ball+Runs past 160_000 rowWo
     // On origin/main, tidy() aborts at rowWords > 160_000 and streams all ~200,320 words uncompacted!
     assert.ok(l6Ask.edits.length < 30_000,
       `compacted level-6 column ask must stay bounded (< 30,000 words), got ${l6Ask.edits.length} words`)
+  })
+
+  // Non-overlapping large edits must compact in strictly O(N) linear bounded <= 160k chunks and NEVER re-merge
+  // a 100k tier when a tiny 100-word edit arrives (reviewer Blocker #3 regression).
+  const mergeCallRowWords = []
+  const countingMerge = (edits, lod, x0, x1, z0, z1) => {
+    let rw = 0
+    for (const e of edits) if (e.words[0] === 1 || e.words[0] === 2) rw += e.words.length
+    mergeCallRowWords.push(rw)
+    const merged = new Int32Array(rw)
+    merged[0] = 2
+    merged[1] = Math.max(1, Math.floor((rw - 2) / 5))
+    return { words: merged, box: [x0, 0, z0, x1, 32, z1] }
+  }
+  await withMockWorld({ poolWords: 65_536, levels: 1, grid: [4, 4, 4], workers: 1, merge: countingMerge }, async ({ world, workers }) => {
+    world.update([0, 0, 0])
+    const w = workers[0]
+    for (let i = 0; i < 60 && w.sent.length; i++) {
+      const m = w.sent.shift()
+      w.onmessage({ data: { id: m.id, level: 0, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0 } })
+      world.update([0, 0, 0])
+    }
+    // 10 non-overlapping 40k-word edits interleaved with Balls = 400k total rowWords.
+    for (let i = 0; i < 10; i++) {
+      world.edit(ball(8, 8, 8, 1, 8))
+      const big = new Int32Array(40_002); big[0] = 1; big[1] = 8_000
+      world.edit({ words: big, box: [0, 0, 0, 64, 32, 64] })
+    }
+    mergeCallRowWords.length = 0
+    world.update([0, 0, 0])
+    const maxCall = Math.max(0, ...mergeCallRowWords)
+    const sumCall = mergeCallRowWords.reduce((a, b) => a + b, 0)
+    assert.ok(maxCall <= 160_008, `every merge() call must respect 160k cap (got max=${maxCall}, calls=${JSON.stringify(mergeCallRowWords)})`)
+    assert.ok(sumCall <= 440_000, `backlog compaction must stay O(N) linear, not O(N^2) (sum=${sumCall}, calls=${JSON.stringify(mergeCallRowWords)})`)
+
+    // Now add a single tiny 102-word edit after the compacted large tiers: must trigger ZERO re-merges!
+    while (w.sent.length) {
+      const m = w.sent.shift()
+      w.onmessage({ data: { id: m.id, level: 0, sx: m.sx, sz: m.sz, y0: m.y0, sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0 } })
+    }
+    mergeCallRowWords.length = 0
+    world.edit(ball(10, 10, 10, 1, 8))
+    const tiny = new Int32Array(102); tiny[0] = 1; tiny[1] = 20
+    world.edit({ words: tiny, box: [0, 0, 0, 64, 32, 64] })
+    world.update([0, 0, 0])
+    assert.equal(mergeCallRowWords.length, 0, `a tiny arriving edit must NOT re-merge large existing tiers (calls=${JSON.stringify(mergeCallRowWords)})`)
   })
 })
 
@@ -331,6 +432,20 @@ await check('#544b: World.reach evicts out-of-box column caches on drive-away an
     const restored = world.reaching(0, 0)
     assert.ok(restored.length >= 1 && restored[0] === firstEdit,
       `returning to first column must reconstruct original blast edit (restored=${restored.length})`)
+    // Also verify negative sector coordinates (sx < 0, sz < 0) evict cleanly AND include edits added while evicted (null).
+    const negEdit1 = ball(-300, 10, -240, 2, 8) // sx = -5, sz = -4
+    const negEdit2 = ball(-298, 12, -238, 2, 9) // arrives while (-5, -4) is evicted (null)
+    eye = [-300, 32, -240]
+    world.update(eye)
+    world.edit(negEdit1)
+    world.update(eye)
+    drain()
+    eye = [6000, 32, 32]
+    world.update(eye)
+    world.edit(negEdit2)
+    const negRestored = world.reaching(-5, -4)
+    assert.ok(negRestored.includes(negEdit1) && negRestored.includes(negEdit2),
+      `negative-coord column must preserve edits before and during eviction (got ${negRestored.length})`)
   })
 })
 
@@ -341,13 +456,25 @@ await check('#544c: worker.ts clears edits_room(0) after column ask and skips ed
     const wasmBytes = readFileSync('./page/core.wasm')
     const posted = []
     const editsCalls = []
+    let failNext = false
     const origInstantiate = WebAssembly.instantiateStreaming
     WebAssembly.instantiateStreaming = async (resp, imports) => {
       const r = await resp
       const buf = await r.arrayBuffer()
       const res = await WebAssembly.instantiate(buf, imports)
       const origExports = res.instance.exports
-      const wrappedExports = { ...origExports, edits_room: (n) => { editsCalls.push(n); return origExports.edits_room(n) } }
+      const wrappedExports = {
+        ...origExports,
+        edits_room: (n) => {
+          editsCalls.push(n)
+          if (failNext && n === 0) throw new Error('secondary RefCell borrow trap')
+          return origExports.edits_room(n)
+        },
+        make_sector: (...args) => {
+          if (failNext) throw new Error('primary make_sector trap')
+          return origExports.make_sector(...args)
+        },
+      }
       return { module: res.module, instance: { exports: wrappedExports } }
     }
     globalThis.self = { onmessage: null, addEventListener() {}, postMessage(m) { posted.push(m) } }
@@ -364,7 +491,10 @@ await check('#544c: worker.ts clears edits_room(0) after column ask and skips ed
     bigEdits[0] = 1
     await globalThis.self.onmessage({ data: { id: 2, level: 0, sx: 0, sz: 0, y0: 0, y1: 2, edits: bigEdits, heights: new Int32Array([500, 520]) } })
     const afterUntouched = [...editsCalls]
-    console.log(JSON.stringify({ afterTouched, afterUntouched, posted: posted.length, errs: posted.filter((p) => p.failed).map((p) => p.failed) }))
+    // Ask 3: make_sector throws while finally edits_room(0) ALSO throws -> must report primary error, not secondary trap.
+    failNext = true
+    await globalThis.self.onmessage({ data: { id: 3, level: 0, sx: 0, sz: 0, y0: 0, y1: 2, edits: new Int32Array([0, 10, 10, 10, 3, 8]), heights: new Int32Array([0, 16]) } })
+    console.log(JSON.stringify({ afterTouched, afterUntouched, posted: posted.length, errs: posted.slice(0, 2).filter((p) => p.failed).map((p) => p.failed), trapErr: posted[2]?.failed ?? '' }))
     process.exit(0)
   `
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
@@ -374,11 +504,13 @@ await check('#544c: worker.ts clears edits_room(0) after column ask and skips ed
   })
   const res = JSON.parse(out.trim().split('\n').at(-1))
   assert.deepEqual(res.errs, [], `worker must not fail: ${JSON.stringify(res.errs)}`)
-  assert.equal(res.posted, 2, 'worker answered both asks')
+  assert.equal(res.posted, 3, 'worker answered all three asks')
   assert.deepEqual(res.afterTouched, [6, 0],
     `touched ask must load edits (6) then release via edits_room(0), got ${JSON.stringify(res.afterTouched)}`)
   assert.ok(!res.afterUntouched.includes(20_000),
     `untouched y-span must NOT copy 20,000 edit words into WASM edits_room, got ${JSON.stringify(res.afterUntouched)}`)
+  assert.ok(res.trapErr.includes('primary make_sector trap'),
+    `finally edits_room(0) trap must not mask primary make_sector error (got: ${res.trapErr})`)
 })
 
 // ── 8. #544: make_sector & edits_room(0) do not ratchet WASM linear memory on repeated large edits ─

@@ -302,6 +302,9 @@ fn fill_encoded(
             let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
             let Some(w) = (n <= (words.len() - i - 2) / 7).then(|| &words[i + 2..i + 2 + n * 7]) else { break };
             i += 2 + n * 7;
+            // At `lod > 0`, `Scratch::boxes` accumulates partial-clear volumes across the full slice before
+            // evaluating the >= 50% clear threshold at the end, so pass all sector-overlapping boxes of one
+            // `Edit::Boxes` together (capacity is trimmed back to <= 1024 right after `make_sector`).
             box_buf.clear();
             for b in w.chunks_exact(7) {
                 if (b[1] as i64) <= lo[0]
@@ -314,11 +317,6 @@ fn fill_encoded(
                     continue;
                 }
                 box_buf.push(scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) });
-                if box_buf.len() >= BOX_CHUNK {
-                    s.boxes(box_buf);
-                    laid.boxes(box_buf);
-                    box_buf.clear();
-                }
             }
             if !box_buf.is_empty() {
                 s.boxes(box_buf);
@@ -335,17 +333,13 @@ fn fill_encoded(
                     let _ = s.fine_runs(&[], shift);
                 } else {
                     let k = shift + lod;
-                    let flo = s.low.map(|v| (v as i64) << k);
-                    let fhi = s.low.map(|v| (v as i64 + side) << k);
+                    let sl = s.low.map(|v| v as i64);
                     run_buf.clear();
                     for r in w.chunks_exact(5) {
-                        if (r[2] as i64) < flo[1]
-                            || (r[2] as i64) >= fhi[1]
-                            || (r[3] as i64) < flo[2]
-                            || (r[3] as i64) >= fhi[2]
-                            || (r[1] as i64) <= flo[0]
-                            || (r[0] as i64) >= fhi[0]
-                        {
+                        // Use right-shift matching `Scratch::fine_runs` so `k` in `32..=40` never wraps `i64`.
+                        let cy = (r[2] as i64 >> k) - sl[1];
+                        let cz = (r[3] as i64 >> k) - sl[2];
+                        if cy < 0 || cy >= side || cz < 0 || cz >= side {
                             continue;
                         }
                         run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
@@ -363,6 +357,11 @@ fn fill_encoded(
                         || (r[3] as i64) >= hi[2]
                         || (!whole && ((r[1] as i64) <= lo[0] || (r[0] as i64) >= hi[0]))
                     {
+                        // Flush on skipped out-of-sector runs so unsorted wire inputs never merge split `(y, z)` lines.
+                        if whole && !run_buf.is_empty() {
+                            laid.take(run_buf, whole);
+                            run_buf.clear();
+                        }
                         continue;
                     }
                     let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
@@ -444,6 +443,10 @@ fn merged_encoded(
             run_buf.clear();
             for r in w.chunks_exact(5) {
                 if (r[3] as i64) < z0 || (r[3] as i64) >= z1 || (!whole && ((r[1] as i64) <= x0 || (r[0] as i64) >= x1)) {
+                    if whole && !run_buf.is_empty() {
+                        laid.take(run_buf, whole);
+                        run_buf.clear();
+                    }
                     continue;
                 }
                 let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
@@ -3868,8 +3871,23 @@ mod tests {
         }
         // Blast
         words.extend([0, 210, 16, 335, 6, 0]);
-        // Boxes
-        words.extend([5, 2, 195, 220, 5, 25, 325, 345, kinds::kind(kinds::CONCRETE, 0) as i32, 0, 10, 0, 10, 0, 10, 0]);
+        // Boxes (> 512 boxes including partial clearing boxes + filling boxes in the same coarse cell to verify lod > 0 parity)
+        let mut box_items: Vec<[i32; 7]> = Vec::new();
+        // Two 30%-ish clearing boxes in the same lod=2/3 coarse cell [200..208, 8..16, 328..336], separated by > 512 dummy boxes!
+        box_items.push([200, 203, 8, 16, 328, 336, 0]);
+        for bi in 0..550i32 {
+            let bx = 195 + (bi % 40);
+            let bz = 325 + ((bi / 40) % 20);
+            let bk = if bi % 3 == 0 { 0 } else { kinds::kind(kinds::CONCRETE, (bi % 2) as u8) as i32 };
+            box_items.push([bx, bx + 2, 6, 10, bz, bz + 2, bk]);
+        }
+        box_items.push([203, 206, 8, 16, 328, 336, 0]);
+        box_items.push([200, 208, 8, 16, 328, 336, kinds::kind(kinds::BRICK, 1) as i32]);
+        box_items.push([0, 10, 0, 10, 0, 10, 0]); // out-of-sector box
+        words.extend([5, box_items.len() as i32]);
+        for b in &box_items {
+            words.extend(b);
+        }
         // Rows (tag 2)
         let mut rows2_items: Vec<[i32; 5]> = Vec::new();
         for idx in 0..400i32 {

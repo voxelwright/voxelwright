@@ -105,7 +105,7 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
         }
       }
     }
-    const loadEdits = anyTouched && ask.edits.length > 0
+    const loadEdits = !finer && anyTouched && ask.edits.length > 0
     if (loadEdits) {
       // The column's edits are told to the core once: it keeps them for every sector asked of it after.
       const roomAt = core.edits_room(ask.edits.length)
@@ -125,7 +125,10 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
       }
     } finally {
       // Release edit scratch immediately so the next ask's Bay pack load reuses linear memory instead of growing it (#544).
-      if (loadEdits) core.edits_room(0)
+      // Swallow any secondary trap (e.g. if `make_sector` trapped inside `INSTANCE`) so the original error/stack stays intact.
+      if (loadEdits) {
+        try { core.edits_room(0) } catch {}
+      }
     }
     const words = new Uint32Array(total)
     let at = 0

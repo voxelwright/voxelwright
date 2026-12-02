@@ -407,17 +407,19 @@ export class World {
   private rehires: number[] = []
   /** Columns held off after `pool.take` returned -1; woken immediately when `drainFreed()` frees words (#330). */
   private poolFullKeys = new Set<number>()
+  /** Outer-rim columns evicted by `evictFor`; kept on cooldown in `holdOff` and woken only on box shift with headroom or expiry (#543). */
+  private evictedKeys = new Set<number>()
   /** Pool ranges waiting for `flush()` to upload updated `topBuffer` before returning to `this.pool` (#330). */
   private freed: { at: number; size: number }[] = []
   private deferFree(at: number, size: number) { this.freed.push({ at, size }) }
-  private drainFreed() {
+  private drainFreed(wakePoolFull = true) {
     if (!this.freed.length) return
     for (let i = 0; i < this.freed.length; i++) {
       const f = this.freed[i]
       this.pool.give(f.at, f.size)
     }
     this.freed.length = 0
-    if (this.poolFullKeys.size) {
+    if (wakePoolFull && this.poolFullKeys.size) {
       for (const k of this.poolFullKeys) this.holdOff.delete(k)
       this.poolFullKeys.clear()
       this.plan = true
@@ -454,6 +456,7 @@ export class World {
     this.failTries.clear()
     this.holdOff.clear()
     this.poolFullKeys.clear()
+    this.evictedKeys.clear()
     for (const e of old) this.touch(e, false)
     for (const e of edits) this.edit(e)
     return old
@@ -496,6 +499,7 @@ export class World {
     this.failTries.clear()
     this.holdOff.clear()
     this.poolFullKeys.clear()
+    this.evictedKeys.clear()
     for (const w of this.workers) w.worker.postMessage({ core: url })
     for (const level of this.levels) {
       let changed = false
@@ -636,7 +640,12 @@ export class World {
     if (this.holdOff.size) {
       let woke = false
       for (const [k, due] of this.holdOff) {
-        if (due <= now) { this.holdOff.delete(k); this.poolFullKeys.delete(k); woke = true }
+        if (due <= now) { this.holdOff.delete(k); this.poolFullKeys.delete(k); this.evictedKeys.delete(k); woke = true }
+      }
+      if (this.moved.length > 0 && this.evictedKeys.size && this.pool.used < this.pool.capacity * 0.85) {
+        for (const k of this.evictedKeys) this.holdOff.delete(k)
+        this.evictedKeys.clear()
+        woke = true
       }
       if (woke) this.plan = true
     }
@@ -796,9 +805,9 @@ export class World {
     const x0 = Math.floor((sx * size) / f), x1 = Math.ceil(((sx + 1) * size) / f), z0 = Math.floor((sz * size) / f), z1 = Math.ceil(((sz + 1) * size) / f)
     const rows = (e: Edit) => e.words[0] === 1 || e.words[0] === 2
     const fine = (e: Edit) => e.words[0] === 3 || e.words[0] === 4
-    const compact = (e: Edit) => e.words[0] === 0 || e.words[0] === 5
     const nonEmpty = (e: Edit) => e.words.length > 0 && !(e.words[0] === 2 && (e.words.length < 2 || e.words[1] <= 0))
     const merge = (edits: Edit[]) => this.options.merge(edits, lod, x0, x1, z0, z1)
+    const MAX_MERGE_WORDS = 160_000
     if (!reach.some(fine)) {
       // Pass 1: Size-tiered compaction of contiguous `rows` runs between compact edits (`Ball` tag 0 / `Boxes` tag 5).
       let changed = false
@@ -809,11 +818,12 @@ export class World {
         if (j - i < 2) {
           out.push(reach[i])
         } else {
-          // Within a contiguous rows run, keep a large already-merged head untouched until tail reaches 25% of it.
+          // Within a contiguous rows run, keep a large already-merged head untouched until tail reaches 25% of it
+          // and keep each merge call within `MAX_MERGE_WORDS`.
           let cut = i, tailWords = 0
           for (let k = j - 1; k >= i; k--) {
             const w = reach[k].words.length
-            if (k < j - 2 && w >= 20_000 && w >= tailWords * 4) { cut = k + 1; break }
+            if (k < j - 1 && ((w >= 20_000 && w >= tailWords * 4) || tailWords + w > MAX_MERGE_WORDS)) { cut = k + 1; break }
             tailWords += w
           }
           if (j - cut >= 4 || (j - cut >= 2 && tailWords >= 32_000)) {
@@ -828,42 +838,84 @@ export class World {
         i = j
       }
       if (!changed) {
-        // Pass 2: Collapse `rows` scattered across interleaved compact edits. Never permanently abort above 160k words:
-        // compact bounded LSM tail chunks (<= 160k words) and merge heads once the tail reaches 25% of the head (#544).
+        // Pass 2: Collapse `rows` scattered across interleaved compact edits. Never permanently abort above 160k words
+        // and never bypass the 160k budget / 4x LSM head guard (strictly O(N) linear bounded chunks, #544).
         let rowCount = 0, rowWords = 0
         for (let i = 0; i < reach.length; i++) if (rows(reach[i])) { rowCount++; rowWords += reach[i].words.length }
         if (rowCount < 2) return
-        if (rowWords <= 160_000) {
+        if (rowWords <= MAX_MERGE_WORDS) {
           if (rowCount < 8) return
           out.length = 0
-          out.push(...reach.filter(compact))
+          for (let i = 0; i < reach.length; i++) if (!rows(reach[i])) out.push(reach[i])
           const m = merge(reach)
           if (nonEmpty(m)) out.push(m)
         } else {
-          // Repeatedly compact bounded tail slices while rowCount remains high so one send() call bounds a backlog.
+          const compactSlice = (slice: Edit[], dst: Edit[]) => {
+            for (let k = 0; k < slice.length; k++) if (!rows(slice[k])) dst.push(slice[k])
+            const m = merge(slice)
+            if (nonEmpty(m)) dst.push(m)
+          }
+          // Step A: LSM tail compaction respecting both the 160k cap and the 4x head guard from the first row edit.
           let cur = reach
           let anyMerged = false
-          for (let step = 0; step < 16; step++) {
-            let rc = 0
-            for (let i = 0; i < cur.length; i++) if (rows(cur[i])) rc++
-            if (rc < 2) break
+          {
             let cut = cur.length, tailRows = 0, tailWords = 0
             for (let k = cur.length - 1; k >= 0; k--) {
               if (!rows(cur[k])) continue
               const w = cur[k].words.length
-              if (tailRows >= 2 && (tailWords + w > 160_000 || (w >= 20_000 && w >= tailWords * 4))) break
+              if (tailRows >= 1 && (tailWords + w > MAX_MERGE_WORDS || (w >= 20_000 && w >= tailWords * 4))) break
               tailRows++
               tailWords += w
               cut = k
             }
-            const firstW = cut < cur.length ? cur[cut].words.length : 0
-            const shouldMerge = tailRows >= 4 || rc >= 4 || (tailRows === rc && tailRows >= 2 && tailWords - firstW >= firstW / 4)
-            if (!shouldMerge || tailRows < 2) break
-            const tail = cur.slice(cut)
-            const next: Edit[] = cur.slice(0, cut)
-            for (let k = 0; k < tail.length; k++) if (compact(tail[k])) next.push(tail[k])
-            const m = merge(tail)
-            if (nonEmpty(m)) next.push(m)
+            if (tailRows >= 4 || (tailRows >= 2 && tailWords >= 32_000)) {
+              const next: Edit[] = cur.slice(0, cut)
+              compactSlice(cur.slice(cut), next)
+              cur = next
+              anyMerged = true
+            }
+          }
+          // Step B: If a backlog still has >= 8 row edits, do one linear disjoint pass packing adjacent spans <= 160k words
+          // (never re-merging an already-large tier into a tiny tail or snowballing > 160k in O(N^2)).
+          let curRows = 0, curWords = 0
+          for (let i = 0; i < cur.length; i++) if (rows(cur[i])) { curRows++; curWords += cur[i].words.length }
+          if (curRows >= 8 && curWords > MAX_MERGE_WORDS) {
+            const next: Edit[] = []
+            let gStart = -1, gLastRow = -1, gRows = 0, gWords = 0
+            const flushGroup = (end: number) => {
+              if (gStart < 0) return
+              const split = gLastRow + 1
+              if (gRows >= 2) { compactSlice(cur.slice(gStart, split), next); anyMerged = true }
+              else for (let k = gStart; k < split; k++) next.push(cur[k])
+              // Preserve any non-row edits between this group's last row edit and the next group in their exact place.
+              for (let k = split; k < end; k++) next.push(cur[k])
+              gStart = -1; gLastRow = -1; gRows = 0; gWords = 0
+            }
+            for (let i = 0; i < cur.length; i++) {
+              const e = cur[i]
+              if (!rows(e)) {
+                if (gStart < 0) next.push(e)
+                continue
+              }
+              const w = e.words.length
+              if (gStart < 0) {
+                gStart = i; gLastRow = i; gRows = 1; gWords = w
+              } else if (gWords + w <= MAX_MERGE_WORDS && !(gWords >= 20_000 && gWords >= w * 4 && gRows === 1) && !(w >= 20_000 && w >= gWords * 4)) {
+                gLastRow = i; gRows++; gWords += w
+              } else {
+                flushGroup(i)
+                gStart = i; gLastRow = i; gRows = 1; gWords = w
+              }
+            }
+            flushGroup(cur.length)
+            cur = next
+            curRows = 0; curWords = 0
+            for (let i = 0; i < cur.length; i++) if (rows(cur[i])) { curRows++; curWords += cur[i].words.length }
+          }
+          // If overlapping runs collapsed total rowWords under the 160k ceiling, finish with one clean merge.
+          if (curRows >= 2 && curWords <= MAX_MERGE_WORDS) {
+            const next: Edit[] = []
+            compactSlice(cur, next)
             cur = next
             anyMerged = true
           }
@@ -890,7 +942,8 @@ export class World {
    * Coalescing outer-rim eviction when `pool.take(n)` fails (#543).
    * Plans a minimal contiguous window of `(free runs U strictly lower-priority resident victims)` >= `need` before
    * mutating anything, flushes `topBuffer` before returning freed ranges to `this.pool`, and holds off evicted columns
-   * afterwards so they never immediately re-queue and thrash. Returns the allocated pool offset, or -1 if unfeasible.
+   * afterwards (in `holdOff`/`evictedKeys`, never `poolFullKeys`) so same-frame frees never re-queue them and thrash.
+   * Returns the allocated pool offset, or -1 if unfeasible.
    */
   private evictFor(n: number, incomingLevel: Level, incomingSlot: number, sx: number, sy: number, sz: number, incomingStale: boolean): number {
     const need = (n + 63) & ~63
@@ -899,12 +952,12 @@ export class World {
       const o = lvl.origin, g = lvl.grid
       return Math.max(Math.abs(x - o[0] - (g[0] - 1) * 0.5), Math.abs(y - o[1] - (g[1] - 1) * 0.5), Math.abs(z - o[2] - (g[2] - 1) * 0.5))
     }
-    const rimOf = (lvl: Level, dist: number) => {
-      const g = lvl.grid
-      return dist >= Math.max(g[0], g[1], g[2]) * 0.5 - 1
+    const isRim = (lvl: Level, x: number, y: number, z: number) => {
+      const o = lvl.origin, g = lvl.grid
+      return x === o[0] || x === o[0] + g[0] - 1 || y === o[1] || y === o[1] + g[1] - 1 || z === o[2] || z === o[2] + g[2] - 1
     }
     const incomingDist = distOf(incomingLevel, sx, sy, sz)
-    const incomingRim = rimOf(incomingLevel, incomingDist)
+    const incomingRim = isRim(incomingLevel, sx, sy, sz)
     interface Cand { level: Level; slot: number; sx: number; sz: number; at: number; size: number; dist: number; rim: boolean; stale: boolean; own: boolean }
     const cands: Cand[] = []
     if (incomingLevel.at[incomingSlot] >= 0) {
@@ -915,7 +968,8 @@ export class World {
       })
     }
     for (const lvl of this.levels) {
-      // Keep the coarsest fallback box whole when multiple levels exist.
+      // Never evict a finer level on behalf of a coarser level, and keep the coarsest fallback box whole when multiple levels exist.
+      if (lvl.index < incomingLevel.index) continue
       if (this.levels.length > 1 && lvl.index === this.levels.length - 1) continue
       const state = lvl.state, atArr = lvl.at, sizeArr = lvl.size, keyArr = lvl.key
       for (let s = 0; s < state.length; s++) {
@@ -923,8 +977,13 @@ export class World {
         if ((st !== READY && st !== STALE) || atArr[s] < 0) continue
         const k = s * 3, vx = keyArr[k], vy = keyArr[k + 1], vz = keyArr[k + 2]
         if (lvl === incomingLevel && vx === sx && vz === sz) continue
-        const vDist = distOf(lvl, vx, vy, vz), vRim = rimOf(lvl, vDist)
-        const eligible = vDist > incomingDist + 0.01 || (vRim && !incomingRim) || (incomingStale && vRim && st === READY)
+        const vDist = distOf(lvl, vx, vy, vz), vRim = isRim(lvl, vx, vy, vz)
+        const coarser = lvl.index > incomingLevel.index
+        const eligible =
+          (coarser && vRim) ||
+          vDist > incomingDist + 0.01 ||
+          (vRim && !incomingRim) ||
+          (incomingStale && vRim && st === READY)
         if (!eligible) continue
         cands.push({ level: lvl, slot: s, sx: vx, sz: vz, at: atArr[s], size: (sizeArr[s] + 63) & ~63, dist: vDist, rim: vRim, stale: st === STALE, own: false })
       }
@@ -938,6 +997,7 @@ export class World {
     spans.sort((a, b) => a.at - b.at)
 
     const MAX_VICTIMS = 16
+    const maxLevel = Math.max(0, this.levels.length - 1)
     let bestScore = Infinity
     let bestL = -1, bestR = -1
     for (let start = 0; start < spans.length;) {
@@ -961,12 +1021,15 @@ export class World {
             l++
           }
           if (sum >= need && victims > 0 && victims <= MAX_VICTIMS) {
-            let minDist = Infinity
+            let minDist = Infinity, minLevel = maxLevel
             for (let k = l; k <= r; k++) {
               const c = spans[k].cand
-              if (c && !c.own && c.dist < minDist) minDist = c.dist
+              if (c && !c.own) {
+                if (c.dist < minDist) minDist = c.dist
+                if (c.level.index < minLevel) minLevel = c.level.index
+              }
             }
-            const score = nonRim * 1000 + stale * 500 + victims * 10 - (Number.isFinite(minDist) ? minDist * 50 : 0)
+            const score = nonRim * 1000 + stale * 500 + (maxLevel - minLevel) * 200 + victims * 10 - (Number.isFinite(minDist) ? minDist * 50 : 0)
             if (score < bestScore) { bestScore = score; bestL = l; bestR = r }
           }
         }
@@ -975,7 +1038,7 @@ export class World {
     }
     if (bestL < 0) return -1
 
-    const evictedKeys: number[] = []
+    const evicted: number[] = []
     for (let k = bestL; k <= bestR; k++) {
       const c = spans[k].cand
       if (!c) continue
@@ -988,17 +1051,20 @@ export class World {
       if (!c.own) {
         c.level.state[c.slot] = MISSING
         c.level.statsDirty = true
-        evictedKeys.push(columnKey(c.level.index, c.sx, c.sz))
+        evicted.push(columnKey(c.level.index, c.sx, c.sz))
       }
     }
-    this.flush()
+    // Flush `topBuffer` and return evicted ranges to `pool` without waking `poolFullKeys` (space is consumed right below).
+    this.flushInternal(false)
     const room = this.pool.take(n)
-    // Hold off evicted victim columns AFTER `flush()` (so `drainFreed()` does not immediately wake them back up).
-    if (evictedKeys.length) {
+    // Hold off evicted victim columns ONLY in `holdOff`/`evictedKeys` (not `poolFullKeys`) so same-frame deferred frees
+    // (such as a `STALE_FLYING` slot's own old tree) never immediately re-queue evicted rim columns and thrash (#543).
+    if (evicted.length) {
       const until = performance.now() + 2000
-      for (let i = 0; i < evictedKeys.length; i++) {
-        const key = evictedKeys[i]
-        this.poolFullKeys.add(key)
+      for (let i = 0; i < evicted.length; i++) {
+        const key = evicted[i]
+        this.poolFullKeys.delete(key)
+        this.evictedKeys.add(key)
         this.holdOff.set(key, until)
       }
     }
@@ -1012,7 +1078,7 @@ export class World {
     this.coreFails = 0
     this.errorLosses = 0
     if (this.failTries.size) this.failTries.delete(colKey)
-    if (this.holdOff.size) { this.holdOff.delete(colKey); this.poolFullKeys.delete(colKey) }
+    if (this.holdOff.size) { this.holdOff.delete(colKey); this.poolFullKeys.delete(colKey); this.evictedKeys.delete(colKey) }
     let at = 0, hadFull = false
     this.stats.makeMs += answer.ms
     this.stats.refused += answer.refused
@@ -1052,7 +1118,7 @@ export class World {
         level.size[slot] = 0
         level.show(slot, 0, 0)
         this.deferFree(oldAt, oldSize)
-        this.flush()
+        this.flushInternal(false)
         room = this.pool.take(n)
       }
       if (room < 0) {
@@ -1089,7 +1155,9 @@ export class World {
   }
 
   /** Writes each changed box to the GPU, works out how much of it is whole, and returns deferred pool frees (#330). */
-  flush() {
+  flush() { this.flushInternal(true) }
+
+  private flushInternal(wakePoolFull: boolean) {
     let ready = 0, wanted = 0, flying = 0, stale = 0, wholeLevels = 0
     for (const level of this.levels) {
       if (level.dirty) {
@@ -1118,7 +1186,7 @@ export class World {
       ready += level.ready; wanted += level.wanted; flying += level.flying; stale += level.stale
       if (level.isWhole) wholeLevels++
     }
-    this.drainFreed()
+    this.drainFreed(wakePoolFull)
     this.stats.ready = ready
     this.stats.wanted = wanted
     this.stats.stale = stale
