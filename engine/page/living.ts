@@ -1361,8 +1361,8 @@ export function living(o: {
       // The head still turns, round the thing.
       const [right, up] = o.input.turn()
       const at = where(riding)
-      // Driving telemetry, 6-speed gearbox, procedural engine/tire/road audio, and tire smoke / skidmarks / light pools.
-      let longAcc = 0, latSpeed = 0, fwdSpeed = 0, horizSpeed = 0, slipAmt = 0, drifting = false, onWheels = riding.motor.feet.length, rough = 0
+      // Driving telemetry, 6-speed gearbox, procedural engine/tire/road audio, and tire smoke / skidmarks.
+      let longAcc = 0, latSpeed = 0, fwdSpeed = 0, horizSpeed = 0, slipAmt = 0, drifting = false, onWheels = riding.motor.feet.length, rough = 0, tyreSmoke = 0
       let boostFuel = 1, boosting = false, launching = false, burnoutCharge = 0
       if (isDrive && at && dt > 0) {
         const pt = powertrainOf(riding)
@@ -1582,6 +1582,8 @@ export function living(o: {
             if (markStrength > 0) o.fx.track(i, p, markStrength, trackCol)
             else o.fx.lift(i)
             const puffLevel = Math.max(wheelSlip, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
+            // The chase eye rises over the cloud a slide lays (#333): the slip that smokes, not spray or dust at speed.
+            if (!f.steers && wheelSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, wheelSlip)
             if (emitSmoke && puffLevel > 0.13) o.fx.smoke(p, [-velSm[0] * 0.16, 4.2 + puffLevel * 9, -velSm[2] * 0.16], puffLevel, smokeCol)
           }
         }
@@ -1639,6 +1641,7 @@ export function living(o: {
           place: (local) => placeOf(riding!, local),
           vel: velSm, fwdSpeed, latSpeed, horizSpeed, longAcc: longAcc + (boosting ? 75 : launching ? 45 : 0), steer: axes.turn, drifting,
           feet: onWheels, touches: riding.state ? riding.state.touches : 0, turn: [right, up], lookBack: o.input.held('KeyX') || !!gp?.lookBack, reducedMotion: reducedMotion.matches,
+          smoke: tyreSmoke,
         })
         if (telemetryNow) telemetryNow.fovAdd = cam.fovAdd + boostFovPunch
         return true

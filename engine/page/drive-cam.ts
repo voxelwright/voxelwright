@@ -63,6 +63,8 @@ export interface DriveCamInput {
   lookBack: boolean
   /** Whether prefers-reduced-motion: reduce is active. */
   reducedMotion: boolean
+  /** How hard the rear tyres are smoking this frame (0..1; 0 when omitted), #333. */
+  smoke?: number
 }
 
 export interface DriveCam {
@@ -95,6 +97,13 @@ const WIDE_ASPECT = 16 / 9
 /** Horizontal inner near-plane clearance and outer shoulder half-widths (cells) for multi-ray anti-clipping. */
 const INNER_SHOULDER = 3.2
 const SHOULDER = 5.5
+/** How far (radians) the chase eyes swing up their back arc, pitching down to keep the car framed, while the rear tyres
+ * smoke hard (#333): the cloud a slide leaves lies on the road behind the car, where a chase eye rides. */
+const SMOKE_RISE = 0.3
+/** How fast the rise comes and goes, as a critically damped spring's rate (1/s): in, about 95 % in 0.4 s (0.7 s with
+ * reduced motion), from rest and back to rest; out, over about as long as a tyre puff lives (up to 2.25 s), so the eye
+ * does not sink back into a cloud still standing. */
+const SMOKE_IN = 12, SMOKE_IN_CALM = 7, SMOKE_OUT = 3
 /** Cinema shot kinds cycled dynamically. */
 type CinemaKind = 'hero' | 'fender' | 'flyby' | 'heli'
 const CINEMA_ORDER: readonly CinemaKind[] = ['hero', 'fender', 'flyby', 'heli']
@@ -125,7 +134,7 @@ function localPoint(box: readonly [number, number, number, number, number, numbe
 export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let mode: DriveCamMode = 'close'
   let chaseYaw = 0, orbitYaw = 0, orbitPitch = 0, lookIdle = 99
-  let camFov = 0, camRoll = 0, camPull = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0
+  let camFov = 0, camRoll = 0, camPull = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0, camSmoke = 0, camSmokeVel = 0
   let prevFinalYaw: number | null = null
   let shakeAmp = 0, shakeT = 0, roadBuzzT = 0
   // Multi-ray anti-clipping state.
@@ -346,7 +355,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       else if (prev === 'cinema') leaveCinema()
     },
     reset() {
-      camFov = 0; camRoll = 0; camPull = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0
+      camFov = 0; camRoll = 0; camPull = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
       shakeAmp = 0; shakeT = 0; roadBuzzT = 0
       room = 1; wasHead = null
@@ -385,7 +394,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       deps.lens?.(camFov, 0, camEnergy, 0)
     },
     frame(ctx) {
-      const { dt, at, rot, front, size, visualBox, frontAxis, topSpeed, vel, fwdSpeed, latSpeed, horizSpeed, longAcc, steer, drifting, feet, touches = 0, turn, lookBack, reducedMotion } = ctx
+      const { dt, at, rot, front, size, visualBox, frontAxis, topSpeed, vel, fwdSpeed, latSpeed, horizSpeed, longAcc, steer, drifting, feet, touches = 0, turn, lookBack, reducedMotion, smoke = 0 } = ctx
       const motion = reducedMotion ? 0 : 1
       const carYaw = Math.atan2(front[0], -front[2])
       const len = Math.max(...size)
@@ -511,6 +520,20 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const hillRate = targetHill < camHill ? 7.5 : 4.5
       if (!blendReady) camHill = targetHill
       else camHill += (targetHill - camHill) * Math.min(1, dt * hillRate)
+      // Over the tyre smoke (#333): a slide or a J-turn lays its cloud on the road behind the car, and the chase eye rides
+      // in it (in a J-turn the car drives back through it). The eye swings up its back arc as the downhill eye does,
+      // pitched down so the car keeps its place in the frame, and over the cloud the car is seen through its thin top.
+      // It eases in over about 0.4 s and out over about a puff's life; it is the car being seen, not a motion effect,
+      // so reduced motion keeps it (eased in more slowly).
+      const wantSmoke = clamp(Number.isFinite(smoke) ? smoke : 0, 0, 1)
+      if (wantSmoke > 0 || camSmoke > 0) {
+        // The exact step of a critically damped spring, so the eye sets off and arrives without a jerk at any frame rate.
+        const w = wantSmoke >= camSmoke ? (reducedMotion ? SMOKE_IN_CALM : SMOKE_IN) : SMOKE_OUT
+        const off = camSmoke - wantSmoke, push = camSmokeVel + w * off, decay = Math.exp(-w * dt)
+        camSmoke = clamp(wantSmoke + (off + push * dt) * decay, 0, 1)
+        camSmokeVel = (camSmokeVel - w * push * dt) * decay
+        if (wantSmoke === 0 && camSmoke < 0.001) { camSmoke = 0; camSmokeVel = 0 }
+      }
       // Lateral rear-quarter offset during hard drifts & cornering so the car's flank & turn ahead frame dramatically.
       const driftSlide = clamp(-latSpeed / 75, -1, 1)
       const wantSide = motion * (mode === 'far' ? 0.85 : 0.68) * (drifting ? clamp(driftSlide * 1.15 - steer * 0.25, -1, 1) : clamp(driftSlide * 0.35, -0.35, 0.35)) * (1 - lookBackBlend)
@@ -619,11 +642,13 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
 
       // Target mode parameters in car-relative metres: fwdOff < 0 behind car, fwdOff > 0 forward of car center.
       let targetFwdOff: number, targetUpOff: number, targetBasePitch: number, targetFovBias: number, targetMountMix: number
-      const targetDownPitch = mode === 'hood' || mode === 'bumper' ? 0 : Math.max(0, -camHill)
+      // Over smoke on a downhill the eye is already up its arc: only what the hill leaves is added, not both.
+      const smokeRise = mode === 'close' || mode === 'far' || mode === 'seat' ? Math.max(0, SMOKE_RISE * camSmoke - Math.max(0, -camHill)) : 0
+      const targetDownPitch = mode === 'hood' || mode === 'bumper' ? 0 : Math.max(0, -camHill) + smokeRise
       if (mode === 'far') {
         targetFwdOff = -(farBack + camPull + airBack)
         targetUpOff = farHigh - airDrop
-        targetBasePitch = (tallScreen ? -0.165 : -0.115) + camHill + airPitch
+        targetBasePitch = (tallScreen ? -0.165 : -0.115) + camHill + airPitch - smokeRise
         targetFovBias = 4.0 + airFov
         targetMountMix = 0
       } else if (mode === 'hood') {
@@ -642,7 +667,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         // 'close' (and cinema look-back fallback, and a seat that cannot be placed)
         targetFwdOff = -(closeBack + camPull + airBack)
         targetUpOff = closeHigh - airDrop
-        targetBasePitch = (tallScreen ? -0.145 : -0.105) + camHill + airPitch
+        targetBasePitch = (tallScreen ? -0.145 : -0.105) + camHill + airPitch - smokeRise
         targetFovBias = airFov
         targetMountMix = 0
       }
