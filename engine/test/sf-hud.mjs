@@ -880,7 +880,13 @@ try {
           await look('choose', 'Tab held', wheel)
           if (wheel) await pie()
           // (Held on, the key repeats: a repeat is not another press, and the wheel stays open to aim.)
-          if (wheel) { await page.keyboard.down('Tab'); await page.waitForTimeout(100); check(await page.evaluate(() => globalThis.engine.playHud.choosing), 'Tab held until it repeats keeps the wheel open') }
+          if (wheel) {
+            const focus = await page.evaluateHandle(() => document.activeElement)
+            await page.keyboard.down('Tab')
+            check(await focus.evaluate(el => el === document.activeElement), 'repeated Tab keeps keyboard focus in place')
+            await focus.dispose()
+            check(await page.evaluate(() => globalThis.engine.playHud.choosing), 'Tab held until it repeats keeps the wheel open')
+          }
         }
         // (Read while Tab is still held: letting it go is a choice, below.)
         const after = await page.evaluate(() => { const all = [...document.querySelectorAll('#realm .wheel.had .slot')]; return { tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing, slots: all.filter((s) => s.checkVisibility()).length, expected: all.length } })
