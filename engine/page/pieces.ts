@@ -1284,7 +1284,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   }
   const release = (held: Faces) => {
     if (held.slab && held.slabSize) freeSlab(held.slab, held.first, held.slabSize)
-    else held.faces.destroy()
+    // Defer destruction past the current frame's synchronous `queue.submit` and GPU completion so a buffer
+    // bound earlier in the same encoder (e.g. `castShadows` before `prepare`) is never destroyed before submit (#544).
+    else queueMicrotask(() => deferDestroy(held.faces))
   }
   /** The faces a piece is drawn from now: rows overlapping active dents or torn openings are split to 1 cell, undamaged rows stay merged. */
   const facesOf = (piece: Held, allowUpload = true, nowMs = performance.now()): Faces => {
