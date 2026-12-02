@@ -488,9 +488,15 @@ pub fn faces_square(buf: &mut FineBuf, w: usize, h: usize, d: usize) -> usize {
         return 0;
     }
     let Some(n) = checked_volume(w, h, d) else {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
         return 0;
     };
     if buf.cells.len() < n {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
         return 0;
     }
     let cells = &buf.cells[..n];
@@ -630,9 +636,15 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
         return 0;
     }
     let Some(n) = checked_volume(w, h, d) else {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
         return 0;
     };
     if buf.cells.len() < n {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
         return 0;
     }
     let reach = if reach == 0 { 5 } else { reach };
@@ -1345,9 +1357,13 @@ pub fn coarser(buf: &mut FineBuf, w: usize, h: usize, d: usize, by: usize) -> us
         return 0;
     }
     let Some(n) = checked_volume(w, h, d) else {
+        buf.out_cells.clear();
+        buf.out_size = [0, 0, 0];
         return 0;
     };
     if buf.cells.len() < n {
+        buf.out_cells.clear();
+        buf.out_size = [0, 0, 0];
         return 0;
     }
     let Some(by3) = by.checked_mul(by).and_then(|v| v.checked_mul(by)) else {

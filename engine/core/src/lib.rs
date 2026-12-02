@@ -473,6 +473,10 @@ pub extern "C" fn bay_landmarks(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
+/// Maximum padded cell volume for bake-time `hero_faces` calls (64M cells: safely above City Hall's ~23.5M far-bake
+/// block at step 4, while blocking the ~1.08B / 2.15 GiB `1025^3` allocation).
+const MAX_HERO_FACE_CELLS: usize = 1 << 26;
+
 /// The outside faces of a block of a landmark (#423, heroes.rs `faces`) in cells `step` wide, for its far model:
 /// returns how many words, which are at `hero_faces_at`.
 #[unsafe(no_mangle)]
@@ -486,7 +490,7 @@ pub extern "C" fn hero_faces(sort: u32, step: i32, u: i32, y: i32, w: i32, nu: i
     let Some(cells) = gu.checked_mul(gy).and_then(|v| v.checked_mul(gw)) else {
         return 0;
     };
-    if cells > fine::MAX_FINE_CELLS {
+    if cells > MAX_HERO_FACE_CELLS {
         return 0;
     }
     heroes::faces(sort, step, [u, y, w], [nu, ny, nw])
@@ -1172,7 +1176,8 @@ pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, 
                         break;
                     }
                 }
-                found.unwrap_or((c.ground_top.min(y_lo)) as f32)
+                let has_stub = (c.build_lo < y_lo && c.build_hi > y_lo) || (c.deck_lo < y_lo && c.deck_hi > y_lo);
+                found.unwrap_or(if has_stub { y_lo as f32 } else { (c.ground_top.min(y_lo)) as f32 })
             };
             inst.rubble_heights[s] = h;
         }
@@ -3089,8 +3094,18 @@ mod tests {
         assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, -4, 4, 4), 0);
         assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, 4, -4, 4), 0);
         assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, 4, 4, -4), 0);
-        // Oversized volume: (256+2)^3 = 17,173,512 > 16,777,216 must return 0 without allocating.
-        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, -10, 0, -10, 256, 256, 256), 0);
+        // Oversized volume: (512+2)^3 = 135,796,744 > MAX_HERO_FACE_CELLS (67,108,864) must return 0 without allocating.
+        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, -10, 0, -10, 512, 512, 512), 0);
+        // Real far-bake landmark call shape (City Hall at step=4, ~23.5M padded cells) must still succeed.
+        let r = heroes::reach(heroes::CITY_HALL).expect("City Hall reach");
+        let s = 4.0 * 0.1;
+        let u0 = (r[0] / s).floor() as i32;
+        let y0 = (r[1] / s).floor() as i32;
+        let w0 = (r[2] / s).floor() as i32;
+        let nu = (r[3] / s).ceil() as i32 - u0;
+        let ny = (r[4] / s).ceil() as i32 - y0;
+        let nw = (r[5] / s).ceil() as i32 - w0;
+        assert!(hero_faces(heroes::CITY_HALL, 4, u0, y0, w0, nu, ny, nw) > 0, "City Hall far-bake shape must emit faces");
     }
 
     #[test]
