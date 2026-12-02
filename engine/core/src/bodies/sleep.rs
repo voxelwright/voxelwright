@@ -142,6 +142,11 @@ impl Default for Hold {
 }
 
 impl Hold {
+    /// Whether the standing world pushes it up.
+    pub(super) fn is_on_ground(&self) -> bool {
+        self.ground
+    }
+
     /// Whether the world or a body pushes it up.
     fn any(&self) -> bool {
         self.ground || self.on[0] != 0
@@ -1098,7 +1103,8 @@ impl Bodies {
                 break;
             }
             let Some(idx) = self.list.iter().position(|b| b.id == id) else { continue };
-            *rest_budget = rest_budget.saturating_sub(if self.list[idx].count >= BREAKS { 4 } else { 1 });
+            let big_sitting = !as_dust && !self.list[idx].passing && self.list[idx].broken == 0 && self.list[idx].count >= BREAKS;
+            *rest_budget = if big_sitting { 0 } else { rest_budget.saturating_sub(if self.list[idx].count >= BREAKS { 4 } else { 1 }) };
             let mut body = self.take_out(idx, false);
             body.passing |= as_dust;
             self.rested.push((body.age * 10.0) as u32);
