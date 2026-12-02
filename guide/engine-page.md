@@ -131,8 +131,8 @@ In `sizes`, each sector from `y0` up has 0 for air, 1 for a single kind (the one
 
 - **Shape stamps** (`stampRuns`, `stampEdit`). Wall, slab, stairs, arch, roof, pillar, window cut and door cut, each turned by yaw, pitch and roll, added in a material or carved out. In an arch, window cut or door cut, carving empties the opening and adding builds what surrounds it.
 - **Rake** (`rakeRuns`). Levels the ground in a round brush to a flat or sloping plane, filling below and cutting above by at most `maxDeltaY` cells a column. It ignores water. It leaves a column alone when no ground lies within that reach under the plane, or when the column is still solid that far above it. It refuses a plane steeper than about 72°.
-- **Undo** (`EditUndoStack`). Undo, redo and rewind to a mark, keeping at most 64 steps and 4,000,000 stored numbers by default. Cells finer than 10 cm come back as their plain kind.
-- **Snap** (`snapPlacement`). `global` puts the shape on a grid with quarter turns, `local` sets it flush with the face aimed at, and `free` takes the nearest cell and angle steps. `into` sinks a carving shape into the face.
+- **Undo** (`EditUndoStack`). Undo, redo and rewind to a mark, keeping at most 64 steps and 4,000,000 stored numbers by default. Passing `sample` to `undo(sample)` guards each cell so only cells still holding what the step wrote are restored. Cells finer than 10 cm come back as their plain kind.
+- **Snap** (`snapPlacement`). `global` puts the shape on a grid with quarter turns, `local` sets it flush with the face aimed at (guarding degenerate zero normals), and `free` takes the nearest cell and angle steps with oriented bounding extents from `basisOf(yaw, pitch, roll)`. `into` sinks a carving shape into the face.
 
 The wand has a matching preview that nothing sets yet: while `buildPreview` holds a box, a held wand outlines and lights it, gold to add and crimson to carve. `node test/build-tools.mjs` (in `engine/`) checks the kernel.
 
