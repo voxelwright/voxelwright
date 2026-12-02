@@ -41,6 +41,8 @@ export interface DeformState {
   hoodDamage: number
   /** Front, rear, left, right (relative to motor.front). */
   readonly glassCrack: Float64Array
+  /** Per-corner damage intensity [FL, FR, RL, RR] in 0..1 (relative to motor.front). */
+  readonly cornerDamage: Float32Array
   scuff: number
   /** Persistent union of supplied survival boxes; do not modify externally. */
   readonly cabin: Float64Array
@@ -49,7 +51,7 @@ export interface DeformState {
 const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v))
 const finite3 = (v: ArrayLike<number>) => Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2])
 function fresh(): DeformState {
-  return { dents: Array.from({ length: MAX_DENTS }, () => ({ center: new Float64Array(3), radius: 0, dir: new Float64Array(3), depth: 0 })), dentCount: 0, revision: 0, front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
+  return { dents: Array.from({ length: MAX_DENTS }, () => ({ center: new Float64Array(3), radius: 0, dir: new Float64Array(3), depth: 0 })), dentCount: 0, revision: 0, front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
 }
 function distanceToCabin(p: ArrayLike<number>, box: Float64Array) {
   return Math.hypot(Math.max(box[0] - p[0], 0, p[0] - box[3]), Math.max(box[1] - p[1], 0, p[1] - box[4]), Math.max(box[2] - p[2], 0, p[2] - box[5]))
@@ -103,7 +105,7 @@ export class VehicleDeformation {
     const s = this.vehicles.get(id)
     if (!s) return
     s.revision++; s.dentCount = 0; s.health = 1; s.hoodDamage = 0; s.scuff = 0; s.maxCrushCells = 0
-    s.glassCrack.fill(0); s.cabin.fill(0)
+    s.glassCrack.fill(0); s.cornerDamage.fill(0); s.cabin.fill(0)
     for (let i = 0; i < MAX_DENTS; i++) { const d = s.dents[i]; d.center.fill(0); d.dir.fill(0); d.radius = 0; d.depth = 0 }
   }
   /** Moves dents from a fine look or earlier crop into the surviving grid's coordinates. */
@@ -183,6 +185,16 @@ export class VehicleDeformation {
     const along = ((axis === 0 ? px : pz) / size[axis] - 0.5) * 2 * sign
     const across = ((axis === 0 ? pz / size[2] : -px / size[0]) - (axis === 0 ? 0.5 : -0.5)) * 2 * sign
     s.hoodDamage = clamp(s.hoodDamage + severity * severity * 0.45 * clamp((along + 0.1) / 0.8))
+    // Per-corner damage [FL, FR, RL, RR]: corner hits isolate the struck lamp; central hits split across both lamps on that end.
+    const cornerHit = severity * (0.35 + 0.65 * severity)
+    const frontW = clamp((along - 0.1) / 0.6)
+    const rearW = clamp((-along - 0.1) / 0.6)
+    const leftW = clamp(0.5 - across * 0.85)
+    const rightW = clamp(0.5 + across * 0.85)
+    s.cornerDamage[0] = clamp(s.cornerDamage[0] + cornerHit * frontW * leftW)
+    s.cornerDamage[1] = clamp(s.cornerDamage[1] + cornerHit * frontW * rightW)
+    s.cornerDamage[2] = clamp(s.cornerDamage[2] + cornerHit * rearW * leftW)
+    s.cornerDamage[3] = clamp(s.cornerDamage[3] + cornerHit * rearW * rightW)
     const glass = clamp((severity - 0.2) / 0.8) * clamp(py / size[1] * 2) * 0.55
     const zone = Math.abs(along) >= Math.abs(across) ? (along >= 0 ? 0 : 1) : (across >= 0 ? 3 : 2)
     s.glassCrack[zone] = clamp(s.glassCrack[zone] + glass)
@@ -268,6 +280,51 @@ export function deformPointCpu(
     const curl = base * top * 0.80 * 6 * k * (1 - k) * Math.sign(back) * 3.4
     push(-upX, -upY, -upZ, drop * support * support * seam * top,
       radial * x + edge * bx + curl * dx + height * upX, radial * y + edge * by + curl * dy + height * upY, radial * z + edge * bz + curl * dz + height * upZ)
+
+    // Longitudinal crumple zones (#584): upward hood V-buckling along a transverse crest above the midline,
+    // and lower bumper apron corner-drop below the midline, strictly within the existing survival envelope.
+    if (sideWeight < 0.35) {
+      x = (px - d.center[0]) * inv; y = (py - d.center[1]) * inv; z = (pz - d.center[2]) * inv
+      support = 1 - x * x - y * y - z * z
+      if (support > 0) {
+        const vUp = upX * x + upY * y + upZ * z
+        const longW = 1 - sideWeight
+        const s3sq = support * support
+        if (vUp > 0.12) {
+          const vh = clamp((vUp - 0.12) / 0.38)
+          const upper = vh * vh * (3 - 2 * vh)
+          const vDir = dx * x + dy * y + dz * z
+          const vSide = dz * x - dx * z
+          const crest = vDir - 0.36 - 0.22 * vSide * vSide
+          const bt = clamp(Math.abs(crest) / 0.58)
+          const ridge = 1 - bt * bt * (3 - 2 * bt)
+          const amp = 0.24 * depth * longW
+          const dUpper = 6 * vh * (1 - vh) / 0.38
+          const dRidge = -6 * bt * (1 - bt) * Math.sign(crest) / 0.58
+          const cDir = upper * dRidge
+          const cSide = -0.44 * vSide * cDir
+          const scale = amp * inv
+          const rTerm = -4 * support * upper * ridge
+          const uTerm = s3sq * dUpper * ridge
+          push(upX, upY, upZ, amp * s3sq * upper * ridge,
+            scale * (rTerm * x + uTerm * upX + s3sq * (cDir * dx + cSide * dz)),
+            scale * (rTerm * y + uTerm * upY + s3sq * (cDir * dy)),
+            scale * (rTerm * z + uTerm * upZ + s3sq * (cDir * dz - cSide * dx)))
+        } else if (vUp < -0.15) {
+          const bl = clamp((-vUp - 0.15) / 0.35)
+          const lower = bl * bl * (3 - 2 * bl)
+          const amp = 0.20 * depth * longW
+          const dLower = -6 * bl * (1 - bl) / 0.35
+          const scale = amp * inv
+          const rTerm = -4 * support * lower
+          const uTerm = s3sq * dLower
+          push(-upX, -upY, -upZ, amp * s3sq * lower,
+            scale * (rTerm * x + uTerm * upX),
+            scale * (rTerm * y + uTerm * upY),
+            scale * (rTerm * z + uTerm * upZ))
+        }
+      }
+    }
 
   }
   const norm = Math.hypot(nx, ny, nz) || 1
@@ -368,6 +425,40 @@ fn deformPoint(p: vec3f, n: vec3f, def: Deform, frontZ: bool) -> DeformResult {
         (-top * 6.0 * f * (1.0 - f) * sign(cut) * joint + top * 0.80 * 6.0*curlT*(1.0-curlT) * sign(back) * 3.4 * dir + seam * 6.0 * h * (1.0 - h) * up / 0.72));
       result.norm += gradDrop * (dot(up, result.norm) / (1.0 - dot(up, gradDrop)));
       result.pos -= up * (drop * support2 * support2 * seam * top);
+
+      // Longitudinal crumple zones (#584): upward hood V-buckling above midline & lower bumper corner-drop below.
+      if (sideWeight < 0.35) {
+        let w = (result.pos - zone.xyz) / zone.w;
+        let support3 = 1.0 - dot(w, w);
+        if (support3 > 0.0) {
+          let vUp = dot(w, up);
+          let longW = 1.0 - sideWeight;
+          let s3sq = support3 * support3;
+          if (vUp > 0.12) {
+            let vh = clamp((vUp - 0.12) / 0.38, 0.0, 1.0);
+            let upper = vh * vh * (3.0 - 2.0 * vh);
+            let vDir = dot(w, dir);
+            let vSide = dot(w, side);
+            let crest = vDir - 0.36 - 0.22 * vSide * vSide;
+            let bt = clamp(abs(crest) / 0.58, 0.0, 1.0);
+            let ridge = 1.0 - bt * bt * (3.0 - 2.0 * bt);
+            let amp = 0.24 * depth * longW;
+            let dUpper = 6.0 * vh * (1.0 - vh) / 0.38;
+            let dRidge = -6.0 * bt * (1.0 - bt) * sign(crest) / 0.58;
+            let gradBuckle = (amp / zone.w) * (-4.0 * support3 * upper * ridge * w + s3sq * (dUpper * ridge * up + upper * dRidge * (dir - 0.44 * vSide * side)));
+            result.norm -= gradBuckle * (dot(up, result.norm) / (1.0 + dot(up, gradBuckle)));
+            result.pos += up * (amp * s3sq * upper * ridge);
+          } else if (vUp < -0.15) {
+            let bl = clamp((-vUp - 0.15) / 0.35, 0.0, 1.0);
+            let lower = bl * bl * (3.0 - 2.0 * bl);
+            let amp = 0.20 * depth * longW;
+            let dLower = -6.0 * bl * (1.0 - bl) / 0.35;
+            let gradSag = (amp / zone.w) * (-4.0 * support3 * lower * w + s3sq * dLower * up);
+            result.norm += gradSag * (dot(up, result.norm) / (1.0 - dot(up, gradSag)));
+            result.pos -= up * (amp * s3sq * lower);
+          }
+        }
+      }
     }
 
     // A protected window can still be marked by a zero-depth impact.

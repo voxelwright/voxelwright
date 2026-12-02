@@ -116,6 +116,7 @@ export interface LocalLightSink {
     halfLen: number, halfWide: number, height: number,
     head: number, brake: number, rev: number, hazard: number, boost: number,
     player: boolean,
+    lampMask?: readonly [number, number, number, number],
   ): void
   /** Emits nearby San Francisco street lamps `[x, y, z, ...]` extracted from `.bay` `SFST` trailers. */
   addStreetLamps(lamps: readonly number[], count?: number): void
@@ -711,6 +712,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       halfLen, halfWide, height,
       head, brake, rev, hazard, boost,
       player,
+      lampMask,
     ) {
       const vx = bx - frameEyeX, vy = by - frameEyeY, vz = bz - frameEyeZ
       const dist = Math.hypot(vx, vy, vz)
@@ -726,9 +728,18 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const lampY = Math.min(height * 0.44, 8.8)
       const tailY = Math.min(height * 0.50, 10.2)
       const baseScore = (player ? 1000 : 120) / (1 + dist * 0.008) * (behind ? 0.45 : 1.0)
+      const maskAt = (idx: 0 | 1 | 2 | 3) => {
+        if (!lampMask) return 1
+        const v = lampMask[idx]
+        return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1
+      }
+      const fl = maskAt(0)
+      const fr = maskAt(1)
+      const rl = maskAt(2)
+      const rr = maskAt(3)
 
       // 1. Headlights (low beam & high beam).
-      if (head > 0.02) {
+      if (head > 0.02 && (fl > 0.02 || fr > 0.02)) {
         const hi = Math.max(0, Math.min(1, head - 1.0))
         const low = Math.min(head, 1.0)
         const range = hi > 0.2 ? 480 : 300
@@ -749,11 +760,13 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const basePx = bx + fx * fwdOff + ux * lampY
         const basePy = by + fy * fwdOff + uy * lampY
         const basePz = bz + fz * fwdOff + uz * lampY
+        const latOff = Math.max(3.5, halfWide * 0.68)
 
         if (useTwin) {
-          const latOff = Math.max(3.5, halfWide * 0.68)
           const sc = baseScore * (1.35 + hi * 0.35)
           for (let side = -1; side <= 1; side += 2) {
+            const corner = side === -1 ? fl : fr
+            if (corner <= 0.02) continue
             const toe = side * 0.04
             const sx = dx + rx * toe, sy = dy + ry * toe, sz = dz + rz * toe
             const invS = 1 / (Math.hypot(sx, sy, sz) || 1)
@@ -761,30 +774,36 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               inUniform, inCluster,
               basePx + rx * (latOff * side), basePy + ry * (latOff * side), basePz + rz * (latOff * side),
               sx * invS, sy * invS, sz * invS,
-              cr, cg, cb, range, dHalf, cosOuter, cosInner,
+              cr * corner, cg * corner, cb * corner, range, dHalf, cosOuter, cosInner,
               1.0, 1.0, spec, sc, LIGHT_CAR,
             )
           }
         } else {
-          pushEmit(
-            inUniform, inCluster,
-            basePx, basePy, basePz, dx, dy, dz,
-            cr, cg, cb, range, dHalf, cosOuter, cosInner,
-            1.0, 1.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR,
-          )
+          const oneEyed = Math.abs(fl - fr) > 0.3
+          const beamScale = oneEyed ? 0.55 * Math.max(fl, fr) : 0.5 * (fl + fr)
+          if (beamScale > 0.02) {
+            const shift = oneEyed ? (fr > fl ? latOff : -latOff) : 0
+            pushEmit(
+              inUniform, inCluster,
+              basePx + rx * shift, basePy + ry * shift, basePz + rz * shift, dx, dy, dz,
+              cr * beamScale, cg * beamScale, cb * beamScale, range, dHalf, cosOuter, cosInner,
+              1.0, 1.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR,
+            )
+          }
         }
       }
 
       // 2. Taillights & brake lights (rear crimson glow).
       const tailUniform = inUniform && (player || dist < Math.min(frameTier.carReach, 850))
       const tailCluster = inCluster && (player || dist < Math.min(CLUSTER_REACH, 2200))
-      if ((head > 0.02 || brake > 0.04) && (tailUniform || tailCluster)) {
+      const tailMask = 0.5 * (rl + rr)
+      if ((head > 0.02 || brake > 0.04) && tailMask > 0.02 && (tailUniform || tailCluster)) {
         const stop = Math.min(brake, 1.35)
         const tail = Math.min(head, 1.0)
         const braking = stop > 0.05
         const nightFade = Math.min(1, frameDark * 1.4)
         const brakeDayScale = 0.15 + 0.85 * nightFade
-        const power = Math.max(tail * 1.35, stop * 2.35 * brakeDayScale)
+        const power = Math.max(tail * 1.35, stop * 2.35 * brakeDayScale) * tailMask
         if (power > 0.12) {
           const backOff = halfLen + 1.4
           const d0x = -fx - ux * 0.20, d0y = -fy - uy * 0.20, d0z = -fz - uz * 0.20

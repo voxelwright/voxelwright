@@ -1,0 +1,799 @@
+/**
+ * Fine-skin destruction utilities (#584): 2.5 cm analytic carving/cropping, detachable panel stripping,
+ * and per-zone / full window glass shattering with baked-surface preservation and remapping.
+ *
+ * Coordinate conventions:
+ * - Fine voxel linear index: `(y * d + z) * w + x` for `size = [w, h, d]`.
+ * - Coarse occupancy bitmask (`maskBits`): `(my * md + mz) * mw + mx` for `maskSize = [mw, mh, md]`.
+ * - Baked surface stream (`surface`): flat `[cornerIdx, smoothWord, ...]` pairs where
+ *   `cornerIdx = (cy * (d + 1) + cz) * (w + 1) + cx`.
+ * - Analytic `cutParams` and `coarseBox` are in coarse body cells (fine cell center = `(f + 0.5) / per`).
+ * - Returned glass shard `centroids` are in fine grid coordinates `[0..w, 0..h, 0..d]`.
+ */
+import { outsideAir } from './car-sculpt.ts'
+import { filterCarvedSurface } from './wheels.ts'
+
+export const MAT_PLASTER = 9
+export const MAT_GLASS = 11
+export const MAT_STEEL = 12
+export const MAT_ROOFING = 14
+export const MAT_LAMP = 15
+const POLISHED_BIT = 128
+
+export const CUT_NONE = 0
+export const CUT_SPHERE = 1
+export const CUT_PLANE = 2
+export const CUT_CAPSULE = 3
+
+export type SkinVec3 = readonly [number, number, number]
+export type WindowZone = 0 | 1 | 2 | 3
+export type VehicleFront = 0 | 1 | 2 | 3
+
+export type CoarseBox =
+  | readonly [number, number, number, number, number, number]
+  | { readonly min: SkinVec3; readonly max: SkinVec3 }
+
+export interface ClipFineSkinOptions {
+  kinds: Uint16Array
+  size: SkinVec3
+  per: number
+  surface?: Uint32Array
+  maskBits: Uint32Array
+  maskOffset: SkinVec3
+  maskSize: SkinVec3
+  cutKind: number
+  cutParams: readonly number[]
+  crop: boolean
+}
+
+export interface ClipFineSkinResult {
+  kinds: Uint16Array<ArrayBuffer>
+  size: [number, number, number]
+  surface?: Uint32Array<ArrayBuffer>
+  texOffset: [number, number, number]
+  lowDelta: [number, number, number]
+  removedCount: number
+}
+
+export interface StripSkinResult {
+  kinds: Uint16Array<ArrayBuffer>
+  surface?: Uint32Array<ArrayBuffer>
+  removedCount: number
+}
+
+export interface StripGlassResult extends StripSkinResult {
+  /** Geometric centroid `[fx, fy, fz]` (in fine grid coordinates) for each shattered glass cluster. */
+  centroids: [number, number, number][]
+}
+
+const finite = (v: number) => Number.isFinite(v)
+
+/**
+ * Filters a baked surface stream against `carvedMask` via `filterCarvedSurface` and remaps surviving
+ * corner indices into a tightly cropped `[nw, nh, nd]` sub-grid starting at `[fx0, fy0, fz0]`.
+ */
+function remapCroppedSurface(
+  surface: Uint32Array,
+  origSize: SkinVec3,
+  carvedMask: Uint8Array,
+  croppedKinds: Uint16Array,
+  cropOrigin: SkinVec3,
+  cropSize: SkinVec3,
+  removedCount: number,
+): Uint32Array<ArrayBuffer> {
+  if (surface.length < 2) return new Uint32Array(0)
+  const filtered = removedCount > 0 ? filterCarvedSurface(surface, origSize, carvedMask) : surface
+  const [w, , d] = origSize
+  const [fx0, fy0, fz0] = cropOrigin
+  const [nw, nh, nd] = cropSize
+  if (fx0 === 0 && fy0 === 0 && fz0 === 0 && nw === origSize[0] && nh === origSize[1] && nd === origSize[2]) {
+    return removedCount > 0 ? (filtered as Uint32Array<ArrayBuffer>) : filtered.slice()
+  }
+  const cw = w + 1
+  const cd = d + 1
+  const ncw = nw + 1
+  const ncd = nd + 1
+  const out = new Uint32Array(filtered.length)
+  let n = 0
+  for (let i = 0; i + 1 < filtered.length; i += 2) {
+    const cIdx = filtered[i]
+    const cx = cIdx % cw
+    const rem = (cIdx - cx) / cw
+    const cz = rem % cd
+    const cy = (rem - cz) / cd
+    const ncx = cx - fx0
+    const ncy = cy - fy0
+    const ncz = cz - fz0
+    if (ncx < 0 || ncx > nw || ncy < 0 || ncy > nh || ncz < 0 || ncz > nd) continue
+    // Drop orphaned corners in empty corners of the cropped bounding box.
+    let touchesSolid = false
+    for (let dy = -1; dy <= 0 && !touchesSolid; dy++) {
+      const yy = ncy + dy
+      if (yy < 0 || yy >= nh) continue
+      for (let dz = -1; dz <= 0 && !touchesSolid; dz++) {
+        const zz = ncz + dz
+        if (zz < 0 || zz >= nd) continue
+        const row = (yy * nd + zz) * nw
+        for (let dx = -1; dx <= 0; dx++) {
+          const xx = ncx + dx
+          if (xx >= 0 && xx < nw && croppedKinds[row + xx] !== 0) {
+            touchesSolid = true
+            break
+          }
+        }
+      }
+    }
+    if (!touchesSolid) continue
+    out[n++] = (ncy * ncd + ncz) * ncw + ncx
+    out[n++] = filtered[i + 1]
+  }
+  return out.slice(0, n)
+}
+
+/**
+ * Clips a fine-voxel skin against a coarse occupancy bitmask (`maskBits`) and an exact 2.5 cm
+ * analytic cut primitive (`1=sphere`, `2=plane`, `3=capsule`), optionally cropping tightly to
+ * occupied fine bounds and filtering/remapping baked `surface` corners.
+ */
+export function clipFineSkin(opts: ClipFineSkinOptions): ClipFineSkinResult {
+  const { kinds, size, per, surface, maskBits, maskOffset, maskSize, cutKind, cutParams, crop } = opts
+  const [w, h, d] = size
+  const [mw, mh, md] = maskSize
+  if (w <= 0 || h <= 0 || d <= 0 || !finite(per) || per <= 0 || kinds.length < w * h * d) {
+    return {
+      kinds: new Uint16Array(0),
+      size: [0, 0, 0],
+      ...(surface !== undefined ? { surface: new Uint32Array(0) } : {}),
+      texOffset: [0, 0, 0],
+      lowDelta: [0, 0, 0],
+      removedCount: 0,
+    }
+  }
+
+  const total = w * h * d
+  const outKinds = new Uint16Array(total)
+  const carvedMask = new Uint8Array(total)
+  const invPer = 1 / per
+  const ox = finite(maskOffset[0]) ? maskOffset[0] : 0
+  const oy = finite(maskOffset[1]) ? maskOffset[1] : 0
+  const oz = finite(maskOffset[2]) ? maskOffset[2] : 0
+
+  // Pre-unpack analytic cut primitive (coordinates in coarse body cells).
+  let activeCut = CUT_NONE
+  let p0 = 0, p1 = 0, p2 = 0, p3 = 0, p4 = 0, p5 = 0, p6 = 0
+  let invAb2 = 0
+  let planeHalfSpace = false
+
+  if (cutKind === CUT_SPHERE && cutParams.length >= 4) {
+    const cx = cutParams[0], cy = cutParams[1], cz = cutParams[2], r = cutParams[3]
+    if (finite(cx + cy + cz + r) && r > 0) {
+      activeCut = CUT_SPHERE
+      p0 = cx; p1 = cy; p2 = cz; p3 = r * r
+    }
+  } else if (cutKind === CUT_PLANE && cutParams.length >= 6) {
+    const px = cutParams[0], py = cutParams[1], pz = cutParams[2]
+    const nx = cutParams[3], ny = cutParams[4], nz = cutParams[5]
+    const nLen = Math.hypot(nx, ny, nz)
+    if (finite(px + py + pz + nx + ny + nz) && nLen > 1e-8) {
+      const invN = 1 / nLen
+      const ux = nx * invN, uy = ny * invN, uz = nz * invN
+      if (cutParams.length >= 7) {
+        const half = cutParams[6]
+        if (finite(half) && half > 0) {
+          activeCut = CUT_PLANE
+          p0 = px; p1 = py; p2 = pz; p3 = ux; p4 = uy; p5 = uz; p6 = half
+        }
+      } else {
+        activeCut = CUT_PLANE
+        planeHalfSpace = true
+        p0 = px; p1 = py; p2 = pz; p3 = ux; p4 = uy; p5 = uz
+      }
+    }
+  } else if (cutKind === CUT_CAPSULE && cutParams.length >= 7) {
+    const ax = cutParams[0], ay = cutParams[1], az = cutParams[2]
+    const bx = cutParams[3], by = cutParams[4], bz = cutParams[5], r = cutParams[6]
+    if (finite(ax + ay + az + bx + by + bz + r) && r > 0) {
+      activeCut = CUT_CAPSULE
+      const abx = bx - ax, aby = by - ay, abz = bz - az
+      const ab2 = abx * abx + aby * aby + abz * abz
+      invAb2 = ab2 > 1e-12 ? 1 / ab2 : 0
+      p0 = ax; p1 = ay; p2 = az; p3 = abx; p4 = aby; p5 = abz; p6 = r * r
+    }
+  }
+
+  let fx0 = w, fy0 = h, fz0 = d
+  let fx1 = -1, fy1 = -1, fz1 = -1
+  let removedCount = 0
+
+  for (let y = 0; y < h; y++) {
+    const cy = (y + 0.5) * invPer
+    const my = Math.floor(cy - oy)
+    const yOk = my >= 0 && my < mh
+    const yOff = y * d * w
+    for (let z = 0; z < d; z++) {
+      const cz = (z + 0.5) * invPer
+      const mz = Math.floor(cz - oz)
+      const yzOk = yOk && mz >= 0 && mz < md
+      const maskRow = (my * md + mz) * mw
+      const row = yOff + z * w
+      for (let x = 0; x < w; x++) {
+        const idx = row + x
+        const k = kinds[idx]
+        if (k === 0) continue
+
+        const cx = (x + 0.5) * invPer
+        let keep = false
+        if (yzOk) {
+          const mx = Math.floor(cx - ox)
+          if (mx >= 0 && mx < mw) {
+            const bit = maskRow + mx
+            const word = bit >>> 5
+            keep = word < maskBits.length && ((maskBits[word] & (1 << (bit & 31))) !== 0)
+          }
+        }
+
+        if (keep && activeCut !== CUT_NONE) {
+          if (activeCut === CUT_SPHERE) {
+            const dx = cx - p0, dy = cy - p1, dz = cz - p2
+            if (dx * dx + dy * dy + dz * dz <= p3) keep = false
+          } else if (activeCut === CUT_PLANE) {
+            const signed = (cx - p0) * p3 + (cy - p1) * p4 + (cz - p2) * p5
+            if (planeHalfSpace ? signed < 0 : Math.abs(signed) <= p6) keep = false
+          } else if (activeCut === CUT_CAPSULE) {
+            const apx = cx - p0, apy = cy - p1, apz = cz - p2
+            const rawT = (apx * p3 + apy * p4 + apz * p5) * invAb2
+            const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT
+            const dx = apx - p3 * t, dy = apy - p4 * t, dz = apz - p5 * t
+            if (dx * dx + dy * dy + dz * dz <= p6) keep = false
+          }
+        }
+
+        if (!keep) {
+          carvedMask[idx] = 1
+          removedCount++
+          continue
+        }
+
+        outKinds[idx] = k
+        if (x < fx0) fx0 = x
+        if (x > fx1) fx1 = x
+        if (y < fy0) fy0 = y
+        if (y > fy1) fy1 = y
+        if (z < fz0) fz0 = z
+        if (z > fz1) fz1 = z
+      }
+    }
+  }
+
+  if (!crop) {
+    const outSurface =
+      surface === undefined
+        ? undefined
+        : removedCount > 0
+          ? filterCarvedSurface(surface, size, carvedMask)
+          : surface.slice()
+    return {
+      kinds: outKinds,
+      size: [w, h, d],
+      ...(outSurface !== undefined ? { surface: outSurface } : {}),
+      texOffset: [0, 0, 0],
+      lowDelta: [0, 0, 0],
+      removedCount,
+    }
+  }
+
+  if (fx1 < fx0) {
+    return {
+      kinds: new Uint16Array(0),
+      size: [0, 0, 0],
+      ...(surface !== undefined ? { surface: new Uint32Array(0) } : {}),
+      texOffset: [0, 0, 0],
+      lowDelta: [0, 0, 0],
+      removedCount,
+    }
+  }
+
+  const nw = fx1 - fx0 + 1
+  const nh = fy1 - fy0 + 1
+  const nd = fz1 - fz0 + 1
+  const unchangedBounds = fx0 === 0 && fy0 === 0 && fz0 === 0 && nw === w && nh === h && nd === d
+  let croppedKinds: Uint16Array<ArrayBuffer>
+  if (unchangedBounds) {
+    croppedKinds = outKinds
+  } else {
+    croppedKinds = new Uint16Array(nw * nh * nd)
+    for (let y = 0; y < nh; y++) {
+      const srcY = (y + fy0) * d * w
+      const dstY = y * nd * nw
+      for (let z = 0; z < nd; z++) {
+        const srcRow = srcY + (z + fz0) * w + fx0
+        const dstRow = dstY + z * nw
+        croppedKinds.set(outKinds.subarray(srcRow, srcRow + nw), dstRow)
+      }
+    }
+  }
+
+  const outSurface =
+    surface === undefined
+      ? undefined
+      : remapCroppedSurface(surface, size, carvedMask, croppedKinds, [fx0, fy0, fz0], [nw, nh, nd], removedCount)
+
+  return {
+    kinds: croppedKinds,
+    size: [nw, nh, nd],
+    ...(outSurface !== undefined ? { surface: outSurface } : {}),
+    texOffset: [fx0, fy0, fz0],
+    lowDelta: [fx0 * invPer, fy0 * invPer, fz0 * invPer],
+    removedCount,
+  }
+}
+
+function isExteriorPanelMaterial(k: number): boolean {
+  const mat = k & 15
+  return mat === MAT_STEEL || mat === MAT_LAMP || mat === MAT_PLASTER || mat === MAT_GLASS || mat === MAT_ROOFING
+}
+
+function isPaintedOrTrim(k: number): boolean {
+  if (!k) return false
+  const mat = k & 15
+  const col = (k >> 8) & 255
+  if ((k & POLISHED_BIT) !== 0) return true
+  if (mat === MAT_LAMP || mat === MAT_PLASTER || mat === MAT_GLASS) return true
+  if (mat === MAT_STEEL && (col >= 16 || (col >= 1 && col <= 10))) return true
+  return false
+}
+
+/**
+ * Strips an exterior vehicle body panel (hood, door, trunk lid, bumper) inside `coarseBox` (scaled by `per`),
+ * preserving deep interior mechanical cells (at least 2 solid cells inward from exterior air) and non-panel
+ * structural core. `minPaintGuard` (default `2`) guards against stripping raw exposed chassis once paint is gone.
+ */
+export function stripPanelFromSkin(
+  kinds: Uint16Array,
+  size: SkinVec3,
+  per: number,
+  surface: Uint32Array | undefined,
+  coarseBox: CoarseBox,
+  minPaintGuard = 2,
+): StripSkinResult {
+  const [w, h, d] = size
+  const total = w * h * d
+  const copyOut = (): StripSkinResult => ({
+    kinds: kinds.slice(),
+    ...(surface !== undefined ? { surface: surface.slice() } : {}),
+    removedCount: 0,
+  })
+  if (w <= 0 || h <= 0 || d <= 0 || !finite(per) || per <= 0 || kinds.length < total) return copyOut()
+
+  let bx0: number, by0: number, bz0: number, bx1: number, by1: number, bz1: number
+  if (Array.isArray(coarseBox)) {
+    bx0 = coarseBox[0]; by0 = coarseBox[1]; bz0 = coarseBox[2]
+    bx1 = coarseBox[3]; by1 = coarseBox[4]; bz1 = coarseBox[5]
+  } else {
+    const box = coarseBox as { readonly min: SkinVec3; readonly max: SkinVec3 }
+    bx0 = box.min[0]; by0 = box.min[1]; bz0 = box.min[2]
+    bx1 = box.max[0]; by1 = box.max[1]; bz1 = box.max[2]
+  }
+  if (!finite(bx0 + by0 + bz0 + bx1 + by1 + bz1)) return copyOut()
+
+  const x0 = Math.max(0, Math.floor(Math.min(bx0, bx1) * per))
+  const x1 = Math.min(w, Math.ceil(Math.max(bx0, bx1) * per))
+  const y0 = Math.max(0, Math.floor(Math.min(by0, by1) * per))
+  const y1 = Math.min(h, Math.ceil(Math.max(by0, by1) * per))
+  const z0 = Math.max(0, Math.floor(Math.min(bz0, bz1) * per))
+  const z1 = Math.min(d, Math.ceil(Math.max(bz0, bz1) * per))
+  if (x0 >= x1 || y0 >= y1 || z0 >= z1) return copyOut()
+
+  // Classify outer 2 skin layers using outsideAir from car-sculpt.ts:
+  // layer 1 = directly touching outside air / box edge (0 cells inward)
+  // layer 2 = directly behind layer 1 (1 cell inward)
+  // layer 0 = deep interior mechanical / chassis core (>= 2 cells inward from exterior -> preserved)
+  const outside = outsideAir(kinds, size)
+  const shellDepth = new Uint8Array(total)
+  const strideY = w * d
+
+  // Mark layer 1 over the box plus a 1-cell halo so layer 2 inside the box sees exterior edges accurately.
+  const hx0 = Math.max(0, x0 - 1), hx1 = Math.min(w, x1 + 1)
+  const hy0 = Math.max(0, y0 - 1), hy1 = Math.min(h, y1 + 1)
+  const hz0 = Math.max(0, z0 - 1), hz1 = Math.min(d, z1 + 1)
+
+  for (let y = hy0; y < hy1; y++) {
+    const yOff = y * strideY
+    for (let z = hz0; z < hz1; z++) {
+      const row = yOff + z * w
+      for (let x = hx0; x < hx1; x++) {
+        const i = row + x
+        if (!kinds[i]) continue
+        if (
+          x === 0 || x === w - 1 || y === 0 || y === h - 1 || z === 0 || z === d - 1 ||
+          outside[i - 1] || outside[i + 1] ||
+          outside[i - w] || outside[i + w] ||
+          outside[i - strideY] || outside[i + strideY]
+        ) {
+          shellDepth[i] = 1
+        }
+      }
+    }
+  }
+
+  for (let y = y0; y < y1; y++) {
+    const yOff = y * strideY
+    for (let z = z0; z < z1; z++) {
+      const row = yOff + z * w
+      for (let x = x0; x < x1; x++) {
+        const i = row + x
+        if (!kinds[i] || shellDepth[i] !== 0) continue
+        if (
+          (x > 0 && shellDepth[i - 1] === 1) ||
+          (x + 1 < w && shellDepth[i + 1] === 1) ||
+          (z > 0 && shellDepth[i - w] === 1) ||
+          (z + 1 < d && shellDepth[i + w] === 1) ||
+          (y > 0 && shellDepth[i - strideY] === 1) ||
+          (y + 1 < h && shellDepth[i + strideY] === 1)
+        ) {
+          shellDepth[i] = 2
+        }
+      }
+    }
+  }
+
+  // Guard against stripping already-exposed unpainted chassis when `minPaintGuard > 0`.
+  const guard = finite(minPaintGuard) && minPaintGuard > 0 ? minPaintGuard : 0
+  if (guard > 0) {
+    let paintCount = 0
+    for (let y = y0; y < y1 && paintCount < guard; y++) {
+      const yOff = y * strideY
+      for (let z = z0; z < z1 && paintCount < guard; z++) {
+        const row = yOff + z * w
+        for (let x = x0; x < x1; x++) {
+          const i = row + x
+          if (shellDepth[i] > 0 && isPaintedOrTrim(kinds[i])) {
+            paintCount++
+            if (paintCount >= guard) break
+          }
+        }
+      }
+    }
+    if (paintCount < guard) return copyOut()
+  }
+
+  const outKinds = kinds.slice()
+  const carvedMask = new Uint8Array(total)
+  let removedCount = 0
+
+  // Pass 1: remove exterior layer-1 panel cells inside coarseBox.
+  for (let y = y0; y < y1; y++) {
+    const yOff = y * strideY
+    for (let z = z0; z < z1; z++) {
+      const row = yOff + z * w
+      for (let x = x0; x < x1; x++) {
+        const i = row + x
+        const k = kinds[i]
+        if (shellDepth[i] !== 1 || !isExteriorPanelMaterial(k)) continue
+        outKinds[i] = 0
+        carvedMask[i] = 1
+        removedCount++
+      }
+    }
+  }
+
+  // Pass 2: remove layer-2 panel backing cells inside coarseBox that backed a removed layer-1 panel cell
+  // (preserves non-panel structural core and any deep interior >= 2 cells inward).
+  for (let y = y0; y < y1; y++) {
+    const yOff = y * strideY
+    for (let z = z0; z < z1; z++) {
+      const row = yOff + z * w
+      for (let x = x0; x < x1; x++) {
+        const i = row + x
+        const k = kinds[i]
+        if (shellDepth[i] !== 2 || !isExteriorPanelMaterial(k)) continue
+        const backedPanel =
+          (x > 0 && carvedMask[i - 1] !== 0) ||
+          (x + 1 < w && carvedMask[i + 1] !== 0) ||
+          (z > 0 && carvedMask[i - w] !== 0) ||
+          (z + 1 < d && carvedMask[i + w] !== 0) ||
+          (y > 0 && carvedMask[i - strideY] !== 0) ||
+          (y + 1 < h && carvedMask[i + strideY] !== 0)
+        if (!backedPanel) continue
+        outKinds[i] = 0
+        carvedMask[i] = 1
+        removedCount++
+      }
+    }
+  }
+
+  const outSurface =
+    surface === undefined
+      ? undefined
+      : removedCount > 0
+        ? filterCarvedSurface(surface, size, carvedMask)
+        : surface.slice()
+
+  return {
+    kinds: outKinds,
+    ...(outSurface !== undefined ? { surface: outSurface } : {}),
+    removedCount,
+  }
+}
+
+/**
+ * Computes 26-connected cluster centroids `[fx, fy, fz]` (fine voxel coordinates) for all marked voxels
+ * in `removedIndices`. 26-connectivity keeps sloped voxel windshields as a single clean cluster.
+ */
+function clusterCentroids(removedIndices: readonly number[], carvedMask: Uint8Array, [w, h, d]: SkinVec3): [number, number, number][] {
+  if (removedIndices.length === 0) return []
+  const visited = new Uint8Array(carvedMask.length)
+  const queue = new Int32Array(removedIndices.length)
+  const centroids: [number, number, number][] = []
+  const strideY = w * d
+
+  for (let r = 0; r < removedIndices.length; r++) {
+    const start = removedIndices[r]
+    if (visited[start]) continue
+    visited[start] = 1
+    let head = 0, tail = 0
+    queue[tail++] = start
+    let sx = 0, sy = 0, sz = 0, count = 0
+    while (head < tail) {
+      const idx = queue[head++]
+      const x = idx % w
+      const rem = (idx - x) / w
+      const z = rem % d
+      const y = (rem - z) / d
+      sx += x + 0.5
+      sy += y + 0.5
+      sz += z + 0.5
+      count++
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy
+        if (ny < 0 || ny >= h) continue
+        const yOff = ny * strideY
+        for (let dz = -1; dz <= 1; dz++) {
+          const nz = z + dz
+          if (nz < 0 || nz >= d) continue
+          const row = yOff + nz * w
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0 && dz === 0) continue
+            const nx = x + dx
+            if (nx < 0 || nx >= w) continue
+            const ni = row + nx
+            if (carvedMask[ni] && !visited[ni]) {
+              visited[ni] = 1
+              queue[tail++] = ni
+            }
+          }
+        }
+      }
+    }
+    if (count > 0) centroids.push([sx / count, sy / count, sz / count])
+  }
+  return centroids
+}
+
+/**
+ * Strips `MAT_GLASS` (`(k & 15) === 11`) voxels belonging to one vehicle window zone
+ * (`0=front, 1=rear, 2=left, 3=right` relative to `front`), updating `surface` via `filterCarvedSurface`
+ * and returning accurate 26-connected shard cluster centroids in fine grid coordinates.
+ */
+export function stripWindowGlass(
+  kinds: Uint16Array,
+  size: SkinVec3,
+  per: number,
+  front: VehicleFront,
+  zone: WindowZone,
+  surface?: Uint32Array,
+): StripGlassResult {
+  const [w, h, d] = size
+  const total = w * h * d
+  const empty = (): StripGlassResult => ({
+    kinds: kinds.slice(),
+    ...(surface !== undefined ? { surface: surface.slice() } : {}),
+    removedCount: 0,
+    centroids: [],
+  })
+  if (w <= 0 || h <= 0 || d <= 0 || !finite(per) || per <= 0 || kinds.length < total) return empty()
+  if (zone !== 0 && zone !== 1 && zone !== 2 && zone !== 3) return empty()
+
+  // Pre-scan all glass voxels to find the glasshouse extent along vehicle forward/right axes.
+  const axis = front < 2 ? 0 : 2
+  const sign = front % 2 === 0 ? 1 : -1
+  const alongOf = (x: number, z: number) => ((axis === 0 ? (x + 0.5) / w : (z + 0.5) / d) - 0.5) * 2 * sign
+  const acrossOf = (x: number, z: number) =>
+    ((axis === 0 ? (z + 0.5) / d : -(x + 0.5) / w) - (axis === 0 ? 0.5 : -0.5)) * 2 * sign
+
+  const glassIdx: number[] = []
+  let aMin = Infinity, aMax = -Infinity, cMin = Infinity, cMax = -Infinity
+  const strideY = w * d
+  for (let y = 0; y < h; y++) {
+    const yOff = y * strideY
+    for (let z = 0; z < d; z++) {
+      const row = yOff + z * w
+      for (let x = 0; x < w; x++) {
+        const i = row + x
+        if ((kinds[i] & 15) !== MAT_GLASS) continue
+        glassIdx.push(i)
+        const al = alongOf(x, z)
+        const ac = acrossOf(x, z)
+        if (al < aMin) aMin = al
+        if (al > aMax) aMax = al
+        if (ac < cMin) cMin = ac
+        if (ac > cMax) cMax = ac
+      }
+    }
+  }
+  if (glassIdx.length === 0) return empty()
+
+  const aMid = 0.5 * (aMin + aMax)
+  const aHalf = Math.max(0.05, 0.5 * (aMax - aMin))
+  const cMid = 0.5 * (cMin + cMax)
+  const cHalf = Math.max(0.05, 0.5 * (cMax - cMin))
+
+  const outside = outsideAir(kinds, size)
+  const probeR = Math.max(1, Math.min(3, Math.round(per * 0.5)))
+  // Initial per-voxel zone classification (1-based: 1..4 = zones 0..3, 0 = non-glass).
+  const zoneMap = new Uint8Array(total)
+
+  for (let g = 0; g < glassIdx.length; g++) {
+    const i = glassIdx[g]
+    const x = i % w
+    const rem = (i - x) / w
+    const z = rem % d
+    const y = (rem - z) / d
+
+    // Compute local outward facing normal toward outside air so sloped windshields and rear windows
+    // classify by true pane orientation rather than bounding-box aspect ratio.
+    let ox = 0, oz = 0
+    for (let dy = -probeR; dy <= probeR; dy++) {
+      const ny = y + dy
+      const yOut = ny < 0 || ny >= h
+      const yOff = ny * strideY
+      for (let dz = -probeR; dz <= probeR; dz++) {
+        const nz = z + dz
+        const yzOut = yOut || nz < 0 || nz >= d
+        const row = yOff + nz * w
+        for (let dx = -probeR; dx <= probeR; dx++) {
+          const nx = x + dx
+          if (yzOut || nx < 0 || nx >= w || outside[row + nx]) {
+            ox += dx
+            oz += dz
+          }
+        }
+      }
+    }
+
+    const nAlong = (axis === 0 ? ox : oz) * sign
+    const nAcross = (axis === 0 ? oz : -ox) * sign
+    const absNA = Math.abs(nAlong)
+    const absNC = Math.abs(nAcross)
+
+    const gAlong = (alongOf(x, z) - aMid) / aHalf
+    const gAcross = (acrossOf(x, z) - cMid) / cHalf
+
+    let cellZone: WindowZone
+    if (absNA + absNC > 1e-3 && Math.abs(absNA - absNC) > 0.15 * (absNA + absNC)) {
+      if (absNA > absNC) cellZone = nAlong >= 0 ? 0 : 1
+      else cellZone = nAcross < 0 ? 2 : 3
+    } else {
+      if (Math.abs(gAlong) >= Math.abs(gAcross)) cellZone = gAlong >= 0 ? 0 : 1
+      else cellZone = gAcross < 0 ? 2 : 3
+    }
+    zoneMap[i] = cellZone + 1
+  }
+
+  // Two 3x3x3 majority-filter passes snap isolated stair-step edge specks onto their parent pane.
+  const nextZone = new Uint8Array(glassIdx.length)
+  for (let pass = 0; pass < 2; pass++) {
+    for (let g = 0; g < glassIdx.length; g++) {
+      const i = glassIdx[g]
+      const x = i % w
+      const rem = (i - x) / w
+      const z = rem % d
+      const y = (rem - z) / d
+      let c0 = 0, c1 = 0, c2 = 0, c3 = 0
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy
+        if (ny < 0 || ny >= h) continue
+        const yOff = ny * strideY
+        for (let dz = -1; dz <= 1; dz++) {
+          const nz = z + dz
+          if (nz < 0 || nz >= d) continue
+          const row = yOff + nz * w
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx
+            if (nx < 0 || nx >= w) continue
+            const zm = zoneMap[row + nx]
+            if (zm === 1) c0++
+            else if (zm === 2) c1++
+            else if (zm === 3) c2++
+            else if (zm === 4) c3++
+          }
+        }
+      }
+      let best = zoneMap[i]
+      let bestC = best === 1 ? c0 : best === 2 ? c1 : best === 3 ? c2 : c3
+      if (c0 > bestC) { best = 1; bestC = c0 }
+      if (c1 > bestC) { best = 2; bestC = c1 }
+      if (c2 > bestC) { best = 3; bestC = c2 }
+      if (c3 > bestC) { best = 4; bestC = c3 }
+      nextZone[g] = best
+    }
+    for (let g = 0; g < glassIdx.length; g++) zoneMap[glassIdx[g]] = nextZone[g]
+  }
+
+  const outKinds = kinds.slice()
+  const carvedMask = new Uint8Array(total)
+  const removedIndices: number[] = []
+  const target = zone + 1
+
+  for (let g = 0; g < glassIdx.length; g++) {
+    const i = glassIdx[g]
+    if (zoneMap[i] === target) {
+      outKinds[i] = 0
+      carvedMask[i] = 1
+      removedIndices.push(i)
+    }
+  }
+
+  const removedCount = removedIndices.length
+  const outSurface =
+    surface === undefined
+      ? undefined
+      : removedCount > 0
+        ? filterCarvedSurface(surface, size, carvedMask)
+        : surface.slice()
+
+  return {
+    kinds: outKinds,
+    ...(outSurface !== undefined ? { surface: outSurface } : {}),
+    removedCount,
+    centroids: clusterCentroids(removedIndices, carvedMask, size),
+  }
+}
+
+/**
+ * Strips all `MAT_GLASS` (`(k & 15) === 11`) voxels from a vehicle skin (e.g., charred wrecks),
+ * updating `surface` via `filterCarvedSurface` and returning per-window cluster centroids.
+ */
+export function stripAllGlass(
+  kinds: Uint16Array,
+  size: SkinVec3,
+  surface?: Uint32Array,
+): StripGlassResult {
+  const [w, h, d] = size
+  const total = w * h * d
+  if (w <= 0 || h <= 0 || d <= 0 || kinds.length < total) {
+    return {
+      kinds: kinds.slice(),
+      ...(surface !== undefined ? { surface: surface.slice() } : {}),
+      removedCount: 0,
+      centroids: [],
+    }
+  }
+
+  const outKinds = kinds.slice()
+  const carvedMask = new Uint8Array(total)
+  const removedIndices: number[] = []
+
+  for (let i = 0; i < total; i++) {
+    if ((kinds[i] & 15) === MAT_GLASS) {
+      outKinds[i] = 0
+      carvedMask[i] = 1
+      removedIndices.push(i)
+    }
+  }
+
+  const removedCount = removedIndices.length
+  const outSurface =
+    surface === undefined
+      ? undefined
+      : removedCount > 0
+        ? filterCarvedSurface(surface, size, carvedMask)
+        : surface.slice()
+
+  return {
+    kinds: outKinds,
+    ...(outSurface !== undefined ? { surface: outSurface } : {}),
+    removedCount,
+    centroids: clusterCentroids(removedIndices, carvedMask, size),
+  }
+}
