@@ -64,10 +64,16 @@ try {
   await until('the roofer is there', roofer)
 
   // As it is, an actor only walks: the roof is no place it can get to.
-  await watched('Rook, to 715 4009', (p) => p.doing === 'standing' && true, 20_000)
+  // Require movement before accepting `standing` so poll 0 cannot beat the rule's `said` handler and read the prior idle state.
+  // `way()` routes around the 30x10 shed to the nearer south wall (z > 4013) in the street rather than stopping at the farther west wall.
+  const walked = await watched('Rook, to 715 4009', (p, seen) => p.doing === 'standing' && seen.some((a) => a[0] > 682), 20_000)
   await wait(500)
   const below = await roofer()
-  check(below.at[1] < top - 20 && below.at[0] < 700, `as it is, sent onto a roof three metres up, it stops in the street (at x ${below.at[0]}, ${top - below.at[1]} cells under the roof)`)
+  const insideShed = (a) => a[0] >= 700 && a[0] <= 729 && a[2] >= 4004 && a[2] <= 4013 && a[1] < top
+  check(
+    below.doing === 'standing' && below.at[1] < top - 20 && !insideShed(below.at) && !walked.some(insideShed),
+    `as it is, sent onto a roof three metres up, it stops in the street (at x ${below.at[0]}, z ${below.at[2]}, ${top - below.at[1]} cells under the roof)`,
+  )
 
   // Given climb, it goes up the wall's face, a pace at a time.
   const up = await watched('Rook, climb 60 to 715 4009', (p) => p.doing === 'standing' && p.at[1] >= top - 1 && Math.hypot(p.at[0] - 715, p.at[2] - 4009) < 6, 25_000, { name: 'able-1-up-the-wall.png', when: (a) => a[1] > top - 17 && a[1] < top - 5 })
