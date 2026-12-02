@@ -1272,6 +1272,7 @@ export function street(o: {
     vz: number
     seen: number
     clock: number
+    r2Pass: number
     mode: 'walk' | PanicRole | 'rain'
     rainSpot?: { x: number; z: number; y: number } | null
     coverSpot?: { x: number; z: number; y: number } | null
@@ -1409,6 +1410,7 @@ export function street(o: {
   let lastSeconds = 0
   let lastFolkClock = 0
   let hasFolkStep = false
+  let folkPass = 0
   let lastLod: LodStats = { ring1: 0, ring2: 0, ring3: 0, total: 0, capped: 0, suppressedTaken: 0, caps: { ...DEFAULT_RING_CAPS } }
   let macroAt = -99, macroRing3 = 0
   /** Where people were drawn last, for the cars to wait for them on a crossing, plus Ring-1 sidewalk pedestrians for near-miss reactions. */
@@ -1439,6 +1441,7 @@ export function street(o: {
     lastSeconds = seconds
     lastFolkClock = t
     hasFolkStep = true
+    folkPass++
     wanted(eye)
     if (o.shocks.length !== lastAwningShockLen) {
       awningCache.clear()
@@ -1741,15 +1744,18 @@ export function street(o: {
       const nomZ = z + hdz + rtdz
       let effLod = lod
       // Ring 2/3 hysteresis (#381): keep a diverged walker (fleeing, sheltering, or displaced > 8 cells off route)
-      // in Ring 2 until it walks back onto its route instead of snapping across the 1100-cell boundary.
-      if (effLod === 3 && !rewound) {
+      // in Ring 2 ONLY while it was active in Ring 1/2 on the previous pass, until it walks back onto its route;
+      // once settled into Ring 3, retire its crowd state so route advance never re-promotes or flickers it.
+      if (effLod === 3) {
         const prevSt = crowdAgents.get(seed)
         if (prevSt) {
           const prevGap = pausedGap ? prevSeconds - prevSt.seen : seconds - prevSt.seen
           const prevDist = Math.hypot(prevSt.x - nomX, prevSt.z - nomZ)
-          if (prevGap <= 1.5 && prevDist <= 800 && (prevSt.mode !== 'walk' || prevDist > 8)) {
+          if (!rewound && prevSt.r2Pass === folkPass - 1 && prevGap <= 1.5 && prevDist <= 800 && (prevSt.mode !== 'walk' || prevDist > 2.0)) {
             effLod = 2
             ev.lod = 2
+          } else {
+            crowdAgents.delete(seed)
           }
         }
       }
@@ -1789,6 +1795,7 @@ export function street(o: {
             vz: ev.walking > 0.1 ? hz * ev.speed : 0,
             seen: seconds,
             clock: t,
+            r2Pass: folkPass,
             mode: 'walk',
             anchorX: nomX,
             anchorZ: nomZ,
@@ -1800,6 +1807,7 @@ export function street(o: {
         } else {
           st!.seen = seconds
           st!.clock = t
+          st!.r2Pass = folkPass
           if (!Number.isFinite(st!.y) || st!.y < stGround - 2) st!.y = Math.max(stGround + 1, feetAt(st!.x, st!.z))
         }
 

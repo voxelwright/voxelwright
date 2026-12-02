@@ -895,6 +895,46 @@ console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car brak
       )
     })
   }
+
+  // 7E. #381 item 3 regression guard: ordinary walking walkers crossing the 1100-cell Ring 2/3 boundary
+  // settle cleanly in Ring 3 and never oscillate between Ring 2 and Ring 3 over 8 s (both jump and sweep).
+  {
+    const cx = 700, cz = 4070
+    for (const mode of ['jump', 'sweep']) {
+      const coreWalk = await freshCore()
+      await runStreetWasm(coreWalk, { cx, cz }, async ({ view, stepFolk }) => {
+        for (let f = 0; f < 40; f++) stepFolk(0.05)
+        if (mode === 'jump') view.eye[0] = cx - 1080
+        const prev = new Map()
+        const changes = new Map()
+        let ring3Seen = 0
+        let snaps = 0
+        let maxJump = 0
+        for (let f = 0; f < 160; f++) {
+          if (mode === 'sweep') view.eye[0] -= 8
+          for (const p of stepFolk(0.05)) {
+            if (p.lod === 3) ring3Seen++
+            const old = prev.get(p.seed)
+            if (old && old.f === f - 1) {
+              if (old.lod !== p.lod) changes.set(p.seed, (changes.get(p.seed) ?? 0) + 1)
+              const dEye = Math.hypot(p.at[0] - view.eye[0], p.at[2] - view.eye[2])
+              const jump = Math.hypot(p.at[0] - old.x, p.at[2] - old.z)
+              if (dEye > 1050 && jump > maxJump) maxJump = jump
+              if (dEye > 1050 && jump > 3) snaps++
+            }
+            prev.set(p.seed, { f, lod: p.lod, x: p.at[0], z: p.at[2] })
+          }
+        }
+        let maxChangesPerWalker = 0
+        for (const c of changes.values()) if (c > maxChangesPerWalker) maxChangesPerWalker = c
+        const maxAllowedChanges = mode === 'sweep' ? 2 : 1
+        check(
+          ring3Seen > 0 && maxChangesPerWalker <= maxAllowedChanges && snaps === 0,
+          `ordinary walkers (${mode}) settle cleanly in Ring 3 without Ring 2/3 flicker (ring3Frames=${ring3Seen}, maxRingChanges=${maxChangesPerWalker}, snaps>3=${snaps}, maxJump=${maxJump.toFixed(1)} cells)`,
+        )
+      })
+    }
+  }
 }
 
 if (failures.length) {
