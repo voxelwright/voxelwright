@@ -38,11 +38,12 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   (PBRT: spacing 2^(e−23) in [2^e, 2^(e+1))).
 - Anchors differ between passes. The march subtracts `floor(eye / 64) * 64` in f64 before upload
   (`ShadeExtra.anchorInfo` carries it to the shader); local lights and pieces share that anchor. Grass anchors to
-  its own 512-cell tiles (`TILE_CELLS`) yet calls the march's `sunlit` with its own position. The far model
-  subtracts its own dataset corner. `march.ts` `FOG` adds the anchor back for its noise; the water and window
-  patterns in `march-shade.ts` do not (#407).
+  its own 512-cell tiles (`TILE_CELLS`) and converts to the march's anchor before calling `sunlit` (#453). The far
+  model subtracts its own dataset corner. `march.ts` `FOG` adds the anchor back for its noise; the water, wet road,
+  underwater, window, tree-glow and sky-deck patterns use the `WORLD` helpers in `march.ts` (`placed`,
+  `worldNoise`), and `water.ts`'s swells take per-wave phases worked out in f64 (#453).
 - Absolute f32 positions still reach the GPU in `gi.ts` (`traceF32[8..10]`), `fog.ts`, `froxel-fog.ts`
-  (`injectF32[0..2]`), `storefront-signs.ts` and `dynamic-shadows.ts`.
+  (`injectF32[0..2]`; its noise no longer depends on them, #437), `storefront-signs.ts` and `dynamic-shadows.ts`.
 - Render targets are allocated once at the tier's largest render scale and drawn into a top-left sub-rectangle
   (`engine/probe/gpu.ts` `Target`: `size` inside `allocSize`, `uvScale = size / allocSize`). Anything that samples
   `to.color` or `to.depth` by screen position must use `uvScale` or the active size; `textureDimensions` gives the

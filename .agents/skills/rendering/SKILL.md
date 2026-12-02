@@ -84,9 +84,12 @@ our code where it is wrong and change this file. What does not bend: float spaci
    The converse is the same rule: anything that must stay fixed to the world (noise, ripples, glints, hashes, a
    lookup into another pass's map) must add the anchor back, wrapped by a whole number of the pattern's periods
    (computed in f64 on the CPU), or it jumps every 64 cells the eye moves; a wrap that is not a multiple of the
-   period leaves a seam (`froxel-fog.ts` `fbm3` at every 65,536 cells, #407). A lookup into another pass's map
-   must use that pass's anchor (`grass.ts` hands its 512-cell-relative position to the march's `sunlit`). The eye moves (`march.ts` `FOG` adds it, though without the modulo; `grass.ts` uses `% 1024`; the water's
-   `noise2(p.xz ...)` in `march-shade.ts` does not add it at all).
+   period leaves a seam (`froxel-fog.ts` `fbm3` had one at every 65,536 cells until #437, which took the noise origin
+   from the CPU in f64 instead of wrapping). Where the pattern is value noise, the cleanest route is the march's
+   `WORLD` helpers (`march.ts`, #453): `placed()` splits the anchor into whole numbers once per pixel and
+   `worldNoise` shifts the lattice by a whole number, so nothing wraps. A lookup into another pass's map must use
+   that pass's anchor (`grass.ts` passes `worldPos - u.eye + g.eye` to the march's `sunlit`). `march.ts` `FOG` adds
+   the anchor without a modulo; `grass.ts` uses `% 1024`.
 
 4. **One depth convention per buffer, decoded by its own function.** Standard Z loses precision with the square
    of the distance; reversed-Z with a float buffer does not. *Broken:* a raster pass depth-tested against
