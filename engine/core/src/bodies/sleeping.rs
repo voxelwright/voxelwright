@@ -411,8 +411,9 @@ fn a_sleeper_whose_bay_tile_is_dropped_is_not_counted_unsupported() {
 }
 
 /// What asking after sleepers costs (#370 review, flag 5): 1,200 steel crates asleep on the road, 600 of them on
-/// another's roof, and then 306 parked cars. Says how long a whole `asleep_unsupported` takes over each, and (once
-/// there is one) a bounded call of it. Run alone, in release:
+/// another's roof, and then 306 parked cars. Says how long a whole `asleep_unsupported` takes over each, and a look
+/// at 48 of them (`asleep_unsupported_some`). Asked of every other body for each sleeper (18880400), the whole took
+/// 6.2 ms over the crates and 0.66 ms over the cars. Run alone, in release:
 ///   cargo test --release --lib what_asking_after_sleepers_costs -- --ignored --nocapture
 #[test]
 #[ignore = "cost measurement: run alone, in release"]
@@ -436,6 +437,16 @@ fn what_asking_after_sleepers_costs() {
         times.sort_by(f64::total_cmp);
         (times[0], times[10])
     };
+    // A look at 48 sleepers, as the page asks while things move (sleep-watch.ts).
+    let some = |bodies: &mut Bodies| {
+        let mut times: Vec<f64> = (0..201).map(|_| {
+            let start = std::time::Instant::now();
+            assert_eq!(bodies.asleep_unsupported_some(48), 0);
+            start.elapsed().as_secs_f64() * 1000.0
+        }).collect();
+        times.sort_by(f64::total_cmp);
+        (times[0], times[100])
+    };
     let mut crates = Bodies::new();
     level(&mut crates);
     for k in 0..600 {
@@ -448,6 +459,8 @@ fn what_asking_after_sleepers_costs() {
     rest(&mut crates);
     let (least, median) = whole(&mut crates);
     eprintln!("asleep_unsupported, whole, {} crates asleep (half on another): least {least:.4} ms, median {median:.4} ms", crates.list.len());
+    let (least, median) = some(&mut crates);
+    eprintln!("asleep_unsupported_some(48), {} crates asleep: least {least:.4} ms, median {median:.4} ms a call", crates.list.len());
     let mut cars = Bodies::new();
     let low = level(&mut cars);
     for k in 0..306 {
@@ -456,6 +469,8 @@ fn what_asking_after_sleepers_costs() {
     rest(&mut cars);
     let (least, median) = whole(&mut cars);
     eprintln!("asleep_unsupported, whole, {} cars asleep: least {least:.4} ms, median {median:.4} ms", cars.list.len());
+    let (least, median) = some(&mut cars);
+    eprintln!("asleep_unsupported_some(48), {} cars asleep: least {least:.4} ms, median {median:.4} ms a call", cars.list.len());
     // And what telling whether anything moves costs (`busy_now`) with twenty ghosts each put a cell on, as the
     // world's process asks sixty times a second while people walk about a parked city.
     let ghosts: Vec<u32> = (0..20).map(|k| cars.ghost(super::living::tests::PERSON, [low[0] + 30 * k, ROAD, 4240])).collect();
@@ -875,4 +890,37 @@ fn what_sleeps_on_a_joint_that_is_not_at_rest_is_counted() {
         of(&mut bodies, id).asleep = true;
     }
     assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (2, 1), "one on a hinge is told apart, and is not counted");
+}
+
+/// A look at a few sleepers at a time (`asleep_unsupported_some`, what the page asks while things move) goes round
+/// all of them in as many calls as that takes, and one it found is not lost to the next call's none: sixty crates
+/// asleep on the road and one put to sleep in the air are told as one adrift by every call from the one that comes
+/// to it, pass after pass, until it is gone and a whole pass has found none.
+#[test]
+fn a_look_at_a_few_sleepers_at_a_time_finds_what_the_whole_does() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    for k in 0..60 {
+        let id = body(&mut bodies, [4, 4, 4], STEEL, [X + 8 * (k % 15), ROAD, Z + 8 * (k / 15)]);
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    steps(&mut bodies, 360);
+    assert_eq!(bodies.busy(), 0, "sixty crates sleep on the road");
+    // The thirtieth of what is listed: one asleep in the air, as a fault would leave it.
+    let lost = body(&mut bodies, [4, 4, 4], STEEL, [X + 200, ROAD + 40, Z]);
+    of(&mut bodies, lost).asleep = true;
+    let last = bodies.list.len() - 1;
+    bodies.list.swap(29, last);
+    bodies.broadphase_stale = true;
+    assert_eq!(bodies.asleep_unsupported(), 1, "the whole look finds it");
+    let found: Vec<usize> = (0..30).map(|_| bodies.asleep_unsupported_some(8)).collect();
+    assert!(found.iter().all(|&n| n == 1), "a look at eight at a time tells of it in every call, a pass after the whole look and on: {found:?}");
+    assert_eq!(bodies.unsupported_at.map(|(id, _)| id), Some(lost), "and of which it is");
+    // Gone, it is told of until a whole pass has found none, and then no more.
+    let at = bodies.list.iter().position(|b| b.id == lost).unwrap();
+    bodies.take_out(at, false);
+    let after: Vec<usize> = (0..24).map(|_| bodies.asleep_unsupported_some(8)).collect();
+    let first_none = after.iter().position(|&n| n == 0).expect("a pass that finds none says none");
+    assert!(first_none <= 16 && after[first_none..].iter().all(|&n| n == 0), "none, within two passes of eight calls, and from then on: {after:?}");
+    assert_eq!(bodies.unsupported_at, None);
 }

@@ -45,6 +45,7 @@ import {
   summarizeSamples,
   writePlotArtifacts,
 } from './phone-memory.mjs'
+import { soakFaults } from './soak-faults.mjs'
 
 export { BUDGET }
 
@@ -699,9 +700,11 @@ export async function runChaosSeed(options = {}) {
     const buried = (byKind.fell_under_ground ?? 0) + (byKind.inside_solid ?? 0)
     const buriedOk = buried === 0
     console.log(`  ${buriedOk ? 'ok  ' : 'FAIL'} nobody buried (fell_under_ground ${byKind.fell_under_ground ?? 0}, inside_solid ${byKind.inside_solid ?? 0})`)
-    const failures = buriedOk ? verdict.failures : [...verdict.failures, `nobody buried (${buried} fell_under_ground/inside_solid)`]
+    // Nor is anything the recorder filed a fault by itself (#370, soak-faults.mjs): no body asleep with nothing under it.
+    const faults = soakFaults(byKind)
+    const failures = [...verdict.failures, ...(buriedOk ? [] : [`nobody buried (${buried} fell_under_ground/inside_solid)`]), ...faults.failures]
 
-    return { seed, ok: verdict.ok && buriedOk, failures, summary, actionLog, outDir }
+    return { seed, ok: verdict.ok && buriedOk && faults.ok, failures, summary, actionLog, outDir }
   } finally {
     for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.off(sig, onSig)
     await session.close()
