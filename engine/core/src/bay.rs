@@ -1179,6 +1179,8 @@ fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i32, i32)) {
 /// A span is a pair of antiparallel edges >= 8 m long separated by 1.5..15.0 m with open street/plaza/grass on
 /// both sides; spans that cross ROAD on both sides (with an elevated deck above `SKYBRIDGE_CLEAR`) become
 /// elevated skybridges, and narrow connected spans (<= 5.5 m, e.g. Pier 39's L-shaped legs) propagate at elbows.
+/// A span that joins no building at either end while the road beside it runs on past an end is a house standing
+/// between two roads, not a bridge (the Presidio's houses on Sherman Road and Simonds Loop, #425).
 fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
     if p.tstep <= 0 || p.tstep > 10 || p.buildings.is_empty() || p.class.is_empty() {
         return Vec::new();
@@ -1234,6 +1236,14 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
         }
         None
     };
+    let in_building = |x: f32, z: f32| -> bool {
+        let (xi, zi) = (x.floor() as i32, z.floor() as i32);
+        let inside = |q: &Pack| q.cell(xi, zi).is_some() && q.building_idx(xi, zi).is_some_and(|(_, pr)| pr.inside);
+        if p.cell(xi, zi).is_some() {
+            return inside(p);
+        }
+        others.iter().any(|q| q.tstep > 0 && q.tstep <= 10 && inside(q))
+    };
     struct Span {
         bldg: usize,
         ax: f32,
@@ -1245,6 +1255,7 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
         p0: [f32; 2],
         p1: [f32; 2],
         cross: bool,
+        alone: bool,
     }
     let mut out = Vec::new();
     let mut merged: Vec<(f32, f32, f32, f32, f32, f32, f32)> = Vec::new();
@@ -1366,10 +1377,21 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
                     } else {
                         ring.len() > 4 && both_road < inb && (both_road_street >= 2 || both_road >= 5)
                     };
-                    let cross = has_deck && wide_ok;
+                    // A skybridge joins something: at least one end of the span runs into a building (the rest of its own
+                    // footprint, or the next one). A house standing on its own between two roads (the Presidio's, whose
+                    // ground is PAVEMENT for want of parcels, #425) joins nothing, and the road beside it runs on past its
+                    // ends instead of stopping at them as a street crossing under a bridge does.
+                    let beyond = [lo - 25.0, lo - 50.0, hi + 25.0, hi + 50.0];
+                    let joined = beyond.iter().any(|&t| in_building(ax + uax * t + snx * perp * 0.5, az + uaz * t + snz * perp * 0.5));
+                    let road_past = |side: f32, t: f32| {
+                        let d = perp * 0.5 + side * out_d;
+                        cls_at(ax + uax * t + snx * d, az + uaz * t + snz * d) == ROAD
+                    };
+                    let alone = !joined && [-1.0f32, 1.0].iter().any(|&side| beyond.iter().any(|&t| road_past(side, t)));
+                    let cross = has_deck && wide_ok && !alone;
                     let p0 = [ax + uax * lo + snx * (perp * 0.5), az + uaz * lo + snz * (perp * 0.5)];
                     let p1 = [ax + uax * hi + snx * (perp * 0.5), az + uaz * hi + snz * (perp * 0.5)];
-                    spans.push(Span { bldg: bi, ax: p0[0], az: p0[1], ux: uax, uz: uaz, len: ov, perp, p0, p1, cross });
+                    spans.push(Span { bldg: bi, ax: p0[0], az: p0[1], ux: uax, uz: uaz, len: ov, perp, p0, p1, cross, alone });
                 }
             }
         }
@@ -1378,7 +1400,7 @@ fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
         loop {
             let mut changed = false;
             for i in 0..spans.len() {
-                if spans[i].cross || spans[i].perp > 55.0 {
+                if spans[i].cross || spans[i].alone || spans[i].perp > 55.0 {
                     continue;
                 }
                 let (p0, p1) = (spans[i].p0, spans[i].p1);
@@ -7823,6 +7845,45 @@ mod tests {
         // 4. Normal 5 m wide house beside road (325, 90): solid down to ground, footing on roof.
         assert_ne!(kind_single(325, 35, 90), 0, "normal narrow house must remain solid at ground floor");
         assert_eq!(footing(325, 90).0, 91, "normal narrow house footing must stay on roof");
+        clear();
+    }
+
+    #[test]
+    fn a_house_alone_between_two_roads_along_it_is_not_a_skybridge() {
+        // The Presidio's houses on Sherman Road and Simonds Loop (#425): no parcels, so the ground under and round
+        // them is PAVEMENT, and each stands alone (a ring of four corners) 22 m long and 8.8 m deep, 9 m tall, between
+        // two roads that run along its long walls and on past both its ends. Detected as a skybridge, it hung on
+        // pillars over asphalt.
+        let (gw, gstep, tw, tstep) = (41i32, 10i32, 80i32, 5i32);
+        let verts: &[[i32; 3]] = &[[90, 160, 3], [310, 160, 3], [310, 248, 3], [90, 248, 3 | 4]];
+        let mut bytes = Vec::new();
+        for w in [0x3159_4142i32, 0, 0, 400, gstep, gw, 0, 0, tstep, tw, 0, 0, 1, verts.len() as i32, 0, 0] {
+            bytes.extend(w.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(20i16.to_le_bytes()); }
+        for _ in 0..(tw * tw) { bytes.extend(110i16.to_le_bytes()); }
+        for r in 0..tw {
+            let z = r * tstep;
+            for _ in 0..tw {
+                bytes.push(if !(140..270).contains(&z) { ROAD } else { PAVEMENT });
+            }
+        }
+        bytes.extend(vec![1u8; (tw * tw) as usize]);
+        let wall = kind(PLASTER, grey(2)) as u32;
+        let trim = kind(PLASTER, grey(1)) as u32;
+        let style = 30u32 | (30u32 << 8);
+        for w in [0i32, verts.len() as i32, wall as i32, trim as i32, style as i32, 20] { bytes.extend(w.to_le_bytes()); }
+        for v in verts { for c in v { bytes.extend(c.to_le_bytes()); } }
+        clear();
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+        assert!(PACKS.with_borrow(|p| p[0].skybridges.is_empty()), "a house alone between two roads must not be a skybridge");
+        for &(x, z) in &[(200, 204), (120, 180), (290, 230)] {
+            assert_ne!(kind_single(x, 35, z), 0, "the house must stand solid on the ground at ({x}, {z}), not on pillars");
+            assert_ne!(material(top(x, z)), ASPHALT, "no asphalt in the house at ({x}, {z})");
+            assert_eq!(footing(x, z).0, 111, "footing on the house is its roof at ({x}, {z})");
+        }
         clear();
     }
 
