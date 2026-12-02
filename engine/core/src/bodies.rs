@@ -69,8 +69,6 @@ const STILL_SPIN: f32 = 0.35;
 const STILL_FOR: f32 = 0.3;
 /// A body that has not come to rest by now is put down where it is.
 const OLD: f32 = 8.0;
-/// The most bodies at once: past this, what a blast throws out is dust.
-const MOST: usize = 700;
 /// Past this many loose bodies, new small fragments are dust. Living things do not spend this budget.
 const DEBRIS: usize = 120;
 /// At most this many rigid fragments from one crush, including newly unsupported pieces.
@@ -759,8 +757,8 @@ impl Ground {
     }
 
     /// Collects the deduplicated column-major `(sz, sx, sy)` sector keys inside `[low, low + size)` that
-    /// overlapped any `is_fill` mutation with `gen > since_gen` (or all sectors in the box if the log
-    /// overflowed past `since_gen`), so multi-slice `SupportJob` gathering never tears a fill across seams.
+    /// overlapped any mutation (fill or clear) with `gen > since_gen` (or all sectors in the box if the log
+    /// overflowed past `since_gen`), so multi-slice `SupportJob` gathering never tears edits across seams.
     pub(crate) fn collect_fill_repair_sectors(
         &self,
         since_gen: u64,
@@ -789,8 +787,8 @@ impl Ground {
             }
             return;
         }
-        for &(mgen, is_fill, mlo, mhi) in &self.recent_mutations {
-            if mgen <= since_gen || !is_fill {
+        for &(mgen, _is_fill, mlo, mhi) in &self.recent_mutations {
+            if mgen <= since_gen {
                 continue;
             }
             let ix0 = mlo[0].max(low[0]);
@@ -17220,6 +17218,108 @@ mod tests {
             "100%-grounded L-beam across sx 11->12 seam must stay intact (beam_remaining={beam_remaining}, falsely_detached_cells={falsely_detached_cells})"
         );
         assert_eq!(beam_remaining, 192);
+    }
+
+    /// #529 round-3 re-check: a symmetric clear (`is_fill == false`) straddling a sector seam mid-`Gather` must also
+    /// re-gather its affected sectors so a balanced T-tower never becomes lopsided in a torn `Region` and falsely topples.
+    #[test]
+    fn multi_slice_gather_repairs_mid_gather_clear_across_sector_seam() {
+        let mut b = Bodies::new();
+        let x_seam = 768i32; // exact boundary between sx = 11 (`704..768`) and sx = 12 (`768..832`)
+        let sz0 = Z.div_euclid(64);
+        let z_pad_lo = sz0 * 64;
+        let z_t = (sz0 + 1) * 64 + 12;
+        let ground_y = city::ground(x_seam, z_t).max(city::ground(x_seam - 16, z_t)).max(city::ground(x_seam + 16, z_t));
+        let sy0 = (ground_y - 64).div_euclid(64);
+        let y_low = sy0 * 64;
+
+        let mut clear = Vec::new();
+        for y in ground_y + 1..ground_y + 44 {
+            for z in z_t - 8..z_t + 12 {
+                clear.push(Run { x0: x_seam - 20, x1: x_seam + 20, y, z, kind: 0 });
+            }
+        }
+        b.ground.push(Edit::Runs(clear), false, None);
+
+        let mut pad = Vec::new();
+        for z in z_t - 8..z_t + 12 {
+            pad.push(Run { x0: x_seam - 20, x1: x_seam + 20, y: ground_y, z, kind: kind(EARTH, OWN) });
+        }
+        b.ground.push(Edit::Runs(pad), false, None);
+
+        // Grounded symmetric brick T-tower centered on `x_seam = 768`:
+        // - Vertical stem: 4 x 16 x 4 = 256 cells (`x = x_seam - 2 .. x_seam + 2`, `y = ground_y + 1 .. + 17`)
+        // - Two symmetric arms: 10 x 4 x 4 = 160 cells each (`x = x_seam - 12 .. x_seam - 2` and `x_seam + 2 .. x_seam + 12`, `y = ground_y + 13 .. + 17`)
+        let mut tower = Vec::new();
+        for y in ground_y + 1..ground_y + 13 {
+            for z in z_t..z_t + 4 {
+                tower.push(Run { x0: x_seam - 2, x1: x_seam + 2, y, z, kind: kind(BRICK, OWN) });
+            }
+        }
+        for y in ground_y + 13..ground_y + 17 {
+            for z in z_t..z_t + 4 {
+                tower.push(Run { x0: x_seam - 12, x1: x_seam + 12, y, z, kind: kind(BRICK, OWN) });
+            }
+        }
+        b.ground.push(Edit::Runs(tower), false, None);
+
+        let mut cold_markers = Vec::new();
+        for sy in sy0..=sy0 + 3 {
+            for sz in sz0..=sz0 + 1 {
+                for sx in 11..=12 {
+                    let wx = sx * 64 + 1;
+                    let wy = sy * 64 + 1;
+                    let wz = sz * 64 + 1;
+                    if !(wx >= x_seam - 20 && wx < x_seam + 20 && wz >= z_t - 8 && wz < z_t + 12) {
+                        cold_markers.push(Run { x0: wx, x1: wx + 1, y: wy, z: wz, kind: 0 });
+                    }
+                }
+            }
+        }
+        cold_markers.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
+        b.ground.push(Edit::Runs(cold_markers), false, None);
+        b.ground.kept.clear();
+
+        // Advance 2 slices so `(sz1, 11)` is gathered while `(sz1, 12)` is NOT yet gathered.
+        b.enqueue_support_job([x_seam - 64, y_low, z_pad_lo], [128, 224, 128], None);
+        b.advance(1.0 / 60.0);
+        b.advance(1.0 / 60.0);
+        assert!(!b.support_jobs.is_empty() && b.support_jobs[0].needs_gather());
+
+        // Symmetrically clear both arms mid-Gather across `x_seam` (`is_fill == false`).
+        let mut arm_clear = Vec::new();
+        for y in ground_y + 13..ground_y + 17 {
+            for z in z_t..z_t + 4 {
+                arm_clear.push(Run { x0: x_seam - 12, x1: x_seam - 2, y, z, kind: 0 });
+                arm_clear.push(Run { x0: x_seam + 2, x1: x_seam + 12, y, z, kind: 0 });
+            }
+        }
+        b.ground.push(Edit::Runs(arm_clear), false, None);
+
+        let mut ticks = 0;
+        while !b.support_jobs.is_empty() && ticks < 80 {
+            b.out.clear();
+            b.advance(1.0 / 60.0);
+            ticks += 1;
+        }
+        assert!(b.support_jobs.is_empty());
+
+        let mut stem_remaining = 0usize;
+        for y in ground_y + 1..ground_y + 17 {
+            for z in z_t..z_t + 4 {
+                for x in x_seam - 2..x_seam + 2 {
+                    if b.ground.solid(x, y, z) {
+                        stem_remaining += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            stem_remaining, 256,
+            "symmetric T-tower stem must stay 100% standing after symmetric mid-gather clear (stem_remaining={stem_remaining}, bodies={})",
+            b.list.len()
+        );
+        assert_eq!(b.list.len(), 0, "no false topple bodies should spawn from intact stem");
     }
 
     /// #529 round-3 fix 4: `SupportJob::try_merge_unstarted` must preserve the stronger/wider blast `shove`
