@@ -20,7 +20,7 @@ import { arg, here, realmShot, start, still } from './kit.mjs'
 import { lookFrom, strikeAt } from './rows.mjs'
 import { plain } from '../player/serve.mjs'
 
-const only = new Set(arg('only', 'fog,water').split(','))
+const only = new Set(arg('only', 'fog-uniform,water').split(','))
 const out = arg('out', join(here, 'test/out/fog-water-rooms'))
 const tag = arg('tag', 'new')
 mkdirSync(out, { recursive: true })
@@ -120,6 +120,48 @@ try {
   const page = await city('fire=0&scale=0.7', { size: [960, 540], dpr: 1 })
   await still(page)
   await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over { display: none }' })
+
+  if (only.has('fog-uniform')) {
+    await page.evaluate(() => {
+      const cap = { globals: null }
+      globalThis.__fogCap = cap
+      const origWrite = GPUQueue.prototype.writeBuffer
+      GPUQueue.prototype.writeBuffer = function (buffer, bufferOffset, data, dataOffset, size) {
+        if (bufferOffset === 0 && globalThis.engine?.march?.globals === buffer) {
+          const isAb = data instanceof ArrayBuffer
+          const ab = isAb ? data : data.buffer
+          const elem = isAb ? 1 : (data.BYTES_PER_ELEMENT || 1)
+          const baseOff = isAb ? 0 : data.byteOffset
+          const byteOff = baseOff + (dataOffset ?? 0) * elem
+          const byteLen = size !== undefined ? size * elem : (data.byteLength - (dataOffset ?? 0) * elem)
+          cap.globals = new Float32Array(ab.slice(byteOff, byteOff + byteLen))
+        }
+        return origWrite.call(this, buffer, bufferOffset, data, dataOffset, size)
+      }
+    })
+    const sampleFogX = async (froxels) => {
+      await page.evaluate((on) => {
+        const e = globalThis.engine
+        e.hour = 13
+        e.fog = 0.7
+        e.march.fog = 0.7
+        e.froxelFog.enabled = on
+      }, froxels)
+      await frames(page, 400)
+      return page.evaluate(async () => {
+        const { MAX_LEVELS } = await import('/page/march.ts')
+        const idx = (144 + MAX_LEVELS * 128 + 128) / 4 + 8
+        const g = globalThis.__fogCap.globals
+        return { active: globalThis.engine.froxelFog.active, fogX: g ? g[idx] : null }
+      })
+    }
+    const on = await sampleFogX(true)
+    const off = await sampleFogX(false)
+    await page.evaluate(() => { globalThis.engine.fog = 0; globalThis.engine.march.fog = 0; globalThis.engine.froxelFog.enabled = true })
+    console.log(`  fog-uniform: froxels on (active=${on.active}) g.fog.x=${on.fogX}; froxels off (active=${off.active}) g.fog.x=${off.fogX}`)
+    check(on.active && on.fogX === 0, `with froxels on, march writes g.fog.x = 0 so far.ts is not fogged twice (got ${on.fogX})`)
+    check(!off.active && off.fogX !== null && off.fogX > 0.0001, `with froxels off, march writes g.fog.x > 0 for bank fog (got ${off.fogX})`)
+  }
 
   if (only.has('water')) {
     await page.evaluate(() => { const e = globalThis.engine; e.hour = 13; e.taa.enabled = true; e.resting = false })
