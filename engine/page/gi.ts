@@ -345,7 +345,8 @@ fn combineIndirectGI(albedo: vec3f, indirectLight: vec3f, strength: f32) -> vec3
   return clampedAlb * max(indirectLight, vec3f(0.0)) * max(strength, 0.0);
 }
 
-// Full surface combine helper replacing the legacy ROOM_LIGHT heuristic with voxel-native GI.
+// Full surface combine helper for standalone GI consumers. The live march (march.ts shadePbrAo) replaces
+// ROOM_LIGHT and the outdoor ambient with GI directly, keeping only nightFill + GI_FLOOR as a sealed-room floor.
 fn applyVoxelGI(
   directColor: vec3f,
   albedo: vec3f,
@@ -1126,6 +1127,10 @@ fn injectCell(w: vec3i, tc: vec3u, isNewSlab: bool, doGather: bool) {
       }
     } else if (prevValid && !isNewSlab && feedback > 1e-4) {
       let basis = makeBasis(fNorm);
+      // Start gather rays just outside the voxel's own exposed face (0.55 * casVoxel, strictly inside
+      // the verified-air neighbor voxel) instead of its center (1.0 * casVoxel), so room ceilings and
+      // floors do not lose 36 cm of window aperture when gathering bounce light from outdoors.
+      let gatherOrigin = worldCenter + fNorm * (casVoxel * 0.55);
       var skyGather = vec3f(0.0);
       var bounceGather = vec3f(0.0);
       let invCount = 1.0 / f32(gatherCount);
@@ -1138,7 +1143,7 @@ fn injectCell(w: vec3i, tc: vec3u, isNewSlab: bool, doGather: bool) {
         let localDir = vec3f(rad * cos(phi), rad * sin(phi), sqrt(max(0.0, 1.0 - u1)));
         let rayDir = normalize(basis * localDir);
         let hit = traceClipmapDDA(
-          neighborWorld,
+          gatherOrigin,
           rayDir,
           20u,
           dimU,
@@ -1656,9 +1661,10 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
   let maxDistV = max(toEyeLen - 0.5, 0.0);
   let voxSizes = array<f32, 3>(params.cascadeVoxels.x, params.cascadeVoxels.y, params.cascadeVoxels.z);
   let dimI = vec3i(dimU);
-  // Start with a tight fine-cascade normal offset (0.52 * vox0 = 42 cm) so mid-field Cascade-1
-  // alcoves do not overshoot 1.7 m out into sunlit streets when already in Cascade-1 air.
-  var startPos = worldPos + n * (vox0 * 0.52);
+  // Start 1 fine cell (0.125 * vox0 = 10 cm) off the surface so floor rays in normal-height rooms
+  // do not jump 42 cm toward the ceiling when already in Cascade-0 air, while still clearing depth
+  // quantization and letting the solid-voxel escape below step out cleanly when inside a solid cell.
+  var startPos = worldPos + n * (vox0 * 0.125);
   var startC = 3u;
   for (var ciC = 0u; ciC < 3u; ciC++) {
     let origC = params.cascadeOrigins[ciC];

@@ -536,6 +536,21 @@ fn nightFill(ndv: f32) -> vec3f { return vec3f(0.062, 0.074, 0.100) * g.weather.
 var<private> roomLit: f32 = 1.0;
 var<private> skyLit: f32 = 1.0;
 var<private> giOverride: vec4f = vec4f(0.0);
+// Where the voxel GI is on (giOverride.a > 0) it is the ambient: a room it finds sealed is dark but readable. Its floor
+// is the brighter of nightFill and GI_FLOOR (linear irradiance), not a third of the outdoors' ambient with the room light
+// in it, which lit every closed room like a shaded street (#407). Taking max (not sum) keeps night sealed rooms from
+// inflating above nightFill. ROOM_LIGHT (the guess at light through windows the march cannot see) stays out of it: the GI
+// sees the windows.
+const GI_FLOOR = 0.042;
+// How open to the sky GI finds a point: what it gathers over what the open sky would give there. Twice the ratio, so that
+// a face GI sees half as bright as the sky model still mirrors the whole sky; a sealed room (giOverride.rgb == 0) mirrors
+// none of it at day or night. 1 where GI is off.
+fn giOpenness(outdoor: vec3f, ndv: f32) -> f32 {
+  if (giOverride.a <= 0.001) { return 1.0; }
+  let lum = vec3f(0.2126, 0.7152, 0.0722);
+  let open = clamp(2.0 * dot(giOverride.rgb, lum) / max(dot(outdoor, lum), 1e-3), 0.0, 1.0);
+  return mix(1.0, open, giOverride.a);
+}
 fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {
   let r = clamp(rough, 0.045, 1.0);
   let a = r * r;
@@ -581,14 +596,17 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let skylight = mix(vec3<f16>(0.12h, 0.118h, 0.115h) * f16(g.lightFill.a), fillCol, f16(above));
   let bounce = vec3<f16>(0.24h, 0.2h, 0.15h) * f16(bounceW);
   let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
-  let baseAmb = (skylight + bounce) * f16(skyLit) + room + vec3<f16>(nightFill(ndv));
+  let outAmb = (skylight + bounce) * f16(skyLit);
+  let baseAmb = outAmb + room + vec3<f16>(nightFill(ndv));
   let giRgbH = vec3<f16>(min(max(giOverride.rgb, vec3f(0.0)), vec3f(60000.0)));
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, baseAmb * 0.34h), f16(giOverride.a)), giOverride.a > 0.001);
+  let giFloor = vec3<f16>(max(nightFill(ndv), vec3f(GI_FLOOR)));
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001);
+  let giOpen = giOpenness(vec3f(outAmb), ndv);
   let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
   let kDEnv = (vec3<f16>(1.0h) - fEnv * f16(mix(1.0 - r, 1.0, metallic))) * (1.0h - met);
   let envGround = fillCol * 0.55h + vec3<f16>(0.14h, 0.145h, 0.155h) * f16(g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
   let envSkyH = vec3<f16>(min(max(envSky, vec3f(0.0)), vec3f(60000.0)));
-  let envSpec = mix(envGround, mix(fillCol, envSkyH, f16(1.0 - r * 0.75)), f16(envUp)) * fEnv * f16(envWeight);
+  let envSpec = mix(envGround, mix(fillCol, envSkyH, f16(1.0 - r * 0.75)), f16(envUp)) * fEnv * f16(envWeight * giOpen);
   let ambientLit = alb * kDEnv * ambIrrad * vec3<f16>(min(max(ambientAo, vec3f(0.0)), vec3f(60000.0))) + envSpec * f16(specAo);
   return vec3f(directLit + ambientLit + alb * f16(glow * 3.2));` : `let f0 = mix(vec3f(0.04), albedo, metallic);
   let F = f0 + (vec3f(1.0) - f0) * omVdh5;
@@ -598,12 +616,14 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let skylight = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
   let bounce = vec3f(0.24, 0.2, 0.15) * bounceW;
   let room = SUN_LIGHT * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
-  let baseAmb = (skylight + bounce) * skyLit + room + nightFill(ndv);
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, baseAmb * 0.34), giOverride.a), giOverride.a > 0.001);
+  let outAmb = (skylight + bounce) * skyLit;
+  let baseAmb = outAmb + room + nightFill(ndv);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
+  let giOpen = giOpenness(outAmb, ndv);
   let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
   let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);
   let envGround = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
-  let envSpec = mix(envGround, mix(g.lightFill.rgb, envSky, 1.0 - r * 0.75), envUp) * fEnv * envWeight;
+  let envSpec = mix(envGround, mix(g.lightFill.rgb, envSky, 1.0 - r * 0.75), envUp) * fEnv * envWeight * giOpen;
   let ambientLit = albedo * kDEnv * ambIrrad * ambientAo + envSpec * specAo;
   return directLit + ambientLit + albedo * glow * 3.2;`}
 }
@@ -2619,21 +2639,23 @@ fn neonFace(idx: u32) -> vec3f {
           // Pass 1.5c: Live Voxel-Native 3D Clipmap Radiance Cache GI + SVGF Denoiser.
           if (runGi && extGi && voxelizer) {
             const lb = 36 + MAX_LEVELS * 32
-            // Physically balanced sun-to-sky cache ratio so sunlit streets, brick, and blasted rubble
-            // flood warm multi-bounce GI indoors & into shaded facades while sealed rooms stay dark (0 * 7.2 = 0).
-            giSunIrrBuf[0] = f[lb] * 7.2
-            giSunIrrBuf[1] = f[lb + 1] * 7.2
-            giSunIrrBuf[2] = f[lb + 2] * 7.2
             const hDay = day
-            const skyZenDay = 1.08 + 0.18 * hDay
+            // Physically balanced sun-to-sky cache ratio: midday open-sky GI matches ~25% of direct sun
+            // (Filament 25k/105k lx) so shaded canopies, street shadows, and windowed rooms stay lit without
+            // the old 34% outdoor+ROOM_LIGHT ambient floor, while sealed rooms stay exact 0 (#407).
+            const sunScale = 7.2 + 4.8 * hDay
+            giSunIrrBuf[0] = f[lb] * sunScale
+            giSunIrrBuf[1] = f[lb + 1] * sunScale
+            giSunIrrBuf[2] = f[lb + 2] * sunScale
+            const skyZenDay = 1.08 + 0.92 * hDay
             giSkyZenithBuf[0] = f[lb + 4] * skyZenDay
             giSkyZenithBuf[1] = f[lb + 5] * skyZenDay
             giSkyZenithBuf[2] = f[lb + 6] * skyZenDay
-            const skyHorDay = 1.04 + 0.20 * hDay
+            const skyHorDay = 1.04 + 1.56 * hDay
             giSkyHorizonBuf[0] = ((f[lb + 4] * 0.62 + f[lb + 12] * 0.38 * 1.16) * hDay + f[lb + 4] * (1 - hDay)) * skyHorDay
             giSkyHorizonBuf[1] = ((f[lb + 5] * 0.62 + f[lb + 13] * 0.38 * 1.01) * hDay + f[lb + 5] * (1 - hDay)) * skyHorDay
             giSkyHorizonBuf[2] = ((f[lb + 6] * 0.62 + f[lb + 14] * 0.38 * 0.84) * hDay + f[lb + 6] * (1 - hDay)) * skyHorDay
-            const gndDay = 0.28 + 0.10 * hDay
+            const gndDay = 0.28 + 0.24 * hDay
             giSkyGroundBuf[0] = gndDay * 1.14 * f[lb + 7]
             giSkyGroundBuf[1] = gndDay * 1.00 * f[lb + 7]
             giSkyGroundBuf[2] = gndDay * 0.84 * f[lb + 7]
