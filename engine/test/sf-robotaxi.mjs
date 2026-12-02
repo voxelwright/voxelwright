@@ -37,6 +37,14 @@ const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 
 const settle = (page) =>
   page.waitForFunction(() => { const s = globalThis.engine?.world?.stats; return s && s.wanted === 0 && s.stale === 0 }, null, { timeout: 60_000, polling: 250 }).catch(() => null)
+const play = async (page, seconds) => {
+  await page.evaluate(() => { const g = globalThis; g.__rtPlayed = { frames: 0, seconds: 0 }; g.__rtUnplay = g.engine.watch((gap) => { g.__rtPlayed.frames++; g.__rtPlayed.seconds += Math.min(0.1, gap / 1000) }) })
+  const t0 = Date.now()
+  try {
+    await page.waitForFunction((s) => globalThis.__rtPlayed.seconds >= s, seconds, { timeout: 60_000, polling: 50 }).catch(() => null)
+    await page.waitForTimeout(Math.max(0, seconds * 1000 - (Date.now() - t0)))
+  } finally { await page.evaluate(() => globalThis.__rtUnplay?.()) }
+}
 
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
@@ -223,7 +231,16 @@ try {
     e.fov = 68
   })
   await settle(page)
-  await page.waitForTimeout(1600)
+  await page.evaluate(() => {
+    const e = globalThis.engine
+    // Pin folkClock after settle() to a fixed epoch (still advancing on simTime) so sidewalk crowd waves repeat across machines (#431).
+    if (e.folkClock && !globalThis.__rtPinnedClock) {
+      const origNow = e.folkClock.now, t0 = origNow()
+      e.folkClock.now = () => 1_760_000_040 + (origNow() - t0)
+      globalThis.__rtPinnedClock = true
+    }
+  })
+  await play(page, 1.6)
 
   const stuckInfo = await page.evaluate((serviceId) => globalThis.engine.street.robotaxis.triggerStuck('intersection', serviceId), primary.id)
   check(!!stuckInfo && stuckInfo.kind === 'intersection' && stuckInfo.serviceId === primary.id, `triggered stuck ${primary.name} at intersection (${JSON.stringify(stuckInfo)})`)
@@ -244,7 +261,7 @@ try {
     globalThis.__rtShoutEvents = []
     window.addEventListener('voxelwright:robotaxi-shout', (ev) => { globalThis.__rtShoutEvents.push(ev.detail) })
   })
-  await page.waitForTimeout(5600)
+  await play(page, 5.6)
 
   const react = await page.evaluate(() => {
     const e = globalThis.engine
@@ -271,7 +288,8 @@ try {
     const e = globalThis.engine, st = e.street.robotaxis.stuck.find((c) => c.id === id)
     if (!st) throw new Error('The incident cleared before capture')
     const fx = Math.cos(st.heading), fz = Math.sin(st.heading)
-    const people = e.street.folk(e.view(), performance.now() / 1000)
+    // Read the live sim-clock evaluated crowd without injecting a wall-clock jump into `street.folk()` (#431).
+    const people = e.street.people
     const actors = people.filter((p) => p.robotaxiId === st.id && (p.filming > 0.3 || p.move))
     const cars = e.street.cars(st.x, st.z, 320)
     const otherCars = cars.filter((c) => Math.hypot(c.x - st.x, c.z - st.z) > 2)
@@ -305,8 +323,8 @@ try {
     const lamps = [-22, 20].flatMap((i) => [-7, 7].map((j) => atCar(i, j, 9)))
     const fov = mode === 'day' ? 57 : 51, tan = Math.tan(fov * Math.PI / 360)
     let best = null
-    for (const radius of (mode === 'day' ? [82, 100, 115] : [65, 80, 96])) {
-      for (const angle of [0.7, -0.7, 1.05, -1.05, 1.35, -1.35, 1.75, -1.75, 2.1, -2.1, 2.4, -2.4]) {
+    for (const radius of (mode === 'day' ? [82, 92, 103, 115] : [65, 75, 85, 96, 108])) {
+      for (const angle of [0.7, -0.7, 0.9, -0.9, 1.1, -1.1, 1.35, -1.35, 1.6, -1.6, 1.85, -1.85, 2.1, -2.1, 2.4, -2.4]) {
         const x = st.x + Math.cos(st.heading + angle) * radius, z = st.z + Math.sin(st.heading + angle) * radius
         const y = e.feet(Math.round(x), Math.round(z)) + 18, eye = [x, y, z]
         if (Math.abs(y - st.y - 18) > 10 || e.kind(x, y, z) || e.kind(x, y + 18, z)) continue
@@ -318,7 +336,7 @@ try {
           const facing = (Math.sin(p.yaw) * (x - px) - Math.cos(p.yaw) * (z - pz)) / dist
           return dist > 29 && dist < 175 && facing > -0.48 && sceneClear(eye, [px, py + 12, pz], cars)
         })
-        for (const shift of [-0.29, -0.14, 0, 0.14, 0.29]) {
+        for (const shift of [-0.29, -0.21, -0.14, -0.07, 0, 0.07, 0.14, 0.21, 0.29]) {
           const yaw = Math.atan2(st.x - x, z - st.z) + shift, pitch = Math.atan2(st.y + 11 - y, radius)
           const sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch)
           const project = ([px, py, pz]) => {

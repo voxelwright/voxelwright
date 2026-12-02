@@ -519,7 +519,7 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
 // whichever side they are seen (#257): they are drawn where their moved corners put them, so that which way one looks
 // is not its square normal's to say (at a glance half the steps of a pane's stair look away by that, and the pane was
 // slats, every other step of it tinted). Its inner faces are a stair as it was cut, and are panes only from within it:
-// from the seat the glass is seen by them, and the smooth ones outside them are not drawn twice.
+// from the seat the glass is seen by them (in.inner, whether smooth faces are on or off), and the outer ones are not drawn twice.
 // A piece of the world's glass, and a finer thing before its smooth faces are made, has one face a pane, the one that
 // looks at the eye.
 // Whether a smooth face lies folded over its skin: the way it lies (its winding, as drawn) the other way from the way
@@ -529,7 +529,7 @@ fn pane(in: Out) -> bool {
   if ((in.kind & 15u) != 11u) { return false; }
   let towards = dot(in.facing, in.seen) < 0.0;
   if (u.cell >= 1.0) { return towards; }
-  if (eyeInsidePiece()) { return in.hasSmooth == 0u && towards; }
+  if (eyeInsidePiece()) { return (u.smoothOn == 0.0 || in.inner != 0u) && towards; }
   return in.hasSmooth != 0u || (towards && dot(in.n, in.at - vec3f(u.midX, u.midY, u.midZ)) > 0.0);
 }
 // Only the pane nearest the eye is drawn at a pixel (#255): its depth is laid first, and the tint and the glint are

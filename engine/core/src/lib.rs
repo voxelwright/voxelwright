@@ -4126,6 +4126,7 @@ mod tests {
         let again = world_warm_sector(sx, sy, sz);
         let warm = t.elapsed();
         assert_eq!(again, 1, "warming it again keeps nothing more");
+        eprintln!("world_warm_sector: cold={cold:?} warm={warm:?}");
         assert!(warm < cold, "a kept sector is a hit: {warm:?} again against {cold:?} the first time");
         world_memory_budget(4);
         for dx in 0..8 {

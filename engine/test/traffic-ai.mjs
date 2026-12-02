@@ -1080,6 +1080,33 @@ console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_st
       avgSlow > 0.1 && avgNorm > avgSlow * 4,
       `0.1x slow-mo scales car travel proportionally (slow=${avgSlow.toFixed(1)} cells vs normal=${avgNorm.toFixed(1)} cells)`,
     )
+    // Read-only `st.people` and omitted-seconds `st.folk(view)` return the current sim-clock crowd without
+    // injecting a wall-clock jump or rewinding/resetting pedestrians on the next frame (#431).
+    const snapPeople = new Map(st.people.map((p) => [p.seed, [p.at[0], p.at[2]]]))
+    const omittedFolk = new Map(st.folk(view).map((p) => [p.seed, [p.at[0], p.at[2]]]))
+    let maxOmittedDrift = 0
+    let matchedSeeds = 0
+    for (const [seed, [x0, z0]] of snapPeople) {
+      const p1 = omittedFolk.get(seed)
+      if (!p1) continue
+      matchedSeeds++
+      maxOmittedDrift = Math.max(maxOmittedDrift, Math.hypot(p1[0] - x0, p1[1] - z0))
+    }
+    simSec += 0.05
+    st.frame(0.05, view)
+    const nextFolk = new Map(st.folk(view, simSec).map((p) => [p.seed, [p.at[0], p.at[2]]]))
+    let maxNextStep = 0
+    let matchedNext = 0
+    for (const [seed, [x0, z0]] of snapPeople) {
+      const p2 = nextFolk.get(seed)
+      if (!p2) continue
+      matchedNext++
+      maxNextStep = Math.max(maxNextStep, Math.hypot(p2[0] - x0, p2[1] - z0))
+    }
+    check(
+      snapPeople.size > 0 && omittedFolk.size === snapPeople.size && matchedSeeds === snapPeople.size && maxOmittedDrift < 1e-3 && matchedNext >= snapPeople.size - 2 && maxNextStep < 2.5,
+      `street.people and omitted-seconds street.folk(view) preserve live crowd with zero clock jump (n=${snapPeople.size}, drift=${maxOmittedDrift.toFixed(4)}, nextStep=${maxNextStep.toFixed(3)})`,
+    )
     void honkKeyHeld
   })
 

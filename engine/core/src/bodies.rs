@@ -402,7 +402,7 @@ impl Ground {
             last: ([i32::MIN; 3], 0),
             pinned_box: None,
             pinned_body_sectors: Vec::new(),
-            scratch: Scratch::new(),
+            scratch: { let mut s = Scratch::new(); s.fine_detail = false; s },
             kept: Map::default(),
             keep_limit: KEEPS,
             fills: 0,
@@ -1531,8 +1531,9 @@ impl Ground {
     /// Fills one sector `(sx, sy, sz)` into `region`, returning `true` if a cold `fill_of` ran and `false` on a
     /// `kept` cache hit or unedited `city::span` sky/earth fast-skip.
     ///
-    /// Callers iterate `(sz, sx)` outer, `sy` inner with `span = city::span(sx, sz, 0)` computed once per column so
-    /// vertical Bay layers reuse `bay::SECTOR_COLS` and unedited sky/underground sectors skip `fill_of` entirely.
+    /// Callers iterate `(sz, sx)` outer, `sy` inner and pass a per-column `last_col` slot so `city::span(sx, sz, 0)`
+    /// is computed lazily only on unedited `kept` cache misses and reused across vertical `sy` slices in the same
+    /// column (zero `city::span` calls on warm `kept` hits or edited sectors).
     /// When `regather` is true, all-air sectors explicitly clear their previous cells in `region`.
     #[allow(clippy::too_many_arguments)]
     fn region_sector(
@@ -1540,7 +1541,7 @@ impl Ground {
         sx: i32,
         sy: i32,
         sz: i32,
-        span: (i32, i32),
+        last_col: &mut Option<(i32, i32, (i32, i32))>,
         sbox: ([i32; 3], [i32; 3]),
         avoid_evict: bool,
         regather: bool,
@@ -1565,6 +1566,16 @@ impl Ground {
         if let Some(indices) = self.sector_edits.get(&key) {
             fill_of(&mut self.scratch, sx, sy, sz, 0, indices.iter().map(|&i| &edits[i as usize]));
         } else {
+            let span = match *last_col {
+                Some((cx, cz, sp)) if cx == sx && cz == sz => sp,
+                _ => {
+                    #[cfg(test)]
+                    tests::REGION_SPAN_CALLS.with(|c| c.set(c.get() + 1));
+                    let sp = city::span(sx, sz, 0);
+                    *last_col = Some((sx, sz, sp));
+                    sp
+                }
+            };
             if sy > span.1 {
                 if regather {
                     region.take_cells(None, 0, sx, sy, sz);
@@ -1629,15 +1640,7 @@ impl Ground {
         );
         let mut last_col: Option<(i32, i32, (i32, i32))> = None;
         region.sectors(|sx, sy, sz, region| {
-            let span = match last_col {
-                Some((cx, cz, sp)) if cx == sx && cz == sz => sp,
-                _ => {
-                    let sp = city::span(sx, sz, 0);
-                    last_col = Some((sx, sz, sp));
-                    sp
-                }
-            };
-            self.region_sector(sx, sy, sz, span, sbox, false, false, region);
+            self.region_sector(sx, sy, sz, &mut last_col, sbox, false, false, region);
         });
         region
     }
@@ -5997,15 +6000,7 @@ impl Bodies {
                 );
                 let mut last_col: Option<(i32, i32, (i32, i32))> = None;
                 region.sectors(|sx, sy, sz, region| {
-                    let span = match last_col {
-                        Some((cx, cz, sp)) if cx == sx && cz == sz => sp,
-                        _ => {
-                            let sp = city::span(sx, sz, 0);
-                            last_col = Some((sx, sz, sp));
-                            sp
-                        }
-                    };
-                    let _c = self.ground.region_sector(sx, sy, sz, span, sbox, false, false, region);
+                    let _c = self.ground.region_sector(sx, sy, sz, &mut last_col, sbox, false, false, region);
                     #[cfg(test)]
                     if _c { sync_cold += 1; }
                 });
@@ -6074,15 +6069,7 @@ impl Bodies {
             finish_column,
             ground.edit_gen,
             |sx, sy, sz, regather, region| {
-                let span = match last_col {
-                    Some((cx, cz, sp)) if cx == sx && cz == sz => sp,
-                    _ => {
-                        let sp = city::span(sx, sz, 0);
-                        last_col = Some((sx, sz, sp));
-                        sp
-                    }
-                };
-                let c = ground.region_sector(sx, sy, sz, span, sbox, avoid_evict, regather, region);
+                let c = ground.region_sector(sx, sy, sz, &mut last_col, sbox, avoid_evict, regather, region);
                 if c {
                     total_cold += 1;
                 }
@@ -6104,15 +6091,7 @@ impl Bodies {
                         false,
                         ground.edit_gen,
                         |sx, sy, sz, regather, region| {
-                            let span = match last_col {
-                                Some((cx, cz, sp)) if cx == sx && cz == sz => sp,
-                                _ => {
-                                    let sp = city::span(sx, sz, 0);
-                                    last_col = Some((sx, sz, sp));
-                                    sp
-                                }
-                            };
-                            let c = ground.region_sector(sx, sy, sz, span, sbox, avoid_evict, regather, region);
+                            let c = ground.region_sector(sx, sy, sz, &mut last_col, sbox, avoid_evict, regather, region);
                             if c {
                                 total_cold += 1;
                             }
@@ -18191,5 +18170,89 @@ mod tests {
         b.wake_in_cells(lo, hi, 2);
         b.stir_edit(&empty);
         assert!(b.list[0].asleep, "empty PRUNED_WORDS edit must not wake sleeping bodies at SF origins");
+    }
+
+    thread_local! {
+        pub(super) static REGION_SPAN_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// QA batch 8 (#259 / #431): `region_sector` must compute `city::span` lazily on unedited cache misses only:
+    /// - 0 calls on warm `self.kept` hits (keeping `world_warm_sector` and warm `Ground::region` O(1))
+    /// - 0 calls on edited sectors (`sector_edits`)
+    /// - at most 1 call per `(sx, sz)` column across multiple cold `sy` slices in both `Ground::region` and
+    ///   `SupportJob` gather (`Bodies::gather_support_job_slice`).
+    #[test]
+    fn region_sector_city_span_is_lazy_on_warm_kept_and_memoized_per_column() {
+        let s = SIDE as i32;
+        let g = city::ground(700, 4070);
+        let (sx, sy, sz) = (700_i32.div_euclid(s), g.div_euclid(s), 4070_i32.div_euclid(s));
+        let low = [sx * s, sy * s, sz * s];
+
+        // 1. Cold single-sector `Ground::region` calls `city::span` once; warm repeat calls it 0 times with 0 fills.
+        let mut ground = Ground::new();
+        REGION_SPAN_CALLS.with(|c| c.set(0));
+        let _ = ground.region(low, [1, 1, 1]);
+        assert_eq!(REGION_SPAN_CALLS.with(|c| c.get()), 1, "cold unedited sector must call city::span once");
+        assert_eq!(ground.kept_cells_count(), 1, "mixed ground-crossing sector must be kept");
+
+        let fills_before = ground.fills;
+        REGION_SPAN_CALLS.with(|c| c.set(0));
+        let _ = ground.region(low, [1, 1, 1]);
+        assert_eq!(
+            REGION_SPAN_CALLS.with(|c| c.get()),
+            0,
+            "warm kept sector hit must NOT call city::span"
+        );
+        assert_eq!(ground.fills, fills_before, "warm kept sector hit must do 0 fills");
+
+        // 2. Cold edited sector (`sector_edits`) must NOT call `city::span`.
+        let mut edited_ground = Ground::new();
+        edited_ground.push(
+            Edit::Ball {
+                centre: [sx * s + 8, sy * s + 8, sz * s + 8],
+                radius: 2,
+                kind: crate::kinds::kind(crate::kinds::BRICK, 1),
+            },
+            true,
+            None,
+        );
+        REGION_SPAN_CALLS.with(|c| c.set(0));
+        let _ = edited_ground.region(low, [1, 1, 1]);
+        assert_eq!(
+            REGION_SPAN_CALLS.with(|c| c.get()),
+            0,
+            "cold edited sector must NOT call city::span"
+        );
+
+        // 3. Cold multi-`sy` column in `Ground::region` (3 vertical sectors in 1 `(sx, sz)` column) computes
+        //    `city::span` once via `last_col` memoization.
+        let mut col_ground = Ground::new();
+        REGION_SPAN_CALLS.with(|c| c.set(0));
+        let _ = col_ground.region([sx * s, (sy - 1) * s, sz * s], [1, (SIDE * 3), 1]);
+        assert_eq!(
+            REGION_SPAN_CALLS.with(|c| c.get()),
+            1,
+            "3 cold sy slices in 1 (sx, sz) column must memoize city::span to 1 call"
+        );
+
+        // 4. Cold multi-`sy` column in `SupportJob` gather (`Bodies::gather_support_job_slice`) also memoizes
+        //    `city::span` to 1 call for the column, and a second gather over the same kept sectors calls it 0 times
+        //    for kept slices.
+        let mut job_ground = Ground::new();
+        let mut job = support::SupportJob::new_deferred(
+            [sx * s, (sy - 1) * s, sz * s],
+            [SIDE, SIDE * 3, SIDE],
+            None,
+            64,
+            job_ground.edit_gen,
+        );
+        REGION_SPAN_CALLS.with(|c| c.set(0));
+        let (done, _, _) = Bodies::gather_support_job_slice(&mut job, &mut job_ground, 16, 16, true, false);
+        assert!(done, "3-sector single-column SupportJob gather must finish within budget=16");
+        assert_eq!(
+            REGION_SPAN_CALLS.with(|c| c.get()),
+            1,
+            "SupportJob cold multi-sy column gather must memoize city::span to 1 call"
+        );
     }
 }

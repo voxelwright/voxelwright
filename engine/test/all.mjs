@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { arg, CHROME, coreRerunPassed, coreTimingFailures, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, performanceCpuList, serve, turn } from './kit.mjs'
+import { arg, CHROME, chromeLaunchEnv, coreRerunPassed, coreTimingFailures, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, performanceCpuList, serve, turn } from './kit.mjs'
 import { pick } from './changed.mjs'
 
 const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
@@ -82,6 +82,7 @@ let checks = [
   ['pwa', 'node', ['test/pwa.mjs'], false],
   ['drive-cam', 'node', ['test/drive-cam.mjs'], false],
   ['riding', 'node', ['test/riding.mjs'], false],
+  ['fleet-handling', 'node', ['test/fleet-handling.mjs'], false],
   ['turns', 'node', ['test/turns.mjs'], false],
   ['hands', 'node', ['test/hands.mjs'], true],
   ['hold', 'node', ['test/hold.mjs'], true],
@@ -300,121 +301,130 @@ if (needsCore) {
   const built = spawnSync('npm', ['run', '-s', 'core'], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); console.error('FAILED: the core did not build'); process.exit(1) }
 }
-let server = null, browser = null
-if (drawing.length) {
-  server = await serve()
-  browser = await launchChromeServer(CHROME)
-}
-const env = browser ? { ...process.env, ENGINE_KIT: JSON.stringify({ url: server.url, ws: browser.wsEndpoint() }) } : process.env
-
+const chromeEnv = chromeLaunchEnv(process.env)
 const activeChildren = new Set()
-const stopChildren = () => { for (const c of activeChildren) killProcessTree(c, 'SIGKILL') }
+const stopChildren = () => {
+  for (const c of activeChildren) killProcessTree(c, 'SIGKILL')
+  chromeEnv.cleanup()
+}
 process.on('exit', stopChildren)
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(sig, () => { console.error(`all.mjs: got ${sig}, stopping`); stopChildren(); process.exit(130) })
 }
 
-const run = async ([name, command, args, draws, cwd = here, opts = {}]) => {
-  // What draws waits its turn on the GPU with every other thread's checks (kit.mjs `turn`), and is told it has one. A
-  // wait that gives up (it names who held the turns) fails this check, and the run goes on to close what it started.
-  let back = () => {}, child = null, lostReason = null, timedOut = false
-  const limitSec = cliTimeoutSec ?? opts.timeoutSec ?? DEFAULT_TIMEOUT_SEC
-  const onLost = (reason) => {
-    lostReason = reason
-    console.log(`FAILED ${name.padEnd(8)} ${reason}`)
-    killProcessTree(child, 'SIGTERM')
-  }
-  const turnOpts = opts.maxMs ? { maxMs: opts.maxMs } : {}
-  try { if (draws) back = await turn({ mine: false, ...turnOpts, onLost }) } catch (e) { console.log(`FAILED ${name.padEnd(8)} ${e.message}`); return { ok: false, timedOut: false, out: '' } }
-  return new Promise((resolve) => {
-    const began = Date.now()
-    child = spawn(command, args, { cwd, env: draws ? { ...env, ...(back.env ?? { ENGINE_TURN: '1' }) } : env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
-    activeChildren.add(child)
-    let out = '', killTimer = null
-    const timer = setTimeout(() => {
-      timedOut = true
-      lostReason = `timed out after ${limitSec} s (adjust with --timeout <seconds>)`
-      killProcessTree(child, 'SIGTERM')
-      killTimer = setTimeout(() => killProcessTree(child, 'SIGKILL'), 5000)
-      killTimer.unref()
-    }, limitSec * 1000)
-    timer.unref()
-    child.stdout.on('data', (d) => { out += d })
-    child.stderr.on('data', (d) => { out += d })
-    child.on('exit', (code) => {
-      clearTimeout(timer)
-      if (killTimer) clearTimeout(killTimer)
-      activeChildren.delete(child)
-      killProcessTree(child, 'SIGKILL')
-      const ok = code === 0 && !lostReason && !timedOut
-      console.log(`${ok ? 'ok    ' : 'FAILED'} ${name.padEnd(8)} ${((Date.now() - began) / 1000).toFixed(0)} s${timedOut ? ` (timed out after ${limitSec} s)` : ''}`)
-      if (!ok) {
-        if (lostReason) out += `\n${lostReason}\n`
-        console.log(out.split('\n').slice(-40).map((l) => `    ${l}`).join('\n'))
-        // All of what it said is kept: a check that fails beside the others and passes alone leaves nothing else to go on.
-        const kept = join(tmpdir(), `engine-check-${name}-${Date.now()}.log`)
-        writeFileSync(kept, out)
-        console.log(`    all of it: ${kept}`)
-      }
-      back()
-      resolve({ ok, timedOut, out })
-    })
-  })
-}
-// What does not draw runs in a bounded CPU pool beside what draws (spawning 50+ checks at once starves CPU-timed
-// checks like music, traffic-ai and local servers); what draws takes GPU turns, a few at a time.
-const cpuJobs = Math.max(2, Math.min(4, Number(arg('cpu-jobs', '4'))))
-let nextCpu = 0, next = 0
-const cpuLane = async () => { const mine = []; while (nextCpu < nonDrawing.length) { const i = nextCpu++; mine.push([i, await run(nonDrawing[i])]) } return mine }
-const lane = async () => { const mine = []; while (next < drawing.length) { const i = next++; mine.push([i, await run(drawing[i])]) } return mine }
-const [nonDrawResults, lanes] = await Promise.all([
-  Promise.all(Array.from({ length: Math.min(cpuJobs, nonDrawing.length) }, cpuLane)).then((r) => r.flat().sort((a, b) => a[0] - b[0]).map((x) => x[1])),
-  Promise.all(Array.from({ length: Math.min(jobs, drawing.length) }, lane)).then((r) => r.flat().sort((a, b) => a[0] - b[0]).map((x) => x[1])),
-])
+let server = null, browser = null, failed = 0, total = 0
 const flaked = []
-// When `core` fails solely on wall-clock timing assertions in `--lib`, rerun only those timing tests once alone with
-// `--test-threads=1` (and pinned to P-cores on Linux hybrid CPUs), then run the skipped `--test '*'` and `--doc`
-// targets so an integration-test or doc-test failure can never hide behind a `--lib` timing flake (#431, #374).
-const coreIdx = nonDrawing.findIndex((c) => c[0] === 'core')
-if (coreIdx >= 0 && !nonDrawResults[coreIdx].ok && !nonDrawResults[coreIdx].timedOut) {
-  const timingOnly = coreTimingFailures(nonDrawResults[coreIdx].out)
-  if (timingOnly) {
-    const coreCwd = nonDrawing[coreIdx][4] ?? here
-    const coreOpts = nonDrawing[coreIdx][5] ?? {}
-    const pcores = performanceCpuList()
-    const rerunCmd = pcores ? 'taskset' : 'cargo'
-    const rerunArgs = [
-      ...(pcores ? ['-c', pcores, 'cargo'] : []),
-      'test', '--release', '--lib', '--quiet', '--', '--test-threads=1', '--exact', ...timingOnly,
-    ]
-    console.log(`again, alone (timing, --test-threads=1${pcores ? `, P-cores ${pcores}` : ''}): core [${timingOnly.join(', ')}]`)
-    const timingRetry = await run(['core-timing', rerunCmd, rerunArgs, false, coreCwd, coreOpts])
-    if (timingRetry.ok && !coreRerunPassed(timingRetry.out, timingOnly.length)) {
-      console.log(`FAILED core-timing: rerun exited 0 without passing all ${timingOnly.length} failed timing test(s)`)
-    } else if (timingRetry.ok) {
-      const testsDir = join(coreCwd, 'tests')
-      const hasIntegration = existsSync(testsDir) && readdirSync(testsDir).some((f) => f.endsWith('.rs'))
-      const intRes = hasIntegration ? await run(['core-int', 'cargo', ['test', '--release', '--quiet', '--test', '*'], false, coreCwd, coreOpts]) : { ok: true, timedOut: false, out: '' }
-      const docRes = intRes.ok ? await run(['core-doc', 'cargo', ['test', '--release', '--quiet', '--doc'], false, coreCwd, coreOpts]) : { ok: false, timedOut: false, out: '' }
-      if (intRes.ok && docRes.ok) {
-        nonDrawResults[coreIdx] = { ok: true, timedOut: false, out: timingRetry.out }
-        flaked.push('core')
+try {
+  if (drawing.length) {
+    server = await serve()
+    browser = await launchChromeServer({ ...CHROME, env: chromeEnv.env })
+  }
+  const env = browser ? { ...chromeEnv.env, ENGINE_KIT: JSON.stringify({ url: server.url, ws: browser.wsEndpoint() }) } : chromeEnv.env
+
+  const run = async ([name, command, args, draws, cwd = here, opts = {}]) => {
+    // What draws waits its turn on the GPU with every other thread's checks (kit.mjs `turn`), and is told it has one. A
+    // wait that gives up (it names who held the turns) fails this check, and the run goes on to close what it started.
+    let back = () => {}, child = null, lostReason = null, timedOut = false
+    const limitSec = cliTimeoutSec ?? opts.timeoutSec ?? DEFAULT_TIMEOUT_SEC
+    const onLost = (reason) => {
+      lostReason = reason
+      console.log(`FAILED ${name.padEnd(8)} ${reason}`)
+      killProcessTree(child, 'SIGTERM')
+    }
+    const turnOpts = opts.maxMs ? { maxMs: opts.maxMs } : {}
+    try { if (draws) back = await turn({ mine: false, ...turnOpts, onLost }) } catch (e) { console.log(`FAILED ${name.padEnd(8)} ${e.message}`); return { ok: false, timedOut: false, out: '' } }
+    return new Promise((resolve) => {
+      const began = Date.now()
+      child = spawn(command, args, { cwd, env: draws ? { ...env, ...(back.env ?? { ENGINE_TURN: '1' }) } : env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      activeChildren.add(child)
+      let out = '', killTimer = null
+      const timer = setTimeout(() => {
+        timedOut = true
+        lostReason = `timed out after ${limitSec} s (adjust with --timeout <seconds>)`
+        killProcessTree(child, 'SIGTERM')
+        killTimer = setTimeout(() => killProcessTree(child, 'SIGKILL'), 5000)
+        killTimer.unref()
+      }, limitSec * 1000)
+      timer.unref()
+      child.stdout.on('data', (d) => { out += d })
+      child.stderr.on('data', (d) => { out += d })
+      child.on('exit', (code) => {
+        clearTimeout(timer)
+        if (killTimer) clearTimeout(killTimer)
+        activeChildren.delete(child)
+        killProcessTree(child, 'SIGKILL')
+        const ok = code === 0 && !lostReason && !timedOut
+        console.log(`${ok ? 'ok    ' : 'FAILED'} ${name.padEnd(8)} ${((Date.now() - began) / 1000).toFixed(0)} s${timedOut ? ` (timed out after ${limitSec} s)` : ''}`)
+        if (!ok) {
+          if (lostReason) out += `\n${lostReason}\n`
+          console.log(out.split('\n').slice(-40).map((l) => `    ${l}`).join('\n'))
+          // All of what it said is kept: a check that fails beside the others and passes alone leaves nothing else to go on.
+          const kept = join(tmpdir(), `engine-check-${name}-${Date.now()}.log`)
+          writeFileSync(kept, out)
+          console.log(`    all of it: ${kept}`)
+        }
+        back()
+        resolve({ ok, timedOut, out })
+      })
+    })
+  }
+  // What does not draw runs in a bounded CPU pool beside what draws (spawning 50+ checks at once starves CPU-timed
+  // checks like music, traffic-ai and local servers); what draws takes GPU turns, a few at a time.
+  const cpuJobs = Math.max(2, Math.min(4, Number(arg('cpu-jobs', '4'))))
+  let nextCpu = 0, next = 0
+  const cpuLane = async () => { const mine = []; while (nextCpu < nonDrawing.length) { const i = nextCpu++; mine.push([i, await run(nonDrawing[i])]) } return mine }
+  const lane = async () => { const mine = []; while (next < drawing.length) { const i = next++; mine.push([i, await run(drawing[i])]) } return mine }
+  const [nonDrawResults, lanes] = await Promise.all([
+    Promise.all(Array.from({ length: Math.min(cpuJobs, nonDrawing.length) }, cpuLane)).then((r) => r.flat().sort((a, b) => a[0] - b[0]).map((x) => x[1])),
+    Promise.all(Array.from({ length: Math.min(jobs, drawing.length) }, lane)).then((r) => r.flat().sort((a, b) => a[0] - b[0]).map((x) => x[1])),
+  ])
+  // When `core` fails solely on wall-clock timing assertions in `--lib`, rerun only those timing tests once alone with
+  // `--test-threads=1` (and pinned to P-cores on Linux hybrid CPUs), then run the skipped `--test '*'` and `--doc`
+  // targets so an integration-test or doc-test failure can never hide behind a `--lib` timing flake (#431, #374).
+  const coreIdx = nonDrawing.findIndex((c) => c[0] === 'core')
+  if (coreIdx >= 0 && !nonDrawResults[coreIdx].ok && !nonDrawResults[coreIdx].timedOut) {
+    const timingOnly = coreTimingFailures(nonDrawResults[coreIdx].out)
+    if (timingOnly) {
+      const coreCwd = nonDrawing[coreIdx][4] ?? here
+      const coreOpts = nonDrawing[coreIdx][5] ?? {}
+      const pcores = performanceCpuList()
+      const rerunCmd = pcores ? 'taskset' : 'cargo'
+      const rerunArgs = [
+        ...(pcores ? ['-c', pcores, 'cargo'] : []),
+        'test', '--release', '--lib', '--quiet', '--', '--test-threads=1', '--exact', ...timingOnly,
+      ]
+      console.log(`again, alone (timing, --test-threads=1${pcores ? `, P-cores ${pcores}` : ''}): core [${timingOnly.join(', ')}]`)
+      const timingRetry = await run(['core-timing', rerunCmd, rerunArgs, false, coreCwd, coreOpts])
+      if (timingRetry.ok && !coreRerunPassed(timingRetry.out, timingOnly.length)) {
+        console.log(`FAILED core-timing: rerun exited 0 without passing all ${timingOnly.length} failed timing test(s)`)
+      } else if (timingRetry.ok) {
+        const testsDir = join(coreCwd, 'tests')
+        const hasIntegration = existsSync(testsDir) && readdirSync(testsDir).some((f) => f.endsWith('.rs'))
+        const intRes = hasIntegration ? await run(['core-int', 'cargo', ['test', '--release', '--quiet', '--test', '*'], false, coreCwd, coreOpts]) : { ok: true, timedOut: false, out: '' }
+        const docRes = intRes.ok ? await run(['core-doc', 'cargo', ['test', '--release', '--quiet', '--doc'], false, coreCwd, coreOpts]) : { ok: false, timedOut: false, out: '' }
+        if (intRes.ok && docRes.ok) {
+          nonDrawResults[coreIdx] = { ok: true, timedOut: false, out: timingRetry.out }
+          flaked.push('core')
+        }
       }
     }
   }
+  // A check that draws and failed beside others is run once more with the GPU to itself: some of them time things.
+  for (const [i, res] of lanes.entries()) {
+    if (res.ok || res.timedOut) continue
+    console.log(`again, alone: ${drawing[i][0]}`)
+    const retry = await run(drawing[i])
+    lanes[i] = retry
+    if (retry.ok) flaked.push(drawing[i][0])
+  }
+  const all = [...nonDrawResults, ...lanes]
+  total = all.length
+  failed = all.filter((r) => !r.ok).length
+} finally {
+  if (browser) await browser.close().catch(() => {})
+  if (server) server.stop()
+  chromeEnv.cleanup()
 }
-// A check that draws and failed beside others is run once more with the GPU to itself: some of them time things.
-for (const [i, res] of lanes.entries()) {
-  if (res.ok || res.timedOut) continue
-  console.log(`again, alone: ${drawing[i][0]}`)
-  const retry = await run(drawing[i])
-  lanes[i] = retry
-  if (retry.ok) flaked.push(drawing[i][0])
-}
-const all = [...nonDrawResults, ...lanes]
-if (browser) await browser.close()
-if (server) server.stop()
-const failed = all.filter((r) => !r.ok).length
 const flakeNote = flaked.length ? ` (${flaked.length} flaked beside others, passed alone: ${flaked.join(', ')})` : ''
-console.log(`${failed ? `FAILED: ${failed} of ${all.length}` : `all ${all.length} ok`}${flakeNote} in ${((Date.now() - t0) / 1000).toFixed(0)} s`)
+console.log(`${failed ? `FAILED: ${failed} of ${total}` : `all ${total} ok`}${flakeNote} in ${((Date.now() - t0) / 1000).toFixed(0)} s`)
 process.exit(failed ? 1 : 0)
