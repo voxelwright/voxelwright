@@ -469,6 +469,8 @@ export interface Crumbs {
   ): void
   /** Moves them `dt` seconds on. `ground` says how high the land is at a column. */
   step(dt: number, ground: (x: number, z: number) => number): void
+  /** Clears all live debris crumbs and sparks (GPU and CPU buffers), keeping registered `carried` callbacks. */
+  clear(): void
   /** Uploads spawns/uniforms and dispatches the GPU compute integration + frustum-cull compaction pass BEFORE a render pass begins; returns true when crumbs/sparks/carried cubes will draw. */
   prepare(encoder: GPUCommandEncoder, to: Target, view: View): boolean
   /** Tells the next `draw()` call to run `prepare()` (including any wrappers on `draw`) and skip opening its own render pass so the caller can invoke `record(sharedPass)` inside a merged TBDR pass. */
@@ -627,8 +629,9 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
     usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
   })
   // Reset template: 36 vertices per 3D voxel cube, 0 visible instances initially.
-  device.queue.writeBuffer(indirectResetBuf, 0, new Uint32Array([36, 0, 0, 0]))
-  device.queue.writeBuffer(indirectBuf, 0, new Uint32Array([36, 0, 0, 0]))
+  const indirectResetData = new Uint32Array([36, 0, 0, 0])
+  device.queue.writeBuffer(indirectResetBuf, 0, indirectResetData)
+  device.queue.writeBuffer(indirectBuf, 0, indirectResetData)
 
   const indirectBind = device.createBindGroup({
     label: 'crumbs-indirect-bg',
@@ -869,6 +872,29 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
     get live() {
       if (!useGpu) return cpuLive
       return simTime < maxExpire ? gpuAliveHint : 0
+    },
+    clear() {
+      pendingCount = 0
+      pendingStart = 0
+      next = 0
+      gpuAliveHint = 0
+      maxExpire = simTime
+      pendingDt = 0
+      hasAnchor = false
+      hasRef = false
+      floorOriginX = Infinity
+      floorOriginZ = Infinity
+      preparedGpu = false
+      preparedCpu = 0
+      preparedCarried = 0
+      if (cpuLife) cpuLife.fill(0)
+      cpuLive = 0
+      if (useGpu) {
+        // Zero the GPU particle buffer so later spawns never resurrect pre-reset slots.
+        spawnF32.fill(0)
+        device.queue.writeBuffer(instances, 0, spawnF32)
+        device.queue.writeBuffer(indirectBuf, 0, indirectResetData)
+      }
     },
     setDepthSource(depthTex, viewProj, invViewProj) {
       if (!depthTex) {

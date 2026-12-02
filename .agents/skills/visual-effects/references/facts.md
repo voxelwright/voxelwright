@@ -24,7 +24,7 @@ combat primitives (`combat-tools.ts`); spells (`cleave.ts`, `rewind.ts`, and `gl
   crumbs; fire quenched by water volumes inside `fire.rs` `burn` loses its steam before it is recorded (#353's
   side).
 - From the page: tools (blast, cleft, spells, combat) and cars (`living.ts` `fx`: tyre smoke, exhaust, tracks,
-  sparks, crash). Car sparks go to `crumbs.burst` as lit cubes; the glowing `debris.spark` has no caller.
+  sparks, crash). Car scrapes (`living.ts` `fx.sparks`) and street crashes (`street.ts` `onCrash`) call `debris.spark`, emitting linear HDR glowing streaks that bloom.
 - Caps are fixed constants, the same on a phone as on a desktop; overflow overwrites the oldest. No effect the page
   runs reads back from the GPU.
 
@@ -68,7 +68,7 @@ depth attachment, fading against `to.depth` by hand); combat (likewise); froxel 
 
 ## State that outlives the effect
 
-Grass scorch and flattening never recover inside the grass patch; the blast bend (`setShock`) never decays; tyre
+Grass scorch and flattening persist until cleared on reset or realm leave (`grass.clear()`) or scrolled out of the 64 m patch; the blast bend (`setShock`) expands (~300 cells/s) and decays over ~1 s on the world's clock (`dt * worldRate`) and clears on reset or realm leave. Reset and realm leave (`main.ts`) clear `smoke` (puffs, billows, smoke grid), `debris` (including zeroing the GPU particle buffer), `grass` marks/shock, and `lastBlast`. Tyre
 tracks live 18 s; `shocks` (pushed with every blast, read by people and traffic) are dropped after 60 s by
 `people.ts`, but on San Francisco's street only at reset or leaving.
 
@@ -79,7 +79,7 @@ local or off in a shared world (`if (far)`). Gameplay reads no effect output exc
 
 ## Unused or mislabelled
 
-`debris.spark` and its spark kinds; the tracks' light spills (`fx.light` is never called); `PostFx.hole` (always 0);
+The tracks' light spills (`fx.light` is never called); `PostFx.hole` (always 0);
 cleave's returned `shake`; `smoke-grid` `exportBitmask` (tests only; the bitmask is rebuilt every step anyway). The
 driving blur exists twice with different constants (`lastRgb`, `lastFx`). `avbd-rubble.ts`'s header says gravity
 98.1; the code uses 98.
