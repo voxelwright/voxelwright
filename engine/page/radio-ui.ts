@@ -563,6 +563,12 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     dialog?.querySelector('.rp-embed-wrap')?.remove()
   }
 
+  /** Empty a sent field: the one on screen now, which a render may have put in place of the one that sent. */
+  const clearField = (id: string) => {
+    const el = dialog?.querySelector<HTMLInputElement>(`#${id}`)
+    if (el) el.value = ''
+  }
+
   /** Give the focus back to the field a render replaced, with its caret where it was. */
   const refocus = (id: string, sel: [number | null, number | null] | null) => {
     if (!id || !dialog) return
@@ -867,12 +873,16 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
           }
           customUrlStatus = ''
           customUrlBad = false
+          // Saving notifies at once and re-renders: let go of the drafts first, so the sent link does not come back.
+          const typed = { url: urlIn.value, name: nameIn.value }
+          drafts.delete('yt-playlist')
+          drafts.delete('yt-name')
           const item = typeof ytProv.addSavedPlaylist === 'function'
-            ? ytProv.addSavedPlaylist(urlIn.value, nameIn.value)
+            ? ytProv.addSavedPlaylist(typed.url, typed.name)
             : {
                 id: `yt-custom-${parsed.id}`,
                 provider: 'youtube' as const,
-                name: nameIn.value.trim() || 'YouTube Playlist',
+                name: typed.name.trim() || 'YouTube Playlist',
                 subtitle: parsed.kind === 'playlist' ? 'YouTube Music Playlist' : 'YouTube Stream',
                 uri: parsed.uri,
                 artwork: parsed.artwork,
@@ -880,11 +890,12 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
                 curated: false,
               }
           if (item) {
-            urlIn.value = ''
-            nameIn.value = ''
-            drafts.delete('yt-playlist')
-            drafts.delete('yt-name')
+            clearField('rp-yt-playlist')
+            clearField('rp-yt-name')
             void radio.selectPlaylist(item, { playSfx: true, showUi: true })
+          } else {
+            drafts.set('yt-playlist', typed.url)
+            drafts.set('yt-name', typed.name)
           }
         }
         goBtn.addEventListener('click', playAndSave)
@@ -1122,6 +1133,8 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
           }
           customUrlStatus = ''
           customUrlBad = false
+          drafts.delete(`custom-${selectedProvider}`)
+          clearField('rp-custom-playlist')
           void radio.selectPlaylist({
             id: `custom-${parsed}`,
             provider: selectedProvider,

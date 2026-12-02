@@ -37,8 +37,10 @@ const HARNESS = `<!doctype html>
     get state() { return state },
     subscribe(fn) { subs.add(fn); return () => subs.delete(fn) },
     onOpenPicker() {},
-    getProvider() { return {} },
-    selectPlaylist(item) { log.selected.push(item.uri); window.__notify(); return Promise.resolve(true) },
+    // As the real YouTube provider does: saving notifies at once, before the playlist is played.
+    getProvider() { return { addSavedPlaylist: (url, name) => { window.__notify(); return { id: 'yt-saved', provider: 'youtube', name: name || 'Saved', subtitle: '', uri: url, accent: '#f03', curated: false } } } },
+    // Played, a playlist may notify later or not at all (the real radio returns early with its sound off).
+    selectPlaylist(item) { log.selected.push(item.uri); return Promise.resolve(true) },
     tune() {}, togglePlay: async () => {}, nextTrack: async () => true, prevTrack: async () => true, setVolume() {},
   }
   // What the real radio does on every tick of a playing track: a new state, and every subscriber told.
@@ -94,6 +96,8 @@ try {
   await p.click('#rp-yt-playlist')
   await p.keyboard.press('Control+A'); await p.keyboard.type(link)
   await p.keyboard.press('Enter')
+  const atOnce = [await field(p, 'rp-yt-playlist'), await field(p, 'rp-yt-name')]
+  check(atOnce[0]?.value === '' && atOnce[1]?.value === '', `played, the fields are empty at once, before any later notify ("${atOnce[0]?.value}", "${atOnce[1]?.value}")`)
   await p.evaluate(() => window.__notify())
   const after = [await field(p, 'rp-yt-playlist'), await field(p, 'rp-yt-name')]
   const sent = await p.evaluate(() => window.__log.selected.length)
@@ -114,6 +118,17 @@ try {
   await p.click('#radio-picker .rp-tab[data-tab="yours"]')
   const back = await field(p, 'rp-custom-playlist')
   check(spot?.value === 'spotify:playlist:synthetic' && apple?.value === '' && back?.value === 'spotify:playlist:synthetic', `Spotify's link stays across a notify ("${spot?.value}"), Apple's field is its own ("${apple?.value}"), and Spotify's is there on coming back ("${back?.value}")`)
+  // Played, Spotify's link goes too, and a notify or a trip to another tab does not bring it back.
+  await p.fill('#rp-custom-playlist', 'spotify:playlist:37i9dQZF1DXsynthetic01')
+  await p.press('#rp-custom-playlist', 'Enter')
+  const spotNow = await field(p, 'rp-custom-playlist')
+  await p.evaluate(() => window.__notify())
+  await p.click('#radio-picker .rp-prov[data-provider="apple"]')
+  await p.click('#radio-picker .rp-prov[data-provider="spotify"]')
+  await p.click('#radio-picker .rp-tab[data-tab="yours"]')
+  const spotLater = await field(p, 'rp-custom-playlist')
+  const spotSent = await p.evaluate(() => window.__log.selected.at(-1))
+  check(/spotify:playlist:/.test(spotSent ?? '') && spotNow?.value === '' && spotLater?.value === '', `played, Spotify's link is gone at once and stays gone (sent ${spotSent}, "${spotNow?.value}", "${spotLater?.value}")`)
   await p.evaluate(() => window.__picker.close())
   await p.close()
 
