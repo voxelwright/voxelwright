@@ -6,6 +6,7 @@
 //
 //   node test/ghost.mjs
 import { blows } from '../rules/blows.mjs'
+import { holding } from '../rules/holding.mjs'
 import { rules as ruling } from '../rules/run.mjs'
 
 const failures = []
@@ -136,10 +137,9 @@ check(leapt.carried <= 1000.01, `put somewhere else at once (a hundred metres of
   check(struck.length === 0, `thrower is never struck by their own thrown body (${struck.length})`)
 }
 
-// #410 item 7: Failed living_spawn in fling keeps the held thing in hand when peek is provided.
+// #410 item 7: Failed living_spawn in fling keeps the held thing in a real holding() hand instead of calling letGo() first.
 {
   const memory = new WebAssembly.Memory({ initial: 2 })
-  let letGoCalled = 0
   const core = {
     memory,
     edits_room: () => 0,
@@ -148,14 +148,21 @@ check(leapt.carried <= 1000.01, `put somewhere else at once (a hundred metres of
   }
   const p = { by: 'holder', name: 'Holder', at: [100, 20, 100], yaw: 0, seat: false }
   const folk = new Map([[p.by, p]])
+  const grasp = holding({ folk, kind: (_x, y) => (y < 20 ? 1 : 0), hear: () => {}, seen: () => {}, want: () => {} })
+  const holdAsk = { by: 'holder', hold: 'mug-1', name: 'mug' }
+  check(grasp.hold(holdAsk, [100, 102, 20, 100, 8]) === '', 'holder picks up mug-1 via real holding()')
+  let letGoCalled = 0
   const blow = blows({
     core, folk,
     tell: () => {}, post: () => {}, told: () => {}, happen: () => {}, hear: () => {}, thing: () => undefined,
-    peek: () => ({ cells: new Int32Array([8]), size: [1, 1, 1], thing: 'mug-1', called: 'mug' }),
-    letGo: () => { letGoCalled++; return null },
+    peek: grasp.peek ? (by) => grasp.peek(by) : undefined,
+    letGo: (by) => { letGoCalled++; return grasp.letGo(by) },
   })
   const why = blow.toss('holder', [1, 0, 0], 100)
-  check(!!why && letGoCalled === 0, `failed throw spawn returns refusal and does not remove held thing from hand (why="${why}", letGo=${letGoCalled})`)
+  check(
+    !!why && letGoCalled === 0 && grasp.of('holder')?.thing === 'mug-1',
+    `failed throw spawn keeps mug-1 in real holding() hand without calling letGo (why="${why}", letGo=${letGoCalled}, held=${grasp.of('holder')?.thing})`,
+  )
 }
 
 // #410 item 9: Rule's `start` is never evicted when >16 events arrive before `listens` arrives.
