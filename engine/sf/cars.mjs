@@ -28,7 +28,7 @@ import { coarser } from '../page/car-sculpt.ts'
 import { encodeSurface } from '../page/fine.ts'
 import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
 import { boxTruck, cableCar, cityBus, HANDLING, robotaxi, sportsCoupe, streetcar, trolleybus, van } from './fleet.mjs'
-import { cleanInterior, cleanShell, clipInteriorToShell, fillPockets, groundClear, hollowShell, lightOf, paintOf, polishHatch, polishShelfCar, squash, wingMirrors } from './sculpt-cars.mjs'
+import { cleanInterior, cleanShell, clipInteriorToShell, fillPockets, groundClear, hollowShell, lightOf, paintOf, polishHatch, polishShelfCar, SHELF_SCALE, squash, wingMirrors } from './sculpt-cars.mjs'
 import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
 import { brandForCar } from './badges.mjs'
 import { cabinOf } from './cabin.mjs'
@@ -118,12 +118,6 @@ function tuneMotor(id, motor) {
 }
 
 /** A kept record of the shelf, as a library entry. */
-/**
- * How much lower and narrower the kept cars stand than the bench made them (`squash`): the saloon is 1.44 m tall for
- * its 4.69 m and came 1.50 m; the SUV is 1.68 m tall and 1.89 m wide (without its mirrors) for its 4.71 m and came
- * 1.78 m and 1.93 m. (The saloon's width was right, once the slab the bench left under its mirrors was cut.)
- */
-const TRUE = { saloon: [0.96, 1], suv: [0.945, 0.98] }
 /** Tail lamps drawn anew over the sheet's (sf/detail.mjs `loopLamp`): the Richter K3's smoked looped-band tail lamps in place of the sheet's older ones. */
 const TAIL = { suv: 'loop' }
 /** The kind most of a look's painted cells are. */
@@ -178,9 +172,9 @@ function kept(id, file, name, kind, colours) {
       const p = polishShelfCar(id, outside.kinds, outside.size, paint)
       outside.kinds = p.kinds
       console.log(`  ${id}: polished its outside look: ${p.slabRemoved} cells of mirror slab cut, ${p.specks} specks of paint, ${p.evened} of paint evened, ${p.lampsNeutral} headlamp cells redrawn, ${p.panes} panes tinted, ${p.chrome} chrome, ${p.grille} grille, ${p.mirrors} mirror cap, ${p.symmetrized} made symmetric, ${p.leaks} leaks sealed`)
-      // Its true height and width (TRUE; sf/sculpt-cars.mjs `squash`): every look of it, its body, and where its
+      // Its true height and width (SHELF_SCALE; sf/sculpt-cars.mjs `squash`): every look of it, its body, and where its
       // wheels, seats and eye are, about the ground it stands on (the foot of its outside look) and its middle.
-      const [tall, wide] = TRUE[id], ground = outside.low[1], middle = outside.low[2] + outside.size[2] / outside.per / 2
+      const [tall, wide] = SHELF_SCALE[id], ground = outside.low[1], middle = outside.low[2] + outside.size[2] / outside.per / 2
       for (const l of t.living.look) l.kinds = squash(l.kinds, l.size, tall, wide, (ground - l.low[1]) * l.per, (middle - l.low[2]) * l.per)
       t.cells = squash(t.cells, t.size, tall, wide, ground, middle)
       const moved = ([x, y, z]) => [x, +(ground + (y - ground) * tall).toFixed(3), +(middle + (z - middle) * wide).toFixed(3)]
