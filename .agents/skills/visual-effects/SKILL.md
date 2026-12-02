@@ -96,8 +96,8 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
    unnaturally sharp edges – where they intersect" geometry; fade by the depth difference, and keep the fade curve
    continuous (Lorach 2007). *Broken:* hard lines where smoke meets a wall or the road; a fade computed from the
    wrong depth buffer (the far model's is reversed-Z) leaves halos against towers; depth read across the whole
-   allocated texture instead of the active sub-rectangle (`uvScale`) puts every bounce in the wrong place (crumbs,
-   #414). *Spot:* a blended effect that neither fades nor writes depth (billows); a new reader of `to.depth` (rule 4
+   allocated texture instead of the active sub-rectangle (`uvScale`) puts every bounce in the wrong place (crumbs
+   until #467). *Spot:* a blended effect that neither fades nor writes depth (billows); a new reader of `to.depth` (rule 4
    of `rendering`); `textureDimensions` on a render target. *Does not apply:*
    solid, depth-writing effects.
 
@@ -120,7 +120,7 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
 10. **HDR values mean something; save the peak for the moment that matters.** With fixed exposure, a value is a
     brightness on screen; above the bloom threshold it glows. A Riot style-guide summary: keep the highest value
     "strictly for the instantaneous primary flash" and peak "within the first quarter of the effect's lifespan".
-    *Broken:* sparks clamped to 1.0 never glow (crumbs, below a day threshold of 2.35); everything at peak value
+    *Broken:* sparks clamped to 1.0 never glow (crumbs until #467, below a day threshold of 2.35); everything at peak value
     turns a fight into a white screen and hides the enemy. *Spot:* `clamp(.., 1.0)` on emissive; new emissive
     literals with no comparison to fire (9.2) and the bloom threshold. *Does not apply:* smoke, which should not glow.
 

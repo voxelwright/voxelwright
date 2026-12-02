@@ -41,7 +41,7 @@ depth attachment, fading against `to.depth` by hand); combat (likewise); froxel 
 - TAA: no effect writes a motion vector or reactive mask. Depth-writing effects (crumbs, rubble, grass, tongues)
   get the sentinel and skip history; the rest keep the vector of the surface behind them. Comments in `taa.ts` and
   `march-trace.ts` claim water and puffs are excluded; they are not.
-- Crumbs bounce off `to.depth` mapped onto its whole allocation, not the active sub-rectangle (#414).
+- Crumbs bounce off `to.depth` within the active picture (`depthSize` from `to.size`, #467).
 
 ## Clocks
 
@@ -61,8 +61,8 @@ depth attachment, fading against `to.depth` by hand); combat (likewise); froxel 
 - Lit by the sun maps: puffs, flowing water, grass, rubble. By local lights: puffs, water, froxels. Crumbs, billows,
   tongues and combat get neither.
 - Brightness is set against fixed exposure and the bloom threshold (2.35 by day, 1.10 at night after exposure, in
-  `glow.ts`): fire puffs reach about 9, billow fire about 6, combat cores 3 to 9. Crumb sparks are clamped to 1.0 and
-  never bloom.
+  `glow.ts`): fire puffs reach about 9, billow fire about 6, combat cores 3 to 9. Crumb sparks peak at about 5 in
+  linear HDR and bloom (#467).
 - Effects add light only through `smoke.lights`: hot puffs (heat ≥ 0.16; flame puffs are 0.62) merged into at most 6
   lights, within the preset's extra-light budget (`lights.ts` `TIER`: 3, 8, 14). Combat and rubble add none.
 
