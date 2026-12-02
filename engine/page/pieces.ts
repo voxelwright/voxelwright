@@ -1219,7 +1219,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   interface Faces { faces: GPUBuffer; first: number; count: number; glass: number; hasLamp: boolean; slab?: FaceSlab; slabSize?: number }
   interface Shared extends Faces { users: number }
   interface Held extends Piece {
-    bent?: { state: DeformState; revision: number; nose?: CrashOpening; mesh: Faces }
+    bent?: { state: DeformState; revision: number; nose?: CrashOpening; mesh: Faces; usedAt: number }
     faces: GPUBuffer
     first: number
     count: number
@@ -1287,7 +1287,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     else held.faces.destroy()
   }
   /** The faces a piece is drawn from now: rows overlapping active dents or torn openings are split to 1 cell, undamaged rows stay merged. */
-  const facesOf = (piece: Held): Faces => {
+  const facesOf = (piece: Held, allowUpload = true, nowMs = performance.now()): Faces => {
     const state = piece.deform
     if (!state?.dentCount) {
       if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
@@ -1299,7 +1299,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       piece.bent = undefined
     }
     if (!piece.bent) {
-      piece.bent = { state, revision: state.revision, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false) }
+      if (!allowUpload) return piece
+      piece.bent = { state, revision: state.revision, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false), usedAt: nowMs }
+    } else if (allowUpload) {
+      piece.bent.usedAt = nowMs
     }
     return piece.bent.mesh
   }
@@ -1392,7 +1395,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     set shaped(on: boolean) { shaped = on },
     get count() { return liveList.length },
     get culler() { return culler },
-    get faces() { let n = 0; for (let i = 0; i < liveList.length; i++) n += facesOf(liveList[i]).count; return n },
+    get faces() { let n = 0; for (let i = 0; i < liveList.length; i++) n += facesOf(liveList[i], false).count; return n },
     stats() { return telemetry },
     add(born, share = false) {
       let made = share ? common.get(born.faces) : undefined
@@ -1541,10 +1544,14 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       let drawnFaces = 0
       let glassPieces = 0
 
+      const sweepBent = DEVICE === 'phone' && minYCells === undefined
       for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
         // A piece of no size or no faces is not drawn: a living thing's own cells while it wears a finer look (living.ts), or what is held out of sight.
-        if (!piece.cell || !piece.count) continue
+        if (!piece.cell || !piece.count) {
+          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) { release(piece.bent.mesh); piece.bent = undefined }
+          continue
+        }
         if (minYCells !== undefined && piece.pos[1] < minYCells) {
           culled++
           continue
@@ -1581,6 +1588,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         }
 
         if (!testFrustum6(cx, cy, cz, rad, minX, minY, minZ, maxX, maxY, maxZ)) {
+          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) { release(piece.bent.mesh); piece.bent = undefined }
           culled++
           continue
         }
@@ -1616,7 +1624,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           if (c && strength > 0) { f[o] = c[0]; f[o + 1] = c[1]; f[o + 2] = c[2]; f[o + 3] = strength }
           else { f[o] = 0; f[o + 1] = 0; f[o + 2] = 0; f[o + 3] = 0 }
         }
-        const faces = facesOf(piece)
+        const faces = facesOf(piece, true, t0)
         if (faces.glass) { preparedGlass = true; glassPieces++ }
         drawnFaces += faces.count
         visiblePieces[visibleCount] = piece
@@ -1818,7 +1826,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         if (d2 < 36 && rad < 6) continue
 
         const r0 = c0R + rad
-        const faces = facesOf(piece)
+        const faces = facesOf(piece, false)
         const solidCount = faces.count - faces.glass
         if (solidCount > 0 && d2 <= r0 * r0 && heroFaceTotal + solidCount <= MAX_SHADOW_HERO_FACES) {
           if (shadowHeroCount < MAX_SHADOW_HERO_PIECES) {
