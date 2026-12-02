@@ -1270,6 +1270,49 @@ console.log('10. Opposing overtake sightline, conflict-free SF signals & unsigna
   })
 }
 
+// ── 11. Stuck Robotaxi Sidewalk-Sliding Curb Gather (#431) ───────────────────
+console.log('11. Stuck robotaxi sidewalk-sliding curb gather (#431)')
+{
+  // Two-way 2-lane arterial along z=0: eastbound lane 0 at z=16.5, lane 1 at z=49.5 (outer edge z=66, inLane(7) ends at z=71).
+  // Concrete sidewalk begins at z=75; a walker at z=76 west of a stuck robotaxi at (555, 16.5) has its direct chord
+  // step off the curb onto asphalt (z<75) on the first 4-cell step, so it must slide parallel along the sidewalk.
+  const curbWalk = [20, 21, 0, 240, 0, 260, 76, 540, 76]
+  const sidewalkLand = {
+    ground_at: () => 40,
+    feet_at: () => 41,
+    world_kind: (_x, y, z) => (y < 41 ? (z >= 75 ? 7 : 6) : 0),
+    top_at: (_x, z) => (z >= 75 ? 7 : 6),
+  }
+  await runHeadlessStreet({
+    square: buildTestSquare({ r2Lanes: 2, walk: [curbWalk] }),
+    land: sidewalkLand,
+    startClock: 1_760_000_040,
+  }, async ({ st, view, step }) => {
+    view.eye = [520, 60, 76]
+    let simSec = 0
+    for (let i = 0; i < 30; i++) { simSec += 0.05; step(0.05); st.folk(view, simSec) }
+    const before = new Map(st.people.map((p) => [p.seed, [...p.at]]))
+    const stuck = st.robotaxis.triggerStuck('intersection', 'paymo')
+    let gathered = 0, steppedOnRoad = 0
+    if (stuck) {
+      for (let i = 0; i < 100; i++) { simSec += 0.05; step(0.05); st.folk(view, simSec) } // 5 s of sim time
+      for (const p of st.people) {
+        if (p.robotaxiId !== stuck.id) continue
+        if (p.at[2] < 74.5) steppedOnRoad++
+        const b = before.get(p.seed)
+        if (!b) continue
+        const d0 = Math.hypot(b[0] - stuck.x, b[2] - stuck.z)
+        const d1 = Math.hypot(p.at[0] - stuck.x, p.at[2] - stuck.z)
+        if (d0 >= 80 && d0 - d1 >= 25) gathered++
+      }
+    }
+    check(
+      !!stuck && gathered >= 1 && steppedOnRoad === 0,
+      `sidewalk bystanders slide along curb toward stuck robotaxi without stepping onto asphalt (stuck=${!!stuck}, gathered=${gathered}, onRoad=${steppedOnRoad})`,
+    )
+  })
+}
+
 if (failures.length) {
   console.error(`\nFAILED (${failures.length}):\n  ${failures.join('\n  ')}`)
   process.exit(1)
