@@ -10,6 +10,7 @@ import { loadFineCore, wasmSculptCoupeBundle, wasmUnrunAndFaces } from './fine-c
 import { buildRobotaxiModel } from './robotaxi.ts'
 import { ROBOTAXI_SERVICES } from './robotaxi-services.ts'
 import { unrun } from './runs.ts'
+import { releaseBuffer } from './wasm.ts'
 
 type AskMsg = {
   key: string | number
@@ -91,6 +92,8 @@ self.onmessage = (e: MessageEvent<AskMsg>) => {
       handle(data)
     } catch (err) {
       worker.postMessage({ key: data?.key, error: err instanceof Error ? err.message : String(err) })
+    } finally {
+      if (data?.raw) releaseBuffer(data.raw.buffer)
     }
   }
   if (coreReady) { run(); return }

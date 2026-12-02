@@ -941,7 +941,13 @@ const OWN = 192, DEFORM_AT = OWN / 4, CRACKS_BYTES = 16 * 4, CRACKS_AT = (OWN + 
  * active dent sphere (with conservative displacement margin) or a torn opening are split into 1-cell unit faces (#37);
  * undamaged regions stay merged, cutting dented-vehicle vertex load several-fold with identical geometry.
  */
-function sortFaces(born: Born, deform: DeformState | undefined, openings: readonly CrashOpening[]) {
+/** Optional bounded scratch buffers for `sortFaces` so repeated uploads reuse backing stores without V8 external-memory churn (#544). */
+export interface SortFacesScratch {
+  words(need: number): Uint32Array<ArrayBuffer>
+  mask(need: number): Uint8Array<ArrayBuffer>
+}
+
+export function sortFaces(born: Born, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch) {
   const all = born.faces, smooth = born.smooth, total = all.length / 2
   const spheres: number[] = []
   if (deform?.dentCount) {
@@ -992,7 +998,8 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
   let splitMask: Uint8Array | null = null
   let size = total
   if (hasSplit) {
-    splitMask = new Uint8Array(total)
+    splitMask = scratch ? scratch.mask(total) : new Uint8Array(total)
+    if (scratch) splitMask.fill(0, 0, total)
     size = 0
     for (let f = 0; f < total; f++) {
       const a = all[f * 2], b = all[f * 2 + 1]
@@ -1004,7 +1011,8 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
       }
     }
   }
-  const sorted = new Uint32Array((size + openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)) * 6)
+  const neededWords = (size + openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)) * 6
+  const sorted = scratch ? scratch.words(neededWords) : new Uint32Array(neededWords)
   let at = 0, glass = 0, hasLamp = false
   for (const glassy of [false, true]) {
     // Interior walls are solid and draw before the glass. Their square normals
@@ -1014,6 +1022,7 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
       if (((wb >>> 16) & 15) === 15) hasLamp = true
       sorted[at * 6] = opening.walls[w]
       sorted[at * 6 + 1] = wb
+      sorted[at * 6 + 2] = 0; sorted[at * 6 + 3] = 0; sorted[at * 6 + 4] = 0; sorted[at * 6 + 5] = 0
       at++
     }
     for (let f = 0; f < total; f++) {
@@ -1027,6 +1036,8 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
         if (smooth) {
           sorted[at * 6 + 2] = smooth[f * 4]; sorted[at * 6 + 3] = smooth[f * 4 + 1]
           sorted[at * 6 + 4] = smooth[f * 4 + 2]; sorted[at * 6 + 5] = smooth[f * 4 + 3]
+        } else {
+          sorted[at * 6 + 2] = 0; sorted[at * 6 + 3] = 0; sorted[at * 6 + 4] = 0; sorted[at * 6 + 5] = 0
         }
         at++
         if (glassy) glass++
@@ -1042,6 +1053,8 @@ function sortFaces(born: Born, deform: DeformState | undefined, openings: readon
           sorted[at * 6 + 2] = smooth[f * 4]; sorted[at * 6 + 4] = smooth[f * 4 + 2]
           const last = k === long - 1
           sorted[at * 6 + 3] = smooth[f * 4 + (last ? 1 : 0)]; sorted[at * 6 + 5] = smooth[f * 4 + (last ? 3 : 2)]
+        } else {
+          sorted[at * 6 + 2] = 0; sorted[at * 6 + 3] = 0; sorted[at * 6 + 4] = 0; sorted[at * 6 + 5] = 0
         }
         at++
         if (glassy) glass++
@@ -1204,9 +1217,34 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     held: Shared
     slot: number
   }
+  // Bounded reusable upload staging buffers for `sortFaces` (`queue.writeBuffer` copies synchronously per WebGPU spec, #544).
+  const MAX_SORT_WORDS = DEVICE === 'phone' ? 524_288 : 1_048_576
+  const MAX_MASK_BYTES = DEVICE === 'phone' ? 262_144 : 524_288
+  let sortWords = new Uint32Array(0)
+  let sortMask = new Uint8Array(0)
+  const sortScratch: SortFacesScratch = {
+    words(need) {
+      if (need > MAX_SORT_WORDS) return new Uint32Array(need)
+      if (need > sortWords.length) {
+        let cap = Math.max(4096, sortWords.length)
+        while (cap < need) cap *= 2
+        sortWords = new Uint32Array(Math.min(cap, MAX_SORT_WORDS))
+      }
+      return sortWords
+    },
+    mask(need) {
+      if (need > MAX_MASK_BYTES) return new Uint8Array(need)
+      if (need > sortMask.length) {
+        let cap = Math.max(4096, sortMask.length)
+        while (cap < need) cap *= 2
+        sortMask = new Uint8Array(Math.min(cap, MAX_MASK_BYTES))
+      }
+      return sortMask
+    },
+  }
   /** A look's faces on the GPU: the solid ones first, then the glass, each with its corners' smooth words. */
   const upload = (born: Born, deform?: DeformState, openings: readonly CrashOpening[] = [], useSlab = false): Faces => {
-    const { sorted, count, glass, hasLamp } = sortFaces(born, deform, openings)
+    const { sorted, count, glass, hasLamp } = sortFaces(born, deform, openings, sortScratch)
     if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
       const alloc = allocSlab(count)
       if (alloc) {

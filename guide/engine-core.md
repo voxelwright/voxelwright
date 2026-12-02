@@ -106,7 +106,7 @@ Edits travel as `Int32Array` words, one edit after another, and `read_edits` par
 | `3`, `4` | `Fine` | as `1`, in cells of a quarter (`3`) or an eighth (`4`) |
 | `5` | `Boxes` | `n`, then `n` 3D boxes of `x0, x1, y0, y1, z0, z1, kind` (`EDIT_BOXES = 15` from `Bodies`) |
 
-Any other first word is read as `1`. Input from outside is read without harm: a truncated edit ends parsing, and no kind read from outside carries the `FINE` flag. The page builds these words in `engine/page/edits.ts` (`ball`, `boxes`, `rows`, `fineRows`, `stream`).
+Any other first word is read as `1`. Input from outside is read without harm: a truncated edit ends parsing, and no kind read from outside carries the `FINE` flag. The page builds these words in `engine/page/edits.ts` (`ball`, `boxes`, `rows`, `fineRows`, `stream`, `streamForColumn`).
 
 ## Invariants
 
