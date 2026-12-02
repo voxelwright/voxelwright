@@ -46,13 +46,15 @@ depth attachment, fading against `to.depth` by hand); combat (likewise); froxel 
 ## Clocks
 
 - `steer.ts` caps the frame's `dt` at 0.1 s. `worldRate = tempo.rate × spellRate` (cleave's slow motion, rewind's 0).
-- On `dt × worldRate`: crumbs, puffs, the smoke grid, tracks, grass, rubble, combat.
-- On raw `dt`: cleave, rewind, gather, `lastBlast`, weather, and the fire and spray spawners (`smoke.flame`,
-  `smoke.spray`), which keep spawning while the world is frozen.
-- On wall-clock seconds: water, marine fog, clouds, froxels, rain, spell drawing.
-- Billows are a pure function of `age = clock − born`, on rewind's clock (`puffs.setClock`). That clock advances only
-  in `rewind.record`, which `main.ts` calls only while something loose is moving, so with nothing moving a fireball
-  stands still (#414). Rewind scrubs billows back; puffs, the smoke grid and crumbs only freeze.
+- On `dt × worldRate` (#452): crumbs, puffs, the smoke grid, tracks, grass, rubble, combat, `gather`, screen rain
+  (`rainTime` passed to `blit`), and the fire/spray/car-smoke spawners (`smoke.flame`, `smoke.spray`, `smoke.setRate`),
+  which skip spawning when `worldRate <= 0`.
+- On raw `dt`: cleave, rewind, `lastBlast`, weather.
+- On wall-clock seconds: water, marine fog, clouds, froxels, spell drawing.
+- Billows and puffs both evaluate `age = clock − born` on rewind's clock (`puffs.setClock`, #452). `main.ts` advances
+  `rewind.record` whenever `r.state === 'live'` (even with nothing loose moving), so billows no longer freeze when
+  `moving.size === 0`; rewind eases across quiet stretches (~0.2 s) and scrubs billows and puffs together; letting go
+  calls `pruneAfter(t)` so blasts, flame sites, and puffs born after the rewind point never replay.
 
 ## Light and brightness
 

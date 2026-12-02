@@ -7,9 +7,9 @@ a player meets today. When a fact here is wrong, fix it here first: the sweep's 
 ## 1. Input Devices & Mid-Play Switching — PARTIAL
 
 - **Devices supported**: Keyboard + mouse pointer lock (`engine/page/input.ts` `input`, `canvas.requestPointerLock`), multi-touch (`engine/page/input.ts` `enableMultiTouchClicks`, `bindUseButton`, `canvas` pointer handlers), and W3C Gamepad API (`engine/page/gamepad.ts` `gamepad`).
-- **Active-device detection**: UI layout and prompts switch statically on CSS `@media (pointer: coarse)` and JS `matchMedia('(pointer: coarse)')` (`engine/page/realm-ui.ts` `coarse`, `engine/page/play-hud.ts` `coarse`, `engine/page/phone.ts` `isTouchViewport`, `engine/page/hud.ts` `camera.hidden`, `engine/page/drive-touch.ts` `.dt-cluster` hidden under `@media (pointer: fine)`). No global last-input-wins device tracker exists (only local `engine/page/explore.ts` `pointer` and `engine/page/eggs-first.ts` `mouse`).
+- **Active-device detection**: Layout density follows `@media (pointer: coarse)` (`engine/page/realm-ui.ts`, `engine/page/play-hud.ts`, `engine/page/phone.ts`, `engine/page/drive-touch.ts`). Prompts follow the device used last (`input.device`, `<html data-input>`: `keys`, `mouse`, `touch`, or `pad`; #440, #459).
 - **Mid-play input blending**: `engine/page/input.ts` `stick` getter merges touch and gamepad (`touch.move` overrides `pad.active`), and `held()` ORs keyboard `down.has(code)` with `pad.held(code)`.
-- **Glyph swap & touch hiding**: No gamepad glyph swapping anywhere — prompts only alternate desktop keyboard vs touch (`play-hud.ts` `say`, `index.html` `#cues p.tap`, `phone.ts` `.ph-trig-kbd`, `minimap.ts` `.mm-key`, `hud.ts` `.ask-kbd`). Touch UI does **not** hide when a gamepad or keyboard is used on a coarse-pointer device (driven strictly by `@media (pointer: coarse)`).
+- **Glyph swap & touch hiding**: Prompts swap to gamepad glyphs when `input.device === 'pad'` (D-pad ↓, A, LB, D-pad ←), and keys a pad has no button for are omitted (#459). Touch layout still follows `@media (pointer: coarse)`.
 - **Gamepad hot-plug**: `PRESENT` — `engine/page/gamepad.ts` `onConnect` / `onDisconnect` subscribe to `gamepadconnected` / `gamepaddisconnected`. Zero polling until `armed = true`; on disconnect calls `stopRumble()`, falls back to any other connected pad, or resets `armed`, `active`, `heldCodes`, `axes`, `prev`.
 
 ## 2. Key Binding & Remapping — PARTIAL
@@ -30,7 +30,7 @@ a player meets today. When a fact here is wrong, fix it here first: the sweep's 
 
 ## 4. Menus, Focus, Escape Paths & ARIA — PARTIAL
 
-- **Global keys pre-empt focused controls**: `hud.ts` registers `input.always('Enter')` (open the Make bar), so Enter on a focused button in a dialog that pushes no text mode (Settings keys, `drive-touch.ts` `#drive-controls`, the GPU-loss card) opens the Make bar instead of pressing it; Space on a focused key also jumps (`person.ts` `afoot`).
+- **Global keys vs focused controls**: Enter and Space on a focused control press it and go no further, and no `always` key runs inside an open dialog (#433).
 
 - **Radial wheel (`engine/page/play-hud.ts` `choose`, `engine/page/radial.ts` `radial`)**: Full keyboard — `KeyE` / `Enter` on `held`, `Digit1`–`9`, `Arrow*`, `Tab`/`Shift+Tab` (trapped via `every: true`), `Escape` closes, restores focus to `held` when opened by keyboard (`byKeys`). Uses `role="dialog"`, `aria-label="Choose a tool"`, `aria-keyshortcuts`, `aria-pressed` on `.slot`.
 - **Settings panel (`engine/page/realm-ui.ts` `#realm-sky`, `.fold`)**: Native `<input type="radio">`, `<input type="range">`, `<input type="checkbox" role="switch">`, `<button>`. **Gaps**: no `Escape` key to close when expanded, no focus move into `#realm-sky` on open or return to `.fold` on close, and global `pointerup` handler blurs controls inside `#realm`.
@@ -41,7 +41,7 @@ a player meets today. When a fact here is wrong, fix it here first: the sweep's 
   - **Feedback (`feedback.ts` `[data-panel="feedback"]`)**: `F8` toggle, `role="dialog" aria-modal="true"`, focuses `textIn`, `Escape` closes. **Gap**: div overlay with no focus trap or focus return.
   - **Fullscreen Map (`minimap.ts` `#world-map`)**: `M` toggle, `role="dialog" aria-modal="true"`, `Escape` closes search then map, `/` focuses search, `WASD`/`Arrows` pan, `+`/`-` zoom, `2`/`3` switches 2D/3D. **Gap**: div overlay with no focus trap or focus return to `#minimap`.
   - **Workshop (`workshop.ts` `[data-panel="workshop"]`)**: Toggle chip only; **no `Escape` close, no `role="dialog"`, no focus management**.
-- **Gamepad menu navigation**: `ABSENT` for every DOM menu, dialog, the phone, radio, Settings, Make and `hud.choose`; `gamepad.ts` `poll` drops Start (`edge(9)`) and D-pad left (`edge(14)`) and nothing moves DOM focus; it also suppresses all buttons while `isText()` is true. The wheel works with a pad only next to pointer lock: the right stick feeds `input.turn()`, which marks a wedge only when `!touch && input.locked` (`play-hud.ts`); RT, X and RB reach the wheel's `use()`, and Y (`KeyE`) picks or closes. A pad alone cannot leave the first view: `main.ts`'s `landing` mode is solid, and the EXPLORE board answers only a DOM click or Enter. `View/Share` (`KeyM`) toggles the map, with no pad pan or pick inside it.
+- **Gamepad menu navigation**: `PRESENT` for DOM menus, dialogs, Settings, the wheel, the first view, and standalone questions (`input.ts` `nav`, #440, #469): the d-pad moves focus, A presses, B backs out, and Menu (`edge(9)`) opens Settings or takes up a question that came by itself. The wheel is steered by stick and d-pad.
 - **Kit ARIA (`engine/kit/src/core/stage.js`, `engine/kit/SPEC.md`)**: Every kit `<canvas class="vx-canvas">` gets `aria-hidden="true"`, `pointer-events: none`, non-focusable. Semantic HTML controls hold labels/roles (`button`, `role="switch"`, `role="radiogroup"`, `dialog`, `role="status"`).
 
 ## 5. Text Size, UI Scale, Colour-Vision & Contrast — PARTIAL

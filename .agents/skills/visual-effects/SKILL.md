@@ -42,8 +42,10 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
   65,536-particle system is never called by the page (only by a test).
 - **Compositing.** All before TAA in linear HDR, except rain. Mixed premultiplied and straight alpha. Puffs and
   combat fade softly against depth by hand; billows do not. No effect writes a motion vector or reactive mask.
-- **Time.** Four clocks: `dt × worldRate`, raw `dt`, wall-clock seconds, and billows' `clock − born`. Rewind scrubs
-  billows only; fire and spray keep spawning while the world is frozen.
+- **Time.** Effects run on the world clock (`dt × worldRate` and rewind's `clock − born`, #452): fire/spray/gather/rain
+  and car smoke scale with `worldRate` and stop when frozen; billows and puffs age and rewind together on `setClock`,
+  and letting go prunes future effects. Weather, cleave, and rewind itself step on raw `dt`; water, clouds, marine fog,
+  froxels, and spell visuals use wall-clock seconds.
 - **Budgets.** Fixed caps, the same on a phone as on a desktop; overflow overwrites the oldest. No readbacks.
 - **Shared world.** Effects are local to each page, spawned from the world's records; gameplay reads none of them.
 
