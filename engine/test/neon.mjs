@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { bladeAt, bladeCap, bladeOf, bladeParts, bladeWide, chase, ROUND } from '../page/neon.ts'
+import { bladeAt, bladeCap, bladeLightSpan, bladeOf, bladeParts, bladeWide, chase, neonEmitter, ROUND } from '../page/neon.ts'
 import { seated, wrong } from '../sf/boards.mjs'
 import { here } from './kit.mjs'
 
@@ -59,6 +59,29 @@ check('the parts of its picture that are sign: the blade under the arrow, and no
   const corner = [0.1, 0.3], on = (p) => corner[0] >= p[0] && corner[0] <= p[2] && corner[1] >= p[1] && corner[1] <= p[3]
   assert.ok(!on(blade) && !on(arrow))
   assert.equal(bladeParts(bladeOf('CASTRO')).length, 1)
+})
+check('wall-wash emitter: off by day, vertical blade line at night, red mask follows chase', () => {
+  const b = bladeOf('PLAY\nFREE ROAM')
+  const sp = bladeLightSpan(b)
+  assert.ok(sp.y0 > 0.04 && sp.y0 < 0.15 && sp.y1 > 0.65 && sp.y1 < 0.85, `span ${sp.y0}..${sp.y1}`)
+  assert.ok(sp.arrow && sp.arrow[0] < 0 && sp.arrow[1] > sp.y1 && sp.arrow[1] < 1, `arrow ${sp.arrow}`)
+  assert.equal(bladeLightSpan(bladeOf('CASTRO')).arrow, null)
+  const sh = { middle: [525200, 2080, 670600], right: [-Math.SQRT1_2, 0, Math.SQRT1_2], wide: 600, high: 1800 }
+  // Daytime / dark returns null (no GPU work).
+  assert.equal(neonEmitter(sh, b, { fill: Array(8).fill(1), arrow: Array(4).fill(1), night: 0, hot: 0 }), null)
+  // Edges alone: cyan on, red mask 0.
+  const cyanOnly = neonEmitter(sh, b, { fill: Array(8).fill(0), arrow: [1, 1, 0, 0], night: 1, hot: 0 })
+  assert.ok(cyanOnly && cyanOnly.mask === 0 && cyanOnly.letters === 8)
+  assert.ok(cyanOnly.cyan[2] > cyanOnly.cyan[0] * 5 && cyanOnly.red[0] > cyanOnly.red[1] * 5)
+  assert.ok(cyanOnly.span > 1000 && cyanOnly.range > 800 && cyanOnly.topPower > 0)
+  // Top two letters chasing red: bits 0 and 1 set.
+  const chasing = neonEmitter(sh, b, { fill: [1, 1, 0, 0, 0, 0, 0, 0], arrow: [1, 1, 1, 1], night: 1, hot: 0 })
+  assert.equal(chasing.mask, 0b11)
+  assert.ok(chasing.topPower > cyanOnly.topPower)
+  // Hovered: all 8 letters burning red (0xff) and boosted.
+  const hovered = neonEmitter(sh, b, { fill: Array(8).fill(1), arrow: Array(4).fill(1), night: 1, hot: 1 })
+  assert.equal(hovered.mask, 0xff)
+  assert.ok(hovered.cyan[2] > cyanOnly.cyan[2] && hovered.red[0] > cyanOnly.red[0])
 })
 
 console.log('\nthe file')

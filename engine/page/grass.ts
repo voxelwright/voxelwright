@@ -15,7 +15,7 @@
 // shadows (`SUNLIT`), wind gusts, blast/cleave shockwave flattening rings, player push, burnt-to-ash
 // glowing ember tips, and backlit sun translucency.
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { GLOBALS, MAX_LEVELS, SUNLIT, type Marcher, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type View } from './march.ts'
 
 export const PATCH_TEXELS = 128
 export const CELLS_PER_TEXEL = 5 // 0.5 m per texel
@@ -31,7 +31,6 @@ export const FLOWER_TALLEST = 4.6 * 0.75 * 1.25
 export const GRASS_COUNT = 24000
 export const FLOWER_COUNT = 3000
 const GRASS_SEGS = 3
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0

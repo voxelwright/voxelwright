@@ -108,6 +108,74 @@ export const bladeParts = (b: Blade): [number, number, number, number][] => {
 export const bladeCap = (b: Blade) => { const m = measure(b); return (0.62 * (1 + BOLD)) / (m.top + m.bottom) }
 /** Where across its picture the blade's middle is, from its left edge (0) to its right (1): its point is there. */
 export const bladeAt = (b: Blade) => { const m = measure(b); return m.left / (m.left + m.right) }
+/**
+ * Where the blade's glowing tubes and arrow sit in shares of the sign's height (`high`), measured up from its point,
+ * plus the arrow's horizontal offset from the blade's middle along `right` (negative: to the arrow's side).
+ */
+export const bladeLightSpan = (b: Blade): { y0: number; y1: number; arrow: [number, number] | null } => {
+  const m = measure(b), H = m.top + m.bottom, [ax, ay] = archMiddle()
+  // Blade tubes run from just above the point (y = bottom - POINT) up to the cap's top (y = -CAP).
+  const y0 = (POINT + END * 0.5) / H
+  const y1 = (m.bottom + CAP * 0.85) / H
+  // Arrow arch + running bulbs sit centred above and slightly to the left (-right) of the blade cap.
+  const arrow: [number, number] | null = b.arrow ? [(ax * 0.45) / H, (m.bottom - ay + ARCH * 0.30) / H] : null
+  return { y0, y1, arrow }
+}
+
+/** A neon blade sign's wall-wash emitter in world cells (#429, matches `march.ts` `NeonLight`). */
+export interface BladeLight {
+  from: [number, number, number]
+  span: number
+  range: number
+  dHalf: number
+  cyan: [number, number, number]
+  red: [number, number, number]
+  mask: number
+  letters: number
+  top: [number, number, number]
+  topPower: number
+}
+
+/** Linear RGB radiance of the sign's tubes on nearby facades at full night (`night = 1`), before distance attenuation. */
+const WASH_CYAN: readonly [number, number, number] = [0.055 * 8.2, 0.88 * 8.2, 1.0 * 8.2]
+const WASH_RED: readonly [number, number, number] = [1.0 * 11.5, 0.025 * 11.5, 0.09 * 11.5]
+const WASH_TOP = 3.8
+
+/**
+ * Builds the wall-wash light emitter for a neon sign from its world box (`middle`, `right`, `wide`, `high` in 10 cm
+ * cells) and current lighting state (`lit`). Returns null when off (`lit.night <= 0`).
+ */
+export function neonEmitter(
+  sh: { middle: readonly [number, number, number]; right: readonly [number, number, number]; wide: number; high: number },
+  b: Blade,
+  lit: Pick<Lit, 'fill' | 'arrow' | 'night' | 'hot'>,
+): BladeLight | null {
+  if (lit.night <= 0 || sh.high <= 0) return null
+  const sp = bladeLightSpan(b), u = bladeAt(b)
+  const bx = sh.middle[0] + sh.right[0] * (u - 0.5) * sh.wide
+  const bz = sh.middle[2] + sh.right[2] * (u - 0.5) * sh.wide
+  const yPoint = sh.middle[1] - sh.high / 2
+  const boost = lit.night * (1 + 0.15 * Math.max(0, Math.min(1, lit.hot)))
+  const n = Math.min(31, lit.fill.length)
+  let mask = 0
+  for (let i = 0; i < n; i++) if (lit.fill[i] > 0.5) mask |= 1 << i
+  const arrowOn = lit.arrow.length ? lit.arrow.reduce((s, v) => s + (v > 0.5 ? 1 : 0), 0) / lit.arrow.length : 0
+  const top: [number, number, number] = sp.arrow
+    ? [bx + sh.right[0] * sp.arrow[0] * sh.high, yPoint + sp.arrow[1] * sh.high, bz + sh.right[2] * sp.arrow[0] * sh.high]
+    : [bx, yPoint + sp.y1 * sh.high, bz]
+  return {
+    from: [bx, yPoint + sp.y0 * sh.high, bz],
+    span: (sp.y1 - sp.y0) * sh.high,
+    range: sh.high * 0.50,
+    dHalf: sh.high * 0.13,
+    cyan: [WASH_CYAN[0] * boost, WASH_CYAN[1] * boost, WASH_CYAN[2] * boost],
+    red: [WASH_RED[0] * boost, WASH_RED[1] * boost, WASH_RED[2] * boost],
+    mask: mask >>> 0,
+    letters: n,
+    top,
+    topPower: sp.arrow ? WASH_TOP * boost * (0.55 + 0.45 * arrowOn) : 0,
+  }
+}
 
 /** Each letter down the blade: where its cell's top and bottom are, in widths of the blade down from the blade's top. */
 const bladeCells = (b: Blade) => {

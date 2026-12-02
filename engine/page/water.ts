@@ -4,10 +4,8 @@
 // depth absorption, clean shoreline/obstacle/plunge foam, dual-layer normal ripples, Schlick
 // Fresnel (F0 = 0.02), crisp GGX sun specular glints, and sky/horizon reflection in linear HDR.
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { AIR, GLOBALS, MAX_LEVELS, SUNLIT, type Marcher, type View } from './march.ts'
+import { AIR, GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type View } from './march.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
-
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32
 
 const CODE = /* wgsl */ `
 struct U {
