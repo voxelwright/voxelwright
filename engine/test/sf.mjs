@@ -214,7 +214,10 @@ try {
     await page.evaluate(() => { const g = globalThis; g.__played = { frames: 0, seconds: 0 }; g.__unplay = g.engine.watch((gap) => { g.__played.frames++; g.__played.seconds += Math.min(0.1, gap / 1000) }) })
     const t0 = Date.now()
     await start()
-    try { await page.waitForFunction((s) => globalThis.__played.seconds >= s, seconds, { timeout: 90_000, polling: 50 }).catch(() => null) } finally { await end() }
+    try {
+      await page.waitForFunction((s) => globalThis.__played.seconds >= s, seconds, { timeout: 90_000, polling: 50 }).catch(() => null)
+      await page.waitForTimeout(Math.max(0, seconds * 1000 - (Date.now() - t0)))
+    } finally { await end() }
     const r = await page.evaluate(() => { const g = globalThis; g.__unplay(); return g.__played })
     return { frames: r.frames, seconds: round(r.seconds, 2), wallMs: Date.now() - t0 }
   }
@@ -267,16 +270,18 @@ try {
     for (let i = 0; i < 50 && globalThis.__parked; i++) await new Promise((r) => setTimeout(r, 100))
     Object.assign(e.pose, { x: at[0] / 10 - 6, y: at[1] / 10 + 3, z: at[2] / 10, yaw: Math.PI / 2, pitch: -0.2 })
     e.alive.mount(thing)
-    const from = e.alive.where(thing).at
+    // Copied: `at` is the piece's own position, which the page rewrites in place each frame (main.ts `writePiecePose`
+    // flips between two arrays), so `from` kept as it is read the same array as `to`, 0 m, or a frame behind (#431).
+    const from = [...e.alive.where(thing).at]
     // Driven for 3 s of the page's own time, as `play` above holds a key (a frame steps at most 0.1 s, so on a GPU
     // other pages share, 3 s on the wall can be one frame or none, #431).
     const held = { frames: 0, seconds: 0 }, t0 = performance.now()
     const stop = e.watch((gap) => { held.frames++; held.seconds += Math.min(0.1, gap / 1000) })
-    try { while (held.seconds < 3 && performance.now() - t0 < 90_000) { e.alive.drive(thing, 1, 0, 0); await new Promise((r) => setTimeout(r, 200)) } } finally { stop() }
+    try { while ((held.seconds < 3 || performance.now() - t0 < 3000) && performance.now() - t0 < 90_000) { e.alive.drive(thing, 1, 0, 0); await new Promise((r) => setTimeout(r, 200)) } } finally { stop() }
     const drove = { frames: held.frames, seconds: Math.round(held.seconds * 100) / 100, wallMs: Math.round(performance.now() - t0) }
     const end = e.alive.where(thing)
     if (!end) return { name: thing.name, stands, wrecked: true, moved: 0, drove }
-    const to = end.at, riding = e.alive.riding === thing
+    const to = [...end.at], riding = e.alive.riding === thing
     return { name: thing.name, from, to, moved: Math.hypot(to[0] - from[0], to[2] - from[2]) / 10, riding, look: e.alive.look(thing).parts.length, stands, drove }
   })
   // The picture of it parked, taken while the page waits on it.
