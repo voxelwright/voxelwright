@@ -1293,6 +1293,9 @@ async function main() {
     }
     if (mapSys?.opaque) {
       const dtMap = Math.min(0.1, rawGap / 1000)
+      // A pad still steers the map's keys (#382: input.ts's menu layer); what its stick turned is the map's, not the eye's.
+      controls.poll?.(dtMap)
+      controls.turn()
       for (const each of watchers) each(rawGap)
       telemetry?.frame(dtMap, rawGap, now)
       // While the fullscreen entry map is open, keep background WASM sector workers building the chosen landing spot!

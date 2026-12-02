@@ -25,6 +25,8 @@ const LOS_GRACE_S = 5.0
 const SEARCH_DURATION_S = 20.0
 const SEARCH_EVADED_DURATION_S = 12.0
 const STAND_DOWN_S = 6.0
+const WITNESS_TTL_S = 120.0
+const BOLO_TTL_S = 300.0
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 
@@ -95,6 +97,8 @@ export function createDispatch({
   searchDuration = SEARCH_DURATION_S,
   evadedSearchDuration = SEARCH_EVADED_DURATION_S,
   standDownDuration = STAND_DOWN_S,
+  witnessTtl = WITNESS_TTL_S,
+  boloTtl = BOLO_TTL_S,
 } = {}) {
   /** witnessChainId -> witness record */
   const witnesses = new Map()
@@ -357,6 +361,7 @@ export function createDispatch({
       if (succeeded) {
         target.state = 'intercepted'
         target.interceptedBy = act
+        target.finishedAt = now
       }
 
       // Secondary witness rule: if bystanders witness an intimidation (or high-severity bribe), spawn new witness chains!
@@ -560,6 +565,7 @@ export function createDispatch({
         }
         if (w.state === 'reporting' && now >= w.reportEndsAt) {
           w.state = 'reported'
+          w.finishedAt = now
           const { bolo } = fileReport({
             incidentId: w.incidentId,
             kind: w.kind,
@@ -625,6 +631,7 @@ export function createDispatch({
           const limit = b.descriptorSwappedUnseen ? evadedSearchDuration : searchDuration
           if (now - (b.searchStartedAt ?? b.lastSeenAt) >= limit) {
             b.status = 'evaded'
+            b.evadedAt = now
             for (const u of assigned) {
               u.state = 'standing_down'
               u.stateEnteredAt = now
@@ -642,6 +649,27 @@ export function createDispatch({
               events.push({ type: 'unit_calm', unitId: u.id, boloId: b.id })
             }
           }
+        }
+      }
+
+      // 3. Prune finished witnesses, expired evaded/cleared BOLOs, and calm/orphaned units so maps stay bounded (#402).
+      for (const [cid, w] of witnesses) {
+        if ((w.state === 'reported' || w.state === 'intercepted' || w.state === 'abandoned')
+            && now - (w.finishedAt ?? w.reportEndsAt ?? w.startedAt) >= witnessTtl) {
+          witnesses.delete(cid)
+        }
+      }
+      for (const [bid, b] of bolos) {
+        if (b.status !== 'cleared' && b.status !== 'evaded') continue
+        const since = b.evadedAt ?? b.lastSeenAt ?? b.startedAt
+        if (now - since < boloTtl) continue
+        const allCalm = [...units.values()].every((u) => u.boloId !== bid || u.state === 'calm')
+        if (allCalm) bolos.delete(bid)
+      }
+      for (const [uid, u] of units) {
+        const b = bolos.get(u.boloId)
+        if (!b || (u.state === 'calm' && (b.status === 'cleared' || b.status === 'evaded') && now - u.stateEnteredAt >= witnessTtl)) {
+          units.delete(uid)
         }
       }
 

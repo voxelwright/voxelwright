@@ -182,6 +182,7 @@ try {
   window.__controls = controls
   window.__ui = ui
   window.__hud = hud
+  window.__watchers = watchers
   window.__ready = true
 </script>
 </body>
@@ -361,6 +362,28 @@ try {
     ]),
   ))
   check(Object.values(touchActions).every((v) => v === 'none'), `core HUD buttons have touch-action: none (${JSON.stringify(touchActions)})`)
+  // ── 13. A pad on a touch screen (#382: a ROG Ally, a tablet with a pad): its right stick points at a wedge ──
+  const padPick = await page.evaluate(async () => {
+    const pad = { index: 0, id: 'harness pad', connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }
+    Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true })
+    const ev = new Event('gamepadconnected'); Object.defineProperty(ev, 'gamepad', { value: pad }); dispatchEvent(ev)
+    const c = window.__controls, tick = () => { for (const fn of window.__watchers) fn(16); c.poll(0.016); for (const fn of window.__watchers) fn(16) }
+    const lb = () => { pad.buttons[4] = { pressed: true, value: 1 }; tick(); pad.buttons[4] = { pressed: false, value: 0 }; tick() }
+    const before = window.__log.tool
+    lb()
+    const opened = window.__hud.choosing
+    // (Right, away from the tool in hand, whose wedge is at the bottom of the phone's pie.)
+    pad.axes[2] = 1; pad.axes[3] = 0
+    for (let i = 0; i < 12; i++) tick()
+    pad.axes[2] = 0
+    tick()
+    const mark = document.querySelector('.wheel.had .slot.at')
+    const marked = mark ? (mark.classList.contains('mine') ? 'the held tool' : mark.textContent.trim()) : null
+    lb()
+    return { before, after: window.__log.tool, opened, closed: !window.__hud.choosing, device: c.device, marked }
+  })
+  check(padPick.opened && padPick.closed && padPick.after !== padPick.before && padPick.device === 'pad', `a pad on a touch screen: LB opens the wheel, the right stick marks a wedge, LB picks it (tool ${padPick.before} → ${padPick.after}, device ${padPick.device}, marked ${padPick.marked})`)
+
   check(errors.length === 0, `no page errors (${errors.join('; ')})`)
 } finally {
   await browser.close()

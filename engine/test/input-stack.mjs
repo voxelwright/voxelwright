@@ -43,6 +43,38 @@ const HARNESS = `<!doctype html>
   window.__ready = true
 </script></body></html>`
 
+const PAD_HARNESS = `<!doctype html>
+<html><head><meta charset="utf-8"><style>html, body { margin: 0; height: 100%; } canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; }</style></head>
+<body>
+<button id="explore" type="button">EXPLORE</button><button id="other" type="button">Other</button>
+<canvas id="c"></canvas>
+<dialog id="dlg"><p>Drive controls</p><button id="dlg-key" type="button">Done</button></dialog>
+<div id="menu" hidden><button id="menu-key" type="button">Fog</button></div>
+<input id="line" type="text">
+<script type="module">
+  // A standard pad the page reads as the browser would give it.
+  const pad = window.__pad = { index: 0, id: 'harness pad', connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }
+  Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true })
+  import('/page/input.ts').then(({ input }) => {
+    const controls = input(document.getElementById('c'))
+    const ev = new Event('gamepadconnected'); Object.defineProperty(ev, 'gamepad', { value: pad }); dispatchEvent(ev)
+    const log = window.__log = { explore: 0, other: 0, jump: 0, menu: 0, dlgKey: 0, menuEscape: 0, lineEscape: 0, wheel: [] }
+    controls.push({ name: 'moving', key: (code) => { if (code === 'Space') { log.jump++; return true } return false } })
+    controls.always('PadMenu', () => { log.menu++; return true })
+    document.getElementById('explore').addEventListener('click', () => { log.explore++ })
+    document.getElementById('other').addEventListener('click', () => { log.other++ })
+    document.getElementById('dlg-key').addEventListener('click', () => { log.dlgKey++ })
+    document.getElementById('menu').addEventListener('keydown', (e) => { if (e.key === 'Escape') log.menuEscape++ })
+    document.getElementById('line').addEventListener('keydown', (e) => { if (e.key === 'Escape') log.lineEscape++ })
+    let leaveStill = null, leaveWheel = null, leaveTyping = null
+    window.__still = (on) => { leaveStill?.(); leaveStill = on ? controls.push({ name: 'first', still: true }) : null }
+    window.__wheel = (on) => { leaveWheel?.(); leaveWheel = on ? controls.push({ name: 'choosing', solid: true, every: true, key: (code) => { log.wheel.push(code); return true } }) : null }
+    window.__typing = (on) => { leaveTyping?.(); leaveTyping = on ? controls.push({ name: 'typing', solid: true, text: true }) : null; if (on) document.getElementById('line').focus() }
+    window.__controls = controls
+    window.__ready = true
+  })
+</script></body></html>`
+
 const server = await serve()
 const browser = await chromium.launch({ headless: true })
 try {
@@ -149,6 +181,76 @@ try {
   await page.evaluate(() => { window.__controls.stickSide = 'left' })
   check(was[0] > 0.2 && now.thumb !== null && now.stick[0] > was[0], `the thumb that was down keeps steering after the side changed (stick x ${was[0].toFixed(2)} → ${now.stick[0].toFixed(2)})`)
   check(after7.thumb === null && after7.stick[0] === 0, `and lifting it lets the stick go (${after7.stick[0]})`)
+
+  // ── 8. A pad alone (#382): menus by the d-pad, A and B; Menu asks for Settings; the wheel by the d-pad ──
+  const pad = await ctx.newPage()
+  pad.on('pageerror', (e) => errors.push(String(e)))
+  await pad.route('**/__pad-harness__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: PAD_HARNESS }))
+  await pad.goto(`${server.url}/__pad-harness__`)
+  await pad.waitForFunction(() => window.__ready === true)
+  const plog = () => pad.evaluate(() => ({ ...window.__log, focus: document.activeElement?.id ?? '', device: window.__controls.device, data: document.documentElement.dataset.input }))
+  /** Presses a pad button for one poll and lets it go on the next (standard mapping index). */
+  const tap = (i) => pad.evaluate((b) => { window.__pad.buttons[b] = { pressed: true, value: 1 }; window.__controls.poll(0.016); window.__pad.buttons[b] = { pressed: false, value: 0 }; window.__controls.poll(0.016) }, i)
+  const A = 0, B = 1, MENU = 9, UP = 12, DOWN = 13
+
+  // The still first view: the pad's A finds the first key, the d-pad goes on to the next, A presses it.
+  await pad.evaluate(() => window.__still(true))
+  await tap(A)
+  let p = await plog()
+  check(p.focus === 'explore' && p.device === 'pad' && p.data === 'pad', `a still view: the pad's A puts the focus on its first key (${p.focus || 'none'}), and the pad is the device used last (${p.device}, html ${p.data})`)
+  await tap(DOWN)
+  await tap(A)
+  p = await plog()
+  check(p.focus === 'other' && p.other === 1 && p.explore === 0 && !(await pad.evaluate(() => window.__controls.held('Space'))), `the d-pad moves to the next key (${p.focus}) and A presses it (other ${p.other}, explore ${p.explore}), holding no jump`)
+  await tap(UP)
+  await tap(A)
+  p = await plog()
+  check(p.explore === 1 && p.jump === 0, `up and A press the first key: the first view is left by a pad alone (explore ${p.explore}, jumps ${p.jump})`)
+  await pad.evaluate(() => { window.__still(false); document.activeElement?.blur() })
+
+  // In play nothing is up: A jumps, B is play's, Menu asks for the menu.
+  await tap(A)
+  await tap(MENU)
+  p = await plog()
+  check(p.jump === 1 && p.menu === 1, `in play the pad's A still jumps (${p.jump}) and Menu asks for the page's menu (${p.menu})`)
+
+  // An open dialog: d-pad and A press its keys, B puts it away.
+  await pad.evaluate(() => document.getElementById('dlg').showModal())
+  await tap(DOWN)
+  await tap(A)
+  p = await plog()
+  check(p.dlgKey === 1 && p.jump === 1, `an open dialog: the d-pad finds its key and A presses it (${p.dlgKey}), no jump (${p.jump})`)
+  await tap(B)
+  const dlgOpen = await pad.evaluate(() => document.getElementById('dlg').open)
+  check(!dlgOpen, `B puts the dialog away (open ${dlgOpen})`)
+
+  // A panel marked as a pad's menu (Settings opened by Menu): B is Escape to it.
+  await pad.evaluate(() => { const m = document.getElementById('menu'); m.hidden = false; m.dataset.padMenu = ''; document.getElementById('menu-key').focus() })
+  await tap(B)
+  p = await plog()
+  check(p.menuEscape === 1 && p.jump === 1, `B in a pad's menu panel is its Escape (${p.menuEscape})`)
+  await pad.evaluate(() => { const m = document.getElementById('menu'); m.hidden = true; delete m.dataset.padMenu; document.activeElement?.blur() })
+
+  // The tool wheel (solid, every key its own): the d-pad steps it, A picks, and neither moves the body.
+  await pad.evaluate(() => window.__wheel(true))
+  await tap(DOWN)
+  await tap(UP)
+  await tap(A)
+  p = await plog()
+  check(p.wheel.join(' ') === 'ArrowDown ArrowUp Enter' && p.jump === 1, `the wheel hears the d-pad as arrows and A as Enter (${p.wheel.join(' ')})`)
+  await pad.evaluate(() => window.__wheel(false))
+
+  // The Make bar (a text mode): B is Escape to the line.
+  await pad.evaluate(() => window.__typing(true))
+  await tap(B)
+  p = await plog()
+  check(p.lineEscape === 1, `B with the Make bar open is Escape to its line (${p.lineEscape})`)
+  await pad.evaluate(() => window.__typing(false))
+
+  // A key on the keyboard makes the keyboard the device used last again.
+  await pad.keyboard.press('KeyZ')
+  p = await plog()
+  check(p.device === 'keys' && p.data === 'keys', `a key pressed: the keyboard is the device used last (${p.device})`)
 
   check(errors.length === 0, `no page errors (${errors.join('; ')})`)
 } finally {
