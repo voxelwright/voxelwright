@@ -32,6 +32,7 @@ import {
   summarizeSamples,
   writePlotArtifacts,
 } from './phone-memory.mjs'
+import { soakFaults } from './soak-faults.mjs'
 
 export { BUDGET }
 
@@ -1065,6 +1066,13 @@ export async function runDriveSoak(options = {}) {
       verdict.ok = false
     } else {
       console.log(`  ok   car drove ${(droveM / 1000).toFixed(2)} km (avg ${driveStats?.avgKmh ?? 0} km/h, top ${driveStats?.maxKmh ?? 0} km/h) across ${(driveStats?.districtsVisited ?? []).length} district(s): ${(driveStats?.districtsVisited ?? []).join(', ')}`)
+    }
+
+    // Nothing the recorder filed is a fault by itself (#370, soak-faults.mjs): no body asleep with nothing under it.
+    const faults = soakFaults(recorded.anomaliesByKind)
+    if (!faults.ok) {
+      verdict.failures.push(...faults.failures)
+      verdict.ok = false
     }
 
     return { ok: verdict.ok, failures: verdict.failures, summary, outDir }

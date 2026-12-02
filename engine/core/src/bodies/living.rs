@@ -25,7 +25,7 @@ const HILL: f32 = 0.15;
 /// How many times a step the feet grip, all together each time.
 const GRIPS: usize = 4;
 /// Seconds a living thing lies quiet, told nothing, before it sleeps: it is then not stepped until something stirs it.
-const QUIET: f32 = 1.0;
+pub(super) const QUIET: f32 = 1.0;
 /// Which way a thing faces in its own cells.
 const FRONTS: [V; 4] = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
 
@@ -198,8 +198,8 @@ pub struct Live {
     pub aloft: bool,
     /// How many feet are on the ground.
     pub on: u32,
-    /// Seconds it has been quiet, and whether a blast has reached it.
-    quiet: f32,
+    /// Seconds it has been quiet (counted and read in sleep.rs), and whether a blast has reached it.
+    pub(super) quiet: f32,
     pub(super) hurt: bool,
     /// How much of the world's pull it feels: 1 as everything, less to fall slowly, none to hang where it is.
     pub fall: f32,
@@ -634,7 +634,20 @@ impl Live {
     }
 
     /// Whether it is told nothing and has nothing left to do.
-    fn idle(&self) -> bool {
+    /// Where each of its feet looks for the ground as its body now lies: from where, which way, and how far. For
+    /// asking what is under a living thing that sleeps (`Bodies::asleep_unsupported`); its motor asks for itself.
+    pub(super) fn foot_rays(&self, b: &Body) -> Vec<(V, V, f32)> {
+        let down = turn(b.rot, [0.0, -1.0, 0.0]);
+        self.feet.iter().map(|f| (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, f.reach)).collect()
+    }
+
+    /// Whether it needs nothing under it: it flies and is in the air, where its motor holds it (a broom left
+    /// hanging), or it feels none of the world's pull (`fall`).
+    pub(super) fn holds_itself_up(&self) -> bool {
+        ((self.lift > 0.0 || self.hover > 0.0) && self.aloft) || self.fall == 0.0
+    }
+
+    pub(super) fn idle(&self) -> bool {
         (self.heard >= HOLD || (self.go == 0.0 && self.turn == 0.0 && self.rise == 0.0 && self.side == 0.0 && !self.boost_ask)) && !self.hop && self.rolling == 0.0 && self.launch_timer <= 0.0
     }
 
@@ -1469,37 +1482,27 @@ impl Bodies {
     /// Every living thing that is awake is moved by its motor.
     pub(super) fn motors(&mut self, h: f32) {
         for i in 0..self.list.len() {
-            if self.list[i].asleep {
-                continue;
-            }
-            let Some(mut live) = self.list[i].live.take() else { continue };
-            live.step(&mut self.list[i], &mut self.ground, self.origin, h);
-            live.was = self.list[i].vel;
-            self.list[i].live = Some(live);
+            self.motor_of(i, h);
         }
     }
 
-    /// A living thing that has lain quiet for a second, told nothing, sleeps: it is not stepped again until it is
-    /// told something, struck, or the world near it changes. Putting it down as cells would cut one that stands
-    /// askew along the world's cells each time, and a parked car would wear away.
-    pub(super) fn drowse(b: &mut Body, h: f32) {
-        let (slow, still) = (dot(b.vel, b.vel) < 2.25, dot(b.spin, b.spin) < 0.01);
-        let Some(live) = &mut b.live else { return };
-        live.quiet = if live.idle() && slow && still { live.quiet + h } else { 0.0 };
-        if live.quiet >= QUIET {
-            live.quiet = 0.0;
-            b.asleep = true;
-            b.vel = [0.0; 3];
-            b.spin = [0.0; 3];
+    /// One living thing's motor, if it is awake.
+    pub(super) fn motor_of(&mut self, i: usize, h: f32) {
+        if self.list[i].asleep {
+            return;
         }
+        let Some(mut live) = self.list[i].live.take() else { return };
+        live.step(&mut self.list[i], &mut self.ground, self.origin, h);
+        live.was = self.list[i].vel;
+        self.list[i].live = Some(live);
     }
 
     /// Wakes every sleeper whose reach touches a box of the world that has changed.
     pub(super) fn stir(&mut self, lo: [i32; 3], hi: [i32; 3]) {
         let (lo, hi) = (self.origin.corner(lo), self.origin.corner(hi));
         for b in &mut self.list {
-            if b.asleep && (0..3).all(|a| b.pos[a] + b.radius + 2.0 >= lo[a] && b.pos[a] - b.radius - 2.0 <= hi[a]) {
-                b.asleep = false;
+            if b.asleep && !b.ghostly() && (0..3).all(|a| b.pos[a] + b.radius + 2.0 >= lo[a] && b.pos[a] - b.radius - 2.0 <= hi[a]) {
+                b.rouse();
             }
         }
     }
@@ -1520,7 +1523,7 @@ impl Bodies {
             if b.live.as_ref().is_none_or(|live| live.ghost) || far > r * 3.0 + b.radius {
                 continue;
             }
-            b.asleep = false;
+            b.rouse();
             let push = (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0);
             b.vel = add(b.vel, scale(add(unit(away), [0.0, 0.35, 0.0]), push));
             b.spin = add(b.spin, scale(unit(cross([0.0, 1.0, 0.0], away)), (push * 0.05).min(4.0)));
@@ -1584,7 +1587,7 @@ impl Bodies {
         let front = turn(rot, FRONTS[live.front as usize]);
         live.heading = front[2].atan2(front[0]);
         off_the_wheels(b);
-        b.asleep = false;
+        b.rouse();
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
         if b.live.as_ref().unwrap().rides() {
             let mut live = b.live.take().unwrap();
@@ -1616,7 +1619,7 @@ impl Bodies {
         };
         let detached = live.apply_impact(&self.list[idx], world_point, world_normal, impact_speed, push);
         if !detached.is_empty() {
-            self.list[idx].asleep = false;
+            self.list[idx].rouse();
         }
         self.list[idx].live = Some(live);
         detached
@@ -1685,7 +1688,7 @@ impl Bodies {
         }
         live.hop |= jump;
         if !live.idle() {
-            b.asleep = false;
+            b.rouse();
         }
         true
     }
@@ -1705,7 +1708,7 @@ impl Bodies {
             live.surface_grip = if surface_grip > 0.0 { surface_grip.clamp(0.3, 1.5) } else { 0.0 };
         }
         if live.boost_ask {
-            b.asleep = false;
+            b.rouse();
         }
         true
     }
@@ -1723,15 +1726,23 @@ impl Bodies {
         let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
         // It is somewhere else now: what is asked of where bodies are is asked afresh (#335).
         self.broadphase_stale = true;
-        let b = &mut self.list[at];
-        (b.pos, b.rot, b.vel, b.spin, b.asleep) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3], false);
-        if b.live.as_ref().unwrap().ghost {
-            // A ghost sleeps where it is put, its points turned as it now stands for whatever comes at it.
+        if self.list[at].ghostly() {
+            // A ghost waits where it is put, its points turned as it now stands for whatever comes at it. What
+            // slept on it where it was, and what sleeps where it now is, are woken before the next step (sleep.rs).
+            let b = &mut self.list[at];
+            let from = b.aabb();
+            (b.pos, b.rot) = (pos, rot.map(|v| v / long));
             let rot = b.rot;
             b.turned = b.points.iter().map(|&p| turn(rot, p)).collect();
-            b.asleep = true;
+            b.lie_as_a_ghost();
+            self.moved(at, from);
             return true;
         }
+        // What slept with it, or on it, where it was is woken: it is gone from there.
+        self.lets_go(at);
+        let b = &mut self.list[at];
+        b.rouse();
+        (b.pos, b.rot, b.vel, b.spin) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3]);
         let front = turn(b.rot, FRONTS[b.live.as_ref().unwrap().front as usize]);
         let live = b.live.as_mut().unwrap();
         live.heading = front[2].atan2(front[0]);
@@ -1784,7 +1795,7 @@ impl Bodies {
         (live.figure, live.ghost) = (true, true);
         body.live = Some(Box::new(live));
         body.turned = body.points.clone();
-        body.asleep = true;
+        body.lie_as_a_ghost();
         self.list.push(body);
         self.spawned = self.next - 1;
         self.spawned
@@ -1796,10 +1807,9 @@ impl Bodies {
         if speed.iter().any(|v| !v.is_finite()) {
             return false;
         }
+        b.rouse();
         b.vel = add(b.vel, speed.map(|v| v.clamp(-2000.0, 2000.0)));
-        b.asleep = false;
         if let Some(live) = &mut b.live {
-            live.quiet = 0.0;
             // Carried by it for a third of a second: legs that stopped it at once made a blow a twitch.
             live.reel = 0.35;
         }
@@ -1821,8 +1831,7 @@ impl Bodies {
         live.heard = 0.0;
         live.hop |= jump;
         if !live.idle() || turned {
-            live.quiet = 0.0;
-            b.asleep = false;
+            b.rouse();
         }
         true
     }
@@ -1830,10 +1839,10 @@ impl Bodies {
     /// Takes a living thing out of the world at once, leaving nothing: someone's body when they go.
     pub fn vanish(&mut self, id: u32) -> bool {
         let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
-        let body = self.list.swap_remove(at);
-        // What burned on it or was joined to it is let go, and where bodies are is asked afresh (#335).
+        // What slept with it or on it wakes (sleep.rs); what burned on it or was joined to it is let go; and where
+        // bodies are is asked afresh (#335).
+        let body = self.take_out(at, false);
         self.detach_removed_body(body.id);
-        self.broadphase_stale = true;
         // Told as a body that is no more, with nothing born of it.
         self.record(BROKE, &[body.id]);
         true
@@ -1847,7 +1856,7 @@ impl Bodies {
         }
         let live = b.live.as_mut().unwrap();
         (live.fall, live.climb) = (fall.clamp(0.0, 3.0), climb.clamp(0.0, 100_000.0));
-        b.asleep = false;
+        b.rouse();
         true
     }
 
@@ -1872,7 +1881,7 @@ impl Bodies {
         };
         let live = b.live.as_mut().unwrap();
         (live.base, live.frame, live.cling, live.turning) = (base, base, cling, 0);
-        b.asleep = false;
+        b.rouse();
         true
     }
 
@@ -1880,7 +1889,7 @@ impl Bodies {
     pub fn end(&mut self, id: u32) -> bool {
         let Some(b) = self.living(id) else { return false };
         b.live = None;
-        b.asleep = false;
+        b.rouse();
         true
     }
 

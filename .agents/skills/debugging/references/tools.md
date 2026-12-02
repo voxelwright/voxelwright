@@ -13,11 +13,11 @@ throttled watchers, never a soak.
 - **A keyframe** holds the clock, mode (`flying`, `foot`, `riding`), pose in **metres**, held keys and the touch
   stick, the ridden car (speed, gear, slip, surface, dents), perf (`frameMs`, `gpuMs`, `cpuMs`, `workCpuMs`,
   `presentWaitMs`, `scale`, pool use, body counts), up to 24 nearby cars in **cells**, and `streetRng`.
-- **23 anomaly kinds** (`AnomalyKind`): `runtime_error`, `gpu_fault`, `worker_lost`, `nan_state`,
+- **24 anomaly kinds** (`AnomalyKind`): `runtime_error`, `gpu_fault`, `worker_lost`, `nan_state`,
   `player_stuck`, `fell_under_ground`, `inside_solid`, `vehicle_overlap`, `vehicle_stuck`, `vehicle_in_solid`,
   `vehicle_flipped`, `vehicle_ground_glitch`, `physics_explosion`, `pool_exhausted`, `tile_load_failure`,
   `frame_stall`, `console_error`, `hud_overlap`, `hud_safe_area`, `pedestrian_glitch`, `input_lockup`,
-  `memory_pressure`, `unclean_exit`. Each has a threshold and a per-key cooldown in `checkAnomalies`,
+  `memory_pressure`, `asleep_unsupported`, `unclean_exit`. Each has a threshold and a per-key cooldown in `checkAnomalies`,
   `checkVehiclesFast` (10 Hz), `detectPedestrianGlitches` (1 Hz), `auditHudLayout` (0.5 Hz) or `checkMemory`
   (0.2 Hz). Examples: `frame_stall` is a gap over `STALL_MS = 150`; `physics_explosion` is a ridden car above
   1100 cells/s or jumping 200 cells in under 0.25 s.

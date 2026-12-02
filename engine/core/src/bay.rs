@@ -21,6 +21,8 @@ thread_local! {
     static PACKS: RefCell<Vec<Pack>> = const { RefCell::new(Vec::new()) };
     static PACK_GEN: Cell<u32> = const { Cell::new(1) };
     static ROOM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// The pack `load` last took, until it is asked after (`came`): where its columns start and end, and its `gstep`.
+    static CAME: Cell<Option<([i32; 2], [i32; 2], i32)>> = const { Cell::new(None) };
     static HEROES: RefCell<Vec<Hero>> = const { RefCell::new(Vec::new()) };
     static LANDMARKS: Cell<bool> = const { Cell::new(true) };
     static MARKS: RefCell<Marks> = RefCell::new(Marks::default());
@@ -682,6 +684,15 @@ pub fn on() -> bool {
     ON.get()
 }
 
+/// Whether a fine (`gstep < least_step(16)`) pack is currently loaded for column `(x, z)`.
+/// When `on()` is true and this is false, `solid_single` at `(x, z)` reads either a coarse fallback
+/// pack or the unloaded seabed (`BED`), not the 10 cm world a sleeper came to rest on.
+#[inline]
+pub fn has_fine_pack(x: i32, z: i32) -> bool {
+    let coarse = least_step(16);
+    PACKS.with_borrow(|packs| packs.iter().any(|p| p.gstep < coarse && p.holds(x, z)))
+}
+
 /// No sample: nothing stands here.
 const NONE: i16 = i16::MIN;
 /// The ground where no pack reaches, and under water: three metres down.
@@ -826,6 +837,8 @@ pub fn load() -> i32 {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         p.retain(|q| (q.gx0, q.gz0, q.gstep) != (pack.gx0, pack.gz0, pack.gstep));
         let added_key = (pack.gx0, pack.gz0, pack.gstep);
+        let wide = (pack.gw - 1) * pack.gstep;
+        CAME.set(Some(([pack.gx0, pack.gz0], [pack.gx0 + wide, pack.gz0 + wide], pack.gstep)));
         let is_fine = pack.tstep > 0 && pack.tstep <= 10 && !pack.class.is_empty();
         p.push(pack);
         // The finest first: where two packs cover a place, the one that knows it best answers.
@@ -838,6 +851,12 @@ pub fn load() -> i32 {
     ON.set(true);
     bump_gen();
     held
+}
+
+/// The pack `load` last took, once: the columns it holds (from, and up to but not at) and how far apart its samples
+/// are. For whoever must know that the ground there is now known better (lib.rs `bay_load`, #370): what sleeps there.
+pub fn came() -> Option<([i32; 2], [i32; 2], i32)> {
+    CAME.take()
 }
 
 /// Number of packs currently held and their approximate heap footprint in bytes (#255 diagnostics).

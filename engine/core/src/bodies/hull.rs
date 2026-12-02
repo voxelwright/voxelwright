@@ -366,8 +366,11 @@ impl Bodies {
                 (least >= INSIDE && ahead > 0.0).then(|| (k, mine.reach(way) + theirs.reach(way) - ahead + 0.5))
             });
             let Some((k, by)) = next else { return };
+            // What sleeps on it, or with it, is let go of first: as a world started again leaves them, of no island,
+            // a plank slept on in the air where its roof had been (#424 review).
+            self.lets_go(k);
             self.along(k, scale(way, by));
-            self.list[k].asleep = false;
+            self.list[k].rouse();
             shoved.push(k);
             last = k;
         }
