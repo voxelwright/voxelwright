@@ -94,7 +94,7 @@ const FAR = 100000.0;
 }
 `
 
-export interface Style { /** Its ground and its letters, CSS colours; a second ground makes it a wash from the first, left to right. */ ground: string; ink: string; ground2?: string; /** Lit of itself (a screen), or by the day (cloth). */ glows: boolean; /** Cloth: the least light it has, 0 to 1, as a lamp on it gives by night. */ least?: number; /** Lit of itself: how much of a screen's glow by night it has (1 where not said), and how bright it is by night for its brightness by day (1). */ glow?: number; dim?: number }
+export interface Style { /** Its ground and its letters, CSS colours; a second ground makes it a wash from the first, left to right. */ ground: string; ink: string; ground2?: string; /** Lit of itself (a screen), or by the day (cloth). */ glows: boolean; /** Cloth: the least light it has, 0 to 1, as a lamp on it gives by night. */ least?: number; /** Lit of itself: how much of a screen's glow by night it has (1 where not said), how bright it is by night (dim, 1) and by day (day, 1). */ glow?: number; dim?: number; day?: number }
 export interface Screen {
   /** Its middle in the world's cells, and half its width and half its height as vectors: read every frame. */
   at: [number, number, number]
@@ -105,6 +105,8 @@ export interface Screen {
   hidden: boolean
   /** Its own light off: lit only as the day lights cloth, and no glow by night (the eggs' pictures on the windows, eggs.ts). */
   unlit: boolean
+  /** Nearest-neighbour sampling for hinted pixel-art faces (logos.ts `art`), so 1 px strokes do not blur into their halo. */
+  crisp: boolean
   /** How far it waves, cells (a banner). */
   wave: number
   /** Extra depth bias towards the eye, cells: clears coarse marched voxels of the board itself when shown from far. */
@@ -153,11 +155,12 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
   })
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+  const nearest = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
   // Where there is no far model: a depth that says nothing was drawn.
   const nothing = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
   { const enc = device.createCommandEncoder(); enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: nothing.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end(); device.queue.submit([enc.finish()]) }
   const none = nothing.createView()
-  interface Held extends Screen { uniforms: GPUBuffer; bind(faced: GPUTextureView): GPUBindGroup; tiles: [number, number]; both: boolean; leds: [number, number]; style: Style; tick(): void }
+  interface Held extends Screen { uniforms: GPUBuffer; bind(faced: GPUTextureView, crisp: boolean): GPUBindGroup; tiles: [number, number]; both: boolean; leds: [number, number]; style: Style; tick(): void }
   const live = new Set<Held>()
   return {
     get count() { return live.size },
@@ -165,8 +168,8 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       const texture = device.createTexture({ size: pixels, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
       const uniforms = device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const pictured = texture.createView()
-      let bound: { faced: GPUTextureView; group: GPUBindGroup } | null = null
-      const bind = (faced: GPUTextureView) => (bound?.faced === faced ? bound : (bound = { faced, group: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: pictured }, { binding: 2, resource: sampler }, { binding: 3, resource: faced }] }) })).group
+      let bound: { faced: GPUTextureView; crisp: boolean; group: GPUBindGroup } | null = null
+      const bind = (faced: GPUTextureView, crisp: boolean) => (bound?.faced === faced && bound.crisp === crisp ? bound : (bound = { faced, crisp, group: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: pictured }, { binding: 2, resource: crisp ? nearest : sampler }, { binding: 3, resource: faced }] }) })).group
       const paper = new OffscreenCanvas(pixels[0], pixels[1]), pen = paper.getContext('2d')!
       const sent = () => device.queue.copyExternalImageToTexture({ source: paper }, { texture }, pixels)
       /** A picture laid over the whole of it, cut to fit and not squeezed. */
@@ -198,7 +201,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       }
       let video: HTMLVideoElement | null = null, frame = -1, asked = 0, showing = { kind: 'nothing', ready: false }
       const held: Held = {
-        at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, wave: 0, push: 0, aspect: 0, bend: [0, 0, 0], twist: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
+        at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, crisp: false, wave: 0, push: 0, aspect: 0, bend: [0, 0, 0], twist: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
         get showing() { return showing },
         show(content) {
           const mine = ++asked
@@ -241,12 +244,12 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         if (s.hidden || !s.mask) continue
         const from = [s.at[0] - view.eye[0], s.at[1] - view.eye[1], s.at[2] - view.eye[2]], far = Math.hypot(from[0], from[1], from[2])
         const glows = s.style.glows && !s.unlit
-        f.set([...view.right, view.tanHalf, ...view.up, to.size[0] / to.size[1], ...view.forward, time, ...from, glows ? 0.94 * (1 - (1 - (s.style.dim ?? 1)) * (1 - day)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull)), ...s.hu, s.wave, ...s.hv, s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : 0])
+        f.set([...view.right, view.tanHalf, ...view.up, to.size[0] / to.size[1], ...view.forward, time, ...from, glows ? 0.94 * (day * (s.style.day ?? 1) + (1 - day) * (s.style.dim ?? 1)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull)), ...s.hu, s.wave, ...s.hv, s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : 0])
         u.set([s.mask >>> 0, s.tiles[0], s.tiles[1], s.both ? 1 : 0], 24)
         // (By night a tenth of its light is over what a lit wall gives back: the last pass spreads that.)
         f.set([s.leds[0], s.leds[1], glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0, s.twist, s.bend[0], s.bend[1], s.bend[2], 0], 28)
         device.queue.writeBuffer(s.uniforms, 0, block.slice(0))
-        pass.setBindGroup(0, s.bind(faced ?? none))
+        pass.setBindGroup(0, s.bind(faced ?? none, s.crisp))
         pass.draw((SEGMENTS + 1) * 2)
       }
       pass.end()

@@ -109,8 +109,8 @@ export function detectCarPlayProfile(
   const hasCabin = parts.some((p, i) => i > 0 && p.per >= 8)
   if (!hasCabin) return null
   const n = (thing.name ?? '').toLowerCase()
-  if (/\b(suv|richter|bmw|x3)\b/.test(n)) return 'suv'
-  if (/\b(saloon|marconi|tesla|model\s*3|sedan)\b/.test(n)) return 'saloon'
+  if (/\b(suv|richter)\b/.test(n)) return 'suv'
+  if (/\b(saloon|marconi|sedan)\b/.test(n)) return 'saloon'
   // Geometry fallback for future renamed kept cabins with 1.25 cm interiors: SUV is taller (16 vs 14 cells, eye y ~11 vs ~9.8).
   if (thing.size[1] >= 15 || (thing.eye && thing.eye[1] >= 10.4)) return 'suv'
   return 'saloon'
@@ -173,7 +173,7 @@ export function computeCarPlayScreenLocal(
   let pixels: readonly [number, number]
 
   if (profile === 'saloon') {
-    // Marconi 3 / Tesla Model 3: 12 deg lean, bezel front a = +0.012 m, screen proud at a = +0.0145 m.
+    // Marconi 3: 12 deg lean, bezel front a = +0.012 m, screen proud at a = +0.0145 m.
     leanRad = (12 * Math.PI) / 180
     const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
     const sx0 = xf - 0.02
@@ -187,7 +187,7 @@ export function computeCarPlayScreenLocal(
     halfHM = sh - 0.014 // 0.101 m -> 0.202 m tall
     pixels = SALOON_PIXELS
   } else {
-    // Richter K3 / BMW X3: 14 deg lean, bezel front a = +0.010 m, screen proud at a = +0.0125 m.
+    // Richter K3: 14 deg lean, bezel front a = +0.010 m, screen proud at a = +0.0125 m.
     leanRad = (14 * Math.PI) / 180
     const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
     const dx0 = xf + 0.05
