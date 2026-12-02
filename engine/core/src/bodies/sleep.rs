@@ -34,6 +34,9 @@ use super::*;
 const UP: f32 = 0.5;
 /// How many bodies under it a body keeps the names of. Of more, the rest are not counted as holding it.
 const ON: usize = 4;
+/// Maximum hops/bodies walked along `Hold::on` / `Hold::beside` chains in `lies`, `lets_go`, and `propagate_wakes`
+/// (#477): bounds every transitive walk with fixed stack storage and no per-call allocation.
+const CHAIN_CAP: usize = 32;
 /// What hangs on a joint is at rest when it has been slower than this (cells and radians a second) for `HUNG_FOR`
 /// seconds. At the end of a swing it is slow too, but not for long: a weight let go `a` radians off hanging
 /// straight gathers `G sin a` a second, and is under `HUNG_SPEED` for `2 HUNG_SPEED / (G sin a)` seconds, a second
@@ -160,13 +163,60 @@ impl Bodies {
         }
     }
 
-    /// Wakes a body and everything that sleeps with it.
+    /// Wakes a body and everything that sleeps with it, and transitively what sleeps on or leaning against them
+    /// (bounded by `CHAIN_CAP`, no allocation). Note: rouses `idx` even if it is a ghost, because `step()` relies on
+    /// `b.asleep = false` on a struck ghost to zero its velocity and emit `TOOK` (`bodies.rs`).
     pub(super) fn wake_body_and_island(&mut self, idx: usize) {
-        let Some(b) = self.list.get_mut(idx) else { return };
-        let id = b.island_id;
-        b.rouse();
-        b.island_id = 0;
-        self.wake_island_id(id);
+        let Some(b) = self.list.get(idx) else { return };
+        let (was_asleep, id, island) = (b.asleep, b.id, b.island_id);
+        self.list[idx].rouse();
+        self.list[idx].island_id = 0;
+        if !(was_asleep || island != 0) {
+            return;
+        }
+        let mut queue = [0u32; CHAIN_CAP];
+        let mut tail = 0usize;
+        push_id(&mut queue, &mut tail, id);
+        if island != 0 {
+            for other in &mut self.list {
+                if other.island_id == island {
+                    other.rouse();
+                    other.island_id = 0;
+                    push_id(&mut queue, &mut tail, other.id);
+                }
+            }
+        }
+        self.wake_against(&mut queue, tail);
+    }
+
+    /// Wakes every non-ghost sleeper that rests or leans against any body id in `queue[..tail]`, cascading through
+    /// islands and further `Hold::on` / `Hold::beside` links up to `CHAIN_CAP` bodies (zero allocation).
+    fn wake_against(&mut self, queue: &mut [u32; CHAIN_CAP], mut tail: usize) {
+        let mut head = 0usize;
+        while head < tail {
+            let gone = queue[head];
+            head += 1;
+            let mut k = 0;
+            while k < self.list.len() {
+                if self.list[k].asleep && !self.list[k].ghostly() && self.list[k].hold.is_against(gone) {
+                    let kid = self.list[k].id;
+                    let island = self.list[k].island_id;
+                    self.list[k].rouse();
+                    self.list[k].island_id = 0;
+                    push_id(queue, &mut tail, kid);
+                    if island != 0 {
+                        for other in &mut self.list {
+                            if other.island_id == island {
+                                other.rouse();
+                                other.island_id = 0;
+                                push_id(queue, &mut tail, other.id);
+                            }
+                        }
+                    }
+                }
+                k += 1;
+            }
+        }
     }
 
     /// Wakes a body by id, and everything that sleeps with it.
@@ -180,18 +230,51 @@ impl Bodies {
     }
 
     /// Whatever woke one of an island that sleeps (`rouse`: something told it, struck it, cut it) wakes the rest of
-    /// it, before the step runs.
+    /// it, and anything sleeping on or leaning against an awake body, before the step runs.
     pub(super) fn propagate_wakes(&mut self) {
-        let mut woken: Vec<u32> = Vec::new();
+        let mut woken = [0u32; CHAIN_CAP];
+        let mut wn = 0usize;
         for b in &mut self.list {
             if !b.asleep && b.island_id != 0 {
-                woken.push(b.island_id);
+                if wn < CHAIN_CAP && !woken[..wn].contains(&b.island_id) {
+                    woken[wn] = b.island_id;
+                    wn += 1;
+                }
                 b.island_id = 0;
                 b.still = 0.0;
             }
         }
-        for id in woken {
+        for &id in &woken[..wn] {
             self.wake_island_id(id);
+        }
+        // Also cascade to sleepers whose `Hold::on` or `Hold::beside` names an awake body (e.g. a restored stack
+        // whose `island_id` is 0 when its bottom is kicked or driven).
+        let any_awake = self.list.iter().any(|b| !b.asleep && !b.ghostly());
+        let any_propped_sleeper = any_awake && self.list.iter().any(|b| b.asleep && !b.ghostly() && (b.hold.on[0] != 0 || b.hold.beside[0] != 0));
+        if !any_propped_sleeper {
+            return;
+        }
+        self.index();
+        for _ in 0..CHAIN_CAP {
+            let mut woke_any = false;
+            for k in 0..self.list.len() {
+                if !self.list[k].asleep || self.list[k].ghostly() {
+                    continue;
+                }
+                let on_awake = self.list[k].hold.on.iter().chain(&self.list[k].hold.beside).any(|&id| {
+                    id != 0 && self.id_to_idx.get(&id).is_some_and(|&u| !self.list[u].asleep && !self.list[u].ghostly())
+                });
+                if on_awake {
+                    let island = self.list[k].island_id;
+                    self.list[k].rouse();
+                    self.list[k].island_id = 0;
+                    self.wake_island_id(island);
+                    woke_any = true;
+                }
+            }
+            if !woke_any {
+                break;
+            }
         }
     }
 
@@ -281,24 +364,32 @@ impl Bodies {
         }
     }
 
-    /// Before a body is taken out of the world or put somewhere else: all that sleeps with it wakes, and whatever
-    /// sleeps on it or leaning against it. (Only on a sleeper or a ghost does anything sleep: what is awake keeps awake all it touches.)
+    /// Before a body is taken out of the world or put somewhere else: all that sleeps with it wakes, and transitively
+    /// whatever sleeps on it or leaning against it (up to `CHAIN_CAP` bodies, zero allocation). (Only on a sleeper or
+    /// a ghost does anything sleep: what is awake keeps awake all it touches.)
     pub(super) fn lets_go(&mut self, idx: usize) {
         let Some(b) = self.list.get(idx) else { return };
         if !(b.asleep || b.island_id != 0 || b.ghostly()) {
             return;
         }
-        let (id, ghost) = (b.id, b.ghostly());
+        let mut queue = [0u32; CHAIN_CAP];
+        let mut tail = 0usize;
+        let (first_id, ghost, island) = (b.id, b.ghostly(), b.island_id);
+        push_id(&mut queue, &mut tail, first_id);
         if !ghost {
-            self.wake_body_and_island(idx);
-        }
-        let mut k = 0;
-        while k < self.list.len() {
-            if self.list[k].asleep && self.list[k].hold.is_against(id) {
-                self.wake_body_and_island(k);
+            self.list[idx].rouse();
+            self.list[idx].island_id = 0;
+            if island != 0 {
+                for other in &mut self.list {
+                    if other.island_id == island {
+                        other.rouse();
+                        other.island_id = 0;
+                        push_id(&mut queue, &mut tail, other.id);
+                    }
+                }
             }
-            k += 1;
         }
+        self.wake_against(&mut queue, tail);
     }
 
     /// Takes a body out of the list: the one way out of it. What slept with it or on it is woken first. `in_order`
@@ -790,10 +881,43 @@ pub(crate) struct Watch {
 }
 
 /// Whether a loose piece lies on the world and on nothing that may move off, and leans against nothing that may:
-/// only then is it put down as cells. One end on the road and the other on a car's bonnet, or up against its side,
-/// it is not.
+/// only then is it put down as cells. Walks `Hold::on` and `Hold::beside` transitively up to `CHAIN_CAP` bodies
+/// with fixed stack storage (no recursion, no per-call allocation): a loose plank propped on another loose plank
+/// that rests on a parked car or movable crate is not baked into static world cells (#477).
 fn lies(list: &[Body], id_to_idx: &Map<u32, usize>, b: &Body, ties: &[(u32, u32, bool)]) -> bool {
-    b.hold.ground && !b.hold.on.iter().chain(&b.hold.beside).any(|&id| id != 0 && id_to_idx.get(&id).is_some_and(|&k| !list[k].loose(ties.iter().any(|t| t.0 == id || t.1 == id))))
+    if !b.hold.ground {
+        return false;
+    }
+    let mut queue = [0usize; CHAIN_CAP];
+    let mut seen = [0u32; CHAIN_CAP];
+    let (mut head, mut tail, mut seen_len) = (0usize, 0usize, 1usize);
+    seen[0] = b.id;
+    let mut cur_body = b;
+    loop {
+        for &id in cur_body.hold.on.iter().chain(&cur_body.hold.beside) {
+            if id == 0 {
+                continue;
+            }
+            let Some(&k) = id_to_idx.get(&id) else { continue };
+            if !list[k].loose(ties.iter().any(|t| t.0 == id || t.1 == id)) {
+                return false;
+            }
+            if !seen[..seen_len].contains(&id) {
+                if tail >= CHAIN_CAP || seen_len >= CHAIN_CAP {
+                    return false;
+                }
+                seen[seen_len] = id;
+                seen_len += 1;
+                queue[tail] = k;
+                tail += 1;
+            }
+        }
+        if head >= tail {
+            return true;
+        }
+        cur_body = &list[queue[head]];
+        head += 1;
+    }
 }
 
 /// Whether every corner of a box (places) stands over a column whose fine pack of the Bay is held, or the world is
@@ -813,6 +937,13 @@ fn keep(of: &mut [u32; ON], id: u32) {
     }
     if let Some(free) = of.iter_mut().find(|k| **k == 0) {
         *free = id;
+    }
+}
+
+fn push_id(queue: &mut [u32; CHAIN_CAP], tail: &mut usize, id: u32) {
+    if id != 0 && *tail < CHAIN_CAP && !queue[..*tail].contains(&id) {
+        queue[*tail] = id;
+        *tail += 1;
     }
 }
 

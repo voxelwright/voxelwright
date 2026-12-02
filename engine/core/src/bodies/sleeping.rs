@@ -1229,3 +1229,49 @@ fn someone_asleep_on_a_floor_that_goes_wakes() {
     steps(&mut bodies, 240);
     assert!(spot(&bodies, walker)[1] < (ROAD + 30) as f32, "the walkway gone, they come down (at {:.1})", spot(&bodies, walker)[1]);
 }
+
+/// Item 1 (#477): taking the bottom out of a three-high sleeping stack wakes both middle and top in the same step
+/// (even with `island_id == 0`, as after restore), and `lies()` walks past one hop so a loose plank propped on a
+/// loose plank on a movable crate is not baked into static world cells.
+#[test]
+fn a_three_high_stack_wakes_all_the_way_up_and_two_hop_debris_is_not_baked() {
+    // Part A: three-high restored stack, bottom removed (`take_out`) wakes middle and top immediately.
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let bottom = body(&mut bodies, [10, 6, 10], STEEL, [X, ROAD, Z]);
+    let middle = body(&mut bodies, [8, 6, 8], STEEL, [X + 1, ROAD + 6, Z + 1]);
+    let top = body(&mut bodies, [6, 6, 6], STEEL, [X + 2, ROAD + 12, Z + 2]);
+    for id in [bottom, middle, top] {
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    steps(&mut bodies, 480);
+    assert!([bottom, middle, top].iter().all(|&id| the(&bodies, id).asleep), "all three crates sleep in a stack");
+    for id in [bottom, middle, top] {
+        of(&mut bodies, id).island_id = 0;
+    }
+    let top_y = spot(&bodies, top)[1];
+    let idx = bodies.list.iter().position(|b| b.id == bottom).unwrap();
+    bodies.take_out(idx, false);
+    assert!(!the(&bodies, middle).asleep && !the(&bodies, top).asleep, "taking out the bottom wakes both middle (asleep: {}) and top (asleep: {}) immediately", the(&bodies, middle).asleep, the(&bodies, top).asleep);
+    steps(&mut bodies, 360);
+    assert!(spot(&bodies, top)[1] < top_y - 4.5, "the top crate came down (from {top_y:.2} to {:.2})", spot(&bodies, top)[1]);
+
+    // Part B: two-hop `lies()`: loose plank `lean` has one end on the road and the other on loose plank `mid`,
+    // which lies on a `persist_sleep` crate (something that may move off). Neither `mid` nor `lean` may bake.
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let base = body(&mut bodies, [10, 6, 10], STEEL, [X, ROAD, Z]);
+    of(&mut bodies, base).persist_sleep = true;
+    steps(&mut bodies, 300);
+    let mid = body(&mut bodies, [10, 2, 8], WOOD, [X, ROAD + 6, Z + 1]);
+    steps(&mut bodies, 300);
+    let lean = body(&mut bodies, [26, 1, 6], WOOD, [X + 6, ROAD + 10, Z + 2]);
+    steps(&mut bodies, 720);
+    assert!(has(&bodies, mid) && has(&bodies, lean), "two-hop loose plank stayed a body (mid: {}, lean: {}) rather than baking over a movable crate", has(&bodies, mid), has(&bodies, lean));
+    assert!(the(&bodies, lean).asleep && the(&bodies, mid).asleep && the(&bodies, base).asleep, "the base, mid plank, and leaning plank sleep together");
+    let base_idx = bodies.list.iter().position(|b| b.id == base).unwrap();
+    bodies.take_out(base_idx, false);
+    assert!(!the(&bodies, mid).asleep && !the(&bodies, lean).asleep, "removing base wakes both mid and lean");
+    steps(&mut bodies, 480);
+    assert!(!any_solid(&mut bodies, [X - 4, ROAD + 3, Z - 4], [X + 40, ROAD + 20, Z + 14]), "base gone, nothing of mid or lean was baked above the road");
+}
