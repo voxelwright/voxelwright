@@ -57,10 +57,12 @@ export function survey(c, at, within, n = 9) {
   for (;;) { const step = work.next(); if (step.done) return step.value }
 }
 /** `survey`, a row at a time (a column costs up to a millisecond: what stands on it is read from the world's cells, a sector each). */
-export function* surveying(c, [x, z], within, n = 9) {
+export function* surveying(coreOrGetter, [x, z], within, n = 9) {
+  const getCore = typeof coreOrGetter === 'function' ? coreOrGetter : () => coreOrGetter
   const h = [], of = [], up = [], made = {}, step = (within * 2) / (n - 1)
   let low = Infinity, high = -Infinity, water = 0, clear = 0
   for (let j = 0; j < n; j++) {
+    const c = getCore()
     const hs = [], ups = []
     let letters = ''
     for (let i = 0; i < n; i++) {
@@ -75,7 +77,7 @@ export function* surveying(c, [x, z], within, n = 9) {
     h.push(hs); of.push(letters); up.push(ups)
     yield
   }
-  const land = n * n - water
+  const c = getCore(), land = n * n - water
   return { at: [Math.round(x), Math.max(SEA + 1, column(c, Math.round(x), Math.round(z)).h), Math.round(z)], within, step: Math.round(step), low: land ? low : SEA + 1, high: land ? high : SEA + 1, water: Number((water / (n * n)).toFixed(2)), clear: Number((clear / (n * n)).toFixed(2)), town: TOWN[c.paving_at(Math.round(x), Math.round(z)) % 8] ?? null, most: Object.entries(made).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'water', h, of, up }
 }
 
@@ -117,7 +119,8 @@ export function find(c, want) {
   for (;;) { const step = search.next(); if (step.done) return step.value }
 }
 /** `find`, a little at a time: it yields between places looked at closely, so whoever runs it may do other work between (the world's process does). */
-export function* finding(c, { land, near, room = 300, flat, within = 200_000, of }) {
+export function* finding(coreOrGetter, { land, near, room = 300, flat, within = 200_000, of }) {
+  const getCore = typeof coreOrGetter === 'function' ? coreOrGetter : () => coreOrGetter
   const base = Math.max(300, Math.min(1500, room)), most = flat ?? Math.max(10, Math.round(room / (land === 'high' || land === 'rock' ? 1 : land === 'shore' ? 3 : 6)))
   let tries = 0, looks = 0
   const close = function* (x, z, shore) {
@@ -125,22 +128,22 @@ export function* finding(c, { land, near, room = 300, flat, within = 200_000, of
     const round = [[x, z]]
     for (const [r, n] of [[room / 2, 8], [room, 12]]) for (let k = 0; k < n; k++) { const a = (k / n) * Math.PI * 2; round.push([Math.round(x + Math.sin(a) * r), Math.round(z - Math.cos(a) * r)]) }
     // First what the land's own rule says, which is quick: where the water is and how much the ground rises.
-    const dry = []
+    const c0 = getCore(), dry = []
     for (const [px, pz] of round) {
-      const wet = c.ground_at(px, pz) < SEA
+      const wet = c0.ground_at(px, pz) < SEA
       if (land === 'water') { if (!wet) return null; continue }
       // A shore's far side is the sea: water there is what was asked for.
       if (wet) { if (shore && (px !== x || pz !== z)) continue; return null }
-      const h = c.feet_at(px, pz)
+      const h = c0.feet_at(px, pz)
       if (h < low) low = h
       if (h > high) high = h
       dry.push([px, pz])
     }
     if (land !== 'water' && high - low > most) return null
     // Then what stands there, from the world's cells: a sector is made for each column asked about.
-    for (const [px, pz] of dry) { if (column(c, px, pz).up) return null; yield }
-    const centre = column(c, x, z)
-    return { at: [x, Math.max(SEA + 1, centre.h), z], far: Math.round(Math.hypot(x - near[0], z - near[1])), room, rise: land === 'water' ? 0 : high - low, of: centre.of, town: TOWN[c.paving_at(x, z) % 8] ?? null, ...(shore ? { water: shore } : {}) }
+    for (const [px, pz] of dry) { if (column(getCore(), px, pz).up) return null; yield }
+    const c1 = getCore(), centre = column(c1, x, z)
+    return { at: [x, Math.max(SEA + 1, centre.h), z], far: Math.round(Math.hypot(x - near[0], z - near[1])), room, rise: land === 'water' ? 0 : high - low, of: centre.of, town: TOWN[c1.paving_at(x, z) % 8] ?? null, ...(shore ? { water: shore } : {}) }
   }
   // Ring by ring outwards, the rings further apart the further out: near, a place is not stepped over; far, the land changes by the kilometre.
   for (let r = 0, ring = 0; r <= within; ring++) {
@@ -148,7 +151,7 @@ export function* finding(c, { land, near, room = 300, flat, within = 200_000, of
     for (let k = 0; k < n; k++) {
       if (++tries > TRIES) return null
       if (tries % 400 === 0) yield
-      const a = (k / n) * Math.PI * 2 + turn, x = Math.round(near[0] + Math.sin(a) * r), z = Math.round(near[1] - Math.cos(a) * r), ok = is(c, land, x, z, of)
+      const a = (k / n) * Math.PI * 2 + turn, x = Math.round(near[0] + Math.sin(a) * r), z = Math.round(near[1] - Math.cos(a) * r), ok = is(getCore(), land, x, z, of)
       if (!ok) continue
       if (++looks > CLOSE_LOOKS) return null
       yield
@@ -190,7 +193,6 @@ export default ({ core, hear }) => {
         if (typeof w.id !== 'string' || !ID.test(w.id)) return wrong('a question about the ground has an id of the rule\'s own, to know its answer by: lower-case letters, digits and dashes, up to 24')
         let count = asked.get(rule.id)
         if (!count || now - count.since > 1000) asked.set(rule.id, count = { since: now, surveys: 0, finds: 0 })
-        const c = core()
         if (w.find !== undefined) {
           if (!LANDS.includes(w.find)) return wrong(`ground "${w.id}": find is one of ${LANDS.join(', ')}`)
           if (!spot(w.near)) return wrong(`ground "${w.id}": near is [x, z], where to look from`)
@@ -199,13 +201,13 @@ export default ({ core, hear }) => {
           if (w.within !== undefined && !num(w.within, 100, FAR_MOST)) return wrong(`within is how far to look: 100 to ${FAR_MOST} cells`)
           if (++count.finds > FINDS_A_SECOND) return wrong(`a rule looks for ground at most ${FINDS_A_SECOND === 1 ? 'once' : `${FINDS_A_SECOND} times`} a second: ask once and keep the answer in world.keep`)
           const near = [Math.round(w.near[0]), Math.round(w.near[w.near.length - 1])], room = Math.round(w.room ?? 300)
-          return queue(rule, wrong, { work: finding(c, { land: w.find, near, room, flat: w.flat, within: w.within }), told: (found) => found ? { ground: w.id, find: w.find, found: true, ...found } : { ground: w.id, find: w.find, found: false, why: `no ${w.find} with ${room} cells of clear ground${w.flat !== undefined ? ` rising ${w.flat} or less` : ''} was found within ${Math.round(w.within ?? 200_000)} cells of ${near}: ask for less room, more rise (flat), or another kind of ground` } })
+          return queue(rule, wrong, { work: finding(core, { land: w.find, near, room, flat: w.flat, within: w.within }), told: (found) => found ? { ground: w.id, find: w.find, found: true, ...found } : { ground: w.id, find: w.find, found: false, why: `no ${w.find} with ${room} cells of clear ground${w.flat !== undefined ? ` rising ${w.flat} or less` : ''} was found within ${Math.round(w.within ?? 200_000)} cells of ${near}: ask for less room, more rise (flat), or another kind of ground` } })
         }
         if (!spot(w.at)) return wrong(`ground "${w.id}": at is [x, z], the middle of the area to be told of (or find: a kind of ground, with near: [x, z])`)
         if (w.within !== undefined && !num(w.within, 10, WITHIN_MOST)) return wrong(`within is how far from at the area reaches: 10 to ${WITHIN_MOST} cells`)
         if (w.grid !== undefined && !(Number.isInteger(w.grid) && w.grid >= GRID[0] && w.grid <= GRID[1])) return wrong(`grid is how many columns a side are told: ${GRID[0]} to ${GRID[1]} (9 unless said)`)
         if (++count.surveys > SURVEYS_A_SECOND) return wrong(`a rule asks about the ground at most ${SURVEYS_A_SECOND} times a second: the land does not change, keep the answer`)
-        queue(rule, wrong, { work: surveying(c, [w.at[0], w.at[w.at.length - 1]], Math.round(w.within ?? 300), w.grid ?? 9), told: (land, failed) => land ? { ground: w.id, ...land } : { ground: w.id, failed: failed ?? 'the ground could not be read' } })
+        queue(rule, wrong, { work: surveying(core, [w.at[0], w.at[w.at.length - 1]], Math.round(w.within ?? 300), w.grid ?? 9), told: (land, failed) => land ? { ground: w.id, ...land } : { ground: w.id, failed: failed ?? 'the ground could not be read' } })
       },
     },
     dropped: (ruleId) => { asked.delete(ruleId); for (let i = jobs.length - 1; i >= 0; i--) if (jobs[i].rule === ruleId) jobs.splice(i, 1) },

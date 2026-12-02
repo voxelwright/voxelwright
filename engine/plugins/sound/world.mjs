@@ -46,6 +46,8 @@ export default ({ folk, living, tall, stand, pages, was }) => {
   }
   /** Who a sound is on: the rule's own actor by its name, anyone else as world.people names them. */
   const body = (rule, on) => (typeof on === 'string' && on.length <= 64 ? folk.get(`${rule.id}/${on}`) ?? folk.get(on) : undefined)
+  /** A living thing by full id or the rule's own short name (`${rule.id}-${on}`), as rules/things.mjs resolves it. */
+  const thingId = (rule, on) => (typeof on === 'string' && on.length <= 64 ? (living?.(on) ? on : living?.(`${rule.id}-${on}`) ? `${rule.id}-${on}` : null) : null)
   /** How hard, how big, how far: each left as it was if it is wrong, and the rule told. */
   const shape = (w, out, wrong) => {
     if (w.force !== undefined) { if (num(w.force, 0, 1)) out.force = Math.max(0.02, w.force); else wrong('force is 0 to 1') }
@@ -82,9 +84,9 @@ export default ({ folk, living, tall, stand, pages, was }) => {
     if (w.like !== undefined || w.patch !== undefined) { const reach = next.reach, same = JSON.stringify([next.like, next.patch]); if (!what(w, next, wrong)) return; if (had && same === JSON.stringify([next.like, next.patch])) next.reach = reach }
     else if (!had) return wrong(`a sound is like one of ${Object.keys(LIKES).join(', ')}, or has a patch of its own`)
     if (w.on !== undefined) {
-      const p = body(rule, w.on)
+      const p = body(rule, w.on), tid = p ? null : thingId(rule, w.on)
       if (p) next.on = p.by
-      else if (typeof w.on === 'string' && w.on.length <= 64 && living?.(w.on)) next.on = w.on
+      else if (tid) next.on = tid
       else return wrong(`nobody and no living thing called "${String(w.on).slice(0, 24)}" is there to sound on`)
     } else if (!had) return wrong('a sound that follows is on someone: on, an actor of this rule, an id of world.people, or the id of a thing that lives')
     shape(w, next, wrong)
@@ -115,11 +117,12 @@ export default ({ folk, living, tall, stand, pages, was }) => {
     if (w.stop !== undefined || w.every !== undefined) return wrong('stop and every are for a sound that follows: give it a name with as')
     const out = { force: 0.7, size: 1, hz: [], gap: 0, for: 0, reach: 10 }
     if (!what(w, out, wrong)) return
-    // Where: on someone, or at a place.
+    // Where: on someone, on a living thing, or at a place.
     if (w.on !== undefined) {
-      const p = body(rule, w.on)
-      if (!p) return wrong(`nobody called "${String(w.on).slice(0, 24)}" is there to sound on`)
-      out.at = [Math.round(p.at[0]), Math.round(p.at[1] + tall * 0.7), Math.round(p.at[2])]
+      const p = body(rule, w.on), tid = p ? null : thingId(rule, w.on), lat = tid ? living?.(tid) : null
+      if (p) out.at = [Math.round(p.at[0]), Math.round(p.at[1] + tall * 0.7), Math.round(p.at[2])]
+      else if (lat) out.at = [Math.round(lat[0]), Math.round(lat[1]), Math.round(lat[2])]
+      else return wrong(`nobody called "${String(w.on).slice(0, 24)}" is there to sound on`)
     } else if (Array.isArray(w.at) && (w.at.length === 2 || w.at.length === 3) && w.at.every((v) => num(v, -(2 ** 30), 2 ** 30))) {
       const x = Math.round(w.at[0]), z = Math.round(w.at[w.at.length - 1])
       out.at = [x, w.at.length === 3 ? Math.round(w.at[1]) : (stand(x, z) ?? 0) + Math.round(tall * 0.7), z]

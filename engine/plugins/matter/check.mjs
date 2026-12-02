@@ -4,9 +4,22 @@
 //   node plugins/matter/check.mjs
 import { guideFor } from '../../make/rules.mjs'
 import { until, world } from '../../test/plugkit.mjs'
+import matterPlugin from './world.mjs'
 
 const w = await world(), { check } = w
 try {
+  // Unit check (#410 item 15): dropping the rule that set a material weight resets it in the core.
+  {
+    const calls = []
+    const fakeCore = { material_weighs: (m, v) => { calls.push([m, v]); return v } }
+    const m = matterPlugin({ core: () => fakeCore })
+    m.does.matter({ id: 'heavy' }, { of: 'steel', weighs: 5 }, 0, () => {})
+    m.dropped('other')
+    const afterOther = calls.filter(([mat, v]) => mat === 12 && v === 0).length
+    m.dropped('heavy')
+    const afterOwner = calls.filter(([mat, v]) => mat === 12 && v === 0).length
+    check(afterOther === 0 && afterOwner === 1, `matter plugin resets material weight when its owning rule is dropped (afterOther=${afterOther}, afterOwner=${afterOwner})`)
+  }
   check(guideFor(await (await fetch(`${w.url}/world/`)).text()).includes('world.matter({of, weighs})'), 'a model writing rules is shown world.matter')
   const plugin = (await w.send('/plugins')).plugins.find((p) => p.name === 'matter')
   check(plugin && !plugin.error && plugin.does.includes('matter'), `the core this server runs has the table to set${plugin?.error ? `: ${plugin.error}` : ''}`)
