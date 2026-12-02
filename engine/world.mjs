@@ -532,7 +532,7 @@ function seat(m) {
   // A page's body may speak, and be told who and what is around it; everything else a body does here is a seat's.
   if (!p || (!p.seat && !['say', 'around', 'me'].includes(m.op))) return { error: 'nobody of that name has a body here: POST /world/join first' }
   p.last = now
-  if (m.op === 'leave') { folk.delete(m.by); p.gone = true; tell(p); lay(grasp.left(p)); return { left: true } }
+  if (m.op === 'leave') { folk.delete(m.by); p.gone = true; leaveHeld(p); tell(p); return { left: true } }
   if (m.op === 'walk') {
     if (p.down > simNow()) return { error: 'you are on the ground: wait a few seconds' }
     p.goal = [m.to[0], m.to[1]]; p.stopped = ''; p.path = undefined; p.noWay = undefined
@@ -973,12 +973,12 @@ setInterval(() => {
   if (driven.step(now)) nudged = true
   driven.watch(now)
   driven.carry(now)
-  for (const [by, a] of away) if (now - a.t > AWAY_KEPT * 1000) { away.delete(by); lay(grasp.left({ by, at: a.at })); body.say() }
+  for (const [by, a] of away) if (now - a.t > AWAY_KEPT * 1000) { away.delete(by); leaveHeld({ by, at: a.at }); body.say() }
   for (const p of folk.values()) {
     if (!p.rule && now - p.last > (p.seat ? SEAT_STAYS : PAGE_STAYS) * 1000) {
       folk.delete(p.by); p.gone = true
       // A seat is gone at once; a page is kept its place for a while (AWAY_KEPT).
-      if (p.seat) { tell(p); lay(grasp.left(p)) } else away.set(p.by, { t: now, at: p.at, look: p.look })
+      if (p.seat) { leaveHeld(p); tell(p) } else away.set(p.by, { t: now, at: p.at, look: p.look })
       continue
     }
     if (!p.seat) continue
@@ -1255,6 +1255,14 @@ const lay = (ask) => {
   nudged = true
   return ''
 }
+/** Puts down what a departing seat or expired page held (searching nearby clear room); if nowhere fits, clears their hand and tells the world the thing is gone so it is never stranded out of the world. */
+const leaveHeld = (p) => {
+  const ask = grasp.left(p)
+  if (!ask) return
+  if (!lay(ask)) return
+  const dropped = grasp.drop(p.by)
+  if (dropped) parentPort.postMessage({ echo: { by: 'the world', gone: dropped.thing } })
+}
 // What a person's body can do, and how fast the world goes (rules/bodies.mjs).
 const body = bodies({ folk, tell: (m) => parentPort.postMessage(m), limbs, shown: tell, seated: () => driven.seated(), kept: (by) => away.has(by) })
 does.set('person', body.person)
@@ -1496,7 +1504,12 @@ function handle(said) {
   if (social) return parentPort.postMessage({ id, ...handleSocial(social) })
   if (made) return syncMadeThingToCity(made, { emit: false, now: Date.now() })
   // A thing a world started again finds still held by nobody: put down where it was taken from.
-  if (settle) { const down = grasp.settle(settle.id, settle.rows, settle.at, settle.grain); if (down) { parentPort.postMessage({ echo: down }); edit(down.edit); nudged = true } return }
+  if (settle) {
+    const down = grasp.settle(settle.id, settle.rows, settle.at, settle.grain)
+    if (down) { parentPort.postMessage({ echo: down }); edit(down.edit); nudged = true }
+    else parentPort.postMessage({ echo: { by: 'the world', gone: settle.id } })
+    return
+  }
   // What the world's people remembered of talk when it last stopped.
   if (talked !== undefined) return minds.back(talked)
   if (called !== undefined) { realmIs = called && typeof called === 'object' ? called : null; town.at = 0; syncEnv(); direct(); return }

@@ -163,6 +163,52 @@ try {
   w2.postMessage({ ask: { by: 'bad', edit: [1, 1, 700, 701, 158, 4050, 8], release: null } })
   const whyCrash = await crashed
   check(!!whyCrash && echoes2.length === 0, `ask that throws during apply emits no echo before failing (err=${whyCrash.slice(0, 60)}, echoes=${echoes2.length})`)
+
+  // 8. Audit #451x#438: Seat leaving beside a wall places held thing whole nearby (instead of leaving it orphaned in a gone holder's hand),
+  //    and leaving in a completely unplaceable enclosure emits echo.gone so the thing is never stranded.
+  const wallSeat = await ask({ seat: { op: 'join', by: 'wall-leaver', at: [740, 4050] } })
+  check(!!wallSeat.you, `wall-leaver joined (${wallSeat.you?.at?.join(',') ?? wallSeat.error})`)
+  const [wx, wy, wz] = wallSeat.you.at
+  // Pick up crate-wall first (from nearby clear ground), then build a solid wall directly to +X of wall-leaver so a 5-wide crate centered at wx overlaps the wall.
+  const crateRows = []
+  for (let y = wy; y < wy + 3; y++) for (let z = wz - 1; z <= wz + 1; z++) crateRows.push(wx - 12, wx - 7, y, z, 10)
+  messages.length = 0
+  w.postMessage({ ask: { by: 'wall-leaver', hold: 'crate-wall', name: 'Wall Crate' }, rows: crateRows })
+  const heldWall = await until('crate-wall held', () => messages.find((m) => m.echo?.thing?.id === 'crate-wall' && m.echo.thing.held === 'wall-leaver'), 3000)
+  check(!!heldWall, 'wall-leaver holds crate-wall')
+  const sideWall = []
+  for (let y = wy; y < wy + 25; y++) for (let z = wz - 3; z <= wz + 3; z++) sideWall.push(wx + 1, wx + 5, y, z, 8)
+  w.postMessage({ ask: { by: 'test', edit: [1, sideWall.length / 5, ...sideWall], release: [wx + 3, wy + 26, wz] } })
+  await wait(200)
+  // Interactive put directly into the wall at [wx, wy, wz] is refused without truncating.
+  messages.length = 0
+  w.postMessage({ ask: { by: 'wall-leaver', put: true, at: [wx, wy, wz] } })
+  const refusedWallPut = await until('refused wall put', () => messages.find((m) => m.refused?.by === 'wall-leaver'), 3000)
+  check(!!refusedWallPut, `interactive put beside wall still refused (${refusedWallPut?.refused?.why ?? 'none'})`)
+  // Leaving beside the wall must place crate-wall back in the world nearby with all 9 rows intact!
+  messages.length = 0
+  await ask({ seat: { op: 'leave', by: 'wall-leaver' } })
+  const putOnLeave = await until('crate-wall put on leave', () => messages.find((m) => m.echo?.put === 'crate-wall' && m.echo.thing?.held === null), 3000)
+  check(!!putOnLeave && putOnLeave.echo.edit?.[1] === 9, `leaving beside wall puts crate-wall back in world whole (put=${!!putOnLeave}, rows=${putOnLeave?.echo?.edit?.[1]})`)
+
+  // Join seal-leaver, pick up a 25-tall pillar first, then place a wide ceiling slab at sy + 10 covering ±56 cells around them (and origin) so it cannot fit anywhere.
+  const sealSeat = await ask({ seat: { op: 'join', by: 'seal-leaver', at: [720, 4050] } })
+  check(!!sealSeat.you, `seal-leaver joined (${sealSeat.you?.at?.join(',') ?? sealSeat.error})`)
+  const [sx, sy, sz] = sealSeat.you.at
+  const pillarRows = []
+  for (let y = sy; y < sy + 25; y++) pillarRows.push(sx - 1, sx + 1, y, sz, 10)
+  messages.length = 0
+  w.postMessage({ ask: { by: 'seal-leaver', hold: 'pillar-sealed', name: 'Tall Pillar' }, rows: pillarRows })
+  const heldPillar = await until('pillar held', () => messages.find((m) => m.echo?.thing?.id === 'pillar-sealed' && m.echo.thing.held === 'seal-leaver'), 3000)
+  check(!!heldPillar, 'seal-leaver holds pillar-sealed')
+  const sealRows = []
+  for (let z = sz - 56; z <= sz + 56; z++) sealRows.push(sx - 56, sx + 56, sy + 10, z, 8)
+  w.postMessage({ replay: [1, sealRows.length / 5, ...sealRows] })
+  await wait(100)
+  messages.length = 0
+  await ask({ seat: { op: 'leave', by: 'seal-leaver' } })
+  const lostOnLeave = await until('pillar gone on leave', () => messages.find((m) => m.echo?.gone === 'pillar-sealed'), 3000)
+  check(!!lostOnLeave, `leaving with unplaceable held thing emits echo.gone instead of stranding it (gone=${lostOnLeave?.echo?.gone ?? 'none'})`)
 } finally {
   await w.terminate()
 }
