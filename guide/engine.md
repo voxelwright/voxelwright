@@ -130,9 +130,10 @@ npm ci
 npm run core        # build the core to page/core.wasm
 npm run check                 # cargo test, tsc, then page checks in Chrome
 node test/all.mjs --changed   # only the checks that cover your branch's changes
+node test/all.mjs --no-draw --ci  # pure-Node checks eligible for GPU-free CI
 ```
 
-`node test/bench.mjs` (in `engine/`) measures frame cost. Run it before and after a change to the march or the frame.
+`node test/bench.mjs` (in `engine/`) measures frame cost. Run it before and after a change to the march or the frame. When `core` fails solely on wall-clock timing assertions in `--lib`, `test/all.mjs` reruns those failed timing tests once alone with `--test-threads=1` (pinned to P-cores on hybrid Linux CPUs), then runs `--test '*'` and `--doc`, and notes the flake in the summary; any non-timing or logic failure stays red.
 
 Checks that draw share the machine's GPU through a renewable turn lease (`engine/test/kit.mjs`, checked by `node test/turns.mjs` in `engine/`). A holder renews its lease on a heartbeat (`ENGINE_TURN_LEASE`, default 120 s) and is bounded by a maximum turn length (`ENGINE_TURN_MAX`, default 3600 s; long checks such as `street` declare a longer `maxMs`). If a holder stops renewing or runs past its maximum, the next waiter atomically reclaims the turn, logs who held it, for how long and why, optionally signals the stale holder's child test browser (`ENGINE_TURN_KILL_BROWSER=0` disables), and the stale holder's own next lock call fails loudly (`assertTurn()`) rather than drawing concurrently.
 

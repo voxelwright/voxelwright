@@ -106,6 +106,7 @@ cd engine
 npm run check                     # every check: cargo test, tsc, then each check of the real page in Chrome
 npm run check -- --changed        # only the checks that cover what the branch changed against origin/main
 npm run check -- --changed --list # which checks cover the change, and why, without running them
+npm run check -- --no-draw --ci   # pure-Node checks eligible for GPU-free CI (skips Chrome, uv, and multi-minute checks)
 node test/all.mjs --only falls,blast
 npm run sf                        # the San Francisco realm from static files, its look, phone memory soaks and its loader
 npm run lobby                     # every check of playing in someone else's server
@@ -124,7 +125,7 @@ node scan.mjs --since 24h         # cluster recent feedback & session anomalies 
 node replay.mjs <bundle.json>     # deterministically replay a saved feedback or session bundle
 ```
 
-Iterate with `--changed`, then run everything once on the head you report. `test/changed.mjs` maps files to checks. Every module of the page comes in through `page/main.ts`, so a change there or in the core runs everything.
+Iterate with `--changed`, then run everything once on the head you report. `test/changed.mjs` maps files to checks. Every module of the page comes in through `page/main.ts`, so a change there or in the core runs everything. When `core` (`cargo test --release`) fails solely on wall-clock timing assertions in `--lib`, the runner reruns only those failed timing tests once alone with `--test-threads=1` (pinned to P-cores on hybrid Linux CPUs), then runs `--test '*'` and `--doc`, and notes the flake in its summary; any non-timing or logic failure stays red immediately.
 
 Checks that draw share the machine's one GPU through a renewable lease (`turn` and `quiet` in `test/kit.mjs`, tested by `test/turns.mjs`): holders renew a heartbeat (`ENGINE_TURN_LEASE`, 120 s default) up to a maximum hold (`ENGINE_TURN_MAX`, 3600 s default; long runs like `street` declare a longer `maxMs`). A stale or over-limit turn is reclaimed atomically with a log of who held it, for how long and why, its child test browser is signalled (`ENGINE_TURN_KILL_BROWSER=0` disables), and the old holder fails loudly on its next lock call rather than drawing concurrently. The page checks run two at a time, so the times they print are not for quoting. Use `test/bench.mjs` or `test/paired.mjs` to measure. Page checks drive the real page in the installed Chrome. `test/make.mjs` puts kept replies in a model's place, so it proves the plumbing, not a model.
 
