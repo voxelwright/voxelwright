@@ -68,6 +68,7 @@ let checks = [
   ['spells', 'node', ['test/spells.mjs'], true],
   ['effects-clock', 'node', ['test/effects-clock.mjs'], true],
   ['froxel-seam', 'node', ['test/froxel-seam.mjs'], true],
+  ['effects-compositing', 'node', ['test/effects-compositing.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
   ['input-stack', 'node', ['test/input-stack.mjs'], false],
   ['hud-ui', 'node', ['test/hud-ui.mjs'], false],
