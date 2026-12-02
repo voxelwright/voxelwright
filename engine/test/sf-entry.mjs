@@ -144,7 +144,7 @@ try {
   const customPicked = await page.evaluate(() => document.querySelector('#world-map .wm-route-name')?.textContent ?? '')
   check(customPicked === 'Palace of Fine Arts', `clicking landmark chip updates selected start spot (${customPicked})`)
 
-  await page.mouse.click(760, 420)
+  await page.mouse.click(840, 420)
   const mapPicked = await page.locator('#world-map .wm-route-name').textContent()
   check(!!mapPicked && mapPicked !== customPicked && await page.evaluate(() => globalThis.engine.map.picking), `clicking the map chooses a new starting spot (${mapPicked})`)
 
