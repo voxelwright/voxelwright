@@ -266,7 +266,7 @@ for (const run of [2, 5, 10]) {
 if (has('page')) {
   const { mkdirSync, writeFileSync } = await import('node:fs')
   const { resolve } = await import('node:path')
-  const { arg, start, still } = await import('./kit.mjs')
+  const { arg, shotBuffer, start, still } = await import('./kit.mjs')
   const out = arg('out', '') && resolve(arg('out', ''))
   if (out) mkdirSync(out, { recursive: true })
   const kit = await start()
@@ -287,7 +287,7 @@ if (has('page')) {
       e.pose.yaw = Math.atan2(c[0] - e.pose.x, -(c[2] - e.pose.z)); e.pose.pitch = Math.atan2(c[1] - 0.3 - e.pose.y, Math.hypot(c[0] - e.pose.x, c[2] - e.pose.z))
     })
     await still(page, { sun: true }).catch(() => {})
-    const shot = async (name, set) => { await page.evaluate(set); await page.waitForTimeout(800); const png = await page.screenshot(); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
+    const shot = async (name, set) => { await page.evaluate(set); await page.waitForTimeout(800); const png = await shotBuffer(page); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
     const bare = await shot('none', () => globalThis.engine.off.add('pieces'))
     const square = await shot('square', () => { const e = globalThis.engine; e.off.delete('pieces'); e.falling.smooth = false })
     const smooth = await shot('smooth', () => { globalThis.engine.falling.smooth = true })
@@ -320,7 +320,7 @@ if (has('page')) {
     for (const on of [false, true]) {
       await page.evaluate((on) => { globalThis.engine.falling.smooth = on }, on)
       await page.waitForTimeout(600)
-      const png = await page.screenshot()
+      const png = await shotBuffer(page)
       if (out) writeFileSync(`${out}/seat-${on ? 'smooth' : 'square'}.png`, png)
       seat.push(png.toString('base64'))
     }

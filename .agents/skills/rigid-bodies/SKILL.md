@@ -85,7 +85,16 @@ seconds and kilograms.
 - **Who owns what.** `Body::new` (and again `carve::rebuild_physics`) owns mass, centre of mass, inverse inertia
   in the body's own axes and contact points; `Body::turn_resist` turns it into the world frame each use.
   `support.rs` decides what falls; `Bodies::take` and `shatter` turn cells into bodies; `Bodies::rest` turns them
-  back into cells. `bodies/sleep.rs` owns who is held and who may sleep (#370, #477): `holds` finds what holds each
+  back into cells (keeping an unsnapped pose when `squared` would bury cells into solid ground or cost a stiff
+  body its support), and asks `sitting` of every big body what holds it up (#420): a stopped piece with nothing
+  under it is wrong whatever it is made of. What it is made of decides only whether it is stiff: under half
+  masonry by its cells (`mostly_masonry`, all masonry together; `Body::stuff` is the commonest single stuff and
+  decides how the body breaks and pours), `stiff_stays_whole` runs first before Voronoi partitioning and keeps
+  it whole when vertical support (ground or a grounded resting loose body) — plus non-pinched leaning wall
+  contacts when tilted — covers its middle; otherwise it is taken as chunks like masonry. What cannot be a body
+  again is laid as rubble (`spilt`, `lay_spilt`, counted as 1 active queue job in `busy`), deflecting clear of
+  active cars/bodies and climbing or searching outward around newer builds.
+  `bodies/sleep.rs` owns who is held and who may sleep (#370, #477): `holds` finds what holds each
   body from a step's touches, `settle` puts down, sleeps (by island, from `recent_contacts` and joints, requiring
   unilateral ropes to be taut and plumb/bracketing) or lets go as dust, `rouse`, `wake_in_aabb`, `wake_in_water`,
   `lets_go`, `take_out` and `ground_came` are every wake, and `asleep_unsupported` checks it transitively with cycle
