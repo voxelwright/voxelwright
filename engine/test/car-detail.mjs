@@ -1,6 +1,6 @@
 // A kept car's detail atlas (#257, sf/detail.mjs), without a page.
 //
-// The owner sent the kept Tesla and BMW back twice: jagged, raw and unpolished as cells; then, polished, with the finer
+// The owner sent the kept Marconi 3 and Richter K3 back twice: jagged, raw and unpolished as cells; then, polished, with the finer
 // detail of the photos they were made from lost. That detail cannot be kept in cells of 2.5 cm, so the sheet a car was
 // made from is laid over its look as a picture. Held here, on a small car made for it (a body, a cabin of glass, a
 // seam down its door, lamps at its nose, and each fault the bench leaves put in on purpose) and on the shelf's two
@@ -27,6 +27,7 @@ import { spawnSync } from 'node:child_process'
 import { outsideAir } from '../page/car-sculpt.ts'
 import { read } from '../make/cells.mjs'
 import { cutSheet, DETAIL_SIZE, detailOf, readPng, writePng } from '../sf/detail.mjs'
+import { loadBadge, stampAtlasBadge } from '../sf/badges.mjs'
 import { cleanShell, hollowShell, paintOf, polishShelfCar } from '../sf/sculpt-cars.mjs'
 import { here } from './kit.mjs'
 
@@ -170,6 +171,22 @@ console.log('a small car and its sheet')
   check(odd === 0, `the car is the same either side (${odd} cells differ)`)
 }
 
+console.log('fictional brand badges (Marconi & Richter)')
+{
+  for (const brand of ['marconi', 'richter']) {
+    const b = loadBadge(brand)
+    let opaque = 0
+    for (let i = 0; i < b.width * b.height; i++) if (b.data[i * 4 + 3] >= 200) opaque++
+    const cornersClear = [0, b.width - 1, (b.height - 1) * b.width, b.height * b.width - 1].every((i) => b.data[i * 4 + 3] === 0)
+    check(b.width === 128 && b.height === 128 && opaque > 2500 && cornersClear, `${brand}: 128x128 RGBA badge loads with clean transparent corners (${opaque} opaque px)`)
+    const atlas = new Uint8Array(DETAIL_SIZE[0] * DETAIL_SIZE[1] * 4)
+    const stampedFront = stampAtlasBadge(atlas, DETAIL_SIZE[0], 'front', 320, 240, b, 160, 120, 20)
+    const stampedRear = stampAtlasBadge(atlas, DETAIL_SIZE[0], 'rear', 320, 240, b, 160, 120, 20)
+    const stampedTop = stampAtlasBadge(atlas, DETAIL_SIZE[0], 'top', 720, 320, b, 680, 160, 20)
+    check(stampedFront > 80 && stampedRear > 80 && stampedTop > 80, `${brand}: stamps cleanly onto front (${stampedFront}), rear (${stampedRear}), and top (${stampedTop}) slots`)
+  }
+}
+
 // ── The shelf's cars, where this machine has them and their sheets ──
 console.log('the shelf\'s cars')
 {
@@ -211,7 +228,14 @@ console.log('the shelf\'s cars')
     const bare = detailOf({ kinds: polished, size: o.size, sheet: readPng(readFileSync(join(shelf, `${hash}.sheet.png`))), mats, paint, feet, badges: false })
     for (let i = 0; i < made.rgba.length; i += 4) if (i / 4 % DETAIL_SIZE[0] < 1416 && (made.rgba[i + 3] >= 128) !== (bare.rgba[i + 3] >= 128)) differ++
     check(asked > 100 && differ > asked * 0.5 && differ < asked * 1.6, `${id}: its badges are in its picture, and left out when asked (${differ} texels, for the map's ${asked} pixels of badge)`)
-    // The X3's tail lamps are drawn anew as it has worn them since 2021 (the owner's ask): within each lamp of the
+    // Fictional brand badge replacement: source badge erased, custom emblem stamped on front/rear/top (or left clear with badges: false).
+    const brand = id === 'saloon' ? 'marconi' : 'richter'
+    const branded = detailOf({ kinds: polished, size: o.size, sheet: readPng(readFileSync(join(shelf, `${hash}.sheet.png`))), mats, paint, feet, brand, badges: true })
+    const brandedBare = detailOf({ kinds: polished, size: o.size, sheet: readPng(readFileSync(join(shelf, `${hash}.sheet.png`))), mats, paint, feet, brand, badges: false })
+    let stampedDiff = 0
+    for (let i = 0; i < branded.rgba.length; i += 4) if (Math.abs(branded.rgba[i + 3] - brandedBare.rgba[i + 3]) > 30) stampedDiff++
+    check(stampedDiff > 250, `${id}: stamps ${brand} badge over erased original (${stampedDiff} texels vs --no-badges)`)
+    // The Richter K3's tail lamps are drawn anew: within each lamp of the
     // rear's view a smoked lens with a band of red light in it, where the sheet's older lamp was red all over.
     if (id === 'suv') {
       const looped = detailOf({ kinds: polished, size: o.size, sheet: readPng(readFileSync(join(shelf, `${hash}.sheet.png`))), mats, paint, feet, tail: 'loop' })

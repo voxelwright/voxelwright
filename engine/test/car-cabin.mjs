@@ -9,7 +9,7 @@
 //     cell of the cabin;
 //   - the dash is one clean form: of its cells that have three or more neighbours, under 1 in 100 differ from all
 //     but one of them (a speckle), and four kinds or fewer make 95 in 100 of it;
-//   - a screen stands over the dash in the middle (the Tesla's one, the BMW's display): over the middle 24 cm of the
+//   - a screen stands over the dash in the middle (the Marconi 3's one, the Richter K3's display): over the middle 24 cm of the
 //     car, from 4 to 11 cm over the dash's top, most of what lies between half a metre and 90 cm before the eye is filled;
 //   - nothing of the cabin comes within two cells of the skin's outside (sf/sculpt-cars.mjs `clipInteriorToShell`
 //     finds nothing to cut).

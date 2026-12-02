@@ -758,7 +758,7 @@ export function carveWheelWells(
     if (!Number.isFinite(outerLat)) outerLat = sideLow ? 0 : latSpan
 
     // Measure baked rubber tire height (ROOFING dark grey >= 13) near this foot so cars with low foot mounts
-    // (such as the Tesla saloon & BMW SUV) receive properly proportioned wheels that fill their real arches.
+    // (such as the Marconi 3 saloon & Richter K3 SUV) receive properly proportioned wheels that fill their real arches.
     let tyreTopY = minY
     const tLat0 = Math.max(0, Math.floor(((sideLow ? outerLat : outerLat - 1.4) - (alongX ? low[2] : low[0])) * per))
     const tLat1 = Math.min((alongX ? d : w) - 1, Math.ceil(((sideLow ? outerLat + 1.4 : outerLat) - (alongX ? low[2] : low[0])) * per))
