@@ -79,18 +79,11 @@ collision; useless for reproducing a solver fault.
 
 How to drive them is in `game-studio`. For debugging:
 
-- `game_flight_recorder`: the recorder's snapshot (keyframes, last 80 events, anomalies, last 40 edits). Its
-  description still says "16 passive anomaly detectors"; there are 23.
-- `game_debug`: pause, `stepFrames` (1 to 120 frames, then pause again), render flag bits (`shadows` 1,
-  `mirrors` 2, `heat` 4), and `recoreUrl` to hot-swap `core.wasm`. Its description also promises a plugin reload
-  it does not do; `game_worktree_verify` does that.
-- **"Settled" means no blast replies pending, not a built world.** `engine.settling` is `waiting > 0`, so
-  `game_wait_for {settled}`, `game_assert {settled}` and `game_session_spawn waitSettled` can pass with sectors
-  still missing (#391). Wait for `world.stats` `wanted === 0 && stale === 0` as `test/kit.mjs` `still()` does.
-- **Verify what a tool says it did.** As of #391, `game_worktree_verify` on a plugins-only change reloads the
-  main checkout's plugins, a hot-swapped core is dropped after three maker failures, `recore` leaves the mover
-  on the old core, and `ignite`/`place` ignore `at` while returning `ok`. Read back the effect (a pick, a stat, a
-  frame) before trusting an `ok`.
+- `game_flight_recorder`: the recorder's snapshot (up to 150 keyframes by default — 30 s at 5 Hz — last 80 events, anomalies, last 40 edits).
+- `game_debug`: pause, `stepFrames` (1 to 120 frames, restoring the previous pause state), render flag bits (`shadows` 1,
+  `mirrors` 2, `heat` 4), `recoreUrl` to hot-swap `core.wasm`, and `coreReverted` / `moverRecored` reporting.
+- **"Settled" checks world streaming and blasts.** `game_wait_for {settled}`, `game_assert {settled}`, `game_status.settled`, and `goToLandmark` use `isWorldSettled()` (`world.stats.wanted === 0 && stale === 0 && ready > 0 && !engine.settling`), matching `test/kit.mjs` `still()`.
+- **Verify what a tool says it did.** `game_world` `ignite`/`place` route through `engine.replayEdit` at `at` and reject calls without `at`; `game_frame` `heat` redraws even when paused; Voxel Inspector converts metres↔cells for `engine.ground` and reports `topKind`; throwing extension collectors emit `collector-error` records; and `core_reverted` / `engine.coreReverted` surfaces dropped `recore` builds. Remaining hub/MCP items are tracked on #391.
 - `game_frame` with `mode: 'heat'` (march step count) or `'farIds'` (far building and face ids in false colour).
 - `game_eval`: any JS on a headless session; only dotted paths and comparisons on a live tab.
 - `game_record_start` / `game_record_stop`: WebM of the canvas, 5 to 60 fps.

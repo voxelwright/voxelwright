@@ -233,7 +233,12 @@ export class World {
         const n = (this.failTries.get(key) ?? 0) + 1
         this.failTries.set(key, n)
         this.holdOff.set(key, performance.now() + Math.min(MOST_HOLD_OFF, 1000 * 2 ** Math.min(n - 1, 15)))
-        if (this.core && ++this.coreFails >= 3) this.core = null
+        if (this.core && ++this.coreFails >= 3) {
+          const droppedUrl = this.core
+          this.core = null
+          this.coreReverted = true
+          this.onCoreReverted?.({ url: droppedUrl, failures: this.coreFails, message: String(e.data.failed) })
+        }
         lose()
         return
       }
@@ -290,6 +295,10 @@ export class World {
   private core: string | null = null
   /** Consecutive `{ failed }` responses while `this.core` is active: caps bad-URL respawn churn (#330). */
   private coreFails = 0
+  /** True once a hot-swapped `recore()` URL was dropped after repeated maker failures (#391). */
+  coreReverted = false
+  /** Optional trace hook called when a hot-swapped core URL is reverted to stock `core.wasm` (#391). */
+  onCoreReverted?: (info: { url: string; failures: number; message: string }) => void
   /** Columns made while a tile they need had not come (#450): made again when due, a little later each time. */
   private again: { level: number; sx: number; sz: number; y0: number; y1: number; id: number; due: number }[] = []
   private tries = new Map<number, number>()
@@ -383,6 +392,7 @@ export class World {
   recore(url: string) {
     this.core = url
     this.coreFails = 0
+    this.coreReverted = false
     this.failTries.clear()
     this.holdOff.clear()
     this.poolFullKeys.clear()

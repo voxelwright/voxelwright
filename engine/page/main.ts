@@ -2628,7 +2628,11 @@ async function main() {
   // This page moves it: in the core that moves everything else here, or in a shared world in a core of its own that
   // is told every edit, so that the body walks on the world as it is.
   let shadow: Worker | null = null
-  let shadowAge = 0, shadowFailedAt = -Infinity, recoreUrl: string | null = null, shadowLosses = 0
+  let shadowAge = 0, shadowFailedAt = -Infinity, recoreUrl: string | null = null, shadowLosses = 0, shadowCoreReverted = false
+  world.onCoreReverted = (info) => {
+    report.notes.push(`core reverted (maker): ${info.url} after ${info.failures} failures (${info.message.slice(0, 120)})`)
+    telemetry?.event('core_reverted', { which: 'maker', url: info.url, failures: info.failures, message: info.message.slice(0, 200) })
+  }
   const hireShadow = () => {
     const w = share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' }))
     w.postMessage({ budget: MAIN_BUDGET })
@@ -2660,7 +2664,13 @@ async function main() {
     shadow = null
     shadowAge++
     if (wasOn) me.walk(false)
-    if (++shadowLosses >= 3) recoreUrl = null
+    if (++shadowLosses >= 3 && recoreUrl) {
+      const droppedUrl = recoreUrl
+      recoreUrl = null
+      shadowCoreReverted = true
+      report.notes.push(`core reverted (shadow): ${droppedUrl} after ${shadowLosses} losses`)
+      telemetry?.event('core_reverted', { which: 'shadow', url: droppedUrl, failures: shadowLosses })
+    }
     setTimeout(() => {
       if (shadow || lost) return
       const hired = shadow = hireShadow()
@@ -3582,6 +3592,8 @@ async function main() {
       await nearMain(inner, bx, bz)
     }
     recoreUrl = url
+    shadowLosses = 0
+    shadowCoreReverted = false
     world.recore(url)
     if (shadow) {
       const on = me.on, held = on ? ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight'].filter((code) => controls.held(code)) : []
@@ -3595,7 +3607,10 @@ async function main() {
     }
     return performance.now() - began
   }
-  Object.assign((globalThis as unknown as { engine: object }).engine, { recore })
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
+    recore,
+    get coreReverted() { return world.coreReverted || shadowCoreReverted },
+  }))
   // The workshop (#264, workshop.ts): what the engine could not do yet, and sending it to a development session.
   if (RULES.models) Object.assign((globalThis as unknown as { engine: object }).engine, { workshop: workshop(over, wishes) })
   // The engine's plugins (#264, plugins.ts): page sides the world says to have, imported as it says so; and what they draw with.
