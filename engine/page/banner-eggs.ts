@@ -26,24 +26,23 @@ export const PDOOM_YOUTUBE_ID = 'MnqLJpgq7jc'
 export const GOBLIN_YOUTUBE_ID = 'kBIXaa6efNY'
 
 export const PDOOM_LOOK: Look = {
-  hour: 19.6,
+  hour: 21.8,
   weather: 'clear',
-  grade: [1.18, 0.26],
-  tint: [1.34, 0.56, 0.30],
+  grade: [1.05, 0.25],
+  tint: [1.15, 0.78, 0.60],
 }
 
 export const DEMON_LOOK: Look = {
   hour: 23.5,
   weather: 'clear',
-  grade: [1.12, 0.34],
-  tint: [1.16, 0.48, 0.90],
+  grade: [1.06, 0.28],
+  tint: [1.10, 0.68, 0.94],
 }
 
 export const GOBLIN_LOOK: Look = {
-  hour: 20.6,
+  hour: 21.5,
   weather: 'clear',
-  grade: [1.08, 0.24],
-  tint: [0.84, 1.12, 0.78],
+  tint: [0.92, 1.0, 0.92],
 }
 
 export interface BannerEggsHost {
@@ -62,7 +61,7 @@ export interface BannerEggsHost {
   fov?(): number
   setFov?(deg: number): void
   overrideScale?(scale: number | null): void
-  playYouTube(videoId: string, opts: { title: string; look: Look; egg?: string; onError?: () => void }): void
+  playVideo(clipId: string, videoId: string, opts: { title: string; look: Look; egg?: string; keepBanner?: boolean; onError?: () => void }): void
   dressSky(look: Look): void
   undressSky(): void
   startScreenPicture(pic: Picture, opts: { egg: string; look?: Look; durationSec: number }): void
@@ -753,14 +752,15 @@ export function createBannerEggs(host: BannerEggsHost) {
       emitAcc: 0,
       spin: 0,
     }
-    host.playYouTube(GOBLIN_YOUTUBE_ID, {
+    host.playVideo('goblin', GOBLIN_YOUTUBE_ID, {
       title: 'Goblin mode',
       look: GOBLIN_LOOK,
+      egg: 'goblin',
       onError: () => {
         timedSkyUntil = Math.max(timedSkyUntil, performance.now() + 8600)
       },
     })
-    showToast(`Goblin mode! Glider inbound on ${plan.tower.name}…`, 4200)
+    host.notice(`Goblin mode! Glider inbound on ${plan.tower.name}…`, 4200)
   }
 
   // ── P(doom) state (0% -> 100% banner ticker + apocalyptic tint + doom video) ──
@@ -780,17 +780,18 @@ export function createBannerEggs(host: BannerEggsHost) {
     host.smoke?.glint([sf.x, sf.topY + 120, sf.z], 180)
     host.dressSky(PDOOM_LOOK)
     timedSkyUntil = Math.max(timedSkyUntil, performance.now() + 7500)
-    host.playYouTube(PDOOM_YOUTUBE_ID, {
+    host.playVideo('pdoom', PDOOM_YOUTUBE_ID, {
       title: 'P(doom)',
       look: PDOOM_LOOK,
       egg: 'pdoom',
+      keepBanner: true,
       onError: () => {
-        // Keep the apocalyptic blood-orange sky tint up even if YouTube is offline or blocked.
+        // Keep the apocalyptic blood-orange sky tint up even if media/YouTube is offline or blocked.
         host.dressSky(PDOOM_LOOK)
         timedSkyUntil = Math.max(timedSkyUntil, performance.now() + 7500)
       },
     })
-    showToast('P(doom) climbing to 100%…', 4000)
+    host.notice('P(doom) climbing to 100%…', 4000)
   }
 
   // ── Demon time 😈 state (midnight + crimson glowing skyscraper beacons + purple-crimson mood + doom video) ──
@@ -809,17 +810,17 @@ export function createBannerEggs(host: BannerEggsHost) {
     })
     host.dressSky(DEMON_LOOK)
     timedSkyUntil = Math.max(timedSkyUntil, demonUntil)
-    host.playYouTube(PDOOM_YOUTUBE_ID, {
+    host.playVideo('pdoom', PDOOM_YOUTUBE_ID, {
       title: 'Demon time 😈',
       look: DEMON_LOOK,
       egg: 'demon-time',
       onError: () => {
-        // Keep midnight + glowing crimson beacons + purple-crimson mood even if YouTube is blocked.
+        // Keep midnight + glowing crimson beacons + purple-crimson mood even if media/YouTube is blocked.
         host.dressSky(DEMON_LOOK)
         timedSkyUntil = Math.max(timedSkyUntil, demonUntil)
       },
     })
-    showToast('Demon time 😈 — midnight & crimson skyline.', 4000)
+    host.notice('Demon time 😈 — midnight & crimson skyline.', 4000)
   }
 
   // ── SF is cooked state (heatwave haze + rising rooftop steam plumes across downtown) ──

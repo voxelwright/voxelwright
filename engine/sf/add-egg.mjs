@@ -61,10 +61,11 @@ export function encode(m) {
   const loud = `loudnorm=${LOUD}:measured_I=${l.input_i}:measured_TP=${l.input_tp}:measured_LRA=${l.input_lra}:measured_thresh=${l.input_thresh}:offset=${l.target_offset}:linear=true`
   // (Every source so far is at 30 fps or under: its own rate is kept.)
   const vf = [m.crop && `crop=${m.crop}`, 'scale=-2:120:flags=area'].filter(Boolean).join(',')
+  const aac = process.platform === 'darwin' ? ['-c:a', 'aac_at', '-profile:a', '4'] : ['-c:a', 'aac']
   ff([
     '-loglevel', 'error', '-y', '-i', source, '-map', '0:v:0', '-map', '0:a:0', '-map_metadata', '-1', '-vf', vf,
     '-c:v', 'libx264', '-profile:v', 'main', '-preset', 'veryslow', '-tune', 'film', '-crf', '27', '-pix_fmt', 'yuv420p', '-g', '120',
-    '-af', loud, '-c:a', 'aac_at', '-profile:a', '4', '-b:a', '48k', '-ac', '2', '-ar', '44100',
+    '-af', loud, ...aac, '-b:a', '48k', '-ac', '2', '-ar', '44100',
     '-movflags', '+faststart', target,
   ])
   const heard = ff(['-i', target, '-map', '0:a:0', '-af', 'ebur128', '-f', 'null', '-'])
