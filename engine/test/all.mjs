@@ -234,6 +234,7 @@ let checks = [
   ['wand-look', 'node', ['test/wand-look.mjs'], false, here, { noCore: true }],
   ['regrow-and-warm', 'node', ['test/regrow-and-warm.mjs'], false, here],
   ['gi-stall', 'node', ['test/gi-stall.mjs'], true],
+  ['effects-steam-skid', 'node', ['test/effects-steam-skid.mjs'], false, here, { noCore: true }],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))
