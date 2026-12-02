@@ -86,8 +86,9 @@ html.entry-going #minimap { opacity: 0 !important; pointer-events: none !importa
 html.map-dive #first .corner,
 html.map-dive #realm .fold { opacity: 0 !important; pointer-events: none !important; }
 
-/* Back to the view wraps neatly inside the Sky settings panel footer. */
+/* Back to the view wraps neatly inside the Sky settings panel footer, and keeps a 44 px touch target on coarse pointers. */
 #realm .sky .foot { flex-wrap: wrap; row-gap: calc(var(--vx) * 3); min-inline-size: 0; }
+@media (pointer: coarse) { #realm .sky .foot > .home { min-block-size: 44px; } }
 
 /* Fleeting Vox Zakon arrival title. */
 #entry-title {
@@ -156,8 +157,32 @@ html.map-dive #realm .fold { opacity: 0 !important; pointer-events: none !import
   transition: opacity 0.4s ease-out;
 }
 
+#entry-stage {
+  position: fixed;
+  left: 50%;
+  bottom: max(32px, calc(env(safe-area-inset-bottom, 0px) + 28px));
+  transform: translateX(-50%);
+  z-index: 46;
+  margin: 0;
+  padding: 8px 16px 9px 17px;
+  border-radius: 4px;
+  font: 600 13.5px/1.3 "IBM Plex Sans", var(--vx-font, system-ui, sans-serif);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  color: #f0f4fa;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+  background: rgb(14 18 28 / 0.9);
+  border: 1px solid rgb(94 114 146 / 0.55);
+  box-shadow: inset 2px 0 0 #4e9aff, 0 8px 24px rgb(0 0 0 / 0.42);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  #entry-stage { background: rgb(12 14 18 / 0.96); }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  #entry-title, #entry-still { transition: none !important; scale: 1; }
+  #entry-title, #entry-still, #entry-stage { transition: none !important; scale: 1; }
 }
 `
 
@@ -454,9 +479,12 @@ export function createEntry(o: EntryNeeds): EntryController {
       o.focus(null)
       o.map?.setDive(null)
       setGoing(false)
-      if (!entering) {
+      if (o.first.engaged) {
         o.setFov(openFov())
         state = 'in'
+      } else {
+        o.setFov(o.home().fov)
+        state = 'idle'
       }
       resolvePending?.()
       resolvePending = null
@@ -474,13 +502,22 @@ export function createEntry(o: EntryNeeds): EntryController {
     const streamP = warmSpot(target.x, target.z)
     const mapReadyP = o.ensureMap()
 
-    // Reduced-motion path: crisp still-frame cross-fade straight onto the street.
+    // Reduced-motion path: crisp still-frame cross-fade straight onto the street, with a stage cue over the still (#385).
     if (still.matches) {
       const held = await captureStill()
       if (cancelled) return
-      document.body.append(held)
-      await Promise.race([streamP, new Promise((r) => setTimeout(r, 4500))])
-      if (cancelled) { held.remove(); return }
+      const stage = Object.assign(document.createElement('p'), { id: 'entry-stage', textContent: `Heading to ${destName}…` })
+      stage.setAttribute('role', 'status')
+      stage.setAttribute('aria-live', 'polite')
+      document.body.append(held, stage)
+      let waitTimer: ReturnType<typeof setTimeout> | undefined
+      const timedOut = new Promise<void>((r) => {
+        waitTimer = setTimeout(r, 4500)
+        stops.push(() => { clearTimeout(waitTimer); r(); stage.remove(); held.remove() })
+      })
+      await Promise.race([streamP, timedOut])
+      clearTimeout(waitTimer)
+      if (cancelled) return
       const spot = findStreetSpot(target.x, target.z, destYaw)
       o.focus(null)
       o.setFov(openFov())
@@ -491,7 +528,14 @@ export function createEntry(o: EntryNeeds): EntryController {
       if (entering) o.first.engage()
       furnishRealm()
       showTitle(destName, entering ? 'San Francisco' : '')
-      await new Promise((r) => setTimeout(r, 180))
+      let fadeTimer: ReturnType<typeof setTimeout> | undefined
+      await new Promise<void>((r) => {
+        fadeTimer = setTimeout(r, 180)
+        stops.push(() => { clearTimeout(fadeTimer); r() })
+      })
+      clearTimeout(fadeTimer)
+      if (cancelled) return
+      stage.remove()
       fadeOutStill(held)
       cancelRun = null
       return
@@ -712,6 +756,9 @@ export function createEntry(o: EntryNeeds): EntryController {
       setPose(homeCells, home.yaw, home.pitch)
       o.setFov(home.fov)
       await new Promise((r) => setTimeout(r, 320))
+      const nowHome = o.home()
+      setPose([nowHome.at[0] * M, nowHome.at[1] * M, nowHome.at[2] * M], nowHome.yaw, nowHome.pitch)
+      o.setFov(nowHome.fov)
       o.focus(null)
       state = 'idle'
       fadeOutStill(held)
