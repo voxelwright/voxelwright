@@ -78,9 +78,10 @@ and when to break them, is in `agentic-development`.
     kept out of git and public posts;
   - commit format: `[#issue] change`, no co-author lines;
   - a short reply format with a line limit.
-- Have each agent make its own worktree from the right remote branch
-  (`git worktree add <path> -b <branch> origin/<base>`). The root checkout is
-  old and detached. Never build in it.
+- Give each delegate an isolated worktree through `delegate_task`
+  (`isolation: "worktree"`) — never create a child's checkout in the shell or
+  ask a child to run `git worktree add`. The root checkout is old and detached.
+  Never build in it.
 - Run the lead itself from a checkout that is current with main, not the root
   checkout. The root checkout is at a Nov 6 commit with no `.claude/hooks`, so
   the dispatch-log hook never fired for the lead's 13 dispatches on Nov 21.
@@ -109,13 +110,17 @@ and when to break them, is in `agentic-development`.
 - Ship to main behind a switch. No branch runs more than a day or 15 commits
   ahead. The #450 integration branch reached 96 commits ahead while main moved
   226, and every lane PR then had six or more conflicts.
-- Merge lane PRs into the integration branch as soon as they are green. A
-  known, owned failure (for example a byte budget another agent is fixing)
-  does not block an unrelated merge. Record it in the inventory.
+- Merge lane PRs directly to `main` as soon as they are green (ship unfinished
+  work behind a switch rather than maintaining a long-lived integration branch).
+  A known, owned failure elsewhere (for example a byte budget another agent is
+  fixing) does not block an unrelated merge. Record it in the tracker.
 - Regenerate generated files from merged code. Don't hand-merge them.
-- Before merging into main, run the full gate on the combined tip, one check at
-  a time: the realm's own checks, `npm run check`, and the kit gates, since the
-  kit draws with the engine's renderer.
+- Before merging into main, run the gates for what the change touches, one GPU
+  check at a time: the engine checks (`npm --prefix engine run check` or named
+  checks), the SF realm's checks (`npm --prefix engine run sf` when SF is
+  touched), the root docs/hygiene gate (`npm run check -- --ci --webgl`, which
+  runs no engine code), and the kit gates when `engine/kit` or rendering is
+  touched.
 - Read the diff against main before merging, and keep both sides of each
   conflict.
 
