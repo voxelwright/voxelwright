@@ -227,6 +227,8 @@ export interface SessionSummary {
   anomaliesByKind: Record<string, number>
   criticalCount: number
   highCount: number
+  /** Counts of world edits that cannot be reconstructed by `replayEdit` (`lay`, `carveCells`, `echo`, #393). */
+  unreplayableEdits?: Record<string, number>
 }
 
 export interface CrashEvent {
@@ -493,6 +495,11 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
 const r1 = (n: number) => Math.round(n * 10) / 10
 const r2 = (n: number) => Math.round(n * 100) / 100
 const r3 = (n: number) => Math.round(n * 1000) / 1000
+
+/** True only when a ridden vehicle jumps faster than 720 km/h (`2000 cells/s`) and > 20 m in < 0.25 s (#393). */
+export function isExplosionJump(jumpCells: number, fastDt: number): boolean {
+  return fastDt > 0 && fastDt < 0.25 && jumpCells > 200 && (jumpCells / fastDt) > 2000
+}
 
 /** Controllable vehicle schemes from living.ts `SCHEMES` (excludes handheld weapons/props). */
 export const VEHICLE_CONTROLS: ReadonlySet<string> = new Set(['drive', 'ride', 'fly', 'hover'])
@@ -947,6 +954,8 @@ export interface Recorder {
   deviceLost(info: { reason: string; message?: string }): void
   /** Records a replayable world edit/action (blast, cut, ignite, shoot, place, set, reset). */
   edit(edit: Omit<ReplayEdit, 't'>): void
+  /** Counts a world edit that `replayEdit` cannot reconstruct (`lay`, `carveCells`, `echo`, #393). */
+  noteUnreplayableEdit(kind: string): void
   /** Records a structured checkpoint/annotation (used by automated & AI playtesters). */
   mark(name: string, data?: Record<string, unknown>): void
   /** Resets jump/teleport baselines (for physics_explosion) on deliberate moves (place, summon, mount, teleport, district jump). */
@@ -1083,6 +1092,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let firstCriticalAnomaly: Anomaly | null = null
   let totalAnomalyCount = 0
   const lifetimeByKind: Record<string, number> = {}
+  const unreplayableEdits: Record<string, number> = {}
   let lifetimeCriticalCount = 0
   let lifetimeHighCount = 0
   let lastCrashBreadcrumb: CrashBreadcrumb | null = null
@@ -1999,7 +2009,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         const activePending = pendingPlaces.get(riding.id)
         if (lastRidePos && lastRidePos.id === riding.id && fastDt > 0 && fastDt < 0.25) {
           const jump = Math.hypot(rw.at[0] - lastRidePos.at[0], rw.at[1] - lastRidePos.at[1], rw.at[2] - lastRidePos.at[2])
-          if (jump > 200) { // > 20 m in <= 0.1 s = > 720 km/h instantaneous teleport/launch
+          if (isExplosionJump(jump, fastDt)) { // > 20 m and > 720 km/h (2000 cells/s) instantaneous teleport/launch (#393)
             const matchesTargeted = Boolean(
               activePending
               && (activePending.target === null
@@ -2802,6 +2812,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       pushEvent(`edit:${e.op}`, { at: e.at, radius: e.radius })
     },
 
+    noteUnreplayableEdit(kind) {
+      if (!enabled) return
+      const key = String(kind || 'other').slice(0, 40)
+      unreplayableEdits[key] = (unreplayableEdits[key] ?? 0) + 1
+    },
+
     mark(name, data) {
       pushEvent('marker', { name, ...(data ?? {}) })
     },
@@ -2915,6 +2931,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         anomaliesByKind: { ...lifetimeByKind },
         criticalCount: lifetimeCriticalCount,
         highCount: lifetimeHighCount,
+        ...(Object.keys(unreplayableEdits).length ? { unreplayableEdits: { ...unreplayableEdits } } : {}),
       }
     },
 
@@ -3052,6 +3069,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       lifetimeCriticalCount = 0
       lifetimeHighCount = 0
       for (const k of Object.keys(lifetimeByKind)) delete lifetimeByKind[k]
+      for (const k of Object.keys(unreplayableEdits)) delete unreplayableEdits[k]
       gaps.length = 0
       cooldowns.clear()
       overlapStreak.clear()
