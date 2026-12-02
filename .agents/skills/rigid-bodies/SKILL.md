@@ -52,7 +52,7 @@ seconds and kilograms.
 - **The step.** `Bodies::advance` keeps an accumulator (`owed`) and runs `Bodies::step` at `STEP`, at most
   `STEPS = 3` steps a call with more than `MANY = 48` bodies awake and `FEW_STEPS = 12` otherwise; time beyond
   that is dropped and the world slows. In `step`: motors (`living.rs`), gravity and spin damping
-  `1.0 - 0.4 * h`, buoyancy, world touches (each body point inside a solid cell, pushed out by `way_back`), body
+  `1.0 - 0.4 * h`, buoyancy, world touches (each body point inside a solid cell, pushed out by `ride_slope_contact` on sloped terrain for rolling vehicles, then `way_back`, `way_deep` up to 8 cells for fast vehicles, and a pinch-free velocity/axis fallback), body
   pairs from `broadphase.rs` (cell points against the other's cells, or `hull::meet` for two vehicles),
   `keep` keeps all of a body's world touches or a pair's touches up to 16 (`KEPT`); of more it sorts them into
   faces by the way they push and keeps each face's deepest touch and its corners (9 a face, 5 with more than two
@@ -66,10 +66,10 @@ seconds and kilograms.
   |---|---|---|---|
   | Debris, props, cars, people (bodies) | `Bodies::step`, `bodies.rs` | `STEP`, fixed | Sequential impulses, 8 rounds (up to 56 more for a pile of vehicles, within `PILE_WORK`), warm start for non-living pairs |
   | Joints, ropes, winches, welds | `joints.rs` `solve_velocities` after contacts, `solve_positions` after integration | `STEP` | Soft-step coefficients (Catto) and XPBD-style projection |
-  | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | frame time in 1/30 s chunks, substeps to 240 Hz or more | Its own solver |
-  | Projectiles | `ballistics.rs`, from `step_ballistics` | frame time, substeps | Swept rays |
+  | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | fixed 240 Hz accumulator (`RAGDOLL_STEP = 1/240 s`); inter-ragdoll collisions and sleep checks every 4th substep (60 Hz) | Its own XPBD solver |
+  | Projectiles | `ballistics.rs`, from `step_ballistics` | shared capped `world_dt`, substeps | Swept rays |
   | Eye-candy rubble | `engine/page/avbd-rubble.ts`, GPU | world time owed, stepped once 1/240 s is owed, at most 1/30 s; none while time is stopped | Penalty Jacobi, AVBD-inspired; never read back; a 64 x 64 floor tile per burst |
-  | What stands | `support.rs`, `SupportJob` | 50 000 ops per `advance` | Integer reach and load rule |
+  | What stands | `support.rs`, `SupportJob` | 50 000 ops per 60 Hz queue tick (`QUEUE_TICK = 1/60 s`) | Integer reach and load rule |
 
   `solver.rs` holds only what the step keeps between steps: `ManifoldCache`, `ManifoldKey`, `WORLD_BODY_ID` and
   `DEFAULT_WARM_START_SCALE`. (The soft-step contact solver it once held was never called, and was deleted in
@@ -223,7 +223,7 @@ seconds and kilograms.
 
 16. **Every debris path has a budget, a lifetime and a way out.** `max_bodies` by tier, `DEBRIS` small ones by tier,
     `CRASH_LUMPS` per crush, `WHOLE` below which nothing breaks, `OLD` after which a body is put down,
-    `rest_budget` per call, `retire_oldest_debris_but` (never a body the same call or cut made: past a phone's cap
+    `rest_budget` per 60 Hz queue slice, `retire_oldest_debris_but` (never a body the same call or cut made: past a phone's cap
     `take` retired the piece it had just made, #332). *Broken:* a new path that skips the budget owner wins on a
     desktop and kills the phone tab (#255). *Spot:* `self.list.push` outside `take`, `shatter`, carve and
     spawn. *Does not apply:* living things, which do not spend the debris budget.

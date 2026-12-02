@@ -20,19 +20,24 @@ debris never pairs, so the hash mostly holds big things.
 ## Voxel point contacts
 
 A body meets the standing world at its `points` (cell corners), each tested with `ground.solid`. Inside a solid
-cell, the way out is `way_out` / `way_back`: the nearest open cell within three along the six axes, so normals are
-always axis-aligned and depth is the distance to that face. For living bodies `way_back` refuses exits along the
-direction the point sticks out from the middle (a car nose half into a wall is pushed back, not on through). A
-point shut in deeper than three cells is pushed toward the body's middle with depth 1. Things that ride step up a
-riser low down instead of being stopped by it.
+cell, the way out for general bodies is `way_out` / `way_back`: the nearest open cell within three along the six axes,
+so normals are axis-aligned and depth is the distance to that face. For living bodies `way_back` refuses exits along
+the direction the point sticks out from the middle (a car nose half into a wall is pushed back, not on through).
+Things that ride step up a 1-cell riser low down instead of being stopped by it. For deeper terrain touches on
+rolling vehicles (`#364`), `ride_slope_contact` samples the local heightfield within 3 cells horizontally (up to 8
+cells below the surface, skipping ceilings hit from below and sheer >= 3-cell vertical walls/barriers) to recover the
+continuous slope normal and perpendicular depth instead of snapping a hill or ramp to a 90° riser; when that returns
+`None`, `way_back` is followed by `way_deep` (4 to 8 cells) and then a coherent opposite-velocity or dominant-axis
+fallback so symmetric front corners never pinch inward along ±Z (`unit(-r)` inflated knock by ~1.2× and turned a 21%
+hill into a wall). Other bodies shut in deeper than three cells still push toward the body's middle with depth 1.
 
 Body against body: each of `a`'s turned points is mapped into `b`'s cells (a rotation matrix built once per pair)
 and pushed out of `b`'s solid the same way. Two vehicles instead meet as hulls (`hull.rs`): a box per height
 range, one normal for the whole pair.
 
-What this buys: any shape, no convex decomposition, cost linear in points. What it costs: normals are only the six
-axes (a body on a 45° slope of cells sees a staircase); contact depth is quantised by the probe; and contacts are
-samples, so nothing finds a contact between samples.
+What this buys: any shape, no convex decomposition, cost linear in points. What it costs: non-vehicle world normals
+are only the six axes (a non-vehicle body on a 45° slope of cells sees a staircase); contact depth is quantised by the
+probe; and contacts are samples, so nothing finds a contact between samples.
 
 ## Manifolds
 

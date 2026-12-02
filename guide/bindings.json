@@ -141,7 +141,7 @@
     "engine/core/src/support.rs": "lines:^const AGAIN|^pub const BLOCK|^pub fn (loose|release)\\(",
     "engine/core/src/kinds.rs": "lines:fn (weighs_own|spans|carries|bears|breaks_at)\\(|^(STEEL|CONCRETE|WOOD|BRICK|GLASS)( \\| [A-Z]+)* => ",
     "engine/core/src/bodies/carve.rs": "lines:^fn (rebuild_physics|finalize_carve)\\(",
-    "engine/core/src/ragdoll.rs": "lines:let substeps = ",
+    "engine/core/src/ragdoll.rs": "lines:pub const RAGDOLL_STEP:|pub fn step_substep\\(",
     "engine/core/src/ballistics.rs": "lines:fn (dda_ray_ex|swept_sphere_dda|step_projectile)\\(",
     "engine/core/src/bodies/living.rs": "lines:let drag = |let coast = ",
     "engine/page/avbd-rubble.ts": "lines:^export const MAX_RUBBLE_BODIES|^const AVBD_ITERATIONS|stepF32\\[(2|6|7)\\] = |const clampedDt",
@@ -180,8 +180,8 @@
   ".agents/skills/simulation-numerics/SKILL.md": {
     "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):|^pub fn advance\\(|^fn step\\(|^self\\.owed = \\(self\\.owed|^let ease = \\(\\(t\\.depth - 0\\.05\\)",
     "engine/core/src/solver.rs": "lines:^//! What the contact solver remembers|^pub struct ManifoldCache",
-    "engine/core/src/joints.rs": "lines:^fn quat_integrate\\(|^pub const (RIGID|CABLE|MOTOR): Self|^pub fn coeffs\\(self, h: f32\\)",
-    "engine/core/src/ragdoll.rs": "lines:^let substeps = \\(\\(dt \\* 240\\.0\\)|^bone\\.vel = v_clamp_len\\(",
+    "engine/core/src/joints.rs": "lines:^pub\\(crate\\) fn quat_integrate\\(|^pub const (RIGID|CABLE|MOTOR): Self|^pub fn coeffs\\(self, h: f32\\)",
+    "engine/core/src/ragdoll.rs": "lines:^pub const RAGDOLL_STEP:|^bone\\.vel = v_clamp_len\\(",
     "engine/core/src/water.rs": "lines:^const TICK: f32",
     "engine/core/src/fire.rs": "lines:^pub const TICK: f32",
     "engine/core/src/beams.rs": "lines:^pub fn cool\\(|^let decay = 1\\.0 / \\(1\\.0 \\+ self\\.cooling_rate",
@@ -192,7 +192,7 @@
     "engine/page/bay.ts": "lines:^export const FRAME|^export function place\\(",
     "engine/page/main.ts": "lines:^const AHEAD_MOST =|^const drawAhead =|^const fallOn =|^const dt = Math\\.min\\(0\\.1,",
     "engine/page/mover.ts": "lines:bodies_advance\\(",
-    "engine/world.mjs": "lines:core\\.bodies_advance\\(dt \\* body\\.rate\\)|const now = performance\\.now\\(\\), dt = Math\\.min\\(0\\.1,",
+    "engine/world.mjs": "lines:core\\.bodies_advance\\(askDt\\)|const now = performance\\.now\\(\\), wallDt = Math\\.min\\(0\\.1,|bodies_last_dt",
     "engine/sf/realm.json": [
       "arrive.at"
     ]

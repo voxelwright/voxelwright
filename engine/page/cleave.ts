@@ -5,7 +5,8 @@
 // A press takes the point out: the world all but stops, the view is held and opens wide, dark at its edges, and the
 // point (a glint of light) is free to be carried anywhere over it. Pressed again and held, it draws: a seam of gold
 // light is opened from where the point is to where it is carried. Let go, and the cut is the flat sheet through the
-// eye and both ends of the seam: what was drawn across on the screen is exactly what is cut.
+// eye and both ends of the seam: what was drawn across on the screen is what is cut, through and through, in that sheet
+// (the core decides which things the stroke meant, bodies.rs `cleave_targets`).
 //
 // The instant is the spell. The circle is written round the view; the seam flares and is written over with runes;
 // the day goes to indigo and gold, and light spills from the line; then the dark, in which the picture itself is
