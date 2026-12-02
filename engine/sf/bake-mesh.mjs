@@ -845,7 +845,11 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           a = 0
         } else {
           a = alpha[t]; r = rgba[so]; g = rgba[so + 1]; b = rgba[so + 2]
-          if (fringe[t]) {
+          const baseLum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+          // Keep thin dark flush trim (door handles, side fender cameras, window moldings) crisp instead of fading
+          // their outer 1-texel border into transparency when surrounded by brighter body paint.
+          const keepCrispDarkTrim = cls[t] === TRIM && baseLum < 0.22 && baseLum < paintLum * 0.55
+          if (fringe[t] && !keepCrispDarkTrim) {
             let wr = 0, wg = 0, wb = 0, cnt = 0
             for (let q = -1; q <= 1; q++) for (let p = -1; p <= 1; p++) {
               const px = x + p, py = y + q
@@ -874,7 +878,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
             const mx = Math.max(r, g, b), mn = Math.min(r, g, b)
             const sat = (mx - mn) / Math.max(1, mx)
             const l = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-            if (nearEdge && ((sat < 0.30 && l > 0.24) || l > 0.52)) {
+            if (nearEdge && ((sat < 0.30 && l > 0.22) || l > 0.44)) {
               r = 16; g = 16; b = 20
             } else if (!nearEdge && sat > 0.18 && l > 0.28) {
               // Emblem / chrome trim surrounded by paint: neutralize any paint colour bleed into clean satin silver.
@@ -889,21 +893,22 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
               const boost = Math.max(0.70, Math.min(1.0, 0.58 + l * 0.72))
               r = Math.round(245 * boost); g = Math.round(26 * boost); b = Math.round(16 * boost)
             } else {
-              // Front headlamp: desaturate ALL chromatic bounce (blue sky AND red/maroon bumper reflection on white
-              // repaints!) and clamp outer anti-aliased white rim crust down to crisp smoked lens bezel.
+              // Front headlamp: desaturate chromatic bounce (blue sky & red bumper reflection on white repaints!)
+              // while keeping the internal silver reflector housing & crisp white DRL brow bright and legible by day.
               const mx = Math.max(r, g, b), mn = Math.min(r, g, b)
               const sat = (mx - mn) / Math.max(1, mx)
-              if (sat > 0.14) {
+              if (sat > 0.10) {
                 const neut = Math.round(0.32 * r + 0.50 * g + 0.18 * b)
-                r = neut; g = neut; b = Math.min(255, neut + 4)
-              }
-              let nearPaint = false
-              for (let q = -2; q <= 2 && !nearPaint; q++) for (let p = -2; p <= 2 && !nearPaint; p++) {
-                const px = x + p, py = y + q
-                if (px >= 0 && py >= 0 && px < W && py < H && (cls[py * W + px] === PAINT || cls[py * W + px] === TRIM)) nearPaint = true
+                r = neut; g = neut; b = Math.min(255, neut + 6)
               }
               const l2 = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-              if (nearPaint && l2 > 0.44) { r = 34; g = 38; b = 44 }
+              if (fringe[t] && l2 > 0.62) {
+                r = 40; g = 44; b = 50
+              } else if (!fringe[t] && l2 > 0.26) {
+                // Lift clear-housing headlamp silver reflector & DRL contrast slightly so daytime lenses never look matte black.
+                const lift = Math.min(242, Math.round(r * 1.18 + 18))
+                r = lift; g = Math.min(246, lift + 2); b = Math.min(255, lift + 8)
+              }
             }
           }
         }
@@ -968,7 +973,10 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
  * arch wells around the tyres while leaving the tyre cylinders intact for `wheels.ts` `carveWheelWells`.
  */
 function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
-  const out = Uint16Array.from(kinds)
+  // Initialize every solid voxel to `paintKind` (never leaving `bake.rs`'s light-grey placeholder `1420` on
+  // downward-facing mirror undersides, A-pillar overhangs, or headlight rims where 5-view weights sum near zero).
+  const out = new Uint16Array(kinds.length)
+  for (let i = 0; i < kinds.length; i++) if (kinds[i]) out[i] = paintKind
   const GLASS_KIND = MAT_GLASS | (14 << 8)
   const TRIM_KIND = MAT_PLASTER | (14 << 8)
   const LINING_KIND = MAT_ROOFING | (14 << 8)
@@ -1241,16 +1249,23 @@ function clearGlassBacking(kinds, size, isPaint) {
       if (glassN >= 2) out[i] = GLASS_KIND
     }
   }
-  // Apply realistic automotive glass tinting (matching sf/sculpt-cars.mjs: lightest on windscreen for clear cabin/road
-  // sightline, medium on rear & side windows, dark smoked on panoramic roof).
+  // Apply uniform automotive glass tinting per pane using the smooth outward air normal (R = 3) rather than 1-voxel
+  // immediate stair neighbors: checking `open(x+1)` vs `open(y+1)` per cell caused sloped windscreens and fastback
+  // rear windows to alternate between light front-open cells (step 10) and pitch-black top-open cells (step 14) on
+  // every horizontal voxel row ("Venetian-blind" banding).
   const airNow = outsideAir(out, size)
   const open = (x, y, z) => x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d || airNow[(y * d + z) * w + x] === 1
+  const Rg = 3
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
     const i = (y * d + z) * w + x
     if ((out[i] & 15) !== MAT_GLASS) continue
-    const front = open(x + 1, y, z), back = open(x - 1, y, z)
-    const side = open(x, y, z + 1) || open(x, y, z - 1), up = open(x, y + 1, z)
-    const step = front ? 10 : back ? 11 : side ? 12 : up ? 14 : 12
+    let nx = 0, ny = 0, nz = 0
+    for (let b = -Rg; b <= Rg; b++) for (let c = -Rg; c <= Rg; c++) for (let a = -Rg; a <= Rg; a++) {
+      if (open(x + a, y + b, z + c)) { nx += a; ny += b; nz += c }
+    }
+    const l = Math.hypot(nx, ny, nz) || 1
+    nx /= l; ny /= l; nz /= l
+    const step = Math.abs(nz) > 0.45 ? 12 : nx > 0.20 ? 10 : nx < -0.18 ? 11 : ny > 0.75 ? 14 : 12
     out[i] = MAT_GLASS | ((1 + step) << 8)
   }
   return out
@@ -1330,16 +1345,16 @@ function computeCabinSeatsAndEye(kinds, [w, h, d], per) {
     }
   }
   const cabHalfSpan = cabZ1 > cabZ0 ? ((cabZ1 - cabZ0) / per) * 0.5 : (d / per) * 0.36
-  // Place driver seat & eye ~45% of cabin half-width left of centerline (~3.2..3.6 body cells = 32..36 cm),
-  // well clear of the left A-pillar/door card, and eye 32.5 cm below the roof liner (above dash & hood on SUVs too!).
-  const latOff = Math.max(2.8, Math.min(3.6, cabHalfSpan * 0.48))
-  const seatX = +(bodyW * 0.50).toFixed(2)
-  const eyeY = +(roofBodyY - 3.25).toFixed(3)
+  // Place driver seat & eye at the real front-seat station (~54% length, matching kept shelf cars) and ~46% of cabin
+  // half-width left of centerline, clear of both the left A-pillar and the center screen's +12° road sightline.
+  const latOff = Math.max(2.9, Math.min(3.5, cabHalfSpan * 0.46))
+  const seatX = +(bodyW * 0.54).toFixed(2)
+  const eyeY = +(roofBodyY - 3.10).toFixed(3)
   const seatY = +(Math.max(2.6, eyeY - 7.3)).toFixed(2)
   const leftZ = +(midBodyZ - latOff).toFixed(2)
   const rightZ = +(midBodyZ + latOff).toFixed(2)
   const eyeX = +(seatX - 0.45).toFixed(3)
-  const eyeZ = +(leftZ + 0.15).toFixed(3)
+  const eyeZ = +(leftZ + 0.08).toFixed(3)
   return {
     seats: [[seatX, seatY, leftZ], [seatX, seatY, rightZ]],
     eye: [eyeX, eyeY, eyeZ],
@@ -1425,7 +1440,8 @@ export function bakeGlbToCar(opts) {
     outsideKinds = made.kinds
     paintKind = MAT_STEEL | (matchPaletteColour(made.body) << 8)
     // Restore any solid body cells `detailOf` carved away outside the upper wheel arch cavities (e.g. lower front
-    // bumper valance or cowl notches from the old bench-fin cutter) so the watertight GLB silhouette stays intact.
+    // bumper valance or cowl notches from the old bench-fin cutter) so the watertight GLB silhouette stays intact,
+    // and ensure a solid dark underbody floor between axles so far-side wheel arches never peek under the rocker.
     const LINING_KIND = MAT_ROOFING | (14 << 8)
     for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
       const i = (y * d + z) * w + x
@@ -1433,9 +1449,78 @@ export function bakeGlbToCar(opts) {
       let inArchGap = false
       for (const wl of wells) {
         const d2 = (x + 0.5 - wl.x) ** 2 + (y + 0.5 - wl.y) ** 2
-        if (y >= wl.ground + 5 && d2 > (wl.r + 0.5) ** 2 && d2 <= (wl.r * 1.15) ** 2) { inArchGap = true; break }
+        if (y >= wl.ground + 6 && d2 > (wl.r + 0.5) ** 2 && d2 <= (wl.r * 1.14) ** 2) { inArchGap = true; break }
       }
       if (!inArchGap) outsideKinds[i] = y <= groundRow + 5 ? LINING_KIND : paintKind
+    }
+    // Scrub studio-glare white blobs AND misclassified body-paint trim pasted by `detailOf` onto painted fender
+    // ridges, hood, mirrors, front bumper, roof rails, and A-pillars (Mode A external sheet over untextured GLB).
+    {
+      const rgba = made.rgba
+      const AW = DETAIL_SIZE[0]
+      const [br, bg, bb] = made.body
+      const bodyLum = (0.299 * br + 0.587 * bg + 0.114 * bb) / 255
+      const viewSpecs = [
+        ['top', SLOTS.top[0], SLOTS.top[1], w * T, d * T],
+        ['front', SLOTS.front[0], SLOTS.front[1], d * T, h * T],
+        ['rear', SLOTS.rear[0], SLOTS.rear[1], d * T, h * T],
+        ['right', SLOTS.right[0], SLOTS.right[1], w * T, h * T],
+        ['left', SLOTS.left[0], SLOTS.left[1], w * T, h * T],
+      ]
+      for (const [vName, sx, sy, vw, vh] of viewSpecs) {
+        for (let py = 0; py < vh; py++) for (let px = 0; px < vw; px++) {
+          const o = ((sy + py) * AW + sx + px) * 4
+          const a = rgba[o + 3]
+          if (a < 32) continue
+          const lo = ((LAMPS[1] + (sy >> 2) + (py >> 2)) * AW + LAMPS[0] + (sx >> 2) + (px >> 2)) * 4
+          const isLamp = rgba[lo] > 128
+          const isPane = rgba[lo + 1] > 128
+          const r = rgba[o], g = rgba[o + 1], b = rgba[o + 2]
+          const mx = Math.max(r, g, b), mn = Math.min(r, g, b)
+          const sat = (mx - mn) / Math.max(1, mx)
+          const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+          // Valid glass pane texels in `detail.png` are always dark (`CLEAR = [42,50,56]` or `PANE = [8,10,12]`, lum <= 0.25);
+          // any bright white pixel inside a 4x4 pane boundary cell is studio glare along the A-pillar / window frame!
+          if (isPane && lum <= 0.30) continue
+          if (isLamp) continue
+          // Clear misclassified dark-grey body paint on wing mirrors, fenders, and lower front bumper so white/light
+          // repaints never show mottled dark grey patches (preserving deep-black recessed grille/intake cavities).
+          const bodyDist = Math.hypot(r - br, g - bg, b - bb)
+          const inFrontGrille = vName === 'front' && Math.abs(px - vw * 0.5) < vw * 0.25 && py >= vh * 0.14 && py <= vh * 0.58
+          const inRearValance = vName === 'rear' && py < vh * 0.24
+          const isDarkBodyPaint = bodyLum < 0.38 && bodyDist < 42 && lum > 0.13 && !inFrontGrille && !inRearValance
+          if (isDarkBodyPaint) {
+            // Keep side window frames & black pillars dark, clear body-coloured mirror caps / bumper cheeks / fenders.
+            const inGreenhouse = (vName === 'right' || vName === 'left') && py >= vh * 0.50 && px >= vw * 0.14 && px <= vw * 0.72
+            if (!inGreenhouse) { rgba[o + 3] = 0; continue }
+          }
+          if (vName === 'top') {
+            const inBadge = Math.abs(py - vh * 0.5) < 28 && (px > vw * 0.84 || px < vw * 0.12)
+            if (!inBadge && lum > 0.44 && sat < 0.26) rgba[o + 3] = 0
+          } else if (vName === 'front') {
+            const inKidneyOrBadge = Math.abs(px - vw * 0.5) < vw * 0.24 && py >= vh * 0.30 && py <= vh * 0.62
+            if (!inKidneyOrBadge && lum > 0.46 && sat < 0.26) {
+              rgba[o + 3] = 0
+            } else if (!inKidneyOrBadge && py < vh * 0.38 && lum > 0.26 && sat < 0.22) {
+              // Scrub grey/silver static on lower front bumper outer fascia so repaints stay crisp.
+              rgba[o + 3] = 0
+            }
+          } else if (vName === 'right' || vName === 'left') {
+            if (lum > 0.50 && sat < 0.24) {
+              const inWindowTrim = py >= vh * 0.54 && py <= vh * 0.88 && px >= vw * 0.14 && px <= vw * 0.66
+              const inLowerSill = py >= vh * 0.12 && py <= vh * 0.24 && px >= vw * 0.24 && px <= vw * 0.74
+              if (inWindowTrim || inLowerSill) {
+                rgba[o] = 148; rgba[o + 1] = 152; rgba[o + 2] = 158
+              } else {
+                rgba[o + 3] = 0
+              }
+            }
+          } else if (vName === 'rear') {
+            const inBadge = Math.abs(px - vw * 0.5) < 28 && py >= vh * 0.45 && py <= vh * 0.68
+            if (!inBadge && lum > 0.54 && sat < 0.22) rgba[o + 3] = 0
+          }
+        }
+      }
     }
     // Strip baked surface words ONLY for exterior arch cuts BEFORE hollowing/glass-backing cleanup so 100% of
     // sloped glass outside faces keep their exact smooth true-surface corner words (zero Venetian-blind banding!).
@@ -1553,9 +1638,11 @@ export function bakeGlbToCar(opts) {
   body.roles = rolesOf(body.palette, isPaint)
 
   const surfaceB64 = encodeSurface(outsideSurface)
+  const cabSurface = cab.laid > 0 && cab.surfaceOf ? cab.surfaceOf(inside.kinds) : null
+  const cabSurfaceB64 = cabSurface?.length ? encodeSurface(cabSurface) : ''
   const looks = [
     { size: baked.size, per: 4, low: [0, 0, 0], ...runsOf(outsideKinds), surface: surfaceB64 },
-    ...(cab.laid > 0 ? [{ size: inside.size, per: 8, low: inside.low, ...runsOf(inside.kinds) }] : []),
+    ...(cab.laid > 0 ? [{ size: inside.size, per: 8, low: inside.low, ...runsOf(inside.kinds), ...(cabSurfaceB64 ? { surface: cabSurfaceB64 } : {}) }] : []),
     { size: lod2.size, per: 2, low: [0, 0, 0], ...runsOf(lod2.kinds) },
     { size: lod1.size, per: 1, low: [0, 0, 0], ...runsOf(lod1.kinds) },
   ]
