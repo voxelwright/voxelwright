@@ -1221,17 +1221,32 @@ mod tests {
         assert!(wps >= 2, "14-tile cold corridor query should succeed within MAX_ON_DEMAND_TILES");
         assert!(cache.tile_count() <= astar::MAX_ON_DEMAND_TILES);
 
-        // (b) Full 512-tile cache: find_path must never evict start or goal tiles even when far apart.
+        // (b) Full 512-tile cache where start tile (0, 0) is the furthest tile from goal (200, 0):
+        //     without pinning, baking goal (200, 0) evicts start (0, 0) and fails the query.
         cache.clear();
-        for tz in 100..116 {
-            for tx in 100..132 {
+        let mut filled = 0usize;
+        for tx in 180..230 {
+            for tz in -12..=12 {
+                if tx == 200 && tz == 0 {
+                    continue;
+                }
+                if filled + 1 >= tiles::MAX_CACHED_TILES {
+                    break;
+                }
                 cache.bake_tile(&mut world, tx, tz);
+                filled += 1;
+            }
+            if filled + 1 >= tiles::MAX_CACHED_TILES {
+                break;
             }
         }
+        cache.bake_tile(&mut world, 0, 0);
         assert_eq!(cache.tile_count(), tiles::MAX_CACHED_TILES);
-        let _ = astar::find_path(&mut cache, &mut world, 32.0, 10.0, 32.0, 6432.0, 10.0, 32.0, 0, &mut out);
-        assert!(cache.get((0, 0)).is_some(), "start tile must never be evicted during find_path");
-        assert!(cache.get((100, 0)).is_some(), "goal tile must never be evicted during find_path");
+        assert!(cache.get((0, 0)).is_some());
+        assert!(cache.get((200, 0)).is_none());
+        let _ = astar::find_path(&mut cache, &mut world, 32.0, 10.0, 32.0, 12832.0, 10.0, 32.0, 0, &mut out);
+        assert!(cache.get((0, 0)).is_some(), "start tile (0, 0) must stay pinned against eviction");
+        assert!(cache.get((200, 0)).is_some(), "goal tile (200, 0) must stay pinned against eviction");
     }
 
     /// 14. Evicting a dirty tile clears it from `dirty_set` so `rebake_budget` does not resurrect it (#401 item 5).
