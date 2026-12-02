@@ -919,7 +919,8 @@ export interface MarcherDrawExtra {
   readonly clusterActive?: boolean
   /** Skips local-light evaluation in `march-shade.ts` when `localLights` is anchored to a different camera frame (e.g. sky-elevated interior room lighting). */
   readonly skipLocalLights?: boolean
-  /** Suppresses legacy `inFog()` in `march-shade.ts` when 3D froxel volumetric fog composites after overlays. */
+  /** Suppresses legacy `inFog()` in `march-shade.ts` when 3D froxel volumetric fog composites after overlays, and zeroes the
+   * bank's thickness (`g.fog.x`) so that the far model, which reads it, is not fogged a second time (#407). */
   readonly froxelFogActive?: boolean
   /** Enables live Voxel-Native 3D Clipmap GI + SVGF (`gi.ts` + `gi-world.ts`). */
   readonly giActive?: boolean
@@ -1003,6 +1004,9 @@ export interface Marcher {
   panes(size: readonly [number, number]): GPUTextureView
   /** Analytic screen-space motion vectors (rg16float: prevUV - curUV, active sub-rect to.size inside allocSize). */
   readonly velocityView: GPUTextureView
+  /** The last frame's motion vectors if they are the size of a target allocated at `size` (to.allocSize), else null: for
+   * a pass that draws into the same picture and tells TAA where it has no history (water.ts, #407). */
+  velocityFor(size: readonly [number, number]): GPUTextureView | null
   /** World-space surface normals (rgba16float: xyz normal, w roughness; 0 on sky). */
   readonly visNormalView: GPUTextureView
   /** Primary geometry visibility buffer 0 (rgba32uint: cell xyz, packed kind/level/face/flags w). */
@@ -2012,7 +2016,10 @@ fn neonFace(idx: u32) -> vec3f {
     const s = (144 + MAX_LEVELS * 128 + 128) / 4
     if (starts) f.set([starts[0], starts[1], starts[2], starts[3] - starts[0] * anchor[0] - starts[1] * anchor[1] - starts[2] * anchor[2]], s); else f.fill(0, s, s + 4)
     f.set([air.haze, air.clouds, screen.up, screen.moon], s + 4)
-    f.set([fog * FOG_THICK, FOG_TOP, front - anchor[0], anchor[0]], s + 8)
+    // While the froxels fog the picture (froxel-fog.ts, over the march and the far model's depth both) the bank is
+    // told as nothing: the far model reads its thickness (far.ts `shadeFar`), and the skyline past the handover was
+    // fogged twice, paler than the cells in front of it (#407). The rest of the row (top, front, corner) stays.
+    f.set([froxelsOwnFog ? 0 : fog * FOG_THICK, FOG_TOP, front - anchor[0], anchor[0]], s + 8)
     f[s + 15] = anchor[2]
     for (let i = 0; i < 8; i++) {
       const b = beacons[i], at = s + 16 + i * 16
@@ -2044,6 +2051,9 @@ fn neonFace(idx: u32) -> vec3f {
   }
 
   let detail = 1, day = 1, direct = 1, low = 0, under = false, rain = 0, roofed = 0, cloud = 0, fog = 0, front = 0
+  /** Whether the last frame's draw had the froxels fog the picture: every `tell` until the next one says so (the sun's
+   * plan and a readback write the globals too, and the last write before the submit is what the far model reads). */
+  let froxelsOwnFog = false
   let air: Air = { haze: 1, clouds: 1 }
   let beacons: readonly Beacon[] = []
   let neonLights: readonly NeonLight[] = []
@@ -2128,6 +2138,7 @@ fn neonFace(idx: u32) -> vec3f {
     get localLights() { return localLights },
     panes: panesView,
     get velocityView() { return lastAux.velocityView },
+    velocityFor(size) { return lastAux.velocity.width === size[0] && lastAux.velocity.height === size[1] ? lastAux.velocityView : null },
     get visNormalView() { return lastAux.visNormalView },
     get vis0View() { return vis0View },
     get vis1View() { return vis1View },
@@ -2290,8 +2301,9 @@ fn neonFace(idx: u32) -> vec3f {
     draw(encoder, to, view, flags, time, timing, only, starts, extra) {
       // Ensure topBuffer matches any poolBuffer writes that arrived between frames or while paused (#330).
       world.flush()
-      const anchor = tell(view, to.size, flags, time, starts)
       const isReadback = (flags & (PICK | COUNT)) !== 0
+      if (!isReadback) froxelsOwnFog = Boolean(extra?.froxelFogActive)
+      const anchor = tell(view, to.size, flags, time, starts)
       const targetFormat: GPUTextureFormat = to.format ?? (isReadback ? pickFormat : format)
       const wantsMirrors = !isReadback && (flags & MIRRORS) !== 0
       const wantsCluster = !isReadback && Boolean(extra?.clusterActive) && localLights.clustered !== null
