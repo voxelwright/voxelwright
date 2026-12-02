@@ -140,6 +140,23 @@ try {
   check(sizes.line >= 300, `and the line keeps the width of the bar for the words (${sizes.line} px of 390)`)
   check(sizes.row.length >= 2 && sizes.given.length === 1 && sizes.choice.length === 2 && all.every((n) => n >= 44), `by touch every key is 44 px or more: bar ${sizes.row.join(' ')}, link × ${sizes.given.join(' ')}, answers ${sizes.choice.join(' ')}`)
   await phone.close()
+  // ── The loader (loading.html, #385): stalled, it says it is still going and offers Reload; its fail card keeps still ──
+  const loader = readFileSync(join(here, 'page', 'loading.html'), 'utf8').replaceAll('{{name}}', 'San Francisco')
+  const lctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' })
+  const lp = await lctx.newPage()
+  lp.on('pageerror', (e) => errors.push(String(e)))
+  await lp.route('**/__loader__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8"></head><body>${loader}</body></html>` }))
+  await lp.goto(`${server.url}/__loader__?stall=1200`)
+  const quietAtFirst = await lp.evaluate(() => document.querySelector('#loading .slow')?.hidden)
+  await lp.waitForTimeout(2600)
+  const stalled = await lp.evaluate(() => { const s = document.querySelector('#loading .slow'); return { hidden: s?.hidden, text: s?.textContent ?? '', reload: !!s?.querySelector('button') } })
+  await lp.evaluate(() => globalThis.villageLoading.progress(0.5))
+  const moving = await lp.evaluate(() => document.querySelector('#loading .slow')?.hidden)
+  check(quietAtFirst === true && stalled.hidden === false && stalled.reload && /Still going/.test(stalled.text) && moving === true, `a loader with no progress for a while says so and offers Reload ("${stalled.text}"), and goes quiet again once it moves (${moving})`)
+  const anim = await lp.evaluate(() => { const c = document.createElement('dialog'); c.className = 'vw-fail'; document.body.append(c); c.showModal(); return getComputedStyle(c).animationName })
+  check(anim === 'none', `with reduced motion the fail card does not slide in (animation ${anim})`)
+  await lctx.close()
+
   check(errors.length === 0, `no page errors (${errors.join('; ')})`)
 } finally {
   await browser.close()
