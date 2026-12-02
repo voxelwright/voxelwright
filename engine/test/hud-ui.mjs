@@ -26,11 +26,16 @@ const HARNESS = `<!doctype html>
 <div id="tools"></div>
 <button id="opener" type="button">Opener</button>
 <script type="module">
+  // A standard pad the page reads as the browser would give it.
+  const pad = window.__pad = { index: 0, id: 'harness pad', connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }
+  Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true })
   import { input } from '/page/input.ts'
   import { hud } from '/page/hud.ts'
   const controls = input(document.getElementById('c'))
+  const padEv = new Event('gamepadconnected'); Object.defineProperty(padEv, 'gamepad', { value: pad }); dispatchEvent(padEv)
+  controls.push({ name: 'moving', key: (code) => { if (code === 'Space') { window.__log.jumps++; return true } return false } })
   const over = hud(controls)
-  const log = window.__log = { asked: [], answers: [] }
+  const log = window.__log = { asked: [], answers: [], jumps: 0 }
   over.line.onask = (a) => { log.asked.push(a.wish ?? '') }
   window.__over = over
   window.__controls = controls
@@ -65,13 +70,21 @@ try {
     const answer = window.__quiet
     await new Promise((r) => setTimeout(r, 50))
     const c = document.getElementById('choice')
-    return { role: c.getAttribute('role'), pad: 'padMenu' in c.dataset, label: document.getElementById(c.getAttribute('aria-labelledby') ?? '')?.textContent, focus: document.activeElement?.tagName, answer: (await Promise.race([answer, new Promise((r) => setTimeout(() => r('open'), 30))])) }
+    return { role: c.getAttribute('role'), pad: 'padAsk' in c.dataset && !('padMenu' in c.dataset), label: document.getElementById(c.getAttribute('aria-labelledby') ?? '')?.textContent, focus: document.activeElement?.tagName, answer: (await Promise.race([answer, new Promise((r) => setTimeout(() => r('open'), 30))])) }
   })
-  check(quiet.role === 'alertdialog' && quiet.pad && /in the way/.test(quiet.label ?? '') && quiet.focus === 'BODY', `a question that came by itself: a dialog named by its words a pad can steer (${quiet.role}, pad ${quiet.pad}), and the focus stays where it was (${quiet.focus})`)
-  await p.keyboard.press('Digit2')
-  await p.waitForTimeout(50)
-  const cleared = await p.evaluate(() => document.getElementById('choice').hidden && !('padMenu' in document.getElementById('choice').dataset))
-  check(cleared, `answered with 2, it goes, and is no pad's menu any more (${cleared})`)
+  check(quiet.role === 'alertdialog' && quiet.pad && /in the way/.test(quiet.label ?? '') && quiet.focus === 'BODY', `a question that came by itself: a dialog named by its words that waits for the pad's Menu (${quiet.role}, waiting ${quiet.pad}), and the focus stays where it was (${quiet.focus})`)
+  // A pad: A and B stay play's (no answer unseen), Menu takes the question up, A answers it.
+  const tap = (i) => p.evaluate((b) => { window.__pad.buttons[b] = { pressed: true, value: 1 }; window.__controls.poll(0.016); window.__pad.buttons[b] = { pressed: false, value: 0 }; window.__controls.poll(0.016) }, i)
+  await tap(0); await tap(1)
+  const padPlay = await p.evaluate(async () => ({ open: !document.getElementById('choice').hidden, jumps: window.__log.jumps, settled: await Promise.race([window.__quiet.then(() => true), new Promise((r) => setTimeout(() => r(false), 30))]) }))
+  check(padPlay.open && !padPlay.settled && padPlay.jumps === 1, `with it up, a pad's A still jumps (${padPlay.jumps}) and B answers nothing (still open ${padPlay.open})`)
+  await tap(9)
+  const taken = await p.evaluate(() => [document.activeElement?.textContent ?? '', 'padMenu' in document.getElementById('choice').dataset])
+  await tap(0)
+  const padAnswer = await p.evaluate(() => Promise.race([window.__quiet, new Promise((r) => setTimeout(() => r('open'), 200))]))
+  check(/Clear it/.test(taken[0]) && taken[1] && padAnswer === 0, `the pad's Menu takes it up (focus "${taken[0]}"), and A answers it (${padAnswer})`)
+  const cleared = await p.evaluate(() => document.getElementById('choice').hidden && !('padMenu' in document.getElementById('choice').dataset) && !('padAsk' in document.getElementById('choice').dataset))
+  check(cleared, `answered, it goes, and is no pad's menu any more (${cleared})`)
 
   // ── A question the player's key asked: its first answer has the focus, Enter takes it ──
   await p.keyboard.press('KeyQ')

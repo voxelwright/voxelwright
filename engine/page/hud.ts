@@ -361,7 +361,7 @@ export function hud(input: Input): Hud {
       const asked = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive ?? false
       const back = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
       const pick = (i: number) => {
-        leave(); choice.hidden = true; choice.replaceChildren(); delete choice.dataset.padMenu
+        leave(); choice.hidden = true; choice.replaceChildren(); delete choice.dataset.padMenu; delete choice.dataset.padAsk
         if (back?.isConnected && choice.contains(document.activeElement) === false && document.activeElement === document.body) back.focus()
         done(i)
       }
@@ -371,7 +371,10 @@ export function hud(input: Input): Hud {
       choice.replaceChildren(said, row)
       choice.setAttribute('role', 'alertdialog')
       choice.setAttribute('aria-labelledby', 'choice-said')
-      choice.dataset.padMenu = ''
+      // (Asked by a press, it is the pad's menu at once. Come by itself it waits for the pad's Menu (`data-pad-ask`), so A
+      // and B go on jumping and flying down and do not answer it unseen: "let go" was one B away. input.ts `nav`.)
+      if (asked) choice.dataset.padMenu = ''
+      else choice.dataset.padAsk = ''
       choice.hidden = false
       if (asked) row.querySelector('button')?.focus({ focusVisible: true } as FocusOptions)
     }))

@@ -410,8 +410,13 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   }
   const nav = (act: PadNav): boolean => {
     const scope = menuOf()
-    // Menu with no menu up (or only the still view's page) asks for the page's menu: Settings (realm-ui.ts).
-    if (act === 'menu' && (!scope || scope === document.body) && everywhere.get('PadMenu')?.(synthetic('PadMenu')) === true) return true
+    // Menu with no menu up: a question waiting for the pad (`data-pad-ask`, hud.ts `choose`) is taken up first, its first
+    // answer in focus; else the page's menu, Settings (realm-ui.ts).
+    if (act === 'menu' && (!scope || scope === document.body)) {
+      const waiting = [...document.querySelectorAll<HTMLElement>('[data-pad-ask]')].find(shown)
+      if (waiting) { delete waiting.dataset.padAsk; waiting.dataset.padMenu = ''; const first = focusables(waiting)[0]; if (first) padFocus(first); return true }
+      if (everywhere.get('PadMenu')?.(synthetic('PadMenu')) === true) return true
+    }
     if (!scope) {
       // A solid mode that takes every key (the tool wheel, an instrument) is steered by its keys: the d-pad is the arrows.
       const t = top()
