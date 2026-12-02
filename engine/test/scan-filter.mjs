@@ -11,6 +11,7 @@ import { createRecorder, formatConsoleArg, CRASH_STORAGE_KEY } from '../page/rec
 import { pushGpuFault } from '../probe/gpu.ts'
 import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
 import { ground as bayGround, hold as bayHold, tally as bayTally, tile as bayTile } from '../page/bay.ts'
+import { World } from '../page/world.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -350,6 +351,160 @@ try {
     groundRes === 'failed' && bayTally.failed === failsBeforeTake + 1 && bayTally.lastError.includes('a tile this core does not read'),
     `bay.ts ground catch tallies wasm take failure (${bayTally.lastError})`,
   )
+
+  // 4g. World records structured lastFailure across {failed, stack}, onerror, and stalled watchdog (#392, #456)
+  {
+    const prevWorker = globalThis.Worker
+    const prevGpuUsage = globalThis.GPUBufferUsage
+    const prevPerfNow = performance.now.bind(performance)
+    let nowOffset = 0
+    const hiredWorkers = []
+    class FakeWorker {
+      constructor() {
+        this.posted = []
+        this.onmessage = null
+        this.onerror = null
+        this.terminated = false
+        hiredWorkers.push(this)
+      }
+      postMessage(msg, transfer) {
+        this.posted.push(msg)
+        if (transfer) {
+          for (const t of transfer) {
+            if (t && typeof t.close === 'function') t.close()
+          }
+        }
+      }
+      terminate() { this.terminated = true }
+    }
+    globalThis.Worker = FakeWorker
+    globalThis.GPUBufferUsage = { STORAGE: 1, COPY_DST: 2 }
+    performance.now = () => prevPerfNow() + nowOffset
+    try {
+      const fakeDevice = {
+        createBuffer: () => ({ destroy() {} }),
+        queue: { writeBuffer() {} },
+      }
+      const world = new World(fakeDevice, {
+        grid: [4, 4, 4],
+        levels: 1,
+        poolWords: 1024,
+        workers: 1,
+        merge: () => ({ kind: 'rows', words: new Int32Array(0), minY: 0, maxY: 0 }),
+      })
+      // Drive initial ask dispatch so asked/askedAt/askedInfo are populated
+      world.update([0, 0, 0])
+      const w1 = hiredWorkers[0]
+      const ask1 = w1.posted.find((m) => m && typeof m.id === 'number')
+      check(Boolean(ask1), 'World dispatches initial column ask to worker')
+      w1.onmessage({
+        data: {
+          id: ask1.id, level: ask1.level, sx: ask1.sx, sz: ask1.sz, y0: ask1.y0,
+          sizes: new Uint32Array(0), words: new Uint32Array(0), ms: 2, refused: 0,
+          failed: 'RuntimeError: unreachable',
+          stack: 'RuntimeError: unreachable\n' + 'z'.repeat(3000),
+        },
+      })
+      check(
+        world.stats.crashed === 1
+          && world.stats.lastFailure?.cause === 'failed'
+          && world.stats.lastFailure?.message === 'RuntimeError: unreachable'
+          && world.stats.lastFailure?.stack?.length === 2048
+          && world.stats.lastFailure?.level === ask1.level
+          && world.stats.lastFailure?.sx === ask1.sx
+          && world.stats.lastFailure?.sz === ask1.sz,
+        `World captures {failed, stack} into stats.lastFailure with 2 KB stack cap and column coords (${JSON.stringify({ cause: world.stats.lastFailure?.cause, stackLen: world.stats.lastFailure?.stack?.length })})`,
+      )
+
+      // Second worker: onerror path
+      world.update([0, 0, 0])
+      const w2 = hiredWorkers[1]
+      w2.onerror({ preventDefault() {}, message: 'worker script boom' })
+      check(
+        world.stats.crashed === 2
+          && world.stats.lastFailure?.cause === 'error'
+          && world.stats.lastFailure?.message === 'worker script boom'
+          && typeof world.stats.lastFailure?.sx === 'number',
+        `World captures worker onerror into stats.lastFailure (${JSON.stringify(world.stats.lastFailure)})`,
+      )
+
+      // Third worker: stalled column watchdog path
+      world.update([0, 0, 0])
+      nowOffset += 25_000
+      world.update([0, 0, 0])
+      check(
+        world.stats.crashed === 3
+          && world.stats.lastFailure?.cause === 'stalled'
+          && String(world.stats.lastFailure?.message || '').includes('stalled')
+          && typeof world.stats.lastFailure?.sx === 'number',
+        `World captures stalled ask watchdog into stats.lastFailure (${JSON.stringify(world.stats.lastFailure)})`,
+      )
+    } finally {
+      for (const w of hiredWorkers) { try { w.terminate() } catch { /* ignore */ } }
+      performance.now = prevPerfNow
+      if (prevWorker === undefined) delete globalThis.Worker; else globalThis.Worker = prevWorker
+      if (prevGpuUsage === undefined) delete globalThis.GPUBufferUsage; else globalThis.GPUBufferUsage = prevGpuUsage
+    }
+  }
+
+  // 4h. worker.ts and mover.ts actual catch paths populate truncated error stack (<= 2048 chars) (#392, #456)
+  {
+    const prevSelf = globalThis.self
+    const prevFetch = globalThis.fetch
+    const makeBigErr = (label) => {
+      const e = new Error(label)
+      e.stack = `Error: ${label}\n` + 'at wasm_core_frame (core.wasm:1:2)\n'.repeat(100)
+      return e
+    }
+    try {
+      // worker.ts catch path
+      const workerPosted = []
+      let rejectWorkerFetch
+      const workerFetchPromise = new Promise((_res, rej) => { rejectWorkerFetch = rej })
+      globalThis.fetch = () => workerFetchPromise
+      globalThis.self = {
+        onmessage: null,
+        addEventListener() {},
+        postMessage(msg) { workerPosted.push(msg) },
+      }
+      await import('../page/worker.ts')
+      const workerMsgPromise = globalThis.self.onmessage({
+        data: { id: 99, level: 0, sx: 1, sz: 2, y0: 0, y1: 0, edits: new Int32Array(0), heights: new Int32Array(0) },
+      })
+      rejectWorkerFetch(makeBigErr('worker core load failed'))
+      await workerMsgPromise
+      const wAns = workerPosted[0]
+      check(
+        Boolean(wAns?.failed?.includes('worker core load failed') && typeof wAns?.stack === 'string' && wAns.stack.length === 2048 && wAns.stack.includes('wasm_core_frame')),
+        `worker.ts catch posts failed + stack capped at 2048 chars (len=${wAns?.stack?.length})`,
+      )
+
+      // mover.ts catch path
+      const moverPosted = []
+      let rejectMoverFetch
+      const moverFetchPromise = new Promise((_res, rej) => { rejectMoverFetch = rej })
+      let resolveMoverDone
+      const moverDone = new Promise((res) => { resolveMoverDone = res })
+      globalThis.fetch = () => moverFetchPromise
+      globalThis.self = {
+        onmessage: null,
+        addEventListener() {},
+        postMessage(msg) { moverPosted.push(msg); resolveMoverDone() },
+      }
+      await import('../page/mover.ts')
+      globalThis.self.onmessage({ data: { tick: 0.016, age: 3 } })
+      rejectMoverFetch(makeBigErr('mover core load failed'))
+      await moverDone
+      const mAns = moverPosted[0]
+      check(
+        Boolean(mAns?.failed?.includes('mover core load failed') && mAns?.age === 3 && typeof mAns?.stack === 'string' && mAns.stack.length === 2048 && mAns.stack.includes('wasm_core_frame')),
+        `mover.ts catch posts failed + stack capped at 2048 chars (len=${mAns?.stack?.length})`,
+      )
+    } finally {
+      if (prevSelf === undefined) delete globalThis.self; else globalThis.self = prevSelf
+      globalThis.fetch = prevFetch
+    }
+  }
 }
 
 if (failures.length) {
