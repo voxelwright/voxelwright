@@ -1274,7 +1274,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     // unseen finer bands (`tier 1`), which created an infinite fetch/evict/pack-refetch thrash loop (#544).
     const unseenFinerD = TIER === 'phone' ? 0 : 10_000
     const evictCooldownMs = TIER === 'phone' ? 20_000 : 8_000
-    const unseenBudget = TIER === 'phone' ? Math.floor(BUDGET * 0.72) : BUDGET
+    const unseenBudget = TIER === 'phone' ? Math.floor(BUDGET * (stationary ? 0.5 : 0.72)) : BUDGET
     for (let ti = 0; ti < tiles.length; ti++) {
       const t = tiles[ti]
       const d = away(ex, ey, ez, t.lo, t.hi)
@@ -1428,11 +1428,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         for (const e of coarse) { if (held <= BUDGET) break; evictHeld(e.t, e.h, e.k) }
       }
     }
-    const trimTarget = TIER === 'phone' ? (stationary ? Math.floor(BUDGET * 0.5) : unseenBudget) : BUDGET
-    if (TIER === 'phone' && held > trimTarget) {
+    if (TIER === 'phone' && held > unseenBudget) {
       // On phones, proactively drop long-unseen out-of-view bands (finer >= 4 s; band-0 >= 8 s while moving,
-      // >= 6 s when stationary) down to `unseenBudget` (72% while driving to avoid far0 pack re-fetch thrash)
-      // or 50% once stationary so settled GPU face buffers return cleanly without touching visible tiles (#544).
+      // >= 6 s when stationary) down to `unseenBudget` (72% while moving to avoid far0 pack re-fetch thrash,
+      // 50% once stationary for both prefetch admission and trim so settled tiles never oscillate, #544).
       const staleUnseen: { t: Tile; h: Held; k: number; d: number }[] = []
       const baseStaleMs = stationary ? 6_000 : 8_000
       for (let ti = 0; ti < tiles.length; ti++) {
@@ -1448,7 +1447,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       if (staleUnseen.length) {
         staleUnseen.sort((a, b) => b.k - a.k || b.d - a.d || a.h.seenAt - b.h.seenAt)
         for (const e of staleUnseen) {
-          if (held <= trimTarget) break
+          if (held <= unseenBudget) break
           evictHeld(e.t, e.h, e.k)
         }
       }
