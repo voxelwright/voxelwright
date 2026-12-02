@@ -57,7 +57,7 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
 
 - No physical units and no auto-exposure: `glow.ts` `DAY_EXPOSURE = 1.08`, `NIGHT_EXPOSURE = 0.70`. The scale of
   light is spread over files: the march's direct sun `× 3.6` (`shadePbrAo`), the sky LUTs' `sunIlluminance` 20 and
-  their own `skyExposure` (`DEFAULT_SKY_EXPOSURE = 1.12` in `march.ts`, shared with `main.ts`), GI's sun `× 7.2`, lamps `3.2` plus `10.5` at
+  their own `skyExposure` (`DEFAULT_SKY_EXPOSURE = 1.12` in `march.ts`, shared with `main.ts`), GI's sun `× (7.2 + 4.8 * day)` (under GI, `march.ts` `shadePbrAo` floors ambient at `nightFill + GI_FLOOR` instead of 34 % of outdoor ambient + `ROOM_LIGHT` and scales `envSpec` by `giOpenness`, #407), lamps `3.2` plus `10.5` at
   night, local lights tuned by eye in `lights.ts`.
 - Bloom extracts above `mix(GLOWS_OVER * 2.35, 1.10, nightMask)` after exposure, so 2.35 by day, 1.10 at night.
 - Tone map AgX (ACES on `?tonemap=aces`), then grade and tint in display space, to a non-sRGB swapchain, with no

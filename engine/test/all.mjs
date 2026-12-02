@@ -238,6 +238,7 @@ let checks = [
   ['gi-stall', 'node', ['test/gi-stall.mjs'], true],
   ['effects-steam-skid', 'node', ['test/effects-steam-skid.mjs'], false, here, { noCore: true }],
   ['fog-water-rooms', 'node', ['test/fog-water-rooms.mjs'], true],
+  ['rooms-gi', 'node', ['test/rooms-gi.mjs'], true],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))
