@@ -327,7 +327,7 @@ export function realmControls(page: RealmPage) {
     </div>
     <div class="thumbs">
       <div class="vx-recess stick" aria-hidden="true"><span class="vx-button cap" tabindex="-1"></span></div>
-      <div class="act">
+      <div class="act" data-play-key>
         <div class="fly">
           <button class="vx-button up" type="button" aria-label="Fly up">Up</button>
           <button class="vx-button down" type="button" aria-label="Fly down">Down</button>

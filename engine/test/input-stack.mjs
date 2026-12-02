@@ -25,6 +25,7 @@ const HARNESS = `<!doctype html>
 <canvas id="c"></canvas>
 <button id="use" type="button">Use</button>
 <button id="key" type="button">Settings key</button>
+<div data-play-key><button id="held" type="button">Held tool</button></div>
 <dialog id="dlg"><button id="dlg-key" type="button">Close</button></dialog>
 <script type="module">
   import { input } from '/page/input.ts'
@@ -34,6 +35,7 @@ const HARNESS = `<!doctype html>
   controls.push({ name: 'moving', key: (code) => { if (code === 'Space') { log.jump++; return true } return false }, use: () => { log.use++; return true } })
   controls.always('Enter', (e) => { log.always++; e.preventDefault(); return true })
   document.getElementById('key').addEventListener('click', () => { log.keyClick++ })
+  log.heldClick = 0; document.getElementById('held').addEventListener('click', () => { log.heldClick++ })
   document.getElementById('dlg-key').addEventListener('click', () => { log.dlgClick++ })
   let leaveFight = null
   window.__fight = (on) => { leaveFight?.(); leaveFight = on ? controls.push({ name: 'fighting', pointerDown: () => { log.down++; return true }, pointerUp: () => { log.up++; return true } }) : null }
@@ -117,6 +119,19 @@ try {
   await page.keyboard.press('Space')
   after = await log()
   check(after.always === before.always + 1 && after.jump === before.jump + 1, `with no key focused Enter opens the Make bar (+${after.always - before.always}) and Space jumps (+${after.jump - before.jump})`)
+
+  // ── 4a. A key of play (data-play-key: the held tool's key) leaves Space to the world, and Enter still presses it (#13) ──
+  await page.focus('#held')
+  before = await log()
+  await page.keyboard.press('Space')
+  after = await log()
+  check(after.jump === before.jump + 1 && after.heldClick === before.heldClick, `Space on a focused key of play jumps (+${after.jump - before.jump}) and does not press it (+${after.heldClick - before.heldClick})`)
+  await page.focus('#held')
+  before = await log()
+  await page.keyboard.press('Enter')
+  after = await log()
+  check(after.heldClick === before.heldClick + 1 && after.always === before.always, `Enter on a focused key of play presses it (+${after.heldClick - before.heldClick}), not the Make bar (+${after.always - before.always})`)
+  await page.evaluate(() => document.activeElement?.blur())
 
   // ── 4b. A key that has the focus only because the mouse pressed it does not take Space from play ──
   await page.click('#key')
