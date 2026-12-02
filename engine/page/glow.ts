@@ -984,6 +984,72 @@ export function fxLive(fx: PostFx): boolean {
     || fx.ink !== 0 || fx.white > 0 || fx.blaze > 0 || fx.shock.power > 0 || fx.hole.power > 0 || fx.doom > 0 || fx.rewind > 0 || fx.wave < 8
 }
 
+/** Minimum wall-clock seconds between full-screen ink inversions from any source (blast or rewind), keeping flashes under WCAG 2.3.1 (<= 2/s < 3/s). */
+export const BLAST_INK_COOLDOWN = 0.5
+/**
+ * Maximum distance (cells = 10 cm) at which a blast may trigger a full-screen ink inversion: 1,200 cells (120 m,
+ * roughly one San Francisco city block). Beyond that even a large blast subtends only a few degrees of the view,
+ * so inverting the whole picture is disproportionate and lets distant or remote blasts flash the player's screen.
+ */
+export const BLAST_INK_MAX_DIST = 1200
+
+/** Whether a blast at `at` (finest cells) with `radius` is close enough and inside the camera's view to earn a full-screen ink flash. */
+export function blastCanInk(at: readonly number[], radius: number, view: View, aspect: number): boolean {
+  const rx = at[0] - view.eye[0], ry = at[1] - view.eye[1], rz = at[2] - view.eye[2]
+  const dist = Math.hypot(rx, ry, rz)
+  if (dist > BLAST_INK_MAX_DIST) return false
+  if (dist <= radius * 2) return true
+  const along = rx * view.forward[0] + ry * view.forward[1] + rz * view.forward[2]
+  if (along <= 0) return false
+  const halfY = along * view.tanHalf
+  const halfX = halfY * Math.max(aspect, 0.1)
+  const x = rx * view.right[0] + ry * view.right[1] + rz * view.right[2]
+  const y = rx * view.up[0] + ry * view.up[1] + rz * view.up[2]
+  return Math.abs(x) <= halfX + radius && Math.abs(y) <= halfY + radius
+}
+
+export interface BlastFlashState {
+  at: V3
+  radius: number
+  t: number
+  ink: boolean
+}
+
+/**
+ * Shared wall-clock rate limiter for full-screen `PostFx.ink` inversions across all sources (blasts and rewind),
+ * honouring `prefers-reduced-motion` and preserving rewind's ink when a blast's own ink beat is zero.
+ */
+export function createInkGate() {
+  let lastInkAt = -Infinity
+  let rewindInk: 'idle' | 'allowed' | 'blocked' = 'idle'
+  const allow = (nowSec: number, reducedMotion: boolean): boolean => {
+    if (reducedMotion || nowSec - lastInkAt < BLAST_INK_COOLDOWN) return false
+    lastInkAt = nowSec
+    return true
+  }
+  return {
+    allow,
+    /** Applies the shared cooldown and reduced-motion gate to `rewind.postFx`'s `ink` before blasts run. */
+    gateRewind(fx: PostFx, nowSec: number, reducedMotion: boolean): void {
+      if (fx.ink === 0) { rewindInk = 'idle'; return }
+      if (rewindInk === 'idle') rewindInk = allow(nowSec, reducedMotion) ? 'allowed' : 'blocked'
+      if (rewindInk !== 'allowed' || reducedMotion) fx.ink = 0
+    },
+    /** Applies a blast's ink (when allowed and non-zero), warm blaze (`max`), and air shock ring onto `fx`. */
+    applyBlast(fx: PostFx, blast: BlastFlashState, reducedMotion: boolean): void {
+      const k = blast.t / 0.7
+      const blastInk = blast.ink && !reducedMotion
+        ? (blast.t < 1 / 30 ? 1 : blast.t < 2 / 30 ? -1 : 0)
+        : 0
+      if (blastInk !== 0) fx.ink = blastInk
+      fx.blaze = Math.max(fx.blaze, Math.max(0, 0.6 * (1 - k * 3)))
+      fx.shock.at[0] = blast.at[0]; fx.shock.at[1] = blast.at[1]; fx.shock.at[2] = blast.at[2]
+      fx.shock.radius = blast.radius * (1.5 + 14 * k)
+      fx.shock.power = (1 - k) * Math.min(1, blast.radius / 24)
+    },
+  }
+}
+
 /** The runes (32: eight across, four down), each as strokes on a grid 4 wide and 6 tall with y up: lines of points, parted by '|'. Staves and slants, as cut with a knife. */
 const RUNES = [
   '1,0 1,6|1,2.5 3.5,4.5|1,4 3,6', '0.5,0 0.5,6 3.5,4 3.5,0', '1,0 1,6|1,4.5 3,3 1,1.5', '1,0 1,6|1,6 3.5,4.5|1,4 3.5,2.5', '1,0 1,6 3.2,4.6 1,3.2 3.4,0', '3.2,5 1,3 3.2,1', '0.5,0.5 3.5,5.5|0.5,5.5 3.5,0.5', '1,0 1,6 3.2,4.5 1,3',
