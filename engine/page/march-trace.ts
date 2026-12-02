@@ -159,6 +159,31 @@ fn kindAt(c: vec3i, L: u32) -> u32 {
   let nth = before(leafLo, leafHi, cell);
   return (pool[entry + pool[leaf + 2u] + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
 }
+fn kindExactAt(c: vec3i, L: u32) -> u32 {
+  let entry = sectorOf(c, L);
+  if (entry == 0u) { return 0u; }
+  if ((entry & UNIFORM) != 0u) { return entry & 0xffffu; }
+  let rootLo = pool[entry]; let rootHi = pool[entry + 1u];
+  let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
+  let rbit = cm.x + 4u * cm.z + 16u * cm.y;
+  if (!has(rootLo, rootHi, rbit)) { return 0u; }
+  let mid = entry + (pool[entry + 2u] & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
+  let mInfo = pool[mid + 3u];
+  if ((mInfo & UNIFORM) != 0u) { return mInfo & 0xffffu; }
+  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+  let midLo = pool[mid]; let midHi = pool[mid + 1u];
+  let mbit = cl.x + 4u * cl.z + 16u * cl.y;
+  if (!has(midLo, midHi, mbit)) { return 0u; }
+  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, mbit);
+  let lInfo = pool[leaf + 3u];
+  if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }
+  let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
+  let cc = vec3u(c) & vec3u(3u);
+  let cell = cc.x + 4u * cc.z + 16u * cc.y;
+  if (!has(leafLo, leafHi, cell)) { return 0u; }
+  let nth = before(leafLo, leafHi, cell);
+  return (pool[entry + pool[leaf + 2u] + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+}
 `
 }
 
@@ -915,6 +940,20 @@ struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: v
 @group(1) @binding(1) var beamIn: texture_2d<f32>;
 @group(1) @binding(2) var vis0Out: texture_storage_2d<rgba32uint, write>;
 @group(1) @binding(3) var vis1Out: texture_storage_2d<rgba32float, write>;
+struct EdgeArgsRW { wgX: atomic<u32>, wgY: u32, wgZ: u32, count: atomic<u32> }
+struct EdgeArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
+
+@group(1) @binding(4) var vis0CoarseIn: texture_2d<u32>;
+@group(1) @binding(5) var vis1CoarseIn: texture_2d<f32>;
+@group(1) @binding(6) var<storage, read_write> edgeArgsRW: EdgeArgsRW;
+@group(1) @binding(7) var<storage, read_write> edgeListRW: array<u32>;
+@group(1) @binding(8) var<storage, read> edgeArgsRO: EdgeArgsRO;
+@group(1) @binding(9) var<storage, read> edgeListRO: array<u32>;
+
+var<workgroup> shVis0: array<vec4u, 25>;
+var<workgroup> shVis1: array<vec4f, 25>;
+var<workgroup> wgEdgeCount: atomic<u32>;
+var<workgroup> wgBase: u32;
 
 override MIRRORS: bool = true;
 override FAR_MODEL: bool = false;
@@ -950,31 +989,48 @@ fn paneEnd(rd: vec3f, hit: Hit, leave: f32) -> f32 {
   return out;
 }
 
-@compute @workgroup_size(8, 8)
-fn cs_vis(@builtin(global_invocation_id) gid: vec3u) {
-  let px = tp.onlyRect.xy + gid.xy;
-  if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
-  work = 0u;
+fn visWVal(t: f32, rd: vec3f) -> f32 {
+  if ((g.flags & 12u) != 0u) { return f32(work); }
+  var depthT = t;
+  if (UNDERWATER && (g.flags & 128u) != 0u && depthT < 0.0 && rd.y > 0.0) {
+    depthT = max((g.sea - g.eye.y) / rd.y, 0.0);
+  }
+  if (depthT < 0.0) { return 1.0; }
+  return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(depthT * dot(rd, g.forward), 1.0)), 0.0, 1.0);
+}
+
+fn visRay(px: vec2u) -> vec3f {
   let at = vec2f(px) + vec2f(0.5) + tp.jitter.xy;
   let uv = (at / g.res) * 2.0 - 1.0;
-  var rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
-  rd = select(rd, vec3f(0.00001), abs(rd) < vec3f(0.00001));
+  let rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
+  return select(rd, vec3f(0.00001), abs(rd) < vec3f(0.00001));
+}
+
+fn beamMinAt(px: vec2u) -> f32 {
+  if (tp.beamFull.z == 0u) { return 0.0; }
+  let at = vec2f(px) + vec2f(0.5) + tp.jitter.xy;
+  let bDim = vec2i(tp.beamFull.xy);
+  let f = (at * 0.25) - vec2f(0.5);
+  let b0 = clamp(vec2i(floor(f)), vec2i(0), bDim - vec2i(1));
+  let b1 = min(b0 + vec2i(1), bDim - vec2i(1));
+  let d00 = textureLoad(beamIn, b0, 0).r;
+  let d10 = textureLoad(beamIn, vec2i(b1.x, b0.y), 0).r;
+  let d01 = textureLoad(beamIn, vec2i(b0.x, b1.y), 0).r;
+  let d11 = textureLoad(beamIn, b1, 0).r;
+  return min(min(d00, d10), min(d01, d11));
+}
+
+fn tracePixel(px: vec2u, storeCoord: vec2i) {
+  work = 0u;
+  let rd = visRay(px);
   ${behind ? `let toward = dot(rd, g.starts.xyz);
   let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
   var t0 = begins;
   if (tp.beamFull.z != 0u) {
-    let bDim = vec2i(tp.beamFull.xy);
-    let f = (at * 0.25) - vec2f(0.5);
-    let b0 = clamp(vec2i(floor(f)), vec2i(0), bDim - vec2i(1));
-    let b1 = min(b0 + vec2i(1), bDim - vec2i(1));
-    let d00 = textureLoad(beamIn, b0, 0).r;
-    let d10 = textureLoad(beamIn, vec2i(b1.x, b0.y), 0).r;
-    let d01 = textureLoad(beamIn, vec2i(b0.x, b1.y), 0).r;
-    let d11 = textureLoad(beamIn, b1, 0).r;
-    let bMin = min(min(d00, d10), min(d01, d11));
+    let bMin = beamMinAt(px);
     if (bMin >= 1e29) {
-      textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
-      textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, 0.0));
+      textureStore(vis0Out, storeCoord, vec4u(0u, 0u, 0u, 0u));
+      textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
       return;
     }
     t0 = max(begins, bMin);
@@ -984,8 +1040,8 @@ fn cs_vis(@builtin(global_invocation_id) gid: vec3u) {
     hit.t = -1.0;
   }
   if (hit.t < 0.0) {
-    textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
-    textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, f32(work)));
+    textureStore(vis0Out, storeCoord, vec4u(0u, 0u, 0u, 0u));
+    textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
     return;
   }
   // When MIRRORS is active and the primary ray meets face-on glass at L0..L1, walk past the pane and trace
@@ -1032,14 +1088,215 @@ fn cs_vis(@builtin(global_invocation_id) gid: vec3u) {
       let valid2 = hit2.t >= 0.0;
       let cell2 = select(vec3u(0u), bitcast<vec3u>(hit2.cell), valid2);
       let w2 = packVis0W(select(0u, hit2.kind, valid2), select(0u, hit2.level, valid2), select(0u, packFace(hit2.n), valid2), valid2, true, pane1Level);
-      textureStore(vis0Out, vec2i(px), vec4u(cell2, w2));
-      textureStore(vis1Out, vec2i(px), vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1Face, totalThick), f32(work)));
+      textureStore(vis0Out, storeCoord, vec4u(cell2, w2));
+      textureStore(vis1Out, storeCoord, vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1Face, totalThick), visWVal(hit2.t, rd)));
       return;
     }
   }
   let face = packFace(hit.n);
-  textureStore(vis0Out, vec2i(px), vec4u(bitcast<vec3u>(hit.cell), packVis0W(hit.kind, hit.level, face, true, false, 0u)));
-  textureStore(vis1Out, vec2i(px), vec4f(hit.t, -1.0, 0.0, f32(work)));
+  textureStore(vis0Out, storeCoord, vec4u(bitcast<vec3u>(hit.cell), packVis0W(hit.kind, hit.level, face, true, false, 0u)));
+  textureStore(vis1Out, storeCoord, vec4f(hit.t, -1.0, 0.0, visWVal(hit.t, rd)));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_vis(@builtin(global_invocation_id) gid: vec3u) {
+  let px = tp.onlyRect.xy + gid.xy;
+  if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
+  tracePixel(px, vec2i(px));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_vis_coarse(@builtin(global_invocation_id) gid: vec3u) {
+  let px = tp.onlyRect.xy + gid.xy * 2u;
+  if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
+  tracePixel(px, vec2i(gid.xy));
+}
+
+// Stage 2: Workgroup-cached coarse texel fetch (25 reads / 64 pixels), uniform analytic plane fill,
+// and compacted per-workgroup edge pixel emission (zero early returns before barriers).
+@compute @workgroup_size(8, 8)
+fn cs_vis_flat(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+  @builtin(workgroup_id) wid: vec3u,
+  @builtin(local_invocation_index) lidx: u32,
+) {
+  let lpx = gid.xy;
+  let inBounds = lpx.x < tp.onlyRect.z && lpx.y < tp.onlyRect.w;
+  let cw = (tp.onlyRect.z + 1u) >> 1u;
+  let ch = (tp.onlyRect.w + 1u) >> 1u;
+  if (lidx == 0u) {
+    atomicStore(&wgEdgeCount, 0u);
+  }
+  if (lidx < 25u && cw > 0u && ch > 0u) {
+    let ox = lidx % 5u;
+    let oy = lidx / 5u;
+    let cc = vec2i(min(vec2u(wid.x * 4u + ox, wid.y * 4u + oy), vec2u(cw - 1u, ch - 1u)));
+    shVis0[lidx] = textureLoad(vis0CoarseIn, cc, 0);
+    shVis1[lidx] = textureLoad(vis1CoarseIn, cc, 0);
+  }
+  workgroupBarrier();
+
+  var needEdge = false;
+  if (inBounds) {
+    let px = tp.onlyRect.xy + lpx;
+    let lx = lid.x >> 1u;
+    let ly = lid.y >> 1u;
+    let idx00 = ly * 5u + lx;
+    if ((lpx.x & 1u) == 0u && (lpx.y & 1u) == 0u) {
+      textureStore(vis0Out, vec2i(px), shVis0[idx00]);
+      textureStore(vis1Out, vec2i(px), shVis1[idx00]);
+    } else {
+      let cx = lpx.x >> 1u;
+      let cy = lpx.y >> 1u;
+      var resolved = false;
+      if (cx + 1u < cw && cy + 1u < ch) {
+        let rd = visRay(px);
+        ${behind ? `let toward = dot(rd, g.starts.xyz);
+        let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
+        var bMin = 0.0;
+        if (tp.beamFull.z != 0u) {
+          bMin = beamMinAt(px);
+          if (bMin >= 1e29) {
+            textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
+            textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
+            resolved = true;
+          }
+        }
+        if (!resolved) {
+          let v00 = shVis0[idx00];
+          let v10 = shVis0[idx00 + 1u];
+          let v01 = shVis0[idx00 + 5u];
+          let v11 = shVis0[idx00 + 6u];
+
+          let maskAll = (v00.w & v10.w & v01.w & v11.w);
+          let maskAny = (v00.w | v10.w | v01.w | v11.w);
+          let allHit = ((maskAll >> 23u) & 1u) != 0u;
+          let anyPane = ((maskAny >> 24u) & 1u) != 0u;
+          let anyFine = (maskAny & 64u) != 0u;
+          let f00 = (v00.w >> 20u) & 7u;
+          let f10 = (v10.w >> 20u) & 7u;
+          let f01 = (v01.w >> 20u) & 7u;
+          let f11 = (v11.w >> 20u) & 7u;
+          let l00 = (v00.w >> 16u) & 15u;
+          let l10 = (v10.w >> 16u) & 15u;
+          let l01 = (v01.w >> 16u) & 15u;
+          let l11 = (v11.w >> 16u) & 15u;
+
+          if (allHit && !anyPane && !anyFine && f00 != 0u && f00 == f10 && f00 == f01 && f00 == f11 && l00 == l10 && l00 == l01 && l00 == l11) {
+            let t00 = shVis1[idx00].x;
+            let t10 = shVis1[idx00 + 1u].x;
+            let t01 = shVis1[idx00 + 5u].x;
+            let t11 = shVis1[idx00 + 6u].x;
+            let glassBlocked = MIRRORS && l00 <= 1u && (((v00.w & 15u) == 11u) || ((v10.w & 15u) == 11u) || ((v01.w & 15u) == 11u) || ((v11.w & 15u) == 11u));
+            let axis = (f00 - 1u) >> 1u;
+            let g00 = bitcast<vec3i>(v00.xyz);
+            let g10 = bitcast<vec3i>(v10.xyz);
+            let g01 = bitcast<vec3i>(v01.xyz);
+            let g11 = bitcast<vec3i>(v11.xyz);
+            let p00 = select(select(g00.z, g00.y, axis == 1u), g00.x, axis == 0u);
+            let p10 = select(select(g10.z, g10.y, axis == 1u), g10.x, axis == 0u);
+            let p01 = select(select(g01.z, g01.y, axis == 1u), g01.x, axis == 0u);
+            let p11 = select(select(g11.z, g11.y, axis == 1u), g11.x, axis == 0u);
+
+            if (!glassBlocked && p00 == p10 && p00 == p01 && p00 == p11) {
+              let n = unpackFace(f00);
+              let rdAx = select(select(rd.z, rd.y, axis == 1u), rd.x, axis == 0u);
+              if (dot(rd, n) < -1e-4 && abs(rdAx) > 1e-4) {
+                let lv = g.level[l00];
+                let eyeAx = select(select(g.eye.z, g.eye.y, axis == 1u), g.eye.x, axis == 0u);
+                let bMinAx = select(select(lv.boxMin.z, lv.boxMin.y, axis == 1u), lv.boxMin.x, axis == 0u);
+                let cCellAx = select(select(lv.cells.z, lv.cells.y, axis == 1u), lv.cells.x, axis == 0u);
+                let localPlane = p00 - cCellAx;
+                let planeW = bMinAx + (f32(localPlane) + select(0.0, 1.0, (f00 & 1u) != 0u)) / lv.scale;
+                let tPlane = (planeW - eyeAx) / rdAx;
+                let minT4 = min(min(t00, t10), min(t01, t11));
+                let maxT4 = max(max(t00, t10), max(t01, t11));
+                if (tPlane > begins && tPlane >= minT4 * 0.99 - 0.05 && tPlane <= maxT4 * 1.01 + 0.05) {
+                  let slopeSlack = 4.5 * max(maxT4 - minT4, 0.0);
+                  let coneSlack = max(4.0 / lv.scale, 8.0 * g.pixel * max(g.detail, 1.0) * tPlane);
+                  let width = g.pixel * g.detail * tPlane * lv.scale;
+                  var ok = width <= 3.5 && ((tp.beamFull.z == 0u) || (bMin >= minT4 - slopeSlack - coneSlack));
+                  let pHit = g.eye + rd * tPlane;
+                  if (ok && l00 > 0u) {
+                    let lvPrev = g.level[l00 - 1u];
+                    let qPrev = (pHit - lvPrev.boxMin) * lvPrev.scale;
+                    if (all(qPrev >= vec3f(-1.0)) && all(qPrev < lvPrev.boxSize + vec3f(1.0))) {
+                      ok = false;
+                    }
+                  }
+                  if (ok && FAR_MODEL && looks.far.w > 0.0) {
+                    let pFar = g.eye + rd * (tPlane + 0.25 * (0.002 / lv.scale));
+                    let reach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+                    if (tPlane > reach && farHeld(pFar) && !edited(pFar)) {
+                      ok = false;
+                    }
+                  }
+                  if (ok) {
+                    let qHit = (pHit - lv.boxMin) * lv.scale;
+                    var localCell = vec3i(floor(qHit));
+                    if (axis == 0u) { localCell.x = localPlane; }
+                    else if (axis == 1u) { localCell.y = localPlane; }
+                    else { localCell.z = localPlane; }
+                    let frontCell = localCell + vec3i(n);
+                    let boxI = vec3i(lv.boxSize);
+                    if (all(localCell >= vec3i(0)) && all(localCell < boxI) && all(frontCell >= vec3i(0)) && all(frontCell < boxI)) {
+                      let hitKind = kindExactAt(localCell, l00);
+                      if (hitKind != 0u && (hitKind & 64u) == 0u && !(MIRRORS && (hitKind & 15u) == 11u && l00 <= 1u) && !solidAt(frontCell, l00)) {
+                        work = 1u;
+                        textureStore(vis0Out, vec2i(px), vec4u(bitcast<vec3u>(localCell + lv.cells), packVis0W(hitKind, l00, f00, true, false, 0u)));
+                        textureStore(vis1Out, vec2i(px), vec4f(tPlane, -1.0, 0.0, visWVal(tPlane, rd)));
+                        resolved = true;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!resolved) {
+        needEdge = true;
+      }
+    }
+  }
+
+  var localSlot = 0u;
+  if (needEdge) {
+    localSlot = atomicAdd(&wgEdgeCount, 1u);
+  }
+  workgroupBarrier();
+
+  if (lidx == 0u) {
+    let n = atomicLoad(&wgEdgeCount);
+    if (n > 0u) {
+      let base = atomicAdd(&edgeArgsRW.count, n);
+      wgBase = base;
+      atomicMax(&edgeArgsRW.wgX, (base + n + 63u) >> 6u);
+    } else {
+      wgBase = 0u;
+    }
+  }
+  workgroupBarrier();
+
+  if (needEdge) {
+    let px = tp.onlyRect.xy + lpx;
+    let outIdx = wgBase + localSlot;
+    if (outIdx < arrayLength(&edgeListRW)) {
+      edgeListRW[outIdx] = (px.x & 0xffffu) | ((px.y & 0xffffu) << 16u);
+    }
+  }
+}
+
+// Stage 3: Indirect compacted edge pass — only full warps of silhouette/edge pixels run tracePixel().
+@compute @workgroup_size(64, 1, 1)
+fn cs_vis_edges(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  if (idx >= edgeArgsRO.count) { return; }
+  let packed = edgeListRO[idx];
+  let px = vec2u(packed & 0xffffu, packed >> 16u);
+  tracePixel(px, vec2i(px));
 }
 `
 }

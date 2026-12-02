@@ -14,7 +14,7 @@
 // tubes (10x8 rings) with rising swellings, snaking bends, neck pinch-off, and view-angle
 // temperature shading (white-gold core to orange-red rim).
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import type { View } from './march.ts'
+import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 
 const CAP = 46
 const STEM = 14
@@ -185,6 +185,7 @@ struct ViewU {
   up: vec3f, clock: f32,
   forward: vec3f, day: f32,
   sun: vec3f, pad0: f32,
+  ndcJitter: vec2f, pad1: f32, pad2: f32,
 }
 @group(0) @binding(0) var<uniform> u: ViewU;
 
@@ -251,13 +252,14 @@ struct BillowOut {
 
   let rel = w - u.eye;
   let depthZ = dot(rel, u.forward);
-  var out: BillowOut;
-  out.clipPos = vec4f(
+  let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
     FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
     depthZ
   );
+  var out: BillowOut;
+  out.clipPos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.worldPos = w;
   out.norm = n;
   out.qRot = q;
@@ -267,7 +269,7 @@ struct BillowOut {
   return out;
 }
 
-@fragment fn fs(in: BillowOut) -> @location(0) vec4f {
+fn evalFs(in: BillowOut) -> vec4f {
   let age = in.centerAge.w;
   let heat = in.bInfo.x;
   let seed = in.bInfo.y;
@@ -354,6 +356,9 @@ struct BillowOut {
   let col = mix(smoke, fireCol(tone), smoothstep(0.18, 0.50, temp));
   return vec4f(col, alpha);
 }
+struct BillowVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn fs(in: BillowOut) -> @location(0) vec4f { return evalFs(in); }
+@fragment fn fs_vel(in: BillowOut) -> BillowVelOut { return BillowVelOut(evalFs(in), vec2f(0.0)); }
 `
 
 const TONGUE_CODE = /* wgsl */ `
@@ -363,6 +368,7 @@ struct ViewU {
   up: vec3f, clock: f32,
   forward: vec3f, day: f32,
   sun: vec3f, pad0: f32,
+  ndcJitter: vec2f, pad1: f32, pad2: f32,
 }
 @group(0) @binding(0) var<uniform> u: ViewU;
 
@@ -429,13 +435,14 @@ struct TongueOut {
 
   let rel = w - u.eye;
   let depthZ = dot(rel, u.forward);
-  var out: TongueOut;
-  out.clipPos = vec4f(
+  let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
     FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
     depthZ
   );
+  var out: TongueOut;
+  out.clipPos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.worldPos = w;
   out.norm = normalize(vec3f(localPos.x, 0.4 + 0.5 * v, localPos.z));
   out.tInfo = vec3f(seed, above * parted, v);
@@ -443,7 +450,7 @@ struct TongueOut {
   return out;
 }
 
-@fragment fn fs(in: TongueOut) -> @location(0) vec4f {
+fn evalFs(in: TongueOut) -> vec4f {
   let v = in.tInfo.z;
   // Metres from the tongue's base, offset by its seed so neighbours differ; not worldPos (relative to the eye's anchor),
   // which jumped to a new pattern each time the eye crossed a 64-cell line.
@@ -469,6 +476,9 @@ struct TongueOut {
   let tone = 0.17 + 0.33 * smoothstep(0.32 - aa, 0.32 + aa, hot) + 0.36 * smoothstep(0.62 - aa, 0.62 + aa, hot);
   return vec4f(fireCol(tone) * prox, 1.0);
 }
+struct TongueVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn fs(in: TongueOut) -> @location(0) vec4f { return evalFs(in); }
+@fragment fn fs_vel(in: TongueOut) -> TongueVelOut { return TongueVelOut(evalFs(in), vec2f(2.0, 2.0)); }
 `
 
 interface BlastEvent {
@@ -515,7 +525,7 @@ export interface Billows {
   /** Returns true when at least one billow blast or close-range flame tongue is active for `eye`. */
   hasWork(eye: readonly [number, number, number]): boolean
   /** Render close-range 3D flame tongues (opaque, first) and depth-tested see-through billows into `(to.color, to.depth)`. */
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, sun?: readonly number[], day?: number): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, sun?: readonly number[], day?: number, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
   /** Clear all active blasts and flame sites. */
   clear(): void
   readonly stats: BillowsStats
@@ -563,72 +573,83 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
   // Instance buffer stride for tongues: 2 x vec4f = 32 bytes per instance (iP, iS).
   const TONGUE_INST_FLOATS = 8
 
-  const [billowPipe, tonguePipe] = await Promise.all([
+  const billowVertex: GPUVertexState = {
+    module: billowMod,
+    entryPoint: 'vs',
+    buffers: [
+      {
+        arrayStride: 12,
+        stepMode: 'vertex',
+        attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+      },
+      {
+        arrayStride: BILLOW_INST_FLOATS * 4,
+        stepMode: 'instance',
+        attributes: [
+          { shaderLocation: 1, offset: 0, format: 'float32x4' },
+          { shaderLocation: 2, offset: 16, format: 'float32x4' },
+          { shaderLocation: 3, offset: 32, format: 'float32x4' },
+          { shaderLocation: 4, offset: 48, format: 'float32x4' },
+        ],
+      },
+    ],
+  }
+  const billowTarget: GPUColorTargetState = {
+    format,
+    blend: {
+      color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+      alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+    },
+  }
+  const tongueVertex: GPUVertexState = {
+    module: tongueMod,
+    entryPoint: 'vs',
+    buffers: [
+      {
+        arrayStride: 12,
+        stepMode: 'vertex',
+        attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+      },
+      {
+        arrayStride: TONGUE_INST_FLOATS * 4,
+        stepMode: 'instance',
+        attributes: [
+          { shaderLocation: 1, offset: 0, format: 'float32x4' },
+          { shaderLocation: 2, offset: 16, format: 'float32x4' },
+        ],
+      },
+    ],
+  }
+  const [billowPipe, billowPipeVel, tonguePipe, tonguePipeVel] = await Promise.all([
     device.createRenderPipelineAsync({
       label: 'billows-solid',
       layout: pipeLayout,
-      vertex: {
-        module: billowMod,
-        entryPoint: 'vs',
-        buffers: [
-          {
-            arrayStride: 12,
-            stepMode: 'vertex',
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
-          },
-          {
-            arrayStride: BILLOW_INST_FLOATS * 4,
-            stepMode: 'instance',
-            attributes: [
-              { shaderLocation: 1, offset: 0, format: 'float32x4' },
-              { shaderLocation: 2, offset: 16, format: 'float32x4' },
-              { shaderLocation: 3, offset: 32, format: 'float32x4' },
-              { shaderLocation: 4, offset: 48, format: 'float32x4' },
-            ],
-          },
-        ],
-      },
-      fragment: {
-        module: billowMod,
-        entryPoint: 'fs',
-        targets: [{
-          format,
-          blend: {
-            color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
-            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-          },
-        }],
-      },
+      vertex: billowVertex,
+      fragment: { module: billowMod, entryPoint: 'fs', targets: [billowTarget] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'billows-solid-vel',
+      layout: pipeLayout,
+      vertex: billowVertex,
+      fragment: { module: billowMod, entryPoint: 'fs_vel', targets: [billowTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
     }),
     device.createRenderPipelineAsync({
       label: 'flame-tongues-solid',
       layout: pipeLayout,
-      vertex: {
-        module: tongueMod,
-        entryPoint: 'vs',
-        buffers: [
-          {
-            arrayStride: 12,
-            stepMode: 'vertex',
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
-          },
-          {
-            arrayStride: TONGUE_INST_FLOATS * 4,
-            stepMode: 'instance',
-            attributes: [
-              { shaderLocation: 1, offset: 0, format: 'float32x4' },
-              { shaderLocation: 2, offset: 16, format: 'float32x4' },
-            ],
-          },
-        ],
-      },
-      fragment: {
-        module: tongueMod,
-        entryPoint: 'fs',
-        targets: [{ format }],
-      },
+      vertex: tongueVertex,
+      fragment: { module: tongueMod, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'flame-tongues-solid-vel',
+      layout: pipeLayout,
+      vertex: tongueVertex,
+      fragment: { module: tongueMod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
     }),
@@ -646,7 +667,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
   device.queue.writeBuffer(tubeVB, 0, tube.positions)
   device.queue.writeBuffer(tubeIB, 0, tube.indices)
 
-  const viewBuf = device.createBuffer({ label: 'billows-view-u', size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const viewBuf = device.createBuffer({ label: 'billows-view-u', size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const viewBind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: viewBuf } }] })
 
   const billowInstBuf = device.createBuffer({
@@ -660,7 +681,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   })
 
-  const viewF32 = new Float32Array(new ArrayBuffer(80))
+  const viewF32 = new Float32Array(new ArrayBuffer(96))
   const billowCpu = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
   const billowScratch = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
   const sortDistSq = new Float32Array(MAX_BILLOW_INSTANCES)
@@ -772,7 +793,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       lastTongueInstances = 0
       lastActiveBlasts = 0
     },
-    draw(encoder, to, view, sun = [0.52, 0.62, 0.59], day = 1) {
+    draw(encoder, to, view, sun = [0.52, 0.62, 0.59], day = 1, velocityView = null, temporal) {
       const anchorX = Math.floor(view.eye[0] / 64) * 64
       const anchorY = Math.floor(view.eye[1] / 64) * 64
       const anchorZ = Math.floor(view.eye[2] / 64) * 64
@@ -941,6 +962,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
 
       if (bCount === 0 && tCount === 0) return
 
+      const writeVel = Boolean(velocityView && temporal?.writeVelocity)
       const sLen = Math.hypot(sun[0], sun[1], sun[2]) || 1
       viewF32.set([
         view.eye[0] - anchorX, view.eye[1] - anchorY, view.eye[2] - anchorZ, view.tanHalf,
@@ -948,6 +970,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
         view.up[0], view.up[1], view.up[2], clock,
         view.forward[0], view.forward[1], view.forward[2], day,
         sun[0] / sLen, sun[1] / sLen, sun[2] / sLen, 0,
+        temporal?.ndcJitter[0] ?? 0, temporal?.ndcJitter[1] ?? 0, 0, 0,
       ], 0)
       device.queue.writeBuffer(viewBuf, 0, viewF32)
       if (bCount > 0) device.queue.writeBuffer(billowInstBuf, 0, billowCpu, 0, bCount * BILLOW_INST_FLOATS)
@@ -955,7 +978,9 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
 
       const pass = encoder.beginRenderPass({
         label: 'billows-and-tongues',
-        colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+        colorAttachments: writeVel
+          ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: velocityView!, loadOp: 'load', storeOp: 'store' }]
+          : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
@@ -964,14 +989,14 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
 
       // Opaque, depth-writing tongues first; then the see-through billows, which write no depth, blend over them.
       if (tCount > 0) {
-        pass.setPipeline(tonguePipe)
+        pass.setPipeline(writeVel ? tonguePipeVel : tonguePipe)
         pass.setVertexBuffer(0, tubeVB)
         pass.setVertexBuffer(1, tongueInstBuf)
         pass.setIndexBuffer(tubeIB, 'uint16')
         pass.drawIndexed(tube.indices.length, tCount)
       }
       if (bCount > 0) {
-        pass.setPipeline(billowPipe)
+        pass.setPipeline(writeVel ? billowPipeVel : billowPipe)
         pass.setVertexBuffer(0, icoVB)
         pass.setVertexBuffer(1, billowInstBuf)
         pass.setIndexBuffer(icoIB, 'uint16')

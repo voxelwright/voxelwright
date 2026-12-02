@@ -14,11 +14,11 @@
 // overlaps an active dent sphere or torn opening are split into 1-cell unit faces so bent faces meet without exploding
 // undamaged regions; pieces are frustum- and backface-culled so off-screen and back-facing quads pay nothing.
 import type { CrashOpening } from './crash-opening.ts'
-import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
+import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { DEFORM_BYTES, DEFORM_STRUCT, DEFORM_WGSL, packDeformUniforms, type DeformState } from './deform.ts'
 import { createIndirectCuller, writeFrustumPlanesFromCamera, type GpuCamera, type IndirectCuller } from './gpu-particles.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
-import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, palette, type Marcher, type View } from './march.ts'
+import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, VELOCITY_FORMAT, palette, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { DEVICE } from './bay.ts'
 import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import type { Born } from './told.ts'
@@ -52,6 +52,12 @@ struct U {
   deform: Deform,
   // Per-window crack origins (#61): front, rear, left, right; each (originX, originY, originZ, strength).
   cracks: array<vec4f, 4>,
+  // Previous frame rigid transform relative to current anchor + frame Halton NDC jitter + previous camera VP.
+  prevPos: vec3f, hasPrevObj: f32,
+  prevC0: vec3f, jitterX: f32,
+  prevC1: vec3f, jitterY: f32,
+  prevC2: vec3f, hasPrevCam: f32,
+  prevViewProj: mat4x4f,
 }
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, pad: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16> }
@@ -111,6 +117,8 @@ struct Out {
   @location(10) own: vec3f,
   // Whether the face is the inside of a smooth thing's skin: no smooth words on a thing that has them.
   @location(11) @interpolate(flat) inner: u32,
+  @location(12) curClip: vec4f,
+  @location(13) prevClip: vec4f,
 }
 const NEAR = 1.0;
 const FAR = 100000.0;
@@ -162,7 +170,12 @@ fn unfold(word: u32) -> vec3f {
   let bent = deformPoint(shaped, lit, u.deform, u.frontZ > 0.5);
   let world = u.pos + turned * ((bent.pos - u.com) * u.cell) - u.eye;
   let d = dot(world, u.forward);
-  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  out.curClip = clip;
+  out.pos = vec4f(clip.x - u.jitterX * clip.w, clip.y - u.jitterY * clip.w, clip.z, clip.w);
+  let prevTurned = mat3x3f(u.prevC0, u.prevC1, u.prevC2);
+  let prevWorld = u.prevPos + prevTurned * ((bent.pos - u.com) * u.cell);
+  out.prevClip = u.prevViewProj * vec4f(prevWorld, 1.0);
   out.at = p;
   out.tex = shaped;
   out.own = lit;
@@ -377,7 +390,19 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   let dt = detailAt(in.tex, in.own, dx, dy);
   return dt.band * smoothstep(0.5, 0.9, dt.pane) * dt.colour.a;
 }
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+fn pieceVel(in: Out) -> vec2f {
+  if (u.hasPrevCam < 0.5) { return vec2f(0.0); }
+  if (u.hasPrevObj < 0.5 || u.ghost != 0 || in.curClip.w <= 1e-4 || in.prevClip.w <= 1e-4) {
+    return vec2f(2.0, 2.0);
+  }
+  let curNdc = in.curClip.xy / in.curClip.w;
+  let prevNdc = in.prevClip.xy / in.prevClip.w;
+  let curUV = vec2f(curNdc.x * 0.5 + 0.5, 0.5 - curNdc.y * 0.5);
+  let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+  return prevUV - curUV;
+}
+struct PieceVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+fn evalSolid(in: Out) -> vec4f {
   let texDx = dpdx(in.tex);
   let texDy = dpdy(in.tex);
   let stuff = in.kind & 15u;
@@ -532,6 +557,12 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   }
   return vec4f(lin * behindPane(in), 1.0);
 }
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  return evalSolid(in);
+}
+@fragment fn fs_vel(in: Out) -> PieceVelOut {
+  return PieceVelOut(evalSolid(in), pieceVel(in));
+}
 // A pane of a body's glass, the face of it that looks at the eye (one face a pane, from inside or out). Two passes,
 // so that panes need no order among themselves: what is already drawn behind is multiplied by what comes through
 // (fs_tint), then what the pane adds of itself goes on top (fs_glint). Both in the picture's own terms, after tone().
@@ -564,6 +595,10 @@ fn pane(in: Out) -> bool {
 @fragment fn fs_near(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   if (!pane(in) || folded(in, front) || eyeInsidePiece()) { discard; }
   return vec4f(0.0);
+}
+@fragment fn fs_near_vel(in: Out, @builtin(front_facing) front: bool) -> PieceVelOut {
+  if (!pane(in) || folded(in, front) || eyeInsidePiece()) { discard; }
+  return PieceVelOut(vec4f(0.0), pieceVel(in));
 }
 // How much a pane mirrors. In cells finer than the world's a sloping pane is a stair of small faces, half of them seen
 // nearly along: each mirrored the sky hard and a windscreen was bands of blue. There the look along a face counts for
@@ -694,7 +729,7 @@ fn carGlass() -> vec3f {
   if (u.lampAxis == 0.0 || u.cell >= 1.0) { return vec3f(1.0); }
   return select(vec3f(0.34, 0.38, 0.37), vec3f(0.82, 0.86, 0.85), eyeInsidePiece());
 }
-@fragment fn fs_tint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+fn evalTint(in: Out, front: bool) -> vec4f {
   let band = paneBand(in, dpdx(in.tex), dpdy(in.tex));
   if (!pane(in)) { discard; }
   // A smooth pane is one skin, and tints once: where a step of its stair is drawn shut, the sliver left of its riser
@@ -724,7 +759,13 @@ fn carGlass() -> vec3f {
   }
   return vec4f(glassTint(in.kind, u.cell + 0.5) * min(vec3f(dim), carGlass()) * 0.94 * (1.0 - mirrored) * through * (1.0 - band), 1.0);
 }
-@fragment fn fs_glint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+@fragment fn fs_tint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  return evalTint(in, front);
+}
+@fragment fn fs_tint_vel(in: Out, @builtin(front_facing) front: bool) -> PieceVelOut {
+  return PieceVelOut(evalTint(in, front), vec2f(0.0));
+}
+fn evalGlint(in: Out, front: bool) -> vec4f {
   if (!pane(in)) { discard; }
   // (A smooth pane seen from behind lets the light through, and mirrors nothing to this side; nor does a sliver of
   // it that looks the other way from its skin.)
@@ -759,6 +800,12 @@ fn carGlass() -> vec3f {
   // (From the seat it mirrors nothing: see fs_tint.)
   let add = (own * 0.1 + sky * paneMirror(rd, n, soft)) * select(1.0, 0.0, u.cell < 1.0 && eyeInsidePiece()) + crackLight * cracked * crackStrength;
   return vec4f(max(add, vec3f(0.0)), 0.0);
+}
+@fragment fn fs_glint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  return evalGlint(in, front);
+}
+@fragment fn fs_glint_vel(in: Out, @builtin(front_facing) front: bool) -> PieceVelOut {
+  return PieceVelOut(evalGlint(in, front), vec2f(0.0));
 }
 `
 
@@ -821,7 +868,7 @@ export interface Pieces {
   /** Gives a piece made unshared new faces (and smooth words) for the same look: its square faces once its smooth ones are made (#38). Nothing for one destroyed. */
   refit(piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>): void
   /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins; when `encoder` is supplied, also dispatches `createIndirectCuller` on the GPU. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Returns true when at least one piece will draw. */
-  prepare(to: Target, view: View, sun: readonly [number, number, number], mirrors?: boolean, encoder?: GPUCommandEncoder, minYCells?: number): boolean
+  prepare(to: Target, view: View, sun: readonly [number, number, number], mirrors?: boolean, encoder?: GPUCommandEncoder, minYCells?: number, temporal?: OverlayTemporal): boolean
   /** Records the prepared solid faces into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   /** Records the prepared glass into the same pass, after everything solid that may be seen through it (people, signs, crumbs): its nearest pane's depth is written. */
@@ -955,8 +1002,8 @@ function emittersOf(born: Born): readonly PieceEmitter[] {
   return out
 }
 
-/** A piece's own numbers (struct U): twelve rows of four, its dents, then four per-window crack origins. */
-const OWN = 192, DEFORM_AT = OWN / 4, CRACKS_BYTES = 16 * 4, CRACKS_AT = (OWN + DEFORM_BYTES) / 4, UNIFORMS = OWN + DEFORM_BYTES + CRACKS_BYTES
+/** A piece's own numbers (struct U): twelve rows of four, its dents, four crack origins, then previous frame + VP temporal state. */
+const OWN = 192, DEFORM_AT = OWN / 4, CRACKS_BYTES = 16 * 4, CRACKS_AT = (OWN + DEFORM_BYTES) / 4, TEMPORAL_AT = CRACKS_AT + 16, TEMPORAL_BYTES = 32 * 4, UNIFORMS = OWN + DEFORM_BYTES + CRACKS_BYTES + TEMPORAL_BYTES
 
 /**
  * A look's faces as the GPU takes them, six words a face: the solid ones first, then the glass, each with its corners'
@@ -1123,19 +1170,30 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const detailView = () => detailTexture.createView({ dimension: '2d-array' })
   const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shared] })
-  const drawn = (entryPoint: string, glass?: GPUBlendComponent, near = false) => device.createRenderPipelineAsync({
+  const drawn = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true) => device.createRenderPipelineAsync({
     label: `pieces ${entryPoint}`, layout,
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 24, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }, { shaderLocation: 1, offset: 4, format: 'uint32' }, { shaderLocation: 2, offset: 8, format: 'uint32x4' }] }] },
-    fragment: { module, entryPoint, targets: [{ format, ...(near ? { writeMask: 0 } : glass ? { blend: { color: glass, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } } : {}) }] },
+    fragment: {
+      module,
+      entryPoint,
+      targets: [
+        { format, ...(near ? { writeMask: 0 } : glass ? { blend: { color: glass, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } } : {}) },
+        ...(writeVel ? [{ format: VELOCITY_FORMAT, ...(velWriteMask ? {} : { writeMask: 0 }) }] : []),
+      ],
+    },
     primitive: { topology: 'triangle-strip', cullMode: glass || near ? 'none' : 'back' },
     // The glass after everything solid: its nearest pane's depth laid (near), then tinted and lit at that depth only.
     depthStencil: { format: 'depth24plus', depthWriteEnabled: !glass || near, depthCompare: glass && !near ? 'less-equal' : 'less' },
   })
-  const [pipeline, nearest, tint, glint, culler] = await Promise.all([
+  const [pipeline, nearest, tint, glint, pipelineVel, nearestVel, tintVel, glintVel, culler] = await Promise.all([
     drawn('fs'),
     drawn('fs_near', undefined, true),
     drawn('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
     drawn('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
+    drawn('fs_vel', undefined, false, true, true),
+    drawn('fs_near_vel', undefined, true, true, true),
+    drawn('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
+    drawn('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
     typeof device.createComputePipelineAsync === 'function'
       ? createIndirectCuller(device, { maxInstances: 4096, maxBuckets: 64, defaultVertexCount: 4 }).catch(() => null)
       : Promise.resolve(null),
@@ -1249,6 +1307,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     hasLamp: boolean
     held: Shared
     slot: number
+    prevPos: [number, number, number]
+    prevRot: [number, number, number, number]
+    hasPrev: boolean
   }
   // Bounded reusable upload staging buffers for `sortFaces` (`queue.writeBuffer` copies synchronously per WebGPU spec, #544).
   const MAX_SORT_WORDS = DEVICE === 'phone' ? 524_288 : 1_048_576
@@ -1395,6 +1456,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   let preparedPanes: GPUTextureView | null = null
   let preparedMirrors = true
   let preparedGlass = false
+  let preparedWriteVel = false
+  const prevCamEye: [number, number, number] = [0, 0, 0]
+  const prevCamWrap = { eye: prevCamEye, forward: [0, 0, -1] as readonly [number, number, number], right: [1, 0, 0] as readonly [number, number, number], up: [0, 1, 0] as readonly [number, number, number], tanHalf: 1 }
   let smooth = true
   let shaped = true
   const self: Pieces = {
@@ -1441,6 +1505,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         hasLamp: held.hasLamp,
         held,
         slot: liveList.length,
+        prevPos: [born.low[0] + born.com[0], born.low[1] + born.com[1], born.low[2] + born.com[2]],
+        prevRot: [0, 0, 0, 1],
+        hasPrev: false,
         destroy() {
           if (!live.delete(piece)) return
           const last = liveList.pop()!
@@ -1472,6 +1539,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       piece.born.smooth = smooth
       piece.held = { ...upload(piece.born, undefined, [], false), users: 1 }
       piece.faces = piece.held.faces; piece.first = piece.held.first; piece.count = piece.held.count; piece.glass = piece.held.glass; piece.hasLamp = piece.held.hasLamp
+      piece.hasPrev = false
     },
     cull(encoder, to, view) {
       if (!culler || !liveList.length) {
@@ -1532,10 +1600,13 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
       return staged
     },
-    prepare(to, view, sun, mirrors = true, encoder, minYCells) {
+    prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal) {
       const t0 = performance.now()
       visibleCount = 0
       preparedGlass = false
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
+      const jx = temporal?.ndcJitter[0] ?? 0
+      const jy = temporal?.ndcJitter[1] ?? 0
       const n = liveList.length
       if (!n) {
         if (visiblePieces.length) { visiblePieces.length = 0; visibleFaces.length = 0; visibleOffsets.length = 0 }
@@ -1550,6 +1621,20 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const rx = view.right[0], ry = view.right[1], rz = view.right[2]
       const ux = view.up[0], uy = view.up[1], uz = view.up[2]
       const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
+
+      const prevView = temporal?.prevView ?? null
+      const hasPrevCam = prevView !== null
+      let prevVP: Float32Array | null = null
+      if (hasPrevCam) {
+        prevCamEye[0] = prevView.eye[0] - anchorX
+        prevCamEye[1] = prevView.eye[1] - anchorY
+        prevCamEye[2] = prevView.eye[2] - anchorZ
+        prevCamWrap.forward = prevView.forward
+        prevCamWrap.right = prevView.right
+        prevCamWrap.up = prevView.up
+        prevCamWrap.tanHalf = prevView.tanHalf
+        prevVP = viewProjection(prevCamWrap, temporal!.prevAspect, NEAR, FAR)
+      }
 
       // Extract 6 inward-pointing frustum planes in anchor-relative space (exact match with `createIndirectCuller`, zero GC).
       cullEye[0] = ex - anchorX; cullEye[1] = ey - anchorY; cullEye[2] = ez - anchorZ
@@ -1649,6 +1734,19 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           if (c && strength > 0) { f[o] = c[0]; f[o + 1] = c[1]; f[o + 2] = c[2]; f[o + 3] = strength }
           else { f[o] = 0; f[o + 1] = 0; f[o + 2] = 0; f[o + 3] = 0 }
         }
+        const tOff = base + TEMPORAL_AT
+        const pdx = piece.pos[0] - piece.prevPos[0], pdy = piece.pos[1] - piece.prevPos[1], pdz = piece.pos[2] - piece.prevPos[2]
+        const objValid = piece.hasPrev && (pdx * pdx + pdy * pdy + pdz * pdz) <= 200 * 200
+        const [pxq, pyq, pzq, pwq] = piece.prevRot
+        const pm00 = 1 - 2 * (pyq * pyq + pzq * pzq), pm10 = 2 * (pxq * pyq + pzq * pwq), pm20 = 2 * (pxq * pzq - pyq * pwq)
+        const pm01 = 2 * (pxq * pyq - pzq * pwq), pm11 = 1 - 2 * (pxq * pxq + pzq * pzq), pm21 = 2 * (pyq * pzq + pxq * pwq)
+        const pm02 = 2 * (pxq * pzq + pyq * pwq), pm12 = 2 * (pyq * pzq - pxq * pwq), pm22 = 1 - 2 * (pxq * pxq + pyq * pyq)
+        f[tOff + 0] = piece.prevPos[0] - anchorX; f[tOff + 1] = piece.prevPos[1] - anchorY; f[tOff + 2] = piece.prevPos[2] - anchorZ; f[tOff + 3] = objValid ? 1 : 0
+        f[tOff + 4] = pm00; f[tOff + 5] = pm10; f[tOff + 6] = pm20; f[tOff + 7] = jx
+        f[tOff + 8] = pm01; f[tOff + 9] = pm11; f[tOff + 10] = pm21; f[tOff + 11] = jy
+        f[tOff + 12] = pm02; f[tOff + 13] = pm12; f[tOff + 14] = pm22; f[tOff + 15] = hasPrevCam ? 1 : 0
+        if (prevVP) f.set(prevVP, tOff + 16)
+        else f.fill(0, tOff + 16, tOff + 32)
         const faces = facesOf(piece, true, t0)
         if (faces.glass) { preparedGlass = true; glassPieces++ }
         drawnFaces += faces.count
@@ -1691,6 +1789,14 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       telemetry.lastStagedCount = staged
       telemetry.lastPrepareMs = performance.now() - t0
 
+      for (let idx = 0; idx < n; idx++) {
+        const piece = liveList[idx]
+        if (!piece.cell || !piece.count) { piece.hasPrev = false; continue }
+        piece.prevPos[0] = piece.pos[0]; piece.prevPos[1] = piece.pos[1]; piece.prevPos[2] = piece.pos[2]
+        piece.prevRot[0] = piece.rot[0]; piece.prevRot[1] = piece.rot[1]; piece.prevRot[2] = piece.rot[2]; piece.prevRot[3] = piece.rot[3]
+        piece.hasPrev = true
+      }
+
       if (!visibleCount) return false
       preparedPanes = march.panes(to.allocSize ?? to.size)
       preparedMirrors = mirrors
@@ -1698,7 +1804,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     },
     record(pass) {
       if (!visibleCount || !preparedPanes) return
-      pass.setPipeline(pipeline)
+      pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(1, litFor(preparedPanes))
       let boundVbo: GPUBuffer | null = null
       for (let i = 0; i < visibleCount; i++) {
@@ -1721,7 +1827,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       // from its own seat.
       if (preparedGlass) {
         pass.setBindGroup(1, litFor(preparedPanes))
-        for (const panes of preparedMirrors ? [nearest, tint, glint] : [nearest, tint]) {
+        const pipes = preparedWriteVel
+          ? (preparedMirrors ? [nearestVel, tintVel, glintVel] : [nearestVel, tintVel])
+          : (preparedMirrors ? [nearest, tint, glint] : [nearest, tint])
+        for (const panes of pipes) {
           pass.setPipeline(panes)
           let boundVbo: GPUBuffer | null = null
           for (let i = 0; i < visibleCount; i++) {

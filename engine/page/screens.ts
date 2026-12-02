@@ -10,7 +10,7 @@
 // A screen is in tiles: one whose cells behind it are gone shows nothing, so a board broken by any tool has a hole in
 // its picture where the hole in it is (boards.ts says which).
 import { shader, type Target } from '../probe/gpu.ts'
-import type { View } from './march.ts'
+import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Content } from './signs.ts'
 
 const SEGMENTS = 16
@@ -29,6 +29,7 @@ struct U {
   leds: vec2f, glow: f32, twist: f32,
   // Midpoint 3D bow offset for trailing cloth along curved flight maneuvers (cells).
   bend: vec3f, pad: f32,
+  ndcJitter: vec2f, pad1: f32, pad2: f32,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var picture: texture_2d<f32>;
@@ -54,13 +55,14 @@ const FAR = 100000.0;
   // Keep x, y and w at the true point so screen alignment and far-model depth occlusion stay exact.
   let d = dot(p, u.forward);
   let dz = max(NEAR + 0.01, d - u.push);
+  let clip = vec4f(dot(p, u.right) / (u.tanHalf * u.aspect), dot(p, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (1.0 - NEAR / dz) * d, d);
   var out: Out;
-  out.pos = vec4f(dot(p, u.right) / (u.tanHalf * u.aspect), dot(p, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (1.0 - NEAR / dz) * d, d);
+  out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = vec2f(s, t);
   out.front = select(0.0, 1.0, dot(baseN, u.at) < 0.0);
   return out;
 }
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+fn evalFs(in: Out) -> vec4f {
   if (in.front < 0.5 && u.both == 0u) { discard; }
   let size = textureDimensions(faced);
   if (size.x > 1u) {
@@ -92,6 +94,9 @@ const FAR = 100000.0;
   let c = mix(near, avg, far) * u.lit * (1.5 + u.glow * 16.0);
   return vec4f(c, 1.0);
 }
+struct ScreenVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn fs(in: Out) -> @location(0) vec4f { return evalFs(in); }
+@fragment fn fs_vel(in: Out) -> ScreenVelOut { return ScreenVelOut(evalFs(in), vec2f(2.0, 2.0)); }
 `
 
 export interface Style { /** Its ground and its letters, CSS colours; a second ground makes it a wash from the first, left to right. */ ground: string; ink: string; ground2?: string; /** Lit of itself (a screen), or by the day (cloth). */ glows: boolean; /** Cloth: the least light it has, 0 to 1, as a lamp on it gives by night. */ least?: number; /** Lit of itself: how much of a screen's glow by night it has (1 where not said), how bright it is by night (dim, 1) and by day (day, 1). */ glow?: number; dim?: number; day?: number }
@@ -127,7 +132,7 @@ export interface Screen {
 export interface Screens {
   add(o: { /** Across and up, in pixels of its picture: for a panel of LEDs, one each. */ pixels: [number, number]; tiles?: [number, number]; both?: boolean; /** A panel of LEDs, a pixel of its picture each. */ leds?: boolean; style: Style }): Screen
   /** `day` is how far it is day (0 to 1), `dull` how far cloud, rain or fog take the daylight off cloth (0 to 1). */
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, day: number, dull?: number, /** The far model's depth, where there is one (far.ts). */ faced?: GPUTextureView | null): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, day: number, dull?: number, /** The far model's depth, where there is one (far.ts). */ faced?: GPUTextureView | null, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
   readonly count: number
 }
 
@@ -147,13 +152,31 @@ export function picture(url: unknown, base: string = globalThis.location?.href ?
 
 export async function screens(device: GPUDevice, format: GPUTextureFormat): Promise<Screens> {
   const module = await shader(device, 'screens', CODE)
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'screens', layout: 'auto',
-    vertex: { module, entryPoint: 'vs' },
-    fragment: { module, entryPoint: 'fs', targets: [{ format }] },
-    primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+  const bgl = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+    ],
   })
+  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
+  const [pipeline, pipelineVel] = await Promise.all([
+    device.createRenderPipelineAsync({
+      label: 'screens', layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'screens-vel', layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+  ])
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   const nearest = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
   // Where there is no far model: a depth that says nothing was drawn.
@@ -166,10 +189,10 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
     get count() { return live.size },
     add({ pixels, tiles = [1, 1], both = false, leds = false, style }) {
       const texture = device.createTexture({ size: pixels, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-      const uniforms = device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const uniforms = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const pictured = texture.createView()
       let bound: { faced: GPUTextureView; crisp: boolean; group: GPUBindGroup } | null = null
-      const bind = (faced: GPUTextureView, crisp: boolean) => (bound?.faced === faced && bound.crisp === crisp ? bound : (bound = { faced, crisp, group: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: pictured }, { binding: 2, resource: crisp ? nearest : sampler }, { binding: 3, resource: faced }] }) })).group
+      const bind = (faced: GPUTextureView, crisp: boolean) => (bound?.faced === faced && bound.crisp === crisp ? bound : (bound = { faced, crisp, group: device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: pictured }, { binding: 2, resource: crisp ? nearest : sampler }, { binding: 3, resource: faced }] }) })).group
       const paper = new OffscreenCanvas(pixels[0], pixels[1]), pen = paper.getContext('2d')!
       const sent = () => device.queue.copyExternalImageToTexture({ source: paper }, { texture }, pixels)
       /** A picture laid over the whole of it, cut to fit and not squeezed. */
@@ -232,13 +255,21 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       live.add(held)
       return held
     },
-    draw(encoder, to, view, time, day, dull = 0, faced = null) {
+    draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal) {
       if (!live.size) return
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
+      const writeVel = Boolean(velocityView && temporal?.writeVelocity)
+      const pass = encoder.beginRenderPass({
+        colorAttachments: writeVel
+          ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: velocityView!, loadOp: 'load', storeOp: 'store' }]
+          : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
+      })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      pass.setPipeline(pipeline)
-      const block = new ArrayBuffer(144), f = new Float32Array(block), u = new Uint32Array(block)
+      pass.setPipeline(writeVel ? pipelineVel : pipeline)
+      const block = new ArrayBuffer(160), f = new Float32Array(block), u = new Uint32Array(block)
+      const jx = temporal?.ndcJitter[0] ?? 0
+      const jy = temporal?.ndcJitter[1] ?? 0
       for (const s of live) {
         s.tick()
         if (s.hidden || !s.mask) continue
@@ -247,7 +278,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         f.set([...view.right, view.tanHalf, ...view.up, to.size[0] / to.size[1], ...view.forward, time, ...from, glows ? 0.94 * (day * (s.style.day ?? 1) + (1 - day) * (s.style.dim ?? 1)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull)), ...s.hu, s.wave, ...s.hv, s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : 0])
         u.set([s.mask >>> 0, s.tiles[0], s.tiles[1], s.both ? 1 : 0], 24)
         // (By night a tenth of its light is over what a lit wall gives back: the last pass spreads that.)
-        f.set([s.leds[0], s.leds[1], glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0, s.twist, s.bend[0], s.bend[1], s.bend[2], 0], 28)
+        f.set([s.leds[0], s.leds[1], glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0, s.twist, s.bend[0], s.bend[1], s.bend[2], 0, jx, jy, 0, 0], 28)
         device.queue.writeBuffer(s.uniforms, 0, block.slice(0))
         pass.setBindGroup(0, s.bind(faced ?? none, s.crisp))
         pass.draw((SEGMENTS + 1) * 2)

@@ -12,6 +12,7 @@ import { modes, MODES, type Mode, type ModesPage } from './modes.ts'
 import { bindUseButton, type Input } from './input.ts'
 import type { Marcher } from './march.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
+import type { UpscaleMode, UpscalePreset, UpscalePresetSpec } from './taa.ts'
 import { legends } from './typeface.ts'
 
 export interface RealmPage {
@@ -33,6 +34,15 @@ export interface RealmPage {
     presets: readonly string[]; get(): string; set(preset: string): void
     /** The resolution (main.ts `resolve`): a scale of the screen's pixels, pinned or steered for a frame rate (0: the screen's own). */
     resolution?: { rates: readonly number[]; get(): { scale: number; auto: boolean; target: number; fixed: boolean }; set(to: { scale?: number; auto?: boolean; target?: number }): void }
+    /** Image upscaling engine (taa.ts + main.ts): TSR/FSR temporal, FSR 1 EASU spatial, or Off, plus quality presets & RCAS sharpness. */
+    upscaler?: {
+      modes: readonly UpscaleMode[]
+      presets: readonly UpscalePresetSpec[]
+      get(): { mode: UpscaleMode; preset: UpscalePreset | 'custom'; sharpness: number; available: boolean }
+      setMode(mode: UpscaleMode): void
+      setPreset(preset: UpscalePreset): void
+      setSharpness(sharpness: number): void
+    }
   }
   /** What the unused lower/outer windows show during video Easter eggs (eggs-pictures.ts): Ambilight, Equalizer, or Off. */
   windowEffect?: { modes: readonly WindowEffect[]; get(): WindowEffect; set(mode: WindowEffect): void }
@@ -66,6 +76,13 @@ const WINDOW_FX_TITLES: Record<WindowEffect, string> = {
   equalizer: 'Equalizer: live audio-reactive bars across the windows below video eggs',
   off: 'Off: dim the windows below video eggs',
 }
+const UPSCALE_NAMES: Record<UpscaleMode, string> = { tsr: 'TSR', easu: 'Spatial', off: 'Off' }
+const UPSCALE_TITLES: Record<UpscaleMode, string> = {
+  tsr: 'Temporal Super-Resolution + FSR EASU & RCAS (best image quality)',
+  easu: 'FSR 1 Edge-Adaptive Spatial Upscaling + RCAS (zero temporal history)',
+  off: 'Plain bilinear scaling without upscaling',
+}
+const MANUAL_PRESETS: readonly UpscalePreset[] = ['native', 'quality', 'balanced', 'performance']
 
 const NAMES: Record<Weather, string> = { clear: 'Clear', overcast: 'Overcast', fog: 'Fog', rain: 'Rain' }
 const clock = (h: number) => { const m = Math.round(h * 60) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` }
@@ -122,11 +139,14 @@ const STYLE = /* css */ `
 /* Dynamic resolution: a slide switch on its header row; when on, a bank of Target FPS keys; when off, a resolution fader. */
 #realm .sky .res-auto { display: flex; align-items: center; justify-content: space-between; inline-size: 100%; min-block-size: calc(var(--vx) * 9); gap: calc(var(--vx) * 2); }
 #realm .sky .res-auto .r-title { font: 600 13px/1.2 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
-#realm .sky :is(.res-fps, .res-manual) { display: grid; gap: calc(var(--vx) * 2); }
+#realm .sky :is(.res-fps, .res-manual, .res-upscale) { display: grid; gap: calc(var(--vx) * 2); }
 #realm .sky h3 { margin: 0; font: 600 12px/1 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
 #realm .sky .sub output { font-size: 16px; }
 #realm .sky .rates { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
 #realm .sky .rates > label:last-child { grid-column: 1 / -1; }
+#realm .sky .upscale-modes { grid-auto-flow: column; grid-template-columns: 0.95fr 1.3fr 0.85fr; }
+#realm .sky .res-presets { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
+html.first #realm .sky :is(.res-upscale, .res-presets) { display: none; }
 /* The tools: a bank along the bottom, in the smaller size of the key font (typeface.ts), so that the bank stands clear of
    the place's name in the corner. The kit draws a key's side walls over its padding, the left one the wider: five and a
    half cells before its words and four after, so a word's first figure stands clear of the wall (3 Big charge, #450). */
@@ -313,9 +333,18 @@ export function realmControls(page: RealmPage) {
         </div>
       </div>
       <div class="res-manual" hidden>
+        ${page.graphics.upscaler ? `<div class="vx-toggle-group res-presets" role="radiogroup" aria-label="Upscaling quality preset">
+          ${page.graphics.upscaler.presets.filter((p) => MANUAL_PRESETS.includes(p.id)).map((p) => `<label title="${p.label}"><input type="radio" name="realm-up-preset" value="${p.id}">${p.shortLabel}</label>`).join('')}
+        </div>` : ''}
         <header class="sub"><h3>Resolution</h3><output class="res" aria-live="off"></output></header>
-        <span class="vx-slider"><input class="res" type="range" min="30" max="100" step="5" aria-label="Resolution, percent of the screen's pixels"></span>
+        <span class="vx-slider"><input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen's pixels"></span>
       </div>
+      ${page.graphics.upscaler ? `<div class="res-upscale">
+        <header class="sub"><h3>Upscaling</h3></header>
+        <div class="vx-toggle-group upscale-modes" role="radiogroup" aria-label="Upscaling">
+          ${page.graphics.upscaler.modes.map((m) => `<label title="${UPSCALE_TITLES[m]}"><input type="radio" name="realm-upscale" value="${m}">${UPSCALE_NAMES[m]}</label>`).join('')}
+        </div>
+      </div>` : ''}
       </div>` : ''}
       <div class="part acts" role="group" aria-label="Actions">
       <div class="vx-groove" role="separator"></div>
@@ -346,8 +375,10 @@ export function realmControls(page: RealmPage) {
   const tools = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-tool]')]
   const graphics = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-graphics]')]
   const windowFx = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-window-fx]')]
-  const res = page.graphics?.resolution, resAuto = root.querySelector<HTMLInputElement>('input.res-auto'), resFps = root.querySelector<HTMLElement>('.res-fps'), resManual = root.querySelector<HTMLElement>('.res-manual'), resIn = root.querySelector<HTMLInputElement>('input.res'), resOut = root.querySelector<HTMLOutputElement>('output.res')
+  const res = page.graphics?.resolution, up = page.graphics?.upscaler, resAuto = root.querySelector<HTMLInputElement>('input.res-auto'), resFps = root.querySelector<HTMLElement>('.res-fps'), resManual = root.querySelector<HTMLElement>('.res-manual'), resIn = root.querySelector<HTMLInputElement>('input.res'), resOut = root.querySelector<HTMLOutputElement>('output.res')
   const rates = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-rate]')]
+  const upscaleModes = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-upscale]')]
+  const upPresets = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-up-preset]')]
   const panel = $<HTMLElement>('.sky'), fold = $<HTMLButtonElement>('.fold')
   const stick = $<HTMLElement>('.stick'), cap = $<HTMLElement>('.stick .cap')
   const coarse = matchMedia('(pointer: coarse)')
@@ -394,25 +425,37 @@ export function realmControls(page: RealmPage) {
   }
   for (const g of graphics) g.addEventListener('change', () => { if (g.checked) page.graphics?.set(g.value) })
   for (const fx of windowFx) fx.addEventListener('change', () => { if (fx.checked) page.windowEffect?.set(fx.value as WindowEffect) })
-  // Dynamic resolution On/Off: On steers resolution to hold Target FPS; Off pins it where the slider stands.
-  let sizing = false, shownRes = ''
+  // Dynamic resolution On/Off: On steers resolution to hold Target FPS; Off pins it where the slider/preset stands.
+  let sizing = false, shownRes = '', shownUp = ''
   const syncRes = () => {
     if (!res || !resAuto || !resFps || !resManual || !resIn || !resOut) return
-    const r = res.get(), at = String(Math.round(r.scale * 100)), key = `${at},${r.auto},${r.target},${r.fixed}`
-    if (key === shownRes) return
-    const toggled = resFps.hidden !== !r.auto
-    shownRes = key
-    resAuto.checked = r.auto
-    resFps.hidden = !r.auto
-    resManual.hidden = r.auto
-    if (!sizing) resIn.value = at
-    resOut.value = `${at}%`
-    for (const el of rates) el.checked = el.value === String(r.target)
-    for (const el of [resAuto, resIn, ...rates]) el.disabled = r.fixed
-    if (toggled && !panel.hidden && kit) {
-      const shown = r.auto ? resFps.querySelector('.rates') : resManual.querySelector('.vx-slider')
-      if (shown) kit.refresh?.(shown)
-      kit.refresh?.(panel)
+    const r = res.get(), at = String(Math.round(r.scale * 100)), u = up?.get()
+    const key = `${at},${r.auto},${r.target},${r.fixed},${u?.preset ?? ''}`
+    if (key !== shownRes) {
+      const toggled = resFps.hidden !== !r.auto
+      shownRes = key
+      resAuto.checked = r.auto
+      resFps.hidden = !r.auto
+      resManual.hidden = r.auto
+      if (!sizing) resIn.value = at
+      resOut.value = `${at}%`
+      for (const el of rates) el.checked = el.value === String(r.target)
+      for (const el of upPresets) el.checked = u?.preset === el.value
+      for (const el of [resAuto, resIn, ...rates, ...upPresets]) el.disabled = r.fixed
+      if (toggled && !panel.hidden && kit) {
+        for (const el of (r.auto ? resFps : resManual).querySelectorAll('.rates, .res-presets, .vx-slider')) kit.refresh?.(el)
+        kit.refresh?.(panel)
+      }
+    }
+    if (u) {
+      const uKey = `${u.mode},${u.available}`
+      if (uKey !== shownUp) {
+        shownUp = uKey
+        for (const el of upscaleModes) {
+          el.checked = el.value === u.mode
+          el.disabled = !u.available && el.value !== 'off'
+        }
+      }
     }
   }
   resIn?.addEventListener('pointerdown', () => { sizing = true })
@@ -420,6 +463,8 @@ export function realmControls(page: RealmPage) {
   resAuto?.addEventListener('change', () => { res?.set({ auto: resAuto.checked }); syncRes() })
   resIn?.addEventListener('input', () => { res?.set({ scale: Number(resIn.value) / 100 }); syncRes() })
   for (const r of rates) r.addEventListener('change', () => { if (r.checked) { res?.set({ target: Number(r.value), auto: true }); syncRes() } })
+  for (const el of upscaleModes) el.addEventListener('change', () => { if (el.checked) { up?.setMode(el.value as UpscaleMode); syncRes() } })
+  for (const el of upPresets) el.addEventListener('change', () => { if (el.checked) { up?.setPreset(el.value as UpscalePreset); syncRes() } })
   // The line opens in the same press, so that a phone brings its keyboard up (Safari does only for a focus the hand made).
   // Where the panel is a drawer behind its key, it is folded first: the line is to be read.
   // (The line was hidden when the kit took up the controls, and is drawn as a card of it once it is shown.)

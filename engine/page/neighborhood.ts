@@ -5,7 +5,7 @@
 //   - Instanced 3D voxel street furniture & plaza kits (`neighborhood-props.ts` -> `pieces.ts`)
 //   - Living gathering crowds sitting on benches/patios, chatting in squares, and browsing shops (`folk.from`)
 import type { Target } from '../probe/gpu.ts'
-import type { View } from './march.ts'
+import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import { neighborhoodPropKit, type PropAsset, type PropKit } from './neighborhood-props.ts'
 import type { Person } from './people.ts'
@@ -142,6 +142,7 @@ export interface Neighborhood {
     day: number,
     dull: number,
     faced?: GPUTextureView | null,
+    temporal?: OverlayTemporal,
   ): boolean
   /** Records the prepared storefront & plaza signage into an active `(to.color, to.depth)` render pass. */
   recordSigns(pass: GPURenderPassEncoder): void
@@ -1264,9 +1265,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (!ready) { loadOnce(); return }
       refreshAround(view.eye[0] / M, view.eye[2] / M)
     },
-    prepareSigns(to, view, sun, day, dull, faced = null) {
+    prepareSigns(to, view, sun, day, dull, faced = null, temporal) {
       if (!enabled || !ready) return false
-      return signsPass.prepare(to, view, sun, day, dull, faced)
+      return signsPass.prepare(to, view, sun, day, dull, faced, temporal)
     },
     recordSigns(pass) {
       if (!enabled || !ready) return

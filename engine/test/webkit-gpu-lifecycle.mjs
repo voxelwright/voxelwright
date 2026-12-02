@@ -248,8 +248,9 @@ console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
         beginRenderPass() {
           return { setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }
         },
+        copyBufferToBuffer() {},
         beginComputePass() {
-          return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }
+          return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }
         },
         finish() { return {} },
       }
@@ -288,8 +289,9 @@ console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
   const drawFrame = (flags) => {
     const shadePasses = []
     const enc = {
+      copyBufferToBuffer() {},
       beginComputePass() {
-        return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }
+        return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }
       },
       beginRenderPass(desc) {
         let pipe = null

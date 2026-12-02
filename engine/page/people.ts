@@ -5,11 +5,11 @@
 // is lit (the sun through the sun's maps, the sky, the street lamps by the town's rule) and each
 // with its shadow laid on the ground under it. `figure` is the one place that says what a person
 // looks like and how one moves.
-import { shader, type Target } from '../probe/gpu.ts'
+import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
 import { BONE, type RagdollRenderPose } from './ragdoll-bridge.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
-import { GLOBALS, LIGHT, SUNLIT, type Marcher, type View } from './march.ts'
+import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { CHANNELS, play, type Channel, type Move } from './moves.ts'
 import { CARRIED, OWN, WORN, named, type Extra, type Look, type Part } from './wear.ts'
@@ -95,6 +95,7 @@ export interface Doing { move: Move; t: number; aim?: readonly [number, number, 
 /** Floats a box: where its middle is, a number of its own; half its size, how big its cells are; two of its three axes with the height of the feet and what it is made as; its colour. */
 export const EACH = 24
 const MOST = 24_000
+const MAX_PEOPLE_TEMPORAL = 2048
 /** What a box is made as: cloth is knit, skin is smooth, leather shines a little, screen glows cleanly at night. */
 const CLOTH = 0, SKIN = 1, LEATHER = 2, HAIR = 3, SCREEN = 4
 
@@ -105,9 +106,12 @@ struct U {
   up: vec3f, lamps: f32,
   forward: vec3f, pad1: f32,
   // Where the anchor is in its block of the town (city.rs: 1280 cells by 800), for the street lamps.
-  block: vec2f, pad2: vec2f,
+  block: vec2f, ndcJitter: vec2f,
+  hasPrevCam: f32, pad2: f32, pad3: f32, pad4: f32,
+  prevViewProj: mat4x4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> personPrev: array<vec4f>;
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(0) var<uniform> g: Globals;
@@ -129,6 +133,7 @@ struct Out {
   @location(6) @interpolate(flat) c1: vec3f,
   @location(7) @interpolate(flat) half: vec3f,
   @location(8) @interpolate(flat) form: vec4f,
+  @location(9) @interpolate(flat) personIdx: u32,
 }
 const NEAR = 1.0;
 const FAR = 100000.0;
@@ -136,7 +141,7 @@ fn project(world: vec3f) -> vec4f {
   let d = dot(world, u.forward);
   return vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
 }
-@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) mid: vec4f, @location(1) half: vec4f, @location(2) c0: vec4f, @location(3) c1: vec4f, @location(4) colour: vec4f, @location(5) form: vec4f) -> Out {
+@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) mid: vec4f, @location(1) half: vec4f, @location(2) c0: vec4f, @location(3) c1: vec4f, @location(4) colour: vec4f, @location(5) form: vec4f, @location(6) personIdx: u32) -> Out {
   let face = v / 6u;
   let corner = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 0), vec2f(1, 1), vec2f(0, 1))[v % 6u] * 2.0 - 1.0;
   let axis = face >> 1u;
@@ -155,8 +160,9 @@ fn project(world: vec3f) -> vec4f {
   let hull = vec3f(p.x * narrow, p.y, p.z * narrow) * half.xyz + p * select(0.0, half.w * 0.5, carved);
   let c2 = cross(c0.xyz, c1.xyz);
   let world = mid.xyz + c0.xyz * hull.x + c1.xyz * hull.y + c2 * hull.z - u.eye;
+  let clip = project(world);
   var out: Out;
-  out.pos = project(world);
+  out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.q = hull;
   out.n = n;
   out.seen = world;
@@ -167,6 +173,7 @@ fn project(world: vec3f) -> vec4f {
   out.c1 = c1.xyz;
   out.half = half.xyz;
   out.form = form;
+  out.personIdx = personIdx;
   return out;
 }
 fn hash3(c: vec3f) -> f32 {
@@ -206,7 +213,9 @@ fn field(c: vec3f, half: vec3f, form: vec4f, e: f32) -> f32 {
   return pow(a.x, e) + pow(a.y, e);
 }
 struct Lit { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
-@fragment fn fs(in: Out) -> Lit {
+struct LitVel { @location(0) colour: vec4f, @location(1) velocity: vec2f, @builtin(frag_depth) depth: f32 }
+struct BodyEval { lit: Lit, seen: vec3f }
+fn evalBody(in: Out) -> BodyEval {
   let made = u32(in.more.w);
   let far = max(length(in.seen), 1.0);
   let rd = in.seen / far;
@@ -305,7 +314,45 @@ struct Lit { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
   lit.colour = vec4f(max(col, vec3f(0.0)) * select(vec3f(1.0), pane.rgb, pane.a > 0.0 && length(seen) > pane.a), 1.0);
   let deep = max(dot(seen, u.forward), NEAR);
   lit.depth = FAR / (FAR - NEAR) * (1.0 - NEAR / deep);
-  return lit;
+  return BodyEval(lit, seen);
+}
+@fragment fn fs(in: Out) -> Lit {
+  return evalBody(in).lit;
+}
+@fragment fn fs_vel(in: Out) -> LitVel {
+  let res = evalBody(in);
+  var vel = vec2f(0.0);
+  if (u.hasPrevCam >= 0.5) {
+    let curClip = project(res.seen);
+    let maxPeople = arrayLength(&personPrev) / 2u;
+    if (in.personIdx >= maxPeople || curClip.w <= 1e-4) {
+      vel = vec2f(2.0, 2.0);
+    } else {
+      let curData = personPrev[in.personIdx * 2u];
+      let prevData = personPrev[in.personIdx * 2u + 1u];
+      if (prevData.w < -1e8) {
+        vel = vec2f(2.0, 2.0);
+      } else {
+        let curAnchorPos = res.seen + u.eye;
+        let rel = curAnchorPos - curData.xyz;
+        let dy = prevData.w - curData.w;
+        let c = cos(dy);
+        let s = sin(dy);
+        let prevAnchorPos = prevData.xyz + vec3f(rel.x * c - rel.z * s, rel.y, rel.x * s + rel.z * c);
+        let prevClip = u.prevViewProj * vec4f(prevAnchorPos, 1.0);
+        if (prevClip.w <= 1e-4) {
+          vel = vec2f(2.0, 2.0);
+        } else {
+          let curNdc = curClip.xy / curClip.w;
+          let prevNdc = prevClip.xy / prevClip.w;
+          let curUV = vec2f(curNdc.x * 0.5 + 0.5, 0.5 - curNdc.y * 0.5);
+          let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+          vel = prevUV - curUV;
+        }
+      }
+    }
+  }
+  return LitVel(res.lit.colour, vel, res.lit.depth);
 }
 
 // The shadow a figure lays on the ground: a patch from the feet away from the sun, as long as the sun is low,
@@ -327,14 +374,16 @@ struct Shade {
   let b = (corner.y * 2.0 - 1.0) * wide;
   let lay = along * a + across * b;
   let world = vec3f(feet.x + lay.x, feet.y + 0.12, feet.z + lay.y) - u.eye;
+  let clip = project(world);
   var out: Shade;
-  out.pos = project(world);
+  out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = vec2f(a, b) / wide;
   out.at = world + u.eye;
   out.long = reach / wide;
   return out;
 }
-@fragment fn shadowFs(in: Shade) -> @location(0) vec4f {
+struct ShadowVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+fn evalShadow(in: Shade) -> vec4f {
   // The round under the feet.
   let near = 1.0 - smoothstep(0.3, 1.0, length(in.uv));
   // The long one: a strip with round ends, soft at its edges and softer the further from the feet.
@@ -352,11 +401,25 @@ struct Shade {
   let linDark = 1.0 - pow(1.0 - clamp(dark, 0.0, 0.95), 2.0);
   return vec4f(0.0, 0.0, 0.0, linDark);
 }
+@fragment fn shadowFs(in: Shade) -> @location(0) vec4f {
+  return evalShadow(in);
+}
+@fragment fn shadowFs_vel(in: Shade) -> ShadowVelOut {
+  return ShadowVelOut(evalShadow(in), vec2f(0.0));
+}
 `
 
 /** A name and what is said, over a head: letters drawn once on a sheet, shown on a board that faces the eye. */
 const SIGN = /* wgsl */ `
-struct U { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, lamps: f32, forward: vec3f, pad1: f32, block: vec2f, pad2: vec2f }
+struct U {
+  eye: vec3f, tanHalf: f32,
+  right: vec3f, aspect: f32,
+  up: vec3f, lamps: f32,
+  forward: vec3f, pad1: f32,
+  block: vec2f, ndcJitter: vec2f,
+  hasPrevCam: f32, pad2: f32, pad3: f32, pad4: f32,
+  prevViewProj: mat4x4f,
+}
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var sheet: texture_2d<f32>;
 @group(1) @binding(1) var smooth_: sampler;
@@ -370,18 +433,26 @@ const FAR = 100000.0;
   let d = dot(world, u.forward);
   // Depth-bias speech/name pills forward by 2.8 m (28 cells) without altering screen position or scale so awnings & trees beside the speaker never slice text!
   let dz = max(NEAR + 0.5, d - 28.0);
+  let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (1.0 - NEAR / dz) * d, d);
   var out: Out;
-  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (1.0 - NEAR / dz) * d, d);
+  out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = mix(uv.xy, uv.zw, vec2f(corner.x, 1.0 - corner.y));
   out.show = at.w;
   return out;
 }
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+fn evalSign(in: Out) -> vec4f {
   let s = textureSampleLevel(sheet, smooth_, in.uv, 0.0);
   let a = s.a * in.show;
   if (a <= 0.001) { return vec4f(0.0); }
   let unpre = clamp(s.rgb / max(s.a, 1e-4), vec3f(0.0), vec3f(1.0));
   return vec4f(pow(unpre, vec3f(2.2)) * 1.5 * a, a);
+}
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  return evalSign(in);
+}
+@fragment fn fs_vel(in: Out) -> SignVelOut {
+  return SignVelOut(evalSign(in), vec2f(0.0));
 }
 `
 /** The sheet of letters: slots of 512 by 128, four across and eight down. */
@@ -981,7 +1052,7 @@ export interface People {
   /** Who is drawn, until told otherwise. Asked afresh each frame, with the view, so that whoever gives them can leave out those out of sight. */
   from: ((view: View, seconds: number) => readonly Person[])[]
   /** Packs visible figures, shadows and speech boards and uploads buffers before a render pass begins; returns true when at least one person will draw. */
-  prepare(to: Target, view: View, seconds: number, skipGroundDecal?: boolean): boolean
+  prepare(to: Target, view: View, seconds: number, skipGroundDecal?: boolean, temporal?: OverlayTemporal): boolean
   /** Records the prepared shadows, bodies and speech boards into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   draw(encoder: GPUCommandEncoder, to: Target, view: View, seconds: number, sharedPass?: GPURenderPassEncoder): void
@@ -993,51 +1064,128 @@ export interface People {
 
 export async function people(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<People> {
   const module = await shader(device, 'people', CODE)
-  const layout = device.createPipelineLayout({
-    bindGroupLayouts: [
-      device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] }),
-      device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] }),
+  const bgl0 = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
     ],
   })
+  const bgl1 = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+    ],
+  })
+  const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1] })
   const floats = (n: number, from: number): GPUVertexAttribute[] => Array.from({ length: n }, (_, i) => ({ shaderLocation: i, offset: from + i * 16, format: 'float32x4' as const }))
-  const bodies = await device.createRenderPipelineAsync({
-    label: 'people', layout,
-    vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: EACH * 4, stepMode: 'instance', attributes: floats(6, 0) }] },
-    fragment: { module, entryPoint: 'fs', targets: [{ format }] },
-    primitive: { topology: 'triangle-list', cullMode: 'back' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-  })
-  const shadows = await device.createRenderPipelineAsync({
-    label: 'people shadows', layout,
-    vertex: { module, entryPoint: 'shadowVs', buffers: [{ arrayStride: 32, stepMode: 'instance', attributes: floats(2, 0) }] },
-    fragment: { module, entryPoint: 'shadowFs', targets: [{ format, blend: { color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-  })
-  const uniforms = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const bodyVertex: GPUVertexState = {
+    module,
+    entryPoint: 'vs',
+    buffers: [
+      { arrayStride: EACH * 4, stepMode: 'instance', attributes: floats(6, 0) },
+      { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 6, offset: 0, format: 'uint32' }] },
+    ],
+  }
+  const shadowVertex: GPUVertexState = {
+    module,
+    entryPoint: 'shadowVs',
+    buffers: [{ arrayStride: 32, stepMode: 'instance', attributes: floats(2, 0) }],
+  }
+  const shadowBlend: GPUBlendState = {
+    color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' },
+    alpha: { srcFactor: 'zero', dstFactor: 'one' },
+  }
+  const [bodies, bodiesVel, shadows, shadowsVel] = await Promise.all([
+    device.createRenderPipelineAsync({
+      label: 'people', layout,
+      vertex: bodyVertex,
+      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'people-vel', layout,
+      vertex: bodyVertex,
+      fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'people shadows', layout,
+      vertex: shadowVertex,
+      fragment: { module, entryPoint: 'shadowFs', targets: [{ format, blend: shadowBlend }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'people shadows-vel', layout,
+      vertex: shadowVertex,
+      fragment: { module, entryPoint: 'shadowFs_vel', targets: [{ format, blend: shadowBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    }),
+  ])
+  const uniforms = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const boxes = device.createBuffer({ size: MOST * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const boxPersonBuf = device.createBuffer({ size: MOST * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const personPrevBuf = device.createBuffer({ size: MAX_PEOPLE_TEMPORAL * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const lain = device.createBuffer({ size: 1024 * 32, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const view0 = device.createBindGroup({ layout: bodies.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }] })
+  const view0 = device.createBindGroup({
+    layout: bgl0,
+    entries: [
+      { binding: 0, resource: { buffer: uniforms } },
+      { binding: 1, resource: { buffer: personPrevBuf } },
+    ],
+  })
   // Bound again whenever the picture is another size: the march's panes are of the picture's size.
   let lit: { panes: GPUTextureView; group: GPUBindGroup } | null = null
   const litFor = (panes: GPUTextureView) => {
-    if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: bodies.getBindGroupLayout(1), entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }] }) }
+    if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: bgl1, entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }] }) }
     return lit.group
   }
   const packed = new Float32Array(MOST * EACH), shade = new Float32Array(1024 * 8)
+  const boxPersonData = new Uint32Array(MOST)
+  const personPrevData = new Float32Array(MAX_PEOPLE_TEMPORAL * 8)
+  const uniformData = new Float32Array(40)
+  const prevCamEye: [number, number, number] = [0, 0, 0]
+  const prevCamWrap = {
+    eye: prevCamEye,
+    forward: [0, 0, 1] as readonly [number, number, number],
+    right: [1, 0, 0] as readonly [number, number, number],
+    up: [0, 1, 0] as readonly [number, number, number],
+    tanHalf: 1,
+  }
+  const prevPeople = new Map<number, { pos: [number, number, number]; yaw: number; seenTick: number }>()
+  let personSeenTick = 0
   // Names and words: each is drawn once into a slot of the sheet, and the slot longest unused is the next to go.
   const signs = await shader(device, 'people signs', SIGN)
-  const signed = await device.createRenderPipelineAsync({
-    label: 'people signs', layout: 'auto',
-    vertex: { module: signs, entryPoint: 'vs', buffers: [{ arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0) }] },
-    fragment: { module: signs, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } }] },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-  })
+  const signBgl0 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
+  const signBgl1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} }] })
+  const signLayout = device.createPipelineLayout({ bindGroupLayouts: [signBgl0, signBgl1] })
+  const signVertex: GPUVertexState = { module: signs, entryPoint: 'vs', buffers: [{ arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0) }] }
+  const signBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
+  const [signed, signedVel] = await Promise.all([
+    device.createRenderPipelineAsync({
+      label: 'people signs', layout: signLayout,
+      vertex: signVertex,
+      fragment: { module: signs, entryPoint: 'fs', targets: [{ format, blend: signBlend }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'people signs-vel', layout: signLayout,
+      vertex: signVertex,
+      fragment: { module: signs, entryPoint: 'fs_vel', targets: [{ format, blend: signBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    }),
+  ])
   const sheet = device.createTexture({ label: 'people signs', size: [SLOT[0] * SLOTS[0], SLOT[1] * SLOTS[1]], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
   const paper = new OffscreenCanvas(SLOT[0], SLOT[1]), pen = paper.getContext('2d')!
-  const signView = device.createBindGroup({ layout: signed.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }] })
-  const signSheet = device.createBindGroup({ layout: signed.getBindGroupLayout(1), entries: [{ binding: 0, resource: sheet.createView() }, { binding: 1, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) }] })
+  const signView = device.createBindGroup({ layout: signBgl0, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
+  const signSheet = device.createBindGroup({ layout: signBgl1, entries: [{ binding: 0, resource: sheet.createView() }, { binding: 1, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) }] })
   const boards = device.createBuffer({ size: SLOTS[0] * SLOTS[1] * 48, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const board = new Float32Array(SLOTS[0] * SLOTS[1] * 12)
   const written = new Map<string, { slot: number; wide: number; tall: number; used: number }>()
@@ -1099,15 +1247,18 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const drawn = { people: 0, boxes: 0, ms: 0 }
   let preparedBoxes = 0, preparedLies = 0, preparedNamed = 0
   let preparedPanes: GPUTextureView | null = null
+  let preparedWriteVel = false
   const MAX_SHADOW_PEOPLE = 256
   const shadowPeople = new Float32Array(MAX_SHADOW_PEOPLE * 6)
   let shadowPeopleCount = 0
   const self: People = {
     from: [],
     drawn,
-    prepare(to, view, seconds, skipGroundDecal = false) {
+    prepare(to, view, seconds, skipGroundDecal = false, temporal) {
       const began = performance.now()
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
       shadowPeopleCount = 0
+      personSeenTick++
       const anchor = view.eye.map((e) => Math.floor(e / 64) * 64) as unknown as V3
       const sun = march.sun.s
       // Which way a shadow lies on the ground, and how long a figure's is: no longer than six of its heights.
@@ -1116,6 +1267,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       frames++
       for (const source of self.from) for (const p of source(view, seconds)) {
         const at = p.ragdollPose?.feetPos ?? p.at
+        const curYaw = p.ragdollPose?.yaw ?? p.yaw
         const dx = at[0] - view.eye[0], dy = at[1] + 9 - view.eye[1], dz = at[2] - view.eye[2]
         const ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2], off = Math.hypot(dx, dy, dz)
         // Out of sight behind the eye, or too far to be a pixel.
@@ -1123,7 +1275,37 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         // Within arm's reach of the eye, someone else is not drawn (#255: a body lying against the eye filled a corner of
         // the picture and covered the thumb keys), as the page's own body is not: measured to the nearest part of them.
         if (!p.own && off < NEAR_EYE + 20 && nearEye(p, view.eye) < NEAR_EYE) continue
+        const boxBefore = n / EACH
         n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
+        const boxAfter = n / EACH
+        const personSlot = count < MAX_PEOPLE_TEMPORAL ? count : 0xffffffff
+        for (let b = boxBefore; b < boxAfter; b++) boxPersonData[b] = personSlot
+        if (count < MAX_PEOPLE_TEMPORAL) {
+          const isRagdoll = Boolean(p.ragdollPose?.limbs?.length)
+          const prevRec = prevPeople.get(p.seed)
+          let px = at[0], py = at[1], pz = at[2], pyaw = -1e9
+          if (!isRagdoll && prevRec) {
+            const pdx = at[0] - prevRec.pos[0], pdy = at[1] - prevRec.pos[1], pdz = at[2] - prevRec.pos[2]
+            if (pdx * pdx + pdy * pdy + pdz * pdz <= 150 * 150) {
+              px = prevRec.pos[0]; py = prevRec.pos[1]; pz = prevRec.pos[2]; pyaw = prevRec.yaw
+            }
+          }
+          const po = count * 8
+          personPrevData[po + 0] = at[0] - anchor[0]
+          personPrevData[po + 1] = at[1] - anchor[1]
+          personPrevData[po + 2] = at[2] - anchor[2]
+          personPrevData[po + 3] = curYaw
+          personPrevData[po + 4] = px - anchor[0]
+          personPrevData[po + 5] = py - anchor[1]
+          personPrevData[po + 6] = pz - anchor[2]
+          personPrevData[po + 7] = pyaw
+          if (prevRec) {
+            prevRec.pos[0] = at[0]; prevRec.pos[1] = at[1]; prevRec.pos[2] = at[2]
+            prevRec.yaw = curYaw; prevRec.seenTick = personSeenTick
+          } else {
+            prevPeople.set(p.seed, { pos: [at[0], at[1], at[2]], yaw: curYaw, seenTick: personSeenTick })
+          }
+        }
         count++
         if ((p.name || p.says) && off < 900 && off > 6 && named < SLOTS[0] * SLOTS[1]) {
           // Over the head, the size letters should be on the screen: no smaller than can be read, no bigger than a hand.
@@ -1146,10 +1328,13 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           shadowPeople[so] = at[0]
           shadowPeople[so + 1] = at[1]
           shadowPeople[so + 2] = at[2]
-          shadowPeople[so + 3] = p.ragdollPose?.yaw ?? p.yaw
+          shadowPeople[so + 3] = curYaw
           shadowPeople[so + 4] = p.down ?? 0
           shadowPeople[so + 5] = p.umbrella ? 1 : 0
         }
+      }
+      for (const [k, rec] of prevPeople) {
+        if (rec.seenTick !== personSeenTick) prevPeople.delete(k)
       }
       drawn.people = count; drawn.boxes = n / EACH
       if (!count) {
@@ -1157,18 +1342,40 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         drawn.ms += (performance.now() - began - drawn.ms) * 0.05
         return false
       }
+      const boxCount = n / EACH
+      const uploadedPeople = Math.min(count, MAX_PEOPLE_TEMPORAL)
       device.queue.writeBuffer(boxes, 0, packed, 0, n)
+      if (boxCount) device.queue.writeBuffer(boxPersonBuf, 0, boxPersonData, 0, boxCount)
+      if (uploadedPeople) device.queue.writeBuffer(personPrevBuf, 0, personPrevData, 0, uploadedPeople * 8)
       if (lies) device.queue.writeBuffer(lain, 0, shade, 0, lies * 8)
       if (named) device.queue.writeBuffer(boards, 0, board, 0, named * 12)
       const wrap = (v: number, by: number) => ((v % by) + by) % by
       // No lamp stands in open country: a block whose middle is more than 3.5 km from where the page starts (march.ts lit).
       const town = Math.hypot((Math.floor(view.eye[0] / 1280) + 0.5) * 1280 - 700, (Math.floor(view.eye[2] / 800) + 0.5) * 800 - 4070) < 35000
-      device.queue.writeBuffer(uniforms, 0, new Float32Array([
-        view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], view.tanHalf,
-        ...view.right, to.size[0] / to.size[1], ...view.up, town ? 1 : 0, ...view.forward, 0,
-        wrap(anchor[0], 1280), wrap(anchor[2], 800), 0, 0,
-      ]))
-      preparedBoxes = n / EACH
+      const jx = temporal?.ndcJitter[0] ?? 0
+      const jy = temporal?.ndcJitter[1] ?? 0
+      const prevView = temporal?.prevView ?? null
+      const hasPrevCam = prevView !== null
+      uniformData[0] = view.eye[0] - anchor[0]; uniformData[1] = view.eye[1] - anchor[1]; uniformData[2] = view.eye[2] - anchor[2]; uniformData[3] = view.tanHalf
+      uniformData[4] = view.right[0]; uniformData[5] = view.right[1]; uniformData[6] = view.right[2]; uniformData[7] = to.size[0] / to.size[1]
+      uniformData[8] = view.up[0]; uniformData[9] = view.up[1]; uniformData[10] = view.up[2]; uniformData[11] = town ? 1 : 0
+      uniformData[12] = view.forward[0]; uniformData[13] = view.forward[1]; uniformData[14] = view.forward[2]; uniformData[15] = 0
+      uniformData[16] = wrap(anchor[0], 1280); uniformData[17] = wrap(anchor[2], 800); uniformData[18] = jx; uniformData[19] = jy
+      uniformData[20] = hasPrevCam ? 1 : 0; uniformData[21] = 0; uniformData[22] = 0; uniformData[23] = 0
+      if (hasPrevCam) {
+        prevCamEye[0] = prevView.eye[0] - anchor[0]
+        prevCamEye[1] = prevView.eye[1] - anchor[1]
+        prevCamEye[2] = prevView.eye[2] - anchor[2]
+        prevCamWrap.forward = prevView.forward
+        prevCamWrap.right = prevView.right
+        prevCamWrap.up = prevView.up
+        prevCamWrap.tanHalf = prevView.tanHalf
+        uniformData.set(viewProjection(prevCamWrap, temporal!.prevAspect, NEAR, FAR), 24)
+      } else {
+        uniformData.fill(0, 24, 40)
+      }
+      device.queue.writeBuffer(uniforms, 0, uniformData)
+      preparedBoxes = boxCount
       preparedLies = lies
       preparedNamed = named
       preparedPanes = march.panes(to.allocSize ?? to.size)
@@ -1180,15 +1387,16 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       pass.setBindGroup(0, view0)
       pass.setBindGroup(1, litFor(preparedPanes))
       if (preparedLies) {
-        pass.setPipeline(shadows)
+        pass.setPipeline(preparedWriteVel ? shadowsVel : shadows)
         pass.setVertexBuffer(0, lain)
         pass.draw(6, preparedLies)
       }
-      pass.setPipeline(bodies)
+      pass.setPipeline(preparedWriteVel ? bodiesVel : bodies)
       pass.setVertexBuffer(0, boxes)
+      pass.setVertexBuffer(1, boxPersonBuf)
       pass.draw(36, preparedBoxes)
       if (preparedNamed) {
-        pass.setPipeline(signed)
+        pass.setPipeline(preparedWriteVel ? signedVel : signed)
         pass.setBindGroup(0, signView)
         pass.setBindGroup(1, signSheet)
         pass.setVertexBuffer(0, boards)
