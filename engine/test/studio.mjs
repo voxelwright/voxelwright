@@ -30,8 +30,9 @@ import { arg, chrome, serve } from './kit.mjs'
 import * as kit from './kit.mjs'
 import { buildRegressionTestSource, createStudioBridge } from '../studio/bridge.mjs'
 import { DEVICE_PRESETS } from '../studio/game-hub.mjs'
-import { resolveToolIndex, vehiclesNear } from '../page/studio/agent-bridge.ts'
-import { SF_LANDMARKS } from '../page/studio/extensions.ts'
+import { applyWeather, isWorldSettled, resolveToolIndex, vehiclesNear } from '../page/studio/agent-bridge.ts'
+import { StudioExtensionRegistry } from '../page/studio/ext.ts'
+import { inspectVoxelColumn, SF_LANDMARKS } from '../page/studio/extensions.ts'
 import { createDpopProof, dpopThumbprint, generateDpopKeyPair, importDpopKeyPair, normalizeDpopHtu } from '../studio/dpop.mjs'
 import { SessionControl } from '../studio/session-control.mjs'
 import { buildGameMessageContext, SOCKET_FRAME_PART_PREFIX } from '../studio/t3-client.mjs'
@@ -132,6 +133,34 @@ mkdirSync(workDir, { recursive: true })
     // Every framing stands within 2 km of its landmark, in the city's bounds, and looks no steeper than 40 degrees.
     const off = Object.entries(SF_LANDMARKS).filter(([, lm]) => { const t = lm.target ?? lm.at; return Math.hypot(lm.at[0] - t[0], lm.at[2] - t[2]) > 2000 || lm.at[0] < 40_000 || lm.at[0] > 60_000 || lm.at[2] < 60_000 || lm.at[2] > 75_000 || Math.abs(lm.look[1]) > 40 })
     check(off.length === 0, `SF landmark framings stay near their landmarks with sane pitch${off.length ? ` (${off.map(([k]) => k).join(', ')})` : ''}`)
+
+    // ── Studio truth units (#391, #392) ──
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 3, stale: 0, ready: 5 } } }) === false, 'isWorldSettled is false when sectors are still wanted')
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 0, stale: 2, ready: 5 } } }) === false, 'isWorldSettled is false when sectors are stale')
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 0, stale: 0, ready: 0 } } }) === false, 'isWorldSettled is false before any sector is ready')
+    check(isWorldSettled({ settling: true, world: { stats: { wanted: 0, stale: 0, ready: 5 } } }) === false, 'isWorldSettled is false while blasts are settling')
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 0, stale: 0, ready: 5 } } }) === true, 'isWorldSettled is true once wanted=0, stale=0, ready>0 and !settling')
+
+    let weatherSet = ''
+    check(applyWeather({ realmControls: { sky: { set(w) { weatherSet = w } } } }, 'fog') === true && weatherSet === 'fog', 'applyWeather calls weather.ts sky.set(w)')
+    check(applyWeather({}, 'fog') === false, 'applyWeather reports false when sky control is absent')
+
+    const groundCalls = []
+    const col = inspectVoxelColumn({
+      ground: (xm, zm) => { groundCalls.push([xm, zm]); return 12.5 },
+      feet: () => 130,
+      top: () => 6, // ASPHALT material kind (NOT a Y height!)
+      kind: (_x, y) => (y === 125 ? 6 : y === 151 ? 8 : 0),
+    }, 500, -200)
+    check(groundCalls.length === 1 && groundCalls[0][0] === 50 && groundCalls[0][1] === -20 && col.groundCellY === 125 && col.topKind === 6 && col.yMax === 170 && col.nonEmptyCount === 2, `inspectVoxelColumn converts cells<->metres for engine.ground and treats top as topKind (${JSON.stringify({ groundCalls, groundCellY: col.groundCellY, topKind: col.topKind, yMax: col.yMax })})`)
+
+    const reg = new StudioExtensionRegistry()
+    reg.register({
+      id: 'broken-ext',
+      collectors: [{ kind: 'demo', label: 'Broken Collector', collect() { throw new Error('collector exploded') } }],
+    })
+    const recs = await reg.collectContextRecords({})
+    check(recs.length === 1 && recs[0].kind === 'collector-error' && String(recs[0].payload?.error).includes('collector exploded'), 'StudioExtensionRegistry.collectContextRecords emits collector-error record when a collector throws')
   }
 
   // Default MCP auto-registration across Claude Code, Antigravity, and Codex
@@ -654,12 +683,31 @@ try {
   const camMcp = await mcpTool('game_camera', { sessionId: headlessId, at: [12, 46, -18], look: [30, -12], mode: 'flying' })
   check(Math.abs(camMcp.data.bookmark.at[0] - 12) < 0.5 && Math.abs(camMcp.data.bookmark.at[2] + 18) < 0.5, 'MCP game_camera teleports headless camera accurately')
 
-  const worldMcp = await mcpTool('game_world', { sessionId: headlessId, hour: 17.5, rain: 0.25 })
-  check(worldMcp.data.ok && Math.abs(worldMcp.data.bookmark.hour - 17.5) < 0.1, 'MCP game_world adjusts time of day & rain')
+  const worldMcp = await mcpTool('game_world', { sessionId: headlessId, hour: 17.5, rain: 0.25, weather: 'rain' })
+  check(worldMcp.data.ok && Math.abs(worldMcp.data.bookmark.hour - 17.5) < 0.1 && typeof worldMcp.data.weatherApplied === 'boolean', 'MCP game_world adjusts time of day & rain and reports weatherApplied')
+
+  // ignite / place must reject missing `at` instead of returning ok silently, and must apply at `at` when given (#391)
+  let missingAtErr = ''
+  try { await mcpTool('game_world', { sessionId: headlessId, op: 'ignite' }) } catch (e) { missingAtErr = e.message }
+  check(missingAtErr.includes('requires at'), `MCP game_world op=ignite without at fails loudly (${missingAtErr})`)
+  const placeAt = [Math.round(pickMcp.data.cell[0]), Math.round(pickMcp.data.cell[1]) + 20, Math.round(pickMcp.data.cell[2])]
+  const placeMcp = await mcpTool('game_world', { sessionId: headlessId, op: 'place', at: placeAt, radius: 4, kind: 8 })
+  const placedKind = (await mcpTool('game_eval', { sessionId: headlessId, expression: `engine.kind(${placeAt[0]}, ${placeAt[1]}, ${placeAt[2]}) & 15` })).data.value
+  check(placeMcp.data.ok === true && placedKind === 8, `MCP game_world op=place places voxels at requested at=[${placeAt}] (kind=${placedKind})`)
 
   const dbgMcp = await mcpTool('game_debug', { sessionId: headlessId, paused: true, stepFrames: 2 })
-  check(dbgMcp.data.ok && dbgMcp.data.paused === true, 'MCP game_debug pauses & steps exact frames')
+  check(dbgMcp.data.ok && dbgMcp.data.paused === true && dbgMcp.data.coreReverted === false, 'MCP game_debug pauses & steps exact frames and reports coreReverted')
+  // Paused heat shot must still redraw with HEAT flag and leave game paused (#391)
+  const pausedColor = await mcpTool('game_frame', { sessionId: headlessId, mode: 'color' })
+  const pausedHeat = await mcpTool('game_frame', { sessionId: headlessId, mode: 'heat' })
+  const colorB64 = pausedColor.raw.content.find((c) => c.type === 'image')?.data ?? ''
+  const heatB64 = pausedHeat.raw.content.find((c) => c.type === 'image')?.data ?? ''
+  const stAfterPausedHeat = (await mcpTool('game_status', { sessionId: headlessId })).data
+  check(colorB64.length > 500 && heatB64.length > 500 && colorB64 !== heatB64 && stAfterPausedHeat.paused === true, 'Paused game_frame(mode=heat) redraws heatmap and stays paused')
   await mcpTool('game_debug', { sessionId: headlessId, paused: false })
+  // Stepping while unpaused must restore unpaused state (#391)
+  const stepUnpaused = await mcpTool('game_debug', { sessionId: headlessId, stepFrames: 2 })
+  check(stepUnpaused.data.ok && stepUnpaused.data.paused === false, 'MCP game_debug stepFrames restores previous unpaused state')
 
   const perfMcp = await mcpTool('game_perf', { sessionId: headlessId })
   check(typeof perfMcp.data.frameMs === 'number' && typeof perfMcp.data.scale === 'number', `MCP game_perf returns frame timing (${perfMcp.data.frameMs} ms)`)
@@ -667,15 +715,22 @@ try {
   const recMcp = await mcpTool('game_flight_recorder', { sessionId: headlessId, maxKeyframes: 10 })
   check(recMcp.data.available === true && Array.isArray(recMcp.data.keyframes), `MCP game_flight_recorder returns trace (${recMcp.data.keyframes.length} kf)`)
 
-  const assertMcp = await mcpTool('game_assert', { sessionId: headlessId, noGpuFaults: true, noCriticalAnomalies: true, hudClearOfBody: true })
-  check(assertMcp.data.passed === true && assertMcp.data.hud?.controls > 0, `MCP game_assert passes on healthy headless session, HUD measured (${assertMcp.data.hud?.controls} controls${assertMcp.data.failures.length ? `: ${assertMcp.data.failures.join('; ')}` : ''})`)
+  // After teleporting to [12, 46, -18], wait for sectors to stream in before asserting settled (#391).
+  const preSettleSt = (await mcpTool('game_status', { sessionId: headlessId })).data
+  if (!preSettleSt.settled) {
+    const preAssert = await mcpTool('game_assert', { sessionId: headlessId, settled: true, noGpuFaults: false, noCriticalAnomalies: false })
+    check(preAssert.data.passed === false && preAssert.data.failures.some((f) => f.includes('World is not settled')), `MCP game_assert settled=true fails while sectors are still streaming (${preAssert.data.failures.join('; ')})`)
+  }
+  await mcpTool('game_wait_for', { sessionId: headlessId, settled: true, timeoutMs: 30_000 })
+  const assertMcp = await mcpTool('game_assert', { sessionId: headlessId, noGpuFaults: true, noCriticalAnomalies: true, settled: true, hudClearOfBody: true })
+  check(assertMcp.data.passed === true && assertMcp.data.status?.settled === true && assertMcp.data.hud?.controls > 0, `MCP game_assert passes on healthy settled headless session, HUD measured (${assertMcp.data.hud?.controls} controls${assertMcp.data.failures.length ? `: ${assertMcp.data.failures.join('; ')}` : ''})`)
 
   const evalMcp = await mcpTool('game_eval', { sessionId: headlessId, expression: 'Math.round(engine.pose.x)' })
   check(evalMcp.data.value === 12, `MCP game_eval reads engine.pose.x (${evalMcp.data.value})`)
 
   // Dynamic StudioExtension MCP tool calls!
   const extCol = await mcpTool('game_ext_voxel_inspector_sample_column', { sessionId: headlessId, x: 0, z: 0 })
-  check(typeof extCol.data.ground === 'number' && Array.isArray(extCol.data.samples), `Dynamic extension MCP tool sample_column works (ground=${extCol.data.ground})`)
+  check(typeof extCol.data.groundCellY === 'number' && typeof extCol.data.topKind === 'number' && Array.isArray(extCol.data.samples), `Dynamic extension MCP tool sample_column returns groundCellY and topKind (groundCellY=${extCol.data.groundCellY}, topKind=${extCol.data.topKind})`)
 
   const extTp = await mcpTool('game_ext_city_tiles_teleport_landmark', { sessionId: headlessId, landmark: 'coit' })
   const coit = SF_LANDMARKS.coit
