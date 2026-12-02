@@ -1251,8 +1251,12 @@ pub fn bake_mesh_data(verts: &[f32], indices: &[u32], spec: &BakeSpec) -> Option
                 if solid_fine[i] == 0 {
                     continue;
                 }
-                let x0 = x.saturating_sub(1);
-                let x1 = (x + 1).min(gw - 1);
+                if x == 0 || x + 1 == gw || y == 0 || y + 1 == gh || z == 0 || z + 1 == gd {
+                    touched[i] = 1;
+                    continue;
+                }
+                let x0 = x - 1;
+                let x1 = x + 1;
                 'nb: for ny in y0..=y1 {
                     for nz in z0..=z1 {
                         let r = (ny * gd + nz) * gw;
@@ -1435,32 +1439,37 @@ pub fn bake_mesh_data(verts: &[f32], indices: &[u32], spec: &BakeSpec) -> Option
             n = v_scale(n, -1.0);
         }
 
-        // Exact inside/outside sign from the 8 surrounding 1.25 cm sub-cells, tie-broken by normal dot.
-        let fx0 = (cx as isize) * 2 - 1;
-        let fy0 = (cy as isize) * 2 - 1;
-        let fz0 = (cz as isize) * 2 - 1;
-        let mut inside_cnt = 0u8;
-        for dy in 0..2 {
-            for dz in 0..2 {
-                for dx in 0..2 {
-                    inside_cnt += fine_solid_at(fx0 + dx, fy0 + dy, fz0 + dz);
-                }
-            }
-        }
-        let sign = if inside_cnt >= 5 {
-            -1.0f32
-        } else if inside_cnt <= 3 {
-            1.0f32
-        } else if v_dot(v_sub(p, q), n) >= 0.0 {
-            1.0f32
-        } else {
-            -1.0f32
-        };
-
-        // Signed distance projected along `n` (with fallback to `sign * dist` near sharp corners).
+        // Signed distance projected along outward `n` (Bærentzen & Aanæs 2005 pseudo-normal sign).
+        // `solid_fine` includes the 0.5-cell rasterized `shell`, which dilates it outward and flips
+        // `inside_cnt` for exterior corners within ~0.35 cells of the surface, so only fall back to
+        // `inside_cnt` when `p - q` is nearly tangent to `n`.
         let vec_pq = v_sub(p, q);
         let proj = v_dot(vec_pq, n);
-        let signed_d = if proj.abs() > dist * 0.5 && (proj * sign) >= 0.0 {
+        let sign = if proj.abs() > dist * 0.25 {
+            if proj >= 0.0 { 1.0f32 } else { -1.0f32 }
+        } else {
+            let fx0 = (cx as isize) * 2 - 1;
+            let fy0 = (cy as isize) * 2 - 1;
+            let fz0 = (cz as isize) * 2 - 1;
+            let mut inside_cnt = 0u8;
+            for dy in 0..2 {
+                for dz in 0..2 {
+                    for dx in 0..2 {
+                        inside_cnt += fine_solid_at(fx0 + dx, fy0 + dy, fz0 + dz);
+                    }
+                }
+            }
+            if inside_cnt >= 5 {
+                -1.0f32
+            } else if inside_cnt <= 3 {
+                1.0f32
+            } else if proj >= 0.0 {
+                1.0f32
+            } else {
+                -1.0f32
+            }
+        };
+        let signed_d = if proj.abs() > dist * 0.5 {
             proj
         } else {
             sign * dist
@@ -1971,9 +1980,13 @@ mod tests {
         ang_errs.sort_by(|a, b| a.total_cmp(b));
         let med_r = rad_errs[rad_errs.len() / 2];
         let p95_r = rad_errs[(rad_errs.len() as f64 * 0.95) as usize];
+        let max_r = *rad_errs.last().unwrap();
         let med_a = ang_errs[ang_errs.len() / 2];
         let p95_a = ang_errs[(ang_errs.len() as f64 * 0.95) as usize];
-        assert!(med_r < 0.06 && p95_r < 0.14, "sphere radius err med={med_r:.3} p95={p95_r:.3}");
+        assert!(
+            med_r < 0.06 && p95_r < 0.14 && max_r < 0.15,
+            "sphere radius err med={med_r:.3} p95={p95_r:.3} max={max_r:.3}"
+        );
         assert!(med_a < 1.5 && p95_a < 3.5, "sphere angle err med={med_a:.2}° p95={p95_a:.2}°");
         assert!(h >= 46);
     }
