@@ -62,6 +62,11 @@ pub struct Scratch {
     /// Whether cells may hold finer cells (#259, the page's `bricks`): where they may not, an edit of finer cells is
     /// refused whole and the sector is what it would be without it.
     pub finer: bool,
+    /// Whether procedural visual sub-cell detail (`bay::fill`'s 2.5 cm road/bank grades, 1.25 cm kerbs, fine cables)
+    /// is emitted when `finer` is true. True for rendering (`make_sector`); false for `Ground` (`bodies.rs`) so
+    /// edited sectors stay identical to `bay::kind_single` / `bay::solid_single` on every unedited cell while still
+    /// applying user `Edit::Fine` edits (#431).
+    pub fine_detail: bool,
     /// How many edits of finer cells this sector refused: the switch is off, or a limit above.
     pub refused: u32,
     /// Cells that hold finer cells (kinds.rs FINE): which block each such cell has (by its place in `cells`), and the
@@ -211,7 +216,7 @@ pub const fn plain(kind: Kind) -> Kind {
 
 impl Scratch {
     pub fn new() -> Self {
-        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, refused: 0, fine_of: Default::default(), fine: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied: Vec::new(), counted: Vec::new(), track_occ: false, occ: Vec::new(), cleared: Vec::new() }
+        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, fine_of: Default::default(), fine: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied: Vec::new(), counted: Vec::new(), track_occ: false, occ: Vec::new(), cleared: Vec::new() }
     }
 
     pub fn start(&mut self, sx: i32, sy: i32, sz: i32, lod: u32) {

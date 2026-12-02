@@ -375,7 +375,7 @@ impl Ground {
             last: ([i32::MIN; 3], 0),
             pinned_box: None,
             pinned_body_sectors: Vec::new(),
-            scratch: Scratch::new(),
+            scratch: { let mut s = Scratch::new(); s.fine_detail = false; s },
             kept: Map::default(),
             keep_limit: KEEPS,
             fills: 0,

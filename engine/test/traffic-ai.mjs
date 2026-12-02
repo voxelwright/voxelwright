@@ -1080,6 +1080,20 @@ console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_st
       avgSlow > 0.1 && avgNorm > avgSlow * 4,
       `0.1x slow-mo scales car travel proportionally (slow=${avgSlow.toFixed(1)} cells vs normal=${avgNorm.toFixed(1)} cells)`,
     )
+    // Read-only `st.people` and omitted-seconds `st.folk(view)` return the current sim-clock crowd without
+    // injecting a wall-clock jump or rewinding/resetting pedestrians on the next frame (#431).
+    const snapPeople = st.people.map((p) => ({ seed: p.seed, x: p.at[0], z: p.at[2] }))
+    const omittedFolk = st.folk(view).map((p) => ({ seed: p.seed, x: p.at[0], z: p.at[2] }))
+    let maxOmittedDrift = 0
+    for (let i = 0; i < snapPeople.length && i < omittedFolk.length; i++) {
+      if (snapPeople[i].seed === omittedFolk[i].seed) {
+        maxOmittedDrift = Math.max(maxOmittedDrift, Math.hypot(omittedFolk[i].x - snapPeople[i].x, omittedFolk[i].z - snapPeople[i].z))
+      }
+    }
+    check(
+      snapPeople.length > 0 && omittedFolk.length === snapPeople.length && maxOmittedDrift < 1e-3,
+      `street.people and omitted-seconds street.folk(view) preserve live crowd with zero clock jump (n=${snapPeople.length}, drift=${maxOmittedDrift.toFixed(4)})`,
+    )
     void honkKeyHeld
   })
 
