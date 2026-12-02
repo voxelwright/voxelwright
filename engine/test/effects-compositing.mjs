@@ -147,8 +147,9 @@ const FAR_Z = ${FAR.toFixed(1)};
     const noise = async (setup, eyeAt, lookAt, groundY, name) => {
       const b = await createBillows(device, FORMAT)
       b.setClock(0)
-      setup(b)
+      setup(b, 'blast')
       b.setClock(1.8)
+      setup(b, 'flames') // a flame site lives 0.18 s unless seen again: added at the clock it is drawn at
       const to = target([W, H])
       const shots = []
       for (const x of [191.9, 192.1, 191.5, 191.7]) {
@@ -176,9 +177,9 @@ const FAR_Z = ${FAR.toFixed(1)};
       b.dispose()
       return { covered, across: across / Math.max(1, covered), along: along / Math.max(1, covered) }
     }
-    const billowNoise = await noise((b) => b.spawnBlast([192, 20, -130], 12), [0, 70, 20], [192, 48, -130], 20, 'billow')
-    const tongueNoise = await noise((b) => {
-      for (let k = -4; k <= 4; k++) for (let j = 0; j < 3; j++) b.addFlame([192 + k * 5, 20, -20 - j * 5], 0.85, 14)
+    const billowNoise = await noise((b, when) => { if (when === 'blast') b.spawnBlast([192, 20, -130], 12) }, [0, 70, 20], [192, 48, -130], 20, 'billow')
+    const tongueNoise = await noise((b, when) => {
+      if (when === 'flames') for (let k = -4; k <= 4; k++) for (let j = 0; j < 3; j++) b.addFlame([192 + k * 5, 20, -20 - j * 5], 0.85, 14)
     }, [0, 34, 22], [192, 22, -25], 20, 'tongue')
 
     // ── 2. Tongues behind a billow ──
@@ -187,8 +188,8 @@ const FAR_Z = ${FAR.toFixed(1)};
         const b = await createBillows(device, FORMAT)
         b.setClock(0)
         if (blast) b.spawnBlast([0, 0, -80], 12)
-        if (flames) for (let k = -6; k <= 6; k++) for (let j = 0; j < 2; j++) b.addFlame([k * 5, 0, -125 - j * 5], 0.85, 14)
         b.setClock(1.0)
+        if (flames) for (let k = -6; k <= 6; k++) for (let j = 0; j < 2; j++) b.addFlame([k * 5, 0, -125 - j * 5], 0.85, 14)
         return b
       }
       const view = look([0, 22, 0], [0, 8, -120])
@@ -241,7 +242,7 @@ const FAR_Z = ${FAR.toFixed(1)};
       await read.mapAsync(GPUMapMode.READ)
       const f = new Float32Array(read.getMappedRange().slice(0))
       read.unmap()
-      const anchor = [0, 64, 0] // floor(eye / 64) * 64
+      const anchor = view.eye.map((e) => Math.floor(e / 64) * 64)
       const errs = []
       for (let i = 0; i < f.length / 16; i++) {
         const o = i * 16
