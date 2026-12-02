@@ -67,11 +67,14 @@ const SIDE = 64
 const watched = (p: Promise<Core>): Promise<Core> => { p.catch(() => {}); return p }
 let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta.url).href))
 
-self.onmessage = async (e: MessageEvent<Ask>) => {
+/** Serializes incoming column asks in FIFO order so two concurrent `need()` calls never pin double the Bay packs in WASM linear memory (#544). */
+let queue: Promise<void> = Promise.resolve()
+
+async function handle(data: Ask): Promise<void> {
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
-  const anew = (e.data as unknown as { core?: string }).core
+  const anew = (data as unknown as { core?: string }).core
   if (anew) { const prev = ready; ready = watched(open<Core>(anew)); void prev.then((c) => dropped(c), () => {}); return }
-  const ask = e.data, t0 = performance.now()
+  const ask = data, t0 = performance.now()
   try {
     const core = await ready
     const size = SIDE << ask.level
@@ -141,4 +144,10 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused: 0, failed: String(failed), ...(stack ? { stack } : {}) }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   }
+}
+
+self.onmessage = (e: MessageEvent<Ask>) => {
+  const next = queue.then(() => handle(e.data))
+  queue = next.catch(() => {})
+  return next
 }

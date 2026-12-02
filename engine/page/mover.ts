@@ -170,8 +170,42 @@ const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
 })
 /** In the Bay that comes in tiles (#373): initial/teleport tile gate (bounded so a stalled tile never deadlocks physics). */
 let here: Promise<void> = Promise.resolve()
-/** Last tile center told to this mover; nearby streaming updates run in the background without blocking steps. */
+/** Last tile center told to this mover; nearby streaming updates run serialized and coalesced without overlapping `need()` pins (#544). */
 let bayAt: [number, number] | null = null
+let bayLoading = false
+let pendingBay: [number, number] | null = null
+let bayDone: Promise<void> = Promise.resolve()
+const loadBayFor = (core: Core, target: [number, number]) => {
+  // On phones (`tier === 2`), L0 ±110 m (+9.6 m reach = 239.2 m < 250 m tile) guarantees <= 2x2 = 4 L0 packs
+  // (never 3x3 = 9), and L1 ±250 m guarantees <= 2x2 L1 packs, keeping `wasmMover` flat across long drives (#255, #544).
+  const load = coreBudget?.tier === 2
+    ? Promise.all([
+        need(core, target[0] - 1100, target[1] - 1100, target[0] + 1100, target[1] + 1100, 1, 8000),
+        need(core, target[0] - 2500, target[1] - 2500, target[0] + 2500, target[1] + 2500, 16, 8000),
+      ])
+    : near(core, target[0], target[1], 8000)
+  return load.then(() => { reportMem(core) }).then(() => {}, () => {})
+}
+const pumpBay = (target: [number, number]): Promise<void> => {
+  pendingBay = target
+  if (bayLoading) return bayDone
+  bayLoading = true
+  bayDone = (async () => {
+    try {
+      while (pendingBay) {
+        const next = pendingBay
+        pendingBay = null
+        const core = await ready
+        await loadBayFor(core, next)
+      }
+    } catch {
+      pendingBay = null
+    } finally {
+      bayLoading = false
+    }
+  })()
+  return bayDone
+}
 const bounded = (p: Promise<void>, ms: number) => Promise.race([p, new Promise<void>((r) => setTimeout(r, ms))])
 const post = (answer: Answer, age?: number) => (self as unknown as Worker).postMessage(age === undefined ? answer : { ...answer, age }, [answer.words.buffer])
 
@@ -209,17 +243,7 @@ async function handle(data: Ask): Promise<void> {
   }
   const bay = (data as unknown as { bay?: [number, number] }).bay
   if (bay) {
-    // On phones (`tier === 2`), mover physics only queries 10 cm (level 0) + local coarse fallback (level 1);
-    // skip far level-2 tiles that the solver never reads so mover Wasm linear memory stays flat across long drives (#255).
-    const p = ready.then((core) => {
-      const load = coreBudget?.tier === 2
-        ? Promise.all([
-            need(core, bay[0] - 2000, bay[1] - 2000, bay[0] + 2000, bay[1] + 2000, 1, 8000),
-            need(core, bay[0] - 4000, bay[1] - 4000, bay[0] + 4000, bay[1] + 4000, 16, 8000),
-          ])
-        : near(core, bay[0], bay[1], 8000)
-      return load.then(() => { reportMem(core) })
-    }).then(() => {}, () => {})
+    const p = pumpBay([bay[0], bay[1]])
     const jumped = !bayAt || Math.hypot(bay[0] - bayAt[0], bay[1] - bayAt[1]) > 1500
     bayAt = [bay[0], bay[1]]
     if (jumped) here = bounded(p, 3000)
@@ -231,7 +255,7 @@ async function handle(data: Ask): Promise<void> {
     const core = await ready
     // Forgetting waits for the tiles of a jump too (#330): what is asked after it, a reset's cars, stands on them.
     await here
-    if (ask.forget) { bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); return }
+    if (ask.forget) { bayAt = null; pendingBay = null; here = Promise.resolve(); joints.clear(); core.world_forget(); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
       // Every drive says whether boost is held (a drive without it means off, as in world.mjs); an omitted wetness or

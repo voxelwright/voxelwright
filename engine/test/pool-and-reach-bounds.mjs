@@ -629,6 +629,278 @@ await check('#544d: core.wasm make_sector streams edits without duplicating Vec<
     `edits_room(0) must shrink edit scratch (afterWarmup=${scratchAfterZero}, end=${scratchEnd})`)
 })
 
+// ── 9. #544e: World enforces maxEditsBytes (monotonic done().length, Ball/Boxes/nearby preserved) and maxReachBytes LRU ──
+await check('#544e: World enforces maxEditsBytes and maxReachBytes LRU while keeping done().length monotonic', async () => {
+  await withMockWorld({ levels: 5, grid: [4, 4, 4], workers: 1 }, async ({ world }) => {
+    // Re-create with explicit small budgets directly on a fresh World instance.
+    const { World } = await import(`../page/world.ts?prb544e=${Date.now()}_${Math.random()}`)
+    const device = world.poolBuffer ? {
+      createBuffer(desc) { return { label: desc.label } },
+      queue: { writeBuffer() {} },
+    } : null
+    const bounded = new World(device, {
+      grid: [4, 4, 4],
+      levels: 5,
+      poolWords: 65_536,
+      workers: 1,
+      maxEditsBytes: 64_000,
+      maxReachBytes: 48_000,
+      merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+    })
+    try {
+      bounded.update([0, 32, 0])
+      const crater = ball(20, 20, 20, 6, 0)
+      const clearBox = boxes(new Int32Array([0, 16, 0, 16, 0, 16, 0]), [0, 0, 0, 16, 16, 16])
+      bounded.edit(crater)
+      bounded.edit(clearBox)
+      // Add 10 distant Runs edits (~12 KB each -> ~120 KB > 64 KB cap) at x=0..2000.
+      for (let i = 0; i < 10; i++) {
+        bounded.edit(makeRunsEdit(i * 128, 8, 0, 600))
+      }
+      // Move eye 500 m east (x = 5000 cells) and add a nearby Runs edit.
+      bounded.update([5000, 32, 0])
+      const nearby = makeRunsEdit(5000, 8, 0, 400)
+      bounded.edit(nearby)
+
+      const done = bounded.done()
+      assert.equal(done.length, 13, `world.done().length must stay monotonic (got ${done.length})`)
+      const retainedEditBytes = done.reduce((n, e) => n + (e.words.length > 2 || e.words[0] === 0 || e.words[0] === 5 ? e.words.byteLength : 0), 0)
+      assert.ok(retainedEditBytes <= 64_000, `retained edits bytes must stay <= 64_000 (got ${retainedEditBytes})`)
+      assert.ok(done.includes(crater), 'Ball crater must never be pruned')
+      assert.ok(done.includes(clearBox), 'Boxes clearing must never be pruned')
+      assert.ok(done.includes(nearby), 'nearby Runs edit must survive pruning')
+
+      // Total cached non-null reach bytes across all levels must stay <= maxReachBytes.
+      let liveReachBytes = 0
+      for (const map of bounded.reach) {
+        if (!map) continue
+        for (const list of map.values()) {
+          if (list) for (const e of list) liveReachBytes += e.words.byteLength
+        }
+      }
+      assert.ok(liveReachBytes <= 48_000, `cached reach bytes must stay <= 48_000 (got ${liveReachBytes})`)
+      // Returning to (0, 0) must still lazily reconstruct the surviving Ball crater and Boxes clearing!
+      const restored = bounded.reaching(0, 0)
+      assert.ok(restored.includes(crater) && restored.includes(clearBox),
+        `Ball & Boxes must still reconstruct lazily on return (got ${restored.length} edits)`)
+    } finally {
+      for (const w of bounded.workers) w.worker.terminate()
+    }
+  })
+})
+
+// ── 10. #544f: World losslessly recycles idle maker worker above maxWorkerWasmBytes ──────────────
+await check('#544f: World losslessly recycles maker worker above maxWorkerWasmBytes without incrementing crashed', async () => {
+  const origWorker = globalThis.Worker
+  const origGPUBuf = globalThis.GPUBufferUsage
+  globalThis.GPUBufferUsage = { STORAGE: 0x80, COPY_DST: 0x08, COPY_SRC: 0x04 }
+  const workers = []
+  class MockWorker {
+    onmessage = null
+    onerror = null
+    sent = []
+    terminated = false
+    constructor() { workers.push(this) }
+    postMessage(msg) {
+      if (msg?.tiles) { msg.tiles.close?.(); return }
+      this.sent.push(msg)
+    }
+    terminate() { this.terminated = true }
+  }
+  globalThis.Worker = MockWorker
+  const device = {
+    createBuffer(desc) { return { label: desc.label } },
+    queue: { writeBuffer() {} },
+  }
+  const { World } = await import(`../page/world.ts?prb544f=${Date.now()}_${Math.random()}`)
+  const world = new World(device, {
+    grid: [4, 4, 4],
+    levels: 1,
+    poolWords: 65_536,
+    workers: 1,
+    maxWorkerWasmBytes: 64 << 20,
+    recycleCooldownMs: 0,
+    merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+  })
+  try {
+    world.update([0, 0, 0])
+    const w0 = workers[0]
+    assert.equal(w0.sent.length, 2, 'initial worker received 2 pipelined asks')
+    const [ask1, ask2] = w0.sent
+    // Answer 1 reports wasmBytes > 64 MiB -> worker marks retiring, must NOT be terminated while ask2 is still in flight,
+    // and must NOT receive any new asks.
+    w0.onmessage({ data: { id: ask1.id, level: ask1.level, sx: ask1.sx, sz: ask1.sz, y0: ask1.y0, sizes: new Uint32Array(ask1.y1 - ask1.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0, wasmBytes: 70 << 20 } })
+    world.update([0, 0, 0])
+    assert.equal(w0.terminated, false, 'retiring worker waits for in-flight ask2 before terminating')
+    assert.equal(w0.sent.length, 2, 'retiring worker receives no new asks while draining')
+    assert.equal(workers.length, 1, 'replacement worker not spawned until drain finishes')
+
+    // Answer 2 completes -> busy reaches 0 -> old worker terminated cleanly and replaced with fresh worker!
+    w0.onmessage({ data: { id: ask2.id, level: ask2.level, sx: ask2.sx, sz: ask2.sz, y0: ask2.y0, sizes: new Uint32Array(ask2.y1 - ask2.y0 + 1), words: new Uint32Array(0), ms: 1, refused: 0, wasmBytes: 70 << 20 } })
+    assert.equal(w0.terminated, true, 'drained worker terminated cleanly')
+    assert.equal(workers.length, 2, 'fresh replacement worker hired')
+    assert.equal(world.stats.crashed, 0, `lossless recycle must not increment stats.crashed (got ${world.stats.crashed})`)
+    assert.equal(world.stats.lastFailure, null, 'lossless recycle must not set stats.lastFailure')
+
+    world.update([0, 0, 0])
+    assert.ok(workers[1].sent.length > 0, 'fresh worker immediately picks up remaining queued columns')
+  } finally {
+    for (const w of workers) w.terminate()
+    globalThis.Worker = origWorker
+    globalThis.GPUBufferUsage = origGPUBuf
+  }
+})
+
+// ── 11. #544g: core.wasm phone world_budget bounds groundEditsBytes and reclaims scratch ─────────
+await check('#544g: core.wasm phone world_budget bounds groundEditsBytes (core_mem_stat(3)) and reclaims scratch', async () => {
+  const core = await loadCore()
+  core.world_budget(2, 8, 48, 1200)
+  const push = (words) => {
+    const ptr = core.edits_room(words.length)
+    wasmView(Int32Array, core.memory, ptr, words.length).set(words)
+    core.world_edit(-1)
+  }
+  push(Int32Array.of(0, 32, 32, 32, 8, 0))
+  const runsPerEdit = 16_000
+  const buf = new Int32Array(2 + runsPerEdit * 5)
+  buf[0] = 1
+  buf[1] = runsPerEdit
+  for (let b = 0; b < 18; b++) {
+    const bx = b * 100
+    for (let r = 0; r < runsPerEdit; r++) {
+      const o = 2 + r * 5
+      buf[o] = bx + (r % 32); buf[o + 1] = bx + (r % 32) + 2; buf[o + 2] = 10 + (r % 16); buf[o + 3] = (r >> 5) % 64; buf[o + 4] = 8
+    }
+    push(buf)
+  }
+  // Move focus 500 m east so distant runs are pruned.
+  const near = new Int32Array(2 + 200 * 5)
+  near[0] = 1; near[1] = 200
+  for (let r = 0; r < 200; r++) {
+    const o = 2 + r * 5
+    near[o] = 50_000 + (r % 20); near[o + 1] = 50_000 + (r % 20) + 2; near[o + 2] = 10; near[o + 3] = 50_000 + Math.floor(r / 20); near[o + 4] = 8
+  }
+  push(near)
+  const groundBytes = core.core_mem_stat(3)
+  const scratchBytes = core.core_mem_stat(2)
+  assert.ok(groundBytes <= (4 << 20) + (256 << 10), `phone groundEditsBytes must stay <= 4.25 MiB (got ${groundBytes})`)
+  assert.ok(scratchBytes <= 256 * 1024, `world_edit must reclaim edits scratch (got ${scratchBytes})`)
+})
+
+// ── 12. #544h: worker.ts serializes concurrent asks so need() never overlaps Bay pack pins ───────
+await check('#544h: worker.ts serializes concurrent asks so Bay tile fetches never overlap', async () => {
+  const probe = `
+    import { readFileSync } from 'node:fs'
+    const wasmBytes = readFileSync('./page/core.wasm')
+    const events = []
+    const listeners = []
+    const posted = []
+    globalThis.self = {
+      onmessage: null,
+      addEventListener(type, fn) { if (type === 'message') listeners.push(fn) },
+      postMessage(m) { events.push('post:' + m.id); posted.push(m) },
+    }
+    globalThis.location = new URL('http://localhost/page/worker.ts?bay=1')
+    globalThis.fetch = async () => new Response(wasmBytes, { status: 200, headers: { 'content-type': 'application/wasm' } })
+    await import('./page/worker.ts')
+    // Wire up tile MessagePort so we can observe exact tile ask timing.
+    const { port1, port2 } = new MessageChannel()
+    const pendingTiles = []
+    port1.onmessage = (m) => {
+      if ('id' in m.data) {
+        events.push('tile:' + m.data.level + '/' + m.data.key)
+        pendingTiles.push(() => port1.postMessage({ id: m.data.id, body: null }))
+      }
+    }
+    const initEv = { data: { tiles: port2, levels: [{ size: 2500, gstep: 10 }, { size: 10000, gstep: 20 }, { size: 40000, gstep: 160 }], keep: [4, 2, 1], heroes: [], squares: null, kerbs: null, bridges: null }, stopImmediatePropagation() {} }
+    for (const fn of listeners) fn(initEv)
+
+    const p1 = globalThis.self.onmessage({ data: { id: 1, level: 0, sx: 10, sz: 10, y0: 0, y1: 1, edits: new Int32Array(0), heights: new Int32Array(0) } })
+    const p2 = globalThis.self.onmessage({ data: { id: 2, level: 0, sx: 100, sz: 100, y0: 0, y1: 1, edits: new Int32Array(0), heights: new Int32Array(0) } })
+    await new Promise((r) => setTimeout(r, 60))
+    const tilesDuringAsk1 = events.filter((e) => e.startsWith('tile:'))
+    // Release ask1 tiles, wait for ask1 to finish and ask2 to start.
+    while (pendingTiles.length) pendingTiles.shift()()
+    await p1
+    await new Promise((r) => setTimeout(r, 40))
+    while (pendingTiles.length) pendingTiles.shift()()
+    await p2
+    port1.close()
+    console.log(JSON.stringify({ tilesDuringAsk1, events, posted: posted.length }))
+    process.exit(0)
+  `
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+    cwd: new URL('..', import.meta.url),
+    encoding: 'utf8',
+    timeout: 20_000,
+  })
+  const res = JSON.parse(out.trim().split('\n').at(-1))
+  assert.equal(res.posted, 2, 'both asks answered')
+  assert.ok(res.tilesDuringAsk1.length > 0 && res.tilesDuringAsk1.every((t) => !t.includes('2_2')),
+    `ask2 tile (2_2) must not be requested while ask1 is still pending (got ${JSON.stringify(res.tilesDuringAsk1)})`)
+  const post1Idx = res.events.indexOf('post:1')
+  const ask2TileIdx = res.events.findIndex((e) => e.includes('2_2'))
+  assert.ok(post1Idx >= 0 && ask2TileIdx > post1Idx,
+    `ask2 tile fetch (${ask2TileIdx}) must begin strictly after ask1 finishes (${post1Idx}): ${JSON.stringify(res.events)}`)
+})
+
+// ── 13. #544i: mover.ts phone { bay } requests <= 4 L0 tiles (±1100) and coalesces overlapping updates ─
+await check('#544i: mover.ts phone { bay } bounds L0 request to <= 4 tiles (never 9) and serializes updates', async () => {
+  const probe = `
+    import { readFileSync } from 'node:fs'
+    const wasmBytes = readFileSync('./page/core.wasm')
+    const listeners = []
+    globalThis.self = {
+      onmessage: null,
+      addEventListener(type, fn) { if (type === 'message') listeners.push(fn) },
+      postMessage() {},
+    }
+    globalThis.location = new URL('http://localhost/page/mover.ts?bay=1')
+    globalThis.fetch = async () => new Response(wasmBytes, { status: 200, headers: { 'content-type': 'application/wasm' } })
+    await import('./page/mover.ts')
+    const { port1, port2 } = new MessageChannel()
+    const batch1L0 = []
+    const allL0 = []
+    const pending = []
+    port1.onmessage = (m) => {
+      if ('id' in m.data) {
+        if (m.data.level === 0) allL0.push(m.data.key)
+        pending.push(() => port1.postMessage({ id: m.data.id, body: null }))
+      }
+    }
+    const initEv = { data: { tiles: port2, levels: [{ size: 2500, gstep: 10 }, { size: 10000, gstep: 20 }, { size: 40000, gstep: 160 }], keep: [4, 2, 1], heroes: [], squares: null, kerbs: null, bridges: null }, stopImmediatePropagation() {} }
+    for (const fn of listeners) fn(initEv)
+
+    // Configure Phone tier (tier: 2).
+    globalThis.self.onmessage({ data: { budget: { tier: 2, keeps: 16, maxBodies: 48, maxFires: 1200 } } })
+    // Send two { bay } targets back-to-back: [3750, 3750] (tile 1_1 center: old ±2000 hit 3x3=9 L0 tiles!) then [13750, 3750].
+    globalThis.self.onmessage({ data: { bay: [3750, 3750] } })
+    globalThis.self.onmessage({ data: { bay: [13750, 3750] } })
+    await new Promise((r) => setTimeout(r, 80))
+    batch1L0.push(...allL0)
+    // Drain batch 1, then drain batch 2.
+    while (pending.length) pending.shift()()
+    await new Promise((r) => setTimeout(r, 60))
+    while (pending.length) pending.shift()()
+    await new Promise((r) => setTimeout(r, 40))
+    port1.close()
+    console.log(JSON.stringify({ batch1L0, allL0 }))
+    process.exit(0)
+  `
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+    cwd: new URL('..', import.meta.url),
+    encoding: 'utf8',
+    timeout: 20_000,
+  })
+  const res = JSON.parse(out.trim().split('\n').at(-1))
+  assert.ok(res.batch1L0.length >= 1 && res.batch1L0.length <= 4,
+    `phone mover { bay } at tile center must request <= 4 L0 tiles (old ±2000 requested 9; got ${res.batch1L0.length}: ${JSON.stringify(res.batch1L0)})`)
+  assert.ok(!res.batch1L0.some((k) => k.startsWith('5_')),
+    `second { bay } (5_1) must wait until first { bay } completes (batch1=${JSON.stringify(res.batch1L0)})`)
+  assert.ok(res.allL0.some((k) => k.startsWith('5_')),
+    `coalesced second { bay } (5_1) must run once first completes (all=${JSON.stringify(res.allL0)})`)
+})
+
 if (failures.length) {
   console.error(`\nFAILED (${failures.length}):\n  ${failures.join('\n  ')}`)
   process.exit(1)

@@ -348,11 +348,11 @@ export const DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop
  */
 export const BUDGETS = {
   phone: {
-    keep: [6, 3, 2],
-    pageKeep: [4, 2, 2],
+    keep: [4, 2, 1],
+    pageKeep: [4, 2, 1],
     bytes: 16 << 20,
-    packCache: 6,
-    packBytes: 24 << 20,
+    packCache: 4,
+    packBytes: 16 << 20,
     audioCacheBytes: 16 << 20,
     pool: 64,
     workers: 1,
