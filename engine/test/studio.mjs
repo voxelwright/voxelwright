@@ -29,7 +29,8 @@ import { join } from 'node:path'
 import { arg, chrome, serve } from './kit.mjs'
 import * as kit from './kit.mjs'
 import { buildRegressionTestSource, createStudioBridge } from '../studio/bridge.mjs'
-import { DEVICE_PRESETS } from '../studio/game-hub.mjs'
+import { DEVICE_PRESETS, GameSessionHub, resolveSfDist } from '../studio/game-hub.mjs'
+import { CORE_GAME_TOOLS, createMcpHandler } from '../studio/mcp.mjs'
 import { applyWeather, isWorldSettled, resolveToolIndex, vehiclesNear } from '../page/studio/agent-bridge.ts'
 import { StudioExtensionRegistry } from '../page/studio/ext.ts'
 import { inspectVoxelColumn, SF_LANDMARKS } from '../page/studio/extensions.ts'
@@ -161,6 +162,107 @@ mkdirSync(workDir, { recursive: true })
     })
     const recs = await reg.collectContextRecords({})
     check(recs.length === 1 && recs[0].kind === 'collector-error' && String(recs[0].payload?.error).includes('collector exploded'), 'StudioExtensionRegistry.collectContextRecords emits collector-error record when a collector throws')
+
+    // ── Studio Hub, Bridge & MCP truth units (#391, #377) ──
+    const sfSrc = buildRegressionTestSource({
+      slug: 'sf-bookmark',
+      title: 'SF Roof',
+      bookmark: { at: [51646, 86, 66402], look: [120, -1], hour: 13, weather: 'clear', realm: 'sf', reproUrl: 'http://127.0.0.1:5740/sf/index.html?fly=0&bay=1&realm=sf&at=51646,86,66402' },
+    })
+    check(sfSrc.includes('ROUTE = "/sf/index.html?fly=0&at=51646,86,66402&look=120,-1&hour=13&weather=clear&realm=sf&bay=1"'), 'buildRegressionTestSource preserves bookmark pathname, realm, and bay query params')
+
+    let sfDistErr = ''
+    try { await resolveSfDist(join(workDir, 'nonexistent-dist-sf')) } catch (e) { sfDistErr = e.message }
+    check(sfDistErr.includes('--out') && !sfDistErr.includes('`node sf/build.mjs --fast`'), `resolveSfDist error gives runnable --out command (${sfDistErr})`)
+
+    // Tool descriptions match actual capabilities (#391)
+    const toolByName = Object.fromEntries(CORE_GAME_TOOLS.map((t) => [t.name, t]))
+    check(toolByName.game_flight_recorder.description.includes('23') && !toolByName.game_flight_recorder.description.includes('16'), 'game_flight_recorder description reports 23 passive anomaly detectors')
+    check(!toolByName.game_wait_for.description.includes('nearPose'), 'game_wait_for description does not promise unimplemented nearPose')
+    check(!toolByName.game_camera.description.includes('saved bookmark'), 'game_camera description does not promise unimplemented bookmark restore')
+    check(!toolByName.game_debug.description.includes('trigger plugin reload'), 'game_debug description does not promise unimplemented plugin reload')
+
+    // Socket reconnect keeps live session & routes control.state to new socket (#391)
+    {
+      const { EventEmitter } = await import('node:events')
+      const makeFakeWs = () => {
+        const ee = new EventEmitter()
+        ee.open = true
+        ee.sent = []
+        ee.sendJson = (m) => { ee.sent.push(m) }
+        ee.close = () => { ee.open = false; ee.emit('close') }
+        return ee
+      }
+      const unitHub = new GameSessionHub({ idleMs: 0 })
+      const ws1 = makeFakeWs()
+      unitHub.attachSocket(ws1, { sessionId: 'live_reconn', kind: 'live' })
+      const ws2 = makeFakeWs()
+      unitHub.attachSocket(ws2, { sessionId: 'live_reconn', kind: 'live' })
+      // Closing stale ws1 must NOT drop the session or reject ws2's pending command
+      const pendingCmd = unitHub.invoke({ sessionId: 'live_reconn', op: 'status', access: 'observe' })
+      await sleep(0)
+      ws1.close()
+      const cmdFrame = ws2.sent.find((m) => m.type === 'command' && m.op === 'status')
+      ws2.emit('message', JSON.stringify({ type: 'response', id: cmdFrame.id, ok: true, result: { alive: true } }))
+      const cmdRes = await pendingCmd
+      // Control changes must reach ws2, not closed ws1
+      const sentBefore1 = ws1.sent.length
+      await unitHub.getSession('live_reconn').control.releaseHuman('human')
+      const controlReachedWs2 = ws2.sent.some((m) => m.type === 'control.state' && m.control.humanInControl === false)
+      check(cmdRes?.alive === true && unitHub.getSession('live_reconn') !== null && controlReachedWs2 && ws1.sent.length === sentBefore1, 'attachSocket reconnect keeps live session, preserves pending calls, and routes control.state to new socket')
+
+      // Live-tab assert must report unsupported headless-only flags (#391)
+      const assertPromise = unitHub.invoke({ sessionId: 'live_reconn', op: 'assert', params: { noPageErrors: true, noConsoleErrors: true, noHttpErrors: true }, access: 'observe' })
+      await sleep(0)
+      const assertCmd = ws2.sent.findLast((m) => m.type === 'command' && m.op === 'assert')
+      ws2.emit('message', JSON.stringify({ type: 'response', id: assertCmd.id, ok: true, result: { passed: true, failures: [] } }))
+      const liveAssertRes = await assertPromise
+      check(Array.isArray(liveAssertRes.unsupported) && liveAssertRes.unsupported.length === 3, `live-tab assert surfaces unsupported headless-only flags (${JSON.stringify(liveAssertRes.unsupported)})`)
+
+      // Extension tools expose sessionId in schema and route to explicit session (#391)
+      const wsA = makeFakeWs(), wsB = makeFakeWs()
+      unitHub.attachSocket(wsA, { sessionId: 'ext_s1', kind: 'live' })
+      unitHub.attachSocket(wsB, { sessionId: 'ext_s2', kind: 'live' })
+      const toolDef = [{ name: 'game_ext_demo_ping', extensionId: 'demo', description: 'ping', schema: { type: 'object', properties: { n: { type: 'integer' } } }, access: 'observe' }]
+      wsA.emit('message', JSON.stringify({ type: 'register', tools: toolDef }))
+      wsB.emit('message', JSON.stringify({ type: 'register', tools: toolDef }))
+      const unitMcp = createMcpHandler(unitHub)
+      const listedTools = await unitMcp.listTools()
+      const dynSchema = listedTools.find((t) => t.name === 'game_ext_demo_ping')?.inputSchema
+      const callA = unitMcp.callTool('game_ext_demo_ping', { sessionId: 'ext_s1', n: 7 })
+      await sleep(0)
+      const reqA = wsA.sent.findLast((m) => m.type === 'command' && m.op === 'extensionTool')
+      wsA.emit('message', JSON.stringify({ type: 'response', id: reqA.id, ok: true, result: { from: 's1', got: reqA.params.args } }))
+      const resA = await callA
+      check(Boolean(dynSchema?.properties?.sessionId) && resA.structuredContent?.from === 's1' && resA.structuredContent?.got?.n === 7 && resA.structuredContent?.got?.sessionId === undefined, 'extension tool schema accepts sessionId, routes to requested session, and strips sessionId from args')
+      await unitHub.closeAll()
+    }
+
+    // Stdio MCP proxy: malformed JSON gets -32700, --bridge without --secret fails loudly, non-2xx wrapped as JSON-RPC error (#391, #377)
+    {
+      const badBridge = createServer((_req, res) => { res.writeHead(502, { 'Content-Type': 'text/plain' }); res.end('bad gateway plain text') })
+      await new Promise((r) => badBridge.listen(0, '127.0.0.1', r))
+      const badPort = badBridge.address().port
+      const runStdioLines = (argv, lines) => new Promise((resolveRun) => {
+        const proc = spawn(process.execPath, [join(import.meta.dirname, '..', 'studio', 'mcp.mjs'), ...argv], { stdio: ['pipe', 'pipe', 'pipe'] })
+        const out = []
+        proc.stdout.on('data', (d) => out.push(d.toString('utf8')))
+        proc.once('exit', () => resolveRun(out.join('').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return l } })))
+        for (const l of lines) proc.stdin.write(l + '\n')
+        proc.stdin.end()
+      })
+      const r1 = await runStdioLines(['--bridge', `http://127.0.0.1:${badPort}`, '--secret', 'sec'], [
+        '{not valid json',
+        JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'ping', params: {} }),
+      ])
+      const r2 = await runStdioLines(['--bridge', `http://127.0.0.1:${badPort}`], [
+        JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'ping', params: {} }),
+      ])
+      await new Promise((r) => badBridge.close(r))
+      check(r1.some((m) => m?.error?.code === -32700), `stdio MCP returns -32700 on malformed JSON (${JSON.stringify(r1[0])})`)
+      check(r1.some((m) => m?.id === 42 && m?.error?.code === -32603 && String(m.error.message).includes('502')), `stdio MCP wraps non-2xx plain-text error as JSON-RPC error with id (${JSON.stringify(r1.find((m) => m?.id === 42))})`)
+      check(r2.some((m) => m?.id === 9 && m?.error?.code === -32603 && String(m.error.message).includes('--secret')), `stdio MCP fails loudly when --bridge is given without --secret (${JSON.stringify(r2[0])})`)
+    }
   }
 
   // Default MCP auto-registration across Claude Code, Antigravity, and Codex
@@ -469,6 +571,16 @@ try {
   const unauthRes = await fetch(`${bridge.url}/studio/status`)
   check(unauthRes.status === 401, `Studio Bridge rejects missing X-Studio-Secret (${unauthRes.status})`)
 
+  // Worktree core.wasm endpoint accepts a scoped token (for engine.recore) and rejects bad/missing tokens (#391)
+  {
+    const repoRoot = join(import.meta.dirname, '..', '..')
+    const noTok = await fetch(`${bridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(repoRoot)}`)
+    const tok = bridge.issueWasmToken(repoRoot)
+    const okTok = await fetch(`${bridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(repoRoot)}&token=${encodeURIComponent(tok)}`)
+    const wrongWt = await fetch(`${bridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(workDir)}&token=${encodeURIComponent(tok)}`)
+    check(noTok.status === 401 && okTok.status === 200 && wrongWt.status === 401, `/studio/api/worktree/core.wasm accepts worktree-scoped token and rejects missing/mismatched token (${noTok.status}/${okTok.status}/${wrongWt.status})`)
+  }
+
   const pairRes = await fetch(`${bridge.url}/studio/api/t3/pair`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Studio-Secret': bridge.secret },
@@ -654,6 +766,7 @@ try {
   const headlessId = spawned.data.sessionId
   check(typeof headlessId === 'string' && spawned.data.kind === 'headless', `MCP game_session_spawn booted headless WebGPU Chrome (${headlessId})`)
   check(spawned.data.url.includes('/city?') && spawned.data.url.includes('hour=7'), `game_session_spawn keeps the url's own path and query (${spawned.data.url})`)
+  check(typeof spawned.data.servedFrom === 'string' && spawned.data.servedFrom.length > 0 && spawned.data.settled === true && spawned.data.settleError === null, `game_session_spawn reports servedFrom, settled, and settleError (${spawned.data.servedFrom}, settled=${spawned.data.settled})`)
 
   const stRes = await mcpTool('game_status', { sessionId: headlessId })
   check(stRes.data.headless === true && stRes.data.gpuFaults === 0, 'MCP game_status reports clean headless WebGPU state')

@@ -183,10 +183,11 @@ it does not apply. Case numbers point to [references/cases.md](references/cases.
     (Agans's sixth) on the issue: what you ran, what you saw, in order.
 
 16. **The debugging tools must tell the truth.** A tool whose description disagrees with its code sends the
-    next agent down a false path. *Spot:* `game_flight_recorder` says "16 passive anomaly detectors" (there are
-    23); `game_debug` promises a plugin reload it does not do. A detector whose threshold fires on machine load
+    next agent down a false path. *Spot:* a tool description claiming features or detector counts that drifted from its
+    code (before #391, `game_flight_recorder` said "16 passive anomaly detectors" when there were 23, and `game_debug`
+    promised a plugin reload it did not do). A detector whose threshold fires on machine load
     must say so in the anomaly. A state name must mean what a reader assumes: `engine.settling` means blast
-    replies pending, not a built world (#391). A tool that answers `ok` must have checked the effect; read the
+    replies pending, not a built world (fixed in #391 via `isWorldSettled`). A tool that answers `ok` must have checked the effect; read the
     effect back yourself before you trust it. *Does not apply:* never; fix the description or the code.
 
 ## Review rubric
