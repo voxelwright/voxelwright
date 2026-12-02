@@ -55,7 +55,7 @@ import { rollsOnCarWheels, wheels, type WheelVehicle } from './wheels.ts'
 import { restedRows, rowsOf, thing } from './fine.ts'
 import { lent, sharedLent } from './lent.ts'
 import { fineCoreStatus, useFineCore } from './fine-core.ts'
-import { wasmView, writeCoreEdits } from './wasm.ts'
+import { releaseBuffer, wasmView, writeCoreEdits } from './wasm.ts'
 import { presence, seedOf } from './presence.ts'
 import type { Shock } from './residents.ts'
 import type { Answer, Ask, Combat } from './mover.ts'
@@ -296,8 +296,13 @@ async function main() {
   const gridAsked = numbers('grid', []), grid = (gridAsked.length === 3 && gridAsked.every((n) => Number.isFinite(n)) ? gridAsked.map((n) => bounded(String(n), 8, 2, 32, true)) : phone ? [8, 8, 8] : [16, 8, 16]) as [number, number, number]
   /** Edits, one after another, as one edit of rows a column of sectors reads the same after their balls and blasts (the core's `merge_rows`). */
   const merge = (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number): Edit => {
-    const words = stream(edits), room = core.edits_room(words.length)
-    wasmView(Int32Array, core.memory, room, words.length).set(words)
+    const words = stream(edits)
+    try {
+      const room = core.edits_room(words.length)
+      wasmView(Int32Array, core.memory, room, words.length).set(words)
+    } finally {
+      releaseBuffer(words.buffer)
+    }
     const n = core.merge_rows(lod, x0, x1, z0, z1), merged = wasmView(Int32Array, core.memory, core.merged_words(), n).slice()
     let y0 = 0, y1 = 0
     for (let i = 2; i < n; i += 5) { y0 = i === 2 ? merged[4] : Math.min(y0, merged[i + 2]); y1 = i === 2 ? merged[4] + 1 : Math.max(y1, merged[i + 2] + 1) }
@@ -2035,7 +2040,8 @@ async function main() {
 
   // ── Breaking ────────────────────────────────────────────────────────────
   // The sun's maps are spoiled where the world changed, once the sectors that reached have been made again.
-  const spoiled: Edit[] = []
+  // Retain only each edit's 6-number `box` (never `edit.words`) so pruned edits are not pinned across long drives (#544).
+  const spoiled: Pick<Edit, 'box'>[] = []
   /** Whether blasts set things alight: `?fire=0` for checks that need a blast to be only a blast. */
   const sparks = query.get('fire') !== '0'
   /** How big a blast is, in cells: keys 1, 2 and 3 pick a hammer blow, a charge, a big one. */
@@ -2178,9 +2184,10 @@ async function main() {
   // Call `edits_room` BEFORE reading `core.memory.buffer`: growing WASM linear memory detaches the previous ArrayBuffer.
   const tellCore = (words: Int32Array) => writeCoreEdits(core, words)
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
-  const change = (edit: Edit, farToo = true) => { if (!adopted) world.edit(edit); trackLampEdit(edit); spoiled.push(edit); giEditPending = true; if (farToo) farModel.edited(edit.box); staff.changed(edit); me.edit(edit.words); tellCore(edit.words); rubble?.refresh(edit.box) }
+  const change = (edit: Edit, farToo = true) => { if (!adopted) world.edit(edit); trackLampEdit(edit); spoiled.push({ box: edit.box }); giEditPending = true; if (farToo) farModel.edited(edit.box); tellCore(edit.words); staff.changed(edit, true); me.edit(edit.words); rubble?.refresh(edit.box) }
   /** Cells that bodies have become, waiting to be put in the world together. */
   let putting: { runs: Int32Array<ArrayBuffer>; box: Edit["box"] }[] = [], putSince = 0
+  const clearPutting = () => { for (const p of putting) releaseBuffer(p.runs.buffer); putting = [] }
   const put = () => {
     if (!putting.length) return
     // Spatially cluster settled rubble edits so distant debris does not union into one city-spanning AABB (#330).
@@ -2188,7 +2195,14 @@ async function main() {
     putting = []
     for (const cluster of clusterBoxes(batch)) {
       const box = cluster.box
-      const all = merge(cluster.items.map((p) => rows(p.runs, p.box)), 0, box[0], box[3], box[2], box[5])
+      const rowEdits = cluster.items.map((p) => rows(p.runs, p.box))
+      let all: Edit
+      try {
+        all = merge(rowEdits, 0, box[0], box[3], box[2], box[5])
+      } finally {
+        for (const r of rowEdits) releaseBuffer(r.words.buffer)
+        for (const p of cluster.items) releaseBuffer(p.runs.buffer)
+      }
       change(all)
     }
   }
@@ -2204,6 +2218,7 @@ async function main() {
   const moverTold = createToldScratch()
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
+    try {
     if (typeof answer.wasmBytes === 'number') moverWasmBytes = answer.wasmBytes
     // An answer about the world as it was before it was put back, or arriving mid-reset teardown: never apply to the new world.
     if (!far && (resetInProgress || answer.age !== moverAge)) { stale.answers++; return }
@@ -2243,17 +2258,21 @@ async function main() {
     for (const { runs, box, boxes: isBoxes } of told.edits) {
       heard++
       if (isBoxes) {
-        if (runs.length < 7) continue
+        if (runs.length < 7) { releaseBuffer(runs.buffer); continue }
+        const be = boxEdit(runs, box)
+        releaseBuffer(runs.buffer)
         put()
-        change(boxEdit(runs, box))
+        change(be)
         continue
       }
-      if (runs.length < 5) continue
+      if (runs.length < 5) { releaseBuffer(runs.buffer); continue }
       // Cells put back wait a moment for others near them: a heap comes down as hundreds of bodies, and the town
       // is made again once for many of them. Cells taken out go at once, after whatever was waiting.
       if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box }); continue }
+      const split = splitWideRemovals(runs, box)
+      releaseBuffer(runs.buffer)
       put()
-      for (const edit of splitWideRemovals(runs, box)) change(edit)
+      for (const edit of split) change(edit)
     }
     // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
     // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
@@ -2358,6 +2377,9 @@ async function main() {
       fell.worstMs = Math.max(fell.worstMs, answer.ms)
       fell.tried = answer.tried
     }
+    } finally {
+      if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
+    }
   }
   // A world that refuses this page's ask says why, as text: a thing of someone else's in a lobby, or ground that has not come (#526).
   mover.onerror = (e) => { waiting = 0; ticking = false; tickSentAt = 0; report.notes.push(`mover: ${e.message}`); if (joined && e.message.startsWith('the world refused: ')) over.notice(`Not done: ${e.message.slice(19, 219)}`, 6000) }
@@ -2395,7 +2417,7 @@ async function main() {
   }
   // Had only while something is owed (lent.ts): the sculpt of the player's car left its core holding 168 MB.
   // On phones, share one `streetfaces.ts` worker with `street.ts` so two Wasm instances never coexist (#255).
-  const facePool = DEVICE === 'phone' ? sharedLent(() => new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }), 1000) : null
+  const facePool = DEVICE === 'phone' ? sharedLent(() => new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }), 350) : null
   const heardSmooth = (e: MessageEvent<FaceAnswer>) => {
     if (typeof e.data?.key !== 'number') return
     const pending = smoothPending.get(e.data.key)
@@ -3082,12 +3104,12 @@ async function main() {
       shadow?.postMessage({ forget: true })
       for (const piece of moving.values()) piece.destroy()
       for (const l of lying) l.piece.destroy()
-      moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+      moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
       roadTracks.clear(); carWheels.clear(); cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); smoke.clear(); debris.clear(); grass?.clear(); grassNeedsRefresh = true; lastBlast = null
       heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; flames = new Float32Array(0)
       for (const id of [...made.all.keys()]) made.heard({ by: '', gone: id }, false)
       // The sun's maps are drawn again where the old world's edits were, once those sectors have been made again.
-      if (trade) { trade(); adopted = true } else spoiled.push(...world.swap([]))
+      if (trade) { trade(); adopted = true } else for (const e of world.swap([])) spoiled.push({ box: e.box })
       core.world_forget()
     },
     came: () => { adopted = false },
@@ -4220,9 +4242,9 @@ async function main() {
         releaseResetInput ??= controls.push({ name: 'resetting', solid: true, key: (code) => { if (code === 'Backspace') { void reset(); return true } return true } })
         for (const piece of moving.values()) piece.destroy()
         for (const l of lying) l.piece.destroy()
-        moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+        moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
         heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)
-        spoiled.push(...world.swap([]))
+        for (const e of world.swap([])) spoiled.push({ box: e.box })
         farModel.forget()
         core.world_forget()
         await nextFrame()
@@ -4285,7 +4307,7 @@ async function main() {
     for (const done of cleftWaiters.splice(0)) done()
     for (const piece of moving.values()) piece.destroy()
     for (const l of lying) l.piece.destroy()
-    moving.clear(); lying = []; putting = []; asked.length = 0
+    moving.clear(); lying = []; clearPutting(); asked.length = 0
     heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
     const done = world.done().filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))

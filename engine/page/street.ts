@@ -2615,7 +2615,7 @@ export function street(o: {
   const faces = new Map<string, Born | 'asked'>()
   const evictedFaceUntil = new Map<string, number>()
   const activeFaceScratch = new Set<string>()
-  const heavyFaceCap = () => (DEVICE === 'phone' ? 12 : Math.floor(BUDGET.maxStreetFaces / 3))
+  const heavyFaceCap = () => (DEVICE === 'phone' ? 6 : Math.floor(BUDGET.maxStreetFaces / 3))
   const isHeavyFace = (v: Born) => v.faces.byteLength + (v.smooth?.byteLength ?? 0) >= 262_144
   const syncActiveFaces = (protectKey?: string) => {
     activeFaceScratch.clear()
@@ -2652,6 +2652,14 @@ export function street(o: {
       }
     }
     if (faces.size > cap) {
+      // Evict inactive heavy smooth looks before tiny coarse lod-0 looks so passing traffic does not repeatedly
+      // re-spawn the lent `streetfaces.ts` worker for small coarse silhouettes (#544).
+      for (const [k, v] of faces) {
+        if (faces.size <= cap) break
+        if (v === 'asked' || !isHeavyFace(v) || active.has(k)) continue
+        faces.delete(k)
+        noteFaceEvicted(k, now)
+      }
       for (const [k, v] of faces) {
         if (faces.size <= cap) break
         if (v === 'asked' || active.has(k)) continue
@@ -2735,7 +2743,7 @@ export function street(o: {
   }
   const maker = o.facePool
     ? o.facePool.attach({ busy: () => asking > 0 || cellsAsked.size > 0, onMessage: madeFaces, onError: resetMaker })
-    : lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; w.onerror = (ev) => { ev.preventDefault?.(); maker.end(); resetMaker() }; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 1200 : undefined)
+    : lent(() => { const w = new Worker(new URL('./streetfaces.ts', import.meta.url), { type: 'module' }); w.onmessage = madeFaces; w.onerror = (ev) => { ev.preventDefault?.(); maker.end(); resetMaker() }; return w }, () => asking > 0 || cellsAsked.size > 0, DEVICE === 'phone' ? 350 : undefined)
   let prewarmOn = false
   const warmQueue: { m: Model; paint: number; i: number }[] = []
   const warmQueued = new Set<string>()
