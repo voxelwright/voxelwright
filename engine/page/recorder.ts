@@ -1036,6 +1036,7 @@ export function stuckFor(s: StuckClock, at: [number, number], seconds: number): 
 }
 const INPUT_LOCKUP_FLY_S = 2.0
 const INPUT_LOCKUP_PLAY_S = 3.0
+const MOVER_STEP_GRACE_MS = 200 // allow a normal round trip, including a capped 100 ms step
 const STUCK_THUMB_S = 10.0
 const BLUR_HELD_S = 2.0
 const OVERLAP_MIN_CELLS = 4.0 // 40 cm overlap threshold
@@ -1186,6 +1187,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const stuck: StuckClock = { origin: null, elapsed: 0 }
   // The world's own time since the last watch: the frames' steps, each at most 0.1 s, as the world steps (#304).
   let worldSinceWatch = 0
+  let moverWasOverdue = false
   let solidElapsed = 0
   let flippedElapsed = 0
   let lastRidePos: { id: number; at: [number, number, number] } | null = null
@@ -1814,46 +1816,48 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     }
 
     // 8. Player stuck detector (holding movement input while going nowhere)
-    const activePlay = !p.paused && !p.resting && !p.mapOpen && !p.firstStill && (deps.me.on || !!riding) && !['typing', 'feedback', 'choosing', 'connect', 'lobbies'].includes(deps.input.top)
-    if (activePlay) {
-      const stick = deps.input.stick
-      const holdingMove = MOVE_KEYS.some((k) => deps.input.held(k)) || Math.hypot(stick[0], stick[1]) > 0.4
-      const handbraking = !!riding && (deps.input.held('Space') || (deps.alive.telemetry?.burnout ?? 0) > 0.1)
-      if (holdingMove && !handbraking) {
-        const went = stuckFor(stuck, [center[0], center[2]], worldDt)
-        if (went) {
-          pushAnomaly(
-            'player_stuck',
-            'high',
-            `${riding ? `Vehicle "${riding.name}"` : 'Player'} stuck for ${went.seconds.toFixed(1)} s while holding movement input`,
-            {
-              seconds: r1(went.seconds),
-              movedCells: r1(went.moved),
-              riding: !!riding,
-              vehicle: riding?.name ?? null,
-              held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
-              around: sampleVoxelAround(center),
-            },
-            center,
-            'player_stuck',
-            6000,
-          )
-        }
-      } else {
-        stuck.origin = null
+    const flying = !deps.me.on && !riding
+    const playVisible = !p.paused && !p.resting && !p.mapOpen && !p.firstStill
+    const modalInput = ['typing', 'feedback', 'choosing', 'connect', 'lobbies'].includes(deps.input.top)
+    const activePlay = playVisible && !flying && !modalInput
+    const stick = deps.input.stick
+    const holdingMove = MOVE_KEYS.some((k) => deps.input.held(k)) || Math.hypot(stick[0], stick[1]) > 0.4
+    const handbraking = !!riding && (deps.input.held('Space') || (deps.alive.telemetry?.burnout ?? 0) > 0.1)
+    const testingMove = holdingMove && !handbraking
+    const mover = activePlay && testingMove ? deps.diagnostics?.().mover : undefined
+    const moverOverdue = !!mover?.ticking && mover.waitMs >= MOVER_STEP_GRACE_MS
+    // The rendered pose can repeat for seconds while a step is out (#542). The first sample
+    // after a reply also spans the stall, so resume counting at the next sample.
+    const movementDt = mover && (moverOverdue || moverWasOverdue) ? 0 : worldDt
+    moverWasOverdue = moverOverdue
+    if (activePlay && testingMove) {
+      const went = stuckFor(stuck, [center[0], center[2]], movementDt)
+      if (went) {
+        pushAnomaly(
+          'player_stuck',
+          'high',
+          `${riding ? `Vehicle "${riding.name}"` : 'Player'} stuck for ${went.seconds.toFixed(1)} s while holding movement input`,
+          {
+            seconds: r1(went.seconds),
+            movedCells: r1(went.moved),
+            riding: !!riding,
+            vehicle: riding?.name ?? null,
+            held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
+            around: sampleVoxelAround(center),
+          },
+          center,
+          'player_stuck',
+          6000,
+        )
       }
     } else {
       stuck.origin = null
     }
 
     // 9. Input lockup detector (sustained movement input with exact zero pose change, stuck touch thumb, or held keys while blurred)
-    const inputTextLike = ['typing', 'feedback', 'choosing', 'connect', 'lobbies', 'saying'].includes(deps.input.top)
-    const unpausedPlay = !p.paused && !p.resting && !p.mapOpen && !p.firstStill && !inputTextLike
-    const stickNow = deps.input.stick
-    const holdingMoveAny = MOVE_KEYS.some((k) => deps.input.held(k)) || Math.hypot(stickNow[0], stickNow[1]) > 0.4
+    const unpausedPlay = playVisible && !modalInput && deps.input.top !== 'saying'
     if (unpausedPlay) {
-      const handbrakingNow = !!riding && (deps.input.held('Space') || (deps.alive.telemetry?.burnout ?? 0) > 0.1)
-      if (holdingMoveAny && !handbrakingNow) {
+      if (testingMove) {
         const curPose: [number, number, number] = [deps.pose.x, deps.pose.y, deps.pose.z]
         if (!inputLockupPose) {
           inputLockupPose = curPose
@@ -1864,8 +1868,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
             inputLockupPose = curPose
             inputLockupElapsed = 0
           } else {
-            inputLockupElapsed += dt
-            const flying = !deps.me.on && !riding
+            inputLockupElapsed += mover ? movementDt : dt
             const threshold = flying ? INPUT_LOCKUP_FLY_S : INPUT_LOCKUP_PLAY_S
             if (inputLockupElapsed >= threshold) {
               // In foot/riding mode, only treat as input_lockup when not physically blocked by solid voxels right ahead
@@ -1882,7 +1885,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
                     inputTop: deps.input.top,
                     locked: deps.input.locked,
                     held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
-                    stick: [r2(stickNow[0]), r2(stickNow[1])],
+                    stick: [r2(stick[0]), r2(stick[1])],
                   },
                   center,
                   `input_lockup:zero_pose:${deps.input.top}`,
@@ -3093,6 +3096,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       stuck.origin = null
       stuck.elapsed = 0
       worldSinceWatch = 0
+      moverWasOverdue = false
       solidElapsed = 0
       flippedElapsed = 0
       lastRidePos = null
