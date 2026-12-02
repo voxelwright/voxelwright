@@ -1729,17 +1729,17 @@ export function street(o: {
               for (let yy = 18; yy <= 40; yy += 4) if (o.land.world_kind(ix, fy + yy, iz) !== 0) return false
               return true
             }
-            // Walk briskly up to the open curb edge near the stuck robotaxi (never into road lanes or walls).
-            const maxGather = Math.min(120, Math.max(0, Math.floor(vl - 36)))
+            // Walk briskly up to the open curb edge near the stuck robotaxi (never into road lanes, walls, or tight clusters).
+            const maxGather = Math.min(64, Math.max(0, Math.floor(vl - 46)))
             let bestStep = 0
             for (let step = 4; step <= maxGather; step += 4) {
               const tx = x + ux * step, tz = z + uz * step
               if (!curbSafe(tx, tz)) break
               bestStep = step
-              if (openSky(tx, tz) && step >= 24 && vl - step <= 54) break
+              if (openSky(tx, tz) && step >= 24 && vl - step <= 68) break
             }
             if (bestStep > 0) {
-              const moveDur = Math.max(0.9, bestStep / 30)
+              const moveDur = Math.max(0.9, bestStep / 24)
               const moveEnv = ease((age - 0.45) / moveDur)
               rtdx = ux * bestStep * moveEnv
               rtdz = uz * bestStep * moveEnv
@@ -6165,15 +6165,15 @@ export function street(o: {
           if (!svcModel) return null
           const eye = lastEye ?? [svc.station.cx, 50, svc.station.cz]
           const nowT = simTime
-          // Prefer a visible, level, curbside incident beside actual non-crossing sidewalk traffic with both filmers and yellers.
+          // Prefer a visible, level intersection beside actual non-crossing sidewalk traffic with both filmers and yellers.
           const crowdNear = (x: number, y: number, z: number) => {
             let film = 0, yell = 0
             for (const p of shown) {
               const q = p as { crossing?: boolean; lod?: number }
-              if (p.down || p.flinch || p.robotaxiId !== undefined || q.crossing || (q.lod ?? 1) > 2 || Math.abs(p.at[1] - y) >= 40) continue
+              if (p.down || p.flinch || q.crossing || (q.lod ?? 1) > 2 || Math.abs(p.at[1] - y) >= 40) continue
               const dist = Math.hypot(p.at[0] - x, p.at[2] - z)
-              if (dist >= 130) continue
-              const w = (1 - dist / 130) * (dist < 85 ? 1.6 : 0.7)
+              if (dist >= 115) continue
+              const w = (1 - dist / 115) * (dist < 80 ? 1.6 : 0.75)
               if (chance(p.seed, 71) < 0.46) film += w
               else yell += w
             }
@@ -6181,7 +6181,6 @@ export function street(o: {
             return film >= 0.9 ? base : base * 0.3
           }
           const slopePenalty = (grade: number) => (kind === 'intersection' ? Math.max(0, Math.abs(grade) - 0.08) * 18000 : 0)
-          const stuckOverlap = (x: number, z: number) => (traffic.some((o2) => o2.rtStuck && Math.hypot(o2.x - x, o2.z - z) < 360) ? 2400 : 0)
           let target: Car | null = null, bestD = Infinity, bestCrowd = 0
           for (const c of traffic) {
             if (c.model.kind !== 'robotaxi' || !c.road || (c.s ?? 0) < 75) continue
@@ -6189,7 +6188,7 @@ export function street(o: {
             const ok = kind === 'intersection' ? busyJunction(c.road.b) && c.road.len - c.s! < 120 : (c.road.lanes === 1 || (c.road.flags & 4) !== 0)
             const d = Math.hypot(c.x - eye[0], c.z - eye[2])
             if (!ok || c.rtStuck || d >= 850) continue
-            const crowd = crowdNear(c.x, c.y, c.z), rank = d * 0.35 + 3600 / (1 + crowd) + slopePenalty(c.pitch) + stuckOverlap(c.x, c.z)
+            const crowd = crowdNear(c.x, c.y, c.z), rank = d * 0.35 + 3600 / (1 + crowd) + slopePenalty(c.pitch)
             if (rank < bestD) { bestD = rank; bestCrowd = crowd; target = c }
           }
           if (!target || bestCrowd < 9) {
@@ -6207,7 +6206,7 @@ export function street(o: {
                   if (d >= 950 || traffic.some((c) => Math.hypot(P.x - c.x, P.z - c.z) < (svcModel.long + c.model.long) / 2 + 4)) continue
                   const py = feetAt(P.x, P.z)
                   const grade = (feetAt(P.x + P.tx * 35, P.z + P.tz * 35) - feetAt(P.x - P.tx * 35, P.z - P.tz * 35)) / 70
-                  const rank = d * 0.35 + 3600 / (1 + crowdNear(P.x, py, P.z)) + slopePenalty(grade) + stuckOverlap(P.x, P.z) + 60
+                  const rank = d * 0.35 + 3600 / (1 + crowdNear(P.x, py, P.z)) + slopePenalty(grade) + 60
                   if (rank < bestRd) { bestRd = rank; bestR = r }
                 }
               }
@@ -6236,6 +6235,13 @@ export function street(o: {
             traffic.push(follower)
           }
           const actualSvc = serviceOf(target)
+          // Release any competing spontaneously-stuck robotaxi within 45 m so nearby sidewalk bystanders gather at this incident.
+          for (const other of traffic) {
+            if (other !== target && other.rtStuck && Math.hypot(other.x - target.x, other.z - target.z) < 450) {
+              other.rtStuck = undefined
+              other.rtCool = nowT + 25
+            }
+          }
           target.v = 0
           target.rtStuck = { at: nowT - 1.2, until: nowT + 35, kind, stutter: nowT + 3.5, microEnd: 0, nextChime: nowT + 4.8 }
           target.rtCool = 0
