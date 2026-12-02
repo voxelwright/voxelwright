@@ -545,3 +545,32 @@ fn what_sleeps_on_a_ghost_comes_down_when_places_are_counted_anew_before_it_is_l
     assert!(bodies.place(ghost, at, [0.0, 0.0, 0.0, 1.0]));
     assert!(bodies.ghosts_moved.is_empty(), "a ghost put where it stands is not one that moved: {:?}", bodies.ghosts_moved.len());
 }
+
+/// A parked car with a plank asleep on its roof, as a world started again leaves them (asleep, and of no island),
+/// is put somewhere else (`place`): the plank wakes there and then, before any step, and comes down. `place` lets
+/// go of what slept on the car (`lets_go`); left to the next step's `propagate_wakes` it would sleep on, for that
+/// wakes an island and these are of none, and is not run at all by a call that takes no step (`flush`,
+/// `advance(0)`, a frame shorter than a step) (#370 review, flag 7).
+#[test]
+fn what_sleeps_on_a_car_that_is_put_somewhere_else_wakes_before_any_step() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    steps(&mut bodies, 300);
+    let roof = spot(&bodies, id)[1] as i32 + 4;
+    let plank = body(&mut bodies, [10, 2, 6], WOOD, [low[0] + 16, roof + 3, low[2] + 6]);
+    steps(&mut bodies, 900);
+    assert!(the(&bodies, id).asleep && the(&bodies, plank).asleep, "the car and the plank on its roof sleep");
+    for id in [id, plank] {
+        of(&mut bodies, id).island_id = 0;
+    }
+    let (at, rot, lay) = (spot(&bodies, id), the(&bodies, id).rot, spot(&bodies, plank)[1]);
+    assert!(bodies.place(id, [at[0] + 300.0, at[1], at[2]], rot));
+    // No step yet: a call of no time, and one shorter than a step.
+    bodies.flush();
+    bodies.advance(0.0);
+    assert!(!the(&bodies, plank).asleep, "the car put somewhere else, the plank that slept on its roof is awake before any step");
+    assert_eq!(bodies.asleep_unsupported(), 0, "and nothing sleeps with nothing under it");
+    steps(&mut bodies, 600);
+    assert!(!has(&bodies, plank) || spot(&bodies, plank)[1] < lay - 6.0, "and it comes down to the road");
+}
