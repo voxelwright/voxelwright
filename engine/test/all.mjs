@@ -151,6 +151,7 @@ let checks = [
   ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['test/phone-budget-node.mjs'], false],
+  ['webkit-gpu-lifecycle', 'node', ['test/webkit-gpu-lifecycle.mjs'], false],
   ['pool-and-reach-bounds', 'node', ['test/pool-and-reach-bounds.mjs'], false],
   ['mover-memory-soak', 'node', ['test/mover-memory-soak.mjs'], false],
   ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],

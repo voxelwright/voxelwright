@@ -6,7 +6,7 @@
 //   ?at=x,y,z      where to start, metres           ?look=yaw,pitch  degrees
 //   ?fly=1 (on by default at the address /): the flight that measures this device and posts what it found; ?seconds=40 how long it flies
 //   ?shadows=0  ?mirrors=0  ?heat=1 (show how many steps each pixel took)  ?detail=1 (pixels a thing must be wide to be drawn as itself)
-import { offscreen, openGpu, pace, type Offscreen } from '../probe/gpu.ts'
+import { offscreen, openGpu, pace, readMappedTimestampBuffer, type Offscreen } from '../probe/gpu.ts'
 import { blastCanInk, createInkGate, fxLive, glow, postFx, type BlastFlashState, type GlowSource } from './glow.ts'
 import { createCleave, type Cleave, type CleaveCut } from './cleave.ts'
 import { createRewind, type Rewind } from './rewind.ts'
@@ -1946,47 +1946,42 @@ async function main() {
       clock.busy = true
       const sampledPhase = timedPhase
       clock.phase = giRan ? ((clock.phase + 1) & 3) : 0
-      void clock.read.mapAsync(GPUMapMode.READ).then(() => {
-        const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = new BigUint64Array(clock.read.getMappedRange().slice(0))
-        clock.read.unmap()
-        clock.busy = false
-        // What a tile of the sun's maps took, from the first of this frame's beginning to the last one's end (a query
-        // nothing wrote keeps what it last read: counted only where tiles were drawn). Held to what a tile can be, so
-        // one wild reading (a phone's clock gives them, raw-webgpu) neither stops the maps nor floods the frame.
-        if (sunDrew > 0 && f > e) sunRoom.tileMs += (Math.max(0.05, Math.min(8, Number(f - e) / 1e6 / sunDrew)) - sunRoom.tileMs) * 0.2
-        if (sampledPhase === 0) {
-          if (gtaoRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; gtaoMs = gtaoMs ? gtaoMs + (ms - gtaoMs) * 0.2 : ms }
-          if (taaRan && t1 > t0) { const ms = Number(t1 - t0) / 1e6; taaMs = taaMs ? taaMs + (ms - taaMs) * 0.2 : ms }
-          if (clusterRan && cl1 > cl0) { const ms = Number(cl1 - cl0) / 1e6; clusterLightsMs = clusterLightsMs ? clusterLightsMs + (ms - clusterLightsMs) * 0.2 : ms }
-          if (dynShadowRan && ds1 > ds0) { const ms = Number(ds1 - ds0) / 1e6; dynShadowsMs = dynShadowsMs ? dynShadowsMs + (ms - dynShadowsMs) * 0.2 : ms }
-          if (volCloudsRan && vc1 > vc0) { const ms = Number(vc1 - vc0) / 1e6; volCloudsMs = volCloudsMs ? volCloudsMs + (ms - volCloudsMs) * 0.2 : ms }
-          if (froxelFogRan && ff1 > ff0) { const ms = Number(ff1 - ff0) / 1e6; froxelFogMs = froxelFogMs ? froxelFogMs + (ms - froxelFogMs) * 0.2 : ms }
-        } else if (sampledPhase === 1) {
-          if (giRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; giMs = giMs ? giMs + (ms - giMs) * 0.2 : ms }
-        } else if (sampledPhase === 2) {
-          if (giRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; giCascadeMs = giCascadeMs ? giCascadeMs + (ms - giCascadeMs) * 0.2 : ms }
-        } else if (sampledPhase === 3) {
-          if (giRan) {
-            if (g1 > g0) { const ms = Number(g1 - g0) / 1e6; giTraceMs = giTraceMs ? giTraceMs + (ms - giTraceMs) * 0.2 : ms }
-            if (t1 > t0) { const ms = Number(t1 - t0) / 1e6; giSvgfMs = giSvgfMs ? giSvgfMs + (ms - giSvgfMs) * 0.2 : ms }
+      void readMappedTimestampBuffer({
+        buffer: clock.read,
+        device,
+        isLost: () => lost,
+        faults: gpu.faults,
+        onDone: () => { clock.busy = false },
+        onWords: (words) => {
+          const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = words
+          // What a tile of the sun's maps took, from the first of this frame's beginning to the last one's end (a query
+          // nothing wrote keeps what it last read: counted only where tiles were drawn). Held to what a tile can be, so
+          // one wild reading (a phone's clock gives them, raw-webgpu) neither stops the maps nor floods the frame.
+          if (sunDrew > 0 && f > e) sunRoom.tileMs += (Math.max(0.05, Math.min(8, Number(f - e) / 1e6 / sunDrew)) - sunRoom.tileMs) * 0.2
+          if (sampledPhase === 0) {
+            if (gtaoRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; gtaoMs = gtaoMs ? gtaoMs + (ms - gtaoMs) * 0.2 : ms }
+            if (taaRan && t1 > t0) { const ms = Number(t1 - t0) / 1e6; taaMs = taaMs ? taaMs + (ms - taaMs) * 0.2 : ms }
+            if (clusterRan && cl1 > cl0) { const ms = Number(cl1 - cl0) / 1e6; clusterLightsMs = clusterLightsMs ? clusterLightsMs + (ms - clusterLightsMs) * 0.2 : ms }
+            if (dynShadowRan && ds1 > ds0) { const ms = Number(ds1 - ds0) / 1e6; dynShadowsMs = dynShadowsMs ? dynShadowsMs + (ms - dynShadowsMs) * 0.2 : ms }
+            if (volCloudsRan && vc1 > vc0) { const ms = Number(vc1 - vc0) / 1e6; volCloudsMs = volCloudsMs ? volCloudsMs + (ms - volCloudsMs) * 0.2 : ms }
+            if (froxelFogRan && ff1 > ff0) { const ms = Number(ff1 - ff0) / 1e6; froxelFogMs = froxelFogMs ? froxelFogMs + (ms - froxelFogMs) * 0.2 : ms }
+          } else if (sampledPhase === 1) {
+            if (giRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; giMs = giMs ? giMs + (ms - giMs) * 0.2 : ms }
+          } else if (sampledPhase === 2) {
+            if (giRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; giCascadeMs = giCascadeMs ? giCascadeMs + (ms - giCascadeMs) * 0.2 : ms }
+          } else if (sampledPhase === 3) {
+            if (giRan) {
+              if (g1 > g0) { const ms = Number(g1 - g0) / 1e6; giTraceMs = giTraceMs ? giTraceMs + (ms - giTraceMs) * 0.2 : ms }
+              if (t1 > t0) { const ms = Number(t1 - t0) / 1e6; giSvgfMs = giSvgfMs ? giSvgfMs + (ms - giSvgfMs) * 0.2 : ms }
+            }
           }
-        }
-        const through = windowed && d > c ? Number(d - c) / 1e6 : 0
-        windowMs += (through - windowMs) * 0.1
-        // (The last one as it was is kept beside the smoothed: late frames are answered by what the march took just now.)
-        // Both marches as one stretch of the GPU's time, from where the page's own began to where the window's ended: added
-        // up, the two overlapped and were counted for more than they took.
-        if (b > a) { marchMs = windowed && d > a ? Number(d - a) / 1e6 : Number(b - a) / 1e6; gpuMs += (marchMs - gpuMs) * 0.1 }
-      }, (err) => {
-        // When the device is lost, `gpu.onLost` already reports the loss and stops rendering; avoid leaking a duplicate
-        // unhandled `GPUBuffer.mapAsync` rejection (#255), while still surfacing genuine readback errors on a live device.
-        if (lost) return
-        void Promise.race([device.lost.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 250))]).then((wasLost) => {
-          if (!wasLost) {
-            clock.busy = false
-            gpu.faults.push(`clock mapAsync: ${err instanceof Error ? err.message : String(err)}`)
-          }
-        })
+          const through = windowed && d > c ? Number(d - c) / 1e6 : 0
+          windowMs += (through - windowMs) * 0.1
+          // (The last one as it was is kept beside the smoothed: late frames are answered by what the march took just now.)
+          // Both marches as one stretch of the GPU's time, from where the page's own began to where the window's ended: added
+          // up, the two overlapped and were counted for more than they took.
+          if (b > a) { marchMs = windowed && d > a ? Number(d - a) / 1e6 : Number(b - a) / 1e6; gpuMs += (marchMs - gpuMs) * 0.1 }
+        },
       })
     }
     if (++frames % 15 === 0) {
