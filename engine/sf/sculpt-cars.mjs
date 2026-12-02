@@ -630,11 +630,26 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
         if (!shade(out[i])) continue
         for (let b = -1; b <= 1 && !broad[i]; b++) for (let c = -1; c <= 1; c++) for (let a = -1; a <= 1; a++) if (core[idxOf(x + a, y + b, z + c)]) broad[i] = 1
       }
+      // On a grey car, a thin vertical shut line on the flank can lie inside a lighter studio-reflection band
+      // (darker than the flank two cells fore and aft, yet lighter than `ownStep`); keep it as thin shade so
+      // evening the reflection band does not erase the seam.
+      const seam = grey ? new Uint8Array(out.length) : null
+      if (seam) {
+        const flank = (x, y) => { for (let z = 0; z < d / 2; z++) { const i = idxOf(x, y, z); if (out[i]) return [i, z] } return [-1, -1] }
+        for (let y = 1; y < h - 1; y++) for (let x = 2; x < w - 2; x++) {
+          const [i, z] = flank(x, y), [il, zl] = flank(x - 2, y), [ir, zr] = flank(x + 2, y)
+          if (i < 0 || il < 0 || ir < 0 || Math.abs(z - zl) > 2 || Math.abs(z - zr) > 2) continue
+          const k = out[i], l = out[il], r = out[ir]
+          if (!paint(k) || lightOf(k) < 4) continue
+          if (lightOf(k) > lightOf(l) && lightOf(k) > lightOf(r)) seam[i] = 1
+        }
+      }
       for (let i = 0; i < out.length; i++) {
         const k = out[i], c = colourOf(k)
         if (!k || !paint(k)) continue
         if (grey) {
           const step = c - 1
+          if (seam[i] && !broad[i] && c >= 1 && c <= 15 && step <= ownStep) { set(i, material(k) | ((ownStep - 1) << 8)); continue }
           if (c < 1 || c > 15 || step < ownStep - 3 || step > ownStep) continue
           set(i, material(k) | ((step === ownStep && !broad[i] ? ownStep - 1 : ownStep - 2) << 8))
         } else {
