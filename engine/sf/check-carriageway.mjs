@@ -21,8 +21,12 @@
 //     every release so far (472 ways in 28814519: steep alleys, a driveway tagged as a road, the ends of overpasses),
 //     so (b) lists the worst and fails only with `--strict-grades`.
 //
+// (c) Known carriageways closed to cars stay asphalt (#580): Market Street at 3rd, `motor_vehicle=no` in OSM, was paved
+//     over from kerb to kerb in b029a3e5 (pre-#417 2881451 had 19 m of asphalt across it). Each probe in `KEPT` is a
+//     line across the street's middle; every metre of it must be asphalt. Skipped where the release has no tile there.
+//
 // It reads the tiles through this checkout's core (`npm run core`), so a release and a core can be judged apart.
-// Every failing place is printed with where it is, so the count is visible. Exit 1 if (a) fails.
+// Every failing place is printed with where it is, so the count is visible. Exit 1 if (a) or (c) fails.
 // `--line` prints what the surface is every metre along a line and checks nothing.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -39,6 +43,8 @@ const STEEP = 0.25
 const GRADE = 0.35
 const BUMP = 4 // cm
 const ROAD = 0, PAVEMENT = 1
+// (c): lines across known carriageways (cells x0, z0, x1, z1), all asphalt. Market Street at 3rd: the middle 8 m.
+const KEPT = [{ name: 'Market Street at 3rd (#580)', line: [524902, 676109, 524959, 676166] }]
 
 const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
 const release = join(dist, 'sf', 'releases', pointer.release)
@@ -255,8 +261,23 @@ const strict = process.argv.includes('--strict-grades')
 const shown = strict ? failingB.length : 20
 console.log(`(b) ${failingB.length} ways steeper than ${GRADE * 100}% over 3 m or with a bump over ${BUMP} cm${failingB.length > shown ? `, the ${shown} steepest` : ''}:`)
 for (const f of failingB.sort((p, q) => q.grade - p.grade).slice(0, shown)) console.log(`    ${f.name} (${f.highway}, way ${f.way}) ${(f.grade * 100).toFixed(0)}%, bump ${f.bump.toFixed(1)} cm, at [${f.at}]`)
+// ── (c) Known carriageways closed to cars, asphalt across their middle.
+const failingC = []
+for (const k of KEPT) {
+  const [ax, az, bx, bz] = k.line, len = Math.hypot(bx - ax, bz - az)
+  if (box && (ax < box[0] || ax >= box[2] || az < box[1] || az >= box[3])) continue
+  let seen = 0, paved = 0
+  for (let s = 0; s * 10 <= len; s++) {
+    const x = Math.round(ax + ((bx - ax) * s * 10) / len), z = Math.round(az + ((bz - az) * s * 10) / len)
+    if (!tile(x, z)) continue
+    seen++
+    if (!asphalt(x, z)) paved++
+  }
+  console.log(`(c) ${k.name}: ${seen ? `${seen - paved} of ${seen} m asphalt` : 'no tile, skipped'}`)
+  if (paved) failingC.push({ ...k, paved, seen })
+}
 const report = arg('json', null)
-if (report) writeFileSync(report, JSON.stringify({ release: pointer.release, a: failingA, b: failingB }, null, 1))
-const failed = failingA.length + (strict ? failingB.length : 0)
-console.log(`${failed ? 'FAIL' : 'pass'}: release ${pointer.release.slice(0, 12)}, ${failingA.length} squares of steep off-road asphalt, ${failingB.length} ways too steep or bumpy${strict ? '' : ' (listed, not failed)'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`)
+if (report) writeFileSync(report, JSON.stringify({ release: pointer.release, a: failingA, b: failingB, c: failingC }, null, 1))
+const failed = failingA.length + failingC.length + (strict ? failingB.length : 0)
+console.log(`${failed ? 'FAIL' : 'pass'}: release ${pointer.release.slice(0, 12)}, ${failingA.length} squares of steep off-road asphalt, ${failingC.length} known carriageways not asphalt, ${failingB.length} ways too steep or bumpy${strict ? '' : ' (listed, not failed)'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`)
 process.exit(failed ? 1 : 0)
