@@ -14,8 +14,8 @@ const CARRIED_MOST = 4096
 /** Floats per particle in the unified 64-byte GPU storage buffer. */
 const STRIDE_FLOATS = 16
 const STRIDE_BYTES = STRIDE_FLOATS * 4
-/** Compute uniform buffer size in bytes (72 words = 288 bytes). */
-const PARAMS_BYTES = 288
+/** Compute uniform buffer size in bytes (76 words = 304 bytes). */
+const PARAMS_BYTES = 304
 /** Indirect draw argument struct size in bytes (`[vertexCount, instanceCount, firstVertex, firstInstance]`). */
 const DRAW_INDIRECT_BYTES = 16
 /** Local heightfield grid sampled for GPU floor bounce fallback (16 x 16 = 256 samples). */
@@ -34,6 +34,9 @@ const FLAG_EMISSIVE = 1
 const FLAG_DEPTH_COLLIDE = 2
 const FLAG_STREAK = 4
 
+/** What a particle's `ground` holds when nothing said how high the land was where it was thrown. */
+const NO_GROUND = -1e9
+
 function hasDeviceSubgroups(device: GPUDevice): boolean {
   return (device.features as ReadonlySet<string>).has('subgroups')
 }
@@ -45,7 +48,7 @@ struct Particle {
   vel: vec3f,     // cells/s
   life: f32,      // remaining seconds (<= 0 dead)
   baseEdge: f32,  // unshrunk edge
-  rot: f32,       // spin scale / initial life
+  ground: f32,    // world height of the ground under where it was thrown (cells), or NO_GROUND
   kind: u32,      // 0 block, 1 shard, 2 splinter, 3 spark, 4 plasma
   flags: u32,     // bit 0 emissive, bit 1 depth-collide, bit 2 velocity-streak
 }
@@ -123,6 +126,8 @@ struct Params {
   viewProj: mat4x4f,
   invViewProj: mat4x4f,
   planes: array<vec4f, 6>,
+  depthSize: vec2f, // the picture's active size in the depth texture (dynamic resolution draws in its top-left corner)
+  pad2: vec2f,
 }
 
 struct DrawIndirectArgs {
@@ -140,13 +145,14 @@ struct DrawIndirectArgs {
 @group(0) @binding(5) var<storage, read_write> drawArgs: DrawIndirectArgs;
 ${sharedDecl}
 
-fn sampleFloor(rx: f32, rz: f32) -> f32 {
+// The patch is round the eye; outside it, a particle lands on the ground where it was thrown (own), not the eye's.
+fn sampleFloor(rx: f32, rz: f32, own: f32) -> f32 {
   let wx = rx + params.anchor.x;
   let wz = rz + params.anchor.z;
   let gx = (wx - params.floorOrigin.x) / params.floorStep;
   let gz = (wz - params.floorOrigin.y) / params.floorStep;
   if (gx < 0.0 || gz < 0.0 || gx >= 15.0 || gz >= 15.0) {
-    return params.defaultFloor - params.anchor.y;
+    return select(params.defaultFloor, own, own > ${(NO_GROUND / 10).toFixed(1)}) - params.anchor.y;
   }
   let x0 = u32(floor(gx));
   let z0 = u32(floor(gz));
@@ -221,10 +227,11 @@ fn cs_step_crumbs(
             if (clip.w > 0.5) {
               let ndc = clip.xyz / clip.w;
               if (abs(ndc.x) <= 0.995 && abs(ndc.y) <= 0.995 && ndc.z > 0.0 && ndc.z < 0.999) {
-                let dims = textureDimensions(depthTex);
-                let fdims = vec2f(dims);
+                // The picture is the active size, not the whole allocation (to.depth is kept at the tier's largest).
+                let alloc = vec2f(textureDimensions(depthTex));
+                let fdims = select(alloc, min(params.depthSize, alloc), all(params.depthSize > vec2f(0.0)));
                 let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-                let maxPx = vec2i(dims) - vec2i(1, 1);
+                let maxPx = vec2i(fdims) - vec2i(1, 1);
                 let px = clamp(vec2i(uv * fdims), vec2i(0, 0), maxPx);
                 let dC = textureLoad(depthTex, px, 0);
                 if (dC > 0.0001 && dC < 0.9995 && ndc.z > dC) {
@@ -260,7 +267,7 @@ fn cs_step_crumbs(
 
           // Heightfield floor fallback (always protects against falling under the terrain).
           let floorPad = 1.0 + pt.baseEdge * select(0.14, 0.5, pt.kind == 0u);
-          let floorY = sampleFloor(nextPos.x, nextPos.z) + floorPad;
+          let floorY = sampleFloor(nextPos.x, nextPos.z, pt.ground) + floorPad;
           if (nextPos.y < floorY) {
             nextPos.y = floorY;
             let bounce = select(0.25, 0.52, isSpark);
@@ -392,10 +399,9 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
 
 @fragment fn fs(in: Out) -> @location(0) vec4f {
   if (in.emissive > 0.0) {
-    // Incandescent sparks & molten plasma droplets sit above glow.ts's bloom threshold.
-    let hot = in.colour * in.emissive;
-    let tone = hot / (hot + 0.55) * 1.48;
-    return vec4f(clamp(tone, vec3f(0.0), vec3f(1.0)), 1.0);
+    // Incandescent sparks & molten plasma droplets in linear HDR: about 3 to 5 while hot (emissive 1.1 to 2.2), over the
+    // day bloom threshold (2.35, glow.ts) and under fire (about 9), fading below it as they die.
+    return vec4f(in.colour * in.emissive * 2.4, 1.0);
   }
   let above = 0.5 + 0.5 * in.n.y;
   var col = in.colour * (vec3f(1.0, 0.94, 0.84) * max(dot(in.n, u.sun), 0.0) * 2.4 * u.day + mix(vec3f(0.1, 0.095, 0.09), vec3f(0.3, 0.38, 0.5), above) * mix(0.06, 1.0, u.day));
@@ -452,7 +458,8 @@ export interface Crumbs {
   /** Throws bright incandescent sparks (metallic parry sparks, ricochet sparks, molten plasma droplets) with GPU depth-bounce physics (#166). */
   spark(at: readonly [number, number, number], count?: number, options?: SparkOptions): void
   /**
-   * Binds (or clears) a scene depth texture for GPU screen-space collision bounce.
+   * Binds (or clears) a scene depth texture for GPU screen-space collision bounce. The picture is read from its
+   * top-left `to.size` (the size `prepare`/`draw` is given), so a texture allocated larger for dynamic resolution works.
    * When `viewProj` / `invViewProj` are omitted, they are built automatically from the frame's `View`.
    */
   setDepthSource(
@@ -713,7 +720,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
   const pendingVx = new Float32Array(MOST), pendingVy = new Float32Array(MOST), pendingVz = new Float32Array(MOST)
   const pendingLife = new Float32Array(MOST), pendingEdge = new Float32Array(MOST), pendingSpin = new Float32Array(MOST)
   const pendingR = new Float32Array(MOST), pendingG = new Float32Array(MOST), pendingB = new Float32Array(MOST)
-  const pendingKind = new Uint8Array(MOST), pendingFlags = new Uint8Array(MOST)
+  const pendingKind = new Uint8Array(MOST), pendingFlags = new Uint8Array(MOST), pendingGround = new Float32Array(MOST)
   let pendingStart = 0
   let pendingCount = 0
 
@@ -739,6 +746,12 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
   let pendingDt = 0
   let lastAnchorX = 0, lastAnchorY = 0, lastAnchorZ = 0, hasAnchor = false
   let lastRefX = 0, lastRefZ = 0, hasRef = false
+  /** The ground `step` was last given: how high the land is where something is thrown. */
+  let groundOf: ((x: number, z: number) => number) | null = null
+  const groundAt = (x: number, z: number) => {
+    const g = groundOf ? groundOf(x, z) : NaN
+    return Number.isFinite(g) ? g : NO_GROUND
+  }
   let next = 0, cpuLive = 0
   let sun: readonly number[] = [0.52, 0.62, 0.59], sunLength = Math.hypot(sun[0], sun[1], sun[2]), day = 1
   const carried: Crumbs['carried'] = new Set()
@@ -748,7 +761,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
     vx: number, vy: number, vz: number,
     l: number, sz: number,
     r: number, g: number, b: number,
-    spinVal: number, kind: number, flags: number,
+    spinVal: number, kind: number, flags: number, under: number,
   ) => {
     const i = (next++) & (MOST - 1)
     lastRefX = x; lastRefZ = z; hasRef = true
@@ -767,7 +780,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
     pendingVx[i] = vx; pendingVy[i] = vy; pendingVz[i] = vz
     pendingLife[i] = l; pendingEdge[i] = sz; pendingSpin[i] = spinVal
     pendingR[i] = r; pendingG[i] = g; pendingB[i] = b
-    pendingKind[i] = kind; pendingFlags[i] = flags
+    pendingKind[i] = kind; pendingFlags[i] = flags; pendingGround[i] = under
     const expire = simTime + l
     if (expire > maxExpire) maxExpire = expire
     gpuAliveHint = Math.min(MOST, gpuAliveHint + 1)
@@ -829,7 +842,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
         spawnF32[o + 10] = pendingVz[i]
         spawnF32[o + 11] = pendingLife[i]
         spawnF32[o + 12] = pendingEdge[i]
-        spawnF32[o + 13] = pendingLife[i]
+        spawnF32[o + 13] = pendingGround[i]
         spawnU32[o + 14] = pendingKind[i]
         spawnU32[o + 15] = pendingFlags[i]
       }
@@ -889,6 +902,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       const n = Math.min(Math.max(0, Math.round(count)), 1024)
       const kind = shard === 'splinter' ? KIND_SPLINTER : shard ? KIND_SHARD : KIND_BLOCK
       const flags = FLAG_DEPTH_COLLIDE
+      const under = n > 0 ? groundAt(at[0], at[2]) : NO_GROUND
       for (let k = 0; k < n; k++) {
         // Somewhere in the ball, thrown outwards and up.
         let dx = 0, dy = 0, dz = 0
@@ -904,7 +918,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
           dx * speed, dy * speed + (20 + Math.random() * 30) * fast, dz * speed,
           l, edge,
           colour[0] * shade, colour[1] * shade, colour[2] * shade,
-          spinVal, kind, flags,
+          spinVal, kind, flags, under,
         )
       }
     },
@@ -923,6 +937,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       const dz0 = hasDir ? dir[2] / dLen : 0
       const kind = plasma ? KIND_PLASMA : KIND_SPARK
       const flags = FLAG_EMISSIVE | FLAG_DEPTH_COLLIDE | FLAG_STREAK
+      const under = count > 0 ? groundAt(at[0], at[2]) : NO_GROUND
 
       for (let k = 0; k < count; k++) {
         let rx = 0, ry = 0, rz = 0
@@ -953,11 +968,12 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
           lasts * (0.55 + Math.random() * 0.85),
           baseSize * (0.7 + Math.random() * 0.65),
           r, g, b,
-          0, kind, flags,
+          0, kind, flags, under,
         )
       }
     },
     step(dt, ground) {
+      groundOf = ground
       if (useGpu) {
         // Near-0 ms main-thread integration: accumulate dt for the GPU compute pass and keep floor patch warm.
         simTime += dt
@@ -1070,6 +1086,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
           anchorCam.up = view.up
           anchorCam.tanHalf = view.tanHalf
           writeFrustumPlanesFromCamera(paramsF32, 48, anchorCam, aspect, NEAR, FAR)
+          paramsF32[72] = to.size[0]; paramsF32[73] = to.size[1]
 
           device.queue.writeBuffer(computeUniforms, 0, paramsRaw)
           pendingDt = 0
@@ -1102,7 +1119,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
           spawnF32[o + 10] = cpuV[i * 3 + 2]
           spawnF32[o + 11] = cpuLife[i]
           spawnF32[o + 12] = cpuEdge[i]
-          spawnF32[o + 13] = cpuLife[i]
+          spawnF32[o + 13] = NO_GROUND
           spawnU32[o + 14] = cpuKind[i]
           spawnU32[o + 15] = cpuFlags[i]
         }
