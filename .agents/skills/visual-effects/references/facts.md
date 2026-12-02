@@ -24,7 +24,7 @@ combat primitives (`combat-tools.ts`); spells (`cleave.ts`, `rewind.ts`, and `gl
   crumbs; fire quenched by water volumes inside `fire.rs` `burn` loses its steam before it is recorded (#353's
   side).
 - From the page: tools (blast, cleft, spells, combat) and cars (`living.ts` `fx`: tyre smoke, exhaust, tracks,
-  sparks, crash). Car sparks go to `crumbs.burst` as lit cubes; the glowing `debris.spark` has no caller.
+  sparks, crash). Car scrapes (`living.ts` `fx.sparks`) and street crashes (`street.ts` `onCrash`) call `debris.spark`, emitting linear HDR glowing streaks that bloom.
 - Caps are fixed constants, the same on a phone as on a desktop; overflow overwrites the oldest. No effect the page
   runs reads back from the GPU.
 
@@ -41,7 +41,7 @@ depth attachment, fading against `to.depth` by hand); combat (likewise); froxel 
 - TAA: no effect writes a motion vector or reactive mask. Depth-writing effects (crumbs, rubble, grass, tongues)
   get the sentinel and skip history; the rest keep the vector of the surface behind them. Comments in `taa.ts` and
   `march-trace.ts` claim water and puffs are excluded; they are not.
-- Crumbs bounce off `to.depth` mapped onto its whole allocation, not the active sub-rectangle (#414).
+- Crumbs bounce off `to.depth` within the active picture (`depthSize` from `to.size`, #467).
 
 ## Clocks
 
@@ -61,14 +61,14 @@ depth attachment, fading against `to.depth` by hand); combat (likewise); froxel 
 - Lit by the sun maps: puffs, flowing water, grass, rubble. By local lights: puffs, water, froxels. Crumbs, billows,
   tongues and combat get neither.
 - Brightness is set against fixed exposure and the bloom threshold (2.35 by day, 1.10 at night after exposure, in
-  `glow.ts`): fire puffs reach about 9, billow fire about 6, combat cores 3 to 9. Crumb sparks are clamped to 1.0 and
-  never bloom.
+  `glow.ts`): fire puffs reach about 9, billow fire about 6, combat cores 3 to 9. Crumb sparks peak at about 5 in
+  linear HDR and bloom (#467).
 - Effects add light only through `smoke.lights`: hot puffs (heat ≥ 0.16; flame puffs are 0.62) merged into at most 6
   lights, within the preset's extra-light budget (`lights.ts` `TIER`: 3, 8, 14). Combat and rubble add none.
 
 ## State that outlives the effect
 
-Grass scorch and flattening never recover inside the grass patch; the blast bend (`setShock`) never decays; tyre
+Grass scorch and flattening persist until cleared on reset or realm leave (`grass.clear()`) or scrolled out of the 64 m patch; the blast bend (`setShock`) expands (~300 cells/s) and decays over ~1 s on the world's clock (`dt * worldRate`) and clears on reset or realm leave. Reset and realm leave (`main.ts`) clear `smoke` (puffs, billows, smoke grid), `debris` (including zeroing the GPU particle buffer), `grass` marks/shock, and `lastBlast`. Tyre
 tracks live 18 s; `shocks` (pushed with every blast, read by people and traffic) are dropped after 60 s by
 `people.ts`, but on San Francisco's street only at reset or leaving.
 
@@ -79,7 +79,7 @@ local or off in a shared world (`if (far)`). Gameplay reads no effect output exc
 
 ## Unused or mislabelled
 
-`debris.spark` and its spark kinds; the tracks' light spills (`fx.light` is never called); `PostFx.hole` (always 0);
+The tracks' light spills (`fx.light` is never called); `PostFx.hole` (always 0);
 cleave's returned `shake`; `smoke-grid` `exportBitmask` (tests only; the bitmask is rebuilt every step anyway). The
 driving blur exists twice with different constants (`lastRgb`, `lastFx`). `avbd-rubble.ts`'s header says gravity
 98.1; the code uses 98.

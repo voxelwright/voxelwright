@@ -6,6 +6,7 @@
 //
 //   node test/ghost.mjs
 import { blows } from '../rules/blows.mjs'
+import { holding } from '../rules/holding.mjs'
 import { rules as ruling } from '../rules/run.mjs'
 
 const failures = []
@@ -136,26 +137,50 @@ check(leapt.carried <= 1000.01, `put somewhere else at once (a hundred metres of
   check(struck.length === 0, `thrower is never struck by their own thrown body (${struck.length})`)
 }
 
-// #410 item 7: Failed living_spawn in fling keeps the held thing in hand when peek is provided.
+// #410 item 7: Failed living_spawn in fling keeps the held thing in a real holding() hand instead of calling letGo() first.
 {
   const memory = new WebAssembly.Memory({ initial: 2 })
-  let letGoCalled = 0
+  let spawnCalls = 0
   const core = {
     memory,
     edits_room: () => 0,
-    living_spawn: () => 0,
+    living_spawn: () => { spawnCalls++; return 0 },
     living_last: () => 0,
+  }
+  const toGrid = (h) => {
+    if (!h) return null
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+    for (let i = 0; i + 4 < h.rows.length; i += 5) {
+      lo[0] = Math.min(lo[0], h.rows[i]); hi[0] = Math.max(hi[0], h.rows[i + 1])
+      lo[1] = Math.min(lo[1], h.rows[i + 2]); hi[1] = Math.max(hi[1], h.rows[i + 2] + 1)
+      lo[2] = Math.min(lo[2], h.rows[i + 3]); hi[2] = Math.max(hi[2], h.rows[i + 3] + 1)
+    }
+    const size = hi.map((v, a) => v - lo[a])
+    const cells = new Int32Array(size[0] * size[1] * size[2])
+    for (let i = 0; i + 4 < h.rows.length; i += 5) {
+      for (let x = h.rows[i]; x < h.rows[i + 1]; x++) {
+        cells[x - lo[0] + size[0] * (h.rows[i + 3] - lo[2] + size[2] * (h.rows[i + 2] - lo[1]))] = h.rows[i + 4]
+      }
+    }
+    return { cells, size, thing: h.thing, called: h.called }
   }
   const p = { by: 'holder', name: 'Holder', at: [100, 20, 100], yaw: 0, seat: false }
   const folk = new Map([[p.by, p]])
+  const grasp = holding({ folk, kind: (_x, y) => (y < 20 ? 1 : 0), hear: () => {}, seen: () => {}, want: () => {} })
+  const holdAsk = { by: 'holder', hold: 'mug-1', name: 'mug' }
+  check(grasp.hold(holdAsk, [100, 102, 20, 100, 8]) === '', 'holder picks up mug-1 via real holding()')
+  let letGoCalled = 0
   const blow = blows({
     core, folk,
     tell: () => {}, post: () => {}, told: () => {}, happen: () => {}, hear: () => {}, thing: () => undefined,
-    peek: () => ({ cells: new Int32Array([8]), size: [1, 1, 1], thing: 'mug-1', called: 'mug' }),
-    letGo: () => { letGoCalled++; return null },
+    peek: grasp.peek ? (by) => toGrid(grasp.peek(by)) : undefined,
+    letGo: (by) => { letGoCalled++; return toGrid(grasp.letGo(by)) },
   })
   const why = blow.toss('holder', [1, 0, 0], 100)
-  check(!!why && letGoCalled === 0, `failed throw spawn returns refusal and does not remove held thing from hand (why="${why}", letGo=${letGoCalled})`)
+  check(
+    !!why && spawnCalls === 1 && letGoCalled === 0 && grasp.of('holder')?.thing === 'mug-1',
+    `failed throw spawn reaches living_spawn and keeps mug-1 in real holding() hand without calling letGo (why="${why}", spawns=${spawnCalls}, letGo=${letGoCalled}, held=${grasp.of('holder')?.thing})`,
+  )
 }
 
 // #410 item 9: Rule's `start` is never evicted when >16 events arrive before `listens` arrives.

@@ -5,28 +5,86 @@
 // for size. So a rule can be a library for other rules (a referee, a way round a house worked out with looks, a
 // scoreboard): with a rule's budget and a rule's doors, and no more.
 const ID = /^[a-z0-9][a-z0-9-]{0,23}$/
-/** The most one rule may ask and answer a second, how big what it sends may be (JSON characters), and the deepest ask/answer chain. */
-const A_SECOND = 32, MOST = 4000, DEPTH_MOST = 4
+/** The most one rule may ask and answer a second, how big what it sends may be (JSON characters), the deepest nested ask chain, and open-ask tracking bounds. */
+const A_SECOND = 32, MOST = 4000, DEPTH_MOST = 4, OPEN_TTL = 60_000, OPEN_MOST = 512, OPEN_PER_ASKER = 4
 
-export default ({ hear, hasRule, during }) => {
-  const sent = new Map(), depth = new Map()
+export default ({ hear, hasRule, during, duringMeta }) => {
+  const sent = new Map()
+  /** Pending asks by `${from}\0${to}\0${id}` -> [{ callerDepth, at }] so each answer must match an open ask and unwinds to the caller's depth. */
+  const open = new Map()
+  /** Open-ask count per asking rule, so one noisy rule cannot crowd out others. */
+  const openBy = new Map()
+  let openTotal = 0
+  const decOpen = (from, n = 1) => {
+    openTotal -= n
+    const left = (openBy.get(from) ?? 0) - n
+    if (left > 0) openBy.set(from, left)
+    else openBy.delete(from)
+  }
+  const pruneOpen = (now) => {
+    for (const [k, q] of open) {
+      const from = k.slice(0, k.indexOf('\0'))
+      while (q.length && now - q[0].at > OPEN_TTL) { q.shift(); decOpen(from) }
+      if (!q.length) open.delete(k)
+    }
+    while (openTotal > OPEN_MOST && open.size) {
+      const firstKey = open.keys().next().value
+      const from = firstKey.slice(0, firstKey.indexOf('\0'))
+      const q = open.get(firstKey)
+      q.shift(); decOpen(from)
+      if (!q.length) open.delete(firstKey)
+    }
+  }
   const pass = (event, key) => (rule, w, now, wrong) => {
     const { do: _, id, [key]: other, ...rest } = w
     if (typeof id !== 'string' || !ID.test(id)) return wrong(`an ${event === 'asked' ? 'ask' : 'answer'} has an id of the rule's own: lower-case letters, digits and dashes, up to 24`)
     if (typeof other !== 'string' || !ID.test(other) || other === rule.id) return wrong(`${key} is the id of another rule of this world`)
     if (hasRule && !hasRule(other)) return wrong(`no rule called "${other}" is in this world`)
     const curEvent = during?.()
-    if (event === 'answered' && curEvent === 'answered') return wrong('a rule cannot answer while handling an answered event')
-    const curDepth = curEvent === 'asked' || curEvent === 'answered' ? (depth.get(rule.id) ?? 0) : 0
-    if (curDepth >= DEPTH_MOST) return wrong(`ask/answer chain is deeper than ${DEPTH_MOST}`)
+    const curDepth = curEvent === 'asked' || curEvent === 'answered' ? (duringMeta?.()?.askDepth ?? 0) : 0
+    let meta
+    if (event === 'asked') {
+      if (curDepth >= DEPTH_MOST) return wrong(`ask chain is deeper than ${DEPTH_MOST}`)
+      meta = { askDepth: curDepth + 1 }
+    } else {
+      pruneOpen(now)
+      const q = open.get(`${other}\0${rule.id}\0${id}`)
+      if (!q?.length) return wrong(`no open ask "${id}" from "${other}" to answer`)
+      meta = { askDepth: q[0].callerDepth }
+    }
     let json
     try { json = JSON.stringify(rest) } catch { json = null }
     if (json === null || json.length > MOST) return wrong(`what is sent to another rule is data, at most ${MOST} characters as JSON`)
     const count = sent.get(rule.id)
     if (!count || now - count.since > 1000) sent.set(rule.id, { since: now, n: 1 })
     else if (++count.n > A_SECOND) return wrong(`a rule asks and answers other rules at most ${A_SECOND} times a second`)
-    depth.set(other, curDepth + 1)
-    hear(other, event, { ...JSON.parse(json), ask: id, by: rule.id })
+    if (event === 'asked') {
+      pruneOpen(now)
+      if ((openBy.get(rule.id) ?? 0) >= OPEN_PER_ASKER) return wrong(`a rule may have at most ${OPEN_PER_ASKER} open asks at once`)
+      const okKey = `${rule.id}\0${other}\0${id}`
+      const q = open.get(okKey) ?? []
+      q.push({ callerDepth: curDepth, at: now })
+      open.set(okKey, q)
+      openBy.set(rule.id, (openBy.get(rule.id) ?? 0) + 1)
+      openTotal++
+    } else {
+      const okKey = `${other}\0${rule.id}\0${id}`
+      const q = open.get(okKey)
+      if (q) {
+        q.shift(); decOpen(other)
+        if (!q.length) open.delete(okKey)
+      }
+    }
+    hear(other, event, { ...JSON.parse(json), ask: id, by: rule.id }, meta)
   }
-  return { does: { ask: pass('asked', 'of'), answer: pass('answered', 'to') }, dropped: (ruleId) => { sent.delete(ruleId); depth.delete(ruleId) } }
+  return {
+    does: { ask: pass('asked', 'of'), answer: pass('answered', 'to') },
+    dropped: (ruleId) => {
+      sent.delete(ruleId)
+      for (const [k, q] of open) {
+        const [from, to] = k.split('\0')
+        if (from === ruleId || to === ruleId) { decOpen(from, q.length); open.delete(k) }
+      }
+    },
+  }
 }

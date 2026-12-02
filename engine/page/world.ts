@@ -7,6 +7,7 @@
 import { stream, type Edit } from './edits.ts'
 import type { Answer, Ask } from './worker.ts'
 import { BAY, share, silent } from './bay.ts'
+import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
 const UNIFORM = 0x80000000
@@ -198,7 +199,7 @@ function holdsFiner(words: Int32Array): boolean {
 }
 
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, and how to let it go. */
-interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; wasmBytes: number; lose: (failure?: MakerFailure) => void }
+interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; wasmBytes: number; lose: (failure?: MakerFailure, wait?: number) => void }
 
 export class World {
   levels: Level[]
@@ -241,10 +242,7 @@ export class World {
     if (this.core) worker.postMessage({ core: this.core })
     worker.onmessage = (e: MessageEvent<Answer>) => {
       if (e.data.failed) {
-        const key = columnKey(e.data.level, e.data.sx, e.data.sz)
-        const n = (this.failTries.get(key) ?? 0) + 1
-        this.failTries.set(key, n)
-        this.holdOff.set(key, performance.now() + Math.min(MOST_HOLD_OFF, 1000 * 2 ** Math.min(n - 1, 15)))
+        this.holdColumn(e.data)
         if (this.core && ++this.coreFails >= 3) {
           const droppedUrl = this.core
           this.core = null
@@ -270,20 +268,28 @@ export class World {
     }
     worker.onerror = (e) => {
       e.preventDefault()
+      if (!this.workers.includes(slot)) return
+      // A worker lost to an error (#392: a script that will not load, a core that will not open) holds off what it was
+      // making, and one lost after another with no answer between is hired again later each time, 30 s apart at most:
+      // a broken worker was a new one every frame, even with nothing asked of it.
+      for (const info of slot.askedInfo.values()) this.holdColumn(info)
       const firstInfo = slot.askedInfo.values().next().value
       lose({
         cause: 'error',
         message: (e.message || 'worker error').slice(0, 400),
         ...(firstInfo ?? {}),
-      })
+      }, rehireDelay(++this.errorLosses))
     }
-    const lose = (slot.lose = (failure?: MakerFailure) => {
+    /** Let go, and another hired in its place, at once or after `wait` ms (`update` hires it then). */
+    const lose = (slot.lose = (failure?: MakerFailure, wait = 0) => {
       if (!this.workers.includes(slot)) return
       worker.terminate()
       this.stats.crashed++
       if (failure) this.stats.lastFailure = failure
       const lost = slot.asked
-      this.workers[this.workers.indexOf(slot)] = this.hire()
+      const at = this.workers.indexOf(slot)
+      if (wait > 0) { this.workers.splice(at, 1); this.rehires.push(performance.now() + wait) }
+      else this.workers[at] = this.hire()
       for (const level of this.levels) for (let i = 0; i < level.state.length; i++) {
         if (!lost.has(level.asked[i])) continue
         if (level.state[i] === FLYING) { level.state[i] = MISSING; level.statsDirty = true }
@@ -305,8 +311,15 @@ export class World {
   farFrom = Infinity
   /** True when surveyed far-model ground owns `[x0..x1, z0..z1]` with no failed fetch or overflow edit, so coarse columns past `farFrom` with no edits need not stream redundant tiles until `refreshFar` falls back. */
   farCovered: ((x0: number, z0: number, x1: number, z1: number) => boolean) | null = null
-  /** Re-queue coarse columns past `farFrom` overlapping `[x0..x1, z0..z1]` when far-model ground falls back to cells (e.g. after a 404 or overflow edit). */
+  /**
+   * How many of the finest cells (a sector's, the eye's) lie along one of the world's (an edit's box, the far model's,
+   * `merge`'s): 1, 2 or 4 with `fine` 0, 1 or 2 (#397).
+   */
+  private get fineScale() { return 1 << (this.options.fine ?? 0) }
+  /** Re-queue coarse columns past `farFrom` overlapping `[x0..x1, z0..z1]` (the world's cells) when far-model ground falls back to cells (e.g. after a 404 or overflow edit). */
   refreshFar(x0: number, z0: number, x1: number, z1: number) {
+    const f = this.fineScale
+    x0 *= f; z0 *= f; x1 *= f; z1 *= f
     for (const level of this.levels) {
       if (level.index < this.farFrom) continue
       const size = SIDE << level.index, g = level.grid, o = level.origin
@@ -334,6 +347,17 @@ export class World {
   /** Per-column `{ failed }` retry counts and backoff timestamps (`Infinity` once capped, #330). */
   private failTries = new Map<number, number>()
   private holdOff = new Map<number, number>()
+  /** A column whose making failed, or was lost with its worker (#392): held off 1, 2, 4, 8, 16 s, then 30 s, for as long as it goes on. */
+  private holdColumn(c: { level: number; sx: number; sz: number }) {
+    const key = columnKey(c.level, c.sx, c.sz)
+    const n = (this.failTries.get(key) ?? 0) + 1
+    this.failTries.set(key, n)
+    this.holdOff.set(key, performance.now() + Math.min(MOST_HOLD_OFF, 1000 * 2 ** Math.min(n - 1, 15)))
+  }
+  /** Workers lost to `onerror` one after another, with no column made between (#392): how long the next waits to be hired. */
+  private errorLosses = 0
+  /** When each worker let go to wait (`lose` with a wait) is to be hired again, ms (`performance.now()`). */
+  private rehires: number[] = []
   /** Columns held off after `pool.take` returned -1; woken immediately when `drainFreed()` frees words (#330). */
   private poolFullKeys = new Set<number>()
   /** Pool ranges waiting for `flush()` to upload updated `topBuffer` before returning to `this.pool` (#330). */
@@ -440,10 +464,12 @@ export class World {
 
   /** Every sector an edit reaches is to be made again; `keep` also lists the edit under each column it reaches. */
   private touch(e: Edit, keep: boolean) {
+    // The edit's box is in the world's cells, a sector's in the finest (#397).
+    const f = this.fineScale
     for (const level of this.levels) {
       const size = SIDE << level.index
-      const lo = [e.box[0], e.box[1], e.box[2]].map((v) => Math.floor(v / size))
-      const hi = [e.box[3] - 1, e.box[4] - 1, e.box[5] - 1].map((v) => Math.floor(v / size))
+      const lo = [e.box[0], e.box[1], e.box[2]].map((v) => Math.floor((v * f) / size))
+      const hi = [e.box[3], e.box[4], e.box[5]].map((v) => Math.floor((v * f - 1) / size))
       const columns = this.reach[level.index] ??= new Map()
       if (keep) for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
         const key = column(sx, sz), list = columns.get(key)
@@ -523,7 +549,12 @@ export class World {
       }
       if (woke) this.plan = true
     }
-    // A worker that has gone silent, or whose in-flight column ask has stalled past the watchdog, is replaced.
+    if (this.rehires.length) {
+      for (let i = this.rehires.length - 1; i >= 0; i--) if (this.rehires[i] <= now) { this.rehires.splice(i, 1); this.workers.push(this.hire()) }
+    }
+    // A worker that has gone silent, or whose in-flight column ask has stalled past the watchdog, is replaced, and what
+    // it was making is held off as a failed column is (#392): a column that stalls every worker is not handed straight
+    // to the next.
     const askLimit = Math.max(this.patience, 15_000)
     for (const w of this.workers) {
       let stalledId: number | null = null
@@ -532,6 +563,10 @@ export class World {
       const silentMs = silent(w.worker)
       if (silentMs > this.patience || stalledId !== null) {
         const info = stalledId !== null ? w.askedInfo.get(stalledId) : w.askedInfo.values().next().value
+        for (const [id, sent] of w.askedAt) {
+          const held = w.askedInfo.get(id)
+          if (held && (stalledId === null || now - sent > askLimit)) this.holdColumn(held)
+        }
         w.lose({
           cause: stalledId !== null ? 'stalled' : 'silent',
           message: stalledId !== null ? `column ask stalled ${stalledMs} ms` : `worker silent ${silentMs} ms`,
@@ -611,8 +646,9 @@ export class World {
         if (!any) continue
         level.statsDirty = true
         const reach = this.reach[ask.level]?.get(column(ask.sx, ask.sz)) ?? []
-        const size = SIDE << ask.level
-        if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(ask.sx * size, ask.sz * size, (ask.sx + 1) * size, (ask.sz + 1) * size)) {
+        const size = SIDE << ask.level, f = this.fineScale
+        // (the far model knows the world's cells; the sector's are the finest, #397)
+        if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(Math.floor((ask.sx * size) / f), Math.floor((ask.sz * size) / f), Math.ceil(((ask.sx + 1) * size) / f), Math.ceil(((ask.sz + 1) * size) / f))) {
           // Past the far model's handover where verified far-model ground is already resident: skip fetching redundant coarse tiles.
           for (let sy = ask.y0; sy <= ask.y1; sy++) {
             const slot = level.slot(ask.sx, sy, ask.sz)
@@ -648,10 +684,13 @@ export class World {
    */
   private tidy(reach: Edit[], level: number, sx: number, sz: number) {
     const size = SIDE << level, out: Edit[] = []
+    // `merge` (the core's `merge_rows`) takes the column in the world's cells, at the world's coarseness (#397).
+    const f = this.fineScale, lod = Math.max(0, level - (this.options.fine ?? 0))
+    const x0 = Math.floor((sx * size) / f), x1 = Math.ceil(((sx + 1) * size) / f), z0 = Math.floor((sz * size) / f), z1 = Math.ceil(((sz + 1) * size) / f)
     const rows = (e: Edit) => e.words[0] === 1 || e.words[0] === 2
     const fine = (e: Edit) => e.words[0] === 3 || e.words[0] === 4
     const compact = (e: Edit) => e.words[0] === 0 || e.words[0] === 5
-    const merge = (edits: Edit[]) => this.options.merge(edits, level, sx * size, (sx + 1) * size, sz * size, (sz + 1) * size)
+    const merge = (edits: Edit[]) => this.options.merge(edits, lod, x0, x1, z0, z1)
     if (!reach.some(fine)) {
       // Size-tiered compaction of contiguous `rows` runs between compact edits (`Ball` tag 0 / `Boxes` tag 5):
       // never re-merges the full 500-edit history on the main thread when a few rubble edits arrive after a `Boxes` wave.
@@ -701,6 +740,7 @@ export class World {
     const level = this.levels[answer.level]
     const colKey = columnKey(answer.level, answer.sx, answer.sz)
     this.coreFails = 0
+    this.errorLosses = 0
     if (this.failTries.size) this.failTries.delete(colKey)
     if (this.holdOff.size) { this.holdOff.delete(colKey); this.poolFullKeys.delete(colKey) }
     let at = 0, hadFull = false

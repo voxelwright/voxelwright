@@ -1328,6 +1328,8 @@ export function eggs(page: EggsPage) {
             : null),
       }
     },
+    /** Whether IDDQD's golden shield is active (checked by main.ts destructive paths so the shield stops weapons, fire and spells too). */
+    shielded: () => shield,
     /** Plays a YouTube video or playlist link on the skyscrapers; returns true if the link was valid. */
     watchYouTube(url: string) {
       const parsed = parseYouTubeLink(url, { allowBareId: true })

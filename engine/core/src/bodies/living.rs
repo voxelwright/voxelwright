@@ -4148,6 +4148,54 @@ pub mod tests {
         assert!((reported - physics).abs() < 1e-5, "LIVE word 8 must match physics steer_rad: {reported} vs {physics}");
         assert!(reported > 0.63 && reported <= 0.685, "scooter steering reaches ~0.68 rad unclipped: {reported:.3}");
     }
+
+    /// #333: LIVE records distinguish a car resting upside down on its roof (`feet == 0`, `touches > 0`)
+    /// from a car genuinely airborne in a jump (`feet == 0`, `touches == 0`).
+    #[test]
+    fn live_record_distinguishes_roof_rest_from_jump_via_touches() {
+        // Case A: car resting on its roof reports feet 0 and touches > 0.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        assert!(bodies.place(id, [low[0] as f32 + 120.0, low[1] as f32 + 10.0, low[2] as f32 + 9.0], about(0, std::f32::consts::PI)));
+        let mut last_roof_live: Option<(u32, u32)> = None;
+        for _ in 0..90 {
+            bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let rows = records(&bodies.out, LIVE);
+            if let Some(row) = rows.iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id) {
+                let b = the(&bodies, id);
+                if turn(b.rot, [0.0, 1.0, 0.0])[1] < -0.7 && b.vel[1].abs() < 5.0 {
+                    last_roof_live = Some((row[2], row[3]));
+                }
+            }
+        }
+        let (roof_feet, roof_touches) = last_roof_live.expect("LIVE row while resting upside down on roof");
+        assert_eq!(roof_feet, 0, "overturned car on roof must report 0 feet, got {roof_feet}");
+        assert!(roof_touches > 0, "overturned car resting on roof must report touches > 0, got {roof_touches}");
+
+        // Case B: car launched into a jump reports feet 0 and touches 0 while airborne.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 0.5, id, [0.0; 3]);
+        bodies.kick(id, [0.0, 80.0, 0.0]);
+        let mut saw_jump_live = false;
+        for _ in 0..30 {
+            bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let rows = records(&bodies.out, LIVE);
+            if let Some(row) = rows.iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id) {
+                if row[2] == 0 && row[3] == 0 {
+                    saw_jump_live = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_jump_live, "car launched in a jump must emit LIVE with feet == 0 and touches == 0");
+    }
 }
 
 #[cfg(test)]

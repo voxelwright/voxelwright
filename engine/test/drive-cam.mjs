@@ -1,7 +1,8 @@
 // Unit tests for the driving camera suite (engine/page/drive-cam.ts): verifies close chase low stance
 // without pitch-height compounding, far/hood/bumper/cinema contrast, dynamic drift swing + lateral blur,
 // speed energy ramping, elastic longitudinal pull/lean-in, and strict prefers-reduced-motion compliance.
-import { createDriveCam, DRIVE_CAM_MODES, nextDriveCam } from '../page/drive-cam.ts'
+import * as driveCam from '../page/drive-cam.ts'
+const { createDriveCam, DRIVE_CAM_MODES, nextDriveCam } = driveCam
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -484,6 +485,52 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
   const inside = walled.filter((p) => post(p[0], p[1], p[2])).length
   check(Math.hypot(open[19][0] - mid[0], open[19][2] - mid[2]) > 8, `the post stands clear of the shot (${Math.hypot(open[19][0] - mid[0], open[19][2] - mid[2]).toFixed(1)} cells)`)
   check(inside === 0, `no frame of the entry blend is inside the post (${inside} of 20)`)
+}
+
+// 18. #333: an overturned car resting/sliding on its roof (feet === 0, touches > 0) must not trigger air-cam;
+// only a genuine jump (feet === 0, touches === 0) engages it.
+{
+  const runAir = (feet, touches) => {
+    const { cam, pose } = makeHarness(() => 0)
+    for (let i = 0; i < 60; i++) {
+      cam.frame(baseCtx({
+        at: [1000, 7.5, 1000],
+        vel: [0, 0, -180],
+        fwdSpeed: 180,
+        horizSpeed: 180,
+        feet,
+        touches,
+      }))
+    }
+    return { back: pose.z - 100, fov: cam.fovAdd, pitch: pose.pitch }
+  }
+  const grounded = runAir(4, 0)
+  const roof = runAir(0, 4)
+  const jump = runAir(0, 0)
+  check(
+    Math.abs(roof.back - grounded.back) < 0.05 && Math.abs(roof.fov - grounded.fov) < 0.05 && jump.back > roof.back + 1.5 && jump.fov > roof.fov + 3.0,
+    `overturned car with hull touches stays out of air-cam (roof back=${roof.back.toFixed(2)} m fov=+${roof.fov.toFixed(1)} vs grounded ${grounded.back.toFixed(2)} m/+${grounded.fov.toFixed(1)} vs jump ${jump.back.toFixed(2)} m/+${jump.fov.toFixed(1)})`,
+  )
+}
+
+// 19. #333: wrap() is closed-form O(1) and safe on ±Infinity, NaN, ±3π, and huge finite angles.
+{
+  const w = driveCam.wrap
+  check(typeof w === 'function', `drive-cam exports closed-form wrap()`)
+  if (typeof w === 'function') {
+    check(w(Infinity) === 0 && w(-Infinity) === 0 && w(NaN) === 0, `wrap(±Infinity, NaN) returns 0 (${w(Infinity)}, ${w(-Infinity)}, ${w(NaN)})`)
+    check(
+      Math.abs(Math.abs(w(3 * Math.PI)) - Math.PI) < 1e-12 && Math.abs(Math.abs(w(-3 * Math.PI)) - Math.PI) < 1e-12,
+      `wrap(±3π) lands on ±π (${w(3 * Math.PI)}, ${w(-3 * Math.PI)})`,
+    )
+    const big = w(1e9)
+    const expected = 1e9 - 2 * Math.PI * Math.round(1e9 / (2 * Math.PI))
+    check(Number.isFinite(big) && Math.abs(big) <= Math.PI && Math.abs(big - expected) < 1e-9, `wrap(1e9) returns in [-π, π] without looping (${big.toFixed(6)})`)
+    // Passing non-finite look turn into cam.frame must not hang or poison pose.yaw.
+    const { cam, pose } = makeHarness()
+    cam.frame(baseCtx({ turn: [Infinity, 0] }))
+    check(Number.isFinite(pose.yaw), `cam.frame with turn=[Infinity, 0] keeps finite pose.yaw (${pose.yaw})`)
+  }
 }
 
 if (failures.length) {

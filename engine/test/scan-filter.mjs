@@ -6,8 +6,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { here } from './kit.mjs'
 import { listInbox, saveFeedback, saveSession } from '../inbox.mjs'
-import { anomalySignature, classifyFeedback, feedbackSignature, isFaultInjectionSession, parseSince, scanInbox } from '../scan.mjs'
-import { createRecorder, detectPedestrianGlitches, fitBeaconPayload, formatConsoleArg, CRASH_STORAGE_KEY } from '../page/recorder.ts'
+import { anomalySignature, briefForCluster, classifyFeedback, feedbackSignature, isFaultInjectionSession, parseSince, scanInbox } from '../scan.mjs'
+import { createRecorder, detectPedestrianGlitches, fitBeaconPayload, formatConsoleArg, isExplosionJump, CRASH_STORAGE_KEY } from '../page/recorder.ts'
+import {
+  PHYSICS_REPRO_KINDS,
+  TRAFFIC_REPRO_KINDS,
+  evaluateReplayVerdict,
+  replayKeyframes,
+  replayUncleanExit,
+  splitReplayEdits,
+  trafficWaitMsForBundle,
+} from '../replay.mjs'
 import { pushGpuFault } from '../probe/gpu.ts'
 import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
 import { ground as bayGround, hold as bayHold, tally as bayTally, tile as bayTile } from '../page/bay.ts'
@@ -507,6 +516,138 @@ try {
       globalThis.fetch = prevFetch
     }
   }
+}
+
+// 5. Replayer truth & accuracy (#393)
+{
+  // 5a. viewRestored is separate from reproduced; briefForCluster drops "deterministic"
+  const vPickOnly = evaluateReplayVerdict({ viewRestored: true, physicsRepro: null, trafficRepro: null })
+  const vPhys = evaluateReplayVerdict({ viewRestored: false, physicsRepro: { reproduced: true }, trafficRepro: null })
+  check(
+    vPickOnly.viewRestored === true && vPickOnly.reproduced === false
+      && vPhys.viewRestored === false && vPhys.reproduced === true,
+    'evaluateReplayVerdict keeps viewRestored separate from reproduced',
+  )
+  const sampleBrief = briefForCluster({
+    id: 'abc1234567',
+    severity: 'high',
+    source: 'feedback',
+    kind: 'feedback:building',
+    signature: 'feedback:building:1_2',
+    count: 1,
+    sessions: 1,
+    sampleFile: '/tmp/sample.json',
+    sampleId: 's1',
+    replayCmd: 'node engine/replay.mjs /tmp/sample.json',
+    messages: [],
+    samples: [],
+  })
+  check(!/deterministic/i.test(sampleBrief), 'scan.mjs briefForCluster does not call replayer deterministic')
+
+  // 5b. Traffic wait exceeds vehicle_stuck detector thresholds and includes vehicle_flipped & vehicle_ground_glitch
+  check(
+    trafficWaitMsForBundle([{ kind: 'vehicle_stuck', detail: {} }]) === 13_500
+      && trafficWaitMsForBundle([{ kind: 'vehicle_stuck', detail: { waitReason: 'obstruction-no-bypass' } }]) === 46_500
+      && trafficWaitMsForBundle([{ kind: 'vehicle_overlap', detail: {} }]) === 3500
+      && TRAFFIC_REPRO_KINDS.includes('vehicle_flipped')
+      && TRAFFIC_REPRO_KINDS.includes('vehicle_ground_glitch')
+      && PHYSICS_REPRO_KINDS.includes('vehicle_flipped'),
+    'trafficWaitMsForBundle exceeds 12s/45s vehicle_stuck thresholds and targets include vehicle_flipped & vehicle_ground_glitch',
+  )
+
+  // 5c. splitReplayEdits prunes before pre-window reset while preserving in-window reset at its timestamp
+  const split = splitReplayEdits([
+    { op: 'strike', t: 100 },
+    { op: 'reset', t: 200 },
+    { op: 'place', t: 300 },
+    { op: 'reset', t: 600 },
+    { op: 'strike', t: 700 },
+  ], 500, true)
+  check(
+    split.preEdits.length === 1 && split.preEdits[0].op === 'place'
+      && split.timedEdits.length === 2 && split.timedEdits[0].op === 'reset' && split.timedEdits[0].t === 600
+      && split.timedEdits[1].op === 'strike' && split.timedEdits[1].t === 700,
+    'splitReplayEdits prunes pre-window resets and preserves in-window resets at their timestamp',
+  )
+
+  // 5d. replayKeyframes drives touch stick + riding mode and surfaces failedSteps/firstError on failure
+  const heldLog = []
+  const goodPage = {
+    evaluate: async (fn, arg) => {
+      if (arg && Array.isArray(arg.toPress)) heldLog.push(...arg.toPress)
+      return undefined
+    },
+  }
+  const drivingBundle = {
+    meta: { settings: { hour: 12 } },
+    keyframes: [
+      { t: 1000, mode: 'riding', pose: [0, 10, 0, 0, 0], input: { held: [], stick: [0.5, -0.8] }, ride: { at: [0, 100, 0], kmh: 120 } },
+      { t: 1050, mode: 'riding', pose: [1, 10, 0, 0, 0], input: { held: [], stick: [0.5, -0.8] }, ride: { at: [10, 100, 0], kmh: 120 } },
+    ],
+    edits: [],
+    events: [],
+  }
+  const driveRun = await replayKeyframes(goodPage, drivingBundle, { speed: 4 })
+  check(
+    driveRun.replayedFrames === 2 && driveRun.modeCounts.riding === 2 && driveRun.failedSteps === 0 && driveRun.firstError === null
+      && heldLog.includes('KeyW') && heldLog.includes('KeyD') && heldLog.includes('ShiftLeft'),
+    `replayKeyframes drives riding + touch stick inputs cleanly (modes=${JSON.stringify(driveRun.modeCounts)}, keys=${heldLog.join(',')})`,
+  )
+
+  const badPage = { evaluate: async () => { throw new Error('eval boom') } }
+  const badKf = await replayKeyframes(badPage, {
+    meta: { settings: {} },
+    keyframes: [{ t: 1000, mode: 'foot', pose: [0, 1, 0, 0, 0], input: { held: ['KeyW'] } }],
+    edits: [{ op: 'strike', t: 1000, at: [0, 0, 0] }],
+    events: [],
+  }, { speed: 4 })
+  const badUnclean = await replayUncleanExit(badPage, {
+    breadcrumb: { pos: [0, 10, 0], mode: 'foot', events: [{ kind: 'mount', t: 100 }] },
+  })
+  check(
+    badKf.failedSteps > 0 && String(badKf.firstError || '').includes('eval boom') && badKf.editsReplayed === 0
+      && badUnclean.failedSteps > 0 && String(badUnclean.firstError || '').includes('eval boom') && badUnclean.eventsReplayed === 0,
+    `replayKeyframes & replayUncleanExit count failedSteps, surface firstError, and do not count failed edits/events (kf=${badKf.failedSteps}, unclean=${badUnclean.failedSteps})`,
+  )
+
+  // 5e. isExplosionJump enforces speed (> 720 km/h = 2000 cells/s) as well as distance (> 200 cells)
+  check(
+    isExplosionJump(210, 0.24) === false
+      && isExplosionJump(210, 0.10) === true
+      && isExplosionJump(150, 0.05) === false
+      && isExplosionJump(250, 0.0) === false,
+    'isExplosionJump rejects 315 km/h over 0.24s and fires at 756 km/h over 0.10s',
+  )
+
+  // 5f. recorder.noteUnreplayableEdit counts lay/echo/carveCells in summary and resets on clear()
+  const editRec = createRecorder({
+    build: 'unit', localRealm: null, bay: false,
+    env: () => ({}), release: async () => null, gpuFaults: () => [],
+    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
+    pose: { x: 0, y: 1, z: 0, yaw: 0, pitch: 0 },
+    fov: () => 70, view: () => ({ eye: [0, 10, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pick: async () => null },
+    me: { on: false, feet: null, aloft: false, canopy: false },
+    alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 10, poolWords: 100, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+    perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 0.75, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 0, groundAt: () => 0, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'Market St',
+    endpointBase: null,
+  })
+  editRec.noteUnreplayableEdit('lay')
+  editRec.noteUnreplayableEdit('lay')
+  editRec.noteUnreplayableEdit('carveCells')
+  editRec.noteUnreplayableEdit('echo')
+  const ue = editRec.summary().unreplayableEdits
+  editRec.clear()
+  const ueAfter = editRec.summary().unreplayableEdits
+  check(
+    ue?.lay === 2 && ue?.carveCells === 1 && ue?.echo === 1 && ueAfter === undefined,
+    `noteUnreplayableEdit tracks lay/carveCells/echo in summary and clears on clear() (${JSON.stringify(ue)})`,
+  )
 }
 
 // 5. Recorder, scan & inbox regressions (#395)

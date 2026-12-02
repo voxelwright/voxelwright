@@ -53,8 +53,10 @@ export interface DriveCamInput {
   longAcc: number
   steer: number
   drifting: boolean
-  /** Number of wheels currently grounded (0 = airborne). */
+  /** Number of wheels currently grounded (0 = no wheels on road). */
   feet: number
+  /** Number of hull contacts reported in the last physics step (0 when genuinely airborne, #333). */
+  touches?: number
   /** Mouse/touch look delta [right, up] radians. */
   turn: readonly [number, number]
   /** Whether Look-Back (KeyX) is currently held. */
@@ -99,7 +101,8 @@ const CINEMA_ORDER: readonly CinemaKind[] = ['hero', 'fender', 'flyby', 'heli']
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 const smoothstep01 = (v: number, lo: number, hi: number) => { const t = clamp((v - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t) }
-const wrap = (a: number) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a }
+/** Wraps an angle in radians to [-π, π] in O(1); returns 0 for non-finite inputs so NaN/±Infinity never hang or poison yaw. */
+export const wrap = (a: number): number => (Number.isFinite(a) ? a - 2 * Math.PI * Math.round(a / (2 * Math.PI)) : 0)
 const turned = (q: readonly number[], v: readonly number[]): [number, number, number] => {
   const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0])
   return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)]
@@ -382,7 +385,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       deps.lens?.(camFov, 0, camEnergy, 0)
     },
     frame(ctx) {
-      const { dt, at, rot, front, size, visualBox, frontAxis, topSpeed, vel, fwdSpeed, latSpeed, horizSpeed, longAcc, steer, drifting, feet, turn, lookBack, reducedMotion } = ctx
+      const { dt, at, rot, front, size, visualBox, frontAxis, topSpeed, vel, fwdSpeed, latSpeed, horizSpeed, longAcc, steer, drifting, feet, touches = 0, turn, lookBack, reducedMotion } = ctx
       const motion = reducedMotion ? 0 : 1
       const carYaw = Math.atan2(front[0], -front[2])
       const len = Math.max(...size)
@@ -420,8 +423,9 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         if (lookBackBlend < 0.002) lookBackBlend = 0
       }
 
-      // SF Hill Stunt Air-Cam: airborne (feet === 0) for > 0.35s at speed.
-      const airborne = feet === 0 && horizSpeed > 35
+      // SF Hill Stunt Air-Cam: genuinely airborne (no wheels on ground and no hull touches, #333) for > 0.35s at speed.
+      const inAir = feet === 0 && touches === 0
+      const airborne = inAir && horizSpeed > 35
       if (airborne) airTime += dt
       else airTime = 0
       const wantAir = airTime > 0.35 ? Math.min(1, (airTime - 0.35) / 0.45) * Math.min(1, horizSpeed / 90) : 0
@@ -475,7 +479,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const lookDirX = Math.sin(viewYaw), lookDirZ = -Math.cos(viewYaw)
       const viewCarPitch = carPitch * (1 - 2 * lookBackBlend)
       let velPitch = 0
-      const movingWithView = feet === 0 || (lookBackBlend > 0.5 ? fwdSpeed < 5 : fwdSpeed > -5)
+      const movingWithView = inAir || (lookBackBlend > 0.5 ? fwdSpeed < 5 : fwdSpeed > -5)
       if (movingWithView && vel[1] < -4) {
         const downGate = smoothstep01(-vel[1], 4, 18)
         velPitch = Math.atan2(vel[1], Math.max(horizSpeed, 35)) * downGate
@@ -485,14 +489,14 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const carGroundY = deps.ground(carX, carZ)
       const carBottomY = (at[1] - size[1] * 0.5) / M
       const aboveGround = carBottomY - carGroundY
-      const nearTerrain = feet > 0 ? Math.abs(aboveGround) < 2.5 : (aboveGround > -1 && aboveGround < 14)
+      const nearTerrain = !inAir ? Math.abs(aboveGround) < 2.5 : (aboveGround > -1 && aboveGround < 14)
       if (nearTerrain) {
         const d1 = 10
         const speedMps = Math.max(0, (lookBackBlend > 0.5 ? -fwdSpeed : fwdSpeed) / M)
         const d2 = clamp(16 + speedMps * 0.45, 16, 30)
         const g1 = deps.ground(carX + lookDirX * d1, carZ + lookDirZ * d1)
         const g2 = deps.ground(carX + lookDirX * d2, carZ + lookDirZ * d2)
-        const airRefMix = feet === 0 ? smoothstep01(-vel[1], -10, 15) : 0
+        const airRefMix = inAir ? smoothstep01(-vel[1], -10, 15) : 0
         const refY = carGroundY + Math.max(0, aboveGround) * airRefMix
         const s1 = Math.atan2(g1 - refY, d1)
         const s2 = Math.atan2(g2 - refY, d2)

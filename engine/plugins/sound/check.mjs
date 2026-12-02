@@ -98,17 +98,21 @@ on('tick', (world) => world.sound({ as: 'reed', patch: P, note: 60 }))`)
   await until('the drum goes with whoever it was on', () => !follows().some((f) => f.key === 'ferry/drum'), 4000)
   check(follows().length === FOLLOW_MOST - 2, 'stopped by the rule it is gone; and when whoever it is on leaves, it goes with them')
   await w.post('ask', { by: 'tester', unrule: 'ferry' })
-  // #410 item 26: a rule can put a following or one-shot sound on a living thing by its short id immediately on start (before pose arrives).
-  await w.rule('kartr', `
+  // #410 item 26: a rule can put a following or one-shot sound on a living thing by its short id immediately on start (before pose arrives),
+  // including a 24-char rule id + 16-char thing id whose stored id is sliced to 40 chars (matching rules/things.mjs).
+  const longRule = 'abcdefghijklmnopqrstuvwx' // 24 chars
+  const longThing = 'kart123456789012' // 16 chars -> `${longRule}-${longThing}` = 41 chars -> sliced to 40
+  const wantId = `${longRule}-${longThing}`.slice(0, 40)
+  await w.rule(longRule, `
 on('start', (world) => {
-  world.thing('k1', { like: 'kart', at: [730, 4070] })
-  world.sound({ as: 'motor', on: 'k1', like: 'engine', note: 45 })
-  world.sound({ on: 'k1', like: 'bell' })
+  world.thing('${longThing}', { like: 'kart', at: [730, 4070] })
+  world.sound({ as: 'motor', on: '${longThing}', like: 'engine', note: 45 })
+  world.sound({ on: '${longThing}', like: 'bell' })
 })`)
-  const motor = await until('the kart motor sound', () => follows().find((f) => f.key === 'kartr/motor'))
+  const motor = await until('the kart motor sound', () => follows().find((f) => f.key === `${longRule}/motor`))
   const kartBell = await until('the kart bell', () => sounds().find((s) => s.like === 'bell' && Math.abs(s.at[0] - 730) < 30))
-  check(motor.on === 'kartr-k1' && !!kartBell && (await w.how('kartr')).error === '', `world.sound resolves rule's short living thing id on start (${motor.on}, bell=${JSON.stringify(kartBell?.at)})`)
-  await w.post('ask', { by: 'tester', unrule: 'kartr' })
+  check(motor.on === wantId && !!kartBell && (await w.how(longRule)).error === '', `world.sound resolves 40-char sliced rule living thing id on start (${motor.on}, bell=${JSON.stringify(kartBell?.at)})`)
+  await w.post('ask', { by: 'tester', unrule: longRule })
   await until('none', () => follows().length === 0)
   check(true, 'the rule taken out, its sounds go with it')
 } catch (e) { check(false, `the check itself failed: ${e.stack ?? e}`) }

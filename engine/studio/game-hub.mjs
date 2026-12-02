@@ -155,7 +155,12 @@ async function loadHeadlessRuntime() {
       import('playwright'),
       import('../test/kit.mjs'),
     ])
-    cachedHeadlessRuntime = { chromium, CHROME: kit.CHROME, acquireGpuTurn: kit.turn }
+    cachedHeadlessRuntime = {
+      chromium,
+      CHROME: kit.CHROME,
+      acquireGpuTurn: kit.turn,
+      launchChrome: kit.launchChrome ?? ((opts = kit.CHROME) => chromium.launch(opts)),
+    }
     return cachedHeadlessRuntime
   } catch (localErr) {
     if (localErr?.code !== 'ERR_MODULE_NOT_FOUND') throw localErr
@@ -172,7 +177,12 @@ async function loadHeadlessRuntime() {
       import(pathToFileURL(fallbackPw).href),
       import(pathToFileURL(fallbackKit).href),
     ])
-    cachedHeadlessRuntime = { chromium, CHROME: kit.CHROME, acquireGpuTurn: kit.turn }
+    cachedHeadlessRuntime = {
+      chromium,
+      CHROME: kit.CHROME,
+      acquireGpuTurn: kit.turn,
+      launchChrome: kit.launchChrome ?? ((opts = kit.CHROME) => chromium.launch(opts)),
+    }
     return cachedHeadlessRuntime
   }
 }
@@ -260,11 +270,13 @@ export class GameSessionHub {
   #nextReqId = 1
   #idleMs
   #idleTimer = null
+  #loadRuntime
 
   /**
    * `idleMs`: a headless session nobody has asked anything of for this long is closed, giving back its GPU turn
    * (one of two for the whole machine, test/kit.mjs). A session an agent forgot otherwise holds it for as long as
-   * the bridge runs, and every check on the machine waits. VW_STUDIO_IDLE_MS sets it; 0 never closes.
+   * the bridge runs, and every check on the machine waits. VW_STUDIO_IDLE_MS sets it; 0 disables idle timeout
+   * (dead browsers/pages are still reaped immediately so a dead session never holds a GPU turn).
    */
   constructor({
     capturesDir = DEFAULT_CAPTURES_DIR,
@@ -272,26 +284,57 @@ export class GameSessionHub {
     bridgeUrl = null,
     secret = null,
     idleMs = Number(process.env.VW_STUDIO_IDLE_MS ?? 10 * 60_000),
+    loadRuntime = loadHeadlessRuntime,
   } = {}) {
     this.#capturesDir = capturesDir
     this.#defaultGameUrl = defaultGameUrl
     this.#bridgeUrl = bridgeUrl
     this.#secret = secret
     this.#idleMs = idleMs
+    this.#loadRuntime = loadRuntime
+  }
+
+  #isHeadlessDead(record) {
+    if (!record || record.kind !== 'headless' || !record.headless) return false
+    const { browser, page } = record.headless
+    if (browser && typeof browser.isConnected === 'function' && !browser.isConnected()) return true
+    if (page && typeof page.isClosed === 'function' && page.isClosed()) return true
+    return false
+  }
+
+  #hasHeadlessSession() {
+    for (const s of this.#sessions.values()) if (s.kind === 'headless') return true
+    return false
+  }
+
+  #stopIdleIfEmpty() {
+    if (this.#idleTimer && !this.#hasHeadlessSession()) {
+      clearInterval(this.#idleTimer)
+      this.#idleTimer = null
+    }
   }
 
   #watchIdle() {
-    if (this.#idleTimer || !(this.#idleMs > 0)) return
+    if (this.#idleTimer) return
+    const periodMs = this.#idleMs > 0 ? Math.min(30_000, Math.max(1000, this.#idleMs / 4)) : 30_000
     this.#idleTimer = setInterval(() => {
       const now = Date.now()
-      for (const s of this.#sessions.values()) {
-        if (s.kind !== 'headless' || !s.lastUsedAt || now - s.lastUsedAt < this.#idleMs) continue
+      for (const s of [...this.#sessions.values()]) {
+        if (s.kind !== 'headless') continue
+        if (this.#isHeadlessDead(s)) {
+          void this.closeSession(s.sessionId, { agentId: '*' })
+            .then(() => this.#emit({ type: 'session.deadClosed', sessionId: s.sessionId }))
+            .catch(() => {})
+          continue
+        }
+        if (!(this.#idleMs > 0) || !s.lastUsedAt || now - s.lastUsedAt < this.#idleMs) continue
         s.lastUsedAt = 0
         void this.closeSession(s.sessionId, { agentId: '*' })
           .then(() => this.#emit({ type: 'session.idleClosed', sessionId: s.sessionId, idleMs: this.#idleMs }))
           .catch(() => {})
       }
-    }, Math.min(30_000, Math.max(1000, this.#idleMs / 4)))
+      this.#stopIdleIfEmpty()
+    }, periodMs)
     this.#idleTimer.unref?.()
   }
 
@@ -518,6 +561,10 @@ export class GameSessionHub {
           : 'No game session is connected. Open the game with ?studio=1 or call game_session_spawn.',
       )
     }
+    if (this.#isHeadlessDead(record)) {
+      await this.closeSession(record.sessionId, { agentId: '*' }).catch(() => {})
+      throw new Error(`Headless game session "${record.sessionId}" is dead (browser or page closed); released its GPU turn.`)
+    }
     if (record.kind === 'headless') record.lastUsedAt = Date.now()
     const exec = async () => {
       if (op === 'eval' && record.headless?.page) {
@@ -704,7 +751,7 @@ export class GameSessionHub {
     let browser = null
 
     try {
-      const { chromium, CHROME, acquireGpuTurn } = await loadHeadlessRuntime()
+      const { chromium, CHROME, acquireGpuTurn, launchChrome } = await this.#loadRuntime()
       const engineDir = worktreePath ? join(resolve(worktreePath), 'engine') : ENGINE_ROOT
       let baseUrl = url
       let dist = null
@@ -789,14 +836,32 @@ export class GameSessionHub {
       this.#watchIdle()
 
       let regTimer = null
+      let failRegistered = () => {}
       const registered = new Promise((res, rej) => {
         regTimer = setTimeout(() => rej(new Error(`Headless game did not connect to Studio Bridge within ${budgetMs} ms`)), budgetMs)
+        failRegistered = (reason) => {
+          if (regTimer) { clearTimeout(regTimer); regTimer = null }
+          rej(new Error(`Headless game ended before connecting to Studio Bridge (${reason})`))
+        }
         record.readyResolvers.push(() => { clearTimeout(regTimer); regTimer = null; res(record) })
       })
       registered.catch(() => {})
 
-      browser = await chromium.launch(CHROME)
+      let deadHandled = false
+      const onHeadlessDead = (reason) => {
+        if (deadHandled) return
+        deadHandled = true
+        failRegistered(reason)
+        if (this.#sessions.get(sessionId) === record) {
+          void this.closeSession(sessionId, { agentId: '*' })
+            .then(() => this.#emit({ type: 'session.deadClosed', sessionId, reason }))
+            .catch(() => {})
+        }
+      }
+
+      browser = launchChrome ? await launchChrome(CHROME) : await chromium.launch(CHROME)
       record.headless.browser = browser
+      browser.once?.('disconnected', () => onHeadlessDead('browser disconnected'))
       const context = await browser.newContext({
         viewport: { width: size[0], height: size[1] },
         deviceScaleFactor: preset.dpr,
@@ -805,6 +870,8 @@ export class GameSessionHub {
       record.headless.context = context
       const page = await context.newPage()
       record.headless.page = page
+      page.once?.('crash', () => onHeadlessDead('page crashed'))
+      page.once?.('close', () => onHeadlessDead('page closed'))
       // One CDP session for the page: the safe-area override is the session's (a second one leaves env() at 0,
       // test/sf-hud.mjs), and touch input goes through it too.
       const cdp = await context.newCDPSession(page)
@@ -882,6 +949,7 @@ export class GameSessionHub {
       } finally {
         try { ownedSite?.stop?.() } catch { /* ignore */ }
         safeReleaseTurn()
+        this.#stopIdleIfEmpty()
       }
       throw err
     }
@@ -926,6 +994,7 @@ export class GameSessionHub {
     } finally {
       try { record.headless?.ownedSite?.stop?.() } catch { /* ignore */ }
       record.headless?.releaseTurn?.()
+      this.#stopIdleIfEmpty()
     }
     this.#emit({ type: 'session.removed', sessionId })
     return { closed: true, sessionId, diagnostics: this.diagnosticsOf(record) }

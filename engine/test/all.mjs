@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { arg, CHROME, has, hasEveryTurn, here, killProcessTree, loadPlaywright, parseOnly, serve, turn } from './kit.mjs'
+import { arg, CHROME, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, serve, turn } from './kit.mjs'
 import { pick } from './changed.mjs'
 
 const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
@@ -68,10 +68,13 @@ let checks = [
   ['spells', 'node', ['test/spells.mjs'], true],
   ['effects-clock', 'node', ['test/effects-clock.mjs'], true],
   ['froxel-seam', 'node', ['test/froxel-seam.mjs'], true],
+  ['effects-reset-flash', 'node', ['test/effects-reset-flash.mjs'], true],
+  ['effects-compositing', 'node', ['test/effects-compositing.mjs'], true],
   ['anchor-patterns', 'node', ['test/anchor-patterns.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
   ['input-stack', 'node', ['test/input-stack.mjs'], false],
   ['hud-ui', 'node', ['test/hud-ui.mjs'], false],
+  ['radio-ui', 'node', ['test/radio-ui.mjs'], false],
   ['doorsmash-ui', 'node', ['test/doorsmash-ui.mjs'], false],
   ['gamepad', 'node', ['test/gamepad.mjs'], false],
   ['drive-touch', 'node', ['test/drive-touch.mjs'], false],
@@ -139,6 +142,7 @@ let checks = [
   ['studio', 'node', ['test/studio.mjs'], true],
   ['worker-resilience', 'node', ['test/worker-resilience.mjs'], false],
   ['frame-worker-fixes', 'node', ['test/frame-worker-fixes.mjs'], false],
+  ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['test/phone-budget-node.mjs'], false],
   ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],
@@ -223,6 +227,12 @@ let checks = [
   ['flight', 'node', ['test/flight.mjs'], true],
   ['phone', 'node', ['test/flight.mjs', '--phone'], true],
   ['probe', 'node', ['test/probe.mjs', '--heat', '2'], true],
+  ['stunts-delivery-regressions', 'node', ['test/stunts-delivery-regressions.mjs'], false, here, { noCore: true }],
+  ['combat-spells-regressions', 'node', ['test/combat-spells-regressions.mjs'], false, here, { noCore: true }],
+  ['reset-weapons-regressions', 'node', ['test/reset-weapons-regressions.mjs'], true],
+  ['bay-wasm-camera', 'node', ['test/bay-wasm-camera.mjs'], false, here, { noCore: true }],
+  ['joints-fine-sectors', 'node', ['test/joints-fine-sectors.mjs'], false, here, { noCore: true }],
+  ['wand-look', 'node', ['test/wand-look.mjs'], false, here, { noCore: true }],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))
@@ -254,9 +264,8 @@ if (needsCore) {
 }
 let server = null, browser = null
 if (drawing.length) {
-  const { chromium } = await loadPlaywright()
   server = await serve()
-  browser = await chromium.launchServer(CHROME)
+  browser = await launchChromeServer(CHROME)
 }
 const env = browser ? { ...process.env, ENGINE_KIT: JSON.stringify({ url: server.url, ws: browser.wsEndpoint() }) } : process.env
 

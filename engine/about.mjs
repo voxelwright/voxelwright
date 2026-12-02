@@ -348,7 +348,11 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     }
 
     const total = active.length + statics.length
-    const ptr = c.crowd_agents_ptr()
+    const useOrigin = typeof c.crowd_set_origin === 'function'
+    const ox = useOrigin ? Math.floor(active[0].at[0] / 64) * 64 : 0
+    const oz = useOrigin ? Math.floor(active[0].at[2] / 64) * 64 : 0
+    if (useOrigin) c.crowd_set_origin(ox, oz)
+    const ptr = c.crowd_agents_ptr() >>> 0
     let soa = new Float32Array(mem.buffer, ptr, cap * 10)
     const radius = APART * 0.51 // 3.06 cells -> min pair separation 6.12 > APART (6.0)
     for (let i = 0; i < active.length; i++) {
@@ -363,8 +367,8 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
       const vx = prev && tick - prev.tick <= 2 ? prev.vx : pvx
       const vz = prev && tick - prev.tick <= 2 ? prev.vz : pvz
       const flags = (p.can?.climb || p.can?.jump || (to.move && to.move !== 0)) ? CROWD_FLAG_IGNORE_WORLD : 0
-      soa[FIELD_POS_X * cap + i] = p.at[0]
-      soa[FIELD_POS_Z * cap + i] = p.at[2]
+      soa[FIELD_POS_X * cap + i] = p.at[0] - ox
+      soa[FIELD_POS_Z * cap + i] = p.at[2] - oz
       soa[FIELD_POS_Y * cap + i] = p.at[1]
       soa[FIELD_VEL_X * cap + i] = vx
       soa[FIELD_VEL_Z * cap + i] = vz
@@ -376,8 +380,8 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     }
     for (let k = 0; k < statics.length; k++) {
       const i = active.length + k, o = statics[k]
-      soa[FIELD_POS_X * cap + i] = o.at[0]
-      soa[FIELD_POS_Z * cap + i] = o.at[2]
+      soa[FIELD_POS_X * cap + i] = o.at[0] - ox
+      soa[FIELD_POS_Z * cap + i] = o.at[2] - oz
       soa[FIELD_POS_Y * cap + i] = o.at[1]
       soa[FIELD_VEL_X * cap + i] = 0
       soa[FIELD_VEL_Z * cap + i] = 0
@@ -389,10 +393,10 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     }
 
     c.crowd_step(total, dt, 1.8)
-    soa = new Float32Array(mem.buffer, c.crowd_agents_ptr(), cap * 10)
+    soa = new Float32Array(mem.buffer, c.crowd_agents_ptr() >>> 0, cap * 10)
     for (let i = 0; i < active.length; i++) {
       const p = active[i]
-      const nx = soa[FIELD_POS_X * cap + i], nz = soa[FIELD_POS_Z * cap + i]
+      const nx = soa[FIELD_POS_X * cap + i] + ox, nz = soa[FIELD_POS_Z * cap + i] + oz
       const vx = soa[FIELD_VEL_X * cap + i], vz = soa[FIELD_VEL_Z * cap + i]
       if (Number.isFinite(nx) && Number.isFinite(nz) && Number.isFinite(vx) && Number.isFinite(vz)) {
         rvoPlan.set(p, { x: nx, z: nz, vx, vz })

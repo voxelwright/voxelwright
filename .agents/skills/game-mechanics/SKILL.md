@@ -68,8 +68,8 @@ distance; cells are 10 cm), and the fact that a page cannot be trusted to decide
 2. **Name the interruptions and handle each: pause, hidden tab, reload, leaving the car, reset or teleport, a frame
    spike, two events in one frame, a shared world, the rule taken out.** *Why:* these are the states players reach
    that a happy-path test never does. *Chain:* a deadline in `performance.now()` keeps running through pause, a
-   penalty fires on return, a "grace" is added for the pause, and the grace is then exploited. Today delivery's
-   offers and deadlines are wall times while its cargo steps with frame `dt`. *Spot:* `performance.now()` or
+   penalty fires on return, a "grace" is added for the pause, and the grace is then exploited (delivery's offers and
+   deadlines now advance on `frame` `dt` rather than `performance.now()`). *Spot:* `performance.now()` or
    `Date.now()` stored in mechanic state; a mechanic not in the `resetting` hooks; no line for `far`. *Does not
    apply:* a page-local effect that is meant to run through pause, if it says so (the eggs run via `page.watch`).
 
@@ -104,7 +104,8 @@ distance; cells are 10 cm), and the fact that a page cannot be trusted to decide
    each 100 ms step's two ends, and a rule may set `top` to 400 cells/s, so a place of `within` (a radius) under 20
    cells can be driven through unseen, at least; lines use a segment test. *Chain:* a missed checkpoint → the place widened → laps counted twice
    at low speed. *Spot:* a test of "inside now and not before" without a swept segment; a list read by remembered
-   length while its producer drops from the front (today `lastStruckLen` in `delivery.ts`). *Does not apply:* when
+   length while its producer drops from the front (`delivery.ts` and `stunts.ts` track the last `Struck` reference
+   with `lastIndexOf`). *Does not apply:* when
    the bound shows the miss cannot happen; write the numbers beside the test.
 
 7. **Order is defined, and doing a thing twice is harmless.** Say which system runs first in a frame or step, and
@@ -131,8 +132,8 @@ distance; cells are 10 cm), and the fact that a page cannot be trusted to decide
    else waits on it.
 
 10. **Every number has a unit, a reason and a bound, and one owner.** *Why:* a number with no reason cannot be
-    revisited, one with no unit gets the wrong factor, and a copy does not hear a change. Today `onCrashEvent` in
-    `delivery.ts` multiplies a speed already in cells/s by 10, and gravity's `98` is written in at least eight
+    revisited, one with no unit gets the wrong factor, and a copy does not hear a change (`onCrashEvent` in
+    `delivery.ts` used to multiply a speed already in cells/s by 10, and gravity's `98` is written in at least eight
     files ([list](references/spec-tune-test.md#numbers-that-need-a-reason)). *Spot:* a bare literal in a formula; a factor of 10 or 3.6 near a speed; two files with the same
     literal. *Does not apply:* a literal used once with its reason beside it. The arithmetic of units: see
     `simulation-numerics` rule 12.

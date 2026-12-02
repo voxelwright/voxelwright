@@ -398,6 +398,12 @@ html[data-hud]:not(.arrived) #where { opacity: 0; }
 
 /* The line to say something on (eggs.ts) at the top, in the middle. */
 @media (pointer: fine) { html[data-hud] #realm .egg-line { bottom: auto !important; top: 20px !important; } }
+/* On a desk the say card is one row, the ideas beside the field (#13: two rows, 150 px tall, it met the body under its
+   canopy at 1280 x 720, whose box begins about 150 px down). Too narrow for one row, it wraps as before. */
+@media (pointer: fine) and (min-width: 900px) {
+  html[data-hud] #realm .egg-line { inline-size: min(1000px, calc(100vw - 32px)) !important; }
+  html[data-hud] #realm .egg-line .egg-ideas { flex: 0 1 auto !important; }
+}
 
 /* The wand's key (non-wheel modes) & wand bar. */
 html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { display: inline-flex; align-items: center; gap: 6px; block-size: 38px; min-block-size: 38px; padding: 0 12px; }
@@ -903,6 +909,7 @@ export function playHud(o: {
   const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd">Tab</kbd><span class="ic"></span><span class="name"></span>' })
   held.title = 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'
   held.setAttribute('aria-haspopup', 'dialog')
+  held.dataset.playKey = ''
   const heldKbd = held.querySelector<HTMLElement>('.vx-kbd')!
   root.append(held)
   const toolkey = Object.assign(document.createElement('button'), { className: 'vx-button toolkey', type: 'button', innerHTML: '<span class="ic"></span><span class="name"></span>' })

@@ -249,16 +249,59 @@ function polylineBox(p) {
   return [x0, z0, x1, z1]
 }
 
-/** Which of a junction's two phases a crossing direction belongs to: main axis (0) or cross axis (1). */
-export const phaseOf = (j, dx, dz) => (Math.abs(dx * j.ax + dz * j.az) >= Math.SQRT1_2 ? 0 : 1)
+/**
+ * Builds 2 or 3 conflict-free signal phase axes for a junction from its incoming road approaches (#379).
+ * Approaches are ordered deterministically (highest class, longest, lowest way/node id); an approach
+ * within `|dot| >= 0.85` (~32°) of an existing axis shares that phase, otherwise it opens a new phase
+ * (up to 3 phases for skewed/5-leg/6-leg junctions such as Columbus Ave).
+ */
+export function buildSignalAxes(approaches) {
+  const sorted = [...approaches].sort(
+    (a, b) => (b.cls - a.cls) || (b.len - a.len) || (a.way - b.way) || (a.a - b.a),
+  )
+  const axes = []
+  for (const r of sorted) {
+    const l = Math.hypot(r.tx, r.tz)
+    if (l < 1e-6) continue
+    const tx = r.tx / l, tz = r.tz / l
+    let matched = false
+    for (let i = 0; i < axes.length; i++) {
+      if (Math.abs(tx * axes[i][0] + tz * axes[i][1]) >= 0.85) { matched = true; break }
+    }
+    if (!matched && axes.length < 3) axes.push([tx, tz])
+  }
+  if (!axes.length) axes.push([1, 0])
+  return axes
+}
+
+/** Per-phase timing window (seconds) for a 2-phase (30 s slot) or 3-phase (20 s slot) junction. */
+export function phaseTiming(j) {
+  if (j.phases === 3) return { phases: 3, slot: CYCLE / 3, green: 16, amber: AMBER, walk: 10 }
+  return { phases: 2, slot: CYCLE / 2, green: GREEN, amber: AMBER, walk: WALK }
+}
+
+/** Which of a junction's phases (0, 1, or 2) a crossing or approach direction belongs to. */
+export function phaseOf(j, dx, dz) {
+  const axes = j.axes
+  if (!axes || axes.length <= 1) {
+    return Math.abs(dx * j.ax + dz * j.az) >= Math.SQRT1_2 ? 0 : 1
+  }
+  let best = 0, bestDot = -1
+  for (let i = 0; i < axes.length; i++) {
+    const d = Math.abs(dx * axes[i][0] + dz * axes[i][1])
+    if (d > bestDot) { bestDot = d; best = i }
+  }
+  return best
+}
 
 /** Seconds into a junction's 60 s cycle at world clock time `t`. */
 export const cycleAt = (j, t) => (((t + j.offset) % CYCLE) + CYCLE) % CYCLE
 
 /** Traffic/pedestrian light state for direction `(dx, dz)` at junction `j` at time `t`. */
 export function lightFor(j, dx, dz, t) {
-  const u = cycleAt(j, t) - phaseOf(j, dx, dz) * (CYCLE / 2)
-  return u >= 0 && u < GREEN ? 'green' : u >= GREEN && u < GREEN + AMBER ? 'amber' : 'red'
+  const { slot, green, amber } = phaseTiming(j)
+  const u = cycleAt(j, t) - phaseOf(j, dx, dz) * slot
+  return u >= 0 && u < green ? 'green' : u >= green && u < green + amber ? 'amber' : 'red'
 }
 
 /**
@@ -454,11 +497,12 @@ export function createWalkGraph() {
     if (j) return j
     const ins = roadsTo.get(node) ?? []
     const main = [...ins].sort((a, b) => (b.cls - a.cls) || (b.len - a.len) || (a.way - b.way) || (a.a - b.a))[0]
-    const ax = main ? main.tx : 1
-    const az = main ? main.tz : 0
+    const axes = buildSignalAxes(ins)
+    const ax = axes[0][0]
+    const az = axes[0][1]
     const x = main ? main.x : 0
     const z = main ? main.z : 0
-    j = { x, z, ax, az, offset: chance(idSeed(node), 11) * CYCLE, lights: ins.some((r) => r.ctl >= 2) }
+    j = { x, z, ax, az, axes, phases: Math.max(2, axes.length), offset: chance(idSeed(node), 11) * CYCLE, lights: ins.some((r) => r.ctl >= 2) }
     junctions.set(node, j)
     return j
   }
@@ -641,14 +685,15 @@ export function createWalkGraph() {
         const entry = forward ? Math.max(s, c.s0 - 8) : Math.min(s, c.s1 + 8)
         t += Math.abs(entry - s) / v; s = entry; pts.push(t, s)
         const j = junctionOf(c.node), across = (c.s1 - c.s0) / v
-        const ws = phaseOf(j, c.dx, c.dz) * (CYCLE / 2)
-        const last = Math.max(ws, Math.min(ws + WALK, ws + GREEN - across))
+        const timing = phaseTiming(j)
+        const ws = phaseOf(j, c.dx, c.dz) * timing.slot
+        const last = Math.max(ws, Math.min(ws + timing.walk, ws + timing.green - across))
         const u = cycleAt(j, start + t0 + t)
         const wait = u >= ws && u <= last ? 0 : ((ws - u) % CYCLE + CYCLE) % CYCLE
         if (wait > 0) { t += wait; pts.push(t, s) }
         const exit = forward ? c.s1 : c.s0
         const gone = (((cycleAt(j, start + t0 + t) - ws) % CYCLE) + CYCLE) % CYCLE
-        t += Math.min(Math.abs(exit - s) / v, Math.max(4, GREEN + AMBER - 1 - gone))
+        t += Math.min(Math.abs(exit - s) / v, Math.max(4, timing.green + timing.amber - 1 - gone))
         s = exit
         pts.push(t, s)
       }
@@ -1036,8 +1081,9 @@ export function createWalkGraph() {
     for (let i = 0; i < candidates.length; i++) {
       const c = candidates[i]
       if (applyCaps) {
-        if (c.lod === 1 && stats.ring1 >= stats.caps[1]) { stats.capped++; continue }
-        if (c.lod === 2 && stats.ring2 >= stats.caps[2]) { stats.capped++; continue }
+        // Demote over-cap walkers to the next ring instead of popping them out of existence (#381).
+        if (c.lod === 1 && stats.ring1 >= stats.caps[1]) c.lod = 2
+        if (c.lod === 2 && stats.ring2 >= stats.caps[2]) c.lod = 3
         if (c.lod === 3 && stats.ring3 >= stats.caps[3]) { stats.capped++; continue }
       }
       if (c.lod === 1) stats.ring1++

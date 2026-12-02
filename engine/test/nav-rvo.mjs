@@ -375,6 +375,59 @@ for (let i = 0; i < 16; i++) {
 }
 assert.ok(bidirCrossed >= 28, `expected >= 28/32 bidirectional doorway agents to cross (got ${bidirCrossed})`)
 
+// Local-origin RVO at SF coordinates + real nav-tile wall avoidance (flags=0) via crowd_set_origin (#381).
+core.crowd_reset()
+assert.equal(typeof core.crowd_set_origin, 'function', 'crowd_set_origin WASM export must exist')
+{
+  // (a) Local-origin heading precision at 120 Hz without world nav tiles.
+  const originX = 516416
+  const originZ = 663936
+  const lx = 50
+  const lz = 86
+  const angle = (20 * Math.PI) / 180
+  const vx = 11 * Math.cos(angle)
+  const vz = 11 * Math.sin(angle)
+  const stepDt = 1 / 120
+  core.crowd_set_origin(originX, originZ)
+  core.crowd_set_agent(0, lx, 10, lz, vx, vz, vx, vz, 3.0, 20.0, CROWD_FLAG_IGNORE_WORLD)
+  for (let s = 0; s < 120; s++) core.crowd_step(1, stepDt, 1.5)
+  soa = new Float32Array(core.memory.buffer, core.crowd_agents_ptr(), MAX_AGENTS * 10)
+  const dx = soa[FIELD_POS_X * MAX_AGENTS] - lx
+  const dz = soa[FIELD_POS_Z * MAX_AGENTS] - lz
+  assert.ok(
+    Math.abs(dx - vx) < 1e-2 && Math.abs(dz - vz) < 1e-2,
+    `crowd_set_origin walk drifted: (${dx.toFixed(4)}, ${dz.toFixed(4)}) vs (${vx.toFixed(4)}, ${vz.toFixed(4)})`,
+  )
+
+  // (b) Real nav-tile wall avoidance with flags=0 under a non-zero local origin (fails if crowd_set_origin is a no-op).
+  core.world_forget()
+  const wallBase = core.ground_at(bx, bz)
+  const wallX = bx + 12
+  const wallRuns = []
+  for (let y = wallBase; y <= wallBase + 24; y++) {
+    for (let z = bz - 28; z <= bz + 28; z++) {
+      wallRuns.push([wallX, wallX + 8, y, z, BRICK])
+    }
+  }
+  applyRuns(wallRuns)
+  core.nav_bake_area(bx, bz, 1, 16)
+  const locOx = Math.floor(bx / 64) * 64
+  const locOz = Math.floor(bz / 64) * 64
+  const startLx = bx - locOx
+  const startLz = bz - locOz
+  const wallLx = wallX - locOx
+  core.crowd_reset()
+  core.crowd_set_origin(locOx, locOz)
+  core.crowd_set_agent(0, startLx, wallBase + 1, startLz, 16.0, 0, 16.0, 0, 3.0, 18.0, 0)
+  for (let s = 0; s < 30; s++) core.crowd_step(1, 0.05, 1.5)
+  soa = new Float32Array(core.memory.buffer, core.crowd_agents_ptr(), MAX_AGENTS * 10)
+  const finalLx = soa[FIELD_POS_X * MAX_AGENTS]
+  assert.ok(
+    finalLx < wallLx - 0.5,
+    `crowd_set_origin(${locOx}, ${locOz}) nav-tile wall failed to stop agent: finalLx=${finalLx.toFixed(2)} >= wallLx-0.5=${(wallLx - 0.5).toFixed(2)}`,
+  )
+}
+
 console.log(
   `nav-rvo wasm ok: tile_rebake=${singleRebakeMs.toFixed(3)} ms (ring_avg=${avgRebakeMs.toFixed(3)} ms), ` +
     `path_crater=${pathCraterMs.toFixed(3)} ms (${craterPathLen} wps), path_bridge=${pathBridgeMs.toFixed(3)} ms (${bridgePathLen} wps), ` +

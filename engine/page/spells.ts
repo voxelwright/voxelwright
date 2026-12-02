@@ -112,6 +112,8 @@ export interface Caster {
   cast(spell: Spell, target: Target | null, view: View): string | null
   /** Once a frame: what is in flight. */
   step(dt: number): void
+  /** Empties any spells still in flight (e.g. on Reset world). */
+  clear(): void
   /** How many spells are on their way. */
   readonly flying: number
   /** What was cast, for the checks: the spell, how many cells it changed and in how many rows. */
@@ -199,6 +201,9 @@ export function caster(does: Does): Caster {
         }
       }
       return null
+    },
+    clear() {
+      flights.length = 0
     },
     step(dt) {
       for (let i = flights.length - 1; i >= 0; i--) {

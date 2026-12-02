@@ -3209,47 +3209,125 @@ impl Body {
         ([q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32], q)
     }
 
-    /// The first solid cell of the body met going from `world` (on or outside its box) the way `dir` points: the
-    /// cell, its kind and its middle (counted as the body's place is). Marched cell by cell through the box.
-    fn first_cell_along(&self, world: V, dir: V) -> Option<([i32; 3], Kind, V)> {
-        let d = back(self.rot, dir);
-        let len = dot(d, d).sqrt();
-        if !(len > 1e-6) {
+    /// Marches a ray `(origin, dir)` (in `Origin`-relative cells, with unit `dir`) through this body's local voxel
+    /// grid over `[t_min, t_max]`. Returns `(t, cell, kind, world_normal)` for the first solid cell hit, or `None`
+    /// when the ray passes only through empty cells (such as a bored tunnel or carved cavity, #356).
+    fn ray_cell(&self, origin: V, dir: V, t_min: f32, t_max: f32) -> Option<(f32, [i32; 3], Kind, V)> {
+        if self.count == 0 || self.size[0] == 0 || self.size[1] == 0 || self.size[2] == 0 {
             return None;
         }
-        let d = scale(d, 1.0 / len);
-        // (from a little before where it met the box: on its face, it is on the cell's edge)
-        let q = sub(add(back(self.rot, sub(world, self.pos)), self.com), scale(d, 0.01));
-        let mut c = [q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32];
-        let mut step = [0i32; 3];
-        let (mut next, mut each) = ([f32::INFINITY; 3], [f32::INFINITY; 3]);
+        let d_raw = back(self.rot, dir);
+        let d_len2 = dot(d_raw, d_raw);
+        if !(d_len2 > 1e-12) || !d_len2.is_finite() {
+            return None;
+        }
+        let rd = scale(d_raw, 1.0 / d_len2.sqrt());
+        let ro = add(back(self.rot, sub(origin, self.pos)), self.com);
+        if !ro[0].is_finite() || !ro[1].is_finite() || !ro[2].is_finite() {
+            return None;
+        }
+
+        // Slab intersection against the body's local grid box [0, size].
+        let mut t_enter = f32::NEG_INFINITY;
+        let mut t_exit = t_max;
+        let mut enter_n = [0.0f32; 3];
         for a in 0..3 {
-            if d[a] > 1e-7 {
-                step[a] = 1;
-                next[a] = (c[a] as f32 + 1.0 - q[a]) / d[a];
-                each[a] = 1.0 / d[a];
-            } else if d[a] < -1e-7 {
-                step[a] = -1;
-                next[a] = (q[a] - c[a] as f32) / -d[a];
-                each[a] = -1.0 / d[a];
+            let hi = self.size[a] as f32;
+            if rd[a].abs() < 1e-12 {
+                if ro[a] < 0.0 || ro[a] > hi {
+                    return None;
+                }
+            } else {
+                let inv = 1.0 / rd[a];
+                let mut t0 = -ro[a] * inv;
+                let mut t1 = (hi - ro[a]) * inv;
+                let mut n_sign = -1.0f32;
+                if t0 > t1 {
+                    core::mem::swap(&mut t0, &mut t1);
+                    n_sign = 1.0;
+                }
+                if t0 > t_enter {
+                    t_enter = t0;
+                    enter_n = [0.0; 3];
+                    enter_n[a] = n_sign;
+                }
+                if t1 < t_exit {
+                    t_exit = t1;
+                }
+                if t_enter > t_exit {
+                    return None;
+                }
             }
         }
-        let inside = |c: [i32; 3]| (0..3).all(|a| c[a] >= 0 && (c[a] as usize) < self.size[a]);
-        let mut entered = false;
-        for _ in 0..(self.size[0] + self.size[1] + self.size[2] + 4) {
-            if inside(c) {
-                entered = true;
-                let k = self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)];
-                if k != 0 {
-                    let middle = add(self.pos, turn(self.rot, sub([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5], self.com)));
-                    return Some((c, k, middle));
-                }
-            } else if entered {
+        if t_exit <= t_min || t_enter > t_max {
+            return None;
+        }
+
+        let (t_start, mut hit_n) = if t_enter >= t_min {
+            (t_enter, enter_n)
+        } else {
+            let (ax, ay, az) = (rd[0].abs(), rd[1].abs(), rd[2].abs());
+            let n = if ax >= ay && ax >= az {
+                [if rd[0] >= 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0]
+            } else if ay >= az {
+                [0.0, if rd[1] >= 0.0 { -1.0 } else { 1.0 }, 0.0]
+            } else {
+                [0.0, 0.0, if rd[2] >= 0.0 { -1.0 } else { 1.0 }]
+            };
+            (t_min, n)
+        };
+        let t_end = t_exit.min(t_max);
+        let p = add(ro, scale(rd, t_start));
+
+        let mut c = [0i32; 3];
+        let mut step = [0i32; 3];
+        let mut next = [f32::INFINITY; 3];
+        let mut each = [f32::INFINITY; 3];
+        for a in 0..3 {
+            let max_c = self.size[a] as i32 - 1;
+            let ci = (p[a].floor() as i32).clamp(0, max_c);
+            c[a] = ci;
+            if rd[a] > 1e-12 {
+                let inv = 1.0 / rd[a];
+                step[a] = 1;
+                next[a] = t_start + ((ci as f32 + 1.0) - p[a]) * inv;
+                each[a] = inv;
+            } else if rd[a] < -1e-12 {
+                let inv = 1.0 / rd[a];
+                step[a] = -1;
+                next[a] = t_start + (ci as f32 - p[a]) * inv;
+                each[a] = -inv;
+            }
+        }
+
+        let mut t_cur = t_start;
+        let max_steps = self.size[0] + self.size[1] + self.size[2] + 4;
+        for _ in 0..max_steps {
+            let k = self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)];
+            if k != 0 {
+                let wn = turn(self.rot, hit_n);
+                let wl = dot(wn, wn).sqrt();
+                let world_n = if wl > 1e-6 { scale(wn, 1.0 / wl) } else { scale(dir, -1.0) };
+                return Some((t_cur.max(t_min), c, k, world_n));
+            }
+            let a = if next[0] <= next[1] && next[0] <= next[2] {
+                0
+            } else if next[1] <= next[2] {
+                1
+            } else {
+                2
+            };
+            t_cur = next[a];
+            if t_cur > t_end {
                 return None;
             }
-            let a = if next[0] <= next[1] && next[0] <= next[2] { 0 } else if next[1] <= next[2] { 1 } else { 2 };
             c[a] += step[a];
+            if c[a] < 0 || (c[a] as usize) >= self.size[a] {
+                return None;
+            }
             next[a] += each[a];
+            hit_n = [0.0; 3];
+            hit_n[a] = -step[a] as f32;
         }
         None
     }
@@ -4607,8 +4685,30 @@ impl Bodies {
         power: f32,
         dt: f32,
     ) -> u32 {
+        #[derive(Default)]
+        struct BeamScratch {
+            targets: Vec<crate::beams::BeamTarget>,
+            body_indices: Vec<usize>,
+            ignite_cells: Vec<[i32; 3]>,
+            melted_runs: Vec<Run>,
+            dyn_burns: Vec<(u32, [f32; 3], [f32; 3], f32, f32, Option<[i32; 3]>)>,
+        }
+        thread_local! {
+            static BEAM_SCRATCH: std::cell::Cell<BeamScratch> = const {
+                std::cell::Cell::new(BeamScratch {
+                    targets: Vec::new(),
+                    body_indices: Vec::new(),
+                    ignite_cells: Vec::new(),
+                    melted_runs: Vec::new(),
+                    dyn_burns: Vec::new(),
+                })
+            };
+        }
+
+        self.last_beam.segments.clear();
+        self.last_beam.events.clear();
+        self.last_beam.glows.clear();
         if !dt.is_finite() || dt < 0.0 {
-            self.last_beam = Default::default();
             return 0;
         }
         // A beam is traced in the world's own cells (`Origin`): what it may meet is told to it there, and where it
@@ -4622,9 +4722,14 @@ impl Bodies {
             max_bounces: crate::beams::MAX_BOUNCES,
             color: 0xFF3322,
         };
-        let mut targets: Vec<crate::beams::BeamTarget> =
-            Vec::with_capacity(self.list.len() + self.ragdolls.len() * crate::ragdoll::BONE_COUNT);
-        for b in &self.list {
+        let mut scratch = BEAM_SCRATCH.with(|s| s.take());
+        scratch.targets.clear();
+        scratch.body_indices.clear();
+        scratch.ignite_cells.clear();
+        scratch.melted_runs.clear();
+        scratch.dyn_burns.clear();
+
+        for (idx, b) in self.list.iter().enumerate() {
             // Not a person's own body, nor whoever it stands for: they are not cut as cells are (#332).
             if b.live.as_ref().is_some_and(|l| l.ghost || l.figure) || b.count == 0 {
                 continue;
@@ -4632,14 +4737,11 @@ impl Bodies {
             let half = [b.size[0] as f32 * 0.5, b.size[1] as f32 * 0.5, b.size[2] as f32 * 0.5];
             let local_mid = [half[0] - b.com[0], half[1] - b.com[1], half[2] - b.com[2]];
             let center = add(b.pos, turn(b.rot, local_mid));
-            let rep_kind = b
-                .cells
-                .iter()
-                .copied()
-                .find(|&k| k & crate::kinds::POLISHED != 0)
-                .unwrap_or_else(|| crate::kinds::kind(b.stuff, crate::kinds::OWN));
-            targets.push(crate::beams::BeamTarget::obb(b.id, o.told(center), half, b.rot, rep_kind));
+            let rep_kind = crate::kinds::kind(b.stuff, crate::kinds::OWN);
+            scratch.targets.push(crate::beams::BeamTarget::obb(b.id, o.told(center), half, b.rot, rep_kind));
+            scratch.body_indices.push(idx);
         }
+        let body_target_count = scratch.body_indices.len();
         for r in &self.ragdolls {
             for bone in crate::ragdoll::BoneId::ALL {
                 if r.ragdoll.is_missing(bone) {
@@ -4647,7 +4749,7 @@ impl Bodies {
                 }
                 let bs = &r.ragdoll.bones[bone.index()];
                 let (a, b_end) = bs.capsule_endpoints();
-                targets.push(crate::beams::BeamTarget::capsule(
+                scratch.targets.push(crate::beams::BeamTarget::capsule(
                     encode_ragdoll_target(r.id, bone),
                     o.told(a),
                     o.told(b_end),
@@ -4655,20 +4757,38 @@ impl Bodies {
                 ));
             }
         }
-        let result = {
-            let (beams, ground) = (&mut self.beams, &mut self.ground);
-            beams.fire_step(&spec, dt, |[x, y, z]| ground.kind(x, y, z), &targets)
-        };
-        let mut ignite_cells: Vec<[i32; 3]> = Vec::new();
-        let mut melted_runs: Vec<Run> = Vec::new();
-        let mut dyn_burns: Vec<(u32, [f32; 3], [f32; 3], [f32; 3], f32, f32)> = Vec::new();
-        for ev in &result.events {
-            match *ev {
+        {
+            let (beams, ground, list, last_beam) = (&mut self.beams, &mut self.ground, &self.list, &mut self.last_beam);
+            let body_indices = &scratch.body_indices;
+            beams.fire_step_into_refined(
+                &spec,
+                dt,
+                |[x, y, z]| ground.kind(x, y, z),
+                &scratch.targets,
+                |target_idx, target, ray_origin, ray_dir, t_min, t_proxy, normal_proxy, t_max| {
+                    if target_idx < body_target_count {
+                        let b = &list[body_indices[target_idx]];
+                        let (t, cell, kind, normal) = b.ray_cell(o.heard(ray_origin), ray_dir, t_min, t_max)?;
+                        Some(crate::beams::RefinedHit { t, normal, kind, cell: Some(cell) })
+                    } else {
+                        Some(crate::beams::RefinedHit {
+                            t: t_proxy,
+                            normal: normal_proxy,
+                            kind: target.kind,
+                            cell: None,
+                        })
+                    }
+                },
+                last_beam,
+            );
+        }
+        for i in 0..self.last_beam.events.len() {
+            match self.last_beam.events[i] {
                 crate::beams::BeamEvent::IgniteVoxel { cell } => {
-                    ignite_cells.push(cell);
+                    scratch.ignite_cells.push(cell);
                 }
                 crate::beams::BeamEvent::MeltedVoxel { cell, kind } => {
-                    melted_runs.push(Run { x0: cell[0], x1: cell[0] + 1, y: cell[1], z: cell[2], kind: 0 });
+                    scratch.melted_runs.push(Run { x0: cell[0], x1: cell[0] + 1, y: cell[1], z: cell[2], kind: 0 });
                     self.record(
                         DUST,
                         &[
@@ -4680,21 +4800,29 @@ impl Bodies {
                         ],
                     );
                 }
-                crate::beams::BeamEvent::DynamicBurn { body_id, pos, normal, dir, energy_delta, sever_power } => {
-                    dyn_burns.push((body_id, o.heard(pos), normal, dir, energy_delta, sever_power));
+                crate::beams::BeamEvent::DynamicBurn { body_id, pos, normal, energy_delta, sever_power, cell, .. } => {
+                    // Convert body-local cell to `born`-anchored coordinates before any carve in this step can crop `born`.
+                    let born_cell = cell.and_then(|c| {
+                        self.list
+                            .iter()
+                            .find(|b| b.id == body_id)
+                            .map(|b| [b.born[0] + c[0], b.born[1] + c[1], b.born[2] + c[2]])
+                    });
+                    scratch.dyn_burns.push((body_id, o.heard(pos), normal, energy_delta, sever_power, born_cell));
                 }
                 crate::beams::BeamEvent::MirrorBounce { .. } => {}
             }
         }
-        if !melted_runs.is_empty() {
-            self.change(melted_runs);
+        if !scratch.melted_runs.is_empty() {
+            let runs = core::mem::take(&mut scratch.melted_runs);
+            self.change(runs);
         }
-        if !ignite_cells.is_empty() {
-            self.ignite_ground_cells(&ignite_cells);
+        if !scratch.ignite_cells.is_empty() {
+            self.ignite_ground_cells(&scratch.ignite_cells);
         }
         // A frame's share of the beam is little; held on one place of a body or one limb it adds up, and cools as a
         // wall's cells do (`BeamSystem::targets`), so a beam cuts a crate or a limb at any frame rate (#334).
-        for (body_id, pos, normal, dir, energy_delta, sever_power) in dyn_burns {
+        for &(body_id, pos, normal, energy_delta, sever_power, born_cell) in &scratch.dyn_burns {
             if let Some((rid, bone)) = decode_ragdoll_target(body_id) {
                 // Half a cell in from where it meets the limb's surface.
                 let pos = sub(pos, scale(normal, 0.5));
@@ -4706,15 +4834,32 @@ impl Bodies {
                     }
                 }
             } else if let Some(idx) = self.list.iter().position(|b| b.id == body_id) {
-                // The beam met the body's box: what it heats is the first of its cells along the beam from there, so a
-                // hole bores on once the cell at its mouth has gone (#334). Through the box and none met, nothing.
-                let Some((cell, cell_kind, middle)) = self.list[idx].first_cell_along(pos, dir) else { continue };
-                let (stuff, born) = (self.list[idx].stuff, self.list[idx].born);
+                let Some(at) = born_cell else { continue };
+                let (cell, cell_kind, middle, stuff) = {
+                    let b = &self.list[idx];
+                    let c = [at[0] - b.born[0], at[1] - b.born[1], at[2] - b.born[2]];
+                    if c[0] < 0
+                        || c[1] < 0
+                        || c[2] < 0
+                        || (c[0] as usize) >= b.size[0]
+                        || (c[1] as usize) >= b.size[1]
+                        || (c[2] as usize) >= b.size[2]
+                    {
+                        continue;
+                    }
+                    let k = b.cells[b.at(c[0] as usize, c[1] as usize, c[2] as usize)];
+                    if k == 0 {
+                        continue;
+                    }
+                    let middle = add(
+                        b.pos,
+                        turn(b.rot, sub([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5], b.com)),
+                    );
+                    (c, k, middle, b.stuff)
+                };
                 if burns(material(cell_kind)).0 != 0 && energy_delta > 0.0 {
                     self.fire.ignite_body(body_id, [cell[0] as usize, cell[1] as usize, cell[2] as usize], cell_kind);
                 }
-                // Kept by where the cell was made (`born`), which a carve's cropping does not move.
-                let at = [born[0] + cell[0], born[1] + cell[1], born[2] + cell[2]];
                 let melts = crate::beams::melt_threshold(stuff);
                 if self.beams.heat_target(body_id, at, energy_delta, melts) >= melts {
                     self.beams.forget_target(body_id, at);
@@ -4722,9 +4867,8 @@ impl Bodies {
                 }
             }
         }
-        let segs = result.segments.len() as u32;
-        self.last_beam = result;
-        segs
+        BEAM_SCRATCH.with(|s| s.set(scratch));
+        self.last_beam.segments.len() as u32
     }
 
     pub(crate) fn record(&mut self, tag: u32, words: &[u32]) {
@@ -12643,6 +12787,113 @@ mod tests {
             let left: usize = bodies.list.iter().map(|b| b.count).sum();
             assert!(left >= 64 - 4 - 8, "at {hz} Hz it bored a hole, not a trench: {left} cells left");
         }
+    }
+
+    #[test]
+    fn a_beam_passes_through_a_bored_crate_and_melts_the_wall_behind_it() {
+        // #356: once a laser has bored a 1-cell tunnel through a body, the body's OBB still ended the ray at its
+        // outer face with a glow in empty air, leaving a wall behind the tunnel untouched.
+        let ground = city::ground(X, Z);
+        let brick = kind(BRICK, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [4, 4, 4], brick, [X, ground + 40, Z]);
+        // Bore a 1-cell tunnel along row y = 1, z = 1 through the 4x4x4 crate without shrinking its box.
+        {
+            let b = &mut bodies.list[0];
+            for cx in 0..4 {
+                let idx = b.at(cx, 1, 1);
+                b.cells[idx] = 0;
+                b.count -= 1;
+            }
+        }
+        // Brick wall 6 cells behind the crate (crate spans X..X+4, wall starts at X+10).
+        let (y, z) = (ground + 41, Z + 1);
+        let wall_runs: Vec<Run> = (-2..=2)
+            .flat_map(|dy| (-2..=2).map(move |dz| Run { x0: X + 10, x1: X + 12, y: y + dy, z: z + dz, kind: brick }))
+            .collect();
+        bodies.ground.push(Edit::Runs(wall_runs), false, None);
+
+        let from = [(X - 20) as f32, y as f32 + 0.5, z as f32 + 0.5];
+        let dt = 1.0 / 60.0;
+        bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, dt);
+        let end_x = bodies.last_beam.segments.iter().map(|s| s.end[0]).fold(f32::MIN, f32::max);
+        assert!(
+            end_x >= (X + 10) as f32 - 0.1,
+            "beam must pass through the crate's tunnel to the wall at x={}, stopped at x={end_x:.2}",
+            X + 10
+        );
+        assert!(
+            !bodies.last_beam.glows.iter().any(|g| (g.pos[0] - X as f32).abs() < 0.5),
+            "must not emit a glow in empty air at the crate's tunnel mouth"
+        );
+
+        // Hold for 4 s total (240 steps at 60 Hz) as in #356's probe: the wall cell behind the tunnel must melt.
+        for _ in 1..240 {
+            bodies.beams.cool(dt);
+            bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, dt);
+        }
+        assert_eq!(
+            bodies.ground.kind(X + 10, y, z),
+            0,
+            "4 s of beam through the bored crate must melt the wall cell at x={} behind it",
+            X + 10
+        );
+        assert_eq!(bodies.list[0].count, 60, "tunnel cells remain clear and the crate's remaining 60 cells stay intact");
+    }
+
+    #[test]
+    fn a_beam_through_a_cavity_stops_at_a_solid_cell_inside_the_box() {
+        // #356: a beam entering a carved cavity must stop at the first solid cell inside the body (not at the
+        // outer OBB face, and not passing through to a wall behind it) until it bores all the way through.
+        let ground = city::ground(X, Z);
+        let brick = kind(BRICK, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [4, 4, 4], brick, [X, ground + 40, Z]);
+        // Carve only the front two cells of row y = 1, z = 1; cells x = 2, 3 remain solid.
+        {
+            let b = &mut bodies.list[0];
+            for cx in 0..2 {
+                let idx = b.at(cx, 1, 1);
+                b.cells[idx] = 0;
+                b.count -= 1;
+            }
+        }
+        let (y, z) = (ground + 41, Z + 1);
+        let wall_runs: Vec<Run> = (-2..=2)
+            .flat_map(|dy| (-2..=2).map(move |dz| Run { x0: X + 10, x1: X + 12, y: y + dy, z: z + dz, kind: brick }))
+            .collect();
+        bodies.ground.push(Edit::Runs(wall_runs), false, None);
+
+        let from = [(X - 20) as f32, y as f32 + 0.5, z as f32 + 0.5];
+        let dt = 1.0 / 60.0;
+        bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, dt);
+
+        let end_x = bodies.last_beam.segments.iter().map(|s| s.end[0]).fold(f32::MIN, f32::max);
+        assert!(
+            (end_x - (X + 2) as f32).abs() < 0.1,
+            "beam must stop at solid cell x={} inside the cavity, got x={end_x:.2}",
+            X + 2
+        );
+        assert!(
+            bodies.last_beam.glows.iter().any(|g| (g.pos[0] - (X + 2) as f32).abs() < 0.5),
+            "glow must sit on the solid cell inside the cavity, not at the empty box face"
+        );
+        assert!(bodies.beams.thermal.is_empty(), "wall behind the solid cell must stay cold");
+        assert!(
+            bodies.beams.targets.keys().any(|(id, c)| *id == 1 && *c == [X + 2, y, z]),
+            "solid cell [2, 1, 1] inside the box must receive heat"
+        );
+
+        // Continue firing for 4 s: the remaining two solid cells bore through and then the wall behind melts.
+        for _ in 1..240 {
+            bodies.beams.cool(dt);
+            bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, dt);
+        }
+        assert_eq!(
+            bodies.ground.kind(X + 10, y, z),
+            0,
+            "once the last solid cells bore through, the beam must reach and melt the wall behind"
+        );
     }
 
     #[test]

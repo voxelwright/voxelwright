@@ -461,7 +461,10 @@ export interface Camera {
   tanHalf: number
 }
 export function camera(eye: V3, target: V3, fovY = 60): Camera {
-  const forward = unit(sub(target, eye)), right = unit(cross(forward, [0, 1, 0])), up = cross(right, forward)
+  const forward = unit(sub(target, eye))
+  const refUp: V3 = Math.abs(forward[1]) > 0.999 ? [0, 0, -1] : [0, 1, 0]
+  const right = unit(cross(forward, refUp))
+  const up = cross(right, forward)
   return { eye, forward, right, up, tanHalf: Math.tan((fovY * Math.PI) / 360) }
 }
 /** World to clip space, 16 numbers column by column, depth 0 (near) to 1 (far). */

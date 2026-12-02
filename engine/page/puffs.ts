@@ -376,6 +376,8 @@ export interface Puffs {
   setClock(t: number): void
   /** Drops blasts, flame sites and puffs born after `t` seconds (called when Time Rewind lets go). */
   pruneAfter(t: number): void
+  /** Clears all live puffs, explosion billows, flame sites and smoke-grid density (e.g. on reset or realm leave). */
+  clear(): void
   /** Sets the current world time-scale (0 when frozen, < 1 in slow motion) so spawners called with raw frame dt scale cleanly. */
   setRate(rate: number): void
   /** Current simulation clock in seconds. */
@@ -626,6 +628,21 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
       dirty = true
       syncPuffs(billowsInst.clock, false)
+    },
+    clear() {
+      span.fill(0)
+      life.fill(0)
+      live = 0
+      next = 0
+      lasting = 0
+      smokeAcc = 0
+      dirty = false
+      evaluatedClock = billowsInst.clock
+      billowsInst.clear()
+      if (grid) {
+        grid.clear()
+        if (grid.isInitialized) gridSolidsStale = true
+      }
     },
     setRate(r) {
       worldRate = Number.isFinite(r) && r > 0 ? r : 0
