@@ -897,6 +897,10 @@ impl Skybridge {
 pub fn room(bytes: usize) -> *mut u8 {
     ROOM.with_borrow_mut(|r| {
         r.clear();
+        // Reserve exact capacity so 1.3-2.1 MiB Bay tiles never trigger Vec::resize 2x doubling and stay reusable (#544).
+        if r.capacity() < bytes {
+            r.reserve_exact(bytes);
+        }
         r.resize(bytes, 0);
         r.as_mut_ptr()
     })
@@ -906,9 +910,9 @@ pub fn room(bytes: usize) -> *mut u8 {
 pub fn load() -> i32 {
     let mut bytes = ROOM.with_borrow_mut(std::mem::take);
     let pack = read(&bytes);
-    // Keep up to 2 MiB of reusable staging capacity in ROOM to prevent per-tile dlmalloc churn (#541);
-    // oversized buffers are dropped immediately.
-    if bytes.capacity() <= 2 << 20 {
+    // Keep up to 4 MiB of reusable staging capacity in ROOM so every 1.7-2.2 MiB L0 Bay tile reuses one contiguous
+    // slot instead of handing a 2 MiB block to dlmalloc to fragment with NavTile/Ground allocations (#541, #544).
+    if bytes.capacity() <= 4 << 20 {
         bytes.clear();
         ROOM.with_borrow_mut(|r| {
             if r.capacity() < bytes.capacity() {

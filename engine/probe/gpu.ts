@@ -264,6 +264,56 @@ export function pushGpuFault(
   return true
 }
 
+/**
+ * Safely maps and reads a `u64` GPU timestamp staging buffer, guarding against WebKit/Safari throwing
+ * synchronously inside `getMappedRange()` when the device is lost or an IPC stream wait times out (#431).
+ * Suppresses duplicate errors on device loss (`gpu.onLost` reports loss once) while surfacing genuine live-device
+ * faults and always releasing `busy` state via `onDone` so frame timing recovers cleanly.
+ */
+export function readMappedTimestampBuffer(opts: {
+  buffer: Pick<GPUBuffer, 'mapAsync' | 'getMappedRange' | 'unmap'>
+  device: Pick<GPUDevice, 'lost'>
+  isLost: () => boolean
+  faults: string[]
+  onWords: (words: BigUint64Array) => void
+  onDone: () => void
+  lostGraceMs?: number
+}): Promise<void> {
+  const { buffer, device, isLost, faults, onWords, onDone, lostGraceMs = 250 } = opts
+  const readMode = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1
+  const handleError = (stage: 'mapAsync' | 'getMappedRange', err: unknown) => {
+    if (isLost()) return
+    void Promise.race([
+      device.lost.then(() => true),
+      new Promise<boolean>((r) => setTimeout(() => r(false), lostGraceMs)),
+    ]).then((wasLost) => {
+      if (!wasLost && !isLost()) {
+        if (stage === 'getMappedRange') { try { buffer.unmap() } catch { /* already unmapped */ } }
+        onDone()
+        faults.push(`clock ${stage}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    })
+  }
+  return buffer.mapAsync(readMode).then(() => {
+    if (isLost()) {
+      try { buffer.unmap() } catch { /* already unmapped */ }
+      return
+    }
+    let words: BigUint64Array
+    try {
+      words = new BigUint64Array(buffer.getMappedRange().slice(0))
+      buffer.unmap()
+    } catch (err) {
+      handleError('getMappedRange', err)
+      return
+    }
+    onDone()
+    onWords(words)
+  }, (err) => {
+    handleError('mapAsync', err)
+  })
+}
+
 export async function openGpu(): Promise<Gpu> {
   if (!navigator.gpu) throw new Error('this browser has no WebGPU')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })

@@ -111,7 +111,7 @@ const gpu = said.find((s) => 'gpu' in s)
 check(!!gpu?.gpu, `WebGPU in WebKit (${gpu?.ua ?? 'no word from the page'})`)
 check(!!report?.done, report?.done ? `the realm drew in WebKit: park shown ${report.load.near} ms, whole ${report.load.whole} ms (on localhost)` : `the realm did not finish in WebKit: ${report?.error ?? 'no answer in 10 minutes'}`)
 if (report?.done) {
-  for (const [where, f] of Object.entries(report.frames)) check(f.p50 <= 34, `${where}: p50 ${f.p50} ms, p99 ${f.p99} ms at scale ${f.scale}, march ${f.marchMs} ms (bound 30 fps)`)
+  for (const [where, f] of Object.entries(report.frames)) check(f.frames > 0 && Number.isFinite(f.p50) && f.p50 <= 34, `${where}: ${f.frames} frames, p50 ${f.p50} ms, p99 ${f.p99} ms at scale ${f.scale}, march ${f.marchMs} ms (bound 30 fps)`)
   console.log(`  memory (${report.device}): ${JSON.stringify(report.memory)}; controls ${report.controls}`)
 }
 console.log(failures.length ? `\n${failures.length} failed` : '\nall passed')

@@ -94,6 +94,7 @@ self.onmessage = (e: MessageEvent<AskMsg>) => {
       worker.postMessage({ key: data?.key, error: err instanceof Error ? err.message : String(err) })
     } finally {
       if (data?.raw) releaseBuffer(data.raw.buffer)
+      if (data?.surface instanceof Uint32Array) releaseBuffer(data.surface.buffer)
     }
   }
   if (coreReady) { run(); return }

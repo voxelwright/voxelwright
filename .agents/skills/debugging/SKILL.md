@@ -149,7 +149,10 @@ it does not apply. Case numbers point to [references/cases.md](references/cases.
     message ... that has no associated line number" (Jones), so give buffers, textures and passes labels and debug
     groups, and when hunting, wrap the suspect pass in `pushErrorScope('validation')` and pop it synchronously, never
     across an `await`. Device loss has one useful field: `reason` is `'destroyed'` or `'unknown'`; do not parse
-    the message. Chrome kills a GPU process whose driver stalls "10 seconds or so". Test loss with `device.destroy()`
+    the message. Chrome kills a GPU process whose driver stalls "10 seconds or so", and WebKit tears down `RemoteGPU`
+    (`device.lost` `reason: 'destroyed'`) when lazy Metal pipeline compilation on the serial `WebGPU work queue`
+    exceeds its 15 s IPC stream timeout (throwing synchronously from `getMappedRange()` if unguarded; use
+    `readMappedTimestampBuffer` in `engine/probe/gpu.ts`). Test loss with `device.destroy()`
     or `about:gpucrash`. *Spot:* unlabeled resources, `await` between push and pop, logic on message text.
     Recipes and our history: [references/faults.md](references/faults.md); device and timing traps: `raw-webgpu`.
 

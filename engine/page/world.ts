@@ -265,6 +265,18 @@ const ownedReachBytes = (list: readonly Edit[]): number => {
   return n
 }
 
+/** Synchronously detaches exclusively-owned `tidy()` merged edit `ArrayBuffer`s dropped from `World.reach` (#544). */
+const releaseMerged = (list: readonly Edit[] | null | undefined, keep?: Set<Edit>): void => {
+  if (!list) return
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i]
+    if (mergedEdits.has(e) && !keep?.has(e)) {
+      mergedEdits.delete(e)
+      releaseBuffer(e.words.buffer)
+    }
+  }
+}
+
 export class World {
   levels: Level[]
   pool: Pool
@@ -302,7 +314,7 @@ export class World {
     this.device = device
     this.options = options
     this.maxEditsBytes = options.maxEditsBytes ?? (TIER === 'phone' ? 3 << 20 : Infinity)
-    this.maxReachBytes = options.maxReachBytes ?? (TIER === 'phone' ? 8 << 20 : 64 << 20)
+    this.maxReachBytes = options.maxReachBytes ?? (TIER === 'phone' ? 4 << 20 : 64 << 20)
     this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (TIER === 'phone' ? 50 << 20 : Infinity)
     this.recycleCooldownMs = options.recycleCooldownMs ?? 20_000
     const { grid, levels, poolWords } = options
@@ -512,6 +524,7 @@ export class World {
    */
   swap(edits: readonly Edit[]): readonly Edit[] {
     const old = this.edits
+    for (const columns of this.reach) if (columns) for (const list of columns.values()) releaseMerged(list)
     this.edits = []
     this.editsBytes = 0
     this.reach = []
@@ -588,8 +601,10 @@ export class World {
   private setReach(levelIndex: number, key: number, list: Edit[] | null) {
     const columns = this.reach[levelIndex] ??= new Map()
     const sizes = this.reachSizes[levelIndex] ??= new Map()
+    const prevList = columns.get(key)
     const prev = sizes.get(key)
     if (prev !== undefined) { this.reachBytes -= prev; sizes.delete(key) }
+    if (prevList && prevList !== list) releaseMerged(prevList, list ? new Set(list) : undefined)
     if (list === null) {
       columns.set(key, null)
     } else {
@@ -604,6 +619,7 @@ export class World {
   private deleteReach(levelIndex: number, key: number) {
     const columns = this.reach[levelIndex]
     const sizes = this.reachSizes[levelIndex]
+    releaseMerged(columns?.get(key))
     const prev = sizes?.get(key)
     if (prev !== undefined) { this.reachBytes -= prev; sizes!.delete(key) }
     columns?.delete(key)
@@ -623,6 +639,7 @@ export class World {
         if (lvl === protectLevel && key === protectKey) continue
         const b = sizes.get(key) ?? 0
         if (b <= 0) continue
+        releaseMerged(list)
         this.reachBytes -= b
         sizes.delete(key)
         columns.set(key, null)
@@ -1034,7 +1051,8 @@ export class World {
     const rows = (e: Edit) => e.words[0] === 1 || e.words[0] === 2
     const fine = (e: Edit) => e.words[0] === 3 || e.words[0] === 4
     const nonEmpty = (e: Edit) => e.words.length > 0 && !(e.words[0] === 2 && (e.words.length < 2 || e.words[1] <= 0))
-    const merge = (edits: Edit[]) => { const m = this.options.merge(edits, lod, x0, x1, z0, z1); mergedEdits.add(m); return m }
+    const created: Edit[] = []
+    const merge = (edits: Edit[]) => { const m = this.options.merge(edits, lod, x0, x1, z0, z1); mergedEdits.add(m); created.push(m); return m }
     const MAX_MERGE_WORDS = TIER === 'phone' ? 80_000 : 160_000
     if (!reach.some(fine)) {
       // Pass 1: Size-tiered compaction of contiguous `rows` runs between compact edits (`Ball` tag 0 / `Boxes` tag 5).
@@ -1166,6 +1184,9 @@ export class World {
       if (j < reach.length) out.push(reach[j])
       i = j + 1
     }
+    const keepOut = new Set(out)
+    releaseMerged(reach, keepOut)
+    releaseMerged(created, keepOut)
     reach.length = 0
     reach.push(...out)
     // Sync tracked owned-merged byte size for this cached reach column and enforce `maxReachBytes` (#544).
