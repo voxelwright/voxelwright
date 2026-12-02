@@ -515,8 +515,26 @@ for (const file of EGG_VIDEOS) copyFileSync(join(eggOverlay, file), join(out, 's
 // ── Kept living things ──
 for (const k of realm.kept ?? []) {
   mkdirSync(dirname(join(out, 'sf', k.file)), { recursive: true })
-  const kept = spawnSync(process.execPath, [join(root, 'sf/kept.mjs'), arg('car', join(SHELF, '1cb43f52cfc96e74e974e0a7.json')), join(out, 'sf', k.file), '--name', 'Marconi 3'], { encoding: 'utf8' })
-  if (kept.status !== 0) fail(kept.stderr)
+  const releaseCar = !arg('car', null) ? join(out, 'sf', dirname(pointer.manifest), 'cars', basename(k.file)) : ''
+  if (releaseCar && existsSync(releaseCar)) {
+    const c = JSON.parse(readFileSync(releaseCar, 'utf8'))
+    const fine = (c.looks ?? []).filter((l) => l.per >= 4)
+    writeFileSync(join(out, 'sf', k.file), JSON.stringify({
+      name: c.name,
+      size: c.size,
+      body: c.body,
+      controls: c.controls ?? 'drive',
+      motor: c.motor,
+      ...(c.seats ? { seats: c.seats } : {}),
+      ...(c.eye ? { eye: c.eye } : {}),
+      ...(c.detail ? { detail: c.detail } : {}),
+      fine,
+    }))
+    console.log(`  kept ${k.file}: from release cars/${basename(k.file)} (${c.name}, ${fine.length} fine looks${c.detail ? ', detail atlas' : ''})`)
+  } else {
+    const kept = spawnSync(process.execPath, [join(root, 'sf/kept.mjs'), arg('car', join(SHELF, '1cb43f52cfc96e74e974e0a7.json')), join(out, 'sf', k.file), '--name', 'Marconi 3'], { encoding: 'utf8' })
+    if (kept.status !== 0) fail(kept.stderr)
+  }
 }
 
 // ── The shelf (#526, page/maker.ts): what came with the engine (make/kept), made in the page from its cells with no
