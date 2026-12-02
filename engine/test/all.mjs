@@ -113,6 +113,7 @@ let checks = [
   ['driven', 'node', ['test/driven.mjs'], true],
   ['fine-living', 'node', ['test/fine-living.mjs'], true],
   ['seat-view', 'node', ['test/seat-view.mjs'], true],
+  ['carplay', 'node', ['test/carplay.mjs'], true],
   ['deform', 'node', ['test/deform.mjs'], true],
   ['dents', 'node', ['test/dents.mjs'], true],
   ['car-collision-entry', 'node', ['test/car-collision-entry.mjs'], true],

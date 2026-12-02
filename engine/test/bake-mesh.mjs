@@ -244,6 +244,39 @@ try {
   assert.ok(hitGlass && !hitOpaqueBeforeGlass, `forward sightline from eye (${ex},${ey},${ez}) must hit GLASS with zero opaque backing slats (hitGlass=${hitGlass}, hitOpaque=${hitOpaqueBeforeGlass})`)
   console.log('  ok   driver eye forward sightline clears sloped windscreen with zero opaque lining backing')
 
+  // 4b. Regression check: uniform sloped-windscreen glass tint (zero alternating dark roof-step Venetian-blind slats!)
+  const midZ = d >> 1
+  let wsGlass = 0, wsUniform = 0, wsBlackStripe = 0
+  for (let y = Math.floor(h * 0.55); y < h - 3; y++) {
+    for (let z = midZ - 4; z <= midZ + 4; z++) {
+      for (let x = Math.floor(w * 0.55); x < w - 4; x++) {
+        const k = outsideKinds[(y * d + z) * w + x]
+        if ((k & 15) !== 11) continue
+        wsGlass++
+        const ci = (k >> 8) & 255
+        if (ci === 11) wsUniform++
+        if (ci === 15) wsBlackStripe++
+      }
+    }
+  }
+  assert.ok(wsGlass >= 40 && wsBlackStripe === 0 && wsUniform >= wsGlass * 0.90, `sloped windscreen glass must be uniformly tinted with zero dark roof-step stripes (wsGlass=${wsGlass}, uniform=${wsUniform}, blackStripes=${wsBlackStripe})`)
+  // Regression check: zero uncolored bake.rs placeholder voxels (MAT_STEEL | (5 << 8) = 1420) left on mirror undersides or seams!
+  let placeholderLeft = 0
+  for (let i = 0; i < outsideKinds.length; i++) if (outsideKinds[i] === (12 | (5 << 8))) placeholderLeft++
+  assert.equal(placeholderLeft, 0, `zero uncolored bake.rs placeholder cells (1420) may survive rebase (found ${placeholderLeft})`)
+
+  // 4c. Regression check: per=8 interior cabin carries analytical smooth `surface` for steering wheel & display
+  const cabinLook = record.looks[1]
+  assert.ok(typeof cabinLook.surface === 'string' && cabinLook.surface.length > 50, 'cabin look[1] carries analytical smooth surface')
+  const decodedCabSurf = decodeSurface(cabinLook.surface)
+  assert.ok(decodedCabSurf && decodedCabSurf.length >= 1000, `cabin surface has smooth hero corners (${decodedCabSurf?.length / 2})`)
+  assert.equal(encodeSurface(decodedCabSurf), cabinLook.surface, 'cabin surface base64 round-trip is bit-exact')
+  const [cw, ch, cd] = cabinLook.size
+  const cabinKinds = unrun(cabinLook.runs, cabinLook.palette, cw * ch * cd)
+  const cabMeshed = wasmFacesWithSmooth(cabinKinds, cabinLook.size, 5, decodedCabSurf)
+  assert.ok(cabMeshed && cabMeshed.faces.length > 0 && cabMeshed.smooth.length === cabMeshed.faces.length * 2, 'cabin baked surface meshes cleanly in Wasm')
+  console.log(`  ok   uniform windscreen tint (${wsUniform}/${wsGlass}, 0 dark stripes) and cabin smooth surface (${decodedCabSurf.length / 2} corners)`)
+
   // 5. Detail atlas contract: alpha=0 on painted doors, crimson brake lamps, white repaint preservation
   assert.ok(record.detail?.png, 'detail atlas PNG attached')
   const atlas = readPng(Buffer.from(record.detail.png, 'base64'))
