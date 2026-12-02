@@ -203,7 +203,7 @@ pub(crate) mod probe420 {
     #[derive(Clone, Debug, Default)]
     pub struct Rest { pub id: u32, pub count: usize, pub stuff: u8, pub age: f32, pub born: [i32; 3], pub lo: [i32; 3], pub hi: [i32; 3], pub faces: Faces, pub hold: (bool, bool, bool), pub still: f32, pub dust: bool, pub square: bool, pub sat: Option<usize>, pub poured: bool, pub put: usize, pub put_in: usize, pub tilt: f32, pub t: f64, pub brittle: f32 }
     #[derive(Default)]
-    pub struct Log { pub on: bool, pub faces: std::collections::HashMap<u32, Faces>, pub rests: Vec<Rest>, pub region: Option<([i32; 3], [i32; 3])>, pub trace: Vec<u32>, pub lines: Vec<String>, pub births: Vec<String>, pub t: f64, pub deep_eases: u32, pub lift: f32, pub owner: Vec<u16> }
+    pub struct Log { pub on: bool, pub faces: std::collections::HashMap<u32, Faces>, pub rests: Vec<Rest>, pub region: Option<([i32; 3], [i32; 3])>, pub trace: Vec<u32>, pub lines: Vec<String>, pub births: Vec<String>, pub t: f64, pub deep_eases: u32, pub lift: f32, pub owner: Vec<u16>, pub dusted: usize, pub rebodied: usize, pub peak: usize }
     thread_local! { pub static LOG: RefCell<Log> = RefCell::new(Log::default()); }
 }
 
@@ -7629,6 +7629,7 @@ impl Bodies {
                 return;
             }
             log.t += h as f64;
+            log.peak = log.peak.max(self.list.len());
             log.faces.clear();
             for t in &self.touches {
                 if t.b == NONE {
@@ -8618,6 +8619,8 @@ impl Bodies {
             if sits[k] || cells.len() < 4 {
                 continue;
             }
+            #[cfg(test)]
+            probe420::LOG.with(|log| { let mut log = log.borrow_mut(); if self.list.len() >= body_cap { log.dusted += cells.len() } else { log.rebodied += cells.len() } });
             if self.list.len() >= body_cap {
                 let c = cells[0];
                 self.record(DUST, &[(c[0] as f32).to_bits(), (c[1] as f32).to_bits(), (c[2] as f32).to_bits(), kinds[at(c[0], c[1], c[2])] as u32, cells.len() as u32]);
@@ -10355,6 +10358,10 @@ mod tests {
         assert!(landings >= 6, "the ball landed and left again {landings} times");
         // What a start a thousandth of a cell off along the way it is thrown comes to, at one origin.
         let hair = apart(free, scene(None, false, [0.0, 0.0, 1e-3]).0).min(apart(free, scene(None, false, [0.0, 0.0, -1e-3]).0));
+        if std::env::var("PROBE_NUDGE").is_ok() {
+            let by = |n: f32| apart(free, scene(None, false, [0.0, 0.0, n]).0);
+            eprintln!("NUDGE: 1e-3 {:.4} / {:.4}; 1e-4 {:.4} / {:.4}; 1e-5 {:.4} / {:.4}; origin 64 off {:.4}, 500 off {:.4}, 700 off {:.4}, hopping {:.4}", by(1e-3), by(-1e-3), by(1e-4), by(-1e-4), by(1e-5), by(-1e-5), apart(free, scene(Some([X + 64, Z + 64]), false, [0.0; 3]).0), apart(free, scene(Some([X + 300, Z - 400]), false, [0.0; 3]).0), apart(free, scene(Some([X - 500, Z + 500]), false, [0.0; 3]).0), apart(free, scene(None, true, [0.0; 3]).0));
+        }
         assert!(hair > 0.02, "started a thousandth of a cell off, the ball ends {hair:.4} cells away: it no longer makes a hair more at each landing, and the bounds below can be tighter");
         for (what, origin, hops) in [("held 64 cells off", Some([X + 64, Z + 64]), false), ("held 500 cells off", Some([X + 300, Z - 400]), false), ("held 700 cells off", Some([X - 500, Z + 500]), false), ("moved before every call", None, true)] {
             let (at, _) = scene(origin, hops, [0.0; 3]);
@@ -10936,6 +10943,7 @@ mod tests {
             lines.push(format!("never put back by a big body, and standing: {:.1}%", 100.0 * never as f64 / before as f64));
 
             let eased = probe420::LOG.with(|log| { let log = log.borrow(); (log.deep_eases, log.lift) });
+            probe420::LOG.with(|log| { let log = log.borrow(); lines.push(format!("sitting: {} cells made bodies again, {} cells dust (the list was full); most bodies at once {}; of {} cells that stood", log.rebodied, log.dusted, log.peak, before)); });
             (after as f64 / before as f64, before, rests, lines, eased)
         };
         const ORIGINS: [(i32, i32); 12] = [(0, 0), (37, -23), (-300, 150), (11, 57), (150, -7), (-64, 90), (-5, -200), (233, 41), (-411, -97), (380, 260), (-150, 333), (90, -350)];
@@ -10983,6 +10991,8 @@ mod tests {
             }
             for l in lines.iter().filter(|l| verbose || !l.contains("BORN")) { eprintln!("    {l}"); }
         }
+        let sat: Vec<[f64; 4]> = all.iter().filter_map(|a| a.3.iter().find(|l| l.starts_with("sitting:"))).map(|l| { let n: Vec<f64> = l.split(|c: char| !c.is_ascii_digit()).filter(|w| !w.is_empty()).filter_map(|w| w.parse().ok()).collect(); [n[0], n[1], n[2], n[3]] }).collect();
+        eprintln!("sitting, mean of runs: cells made bodies again {:.0}, cells turned dust {:.0}, most bodies at once mean {:.0} max {:.0}", sat.iter().map(|s| s[0]).sum::<f64>() / n_runs, sat.iter().map(|s| s[1]).sum::<f64>() / n_runs, sat.iter().map(|s| s[2]).sum::<f64>() / n_runs, sat.iter().map(|s| s[2]).fold(0.0, f64::max));
         let mean = all.iter().map(|a| a.0).sum::<f64>() / all.len() as f64;
         let max = all.iter().map(|a| a.0).fold(0.0, f64::max);
         eprintln!("what stands, mean of {} runs: put down square by a big body {:.1}%, askew {:.1}%, never a big body's {:.1}%; put down by bodies mostly wood {:.1}%. In the {highs} runs over 40%: square {:.1}%, askew {:.1}%, never {:.1}%", n_runs, 100.0 * classes[0] / n_runs, 100.0 * classes[1] / n_runs, 100.0 * classes[2] / n_runs, 100.0 * wood / n_runs, 100.0 * high[0] / (highs as f64).max(1.0), 100.0 * high[1] / (highs as f64).max(1.0), 100.0 * high[2] / (highs as f64).max(1.0));
