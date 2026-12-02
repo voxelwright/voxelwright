@@ -1005,6 +1005,46 @@ struct GbufOut {
     }
     const dollyCreepErr = dollyErr(dollyCreep), dollyDriveErr = dollyErr(dollyDrive)
 
+    // Test 3D: GI is the same in San Francisco as at the origin (#407, #397). The clipmap DDA stepped absolute
+    // f32 positions and nudged past each face by 0.016 cells, under the 0.0625-cell spacing at z = 664,000: rays
+    // heading -x or -z stalled on a face and returned sky. The Cornell box drawn twice, at the origin and moved by
+    // whole 512-cell blocks to San Francisco (the g-buffer is the camera's, so it is the same both times), must
+    // light the same. The box is closed and the sky bright: a ray that sees sky inside it has stalled.
+    const SF = [516096, 0, 663552]
+    const runCornellAt = async (offset) => {
+      gi.reset()
+      const cam = { ...cornellCam, eye: [cornellCam.eye[0] + offset[0], cornellCam.eye[1] + offset[1], cornellCam.eye[2] + offset[2]], aspect: TEST_W / TEST_H }
+      const source = { ...cornellScene.source, originCells: offset }
+      for (let f = 0; f < 24; f++) {
+        const enc = device.createCommandEncoder()
+        gi.inject(enc, { cameraPosCells: cam.eye, source, sunDir: [0, 1, 0], sunIrradiance: [0, 0, 0], sky: daySky, reset: f === 0 })
+        renderGBuffer(enc, cornellScene, cornellCam, cornellCam, TEST_W, TEST_H)
+        gi.traceAndDenoise(enc, {
+          depth: depthView, normal: normalView, velocity: velView, renderSize: [TEST_W, TEST_H], allocSize: [MAX_W, MAX_H],
+          camera: cam, sunDir: [0, 1, 0], sky: daySky, mode: giMod.GI_MODE_STOCHASTIC, spp: 1, reset: f === 0,
+        })
+        device.queue.submit([enc.finish()])
+      }
+      return (await readRgba16f2D(gi.giTexture, TEST_W, TEST_H)).data
+    }
+    const atOrigin = await runCornellAt([0, 0, 0])
+    const compareWith = (other) => {
+      let sumO = 0, sumS = 0, sq = 0, n = 0
+      for (let i = 0; i < atOrigin.length; i += 4) {
+        const a = luma(atOrigin[i], atOrigin[i + 1], atOrigin[i + 2]), b = luma(other[i], other[i + 1], other[i + 2])
+        if (!(a > 1e-4) && !(b > 1e-4)) continue
+        sumO += a; sumS += b; sq += (a - b) * (a - b); n++
+      }
+      return { ratio: sumS / Math.max(sumO, 1e-9), relRmse: Math.sqrt(sq / Math.max(n, 1)) / Math.max(sumO / Math.max(n, 1), 1e-9), n }
+    }
+    // (The same move by a few blocks near the origin says how much the two differ with no float spacing to blame.)
+    const nearCompare = compareWith(await runCornellAt([5120, 0, 5120]))
+    const sfCompare = { ...compareWith(await runCornellAt(SF)), near: nearCompare }
+    if (globalThis.GI_PROBE_EXTRA ?? true) {
+      sfCompare.near2 = compareWith(await runCornellAt([0, 0, 10240]))
+      sfCompare.mid = compareWith(await runCornellAt([131072, 0, 131072]))
+    }
+
     // Hard reset into a completely dark sealed room: must clear all prior bright history on frame 1!
     const darkResetRoom = buildRoofRoom(false)
     const resetsBefore = gi.stats().resets
@@ -1300,7 +1340,7 @@ fn main() {
         vertRightRG,
         vertContrast,
         vertTempContrast,
-        dollyCreepErr, dollyDriveErr,
+        dollyCreepErr, dollyDriveErr, sfCompare,
         panNonFinite: panGi.nonFinite,
         panNegatives: panGi.negatives,
         resetMaxLum,
@@ -1380,6 +1420,11 @@ fn main() {
   check(
     t3.dollyDriveErr.n > 1000 && t3.dollyDriveErr.rmse <= t3.dollyCreepErr.rmse * 1.35,
     `Test 3C (moving forward keeps SVGF history, #407): RMSE vs a still converged camera ${t3.dollyDriveErr.rmse.toFixed(4)} driving (5 cells a frame) against ${t3.dollyCreepErr.rmse.toFixed(4)} creeping (x${(t3.dollyDriveErr.rmse / Math.max(t3.dollyCreepErr.rmse, 1e-9)).toFixed(2)}, ${t3.dollyDriveErr.n} px)`,
+  )
+
+  check(
+    t3.sfCompare.n > 1000 && Math.abs(t3.sfCompare.ratio - 1) < 0.015 && t3.sfCompare.relRmse < t3.sfCompare.near.relRmse * 1.5 + 0.01,
+    `Test 3D (GI in San Francisco as at the origin, #407/#397): mean ${(t3.sfCompare.ratio * 100).toFixed(1)}% of the origin's, relative RMSE ${(t3.sfCompare.relRmse * 100).toFixed(1)}%; moved 5,120 cells near the origin: ${(t3.sfCompare.near.ratio * 100).toFixed(1)}%, ${(t3.sfCompare.near.relRmse * 100).toFixed(1)}% (${t3.sfCompare.n} px) [probe: near2 ${(t3.sfCompare.near2?.ratio * 100).toFixed(1)}%, mid ${(t3.sfCompare.mid?.ratio * 100).toFixed(1)}%]`,
   )
 
   // ── Test 4 Checks ─────────────────────────────────────────────────────────

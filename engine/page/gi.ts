@@ -692,6 +692,13 @@ fn traceClipmapDDA(
   let ahead = select(vec3f(0.0), vec3f(1.0), rd >= vec3f(0.0));
   let dimI = vec3i(dimU);
   let voxSizes = array<f32, 3>(voxels.x, voxels.y, voxels.z);
+  // March in a local frame (#407, #397): at San Francisco's coordinates an f32 is 0.0625 cells apart, so the nudge
+  // past each face (0.002 of a voxel) rounded back onto the face and rays heading -x or -z stalled until their steps
+  // ran out and they returned sky. The base is a whole number of the coarsest cascade's 4x4x4 blocks, so every
+  // cascade's voxel and block grid is the same from it; voxel indices stay whole numbers added back exactly.
+  let span = voxels.z * 4.0;
+  let base = vec3i(floor(ro / span)) * i32(span);
+  let roL = ro - vec3f(base);
 
   var t = 0.0;
   var curC = 0u;
@@ -708,9 +715,9 @@ fn traceClipmapDDA(
       continue;
     }
     let s = voxSizes[curC];
-    let p = ro + rd * t;
-    let pf = p / s;
-    let v = vec3i(floor(pf));
+    let si = i32(s);
+    let p = roL + rd * t;
+    let v = vec3i(floor(p / s)) + base / si;
     let rel = v - orig.xyz;
     // Stay 1 voxel inside the outer toroidal wrap seam before handing off to the coarser cascade.
     if (any(rel < vec3i(1)) || any(rel >= dimI - vec3i(1))) {
@@ -740,9 +747,9 @@ fn traceClipmapDDA(
 
     // Advance ray to the exit plane of the skipped 1x1x1, 2x2x2, or 4x4x4 block.
     let mask = ~(skipSize - 1);
-    let blockMin = vec3f(v & vec3i(mask));
-    let exitBoundary = (blockMin + ahead * f32(skipSize)) * s;
-    let rawExit = (exitBoundary - ro) * invRd;
+    let blockMin = vec3f((v & vec3i(mask)) * si - base);
+    let exitBoundary = blockMin + ahead * (f32(skipSize) * s);
+    let rawExit = (exitBoundary - roL) * invRd;
     let tExit = select(vec3f(1e20), rawExit, abs(rd) >= vec3f(1e-6));
 
     var tNext = tExit.x;
@@ -2609,6 +2616,10 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
   const traceF32 = new Float32Array(traceRaw)
   const traceU32 = new Uint32Array(traceRaw)
   const traceI32 = new Int32Array(traceRaw)
+  /** The trace's base (cells): a whole number of every cascade's toroidal period, so origins move by whole wraps. */
+  const traceBase = [0, 0, 0]
+  const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a)
+  const tracePeriod = cascadeVoxelCells.reduce((l, v) => { const p = Math.round(v) * Math.max(dimX, dimY, dimZ); return (l / gcd(l, p)) * p }, 1)
 
   const temporalUbo = device.createBuffer({ label: 'gi-temporal-ubo', size: TEMPORAL_UBO_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const temporalRaw = new ArrayBuffer(TEMPORAL_UBO_BYTES)
@@ -3271,9 +3282,14 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       traceF32[6] = 1 / allocW
       traceF32[7] = 1 / allocH
 
-      traceF32[8] = input.camera.eye[0]
-      traceF32[9] = input.camera.eye[1]
-      traceF32[10] = input.camera.eye[2]
+      // The trace works relative to a base that is a whole number of every cascade's toroidal period (#407, #397):
+      // at San Francisco's coordinates an absolute f32 is 0.0625 cells apart, and the trace's start-position and
+      // face-clearing steps work in fractions of a voxel. Subtracted here in f64; voxel indices and toroidal
+      // addresses come out the same, because the origins move by whole periods too.
+      for (let a = 0; a < 3; a++) traceBase[a] = Math.floor(input.camera.eye[a] / tracePeriod) * tracePeriod
+      traceF32[8] = input.camera.eye[0] - traceBase[0]
+      traceF32[9] = input.camera.eye[1] - traceBase[1]
+      traceF32[10] = input.camera.eye[2] - traceBase[2]
       traceF32[11] = nearDist
 
       traceF32[12] = input.camera.forward[0]
@@ -3303,9 +3319,9 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
 
       for (let c = 0; c < GI_CASCADE_COUNT; c++) {
         const base = 32 + c * 4
-        traceI32[base] = curOrigins[c][0]
-        traceI32[base + 1] = curOrigins[c][1]
-        traceI32[base + 2] = curOrigins[c][2]
+        traceI32[base] = curOrigins[c][0] - traceBase[0] / cascadeVoxelCells[c]
+        traceI32[base + 1] = curOrigins[c][1] - traceBase[1] / cascadeVoxelCells[c]
+        traceI32[base + 2] = curOrigins[c][2] - traceBase[2] / cascadeVoxelCells[c]
         traceI32[base + 3] = casValid ? 1 : 0
       }
 
