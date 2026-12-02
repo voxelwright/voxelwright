@@ -2,8 +2,9 @@
 // bodies and the world as they meet it. The page tells it of each blast, which answers with
 // what the blast threw out and loosened, and then asks it every frame to move the bodies on. It answers in the core's own
 // words (told.ts reads them). Everything is done in the order asked.
-import { dropped, near, need, open } from './bay.ts'
+import { dropped, near, need, open, setTaken } from './bay.ts'
 import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
+import { wasmView } from './wasm.ts'
 
 /** Every field an ask can carry: a blast (where, how big, and how many of the mover's own edits the page had applied when it made it), or time to move on by, and the rest. `Ask` says which go together. */
 export interface AskFields { /** Which world the page had when it asked (#450, main.ts `reset`): the answer says it again, and one of a world since put back is let by. */ age?: number; /** Forgets everything done to the world and everything that moves (#264): the page is leaving this world for another, whose edits are told next. */ forget?: true; blast?: [number, number, number]; radius?: number; after?: number; /** Whether the blast sets alight what can burn round it. */ spark?: boolean; tick?: number; /** Sets alight what can burn within `radius` of a point. */ ignite?: [number, number, number]; /** Edits made by the page (a cut, a thing placed), as edits.ts streams them; `release` is where to ask what they left unheld. */ edit?: Int32Array; release?: [number, number, number]; /** A ball thrown: from where, how fast (cells a second), its radius and kind. */ ball?: { from: [number, number, number]; speed: [number, number, number]; radius: number; kind: number }; /** A living thing to make (#245): its cells (one kind each, laid out x, then z, then y), its size, where its low corner is, whether those cells are taken out of the world as it is born, and its motor's numbers (living.ts `numbers`). The answer says its id. */ spawn?: { cells: Int32Array; size: [number, number, number]; low: [number, number, number]; take?: boolean; motor: Float32Array }; /** What a living thing is told to do until it is told again, or for a second. Alone, it gets no answer. */ drive?: { id: number; go: number; turn: number; rise: number; roll?: boolean; jump?: boolean; boost?: boolean; wetness?: number; surfaceGrip?: number }; /** A living thing that lives no more: a loose body from now on. Alone, it gets no answer. */ end?: number; /** Someone's body to make (#264, person.ts): where its low corner is, its size, its motor's numbers. The answer says its id. */ figure?: { low: [number, number, number]; size: [number, number, number]; motor: Float32Array }; /** How someone's body is to go: the way it faces (its front at cos, 0, sin), forward and to its right from -1 to 1, up and down, a jump. Alone, it gets no answer. */ walk?: { id: number; heading: number; go: number; side: number; rise: number; jump: boolean }; /** New numbers for a living thing's motor. Alone, it gets no answer. */ motor?: { id: number; numbers: Float32Array }; /** A living thing taken out of the world, leaving nothing. Alone, it gets no answer. */ vanish?: number; /** How a living thing falls (1 as everything does) and how high a wall it climbs (cells). Alone, it gets no answer. */ ways?: { id: number; fall: number; climb: number }; /** A push on a living thing: so much speed at once (cells a second). Alone, it gets no answer. */ kick?: { id: number; speed: [number, number, number] }; /** A living thing set at a place (its middle of mass, cells) and turned so (a quaternion), still: a car brought to life where it was drawn standing (#450, street.ts). Alone, it gets no answer. */ place?: { id: number; at: [number, number, number]; rot: [number, number, number, number] }; /** Which way is down for a living thing (all zero for the world's own), and whether it clings to whatever face it walks onto. Alone, it gets no answer. */ down?: { id: number; way: [number, number, number]; cling: boolean }; /** The Cleave (#226, cleave.ts): everything the flat sheet through `eye` crosses comes apart along it. The sheet faces `normal` (up, so that what is above it is what slides); the stroke is the wedge from the eye that starts along `e1` and turns `theta` radians towards `e2`, and what it was drawn across within `reach` cells is cut through whole (bodies.rs `cleave_targets`); what is above goes the way of `slide`. Answered as a blast is (`released`), with nothing if this core cannot cleave. */ cleave?: { eye: [number, number, number]; normal: [number, number, number]; e1: [number, number, number]; e2: [number, number, number]; theta: number; reach: number; slide: [number, number, number] }; /** After a cleave, what was cut hangs in the air and is let go: moved on by the clock on the wall (seconds), whatever the world's own time does. Alone, it gets no answer. */ hang?: number; /** A loose body put at a place (its middle of mass, cells), turned so (a quaternion), going so (cells a second) and turning so (radians a second): time let go after it was wound back (rewind.ts). Alone, it gets no answer. */ pose?: { id: number; pos: [number, number, number]; rot: [number, number, number, number]; vel: [number, number, number]; spin: [number, number, number] }; /** Loose bodies within `radius` cells of `center` taken hold of, `max` of them at most, to be carried round it. Alone, it gets no answer. */ orbit?: { center: [number, number, number]; radius: number; max: number }; /** What is held is thrown: which way, and how fast (cells a second). Alone, it gets no answer. */ fling?: { dir: [number, number, number]; speed: number }; /** The sea (its top, cells, or null for none) and the rain (0 to 1) that loose bodies meet (#166). Alone, it gets no answer. */ env?: { sea: number | null; rain: number }; /** A weapon's work in the world (#166, combat-tools.ts): answered as a blast is (`released`), with what it cut, melted or set alight. */ combat?: Combat; /** A joint between two bodies (0: the world), known from here on by the page's own `handle` (so that a winch needs no answer). Alone, it gets no answer. */ joint?: Joint; /** A rope's winch (by the page's handle): cells a second, in if positive. Alone, it gets no answer. */ winch?: { handle: number; speed: number }; /** A joint let go (by the page's handle, #412): a grapple's oldest rope evicted, or its cables cleared. Alone, it gets no answer. */ removeJoint?: number; /** A person gone limp (#166, ragdoll-live.ts): their feet. The answer says the ragdoll's id (`ragdoll`), and nothing else. */ ragdoll?: [number, number, number]; /** A blow on a ragdoll's bone: its push (kg cells a second) and how much it cuts (0 none). Alone, it gets no answer. */ ragdollHit?: { id: number; bone: number; impulse: [number, number, number]; cut: number } }
@@ -68,6 +69,8 @@ interface Core {
   world_edit(after: number): void
   world_forget(): void
   world_memory_budget?(keeps: number): void
+  /** Has the solver make again what it kept over a box of columns, and wake what sleeps there (#398). Missing from an older core. */
+  world_regrow?(x0: number, z0: number, x1: number, z1: number): void
   world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void
   bodies_release(x: number, y: number, z: number, radius: number): number
   bodies_throw(x: number, y: number, z: number, vx: number, vy: number, vz: number, radius: number, kind: number): number
@@ -141,6 +144,12 @@ const join = (core: Core, j: Joint): number => {
     case 'fixed': return core.joints_add_fixed(j.a, j.b, j.onA[0], j.onA[1], j.onA[2], j.onB[0], j.onB[1], j.onB[2], j.force, j.torque, j.yields, j.bends)
   }
 }
+/**
+ * A Bay tile taken by this core after the solver was asked about its place (#398 box 4): what it kept there (air, or a
+ * coarser pack's ground) is made again from the tile, past its edge as far as a sector reaches, as the world's process
+ * does (world.mjs `taken`), and what sleeps over it wakes to stand on it.
+ */
+setTaken((c, x0, z0, size) => (c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96))
 const reportMem = (core: Core): Core => { (self as unknown as Worker).postMessage({ wasmOnly: core.memory.buffer.byteLength }); return core }
 /**
  * A core that will not open is reported by the next ask, whose `await ready` throws and posts `{ failed }` (#398):
@@ -231,7 +240,7 @@ async function handle(data: Ask): Promise<void> {
     if (ask.end !== undefined) core.living_end(ask.end)
     if (ask.walk) core.living_walk(ask.walk.id, ask.walk.heading, ask.walk.go, ask.walk.side, ask.walk.rise, ask.walk.jump ? 1 : 0)
     if (ask.vanish !== undefined) core.living_vanish(ask.vanish)
-    const motor = (id: number, numbers: Float32Array) => { const room = core.edits_room(numbers.length); new Float32Array(core.memory.buffer, room, numbers.length).set(numbers); return core.living_motor(id, numbers.length) }
+    const motor = (id: number, numbers: Float32Array) => { const room = core.edits_room(numbers.length); wasmView(Float32Array, core.memory, room, numbers.length).set(numbers); return core.living_motor(id, numbers.length) }
     if (ask.motor) motor(ask.motor.id, ask.motor.numbers)
     if (ask.ways) core.living_ways(ask.ways.id, ask.ways.fall, ask.ways.climb)
     if (ask.down) core.living_down(ask.down.id, ask.down.way[0], ask.down.way[1], ask.down.way[2], ask.down.cling ? 1 : 0)
@@ -253,7 +262,7 @@ async function handle(data: Ask): Promise<void> {
     if (ask.ignite) core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius ?? 3)
     if (ask.edit) {
       const room = core.edits_room(ask.edit.length)
-      new Int32Array(core.memory.buffer, room, ask.edit.length).set(ask.edit)
+      wasmView(Int32Array, core.memory, room, ask.edit.length).set(ask.edit)
       core.world_edit(ask.after ?? -1)
     }
     // Orders and edits told on their own are answered by the next step. Everything else in the ask was done above, so
@@ -267,7 +276,7 @@ async function handle(data: Ask): Promise<void> {
     if (ask.figure) {
       const { low, size } = ask.figure
       const n = core.living_figure(low[0], low[1], low[2], size[0], size[1], size[2]), at = core.bodies_words()
-      const words = new Uint32Array(core.memory.buffer, at, n).slice(), figure = core.living_last()
+      const words = wasmView(Uint32Array, core.memory, at, n).slice(), figure = core.living_last()
       if (figure) motor(figure, ask.figure.motor)
       post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, figure }, ask.age)
       return
@@ -276,11 +285,11 @@ async function handle(data: Ask): Promise<void> {
       const { cells, size, low, take, motor } = ask.spawn
       // The room first, then the memory: making room may grow it.
       let room = core.edits_room(cells.length)
-      new Int32Array(core.memory.buffer, room, cells.length).set(cells)
+      wasmView(Int32Array, core.memory, room, cells.length).set(cells)
       const n = core.living_spawn(size[0], size[1], size[2], low[0], low[1], low[2], take ? 1 : 0), at = core.bodies_words()
-      const words = new Uint32Array(core.memory.buffer, at, n).slice(), spawned = core.living_last()
+      const words = wasmView(Uint32Array, core.memory, at, n).slice(), spawned = core.living_last()
       room = core.edits_room(motor.length)
-      new Float32Array(core.memory.buffer, room, motor.length).set(motor)
+      wasmView(Float32Array, core.memory, room, motor.length).set(motor)
       if (spawned) core.living_motor(spawned, motor.length)
       post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, spawned }, ask.age)
       return
@@ -290,7 +299,7 @@ async function handle(data: Ask): Promise<void> {
     const n = ask.cleave ? cleft(ask.cleave) : ask.combat ? fight(core, ask.combat) : ask.ball ? core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind) : ask.release ? core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0) : ask.blast ? core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius ?? 0, ask.after ?? -1, ask.spark ? 1 : 0) : advanceOrFlush(ask.tick)
     // The call first, then the memory: making bodies may have grown it.
     const at = core.bodies_words()
-    post({ words: new Uint32Array(core.memory.buffer, at, n).slice(), ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, ...(isStep ? { step: true as const } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}) }, ask.age)
+    post({ words: wasmView(Uint32Array, core.memory, at, n).slice(), ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, ...(isStep ? { step: true as const } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}) }, ask.age)
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined

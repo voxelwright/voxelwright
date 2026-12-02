@@ -656,13 +656,30 @@ pub extern "C" fn world_edit(after: i32) {
 }
 
 /// Has the solver make again what it kept of the world's cells in a box of columns (#526): a pack of the Bay came there
-/// after it was asked about. Nothing done to the world is forgotten.
+/// after it was asked about. Nothing done to the world is forgotten. With no solver yet nothing was kept, so none is
+/// made for it (#398: a page core told of every tile it takes never grows a solver it does not use).
 #[unsafe(no_mangle)]
 pub extern "C" fn world_regrow(x0: i32, z0: i32, x1: i32, z1: i32) {
     INSTANCE.with_borrow_mut(|i| {
         i.nav.mark_dirty_box([x0, i32::MIN / 2, z0], [x1, i32::MAX / 2, z1]);
         // (and what sleeps over those columns is woken to stand on them as they are now made, #370)
-        moving(i).ground_came([x0, z0], [x1, z1], None);
+        if let Some(b) = i.bodies.as_mut() {
+            b.ground_came([x0, z0], [x1, z1], None);
+        }
+    })
+}
+
+/// Has the solver make and keep one 64³ sector of the world's cells now (#259), so that a blast there later reads it
+/// from `Ground::kept` instead of making it in its own call. No page caller yet (for warming a predicted impact box
+/// ahead of a rocket in flight). Keeping it obeys the sector cache's limit (`world_budget`). Returns how many mixed
+/// sectors are kept (`core_mem_stat(5)`); one all of a kind is kept too, without adding to that count.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_warm_sector(sx: i32, sy: i32, sz: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let b = moving(i);
+        let s = tree::SIDE as i32;
+        let _ = b.ground.region([sx.saturating_mul(s), sy.saturating_mul(s), sz.saturating_mul(s)], [1, 1, 1]);
+        b.ground.kept_cells_count() as u32
     })
 }
 
@@ -3385,6 +3402,64 @@ mod tests {
             "bodies_blast must sync prior solver edits before advancing seen_edits"
         );
 
+        world_forget();
+    }
+    /// A Bay tile that lands on a page core (#398 box 4, mover.ts and main.ts `setTaken`): with no solver yet,
+    /// `world_regrow` makes none; with one, it forgets the sectors it kept over those columns and wakes what sleeps
+    /// there.
+    #[test]
+    fn world_regrow_makes_no_solver_and_forgets_and_wakes_with_one() {
+        world_forget();
+        world_regrow(600, 4000, 800, 4150);
+        assert!(INSTANCE.with_borrow(|i| i.bodies.is_none()), "a regrow with no solver made one");
+        let g = ground_at(700, 4070);
+        let (sx, sy, sz) = (700_i32.div_euclid(SIDE as i32), g.div_euclid(SIDE as i32), 4070_i32.div_euclid(SIDE as i32));
+        assert!(world_warm_sector(sx, sy, sz) > 0, "the sector the ground's top crosses is kept, of mixed cells");
+        let wood = kinds::kind(kinds::WOOD, kinds::OWN) as u32;
+        assert!(bodies_throw(700.0, (g + 40) as f32, 4070.0, 0.0, 0.0, 0.0, 3, wood) > 0);
+        let asleep = |set: Option<bool>| {
+            INSTANCE.with_borrow_mut(|i| {
+                let b = i.bodies.as_mut().unwrap().list.iter_mut().find(|b| b.id == 1).unwrap();
+                if let Some(s) = set {
+                    b.asleep = s;
+                }
+                b.asleep
+            })
+        };
+        asleep(Some(true));
+        let kept = core_mem_stat(5);
+        assert!(kept > 0);
+        world_regrow(600, 4000, 800, 4150);
+        assert!(core_mem_stat(5) < kept, "the kept sector over those columns is forgotten ({kept} -> {})", core_mem_stat(5));
+        assert!(!asleep(None), "what slept over those columns is woken");
+        world_forget();
+    }
+
+    /// Sector pre-warm (#259, `world_warm_sector`): a sector warmed is kept, so a second warm of it makes
+    /// nothing new and is quicker than the first, and the keep limit still holds.
+    #[test]
+    fn world_warm_sector_keeps_a_sector_and_hits_it_again() {
+        world_forget();
+        let g = ground_at(700, 4070);
+        let (sx, sy, sz) = (700_i32.div_euclid(SIDE as i32), g.div_euclid(SIDE as i32), 4070_i32.div_euclid(SIDE as i32));
+        assert_eq!(core_mem_stat(5), 0);
+        let t = std::time::Instant::now();
+        let first = world_warm_sector(sx, sy, sz);
+        let cold = t.elapsed();
+        assert_eq!(first, 1, "one mixed sector kept");
+        assert_eq!(core_mem_stat(5), 1);
+        let t = std::time::Instant::now();
+        let again = world_warm_sector(sx, sy, sz);
+        let warm = t.elapsed();
+        assert_eq!(again, 1, "warming it again keeps nothing more");
+        assert!(warm < cold, "a kept sector is a hit: {warm:?} again against {cold:?} the first time");
+        world_memory_budget(4);
+        for dx in 0..8 {
+            world_warm_sector(sx + dx, sy, sz);
+        }
+        assert!(core_mem_stat(5) <= 4, "warming obeys the keep limit ({} kept)", core_mem_stat(5));
+        // (the limit outlives the solver on this thread: put back as it was for the next test)
+        INSTANCE.with_borrow_mut(|i| i.keep_limit = None);
         world_forget();
     }
 }
