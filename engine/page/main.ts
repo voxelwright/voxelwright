@@ -150,8 +150,11 @@ function failCard(o: { title: string; lines: (string | HTMLElement)[]; keys: { l
   document.documentElement.dataset.failed = '1'
   document.querySelector('.vw-fail')?.remove()
   document.querySelector<HTMLElement>('#boom')?.style.setProperty('display', 'none')
-  const card = document.createElement('section'), h = document.createElement('h2'), keys = document.createElement('div')
+  // (A modal dialog, in the top layer: no dialog open on the page (the drive controls, Your AI, a report) covers it, and
+  // what is under it cannot be reached. Escape does not put it away: it is the only way on. #385)
+  const card = document.createElement('dialog'), h = document.createElement('h2'), keys = document.createElement('div')
   card.className = 'vw-fail'; card.setAttribute('role', 'alertdialog'); card.setAttribute('aria-labelledby', 'vw-fail-h')
+  card.addEventListener('cancel', (e) => e.preventDefault())
   h.id = 'vw-fail-h'; h.textContent = o.title
   card.append(h, ...o.lines.map((l) => { if (typeof l !== 'string') return l; const p = document.createElement('p'); p.textContent = l; return p }))
   keys.className = 'keys'
@@ -164,6 +167,7 @@ function failCard(o: { title: string; lines: (string | HTMLElement)[]; keys: { l
     card.append(links)
   }
   document.body.append(card)
+  try { card.showModal() } catch { card.setAttribute('open', '') }
   keys.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
 }
 /** Whether the page is in an app's own browser (X, Instagram, Facebook and the like), which most often leave WebGPU out. */
@@ -229,6 +233,10 @@ async function main() {
     telemetry?.deviceLost(info)
     report.notes.push(`device lost: ${info.reason}`)
     if (info.reason === 'destroyed') return
+    // The mouse is given back and the keys are the card's (#385): with the pointer held, the card could be read but not
+    // pressed, and keys went on to a world that had stopped.
+    try { document.exitPointerLock?.() } catch { /* nothing held */ }
+    controls.push({ name: 'lost', solid: true, text: true })
     const name = LOCAL?.name ?? 'The world'
     if (!LOCAL) { over.status(`The GPU was lost (${info.reason}). Reload to go on.`); return }
     loading.fail()
@@ -4562,9 +4570,11 @@ async function main() {
       }
     },
     onUncleanExit: ({ reported }) => {
+      // (How to send one, said where it is: F8 on a keyboard, Settings' Report… anywhere. #385)
+      const how = matchMedia('(pointer: coarse)').matches ? 'Settings → Report…' : 'F8, or Settings → Report…'
       const msg = reported
         ? 'The last session ended suddenly — we sent a note so we can fix it.'
-        : 'The last session ended suddenly — a note is ready if you send a report.'
+        : `The last session ended suddenly — a note is ready if you send a report (${how}).`
       if (first && !first.engaged) {
         let shown = false
         first.during(() => () => { if (!shown) { shown = true; over.notice(msg, 6000) } })

@@ -37,6 +37,11 @@
   #loading.failed .card { display: none; }
   /* Why the realm is not shown and what to do (#81, main.ts `failCard`): a card in the middle, over the dimmed view. */
   .vw-fail { position: fixed; inset: 0; z-index: 46; box-sizing: border-box; margin: auto; height: fit-content; width: min(26rem, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; display: grid; gap: 10px; padding: 22px 22px 18px; border-radius: 14px; background: rgba(12, 16, 22, 0.82); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 12px 40px rgba(8, 12, 18, 0.45), 0 0 0 200vmax rgba(6, 9, 13, 0.4); font: 400 16px/1.45 -apple-system, system-ui, sans-serif; text-align: left; animation: loading-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  dialog.vw-fail { border: 0; max-width: none; max-height: calc(100dvh - 32px); }
+  dialog.vw-fail::backdrop { background: transparent; }
+  #loading .slow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+  #loading .slow[hidden] { display: none; }
+  #loading .slow button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; font: 600 14px/1 -apple-system, system-ui, sans-serif; color: #10151c; background: #e8ecf1; cursor: pointer; }
   .vw-fail h2 { margin: 0 0 4px; font: 400 21px/1.3 "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.05em; text-transform: uppercase; }
   .vw-fail p { margin: 0; color: #cfd6df; }
   .vw-fail .keys { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
@@ -49,11 +54,11 @@
   @keyframes loading-in { from { opacity: 0; translate: 0 8px; } }
   @keyframes loading-say { from { opacity: 0.35; translate: 0 2px; } }
   @keyframes loading-breathe { from { background: rgba(232, 236, 241, 0.2); } to { background: rgba(232, 236, 241, 0.55); } }
-  @media (prefers-reduced-motion: reduce) { #loading *, #loading { animation: none !important; transition: none !important; } #loading.faded { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
+  @media (prefers-reduced-motion: reduce) { #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.faded { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
 </style>
 <div id="loading" tabindex="-1" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0">
   <canvas aria-hidden="true"></canvas>
-  <div class="card"><h1>{{name}}</h1><p></p><ol aria-hidden="true"><li></li><li></li><li></li><li></li><li></li></ol></div>
+  <div class="card"><h1>{{name}}</h1><p></p><ol aria-hidden="true"><li></li><li></li><li></li><li></li><li></li></ol><div class="slow" role="status" hidden><span>Still going — a slow connection can take a while.</span><button type="button">Reload</button></div></div>
 </div>
 <script>
 (() => {
@@ -345,9 +350,18 @@
   addEventListener('resize', resize)
   requestAnimationFrame(frame)
 
+  // Twenty seconds with no step and no progress, it says it is still going and offers a reload (#385): the fog creeping
+  // to 94% and stopping there said nothing at all.
+  const slow = root.querySelector('.slow')
+  slow.querySelector('button').addEventListener('click', () => location.reload())
+  const STALL_MS = Number(asked.get('stall')) || 20_000
+  const stalled = setInterval(() => {
+    if (over || finishing || root.classList.contains('failed')) { clearInterval(stalled); slow.hidden = true; return }
+    if (slow.hidden && performance.now() - since > STALL_MS) slow.hidden = false
+  }, 1000)
   globalThis.villageLoading = {
-    step(stage) { const i = STAGES.findIndex(([s]) => s === stage); if (i >= 0 && i + 1 > reached && !finishing) { reached = i + 1; share = 0; since = performance.now(); say() } },
-    progress(part) { if (Number.isFinite(part) && part >= 0 && Math.min(1, part) > share) { share = Math.min(1, part); since = performance.now() } },
+    step(stage) { const i = STAGES.findIndex(([s]) => s === stage); if (i >= 0 && i + 1 > reached && !finishing) { reached = i + 1; share = 0; since = performance.now(); say(); slow.hidden = true } },
+    progress(part) { if (Number.isFinite(part) && part >= 0 && Math.min(1, part) > share) { share = Math.min(1, part); since = performance.now(); slow.hidden = true } },
     view(kind) { if (over) return; told = kind; size() },
     // The place is ready: from now every touch and key is the page's, while the last of the fog clears over it.
     done() {

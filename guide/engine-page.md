@@ -277,12 +277,14 @@ Chrome's counters for the same build (`stress-memory.mjs --guard`) put the JS he
 
 ## When it cannot open, or the GPU is lost
 
-When the realm cannot open, `loading.fail()` dims the first view and sets `data-failed="1"` on the `<html>` element, so that no site notice is shown over the reason. `main.ts` `failCard` shows a card in the middle of the page:
+When the realm cannot open, `loading.fail()` dims the first view and sets `data-failed="1"` on the `<html>` element, so that no site notice is shown over the reason. `main.ts` `failCard` shows a card in the middle of the page. It is a modal `<dialog>` in the top layer, so no other dialog covers it; Escape does not put it away, and its first key has the focus:
 
 - **Without WebGPU** the card says WebGPU is needed. On a touch device, or in an app's own browser such as X's, it says to open the link in Safari or Chrome. Elsewhere it names a recent Chrome, Edge or Safari. **Copy link** copies the page's address and says **Copied** only if the copy worked. The card links to zahynailo.dev and to the project on GitHub.
 - **After any other failure** the card has a **Reload** key.
 
-If the GPU device is lost (`probe/gpu.ts` `onLost`: a reset, a phone short of memory, a long while in the background), the frame loop stops. A realm shows a card with a key to reload it, such as **Reload San Francisco**, and tells its host `error` with `fatal: true`. The engine's own pages say so in the status line.
+If the GPU device is lost (`probe/gpu.ts` `onLost`: a reset, a phone short of memory, a long while in the background), the frame loop stops. The pointer is let go and a solid text mode (`lost`) takes the keys from the world. A realm shows a card with a key to reload it, such as **Reload San Francisco**, and tells its host `error` with `fatal: true`. The engine's own pages say so in the status line. `engine/test/sf-lost.mjs` crashes the GPU process with another dialog open, and checks that the card is on top, holds the focus and stays.
+
+While it opens, a loader that has had no step and no progress for 20 seconds (`?stall=` ms changes that) says it is still going and offers **Reload**. With reduced motion the card does not slide in. After a session that ended suddenly, the notice says how to send a report: F8, or Settings → Report….
 
 ## Invariants
 
