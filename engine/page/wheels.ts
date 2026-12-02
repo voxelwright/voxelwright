@@ -820,7 +820,10 @@ export function carveWheelWells(
           const idx = (y * d + z) * w + x
           const k = out[idx]
           if (!k) {
-            carvedMask[idx] = 1
+            // Air that was outside already (a baked car's arch gap, #262) is not carved: the painted fender lip and
+            // arch cladding round it keep their baked true surface, and with it their detail picture. Marked, every
+            // corner touching the gap lost its smooth word and the lip was drawn as a stair of bare paint cells.
+            if (!origOutside[idx]) carvedMask[idx] = 1
             continue
           }
           // Preserve painted fender skin all around the arch so carving never bites a stair-step into the body (#61).
