@@ -321,7 +321,9 @@ const STYLE = /* css */ `
 [data-panel="phone"].mobile-drive-dock .ds-tabs { padding: 2px 3px 2px; }
 [data-panel="phone"].mobile-drive-dock .ds-tab { padding: 2.5px 1px; font-size: 8.5px; gap: 1px; }
 [data-panel="phone"].mobile-drive-dock .ds-tab-ic { font-size: 11px; }
-[data-panel="phone"].mobile-drive-dock .ds-chat-form { padding: 4px 6px; }
+/* Docked on a touch phone while driving: no typing, and the line would leave the 211 px dock no room for the
+   thread. The quick replies stay; a draft waits in the hidden line for the phone to come off the dock. */
+[data-panel="phone"].mobile-drive-dock .ds-chat-form { display: none; }
 
 /* Touch: every key is a 44 px target, docked or not, and the reply text is 16 px so iOS does not zoom (#387). */
 @media (pointer: coarse) {

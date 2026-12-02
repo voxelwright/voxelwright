@@ -3,8 +3,9 @@
 //
 // 1. A typed chat reply survives updates (#384): same input element, value, focus, caret, and both scrollers.
 // 2. Drafts belong to their customer: switching threads neither leaks nor loses a draft; Send clears only it.
-// 3. On a 390x844 touch phone every DoorSmash key is 44 px or more both ways, also docked while driving, the chat
-//    input is 16 px (iOS zooms into smaller), and the ✕ cancel has a name (#387).
+// 3. On a 390x844 touch phone every DoorSmash action key (.ds-btn) is 44 px or more both ways, also docked while
+//    driving, where the reply line gives way to the quick replies; the chat input is 16 px (iOS zooms into smaller), and
+//    the ✕ cancel has a name (#387). The tab bar, swatches, focus keys and cargo cells are not measured here.
 // 4. A hangout row has no "GPS" key that does nothing; its tip is shown instead (#387).
 //
 //   node test/doorsmash-ui.mjs
@@ -197,10 +198,16 @@ try {
       return { count, small }
     }
     const loose = await measure(false)
-    check(loose.count > 20 && loose.small.length === 0, `all ${loose.count} keys are 44x44 or more (${loose.small.slice(0, 8).join(', ') || 'none smaller'})`)
+    check(loose.count > 20 && loose.small.length === 0, `all ${loose.count} action keys (.ds-btn) are 44x44 or more (${loose.small.slice(0, 8).join(', ') || 'none smaller'})`)
     const docked = await measure(true)
-    check(docked.count > 20 && docked.small.length === 0, `docked while driving, all ${docked.count} keys are 44x44 or more (${docked.small.slice(0, 8).join(', ') || 'none smaller'})`)
+    check(docked.count > 20 && docked.small.length === 0, `docked while driving, all ${docked.count} action keys (.ds-btn) are 44x44 or more (${docked.small.slice(0, 8).join(', ') || 'none smaller'})`)
     await tab(page, 'chat')
+    const dockedLine = await page.evaluate(() => ({
+      line: getComputedStyle(document.querySelector('.ds-chat-form')).display,
+      quick: document.querySelectorAll('.ds-app .q-omw, .ds-app .q-got').length,
+    }))
+    check(dockedLine.line === 'none' && dockedLine.quick === 2, `docked while driving, the reply line gives way and the quick replies stay (${JSON.stringify(dockedLine)})`)
+    await page.evaluate(() => document.querySelector('[data-panel="phone"]').classList.remove('mobile-drive-dock'))
     const input = await page.evaluate(() => {
       const el = document.querySelector('.ds-chat-input')
       return { font: parseFloat(getComputedStyle(el).fontSize), h: el.getBoundingClientRect().height }
