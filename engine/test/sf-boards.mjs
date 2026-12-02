@@ -241,11 +241,14 @@ try {
   // (It rests, not drawing, until its turn in the timing below: the next page loads as a visitor's would, alone.)
   await bare.evaluate(() => { globalThis.engine.resting = true })
   // Each board's foot is on its roof as this release has it: the file was made against a release, and the pin moves.
-  const roofs = await bare.evaluate((boards) => boards.filter((b) => b.type !== 'logo').map((b) => ({ id: b.id, at: b.at[1], roof: globalThis.engine.feet(b.at[0], b.at[2]), ground: Math.round(globalThis.engine.ground(b.at[0] / 10, b.at[2] / 10) * 10) })), file.boards)
+  // (A neon sign's `at` is its point, hanging beside its tower: below, it is asked to hang under the tower's roof.)
+  const roofs = await bare.evaluate((boards) => boards.filter((b) => b.type !== 'logo' && b.type !== 'neon').map((b) => ({ id: b.id, at: b.at[1], roof: globalThis.engine.feet(b.at[0], b.at[2]), ground: Math.round(globalThis.engine.ground(b.at[0] / 10, b.at[2] / 10) * 10) })), file.boards)
   // (A roof whose tiles the park does not hold, as a tower of the skyline's is not, is read from the far model's own: its roof as files.)
   {
     const { striker } = await import('../sf/far/strike.mjs'), pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8')), strike = striker(join(dist, 'sf', dirname(pointer.manifest)))
     for (const r of roofs) if (r.roof - r.ground < 60) { const b = file.boards.find((b) => b.id === r.id), hit = strike([b.at[0], 60000, b.at[2]], [0, -1, 0], 60000); if (hit) Object.assign(r, { roof: Math.round(hit.at[1]), far: true }) }
+    const hung = file.boards.filter((b) => b.type === 'neon').map((b) => ({ id: b.id, point: b.at[1], roof: strike([b.building[0], 60000, b.building[1]], [0, -1, 0], 60000)?.at[1] ?? 0 }))
+    check(hung.every((h) => h.roof - h.point >= 200), `a neon sign hangs on its tower, its point under the tower's roof as this release's far model has it: ${hung.map((h) => `${h.id}'s point at ${h.point / 10} m, the roof at ${Math.round(h.roof) / 10} m`).join(', ')}`)
   }
   check(roofs.every((r) => Math.abs(r.roof - r.at) <= (r.far ? 15 : 2) && r.roof - r.ground >= 60), `every board's foot is on a roof of this release: ${roofs.map((r) => `${r.id} at ${r.at / 10} m on a roof at ${r.roof / 10} m${r.far ? ' (the far model\'s, within 1.5 m)' : ''}, ${round((r.roof - r.ground) / 10)} m over the ground`).join('; ')}`)
 
