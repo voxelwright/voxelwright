@@ -2456,7 +2456,7 @@ impl Pack {
     }
 
     /// The top of a bush or hedge (trunkless canopy under 2.8 m, `t` its lidar top) at a column `size` cells wide, or
-    /// `g` where nothing grows (#425). A bed is a mound: it falls off over its last metre to a low skirt on the ground,
+    /// `g` where nothing grows (#425). A bed is a mound: it falls off over its last 0.6 to 1 m to a low skirt on the ground,
     /// with no sheer side, by the distance to the nearest sample that is not bed (a soft minimum, so a convex corner is
     /// lower than a side); a corner or a sample-wide fin, where little of the metre round it is bed, is rounded away;
     /// the heights of the beds round it are blended, so two beds meet without a step; and at the finest sizes it is
@@ -2479,48 +2479,56 @@ impl Pack {
                 return None;
             }
             let tall = top as i32 - self.ground(self.tx0 + si * s + s / 2, self.tz0 + sj * s + s / 2);
-            (tall > 4 && tall < 28).then_some(tall)
+            // A tree's crown over the bed is no edge of it, and lends it no height (0).
+            if tall >= 28 { Some(0) } else { (tall > 4).then_some(tall) }
         };
-        const FALL: f32 = 7.0; // cells over which a side falls off to the ground
+        const RAMP: f32 = 2.5; // cells a column a plant may stand over a lower one beside it
         const BLUR: f32 = 7.0; // cells round a column over which the bed's share and height are taken
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         let reach = (BLUR / s as f32).ceil() as i32 + 1;
         let (ci, cj) = (((px - self.tx0 as f32) / s as f32).floor() as i32, ((pz - self.tz0 as f32) / s as f32).floor() as i32);
-        let (mut near4, mut all, mut share, mut sum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let (mut near4, mut all, mut share, mut sum, mut tallest, mut cap) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, f32::MAX);
         for sj in cj - reach..=cj + reach {
             for si in ci - reach..=ci + reach {
                 let (x0, z0) = ((self.tx0 + si * s) as f32, (self.tz0 + sj * s) as f32);
                 let (mx, mz) = (x0 + s as f32 * 0.5 - px, z0 + s as f32 * 0.5 - pz);
                 let r2 = (mx * mx + mz * mz) / (BLUR * BLUR);
                 let w = if r2 < 1.0 { (1.0 - r2) * (1.0 - r2) } else { 0.0 };
+                // Distance to the sample's square.
+                let dx = (x0 - px).max(px - x0 - s as f32).max(0.0);
+                let dz = (z0 - pz).max(pz - z0 - s as f32).max(0.0);
+                let d2 = dx * dx + dz * dz;
+                all += w;
                 match bed(si, sj) {
+                    Some(0) => share += w,
                     Some(tall) => {
-                        all += w;
                         share += w;
+                        tallest += w;
                         sum += w * tall as f32;
+                        // A low plant is a dip its neighbours lean down to, not a pit with a step on the grid.
+                        cap = cap.min(tall as f32 + RAMP * d2.sqrt());
                     }
                     None => {
-                        all += w;
-                        // Distance to the sample's square, kept off zero.
-                        let dx = (x0 - px).max(px - x0 - s as f32).max(0.0);
-                        let dz = (z0 - pz).max(pz - z0 - s as f32).max(0.0);
-                        let d2 = (dx * dx + dz * dz).max(0.25);
+                        let d2 = d2.max(0.25);
                         near4 += 1.0 / (d2 * d2);
                     }
                 }
             }
         }
-        if share <= 0.0 {
+        if tallest <= 0.0 {
             return g;
         }
-        let height = (sum / share).min(here as f32);
+        let height = (sum / tallest).min(cap).min(here as f32);
+        // Cells over which a side falls off to the ground: 0.6 m, to a metre for a bed 2.5 m tall.
+        let fall = (height * 0.4).clamp(6.0, 10.0);
         let occ = share / all.max(1e-6);
         // How far in from the bed's edge (a soft minimum over the samples round it that are not bed).
-        let inward = if near4 > 0.0 { 1.0 / near4.sqrt().sqrt() } else { FALL };
-        let u = (inward / FALL).min(1.0);
-        let side = u * (2.0 - u);
-        // A corner has under half of the 0.7 m round it in bed: it rounds away there.
-        let c = ((occ - 0.15) / 0.25).clamp(0.0, 1.0);
+        let inward = if near4 > 0.0 { 1.0 / near4.sqrt().sqrt() } else { fall };
+        let u = (inward / fall).min(1.0);
+        // Rising one and a half times as fast at the foot as on average, and level at the top.
+        let side = u * (1.5 - 0.5 * u);
+        // A corner has under half of the 0.7 m round it in bed: it rounds away there, in plan as in height.
+        let c = ((occ - 0.12) / 0.33).clamp(0.0, 1.0);
         let round = c * c * (3.0 - 2.0 * c);
         // Plants: a low dome round each of a jittered grid of centres 1.4 m apart, as wide as the spacing and
         // a fifth of the bed's height high; the tallest over a column is its crown, so plants meet in a shallow crease.
@@ -2545,7 +2553,7 @@ impl Pack {
         } else {
             0.87
         };
-        let crown = height * (0.08 + 0.92 * side) * (0.15 + 0.85 * round) * plants;
+        let crown = height * (0.04 + 0.96 * side) * round * plants;
         if crown < 0.75 {
             g
         } else {
@@ -7789,9 +7797,23 @@ mod tests {
         clear();
     }
 
+    /// A bed's shape at a column, in cells over the ground (100): the top `bush_top` gives where leaves are drawn, 0
+    /// elsewhere. Walls and spikes are judged on it, not on the drawing, whose fringe has holes of its own.
+    fn shape(x: i32, z: i32) -> i32 {
+        if !((101..=102).any(|y| material(kind_single(x, y, z)) == LEAVES)) {
+            return 0;
+        }
+        PACKS.with_borrow(|packs| packs[0].top(x, z).map_or(0, |t| packs[0].bush_top(x, z, 100, t, 1) - 100))
+    }
+
     /// Loads a 3 m x 1 m bed of equal-height (1.2 m) trunkless canopy in a yard, the Greenwich Street steps' hedge
     /// (#425): samples i=14..20, j=30..32, so x=70..100, z=150..160, inside one of `highs`' 6.4 m blocks, on ground 100.
     fn hedge_bed() {
+        bed_of(&|i, j| (j >= 30 && j < 32 && i >= 14 && i < 20).then_some(12));
+    }
+
+    /// Loads a pack on ground 100 whose samples (0.5 m) are canopy `tall` cells tall where `tall(i, j)` says so.
+    fn bed_of(tall: &dyn Fn(i32, i32) -> Option<i16>) {
         let (gw, tw) = (33i32, 64i32);
         let g = 100i16;
         let mut b = Vec::new();
@@ -7800,11 +7822,13 @@ mod tests {
         let mut top = vec![NONE; (tw * tw) as usize];
         let mut cls = vec![YARD; (tw * tw) as usize];
         let tint = vec![84u8; (tw * tw) as usize];
-        for j in 30..32 {
-            for i in 14..20 {
-                let k = (j * tw + i) as usize;
-                cls[k] = GRASS_HERE | CANOPY;
-                top[k] = g + 12;
+        for j in 0..tw {
+            for i in 0..tw {
+                if let Some(h) = tall(i, j) {
+                    let k = (j * tw + i) as usize;
+                    cls[k] = GRASS_HERE | CANOPY;
+                    top[k] = g + h;
+                }
             }
         }
         for t in &top { b.extend(t.to_le_bytes()); }
@@ -7813,6 +7837,32 @@ mod tests {
         let at = room(b.len());
         unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), at, b.len()) };
         assert_eq!(load(), 1);
+    }
+
+    #[test]
+    fn a_tall_hedge_with_a_low_plant_in_it_has_no_wall_and_no_pit() {
+        // A 2.5 m bed 3 m square with one 1.2 m sample in it (#425): its sides fall off, and the low plant is a dip that
+        // the tall ones lean down to, not a square pit with a step on the 0.5 m grid.
+        bed_of(&|i, j| ((14..20).contains(&i) && (30..36).contains(&j)).then_some(if (i, j) == (16, 32) { 12 } else { 25 }));
+        let g = 100i32;
+        let crown = |x: i32, z: i32| ((g + 1)..=(g + 50)).rev().find(|&y| material(kind_single(x, y, z)) == LEAVES).map_or(0, |y| y - g);
+        let h: Vec<Vec<i32>> = (148..182).map(|z| (68..102).map(|x| shape(x, z)).collect()).collect();
+        let map: String = h.iter().map(|r| r.iter().map(|v| format!("{v:3}")).collect::<String>() + "\n").collect();
+        eprintln!("{map}");
+        let at = |x: i32, z: i32| h[(z - 148) as usize][(x - 68) as usize];
+        for z in 148..181 {
+            for x in 68..101 {
+                for (a, b) in [(at(x, z), at(x + 1, z)), (at(x, z), at(x, z + 1))] {
+                    assert!((a - b).abs() <= 3, "a wall of {} cells at ({x}, {z})\n{map}", (a - b).abs());
+                }
+                assert!(at(x, z) <= 25 && crown(x, z) <= 25, "over the lidar at ({x}, {z})\n{map}");
+            }
+        }
+        let most = (166..176).flat_map(|z| (86..96).map(move |x| (x, z))).map(|(x, z)| at(x, z)).max().unwrap();
+        assert!(most >= 18, "the tall bed is all but gone: {most}\n{map}");
+        // The low plant is a dip: under its tall neighbours, and nothing in it over its own 1.2 m.
+        assert!((81..84).all(|x| (161..164).all(|z| at(x, z) <= 12 && at(x, z) + 4 <= most)), "no dip at the low plant\n{map}");
+        clear();
     }
 
     /// What a hedge costs: `cargo test --release --lib hedge_cost -- --ignored --nocapture`.
@@ -7852,7 +7902,7 @@ mod tests {
         let g = 100i32;
         // The highest leaf over a column (looked for well above the lidar's top), 0 where nothing grows.
         let crown = |x: i32, z: i32| ((g + 1)..=(g + 40)).rev().find(|&y| material(kind_single(x, y, z)) == LEAVES).map_or(0, |y| y - g);
-        let h: Vec<Vec<i32>> = (150..160).map(|z| (70..100).map(|x| crown(x, z)).collect()).collect();
+        let h: Vec<Vec<i32>> = (150..160).map(|z| (70..100).map(|x| shape(x, z)).collect()).collect();
         let at = |x: i32, z: i32| if (70..100).contains(&x) && (150..160).contains(&z) { h[(z - 150) as usize][(x - 70) as usize] } else { 0 };
         let map: String = h.iter().map(|r| r.iter().map(|v| format!("{v:3}")).collect::<String>() + "\n").collect();
         let middle = (153..157).flat_map(|z| (73..97).map(move |x| (x, z))).map(|(x, z)| at(x, z)).max().unwrap();
@@ -7860,8 +7910,8 @@ mod tests {
         for z in 150..160 {
             for x in 70..100 {
                 let t = at(x, z);
-                // Nothing above the lidar's top (the bounds `fast_solid_check` and `span` keep lean on it).
-                assert!(t <= 12, "a bush grows no taller than the lidar: {t} at ({x}, {z})\n{map}");
+                // Nothing above the lidar's top (the bounds `fast_solid_check` and `span` keep lean on it), as drawn.
+                assert!(t <= 12 && crown(x, z) <= 12, "a bush grows no taller than the lidar: {t} at ({x}, {z})\n{map}");
                 // Stands on the ground: leaves from just over the ground up, with no floating blob.
                 assert!(t == 0 || ((g + 1)..=(g + 2)).any(|y| material(kind_single(x, y, z)) == LEAVES), "bush foot at ({x}, {z})");
                 // No spire: a column stands no more than two cells over the highest of its four neighbours.
@@ -7875,7 +7925,7 @@ mod tests {
         heights.dedup();
         assert!(heights.len() >= 6 && heights[heights.len() - 1] - heights[0] >= 6, "a flat-topped bed: tops {heights:?}");
         // No sheer wall: along each long side the edge row is a low skirt on the ground, well under the middle, and
-        // across the bed it rises a few cells a column (four with the drawing's own holes in a fringe), never in a curtain.
+        // across the bed it rises a few cells a column, never in a curtain.
         for x in 74..96 {
             for z in [150, 159] {
                 let rim = at(x, z);
@@ -7883,18 +7933,18 @@ mod tests {
             }
             for z in 149..160 {
                 let (a, b) = (at(x, z), at(x, z + 1));
-                assert!((a - b).abs() <= 4, "a wall of {} cells between z={z} and z={} at x={x}\n{map}", (a - b).abs(), z + 1);
+                assert!((a - b).abs() <= 3, "a wall of {} cells between z={z} and z={} at x={x}\n{map}", (a - b).abs(), z + 1);
             }
         }
         // The ends fall off too, and its corners are rounded: a corner is no higher than the side beside it.
         for z in 152..158 {
             for x in 69..100 {
                 let (a, b) = (at(x, z), at(x + 1, z));
-                assert!((a - b).abs() <= 4, "a wall of {} cells between x={x} and x={} at z={z}\n{map}", (a - b).abs(), x + 1);
+                assert!((a - b).abs() <= 3, "a wall of {} cells between x={x} and x={} at z={z}\n{map}", (a - b).abs(), x + 1);
             }
         }
         for (x, z, side) in [(70, 150, (85, 150)), (99, 150, (85, 150)), (70, 159, (85, 159)), (99, 159, (85, 159))] {
-            assert!(at(x, z) <= at(side.0, side.1), "a square corner at ({x}, {z})\n{map}");
+            assert!(at(x, z) < at(side.0, side.1), "a square corner at ({x}, {z})\n{map}");
         }
         // No vertical seam at the 0.5 m sample edges: along the middle of the bed, a neighbour is never 3+ cells off.
         for x in 72..97 {
