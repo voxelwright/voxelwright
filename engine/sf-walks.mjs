@@ -1081,8 +1081,9 @@ export function createWalkGraph() {
     for (let i = 0; i < candidates.length; i++) {
       const c = candidates[i]
       if (applyCaps) {
-        if (c.lod === 1 && stats.ring1 >= stats.caps[1]) { stats.capped++; continue }
-        if (c.lod === 2 && stats.ring2 >= stats.caps[2]) { stats.capped++; continue }
+        // Demote over-cap walkers to the next ring instead of popping them out of existence (#381).
+        if (c.lod === 1 && stats.ring1 >= stats.caps[1]) c.lod = 2
+        if (c.lod === 2 && stats.ring2 >= stats.caps[2]) c.lod = 3
         if (c.lod === 3 && stats.ring3 >= stats.caps[3]) { stats.capped++; continue }
       }
       if (c.lod === 1) stats.ring1++
