@@ -332,9 +332,7 @@ export function isLaneClear(q: LaneClearQuery, obstacles: readonly ObstacleBox[]
   const tz = q.z + rz * q.lateralShift
   const mx = q.x + rx * (q.lateralShift * 0.5)
   const mz = q.z + rz * (q.lateralShift * 0.5)
-  const scanR = q.opposingLane
-    ? Math.max(fwdClear + 150 + (q.v + 260) * 6.0, rearClear + 260)
-    : Math.max(fwdClear, rearClear) + 260
+  const baseScanR = Math.max(fwdClear, rearClear) + 260
 
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i]
@@ -342,6 +340,9 @@ export function isLaneClear(q: LaneClearQuery, obstacles: readonly ObstacleBox[]
     // Vertically separated decks on multi-level viaducts / underpasses (> 2.5 m = 25 cells) never block lane changes (#249).
     if (q.y !== undefined && ob.y !== undefined && Math.abs(q.y - ob.y) > 25) continue
     const dxT = ob.x - tx, dzT = ob.z - tz
+    const scanR = q.opposingLane
+      ? Math.max(baseScanR, fwdClear + 150 + (q.v + Math.max(0, ob.v)) * 6.0 + ob.halfL + ob.halfW + 32)
+      : baseScanR
     if (Math.abs(dxT) > scanR || Math.abs(dzT) > scanR) continue
 
     // 1. Direct OBB clearance at target lane position (zero overlap invariant).

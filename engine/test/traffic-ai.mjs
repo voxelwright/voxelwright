@@ -1105,13 +1105,15 @@ console.log('10. Opposing overtake sightline, conflict-free SF signals & unsigna
   }
   const oncoming450 = [{ id: 2, x: 450, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 110 }]
   const oncoming900 = [{ id: 2, x: 900, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 110 }]
+  const oncomingFast = [{ id: 2, x: 2600, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 400 }]
   const oncomingFar = [{ id: 2, x: 1800, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 110 }]
   const clear450 = isLaneClear(qBase, oncoming450)
   const clear900 = isLaneClear(qBase, oncoming900)
+  const clearFast = isLaneClear(qBase, oncomingFast)
   const clearFar = isLaneClear(qBase, oncomingFar)
   check(
-    !clear450 && !clear900 && clearFar,
-    `opposing-lane overtake rejects oncoming car at 450 & 900 cells (v=110) and allows far car at 1800 cells (c450=${clear450}, c900=${clear900}, c1800=${clearFar})`,
+    !clear450 && !clear900 && !clearFast && clearFar,
+    `opposing-lane overtake rejects oncoming cars within 6 s (incl. fast v=400 at 2600) and allows far car at 1800 (c450=${clear450}, c900=${clear900}, cFast=${clearFast}, c1800=${clearFar})`,
   )
 
   const overtaker = { x: 0, z: -33, hx: 1, hz: 0, halfL: 22, halfW: 9, v: 60, id: 1, offLane: true }
@@ -1184,21 +1186,22 @@ console.log('10. Opposing overtake sightline, conflict-free SF signals & unsigna
     `all SF pilot lit busy junctions have 0 crossing-phase conflicts & shared sf-walks signal code (litBusy=${litBusy}, conflicts=${conflicts}, 3phase=${threePhaseCount}, j65364443Ok=${threePhaseOk}, dupPhaseOf=${dupPhaseOf.length}${conflictNodes.length ? `, nodes=${conflictNodes.join(',')}` : ''})`,
   )
 
-  // 10C. Item 5: car stopped in a queue > 40 cells back from an unsignalled junction does not starve cross-traffic for 25 s.
-  // Build a 4-way unsignalled junction (node 500 at (500, 500)):
-  // - Eastbound approach (100->500) has a pedestrian standing in its lane at x=430 (left=70 > 40), so the E/W car stops
-  //   with `queued=true` (`stuck` stays 0). On the old code it held node 500 for 25 s; on the fix it never holds or releases within 2 s.
-  // - Southbound approach (200->500->400) has free cross-traffic that must cross node 500 within <= 8 s.
+  // 10C. Item 5: a car queued behind a pedestrian-stopped lead car (> 40 cells before an unsignalled junction)
+  // has `queued = true` (`stuck` stays 0 forever on old code), starving cross-traffic for 25 s on the parent.
+  // Use `reset()` + a single pedestrian at x=470 on E/W (`5001/100/500`) with only our 3 deterministic cars:
+  //   - ewLead stops for the pedestrian near x=440 (`wait='person'`, drops its own hold after stuck>6 or 2 s).
+  //   - ewTail queues behind ewLead near s=285 (`left=115 > 40`, `wait='queue'`, `stuck=0` forever!).
+  //   - nsCar approaches node 500 on `6001/200/500` after ewTail is queued: on parent it starves > 20 s; on fix it crosses < 8 s!
   const crossSquare = {
     walk: [], park: [], rail: [], heads: [],
     roads: [
-      // E/W road (node 100 -> 500 -> 300 -> loop back to 100), ctl=0 (unsignalled)
+      // E/W road (node 100 -> 500 -> 300), ctl=0 (unsignalled, 1-lane)
       [5001, 100, 500, 1, 0x30, [5001, 300], 0, 100, 500, 500, 500],
       [5001, 500, 300, 1, 0x30, [5002, 101], 0, 500, 500, 900, 500],
       [5002, 300, 101, 1, 0x30, [5003, 102], 0, 900, 500, 900, 900],
       [5003, 101, 102, 1, 0x30, [5004, 100], 0, 900, 900, 100, 900],
       [5004, 102, 100, 1, 0x30, [5001, 500], 0, 100, 900, 100, 500],
-      // N/S road (node 200 -> 500 -> 400 -> loop back to 200), ctl=0 (unsignalled)
+      // N/S road (node 200 -> 500 -> 400), ctl=0 (unsignalled, 1-lane)
       [6001, 200, 500, 1, 0x30, [6001, 400], 0, 500, 100, 500, 500],
       [6001, 500, 400, 1, 0x30, [6002, 201], 0, 500, 500, 500, 900],
       [6002, 400, 201, 1, 0x30, [6003, 202], 0, 500, 900, 100, 900],
@@ -1206,29 +1209,36 @@ console.log('10. Opposing overtake sightline, conflict-free SF signals & unsigna
       [6004, 202, 200, 1, 0x30, [6001, 500], 0, 100, 100, 500, 100],
     ],
   }
+  const pedHoldBody = [[450, 41, 516.5]]
   await runHeadlessStreet({
     square: crossSquare,
-    bodies: [[440, 41, 516.5]],
+    bodies: pedHoldBody,
   }, async ({ st, step }) => {
-    // Spawn an E/W car approaching node 500 (`left=135 < 150`, stops behind the pedestrian at left>40) and
-    // an N/S cross-traffic car approaching node 500 shortly after.
-    const ewCar = st.spawnEmergency({ roadKey: '5001/100/500', s: 265, siren: false })
-    for (let tick = 0; tick < 8; tick++) step(0.05) // let E/W car enter left<150 and stop for pedestrian
-    const nsCar = st.spawnEmergency({ roadKey: '6001/200/500', s: 220, siren: false })
+    // Clear ambient traffic so only our 3 deterministic cars compete for unsignalled junction 500.
+    st.reset()
+    // Spawn ewLead ahead (stops at ped x=450 -> stops near s=320, left=80 > 40, clear of N/S lane x=483.5)
+    // and ewTail behind it (`s=252`, enters `left<150` while queueing behind ewLead with `wait='queue'`, `stuck=0`).
+    const ewLead = st.spawnEmergency({ roadKey: '5001/100/500', s: 310, siren: false })
+    const ewTail = st.spawnEmergency({ roadKey: '5001/100/500', s: 252, siren: false })
+    for (let tick = 0; tick < 60; tick++) step(0.05) // 3 s: ewLead stops for ped, ewTail queues behind ewLead (`wait='queue'`, `stuck=0`)
+    const nsCar = st.spawnEmergency({ roadKey: '6001/200/500', s: 260, siren: false })
     let nsCrossedAt = -1
-    let maxTurnWait = 0
-    for (let tick = 1; tick <= 240; tick++) { // 12 s (old code stalls 25 s)
+    let sawTailQueued = false
+    let turnWaitSec = 0
+    for (let tick = 1; tick <= 240; tick++) { // 12 s (on parent ewTail keeps holding node 500 for 25 s -> nsCar never crosses within 12 s)
       step(0.05)
       const snap = st.snapshot(500, 500, 1200).filter((c) => c.kind === 'traffic')
+      const tail = snap.find((c) => c.id === ewTail?.id)
+      if (tail && tail.wait === 'queue' && tail.stuck === 0 && (400 - tail.s) > 40) sawTailQueued = true
       const ns = snap.find((c) => c.id === nsCar?.id)
       if (ns) {
-        if (ns.wait === 'its turn' && ns.stuck > maxTurnWait) maxTurnWait = ns.stuck
+        if (ns.wait === 'its turn') turnWaitSec += 0.05
         if (ns.road === '6001/500/400' && nsCrossedAt < 0) nsCrossedAt = tick * 0.05
       }
     }
     check(
-      !!ewCar && !!nsCar && nsCrossedAt > 0 && nsCrossedAt <= 8.0,
-      `queued E/W car >40 cells before unsignalled junction does not starve N/S cross-traffic (crossedAt=${nsCrossedAt.toFixed(1)}s, maxTurnWait=${maxTurnWait.toFixed(1)}s)`,
+      !!ewLead && !!ewTail && !!nsCar && sawTailQueued && nsCrossedAt > 0 && nsCrossedAt <= 8.0,
+      `queued E/W tail car >40 cells before unsignalled junction does not starve N/S cross-traffic (tailQueued=${sawTailQueued}, crossedAt=${nsCrossedAt.toFixed(1)}s, turnWait=${turnWaitSec.toFixed(1)}s)`,
     )
   })
 }
