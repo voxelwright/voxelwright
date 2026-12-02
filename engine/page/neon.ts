@@ -76,7 +76,12 @@ export const bladeOf = (text: string): Blade => {
 // space's, the blade's ends past its letters, its point; the cap on its top; the arrow's arch (the radius of its
 // middle and how wide its band is), its head (how long and how wide for the band), and where its tail starts (degrees,
 // 0 right and 90 down). Its head's tip rests on the cap.
-const CELL = 0.92, SPACE_CELL = 0.38, END = 0.2, POINT = 0.72, CAP = 0.5
+const CELL = 0.92, SPACE_CELL = 0.38, END = 0.2, POINT = 0.72
+/** How wide the blade is (B is a letter's measure: the blade is wider, for wider, bolder letters), the cap on its top
+ * (a half round as wide as it), and how far its steel brackets reach out from its back edge to the wall it hangs on. */
+const BLADE = 1.3, CAP = BLADE / 2, BRACKET = 0.32
+/** How much wider than tall the blade's letters are drawn than their skeletons, and how bold. */
+const STRETCH = 1.3, BOLD = 0.3
 const ARCH = 1.34, BAND = 1.12, HEAD = 0.9, HEAD_WIDE = 1.6, TAIL = 168
 /** The middle of the arrow's arch: its head ends straight over the blade's middle. */
 const archMiddle = (): [number, number] => [-ARCH, -CAP - HEAD - 0.04]
@@ -86,8 +91,8 @@ const bladeLong = (b: Blade) => 2 * END + [...b.word].reduce((n, c) => n + (c ==
 const measure = (b: Blade) => {
   const [, ay] = archMiddle(), outer = ARCH + BAND / 2
   return b.arrow
-    ? { left: ARCH + outer, right: Math.max(0.55, (HEAD_WIDE * BAND) / 2 + 0.03), top: -(ay - outer) + 0.02, bottom: bladeLong(b) + POINT }
-    : { left: 0.55, right: 0.55, top: CAP + 0.25, bottom: bladeLong(b) + POINT }
+    ? { left: ARCH + outer, right: Math.max(BLADE / 2 + 0.04 + BRACKET, (HEAD_WIDE * BAND) / 2 + 0.03), top: -(ay - outer) + 0.02, bottom: bladeLong(b) + POINT }
+    : { left: BLADE / 2 + 0.05, right: BLADE / 2 + 0.04 + BRACKET, top: CAP + 0.05, bottom: bladeLong(b) + POINT }
 }
 /** How wide a sign's picture is for how tall it is. */
 export const bladeWide = (b: Blade) => { const m = measure(b); return (m.left + m.right) / (m.top + m.bottom) }
@@ -96,11 +101,11 @@ export const bladeWide = (b: Blade) => { const m = measure(b); return (m.left + 
  * from its point, as shares of the picture. A click on the clear rest of it is on whatever is behind.
  */
 export const bladeParts = (b: Blade): [number, number, number, number][] => {
-  const m = measure(b), W = m.left + m.right, H = m.top + m.bottom, blade: [number, number, number, number] = [(m.left - 0.55) / W, 0, (m.left + 0.55) / W, (m.bottom + CAP) / H]
+  const m = measure(b), W = m.left + m.right, H = m.top + m.bottom, blade: [number, number, number, number] = [(m.left - BLADE / 2 - 0.05) / W, 0, (m.left + BLADE / 2 + 0.05) / W, (m.bottom + CAP) / H]
   return b.arrow ? [blade, [0, (m.bottom + CAP + 0.04) / H, 1, 1]] : [blade]
 }
 /** How tall a letter down its blade is, as a share of the whole sign's height. */
-export const bladeCap = (b: Blade) => { const m = measure(b); return (0.62 * 1.27) / (m.top + m.bottom) }
+export const bladeCap = (b: Blade) => { const m = measure(b); return (0.62 * (1 + BOLD)) / (m.top + m.bottom) }
 /** Where across its picture the blade's middle is, from its left edge (0) to its right (1): its point is there. */
 export const bladeAt = (b: Blade) => { const m = measure(b); return m.left / (m.left + m.right) }
 
@@ -174,7 +179,7 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
   const X = (x: number) => m.left * B + x * B, Y = (y: number) => m.top * B + y * B
   // A tube's width: never under a pixel and a half, or a far sign's tubes go to nothing.
   const tube = Math.max(1.5, B * 0.045)
-  const enamel = mix('#efe4c6', '#1c2a33', night), rim = mix('#7b6a58', '#17120f', night), red = mix('#8c1724', '#34070d', night)
+  const enamel = mix('#efe4c6', '#1c2a33', night), rim = mix('#3a3e45', '#141618', night), red = mix('#8c1724', '#5c0e19', night), steel = mix('#4a5059', '#1b1e23', night)
   const glowing = night > 0.15 && B > 18
   const line = (p: number[]) => { pen.beginPath(); pen.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) pen.lineTo(p[i], p[i + 1]); if (p.length === 2) pen.lineTo(p[0] + 0.01, p[1]); pen.stroke() }
   const fill = (p: number[], color: string) => { pen.fillStyle = color; pen.beginPath(); pen.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) pen.lineTo(p[i], p[i + 1]); pen.closePath(); pen.fill() }
@@ -199,24 +204,24 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
     pen.restore()
   }
   /** A letter's skeleton as points of the picture: `em` tall, its middle at (x, y) in the sign's frame, turned `turn` radians. */
-  const glyph = (c: string, x: number, y: number, em: number, turn = 0) => {
+  const glyph = (c: string, x: number, y: number, em: number, turn = 0, wide = 1) => {
     const g = GLYPHS[c], cos = Math.cos(turn), sin = Math.sin(turn)
     return g ? g.strokes.map((s) => s.flatMap((_, k) => {
       if (k % 2) return []
-      const u = (s[k] - g.w / 2) * em, v = (s[k + 1] - 0.5) * em
+      const u = (s[k] - g.w / 2) * em * wide, v = (s[k + 1] - 0.5) * em
       return [X(x + u * cos - v * sin), Y(y + u * sin + v * cos)]
     })) : []
   }
   /** A channel letter: a dark channel, a tube round its edge, its face, and a tube down its middle that burns `f`. */
-  const letter = (pts: number[][], em: number, edge: string, edgeCore: string, face: string, coreGlass: string, coreLit: string, coreHot: string, f: number) => {
-    const stroke = 0.27 * em * B
+  const letter = (pts: number[][], em: number, edge: string, edgeCore: string, face: string, coreGlass: string, coreLit: string, coreHot: string, f: number, bold = 0.27) => {
+    const stroke = bold * em * B
     neon(pts, stroke + 2.2 * tube, rim, null, 0)
     neon(pts, stroke + tube, edge, edgeCore, 0.75 + 0.25 * night)
     neon(pts, stroke - tube * 0.5, face, null, 0)
     neon(pts, tube + Math.max(0, stroke * 0.42 - tube) * f, mix(coreGlass, coreLit, f), coreHot, f)
   }
   const burn = 0.75 + 0.25 * night
-  const half = 0.5, top = 0, long = bladeLong(b), tip = long + POINT
+  const half = BLADE / 2, top = 0, long = bladeLong(b), tip = long + POINT
 
   // ── The blade: a cap on its top, enamel in a dark rim, two cyan tubes round its edge, its letters stacked down it ──
   const outline = (inset: number) => {
@@ -225,7 +230,21 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
     p.push(X(half - inset), Y(long - inset * 0.4), X(0), Y(tip - inset * 2.2), X(-half + inset), Y(long - inset * 0.4), X(-half + inset), Y(top))
     return p
   }
-  fill(outline(-0.04), rim)
+  // Its steel: a plate on the wall at the picture's edge, arms out to the blade's back with a knee brace under each,
+  // and an arm to the arrow's head; the arrow stayed to the blade's cap. (The record seats the picture's edge on the wall.)
+  {
+    const wall = m.right - 0.05, [ax, ay] = archMiddle(), bar = Math.max(1.2, 0.07 * B)
+    const beam = (x0: number, y0: number, x1: number, y1: number, width = bar) => { pen.save(); pen.lineCap = 'butt'; pen.strokeStyle = steel; pen.lineWidth = width; pen.beginPath(); pen.moveTo(X(x0), Y(y0)); pen.lineTo(X(x1), Y(y1)); pen.stroke(); pen.restore() }
+    const from = b.arrow ? ay - 0.12 : -CAP * 0.5
+    beam(wall, from, wall, long - 0.25, bar * 1.6)
+    for (const y of [0.55, long * 0.5, long - 0.55]) { beam(half - 0.02, y, wall, y); beam(wall, y + 0.5, half - 0.02, y + 0.04, bar * 0.8) }
+    if (b.arrow) {
+      beam((HEAD_WIDE * BAND) / 2 - 0.08, ay + 0.02, wall, ay + 0.02)
+      const a = rad(318), r = ARCH - BAND / 2 + 0.06
+      beam(ax + Math.cos(a) * r, ay + Math.sin(a) * r, -half * 0.55, -CAP * 0.75, bar * 0.8)
+    }
+  }
+  fill(outline(-0.03), rim)
   fill(outline(0.035), enamel)
   // By night the enamel takes the colour of its cyan tubes (and round each lit letter, of its red: the letter's own glow).
   if (night > 0) {
@@ -243,7 +262,7 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
   bladeCells(b).forEach(({ c, y0, y1 }, k) => {
     const em = 0.62, f = Math.max(0, Math.min(1, lit.fill[k] ?? 0))
     // By day the channel's face is red enamel. By night, unlit, it is the pale glow its cyan edge throws into it; lit, its tubes fill it red.
-    letter(glyph(c, 0, top + (y0 + y1) / 2, em), em, CYAN, CYAN_CORE, mix(mix('#9c1c2c', '#cdeef4', night), mix('#c0182f', RED, night), f), mix('#6e1420', '#8fb9c2', night), RED, RED_CORE, f)
+    letter(glyph(c, 0, top + (y0 + y1) / 2, em, 0, STRETCH), em, CYAN, CYAN_CORE, mix(mix('#9c1c2c', '#d6f3f8', night), mix('#c0182f', RED, night), f), mix('#6e1420', '#a9dbe4', night), RED, RED_CORE, f, BOLD)
   })
   // The point: a red jewel in a cyan setting, a gold bulb at its tip.
   {
@@ -281,7 +300,7 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
     // Its word along the arch's middle, each letter stood up from it, the word in the middle of the arch.
     arrowLetters(b).forEach(({ c, a }, i) => {
       const em = ARROW_EM, mid = ARROW_MID, f = Math.max(0, Math.min(1, lit.arrow[i] ?? 0))
-      letter(glyph(c, ax + Math.cos(a) * mid, ay + Math.sin(a) * mid, em, a + Math.PI / 2), em, mix('#d8a54a', GOLD, f * burn), WARM, mix(mix('#f3e3bd', '#5a4630', night), WARM, f), mix('#a0845a', GOLD_GLASS, night), '#ffffff', '#ffffff', f)
+      letter(glyph(c, ax + Math.cos(a) * mid, ay + Math.sin(a) * mid, em, a + Math.PI / 2), em, mix('#d8a54a', GOLD, f * burn), WARM, mix(mix('#f3e3bd', '#c9a66a', night), WARM, f), mix('#a0845a', GOLD_GLASS, night), '#ffffff', '#ffffff', f)
     })
   }
 }
@@ -312,7 +331,7 @@ export function neonPainter(b: Blade): (pen: Pen, w: number, h: number, lit: Lit
     const on = layer(1)
     cells.forEach(({ y0, y1 }, k) => {
       if ((lit.fill[k] ?? 0) <= 0.5) return
-      const x = Math.floor(X(-0.5)), y = Math.floor(Y(y0)), cw = Math.ceil(X(0.5)) - x, ch = Math.ceil(Y(y1)) - y
+      const x = Math.floor(X(-BLADE / 2)), y = Math.floor(Y(y0)), cw = Math.ceil(X(BLADE / 2)) - x, ch = Math.ceil(Y(y1)) - y
       pen.drawImage(on, x, y, cw, ch, x, y, cw, ch)
     })
     letters.forEach(({ a, half }, i) => {

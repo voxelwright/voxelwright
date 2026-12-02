@@ -47,7 +47,8 @@ check('its layout: the blade\'s point inside the picture, the arrow to its left,
   const b = bladeOf('PLAY\nFREE ROAM'), at = bladeAt(b)
   assert.ok(bladeWide(b) > 0.25 && bladeWide(b) < 0.45, `as wide as ${bladeWide(b)} of its height`)
   assert.ok(at > 0.6 && at < 0.9, `the blade ${at} across`)
-  assert.equal(bladeAt(bladeOf('CASTRO')), 0.5)
+  // (Its brackets reach out from the blade's back edge to the wall, on the right: a sign without an arrow has its blade left of its picture's middle.)
+  assert.ok(bladeAt(bladeOf('CASTRO')) < 0.5 && bladeAt(bladeOf('CASTRO')) > 0.3)
   assert.ok(bladeCap(b) > 0.05 && bladeCap(b) < 0.1)
 })
 check('the parts of its picture that are sign: the blade under the arrow, and nothing of the clear corner beside the blade', () => {
