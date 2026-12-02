@@ -77,6 +77,15 @@ It looks in `~/.t3/worktrees/voxelwright` for worktrees of the checkout at `~/De
 
 If the script cannot check file times, it counts the worktree as changed and keeps it. A HEAD that no branch contains is kept as `refs/backup/wt-<name>` first. Below 60 GiB free it posts a notification on macOS and logs a disk alarm on Linux and macOS. Each removal and disk alarm is logged to `~/.village/hygiene.log`. Rerun `--install` after changing the script. `scripts/hygiene.test.mjs` tries it on a throwaway repository and runs in `npm run check` as `hygiene`.
 
+On dedicated Voxelwright hosts running T3 Code, register `voxelwright-game` and `voxelwright-audio` in T3's per-machine Antigravity config (`~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json`, outside the repository) once so Neon sessions can reach both servers through `call_mcp_tool`:
+
+```sh
+node scripts/antigravity-mcp.mjs          # merge both servers into T3's Antigravity config (refuses if T3 has other projects unless --force)
+node scripts/antigravity-mcp.mjs --check  # verify both servers are registered (exits non-zero if missing)
+```
+
+`.agents/plugins/*/mcp_config.json` is read by Antigravity's standalone app, not by T3's ACP sessions. On machines where T3 also holds other repositories, leave the per-machine Antigravity config unset and use Claude Code (`.mcp.json`) for game-tools work. `scripts/antigravity-mcp.test.mjs` proves the script against temp directories and runs in `npm run check` as `antigravity-mcp`.
+
 ## Check a change to this process
 
 ```sh
