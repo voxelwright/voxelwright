@@ -9,7 +9,9 @@
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { about } from '../about.mjs'
+import { blows } from '../rules/blows.mjs'
 import { hands } from '../rules/hands.mjs'
+import { things as livingThings } from '../rules/things.mjs'
 
 const corePath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
 const worldUrl = new URL('../world.mjs', import.meta.url)
@@ -121,6 +123,14 @@ try {
   check(
     me.you?.down === true,
     `under world.clock(0.2), world.down(0.5s) is still active after 0.8s wall time (down=${me.you?.down})`,
+  )
+  // #410 item 8 / #400 item 7: `around` compares `o.down` with `simNow()`, not wall `Date.now()`.
+  await ask({ seat: { op: 'join', by: 'spotter', at: [705, 4050] } })
+  const aroundRes = await ask({ seat: { op: 'around', by: 'spotter', within: 200 } })
+  const seenRunner = (aroundRes.people ?? []).find((p) => p.name === 'runner')
+  check(
+    seenRunner?.doing === 'on the ground',
+    `seat around reports knocked-down player as "on the ground" on sim clock (doing=${seenRunner?.doing})`,
   )
 
   // Verify rule `tick` reported rate-scaled measured `dt` (approx 0.1s at rate=0.2, not hardcoded 0.5s).
@@ -260,6 +270,244 @@ on('tick', (world, e) => {
     )
   } finally {
     await w3.terminate()
+  }
+}
+
+// ── 7. #410 items 2, 6, 8, 11, 16 & #400 items 4, 7: rules/things.mjs & blows.mjs unit checks ──
+{
+  const turned = (q, v) => {
+    const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0])
+    return [v[0] + w * tx + y * tz - z * ty, v[1] + w * ty + z * tx - x * tz, v[2] + w * tz + x * ty - y * tx]
+  }
+  const FRONTS = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+  let sim = 1000, rateVal = 1
+  const alive = new Map(), folk = new Map()
+  const placed = [], events = [], retuned = [], drives = [], takenIds = []
+  const asyncQueue = []
+  const t = livingThings({
+    alive, folk,
+    clock: () => sim,
+    rate: () => rateVal,
+    drive: (a, go, turn) => drives.push({ a, go, turn }),
+    tell: () => {},
+    happen: (ev, e) => events.push({ ev, e }),
+    stand: () => 100,
+    changed: () => {},
+    bring: ({ id, done }) => { asyncQueue.push({ id, done }); return 'pending' },
+    take: (id) => { takenIds.push(id); alive.delete(id) },
+    place: (a, at, rot) => placed.push({ a, at, rot }),
+    hear: (rule, ev, e) => events.push({ rule, ev, e }),
+    retune: (a, motor) => retuned.push({ a, motor }),
+  })
+
+  // 7a. Unwedge yaw preserves world facing for every motor.front (0, 1, 2, 3), and skips when rate === 0.
+  for (let front = 0; front < 4; front++) {
+    placed.length = 0
+    alive.clear()
+    const initRot = [0, Math.sin(0.35), 0, Math.cos(0.35)]
+    const wantFront = turned(initRot, FRONTS[front])
+    alive.set(`car-${front}`, {
+      body: front + 1, name: `car-${front}`,
+      controls: { scheme: 'car', motor: { front, feet: [{ at: [0, 0, 0] }], top: 140 }, seats: [[0, 0, 0]] },
+      pose: { at: [100, 10, 100], rot: initRot }, speed: 0, awake: true, ridden: 5000, asked: 1,
+    })
+    rateVal = 0
+    sim = 1000; t.watch(5000)
+    sim = 5000; t.watch(5000)
+    check(placed.length === 0, `front=${front}: unwedge skipped while rate===0`)
+    rateVal = 1
+    sim = 1000; t.watch(5000)
+    sim = 2600; t.watch(5000)
+    const gotFront = placed[0] ? turned(placed[0].rot, FRONTS[front]) : [0, 0, 0]
+    const dot = gotFront[0] * wantFront[0] + gotFront[2] * wantFront[2]
+    check(placed.length === 1 && dot > 0.99, `front=${front}: unwedge preserves world front (dot=${dot.toFixed(3)})`)
+  }
+
+  // 7b. Overturned course kart is righted by watch(), and course avoidance ignores high vehicles/peds.
+  placed.length = 0; alive.clear(); folk.clear(); drives.length = 0
+  const kart = {
+    body: 10, name: 'kart',
+    controls: { scheme: 'kart', motor: { front: 0, feet: [{ at: [0, 0, 0] }], top: 140 }, seats: [[0, 0, 0]], size: [12, 8, 8] },
+    pose: { at: [0, 10, 0], rot: [0, 0, 0, 1] }, speed: 50, awake: true,
+  }
+  const flyer = {
+    body: 11, name: 'broom',
+    controls: { scheme: 'broom', motor: { front: 0, feet: [], top: 100 }, seats: [[0, 0, 0]], size: [10, 6, 6] },
+    pose: { at: [20, 60, 0], rot: [0, 0, 0, 1] }, speed: 0, awake: true,
+  }
+  alive.set('k', kart); alive.set('flyer', flyer)
+  folk.set('roof-ped', { by: 'roof-ped', name: 'Roof', at: [15, 50, 0], yaw: 0 })
+  t.drive({ id: 'r1' }, { id: 'k', to: [[200, 0]] }, 5000, () => {})
+  t.step(5000)
+  check(drives.length === 1 && drives[0].go > 0.5 && Math.abs(drives[0].turn) < 0.05, `course avoidance ignores overhead flyer & roof pedestrian (go=${drives[0]?.go?.toFixed(2)}, turn=${drives[0]?.turn?.toFixed(2)})`)
+  kart.pose.rot = [1, 0, 0, 0]; kart.speed = 0
+  sim = 10000; t.watch(5000)
+  sim = 11600; t.watch(5000)
+  check(placed.length === 1, `overturned course kart is rescued by watch (placed=${placed.length})`)
+
+  // 7c. Async bring (SF released world): no premature refusal, tuning applies once alive, timed tuning on sim clock, tune() on wake/swap.
+  alive.clear(); events.length = 0; retuned.length = 0; asyncQueue.length = 0; takenIds.length = 0
+  let wrongMsg = ''
+  t.thing({ id: 'r2' }, { id: 'c1', like: 'kart', at: [100, 100], yaw: 1 }, 5000, (w) => { wrongMsg = w })
+  check(wrongMsg === '' && asyncQueue.length === 1, `async bring does not prematurely refuse before groundFor completes (wrong="${wrongMsg}")`)
+  t.thing({ id: 'r2' }, { id: 'c1', top: 320, for: 2 }, 5000, (w) => { wrongMsg = w })
+  const spawnedCar = { body: 42, name: 'kart', controls: { scheme: 'kart', motor: { front: 0, feet: [], top: 140 }, seats: [[0, 0, 0]] }, pose: { at: [100, 100, 100], rot: [0, 0, 0, 1] } }
+  alive.set('r2-c1', spawnedCar)
+  asyncQueue.shift().done(true)
+  check(retuned.length === 1 && retuned[0].motor.top === 320, `async bring applies queued tuning on spawn (top=${retuned[0]?.motor?.top})`)
+  retuned.length = 0
+  sim = 13000; t.watch(999999)
+  check(retuned.length === 0, 'timed tuning stays active on sim clock even when wall clock jumped')
+  sim = 14000; t.watch(999999)
+  check(retuned.length === 1 && retuned[0].motor.top === 140, `timed tuning expires on sim clock (top=${retuned[0]?.motor?.top})`)
+  retuned.length = 0
+  t.thing({ id: 'r2' }, { id: 'c1', top: 260 }, 5000, () => {})
+  retuned.length = 0
+  t.tune('r2-c1')
+  check(retuned.length === 1 && retuned[0].motor.top === 260, `driven.tune re-applies rule tuning after wake/swap (top=${retuned[0]?.motor?.top})`)
+
+  // 7d. Two pages cannot ride a 1-seat kart; seating clears follow; rider leaving fires ride:false with last known name.
+  folk.clear(); events.length = 0
+  const p1 = { by: 'page1', name: 'Alice', at: [100, 100, 100], yaw: 0, follow: { by: 'someone', flee: false, keep: 15 } }
+  const p2 = { by: 'page2', name: 'Bob', at: [102, 100, 100], yaw: 0 }
+  folk.set('page1', p1); folk.set('page2', p2)
+  const err1 = t.rides('page1', 'r2-c1', true, 5000)
+  const err2 = t.rides('page2', 'r2-c1', true, 5000)
+  check(err1 === '' && p1.follow === undefined && /no seat left/.test(err2), `second page refused on 1-seat kart and seating clears follow (err1="${err1}", err2="${err2}", follow=${p1.follow})`)
+  folk.delete('page1')
+  events.length = 0
+  t.carry(5000)
+  const offEv = events.find((x) => x.ev === 'ride' && x.e.by === 'page1' && x.e.on === false && x.e.name === 'Alice')
+  check(!!offEv, `leaving rider fires ride:false with last known name (${JSON.stringify(offEv?.e ?? null)})`)
+
+  // 7e. blows.sweep expires thrown things on sim clock, not wall clock.
+  const mem = new WebAssembly.Memory({ initial: 2 })
+  const bCore = {
+    memory: mem,
+    bodies_words: () => 0,
+    bodies_throw: () => { const u = new Uint32Array(mem.buffer, 0, 4); u[0] = 2; u[1] = 1; u[2] = 99; return 3 },
+    bodies_passing: () => {},
+  }
+  let blowSim = 1000, landedHit = 0
+  const bl2 = blows({ core: bCore, clock: () => blowSim, folk: new Map(), tell: () => {}, post: () => {}, told: () => {}, happen: () => {}, hear: (_r, ev) => { if (ev === 'landed') landedHit++ }, thing: () => undefined, blast: () => {}, ignite: () => {} })
+  bl2.throw({ id: 'r' }, { from: [0, 10, 0], to: [1, 0, 0], speed: 100 }, 1000, () => {})
+  blowSim = 5000
+  bl2.sweep(1000 + 30_000)
+  const buf = new ArrayBuffer(64), u = new Uint32Array(buf), f = new Float32Array(buf)
+  u[0] = 10; u[1] = 10; u[2] = 99; u[3] = 0; f[4] = 1; f[5] = 1; f[6] = 1; f[7] = 50; f[8] = 10; u[9] = 12; u[10] = 6; u[11] = 0
+  bl2.heed(u.subarray(0, 12), 1000 + 30_000)
+  check(landedHit === 1, `blows.sweep keeps thrown body on sim clock even when wall clock jumped 30s (landed=${landedHit})`)
+}
+
+// ── 8. #400 item 1, #410 items 13 & 24, #378 item 1: live world.mjs checks ──
+{
+  const w4 = new Worker(worldUrl, { workerData: { core: corePath } })
+  const pending4 = new Map()
+  const said4 = []
+  const heres4 = []
+  let latestKept = null
+  let nextId4 = 1
+  let readyResolve4
+  const ready4 = new Promise((r) => { readyResolve4 = r })
+  w4.on('message', (m) => {
+    if (m.ready === true) readyResolve4()
+    if (m.id !== undefined && pending4.has(m.id)) { const fn = pending4.get(m.id); pending4.delete(m.id); fn(m) }
+    if (m.said?.text) said4.push(m.said.text)
+    if (m.here) heres4.push(m.here)
+    if (m.kept) latestKept = JSON.parse(m.kept)
+  })
+  const ask4 = (msg) => new Promise((resolve) => { const id = nextId4++; pending4.set(id, resolve); w4.postMessage({ ...msg, id }) })
+  try {
+    await ready4
+    await ask4({ seat: { op: 'join', by: 'player-seat', at: [700, 4050] } })
+    // 8a. #378 item 1: malformed `at` on existing actor says "where to put it is at: [x, z]", not "is not in the world yet".
+    const ERR_RULE = `
+    on('start', (world) => { world.actor('a1', { name: 'A1', at: [705, 4050] }) })
+    on('said', (world, e) => { if (e.text === 'bad-at') world.actor('a1', { at: 'oops' }) })
+    `
+    w4.postMessage({ ask: { by: 'test', rule: { id: 'errcheck', name: 'Err', source: ERR_RULE } } })
+    await wait(350)
+    await ask4({ seat: { op: 'say', by: 'player-seat', text: 'bad-at' } })
+    await wait(350)
+    const rulesInfo = await ask4({ rules: true })
+    const errMsg = rulesInfo.rules.find((r) => r.id === 'errcheck')?.error ?? ''
+    check(errMsg.includes('where to put it is at: [x, z]') && !errMsg.includes('not in the world yet'), `malformed at on existing actor gives accurate error ("${errMsg}")`)
+
+    // 8b. #410 item 24: actorsKept preserves reach, follow, goalY, aimAt and seat; actorsBack restores them.
+    const KEEP_RULE = `
+    on('start', (world) => {
+      world.thing('k1', { like: 'kart', at: [730, 4072] })
+      world.actor('driver', { name: 'Driver', at: [720, 4060], reach: 40 })
+      world.actor('scout', { name: 'Scout', at: [715, 4060], fly: 40, to: [725, 200, 4060], reach: 55, move: 'sit', aim: 'player-seat' })
+      world.actor('shadow', { name: 'Shadow', at: [710, 4060], follow: 'player-seat', keep: 20 })
+    })
+    on('said', (world, e) => { if (e.text === 'seat-driver') world.seat('driver', { on: 'k1' }) })
+    `
+    w4.postMessage({ ask: { by: 'test', rule: { id: 'keepcheck', name: 'Keep', source: KEEP_RULE } } })
+    await wait(450)
+    await ask4({ seat: { op: 'say', by: 'player-seat', text: 'seat-driver' } })
+    for (let i = 0; i < 30 && !latestKept?.keepcheck?.actors?.some((a) => a.seat); i++) await wait(150)
+    const keptActors = latestKept?.keepcheck?.actors ?? []
+    const kDriver = keptActors.find((a) => a.id === 'driver')
+    const kScout = keptActors.find((a) => a.id === 'scout')
+    const kShadow = keptActors.find((a) => a.id === 'shadow')
+    check(
+      kDriver?.seat === 'keepcheck-k1' && kDriver?.reach === 40 && kScout?.goalY === 200 && kScout?.reach === 55 && kScout?.move?.aimAt === 'player-seat' && kShadow?.follow?.by === 'player-seat',
+      `actorsKept saves seat, reach, goalY, aimAt and follow (${JSON.stringify({ driver: kDriver?.seat, reach: kDriver?.reach, goalY: kScout?.goalY, aimAt: kScout?.move?.aimAt, follow: kShadow?.follow })})`,
+    )
+
+    // 8c. #410 item 13: world.people prioritizes pages and rule's own actors over >256 other rules' actors and skips '~' residents.
+    for (let r = 0; r < 5; r++) {
+      const crowdSrc = `on('start', (world) => { for (let i = 0; i < 60; i++) world.actor('c' + i, { at: [700 + (i % 10) * 8, 4080 + Math.floor(i / 10) * 8] }) })`
+      w4.postMessage({ ask: { by: 'test', rule: { id: `crowd${r}`, name: `Crowd ${r}`, source: crowdSrc } } })
+    }
+    await wait(600)
+    w4.postMessage({ here: { by: 'late-page', name: 'LatePage', at: [700, 174.5, 4050], yaw: 0 } })
+    const SEEN_RULE = `
+    on('start', (world) => { world.actor('mine1', { name: 'Mine1', at: [702, 4050] }) })
+    on('said', (world, e) => {
+      if (e.text === 'check-people') {
+        const hasPage = world.people.some((p) => p.id === 'late-page' && p.kind === 'page')
+        const hasMine = world.people.some((p) => p.id === 'mine1' && p.mine)
+        const hasTilde = world.people.some((p) => p.id.startsWith('~/'))
+        world.actor('mine1', { say: 'PEOPLE ' + hasPage + ' ' + hasMine + ' ' + hasTilde + ' ' + world.people.length })
+      }
+    })
+    `
+    w4.postMessage({ ask: { by: 'test', rule: { id: 'seencheck', name: 'Seen', source: SEEN_RULE } } })
+    await wait(450)
+    said4.length = 0
+    await ask4({ seat: { op: 'say', by: 'player-seat', text: 'check-people' } })
+    let peopleLine = ''
+    for (let i = 0; i < 30 && !peopleLine; i++) { peopleLine = said4.find((s) => s.startsWith('PEOPLE ')) ?? ''; if (!peopleLine) await wait(100) }
+    check(peopleLine === 'PEOPLE true true false 256', `world.people includes late page & own actor over 300 other actors and skips '~' (${peopleLine})`)
+
+    // 8d. #400 item 1: released resident clears follow/flee and walks back to its round instead of fleeing for 45s.
+    const RES_RULE = `
+    on('said', (world, e) => {
+      if (e.text === 'take-and-flee' && world.residents.length) {
+        world.actor('res1', { take: world.residents[0].id, flee: e.by, keep: 300 })
+      }
+    })
+    `
+    w4.postMessage({ ask: { by: 'test', rule: { id: 'rescheck', name: 'Res', source: RES_RULE } } })
+    await wait(400)
+    heres4.length = 0
+    await ask4({ seat: { op: 'say', by: 'player-seat', text: 'take-and-flee' } })
+    let takenHere = null
+    for (let i = 0; i < 30 && !takenHere; i++) { takenHere = heres4.find((h) => h.by === 'rescheck/res1'); if (!takenHere) await wait(100) }
+    check(!!takenHere, 'resident taken by rule before release')
+    await wait(300)
+    heres4.length = 0
+    w4.postMessage({ ask: { by: 'test', unrule: 'rescheck' } })
+    let rejoined = false
+    for (let i = 0; i < 40 && !rejoined; i++) {
+      rejoined = heres4.some((h) => h.by === 'rescheck/res1' && h.gone === true)
+      if (!rejoined) await wait(150)
+    }
+    check(rejoined, `released resident cleared flee and rejoined its round quickly (rejoined=${rejoined})`)
+  } finally {
+    await w4.terminate()
   }
 }
 

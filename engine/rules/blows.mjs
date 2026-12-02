@@ -88,7 +88,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
     const hit = new Set()
     const ownGhost = ghosts.get(thrower.by)
     if (ownGhost) hit.add(ownGhost)
-    thrown.set(body, { rule, from: thrower.by, t: now, hit, tag, thing: g.thing, called: g.called })
+    thrown.set(body, { rule, from: thrower.by, t: simTime(now), hit, tag, thing: g.thing, called: g.called })
     return ''
   }
   /** Someone was struck: which way it pushed them (a unit way in the world's axes) and when, said with where they are for a second and a half, for whoever draws them to reel by (#371). */
@@ -144,10 +144,10 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
   }
   /** Ghosts of those who are no longer there go; what was thrown long ago is forgotten. */
   function sweep(now) {
-    const c = getCore()
+    const c = getCore(), sim = simTime(now)
     for (const [by, ghost] of ghosts) if (!folk.has(by)) { c.living_vanish(ghost); ghosts.delete(by); whose.delete(ghost); going.delete(by) }
-    for (const [body, t] of thrown) if (now - t.t > REMEMBERED) { thrown.delete(body); if (t.thing && !t.broke) lost(t.thing, t.from) }
-    for (const [pair, t] of lately) if (now - t > AGAIN) lately.delete(pair)
+    for (const [body, t] of thrown) if (sim - t.t > REMEMBERED) { thrown.delete(body); if (t.thing && !t.broke) lost(t.thing, t.from) }
+    for (const [pair, t] of lately) if (sim - t > AGAIN) lately.delete(pair)
     threw.clear(); blasted.clear(); lit.clear()
   }
   /** What the core said: who was struck by what, and what a blow would have done to someone at a page. */
@@ -167,7 +167,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       if (tag !== 1) laid = []
       if (tag !== 6 && tag !== 2 && tag !== 4) pieces = null
       if (tag === 6) { pieces = thrown.get(words[at]) ?? null; if (pieces?.thing && !pieces.broke) { pieces.broke = true; lost(pieces.thing, pieces.from) } }
-      else if (tag === 2 && pieces) thrown.set(words[at], { ...pieces, t: now, landed: true })
+      else if (tag === 2 && pieces) thrown.set(words[at], { ...pieces, t: simTime(now), landed: true })
       else if (tag === 10 && (words[at] === 0 || words[at + 1] === 0)) {
         // What was thrown met the world, and no body: its rule hears where, once for each thing thrown.
         const body = words[at] || words[at + 1], t = thrown.get(body)
@@ -183,7 +183,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
         const p = hit && folk.get(whose.get(hit)), pair = `${hit}:${other}`
         // What was thrown strikes each person once: it bounces off them, falls at their feet and would be told again.
         if (p && other && !whose.has(other) && !lately.has(pair) && !thrown.get(other)?.hit.has(hit) && thrown.get(other)?.from !== p.by) {
-          lately.set(pair, now)
+          lately.set(pair, simTime(now))
           thrown.get(other)?.hit.add(hit)
           const from = thrown.get(other), living = thing(other), kind = words[at + (hit === a ? 8 : 7)]
           const thrower = from?.from && folk.get(from.from)
@@ -259,7 +259,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       for (let i = 0; i < said.length; i += 2 + said[i + 1]) if (said[i] === 2) {
         const hit = new Set()
         if (ownGhost) hit.add(ownGhost)
-        thrown.set(said[i + 2], { rule: rule.id, from: thrower?.by, t: now, hit, tag: w.tag })
+        thrown.set(said[i + 2], { rule: rule.id, from: thrower?.by, t: simTime(now), hit, tag: w.tag })
         // Unless it is to stay, it passes: where it stops it is gone, and no street fills with shot.
         if (!w.stays) c.bodies_passing(said[i + 2])
       }
