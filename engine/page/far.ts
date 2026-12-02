@@ -1114,6 +1114,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const boxBuf = new Float32Array(EDITS * 8)
   const prevCover = new Uint32Array(128)
   let coverInit = false, prevReach = -1, prevNear = -1, prevMapX = 0, prevMapZ = 0, prevKept: readonly number[] | null = null, prevEditsSig = ''
+  let moveX = NaN, moveY = NaN, moveZ = NaN, lastMovedAt = 0
   /** Faces held at most, by device class (bay.ts `BUDGETS`: 20 bytes each, 60 MiB on a phone): past this the furthest tiles' finer bands are let go. */
   const BUDGET = bounded(query.get('farfaces'), HELD.faces, 100_000, 20_000_000, true)
   /** The lens (half its height's tangent) the wedge's faces begin nearer through: under 50 degrees, where at 720 pixels tall a cell of the march is over 3 pixels across (the realm's is 25). Not by the picture's own pixels: the page's scale moves with its load, and the foreground would flip between cells and faces. */
@@ -1264,6 +1265,10 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     const furthCells = FURTHEST * 10
     const detailOver10 = self.detail / 10
     const nowPerf = performance.now()
+    if (!(Math.hypot(ex - moveX, ey - moveY, ez - moveZ) < 10)) {
+      moveX = ex; moveY = ey; moveZ = ez; lastMovedAt = nowPerf
+    }
+    const stationary = nowPerf - lastMovedAt >= 6_000
     const unseenMaxD = TIER === 'phone' ? 12_000 : 30_000
     // On phones never prefetch unseen finer bands behind the camera: `planVisibleFinerReclaim` immediately evicts
     // unseen finer bands (`tier 1`), which created an infinite fetch/evict/pack-refetch thrash loop (#544).
@@ -1423,26 +1428,27 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         for (const e of coarse) { if (held <= BUDGET) break; evictHeld(e.t, e.h, e.k) }
       }
     }
-    const settleBudget = TIER === 'phone' ? Math.floor(BUDGET * 0.5) : BUDGET
-    if (TIER === 'phone' && held > settleBudget) {
-      // On phones, proactively drop long-unseen out-of-view bands (finer >= 4 s, band-0 >= 6 s since last seen)
-      // down to `settleBudget` (50% of BUDGET) so settled GPU face buffers return cleanly without touching visible
-      // tiles or thrashing nearby tiles during turns (#544).
+    const trimTarget = TIER === 'phone' ? (stationary ? Math.floor(BUDGET * 0.5) : unseenBudget) : BUDGET
+    if (TIER === 'phone' && held > trimTarget) {
+      // On phones, proactively drop long-unseen out-of-view bands (finer >= 4 s; band-0 >= 8 s while moving,
+      // >= 6 s when stationary) down to `unseenBudget` (72% while driving to avoid far0 pack re-fetch thrash)
+      // or 50% once stationary so settled GPU face buffers return cleanly without touching visible tiles (#544).
       const staleUnseen: { t: Tile; h: Held; k: number; d: number }[] = []
+      const baseStaleMs = stationary ? 6_000 : 8_000
       for (let ti = 0; ti < tiles.length; ti++) {
         const t = tiles[ti]
         if (t.lastSeen > 0) continue
         for (let k = 0; k < C; k++) {
           const h = t.held[k]
           if (!h || h === 'coming') continue
-          const staleMs = k > 0 ? 4_000 : 6_000
+          const staleMs = k > 0 ? 4_000 : baseStaleMs
           if (nowPerf - h.seenAt >= staleMs) staleUnseen.push({ t, h, k, d: t.lastD })
         }
       }
       if (staleUnseen.length) {
         staleUnseen.sort((a, b) => b.k - a.k || b.d - a.d || a.h.seenAt - b.h.seenAt)
         for (const e of staleUnseen) {
-          if (held <= settleBudget) break
+          if (held <= trimTarget) break
           evictHeld(e.t, e.h, e.k)
         }
       }

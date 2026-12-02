@@ -2575,7 +2575,7 @@ export function street(o: {
   const faces = new Map<string, Born | 'asked'>()
   const evictedFaceUntil = new Map<string, number>()
   const activeFaceScratch = new Set<string>()
-  const heavyFaceCap = () => (DEVICE === 'phone' ? 12 : Math.floor(BUDGET.maxStreetFaces / 3))
+  const heavyFaceCap = () => (DEVICE === 'phone' ? 6 : Math.floor(BUDGET.maxStreetFaces / 3))
   const isHeavyFace = (v: Born) => v.faces.byteLength + (v.smooth?.byteLength ?? 0) >= 262_144
   const syncActiveFaces = (protectKey?: string) => {
     activeFaceScratch.clear()

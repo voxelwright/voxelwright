@@ -451,9 +451,25 @@ export const BUDGET = BUDGETS[TIER]
 setPackBudget(BUDGET.packCache, BUDGET.packBytes)
 export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
+interface HeldTile {
+  body: Promise<ArrayBuffer | null>
+  buf: ArrayBuffer | null
+  size: number
+  used: number
+  hits: number
+  readers: number
+  evicted: boolean
+  pinned: boolean
+}
 /** The tiles the page holds for its cores: each fetched once, the last wanted kept up to `HOLD.bytes`. */
-const bytesHeld = new Map<string, { body: Promise<ArrayBuffer | null>; size: number; used: number; hits: number }>()
+const bytesHeld = new Map<string, HeldTile>()
 let heldTotal = 0, heldClock = 0
+function tryReleaseTile(e: HeldTile) {
+  if (!e.evicted || e.pinned || e.readers > 0 || !e.buf) return
+  const buf = e.buf
+  e.buf = null
+  releaseBuffer(buf)
+}
 /** Street-lamp head positions `[x, y, z, ...]` (world cells) bucketed into 125 m spatial cells for O(9) lookup. */
 const LAMP_CELL = 1250
 const lampTiles = new Map<string, string[]>()
@@ -546,18 +562,39 @@ export async function listed(path: string): Promise<ArrayBuffer | null> {
   return found ? fetchTile(found) : null
 }
 
-/** A tile's bytes, fetched once however many cores want it. Null for water. Throws where a tile that should come does not. */
-export async function tile(level: number, key: string): Promise<ArrayBuffer | null> {
+/**
+ * Internal refcounted tile lookup for `share()` and `ground()`: keeps the cached `ArrayBuffer` alive while
+ * any caller is cloning or ingesting it, and detaches evicted tile buffers immediately once readers finish (#544).
+ */
+async function acquireTile(level: number, key: string, pin = false): Promise<{ body: ArrayBuffer | null; release: () => void }> {
   const source = await where()
   // Publish the in-flight request in the same turn as the lookup, even when several workers arrive together.
   const name = `${level}/${key}`, had = bytesHeld.get(name)
-  if (had) { had.used = ++heldClock; had.hits++; tally.shared++; return had.body }
+  if (had) {
+    had.used = ++heldClock
+    had.hits++
+    if (pin) had.pinned = true
+    had.readers++
+    tally.shared++
+    let released = false
+    const release = () => { if (released) return; released = true; had.readers--; tryReleaseTile(had) }
+    try {
+      const body = await had.body
+      return { body, release }
+    } catch (err) {
+      release()
+      throw err
+    }
+  }
   const found = source.find(level, key)
-  if (!found) { tally.water++; return null }
-  const entry = { body: fetchTile(found), size: 0, used: ++heldClock, hits: 1 }
+  if (!found) { tally.water++; return { body: null, release: () => {} } }
+  const entry: HeldTile = { body: fetchTile(found), buf: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
   bytesHeld.set(name, entry)
+  let released = false
+  const release = () => { if (released) return; released = true; entry.readers--; tryReleaseTile(entry) }
   try {
     const body = await entry.body
+    entry.buf = body
     if (level === 0 && body) extractLamps(name, body)
     entry.size = body?.byteLength ?? 0; heldTotal += entry.size; tally.held = heldTotal
     // Let go of cold outer coarse tiles before hot neighborhood tiles while keeping actively shared inner coarse tiles.
@@ -567,15 +604,26 @@ export async function tile(level: number, key: string): Promise<ArrayBuffer | nu
         if (heldTotal <= HOLD.bytes) break
         if (e === entry || !e.size) continue
         bytesHeld.delete(k); evictLamps(k); heldTotal -= e.size
+        e.evicted = true
+        tryReleaseTile(e)
       }
     }
     tally.held = heldTotal
-    return body
+    return { body, release }
   } catch (e) {
     // Not kept: the next core to want it asks again.
-    bytesHeld.delete(name)
+    if (bytesHeld.get(name) === entry) bytesHeld.delete(name)
+    entry.evicted = true
+    release()
     throw e
   }
+}
+
+/** A tile's bytes, fetched once however many cores want it. Null for water. Throws where a tile that should come does not. */
+export async function tile(level: number, key: string): Promise<ArrayBuffer | null> {
+  const { body, release } = await acquireTile(level, key, true)
+  release()
+  return body
 }
 async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promise<ArrayBuffer | null> {
   for (let again = 0; ; again++) {
@@ -678,7 +726,10 @@ export function share(worker: Worker): Worker {
     if ('pong' in m.data) return
     if ('memory' in m.data) { entry.memory.bytes = m.data.memory; return }
     const { id, level, key } = m.data
-    try { const body = await tile(level, key); port1.postMessage({ id, body } satisfies Said) } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
+    try {
+      const { body, release } = await acquireTile(level, key)
+      try { port1.postMessage({ id, body } satisfies Said) } finally { release() }
+    } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
   }
   const give = (levels: Level[], h: Landmark[], sq: ArrayBuffer | null, kb: ArrayBuffer | null, br: ArrayBuffer | null) =>
     worker.postMessage({ tiles: port2, levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br }, [port2])
@@ -932,12 +983,12 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
     // nobody's own makes room, or nothing is asked for.
     if (!t && !own.get(core)?.has(key) && spare(core, mine) >= most && !roomIn(core, mine, stamp)) { why ??= 'full'; continue }
     if (!t) {
-      const body = owns ? tile(level, `${tx}_${tz}`) : fromPage(level, `${tx}_${tz}`)
+      const got = owns ? acquireTile(level, `${tx}_${tz}`) : fromPage(level, `${tx}_${tz}`).then((b) => ({ body: b, release: () => releaseBuffer(b) }))
       const entry: Held = { level, x0: tx * size, z0: tz * size, used: stamp, seen: 0, came: Promise.resolve(false), waiters: 0 }
       // Failed, it is let go of (the next ask tries again), and every ask that waited on it hears so: each column made
       // meanwhile is made again (world.ts `lacking`), not only the one that first asked.
       let fetchedOk = false
-      entry.came = body.then(async (b) => {
+      entry.came = got.then(async ({ body: b, release }) => {
         try {
           fetchedOk = true
           if (mine!.get(key) !== entry) {
@@ -956,8 +1007,8 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
           if (took) taken(core, entry.x0, entry.z0, size)
           return took
         } finally {
-          // Worker-side `fromPage()` receives a dedicated cloned tile buffer; free it immediately after Wasm ingestion (#544).
-          if (!owns) releaseBuffer(b)
+          // Release refcounted tile buffer (or worker-side cloned buffer) immediately after Wasm ingestion (#544).
+          release()
         }
       }).catch((err) => {
         if (mine!.get(key) === entry) mine!.delete(key)
