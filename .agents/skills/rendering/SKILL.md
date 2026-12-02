@@ -86,7 +86,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
    lookup into another pass's map) must add the anchor back, wrapped by a whole number of the pattern's periods
    (computed in f64 on the CPU), or it jumps every 64 cells the eye moves; a wrap that is not a multiple of the
    period leaves a seam (`froxel-fog.ts` `fbm3` at every 65,536 cells, #407). A lookup into another pass's map
-   must use that pass's anchor (`grass.ts` hands its 512-cell-relative position to the march's `sunlit`). The eye moves (`march.ts` `FOG` adds it, though without the modulo; `grass.ts` uses `% 1024`; the water's
+   must use that pass's anchor (`grass.ts` passes `worldPos - u.eye + g.eye` to the march's `sunlit`, #407). The eye moves (`march.ts` `FOG` adds it, though without the modulo; `grass.ts` uses `% 1024`; the water's
    `noise2(p.xz ...)` in `march-shade.ts` does not add it at all).
 
 4. **One depth convention per buffer, decoded by its own function.** Standard Z loses precision with the square

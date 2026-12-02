@@ -40,7 +40,8 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   (`ShadeExtra.anchorInfo` carries it to the shader); local lights and pieces share that anchor. `gi.ts` subtracts a
   whole-period `traceBase` in f64 before writing `traceF32[8..10]` and `cascadeOrigins` (moving origins by whole
   toroidal wraps) and marches `traceClipmapDDA` relative to each cascade origin (`orig.xyz * s`, #397/#407). Grass
-  anchors to its own 512-cell tiles (`TILE_CELLS`) yet calls the march's `sunlit` with its own position. The far model
+  anchors to its own 512-cell tiles (`TILE_CELLS`) and converts to the march's anchor via `worldPos - u.eye + g.eye`
+  before calling `sunlit` (#407, #414). The far model
   subtracts its own dataset corner. `march.ts` `FOG` adds the anchor back for its noise; the water and window
   patterns in `march-shade.ts` do not (#407).
 - Absolute f32 positions still reach the GPU in `fog.ts`, `froxel-fog.ts`
