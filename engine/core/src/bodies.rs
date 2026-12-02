@@ -8065,7 +8065,7 @@ impl Bodies {
         let brittle_share = if body.count >= BREAKS { body.cells.iter().filter(|&&k| k != 0 && brittle(material(k))).count() as f32 / body.count as f32 } else { 0.0 };
         // Probe switches: X4, every big body is asked what of it sits; X5, one a third or more masonry; X6, one a tenth or more.
         #[cfg(test)]
-        let all_sit = probe420::on(probe420::X4) || (probe420::on(probe420::NOEASE) && brittle_share >= 1.0 / 3.0) || (probe420::on(probe420::SAMPLE) && brittle_share >= 0.1);
+        let all_sit = probe420::on(probe420::X4) || (probe420::on(probe420::NOEASE) && brittle_share >= std::env::var("PROBE_SHARE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0 / 3.0)) || (probe420::on(probe420::SAMPLE) && brittle_share >= 0.1);
         #[cfg(not(test))]
         let all_sit = false;
         let stays = if body.broken == 0 && body.count >= BREAKS && (brittle(body.stuff) || all_sit) { Some(self.sitting(&body, lo, hi)) } else { None };
@@ -10997,6 +10997,37 @@ mod tests {
         let max = all.iter().map(|a| a.0).fold(0.0, f64::max);
         eprintln!("what stands, mean of {} runs: put down square by a big body {:.1}%, askew {:.1}%, never a big body's {:.1}%; put down by bodies mostly wood {:.1}%. In the {highs} runs over 40%: square {:.1}%, askew {:.1}%, never {:.1}%", n_runs, 100.0 * classes[0] / n_runs, 100.0 * classes[1] / n_runs, 100.0 * classes[2] / n_runs, 100.0 * wood / n_runs, 100.0 * high[0] / (highs as f64).max(1.0), 100.0 * high[1] / (highs as f64).max(1.0), 100.0 * high[2] / (highs as f64).max(1.0));
         eprintln!("PROBE_420={:?}: {} runs, mean {:.1}%, max {:.1}%, over 50%: {over}; put back by big bodies, mean {:.1}%; rests that put 2000+ cells in the lot: {whole_high}; of those square and risen a cell or more: {risen} ({risen_cells} cells); eases by touches a cell deep or more: {eases}, lifting {lifted:.0} cells", std::env::var("PROBE_420").unwrap_or_default(), all.len(), 100.0 * mean, 100.0 * max, 100.0 * back / all.len() as f64);
+    }
+
+    /// Probe (not a check): what the charged house costs a call, from three origins.
+    #[test]
+    #[ignore = "a probe for #420, run by hand"]
+    fn probe_420_cost() {
+        use crate::city::{BLOCK_X, BLOCK_Z, Block, block as what};
+        let (bx, bz) = (-12..12).flat_map(|bz| (-12..12).map(move |bx| (bx, bz))).find(|&(bx, bz)| what(bx, bz) == Block::Homes && city::ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80).unwrap();
+        let (x, z) = (bx * BLOCK_X + 140 + 76 * 4 + 38, bz * BLOCK_Z + 150);
+        let ground = city::ground(x, z);
+        let mut all: Vec<f64> = Vec::new();
+        let (mut sim, mut blasts) = (0.0, 0.0);
+        for (dx, dz) in [(0, 0), (11, 57), (233, 41), (-300, 150)] {
+            let mut bodies = Bodies::with_origin_shift(dx, dz);
+            let dt = 1.0 / 60.0;
+            let mut call = |bodies: &mut Bodies| { bodies.out.clear(); let t = std::time::Instant::now(); bodies.advance(dt); all.push(t.elapsed().as_secs_f64() * 1e3); };
+            for dz in [20, 70, 120, 170] {
+                for dx in [-38, 38] {
+                    let t = std::time::Instant::now();
+                    bodies.blast([x + dx, ground + 15, z + dz], 32, None, false);
+                    blasts += t.elapsed().as_secs_f64() * 1e3;
+                    for _ in 0..30 { call(&mut bodies) }
+                }
+            }
+            let mut t = 0.0;
+            while bodies.busy() > 0 && t < 60.0 { call(&mut bodies); t += dt }
+            sim += t as f64 + 4.0;
+        }
+        all.sort_by(|a, b| a.total_cmp(b));
+        let n = all.len();
+        eprintln!("COST PROBE_420={:?}: {n} calls over {sim:.1} s of the scene; a call costs mean {:.3} ms, median {:.3}, 99th in a hundred {:.2}, worst {:.1}; all calls {:.0} ms; the 32 blasts {:.0} ms", std::env::var("PROBE_420").unwrap_or_default(), all.iter().sum::<f64>() / n as f64, all[n / 2], all[n * 99 / 100], all[n - 1], all.iter().sum::<f64>(), blasts);
     }
 
     /// #350's bar: newly released bodies adjacent to standing walls on both faces must not flip `floor(pos + r)` into
