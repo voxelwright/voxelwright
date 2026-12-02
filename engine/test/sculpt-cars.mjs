@@ -99,6 +99,31 @@ console.log('cleanShell: what it takes off and seals, and what it leaves')
   }
 }
 
+// ── polishShelfCar: grey-car shut lines inside lighter reflection bands stay dark ──
+console.log('polishShelfCar: grey-car shut lines stay through highlight bands')
+{
+  const size = [140, 50, 70], [w, h, d] = size, cells = new Uint16Array(w * h * d), i = (x, y, z) => x + w * (z + d * y)
+  const grey = (step) => STEEL | ((1 + step) << 8)
+  // Box shell with dominant dark grey L13 paint, a mid-grey flank (L12) with a vertical shut line at x=84,
+  // and a studio-reflection band across y=22..25 (L8..L11) where the shut line sits at L9..L12.
+  for (let y = 4; y <= 44; y++) for (let z = 6; z <= 63; z++) for (let x = 6; x <= 133; x++) {
+    if (x === 6 || x === 133 || z === 6 || z === 63 || y === 4 || y === 44) cells[i(x, y, z)] = grey(13)
+  }
+  for (let y = 16; y <= 33; y++) for (let x = 60; x <= 120; x++) {
+    const band = y <= 21 ? 12 : y <= 23 ? 8 : y <= 25 ? 11 : 12
+    const step = x === 84 ? band + 1 : band
+    cells[i(x, y, 6)] = grey(step)
+    cells[i(x, y, 63)] = grey(step)
+  }
+  const paint = paintOf(cells), out = polishShelfCar('suv', cells, size, paint).kinds
+  let kept = 0
+  for (let y = 16; y <= 33; y++) {
+    const k = out[i(84, y, 6)], l = out[i(82, y, 6)], r = out[i(86, y, 6)]
+    if (k && l && r && lightOf(k) > lightOf(l) && lightOf(k) > lightOf(r)) kept++
+  }
+  check(kept === 18, `grey-car shut line kept through dark and reflection bands (${kept}/18 rows)`)
+}
+
 // ── The hand-written car ──
 console.log('fineCar: its look')
 {
