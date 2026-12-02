@@ -4591,7 +4591,7 @@ async function main() {
     hud: over,
     input: controls,
     land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
-    terrainReady: p => holds(inner, Math.floor(p.x * M) - 160, Math.floor(p.z * M) - 160, Math.ceil(p.x * M) + 160, Math.ceil(p.z * M) + 160, 1),
+    terrainReady: p => holds(inner, Math.floor(p.x * M) - 260, Math.floor(p.z * M) - 260, Math.ceil(p.x * M) + 260, Math.ceil(p.z * M) + 260, 1),
     lay: (edit) => { telemetry?.noteUnreplayableEdit('lay'); put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true; return world.done().length - 1 },
     shellRetained: index => (world.done()[index]?.words.length ?? 0) > 2,
     blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),

@@ -2042,7 +2042,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const now = performance.now()
     const p = opts.player()
 
-    // Include tenants around every room we may fit (40 m order radius + 30 m lot neighbours).
+    // Include tenants around every room we may fit (52 m search radius + 52 m lot neighbours).
     // Door interaction and streaming share this list, including when browsing off shift.
     const payload = opts.places()
     if (payload !== scannedPlaces || Math.hypot(p.x - scannedX, p.z - scannedZ) >= 4) {
@@ -2052,7 +2052,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       walkInCandidates = []
       if (payload?.shops.length) {
         for (const shop of payload.shops) {
-          if (Math.abs(shop.x - p.x) <= 80 && Math.abs(shop.z - p.z) <= 80 && hasStoreInterior(shop.c)) {
+          if (Math.abs(shop.x - p.x) <= 110 && Math.abs(shop.z - p.z) <= 110 && hasStoreInterior(shop.c)) {
             walkInCandidates.push(rawShopToMeta(shop, payload))
           }
         }
@@ -2253,6 +2253,18 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     if (opts.walkIn && !opts.interiors.active) {
       const priorityOrd = activeOrders.find((o) => o.status !== 'in_transit' && Math.hypot(o.store.x - p.x, o.store.z - p.z) <= 42)
       opts.walkIn.frame(dt, p, walkInCandidates, priorityOrd?.store ?? null)
+      let pickupMoved = false
+      for (const stop of routeStops) {
+        if (stop.kind !== 'pickup' && stop.kind !== 'shop') continue
+        const order = activeOrders.find(o => o.id === stop.orderId)
+        const door = order && opts.walkIn.placementFor(order.store.id)
+        if (door && (stop.x !== door.doorX || stop.z !== door.doorZ)) {
+          stop.x = door.doorX
+          stop.z = door.doorZ
+          pickupMoved = true
+        }
+      }
+      if (pickupMoved) syncGpsFromStops()
       const inPlace = opts.walkIn.currentPlace
       if (inPlace) {
         const match = orderForStore(inPlace)

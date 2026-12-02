@@ -112,6 +112,7 @@ export interface WalkInManager {
   isWalkInReady(placeId: string): boolean
   /** True once a loaded frontage is known to need a separate room. */
   needsSeparateRoom(place: StorePlaceMeta): boolean
+  placementFor(placeId: string): WalkInPlacement | undefined
   /** True when world cell `(cx, cz)` lies inside any carved walk-in shop footprint (suppresses outdoor grass blades indoors). */
   containsCellXZ(cx: number, cz: number): boolean
   /** Immediately probes, carves, and hydrates a real-building store; returns its placement or null if no building fits. */
@@ -194,11 +195,14 @@ export function walkInWorldToLocal(fit: WalkInPlacement, wxM: number, wzM: numbe
 // sidewalk to approach the threshold on foot. Inside the first 1.2 m the shell clears trim.
 function hasApproach(land: WalkInLand, x: number, z: number, nx: number, nz: number, floor: number): boolean {
   if (!land.feet_at) return true
-  for (let step = 13; step <= 33; step += 2) {
+  for (let step = 13; step <= 33; step++) {
     for (const side of [-0.3, 0, 0.3]) {
       const cx = Math.round((x - nz * side) * M + nx * step)
       const cz = Math.round((z + nx * side) * M + nz * step)
-      if (Math.abs(land.feet_at(cx, cz) - 1 - floor) > 8) return false
+      if (Math.abs(land.feet_at(cx, cz) - 1 - floor) <= 8) continue
+      // Covered arcades have a roof in feet_at even when the street beneath is open.
+      if (Math.abs(land.ground_at(cx, cz) - floor) > 8 ||
+        [3, 10, 18].some(h => isSolidWall(land, cx, floor + h, cz))) return false
     }
   }
   return true
@@ -227,7 +231,7 @@ export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neig
   const halfFront = Math.min(3.6, (place.widthM ?? 6) / 2 - 0.9)
   // Split a shared frontage at the perpendicular bisector of each pair of mapped doors. This also
   // works round street corners and gives both tenants the same dividing line whichever opens first.
-  const boundaries = neighbors.filter(p => p.id !== place.id && Math.hypot(p.x - place.x, p.z - place.z) < 30)
+  const boundaries = neighbors.filter(p => p.id !== place.id && Math.hypot(p.x - place.x, p.z - place.z) < 52)
     .map(p => {
       const dx = p.x - place.x, dz = p.z - place.z
       return { dx, dz, limit: (dx * dx + dz * dz) / 2 - 0.25 * Math.hypot(dx, dz) }
@@ -250,9 +254,9 @@ export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neig
   if (land.feet_at && land.top_at) {
     for (const [width, depth] of [[3.2, 3.4], [2.8, 2.2]]) {
       // A corner kiosk may face the cross street. Try its signed facade first.
-      for (const [dx, dz] of [[nx, nz], [-nz, nx], [nz, -nx], [-nx, -nz]]) {
+      for (const [dx, dz] of [[nx, nz], [-nz, nx], [nz, -nx], [-nx, -nz], [actualX, actualZ], [-actualZ, actualX], [actualZ, -actualX], [-actualX, -actualZ]]) {
         for (const side of [0, -0.6, 0.6, -1.2, 1.2, -1.8, 1.8, -2.4, 2.4, -3.6, 3.6, -5, 5, -7, 7, -9, 9]) {
-          for (const out of [0, 0.6, -0.6, 1.2, -1.2, 2.4, -2.4, 4, -4, 6, -6, 8, -8, 10, -10]) {
+          for (const out of [0, 0.6, -0.6, 1.2, -1.2, 2.4, -2.4, 4, -4, 6, -6, 8, -8, 10, -10, 12, -12, 14, -14, 16, -16, 18, -18, 20, -20]) {
             const x = place.x + dx * out - dz * side, z = place.z + dz * out + dx * side
             const sx = Math.round((x + dx * 0.9) * M), sz = Math.round((z + dz * 0.9) * M)
             const ground = land.ground_at(sx, sz), floor = land.feet_at(sx, sz) - 1
@@ -902,19 +906,22 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     }
   }
 
+  const measured = new Map<string, WalkInPlacement>()
+  const measure = (place: StorePlaceMeta) => {
+    const known = measured.get(place.id)
+    if (known) return known
+    if (unfitIds.has(place.id) || (opts.terrainReady && !opts.terrainReady(place))) return null
+    const fit = fitWalkInFootprint(place, opts.land, nearbyPlaces)
+    if (fit) measured.set(place.id, fit)
+    else if (sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) unfitIds.add(place.id)
+    return fit
+  }
   const hydrateShop = (place: StorePlaceMeta, driverQueueCount = 2, keep?: ReadonlySet<string>): HydratedShop | null => {
     const existing = hydrated.get(place.id)
     if (existing) return existing
-    if (unfitIds.has(place.id)) return null
-
     const cached = carvedMeta.get(place.id)
-    if (!cached && opts.terrainReady && !opts.terrainReady(place)) return null
-    const fit = cached ? cached.fit : fitWalkInFootprint(place, opts.land, nearbyPlaces)
-    if (!fit) {
-      // Only cache permanent failure when terrain at the storefront is loaded (avoid blacklisting unloaded tiles!).
-      if (sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) unfitIds.add(place.id)
-      return null
-    }
+    const fit = measure(place)
+    if (!fit) return null
 
     // Evict farthest hydrated shop if at device cap.
     while (hydrated.size >= MAX_HYDRATED) {
@@ -1044,10 +1051,17 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       if (evictedAny) syncAllSigns()
 
       if (!flyingHigh) {
+        // Discover shifted doors even when a nearer tenant already occupies the furniture
+        // budget. Survey one additional frontage per scan, giving an active pickup first turn.
+        const unknown = candidates.filter(p => !measured.has(p.id) && !unfitIds.has(p.id) &&
+          Math.hypot(p.x - player.x, p.z - player.z) < STREAM_RADIUS_M + 24)
+        unknown.sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z))
+        if (priorityStore && !measured.has(priorityStore.id) && !unfitIds.has(priorityStore.id)) measure(priorityStore)
+        else if (unknown[0]) measure(unknown[0])
         const picks = new Map<string, { place: StorePlaceMeta; distance: number; q?: number }>()
         const consider = (place: StorePlaceMeta, radius: number, q?: number) => {
           if (place.nx === undefined || place.nz === undefined || unfitIds.has(place.id)) return
-          const f = carvedMeta.get(place.id)?.fit
+          const f = measured.get(place.id)
           const distance = Math.hypot((f?.doorX ?? place.x) - player.x, (f?.doorZ ?? place.z) - player.z)
           if (distance <= radius) picks.set(place.id, { place, distance, q })
         }
@@ -1389,6 +1403,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     get currentBlueprint() { return currentInside?.bp ?? null },
     get inside() { return currentInside !== null },
     isWalkInReady(placeId) { return hydrated.has(placeId) },
+    placementFor(placeId) { return measured.get(placeId) },
     needsSeparateRoom(place) {
       return !Math.hypot(place.nx ?? 0, place.nz ?? 0) || unfitIds.has(place.id)
     },
@@ -1430,6 +1445,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       for (const shop of hydrated.values()) destroyShop(shop)
       hydrated.clear()
       carvedMeta.clear()
+      measured.clear()
       carvedFits.length = 0
       unfitIds.clear()
       nearbyPlaces = []

@@ -5,7 +5,7 @@ description: The browser side of the engine. Sectors live on the GPU, a ray is m
 
 `engine/page` is the browser side of [the engine](/engine). It keeps the sectors around the eye on the GPU, draws them by marching a ray per pixel in WGSL, and draws everything else over that picture. It uses raw WebGPU with no framework or bundler: `engine/serve.mjs` serves the TypeScript files with Node's type stripping and `Cross-Origin-Embedder-Policy: credentialless` so cross-origin isolation stays active while YouTube embeds load locally. Start it with `npm run serve` (in `engine/`) and open `/city`.
 
-In solo play, `walkin-interiors.ts` fits food and grocery interiors to nearby street frontages after their terrain tiles arrive. Adjacent tenants share a parcel boundary. Only nearby rooms keep their furniture, signs and staff active. Delivery pickup and shopping cues use the occupied store’s ID. Shared realms keep their world edits server-owned and open the modular interior when the player walks into its doorway.
+In solo play, `walkin-interiors.ts` fits food and grocery interiors to nearby street frontages after their terrain tiles arrive. Adjacent tenants share a parcel boundary. Only nearby rooms keep their furniture, signs and staff active. When a frontage pin sits inside a block, the pickup waypoint moves to the fitted street door. Delivery pickup and shopping cues use the occupied store’s ID. Shared realms keep their world edits server-owned and open the modular interior when the player walks into its doorway.
 
 ## Concepts
 
