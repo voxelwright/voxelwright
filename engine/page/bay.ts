@@ -1035,7 +1035,8 @@ const surveyedBridges = () => (bridging ??= (
  */
 export const marks = () => markFile('marks.bin', 'the roads are bare asphalt until they come')
 /** The 3D minimap and road navigation graph (map.bin, sf/map.mjs): fetched lazily once the visitor engages so cold load stays lean. */
-export const mapData = () => markFile('map.bin', 'the 3D minimap and GPS map are unavailable until loaded')
+// Use a fresh cache key so an older map without featured markers cannot shadow the updated map.
+export const mapData = () => markFile('map.bin?featured=1', 'the 3D minimap and GPS map are unavailable until loaded')
 /** Neighborhood storefronts, GTA-style parody brands, and civic plazas (places.json, sf/places.mjs): fetched lazily once after first view. */
 let placesCache: Promise<ArrayBuffer | null> | null = null
 export const placesData = () => (placesCache ??= markFile('places.json', 'neighborhood storefronts and plazas are unavailable until loaded').then((buf) => {

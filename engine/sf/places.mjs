@@ -464,7 +464,7 @@ export function buildPlaces({ rawPath = DEFAULT_RAW, brandsPath = DEFAULT_BRANDS
     if (!sh.br || !MAP_BRAND_ANCHORS.has(sh.br)) continue
     if (brandSeenNear.some((b) => b.br === sh.br && Math.hypot(b.x - sh.x, b.z - sh.z) < 400)) continue
     brandSeenNear.push({ br: sh.br, x: sh.x, z: sh.z })
-    mapPlaces.push({ name: sh.n, x: Math.round(sh.x * 10), z: Math.round(sh.z * 10), kind: 'landmark' })
+    mapPlaces.push({ name: sh.n, x: Math.round(sh.x * 10), z: Math.round(sh.z * 10), kind: 'shop' })
   }
 
   const data = {

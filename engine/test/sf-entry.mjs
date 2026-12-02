@@ -33,11 +33,45 @@ const waitReady = async (page) => {
   await page.waitForFunction(() => globalThis.engine?.seen?.near > 0 && globalThis.engine?.entry && globalThis.engine?.explore && globalThis.engine?.boards, null, { timeout: 60_000 })
 }
 
+const watchMapLabels = (page) => page.addInitScript(() => {
+  // Read the actual canvas output, including pins that never become DOM controls.
+  globalThis.mapLabels = new Set()
+  const { clearRect, fillText } = CanvasRenderingContext2D.prototype
+  CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+    if (this.canvas.classList?.contains('wm-ov')) {
+      globalThis.mapLabels.clear()
+      globalThis.startLabel = null
+    }
+    return clearRect.apply(this, args)
+  }
+  CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...args) {
+    if (this.canvas.classList?.contains('wm-ov')) {
+      globalThis.mapLabels.add(text)
+      if (text === 'North Beach') {
+        const { left, top, width, height } = this.canvas.getBoundingClientRect()
+        const p = this.getTransform().transformPoint({ x, y })
+        globalThis.startLabel = { x: left + p.x * width / this.canvas.width, y: top + p.y * height / this.canvas.height }
+      }
+    }
+    return fillText.call(this, text, x, y, ...args)
+  }
+})
+
+const defaultMapPlaces = (page) => page.evaluate(() => {
+  const labels = [...globalThis.mapLabels]
+  const chips = [...document.querySelectorAll('#world-map .wm-chip')].map((b) => b.textContent)
+  return {
+    parkAndLandmark: ['Washington Square', 'Coit Tower'].every((name) => chips.includes(name)),
+    clutter: [...new Set([...labels, ...chips])].filter((name) => /traitor joe|gowell|ifruit|chinese hospital|frank cresci|portsmouth square/i.test(name)),
+  }
+})
+
 try {
   // ── 1. Desktop (1280x720): Pure First View → 1-Click EXPLORE Map Picker → Esc → Start Dive → Map Visit → M Interrupt → Backquote ──
   console.log('\ndesktop (1280x720): 1-click EXPLORE map picker, preloading & Optical Dive')
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } })
   const page = await ctx.newPage()
+  await watchMapLabels(page)
   const mapRequests = []
   page.on('pageerror', (e) => { console.error('  PAGEERROR:', e.message); errors.push(`pageerror: ${e.message}`) })
   page.on('console', (m) => { if (m.type() === 'error') { console.error('  CONSOLE:', m.text()); errors.push(`console: ${m.text()}`) } })
@@ -78,14 +112,27 @@ try {
     mode: globalThis.engine.map.mode,
     name: document.querySelector('#world-map .wm-route-name')?.textContent ?? '',
     startText: document.querySelector('#world-map .wm-visit')?.textContent ?? '',
+    playFocused: document.activeElement?.matches('#world-map .wm-visit'),
+    playHeight: document.querySelector('#world-map .wm-visit').offsetHeight,
     clearHidden: getComputedStyle(document.querySelector('#world-map .wm-clear')).display === 'none',
     noHint: !document.getElementById('explore-hint'),
   }))
   check(
-    picked.state === 'picking' && !picked.engaged && picked.mapOpen && picked.picking && picked.mode === '3d' && picked.name === 'North Beach' && picked.startText === 'Start' && picked.clearHidden && picked.noHint && openMs < 500,
+    picked.state === 'picking' && !picked.engaged && picked.mapOpen && picked.picking && picked.mode === '3d' && picked.name === 'North Beach' && picked.startText === 'Play here' && picked.playFocused && picked.playHeight >= 48 && picked.clearHidden && picked.noHint && openMs < 500,
     `click 1 opens 3D map picker in ${openMs} ms with default scenic spot (${JSON.stringify(picked)})`,
   )
   check(mapRequests.length >= 1, `opening map triggered /bay/map.bin fetch (${mapRequests.length})`)
+  const playNearPin = await page.locator('#world-map .wm-visit').evaluate((button) => {
+    const label = globalThis.startLabel
+    const play = button.getBoundingClientRect()
+    if (!label || !document.elementFromPoint(label.x, label.y)?.closest('.wm-stage')) return false
+    const offsetX = play.left + play.width / 2 - label.x
+    const offsetY = play.top - label.y
+    return Math.abs(offsetX) < 16 && offsetY > 0 && offsetY < 160
+  })
+  check(playNearPin, 'desktop Play here is centered just below the initial spawn pin')
+  const startPlaces = await defaultMapPlaces(page)
+  check(startPlaces.parkAndLandmark && !startPlaces.clutter.length, `spawn map shows curated places (${JSON.stringify(startPlaces)})`)
   await page.screenshot({ path: join(shots, '02-entry-map-desktop.png') })
 
   // Pressing Esc closes the map cleanly back to Ina Coolbrith Park first view without engaging!
@@ -112,11 +159,30 @@ try {
   const customPicked = await page.evaluate(() => document.querySelector('#world-map .wm-route-name')?.textContent ?? '')
   check(customPicked === 'Palace of Fine Arts', `clicking landmark chip updates selected start spot (${customPicked})`)
 
+  await page.locator('#world-map .wm-stage').click({ position: { x: 840, y: 420 } })
+  const mapPicked = await page.locator('#world-map .wm-route-name').textContent()
+  check(!!mapPicked && mapPicked !== customPicked && await page.evaluate(() => globalThis.engine.map.picking), `clicking the map chooses a new starting spot (${mapPicked})`)
+
+  await page.waitForFunction(() => globalThis.engine.map.searchState.pois > 10_000)
+  await page.locator('#world-map .wm-cat-pill', { hasText: 'Coffee Shops' }).click()
+  await page.waitForFunction(() => globalThis.engine.map.searchState.clusters > 0)
+  check(await page.evaluate(() => globalThis.engine.map.searchState.categoryId === 'coffee'), 'coffee category shows search pins on the spawn map')
+  await page.locator('#world-map .wm-search-close').click()
+  const clearedSearch = await page.evaluate(() => globalThis.engine.map.searchState)
+  check(!clearedSearch.categoryId && clearedSearch.clusters === 0, 'closing the search clears the coffee pins')
+
+  await page.keyboard.press('/')
+  await page.locator('#world-map .wm-search-input').fill('hi way burger')
+  await page.locator('#world-map .wm-row', { hasText: /hi-way/i }).first().click()
+  const businessPicked = await page.locator('#world-map .wm-route-name').textContent()
+  check(/hi-way/i.test(businessPicked) && await page.evaluate(() => document.activeElement?.matches('.wm-visit')), `a business found in search can be chosen as the starting spot (${businessPicked})`)
+
   // Select default scenic North Beach chip again and click Start!
   await page.locator('#world-map .wm-chip', { hasText: 'North Beach' }).click()
   await page.waitForTimeout(450)
   const diveStart = Date.now()
-  await page.locator('#world-map .wm-visit').click()
+  await page.locator('#world-map .wm-visit').focus()
+  await page.keyboard.press('Enter')
   await page.waitForFunction(() => document.getElementById('world-map')?.classList.contains('dive'), null, { timeout: 10_000 })
   await page.waitForTimeout(750)
   const midDive = await page.evaluate(() => {
@@ -154,6 +220,8 @@ try {
   await page.keyboard.press('KeyM')
   await page.waitForFunction(() => globalThis.engine.map?.open && !globalThis.engine.map?.picking && globalThis.engine.map?.ready, null, { timeout: 10_000 })
   await page.waitForTimeout(400)
+  const playPlaces = await defaultMapPlaces(page)
+  check(playPlaces.parkAndLandmark && !playPlaces.clutter.length, `in-game map shows curated places (${JSON.stringify(playPlaces)})`)
   const beforeVisit = await page.evaluate(() => ({ x: globalThis.engine.pose.x, z: globalThis.engine.pose.z }))
   await page.locator('#world-map .wm-chip', { hasText: 'Coit Tower' }).click()
   await page.waitForTimeout(300)
@@ -218,6 +286,7 @@ try {
   const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
   const phone = await phoneCtx.newPage()
   phone.on('pageerror', (e) => errors.push(`phone pageerror: ${e.message}`))
+  await watchMapLabels(phone)
   const cdp = await phoneCtx.newCDPSession(phone)
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59, bottom: 34, left: 0, right: 0 } })
   await phone.goto(`${site.url}/sf/index.html`)
@@ -229,12 +298,23 @@ try {
   await phone.waitForFunction(() => globalThis.engine.map?.open && globalThis.engine.map?.picking && globalThis.engine.map?.ready, null, { timeout: 15_000 })
   await phone.waitForTimeout(600)
   await phone.screenshot({ path: join(shots, '07-entry-map-phone.png') })
-  const phonePicking = await phone.evaluate(() => ({
-    state: globalThis.engine.explore.state,
-    startBtn: document.querySelector('#world-map .wm-visit')?.textContent ?? '',
-    name: document.querySelector('#world-map .wm-route-name')?.textContent ?? '',
-  }))
-  check(phonePicking.state === 'picking' && phonePicking.startBtn === 'Start' && phonePicking.name === 'North Beach', `phone tap 1 opens entry map with North Beach & Start (${JSON.stringify(phonePicking)})`)
+  const phonePicking = await phone.evaluate(() => {
+    const label = globalThis.startLabel
+    return {
+      state: globalThis.engine.explore.state,
+      startBtn: document.querySelector('#world-map .wm-visit')?.textContent ?? '',
+      name: document.querySelector('#world-map .wm-route-name')?.textContent ?? '',
+      playHeight: document.querySelector('#world-map .wm-visit').offsetHeight,
+      startLabelVisible: Boolean(label && document.elementFromPoint(label.x, label.y)?.closest('.wm-stage')),
+    }
+  })
+  check(phonePicking.state === 'picking' && phonePicking.startBtn === 'Play here' && phonePicking.name === 'North Beach' && phonePicking.playHeight >= 48 && phonePicking.startLabelVisible, `phone tap 1 opens entry map with North Beach, a large Play here button, and an unobscured spawn label (${JSON.stringify(phonePicking)})`)
+
+  await phone.locator('#world-map .wm-search-input').tap()
+  await phone.locator('#world-map .wm-cat-pill', { hasText: 'Coffee Shops' }).tap()
+  await phone.waitForFunction(() => globalThis.engine.map.searchState.clusters > 0)
+  await phone.locator('#world-map .wm-search-close').tap()
+  check(await phone.evaluate(() => globalThis.engine.map.searchState.clusters === 0 && document.activeElement?.matches('.wm-visit')), 'phone search reveals category filters and returns focus to Play here on close')
 
   await phone.locator('#world-map .wm-visit').tap()
   await phone.waitForFunction(() => globalThis.engine.first.engaged && globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, null, { timeout: 25_000 })

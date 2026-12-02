@@ -397,7 +397,7 @@ try {
     start: document.querySelector('#world-map .wm-visit')?.textContent ?? '',
   }))
   await page.screenshot({ path: join(shots, 'armed-1280x720.png') })
-  check(pickerOpened && picked.state === 'picking' && !picked.engaged && !(await told()).includes('engaged') && picked.mapOpen && picked.picking && picked.name === 'North Beach' && picked.start === 'Start', `one click opens the 3D map picker (${picked.name} / ${picked.start}), nobody is in the realm, the host is told nothing`)
+  check(pickerOpened && picked.state === 'picking' && !picked.engaged && !(await told()).includes('engaged') && picked.mapOpen && picked.picking && picked.name === 'North Beach' && picked.start === 'Play here', `one click opens the 3D map picker (${picked.name} / ${picked.start}), nobody is in the realm, the host is told nothing`)
   await page.keyboard.press('Escape')
   await page.waitForTimeout(400)
   const escaped = await realm.evaluate(() => ({ state: globalThis.engine.explore.state, mapOpen: !!globalThis.engine.map?.open, picking: !!globalThis.engine.map?.picking }))
@@ -649,7 +649,7 @@ try {
     await page.waitForTimeout(2000)
     await page.screenshot({ path: join(shots, 'third-390x844.png') })
     const thumbs = await realm.evaluate(() => { const vis = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }), t = (s) => document.querySelector(s)?.textContent.trim(); return { walks: vis(document.querySelector('#realm .walks')) && t('#realm .walks'), up: vis(document.querySelector('#realm .act .up')) && t('#realm .act .up'), fov: globalThis.engine.fov } })
-    check(pickedP && once.state === 'picking' && !once.engaged && once.start === 'Start' && in2, `one tap opens the map picker ("${once.start}"), tapping Start enters`)
+    check(pickedP && once.state === 'picking' && !once.engaged && once.start === 'Play here' && in2, `one tap opens the map picker ("${once.start}"), tapping Play here enters`)
     check(thumbs.walks === 'Fly' && thumbs.up === 'Jump', `a thumb has the keys: ${thumbs.up} (in the air: Chute), ${thumbs.walks}`)
     // The key that rises opens the canopy in the air.
     await realm.evaluate(() => { const e = globalThis.engine; e.me.walk(false); e.pose.y += 60; e.me.walk(true) })
