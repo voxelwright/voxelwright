@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { SERVERS } from './antigravity-mcp.mjs'
+import { GUARDED_SERVERS, SERVERS } from './antigravity-mcp.mjs'
 
 const SCRIPT = new URL('./antigravity-mcp.mjs', import.meta.url).pathname
 
@@ -63,6 +63,7 @@ test('merges into an empty mcp_config.json, is idempotent, and passes --check', 
 
     const written = JSON.parse(readFileSync(cfgPath, 'utf8'))
     assert.deepEqual(written, { mcpServers: SERVERS })
+    assert.equal(existsSync(`${cfgPath}.before`), false)
 
     const second = runCli(['--t3-dir', t3])
     assert.equal(second.status, 0, second.stderr)
@@ -70,7 +71,7 @@ test('merges into an empty mcp_config.json, is idempotent, and passes --check', 
 
     const after = runCli(['--check', '--t3-dir', t3])
     assert.equal(after.status, 0, after.stderr)
-    assert.match(after.stdout, /ok/)
+    assert.match(after.stdout, /ok.*plain: voxelwright-game, voxelwright-audio/)
   } finally {
     rmSync(t3, { recursive: true, force: true })
   }
@@ -80,15 +81,17 @@ test('preserves unrelated keys and existing MCP servers in mcp_config.json', () 
   const t3 = makeTempT3()
   try {
     const cfgPath = join(t3, 'userdata', 'providers', 'antigravity', 'abc1234567890def', 'config', 'mcp_config.json')
-    writeFileSync(cfgPath, JSON.stringify({
+    const originalRaw = JSON.stringify({
       theme: 'dark',
       mcpServers: {
         custom: { command: 'custom-bin', args: ['--serve'], env: { FOO: '1' } },
       },
-    }, null, 2))
+    }, null, 2)
+    writeFileSync(cfgPath, originalRaw)
 
     const res = runCli(['--t3-dir', t3])
     assert.equal(res.status, 0, res.stderr)
+    assert.equal(readFileSync(`${cfgPath}.before`, 'utf8'), originalRaw)
     const written = JSON.parse(readFileSync(cfgPath, 'utf8'))
     assert.equal(written.theme, 'dark')
     assert.deepEqual(written.mcpServers.custom, { command: 'custom-bin', args: ['--serve'], env: { FOO: '1' } })
@@ -99,7 +102,7 @@ test('preserves unrelated keys and existing MCP servers in mcp_config.json', () 
   }
 })
 
-test('refuses when other projects exist in worktrees or statev2.sqlite unless --force is given', () => {
+test('refuses plain entries when other projects exist unless --guarded or --force is given', () => {
   const t3Wt = makeTempT3({ worktrees: ['voxelwright', 'work-repo'] })
   const t3Db = makeTempT3({
     worktrees: ['voxelwright'],
@@ -114,6 +117,7 @@ test('refuses when other projects exist in worktrees or statev2.sqlite unless --
     assert.equal(r1.status, 1)
     assert.match(r1.stderr, /refusing to register/)
     assert.match(r1.stderr, /work-repo/)
+    assert.match(r1.stderr, /--guarded/)
     assert.match(r1.stderr, /--force/)
 
     const r2 = runCli(['--t3-dir', t3Db])
@@ -121,12 +125,70 @@ test('refuses when other projects exist in worktrees or statev2.sqlite unless --
     assert.match(r2.stderr, /acme-internal/)
     assert.doesNotMatch(r2.stderr, /old-deleted/)
 
+    const guarded = runCli(['--guarded', '--t3-dir', t3Wt])
+    assert.equal(guarded.status, 0, guarded.stderr)
+    const cfgWt = join(t3Wt, 'userdata', 'providers', 'antigravity', 'abc1234567890def', 'config', 'mcp_config.json')
+    assert.deepEqual(JSON.parse(readFileSync(cfgWt, 'utf8')), { mcpServers: GUARDED_SERVERS })
+    const checkGuarded = runCli(['--check', '--t3-dir', t3Wt])
+    assert.equal(checkGuarded.status, 0, checkGuarded.stderr)
+    assert.match(checkGuarded.stdout, /ok.*guarded: voxelwright-game, voxelwright-audio/)
+
+    const guardedAgain = runCli(['--guarded', '--t3-dir', t3Wt])
+    assert.equal(guardedAgain.status, 0, guardedAgain.stderr)
+    assert.match(guardedAgain.stdout, /unchanged.*guarded/)
+
     const forced = runCli(['--force', '--t3-dir', t3Db])
     assert.equal(forced.status, 0, forced.stderr)
-    assert.equal(runCli(['--check', '--t3-dir', t3Db]).status, 0)
+    const checkPlain = runCli(['--check', '--t3-dir', t3Db])
+    assert.equal(checkPlain.status, 0, checkPlain.stderr)
+    assert.match(checkPlain.stdout, /ok.*plain: voxelwright-game, voxelwright-audio/)
   } finally {
     rmSync(t3Wt, { recursive: true, force: true })
     rmSync(t3Db, { recursive: true, force: true })
+  }
+})
+
+test('--guarded writes exact shell-guarded entries, preserves .before on updates, and --check handles mixed forms', () => {
+  const t3 = makeTempT3()
+  try {
+    const cfgPath = join(t3, 'userdata', 'providers', 'antigravity', 'abc1234567890def', 'config', 'mcp_config.json')
+    const initialRaw = JSON.stringify({ mcpServers: { other: { command: 'other', args: [] } } }, null, 2) + '\n'
+    writeFileSync(cfgPath, initialRaw)
+
+    const first = runCli(['--guarded', '--t3-dir', t3])
+    assert.equal(first.status, 0, first.stderr)
+    assert.match(first.stdout, /updated .*guarded.*added voxelwright-game, voxelwright-audio/)
+    assert.equal(readFileSync(`${cfgPath}.before`, 'utf8'), initialRaw)
+
+    const written = JSON.parse(readFileSync(cfgPath, 'utf8'))
+    assert.deepEqual(written.mcpServers['voxelwright-game'], {
+      command: '/bin/sh',
+      args: ['-c', '[ -f engine/studio/mcp.mjs ] && grep -q voxelwright package.json 2>/dev/null && exec node engine/studio/mcp.mjs'],
+    })
+    assert.deepEqual(written.mcpServers['voxelwright-audio'], {
+      command: '/bin/sh',
+      args: ['-c', '[ -f engine/sound/workbench/mcp.mjs ] && grep -q voxelwright package.json 2>/dev/null && exec node engine/sound/workbench/mcp.mjs'],
+    })
+    assert.deepEqual(written.mcpServers.other, { command: 'other', args: [] })
+
+    // Switching to plain updates the entries without clobbering the original .before backup.
+    const toPlain = runCli(['--t3-dir', t3])
+    assert.equal(toPlain.status, 0, toPlain.stderr)
+    assert.match(toPlain.stdout, /updated .*plain.*updated voxelwright-game, voxelwright-audio/)
+    assert.equal(readFileSync(`${cfgPath}.before`, 'utf8'), initialRaw)
+
+    // Mixed plain + guarded still passes --check and names both forms.
+    writeFileSync(cfgPath, JSON.stringify({
+      mcpServers: {
+        'voxelwright-game': SERVERS['voxelwright-game'],
+        'voxelwright-audio': GUARDED_SERVERS['voxelwright-audio'],
+      },
+    }, null, 2))
+    const checkMixed = runCli(['--check', '--t3-dir', t3])
+    assert.equal(checkMixed.status, 0, checkMixed.stderr)
+    assert.match(checkMixed.stdout, /ok.*mixed: voxelwright-game=plain, voxelwright-audio=guarded/)
+  } finally {
+    rmSync(t3, { recursive: true, force: true })
   }
 })
 

@@ -3,13 +3,14 @@
 //
 // T3 runs Antigravity with `--gemini-dir ~/.t3/userdata/providers/antigravity/<hash> --app-data-dir antigravity-acp`,
 // which skips `.agents/plugins/*/mcp_config.json` and reads `<gemini-dir>/config/mcp_config.json` instead.
-// Because that config applies to every Antigravity session on the machine, this script refuses when T3 has
-// projects other than Voxelwright unless `--force` is given, and never reads or prints any other file inside
-// the provider folders (they hold sign-in tokens).
+// Because that config applies to every Antigravity session on the machine, this script refuses plain entries when
+// T3 has projects other than Voxelwright unless `--guarded` (recommended on multi-project machines) or `--force`
+// is given, and never reads or prints any other file inside the provider folders (they hold sign-in tokens).
 //
-//   node scripts/antigravity-mcp.mjs              # merge voxelwright-game and voxelwright-audio into T3's Antigravity config
-//   node scripts/antigravity-mcp.mjs --check      # exit 0 if every Antigravity provider folder has both servers, else 1
-//   node scripts/antigravity-mcp.mjs --force      # register even when T3 on this machine has other projects
+//   node scripts/antigravity-mcp.mjs              # merge plain voxelwright-game and voxelwright-audio entries
+//   node scripts/antigravity-mcp.mjs --guarded    # merge guarded /bin/sh entries that only exec inside a Voxelwright checkout
+//   node scripts/antigravity-mcp.mjs --check      # exit 0 if every Antigravity provider folder has both servers (plain or guarded), else 1
+//   node scripts/antigravity-mcp.mjs --force      # register plain entries even when T3 on this machine has other projects
 //   node scripts/antigravity-mcp.mjs --t3-dir DIR # operate on a custom T3 root (for testing; default: $T3_DIR or ~/.t3)
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -22,14 +23,26 @@ export const SERVERS = Object.freeze({
   'voxelwright-audio': Object.freeze({ command: 'node', args: Object.freeze(['engine/sound/workbench/mcp.mjs']) }),
 })
 
-const HELP = `Usage: node scripts/antigravity-mcp.mjs [--check] [--force] [--t3-dir <dir>] [--help]
+export const GUARDED_SERVERS = Object.freeze({
+  'voxelwright-game': Object.freeze({
+    command: '/bin/sh',
+    args: Object.freeze(['-c', '[ -f engine/studio/mcp.mjs ] && grep -q voxelwright package.json 2>/dev/null && exec node engine/studio/mcp.mjs']),
+  }),
+  'voxelwright-audio': Object.freeze({
+    command: '/bin/sh',
+    args: Object.freeze(['-c', '[ -f engine/sound/workbench/mcp.mjs ] && grep -q voxelwright package.json 2>/dev/null && exec node engine/sound/workbench/mcp.mjs']),
+  }),
+})
+
+const HELP = `Usage: node scripts/antigravity-mcp.mjs [--guarded] [--check] [--force] [--t3-dir <dir>] [--help]
 
 Register Voxelwright's MCP servers (voxelwright-game, voxelwright-audio) in T3 Code's
 Antigravity provider folders (<t3-dir>/userdata/providers/antigravity/<hash>/config/mcp_config.json).
 
 Options:
-  --check        Verify both servers are registered in every provider folder; write nothing.
-  --force        Register even if T3 on this machine has projects other than Voxelwright.
+  --guarded      Write /bin/sh guarded entries that only exec inside a Voxelwright checkout (safe on multi-project machines).
+  --check        Verify both servers are registered (plain or guarded) in every provider folder; write nothing.
+  --force        Register plain entries even if T3 on this machine has projects other than Voxelwright.
   --t3-dir DIR   Override T3 root directory (default: $T3_DIR or ~/.t3).
   -h, --help     Show this help message and exit.
 `
@@ -102,11 +115,11 @@ function sameServer(actual, expected) {
 
 /** Read ONLY <providerDir>/config/mcp_config.json (never any other file in providerDir). */
 function readMcpConfig(configPath) {
-  if (!existsSync(configPath)) return { exists: false, data: {} }
+  if (!existsSync(configPath)) return { exists: false, nonEmpty: false, raw: '', data: {} }
   const st = statSync(configPath)
   if (!st.isFile()) throw new Error(`${configPath} is not a regular file`)
   const raw = readFileSync(configPath, 'utf8')
-  if (raw.trim() === '') return { exists: true, data: {} }
+  if (raw.trim() === '') return { exists: true, nonEmpty: false, raw, data: {} }
   let parsed
   try {
     parsed = JSON.parse(raw)
@@ -119,7 +132,7 @@ function readMcpConfig(configPath) {
   if (parsed.mcpServers !== undefined && (!parsed.mcpServers || typeof parsed.mcpServers !== 'object' || Array.isArray(parsed.mcpServers))) {
     throw new Error(`${configPath} has a non-object mcpServers field`)
   }
-  return { exists: true, data: parsed }
+  return { exists: true, nonEmpty: true, raw, data: parsed }
 }
 
 export async function run(argv = process.argv.slice(2), io = { out: process.stdout, err: process.stderr }) {
@@ -130,6 +143,7 @@ export async function run(argv = process.argv.slice(2), io = { out: process.stdo
       strict: true,
       allowPositionals: false,
       options: {
+        guarded: { type: 'boolean', default: false },
         check: { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
         't3-dir': { type: 'string' },
@@ -157,17 +171,20 @@ export async function run(argv = process.argv.slice(2), io = { out: process.stdo
     return 1
   }
 
-  if (!values.check && !values.force) {
+  if (!values.check && !values.guarded && !values.force) {
     const others = await findOtherProjects(t3Dir)
     if (others.length > 0) {
       io.err.write(
-        `antigravity-mcp: refusing to register — T3 on this machine has other projects besides Voxelwright (${others.join(', ')}).\n` +
-        'A server in T3\'s Antigravity config/mcp_config.json starts in every Antigravity session on this machine, including other repositories.\n' +
-        'Re-run with --force to register anyway, or use Claude Code (.mcp.json) for game-tools work on this machine.\n',
+        `antigravity-mcp: refusing to register plain entries — T3 on this machine has other projects besides Voxelwright (${others.join(', ')}).\n` +
+        'A plain server in T3\'s Antigravity config/mcp_config.json starts in every Antigravity session on this machine, including other repositories.\n' +
+        'Re-run with --guarded to register Voxelwright-only guarded entries, or --force for the plain form.\n',
       )
       return 1
     }
   }
+
+  const targetServers = values.guarded ? GUARDED_SERVERS : SERVERS
+  const targetForm = values.guarded ? 'guarded' : 'plain'
 
   let ok = true
   for (const provider of providers) {
@@ -185,27 +202,23 @@ export async function run(argv = process.argv.slice(2), io = { out: process.stdo
     }
 
     const existingServers = parsed.data.mcpServers ?? {}
-    const added = []
-    const updated = []
-    const missing = []
-    const mismatched = []
-    const nextServers = { ...existingServers }
-
-    for (const [name, spec] of Object.entries(SERVERS)) {
-      const cur = existingServers[name]
-      if (sameServer(cur, spec)) continue
-      if (cur === undefined) {
-        added.push(name)
-        missing.push(name)
-      } else {
-        updated.push(name)
-        mismatched.push(name)
-      }
-      const prevObj = cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : {}
-      nextServers[name] = { ...prevObj, command: spec.command, args: [...spec.args] }
-    }
 
     if (values.check) {
+      const missing = []
+      const mismatched = []
+      const forms = []
+      for (const name of Object.keys(SERVERS)) {
+        const cur = existingServers[name]
+        if (cur === undefined) {
+          missing.push(name)
+        } else if (sameServer(cur, SERVERS[name])) {
+          forms.push({ name, form: 'plain' })
+        } else if (sameServer(cur, GUARDED_SERVERS[name])) {
+          forms.push({ name, form: 'guarded' })
+        } else {
+          mismatched.push(name)
+        }
+      }
       if (missing.length || mismatched.length) {
         ok = false
         const parts = []
@@ -213,23 +226,47 @@ export async function run(argv = process.argv.slice(2), io = { out: process.stdo
         if (mismatched.length) parts.push(`mismatched: ${mismatched.join(', ')}`)
         io.err.write(`FAIL ${label} (${parts.join('; ')})\n`)
       } else {
-        io.out.write(`ok   ${label} (${Object.keys(SERVERS).join(', ')})\n`)
+        const uniqueForms = [...new Set(forms.map((f) => f.form))]
+        const formDesc = uniqueForms.length === 1
+          ? `${uniqueForms[0]}: ${forms.map((f) => f.name).join(', ')}`
+          : `mixed: ${forms.map((f) => `${f.name}=${f.form}`).join(', ')}`
+        io.out.write(`ok   ${label} (${formDesc})\n`)
       }
       continue
     }
 
+    const added = []
+    const updated = []
+    const nextServers = { ...existingServers }
+
+    for (const [name, spec] of Object.entries(targetServers)) {
+      const cur = existingServers[name]
+      if (sameServer(cur, spec)) continue
+      if (cur === undefined) {
+        added.push(name)
+      } else {
+        updated.push(name)
+      }
+      const prevObj = cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : {}
+      nextServers[name] = { ...prevObj, command: spec.command, args: [...spec.args] }
+    }
+
     if (added.length === 0 && updated.length === 0) {
-      io.out.write(`unchanged ${label} (${Object.keys(SERVERS).join(', ')} already registered)\n`)
+      io.out.write(`unchanged ${label} (${targetForm}: ${Object.keys(targetServers).join(', ')} already registered)\n`)
       continue
     }
 
     mkdirSync(configDir, { recursive: true })
+    const backupPath = `${configPath}.before`
+    if (parsed.nonEmpty && !existsSync(backupPath)) {
+      writeFileSync(backupPath, parsed.raw, 'utf8')
+    }
     const nextData = { ...parsed.data, mcpServers: nextServers }
     writeFileSync(configPath, `${JSON.stringify(nextData, null, 2)}\n`, 'utf8')
     const changes = []
     if (added.length) changes.push(`added ${added.join(', ')}`)
     if (updated.length) changes.push(`updated ${updated.join(', ')}`)
-    io.out.write(`updated ${label}: ${changes.join('; ')}\n`)
+    io.out.write(`updated ${label} (${targetForm}): ${changes.join('; ')}\n`)
   }
 
   return ok ? 0 : 1
