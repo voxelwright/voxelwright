@@ -903,6 +903,7 @@ export function playHud(o: {
   const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd">Tab</kbd><span class="ic"></span><span class="name"></span>' })
   held.title = 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'
   held.setAttribute('aria-haspopup', 'dialog')
+  held.dataset.playKey = ''
   const heldKbd = held.querySelector<HTMLElement>('.vx-kbd')!
   root.append(held)
   const toolkey = Object.assign(document.createElement('button'), { className: 'vx-button toolkey', type: 'button', innerHTML: '<span class="ic"></span><span class="name"></span>' })

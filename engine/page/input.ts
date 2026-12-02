@@ -469,7 +469,11 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     // (A key that only has the focus because the mouse pressed it is let go of instead, in play, so Space jumps as it did.)
     if (PRESSES.has(e.code) && pressable(e.target)) {
       const el = e.target as HTMLElement
-      if (inDialog(el) || el !== pointed) return
+      // (A key of play over the picture, `data-play-key` (the held tool's key, the thumb keys), leaves Space to the world:
+      // the focus comes back to the held key after a choice by the keys, and the next Space is a jump. Enter still presses
+      // it. #13)
+      const playKey = e.code === 'Space' && !inDialog(el) && !!el.closest('[data-play-key]')
+      if (inDialog(el) || (el !== pointed && !playKey)) return
       el.blur()
       e.preventDefault()
     }
