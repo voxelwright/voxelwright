@@ -1094,8 +1094,8 @@ fn read(b: &[u8]) -> Option<Pack> {
             }
         }
     }
-    // A sample that straddles a block's edge (0.5 m samples at 12.8 m, 2 m ones at 6.4 m) is in both blocks, or the
-    // columns of it past the edge are cut off over the ground (#425).
+    // A top sample can straddle a 6.4 m block edge. Count it in every block it reaches so columns past that edge
+    // keep their foliage (#425).
     for j in 0..p.tw {
         let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1);
         let (z0, z1) = (block(p.tz0 - p.gz0 + j * p.tstep), block(p.tz0 - p.gz0 + j * p.tstep + p.tstep - 1));
@@ -2461,6 +2461,52 @@ impl Pack {
         (self.top[here] != NONE).then(|| self.top[here] as i32)
     }
 
+    fn supports_bush(&self, x: i32, z: i32, class: u8, tall: i32) -> bool {
+        if class & (CANOPY | BUILT) != CANOPY || class & 7 == ROAD || self.steps(x, z, class) || !(5..28).contains(&tall) {
+            return false;
+        }
+        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        !self.near[patch].iter().any(|&i| self.point_inside(&self.buildings[i as usize], x, z))
+    }
+
+    /// Lidar classification can change between sample centres as the top and ground slope past each other.
+    /// Cap the last few columns against those edges at 10 cm resolution, including where pavement becomes a tread.
+    fn bush_edge(&self, x: i32, z: i32, size: i32, g: i32, mut top: i32) -> i32 {
+        const RISE: i32 = 3; // cells of foliage a column can rise over its neighbour
+        let reach = (top - g - 1) / RISE;
+        for dz in -reach..=reach {
+            let side = reach - dz.abs();
+            for dx in -side..=side {
+                let rise = RISE * (dx.abs() + dz.abs());
+                if rise == 0 || g + rise >= top {
+                    continue;
+                }
+                let (nx, nz) = (x + dx, z + dz);
+                let Some(k) = self.cell(nx, nz) else { continue };
+                let ground = self.ground_cells(nx, nz, self.ground_height(nx, nz));
+                let class = self.class[k];
+                let ceiling = if class & (CANOPY | BUILT) == CANOPY {
+                    let class = if matches!(class & 7, ROAD | PAVEMENT) {
+                        let sdf = if size <= 2 {
+                            KERBS.with_borrow(|kerbs| kerbs.signed_distance(nx as f32 + 0.5, nz as f32 + 0.5))
+                        } else {
+                            None
+                        };
+                        self.surface_with_kerbs(nx, nz, sdf).0
+                    } else {
+                        class
+                    };
+                    self.top(nx, nz).filter(|&t| self.supports_bush(nx, nz, class, t - ground))
+                        .map_or(ground, |t| t.min(self.top[k] as i32).max(ground))
+                } else {
+                    ground
+                };
+                top = top.min(ceiling + rise);
+            }
+        }
+        top.max(g)
+    }
+
     /// The top of a bush or hedge (trunkless canopy under 2.8 m, `t` its lidar top) at a column `size` cells wide, or
     /// `g` where nothing grows (#425). A bed is a mound: it falls off over its last 0.6 to 1 m to a low skirt on the ground,
     /// with no sheer side, by the distance to the nearest sample that is not bed (a soft minimum, so a convex corner is
@@ -2468,7 +2514,10 @@ impl Pack {
     /// the heights of the beds round it are blended, so two beds meet without a step; and at the finest sizes it is
     /// broken into plants a metre and a half across that are broader than they are tall. Never above `t`.
     fn bush_top(&self, x: i32, z: i32, g: i32, t: i32, size: i32) -> i32 {
-        let here = t - g;
+        let here = self.cell(x, z).map_or(t, |k| t.min(self.top[k] as i32)) - g;
+        if here <= 0 {
+            return g;
+        }
         let s = self.tstep;
         if size >= 8 || s > 5 {
             // From 0.8 m a cell is as wide as the falloff, and a coarse pack (picked while the fine one loads) has samples
@@ -2484,24 +2533,19 @@ impl Pack {
             }
             let k = (sj * self.tw + si) as usize;
             let (top, cls) = (self.top[k], self.class[k]);
-            if top == NONE || cls & CANOPY == 0 || cls & BUILT != 0 || cls & 7 == ROAD || (cls & 7 == PAVEMENT && self.tread(k)) {
+            if top == NONE || cls & (CANOPY | BUILT) != CANOPY {
                 return None;
             }
             let (cx, cz) = (self.tx0 + si * s + s / 2, self.tz0 + sj * s + s / 2);
             let tall = top as i32 - self.ground(cx, cz);
-            if !(5..28).contains(&tall) {
-                return None;
-            }
-            let patch = (((cz - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((cx - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
-            let housed = self.near.get(patch).is_some_and(|near| near.iter().any(|&i| self.point_inside(&self.buildings[i as usize], cx, cz)));
-            (!housed).then_some(tall)
+            self.supports_bush(cx, cz, cls, tall).then_some(tall)
         };
         const RAMP: f32 = 2.5; // cells a column a plant may stand over a lower one beside it
         const BLUR: f32 = 7.0; // cells round a column over which the bed's share and height are taken
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         let reach = (BLUR / s as f32).ceil() as i32 + 1;
         let (ci, cj) = (((px - self.tx0 as f32) / s as f32).floor() as i32, ((pz - self.tz0 as f32) / s as f32).floor() as i32);
-        let (mut near4, mut all, mut share, mut sum, mut tallest, mut cap) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, f32::MAX);
+        let (mut near4, mut all, mut share, mut sum, mut cap) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, f32::MAX);
         for sj in cj - reach..=cj + reach {
             for si in ci - reach..=ci + reach {
                 let (x0, z0) = ((self.tx0 + si * s) as f32, (self.tz0 + sj * s) as f32);
@@ -2516,7 +2560,6 @@ impl Pack {
                 match bed(si, sj) {
                     Some(tall) => {
                         share += w;
-                        tallest += w;
                         sum += w * tall as f32;
                         // A low plant is a dip its neighbours lean down to, not a pit with a step on the grid.
                         cap = cap.min(tall as f32 + RAMP * d2.sqrt());
@@ -2528,10 +2571,10 @@ impl Pack {
                 }
             }
         }
-        if tallest <= 0.0 {
+        if share <= 0.0 {
             return g;
         }
-        let height = (sum / tallest).min(cap).min(here as f32);
+        let height = (sum / share).min(cap).min(here as f32);
         // Cells over which a side falls off to the ground: 0.6 m, to a metre for a bed 2.5 m tall.
         let fall = (height * 0.4).clamp(6.0, 10.0);
         let occ = share / all.max(1e-6);
@@ -2570,7 +2613,7 @@ impl Pack {
         if crown < 0.75 {
             g
         } else {
-            g + (crown.round() as i32).clamp(1, here.max(1))
+            self.bush_edge(x, z, size, g, g + (crown.round() as i32).clamp(1, here))
         }
     }
 
@@ -5728,6 +5771,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             }
         }
         What::Crown { foot, top, trunk, tint, edge } => {
+            let grounded_bush = trunk.is_none() && *foot == c.g + 1;
             if trunk.is_some_and(|t| mid <= t) {
                 kind(WOOD, colour(2, 9))
             } else if size == 1 && mid <= c.g + c.kerb {
@@ -5735,18 +5779,21 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             } else if mid < *foot || mid > *top {
                 0
             } else if measured_foliage(*tint) {
-                // Fine dappled openings expose branch structure and sky without shattering outer rims into floating blocks.
-                // Keep the trunk, dense core, thin vertical edges, and compact ground shrubs connected.
+                if grounded_bush {
+                    // A thin skirt needs every cell to keep its profile against the ground (#425).
+                    return kind(LEAVES, *tint);
+                }
+                // Fine dappled openings expose branch structure and sky while keeping thin crowns connected.
                 let span = *top - *foot;
-                let bush = trunk.is_none() && span < 28;
+                let compact = trunk.is_none() && span < 28;
                 let thin = span < 14;
-                let fringe = if bush { mid > *top - 3 } else { *edge > 0.78 || mid < *foot + 5 || mid > *top - 5 };
+                let fringe = if compact { mid > *top - 3 } else { *edge > 0.78 || mid < *foot + 5 || mid > *top - 5 };
                 let cluster = hash3((x + z).div_euclid(5), mid.div_euclid(4), (x - z).div_euclid(5), 43);
-                let gap = !bush && !thin && size <= 8 && cluster % 100 < if fringe { 24 } else { 10 };
-                if gap || (size <= 2 && (!bush || fringe) && hash3(x >> 1, mid >> 1, z >> 1, 3) % 11 == 0) {
+                let gap = !compact && !thin && size <= 8 && cluster % 100 < if fringe { 24 } else { 10 };
+                if gap || (size <= 2 && (!compact || fringe) && hash3(x >> 1, mid >> 1, z >> 1, 3) % 11 == 0) {
                     0
                 } else { kind(LEAVES, *tint) }
-            } else if size == 1 && hash3(x >> 1, y >> 1, z >> 1, 3) % 7 == 0 {
+            } else if !grounded_bush && size == 1 && hash3(x >> 1, y >> 1, z >> 1, 3) % 7 == 0 {
                 0 // light comes through a crown
             } else {
                 kind(LEAVES, if hash3(x >> 2, y >> 2, z >> 2, 5) % 4 == 0 { colour(7, 5) } else { OWN })
@@ -7939,6 +7986,18 @@ mod tests {
     }
 
     #[test]
+    fn a_hedge_tapers_where_the_tree_cutoff_crosses_a_sample() {
+        // Interpolation puts some columns over the crown cutoff before they leave the last short sample.
+        bed_of(&|i, j| ((12..22).contains(&i) && (28..39).contains(&j)).then_some(if i < 18 { 27 } else { 34 }));
+        let h: Vec<Vec<i32>> = (138..197).map(|z| (58..112).map(|x| shape(x, z)).collect()).collect();
+        if let Some((i, j, d)) = walls(&h, 5) {
+            panic!("a wall of {d} cells at ({}, {})", 58 + i, 138 + j);
+        }
+        assert!(h.iter().flatten().any(|&v| v >= 15), "the tall hedge should still have a full middle");
+        clear();
+    }
+
+    #[test]
     fn a_hedge_from_a_coarse_pack_has_no_holes() {
         // While the fine pack loads, a fine column may be drawn from a pack of 2 m samples (#425): round 2's 0.7 m blur
         // met none of them and the hedge was full of holes.
@@ -7996,8 +8055,9 @@ mod tests {
         for z in 150..160 {
             for x in 70..100 {
                 let t = at(x, z);
-                // Nothing above the lidar's top (the bounds `fast_solid_check` and `span` keep lean on it), as drawn.
-                assert!(t <= 12 && crown(x, z) <= 12, "a bush grows no taller than the lidar: {t} at ({x}, {z})\n{map}");
+                // Draw the whole skirt and keep its top within the lidar height.
+                assert_eq!(crown(x, z), t, "the drawn skirt is clipped at ({x}, {z})\n{map}");
+                assert!(t <= 12, "a bush grows no taller than the lidar: {t} at ({x}, {z})\n{map}");
                 // Stands on the ground: leaves from just over the ground up, with no floating blob.
                 assert!(t == 0 || ((g + 1)..=(g + 2)).any(|y| material(kind_single(x, y, z)) == LEAVES), "bush foot at ({x}, {z})");
                 // No spire: a column stands no more than two cells over the highest of its four neighbours.
