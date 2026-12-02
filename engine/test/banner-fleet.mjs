@@ -312,6 +312,11 @@ assert.ok(clothLengthScale('Claude just killed your startup', true) > 1.25 && cl
   assert.ok(pdoomLocker, 'sf/lockers.json includes a P(doom) window locker')
   assert.equal(pdoomLocker.key.length, 4, 'P(doom) locker has a 4-tuple far window key')
   assert.equal(pdoomLocker.at.length, 3, 'P(doom) locker has 3D world-cell coordinates')
+
+  // Goblin mode meme clip starts at 41 s
+  const memesFile = JSON.parse(readFileSync(join(here, 'sf', 'memes.json'), 'utf8'))
+  const goblinMeme = memesFile.find((m) => m.id === 'goblin')
+  assert.ok(goblinMeme && goblinMeme.startAt === 41, 'sf/memes.json goblin entry starts at 41 s')
 }
 
 console.log('banner-fleet: all assertions passed')

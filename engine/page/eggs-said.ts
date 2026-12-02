@@ -13,7 +13,7 @@ export type Look = { hour: number; weather: Weather; grade?: readonly [number, n
  * of its phrases (as `words` gives them back) and, with the others, by “meme”. Its file is eggs/<id>.mp4. Without a
  * `look`, a clear evening. `youtube`, `source`, `by` and `crop` are the build's and the encoder's.
  */
-export interface Meme { id: string; title: string; says: readonly string[]; look?: Look; youtube: string; source: string; by: string; crop?: string }
+export interface Meme { id: string; title: string; says: readonly string[]; look?: Look; youtube: string; source: string; by: string; crop?: string; /** Optional playback start offset in seconds. */ startAt?: number }
 
 /** What a phrase does, by its words: the eggs' own, before any meme's. */
 export const PHRASES: ReadonlyMap<string, string> = new Map([

@@ -135,7 +135,7 @@ If you managed to find this, you can send your resume… oh wait I'm not hiring,
 export { words } from './eggs-said.ts'
 
 type Pane = readonly [number, number, number, number]
-interface Video { file: string; title: string; outside: Pane; contrast: number; start: string; end: string; /** Whether sky-gap drones + fog display this egg over open sky (default true for videos). */ sky?: boolean }
+interface Video { file: string; title: string; outside: Pane; contrast: number; start: string; end: string; /** Whether sky-gap drones + fog display this egg over open sky (default true for videos). */ sky?: boolean; /** Optional start timestamp in seconds. */ startAt?: number }
 type Egg = string
 const KONAMI = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'KeyB', 'KeyA']
 /** The moon's sizes against its own (the site's three radii, 0.017, 0.028 and 0.044 of the view). */
@@ -182,7 +182,7 @@ export function eggs(page: EggsPage) {
       LOOKS[m.id] = m.look ?? EVENING
       SOURCES[m.id] = m.youtube
       VIDEOS[m.id] = { file: `eggs/${m.id}.mp4`, title: m.title, outside: [10, 10, 14, 200], contrast: 1.1,
-        start: `${m.title}, on every window in the city.`, end: `That was ${m.title}. Say “meme” for another.` }
+        start: `${m.title}, on every window in the city.`, end: `That was ${m.title}. Say “meme” for another.`, startAt: m.startAt }
     }
   }, (e) => console.warn('the memes did not load:', e))
   // What the eggs say on the banner, and what they said last that was not the line's echo (the line gives it back as it
@@ -348,7 +348,7 @@ export function eggs(page: EggsPage) {
   }
   /** The meme played last, which “meme” does not play again straight away. */
   let lastMeme: string | null = null, memesPlayed = 0
-  interface PlayOpts { look?: Look; title?: string; keepBanner?: boolean; onError?: () => void }
+  interface PlayOpts { look?: Look; title?: string; keepBanner?: boolean; startAt?: number; onError?: () => void }
   const play = async (egg: Egg, opts?: PlayOpts) => {
     if (!hasMedia) return
     const v = VIDEOS[egg]
@@ -379,6 +379,14 @@ export function eggs(page: EggsPage) {
       if (running !== current || started !== clock) return
       current.picture = videoPicture(m, page.aspect, { outside: v.outside, contrast: v.contrast, sky: v.sky ?? true, windowEffect: getWindowEffect, clear: strip })
       m.src = url
+      const seekAt = opts?.startAt ?? v.startAt ?? 0
+      if (seekAt > 0) {
+        const applySeek = () => {
+          if (running === current && Number.isFinite(m.duration) && m.duration > seekAt + 1) m.currentTime = seekAt
+        }
+        if (m.readyState >= 1) applySeek()
+        else m.addEventListener('loadedmetadata', applySeek, { once: true })
+      }
       // It plays once the windows are its screen (every frame below): a 5 s clip started as the screen comes up was
       // half over before it could be seen. Until then its first frame stands on the windows. (The play started in the
       // gesture, with no file yet, would play it as soon as it came: held here. The gesture has let the element play.)
@@ -725,9 +733,10 @@ export function eggs(page: EggsPage) {
     const yt = running.youtube
     const isYt = running.egg === 'youtube'
     const title = yt ? yt.state.title : (running.title ?? running.ytMeta?.title ?? TITLES(running.egg))
+    const startSuffix = VIDEOS[running.egg]?.startAt && VIDEOS[running.egg].startAt! > 0 ? `&t=${Math.floor(VIDEOS[running.egg].startAt!)}` : ''
     const sourceUrl = yt
       ? (yt.state.videoId ? `https://www.youtube.com/watch?v=${yt.state.videoId}` : yt.state.source.url)
-      : (running.ytMeta ? `https://www.youtube.com/watch?v=${running.ytMeta.id}` : (SOURCES[running.egg] ? `https://www.youtube.com/watch?v=${SOURCES[running.egg]}` : null))
+      : (running.ytMeta ? `https://www.youtube.com/watch?v=${running.ytMeta.id}` : (SOURCES[running.egg] ? `https://www.youtube.com/watch?v=${SOURCES[running.egg]}${startSuffix}` : null))
     link.firstElementChild!.textContent = title
     if (sourceUrl) { link.href = sourceUrl; link.setAttribute('aria-label', `${title}: the original on YouTube (opens a new tab)`) }
     else { link.removeAttribute('href'); link.removeAttribute('aria-label') }
@@ -919,12 +928,15 @@ export function eggs(page: EggsPage) {
     overrideScale: page.overrideScale,
     playVideo: (clipId, videoId, opts) => {
       const keepBanner = opts.keepBanner ?? opts.egg === 'pdoom'
+      const ytUrl = opts.startAt && opts.startAt > 0
+        ? `https://www.youtube.com/watch?v=${videoId}&t=${Math.floor(opts.startAt)}`
+        : videoId
       // Prefer the native pre-encoded egg clip (`eggs/<clipId>.mp4` -> `videoPicture()`) whenever the egg media overlay
       // is installed, so SF-ism videos render identically to all original eggs (HDR window bloom, Ambilight / Equalizer,
       // native sky-gap drones + fog, zero YouTube chrome). Fall back to `playYouTube` only on public procedural builds.
       if (hasMedia) {
         if (clipId in VIDEOS) {
-          void play(clipId, { look: opts.look, title: opts.title, keepBanner, onError: opts.onError })
+          void play(clipId, { look: opts.look, title: opts.title, keepBanner, startAt: opts.startAt, onError: opts.onError })
           return
         }
         // Unlock audio synchronously inside the user gesture while waiting for `memes.json`.
@@ -934,15 +946,15 @@ export function eggs(page: EggsPage) {
         void m.play().catch(() => {})
         void memesCame.then(() => {
           if (clipId in VIDEOS) {
-            void play(clipId, { look: opts.look, title: opts.title, keepBanner, onError: opts.onError })
+            void play(clipId, { look: opts.look, title: opts.title, keepBanner, startAt: opts.startAt, onError: opts.onError })
             return
           }
-          const parsed = parseYouTubeLink(videoId, { allowBareId: true })
+          const parsed = parseYouTubeLink(ytUrl, { allowBareId: true })
           if (parsed) void playYouTube(parsed, { look: opts.look, title: opts.title, keepBanner, onError: opts.onError })
         })
         return
       }
-      const parsed = parseYouTubeLink(videoId, { allowBareId: true })
+      const parsed = parseYouTubeLink(ytUrl, { allowBareId: true })
       if (!parsed) return
       void playYouTube(parsed, { look: opts.look, title: opts.title, keepBanner, onError: opts.onError })
     },
