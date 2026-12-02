@@ -999,7 +999,17 @@ export function living(o: {
     // The world is told who rides what, and a body on foot is taken up or set down.
     if (was !== riding) {
       if (was?.ref) o.world?.ride(was.ref, false)
-      if (riding?.ref) o.world?.ride(riding.ref, true)
+      // In a shared world the world says whether there is a seat (#410: two pages rode one kart). Got on at once as ever, and
+      // set down again, told why, if the world says no: someone else has it, or it is gone, or the world has stopped.
+      if (riding?.ref) {
+        const asked = riding
+        void Promise.resolve(o.world?.ride(riding.ref, true)).then((said) => {
+          if (said === 'ok' || said === 'unheard' || riding !== asked) return
+          mount(null)
+          const name = asked.name || 'that'
+          o.hud.notice(said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
+        })
+      }
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
       if (!riding) { leave?.(); leave = null; if (was && (was.controls ?? 'drive') === 'drive') { o.audio?.radio?.('exit'); o.audio?.event('exit', 0.65, powertrainOf(was)) } }
       else if (was && (was.controls ?? 'drive') === 'drive' && (riding.controls ?? 'drive') !== 'drive') o.audio?.radio?.('exit')
