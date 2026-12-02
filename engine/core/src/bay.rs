@@ -52,6 +52,12 @@ fn bump_gen() {
     PACK_GEN.set(if next == 0 { 1 } else { next });
 }
 
+/// Monotonic Bay pack / overlay generation counter (`PACK_GEN`), bumped whenever packs or overlays change (#307).
+#[inline]
+pub(crate) fn pack_gen() -> u32 {
+    PACK_GEN.get()
+}
+
 #[derive(Clone, Copy)]
 struct SolidEntry {
     x: i32,

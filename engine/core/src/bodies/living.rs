@@ -930,7 +930,10 @@ impl Live {
             }
             let (wheel, across) = if foot.steers { (add(scale(flat, cos), scale(right, sin)), sub(scale(right, cos), scale(flat, sin))) } else { (flat, right) };
             let v_at = b.speed_at(at);
-            let surf_gen = (ground.edit_gen << 1) | u64::from(crate::bay::on());
+            let bay_on = crate::bay::on();
+            let surf_gen = ((ground.edit_gen & 0x7FFF_FFFF) << 33)
+                | (u64::from(if bay_on { crate::bay::pack_gen() } else { 0 }) << 1)
+                | u64::from(bay_on);
             let w_base = if rolling {
                 if self.surface_grip > 0.0 {
                     self.surface_grip.clamp(0.3, 1.5)
@@ -6026,6 +6029,118 @@ mod handling_307_tests {
             the(&bodies, id).live.as_ref().unwrap().feet.iter().all(|f| !f.road.is_finite() || (f.surf - 1.0).abs() < 1e-4),
             "grounded feet must return to dry grip 1.0 after drive_aux(NaN)"
         );
+    }
+
+    #[test]
+    fn box18_exposed_crater_floor_at_g_minus_1_reads_earth_not_asphalt() {
+        let mut ground = Ground::new();
+        // Find a procedural asphalt street column where `city::top` is ASPHALT.
+        let (sx, sz) = (-400..=400)
+            .step_by(4)
+            .find_map(|x| {
+                (-400..=400).step_by(4).find_map(|z| {
+                    (material(crate::city::top(x, z)) == ASPHALT).then_some((x, z))
+                })
+            })
+            .expect("procedural town should contain an asphalt street");
+        let g = crate::city::ground(sx, sz);
+
+        // Unedited column: `y = g` and its intact 1-cell riser face `y = g - 1` both read ASPHALT.
+        assert_eq!(material(ground.live_kind_no_alloc(sx, g, sz)), ASPHALT);
+        assert_eq!(material(ground.live_kind_no_alloc(sx, g - 1, sz)), ASPHALT);
+
+        // Clear a 1-cell-deep patch at `y = g` (exposing `y = g - 1`, without touching `y = g - 1`).
+        ground.push(
+            Edit::Runs((-1..=1).map(|dz| crate::scratch::Run { x0: sx - 1, x1: sx + 2, y: g, z: sz + dz, kind: 0 }).collect()),
+            true,
+            None,
+        );
+        let cold_patch = material(ground.live_kind_no_alloc(sx, g - 1, sz));
+        assert_eq!(cold_patch, EARTH, "exposed floor at y = g - 1 after clearing y = g must read EARTH when cold");
+        let warm_patch = material(ground.kind(sx, g - 1, sz));
+        assert_eq!(warm_patch, EARTH, "Ground::kind at exposed y = g - 1 must be EARTH");
+        let kept_patch = material(ground.live_kind_no_alloc(sx, g - 1, sz));
+        assert_eq!(kept_patch, cold_patch, "live_kind_no_alloc must agree across warm kept and cold scan");
+
+        // Also check a blast whose AABB covers `y = g - 1` when `kept` is cold (evicted):
+        // every cell in `(sx-4..=sx+4, g-1, sz)` must match `Ground::kind`, including both blown-out (0) and
+        // intact crater-floor (`EARTH`) cells.
+        let mut ground2 = Ground::new();
+        ground2.push(Edit::Ball { centre: [sx, g + 2, sz], radius: 3, kind: 0 }, true, None);
+        assert!(ground2.kept.is_empty());
+        let mut saw_earth = false;
+        let mut saw_air = false;
+        for dx in -6..=6 {
+            let cold = material(ground2.live_kind_no_alloc(sx + dx, g - 1, sz));
+            assert!(ground2.kept.is_empty(), "live_kind_no_alloc must not populate kept");
+            let mut ground_ref = Ground::new();
+            ground_ref.push(Edit::Ball { centre: [sx, g + 2, sz], radius: 3, kind: 0 }, true, None);
+            let warm = material(ground_ref.kind(sx + dx, g - 1, sz));
+            assert_eq!(cold, warm, "cold blast crater at dx={dx}, y=g-1 must match Ground::kind");
+            if cold == EARTH { saw_earth = true; }
+            if cold == 0 { saw_air = true; }
+        }
+        assert!(saw_earth && saw_air, "blast profile across y = g - 1 should exercise both blown-out air and intact EARTH floor");
+    }
+
+    #[test]
+    fn box18_bay_pack_drop_invalidates_foot_surface_cache() {
+        struct BayReset;
+        impl Drop for BayReset {
+            fn drop(&mut self) {
+                crate::bay::clear();
+            }
+        }
+        let _reset = BayReset;
+        crate::bay::clear();
+
+        let load_flat_pack = |gstep: i32, gw: i32, tstep: i32, tw: i32, cls: u8| {
+            let wide = (gw - 1) * gstep;
+            let mut bytes = Vec::new();
+            for w in [0x3159_4142i32, 0, 0, wide, gstep, gw, 0, 0, tstep, tw, 0, 0, 0, 0, 0, 0] {
+                bytes.extend(w.to_le_bytes());
+            }
+            for _ in 0..(gw * gw) {
+                bytes.extend(20i16.to_le_bytes());
+            }
+            for _ in 0..(tw * tw) {
+                bytes.extend(20i16.to_le_bytes());
+            }
+            bytes.extend(vec![cls; (tw * tw) as usize]);
+            bytes.extend(vec![0u8; (tw * tw) as usize]);
+            let ptr = crate::bay::room(bytes.len());
+            // SAFETY: `bay::room(bytes.len())` returns a writable slice of `bytes.len()` bytes in thread-local `ROOM`.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()); }
+            assert!(crate::bay::load() > 0, "synthetic Bay pack should load");
+        };
+
+        // Load a coarse GRASS pack (`cls = 2`) and a fine ROAD pack (`cls = 0`) covering `(0..=160, 0..=160)` at `y = 20`.
+        load_flat_pack(40, 5, 10, 17, 2);
+        load_flat_pack(10, 17, 5, 33, 0);
+
+        let mut bodies = Bodies::new();
+        let id = fleet(&mut bodies, "prius", [80, 22, 80]);
+        for _ in 0..30 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+        }
+        let asphalt_surf: Vec<f32> = the(&bodies, id).live.as_ref().unwrap().feet.iter().filter(|f| f.road.is_finite()).map(|f| f.surf).collect();
+        assert!(!asphalt_surf.is_empty() && asphalt_surf.iter().all(|&s| (s - 1.0).abs() < 1e-3),
+            "fine ROAD Bay pack should yield asphalt grip 1.0, got {asphalt_surf:?}");
+
+        // Drop the fine ROAD pack so the underlying coarse GRASS pack answers without changing `ground.edit_gen` or `bay::on()`.
+        let edit_gen_before = bodies.ground.edit_gen;
+        assert_eq!(crate::bay::drop(0, 0, 10), 1);
+        assert_eq!(bodies.ground.edit_gen, edit_gen_before);
+        assert!(crate::bay::on());
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.rouse();
+        }
+        bodies.advance(STEP);
+        let grass_surf: Vec<f32> = the(&bodies, id).live.as_ref().unwrap().feet.iter().filter(|f| f.road.is_finite()).map(|f| f.surf).collect();
+        assert!(!grass_surf.is_empty() && grass_surf.iter().all(|&s| (s - 0.64).abs() < 1e-3),
+            "dropping fine ROAD Bay pack must invalidate per-foot surface cache to coarse GRASS 0.64, got {grass_surf:?}");
     }
 }
 
