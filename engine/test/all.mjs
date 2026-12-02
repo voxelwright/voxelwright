@@ -13,6 +13,23 @@ import { join } from 'node:path'
 import { arg, CHROME, has, hasEveryTurn, here, killProcessTree, loadPlaywright, parseOnly, serve, turn } from './kit.mjs'
 import { pick } from './changed.mjs'
 
+const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
+const BOOL_FLAGS = new Set(['--changed', '--list', '--headed'])
+const USAGE = 'Usage: node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--list] [--jobs 2] [--cpu-jobs 4] [--timeout 600] [--headed]'
+for (let i = 2; i < process.argv.length; i++) {
+  const a = process.argv[i]
+  if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0) }
+  const eq = a.indexOf('=')
+  const flag = eq > 0 ? a.slice(0, eq) : a
+  if (BOOL_FLAGS.has(a)) continue
+  if (VALUE_FLAGS.has(flag)) {
+    if (eq < 0 && process.argv[i + 1] !== undefined && !process.argv[i + 1].startsWith('--')) i++
+    continue
+  }
+  console.error(`unknown option: ${a}\n${USAGE}`)
+  process.exit(2)
+}
+
 // Run under a process that holds every turn on the GPU (a wrapper's `quiet`), checks that draw go one at a time: two
 // side by side would each take the GPU for its own.
 const jobs = hasEveryTurn() ? 1 : Number(arg('jobs', '2'))

@@ -38,6 +38,16 @@ test('all.mjs supports --only=value with --list without launching Chrome', () =>
   assert.equal(r.stdout.trim(), 'all 2: types, runners')
 })
 
+test('all.mjs rejects unknown flags (such as --chnaged) with exit 2 and supports --help', () => {
+  const bad = runNode('test/all.mjs', ['--only', 'types', '--chnaged', '--list'])
+  assert.equal(bad.status, 2, `expected exit 2 on unknown flag, got ${bad.status}\n${bad.stdout}\n${bad.stderr}`)
+  assert.match(bad.stderr, /unknown option: --chnaged/)
+
+  const help = runNode('test/all.mjs', ['--help'])
+  assert.equal(help.status, 0, help.stdout + help.stderr)
+  assert.match(help.stdout, /Usage:/)
+})
+
 test('all.mjs exits non-zero when --changed selects 0 checks, and --list still exits 0', () => {
   const list = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: 'README.md' })
   assert.equal(list.status, 0, list.stdout + list.stderr)
