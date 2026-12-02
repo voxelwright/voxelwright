@@ -3538,7 +3538,8 @@ pub struct SupportJob {
     region: Region,
     shove: Option<([i32; 3], i32)>,
     max_bodies: usize,
-    edits_at: usize,
+    edits_gen_at: u64,
+    gather_fill_gen: u64,
     active_ny: usize,
     active_n: usize,
     words_x: usize,
@@ -3560,6 +3561,10 @@ pub struct SupportJob {
     gather_sz: i32,
     gather_done: usize,
     gather_total: usize,
+    // Sectors queued for re-gather when a fill/regrow mutation overlaps an active multi-slice Gather (#259).
+    repair_sectors: Vec<[i32; 3]>,
+    repair_idx: usize,
+    repair_rounds: u8,
 
     ground_bits: Vec<u64>,
     built_bits: Vec<u64>,
@@ -3658,12 +3663,13 @@ pub struct SupportJob {
 }
 
 impl SupportJob {
-    fn empty_with(region: Region, shove: Option<([i32; 3], i32)>, max_bodies: usize, edits_at: usize) -> Self {
+    fn empty_with(region: Region, shove: Option<([i32; 3], i32)>, max_bodies: usize, edits_gen_at: u64) -> Self {
         SupportJob {
             region,
             shove,
             max_bodies,
-            edits_at,
+            edits_gen_at,
+            gather_fill_gen: edits_gen_at,
             active_ny: 0,
             active_n: 0,
             words_x: 0,
@@ -3683,6 +3689,9 @@ impl SupportJob {
             gather_sz: 0,
             gather_done: 0,
             gather_total: 0,
+            repair_sectors: Vec::new(),
+            repair_idx: 0,
+            repair_rounds: 0,
             ground_bits: Vec::new(),
             built_bits: Vec::new(),
             non_vert_built_bits: Vec::new(),
@@ -3784,10 +3793,10 @@ impl SupportJob {
         size: [usize; 3],
         shove: Option<([i32; 3], i32)>,
         max_bodies: usize,
-        edits_at: usize,
+        edits_gen_at: u64,
     ) -> Self {
         let region = Region { low, size, cells: Vec::new() };
-        let mut job = Self::empty_with(region, shove, max_bodies, edits_at);
+        let mut job = Self::empty_with(region, shove, max_bodies, edits_gen_at);
         if size[0] == 0 || size[1] == 0 || size[2] == 0 {
             job.phase = SupportPhase::Done;
             return job;
@@ -3862,7 +3871,7 @@ impl SupportJob {
         size: [usize; 3],
         shove: Option<([i32; 3], i32)>,
         max_bodies: usize,
-        edits_at: usize,
+        edits_gen_at: u64,
         max_dims: [usize; 3],
     ) -> bool {
         if !self.is_unstarted() || size[0] == 0 || size[1] == 0 || size[2] == 0 {
@@ -3893,9 +3902,14 @@ impl SupportJob {
         if u_vol > a_vol.max(b_vol).saturating_add(a_vol.min(b_vol) / 2) {
             return false;
         }
-        let merged_shove = shove.or(self.shove);
+        // Preserve the stronger/wider blast shove (by radius) and the larger body budget so a small
+        // fragmenting crush never downgrades a full rigid-body rocket blast (#259).
+        let merged_shove = match (self.shove, shove) {
+            (Some(a), Some(b)) => Some(if b.1 > a.1 { b } else { a }),
+            (a, b) => a.or(b),
+        };
         let merged_max = self.max_bodies.max(max_bodies);
-        *self = Self::new_deferred(u0, usize_box, merged_shove, merged_max, edits_at);
+        *self = Self::new_deferred(u0, usize_box, merged_shove, merged_max, edits_gen_at);
         true
     }
 
@@ -3905,8 +3919,54 @@ impl SupportJob {
     }
 
     #[inline]
-    pub(crate) fn edits_at(&self) -> usize {
-        self.edits_at
+    pub(crate) fn edits_gen_at(&self) -> u64 {
+        self.edits_gen_at
+    }
+
+    #[inline]
+    pub(crate) fn gather_fill_gen(&self) -> u64 {
+        self.gather_fill_gen
+    }
+
+    #[inline]
+    pub(crate) fn can_start_repair(&self) -> bool {
+        self.phase == SupportPhase::Gather
+            && self.gather_done >= self.gather_total
+            && self.repair_idx >= self.repair_sectors.len()
+            && self.repair_rounds < 2
+    }
+
+    #[inline]
+    pub(crate) fn has_repairs(&self) -> bool {
+        self.repair_idx < self.repair_sectors.len()
+    }
+
+    pub(crate) fn set_repair_sectors(&mut self, sectors: Vec<[i32; 3]>, fill_gen: u64) {
+        self.gather_fill_gen = fill_gen;
+        if sectors.is_empty() {
+            self.repair_sectors.clear();
+            self.repair_idx = 0;
+        } else {
+            self.repair_sectors = sectors;
+            self.repair_idx = 0;
+            self.repair_rounds = self.repair_rounds.saturating_add(1);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_gather_ready_to_finish(&self) -> bool {
+        self.phase == SupportPhase::Gather
+            && self.gather_done >= self.gather_total
+            && self.repair_idx >= self.repair_sectors.len()
+    }
+
+    pub(crate) fn finish_gather(&mut self) {
+        if self.phase != SupportPhase::Gather {
+            return;
+        }
+        self.repair_sectors = Vec::new();
+        self.repair_idx = 0;
+        self.init_after_gather();
     }
 
     #[inline]
@@ -3914,28 +3974,29 @@ impl SupportJob {
         ([self.gather_sx0, self.gather_sy0, self.gather_sz0], [self.gather_sx1, self.gather_sy1, self.gather_sz1])
     }
 
-    /// Gathers sectors into `self.region` in column-major `(sz, sx)`-outer, `sy`-inner order so
-    /// vertical layers of a Bay column reuse `bay::SECTOR_COLS`.
+    /// Runs one budgeted pass of sector gathering (main column-major pass, plus any queued seam-repair
+    /// sectors) into `self.region`, without calling `init_after_gather()` so the caller can inspect
+    /// `Ground::recent_mutations` for overlapping fills before transitioning `Gather -> SeedPack` (#259).
     ///
-    /// `fill_sector(sx, sy, sz, region)` returns `true` when it performed a cold `fill_of` and `false`
-    /// on warm `kept` hits or unedited sky/earth fast-skips. When `finish_column` is true (Bay mode),
-    /// any column that incurs a cold build finishes its remaining `sy` layers before stopping so
-    /// `SECTOR_COLS` is never evicted mid-column. Returns `(gather_finished, did_cold_work)`.
-    pub(crate) fn gather_step(
+    /// `fill_sector(sx, sy, sz, regather, region)` returns `true` when it performed a cold `fill_of` and
+    /// `false` on warm `kept` hits or unedited sky/earth fast-skips. Returns `(pass_complete, cold_used,
+    /// fast_used, did_cold_work)`.
+    pub(crate) fn gather_pass(
         &mut self,
         cold_budget: usize,
         fast_budget: usize,
         finish_column: bool,
-        edits_len: usize,
-        mut fill_sector: impl FnMut(i32, i32, i32, &mut Region) -> bool,
-    ) -> (bool, bool) {
+        edit_gen: u64,
+        mut fill_sector: impl FnMut(i32, i32, i32, bool, &mut Region) -> bool,
+    ) -> (bool, usize, usize, bool) {
         if self.phase != SupportPhase::Gather {
-            return (true, false);
+            return (true, 0, 0, false);
         }
         if self.gather_done == 0 {
             let [nx, ny, nz] = self.region.size;
             self.region.cells = vec![0; nx * ny * nz];
-            self.edits_at = edits_len;
+            self.edits_gen_at = edit_gen;
+            self.gather_fill_gen = edit_gen;
         }
         let cold_cap = cold_budget.max(1);
         let fast_cap = fast_budget.max(1);
@@ -3944,7 +4005,7 @@ impl SupportJob {
         let mut col_was_cold = false;
         while self.gather_done < self.gather_total {
             let (sx, sy, sz) = (self.gather_sx, self.gather_sy, self.gather_sz);
-            let is_cold = fill_sector(sx, sy, sz, &mut self.region);
+            let is_cold = fill_sector(sx, sy, sz, false, &mut self.region);
             self.gather_done += 1;
             let mut col_done = false;
             self.gather_sy += 1;
@@ -3987,11 +4048,23 @@ impl SupportJob {
                 }
             }
         }
-        let done = self.gather_done >= self.gather_total;
-        if done {
-            self.init_after_gather();
+        while self.gather_done >= self.gather_total
+            && self.repair_idx < self.repair_sectors.len()
+            && cold_used < cold_cap
+            && !col_was_cold
+            && fast_used < fast_cap
+        {
+            let [sx, sy, sz] = self.repair_sectors[self.repair_idx];
+            let is_cold = fill_sector(sx, sy, sz, true, &mut self.region);
+            self.repair_idx += 1;
+            if is_cold {
+                cold_used += 1;
+            } else {
+                fast_used += 1;
+            }
         }
-        (done, cold_used > 0 || col_was_cold)
+        let pass_complete = self.gather_done >= self.gather_total && self.repair_idx >= self.repair_sectors.len();
+        (pass_complete, cold_used, fast_used, cold_used > 0 || col_was_cold)
     }
 
     fn init_after_gather(&mut self) {
