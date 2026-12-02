@@ -27,7 +27,7 @@ const WAITS_MOST = 10 * 60_000
  * @returns `reply(prompt, heard)` resolves to { text, model, ms, first, cost, tokens } or throws; `heard(soFar)` is
  *          called with the reply so far as it comes. `close()` ends what waits.
  */
-export function mind({ system, model = 'sonnet', binary = 'claude', warm = 0, limit = 30_000, more = [], set = {} }) {
+export function mind({ system, model = 'sonnet', binary = 'claude', warm = 0, limit = 20_000, more = [], set = {} }) {
   const env = Object.fromEntries(ENV.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]))
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
   Object.assign(env, set)

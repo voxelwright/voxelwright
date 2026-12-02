@@ -121,7 +121,7 @@ function note(is, raw) {
 /** The notes a rule asked for, each of the kind it said or null: nothing else of `raw` is passed on. */
 export function noted(want, raw) {
   const out = {}
-  for (const key of Object.keys(want)) out[key] = note(want[key].is, raw && typeof raw === 'object' ? raw[key] : undefined)
+  for (const key of Object.keys(want)) out[key] = note(want[key].is, raw && typeof raw === 'object' && Object.hasOwn(raw, key) ? raw[key] : undefined)
   return out
 }
 
@@ -214,8 +214,8 @@ export function readNotes(reply, want) {
   if (!Object.keys(want).some((k) => k in raw)) return { failed: 'the reading was not in the form asked for' }
   return { notes: noted(want, raw) }
 }
-/** The lines of a reply that are `key: value`, the first of each key. */
-const keyed = (lines) => { const raw = {}; for (const line of lines.split('\n')) { const m = /^\s*[-*]?\s*([a-z][a-z0-9_]{0,23})\s*:\s*(.*)$/.exec(line); if (m && !(m[1] in raw)) raw[m[1]] = m[2] } return raw }
+/** The lines of a reply that are `key: value`, the first of each key. Null-prototype so keys like `constructor` never hit Object.prototype. */
+const keyed = (lines) => { const raw = Object.create(null); for (const line of lines.split('\n')) { const m = /^\s*[-*]?\s*([a-z][a-z0-9_]{0,23})\s*:\s*(.*)$/.exec(line); if (m && !(m[1] in raw)) raw[m[1]] = m[2] } return raw }
 /** The notes asked for, as a model is shown them: a line each. */
 const noteLines = (notes) => Object.keys(notes ?? {}).map((k) => { const { ask: a, is } = notes[k]; return `- ${k} (${is === 'yes/no' ? 'yes or no' : is === 'words' ? 'a few words' : typeof is[0] === 'number' ? `a number from ${is[0]} to ${is[1]}` : `one of: ${is.join(' | ')}`}): ${JSON.stringify(a)}` })
 
