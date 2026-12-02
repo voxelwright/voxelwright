@@ -10431,14 +10431,17 @@ mod tests {
         let apart = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| match (a, b) { (Some(a), Some(b)) => (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt(), _ => f64::NAN };
         for (family, whole) in [("whole cells", true), ("between cells", false)] {
             let (mut hair, mut held, mut hopping, mut touched) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            for k in 0..24 {
+            // `PROBE_THROWS=n`: that many throws of each kind, each told on a line of its own to set beside another build's.
+            let throws: usize = std::env::var("PROBE_THROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(24);
+            for k in 0..throws {
                 let f = k as f32;
-                let (from, speed) = if whole { ([(k % 3) as f32, (k % 4) as f32, (k / 2) as f32], -160.0 + 20.0 * (k % 5) as f32) } else { ([0.37 * f % 1.0, 0.61 * f % 3.0, 0.83 * f % 5.0], -160.0 + 7.3 * f) };
+                let (from, speed) = if whole { ([(k % 3) as f32, (k % 4) as f32, (k / 2 % 12) as f32 + (k / 60) as f32], -160.0 + 20.0 * (k % 5) as f32) } else { ([0.37 * f % 1.0, 0.61 * f % 3.0, 0.83 * f % 5.0], -160.0 + 7.3 * (f % 24.0) - 0.9 * (k / 24) as f32) };
                 let (free, t) = scene(None, false, [0.0; 3], from, speed);
                 hair.push(apart(free, scene(None, false, [0.0, 0.0, 1e-5], from, speed).0));
                 held.push(apart(free, scene(Some([X + 300, Z - 400]), false, [0.0; 3], from, speed).0));
                 hopping.push(apart(free, scene(None, true, [0.0; 3], from, speed).0));
                 touched.push(t as f64);
+                eprintln!("THROW {} {k} {:.6} {:.6} {:.6} {t}", if whole { "whole" } else { "between" }, hair[k], held[k], hopping[k]);
             }
             let say = |v: &mut Vec<f64>| { v.retain(|x| !x.is_nan()); v.sort_by(|a, b| a.partial_cmp(b).unwrap()); format!("median {:.4}, 3 in 4 under {:.4}, most {:.4} ({} throws, {} over 0.1)", v[v.len() / 2], v[v.len() * 3 / 4], v[v.len() - 1], v.len(), v.iter().filter(|&&x| x > 0.1).count()) };
             eprintln!("SPREAD {family}: frames touching {}", say(&mut touched));
