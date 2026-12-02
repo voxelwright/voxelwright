@@ -9,7 +9,7 @@ import { cpus, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { CHECKS } from './checks.mjs'
+import { CHECKS, failureExcerpt } from './checks.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { values, positionals } = parseArgs({
@@ -164,8 +164,8 @@ async function runOne(c) {
   const seconds = (Date.now() - t0) / 1000
   const pass = code === 0 && !p.timedOut
   console.error(`  ${pass ? 'pass' : 'FAIL'} ${c.name} ${seconds.toFixed(0)}s`)
-  if (!pass && process.env.CI) console.error(out.trimEnd().split('\n').slice(-12).join('\n')) // a hosted run may be cancelled before the final report
-  results.set(c.name, { c, state: pass ? 'pass' : 'fail', note: p.timedOut ? `timed out after ${timeout}s` : pass ? '' : `exit ${code}`, seconds, tail: out.trimEnd().split('\n').slice(-15).join('\n') })
+  if (!pass && process.env.CI) console.error(failureExcerpt(out, { tail: 12 })) // a hosted run may be cancelled before the final report
+  results.set(c.name, { c, state: pass ? 'pass' : 'fail', note: p.timedOut ? `timed out after ${timeout}s` : pass ? '' : `exit ${code}`, seconds, tail: failureExcerpt(out, { tail: 15 }) })
 }
 
 // Slowest first, so the long ones start early; "alone" checks run after everything else.
