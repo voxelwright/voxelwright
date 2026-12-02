@@ -234,8 +234,8 @@ async function handle(data: Ask): Promise<void> {
     if (ask.forget) { bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
-      // Every drive says whether boost is held (a drive without it means off, as in world.mjs); an omitted wetness or
-      // surface grip is NaN, which the core leaves as it was (`drive_aux`, #333).
+      // Every drive says whether boost is held (a drive without it means off, as in world.mjs); rain wetness is owned
+      // by `bodies_set_env` (`rain_intensity`), while an omitted wetness or surface grip override goes as NaN (`drive_aux`, #307).
       core.living_drive_aux?.(ask.drive.id, ask.drive.boost ? 1 : 0, ask.drive.wetness ?? NaN, ask.drive.surfaceGrip ?? NaN)
     }
     if (ask.end !== undefined) core.living_end(ask.end)

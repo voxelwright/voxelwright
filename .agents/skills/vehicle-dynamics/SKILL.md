@@ -5,7 +5,7 @@ description: How a car makes and loses grip (tyre slip, the friction circle, loa
 
 # Vehicle dynamics
 
-Version 3, 2026-12-01 (#307): updates ground truth for the continuous longitudinal model in `Live::inner` (rolling resistance, quadratic aero, power-independent overrun engine braking, normal-load hill-start hold, driven-rear-only power oversteer, boost grip cap removal, stack-allocated wheel loop). Rules 12 and 13 and the rule 4 variant came from the pilot review (#304). A discipline skill: it holds the physics and the engineering judgment, not one
+Version 4, 2026-12-02 (#307): updates ground truth for single-owner core `rain_intensity` wetness across all vehicles (`drive()` clears `boost_ask`), uncapped 3D road-plane hill gravity (2×2 plane fit for longitudinal grade and lateral cross-slope scaled by vertical spring support), and live per-wheel `Ground` surface grip sampling with split-mu, speed-dependent wet/hydroplaning loss, and rain on explicit `surface_grip` overrides. Earlier: continuous longitudinal model in `Live::inner` (rolling resistance, quadratic aero, power-independent overrun engine braking, normal-load hill-start hold, driven-rear-only power oversteer, boost grip cap removal, stack-allocated wheel loop). Rules 12 and 13 and the rule 4 variant came from the pilot review (#304). A discipline skill: it holds the physics and the engineering judgment, not one
 library's API. For Jolt's vehicle classes see `jolt-physics`; for wasm hot loops see `rust-wasm-core`; for how a
 drive sounds see `game-sound`; for touch and pad driving controls see `game-hud`.
 
@@ -45,11 +45,20 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
 
 - **Where it lives.** `Live::step` and `Live::inner` in `engine/core/src/bodies/living.rs` run every living
   body's motor: cars, carts, aircraft, boats and people on legs share one function, gated by `rides()`, `legs`
-  and `flies`. A change for cars must not move people. `surface_factor` turns the ground's material and the rain
-  into a grip factor. The page sends motor numbers with `living_motor` and boost, wetness and surface grip with
-  `living_drive_aux` (`engine/page/mover.ts`); an omitted wetness or surface grip goes as `NaN`, which the core leaves as it was.
+  and `flies`. A change for cars must not move people. Each grounded foot's suspension ray (`ray_hit`) returns
+  its hit cell; `surface_kind_at` reads the live `Ground` material (honoring edits while staying zero-allocation
+  on unedited Bay and town columns), `material_base_grip` maps it to a dry factor, and `wet_surface_factor`
+  applies speed-dependent rain/hydroplaning grip loss from core `Bodies::rain_intensity` (`bodies_set_env`, the
+  single owner of rain for player, resident, and traffic vehicles, reconciled via `max` with any explicit
+  per-vehicle `drive_aux` wetness override) to both live ground and explicit `surface_grip` overrides. The page
+  sends motor numbers with `living_motor`, controls with `living_drive` (which clears `boost_ask`), and boost /
+  optional overrides with `living_drive_aux` (`engine/page/mover.ts`); an omitted wetness or surface grip goes
+  as `NaN`, which the core leaves as it was.
 - **The rung we are on.** See the ladder below. Today's cars are on rung 1 with hand-written handling layered on
-  top (drift, boost, launch, recovery). `Live::inner` uses a continuous longitudinal model with no `go == 0.0` branch:
+  top (drift, boost, launch, recovery). `Live::inner` fits a 2×2 road plane `(road_grade, road_cross)` across
+  grounded attached feet and applies uncapped 3D inclined-plane gravity `-dv_load * (rg·flat + rc·right) / (1 + rg² + rc²)`
+  proportional to actual vertical spring support (never double-counting vertical `-G·h`), uses a continuous
+  longitudinal model with no `go == 0.0` branch:
   drive torque calibrated to meet Chalmers rolling resistance (`ROLL_RESIST = 0.01`, `0.01·Fz`) and quadratic
   aerodynamic drag (`AERO_DRAG = 2.5e-5`, ~1.93 cells/s² at 100 km/h) at `top`, closed-throttle overrun engine braking
   (`ENGINE_BRAKE = 30.0` cells/s², ~0.31 g, scaled down for `heavy`, independent of `power`, and scaled by throttle
