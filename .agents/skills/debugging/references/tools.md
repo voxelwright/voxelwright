@@ -32,7 +32,7 @@ throttled watchers, never a soak.
   clean when it was hidden, so it leaves no `unclean_exit` (#395). Device loss is not an anomaly either: `frame()`
   returns on `lost` before the recorder runs (#392).
 - **Where traces go.** `flush` posts a `SessionTrace` to `/api/session`; `report` (F8, `/bug`) posts a
-  `FeedbackPayload` with a JPEG of the canvas to `/api/feedback`. `engine/inbox.mjs` keeps them under
+  `FeedbackPayload` with a JPEG of the canvas through `recorder.submitFeedback` to `${endpointBase}/api/feedback` (and logs the `feedback` event only on submit, not on preview/cancel). When no endpoint is configured or delivery fails, `/bug` opens the F8 dialog with the captured bundle and a Download button rather than discarding it. `engine/inbox.mjs` keeps them under
   `~/.village/engine/inbox/`. Static `LOCAL` builds send nothing unless `?telemetry=1`.
 - **Gaps.** `memory_pressure` reads `deps.memory` if given, else `performance.memory`, which is Chromium-only;
   `main.ts` passes no `memory`, so on Safari and therefore on every iPhone it is silent. Use the crash box and `webkit-footprint` there.
