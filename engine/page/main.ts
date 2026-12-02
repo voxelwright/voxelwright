@@ -2524,8 +2524,7 @@ async function main() {
         debris.burst(at, 1.1, Math.round(1 + strength * 2), [0.06, 0.06, 0.07], 0.30, 15, 0.07 + strength * 0.05, true)
         if (glass) debris.burst([at[0], at[1] + 0.8, at[2]], 1.0, Math.round(2 + strength * 3), [0.48, 0.55, 0.60], 0.20, 14, 0.09 + strength * 0.06, true)
       },
-      // living.ts already scales dt by worldRate; undo puffs.ts's temporary `* worldRate` compensation (#452/#414) so slow-mo does not square it.
-      engine: (at, level, dt, source) => { const r = tempo.rate * spellRate; smoke.engine(engineVent(source, at), level, r > 0 ? dt / r : 0, engineOut(source)) },
+      engine: (at, level, dt, source) => smoke.engine(engineVent(source, at), level, dt, engineOut(source)),
       rain: () => march.rain,
       day: () => march.day,
       surface: (x, z) => core.top_at(x, z) & 15,

@@ -393,7 +393,7 @@ export function living(o: {
   seat?: boolean
   /** Dynamic camera lens effects while driving: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed lateral drift blur (-1..1). */
   lens?: (fovAdd: number, rollAdd: number, energy: number, driftBlur?: number) => void
-  /** Current world time scale (default 1); scales spawned engine smoke, tyre smoke and exhaust so slow-mo and frozen time do not emit at wall-clock speed (#414). */
+  /** Current world time scale (default 1); tyre smoke and boost exhaust spawn on it, so slow motion and a frozen world do not emit at wall-clock speed (#414). Engine smoke is put on world time by puffs.ts. */
   rate?: () => number
   /** Driving visual FX: tire smoke, exhaust pops, persistent skidmarks, sparks, and weather/surface reads. */
   fx?: {
@@ -1291,8 +1291,8 @@ export function living(o: {
       const rawRate = o.rate ? o.rate() : 1
       const worldRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0
       const worldDt = dt * worldRate
-      // A struck engine steams, then smokes, then burns (#37), under the bonnet at its front: only near the eye, on
-      // world time (#414), and gentler where motion is to be reduced.
+      // A struck engine steams, then smokes, then burns (#37), under the bonnet at its front: only near the eye, and
+      // gentler where motion is to be reduced. It is given the page's dt: puffs.ts `engine` puts it on world time (#452).
       if (o.fx?.engine) for (const [thing, worn] of looks) {
         let level = 0, source: Piece | undefined
         for (const { piece } of worn) {
@@ -1302,7 +1302,7 @@ export function living(o: {
         if (level < 0.35 || !source) continue
         const f = FRONTS[thing.motor.front], half = (thing.motor.front < 2 ? thing.size[0] : thing.size[2]) * 0.5
         const at = placeOf(thing, [thing.size[0] / 2 + f[0] * half * 0.62, thing.size[1] * 0.8, thing.size[2] / 2 + f[2] * half * 0.62])
-        if (at && Math.hypot(at[0] - o.pose.x * M, at[1] - o.pose.y * M, at[2] - o.pose.z * M) < ENGINE_SEEN) o.fx.engine(at, level, reducedMotion.matches ? worldDt * 0.4 : worldDt, source)
+        if (at && Math.hypot(at[0] - o.pose.x * M, at[1] - o.pose.y * M, at[2] - o.pose.z * M) < ENGINE_SEEN) o.fx.engine(at, level, reducedMotion.matches ? dt * 0.4 : dt, source)
       }
       // Near is near the body when there is one (#367): by the eye, which rides three metres behind someone on foot, a kart
       // right beside them was out of reach and E did nothing until they had walked past it.
