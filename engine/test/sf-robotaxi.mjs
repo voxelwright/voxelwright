@@ -261,7 +261,7 @@ try {
     globalThis.__rtShoutEvents = []
     window.addEventListener('voxelwright:robotaxi-shout', (ev) => { globalThis.__rtShoutEvents.push(ev.detail) })
   })
-  await play(page, 4.2)
+  await play(page, 5.6)
 
   const react = await page.evaluate(() => {
     const e = globalThis.engine
