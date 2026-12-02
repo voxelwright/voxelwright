@@ -973,11 +973,10 @@ export class World {
         const colY0 = Math.floor((ask.y0 * size) / f), colY1 = Math.ceil(((ask.y1 + 1) * size) / f)
         const colZ0 = Math.floor((ask.sz * size) / f), colZ1 = Math.ceil(((ask.sz + 1) * size) / f)
         const lod = Math.max(0, ask.level - (this.options.fine ?? 0))
-        if (reach.length > 0 && this.shouldTidy(reach)) this.tidy(reach, ask.level, ask.sx, ask.sz)
-        // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
-        const { words: edits, heights } = streamForColumn(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod)
-        if (ask.level >= this.farFrom && edits.length === 0 && this.farCovered?.(colX0, colZ0, colX1, colZ1)) {
+        if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(colX0, colZ0, colX1, colZ1)) {
           // Past the far model's handover where verified far-model ground is already resident: skip fetching redundant coarse tiles.
+          // Gate on `reach.length === 0` (not filtered `edits.length === 0`) because `farModel.edited(edit.box)` discards the
+          // entire padded union box in the far shader, so intervening or vertically adjacent columns in `reach` must still draw.
           for (let sy = ask.y0; sy <= ask.y1; sy++) {
             const slot = level.slot(ask.sx, sy, ask.sz)
             if (level.state[slot] !== FLYING && level.state[slot] !== STALE_FLYING) continue
@@ -990,6 +989,9 @@ export class World {
           level.dirty = true
           continue
         }
+        if (reach.length > 0 && this.shouldTidy(reach)) this.tidy(reach, ask.level, ask.sx, ask.sz)
+        // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
+        const { words: edits, heights } = streamForColumn(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod)
         w.busy++
         const askId = this.nextId++
         w.asked.add(askId)

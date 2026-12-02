@@ -1289,7 +1289,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     // after visiting North Beach, where unseen North Beach tiles sit just under BUDGET and would otherwise starve the
     // visible foreground wedge tiles indefinitely, #431). Only run when a fetch slot is actually open (`stats.coming < 6`)
     // so saturated concurrency never wipes out unseen tiles at 60 FPS before any new fetch can be admitted (#544).
-    if (stats.coming < 6 && minMissingFiner < Infinity && want.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)) {
+    const needsVisibleFinerReclaim = minMissingFiner < Infinity && want.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)
+    if (stats.coming < 6 && needsVisibleFinerReclaim) {
       const evictable: { t: Tile; h: Held; k: number; tier: 0 | 1 | 2; band: number; dist: number; used: number; faces: number }[] = []
       for (let ti = 0; ti < tiles.length; ti++) {
         const t = tiles[ti]
@@ -1319,7 +1320,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     const plan = planFarFetches(want, held, comingFaces, stats.coming, BUDGET, seenMissingBase, seenComing, minMissingFiner, 6, unseenBudget)
     for (const w of plan.admit) void load(w.t, w.band < 0 ? C : w.band)
     // Whole once every visible tile has its cut (if exact) or its coarse band plus every finer band that fits within BUDGET.
-    whole = plan.whole
+    // While concurrency is saturated (`stats.coming >= 6`) and a visible finer band still waits on reclaim headroom, keep
+    // `whole = false` until a fetch slot opens and reclaim runs (#544).
+    whole = plan.whole && !(stats.coming >= 6 && needsVisibleFinerReclaim)
     // Over the budget: drop stale bands first, then finest out-of-view / furthest bands, then furthest out-of-view band 0
     // so phone/tablet stay within tier VRAM and CPU unpack buffers never spike (#83, #255).
     if (held > BUDGET) {
@@ -1341,6 +1344,29 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         }).filter((e) => e.k === 0 && e.vis === 0 && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
         coarse.sort((a, b) => b.d - a.d || a.h.used - b.h.used)
         for (const e of coarse) { if (held <= BUDGET) break; drop(e.h); e.t.held[e.k] = null; e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+      }
+    } else if (TIER === 'phone' && held > unseenBudget) {
+      // On phones, proactively drop long-unseen finer bands (behind the camera >= 300 frames, ~5-10 s) down to
+      // `unseenBudget` (72% of BUDGET) so settled GPU face buffers return cleanly and visible finer bands keep headroom (#544).
+      const staleFiner: { t: Tile; h: Held; k: number; d: number }[] = []
+      for (let ti = 0; ti < tiles.length; ti++) {
+        const t = tiles[ti]
+        if (t.lastSeen > 0) continue
+        for (let k = 1; k < C; k++) {
+          const h = t.held[k]
+          if (h && h !== 'coming' && h.used < frame - 300) staleFiner.push({ t, h, k, d: t.lastD })
+        }
+      }
+      if (staleFiner.length) {
+        staleFiner.sort((a, b) => a.h.used - b.h.used || b.k - a.k || b.d - a.d)
+        for (const e of staleFiner) {
+          if (held <= unseenBudget) break
+          drop(e.h)
+          e.t.held[e.k] = null
+          e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs
+          held -= e.h.bytes / 20
+          heldBytes -= e.h.bytes
+        }
       }
     }
     stats.held = held; stats.heldBytes = heldBytes

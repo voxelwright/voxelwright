@@ -996,31 +996,69 @@ await check('#544j: streamForColumn & splitWideRemovals bound World.send() edit 
     assert.ok(sentEditBytes * 10 < naiveBytes, `column-filtered edit bytes (${sentEditBytes}) must be >10x smaller than unfiltered (${naiveBytes})`)
   })
 
-  // Verify splitWideRemovals splits city-spanning kind=0 burn runs into tight buckets, while leaving non-zero runs intact.
+  // Verify hollow-building lod=2 (whole=true) parity against core.wasm: opposite walls on the same (y,z) line
+  // straddling a 128-cell boundary (x=100..104 and x=400..404) must stay bit-exact through both streamForColumn and splitWideRemovals.
+  const hollowList = []
+  for (let y = -4; y < 0; y++) {
+    for (let z = 0; z < 4; z++) {
+      hollowList.push(100, 104, y, z, 0, 400, 404, y, z, 0)
+    }
+  }
+  const hollowRuns = Int32Array.from(hollowList)
+  const hollowBox = [100, -4, 0, 404, 0, 4]
+  const hollowEdit = rows(hollowRuns, hollowBox)
+  const hollowSplit = splitWideRemovals(hollowRuns, hollowBox)
+  const refHollowL2 = runMake(stream([hollowEdit]), 0, -1, 0, 2)
+  const splitHollowL2 = runMake(stream(hollowSplit), 0, -1, 0, 2)
+  assert.deepEqual(splitHollowL2, refHollowL2, 'splitWideRemovals must preserve lod=2 whole=true hollow-building gap clearing')
+  const { words: colHollowWords } = streamForColumn([hollowEdit], 0, 256, -256, 0, 0, 256, 2)
+  const colHollowL2 = runMake(colHollowWords, 0, -1, 0, 2)
+  assert.deepEqual(colHollowL2, refHollowL2, 'streamForColumn must preserve lod=2 whole=true hollow-building gap clearing')
+
+  // Verify unsorted tag=1 runs with an intervening out-of-column z=900 run stay bit-exact at lod=2 (lib.rs:360 flush rule).
+  const unsortedRuns = rows(Int32Array.of(
+    100, 104, -2, 0, 0,
+    100, 104, -2, 900, 0,
+    400, 404, -2, 0, 0,
+  ), [100, -2, 0, 404, -1, 901])
+  const refUnsortedL2 = runMake(stream([unsortedRuns]), 0, -1, 0, 2)
+  const { words: colUnsortedWords } = streamForColumn([unsortedRuns], 0, 256, -256, 0, 0, 256, 2)
+  const colUnsortedL2 = runMake(colUnsortedWords, 0, -1, 0, 2)
+  assert.deepEqual(colUnsortedL2, refUnsortedL2, 'streamForColumn must match core.wasm on unsorted tag=1 runs at lod=2')
+
+  // Verify splitWideRemovals splits sorted city-spanning kind=0 burn runs on distinct (y,z) lines into tight buckets,
+  // while matching core.wasm bit-for-bit and leaving mixed/unsorted runs intact.
   const burnRuns = Int32Array.of(
-    10, 14, 5, 10, 0,
-    12, 16, 6, 12, 0,
-    900, 904, 5, 900, 0,
-    902, 906, 6, 902, 0,
+    10, 14, -2, 10, 0,
+    900, 904, -2, 900, 0,
+    12, 16, -1, 12, 0,
+    902, 906, -1, 902, 0,
   )
-  const split = splitWideRemovals(burnRuns, [10, 5, 10, 906, 7, 903])
+  const burnBox = [10, -2, 10, 906, 0, 903]
+  const split = splitWideRemovals(burnRuns, burnBox)
   assert.equal(split.length, 2, `distant kind=0 fires must split into 2 tight edits (got ${split.length})`)
   assert.ok(split.every((e) => e.box[3] - e.box[0] < 64 && e.box[5] - e.box[2] < 64), 'each split removal bucket has a tight AABB')
+  assert.deepEqual(runMake(stream(split), 0, -1, 0, 2), runMake(stream([rows(burnRuns, burnBox)]), 0, -1, 0, 2), 'split disjoint fires match core.wasm at lod=2')
   const mixedRuns = Int32Array.of(10, 14, 5, 10, 0, 900, 904, 5, 900, 2)
   const unsplit = splitWideRemovals(mixedRuns, [10, 5, 10, 904, 6, 901])
   assert.equal(unsplit.length, 1, 'mixed non-zero runs must stay unsplit to preserve exact ordering')
 })
 
-// ── 15. #544k: pieces.ts sortFaces bounded scratch reuse (zero stale smooth words) & bay.ts releasePlacesData ─
-await check('#544k: pieces.ts sortFaces reuses scratch without stale smooth words and bay.ts releases placesCache', async () => {
+// ── 15. #544k: pieces.ts sortFaces bounded scratch reuse (zero stale smooth words/mask) & bay.ts releasePlacesData ─
+await check('#544k: pieces.ts sortFaces reuses words+mask scratch cleanly and bay.ts releases placesCache', async () => {
   let wordsAlloc = 0
+  let maskAlloc = 0
   let wordsBuf = new Uint32Array(0)
+  let maskBuf = new Uint8Array(0)
   const scratch = {
     words(need) {
       if (need > wordsBuf.length) { wordsBuf = new Uint32Array(Math.max(4096, need)); wordsAlloc++ }
       return wordsBuf
     },
-    mask(need) { return new Uint8Array(need) },
+    mask(need) {
+      if (need > maskBuf.length) { maskBuf = new Uint8Array(Math.max(256, need)); maskAlloc++ }
+      return maskBuf
+    },
   }
   const smoothBorn = {
     id: 1, cells: 4, low: [0, 0, 0], size: [4, 4, 4], com: [2, 2, 2],
@@ -1034,9 +1072,37 @@ await check('#544k: pieces.ts sortFaces reuses scratch without stale smooth word
     faces: Uint32Array.of(0, (3 << 16) | 1, 1, (3 << 16) | 1),
   }
   const r2 = sortFaces(plainBorn, undefined, [], scratch)
-  assert.equal(wordsAlloc, 1, 'second upload reuses existing scratch buffer with 0 new allocations')
+  assert.equal(wordsAlloc, 1, 'second upload reuses existing scratch words buffer with 0 new allocations')
   assert.equal(r2.sorted[2] | r2.sorted[3] | r2.sorted[4] | r2.sorted[5] | r2.sorted[8] | r2.sorted[9] | r2.sorted[10] | r2.sorted[11], 0,
     'non-smooth upload into reused scratch must zero smooth words 2..5')
+
+  // Exercise openings path (both opening-wall zeroing of words 2..5 and scratch.mask reuse with stale-bit clearing).
+  // Re-dirty wordsBuf with smooth data first, then sort a 2-face body (face 0 at x=0..1 overlaps removed cell 0 so it
+  // splits and drops cell 0; face 1 at x=2..3 with long=2 does NOT overlap and must stay unsplit even after maskBuf.fill(1)).
+  sortFaces(smoothBorn, undefined, [], scratch)
+  const openingBorn = {
+    id: 3, cells: 4, low: [0, 0, 0], size: [4, 4, 4], com: [2, 2, 2],
+    faces: Uint32Array.of(0, (3 << 16) | (1 << 8) | 2, 2, (3 << 16) | (1 << 8) | 2),
+  }
+  const opening = {
+    removed: new Set([0]),
+    walls: Uint32Array.of(2, (5 << 16) | 1),
+  }
+  const r3 = sortFaces(openingBorn, undefined, [opening], scratch)
+  const r3Snap = r3.sorted.subarray(0, r3.count * 6).slice()
+  assert.equal(r3.count, 3, 'opening upload keeps 1 split survivor + 1 unsplit face + 1 opening wall face')
+  // Dirty maskBuf with stale split flags before reusing scratch: if fill(0) were skipped, face 1 (long=2) would wrongly split to count=4.
+  maskBuf.fill(1)
+  const r4 = sortFaces(openingBorn, undefined, [opening], scratch)
+  assert.equal(wordsAlloc, 1, 'opening uploads reuse scratch words buffer')
+  assert.equal(maskAlloc, 1, 'consecutive opening uploads reuse scratch mask buffer')
+  const wallOff = 2 * 6
+  assert.equal(r3Snap[wallOff], 2, 'opening wall face word 0 written at solid-to-glass boundary')
+  assert.equal(r3Snap[wallOff + 2] | r3Snap[wallOff + 3] | r3Snap[wallOff + 4] | r3Snap[wallOff + 5], 0,
+    'opening wall words 2..5 zeroed in reused scratch')
+  assert.equal(r4.count, 3, 'reused mask clears stale split bits so non-overlapping long=2 face stays unsplit')
+  assert.deepEqual(r4.sorted.subarray(0, r4.count * 6), r3Snap, 'reused mask produces identical sorted output')
+
   assert.equal(typeof releasePlacesData, 'function', 'bay.ts exports releasePlacesData to free raw places.json buffer')
   assert.equal(BUDGETS.phone.packCache, 8, 'phone packCache allows 8 small packs within 16 MiB packBytes cap')
 })

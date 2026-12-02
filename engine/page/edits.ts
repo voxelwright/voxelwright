@@ -87,15 +87,34 @@ export function streamForColumn(
         let match = 0
         let loY = 0x7fffffff
         let hiY = -0x80000000
+        let unsortedWhole = false
+        let prevY = -0x80000000
+        let prevZ = -0x80000000
         for (let k = 2; k < len; k += 5) {
           const ry = w[k + 2]
-          if (ry < y0 || ry >= y1) continue
           const rz = w[k + 3]
+          // Under `whole = true` (`lod >= 2`, `tag !== 2`), `fill_encoded` flushes `run_buf` on skipped out-of-sector runs
+          // so unsorted wire inputs never merge split `(y, z)` lines (`lib.rs:360`). Keep monotonic `(y, z)` runs filtered
+          // (where no out-of-bounds run can sit between two runs on the same `(y, z)`), and pass unsorted inputs verbatim.
+          if (whole) {
+            if (ry < prevY || (ry === prevY && rz < prevZ)) { unsortedWhole = true; break }
+            prevY = ry
+            prevZ = rz
+          }
+          if (ry < y0 || ry >= y1) continue
           if (rz < z0 || rz >= z1) continue
           if (!whole && (w[k + 1] <= x0 || w[k] >= x1)) continue
           match++
           if (ry < loY) loY = ry
           if (ry + 1 > hiY) hiY = ry + 1
+        }
+        if (unsortedWhole) {
+          modes[ei] = 1
+          minYs[ei] = b[1]
+          maxYs[ei] = b[4]
+          totalWords += len
+          keptEdits++
+          continue
         }
         if (match === 0) continue
         if (match === n) {
@@ -211,7 +230,9 @@ export function streamForColumn(
 /**
  * Splits a wide-AABB pure-removal (`kind === 0`) `runs` edit (e.g. distant active fires burning in the same tick)
  * into spatially tight tile-bucketed `Edit`s so untouched intervening columns, sun tiles, and far-model tiles are
- * never dirtied (#544). Since every run writes kind 0, buckets are strictly commutative and bit-exact.
+ * never dirtied (#544). Each `(y, z)` line stays atomic in a single bucket (and unsorted `(y, z)` inputs pass through
+ * unsplit), so `Laid::take`'s `whole = true` gap-filling at `lod >= 2` (hollow-building clearing across opposite walls
+ * on the same `(y, z)` line) stays 100% bit-exact at every LOD.
  */
 export function splitWideRemovals(
   runs: Int32Array,
@@ -222,28 +243,45 @@ export function splitWideRemovals(
   if ((box[3] - box[0] <= maxSpan && box[5] - box[2] <= maxSpan) || runs.length < 10) {
     return [rows(runs, box)]
   }
-  for (let i = 4; i < runs.length; i += 5) {
-    if (runs[i] !== 0) return [rows(runs, box)]
+  let prevY = -0x80000000
+  let prevZ = -0x80000000
+  for (let i = 0; i < runs.length; i += 5) {
+    if (runs[i + 4] !== 0) return [rows(runs, box)]
+    const y = runs[i + 2], z = runs[i + 3]
+    if (y < prevY || (y === prevY && z < prevZ)) return [rows(runs, box)]
+    prevY = y
+    prevZ = z
   }
   const buckets = new Map<string, { runs: number[]; box: [number, number, number, number, number, number] }>()
-  for (let i = 0; i < runs.length; i += 5) {
-    const x0 = runs[i], x1 = runs[i + 1], y = runs[i + 2], z = runs[i + 3]
-    const key = `${Math.floor(x0 / cellSize)}_${Math.floor(z / cellSize)}`
+  for (let i = 0; i < runs.length; ) {
+    const y = runs[i + 2], z = runs[i + 3]
+    let lineX0 = runs[i], lineX1 = runs[i + 1]
+    let j = i + 5
+    while (j < runs.length && runs[j + 2] === y && runs[j + 3] === z) {
+      if (runs[j] < lineX0) lineX0 = runs[j]
+      if (runs[j + 1] > lineX1) lineX1 = runs[j + 1]
+      j += 5
+    }
+    const key = `${Math.floor(lineX0 / cellSize)}_${Math.floor(z / cellSize)}`
     let b = buckets.get(key)
     if (!b) {
-      b = { runs: [], box: [x0, y, z, x1, y + 1, z + 1] }
+      b = { runs: [], box: [lineX0, y, z, lineX1, y + 1, z + 1] }
       buckets.set(key, b)
     } else {
       const bb = b.box
-      if (x0 < bb[0]) bb[0] = x0
+      if (lineX0 < bb[0]) bb[0] = lineX0
       if (y < bb[1]) bb[1] = y
       if (z < bb[2]) bb[2] = z
-      if (x1 > bb[3]) bb[3] = x1
+      if (lineX1 > bb[3]) bb[3] = lineX1
       if (y + 1 > bb[4]) bb[4] = y + 1
       if (z + 1 > bb[5]) bb[5] = z + 1
     }
-    b.runs.push(x0, x1, y, z, 0)
+    for (let k = i; k < j; k += 5) {
+      b.runs.push(runs[k], runs[k + 1], y, z, 0)
+    }
+    i = j
   }
+  if (buckets.size <= 1) return [rows(runs, box)]
   const out: Edit[] = []
   for (const b of buckets.values()) {
     out.push(rows(Int32Array.from(b.runs), b.box))
