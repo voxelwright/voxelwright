@@ -176,7 +176,17 @@ const STYLE = /* css */ `
 .ds-msg.customer { align-self: flex-start; background: rgba(255, 255, 255, 0.11); color: #f3f6fb; border-bottom-left-radius: 4px; }
 .ds-msg.driver { align-self: flex-end; background: #e63946; color: #fff; border-bottom-right-radius: 4px; }
 .ds-msg.system { align-self: center; background: transparent; color: rgba(180, 196, 220, 0.65); font-size: 10.5px; text-align: center; }
-.ds-chat-form { display: flex; gap: 5px; }
+/* The reply line sits under the list, outside what render() rebuilds, so a typed reply, its focus and caret
+   (and an IME composition) live through every update (#384). */
+.ds-chat-form {
+  flex: none;
+  display: flex;
+  gap: 5px;
+  padding: 7px 10px;
+  background: #0d111a;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.ds-chat-form[hidden] { display: none; }
 .ds-chat-input {
   flex: 1;
   min-width: 0;
@@ -311,6 +321,7 @@ const STYLE = /* css */ `
 [data-panel="phone"].mobile-drive-dock .ds-tabs { padding: 2px 3px 2px; }
 [data-panel="phone"].mobile-drive-dock .ds-tab { padding: 2.5px 1px; font-size: 8.5px; gap: 1px; }
 [data-panel="phone"].mobile-drive-dock .ds-tab-ic { font-size: 11px; }
+[data-panel="phone"].mobile-drive-dock .ds-chat-form { padding: 4px 6px; }
 `
 
 const DOORSMASH_ICON = `<svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15.5c2.2-6 7-8.5 13-8.5 3.6 0 6.5 1.9 7 5.2H4v3.3z" fill="rgba(255,255,255,0.2)"/><path d="M3 18.5h22"/><circle cx="9" cy="21" r="2.1" fill="#fff"/><circle cx="19" cy="21" r="2.1" fill="#fff"/><path d="M12.5 5.5l1.5-2.5"/></svg>`
@@ -338,6 +349,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
       }
 
       let tab: TabId = 'orders'
+      let renderedTab: TabId | null = null
       let selectedItemId: string | null = null
       let selectedChatOrderId: string | null = null
       let selectedFocus: ShiftFocus = ctrl.shift.focus ?? 'citywide'
@@ -372,6 +384,34 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
       const cashEl = root.querySelector<HTMLElement>('.ds-pill.cash')!
       const scrollEl = root.querySelector<HTMLElement>('.ds-scroll')!
       const tabBtns = [...root.querySelectorAll<HTMLButtonElement>('.ds-tab')]
+
+      // The chat reply line lives outside `.ds-scroll`, which render() rebuilds on every update: rebuilding a
+      // focused input blurs it and drops what was typed (#384). Drafts are kept per order.
+      const composer = document.createElement('form')
+      composer.className = 'ds-chat-form'
+      composer.hidden = true
+      composer.innerHTML = `
+        <input class="ds-chat-input" type="text" placeholder="Reply to customer (or ignore)..." maxlength="120" aria-label="Reply to customer">
+        <button type="submit" class="ds-btn sm primary">Send</button>
+      `
+      root.insertBefore(composer, root.querySelector('.ds-tabs'))
+      const composerInput = composer.querySelector<HTMLInputElement>('.ds-chat-input')!
+      const drafts = new Map<string, string>()
+      let composerOrderId: string | null = null
+      let msgsKeep: { orderId: string; top: number; atBottom: boolean } | null = null
+      composerInput.addEventListener('input', () => {
+        if (composerOrderId) drafts.set(composerOrderId, composerInput.value)
+      })
+      composer.addEventListener('submit', (e) => {
+        e.preventDefault()
+        // The thread is read now, not when the line was drawn: the order may have gone since.
+        const id = composerOrderId
+        const text = composerInput.value.trim()
+        if (!id || !text || !ctrl.activeOrders.some((o) => o.id === id)) return
+        composerInput.value = ''
+        drafts.delete(id)
+        ctrl.replyToOrder(id, text)
+      })
 
       for (const b of tabBtns) {
         b.addEventListener('click', () => {
@@ -823,14 +863,10 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           <div class="ds-btns">
             <button type="button" class="ds-btn sm q-omw">On my way!</button>
             <button type="button" class="ds-btn sm q-got">Got it 👍</button>
-            <button type="button" class="ds-btn sm danger q-mf" title="Send middle finger">🖕</button>
+            <button type="button" class="ds-btn sm danger q-mf" title="Send middle finger" aria-label="Send middle finger">🖕</button>
           </div>
-          <form class="ds-chat-form">
-            <input class="ds-chat-input" type="text" placeholder="Reply to customer (or ignore)..." maxlength="120">
-            <button type="submit" class="ds-btn sm primary">Send</button>
-          </form>
         `
-        const msgs = card.querySelector('.ds-msgs')!
+        const msgs = card.querySelector<HTMLElement>('.ds-msgs')!
         for (const m of ord.chat) {
           const b = document.createElement('div')
           b.className = `ds-msg ${m.from}`
@@ -840,16 +876,16 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         card.querySelector('.q-omw')!.addEventListener('click', () => ctrl.replyToOrder(ord.id, 'On my way now!'))
         card.querySelector('.q-got')!.addEventListener('click', () => ctrl.replyToOrder(ord.id, 'Got it, will do 👍'))
         card.querySelector('.q-mf')!.addEventListener('click', () => ctrl.sendMiddleFinger(ord.id))
-        const form = card.querySelector<HTMLFormElement>('.ds-chat-form')!
-        const inp = card.querySelector<HTMLInputElement>('.ds-chat-input')!
-        form.addEventListener('submit', (e) => {
-          e.preventDefault()
-          if (inp.value.trim()) {
-            ctrl.replyToOrder(ord.id, inp.value.trim())
-            inp.value = ''
-          }
-        })
         scrollEl.append(card)
+
+        // The reply line is the same element every render; only its draft changes, and only with the thread.
+        if (composerOrderId !== ord.id) {
+          composerOrderId = ord.id
+          composerInput.value = drafts.get(ord.id) ?? ''
+        }
+        // Keep the reader's place in the thread; a new thread, or one read to the bottom, shows the newest.
+        if (msgsKeep && msgsKeep.orderId === ord.id && !msgsKeep.atBottom) msgs.scrollTop = msgsKeep.top
+        else msgs.scrollTop = msgs.scrollHeight
       }
 
       const renderGarageTab = () => {
@@ -989,12 +1025,24 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         }
         ctx.setBadge(unread + offerCount || null)
 
+        // What the rebuild below would lose: where each list was scrolled.
+        const sameTab = renderedTab === tab
+        const scrollTop = scrollEl.scrollTop
+        const oldMsgs = scrollEl.querySelector<HTMLElement>('.ds-msgs')
+        msgsKeep = oldMsgs && composerOrderId && renderedTab === 'chat'
+          ? { orderId: composerOrderId, top: oldMsgs.scrollTop, atBottom: oldMsgs.scrollHeight - oldMsgs.clientHeight - oldMsgs.scrollTop <= 2 }
+          : null
+        for (const id of drafts.keys()) if (!ctrl.activeOrders.some((o) => o.id === id)) drafts.delete(id)
+
         scrollEl.replaceChildren()
         if (tab === 'orders') renderOrdersTab()
         else if (tab === 'route') renderRouteTab()
         else if (tab === 'cargo') renderCargoTab()
         else if (tab === 'chat') renderChatTab()
         else renderGarageTab()
+        composer.hidden = !(tab === 'chat' && ctrl.activeOrders.length)
+        scrollEl.scrollTop = sameTab ? scrollTop : 0
+        renderedTab = tab
       }
 
       const unsub = ctrl.subscribe(render)
