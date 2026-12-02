@@ -369,6 +369,8 @@ async function main() {
     tracks(device, gpu.sceneFormat),
     releasedPromise,
   ])
+  // Quenched fire's steam comes as dust of kind WATER (#414): it rises from the smoke, not as cubes from the debris.
+  debris.steam = (at, amount) => smoke.steam(at, amount)
   let froxelFog: FroxelFogPass | null = initFroxelFog
   let froxelFogOpening: Promise<void> | null = null
   const ensureFroxelFog = () => {

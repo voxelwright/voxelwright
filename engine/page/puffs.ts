@@ -350,6 +350,8 @@ export interface Puffs {
   flame(at: readonly [number, number, number], dt: number): void
   /** A place where falling water lands, for one frame of `dt` seconds: now and then mist. */
   spray(at: readonly [number, number, number], dt: number): void
+  /** Steam off a fire that water or rain put out (#414): `amount` pale puffs that rise, swell and thin out in a few seconds. */
+  steam(at: readonly [number, number, number], amount: number): void
   /** Tire smoke, dirt dust or wet road spray kicked up behind a sliding wheel (intensity 0 to 1). */
   tireSmoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number]): void
   /** Exhaust puff, backfire flame flash on upshift / overrun, or blue-white nitrous boost flame burst. */
@@ -777,6 +779,12 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     spray(at, dt) {
       if (!(dt > 0)) return
       if (Math.random() < dt * 0.9) puff(at, 3, rnd(8, 22), rnd(6, 16), { size: rnd(6, 11), grow: rnd(6, 10), life: rnd(0.9, 1.8), heat: 0, cool: 0, rise: 3, drag: 1.6, colour: [0.86, 0.9, 0.94], cover: 0.3 })
+    },
+    steam(at, amount) {
+      // Rises faster than the mist off falling water and lasts longer; pale, never dark, and gone well before smoke is.
+      for (let k = Math.min(Math.max(1, Math.round(amount)), 8); k > 0; k--) {
+        puff(at, 1.2, rnd(1, 4), rnd(14, 24), { size: rnd(2.5, 4.5), grow: rnd(3, 6), life: rnd(1.6, 3.2), heat: 0, cool: 0, rise: 18, drag: 1.1, colour: [0.88, 0.9, 0.92], cover: 0.28 })
+      }
     },
     tireSmoke(at, vel, intensity, colour = [0.84, 0.86, 0.9]) {
       if (worldRate <= 0) return

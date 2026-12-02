@@ -20,8 +20,8 @@ combat primitives (`combat-tools.ts`); spells (`cleave.ts`, `rewind.ts`, and `gl
 ## How they are fed
 
 - From the core's records, through `main.ts` and `shots.ts`: bursts, settled pieces, dust, fire (up to 260 burning
-  cells a frame from `fire.rs`), flows and moves. Steam from quenched fire arrives as `DUST` and is drawn as falling
-  crumbs; fire quenched by water volumes inside `fire.rs` `burn` loses its steam before it is recorded (#353's
+  cells a frame from `fire.rs`), flows and moves. Steam from quenched fire arrives as `DUST` of kind WATER, which
+  `crumbs.ts` `dust` hands to `puffs.ts` `steam` (rising pale puffs, not crumbs; #414); fire quenched by water volumes inside `fire.rs` `burn` loses its steam before it is recorded (#353's
   side).
 - From the page: tools (blast, cleft, spells, combat) and cars (`living.ts` `fx`: tyre smoke, exhaust, tracks,
   sparks, crash). Car scrapes (`living.ts` `fx.sparks`) and street crashes (`street.ts` `onCrash`) call `debris.spark`, emitting linear HDR glowing streaks that bloom.
@@ -79,7 +79,7 @@ local or off in a shared world (`if (far)`). Gameplay reads no effect output exc
 
 ## Unused or mislabelled
 
-The tracks' light spills (`fx.light` is never called); `PostFx.hole` (always 0);
+`PostFx.hole` (always 0);
 cleave's returned `shake`; `smoke-grid` `exportBitmask` (tests only; the bitmask is rebuilt every step anyway). The
 driving blur exists twice with different constants (`lastRgb`, `lastFx`). `avbd-rubble.ts`'s header says gravity
 98.1; the code uses 98.
