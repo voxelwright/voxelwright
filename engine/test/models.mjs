@@ -845,7 +845,7 @@ await step('#386 task 4: ask.ts supports AbortController Stop and header timeout
   }
 })
 
-await step('#386 task 5: maker.mjs honours AbortSignal and let go without falling back to an earlier best', async () => {
+await step('#386 task 5: maker.mjs honours AbortSignal and AbortError without falling back to an earlier best', async () => {
   // Partial valid reply: one solid grounded box plus a disconnected floating box of equal volume so `thing.kept < 0.85`
   // (triggers a retry while still recording a valid `best` from try 1).
   const partialReply = JSON.stringify({
@@ -889,7 +889,28 @@ await step('#386 task 5: maker.mjs honours AbortSignal and let go without fallin
     }
   }
 
-  // 1) Try 1 produces a partial `best`; try 2 throws 'let go' (user Stop). Must return refused/'let go' and NOT send `best`.
+  // 1) Try 1 produces a partial `best`; try 2 throws an AbortError (user Stop). Must return refused/'let go' and NOT send `best`.
+  {
+    const world = makeWorld()
+    let calls = 0
+    const r = await make({
+      wish: 'a crate',
+      world,
+      where: { at: [0, 0] },
+      core: fakeCore(),
+      model: async () => {
+        calls++
+        if (calls === 1) return { text: partialReply, model: 'test', ms: 1, cost: 0 }
+        throw Object.assign(new Error('let go'), { name: 'AbortError' })
+      },
+    })
+    assert.equal(r.state, 'refused', `expected refused on AbortError with earlier best, got ${r.state}`)
+    assert.equal(r.why, 'let go')
+    assert.equal(r.tries, 2)
+    assert.equal(world.sends.length, 0, 'maker placed earlier best after user Stop (AbortError)')
+  }
+
+  // 2) Non-abort provider failure on retry (including connect.ts's plain Error('let go') for busy/limit/line) still falls back to `best` from try 1.
   {
     const world = makeWorld()
     let calls = 0
@@ -902,27 +923,6 @@ await step('#386 task 5: maker.mjs honours AbortSignal and let go without fallin
         calls++
         if (calls === 1) return { text: partialReply, model: 'test', ms: 1, cost: 0 }
         throw new Error('let go')
-      },
-    })
-    assert.equal(r.state, 'refused', `expected refused on 'let go' with earlier best, got ${r.state}`)
-    assert.equal(r.why, 'let go')
-    assert.equal(r.tries, 2)
-    assert.equal(world.sends.length, 0, 'maker placed earlier best after user Stop (let go)')
-  }
-
-  // 2) Ordinary non-abort model error on retry still falls back to `best` from try 1.
-  {
-    const world = makeWorld()
-    let calls = 0
-    const r = await make({
-      wish: 'a crate',
-      world,
-      where: { at: [0, 0] },
-      core: fakeCore(),
-      model: async () => {
-        calls++
-        if (calls === 1) return { text: partialReply, model: 'test', ms: 1, cost: 0 }
-        throw new Error('transient provider hiccup')
       },
     })
     assert.equal(r.state, 'there', `expected fallback to best on non-abort error, got ${r.state} (${r.why})`)

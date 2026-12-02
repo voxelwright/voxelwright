@@ -208,8 +208,8 @@ export async function kept(entry) {
 
 /** Sentinel error thrown inside `settle` when a caller's `AbortSignal` fires before placement completes. */
 const abortError = () => Object.assign(new Error('let go'), { name: 'AbortError', aborted: true })
-/** Whether a model error or signal indicates the user stopped/cancelled the make (never fall back to an earlier `best`). */
-const isAbort = (e, signal) => Boolean(signal?.aborted || e?.aborted || e?.name === 'AbortError' || e?.message === 'let go')
+/** Whether a model error or signal indicates an explicit user abort (never fall back to an earlier `best`; ordinary errors including non-abort `'let go'` provider failures still fall back). */
+const isAbort = (e, signal) => Boolean(signal?.aborted || e?.aborted || e?.name === 'AbortError')
 
 /**
  * Stands a thing at a place and takes out of it whatever would fall there by the core's own rule, until what is
@@ -452,21 +452,22 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
       }
       // Its size is known from here, a second or two before it is placed and sent: what covers the wait closes round it.
       say('it has a shape', { stage: 'shaped', name: thing.name, size: thing.size, facing })
+      const liveSignal = out.swapped ? null : signal
       let placed = null
-      try { placed = await settle(world, core, thing, found, facing, false, lap, signal) } catch (e) {
-        if (signal?.aborted || e?.aborted || e?.name === 'AbortError') return { ...out, state: 'refused', why: 'let go' }
+      try { placed = await settle(world, core, thing, found, facing, false, lap, liveSignal) } catch (e) {
+        if (!out.swapped && (signal?.aborted || e?.aborted || e?.name === 'AbortError')) return { ...out, state: 'refused', why: 'let go' }
         if (!e.place) throw e
         // It is made, and no place near will take it: it is held for the asker to say where, not thrown away.
         if (!best) best = { thing, placed: null, share: thing.kept, blocked: e.message, reply: got.text }
         break
       }
-      if (signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
+      if (!out.swapped && signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
       const share = thing.kept * placed.share
       if (placed.rows.length && (!best || share > best.share)) best = { thing, placed, share, reply: got.text }
       if (!placed.rows.length) why = 'none of it would stand: nothing of it that reaches the ground carries the rest'
       else if (share < ENOUGH) why = [...thing.left.slice(0, 6), placed.fell.length ? `these would come loose and fall: ${placed.fell.join('; ')}. A join carries only so much: let wood or steel that reaches the ground carry what hangs or reaches out, make what carries thicker, and keep the weight over the feet` : ''].filter(Boolean).join('. ')
     } catch (e) {
-      if (signal?.aborted || e?.aborted || e?.name === 'AbortError') return { ...out, state: 'refused', why: 'let go' }
+      if (!out.swapped && (signal?.aborted || e?.aborted || e?.name === 'AbortError')) return { ...out, state: 'refused', why: 'let go' }
       if (!refused(e) && !runner?.refused(e) && !unread(e) && !e.form) throw e
       why = e.message
     }
@@ -475,7 +476,7 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
     out.refusals = [...(out.refusals ?? []), why]
     if (out.tries < tries) prompt = program ? again(first, got.text.slice(0, 80_000), why).replace('in the same form', 'as a program') : again(first, got.text.slice(0, 20_000), why)
   }
-  if (signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
+  if (!out.swapped && signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
   if (!best) return { ...out, state: 'refused', why }
   const { thing, placed } = best
   // The reply the thing was made from (the best of them), for whoever keeps a library of what was made; and, for a
@@ -487,7 +488,7 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
   if (!placed) return { ...out, state: 'held', why: best.blocked, name: thing.name, size: thing.size, hold: { thing, facing, wish, model: out.model } }
   if (qa) out.qa = probePlacement(placed.rows, qa.worldSampler, qa)
   if (dry) { Object.assign(out, { name: thing.name, size: thing.size, parts: thing.parts, cells: thing.fine?.filled ?? thing.filled, crumbs: thing.crumbs, rows: (placed.fine?.rows ?? placed.rows).length, grain: placed.fine?.grain, origin: placed.origin, moved: placed.moved, ...(thing.affordances?.length ? { affordances: thing.affordances } : {}) }); return { ...out, state: 'dry', made: placed.rows, fine: placed.fine } }
-  return deliver({ out, thing, placed, world, by, journal, wish, facing, say, lap, signal })
+  return deliver({ out, thing, placed, world, by, journal, wish, facing, say, lap, signal: out.swapped ? null : signal })
 }
 
 /**
