@@ -737,8 +737,19 @@ impl Bodies {
         self.unjudged = w.unjudged.max(w.last.1);
     }
 
-    /// What is under one sleeper.
+    /// What is under one sleeper: walks body-on-body and joint support transitively with cycle detection (`chain`),
+    /// so mutual-support cycles in mid-air and unsupported sleepers on slack or free off-plumb joints are reported
+    /// rather than hidden (#477).
     fn under(&mut self, i: usize, hits: &mut Vec<usize>) -> Under {
+        let mut chain = [0u32; CHAIN_CAP];
+        self.under_rec(i, &mut chain, 0, hits)
+    }
+
+    fn under_rec(&mut self, i: usize, chain: &mut [u32; CHAIN_CAP], depth: usize, hits: &mut Vec<usize>) -> Under {
+        let b = &self.list[i];
+        if b.ghostly() || b.live.as_ref().is_some_and(|live| live.holds_itself_up()) {
+            return Under::Held;
+        }
         // In a Bay that comes in tiles, over a column whose fine pack is not held (let go behind whoever drove
         // off): the ground it sleeps on is not what this core now reads there, a coarser pack's or the seabed. Not
         // asked first, the ground under it was made from that pack and kept, and stood on when the pack came (#424
@@ -749,19 +760,41 @@ impl Bodies {
                 return Under::Unjudged;
             }
         }
-        if self.stands(i, &[], hits) {
+        if self.stands_on_world(i) {
             return Under::Held;
         }
-        if self.joints.active_count() > 0 {
-            return self.hung(i, &mut Vec::new(), hits);
+        if depth >= CHAIN_CAP {
+            return Under::Unjudged;
         }
-        Under::Hangs
+        let id = self.list[i].id;
+        chain[depth] = id;
+        let next_depth = depth + 1;
+
+        let mut found = Under::Hangs;
+        // Bodies under `i` (copied to a fixed stack array before recursing because `query_aabb` reuses `hits`).
+        let (under_bodies, un) = self.bodies_under(i, &chain[..next_depth], hits);
+        for &k in &under_bodies[..un] {
+            match self.under_rec(k, chain, next_depth, hits) {
+                Under::Held => return Under::Held,
+                Under::Unjudged => found = Under::Unjudged,
+                Under::Hangs => {}
+            }
+        }
+        if self.joints.active_count() > 0 {
+            match self.hung(i, chain, next_depth, hits) {
+                Under::Held => return Under::Held,
+                Under::Unjudged => found = Under::Unjudged,
+                Under::Hangs => {}
+            }
+        }
+        found
     }
 
-    /// Whether a body has the standing world in a cell one of its points is in or the one under that, or under a
-    /// foot; or another body's cells under one of its points, or one of another's points up in its own. Bodies
-    /// named in `but` are not counted as under it (those that hang from it: `hung`).
-    fn stands(&mut self, i: usize, but: &[u32], hits: &mut Vec<usize>) -> bool {
+    /// Whether a body has the standing world under one of its underside points or under a foot. Checking the
+    /// underside (`b.pos[1] > p[1] - 0.5`, matching body-on-body `lifted`) prevents a ceiling grazing only the top
+    /// corners from reading as support, while a sleeper genuinely buried in solid world cells has solid cells
+    /// beneath its underside and reads as held (#477; stuck-in-solid is a separate recorder anomaly).
+    fn stands_on_world(&mut self, i: usize) -> bool {
         let origin = self.origin;
         let b = &self.list[i];
         let ground = &mut self.ground;
@@ -771,7 +804,7 @@ impl Bodies {
         };
         if b.points.iter().any(|&p| {
             let p = add(b.pos, turn(b.rot, p));
-            solid(p) || solid([p[0], p[1] - 0.75, p[2]])
+            b.pos[1] > p[1] - 0.5 && (solid(p) || solid([p[0], p[1] - 0.75, p[2]]))
         }) {
             return true;
         }
@@ -780,6 +813,12 @@ impl Bodies {
                 return true;
             }
         }
+        false
+    }
+
+    /// Up to 8 bodies whose cells lie under `i` (or have a point up in `i`'s underside), excluding any id in `but`.
+    fn bodies_under(&mut self, i: usize, but: &[u32], hits: &mut Vec<usize>) -> ([usize; 8], usize) {
+        let b = &self.list[i];
         // (`over` has a point in `under`'s cells, or just over them: on its own underside, or `under`'s top)
         let lifted = |points_of: &Body, cells_of: &Body, over: &Body, under: &Body, by: f32| points_of.points.iter().any(|&p| {
             let p = add(points_of.pos, turn(points_of.rot, p));
@@ -788,66 +827,166 @@ impl Bodies {
         // Only what is near is asked: asked of every other body, 1,200 sleepers cost 6 ms a look (#370 review).
         let reach = b.aabb().expand(1.0);
         self.broadphase.query_aabb(reach, hits);
-        hits.iter().any(|&k| {
-            let Some(c) = self.list.get(k).filter(|c| k != i && !but.contains(&c.id)) else { return false };
-            reach.intersects(&c.aabb()) && (lifted(b, c, b, c, -0.75) || lifted(c, b, b, c, 0.75))
-        })
+        let mut out = [0usize; 8];
+        let mut n = 0usize;
+        for &k in hits.iter() {
+            if n >= out.len() {
+                break;
+            }
+            let Some(c) = self.list.get(k).filter(|c| k != i && !but.contains(&c.id)) else { continue };
+            if reach.intersects(&c.aabb()) && (lifted(b, c, b, c, -0.75) || lifted(c, b, b, c, 0.75)) {
+                out[n] = k;
+                n += 1;
+            }
+        }
+        (out, n)
     }
 
     /// Whether a sleeper that stands on nothing hangs at rest from a joint, told from where things are alone. What
-    /// is at the joint's other end must itself be held: the world, or a body that stands on something or hangs
-    /// held in its turn (`chain` is those asked already, so two bodies tied only to each other hold neither). Then
-    /// a weld holds. A rope holds if it is the body's one joint, is taut, and the body hangs under its hook: its
-    /// middle of mass within `PLUMB` of straight below (one stopped out at the end of a swing is not at rest, nor
-    /// one on a slack rope). Of any other joint, and of a body on several, it cannot be told from places whether
-    /// it is at rest: those are `Unjudged`.
-    fn hung(&mut self, i: usize, chain: &mut Vec<u32>, hits: &mut Vec<usize>) -> Under {
-        let (id, pos) = (self.list[i].id, self.list[i].pos);
-        chain.push(id);
-        let mine: Vec<(u32, V, V, crate::joints::JointKind)> = self.joints.joints().iter().filter(|j| !j.broken && (j.body_a == id || j.body_b == id) && j.body_a != j.body_b).map(|j| {
-            let (here, other, there) = if j.body_a == id { (j.local_a, j.body_b, j.local_b) } else { (j.local_b, j.body_a, j.local_a) };
-            (other, add(pos, turn(self.list[i].rot, here)), there, j.kind)
-        }).collect();
+    /// is at the joint's other end must itself be held (or unjudged, passed on only when this joint itself could
+    /// hold): the world, or a body that stands on something or hangs held in its turn (`chain[..depth]` holds those
+    /// asked already, so cycles hold neither). Welds hold; taut unilateral ropes hold when one hangs plumb under
+    /// its hook or several pull upward and horizontally bracket the centre of mass (all-slack ropes always hang);
+    /// free non-vertical hinges off-plumb, free ball joints off-plumb, and free non-horizontal sliders hang (#477).
+    fn hung(&mut self, i: usize, chain: &mut [u32; CHAIN_CAP], depth: usize, hits: &mut Vec<usize>) -> Under {
+        let (id, pos, rot) = (self.list[i].id, self.list[i].pos, self.list[i].rot);
+        let mine: Vec<(u32, bool, V, V, crate::joints::JointKind)> = self
+            .joints
+            .joints()
+            .iter()
+            .filter(|j| !j.broken && (j.body_a == id || j.body_b == id) && j.body_a != j.body_b)
+            .map(|j| {
+                let is_a = j.body_a == id;
+                let (here, other, there) = if is_a { (j.local_a, j.body_b, j.local_b) } else { (j.local_b, j.body_a, j.local_a) };
+                (other, is_a, add(pos, turn(rot, here)), there, j.kind)
+            })
+            .collect();
         let mut found = Under::Hangs;
-        for &(other, here, there, kind) in &mine {
-            // Where the joint holds at its other end, if what is there is held.
-            let there = if other == 0 {
-                Some(there)
-            } else if chain.contains(&other) || chain.len() > 8 {
-                None
+        let mut taut_ropes = [([0.0f32; 3], Under::Hangs); 8];
+        let mut taut_n = 0usize;
+        for &(other, is_a, here, there_local, kind) in &mine {
+            // Where the joint holds at its other end, if what is there is held or unjudged.
+            let (other_under, there, other_rot) = if other == 0 {
+                (Under::Held, there_local, [0.0, 0.0, 0.0, 1.0])
+            } else if chain[..depth].contains(&other) || depth >= CHAIN_CAP {
+                continue;
             } else {
-                self.list.iter().position(|b| b.id == other).and_then(|k| {
-                    // What cannot be told of the other end cannot be told of this one: welded to a door on a hinge,
-                    // a crate was counted as hanging (#424 review).
-                    let held = if self.stands(k, chain, hits) { Under::Held } else { self.hung(k, chain, hits) };
-                    if held == Under::Unjudged {
-                        found = Under::Unjudged;
-                    }
-                    (held == Under::Held).then(|| add(self.list[k].pos, turn(self.list[k].rot, there)))
-                })
-            };
-            let Some(there) = there else { continue };
-            let says = match kind {
-                crate::joints::JointKind::Fixed(_) => Under::Held,
-                crate::joints::JointKind::Distance(d) if mine.len() == 1 => {
-                    let (long, drop) = (dot(sub(there, here), sub(there, here)).sqrt(), there[1] - pos[1]);
-                    let aside = ((there[0] - pos[0]).powi(2) + (there[2] - pos[2]).powi(2)).sqrt();
-                    if long >= d.max_dist - 1.0 && drop > 0.0 && aside <= PLUMB * (drop / G).sqrt() + 0.25 { Under::Held } else { Under::Hangs }
+                let Some(k) = self.list.iter().position(|b| b.id == other) else { continue };
+                let u = self.under_rec(k, chain, depth, hits);
+                if u == Under::Hangs {
+                    continue;
                 }
-                _ => Under::Unjudged,
+                let o = &self.list[k];
+                (u, add(o.pos, turn(o.rot, there_local)), o.rot)
+            };
+            let says = match kind {
+                crate::joints::JointKind::Fixed(_) => other_under,
+                crate::joints::JointKind::Distance(d) => {
+                    let long = dot(sub(there, here), sub(there, here)).sqrt();
+                    let active = long >= d.max_dist - 1.0 || (d.min_dist > 0.0 && long <= d.min_dist + 1.0);
+                    if active && taut_n < taut_ropes.len() {
+                        taut_ropes[taut_n] = (there, other_under);
+                        taut_n += 1;
+                    }
+                    Under::Hangs
+                }
+                crate::joints::JointKind::Hinge(h) => {
+                    let axis_w = turn(rot, if is_a { h.axis_a } else { h.axis_b });
+                    if h.limits.is_none() && h.motor.max_effort <= 0.0 && axis_w[1].abs() < 0.985 {
+                        let r = sub(pos, there);
+                        let r_perp = sub(r, scale(axis_w, dot(r, axis_w)));
+                        let r_len = dot(r_perp, r_perp).sqrt();
+                        let tau = dot(cross(r_perp, [0.0, -1.0, 0.0]), axis_w).abs();
+                        if r_len > 0.25 && tau > PLUMB * (r_len / G).sqrt() + 0.25 {
+                            Under::Hangs
+                        } else {
+                            Under::Unjudged
+                        }
+                    } else {
+                        Under::Unjudged
+                    }
+                }
+                crate::joints::JointKind::Slider(s) => {
+                    let axis_w = turn(if is_a { rot } else { other_rot }, s.axis_a);
+                    if s.limits.is_none() && s.friction <= 0.0 && s.motor.max_effort <= 0.0 && axis_w[1].abs() > 0.05 {
+                        Under::Hangs
+                    } else {
+                        Under::Unjudged
+                    }
+                }
+                crate::joints::JointKind::Ball(b) => {
+                    if b.swing_cone.is_none() && b.drive.is_none() {
+                        let r = sub(pos, there);
+                        let r_len = dot(r, r).sqrt();
+                        if r_len <= 0.25 || rope_plumb(pos, there) {
+                            other_under
+                        } else {
+                            Under::Hangs
+                        }
+                    } else {
+                        Under::Unjudged
+                    }
+                }
+                crate::joints::JointKind::Spring6Dof(_) => Under::Unjudged,
             };
             match says {
-                Under::Held => {
-                    chain.pop();
-                    return Under::Held;
-                }
+                Under::Held => return Under::Held,
                 Under::Unjudged => found = Under::Unjudged,
                 Under::Hangs => {}
             }
         }
-        chain.pop();
-        found
+        // Judge all taut distance joints together: one must hang plumb, two or more must pull upward and
+        // horizontally bracket the centre of mass. All-slack ropes leave `taut_n == 0` -> `Under::Hangs`.
+        let rope_says = if taut_n == 1 {
+            if rope_plumb(pos, taut_ropes[0].0) { taut_ropes[0].1 } else { Under::Hangs }
+        } else if taut_n >= 2 {
+            let mut up_anchors = [[0.0f32; 3]; 8];
+            let mut un = 0usize;
+            let mut all_held = true;
+            for &(anchor, u) in &taut_ropes[..taut_n] {
+                if anchor[1] > pos[1] {
+                    up_anchors[un] = anchor;
+                    un += 1;
+                    all_held &= u == Under::Held;
+                }
+            }
+            if un >= 2 && anchors_bracket(pos, &up_anchors[..un]) {
+                if all_held { Under::Held } else { Under::Unjudged }
+            } else if un == 1 && rope_plumb(pos, up_anchors[0]) {
+                if all_held { Under::Held } else { Under::Unjudged }
+            } else {
+                Under::Hangs
+            }
+        } else {
+            Under::Hangs
+        };
+        match rope_says {
+            Under::Held => Under::Held,
+            Under::Unjudged => Under::Unjudged,
+            Under::Hangs => found,
+        }
     }
+}
+
+/// Whether a single taut rope anchor `there` hangs `pos` plumb within `PLUMB`.
+#[inline]
+fn rope_plumb(pos: V, there: V) -> bool {
+    let drop = there[1] - pos[1];
+    let aside = ((there[0] - pos[0]).powi(2) + (there[2] - pos[2]).powi(2)).sqrt();
+    drop > 0.0 && aside <= PLUMB * (drop / G).sqrt() + 0.25
+}
+
+/// Whether two or more upward taut-rope anchors horizontally bracket `pos` within a half-cell margin.
+#[inline]
+fn anchors_bracket(pos: V, anchors: &[V]) -> bool {
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    for &a in anchors {
+        min_x = min_x.min(a[0]);
+        max_x = max_x.max(a[0]);
+        min_z = min_z.min(a[2]);
+        max_z = max_z.max(a[2]);
+    }
+    min_x <= pos[0] + 0.5 && max_x >= pos[0] - 0.5 && min_z <= pos[2] + 0.5 && max_z >= pos[2] - 0.5
 }
 
 /// How far under a living thing's box its legs may reach (cells): the longest a foot is let be (`Live::motor`), and

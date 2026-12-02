@@ -332,7 +332,7 @@ fn what_sleeps_with_nothing_under_it_is_counted() {
         of(&mut bodies, id).pos[1] += 40.0;
     }
     bodies.broadphase_stale = true;
-    assert_eq!(bodies.asleep_unsupported(), 2, "and so is a car asleep four metres up (the plank on its roof has the car under it)");
+    assert_eq!(bodies.asleep_unsupported(), 3, "and so are a car asleep four metres up and the plank on its roof");
 }
 
 /// A car that was asleep when it was made (a world started again puts each thing back as it slept) stays asleep
@@ -1274,4 +1274,91 @@ fn a_three_high_stack_wakes_all_the_way_up_and_two_hop_debris_is_not_baked() {
     assert!(!the(&bodies, mid).asleep && !the(&bodies, lean).asleep, "removing base wakes both mid and lean");
     steps(&mut bodies, 480);
     assert!(!any_solid(&mut bodies, [X - 4, ROAD + 3, Z - 4], [X + 40, ROAD + 20, Z + 14]), "base gone, nothing of mid or lean was baked above the road");
+}
+
+/// Item 2 (#477): `Bodies::asleep_unsupported` catches mutual-support cycles in mid-air, unsupported sleepers that
+/// previously hid in `unjudged` (multiple slack ropes, slack rope from an unjudged body, non-vertical free hinge
+/// off-plumb, free vertical slider), and ceiling-only overlap, while treating a truly buried sleeper (solid world
+/// underneath its underside and on top) as held.
+#[test]
+fn detector_catches_mutual_support_unjudged_gaps_and_ceiling_only_while_keeping_buried_held() {
+    // 1. Two sleeping crates vouching for each other in mid-air with nothing under either.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let a = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+        let b = body(&mut bodies, [4, 4, 4], STEEL, [X + 3, ROAD + 40, Z]);
+        for id in [a, b] {
+            of(&mut bodies, id).asleep = true;
+        }
+        assert_eq!(bodies.asleep_unsupported(), 2, "two crates mutually supporting each other in mid-air are both reported");
+    }
+
+    // 2a. Two slack ropes to the world (previously `mine.len() > 1` -> `Unjudged`, never reported).
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+        assert_ne!(bodies.add_rope(0, c, [(X + 1) as f32, (ROAD + 64) as f32, (Z + 2) as f32], [(X + 1) as f32, (ROAD + 44) as f32, (Z + 2) as f32], 40.0, 0.0), 0);
+        assert_ne!(bodies.add_rope(0, c, [(X + 3) as f32, (ROAD + 64) as f32, (Z + 2) as f32], [(X + 3) as f32, (ROAD + 44) as f32, (Z + 2) as f32], 40.0, 0.0), 0);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (1, 0), "a sleeper on two slack ropes is reported, not hidden as unjudged");
+    }
+
+    // 2b. A slack rope attached to an unjudged body (vertical hinged door) is reported.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let door = body(&mut bodies, [8, 8, 1], STEEL, [X, ROAD + 60, Z]);
+        assert_ne!(bodies.add_hinge(0, door, [X as f32, (ROAD + 64) as f32, Z as f32], [0.0, 1.0, 0.0], [i32::MIN; 3]), 0);
+        let roped = body(&mut bodies, [4, 4, 4], STEEL, [X + 2, ROAD + 40, Z - 1]);
+        let hook = add(the(&bodies, door).pos, [0.0, -3.5, 0.0]);
+        let top = [hook[0], the(&bodies, roped).pos[1] + 2.0, hook[2]];
+        let (hook, top) = (bodies.origin.told(hook), bodies.origin.told(top));
+        assert_ne!(bodies.add_rope(door, roped, hook, top, 40.0, 0.0), 0);
+        for id in [door, roped] {
+            of(&mut bodies, id).asleep = true;
+        }
+        assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (1, 1), "slack rope under an unjudged door is reported while the door stays unjudged");
+    }
+
+    // 2c. A free horizontal hinge sticking out sideways off-plumb, and a free vertical slider in mid-air.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let flap = body(&mut bodies, [10, 2, 4], STEEL, [X, ROAD + 40, Z]);
+        assert_ne!(bodies.add_hinge(0, flap, [X as f32, (ROAD + 41) as f32, (Z + 2) as f32], [0.0, 0.0, 1.0], [i32::MIN; 3]), 0);
+        let rail = body(&mut bodies, [4, 4, 4], STEEL, [X + 40, ROAD + 40, Z]);
+        let p = the(&bodies, rail).pos;
+        let local_a = bodies.world_point_to_body_local(0, p).unwrap();
+        let local_b = bodies.world_point_to_body_local(rail, p).unwrap();
+        let j = crate::joints::Joint::slider(0, rail, local_a, local_b, crate::joints::SliderJoint::new([0.0, 1.0, 0.0]));
+        bodies.joints.add(j);
+        for id in [flap, rail] {
+            of(&mut bodies, id).asleep = true;
+        }
+        assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (2, 0), "horizontal free hinge off-plumb and free vertical slider are both reported");
+    }
+
+    // 3a. Ceiling-only contact (top grazes ceiling, air underneath) is a miss -> reported.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let ceiling: Vec<Run> = (ROAD + 44..ROAD + 46).flat_map(|y| (Z - 2..Z + 8).map(move |z| Run { x0: X - 2, x1: X + 8, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(ceiling), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "a sleeper touching only a ceiling with air underneath is unsupported");
+    }
+
+    // 3b. Truly buried sleeper (solid world cells underneath its underside and on top) is a real hold -> 0.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let block: Vec<Run> = (ROAD..ROAD + 12).flat_map(|y| (Z - 4..Z + 8).map(move |z| Run { x0: X - 4, x1: X + 8, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(block), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 4, Z]);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 0, "a sleeper buried in solid world cells has solid ground beneath its underside and is held");
+    }
 }
