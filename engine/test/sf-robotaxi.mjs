@@ -225,18 +225,21 @@ try {
   console.log(`\n4. Stuck ${primary.name} at busy intersection + honking & crowd reactions:`)
   await page.evaluate(() => {
     const e = globalThis.engine
-    // Pin folkClock to a deterministic epoch (still advancing on simTime) so sidewalk crowd waves repeat across runs (#431).
-    if (e.folkClock && !globalThis.__rtPinnedClock) {
-      const origNow = e.folkClock.now, t0 = origNow()
-      e.folkClock.now = () => 1_760_000_000 + (origNow() - t0)
-      globalThis.__rtPinnedClock = true
-    }
     // Busy North Beach intersection (Columbus Ave & Broadway) — lots of pedestrians & traffic!
     const bx = 522628, bz = 664243
     Object.assign(e.pose, { x: bx / 10, y: e.ground(bx / 10, bz / 10) + 6, z: bz / 10 })
     e.fov = 68
   })
   await settle(page)
+  await page.evaluate(() => {
+    const e = globalThis.engine
+    // Pin folkClock after settle() to a fixed epoch (still advancing on simTime) so sidewalk crowd waves repeat across machines (#431).
+    if (e.folkClock && !globalThis.__rtPinnedClock) {
+      const origNow = e.folkClock.now, t0 = origNow()
+      e.folkClock.now = () => 1_760_000_040 + (origNow() - t0)
+      globalThis.__rtPinnedClock = true
+    }
+  })
   await play(page, 1.6)
 
   const stuckInfo = await page.evaluate((serviceId) => globalThis.engine.street.robotaxis.triggerStuck('intersection', serviceId), primary.id)

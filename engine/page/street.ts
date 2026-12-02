@@ -2448,7 +2448,7 @@ export function street(o: {
       p.says = undefined
       if (rtReact && !panicRole && activeThreats.length === 0) {
         const svc = serviceOf(rtReact.car)
-        const isFilmer = chance(seed, 71) < 0.46
+        const isFilmer = chance(seed, 71) < 0.54
         const phaseIdx = Math.floor((nowPerf + chance(seed, 72) * 10) / 5.5)
         if (isFilmer) {
           p.filming = rtReact.env
@@ -6176,7 +6176,7 @@ export function street(o: {
               const dist = Math.hypot(p.at[0] - x, p.at[2] - z)
               if (dist >= 115) continue
               const w = (1 - dist / 115) * (dist < 80 ? 1.6 : 0.75)
-              if (chance(p.seed, 71) < 0.46) film += w
+              if (chance(p.seed, 71) < 0.54) film += w
               else yell += w
             }
             const base = Math.min(4, film) + Math.min(4, yell) + 4 * Math.min(3, film, yell)
