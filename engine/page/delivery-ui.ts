@@ -322,6 +322,14 @@ const STYLE = /* css */ `
 [data-panel="phone"].mobile-drive-dock .ds-tab { padding: 2.5px 1px; font-size: 8.5px; gap: 1px; }
 [data-panel="phone"].mobile-drive-dock .ds-tab-ic { font-size: 11px; }
 [data-panel="phone"].mobile-drive-dock .ds-chat-form { padding: 4px 6px; }
+
+/* Touch: every key is a 44 px target, docked or not, and the reply text is 16 px so iOS does not zoom (#387). */
+@media (pointer: coarse) {
+  .ds-btn,
+  [data-panel="phone"].mobile-drive-dock .ds-btn { min-height: 44px; box-sizing: border-box; }
+  .ds-btn.sm { min-width: 44px; }
+  .ds-chat-input { font-size: 16px; min-height: 44px; box-sizing: border-box; }
+}
 `
 
 const DOORSMASH_ICON = `<svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15.5c2.2-6 7-8.5 13-8.5 3.6 0 6.5 1.9 7 5.2H4v3.3z" fill="rgba(255,255,255,0.2)"/><path d="M3 18.5h22"/><circle cx="9" cy="21" r="2.1" fill="#fff"/><circle cx="19" cy="21" r="2.1" fill="#fff"/><path d="M12.5 5.5l1.5-2.5"/></svg>`
@@ -561,6 +569,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             cancelBtn.className = 'ds-btn sm danger'
             cancelBtn.textContent = '✕'
             cancelBtn.title = 'Unassign / Cancel order'
+            cancelBtn.setAttribute('aria-label', 'Cancel order')
             cancelBtn.addEventListener('click', () => ctrl.cancelOrder(ord.id))
             btns.append(cancelBtn)
             scrollEl.append(card)
@@ -647,8 +656,8 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
                 <div class="ds-meta" style="font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
               </div>
               <div style="display:flex;gap:3px;flex:none;">
-                <button type="button" class="ds-btn sm r-up" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                <button type="button" class="ds-btn sm r-dn" ${idx === ctrl.routeStops.length - 1 ? 'disabled' : ''}>↓</button>
+                <button type="button" class="ds-btn sm r-up" aria-label="Move stop up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                <button type="button" class="ds-btn sm r-dn" aria-label="Move stop down" ${idx === ctrl.routeStops.length - 1 ? 'disabled' : ''}>↓</button>
               </div>
             `
             row.querySelector('.ds-name')!.textContent = st.name
@@ -683,17 +692,12 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           const r = document.createElement('div')
           r.className = 'ds-row'
           r.style.cssText = 'padding:5px 0;border-top:1px solid rgba(255,255,255,0.06);'
-          r.innerHTML = `<div style="min-width:0;flex:1;"><div class="ds-name" style="font-size:11px;">${h.name}</div><div class="ds-meta" style="font-size:10px;">${h.neighborhood} · ${h.driverCount} drivers waiting</div></div>`
-          const goBtn = document.createElement('button')
-          goBtn.type = 'button'
-          goBtn.className = 'ds-btn sm'
-          goBtn.textContent = 'GPS'
-          goBtn.addEventListener('click', () => {
-            ctrl.reorderStop(0, 0)
-            if (ctrl.onShift) ctx.notify({ appId: 'doorsmash', title: h.name, body: h.hotTip, accent: '#f59e0b', sound: 'tap' })
-            else ctx.sfx('tap')
-          })
-          r.append(goBtn)
+          // No route key: the controller has no way to route to a hangout yet, and a "GPS" key that did nothing
+          // lied (#387). The tip it used to toast is shown in the row instead.
+          r.innerHTML = `<div style="min-width:0;flex:1;"><div class="ds-name" style="font-size:11px;"></div><div class="ds-meta" style="font-size:10px;"></div><div class="ds-meta ds-hang-tip" style="font-size:10px;color:#fde68a;"></div></div>`
+          r.querySelector('.ds-name')!.textContent = h.name
+          r.querySelector('.ds-meta')!.textContent = `${h.neighborhood} · ${h.driverCount} drivers waiting`
+          r.querySelector('.ds-hang-tip')!.textContent = h.hotTip
           hc.append(r)
         }
         scrollEl.append(hc)
