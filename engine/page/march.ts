@@ -267,7 +267,14 @@ fn noise2s(p: vec2f, shift: vec2i) -> f32 {
   let u = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash2i(i), hash2i(i + vec2i(1, 0)), u.x), mix(hash2i(i + vec2i(0, 1)), hash2i(i + vec2i(1, 1)), u.x), u.y);
 }
-fn noise2(p: vec2f) -> f32 { return noise2s(p, vec2i(0)); }
+// noise2 keeps its own body rather than calling noise2s with a zero shift: as a wrapper it changed every noise
+// caller's code, and the wet street drew 7 % slower on the Mac (#453).
+fn noise2(p: vec2f) -> f32 {
+  let i = vec2i(floor(p));
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2i(i), hash2i(i + vec2i(1, 0)), u.x), mix(hash2i(i + vec2i(0, 1)), hash2i(i + vec2i(1, 1)), u.x), u.y);
+}
 `
 /**
  * Where a point is in the world, for what must stay fixed to it: ripples, glints, panes' bays, crowns' clumps (#407).
@@ -550,7 +557,12 @@ fn hash3i(c: vec3i, seed: u32) -> f32 {
   h = (h ^ (h >> 12u)) * 0x297a2d39u;
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
-fn soft(p: vec2f, seed: u32) -> f32 { return softs(p, vec2i(0), seed); }
+fn soft(p: vec2f, seed: u32) -> f32 {
+  let i = vec2i(floor(p));
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash3i(vec3i(i.x, i.y, 0), seed), hash3i(vec3i(i.x + 1, i.y, 0), seed), u.x), mix(hash3i(vec3i(i.x, i.y + 1, 0), seed), hash3i(vec3i(i.x + 1, i.y + 1, 0), seed), u.x), u.y);
+}
 fn softs(p: vec2f, shift: vec2i, seed: u32) -> f32 {
   let i = vec2i(floor(p)) + shift;
   let f = fract(p);
