@@ -10,8 +10,9 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 - Marks drawn as geometry (tracks' ribbons, `under`'s quads) sit near a surface and need a depth offset or a
   test against the surface below; with standard 24-bit depth the step at 500 m is about 1.5 cells, so far marks
   flicker unless they fade out first.
-- Every mark has a lifetime and a cap. Tracks: 18 s, 1,024 segments. Scorch and flattening: never recover inside the
-  64 m grass patch, and vanish when it scrolls away (so they come back unburnt). Blast bend: never decays. Decide
+- Every mark has a lifetime and a cap. Tracks: 18 s, 1,024 segments. Scorch and flattening: clear on reset or realm
+  leave (`grass.clear()`), and vanish when the 64 m grass patch scrolls away. Blast bend: expands at ~300 cells/s,
+  decays over ~1 s on the world's clock, and clears on reset or realm leave. Decide
   whether a mark is a world fact (then the world owns it as cells or records, the same for every player) or a
   passing effect (then it fades).
 
@@ -55,5 +56,7 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
   limit is "a total of .006 steradians within any 10 degree visual field on the screen (25% of any 10 degree visual
   field on the screen)". WCAG takes a 341 × 256 rectangle on a 1024 × 768 screen as the 10° field, so the limit is a
   quarter of that, about 21,800 pixels at that size.
-- Where it bites us: chained blasts, automatic fire, muzzle flashes and lightning, each with a full-screen `white` or
-  `blaze`. Limit full-screen flashes to three a second whatever the source, and keep small ones small.
+- Where it bites us: chained blasts, automatic fire, muzzle flashes and lightning, each with a full-screen `white`, `ink` or
+  `blaze`. Full-screen `ink` inversions share a 0.5 s wall-clock cooldown across blasts and rewind (`createInkGate` in
+  `glow.ts`), skip blasts that are off screen or beyond 120 m (`BLAST_INK_MAX_DIST = 1200` cells), and fall back to
+  `blaze` under `prefers-reduced-motion`. Keep small flashes small.
