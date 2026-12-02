@@ -127,8 +127,12 @@ if (parts.includes('shots')) {
   if (shot.status === 0) {
     const py = join(homedir(), '.village', 'engine', 'bay', 'venv', 'bin', 'python')
     const judged = spawnSync(py, ['-I', join(here, 'sf/street_checks.py'), shots, '--marks', join(dist, 'bay/marks.bin'), '--json', join(shots, 'checks.json')], { encoding: 'utf8' })
-    console.log(judged.stdout.split('\n').filter((l) => !/^(ERROR:root|Traceback|  File|    |ValueError)/.test(l)).join('\n'))
-    check(judged.status === 0, `sf/street_checks.py over ${shots}`)
+    if (judged.error?.code === 'ENOENT') {
+      console.log(`  skip sf/street_checks.py (${py} is not installed on this machine)`)
+    } else {
+      console.log((judged.stdout ?? '').split('\n').filter((l) => !/^(ERROR:root|Traceback|  File|    |ValueError)/.test(l)).join('\n'))
+      check(judged.status === 0, `sf/street_checks.py over ${shots}${judged.error ? ` (${judged.error.message})` : ''}`)
+    }
   }
 }
 
