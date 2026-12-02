@@ -245,6 +245,7 @@ let checks = [
   ['blast-core', 'node', ['test/blast-core.mjs'], true],
   ['grass-sun-shadow', 'node', ['test/grass-sun-shadow.mjs'], true],
   ['anchor-patterns', 'node', ['test/anchor-patterns.mjs'], true],
+  ['fine-view-eye', 'node', ['test/fine-view-eye.mjs'], true],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))

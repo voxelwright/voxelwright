@@ -378,7 +378,7 @@ The tennis mini-game pairs Voxelwright's 480 Hz sports physics core (`engine/cor
 
 ### Court presets and ITF dimensions
 
-`TennisCourtController` lays out an ITF-proportioned court in 10 cm cells (`237.7 × 82.3` cells singles, `109.7` cells doubles, service lines `64.0` cells from the net, net height `9.14` cells at the centre strap and `10.7` cells at the posts) inside a single shared `CourtFrame` that shifts all three axes by a whole-cell world origin (`sports_set_origin`) so the core WebAssembly module simulates near `(0, 0, 0)` with full `f32` precision at San Francisco coordinates (`z ≈ 664,000`) while adding the whole-cell origin back for voxel lookups. Non-10 cm `?fine=1/2` scales are rejected loudly because the sports core assumes 10 cm cells. It switches between three surface presets:
+`TennisCourtController` lays out an ITF-proportioned court in 10 cm cells (`237.7 × 82.3` cells singles, `109.7` cells doubles, service lines `64.0` cells from the net, net height `9.14` cells at the centre strap and `10.7` cells at the posts) inside a single shared `CourtFrame` that shifts all three axes by a whole-cell world origin (`sports_set_origin`) so the core WebAssembly module simulates near `(0, 0, 0)` with full `f32` precision at San Francisco coordinates (`z ≈ 664,000`) while adding the whole-cell origin back for voxel lookups. Non-10 cm `cellScale` values are rejected loudly because the sports core assumes 10 cm cells (`main.ts` keeps `View.eye` and combat callbacks in 10 cm world cells even under `?fine=1/2`). It switches between three surface presets:
 
 | Surface | Normal restitution (`e_n`) | Sliding friction (`mu`) | Bounce feel & audio |
 | --- | --- | --- | --- |
