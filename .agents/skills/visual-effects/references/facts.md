@@ -32,7 +32,7 @@ combat primitives (`combat-tools.ts`); spells (`cleave.ts`, `rewind.ts`, and `gl
 
 All before TAA, in render-size linear HDR, except rain (after the tone map) and the cockpit canvas:
 march (road marks inside), far model, clouds, marine fog; water; grass and rubble (opaque); one overlay pass
-(under, tracks, wheels, pieces, signs, people, crumbs, glass); billows then flame tongues, then puffs (a pass with no
+(under, tracks, wheels, pieces, signs, people, crumbs, glass); flame tongues then billows, then puffs (a pass with no
 depth attachment, fading against `to.depth` by hand); combat (likewise); froxel fog over all of it; spells; TAA;
 `glow.ts`.
 
@@ -61,10 +61,12 @@ depth attachment, fading against `to.depth` by hand); combat (likewise); froxel 
 - Lit by the sun maps: puffs, flowing water, grass, rubble. By local lights: puffs, water, froxels. Crumbs, billows,
   tongues and combat get neither.
 - Brightness is set against fixed exposure and the bloom threshold (2.35 by day, 1.10 at night after exposure, in
-  `glow.ts`): fire puffs reach about 9, billow fire about 6, combat cores 3 to 9. Crumb sparks peak at about 5 in
-  linear HDR and bloom (#467).
-- Effects add light only through `smoke.lights`: hot puffs (heat ≥ 0.16; flame puffs are 0.62) merged into at most 6
-  lights, within the preset's extra-light budget (`lights.ts` `TIER`: 3, 8, 14). Combat and rubble add none.
+  `glow.ts`): fire puffs peak near 5.8 with emission-absorption optical thickness (and skip redundant blast fireball
+  billboards when 3D billows are enabled), billow fire peaks near 3.5 in hot crevices while outer lobes cool to dark
+  soot, and combat cores reach 3 to 9. Crumb sparks peak at about 5 in linear HDR and bloom (#467).
+- Effects add light only through `smoke.lights`: hot puffs (heat ≥ 0.16; flame puffs spawn at 0.44, blast ember puffs at
+  0.42) merged into at most 6 lights, within the preset's extra-light budget (`lights.ts` `TIER`: 3, 8, 14). Combat and
+  rubble add none.
 
 ## State that outlives the effect
 

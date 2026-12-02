@@ -1279,6 +1279,12 @@ pub extern "C" fn living_drive_aux(id: u32, boost: f32, wetness: f32, surface_gr
     INSTANCE.with_borrow_mut(|i| moving(i).drive_aux(id, boost, wetness, surface_grip) as u32)
 }
 
+/// Repairs a rolling vehicle's collision hull and wheels lost in crashes. Returns 1 if the vehicle exists.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_repair(id: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).repair(id) as u32)
+}
+
 /// A living thing lives no more: it is a loose body, and cells again where it comes to lie. Returns 1 if there was one.
 #[unsafe(no_mangle)]
 pub extern "C" fn living_end(id: u32) -> u32 {
