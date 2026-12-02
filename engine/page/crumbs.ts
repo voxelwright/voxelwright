@@ -10,7 +10,7 @@ import type { View } from './march.ts'
 /** Maximum concurrent GPU-simulated debris crumbs and sparks (power of 2 for 256 x 64 workgroups). */
 const MOST = 16384
 /** The core's material number for water (`kinds.rs` WATER): its dust is steam (#414). */
-const WATER = 5
+const WATER = 5, WHITE = 1, STEAM = WATER | (WHITE << 8)
 /** Maximum carried cubes (gather.ts) drawn alongside GPU crumbs. */
 const CARRIED_MOST = 4096
 /** Floats per particle in the unified 64-byte GPU storage buffer. */
@@ -926,7 +926,8 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
     steam: null,
     dust(this: Crumbs, at, kind, amount, colour) {
       const material = kind & 15
-      if (material === WATER) { this.steam?.(at, amount); return }
+      // Only quenched fire's record (kind(WATER, WHITE), fire.rs) is steam; a bullet chipping water or a blasted water prop still splashes.
+      if (kind === STEAM) { this.steam?.(at, amount); return }
       if (material === 10 || material === 13) {
         this.burst(at, 1.3, Math.min(28, amount), colour, 0.24, 2.5, 0.38, 'splinter')
       } else {

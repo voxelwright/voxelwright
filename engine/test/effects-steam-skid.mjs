@@ -44,42 +44,55 @@ check(debris.live === cubes0, `steam throws no cubes from the debris (${debris.l
 check(typeof smoke.steam === 'function' && smoke.live > puffs0, `steam rises as puffs from the smoke (${smoke.live - puffs0} puffs, ${told} told)`)
 debris.dust([0, 40, 0], 7, 4, [0.5, 0.5, 0.5])
 check(debris.live > cubes0, `concrete dust still throws cubes (${debris.live - cubes0})`)
+// Water that is not quenched fire (a bullet chipping a pond, a blasted water prop: kind(WATER, BLUE) and the like) still splashes.
+const splash0 = debris.live, told0 = told
+debris.dust([0, 40, 0], 5 | (3 << 8), 4, [0.3, 0.5, 0.8])
+check(debris.live > splash0 && told === told0, `other water still splashes as drops, not steam (${debris.live - splash0} drops, ${told - told0} told as steam)`)
 // The page joins the two where it makes them (main.ts); without that line steam would be dropped.
 check(/debris\.steam\s*=.*smoke\.steam/.test(readFileSync(`${here}page/main.ts`, 'utf8')), 'main.ts hands the debris\'s steam to the smoke')
 
 // ── 2. Skid marks over steps ──
 const { tracks } = await import(`${here}page/tracks.ts`)
-const t = await tracks(device, 'rgba16float')
 const RISE = 5 // a road climbing a cell every 5 cells (20 %), as in effects-compositing's stair
 const ground = (x) => Math.floor(x / RISE)
-// A car driving up it at an angle, a mark every 3.3 cells (about 20 m/s at 60 frames a second): segments cross risers.
-for (let s = 0; s <= 90; s += 3.3) { const x = s * 0.94, z = s * 0.34; t.mark(0, [x, ground(x), z], 1) }
 const view = { eye: [0, 0, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, 1], tanHalf: 0.7 }
-writes.length = 0
-t.prepare({ size: [1280, 720] }, view, (x) => ground(x))
-const data = writes.map((w) => w.data).find((d) => d.length >= 54 && d.length % 54 === 0)
-const F = 9, quads = data ? data.length / 54 : 0
-let samples = 0, off = 0, worst = 0, gaps = 0, prevEnd = null
-for (let q = 0; q < quads; q++) {
-  const v = (i) => [data[q * 54 + i * F], data[q * 54 + i * F + 1], data[q * 54 + i * F + 2]]
-  const p0 = v(0), p1 = v(1), p2 = v(2), p3 = v(5)
-  const a = p0.map((c, i) => (c + p1[i]) / 2), b = p2.map((c, i) => (c + p3[i]) / 2)
-  if (prevEnd && Math.hypot(a[0] - prevEnd[0], a[2] - prevEnd[2]) > 0.01) gaps++
-  prevEnd = b
-  for (let k = 1; k < 20; k++) {
-    const f = k / 20, x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f
-    // Within a twentieth of a cell of a riser the tread is either side's; leave those out.
-    if (Math.abs(x / RISE - Math.round(x / RISE)) * RISE < 0.05) continue
-    const err = Math.abs(y - (ground(x) + 0.35))
-    samples++
-    worst = Math.max(worst, err)
-    if (err > 0.25) off++
+/** Lays a mark up the stair every `every` cells at an angle, and measures its centre line against the treads. */
+const skid = async (every) => {
+  const t = await tracks(device, 'rgba16float')
+  for (let s = 0; s <= 90; s += every) { const x = s * 0.94, z = s * 0.34; t.mark(0, [x, ground(x), z], 1) }
+  writes.length = 0
+  t.prepare({ size: [1280, 720] }, view, (x) => ground(x))
+  const data = writes.map((w) => w.data).find((d) => d.length >= 54 && d.length % 54 === 0)
+  const F = 9, quads = data ? data.length / 54 : 0
+  let samples = 0, off = 0, worst = 0, gaps = 0, prevEnd = null
+  for (let q = 0; q < quads; q++) {
+    const v = (i) => [data[q * 54 + i * F], data[q * 54 + i * F + 1], data[q * 54 + i * F + 2]]
+    const p0 = v(0), p1 = v(1), p2 = v(2), p3 = v(5)
+    const a = p0.map((c, i) => (c + p1[i]) / 2), b = p2.map((c, i) => (c + p3[i]) / 2)
+    if (prevEnd && Math.hypot(a[0] - prevEnd[0], a[2] - prevEnd[2]) > 0.01) gaps++
+    prevEnd = b
+    for (let k = 1; k < 20; k++) {
+      const f = k / 20, x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f
+      // Within a twentieth of a cell of a riser the tread is either side's; leave those out.
+      if (Math.abs(x / RISE - Math.round(x / RISE)) * RISE < 0.05) continue
+      const err = Math.abs(y - (ground(x) + 0.35))
+      samples++
+      worst = Math.max(worst, err)
+      if (err > 0.25) off++
+    }
   }
+  console.log(`  skid every ${every} cells: ${quads} quads, ${samples} centre-line samples, ${off} more than 0.25 cells off their tread, worst ${worst.toFixed(2)} cells, ${gaps} gaps`)
+  return { quads, samples, off, worst, gaps }
 }
-console.log(`  skid: ${quads} quads, ${samples} centre-line samples, ${off} more than 0.25 cells off their tread, worst ${worst.toFixed(2)} cells, ${gaps} gaps`)
-check(quads > 0, 'the skid mark is drawn')
-check(samples > 0 && off / samples < 0.01, `a skid mark up one-cell steps lies on each tread (${off} of ${samples} samples more than 0.25 cells off, worst ${worst.toFixed(2)})`)
-check(gaps === 0, `and is unbroken along the road (${gaps} gaps)`)
+// A mark every 3.3 cells (about 20 m/s at 60 frames a second): each segment crosses at most one riser.
+const one = await skid(3.3)
+check(one.quads > 0, 'the skid mark is drawn')
+check(one.samples > 0 && one.off / one.samples < 0.01, `a skid mark up one-cell steps lies on each tread (${one.off} of ${one.samples} samples more than 0.25 cells off, worst ${one.worst.toFixed(2)})`)
+check(one.gaps === 0, `and is unbroken along the road (${one.gaps} gaps)`)
+// A mark every 12 cells (a fast car at 30 frames a second): each segment crosses two or three risers.
+const many = await skid(12)
+check(many.samples > 0 && many.off / many.samples < 0.01, `a mark crossing several risers lies on every tread between (${many.off} of ${many.samples} samples more than 0.25 cells off, worst ${many.worst.toFixed(2)})`)
+check(many.gaps === 0, `and is unbroken (${many.gaps} gaps)`)
 
 if (failures.length) { console.log(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('effects-steam-skid: ok')

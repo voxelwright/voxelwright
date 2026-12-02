@@ -47,6 +47,8 @@ export interface Tracks {
 }
 
 const MAX_SEGS = 1024
+/** Quads drawn at most: a mark across risers is drawn in a piece per tread. */
+const MAX_QUADS = MAX_SEGS * 3
 const FLOATS = 9 // x, y, z, u, v, r, g, b, a
 const LIFE = 18
 
@@ -58,8 +60,9 @@ interface Seg {
   r: number; g: number; b: number
   a0: number; a1: number
   age: number
-  /** Whether its ends lie on different treads of a stepped road; and where along it (0 to 1) the riser is, once found. */
-  step: boolean; cut: number
+  /** Whether its ends lie on different treads of a stepped road; and once found, its pieces on each tread as
+   * (from, to, height) triples along it (0 to 1). */
+  step: boolean; pieces: number[] | null
 }
 
 export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promise<Tracks> {
@@ -77,13 +80,13 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promi
     depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
   })
   const uniforms = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const skidBuf = device.createBuffer({ size: MAX_SEGS * 2 * 6 * FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const skidBuf = device.createBuffer({ size: MAX_QUADS * 6 * FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const skidBind = device.createBindGroup({ layout: skidPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }] })
 
   const segs: Seg[] = []
   let writeAt = 0
   const tails = new Map<number, { x: number; y: number; z: number; a: number }>()
-  const skidData = new Float32Array(MAX_SEGS * 2 * 6 * FLOATS)
+  const skidData = new Float32Array(MAX_QUADS * 6 * FLOATS)
   let preparedSkid = 0
 
   const self: Tracks = {
@@ -107,7 +110,7 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promi
         nx, nz, half: width * 0.5,
         r: colour[0], g: colour[1], b: colour[2],
         a0: prev.a, a1: a, age: 0,
-        step: Math.floor(prev.y) !== Math.floor(at[1]), cut: -1,
+        step: Math.floor(prev.y) !== Math.floor(at[1]), pieces: null,
       }
       if (segs.length < MAX_SEGS) segs.push(seg)
       else { segs[writeAt] = seg; writeAt = (writeAt + 1) % MAX_SEGS }
@@ -156,21 +159,32 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promi
         const fade = s.age > LIFE - 5 ? Math.max(0, (LIFE - s.age) / 5) : 1
         const a0 = s.a0 * fade, a1 = s.a1 * fade
         if (a0 < 0.01 && a1 < 0.01) continue
+        if (nSkid >= MAX_QUADS) break
         if (!s.step) { quad(s, s.ax, s.ay, s.az, s.bx, s.by, s.bz, a0, a1); continue }
-        if (s.cut < 0) {
-          // Where the riser is, found once: halve the span while the ground there is still on the first end's tread.
-          const tread = Math.floor(s.ay), probe = Math.max(s.ay, s.by) + 6
-          let lo = 0, hi = 1
-          for (let k = 0; k < 7; k++) {
-            const t = (lo + hi) / 2
-            if (Math.floor(ground(s.ax + (s.bx - s.ax) * t, probe, s.az + (s.bz - s.az) * t)) === tread) lo = t
-            else hi = t
+        if (!s.pieces) {
+          // Its treads, found once: the ground every cell along it, and each change of tread halved down to where the
+          // riser is. A fast car on a steep hill crosses several risers between two marks.
+          const probe = Math.max(s.ay, s.by) + 6, len = Math.hypot(s.bx - s.ax, s.bz - s.az)
+          const at = (t: number) => ground(s.ax + (s.bx - s.ax) * t, probe, s.az + (s.bz - s.az) * t)
+          const n = Math.max(2, Math.ceil(len)), pieces: number[] = []
+          let from = 0, height = s.ay, tread = Math.floor(s.ay)
+          for (let k = 1; k <= n; k++) {
+            const t = k / n, h = k === n ? s.by : at(t)
+            if (Math.floor(h) === tread) continue
+            let lo = (k - 1) / n, hi = t
+            for (let j = 0; j < 6; j++) { const m = (lo + hi) / 2; if (Math.floor(at(m)) === tread) lo = m; else hi = m }
+            const cut = (lo + hi) / 2
+            pieces.push(from, cut, height)
+            from = cut; height = h; tread = Math.floor(h)
           }
-          s.cut = (lo + hi) / 2
+          pieces.push(from, 1, s.by)
+          s.pieces = pieces
         }
-        const t = s.cut, cx = s.ax + (s.bx - s.ax) * t, cz = s.az + (s.bz - s.az) * t, ca = a0 + (a1 - a0) * t
-        quad(s, s.ax, s.ay, s.az, cx, s.ay, cz, a0, ca)
-        quad(s, cx, s.by, cz, s.bx, s.by, s.bz, ca, a1)
+        const p = s.pieces
+        for (let k = 0; k < p.length && nSkid < MAX_QUADS; k += 3) {
+          const t0 = p[k], t1 = p[k + 1], y = p[k + 2]
+          quad(s, s.ax + (s.bx - s.ax) * t0, y, s.az + (s.bz - s.az) * t0, s.ax + (s.bx - s.ax) * t1, y, s.az + (s.bz - s.az) * t1, a0 + (a1 - a0) * t0, a0 + (a1 - a0) * t1)
+        }
       }
 
       preparedSkid = nSkid
