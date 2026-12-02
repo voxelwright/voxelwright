@@ -42,7 +42,7 @@ import { stunts } from './stunts.ts'
 import { behindAt, person } from './person.ts'
 import { shots } from './shots.ts'
 import { engineOut, engineVent, puffs } from './puffs.ts'
-import { ball, boxes as boxEdit, clusterBoxes, fineRows, rows, stream, type Edit } from './edits.ts'
+import { ball, boxes as boxEdit, clusterBoxes, fineRows, rows, splitWideRemovals, stream, type Edit } from './edits.ts'
 import { people, townsfolk, type Person } from './people.ts'
 import { street as streetOf, type Street } from './street.ts'
 import { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES, type RobotaxiModel } from './robotaxi.ts'
@@ -72,7 +72,7 @@ import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
@@ -2246,7 +2246,7 @@ async function main() {
       // is made again once for many of them. Cells taken out go at once, after whatever was waiting.
       if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box }); continue }
       put()
-      change(rows(runs, box))
+      for (const edit of splitWideRemovals(runs, box)) change(edit)
     }
     // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
     // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
@@ -2466,6 +2466,7 @@ async function main() {
     } catch (err) {
       clearTimeout(pending.timer)
       smoothPending.delete(key)
+      smootherLent.rest()
       reject(err instanceof Error ? err : new Error(String(err)))
     }
   })
@@ -2497,6 +2498,7 @@ async function main() {
       clearTimeout(entry.timer)
       smoothKeys.delete(key)
       smoothing.delete(born)
+      smootherLent.rest()
     }
   }
   let smoothAsked = 0
@@ -2888,6 +2890,7 @@ async function main() {
         if (!parsed || !Array.isArray(parsed.shops) || !Array.isArray(parsed.plazas)) { sfPlacesPromise = null; return null }
         cachedPlaces = parsed
         mapSys?.setPlacesData(parsed)
+        releasePlacesData()
         return parsed
       } catch {
         sfPlacesPromise = null

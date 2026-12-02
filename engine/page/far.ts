@@ -597,6 +597,7 @@ export function planFarFetches<T extends { band: number; seen: number; bytes: nu
   seenComing: boolean,
   minMissingFiner: number,
   maxComing = 6,
+  unseenBudget = budget,
 ): { admit: T[]; reserved: number; startedSeen: boolean; canFitFiner: boolean; whole: boolean } {
   let reserved = held + comingFaces
   let coming = comingCount
@@ -605,7 +606,9 @@ export function planFarFetches<T extends { band: number; seen: number; bytes: nu
   for (const w of want) {
     if (coming >= maxComing) break
     const est = farBandReserve(w.band, w.bytes)
-    if (w.band > 0 || (w.band === 0 && !w.seen)) {
+    if (!w.seen) {
+      if (reserved >= unseenBudget || reserved + est > unseenBudget) continue
+    } else if (w.band > 0) {
       if (reserved >= budget || reserved + est > budget) continue
     }
     if (w.band >= 0) reserved += est
@@ -790,13 +793,13 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   /** Lets a band's buffers go: destroys its face buffer and recycles its sections' uniform slots. */
   const drop = (h: Held) => { h.buffer.destroy(); for (const s of h.sections) blockFree.push(s.slot) }
   // A tile's slots: its bands, then (last) the landing's cut of it.
-  interface Tile { key: string; x: number; z: number; lo: number[]; hi: number[]; bounded: boolean; listed: boolean[]; recs: (Rec | null)[]; held: (Held | null | 'coming')[]; retry: number[]; fails: number[]; full: boolean; lastD: number; lastSeen: number; anyHeld: boolean }
+  interface Tile { key: string; x: number; z: number; lo: number[]; hi: number[]; bounded: boolean; listed: boolean[]; recs: (Rec | null)[]; held: (Held | null | 'coming')[]; retry: number[]; evictedUntil: number[]; fails: number[]; full: boolean; lastD: number; lastSeen: number; anyHeld: boolean }
   const C = bands.length
   const tiles: Tile[] = Object.entries(listing.tiles).map(([key, listed]) => {
     const [x, z] = key.split('_').map(Number)
     const cut = landing?.tiles[key]
     const recs = [...listed, cut ? { ...cut, path: new URL(cut.path, new URL(landing!.base, location.href)).href } : null]
-    return { key, x, z, lo: [x * size, -2000, z * size], hi: [(x + 1) * size, 6000, (z + 1) * size], bounded: false, listed: recs.map(Boolean), recs, held: recs.map(() => null), retry: recs.map(() => 0), fails: recs.map(() => 0), full: false, lastD: 0, lastSeen: 0, anyHeld: false }
+    return { key, x, z, lo: [x * size, -2000, z * size], hi: [(x + 1) * size, 6000, (z + 1) * size], bounded: false, listed: recs.map(Boolean), recs, held: recs.map(() => null), retry: recs.map(() => 0), evictedUntil: recs.map(() => 0), fails: recs.map(() => 0), full: false, lastD: 0, lastSeen: 0, anyHeld: false }
   })
   const keys = tiles.map((t) => [t.x, t.z])
   const corner: [number, number] = [Math.min(...keys.map((k) => k[0])), Math.min(...keys.map((k) => k[1]))]
@@ -1201,7 +1204,11 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     const detailOver10 = self.detail / 10
     const nowPerf = performance.now()
     const unseenMaxD = TIER === 'phone' ? 12_000 : 30_000
-    const unseenFinerD = TIER === 'phone' ? 4_000 : 10_000
+    // On phones never prefetch unseen finer bands behind the camera: `planVisibleFinerReclaim` immediately evicts
+    // unseen finer bands (`tier 1`), which created an infinite fetch/evict/pack-refetch thrash loop (#544).
+    const unseenFinerD = TIER === 'phone' ? 0 : 10_000
+    const evictCooldownMs = TIER === 'phone' ? 20_000 : 8_000
+    const unseenBudget = TIER === 'phone' ? Math.floor(BUDGET * 0.72) : BUDGET
     for (let ti = 0; ti < tiles.length; ti++) {
       const t = tiles[ti]
       const d = away(ex, ey, ez, t.lo, t.hi)
@@ -1258,7 +1265,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       for (let k = 0; k <= C; k++) {
         const h = t.held[k]
         if (!fetchBuf[k] || !t.listed[k] || (h !== null && h !== 'coming')) continue
-        if (h === null && nowPerf >= t.retry[k]) want.push({ t, band: k === C ? -1 : k, d, seen, bytes: t.recs[k]?.bytes ?? 0 })
+        if (h === null && nowPerf >= t.retry[k] && (seenBool || nowPerf >= t.evictedUntil[k])) want.push({ t, band: k === C ? -1 : k, d, seen, bytes: t.recs[k]?.bytes ?? 0 })
         if (k === C && first && (h === 'coming' || !t.fails[k])) short = true
       }
       const hidden = exact && !t.listed[C]
@@ -1280,8 +1287,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     want.sort((a, b) => Number(!a.seen) - Number(!b.seen) || (a.seen && b.seen ? a.band - b.band || b.seen - a.seen : 0) || a.d - b.d || a.band - b.band)
     // Reclaim stale/unseen bands when a visible finer band needs budget headroom (e.g. returning to the park on a phone
     // after visiting North Beach, where unseen North Beach tiles sit just under BUDGET and would otherwise starve the
-    // visible foreground wedge tiles indefinitely, #431).
-    if (minMissingFiner < Infinity && want.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)) {
+    // visible foreground wedge tiles indefinitely, #431). Only run when a fetch slot is actually open (`stats.coming < 6`)
+    // so saturated concurrency never wipes out unseen tiles at 60 FPS before any new fetch can be admitted (#544).
+    if (stats.coming < 6 && minMissingFiner < Infinity && want.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)) {
       const evictable: { t: Tile; h: Held; k: number; tier: 0 | 1 | 2; band: number; dist: number; used: number; faces: number }[] = []
       for (let ti = 0; ti < tiles.length; ti++) {
         const t = tiles[ti]
@@ -1297,6 +1305,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       for (const e of reclaim) {
         drop(e.h)
         e.t.held[e.k] = null
+        e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs
         held -= e.faces
         heldBytes -= e.h.bytes
         if (e.t.lastSeen > 0) {
@@ -1307,7 +1316,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         }
       }
     }
-    const plan = planFarFetches(want, held, comingFaces, stats.coming, BUDGET, seenMissingBase, seenComing, minMissingFiner)
+    const plan = planFarFetches(want, held, comingFaces, stats.coming, BUDGET, seenMissingBase, seenComing, minMissingFiner, 6, unseenBudget)
     for (const w of plan.admit) void load(w.t, w.band < 0 ? C : w.band)
     // Whole once every visible tile has its cut (if exact) or its coarse band plus every finer band that fits within BUDGET.
     whole = plan.whole
@@ -1316,14 +1325,14 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     if (held > BUDGET) {
       const loose = tiles.flatMap((t) => t.held.map((h, k) => ({ t, h, k }))).filter((e) => e.k < C && e.h && e.h !== 'coming' && e.h.used < frame - 120) as { t: Tile; h: Held; k: number }[]
       loose.sort((a, b) => a.h.used - b.h.used || b.k - a.k)
-      for (const e of loose) { if (held <= BUDGET * 0.9) break; drop(e.h); e.t.held[e.k] = null; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+      for (const e of loose) { if (held <= BUDGET * 0.9) break; drop(e.h); e.t.held[e.k] = null; e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
       if (held > BUDGET * 1.05) {
         const finer = tiles.flatMap((t) => {
           const d = t.lastD, vis = t.lastSeen > 0 ? 1 : 0
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
         }).filter((e) => e.k > 0 && e.k < C && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
         finer.sort((a, b) => a.vis - b.vis || b.k - a.k || b.d - a.d)
-        for (const e of finer) { if (held <= BUDGET * 0.95) break; drop(e.h); e.t.held[e.k] = null; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+        for (const e of finer) { if (held <= BUDGET * 0.95) break; drop(e.h); e.t.held[e.k] = null; e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
       }
       if (held > BUDGET * 1.15) {
         const coarse = tiles.flatMap((t) => {
@@ -1331,7 +1340,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
         }).filter((e) => e.k === 0 && e.vis === 0 && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
         coarse.sort((a, b) => b.d - a.d || a.h.used - b.h.used)
-        for (const e of coarse) { if (held <= BUDGET) break; drop(e.h); e.t.held[e.k] = null; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
+        for (const e of coarse) { if (held <= BUDGET) break; drop(e.h); e.t.held[e.k] = null; e.t.evictedUntil[e.k] = nowPerf + evictCooldownMs; held -= e.h.bytes / 20; heldBytes -= e.h.bytes }
       }
     }
     stats.held = held; stats.heldBytes = heldBytes

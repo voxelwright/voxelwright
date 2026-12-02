@@ -351,7 +351,7 @@ export const BUDGETS = {
     keep: [4, 3, 2],
     pageKeep: [4, 3, 2],
     bytes: 16 << 20,
-    packCache: 4,
+    packCache: 8,
     packBytes: 16 << 20,
     audioCacheBytes: 16 << 20,
     pool: 64,
@@ -822,6 +822,8 @@ export const placesData = () => (placesCache ??= markFile('places.json', 'neighb
   if (!buf) placesCache = null
   return buf
 }))
+/** Releases the cached raw `places.json` ArrayBuffer once parsed into JS objects so phones do not pin 2.8 MB forever (#544). */
+export const releasePlacesData = () => { placesCache = null }
 
 /** A square held whole (`?bay=a,b`), from the page server. */
 async function whole(url: string): Promise<ArrayBuffer | null> {

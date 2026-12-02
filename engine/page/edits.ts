@@ -40,6 +40,217 @@ export function stream(edits: readonly Edit[]): Int32Array {
   return out
 }
 
+/**
+ * Streams only the edits (and only the individual runs/boxes within wide-AABB edits) that actually intersect the
+ * requested column box `[x0..x1, y0..y1, z0..z1]` at `lod`, matching `engine/core/src/lib.rs` `make_sector` bit-for-bit
+ * (#544). Eliminates multi-GB worker transfer churn when wide rubble/burn/billboard edits span many untouched columns.
+ */
+export function streamForColumn(
+  edits: readonly Edit[],
+  x0: number,
+  x1: number,
+  y0: number,
+  y1: number,
+  z0: number,
+  z1: number,
+  lod: number,
+): { words: Int32Array<ArrayBuffer>; heights: Int32Array<ArrayBuffer> } {
+  if (!edits.length) return { words: new Int32Array(0), heights: new Int32Array(0) }
+  // Pass 1: classify each edit as skip (0), verbatim (1), filtered runs (2), or filtered boxes (3) and sum output words.
+  const nEdits = edits.length
+  const modes = new Uint8Array(nEdits)
+  const counts = new Int32Array(nEdits)
+  const minYs = new Int32Array(nEdits)
+  const maxYs = new Int32Array(nEdits)
+  let totalWords = 0
+  let keptEdits = 0
+  for (let ei = 0; ei < nEdits; ei++) {
+    const e = edits[ei]
+    const w = e.words
+    const len = w.length
+    const b = e.box
+    if (len === 0 || b[0] >= b[3] || b[4] <= y0 || b[1] >= y1) continue
+    const tag = w[0]
+    if ((tag === 1 || tag === 2) && len >= 2) {
+      const n = w[1]
+      if (n >= 0 && len === 2 + n * 5) {
+        if (n === 0) continue
+        const whole = lod >= 2 && tag !== 2
+        if (b[1] >= y0 && b[4] <= y1 && b[2] >= z0 && b[5] <= z1 && (whole || (b[0] >= x0 && b[3] <= x1))) {
+          modes[ei] = 1
+          minYs[ei] = b[1]
+          maxYs[ei] = b[4]
+          totalWords += len
+          keptEdits++
+          continue
+        }
+        let match = 0
+        let loY = 0x7fffffff
+        let hiY = -0x80000000
+        for (let k = 2; k < len; k += 5) {
+          const ry = w[k + 2]
+          if (ry < y0 || ry >= y1) continue
+          const rz = w[k + 3]
+          if (rz < z0 || rz >= z1) continue
+          if (!whole && (w[k + 1] <= x0 || w[k] >= x1)) continue
+          match++
+          if (ry < loY) loY = ry
+          if (ry + 1 > hiY) hiY = ry + 1
+        }
+        if (match === 0) continue
+        if (match === n) {
+          modes[ei] = 1
+          minYs[ei] = loY
+          maxYs[ei] = hiY
+          totalWords += len
+        } else {
+          modes[ei] = 2
+          counts[ei] = match
+          minYs[ei] = loY
+          maxYs[ei] = hiY
+          totalWords += 2 + match * 5
+        }
+        keptEdits++
+        continue
+      }
+    } else if (tag === 5 && len >= 2) {
+      const n = w[1]
+      if (n >= 0 && len === 2 + n * 7) {
+        if (n === 0) continue
+        if (b[0] >= x0 && b[3] <= x1 && b[1] >= y0 && b[4] <= y1 && b[2] >= z0 && b[5] <= z1) {
+          modes[ei] = 1
+          minYs[ei] = b[1]
+          maxYs[ei] = b[4]
+          totalWords += len
+          keptEdits++
+          continue
+        }
+        let match = 0
+        let loY = 0x7fffffff
+        let hiY = -0x80000000
+        for (let k = 2; k < len; k += 7) {
+          if (w[k + 1] <= x0 || w[k] >= x1 || w[k + 3] <= y0 || w[k + 2] >= y1 || w[k + 5] <= z0 || w[k + 4] >= z1) continue
+          match++
+          if (w[k + 2] < loY) loY = w[k + 2]
+          if (w[k + 3] > hiY) hiY = w[k + 3]
+        }
+        if (match === 0) continue
+        if (match === n) {
+          modes[ei] = 1
+          minYs[ei] = loY
+          maxYs[ei] = hiY
+          totalWords += len
+        } else {
+          modes[ei] = 3
+          counts[ei] = match
+          minYs[ei] = loY
+          maxYs[ei] = hiY
+          totalWords += 2 + match * 7
+        }
+        keptEdits++
+        continue
+      }
+    }
+    // Tag 0 (Ball/Blast), Tag 3/4 (Fine), or multi-tag buffer: pass through verbatim.
+    modes[ei] = 1
+    minYs[ei] = b[1]
+    maxYs[ei] = b[4]
+    totalWords += len
+    keptEdits++
+  }
+  if (keptEdits === 0) return { words: new Int32Array(0), heights: new Int32Array(0) }
+  // Pass 2: pack directly into one exact-sized Int32Array and one heights Int32Array.
+  const out = new Int32Array(totalWords)
+  const heights = new Int32Array(keptEdits * 2)
+  let at = 0
+  let hi = 0
+  for (let ei = 0; ei < nEdits; ei++) {
+    const mode = modes[ei]
+    if (mode === 0) continue
+    heights[hi++] = minYs[ei]
+    heights[hi++] = maxYs[ei]
+    const w = edits[ei].words
+    if (mode === 1) {
+      out.set(w, at)
+      at += w.length
+    } else if (mode === 2) {
+      const tag = w[0]
+      const whole = lod >= 2 && tag !== 2
+      out[at++] = tag
+      out[at++] = counts[ei]
+      for (let k = 2; k < w.length; k += 5) {
+        const ry = w[k + 2]
+        if (ry < y0 || ry >= y1) continue
+        const rz = w[k + 3]
+        if (rz < z0 || rz >= z1) continue
+        if (!whole && (w[k + 1] <= x0 || w[k] >= x1)) continue
+        out[at++] = w[k]
+        out[at++] = w[k + 1]
+        out[at++] = ry
+        out[at++] = rz
+        out[at++] = w[k + 4]
+      }
+    } else {
+      out[at++] = 5
+      out[at++] = counts[ei]
+      for (let k = 2; k < w.length; k += 7) {
+        if (w[k + 1] <= x0 || w[k] >= x1 || w[k + 3] <= y0 || w[k + 2] >= y1 || w[k + 5] <= z0 || w[k + 4] >= z1) continue
+        out[at++] = w[k]
+        out[at++] = w[k + 1]
+        out[at++] = w[k + 2]
+        out[at++] = w[k + 3]
+        out[at++] = w[k + 4]
+        out[at++] = w[k + 5]
+        out[at++] = w[k + 6]
+      }
+    }
+  }
+  return { words: out, heights }
+}
+
+/**
+ * Splits a wide-AABB pure-removal (`kind === 0`) `runs` edit (e.g. distant active fires burning in the same tick)
+ * into spatially tight tile-bucketed `Edit`s so untouched intervening columns, sun tiles, and far-model tiles are
+ * never dirtied (#544). Since every run writes kind 0, buckets are strictly commutative and bit-exact.
+ */
+export function splitWideRemovals(
+  runs: Int32Array,
+  box: readonly [number, number, number, number, number, number],
+  cellSize = 128,
+  maxSpan = 256,
+): Edit[] {
+  if ((box[3] - box[0] <= maxSpan && box[5] - box[2] <= maxSpan) || runs.length < 10) {
+    return [rows(runs, box)]
+  }
+  for (let i = 4; i < runs.length; i += 5) {
+    if (runs[i] !== 0) return [rows(runs, box)]
+  }
+  const buckets = new Map<string, { runs: number[]; box: [number, number, number, number, number, number] }>()
+  for (let i = 0; i < runs.length; i += 5) {
+    const x0 = runs[i], x1 = runs[i + 1], y = runs[i + 2], z = runs[i + 3]
+    const key = `${Math.floor(x0 / cellSize)}_${Math.floor(z / cellSize)}`
+    let b = buckets.get(key)
+    if (!b) {
+      b = { runs: [], box: [x0, y, z, x1, y + 1, z + 1] }
+      buckets.set(key, b)
+    } else {
+      const bb = b.box
+      if (x0 < bb[0]) bb[0] = x0
+      if (y < bb[1]) bb[1] = y
+      if (z < bb[2]) bb[2] = z
+      if (x1 > bb[3]) bb[3] = x1
+      if (y + 1 > bb[4]) bb[4] = y + 1
+      if (z + 1 > bb[5]) bb[5] = z + 1
+    }
+    b.runs.push(x0, x1, y, z, 0)
+  }
+  const out: Edit[] = []
+  for (const b of buckets.values()) {
+    out.push(rows(Int32Array.from(b.runs), b.box))
+  }
+  return out
+}
+
 /** Axis-aligned 3D boxes of cells set or emptied (`x0, x1, y0, y1, z0, z1, kind` each; wire tag `5`). */
 export function boxes(data: Int32Array, box: readonly [number, number, number, number, number, number]): Edit {
   const words = new Int32Array(2 + data.length)

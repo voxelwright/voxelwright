@@ -4,7 +4,7 @@
 // motor does the rest. A thing's motor and its control scheme are data, so a model can write
 // them with the thing; nothing here is run.
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
-import { BUDGET } from './bay.ts'
+import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
 import { VehicleDeformation, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
@@ -781,6 +781,7 @@ export function living(o: {
   interface Worn { piece: Piece; kinds: Uint16Array; size: [number, number, number]; low: [number, number, number]; per: number; glass: Int16Array }
   /** Where a look's glass cells are (kind 11), three numbers a cell. Cached per array so waking cars skip rescanning millions of cells. */
   const EMPTY_GLASS = new Int16Array(0)
+  const EMPTY_FINE_CELLS = new Uint16Array(0)
   const glassCache = new WeakMap<Uint16Array, Int16Array>()
   const filledCache = new WeakMap<Uint16Array, number>()
   const carvedCache = new WeakMap<Uint16Array, ReturnType<typeof carveWheelWells>>()
@@ -867,6 +868,17 @@ export function living(o: {
     if (queued) {
       pendingDents.delete(thing)
       for (const q of queued) applyDent(thing, q.at, q.normal, q.speed, q.push, q.pose)
+    }
+    // On phones, solo ambient cars keep carved skins on `looks`/`piece.skin` and only need box metadata on
+    // `thing.fine`, so drop the duplicate uncarved `Uint16Array` reference right after `wear()` (#544).
+    if (!o.world && DEVICE === 'phone' && thing.ambient && thing.fine?.length) {
+      thing.fine = thing.fine.map((f) => ({
+        size: f.size,
+        per: f.per,
+        low: f.low,
+        cells: EMPTY_FINE_CELLS,
+        ...(f.detail !== undefined ? { detail: f.detail } : {}),
+      }))
     }
   }
   const unwear = (thing: Thing, keepPrimaryDent = false) => {

@@ -5,8 +5,9 @@
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { BUDGETS } from '../page/bay.ts'
-import { ball, boxes, rows, stream } from '../page/edits.ts'
+import { BUDGETS, releasePlacesData } from '../page/bay.ts'
+import { ball, boxes, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
+import { sortFaces } from '../page/pieces.ts'
 import { wasmView } from '../page/wasm.ts'
 
 const failures = []
@@ -933,6 +934,111 @@ await check('#544i: mover.ts phone { bay } bounds L0 request to <= 4 tiles (neve
     `superseded intermediate { bay } (5_1) must be coalesced away (all=${JSON.stringify(res.allL0)})`)
   assert.ok(res.allL0.some((k) => k.startsWith('9_')),
     `final { bay } (9_1) must survive { forget: true } and run once batch 1 completes (all=${JSON.stringify(res.allL0)})`)
+})
+
+// ── 14. #544j: streamForColumn & splitWideRemovals bound worker edit transfers bit-exact with core.wasm ─
+await check('#544j: streamForColumn & splitWideRemovals bound World.send() edit transfers bit-exact with make_sector', async () => {
+  const wasmBytes = readFileSync(new URL('../page/core.wasm', import.meta.url))
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {})
+  const core = instance.exports
+
+  // Wide-AABB Runs edit spanning two distant clusters (x=10..18, z=10..14 and x=580..588, z=580..584)
+  // with 2,000 runs total (~40 KB), overlapping ~100 L0 columns in its union box.
+  const runsList = []
+  for (let i = 0; i < 1000; i++) {
+    runsList.push(10, 18, 4 + (i % 16), 10 + (Math.floor(i / 16) % 16), 2)
+  }
+  for (let i = 0; i < 1000; i++) {
+    runsList.push(580, 588, 4 + (i % 16), 580 + (Math.floor(i / 16) % 16), 3)
+  }
+  const wideRuns = rows(Int32Array.from(runsList), [10, 4, 10, 588, 20, 584])
+  const wideBoxes = boxes(Int32Array.of(10, 18, 4, 12, 10, 16, 0, 580, 588, 4, 12, 580, 586, 0), [10, 4, 10, 588, 12, 586])
+  const crater = ball(14, 8, 12, 4, 0)
+  const allEdits = [crater, wideRuns, wideBoxes]
+
+  // Verify bit-exact parity against core.wasm make_sector at lod=0 (touched & untouched columns) and lod=2 (whole=true).
+  const runMake = (words, sx, sy, sz, lod) => {
+    const ptr = core.edits_room(words.length)
+    if (words.length) wasmView(Int32Array, core.memory, ptr, words.length).set(words)
+    const n = core.make_sector(sx, sy, sz, lod)
+    return n > 0 ? wasmView(Uint32Array, core.memory, core.tree_words(), n).slice() : new Uint32Array(0)
+  }
+  const fullStream = stream(allEdits)
+  for (const [sx, sy, sz, lod] of [[0, 0, 0, 0], [4, 0, 4, 0], [9, 0, 9, 0], [0, 0, 0, 2], [2, 0, 2, 2]]) {
+    const size = 64 << lod
+    const { words: colWords } = streamForColumn(allEdits, sx * size, (sx + 1) * size, sy * size, (sy + 1) * size, sz * size, (sz + 1) * size, lod)
+    const refTree = runMake(fullStream, sx, sy, sz, lod)
+    const colTree = runMake(colWords, sx, sy, sz, lod)
+    assert.deepEqual(colTree, refTree, `streamForColumn must be bit-exact with make_sector at (${sx},${sy},${sz}) lod=${lod}`)
+  }
+
+  // Verify World.send() on a 8x8 L0 grid transfers 0 edit bytes for untouched columns covered by wideRuns's union box.
+  await withMockWorld({ grid: [8, 4, 8], levels: 1, poolWords: 65_536, workers: 1 }, async ({ world, workers }) => {
+    world.edit(wideRuns)
+    let sentEditBytes = 0
+    let zeroEditAsks = 0
+    let totalAsks = 0
+    world.update([256, 32, 256])
+    for (let step = 0; step < 80; step++) {
+      const w = workers[0]
+      if (!w.sent.length) break
+      const batch = w.sent.splice(0)
+      for (const ask of batch) {
+        totalAsks++
+        sentEditBytes += ask.edits.byteLength
+        if (ask.edits.byteLength === 0) zeroEditAsks++
+        w.onmessage?.({ data: { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes: new Uint32Array(ask.y1 - ask.y0 + 1), words: new Uint32Array(0), ms: 0.1, refused: 0 } })
+      }
+      world.update([256, 32, 256])
+    }
+    const naiveBytes = totalAsks * wideRuns.words.byteLength
+    assert.ok(totalAsks >= 25 && zeroEditAsks >= 20, `untouched columns under wide union box must send 0 edit bytes (zero=${zeroEditAsks}/${totalAsks})`)
+    assert.ok(sentEditBytes * 10 < naiveBytes, `column-filtered edit bytes (${sentEditBytes}) must be >10x smaller than unfiltered (${naiveBytes})`)
+  })
+
+  // Verify splitWideRemovals splits city-spanning kind=0 burn runs into tight buckets, while leaving non-zero runs intact.
+  const burnRuns = Int32Array.of(
+    10, 14, 5, 10, 0,
+    12, 16, 6, 12, 0,
+    900, 904, 5, 900, 0,
+    902, 906, 6, 902, 0,
+  )
+  const split = splitWideRemovals(burnRuns, [10, 5, 10, 906, 7, 903])
+  assert.equal(split.length, 2, `distant kind=0 fires must split into 2 tight edits (got ${split.length})`)
+  assert.ok(split.every((e) => e.box[3] - e.box[0] < 64 && e.box[5] - e.box[2] < 64), 'each split removal bucket has a tight AABB')
+  const mixedRuns = Int32Array.of(10, 14, 5, 10, 0, 900, 904, 5, 900, 2)
+  const unsplit = splitWideRemovals(mixedRuns, [10, 5, 10, 904, 6, 901])
+  assert.equal(unsplit.length, 1, 'mixed non-zero runs must stay unsplit to preserve exact ordering')
+})
+
+// ── 15. #544k: pieces.ts sortFaces bounded scratch reuse (zero stale smooth words) & bay.ts releasePlacesData ─
+await check('#544k: pieces.ts sortFaces reuses scratch without stale smooth words and bay.ts releases placesCache', async () => {
+  let wordsAlloc = 0
+  let wordsBuf = new Uint32Array(0)
+  const scratch = {
+    words(need) {
+      if (need > wordsBuf.length) { wordsBuf = new Uint32Array(Math.max(4096, need)); wordsAlloc++ }
+      return wordsBuf
+    },
+    mask(need) { return new Uint8Array(need) },
+  }
+  const smoothBorn = {
+    id: 1, cells: 4, low: [0, 0, 0], size: [4, 4, 4], com: [2, 2, 2],
+    faces: Uint32Array.of(0, (2 << 16) | 1, 1, (2 << 16) | 1),
+    smooth: Uint32Array.of(0xdead0001, 0xdead0002, 0xdead0003, 0xdead0004, 0xbeef0001, 0xbeef0002, 0xbeef0003, 0xbeef0004),
+  }
+  const r1 = sortFaces(smoothBorn, undefined, [], scratch)
+  assert.equal(r1.sorted[2], 0xdead0001, 'smooth words copied into scratch')
+  const plainBorn = {
+    id: 2, cells: 4, low: [0, 0, 0], size: [4, 4, 4], com: [2, 2, 2],
+    faces: Uint32Array.of(0, (3 << 16) | 1, 1, (3 << 16) | 1),
+  }
+  const r2 = sortFaces(plainBorn, undefined, [], scratch)
+  assert.equal(wordsAlloc, 1, 'second upload reuses existing scratch buffer with 0 new allocations')
+  assert.equal(r2.sorted[2] | r2.sorted[3] | r2.sorted[4] | r2.sorted[5] | r2.sorted[8] | r2.sorted[9] | r2.sorted[10] | r2.sorted[11], 0,
+    'non-smooth upload into reused scratch must zero smooth words 2..5')
+  assert.equal(typeof releasePlacesData, 'function', 'bay.ts exports releasePlacesData to free raw places.json buffer')
+  assert.equal(BUDGETS.phone.packCache, 8, 'phone packCache allows 8 small packs within 16 MiB packBytes cap')
 })
 
 if (failures.length) {
