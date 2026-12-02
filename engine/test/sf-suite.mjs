@@ -11,32 +11,51 @@
 //
 //   npm run sf [-- --changed [--base <ref>] [--list]] [-- --only sf-drive,sf-chaos,sf-webkit,sf-scenarios] [-- <test/sf.mjs's own flags>]
 import { spawnSync } from 'node:child_process'
-import { arg, has, here } from './kit.mjs'
+import { arg, has, here, parseOnly } from './kit.mjs'
 import { pick } from './changed.mjs'
 
-const passed = process.argv.slice(2).filter((a, i, all) => a !== '--changed' && a !== '--list' && a !== '--base' && all[i - 1] !== '--base' && a !== '--only' && all[i - 1] !== '--only')
-let run = ['sf', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-loader']
-const only = arg('only', '')
+const passed = process.argv.slice(2).filter((a, i, all) =>
+  a !== '--changed' && a !== '--list' &&
+  a !== '--base' && !a.startsWith('--base=') && all[i - 1] !== '--base' &&
+  a !== '--only' && !a.startsWith('--only=') && all[i - 1] !== '--only'
+)
+/** [step name, test/<script>.mjs basename] pairs so `--changed` matches edits to soak/scenario scripts too. */
+const STEPS = [
+  ['sf', 'sf'],
+  ['sf-look', 'sf-look'],
+  ['sf-memory', 'stress-memory'],
+  ['sf-webkit', 'webkit-footprint'],
+  ['sf-drive', 'drive-soak'],
+  ['sf-chaos', 'chaos-soak'],
+  ['sf-scenarios', 'scenarios'],
+  ['sf-loader', 'sf-loader'],
+]
+let selected = [...STEPS]
+const only = parseOnly(STEPS.map(([name]) => name), has('only'), arg('only', null))
 if (only) {
-  const wanted = new Set(only.split(',').map((s) => s.trim()).filter(Boolean))
-  run = run.filter((n) => wanted.has(n))
+  const wanted = new Set(only)
+  selected = selected.filter(([name]) => wanted.has(name))
 }
+let run = selected.map(([name]) => name)
 if (has('changed')) {
-  const p = pick(run, arg('base', 'origin/main'))
+  const p = pick(selected, arg('base', 'origin/main'))
   const closer = p.elsewhere.filter((n) => /^sf-/.test(n))
   if (closer.length) console.log(`--changed: it concerns ${closer.map((n) => `test/${n}.mjs`).join(', ')} too, which npm run sf does not run`)
   run = p.run
 }
 if (has('list')) { console.log(`${has('changed') ? '' : 'all: '}${run.join(', ') || 'nothing'}`); process.exit(0) }
-if (!run.length) { console.log('nothing to run'); process.exit(0) }
+if (!run.length) {
+  console.error('FAILED: nothing to run (0 SF steps selected; a run that ran nothing is not a pass). Use --list to inspect --changed or run steps by name with --only.')
+  process.exit(1)
+}
 const node = (script, args) => spawnSync(process.execPath, [script, ...args], { cwd: here, stdio: 'inherit' }).status ?? 1
-const distArgs = passed.includes('--dist') ? ['--dist', passed[passed.indexOf('--dist') + 1]] : []
-const headedArgs = passed.includes('--headed') ? ['--headed'] : []
+const distVal = arg('dist', null)
+const distArgs = distVal ? ['--dist', distVal] : []
+const headedArgs = has('headed') ? ['--headed'] : []
 if (run.includes('sf') && node('test/sf.mjs', passed) !== 0) process.exit(1)
-// The look, on the folder test/sf.mjs has just built (dist-sf, the one sf-look reads); it builds its
-// own where test/sf.mjs did not run or built another (`--dist`).
-const built = (run.includes('sf') || passed.includes('--no-build')) && !passed.includes('--dist')
-if (run.includes('sf-look') && node('test/sf-look.mjs', [...(built ? ['--no-build'] : []), '--only', 'look', ...headedArgs]) !== 0) process.exit(1)
+// The look, on the folder test/sf.mjs has just built (or `--dist`), rebuilding only when test/sf.mjs did not run.
+const built = run.includes('sf') || has('no-build')
+if (run.includes('sf-look') && node('test/sf-look.mjs', [...(built ? ['--no-build'] : []), ...distArgs, '--only', 'look', ...headedArgs]) !== 0) process.exit(1)
 // What it holds in memory while it is played hard on a phone (#255, test/stress-memory.mjs `--guard`), on the same folder.
 if (run.includes('sf-memory') && node('test/stress-memory.mjs', ['--guard', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 // What the phone's tab holds as jetsam counts it (#255, test/webkit-footprint.mjs `--guard`), in this Mac's WebKit, on the same folder.
@@ -47,4 +66,4 @@ if (run.includes('sf-drive') && node('test/drive-soak.mjs', ['--guard', '--minut
 if (run.includes('sf-chaos') && node('test/chaos-soak.mjs', ['--guard', '--seeds', '3', '--minutes', '4', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 // Pre-seeded downtown SF worst-case scenarios (#255): pile-ups, blasted high-rises, rain night, freeway chain, settings mid-chaos, streaming dash, tower collapse.
 if (run.includes('sf-scenarios') && node('test/scenarios.mjs', ['--all', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
-if (run.includes('sf-loader')) process.exit(node('test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...headedArgs]))
+if (run.includes('sf-loader')) process.exit(node('test/sf-loader.mjs', [...(built || run.includes('sf-look') ? ['--no-build'] : []), ...distArgs, ...headedArgs]))
