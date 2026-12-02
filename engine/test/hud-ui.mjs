@@ -162,13 +162,50 @@ try {
   await lp.goto(`${server.url}/__loader__?stall=1200`)
   const quietAtFirst = await lp.evaluate(() => document.querySelector('#loading .slow')?.hidden)
   await lp.waitForTimeout(2600)
-  const stalled = await lp.evaluate(() => { const s = document.querySelector('#loading .slow'); return { hidden: s?.hidden, text: s?.textContent ?? '', reload: !!s?.querySelector('button') } })
+  const stalled = await lp.evaluate(() => { const s = document.querySelector('#loading .slow'); return { hidden: s?.hidden, text: s?.textContent ?? '', reload: !!s?.querySelector('button'), font: getComputedStyle(s.querySelector('span')).fontFamily } })
+  check(/system-ui/.test(stalled.font), `the stalled loader's words are in the loader's own type, not the browser's serif (${stalled.font.slice(0, 40)})`)
   await lp.evaluate(() => globalThis.villageLoading.progress(0.5))
   const moving = await lp.evaluate(() => document.querySelector('#loading .slow')?.hidden)
   check(quietAtFirst === true && stalled.hidden === false && stalled.reload && /Still going/.test(stalled.text) && moving === true, `a loader with no progress for a while says so and offers Reload ("${stalled.text}"), and goes quiet again once it moves (${moving})`)
   const anim = await lp.evaluate(() => { const c = document.createElement('dialog'); c.className = 'vw-fail'; document.body.append(c); c.showModal(); return getComputedStyle(c).animationName })
   check(anim === 'none', `with reduced motion the fail card does not slide in (animation ${anim})`)
   await lctx.close()
+  // ── Small overlays (#383, #384): Credits has a Close key; the phone put away by ↓ gives the mouse look back ──
+  const op = await open({ viewport: { width: 1280, height: 720 } })
+  const overlays = await op.evaluate(async () => {
+    const { firstView } = await import('/page/first.ts')
+    const { createPhone } = await import('/page/phone.ts')
+    firstView(true)
+    const pop = document.getElementById('first-credits')
+    pop.showPopover()
+    const close = pop.querySelector('button.credits-close')
+    close?.click()
+    const credits = { close: !!close, label: close?.textContent ?? '', open: pop.matches(':popover-open') }
+    // A picture that held the pointer as the phone opened (headless Chrome grants no lock: it is said to be held).
+    const canvas = document.getElementById('c')
+    let locked = true, asked = 0
+    Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => (locked ? canvas : null) })
+    document.exitPointerLock = () => { locked = false }
+    canvas.requestPointerLock = () => { asked++; locked = true; return Promise.resolve() }
+    createPhone({ hud: window.__over, input: window.__controls, hour: () => 12, engaged: () => true, driving: () => false, blocked: () => false })
+    const key = (code) => dispatchEvent(new KeyboardEvent('keydown', { code, key: code, bubbles: true }))
+    key('ArrowUp'); const opened = document.documentElement.classList.contains('phone-open') && !locked
+    key('ArrowDown'); const byDown = { closed: !document.documentElement.classList.contains('phone-open'), asked }
+    key('ArrowUp'); key('Escape'); const byEscape = asked - byDown.asked
+    return { credits, opened, byDown, byEscape }
+  })
+  check(overlays.credits.close && !overlays.credits.open, `Credits has a ${overlays.credits.label || 'missing'} key, and it puts them away (open ${overlays.credits.open})`)
+  check(overlays.opened && overlays.byDown.closed && overlays.byDown.asked === 1 && overlays.byEscape === 0, `the phone opened lets the pointer go; put away by ↓ the picture asks for it back (${overlays.byDown.asked}), by Escape it does not (${overlays.byEscape}: a browser refuses it then)`)
+  await op.close()
+
+  // On a phone the stalled loader's card keeps its margin on the right too.
+  const lphone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })).newPage()
+  await lphone.route('**/__loader__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>${loader}</body></html>` }))
+  await lphone.goto(`${server.url}/__loader__?stall=500`)
+  await lphone.waitForTimeout(1800)
+  const right = await lphone.evaluate(() => Math.round(innerWidth - document.querySelector('#loading .card').getBoundingClientRect().right))
+  check(right >= 16, `on a phone the stalled loader's card ends ${right} px from the right edge (16 or more)`)
+  await lphone.context().close()
 
   check(errors.length === 0, `no page errors (${errors.join('; ')})`)
 } finally {
