@@ -323,7 +323,7 @@ try {
     const lamps = [-22, 20].flatMap((i) => [-7, 7].map((j) => atCar(i, j, 9)))
     const fov = mode === 'day' ? 57 : 51, tan = Math.tan(fov * Math.PI / 360)
     let best = null
-    for (const radius of (mode === 'day' ? [82, 92, 103, 115] : [65, 75, 85, 96, 108])) {
+    for (const radius of (mode === 'day' ? [82, 92, 103, 115] : [65, 75, 85, 96, 108, 122])) {
       for (const angle of [0.7, -0.7, 0.9, -0.9, 1.1, -1.1, 1.35, -1.35, 1.6, -1.6, 1.85, -1.85, 2.1, -2.1, 2.4, -2.4]) {
         const x = st.x + Math.cos(st.heading + angle) * radius, z = st.z + Math.sin(st.heading + angle) * radius
         const y = e.feet(Math.round(x), Math.round(z)) + 18, eye = [x, y, z]
