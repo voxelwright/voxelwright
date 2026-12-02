@@ -669,6 +669,8 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
     globalThis.matchMedia = origMatchMedia
     if (globalThis.document) globalThis.document.documentElement = origDocEl
   }
+}
+
 console.log('12. Stunts: a car with no wheel down that lies on its hull is not airborne (#333)')
 {
   const eng = createStuntEngine({ storage: null })
