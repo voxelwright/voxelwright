@@ -5,6 +5,7 @@
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
+import { wasmView } from './wasm.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -68,6 +69,8 @@ let tries = 3, wait = 1000, fetchTimeout = 12_000
 export const setFetchTimeout = (ms: number) => { fetchTimeout = ms }
 /** Told that a core has taken a tile, by where it starts and how wide it is (the world's process has its solver make again what it kept of the cells there). */
 let taken: (core: object, x0: number, z0: number, size: number) => void = () => {}
+/** Registers a callback invoked when a core ingests a streamed Bay tile (`ground`), so callers (e.g. `mover.ts`) can regrow cached cells there (#398). */
+export function setTaken(fn: (core: object, x0: number, z0: number, size: number) => void): void { taken = fn }
 /** Where tiles that did not come are not asked for again until a while has passed (the world's process, `hold`): by `level/key`, until when (Infinity: still on its way after it was given up on). */
 const resting = new Map<string, number>()
 /** How long each tile that did not come rests next time: doubled each time it fails again, up to a minute. */
@@ -731,9 +734,9 @@ export async function prepare<T>(instance: object): Promise<T> {
   // Which squares the road's marks cover (#450, sf/marks.mjs): there the bake's own paint is not drawn. The marks
   // themselves come later, for the march alone (`marks`).
   const [lines, kerbs, bridges] = await Promise.all([markedSquares(), surveyedKerbs(), surveyedBridges()])
-  if (lines) { const at = core.bay_room(lines.byteLength); new Uint8Array(core.memory.buffer, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
-  if (kerbs && core.bay_kerbs) { const at = core.bay_room(kerbs.byteLength); new Uint8Array(core.memory.buffer, at, kerbs.byteLength).set(new Uint8Array(kerbs)); if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read') }
-  if (bridges && core.bay_bridges) { const at = core.bay_room(bridges.byteLength); new Uint8Array(core.memory.buffer, at, bridges.byteLength).set(new Uint8Array(bridges)); if (core.bay_bridges() < 0) throw new Error('bridges this core does not read') }
+  if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
+  if (kerbs && core.bay_kerbs) { const at = core.bay_room(kerbs.byteLength); wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs)); if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read') }
+  if (bridges && core.bay_bridges) { const at = core.bay_room(bridges.byteLength); wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges)); if (core.bay_bridges() < 0) throw new Error('bridges this core does not read') }
   for (const name of SQUARES) await take(core, await whole(`${BASE}${name}.bay`))
   return core as unknown as T
 }
@@ -837,7 +840,7 @@ function take(core: Core, body: ArrayBuffer | null): boolean {
   const bytes = new Uint8Array(body)
   // The core's memory moves when it grows: ask for the room first, then look at the memory.
   const at = core.bay_room(bytes.length)
-  new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes)
+  wasmView(Uint8Array, core.memory, at, bytes.length).set(bytes)
   if (core.bay_load() < 0) throw new Error('a tile this core does not read')
   return true
 }
@@ -934,10 +937,14 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
       let fetchedOk = false
       entry.came = body.then(async (b) => {
         fetchedOk = true
-        if (mine!.get(key) !== entry) return false
+        if (mine!.get(key) !== entry) {
+          if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
+          return false
+        }
         const pace = owns && level === 0 && mine!.size > 4
         const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry)
         if (mine!.get(key) !== entry) {
+          if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
           if (took && !mine!.has(key)) (core as Core).bay_drop(entry.x0, entry.z0, gstep)
           return false
         }
@@ -987,9 +994,10 @@ const spare = (core: object, mine: Map<string, Held>) => { const keys = own.get(
  * let go, it is dropped from the core as it comes, and no newer ask of the same tile can have taken it meanwhile.
  */
 const free = (core: object, key: string, t: Held) => !t.waiters && !own.get(core)?.has(key)
-/** Evicts a tile from `mine` and drops its WASM pack synchronously if ready, or deferred only if no newer entry reloaded `key` (#330). */
+/** Evicts a tile from `mine` and drops its WASM pack synchronously if ready, or deferred only if no newer entry reloaded `key` (#330, #398). */
 const evict = (core: object, mine: Map<string, Held>, key: string, t: Held, gstep: number) => {
   mine.delete(key)
+  if (resting.get(key) === Infinity) resting.delete(key)
   if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, gstep) }
   else void t.came.then((took) => { if (took && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, gstep) })
 }

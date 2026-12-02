@@ -8,6 +8,8 @@
 // so `sf/build.mjs` browser bundling stays free of Node imports). When `core.wasm` is not available, every helper
 // returns `null` so callers fall back cleanly to their TypeScript implementations.
 
+import { wasmView } from './wasm.ts'
+
 export interface FineCore {
   memory: WebAssembly.Memory
   fine_cells_room(n: number): number
@@ -146,30 +148,30 @@ const unpackSize = (packed: number): [number, number, number] => [packed & 1023,
 
 function writeCells(c: FineCore, cells: ArrayLike<number>, n: number): void {
   const ptr = c.fine_cells_room(n)
-  const view = new Uint16Array(c.memory.buffer, ptr, n)
+  const view = wasmView(Uint16Array, c.memory, ptr, n)
   if (cells instanceof Uint16Array && cells.length >= n) view.set(cells.length === n ? cells : cells.subarray(0, n))
   else for (let i = 0; i < n; i++) view[i] = cells[i]
 }
 
 function writeAscii(c: FineCore, text: string): void {
   const ptr = c.fine_bytes_room(text.length)
-  const dst = new Uint8Array(c.memory.buffer, ptr, text.length)
+  const dst = wasmView(Uint8Array, c.memory, ptr, text.length)
   for (let i = 0; i < text.length; i++) dst[i] = text.charCodeAt(i)
 }
 
 function readEncodedRuns(c: FineCore, b64Len: number): { palette: number[]; runs: string } {
   const palLen = c.fine_palette_len()
-  const palView = new Uint16Array(c.memory.buffer, c.fine_palette_ptr(), palLen)
+  const palView = wasmView(Uint16Array, c.memory, c.fine_palette_ptr(), palLen)
   const palette = new Array<number>(palLen)
   for (let i = 0; i < palLen; i++) palette[i] = palView[i]
-  const bytesView = new Uint8Array(c.memory.buffer, c.fine_bytes_ptr(), b64Len)
+  const bytesView = wasmView(Uint8Array, c.memory, c.fine_bytes_ptr(), b64Len)
   const runs = asciiDecoder.decode(bytesView)
   return { palette, runs }
 }
 
 function writeCoupeParams(c: FineCore, o: FineCoupeParams): void {
   const ptr = c.fine_params_room(13)
-  new Float64Array(c.memory.buffer, ptr, 13).set([
+  wasmView(Float64Array, c.memory, ptr, 13).set([
     o.L, o.H, o.W, o.per, o.wheels[0], o.wheels[1], o.wheelY, o.wheelR, o.tyreW, o.eye[0], o.eye[1], o.eye[2], o.paint,
   ])
 }
@@ -177,7 +179,7 @@ function writeCoupeParams(c: FineCore, o: FineCoupeParams): void {
 function writeOjaiParams(c: FineCore, o: FineOjaiParams): void {
   const s = o.spec, l = o.livery
   const ptr = c.fine_params_room(16)
-  new Float64Array(c.memory.buffer, ptr, 16).set([
+  wasmView(Float64Array, c.memory, ptr, 16).set([
     s.L, s.H, s.W, s.per, s.wheels[0], s.wheels[1], s.wheelY, s.wheelR, s.tyreW,
     s.domeOffset[0], s.domeOffset[1],
     l.body, l.roof, l.accent, l.text, l.trim,
@@ -191,7 +193,7 @@ export function wasmFaces(cells: Uint16Array, [w, h, d]: readonly [number, numbe
   const n = w * h * d
   writeCells(c, cells, n)
   const count = c.fine_faces(w, h, d)
-  return new Uint32Array(c.memory.buffer, c.fine_faces_ptr(), count * 2).slice()
+  return wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
 }
 
 export function wasmFacesWithSmooth(cells: Uint16Array, [w, h, d]: readonly [number, number, number], reach = 5): { faces: Uint32Array<ArrayBuffer>; smooth: Uint32Array<ArrayBuffer>; filled: number } | null {
@@ -200,8 +202,8 @@ export function wasmFacesWithSmooth(cells: Uint16Array, [w, h, d]: readonly [num
   const n = w * h * d
   writeCells(c, cells, n)
   const count = c.fine_faces_smooth(w, h, d, reach)
-  const faces = new Uint32Array(c.memory.buffer, c.fine_faces_ptr(), count * 2).slice()
-  const smooth = new Uint32Array(c.memory.buffer, c.fine_smooth_ptr(), count * 4).slice()
+  const faces = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
+  const smooth = wasmView(Uint32Array, c.memory, c.fine_smooth_ptr(), count * 4).slice()
   return { faces, smooth, filled: c.fine_filled() }
 }
 
@@ -210,11 +212,11 @@ export function wasmUnrun(runs: string, n: number, kinds: readonly number[]): Ui
   if (!c) return null
   writeAscii(c, runs)
   const pPtr = c.fine_palette_room(kinds.length)
-  const pView = new Uint16Array(c.memory.buffer, pPtr, kinds.length)
+  const pView = wasmView(Uint16Array, c.memory, pPtr, kinds.length)
   for (let i = 0; i < kinds.length; i++) pView[i] = kinds[i]
   const filled = c.fine_unrun_b64(n)
   if (filled < 0) throw new Error('the runs do not fit the size and the palette')
-  return new Uint16Array(c.memory.buffer, c.fine_cells_ptr(), n).slice()
+  return wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), n).slice()
 }
 
 /** Worker fast-path: decodes base64 RLE directly inside Wasm and meshes faces (square or smooth) with zero intermediate copies. */
@@ -224,18 +226,18 @@ export function wasmUnrunAndFaces(runs: string, [w, h, d]: readonly [number, num
   const n = w * h * d
   writeAscii(c, runs)
   const pPtr = c.fine_palette_room(kinds.length)
-  const pView = new Uint16Array(c.memory.buffer, pPtr, kinds.length)
+  const pView = wasmView(Uint16Array, c.memory, pPtr, kinds.length)
   for (let i = 0; i < kinds.length; i++) pView[i] = kinds[i]
   const filled = c.fine_unrun_b64(n)
   if (filled < 0) throw new Error('the runs do not fit the size and the palette')
   if (reach) {
     const count = c.fine_faces_smooth(w, h, d, reach)
-    const faces = new Uint32Array(c.memory.buffer, c.fine_faces_ptr(), count * 2).slice()
-    const smooth = new Uint32Array(c.memory.buffer, c.fine_smooth_ptr(), count * 4).slice()
+    const faces = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
+    const smooth = wasmView(Uint32Array, c.memory, c.fine_smooth_ptr(), count * 4).slice()
     return { faces, smooth, filled: c.fine_filled() }
   }
   const count = c.fine_faces(w, h, d)
-  const faces = new Uint32Array(c.memory.buffer, c.fine_faces_ptr(), count * 2).slice()
+  const faces = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
   return { faces, filled: c.fine_filled() }
 }
 
@@ -253,7 +255,7 @@ export function wasmCoarser(kinds: ArrayLike<number>, [w, h, d]: readonly [numbe
   writeCells(c, kinds, w * h * d)
   const packed = c.fine_coarser(w, h, d, by)
   const size = unpackSize(packed)
-  const out = new Uint16Array(c.memory.buffer, c.fine_out_cells_ptr(), size[0] * size[1] * size[2]).slice()
+  const out = wasmView(Uint16Array, c.memory, c.fine_out_cells_ptr(), size[0] * size[1] * size[2]).slice()
   return { kinds: out, size }
 }
 
@@ -264,7 +266,7 @@ export function wasmSculptCoupe(o: FineCoupeParams): { cells: Uint16Array<ArrayB
   const packed = c.fine_sculpt_coupe()
   if (!packed) return null
   const size = unpackSize(packed)
-  const cells = new Uint16Array(c.memory.buffer, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
+  const cells = wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
   return { cells, size }
 }
 
@@ -284,13 +286,13 @@ export function wasmSculptCoupeBundle(o: FineCoupeParams, coarserBy: number, rea
   const packed = c.fine_sculpt_coupe()
   if (!packed) return null
   const size = unpackSize(packed)
-  const cells = new Uint16Array(c.memory.buffer, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
+  const cells = wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
   const cPacked = c.fine_coarser(size[0], size[1], size[2], coarserBy)
   const coarseSize = unpackSize(cPacked)
-  const coarseKinds = new Uint16Array(c.memory.buffer, c.fine_out_cells_ptr(), coarseSize[0] * coarseSize[1] * coarseSize[2]).slice()
+  const coarseKinds = wasmView(Uint16Array, c.memory, c.fine_out_cells_ptr(), coarseSize[0] * coarseSize[1] * coarseSize[2]).slice()
   const count = c.fine_faces_smooth(size[0], size[1], size[2], reach)
-  const faces = new Uint32Array(c.memory.buffer, c.fine_faces_ptr(), count * 2).slice()
-  const smooth = new Uint32Array(c.memory.buffer, c.fine_smooth_ptr(), count * 4).slice()
+  const faces = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
+  const smooth = wasmView(Uint32Array, c.memory, c.fine_smooth_ptr(), count * 4).slice()
   return { cells, size, coarseKinds, coarseSize, faces, smooth, filled: c.fine_filled() }
 }
 
@@ -300,7 +302,7 @@ export function wasmSculptKart(paint: number, per = 4): { cells: Uint16Array<Arr
   const packed = c.fine_sculpt_kart(paint, per)
   if (!packed) return null
   const size = unpackSize(packed)
-  const cells = new Uint16Array(c.memory.buffer, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
+  const cells = wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
   return { cells, size }
 }
 
@@ -311,7 +313,7 @@ export function wasmSculptOjai(o: FineOjaiParams): { cells: Uint16Array<ArrayBuf
   const packed = c.fine_sculpt_ojai()
   if (!packed) return null
   const size = unpackSize(packed)
-  const cells = new Uint16Array(c.memory.buffer, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
+  const cells = wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
   return { cells, size }
 }
 
