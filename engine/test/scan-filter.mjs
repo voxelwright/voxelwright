@@ -587,8 +587,8 @@ try {
     setItem: (k, v) => { memStore2.set(k, String(v)) },
     removeItem: (k) => { memStore2.delete(k) },
   }
-  let fakeWasm = 200 * 1048576
-  let fakeGpu = 100 * 1048576
+  let fakeWasm = 170 * 1048576
+  let fakeGpu = 270 * 1048576 // 440 MiB normal phone peak must NOT trigger default budget
   const rec395 = createRecorder({
     build: 'unit', localRealm: null, bay: false,
     env: () => ({}), release: async () => null, gpuFaults: () => [],
@@ -611,19 +611,25 @@ try {
     worldKind: () => 5, // underwater (WATER=5)
     whereLabel: () => 'Bay',
     memory: () => null, // Safari/iPhone has no performance.memory
-    memoryBudgetBytes: 320 * 1048576,
+    memoryBudgetBytes: 1200 * 1048576, // phone BUDGET.total (1200 MiB)
     crashState: () => ({ settingsOpen: false, feedbackOpen: false, debris: 0, smokeGrids: 0, smokeCells: 0, pageWasm: fakeWasm, moverWasm: 0, makerWasm: [], gpu: { bufferBytes: fakeGpu, textureBytes: 0, totalBytes: fakeGpu, buffers: 1, textures: 0, peakBytes: fakeGpu } }),
     endpointBase: null,
     storage: storage2,
     crashBlackbox: true,
     locks: null,
   })
-  // Run 1 second underwater -> must NOT fire inside_solid or fell_under_ground, MUST fire wasm_gpu_budget memory_pressure (300/320 MB = 94%)
-  for (let i = 0; i < 6; i++) rec395.frame(0.2, 16, 1000 + i * 1000)
+  // Normal 440 MiB underwater must NOT fire inside_solid, fell_under_ground, or memory_pressure
+  for (let i = 0; i < 3; i++) rec395.frame(0.2, 16, 1000 + i * 1000)
+  const calmOk = !rec395.anomalies.some((a) => a.kind === 'inside_solid' || a.kind === 'fell_under_ground' || a.kind === 'memory_pressure')
+  // Crossing 85% of 1200 MiB (1050 MiB) MUST fire wasm_gpu_budget memory_pressure
+  fakeWasm = 500 * 1048576
+  fakeGpu = 550 * 1048576
+  rec395.frame(0.2, 16, 10_000)
   check(
+    calmOk &&
     !rec395.anomalies.some((a) => a.kind === 'inside_solid' || a.kind === 'fell_under_ground') &&
     rec395.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'wasm_gpu_budget'),
-    'WATER(5) never triggers inside_solid/fell_under_ground, and Safari/iPhone WASM+GPU budget fires memory_pressure',
+    'WATER(5) never triggers inside_solid/fell_under_ground, normal 440 MiB stays quiet, and Safari/iPhone >=85% of 1200 MiB fires memory_pressure',
   )
 
   // Pin first critical across > 120 anomalies & track lifetime counts (#395 item 3)
@@ -716,6 +722,32 @@ try {
   afterHiddenJetsam.clear()
   const afterClearSnap = await afterHiddenJetsam.snapshot({ reason: 'clear-check' })
   check(!afterClearSnap.anomalies.some((a) => a.kind === 'unclean_exit'), 'clear() removes recoveredCrashAnomaly from subsequent snapshots')
+  // Toggling enabled false -> true re-acquires the tab Web Lock (#395)
+  let lockRequests = 0
+  const toggleRec = createRecorder({
+    build: 'unit', localRealm: null, bay: false,
+    env: () => ({}), release: async () => null, gpuFaults: () => [],
+    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
+    pose: { x: 0, y: 1, z: 0, yaw: 0, pitch: 0 },
+    fov: () => 70, view: () => ({ eye: [0, 10, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pick: async () => null },
+    me: { on: false, feet: null, aloft: false, canopy: false },
+    alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 10, poolWords: 100, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+    perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 0.75, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 0, groundAt: () => 0, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'Market St',
+    endpointBase: null, storage: storage2, crashBlackbox: true,
+    locks: { query: async () => ({ held: [] }), request: async (_name, cb) => { lockRequests++; await cb() } },
+  })
+  toggleRec.enabled = false
+  await new Promise((r) => setTimeout(r, 10))
+  toggleRec.enabled = true
+  await new Promise((r) => setTimeout(r, 10))
+  check(lockRequests === 2, `re-enabling recorder re-acquires Web Lock (requests=${lockRequests})`)
+  toggleRec.enabled = false
   afterHiddenJetsam.enabled = false
 }
 

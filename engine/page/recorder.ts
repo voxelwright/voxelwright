@@ -1093,7 +1093,27 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
   let deviceLostInfo: { reason: string; message?: string } | null = null
   let lockReleased = false
+  let lockActive = false
   let releaseTabLock: (() => void) | null = null
+  const tabLockName = `vw.tab.${sessionId}`
+  const tabLocks: NonNullable<RecorderDeps['locks']> | null = deps.locks !== undefined
+    ? deps.locks
+    : (typeof navigator !== 'undefined' ? ((navigator as Navigator & { locks?: RecorderDeps['locks'] }).locks ?? null) : null)
+  const acquireTabLock = () => {
+    if (!crashStorage || !tabLocks?.request || lockActive) return
+    lockReleased = false
+    lockActive = true
+    try {
+      void tabLocks.request(tabLockName, () => (lockReleased
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+          if (lockReleased) { resolve(); return }
+          releaseTabLock = resolve
+        }))).finally(() => { lockActive = false })
+    } catch {
+      lockActive = false
+    }
+  }
   const dropTabLock = () => {
     lockReleased = true
     releaseTabLock?.()
@@ -1579,6 +1599,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (pageClosed) {
         pageClosed = false
         pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
+        acquireTabLock()
         if (!pageHidden) writeBreadcrumb(false)
       }
     })
@@ -2309,7 +2330,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   }
 
   // Passive 0.2 Hz (+ on reset) memory pressure / leak detector: JS heap (Chromium) + WASM/GPU budget (all browsers incl. iPhone Safari, #395).
-  const nativeBudgetBytes = deps.memoryBudgetBytes ?? (TIER === 'phone' ? 320 << 20 : TIER === 'tablet' ? 640 << 20 : 1536 << 20)
+  // Phone default matches `engine/test/phone-memory.mjs` BUDGET.total (1200 MiB, leaving headroom under the 2048 MiB iOS jetsam limit;
+  // normal phone play peaks around ~440 MiB WASM+GPU).
+  const nativeBudgetBytes = deps.memoryBudgetBytes ?? (TIER === 'phone' ? 1200 << 20 : TIER === 'tablet' ? 1600 << 20 : 2560 << 20)
   const checkNativeMemory = (now: number, trigger: 'periodic' | 'reset', center: readonly [number, number, number]) => {
     const cs = deps.crashState?.()
     if (!cs || nativeBudgetBytes <= 0) return
@@ -2473,6 +2496,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     set enabled(v: boolean) {
       enabled = v
       if (!v) dropTabLock()
+      else if (!pageClosed && !deviceLostInfo) acquireTabLock()
     },
 
     tag(name) {
@@ -3072,19 +3096,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   // On boot: hold a per-session Web Lock (released immediately by the browser on tab crash/close) so a second live
   // tab never falsely reports the first live tab's breadcrumb as `unclean_exit`, while real crashes and background
   // jetsam kills (`hidden: true`, `clean: false`) still recover immediately (#255, #395).
-  const tabLocks: NonNullable<RecorderDeps['locks']> | null = deps.locks !== undefined
-    ? deps.locks
-    : (typeof navigator !== 'undefined' ? ((navigator as Navigator & { locks?: RecorderDeps['locks'] }).locks ?? null) : null)
   if (crashStorage) {
-    const tabLockName = `vw.tab.${sessionId}`
-    try {
-      void tabLocks?.request?.(tabLockName, () => (lockReleased
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => {
-          if (lockReleased) { resolve(); return }
-          releaseTabLock = resolve
-        })))
-    } catch { /* ignore lock errors in restricted contexts */ }
+    acquireTabLock()
 
     const applyCrashRecovery = (prior: { crumb: CrashBreadcrumb; ageMs: number }) => {
       const { crumb, ageMs } = prior

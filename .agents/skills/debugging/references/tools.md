@@ -41,9 +41,9 @@ throttled watchers, never a soak.
   `~/.village/engine/inbox/` and deduplicates `crashes` by `previousSessionId`. Static `LOCAL` builds send nothing
   unless `?telemetry=1`.
 - **Memory pressure on all browsers.** `checkMemory` reads Chromium `performance.memory` when available *and*
-  checks combined `crashState` WASM + GPU ledger bytes against a per-tier budget (`phone` 320 MB, `tablet` 640 MB,
-  `desktop` 1536 MB), so Safari and iPhone report `memory_pressure` (`wasm_gpu_budget`, `wasm_gpu_growth`,
-  `wasm_gpu_reset_leak`) even without `performance.memory` (#395). Lifetime anomaly counters and a pinned first
+  checks combined `crashState` WASM + GPU ledger bytes against a per-tier budget (`phone` 1200 MiB matching
+  `phone-memory.mjs` `BUDGET.total`, `tablet` 1600 MiB, `desktop` 2560 MiB), so Safari and iPhone report
+  `memory_pressure` (`wasm_gpu_budget`, `wasm_gpu_growth`, `wasm_gpu_reset_leak`) even without `performance.memory` (#395). Lifetime anomaly counters and a pinned first
   critical anomaly ensure ring eviction (`ANOMALIES_MAX = 120`) never hides criticals from `summary()` or
   `game_assert`.
 
