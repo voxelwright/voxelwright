@@ -341,21 +341,12 @@ async function main() {
     Math.max(1, Math.round(initMax[1] * initRenderScale)),
   ]
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
-  const upscaleParam = query.get('upscale')
-  const taaParam = query.get('taa')
-  const upscalePinned = query.has('upscale') || query.has('taa')
-  let upscaleMode: UpscaleMode = !hasCompute
-    ? 'off'
-    : upscaleParam === 'off' || taaParam === '0'
-      ? 'off'
-      : upscaleParam === 'easu' || upscaleParam === 'spatial'
-        ? 'easu'
-        : 'tsr'
-  const taaAsked = upscaleMode !== 'off'
+  const taaAsked = query.get('taa') !== '0'
+  const upscalePinned = query.has('taa')
+  let upscaleMode: UpscaleMode = hasCompute && taaAsked ? 'tsr' : 'off'
   let taaEnabled = upscaleMode !== 'off' && hasCompute
-  const sharpParam = query.has('sharpness') ? query.get('sharpness') : query.get('taa_sharp')
-  const sharpPinned = query.has('sharpness') || query.has('taa_sharp')
-  let taaSharpness = sharpPinned ? bounded(sharpParam, 0.30, 0, 1) : (BUDGET.taaSharp ? 0.30 : 0)
+  const sharpPinned = query.has('taa_sharp')
+  let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.30, 0, 1) : (BUDGET.taaSharp ? 0.30 : 0)
   const clusterLightsAsked = query.get('cluster_lights') !== '0'
   const dynShadowsAsked = query.get('dyn_shadows') !== '0'
   const skyLutAsked = query.get('sky_lut') !== '0'
@@ -1008,10 +999,6 @@ async function main() {
     }
     if (keep) keepResolution()
   }
-  const upscalePresetParam = query.get('upscale_preset')
-  if (!fixed && upscalePresetParam && UPSCALE_PRESETS.some((p) => p.id === upscalePresetParam)) {
-    setUpscalePreset(upscalePresetParam as UpscalePreset, false)
-  }
   // (Taken up again only where the Sky panel is, which can change it: the realm's page, below.)
   const keptGraphics = () => {
     try {
@@ -1019,18 +1006,16 @@ async function main() {
       if (kept && kept in PRESETS) draws(kept as Preset, false)
       const keptFx = localStorage.getItem('village.windowEffect')
       if (keptFx && (WINDOW_EFFECTS as readonly string[]).includes(keptFx)) setWindowEffect(keptFx as WindowEffect, false)
-      if (!upscalePresetParam) {
-        const res = JSON.parse(localStorage.getItem('village.resolution') ?? 'null') as { auto?: unknown; scale?: unknown; target?: unknown } | null
-        if (res && typeof res === 'object') {
-          const next: { scale?: number; auto?: boolean; target?: number } = {}
-          if (typeof res.target === 'number') next.target = res.target
-          if (res.auto === true) next.auto = true
-          else if (res.auto === false || typeof res.scale === 'number') {
-            next.auto = false
-            if (typeof res.scale === 'number') next.scale = res.scale
-          }
-          resolve(next, false)
+      const res = JSON.parse(localStorage.getItem('village.resolution') ?? 'null') as { auto?: unknown; scale?: unknown; target?: unknown } | null
+      if (res && typeof res === 'object') {
+        const next: { scale?: number; auto?: boolean; target?: number } = {}
+        if (typeof res.target === 'number') next.target = res.target
+        if (res.auto === true) next.auto = true
+        else if (res.auto === false || typeof res.scale === 'number') {
+          next.auto = false
+          if (typeof res.scale === 'number') next.scale = res.scale
         }
+        resolve(next, false)
       }
       const up = JSON.parse(localStorage.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
       if (up && typeof up === 'object') {
