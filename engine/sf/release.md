@@ -43,6 +43,7 @@ Before the panel, build the candidate and check that its carriageway lies only o
 ```sh
 node engine/sf/build.mjs --from ROOT --fast --out DIR    # stages ROOT's candidate into DIR and points DIR at it
 node engine/sf/check-carriageway.mjs --dist DIR
+node engine/sf/check-steps.mjs --dist DIR
 ```
 
 ## 2. Promote after the panel
