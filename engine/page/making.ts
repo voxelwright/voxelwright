@@ -27,6 +27,12 @@ export interface Making {
 
 export function making(hud: Hud, asker: Asker, eye: () => { eye: [number, number, number]; toward: [number, number, number] }, /** How one steps into a realm that was made (#264, the REALMS lane: a portal opens to it). Without it, the page is opened in that realm. */ into?: (realm: string) => void, /** Asks again for a realm's idea when none was given (the line to type on, with the words begun). */ again?: () => void): Making {
   const told = new Set<(stage: Stage, ask: Ask) => void>()
+  /** Formats a failed Make's reason and a constructive next try for a HUD notice. */
+  const explain = (done: Done, fallbackTry: string, limit = 90) => {
+    const why = (done.why ?? done.state).split(/: |\. /)[0].slice(0, limit).replace(/[.!?]+$/, '') || 'something went wrong'
+    const next = /helper/.test(why) ? 'Check the helper and try again.' : /ground|place|spot/.test(why) ? 'Look at open ground and try again.' : fallbackTry
+    return { why, notice: `Not made: ${why}. ${next}` }
+  }
   const make = async (ask: Ask) => {
     const what = called(ask)
     let at: [number, number, number] | null = null, paused = false, name = what
@@ -43,13 +49,13 @@ export function making(hud: Hud, asker: Asker, eye: () => { eye: [number, number
       else if (stage.stage === 'connect') { paused = true; cue.text = '' }
       else if (stage.stage === 'reading') { paused = false; cue.text = 'Reading the link'; if (!heard) hud.notice('Reading the link', 2500); heard = true }
       else if (stage.stage === 'note') hud.notice(stage.why[0].toUpperCase() + stage.why.slice(1), 5000)
-      else if (stage.stage === 'drawing') { paused = false; drawing = 'drawing'; ticks = performance.now(); drawn(); ticker = setInterval(drawn, 1000) }
-      else if (stage.stage === 'carving') { paused = false; drawing = 'carving'; clearInterval(ticker); cue.text = `Carving ${name = stage.name} from the drawing` }
+      else if (stage.stage === 'drawing') { paused = false; drawing = 'drawing'; ticks = performance.now(); drawn(); clearInterval(ticker); ticker = setInterval(drawn, 1000) }
+      else if (stage.stage === 'carving') { paused = false; drawing = 'carving'; clearInterval(ticker); ticker = undefined; cue.text = `Carving ${name = stage.name} from the drawing` }
       else if (stage.stage === 'place') { paused = false; at = [stage.at[0], stage.at[1] + 12, stage.at[2]]; if (drawing === 'no') cue.text = `Making ${name}` }
       // Not drawn after all (make/drawn.mjs could not): it is made as any wish is, and the cue says so, with no alarm.
       else if (stage.stage === 'asking') {
         paused = false
-        if (drawing !== 'no') { drawing = 'no'; clearInterval(ticker); cue.text = `Making ${name}` }
+        if (drawing !== 'no') { drawing = 'no'; clearInterval(ticker); ticker = undefined; cue.text = `Making ${name}` }
         else if (stage.try > 1) cue.text = `Making ${what}: another go`
         else cue.text = `Making ${name}`
       }
@@ -65,19 +71,18 @@ export function making(hud: Hud, asker: Asker, eye: () => { eye: [number, number
       if (pick !== 0 && pick !== 1) { done = { stage: 'done', state: 'refused', why: 'let go' }; for (const one of told) one(done, ask); break }
       done = await asker.put(done, { clear: pick === 0 }, each)
     }
-    // Made, the thing says it for itself. Not made, the place says why for a while, in a few words.
+    // Made, the thing says it for itself. Not made, the place says why for a while and a HUD notice makes sure it is seen even off-screen.
     if (done.state === 'there') {
       cue.remove()
       if (done.moved && done.moved > 8) hud.notice(`That spot was taken: your ${name} is ${(done.moved / 10).toFixed(0)} m from it`, 5000)
-    } else if (done.why === 'let go') cue.remove()
+    } else if (done.why === 'let go' || done.why === 'stopped') cue.remove()
     else {
       // The reason as far as its first stop: the rest is for the model that was asked again, and is in the console.
-      const why = (done.why ?? done.state).split(/: |\. /)[0].slice(0, 90)
+      const { why, notice } = explain(done, 'Try again or use other words.')
       console.info(`not made: ${done.why ?? done.state}`)
       cue.text = `Not made: ${why}`
       setTimeout(() => cue.remove(), 7000)
-      // Said as a notice only when there is no place to say it at.
-      if (!at) hud.notice(`Not made: ${why}`, 7000)
+      hud.notice(notice, 9000)
     }
     return done
   }
@@ -95,7 +100,14 @@ export function making(hud: Hud, asker: Asker, eye: () => { eye: [number, number
     const done = await asker.rule(wish, {}, each)
     // A game that was here and was changed: said in the writer's own sentence for the player, with how to take it back.
     if (done.state === 'there' && done.changed) { cue.remove(); hud.notice(`Changed: ${done.changed}${done.rough ? ' (a little rough)' : ''} Type "undo" to take it back.`, 14000); lacked(done) }
-    else if (done.state === 'there') { cue.remove(); hud.notice(done.rough ? `${done.name}: here, a little rough` : `${done.name}`, 5000); lacked(done) } else { cue.text = `Not this time: ${(done.why ?? '').split(/: |\. /)[0].slice(0, 80)}`; setTimeout(() => cue.remove(), 7000) }
+    else if (done.state === 'there') { cue.remove(); hud.notice(done.rough ? `${done.name}: here, a little rough` : `${done.name}`, 5000); lacked(done) }
+    else if (done.why === 'let go' || done.why === 'stopped') cue.remove()
+    else {
+      const { why, notice } = explain(done, 'Try again or phrase it another way.', 80)
+      cue.text = `Not made: ${why}`
+      setTimeout(() => cue.remove(), 7000)
+      hud.notice(notice, 9000)
+    }
     return done
   }
   /** The last change to the game here is taken back (#365): the helper puts the rule again as the world's record has it from before. No model, a second or so. */
@@ -143,7 +155,7 @@ export function making(hud: Hud, asker: Asker, eye: () => { eye: [number, number
       done = await asker.realm({ ...spec, into: begun }, (stage) => { if (stage.stage === 'realm') begun = stage.id; each(stage) })
     }
     cue.remove()
-    if (done.state !== 'there' || !done.realm) { hud.notice(`Not made: ${(done.why ?? '').split(/: |\. /)[0].slice(0, 80)}`, 7000); return done }
+    if (done.state !== 'there' || !done.realm) { if (done.why !== 'let go' && done.why !== 'stopped') hud.notice(explain(done, 'Try again or describe it differently.', 80).notice, 9000); return done }
     lacked(done)
     if (offered) { hud.notice(done.rough ? `${plan.name}: its rules could not be written yet` : `${plan.name}: its people have arrived`, 6000); return done }
     const step = await hud.choose(`${plan.name} is ready${done.rough ? ', though its rules are not written yet' : done.more ? '. It will grow fuller as you play' : ''}${directed && !done.rough ? '. Its director is being written and will join you' : ''}.`, ['Step in', 'Stay here'])
@@ -175,7 +187,14 @@ export function making(hud: Hud, asker: Asker, eye: () => { eye: [number, number
     const cue = hud.cue(there ? 'The director is taking that in' : 'A director is being written for this place', () => [at[0], at[1] + 22, at[2]])
     const each = (stage: Stage) => { for (const one of told) one(stage, ask); if (stage.stage === 'trying') cue.text = 'The director: trying it out' }
     const done = await asker.rule(plain ? '' : more, { director: true }, each)
-    if (done.state === 'there') { cue.remove(); hud.notice(done.rough ? 'The director is here, a little rough' : 'The director is watching', 5000); lacked(done) } else { cue.text = `Not this time: ${(done.why ?? '').split(/: |\. /)[0].slice(0, 80)}`; setTimeout(() => cue.remove(), 7000) }
+    if (done.state === 'there') { cue.remove(); hud.notice(done.rough ? 'The director is here, a little rough' : 'The director is watching', 5000); lacked(done) }
+    else if (done.why === 'let go' || done.why === 'stopped') cue.remove()
+    else {
+      const { why, notice } = explain(done, 'Try again in a moment.', 80)
+      cue.text = `Not made: ${why}`
+      setTimeout(() => cue.remove(), 7000)
+      hud.notice(notice, 9000)
+    }
     void shown()
     return done
   }
