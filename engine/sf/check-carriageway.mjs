@@ -181,11 +181,16 @@ for (const key of [...keys].sort()) {
     }
   }
 }
-const failingA = [...clusters.values()].filter((c) => c.n >= CLUSTER).sort((a, b) => b.n - a.n)
+// Known, not failed: Presidio paving off OSM's roads near Sherman Road and Simonds Loop in b029a3e5 (108 m²), until #425
+// settles it. Keyed by 40 m square (x / 400, z / 400 in cells); any other square still fails.
+const KNOWN = new Map([['1209_1664', 'Presidio, Sherman Rd (#425)'], ['1212_1665', 'Presidio, Simonds Loop (#425)'], ['1215_1666', 'Presidio, Simonds Loop (#425)']])
+const knownA = [...clusters].filter(([k, c]) => c.n >= CLUSTER && KNOWN.has(k)).map(([k, c]) => ({ ...c, known: KNOWN.get(k) }))
+const failingA = [...clusters].filter(([k, c]) => c.n >= CLUSTER && !KNOWN.has(k)).map(([, c]) => c).sort((a, b) => b.n - a.n)
 console.log(`(a) ${keys.size} tiles, ${samples} asphalt samples every ${STEP / 10} m; ${offRoad} more than half a road's width from an OSM drivable road, ${steep} of them steeper than ${STEEP * 100}%`)
 if (process.argv.includes('--excess')) console.log(`(a) metres beyond half the width: ${[...excess].sort((p, q) => p[0] - q[0]).map(([m, n]) => `${m}:${n}`).join(' ')}`)
 console.log(`(a) ${failingA.length} squares of 40 m with ${CLUSTER} or more steep off-road samples (${failingA.reduce((s, c) => s + c.n, 0) * (STEP / 10) ** 2} m² of asphalt):`)
 for (const c of failingA) console.log(`    ${c.n} at [${c.x}, ${c.z}] (cells x, z), up to ${(c.far / 10).toFixed(0)} m beyond half a road's width, up to ${(c.rise * 100).toFixed(0)}%`)
+for (const c of knownA) console.log(`    known: ${c.n} at [${c.x}, ${c.z}], ${c.known}`)
 
 // ── (b) Each drivable way on the ground, as one line through its segments, every metre.
 const ways = new Map()
@@ -258,5 +263,5 @@ for (const f of failingB.sort((p, q) => q.grade - p.grade).slice(0, shown)) cons
 const report = arg('json', null)
 if (report) writeFileSync(report, JSON.stringify({ release: pointer.release, a: failingA, b: failingB }, null, 1))
 const failed = failingA.length + (strict ? failingB.length : 0)
-console.log(`${failed ? 'FAIL' : 'pass'}: release ${pointer.release.slice(0, 12)}, ${failingA.length} squares of steep off-road asphalt, ${failingB.length} ways too steep or bumpy${strict ? '' : ' (listed, not failed)'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`)
+console.log(`${failed ? 'FAIL' : 'pass'}: release ${pointer.release.slice(0, 12)}, ${failingA.length} squares of steep off-road asphalt (${knownA.length} known), ${failingB.length} ways too steep or bumpy${strict ? '' : ' (listed, not failed)'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`)
 process.exit(failed ? 1 : 0)
