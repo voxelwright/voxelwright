@@ -3360,6 +3360,8 @@ async function main() {
         return handle
       },
       jointsSetWinch: (handle, speed) => { if (far || resetInProgress) return false; mover.postMessage({ winch: { handle, speed } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+      // A rope let go (#412): an evicted grapple cable leaves the live solver too, not only the picture.
+      jointsRemove: (handle) => { if (far || resetInProgress) return false; mover.postMessage({ removeJoint: handle } satisfies Ask); bodies = Math.max(bodies, 1); return true },
       anchorAt: (end) => { if (!end.bodyId) return end.pos; const p = moving.get(end.bodyId), local = anchored.get(end); if (!p || !local) return null; const w = turnV(p.rot, local); return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]] },
     }, { cellScale: FINE }).then((made) => { combat = made; pickTool(tool) }),
   ]).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
@@ -4048,7 +4050,8 @@ async function main() {
     if (query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
   }
   if (BAY_ON && !far && query.get('neighborhood') !== '0') {
-    void firstPicture.then(() => createNeighborhood({
+    // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
+    void nearPicture.then(() => createNeighborhood({
       device, format: gpu.sceneFormat, pieces: falling, land: core,
       hour: () => hour ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
@@ -4222,6 +4225,9 @@ async function main() {
     roadTracks.clear()
     carWheels.clear()
     if (afoot) me.walk(false)
+    // The cables and the stunt run held bodies of the lost mover (#412): let go, as reset does. The new mover holds no
+    // joints, so there is none to remove from it.
+    combat?.clear(); stuntHud.reset()
     ragdolls.clear(); limp.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
     for (const done of ragdollMade.splice(0)) done(0)
     for (const done of cleftWaiters.splice(0)) done()

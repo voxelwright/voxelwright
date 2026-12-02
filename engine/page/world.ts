@@ -311,8 +311,15 @@ export class World {
   farFrom = Infinity
   /** True when surveyed far-model ground owns `[x0..x1, z0..z1]` with no failed fetch or overflow edit, so coarse columns past `farFrom` with no edits need not stream redundant tiles until `refreshFar` falls back. */
   farCovered: ((x0: number, z0: number, x1: number, z1: number) => boolean) | null = null
-  /** Re-queue coarse columns past `farFrom` overlapping `[x0..x1, z0..z1]` when far-model ground falls back to cells (e.g. after a 404 or overflow edit). */
+  /**
+   * How many of the finest cells (a sector's, the eye's) lie along one of the world's (an edit's box, the far model's,
+   * `merge`'s): 1, 2 or 4 with `fine` 0, 1 or 2 (#397).
+   */
+  private get fineScale() { return 1 << (this.options.fine ?? 0) }
+  /** Re-queue coarse columns past `farFrom` overlapping `[x0..x1, z0..z1]` (the world's cells) when far-model ground falls back to cells (e.g. after a 404 or overflow edit). */
   refreshFar(x0: number, z0: number, x1: number, z1: number) {
+    const f = this.fineScale
+    x0 *= f; z0 *= f; x1 *= f; z1 *= f
     for (const level of this.levels) {
       if (level.index < this.farFrom) continue
       const size = SIDE << level.index, g = level.grid, o = level.origin
@@ -457,10 +464,12 @@ export class World {
 
   /** Every sector an edit reaches is to be made again; `keep` also lists the edit under each column it reaches. */
   private touch(e: Edit, keep: boolean) {
+    // The edit's box is in the world's cells, a sector's in the finest (#397).
+    const f = this.fineScale
     for (const level of this.levels) {
       const size = SIDE << level.index
-      const lo = [e.box[0], e.box[1], e.box[2]].map((v) => Math.floor(v / size))
-      const hi = [e.box[3] - 1, e.box[4] - 1, e.box[5] - 1].map((v) => Math.floor(v / size))
+      const lo = [e.box[0], e.box[1], e.box[2]].map((v) => Math.floor((v * f) / size))
+      const hi = [e.box[3], e.box[4], e.box[5]].map((v) => Math.floor((v * f - 1) / size))
       const columns = this.reach[level.index] ??= new Map()
       if (keep) for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
         const key = column(sx, sz), list = columns.get(key)
@@ -637,8 +646,9 @@ export class World {
         if (!any) continue
         level.statsDirty = true
         const reach = this.reach[ask.level]?.get(column(ask.sx, ask.sz)) ?? []
-        const size = SIDE << ask.level
-        if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(ask.sx * size, ask.sz * size, (ask.sx + 1) * size, (ask.sz + 1) * size)) {
+        const size = SIDE << ask.level, f = this.fineScale
+        // (the far model knows the world's cells; the sector's are the finest, #397)
+        if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(Math.floor((ask.sx * size) / f), Math.floor((ask.sz * size) / f), Math.ceil(((ask.sx + 1) * size) / f), Math.ceil(((ask.sz + 1) * size) / f))) {
           // Past the far model's handover where verified far-model ground is already resident: skip fetching redundant coarse tiles.
           for (let sy = ask.y0; sy <= ask.y1; sy++) {
             const slot = level.slot(ask.sx, sy, ask.sz)
@@ -674,10 +684,13 @@ export class World {
    */
   private tidy(reach: Edit[], level: number, sx: number, sz: number) {
     const size = SIDE << level, out: Edit[] = []
+    // `merge` (the core's `merge_rows`) takes the column in the world's cells, at the world's coarseness (#397).
+    const f = this.fineScale, lod = Math.max(0, level - (this.options.fine ?? 0))
+    const x0 = Math.floor((sx * size) / f), x1 = Math.ceil(((sx + 1) * size) / f), z0 = Math.floor((sz * size) / f), z1 = Math.ceil(((sz + 1) * size) / f)
     const rows = (e: Edit) => e.words[0] === 1 || e.words[0] === 2
     const fine = (e: Edit) => e.words[0] === 3 || e.words[0] === 4
     const compact = (e: Edit) => e.words[0] === 0 || e.words[0] === 5
-    const merge = (edits: Edit[]) => this.options.merge(edits, level, sx * size, (sx + 1) * size, sz * size, (sz + 1) * size)
+    const merge = (edits: Edit[]) => this.options.merge(edits, lod, x0, x1, z0, z1)
     if (!reach.some(fine)) {
       // Size-tiered compaction of contiguous `rows` runs between compact edits (`Ball` tag 0 / `Boxes` tag 5):
       // never re-merges the full 500-edit history on the main thread when a few rubble edits arrive after a `Boxes` wave.
