@@ -8,6 +8,8 @@
 //   [8..8+L]  JSON object mapping relative member path -> [byteOffset, byteLength]
 //   [8+L..]   concatenated raw member payloads
 
+import { releaseBuffer } from './wasm.ts'
+
 export interface PackConfig {
   /** Base folder relative to the release manifest (default "packs/"). */
   dir?: string
@@ -33,11 +35,30 @@ const decoder = new TextDecoder()
 interface CachedPack {
   promise: Promise<Map<string, Uint8Array<ArrayBuffer>> | null>
   bytes: number
+  buf: ArrayBuffer | null
+  map: Map<string, Uint8Array<ArrayBuffer>> | null
+  readers: number
+  evicted: boolean
+  pinned: boolean
 }
 const packCache = new Map<string, CachedPack>()
 let maxCachedPacks = 24
 let maxCachedBytes = 128 << 20
 let cachedBytes = 0
+
+function tryReleasePack(entry: CachedPack): void {
+  if (!entry.evicted || entry.pinned || entry.readers > 0 || !entry.buf) return
+  const buf = entry.buf
+  entry.buf = null
+  entry.map?.clear()
+  entry.map = null
+  releaseBuffer(buf)
+}
+
+/** Whether a VXPK pack URL is currently cached or in flight in `packCache` (used by `far.ts` for pack-local batching, #544). */
+export function isPackCached(url: string): boolean {
+  return packCache.has(url)
+}
 
 /** Sets the LRU count and byte ceiling for cached VXPK release packs (called from bay.ts per device tier, #255). */
 export function setPackBudget(packs: number, bytes: number): void {
@@ -53,6 +74,8 @@ function evictPacks(): void {
     const [url, entry] = oldest
     cachedBytes -= entry.bytes
     packCache.delete(url)
+    entry.evicted = true
+    tryReleasePack(entry)
   }
 }
 
@@ -75,26 +98,46 @@ export function unpack(bytes: Uint8Array<ArrayBuffer>): Map<string, Uint8Array<A
   return out
 }
 
-/** Fetches and caches a pack by URL (bounded LRU by count and bytes; evicted packs remain in browser/SW cache). Returns null on error. */
-export function fetchPack(url: string): Promise<Map<string, Uint8Array<ArrayBuffer>> | null> {
-  if (!PACKS_ENABLED) return Promise.resolve(null)
+function acquirePack(url: string, pin: boolean): CachedPack | null {
+  if (!PACKS_ENABLED) return null
   const existing = packCache.get(url)
   if (existing) {
     // Refresh LRU order.
     packCache.delete(url)
     packCache.set(url, existing)
-    return existing.promise
+    if (pin) existing.pinned = true
+    else existing.readers++
+    return existing
   }
-  const entry: CachedPack = { promise: Promise.resolve(null), bytes: 0 }
+  const entry: CachedPack = {
+    promise: Promise.resolve(null),
+    bytes: 0,
+    buf: null,
+    map: null,
+    readers: pin ? 0 : 1,
+    evicted: false,
+    pinned: pin,
+  }
   const p = fetch(url).then(async (r) => {
     if (!r.ok) return null
     const buf = await r.arrayBuffer()
     const bytes = new Uint8Array(buf)
-    const map = unpack(bytes)
+    let map: Map<string, Uint8Array<ArrayBuffer>>
+    try {
+      map = unpack(bytes)
+    } catch {
+      releaseBuffer(buf)
+      return null
+    }
+    entry.buf = buf
+    entry.map = map
     if (packCache.get(url) === entry) {
       entry.bytes = bytes.byteLength
       cachedBytes += entry.bytes
       evictPacks()
+    } else {
+      entry.evicted = true
+      tryReleasePack(entry)
     }
     return map
   }).catch(() => null)
@@ -104,17 +147,32 @@ export function fetchPack(url: string): Promise<Map<string, Uint8Array<ArrayBuff
     if (!m && packCache.get(url) === entry) {
       cachedBytes -= entry.bytes
       packCache.delete(url)
+      entry.evicted = true
+      tryReleasePack(entry)
     }
   })
   evictPacks()
-  return p
+  return entry
+}
+
+/** Fetches and caches a pack by URL (bounded LRU by count and bytes; evicted packs remain in browser/SW cache). Returns null on error. */
+export function fetchPack(url: string): Promise<Map<string, Uint8Array<ArrayBuffer>> | null> {
+  const entry = acquirePack(url, true)
+  return entry ? entry.promise : Promise.resolve(null)
 }
 
 /** Reads one member's bytes (copied so callers can transfer/mutate safely) from a pack URL, or null on miss/failure. */
 export async function readPackedBytes(packUrl: string, member: string): Promise<Uint8Array<ArrayBuffer> | null> {
-  const m = await fetchPack(packUrl)
-  const slice = m?.get(member)
-  return slice ? slice.slice() : null
+  const entry = acquirePack(packUrl, false)
+  if (!entry) return null
+  try {
+    const m = await entry.promise
+    const slice = m?.get(member)
+    return slice ? slice.slice() : null
+  } finally {
+    entry.readers--
+    tryReleasePack(entry)
+  }
 }
 
 const parseQueue: (() => void)[] = []
@@ -147,11 +205,18 @@ function scheduleParse(): Promise<void> {
 
 /** Reads and parses one JSON member from a pack URL, or null on miss/failure. */
 export async function readPackedJson<T>(packUrl: string, member: string): Promise<T | null> {
-  const m = await fetchPack(packUrl)
-  const slice = m?.get(member)
-  if (!slice) return null
-  if (slice.byteLength >= 32_768) await scheduleParse()
-  try { return JSON.parse(decoder.decode(slice)) as T } catch { return null }
+  const entry = acquirePack(packUrl, false)
+  if (!entry) return null
+  try {
+    const m = await entry.promise
+    const slice = m?.get(member)
+    if (!slice) return null
+    if (slice.byteLength >= 32_768) await scheduleParse()
+    try { return JSON.parse(decoder.decode(slice)) as T } catch { return null }
+  } finally {
+    entry.readers--
+    tryReleasePack(entry)
+  }
 }
 
 /** UTM square pack name (`<prefix>-<gx>_<gz>.pack`) for a `<e>_<n>` square grouped into `km` km squares. */

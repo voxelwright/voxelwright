@@ -1179,6 +1179,112 @@ console.log('\n8. #544 Gap #2: street.ts heavyCap prevents self-eviction loop an
   }
 }
 
+// ── 9. #544 jsPageBacking: VXPK eviction releases ArrayBuffer safely + wheel-well bitset parity ───────────────────────
+console.log('\n9. #544 jsPageBacking: VXPK pack eviction detaches backing buffers and wheel carving uses 1-bit mask')
+{
+  const { isPackCached, readPackedBytes, readPackedJson, setPackBudget } = await import('../page/pack.ts')
+  const { filterCarvedSurface } = await import('../page/wheels.ts')
+  const { outsideAir } = await import('../page/car-sculpt.ts')
+
+  const buildVxpk = (entries) => {
+    const enc = new TextEncoder()
+    const dir = {}
+    let off = 0
+    const chunks = []
+    for (const [name, data] of Object.entries(entries)) {
+      const bytes = typeof data === 'string' ? enc.encode(data) : data
+      dir[name] = [off, bytes.byteLength]
+      off += bytes.byteLength
+      chunks.push(bytes)
+    }
+    const head = enc.encode(JSON.stringify(dir))
+    const total = 8 + head.byteLength + off
+    const buf = new ArrayBuffer(total)
+    const u8 = new Uint8Array(buf)
+    u8.set([0x56, 0x58, 0x50, 0x4b], 0)
+    new DataView(buf).setUint32(4, head.byteLength, true)
+    u8.set(head, 8)
+    let pos = 8 + head.byteLength
+    for (const c of chunks) { u8.set(c, pos); pos += c.byteLength }
+    return buf
+  }
+
+  const origFetch9 = globalThis.fetch
+  const buffersByUrl = new Map()
+  // Large JSON member (> 32 KB) so `readPackedJson` hits `await scheduleParse()` while another pack evicts it.
+  const bigJson = JSON.stringify({ items: Array.from({ length: 1200 }, (_, i) => ({ id: i, tag: 'street-pad-value-0123456789' })) })
+  try {
+    setPackBudget(1, 1 << 20)
+    globalThis.fetch = async (url) => {
+      const key = String(url)
+      const buf = key.includes('packA')
+        ? buildVxpk({ 'a.json': bigJson, 'a.bin': new Uint8Array([1, 2, 3, 4]) })
+        : buildVxpk({ 'b.bin': new Uint8Array([5, 6, 7, 8]) })
+      buffersByUrl.set(key, buf)
+      return { ok: true, arrayBuffer: async () => buf }
+    }
+    // Start reading big JSON from packA (awaits scheduleParse), then immediately fetch packB to evict packA mid-read.
+    const pJson = readPackedJson('http://local.test/packA.pack', 'a.json')
+    const pBin = readPackedBytes('http://local.test/packB.pack', 'b.bin')
+    const [parsed, binB] = await Promise.all([pJson, pBin])
+    const bufA = buffersByUrl.get('http://local.test/packA.pack')
+    const bufB = buffersByUrl.get('http://local.test/packB.pack')
+    check(
+      parsed?.items?.length === 1200 && binB?.length === 4,
+      `#544 pack reader safety: evicted packA still completes in-flight scheduleParse JSON decode cleanly (items=${parsed?.items?.length})`,
+    )
+    check(
+      bufA && bufA.byteLength === 0,
+      `#544 pack eviction release: evicted packA ArrayBuffer detached immediately once readers finish (byteLength=${bufA?.byteLength})`,
+    )
+    check(
+      isPackCached('http://local.test/packB.pack') && !isPackCached('http://local.test/packA.pack') && bufB && bufB.byteLength > 0,
+      `#544 pack cache status: isPackCached reports live packB (byteLength=${bufB?.byteLength}) and excludes evicted packA`,
+    )
+  } finally {
+    globalThis.fetch = origFetch9
+    setPackBudget(BUDGET.packCache, BUDGET.packBytes)
+  }
+
+  // Verify packed 1-bit carvedMask produces identical results to legacy byte mask in filterCarvedSurface.
+  const dims = [6, 4, 5]
+  const totalCells = dims[0] * dims[1] * dims[2]
+  const byteMask = new Uint8Array(totalCells)
+  const bitMask = new Uint8Array((totalCells + 7) >> 3)
+  for (const idx of [0, 7, 13, 42, 95, totalCells - 1]) {
+    byteMask[idx] = 1
+    bitMask[idx >> 3] |= 1 << (idx & 7)
+  }
+  const cw = dims[0] + 1, cd = dims[2] + 1
+  const surfPairs = []
+  for (let cy = 0; cy <= dims[1]; cy++) {
+    for (let cz = 0; cz <= dims[2]; cz++) {
+      for (let cx = 0; cx <= dims[0]; cx++) {
+        surfPairs.push((cy * cd + cz) * cw + cx, (cx + cy * 13 + cz * 7) >>> 0)
+      }
+    }
+  }
+  const surf = new Uint32Array(surfPairs)
+  const outByte = filterCarvedSurface(surf, dims, byteMask)
+  const outBit = filterCarvedSurface(surf, dims, bitMask)
+  const sameSurf = outByte.length === outBit.length && outByte.every((v, i) => v === outBit[i])
+  check(
+    sameSurf && outBit.length > 0 && outBit.length < surf.length,
+    `#544 wheels bitset mask: packed 1-bit carvedMask matches byte mask identically (${outBit.length / 2}/${surf.length / 2} corners kept)`,
+  )
+  // Verify outsideAir flood-fill remains accurate after releasing its BFS queue buffer.
+  const box = new Uint16Array(5 * 5 * 5)
+  for (let y = 1; y <= 3; y++) for (let z = 1; z <= 3; z++) for (let x = 1; x <= 3; x++) {
+    if (x === 2 && y === 2 && z === 2) continue
+    box[x + 5 * (z + 5 * y)] = 12
+  }
+  const outAir = outsideAir(box, [5, 5, 5])
+  check(
+    outAir[0] === 1 && outAir[2 + 5 * (2 + 5 * 2)] === 0,
+    `#544 outsideAir queue release: sealed hollow interior remains 0 while exterior air is 1`,
+  )
+}
+
 if (failures.length) {
   console.error(`\nFAILED (${failures.length}):\n  ${failures.join('\n  ')}`)
   process.exit(1)

@@ -22,6 +22,7 @@ import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, palette, type Marcher, type View 
 import { DEVICE } from './bay.ts'
 import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import type { Born } from './told.ts'
+import { releaseBuffer } from './wasm.ts'
 
 const CODE = /* wgsl */ `
 ${DEFORM_STRUCT}
@@ -996,10 +997,16 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
     return false
   }
   let splitMask: Uint8Array | null = null
+  let ownSplitMask = false
   let size = total
   if (hasSplit) {
-    splitMask = scratch ? scratch.mask(total) : new Uint8Array(total)
-    if (scratch) splitMask.fill(0, 0, total)
+    if (scratch) {
+      splitMask = scratch.mask(total)
+      splitMask.fill(0, 0, total)
+    } else {
+      splitMask = new Uint8Array(total)
+      ownSplitMask = true
+    }
     size = 0
     for (let f = 0; f < total; f++) {
       const a = all[f * 2], b = all[f * 2 + 1]
@@ -1014,6 +1021,7 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
   const neededWords = (size + openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)) * 6
   const sorted = scratch ? scratch.words(neededWords) : new Uint32Array(neededWords)
   let at = 0, glass = 0, hasLamp = false
+  try {
   for (const glassy of [false, true]) {
     // Interior walls are solid and draw before the glass. Their square normals
     // catch light on the recessed edge of the broken lamp surround.
@@ -1062,6 +1070,9 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
     }
   }
   return { sorted: at * 6 < sorted.length ? sorted.subarray(0, at * 6) : sorted, count: at, glass, hasLamp }
+  } finally {
+    if (ownSplitMask && splitMask) releaseBuffer(splitMask.buffer)
+  }
 }
 
 export async function pieces(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<Pieces> {
@@ -1222,6 +1233,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const MAX_MASK_BYTES = DEVICE === 'phone' ? 262_144 : 524_288
   let sortWords = new Uint32Array(0)
   let sortMask = new Uint8Array(0)
+  const unpooledMasks: Uint8Array<ArrayBuffer>[] = []
   const sortScratch: SortFacesScratch = {
     words(need) {
       if (need > MAX_SORT_WORDS) return new Uint32Array(need)
@@ -1233,7 +1245,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       return sortWords
     },
     mask(need) {
-      if (need > MAX_MASK_BYTES) return new Uint8Array(need)
+      if (need > MAX_MASK_BYTES) {
+        const m = new Uint8Array(need)
+        unpooledMasks.push(m)
+        return m
+      }
       if (need > sortMask.length) {
         let cap = Math.max(4096, sortMask.length)
         while (cap < need) cap *= 2
@@ -1244,17 +1260,27 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   }
   /** A look's faces on the GPU: the solid ones first, then the glass, each with its corners' smooth words. */
   const upload = (born: Born, deform?: DeformState, openings: readonly CrashOpening[] = [], useSlab = false): Faces => {
-    const { sorted, count, glass, hasLamp } = sortFaces(born, deform, openings, sortScratch)
-    if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
-      const alloc = allocSlab(count)
-      if (alloc) {
-        device.queue.writeBuffer(alloc.slab.buffer, alloc.first * 24, sorted)
-        return { faces: alloc.slab.buffer, first: alloc.first, count, glass, hasLamp, slab: alloc.slab, slabSize: alloc.size }
+    unpooledMasks.length = 0
+    let sorted: Uint32Array<ArrayBuffer> | null = null
+    try {
+      const res = sortFaces(born, deform, openings, sortScratch)
+      sorted = res.sorted
+      const { count, glass, hasLamp } = res
+      if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
+        const alloc = allocSlab(count)
+        if (alloc) {
+          device.queue.writeBuffer(alloc.slab.buffer, alloc.first * 24, sorted)
+          return { faces: alloc.slab.buffer, first: alloc.first, count, glass, hasLamp, slab: alloc.slab, slabSize: alloc.size }
+        }
       }
+      const faces = device.createBuffer({ label: openings.length ? 'torn body mesh' : 'piece faces', size: Math.max(24, sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      if (sorted.byteLength > 0) device.queue.writeBuffer(faces, 0, sorted)
+      return { faces, first: 0, count, glass, hasLamp }
+    } finally {
+      if (sorted && sorted.buffer !== sortWords.buffer) releaseBuffer(sorted.buffer)
+      for (const m of unpooledMasks) releaseBuffer(m.buffer)
+      unpooledMasks.length = 0
     }
-    const faces = device.createBuffer({ label: openings.length ? 'torn body mesh' : 'piece faces', size: Math.max(24, sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-    if (sorted.byteLength > 0) device.queue.writeBuffer(faces, 0, sorted)
-    return { faces, first: 0, count, glass, hasLamp }
   }
   const release = (held: Faces) => {
     if (held.slab && held.slabSize) freeSlab(held.slab, held.first, held.slabSize)

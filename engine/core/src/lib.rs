@@ -567,15 +567,15 @@ thread_local! {
 
 /// Phone-tier `Ground::edits` heap payload caps (#544): keeps `wasmPage` and `wasmMover` bounded during multi-km
 /// downtown drives with rockets/crashes while preserving all `Edit::Ball` craters, `Edit::Boxes`, and nearby rubble.
-const PHONE_GROUND_EDITS_CAP: usize = 2 << 20;
-const PHONE_GROUND_EDITS_TARGET: usize = 1536 << 10;
-const PHONE_GROUND_EDITS_HARD_CAP: usize = 3 << 20;
+const PHONE_GROUND_EDITS_CAP: usize = 1 << 20;
+const PHONE_GROUND_EDITS_TARGET: usize = 512 << 10;
+const PHONE_GROUND_EDITS_HARD_CAP: usize = 1536 << 10;
 const PHONE_GROUND_PROTECT_RADIUS: i64 = 1600; // 160 m
 const PHONE_GROUND_MOVE_REPRUNE_SQ: i64 = 1280 * 1280; // 128 m
 /// Phone-tier spatial edit index bounds (#541): prune distant `Runs`/`Rows` even when small payloads
 /// stay under `PHONE_GROUND_EDITS_CAP` so `sector_edits`/`col_edits` cannot grow linearly over multi-km drives.
-const PHONE_GROUND_INDEX_KEYS_CAP: usize = 512;
-const PHONE_GROUND_INDEX_KEYS_TARGET: usize = 256;
+const PHONE_GROUND_INDEX_KEYS_CAP: usize = 384;
+const PHONE_GROUND_INDEX_KEYS_TARGET: usize = 192;
 /// Phone-tier cached nav tile bounds (#544): `street.ts` bakes radius 4 (9×9 = 81 tiles), so capping `NavWorld::cache`
 /// at 112 -> 88 tiles avoids accumulating 512 fragmented `NavTile`s (~15-30 MB) across multi-km drives on `wasmPage`.
 const PHONE_NAV_TILES_CAP: usize = 112;
@@ -1303,6 +1303,9 @@ pub extern "C" fn world_forget() {
         i.last_pruned_focus_xz = None;
         reclaim_edits_scratch(&mut i.edits);
         i.nav.reset();
+        if i.budget.is_some_and(|(tier, ..)| tier == bodies::Tier::Phone) {
+            support::trim_phone_scratch();
+        }
     })
 }
 

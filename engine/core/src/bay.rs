@@ -904,18 +904,11 @@ pub fn room(bytes: usize) -> *mut u8 {
 
 /// Takes the pack in the room. Returns how many packs are held, or -1 where the bytes are not a pack (nothing changes).
 pub fn load() -> i32 {
-    let mut bytes = ROOM.with_borrow_mut(std::mem::take);
+    let bytes = ROOM.with_borrow_mut(std::mem::take);
     let pack = read(&bytes);
-    // Keep up to 2 MiB of reusable staging capacity in ROOM to prevent per-tile dlmalloc churn (#541);
-    // oversized buffers are dropped immediately.
-    if bytes.capacity() <= 2 << 20 {
-        bytes.clear();
-        ROOM.with_borrow_mut(|r| {
-            if r.capacity() < bytes.capacity() {
-                *r = bytes;
-            }
-        });
-    }
+    // Drop staging buffer immediately after parsing so 1-2 MiB tile staging capacity returns to dlmalloc
+    // instead of sitting parked beside `PACKS`, `Ground::kept`, and `SupportJob` on phone tiers (#544).
+    std::mem::drop(bytes);
     let Some(pack) = pack else { return -1 };
     let held = PACKS.with_borrow_mut(|p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).

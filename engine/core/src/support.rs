@@ -191,8 +191,8 @@ impl SupportScratch {
     }
 }
 
-/// Cap capacities returned to `SUPPORT_SCRATCH` so normal phone/building jobs reuse exact buffers
-/// with zero `dlmalloc` churn while giant desktop bursts still release excess memory (#541).
+/// Cap capacities returned to `SUPPORT_SCRATCH` so normal desktop/tablet jobs reuse exact buffers
+/// with zero `dlmalloc` churn while giant bursts still release excess memory (#541).
 const SCRATCH_REGION_CAP: usize = 1_500_000;
 const SCRATCH_U8_CAP: usize = 1_500_000;
 const SCRATCH_U32_CAP: usize = 600_000;
@@ -258,6 +258,19 @@ fn return_waiting(dst: &mut Vec<std::collections::VecDeque<u32>>, mut w: Vec<std
 
 thread_local! {
     static SUPPORT_SCRATCH: std::cell::RefCell<SupportScratch> = std::cell::RefCell::new(SupportScratch::new());
+}
+
+/// Releases retained `SUPPORT_SCRATCH` heap buffers back to `dlmalloc` on `Tier::Phone` so multi-MB collapse
+/// scratch buffers never stay parked alongside `PACKS`, `Ground::kept`, and `SupportJob` (#544).
+pub fn trim_phone_scratch() {
+    if scratch_mem_bytes() <= 8192 {
+        return;
+    }
+    let _ = SUPPORT_SCRATCH.try_with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            *s = SupportScratch::new();
+        }
+    });
 }
 
 /// Approximate heap footprint of the thread-local `SUPPORT_SCRATCH` buffers in bytes (#541).
@@ -3772,6 +3785,7 @@ pub struct SupportJob {
 
     pieces: Vec<Loose>,
     dust: Vec<Run>,
+    phone: bool,
 }
 
 impl SupportJob {
@@ -3888,7 +3902,13 @@ impl SupportJob {
             adrift_near: i64::MAX,
             pieces: Vec::new(),
             dust: Vec::new(),
+            phone: false,
         }
+    }
+
+    #[inline]
+    pub(crate) fn set_phone(&mut self, phone: bool) {
+        self.phone = phone;
     }
 
     /// Creates a new incremental support job for an already-gathered `region` with optional blast `shove` `(centre, radius)`.
@@ -4047,7 +4067,9 @@ impl SupportJob {
             (a, b) => a.or(b),
         };
         let merged_max = self.max_bodies.max(max_bodies);
+        let was_phone = self.phone;
         *self = Self::new_deferred(u0, usize_box, merged_shove, merged_max, edits_gen_at);
+        self.phone = was_phone;
         true
     }
 
@@ -4268,21 +4290,23 @@ impl SupportJob {
     }
 
     fn release_solver_buffers(&mut self) {
-        let _ = SUPPORT_SCRATCH.try_with(|cell| {
-            if let Ok(mut s) = cell.try_borrow_mut() {
-                return_buf(&mut s.vert_prev, std::mem::take(&mut self.vert_prev), SCRATCH_BITS_CAP);
-                return_buf(&mut s.ground_bits, std::mem::take(&mut self.ground_bits), SCRATCH_BITS_CAP);
-                return_buf(&mut s.built_bits, std::mem::take(&mut self.built_bits), SCRATCH_BITS_CAP);
-                return_buf(&mut s.non_vert_built_bits, std::mem::take(&mut self.non_vert_built_bits), SCRATCH_BITS_CAP);
-                return_buf(&mut s.cost_enc, std::mem::take(&mut self.cost_enc), SCRATCH_U8_CAP);
-                return_buf(&mut s.join, std::mem::take(&mut self.join), SCRATCH_U8_CAP);
-                return_buf(&mut s.load, std::mem::take(&mut self.load), SCRATCH_U32_CAP);
-                return_buf(&mut s.sub_out, std::mem::take(&mut self.sub_out), SCRATCH_U8_CAP);
-                return_buf(&mut s.order, std::mem::take(&mut self.order), SCRATCH_U32_CAP);
-                return_buf(&mut s.anchors, std::mem::take(&mut self.anchors), SCRATCH_U32_CAP);
-                return_waiting(&mut s.waiting, std::mem::take(&mut self.waiting));
-            }
-        });
+        if !self.phone {
+            let _ = SUPPORT_SCRATCH.try_with(|cell| {
+                if let Ok(mut s) = cell.try_borrow_mut() {
+                    return_buf(&mut s.vert_prev, std::mem::take(&mut self.vert_prev), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.ground_bits, std::mem::take(&mut self.ground_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.built_bits, std::mem::take(&mut self.built_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.non_vert_built_bits, std::mem::take(&mut self.non_vert_built_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.cost_enc, std::mem::take(&mut self.cost_enc), SCRATCH_U8_CAP);
+                    return_buf(&mut s.join, std::mem::take(&mut self.join), SCRATCH_U8_CAP);
+                    return_buf(&mut s.load, std::mem::take(&mut self.load), SCRATCH_U32_CAP);
+                    return_buf(&mut s.sub_out, std::mem::take(&mut self.sub_out), SCRATCH_U8_CAP);
+                    return_buf(&mut s.order, std::mem::take(&mut self.order), SCRATCH_U32_CAP);
+                    return_buf(&mut s.anchors, std::mem::take(&mut self.anchors), SCRATCH_U32_CAP);
+                    return_waiting(&mut s.waiting, std::mem::take(&mut self.waiting));
+                }
+            });
+        }
         self.vert_prev = Vec::new();
         self.ground_bits = Vec::new();
         self.built_bits = Vec::new();
@@ -4299,20 +4323,33 @@ impl SupportJob {
 
     fn return_all_buffers_to_pool(&mut self) {
         self.release_solver_buffers();
-        let _ = SUPPORT_SCRATCH.try_with(|cell| {
-            if let Ok(mut s) = cell.try_borrow_mut() {
-                return_buf(&mut s.region_cells, std::mem::take(&mut self.region.cells), SCRATCH_REGION_CAP);
-                return_buf(&mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
-                return_buf(&mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
-                return_buf(&mut s.standing_bits, std::mem::take(&mut self.standing_bits), SCRATCH_BITS_CAP);
-                return_buf(&mut s.edge_bits, std::mem::take(&mut self.edge_bits), SCRATCH_BITS_CAP);
-                return_buf(&mut s.seen_bits, std::mem::take(&mut self.seen_bits), SCRATCH_BITS_CAP);
-                return_buf(&mut s.stack, std::mem::take(&mut self.stack), SCRATCH_U32_CAP);
-                return_buf(&mut s.cells, std::mem::take(&mut self.comp_cells), SCRATCH_U32_CAP);
-                return_buf(&mut s.levels, std::mem::take(&mut self.levels), 1024);
-                return_buf(&mut s.feet, std::mem::take(&mut self.feet), 4096);
-            }
-        });
+        if !self.phone {
+            let _ = SUPPORT_SCRATCH.try_with(|cell| {
+                if let Ok(mut s) = cell.try_borrow_mut() {
+                    return_buf(&mut s.region_cells, std::mem::take(&mut self.region.cells), SCRATCH_REGION_CAP);
+                    return_buf(&mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.standing_bits, std::mem::take(&mut self.standing_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.edge_bits, std::mem::take(&mut self.edge_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.seen_bits, std::mem::take(&mut self.seen_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.stack, std::mem::take(&mut self.stack), SCRATCH_U32_CAP);
+                    return_buf(&mut s.cells, std::mem::take(&mut self.comp_cells), SCRATCH_U32_CAP);
+                    return_buf(&mut s.levels, std::mem::take(&mut self.levels), 1024);
+                    return_buf(&mut s.feet, std::mem::take(&mut self.feet), 4096);
+                }
+            });
+        } else {
+            self.region.cells = Vec::new();
+            self.non_ground_bits = Vec::new();
+            self.loose_bits = Vec::new();
+            self.standing_bits = Vec::new();
+            self.edge_bits = Vec::new();
+            self.seen_bits = Vec::new();
+            self.stack = Vec::new();
+            self.comp_cells = Vec::new();
+            self.levels = Vec::new();
+            self.feet = Vec::new();
+        }
     }
 
     fn prepare_topple_edge_fill(&mut self) {

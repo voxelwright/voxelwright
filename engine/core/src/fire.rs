@@ -1449,8 +1449,9 @@ mod tests {
         use std::time::Instant;
 
         let mut bodies = Bodies::new();
-        // Phone mover budget: 64-slot `Sector::Bits` cache (`keep_limit <= 16`) and 1,200 max burning cells.
+        // Phone mover budget: 32-slot `Sector::Bits` cache (`keep_limit <= 16`) and 1,200 max burning cells.
         bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+        let cache_slots = bodies.ground.sector_bits_limit();
         let wood = kind(WOOD, OWN);
 
         // 20 distant SF-scale fire sites separated by 256 cells (25.6 m), each straddling a 2x2 sector corner
@@ -1507,7 +1508,7 @@ mod tests {
             tick_fills.push(bodies.ground.fills - f0);
         }
         eprintln!(
-            "multi-site burn ({seeded} cells, {active_sectors} sectors, 64-slot cache): fills={tick_fills:?}, ms=[{:.2}, {:.2}, {:.2}]",
+            "multi-site burn ({seeded} cells, {active_sectors} sectors, {cache_slots}-slot cache): fills={tick_fills:?}, ms=[{:.2}, {:.2}, {:.2}]",
             tick_ms[0], tick_ms[1], tick_ms[2]
         );
         // Tick 1 (cold cache) must fill at most ~1x per active sector (no per-cell thrashing).
@@ -1517,10 +1518,11 @@ mod tests {
             tick_fills[0],
             active_sectors
         );
-        // Subsequent ticks with ping-pong sector order reuse the 64 hot sectors -> far fewer than active_sectors fills.
+        // Subsequent ticks with ping-pong sector order reuse the `cache_slots` hot sectors -> far fewer than active_sectors fills.
+        let max_warm_fills = (active_sectors.saturating_sub(cache_slots) + 8) as u64;
         assert!(
-            tick_fills[1] <= 24 && tick_fills[2] <= 24,
-            "warm burn ticks should reuse cached sectors via ping-pong order: tick_fills={tick_fills:?}"
+            tick_fills[1] <= max_warm_fills && tick_fills[2] <= max_warm_fills,
+            "warm burn ticks should reuse cached sectors via ping-pong order (max_warm_fills={max_warm_fills}): tick_fills={tick_fills:?}"
         );
     }
 

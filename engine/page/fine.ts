@@ -3,6 +3,7 @@
 // handed the cells, nothing is sent anywhere, and the world's own cells know nothing of it.
 import type { Born } from './told.ts'
 import { wasmDecodeSurface, wasmEncodeSurface, wasmFaces, wasmFacesWithSmooth } from './fine-core.ts'
+import { releaseBuffer } from './wasm.ts'
 
 /** Encodes sorted interleaved `[corner_idx, smooth_word, ...]` pairs as base64 (delta-LEB128 index + u32 LE word, #262). */
 export function encodeSurface(pairs: Uint32Array): string {
@@ -39,30 +40,34 @@ export function decodeSurface(b64: string): Uint32Array<ArrayBuffer> {
   const fast = wasmDecodeSurface(b64)
   if (fast !== null) return fast
   const bin = atob(b64), raw = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i)
-  let at = 0
-  const leb = () => {
-    let v = 0, shift = 0
-    for (;;) {
-      if (at >= raw.length || shift > 28) throw new Error('invalid baked surface stream')
-      const b = raw[at++]
-      v += (b & 127) * 2 ** shift
-      if (b < 128) return v
-      shift += 7
+  try {
+    for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i)
+    let at = 0
+    const leb = () => {
+      let v = 0, shift = 0
+      for (;;) {
+        if (at >= raw.length || shift > 28) throw new Error('invalid baked surface stream')
+        const b = raw[at++]
+        v += (b & 127) * 2 ** shift
+        if (b < 128) return v
+        shift += 7
+      }
     }
+    const count = leb()
+    const out = new Uint32Array(count * 2)
+    let prev = 0
+    for (let k = 0; k < count; k++) {
+      prev = (prev + leb()) >>> 0
+      if (at + 4 > raw.length) throw new Error('truncated baked surface stream')
+      const w = (raw[at] | (raw[at + 1] << 8) | (raw[at + 2] << 16) | (raw[at + 3] << 24)) >>> 0
+      at += 4
+      out[k * 2] = prev
+      out[k * 2 + 1] = w
+    }
+    return out
+  } finally {
+    releaseBuffer(raw.buffer)
   }
-  const count = leb()
-  const out = new Uint32Array(count * 2)
-  let prev = 0
-  for (let k = 0; k < count; k++) {
-    prev = (prev + leb()) >>> 0
-    if (at + 4 > raw.length) throw new Error('truncated baked surface stream')
-    const w = (raw[at] | (raw[at + 1] << 8) | (raw[at + 2] << 16) | (raw[at + 3] << 24)) >>> 0
-    at += 4
-    out[k * 2] = prev
-    out[k * 2 + 1] = w
-  }
-  return out
 }
 
 /**

@@ -673,11 +673,9 @@ impl Ground {
     }
 
     #[inline]
-    fn sector_bits_limit(&self) -> usize {
-        if self.keep_limit <= 8 {
+    pub(crate) fn sector_bits_limit(&self) -> usize {
+        if self.keep_limit <= 16 {
             32
-        } else if self.keep_limit <= 16 {
-            64
         } else {
             self.keep_limit.saturating_mul(4).clamp(128, 320)
         }
@@ -834,9 +832,8 @@ impl Ground {
     }
 
     fn evict_sectors(&mut self, protect: Option<[i32; 3]>) {
-        // Keep enough `Sector::Bits` slots for local physics (`32` on phone main keep<=8, `64` on phone mover keep<=16,
-        // `128..320` on tablet/desktop), while never evicting sectors pinned by an active `ready`/`blocks` box or live
-        // bodies (#255). Steady-state memory drops back under the cap as soon as `blocks()` unpins the box.
+        // Keep enough `Sector::Bits` slots for local physics (`32` on phone keep<=16, `128..320` on tablet/desktop),
+        // while never evicting sectors pinned by an active `ready`/`blocks` box or live bodies (#255, #544).
         let sector_limit = self.sector_bits_limit();
         let mut bits_count = self
             .sectors
@@ -5006,6 +5003,13 @@ impl Bodies {
     pub fn set_budget(&mut self, tier: Tier, keeps: usize, max_bodies: usize, max_fires: usize) {
         self.ground.set_keep_limit(keeps);
         self.tier = tier;
+        let is_phone = tier == Tier::Phone;
+        for job in &mut self.support_jobs {
+            job.set_phone(is_phone);
+        }
+        if is_phone {
+            crate::support::trim_phone_scratch();
+        }
         self.max_bodies = if max_bodies > 0 {
             max_bodies
         } else {
@@ -5251,13 +5255,15 @@ impl Bodies {
     /// Sector gathering and region allocation are deferred until the job reaches the front of `support_jobs`,
     /// so enqueuing is O(1) and does not stall the caller or multiply resident Wasm memory (#259, #332).
     pub fn enqueue_support_job(&mut self, low: [i32; 3], size: [usize; 3], shove: Option<([i32; 3], i32)>) {
-        self.support_jobs.push(crate::support::SupportJob::new_deferred(
+        let mut job = crate::support::SupportJob::new_deferred(
             low,
             size,
             shove,
             usize::MAX,
             self.ground.edit_gen,
-        ));
+        );
+        job.set_phone(self.tier == Tier::Phone);
+        self.support_jobs.push(job);
     }
 
     fn wake_joint_bodies(&mut self, joint_ids: &[u32]) {
@@ -6131,6 +6137,9 @@ impl Bodies {
         #[cfg(test)]
         let t1 = std::time::Instant::now();
         let (pieces, dust) = support::release(&mut region, Some((at, radius)));
+        if self.tier == Tier::Phone {
+            crate::support::trim_phone_scratch();
+        }
         #[cfg(test)]
         let t2 = std::time::Instant::now();
         #[cfg(test)]
@@ -6402,9 +6411,9 @@ impl Bodies {
             return self.release_box_below_sync(at, radius, size, below, max_bodies);
         }
         // Phone tier: cap every support-analysis box (including secondary fuse blasts and
-        // release_in callers) to 80x112x80 (~716K cells) so mover SupportScratch never blows Wasm linear memory (#255).
+        // release_in callers) to 64x96x64 (~393K cells) so in-flight SupportJob buffers stay <= ~4 MB (#255, #544).
         let size = if self.tier == Tier::Phone {
-            [size[0].min(80), size[1].min(112), size[2].min(80)]
+            [size[0].min(64), size[1].min(96), size[2].min(64)]
         } else {
             size
         };
@@ -6431,7 +6440,7 @@ impl Bodies {
         // Coalesce with any unstarted queued job whose box overlaps this one and whose union stays within
         // the per-tier merged ceiling; an already-started job must finish and revalidate first.
         let max_merged = if self.tier == Tier::Phone {
-            [80, 112, 80]
+            [64, 96, 64]
         } else {
             [SETTLE[0] + 32, SETTLE[1], SETTLE[2] + 32]
         };
@@ -6440,17 +6449,19 @@ impl Bodies {
         }) {
             return 0;
         }
-        let max_jobs = if self.tier == Tier::Phone { 4 } else { 8 };
+        let max_jobs = if self.tier == Tier::Phone { 2 } else { 8 };
         if self.support_jobs.len() >= max_jobs {
             self.finish_front_support_job();
         }
-        self.support_jobs.push(crate::support::SupportJob::new_deferred(
+        let mut job = crate::support::SupportJob::new_deferred(
             low,
             size,
             Some((at, radius)),
             max_bodies,
             edits_gen_at,
-        ));
+        );
+        job.set_phone(self.tier == Tier::Phone);
+        self.support_jobs.push(job);
         0
     }
 
@@ -6617,7 +6628,7 @@ impl Bodies {
                 *waiting = Far::new(low, FAR_AFTER);
             }
             None => {
-                let far_cap = if self.tier == Tier::Phone { 4 } else { 16 };
+                let far_cap = if self.tier == Tier::Phone { 2 } else { 16 };
                 if self.far.len() >= far_cap {
                     let removed = self.far.remove(0);
                     self.ground.unpin_box_if(removed.low, WIDE);
@@ -6636,6 +6647,11 @@ impl Bodies {
     /// Tall undermined skyscrapers collapse progressively in bounded-memory vertical waves rather than hovering or
     /// allocating a 50+ MB `Region` at once. Returns how many bodies were made.
     fn far(&mut self, mut most: usize) -> usize {
+        // On phones, let active narrow SupportJobs finish and release their Region/solver buffers back to
+        // dlmalloc before starting a wide Far block gather so the two collapse pipelines never overlap (#544).
+        if self.tier == Tier::Phone && !self.support_jobs.is_empty() {
+            return 0;
+        }
         let Some(k) = self.far.iter().position(|f| f.wait <= 0.0) else {
             self.ground.unpin_box();
             return 0;
@@ -6765,13 +6781,17 @@ impl Bodies {
             self.far[k].repair_next = 0;
             self.far[k].repair_rounds = repair_rounds;
             let loose = support::far_loose(&blocks, &self.scars);
+            if self.tier == Tier::Phone {
+                crate::support::trim_phone_scratch();
+            }
             let Some((lo, mut hi)) = support::far_box(&blocks, &loose) else {
                 self.far.remove(k);
                 self.prune_ground_mutations();
                 return 0;
             };
-            // Bound `part: Region` memory on tall/wide collapses (1.2 MB on phone, 5 MB tablet, 12 MB desktop) by taking
-            // the bottom vertical slab first and scheduling a follow-up wave immediately above it.
+            // Bound `part: Region` memory on tall/wide collapses (<= 1.2 MB on phone, 5 MB tablet, 12 MB desktop) by
+            // taking the bottom vertical slab first and scheduling a follow-up wave immediately above it (#544: on
+            // phone snap down to `by = 4` so a full 320x320 box stays <= 410K cells = 0.8 MB instead of 3.28M = 6.6 MB).
             let max_far_cells: usize = match self.tier {
                 Tier::Phone => 600_000,
                 Tier::Tablet => 2_500_000,
@@ -6783,8 +6803,9 @@ impl Bodies {
             let mut clamped_top = false;
             if dx.saturating_mul(dz).saturating_mul(dy) > max_far_cells {
                 let by = support::BLOCK as i32;
-                let max_dy = (max_far_cells / dx.saturating_mul(dz).max(1)).max(32) as i32;
-                let snapped_dy = ((max_dy / by) * by).max(32);
+                let min_dy = if self.tier == Tier::Phone { by } else { 32 };
+                let max_dy = (max_far_cells / dx.saturating_mul(dz).max(1)).max(min_dy as usize) as i32;
+                let snapped_dy = ((max_dy / by) * by).max(min_dy);
                 if lo[1] + snapped_dy < hi[1] {
                     hi[1] = lo[1] + snapped_dy;
                     clamped_top = true;
@@ -6827,6 +6848,9 @@ impl Bodies {
             found.clamped_top,
             |c| ground.solid(c[0], c[1], c[2]),
         );
+        if self.tier == Tier::Phone {
+            crate::support::trim_phone_scratch();
+        }
         // Drop the multi-megabyte `part` and `blocks` before splitting & creating bodies.
         drop(found);
         // What stands in one piece across several houses is not one stiff thing.
@@ -6852,7 +6876,7 @@ impl Bodies {
             }
             self.scars.push((w, 32));
             if !self.far.iter().any(|f| f.low == next_low) {
-                let far_cap = if self.tier == Tier::Phone { 4 } else { 16 };
+                let far_cap = if self.tier == Tier::Phone { 2 } else { 16 };
                 if self.far.len() >= far_cap {
                     let removed = self.far.remove(0);
                     self.ground.unpin_box_if(removed.low, WIDE);
@@ -7119,6 +7143,9 @@ impl Bodies {
     /// in bounded vertical waves, spawns tumbling facade chunks + billowing dust, and schedules the next upward
     /// wave until the whole tower reaches the ground.
     fn tall_far_step(&mut self, mut budget_fills: usize) -> usize {
+        if self.tier == Tier::Phone && (!self.support_jobs.is_empty() || !self.far.is_empty()) {
+            return 0;
+        }
         // Prioritize active upward collapse cascades over newly queued base scans so an ongoing collapse never pauses.
         let Some(k) = self
             .tall_far
@@ -7216,6 +7243,9 @@ impl Bodies {
         let planes: Vec<CleavePlane> = self.cleaves.iter().copied().chain(cleave.map(|c| c.0)).collect();
         let severed = sever(&mut blocks, &planes);
         let mut loose = support::tall_far_loose(&blocks, &overburden, &self.scars);
+        if self.tier == Tier::Phone {
+            crate::support::trim_phone_scratch();
+        }
         // A cut lets go of the piece it freed, over its sheet: not of whatever else the box's rule finds loose round
         // it or under it.
         if let Some((plane, foot)) = cleave {
@@ -8355,6 +8385,13 @@ impl Bodies {
         }
         self.flow(world_dt);
         self.emit_poses();
+        if self.tier == Tier::Phone
+            && self.support_jobs.is_empty()
+            && self.far.is_empty()
+            && self.tall_far.is_empty()
+        {
+            crate::support::trim_phone_scratch();
+        }
         let has_awake = self.list.iter().any(|b| !b.asleep);
         if !has_awake
             && self.support_jobs.is_empty()
@@ -11719,6 +11756,9 @@ impl Bodies {
         let first = self.next;
         let mut region = self.ground.region(low, size);
         let (pieces, dust) = support::release(&mut region, None);
+        if self.tier == Tier::Phone {
+            crate::support::trim_phone_scratch();
+        }
         let made = self.take(pieces, dust, None, usize::MAX);
         if let Some(plane) = self.cleaves.iter().rev().find(|p| p.at == at).copied() {
             self.hang_above(&plane, first, &[], None);
@@ -18884,5 +18924,57 @@ mod tests {
                 b.far.first().map(|f| f.repair_rounds),
             );
         }
+    }
+
+    /// #544: Phone tier caps `sector_bits_limit()` to 32 (even at mover `keep_limit=16`), serializes `Far` behind
+    /// active `SupportJob`s so collapse buffers never overlap in linear memory, and trims `SUPPORT_SCRATCH` when idle.
+    #[test]
+    fn phone_tier_trims_support_scratch_and_serializes_far() {
+        let _guard = BayClearGuard;
+        crate::bay::clear();
+
+        let mut b = Bodies::new();
+        b.set_budget(Tier::Phone, 16, 48, 1_200);
+        assert_eq!(b.ground.sector_bits_limit(), 32, "phone mover keep_limit=16 must cap Sector::Bits to 32");
+
+        // Enqueue a SupportJob and a ready Far job simultaneously: on phone tier `far()` must wait for `support_jobs`
+        // to drain before allocating its 409K-block Far region.
+        let low = [0, 0, 0];
+        b.support_jobs.push(crate::support::SupportJob::new_deferred(
+            [128, 64, 128],
+            [64, 96, 64],
+            Some(([160, 80, 160], 14)),
+            48,
+            b.ground.edit_gen,
+        ));
+        b.scars.push(([160, 80, 160], 14));
+        b.far.push(Far {
+            low,
+            wait: 0.0,
+            found: None,
+            blocks: None,
+            next_sector: 0,
+            edit_gen: 0,
+            repair_sectors: Vec::new(),
+            repair_next: 0,
+            repair_rounds: 0,
+        });
+        assert_eq!(b.far(4), 0, "phone far() must defer while a SupportJob is queued");
+        assert!(b.far[0].blocks.is_none(), "phone far() must not allocate Blocks while a SupportJob is queued");
+
+        // Drain both jobs via advance(); once idle, SUPPORT_SCRATCH must be trimmed back <= 8 KiB.
+        for _ in 0..180 {
+            b.out.clear();
+            b.advance(1.0 / 30.0);
+            if b.support_jobs.is_empty() && b.far.is_empty() && b.tall_far.is_empty() {
+                break;
+            }
+        }
+        assert!(b.support_jobs.is_empty() && b.far.is_empty(), "queued jobs must drain cleanly");
+        let scratch = crate::support::scratch_mem_bytes();
+        assert!(
+            scratch <= 8192,
+            "phone SUPPORT_SCRATCH must trim back <= 8 KiB when idle (got {scratch} bytes)"
+        );
     }
 }

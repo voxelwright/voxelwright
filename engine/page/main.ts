@@ -55,7 +55,7 @@ import { rollsOnCarWheels, wheels, type WheelVehicle } from './wheels.ts'
 import { restedRows, rowsOf, thing } from './fine.ts'
 import { lent, sharedLent } from './lent.ts'
 import { fineCoreStatus, useFineCore } from './fine-core.ts'
-import { wasmView, writeCoreEdits } from './wasm.ts'
+import { releaseBuffer, wasmView, writeCoreEdits } from './wasm.ts'
 import { presence, seedOf } from './presence.ts'
 import type { Shock } from './residents.ts'
 import type { Answer, Ask, Combat } from './mover.ts'
@@ -295,8 +295,13 @@ async function main() {
   const gridAsked = numbers('grid', []), grid = (gridAsked.length === 3 && gridAsked.every((n) => Number.isFinite(n)) ? gridAsked.map((n) => bounded(String(n), 8, 2, 32, true)) : phone ? [8, 8, 8] : [16, 8, 16]) as [number, number, number]
   /** Edits, one after another, as one edit of rows a column of sectors reads the same after their balls and blasts (the core's `merge_rows`). */
   const merge = (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number): Edit => {
-    const words = stream(edits), room = core.edits_room(words.length)
-    wasmView(Int32Array, core.memory, room, words.length).set(words)
+    const words = stream(edits)
+    try {
+      const room = core.edits_room(words.length)
+      wasmView(Int32Array, core.memory, room, words.length).set(words)
+    } finally {
+      releaseBuffer(words.buffer)
+    }
     const n = core.merge_rows(lod, x0, x1, z0, z1), merged = wasmView(Int32Array, core.memory, core.merged_words(), n).slice()
     let y0 = 0, y1 = 0
     for (let i = 2; i < n; i += 5) { y0 = i === 2 ? merged[4] : Math.min(y0, merged[i + 2]); y1 = i === 2 ? merged[4] + 1 : Math.max(y1, merged[i + 2] + 1) }
@@ -2197,6 +2202,7 @@ async function main() {
   const moverTold = createToldScratch()
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
+    try {
     if (typeof answer.wasmBytes === 'number') moverWasmBytes = answer.wasmBytes
     // An answer about the world as it was before it was put back, or arriving mid-reset teardown: never apply to the new world.
     if (!far && (resetInProgress || answer.age !== moverAge)) { stale.answers++; return }
@@ -2350,6 +2356,9 @@ async function main() {
       fell.stepMs = answer.ms
       fell.worstMs = Math.max(fell.worstMs, answer.ms)
       fell.tried = answer.tried
+    }
+    } finally {
+      if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
     }
   }
   // A world that refuses this page's ask says why, as text: a thing of someone else's in a lobby, or ground that has not come (#526).
