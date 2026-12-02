@@ -186,7 +186,7 @@ export function sportsCoupe() {
   return {
     name: 'sports coupe', kind: 'car', per: GT_COUPE.per, cells, size, body,
     motor: motorOf(body[0], body[2], [x0 * 10, x1 * 10], HANDLING.coupe, { footY: 3.0, reach: 5.5 }),
-    seats: [[ex * 10 + 0.5, -1.2, ez * 10], [ex * 10 + 0.5, -1.2, body[2] - ez * 10]],
+    seats: [[ex * 10 + 0.5, 2.3, ez * 10], [ex * 10 + 0.5, 2.3, body[2] - ez * 10]],
     eye: [ex * 10, ey * 10, ez * 10],
     paint: [PAINT], tyre: [COUPE_KINDS.tyre],
   }

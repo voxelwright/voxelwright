@@ -118,6 +118,9 @@ let checks = [
   ['crash-stack', 'node', ['test/crash-stack.mjs'], true],
   ['robotaxi-shape', 'node', ['test/robotaxi-shape.mjs'], false],
   ['sculpt-cars', 'node', ['test/sculpt-cars.mjs'], false],
+  ['car-detail', 'node', ['test/car-detail.mjs'], false],
+  ['car-cabin', 'node', ['test/car-cabin.mjs'], false],
+  ['seated-rider', 'node', ['test/seated-rider.mjs'], false],
   ['drives', 'node', ['test/drives.mjs'], true],
   ['person', 'node', ['test/person.mjs'], true],
   ['powers', 'node', ['test/powers.mjs'], true],
@@ -242,6 +245,7 @@ let checks = [
   ['blast-core', 'node', ['test/blast-core.mjs'], true],
   ['grass-sun-shadow', 'node', ['test/grass-sun-shadow.mjs'], true],
   ['anchor-patterns', 'node', ['test/anchor-patterns.mjs'], true],
+  ['fine-view-eye', 'node', ['test/fine-view-eye.mjs'], true],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))

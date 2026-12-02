@@ -12,8 +12,8 @@
 //     looks and those of the kept cars on this machine are shut at every coarseness, with no leaks.
 //
 //   node test/sculpt-cars.mjs
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { coarser, COUPE_KINDS, GT_COUPE, leaksOf, outsideAir, sculptCoupe } from '../page/car-sculpt.ts'
@@ -21,12 +21,21 @@ import { car as makeCar, FINE_FILLED, fineCar } from '../page/living.ts'
 import { carveWheelWells } from '../page/wheels.ts'
 import { KEPT } from '../rules/kept.mjs'
 import { buildRobotaxiModel, ROBOTAXI_SERVICES } from '../page/robotaxi.ts'
-import { cleanShell } from '../sf/sculpt-cars.mjs'
+import { read } from '../make/cells.mjs'
+import { cleanShell, fillPockets, groundClear, lightOf, paintOf, polishShelfCar, standingOut } from '../sf/sculpt-cars.mjs'
+import { readPng } from '../sf/detail.mjs'
 import { here } from './kit.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const STEEL = 12, GLASS = 11, PAINT = STEEL | (20 << 8), TRIM = STEEL | (12 << 8), GLASS_ = GLASS | (13 << 8)
+/** A kept car's outside look as the shelf on this machine holds it (sf/cars.mjs reads the same), or null. */
+const shelfRecord = (id) => {
+  const file = join(homedir(), '.village', 'engine', 'kept-cars', 'shelf', { saloon: '1cb43f52cfc96e74e974e0a7', suv: '3fa7e950af55009f59480a4c' }[id] + '.json')
+  if (!existsSync(file)) return null
+  const look = read(JSON.parse(readFileSync(file, 'utf8')).made, { joined: true }).living?.look?.[0]
+  return look ? { kinds: look.kinds, size: look.size } : null
+}
 const shut = (kinds, size) => { const o = outsideAir(kinds, size); let n = 0; for (let i = 0; i < kinds.length; i++) if (!kinds[i] && !o[i]) n++; return n }
 
 // ── A box of skin with each fault, and each thing that is meant ──
@@ -179,6 +188,268 @@ console.log('the SF library: repainted cleanly, shut at every coarseness')
       const looks = car.looks.map((l) => ({ l, kinds: unrun(l.runs, l.palette, n(l)) })).filter(({ l }) => Math.abs(l.size[0] / l.per - first.size[0] / first.per) < 3)
       const said = looks.map(({ l, kinds }) => `${l.per}: ${shut(kinds, l.size)} shut, ${leaksOf(kinds, l.size).length} leaks`)
       check(looks.every(({ l, kinds }) => shut(kinds, l.size) > 0 && leaksOf(kinds, l.size).length === 0), `${car.name}, its outside at each coarseness (${said.join('; ')})`)
+      if (entry.id === 'saloon' || entry.id === 'suv') {
+        // The kept Tesla and BMW, polished in place (sf/sculpt-cars.mjs `polishShelfCar`).
+        // 1. The paint is more than one kind: its thin shade (seams, shut lines), chrome and pale badges stay apart from
+        //    it. The polish that made it one kind took them with it, and the owner sent it back.
+        const paintKinds = first.palette.filter((k, j) => k && first.roles?.[j] === 'paint')
+        check(paintKinds.length >= 8, `${entry.id}: its paint is not one flat kind (${paintKinds.length} kinds of paint >= 8)`)
+        // 2. Real high-res 1.25 cm (per=8) interior look preserved alongside cleaned exterior.
+        check(car.looks.some((l) => l.per === 8), `${entry.id}: preserves real 1.25 cm (per=8) interior detail`)
+        const kinds = looks[0].kinds, [w, h, d] = first.size
+        // (#257) The owner asked for the two to be lifelike, and a fresh eye beside photographs listed what was not.
+        // Held here, of the look the library ships:
+        // a. Its height and width for its length are the car's own. The sheets drew both about a twentieth short, the
+        //    bench set them to their true length, and the saloon stood so tall it read as its maker's taller car.
+        {
+          const TRUE = { saloon: [1.443 / 4.694, 1.849 / 4.694], suv: [1.676 / 4.708, 1.891 / 4.708] }[entry.id]
+          let x0 = w, x1 = 0, top = 0, z0 = d, z1 = 0
+          for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (kinds[x + w * (z + d * y)]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y > top) top = y; if (y < h * 0.45) { if (z < z0) z0 = z; if (z > z1) z1 = z } }
+          const long = x1 - x0 + 1, tall = (top + 1) / long / TRUE[0] - 1, wide = (z1 - z0 + 1) / long / TRUE[1] - 1
+          check(Math.abs(tall) < 0.02 && Math.abs(wide) < 0.03, `${entry.id}: as tall and as wide for its length as the car is (${(tall * 100).toFixed(1)}% and ${(wide * 100).toFixed(1)}% off; within 2% and 3%)`)
+        }
+        // b. Each wing mirror is one rounded housing: what stands out from a side at its windows' height is one part
+        //    (a stray cell or two at the door's edge aside) that fills half the box round it or more. The bench's was
+        //    a heap on a ragged arm with loose cells beside it: three or four parts, a fifth of their box or less.
+        {
+          const said = [], ok = standingOut(kinds, first.size).map((cells) => {
+            const key = (c) => c[0] + 1000 * (c[1] + 1000 * c[2]), all = new Map(cells.map((c) => [key(c), c])), seen = new Set()
+            let most = []
+            for (const c of cells) {
+              if (seen.has(key(c))) continue
+              const part = [], stack = [c]
+              seen.add(key(c))
+              while (stack.length) { const q = stack.pop(); part.push(q); for (const [a, b, e] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) { const k = q[0] + a + 1000 * (q[1] + b + 1000 * (q[2] + e)); if (all.has(k) && !seen.has(k)) { seen.add(k); stack.push(all.get(k)) } } }
+              if (part.length > most.length) most = part
+            }
+            const span = (k) => Math.max(...most.map((p) => p[k])) - Math.min(...most.map((p) => p[k])) + 1, full = most.length / Math.max(1, span(0) * span(1) * span(2))
+            said.push(`${most.length} of ${cells.length} cells, ${full.toFixed(2)} of its box`)
+            return most.length >= 60 && most.length >= cells.length * 0.95 && full >= 0.4
+          })
+          check(ok.every(Boolean), `${entry.id}: each wing mirror is one rounded housing (${said.join('; ')})`)
+        }
+        // c. Nothing of the sheet's shadow lies on the ground beside its tyres, no paint lies behind its skin (the
+        //    inside of a pillar is its dark lining, not a second car seen through the glass), and no small pocket of
+        //    air is shut in its skin (a face onto one is drawn as the raw cell it is).
+        {
+          const feet = [...new Set(car.motor.feet.map((f) => (f.at[0] - first.low[0]) * first.per))], air = outsideAir(kinds, first.size), painted = new Set(paintKinds)
+          let behind = 0
+          for (let y = 1; y < h - 1; y++) for (let z = 1; z < d - 1; z++) for (let x = 1; x < w - 1; x++) {
+            const i = x + w * (z + d * y)
+            if (!painted.has(kinds[i])) continue
+            let near = false
+            for (let b = -1; b <= 1 && !near; b++) for (let c = -1; c <= 1 && !near; c++) for (let a = -1; a <= 1 && !near; a++) near = !!air[i + a + w * (c + d * b)]
+            if (!near) behind++
+          }
+          const shadow = groundClear(kinds, first.size, feet).cleared, pockets = fillPockets(kinds, first.size).filled
+          check(shadow === 0 && behind < 100 && pockets === 0, `${entry.id}: no shadow on the ground (${shadow} cells), no paint behind its skin (${behind}), no pockets shut in it (${pockets})`)
+        }
+        // 3. Every cell of the skin on the side kept as scanned (the left; the right is its mirror) that the scan had as
+        //    trim or a badge is the kind the scan gave it, but where the mirror slab was cut, the kidneys were framed,
+        //    or the paint's colour two hues off was folded into the paint or drawn grey as chrome is. (Lamps and glass
+        //    are redrawn as the reference photos have them, and held below.)
+        //    4. Its shut lines (cells on the door flank darker than the flank two cells either side) are kept: evening
+        //    the grey car's paint without keeping its thin shade took 17 of the SUV's 21.
+        const record = shelfRecord(entry.id)
+        if (record) {
+          const scannedPaint = paintOf(record.kinds), scanned = cleanShell(record.kinds, record.size, scannedPaint).kinds
+          // A car with a detail atlas (sf/detail.mjs) has its seams, badges and trim in the picture, and its cells are
+          // made to agree with it. Its seams are then looked for in the picture, at the scan's own places. Its trim is
+          // held as the polish leaves it, before the picture is laid on: what the scan called trim is partly shade the
+          // sheet's light left in the paint, which the picture's own map calls paint, so the scan's trim is not a list
+          // of what the picture must draw (test/car-detail.mjs holds the picture to its lamps, badges and windows).
+          const atlas = car.detail ? readPng(Buffer.from(car.detail.png, 'base64')) : null
+          const own = atlas ? polishShelfCar(entry.id, scanned, record.size, scannedPaint).kinds : kinds, air = outsideAir(own, first.size)
+          // How much the picture draws over a cell seen from a side ('left', 'right'), from above ('top') or an end: the most of its texels' alpha.
+          const SLOT = { right: [0, 0], left: [0, 328], top: [0, 656], front: [1032, 0], rear: [1032, 328] }
+          const drawn = (view, u, v) => { let most = 0; for (let b = 0; b < 4; b++) for (let a = 0; a < 4; a++) most = Math.max(most, atlas.data[((SLOT[view][1] + v * 4 + b) * atlas.width + SLOT[view][0] + u * 4 + a) * 4 + 3]); return most }
+          const paintHue = (() => { const k = scanned.find((q) => q && scannedPaint(q) && ((q >> 8) & 255) >= 16); return k ? Math.floor((((k >> 8) & 255) - 16) / 10) : -1 })()
+          const twoOff = (k) => { const c = (k >> 8) & 255; if (paintHue < 0 || c < 16) return false; const d = Math.abs(Math.floor((c - 16) / 10) - paintHue) % 24; return Math.min(d, 24 - d) === 2 }
+          let skin = 0, same = 0
+          for (let y = 1; y < h - 1; y++) for (let z = 1; z < Math.floor(d / 2) - 2; z++) for (let x = 1; x < w - 1; x++) {
+            if (x >= w * 0.55 && x <= w * 0.75 && y < h * 0.75) continue
+            const i = x + w * (z + d * y), k = own[i], was = scanned[i]
+            if (!k || !was || scannedPaint(was) || twoOff(was) || (was & 15) === 15 || (was & 15) === 11 || (entry.id === 'suv' && x >= w * 0.9)) continue
+            if (!(air[i - 1] || air[i + 1] || air[i - w] || air[i + w] || air[i - w * d] || air[i + w * d])) continue
+            skin++
+            if (k === was) same++
+          }
+          const pct = (100 * same) / Math.max(1, skin)
+          check(pct >= 97, `${entry.id}: its trim and badges are as scanned${atlas ? ', polished, before its picture is laid on' : ''} (${same}/${skin} = ${pct.toFixed(1)}% >= 97%)`)
+          const seams = (cells) => {
+            const flank = (x, y) => { for (let z = 0; z < d / 2; z++) { const k = cells[x + w * (z + d * y)]; if (k) return k } return 0 }
+            let n = 0
+            for (let x = 62; x <= 128; x++) for (let y = 16; y <= 33; y++) {
+              const k = flank(x, y), l = flank(x - 2, y), r = flank(x + 2, y)
+              if (k && l && r && lightOf(k) > lightOf(l) && lightOf(k) > lightOf(r)) n++
+            }
+            return n
+          }
+          // (In the picture: a seam drawn on the flank at the scan's seam, or a cell either side of it.)
+          const seamsDrawn = () => {
+            const flank = (x, y) => { for (let z = 0; z < d / 2; z++) { const k = scanned[x + w * (z + d * y)]; if (k) return k } return 0 }
+            let n = 0
+            for (let x = 62; x <= 128; x++) for (let y = 16; y <= 33; y++) {
+              const k = flank(x, y), l = flank(x - 2, y), r = flank(x + 2, y)
+              if (k && l && r && lightOf(k) > lightOf(l) && lightOf(k) > lightOf(r) && Math.max(drawn('left', x - 1, y), drawn('left', x, y), drawn('left', x + 1, y)) >= 60) n++
+            }
+            return n
+          }
+          const had = seams(scanned), has = atlas ? seamsDrawn() : seams(own)
+          if (had >= 10) check(has >= had * 0.75, `${entry.id}: its shut lines are kept${atlas ? ' in its picture' : ''} (${has} of the scan's ${had} >= 75%)`)
+        }
+        // 4. Clean L/R exterior symmetry (< 0.5% asymmetric exterior cells, allowing BMW's real rear-glass wiper).
+        let sumMid = 0, midCount = 0
+        for (let x = Math.floor(w * 0.32); x <= Math.floor(w * 0.58); x++) {
+          for (let y = Math.floor(h * 0.25); y <= Math.floor(h * 0.50); y++) {
+            let lz = d, rz = -1
+            for (let z = 0; z < d; z++) if (kinds[x + w * (z + d * y)]) { if (z < lz) lz = z; if (z > rz) rz = z }
+            if (rz > lz + d * 0.5) { sumMid += lz + rz; midCount++ }
+          }
+        }
+        const mirrorSum = midCount > 0 ? Math.round(sumMid / midCount) : d - 1
+        const outAir = outsideAir(kinds, first.size)
+        let extTotal = 0, extAsym = 0
+        for (let y = 0; y < h; y++) for (let z = 0; z < Math.floor(d / 2); z++) {
+          const mz = mirrorSum - z
+          if (mz < 0 || mz >= d) continue
+          for (let x = 0; x < w; x++) {
+            const iL = x + w * (z + d * y), iR = x + w * (mz + d * y)
+            const kL = kinds[iL], kR = kinds[iR]
+            if (!kL && !kR) continue
+            const exposed = (i) => {
+              const xx = i % w, zz = Math.floor(i / w) % d, yy = Math.floor(i / (w * d))
+              return xx === 0 || xx === w - 1 || yy === 0 || yy === h - 1 || zz === 0 || zz === d - 1
+                || outAir[i - 1] || outAir[i + 1] || outAir[i - w] || outAir[i + w] || outAir[i - w * d] || outAir[i + w * d]
+            }
+            if (!exposed(iL) && !exposed(iR)) continue
+            extTotal++
+            if (kL !== kR) extAsym++
+          }
+        }
+        const asymPct = (100 * extAsym) / Math.max(1, extTotal)
+        check(asymPct < 0.5, `${entry.id}: symmetric exterior shell (${extAsym}/${extTotal} = ${asymPct.toFixed(2)}% < 0.5%)`)
+        // 5. Zero vertical mirror-extrusion buttress slab (including 1-cell shoulder steps) down lower front doors.
+        const midDoorX = 104
+        let maxDoorProtrusion = 0
+        for (let x = 113; x <= 126; x++) {
+          for (let y = 12; y <= 32; y++) {
+            let zMir = d, zMid = d
+            for (let z = 0; z < d / 2; z++) { if (kinds[x + w * (z + d * y)]) { zMir = z; break } }
+            for (let z = 0; z < d / 2; z++) { if (kinds[midDoorX + w * (z + d * y)]) { zMid = z; break } }
+            if (zMid < d && zMir < d) maxDoorProtrusion = Math.max(maxDoorProtrusion, zMid - zMir)
+          }
+        }
+        check(maxDoorProtrusion === 0, `${entry.id}: zero vertical mirror-extrusion slab or shoulder down front door (max protrusion ${maxDoorProtrusion} cells)`)
+        // 6. White is white on its doors: in white, the door flank (y=16..33, x=60..130, as seen from its side) is near
+        //    white but for seams and shade, with no black blotches where the SUV's photographed dark grey was left out
+        //    of its paint (the owner saw them).
+        const white = car.variants.find((v) => v.name === 'white')
+        if (white) {
+          const wk = unrun(first.runs, white.looks[0], n(first))
+          let door = 0, light = 0, black = 0
+          for (let x = 60; x <= 130; x++) for (let y = 16; y <= 33; y++) {
+            for (let z = 0; z < d / 2; z++) {
+              const k = wk[x + w * (z + d * y)]
+              if (!k) continue
+              door++
+              const c = (k >> 8) & 255, step = c >= 1 && c <= 15 ? c - 1 : 7
+              if ((k & 15) !== GLASS && step <= 3) light++
+              if ((k & 15) !== GLASS && step >= 11) black++
+              break
+            }
+          }
+          check(light >= door * 0.85 && black <= door * 0.03, `${entry.id}: in white, its doors are white (${light}/${door} light >= 85%, ${black} black <= 3%)`)
+        }
+        // 8. Its glass is tinted as the cars' is: the roof dark, not a clear bubble (the reviewers' first fault against
+        //    the photos), and the windscreen lighter than the roof.
+        //    (The roof: glass that looks up within three cells of the highest. A windscreen brought flush with its
+        //    frame is a few cells thick, and its steps look up too.)
+        let roof = 0, roofDark = 0, screen = 0, screenLight = 0, highest = 0
+        for (let i = 0; i < kinds.length; i++) if ((kinds[i] & 15) === GLASS) highest = Math.floor(i / (w * d))
+        for (let y = 1; y < h - 1; y++) for (let z = 1; z < d - 1; z++) for (let x = 1; x < w - 1; x++) {
+          const i = x + w * (z + d * y), k = kinds[i]
+          if ((k & 15) !== GLASS || kinds[i + w * d]) continue
+          const c = (k >> 8) & 255
+          if (!kinds[i + 1] && kinds[i - 1]) { screen++; if (c >= 1 && c <= 12) screenLight++ }
+          else if (kinds[i + 1] && kinds[i - 1] && y >= highest - 3) { roof++; if (c >= 13 && c <= 15) roofDark++ }
+        }
+        check(roofDark >= roof * 0.8 && screenLight >= screen * 0.6, `${entry.id}: tinted glass (roof ${roofDark}/${roof} dark, windscreen ${screenLight}/${screen} lighter than the roof)`)
+        // 9. It drives on wheels drawn as its own are (page/wheels.ts `WheelLook`), not the stock five silver spokes.
+        check(!!car.motor?.wheels?.spokes && !!car.motor.wheels.rim, `${entry.id}: its own wheels' look (${JSON.stringify(car.motor?.wheels)})`)
+        if (entry.id === 'saloon') {
+          // 11. No bar of paint across the side windows (the reviewers: each window two stacked panes, split by red).
+          //     Held on the cells that ship. With a detail atlas, a cell that touches the pane is the band of trim the
+          //     picture draws round it as pane (sf/detail.mjs `rebase`), and no bar: what stands before the pane across
+          //     a gap, as the bar did, still is.
+          const barOf = (cells, apart = false) => {
+            let bar = 0
+            for (let y = 1; y < Math.floor(h * 0.78); y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+              const k = cells[x + w * (z + d * y)]
+              if (!k || (k & 15) === GLASS || (k & 15) === 15 || (cells[x + w * (z + d * (y - 1))] & 15) !== GLASS) continue
+              const inward = z < d / 2 ? 1 : -1
+              if (apart && cells[x + w * (z + inward + d * y)]) continue
+              for (let n = 1; n <= 7; n++) { const q = z + inward * n; if (q >= 0 && q < d && (cells[x + w * (q + d * y)] & 15) === GLASS) { bar++; break } }
+            }
+            return bar
+          }
+          const scannedBar = record ? barOf(cleanShell(record.kinds, record.size, paintOf(record.kinds)).kinds) : null, bar = barOf(kinds, !!car.detail)
+          if (scannedBar) check(bar <= scannedBar * 0.25, `${entry.id}: no bar of paint across its side windows (${bar} cells, the scan's ${scannedBar}: <= 25%)`)
+        }
+        if (entry.id === 'suv') {
+          // 10. The kidneys in a chrome frame (the reviewers: a barcode with no frame).
+          const CHROME = 12 | ((16 + 140) << 8)
+          let framed = 0
+          for (let i = 0; i < kinds.length; i++) if (kinds[i] === CHROME && i % w >= w * 0.9) framed++
+          check(framed >= 40, `${entry.id}: its kidneys are framed in chrome (${framed} cells >= 40)`)
+        }
+        // 7. Headlamps are not tinted by the red of the body reflected in their photographed lenses; tail lamps keep red.
+        let redHead = 0, redTail = 0
+        for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+          const k = kinds[x + w * (z + d * y)], c = (k >> 8) & 255
+          if ((k & 15) !== 15 || c < 16 || ![22, 23, 0, 1].includes(Math.floor((c - 16) / 10))) continue
+          if (x >= w * 0.6) redHead++
+          if (x < w * 0.3) redTail++
+        }
+        check(redHead === 0 && redTail >= 50, `${entry.id}: headlamps neutral (${redHead} red cells), tail lamps red (${redTail} cells >= 50)`)
+        // 8. Properly proportioned wheels matching real baked tire arches, and wheel-well liner keeps shell watertight
+        // so carving arches never floods hollow doors with outside air or bends flat door smooth normals.
+        const wCarved = carveWheelWells(kinds, first.size, first.per, first.low, car.motor, car.size)
+        const minW = Math.min(...(wCarved?.profile.feet.map((f) => f.radius) ?? [0]))
+        const wantMinW = entry.id === 'suv' ? 3.7 : 3.35
+        check(minW >= wantMinW, `${entry.id}: arch-fitted wheels (radius ${minW.toFixed(2)} >= ${wantMinW})`)
+        const carvedShut = wCarved ? shut(wCarved.kinds, first.size) : 0
+        check(carvedShut > 300000, `${entry.id}: carved wheel wells stay sealed (${carvedShut} shut interior cells)`)
+        // 9. Zero per=8 interior voxels poking through or flush with the outer flank skin of look[0].
+        const intLook = car.looks.find((l) => l.per === 8)
+        let intPoke = 0
+        if (intLook) {
+          const iK = unrun(intLook.runs, intLook.palette, n(intLook))
+          const [w1, h1, d1] = intLook.size
+          const minZ = new Int16Array(w * h).fill(d), maxZ = new Int16Array(w * h).fill(-1)
+          for (let y0 = 0; y0 < h; y0++) for (let x0 = 0; x0 < w; x0++) {
+            let lz = d, rz = -1
+            for (let z0 = 0; z0 < d; z0++) if (kinds[x0 + w * (z0 + d * y0)]) { if (z0 < lz) lz = z0; if (z0 > rz) rz = z0 }
+            minZ[y0 * w + x0] = lz; maxZ[y0 * w + x0] = rz
+          }
+          for (let y1 = 0; y1 < h1; y1++) {
+            const y0 = Math.floor(((y1 + 0.5) / intLook.per + intLook.low[1] - first.low[1]) * first.per)
+            if (y0 < 0 || y0 >= h) continue
+            for (let x1 = 0; x1 < w1; x1++) {
+              const x0 = Math.floor(((x1 + 0.5) / intLook.per + intLook.low[0] - first.low[0]) * first.per)
+              if (x0 < 0 || x0 >= w) continue
+              const lz = minZ[y0 * w + x0], rz = maxZ[y0 * w + x0]
+              if (rz <= lz) continue
+              for (let z1 = 0; z1 < d1; z1++) {
+                if (!iK[x1 + w1 * (z1 + d1 * y1)]) continue
+                const z0 = ((z1 + 0.5) / intLook.per + intLook.low[2] - first.low[2]) * first.per
+                if (z0 <= lz + 0.5 || z0 >= rz + 0.5) intPoke++
+              }
+            }
+          }
+        }
+        check(intPoke === 0, `${entry.id}: zero per=8 interior voxels poking through outer door skin (${intPoke})`)
+      }
       if (entry.id !== 'coupe') continue
       // Repainted: none of its own red left in any colour it is also seen in (test/street.mjs asks under 0.3% of every car).
       const kinds = looks[0].kinds, count = new Map()

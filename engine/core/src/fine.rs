@@ -16,6 +16,16 @@ const LAMP: u16 = 15;
 const PLASTER: u16 = 9;
 
 const OPEN_REACH: usize = 3;
+const MOST_MOVE: f64 = 1.5;
+const REACH: f64 = 5.0;
+/// How much further a corner may be moved than its neighbour a cell away, and over how many cells that is eased (fine.ts).
+const EASE: f64 = 0.5;
+const EASE_TURNS: usize = 3;
+/// How far round a corner of a small thing its place is measured (fine.ts).
+const SMALL_REACH: usize = 2;
+/// How many times a corner's normal and openness are evened with its neighbours', and how alike theirs must be (fine.ts).
+const EVEN_TURNS: usize = 6;
+const EVEN_WITHIN: f64 = 0.5;
 const LEAST_FACING: f64 = 0.0;
 /// Maximum fine-voxel cell count allowed across FFI entrypoints (16M cells).
 pub const MAX_FINE_CELLS: usize = 16_777_216;
@@ -141,7 +151,11 @@ pub struct FineBuf {
     queue: Vec<u32>,
     sum: Vec<i32>,
     shut: Vec<i32>,
-    known: Vec<[f32; 4]>,
+    known: Vec<[f32; 5]>,
+    moves: Vec<f64>,
+    even: Vec<[f32; 4]>,
+    eased: Vec<f64>,
+    places: Vec<u32>,
     holes: Vec<u32>,
     pub raw_bytes: Vec<u8>,
 }
@@ -462,7 +476,7 @@ fn alike(v: u32) -> u32 {
     if v == 0 {
         0
     } else {
-        (((v & 1023) + 4) >> 3) | ((((v >> 10) & 1023) + 4) >> 3) << 7 | ((v >> 24) & 255) << 14
+        (((v & 1023) + 4) >> 3) | ((((v >> 10) & 1023) + 4) >> 3) << 7 | ((v >> 20) & 4095) << 14
     }
 }
 
@@ -562,9 +576,11 @@ pub fn faces_square(buf: &mut FineBuf, w: usize, h: usize, d: usize) -> usize {
 struct Lookups {
     normal: [Vec<(isize, f64)>; 3],
     open: Vec<(isize, i32)>,
+    shape: Vec<(isize, i32)>,
+    small: Vec<(isize, i32)>,
 }
 
-fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
+fn build_lookups(pw: usize, pd: usize, r: usize, few: usize) -> Lookups {
     let sy = (pw * pd) as isize;
     let w = pw as isize;
     let ri = r as isize;
@@ -612,6 +628,12 @@ fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
     let or = OPEN_REACH as isize;
     let mut open_vec = Vec::new();
     add_corners([-or, -or, -or], [or - 1, or - 1, or - 1], 1.0, &mut open_vec);
+    let sr = ri;
+    let mut shape_vec = Vec::new();
+    add_corners([-sr, -sr, -sr], [sr - 1, sr - 1, sr - 1], 1.0, &mut shape_vec);
+    let fr = few as isize;
+    let mut small_vec = Vec::new();
+    add_corners([-fr, -fr, -fr], [fr - 1, fr - 1, fr - 1], 1.0, &mut small_vec);
 
     let [mut m0, mut m1, mut m2] = normal_vecs;
     m0.retain(|&(_, v)| v.abs() > 1e-12);
@@ -620,6 +642,8 @@ fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
     Lookups {
         normal: [m0, m1, m2],
         open: open_vec.into_iter().filter(|&(_, v)| v != 0.0).map(|(k, v)| (k, v as i32)).collect(),
+        shape: shape_vec.into_iter().filter(|&(_, v)| v != 0.0).map(|(k, v)| (k, v as i32)).collect(),
+        small: small_vec.into_iter().filter(|&(_, v)| v != 0.0).map(|(k, v)| (k, v as i32)).collect(),
     }
 }
 
@@ -818,8 +842,12 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
 
     // 5. Corner lookup stencils + lazy corner normal/openness cache.
     // Reuse `buf.queue` (dead after BFS step 3) as `slot` to save a full `pn * 4` byte scratch buffer (#255).
-    let way = build_lookups(pw, pd, reach);
+    let few = if reach as f64 >= REACH { SMALL_REACH } else { reach };
+    let way = build_lookups(pw, pd, reach, few);
     let open_size = ((2 * OPEN_REACH).pow(3)) as f64;
+    let shape_size = ((2 * reach).pow(3)) as f64;
+    let small_size = ((2 * few).pow(3)) as f64;
+    let most_move = (MOST_MOVE * reach as f64) / REACH;
     buf.queue.fill(0);
     buf.known.clear();
     let slot = &mut buf.queue;
@@ -834,14 +862,93 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     let n1 = &way.normal[1];
     let n2 = &way.normal[2];
     let open_l = &way.open;
+    let shape_l = &way.shape;
+    let small_l = &way.small;
 
-    // 6. Merged face pass with smooth corners.
+    // 6. Merged face pass with smooth corners: once through for every corner an outside face has; their moves
+    //    eased; then the faces, with their words (fine.ts).
     let faces_out = &mut buf.faces;
     let smooth_out = &mut buf.smooth;
+    buf.moves.clear();
+    buf.places.clear();
+    let moves = &mut buf.moves;
+    let even = &mut buf.even;
+    let eased = &mut buf.eased;
+    let places = &mut buf.places;
     let mut here = [0u32; 4];
     let mut first = [0u32; 4];
     let mut last = [0u32; 4];
 
+    for pass in 0..2usize {
+    if pass == 1 {
+        let count = moves.len();
+        // Each corner's normal and openness evened with those a cell from it that look much the same way (fine.ts).
+        even.clear();
+        even.resize(count, [0.0f32; 4]);
+        for _ in 0..EVEN_TURNS {
+            for c in 0..count {
+                let kc = known[c];
+                let (nx, ny, nz) = (kc[0] as f64, kc[1] as f64, kc[2] as f64);
+                let (mut sx, mut sy2, mut sz2, mut so, mut n) = (nx, ny, nz, kc[3] as f64, 1.0f64);
+                if nx != 0.0 || ny != 0.0 || nz != 0.0 {
+                    let at = places[c] as isize;
+                    for &st in strides.iter() {
+                        for j in [at - st, at + st] {
+                            let sl = slot[j as usize];
+                            if sl == 0 {
+                                continue;
+                            }
+                            let ko = known[(sl - 1) as usize];
+                            let (ox, oy, oz) = (ko[0] as f64, ko[1] as f64, ko[2] as f64);
+                            if nx * ox + ny * oy + nz * oz > EVEN_WITHIN {
+                                sx += ox;
+                                sy2 += oy;
+                                sz2 += oz;
+                                so += ko[3] as f64;
+                                n += 1.0;
+                            }
+                        }
+                    }
+                }
+                let l = (sx * sx + sy2 * sy2 + sz2 * sz2).sqrt();
+                even[c] = if l > 1e-6 { [(sx / l) as f32, (sy2 / l) as f32, (sz2 / l) as f32, (so / n) as f32] } else { [0.0, 0.0, 0.0, (so / n) as f32] };
+            }
+            for c in 0..count {
+                let e = even[c];
+                known[c][0] = e[0];
+                known[c][1] = e[1];
+                known[c][2] = e[2];
+                known[c][3] = e[3];
+            }
+        }
+        for c in 0..count {
+            known[c][3] = js_round(known[c][3] as f64) as f32;
+        }
+        eased.clear();
+        eased.resize(count, 0.0);
+        for _ in 0..EASE_TURNS {
+            for c in 0..count {
+                let mut least = f64::INFINITY;
+                let at = places[c] as isize;
+                for &st in strides.iter() {
+                    for j in [at - st, at + st] {
+                        let sl = slot[j as usize];
+                        if sl != 0 {
+                            least = least.min(moves[(sl - 1) as usize].abs());
+                        }
+                    }
+                }
+                let most = moves[c].abs().min(least + EASE);
+                eased[c] = if moves[c] < 0.0 { -most } else { most };
+            }
+            moves.copy_from_slice(&eased[..count]);
+        }
+        for c in 0..count {
+            known[c][4] = clamp(js_round(moves[c] * 64.0 / 3.0) + 32.0, 0.0, 63.0) as f32;
+        }
+        faces_out.clear();
+        smooth_out.clear();
+    }
     for axis in 0..3usize {
         for side in 0..2usize {
             let step: isize = side as isize * 2 - 1;
@@ -908,8 +1015,9 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                         let mut nx = 0.0f64;
                                         let mut ny = 0.0f64;
                                         let mut nz = 0.0f64;
-                                        // SAFETY: `qi` is in `[pad..=pad+h, pad..=pad+d, pad..=pad+w]` and `pad = max(reach, OPEN_REACH) + 2`,
-                                        // while stencil offsets span `[-reach-1..reach-1]` and `[-OPEN_REACH-1..OPEN_REACH-1]`.
+                                        // SAFETY: `qi` is in `[pad..=pad+h, pad..=pad+d, pad..=pad+w]` and
+                                        // `pad = max(reach, OPEN_REACH) + 2`, while stencil offsets span `[-reach-1..reach-1]`
+                                        // (the slope's and the shape's) and `[-OPEN_REACH-1..OPEN_REACH-1]`.
                                         unsafe {
                                             let sp = shut_ptr.add(qi);
                                             for &(at, by) in n0 {
@@ -971,21 +1079,95 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                                 shut_cnt += *op_p.offset(at) * sign;
                                             }
                                         }
-                                        let op = clamp(1.0 - 2.0 * (shut_cnt as f64 / open_size - 0.5), 0.0, 1.0) as f32;
+                                        let op = (clamp(1.0 - 2.0 * (shut_cnt as f64 / open_size - 0.5), 0.0, 1.0) * 31.0) as f32;
+                                        // How far off the surface the corner is, drawn in only as far as the shape behind
+                                        // it is thick (fine.ts `facesWithSmooth`).
+                                        let mut mv = 0.0f64;
+                                        if l > 1e-6 {
+                                            let mut full = 0i32;
+                                            unsafe {
+                                                let sh_p = sum_ptr.add(qi);
+                                                for &(at, sign) in shape_l {
+                                                    full += *sh_p.offset(at) * sign;
+                                                }
+                                            }
+                                            let lean = nx.abs().max(ny.abs()).max(nz.abs());
+                                            mv = (full as f64 / shape_size - 0.5) * 2.0 * reach as f64 * lean;
+                                            let ns = [nx, ny, nz];
+                                            let an = [nx.abs(), ny.abs(), nz.abs()];
+                                            let most0 = if an[0] >= an[1] && an[0] >= an[2] { 0usize } else if an[1] >= an[2] { 1 } else { 2 };
+                                            let (o1, o2) = ((most0 + 1) % 3, (most0 + 2) % 3);
+                                            let least = if an[o1] <= an[o2] { o1 } else { o2 };
+                                            let mid = if least == o1 { o2 } else { o1 };
+                                            let room_in = |inward: bool| -> f64 {
+                                                let room = |j: isize| -> bool {
+                                                    let wv = wall_ref[j as usize];
+                                                    if inward {
+                                                        wv != 2 && wv != 4
+                                                    } else {
+                                                        wv == 4
+                                                    }
+                                                };
+                                                let want = (((nx > 0.0) == inward) as usize) | ((((ny > 0.0) == inward) as usize) << 1) | ((((nz > 0.0) == inward) as usize) << 2);
+                                                let mut into: isize = -1;
+                                                for k in 0..4usize {
+                                                    let c = want ^ ((if k & 1 != 0 { 1 << least } else { 0 }) | (if k & 2 != 0 { 1 << mid } else { 0 }));
+                                                    let j = qi as isize - (c & 1) as isize * strides[0] - ((c >> 1) & 1) as isize * strides[1] - ((c >> 2) & 1) as isize * strides[2];
+                                                    if room(j) {
+                                                        into = j;
+                                                        break;
+                                                    }
+                                                }
+                                                if into < 0 {
+                                                    return 0.0;
+                                                }
+                                                let mut most = most_move;
+                                                for e in 0..3usize {
+                                                    let ne = ns[e];
+                                                    if ne.abs() <= 0.05 {
+                                                        continue;
+                                                    }
+                                                    let on = if (ne > 0.0) == inward { -strides[e] } else { strides[e] };
+                                                    let mut t = 1isize;
+                                                    while t < 7 && room(into + t * on) {
+                                                        t += 1;
+                                                    }
+                                                    most = most.min((0.25 * (t - 1) as f64) / ne.abs());
+                                                }
+                                                most
+                                            };
+                                            // A small thing is asked of a box its own size (fine.ts).
+                                            let within = room_in(true);
+                                            if within < most_move && few < reach {
+                                                let mut part = 0i32;
+                                                unsafe {
+                                                    let sh_p = sum_ptr.add(qi);
+                                                    for &(at, sign) in small_l {
+                                                        part += *sh_p.offset(at) * sign;
+                                                    }
+                                                }
+                                                mv = (part as f64 / small_size - 0.5) * 2.0 * few as f64 * lean;
+                                            }
+                                            mv = if mv < 0.0 { mv.max(-within) } else { mv.min(within).min(room_in(false)) };
+                                        }
                                         let id = known.len();
-                                        known.push([nx as f32, ny as f32, nz as f32, op]);
+                                        known.push([nx as f32, ny as f32, nz as f32, op, 32.0]);
+                                        moves.push(mv);
+                                        places.push(qi as u32);
                                         slot[qi] = (id + 1) as u32;
                                         id
                                     };
                                     let kv = known[idx];
                                     let (mut nx, mut ny, mut nz) = (kv[0] as f64, kv[1] as f64, kv[2] as f64);
+                                    let moved = kv[4] as u32;
                                     if nx == 0.0 && ny == 0.0 && nz == 0.0 {
                                         nx = ox;
                                         ny = oy;
                                         nz = oz;
                                     }
+                                    // (A moved corner keeps the normal every face there shares: fine.ts.)
                                     let facing = nx * ox + ny * oy + nz * oz;
-                                    if facing < LEAST_FACING {
+                                    if facing < LEAST_FACING && moved == 32 {
                                         let corr = LEAST_FACING - facing;
                                         nx += ox * corr;
                                         ny += oy * corr;
@@ -995,8 +1177,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                         ny /= l;
                                         nz /= l;
                                     }
-                                    let op_byte = js_round(kv[3] as f64 * 255.0) as u32;
-                                    here[q] = fold(nx, ny, nz) | (op_byte << 20) | (7 << 28) | 0x8000_0000;
+                                    here[q] = fold(nx, ny, nz) | (moved << 20) | ((kv[3] as u32) << 26) | 0x8000_0000;
                                 }
                                 true
                             }
@@ -1011,7 +1192,10 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                             }
                             let a0 = alike(first[0]);
                             let a2 = alike(first[2]);
-                            if alike(first[1]) == a0
+                            // (Only rows of corners that stay where they are: fine.ts `still`.)
+                            if (first[0] >> 20) & 63 == 32
+                                && (first[2] >> 20) & 63 == 32
+                                && alike(first[1]) == a0
                                 && alike(first[3]) == a2
                                 && alike(here[0]) == a0
                                 && alike(here[1]) == a0
@@ -1046,6 +1230,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                 }
             }
         }
+    }
     }
     faces_out.len() / 2
 }
@@ -3081,11 +3266,12 @@ mod tests {
         for f in 0..smooth_n {
             let a = buf.faces[f * 2];
             let b = buf.faces[f * 2 + 1];
-            if ((b >> 8) & 3) == 1 && ((b >> 10) & 1) == 1 && ((a >> 20) & 1023) == 20 && (a & 1023) <= 10 && (a & 1023) + (b & 255) >= 30 {
+            // (Where neither its slope reaches an edge, 5 cells in, nor the evening of its corners, 6 more: fine.ts.)
+            if ((b >> 8) & 3) == 1 && ((b >> 10) & 1) == 1 && ((a >> 20) & 1023) == 20 && (a & 1023) <= 14 && (a & 1023) + (b & 255) >= 26 {
                 mid_len = b & 255;
             }
         }
-        assert!(mid_len >= 20, "middle flat row merged to {mid_len}");
+        assert!(mid_len >= 12, "middle flat row merged to {mid_len}");
     }
 
     #[test]

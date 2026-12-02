@@ -7,15 +7,20 @@
 //   - a hood, a body whose top slopes 1 in 5: tread and riser faces get the same normal, the slope's;
 //   - a slot cut into a block: the faces at its bottom are less open than the block's flat top;
 //   - flat walls still merge into rows: a box's faces are as few as `faces` makes;
+//   - a small rounded housing on a wall (a wing mirror) is drawn rounded, not drawn in to nothing or left a heap;
+//   - a wide curved pane (a windscreen) has normals that turn evenly and corners all as open: no bands;
 //   - the time it takes for the default fine car (living.ts `fineCar`, 168 x 52 x 72) and the street's SUV look.
 // Then, with `--page`, the default fine car in the real page (Chrome, WebGPU): no WebGPU errors, and its brightness
 // changes less from row to row of the picture than with square normals (`engine.falling.smooth = false`).
 //
 //   node test/smooth-cars.mjs [--page] [--out dir]
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { faces, facesWithSmooth } from '../page/fine.ts'
+import { getFineCore } from '../page/fine-core.ts'
 import { fineCar } from '../page/living.ts'
 import { COUPE_KINDS } from '../page/car-sculpt.ts'
 import { unrun } from '../page/runs.ts'
@@ -26,13 +31,27 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const deg = (c) => (Math.acos(Math.max(-1, Math.min(1, c))) * 180) / Math.PI
 const q = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(s.length * p))] ?? 0 }
 
-/** A smooth word's normal (pieces.ts `unfold`), and how open it is. */
+/** A smooth word's normal (pieces.ts `unfold`), how open it is, and how far pieces.ts `vs` moves its corner along that normal, in cells. */
 const unfold = (word) => {
   let u = ((word & 1023) / 1022) * 2 - 1, v = (((word >>> 10) & 1023) / 1022) * 2 - 1
   let z = 1 - Math.abs(u) - Math.abs(v)
   if (z < 0) { const pu = u; u = (1 - Math.abs(v)) * Math.sign(pu || 1); v = (1 - Math.abs(pu)) * Math.sign(v || 1) }
   const l = Math.hypot(u, v, z)
-  return { n: [u / l, v / l, z / l], open: ((word >>> 20) & 255) / 255 }
+  return { n: [u / l, v / l, z / l], open: ((word >>> 26) & 31) / 31, moved: ((((word >>> 20) & 63) - 32) * 3) / 64 }
+}
+/** Each smooth face's corners: where the lattice has them, and where they are drawn (moved along their normals). */
+const corners = (made, fn) => {
+  for (let f = 0; f < made.faces.length / 2; f++) {
+    const a = made.faces[f * 2], b = made.faces[f * 2 + 1], words = made.smooth.subarray(f * 4, f * 4 + 4)
+    if (!words[0]) continue
+    const start = [a & 1023, (a >>> 10) & 1023, (a >>> 20) & 1023], long = b & 255, axis = (b >>> 8) & 3, side = (b >>> 10) & 1
+    for (let q = 0; q < 4; q++) {
+      const cu = q & 1, cv = q >> 1, at = [...start]
+      if (axis === 1) { at[0] += cu * long; at[1] += side; at[2] += cv } else if (axis === 2) { at[0] += cu * long; at[1] += cv; at[2] += side } else { at[0] += side; at[1] += cv; at[2] += cu * long }
+      const w = unfold(words[q])
+      fn({ at, drawn: at.map((v, e) => v + w.n[e] * w.moved), axis, side, moved: w.moved, n: w.n, open: w.open })
+    }
+  }
 }
 /** Each face of a block as its cells: where each cell's face is (its middle), its square normal, and its smooth word there (its corners' blended at the cell's middle; 0 for none). */
 const each = (made, fn) => {
@@ -81,6 +100,17 @@ const each = (made, fn) => {
   })
   check(outside.length > 1000 && q(outside, 0.5) < 4 && q(outside, 0.95) < 9, `a hollow dome's outside faces lie along the sphere: ${outside.length} faces, ${q(outside, 0.5).toFixed(1)} degrees off at the median, ${q(outside, 0.95).toFixed(1)} at the 95th (square normals: ${q(square, 0.5).toFixed(1)}, ${q(square, 0.95).toFixed(1)})`)
   check(inside.faces > 500 && inside.smooth === 0, `its ${inside.faces} faces inside keep their square normals (${inside.smooth} smooth)`)
+  // Its corners are drawn on one sphere (a little inside the one it was cut from: the blurred shape lies inside a
+  // curve), not half a cell either side of it.
+  const cut = [], drawn = []
+  corners(made, ({ at, drawn: to }) => {
+    const r = Math.hypot(at[0] - c[0], at[1] - c[1], at[2] - c[2])
+    if (at[1] < 10 || r < R - 1) return
+    cut.push(r); drawn.push(Math.hypot(to[0] - c[0], to[1] - c[1], to[2] - c[2]))
+  })
+  const spread = (xs) => { const m = xs.reduce((p, v) => p + v, 0) / xs.length; return [m, Math.sqrt(xs.reduce((p, v) => p + (v - m) ** 2, 0) / xs.length)] }
+  const [cutAt, cutBy] = spread(cut), [drawnAt, drawnBy] = spread(drawn)
+  check(drawn.length > 4000 && drawnBy < 0.12 && cutBy > 0.3 && Math.abs(drawnAt - R) < 0.6, `its corners are drawn on one sphere: ${drawnBy.toFixed(2)} of a cell either side of a radius of ${drawnAt.toFixed(2)} (as cut, ${cutBy.toFixed(2)} round ${cutAt.toFixed(2)})`)
 }
 
 // ── A hood: a body whose top slopes up 1 in 2, 1 in 5 and 1 in 10 along x ──
@@ -95,6 +125,15 @@ for (const run of [2, 5, 10]) {
     const { n } = word, off = deg(n[0] * slope[0] + n[1] * slope[1] + n[2] * slope[2])
     ;(own[1] === 1 ? treads : risers).push(off)
   })
+  // Its corners are drawn on the slope its steps were cut from (through the middle of each tread), not at the lips and
+  // feet of the steps half a cell off it.
+  const cut = [], drawn = []
+  corners(made, ({ at, drawn: to, axis, side }) => {
+    if (at[0] < 30 || at[0] > 90 || at[2] < 10 || at[2] > 30 || !((axis === 1 && side === 1) || (axis === 0 && side === 0))) return
+    const off = (p) => Math.abs((p[1] - (4 + p[0] / run - 0.5)) * slope[1])
+    cut.push(off(at)); drawn.push(off(to))
+  })
+  check(drawn.length > 400 && q(drawn, 0.95) < 0.15 && q(cut, 0.95) > 0.3, `a hood sloping 1 in ${run}: its corners are drawn on the slope (${q(drawn, 0.5).toFixed(2)}/${q(drawn, 0.95).toFixed(2)} of a cell off it, median/95th; ${q(cut, 0.95).toFixed(2)} as cut)`)
   const square = deg(slope[1])
   check(treads.length > 100 && risers.length > 50 && q(treads, 0.95) < 5 && q(risers, 0.95) < 5, `a hood sloping 1 in ${run}: treads and risers alike lie along the slope (${treads.length} treads ${q(treads, 0.5).toFixed(1)}/${q(treads, 0.95).toFixed(1)} degrees off, median/95th; ${risers.length} risers ${q(risers, 0.5).toFixed(1)}/${q(risers, 0.95).toFixed(1)}; square normals are ${square.toFixed(0)} and ${(90 - square).toFixed(0)} off)`)
 }
@@ -113,14 +152,91 @@ for (const run of [2, 5, 10]) {
   check(top.length && bottom.length && mean(top) > 0.95 && mean(bottom) < 0.6, `a slot's bottom is shut in (open ${mean(bottom).toFixed(2)}), a flat top open (${mean(top).toFixed(2)})`)
   const box = new Uint16Array(w * h * d)
   for (let y = 4; y < 16; y++) for (let z = 4; z < 36; z++) for (let x = 4; x < 36; x++) box[(y * d + z) * w + x] = 12
-  // Its top is 32 cells square: a row across the middle of it is one face where its slope reaches no edge (5 cells in from each).
+  // Its top is 32 cells square: a row across the middle of it is one face where neither its slope reaches an edge (5 cells
+  // in from each) nor the evening of its corners with their neighbours (3 more).
   const plain = faces(box, [w, h, d]).length / 2, boxed = facesWithSmooth(box, [w, h, d])
   let middle = 0
   for (let f = 0; f < boxed.faces.length / 2; f++) {
     const a = boxed.faces[f * 2], b = boxed.faces[f * 2 + 1]
-    if (((b >>> 8) & 3) === 1 && (b >>> 10) & 1 && ((a >>> 20) & 1023) === 20 && (a & 1023) <= 10 && (a & 1023) + (b & 255) >= 30) middle = b & 255
+    if (((b >>> 8) & 3) === 1 && (b >>> 10) & 1 && ((a >>> 20) & 1023) === 20 && (a & 1023) <= 13 && (a & 1023) + (b & 255) >= 27) middle = b & 255
   }
-  check(middle >= 20, `a plain box's flat top still merges into rows: its middle row is a face ${middle} cells long (${boxed.faces.length / 2} faces in all, ${plain} square)`)
+  check(middle >= 14, `a plain box's flat top still merges into rows: its middle row is a face ${middle} cells long (${boxed.faces.length / 2} faces in all, ${plain} square)`)
+}
+
+// ── A thin fin on a block, and a block's own edge ──
+{
+  const w = 40, h = 30, d = 40, cells = new Uint16Array(w * h * d)
+  for (let y = 0; y < h; y++) for (let z = 4; z < 36; z++) for (let x = 4; x < 36; x++) if (y < 12 || (x === 20 && y < 24)) cells[(y * d + z) * w + x] = 12
+  const made = facesWithSmooth(cells, [w, h, d]), fin = [], edge = []
+  corners(made, ({ at, drawn, moved }) => {
+    // (Across the fin: a corner on its side may slide along it, down the slope of the block below.)
+    if (at[1] >= 16 && at[1] <= 22 && (at[0] === 20 || at[0] === 21)) fin.push(Math.abs(drawn[0] - at[0]))
+    else if (at[1] === 12 && (at[0] === 4 || at[0] === 36) && at[2] >= 12 && at[2] <= 28) edge.push(moved)
+  })
+  check(fin.length > 40 && Math.max(...fin) < 0.05, `a fin one cell thick keeps its thickness: its ${fin.length} corners are drawn in ${Math.max(...fin).toFixed(2)} of a cell at most`)
+  check(edge.length > 20 && Math.max(...edge) <= -0.3, `a block's own edge is eased: its corners are drawn in ${(-Math.max(...edge)).toFixed(2)} of a cell or more`)
+}
+
+// ── A thin lip beside a thick panel: a wing over a wheel ──
+// A block with a hollow under part of its top, open to its side as a wheel's well is: over the hollow its top is a skin
+// two cells thick, which is held; beside the hollow it is thick, and its edge is eased by all it may be. Where the two
+// meet, along the edge, the move is eased from one to the other: at a step between them the lip stood proud in shards.
+{
+  const w = 44, h = 22, d = 44, cells = new Uint16Array(w * h * d)
+  for (let y = 0; y < 12; y++) for (let z = 2; z < 42; z++) for (let x = 2; x < 42; x++) if (!(x >= 22 && y >= 4 && y < 10 && z >= 14 && z < 30)) cells[(y * d + z) * w + x] = 12
+  const made = facesWithSmooth(cells, [w, h, d]), along = new Map()
+  corners(made, ({ at, axis, side, moved }) => { if (axis === 1 && side === 1 && at[1] === 12 && at[0] === 40) along.set(at[2], moved) })
+  let step = 0, lip = 0, panel = 0
+  for (let z = 4; z < 40; z++) { if (along.has(z) && along.has(z + 1)) step = Math.max(step, Math.abs(along.get(z) - along.get(z + 1))); if (z === 22) lip = along.get(z) ?? 0; if (z === 6) panel = along.get(z) ?? 0 }
+  check(along.size > 30 && lip > -0.5 && panel < -1 && step <= 0.6, `a thin lip beside a thick panel: the lip is held (${lip.toFixed(2)} of a cell), the panel's edge eased (${panel.toFixed(2)}), and no step between them along the edge (${step.toFixed(2)} at most between corners)`)
+}
+
+// ── A small thing on a wall: a wing mirror on a door ──
+// A rounded housing six cells by five and a half by eight on a thick wall. It lies wholly within the box a corner's
+// slope is measured in, so by that box every corner of it was far off its surface: all were drawn in by as much as
+// they might be, a cell and a half, or held, and a mirror stayed a heap of cells (#257). Asked of a box its own size
+// its corners are drawn nearer its surface than they were cut, and none by more than a cell.
+{
+  const w = 48, h = 40, d = 28, cells = new Uint16Array(w * h * d), c = [24, 20, 12], r = [3, 2.75, 4]
+  const round = (v) => (Math.abs((v[0] - c[0]) / r[0]) ** 2.6 + Math.abs((v[1] - c[1]) / r[1]) ** 2.6 + Math.abs((v[2] - c[2]) / r[2]) ** 2.6) ** (1 / 2.6)
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (z < 8 || round([x + 0.5, y + 0.5, z + 0.5]) <= 1) cells[(y * d + z) * w + x] = 12
+  const off = [], cut = [], moves = []
+  corners(facesWithSmooth(cells, [w, h, d]), ({ at, drawn, moved }) => {
+    if (at[2] < 10 || Math.abs(at[0] - c[0]) > 4 || Math.abs(at[1] - c[1]) > 4) return
+    off.push(Math.abs(round(drawn) - 1) * 3); cut.push(Math.abs(round(at) - 1) * 3); moves.push(moved)
+  })
+  check(off.length > 500 && q(off, 0.5) < q(cut, 0.5) && q(off, 0.95) < 1.1 && Math.min(...moves) >= -1.1, `a small housing on a wall is rounded, not drawn in to nothing: its ${off.length} corners lie ${q(off, 0.5).toFixed(2)}/${q(off, 0.95).toFixed(2)} of a cell off its surface (median/95th; ${q(cut, 0.5).toFixed(2)}/${q(cut, 0.95).toFixed(2)} as cut), none moved more than ${(-Math.min(...moves)).toFixed(2)}`)
+}
+
+// ── A wide curved pane: a windscreen ──
+// A slice of a cylinder ninety cells in radius, cut into cells. Glass mirrors the street, and where a corner's normal
+// wavered a degree or two from the next, or it was less open (a lip against a foot), the windscreen was bands, a band
+// a step (#257). Each corner is evened with its neighbours: along the curve a normal turns evenly and all are as open.
+{
+  const w = 100, h = 60, d = 24, cells = new Uint16Array(w * h * d), seen = new Map()
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (Math.hypot(x + 0.5 - 50, y + 0.5 + 50) < 90) cells[(y * d + z) * w + x] = 11
+  corners(facesWithSmooth(cells, [w, h, d]), ({ at, n, open }) => {
+    if (at[2] !== 12 || at[0] < 20 || at[0] > 80 || at[1] < 10) return
+    seen.set(at.join(), { x: at[0], off: ((Math.atan2(n[0], n[1]) - Math.atan2(at[0] - 50, at[1] + 50)) * 180) / Math.PI, open })
+  })
+  const list = [...seen.values()].sort((a, b) => a.x - b.x), turn = [], opens = []
+  for (let i = 1; i < list.length; i++) { turn.push(Math.abs(list[i].off - list[i - 1].off)); opens.push(Math.abs(list[i].open - list[i - 1].open)) }
+  check(list.length > 50 && q(turn, 0.95) < 1.6 && Math.max(...turn) < 3.5 && Math.max(...opens) <= 0.07, `a wide curved pane has no bands: from one corner to the next along it the normal wavers ${q(turn, 0.5).toFixed(2)}/${q(turn, 0.95).toFixed(2)}/${Math.max(...turn).toFixed(2)} degrees (median/95th/most), and how open it is ${Math.max(...opens).toFixed(3)} at most`)
+}
+
+// ── The page's own mesher (fine.ts) and the core's (fine.rs) make the same words ──
+{
+  const code = `
+    process.getBuiltinModule = undefined
+    const { facesWithSmooth } = await import(${JSON.stringify(new URL('../page/fine.ts', import.meta.url).href)})
+    const { shapes } = await import(${JSON.stringify(new URL('./smooth-shapes.mjs', import.meta.url).href)})
+    const { createHash } = await import('node:crypto')
+    console.log(JSON.stringify(shapes().flatMap(([cells, size]) => [5, 3, 2].map((reach) => { const m = facesWithSmooth(cells, size, reach); return createHash('sha1').update(new Uint8Array(m.faces.buffer)).update(new Uint8Array(m.smooth.buffer)).digest('hex') }))))`
+  const { shapes } = await import('./smooth-shapes.mjs')
+  const plain = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' }))
+  // (At each reach a look is meshed at: 5 for cells of 2.5 cm, 3 and 2 for its coarser ones.)
+  const core = shapes().flatMap(([cells, size]) => [5, 3, 2].map((reach) => { const m = facesWithSmooth(cells, size, reach); return createHash('sha1').update(new Uint8Array(m.faces.buffer)).update(new Uint8Array(m.smooth.buffer)).digest('hex') }))
+  check(getFineCore() !== null && plain.length === core.length && plain.every((v, i) => v === core[i]), `fine.ts alone and the core make the same faces and words for ${core.length / 3} shapes at 3 reaches (${getFineCore() ? 'core loaded' : 'no core here'})`)
 }
 
 // ── Time: the default fine car, and the street's SUV where its library is on this machine ──

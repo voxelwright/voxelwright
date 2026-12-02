@@ -33,8 +33,9 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
 
 ## Coordinates and targets
 
-- 1 cell = 10 cm. The eye is `pose * M * FINE` (`FINE = 1 << FINE_ASKED`), so `?fine=` changes the unit, not the
-  precision in metres. San Francisco is near x 516,000, z 664,000 cells, where an f32 is up to 0.0625 cells apart
+- 1 cell = 10 cm. `View.eye` is always in 10 cm world cells (`pose * M`), while `View.eyeFine` exposes fine cells
+  (`pose * M * FINE`, `FINE = 1 << FINE_ASKED`); `march.ts` scales `view.eye` by `1 << (world.options.fine ?? 0)`
+  inside `draw`/`tend` and divides `pick` `t` back to world cells, and `main.ts` scales `world.update` (#397). San Francisco is near x 516,000, z 664,000 cells, where an f32 is up to 0.0625 cells apart
   (PBRT: spacing 2^(e−23) in [2^e, 2^(e+1))).
 - Anchors differ between passes. The march subtracts `floor(eye / 64) * 64` in f64 before upload
   (`ShadeExtra.anchorInfo` carries it to the shader); local lights and pieces share that anchor. `gi.ts` subtracts a

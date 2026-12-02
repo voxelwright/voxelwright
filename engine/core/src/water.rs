@@ -213,11 +213,16 @@ pub struct WaterLayer {
     soaks: f32,
     /// What it gave and took this step, cells of depth.
     stirred: f32,
+    /// Net depth gained from flow/pouring this tick, cells of depth (for waking sleepers, #477).
+    gained: f32,
+    /// Generation of the most recent `mark_gained_layer` for this layer (`Water::wake_gen`), so merged `DirtyBox`es
+    /// never falsely wake sleepers in untouched columns (#477).
+    gained_gen: u32,
     listed: bool,
 }
 
 impl WaterLayer {
-    const DRY: WaterLayer = WaterLayer { bottom: 0.0, height: 0.0, ceiling: f32::INFINITY, fluid: FRESH, displacement: 0.0, flow: [0.0; 4], link: [0; 4], clear: f32::INFINITY, under: 0.0, soaks: SOAKS, stirred: 0.0, listed: false };
+    const DRY: WaterLayer = WaterLayer { bottom: 0.0, height: 0.0, ceiling: f32::INFINITY, fluid: FRESH, displacement: 0.0, flow: [0.0; 4], link: [0; 4], clear: f32::INFINITY, under: 0.0, soaks: SOAKS, stirred: 0.0, gained: 0.0, gained_gen: 0, listed: false };
 
     /// Where its top is seen: never through its ceiling.
     #[inline]
@@ -321,6 +326,11 @@ pub struct Water {
     /// Where water changed since `clear_dirty`, and a count that moves whenever any did.
     dirty: Vec<DirtyBox>,
     last_dirty: usize,
+    /// Where water arrived or rose since the last `take_gained` call (for waking sleepers, #477).
+    gained: Vec<DirtyBox>,
+    last_gained: usize,
+    /// Generation stamped onto each `WaterLayer::gained_gen` since the last `take_gained` drain (#477).
+    wake_gen: u32,
     version: u32,
     /// The bricks of the distance field that hold a surface, as of `bricks_at` (sdf_bricks).
     bricks: Vec<[i32; 3]>,
@@ -508,6 +518,17 @@ impl Water {
         self.cols[s].layers[0] = WaterLayer { bottom: floor, height: depth, under: floor - 1.0, flow: [qx.max(0.0), (-qx).max(0.0), qz.max(0.0), (-qz).max(0.0)], listed: was || depth > 0.0, ..WaterLayer::DRY };
         if depth > 0.0 && !was {
             self.wet.push((idx as u32) << 2);
+        }
+    }
+
+    /// Test helper: seeds one column and marks it as having gained water in the current `wake_gen` epoch.
+    #[cfg(test)]
+    pub(crate) fn seed_gained_column(&mut self, x: i32, z: i32, floor: f32, depth: f32, flow_vel: [f32; 2]) {
+        self.seed_column(x, z, floor, depth, flow_vel);
+        if depth > 0.0 {
+            if let Some(idx) = self.column_at(x as f32 + 0.5, z as f32 + 0.5) {
+                self.mark_gained_layer(idx, 0, floor, floor + depth);
+            }
         }
     }
 
@@ -863,50 +884,123 @@ impl Water {
     /// Notes that water changed in a box of the world.
     fn mark(&mut self, b: DirtyBox) {
         self.version = self.version.wrapping_add(1);
-        if self.dirty.get(self.last_dirty).is_some_and(|d| b.within(d)) {
-            return;
-        }
-        let Some(i) = self.dirty.iter().position(|d| b.near(d)) else {
-            self.dirty.push(b);
-            if self.dirty.len() > DIRTY_CAP {
-                // Too many to keep apart: the two whose joining adds least are one.
-                let (mut best, mut pair) = (f64::INFINITY, (0, 1));
-                for i in 0..self.dirty.len() {
-                    for j in i + 1..self.dirty.len() {
-                        let cost = self.dirty[i].joined(&self.dirty[j]).volume() - self.dirty[i].volume() - self.dirty[j].volume();
-                        if cost < best {
-                            (best, pair) = (cost, (i, j));
-                        }
-                    }
-                }
-                let other = self.dirty.swap_remove(pair.1);
-                self.dirty[pair.0] = self.dirty[pair.0].joined(&other);
-            }
-            self.last_dirty = self.dirty.len() - 1;
-            return;
-        };
-        if b.within(&self.dirty[i]) {
-            self.last_dirty = i;
-            return;
-        }
-        // Grown, it may reach others: they are one with it.
-        let mut all = self.dirty.swap_remove(i).joined(&b);
-        let mut k = 0;
-        while k < self.dirty.len() {
-            if all.near(&self.dirty[k]) {
-                all = all.joined(&self.dirty.swap_remove(k));
-                k = 0;
-            } else {
-                k += 1;
-            }
-        }
-        self.dirty.push(all);
-        self.last_dirty = self.dirty.len() - 1;
+        mark_box(&mut self.dirty, &mut self.last_dirty, b);
     }
 
     fn mark_layer(&mut self, c: usize, bottom: f32, top: f32) {
+        self.mark(self.layer_box(c, bottom, top));
+    }
+
+    fn mark_gained_layer(&mut self, c: usize, k: usize, bottom: f32, top: f32) {
+        let epoch = self.wake_gen.max(1);
+        self.wake_gen = epoch;
+        let s = self.slot[c] as usize - 1;
+        self.cols[s].layers[k].gained_gen = epoch;
+        let b = self.layer_box(c, bottom, top);
+        mark_box(&mut self.gained, &mut self.last_gained, b);
+    }
+
+    #[inline]
+    fn layer_box(&self, c: usize, bottom: f32, top: f32) -> DirtyBox {
         let (x, z) = (self.low[0] + (c % N) as i32 * COL, self.low[1] + (c / N) as i32 * COL);
-        self.mark(DirtyBox { min: [x, bottom.floor() as i32, z], max: [x + COL, top.max(bottom).ceil() as i32 + 1, z + COL] });
+        DirtyBox { min: [x, bottom.floor() as i32, z], max: [x + COL, top.max(bottom).ceil() as i32 + 1, z + COL] }
+    }
+
+    /// Drains the merged boxes where water arrived or rose since the last call into a stack array (no allocation),
+    /// returning `(boxes, count, epoch)` where `epoch` is the `WaterLayer::gained_gen` generation just drained (#477).
+    pub(crate) fn take_gained(&mut self) -> ([DirtyBox; DIRTY_CAP], usize, u32) {
+        let mut out = [DirtyBox { min: [0; 3], max: [0; 3] }; DIRTY_CAP];
+        let n = self.gained.len().min(DIRTY_CAP);
+        out[..n].copy_from_slice(&self.gained[..n]);
+        self.gained.clear();
+        self.last_gained = 0;
+        let mut epoch = self.wake_gen.max(1);
+        let next = epoch.wrapping_add(1);
+        if next == 0 {
+            // Remap current-step gains to epoch 1 (clearing older epochs) and advance wake_gen to 2 so
+            // gained_in_aabb(..., 1) matches this step's gains without leaking into the following step (#477).
+            for col in &mut self.cols {
+                for l in &mut col.layers[..col.n as usize] {
+                    l.gained_gen = if l.gained_gen == epoch { 1 } else { 0 };
+                }
+            }
+            epoch = 1;
+            self.wake_gen = 2;
+        } else {
+            self.wake_gen = next;
+        }
+        (out, n, epoch)
+    }
+
+    /// Whether any column inside the XZ overlap of `[lo, hi]` and `d` has a wet layer that gained water in
+    /// generation `epoch` and vertically intersects `(lo[1], hi[1])` (#477). Visits every column in the overlap
+    /// (bounded by the body's own footprint) so large bodies never skip odd columns inside a wide merged `DirtyBox`.
+    pub(crate) fn gained_in_aabb(&self, lo: [f32; 3], hi: [f32; 3], d: &DirtyBox, epoch: u32) -> bool {
+        if self.slot.is_empty() {
+            return false;
+        }
+        let x0 = (lo[0].floor() as i32).max(d.min[0]);
+        let x1 = (hi[0].ceil() as i32).min(d.max[0]);
+        let z0 = (lo[2].floor() as i32).max(d.min[2]);
+        let z1 = (hi[2].ceil() as i32).min(d.max[2]);
+        if x0 >= x1 || z0 >= z1 {
+            return false;
+        }
+        let cx0 = ((x0 - self.low[0]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cx1 = (((x1 - 1) - self.low[0]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        let cz0 = ((z0 - self.low[1]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cz1 = (((z1 - 1) - self.low[1]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        if cx0 >= cx1 || cz0 >= cz1 {
+            return false;
+        }
+        for cz in cz0..cz1 {
+            let row = N * cz;
+            for cx in cx0..cx1 {
+                if let Some(col) = self.col(cx + row) {
+                    if col.known().iter().any(|l| l.gained_gen == epoch && l.height > FILM && lo[1] < l.top() && hi[1] > l.bottom) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether any wet shallow-water layer intersects the world-space AABB `[lo, hi]`.
+    pub(crate) fn wet_in_aabb(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        if self.slot.is_empty() || self.wet.is_empty() {
+            return false;
+        }
+        let x0 = lo[0].floor() as i32;
+        let x1 = hi[0].ceil() as i32;
+        let z0 = lo[2].floor() as i32;
+        let z1 = hi[2].ceil() as i32;
+        if x0 >= x1 || z0 >= z1 {
+            return false;
+        }
+        let cx0 = ((x0 - self.low[0]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cx1 = (((x1 - 1) - self.low[0]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        let cz0 = ((z0 - self.low[1]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cz1 = (((z1 - 1) - self.low[1]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        if cx0 >= cx1 || cz0 >= cz1 {
+            return false;
+        }
+        let step_x = ((cx1 - cx0) / 8).max(1);
+        let step_z = ((cz1 - cz0) / 8).max(1);
+        let mut cz = cz0;
+        while cz < cz1 {
+            let mut cx = cx0;
+            while cx < cx1 {
+                if let Some(col) = self.col(cx + N * cz) {
+                    if col.known().iter().any(|l| l.height > FILM && lo[1] < l.top() && hi[1] > l.bottom) {
+                        return true;
+                    }
+                }
+                cx += step_x;
+            }
+            cz += step_z;
+        }
+        false
     }
 
     /// Where water changed since `clear_dirty`: a few boxes round the pockets that moved, none while it lies still.
@@ -1031,12 +1125,15 @@ impl Water {
                 }
                 to.height += l.height;
                 to.displacement += l.displacement;
-                let (bottom, top) = (to.bottom.min(l.bottom), to.top().max(l.top()));
+                let (bottom, top, wet_now) = (to.bottom.min(l.bottom), to.top().max(l.top()), to.height > FILM);
                 if !to.listed {
                     to.listed = true;
                     self.wet.push((c as u32) << 2 | k as u32);
                 }
                 self.mark_layer(c, bottom, top);
+                if wet_now {
+                    self.mark_gained_layer(c, k, bottom, top);
+                }
             }
         }
         self.redo = redo;
@@ -1081,9 +1178,14 @@ impl Water {
         let deep = cells / (COL * COL) as f32;
         l.height += deep;
         l.stirred += deep;
+        l.gained += deep;
+        let (bottom, top, wet_now) = (l.bottom, l.top(), l.height > FILM);
         if !l.listed {
             l.listed = true;
             self.wet.push((c as u32) << 2 | k as u32);
+        }
+        if wet_now {
+            self.mark_gained_layer(c, k, bottom, top);
         }
     }
 
@@ -1200,6 +1302,7 @@ impl Water {
                 }
                 to.height += v;
                 to.stirred += v;
+                to.gained += v;
                 if !to.listed {
                     to.listed = true;
                     self.wet.push((j as u32) << 2 | link[d] as u32);
@@ -1210,6 +1313,7 @@ impl Water {
                 let l = &mut self.cols[s].layers[k];
                 l.height -= gone;
                 l.stirred += gone;
+                l.gained -= gone;
             }
         }
         // It soaks into what it lies on, as fast as that takes it, and a film of it is gone.
@@ -1231,7 +1335,8 @@ impl Water {
                 }
             }
             let stirred = std::mem::take(&mut l.stirred) > STIRRED;
-            let (bottom, top) = (l.bottom, l.top());
+            let gained = std::mem::take(&mut l.gained);
+            let (bottom, top, h_now) = (l.bottom, l.top(), l.height);
             let gone = l.height < FILM && l.flow.iter().all(|&f| f < 0.5);
             if gone {
                 soaked += l.height;
@@ -1242,6 +1347,9 @@ impl Water {
             }
             if stirred || gone {
                 self.mark_layer(c, bottom, top);
+            }
+            if !gone && h_now > FILM && (gained > STIRRED || (gained > 0.0 && h_now - gained <= FILM)) {
+                self.mark_gained_layer(c, (e & 3) as usize, bottom, top);
             }
         }
         self.wet.truncate(kept);
@@ -1492,8 +1600,55 @@ impl Bodies {
             let words = water.tell();
             self.record(FLOW, &words);
         }
+        let (gained, gained_n, gained_gen) = water.take_gained();
         self.water = water;
+        if gained_n > 0 {
+            self.wake_in_water(&gained[..gained_n], gained_gen);
+        }
     }
+}
+
+/// Inserts `b` into a bounded list of merged dirty boxes (`DIRTY_CAP`).
+fn mark_box(boxes: &mut Vec<DirtyBox>, last: &mut usize, b: DirtyBox) {
+    if boxes.get(*last).is_some_and(|d| b.within(d)) {
+        return;
+    }
+    let Some(i) = boxes.iter().position(|d| b.near(d)) else {
+        boxes.push(b);
+        if boxes.len() > DIRTY_CAP {
+            // Too many to keep apart: the two whose joining adds least are one.
+            let (mut best, mut pair) = (f64::INFINITY, (0, 1));
+            for i in 0..boxes.len() {
+                for j in i + 1..boxes.len() {
+                    let cost = boxes[i].joined(&boxes[j]).volume() - boxes[i].volume() - boxes[j].volume();
+                    if cost < best {
+                        (best, pair) = (cost, (i, j));
+                    }
+                }
+            }
+            let other = boxes.swap_remove(pair.1);
+            boxes[pair.0] = boxes[pair.0].joined(&other);
+        }
+        *last = boxes.len() - 1;
+        return;
+    };
+    if b.within(&boxes[i]) {
+        *last = i;
+        return;
+    }
+    // Grown, it may reach others: they are one with it.
+    let mut all = boxes.swap_remove(i).joined(&b);
+    let mut k = 0;
+    while k < boxes.len() {
+        if all.near(&boxes[k]) {
+            all = all.joined(&boxes.swap_remove(k));
+            k = 0;
+        } else {
+            k += 1;
+        }
+    }
+    boxes.push(all);
+    *last = boxes.len() - 1;
 }
 
 #[cfg(test)]
@@ -2069,5 +2224,74 @@ mod tests {
         // Far from any water a brick is nothing.
         assert_eq!(w.sdf_brick([b[0], b[1] + 9, b[2]], 0, &mut next), 0);
         assert!(next.iter().all(|&v| v == 127));
+    }
+
+    /// Fix 5 (#477 round-2): `take_gained` wraparound at `wake_gen == u32::MAX` remaps current-step gains to epoch 1
+    /// and advances `wake_gen` to 2 so the wrap step keeps its wakes without leaking into the next step.
+    #[test]
+    fn take_gained_wraparound_preserves_current_step_wakes_and_advances_epoch() {
+        use crate::kinds::CONCRETE;
+        let at = sky();
+        let mut bodies = Bodies::new();
+        basin(&mut bodies, at, 12, 12, 6, CONCRETE);
+        // Seed an older pour on one side so we also verify stale generations are cleared to 0 on wrap.
+        assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + 2, at[1] + 1, at[2] + 2, 20.0, FRESH));
+        let _ = bodies.water.take_gained();
+
+        bodies.water.wake_gen = u32::MAX;
+        assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + 8, at[1] + 1, at[2] + 8, 20.0, FRESH));
+        let (boxes, n, epoch) = bodies.water.take_gained();
+        assert_eq!(n, 1, "wrap step drained the poured DirtyBox");
+        assert_eq!(epoch, 1, "wrap step remaps current-step epoch to 1");
+        assert_eq!(bodies.water.wake_gen, 2, "next generation advances to 2");
+
+        let poured_lo = [(at[0] + 6) as f32, at[1] as f32, (at[2] + 6) as f32];
+        let poured_hi = [(at[0] + 10) as f32, (at[1] + 4) as f32, (at[2] + 10) as f32];
+        assert!(
+            bodies.water.gained_in_aabb(poured_lo, poured_hi, &boxes[0], epoch),
+            "gained_in_aabb must match the wrap-step pour"
+        );
+        let stale_lo = [(at[0] + 1) as f32, at[1] as f32, (at[2] + 1) as f32];
+        let stale_hi = [(at[0] + 4) as f32, (at[1] + 4) as f32, (at[2] + 4) as f32];
+        let wide = DirtyBox { min: [at[0], at[1], at[2]], max: [at[0] + 12, at[1] + 6, at[2] + 12] };
+        assert!(
+            !bodies.water.gained_in_aabb(stale_lo, stale_hi, &wide, epoch),
+            "older epochs must be cleared and not match on wrap"
+        );
+
+        // Following step: a pour elsewhere uses epoch 2 and does not falsely match the wrap-step cell.
+        assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + 2, at[1] + 1, at[2] + 2, 20.0, FRESH));
+        let (_, n2, epoch2) = bodies.water.take_gained();
+        assert_eq!((n2, epoch2), (1, 2));
+        assert!(
+            !bodies.water.gained_in_aabb(poured_lo, poured_hi, &wide, epoch2),
+            "wrap-step gains must not leak into the following epoch"
+        );
+    }
+
+    /// Fix 6 (#477 round-2): `gained_in_aabb` visits every column inside the overlap so a 40-cell raft under a wide
+    /// merged `DirtyBox` does not miss a ground pour on an odd column.
+    #[test]
+    fn gained_in_aabb_checks_odd_columns_under_large_body_in_wide_dirty_box() {
+        use crate::kinds::CONCRETE;
+        let at = sky();
+        let mut bodies = Bodies::new();
+        basin(&mut bodies, at, 48, 48, 6, CONCRETE);
+        // Align raft AABB so its overlap spans 20 columns (40 cells) in X and Z, then pour strictly in odd column +1.
+        let raft_lo = [(at[0] + 4) as f32, at[1] as f32, (at[2] + 4) as f32];
+        let raft_hi = [(at[0] + 44) as f32, (at[1] + 4) as f32, (at[2] + 44) as f32];
+        let odd_x = at[0] + 4 + COL;
+        let odd_z = at[2] + 4 + COL;
+        assert!(bodies.water.pour_at(&mut bodies.ground, odd_x, at[1] + 1, odd_z, 20.0, FRESH));
+        let (_, n, epoch) = bodies.water.take_gained();
+        assert_eq!(n, 1);
+        let wide_box = DirtyBox {
+            min: [at[0], at[1] - 1, at[2]],
+            max: [at[0] + 48, at[1] + 6, at[2] + 48],
+        };
+        assert!(
+            bodies.water.gained_in_aabb(raft_lo, raft_hi, &wide_box, epoch),
+            "40-cell raft must detect ground pour on odd column inside wide merged DirtyBox"
+        );
     }
 }

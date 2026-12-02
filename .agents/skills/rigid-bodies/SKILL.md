@@ -94,10 +94,11 @@ seconds and kilograms.
   contacts when tilted — covers its middle; otherwise it is taken as chunks like masonry. What cannot be a body
   again is laid as rubble (`spilt`, `lay_spilt`, counted as 1 active queue job in `busy`), deflecting clear of
   active cars/bodies and climbing or searching outward around newer builds.
-  `bodies/sleep.rs` owns who is held and who may sleep (#370): `holds` finds what holds each
-  body from a step's touches, `settle` puts down, sleeps (by island, from `recent_contacts` and joints) or lets
-  go as dust, `rouse`, `wake_in_aabb`, `lets_go`, `take_out` and `ground_came` are every wake, and
-  `asleep_unsupported` checks it.
+  `bodies/sleep.rs` owns who is held and who may sleep (#370, #477): `holds` finds what holds each
+  body from a step's touches, `settle` puts down, sleeps (by island, from `recent_contacts` and joints, requiring
+  unilateral ropes to be taut and plumb/bracketing) or lets go as dust, `rouse`, `wake_in_aabb`, `wake_in_water`,
+  `lets_go`, `take_out` and `ground_came` are every wake, and `asleep_unsupported` checks it transitively with cycle
+  detection.
   Budgets: `max_bodies` by tier (`set_budget`), `DEBRIS` (by tier in `debris_small_limit`), `MOST`,
   `CRASH_LUMPS`, `WHOLE`, `OLD`.
 - **Who is believed.** In a shared world `engine/world.mjs` runs the one core everyone sees; pages apply its
@@ -202,23 +203,27 @@ seconds and kilograms.
     debris; projectiles, which march swept rays and spheres (`dda_ray_ex`, `swept_sphere_dda`). *Check:* speed × `STEP` against the thinnest wall it can meet.
 
 12. **Nothing sleeps without support, anything that loses its support wakes, and one file decides both.** Box2D:
-    "Sleeping must be done per island, not per body." `bodies/sleep.rs` owns it (#370). A body is held by the
-    world under it, a held body under it, or a joint at rest; what holds it is found afresh from each step's
+    "Sleeping must be done per island, not per body." `bodies/sleep.rs` owns it (#370, #477). A body is held by the
+    world under it, a held body under it, or a joint at rest (a unilateral rope only when taut and hung plumb, or
+    several taut upward ropes bracketing the centre of mass); what holds it is found afresh from each step's
     touches (`holds`), never carried over, and `settle` sleeps an island only when every member is held and
     quiet. A loose piece is put down as cells only where it lies on the world and neither on nor against anything
-    that may move off (`lies`), so never on a car, a crate, a raft or a ghost, nor leaning on one from the side. *Broken:* each of these was a body asleep in the
+    that may move off (`lies`, walking `on`/`beside` transitively with an unbounded reusable scratch queue and O(1) stamp table),
+    so never on a car, a crate, a raft or a ghost, nor leaning on or propped through loose pieces onto one. *Broken:* each of these was a body asleep in the
     air or cells hung where a roof had been, and patching them one path at a time (#354) closed one case and
     opened the next: a counter filled while something was under a body (`still`, `quiet`, `apart`) is stale the
     step after it goes. *Spot:* a new `.asleep =` write, a removal from `self.list`, or a rest rule outside
     `sleep.rs` (wake with `rouse`, remove with `take_out`); a new way of standing on something (a foot, a hover)
     that `holds` does not read; a path that edits world cells without `change` or `wake_in_aabb` over the box; a
+    water flood path that changes water without `wake_in_water`; a
     body pulled out of the solver (`take_held`) or moved with `rouse` alone and no `lets_go`; a kept place that
     `recentre_on` does not move.
     *Does not apply:* a living thing that flies and is in the air (`Live::holds_itself_up`), which sleeps where
-    it hangs. Nothing afloat sleeps. *Check:* `Bodies::asleep_unsupported` reads 0 (every test in
+    it hangs. Nothing afloat sleeps (including on a slack or horizontal mooring rope). *Check:* `Bodies::asleep_unsupported` reads 0 (every test in
     `bodies/contacts.rs` and `bodies/sleeping.rs` asks after its steps, and the soaks file it as the
-    `asleep_unsupported` anomaly, which fails them: `engine/test/soak-faults.mjs`). It looks at where sleepers are
-    and shares nothing with the rule; what it cannot tell of it counts apart (`unjudged`).
+    `asleep_unsupported` anomaly, which fails them: `engine/test/soak-faults.mjs`). It looks transitively at where
+    sleepers are (with cycle detection, underside-only world support, and slack/free-joint checks) and shares nothing
+    with `Hold`; what it genuinely cannot tell of (evicted Bay tiles, vertical/limited hinges) it counts apart (`unjudged`).
 
 13. **Solvers that share bodies must not fight.** Contacts, then joints, then integration, then the joints' own
     position pass: a joint can pull a body into the world after contacts were solved, and nothing pushes back

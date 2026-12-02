@@ -9,6 +9,7 @@
 //   node engine/test/main-lighting.mjs [--frames engine/test/out/main-lighting --tag before]
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { GLOBALS_LIGHT_SUN_F32 } from '../page/march.ts'
 import { arg, realmShot, start, still } from './kit.mjs'
 
 const framesDir = arg('frames', null)
@@ -186,7 +187,7 @@ try {
   await waitFrames(3)
 
   const sunsetHours = [17.5, 17.7, 17.85, 17.95, 18.0, 18.05, 18.1, 18.2, 18.4, 18.43, 18.46, 18.5, 18.55, 18.6, 18.65, 18.7, 18.75, 18.8, 19.0]
-  const sunsetSamples = await page.evaluate(async (hours) => {
+  const sunsetSamples = await page.evaluate(async ({ hours, lightSunOffset }) => {
     const e = globalThis.engine
     const wait = (n) => new Promise((r) => { let k = n; const f = () => (--k <= 0 ? r() : requestAnimationFrame(f)); requestAnimationFrame(f) })
     const out = []
@@ -199,21 +200,20 @@ try {
       const g = globalThis.__gpuCap.globals
       const se = globalThis.__gpuCap.shadeExtra
       const cr = globalThis.__gpuCap.crumbs
-      const lb = g.length - 184
       out.push({
         hour: h,
         day: g[26],
         low: g[27],
         sun: [g[16], g[17], g[18]],
-        rawSun: [se[32], se[33], se[34]],
-        lightSun: [g[lb], g[lb + 1], g[lb + 2], g[lb + 3]],
+        rawSun: [se[32], se[33], se[34]], // ShadeExtra.skySunDir.xyz
+        lightSun: [g[lightSunOffset], g[lightSunOffset + 1], g[lightSunOffset + 2], g[lightSunOffset + 3]],
         moonDisc: e.march.moon.disc,
-        moonVis: se[27],
+        moonVis: se[27], // ShadeExtra.gtaoInfo.w
         crumbsDirect: cr ? cr[11] : null,
       })
     }
     return out
-  }, sunsetHours)
+  }, { hours: sunsetHours, lightSunOffset: GLOBALS_LIGHT_SUN_F32 })
 
   for (const s of sunsetSamples) {
     console.log(`  h=${s.hour.toFixed(2)}: rawSun.y=${s.rawSun[1].toFixed(4)}, sun.y=${s.sun[1].toFixed(4)}, day=${s.day.toFixed(3)}, lightSun.rgb=[${s.lightSun.slice(0, 3).map((v) => v.toFixed(3)).join(', ')}] (luma=${luma(s.lightSun).toFixed(4)}), a=${s.lightSun[3].toFixed(3)}, moonVis=${s.moonVis.toFixed(3)}`)
