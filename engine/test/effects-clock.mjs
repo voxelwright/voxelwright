@@ -307,9 +307,13 @@ try {
   ).catch(() => {})
   await p.keyboard.up('KeyT')
   await p.waitForTimeout(100)
-  // Tap KeyT to let go from the rewound point.
-  await p.keyboard.press('KeyT')
-  await p.waitForFunction(() => globalThis.engine.rewind?.state === 'live', null, { timeout: 3000 }).catch(() => {})
+  // Tap KeyT to let go from the rewound point: held for a few frames, as a hand does (a press and release inside one
+  // frame is never seen by the rewind's per-frame key read).
+  await p.keyboard.down('KeyT')
+  await p.waitForTimeout(150)
+  await p.keyboard.up('KeyT')
+  const letGoLive = await p.waitForFunction(() => globalThis.engine.rewind?.state === 'live', null, { timeout: 3000 }).then(() => true, () => false)
+  check(letGoLive, 'real page: a tap of T lets time go again after winding back')
 
   const b2Res = await p.evaluate(async (futureBorn) => {
     globalThis.__rwUnwatch?.()
@@ -453,6 +457,9 @@ try {
 
   const elapsed = ((performance.now() - tStart) / 1000).toFixed(1)
   console.log(`  elapsed: ${elapsed} s`)
+} catch (err) {
+  // (a page that never starts, a core that is not built, a check that throws: a failure, never a pass)
+  check(false, `the page checks ran to the end: ${err?.stack ?? err}`)
 } finally {
   await finish('effects-clock')
 }
