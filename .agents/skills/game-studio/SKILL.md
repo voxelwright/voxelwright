@@ -5,7 +5,9 @@ description: How Voxelwright agents and developers use the native in-game T3 Stu
 
 # Voxelwright Studio & Game-Use MCP
 
-Every Voxelwright checkout registers the **`voxelwright-game`** (`node engine/studio/mcp.mjs`) and **`voxelwright-audio`** (`node engine/sound/workbench/mcp.mjs`) MCP servers across Claude Code (`.mcp.json` + `.claude/settings.json`), Antigravity (`.agents/plugins/voxelwright-game/` and `.agents/plugins/voxelwright-audio/`), and Codex (`.codex/config.toml`). The stdio servers have zero startup npm dependencies and `voxelwright-game` resolves Playwright from the main checkout in bare git worktrees. Note: under T3 Code's Antigravity ACP harness, workspace plugin MCPs are skipped unless Antigravity is signed in directly or registered in `~/.gemini/config/mcp_config.json`.
+Every Voxelwright checkout registers the **`voxelwright-game`** (`node engine/studio/mcp.mjs`) and **`voxelwright-audio`** (`node engine/sound/workbench/mcp.mjs`) MCP servers across Claude Code (`.mcp.json` + `.claude/settings.json`), Antigravity's standalone app (`.agents/plugins/voxelwright-game/mcp_config.json` and `.agents/plugins/voxelwright-audio/mcp_config.json`), and Codex (`.codex/config.toml`). The stdio servers have zero startup npm dependencies and `voxelwright-game` resolves Playwright from the main checkout in bare git worktrees.
+
+Under T3 Code's Antigravity ACP harness (`agy acp --gemini-dir ~/.t3/userdata/providers/antigravity/<hash> --app-data-dir antigravity-acp`), `.agents/plugins/*/mcp_config.json` is never loaded; instead, T3's Antigravity sessions read `<gemini-dir>/config/mcp_config.json`, which is per machine and outside the repository. Dedicated Voxelwright hosts register both servers there once with `node scripts/antigravity-mcp.mjs` (verify with `--check`), using relative paths so each session starts its own worktree's server; fresh Neon sessions then reach the tools lazily through `call_mcp_tool`. Machines whose T3 also hosts other repositories (such as the owner's Mac) leave that per-machine file unset and route frame work to Claude Code (`.mcp.json`).
 
 ## When to use `voxelwright-game` MCP
 
