@@ -1532,7 +1532,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let toward = dot(normalize(flat.xz + vec2f(0.0001, 0.0)), vec2f(g.skyHorizonSun.a, g.cloudTint.a));
           let rise = flat.y - g.sun.y;
           let glint = 0.35 + 1.3 * noise2(p.xz * 0.05 + vec2f(g.time * 1.1, g.time * 0.8)) * noise2(p.zx * 0.21 - vec2f(g.time * 0.7, g.time * 1.3));
-          add += mix(vec3f(0.8, 0.86, 1.0) * 0.25, g.lightSun.rgb * 3.6, g.day) * pow(max(toward, 0.0), 300.0) * exp(-rise * rise * 5.0) * glint;
+          add += mix(vec3f(0.8, 0.86, 1.0) * select(0.0, 0.25, g.moon.w >= 0.0), g.lightSun.rgb * 3.6, g.day) * pow(max(toward, 0.0), 300.0) * exp(-rise * rise * 5.0) * glint;
         }
       }
       if (glass) {

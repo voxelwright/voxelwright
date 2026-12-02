@@ -779,6 +779,8 @@ async function main() {
     const sun: [number, number, number] = day === 0 ? [0.45, 0.7, -0.55] : [rawSun[0], Math.max(rawSun[1], 0.06), rawSun[2]]
     return { sun, rawSun, day, low }
   }
+  /** How much of the sun's own light is left as it nears the horizon: the march holds its direction at y >= 0.06 (#407). */
+  const directOf = (y: number) => { const t = Math.max(0, Math.min(1, y / 0.06)); return t * t * (3 - 2 * t) }
   /** Where the light comes from at an hour, how much of the day it is and how low the sun: null is the sun where it always stood. */
   const sunOf = (h: number | null) => {
     if (h === null) {
@@ -803,10 +805,10 @@ async function main() {
     // to nothing as the sky's sun goes from 0.06 to the horizon (`direct`), while `day` (the sky, exposure, stars, lamps)
     // keeps its own pace through twilight. The moon lights along the same one direction, so it has none while any of
     // the day is left, and comes in once the day is gone (rawSun.y -0.10 to -0.18).
-    const directT = Math.max(0, Math.min(1, rs[1] / 0.06)), direct = directT * directT * (3 - 2 * directT)
+    const direct = directOf(rs[1])
     const nightT = Math.max(0, Math.min(1, (-rs[1] - 0.1) / 0.08))
     const moonFade = day > 0 ? 0 : nightT * nightT * (3 - 2 * nightT)
-    const effMoon: Moon = moonFade < 1 ? { sun: moon.sun, disc: moon.disc, light: moon.light * moonFade } : moon
+    const effMoon: Moon = day > 0 ? { sun: moon.sun, disc: -1, light: 0 } : moonFade < 1 ? { sun: moon.sun, disc: moon.disc, light: moon.light * moonFade } : moon
     shown = { sun, rawSun: rs, day, low, direct }
     march.light(sun, day, low, direct)
     march.moon = effMoon
@@ -1459,7 +1461,7 @@ async function main() {
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15
 
       const clusterActive = Boolean(clusterLightsEnabled && march.localLights.clustered && !off.has('lights') && !off.has('clusterLights'))
-      const dynShadowActive = Boolean(!indoors && dynShadowsEnabled && dynShadows && preset !== 'low' && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && march.sun.s[1] > 0.04)
+      const dynShadowActive = Boolean(!indoors && dynShadowsEnabled && dynShadows && preset !== 'low' && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && shown.direct > 0.01 && march.sun.s[1] > 0.04)
       const skyLutActive = Boolean(skyLutEnabled && skyLut && !isDebugOrPlain && !off.has('skyLut'))
       const volCloudsActive = Boolean(!indoors && volCloudsEnabled && volClouds && preset !== 'low' && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
       if (!indoors && froxelFogEnabled && !froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
@@ -4703,7 +4705,7 @@ async function main() {
     marcher: async (w) => { const m = await marcher(device, gpu.sceneFormat, w, true); w.onFine = () => void m.reshade((wgsl) => wgsl); return m },
     people: (m) => people(device, gpu.sceneFormat, m),
     residents: (look, taken) => query.get('people') === '0' ? () => [] : townsfolk(core, () => look()?.hour ?? 11, () => look()?.rain ?? 0, () => folkClock.now(), [], taken),
-    light: (m, l) => { const s = sunOf(l?.hour !== undefined ? l.hour : ownLook.hour); m.light(s.sun, s.day, s.low) },
+    light: (m, l) => { const s = sunOf(l?.hour !== undefined ? l.hour : ownLook.hour); m.light(s.sun, s.day, s.low, directOf(s.rawSun[1])) },
     pause: (on) => { paused = on },
     feet: () => me.feet,
     riding: (to) => { if (to) me.view = to; return me.view },

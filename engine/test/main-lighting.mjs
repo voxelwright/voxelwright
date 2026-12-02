@@ -202,6 +202,7 @@ try {
         sun: [g[16], g[17], g[18]],
         rawSun: [se[32], se[33], se[34]],
         lightSun: [g[lb], g[lb + 1], g[lb + 2], g[lb + 3]],
+        moonDisc: e.march.moon.disc,
       })
     }
     return out
@@ -227,6 +228,10 @@ try {
   // through twilight, as on main (ease over rawSun.y -0.1 to 0.1): half of it is left with the sun on the horizon.
   check(atHorizon.day > 0.35, `with the sun on the horizon (h=18.0) the sky is still half day, no stars (day=${atHorizon.day.toFixed(3)}, want > 0.35)`)
   check(horizonLuma < 0.02, `at horizon (h=18.0, rawSun.y=${atHorizon.rawSun[1].toFixed(4)}) march lightSun luma is ~0 (got ${horizonLuma.toFixed(4)})`)
+  // The moon's disc is drawn along the march's one light direction, which is the held sun while any day is left:
+  // no disc until the day is gone, or a moon hangs where the sun set (Neon review of #514).
+  const discInDay = sunsetSamples.filter((s) => s.day > 0 && s.moonDisc >= 0)
+  check(discInDay.length === 0, `no moon disc while any day is left (${discInDay.length} twilight samples drew one${discInDay.length ? ': h=' + discInDay.map((s) => s.hour).join(',') : ''})`)
   check(maxHeldSunLuma < 0.02, `held sun direction casts no direct light once rawSun.y <= 0 (max luma from held direction=${maxHeldSunLuma.toFixed(4)})`)
 
   if (framesDir) {
