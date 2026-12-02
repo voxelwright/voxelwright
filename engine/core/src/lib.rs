@@ -550,10 +550,180 @@ struct Instance {
     /// Reused bounded chunk scratch for streaming `make_sector` / `merge_rows` without `Vec<Edit>` copies (#544).
     run_buf: Vec<scratch::Run>,
     box_buf: Vec<scratch::BoxRun>,
+    /// Most recent world `(x, z)` focus seen by this core (for phone distant `Ground::edits` pruning, #544).
+    last_focus_xz: Option<[i32; 2]>,
+    /// `b.ground.edits.len()` when `prune_phone_ground_edits` last checked capacity (#544).
+    last_pruned_edits_len: usize,
+    /// Focus `(x, z)` when `prune_phone_ground_edits` last checked capacity so driving away re-prunes even with no new edits (#544).
+    last_pruned_focus_xz: Option<[i32; 2]>,
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new() });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new(), last_focus_xz: None, last_pruned_edits_len: 0, last_pruned_focus_xz: None });
+}
+
+/// Phone-tier `Ground::edits` heap payload caps (#544): keeps `wasmPage` and `wasmMover` bounded during multi-km
+/// downtown drives with rockets/crashes while preserving all `Edit::Ball` craters, `Edit::Boxes`, and nearby rubble.
+const PHONE_GROUND_EDITS_CAP: usize = 2 << 20;
+const PHONE_GROUND_EDITS_TARGET: usize = 1536 << 10;
+const PHONE_GROUND_EDITS_HARD_CAP: usize = 3 << 20;
+const PHONE_GROUND_PROTECT_RADIUS: i64 = 1600; // 160 m
+const PHONE_GROUND_MOVE_REPRUNE_SQ: i64 = 1280 * 1280; // 128 m
+/// Phone-tier cached nav tile bounds (#544): `street.ts` bakes radius 4 (9×9 = 81 tiles), so capping `NavWorld::cache`
+/// at 112 -> 88 tiles avoids accumulating 512 fragmented `NavTile`s (~15-30 MB) across multi-km drives on `wasmPage`.
+const PHONE_NAV_TILES_CAP: usize = 112;
+const PHONE_NAV_TILES_TARGET: usize = 88;
+
+#[inline]
+fn reclaim_edits_scratch(edits: &mut Vec<i32>) {
+    edits.clear();
+    if edits.capacity() > 16_384 {
+        edits.shrink_to(0);
+    }
+}
+
+#[inline]
+fn edit_payload_bytes(e: &Edit) -> usize {
+    match e {
+        Edit::Runs(r) | Edit::Rows(r) | Edit::Fine(r, _) => r.capacity() * std::mem::size_of::<scratch::Run>(),
+        Edit::Boxes(b) => b.capacity() * std::mem::size_of::<scratch::BoxRun>(),
+        Edit::Ball { .. } => 0,
+    }
+}
+
+#[inline]
+fn runs_approx_far(runs: &[scratch::Run], focus: [i32; 2], radius: i64) -> bool {
+    let n = runs.len();
+    if n == 0 {
+        return true;
+    }
+    let r2 = radius * radius;
+    let d2 = |r: &scratch::Run| -> i64 {
+        let cx = r.x0.midpoint(r.x1) as i64;
+        let dx = cx - focus[0] as i64;
+        let dz = r.z as i64 - focus[1] as i64;
+        dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz))
+    };
+    let step = (n / 8).max(1);
+    let mut idx = 0usize;
+    while idx < n {
+        if d2(&runs[idx]) <= r2 {
+            return false;
+        }
+        idx += step;
+    }
+    d2(&runs[n - 1]) > r2
+}
+
+/// Evicts distant navmesh tiles on `Tier::Phone` past `PHONE_NAV_TILES_CAP` so `wasmPage` does not grow toward the
+/// desktop 512-tile ceiling while driving across SF (#544). Preserves cardinal neighbor portal consistency.
+fn trim_phone_nav_tiles(i: &mut Instance, fx: f32, fz: f32) {
+    if !i.budget.is_some_and(|(tier, ..)| tier == bodies::Tier::Phone) {
+        return;
+    }
+    let tiles = &mut i.nav.cache.tiles;
+    if tiles.len() <= PHONE_NAV_TILES_CAP {
+        return;
+    }
+    let keep_tx = nav::heightfield::world_to_tile(fx.floor() as i32);
+    let keep_tz = nav::heightfield::world_to_tile(fz.floor() as i32);
+    let mut entries: Vec<(nav::tiles::TileKey, i64)> = tiles
+        .keys()
+        .map(|&(tx, tz)| {
+            let dx = (tx - keep_tx) as i64;
+            let dz = (tz - keep_tz) as i64;
+            ((tx, tz), dx * dx + dz * dz)
+        })
+        .collect();
+    entries.sort_unstable_by_key(|&(_, d2)| std::cmp::Reverse(d2));
+    let drop_n = tiles.len().saturating_sub(PHONE_NAV_TILES_TARGET);
+    for &(key, d2) in entries.iter().take(drop_n) {
+        // Never evict tiles inside the active radius-5 neighborhood (~32 m).
+        if d2 <= 25 {
+            break;
+        }
+        tiles.remove(&key);
+        for dir in 0..4u8 {
+            let (dx, dz) = nav::heightfield::DIR_OFFSETS[dir as usize];
+            let nkey = (key.0 + dx, key.1 + dz);
+            if let Some(n) = tiles.get_mut(&nkey) {
+                let opp = nav::heightfield::opposite_dir(dir);
+                n.portals.retain(|p| p.neighbor_tile != key);
+                n.border_links[opp as usize].clear();
+                n.abstract_dirty = true;
+            }
+        }
+    }
+}
+
+/// Enforces a bounded `Ground::edits` payload budget on `Tier::Phone` without changing `edits.len()` or `ours`/index
+/// alignment: replaces oldest distant `Edit::Runs`/`Edit::Rows` payloads with empty `Vec::new()` (#544).
+fn prune_phone_ground_edits(i: &mut Instance) {
+    let Some(b) = i.bodies.as_mut() else {
+        return;
+    };
+    if b.tier != bodies::Tier::Phone {
+        return;
+    }
+    let len = b.ground.edits.len();
+    let focus_moved = match (i.last_focus_xz, i.last_pruned_focus_xz) {
+        (Some(cur), Some(prev)) => {
+            let dx = cur[0] as i64 - prev[0] as i64;
+            let dz = cur[1] as i64 - prev[1] as i64;
+            dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz)) >= PHONE_GROUND_MOVE_REPRUNE_SQ
+        }
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if len <= i.last_pruned_edits_len && !focus_moved {
+        return;
+    }
+    i.last_pruned_edits_len = len;
+    i.last_pruned_focus_xz = i.last_focus_xz;
+    let mut payload_bytes = 0usize;
+    for e in &b.ground.edits {
+        payload_bytes += edit_payload_bytes(e);
+    }
+    if payload_bytes <= PHONE_GROUND_EDITS_CAP {
+        return;
+    }
+    let focus_xz = i.last_focus_xz.or_else(|| {
+        b.ground.edits.iter().rev().find_map(|e| {
+            let (lo, hi) = bodies::reach(e);
+            (lo[0] < hi[0] && lo[2] < hi[2]).then(|| [lo[0].midpoint(hi[0]), lo[2].midpoint(hi[2])])
+        })
+    });
+    // Pass 1: release oldest distant `Runs`/`Rows` payloads (> 160 m from focus), never touching `Ball`/`Boxes`/`Fine`.
+    if let Some(f) = focus_xz {
+        for e in &mut b.ground.edits {
+            if payload_bytes <= PHONE_GROUND_EDITS_TARGET {
+                break;
+            }
+            match e {
+                Edit::Runs(r) | Edit::Rows(r) if !r.is_empty() && runs_approx_far(r, f, PHONE_GROUND_PROTECT_RADIUS) => {
+                    payload_bytes = payload_bytes.saturating_sub(r.capacity() * std::mem::size_of::<scratch::Run>());
+                    *r = Vec::new();
+                }
+                _ => {}
+            }
+        }
+    }
+    // Pass 2: hard-cap safety valve when repeated destruction accumulates in one spot; always keep newest 16 edits + all Ball/Boxes/Fine.
+    if payload_bytes > PHONE_GROUND_EDITS_HARD_CAP {
+        let stop = len.saturating_sub(16);
+        for e in &mut b.ground.edits[..stop] {
+            if payload_bytes <= PHONE_GROUND_EDITS_CAP {
+                break;
+            }
+            match e {
+                Edit::Runs(r) | Edit::Rows(r) if !r.is_empty() => {
+                    payload_bytes = payload_bytes.saturating_sub(r.capacity() * std::mem::size_of::<scratch::Run>());
+                    *r = Vec::new();
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
@@ -588,6 +758,7 @@ pub extern "C" fn merge_rows(lod: u32, x0: i32, x1: i32, z0: i32, z1: i32) -> us
     INSTANCE.with_borrow_mut(|i| {
         let i = &mut *i;
         let rows = merged_encoded(&i.edits, lod, [x0, x1], [z0, z1], &mut i.run_buf, &mut i.box_buf);
+        reclaim_edits_scratch(&mut i.edits);
         if i.run_buf.capacity() > 4096 {
             i.run_buf.shrink_to(4096);
         }
@@ -596,8 +767,8 @@ pub extern "C" fn merge_rows(lod: u32, x0: i32, x1: i32, z0: i32, z1: i32) -> us
         }
         i.merged.clear();
         let need = 2 + rows.len() * 5;
-        if i.merged.capacity() > 131_072 && need <= 32_768 {
-            i.merged.shrink_to(32_768);
+        if i.merged.capacity() > 65_536 && need <= 16_384 {
+            i.merged.shrink_to(16_384);
         }
         if i.merged.capacity() < need {
             i.merged.reserve_exact(need - i.merged.len());
@@ -765,10 +936,16 @@ pub extern "C" fn bay_load() -> i32 {
     // Only in a core that moves anything: most only make sectors, and are given no solver for this.
     INSTANCE.with_borrow_mut(|i| {
         i.finer_of = None;
-        if let Some((lo, hi, gstep)) = bay::came()
-            && let Some(b) = i.bodies.as_mut()
-        {
-            b.ground_came(lo, hi, Some(gstep));
+        if let Some((lo, hi, gstep)) = bay::came() {
+            if gstep <= 10 {
+                i.last_focus_xz = Some([lo[0].midpoint(hi[0]), lo[1].midpoint(hi[1])]);
+            }
+            if let Some(b) = i.bodies.as_mut() {
+                b.ground_came(lo, hi, Some(gstep));
+            }
+            if gstep <= 10 {
+                prune_phone_ground_edits(i);
+            }
         }
     });
     held
@@ -999,6 +1176,9 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
         i.budget = Some((tier, clamped, max_bodies, max_fires));
         if let Some(b) = i.bodies.as_mut() {
             b.set_budget(tier, clamped, max_bodies, max_fires);
+            i.last_pruned_edits_len = 0;
+            i.last_pruned_focus_xz = None;
+            prune_phone_ground_edits(i);
         }
     })
 }
@@ -1013,20 +1193,28 @@ pub extern "C" fn world_edit(after: i32) {
             i.nav.sync_edits(&b.ground);
         }
         let edits = read_edits(&i.edits);
+        reclaim_edits_scratch(&mut i.edits);
         for e in &edits {
             let (lo, hi) = bodies::reach(e);
             i.nav.mark_dirty_box(lo, hi);
+            // Only seed focus from edits when no L0 `bay_load` or `bodies_blast` focus exists yet (prevents distant peer/board edits hijacking focus, #544).
+            if i.last_focus_xz.is_none() && lo[0] < hi[0] && lo[2] < hi[2] {
+                i.last_focus_xz = Some([lo[0].midpoint(hi[0]), lo[2].midpoint(hi[2])]);
+            }
         }
-        let b = moving(i);
-        for e in edits {
-            // Whatever sleeps where the world has changed is stepped again, and sleeps again if nothing reached it.
-            let (lo, hi) = bodies::reach(&e);
-            b.wake_in_cells(lo, hi, 2);
-            b.stir_edit(&e);
-            b.ground.push(e, false, if after < 0 { None } else { Some(after as usize) });
-        }
-        b.invalidate_joint_world_anchors();
-        let n_edits = b.ground.edits.len();
+        let n_edits = {
+            let b = moving(i);
+            for e in edits {
+                // Whatever sleeps where the world has changed is stepped again, and sleeps again if nothing reached it.
+                let (lo, hi) = bodies::reach(&e);
+                b.wake_in_cells(lo, hi, 2);
+                b.stir_edit(&e);
+                b.ground.push(e, false, if after < 0 { None } else { Some(after as usize) });
+            }
+            b.invalidate_joint_world_anchors();
+            b.ground.edits.len()
+        };
+        prune_phone_ground_edits(i);
         i.nav.seen_edits = n_edits;
     })
 }
@@ -1066,6 +1254,10 @@ pub extern "C" fn world_forget() {
     INSTANCE.with_borrow_mut(|i| {
         i.bodies = None;
         i.out_pending = false;
+        i.last_focus_xz = None;
+        i.last_pruned_edits_len = 0;
+        i.last_pruned_focus_xz = None;
+        reclaim_edits_scratch(&mut i.edits);
         i.nav.reset();
     })
 }
@@ -1078,15 +1270,20 @@ pub extern "C" fn world_forget() {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, spark: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        i.last_focus_xz = Some([x, z]);
         if let Some(b) = i.bodies.as_ref() {
             i.nav.sync_edits(&b.ground);
         }
-        let b = begin_out(i);
-        let edits_before = b.ground.edits.len();
-        b.blast([x, y, z], radius, if after < 0 { None } else { Some(after as usize) }, spark != 0);
-        let out_len = b.out.len();
-        let extra: Vec<_> = b.ground.edits[edits_before..].iter().map(bodies::reach).collect();
-        let n_edits = b.ground.edits.len();
+        let (out_len, extra, n_edits) = {
+            let b = begin_out(i);
+            let edits_before = b.ground.edits.len();
+            b.blast([x, y, z], radius, if after < 0 { None } else { Some(after as usize) }, spark != 0);
+            let out_len = b.out.len();
+            let extra: Vec<_> = b.ground.edits[edits_before..].iter().map(bodies::reach).collect();
+            let n_edits = b.ground.edits.len();
+            (out_len, extra, n_edits)
+        };
+        prune_phone_ground_edits(i);
         let far = radius.saturating_mul(3).saturating_add(2);
         i.nav.mark_dirty_box(
             [x.saturating_sub(far), y.saturating_sub(far), z.saturating_sub(far)],
@@ -1105,9 +1302,13 @@ pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, 
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_advance(dt: f32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = begin_out(i);
-        b.advance(dt);
-        b.out.len()
+        let out_len = {
+            let b = begin_out(i);
+            b.advance(dt);
+            b.out.len()
+        };
+        prune_phone_ground_edits(i);
+        out_len
     })
 }
 
@@ -1189,13 +1390,23 @@ pub extern "C" fn bodies_burning() -> usize {
 /// What a cell of the world the solver moves in is made of, edits and all: 0 for air (kinds.rs for the rest).
 #[unsafe(no_mangle)]
 pub extern "C" fn world_kind(x: i32, y: i32, z: i32) -> u32 {
-    INSTANCE.with_borrow_mut(|i| moving(i).ground.kind(x, y, z) as u32)
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([x, z]);
+        }
+        moving(i).ground.kind(x, y, z) as u32
+    })
 }
 
 /// Whether a cell of the world is solid (`1`) or air (`0`), edits and all, without allocating 512 KB `Ground::kept` sectors.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {
-    INSTANCE.with_borrow_mut(|i| moving(i).ground.solid(x, y, z) as u32)
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([x, z]);
+        }
+        moving(i).ground.solid(x, y, z) as u32
+    })
 }
 
 /// Samples a 3D strided grid of solidity flags (`0`/`1`) at `(ox + ix * step, oy + iy * step, oz + iz * step)`
@@ -1600,9 +1811,13 @@ pub extern "C" fn bodies_throw(x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_release(x: i32, y: i32, z: i32, radius: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let b = begin_out(i);
-        b.release([x, y, z], radius);
-        b.out.len()
+        let out_len = {
+            let b = begin_out(i);
+            b.release([x, y, z], radius);
+            b.out.len()
+        };
+        prune_phone_ground_edits(i);
+        out_len
     })
 }
 
@@ -1618,9 +1833,15 @@ pub extern "C" fn living_spawn(sx: u32, sy: u32, sz: u32, x: i32, y: i32, z: i32
         let size = [sx as usize, sy as usize, sz as usize];
         let count = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
         let cells: Vec<tree::Kind> = if count <= i.edits.len() { i.edits[..count].iter().map(|&k| k as tree::Kind).collect() } else { Vec::new() };
-        let b = begin_out(i);
-        b.spawn(cells, size, [x, y, z], take != 0);
-        b.out.len()
+        reclaim_edits_scratch(&mut i.edits);
+        i.last_focus_xz = Some([x, z]);
+        let out_len = {
+            let b = begin_out(i);
+            b.spawn(cells, size, [x, y, z], take != 0);
+            b.out.len()
+        };
+        prune_phone_ground_edits(i);
+        out_len
     })
 }
 
@@ -1637,6 +1858,7 @@ pub extern "C" fn living_last() -> u32 {
 pub extern "C" fn living_motor(id: u32, count: usize) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
         let numbers: Vec<f32> = i.edits.iter().take(count).map(|&w| f32::from_bits(w as u32)).collect();
+        reclaim_edits_scratch(&mut i.edits);
         (numbers.len() == count && moving(i).motor(id, &numbers)) as u32
     })
 }
@@ -1910,9 +2132,13 @@ pub extern "C" fn bodies_cleave(
     sz: f32,
 ) -> i32 {
     INSTANCE.with_borrow_mut(|i| {
-        let b = begin_out(i);
-        b.cleave_wedge([ex, ey, ez], [nx, ny, nz], [e1x, e1y, e1z], [e2x, e2y, e2z], theta, reach, [sx, sy, sz]);
-        b.out.len() as i32
+        let out_len = {
+            let b = begin_out(i);
+            b.cleave_wedge([ex, ey, ez], [nx, ny, nz], [e1x, e1y, e1z], [e2x, e2y, e2z], theta, reach, [sx, sy, sz]);
+            b.out.len() as i32
+        };
+        prune_phone_ground_edits(i);
+        out_len
     })
 }
 
@@ -1923,15 +2149,19 @@ pub extern "C" fn bodies_cleave(
 pub extern "C" fn bodies_hang_tick(real_dt: f32) -> i32 {
     INSTANCE.with_borrow_mut(|i| {
         let clear = !i.out_pending;
-        let b = moving(i);
-        if clear {
-            b.out.clear();
-        }
-        let len_before = b.out.len();
-        let hanging = b.hang_tick(real_dt) as i32;
-        if b.out.len() > len_before {
+        let (hanging, grew) = {
+            let b = moving(i);
+            if clear {
+                b.out.clear();
+            }
+            let len_before = b.out.len();
+            let hanging = b.hang_tick(real_dt) as i32;
+            (hanging, b.out.len() > len_before)
+        };
+        if grew {
             i.out_pending = true;
         }
+        prune_phone_ground_edits(i);
         hanging
     })
 }
@@ -2613,9 +2843,15 @@ pub extern "C" fn nav_tile_portals(tx: i32, tz: i32) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        if fx.is_finite() && fz.is_finite() {
+            i.last_focus_xz = Some([fx.floor() as i32, fz.floor() as i32]);
+        }
         let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
         let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
-        i.nav.rebake_budget(&mut bodies.ground, fx, fz, max_tiles)
+        let baked = i.nav.rebake_budget(&mut bodies.ground, fx, fz, max_tiles);
+        trim_phone_nav_tiles(i, fx, fz);
+        prune_phone_ground_edits(i);
+        baked
     })
 }
 
@@ -2623,9 +2859,15 @@ pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_bake_area(fx: f32, fz: f32, radius_tiles: i32, max_tiles: usize) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        if fx.is_finite() && fz.is_finite() {
+            i.last_focus_xz = Some([fx.floor() as i32, fz.floor() as i32]);
+        }
         let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
         let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
-        i.nav.bake_area(&mut bodies.ground, fx, fz, radius_tiles, max_tiles)
+        let baked = i.nav.bake_area(&mut bodies.ground, fx, fz, radius_tiles, max_tiles);
+        trim_phone_nav_tiles(i, fx, fz);
+        prune_phone_ground_edits(i);
+        baked
     })
 }
 
@@ -3951,5 +4193,102 @@ mod tests {
             "edits_room(0) must shrink scratch capacity (got {} bytes)",
             core_mem_stat(2)
         );
+    }
+
+    #[test]
+    fn phone_ground_edits_prunes_distant_runs_and_preserves_balls_and_nearby() {
+        world_forget();
+        world_budget(2, 8, 48, 1200); // Phone tier
+
+        let push_words = |words: &[i32]| {
+            let ptr = edits_room(words.len());
+            unsafe {
+                std::ptr::copy_nonoverlapping(words.as_ptr(), ptr, words.len());
+            }
+            world_edit(-1);
+        };
+
+        // 1. Place a distant Ball crater at x=0, z=0 (must survive pruning forever).
+        push_words(&[0, 32, 32, 32, 8, 0]);
+
+        // 2. Push 18 distant Runs edits (~320 KB each -> ~5.76 MB total > 4 MB phone cap) at x=0..3000.
+        let runs_per_edit = 16_000usize;
+        let mut buf = Vec::with_capacity(2 + runs_per_edit * 5);
+        for batch in 0..18 {
+            buf.clear();
+            buf.push(1);
+            buf.push(runs_per_edit as i32);
+            let bx = batch * 100;
+            for r in 0..runs_per_edit {
+                buf.extend_from_slice(&[bx + (r as i32 % 32), bx + (r as i32 % 32) + 2, 10 + (r as i32 % 16), (r as i32 / 32) % 64, 8]);
+            }
+            push_words(&buf);
+        }
+
+        // 3. Move focus 500 m east (x = 50_000) via nav_bake_area (re-prunes even before any new edit arrives),
+        // then add a nearby Runs edit; distant edits must be pruned <= 2 MiB while nearby survives.
+        let _ = nav_bake_area(50_000.0, 50_000.0, 1, 1);
+        buf.clear();
+        buf.push(1);
+        buf.push(200);
+        for r in 0..200 {
+            buf.extend_from_slice(&[50_000 + (r % 20), 50_000 + (r % 20) + 2, 10, 50_000 + (r / 20), 8]);
+        }
+        push_words(&buf);
+
+        let ground_bytes = core_mem_stat(3);
+        let scratch_bytes = core_mem_stat(2);
+        assert!(
+            ground_bytes <= PHONE_GROUND_EDITS_CAP + 256 * 1024,
+            "phone Ground::edits bytes must stay bounded (got {ground_bytes} bytes)"
+        );
+        assert!(
+            scratch_bytes <= 256 * 1024,
+            "world_edit must reclaim oversized edits scratch (got {scratch_bytes} bytes)"
+        );
+        // Verify index count preserved, initial Ball crater preserved, and latest nearby edit preserved.
+        INSTANCE.with_borrow(|i| {
+            let b = i.bodies.as_ref().expect("bodies present");
+            assert_eq!(b.ground.edits.len(), 20, "edit count must stay index-aligned");
+            assert!(matches!(b.ground.edits[0], Edit::Ball { centre: [32, 32, 32], radius: 8, kind: 0 }));
+            assert!(matches!(&b.ground.edits[19], Edit::Runs(v) if v.len() == 200), "nearby Runs edit must survive");
+        });
+
+        // 3b. Phone nav_bake_area across a multi-tile drive stays bounded <= PHONE_NAV_TILES_CAP (112 vs 512 desktop).
+        nav_reset();
+        for step in 0..16 {
+            let fx = (step * 400) as f32;
+            let _ = nav_bake_area(fx, 0.0, 2, 25);
+        }
+        assert!(
+            nav_tile_count() <= PHONE_NAV_TILES_CAP,
+            "phone nav_tile_count must stay <= {} (got {})",
+            PHONE_NAV_TILES_CAP,
+            nav_tile_count()
+        );
+
+        // 4. Desktop tier must NOT prune edits.
+        world_forget();
+        world_budget(0, 32, 320, 60_000);
+        for batch in 0..18 {
+            buf.clear();
+            buf.push(1);
+            buf.push(runs_per_edit as i32);
+            let bx = batch * 100;
+            for r in 0..runs_per_edit {
+                buf.extend_from_slice(&[bx + (r as i32 % 32), bx + (r as i32 % 32) + 2, 10 + (r as i32 % 16), (r as i32 / 32) % 64, 8]);
+            }
+            push_words(&buf);
+        }
+        assert!(
+            core_mem_stat(3) > PHONE_GROUND_EDITS_CAP,
+            "desktop tier must keep all edits unpruned (got {} bytes)",
+            core_mem_stat(3)
+        );
+        world_forget();
+        INSTANCE.with_borrow_mut(|i| {
+            i.budget = None;
+            i.keep_limit = None;
+        });
     }
 }

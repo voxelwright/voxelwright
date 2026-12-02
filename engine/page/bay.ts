@@ -348,11 +348,11 @@ export const DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop
  */
 export const BUDGETS = {
   phone: {
-    keep: [6, 3, 2],
-    pageKeep: [4, 2, 2],
+    keep: [4, 3, 2],
+    pageKeep: [4, 3, 2],
     bytes: 16 << 20,
-    packCache: 6,
-    packBytes: 24 << 20,
+    packCache: 4,
+    packBytes: 16 << 20,
     audioCacheBytes: 16 << 20,
     pool: 64,
     workers: 1,
@@ -375,7 +375,7 @@ export const BUDGETS = {
     maxBodies: 48,
     maxFires: 1_200,
     maxFineKept: 2,
-    maxStreetFaces: 96,
+    maxStreetFaces: 48,
     streetRadius: 4_500,
     maxStreetSquares: 6,
     namesKept: 8,
@@ -1032,7 +1032,11 @@ export async function warm(x: number, z: number, reach: number): Promise<void> {
   await Promise.all(coming)
 }
 /** Has a core hold the finest tiles round someone, for what is asked of the ground underfoot: what the page needs before its first picture. */
-export const underfoot = (core: object, x: number, z: number): Promise<boolean> => need(core, x - 2000, z - 2000, x + 2000, z + 2000, 1)
+export const underfoot = (core: object, x: number, z: number): Promise<boolean> => {
+  // On phones, ±100 m (+9.6 m reach = 219.2 m < 250 m tile) guarantees <= 2x2 = 4 L0 tiles (never 3x3 = 9, #544).
+  const r = TIER === 'phone' ? 1000 : 2000
+  return need(core, x - r, z - r, x + r, z + r, 1)
+}
 /**
  * Lets go of every tile a core has not been made to hold (`need`) within the last `ms`: what the world's process
  * does in place of a count, since it holds what is round everyone in it at once (#526). Says how many it let go.
@@ -1082,7 +1086,10 @@ export async function lists(): Promise<(x: number, z: number) => boolean> {
 }
 
 /** Has a core that is asked about the world round someone hold it: every cell near, coarser the further out. */
-export const near = (core: object, x: number, z: number, within?: number): Promise<boolean> => Promise.all([need(core, x - 2000, z - 2000, x + 2000, z + 2000, 1, within), need(core, x - 4000, z - 4000, x + 4000, z + 4000, 16, within), need(core, x - 8000, z - 8000, x + 8000, z + 8000, 32, within)]).then((w) => w.every(Boolean))
+export const near = (core: object, x: number, z: number, within?: number): Promise<boolean> =>
+  TIER === 'phone'
+    ? Promise.all([need(core, x - 1000, z - 1000, x + 1000, z + 1000, 1, within), need(core, x - 1000, z - 1000, x + 1000, z + 1000, 16, within)]).then((w) => w.every(Boolean))
+    : Promise.all([need(core, x - 2000, z - 2000, x + 2000, z + 2000, 1, within), need(core, x - 4000, z - 4000, x + 4000, z + 4000, 16, within), need(core, x - 8000, z - 8000, x + 8000, z + 8000, 32, within)]).then((w) => w.every(Boolean))
 
 /** What the page says of a square: its streets by name and its addresses, in cells. */
 export interface Names { square: string; at: [number, number, number]; names: string[]; ways: { name: number; line: [number, number][] }[]; addresses: [number, number, number, string][]; credit: string }

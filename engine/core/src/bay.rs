@@ -744,6 +744,73 @@ struct Building {
     high: [i32; 2],
 }
 
+/// Compact CSR spatial patch index: two flat allocations (`offsets` + `data`) instead of `pw*pw` separate `Vec`s,
+/// avoiding thousands of small heap allocations per Bay pack load/drop on `wasm32` (#544).
+#[derive(Default)]
+struct PatchIndex {
+    offsets: Vec<u32>,
+    data: Vec<u32>,
+}
+
+impl PatchIndex {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    #[inline]
+    fn get(&self, patch: usize) -> &[u32] {
+        if patch.checked_add(1).is_none_or(|n| n >= self.offsets.len()) {
+            return &[];
+        }
+        let a = self.offsets[patch] as usize;
+        let b = self.offsets[patch + 1] as usize;
+        &self.data[a..b]
+    }
+
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        self.offsets.capacity() * 4 + self.data.capacity() * 4
+    }
+
+    fn build<F>(cells: usize, mut visit: F) -> Self
+    where
+        F: FnMut(&mut dyn FnMut(usize, u32)),
+    {
+        if cells == 0 {
+            return Self::default();
+        }
+        let mut offsets = vec![0u32; cells + 1];
+        let mut total = 0u32;
+        visit(&mut |patch, _| {
+            if patch < cells {
+                if let Some(next_total) = total.checked_add(1) {
+                    offsets[patch + 1] = offsets[patch + 1].saturating_add(1);
+                    total = next_total;
+                }
+            }
+        });
+        if total == 0 {
+            return Self::default();
+        }
+        for i in 1..=cells {
+            offsets[i] = offsets[i].saturating_add(offsets[i - 1]);
+        }
+        let mut data = vec![0u32; total as usize];
+        let mut cursor = offsets[..cells].to_vec();
+        visit(&mut |patch, val| {
+            if patch < cells {
+                let at = cursor[patch] as usize;
+                if at < data.len() {
+                    data[at] = val;
+                    cursor[patch] = cursor[patch].saturating_add(1);
+                }
+            }
+        });
+        Self { offsets, data }
+    }
+}
+
 struct Pack {
     /// The ground: a sample every `gstep` cells, `gw` a side, the first at (`gx0`, `gz0`).
     gstep: i32,
@@ -770,10 +837,10 @@ struct Pack {
     edge_len: Vec<f32>,
     /// Trunks: x, z, the crown's top, how thick.
     trunks: Vec<[i32; 4]>,
-    near: Vec<Vec<u32>>,
-    stems: Vec<Vec<u32>>,
+    near: PatchIndex,
+    stems: PatchIndex,
     fixtures: Vec<[i32; 8]>,
-    fixtures_near: Vec<Vec<usize>>,
+    fixtures_near: PatchIndex,
     skybridges: Vec<Skybridge>,
     pw: i32,
     /// The lowest ground and the highest thing in each patch of 6.4 m.
@@ -874,10 +941,10 @@ pub fn packs_mem() -> (usize, usize) {
                 + p.verts.capacity() * 12
                 + p.edge_len.capacity() * 4
                 + p.trunks.capacity() * 16
-                + p.near.iter().map(|v| v.capacity() * 4 + 24).sum::<usize>()
-                + p.stems.iter().map(|v| v.capacity() * 4 + 24).sum::<usize>()
+                + p.near.heap_bytes()
+                + p.stems.heap_bytes()
                 + p.fixtures.capacity() * 32
-                + p.fixtures_near.iter().map(|v| v.capacity() * std::mem::size_of::<usize>() + 24).sum::<usize>()
+                + p.fixtures_near.heap_bytes()
                 + p.lows.capacity() * 2
                 + p.highs.capacity() * 2;
         }
@@ -1050,35 +1117,56 @@ fn read(b: &[u8]) -> Option<Pack> {
             }
         }
     }
-    let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: Vec::new(), stems: Vec::new(), fixtures, fixtures_near: Vec::new(), skybridges: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
+    let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
     clean_canopy(&mut p);
     repair_building_roofs(&mut p);
-    // Which buildings and trunks reach into each patch.
+    // Which buildings and trunks reach into each patch (flat CSR to prevent small-Vec heap fragmentation on wasm32, #544).
     p.pw = (wide >> PATCH) + 1;
-    p.near = vec![Vec::new(); (p.pw * p.pw) as usize];
-    p.stems = vec![Vec::new(); (p.pw * p.pw) as usize];
+    let pcells = (p.pw * p.pw) as usize;
     let patch = |v: i32, o: i32, pw: i32| ((v - o) >> PATCH).clamp(0, pw - 1);
-    for (i, b) in p.buildings.iter().enumerate() {
-        for pz in patch(b.low[1] - OUT, p.gz0, p.pw)..=patch(b.high[1] + OUT, p.gz0, p.pw) {
-            for px in patch(b.low[0] - OUT, p.gx0, p.pw)..=patch(b.high[0] + OUT, p.gx0, p.pw) {
-                p.near[(pz * p.pw + px) as usize].push(i as u32);
+    p.near = if p.buildings.is_empty() {
+        PatchIndex::default()
+    } else {
+        PatchIndex::build(pcells, |push| {
+            for (i, b) in p.buildings.iter().enumerate() {
+                for pz in patch(b.low[1] - OUT, p.gz0, p.pw)..=patch(b.high[1] + OUT, p.gz0, p.pw) {
+                    for px in patch(b.low[0] - OUT, p.gx0, p.pw)..=patch(b.high[0] + OUT, p.gx0, p.pw) {
+                        push((pz * p.pw + px) as usize, i as u32);
+                    }
+                }
             }
-        }
-    }
-    for (i, t) in p.trunks.iter().enumerate() {
-        // Never plant a tree trunk directly inside an asphalt carriageway, nor keep skinny poles (>7.5 m tall with
-        // measured crown radius <= 1.2 m) that lidar misclassified as tall green needles.
-        let measured = t[3] >> 8;
-        if p.tstep > 0 && (p.surface(t[0], t[1]).0 & 7 == ROAD || (measured > 0 && measured <= 12 && t[2] - p.ground(t[0], t[1]) > 75)) {
-            continue;
-        }
-        for pz in patch(t[1] - REACH, p.gz0, p.pw)..=patch(t[1] + REACH, p.gz0, p.pw) {
-            for px in patch(t[0] - REACH, p.gx0, p.pw)..=patch(t[0] + REACH, p.gx0, p.pw) {
-                p.stems[(pz * p.pw + px) as usize].push(i as u32);
+        })
+    };
+    let valid_trunks: Vec<u32> = p
+        .trunks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            // Never plant a tree trunk directly inside an asphalt carriageway, nor keep skinny poles (>7.5 m tall with
+            // measured crown radius <= 1.2 m) that lidar misclassified as tall green needles.
+            let measured = t[3] >> 8;
+            if p.tstep > 0 && (p.surface(t[0], t[1]).0 & 7 == ROAD || (measured > 0 && measured <= 12 && t[2] - p.ground(t[0], t[1]) > 75)) {
+                None
+            } else {
+                Some(i as u32)
             }
-        }
-    }
+        })
+        .collect();
+    p.stems = if valid_trunks.is_empty() {
+        PatchIndex::default()
+    } else {
+        PatchIndex::build(pcells, |push| {
+            for &i in &valid_trunks {
+                let t = p.trunks[i as usize];
+                for pz in patch(t[1] - REACH, p.gz0, p.pw)..=patch(t[1] + REACH, p.gz0, p.pw) {
+                    for px in patch(t[0] - REACH, p.gx0, p.pw)..=patch(t[0] + REACH, p.gx0, p.pw) {
+                        push((pz * p.pw + px) as usize, i);
+                    }
+                }
+            }
+        })
+    };
     // The lowest ground and the highest thing in each patch of 6.4 m, for knowing which sectors are worth making.
     p.bw = (wide >> BLOCK) + 1;
     p.lows = vec![i16::MAX; (p.bw * p.bw) as usize];
@@ -1126,16 +1214,26 @@ fn read(b: &[u8]) -> Option<Pack> {
         if p.tstep > 0 {
             p.clean_road_fixtures();
         }
-        p.fixtures_near = vec![Vec::new(); (p.pw * p.pw) as usize];
-        for (i, r) in p.fixtures.iter().enumerate() {
+        p.fixtures_near = if p.fixtures.is_empty() {
+            PatchIndex::default()
+        } else {
+            PatchIndex::build(pcells, |push| {
+                for (i, r) in p.fixtures.iter().enumerate() {
+                    let pad = (r[6] + 9) / 10 + 2;
+                    let lo = [r[0].min(r[3]) - pad, r[2].min(r[5]) - pad];
+                    let hi = [r[0].max(r[3]) + pad, r[2].max(r[5]) + pad];
+                    for z in patch(lo[1], p.gz0, p.pw)..=patch(hi[1], p.gz0, p.pw) {
+                        for x in patch(lo[0], p.gx0, p.pw)..=patch(hi[0], p.gx0, p.pw) {
+                            push((z * p.pw + x) as usize, i as u32);
+                        }
+                    }
+                }
+            })
+        };
+        for r in &p.fixtures {
             let pad = (r[6] + 9) / 10 + 2;
             let lo = [r[0].min(r[3])-pad, r[2].min(r[5])-pad];
             let hi = [r[0].max(r[3])+pad, r[2].max(r[5])+pad];
-            for z in patch(lo[1], p.gz0, p.pw)..=patch(hi[1], p.gz0, p.pw) {
-                for x in patch(lo[0], p.gx0, p.pw)..=patch(hi[0], p.gx0, p.pw) {
-                    p.fixtures_near[(z*p.pw+x) as usize].push(i);
-                }
-            }
             let clamp = |v:i32, origin:i32| ((v-origin)>>BLOCK).clamp(0,p.bw-1);
             for z in clamp(lo[1],p.gz0)..=clamp(hi[1],p.gz0) {
                 for x in clamp(lo[0],p.gx0)..=clamp(hi[0],p.gx0) {
@@ -2472,7 +2570,7 @@ impl Pack {
             return false;
         }
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
-        !self.near[patch].iter().any(|&i| self.point_inside(&self.buildings[i as usize], x, z))
+        !self.near.get(patch).iter().any(|&i| self.point_inside(&self.buildings[i as usize], x, z))
     }
 
     /// Lidar classification can change between sample centres as the top and ground slope past each other.
@@ -2864,7 +2962,7 @@ impl Pack {
     fn building_idx(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
         let mut best: Option<(usize, Probe)> = None;
-        for &i in &self.near[patch] {
+        for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
             if x < b.low[0] - OUT || z < b.low[1] - OUT || x > b.high[0] + OUT || z > b.high[1] + OUT {
@@ -2909,7 +3007,7 @@ impl Pack {
     /// Returns the building containing `(x, z)` and its full `Probe`, skipping edge distance calculations on non-containing buildings.
     fn building_inside(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
-        for &i in &self.near[patch] {
+        for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
             if self.point_inside(b, x, z) {
@@ -2967,8 +3065,8 @@ impl Pack {
         if size > 4 || self.fixtures_near.is_empty() { return spans; }
         let px = ((x-self.gx0)>>PATCH).clamp(0,self.pw-1);
         let pz = ((z-self.gz0)>>PATCH).clamp(0,self.pw-1);
-        for &i in &self.fixtures_near[(pz*self.pw+px) as usize] {
-            let r = self.fixtures[i];
+        for &i in self.fixtures_near.get((pz * self.pw + px) as usize) {
+            let r = self.fixtures[i as usize];
             let (dx,dz) = ((r[3]-r[0]) as f32,(r[5]-r[2]) as f32);
             let middle = if size == 1 { 0.5 } else { 0.0 };
             let (ux,uz) = ((x-r[0]) as f32 + middle,(z-r[2]) as f32 + middle);
@@ -3014,7 +3112,7 @@ impl Pack {
     fn trunk(&self, x: i32, z: i32) -> Option<(f32, [i32; 4])> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
         let far = |t: &[i32; 4]| (x - t[0]) * (x - t[0]) + (z - t[1]) * (z - t[1]);
-        self.stems[patch].iter().map(|&i| self.trunks[i as usize]).min_by_key(far).filter(|t| far(t) <= REACH * REACH).map(|t| ((far(&t) as f32).sqrt(), t))
+        self.stems.get(patch).iter().map(|&i| self.trunks[i as usize]).min_by_key(far).filter(|t| far(t) <= REACH * REACH).map(|t| ((far(&t) as f32).sqrt(), t))
     }
 
     /// Whether `(x, z)` lies inside a surveyed building footprint or within `clear` cells of its exterior wall.
@@ -3905,8 +4003,8 @@ fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
     if !p.fixtures_near.is_empty() {
         let px = ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1);
         let pz = ((z - p.gz0) >> PATCH).clamp(0, p.pw - 1);
-        for &fi in &p.fixtures_near[(pz * p.pw + px) as usize] {
-            let r = p.fixtures[fi];
+        for &fi in p.fixtures_near.get((pz * p.pw + px) as usize) {
+            let r = p.fixtures[fi as usize];
             if r[1].max(r[4]) + 4 >= y {
                 return None;
             }
@@ -7205,7 +7303,7 @@ mod tests {
 
         let pack = read(&bytes).expect("valid pack");
         // Road trunk was not added to stems.
-        assert!(pack.stems.iter().all(|s| s.is_empty()), "road trunk should be skipped");
+        assert!(pack.stems.is_empty(), "road trunk should be skipped");
         // Stop sign moved off ROAD onto PAVEMENT (x >= 160).
         assert_eq!(pack.fixtures.len(), 2);
         assert!(pack.fixtures[0][0] >= 160 && pack.surface(pack.fixtures[0][0], pack.fixtures[0][2]).0 & 7 == PAVEMENT);
@@ -9109,5 +9207,27 @@ mod header_limits {
             let bytes: Vec<_> = words.into_iter().flat_map(i32::to_le_bytes).collect();
             assert!(read(&bytes).is_none());
         }
+    }
+
+    #[test]
+    fn patch_index_empty_is_zero_bytes_and_populated_matches() {
+        let empty = PatchIndex::build(97_969, |_| {});
+        assert!(empty.is_empty());
+        assert_eq!(empty.heap_bytes(), 0);
+        assert!(empty.get(0).is_empty());
+        assert!(empty.get(97_968).is_empty());
+
+        let populated = PatchIndex::build(16, |push| {
+            push(2, 10);
+            push(2, 20);
+            push(7, 42);
+            push(15, 99);
+        });
+        assert!(!populated.is_empty());
+        assert_eq!(populated.get(0), &[]);
+        assert_eq!(populated.get(2), &[10, 20]);
+        assert_eq!(populated.get(7), &[42]);
+        assert_eq!(populated.get(15), &[99]);
+        assert_eq!(populated.get(16), &[]);
     }
 }
