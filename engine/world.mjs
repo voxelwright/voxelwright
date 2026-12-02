@@ -535,7 +535,7 @@ function seat(m) {
   if (m.op === 'leave') { folk.delete(m.by); p.gone = true; tell(p); lay(grasp.left(p)); return { left: true } }
   if (m.op === 'walk') {
     if (p.down > simNow()) return { error: 'you are on the ground: wait a few seconds' }
-    p.goal = [m.to[0], m.to[1]]; p.stopped = ''; p.path = undefined
+    p.goal = [m.to[0], m.to[1]]; p.stopped = ''; p.path = undefined; p.noWay = undefined
     const far = Math.hypot(m.to[0] - p.at[0], m.to[1] - p.at[2])
     p.yaw = Math.atan2(m.to[0] - p.at[0], -(m.to[1] - p.at[2]))
     return { you: state(p), far: Math.round(far), seconds: Math.round(far / PACE) }

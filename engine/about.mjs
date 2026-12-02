@@ -235,13 +235,18 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     const out = []
     let prevY = from[1]
     for (let i = 0; i < count; i++) {
-      const wx = view[i * 4], wy = view[i * 4 + 1], wz = view[i * 4 + 2]
+      const wx = view[i * 4], wy = view[i * 4 + 1], wz = view[i * 4 + 2], moveKind = view[i * 4 + 3] | 0
       if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return null
-      if (climbCap > HANDS && wy - prevY > climbCap + 1) return null
-      if (climbCap <= HANDS && wy - prevY > HANDS + 1) return null
+      // Only enforce vertical jump/climb caps on non-walk transitions (vault/climb); ordinary sloped MOVE_WALK (0) segments may gain elevation gradually.
+      if (moveKind !== 0) {
+        if (climbCap > HANDS && wy - prevY > climbCap + 1) return null
+        if (climbCap <= HANDS && wy - prevY > HANDS + 1) return null
+      }
       prevY = wy
       if (i === 0 && count > 1 && Math.hypot(wx - from[0], wz - from[2]) < 3) continue
-      out.push([wx, wz])
+      const wp = [wx, wz]
+      if (moveKind !== 0) wp.move = moveKind
+      out.push(wp)
     }
     if (!out.length) return null
     const end = out[out.length - 1]
@@ -271,9 +276,9 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     // Collect active ground movers for budgeted rebake & optional ORCA/RVO2 batch avoidance.
     const movers = [], sim = simTime(now)
     for (const p of folk.values()) {
-      if (p.gone || p.asleep || p.aloft || p.leap || p.scales || p.falls || p.can?.fly || p.down > sim || (p.climbs ?? 0) > sim) continue
+      if (p.gone || p.asleep || p.riding || p.aloft || p.leap || p.scales || p.falls || p.can?.fly || p.down > sim || (p.climbs ?? 0) > sim) continue
       if (p.follow) towards(p, now)
-      if (!p.goal) continue
+      if (!p.goal || !((p.pace ?? PACE) > 0)) continue
       movers.push(p)
     }
 
@@ -332,7 +337,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     const statics = []
     for (const o of folk.values()) {
       if (active.length + statics.length >= cap) break
-      if (o.gone || o.asleep || activeSet.has(o)) continue
+      if (o.gone || o.asleep || o.riding || activeSet.has(o)) continue
       for (let i = 0; i < active.length; i++) {
         const a = active[i]
         if (Math.abs(o.at[1] - a.at[1]) < tall && Math.hypot(o.at[0] - a.at[0], o.at[2] - a.at[2]) < 100) {
@@ -357,7 +362,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
       const prev = rvoVel.get(p)
       const vx = prev && tick - prev.tick <= 2 ? prev.vx : pvx
       const vz = prev && tick - prev.tick <= 2 ? prev.vz : pvz
-      const flags = p.can?.climb || p.can?.jump ? CROWD_FLAG_IGNORE_WORLD : 0
+      const flags = (p.can?.climb || p.can?.jump || (to.move && to.move !== 0)) ? CROWD_FLAG_IGNORE_WORLD : 0
       soa[FIELD_POS_X * cap + i] = p.at[0]
       soa[FIELD_POS_Z * cap + i] = p.at[2]
       soa[FIELD_POS_Y * cap + i] = p.at[1]
@@ -431,7 +436,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
 
   /** A body that follows someone, or keeps away from them, is given where to go this tick. */
   function towards(p, now) {
-    const f = p.follow, them = folk.get(f.by)
+    const f = p.follow, them = folk.get(f.by), sim = simTime(now)
     if (!them) { p.follow = undefined; p.goal = null; p.path = undefined; p.stopped = 'whoever it followed is gone'; return }
     // One that flies follows through the air: how far off they are is measured with the height.
     const flies = !!p.can?.fly, dx = them.at[0] - p.at[0], dy = flies ? them.at[1] - p.at[1] : 0, dz = them.at[2] - p.at[2], far = Math.hypot(dx, dy, dz) || 1
@@ -443,7 +448,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     else if (f.flee && far < f.keep) goal = [p.at[0] - dx / far * (f.keep - far + 20), p.at[2] - dz / far * (f.keep - far + 20)]
     if (!goal) { if (p.goal) { p.goal = null; p.path = undefined } if (!f.flee) p.yaw = Math.atan2(dx, -dz); return }
     // The way it was on is good while they have not gone far from where it led.
-    if (p.path && p.pathTo && Math.hypot(goal[0] - p.pathTo[0], goal[1] - p.pathTo[1]) > 16 && now - (p.pathAt ?? 0) > AGAIN_AFTER) p.path = undefined
+    if (p.path && p.pathTo && Math.hypot(goal[0] - p.pathTo[0], goal[1] - p.pathTo[1]) > 16 && sim - (p.pathAt ?? 0) > AGAIN_AFTER) p.path = undefined
     p.goal = goal; p.goalY = flies && !f.flee ? them.at[1] - dy / far * keep : undefined; p.stopped = ''
   }
 
@@ -452,6 +457,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
    * stopped, it looks for a way round. Says whether it moved or changed (so that everyone is told).
    */
   function step(p, now, tick, stepDt = 0.1) {
+    if (p.riding) return false
     const sim = simTime(now)
     if (p.follow) towards(p, now)
     if (p.down > sim || (p.climbs ?? 0) > sim) return false
@@ -464,13 +470,22 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     if (p.leap) {
       const l = p.leap, t = Math.min(1, (l.t += dt) / l.long)
       p.at = [l.from[0] + (l.to[0] - l.from[0]) * t, l.from[1] + (l.to[1] - l.from[1]) * t + 4 * l.high * t * (1 - t), l.from[2] + (l.to[2] - l.from[2]) * t]
-      if (t >= 1) { p.at = [...l.to]; p.leap = undefined; p.aloft = false }
+      if (t >= 1) {
+        p.at = [...l.to]; p.leap = undefined
+        if (kind(Math.round(p.at[0]), Math.round(p.at[1]) - 1, Math.round(p.at[2])) !== 0) {
+          p.aloft = false
+        } else {
+          let y = Math.round(p.at[1])
+          while (y > p.at[1] - FAR_UP && !kind(Math.round(p.at[0]), y - 1, Math.round(p.at[2]))) y--
+          p.falls = { y, speed: 0 }; p.aloft = true
+        }
+      }
       return true
     }
     // Up a wall's face, by its own up: its feet on the wall, its head out from it.
     if (p.scales) {
       const c = p.scales
-      p.at = [p.at[0], Math.min(c.y, p.at[1] + going * dt), p.at[2]]
+      p.at = [p.at[0], Math.min(c.y, p.at[1] + Math.max(1, going) * dt), p.at[2]]
       if (p.at[1] >= c.y) { p.at = [c.x, c.y, c.z]; p.scales = undefined; p.frame = undefined }
       return true
     }
@@ -485,7 +500,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     if (able.fly) return flight(p, dt)
     // One that flew and no longer does, with nothing under it, comes down.
     if (p.aloft) { p.frame = undefined; let y = Math.round(p.at[1]); while (y > p.at[1] - FAR_UP && !kind(Math.round(p.at[0]), y - 1, Math.round(p.at[2]))) y--; p.falls = { y, speed: 0 }; return true }
-    if (!p.goal) return false
+    if (!p.goal || !(going > 0)) return false
     gather(p, 90 + (p.pace ?? PACE))
 
     // Rust WASM ORCA/RVO2 local crowd-avoidance step when 2+ actors are moving nearby (#164).
@@ -508,17 +523,25 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
       const probeDist = Math.min(far0, Math.max(1.5, (p.pace ?? PACE) * dt))
       const staticBlocked = !p.path && far0 > 1 && footing(p.at[0] + (dx0 / far0) * probeDist, p.at[1], p.at[2] + (dz0 / far0) * probeDist) === null
       if (!staticBlocked && !(p.path?.length && p.path[0].length === 3)) {
-        const rvoWho = crowd.length ? pressed(p.at[0], p.at[2], plan.x, plan.z, APART - 0.25) : null
-        const rvoFeet = p.path || rvoWho ? null : footing(plan.x, p.at[1], plan.z)
-        const rvoAt = rvoWho ? null : p.path ? stand(plan.x, p.at[1], plan.z) : rvoFeet === null || (able.jump && p.at[1] - rvoFeet > HANDS) ? null : [rvoFeet, false]
-        if (rvoAt && rvoAt[0] - p.at[1] <= HANDS && p.at[1] - rvoAt[0] <= 30 && !rvoAt[1]) {
-          const moved = Math.hypot(plan.x - p.at[0], plan.z - p.at[2])
+        const moved = Math.hypot(plan.x - p.at[0], plan.z - p.at[2])
+        const steps = Math.max(1, Math.ceil(moved))
+        let rx = p.at[0], ry = p.at[1], rz = p.at[2], rvoOk = true
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps, nx = p.at[0] + (plan.x - p.at[0]) * t, nz = p.at[2] + (plan.z - p.at[2]) * t
+          const rvoWho = crowd.length ? pressed(rx, rz, nx, nz, APART - 0.25) : null
+          const rvoFeet = p.path || rvoWho ? null : footing(nx, ry, nz)
+          const rvoAt = rvoWho ? null : p.path ? stand(nx, ry, nz) : rvoFeet === null || (able.jump && ry - rvoFeet > HANDS) ? null : [rvoFeet, false]
+          if (!rvoAt || rvoAt[0] - ry > HANDS || ry - rvoAt[0] > 30 || rvoAt[1]) { rvoOk = false; break }
+          rx = nx; ry = rvoAt[0]; rz = nz
+        }
+        if (rvoOk) {
           const spd = Math.hypot(plan.vx, plan.vz)
           if (moved > 0.05 || spd > 0.5) {
             p.rvoYield = 0
             p.pressed = 0
+            p.wasmFails = 0
             if (spd > 0.5) p.yaw = Math.atan2(plan.vx, -plan.vz)
-            p.at = [plan.x, rvoAt[0], plan.z]
+            p.at = [plan.x, ry, plan.z]
             if (p.path?.length && p.path[0].length < 3 && Math.hypot(p.path[0][0] - p.at[0], p.path[0][1] - p.at[2]) < (p.path.length > 1 ? GRID : 1.5)) {
               p.path.shift()
               if (!p.path.length) {
@@ -544,7 +567,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
       // A way's next place is cut out when the one after can be walked to straight: the body does not zigzag a grid.
       if (p.path?.length > 1 && p.path[0].length < 3 && p.path[1].length < 3 && (straight(p.at, p.path[1], 48) !== null || Math.hypot(p.path[0][0] - p.at[0], p.path[0][1] - p.at[2]) < GRID)) p.path.shift()
       const to = p.path?.length ? p.path[0] : p.goal
-      const dx = to[0] - p.at[0], dz = to[1] - p.at[2], far = Math.hypot(dx, dz), stride = Math.min(far, left, PACE / 10)
+      const dx = to[0] - p.at[0], dz = to[1] - p.at[2], far = Math.hypot(dx, dz), stride = Math.min(far, left, 1)
       left -= stride
       if (far < 0.5) {
         if (!p.path?.length) { p.goal = null; break }
@@ -557,7 +580,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
       }
       // The next place of its way is leapt to: off it goes, for as long as its pace takes to cross.
       if (p.path?.length && to.length === 3) {
-        const rise = to[2] - p.at[1], long = Math.max(0.3, far / going)
+        const rise = to[2] - p.at[1], long = Math.max(0.3, far / Math.max(1, going))
         p.leap = { from: [...p.at], to: [to[0], to[2], to[1]], t: 0, long, high: Math.max(3, Math.min(able.jump ?? 7, far / 3), rise > 0 ? rise * 0.4 + 2 : 0) }
         p.yaw = Math.atan2(dx, -dz); p.aloft = true; p.pressed = 0
         p.move = { n: (p.move?.n ?? 0) + 1, since: now, simSince: sim, name: 'jump', long: Math.max(0.6, long), stays: false }
@@ -573,7 +596,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
       // Someone stands where it was going: it stops short of them, and says who.
       if (who && Math.hypot(p.goal[0] - who.at[0], p.goal[1] - who.at[2]) < APART + 2) { p.stopped = `${who.name || 'someone'} is standing where you were going: stopped beside them`; p.goal = null; p.path = undefined; break }
       if (at) {
-        p.yaw = Math.atan2(dx, -dz); p.pressed = 0
+        p.yaw = Math.atan2(dx, -dz); p.pressed = 0; p.wasmFails = 0
         // A wall higher than hands reach: up its face, a pace at a time, turned so that the wall is its floor.
         if (at[0] - p.at[1] > HANDS) { p.scales = { x, y: at[0], z }; p.frame = lean(p.yaw, -Math.PI / 2); break }
         // A drop deeper than a step down: off the edge, and it falls.
@@ -587,9 +610,12 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
       const goal = p.goal
       // Kept standing by someone for two seconds, way or no way: it says so and stops, and does not look for ever.
       if (who && (p.pressed = (p.pressed ?? 0) + 1) > 20) { p.pressed = 0; p.stopped = `${who.name || 'someone'} in the way, ${Math.round(Math.hypot(goal[0] - p.at[0], goal[1] - p.at[2]))} cells short of where you were going`; p.goal = null; p.path = undefined; break }
-      if (p.noWay && now < p.noWay.until && Math.hypot(goal[0] - p.noWay.to[0], goal[1] - p.noWay.to[1]) < 12) { p.stopped = p.noWay.why; p.goal = null; p.path = undefined; break }
+      if (p.noWay && sim < p.noWay.until && Math.hypot(goal[0] - p.noWay.to[0], goal[1] - p.noWay.to[1]) < 12) { p.stopped = p.noWay.why; p.goal = null; p.path = undefined; break }
+      // If a previous WASM nav path was refused by live stand(), count refusals per goal and fall back to JS way() after 2.
+      if (p.pathTo && Math.hypot(goal[0] - p.pathTo[0], goal[1] - p.pathTo[1]) >= 12) p.wasmFails = 0
+      if (!who && p.path && p.pathWasm) p.wasmFails = (p.wasmFails ?? 0) + 1
       const c = getCore()
-      const useWasm = !who && c && typeof c.nav_find_path === 'function' && typeof c.nav_path_ptr === 'function' && getMemory(c) && !able.jump && (able.climb ?? 0) <= WASM_CLIMB_MAX
+      const useWasm = !who && (p.wasmFails ?? 0) < 2 && c && typeof c.nav_find_path === 'function' && typeof c.nav_path_ptr === 'function' && getMemory(c) && !able.jump && (able.climb ?? 0) <= WASM_CLIMB_MAX
       if (useWasm) {
         if (wasmSearchedTick !== tick) { wasmSearchedTick = tick; wasmSearchesThisTick = 0 }
         if (wasmSearchesThisTick < WASM_SEARCHES_PER_TICK) {
@@ -598,7 +624,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
           stats.ms += took; stats.worst = Math.max(stats.worst, took)
           if (wFound) {
             stats.ways++; stats.wasmWays++
-            p.path = wFound; p.pathTo = goal; p.pathAt = now
+            p.path = wFound; p.pathTo = goal; p.pathAt = sim; p.pathWasm = true
             const end = wFound[wFound.length - 1], short = Math.hypot(goal[0] - end[0], goal[1] - end[1])
             p.short_of = short > GRID * 1.5 ? `${say(x, p.at[1], z)}, and no way round was found: ${Math.round(short)} cells short of where it was going` : undefined
             break
@@ -613,15 +639,15 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
       stats.looked += way.spent; stats.ms += took; stats.worst = Math.max(stats.worst, took)
       if (found) {
         stats.ways++
-        p.path = found; p.pathTo = goal; p.pathAt = now
+        p.path = found; p.pathTo = goal; p.pathAt = sim; p.pathWasm = false; p.wasmFails = 0
         const end = found[found.length - 1], short = Math.hypot(goal[0] - end[0], goal[1] - end[1])
         // As near as it can get, if it cannot get there: it walks that far and says what kept it from the rest.
         p.short_of = short > GRID * 1.5 ? `${who ? `${who.name || 'someone'} in the way` : say(x, p.at[1], z)}, and no way round was found: ${Math.round(short)} cells short of where it was going` : undefined
       } else {
         stats.none++
         const why = `${who ? `${who.name || 'someone'} in the way` : say(x, p.at[1], z)}, ${Math.round(Math.hypot(goal[0] - p.at[0], goal[1] - p.at[2]))} cells short of where you were going`
-        p.noWay = { to: goal, until: now + NO_WAY_FOR, why }
-        p.stopped = why; p.goal = null; p.path = undefined
+        p.noWay = { to: goal, until: sim + NO_WAY_FOR, why }
+        p.stopped = why; p.goal = null; p.path = undefined; p.pathWasm = false; p.wasmFails = 0
       }
       break
     }
@@ -686,16 +712,16 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
   function nearness() {
     const now = new Set()
     const people = [...folk.values()].filter((p) => !p.rule)
-    const test = (rule, what, id, x, z, within) => {
+    const test = (rule, what, id, x, y, z, within) => {
       for (const who of people) {
-        const far = Math.hypot(who.at[0] - x, who.at[2] - z), k = `${rule}|${what}|${id}|${who.by}`, was = inside.has(k)
+        const far = y === null ? Math.hypot(who.at[0] - x, who.at[2] - z) : Math.hypot(who.at[0] - x, who.at[1] - y, who.at[2] - z), k = `${rule}|${what}|${id}|${who.by}`, was = inside.has(k)
         // A little further to go out than to come in, or someone on the edge is told of ten times a second.
         if (far <= (was ? within * 1.15 + 3 : within)) { now.add(k); if (!was) hear(rule, 'near', { who: who.by, name: who.name, [what]: id, far: Math.round(far), at: who.at.map(Math.round) }) }
         else if (was) hear(rule, 'near', { who: who.by, name: who.name, [what]: id, far: Math.round(far), at: who.at.map(Math.round), left: true })
       }
     }
-    for (const p of folk.values()) if (p.rule && p.rule !== '~' && p.reach) test(p.rule, 'actor', p.short, p.at[0], p.at[2], p.reach)
-    for (const [rule, mine] of marks) for (const [id, m] of mine) test(rule, 'place', id, m.at[0], m.at[1], m.within)
+    for (const p of folk.values()) if (p.rule && p.rule !== '~' && p.reach) test(p.rule, 'actor', p.short, p.at[0], p.at[1], p.at[2], p.reach)
+    for (const [rule, mine] of marks) for (const [id, m] of mine) test(rule, 'place', id, m.at[0], null, m.at[1], m.within)
     // Whoever was inside something that is no more (a body gone, a mark taken away, a person who left) is not told of: they are just forgotten.
     inside.clear()
     for (const k of now) inside.add(k)
