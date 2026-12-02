@@ -711,8 +711,11 @@ fn prune_phone_ground_edits(i: &mut Instance) {
                 Edit::Runs(r) | Edit::Rows(r) if !r.is_empty() && runs_approx_far(r, f, PHONE_GROUND_PROTECT_RADIUS)
             );
             if should_prune {
-                let freed = b.ground.clear_runs_edit(idx);
+                let (freed, pruned_box) = b.ground.clear_runs_edit(idx);
                 payload_bytes = payload_bytes.saturating_sub(freed);
+                if let Some((lo, hi)) = pruned_box {
+                    b.wake_in_cells(lo, hi, 2);
+                }
                 pruned_any = true;
             }
         }
@@ -726,14 +729,18 @@ fn prune_phone_ground_edits(i: &mut Instance) {
             }
             let should_prune = matches!(&b.ground.edits[idx], Edit::Runs(r) | Edit::Rows(r) if !r.is_empty());
             if should_prune {
-                let freed = b.ground.clear_runs_edit(idx);
+                let (freed, pruned_box) = b.ground.clear_runs_edit(idx);
                 payload_bytes = payload_bytes.saturating_sub(freed);
+                if let Some((lo, hi)) = pruned_box {
+                    b.wake_in_cells(lo, hi, 2);
+                }
                 pruned_any = true;
             }
         }
     }
     if pruned_any {
         b.ground.shrink_edit_indices();
+        b.invalidate_joint_world_anchors();
     }
 }
 
@@ -1331,32 +1338,25 @@ pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, 
     })
 }
 
+/// Sets the explicit player/camera focus `(x, z)` in fine cells for phone-tier ground-edit pruning (#541).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_set_focus(x: i32, z: i32) {
+    INSTANCE.with_borrow_mut(|i| {
+        i.last_focus_xz = Some([x, z]);
+        prune_phone_ground_edits(i);
+    })
+}
+
 /// Moves the bodies on by `dt` seconds. Returns how many words tell it, at `bodies_words`: where each body is, which
 /// have come to rest and the cells they are now.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_advance(dt: f32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let (out_len, moving_focus) = {
+        let out_len = {
             let b = begin_out(i);
             b.advance(dt);
-            let focus = b.list.iter().find_map(|body| {
-                let live = body.live.as_ref()?;
-                if live.ghost || body.asleep {
-                    return None;
-                }
-                let speed2 = body.vel[0] * body.vel[0] + body.vel[2] * body.vel[2];
-                if speed2 > 4.0 {
-                    let w = b.origin.cell(body.pos);
-                    Some([w[0], w[2]])
-                } else {
-                    None
-                }
-            });
-            (b.out.len(), focus)
+            b.out.len()
         };
-        if let Some(f) = moving_focus {
-            i.last_focus_xz = Some(f);
-        }
         prune_phone_ground_edits(i);
         out_len
     })
@@ -1884,7 +1884,9 @@ pub extern "C" fn living_spawn(sx: u32, sy: u32, sz: u32, x: i32, y: i32, z: i32
         let count = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
         let cells: Vec<tree::Kind> = if count <= i.edits.len() { i.edits[..count].iter().map(|&k| k as tree::Kind).collect() } else { Vec::new() };
         reclaim_edits_scratch(&mut i.edits);
-        i.last_focus_xz = Some([x, z]);
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([x, z]);
+        }
         let out_len = {
             let b = begin_out(i);
             b.spawn(cells, size, [x, y, z], take != 0);
@@ -4396,6 +4398,153 @@ mod tests {
                 );
             }
         });
+        world_forget();
+        INSTANCE.with_borrow_mut(|i| {
+            i.budget = None;
+            i.keep_limit = None;
+        });
+    }
+
+    /// Finding 2 (#541): A distant rolling NPC vehicle 190 m away must NEVER hijack `last_focus_xz`
+    /// during `bodies_advance` or cause `prune_phone_ground_edits` to prune edits near the player's focus.
+    #[test]
+    fn distant_moving_npc_does_not_hijack_focus_or_prune_player_edits() {
+        world_forget();
+        world_budget(2, 16, 48, 1200);
+        let push_words = |words: &[i32]| {
+            let ptr = edits_room(words.len());
+            unsafe {
+                std::ptr::copy_nonoverlapping(words.as_ptr(), ptr, words.len());
+            }
+            world_edit(-1);
+        };
+
+        // 1. Set explicit player focus at [200, 200] and place 400 small Runs edits near the player
+        // (well within PHONE_GROUND_PROTECT_RADIUS = 1600, but spanning > PHONE_GROUND_INDEX_KEYS_CAP keys).
+        world_set_focus(200, 200);
+        for k in 0..400 {
+            let x = 200 + (k % 20) * 64 - 640;
+            let z = 200 + (k / 20) * 64 - 640;
+            push_words(&[1, 1, x, x + 4, 240, z, 8]);
+        }
+
+        // 2. Spawn a distant rolling live NPC vehicle 190 m east ([2100, 200]) and move it fast (speed2 > 4.0).
+        let npc_cells = vec![kinds::kind(kinds::STEEL, kinds::OWN) as i32; 8];
+        let ptr = edits_room(npc_cells.len());
+        unsafe {
+            std::ptr::copy_nonoverlapping(npc_cells.as_ptr(), ptr, npc_cells.len());
+        }
+        let gy = city::ground(2100, 200);
+        let _ = living_spawn(2, 2, 2, 2100, gy + 10, 200, 0);
+        let npc_id = living_last();
+        assert!(npc_id > 0);
+        let motor: [f32; 17] = [0.0, 0.8, 200.0, 250.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 4.0, 1.0, 1.0];
+        let mptr = edits_room(motor.len());
+        unsafe {
+            for (k, &v) in motor.iter().enumerate() {
+                *mptr.add(k) = v.to_bits() as i32;
+            }
+        }
+        let _ = living_motor(npc_id, motor.len());
+        living_kick(npc_id, 120.0, 0.0, 0.0);
+
+        for _ in 0..5 {
+            let _ = bodies_advance(1.0 / 60.0);
+        }
+
+        INSTANCE.with_borrow(|i| {
+            assert_eq!(
+                i.last_focus_xz,
+                Some([200, 200]),
+                "distant rolling NPC must not hijack last_focus_xz"
+            );
+            let b = i.bodies.as_ref().expect("bodies present");
+            let intact = (0..400)
+                .filter(|&idx| matches!(&b.ground.edits[idx], Edit::Runs(r) if r.len() == 1))
+                .count();
+            assert_eq!(intact, 400, "player-adjacent Runs edits must not be pruned by distant NPC");
+        });
+
+        // 3. Once explicit focus genuinely moves 300 m east via `world_set_focus`, old edits at [200, 200] DO prune.
+        world_set_focus(3_200, 200);
+        INSTANCE.with_borrow(|i| {
+            assert_eq!(i.last_focus_xz, Some([3_200, 200]));
+            let b = i.bodies.as_ref().expect("bodies present");
+            let pruned = (0..400)
+                .filter(|&idx| matches!(&b.ground.edits[idx], Edit::Runs(r) if r.is_empty()))
+                .count();
+            assert!(pruned >= 100, "explicit world_set_focus move should prune now-distant edits (got {pruned})");
+        });
+
+        world_forget();
+        INSTANCE.with_borrow_mut(|i| {
+            i.budget = None;
+            i.keep_limit = None;
+        });
+    }
+
+    /// Finding 3 (#541): When Pass 2 phone pruning removes local `Runs` rubble under a sleeping body,
+    /// `prune_phone_ground_edits` must wake that sleeper so no body remains asleep floating in mid-air.
+    #[test]
+    fn pass2_phone_pruning_wakes_sleepers_on_pruned_rubble() {
+        world_forget();
+        world_budget(2, 16, 48, 1200);
+        world_set_focus(200, 200);
+
+        let push_words = |words: &[i32]| {
+            let ptr = edits_room(words.len());
+            unsafe {
+                std::ptr::copy_nonoverlapping(words.as_ptr(), ptr, words.len());
+            }
+            world_edit(-1);
+        };
+
+        // 1. Place a local Runs platform at (200, 260, 200) as edit 0.
+        push_words(&[1, 1, 196, 204, 260, 200, kinds::kind(kinds::CONCRETE, kinds::OWN) as i32]);
+
+        // 2. Seat a sleeping body directly on top of that platform.
+        INSTANCE.with_borrow_mut(|i| {
+            let b = moving(i);
+            let mut body = bodies::Body::new(
+                999,
+                vec![kinds::kind(kinds::WOOD, kinds::OWN); 8],
+                [2, 2, 2],
+                [199, 261, 199],
+            )
+            .seat(b.origin);
+            body.asleep = true;
+            b.list.push(body);
+        });
+
+        // 3. Push 18 large local Runs edits (~320 KB each -> > 3 MiB hard cap) at (200, 200) to trigger Pass 2 pruning of edit 0.
+        let runs_per_edit = 16_000usize;
+        let mut buf = Vec::with_capacity(2 + runs_per_edit * 5);
+        for batch in 0..18 {
+            buf.clear();
+            buf.push(1);
+            buf.push(runs_per_edit as i32);
+            for r in 0..runs_per_edit {
+                buf.extend_from_slice(&[
+                    220 + (r as i32 % 16),
+                    222 + (r as i32 % 16),
+                    240 + (batch as i32 % 8),
+                    220 + ((r as i32 / 16) % 16),
+                    8,
+                ]);
+            }
+            push_words(&buf);
+        }
+
+        INSTANCE.with_borrow(|i| {
+            let b = i.bodies.as_ref().expect("bodies present");
+            assert!(
+                matches!(&b.ground.edits[0], Edit::Runs(r) if r.is_empty()),
+                "edit 0 platform must have been pruned by Pass 2"
+            );
+            let sleeper = b.list.iter().find(|body| body.id == 999).expect("body 999 present");
+            assert!(!sleeper.asleep, "sleeper resting on Pass-2 pruned rubble must be woken");
+        });
+
         world_forget();
         INSTANCE.with_borrow_mut(|i| {
             i.budget = None;

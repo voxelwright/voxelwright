@@ -243,6 +243,7 @@ console.log('\n1. Phone-tier 5.0 km wasmMover drive-soak (Bay L0/L1 + traffic + 
     const x = startX + seg * 1000
     const z = startZ + ((seg % 4) - 2) * 200
     ensureBay(x, z)
+    core.world_set_focus?.(x, z)
     core.living_place(playerCar, x, 72, z, 0, 0, 0, 1)
     core.living_drive(playerCar, 1, 0, 0, 0, 0)
     ambientCars.push(spawnCar(x + 120, 74, z + 30))

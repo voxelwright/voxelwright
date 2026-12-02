@@ -553,6 +553,7 @@ impl Bodies {
             return;
         }
         self.ground.forget_columns(lo[0], lo[1], hi[0], hi[1]);
+        self.invalidate_far_found_columns(lo, hi);
         let o = self.origin;
         let (low, high) = (o.corner([lo[0], i32::MIN / 2, lo[1]]), o.corner([hi[0], i32::MAX / 2, hi[1]]));
         let over = |min: V, max: V| min[0] < high[0] && max[0] >= low[0] && min[2] < high[2] && max[2] >= low[2];
