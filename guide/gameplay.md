@@ -83,7 +83,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Back to the first view | Backquote (under Esc) | Back to the view, in settings | - |
 | Hour back or forward 30 minutes | [ and ] | Hour fader, in settings | - |
 | Rain on or off | R | Rain, in settings | - |
-| Reset the world | Backspace | Reset world, in settings | - |
+| Reset the world (asks first: Keep playing, or Reset the world) | Backspace, then 2 | Reset world, in settings | Menu, then Reset world |
 | Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Report, in settings | - |
 | Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
 | Mirrors, shadows, traced shadows, heat view | Shift+M, L, K, H (on foot) | - | - |
