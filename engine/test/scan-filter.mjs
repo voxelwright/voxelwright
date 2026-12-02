@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { here } from './kit.mjs'
 import { listInbox, saveFeedback, saveSession } from '../inbox.mjs'
-import { isFaultInjectionSession, scanInbox } from '../scan.mjs'
-import { createRecorder, formatConsoleArg, CRASH_STORAGE_KEY } from '../page/recorder.ts'
+import { anomalySignature, classifyFeedback, feedbackSignature, isFaultInjectionSession, parseSince, scanInbox } from '../scan.mjs'
+import { createRecorder, detectPedestrianGlitches, fitBeaconPayload, formatConsoleArg, CRASH_STORAGE_KEY } from '../page/recorder.ts'
 import { pushGpuFault } from '../probe/gpu.ts'
 import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
 import { ground as bayGround, hold as bayHold, tally as bayTally, tile as bayTile } from '../page/bay.ts'
@@ -282,7 +282,9 @@ try {
     'deviceLost records critical gpu_fault anomaly and marks crash breadcrumb lost/unclean',
   )
   rec.enabled = false
+  await new Promise((r) => setTimeout(r, 10))
   const nextBoot = createRecorder(baseDeps())
+  await new Promise((r) => setTimeout(r, 20))
   const recovered = nextBoot.anomalies.find((a) => a.kind === 'unclean_exit')
   check(
     Boolean(recovered && recovered.detail?.lost?.reason === 'unknown' && recovered.summary.includes('device lost: unknown')),
@@ -505,6 +507,216 @@ try {
       globalThis.fetch = prevFetch
     }
   }
+}
+
+// 5. Recorder, scan & inbox regressions (#395)
+{
+  // 5a. parseSince rejects unknown units (#395 item 13)
+  let badSinceThrew = false
+  try { parseSince('2w') } catch { badSinceThrew = true }
+  check(badSinceThrew && parseSince('30m') === 1_800_000 && parseSince('all') === Infinity, 'parseSince throws on invalid units ("2w") and parses valid durations')
+
+  // 5b. classifyFeedback files crash/crashed under perf unless vehicle noun present (#395 item 5)
+  check(
+    classifyFeedback('the game crash when I open settings') === 'perf' &&
+    classifyFeedback('game crashed') === 'perf' &&
+    classifyFeedback('car crashed into a bus') === 'vehicle',
+    'classifyFeedback files crash/crashed as perf unless a vehicle noun is present',
+  )
+
+  // 5c. System faults cluster globally by cause, not by tile (#395 item 4)
+  const wMover = anomalySignature({ kind: 'worker_lost', detail: { which: 'mover', cause: 'failed' }, where: { tile: '0/1_1' } })
+  const wMaker = anomalySignature({ kind: 'worker_lost', detail: { which: 'maker', cause: 'failed' }, where: { tile: '0/1_1' } })
+  const wMakerOtherTile = anomalySignature({ kind: 'worker_lost', detail: { which: 'maker', cause: 'failed' }, where: { tile: '0/9_9' } })
+  const stallA = anomalySignature({ kind: 'frame_stall', where: { tile: '0/1_1' } })
+  const stallB = anomalySignature({ kind: 'frame_stall', where: { tile: '0/9_9' } })
+  const poolA = anomalySignature({ kind: 'pool_exhausted', where: { tile: '0/1_1' } })
+  const tileA = anomalySignature({ kind: 'tile_load_failure', detail: { lastError: 'size mismatch' }, where: { tile: '0/1_1' } })
+  const tileB = anomalySignature({ kind: 'tile_load_failure', detail: { lastError: 'size mismatch' }, where: { tile: '0/9_9' } })
+  check(
+    wMover !== wMaker && wMaker === wMakerOtherTile && !wMaker.includes('0/1_1') &&
+    stallA === stallB && poolA === 'pool_exhausted:global' && tileA === tileB,
+    `system faults cluster by cause without tile (${wMover}, ${wMaker}, ${stallA}, ${tileA})`,
+  )
+
+  // 5d. feedbackSignature falls back to ride.at then pose*10 (#395 item 11)
+  const rideSig = feedbackSignature({ feedback: { message: 'car wobble' }, keyframes: [{ ride: { at: [1500, 100, -300] }, pose: [0, 0, 0, 0, 0, 70] }] })
+  const flySig = feedbackSignature({ feedback: { message: 'building roof off' }, keyframes: [{ pose: [150, 20, -30, 0, 0, 70] }] })
+  check(!rideSig.endsWith(':unknown') && !flySig.endsWith(':unknown'), `feedbackSignature uses ride.at and pose*10 fallbacks (${rideSig}, ${flySig})`)
+
+  // 5e. Multi-flush dedupe, crash dedupe, no feedback screenshot bleed, and coherent cluster updates (#395 items 1 & 12)
+  const dedupeInbox = mkdtempSync(join(tmpdir(), 'vw-scan-dedupe-'))
+  try {
+    const tinyPng = 'data:image/png;base64,' + Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf0000020501025a3492290000000049454e44ae426082',
+      'hex',
+    ).toString('base64')
+    const sharedAnom = { id: 'a-1-10', t: 1000, at: '2026-12-02T01:00:00.000Z', kind: 'frame_stall', severity: 'medium', summary: 'Old stall title', where: { tile: '0/1_1', street: 'Old St' }, detail: { gapMs: 200 } }
+    const newerAnom = { id: 'a-2-20', t: 2000, at: '2026-12-02T02:00:00.000Z', kind: 'frame_stall', severity: 'medium', summary: 'New stall title', where: { tile: '0/2_2', street: 'New St' }, detail: { gapMs: 420 } }
+    const crashAnom = { id: 'a-0-0', t: 0, at: '2026-12-02T00:50:00.000Z', kind: 'unclean_exit', severity: 'critical', summary: 'Crash from s-prev-1', detail: { previousSessionId: 's-prev-1', breadcrumb: { sessionId: 's-prev-1', mode: 'foot', events: [] } } }
+    // Same session flushed twice + feedback with same anomalies
+    await saveSession(dedupeInbox, { version: 1, kind: 'session', sessionId: 's-dup', capturedAt: '2026-12-02T01:00:00.000Z', summary: { frames: 100, durationS: 5, blasts: 1, crashes: 0 }, anomalies: [crashAnom, sharedAnom] })
+    await saveSession(dedupeInbox, { version: 1, kind: 'session', sessionId: 's-dup', capturedAt: '2026-12-02T02:00:00.000Z', summary: { frames: 200, durationS: 10, blasts: 2, crashes: 0 }, anomalies: [crashAnom, sharedAnom, newerAnom] })
+    await saveFeedback(dedupeInbox, { version: 1, kind: 'feedback', sessionId: 's-dup', capturedAt: '2026-12-02T02:01:00.000Z', feedback: { message: 'wall glitch', category: 'building' }, screenshot: tinyPng, anomalies: [crashAnom, sharedAnom] })
+    const listed = listInbox(dedupeInbox, { limit: 20 })
+    const scanned = scanInbox(dedupeInbox, { since: 'all' })
+    const stallCluster = scanned.clusters.find((c) => c.kind === 'frame_stall')
+    const crashCluster = scanned.clusters.find((c) => c.kind === 'unclean_exit')
+    check(
+      listed.crashes.length === 1 &&
+      scanned.totals.sessionCount === 1 &&
+      scanned.totals.uncleanExitCount === 1 &&
+      crashCluster?.count === 1 &&
+      stallCluster?.count === 2 &&
+      stallCluster?.screenshot === null &&
+      stallCluster?.title === 'New stall title' &&
+      stallCluster?.where?.street === 'New St',
+      `scan & inbox dedupe flushes/crashes, avoid feedback screenshot bleed, and update cluster fields coherently (crashes=${listed.crashes.length}, sess=${scanned.totals.sessionCount}, stalls=${stallCluster?.count})`,
+    )
+  } finally {
+    rmSync(dedupeInbox, { recursive: true, force: true })
+  }
+
+  // 5f. WATER=5 vs LEAVES=13, pinned first critical + lifetime counters, clear(), Safari WASM+GPU budget, two-tab lock, hidden jetsam, beacon UTF-8 fit (#395 items 2,3,6,7,8,9,10)
+  const pedWater = detectPedestrianGlitches([{ seed: 7, at: [0, 50, 0] }], new Map(), new Map(), 1000, () => 100, () => 5)
+  check(pedWater.length === 0, 'detectPedestrianGlitches excuses WATER (5) from sunk check')
+
+  const memStore2 = new Map()
+  const storage2 = {
+    getItem: (k) => (memStore2.has(k) ? memStore2.get(k) : null),
+    setItem: (k, v) => { memStore2.set(k, String(v)) },
+    removeItem: (k) => { memStore2.delete(k) },
+  }
+  let fakeWasm = 200 * 1048576
+  let fakeGpu = 100 * 1048576
+  const rec395 = createRecorder({
+    build: 'unit', localRealm: null, bay: false,
+    env: () => ({}), release: async () => null, gpuFaults: () => [],
+    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
+    pose: { x: 0, y: 1, z: 0, yaw: 0, pitch: 0 },
+    fov: () => 70,
+    view: () => ({ eye: [0, 10, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pick: async () => null },
+    me: { on: true, feet: { at: [0, 20, 0], yaw: 0, speed: 0 }, aloft: false, canopy: false },
+    alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 10, poolWords: 100, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }),
+    tileFails: () => 0,
+    perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 0.75, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 0,
+    groundAt: () => 100, // ground at y=100, player feet at y=20, topMat=5 (WATER)
+    topAt: () => 5,
+    worldKind: () => 5, // underwater (WATER=5)
+    whereLabel: () => 'Bay',
+    memory: () => null, // Safari/iPhone has no performance.memory
+    memoryBudgetBytes: 320 * 1048576,
+    crashState: () => ({ settingsOpen: false, feedbackOpen: false, debris: 0, smokeGrids: 0, smokeCells: 0, pageWasm: fakeWasm, moverWasm: 0, makerWasm: [], gpu: { bufferBytes: fakeGpu, textureBytes: 0, totalBytes: fakeGpu, buffers: 1, textures: 0, peakBytes: fakeGpu } }),
+    endpointBase: null,
+    storage: storage2,
+    crashBlackbox: true,
+    locks: null,
+  })
+  // Run 1 second underwater -> must NOT fire inside_solid or fell_under_ground, MUST fire wasm_gpu_budget memory_pressure (300/320 MB = 94%)
+  for (let i = 0; i < 6; i++) rec395.frame(0.2, 16, 1000 + i * 1000)
+  check(
+    !rec395.anomalies.some((a) => a.kind === 'inside_solid' || a.kind === 'fell_under_ground') &&
+    rec395.anomalies.some((a) => a.kind === 'memory_pressure' && a.detail?.reason === 'wasm_gpu_budget'),
+    'WATER(5) never triggers inside_solid/fell_under_ground, and Safari/iPhone WASM+GPU budget fires memory_pressure',
+  )
+
+  // Pin first critical across > 120 anomalies & track lifetime counts (#395 item 3)
+  rec395.error(new Error('first critical must survive eviction'), 'frame')
+  for (let i = 0; i < 140; i++) rec395.error(new Error(`flood-${i}`), 'frame')
+  const sumAfterFlood = rec395.summary()
+  check(
+    rec395.anomalies.length === 120 &&
+    rec395.anomalies.some((a) => a.detail?.message === 'first critical must survive eviction') &&
+    sumAfterFlood.criticalCount >= 141 &&
+    sumAfterFlood.anomalyCount >= 141,
+    `ring pins first critical across eviction and summary tracks lifetime counts (ring=${rec395.anomalies.length}, lifetimeCrit=${sumAfterFlood.criticalCount})`,
+  )
+
+  // fitBeaconPayload enforces UTF-8 byte cap <= 60_000 even with huge multi-byte stacks (#395 item 7)
+  const hugeSnap = await rec395.snapshot({ reason: 'pagehide' })
+  hugeSnap.anomalies = Array.from({ length: 120 }, (_, i) => ({
+    id: `a-${i}`, t: i * 10, at: new Date().toISOString(), kind: 'runtime_error', severity: 'critical',
+    summary: `Error ${i} 🔥`, detail: { message: 'boom', stack: '🔥'.repeat(800) },
+  }))
+  const fitted = fitBeaconPayload(hugeSnap, 60_000)
+  const fittedBytes = new TextEncoder().encode(fitted.body).byteLength
+  check(fitted.trimmed === true && fittedBytes <= 60_000, `fitBeaconPayload trims UTF-8 payload under 60 KB (${fittedBytes} bytes)`)
+
+  // clear() drops recoveredCrashAnomaly and resets lifetime counters (#395 item 10)
+  rec395.clear()
+  const clearedSnap = await rec395.snapshot({ reason: 'after-clear' })
+  check(clearedSnap.anomalies.length === 0 && clearedSnap.summary.anomalyCount === 0 && clearedSnap.summary.criticalCount === 0, 'clear() resets lifetime counters and drops pinned anomalies')
+  rec395.enabled = false
+
+  // Hidden-then-gone breadcrumb recovers as unclean_exit; live Web Lock prevents false second-tab crash (#395 items 6 & 9)
+  const hiddenCrumb = {
+    v: 1, sessionId: 's-tab-live', release: null, startedAt: Date.now() - 5000, at: Date.now() - 500,
+    uptimeS: 4.5, seq: 3, clean: false, hidden: true, mode: 'foot', pos: [0, 0, 0], cell: [0, 0, 0], street: 'Market St',
+    ui: { settings: false, map: false, feedback: false, top: 'moving' },
+    perf: { frameMs: 16, gpuMs: 5, scale: 0.75, graphics: 'high' },
+    counts: { bodies: 0, debris: 0, loose: 0, fires: 0, smokeGrids: 0, smokeCells: 0, cars: 0, blasts: 0 },
+    memory: { pageWasm: 1024, moverWasm: 0, makerWasm: [], totalWasm: 1024 },
+    events: [{ t: 4000, kind: 'visibility', data: { state: 'hidden' } }],
+  }
+  storage2.setItem(CRASH_STORAGE_KEY, JSON.stringify(hiddenCrumb))
+  const secondTab = createRecorder({
+    build: 'unit', localRealm: null, bay: false,
+    env: () => ({}), release: async () => null, gpuFaults: () => [],
+    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
+    pose: { x: 0, y: 1, z: 0, yaw: 0, pitch: 0 },
+    fov: () => 70, view: () => ({ eye: [0, 10, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pick: async () => null },
+    me: { on: false, feet: null, aloft: false, canopy: false },
+    alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 10, poolWords: 100, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+    perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 0.75, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 0, groundAt: () => 0, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'Market St',
+    endpointBase: null, storage: storage2, crashBlackbox: true,
+    locks: { query: async () => ({ held: [{ name: 'vw.tab.s-tab-live' }] }), request: async () => {} },
+  })
+  await new Promise((r) => setTimeout(r, 20))
+  check(secondTab.recoveredCrash === null && !secondTab.anomalies.some((a) => a.kind === 'unclean_exit'), 'live second tab holding Web Lock does NOT trigger false unclean_exit')
+  secondTab.enabled = false
+
+  // Now simulate tab 1 killed while hidden (Web Lock released) -> must report unclean_exit with hidden=true
+  storage2.setItem(CRASH_STORAGE_KEY, JSON.stringify(hiddenCrumb))
+  const afterHiddenJetsam = createRecorder({
+    build: 'unit', localRealm: null, bay: false,
+    env: () => ({}), release: async () => null, gpuFaults: () => [],
+    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
+    pose: { x: 0, y: 1, z: 0, yaw: 0, pitch: 0 },
+    fov: () => 70, view: () => ({ eye: [0, 10, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pick: async () => null },
+    me: { on: false, feet: null, aloft: false, canopy: false },
+    alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
+    street: () => null,
+    worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 10, poolWords: 100, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+    perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 0.75, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 0, groundAt: () => 0, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'Market St',
+    endpointBase: null, storage: storage2, crashBlackbox: true,
+    locks: { query: async () => ({ held: [] }), request: async () => {} },
+  })
+  await new Promise((r) => setTimeout(r, 20))
+  const hiddenUnclean = afterHiddenJetsam.anomalies.find((a) => a.kind === 'unclean_exit')
+  check(
+    Boolean(hiddenUnclean && hiddenUnclean.detail?.hidden === true && hiddenUnclean.summary.includes('while hidden')),
+    `hidden-then-killed session recovers as unclean_exit (${hiddenUnclean?.summary})`,
+  )
+  afterHiddenJetsam.clear()
+  const afterClearSnap = await afterHiddenJetsam.snapshot({ reason: 'clear-check' })
+  check(!afterClearSnap.anomalies.some((a) => a.kind === 'unclean_exit'), 'clear() removes recoveredCrashAnomaly from subsequent snapshots')
+  afterHiddenJetsam.enabled = false
 }
 
 if (failures.length) {
