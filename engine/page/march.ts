@@ -2295,8 +2295,8 @@ fn neonFace(idx: u32) -> vec3f {
       const wantFog = !isReadback && !wantUnder && fog > 0 && !extra?.froxelFogActive
       const wantOcc = !wantUnder && wantNight && hasLocal && localLights.stats.quality === 'high'
       const wantClusterShade = wantNight && !wantUnder && wantsCluster
-      // Enable USE_NEON in march-shade only when an active neon blade emitter's reach can touch marched cells
-      // (never by day, never under boards.dark, and never at the park where 555 California is owned by far.ts).
+      // Run the march-neon wash only when an active neon blade emitter's reach can touch marched cells (never by day,
+      // never under boards.dark, and not at the park, where 555 California is the far model's: far.ts washes it there).
       let wantNeon = false
       if (!isReadback && !wantUnder && wantNight && lightsNow() > 0 && neonLights.length > 0) {
         const farReach = farMap[3]
