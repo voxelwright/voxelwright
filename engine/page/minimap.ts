@@ -217,7 +217,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 @media (pointer: coarse) {
   #minimap .mm-key { display: none; }
   html.drawer #minimap,
-  html:has(#realm.choosing, #realm .egg-line:not([hidden]), #ask.open, #choice:not([hidden])) #minimap {
+  html:has(#realm.choosing, #realm .egg-line:not([hidden]), #ask.open, #choice:not([hidden]), #ai-line:not([hidden])) #minimap {
     opacity: 0 !important;
     visibility: hidden !important;
     pointer-events: none !important;

@@ -382,6 +382,9 @@ try {
       await page.evaluate(() => { globalThis.engine.me.standOff = 0; globalThis.__backPrev = -1 })
       await page.waitForFunction(() => { const b = globalThis.engine.me.back, w = globalThis.__backPrev; globalThis.__backPrev = b; return b > 0 && w > 0 && Math.abs(b - w) < 0.05 && !!globalThis.engine.playHud.body() }, null, { timeout: 3500, polling: 100 }).catch(() => {})
       await page.waitForTimeout(150)
+      if (mode === 'quiet' && await page.evaluate(() => document.documentElement.classList.contains('away'))) {
+        await until(page, () => !document.querySelector('#minimap')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }), 1000)
+      }
       {
         // Minimap (including its .mm-ov compass/destination pip bounds) never touches #where, and Phone trigger hides its keyboard ↑ badge on touch viewports.
         const polish = await page.evaluate((safe) => {
