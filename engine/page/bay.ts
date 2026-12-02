@@ -531,7 +531,7 @@ export function streetLamps(x: number, z: number, radius: number): readonly numb
   return lampScratch
 }
 /** What the page has done for its tiles, for the checks: requests, failures, retries, timeouts, and how many asks were answered from what it held. */
-export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0 }
+export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, lastError: '' }
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -584,6 +584,7 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
       ? setTimeout(() => { timedOut = true; ac.abort(new Error('tile fetch timeout')) }, fetchTimeout)
       : null
     let answer: Response | null = null
+    let mismatch = ''
     try {
       const req = get(found.url, ac ? { signal: ac.signal } : undefined)
       answer = await (ac
@@ -599,8 +600,13 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
         if (!found.listed && !body.byteLength) return null
         // What the manifest says it is: a host that sends Brotli without saying so, or a file cut short, is caught here.
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
-        const sum = found.sha256 ? await digest(body) : null
-        if (body.byteLength === found.bytes && (!found.sha256 || (sum ?? found.sha256) === found.sha256)) { tally.bytes += body.byteLength; if (sum) passed(found.url, body); return body }
+        if (body.byteLength !== found.bytes) {
+          mismatch = `size mismatch (got ${body.byteLength}, expected ${found.bytes})`
+        } else {
+          const sum = found.sha256 ? await digest(body) : null
+          if (!found.sha256 || (sum ?? found.sha256) === found.sha256) { tally.bytes += body.byteLength; if (sum) passed(found.url, body); return body }
+          mismatch = `sha256 mismatch (got ${String(sum).slice(0, 12)}, expected ${found.sha256.slice(0, 12)})`
+        }
       }
     } catch {
       if (timedOut) tally.timedOut++
@@ -608,7 +614,12 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
       if (timer !== null) clearTimeout(timer)
       if (ac && onAbort) ac.signal.removeEventListener('abort', onAbort)
     }
-    if (again >= tries) { tally.failed++; throw new Error(`${new URL(found.url).pathname}: ${timedOut ? 'timeout' : answer ? answer.status : 'no answer'}`) }
+    if (again >= tries) {
+      const errMsg = `${new URL(found.url).pathname}: ${timedOut ? 'timeout' : mismatch || (answer ? answer.status : 'no answer')}`
+      tally.failed++
+      tally.lastError = errMsg
+      throw new Error(errMsg)
+    }
     tally.retried++
     await pause(wait * 2 ** again)
   }
@@ -920,7 +931,9 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
       const entry: Held = { level, x0: tx * size, z0: tz * size, used: stamp, seen: 0, came: Promise.resolve(false), waiters: 0 }
       // Failed, it is let go of (the next ask tries again), and every ask that waited on it hears so: each column made
       // meanwhile is made again (world.ts `lacking`), not only the one that first asked.
+      let fetchedOk = false
       entry.came = body.then(async (b) => {
+        fetchedOk = true
         if (mine!.get(key) !== entry) return false
         const pace = owns && level === 0 && mine!.size > 4
         const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry)
@@ -932,9 +945,14 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
         entry.ready = true; resting.delete(key); restFor.delete(key)
         if (took) taken(core, entry.x0, entry.z0, size)
         return took
-      }).catch(() => {
+      }).catch((err) => {
         if (mine!.get(key) === entry) mine!.delete(key)
         entry.failed = true
+        if (fetchedOk) {
+          // Tile fetched cleanly but failed during WASM ingest (`bay_load` / OOM): tally & record so telemetry sees it (#392).
+          tally.failed++
+          tally.lastError = `${key}: ${err instanceof Error ? err.message : String(err)}`
+        }
         if (rest && !mine!.has(key)) { const r = Math.min(60_000, restFor.get(key) ?? rest); restFor.set(key, r * 2); resting.set(key, Date.now() + r) }
         return false
       })

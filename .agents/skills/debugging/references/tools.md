@@ -108,21 +108,26 @@ How to drive them is in `game-studio`. For debugging:
 ## Errors, panics and lost devices
 
 - **JS errors.** The recorder listens to `error` and `unhandledrejection` and wraps `console.error`
-  (`ensureConsoleErrorHook`; WebGPU-looking messages become critical). `frame()` catches, logs the first error
-  once, and keeps drawing; headless sessions also collect `pageerror`, console errors and failed requests.
-- **Workers.** Sector makers and the mover are terminated and re-hired on `onerror`, on a `{ failed }` reply, or
-  when silent for 10 s (`bay.ts` `share` pings each worker every second). The shadow has its own loss path. The
-  street-face smoother has its own watchdogs (`SMOOTHER_HUNG = 20_000`, `SMOOTH_ASK_CAP = 60_000` ms) and answers a
-  failed bake with `{ key, error }` without being re-hired.
+  (`ensureConsoleErrorHook`, preserving `Error` stacks in `formatConsoleArg`; WebGPU-looking messages become
+  critical). `frame()` calls `recorder.error(err, 'frame')` on every catch so each distinct frame error reaches the
+  trace as a critical `runtime_error` with its stack (throttled per message), and keeps drawing; headless sessions
+  also collect `pageerror`, console errors and failed requests.
+- **Workers.** Sector makers and the mover are terminated and re-hired on `onerror`, on a `{ failed, stack }` reply
+  (stacks capped at 2 KB), or when silent/stalled past their watchdog (`bay.ts` `share` pings each worker every
+  second). `World.stats.lastFailure` records `{ cause, message, stack?, level?, sx?, sz? }`; shadow mover and
+  street-face smoother losses are also counted in `mended()` with their last reason and emitted as `worker_lost`.
+  `fineCoreStatus()` exposes `{ mode: 'wasm' | 'ts', error }` in trace diagnostics.
   A worker that dies over and over is a fault hidden by recovery: count `worker_lost`.
 - **Wasm panics.** `engine/core/Cargo.toml` sets `panic = "abort"` and there is no panic hook anywhere in
   `engine/core`. A Rust panic reaches JS as `RuntimeError: unreachable` with no message, file or line. Workers
   catch it and are replaced; on the main thread `frame()` catches it and the instance carries on with whatever
   state the panic left half-written.
-- **WebGPU.** `probe/gpu.ts` `openGpu` pushes `uncapturederror` messages and `device.lost` reasons to
-  `gpu.faults`; `main.ts` stops drawing on loss and shows a card; there is no device re-creation. Error scopes
-  (`pushErrorScope`/`popErrorScope`) appear only in two tests (`deform.mjs`, `volumetric-bitmasks.mjs`), so a
-  validation error at run time arrives later and names no pass.
+- **WebGPU.** `probe/gpu.ts` `openGpu` deduplicates repeated `uncapturederror` messages with `(xN)` repeat counts
+  (capped at 64 unique entries) and `recorder.ts` emits `gpu_fault` events under the anomaly cooldown so a per-frame
+  error cannot flood the 300-event ring. On `device.lost`, `main.ts` calls `recorder.deviceLost(info)`, which pushes
+  a critical `gpu_fault`, leaves the crash breadcrumb marked `clean: false` with `lost` across Reload (`pagehide`),
+  and flushes where an endpoint exists. Error scopes (`pushErrorScope`/`popErrorScope`) appear only in two tests
+  (`deform.mjs`, `volumetric-bitmasks.mjs`), so a validation error at run time arrives later and names no pass.
 - **Wasm memory views.** No view over `memory.buffer` is cached; each call site calls the growing export first
   and then makes a fresh view. `test/iphone-perf-fixes.mjs` checks that order in `tellCore` by reading the
   source. The rule and its traps are in `performance` (rule 9) and `rust-wasm-core`.

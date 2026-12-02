@@ -38,6 +38,8 @@ export interface Answer {
   lacking?: boolean
   /** Error message if the worker failed to build this column (e.g. WASM OOM/trap): World replaces this worker and retries. */
   failed?: string
+  /** Truncated error stack (up to 2 KB) when `failed` was thrown as an Error (#392). */
+  stack?: string
   /** Worker core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */
   wasmBytes?: number
 }
@@ -103,7 +105,8 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   } catch (failed) {
     const sizes = new Uint32Array(0), words = new Uint32Array(0)
-    const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused: 0, failed: String(failed) }
+    const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined
+    const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused: 0, failed: String(failed), ...(stack ? { stack } : {}) }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   }
 }
