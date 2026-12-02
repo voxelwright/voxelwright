@@ -49,7 +49,7 @@ import type { Piece, Pieces } from './pieces.ts'
 import { screens as screensOf, type Screen, type Style } from './screens.ts'
 import { signs, type Content } from './signs.ts'
 import { MARKS, sign as signOf } from './logos.ts'
-import { bladeAt, bladeOf, bladeParts, bladeWide, chase, paintBlade } from './neon.ts'
+import { bladeAt, bladeOf, bladeParts, bladeWide, chase, neonPainter } from './neon.ts'
 import { DISPLAY_CAP, lettering as letteringFace, lettersAsked, type Lettering, type Size } from './typeface.ts'
 import { DEVICE } from './bay.ts'
 import { ARMS, letterLight, type LetterLight, type LitLetter } from './letterlight.ts'
@@ -583,7 +583,7 @@ export async function boards(o: Needs): Promise<Boards> {
   const seen = (id: string) => { const w = where(id), r = o.canvas.getBoundingClientRect(); return !!w && w.x > r.left && w.x < r.right && w.y > r.top && w.y < r.bottom }
   const records: Board[] = o.file.boards.map((b) => ({ ...b }))
   /** A board as it stands: its record, its cells as laid, its screen if it has one. */
-  interface Stood { b: Board; shape: Shape | null; text: string; screen: Screen | null; content: Content | null; tiles: [number, number]; gone: () => void; /** A lettering board's face (FACE): how big its picture is, how much of each pixel of it is panel, post and lamp (three shares of 255), whether the world changed since it was painted, whether it is shown now in place of the cells, and how far its letters are lit (`light`). */ far?: Screen; farSize?: string; farKinds?: Uint8Array; stale?: boolean; faced?: boolean; lit?: number; /** Which letter each of its picture's columns is (-1 none), and how lit its letters were when it was last inked (letterlight.ts, in eighths). */ farLetter?: Int16Array; dusk?: string; /** A logo: how far out from `at` along its normal its face is now, cells (`seat`), and when its wall as cells was last looked for. */ out?: number; /** A logo: how many pixels of the picture across and up its sign was last painted for (`sharpen`), and how to paint it for a size. */ seen?: string; sharp?: (seen?: [number, number]) => void; /** A logo: how wide its mark is for its height (logos.ts). */ wide?: number; looked?: number; cells?: number | null; /** A roof sign: how far over `at` the cells' roof is, cells, while the eye is near enough for the tower to be cells. */ up?: number; /** A neon sign: how tall its picture is now (pixels, for how big it is seen), how it was lit when it was last painted (neon.ts `chase`), and whether it stands as it does in an upright picture (`upright`). */ tall?: number; painted?: string; upright?: boolean }
+  interface Stood { b: Board; shape: Shape | null; text: string; screen: Screen | null; content: Content | null; tiles: [number, number]; gone: () => void; /** A lettering board's face (FACE): how big its picture is, how much of each pixel of it is panel, post and lamp (three shares of 255), whether the world changed since it was painted, whether it is shown now in place of the cells, and how far its letters are lit (`light`). */ far?: Screen; farSize?: string; farKinds?: Uint8Array; stale?: boolean; faced?: boolean; lit?: number; /** Which letter each of its picture's columns is (-1 none), and how lit its letters were when it was last inked (letterlight.ts, in eighths). */ farLetter?: Int16Array; dusk?: string; /** A logo: how far out from `at` along its normal its face is now, cells (`seat`), and when its wall as cells was last looked for. */ out?: number; /** A logo: how many pixels of the picture across and up its sign was last painted for (`sharpen`), and how to paint it for a size. */ seen?: string; sharp?: (seen?: [number, number]) => void; /** A logo: how wide its mark is for its height (logos.ts). */ wide?: number; looked?: number; cells?: number | null; /** A roof sign: how far over `at` the cells' roof is, cells, while the eye is near enough for the tower to be cells. */ up?: number; /** A neon sign: how tall its picture is now (pixels, for how big it is seen), how it was lit when it was last painted (neon.ts `chase`), and whether it stands as it does in an upright picture (`upright`). */ tall?: number; painted?: string; upright?: boolean; /** A neon sign: its painter (neon.ts `neonPainter`) and the text it paints. */ painter?: ReturnType<typeof neonPainter>; paints?: string }
   const stood = new Map<string, Stood>()
   let laid = 0
   const lay = (edit: Edit) => { laid++; o.lay(edit) }
@@ -845,12 +845,13 @@ export async function boards(o: Needs): Promise<Boards> {
     const on = (v: number) => { const d = [sh.middle[0] - view.eye[0], sh.middle[1] + v - view.eye[1], sh.middle[2] - view.eye[2]], far = d[0] * view.forward[0] + d[1] * view.forward[1] + d[2] * view.forward[2]; return far > 1 ? (k * (d[0] * view.up[0] + d[1] * view.up[1] + d[2] * view.up[2])) / far : null }
     const t = on(sh.high / 2), b = on(-sh.high / 2), seen = t === null || b === null ? NEON_PX : Math.abs(t - b)
     if (!s.tall || seen > s.tall || seen < s.tall * 0.6) neonPicture(s, Math.min(NEON_PX, Math.max(64, Math.ceil((seen * 1.15) / 32) * 32)))
-    const blade = bladeOf(said(s)), hot = glow.hot === s.b.id || (s.lit ?? 0) > 0 ? 1 : 0
+    const text = said(s), blade = bladeOf(text), hot = glow.hot === s.b.id || (s.lit ?? 0) > 0 ? 1 : 0
+    if (s.paints !== text) { s.painter = neonPainter(blade); s.paints = text }
     const lit = dark ? { fill: [...blade.word].map(() => 0), arrow: [...blade.arrow].map(() => 0), bulbs: 0, key: 'dark' } : chase(performance.now() / 1000, blade, hot, still.matches)
     const night = dark ? 0 : Math.round(lights() * 8) / 8, key = `${lit.key} ${night} ${hot}`
     if (key === s.painted) return
     s.painted = key
-    s.screen!.paint((pen, w, h) => paintBlade(pen, w, h, blade, { fill: lit.fill, arrow: lit.arrow, bulbs: lit.bulbs, night, hot }))
+    s.screen!.paint((pen, w, h) => s.painter!(pen, w, h, { fill: lit.fill, arrow: lit.arrow, bulbs: lit.bulbs, night, hot }))
   }
   const bring = (b: Board) => {
     if (b.type === 'lettering' && !faceOf(b)) return

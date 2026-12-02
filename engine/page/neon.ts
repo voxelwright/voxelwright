@@ -104,6 +104,22 @@ export const bladeCap = (b: Blade) => { const m = measure(b); return (0.62 * 1.2
 /** Where across its picture the blade's middle is, from its left edge (0) to its right (1): its point is there. */
 export const bladeAt = (b: Blade) => { const m = measure(b); return m.left / (m.left + m.right) }
 
+/** Each letter down the blade: where its cell's top and bottom are, in widths of the blade down from the blade's top. */
+const bladeCells = (b: Blade) => {
+  const out: { c: string; y0: number; y1: number }[] = []
+  let y = END
+  for (const c of b.word) { if (c === ' ') { y += SPACE_CELL; continue } out.push({ c, y0: y, y1: y + CELL }); y += CELL }
+  return out
+}
+/** The arrow's word: each letter, the radius its middle is on, its angle round the arch's middle and how far round it reaches either side (radians). */
+const ARROW_EM = 0.5, ARROW_MID = ARCH - 0.05
+const arrowLetters = (b: Blade) => {
+  const em = ARROW_EM, gap = 0.3 * em, letters = [...b.arrow].filter((c) => GLYPHS[c])
+  const wide = letters.reduce((s, c) => s + GLYPHS[c].w * em + gap + 0.27 * em, 0) - gap
+  let s = -wide / 2
+  return letters.map((c) => { const span = GLYPHS[c].w * em + 0.27 * em, a = rad((TAIL + 360) / 2 + 4) + (s + span / 2) / ARROW_MID; s += span + gap; return { c, a, half: (span / 2 + gap / 2) / ARROW_MID } })
+}
+
 /** How it is lit now: each of the blade's letters' red and each of the arrow's letters' light (0 to 1), where the bulbs' run is, how far it is night (0 to 1) and how far it is hovered or asked (0 to 1). */
 export interface Lit { fill: number[]; arrow: number[]; bulbs: number; night: number; hot: number }
 
@@ -211,11 +227,10 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
   }
   fill(outline(-0.04), rim)
   fill(outline(0.035), enamel)
-  // By night the enamel takes the colour of what burns on it: a wash of red from the letters lit, of cyan from the rest.
+  // By night the enamel takes the colour of its cyan tubes (and round each lit letter, of its red: the letter's own glow).
   if (night > 0) {
-    const reds = lit.fill.reduce((s, f) => s + f, 0) / Math.max(1, lit.fill.length)
     pen.save(); pen.globalCompositeOperation = 'source-atop'; pen.globalAlpha = 0.22 * night
-    pen.fillStyle = mix('#1fd8ff', '#ff2a55', reds); pen.fillRect(X(-half), Y(-CAP), B, (tip + CAP) * B)
+    pen.fillStyle = '#1fd8ff'; pen.fillRect(X(-half), Y(-CAP), B, (tip + CAP) * B)
     pen.restore()
   }
   // A fan in the cap: gold rays from its middle.
@@ -225,17 +240,11 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
     neon(rays, tube * 0.8, GOLD, WARM, burn)
   }
   neon([outline(0.09), outline(0.17)], tube, CYAN, CYAN_CORE, burn)
-  {
-    const em = 0.62
-    let y = top + END, k = 0
-    for (const c of b.word) {
-      if (c === ' ') { y += SPACE_CELL; continue }
-      const f = Math.max(0, Math.min(1, lit.fill[k++] ?? 0))
-      // By day the channel's face is red enamel. By night, unlit, it is the pale glow its cyan edge throws into it; lit, its tubes fill it red.
-      letter(glyph(c, 0, y + CELL / 2, em), em, CYAN, CYAN_CORE, mix(mix('#9c1c2c', '#cdeef4', night), mix('#c0182f', RED, night), f), mix('#6e1420', '#8fb9c2', night), RED, RED_CORE, f)
-      y += CELL
-    }
-  }
+  bladeCells(b).forEach(({ c, y0, y1 }, k) => {
+    const em = 0.62, f = Math.max(0, Math.min(1, lit.fill[k] ?? 0))
+    // By day the channel's face is red enamel. By night, unlit, it is the pale glow its cyan edge throws into it; lit, its tubes fill it red.
+    letter(glyph(c, 0, top + (y0 + y1) / 2, em), em, CYAN, CYAN_CORE, mix(mix('#9c1c2c', '#cdeef4', night), mix('#c0182f', RED, night), f), mix('#6e1420', '#8fb9c2', night), RED, RED_CORE, f)
+  })
   // The point: a red jewel in a cyan setting, a gold bulb at its tip.
   {
     const jy = tip - POINT * 0.55, jr = 0.17
@@ -270,15 +279,48 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
     const r = Math.max(0.8, 0.05 * B)
     ring.forEach(([x, y], k) => { const on = (k - lit.bulbs + 300) % 3 !== 0; bulb(x, y, r, on ? mix(GOLD, WARM, 0.5) : GOLD_GLASS, on) })
     // Its word along the arch's middle, each letter stood up from it, the word in the middle of the arch.
-    const em = 0.5, gap = 0.3 * em, mid = ARCH - 0.05, letters = [...b.arrow].filter((c) => GLYPHS[c])
-    const wide = letters.reduce((s, c) => s + GLYPHS[c].w * em + gap + 0.27 * em, 0) - gap
-    let s = -wide / 2
-    const middle = (TAIL + 360) / 2 + 4
-    letters.forEach((c, i) => {
-      const g = GLYPHS[c], span = g.w * em + 0.27 * em, a = rad(middle) + (s + span / 2) / mid
-      s += span + gap
-      const f = Math.max(0, Math.min(1, lit.arrow[i] ?? 0))
+    arrowLetters(b).forEach(({ c, a }, i) => {
+      const em = ARROW_EM, mid = ARROW_MID, f = Math.max(0, Math.min(1, lit.arrow[i] ?? 0))
       letter(glyph(c, ax + Math.cos(a) * mid, ay + Math.sin(a) * mid, em, a + Math.PI / 2), em, mix('#d8a54a', GOLD, f * burn), WARM, mix(mix('#f3e3bd', '#5a4630', night), WARM, f), mix('#a0845a', GOLD_GLASS, night), '#ffffff', '#ffffff', f)
+    })
+  }
+}
+
+/**
+ * A sign's painter, for painting it again as its chase steps: what it costs is a few copies of pictures, not its
+ * tubes and glows (which took 2 ms from the park and 6 ms close up, six times a second). For each step of the bulbs'
+ * run it keeps the sign painted with every letter unlit and with every letter lit, made the first time they are
+ * wanted for a size and a darkness; it lays the unlit one and copies each lit letter's cell (down the blade) or
+ * wedge (round the arch) from the lit one.
+ */
+export function neonPainter(b: Blade): (pen: Pen, w: number, h: number, lit: Lit) => void {
+  let made = ''
+  let layers: (OffscreenCanvas | undefined)[] = []
+  const cells = bladeCells(b), letters = arrowLetters(b), [ax, ay] = archMiddle()
+  return (pen, w, h, lit) => {
+    const at = `${w}x${h} ${lit.night}`
+    if (at !== made) { made = at; layers = [] }
+    const layer = (on: 0 | 1) => (layers[on * 3 + lit.bulbs] ??= (() => {
+      const c = new OffscreenCanvas(w, h)
+      paintBlade(c.getContext('2d')!, w, h, b, { fill: cells.map(() => on), arrow: letters.map(() => on), bulbs: lit.bulbs, night: lit.night, hot: 0 })
+      return c
+    })())
+    const m = measure(b), B = Math.min(h / (m.top + m.bottom), w / (m.left + m.right)), X = (x: number) => m.left * B + x * B, Y = (y: number) => m.top * B + y * B
+    pen.clearRect(0, 0, w, h)
+    pen.drawImage(layer(0), 0, 0)
+    if (!lit.fill.some((f) => f > 0.5) && !lit.arrow.some((f) => f > 0.5)) return
+    const on = layer(1)
+    cells.forEach(({ y0, y1 }, k) => {
+      if ((lit.fill[k] ?? 0) <= 0.5) return
+      const x = Math.floor(X(-0.5)), y = Math.floor(Y(y0)), cw = Math.ceil(X(0.5)) - x, ch = Math.ceil(Y(y1)) - y
+      pen.drawImage(on, x, y, cw, ch, x, y, cw, ch)
+    })
+    letters.forEach(({ a, half }, i) => {
+      if ((lit.arrow[i] ?? 0) <= 0.5) return
+      pen.save()
+      pen.beginPath(); pen.arc(X(ax), Y(ay), (ARCH + BAND / 2 + 0.05) * B, a - half, a + half); pen.arc(X(ax), Y(ay), (ARCH - BAND / 2 - 0.05) * B, a + half, a - half, true); pen.closePath(); pen.clip()
+      pen.drawImage(on, 0, 0)
+      pen.restore()
     })
   }
 }
