@@ -383,7 +383,7 @@ ${notes}
 
 REPRODUCE FIRST
 1. Inspect the bundle at: ${cluster.sampleFile}
-${cluster.screenshot ? `2. Open the captured canvas frame at full size: ${cluster.screenshot}\n` : ''}3. Run the deterministic replayer and confirm the issue reproduces on origin/main:
+${cluster.screenshot ? `2. Open the captured canvas frame at full size: ${cluster.screenshot}\n` : ''}3. Run the best-effort replayer to inspect the view and attempt reproduction on origin/main:
    ${cluster.replayCmd}
 4. Diagnose the root cause in engine/ (or engine/bay/ for SF building/tile issues).
 5. Implement the minimal fix and add a regression check that fails on the old code and passes on the fix.

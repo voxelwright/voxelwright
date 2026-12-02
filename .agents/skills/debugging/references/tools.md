@@ -20,7 +20,7 @@ throttled watchers, never a soak.
   `memory_pressure`, `asleep_unsupported`, `unclean_exit`. Each has a threshold and a per-key cooldown in `checkAnomalies`,
   `checkVehiclesFast` (10 Hz), `detectPedestrianGlitches` (1 Hz), `auditHudLayout` (0.5 Hz) or `checkMemory`
   (0.2 Hz). Examples: `frame_stall` is a gap over `STALL_MS = 150`; `physics_explosion` is a ridden car above
-  1100 cells/s or jumping 200 cells in under 0.25 s.
+  1100 cells/s or jumping over 200 cells at more than 2000 cells/s (> 720 km/h, `isExplosionJump`). `noteUnreplayableEdit` counts edits replay cannot reconstruct (`lay`, `carveCells`, `echo`) into `summary().unreplayableEdits`.
 - **An anomaly is a symptom detector, not a diagnosis.** `frame_stall` fires for our bug and for a busy machine
   alike: other load on the same machine shows up as `frame_stall`.
 - **Holds.** Harnesses suppress stalls they cause with `beginHold(reason)`/`endHold` and `hold(ms)`. A check that
@@ -56,12 +56,9 @@ throttled watchers, never a soak.
   `--include-fault-injection`: a test that breaks things on purpose must tag itself, or its faults pollute the
   clusters (#367).
 - `replay.mjs <bundle.json> [--out DIR] [--url URL] [--dist dist-sf] [--inspect]` boots the bundle's place in
-  headless Chrome, applies recorded edits, teleports to the camera, screenshots, re-picks, and for stuck or traffic
-  faults drives the last 8 s of keyframes with wall-clock sleeps. `reproduced` means the pick landed within 25
-  cells, or the physics or traffic check saw the fault again.
+  headless Chrome, checks `meta.release` against `servedRelease` (flagging `releaseMismatch`), applies recorded edits (preserving in-window `reset` edits at their timestamp), teleports to the camera with the recorder paused, screenshots, re-picks (`viewRestored`), drives the last 8 s of keyframes via `replayKeyframes` (handling keyboard `held`, touch `stick`, and `riding` mode while counting `failedSteps`/`firstError`), and for traffic faults polls past the `vehicle_stuck` thresholds (13.5 s, or 46.5 s for `obstruction-no-bypass`) across all five vehicle anomaly kinds. `reproduced` is `true` only when a targeted physics or traffic anomaly actually re-fires (`viewRestored` is reported separately).
 - **Replay is not deterministic.** Inputs are 5 Hz, timing is wall clock, page modules call `Math.random()`
-  unseeded, no state hash is compared, and the richer `replayKeyframes`/`replayUncleanExit` helpers are used by
-  `test/replay-session.mjs` but not by the CLI's `replayBundle`. A replay that does not reproduce proves nothing.
+  unseeded, no state hash is compared, and `scan.mjs --brief` describes it as best-effort rather than deterministic. A replay that does not reproduce proves nothing.
   A replay that does is a lead, not a minimal case.
 
 ## Rewind (`engine/page/rewind.ts`)

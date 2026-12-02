@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Deterministic issue & play-session replayer (#64).
+// Best-effort issue & play-session replayer (#64, #393).
 // Loads a saved feedback or session bundle from ~/.village/engine/inbox/ into real Chrome with WebGPU,
-// restores world settings & recorded edits, captures the exact visual view + pick target, and replays
-// physics/input and traffic windows to confirm whether reported bugs or anomalies reproduce.
+// restores world settings & recorded edits, captures the visual view + pick target (`viewRestored`), and replays
+// physics/input (keyboard + touch stick + driving) and traffic windows to attempt reproducing recorded anomalies.
 //
 //   node replay.mjs <bundle.json> [--out DIR] [--url http://127.0.0.1:port] [--dist dist-sf] [--headed]
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -15,6 +15,53 @@ import { classifyFeedback } from './scan.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const fmtMb = (bytes) => (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0 ? `${(bytes / 1048576).toFixed(1)} MB` : '0 MB')
+
+/** Target anomaly kinds handled by physics/input replay and traffic replay (#393). */
+export const PHYSICS_REPRO_KINDS = ['player_stuck', 'fell_under_ground', 'inside_solid', 'nan_state', 'physics_explosion', 'vehicle_flipped']
+export const TRAFFIC_REPRO_KINDS = ['vehicle_overlap', 'vehicle_stuck', 'vehicle_in_solid', 'vehicle_flipped', 'vehicle_ground_glitch']
+
+/** Returns how long (ms) traffic replay must observe so stuck/queued anomalies can exceed detector thresholds (#393). */
+export function trafficWaitMsForBundle(anomalies) {
+  const list = Array.isArray(anomalies) ? anomalies : []
+  const stucks = list.filter((a) => a?.kind === 'vehicle_stuck')
+  if (!stucks.length) return 3500
+  const queued = stucks.some((a) => a?.detail?.waitReason === 'obstruction-no-bypass')
+  return queued ? 46_500 : 13_500
+}
+
+/**
+ * Splits recorded edits around `firstT` while keeping any in-window `reset` (`t >= firstT`)
+ * at its timestamp so replays execute in-window resets instead of silently dropping them (#393).
+ */
+export function splitReplayEdits(allEdits, firstT, hasWindow = true) {
+  const list = Array.isArray(allEdits) ? allEdits : []
+  if (!hasWindow) {
+    const lastReset = list.map((e) => e?.op).lastIndexOf('reset')
+    return { preEdits: lastReset >= 0 ? list.slice(lastReset + 1) : list, timedEdits: [] }
+  }
+  let lastPreReset = -1
+  for (let i = 0; i < list.length; i++) {
+    const ed = list[i]
+    if (ed?.op === 'reset' && typeof ed.t === 'number' && ed.t < firstT) lastPreReset = i
+  }
+  const active = lastPreReset >= 0 ? list.slice(lastPreReset + 1) : list
+  const preEdits = active.filter((ed) => typeof ed?.t === 'number' && ed.t < firstT)
+  const timedEdits = active
+    .filter((ed) => typeof ed?.t !== 'number' || ed.t >= firstT)
+    .sort((a, b) => (a?.t ?? 0) - (b?.t ?? 0))
+  return { preEdits, timedEdits }
+}
+
+/**
+ * Computes honest replay outcome: `viewRestored` tracks camera/pick match, while `reproduced`
+ * is true ONLY when a targeted physics or traffic anomaly actually re-fired (#393).
+ */
+export function evaluateReplayVerdict({ physicsRepro = null, trafficRepro = null, viewRestored = false } = {}) {
+  return {
+    viewRestored: Boolean(viewRestored),
+    reproduced: Boolean(physicsRepro?.reproduced || trafficRepro?.reproduced),
+  }
+}
 
 /** Extracts the `unclean_exit` anomaly & breadcrumb from a feedback or session bundle, or null. */
 export function readUncleanExit(bundle) {
@@ -90,33 +137,51 @@ export async function replayKeyframes(page, bundle, options = {}) {
   const speed = Math.max(0.25, Number(options.speed ?? 1))
   const windowKfs = maxFrames < keyframes.length ? keyframes.slice(-maxFrames) : keyframes
 
+  let failedSteps = 0
+  let firstError = null
+  const runStep = async (label, fn) => {
+    try {
+      await fn()
+      return true
+    } catch (err) {
+      failedSteps++
+      if (!firstError) firstError = `${label}: ${err instanceof Error ? err.message : String(err)}`
+      return false
+    }
+  }
+
   // Apply recorded environment settings (hour, rain, fog, graphics, scale)
-  await page.evaluate((s) => {
+  await runStep('settings', () => page.evaluate((s) => {
     const e = globalThis.engine
-    if (!e) return
+    if (!e) throw new Error('engine not ready')
     if (typeof s.hour === 'number') e.hour = s.hour
     if (typeof s.rain === 'number') e.rain = s.rain
     if (typeof s.fog === 'number') e.fog = s.fog
     if (typeof s.graphics === 'string' && e.graphics) e.graphics.preset = s.graphics
-  }, settings).catch(() => {})
+  }, settings))
 
-  // Split edits into pre-window (applied before keyframe 0) and in-window (applied at their recorded timestamp)
-  const lastResetIdx = allEdits.map((e) => e.op).lastIndexOf('reset')
-  const activeEdits = lastResetIdx >= 0 ? allEdits.slice(lastResetIdx + 1) : allEdits
+  // Split edits into pre-window and in-window, preserving in-window `reset` edits at their timestamp (#393)
   const firstT = windowKfs[0]?.t ?? 0
-  const preEdits = windowKfs.length ? activeEdits.filter((ed) => typeof ed.t === 'number' && ed.t < firstT) : activeEdits
-  const timedEdits = windowKfs.length
-    ? activeEdits.filter((ed) => typeof ed.t !== 'number' || ed.t >= firstT).sort((a, b) => (a.t ?? 0) - (b.t ?? 0))
-    : []
+  const { preEdits, timedEdits } = splitReplayEdits(allEdits, firstT, windowKfs.length > 0)
 
+  let editsReplayed = 0
+  let blastsReplayed = 0
   if (preEdits.length) {
-    await page.evaluate((edits) => {
+    const ok = await runStep('preEdits', () => page.evaluate((edits) => {
       const e = globalThis.engine
-      if (!e) return
+      if (!e) throw new Error('engine not ready')
+      const was = e.recorder?.enabled
       if (e.recorder) e.recorder.enabled = false
-      for (const ed of edits) e.replayEdit?.(ed)
-      if (e.recorder) e.recorder.enabled = true
-    }, preEdits).catch(() => {})
+      try {
+        for (const ed of edits) e.replayEdit?.(ed)
+      } finally {
+        if (e.recorder && was) e.recorder.enabled = true
+      }
+    }, preEdits))
+    if (ok) {
+      editsReplayed += preEdits.length
+      blastsReplayed += preEdits.filter((ed) => ed.op === 'strike' || ed.op === 'cut').length
+    }
     await sleep(500)
   }
 
@@ -126,20 +191,19 @@ export async function replayKeyframes(page, bundle, options = {}) {
     .sort((a, b) => a.t - b.t)
 
   const modeCounts = { flying: 0, foot: 0, riding: 0 }
-  let editsReplayed = preEdits.length
-  let blastsReplayed = preEdits.filter((ed) => ed.op === 'strike' || ed.op === 'cut').length
   let crashesReplayed = 0
   let editCursor = 0
   let crashCursor = 0
   let curMode = null
+  let clearedAfterFirstMode = !options.clearRecorderAfterInit
   const heldNow = new Set()
 
   const ensureMode = async (kf) => {
     const mode = kf.mode || 'flying'
     if (mode === curMode) {
-      // If riding and car drifted very far (> 35 m) from recorded ride position, re-sync to recorded track.
+      // If riding and car drifted very far (> 35 m) from recorded ride position, re-sync with recorder disabled around teleport (#393).
       if (mode === 'riding' && kf.ride?.at) {
-        await page.evaluate(({ at, rot }) => {
+        await runStep('resyncRide', () => page.evaluate(({ at, rot }) => {
           const e = globalThis.engine, car = e?.alive?.riding
           if (!car?.alive) return
           const w = e.alive.where(car)
@@ -147,50 +211,70 @@ export async function replayKeyframes(page, bundle, options = {}) {
           if (Math.hypot(w.at[0] - at[0], w.at[2] - at[2]) > 350) {
             const gy = Math.round(e.ground(at[0] / 10, at[2] / 10) * 10)
             const y = gy > -25 ? Math.max(at[1], gy + 6) : at[1]
-            e.alive.place(car, [at[0], y, at[2]], rot ?? [0, 0, 0, 1])
+            const was = e.recorder?.enabled
+            if (e.recorder) {
+              e.recorder.noteTeleport?.({ thingId: car.id, target: [at[0], y, at[2]], reason: 'replay' })
+              e.recorder.enabled = false
+            }
+            try {
+              e.alive.place(car, [at[0], y, at[2]], rot ?? [0, 0, 0, 1])
+            } finally {
+              if (e.recorder && was) e.recorder.enabled = true
+            }
           }
-        }, { at: kf.ride.at, rot: kf.ride.rot }).catch(() => {})
+        }, { at: kf.ride.at, rot: kf.ride.rot }))
       }
       return
     }
     curMode = mode
-    await page.evaluate(async (kf) => {
+    await runStep(`mode:${mode}`, () => page.evaluate(async (kf) => {
       const e = globalThis.engine
-      if (!e) return
-      if (e.map?.open) e.map.toggle(false)
-      if (kf.mode === 'riding') {
-        const at = kf.ride?.at ?? [kf.pose[0] * 10, kf.pose[1] * 10, kf.pose[2] * 10]
-        const gy = Math.round(e.ground(at[0] / 10, at[2] / 10) * 10)
-        const sy = gy > -25 ? Math.max(at[1], gy + 6) : at[1]
-        if (e.alive.riding) e.alive.mount(null)
-        e.me.walk(false)
-        Object.assign(e.pose, { x: at[0] / 10, y: sy / 10 + 3, z: at[2] / 10, yaw: kf.pose[3] ?? 0, pitch: kf.pose[4] ?? 0 })
-        e.me.walk(true)
-        await new Promise((r) => setTimeout(r, 450))
-        const car = await e.alive.spawn(e.fineCar([Math.round(at[0]), Math.round(sy), Math.round(at[2])]))
-        if (car?.alive) {
-          if (Array.isArray(kf.ride?.rot) && kf.ride.rot.length === 4) {
-            e.alive.place(car, [at[0], sy + 2, at[2]], kf.ride.rot)
+      if (!e) throw new Error('engine not ready')
+      const was = e.recorder?.enabled
+      if (e.recorder) e.recorder.enabled = false
+      try {
+        if (e.map?.open) e.map.toggle(false)
+        if (kf.mode === 'riding') {
+          const at = kf.ride?.at ?? [kf.pose[0] * 10, kf.pose[1] * 10, kf.pose[2] * 10]
+          const gy = Math.round(e.ground(at[0] / 10, at[2] / 10) * 10)
+          const sy = gy > -25 ? Math.max(at[1], gy + 6) : at[1]
+          if (e.alive.riding) e.alive.mount(null)
+          e.me.walk(false)
+          Object.assign(e.pose, { x: at[0] / 10, y: sy / 10 + 3, z: at[2] / 10, yaw: kf.pose[3] ?? 0, pitch: kf.pose[4] ?? 0 })
+          e.me.walk(true)
+          await new Promise((r) => setTimeout(r, 450))
+          const car = await e.alive.spawn(e.fineCar([Math.round(at[0]), Math.round(sy), Math.round(at[2])]))
+          if (car?.alive) {
+            if (Array.isArray(kf.ride?.rot) && kf.ride.rot.length === 4) {
+              e.alive.place(car, [at[0], sy + 2, at[2]], kf.ride.rot)
+            }
+            await new Promise((r) => setTimeout(r, 250))
+            e.alive.mount(car)
           }
-          await new Promise((r) => setTimeout(r, 250))
-          e.alive.mount(car)
-        }
-      } else if (kf.mode === 'foot') {
-        if (e.alive.riding) e.alive.mount(null)
-        const at = kf.foot?.at
-        e.me.walk(false)
-        if (at) {
-          Object.assign(e.pose, { x: at[0] / 10, y: (at[1] + 16.5) / 10, z: at[2] / 10, yaw: kf.pose[3] ?? 0, pitch: kf.pose[4] ?? 0 })
+        } else if (kf.mode === 'foot') {
+          if (e.alive.riding) e.alive.mount(null)
+          const at = kf.foot?.at
+          e.me.walk(false)
+          if (at) {
+            Object.assign(e.pose, { x: at[0] / 10, y: (at[1] + 16.5) / 10, z: at[2] / 10, yaw: kf.pose[3] ?? 0, pitch: kf.pose[4] ?? 0 })
+          } else {
+            Object.assign(e.pose, { x: kf.pose[0], y: kf.pose[1], z: kf.pose[2], yaw: kf.pose[3] ?? 0, pitch: kf.pose[4] ?? 0 })
+          }
+          e.me.walk(true)
         } else {
+          if (e.alive.riding) e.alive.mount(null)
+          if (e.me.on) e.me.walk(false)
           Object.assign(e.pose, { x: kf.pose[0], y: kf.pose[1], z: kf.pose[2], yaw: kf.pose[3] ?? 0, pitch: kf.pose[4] ?? 0 })
         }
-        e.me.walk(true)
-      } else {
-        if (e.alive.riding) e.alive.mount(null)
-        if (e.me.on) e.me.walk(false)
-        Object.assign(e.pose, { x: kf.pose[0], y: kf.pose[1], z: kf.pose[2], yaw: kf.pose[3] ?? 0, pitch: kf.pose[4] ?? 0 })
+        e.recorder?.noteTeleport?.({ reason: 'replay' })
+      } finally {
+        if (e.recorder && was) e.recorder.enabled = true
       }
-    }, kf).catch(() => {})
+    }, kf))
+    if (!clearedAfterFirstMode) {
+      clearedAfterFirstMode = true
+      await runStep('clearRecorder', () => page.evaluate(() => { globalThis.engine?.recorder?.clear?.() }))
+    }
     await sleep(300)
   }
 
@@ -203,35 +287,37 @@ export async function replayKeyframes(page, bundle, options = {}) {
 
     await ensureMode(kf)
 
-    // Apply any recorded edits/blasts whose timestamp arrived by this keyframe
+    // Apply any recorded edits/blasts/resets whose timestamp arrived by this keyframe
     const dueEdits = []
     while (editCursor < timedEdits.length && (timedEdits[editCursor].t ?? firstT) <= kf.t) {
       dueEdits.push(timedEdits[editCursor++])
     }
     if (dueEdits.length) {
-      await page.evaluate((edits) => {
+      const ok = await runStep(`edits@${kf.t}`, () => page.evaluate((edits) => {
         const e = globalThis.engine
-        if (!e) return
+        if (!e) throw new Error('engine not ready')
         for (const ed of edits) e.replayEdit?.(ed)
-      }, dueEdits).catch(() => {})
-      editsReplayed += dueEdits.length
-      blastsReplayed += dueEdits.filter((ed) => ed.op === 'strike' || ed.op === 'cut').length
+      }, dueEdits))
+      if (ok) {
+        editsReplayed += dueEdits.length
+        blastsReplayed += dueEdits.filter((ed) => ed.op === 'strike' || ed.op === 'cut').length
+      }
     }
 
     // Reproduce recorded crash events when driving (spawns a car directly ahead if none was struck)
     while (crashCursor < timedCrashes.length && timedCrashes[crashCursor].t <= kf.t) {
       crashCursor++
       if (mode === 'riding' && crashesReplayed < 4) {
-        crashesReplayed++
-        await page.evaluate(async () => {
+        const ok = await runStep(`crash@${kf.t}`, () => page.evaluate(async () => {
           const e = globalThis.engine, car = e?.alive?.riding
           if (!car?.alive) return
           const w = e.alive.where(car)
           if (!w) return
           const bx = Math.round(w.at[0] + w.front[0] * 140), bz = Math.round(w.at[2] + w.front[2] * 140)
           const by = Math.round(e.ground(bx / 10, bz / 10) * 10) + 5
-          if (by > -25) await e.alive.spawn(e.fineCar([bx, by, bz])).catch(() => {})
-        }).catch(() => {})
+          if (by > -25) await e.alive.spawn(e.fineCar([bx, by, bz]))
+        }))
+        if (ok) crashesReplayed++
       }
     }
 
@@ -241,9 +327,9 @@ export async function replayKeyframes(page, bundle, options = {}) {
     for (const k of toRelease) heldNow.delete(k)
     for (const k of toPress) heldNow.add(k)
 
-    await page.evaluate(({ toRelease, toPress, pose, mode }) => {
+    await runStep(`keyframe[${i}]`, () => page.evaluate(({ toRelease, toPress, pose, mode }) => {
       const e = globalThis.engine
-      if (!e) return
+      if (!e) throw new Error('engine not ready')
       for (const k of toRelease) e.input.hold(k, false)
       for (const k of toPress) e.input.hold(k, true)
       if (mode === 'flying' && Array.isArray(pose) && pose.length >= 5) {
@@ -252,7 +338,7 @@ export async function replayKeyframes(page, bundle, options = {}) {
         e.pose.yaw = pose[3]
         e.pose.pitch = pose[4]
       }
-    }, { toRelease, toPress, pose: kf.pose, mode }).catch(() => {})
+    }, { toRelease, toPress, pose: kf.pose, mode }))
 
     const rawMs = next ? Math.max(40, Math.min(350, next.t - kf.t)) : 200
     await sleep(Math.max(30, Math.round(rawMs / speed)))
@@ -261,17 +347,20 @@ export async function replayKeyframes(page, bundle, options = {}) {
   // Apply any trailing edits after the final keyframe
   if (editCursor < timedEdits.length) {
     const rest = timedEdits.slice(editCursor)
-    await page.evaluate((edits) => {
+    const ok = await runStep('trailingEdits', () => page.evaluate((edits) => {
       const e = globalThis.engine
-      for (const ed of edits) e?.replayEdit?.(ed)
-    }, rest).catch(() => {})
-    editsReplayed += rest.length
-    blastsReplayed += rest.filter((ed) => ed.op === 'strike' || ed.op === 'cut').length
+      if (!e) throw new Error('engine not ready')
+      for (const ed of edits) e.replayEdit?.(ed)
+    }, rest))
+    if (ok) {
+      editsReplayed += rest.length
+      blastsReplayed += rest.filter((ed) => ed.op === 'strike' || ed.op === 'cut').length
+    }
   }
 
   // Release all held inputs
   if (heldNow.size) {
-    await page.evaluate((keys) => { for (const k of keys) globalThis.engine?.input?.hold?.(k, false) }, [...heldNow]).catch(() => {})
+    await runStep('releaseKeys', () => page.evaluate((keys) => { for (const k of keys) globalThis.engine?.input?.hold?.(k, false) }, [...heldNow]))
     heldNow.clear()
   }
 
@@ -281,6 +370,8 @@ export async function replayKeyframes(page, bundle, options = {}) {
     editsReplayed,
     blastsReplayed,
     crashesReplayed,
+    failedSteps,
+    firstError,
   }
 }
 
@@ -290,15 +381,28 @@ export async function replayKeyframes(page, bundle, options = {}) {
  */
 export async function replayUncleanExit(page, unclean, options = {}) {
   const b = unclean?.breadcrumb
-  if (!b) return { replayed: false, eventsReplayed: 0 }
+  if (!b) return { replayed: false, eventsReplayed: 0, failedSteps: 0, firstError: null }
+
+  let failedSteps = 0
+  let firstError = null
+  const runStep = async (label, fn) => {
+    try {
+      await fn()
+      return true
+    } catch (err) {
+      failedSteps++
+      if (!firstError) firstError = `${label}: ${err instanceof Error ? err.message : String(err)}`
+      return false
+    }
+  }
 
   const pos = Array.isArray(b.pos) && b.pos.length === 3 ? b.pos : [52136, 30, 66351]
   const mode = b.mode || 'foot'
 
   // 1. Apply crash breadcrumb's graphics/scale and move to its position & mode.
-  await page.evaluate(async ({ pos, mode, perf }) => {
+  await runStep('init', () => page.evaluate(async ({ pos, mode, perf }) => {
     const e = globalThis.engine
-    if (!e) return
+    if (!e) throw new Error('engine not ready')
     if (perf?.graphics && e.graphics) e.graphics.preset = perf.graphics
     if (typeof perf?.scale === 'number' && perf.scale >= 0.3 && perf.scale <= 1.0 && e.graphics) {
       e.graphics.resolution = { scale: perf.scale }
@@ -318,7 +422,7 @@ export async function replayUncleanExit(page, unclean, options = {}) {
       const car = await e.alive.spawn(e.fineCar([cx, cy > -20 ? cy : Math.round(pos[1] * 10), cz]))
       if (car?.alive) e.alive.mount(car)
     }
-  }, { pos, mode, perf: b.perf ?? null }).catch(() => {})
+  }, { pos, mode, perf: b.perf ?? null }))
   await sleep(1200)
 
   // 2. Replay the crash breadcrumb's recorded event sequence.
@@ -329,25 +433,26 @@ export async function replayUncleanExit(page, unclean, options = {}) {
   for (const ev of evs) {
     if (!ev?.kind) continue
     options.onEvent?.(ev)
-    replayedEvents++
+    let ok = true
     if (ev.kind === 'mount') {
-      await page.evaluate(async () => {
+      ok = await runStep('event:mount', () => page.evaluate(async () => {
         const e = globalThis.engine
-        if (!e || e.alive.riding) return
+        if (!e) throw new Error('engine not ready')
+        if (e.alive.riding) return
         const cx = Math.round(e.pose.x * 10), cz = Math.round(e.pose.z * 10)
         const cy = Math.round(e.ground(e.pose.x, e.pose.z) * 10) + 5
         const car = await e.alive.spawn(e.fineCar([cx, cy > -20 ? cy : Math.round(e.pose.y * 10), cz]))
         if (car?.alive) e.alive.mount(car)
-      }).catch(() => {})
+      }))
       await sleep(500)
     } else if (ev.kind === 'dismount') {
-      await page.evaluate(() => { if (globalThis.engine?.alive?.riding) globalThis.engine.alive.mount(null) }).catch(() => {})
+      ok = await runStep('event:dismount', () => page.evaluate(() => { if (globalThis.engine?.alive?.riding) globalThis.engine.alive.mount(null) }))
       await sleep(300)
     } else if (ev.kind === 'blast') {
       sawBlast = true
-      await page.evaluate(async () => {
+      ok = await runStep('event:blast', () => page.evaluate(async () => {
         const e = globalThis.engine
-        if (!e) return
+        if (!e) throw new Error('engine not ready')
         if (e.alive.riding) e.alive.mount(null)
         for (let k = 0; k < 12; k++) {
           e.pose.yaw = (k * Math.PI * 2) / 12
@@ -357,12 +462,12 @@ export async function replayUncleanExit(page, unclean, options = {}) {
         }
         e.pickTool(9)
         e.input.use()
-      }).catch(() => {})
+      }))
       await sleep(900)
     } else if (ev.kind === 'crash') {
-      await page.evaluate(async () => {
+      ok = await runStep('event:crash', () => page.evaluate(async () => {
         const e = globalThis.engine
-        if (!e) return
+        if (!e) throw new Error('engine not ready')
         if (!e.alive.riding) {
           const cx = Math.round(e.pose.x * 10), cz = Math.round(e.pose.z * 10)
           const cy = Math.round(e.ground(e.pose.x, e.pose.z) * 10) + 5
@@ -375,64 +480,65 @@ export async function replayUncleanExit(page, unclean, options = {}) {
           if (w) {
             const bx = Math.round(w.at[0] + w.front[0] * 180), bz = Math.round(w.at[2] + w.front[2] * 180)
             const by = Math.round(e.ground(bx / 10, bz / 10) * 10) + 5
-            if (by > -25) await e.alive.spawn(e.fineCar([bx, by, bz])).catch(() => {})
+            if (by > -25) await e.alive.spawn(e.fineCar([bx, by, bz]))
           }
           e.input.hold('KeyW', true)
           e.input.hold('ShiftLeft', true)
         }
-      }).catch(() => {})
+      }))
       await sleep(2200)
-      await page.evaluate(() => {
+      await runStep('event:crash-release', () => page.evaluate(() => {
         globalThis.engine?.input?.hold?.('KeyW', false)
         globalThis.engine?.input?.hold?.('ShiftLeft', false)
-      }).catch(() => {})
+      }))
     } else if (ev.kind === 'settings_opened') {
-      await page.evaluate(() => globalThis.engine?.realmControls?.fold?.(false)).catch(() => {})
+      ok = await runStep('event:settings_opened', () => page.evaluate(() => globalThis.engine?.realmControls?.fold?.(false)))
       await sleep(700)
     } else if (ev.kind === 'settings_closed') {
-      await page.evaluate(() => globalThis.engine?.realmControls?.fold?.(true)).catch(() => {})
+      ok = await runStep('event:settings_closed', () => page.evaluate(() => globalThis.engine?.realmControls?.fold?.(true)))
       await sleep(400)
     } else if (ev.kind === 'map_opened') {
-      await page.evaluate(() => globalThis.engine?.map?.toggle?.(true)).catch(() => {})
+      ok = await runStep('event:map_opened', () => page.evaluate(() => globalThis.engine?.map?.toggle?.(true)))
       await sleep(1000)
-      await page.evaluate(() => globalThis.engine?.map?.toggle?.(false)).catch(() => {})
+      await runStep('event:map_closed', () => page.evaluate(() => globalThis.engine?.map?.toggle?.(false)))
       await sleep(400)
     } else if (ev.kind === 'graphics_changed') {
       const nextPreset = typeof ev.data?.preset === 'string' ? ev.data.preset : 'medium'
-      await page.evaluate((p) => { if (globalThis.engine?.graphics) globalThis.engine.graphics.preset = p }, nextPreset).catch(() => {})
+      ok = await runStep('event:graphics_changed', () => page.evaluate((p) => { if (globalThis.engine?.graphics) globalThis.engine.graphics.preset = p }, nextPreset))
       await sleep(600)
-      await page.evaluate((p) => { if (globalThis.engine?.graphics) globalThis.engine.graphics.preset = p }, b.perf?.graphics || 'high').catch(() => {})
+      await runStep('event:graphics_restore', () => page.evaluate((p) => { if (globalThis.engine?.graphics) globalThis.engine.graphics.preset = p }, b.perf?.graphics || 'high'))
       await sleep(600)
     } else if (ev.kind === 'scale_changed') {
       const sc = typeof ev.data?.scale === 'number' ? ev.data.scale : 0.6
-      await page.evaluate((s) => { if (globalThis.engine?.graphics) globalThis.engine.graphics.resolution = { scale: s } }, sc).catch(() => {})
+      ok = await runStep('event:scale_changed', () => page.evaluate((s) => { if (globalThis.engine?.graphics) globalThis.engine.graphics.resolution = { scale: s } }, sc))
       await sleep(450)
     }
+    if (ok) replayedEvents++
   }
 
   // 3. Honor breadcrumb counts.blasts if blasts occurred before the 20-event ring window.
   if (!sawBlast && (b.counts?.blasts ?? 0) > 0) {
     const n = Math.min(3, b.counts.blasts)
     for (let i = 0; i < n; i++) {
-      await page.evaluate(() => { const e = globalThis.engine; if (e) { e.pickTool(9); e.input.use() } }).catch(() => {})
+      await runStep(`blast-fallback[${i}]`, () => page.evaluate(() => { const e = globalThis.engine; if (!e) throw new Error('engine not ready'); e.pickTool(9); e.input.use() }))
       await sleep(700)
     }
   }
 
   // 4. Restore final UI state recorded in the crash breadcrumb (settings / map open at crash time).
   if (b.ui?.settings) {
-    await page.evaluate(() => globalThis.engine?.realmControls?.fold?.(false)).catch(() => {})
+    await runStep('ui:settings-open', () => page.evaluate(() => globalThis.engine?.realmControls?.fold?.(false)))
     await sleep(900)
-    await page.evaluate(() => globalThis.engine?.realmControls?.fold?.(true)).catch(() => {})
+    await runStep('ui:settings-close', () => page.evaluate(() => globalThis.engine?.realmControls?.fold?.(true)))
   }
   if (b.ui?.map) {
-    await page.evaluate(() => globalThis.engine?.map?.toggle?.(true)).catch(() => {})
+    await runStep('ui:map-open', () => page.evaluate(() => globalThis.engine?.map?.toggle?.(true)))
     await sleep(900)
-    await page.evaluate(() => globalThis.engine?.map?.toggle?.(false)).catch(() => {})
+    await runStep('ui:map-close', () => page.evaluate(() => globalThis.engine?.map?.toggle?.(false)))
   }
-  await page.evaluate(() => { if (globalThis.engine?.graphics) globalThis.engine.graphics.resolution = { auto: true } }).catch(() => {})
+  await runStep('restore-auto-scale', () => page.evaluate(() => { if (globalThis.engine?.graphics) globalThis.engine.graphics.resolution = { auto: true } }))
 
-  return { replayed: true, eventsReplayed: replayedEvents, pos, mode, ui: b.ui ?? {} }
+  return { replayed: true, eventsReplayed: replayedEvents, failedSteps, firstError, pos, mode, ui: b.ui ?? {} }
 }
 
 /**
@@ -508,6 +614,18 @@ export async function replayBundle(bundlePath, options = {}) {
       await page.waitForFunction(() => !globalThis.engine.explore || globalThis.engine.explore.state === 'in', null, { timeout: 60_000 }).catch(() => {})
     }
 
+    // Record served release & warn on build mismatch (#393)
+    const servedRelease = await page.evaluate(async () => {
+      try {
+        const snap = await globalThis.engine?.recorder?.snapshot?.({ reason: 'release-check', pick: false, voxelBox: false })
+        return snap?.meta?.release ?? null
+      } catch {
+        return null
+      }
+    })
+    const recordedRelease = meta.release ?? null
+    const releaseMismatch = Boolean(recordedRelease && servedRelease && recordedRelease !== servedRelease)
+
     // 1. Replay recorded world edits (up to last reset, then edits after)
     const allEdits = Array.isArray(bundle.edits) ? bundle.edits : []
     const lastResetIdx = allEdits.map((e) => e.op).lastIndexOf('reset')
@@ -515,9 +633,13 @@ export async function replayBundle(bundlePath, options = {}) {
     if (editsToApply.length) {
       await page.evaluate((edits) => {
         const e = globalThis.engine
-        e.recorder.enabled = false
-        for (const ed of edits) e.replayEdit?.(ed)
-        e.recorder.enabled = true
+        const was = e.recorder?.enabled
+        if (e.recorder) e.recorder.enabled = false
+        try {
+          for (const ed of edits) e.replayEdit?.(ed)
+        } finally {
+          if (e.recorder && was) e.recorder.enabled = true
+        }
       }, editsToApply)
       await still(page, { limit: 45_000 }).catch(() => {})
     }
@@ -535,13 +657,20 @@ export async function replayBundle(bundlePath, options = {}) {
     if (visualPose) {
       await page.evaluate(({ pose, settings }) => {
         const e = globalThis.engine
-        if (e.alive?.riding) e.alive.mount(null)
-        if (e.me?.on) e.me.walk(false)
-        Object.assign(e.pose, { x: pose[0], y: pose[1], z: pose[2], yaw: pose[3], pitch: pose[4] })
-        if (Number.isFinite(pose[5])) e.fov = pose[5]
-        if (settings.hour !== null && settings.hour !== undefined) e.hour = settings.hour
-        if (typeof settings.rain === 'number') e.rain = settings.rain
-        if (typeof settings.fog === 'number') e.fog = settings.fog
+        const was = e.recorder?.enabled
+        if (e.recorder) e.recorder.enabled = false
+        try {
+          if (e.alive?.riding) e.alive.mount(null)
+          if (e.me?.on) e.me.walk(false)
+          Object.assign(e.pose, { x: pose[0], y: pose[1], z: pose[2], yaw: pose[3], pitch: pose[4] })
+          if (Number.isFinite(pose[5])) e.fov = pose[5]
+          if (settings.hour !== null && settings.hour !== undefined) e.hour = settings.hour
+          if (typeof settings.rain === 'number') e.rain = settings.rain
+          if (typeof settings.fog === 'number') e.fog = settings.fog
+          e.recorder?.noteTeleport?.({ reason: 'replay' })
+        } finally {
+          if (e.recorder && was) e.recorder.enabled = true
+        }
       }, { pose: visualPose, settings })
       // Let world.update() enqueue the sectors around the teleported eye before waiting for still().
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
@@ -558,81 +687,57 @@ export async function replayBundle(bundlePath, options = {}) {
       ? Math.round(Math.hypot(origPick.cell[0] - replayPick.cell[0], origPick.cell[1] - replayPick.cell[1], origPick.cell[2] - replayPick.cell[2]) * 10) / 10
       : null
 
-    // 3. Decide whether physics/input replay or traffic replay is needed
+    // 3. Decide whether physics/input replay or traffic replay is needed (#393: include touch stick, driving, flipped, ground glitch)
     const anomalies = Array.isArray(bundle.anomalies) ? bundle.anomalies : []
     const fbCat = bundle.feedback ? classifyFeedback(bundle.feedback.message, bundle.feedback.category) : ''
     const wantPhysics =
       fbCat === 'stuck' ||
-      anomalies.some((a) => ['player_stuck', 'fell_under_ground', 'inside_solid', 'nan_state'].includes(a.kind)) ||
-      keyframes.some((k) => k.mode !== 'flying' && k.input?.held?.length > 0)
+      anomalies.some((a) => PHYSICS_REPRO_KINDS.includes(a.kind)) ||
+      keyframes.some((k) => k.mode !== 'flying' && ((k.input?.held?.length ?? 0) > 0 || Math.hypot(k.input?.stick?.[0] ?? 0, k.input?.stick?.[1] ?? 0) > 0.25))
 
     const wantTraffic =
       fbCat === 'vehicle' ||
-      anomalies.some((a) => ['vehicle_overlap', 'vehicle_stuck', 'vehicle_in_solid'].includes(a.kind))
+      anomalies.some((a) => TRAFFIC_REPRO_KINDS.includes(a.kind))
 
     let physicsRepro = null
     if (wantPhysics && keyframes.length >= 2) {
-      // Replay up to the last 8 seconds of keyframes containing foot/riding inputs
+      // Drive the last 8 s window through replayKeyframes so touch stick AND riding mode both replay (#393)
       const endT = keyframes.at(-1).t
       const windowKfs = keyframes.filter((k) => k.t >= endT - 8000)
       const firstKf = windowKfs[0]
       if (firstKf) {
-        await page.evaluate((kf) => {
-          const e = globalThis.engine
-          e.recorder.clear()
-          if (e.alive?.riding) e.alive.mount(null)
-          if (e.me?.on) e.me.walk(false)
-          if (kf.foot) {
-            Object.assign(e.pose, { x: kf.foot.at[0] / 10, y: (kf.foot.at[1] + 16.5) / 10, z: kf.foot.at[2] / 10, yaw: kf.pose[3], pitch: kf.pose[4] })
-            e.me.walk(true)
-          } else {
-            Object.assign(e.pose, { x: kf.pose[0], y: kf.pose[1], z: kf.pose[2], yaw: kf.pose[3], pitch: kf.pose[4] })
-            if (kf.mode === 'foot') e.me.walk(true)
-          }
-        }, firstKf)
-        await sleep(300)
-
-        // Step recorded inputs at their original cadence (capped to keep replay snappy)
-        const heldNow = new Set()
-        for (let i = 0; i < windowKfs.length; i++) {
-          const kf = windowKfs[i]
-          const next = windowKfs[i + 1]
-          const stepMs = next ? Math.max(50, Math.min(300, next.t - kf.t)) : 200
-          const wantKeys = new Set(kf.input?.held || [])
-          const toRelease = [...heldNow].filter((k) => !wantKeys.has(k))
-          const toPress = [...wantKeys].filter((k) => !heldNow.has(k))
-          for (const k of toRelease) heldNow.delete(k)
-          for (const k of toPress) heldNow.add(k)
-          await page.evaluate(({ toRelease, toPress, yaw, pitch }) => {
-            const e = globalThis.engine
-            for (const k of toRelease) e.input.hold(k, false)
-            for (const k of toPress) e.input.hold(k, true)
-            e.pose.yaw = yaw
-            e.pose.pitch = pitch
-          }, { toRelease, toPress, yaw: kf.pose[3], pitch: kf.pose[4] })
-          await sleep(stepMs)
-        }
-        await page.evaluate((keys) => { for (const k of keys) globalThis.engine.input.hold(k, false) }, [...heldNow])
+        const kfRun = await replayKeyframes(
+          page,
+          { ...bundle, keyframes: windowKfs, edits: [], events: Array.isArray(bundle.events) ? bundle.events : [] },
+          { speed: 1, clearRecorderAfterInit: true },
+        )
 
         const physShot = join(outDir, 'replay-physics-end.png')
         await page.screenshot({ path: physShot })
         const physState = await page.evaluate(() => {
           const e = globalThis.engine
+          const ride = e.alive?.riding ? e.alive.where(e.alive.riding) : null
           return {
             pose: { ...e.pose },
             foot: e.me?.feet ?? null,
+            ride: ride ? { at: [...ride.at] } : null,
             anomalies: [...e.recorder.anomalies],
             summary: e.recorder.summary(),
           }
         })
-        const startPos = firstKf.foot ? firstKf.foot.at : [firstKf.pose[0] * 10, firstKf.pose[1] * 10, firstKf.pose[2] * 10]
-        const endPos = physState.foot ? physState.foot.at : [physState.pose.x * 10, physState.pose.y * 10, physState.pose.z * 10]
-        const targetKinds = new Set(anomalies.filter((a) => ['player_stuck', 'fell_under_ground', 'inside_solid', 'nan_state'].includes(a.kind)).map((a) => a.kind))
+        const startPos = firstKf.ride?.at || firstKf.foot?.at || [firstKf.pose[0] * 10, firstKf.pose[1] * 10, firstKf.pose[2] * 10]
+        const endPos = physState.ride?.at || physState.foot?.at || [physState.pose.x * 10, physState.pose.y * 10, physState.pose.z * 10]
+        const targetKinds = new Set(anomalies.filter((a) => PHYSICS_REPRO_KINDS.includes(a.kind)).map((a) => a.kind))
         if (fbCat === 'stuck') targetKinds.add('player_stuck')
-        const matched = physState.anomalies.filter((a) => targetKinds.size === 0 || targetKinds.has(a.kind))
+        // Require at least one explicit target kind so unrelated anomalies never mark a bundle reproduced (#393)
+        const matched = targetKinds.size > 0 ? physState.anomalies.filter((a) => targetKinds.has(a.kind)) : []
         physicsRepro = {
-          replayedFrames: windowKfs.length,
+          replayedFrames: kfRun.replayedFrames,
+          modeCounts: kfRun.modeCounts,
+          failedSteps: kfRun.failedSteps,
+          firstError: kfRun.firstError,
           displacementM: Math.round(Math.hypot(endPos[0] - startPos[0], endPos[2] - startPos[2])) / 10,
+          targetKinds: [...targetKinds],
           reproduced: matched.length > 0,
           matchedAnomalies: matched,
           allAnomalies: physState.anomalies,
@@ -655,16 +760,26 @@ export async function replayBundle(bundlePath, options = {}) {
         return true
       }, firstKf)
       if (hasStreet) {
-        await sleep(3500)
+        const trafficTargets = new Set(anomalies.filter((a) => TRAFFIC_REPRO_KINDS.includes(a.kind)).map((a) => a.kind))
+        const matchKinds = trafficTargets.size > 0 ? trafficTargets : new Set(TRAFFIC_REPRO_KINDS)
+        const waitMs = trafficWaitMsForBundle(anomalies)
+        const deadline = Date.now() + waitMs
+        let trState = { anomalies: [], cars: 0 }
+        while (true) {
+          const remaining = deadline - Date.now()
+          await sleep(Math.min(1000, Math.max(200, remaining)))
+          trState = await page.evaluate(() => ({
+            anomalies: [...globalThis.engine.recorder.anomalies],
+            cars: globalThis.engine.street.snapshot(globalThis.engine.pose.x * 10, globalThis.engine.pose.z * 10, 900).length,
+          }))
+          if (trState.anomalies.some((a) => matchKinds.has(a.kind)) || Date.now() >= deadline) break
+        }
         const trShot = join(outDir, 'replay-traffic-end.png')
         await page.screenshot({ path: trShot })
-        const trState = await page.evaluate(() => ({
-          anomalies: [...globalThis.engine.recorder.anomalies],
-          cars: globalThis.engine.street.snapshot(globalThis.engine.pose.x * 10, globalThis.engine.pose.z * 10, 900).length,
-        }))
-        const vehAnom = trState.anomalies.filter((a) => ['vehicle_overlap', 'vehicle_stuck', 'vehicle_in_solid'].includes(a.kind))
+        const vehAnom = trState.anomalies.filter((a) => matchKinds.has(a.kind))
         trafficRepro = {
           streetRng: firstKf.streetRng,
+          waitMs,
           carsObserved: trState.cars,
           reproduced: vehAnom.length > 0,
           anomalies: vehAnom,
@@ -673,6 +788,9 @@ export async function replayBundle(bundlePath, options = {}) {
       }
     }
 
+    const viewRestored = Boolean(replayPick && (!origPick || (pickDeltaCells !== null && pickDeltaCells < 25)))
+    const verdict = evaluateReplayVerdict({ physicsRepro, trafficRepro, viewRestored })
+
     const report = {
       bundlePath: absBundle,
       bundleId: bundle.id || bundle.sessionId || null,
@@ -680,7 +798,11 @@ export async function replayBundle(bundlePath, options = {}) {
       uncleanExit,
       replayedAt: new Date().toISOString(),
       targetUrl,
+      recordedRelease,
+      servedRelease,
+      releaseMismatch,
       editsReplayed: editsToApply.length,
+      unreplayableEdits: bundle.summary?.unreplayableEdits ?? null,
       pageErrors,
       visual: {
         pose: visualPose,
@@ -689,14 +811,12 @@ export async function replayBundle(bundlePath, options = {}) {
         pick: replayPick,
         originalPick: origPick,
         pickDeltaCells,
+        viewRestored: verdict.viewRestored,
       },
       physicsRepro,
       trafficRepro,
-      reproduced: Boolean(
-        physicsRepro?.reproduced ||
-        trafficRepro?.reproduced ||
-        (bundle.feedback && replayPick && (!origPick || (pickDeltaCells !== null && pickDeltaCells < 25))),
-      ),
+      viewRestored: verdict.viewRestored,
+      reproduced: verdict.reproduced,
     }
 
     const reportPath = join(outDir, 'replay-report.json')
@@ -730,9 +850,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     dist: arg('dist', ''),
   })
   console.log(`Replay complete -> ${reportPath}`)
+  if (report.releaseMismatch) console.warn(`  WARNING:  release mismatch (recorded=${report.recordedRelease}, served=${report.servedRelease})`)
+  if (report.unreplayableEdits) console.log(`  unreplayable edits: ${JSON.stringify(report.unreplayableEdits)}`)
   if (report.feedback?.message) console.log(`  feedback: "${report.feedback.message}"`)
   if (report.uncleanExit) for (const line of formatUncleanExit(report.uncleanExit)) console.log(line)
-  console.log(`  visual:   ${report.visual.screenshot}`)
+  console.log(`  visual:   ${report.visual.screenshot} (viewRestored=${report.viewRestored}, reproduced=${report.reproduced})`)
   if (report.visual.pick) {
     const g = report.visual.pick.geo
     console.log(`  pick:     cell ${report.visual.pick.cell.join(',')} mat=${report.visual.pick.material} dist=${report.visual.pick.distanceM}m${g?.tile ? ` tile=${g.tile} (${g.latLon?.join(', ')})` : ''}${report.visual.pickDeltaCells !== null ? ` delta=${report.visual.pickDeltaCells} cells` : ''}`)
