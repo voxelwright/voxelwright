@@ -52,14 +52,17 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   top (drift, boost, launch, recovery). `Live::inner` uses a continuous longitudinal model with no `go == 0.0` branch:
   drive torque calibrated to meet Chalmers rolling resistance (`ROLL_RESIST = 0.01`, `0.01·Fz`) and quadratic
   aerodynamic drag (`AERO_DRAG = 2.5e-5`, ~1.93 cells/s² at 100 km/h) at `top`, closed-throttle overrun engine braking
-  (`ENGINE_BRAKE = 30.0` cells/s², ~0.31 g, scaled down for `heavy` and independent of `power`), and a normal-load
-  standstill/hill-start hold (`HOLD_SPEED = 6.0`, `HOLD_RELEASE = 0.004`) fourth-order complementary to overrun so
-  vehicles stop cleanly downhill, hold against bumper nudges, never roll back on light throttle, and release smoothly
-  in the commanded direction.
-  Wheel scratch buffers live on the stack (`MAX_FEET = 16`, zero heap allocations per step), power-oversteer cuts
-  driven rear wheels only (`!w.steers && w.drives`), and nitrous boost raises thrust and `top` without inflating the
-  tyre's `μ·N` grip cap. Per-axis longitudinal/lateral grip caps remain on rung 1 until the combined friction circle
-  lands alongside archetype test re-baselining. Name the rung before judging a line.
+  (`ENGINE_BRAKE = 30.0` cells/s², ~0.31 g, scaled down for `heavy`, independent of `power`, and scaled by throttle
+  closure `1 − u_same` with `DEMAND_THROTTLE = 0.25` so wide-open throttle post-boost adds zero engine braking), and a
+  normal-load standstill/hill-start hold (`HOLD_SPEED = 6.0`, `HOLD_RELEASE = 0.004`) fourth-order complementary to
+  overrun so vehicles stop cleanly downhill, hold against bumper nudges, never roll back on light throttle, and release
+  smoothly in the commanded direction. Wheel scratch buffers live on the stack (`MAX_FEET = 16`, zero heap allocations
+  per step), power-oversteer cuts driven rear wheels only (`!w.steers && w.drives`), and nitrous boost keeps tyres
+  strictly within `μ·N` by splitting its +40% thrust into +22% driven-wheel torque plus +18% direct rear arcade
+  plasma-jet thrust on the chassis (not limited by tyre grip, scaled by grounded wheel share). Upright two-wheelers
+  damp sub-0.06 rad riser-straddling tilt oscillations near rest so they sleep cleanly on stepped hills. Per-axis
+  longitudinal/lateral grip caps remain on rung 1 until the combined friction circle lands alongside archetype test
+  re-baselining. Name the rung before judging a line.
 
 ## The fidelity ladder
 

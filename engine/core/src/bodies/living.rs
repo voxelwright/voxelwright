@@ -36,8 +36,8 @@ const ENGINE_BRAKE: f32 = 30.0;
 const HOLD_SPEED: f32 = 6.0;
 /// Throttle release scale for the standstill hold in the commanded direction (dimensionless).
 const HOLD_RELEASE: f32 = 0.004;
-/// Throttle knee for engine-braking overrun free-roll speed `top * u / (u + DEMAND_THROTTLE)` (dimensionless).
-const DEMAND_THROTTLE: f32 = 0.05;
+/// Throttle knee for engine-braking overrun free-roll speed `top * u * (1 + k) / (u + k)` (dimensionless).
+const DEMAND_THROTTLE: f32 = 0.25;
 /// Speed window (cells/s, 0.5 m/s) over which drive torque blends out while braking against opposing motion.
 const DRIVE_OPPOSE_BLEND: f32 = 5.0;
 /// Seconds a living thing lies quiet, told nothing, before it sleeps: it is then not stepped until something stirs it.
@@ -927,7 +927,10 @@ impl Live {
         } else {
             0.0
         };
-        let boost_thrust = if self.boost_on { 1.40 } else { 1.0 };
+        // Nitrous boost keeps +40% total thrust and +24% top speed without inflating tyre grip above mu*N:
+        // +22% engine torque through driven wheels + 18% direct rear arcade plasma-jet thrust on the chassis.
+        let boost_thrust = if self.boost_on { 1.22 } else { 1.0 };
+        let boost_jet = if self.boost_on { 0.18 } else { 0.0 };
         let boost_top = if self.boost_on { 1.24 } else { 1.0 };
         // Progressive steering ramp (fast counter-steer, smooth turn-in, crisp self-center) so keyboard taps feel
         // planted instead of twitchy, plus speed-sensitive steering falloff and mild slip-angle counter-steer assist.
@@ -1107,7 +1110,8 @@ impl Live {
                 let mult = if go > 0.0 { boost_thrust * (1.0 + 0.45 * launch_surge) } else { 1.0 };
                 let hb_drive = if rolling && !foot.steers && handbrake > 0.05 && go > 0.0 { 0.45 } else { 1.0 };
                 let drag_top = ROLL_RESIST * G * self.fall.max(0.05) + AERO_DRAG * top_dir * top_dir;
-                let v_zero = top_dir.max(1.0) / (1.0 - (drag_top / (self.power * mult).max(1.0)).min(0.45));
+                let total_power = self.power * (mult + if go > 0.0 { boost_jet } else { 0.0 });
+                let v_zero = top_dir.max(1.0) / (1.0 - (drag_top / total_power.max(1.0)).min(0.45));
                 go * self.power * mult * hb_drive * gear * (1.0 - v_fwd / v_zero).clamp(0.0, 1.0) * drive_gate * (mass / drivers) * h
             };
             total_drive_flat += drive * dot(wheel, flat);
@@ -1138,7 +1142,22 @@ impl Live {
         let share = mass / n;
         if n_wheels > 0 {
             let on_share = mass / n_wheels as f32;
-            let dv_drive_flat = total_drive_flat * b.inv_mass;
+            // Arcade nitro rear jet impulse along chassis forward (`flat`): not limited by tyre `mu * N`,
+            // scaled by grounded wheel share so airborne vehicles do not rocket-accelerate off crests.
+            let jet = if rolling && !flies && !in_burnout && boost_jet > 0.0 && go > 0.0 {
+                let v_fwd = rolls.max(0.0);
+                let v_opp = (-rolls).max(0.0);
+                let drive_gate = 1.0 - (v_opp / DRIVE_OPPOSE_BLEND).clamp(0.0, 1.0);
+                let top_dir = self.top * boost_top;
+                let drag_top = ROLL_RESIST * G * self.fall.max(0.05) + AERO_DRAG * top_dir * top_dir;
+                let mult = boost_thrust * (1.0 + 0.45 * launch_surge);
+                let total_power = self.power * (mult + boost_jet);
+                let v_zero = top_dir.max(1.0) / (1.0 - (drag_top / total_power.max(1.0)).min(0.45));
+                go * self.power * boost_jet * (1.0 - v_fwd / v_zero).clamp(0.0, 1.0) * drive_gate * (n_wheels as f32 / n) * mass * h
+            } else {
+                0.0
+            };
+            let dv_drive_flat = (total_drive_flat + jet) * b.inv_mass;
             let eng_max = ENGINE_BRAKE * (1.0 - 0.38 * heavy);
             for w in &mut wheels[..n_wheels] {
                 let lat_cap = if rolling {
@@ -1182,19 +1201,19 @@ impl Live {
                     // 1. Rolling resistance (Chalmers c_rr = 0.01) + off-road surface drag.
                     let j_rr = ROLL_RESIST * w.press * h;
                     let j_offroad = if rolling && surf < 0.72 { v_abs * 0.06 * (1.0 - surf) * share * h } else { 0.0 };
-                    // 2. Aerodynamic drag + quadratic overspeed bleed above `top`.
+                    // 2. Aerodynamic drag + quadratic overspeed bleed above `top` (measured above rolling + aero drag
+                    //    so post-boost overspeed bleed stays smooth and never stacks above the overspeed curve).
                     let j_aero = AERO_DRAG * v_abs * v_abs * share * h;
                     let over_top = if w.along >= 0.0 { self.top * boost_top } else { self.top * 0.35 };
                     let j_over = if rolling && v_abs > over_top {
                         let a_over = 0.25 * (v_abs * v_abs - over_top * over_top) / over_top.max(1.0);
-                        (a_over * share * h).min((v_abs - over_top) * share)
+                        (a_over * share * h - j_rr - j_aero).max(0.0).min((v_abs - over_top) * share)
                     } else {
                         0.0
                     };
                     // 3. Closed-throttle engine braking (overrun above throttle-demanded speed, independent of `power`).
-                    //    Normalized so full throttle (`u_same = 1`) reaches `top_dir` with zero engine braking, and
-                    //    fourth-order complementary to the standstill hold at `go = 0` so low-speed hold stays flat
-                    //    under bumper nudges while zero tail drags cruising.
+                    //    Scales with throttle closure `(1 - u_same)` so wide-open throttle (`go = 1`) after boost ends
+                    //    adds zero engine braking, and stays fourth-order complementary to standstill hold at `go = 0`.
                     let u_same = if v_pred * go > 0.0 { go.abs() } else { 0.0 };
                     let top_dir = if v_pred >= 0.0 { self.top * boost_top } else { self.top * 0.35 };
                     let v_demand = top_dir * (u_same * (1.0 + DEMAND_THROTTLE) / (u_same + DEMAND_THROTTLE));
@@ -1203,7 +1222,8 @@ impl Live {
                     let h4 = h2 * h2;
                     let o2 = overrun * overrun;
                     let o4 = o2 * o2;
-                    let j_eng = eng_max * (o4 / (o4 + h4)) * share * h;
+                    let closed = (1.0 - u_same).clamp(0.0, 1.0);
+                    let j_eng = eng_max * closed * (o4 / (o4 + h4)) * share * h;
                     // 4. Standstill / hill-start hold: static parking/auto-hold brake up to the tyre's normal-load
                     //    friction limit (`w.base_most = mu * Fz * h`), releasing smoothly in the commanded direction
                     //    while keeping full anti-rollback opposite it.
@@ -1237,6 +1257,9 @@ impl Live {
             }
             for w in &wheels[..n_wheels] {
                 kick(b, w.at, scale(w.wheel, w.want_long));
+            }
+            if jet > 0.0 {
+                kick(b, [0.0; 3], scale(flat, jet));
             }
             // Then the feet grip sideways, all of them from the body as their pushes left it, `GRIPS` PGS rounds.
             let mut gripped = [0.0f32; MAX_FEET];
@@ -1375,10 +1398,21 @@ impl Live {
                 let axis = cross(body_up, want_up);
                 let sin_t = dot(axis, axis).sqrt();
                 let cos_t = dot(body_up, want_up);
-                let tilt_err = if sin_t > 1e-5 {
-                    scale(axis, sin_t.atan2(cos_t) / sin_t)
+                let tilt_angle = if sin_t > 1e-5 {
+                    sin_t.atan2(cos_t)
                 } else if cos_t < 0.0 {
-                    scale(flat, std::f32::consts::PI)
+                    std::f32::consts::PI
+                } else {
+                    0.0
+                };
+                // Near rest, damp small riser-straddling tilt oscillations (< 0.06 rad, one voxel step across a narrow
+                // two-wheeler) to zero spin instead of limit-cycling against quantized road steps.
+                let dead = 0.06 * (1.0 - (rolls.abs() / 4.0).clamp(0.0, 1.0));
+                let eff_angle = (tilt_angle - dead).max(0.0);
+                let tilt_err = if sin_t > 1e-5 {
+                    scale(axis, eff_angle / sin_t)
+                } else if cos_t < 0.0 {
+                    scale(flat, eff_angle)
                 } else {
                     [0.0; 3]
                 };
@@ -4076,13 +4110,10 @@ pub mod tests {
             let x5 = spot(&bodies, id)[0];
             let spd = dot(b.vel, turn(b.rot, FRONTS[0]));
             assert!(
-                spd.abs() < 0.5 && (x5 - x4).abs() < 0.1,
-                "{name} released downhill on 13% grade must stop completely: v={spd:.2}, dx_last_s={:.3}, asleep={}",
+                spd.abs() < 0.5 && (x5 - x4).abs() < 0.1 && b.asleep,
+                "{name} released downhill on 13% grade must stop completely and sleep: v={spd:.2}, dx_last_s={:.3}, asleep={}",
                 x5 - x4, b.asleep
             );
-            if matches!(name, "prius" | "turbo") {
-                assert!(b.asleep, "{name} released downhill on 13% grade must sleep once stopped");
-            }
         }
 
         // Braking from 100 km/h (278 cells/s): more brake (`go` from 0.0 down to -1.0) must never lose less speed.
@@ -4175,41 +4206,124 @@ pub mod tests {
         );
     }
 
-    /// #307 chain risk: nitrous boost raises thrust and top speed without inflating the tyre's longitudinal grip cap
-    /// above `mu * N` (removing the old 1.24x boost grip multiplier that stacked with launch surge to 1.92x).
+    /// #307 review item 1: when boost ends above `top` with wide-open throttle (`go = 1.0`), closed-throttle engine
+    /// braking must be zero so only the overspeed bleed acts (at most main's 49.3 / 61.2 cells/s^2 at 1.22*top,
+    /// much gentler than lifting off the throttle).
     #[test]
-    fn boost_does_not_inflate_longitudinal_tyre_grip_above_mu_n() {
-        let accel = |use_boost: bool| {
-            let mut bodies = Bodies::new();
-            let low = level(&mut bodies);
-            let id = fleet(&mut bodies, "prius", low);
-            {
-                let live = bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap();
-                // Make longitudinal acceleration purely grip-limited: power (300) >> grip * G (0.35 * 98 = 34.3).
-                live.grip = 0.35;
-                live.power = 300.0;
-                live.top = 500.0;
-                live.boost_fuel = 1.0;
-                for f in &mut live.feet {
-                    f.drives = true;
+    fn post_boost_wide_open_throttle_bleeds_smoothly_without_engine_brake_slam() {
+        for (name, top, main_decel) in [("prius", 435.0f32, 49.31f32), ("turbo", 540.0f32, 61.22f32)] {
+            let decel_at = |go: f32| {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = fleet(&mut bodies, name, low);
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                let v0 = 1.22 * top;
+                {
+                    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                    b.vel = [v0, 0.0, 0.0];
+                    b.asleep = false;
+                }
+                run(&mut bodies, 0.25, id, [go, 0.0, 0.0]);
+                (v0 - the(&bodies, id).vel[0]) / 0.25
+            };
+            let wot = decel_at(1.0);
+            let liftoff = decel_at(0.0);
+            assert!(
+                wot <= main_decel + 0.5,
+                "{name} post-boost WOT decel at 1.22*top ({wot:.2}) must not exceed main ({main_decel:.2})"
+            );
+            assert!(
+                liftoff > wot + 20.0,
+                "{name} lifting off at 1.22*top ({liftoff:.2}) must brake noticeably harder than WOT ({wot:.2})"
+            );
+        }
+    }
+
+    /// #307 review item 2: nitrous boost delivers arcade rear jet thrust for traction-limited RWD vehicles
+    /// (`sportsCoupe`, `moped`) and keeps AWD (`prius`, `turbo`) gains within 20% of main, without inflating tyre
+    /// `mu * N` grip (boost acceleration delta on a grip-limited chassis is independent of tyre `grip`).
+    #[test]
+    fn boost_delivers_arcade_jet_thrust_without_inflating_tyre_grip() {
+        let spawn_coupe = |bodies: &mut Bodies, low: [i32; 3]| {
+            let size = [45usize, 13, 20];
+            let mut cells = shell(size, kind(STEEL, OWN));
+            for y in 0..2 {
+                for z in 0..size[2] {
+                    for x in 0..size[0] {
+                        cells[x + size[0] * (z + size[2] * y)] = 0;
+                    }
                 }
             }
-            run(&mut bodies, 1.0, id, [0.0; 3]);
-            {
-                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
-                b.vel = [20.0, 0.0, 0.0];
-                b.asleep = false;
+            let id = bodies.spawn(cells, size, low, false);
+            let mut n = vec![0.0, 1.24, 142.0, 590.0, 0.62, 0.0, 0.0, 0.0, 0.0, 0.0, 420.0];
+            for (x, z, front) in [(9.5, 1.0, false), (9.5, 19.0, false), (35.5, 1.0, true), (35.5, 19.0, true)] {
+                n.extend([x, 3.0, z, 5.5, front as u32 as f32, (!front) as u32 as f32]);
             }
-            bodies.drive_aux(id, if use_boost { 1.0 } else { 0.0 }, f32::NAN, f32::NAN);
-            run(&mut bodies, 0.2, id, [1.0, 0.0, 0.0]);
-            (the(&bodies, id).vel[0] - 20.0) / 0.2
+            assert!(bodies.motor(id, &n));
+            id
         };
-        let dry = accel(false);
-        let boosted = accel(true);
+        for (name, secs, main_gain) in [
+            ("coupe", 3.0f32, 64.0f32),
+            ("prius", 3.0, 67.2),
+            ("turbo", 3.0, 74.3),
+            ("moped", 1.0, 20.9),
+        ] {
+            let mut res = [0.0f32; 2];
+            for (bi, use_boost) in [false, true].iter().enumerate() {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = if name == "coupe" { spawn_coupe(&mut bodies, low) } else { fleet(&mut bodies, name, low) };
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                for _ in 0..(secs * 60.0) as usize {
+                    bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+                    bodies.drive_aux(id, if *use_boost { 1.0 } else { 0.0 }, 0.0, 0.0);
+                    bodies.out.clear();
+                    bodies.advance(1.0 / 60.0);
+                }
+                res[bi] = the(&bodies, id).vel[0];
+            }
+            let gain = res[1] - res[0];
+            assert!(
+                gain >= main_gain * 0.80 && gain <= main_gain * 1.20,
+                "{name} {secs:.0}s boost gain ({gain:+.1}, dry={:.1} boost={:.1}) must stay within 20% of main ({main_gain:+.1})",
+                res[0], res[1]
+            );
+        }
+
+        // Grip-limited chassis at two different tyre grips: arcade jet thrust adds the same delta regardless of
+        // `grip`, proving nitrous does not multiply tyre `mu * N` (main doubled the delta from +8.3 to +16.5).
+        let boost_delta = |grip: f32| {
+            let accel = |use_boost: bool| {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = fleet(&mut bodies, "prius", low);
+                {
+                    let live = bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap();
+                    live.grip = grip;
+                    live.power = 300.0;
+                    live.top = 500.0;
+                    live.boost_fuel = 1.0;
+                    for f in &mut live.feet {
+                        f.drives = true;
+                    }
+                }
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                {
+                    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                    b.vel = [20.0, 0.0, 0.0];
+                    b.asleep = false;
+                }
+                bodies.drive_aux(id, if use_boost { 1.0 } else { 0.0 }, f32::NAN, f32::NAN);
+                run(&mut bodies, 0.2, id, [1.0, 0.0, 0.0]);
+                (the(&bodies, id).vel[0] - 20.0) / 0.2
+            };
+            accel(true) - accel(false)
+        };
+        let d_low = boost_delta(0.35);
+        let d_high = boost_delta(0.70);
         assert!(
-            boosted <= dry * 1.05 && boosted <= 0.35 * G * 1.08,
-            "boost must not inflate grip-limited acceleration above mu*N: dry={dry:.2}, boosted={boosted:.2}, mu*G={:.2}",
-            0.35 * G
+            (d_high - d_low).abs() < 2.0,
+            "boost acceleration delta on grip-limited tyres must be grip-independent jet thrust, not a mu*N multiplier: grip=0.35 -> +{d_low:.2}, grip=0.70 -> +{d_high:.2}"
         );
     }
 
