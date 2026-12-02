@@ -766,6 +766,8 @@ export interface RecorderDeps {
 
 export interface Recorder {
   readonly sessionId: string
+  /** Base URL for telemetry & feedback endpoints (`''` for same-origin, `null` when disabled/offline). */
+  readonly endpointBase: string | null
   readonly anomalies: readonly Anomaly[]
   readonly events: readonly TraceEvent[]
   readonly keyframes: readonly Keyframe[]
@@ -811,6 +813,8 @@ export interface Recorder {
   snapshot(options?: { reason?: string; pick?: boolean; pin?: readonly [number, number] | null; voxelBox?: boolean; tags?: readonly string[] }): Promise<SessionTrace>
   /** Captures a full FeedbackPayload (canvas screenshot + pick + frozen 30 s black-box trace) and optionally POSTs it to `/api/feedback`. */
   report(message: string, options?: { category?: string; pin?: readonly [number, number] | null; screenshot?: boolean; submit?: boolean; endpoint?: string }): Promise<{ payload: FeedbackPayload; sent: boolean; id?: string; error?: string }>
+  /** Submits an already-captured FeedbackPayload through the recorder's configured endpoint and logs the `feedback` event (#394). */
+  submitFeedback(payload: FeedbackPayload, endpoint?: string): Promise<{ sent: boolean; id?: string; error?: string }>
   /** Flushes the current session summary & trace to `/api/session`. */
   flush(reason?: string, beacon?: boolean): Promise<boolean>
   /** Concise health summary for playtests and dashboards. */
@@ -2116,6 +2120,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const self: Recorder = {
     sessionId,
+    get endpointBase() { return deps.endpointBase },
     get anomalies() { return anomalies },
     get events() { return events },
     get keyframes() { return keyframes },
@@ -2558,6 +2563,20 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
     },
 
+    async submitFeedback(payload, explicitEndpoint) {
+      pushEvent('feedback', { message: payload.feedback.message.slice(0, 140), category: payload.feedback.category })
+      const endpoint = explicitEndpoint ?? (deps.endpointBase !== null ? `${deps.endpointBase}/api/feedback` : null)
+      if (!endpoint) return { sent: false, error: 'no feedback endpoint configured' }
+      try {
+        const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+        if (!res.ok) return { sent: false, error: `server answered ${res.status}` }
+        const body = await res.json().catch(() => ({})) as { id?: string }
+        return { sent: true, id: body.id }
+      } catch (e) {
+        return { sent: false, error: e instanceof Error ? e.message : String(e) }
+      }
+    },
+
     async report(message, options = {}) {
       const wantShot = options.screenshot !== false
       const [trace, shot] = await Promise.all([
@@ -2574,17 +2593,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         },
         screenshot: shot,
       }
-      pushEvent('feedback', { message: payload.feedback.message.slice(0, 140), category: payload.feedback.category })
-      const endpoint = options.endpoint ?? (deps.endpointBase !== null ? `${deps.endpointBase}/api/feedback` : null)
-      if (options.submit === false || !endpoint) return { payload, sent: false }
-      try {
-        const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
-        if (!res.ok) return { payload, sent: false, error: `server answered ${res.status}` }
-        const body = await res.json().catch(() => ({})) as { id?: string }
-        return { payload, sent: true, id: body.id }
-      } catch (e) {
-        return { payload, sent: false, error: e instanceof Error ? e.message : String(e) }
-      }
+      if (options.submit === false) return { payload, sent: false }
+      const res = await self.submitFeedback(payload, options.endpoint)
+      return { payload, ...res }
     },
 
     async flush(reason = 'manual', beacon = false) {

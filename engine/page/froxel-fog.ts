@@ -146,7 +146,7 @@ struct InjectUniforms {
   temporal: vec4f,
   // 14: prevNearDist, prevMaxDist, prevInvLog2Ratio, frameIndex
   prevDepth: vec4f,
-  // 15: lightCount (f32), pad, pad, pad
+  // 15: lightCount (f32), noise origin xyz ((eye - wind * time) * noiseScale, from f64)
   counts: vec4f,
   // 16..19: camera-relative world -> previous clip space
   prevRelViewProj: mat4x4f,
@@ -229,11 +229,11 @@ fn valueNoise3(p: vec3f) -> f32 {
   return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
 }
 
-fn fbm3(worldPos: vec3f, nearDetail: bool) -> f32 {
-  // Wrap large SF coordinates cleanly before scaling so float32 noise stays crisp everywhere.
-  let wrapped = worldPos - floor(worldPos * (1.0 / 65536.0)) * 65536.0;
-  let drift = u.windScale.xyz * u.upTime.w;
-  let q = (wrapped - drift) * u.windScale.w;
+fn fbm3(relPos: vec3f, nearDetail: bool) -> f32 {
+  // The noise's own coordinates: where the eye is in them (counts.yzw, (eye - wind * time) * noiseScale, worked out in
+  // f64 on the CPU) plus the eye-relative offset. Nothing wraps, so the wisps are a function of the world position
+  // alone, with no seam anywhere (#407: wrapping the eye every 65,536 cells made a wall at x = 524,288).
+  let q = u.counts.yzw + relPos * u.windScale.w;
   if (nearDetail) {
     var acc = valueNoise3(q) * 0.57;
     acc += valueNoise3(q * 2.07 + vec3f(13.7, 5.3, 9.1)) * 0.29;
@@ -286,7 +286,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       let invFalloff = u.heightFog.w;
       var wisp = 0.5;
       if (noiseAmt > 0.001) {
-        wisp = fbm3(worldPos, gid.z < 28u);
+        wisp = fbm3(relPos, gid.z < 28u);
       }
       // Wavy marine-layer ceiling modulated by Pacific-drifted FBM.
       let topMod = yTop + (wisp - 0.5) * noiseAmt * 260.0;
@@ -1313,7 +1313,12 @@ export async function createFroxelFog(
       injectF32[48] = ambGround[0]; injectF32[49] = ambGround[1]; injectF32[50] = ambGround[2]; injectF32[51] = params.sunShadowBias ?? 0.002
       injectF32[52] = temporalAlpha; injectF32[53] = jitterPhase; injectF32[54] = useHistory ? 1 : 0; injectF32[55] = temporalJitter ? 1 : 0
       injectF32[56] = prevNearDist; injectF32[57] = prevMaxDist; injectF32[58] = prevInvLog2Ratio; injectF32[59] = frame
-      injectF32[60] = count; injectF32[61] = 0; injectF32[62] = 0; injectF32[63] = 0
+      // Where the eye is in the noise's coordinates, in f64: the eye can be 664,000 cells out and the drift grows with
+      // time, so neither is left to the shader's f32.
+      injectF32[60] = count
+      injectF32[61] = (ex - wind[0] * time) * noiseScale
+      injectF32[62] = (ey - wind[1] * time) * noiseScale
+      injectF32[63] = (ez - wind[2] * time) * noiseScale
 
       if (useHistory) {
         writePrevRelViewProj(
