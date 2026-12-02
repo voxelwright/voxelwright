@@ -23,7 +23,7 @@ try {
     // Capture the exact GPU uniform writes from main.ts / march.ts / froxel-fog.ts without
     // adding test-only hooks to engine/page.
     const labels = new WeakMap()
-    const cap = { globals: null, shadeExtra: null, froxel: null, froxelWrites: 0, globalsWrites: 0 }
+    const cap = { globals: null, shadeExtra: null, froxel: null, crumbs: null, froxelWrites: 0, globalsWrites: 0 }
     globalThis.__gpuCap = cap
     const origCreate = GPUDevice.prototype.createBuffer
     GPUDevice.prototype.createBuffer = function (desc) {
@@ -35,7 +35,7 @@ try {
     GPUQueue.prototype.writeBuffer = function (buffer, bufferOffset, data, dataOffset, size) {
       const lbl = labels.get(buffer)
       const isGlobals = bufferOffset === 0 && globalThis.engine?.march?.globals === buffer
-      if (isGlobals || lbl === 'march-shade-extra' || lbl === 'froxel-inject-u') {
+      if (isGlobals || lbl === 'march-shade-extra' || lbl === 'froxel-inject-u' || lbl === 'crumbs uniforms') {
         const isAb = data instanceof ArrayBuffer
         const ab = isAb ? data : data.buffer
         const elem = isAb ? 1 : (data.BYTES_PER_ELEMENT || 1)
@@ -46,6 +46,7 @@ try {
         if (isGlobals) { cap.globals = copy; cap.globalsWrites++ }
         else if (lbl === 'march-shade-extra') cap.shadeExtra = copy
         else if (lbl === 'froxel-inject-u') { cap.froxel = copy; cap.froxelWrites++ }
+        else if (lbl === 'crumbs uniforms') cap.crumbs = copy
       }
       return origWrite.call(this, buffer, bufferOffset, data, dataOffset, size)
     }
@@ -184,16 +185,20 @@ try {
   })
   await waitFrames(3)
 
-  const sunsetHours = [17.5, 17.7, 17.85, 17.95, 18.0, 18.05, 18.1, 18.2, 18.4, 18.5]
+  const sunsetHours = [17.5, 17.7, 17.85, 17.95, 18.0, 18.05, 18.1, 18.2, 18.4, 18.43, 18.46, 18.5, 18.55, 18.6, 18.65, 18.7, 18.75, 18.8, 19.0]
   const sunsetSamples = await page.evaluate(async (hours) => {
     const e = globalThis.engine
     const wait = (n) => new Promise((r) => { let k = n; const f = () => (--k <= 0 ? r() : requestAnimationFrame(f)); requestAnimationFrame(f) })
     const out = []
     for (const h of hours) {
       e.hour = h
+      if (h === 17.5 || h === 18.05) {
+        e.debris.burst([e.pose.x * 10 - 20, e.pose.y * 10, e.pose.z * 10 - 20], 2, 4, [0.5, 0.5, 0.5], 0.5)
+      }
       await wait(2)
       const g = globalThis.__gpuCap.globals
       const se = globalThis.__gpuCap.shadeExtra
+      const cr = globalThis.__gpuCap.crumbs
       const lb = g.length - 184
       out.push({
         hour: h,
@@ -203,17 +208,22 @@ try {
         rawSun: [se[32], se[33], se[34]],
         lightSun: [g[lb], g[lb + 1], g[lb + 2], g[lb + 3]],
         moonDisc: e.march.moon.disc,
+        moonVis: se[27],
+        crumbsDirect: cr ? cr[11] : null,
       })
     }
     return out
   }, sunsetHours)
 
   for (const s of sunsetSamples) {
-    console.log(`  h=${s.hour.toFixed(2)}: rawSun.y=${s.rawSun[1].toFixed(4)}, sun.y=${s.sun[1].toFixed(4)}, day=${s.day.toFixed(3)}, lightSun.rgb=[${s.lightSun.slice(0, 3).map((v) => v.toFixed(3)).join(', ')}] (luma=${luma(s.lightSun).toFixed(4)}), a=${s.lightSun[3].toFixed(3)}`)
+    console.log(`  h=${s.hour.toFixed(2)}: rawSun.y=${s.rawSun[1].toFixed(4)}, sun.y=${s.sun[1].toFixed(4)}, day=${s.day.toFixed(3)}, lightSun.rgb=[${s.lightSun.slice(0, 3).map((v) => v.toFixed(3)).join(', ')}] (luma=${luma(s.lightSun).toFixed(4)}), a=${s.lightSun[3].toFixed(3)}, moonVis=${s.moonVis.toFixed(3)}`)
   }
 
   const highSun = sunsetSamples.find((s) => s.hour === 17.5)
   const atHorizon = sunsetSamples.find((s) => s.hour === 18.0)
+  const justBelow = sunsetSamples.find((s) => s.hour === 18.05)
+  const nightStart = sunsetSamples.find((s) => s.hour === 18.43)
+  const fullNight = sunsetSamples.find((s) => s.hour === 19.0)
   const belowHorizon = sunsetSamples.filter((s) => s.rawSun[1] <= 0.001)
   const maxSunAlphaAtOrBelow = Math.max(...belowHorizon.map((s) => s.lightSun[3]))
   // Direct light coming from the held low-sun direction (sun.y < 0.2, as opposed to the moon at sun.y ~= 0.7) while rawSun.y <= 0:
@@ -230,8 +240,14 @@ try {
   check(horizonLuma < 0.02, `at horizon (h=18.0, rawSun.y=${atHorizon.rawSun[1].toFixed(4)}) march lightSun luma is ~0 (got ${horizonLuma.toFixed(4)})`)
   // The moon's disc is drawn along the march's one light direction, which is the held sun while any day is left:
   // no disc until the day is gone, or a moon hangs where the sun set (Neon review of #514).
-  const discInDay = sunsetSamples.filter((s) => s.day > 0 && s.moonDisc >= 0)
+  const discInDay = sunsetSamples.filter((s) => s.day > 0 && (s.moonDisc >= 0 || s.moonVis > 0))
   check(discInDay.length === 0, `no moon disc while any day is left (${discInDay.length} twilight samples drew one${discInDay.length ? ': h=' + discInDay.map((s) => s.hour).join(',') : ''})`)
+  let maxMoonStep = 0
+  for (let i = 1; i < sunsetSamples.length; i++) {
+    maxMoonStep = Math.max(maxMoonStep, Math.abs(sunsetSamples[i].moonVis - sunsetSamples[i - 1].moonVis))
+  }
+  check(nightStart.moonVis < 0.05 && fullNight.moonVis >= 0.99 && maxMoonStep < 0.35, `moon disc/glint fade smoothly after day hits 0 (h=18.43 moonVis=${nightStart.moonVis.toFixed(3)}, h=19.0 moonVis=${fullNight.moonVis.toFixed(3)}, max step=${maxMoonStep.toFixed(3)})`)
+  check(highSun.crumbsDirect !== null && highSun.crumbsDirect > 0.9 && justBelow.crumbsDirect !== null && justBelow.crumbsDirect <= 0.01, `crumbs direct sun fades to 0 after sunset (h=17.5 direct=${highSun.crumbsDirect}, h=18.05 direct=${justBelow.crumbsDirect})`)
   check(maxHeldSunLuma < 0.02, `held sun direction casts no direct light once rawSun.y <= 0 (max luma from held direction=${maxHeldSunLuma.toFixed(4)})`)
 
   if (framesDir) {

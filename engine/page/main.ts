@@ -783,6 +783,13 @@ async function main() {
   }
   /** How much of the sun's own light is left as it nears the horizon: the march holds its direction at y >= 0.06 (#407). */
   const directOf = (y: number) => { const t = Math.max(0, Math.min(1, y / 0.06)); return t * t * (3 - 2 * t) }
+  /** Moon state for twilight and night: no disc or light while any day is left, fading in smoothly over rawSun.y -0.10..-0.18 (#407). */
+  const moonFor = (day: number, rawSunY: number, moon: Moon = WHOLE_MOON): Moon => {
+    const nightT = Math.max(0, Math.min(1, (-rawSunY - 0.1) / 0.08))
+    const moonFade = day > 0 ? 0 : nightT * nightT * (3 - 2 * nightT)
+    if (day > 0 || moonFade === 0) return { sun: moon.sun, disc: -1, light: 0, fade: 0 }
+    return moonFade < 1 ? { sun: moon.sun, disc: moon.disc, light: moon.light * moonFade, fade: moonFade } : moon
+  }
   /** Where the light comes from at an hour, how much of the day it is and how low the sun: null is the sun where it always stood. */
   const sunOf = (h: number | null) => {
     if (h === null) {
@@ -808,9 +815,7 @@ async function main() {
     // keeps its own pace through twilight. The moon lights along the same one direction, so it has none while any of
     // the day is left, and comes in once the day is gone (rawSun.y -0.10 to -0.18).
     const direct = directOf(rs[1])
-    const nightT = Math.max(0, Math.min(1, (-rs[1] - 0.1) / 0.08))
-    const moonFade = day > 0 ? 0 : nightT * nightT * (3 - 2 * nightT)
-    const effMoon: Moon = day > 0 ? { sun: moon.sun, disc: -1, light: 0 } : moonFade < 1 ? { sun: moon.sun, disc: moon.disc, light: moon.light * moonFade } : moon
+    const effMoon = moonFor(day, rs[1], moon)
     shown = { sun, rawSun: rs, day, low, direct }
     march.light(sun, day, low, direct)
     march.moon = effMoon
@@ -818,7 +823,7 @@ async function main() {
     const noon = day * (1 - low)
     grade = own ?? [1.25 - 0.2 * noon, 0.35 - 0.1 * noon]
     smoke.light(sun, day)
-    debris.light(sun, day)
+    debris.light(sun, day, direct)
     water.light(sun, day)
     carWheels.light(sun, day)
     grass?.light(sun, day)
@@ -4707,7 +4712,7 @@ async function main() {
     marcher: async (w) => { const m = await marcher(device, gpu.sceneFormat, w, true); w.onFine = () => void m.reshade((wgsl) => wgsl); return m },
     people: (m) => people(device, gpu.sceneFormat, m),
     residents: (look, taken) => query.get('people') === '0' ? () => [] : townsfolk(core, () => look()?.hour ?? 11, () => look()?.rain ?? 0, () => folkClock.now(), [], taken),
-    light: (m, l) => { const s = sunOf(l?.hour !== undefined ? l.hour : ownLook.hour); m.light(s.sun, s.day, s.low, directOf(s.rawSun[1])) },
+    light: (m, l) => { const s = sunOf(l?.hour !== undefined ? l.hour : ownLook.hour); m.light(s.sun, s.day, s.low, directOf(s.rawSun[1])); m.moon = moonFor(s.day, s.rawSun[1]) },
     pause: (on) => { paused = on },
     feet: () => me.feet,
     riding: (to) => { if (to) me.view = to; return me.view },

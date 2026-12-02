@@ -937,7 +937,13 @@ export interface Marcher {
   moon: Moon
 }
 
-export interface Moon { readonly sun: readonly [number, number, number]; readonly disc: -1 | 0 | 1; readonly light: number }
+export interface Moon {
+  readonly sun: readonly [number, number, number]
+  readonly disc: -1 | 0 | 1
+  readonly light: number
+  /** Visibility of the moon disc and water glint (0..1, default 1); fades in once day reaches 0 (#407). */
+  readonly fade?: number
+}
 export const WHOLE_MOON: Moon = { sun: [0, -1, 0], disc: 0, light: 1 }
 export interface Beacon { at: readonly [number, number, number]; night: readonly number[]; /** How far from its middle it reaches, m. */ reach: number }
 export interface Air { haze: number; clouds: number; sky?: { zenith: readonly [number, number, number]; horizon: readonly [number, number, number] } }
@@ -1834,7 +1840,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set detail(v: number) { detail = v },
     get day() { return day },
     get moon() { return moon },
-    set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
+    set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || (m.fade ?? 1) !== (moon.fade ?? 1) || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
     light(sun, isDay, isLow, isDirect = 1) {
       sunMaps.turn(sun); day = isDay; low = isLow; direct = isDirect; colours()
       if (lightsNow() > 0) {
@@ -2178,7 +2184,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       shadeExtraBuf[24] = aoW
       shadeExtraBuf[25] = aoH
       shadeExtraBuf[26] = runGtao ? 1 : 0
-      shadeExtraBuf[27] = 0
+      shadeExtraBuf[27] = moon.disc < 0 ? 0 : (moon.fade ?? 1)
       // Atmosphere, volumetric clouds, dynamic shadows, cluster shading & anchor metadata (floats 28..43).
       const physSun = extra?.skySunDir ?? sunMaps.s
       const skyLutBlend = !isReadback && extSkyLut ? Math.max(0, Math.min(1, extra?.skyLutBlend ?? 0)) : 0
