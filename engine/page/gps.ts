@@ -89,7 +89,7 @@ export function describeSpot(map: MapData, x: number, z: number): string {
   // Check nearby landmarks first (within 65 m).
   let bestPlace: string | null = null, bestD2 = 65 * 65
   for (const p of map.places) {
-    if (p.kind === 'hood') continue
+    if (!p.featured) continue
     const d2 = (p.x - x) ** 2 + (p.z - z) ** 2
     if (d2 < bestD2) { bestD2 = d2; bestPlace = p.name }
   }
@@ -99,6 +99,7 @@ export function describeSpot(map: MapData, x: number, z: number): string {
   // Fallback to nearest neighborhood if within 500 m.
   let hood: string | null = null, hd2 = 500 * 500
   for (const p of map.places) {
+    if (p.kind !== 'hood') continue
     const d2 = (p.x - x) ** 2 + (p.z - z) ** 2
     if (d2 < hd2) { hd2 = d2; hood = p.name }
   }

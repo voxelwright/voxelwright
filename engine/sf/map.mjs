@@ -45,7 +45,7 @@ const PLACES = [
   ['Coit Tower', 37.80241, -122.40582, 'landmark'],
   ['Lombard Street', 37.80214, -122.41874, 'landmark'],
   ['Pier 39', 37.80867, -122.40982, 'landmark'],
-  ...ROBOTAXI_SERVICES.map((s) => [s.station.name, s.station.lat, s.station.lon, 'landmark']),
+  ...ROBOTAXI_SERVICES.map((s) => [s.station.name, s.station.lat, s.station.lon, 'landmark', false]),
   ['Golden Gate Bridge', 37.8078, -122.4748, 'landmark'],
   ['Fort Point', 37.8101, -122.4765, 'landmark'],
   ['Palace of Fine Arts', 37.8029, -122.4484, 'landmark'],
@@ -503,13 +503,13 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
     const ll = HERO_SHORE[h.name] ?? h.at
     const [hx, hz] = place(ll[0], ll[1])
     if (hx >= x0 && hx <= x1 && hz >= z0 && hz <= z1 && hasSquare(hx, hz)) {
-      landmarks.push({ name: h.name, x: hx, z: hz, kind: 'landmark' })
+      landmarks.push({ name: h.name, x: hx, z: hz, kind: 'landmark', featured: true })
     }
   }
-  for (const [name, lat, lon, kind] of PLACES) {
+  for (const [name, lat, lon, kind, featured = kind === 'landmark' || kind === 'park'] of PLACES) {
     const [px, pz] = place(lat, lon)
     if (px >= x0 && px <= x1 && pz >= z0 && pz <= z1 && hasSquare(px, pz)) {
-      if (!landmarks.some((l) => l.name === name)) landmarks.push({ name, x: px, z: pz, kind })
+      if (!landmarks.some((l) => l.name === name)) landmarks.push({ name, x: px, z: pz, kind, featured })
     }
   }
   for (const ep of extraPlaces ?? []) {
@@ -517,7 +517,7 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
     if (ep.x < x0 || ep.x > x1 || ep.z < z0 || ep.z > z1 || !hasSquare(ep.x, ep.z)) continue
     const lower = ep.name.toLowerCase()
     if (!landmarks.some((l) => l.name.toLowerCase() === lower && Math.hypot(l.x - ep.x, l.z - ep.z) < 4000)) {
-      const k = ep.kind === 'park' || ep.kind === 'hood' || ep.kind === 'hospital' ? ep.kind : 'landmark'
+      const k = ep.kind === 'park' || ep.kind === 'hood' || ep.kind === 'hospital' || ep.kind === 'shop' ? ep.kind : 'landmark'
       landmarks.push({ name: ep.name, x: ep.x, z: ep.z, kind: k })
     }
   }

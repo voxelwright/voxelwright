@@ -262,9 +262,6 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   const openPicker = () => {
     if (state !== 'idle' || o.first.engaged) return
-    if ((document.activeElement as HTMLElement | null)?.dataset?.board === board.id) {
-      ;(document.activeElement as HTMLElement).blur()
-    }
     if (!o.map) {
       void enter()
       return

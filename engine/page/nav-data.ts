@@ -7,7 +7,9 @@ export interface MapPlace {
   /** World metres (x east, z south). */
   x: number
   z: number
-  kind: 'landmark' | 'hood' | 'park' | 'hospital'
+  kind: 'landmark' | 'hood' | 'park' | 'hospital' | 'shop'
+  /** A landmark or major park shown in the default map view. */
+  featured: boolean
 }
 
 export interface MapData {
@@ -187,8 +189,8 @@ export function parseMap(buf: ArrayBuffer, title = 'San Francisco'): MapData | n
   let places: MapPlace[] = []
   if (landmarksBytes > 0) {
     try {
-      const raw = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, off, landmarksBytes))) as { name: string; x: number; z: number; kind: MapPlace['kind'] }[]
-      places = raw.map((p) => ({ name: p.name, x: p.x * 0.1, z: p.z * 0.1, kind: p.kind }))
+      const raw = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, off, landmarksBytes))) as (Omit<MapPlace, 'featured'> & { featured?: boolean })[]
+      places = raw.map((p) => ({ name: p.name, x: p.x * 0.1, z: p.z * 0.1, kind: p.kind, featured: p.featured === true }))
     } catch { /* ignore */ }
   }
   const idx = buildIndices(x0, z0, spanX, spanZ, nNodes, nodes, nEdges, edgeA, edgeB, edgeFlags)
@@ -328,8 +330,8 @@ export function buildTownMap(
   const edgeName = Uint16Array.from(eN), edgeFlags = Uint8Array.from(eF)
   const idx = buildIndices(x0, z0, spanX, spanZ, nNodes, nodes, edgeA.length, edgeA, edgeB, edgeFlags)
   const places: MapPlace[] = [
-    { name: 'Start Street', x: 70, z: 407, kind: 'landmark' },
-    { name: 'Works Yard', x: 64, z: 440, kind: 'landmark' },
+    { name: 'Start Street', x: 70, z: 407, kind: 'landmark', featured: true },
+    { name: 'Works Yard', x: 64, z: 440, kind: 'landmark', featured: true },
   ]
   return {
     x0, z0, spanX, spanZ, rw, rh, raster,
