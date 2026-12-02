@@ -1004,6 +1004,9 @@ export interface Marcher {
   panes(size: readonly [number, number]): GPUTextureView
   /** Analytic screen-space motion vectors (rg16float: prevUV - curUV, active sub-rect to.size inside allocSize). */
   readonly velocityView: GPUTextureView
+  /** The last frame's motion vectors if they are the size of a target allocated at `size` (to.allocSize), else null: for
+   * a pass that draws into the same picture and tells TAA where it has no history (water.ts, #407). */
+  velocityFor(size: readonly [number, number]): GPUTextureView | null
   /** World-space surface normals (rgba16float: xyz normal, w roughness; 0 on sky). */
   readonly visNormalView: GPUTextureView
   /** Primary geometry visibility buffer 0 (rgba32uint: cell xyz, packed kind/level/face/flags w). */
@@ -2135,6 +2138,7 @@ fn neonFace(idx: u32) -> vec3f {
     get localLights() { return localLights },
     panes: panesView,
     get velocityView() { return lastAux.velocityView },
+    velocityFor(size) { return lastAux.velocity.width === size[0] && lastAux.velocity.height === size[1] ? lastAux.velocityView : null },
     get visNormalView() { return lastAux.visNormalView },
     get vis0View() { return vis0View },
     get vis1View() { return vis1View },
