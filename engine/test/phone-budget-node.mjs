@@ -425,7 +425,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
     looks: [{ size: [16, 16, 16], per: 4, low: [0, 0, 0], palette: [0, 12], runs: oneCellRuns }],
     variants: [{ name: 'blue', body: [0, 12], looks: [[0, 12]] }],
   }
-  const sqA = { walk: [], roads: [], park: [ax1, az1, 0, 1, ax2, az2, 0, 1], rail: [], heads: [] }
+  const sqA = { walk: [], roads: [[9001, 1, 2, 1, 0x30, [], 0, 5200, 5400, 5800, 5400]], park: [ax1, az1, 0, 1, ax2, az2, 0, 1], rail: [], heads: [] }
   const sqB = { walk: [], roads: [], park: [bx1, bz1, 0, 1], rail: [], heads: [] }
   const lifeIndex = { life: { '500_4249': { path: '500_4249.json' }, '502_4249': { path: '502_4249.json' } } }
   const carsIndex = { cars: [{ id: 'sedan', kind: 'car' }] }
@@ -518,6 +518,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
     const eyeRef = [ax1, 20, az1]
     const feetRef = [ax1, 0, az1]
     const makeView = (e) => ({ eye: e, forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.6, aspect: 1 })
+    const shocks = []
     const st = street({
       life: new URL('http://local.test/life/'),
       cars: new URL('http://local.test/cars/'),
@@ -525,7 +526,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
       hour: () => 12,
       rain: () => 0,
       clock: () => 0,
-      shocks: [],
+      shocks,
       bodies: () => [],
       feet: () => feetRef,
       pieces,
@@ -563,13 +564,27 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
       const keptCar = await fakeAlive.spawn({ name: 'kept saloon', size: [44, 16, 20], low: [ax2 - 22, 0, az2 - 10], motor: testCarModel.motor, cells: new Int32Array(0) })
       thingPos.set(keptCar.id, [ax2, 0, az2])
 
+      // Blast the road in sqA so blockedRoads and craters are populated, then verify evictFarSquares clears both (#379).
+      shocks.push({ at: [5500, 0, 5400], radius: 30, time: 0 })
+      for (let i = 0; i < 36; i++) st.frame(0.05, makeView(eyeRef))
+      const beforeEvictCnt = st.count(makeView(eyeRef))
+      check(
+        beforeEvictCnt.blockedRoads >= 1 && beforeEvictCnt.craters >= 1,
+        `N-S2 setup: blast on sqA road registers blockedRoads & craters (blocked=${beforeEvictCnt.blockedRoads}, craters=${beforeEvictCnt.craters})`,
+      )
+
       // Move 2 km east to sqB: triggers real evictFarSquares of sqA (`500_4249`)!
       thingPos.set(car1Living.id, [bx1, 0, bz1])
       eyeRef[0] = bx1; eyeRef[2] = bz1
       feetRef[0] = bx1; feetRef[2] = bz1
       await tick(12, 12)
+      const afterEvictCnt = st.count(makeView(eyeRef))
       check(st.debug.heldSquares.includes('502_4249') && !st.debug.heldSquares.includes('500_4249'),
         `N-S2 real eviction: driving 2 km east evicted sqA and loaded sqB (held=${JSON.stringify(st.debug.heldSquares)})`)
+      check(
+        afterEvictCnt.blockedRoads === 0 && afterEvictCnt.craters === 0,
+        `N-S2 eviction cleanup (#379): evicting sqA cleared its blockedRoads & craters (blocked=${afterEvictCnt.blockedRoads}, craters=${afterEvictCnt.craters})`,
+      )
 
       // Now dismount car1 at sqB and drive/move 2 km BACK to sqA (ax1, az1)!
       fakeAlive.mount(null)

@@ -23,7 +23,7 @@ import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Born } from './told.ts'
 import { chance, type Shock } from './residents.ts'
-import { createWalkGraph, DEFAULT_RING_CAPS, hourly, REACH, RING2_RADIUS, RING3_RADIUS, type LodStats, type WalkGraph } from '../sf-walks.mjs'
+import { buildSignalAxes, createWalkGraph, cycleAt, DEFAULT_RING_CAPS, hourly, lightFor, phaseOf, phaseTiming, REACH, RING2_RADIUS, RING3_RADIUS, type LodStats, type WalkGraph } from '../sf-walks.mjs'
 import { NAMED as NAMED_MOVES } from './moves.ts'
 import { unrun } from './runs.ts'
 import { POLISHED } from './spells.ts'
@@ -113,6 +113,12 @@ interface Car {
   piece: Piece | null; shown: string
   // Driving: the road, its lane, how far along, the road before (for the corner) and the one after.
   road?: Road; prev?: Road | null; next?: Road | null; lane?: number; s?: number; hold?: number | null; stuck?: number; queued?: boolean
+  /** Accumulated seconds stopped (v < 2) while holding an unsignalled junction > 40 cells back (#379). */
+  holdStall?: number
+  /** Marked to retire out of view rather than popping out onscreen (#379). */
+  retiring?: boolean
+  /** Active smooth visible U-turn interpolation (`from` -> `to` over `dur` seconds) so cars never flip 180° in one frame (#379). */
+  uturn?: { fromX: number; fromZ: number; fromHeading: number; toX: number; toZ: number; toHeading: number; t: number; dur: number }
   /** Accumulated seconds this stopped/slow vehicle has remained in OBB overlap with another vehicle (independent of `queued`). */
   overlapTime?: number
   /** The junction it last came to a stop at (a stop sign's), and how long it has waited on a control (lights, a sign, its turn). */
@@ -284,8 +290,8 @@ export function stepDeepensOverlap(
  * so diagonal intersections (like Columbus Ave) never drive through turning cross-traffic.
  */
 export function trafficObstacleGap(
-  c: { x: number; y?: number; z: number; hx: number; hz: number; halfL: number; halfW: number; v: number; id: number },
-  ob: { x: number; y?: number; z: number; hx: number; hz: number; long: number; wide: number; v: number; id?: number; alive?: boolean },
+  c: { x: number; y?: number; z: number; hx: number; hz: number; halfL: number; halfW: number; v: number; id: number; offLane?: boolean },
+  ob: { x: number; y?: number; z: number; hx: number; hz: number; long: number; wide: number; v: number; id?: number; alive?: boolean; offLane?: boolean },
 ): number {
   if (c.y !== undefined && ob.y !== undefined && Math.abs(c.y - ob.y) > 25) return Infinity
   const dx = ob.x - c.x, dz = ob.z - c.z
@@ -295,13 +301,13 @@ export function trafficObstacleGap(
     return near > 0 && near <= 400 ? near - c.halfL : Infinity
   }
   const dot = ob.hx * c.hx + ob.hz * c.hz
-  // Ignore moving oncoming AI traffic in the opposite lane, but ALWAYS swept-path check stationary or living/player
-  // vehicles even when facing opposite (dot < -0.82), so traffic stops for crashed/wrong-way cars blocking its lane.
-  if (ob.long > 3 && dot < -0.82 && !ob.alive && ob.v >= 2) return Infinity
+  // Ignore moving oncoming AI traffic staying in its own opposite lane, but ALWAYS swept-path check stationary,
+  // living/player, or off-lane/overtaking vehicles even when facing opposite (dot < -0.82, #379).
+  if (ob.long > 3 && dot < -0.82 && !ob.alive && !ob.offLane && !c.offLane && ob.v >= 2) return Infinity
   if (ob.long > 3 && dot < -0.25) {
     const near = sweptPathNear(c.x, c.z, c.hx, c.hz, c.halfW + 1, ob)
     if (near <= 0 || near > 300) return Infinity
-    if (ob.id !== undefined && c.v < 2 && ob.v < 2 && c.id < ob.id && near > c.halfL - 4) return Infinity
+    if (dot >= -0.82 && ob.id !== undefined && c.v < 2 && ob.v < 2 && c.id < ob.id && near > c.halfL - 4) return Infinity
     return near - c.halfL
   }
   const ahead = dx * c.hx + dz * c.hz, across = Math.abs(dx * c.hz - dz * c.hx)
@@ -1045,18 +1051,30 @@ export function street(o: {
     for (const name of drop) {
       const rec = squareRecords.get(name)
       if (!rec) continue
+      const [sx0, sz0, sx1, sz1] = squareOf(name)
       squareRecords.delete(name)
       squares.delete(name)
       walkGraph.removeSquare(name)
       const dropRoads = new Set(rec.roadList)
       for (const road of rec.roadList) {
         if (roads.get(road.key) === road) roads.delete(road.key)
+        blockedRoads.delete(road.key)
         const rf = roadsFrom.get(road.a)
         if (rf) { let w = 0; for (let i = 0; i < rf.length; i++) if (!dropRoads.has(rf[i])) rf[w++] = rf[i]; if (w === 0) roadsFrom.delete(road.a); else rf.length = w }
         const rt = roadsTo.get(road.b)
         if (rt) { let w = 0; for (let i = 0; i < rt.length; i++) if (!dropRoads.has(rt[i])) rt[w++] = rt[i]; if (w === 0) roadsTo.delete(road.b); else rt.length = w }
         if (!roadsFrom.has(road.a) && !roadsTo.has(road.a)) ways.delete(road.a)
         if (!roadsFrom.has(road.b) && !roadsTo.has(road.b)) ways.delete(road.b)
+      }
+      // Drop craters belonging to the evicted square so reloaded roads never keep phantom obstacles (#379).
+      if (craters.length) {
+        let cw = 0
+        for (let i = 0; i < craters.length; i++) {
+          const cr = craters[i]
+          if (cr.x >= sx0 && cr.x <= sx1 && cr.z >= sz0 && cr.z <= sz1) continue
+          craters[cw++] = cr
+        }
+        craters.length = cw
       }
       for (const k of rec.roadGridKeys) {
         const list = roadGrid.get(k)
@@ -1116,6 +1134,7 @@ export function street(o: {
         freeHeads.push(idx)
       }
       junctions.clear(); timetables.clear(); cableBases.clear()
+      detourCache.map.clear(); activeCongested.clear(); activeBlockedSig = ''
       awningCache.clear(); pedNearMissCool.clear()
       trimFaces()
       // Trim idle decoded fine car arrays during driving so WeakMap-shadowed car looks don't accumulate (#255).
@@ -3719,7 +3738,7 @@ export function street(o: {
   const limit = (r: Road) => (r.highway === 'motorway' ? 240 : r.highway === 'motorway_link' ? 140 : r.flags & 4 ? SLOW : r.lanes >= 2 ? FAST : ORDINARY)
   /** Whether a junction asks everyone to take a turn: three ways or more meet there. */
   /** A junction as its approaches say: three neighbours or more (two through-ways crossing share one way id each way). */
-  interface Junction { x: number; z: number; ax: number; az: number; offset: number; lights: boolean; stops: boolean; allway: boolean; size: number }
+  interface Junction { x: number; z: number; ax: number; az: number; axes: [number, number][]; phases: number; offset: number; lights: boolean; stops: boolean; allway: boolean; size: number }
   const junctions = new Map<number, Junction>()
   const junctionOf = (node: number): Junction => {
     let j = junctions.get(node)
@@ -3727,25 +3746,21 @@ export function street(o: {
     const ins = roadsTo.get(node) ?? [], outs = roadsFrom.get(node) ?? [], near = new Set<number>()
     for (const r of ins) near.add(r.a)
     for (const r of outs) near.add(r.b)
-    // The main axis: the way in of the highest class (the longest of those), as a direction; its lights go green first.
+    // Shared conflict-free 2- or 3-phase signal axes (identical to sf-walks.mjs, #379).
     const main = [...ins].sort((a, b) => b.cls - a.cls || b.len - a.len || a.way - b.way || a.a - b.a)[0]
-    let ax = 1, az = 0, x = 0, z = 0
-    if (main) { along(main.p, main.cum, main.len, P); ax = P.tx; az = P.tz; x = P.x; z = P.z }
-    j = { x, z, ax, az, offset: chance(idSeed(node), 11) * CYCLE, lights: ins.some((r) => r.ctl >= 2), stops: ins.some((r) => r.ctl === 1), allway: ins.length > 0 && ins.every((r) => r.ctl === 1), size: near.size }
+    const approaches = ins.map((r) => {
+      along(r.p, r.cum, r.len, P)
+      return { cls: r.cls, len: r.len, way: r.way, a: r.a, tx: P.tx, tz: P.tz }
+    })
+    const axes = buildSignalAxes(approaches)
+    let x = 0, z = 0
+    if (main) { along(main.p, main.cum, main.len, P); x = P.x; z = P.z }
+    j = { x, z, ax: axes[0][0], az: axes[0][1], axes, phases: Math.max(2, axes.length), offset: chance(idSeed(node), 11) * CYCLE, lights: ins.some((r) => r.ctl >= 2), stops: ins.some((r) => r.ctl === 1), allway: ins.length > 0 && ins.every((r) => r.ctl === 1), size: near.size }
     // (Cached only once its squares are in: a junction on a seam is asked again when the next square comes.)
     if (squares.size && [...squares.values()].every((v) => v !== 'asked')) junctions.set(node, j)
     return j
   }
   const busyJunction = (node: number) => junctionOf(node).size >= 3
-  /** Which of a junction's two phases a way belongs to: the main axis's (0), or across it (1). */
-  const phaseOf = (j: Junction, dx: number, dz: number) => (Math.abs(dx * j.ax + dz * j.az) >= Math.SQRT1_2 ? 0 : 1)
-  /** Seconds into a junction's cycle at a moment on the clock everyone shares: lights and walking signs are a rule of the clock. */
-  const cycleAt = (j: Junction, t: number) => (((t + j.offset) % CYCLE) + CYCLE) % CYCLE
-  /** The lights for a way into a junction at a moment: green, amber or red. */
-  const lightFor = (j: Junction, dx: number, dz: number, t: number): 'green' | 'amber' | 'red' => {
-    const u = cycleAt(j, t) - phaseOf(j, dx, dz) * (CYCLE / 2)
-    return u >= 0 && u < GREEN ? 'green' : u >= GREEN && u < GREEN + AMBER ? 'amber' : 'red'
-  }
   const unseen = (x: number, z: number, view: View) => {
     const dx = x - view.eye[0], dz = z - view.eye[2], d = Math.hypot(dx, dz)
     if (d > 1500) return true
@@ -4236,9 +4251,44 @@ export function street(o: {
   }
 
   /** The things in the way of cars: other cars, people on crossings and anyone standing in a lane, living things, cable cars. */
-  const obstacles: { x: number; y?: number; z: number; long: number; wide: number; v: number; hx: number; hz: number; id?: number; car?: Car; alive?: boolean; isCrater?: boolean; isPedestrian?: boolean; stalled?: boolean }[] = []
+  const obstacles: { x: number; y?: number; z: number; long: number; wide: number; v: number; hx: number; hz: number; id?: number; car?: Car; alive?: boolean; offLane?: boolean; isCrater?: boolean; isPedestrian?: boolean; stalled?: boolean }[] = []
   const aliveBoxes: { x: number; y: number; z: number; heading: number; halfL: number; halfW: number }[] = []
-  const meCarScratch = { x: 0, y: 0, z: 0, hx: 0, hz: 0, halfL: 0, halfW: 0, v: 0, id: 0 }
+  const meCarScratch = { x: 0, y: 0, z: 0, hx: 0, hz: 0, halfL: 0, halfW: 0, v: 0, id: 0, offLane: false }
+  const isOffLane = (c: Car) => !!(c.overtake || Math.abs(c.overtakeShift ?? 0) > 4 || Math.abs(c.laneShift ?? 0) > 4)
+  /** Retires a stalled/deadlocked/stubbed car immediately when unseen or beyond retire range, or marks it `retiring` while visible so it never pops out onscreen (#379). */
+  const retireOrRemove = (c: Car, i: number, view: View, d: number): boolean => {
+    if (d > TRAFFIC_RETIRE || unseen(c.x, c.z, view)) {
+      letGo(c); hide(c); traffic.splice(i, 1); return true
+    }
+    letGo(c)
+    c.retiring = true
+    c.v = 0
+    c.stuck = 0
+    c.holdStall = 0
+    c.queued = true
+    c.wait = 'queue'
+    c.waitReason = undefined
+    c.overlapTime = 0
+    return false
+  }
+  /** Turns a car onto the reverse road: snaps only when unseen, or eases `(x, z, heading)` smoothly over 1.8 s when visible (#379). */
+  const startUTurn = (c: Car, back: Road, backLane: number, ns: number, view: View) => {
+    const fromX = c.x, fromZ = c.z, fromHeading = c.heading
+    c.prev = null; c.road = back; c.s = ns; c.v = 0; c.lane = backLane
+    c.laneShift = 0; c.overtake = undefined; c.overtakeShift = 0; c.route = undefined
+    c.next = choose(back, c.model.kind); c.stuck = 0; c.holdStall = 0; c.blockedAheadTime = 0; c.retiring = false
+    letGo(c)
+    lanePoint(back, backLane, ns, Q)
+    const toX = Q.x, toZ = Q.z, toHeading = Math.atan2(Q.tz, Q.tx)
+    if (unseen(fromX, fromZ, view) && unseen(toX, toZ, view)) {
+      c.uturn = undefined
+      pose(c)
+    } else {
+      c.uturn = { fromX, fromZ, fromHeading, toX, toZ, toHeading, t: 0, dur: 1.8 }
+      c.x = fromX; c.z = fromZ; c.heading = fromHeading
+      c.queued = true; c.wait = 'queue'
+    }
+  }
   /**
    * Whether any of an obstacle's outline lies in the path straight ahead of a vehicle at a place heading a way, a
    * path `half` wide each side of its middle line; and if so how far ahead of the vehicle's middle that part of it
@@ -4269,8 +4319,8 @@ export function street(o: {
     for (const c of traffic) {
       const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
       if (c.rtStuck) rtStuckCount++
-      const stalled = !!c.rtStuck || (c.v < 2 && !c.queued && (c.stuck ?? 0) > 1.2)
-      obstacles.push({ x: c.x, y: c.y, z: c.z, long: c.model.long / 2, wide: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id, car: c, stalled })
+      const stalled = !!c.rtStuck || !!c.retiring || (c.v < 2 && !c.queued && (c.stuck ?? 0) > 1.2)
+      obstacles.push({ x: c.x, y: c.y, z: c.z, long: c.model.long / 2, wide: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id, car: c, stalled, offLane: isOffLane(c) })
       aiObstacles.push({ x: c.x, y: c.y, z: c.z, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, hx: ch, hz: sh, id: c.id, stalled })
       // Reserve destination lane slot for cars mid-lane-change or mid-overtake so queued cars never merge into the same spot.
       if (c.road && (Math.abs(c.laneShift ?? 0) > 2 || c.overtake)) {
@@ -4347,13 +4397,40 @@ export function street(o: {
     const nearMissPeds = nearPeds.length ? pedPts.concat(nearPeds) : pedPts
 
     for (let i = traffic.length - 1; i >= 0; i--) {
-      const c = traffic[i], r = c.road!, hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+      const c = traffic[i], r = c.road!
+      if (c.retiring) {
+        const dRet = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
+        if (dRet > TRAFFIC_RETIRE || unseen(c.x, c.z, view)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+        c.v = 0; c.stuck = 0; c.queued = true; c.wait = 'queue'
+        continue
+      }
+      if (c.uturn) {
+        const u = c.uturn
+        u.t += dt
+        const f = Math.min(1, u.t / u.dur)
+        const e = f * f * (3 - 2 * f)
+        let dH = u.toHeading - u.fromHeading
+        while (dH > Math.PI) dH -= Math.PI * 2
+        while (dH < -Math.PI) dH += Math.PI * 2
+        c.x = u.fromX + (u.toX - u.fromX) * e
+        c.z = u.fromZ + (u.toZ - u.fromZ) * e
+        c.heading = u.fromHeading + dH * e
+        c.v = 0; c.stuck = 0; c.queued = true; c.wait = 'queue'
+        settle(c)
+        if (f >= 1) {
+          c.uturn = undefined
+          c.queued = false
+          pose(c)
+        }
+        continue
+      }
+      const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
       const profile = ensureProfile(c)
       const rf = rainDrivingFactors(profile, rainNow)
       const pedYieldBuf = crosswalkYieldBuffer(profile, c.v, rainNow)
       let gap = Infinity, lead = 0, why = '', leadCar: Car | undefined, leadAlive = false, hitCrater = false
       meCarScratch.x = c.x; meCarScratch.y = c.y; meCarScratch.z = c.z; meCarScratch.hx = hx; meCarScratch.hz = hz
-      meCarScratch.halfL = c.model.long / 2; meCarScratch.halfW = c.model.wide / 2; meCarScratch.v = c.v; meCarScratch.id = c.id
+      meCarScratch.halfL = c.model.long / 2; meCarScratch.halfW = c.model.wide / 2; meCarScratch.v = c.v; meCarScratch.id = c.id; meCarScratch.offLane = isOffLane(c)
       for (let oi = 0; oi < obstacles.length; oi++) {
         const ob = obstacles[oi]
         if (ob.car === c) continue
@@ -4444,7 +4521,16 @@ export function street(o: {
           if (!held && !isEmergencyActive) {
             let h = holds.get(r.b)
             if (!h) holds.set(r.b, h = new Map())
-            if (!h.has(c)) {
+            if (h.has(c)) {
+              // Release unsignalled junction hold if queued/stopped > 40 cells back for > 2 s (#379).
+              if (c.v < 2 && left > 40) {
+                c.holdStall = (c.holdStall ?? 0) + dt
+                if (c.holdStall > 2) { letGo(c); c.holdStall = 0 }
+              } else {
+                c.holdStall = 0
+              }
+            } else if (gap > left - 35 || left <= 40) {
+              // Only claim a junction hold when first in lane / clear to the stop bar (not sitting back in a queue, #379).
               let straight = true
               if (c.next) { along(c.next.p, c.next.cum, 0, Q); straight = ax * Q.tx + az * Q.tz > 0.8 }
               for (const k of h.keys()) if (!traffic.includes(k)) h.delete(k)
@@ -4454,7 +4540,7 @@ export function street(o: {
               // A sign's way yields to anyone on the way without one who is about to cross.
               const yielding = !priority && j.stops && !j.allway && traffic.some((o2) => o2 !== c && o2.road && o2.road.b === r.b && o2.road.ctl === 0 && o2.road.len - o2.s! < 200 && o2.v > 5)
               // Waited long (whoever holds it is held up in turn): it goes when it can.
-              if ((clear && !yielding) || (c.held ?? 0) > 25) h.set(c, { ax, az, straight })
+              if ((clear && !yielding) || (c.held ?? 0) > 25) { h.set(c, { ax, az, straight }); c.holdStall = 0 }
               else line(30, 'its turn')
             }
           }
@@ -4829,22 +4915,23 @@ export function street(o: {
           if (backClearOfCraters) {
             lanePoint(back, 0, ns, Q)
             if (!taken(Q.x, Q.z, Q.tx, Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) {
-              c.prev = null; c.road = back; c.s = ns; c.lane = 0; c.laneShift = 0; c.overtakeShift = 0; c.overtake = undefined
-              c.route = undefined; c.next = choose(back, c.model.kind); c.stuck = 0; c.blockedAheadTime = 0
-              aiStats.detours++; aiStats.deadlocksResolved++; letGo(c)
+              aiStats.detours++; aiStats.deadlocksResolved++
+              startUTurn(c, back, 0, ns, view)
+              continue
             }
           } else if (unseen(c.x, c.z, view)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
         } else if (unseen(c.x, c.z, view)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
       }
       // At the end of a road that goes nowhere it may (mapping ends there, or the way on is closed): it turns round,
-      // cruises into and retires cleanly at closed tunnel mouths (#249), or clears on one-way stubs where no reverse exists (#129).
+      // cruises into and retires cleanly at closed tunnel mouths (#249), or retires out of sight on one-way stubs (#129, #379).
       const endLeft = c.road!.len - c.s!
+      const dNow = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
       if (!c.next && (endLeft < 40 || (why === 'end' && c.v < 2))) {
         if (isImmediateTunnelMouth(c.road!) && (endLeft < 14 || c.stuck! > 0.5)) {
           letGo(c); hide(c); traffic.splice(i, 1); continue
         }
         if ((c.road!.flags & 1) !== 0 && c.road!.next.length > 0 && c.stuck! > 1.8) {
-          letGo(c); hide(c); traffic.splice(i, 1); continue
+          retireOrRemove(c, i, view, dNow); continue
         }
         if (c.stuck! > 4) {
           const back = roads.get(`${c.road!.way}/${c.road!.b}/${c.road!.a}`)
@@ -4856,14 +4943,13 @@ export function street(o: {
             const bby = bridgeSurfaceAt(back, Q.x, Q.z)
             const backY = bby > -1_000_000 ? bby : bsg + 1
             if (!taken(Q.x, Q.z, Q.tx, Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2, true, backY, c)) {
-              c.prev = null; c.road = back; c.s = ns; c.v = 0; c.lane = backLane
-              c.laneShift = 0; c.overtake = undefined; c.overtakeShift = 0; c.route = undefined
-              c.next = choose(back, c.model.kind); c.stuck = 0; letGo(c)
+              startUTurn(c, back, backLane, ns, view)
+              continue
             } else if (c.stuck! > 7) {
-              letGo(c); hide(c); traffic.splice(i, 1); continue
+              retireOrRemove(c, i, view, dNow); continue
             }
           } else if (c.stuck! > 6) {
-            letGo(c); hide(c); traffic.splice(i, 1); continue
+            retireOrRemove(c, i, view, dNow); continue
           }
         }
       }
@@ -4889,11 +4975,13 @@ export function street(o: {
       // Past the junction it held by 8 m: it is free for the next.
       if (c.prev && c.s! > 80) { const h = holds.get(c.prev.b); if (h?.delete(c) && !h.size) holds.delete(c.prev.b) }
       const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
-      // Gone where nobody sees: too far, at a road's end, or stuck a long while out of sight; also recycle mutual car-on-car deadlocks before 12 s (#129) or unbypassable stationary-vehicle stalls.
+      // Gone where nobody sees: too far, at a road's end, or stuck a long while out of sight; visible mutual deadlocks
+      // or unbypassable stalls mark `retiring` and wait until `unseen` instead of popping out onscreen (#379).
       const deadCar = why === 'car' ? leadCar : c.sweptCar
       const mutualDeadlock = c.stuck! > 9.5 && !!deadCar && deadCar.v < 2 && !deadCar.queued && !deadCar.rtStuck && (deadCar.stuck ?? 0) > 8 && c.id > deadCar.id
       const vehicleStall = !c.rtStuck && why === 'vehicle' && c.stuck! > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
-      if (d > TRAFFIC_RETIRE || (!c.next && c.s! >= c.road!.len - 12 && unseen(c.x, c.z, view)) || (c.stuck! > 10 && unseen(c.x, c.z, view)) || mutualDeadlock || vehicleStall) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+      if (d > TRAFFIC_RETIRE || (!c.next && c.s! >= c.road!.len - 12 && unseen(c.x, c.z, view)) || (c.stuck! > 10 && unseen(c.x, c.z, view))) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+      if (mutualDeadlock || vehicleStall) { retireOrRemove(c, i, view, d); continue }
       // Someone held a junction a long time without moving (a person stands in front of them): let it go.
       if (c.stuck! > 6) letGo(c)
       const movedPose = c.s !== prevPose.s || c.road !== prevPose.road || c.lane !== prevPose.lane
@@ -4952,7 +5040,8 @@ export function street(o: {
           // Mirror the pre-sweep vehicle-stall recycle check so cars repeatedly reverted by `findSweptBlocker`
           // against a stationary living/parked vehicle do not accumulate `stuck` past the threshold forever (#347).
           const sweptVehicleStall = !c.rtStuck && c.wait === 'vehicle' && c.stuck > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
-          if (sweptVehicleStall || (c.stuck > 10 && unseen(c.x, c.z, view))) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+          if (c.stuck > 10 && unseen(c.x, c.z, view)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+          if (sweptVehicleStall) { retireOrRemove(c, i, view, d); continue }
         } else {
           c.sweptCar = undefined
         }
@@ -4990,7 +5079,13 @@ export function street(o: {
         }
         if (overlapping) {
           c.overlapTime = (c.overlapTime ?? 0) + dt
-          if (c.overlapTime >= 0.28) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+          if (c.overlapTime >= 0.28) {
+            if (d > TRAFFIC_RETIRE || unseen(c.x, c.z, view)) { letGo(c); hide(c); traffic.splice(i, 1); continue }
+            // Visible overlap: back gently along the lane if possible, then mark retiring until unseen (never pop out onscreen, #379).
+            if (c.s! > 2) { c.s = Math.max(0, c.s! - Math.min(18 * dt, 3)); pose(c) }
+            retireOrRemove(c, i, view, d)
+            continue
+          }
         } else {
           c.overlapTime = 0
         }
@@ -5054,16 +5149,18 @@ export function street(o: {
     if (!kept) timetables.set(l, kept = new Map())
     let tt = kept.get(left)
     if (tt) return tt
-    // Pre-resolve each light's junction offset & phase ONCE outside the 0.25 s loop (avoids ~360K uncached junctionOf calls while squares stream, #255).
+    // Pre-resolve each light's junction offset, phase shift & green window ONCE outside the 0.25 s loop (avoids ~360K uncached junctionOf calls while squares stream, #255, #379).
     const rawLights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : []
     const nL = rawLights.length
-    const lS = new Float64Array(nL), lOff = new Float64Array(nL), lShift = new Float64Array(nL)
+    const lS = new Float64Array(nL), lOff = new Float64Array(nL), lShift = new Float64Array(nL), lGreen = new Float64Array(nL)
     for (let k = 0; k < nL; k++) {
       const L = rawLights[k]
       const j = junctionOf(L.node)
+      const timing = phaseTiming(j)
       lS[k] = L.s
       lOff[k] = j.offset
-      lShift[k] = phaseOf(j, L.dx, L.dz) * (CYCLE / 2)
+      lShift[k] = phaseOf(j, L.dx, L.dz) * timing.slot
+      lGreen[k] = timing.green
     }
     let s = 0, v = CABLE_SPEED, tau = 0, braking = -1, lightIdx = 0, len = 0
     while (s < l.len && len < 40000) {
@@ -5077,8 +5174,8 @@ export function street(o: {
         const d = lS[i] - s
         if (d > 400) break
         const u = (((left + tau + lOff[i]) % CYCLE) + CYCLE) % CYCLE - lShift[i]
-        const isGreen = u >= 0 && u < GREEN
-        const isAmber = !isGreen && u >= GREEN && u < GREEN + AMBER
+        const isGreen = u >= 0 && u < lGreen[i]
+        const isAmber = !isGreen && u >= lGreen[i] && u < lGreen[i] + AMBER
         if ((!isGreen && !isAmber) || (isAmber && (braking === i || d > (v * v) / (2 * CABLE_BRAKE)))) { stop = d; braking = i; break }
         if (braking === i) braking = -1
       }
@@ -5098,7 +5195,7 @@ export function street(o: {
   const lightsSeen = new WeakMap<Line, string>()
   const freshLights = (l: Line) => {
     if (!cableLights || lightsDone.has(l)) return
-    const sig = lightsOf(l as (typeof tramLines)[number]).map((L) => { const j = junctionOf(L.node); return `${L.node}:${L.s}:${phaseOf(j, L.dx, L.dz)}:${j.offset}` }).join()
+    const sig = lightsOf(l as (typeof tramLines)[number]).map((L) => { const j = junctionOf(L.node); return `${L.node}:${L.s}:${j.phases}:${phaseOf(j, L.dx, L.dz)}:${j.offset}` }).join()
     if (lightsSeen.get(l) !== sig) { lightsSeen.set(l, sig); timetables.delete(l); cableBases.clear() }
   }
   /** Each car on a line at a moment: how far along it is, how fast it goes, and its departure index `n`. */
