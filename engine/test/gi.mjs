@@ -961,6 +961,50 @@ struct GbufOut {
     }
     const panGi = await readRgba16f2D(gi.giTexture, TEST_W, TEST_H)
 
+    // Test 3C: moving forward keeps SVGF's history (#407). The depth a surface had last frame is compared with
+    // where that same point lies along last frame's forward, not with its depth now: moving towards a wall changes
+    // every depth, and must not throw history away. Two dollies end at the same camera, one creeping (under 1 % of
+    // the depth a frame) and one driving (about 5 % a frame); temporal reuse alone (no a-trous), compared with a
+    // still camera converged there.
+    const endEye = [32 * VOX, 9.5 * VOX, 33.2 * VOX], endAt = [32 * VOX, 8.9 * VOX, 25 * VOX]
+    const dollyCam = (back) => gpuMod.camera([endEye[0], endEye[1], endEye[2] + back], [endAt[0], endAt[1], endAt[2] + back], 66)
+    const runDolly = async (stepCells, frames) => {
+      gi.reset()
+      for (let i = 0; i < 6; i++) {
+        const enc = device.createCommandEncoder()
+        gi.inject(enc, { cameraPosCells: endEye, source: cornellScene.source, sunDir: [0, 1, 0], sunIrradiance: [0, 0, 0], sky: zeroSky, reset: i === 0 })
+        device.queue.submit([enc.finish()])
+      }
+      let prev = dollyCam(stepCells * frames)
+      for (let f = 0; f <= frames; f++) {
+        const cur = dollyCam(stepCells * (frames - f))
+        const enc = device.createCommandEncoder()
+        renderGBuffer(enc, cornellScene, cur, prev, TEST_W, TEST_H)
+        gi.traceAndDenoise(enc, {
+          depth: depthView, normal: normalView, velocity: velView, renderSize: [TEST_W, TEST_H], allocSize: [MAX_W, MAX_H],
+          camera: { ...cur, aspect: TEST_W / TEST_H }, sunDir: [0, 1, 0], sky: zeroSky, mode: giMod.GI_MODE_STOCHASTIC,
+          spp: 1, atrousPasses: 0, reset: f === 0,
+        })
+        device.queue.submit([enc.finish()])
+        prev = cur
+      }
+      return (await readRgba16f2D(gi.giTexture, TEST_W, TEST_H)).data
+    }
+    const dollyRef = await runDolly(0, 48)
+    const dollyCreep = await runDolly(0.4, 12)
+    const dollyDrive = await runDolly(5, 12)
+    const dollyErr = (img) => {
+      let sq = 0, n = 0
+      for (let i = 0; i < img.length; i += 4) {
+        const r = luma(dollyRef[i], dollyRef[i + 1], dollyRef[i + 2])
+        if (!(r > 1e-4)) continue
+        const d = luma(img[i], img[i + 1], img[i + 2]) - r
+        sq += d * d; n++
+      }
+      return { rmse: Math.sqrt(sq / Math.max(n, 1)), n }
+    }
+    const dollyCreepErr = dollyErr(dollyCreep), dollyDriveErr = dollyErr(dollyDrive)
+
     // Hard reset into a completely dark sealed room: must clear all prior bright history on frame 1!
     const darkResetRoom = buildRoofRoom(false)
     const resetsBefore = gi.stats().resets
@@ -1256,6 +1300,7 @@ fn main() {
         vertRightRG,
         vertContrast,
         vertTempContrast,
+        dollyCreepErr, dollyDriveErr,
         panNonFinite: panGi.nonFinite,
         panNegatives: panGi.negatives,
         resetMaxLum,
@@ -1330,6 +1375,11 @@ fn main() {
   check(
     t3.panNonFinite === 0 && t3.panNegatives === 0 && t3.resetNonFinite === 0 && t3.resetMaxLum < 0.01 && t3.resetsIncremented,
     `Test 3 (camera motion reprojection & hard reset): pan nonFinite=${t3.panNonFinite}, neg=${t3.panNegatives}, post-reset maxLum=${t3.resetMaxLum.toFixed(5)}, resetsIncremented=${t3.resetsIncremented}`,
+  )
+
+  check(
+    t3.dollyDriveErr.n > 1000 && t3.dollyDriveErr.rmse <= t3.dollyCreepErr.rmse * 1.35,
+    `Test 3C (moving forward keeps SVGF history, #407): RMSE vs a still converged camera ${t3.dollyDriveErr.rmse.toFixed(4)} driving (5 cells a frame) against ${t3.dollyCreepErr.rmse.toFixed(4)} creeping (x${(t3.dollyDriveErr.rmse / Math.max(t3.dollyCreepErr.rmse, 1e-9)).toFixed(2)}, ${t3.dollyDriveErr.n} px)`,
   )
 
   // ── Test 4 Checks ─────────────────────────────────────────────────────────

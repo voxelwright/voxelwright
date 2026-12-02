@@ -1859,6 +1859,17 @@ struct TemporalParams {
   camProj: vec4f,
   // x: maxHistory, y: minAlpha, z: depthRelThresh (0.05), w: normalDotThresh (0.85)
   svgfCfg: vec4f,
+  // The camera now and last frame's motion, for the depth a surface point is expected to have had (#407):
+  // xyz: forward, w: tanHalf
+  curFwdTan: vec4f,
+  // xyz: right, w: aspect
+  curRightAspect: vec4f,
+  // xyz: up, w: pad
+  curUp: vec4f,
+  // xyz: last frame's forward, w: pad
+  prevFwd: vec4f,
+  // xyz: this frame's eye minus last frame's (cells, worked out in f64), w: pad
+  eyeDelta: vec4f,
 }
 
 @group(0) @binding(0) var rawGiTex: texture_2d<f32>;
@@ -1930,6 +1941,10 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
     let velFinite = all(velRaw >= vec2f(-100.0)) && all(velRaw <= vec2f(100.0));
     let vel = select(vec2f(0.0), velRaw, velFinite);
     let prevUV = curUV + vel;
+    let rayStep = params.curFwdTan.xyz
+      + params.curRightAspect.xyz * ((curUV.x * 2.0 - 1.0) * params.curFwdTan.w * params.curRightAspect.w)
+      + params.curUp.xyz * ((1.0 - curUV.y * 2.0) * params.curFwdTan.w);
+    let expectedPrevZ = min(dot(rayStep * curZ + params.eyeDelta.xyz, params.prevFwd.xyz), GI_F16_MAX);
 
     if (all(prevUV >= vec2f(0.0)) && all(prevUV < vec2f(1.0))) {
       let prevSizeF = params.prevRenderInfo.xy;
@@ -1964,7 +1979,9 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
           continue;
         }
         let nDot = dot(curN, prevN);
-        let relDz = abs(curZClamped - prevZ) / max(curZClamped, 1e-3);
+        // Compare with the depth this point had along last frame's forward, not with its depth now: moving towards
+        // a wall changes every depth, and is not a disocclusion (#407).
+        let relDz = abs(expectedPrevZ - prevZ) / max(expectedPrevZ, 1e-3);
         if (nDot > normalDotThresh && relDz < depthRelThresh) {
           let w = bW[i];
           sumGi += cleanRgb(textureLoad(histGiIn, tc, 0).rgb) * w;
@@ -2188,7 +2205,7 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
 const INJECT_UBO_BYTES = 224
 const MIP_UBO_BYTES = 32
 const TRACE_UBO_BYTES = 256
-const TEMPORAL_UBO_BYTES = 64
+const TEMPORAL_UBO_BYTES = 144
 const ATROUS_UBO_BYTES = 48
 const FACE_WORDS_PER_VOXEL = 9
 const MARK_UBO_BYTES = 160
@@ -2804,6 +2821,9 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
 
   let histReadIdx: 0 | 1 = 0
   let historyValid = false
+  /** Last traced frame's eye (cells, f64) and forward: SVGF compares depths along that forward (#407). */
+  const prevEye = [0, 0, 0], prevFwd = [0, 0, -1]
+  let prevCamValid = false
   let prevRenderW = 0
   let prevRenderH = 0
   let lastRenderW = 0
@@ -3337,6 +3357,17 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       temporalF32[14] = 0.05
       temporalF32[15] = 0.85
 
+      const cam = input.camera
+      if (!prevCamValid) { prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]; prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2] }
+      temporalF32[16] = cam.forward[0]; temporalF32[17] = cam.forward[1]; temporalF32[18] = cam.forward[2]; temporalF32[19] = cam.tanHalf
+      temporalF32[20] = cam.right[0]; temporalF32[21] = cam.right[1]; temporalF32[22] = cam.right[2]; temporalF32[23] = cam.aspect
+      temporalF32[24] = cam.up[0]; temporalF32[25] = cam.up[1]; temporalF32[26] = cam.up[2]; temporalF32[27] = 0
+      temporalF32[28] = prevFwd[0]; temporalF32[29] = prevFwd[1]; temporalF32[30] = prevFwd[2]; temporalF32[31] = 0
+      temporalF32[32] = cam.eye[0] - prevEye[0]; temporalF32[33] = cam.eye[1] - prevEye[1]; temporalF32[34] = cam.eye[2] - prevEye[2]; temporalF32[35] = 0
+      prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]
+      prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2]
+      prevCamValid = true
+
       device.queue.writeBuffer(temporalUbo, 0, temporalRaw)
 
       // ── Write Pass 4b (3x à-trous) uniforms into 3 separate UBOs ───────────
@@ -3429,6 +3460,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
 
     reset() {
       historyValid = false
+      prevCamValid = false
       casValid = false
       prevRenderW = 0
       prevRenderH = 0
