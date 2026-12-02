@@ -1364,6 +1364,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const writeBreadcrumb = (clean: boolean) => {
     if (!crashStorage) return
+    if (pageClosed && !clean && !deviceLostInfo) return
     if (!clean) heartbeatSeq++
     try {
       const crumb = buildBreadcrumb(clean)
@@ -1569,7 +1570,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         pageHidden = true
         pushEvent('visibility', { state: document.visibilityState })
         // Keep clean=false with hidden=true so background jetsam kills still report unclean_exit (#395).
-        writeBreadcrumb(false)
+        // Never overwrite a clean pagehide breadcrumb when visibilitychange fires after pagehide on reload/close.
+        if (!pageClosed) writeBreadcrumb(false)
       } else {
         hiddenUntil = performance.now() + 1500
         pageHidden = false

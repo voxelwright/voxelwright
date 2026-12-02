@@ -768,6 +768,63 @@ try {
     `synchronous enabled false->true toggle re-acquires and holds Web Lock (requests=${lockRequests}, heldAfterToggle=${heldAfterToggle}, heldAfterDisable=${lockHeld})`,
   )
   afterHiddenJetsam.enabled = false
+
+  // Chrome fires visibilitychange(hidden=true) AFTER pagehide during reload/close: must NOT overwrite clean=true (#395)
+  {
+    const prevWindow = globalThis.window
+    const prevDocument = globalThis.document
+    const winListeners = new Map()
+    const docListeners = new Map()
+    const fakeDoc = {
+      hidden: false,
+      visibilityState: 'visible',
+      addEventListener: (ev, fn) => { (docListeners.get(ev) ?? docListeners.set(ev, []).get(ev)).push(fn) },
+      querySelectorAll: () => [],
+    }
+    const fakeWin = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: (ev, fn) => { (winListeners.get(ev) ?? winListeners.set(ev, []).get(ev)).push(fn) },
+    }
+    globalThis.window = fakeWin
+    globalThis.document = fakeDoc
+    const storageUnload = new Map()
+    const stUnload = {
+      getItem: (k) => storageUnload.get(k) ?? null,
+      setItem: (k, v) => { storageUnload.set(k, String(v)) },
+      removeItem: (k) => { storageUnload.delete(k) },
+    }
+    try {
+      const unloadRec = createRecorder({
+        build: 'unit', localRealm: null, bay: false,
+        env: () => ({}), release: async () => null, gpuFaults: () => [],
+        input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
+        pose: { x: 0, y: 1, z: 0, yaw: 0, pitch: 0 },
+        fov: () => 70, view: () => ({ eye: [0, 10, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+        march: { pick: async () => null },
+        me: { on: false, feet: null, aloft: false, canopy: false },
+        alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
+        street: () => null,
+        worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 10, poolWords: 100, full: 0, crashed: 0 }),
+        mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+        perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 0.75, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+        settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+        clock: () => 0, groundAt: () => 0, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'Market St',
+        endpointBase: null, storage: stUnload, crashBlackbox: true,
+        locks: { query: async () => ({ held: [] }), request: async () => {} },
+      })
+      for (const fn of winListeners.get('pagehide') ?? []) fn()
+      fakeDoc.hidden = true
+      fakeDoc.visibilityState = 'hidden'
+      for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+      const saved = JSON.parse(stUnload.getItem(CRASH_STORAGE_KEY) || 'null')
+      check(saved?.clean === true, `visibilitychange(hidden) after pagehide preserves clean=true (clean=${saved?.clean})`)
+      unloadRec.enabled = false
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window; else globalThis.window = prevWindow
+      if (prevDocument === undefined) delete globalThis.document; else globalThis.document = prevDocument
+    }
+  }
 }
 
 if (failures.length) {
