@@ -198,13 +198,15 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
     else say([stage.state === 'refused' ? 'It could not be built from that answer' : 'It did not stand', ['quiet', counted]], undefined, 9000)
   })
   const what = (ask: Ask | null) => (ask?.wish ? ask.wish : ask?.picture ? 'what your picture shows' : 'that')
+  /** Explicit user Stop rejection: `maker.mjs` treats `AbortError` / `aborted` as a hard stop and will not fall back to an earlier `best`. */
+  const abortError = () => Object.assign(new Error('let go'), { name: 'AbortError', aborted: true })
 
   /** One answer from what is connected, the wait shown as it streams; a reason that is not the visitor's to fix is said and the wish let go. */
   const answer = async (c: Connected, q: Question, ask: Ask | null, tell?: (stage: Stage) => void): Promise<{ text: string }> => {
     // If Stop was pressed while an earlier try was building, do not start another paid request.
     if (ask && stopped.has(ask)) {
       say(['Stopping…'], undefined, 0, false, 'busy')
-      throw new Error('let go')
+      throw abortError()
     }
     const stop = (stopping = new AbortController()), model = named(c.model), wished = what(ask)
     const halt = () => {
@@ -227,7 +229,7 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
       if (stop.signal.aborted) {
         if (ask) { stopped.set(ask, 'streaming'); failed.set(ask, 'stopped') }
         say(ask ? ['Stopping…'] : ['Stopped. Nothing was made.'], undefined, ask ? 0 : 5000, !ask, ask ? 'busy' : 'bad')
-        throw new Error('let go')
+        throw abortError()
       }
       const haltBuild = () => {
         if (ask) { stopped.set(ask, 'building'); failed.set(ask, 'stopped') }
@@ -245,7 +247,7 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
         } else {
           say(['Stopped. Nothing was made.'], undefined, 5000)
         }
-        throw new Error('let go')
+        throw abortError()
       }
       if (!(e instanceof Unanswered)) { console.info('not answered'); say(['Something went wrong while asking. Nothing was made.'], undefined, 8000); throw new Error('let go') }
       const by = ABOUT[c.route].name
