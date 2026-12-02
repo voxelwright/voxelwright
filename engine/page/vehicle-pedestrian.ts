@@ -11,7 +11,7 @@ interface Motion {
 }
 
 const RADIUS = 3, MID_HEIGHT = 9 // 60 cm across, 1.8 m tall
-const MIN_SPEED = 9 // cells/s; suspension jitter and a parked car cannot knock someone over
+export const VEHICLE_IMPACT_SPEED = 9 // cells/s; suspension jitter and a parked car cannot knock someone over
 
 /** Clip the path of the pedestrian's centre in the moving car's local frame against its three slabs.
  * Expand each slab by the projection of an upright pedestrian capsule onto that axis. */
@@ -40,7 +40,7 @@ export function strikePedestrians(body: Pick<Born, 'com' | 'size'>, motion: Moti
   if (!(seconds > 0)) return
   const dx = motion.toPos[0] - motion.fromPos[0], dy = motion.toPos[1] - motion.fromPos[1], dz = motion.toPos[2] - motion.fromPos[2]
   const distance = Math.hypot(dx, dz), speed = distance / seconds
-  if (speed < MIN_SPEED || Math.hypot(distance, dy) > AHEAD_SPEED * seconds) return
+  if (speed < VEHICLE_IMPACT_SPEED || Math.hypot(distance, dy) > AHEAD_SPEED * seconds) return
   const start = quatToAxes(motion.fromRot), end = quatToAxes(motion.toRot)
   const axes0 = [start.right, start.up, start.back], axes1 = [end.right, end.up, end.back]
   // Transfer 55 kg at the car's road speed, capped at 6 m/s; even a slow hit exceeds the solver's knockdown impulse.
