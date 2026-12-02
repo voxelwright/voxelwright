@@ -622,6 +622,8 @@ export interface GrassStats {
   flowerInstances: number
   grassTexels: number
   scorchedTexels: number
+  shockRadius: number
+  shockStrength: number
   updates: number
 }
 
@@ -634,6 +636,8 @@ export interface Grass {
   flatten(pos: readonly [number, number, number], radius: number, amount?: number): void
   /** Sets the expanding blast/cleave shockwave flattening ring (`center` in world cells, `radius` in cells, `strength` 0..2). */
   setShock(center: readonly [number, number, number], radius: number, strength: number): void
+  /** Clears blast/cleave shockwave state and scorch/flatten marks (e.g. on reset or realm leave). */
+  clear(): void
   /** Sets ambient wind direction and strength. */
   setWind(dirX: number, dirZ: number, strength: number): void
   /** Updates sun direction and daylight factor (0 night .. 1 day) for fallback lighting. */
@@ -882,6 +886,8 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         flowerInstances: FLOWER_COUNT,
         grassTexels,
         scorchedTexels,
+        shockRadius: shockR,
+        shockStrength: shockStr,
         updates: updateCount,
       }
     },
@@ -962,6 +968,16 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         }
       }
 
+      // Expand blast/cleave shockwave ring outward (~300 cells/s) and decay over ~1 s on the world's clock.
+      if (shockStr > 0 && Number.isFinite(dt) && dt > 0) {
+        shockR += 300 * dt
+        shockStr *= Math.exp(-3.5 * dt)
+        if (shockStr < 0.002) {
+          shockStr = 0
+          shockR = 0
+        }
+      }
+
       // Gently cool glowing embers over time.
       if (scorchedTexels > 0 && dt > 0) {
         emberCoolAcc += dt * 42
@@ -1004,6 +1020,26 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       shockZ = center[2]
       shockR = Math.max(0, radius)
       shockStr = Math.max(0, strength)
+    },
+    clear() {
+      shockX = 0
+      shockZ = 0
+      shockR = 0
+      shockStr = 0
+      pushStr = 0
+      emberCoolAcc = 0
+      if (scorchedTexels > 0 || initialized) {
+        for (let i = 0; i < maskCpu.length; i += 4) {
+          maskCpu[i + 1] = 0
+          maskCpu[i + 2] = 0
+          maskCpu[i + 3] = 0
+        }
+        scorchedTexels = 0
+        if (initialized) {
+          maskDirty = true
+          uploadPatch()
+        }
+      }
     },
     setWind(dirX, dirZ, strength) {
       const len = Math.hypot(dirX, dirZ) || 1

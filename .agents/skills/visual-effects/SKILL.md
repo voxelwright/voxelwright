@@ -153,7 +153,7 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
     say that it is one.
 
 15. **Marks belong to the surface and have a lifetime.** Road marks shaded in the march with footprint filtering
-    are correct by construction. Scorch and flattening never recover, the blast bend never decays, tracks live 18 s.
+    are correct by construction. Scorch and flattening clear on reset or realm leave (`grass.clear`), the blast bend expands (~300 cells/s) and decays over ~1 s on the world's clock, tracks live 18 s.
     *Broken:* marks z-fight or float when drawn as geometry over the world; persistent marks pile up in memory or
     differ between players. *Spot:* a new mark drawn as a quad near a surface; a mark state with no decay or cap.
     *Does not apply:* marks the world keeps as cells (fire chars cells), which the world owns.
@@ -166,8 +166,8 @@ the cost of shading a pixel many times, units, and a person's eyes (flash thresh
     shake that jitters like noise; aim thrown off by a shake that moves the view. *Spot:* repeated full-screen
     `white`, `blaze` or `ink`; shake from `Math.random()`. *Does not apply:* tiny flashes under the area limit.
 
-17. **Name what runs.** `createGpuParticles`, `debris.spark`, the tracks' light spills, the `hole` effect, cleave's
-    `shake` and `exportBitmask` are unused by the page (some only by tests); comments claim sparks bloom and puffs skip TAA. *Broken:*
+17. **Name what runs.** `createGpuParticles`, the tracks' light spills, the `hole` effect, cleave's
+    `shake` and `exportBitmask` are unused by the page (some only by tests); comments claim puffs skip TAA. *Broken:*
     builders extend dead code or tune for behaviour that is not there. *Spot:* find the call site of anything a
     comment promises. *Does not apply:* code marked as not wired.
 
