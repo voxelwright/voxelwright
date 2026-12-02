@@ -232,6 +232,7 @@ let checks = [
   ['bay-wasm-camera', 'node', ['test/bay-wasm-camera.mjs'], false, here, { noCore: true }],
   ['joints-fine-sectors', 'node', ['test/joints-fine-sectors.mjs'], false, here, { noCore: true }],
   ['wand-look', 'node', ['test/wand-look.mjs'], false, here, { noCore: true }],
+  ['rooms-gi', 'node', ['test/rooms-gi.mjs'], true],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))
