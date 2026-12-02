@@ -5,7 +5,7 @@
 //   node test/models.mjs
 import assert from 'node:assert/strict'
 import { ABOUT, AT, Unanswered, keep, kept, models, preferred, remembered, reply } from '../page/models.ts'
-import { make } from '../make/maker.mjs'
+import { make, put } from '../make/maker.mjs'
 import { making } from '../page/making.ts'
 import { connect } from '../page/connect.ts'
 import { asker } from '../page/ask.ts'
@@ -842,6 +842,256 @@ await step('#386 task 4: ask.ts supports AbortController Stop and header timeout
     globalThis.localStorage = origLocal
     globalThis.fetch = origFetch
     dom.restore()
+  }
+})
+
+await step('#386 task 5: maker.mjs honours AbortSignal and AbortError without falling back to an earlier best', async () => {
+  // Partial valid reply: one solid grounded box plus a disconnected floating box of equal volume so `thing.kept < 0.85`
+  // (triggers a retry while still recording a valid `best` from try 1).
+  const partialReply = JSON.stringify({
+    name: 'half crate',
+    size: [4, 12, 4],
+    parts: [
+      ['box', 'wood', 'own', 0, 0, 0, 4, 2, 4],
+      ['box', 'wood', 'own', 0, 8, 0, 4, 10, 4],
+    ],
+  })
+  const fullReply = JSON.stringify({
+    name: 'full crate',
+    size: [4, 4, 4],
+    parts: [['box', 'wood', 'own', 0, 0, 0, 4, 4, 4]],
+  })
+  const makeWorld = () => {
+    const sends = []
+    return {
+      sends,
+      address: 'test-stop',
+      at: async ([, y]) => ({ kind: y <= 10 ? 1 : 0, material: y <= 10 ? 1 : 0, ground: 10 }),
+      look: async ([x, , z]) => ({ at: [x, 10, z] }),
+      tops: async ([x0, z0, x1, z1]) => {
+        const n = (x1 - x0) * (z1 - z0)
+        return { high: Array(n).fill(10), material: Array(n).fill(1) }
+      },
+      things: async () => [],
+      send: async (rows, by, opts) => { sends.push({ rows, by, opts }); return { state: 'there' } },
+    }
+  }
+  const fakeCore = (onCall = () => {}) => async () => {
+    onCall()
+    const buf = new ArrayBuffer(65536)
+    return {
+      memory: { buffer: buf },
+      edits_room: () => 0,
+      world_edit: () => {},
+      bodies_release: () => {},
+      bodies_count: () => 0,
+      world_kind: () => 0,
+    }
+  }
+
+  // 1) Try 1 produces a partial `best`; try 2 throws an AbortError (user Stop). Must return refused/'let go' and NOT send `best`.
+  {
+    const world = makeWorld()
+    let calls = 0
+    const r = await make({
+      wish: 'a crate',
+      world,
+      where: { at: [0, 0] },
+      core: fakeCore(),
+      model: async () => {
+        calls++
+        if (calls === 1) return { text: partialReply, model: 'test', ms: 1, cost: 0 }
+        throw Object.assign(new Error('let go'), { name: 'AbortError' })
+      },
+    })
+    assert.equal(r.state, 'refused', `expected refused on AbortError with earlier best, got ${r.state}`)
+    assert.equal(r.why, 'let go')
+    assert.equal(r.tries, 2)
+    assert.equal(world.sends.length, 0, 'maker placed earlier best after user Stop (AbortError)')
+  }
+
+  // 2) Non-abort provider failure on retry (including connect.ts's plain Error('let go') for busy/limit/line) still falls back to `best` from try 1.
+  {
+    const world = makeWorld()
+    let calls = 0
+    const r = await make({
+      wish: 'a crate',
+      world,
+      where: { at: [0, 0] },
+      core: fakeCore(),
+      model: async () => {
+        calls++
+        if (calls === 1) return { text: partialReply, model: 'test', ms: 1, cost: 0 }
+        throw new Error('let go')
+      },
+    })
+    assert.equal(r.state, 'there', `expected fallback to best on non-abort error, got ${r.state} (${r.why})`)
+    assert.equal(world.sends.length, 1)
+  }
+
+  // 3) AbortSignal forwarded to model and firing on retry with `best` returns refused/'let go' and sends nothing.
+  {
+    const world = makeWorld()
+    const ac = new AbortController()
+    let calls = 0, sawSignal = false
+    const r = await make({
+      wish: 'a crate',
+      world,
+      where: { at: [0, 0] },
+      core: fakeCore(),
+      signal: ac.signal,
+      model: async (q) => {
+        calls++
+        if (q.signal === ac.signal) sawSignal = true
+        if (calls === 1) return { text: partialReply, model: 'test', ms: 1, cost: 0 }
+        ac.abort()
+        throw new DOMException('Aborted', 'AbortError')
+      },
+    })
+    assert.equal(sawSignal, true, 'make() did not forward signal to model()')
+    assert.equal(r.state, 'refused')
+    assert.equal(r.why, 'let go')
+    assert.equal(world.sends.length, 0)
+  }
+
+  // 4) AbortSignal firing during settle() (while building / checking stands) stops before deliver().
+  {
+    const world = makeWorld()
+    const ac = new AbortController()
+    const notes = []
+    const journal = { note: async (l) => notes.push(l), lines: async () => notes }
+    const r = await make({
+      wish: 'a crate',
+      world,
+      where: { at: [0, 0] },
+      journal,
+      signal: ac.signal,
+      core: fakeCore(() => ac.abort()),
+      model: async () => ({ text: fullReply, model: 'test', ms: 1, cost: 0 }),
+    })
+    assert.equal(r.state, 'refused', `expected refused when aborted during settle(), got ${r.state}`)
+    assert.equal(r.why, 'let go')
+    assert.equal(world.sends.length, 0, 'deliver() sent edit despite AbortSignal firing in settle()')
+    assert.equal(notes.length, 0, 'journal recorded sending despite abort in settle()')
+  }
+
+  // 5) AbortSignal firing in deliver() before world.send (during journal.note) stops before sending and marks journal refused.
+  {
+    const world = makeWorld()
+    const ac = new AbortController()
+    const notes = []
+    const journal = {
+      note: async (l) => {
+        notes.push(l)
+        if (l.state === 'sending') ac.abort()
+      },
+      lines: async () => notes,
+    }
+    const r = await make({
+      wish: 'a crate',
+      world,
+      where: { at: [0, 0] },
+      journal,
+      signal: ac.signal,
+      core: fakeCore(),
+      model: async () => ({ text: fullReply, model: 'test', ms: 1, cost: 0 }),
+    })
+    assert.equal(r.state, 'refused')
+    assert.equal(r.why, 'let go')
+    assert.equal(world.sends.length, 0, 'deliver() sent edit despite AbortSignal firing before world.send')
+    assert.equal(notes.at(-1)?.state, 'refused', 'journal left state=sending after pre-send abort')
+  }
+
+  // 6) Pre-aborted AbortSignal skips ground and model completely.
+  {
+    const world = makeWorld()
+    const ac = new AbortController()
+    ac.abort()
+    let modelCalls = 0
+    const r = await make({
+      wish: 'a crate',
+      world,
+      where: { at: [0, 0] },
+      core: fakeCore(),
+      signal: ac.signal,
+      model: async () => { modelCalls++; return { text: fullReply, model: 'test', ms: 1, cost: 0 } },
+    })
+    assert.equal(r.state, 'refused')
+    assert.equal(r.why, 'let go')
+    assert.equal(modelCalls, 0)
+    assert.equal(world.sends.length, 0)
+  }
+
+  // 7) put() also honours AbortSignal during settle().
+  {
+    const world = makeWorld()
+    const ac = new AbortController()
+    const dry = await make({
+      wish: 'a crate',
+      world,
+      where: { at: [0, 0] },
+      core: fakeCore(),
+      dry: true,
+      model: async () => ({ text: fullReply, model: 'test', ms: 1, cost: 0 }),
+    })
+    assert.equal(dry.state, 'dry')
+    // Build a hold object by letting place fail once, then call put() with a signal aborted in settle().
+    const blockedWorld = {
+      ...makeWorld(),
+      tops: async ([x0, z0, x1, z1]) => {
+        const n = (x1 - x0) * (z1 - z0)
+        return { high: Array(n).fill(10), material: Array(n).fill(5) }
+      },
+    }
+    const held = await make({
+      wish: 'a crate',
+      world: blockedWorld,
+      where: { at: [0, 0] },
+      core: fakeCore(),
+      model: async () => ({ text: fullReply, model: 'test', ms: 1, cost: 0 }),
+    })
+    assert.equal(held.state, 'held')
+    const putRes = await put({
+      hold: held.hold,
+      world,
+      where: { at: [0, 0] },
+      core: fakeCore(() => ac.abort()),
+      signal: ac.signal,
+    })
+    assert.equal(putRes.state, 'refused')
+    assert.equal(putRes.why, 'let go')
+    assert.equal(world.sends.length, 0)
+  }
+
+  // 8) When `instead` already removed the original on try 1 (`out.swapped`), aborting try 2 falls back to `best` so the original is never left missing.
+  for (const mode of ['abortError', 'signal']) {
+    const world = makeWorld()
+    const origId = 'orig-1', origAt = [0, 11, 0]
+    world.things = async () => [{ id: origId, at: origAt, held: null }]
+    const journalLines = [{ id: origId, state: 'there', world: world.address, name: 'old crate', rows: [[0, 2, 11, 0, 10]] }]
+    const journal = { note: async (l) => journalLines.push(l), lines: async () => journalLines }
+    const ac = new AbortController()
+    let calls = 0
+    const r = await make({
+      wish: 'a better crate',
+      world,
+      where: { at: [0, 0] },
+      instead: { id: origId, at: origAt },
+      journal,
+      core: fakeCore(),
+      signal: mode === 'signal' ? ac.signal : null,
+      model: async () => {
+        calls++
+        if (calls === 1) return { text: partialReply, model: 'test', ms: 1, cost: 0 }
+        if (mode === 'signal') ac.abort()
+        throw Object.assign(new Error('let go'), { name: 'AbortError' })
+      },
+    })
+    const removals = world.sends.filter((s) => s.opts?.gone === origId).length
+    const placements = world.sends.filter((s) => !s.opts?.gone).length
+    assert.equal(r.state, 'there', `instead (${mode}): expected fallback to best after original was removed, got ${r.state}`)
+    assert.equal(removals, 1, `instead (${mode}): expected 1 removal, got ${removals}`)
+    assert.equal(placements, 1, `instead (${mode}): expected 1 placement, got ${placements}`)
   }
 })
 
