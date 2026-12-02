@@ -1092,7 +1092,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let pageClosed = false
   let pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
   let deviceLostInfo: { reason: string; message?: string } | null = null
-  let lockReleased = false
+  let lockGen = 0
   let lockActive = false
   let releaseTabLock: (() => void) | null = null
   const tabLockName = `vw.tab.${sessionId}`
@@ -1101,21 +1101,22 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     : (typeof navigator !== 'undefined' ? ((navigator as Navigator & { locks?: RecorderDeps['locks'] }).locks ?? null) : null)
   const acquireTabLock = () => {
     if (!crashStorage || !tabLocks?.request || lockActive) return
-    lockReleased = false
+    const gen = ++lockGen
     lockActive = true
     try {
-      void tabLocks.request(tabLockName, () => (lockReleased
+      void tabLocks.request(tabLockName, () => (gen !== lockGen
         ? Promise.resolve()
         : new Promise<void>((resolve) => {
-          if (lockReleased) { resolve(); return }
+          if (gen !== lockGen) { resolve(); return }
           releaseTabLock = resolve
-        }))).finally(() => { lockActive = false })
+        }))).finally(() => { if (gen === lockGen) lockActive = false })
     } catch {
-      lockActive = false
+      if (gen === lockGen) lockActive = false
     }
   }
   const dropTabLock = () => {
-    lockReleased = true
+    lockGen++
+    lockActive = false
     releaseTabLock?.()
     releaseTabLock = null
   }

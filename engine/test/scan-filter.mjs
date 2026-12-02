@@ -722,8 +722,10 @@ try {
   afterHiddenJetsam.clear()
   const afterClearSnap = await afterHiddenJetsam.snapshot({ reason: 'clear-check' })
   check(!afterClearSnap.anomalies.some((a) => a.kind === 'unclean_exit'), 'clear() removes recoveredCrashAnomaly from subsequent snapshots')
-  // Toggling enabled false -> true re-acquires the tab Web Lock (#395)
+  // Synchronous enabled false -> true toggle (as in replay.mjs) must re-acquire and hold the tab Web Lock (#395)
   let lockRequests = 0
+  let lockHeld = 0
+  let lockChain = Promise.resolve()
   const toggleRec = createRecorder({
     build: 'unit', localRealm: null, bay: false,
     env: () => ({}), release: async () => null, gpuFaults: () => [],
@@ -740,14 +742,31 @@ try {
     settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
     clock: () => 0, groundAt: () => 0, topAt: () => 6, worldKind: () => 0, whereLabel: () => 'Market St',
     endpointBase: null, storage: storage2, crashBlackbox: true,
-    locks: { query: async () => ({ held: [] }), request: async (_name, cb) => { lockRequests++; await cb() } },
+    locks: {
+      query: async () => ({ held: lockHeld ? [{ name: 'vw.tab.toggle' }] : [] }),
+      request: (_name, cb) => {
+        lockRequests++
+        const run = lockChain.then(async () => {
+          lockHeld++
+          try { await cb() } finally { lockHeld-- }
+        })
+        lockChain = run.catch(() => {})
+        return run
+      },
+    },
   })
-  toggleRec.enabled = false
   await new Promise((r) => setTimeout(r, 10))
+  // Synchronous toggle in one turn (no await between false and true)
+  toggleRec.enabled = false
   toggleRec.enabled = true
   await new Promise((r) => setTimeout(r, 10))
-  check(lockRequests === 2, `re-enabling recorder re-acquires Web Lock (requests=${lockRequests})`)
+  const heldAfterToggle = lockHeld
   toggleRec.enabled = false
+  await new Promise((r) => setTimeout(r, 10))
+  check(
+    lockRequests === 2 && heldAfterToggle === 1 && lockHeld === 0,
+    `synchronous enabled false->true toggle re-acquires and holds Web Lock (requests=${lockRequests}, heldAfterToggle=${heldAfterToggle}, heldAfterDisable=${lockHeld})`,
+  )
   afterHiddenJetsam.enabled = false
 }
 
