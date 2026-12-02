@@ -616,6 +616,8 @@ const RING = 1024
 const WANTED = 1 << 18
 /** How far off (cells of the world) a brick may be twice as coarse. */
 const LOD_NEAR = 480
+/** The forest's two slow swells on what lies level, a cell: along x, z, z and x (FOREST's `swell`). */
+const SWELLS = [0.61, 0.83, 0.57, 0.91] as const
 
 const FOREST = /* wgsl */ `
 struct F {
@@ -627,6 +629,8 @@ struct F {
   origin: vec3f, reach: f32,
   sky: vec3f, version: u32,
   dims: vec3u, frame: u32,
+  // The swells' phases at the march's corner, so that they stay with the world as the eye moves (SWELLS, #407).
+  swell: vec4f,
 }
 struct Ring { head: atomic<u32>, version: atomic<u32>, slots: array<atomic<u32>, ${RING}> }
 @group(0) @binding(0) var<uniform> f: F;
@@ -772,7 +776,7 @@ fn ask(at: vec3i, lod: u32) {
   if (below) { n = -n; }
   // A little life on what lies level: two slow swells.
   let world = f.eye + rd * tHit;
-  let swell = vec3f(sin(world.x * 0.61 + f.time * 1.3) + sin(world.z * 0.83 - f.time * 1.7), 0.0, sin(world.z * 0.57 + f.time * 1.1) + sin(world.x * 0.91 + f.time * 1.9));
+  let swell = vec3f(sin(world.x * ${SWELLS[0]} + f.swell.x + f.time * 1.3) + sin(world.z * ${SWELLS[1]} + f.swell.y - f.time * 1.7), 0.0, sin(world.z * ${SWELLS[2]} + f.swell.z + f.time * 1.1) + sin(world.x * ${SWELLS[3]} + f.swell.w + f.time * 1.9));
   n = normalize(n + swell * 0.022 * max(n.y, 0.0));
 
   let look = -rd;
@@ -861,7 +865,7 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
   const rootTex = device.createTexture({ label: 'water-brick-root', dimension: '3d', size: [ROOT[0], ROOT[1], ROOT[2]], format: 'r32uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   const atlasTex = device.createTexture({ label: 'water-brick-atlas', dimension: '3d', size: ATLAS.map((n) => n * BRICK_SIDE), format: 'r8snorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge' })
-  const uniforms = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const uniforms = device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const ringBytes = (2 + RING) * 4
   const ring = device.createBuffer({ label: 'water-brick-requests', size: ringBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
   const landing = device.createBuffer({ size: ringBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
@@ -911,7 +915,7 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
     const y = by - by0
     return bx < 0 || bz < 0 || y < 0 || bx >= ROOT[0] || y >= ROOT[1] || bz >= ROOT[2] ? -1 : bx + ROOT[0] * (y + ROOT[1] * bz)
   }
-  const block = new ArrayBuffer(128), f = new Float32Array(block), u = new Uint32Array(block)
+  const block = new ArrayBuffer(144), f = new Float32Array(block), u = new Uint32Array(block)
 
   const poll = () => {
     if (reading) return
@@ -1054,6 +1058,10 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
       f.set([0.38, 0.56, 0.82], 24)
       u[27] = version
       u.set([ROOT[0], ROOT[1], ROOT[2], frame++], 28)
+      // Each swell's phase at the corner, in f64 and wrapped a whole turn, so that sin(from the corner + phase) is
+      // sin(from the world's own corner) wherever the eye is.
+      const turn = 2 * Math.PI, axis = [0, 2, 2, 0]
+      for (let k = 0; k < 4; k++) f[32 + k] = (((anchor[axis[k]] * SWELLS[k]) % turn) + turn) % turn
       device.queue.writeBuffer(uniforms, 0, block)
       // No depth is attached: the world's is read, and a ray stops where the world stands.
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }] })

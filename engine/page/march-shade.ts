@@ -27,6 +27,7 @@ export interface ShadeCodeDeps {
   PAINT: string
   AIR: string
   NOISE: string
+  WORLD: string
   NIGHT_WALL: string
   LANDMARK_LIGHT: string
   LEAF_NIGHT: string
@@ -376,6 +377,7 @@ ${deps.GLASS}
 ${deps.PAINT}
 ${deps.AIR}
 ${deps.NOISE}
+${deps.WORLD}
 ${deps.NIGHT_WALL}
 ${deps.LANDMARK_LIGHT}
 ${deps.LEAF_NIGHT}
@@ -523,8 +525,11 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
     ${useF16 ? 'col += vec3<f16>(starAdd);' : 'col += starAdd;'}
   }
   if (cloudWeight > 0.001 && rd.y > 0.015) {
-    let far = (15000.0 - g.eye.y) / rd.y;
-    let at = (g.eye.xz + rd.xz * far) / 9000.0 + vec2f(g.time * 0.004, g.time * 0.0015);
+    // The deck is the world's, not the march's corner's (WORLD, #407). At 1/9000 a lattice point a cell the whole
+    // position in f32 is fine enough: its 0.06 cells are under 1e-5 of a point.
+    let eye = corner() + g.eye;
+    let far = (15000.0 - eye.y) / rd.y;
+    let at = (eye.xz + rd.xz * far) / 9000.0 + vec2f(g.time * 0.004, g.time * 0.0015);
     let thick = cloud(at);
     // Soften reflected legacy clouds when volumetric clouds drive the primary sky so glass reflections
     // harmonize naturally without harsh 2D cloud band cutouts.
@@ -812,12 +817,17 @@ fn leavingShadow(ro: vec3f, rd: vec3f, hit: Hit) -> f32 {
 struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32 }
 
 fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 {
-  let u = select(p.x, p.z, abs(n.x) > abs(n.z)) * 0.1;
-  let v = p.y * 0.1;
+  // Bays and storeys counted from the world's corner, not the march's (WORLD, #407): 21,000 cells hold a whole
+  // number of 7.5-cell bays and 14-cell storeys, so only lo + p is needed for them.
+  let w = placed();
+  let q = w.lo + p;
+  let sideways = abs(n.x) > abs(n.z);
+  let u = select(q.x, q.z, sideways) * 0.1;
+  let v = q.y * 0.1;
   // Procedural building windows (ci >= 248) already have real 10 cm voxel mullions from bay.rs:
   // avoid overlaying misaligned world-grid mullion bars or fine >> 4u curtain cuts (#352).
   if (ci >= 248u) {
-    return 0.86 + 0.14 * soft(vec2f(u * 0.65, v * 0.65), 31u);
+    return 0.86 + 0.14 * softs(vec2f(u * 0.65, v * 0.65), vec2i(select(w.hi.x, w.hi.z, sideways), w.hi.y) * (65 * (WORLD_SPAN / 1000)), 31u);
   }
   let pxM = max(dist, 1.0) * g.pixel * 0.1;
   let bayPx = 0.75 / max(pxM, 1e-4);
@@ -1223,9 +1233,10 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   return col;
 }
 
-fn net(at: vec2f) -> f32 {
-  let a = noise2(at * 0.034 + vec2f(g.time * 0.21, g.time * 0.13));
-  let b = noise2(at * 0.047 - vec2f(g.time * 0.17, g.time * 0.24) + vec2f(7.3, 1.9));
+// The light's net on the sea's floor; at is lo + p over the floor and hi its whole spans (WORLD).
+fn net(at: vec2f, hi: vec2i) -> f32 {
+  let a = worldNoise(at, hi, 34, vec2f(g.time * 0.21, g.time * 0.13));
+  let b = worldNoise(at, hi, 47, vec2f(7.3, 1.9) - vec2f(g.time * 0.17, g.time * 0.24));
   return pow(clamp(1.0 - abs(a - b) * 3.2, 0.0, 1.0), 5.0);
 }
 fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> PrimaryLit {
@@ -1240,6 +1251,8 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> Primar
   var outN = vec3f(0.0);
   var outR = 0.9;
   var far = min(out, 6000.0);
+  // The sea's ripples and the floor's net stay with the world, not the march's corner (WORLD, #407).
+  let w = placed();
   if (hit.t >= 0.0) {
     far = hit.t;
     let p = g.eye + rd * hit.t;
@@ -1247,21 +1260,22 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> Primar
     let lp = litPrimary(g.eye, rd, hit, shadows, px, screenUv);
     outN = lp.n;
     outR = lp.rough;
-    col = lp.col * (1.05 + 1.1 * net(p.xz + sun.xz * (under / sun.y)) * (0.15 + 0.85 * max(hit.n.y, 0.0)));
+    col = lp.col * (1.05 + 1.1 * net(w.lo.xz + p.xz + sun.xz * (under / sun.y), w.hi.xz) * (0.15 + 0.85 * max(hit.n.y, 0.0)));
     col *= exp(-vec3f(0.075, 0.024, 0.02) * (under * M + hit.t * M * 0.4));
     col += vec3f(0.01, 0.3, 0.36) * exp(-down * 0.02) * (0.3 + 0.7 * strength) * select(0.2, 0.36, abs(hit.n.y) < 0.5);
   } else {
-    let at = g.eye.xz + rd.xz * out;
-    let ripple = vec2f(noise2(at * 0.09 + vec2f(g.time * 0.5, g.time * 0.3)), noise2(at.yx * 0.11 - vec2f(g.time * 0.4, g.time * 0.27))) - 0.5;
+    let at = w.lo.xz + g.eye.xz + rd.xz * out;
+    let hi = w.hi.xz;
+    let ripple = vec2f(worldNoise(at, hi, 90, vec2f(g.time * 0.5, g.time * 0.3)), worldNoise(at.yx, hi.yx, 110, -vec2f(g.time * 0.4, g.time * 0.27))) - 0.5;
     let window = smoothstep(0.6, 0.74, rd.y + (ripple.x + ripple.y) * 0.22);
     let flat = vec2f(rd.x, rd.z) * 1.33 + ripple * 0.35;
     let bent = normalize(vec3f(flat.x, sqrt(max(1.0 - dot(flat, flat), 0.01)), flat.y));
-    let wa = noise2(at * 0.13 + vec2f(g.time * 0.4, g.time * 0.23));
-    let wb = noise2(at * 0.19 - vec2f(g.time * 0.31, g.time * 0.37) + vec2f(3.1, 8.7));
-    let waves = pow(clamp(1.0 - abs(wa - wb) * 2.6, 0.0, 1.0), 2.0) * (0.45 + 0.55 * noise2(at * 0.023 + vec2f(g.time * 0.05, 0.0)));
-    let glint = sqrt(waves) * smoothstep(0.35, 0.7, noise2(at * 0.045 + vec2f(g.time * 0.11, g.time * 0.07)));
+    let wa = worldNoise(at, hi, 130, vec2f(g.time * 0.4, g.time * 0.23));
+    let wb = worldNoise(at, hi, 190, vec2f(3.1, 8.7) - vec2f(g.time * 0.31, g.time * 0.37));
+    let waves = pow(clamp(1.0 - abs(wa - wb) * 2.6, 0.0, 1.0), 2.0) * (0.45 + 0.55 * worldNoise(at, hi, 23, vec2f(g.time * 0.05, 0.0)));
+    let glint = sqrt(waves) * smoothstep(0.35, 0.7, worldNoise(at, hi, 45, vec2f(g.time * 0.11, g.time * 0.07)));
     let mirror = glow * 0.7 + vec3f(0.3, 0.85, 0.82) * strength * waves * 0.5 + vec3f(0.55, 0.95, 0.95) * strength * glint * 0.8;
-    col = mix(mirror, sky(bent, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)) * vec3f(0.5, 0.72, 0.78) + g.lightSun.rgb * (net(at) * 0.4 + waves * 0.22), window);
+    col = mix(mirror, sky(bent, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)) * vec3f(0.5, 0.72, 0.78) + g.lightSun.rgb * (net(at, hi) * 0.4 + waves * 0.22), window);
   }
   col = mix(col, glow, 1.0 - exp(-far * M * 0.021));
   col *= 0.8;
@@ -1269,7 +1283,7 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> Primar
   let across = rd - sun * towards;
   let u = normalize(cross(sun, vec3f(1.0, 0.0, 0.0)));
   let round = normalize(vec2f(dot(across, u), dot(across, cross(sun, u))) + vec2f(1e-5, 0.0));
-  let gathered = (noise2(round * 9.0 + g.eye.xz * 0.006 + vec2f(g.time * 0.05, g.time * 0.035)) * 0.7 + noise2(round * 23.0 - vec2f(g.time * 0.04, g.time * 0.06)) * 0.3) * (0.55 + 0.9 * noise2(round * 2.3 - vec2f(g.time * 0.03, 0.0) + vec2f(4.1, 9.2)));
+  let gathered = (worldNoise(w.lo.xz + g.eye.xz, w.hi.xz, 6, round * 9.0 + vec2f(g.time * 0.05, g.time * 0.035)) * 0.7 + noise2(round * 23.0 - vec2f(g.time * 0.04, g.time * 0.06)) * 0.3) * (0.55 + 0.9 * noise2(round * 2.3 - vec2f(g.time * 0.03, 0.0) + vec2f(4.1, 9.2)));
   let shafts = smoothstep(0.42, 0.68, gathered) * (1.0 - exp(-far * M * 0.05)) * smoothstep(-0.35, 0.25, towards) * exp(-down * 0.03) * smoothstep(-0.55, 0.35, rd.y);
   col += g.lightSun.rgb * vec3f(0.25, 0.88, 0.95) * (shafts * 0.62 + pow(max(towards, 0.0), 6.0) * 0.25);
   return PrimaryLit(col, outN, outR, 1.0);
@@ -1473,6 +1487,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var lamp = 0.0;
       let polished = (hit.kind & 128u) != 0u;
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
+      // Where p is in the world, for the wet street's and the sea's ripples and glints (WORLD, #407).
+      let wp = placed();
+      let wq = wp.lo + p;
       if (glass) {
         let fine = hit.cell * i32(1u << hit.level);
         let lot = inBlock(fine);
@@ -1491,11 +1508,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let place = vec2f((hit.cell * i32(1u << hit.level)).xz);
           mirror = g.weather.y * (0.45 + 0.5 * smoothstep(0.42, 0.6, noise2(place * 0.023)));
           own *= 1.0 - 0.35 * g.weather.y;
-          n = normalize(n + vec3f(noise2(p.xz * 0.23) - 0.5, 0.0, noise2(p.zx * 0.29) - 0.5) * 0.022);
+          n = normalize(n + vec3f(worldNoise(wq.xz, wp.hi.xz, 230, vec2f(0.0)) - 0.5, 0.0, worldNoise(wq.zx, wp.hi.zx, 290, vec2f(0.0)) - 0.5) * 0.022);
         }
         if (isWater) {
-          let ripple = vec2f(noise2(p.xz * 0.11 + vec2f(g.time * 0.5, g.time * 0.31)), noise2(p.zx * 0.13 - vec2f(g.time * 0.43, g.time * 0.27))) - 0.5
-            + (vec2f(noise2(p.xz * 0.37 - vec2f(g.time * 0.9, 0.0)), noise2(p.zx * 0.41 + vec2f(0.0, g.time * 0.8))) - 0.5) * 0.5;
+          let ripple = vec2f(worldNoise(wq.xz, wp.hi.xz, 110, vec2f(g.time * 0.5, g.time * 0.31)), worldNoise(wq.zx, wp.hi.zx, 130, -vec2f(g.time * 0.43, g.time * 0.27))) - 0.5
+            + (vec2f(worldNoise(wq.xz, wp.hi.xz, 370, -vec2f(g.time * 0.9, 0.0)), worldNoise(wq.zx, wp.hi.zx, 410, vec2f(0.0, g.time * 0.8))) - 0.5) * 0.5;
           n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
           outN = n;
         }
@@ -1531,7 +1548,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let flat = reflect(rd, vec3f(0.0, 1.0, 0.0));
           let toward = dot(normalize(flat.xz + vec2f(0.0001, 0.0)), vec2f(g.skyHorizonSun.a, g.cloudTint.a));
           let rise = flat.y - g.sun.y;
-          let glint = 0.35 + 1.3 * noise2(p.xz * 0.05 + vec2f(g.time * 1.1, g.time * 0.8)) * noise2(p.zx * 0.21 - vec2f(g.time * 0.7, g.time * 1.3));
+          let glint = 0.35 + 1.3 * worldNoise(wq.xz, wp.hi.xz, 50, vec2f(g.time * 1.1, g.time * 0.8)) * worldNoise(wq.zx, wp.hi.zx, 210, -vec2f(g.time * 0.7, g.time * 1.3));
           add += mix(vec3f(0.8, 0.86, 1.0) * 0.25, g.lightSun.rgb * 3.6, g.day) * pow(max(toward, 0.0), 300.0) * exp(-rise * rise * 5.0) * glint;
         }
       }
