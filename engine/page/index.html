@@ -69,9 +69,10 @@
   /* A finger's keys (#387, game-hud rule 16): the open bar's keys, a picture's ×, and a question's answers are 44 px by
      touch, with room between them. (The closed pill keeps its own size: play-hud.ts.) */
   @media (pointer: coarse) {
-    #ask.open #ask-row { gap: 6px; }
+    #ask.open #ask-row { gap: 4px; }
     #ask.open #ask-row button, #ask.open #ask-row #ask-send, #ask.open #ask-row #ask-close { min-width: 44px; height: 44px; }
-    #ask.open #ask-row #ask-send, #ask.open #ask-row #ask-close { width: 44px; }
+    /* (The icon keys are 44 px square, no wider: the line keeps the room it had for the words.) */
+    #ask.open #ask-row button:not(#ask-which) { width: 44px; padding: 0; }
     #given button { width: 44px; height: 44px; }
     #choice div { gap: 8px; }
     #choice button { min-height: 44px; padding-inline: 14px 16px; }
