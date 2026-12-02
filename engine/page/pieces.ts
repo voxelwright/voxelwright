@@ -418,6 +418,10 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   // Geometric specular anti-aliasing: broaden microfacet roughness across high-curvature smooth edges so GGX
   // specular stays silky on curved A-pillars, mirror housings, and fender ridges instead of sparkling white.
   if (soft) { rough = min(1.0, sqrt(rough * rough + min(nSpread * nSpread * 1.4, 0.36))); }
+  // From the driver's seat looking at grazing angles across the car's own hood, tame extreme Fresnel sky glare
+  // so dark hoods read as calm painted metal rather than a blinding silver foil strip along the windshield base.
+  let fromSeat = u.cell < 1.0 && eyeInsidePiece();
+  if (fromSeat && polished && !lining) { rough = max(rough, 0.56); }
   // On smooth car paint, lift shallow stair-step openness (0.78..1.0 along gentle hood/roof slopes) toward 1.0 so
   // individual 2.5 cm treads do not cast dark horizontal AO stripes, while keeping deep wheel wells & grilles shaded.
   let open = select(in.open, mix(0.38, 1.0, smoothstep(0.0, 0.78, (in.open - 0.38) / 0.62)), soft && polished);
@@ -502,7 +506,7 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   }
   // Non-paint detail-atlas features (matte rubber A-pillar seals, frit borders, dark grilles, mirror stalks, lamp rims)
   // have detailCover > 0 over a painted cell and must not receive glossy clearcoat glare.
-  let paintCoat = coat * (1.0 - detailCover * 0.90);
+  let paintCoat = coat * (1.0 - detailCover * 0.90) * select(1.0, 0.18, fromSeat);
   if (polished && !lining && paintCoat > 0.001) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open, nSpread), soft), paintCoat); }
   // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
   if (glazed > 0.0) {
