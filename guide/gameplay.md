@@ -59,8 +59,8 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Look back | Hold X | - | Hold LB |
 | Headlights | L | - | - |
 | Horn | Hold H | Hold Horn (top-right utility rail) | L3 |
-| Next FM station | N | Choose a station in Radio | - |
-| Open the radio picker | R | Radio (top-right rail), or tap the station name while it shows | - |
+| Next FM station | N | Radio key (landing corner, top-right on foot/driving) | - |
+| Open the radio picker | Shift+N (R while driving) | Radio key, Radio in Settings, or tap the station toast | - |
 | Repair car | F | Repair (appears in top-right rail when damaged) | D-pad right |
 | Straight into the seat, and back (only with `?seat=1`) | V | Seat (hover things); while driving, Cam goes round to the seat. Never on an upright phone | R3 or D-pad up |
 | Get out | E | Exit (top-right utility rail) | Y / Triangle |
@@ -188,7 +188,7 @@ Inside, the picture's rain effect is at 45% and the outside sounds dull ([sound]
 
 ### Radio
 
-N cycles the car radio through Radio Off, Bay Drive FM, Twin Peaks Chill and Fillmore Funk. Tap the station name during its 2.5-second display, tap Radio in the driving controls or settings, or press R to open the picker. Choose FM, a curated YouTube stream or a saved playlist. A person starts on Bay Drive FM. A browser driven by a check (`navigator.webdriver`) starts with it off, and `?radio=` picks the station. The page remembers the station when you get out and back in. Each station is composed as it plays; [sound](/sound#in-a-car) explains how, and the pass-by whooshes heard at speed.
+Radio works everywhere: on the main landing page, on foot, and while driving. N cycles through Radio Off, Bay Drive FM, Twin Peaks Chill, Fillmore Funk, and any custom stations; `,` and `.` skip tracks. Tap the Radio button (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), Radio in Settings, the station toast during its 2.5-second display, or press Shift+N (R while driving) to open the picker. Choose FM, a curated YouTube stream or a saved playlist. Playback continues seamlessly between the landing page, walking, and driving, and the page remembers the station you used last along with the exact track and timestamp where you stopped so Play, switching back, or reloading resumes from that moment. A browser driven by a check (`navigator.webdriver`) starts with it off, and `?radio=` picks the station. Each station is composed as it plays or backed by AI tracks; [sound](/sound#in-a-car) explains how, and the pass-by whooshes heard at speed.
 
 ### Wheels
 
