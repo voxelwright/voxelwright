@@ -2334,6 +2334,12 @@ pub extern "C" fn crowd_add_obstacle(x0: f32, z0: f32, x1: f32, z1: f32) {
     INSTANCE.with_borrow_mut(|i| i.nav.crowd.add_obstacle(x0, z0, x1, z1))
 }
 
+/// Sets the integer fine-cell world origin `(ox, oz)` for local-coordinate crowd simulation.
+#[unsafe(no_mangle)]
+pub extern "C" fn crowd_set_origin(ox: i32, oz: i32) {
+    INSTANCE.with_borrow_mut(|i| i.nav.crowd.set_origin(ox, oz))
+}
+
 /// Runs one ORCA/RVO2 avoidance step over agents `0..count.min(512)` with time step `dt` and
 /// lookahead `time_horizon`. Updates `vel_x, vel_z` and integrates `pos_x, pos_z` (unless flagged
 /// static or velocity-only). Returns the number of agents stepped.

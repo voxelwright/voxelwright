@@ -40,8 +40,8 @@ pub struct FlowField {
     tz0: i32,
     grid_w: usize,
     grid_h: usize,
-    /// Per-tile offset into `vectors` (`u32::MAX` if tile not included).
-    tile_offsets: Vec<u32>,
+    /// Per-tile `(offset, generation)` into `vectors` (`(u32::MAX, 0)` if tile not included).
+    tile_entries: Vec<(u32, u32)>,
     /// Unit escape vector `[dx, dz]` per dense span index (`[0.0, 0.0]` outside danger / safe).
     vectors: Vec<[f32; 2]>,
     /// Reusable output slot for WASM C-ABI `nav_flow_sample` / `nav_flow_vec_ptr`.
@@ -74,7 +74,7 @@ impl FlowField {
         self.threats.clear();
         self.grid_w = 0;
         self.grid_h = 0;
-        self.tile_offsets.clear();
+        self.tile_entries.clear();
         self.vectors.clear();
         self.last_vec = [0.0, 0.0];
     }
@@ -102,7 +102,7 @@ impl FlowField {
         src: &mut S,
         max_bake: usize,
     ) -> usize {
-        self.tile_offsets.clear();
+        self.tile_entries.clear();
         self.vectors.clear();
         self.grid_w = 0;
         self.grid_h = 0;
@@ -122,16 +122,18 @@ impl FlowField {
             min_tz = min_tz.min(world_to_tile((t.z - r).floor() as i32));
             max_tz = max_tz.max(world_to_tile((t.z + r).ceil() as i32));
         }
-        // Clamp span around center if threats are scattered very far apart.
-        if max_tx - min_tx + 1 > MAX_FLOW_TILES_SIDE {
-            let mid = (min_tx + max_tx) / 2;
-            min_tx = mid - MAX_FLOW_TILES_SIDE / 2;
-            max_tx = min_tx + MAX_FLOW_TILES_SIDE - 1;
-        }
-        if max_tz - min_tz + 1 > MAX_FLOW_TILES_SIDE {
-            let mid = (min_tz + max_tz) / 2;
-            min_tz = mid - MAX_FLOW_TILES_SIDE / 2;
-            max_tz = min_tz + MAX_FLOW_TILES_SIDE - 1;
+        // Clamp span around the newest threat if threats are scattered very far apart.
+        if let Some(newest) = self.threats.last() {
+            if max_tx.saturating_sub(min_tx) >= MAX_FLOW_TILES_SIDE {
+                let mid = world_to_tile(newest.x.floor() as i32);
+                min_tx = mid - MAX_FLOW_TILES_SIDE / 2;
+                max_tx = min_tx + MAX_FLOW_TILES_SIDE - 1;
+            }
+            if max_tz.saturating_sub(min_tz) >= MAX_FLOW_TILES_SIDE {
+                let mid = world_to_tile(newest.z.floor() as i32);
+                min_tz = mid - MAX_FLOW_TILES_SIDE / 2;
+                max_tz = min_tz + MAX_FLOW_TILES_SIDE - 1;
+            }
         }
 
         let gw = (max_tx - min_tx + 1) as usize;
@@ -140,8 +142,8 @@ impl FlowField {
         self.tz0 = min_tz;
         self.grid_w = gw;
         self.grid_h = gh;
-        self.tile_offsets.clear();
-        self.tile_offsets.resize(gw * gh, u32::MAX);
+        self.tile_entries.clear();
+        self.tile_entries.resize(gw * gh, (u32::MAX, 0));
 
         // Bake up to `max_bake` missing tiles in the threat window, nearest-to-threat first.
         if max_bake == usize::MAX {
@@ -180,7 +182,7 @@ impl FlowField {
             for tx in min_tx..=max_tx {
                 if let Some(tile) = cache.get((tx, tz)) {
                     let gidx = (tz - min_tz) as usize * gw + (tx - min_tx) as usize;
-                    self.tile_offsets[gidx] = total_spans as u32;
+                    self.tile_entries[gidx] = (total_spans as u32, tile.generation);
                     total_spans += tile.spans.len();
                 }
             }
@@ -207,7 +209,7 @@ impl FlowField {
         for tz in min_tz..=max_tz {
             for tx in min_tx..=max_tx {
                 let gidx = (tz - min_tz) as usize * gw + (tx - min_tx) as usize;
-                let base = self.tile_offsets[gidx];
+                let (base, _) = self.tile_entries[gidx];
                 if base == u32::MAX {
                     continue;
                 }
@@ -262,7 +264,7 @@ impl FlowField {
                         continue;
                     }
                     let ngidx = (ntz - min_tz) as usize * gw + (ntx - min_tx) as usize;
-                    let nbase = self.tile_offsets[ngidx];
+                    let (nbase, _) = self.tile_entries[ngidx];
                     if nbase == u32::MAX {
                         continue;
                     }
@@ -419,18 +421,26 @@ impl FlowField {
             return None;
         }
         let gidx = (tz - self.tz0) as usize * self.grid_w + (tx - self.tx0) as usize;
-        let base = self.tile_offsets[gidx];
+        let (base, tile_gen) = self.tile_entries[gidx];
         if base == u32::MAX {
             return None;
         }
         let tile = cache.get((tx, tz))?;
+        if tile.generation != tile_gen {
+            return None;
+        }
         let cx = world_to_col(ix);
         let cz = world_to_col(iz);
 
         if let Some(sp) = tile.nearest_span_in_col(cx, cz, iy, 24) {
-            let v = self.vectors[base as usize + sp as usize];
-            if v[0] != 0.0 || v[1] != 0.0 {
-                return Some(v);
+            if let Some(v) = (base as usize)
+                .checked_add(sp as usize)
+                .and_then(|idx| self.vectors.get(idx))
+                .copied()
+            {
+                if v[0] != 0.0 || v[1] != 0.0 {
+                    return Some(v);
+                }
             }
         }
         // Check immediate 4-connected neighbors if the exact column is inside a wall or lip of a crater.
@@ -448,11 +458,14 @@ impl FlowField {
                 continue;
             }
             let ngidx = (ntz - self.tz0) as usize * self.grid_w + (ntx - self.tx0) as usize;
-            let nbase = self.tile_offsets[ngidx];
+            let (nbase, ngen) = self.tile_entries[ngidx];
             if nbase == u32::MAX {
                 continue;
             }
             let Some(ntile) = cache.get((ntx, ntz)) else { continue };
+            if ntile.generation != ngen {
+                continue;
+            }
             let ncx = world_to_col(nx);
             let ncz = world_to_col(nz);
             let (start, slice) = ntile.col_slice(col_index(ncx, ncz));
@@ -460,7 +473,13 @@ impl FlowField {
                 if (sp.y - iy).abs() > 24 {
                     continue;
                 }
-                let v = self.vectors[nbase as usize + start as usize + i];
+                let Some(v) = (nbase as usize)
+                    .checked_add(start as usize + i)
+                    .and_then(|idx| self.vectors.get(idx))
+                    .copied()
+                else {
+                    continue;
+                };
                 if v[0] == 0.0 && v[1] == 0.0 {
                     continue;
                 }
