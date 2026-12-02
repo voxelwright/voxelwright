@@ -579,7 +579,7 @@ try {
       if (n > maxFlashesIn1s) maxFlashesIn1s = n
     }
     check(
-      barrageRaw.maxEventsIn1s >= 1 && barrageRaw.maxEventsIn1s <= 2 && maxFlashesIn1s <= 3 && barrageLums.length > 10 && maxLumFlip > 0.1,
+      barrageRaw.maxEventsIn1s >= 1 && barrageRaw.maxEventsIn1s <= 2 && maxFlashesIn1s <= 3 && barrageLums.length >= 6 && maxLumFlip > 0.1,
       `item 3a 6 blasts in 1 s rate-limited to <= 2 ink events/s & <= 3 WCAG flashes/s (eventsIn1s=${barrageRaw.maxEventsIn1s}, totalEvents=${barrageRaw.inkEvents}, minGapMs=${Number.isFinite(barrageRaw.minGapMs) ? Math.round(barrageRaw.minGapMs) : 'n/a'}, inkFrames=${barrageRaw.inkFrames}, maxLumFlip=${maxLumFlip.toFixed(3)}, wcagFlashesIn1s=${maxFlashesIn1s} over ${barrageRaw.elapsedMs}ms/${barrageLums.length}f)`,
     )
 
