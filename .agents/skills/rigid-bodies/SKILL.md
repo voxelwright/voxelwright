@@ -77,7 +77,10 @@ seconds and kilograms.
 - **Who owns what.** `Body::new` (and again `carve::rebuild_physics`) owns mass, centre of mass, inverse inertia
   in the body's own axes and contact points; `Body::turn_resist` turns it into the world frame each use.
   `support.rs` decides what falls; `Bodies::take` and `shatter` turn cells into bodies; `Bodies::rest` turns them
-  back into cells. `bodies/sleep.rs` owns who is held and who may sleep (#370): `holds` finds what holds each
+  back into cells, and asks `sitting` which chunks of a big body stay when half or more of its cells are masonry
+  (`mostly_masonry`, #420): a share of all masonry together, where `Body::stuff` is the commonest single stuff
+  and decides how the body breaks and pours. A piece of a house is three fifths masonry and wood by `stuff`.
+  `bodies/sleep.rs` owns who is held and who may sleep (#370): `holds` finds what holds each
   body from a step's touches, `settle` puts down, sleeps (by island, from `recent_contacts` and joints) or lets
   go as dust, `rouse`, `wake_in_aabb`, `lets_go`, `take_out` and `ground_came` are every wake, and
   `asleep_unsupported` checks it.

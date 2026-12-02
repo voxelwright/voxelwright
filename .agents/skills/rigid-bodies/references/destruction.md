@@ -57,8 +57,13 @@ Numbers are from opened sources in [../sources.md](../sources.md) unless marked 
    test checks linear and angular momentum against the pieces. The Cleave (`cleave_wedge`, `lift_step`) cuts the
    world by a sheet through the eye and lifts what is above, a few sectors per call.
 6. **Back to the world** (`Bodies::rest`). A still body becomes cells: snapped square, cut along the grid, or
-   poured as a heap (masonry and glass). A big masonry body is first split by `sitting` into 24-cell chunks
-   (`CHUNK`), and only chunks with half their underside held stay; the rest fall again.
+   poured as a heap (masonry and glass). A big body (`BREAKS`, 600 cells) that is half or more masonry by its
+   cells (`mostly_masonry`) is first split by `sitting` into 24-cell chunks (`CHUNK`), and only chunks with half
+   their underside held stay; the rest fall again, or go to dust at the body cap. The share counts all masonry
+   together; `Body::stuff`, the commonest single stuff, still decides how the body breaks and pours. A house
+   comes loose in pieces of 38,000 to 78,000 cells that are three fifths masonry with wood the commonest stuff;
+   asked by `stuff` they were put back whole and a charged house stood 25% on average, 51% at worst (#420). By
+   share it stands 10% and 16%, and its scene costs a quarter more step time in all.
 7. **Page-only damage.** `engine/page/crash-opening.ts` cuts a lamp or grille pocket in a car's drawn skin and
    keeps the cells for repair; `avbd-rubble.ts` throws up to `MAX_RUBBLE_BODIES = 4096` GPU boxes. Neither is
    read back into the core. They must stay cosmetic.
