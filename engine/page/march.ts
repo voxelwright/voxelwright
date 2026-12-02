@@ -120,12 +120,17 @@ fn landmarkLamp(p: vec3f) -> vec3f {
 
 /**
  * A tree's crown by night (#450). A crown in a city is lit from under and from the side by the sky's glow and the
- * street's lamps, clump by clump.
+ * street's lamps, clump by clump: clumps of 30 cells counted from the world's corner, not the march's (WORLD), so that
+ * they stay where they are as the eye moves (#407). `at` is from the march's corner. Needs WORLD.
  */
 export const LEAF_NIGHT = /* wgsl */ `
 fn leafNight(albedo: vec3f, n: vec3f, at: vec3f) -> vec3f {
-  let c = floor(at / 30.0);
-  let clump = fract(sin(dot(c, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
+  let w = placed();
+  let c = w.hi * (WORLD_SPAN / 30) + vec3i(floor((w.lo + at) / 30.0));
+  var h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  let clump = f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
   let glow = vec3f(0.62, 0.5, 0.46) * (0.35 + 0.3 * max(n.y, 0.0));
   let lamps = vec3f(1.0, 0.72, 0.4) * (0.2 + 0.5 * max(-n.y, 0.0) + 0.3 * (1.0 - abs(n.y))) * (0.25 + 1.1 * clump * clump);
   return albedo * (glow + lamps) * 0.95;
@@ -255,11 +260,40 @@ fn hash2i(c: vec2i) -> f32 {
   h = (h ^ (h >> 13u)) * 0x5bd1e995u;
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
-fn noise2(p: vec2f) -> f32 {
-  let i = vec2i(floor(p));
+// The lattice point a place is in is moved by shift whole points (WORLD's worldNoise).
+fn noise2s(p: vec2f, shift: vec2i) -> f32 {
+  let i = vec2i(floor(p)) + shift;
   let f = fract(p);
   let u = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash2i(i), hash2i(i + vec2i(1, 0)), u.x), mix(hash2i(i + vec2i(0, 1)), hash2i(i + vec2i(1, 1)), u.x), u.y);
+}
+fn noise2(p: vec2f) -> f32 { return noise2s(p, vec2i(0)); }
+`
+/**
+ * Where a point is in the world, for what must stay fixed to it: ripples, glints, panes' bays, crowns' clumps (#407).
+ * The march measures from a corner of 64 cells near the eye (`tell`), and a pattern fed a position from there jumped
+ * every time the eye crossed a line of 64. The corner is in the globals (x `g.fog.w`, z `g.fogTint.a`, and y as
+ * `-g.sea`, the sea being at the world's height 0), a multiple of 64 under 2^24 and so exact in f32. `placed` splits
+ * it as WORLD_SPAN * hi + lo, in whole numbers: a point p from the corner is then WORLD_SPAN * hi + (lo + p), `lo + p`
+ * a float under some 30,000 cells and `hi` whole spans. WORLD_SPAN is a multiple of 1000, so a lattice of k / 1000
+ * a cell moves by a whole hi * k * 21 points (`worldNoise`), and of 15, 14 and 30 cells (two bays of a pane, its
+ * storey, a crown's clump), which repeat a whole number of times in it. Nothing wraps, so there is no seam. Needs
+ * GLOBALS (`g`) and NOISE.
+ */
+export const WORLD = /* wgsl */ `
+const WORLD_SPAN = 21000;
+struct Placed { hi: vec3i, lo: vec3f }
+// The march's corner in the world, cells (exact).
+fn corner() -> vec3f { return vec3f(g.fog.w, -g.sea, g.fogTint.a); }
+fn placed() -> Placed {
+  let corner = vec3i(corner());
+  let hi = vec3i(floor(vec3f(corner) / f32(WORLD_SPAN)));
+  return Placed(hi, vec3f(corner - hi * WORLD_SPAN));
+}
+// Value noise fixed to the world, k / 1000 lattice points a cell: q is lo + p (placed), hi its whole spans, in the same
+// two axes (q.zx with hi.zx); off is added after the scale (time, a seed's offset).
+fn worldNoise(q: vec2f, hi: vec2i, k: i32, off: vec2f) -> f32 {
+  return noise2s(q * (f32(k) * 0.001) + off, hi * (k * (WORLD_SPAN / 1000)));
 }
 `
 export const FOG = /* wgsl */ `
@@ -516,8 +550,9 @@ fn hash3i(c: vec3i, seed: u32) -> f32 {
   h = (h ^ (h >> 12u)) * 0x297a2d39u;
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
-fn soft(p: vec2f, seed: u32) -> f32 {
-  let i = vec2i(floor(p));
+fn soft(p: vec2f, seed: u32) -> f32 { return softs(p, vec2i(0), seed); }
+fn softs(p: vec2f, shift: vec2i, seed: u32) -> f32 {
+  let i = vec2i(floor(p)) + shift;
   let f = fract(p);
   let u = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash3i(vec3i(i.x, i.y, 0), seed), hash3i(vec3i(i.x + 1, i.y, 0), seed), u.x), mix(hash3i(vec3i(i.x, i.y + 1, 0), seed), hash3i(vec3i(i.x + 1, i.y + 1, 0), seed), u.x), u.y);
@@ -956,7 +991,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   const traceDeps: TraceCodeDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP }
   const shadeDepsFor = (useF16: boolean): ShadeCodeDeps => ({
-    GLOBALS, SCREEN, LIGHT: lightWgsl(useF16), GLASS, PAINT: PAINT + AUTOTILE, AIR, NOISE,
+    GLOBALS, SCREEN, LIGHT: lightWgsl(useF16), GLASS, PAINT: PAINT + AUTOTILE, AIR, NOISE, WORLD,
     NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, FOG, sunlitText,
     PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, INLOOP,
   })

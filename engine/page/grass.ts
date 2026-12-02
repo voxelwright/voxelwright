@@ -253,9 +253,11 @@ fn evalLean(gW: vec2f, wmXZ: vec2f, seed: vec4f, flattened: f32) -> LeanResult {
   return out;
 }
 
+// worldPos is from grass's own corner (512-cell tiles across, 64 up); the march's sun maps are read from the march's
+// corner (g.eye is from there), so the point goes over by way of the eye (#407).
 fn evalSunShadow(worldPos: vec3f) -> f32 {
   if (u.hasWorld > 0.5 && g.levels > 0u) {
-    let sunny = sunlit(worldPos, vec3f(0.0, 1.0, 0.0), 0u);
+    let sunny = sunlit(worldPos - u.eye + g.eye, vec3f(0.0, 1.0, 0.0), 0u);
     if (sunny >= 0.0) { return sunny; }
   }
   return 1.0;
