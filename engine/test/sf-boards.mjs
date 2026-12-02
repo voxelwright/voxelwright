@@ -55,7 +55,7 @@ import { arg, CHROME, has, here, quiet, timed, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { seated } from '../sf/boards.mjs'
 import { bladeCap, bladeOf } from '../page/neon.ts'
-import { TOWERS, framed, lit as litTower } from './sf-towers.mjs'
+import { TOWERS, decodePng, framed, lit as litTower } from './sf-towers.mjs'
 
 const hud = arg('hud', ''), withHud = (path) => (hud ? `${path}${path.includes('?') ? '&' : '?'}hud=${hud}` : path)
 const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'boards', 'r4')), mbit = Number(arg('mbit', '25')), seconds = Number(arg('seconds', '8'))
@@ -97,7 +97,7 @@ const readable = (logo, tall, wide, bounds) => Math.min(tall, wide) >= bounds.ma
 const COVERED = () => {
   const b = globalThis.engine.boards, laid = [...document.querySelectorAll('#realm .sky, #realm .fold, #realm .tools, #realm .stick, #realm .fly, #realm .use, #hud, #where, #realm .act :is(.up, .down, .walks, .toolkey), #realm .held, #realm .cue.on, #realm .float.on, [data-panel="wand-take"]')].filter((el) => el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true).map((el) => ({ name: el.className || el.id, r: el.getBoundingClientRect() })).filter((l) => l.r.width > 0 && l.r.height > 0)
   const out = []
-  for (const rec of b.records) { const w = b.where(rec.id); if (!w) continue; for (const l of laid) if (w.x - w.wide / 2 < l.r.right && w.x + w.wide / 2 > l.r.left && w.y - w.high / 2 < l.r.bottom && w.y + w.high / 2 > l.r.top) out.push(`${rec.id} under ${l.name}`) }
+  for (const rec of b.records) { const w = b.where(rec.id); if (!w) continue; const parts = w.parts?.length ? w.parts : [{ x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 }]; for (const l of laid) if (parts.some((p) => p.x0 < l.r.right && p.x1 > l.r.left && p.y0 < l.r.bottom && p.y1 > l.r.top)) out.push(`${rec.id} under ${l.name}`) }
   return { under: out, laid: laid.map((l) => `${l.name} ${Math.round(l.r.left)},${Math.round(l.r.top)} to ${Math.round(l.r.right)},${Math.round(l.r.bottom)}`), ...Object.fromEntries([['logos', (r) => r.type === 'logo'], ['boards', () => true]].map(([name, which]) => [name, b.records.filter(which).map((r) => { const w = b.where(r.id); return w && `${r.id} ${Math.round(w.x - w.wide / 2)},${Math.round(w.y - w.high / 2)} to ${Math.round(w.x + w.wide / 2)},${Math.round(w.y + w.high / 2)}` })])) }
 }
 // (A mark alone, cut out, no plate behind it: X's near-black face and its lit edge, LinkedIn's white word and its blue square, Twitch's purple and its white face.)
@@ -202,7 +202,11 @@ const CROWN = () => {
   const b = e.march.beacons.find((b) => b.night[8] > 0)
   if (!b) return null
   const [y0, y1, , half] = b.night, low = on([b.at[0], b.at[1] + (y0 + (y1 - y0) * 0.2) * 10, b.at[2]]), high = on([b.at[0], b.at[1] + (y0 + (y1 - y0) * 0.8) * 10, b.at[2]]), wide = ((half * 10) / low.far / v.tanHalf / 2) * rect.height
-  return { x0: Math.round(low.x - wide), x1: Math.round(low.x + wide), y0: Math.round(high.y), y1: Math.round(low.y), sky: Math.round(wide * 8) }
+  const x0 = Math.round(low.x - wide), x1 = Math.round(low.x + wide), cy0 = Math.round(high.y), cy1 = Math.round(low.y), span = Math.round(wide * 8)
+  const boxes = e.boards.records.flatMap((r) => { const w = e.boards.where(r.id); return !w ? [] : w.parts?.length ? w.parts : [{ x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 }] })
+  for (const p of e.boards.planes ?? (e.boards.plane ? [e.boards.plane] : [])) if (p.box) boxes.push(p.box)
+  const clear = (dx) => x0 + dx >= 0 && x1 + dx <= rect.width && !boxes.some((p) => x0 + dx < p.x1 + 4 && x1 + dx > p.x0 - 4 && cy0 < p.y1 + 4 && cy1 > p.y0 - 4)
+  return { x0, x1, y0: cy0, y1: cy1, sky: clear(span) ? span : -span }
 }
 // The host: a page with the realm in a frame over the whole of it, keeping what the realm tells it.
 const HOST = `<!doctype html><meta charset="utf-8"><title>host</title><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><style>html,body{margin:0;height:100%;overflow:hidden}iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>
@@ -368,15 +372,18 @@ try {
     const e = globalThis.engine, p = e.boards.plane, rect = document.querySelector('canvas').getBoundingClientRect()
     const on = (c) => { const v = e.view(), d = [c[0] - v.eye[0], c[1] - v.eye[1], c[2] - v.eye[2]], far = d[0] * v.forward[0] + d[1] * v.forward[1] + d[2] * v.forward[2]; return { x: (((d[0] * v.right[0] + d[1] * v.right[1] + d[2] * v.right[2]) / (v.tanHalf * (rect.width / rect.height) * far) + 1) / 2) * rect.width, y: ((1 - (d[0] * v.up[0] + d[1] * v.up[1] + d[2] * v.up[2]) / (v.tanHalf * far)) / 2) * rect.height, far } }
     const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    const scoreAt = async (phase) => { p.hold = ((phase % 1) + 1) % 1; await frame(); const c = on(p.cloth.at); return c.far > 0 ? Math.abs(c.x - rect.width / 2) + c.far / 10 : Infinity }
     let best = null
-    for (let i = 0; i < 400; i++) { p.hold = i / 400; await frame(); const c = on(p.cloth.at); if (c.far > 0 && (!best || Math.abs(c.x - rect.width / 2) + c.far / 10 < best.score)) best = { phase: i / 400, score: Math.abs(c.x - rect.width / 2) + c.far / 10 } }
+    // Coarse-to-fine scan across the round (40 coarse + 25 fine at 1/400 resolution) instead of 400 full steps.
+    for (let i = 0; i < 40; i++) { const phase = i / 40, score = await scoreAt(phase); if (score < (best?.score ?? Infinity)) best = { phase, score } }
+    const center = Math.round((best?.phase ?? 0) * 400)
+    for (let d = -12; d <= 12; d++) { const phase = ((((center + d) % 400) + 400) % 400) / 400, score = await scoreAt(phase); if (score < (best?.score ?? Infinity)) best = { phase, score } }
     p.hold = best.phase; await frame()
     const c = p.cloth, ends = [-1, 1].map((k) => on([c.at[0] + c.hu[0] * k, c.at[1] + c.hu[1] * k, c.at[2] + c.hu[2] * k])), mid = on(c.at), top = on([c.at[0], c.at[1] + c.hv[1], c.at[2]]), nose = on(p.at)
     const high = Math.abs(top.y - mid.y)
     // (The plane: 42 of its cells long, whatever size they are on the round it is flying.)
     return { phase: best.phase, metres: Math.round(mid.far / 10), box: { x0: Math.min(ends[0].x, ends[1].x), x1: Math.max(ends[0].x, ends[1].x), y0: mid.y - high - 2, y1: mid.y + high + 2 }, clothPx: Math.round(high * 2), planePx: Math.round((((42 * p.piece.cell) / nose.far) / e.view().tanHalf / 2) * rect.height), showing: c.showing }
   }
-  const reader = await context.newPage()
   /** Salesforce Tower's shaft by night against the towers under the logos (sf-towers.mjs): as much of it lit window, and as warm. `frame` is the realm's, `shown` the page a picture is taken of. */
   const shaftLit = async (frame, shown, scale, where) => {
     const t = await framed(shown, await frame.evaluate(TOWERS)), of = (k) => litTower(t.picture, t.boxes[k], t.signs, scale)
@@ -385,7 +392,7 @@ try {
     check(!!tower && round_.length >= 2 && tower.litPct >= lo * 0.75 && tower.litPct <= hi * 1.35 && tower.warmth >= cool - 0.1 && tower.warmth <= warm + 0.1, `by night ${where} Salesforce Tower's shaft is lit as the towers round it are: ${tower?.litPct}% of it lit window, red over blue ${tower?.warmth}; ${round_.map((r) => `${r.name} ${r.litPct}%, ${r.warmth}`).join('; ')} (asked: ${round(lo * 0.75)}% to ${round(hi * 1.35)}%, and ${round(cool - 0.1, 2)} to ${round(warm + 0.1, 2)})`)
     return { salesforce: tower, round: round_ }
   }
-  const pixelsOf = (png) => reader.evaluate(async (b64) => { const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob()), c = new OffscreenCanvas(bitmap.width, bitmap.height), g = c.getContext('2d'); g.drawImage(bitmap, 0, 0); return { w: bitmap.width, data: Array.from(g.getImageData(0, 0, bitmap.width, bitmap.height).data) } }, png.toString('base64'))
+  const pixelsOf = (png) => decodePng(png)
   // The realm's own panels are over the picture's edges; a board is read where they are not.
   await realm.evaluate(() => { globalThis.engine.scale = 0.7 }); await page.waitForTimeout(2500)
   const seen = await realm.evaluate(() => {
@@ -514,7 +521,8 @@ try {
     await page.keyboard.press('KeyW')
     await page.waitForTimeout(300)
     const keyed = await over(realm)
-    await realm.evaluate(() => globalThis.engine.first.engage())
+    // Match entry.ts / explore.ts: entering the realm folds the Settings panel so HUD tools stay visible and boards stay uncovered.
+    await realm.evaluate(() => { globalThis.engine.first.engage(); globalThis.engine.realmControls?.fold?.(true) })
     await page.waitForTimeout(160)
     await page.screenshot({ path: join(shots, 'reveal-desktop.png') })
     await page.waitForTimeout(1400)
@@ -712,7 +720,7 @@ try {
     await small.waitForTimeout(1500)
     const afterPhone = await over(held)
     await small.screenshot({ path: join(shots, 'engaged-phone.png') })
-    check(!afterPhone.first && afterPhone.fold && afterPhone.thumbs && afterPhone.tools && !afterPhone.explore && afterPhone.credits, 'in the realm the phone has its fold, its thumbs and its tools; the credits key stayed')
+    check(!afterPhone.first && afterPhone.fold && afterPhone.thumbs && afterPhone.tools && !afterPhone.explore && !afterPhone.credits && afterPhone.creditsInSettings, 'in the realm the phone has its fold, its thumbs and its tools; Credits stays in Settings')
     results.phone.covered = await held.evaluate(COVERED)
     // (The tools were a column over the LinkedIn sign until round 5, and the keys to fly and the resting stick over BLOG.)
     check(results.phone.covered.under.length === 0 && results.phone.covered.boards.filter(Boolean).length >= 3, `on the phone with the controls shown (390 x 844), no board is under one (${results.phone.covered.under.join(', ') || 'none'}): ${results.phone.covered.boards.filter(Boolean).join('; ')} against ${results.phone.covered.laid.join('; ')}`)

@@ -154,17 +154,24 @@ const thereAndBack = async (options, phone) => {
   const { context, page, realm } = await open(options, { hosted: true })
   const told = () => page.evaluate(() => window.told.map((m) => m.type))
   const press = (x, y) => click(page, phone, x, y)
-  /** The picture with nothing still to make, all banner planes held where they were in the first picture, and a screenshot of it. */
-  const settledShot = async (name, phases) => {
-    await realm.evaluate((phases) => {
+  /** The picture with nothing still to make, all banner planes held where they were in the first picture (phase, direction and text), and a screenshot of it. */
+  const settledShot = async (name, saved) => {
+    await realm.evaluate((saved) => {
       const e = globalThis.engine, list = e.boards.planes ?? (e.boards.plane ? [e.boards.plane] : [])
       e.scale = 0.75
-      list.forEach((p, i) => { p.hold = phases?.[i] ?? p.phase })
-    }, phases)
+      list.forEach((p, i) => {
+        const s = saved?.[i]
+        if (s) {
+          if (s.dir === 1 || s.dir === -1) p.dir = s.dir
+          if (typeof s.text === 'string') p.overrideText?.(s.text)
+        }
+        p.hold = s?.phase ?? p.phase
+      })
+    }, saved)
     await until(realm, () => { const e = globalThis.engine; return e.world.stats.wanted === 0 && e.world.stats.stale === 0 && e.far.whole }, 20_000)
     await page.waitForTimeout(1200)
     const png = await page.screenshot({ path: join(shots, `${name}-${size}.png`) })
-    return { png, phase: await realm.evaluate(() => (globalThis.engine.boards.planes ?? (globalThis.engine.boards.plane ? [globalThis.engine.boards.plane] : [])).map((p) => p.hold ?? null)) }
+    return { png, phase: await realm.evaluate(() => (globalThis.engine.boards.planes ?? (globalThis.engine.boards.plane ? [globalThis.engine.boards.plane] : [])).map((p) => ({ phase: p.hold ?? null, dir: p.dir, text: p.text }))) }
   }
   /** How far apart two screenshots are: on average (0 to 255), and the share of their pixels more than 32 apart (%). */
   const differ = (a, b) => realm.evaluate(async ([a, b]) => {
@@ -224,7 +231,7 @@ const thereAndBack = async (options, phone) => {
   try {
     const began = await eye(realm), first = await view(), before = await settledShot('back-before')
     check(!first.engaged && first.state === 'idle' && first.landing, 'the first view as it opens: nobody in, the board idle, the first view\'s mode live')
-    await realm.evaluate(() => { for (const p of globalThis.engine.boards.planes ?? []) p.hold = null })
+    await realm.evaluate(() => { for (const p of globalThis.engine.boards.planes ?? []) { p.hold = null; p.overrideText?.(null) } })
 
     // ── In, and back by the way back's own control ──
     const went = await enter()
@@ -250,7 +257,7 @@ const thereAndBack = async (options, phone) => {
     check(!sky.locked && !sky.engaged && sky.state === 'idle' && (phone || lockedIn), `a ${phone ? 'tap' : 'click'} on the sky takes no pointer and brings nothing${phone ? '' : `, the pointer let go on the way back (it was ${lockedIn ? 'the picture\'s' : 'NOT the picture\'s'} when the key was pressed)`}`)
 
     // ── In again, a cell broken, and out again by the panel's key ──
-    await realm.evaluate(() => { for (const p of globalThis.engine.boards.planes ?? []) p.hold = null })
+    await realm.evaluate(() => { for (const p of globalThis.engine.boards.planes ?? []) { p.hold = null; p.overrideText?.(null) } })
     const again = await enter()
     const inside = await realm.evaluate(() => ({ home: document.querySelectorAll('#realm .home').length, walks: document.querySelectorAll('#realm .walks').length, help: document.querySelectorAll('#realm .help').length, engaged: globalThis.engine.first.engaged, first: document.documentElement.classList.contains('first') }))
     await page.screenshot({ path: join(shots, `back-again-${size}.png`) })

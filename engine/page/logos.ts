@@ -224,4 +224,4 @@ export function sign(pen: Pen, mark: Mark, w: number, h: number, legs = 0, seen?
   pen.save(); pen.imageSmoothingEnabled = false; pen.drawImage(small, 0, 0, w, h); pen.restore()
 }
 /** How many pixels tall a mark is seen at, at most, to be drawn as pixel art (`art`). */
-const ART = 64
+export const ART = 64
