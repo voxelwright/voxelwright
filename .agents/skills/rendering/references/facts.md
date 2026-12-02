@@ -41,11 +41,12 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   whole-period `traceBase` in f64 before writing `traceF32[8..10]` and `cascadeOrigins` (moving origins by whole
   toroidal wraps) and marches `traceClipmapDDA` relative to each cascade origin (`orig.xyz * s`, #397/#407). Grass
   anchors to its own 512-cell tiles (`TILE_CELLS`) and converts to the march's anchor via `worldPos - u.eye + g.eye`
-  before calling `sunlit` (#407, #414). The far model
-  subtracts its own dataset corner. `march.ts` `FOG` adds the anchor back for its noise; the water and window
-  patterns in `march-shade.ts` do not (#407).
+  before calling `sunlit` (#407, #414). The far model subtracts its own dataset corner. `march.ts` `FOG` adds the
+  anchor back for its noise; wet road, water ripple/glint, underwater and night-pane patterns in `march-shade.ts`
+  add CPU f64 phases from `ShadeExtra` with `noise2`/`soft` wrapped `& 2047`, `leafNight` splits the anchor from `g`,
+  and `water.ts`'s swells take per-wave phases worked out in f64 (#453).
 - Absolute f32 positions still reach the GPU in `fog.ts`, `froxel-fog.ts`
-  (`injectF32[0..2]`), `storefront-signs.ts` and `dynamic-shadows.ts`.
+  (`injectF32[0..2]`; its noise no longer depends on them, #437), `storefront-signs.ts` and `dynamic-shadows.ts`.
 - Render targets are allocated once at the tier's largest render scale and drawn into a top-left sub-rectangle
   (`engine/probe/gpu.ts` `Target`: `size` inside `allocSize`, `uvScale = size / allocSize`). Anything that samples
   `to.color` or `to.depth` by screen position must use `uvScale` or the active size; `textureDimensions` gives the
