@@ -245,9 +245,9 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
   const m = measure(b), B = Math.min(h / (m.top + m.bottom), w / (m.left + m.right)), night = lit.night
   // Its own frame: B a unit, the blade's middle at x 0 and its top at y 0.
   const X = (x: number) => m.left * B + x * B, Y = (y: number) => m.top * B + y * B
-  // A tube's width: never under a pixel and a half, or a far sign's tubes go to nothing.
-  const tube = Math.max(1.5, B * 0.045)
-  const enamel = mix('#efe4c6', '#1c2a33', night), rim = mix('#3a3e45', '#141618', night), red = mix('#8c1724', '#5c0e19', night), steel = mix('#4a5059', '#1b1e23', night)
+  // A tube's width: bold enough to read as glowing glass from a kilometre away at scale 0.75.
+  const tube = Math.max(1.85, B * 0.055)
+  const enamel = mix('#efe4c6', '#1c2a33', night), rim = mix('#3a3e45', '#141618', night), red = mix('#c81e32', '#64101c', night), steel = mix('#4a5059', '#1b1e23', night)
   const glowing = night > 0.15 && B > 18
   const line = (p: number[]) => { pen.beginPath(); pen.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) pen.lineTo(p[i], p[i + 1]); if (p.length === 2) pen.lineTo(p[0] + 0.01, p[1]); pen.stroke() }
   const fill = (p: number[], color: string) => { pen.fillStyle = color; pen.beginPath(); pen.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) pen.lineTo(p[i], p[i + 1]); pen.closePath(); pen.fill() }
@@ -288,7 +288,7 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
     neon(pts, stroke - tube * 0.5, face, null, 0)
     neon(pts, tube + Math.max(0, stroke * 0.42 - tube) * f, mix(coreGlass, coreLit, f), coreHot, f)
   }
-  const burn = 0.75 + 0.25 * night
+  const burn = 0.85 + 0.15 * night
   const half = BLADE / 2, top = 0, long = bladeLong(b), tip = long + POINT
 
   // ── The blade: a cap on its top, enamel in a dark rim, two cyan tubes round its edge, its letters stacked down it ──
@@ -331,13 +331,13 @@ export function paintBlade(pen: Pen, w: number, h: number, b: Blade, lit: Lit): 
   bladeCells(b).forEach(({ c, y0, y1 }, k) => {
     const em = 0.62, f = Math.max(0, Math.min(1, lit.fill[k] ?? 0))
     // By day the channel's face is red enamel. By night, unlit, it is the pale glow its cyan edge throws into it; lit, its tubes fill it red.
-    letter(glyph(c, 0, top + (y0 + y1) / 2, em, 0, STRETCH), em, CYAN, CYAN_CORE, mix(mix('#9c1c2c', '#d6f3f8', night), mix('#c0182f', RED, night), f), mix('#6e1420', '#a9dbe4', night), RED, RED_CORE, f, BOLD)
+    letter(glyph(c, 0, top + (y0 + y1) / 2, em, 0, STRETCH), em, CYAN, CYAN_CORE, mix(mix('#8f1828', '#d6f3f8', night), mix('#e61b3a', RED, night), f), mix('#5c101c', '#a9dbe4', night), RED, RED_CORE, f, BOLD)
   })
   // The point: a red jewel in a cyan setting, a gold bulb at its tip.
   {
     const jy = tip - POINT * 0.55, jr = 0.17
     const jewel = [X(0), Y(jy - jr), X(jr * 0.8), Y(jy), X(0), Y(jy + jr), X(-jr * 0.8), Y(jy), X(0), Y(jy - jr)]
-    fill(jewel, mix('#9b1028', '#ff2346', night * 0.6))
+    fill(jewel, mix('#c81632', '#ff2346', night * 0.6))
     neon([jewel], tube, CYAN, CYAN_CORE, burn)
     bulb(X(0), Y(tip - 0.06), 0.06 * B, mix(GOLD_GLASS, GOLD, burn), true)
   }

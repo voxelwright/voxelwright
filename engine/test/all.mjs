@@ -168,6 +168,7 @@ let checks = [
   ['cable-overlap', 'node', ['test/cable-overlap.mjs'], false],
   ['banner-fleet', 'node', ['test/banner-fleet.mjs'], false],
   ['neon', 'node', ['test/neon.mjs'], false],
+  ['entry-explore', 'node', ['--test', 'test/entry-explore.mjs'], false, here, { noCore: true }],
   ['taken', 'node', ['test/taken.mjs'], true],
   ['moves', 'node', ['test/moves.mjs'], true],
   ['step', 'node', ['test/step.mjs'], true],
