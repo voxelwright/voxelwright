@@ -461,6 +461,12 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
   let customUrlBad = false
   let spotifyIdDraft = ''
   let appleTokDraft = ''
+  /** What is typed into the playlist fields, by field (and provider), so a render on every notify keeps it (#384). */
+  const drafts = new Map<string, string>()
+  const keepDraft = (el: HTMLInputElement, key: string) => {
+    el.value = drafts.get(key) ?? ''
+    el.addEventListener('input', () => { drafts.set(key, el.value) })
+  }
   let unsubRadio: (() => void) | null = null
 
   const ensureStyle = () => {
@@ -521,7 +527,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     document.body.append(d)
     dialog = d
 
-    const releaseInput = () => { leaveInput?.(); leaveInput = null }
+    const releaseInput = () => { dropPreview(); leaveInput?.(); leaveInput = null }
     d.querySelector<HTMLButtonElement>('.rp-close')!.addEventListener('click', () => close())
     d.addEventListener('click', (e) => { if (e.target === d) close() })
     d.addEventListener('cancel', releaseInput)
@@ -545,6 +551,23 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
 
     visualViewport?.addEventListener('resize', fitViewport)
     fitViewport()
+  }
+
+  /** Unmount the preview iframe, so a preview stops when the picker goes, however it goes (#384). */
+  const dropPreview = () => {
+    previewEmbed = null
+    dialog?.querySelector('.rp-embed-wrap')?.remove()
+  }
+
+  /** Give the focus back to the field a render replaced, with its caret where it was. */
+  const refocus = (id: string, sel: [number | null, number | null] | null) => {
+    if (!id || !dialog) return
+    const restore = dialog.querySelector<HTMLElement>(`#${id}`)
+    if (!restore || restore === document.activeElement) return
+    restore.focus()
+    if (sel && restore instanceof HTMLInputElement && sel[0] !== null) {
+      try { restore.setSelectionRange(sel[0], sel[1] ?? sel[0]) } catch { /* not a text field */ }
+    }
   }
 
   const makePlaylistRow = (item: PlaylistItem, isActive: boolean, connected: boolean) => {
@@ -707,6 +730,9 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     // Body content
     const body = dialog.querySelector<HTMLElement>('.rp-body')!
     const focusedId = document.activeElement instanceof HTMLElement ? document.activeElement.id : ''
+    const focusedSel: [number | null, number | null] | null = document.activeElement instanceof HTMLInputElement && document.activeElement.type === 'text'
+      ? [document.activeElement.selectionStart, document.activeElement.selectionEnd]
+      : null
     body.replaceChildren()
 
     if (selectedProvider === 'fm') {
@@ -824,6 +850,8 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
         nameIn.id = 'rp-yt-name'
         nameIn.type = 'text'
         nameIn.placeholder = 'Optional playlist name (e.g. Late Night Drive)'
+        keepDraft(urlIn, 'yt-playlist')
+        keepDraft(nameIn, 'yt-name')
 
         const playAndSave = () => {
           const parsed = parseYouTubeSource(urlIn.value)
@@ -850,6 +878,8 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
           if (item) {
             urlIn.value = ''
             nameIn.value = ''
+            drafts.delete('yt-playlist')
+            drafts.delete('yt-name')
             void radio.selectPlaylist(item, { playSfx: true, showUi: true })
           }
         }
@@ -894,10 +924,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
         }
       }
 
-      if (focusedId) {
-        const restore = dialog.querySelector<HTMLElement>(`#${focusedId}`)
-        if (restore && restore !== document.activeElement) restore.focus()
-      }
+      refocus(focusedId, focusedSel)
       return
     }
 
@@ -1076,6 +1103,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
         urlIn.id = 'rp-custom-playlist'
         urlIn.type = 'text'
         urlIn.placeholder = selectedProvider === 'spotify' ? 'Paste Spotify playlist link or URI…' : 'Paste Apple Music playlist link or ID…'
+        keepDraft(urlIn, `custom-${selectedProvider}`)
         const goBtn = document.createElement('button')
         goBtn.type = 'button'
         goBtn.className = 'rp-btn primary'
@@ -1126,10 +1154,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
       }
     }
 
-    if (focusedId) {
-      const restore = dialog.querySelector<HTMLElement>(`#${focusedId}`)
-      if (restore && restore !== document.activeElement) restore.focus()
-    }
+    refocus(focusedId, focusedSel)
   }
 
   const open = (tab?: ProviderId) => {
@@ -1149,7 +1174,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
 
   const close = () => {
     if (!dialog?.open) return
-    previewEmbed = null
+    dropPreview()
     leaveInput?.()
     leaveInput = null
     dialog.close()

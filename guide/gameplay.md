@@ -472,7 +472,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Driving, boost, grip | `engine/page/living.ts`, `engine/core/src/bodies/living.rs` | `engine/test/living.mjs`, `engine/test/fine-living.mjs`, the core's `cargo test` |
 | Car classes | `engine/sf/fleet.mjs`, `engine/sf/cars.mjs` | - |
 | Seat, wheels, summoning | `engine/page/cockpit.ts`, `engine/page/wheels.ts`, `engine/page/summon.ts` | `engine/test/seat-view.mjs` (the seat) |
-| Radio, pass-by whooshes | `engine/page/sound/radio.ts` | `engine/test/radio.mjs` |
+| Radio, pass-by whooshes, radio picker | `engine/page/sound/radio.ts`, `engine/page/radio-ui.ts` | `engine/test/radio.mjs`, `engine/test/radio-ui.mjs` |
 | Stunts | `engine/page/stunts.ts` | `engine/test/stunts.mjs` |
 | Traffic & robotaxis | `engine/page/street.ts`, `engine/page/robotaxi-services.ts`, `engine/page/ojai-sculpt.ts`, `engine/page/robotaxi.ts` | `engine/test/street.mjs`, `engine/test/crash-stack.mjs`, `engine/test/sf-robotaxi.mjs` |
 | HUD | `engine/page/hud.ts`, `engine/page/play-hud.ts`, `engine/page/radial.ts` | `engine/test/sf-hud.mjs`, `engine/test/feedback-anomalies.mjs` |

@@ -72,6 +72,7 @@ let checks = [
   ['keys', 'node', ['test/keys.mjs'], false],
   ['input-stack', 'node', ['test/input-stack.mjs'], false],
   ['hud-ui', 'node', ['test/hud-ui.mjs'], false],
+  ['radio-ui', 'node', ['test/radio-ui.mjs'], false],
   ['doorsmash-ui', 'node', ['test/doorsmash-ui.mjs'], false],
   ['gamepad', 'node', ['test/gamepad.mjs'], false],
   ['drive-touch', 'node', ['test/drive-touch.mjs'], false],
