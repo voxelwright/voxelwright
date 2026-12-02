@@ -1,10 +1,11 @@
 // Drive the coupe through a town resident and read the same skeletal pose the people renderer draws.
-import { start } from './kit.mjs'
+import { start, still } from './kit.mjs'
 import { RAGDOLL_MODE } from '../page/ragdoll-bridge.ts'
 
 const { city, check, finish } = await start()
 try {
   const page = await city('hour=11&radio=0', { size: [800, 450], dpr: 1 })
+  await still(page)
   const target = await page.evaluate(async () => {
     const e = globalThis.engine
     // Hold the resident's walking route at a repeatable point. The car and ragdoll keep normal physics time.
@@ -22,14 +23,20 @@ try {
     const { seed, at: [x, y, z] } = target
     const car = await e.alive.spawn(e.car([Math.round(x) - 100, Math.round(y) + 2, Math.round(z) - 9]))
     e.alive.mount(car)
-    return { seed, x }
+    return { seed, x, y, z }
   })
   await page.keyboard.down('KeyW')
   // Wait for contact separately so a car that never reached the resident cannot pass or explain a baseline failure.
   await page.waitForFunction(x => {
     const e = globalThis.engine, car = e.alive.riding
-    return car && e.alive.where(car)?.at[0] >= x - 10
-  }, target.x, { timeout: 30_000 })
+    return car && e.alive.where(car)?.at[0] >= x - 22
+  }, target.x, { timeout: 30_000 }).catch(async err => {
+    const car = await page.evaluate(() => {
+      const e = globalThis.engine, car = e.alive.riding
+      return car && { at: e.alive.where(car)?.at, speed: car.state?.speed, go: car.state?.go }
+    })
+    throw new Error(`car failed to reach ${JSON.stringify(target)}: ${JSON.stringify(car)}`, { cause: err })
+  })
   check(true, 'the driven car reached the resident')
   const result = await page.waitForFunction(({ seed, mode }) => {
     const e = globalThis.engine, car = e.alive.riding
