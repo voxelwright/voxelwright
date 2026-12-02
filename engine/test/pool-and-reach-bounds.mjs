@@ -1015,13 +1015,17 @@ await check('#544j: streamForColumn & splitWideRemovals bound World.send() edit 
   const colHollowL2 = runMake(colHollowWords, 0, -1, 0, 2)
   assert.deepEqual(colHollowL2, refHollowL2, 'streamForColumn must preserve lod=2 whole=true hollow-building gap clearing')
 
-  // Verify unsorted tag=1 runs with an intervening out-of-column z=900 run stay bit-exact at lod=2 (lib.rs:360 flush rule).
-  const unsortedRuns = rows(Int32Array.of(
-    100, 104, -2, 0, 0,
-    100, 104, -2, 900, 0,
-    400, 404, -2, 0, 0,
-  ), [100, -2, 0, 404, -1, 901])
+  // Verify unsorted tag=1 runs with intervening out-of-column z=900 runs stay bit-exact at lod=2 (lib.rs:360 flush rule).
+  // Use a 4x4 (y=-4..-1, z=0..3) cross-section so merged walls vs flushed walls genuinely produce different lod=2 trees.
+  const unsortedList = []
+  for (let y = -4; y < 0; y++) {
+    for (let z = 0; z < 4; z++) {
+      unsortedList.push(100, 104, y, z, 0, 100, 104, y, 900, 0, 400, 404, y, z, 0)
+    }
+  }
+  const unsortedRuns = rows(Int32Array.from(unsortedList), [100, -4, 0, 404, 0, 901])
   const refUnsortedL2 = runMake(stream([unsortedRuns]), 0, -1, 0, 2)
+  assert.notDeepEqual(refUnsortedL2, refHollowL2, 'unsorted intervening z=900 run must genuinely differ from merged hollow walls at lod=2')
   const { words: colUnsortedWords } = streamForColumn([unsortedRuns], 0, 256, -256, 0, 0, 256, 2)
   const colUnsortedL2 = runMake(colUnsortedWords, 0, -1, 0, 2)
   assert.deepEqual(colUnsortedL2, refUnsortedL2, 'streamForColumn must match core.wasm on unsorted tag=1 runs at lod=2')
@@ -1077,9 +1081,9 @@ await check('#544k: pieces.ts sortFaces reuses words+mask scratch cleanly and ba
     'non-smooth upload into reused scratch must zero smooth words 2..5')
 
   // Exercise openings path (both opening-wall zeroing of words 2..5 and scratch.mask reuse with stale-bit clearing).
-  // Re-dirty wordsBuf with smooth data first, then sort a 2-face body (face 0 at x=0..1 overlaps removed cell 0 so it
-  // splits and drops cell 0; face 1 at x=2..3 with long=2 does NOT overlap and must stay unsplit even after maskBuf.fill(1)).
-  sortFaces(smoothBorn, undefined, [], scratch)
+  // Fill the entire wordsBuf with non-zero sentinel bytes (including index >= 12 where the opening wall lands) so
+  // omitting zeroing of opening-wall words 2..5 would immediately fail.
+  wordsBuf.fill(0xdeadbeef)
   const openingBorn = {
     id: 3, cells: 4, low: [0, 0, 0], size: [4, 4, 4], com: [2, 2, 2],
     faces: Uint32Array.of(0, (3 << 16) | (1 << 8) | 2, 2, (3 << 16) | (1 << 8) | 2),
@@ -1105,6 +1109,78 @@ await check('#544k: pieces.ts sortFaces reuses words+mask scratch cleanly and ba
 
   assert.equal(typeof releasePlacesData, 'function', 'bay.ts exports releasePlacesData to free raw places.json buffer')
   assert.equal(BUDGETS.phone.packCache, 8, 'phone packCache allows 8 small packs within 16 MiB packBytes cap')
+})
+
+// ── 16. #544l: worker.ts scratch buffer preserves prior sectors across mid-column growth & oversized reset ───
+await check('#544l: worker.ts scratch preserves all sectors across 16K and >256K mid-column growth', async () => {
+  const workerPath = new URL('../page/worker.ts', import.meta.url).href
+  const script = `
+    import { registerHooks } from 'node:module'
+    const mem = new WebAssembly.Memory({ initial: 64 })
+    const spanAt = 0
+    const treeAt = 1024
+    let calls = 0
+    const sectorSizes = [10000, 10000, 150000, 150000]
+    const sectorMarkers = [0xaa000001, 0xaa000002, 0xbb000001, 0xbb000002]
+    const fakeCore = {
+      memory: mem,
+      edits_room() { return 64 },
+      fine_cells() {},
+      fine_refused() { return 0 },
+      sector_span() {
+        const v = new Int32Array(mem.buffer, spanAt, 2)
+        v[0] = 0; v[1] = 3
+        return spanAt
+      },
+      make_sector(_sx, sy) {
+        const idx = calls++
+        const n = sectorSizes[idx]
+        const marker = sectorMarkers[idx]
+        const out = new Uint32Array(mem.buffer, treeAt, n)
+        out.fill(marker)
+        return n
+      },
+      make_finer() { return 0 },
+      tree_words() { return treeAt },
+    }
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === './bay.ts') return { url: 'vw-mock:bay', shortCircuit: true }
+        return nextResolve(specifier, context)
+      },
+      load(url, context, nextLoad) {
+        if (url === 'vw-mock:bay') {
+          return {
+            format: 'module',
+            shortCircuit: true,
+            source: 'export const open = async () => globalThis.__fakeCore; export const need = async () => true; export const dropped = () => {}',
+          }
+        }
+        return nextLoad(url, context)
+      },
+    })
+    globalThis.__fakeCore = fakeCore
+    const answers = []
+    globalThis.self = {
+      onmessage: null,
+      postMessage(msg) { answers.push(msg) },
+    }
+    await import(${JSON.stringify(workerPath)})
+    // Ask 1: sy=-1 (EARTH=1), sy=0 (10000), sy=1 (10000) -> crosses 16_384 mid-column!
+    await globalThis.self.onmessage({ data: { id: 1, level: 0, sx: 0, sz: 0, y0: -1, y1: 1, edits: new Int32Array(0), heights: new Int32Array(0) } })
+    // Ask 2: sy=-1 (EARTH=1), sy=0 (150000), sy=1 (150000) -> crosses 262_144 (MAX_SCRATCH_WORDS) mid-column & resets after!
+    await globalThis.self.onmessage({ data: { id: 2, level: 0, sx: 0, sz: 0, y0: -1, y1: 1, edits: new Int32Array(0), heights: new Int32Array(0) } })
+    const a1 = answers[0], a2 = answers[1]
+    const ok1 = a1.words[0] === 1 && a1.words[1] === 0xaa000001 && a1.words[10000] === 0xaa000001 && a1.words[10001] === 0xaa000002 && a1.words[20000] === 0xaa000002
+    const ok2 = a2.words[0] === 1 && a2.words[1] === 0xbb000001 && a2.words[150000] === 0xbb000001 && a2.words[150001] === 0xbb000002 && a2.words[300000] === 0xbb000002
+    console.log(JSON.stringify({ ok1, ok2, len1: a1.words.length, len2: a2.words.length, s1: [a1.words[0], a1.words[1], a1.words[10001]], s2: [a2.words[0], a2.words[1], a2.words[150001]] }))
+  `
+  const raw = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' })
+  const res = JSON.parse(raw.trim().split('\n').pop())
+  assert.equal(res.len1, 20001, `ask 1 word count matches (got ${res.len1})`)
+  assert.equal(res.ok1, true, `ask 1 preserves EARTH and sector 0 across 16K scratch growth (${JSON.stringify(res.s1)})`)
+  assert.equal(res.len2, 300001, `ask 2 word count matches (got ${res.len2})`)
+  assert.equal(res.ok2, true, `ask 2 preserves EARTH and sector 0 across >256K scratch growth (${JSON.stringify(res.s2)})`)
 })
 
 if (failures.length) {

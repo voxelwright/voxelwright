@@ -73,11 +73,13 @@ let queue: Promise<void> = Promise.resolve()
 /** Bounded reusable staging buffer for sector tree words so per-sector `.slice()` never piles up in `jsWorkersBacking` (#544). */
 const MAX_SCRATCH_WORDS = 262_144
 let scratch = new Uint32Array(0)
-function ensureScratch(need: number): Uint32Array<ArrayBuffer> {
+function ensureScratch(need: number, used: number): Uint32Array<ArrayBuffer> {
   if (need <= scratch.length) return scratch
   let cap = Math.max(16_384, scratch.length)
   while (cap < need) cap *= 2
-  scratch = new Uint32Array(cap)
+  const next = new Uint32Array(cap)
+  if (used > 0) next.set(scratch.subarray(0, used))
+  scratch = next
   return scratch
 }
 
@@ -131,13 +133,13 @@ async function handle(data: Ask): Promise<void> {
       for (let i = 0; i < count; i++) {
         const sy = ask.y0 + i
         if (!touched[i] && sy > hi) continue
-        if (!touched[i] && sy < lo) { sizes[i] = 1; ensureScratch(total + 1)[total++] = EARTH; continue }
+        if (!touched[i] && sy < lo) { sizes[i] = 1; ensureScratch(total + 1, total)[total++] = EARTH; continue }
         const n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer) : core.make_sector(ask.sx, sy, ask.sz, lod)
         sizes[i] = n
         if (!finer) refused += core.fine_refused()
         if (n) {
           const wordsAt = core.tree_words()
-          ensureScratch(total + n).set(wasmView(Uint32Array, core.memory, wordsAt, n), total)
+          ensureScratch(total + n, total).set(wasmView(Uint32Array, core.memory, wordsAt, n), total)
           total += n
         }
       }
