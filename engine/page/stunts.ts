@@ -770,15 +770,7 @@ export function stunts(o: {
     if (!detail || typeof detail.speed !== 'number' || detail.speed <= BUST_IMPACT_SPEED) return
     if (detail.ridden === false) return
     if (typeof detail.thingId === 'number' && detail.thingId !== riding.id) return
-    if (detail.ridden !== true && typeof detail.thingId !== 'number' && detail.at) {
-      const w = o.alive.where(riding)
-      if (w) {
-        const reach = Math.hypot(riding.size[0], riding.size[2]) * 0.65 + 15
-        const horiz = Math.hypot(detail.at[0] - w.at[0], detail.at[2] - w.at[2])
-        const vert = Math.abs(detail.at[1] - w.at[1])
-        if (horiz > reach || vert > riding.size[1] + 20) return
-      }
-    }
+    if (detail.ridden !== true && detail.thingId !== riding.id) return
     if (core.bust()) render()
   }
   addEventListener('voxelwright:nearmiss', onNearMiss)

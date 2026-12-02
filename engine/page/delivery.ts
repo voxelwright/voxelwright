@@ -1809,7 +1809,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     return { likes: bonusLikes, tip }
   }
 
-  // Listen for street crash events as a secondary impact source (filtered to the ridden vehicle, speed already in cells/s)
+  // Listen for street crash events as a secondary impact source (filtered strictly to the ridden vehicle via `ridden`/`thingId`, #411)
   const onCrashEvent = (ev: Event) => {
     const riding = opts.alive.riding
     if (!riding || !cargo.items.length) return
@@ -1817,15 +1817,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     if (!det) return
     if (det.ridden === false) return
     if (typeof det.thingId === 'number' && det.thingId !== riding.id) return
-    if (det.ridden !== true && typeof det.thingId !== 'number' && det.at) {
-      const w = opts.alive.where(riding)
-      if (w) {
-        const reach = Math.hypot(riding.size[0], riding.size[2]) * 0.65 + 15
-        const horiz = Math.hypot(det.at[0] - w.at[0], det.at[2] - w.at[2])
-        const vert = Math.abs(det.at[1] - w.at[1])
-        if (horiz > reach || vert > riding.size[1] + 20) return
-      }
-    }
+    if (det.ridden !== true && det.thingId !== riding.id) return
     const speedCells = typeof det.speed === 'number' && Number.isFinite(det.speed) ? det.speed : 0
     if (speedCells < 14) return
     if (playMs - lastImpactAt < 350) return

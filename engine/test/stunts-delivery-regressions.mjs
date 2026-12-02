@@ -141,9 +141,10 @@ console.log('1. Delivery onCrashEvent: ridden filter and cells/s scale (#411 ite
   ctrl.cargo.items[0] && ctrl.cargo.moveItem(ctrl.cargo.items[0].id, 0, 0)
   const before = ctrl.cargo.items.map((i) => i.integrity)
 
-  // Another car crashes elsewhere (explicit ridden: false, distant at, and mismatched thingId).
+  // Another car crashes elsewhere (explicit ridden: false, distant at, adjacent-lane untagged, and mismatched thingId).
   window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 95, at: [500, 10, 500], ridden: false } }))
   window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 95, at: [900, 10, 900] } }))
+  window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 95, at: [500, 10, 500] } }))
   window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 95, at: [500, 10, 500], thingId: 99 } }))
   ok(
     ctrl.cargo.items.every((it, idx) => it.integrity === before[idx]),
@@ -205,9 +206,10 @@ console.log('3. Stunts onCrash ignores non-ridden crashes and busts on ridden cr
   assert.ok(s.nearMiss({ kmh: 110 }))
   assert.equal(s.state.phase, 'active')
 
-  // Unrelated crashes must NOT bust the player's combo.
+  // Unrelated crashes (including adjacent-lane untagged crashes right at [500, 10, 500]) must NOT bust the player's combo.
   dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 80, at: [500, 10, 500], ridden: false } }))
   dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 80, at: [900, 10, 900] } }))
+  dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 80, at: [500, 10, 500] } }))
   dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 80, at: [500, 10, 500], thingId: 99 } }))
   ok(s.state.phase === 'active', 'non-ridden street crashes do not bust an active stunt combo')
 
@@ -538,6 +540,133 @@ console.log('10. Delivery UI countdowns and shift/receipt timers freeze on play 
   } finally {
     performance.now = realPerfNow
     globalThis.document = origDoc
+  }
+}
+
+console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 items 1 & 3)')
+{
+  const { street } = await import('../page/street.ts')
+  const origFetch = globalThis.fetch
+  const origWorker = globalThis.Worker
+  const origMatchMedia = globalThis.matchMedia
+  const origDocEl = globalThis.document?.documentElement
+  const encodeSingleRun = (n) => {
+    const bytes = []
+    let v = n
+    do { let b = v & 127; v >>>= 7; if (v) b |= 128; bytes.push(b) } while (v)
+    bytes.push(0)
+    return Buffer.from(bytes).toString('base64')
+  }
+  const saloon = {
+    name: 'grey saloon', kind: 'car', size: [44, 15, 18],
+    body: { palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18) },
+    motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
+    looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18) }],
+    variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }],
+  }
+  const sq = {
+    walk: [],
+    roads: [
+      [7001, 1, 2, 1, 0x30, [7002, 3], 0, 100, 500, 900, 500],
+      [7002, 2, 3, 1, 0x30, [7003, 4], 0, 900, 500, 900, 900],
+      [7003, 3, 4, 1, 0x30, [7004, 1], 0, 900, 900, 100, 900],
+      [7004, 4, 1, 1, 0x30, [7001, 2], 0, 100, 900, 100, 500],
+    ],
+    park: [], rail: [], heads: [],
+  }
+  globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
+  globalThis.matchMedia = () => ({ matches: false })
+  if (globalThis.document && !globalThis.document.documentElement) {
+    globalThis.document.documentElement = { classList: { contains: () => false }, dataset: {} }
+  }
+  globalThis.fetch = async (url) => {
+    const s = String(url)
+    if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '500.0_4250.0': { path: 'sq.json' } } }), { status: 200 })
+    if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(sq), { status: 200 })
+    if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'saloon', kind: 'car' }] }), { status: 200 })
+    if (s.endsWith('cars/saloon.json')) return new Response(JSON.stringify(saloon), { status: 200 })
+    return new Response('{}', { status: 404 })
+  }
+  try {
+    const crashes = []
+    const shocks = []
+    const playerCar = { id: 7, size: [44, 15, 18], controls: 'drive', motor: saloon.motor, state: { speed: 0 } }
+    const things = [playerCar]
+    const poses = new Map([
+      [playerCar, { at: [680, 48.5, 516.5], front: [1, 0, 0], rot: [0, 0, 0, 1] }],
+    ])
+    let wokenNpc = null
+    let clk = 1000
+    const st = street({
+      life: new URL('http://local/life/'),
+      cars: new URL('http://local/cars/'),
+      land: { ground_at: () => 40, feet_at: () => 41, world_kind: (_x, y) => (y < 41 ? 6 : 0), top_at: () => 6 },
+      hour: () => 13, rain: () => 0, clock: () => clk,
+      shocks, bodies: () => [], feet: () => null,
+      pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
+      alive: {
+        things, riding: playerCar,
+        where: (th) => poses.get(th) ?? null,
+        spawn: async (m) => {
+          const th = { id: 99, alive: true, size: m.size ?? [44, 15, 18], controls: 'drive', motor: saloon.motor, state: { speed: 120 } }
+          things.push(th)
+          poses.set(th, { at: [300, 48.5, 516.5], front: [1, 0, 0], rot: [0, 0, 0, 1] })
+          wokenNpc = th
+          return th
+        },
+        place(th, at) { const p = poses.get(th); if (p) poses.set(th, { ...p, at: [at[0], 48.5, at[2]] }) },
+        kick() {}, vanish() {}, hit() {}, mount() {},
+      },
+      hud: { cue: () => ({ remove() {} }), notice() {} },
+      input: { held: () => false, always: () => () => {}, push: () => () => {} },
+      onCrash: (info) => crashes.push(info),
+    })
+    const view = { eye: [500, 80, 500], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    st.frame(0.05, view)
+    await new Promise((r) => setTimeout(r, 30))
+    st.frame(0.05, view)
+    await new Promise((r) => setTimeout(r, 30))
+    st.frame(0.05, view)
+    // Blast behind car 1 wakes it as an unmounted thrown car (`id=99`, `ridden: false`), which strikes car 2 ahead (#411 item 3).
+    const thrown = st.spawnEmergency({ roadKey: '7001/1/2', s: 200, siren: false })
+    assert.ok(thrown, 'spawned blast-thrown car')
+    shocks.push({ at: [260, 41, 516.5], radius: 20, t: clk })
+    clk += 0.05; st.frame(0.05, view)
+    await new Promise((r) => setTimeout(r, 20))
+    const struck = st.spawnEmergency({ roadKey: '7001/1/2', s: 280, siren: false })
+    assert.ok(wokenNpc && struck, 'woke thrown NPC car and spawned target ahead')
+    for (let i = 0; i < 20 && !crashes.some((c) => c.ridden === false); i++) {
+      clk += 0.05
+      const p = poses.get(wokenNpc)
+      poses.set(wokenNpc, { ...p, at: [p.at[0] + 12, p.at[1], p.at[2]] })
+      st.frame(0.05, view)
+    }
+    const npcCrash = crashes.find((c) => c.ridden === false)
+    ok(
+      !!npcCrash && npcCrash.ridden === false && npcCrash.thingId === 99,
+      `blast-thrown non-ridden crash emits ridden=false & thingId=99 (got ${JSON.stringify(npcCrash ?? crashes[0])})`,
+    )
+    // Now drive the ridden player car (id=7, x=680 => s=580) into another street car and verify ridden=true & thingId=7!
+    crashes.length = 0
+    playerCar.state.speed = 120
+    const target2 = st.spawnEmergency({ roadKey: '7001/1/2', s: 625, siren: false })
+    assert.ok(target2, 'spawned second target street car')
+    for (let i = 0; i < 15 && !crashes.some((c) => c.thingId === 7); i++) {
+      clk += 0.05
+      const p = poses.get(playerCar)
+      poses.set(playerCar, { ...p, at: [p.at[0] + 10, p.at[1], p.at[2]] })
+      st.frame(0.05, view)
+    }
+    const riddenCrash = crashes.find((c) => c.thingId === 7)
+    ok(
+      !!riddenCrash && riddenCrash.ridden === true && riddenCrash.thingId === 7,
+      `ridden player crash emits ridden=true & thingId=7 (got ${JSON.stringify(riddenCrash ?? crashes[0])})`,
+    )
+  } finally {
+    globalThis.fetch = origFetch
+    globalThis.Worker = origWorker
+    globalThis.matchMedia = origMatchMedia
+    if (globalThis.document) globalThis.document.documentElement = origDocEl
   }
 }
 
