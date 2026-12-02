@@ -30,3 +30,20 @@ export function writeCoreEdits(core: CoreEditSink, words: Int32Array, after = -1
   wasmView(Int32Array, core.memory, room, words.length).set(words)
   core.world_edit(after)
 }
+
+interface TransferableArrayBuffer extends ArrayBuffer {
+  readonly detached?: boolean
+  transfer?(newByteLength?: number): ArrayBuffer
+}
+
+/**
+ * Synchronously frees an exclusively-owned, dead `ArrayBuffer`'s native backing store via ES2024 `transfer(0)`
+ * without waiting for V8 GC (#544). Safe no-op on null, detached, SharedArrayBuffer, or pre-ES2024 runtimes.
+ */
+export function releaseBuffer(buf: ArrayBufferLike | null | undefined): void {
+  if (!(buf instanceof ArrayBuffer)) return
+  const t = buf as TransferableArrayBuffer
+  if (!t.detached && typeof t.transfer === 'function') {
+    try { t.transfer(0) } catch {}
+  }
+}

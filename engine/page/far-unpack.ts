@@ -1,3 +1,5 @@
+import { releaseBuffer } from './wasm.ts'
+
 // Unpacks a far-model tile off the page thread (#83): decodes the JSON header and transposes
 // grouped 20-byte face columns into interleaved vertices without stalling frames during boot or flight.
 const decoder = new TextDecoder()
@@ -22,5 +24,8 @@ self.onmessage = (e: MessageEvent<{ id: number; buf: ArrayBuffer }>) => {
     }
   } catch (err) {
     self.postMessage({ id, error: String((err as Error)?.message ?? err) })
+  } finally {
+    // Free grouped input `buf` immediately in this tiny-heap worker; ungrouped `buf` is already detached (no-op, #544).
+    releaseBuffer(buf)
   }
 }

@@ -3,7 +3,7 @@
 // asks: the edits that reach the column come with the ask.
 
 import { dropped, need, open } from './bay.ts'
-import { wasmView } from './wasm.ts'
+import { releaseBuffer, wasmView } from './wasm.ts'
 
 export interface Ask {
   id: number
@@ -159,6 +159,10 @@ async function handle(data: Ask): Promise<void> {
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined
     const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused: 0, failed: String(failed), ...(stack ? { stack } : {}) }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
+  } finally {
+    // Free transferred edit/height buffers synchronously so tiny-heap workers never accumulate dead V8 backing (#544).
+    releaseBuffer(ask.edits?.buffer)
+    releaseBuffer(ask.heights?.buffer)
   }
 }
 

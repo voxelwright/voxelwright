@@ -35,6 +35,7 @@ import { BUDGET as HELD, TIER } from './bay.ts'
 import { LOCAL } from './local.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
 import { PACKS_ENABLED, readPackedBytes } from './pack.ts'
+import { releaseBuffer } from './wasm.ts'
 
 const query = new URLSearchParams(globalThis.location?.search ?? '')
 
@@ -934,36 +935,40 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         : await answer!.arrayBuffer()
       const wireBytes = raw.byteLength
       const { head, faces } = await unpack(raw)
-      await withUploadSlot(faces.byteLength, () => {
-        // The windows' styles from the first object that has them (a cut's are its bands').
-        if (!styled && head.styles?.length) {
-          const s = new Float32Array(16 * 8)
-          for (const [k, st] of head.styles.slice(0, 16).entries()) s.set([st.storey, st.bay, st.wide, st.tall, ...st.glass.map((c) => (c / 255) ** 2.2), 0], k * 8)
-          device.queue.writeBuffer(windows, 0, s)
-          styled = true
-        }
-        if (head.sun && !sunBaked) sunBaked = head.sun.vector
-        const buffer = device.createBuffer({ label: `far ${t.key}/${band}`, size: Math.max(20, faces.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-        device.queue.writeBuffer(buffer, 0, faces)
-        const sections = head.sections.map((s) => {
-          secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
-          secU32[4] = 0
-          secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
-          secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
-          secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = 0
-          secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
-          const slot = allocBlock(secBytes)
-          // The tile's box is what its faces fill, once any are here (a face may reach past its tile).
-          if (!t.bounded) { t.lo = [...s.lo]; t.hi = [...s.hi]; t.bounded = true }
-          for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
-          return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
+      try {
+        await withUploadSlot(faces.byteLength, () => {
+          // The windows' styles from the first object that has them (a cut's are its bands').
+          if (!styled && head.styles?.length) {
+            const s = new Float32Array(16 * 8)
+            for (const [k, st] of head.styles.slice(0, 16).entries()) s.set([st.storey, st.bay, st.wide, st.tall, ...st.glass.map((c) => (c / 255) ** 2.2), 0], k * 8)
+            device.queue.writeBuffer(windows, 0, s)
+            styled = true
+          }
+          if (head.sun && !sunBaked) sunBaked = head.sun.vector
+          const buffer = device.createBuffer({ label: `far ${t.key}/${band}`, size: Math.max(20, faces.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+          device.queue.writeBuffer(buffer, 0, faces)
+          const sections = head.sections.map((s) => {
+            secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
+            secU32[4] = 0
+            secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
+            secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
+            secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = 0
+            secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
+            const slot = allocBlock(secBytes)
+            // The tile's box is what its faces fill, once any are here (a face may reach past its tile).
+            if (!t.bounded) { t.lo = [...s.lo]; t.hi = [...s.hi]; t.bounded = true }
+            for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
+            return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
+          })
+          t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame }
+          stats.fetched++
+          t.fails[band] = 0
+          if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
+          stats.fetchedBytes += wireBytes
         })
-        t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame }
-        stats.fetched++
-        t.fails[band] = 0
-        if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
-        stats.fetchedBytes += wireBytes
-      })
+      } finally {
+        releaseBuffer(faces.buffer)
+      }
     } catch (e) {
       // A listed object that does not come is a load error (release.md): said, left out, and tried again later.
       stats.failed++

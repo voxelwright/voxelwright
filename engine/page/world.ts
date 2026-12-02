@@ -5,6 +5,7 @@
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
 import { streamForColumn, type Edit } from './edits.ts'
+import { releaseBuffer } from './wasm.ts'
 import type { Answer, Ask } from './worker.ts'
 import { BAY, share, silent, TIER } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
@@ -344,7 +345,12 @@ export class World {
       slot.asked.delete(e.data.id)
       slot.askedAt.delete(e.data.id)
       slot.askedInfo.delete(e.data.id)
-      this.take(e.data)
+      try {
+        this.take(e.data)
+      } finally {
+        releaseBuffer(e.data.words?.buffer)
+        releaseBuffer(e.data.sizes?.buffer)
+      }
       // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
       // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
       const recycleNow = performance.now()

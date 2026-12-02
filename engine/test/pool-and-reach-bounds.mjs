@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { BUDGETS, releasePlacesData } from '../page/bay.ts'
 import { ball, boxes, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
 import { sortFaces } from '../page/pieces.ts'
-import { wasmView } from '../page/wasm.ts'
+import { releaseBuffer, wasmView } from '../page/wasm.ts'
 
 const failures = []
 const check = async (name, fn) => {
@@ -1181,6 +1181,20 @@ await check('#544l: worker.ts scratch preserves all sectors across 16K and >256K
   assert.equal(res.ok1, true, `ask 1 preserves EARTH and sector 0 across 16K scratch growth (${JSON.stringify(res.s1)})`)
   assert.equal(res.len2, 300001, `ask 2 word count matches (got ${res.len2})`)
   assert.equal(res.ok2, true, `ask 2 preserves EARTH and sector 0 across >256K scratch growth (${JSON.stringify(res.s2)})`)
+
+  // Verify releaseBuffer() synchronously frees native ArrayBuffer backing without waiting for V8 GC (#544).
+  const beforeAb = process.memoryUsage().arrayBuffers
+  const bufs = Array.from({ length: 16 }, () => new Uint8Array(1024 * 1024))
+  for (const b of bufs) b[0] = 1
+  const peakAb = process.memoryUsage().arrayBuffers
+  for (const b of bufs) releaseBuffer(b.buffer)
+  const afterAb = process.memoryUsage().arrayBuffers
+  assert.ok(peakAb - beforeAb >= 15 * 1024 * 1024, `test allocated >=15 MiB backing (delta=${peakAb - beforeAb})`)
+  assert.ok(afterAb - beforeAb <= 1024 * 1024, `releaseBuffer must synchronously drop backing back to baseline (delta=${afterAb - beforeAb})`)
+  // Idempotent on already-detached buffers and null/undefined.
+  releaseBuffer(bufs[0].buffer)
+  releaseBuffer(null)
+  releaseBuffer(undefined)
 })
 
 if (failures.length) {
