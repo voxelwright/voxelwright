@@ -733,13 +733,20 @@ export function polishShelfCar(id, kinds, size, paint = (k) => material(k) === 1
     // X3's red glass; both glow red as tail and brake lights. Only its palest cells, the reversing light, stay white.
     else if (lightOf(k) >= 3) out[i] = LAMP | ((id === 'saloon' ? 16 + 6 : 16 + 9) << 8)
   }
-  // Glass: tinted as the cars' is, dark from outside, the windscreen and rear window least and the roof black.
+  // Glass: tinted uniformly per pane by smooth outward air normal (R = 3) so sloped windscreens and rear windows
+  // never alternate light front-open cells with pitch-black top-open cells on every voxel row.
   let panes = 0
+  const Rg = 3
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
     const i = idxOf(x, y, z)
     if (material(out[i]) !== GLASS) continue
-    const front = open(x + 1, y, z), back = open(x - 1, y, z), side = open(x, y, z + 1) || open(x, y, z - 1), up = open(x, y + 1, z)
-    const step = front ? 10 : back ? 11 : side ? 12 : up ? 14 : 12
+    let nx = 0, ny = 0, nz = 0
+    for (let b = -Rg; b <= Rg; b++) for (let c = -Rg; c <= Rg; c++) for (let a = -Rg; a <= Rg; a++) {
+      if (open(x + a, y + b, z + c)) { nx += a; ny += b; nz += c }
+    }
+    const l = Math.hypot(nx, ny, nz) || 1
+    nx /= l; ny /= l; nz /= l
+    const step = Math.abs(nz) > 0.45 ? 12 : nx > 0.20 ? 10 : nx < -0.18 ? 11 : ny > 0.75 ? 14 : 12
     out[i] = GLASS | ((1 + step) << 8)
     panes++
   }
