@@ -1195,7 +1195,7 @@ export function createSocial(opts: SocialOptions): SocialController {
           if (hasWitness) {
             const count = status.witnesses.length
             // (F is a key's: a pad has no button for it, and is not told of one. #382)
-            const key = doc?.documentElement.dataset.input === 'pad' ? '' : ' [F]'
+            const key = doc?.documentElement?.dataset?.input === 'pad' ? '' : ' [F]'
             witnessTextEl.textContent = count > 1
               ? `${count} witnesses reporting…${key}`
               : `Witness reporting…${key}`
