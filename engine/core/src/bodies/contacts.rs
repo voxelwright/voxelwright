@@ -519,7 +519,8 @@ fn a_pair_keeps_its_pushes_when_another_body_is_taken_away() {
 }
 
 /// The oldest loose body, put out to make room (`retire_oldest_debris`), wakes what sleeps with it: a crate that
-/// lay on it comes down. It was left asleep in the air.
+/// lay on it comes down. It was left asleep in the air. (A sleeper is not put out at all, #424 review: here the lower
+/// is stirred awake first, as a knock to it alone does, and the upper sleeps on until the step.)
 #[test]
 fn what_lay_on_a_body_that_is_put_out_wakes() {
     let mut bodies = Bodies::new();
@@ -531,6 +532,9 @@ fn what_lay_on_a_body_that_is_put_out_wakes() {
     }
     steps(&mut bodies, 360);
     assert!(the(&bodies, under).asleep && the(&bodies, upper).asleep, "the two sleep, one on the other");
+    assert!(!bodies.retire_oldest_debris(), "neither is put out while they sleep");
+    of(&mut bodies, under).rouse();
+    assert!(the(&bodies, upper).asleep);
     assert!(bodies.retire_oldest_debris());
     assert!(!has(&bodies, under), "the lower is put out");
     assert!(!the(&bodies, upper).asleep, "and the upper wakes");

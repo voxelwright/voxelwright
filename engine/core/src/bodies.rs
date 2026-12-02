@@ -5110,10 +5110,12 @@ impl Bodies {
         self.retire_oldest_debris_but(&[])
     }
 
-    /// The same, never one of `spared`, nor anything the cut under way has cut or made (`cutting`).
+    /// The same, never one of `spared`, nor anything the cut under way has cut or made (`cutting`), nor a sleeper:
+    /// put out, it wakes what it sleeps on (`lets_go`), and a parked car on a tile let go fell to the coarse ground
+    /// (#424 review).
     fn retire_oldest_debris_but(&mut self, spared: &[u32]) -> bool {
         let cutting = self.cutting.as_deref().unwrap_or(&[]);
-        let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !spared.contains(&b.id) && !cutting.contains(&b.id) && !self.held(b.id) && !self.jointed(b.id)) else { return false };
+        let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !b.asleep && !spared.contains(&b.id) && !cutting.contains(&b.id) && !self.held(b.id) && !self.jointed(b.id)) else { return false };
         let old = self.take_out(idx, true);
         self.detach_removed_body(old.id);
         let words = self.origin.placed(&old);

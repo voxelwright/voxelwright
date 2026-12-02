@@ -224,6 +224,18 @@ impl Bodies {
                 self.wake_body_and_island(idx);
             }
         }
+        // And what stands on legs over the box, as far down as its legs reach (`stands`): someone asleep standing on
+        // a walkway a cell thick has their box four cells over it, and slept on in the air when it burnt away (#424
+        // review).
+        self.broadphase.query_aabb(Aabb::new(lo, [hi[0], hi[1] + LEGS, hi[2]]), &mut hits);
+        for &idx in &hits {
+            let Some(b) = self.list.get(idx).filter(|b| b.asleep && !b.ghostly()) else { continue };
+            let Some(live) = &b.live else { continue };
+            let (r, low) = (b.aabb(), live.foot_rays(b).iter().map(|&(from, way, reach)| from[1] + way[1] * (reach + 0.5)).fold(f32::MAX, f32::min));
+            if (0..3).all(|a| r.min[a].min(if a == 1 { low } else { f32::MAX }) <= hi[a] && r.max[a] >= lo[a]) {
+                self.wake_body_and_island(idx);
+            }
+        }
         self.query_buf = hits;
     }
 
@@ -237,32 +249,32 @@ impl Bodies {
     /// came to rest on is there yet, and only no longer known here. Woken by either, a parked car fell to whatever
     /// coarser pack answered (two metres down in the test world, and it was 43 cells under the road when its tile
     /// came back), or with no pack left fell out of the world. It sleeps on where it is, counted apart by the check
-    /// (`unjudged`), until its fine pack comes again.
+    /// (`unjudged`), until its fine pack comes again. So an island is woken only when the box of every one of it
+    /// stands wholly over columns whose fine pack is held: a car across the seam of a tile that came and one that
+    /// did not, or one asleep in an island with a car over the tile that came, fell to the coarse ground where its
+    /// own pack was not (#424 review). What the solver made of those columns is forgotten whatever pack comes: a
+    /// sector made from a coarse pack and kept was what a sleeper woken there stood on, nine cells in the road.
     pub fn ground_came(&mut self, lo: [i32; 2], hi: [i32; 2], gstep: Option<i32>) {
         if gstep.is_some_and(|g| g >= crate::bay::least_step(16)) {
             return;
         }
-        if gstep.is_none() {
-            self.ground.forget_columns(lo[0], lo[1], hi[0], hi[1]);
-        }
+        self.ground.forget_columns(lo[0], lo[1], hi[0], hi[1]);
         let o = self.origin;
         let (low, high) = (o.corner([lo[0], i32::MIN / 2, lo[1]]), o.corner([hi[0], i32::MAX / 2, hi[1]]));
         let over = |min: V, max: V| min[0] < high[0] && max[0] >= low[0] && min[2] < high[2] && max[2] >= low[2];
-        let known = |at: V| {
-            let c = o.cell(at);
-            !crate::bay::on() || crate::bay::has_fine_pack(c[0], c[2])
-        };
         for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
             let (min, max) = r.bounds();
-            if over(min, max) && known(scale(add(min, max), 0.5)) {
+            if over(min, max) && known_under(o, min, max) {
                 r.stir();
             }
         }
+        // The islands one of which is not wholly over held fine packs.
+        let short: Vec<u32> = self.list.iter().filter(|b| b.island_id != 0 && !b.ghostly() && { let r = b.aabb(); !known_under(o, r.min, r.max) }).map(|b| b.island_id).collect();
         let mut k = 0;
         while k < self.list.len() {
             let b = &self.list[k];
             let reach = b.aabb();
-            if (b.asleep || b.island_id != 0) && !b.ghostly() && over(reach.min, reach.max) && known(b.pos) {
+            if (b.asleep || b.island_id != 0) && !b.ghostly() && over(reach.min, reach.max) && !short.contains(&b.island_id) && known_under(o, reach.min, reach.max) {
                 self.wake_body_and_island(k);
             }
             k += 1;
@@ -636,22 +648,21 @@ impl Bodies {
 
     /// What is under one sleeper.
     fn under(&mut self, i: usize, hits: &mut Vec<usize>) -> Under {
-        if self.stands(i, &[], hits) {
-            return Under::Held;
-        }
-        if self.joints.active_count() > 0 {
-            let hung = self.hung(i, &mut Vec::new(), hits);
-            if hung != Under::Hangs {
-                return hung;
-            }
-        }
         // In a Bay that comes in tiles, over a column whose fine pack is not held (let go behind whoever drove
-        // off): the ground it sleeps on is not what this core now reads there, a coarser pack's or the seabed.
+        // off): the ground it sleeps on is not what this core now reads there, a coarser pack's or the seabed. Not
+        // asked first, the ground under it was made from that pack and kept, and stood on when the pack came (#424
+        // review).
         if crate::bay::on() {
             let c = self.origin.cell(self.list[i].pos);
             if !crate::bay::has_fine_pack(c[0], c[2]) {
                 return Under::Unjudged;
             }
+        }
+        if self.stands(i, &[], hits) {
+            return Under::Held;
+        }
+        if self.joints.active_count() > 0 {
+            return self.hung(i, &mut Vec::new(), hits);
         }
         Under::Hangs
     }
@@ -715,8 +726,13 @@ impl Bodies {
                 None
             } else {
                 self.list.iter().position(|b| b.id == other).and_then(|k| {
-                    let held = self.stands(k, chain, hits) || self.hung(k, chain, hits) == Under::Held;
-                    held.then(|| add(self.list[k].pos, turn(self.list[k].rot, there)))
+                    // What cannot be told of the other end cannot be told of this one: welded to a door on a hinge,
+                    // a crate was counted as hanging (#424 review).
+                    let held = if self.stands(k, chain, hits) { Under::Held } else { self.hung(k, chain, hits) };
+                    if held == Under::Unjudged {
+                        found = Under::Unjudged;
+                    }
+                    (held == Under::Held).then(|| add(self.list[k].pos, turn(self.list[k].rot, there)))
                 })
             };
             let Some(there) = there else { continue };
@@ -742,6 +758,10 @@ impl Bodies {
         found
     }
 }
+
+/// How far under a living thing's box its legs may reach (cells): the longest a foot is let be (`Live::motor`), and
+/// the half cell `stands` looks past it.
+const LEGS: f32 = 24.5;
 
 /// How far off straight below its hook what hangs on a rope may be and be at rest (`Bodies::hung`), as the speed
 /// (cells a second) it would swing through the bottom at from there: on `l` cells of rope that is `PLUMB * sqrt(l /
@@ -774,6 +794,15 @@ pub(crate) struct Watch {
 /// it is not.
 fn lies(list: &[Body], id_to_idx: &Map<u32, usize>, b: &Body, ties: &[(u32, u32, bool)]) -> bool {
     b.hold.ground && !b.hold.on.iter().chain(&b.hold.beside).any(|&id| id != 0 && id_to_idx.get(&id).is_some_and(|&k| !list[k].loose(ties.iter().any(|t| t.0 == id || t.1 == id))))
+}
+
+/// Whether every corner of a box (places) stands over a column whose fine pack of the Bay is held, or the world is
+/// not the Bay's: only then is the ground under it known cell by cell (`Bodies::ground_came`).
+fn known_under(o: Origin, min: V, max: V) -> bool {
+    !crate::bay::on() || [[min[0], min[2]], [max[0], min[2]], [min[0], max[2]], [max[0], max[2]]].iter().all(|&[x, z]| {
+        let c = o.cell([x, min[1], z]);
+        crate::bay::has_fine_pack(c[0], c[2])
+    })
 }
 
 /// Keeps a body's id among a few (`Hold::on`, `Hold::beside`), once; of more than there is room for, the rest are
