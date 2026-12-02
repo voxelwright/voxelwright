@@ -117,6 +117,7 @@ let checks = [
   ['deform', 'node', ['test/deform.mjs'], true],
   ['dents', 'node', ['test/dents.mjs'], true],
   ['car-collision-entry', 'node', ['test/car-collision-entry.mjs'], true],
+  ['vehicle-pedestrian', 'node', ['test/vehicle-pedestrian.mjs'], true],
   ['crash-stack', 'node', ['test/crash-stack.mjs'], true],
   ['robotaxi-shape', 'node', ['test/robotaxi-shape.mjs'], false],
   ['sculpt-cars', 'node', ['test/sculpt-cars.mjs'], false],

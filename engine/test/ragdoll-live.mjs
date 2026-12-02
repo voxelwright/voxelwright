@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { read } from '../page/told.ts'
 import { figure } from '../page/people.ts'
+import { strikePedestrians } from '../page/vehicle-pedestrian.ts'
 import { wheels } from '../page/wheels.ts'
 import { RagdollLiveController } from '../page/ragdoll-live.ts'
 import { BONE, BONE_COUNT, POSE_TAG, RAGDOLL_MODE, packPoseWords } from '../page/ragdoll-bridge.ts'
@@ -51,6 +52,30 @@ assert.equal(renderer.count, 4)
 renderer.step(1 / 60, [], () => 0)
 assert.equal(renderer.count, 0)
 
+// A 4 m car travels 10 m in one busy step. Neither end pose overlaps the pedestrian in its path.
+const body = { size: [40, 12, 16], com: [16, 5, 8] }
+const level = [0, 0, 0, 1], quarterTurn = [0, Math.SQRT1_2, 0, Math.SQRT1_2]
+const people = [
+  { seed: 1, at: [0, 0, 0] }, { seed: 2, at: [0, 0, 12] },
+  { seed: 3, at: [0, 24, 0] }, { seed: 4, at: [0, -25, 0] },
+]
+function contacts(fromPos, toPos, rot = level, seconds = 0.1) {
+  const hits = new Map()
+  strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, seconds, people, (p, impulse) => hits.set(p.seed, impulse))
+  return hits
+}
+const forward = contacts([-50, 5, 0], [50, 5, 0])
+assert.deepEqual([...forward.keys()], [1], 'both ends miss; sweep hits only the pedestrian in the lane and on its level')
+assert.ok(forward.get(1)[0] > 450 && forward.get(1)[2] === 0)
+assert.ok(contacts([50, 5, 0], [-50, 5, 0]).get(1)[0] < -450, 'reversing pushes backwards')
+assert.deepEqual([...contacts([0, 5, -50], [0, 5, 50]).keys()], [1, 2], 'a sideways skid hits both pedestrians')
+assert.deepEqual([...contacts([-50, 5, 21], [50, 5, 21], quarterTurn).keys()], [1, 2], 'turned nose and offset centre of mass')
+assert.equal(contacts([0, 5, 0], [0, 5, 0]).size, 0, 'parked on the same spot')
+assert.equal(contacts([0, 5, 0], [0.2, 5.4, 0]).size, 0, 'suspension settling')
+assert.equal(contacts([-3000, 5, 0], [0, 5, 0]).size, 0, 'position discontinuity')
+assert.equal(contacts([0, 5, 0], [5, 5, 0], level, 0).size, 0, 'no simulation step')
+console.log('PASS: vehicle sweeps, close passes, stacked roads, reverse and sideways impulses, parked and repositioned cars')
+
 const controller = new RagdollLiveController()
 const calls = [], cues = [], settled = []
 const npc = 123, feet = [100, 12, 300], impulse = [22, 4, -19]
@@ -76,6 +101,8 @@ function ingest(missingLimbs, mode, id = 17) {
 }
 
 assert.equal(ingest(0, RAGDOLL_MODE.FullRagdoll, 303), undefined)
+assert.equal(ingest(0, RAGDOLL_MODE.Locomotion), undefined, 'an upright spawn pose can arrive after the hit was posted')
+assert.equal(settled.length, 0)
 const pose = ingest(0, RAGDOLL_MODE.FullRagdoll)
 assert.equal(pose.limbs.length, 13)
 function draw(ragdollPose) {

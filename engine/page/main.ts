@@ -15,8 +15,9 @@ import { createAvbdRubble, type AvbdRubble } from './avbd-rubble.ts'
 import { createCombatTools, hasMeleeExports, type CableAnchor, type CombatTools, type RayHit, type ToolName, type WeaponHolder } from './combat-tools.ts'
 import { weaponPose } from './weapon-pose.ts'
 import { SportsWasm } from './sports-court.ts'
-import { RagdollLiveController, type RagdollMoverCallbacks } from './ragdoll-live.ts'
+import { RagdollLiveController, type RagdollMoverCallbacks, type HitOrBlast } from './ragdoll-live.ts'
 import { BONE } from './ragdoll-bridge.ts'
+import { strikePedestrians } from './vehicle-pedestrian.ts'
 import type { CombatSound } from './sound/combat.ts'
 import { createTaa, haltonJitter, type TaaPass } from './taa.ts'
 import { createDynamicShadows, type DynamicShadows } from './dynamic-shadows.ts'
@@ -753,7 +754,7 @@ async function main() {
   let streetLife: Street | null = null
   let neighborhood: Neighborhood | null = null
   let social: SocialController | null = null
-  /** The people seen in the last frame, by their seed (#166): who a blast, a shot or a cut can knock down. */
+  /** The people seen in the last frame, by their seed (#166): who a vehicle or a blow can knock down. */
   const folkSeen = new Map<number, Person>()
   /** Whoever has gone limp is drawn as their ragdoll lies (ragdoll-live.ts), until they are up again. */
   const ragdolls = new RagdollLiveController(), limp = new Map<number, number>()
@@ -2085,10 +2086,17 @@ async function main() {
     else rehire()
   }
   if (!far) moverWorker = hireMover()
+  const repositioned = new Set<number>()
   const mover: { postMessage(ask: Ask): void; onmessage: ((e: MessageEvent<Answer>) => void) | null; onerror: ((e: ErrorEvent) => void) | null } = far ? (far as never) : {
     // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
     // is told the world afresh (`moverLost`); a step let go is not waited for, so the stall watchdog does not fire on it.
-    postMessage: (ask: Ask) => { if (moverWorker) moverWorker.postMessage({ ...ask, age: moverAge }); else if (ask.tick !== undefined) { ticking = false; tickSentAt = 0 } },
+    postMessage: (ask: Ask) => {
+      if (moverWorker) {
+        const placement = ask.place ?? ask.pose
+        if (placement) repositioned.add(placement.id)
+        moverWorker.postMessage({ ...ask, age: moverAge })
+      } else if (ask.tick !== undefined) { ticking = false; tickSentAt = 0 }
+    },
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
     get onerror() { return heed.error }, set onerror(f) { heed.error = f },
   }
@@ -2148,6 +2156,8 @@ async function main() {
     piece.rot = dr
   }
   let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickTook = 0, tickWorldDt = 0, stepped = 0
+  // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
+  let drivingStep = 0
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number) => {
     frameAt = now
@@ -2321,6 +2331,13 @@ async function main() {
         w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
         w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
         w.at = tickAt; w.took = tickTook; w.step = stepped
+      }
+    }
+    const rider = alive.riding
+    if (step && rider && rider.id === drivingStep && folkSeen.size && localRagdolls) {
+      const piece = moving.get(rider.id), motion = piece && went.get(piece)
+      if (piece && motion?.hasFrom && motion.step === stepped) {
+        strikePedestrians(piece.born, motion, answer.steppedSeconds ?? tickWorldDt, folkSeen.values(), knockByVehicle)
       }
     }
     for (let i = 0; i < told.gone.length; i++) {
@@ -2657,7 +2674,14 @@ async function main() {
     // The sea and the rain that loose bodies meet (#166, `bodies_set_env`): told again when the rain changes, or the mover is new.
     const env = `${moverAge}:${Math.round(march.rain * 20)}`
     if (env !== envTold) { envTold = env; const msg = { env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask; if (!far) mover.postMessage(msg); shadow?.postMessage(msg) }
-    if (!far && timeRuns && (bodies > 0 || burning > 0 || running || hangOwed > 0) && !ticking) { ticking = true; tickSentAt = performance.now(); tickAt = frameAt; tickTook = owed; tickWorldDt = owed * tempo.rate * spellRate; mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask); owed = 0; hangOwed = 0 }
+    if (!far && timeRuns && (bodies > 0 || burning > 0 || running || hangOwed > 0) && !ticking) {
+      const rider = alive.riding
+      drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
+      repositioned.clear()
+      ticking = true; tickSentAt = performance.now(); tickAt = frameAt; tickTook = owed; tickWorldDt = owed * tempo.rate * spellRate
+      mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask)
+      owed = 0; hangOwed = 0
+    }
     if (!far && (silent(moverWorker) > moverPatience || (ticking && tickSentAt > 0 && performance.now() - tickSentAt > moverPatience))) {
       const stalled = ticking && silent(moverWorker) <= moverPatience
       const ms = stalled ? Math.round(performance.now() - tickSentAt) : silent(moverWorker)
@@ -3241,16 +3265,25 @@ async function main() {
   }
   /** The most people down at once. */
   const LIMP_MOST = 12
+  const localRagdolls = !far && query.get('ragdolls') !== '0'
+  const knockPerson = (p: Person, impulse: V3, hit: HitOrBlast) => {
+    const seed = p.seed, at = performance.now()
+    limp.set(seed, at)
+    const failed = () => { if (limp.get(seed) === at && !ragdolls.poseFor(seed)) limp.delete(seed) }
+    void ragdolls.onHitOrBlast(seed, p.at, impulse, hit, limbs).then((done) => { if (!done) failed() }, failed)
+  }
+  const knockByVehicle = (p: Person, impulse: V3) => {
+    if (limp.size < LIMP_MOST && !limp.has(p.seed) && !blockIfShielded()) knockPerson(p, impulse, BONE.Pelvis)
+  }
   /** People within `radius` of a place go limp, thrown out from it (`power`: their speed, cells a second); with `cut`, a blade's. */
   const knock = (at: readonly number[], radius: number, power: number, cut = 0) => {
-    if (far || query.get('ragdolls') === '0' || blockIfShielded()) return
+    if (!localRagdolls || blockIfShielded()) return
     for (const p of folkSeen.values()) {
       if (limp.size >= LIMP_MOST) return
       const o = [p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2]], d = Math.hypot(o[0], o[1], o[2])
       if (d > radius || limp.has(p.seed)) continue
       const k = power * 70 * (1 - d / radius) ** 0.5, w = unitV([o[0], Math.abs(o[1]) + d * 0.6 + 1, o[2]])
-      limp.set(p.seed, performance.now())
-      void ragdolls.onHitOrBlast(p.seed, p.at, [w[0] * k, w[1] * k, w[2] * k], cut > 0 ? { bone: BONE.Chest, cutEnergy: cut } : { radius: radius / M }, limbs).then((hit) => { if (!hit && !ragdolls.poseFor(p.seed)) limp.delete(p.seed) }, () => limp.delete(p.seed))
+      knockPerson(p, [w[0] * k, w[1] * k, w[2] * k], cut > 0 ? { bone: BONE.Chest, cutEnergy: cut } : { radius: radius / M })
     }
   }
   /** The person a shot along a way meets first, before `reach` cells: knocked down as a shot knocks them. */
