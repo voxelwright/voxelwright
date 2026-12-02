@@ -1720,8 +1720,8 @@ export function street(o: {
               if (Math.abs(fy - high) > 8) return false
               const groundCell = o.land.world_kind(ix, fy - 1, iz)
               const groundMat = groundCell & 15
-              // Keep bystanders on sidewalks (never asphalt, road markings/crosswalks, track, or water).
-              if (groundMat === 6 || groundMat === 12 || groundMat === 4 || (groundCell & 16) !== 0) return false
+              // Keep bystanders on sidewalks (never asphalt=6, track=12, water=5, sand=4, rubble bit 16, or road markings/crosswalks: CONCRETE=7 + grey(1)=2).
+              if (groundMat === 6 || groundMat === 12 || groundMat === 5 || groundMat === 4 || (groundCell & 16) !== 0 || (groundMat === 7 && (groundCell >> 8) === 2)) return false
               return o.land.world_kind(ix, fy + 6, iz) === 0
                 && o.land.world_kind(ix, fy + 10, iz) === 0
                 && o.land.world_kind(ix, fy + 14, iz) === 0

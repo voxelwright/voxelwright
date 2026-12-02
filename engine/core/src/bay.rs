@@ -8196,7 +8196,6 @@ mod tests {
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
         crate::world_forget();
         assert_eq!(load(), 1);
-        crate::fine_cells(1);
 
         // Find a cell in sector (1, 1, 1) (64..128) where visual `make` pads `FINE` into an air cell above `kind_single`.
         let mut s = Scratch::new();
@@ -8217,8 +8216,11 @@ mod tests {
         }
         let (px, py, pz) = probe.expect("sloped Bay pack should have a visual FINE grade cell above kind_single");
         assert_eq!(crate::world_kind(px, py, pz), 0, "before any edit, world_kind matches kind_single");
+        // Enable `fine_cells(1)` after `Ground` exists (matching `world.onFine()` when a grain-4 thing is made).
+        crate::fine_cells(1);
 
-        // Lay and remove an edit in the same 64³ sector (away from probe), forcing `Ground` onto `Ground::keep`.
+        // Lay and remove an edit in the same 64³ sector (away from probe), then query the edited column so `Ground::keep`
+        // materializes sector (1, 1, 1) into `Ground::kept`.
         let ex = 66;
         let ez = 66;
         let ey = ground(ex, ez) + 2;
@@ -8228,14 +8230,15 @@ mod tests {
         let clear_words = [1, 1, ex, ex + 2, ey, ez, 0];
         unsafe { std::ptr::copy_nonoverlapping(clear_words.as_ptr(), crate::edits_room(clear_words.len()), clear_words.len()); }
         crate::world_edit(-1);
+        assert_eq!(crate::world_kind(ex, ey, ez), 0, "querying the edited column materializes sector (1,1,1) in Ground::kept");
 
         assert_eq!(
             crate::world_kind(px, py, pz),
             0,
-            "after editing the sector with fine_cells(1), unedited cell ({px},{py},{pz}) must still match kind_single (0)"
+            "after Ground::keep runs on the sector with fine_cells(1), unedited cell ({px},{py},{pz}) must still match kind_single (0)"
         );
 
-        // User `Edit::Fine` (tag 3, grain 4) still applies in `Ground` and is readable via `world_kind`.
+        // User `Edit::Fine` (tag 3, grain 4) still applies in `Ground` and is readable via `world_kind`, without perturbing probe.
         let fx = 68;
         let fz = 68;
         let fy = ground(fx, fz) + 2;
@@ -8246,6 +8249,11 @@ mod tests {
             material(crate::world_kind(fx, fy, fz) as Kind),
             WOOD,
             "user Edit::Fine must still be visible in world_kind"
+        );
+        assert_eq!(
+            crate::world_kind(px, py, pz),
+            0,
+            "after Edit::Fine in the same sector, unedited cell ({px},{py},{pz}) must remain air"
         );
 
         crate::fine_cells(0);
