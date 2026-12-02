@@ -99,6 +99,9 @@ type Ring = Float64Array
 interface Road { key: string; way: number; a: number; b: number; lanes: number; flags: number; next: string[]; ctl: number; cls: number; wired: boolean; blocked: boolean; p: Ring; cum: Ring; len: number; open: boolean | null; weight: number; mx: number; mz: number; railShift?: number; highway?: string; bridge?: boolean; tunnel?: boolean; excavatedTunnel?: boolean; layer: number; hasBridge?: boolean }
 interface Slot { x: number; z: number; yaw: number; mapped: boolean; seed: number; key: string; square: string; y?: number; pitch?: number; ok?: boolean }
 interface Line { p: Ring; cum: Ring; len: number; seed: number; lights?: { s: number; node: number; dx: number; dz: number }[] }
+type SignalledLine = Line & { lights: NonNullable<Line['lights']> }
+/** A piece of one directed service, starting `offset` cells from its route's origin. */
+interface TramLine extends SignalledLine { route: number; offset: number; admitted: Set<number> }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[]; surface?: string }
 interface Model { id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
 /** How a drawn car comes to life (`wake`): with its inside, the speed it is given, when it was struck, and what to do with it then. */
@@ -106,7 +109,7 @@ interface Waking { inside: boolean; push?: [number, number, number]; asked?: num
 interface Car {
   id: number; model: Model; paint: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; seed: number
   /** A streetcar's line. */
-  track?: Line & { lights: { s: number; node: number; dx: number; dz: number }[] }
+  track?: TramLine
   x: number; y: number; z: number; heading: number; pitch: number; roll?: number; v: number
   /** Whether this parked car was settled after the finest terrain tiles covering its wheels had arrived. */
   fineGround?: boolean
@@ -810,7 +813,7 @@ export function street(o: {
   }
   let index: { life: Record<string, { path: string }>; transit?: { path: string } } | null = null
   /** The streetcar lines (life/transit.json), each a route's pieces of track in its order: driven, stopping at lights and behind cars. */
-  const tramLines: (Line & { lights: { s: number; node: number; dx: number; dz: number }[] })[] = []
+  const tramLines: TramLine[] = []
   /** The bus and trolleybus routes' pieces (life/transit.json `buses`). */
   const busPieces: BusPiece[] = []
   let routed = false
@@ -1199,12 +1202,20 @@ export function street(o: {
         if (!t) return
         // The cable cars run their routes as OSM orders them, one way each; the streetcars are driven.
         lines.length = 0; cableBases.clear()
-        for (const route of t.routes) for (const flat of route.lines) {
-          const l = line(flat, 0)
-          if (l.len < 3000) continue
-          const seed = mix(Math.round(flat[0]), Math.round(flat[1]))
-          if (route.kind === 'cable') lines.push({ ...l, seed, lights: [] })
-          else tramLines.push({ ...l, seed, lights: [] })
+        for (const [routeId, route] of t.routes.entries()) {
+          const first = route.lines.find((p) => p.length >= 4)
+          if (!first) continue
+          const seed = mix(Math.round(first[0]), Math.round(first[1]))
+          let offset = 0
+          for (const flat of route.lines) {
+            if (flat.length < 4) continue
+            const l = line(flat, 0)
+            if (l.len >= 3000) {
+              if (route.kind === 'cable') lines.push({ ...l, seed: mix(Math.round(flat[0]), Math.round(flat[1])), lights: [] })
+              else tramLines.push({ ...l, seed, route: routeId, offset, lights: [], admitted: new Set() })
+            }
+            offset += l.len
+          }
         }
         // The buses' and trolleybuses' routes, a piece at a time: a Muni line every 8 minutes or so at its usual 7 m/s
         // between stops, another operator's every 20.
@@ -5344,7 +5355,7 @@ export function street(o: {
     let tt = kept.get(left)
     if (tt) return tt
     // Pre-resolve each light's junction offset, phase shift & green window ONCE outside the 0.25 s loop (avoids ~360K uncached junctionOf calls while squares stream, #255, #379).
-    const rawLights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : []
+    const rawLights = cableLights ? lightsOf(l as SignalledLine) : []
     const nL = rawLights.length
     const lS = new Float64Array(nL), lOff = new Float64Array(nL), lShift = new Float64Array(nL), lGreen = new Float64Array(nL)
     for (let k = 0; k < nL; k++) {
@@ -5389,7 +5400,7 @@ export function street(o: {
   const lightsSeen = new WeakMap<Line, string>()
   const freshLights = (l: Line) => {
     if (!cableLights || lightsDone.has(l)) return
-    const sig = lightsOf(l as (typeof tramLines)[number]).map((L) => { const j = junctionOf(L.node); return `${L.node}:${L.s}:${j.phases}:${phaseOf(j, L.dx, L.dz)}:${j.offset}` }).join()
+    const sig = lightsOf(l as SignalledLine).map((L) => { const j = junctionOf(L.node); return `${L.node}:${L.s}:${j.phases}:${phaseOf(j, L.dx, L.dz)}:${j.offset}` }).join()
     if (lightsSeen.get(l) !== sig) { lightsSeen.set(l, sig); timetables.delete(l); cableBases.clear() }
   }
   /** Each car on a line at a moment: how far along it is, how fast it goes, and its departure index `n`. */
@@ -5504,11 +5515,19 @@ export function street(o: {
   }
 
   // ── Streetcars: driven along their routes, stopping at lights, behind cars and for whatever stands on the rails ──
-  const trams: Car[] = []
-  const TRAM_APART = 8000, TRAM_SPEED = 100
+  const trams: (Car & { track: TramLine; trip: number; s: number })[] = []
+  const TRAM_SPEED = 100
+  // F Market & Wharves: representative midday/evening service every 12 minutes.
+  // About 8 km in 45 minutes including stops, or 30 cells/s averaged over the route.
+  const TRAM_EVERY = 12 * 60, TRAM_APART = TRAM_EVERY * 30
+  const forgetTrams = () => {
+    for (const c of trams) hide(c)
+    trams.length = 0
+    for (const l of tramLines) l.admitted.clear()
+  }
   /** The lights a line passes: junctions with lights within 10 m of it, where along it, and which way it goes there. */
   const lightsDone = new WeakSet<Line>()
-  const lightsOf = (l: (typeof tramLines)[number]) => {
+  const lightsOf = (l: SignalledLine) => {
     if (lightsDone.has(l)) return l.lights
     l.lights.length = 0
     const seen = new Set<number>()
@@ -5564,18 +5583,27 @@ export function street(o: {
     if (!m) return
     if (dt <= 0 && trams.length) return
     const eye = view.eye
-    // As many on each line near the eye as its length holds, set down out of sight once the street is filled.
+    // Each departure has one nominal position until it reaches local, loaded track.
+    // Then the live car drives independently, even if a signal holds it behind schedule.
     for (const l of tramLines) {
-      along(l.p, l.cum, l.len / 2, P)
-      if (Math.hypot(P.x - eye[0], P.z - eye[2]) > l.len / 2 + TRAFFIC_DRIVEN) continue
-      const want = Math.max(1, Math.round(l.len / TRAM_APART)), have = trams.filter((c) => c.track === l).length
-      for (let k = have, tries = 0; k < want && tries < 8; tries++) {
-        const s = random() * l.len
+      const phase = t / TRAM_EVERY + chance(l.seed, 1) - l.offset / TRAM_APART
+      const newest = Math.floor(phase), oldest = Math.floor(phase - l.len / TRAM_APART) + 1
+      for (const trip of l.admitted) {
+        if (trip > newest || trip < oldest) l.admitted.delete(trip)
+      }
+      for (let trip = newest; trip >= oldest; trip--) {
+        const s = (phase - trip) * TRAM_APART
         along(l.p, l.cum, s, P)
-        if (Math.hypot(P.x - eye[0], P.z - eye[2]) > TRAFFIC_DRIVEN || !hasLoadedGround(P.x, P.z) || (!any && !unseen(P.x, P.z, view)) || trams.some((c) => c.track === l && Math.abs(c.s! - s) < 400)) continue
+        if (Math.hypot(P.x - eye[0], P.z - eye[2]) > TRAFFIC_DRIVEN) { l.admitted.delete(trip); continue }
+        if (l.admitted.has(trip) || !hasLoadedGround(P.x, P.z) || (!any && !unseen(P.x, P.z, view))) continue
+        if (trams.some((c) => c.track.route === l.route &&
+          (c.trip === trip || Math.abs(c.track.offset + c.s - (l.offset + s)) < TRAFFIC_DRIVEN))) continue
         if (taken(P.x, P.z, P.tx, P.tz, m.long / 2 + 60, m.wide / 2, 3)) continue
-        const c: Car = { id: ids++, model: m, paint: -1, kind: 'tram', seed: ids, x: P.x, y: 0, z: P.z, heading: Math.atan2(P.tz, P.tx), pitch: 0, v: TRAM_SPEED * 0.6, piece: null, shown: '', track: l, s, stuck: 0 }
-        settle(c); trams.push(c); k++
+        const c = { id: ids++, model: m, paint: -1, kind: 'tram' as const, seed: ids, x: P.x, y: 0, z: P.z, heading: Math.atan2(P.tz, P.tx), pitch: 0, v: TRAM_SPEED * 0.6, piece: null, shown: '', track: l, trip, s, stuck: 0 }
+        settle(c)
+        trams.push(c)
+        // A faster live car can leave the simulation before its nominal position does.
+        l.admitted.add(trip)
       }
     }
     // Check live post-drive() positions of all moving/parked/living vehicles so trams never use stale pre-drive() obstacles.
@@ -5594,7 +5622,7 @@ export function street(o: {
       liveVehicles.push({ x: w.at[0], y: w.at[1] - th.size[1] / 2, z: w.at[2], long: hl, wide: hw, v, hx: w.front[0], hz: w.front[2], heading: Math.atan2(w.front[2], w.front[0]) })
     }
     for (let i = trams.length - 1; i >= 0; i--) {
-      const c = trams[i], l = c.track!, hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+      const c = trams[i], l = c.track, hx = Math.cos(c.heading), hz = Math.sin(c.heading)
       let gap = Infinity, lead = 0, held = false
       const poses = railAhead(c)
       for (let j = 0; j < liveVehicles.length; j++) {
@@ -6172,7 +6200,7 @@ export function street(o: {
       // Cap initial road clearance probes per frame so post-reset/teleport frames never stall on 400× land queries (#255).
       probes = filled ? 8 : 48
       // Moved far at once (a jump, a portal, the checks): the traffic round the new place is there already.
-      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars, ...trams]) hide(c); traffic.length = 0; depotCars.length = 0; trams.length = 0; holds.clear(); filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity }
+      if (lastEye && Math.hypot(eye[0] - lastEye[0], eye[2] - lastEye[2]) > 1500) { for (const c of [...traffic, ...depotCars]) hide(c); traffic.length = 0; depotCars.length = 0; forgetTrams(); holds.clear(); filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity }
       lastEye = [eye[0], eye[1], eye[2]]
       let tl = performance.now()
       const lap = (n: string) => { const now = performance.now(); laps[n] = (laps[n] ?? 0) + ((now - tl) - (laps[n] ?? 0)) * 0.1; tl = now }
@@ -6231,7 +6259,7 @@ export function street(o: {
       ms += (performance.now() - t0 - ms) * 0.1
     },
     reset() {
-      for (const c of [...traffic, ...depotCars, ...parked.values(), ...cables, ...trams, ...pending.keys(), ...showcase, ...drawn]) hide(c)
+      for (const c of [...traffic, ...depotCars, ...parked.values(), ...cables, ...pending.keys(), ...showcase, ...drawn]) hide(c)
       showcase.length = 0
       hideStations()
       for (const h of headsShown) { h.piece?.destroy(); h.piece = null; h.shown = '' }
@@ -6256,7 +6284,7 @@ export function street(o: {
       for (const c of parked.values()) c.evicted = true
       for (const c of pending.keys()) c.evicted = true
       for (const c of living) hide(c)
-      traffic.length = 0; depotCars.length = 0; trams.length = 0; parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
+      traffic.length = 0; depotCars.length = 0; forgetTrams(); parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
       cue?.remove(); cue = null; beside?.(); beside = null
       rng = 0x2545f491; filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
     },
@@ -6570,7 +6598,7 @@ export function street(o: {
       const redAt: object[] = []
       for (const l of lines) {
         freshLights(l)
-        const { every, base } = departures(l), lights = cableLights ? lightsOf(l as (typeof tramLines)[number]) : lightsOf({ ...l, lights: [] } as (typeof tramLines)[number])
+        const { every, base } = departures(l), lights = cableLights ? lightsOf(l as SignalledLine) : lightsOf({ ...l, lights: [] } as SignalledLine)
         for (let n = Math.ceil((t - base) / every); n <= Math.floor((t + seconds - base) / every); n++) {
           const t0 = base + n * every, tt = timetable(l, ((t0 % CYCLE) + CYCLE) % CYCLE)
           for (const L of lights) {

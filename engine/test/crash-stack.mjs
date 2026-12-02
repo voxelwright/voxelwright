@@ -411,6 +411,12 @@ if (!parts.includes('sf')) {
       if (k < lines.length) await go(at, 30)
       await look([at[0] + 6000, at[1] + 6000])
       await page.waitForTimeout(500)
+      // Start each collision observation with an F departure due on the pinned tracks at this stop.
+      await page.evaluate((phase) => {
+        const clock = globalThis.engine.folkClock
+        const start = performance.now()
+        clock.now = () => phase + (performance.now() - start) / 1000
+      }, [470, 600, 162][k % lines.length])
       await look(at)
       await page.waitForFunction(() => { const e = globalThis.engine; return e.street.count(e.view(), 2600).traffic > 3 }, null, { timeout: 30_000 }).catch(() => null)
       const seen = await page.evaluate(([[x, z], seconds]) => {
