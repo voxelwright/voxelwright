@@ -1,0 +1,150 @@
+// The Make bar, notices and questions of page/hud.ts under real events in headless Chrome (#384, #386, #387), with no GPU
+// and no world: the page's own styles (page/index.html's) over the real module.
+//   - what was typed into the Make bar (and its picture or link) stays when it is put away, and goes only once sent;
+//   - starters that arrive while the bar is open are shown;
+//   - notices are announced, and do not go by while the pointer rests on them;
+//   - a question is a dialog a pad can steer, and takes the focus only when a press of the player's asked it;
+//   - by touch, the open bar's keys and a question's answers are 44 px.
+//
+//   node test/hud-ui.mjs
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { chromium } from 'playwright'
+import { here, serve } from './kit.mjs'
+
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+const page = readFileSync(join(here, 'page', 'index.html'), 'utf8')
+const styles = [...page.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n')
+const HARNESS = `<!doctype html>
+<html data-hud><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>${styles}</style></head>
+<body>
+<canvas id="c" style="position:fixed;inset:0;width:100vw;height:100vh"></canvas>
+<div id="hud">Starting</div>
+<div id="tools"></div>
+<button id="opener" type="button">Opener</button>
+<script type="module">
+  import { input } from '/page/input.ts'
+  import { hud } from '/page/hud.ts'
+  const controls = input(document.getElementById('c'))
+  const over = hud(controls)
+  const log = window.__log = { asked: [], answers: [] }
+  over.line.onask = (a) => { log.asked.push(a.wish ?? '') }
+  window.__over = over
+  window.__controls = controls
+  // A question asked by a key press of the player's (Backspace, as main.ts's reset asks).
+  addEventListener('keydown', (e) => { if (e.code === 'KeyQ' && !e.repeat) void over.choose('Put the world back?', ['Keep playing', 'Reset the world']).then((i) => log.answers.push(i)) })
+  window.__ready = true
+</script></body></html>`
+
+const server = await serve()
+const browser = await chromium.launch({ headless: true })
+const open = async (options) => {
+  const ctx = await browser.newContext(options)
+  const p = await ctx.newPage()
+  p.on('pageerror', (e) => errors.push(String(e)))
+  await p.route('**/__hud-harness__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HARNESS }))
+  await p.goto(`${server.url}/__hud-harness__`)
+  await p.waitForFunction(() => window.__ready === true)
+  return p
+}
+const errors = []
+try {
+  const p = await open({ viewport: { width: 1280, height: 720 } })
+  const log = () => p.evaluate(() => ({ ...window.__log }))
+
+  // (A press's activation lasts a few seconds, and loading the page counts as one: a question that comes by itself is
+  // one asked after it has run out.)
+  // ── A question that came by itself takes no focus (a Space meant for a jump is not an answer), and is a pad's dialog ──
+  // (Asked from a timer once the activation of loading, and of `evaluate` itself, has run out.)
+  await p.evaluate(() => { setTimeout(() => { window.__quiet = window.__over.choose('Your thing is ready, and something is in the way.', ['Clear it', 'Let it go']) }, 5500) })
+  await p.waitForFunction(() => !!window.__quiet, null, { timeout: 10_000 })
+  const quiet = await p.evaluate(async () => {
+    const answer = window.__quiet
+    await new Promise((r) => setTimeout(r, 50))
+    const c = document.getElementById('choice')
+    return { role: c.getAttribute('role'), pad: 'padMenu' in c.dataset, label: document.getElementById(c.getAttribute('aria-labelledby') ?? '')?.textContent, focus: document.activeElement?.tagName, answer: (await Promise.race([answer, new Promise((r) => setTimeout(() => r('open'), 30))])) }
+  })
+  check(quiet.role === 'alertdialog' && quiet.pad && /in the way/.test(quiet.label ?? '') && quiet.focus === 'BODY', `a question that came by itself: a dialog named by its words a pad can steer (${quiet.role}, pad ${quiet.pad}), and the focus stays where it was (${quiet.focus})`)
+  await p.keyboard.press('Digit2')
+  await p.waitForTimeout(50)
+  const cleared = await p.evaluate(() => document.getElementById('choice').hidden && !('padMenu' in document.getElementById('choice').dataset))
+  check(cleared, `answered with 2, it goes, and is no pad's menu any more (${cleared})`)
+
+  // ── A question the player's key asked: its first answer has the focus, Enter takes it ──
+  await p.keyboard.press('KeyQ')
+  await p.waitForTimeout(50)
+  const focused = await p.evaluate(() => document.activeElement?.closest('#choice') ? document.activeElement.textContent : null)
+  await p.keyboard.press('Enter')
+  await p.waitForTimeout(50)
+  let l = await log()
+  check(/Keep playing/.test(focused ?? '') && l.answers.at(-1) === 0, `a question a key asked: its first answer has the focus (${focused}), and Enter answers it (${l.answers.at(-1)})`)
+
+  // ── The Make bar keeps what was typed when it is put away (#384) ──
+  await p.keyboard.press('Enter')
+  await p.keyboard.type('a red telephone box')
+  await p.keyboard.press('Escape')
+  const closed = await p.evaluate(() => !document.getElementById('ask').classList.contains('open'))
+  await p.keyboard.press('Enter')
+  let value = await p.evaluate(() => document.getElementById('line').value)
+  check(closed && value === 'a red telephone box', `put away by Escape and opened again, the bar still holds what was typed ("${value}")`)
+  await p.mouse.click(640, 200)
+  await p.waitForTimeout(50)
+  await p.keyboard.press('Enter')
+  value = await p.evaluate(() => document.getElementById('line').value)
+  check(value === 'a red telephone box', `put away by a press off it, too ("${value}")`)
+  await p.keyboard.press('Enter')
+  await p.waitForTimeout(50)
+  l = await log()
+  await p.keyboard.press('Enter')
+  value = await p.evaluate(() => document.getElementById('line').value)
+  check(l.asked.at(-1) === 'a red telephone box' && value === '', `sent, it is asked for ("${l.asked.at(-1)}") and the next bar starts empty ("${value}")`)
+  await p.keyboard.press('Escape')
+
+  // ── Starters that come while the bar is open are shown (#386) ──
+  await p.keyboard.press('Enter')
+  await p.evaluate(() => { window.__over.line.starters = ['a fountain', 'a park bench'] })
+  const starters = await p.evaluate(() => [...document.querySelectorAll('#starters:not([hidden]) button')].map((b) => b.textContent))
+  check(starters.length === 2, `starters that arrive with the bar open are drawn (${starters.join(', ') || 'none'})`)
+  await p.keyboard.press('Escape')
+
+  // ── Notices are announced, and stay while the pointer rests on them (#384) ──
+  const live = await p.evaluate(() => [document.getElementById('notices').getAttribute('role'), document.getElementById('notices').getAttribute('aria-live')])
+  check(live[0] === 'status' && live[1] === 'polite', `notices are a polite status (${live.join(', ')})`)
+  await p.evaluate(() => window.__over.notice('The helper is not answering', 600))
+  const box = await p.evaluate(() => { const r = document.querySelector('#notices p').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })
+  await p.mouse.move(box.x, box.y)
+  await p.waitForTimeout(1000)
+  const stayed = await p.evaluate(() => document.querySelectorAll('#notices p').length)
+  await p.mouse.move(5, 700)
+  await p.waitForTimeout(1000)
+  const gone = await p.evaluate(() => document.querySelectorAll('#notices p').length)
+  check(stayed === 1 && gone === 0, `a 0.6 s notice under the pointer is still there after 1 s (${stayed}), and goes once the pointer leaves (${gone})`)
+  await p.close()
+
+  // ── By touch the open bar's keys, a picture's × and a question's answers are 44 px (#387) ──
+  const phone = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const sizes = await phone.evaluate(async () => {
+    window.__over.line.show()
+    await window.__over.line.give('https://example.com/a-bench')
+    void window.__over.choose('Put the world back?', ['Keep playing', 'Reset the world'])
+    await new Promise((r) => setTimeout(r, 50))
+    const h = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length).map((e) => Math.round(Math.min(e.getBoundingClientRect().height, e.getBoundingClientRect().width)))
+    const line = document.getElementById('line').getBoundingClientRect().width
+    return { row: h('#ask.open #ask-row button'), given: h('#given button'), choice: h('#choice button'), line: Math.round(line), chip: Math.round(document.querySelector('#given span').getBoundingClientRect().height) }
+  })
+  const all = [...sizes.row, ...sizes.given, ...sizes.choice]
+  check(sizes.chip <= 48, `a link's chip stays one key tall (${sizes.chip} px)`)
+  check(sizes.line >= 300, `and the line keeps the width of the bar for the words (${sizes.line} px of 390)`)
+  check(sizes.row.length >= 2 && sizes.given.length === 1 && sizes.choice.length === 2 && all.every((n) => n >= 44), `by touch every key is 44 px or more: bar ${sizes.row.join(' ')}, link × ${sizes.given.join(' ')}, answers ${sizes.choice.join(' ')}`)
+  await phone.close()
+  check(errors.length === 0, `no page errors (${errors.join('; ')})`)
+} finally {
+  await browser.close()
+  server.stop()
+}
+
+if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
+console.log('hud-ui: ok')

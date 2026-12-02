@@ -380,8 +380,10 @@ try {
     const mark = document.querySelector('.wheel.had .slot.at')
     const marked = mark ? (mark.classList.contains('mine') ? 'the held tool' : mark.textContent.trim()) : null
     lb()
-    return { before, after: window.__log.tool, opened, closed: !window.__hud.choosing, device: c.device, marked }
+    const kbd = document.querySelector('#realm .held .vx-kbd')
+    return { before, after: window.__log.tool, opened, closed: !window.__hud.choosing, device: c.device, marked, heldKey: (kbd?.querySelector(':scope > .vx-label') ?? kbd)?.textContent ?? null }
   })
+  check(padPick.heldKey === 'LB', `with a pad used last, the tool's key names the pad's LB, not Tab (${padPick.heldKey})`)
   check(padPick.opened && padPick.closed && padPick.after !== padPick.before && padPick.device === 'pad', `a pad on a touch screen: LB opens the wheel, the right stick marks a wedge, LB picks it (tool ${padPick.before} → ${padPick.after}, device ${padPick.device}, marked ${padPick.marked})`)
 
   check(errors.length === 0, `no page errors (${errors.join('; ')})`)
