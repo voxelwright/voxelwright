@@ -48,7 +48,7 @@ import { street as streetOf, type Street } from './street.ts'
 import { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES, type RobotaxiModel } from './robotaxi.ts'
 import { createNeighborhood, type Neighborhood, type PlacesPayload } from './neighborhood.ts'
 import { NAMED } from './moves.ts'
-import { pieces, type Piece } from './pieces.ts'
+import { detailImage, pieces, type Piece } from './pieces.ts'
 import { under } from './under.ts'
 import { tracks } from './tracks.ts'
 import { rollsOnCarWheels, wheels, type WheelVehicle } from './wheels.ts'
@@ -2478,13 +2478,13 @@ async function main() {
     }
   })
   /** Builds a fine look's faces (and optional smooth normals) off the page thread and registers them in `lookFaces` (#129). */
-  const prebakeLook = async (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean): Promise<Born> => {
+  const prebakeLook = async (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string): Promise<Born> => {
     const key = size.join()
     let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map())
     const existing = by.get(key)
     if (existing) return existing
     const raw = kinds.slice()
-    const ans = await askSmoother({ raw, size: [size[0], size[1], size[2]], ...(smooth ? { reach: 5 } : {}) }, 15_000, [raw.buffer])
+    const ans = await askSmoother({ raw, size: [size[0], size[1], size[2]], ...(smooth ? { reach: 5 } : {}), ...(surface ? { surface } : {}) }, 15_000, [raw.buffer])
     if (!ans.faces) throw new Error('streetfaces returned no faces')
     const born: Born = { id: 0, cells: ans.filled ?? 0, low: [0, 0, 0], size: [size[0], size[1], size[2]], com: [size[0] / 2, size[1] / 2, size[2] / 2], faces: ans.faces, ...(ans.smooth ? { smooth: ans.smooth } : {}) }
     by.set(key, born)
@@ -3929,8 +3929,8 @@ async function main() {
   // Its living things come from a kept library: each a plain file beside the page (sf/kept.mjs), set down where the
   // realm says. Nothing is made: a visitor drives what was kept.
   /** A kept thing as sf/kept.mjs writes it: its body's cells and each part of its look as a palette and runs. */
-  type Runs = { palette: number[]; runs: string }
-  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; fine?: (Runs & { size: [number, number, number]; per: number; low: [number, number, number] })[] }
+  type Runs = { palette: number[]; runs: string; roles?: string[] }
+  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; detail?: { png: string }; fine?: (Runs & { size: [number, number, number]; per: number; low: [number, number, number]; surface?: string })[] }
   /** Runs (a count and which of the palette, each unsigned LEB128, in base64) as `n` cells; throws where they do not fill exactly `n`. */
   const unrun = <T extends Int32Array | Uint16Array>(r: Runs, n: number, As: { new (n: number): T }): T => {
     const bytes = Uint8Array.from(atob(r.runs), (c) => c.charCodeAt(0)), out = new As(n)
@@ -4022,12 +4022,14 @@ async function main() {
         if (!keptFiles.has(k.file)) keptFiles.set(k.file, fetch(new URL(k.file, location.href)).then((r) => (r.ok ? r.json() : null)).then(async (m: Kept | null) => {
           if (!m) return null
           const cells = unrun(m.body, m.size[0] * m.size[1] * m.size[2], Int32Array)
+          const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(k.file, img), () => 0) : 0
           const fine = m.fine ? await Promise.all(m.fine.map(async (f, idx) => {
+            const polished = f.roles ? f.palette.map((v, p) => (v && f.roles![p] === 'paint' ? v | 128 : v)) : f.palette
             // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
-            const decoded = await askSmoother({ runs: f.runs, kinds: f.palette, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
-            const fineCells = decoded.cells ?? unrun(f, f.size[0] * f.size[1] * f.size[2], Uint16Array)
-            await prebakeLook(fineCells, f.size, !(idx > 0 && f.per > 4)).catch(() => null)
-            return { size: f.size, per: f.per, low: f.low, cells: fineCells }
+            const decoded = await askSmoother({ runs: f.runs, kinds: polished, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
+            const fineCells = decoded.cells ?? unrun({ palette: polished, runs: f.runs }, f.size[0] * f.size[1] * f.size[2], Uint16Array)
+            await prebakeLook(fineCells, f.size, Boolean(f.surface) || !(idx > 0 && f.per > 4), f.surface).catch(() => null)
+            return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
           })) : undefined
           return { ...m, cells, fine }
         }, () => null))
