@@ -8020,6 +8020,9 @@ impl Bodies {
                             b.vel = add(b.vel, scale(impulse, b.inv_mass));
                             b.spin = add(b.spin, b.turn_resist(cross(r, impulse)));
                             b.still = 0.0;
+                            if let Some(live) = &mut b.live {
+                                if live.rides() { live.impact_cool = live.impact_cool.max(0.45); }
+                            }
                         }
                     }
                 }
@@ -8049,6 +8052,9 @@ impl Bodies {
                         if b.inv_mass > 0.0 {
                             b.vel = add(b.vel, scale(impulse, b.inv_mass));
                             b.still = 0.0;
+                            if let Some(live) = &mut b.live {
+                                if live.rides() { live.impact_cool = live.impact_cool.max(0.5); }
+                            }
                         }
                     }
                 }

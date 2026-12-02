@@ -232,7 +232,7 @@ pub struct Live {
     pub sport: f32,
     pub heavy: f32,
     /// Post-impact cooldown (seconds) during which driving assists yield to physical collision rebound spin (#307 box 14).
-    impact_cool: f32,
+    pub(super) impact_cool: f32,
     /// Maximum combined friction-ellipse norm across grounded wheels on the last step (diagnostic for #307 box 13 tests).
     #[cfg(test)]
     pub(crate) last_max_ellipse: f32,
@@ -2360,7 +2360,8 @@ impl Bodies {
             let start = t;
             t = end;
             let touch = &self.touches[hardest];
-            if -touch.closing < STRUCK_FROM {
+            let closing_speed = -touch.closing;
+            if closing_speed < STRUCK_FROM {
                 continue;
             }
             let body = &self.list[a];
@@ -2370,8 +2371,24 @@ impl Bodies {
                 | if b != NONE && self.list[b].live.is_some() { 2 } else { 0 }
                 | if fig_a { 8 } else { 0 }
                 | if fig_b { 16 } else { 0 };
-            found.push((Struck { a: body.id, b: if b == NONE { 0 } else { self.list[b].id }, at: add(body.pos, touch.ra), speed: -touch.closing, push, kinds: [0, 0], flags }, hardest));
-            if push <= 0.0 || -touch.closing < CRUSH_FROM || flags & 24 != 0 {
+            found.push((Struck { a: body.id, b: if b == NONE { 0 } else { self.list[b].id }, at: add(body.pos, touch.ra), speed: closing_speed, push, kinds: [0, 0], flags }, hardest));
+            // Arm post-impact assist cooldown before `found.truncate(STRUCK_MOST)` so busy steps cannot drop it (#307).
+            // Skip low-speed ground contacts while rollover recovery is already active so the recovery hop/roll does
+            // not self-abort via `impact_cool`; body-vs-body collisions and high-speed impacts still arm it.
+            if push > 0.0 && flags & 24 == 0 {
+                for (idx, other) in [(a, b), (b, a)] {
+                    if idx == NONE || (other != NONE && self.list[other].ghostly()) {
+                        continue;
+                    }
+                    if let Some(live) = &mut self.list[idx].live {
+                        let recovering_ground = other == NONE && live.overturned >= 0.35 && closing_speed < CRUSH_FROM;
+                        if live.rides() && !recovering_ground {
+                            live.impact_cool = live.impact_cool.max(0.45);
+                        }
+                    }
+                }
+            }
+            if push <= 0.0 || closing_speed < CRUSH_FROM || flags & 24 != 0 {
                 continue;
             }
             for (idx, other) in [(a, b), (b, a)] {
@@ -2448,15 +2465,6 @@ impl Bodies {
         found.truncate(STRUCK_MOST);
         for (mut s, k) in found {
             let (a, b, ra, n) = { let t = &self.touches[k]; (t.a, t.b, t.ra, t.n) };
-            for idx in [a, b] {
-                if idx != NONE {
-                    if let Some(live) = &mut self.list[idx].live {
-                        if live.rides() && s.push > 0.0 {
-                            live.impact_cool = live.impact_cool.max(0.45);
-                        }
-                    }
-                }
-            }
             let theirs = if b == NONE {
                 self.met(s.at, n).map_or(0, |c| self.ground.kind(c[0], c[1], c[2]))
             } else {
@@ -7056,6 +7064,288 @@ mod handling_307_tests {
             d_top500_h1 < d_top500_h0 * 0.78,
             "explicit heavy=1.0 must reduce engine braking independently of top: {d_top500_h1:.2} vs {d_top500_h0:.2}"
         );
+    }
+
+    /// #307 review finding 1: rollover recovery must not self-abort via `impact_cool` from its own roof-edge ground
+    /// contacts on `prius` and `turbo` under either steer or throttle recovery, while external body-vs-body impacts
+    /// and blasts mid-rollover still abort recovery cleanly.
+    #[test]
+    fn rollover_recovery_rights_fleet_without_self_abort_and_aborts_on_external_hit() {
+        // Part A: prius and turbo recover cleanly onto wheels with BOTH steer (`turn=1`) and throttle (`go=1`),
+        // with zero `impact_cool` self-abort resets of `overturned`.
+        for vehicle in ["prius", "turbo"] {
+            for (mode, cmd, duration) in [
+                ("steer", [0.0f32, 1.0, 0.0], 3.0f32),
+                ("throttle", [1.0f32, 0.0, 0.0], 4.5f32),
+            ] {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = fleet(&mut bodies, vehicle, low);
+                let pos = spot(&bodies, id);
+                assert!(bodies.place(id, [pos[0], low[1] as f32 + 8.0, pos[2]], [1.0, 0.0, 0.0, 0.0]));
+                let _ = run(&mut bodies, 0.9, id, [0.0; 3]);
+                let before_up = turn(the(&bodies, id).rot, [0.0, 1.0, 0.0])[1];
+                assert!(
+                    before_up < -0.5,
+                    "{vehicle} ({mode}) should settle upside down before recovery (up.y={before_up:.3})"
+                );
+                let mut resets = 0u32;
+                let mut prev_ov = the(&bodies, id).live.as_ref().unwrap().overturned;
+                let steps = (duration / (1.0 / 60.0)).round() as usize;
+                for _ in 0..steps {
+                    bodies.drive(id, cmd[0], cmd[1], cmd[2], false, false);
+                    bodies.out.clear();
+                    bodies.advance(1.0 / 60.0);
+                    let b = the(&bodies, id);
+                    let l = b.live.as_ref().unwrap();
+                    if prev_ov >= 0.35 && l.overturned == 0.0 && l.on == 0 && turn(b.rot, [0.0, 1.0, 0.0])[1] < 0.45 {
+                        resets += 1;
+                    }
+                    prev_ov = l.overturned;
+                }
+                let after = the(&bodies, id);
+                let after_up = turn(after.rot, [0.0, 1.0, 0.0])[1];
+                let after_on = after.live.as_ref().unwrap().on;
+                eprintln!("rollover {vehicle} ({mode}): up.y {before_up:.3} -> {after_up:.3}, on={after_on}, resets={resets}");
+                assert_eq!(
+                    resets, 0,
+                    "{vehicle} ({mode}) must not self-abort rollover via impact_cool from ground contact"
+                );
+                assert!(
+                    after_up > 0.85,
+                    "{vehicle} ({mode}) must recover cleanly onto its wheels (up.y={after_up:.3})"
+                );
+                assert!(
+                    after_on >= 2,
+                    "{vehicle} ({mode}) should land on its wheels after recovery (on={after_on})"
+                );
+            }
+        }
+
+        // Part B: body-vs-body collision mid-rollover arms `impact_cool` and aborts `overturned`.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            let pos = spot(&bodies, id);
+            assert!(bodies.place(id, [pos[0], low[1] as f32 + 8.0, pos[2]], [1.0, 0.0, 0.0, 0.0]));
+            let _ = run(&mut bodies, 1.4, id, [0.0; 3]);
+            // Engage steer briefly so rollover is actively underway before the collision hits.
+            let _ = run(&mut bodies, 0.1, id, [0.0, 1.0, 0.0]);
+            assert!(
+                the(&bodies, id).live.as_ref().unwrap().overturned >= 0.35,
+                "prius mid-rollover should have armed overturned >= 0.35 (got {})",
+                the(&bodies, id).live.as_ref().unwrap().overturned
+            );
+            let p = spot(&bodies, id);
+            bodies.throw_ball([p[0] + 5.0, p[1] + 2.0, p[2] + 22.0], [0.0, 0.0, -240.0], 4, kind(crate::kinds::STEEL, OWN));
+            let mut aborted = false;
+            for _ in 0..40 {
+                bodies.drive(id, 0.0, 1.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let live = the(&bodies, id).live.as_ref().unwrap();
+                if live.impact_cool > 0.0 {
+                    // One more step so Live::step observes `impact_cool > 0.0` and resets `overturned`.
+                    bodies.drive(id, 0.0, 1.0, 0.0, false, false);
+                    bodies.out.clear();
+                    bodies.advance(STEP);
+                    let live_after = the(&bodies, id).live.as_ref().unwrap();
+                    assert_eq!(
+                        live_after.overturned, 0.0,
+                        "body-vs-body collision mid-rollover must reset overturned to 0.0"
+                    );
+                    aborted = true;
+                    break;
+                }
+            }
+            assert!(aborted, "body-vs-body collision mid-rollover must arm impact_cool and abort recovery");
+        }
+
+        // Part C: blast (`shove`) mid-rollover arms `impact_cool` and aborts `overturned`.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "turbo", low);
+            let pos = spot(&bodies, id);
+            assert!(bodies.place(id, [pos[0], low[1] as f32 + 8.0, pos[2]], [1.0, 0.0, 0.0, 0.0]));
+            let _ = run(&mut bodies, 1.4, id, [0.0; 3]);
+            let _ = run(&mut bodies, 0.1, id, [0.0, 1.0, 0.0]);
+            assert!(
+                the(&bodies, id).live.as_ref().unwrap().overturned >= 0.35,
+                "turbo mid-rollover should have armed overturned >= 0.35 (got {})",
+                the(&bodies, id).live.as_ref().unwrap().overturned
+            );
+            let p = spot(&bodies, id);
+            // Blast outside lethal shatter radius (`r + b.radius * 0.5`) so the car is shoved without breaking.
+            bodies.shove([p[0].round() as i32, p[1].round() as i32, (p[2] + 40.0).round() as i32], 15);
+            assert!(
+                the(&bodies, id).live.as_ref().unwrap().impact_cool > 0.0,
+                "blast shove mid-rollover must arm impact_cool"
+            );
+            bodies.drive(id, 0.0, 1.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            assert_eq!(
+                the(&bodies, id).live.as_ref().unwrap().overturned, 0.0,
+                "blast shove mid-rollover must reset overturned to 0.0"
+            );
+        }
+    }
+
+    /// #307 review finding 3: `Bodies::meetings()` must arm `impact_cool` before `found.truncate(STRUCK_MOST)` so a
+    /// busy step with > `STRUCK_MOST` heavier impacts cannot drop a vehicle's `impact_cool`.
+    #[test]
+    fn busy_step_sets_impact_cool_beyond_struck_most_cap() {
+        let mut bodies = Bodies::new();
+        let low = skidpad(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 0.8, id, [0.0; 3]);
+        assert_eq!(the(&bodies, id).live.as_ref().unwrap().impact_cool, 0.0);
+
+        // Spawn 10 heavy 12x12x12 steel blocks poised 1 cell above the pad (`y = 2400`) so all 10 slam into the
+        // ground on step 0 with huge impulse (`push`), crowding out the `STRUCK_MOST = 8` cosmetic STRUCK output.
+        let p = spot(&bodies, id);
+        let block_size = [12usize, 12, 12];
+        let block_cells = vec![kind(crate::kinds::STEEL, OWN); block_size[0] * block_size[1] * block_size[2]];
+        for i in 0..10 {
+            let bx = low[0] + 150 + i * 24;
+            let bid = bodies.spawn(block_cells.clone(), block_size, [bx, 2401, low[2] + 80], false);
+            let b = bodies.list.iter_mut().find(|b| b.id == bid).unwrap();
+            b.live = None; // pure heavy dynamic steel block
+            b.rouse();
+            b.vel = [0.0, -240.0, 0.0];
+        }
+
+        // Launch a small light glass ball right next to the car's side so it impacts on the exact same step with
+        // much smaller impulse than any of the 10 heavy steel blocks.
+        bodies.throw_ball(
+            [p[0] + 8.0, p[1], p[2] + 11.5],
+            [0.0, 0.0, -240.0],
+            2,
+            kind(crate::kinds::GLASS, OWN),
+        );
+
+        let decode_struck = |out: &[u32]| -> Vec<(u32, u32)> {
+            let mut pairs = Vec::new();
+            let mut i = 0;
+            while i + 1 < out.len() {
+                let tag = out[i];
+                let n = out[i + 1] as usize;
+                if tag == STRUCK && n >= 2 && i + 2 + n <= out.len() {
+                    pairs.push((out[i + 2], out[i + 3]));
+                }
+                i += 2 + n;
+            }
+            pairs
+        };
+
+        let mut hit_with_evicted_struck = false;
+        for step in 0..5 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+            let struck_pairs = decode_struck(&bodies.out);
+            let live_cool = the(&bodies, id).live.as_ref().unwrap().impact_cool;
+            let struck_has_car = struck_pairs.iter().any(|&(a, b)| a == id || b == id);
+            eprintln!(
+                "busy step {step}: emitted STRUCK={}, has_car={struck_has_car}, car_cool={live_cool:.3}",
+                struck_pairs.len()
+            );
+            if live_cool > 0.0 {
+                assert_eq!(
+                    struck_pairs.len(),
+                    STRUCK_MOST,
+                    "busy step should saturate STRUCK_MOST={STRUCK_MOST} emitted STRUCK records"
+                );
+                assert!(
+                    !struck_has_car,
+                    "vehicle's lighter hit should be evicted from STRUCK[..STRUCK_MOST] by the 10 heavy steel blocks"
+                );
+                hit_with_evicted_struck = true;
+                break;
+            }
+        }
+        assert!(
+            hit_with_evicted_struck,
+            "vehicle must receive impact_cool > 0.0 even when > STRUCK_MOST heavier impacts evict its STRUCK event"
+        );
+    }
+
+    /// #307 review finding 4: `BallisticEvent::BodyHit` and `BallisticEvent::ShockwaveHit` must arm `impact_cool`
+    /// on riding vehicles so driving assists yield to ballistic spin and blast launches.
+    #[test]
+    fn ballistic_body_hit_and_shockwave_hit_arm_impact_cool() {
+        // Part A: off-center Heavy50Cal ballistic hit sets `impact_cool >= 0.40` and imparts yaw spin.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 0.8, id, [0.0; 3]);
+            assert_eq!(the(&bodies, id).live.as_ref().unwrap().impact_cool, 0.0);
+            let p = spot(&bodies, id);
+            bodies.ballistics_fire(
+                crate::ballistics::Caliber::Heavy50Cal,
+                [p[0] + 15.0, p[1], p[2] + 40.0],
+                [0.0, 0.0, -1.0],
+            );
+            let mut got_cool = 0.0f32;
+            let mut got_spin = 0.0f32;
+            for _ in 0..30 {
+                bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let b = the(&bodies, id);
+                let cool = b.live.as_ref().unwrap().impact_cool;
+                if cool > 0.0 {
+                    got_cool = cool;
+                    got_spin = b.spin[1].abs();
+                    break;
+                }
+            }
+            eprintln!("BodyHit Heavy50Cal: impact_cool={got_cool:.3}, spin_y={got_spin:.4}");
+            assert!(
+                got_cool >= 0.40,
+                "BallisticEvent::BodyHit must set impact_cool (~0.45), got {got_cool:.3}"
+            );
+            assert!(
+                got_spin > 1e-4,
+                "off-center Heavy50Cal hit must impart measurable yaw spin (got {got_spin:.5})"
+            );
+        }
+
+        // Part B: `shockwave_blast` (`ShockwaveHit`, 0 shrapnel) sets `impact_cool >= 0.45` and launches vehicle.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "turbo", low);
+            run(&mut bodies, 0.8, id, [0.0; 3]);
+            assert_eq!(the(&bodies, id).live.as_ref().unwrap().impact_cool, 0.0);
+            let p = spot(&bodies, id);
+            let waves = bodies.shockwave_blast([p[0], p[1] + 2.0, p[2] + 25.0], 80.0, 600.0, 0);
+            assert!(waves > 0);
+            let mut got_cool = 0.0f32;
+            let mut got_speed = 0.0f32;
+            for _ in 0..40 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let b = the(&bodies, id);
+                let cool = b.live.as_ref().unwrap().impact_cool;
+                if cool > 0.0 {
+                    got_cool = cool;
+                    got_speed = dot(b.vel, b.vel).sqrt();
+                    break;
+                }
+            }
+            eprintln!("ShockwaveHit: impact_cool={got_cool:.3}, speed={got_speed:.2}");
+            assert!(
+                got_cool >= 0.45,
+                "BallisticEvent::ShockwaveHit must set impact_cool (~0.50), got {got_cool:.3}"
+            );
+            assert!(
+                got_speed > 0.1,
+                "ShockwaveHit must impart measurable velocity (got {got_speed:.3})"
+            );
+        }
     }
 }
 
