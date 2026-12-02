@@ -499,6 +499,77 @@ function hasCurbBuffer(land: DeliveryLand, xM: number, zM: number, bufM = 0.6): 
   return true
 }
 
+/** One on-foot motion sample the doorway check reads: world metres, the feet's height, and the measured velocity (m/s). */
+export interface DoorwayApproach {
+  x: number
+  z: number
+  /** Feet height in metres. */
+  feetY: number
+  /** Velocity from the player's actual positions over the last few tenths of a second (m/s), not from the keys. */
+  vx: number
+  vz: number
+  /** Standable height (m) under the feet: more than a small step below them is in the air. */
+  standY: number
+  /** Street ground (m) at the storefront: far below the feet is a roof, far above is under it. */
+  frontGroundY: number
+}
+
+/** What a walk-in through a store's front reads: the outward facade normal it used and how far out of the facade the feet are. */
+export interface DoorwayEntry {
+  nx: number
+  nz: number
+  /** Metres in front of the facade plane (signed; along the normal). */
+  out: number
+  /** Metres along the facade from the door's middle. */
+  lateral: number
+}
+
+/** Walking speeds that count as going through a door (m/s): slower is standing at it, faster is not on foot. */
+const DOOR_MIN_SPEED = 0.6
+const DOOR_MAX_SPEED = 9
+/** How directly the motion must head into the facade (cosine to the inward normal). */
+const DOOR_MIN_INWARD = 0.6
+/** Front distance (m) at which a step into a mapped facade enters: the player body stops about 0.35 m short of a wall. */
+const DOOR_TRIGGER_OUT_M = 0.8
+/** Radius (m) for a store with no mapped front: the beacon point is the door, approached from any side. */
+const DOOR_TRIGGER_RADIUS_M = 0.95
+
+/**
+ * Whether this approach is a person walking into `store`'s door on foot (#583): grounded on the street at the front, moving
+ * at walking speed straight into the facade, inside the doorway's width and within a step of the facade. A store with no
+ * mapped front normal takes the normal from where the walker comes from, so its door is the point itself.
+ * Returns the entry geometry, or null for walking past, standing, flying, being on the roof or coming at it from behind.
+ */
+export function doorwayWalkIn(store: Pick<StorePlaceMeta, 'x' | 'z' | 'nx' | 'nz' | 'widthM'>, a: DoorwayApproach): DoorwayEntry | null {
+  const vals = [a.x, a.z, a.feetY, a.vx, a.vz, a.standY, a.frontGroundY, store.x, store.z]
+  if (!vals.every(Number.isFinite)) return null
+  if (a.feetY - a.standY > 0.6) return null // in the air: jumping, flying, falling
+  if (Math.abs(a.feetY - a.frontGroundY) > 1.2) return null // a roof above the shop, or a level below it
+  const speed = Math.hypot(a.vx, a.vz)
+  if (speed < DOOR_MIN_SPEED || speed > DOOR_MAX_SPEED) return null
+  const rx = a.x - store.x, rz = a.z - store.z
+  const nLen = Math.hypot(store.nx ?? 0, store.nz ?? 0)
+  if (Number.isFinite(nLen) && nLen > 0.1) {
+    const nx = store.nx! / nLen, nz = store.nz! / nLen
+    const out = rx * nx + rz * nz
+    const lateral = rx * -nz + rz * nx
+    const halfDoor = Math.max(0.9, Math.min(1.8, (store.widthM ?? 4) * 0.3))
+    if (out > DOOR_TRIGGER_OUT_M || out < -0.4 || Math.abs(lateral) > halfDoor) return null
+    if (-(a.vx * nx + a.vz * nz) / speed < DOOR_MIN_INWARD) return null
+    return { nx, nz, out, lateral }
+  }
+  const d = Math.hypot(rx, rz)
+  if (d > DOOR_TRIGGER_RADIUS_M || d < 1e-3) return null
+  const nx = rx / d, nz = rz / d
+  if (-(a.vx * nx + a.vz * nz) / speed < 0.75) return null
+  return { nx, nz, out: d, lateral: 0 }
+}
+
+/** Yaw that faces along the outward normal `(nx, nz)` (forward is `(sin yaw, -cos yaw)`). */
+export function yawFacingOut(nx: number, nz: number): number {
+  return Math.atan2(nx, -nz)
+}
+
 /**
  * Resolves a customer drop-off point off the asphalt carriageway onto a verified walkable sidewalk/curb.
  * Returns null if the underlying terrain tile is not loaded yet so the caller can retry once streamed.
@@ -856,13 +927,19 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     return up <= Math.atan2(16, flat) + 0.25
   }
 
+  // A synthetic store sits where the player was when it was made, so its id carries its spot: two pickups from "the
+  // same" synthetic chain in different places are different doors (#583).
   const fallbackStoresNear = (px: number, pz: number): StorePlaceMeta[] => [
     { id: 'syn-pizza', name: 'Tony\'s North Beach Slice', category: 'pizza', brandId: 'dominos', x: px + 65, z: pz - 55, widthM: 9.5, heightM: 9, address: '1540 Stockton St' },
     { id: 'syn-market', name: 'Whole Moods Market', category: 'supermarket', brandId: 'whole-foods', x: px - 85, z: pz - 40, widthM: 15, heightM: 12, address: '2001 Market St' },
     { id: 'syn-ramen', name: 'Fog City Ramen House', category: 'restaurant', brandId: null, x: px + 45, z: pz + 85, widthM: 8.5, heightM: 10, address: '712 Columbus Ave' },
     { id: 'syn-burger', name: 'In-N-About Burger', category: 'burger', brandId: 'in-n-out', x: px - 60, z: pz + 95, widthM: 10.5, heightM: 8, address: '333 Jefferson St' },
     { id: 'syn-coffee', name: 'Starbuxx Coffee', category: 'coffee', brandId: 'starbucks', x: px + 95, z: pz + 20, widthM: 7.5, heightM: 9, address: '555 California St' },
-  ]
+  ].map((s) => ({ ...s, id: `${s.id}:${s.x.toFixed(1)},${s.z.toFixed(1)}` }))
+
+  /** The pickup order this store serves: the same door exactly, so a neighbour never takes another store's order (#583). */
+  const orderForStore = (place: StorePlaceMeta): DeliveryOrder | undefined => activeOrders.find((o) =>
+    (o.status === 'accepted' || o.status === 'shopping' || o.status === 'waiting_delay') && o.store.id === place.id)
 
   const pickStoreNear = (px: number, pz: number, wantSupermarket?: boolean, wantPizza?: boolean): StorePlaceMeta => {
     const payload = opts.places()
@@ -1439,21 +1516,18 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     }
   }
 
-  const enterStore = (place?: StorePlaceMeta): boolean => {
+  const enterStore = (place?: StorePlaceMeta, returnPose?: { x: number; y: number; z: number; yaw: number }): boolean => {
     const target = place ?? nearbyStore
     if (!target) return false
     const p = opts.player()
-    const matchingOrder = activeOrders.find((o) =>
-      (o.status === 'accepted' || o.status === 'shopping' || o.status === 'waiting_delay')
-      && (o.store.id === target.id || Math.hypot(o.store.x - target.x, o.store.z - target.z) < 18)
-    )
+    const matchingOrder = orderForStore(target)
     if (matchingOrder && matchingOrder.delayRemaining > 0) {
       matchingOrder.status = 'waiting_delay'
     }
     const queueCount = matchingOrder?.restaurantTrait === 'obnoxious' ? 4 : matchingOrder?.restaurantTrait === 'busy' ? 3 : 2
     opts.interiors.enter({
       place: target,
-      returnPose: { x: p.x, y: p.y, z: p.z, yaw: p.yaw },
+      returnPose: returnPose ?? { x: p.x, y: p.y, z: p.z, yaw: p.yaw },
       driverQueueCount: queueCount,
       onExit: () => {
         emit()
@@ -1857,6 +1931,106 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     cueKeys = null
   }
 
+  // Doorway walk-in (#583): the player's own recent on-foot positions, so entry reads real motion and a jump from the
+  // map or a teleport (no walked path) never counts as walking through a door.
+  const doorTrail: { x: number; z: number; y: number; t: number }[] = []
+  const DOOR_TRAIL_S = 1.2
+  const DOOR_VEL_WINDOW_S = 0.3
+  let doorClock = 0
+  /** A store just walked out of stays shut to the walk-in until the player has stepped clear of its door. */
+  let doorLeftPlace: StorePlaceMeta | null = null
+  /** Stores whose building could not be opened in place: when it was last tried (doorClock seconds). */
+  const doorPrepTried = new Map<string, number>()
+
+  const doorCandidates = (px: number, pz: number): StorePlaceMeta[] => {
+    const out: StorePlaceMeta[] = []
+    const seen = new Set<string>()
+    for (const o of activeOrders) {
+      if (o.status === 'in_transit') continue
+      if (Math.abs(o.store.x - px) > 4 || Math.abs(o.store.z - pz) > 4) continue
+      if (!seen.has(o.store.id)) { seen.add(o.store.id); out.push(o.store) }
+    }
+    const payload = opts.places()
+    if (payload?.shops.length) {
+      for (const sh of payload.shops) {
+        if (!FOOD_CATEGORIES.has(sh.c)) continue
+        if (Math.abs(sh.x - px) > 4 || Math.abs(sh.z - pz) > 4) continue
+        const meta = rawShopToMeta(sh, payload)
+        if (!seen.has(meta.id)) { seen.add(meta.id); out.push(meta) }
+      }
+    }
+    return out
+  }
+
+  /** Where the walker comes back out: the last spot they actually stood on outside the door, facing out of it. */
+  const doorReturnPose = (store: StorePlaceMeta, e: DoorwayEntry, feetY: number) => {
+    const yaw = yawFacingOut(e.nx, e.nz)
+    for (let i = doorTrail.length - 1; i >= 0; i--) {
+      const s = doorTrail[i]
+      const out = (s.x - store.x) * e.nx + (s.z - store.z) * e.nz
+      const lat = (s.x - store.x) * -e.nz + (s.z - store.z) * e.nx
+      if (out >= 1.1 && out <= 3.5 && Math.abs(lat) <= 2.5) return { x: s.x, y: s.y, z: s.z, yaw }
+    }
+    // Too short a path (a slow, close approach): a step out of the door along the normal, on its ground.
+    const x = store.x + e.nx * 1.4, z = store.z + e.nz * 1.4
+    const g = opts.land.feet_at(Math.round(x * M), Math.round(z * M)) / M
+    const y = Number.isFinite(g) && Math.abs(g - feetY) < 1.2 ? g : feetY
+    return { x, y, z, yaw }
+  }
+
+  const stepDoorway = (p: ReturnType<typeof opts.player>, dt: number, ridingNow: boolean) => {
+    doorClock += dt
+    const inside = opts.interiors.active || !!opts.walkIn?.inside
+    const blocked = inside || ridingNow || p.driving || !p.onFoot || !!opts.map()?.open
+      || (typeof document !== 'undefined' && !!document.documentElement?.classList?.contains('drawer'))
+    const last = doorTrail[doorTrail.length - 1]
+    // A jump of more than a sprint's frame is a teleport, the map's arrival or a respawn: forget the path walked so far.
+    if (blocked || !Number.isFinite(p.x) || !Number.isFinite(p.z) || (last && (Math.hypot(p.x - last.x, p.z - last.z) > 2 || Math.abs(p.y - last.y) > 1.5))) {
+      doorTrail.length = 0
+    }
+    if (blocked) return
+    doorTrail.push({ x: p.x, z: p.z, y: p.y, t: doorClock })
+    while (doorTrail.length && doorClock - doorTrail[0].t > DOOR_TRAIL_S) doorTrail.shift()
+    if (doorLeftPlace && Math.hypot(p.x - doorLeftPlace.x, p.z - doorLeftPlace.z) > 2.6) doorLeftPlace = null
+    // Velocity from where the feet really were a few tenths of a second ago; a path shorter than that is no walk yet.
+    let from = -1
+    for (let i = doorTrail.length - 1; i >= 0; i--) {
+      if (doorClock - doorTrail[i].t >= DOOR_VEL_WINDOW_S) { from = i; break }
+    }
+    if (from < 0) return
+    const span = doorClock - doorTrail[from].t
+    if (span <= 0) return
+    const vx = (p.x - doorTrail[from].x) / span, vz = (p.z - doorTrail[from].z) / span
+    const standY = opts.land.feet_at(Math.round(p.x * M), Math.round(p.z * M)) / M
+    let best: { store: StorePlaceMeta; entry: DoorwayEntry; score: number } | null = null
+    for (const store of doorCandidates(p.x, p.z)) {
+      if (doorLeftPlace && doorLeftPlace.id === store.id) continue
+      const frontGroundY = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M)) / M
+      const entry = doorwayWalkIn(store, { x: p.x, z: p.z, feetY: p.y, vx, vz, standY, frontGroundY })
+      if (!entry) continue
+      // The door walked into is the one squarest ahead, never the one with the order on it.
+      const score = Math.abs(entry.lateral) + Math.max(0, entry.out)
+      if (!best || score < best.score) best = { store, entry, score }
+    }
+    if (!best) return
+    const store = best.store
+    const walkIn = opts.walkIn
+    if (walkIn) {
+      if (walkIn.isWalkInReady(store.id)) return // its real door is open: the player walks in through the world
+      const tried = doorPrepTried.get(store.id)
+      if (tried === undefined || doorClock - tried > 20) {
+        doorPrepTried.set(store.id, doorClock)
+        const ord = orderForStore(store)
+        const queue = ord?.restaurantTrait === 'obnoxious' ? 4 : ord?.restaurantTrait === 'busy' ? 3 : 2
+        if (walkIn.ensureShop(store, queue)) return // opened in place this frame: the next step is through the real door
+      }
+    }
+    const ret = doorReturnPose(store, best.entry, p.y)
+    doorTrail.length = 0
+    doorLeftPlace = store
+    enterStore(store, ret)
+  }
+
   // Frame loop: offer dispatch, restaurant delays, customer texts, cargo physics, impacts, beacons, and world cues!
   let walkInScanAcc = 0
   let walkInCandidates: StorePlaceMeta[] = []
@@ -2077,10 +2251,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       opts.walkIn.frame(dt, p, walkInCandidates, priorityOrd?.store ?? null)
       const inPlace = opts.walkIn.currentPlace
       if (inPlace) {
-        const match = activeOrders.find((o) =>
-          (o.status === 'accepted' || o.status === 'shopping' || o.status === 'waiting_delay')
-          && (o.store.id === inPlace.id || Math.hypot(o.store.x - inPlace.x, o.store.z - inPlace.z) < 18)
-        )
+        const match = orderForStore(inPlace)
         if (match && walkInSyncedOrderId !== match.id) {
           walkInSyncedOrderId = match.id
           syncInteriorTask(match)
@@ -2092,6 +2263,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         walkInSyncedOrderId = ''
       }
     }
+
+    // 5c. Walking into a store's door on foot enters its modular room when the building could not be opened in place
+    // (didn't fit, a synthetic pickup with no mapped front, or a shared realm that takes no client voxel edits) (#583).
+    stepDoorway(p, stepDt, ridingNow)
 
     // 6. Outside street contextual cues (Enter store fallback, Deliver to customer, or Hang out with drivers!)
     nearbyStore = null

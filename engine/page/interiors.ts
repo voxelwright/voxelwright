@@ -1217,6 +1217,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
   let localX = 4, localZ = 2
   let walkBob = 0
   let animTime = 0
+  /** `animTime` when the room was entered: walking out of the door is ignored for its first instant (#583). */
+  let enteredAt = 0
   let checklistCollapsed = false
   let checklistRefreshAcc = 0
   let leaveInput: (() => void) | null = null
@@ -1555,6 +1557,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     localX = bp.exitPoint[0]
     localZ = Math.min(bp.room.depthM - 1.5, Math.max(0.75, bp.exitPoint[1] - 0.15))
     walkBob = 0
+    enteredAt = animTime
     buildScene(bp)
 
     // Place camera smoothly inside the front door looking into the store
@@ -1653,6 +1656,13 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       const rx = Math.cos(opts.pose.yaw), rz = Math.sin(opts.pose.yaw)
       const dx = (fx * nf + rx * ns) * speed
       const dz = (fz * nf + rz * ns) * speed
+      // Walking out through the front door leaves (#583): facing it, heading into it, inside its width, and not in the
+      // first instant after coming in, so a key still held from the street does not bounce the player straight back out.
+      if (dz < 0 && fz * nf < -0.35 && animTime - enteredAt > 0.6
+        && localZ + dz < WALL_PAD + 0.12 && Math.abs(localX - currentBp.exitPoint[0]) < 1.1) {
+        exit()
+        return false
+      }
       if (!collides(localX + dx, localZ)) localX += dx
       if (!collides(localX, localZ + dz)) localZ += dz
       walkBob += dt * 9.5
