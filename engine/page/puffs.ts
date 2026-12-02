@@ -4,7 +4,7 @@
 // When a voxel solidity sampler is attached (`setSolidSampler`), an internal 32^3 Eulerian
 // `SmokeGrid` advects buoyant indoor smoke beneath solid ceilings and vents it through openings.
 import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { GLOBALS, MAX_LEVELS, SUNLIT, type Marcher, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type View } from './march.ts'
 import { LIGHT_EXTRA, LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { crashOpening } from './crash-opening.ts'
 import type { Piece } from './pieces.ts'
@@ -94,8 +94,6 @@ const GRID_PUFFS_MAX = 384
 const LASTS = 8, KEPT = 384
 /** Numbers a puff as the GPU is told it: where (finest cells from the anchor) and how big; its colour and how much it covers; how hot, its own number, how far through its life. */
 const EACH = 12
-
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32
 
 const CODE = /* wgsl */ `
 struct U {

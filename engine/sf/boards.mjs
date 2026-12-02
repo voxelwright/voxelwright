@@ -30,7 +30,7 @@ const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); 
 const has = (name) => process.argv.includes(`--${name}`)
 
 /** What says where a board stands: a board with seats of its own (`roofs`) takes these from the one it is `on`. */
-const SEAT = ['building', 'at', 'facing', 'turn', 'size', 'letters', 'lift', 'stand']
+const SEAT = ['building', 'at', 'facing', 'turn', 'size', 'letters', 'lift', 'stand', 'upright']
 /**
  * The file as the page has it: each board with seats of its own (`"on": "<seat>"`, `"roofs": { "<seat>": { building,
  * at, facing, … } }`) standing on the one it is on, and nothing of the others. Moving such a board back to a roof it
@@ -65,7 +65,8 @@ export function wrong(raw) {
     else if (ids.has(b.id)) say('its id is taken')
     ids.add(b?.id)
     if (typeof b.name !== 'string' || !b.name.trim()) say('it has no name for a link to say')
-    if (!['lettering', 'digital', 'logo'].includes(b.type)) say('its type is lettering, digital or logo')
+    if (!['lettering', 'digital', 'logo', 'neon'].includes(b.type)) say('its type is lettering, digital, logo or neon')
+    if (b.upright !== undefined && b.type !== 'neon') say('only a neon sign stands otherwise in an upright picture')
     if (!whole(b.building) || b.building.length !== 2) say('its building is a point on a roof: [x, z] in cells')
     if (!whole(b.at) || b.at.length !== 3) say('it stands at [x, y, z] in cells')
     if (![0, 1, 2, 3].includes(b.facing)) say('it faces 0 west, 1 north, 2 east or 3 south')
@@ -76,6 +77,17 @@ export function wrong(raw) {
       if (b.search !== undefined && !(b.search > 0 && b.search <= 20)) say('a logo\'s search is how far from its seat its wall as cells is looked for, metres')
       if (b.turn !== undefined && !Number.isFinite(b.turn)) say('a logo\'s turn is where its face looks, degrees clockwise from north')
       if (typeof b.to !== 'string' || !/^https:\/\//.test(b.to)) say('a logo leads to an https address')
+      continue
+    }
+    if (b.type === 'neon') {
+      if (!(b.size > 0 && b.size <= 240)) say('a neon sign\'s size is how tall it is from its arrow\'s top to its point, metres (240 at most)')
+      if (b.turn !== undefined && !Number.isFinite(b.turn)) say('a neon sign\'s turn is where its face looks, degrees clockwise from north')
+      if (typeof b.content?.text !== 'string' || !b.content.text.trim()) say('a neon sign shows { text }: the word down its blade, or the word on its arrow and on a second line the words down its blade')
+      if (b.to !== undefined && (typeof b.to !== 'string' || !b.to.startsWith('/'))) say('it leads to a path of the site, from /')
+      if (b.does !== undefined && (b.does !== 'explore' || b.to !== undefined)) say('only a board that leads nowhere does something, and what it does is explore')
+      if (b.stand !== undefined && !(whole(b.stand) && b.stand.length === 3 && b.does)) say('a board that does something may say where its visitor stands: [x, z] in cells and which way they look, degrees clockwise from north')
+      const up = b.upright
+      if (up !== undefined && !(up && typeof up === 'object' && Object.keys(up).every((k) => ['at', 'size', 'turn'].includes(k)) && (up.at === undefined || (whole(up.at) && up.at.length === 3)) && (up.size === undefined || (up.size > 0 && up.size <= 240)) && (up.turn === undefined || Number.isFinite(up.turn)))) say('a neon sign\'s upright says where it stands in an upright picture: any of at [x, y, z] in cells, size in metres (240 at most) and turn in degrees')
       continue
     }
     if (b.type === 'lettering' ? !(b.size > 0 && b.size <= 12) : !(whole(b.size) && b.size.length === 2 && b.size.every((v) => v >= 1.6 && v <= 40))) say('its size is a letter\'s height in metres (lettering) or [wide, high] in metres (digital)')

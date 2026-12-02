@@ -814,7 +814,7 @@
     "engine/page/keys.ts": "lines:^Key[WEMB]: ",
     "engine/page/street.ts": "lines:Take the \\$\\{carName",
     "engine/page/connect.ts": "lines:Forget this key",
-    "engine/sf/boards.json": "lines:\"text\": \"EXPLORE\""
+    "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\""
   },
   "guide/render-passes.md": {
     "engine/page/plugins.ts": "types:Pass,Passes",
