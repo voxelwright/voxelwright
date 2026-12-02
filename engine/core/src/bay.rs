@@ -904,8 +904,19 @@ pub fn room(bytes: usize) -> *mut u8 {
 
 /// Takes the pack in the room. Returns how many packs are held, or -1 where the bytes are not a pack (nothing changes).
 pub fn load() -> i32 {
-    let bytes = ROOM.with_borrow_mut(std::mem::take);
-    let Some(pack) = read(&bytes) else { return -1 };
+    let mut bytes = ROOM.with_borrow_mut(std::mem::take);
+    let pack = read(&bytes);
+    // Keep up to 2 MiB of reusable staging capacity in ROOM to prevent per-tile dlmalloc churn (#541);
+    // oversized buffers are dropped immediately.
+    if bytes.capacity() <= 2 << 20 {
+        bytes.clear();
+        ROOM.with_borrow_mut(|r| {
+            if r.capacity() < bytes.capacity() {
+                *r = bytes;
+            }
+        });
+    }
+    let Some(pack) = pack else { return -1 };
     let held = PACKS.with_borrow_mut(|p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         p.retain(|q| (q.gx0, q.gz0, q.gstep) != (pack.gx0, pack.gz0, pack.gstep));
@@ -956,6 +967,27 @@ pub fn packs_mem() -> (usize, usize) {
         }
         (packs.len(), bytes)
     })
+}
+
+/// Approximate heap footprint of non-pack Bay state (`ROOM`, `MARKS`, `KERBS`, `HEROES`, `SECTOR_COLS`, caches, #541).
+pub fn extra_mem_bytes() -> usize {
+    let room = ROOM.with_borrow(|r| r.capacity());
+    let heroes = HEROES.with_borrow(|h| h.capacity() * std::mem::size_of::<Hero>());
+    let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16);
+    let kerbs = KERBS.with_borrow(|k| {
+        k.verts.capacity() * 8
+            + k.polys.capacity() * 8
+            + k.bucket_offsets.capacity() * 4
+            + k.bucket_segs.capacity() * 4
+    });
+    let sector_cols = SECTOR_COLS.with_borrow(|sc| {
+        sc.cols.capacity() * std::mem::size_of::<OwnedColumn>()
+            + sc.kerbs.capacity() * std::mem::size_of::<KerbEval>()
+            + sc.bridges.capacity() * std::mem::size_of::<BridgeSegEval>()
+            + sc.piers.capacity() * std::mem::size_of::<BridgePier>()
+    });
+    let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>();
+    room + heroes + marks + kerbs + sector_cols + caches
 }
 
 /// Makes the world the Bay's before any pack has come: packs come and go as the eye moves (the page's bay.ts),
