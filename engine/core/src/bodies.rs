@@ -6674,59 +6674,9 @@ impl Bodies {
                         )
                     }
                 };
-            // Sync any Ground mutations (Bay pack loads, regrows, fills, or support-removing clears) that landed
-            // after we started sampling so `blocks` is never torn across ticks (#541).
-            if self.ground.edit_gen != edit_gen {
-                if next_sector > 0 && repair_rounds < 8 {
-                    if repair_next > 0 {
-                        repair_sectors.drain(..repair_next);
-                        repair_next = 0;
-                    }
-                    let before = repair_sectors.len();
-                    self.ground.collect_far_repair_sectors(
-                        edit_gen,
-                        low,
-                        nx_sec,
-                        ny_sec,
-                        nz_sec,
-                        next_sector,
-                        &mut repair_sectors,
-                    );
-                    if repair_sectors.len() > 1 {
-                        repair_sectors.sort_unstable();
-                        repair_sectors.dedup();
-                    }
-                    if repair_sectors.len() > before && next_sector >= total_sec {
-                        repair_rounds = repair_rounds.saturating_add(1);
-                    }
-                }
-                edit_gen = self.ground.edit_gen;
-            }
             let mut made = 0usize;
-            while repair_next < repair_sectors.len() {
-                let lin = repair_sectors[repair_next] as usize;
-                let sy = lin / (nx_sec * nz_sec);
-                let rem = lin % (nx_sec * nz_sec);
-                let sz = rem / nx_sec;
-                let sx = rem % nx_sec;
-                let key = [base[0] + sx as i32, base[1] + sy as i32, base[2] + sz as i32];
-                let cold = self.ground.sample_sector_blocks4(key, sx, sy, sz, true, &mut blocks);
-                repair_next += 1;
-                if cold {
-                    made += 1;
-                    if made >= most && (repair_next < repair_sectors.len() || next_sector < total_sec) {
-                        self.far[k].blocks = Some(blocks);
-                        self.far[k].next_sector = next_sector;
-                        self.far[k].edit_gen = edit_gen;
-                        self.far[k].repair_sectors = repair_sectors;
-                        self.far[k].repair_next = repair_next;
-                        self.far[k].repair_rounds = repair_rounds;
-                        return 0;
-                    }
-                }
-            }
-            repair_sectors.clear();
-            repair_next = 0;
+            // Phase 1: finish the forward scan over `0..total_sec` monotonically so continuous local edits
+            // never starve `next_sector` before the bounded post-pass repair phase (#541).
             while next_sector < total_sec {
                 let sy = next_sector / (nx_sec * nz_sec);
                 let rem = next_sector % (nx_sec * nz_sec);
@@ -6746,6 +6696,66 @@ impl Bodies {
                         self.far[k].repair_rounds = repair_rounds;
                         return 0;
                     }
+                }
+            }
+            // Phase 2: once the forward pass completes, drain any queued repairs and re-sample sectors
+            // mutated since `edit_gen` (Bay pack loads, regrows, fills, or support-removing clears),
+            // bounded to at most 8 post-pass rounds so continuous per-tick edits cannot livelock `Far`.
+            loop {
+                while repair_next < repair_sectors.len() {
+                    if made >= most {
+                        self.far[k].blocks = Some(blocks);
+                        self.far[k].next_sector = next_sector;
+                        self.far[k].edit_gen = edit_gen;
+                        self.far[k].repair_sectors = repair_sectors;
+                        self.far[k].repair_next = repair_next;
+                        self.far[k].repair_rounds = repair_rounds;
+                        return 0;
+                    }
+                    let lin = repair_sectors[repair_next] as usize;
+                    let sy = lin / (nx_sec * nz_sec);
+                    let rem = lin % (nx_sec * nz_sec);
+                    let sz = rem / nx_sec;
+                    let sx = rem % nx_sec;
+                    let key = [base[0] + sx as i32, base[1] + sy as i32, base[2] + sz as i32];
+                    let cold = self.ground.sample_sector_blocks4(key, sx, sy, sz, true, &mut blocks);
+                    repair_next += 1;
+                    if cold {
+                        made += 1;
+                    }
+                }
+                repair_sectors.clear();
+                repair_next = 0;
+                if self.ground.edit_gen == edit_gen || repair_rounds >= 8 {
+                    edit_gen = self.ground.edit_gen;
+                    break;
+                }
+                self.ground.collect_far_repair_sectors(
+                    edit_gen,
+                    low,
+                    nx_sec,
+                    ny_sec,
+                    nz_sec,
+                    total_sec,
+                    &mut repair_sectors,
+                );
+                edit_gen = self.ground.edit_gen;
+                if repair_sectors.is_empty() {
+                    break;
+                }
+                if repair_sectors.len() > 1 {
+                    repair_sectors.sort_unstable();
+                    repair_sectors.dedup();
+                }
+                repair_rounds = repair_rounds.saturating_add(1);
+                if made >= most {
+                    self.far[k].blocks = Some(blocks);
+                    self.far[k].next_sector = next_sector;
+                    self.far[k].edit_gen = edit_gen;
+                    self.far[k].repair_sectors = repair_sectors;
+                    self.far[k].repair_next = repair_next;
+                    self.far[k].repair_rounds = repair_rounds;
+                    return 0;
                 }
             }
             most = most.saturating_sub(made);
@@ -18819,5 +18829,54 @@ mod tests {
             b.water.wet(),
             b.water.flowing()
         );
+    }
+
+    /// Round-2 review fix (#541): continuous per-tick local edits inside an active `Far` box must never
+    /// starve `next_sector` or livelock the post-pass `repair_rounds` cap (`most = 1` and `most = 2`).
+    #[test]
+    fn far_repair_rounds_bound_prevents_livelock_under_continuous_edits() {
+        let _guard = BayClearGuard;
+        crate::bay::clear();
+
+        for most in [1usize, 2usize] {
+            let mut b = Bodies::new();
+            let low = [0, 0, 0];
+            b.scars.push(([160, 80, 160], 12));
+            b.far.push(Far {
+                low,
+                wait: 0.0,
+                found: None,
+                blocks: None,
+                next_sector: 0,
+                edit_gen: 0,
+                repair_sectors: Vec::new(),
+                repair_next: 0,
+                repair_rounds: 0,
+            });
+            // Pump one small edit per tick into already-sampled cold sectors inside `low..low+WIDE`.
+            let mut finished = false;
+            for tick in 0..240 {
+                let x_base = 128 + (tick % 2) * 64;
+                b.ground.push(
+                    Edit::Runs(vec![
+                        Run { x0: x_base, x1: x_base + 2, y: 70, z: 128, kind: kind(WOOD, OWN) },
+                        Run { x0: x_base + 64, x1: x_base + 66, y: 70, z: 128, kind: kind(WOOD, OWN) },
+                    ]),
+                    false,
+                    None,
+                );
+                let _ = b.far(most);
+                if b.far.is_empty() || b.far[0].found.is_some() {
+                    finished = true;
+                    break;
+                }
+            }
+            assert!(
+                finished,
+                "Bodies::far(most={most}) livelocked under continuous per-tick edits (next_sector={:?}, repair_rounds={:?})",
+                b.far.first().map(|f| f.next_sector),
+                b.far.first().map(|f| f.repair_rounds),
+            );
+        }
     }
 }
