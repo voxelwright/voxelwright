@@ -3790,12 +3790,13 @@ pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
 }
 
 /// Fast single-column intermediate barrier classifier for `nav::heightfield::classify_transition`.
-/// Evaluates column `(x, z)` once instead of 5–6 separate `kind_single` calls (and skips `Kerbs` when
-/// `y_hi + 3 > g + 1` with no overhead canopy). Returns:
+/// Builds column `(x, z)` once and probes every cell from the knee to the head on it, as
+/// `nav::heightfield::probe_barrier_dense` does on a region (skips `Kerbs` when `y_hi + 3 > g + 1` with no
+/// overhead canopy). Returns:
 /// - `0`: clear
-/// - `1`: low knee barrier (`y_hi + 3` solid, `y_hi + 7` air)
-/// - `2`: waist barrier (`y_hi + 7` solid)
-/// - `3`: head/torso wall (`y_hi + 11`, `y_hi + 15`, or `y_hi + AGENT_TALL - 1` solid)
+/// - `1`: knee barrier (a solid cell in `y_hi + 3..=y_hi + 6`)
+/// - `2`: waist barrier (a solid cell in `y_hi + 7..=y_hi + 10`)
+/// - `3`: head/torso wall (a solid cell in `y_hi + 11..y_hi + AGENT_TALL`)
 pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
     use crate::nav::heightfield::AGENT_TALL;
     let y_head = y_hi + AGENT_TALL - 1;
