@@ -168,11 +168,13 @@ fn bNoise3(p: vec3f) -> f32 {
   );
 }
 // Linear HDR fire colour ramp: deep red at cooling crust edges, orange-gold, incandescent white-gold core.
+// Peaks near ~3.5 in linear HDR (above glow.ts's 2.35 day bloom threshold for hot crevices & tongues) while
+// mid-orange fire stays saturated below bloom so rolling billows keep sculpted folds instead of washing white.
 fn fireCol(hot: f32) -> vec3f {
   var c = mix(vec3f(0.55, 0.025, 0.002), vec3f(1.2, 0.22, 0.015), smoothstep(0.0, 0.32, hot));
   c = mix(c, vec3f(1.5, 0.62, 0.08), smoothstep(0.28, 0.62, hot));
   c = mix(c, vec3f(1.8, 1.45, 0.78), smoothstep(0.62, 0.98, hot));
-  return c * (1.0 + 2.4 * hot * hot);
+  return c * (0.95 + 1.45 * hot * hot);
 }
 `
 
@@ -311,10 +313,12 @@ struct BillowOut {
   let heartLen = max(length(toHeart), 1e-4);
   let inner = max(dot(N, toHeart / heartLen), 0.0);
 
-  // Outward swellings cool first into a dark soot crust while crevices stay incandescent.
-  var temp = heat * 1.2 + 0.7 * exp(-mine * 2.6) + 0.55 * inner * heat
-           - (lump - 0.4) * 1.5 * (1.0 - 0.75 * heat) * step(0.0, lump - 0.4);
-  temp += (0.4 - lump) * 0.9 * heat * step(0.0, 0.4 - lump);
+  // Outward swellings cool first into a dark soot crust while crevices, cracks and the inner heart stay incandescent.
+  // Primary flash peaks in the first ~0.25 s; by ~0.7 s the rolling outer lobes read as sculpted charcoal over glowing folds.
+  let flash = 0.55 * exp(-mine * 4.2);
+  var temp = heat * 0.72 + flash + 0.48 * inner * heat
+           - (lump - 0.38) * 1.85 * (1.0 - 0.45 * heat) * step(0.0, lump - 0.38);
+  temp += (0.42 - lump) * 1.0 * heat * step(0.0, 0.42 - lump);
 
   let seen = 1.0 - smoothstep(22.0, 55.0, eyeDistM);
   let crackLong = 1.0 - smoothstep(0.012, 0.05, abs(w1 - 0.5));
@@ -338,8 +342,8 @@ struct BillowOut {
   let skyFill = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
   let lit = clamp(wrapSun * 0.54 + skyFill * 0.30 + (0.5 * lump + 0.5 * drift - 0.35) * 0.42 + (w2 - 0.5) * 0.22 + (w3 - 0.5) * 0.12 * seen, 0.0, 1.0);
   let dayScale = mix(0.12, 1.0, u.day);
-  let darkSmoke = mix(vec3f(0.11, 0.115, 0.135), vec3f(0.24, 0.25, 0.28), gone);
-  let lightSmoke = mix(vec3f(0.36, 0.34, 0.33), vec3f(0.56, 0.55, 0.54), gone);
+  let darkSmoke = mix(vec3f(0.075, 0.078, 0.09), vec3f(0.22, 0.23, 0.26), gone);
+  let lightSmoke = mix(vec3f(0.30, 0.29, 0.29), vec3f(0.54, 0.53, 0.52), gone);
   var smoke = mix(darkSmoke, lightSmoke, smoothstep(0.08, 0.92, lit)) * dayScale;
   let rim = pow(1.0 - max(ndv, 0.0), 2.4) * (0.35 + 0.65 * wrapSun) * 0.16 * u.day;
   smoke += vec3f(0.68, 0.67, 0.70) * rim;
@@ -347,7 +351,7 @@ struct BillowOut {
   let hazeT = smoothstep(55.0, 280.0, eyeDistM) * 0.42 * u.day;
   smoke = mix(smoke, vec3f(0.58, 0.65, 0.74), hazeT);
 
-  let col = mix(smoke, fireCol(tone), smoothstep(0.18, 0.44, temp));
+  let col = mix(smoke, fireCol(tone), smoothstep(0.18, 0.50, temp));
   return vec4f(col, alpha);
 }
 `

@@ -325,15 +325,21 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   // Keep non-emissive smoke below aggressive bloom threshold so bright steam never blooms into a glowing orb.
   smoke = min(smoke, vec3f(1.75));
   // Fire in linear HDR: deep red-orange skirts climbing into incandescent gold-white cores that bloom smoothly under AgX.
+  // Emitting fire puffs with non-zero cover (in.colour.a > 0.01) also carry optical thickness (fireOpac) so overlapping
+  // flames in a crater converge by emission-absorption instead of stacking additively into a flat white-yellow washout.
   let core = body * body;
   let hot = clamp(heat * (0.5 + core * 0.95), 0.0, 1.0);
-  let warm = mix(mix(vec3f(1.6, 0.055, 0.002), vec3f(4.6, 0.85, 0.02), smoothstep(0.06, 0.38, hot)), vec3f(9.2, 4.9, 0.85), smoothstep(0.42, 0.92, hot));
+  let warm = mix(mix(vec3f(1.2, 0.045, 0.002), vec3f(3.2, 0.62, 0.02), smoothstep(0.06, 0.42, hot)), vec3f(5.8, 2.9, 0.42), smoothstep(0.48, 0.96, hot));
   let coolFlame = mix(mix(vec3f(0.06, 0.45, 4.2), vec3f(0.55, 2.6, 7.2), smoothstep(0.06, 0.36, hot)), vec3f(7.0, 8.8, 10.5), smoothstep(0.42, 0.92, hot));
   let isBlue = step(0.5, in.colour.b - in.colour.r) * step(in.colour.a, 0.05);
   let flame = mix(warm, coolFlame, isBlue);
   let pureJet = step(in.colour.a, 0.02) * smoothstep(0.5, 0.9, heat);
-  let glow = flame * smoothstep(0.0, 0.22, heat) * (0.35 + billow * 1.15) * body * fade * (0.95 + pureJet * 0.85) * softFade;
-  return vec4f(smoke * cover + glow, cover);
+  let hasBody = step(0.01, in.colour.a);
+  let fireOpac = hasBody * in.colour.a * body * fade * softFade * 0.72 * smoothstep(0.08, 0.50, heat);
+  let outAlpha = clamp(cover + fireOpac, 0.0, 0.88);
+  let emitGain = mix(0.95 + pureJet * 0.85, 0.52, hasBody);
+  let glow = flame * smoothstep(0.0, 0.22, heat) * (0.35 + billow * 1.15) * body * fade * emitGain * softFade;
+  return vec4f(smoke * cover + glow, outAlpha);
 }
 `
 
@@ -710,21 +716,26 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
     },
     blast(at, r) {
-      // The flash: one puff of light, gone in a tenth of a second.
-      puff(at, 0, 0, 0, { size: r * 2.6, grow: r * 6, life: 0.12, heat: 1, cool: 0, rise: 0, drag: 0, colour: [0, 0, 0], cover: 0 })
-      // Its light on what is round it, for as long as the ball of fire burns: a wide dull glow, added to the picture.
-      puff(at, 0, 0, 0, { size: r * 4.2, grow: r * 1.5, life: 0.7, heat: 0.13, cool: 0.18, rise: 0, drag: 0, colour: [0, 0, 0], cover: 0 })
-      // The heart of it stays white-hot longest.
-      for (let k = 3; k > 0; k--) puff(at, r * 0.2, rnd(5, 20), 20, { size: r * rnd(0.35, 0.5), grow: r * 0.6, life: rnd(1.1, 1.5), heat: 0.95, cool: rnd(0.6, 0.75), rise: 50, drag: 3, colour: [0.13, 0.12, 0.11], cover: 0.5 })
-      // The ball of fire: hot lumps thrown out, that swell and climb, and are black smoke in a second and a half.
-      // Cooling in half a second, the ball was gone before it could be seen to be one.
-      // A big blast's puffs are bigger, not many more: they are drawn over one another, and that is what costs.
-      for (let k = Math.min(16, Math.max(6, Math.round(r * 0.8))); k > 0; k--) {
-        puff(at, r * 0.5, r * rnd(2, 5.5), r * 2, { size: r * rnd(0.45, 0.9), grow: r * 1.2, life: rnd(1.2, 1.9), heat: rnd(0.6, 0.8), cool: rnd(0.42, 0.62), rise: 70, drag: 3.2, colour: [0.13, 0.12, 0.11], cover: 0.7 })
-      }
-      // Tongues of it: small, fast and soon out, so its edge is ragged and not a disc.
-      for (let k = Math.min(10, Math.max(5, Math.round(r * 0.5))); k > 0; k--) {
-        puff(at, r * 0.4, r * rnd(6, 11), r * 2.5, { size: r * rnd(0.18, 0.34), grow: r * 0.5, life: rnd(0.45, 0.8), heat: 0.85, cool: rnd(0.9, 1.3), rise: 40, drag: 3.6, colour: [0.1, 0.09, 0.08], cover: 0.3 })
+      // The flash: one puff of light, gone in a tenth of a second (primary flash peaks early, visual-effects Rule 10).
+      puff(at, 0, 0, 0, { size: r * 2.2, grow: r * 4.5, life: 0.12, heat: 1, cool: 0, rise: 0, drag: 0, colour: [0, 0, 0], cover: 0 })
+      if (billowsEnabled) {
+        // 3D toroidal billows (`billowsInst`) own the sculpted fireball: do not stack ~20 additive 9-HDR billboard
+        // fire puffs over them (which washed out both the billow folds and foreground debris cubes into flat white-yellow).
+        // Keep two modest dark-soot ember puffs inside the heart so `smoke.lights()` still casts warm blast light onto the street.
+        for (let k = 2; k > 0; k--) {
+          puff(at, r * 0.2, rnd(4, 14), 16, { size: r * rnd(0.26, 0.38), grow: r * 0.35, life: rnd(0.85, 1.15), heat: 0.42, cool: rnd(0.36, 0.48), rise: 40, drag: 3, colour: [0.08, 0.075, 0.07], cover: 0.55 })
+        }
+      } else {
+        // Fallback billboard fireball when 3D billows are disabled (`?billows=0`): keep heat cooling quickly so overlapping
+        // additive puffs show dark soot folds instead of clipping the whole core flat white-yellow.
+        puff(at, 0, 0, 0, { size: r * 3.6, grow: r * 1.2, life: 0.55, heat: 0.11, cool: 0.2, rise: 0, drag: 0, colour: [0, 0, 0], cover: 0 })
+        for (let k = 2; k > 0; k--) puff(at, r * 0.2, rnd(5, 18), 18, { size: r * rnd(0.32, 0.46), grow: r * 0.55, life: rnd(0.95, 1.3), heat: 0.78, cool: rnd(0.75, 0.95), rise: 50, drag: 3, colour: [0.1, 0.095, 0.09], cover: 0.6 })
+        for (let k = Math.min(10, Math.max(5, Math.round(r * 0.55))); k > 0; k--) {
+          puff(at, r * 0.5, r * rnd(2, 5.5), r * 2, { size: r * rnd(0.42, 0.8), grow: r * 1.0, life: rnd(1.1, 1.7), heat: rnd(0.48, 0.65), cool: rnd(0.58, 0.78), rise: 68, drag: 3.2, colour: [0.1, 0.095, 0.09], cover: 0.72 })
+        }
+        for (let k = Math.min(8, Math.max(4, Math.round(r * 0.4))); k > 0; k--) {
+          puff(at, r * 0.4, r * rnd(6, 11), r * 2.5, { size: r * rnd(0.18, 0.32), grow: r * 0.45, life: rnd(0.4, 0.7), heat: 0.7, cool: rnd(1.0, 1.4), rise: 40, drag: 3.6, colour: [0.09, 0.085, 0.08], cover: 0.35 })
+        }
       }
       // The smoke it leaves: grey, slow, rising for seconds.
       // Dark at first and thick, a column that stands for some seconds.
@@ -761,7 +772,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     flame(at, dt) {
       if (!(dt > 0)) return
       // Not white-hot: with the fire's colours as a blast's are, a burning crown at heat 1 was a white blob.
-      if (Math.random() < dt * 9) puff(at, 0.8, rnd(1, 5), rnd(18, 40), { size: rnd(1.6, 3.4), grow: rnd(1, 3), life: rnd(0.35, 0.7), heat: 0.62, cool: rnd(0.9, 1.5), rise: 60, drag: 1.5, colour: [0.05, 0.045, 0.04], cover: 0.25 })
+      // Keep rate and heat bounded so dozens of burning crater cells do not stack into an overblown white column.
+      if (Math.random() < dt * 5) puff(at, 0.8, rnd(1, 5), rnd(18, 40), { size: rnd(1.3, 2.6), grow: rnd(0.8, 2.2), life: rnd(0.32, 0.6), heat: 0.44, cool: rnd(0.9, 1.45), rise: 55, drag: 1.6, colour: [0.05, 0.045, 0.04], cover: 0.36 })
       if (Math.random() < dt * 1.2) {
         const grey = rnd(0.2, 0.36)
         puff(at, 1.5, rnd(2, 8), rnd(25, 45), { size: rnd(3, 6), grow: rnd(3, 6), life: rnd(3, 6), heat: 0, cool: 0, rise: 30, drag: 0.9, colour: [grey, grey, grey], cover: 0.42 })
