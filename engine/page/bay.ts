@@ -354,7 +354,7 @@ export const BUDGETS = {
     packCache: 6,
     packBytes: 24 << 20,
     audioCacheBytes: 16 << 20,
-    pool: 44,
+    pool: 64,
     workers: 1,
     faces: 1_500_000,
     maxRenderScale: 0.75,

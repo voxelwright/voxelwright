@@ -117,6 +117,351 @@ pub fn sector(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edi
     tree::encode_fine(&s.cells, &s.fine_of, &s.fine, out)
 }
 
+/// Streams wire-encoded edits (`read_edits` format) directly into `Scratch` without allocating a full-column
+/// `Vec<Edit>` / `Vec<Run>` duplicate in WASM linear memory (#544). Produces bit-identical output to `sector` + `read_edits`.
+fn fill_encoded(
+    s: &mut Scratch,
+    sx: i32,
+    sy: i32,
+    sz: i32,
+    lod: u32,
+    words: &[i32],
+    run_buf: &mut Vec<scratch::Run>,
+    box_buf: &mut Vec<scratch::BoxRun>,
+) {
+    const RUN_CHUNK: usize = 1024;
+    const BOX_CHUNK: usize = 512;
+    s.start(sx, sy, sz, lod);
+    if words.is_empty() {
+        city::make(s);
+        return;
+    }
+    let sh = lod.min(31);
+    let side = tree::SIDE as i64;
+    let lo = s.low.map(|v| (v as i64) << sh);
+    let hi = s.low.map(|v| (v as i64 + side) << sh);
+    let lumps = scratch::lumps;
+
+    if lod == 0 {
+        city::make(s);
+        let mut i = 0usize;
+        while i < words.len() {
+            let tag = words[i];
+            if tag == 0 {
+                let Some(w) = words.get(i + 1..i + 6) else { break };
+                let centre = [w[0], w[1], w[2]];
+                let radius = w[3];
+                let kind = scratch::plain(w[4] as tree::Kind);
+                if kind == 0 {
+                    s.blast(centre, radius, lumps(&centre));
+                } else {
+                    s.ball(centre, radius, kind, 0, 0, None);
+                }
+                i += 6;
+            } else if tag == 5 {
+                let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+                let Some(w) = (n <= (words.len() - i - 2) / 7).then(|| &words[i + 2..i + 2 + n * 7]) else { break };
+                i += 2 + n * 7;
+                box_buf.clear();
+                for b in w.chunks_exact(7) {
+                    if (b[1] as i64) <= lo[0]
+                        || (b[0] as i64) >= hi[0]
+                        || (b[3] as i64) <= lo[1]
+                        || (b[2] as i64) >= hi[1]
+                        || (b[5] as i64) <= lo[2]
+                        || (b[4] as i64) >= hi[2]
+                    {
+                        continue;
+                    }
+                    box_buf.push(scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) });
+                    if box_buf.len() >= BOX_CHUNK {
+                        s.boxes(box_buf);
+                        box_buf.clear();
+                    }
+                }
+                if !box_buf.is_empty() {
+                    s.boxes(box_buf);
+                    box_buf.clear();
+                }
+            } else {
+                let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+                let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
+                i += 2 + n * 5;
+                if tag == 3 || tag == 4 {
+                    let shift = if tag == 3 { 2u32 } else { 3u32 };
+                    if !s.finer {
+                        let _ = s.fine_runs(&[], shift);
+                    } else {
+                        let flo = lo.map(|v| v << shift);
+                        let fhi = hi.map(|v| v << shift);
+                        run_buf.clear();
+                        for r in w.chunks_exact(5) {
+                            if (r[2] as i64) < flo[1]
+                                || (r[2] as i64) >= fhi[1]
+                                || (r[3] as i64) < flo[2]
+                                || (r[3] as i64) >= fhi[2]
+                                || (r[1] as i64) <= flo[0]
+                                || (r[0] as i64) >= fhi[0]
+                            {
+                                continue;
+                            }
+                            run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
+                        }
+                        let _ = s.fine_runs(run_buf, shift);
+                        run_buf.clear();
+                    }
+                } else {
+                    run_buf.clear();
+                    for r in w.chunks_exact(5) {
+                        if (r[2] as i64) < lo[1]
+                            || (r[2] as i64) >= hi[1]
+                            || (r[3] as i64) < lo[2]
+                            || (r[3] as i64) >= hi[2]
+                            || (r[1] as i64) <= lo[0]
+                            || (r[0] as i64) >= hi[0]
+                        {
+                            continue;
+                        }
+                        run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
+                        if run_buf.len() >= RUN_CHUNK {
+                            s.runs(run_buf);
+                            run_buf.clear();
+                        }
+                    }
+                    if !run_buf.is_empty() {
+                        s.runs(run_buf);
+                        run_buf.clear();
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // Coarser copy (`lod > 0`): check first whether any `Runs`/`Rows` edit actually hits this sector's `(y, z)` span
+    // so untouched sectors never allocate `Scratch::occ/cleared/emptied` (~7 MB) via `s.track()` (#544).
+    let mut has_rows = false;
+    {
+        let mut i = 0usize;
+        while i < words.len() {
+            let tag = words[i];
+            if tag == 0 {
+                if words.get(i + 1..i + 6).is_none() {
+                    break;
+                }
+                i += 6;
+            } else if tag == 5 {
+                let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+                if n > (words.len() - i - 2) / 7 {
+                    break;
+                }
+                i += 2 + n * 7;
+            } else {
+                let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+                let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
+                i += 2 + n * 5;
+                if tag != 3 && tag != 4 && !has_rows {
+                    let whole = lod >= 2 && tag != 2;
+                    for r in w.chunks_exact(5) {
+                        if (r[2] as i64) >= lo[1]
+                            && (r[2] as i64) < hi[1]
+                            && (r[3] as i64) >= lo[2]
+                            && (r[3] as i64) < hi[2]
+                            && (whole || ((r[1] as i64) > lo[0] && (r[0] as i64) < hi[0]))
+                        {
+                            has_rows = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if has_rows {
+        s.track();
+    }
+    city::make(s);
+    let mut laid = scratch::Laid::of(s);
+    let mut i = 0usize;
+    while i < words.len() {
+        let tag = words[i];
+        if tag == 0 {
+            let Some(w) = words.get(i + 1..i + 6) else { break };
+            let centre = [w[0], w[1], w[2]];
+            let radius = w[3];
+            let kind = scratch::plain(w[4] as tree::Kind);
+            if kind == 0 {
+                s.blast(centre, radius, lumps(&centre));
+                laid.blast(centre, radius, lumps(&centre));
+            } else {
+                s.ball(centre, radius, kind, 0, 0, None);
+                laid.ball(centre, radius);
+            }
+            i += 6;
+        } else if tag == 5 {
+            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+            let Some(w) = (n <= (words.len() - i - 2) / 7).then(|| &words[i + 2..i + 2 + n * 7]) else { break };
+            i += 2 + n * 7;
+            box_buf.clear();
+            for b in w.chunks_exact(7) {
+                if (b[1] as i64) <= lo[0]
+                    || (b[0] as i64) >= hi[0]
+                    || (b[3] as i64) <= lo[1]
+                    || (b[2] as i64) >= hi[1]
+                    || (b[5] as i64) <= lo[2]
+                    || (b[4] as i64) >= hi[2]
+                {
+                    continue;
+                }
+                box_buf.push(scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) });
+                if box_buf.len() >= BOX_CHUNK {
+                    s.boxes(box_buf);
+                    laid.boxes(box_buf);
+                    box_buf.clear();
+                }
+            }
+            if !box_buf.is_empty() {
+                s.boxes(box_buf);
+                laid.boxes(box_buf);
+                box_buf.clear();
+            }
+        } else {
+            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+            let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
+            i += 2 + n * 5;
+            if tag == 3 || tag == 4 {
+                let shift = if tag == 3 { 2u32 } else { 3u32 };
+                if !s.finer || shift + lod > 40 {
+                    let _ = s.fine_runs(&[], shift);
+                } else {
+                    let k = shift + lod;
+                    let flo = s.low.map(|v| (v as i64) << k);
+                    let fhi = s.low.map(|v| (v as i64 + side) << k);
+                    run_buf.clear();
+                    for r in w.chunks_exact(5) {
+                        if (r[2] as i64) < flo[1]
+                            || (r[2] as i64) >= fhi[1]
+                            || (r[3] as i64) < flo[2]
+                            || (r[3] as i64) >= fhi[2]
+                            || (r[1] as i64) <= flo[0]
+                            || (r[0] as i64) >= fhi[0]
+                        {
+                            continue;
+                        }
+                        run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
+                    }
+                    let _ = s.fine_runs(run_buf, shift);
+                    run_buf.clear();
+                }
+            } else {
+                let whole = lod >= 2 && tag != 2;
+                run_buf.clear();
+                for r in w.chunks_exact(5) {
+                    if (r[2] as i64) < lo[1]
+                        || (r[2] as i64) >= hi[1]
+                        || (r[3] as i64) < lo[2]
+                        || (r[3] as i64) >= hi[2]
+                        || (!whole && ((r[1] as i64) <= lo[0] || (r[0] as i64) >= hi[0]))
+                    {
+                        continue;
+                    }
+                    let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
+                    // Flush only at `(y, z)` line boundaries so `whole` gap-filling across runs on a line stays bit-exact.
+                    if run_buf.len() >= RUN_CHUNK && run_buf.last().is_some_and(|p| p.y != run.y || p.z != run.z) {
+                        laid.take(run_buf, whole);
+                        run_buf.clear();
+                    }
+                    run_buf.push(run);
+                }
+                if !run_buf.is_empty() {
+                    laid.take(run_buf, whole);
+                    run_buf.clear();
+                }
+            }
+        }
+    }
+    if has_rows {
+        s.rows(&laid.rows());
+    }
+}
+
+/// Streams wire-encoded edits (`read_edits` format) directly into `scratch::Laid` for `merge_rows` without duplicating
+/// `Vec<Edit>` / out-of-column runs in WASM linear memory (#544). Bit-identical to `scratch::merged(&read_edits(words), ...)`.
+fn merged_encoded(
+    words: &[i32],
+    lod: u32,
+    x: [i32; 2],
+    z: [i32; 2],
+    run_buf: &mut Vec<scratch::Run>,
+    box_buf: &mut Vec<scratch::BoxRun>,
+) -> Vec<scratch::Run> {
+    const RUN_CHUNK: usize = 1024;
+    const BOX_CHUNK: usize = 512;
+    let mut laid = scratch::Laid::within([x[0], i32::MIN, z[0]], [x[1], i32::MAX, z[1]]);
+    let (x0, x1, z0, z1) = (x[0] as i64, x[1] as i64, z[0] as i64, z[1] as i64);
+    let lumps = scratch::lumps;
+    let mut i = 0usize;
+    while i < words.len() {
+        let tag = words[i];
+        if tag == 0 {
+            let Some(w) = words.get(i + 1..i + 6) else { break };
+            let centre = [w[0], w[1], w[2]];
+            let radius = w[3];
+            let kind = scratch::plain(w[4] as tree::Kind);
+            if kind == 0 {
+                laid.blast(centre, radius, lumps(&centre));
+            } else {
+                laid.ball(centre, radius);
+            }
+            i += 6;
+        } else if tag == 5 {
+            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+            let Some(w) = (n <= (words.len() - i - 2) / 7).then(|| &words[i + 2..i + 2 + n * 7]) else { break };
+            i += 2 + n * 7;
+            box_buf.clear();
+            for b in w.chunks_exact(7) {
+                if (b[1] as i64) <= x0 || (b[0] as i64) >= x1 || (b[5] as i64) <= z0 || (b[4] as i64) >= z1 {
+                    continue;
+                }
+                box_buf.push(scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) });
+                if box_buf.len() >= BOX_CHUNK {
+                    laid.boxes(box_buf);
+                    box_buf.clear();
+                }
+            }
+            if !box_buf.is_empty() {
+                laid.boxes(box_buf);
+                box_buf.clear();
+            }
+        } else {
+            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
+            let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
+            i += 2 + n * 5;
+            if tag == 3 || tag == 4 {
+                continue;
+            }
+            let whole = lod >= 2 && tag != 2;
+            run_buf.clear();
+            for r in w.chunks_exact(5) {
+                if (r[3] as i64) < z0 || (r[3] as i64) >= z1 || (!whole && ((r[1] as i64) <= x0 || (r[0] as i64) >= x1)) {
+                    continue;
+                }
+                let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
+                if run_buf.len() >= RUN_CHUNK && run_buf.last().is_some_and(|p| p.y != run.y || p.z != run.z) {
+                    laid.take(run_buf, whole);
+                    run_buf.clear();
+                }
+                run_buf.push(run);
+            }
+            if !run_buf.is_empty() {
+                laid.take(run_buf, whole);
+                run_buf.clear();
+            }
+        }
+    }
+    laid.rows()
+}
+
 /// Edits as whole numbers, one after another: 0, x, y, z, radius, kind for a ball; 1, how many rows, then x0, x1, y, z, kind for each;
 /// 2 as 1, for rows that many edits came to; 3 as 1, for rows of cells a quarter the size (x0, x1, y, z in quarter cells); 4 as 3, in cells an eighth the size;
 /// 5, how many boxes, then x0, x1, y0, y1, z0, z1, kind (7 words) for each (`Edit::Boxes`).
@@ -199,10 +544,13 @@ struct Instance {
     /// True when `bodies_hang_tick` emitted `EDIT`/`BORN`/`DUST` records into `bodies.out` waiting for the
     /// following `bodies_advance`/`bodies_flush` response to deliver them (#334).
     out_pending: bool,
+    /// Reused bounded chunk scratch for streaming `make_sector` / `merge_rows` without `Vec<Edit>` copies (#544).
+    run_buf: Vec<scratch::Run>,
+    box_buf: Vec<scratch::BoxRun>,
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 4], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new() });
 }
 
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
@@ -217,8 +565,12 @@ pub extern "C" fn material_weighs(material: u32, value: f32) -> f32 {
 pub extern "C" fn edits_room(words: usize) -> *mut i32 {
     INSTANCE.with_borrow_mut(|i| {
         i.edits.clear();
-        if i.edits.capacity() > 524_288 && words <= 65_536 {
-            i.edits.shrink_to(65_536);
+        if words == 0 {
+            if i.edits.capacity() > 16_384 {
+                i.edits.shrink_to(0);
+            }
+        } else if i.edits.capacity() > 131_072 && words <= 32_768 {
+            i.edits.shrink_to(32_768);
         }
         i.edits.resize(words, 0);
         i.edits.as_mut_ptr()
@@ -231,11 +583,21 @@ pub extern "C" fn edits_room(words: usize) -> *mut i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn merge_rows(lod: u32, x0: i32, x1: i32, z0: i32, z1: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let rows = scratch::merged(&read_edits(&i.edits), lod, [x0, x1], [z0, z1]);
+        let i = &mut *i;
+        let rows = merged_encoded(&i.edits, lod, [x0, x1], [z0, z1], &mut i.run_buf, &mut i.box_buf);
+        if i.run_buf.capacity() > 4096 {
+            i.run_buf.shrink_to(4096);
+        }
+        if i.box_buf.capacity() > 1024 {
+            i.box_buf.shrink_to(1024);
+        }
         i.merged.clear();
         let need = 2 + rows.len() * 5;
-        if i.merged.capacity() > 524_288 && need <= 65_536 {
-            i.merged.shrink_to(65_536);
+        if i.merged.capacity() > 131_072 && need <= 32_768 {
+            i.merged.shrink_to(32_768);
+        }
+        if i.merged.capacity() < need {
+            i.merged.reserve_exact(need - i.merged.len());
         }
         i.merged.extend([2, rows.len() as i32]);
         for r in rows {
@@ -258,7 +620,11 @@ pub extern "C" fn core_mem_stat(which: u32) -> usize {
     match which {
         0 => bay::packs_mem().0,
         1 => bay::packs_mem().1,
-        2 => INSTANCE.with_borrow(|i| (i.edits.capacity() + i.merged.capacity() + i.tree.capacity()) * 4),
+        2 => INSTANCE.with_borrow(|i| {
+            (i.edits.capacity() + i.merged.capacity() + i.tree.capacity()) * 4
+                + i.run_buf.capacity() * std::mem::size_of::<scratch::Run>()
+                + i.box_buf.capacity() * std::mem::size_of::<scratch::BoxRun>()
+        }),
         3 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().0)),
         4 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().1)),
         5 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().2)),
@@ -307,9 +673,16 @@ pub extern "C" fn fine_refused() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        let i = &mut *i;
         i.finer_of = None;
-        let edits = read_edits(&i.edits);
-        match sector(&mut i.scratch, sx, sy, sz, lod, &edits, &mut i.tree) {
+        fill_encoded(&mut i.scratch, sx, sy, sz, lod, &i.edits, &mut i.run_buf, &mut i.box_buf);
+        if i.run_buf.capacity() > 4096 {
+            i.run_buf.shrink_to(4096);
+        }
+        if i.box_buf.capacity() > 1024 {
+            i.box_buf.shrink_to(1024);
+        }
+        match tree::encode_fine(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, &mut i.tree) {
             Whole::Empty => 0,
             Whole::Uniform(kind) => {
                 i.tree.clear();
@@ -3467,5 +3840,98 @@ mod tests {
         // (the limit outlives the solver on this thread: put back as it was for the next test)
         INSTANCE.with_borrow_mut(|i| i.keep_limit = None);
         world_forget();
+    }
+
+    #[test]
+    fn streaming_make_sector_and_merge_rows_match_read_edits_bit_exact() {
+        let mut words: Vec<i32> = Vec::new();
+        // Mix Ball (fill), Blast, Runs (including straddling empty runs for lod >= 2 `whole` mode), Rows, Boxes, and Fine.
+        words.extend([0, 200, 12, 330, 8, kinds::kind(kinds::BRICK, 1) as i32]);
+        // Runs spanning multiple sectors in Y/Z + straddling X outside [192..256) on (y=12, z=330).
+        // `Edit::Runs` and `Edit::Rows` are sorted by `(y, z, x0)` per the edit contract (`edits.ts`).
+        let mut runs1_items: Vec<[i32; 5]> = vec![
+            // Two empty runs straddling [192, 256) on same (y, z) to test `whole` gap-fill preservation.
+            [180, 186, 12, 330, 0],
+            [260, 270, 12, 330, 0],
+        ];
+        for idx in 0..1600i32 {
+            let y = (idx % 160) - 20;
+            let z = 310 + ((idx / 160) * 6);
+            let x0 = 185 + ((idx * 7) % 80);
+            let k = if idx % 4 == 0 { 0 } else { kinds::kind(kinds::WOOD, (idx % 3) as u8) as i32 };
+            runs1_items.push([x0, x0 + 3, y, z, k]);
+        }
+        runs1_items.sort_unstable_by_key(|r| (r[2], r[3], r[0]));
+        words.extend([1, runs1_items.len() as i32]);
+        for r in &runs1_items {
+            words.extend(r);
+        }
+        // Blast
+        words.extend([0, 210, 16, 335, 6, 0]);
+        // Boxes
+        words.extend([5, 2, 195, 220, 5, 25, 325, 345, kinds::kind(kinds::CONCRETE, 0) as i32, 0, 10, 0, 10, 0, 10, 0]);
+        // Rows (tag 2)
+        let mut rows2_items: Vec<[i32; 5]> = Vec::new();
+        for idx in 0..400i32 {
+            let y = 10 + (idx % 40);
+            let z = 320 + ((idx / 40) * 3);
+            let x0 = 192 + ((idx * 5) % 60);
+            rows2_items.push([x0, x0 + 4, y, z, kinds::kind(kinds::BRICK, 2) as i32]);
+        }
+        rows2_items.sort_unstable_by_key(|r| (r[2], r[3], r[0]));
+        words.extend([2, rows2_items.len() as i32]);
+        for r in &rows2_items {
+            words.extend(r);
+        }
+        // Fine (tag 3)
+        words.extend([3, 2, 800, 808, 48, 1320, kinds::kind(kinds::BRICK, 3) as i32, 0, 4, 0, 0, kinds::kind(kinds::WOOD, 0) as i32]);
+        // Truncated trailing edit to confirm exact truncation handling parity with `read_edits`.
+        words.extend([1, 50, 1, 2]);
+
+        let parsed = read_edits(&words);
+        for finer_on in [false, true] {
+            for lod in 0..=3u32 {
+                let side = (SIDE as i32) << lod;
+                let (sx, sy, sz) = (200i32.div_euclid(side), 12i32.div_euclid(side), 330i32.div_euclid(side));
+                let (mut s_ref, mut s_stream) = (Scratch::new(), Scratch::new());
+                s_ref.finer = finer_on;
+                s_stream.finer = finer_on;
+                let (mut t_ref, mut t_stream) = (Vec::new(), Vec::new());
+                let (mut rb, mut bb) = (Vec::new(), Vec::new());
+                let w_ref = sector(&mut s_ref, sx, sy, sz, lod, &parsed, &mut t_ref);
+                fill_encoded(&mut s_stream, sx, sy, sz, lod, &words, &mut rb, &mut bb);
+                let w_stream = tree::encode_fine(&s_stream.cells, &s_stream.fine_of, &s_stream.fine, &mut t_stream);
+                assert_eq!(s_stream.refused, s_ref.refused, "finer={finer_on} lod={lod} refused mismatch");
+                assert_eq!(s_stream.cells, s_ref.cells, "finer={finer_on} lod={lod} cells mismatch");
+                match (w_ref, w_stream) {
+                    (Whole::Empty, Whole::Empty) => {}
+                    (Whole::Uniform(a), Whole::Uniform(b)) => assert_eq!(a, b),
+                    (Whole::Tree(a), Whole::Tree(b)) => {
+                        assert_eq!(a, b);
+                        assert_eq!(&t_stream[..b], &t_ref[..a], "finer={finer_on} lod={lod} tree words mismatch");
+                    }
+                    _ => panic!("finer={finer_on} lod={lod} Whole variant mismatch"),
+                }
+            }
+        }
+        // Check `merged_encoded` parity across lod 0..=3.
+        for lod in 0..=3u32 {
+            let (mut rb, mut bb) = (Vec::new(), Vec::new());
+            let ref_rows = scratch::merged(&parsed, lod, [192, 256], [320, 384]);
+            let enc_rows = merged_encoded(&words, lod, [192, 256], [320, 384], &mut rb, &mut bb);
+            assert_eq!(enc_rows, ref_rows, "lod={lod} merged_encoded mismatch");
+        }
+    }
+
+    #[test]
+    fn edits_room_zero_reclaims_scratch_capacity() {
+        let _ = edits_room(200_000);
+        assert!(core_mem_stat(2) >= 200_000 * 4);
+        let _ = edits_room(0);
+        assert!(
+            core_mem_stat(2) <= 256 * 1024,
+            "edits_room(0) must shrink scratch capacity (got {} bytes)",
+            core_mem_stat(2)
+        );
     }
 }
