@@ -18,9 +18,19 @@
 // owner takes it off: one lane taking its mode off (the feet's, as a ride starts or B is pressed) must never take
 // another lane's with it, since that lane would go on thinking its mode is there and its keys would do nothing.
 
-import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
+import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
 
-export type { DriveAxes, RumbleImpact, RumbleTelemetry }
+export type { DriveAxes, PadNav, RumbleImpact, RumbleTelemetry }
+
+/** The device the player used last (#382): what a prompt names. `keys` and `mouse` are a desk's, `touch` a screen's, `pad` a gamepad's. */
+export type Device = 'keys' | 'mouse' | 'touch' | 'pad'
+
+/** A key that does something by device: its label for each (game-ux rule 3, the last device used decides the prompt). */
+export interface Glyphs { keys: string; touch?: string; pad?: string }
+/** The pad's buttons by the standard mapping, as a prompt names them (the Xbox face letters; a DualSense reads the same places). */
+export const PAD = { a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'LB', rb: 'RB', lt: 'LT', rt: 'RT', view: 'View', menu: 'Menu', l3: 'L3', r3: 'R3', up: 'D-pad up', down: 'D-pad down', left: 'D-pad left', right: 'D-pad right' } as const
+/** The label of a key for a device: the pad's or the touch's where there is one, else the keyboard's. */
+export const glyph = (g: Glyphs, device: Device) => (device === 'pad' ? g.pad : device === 'touch' ? g.touch : undefined) ?? g.keys
 
 export interface Mode {
   readonly name: string
@@ -85,6 +95,10 @@ export interface Input {
   readonly driveAxes?: DriveAxes | null
   /** Polls connected gamepads once per frame (zero overhead when no gamepad is connected). */
   poll?(dt: number): void
+  /** The device used last (#382): prompts read it, and say the pad's buttons to a pad. Also on `<html data-input>`. */
+  readonly device?: Device
+  /** Hears the device used last change. Returns what stops it. */
+  onDevice?(hear: (device: Device) => void): () => void
   /** Continuous dual-motor haptic feedback while driving; pass null to silence motors. */
   rumble?(telemetry: RumbleTelemetry | null): void
   /** One-shot strong-motor haptic pulse for hill landings, gear upshifts, and crash impacts. */
@@ -357,8 +371,89 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     if (!top()?.every && !still() && everywhere.get(code)?.(synth) === true) return
     each((m) => m.key?.(code, synth))
   }
-  const pad = gamepad({ key: dispatchKey, use, isMounted: () => live('mounted'), isText: () => !!top()?.text })
+  // ── The device used last (#382) ──
+  let device: Device = phone ? 'touch' : 'keys'
+  const hearers = new Set<(d: Device) => void>()
+  const used = (d: Device) => {
+    if (d === device) return
+    device = d
+    document.documentElement.dataset.input = d
+    for (const h of hearers) h(d)
+  }
+  document.documentElement.dataset.input = device
 
+  // ── The pad in menus (#382): the d-pad moves the focus, A presses what has it, B backs out, Menu asks for the menu ──
+  // A pad takes a menu only where one is up: an open dialog or popover, a panel a lane marks `data-pad-menu` while it is
+  // open, a still view (the first view: its keys are the page's DOM), or a control the pad itself put the focus on.
+  // Anywhere else its buttons are play's: the phone open while driving, or a question asked while one walks, leave them so.
+  const LAYER = 'dialog[open], [aria-modal="true"], :popover-open, [data-pad-menu]'
+  const FOCUSABLE = 'button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])'
+  const shown = (el: Element) => !el.closest('[hidden], [inert]') && (el.checkVisibility?.({ visibilityProperty: true }) ?? el.getClientRects().length > 0)
+  /** The control the pad last put the focus on, while it still has it. */
+  let padFocused: Element | null = null
+  addEventListener('focusin', (e) => { if (e.target !== padFocused) padFocused = null }, true)
+  const menuOf = (): Element | null => {
+    const a = document.activeElement
+    const layers = [...document.querySelectorAll(LAYER)].filter(shown)
+    const mine = layers.find((l) => a && l.contains(a))
+    if (mine) return mine
+    if (layers.length) return layers[layers.length - 1]
+    if (still() || top()?.text) return document.body
+    return a && a === padFocused ? document.body : null
+  }
+  const focusables = (scope: Element) => [...scope.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.matches(':disabled') && shown(el) && !(el instanceof HTMLInputElement && el.type === 'hidden'))
+  const padFocus = (el: HTMLElement) => {
+    padFocused = el
+    el.focus({ focusVisible: true } as FocusOptions)
+    padFocused = document.activeElement === el ? el : null
+    el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+  const nav = (act: PadNav): boolean => {
+    const scope = menuOf()
+    // Menu with no menu up (or only the still view's page) asks for the page's menu: Settings (realm-ui.ts).
+    if (act === 'menu' && (!scope || scope === document.body) && everywhere.get('PadMenu')?.(synthetic('PadMenu')) === true) return true
+    if (!scope) {
+      // A solid mode that takes every key (the tool wheel, an instrument) is steered by its keys: the d-pad is the arrows.
+      const t = top()
+      if (!t?.solid || !t.every) return false
+      const code = act === 'accept' ? 'Enter' : act === 'back' ? 'Escape' : `Arrow${act[0].toUpperCase()}${act.slice(1)}`
+      if (code === 'Escape') cancel()
+      t.key?.(code, synthetic(code))
+      return true
+    }
+    const a = document.activeElement instanceof HTMLElement && document.activeElement !== document.body && scope.contains(document.activeElement) ? document.activeElement : null
+    if (act === 'back' || act === 'menu') {
+      if (scope instanceof HTMLDialogElement) {
+        const d = scope as HTMLDialogElement & { requestClose?: () => void }
+        if (d.requestClose) d.requestClose()
+        else if (d.dispatchEvent(new Event('cancel', { cancelable: true }))) d.close()
+      } else if (scope.matches(':popover-open')) (scope as HTMLElement).hidePopover()
+      else (a ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }))
+      // (Focus the pad put on a key in play is let go of: the buttons are play's again.)
+      if (scope === document.body && a && a === padFocused) { a.blur(); padFocused = null }
+      return true
+    }
+    const list = focusables(scope)
+    if (act === 'accept') {
+      if (!a) { if (list[0]) padFocus(list[0]); return true }
+      if (!written(a)) a.click()
+      return true
+    }
+    if (!list.length) return true
+    const at = a ? list.indexOf(a) : -1
+    const back = act === 'up' || act === 'left'
+    padFocus(list[at < 0 ? (back ? list.length - 1 : 0) : (at + (back ? -1 : 1) + list.length) % list.length])
+    return true
+  }
+  function synthetic(code: string) {
+    return typeof KeyboardEvent === 'function' ? new KeyboardEvent('keydown', { code }) : ({ code, preventDefault() {} } as unknown as KeyboardEvent)
+  }
+  const pad = gamepad({ key: dispatchKey, use, isMounted: () => live('mounted'), isText: () => !!top()?.text, nav, touched: () => used('pad') })
+
+  addEventListener('keydown', (e) => { if (e.isTrusted) used('keys') }, true)
+  addEventListener('pointerdown', (e) => { if (e.isTrusted) used(e.pointerType === 'touch' ? 'touch' : 'mouse') }, true)
+  // (Not the mouse events a browser makes up after a touch.)
+  addEventListener('mousemove', (e) => { if (e.isTrusted && (e.movementX || e.movementY) && !(e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities?.firesTouchEvents) used('mouse') }, true)
   addEventListener('keydown', (e) => {
     if (written(e.target) || top()?.text) return
     // Enter or Space with a key, a link or a toggle in focus presses it: it does not open the Make bar, jump, or stay held (#383).
@@ -460,6 +555,8 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
       const [gr, gu] = pad.poll(dt)
       turned(gr, gu)
     },
+    get device() { return device },
+    onDevice(hear) { hearers.add(hear); return () => { hearers.delete(hear) } },
     rumble(telemetry: RumbleTelemetry | null) { pad.rumble(telemetry) },
     pulse(kind: RumbleImpact, intensity?: number) { pad.pulse(kind, intensity) },
     push(mode) {

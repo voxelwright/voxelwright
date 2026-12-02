@@ -1015,6 +1015,15 @@ export function playHud(o: {
   let from: [number, number] | null = null, moved = false
   /** How far the mouse may go from the middle while the picture holds it, radians of turn; inside the ring's share of it nothing is marked. */
   const REACH = 0.12, DEAD = REACH * 0.36
+  /** The head turned while the wheel is open points instead (input.ts `move`, and what is left of `turn()` each frame). */
+  const aimBy = (r: number, u: number) => {
+    // (A pad's right stick points too, locked or not, by touch or not: a pad alone has no mouse to point with. #382)
+    if (!((!coarse.matches && o.input.locked) || o.input.device === 'pad') || (r === 0 && u === 0)) return
+    aim = [aim[0] + r, aim[1] - u]
+    const far = Math.hypot(aim[0], aim[1])
+    if (far > REACH) aim = [(aim[0] * REACH) / far, (aim[1] * REACH) / far]
+    if (far > DEAD * 0.4) { pie.dot([(aim[0] / REACH) * 0.94, (aim[1] / REACH) * 0.94]); const i = pie.towards(aim[0], aim[1], DEAD); if (i !== at) point(i) }
+  }
   const point = (i: number) => { at = i; pie.mark(i); if (i >= 0 && wheel.contains(document.activeElement)) slots[i].focus() }
   const step = (by: number) => { const n = count(); point((((at < 0 ? entryOf(current()) : at) + by) % n + n) % n) }
   const choose = (on: boolean, pick = false) => {
@@ -1068,6 +1077,9 @@ export function playHud(o: {
       use() { if (at >= 0) choose(false, true); return true },
       // A right click pins (or unpins) what the wedge pointed at shows, for the quick swap.
       rightClick() { if (at >= 0) pin(at); return true },
+      // The head is not turned while it is open: what turned it points at a wedge (the walk that reads `turn()` each frame
+      // would take a pad's stick before the wheel saw it).
+      move(dx, dy) { aimBy(dx, dy); return true },
       // The mouse's wheel goes through the marked wedge's tools; with none marked, round the wedges.
       wheel(dy) { if (at >= 0 && L.groups[at].length > 1) cycle(dy > 0 ? 1 : -1); else step(dy > 0 ? 1 : -1); return true },
     })
@@ -1463,15 +1475,7 @@ export function playHud(o: {
     panelWas = panelOpen
     // The head is not turned while a tool is chosen. With the picture holding the pointer, what the mouse moved is the
     // wheel's: a direction from the middle, kept within reach, shown by a dot (inside the ring nothing is marked).
-    if (open) {
-      const [r, u] = o.input.turn()
-      if (!touch && o.input.locked) {
-        aim = [aim[0] + r, aim[1] - u]
-        const far = Math.hypot(aim[0], aim[1])
-        if (far > REACH) aim = [(aim[0] * REACH) / far, (aim[1] * REACH) / far]
-        if (far > DEAD * 0.4) { pie.dot([(aim[0] / REACH) * 0.94, (aim[1] / REACH) * 0.94]); const i = pie.towards(aim[0], aim[1], DEAD); if (i !== at) point(i) }
-      }
-    }
+    if (open) { const [r, u] = o.input.turn(); aimBy(r, u) }
     // quiet: away while the picture holds the pointer (a desk) or a while after the last touch; a tool chosen shows its bank.
     if (mode !== 'context') {
       html.classList.toggle('away', touch ? idle(now) : o.input.locked)

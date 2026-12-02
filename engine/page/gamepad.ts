@@ -51,6 +51,11 @@ export interface RumbleTelemetry {
 
 export type RumbleImpact = 'land' | 'shift' | 'crash'
 
+/** What a pad asks of a menu (#382): the d-pad moves, A confirms, B backs out, Start/Menu asks for the menu. */
+export type PadNav = 'up' | 'down' | 'left' | 'right' | 'accept' | 'back' | 'menu'
+/** The buttons a menu may take, by the standard mapping's index. */
+const NAV: readonly (readonly [number, PadNav])[] = [[12, 'up'], [13, 'down'], [14, 'left'], [15, 'right'], [0, 'accept'], [1, 'back'], [9, 'menu']]
+
 export interface DualRumbleParams {
   startDelay?: number
   duration: number
@@ -81,6 +86,11 @@ export interface GamepadOptions {
   isMounted?(): boolean
   /** Whether a text input mode is active (suppresses gamepad actions). */
   isText?(): boolean
+  /** A menu button pressed (asked even in a text mode). True if a menu took it: that button then does nothing in play
+   * until it is let go (A taken to confirm neither jumps nor holds the handbrake). */
+  nav?(act: PadNav): boolean
+  /** The pad was used this poll: a button went down or a stick left its dead zone (for the last device used). */
+  touched?(): void
   /** Event target for `gamepadconnected` / `gamepaddisconnected` (defaults to `globalThis`). */
   target?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | null
   /** Override for `navigator.getGamepads()` (for tests). */
@@ -240,6 +250,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
   const axes: DriveAxes = { go: 0, turn: 0, handbrake: 0, boost: 0, lookBack: false }
   const heldCodes = new Set<string>()
   const prev = new Uint8Array(18)
+  /** Buttons a menu took as they went down: nothing in play until they are let go. */
+  const taken = new Uint8Array(18)
 
   let lastRumbleAt = -Infinity
   let pulseUntil = -Infinity
@@ -252,6 +264,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
     axes.go = 0; axes.turn = 0; axes.handbrake = 0; axes.boost = 0; axes.lookBack = false
     heldCodes.clear()
     prev.fill(0)
+    taken.fill(0)
   }
 
   const pickPad = (): GamepadLike | null => {
@@ -320,10 +333,20 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       const text = options.isText?.() ?? false
       const mounted = options.isMounted?.() ?? false
 
+      // The menu's buttons first, text mode or not (B backs out of the Make bar too): one a menu takes is not play's
+      // until it is let go. (Read before the edges below, which keep `prev`.)
+      let used = false
+      for (let i = 0; i < pad.buttons.length && i < prev.length; i++) if (btnPressed(pad, i) && !prev[i]) used = true
+      for (let i = 0; i < taken.length; i++) if (taken[i] && !btnPressed(pad, i)) taken[i] = 0
+      if (options.nav) for (const [idx, act] of NAV) if (btnPressed(pad, idx) && !prev[idx] && options.nav(act)) taken[idx] = 1
+      const free = (idx: number) => taken[idx] === 0
+
       // Left stick: smooth radial deadzone for on-foot walking, cubic precision curve for vehicle steering.
       const lxRaw = pad.axes[0] ?? 0
       const lyRaw = pad.axes[1] ?? 0
       const [lx, ly] = radialDeadzone(lxRaw, lyRaw, STICK_DEADZONE)
+      if (lx !== 0 || ly !== 0 || Math.hypot(pad.axes[2] ?? 0, pad.axes[3] ?? 0) > 0.3) used = true
+      if (used) options.touched?.()
       if (text) {
         stick[0] = 0; stick[1] = 0
       } else {
@@ -334,8 +357,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       // Analog triggers (RT = 7 throttle, LT = 6 brake/reverse) & steering curve.
       const rt = triggerCurve(btnValue(pad, 7))
       const lt = triggerCurve(btnValue(pad, 6))
-      const handbrake = btnValue(pad, 0) > 0.08 ? btnValue(pad, 0) : (btnPressed(pad, 0) ? 1 : 0)
-      const boost = btnValue(pad, 1) > 0.08 ? btnValue(pad, 1) : (btnPressed(pad, 1) ? 1 : 0)
+      const handbrake = !free(0) ? 0 : btnValue(pad, 0) > 0.08 ? btnValue(pad, 0) : (btnPressed(pad, 0) ? 1 : 0)
+      const boost = !free(1) ? 0 : btnValue(pad, 1) > 0.08 ? btnValue(pad, 1) : (btnPressed(pad, 1) ? 1 : 0)
       const lookBack = btnPressed(pad, 4)
 
       if (text) {
@@ -353,10 +376,10 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       if (!text) {
         if (mounted) {
           if (btnPressed(pad, 10)) heldCodes.add('KeyH')        // L3: horn
-          if (btnPressed(pad, 1)) heldCodes.add('ShiftLeft')    // B/Circle: boost
+          if (btnPressed(pad, 1) && free(1)) heldCodes.add('ShiftLeft')    // B/Circle: boost
         } else {
-          if (btnPressed(pad, 0)) heldCodes.add('Space')        // A/Cross: jump / fly up
-          if (btnPressed(pad, 1) || btnPressed(pad, 6)) heldCodes.add('KeyC') // B/Circle or LT: fly down
+          if (btnPressed(pad, 0) && free(0)) heldCodes.add('Space')        // A/Cross: jump / fly up
+          if ((btnPressed(pad, 1) && free(1)) || btnPressed(pad, 6)) heldCodes.add('KeyC') // B/Circle or LT: fly down
           if (btnPressed(pad, 4) || btnPressed(pad, 10)) heldCodes.add('ShiftLeft') // LB or L3: sprint
         }
       }
@@ -367,7 +390,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
         const down = pressedNow(idx) ? 1 : 0
         const fired = down === 1 && prev[idx] === 0
         prev[idx] = down
-        return fired && !text
+        return fired && !text && free(idx)
       }
 
       const fireKey = (code: string) => options.key?.(code)
