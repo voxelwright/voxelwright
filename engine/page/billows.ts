@@ -499,6 +499,8 @@ export interface Billows {
   step(dt: number): void
   /** Set absolute clock (seconds) for Time Rewind; blasts evaluate purely from `age = clock - born`. */
   setClock(t: number): void
+  /** Drop blasts and flame sites born after `t` seconds (called when Time Rewind lets go so future blasts never replay). */
+  pruneAfter(t: number): void
   readonly clock: number
   /** Returns true when at least one billow blast or close-range flame tongue is active for `eye`. */
   hasWork(eye: readonly [number, number, number]): boolean
@@ -690,11 +692,12 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
   return {
     get clock() { return clock },
     get stats(): BillowsStats {
+      const active = activeBlastCount()
       return {
-        activeBlasts: lastActiveBlasts,
-        billowInstances: lastBillowInstances,
+        activeBlasts: active,
+        billowInstances: active > 0 || flameSites.size > 0 ? lastBillowInstances : 0,
         flameSites: flameSites.size,
-        tongueInstances: lastTongueInstances,
+        tongueInstances: flameSites.size > 0 ? lastTongueInstances : 0,
         clock,
       }
     },
@@ -722,11 +725,25 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       flameSites.set(key, { x: at[0], y: at[1], z: at[2], heat, height, seed: sd, seenAt: clock })
     },
     step(dt) {
-      clock += dt
+      if (Number.isFinite(dt) && dt > 0) clock += dt
       pruneFlames()
     },
     setClock(t) {
+      if (!Number.isFinite(t)) return
       clock = t
+      pruneFlames()
+    },
+    pruneAfter(t) {
+      if (!Number.isFinite(t)) return
+      for (let i = blasts.length - 1; i >= 0; i--) {
+        if (blasts[i].born > t) blasts.splice(i, 1)
+      }
+      for (const [k, s] of flameSites) {
+        if (s.seenAt > t) flameSites.delete(k)
+      }
+      lastActiveBlasts = activeBlastCount()
+      if (lastActiveBlasts === 0) lastBillowInstances = 0
+      if (flameSites.size === 0) lastTongueInstances = 0
     },
     hasWork(eye) {
       if (activeBlastCount() > 0) return true

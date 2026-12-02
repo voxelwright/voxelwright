@@ -7,10 +7,10 @@ import type { Crumbs } from './crumbs.ts'
 import type { Puffs } from './puffs.ts'
 import type { Told } from './told.ts'
 
-/** How far a body must go between two tellings to be drawn as a shot (cells: about 15 m/s at sixty tellings a second), and the furthest it can have gone (further, it was put somewhere else). */
-const FAST = 2.5, FAR = 60
+/** Minimum speed to draw a body as a shot (cells/s: 15 m/s), maximum single-step jump (cells: further, it was teleported), and fallback step duration (s) when no tick dt is supplied. */
+const FAST_SPEED = 150, FAR = 60, DEFAULT_DT = 1 / 60
 
-export function shots(smoke: Puffs, debris: Crumbs): { heard(told: Told): void; readonly seen: number } {
+export function shots(smoke: Puffs, debris: Crumbs): { heard(told: Told, dt?: number): void; readonly seen: number } {
   /** Where each body was last told to be, and whether it has been fast. */
   const last = new Map<number, { at: [number, number, number]; fast: boolean }>()
   let seen = 0
@@ -26,7 +26,8 @@ export function shots(smoke: Puffs, debris: Crumbs): { heard(told: Told): void; 
   }
   return {
     get seen() { return seen },
-    heard(told) {
+    heard(told, dt = DEFAULT_DT) {
+      const stepDt = Number.isFinite(dt) ? dt : 0
       // What lives is driven, not thrown: a car at 60 km/h is no shot (it trailed a streak of light down the street).
       for (const l of told.live) alive.add(l.id)
       for (const id of told.broke) alive.delete(id)
@@ -35,7 +36,7 @@ export function shots(smoke: Puffs, debris: Crumbs): { heard(told: Told): void; 
         const was = last.get(m.id)
         if (!was) { last.set(m.id, { at: [m.pos[0], m.pos[1], m.pos[2]], fast: false }); continue }
         const dx = m.pos[0] - was.at[0], dy = m.pos[1] - was.at[1], dz = m.pos[2] - was.at[2], far = Math.hypot(dx, dy, dz)
-        if (far > FAST && far < FAR) {
+        if (stepDt > 0 && far / stepDt > FAST_SPEED && far < FAR) {
           // The first time it is fast: a flash where it set out.
           if (!was.fast) { smoke.glint(was.at, 2.5); seen++ }
           was.fast = true
