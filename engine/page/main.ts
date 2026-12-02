@@ -7,7 +7,7 @@
 //   ?fly=1 (on by default at the address /): the flight that measures this device and posts what it found; ?seconds=40 how long it flies
 //   ?shadows=0  ?mirrors=0  ?heat=1 (show how many steps each pixel took)  ?detail=1 (pixels a thing must be wide to be drawn as itself)
 import { offscreen, openGpu, pace, type Offscreen } from '../probe/gpu.ts'
-import { fxLive, glow, postFx, type GlowSource } from './glow.ts'
+import { blastCanInk, createInkGate, fxLive, glow, postFx, type BlastFlashState, type GlowSource } from './glow.ts'
 import { createCleave, type Cleave, type CleaveCut } from './cleave.ts'
 import { createRewind, type Rewind } from './rewind.ts'
 import { createGrass, type Grass } from './grass.ts'
@@ -54,10 +54,11 @@ import { tracks } from './tracks.ts'
 import { rollsOnCarWheels, wheels, type WheelVehicle } from './wheels.ts'
 import { restedRows, rowsOf, thing } from './fine.ts'
 import { lent, sharedLent } from './lent.ts'
-import { useFineCore } from './fine-core.ts'
+import { fineCoreStatus, useFineCore } from './fine-core.ts'
 import { presence, seedOf } from './presence.ts'
 import type { Shock } from './residents.ts'
 import type { Answer, Ask, Combat } from './mover.ts'
+import { rehireDelay } from './worker-recovery.ts'
 import { createToldScratch, extrapolatePose, read, readInto, type Born } from './told.ts'
 import { wand, type Target as Aim } from './wand.ts'
 import { hands } from './hands.ts'
@@ -150,8 +151,11 @@ function failCard(o: { title: string; lines: (string | HTMLElement)[]; keys: { l
   document.documentElement.dataset.failed = '1'
   document.querySelector('.vw-fail')?.remove()
   document.querySelector<HTMLElement>('#boom')?.style.setProperty('display', 'none')
-  const card = document.createElement('section'), h = document.createElement('h2'), keys = document.createElement('div')
+  // (A modal dialog, in the top layer: no dialog open on the page (the drive controls, Your AI, a report) covers it, and
+  // what is under it cannot be reached. Escape does not put it away: it is the only way on. #385)
+  const card = document.createElement('dialog'), h = document.createElement('h2'), keys = document.createElement('div')
   card.className = 'vw-fail'; card.setAttribute('role', 'alertdialog'); card.setAttribute('aria-labelledby', 'vw-fail-h')
+  card.addEventListener('cancel', (e) => e.preventDefault())
   h.id = 'vw-fail-h'; h.textContent = o.title
   card.append(h, ...o.lines.map((l) => { if (typeof l !== 'string') return l; const p = document.createElement('p'); p.textContent = l; return p }))
   keys.className = 'keys'
@@ -164,6 +168,7 @@ function failCard(o: { title: string; lines: (string | HTMLElement)[]; keys: { l
     card.append(links)
   }
   document.body.append(card)
+  try { card.showModal() } catch { card.setAttribute('open', '') }
   keys.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
 }
 /** Whether the page is in an app's own browser (X, Instagram, Facebook and the like), which most often leave WebGPU out. */
@@ -226,9 +231,13 @@ async function main() {
   // the visitor is told, with a key that opens the realm again, rather than a picture that silently stands still.
   gpu.onLost((info) => {
     lost = true
-    telemetry?.event('device_lost', { reason: info.reason, message: info.message.slice(0, 200) })
+    telemetry?.deviceLost(info)
     report.notes.push(`device lost: ${info.reason}`)
     if (info.reason === 'destroyed') return
+    // The mouse is given back and the keys are the card's (#385): with the pointer held, the card could be read but not
+    // pressed, and keys went on to a world that had stopped.
+    try { document.exitPointerLock?.() } catch { /* nothing held */ }
+    controls.push({ name: 'lost', solid: true, text: true })
     const name = LOCAL?.name ?? 'The world'
     if (!LOCAL) { over.status(`The GPU was lost (${info.reason}). Reload to go on.`); return }
     loading.fail()
@@ -490,25 +499,40 @@ async function main() {
   let firstPictured = () => {}, nearPictured = () => {}
   const firstPicture = new Promise<void>((r) => { firstPictured = r })
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
+  const soundEnabled = query.get('sound') !== '0'
   let ears: ReturnType<typeof hearing> | null = null
-  // Waymo-style in-car radio & connected music picker (radio-ui.ts): loaded lazily on first open.
+  let syncRadioTriggers: ((st: import('./sound/radio.ts').RadioState) => void) | null = null
+  // Waymo-style radio & connected music picker (radio-ui.ts): loaded lazily on first open; works on landing, on foot, and driving.
   let radioPickerPromise: Promise<import('./radio-ui.ts').RadioPicker> | null = null
-  const openRadioPicker = (tab?: import('./sound/radio.ts').ProviderId) => {
-    if (!ears) return
-    const radio = ears.radio
-    void (radioPickerPromise ??= import('./radio-ui.ts').then(({ createRadioPicker }) => createRadioPicker({ radio, input: controls }), (e) => { radioPickerPromise = null; throw e })).then((p) => p.open(tab)).catch(() => {})
-  }
-  let soundStarted = false
-  const startSound = () => {
-    if (soundStarted) return
-    soundStarted = true
-    void sound().then((voice) => {
+  let soundPromise: Promise<ReturnType<typeof hearing> | null> | null = null
+  const startSound = (): Promise<ReturnType<typeof hearing> | null> => {
+    if (!soundEnabled) return Promise.resolve(null)
+    if (soundPromise) return soundPromise
+    soundPromise = sound().then((voice) => {
       ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query })
       ears.radio.onOpenPicker((tab) => openRadioPicker(tab))
+      ears.radio.subscribe((st) => {
+        first?.syncRadio(st)
+        syncRadioTriggers?.(st)
+      })
+      first?.syncRadio(ears.radio.state)
+      syncRadioTriggers?.(ears.radio.state)
       pwa.bindRadio(ears.radio)
-    }).catch(() => {})
+      return ears
+    }).catch(() => { soundPromise = null; return null })
+    return soundPromise
   }
-  if (query.get('sound') !== '0') void firstPicture.then(() => setTimeout(startSound, 0))
+  const openRadioPicker = (tab?: import('./sound/radio.ts').ProviderId) => {
+    if (!soundEnabled) return
+    const run = (h: ReturnType<typeof hearing> | null) => {
+      if (!h) return
+      const radio = h.radio
+      void (radioPickerPromise ??= import('./radio-ui.ts').then(({ createRadioPicker }) => createRadioPicker({ radio, input: controls }), (e) => { radioPickerPromise = null; throw e })).then((p) => p.open(tab)).catch(() => {})
+    }
+    if (ears) run(ears)
+    else void startSound().then(run)
+  }
+  if (soundEnabled) void firstPicture.then(() => setTimeout(() => { void startSound() }, 0))
   march.detail = Number(query.get('detail') ?? 1)
   march.maps = query.get('maps') !== '0'
 
@@ -540,7 +564,7 @@ async function main() {
   // to be in that world, and are. An address alone never skips it, nor does a join that failed.
   const chosen = !!joined && (!!ticket || askedYes)
   const scenarioAsked = query.get('scenario')?.trim() || ''
-  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && query.get('first') !== '0' && query.get('boards') !== 'edit') : null
+  const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', soundEnabled ? { onRadio: () => openRadioPicker() } : undefined) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
   if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
   if (BAY_ON) void whereabouts(() => [Math.round(pose.x * M), Math.round(pose.z * M)], farModel.listing?.credit ? [farModel.listing.credit] : [], first ? (credits) => first.credits(credits) : undefined)
@@ -548,11 +572,22 @@ async function main() {
   // ── Moving ──────────────────────────────────────────────────────────────
   // The page's own mode, under any a lane adds (input.ts): the keys and the look move the eye, a click uses the
   // tool picked. `own.keys` and `own.use` are filled in below, where the things they do are made.
+  const handleRadioKey = (code: string, e?: KeyboardEvent): boolean => {
+    if (!soundEnabled || e?.repeat || e?.metaKey || e?.ctrlKey || e?.altKey) return false
+    if (code === 'KeyN') {
+      if (e?.shiftKey) openRadioPicker()
+      else void startSound().then((h) => h?.radio.cycle(1))
+      return true
+    }
+    if (code === 'Period' && ears?.radio.state.active) { void ears.radio.nextTrack(); return true }
+    if (code === 'Comma' && ears?.radio.state.active) { void ears.radio.prevTrack(); return true }
+    return false
+  }
   const own = { use: (): boolean | void => {}, keys: new Map<string, () => void>() }
-  controls.push({ name: 'moving', use: () => own.use(), key: (code) => { const act = own.keys.get(code); act?.(); return !!act }, wheel: (deltaY) => { speed = Math.max(1, Math.min(400, speed * (deltaY < 0 ? 1.25 : 0.8))); return true } })
+  controls.push({ name: 'moving', use: () => own.use(), key: (code, e) => { if (handleRadioKey(code, e)) return true; const act = own.keys.get(code); act?.(); return !!act }, wheel: (deltaY) => { speed = Math.max(1, Math.min(400, speed * (deltaY < 0 ? 1.25 : 0.8))); return true } })
   // A realm's first view is a still picture (first.ts): until the visitor is in the realm a mode lies over the page's
-  // own that takes every key and leaves the pointer free. Nothing done by chance moves the eye.
-  first?.during(() => controls.push({ name: 'landing', solid: true, still: true }))
+  // own that takes every key and leaves the pointer free. Nothing done by chance moves the eye (radio keys still work).
+  first?.during(() => controls.push({ name: 'landing', solid: true, still: true, key: (code, e) => handleRadioKey(code, e) }))
   // The way in (#450, explore.ts): where the world's boxes are made round in place of the eye (the roof a flight is on
   // its way to), and who places the eye after the page's own movers have.
   let ahead: readonly [number, number, number] | null = null
@@ -694,7 +729,11 @@ async function main() {
   // Who stands in the world for the residents to go round (#371): said once the person's own body and the others are there.
   let inTheWay: () => readonly (readonly [number, number, number])[] = () => []
   // The town's residents (#218): by rule from place and from the clock every page of a world shares. `?people=0` leaves them out.
-  const folkClock = { now: () => Date.now() / 1000 }
+  // On solo pages this clock advances with sim time (`worldRate` / `rewind.clock`), so stopping, slowing or rewinding time freezes street life too (#379).
+  const soloClockEpoch = Date.now() / 1000
+  let soloSimTime = 0
+  let rewindPrevClock: number | null = null
+  const folkClock = { now: () => soloClockEpoch + soloSimTime }
   const shocks: Shock[] = []
   /** Where the cutter cut (street life closes the roads it broke, as a blast's). */
   const cuts: { at: [number, number, number]; radius: number }[] = []
@@ -1240,6 +1279,7 @@ async function main() {
       if (ticking && tickSentAt > 0) tickSentAt = now
     })
   }
+  let rainTime = 0
   const frame = (now: number) => {
     if (lost) return
     try {
@@ -1267,6 +1307,9 @@ async function main() {
     }
     if (mapSys?.opaque) {
       const dtMap = Math.min(0.1, rawGap / 1000)
+      // A pad still steers the map's keys (#382: input.ts's menu layer); what its stick turned is the map's, not the eye's.
+      controls.poll?.(dtMap)
+      controls.turn()
       for (const each of watchers) each(rawGap)
       telemetry?.frame(dtMap, rawGap, now)
       // While the fullscreen entry map is open, keep background WASM sector workers building the chosen landing spot!
@@ -1293,6 +1336,14 @@ async function main() {
     stepSpells(dt)
     /** How fast the world goes this frame: its own pace (a shared world's), times the spells'. */
     const worldRate = tempo.rate * spellRate
+    if (rewind) {
+      if (rewindPrevClock !== null) soloSimTime += rewind.clock - rewindPrevClock
+      rewindPrevClock = rewind.clock
+    } else {
+      soloSimTime += dt * worldRate
+    }
+    rainTime += dt * worldRate
+    smoke.setRate(worldRate)
     const v = view(), to = fit()
     // How fast the eye goes, metres a second.
     const eyeSpeed = eyeWas ? Math.hypot(v.eye[0] - eyeWas[0], v.eye[1] - eyeWas[1], v.eye[2] - eyeWas[2]) / (M * FINE) / Math.max(dt, 1e-3) : 0
@@ -1311,11 +1362,11 @@ async function main() {
       if (!indoors) {
         if (resetWarmFrames > 0) {
           // Stagger post-reset world cut, street repopulation, and neighborhood hydration across frames (#255).
-          if (resetWarmFrames <= 2) streetLife?.frame(dt, v)
+          if (resetWarmFrames <= 2) streetLife?.frame(dt * worldRate, v)
           if (resetWarmFrames <= 1) neighborhood?.frame(v)
           resetWarmFrames--
         } else {
-          streetLife?.frame(dt, v)
+          streetLife?.frame(dt * worldRate, v)
           neighborhood?.frame(v)
         }
       }
@@ -1342,7 +1393,7 @@ async function main() {
     let giRan = false, restirRan = false
     if (!indoors) {
       debris.step(dt * worldRate, (x, z) => core.ground_at(Math.floor(x), Math.floor(z)))
-      gathering.step(dt)
+      gathering.step(dt * worldRate)
       smoke.step(dt * worldRate)
       if (rewind) smoke.setClock(rewind.clock)
       roadTracks.step(dt * worldRate)
@@ -1837,7 +1888,7 @@ async function main() {
           uvClamp: [Math.max(0.5 / to.allocSize[0], (to.size[0] - 0.5) / to.allocSize[0]), Math.max(0.5 / to.allocSize[1], (to.size[1] - 0.5) / to.allocSize[1])] as const,
         }
       : null
-    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), (now - started) / 1000, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask)
+    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), rainTime, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask)
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
@@ -1918,6 +1969,7 @@ async function main() {
     presentWaitMs += (presentMs - presentWaitMs) * 0.05
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
+      telemetry?.error(err, 'frame')
       // A note for each new error, ten at most (#330): a fault that throws every frame would add sixty a second, for good.
       if (msg !== lastFrameError && frameErrorNotes < 10) { frameErrorNotes++; report.notes.push(`frame error: ${msg}`) }
       lastFrameError = msg
@@ -1971,6 +2023,7 @@ async function main() {
   let moverPatience = 10_000
   /** How many times the world was put back (`reset`): an answer about the world before the last is not this world's. */
   let moverAge = 0
+  let lastMoverFailure: { cause: string; message: string; stack?: string } | null = null
   const hireMover = () => {
     const w = share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' }))
     w.postMessage({ budget: MOVER_BUDGET })
@@ -1978,13 +2031,28 @@ async function main() {
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
       heed.message?.(e as MessageEvent<Answer>)
     }
-    w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w) }
+    w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w, { cause: 'error', message: (e.message || 'mover error').slice(0, 400) }) }
     return w
   }
-  const loseMover = (w: Worker | null) => { if (!w || w !== moverWorker) return; moverWasmBytes = 0; w.terminate(); moverWorker = hireMover(); moverLost() }
+  /** Movers lost one after another with no clean step between (#398, #392): the next is hired at once, then 1, 2, 4 s ... 30 s later (worker-recovery.ts), as a shadow is. */
+  let moverLosses = 0
+  const loseMover = (w: Worker | null, failure?: { cause: string; message: string; stack?: string }) => {
+    if (!w || w !== moverWorker) return
+    if (failure) lastMoverFailure = failure
+    moverWasmBytes = 0
+    w.terminate()
+    moverWorker = null
+    // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
+    const rehire = () => { if (moverWorker || lost) return; moverWorker = hireMover(); moverLost() }
+    const wait = rehireDelay(++moverLosses)
+    if (wait > 0) setTimeout(rehire, wait)
+    else rehire()
+  }
   if (!far) moverWorker = hireMover()
   const mover: { postMessage(ask: Ask): void; onmessage: ((e: MessageEvent<Answer>) => void) | null; onerror: ((e: ErrorEvent) => void) | null } = far ? (far as never) : {
-    postMessage: (ask: Ask) => moverWorker!.postMessage({ ...ask, age: moverAge }),
+    // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
+    // is told the world afresh (`moverLost`); a step let go is not waited for, so the stall watchdog does not fire on it.
+    postMessage: (ask: Ask) => { if (moverWorker) moverWorker.postMessage({ ...ask, age: moverAge }); else if (ask.tick !== undefined) { ticking = false; tickSentAt = 0 } },
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
     get onerror() { return heed.error }, set onerror(f) { heed.error = f },
   }
@@ -2043,7 +2111,7 @@ async function main() {
     piece.pos = dp
     piece.rot = dr
   }
-  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickTook = 0, stepped = 0
+  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickTook = 0, tickWorldDt = 0, stepped = 0
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number) => {
     frameAt = now
@@ -2062,7 +2130,7 @@ async function main() {
   }
   /** Bodies that are cells again, drawn where they lay until those cells are in the picture. */
   let lying: { piece: Piece; shown: number }[] = []
-  let heard = 0, waiting = 0, ticking = false, tickSentAt = 0, moverFailedAt = -Infinity, owed = 0, bodies = 0, burning = 0
+  let heard = 0, waiting = 0, ticking = false, tickSentAt = 0, owed = 0, bodies = 0, burning = 0
   /** Whether water is flowing, or may be: after anything is broken the mover is asked once, and says. */
   let running = false
   /** Where it burns, as the mover last said: some of the burning cells. */
@@ -2118,15 +2186,23 @@ async function main() {
     else if (answer.step) { ticking = false; tickSentAt = 0 }
     if (answer.failed) {
       report.notes.push(`moving failed: ${answer.failed}`)
-      const now = performance.now()
-      if (!far && now - moverFailedAt > 2000) { moverFailedAt = now; loseMover(moverWorker) }
+      if (!far) {
+        // A birth that failed says 0 (#398): whoever waits for it is answered, in order, before the mover is let go.
+        if (answer.spawned !== undefined || answer.figure !== undefined) { const none = readInto(answer.words, moverTold); alive.heard(answer, none); me.heard(answer, none) }
+        // Every failure lets the mover go (#398): its core trapped, it has closed itself, and a kept one answered nothing more.
+        loseMover(moverWorker, { cause: 'failed', message: String(answer.failed).slice(0, 400), ...(answer.stack ? { stack: String(answer.stack).slice(0, 2048) } : {}) })
+      }
       return
     }
+    // Only a step the world took counts as a mover that works: a new one answers the births it is told again (`moverLost`)
+    // cleanly, and a world that traps on its first step after them would otherwise hire one every round trip (#398).
+    if (!far && answer.step) moverLosses = 0
     if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
+    if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
     const told = readInto(answer.words, moverTold)
     alive.heard(answer, told)
     // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
-    if (!far || far.live) streaks.heard(told)
+    if (!far || far.live) streaks.heard(told, far ? undefined : step ? tickWorldDt : 0)
     if (!far) me.heard(answer, told)
     for (const { runs, box, boxes: isBoxes } of told.edits) {
       heard++
@@ -2264,7 +2340,11 @@ async function main() {
   type FaceAnswer = { key: number; faces?: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; cells?: Uint16Array; size?: [number, number, number]; coarseKinds?: Uint16Array; coarseSize?: [number, number, number]; filled?: number; robotaxis?: RobotaxiModel[]; error?: string }
   type PendingSmooth = { resolve: (ans: FaceAnswer) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
   const smoothPending = new Map<number, PendingSmooth>()
+  let smootherLosses = 0
+  let lastSmootherReason = ''
   const resetSmoother = (reason: string) => {
+    smootherLosses++
+    lastSmootherReason = reason
     smoother = null
     smootherLent.end()
     const err = new Error(reason)
@@ -2452,13 +2532,13 @@ async function main() {
     // (The seat view is off unless asked for, #255: see living.ts `seat`.)
     seat: query.get('seat') === '1',
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { driveFov = fovAdd; driveRoll = rollAdd; driveEnergy = energy; driveDrift = driftBlur },
+    rate: () => tempo.rate * spellRate,
     fx: {
       smoke: (at, vel, intensity, colour) => smoke.tireSmoke(at, vel, intensity, colour),
       exhaust: (at, dir, pop, boost) => smoke.exhaust(at, dir, pop, boost),
       track: (wheel, at, strength, colour) => roadTracks.mark(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], strength, colour),
       lift: (wheel) => roadTracks.lift(wheel),
-      light: (at, dir, size, colour, alpha) => roadTracks.spill({ at, dir, size, colour, alpha }),
-      sparks: (at, strength) => { debris.burst(at, 1.6, Math.round(5 + strength * 9), [1.0, 0.68, 0.16], 0.12, 0.42, 0.6 + strength * 0.45, true); smoke.glint(at, 4.5 + strength * 5.5) },
+      sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5) },
       // A hard crash (#37, #62): road dust, tight wreck cluster of painted body chips, dark bumper trim pieces, and glinting glass shards near the impact.
       crash: (at, strength, kind, glass) => {
         const c = hue(kind)
@@ -2537,15 +2617,20 @@ async function main() {
     // The sea and the rain that loose bodies meet (#166, `bodies_set_env`): told again when the rain changes, or the mover is new.
     const env = `${moverAge}:${Math.round(march.rain * 20)}`
     if (env !== envTold) { envTold = env; const msg = { env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask; if (!far) mover.postMessage(msg); shadow?.postMessage(msg) }
-    if (!far && timeRuns && (bodies > 0 || burning > 0 || running || hangOwed > 0) && !ticking) { ticking = true; tickSentAt = performance.now(); tickAt = frameAt; tickTook = owed; mover.postMessage({ tick: owed * tempo.rate * spellRate, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask); owed = 0; hangOwed = 0 }
+    if (!far && timeRuns && (bodies > 0 || burning > 0 || running || hangOwed > 0) && !ticking) { ticking = true; tickSentAt = performance.now(); tickAt = frameAt; tickTook = owed; tickWorldDt = owed * tempo.rate * spellRate; mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask); owed = 0; hangOwed = 0 }
     if (!far && (silent(moverWorker) > moverPatience || (ticking && tickSentAt > 0 && performance.now() - tickSentAt > moverPatience))) {
-      if (ticking && silent(moverWorker) <= moverPatience) report.notes.push(`mover stalled on step (${Math.round(performance.now() - tickSentAt)} ms)`)
-      loseMover(moverWorker)
+      const stalled = ticking && silent(moverWorker) <= moverPatience
+      const ms = stalled ? Math.round(performance.now() - tickSentAt) : silent(moverWorker)
+      if (stalled) report.notes.push(`mover stalled on step (${ms} ms)`)
+      loseMover(moverWorker, { cause: stalled ? 'stalled' : 'silent', message: stalled ? `mover stalled on step (${ms} ms)` : `mover silent (${ms} ms)` })
     }
-    if (shadow && silent(shadow) > moverPatience) loseShadow(shadow)
+    if (shadow && silent(shadow) > moverPatience) loseShadow(shadow, `shadow silent (${silent(shadow)} ms)`)
     if (bodies === 0 && burning === 0 && !running) owed = 0
-    if (!off.has('flames')) for (let i = 0; i < flames.length; i += 3) smoke.flame([flames[i], flames[i + 1], flames[i + 2]], dt)
-    if (running) for (const at of water.landings) smoke.spray(at, dt)
+    const worldDt = dt * tempo.rate * spellRate
+    if (worldDt > 0) {
+      if (!off.has('flames')) for (let i = 0; i < flames.length; i += 3) smoke.flame([flames[i], flames[i + 1], flames[i + 2]], worldDt)
+      if (running) for (const at of water.landings) smoke.spray(at, worldDt)
+    }
     // A body that is cells again is drawn until edited sectors (`stale`) finish rebuilding, without waiting on
     // distant unstreamed sectors (`wanted`) and with a hard frame cap so settled pieces never leak GPU buffers.
     const made = world.stats.stale === 0
@@ -2566,9 +2651,19 @@ async function main() {
     debris.burst(at, radius * (glass ? 2 : 1), Math.min(900, radius * radius * (glass ? 9 : 4)), [colour[0], colour[1], colour[2]], glass ? 0.5 : 1.1)
     return { at, ...hit }
   }
+  let shieldToldAt = -Infinity
+  const blockIfShielded = (): boolean => {
+    if (!(globalThis as unknown as { engine?: { eggs?: { shielded?(): boolean } } }).engine?.eggs?.shielded?.()) return false
+    const now = performance.now()
+    if (now - shieldToldAt > 1500) {
+      shieldToldAt = now
+      over.notice('IDDQD: the city cannot be broken. Say iddqd again to let it.', 3000)
+    }
+    return true
+  }
   /** A blast at a place (the world's finest cells), whatever is or is not there. */
   const strike = (at: readonly [number, number, number], radius = force, spark = sparks) => {
-    if (resetInProgress) return
+    if (resetInProgress || blockIfShielded()) return
     telemetry?.edit({ op: 'strike', at: [at[0], at[1], at[2]], radius, spark })
     fell.asks++
     waiting++
@@ -2602,7 +2697,11 @@ async function main() {
   // This page moves it: in the core that moves everything else here, or in a shared world in a core of its own that
   // is told every edit, so that the body walks on the world as it is.
   let shadow: Worker | null = null
-  let shadowAge = 0, shadowFailedAt = -Infinity, recoreUrl: string | null = null, shadowLosses = 0
+  let shadowAge = 0, recoreUrl: string | null = null, shadowLosses = 0, shadowCoreReverted = false
+  world.onCoreReverted = (info) => {
+    report.notes.push(`core reverted (maker): ${info.url} after ${info.failures} failures (${info.message.slice(0, 120)})`)
+    telemetry?.event('core_reverted', { which: 'maker', url: info.url, failures: info.failures, message: info.message.slice(0, 200) })
+  }
   const hireShadow = () => {
     const w = share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' }))
     w.postMessage({ budget: MAIN_BUDGET })
@@ -2614,27 +2713,38 @@ async function main() {
       if (ans.age !== undefined && ans.age !== shadowAge) return
       if (ans.failed) {
         report.notes.push(`shadow failed: ${ans.failed}`)
-        const now = performance.now()
-        if (now - shadowFailedAt > 2000) { shadowFailedAt = now; loseShadow(w) }
-        else if (ans.words) me.heard(ans, read(ans.words))
+        // Every failure lets the shadow go (#398): its core trapped and it closed itself. Hired again later each time.
+        if (ans.figure !== undefined) me.heard(ans, read(ans.words))
+        loseShadow(w, `failed: ${ans.failed}`)
         return
       }
-      if (ans.words) { shadowLosses = 0; me.heard(ans, read(ans.words)) }
+      // As for the mover (#398): only a clean step resets the back-off, not the figure a new shadow makes first.
+      if (ans.words) { if (ans.step) shadowLosses = 0; me.heard(ans, read(ans.words)) }
     }
-    w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w) }
+    w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w, `error: ${e.message || 'worker error'}`) }
     return w
   }
   // One lost after another, until one answers, is hired again later each time, 30 s apart at most (#330), and a core
   // from Studio that three in a row failed on is let go, as world.ts lets its makers' go: a shadow that fails every
   // time was a worker, its core and the Bay's tiles made anew every 2 s for as long as the page lived.
-  const loseShadow = (w: Worker | null) => {
+  let shadowLossesTotal = 0
+  let lastShadowReason = ''
+  const loseShadow = (w: Worker | null, reason = 'lost') => {
     if (!w || w !== shadow) return
+    shadowLossesTotal++
+    lastShadowReason = reason.slice(0, 300)
     const wasOn = me.on
     w.terminate()
     shadow = null
     shadowAge++
     if (wasOn) me.walk(false)
-    if (++shadowLosses >= 3) recoreUrl = null
+    if (++shadowLosses >= 3 && recoreUrl) {
+      const droppedUrl = recoreUrl
+      recoreUrl = null
+      shadowCoreReverted = true
+      report.notes.push(`core reverted (shadow): ${droppedUrl} after ${shadowLosses} losses`)
+      telemetry?.event('core_reverted', { which: 'shadow', url: droppedUrl, failures: shadowLosses })
+    }
     setTimeout(() => {
       if (shadow || lost) return
       const hired = shadow = hireShadow()
@@ -2642,7 +2752,7 @@ async function main() {
       const done = world.done()
       if (done.length) hired.postMessage({ edit: stream(done), after: -1, age: shadowAge } satisfies Ask)
       if (wasOn) me.walk(true)
-    }, shadowLosses > 1 ? Math.min(30_000, 1000 * 2 ** (shadowLosses - 2)) : 0)
+    }, rehireDelay(shadowLosses))
   }
   if (far) shadow = hireShadow()
   const me = person({ kind: (x, y, z) => core.world_kind(x, y, z), send: (ask) => far ? shadow?.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask), wake: () => { if (!far) bodies = Math.max(bodies, 1) }, own: !!far, input: controls, hud: over, pose, folk, seed: seedOf(others?.name ?? 'me'), name: others?.name })
@@ -2853,7 +2963,7 @@ async function main() {
   const wishes = makesHere ? later(() => import('./maker.ts').then(({ pageMaker }) => pageMaker({
       core, made, alive, eye: gaze, by: () => joined?.you ?? 'visitor', hud: over, ...(joined ? { lobby: { fetch: joined.fetch, may: () => joined.may() } } : {}), shelf: new URL('shelf/', location.href).href, core_url: new URL('./core.wasm', import.meta.url).href, hold: (x, z) => underfoot(inner, x, z), model: () => makingSeam.model,
       // As the page lays its own: finer cells only where every box of the world they reach takes them (`taken`).
-      lay: (edit, at) => { if (resetInProgress) return false; if (edit.words[0] < 3) { make(edit, at); return true } put(); if (!taken(edit)) return false; waiting++; mover.postMessage({ edit: edit.words, after: heard, release: at } satisfies Ask); return true },
+      lay: (edit, at) => { if (resetInProgress) return false; telemetry?.noteUnreplayableEdit('lay'); if (edit.words[0] < 3) { make(edit, at); return true } put(); if (!taken(edit)) return false; waiting++; mover.postMessage({ edit: edit.words, after: heard, release: at } satisfies Ask); return true },
     }))) : asker(gaze, () => others?.name ?? 'someone')
   /** The things made in this world, as the world tells of them (things.ts). Without a shared world there are none. */
   const made = things()
@@ -2920,6 +3030,7 @@ async function main() {
       for (const piece of moving.values()) piece.destroy()
       for (const l of lying) l.piece.destroy()
       moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+      roadTracks.clear(); carWheels.clear(); cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); smoke.clear(); debris.clear(); grass?.clear(); grassNeedsRefresh = true; lastBlast = null
       heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; flames = new Float32Array(0)
       for (const id of [...made.all.keys()]) made.heard({ by: '', gone: id }, false)
       // The sun's maps are drawn again where the old world's edits were, once those sectors have been made again.
@@ -2937,12 +3048,12 @@ async function main() {
     if (echo.blast || echo.edit) asked.push(echo.by === far.me)
     made.heard(echo, live)
     if (echo.blast) struck(echo.blast, echo.radius ?? force, live)
-    else if (echo.edit && echo.box) { put(); change({ words: Int32Array.from(echo.edit), box: echo.box }) }
+    else if (echo.edit && echo.box) { telemetry?.noteUnreplayableEdit('echo'); put(); change({ words: Int32Array.from(echo.edit), box: echo.box }) }
   }
 
   /** Sets alight what can burn round what is straight ahead. Returns where, or null for sky. */
   const ignite = async (radius = 4) => {
-    if (resetInProgress) return null
+    if (resetInProgress || blockIfShielded()) return null
     const age = moverAge, v = view(), hit = await march.pick(v)
     if (!hit || resetInProgress || moverAge !== age) return null
     const at = v.eye.map((e, a) => Math.round(e + v.forward[a] * (hit.t + 1))) as [number, number, number]
@@ -2954,7 +3065,7 @@ async function main() {
 
   /** A cannon's shot: a steel ball 80 cm across, sent the way the eye looks at 42 m a second. What it strikes breaks. */
   const shoot = () => {
-    if (resetInProgress) return
+    if (resetInProgress || blockIfShielded()) return
     const v = view()
     const h = weaponHolder()
     let from: [number, number, number]
@@ -3008,6 +3119,8 @@ async function main() {
   const CLEAVE_REACH = 1024
   /** How fast the world goes for the spells this frame (the Cleave's slowing times time's stopping), and the wall's seconds owed to what the Cleave holds up. */
   let spellRate = 1, hangOwed = 0, moverHanging = 0, envTold = ''
+  /** Bodies asleep with nothing under them, as the mover last counted them (#370): for the flight recorder. */
+  let asleepUnsupported: NonNullable<Answer['asleepUnsupported']> | null = null
   /** T went down for time while the hands held nothing to throw (hands.ts takes T then): held, time is wound back. */
   let timeKey = false
   /** Wheels a living thing has lost (#166, told.ts `live`), for the wheels drawn on it. */
@@ -3019,7 +3132,9 @@ async function main() {
   /** Its plain numbers as they are with nothing on, put back each frame before the spells fill theirs. */
   const fxNone = (({ view: _v, depthUv: _d, line: _l, rings: _r, seam: _s, shock: _k, hole: _h, doomTint: _t, ...plain }) => plain)(postFx())
   /** The last blast seen, for its frame of ink and its ring in the air. */
-  let lastBlast: { at: V3; radius: number; t: number } | null = null
+  let lastBlast: BlastFlashState | null = null
+  const inkGate = createInkGate()
+  const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
   const unitV = (a: readonly number[]): V3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l] }
   const turnV = (q: readonly number[], v: readonly number[]): V3 => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)] }
 
@@ -3051,10 +3166,10 @@ async function main() {
     return body ?? world
   }
   /** A weapon's work, told to the mover and answered as a blast is. */
-  const fight = (c: Combat) => { if (far || resetInProgress) return; waiting++; mover.postMessage({ combat: c } satisfies Ask); bodies = Math.max(bodies, 1) }
+  const fight = (c: Combat) => { if (far || resetInProgress || blockIfShielded()) return; waiting++; mover.postMessage({ combat: c } satisfies Ask); bodies = Math.max(bodies, 1) }
   /** Emptied cells (x, y, z each, as the melee arena tells them), as one edit of the world. */
   const carveCells = (cells: Int32Array) => {
-    if (far || resetInProgress || cells.length < 3) return
+    if (far || resetInProgress || blockIfShielded() || cells.length < 3) return
     const runs: number[] = [], box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
     for (let i = 0; i + 2 < cells.length; i += 3) {
       const x = cells[i], y = cells[i + 1], z = cells[i + 2]
@@ -3062,7 +3177,7 @@ async function main() {
       runs.push(x, x + 1, y, z, 0)
       box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.min(box[2], z); box[3] = Math.max(box[3], x + 1); box[4] = Math.max(box[4], y + 1); box[5] = Math.max(box[5], z + 1)
     }
-    if (runs.length) make(rows(Int32Array.from(runs), box as [number, number, number, number, number, number]), [cells[0], cells[1], cells[2]])
+    if (runs.length) { telemetry?.noteUnreplayableEdit('carveCells'); make(rows(Int32Array.from(runs), box as [number, number, number, number, number, number]), [cells[0], cells[1], cells[2]]) }
   }
   /** What a person is told when they go limp (ragdoll-live.ts): made and struck by the mover. */
   const limbs: RagdollMoverCallbacks = {
@@ -3075,7 +3190,7 @@ async function main() {
   const LIMP_MOST = 12
   /** People within `radius` of a place go limp, thrown out from it (`power`: their speed, cells a second); with `cut`, a blade's. */
   const knock = (at: readonly number[], radius: number, power: number, cut = 0) => {
-    if (far || query.get('ragdolls') === '0') return
+    if (far || query.get('ragdolls') === '0' || blockIfShielded()) return
     for (const p of folkSeen.values()) {
       if (limp.size >= LIMP_MOST) return
       const o = [p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2]], d = Math.hypot(o[0], o[1], o[2])
@@ -3102,13 +3217,17 @@ async function main() {
     if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), core.ground_at(Math.round(at[0]), Math.round(at[2])), [0.42, 0.38, 0.34], { emberHeat: 0.6 })
     const r = radius * 2 + 16
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
-    if (radius >= 10) lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0 }
+    if (radius >= 10) {
+      const v = view(), aspect = canvas.width / Math.max(1, canvas.height)
+      const ink = blastCanInk(at, radius, v, aspect) && inkGate.allow(performance.now() / 1000, reducedMotion?.matches ?? false)
+      lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink }
+    }
     knock(at, radius * 3 + 20, 40 + radius * 4)
   }
 
   /** The cut made (cleave.ts `onCut`): told to the mover, and its marks on the world beside it. */
   const cleft = (cut: CleaveCut) => {
-    if (far || resetInProgress) return
+    if (far || resetInProgress || blockIfShielded()) return
     waiting++
     mover.postMessage({ cleave: cut } satisfies Ask)
     // Where it struck in the middle of the stroke: the road there is closed, the grass laid flat, rubble thrown and people cut down.
@@ -3235,7 +3354,7 @@ async function main() {
         }
         knock(b, 10, 20, 300)
       },
-      igniteCell: (cell) => { const now = performance.now(); if (far || resetInProgress || now - litAt < 200) return; litAt = now; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
+      igniteCell: (cell) => { const now = performance.now(); if (far || resetInProgress || blockIfShielded() || now - litAt < 200) return; litAt = now; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
       ballisticsFire: (caliber, from, dir) => { fight({ op: 'ballistics', caliber, from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]] }); shootFolk(from, dir, rayHit(from, dir, 4000)?.dist ?? 4000, 60); return 0 },
       shockwaveBlast: (at, radius, pressure, shrapnel) => { fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel }); strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true); return 1 },
       beamsFire: (from, dir, power, dt) => { fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt }); shootFolk(from, dir, rayHit(from, dir, 512)?.dist ?? 512, 10, 200) },
@@ -3248,6 +3367,8 @@ async function main() {
         return handle
       },
       jointsSetWinch: (handle, speed) => { if (far || resetInProgress) return false; mover.postMessage({ winch: { handle, speed } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+      // A rope let go (#412): an evicted grapple cable leaves the live solver too, not only the picture.
+      jointsRemove: (handle) => { if (far || resetInProgress) return false; mover.postMessage({ removeJoint: handle } satisfies Ask); bodies = Math.max(bodies, 1); return true },
       anchorAt: (end) => { if (!end.bodyId) return end.pos; const p = moving.get(end.bodyId), local = anchored.get(end); if (!p || !local) return null; const w = turnV(p.rot, local); return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]] },
     }, { cellScale: FINE }).then((made) => { combat = made; pickTool(tool) }),
   ]).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
@@ -3275,8 +3396,11 @@ async function main() {
       rate *= r.rate
       // (time stopped: what moves stands where it is drawn, and is not drawn on ahead of the last step)
       if (was === 'live' && r.state !== 'live') for (const p of moving.values()) went.delete(p)
+      // (time let go after rewind: drop blasts, flame sites, and puffs born after the rewind point so they never replay)
+      if (was !== 'live' && r.state === 'live') smoke.pruneAfter(rewind.clock)
       // While time runs, record solver poses (`went.get(p)?.toPos ?? p.pos`) rather than `drawAhead` extrapolated poses (#330).
-      if (r.state === 'live' && moving.size) {
+      // Record even when `moving.size === 0` so `rewind.clock` keeps advancing for billows and flame sites (`note` writes 0 bytes when quiet).
+      if (r.state === 'live') {
         let ri = 0
         for (const [id, p] of moving) {
           const w = went.get(p)
@@ -3309,13 +3433,9 @@ async function main() {
     fx.seam.glow = 0; fx.rings.age = 0; fx.shock.power = 0; fx.hole.power = 0
     cleave?.postFx(fx)
     rewind?.postFx(fx)
-    if (lastBlast) {
-      const k = lastBlast.t / 0.7
-      fx.ink = lastBlast.t < 1 / 30 ? 1 : lastBlast.t < 2 / 30 ? -1 : 0
-      fx.blaze = Math.max(0, 0.6 * (1 - k * 3))
-      fx.shock.at[0] = lastBlast.at[0]; fx.shock.at[1] = lastBlast.at[1]; fx.shock.at[2] = lastBlast.at[2]
-      fx.shock.radius = lastBlast.radius * (1.5 + 14 * k); fx.shock.power = (1 - k) * Math.min(1, lastBlast.radius / 24)
-    }
+    const nowSec = performance.now() / 1000, reduced = reducedMotion?.matches ?? false
+    inkGate.gateRewind(fx, nowSec, reduced)
+    if (lastBlast) inkGate.applyBlast(fx, lastBlast, reduced)
     return fxLive(fx) ? fx : null
   }
 
@@ -3323,8 +3443,15 @@ async function main() {
   // What a click, a tap on the red button, or the space of a touch does: one of these, picked by key or from the bar.
   // The first seven keep their keys (1 to 7); the weapons (#166) come after them.
   const FIGHTS: Readonly<Record<string, ToolName>> = { Lightsaber: 'saber', Rifle: 'rifle', Rocket: 'rocket', Laser: 'laser', Grapple: 'grapple', Tennis: 'tennis' }
+  const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'laser', 'grapple'])
+  let toldLocalWeapon = false
+  const noteLocalWeapon = (weapon: ToolName | null) => {
+    if (!far || toldLocalWeapon || !weapon || !LOCAL_ONLY_WEAPONS.has(weapon)) return
+    toldLocalWeapon = true
+    over.notice('This weapon is only a look here: the world keeps its own shape.', 4500)
+  }
   /** A weapon used once (a tap, a check): pressed and let go. */
-  const fire = () => { const v = view(); combat?.primary(v.eye, v.forward, true); combat?.primary(v.eye, v.forward, false); return null }
+  const fire = () => { noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, v.forward, true); combat?.primary(v.eye, v.forward, false); return null }
   const tools: { name: string; use: () => unknown }[] = [
     { name: 'Hammer', use: () => blast(5, false) },
     { name: 'Charge', use: () => blast(12) },
@@ -3338,7 +3465,7 @@ async function main() {
   /** While a weapon is in hand the picture's button is its: held, a laser burns on, and the second button is its other use. */
   const fighting: Mode = {
     name: 'fighting',
-    pointerDown: () => { const v = view(); combat?.primary(v.eye, v.forward, true); return true },
+    pointerDown: () => { noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, v.forward, true); return true },
     pointerUp: () => { const v = view(); combat?.primary(v.eye, v.forward, false); return true },
     rightClick: () => { const v = view(); combat?.secondary(v.eye, v.forward); return true },
     wheel: (deltaY) => { if (combat?.tool !== 'grapple') return false; combat.reel(deltaY < 0 ? 1 : -1); return true },
@@ -3352,6 +3479,7 @@ async function main() {
     // The Cleave's gesture is the picture's while it is in hand; put away, whatever was begun comes to nothing.
     if (name === 'Cleave' && cleave) { putCleaveAway ??= controls.push(cleave.mode()) } else { cleave?.cancel(); putCleaveAway?.(); putCleaveAway = null }
     const weapon = FIGHTS[name] ?? null
+    noteLocalWeapon(weapon)
     combat?.select(weapon)
     if (!weapon) { weaponEquipTool = null; weaponHeldFor = 0; me.weapon = null }
     if (weapon && combat) { putWeaponAway ??= controls.push(fighting) } else { putWeaponAway?.(); putWeaponAway = null }
@@ -3488,7 +3616,7 @@ async function main() {
   // in hand at what is aimed at, and words on the ask bar that call a known spell take it in hand and cast it.
   const magic = caster({
     kind: staff.kind, feet: (x, z) => core.feet_at(x, z), make, strike,
-    light: (at, radius) => { mover.postMessage({ ignite: at, radius, tick: 0 } satisfies Ask) },
+    light: (at, radius) => { if (resetInProgress || blockIfShielded()) return; mover.postMessage({ ignite: at, radius, tick: 0 } satisfies Ask) },
     ball: smoke.ball, flash: smoke.glint,
   })
   let inHand: Spell = LIBRARY[0]
@@ -3556,6 +3684,8 @@ async function main() {
       await nearMain(inner, bx, bz)
     }
     recoreUrl = url
+    shadowLosses = 0
+    shadowCoreReverted = false
     world.recore(url)
     if (shadow) {
       const on = me.on, held = on ? ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight'].filter((code) => controls.held(code)) : []
@@ -3569,7 +3699,10 @@ async function main() {
     }
     return performance.now() - began
   }
-  Object.assign((globalThis as unknown as { engine: object }).engine, { recore })
+  Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
+    recore,
+    get coreReverted() { return world.coreReverted || shadowCoreReverted },
+  }))
   // The workshop (#264, workshop.ts): what the engine could not do yet, and sending it to a development session.
   if (RULES.models) Object.assign((globalThis as unknown as { engine: object }).engine, { workshop: workshop(over, wishes) })
   // The engine's plugins (#264, plugins.ts): page sides the world says to have, imported as it says so; and what they draw with.
@@ -3897,7 +4030,7 @@ async function main() {
         window.dispatchEvent(new CustomEvent('voxelwright:nearmiss', { detail: info }))
       },
       onCrash: (info) => {
-        debris.burst(info.at, 2.5, Math.round(8 + info.force * 16), [1.0, 0.72, 0.18], 0.35, 1.4, 0.85 + info.force * 0.5)
+        debris.spark(info.at, Math.round(12 + info.force * 20), { speed: 80 + info.force * 65, lasts: 0.55 + info.force * 0.35, size: 0.18 + info.force * 0.06 })
         smoke.glint(info.at, 4 + info.force * 6)
         ears?.carCrash(info.at, info.force, info.speed)
         window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: info }))
@@ -3917,10 +4050,11 @@ async function main() {
     })
     streetLife = life
     if (landing && first && !first.engaged) life.enabled = false
-    if (query.get('people') !== '0') folk.from.push(observeNpcFolk(life.folk, true))
+    if (query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
   }
   if (BAY_ON && !far && query.get('neighborhood') !== '0') {
-    void firstPicture.then(() => createNeighborhood({
+    // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
+    void nearPicture.then(() => createNeighborhood({
       device, format: gpu.sceneFormat, pieces: falling, land: core,
       hour: () => hour ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
@@ -3936,7 +4070,7 @@ async function main() {
   // without them if they cannot be made. `?boards=0` leaves them out, `?boards=edit` opens their editor (sf/boards.mjs).
   const signboards = LOCAL?.signs && !far && query.get('boards') !== '0' ? await boards({
     file: LOCAL.signs, device, format: gpu.sceneFormat, passes: pluginDraws, pieces: falling,
-    lay: (edit) => { put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true },
+    lay: (edit) => { telemetry?.noteUnreplayableEdit('lay'); put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true },
     // Their letters are cells: the far model's wedge, which takes over from 100 m, leaves their box to them.
     kept: (box) => farModel.keep(box),
     lights: () => march.lights, letters: (data) => march.letters(data), neonLights: (data) => { march.neonLights = data },
@@ -4030,7 +4164,7 @@ async function main() {
         mover.postMessage({ forget: true } satisfies Ask)
         moverAge++
         // What the spells and weapons held of the world before (#226, #166) is let go with it.
-        cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0
+        cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.clear(); magic.clear(); smoke.clear(); debris.clear(); grass?.clear(); grassNeedsRefresh = true; lastBlast = null; combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
         for (const done of ragdollMade.splice(0)) done(0)
         pickTool(tool)
         // Push solid input block after pickTool() so movement/tools are blocked during frames 0-3 while Backspace still queues.
@@ -4094,7 +4228,10 @@ async function main() {
     roadTracks.clear()
     carWheels.clear()
     if (afoot) me.walk(false)
-    ragdolls.clear(); limp.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0
+    // The cables and the stunt run held bodies of the lost mover (#412): let go, as reset does. The new mover holds no
+    // joints, so there is none to remove from it.
+    combat?.clear(); stuntHud.reset()
+    ragdolls.clear(); limp.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
     for (const done of ragdollMade.splice(0)) done(0)
     for (const done of cleftWaiters.splice(0)) done()
     for (const piece of moving.values()) piece.destroy()
@@ -4114,15 +4251,24 @@ async function main() {
   Object.defineProperties((globalThis as unknown as { engine: object }).engine, Object.getOwnPropertyDescriptors({
     /** For the checks (#450): ends a worker without a word, as a tab out of memory would, to see the page carry on. */
     kill: (which: 'mover' | 'maker') => end(which === 'mover' ? moverWorker : (world as unknown as { workers: { worker: Worker }[] }).workers[0]?.worker),
-    get mended() { return { movers: moversLost, makers: world.stats.crashed, staleAnswers: stale.answers } },
+    get mended() { return { movers: moversLost, makers: world.stats.crashed, shadows: shadowLossesTotal, smoothers: smootherLosses, staleAnswers: stale.answers } },
     set patience(ms: number) { moverPatience = ms; world.patience = ms },
   }))
+  // Putting the world back loses every Make and every break (#385): a player is asked first, by the key and by
+  // Settings' Reset world alike, and keeping the world is the first and plain answer. (A check or Studio calls `reset`
+  // itself.) One question at a time.
+  let askingReset = false
+  const askReset = async () => {
+    if (askingReset || resettingNow) return
+    askingReset = true
+    try { if (await over.choose('Put the world back as it was? Everything made or broken here goes.', ['Keep playing', 'Reset the world']) === 1) await reset() } finally { askingReset = false }
+  }
   if (LOCAL) {
-    own.keys.set('Backspace', () => void reset())
+    own.keys.set('Backspace', () => void askReset())
     // The realm's controls (#450, realm-ui.ts): the hour, the weather, the tools, reset, and a phone's thumbs.
     keptGraphics()
     const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
-    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
       // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
@@ -4284,6 +4430,27 @@ async function main() {
   summonBtn.title = 'Summon sports car (G)'
   summonBtn.addEventListener('click', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
   summonPanel.append(summonBtn)
+  // On-foot & desktop HUD trigger for Radio (slim voxel key beside Phone & Settings; touch driving uses `.drive-util`).
+  if (soundEnabled) {
+    const radioPanel = over.panel('radio-trigger')
+    const radioTrig = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button rt-trig' })
+    radioTrig.setAttribute('aria-haspopup', 'dialog')
+    radioTrig.setAttribute('aria-label', 'Open Radio (N)')
+    radioTrig.title = 'Radio (N to tune, Shift+N for playlists)'
+    radioTrig.innerHTML = '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd">N</span><span class="rt-trig-dot" hidden></span>'
+    const radioDot = radioTrig.querySelector<HTMLElement>('.rt-trig-dot')!
+    radioTrig.addEventListener('pointerdown', (e) => e.stopPropagation())
+    radioTrig.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openRadioPicker() })
+    radioPanel.append(radioTrig)
+    syncRadioTriggers = (st) => {
+      radioTrig.style.setProperty('--radio-accent', st.station.accent)
+      radioTrig.classList.toggle('playing', st.playing)
+      radioDot.hidden = !st.playing
+      radioTrig.title = st.playing ? `Radio · ${st.station.name} (N to tune, Shift+N for playlists)` : 'Radio (N to tune, Shift+N for playlists)'
+      radioTrig.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : 'Open Radio (N)')
+    }
+    if (ears) syncRadioTriggers(ears.radio.state)
+  }
   // Client-side RDR2/GTA 6 social interaction & living-city status HUD (#164): auto-hidden at rest.
   social = createSocial({
     hud: over,
@@ -4358,7 +4525,7 @@ async function main() {
     hud: over,
     input: controls,
     land: core,
-    lay: (edit) => { put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true },
+    lay: (edit) => { telemetry?.noteUnreplayableEdit('lay'); put(); change(edit, false); mover.postMessage({ edit: edit.words, after: heard } satisfies Ask); grassNeedsRefresh = true },
     blueprintFor: (place, q) => interiorSys!.blueprintFor(place),
     pushPlayer: (vx, vz) => { if (me.on && !alive.riding) me.push([vx, 0, vz]) },
     onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
@@ -4404,7 +4571,7 @@ async function main() {
       return true
     })
   }
-  resetting.add(() => { carSummon.clear(); if (interiorSys?.active) interiorSys.exit(); walkInSys?.reset(); telemetry?.edit({ op: 'reset' }) })
+  resetting.add(() => { stuntHud.reset(); carSummon.clear(); if (interiorSys?.active) interiorSys.exit(); walkInSys?.reset(); telemetry?.edit({ op: 'reset' }) })
   // Black-box gameplay flight recorder & passive anomaly watchers + F8 / /bug feedback UI (#64).
   telemetry = createRecorder({
     build: 'city-4',
@@ -4422,9 +4589,19 @@ async function main() {
     alive,
     street: () => streetLife,
     worldStats: () => world.stats,
-    mended: () => ({ movers: moversLost, makers: world.stats.crashed }),
+    mended: () => ({
+      movers: moversLost,
+      makers: world.stats.crashed,
+      shadows: shadowLossesTotal,
+      smoothers: smootherLosses,
+      makerFailure: world.stats.lastFailure,
+      moverFailure: lastMoverFailure,
+      ...(lastShadowReason ? { shadowReason: lastShadowReason } : {}),
+      ...(lastSmootherReason ? { smootherReason: lastSmootherReason } : {}),
+    }),
     tileFails: () => tally.failed,
-    perf: () => ({ frameMs, gpuMs, cpuMs, workCpuMs, presentWaitMs, scale, bodies, loose: loose(), burning, resting, paused, mapOpen: !!mapSys?.opaque, firstStill: firstStill() }),
+    tileLastError: () => tally.lastError,
+    perf: () => ({ frameMs, gpuMs, cpuMs, workCpuMs, presentWaitMs, scale, bodies, loose: loose(), burning, resting, paused, mapOpen: !!mapSys?.opaque, firstStill: firstStill(), asleepUnsupported }),
     settings: () => ({ hour, rain: march.rain, fog: marine.strength, graphics: preset, hud: (globalThis as unknown as { engine?: { playHud?: { mode: string | null } } }).engine?.playHud?.mode ?? null }),
     clock: () => folkClock.now(),
     groundAt: (x, z) => core.ground_at(x, z),
@@ -4435,8 +4612,9 @@ async function main() {
     diagnostics: () => ({
       tiles: { ...tally },
       mover: { ticking, waitMs: ticking && tickSentAt > 0 ? Math.round(performance.now() - tickSentAt) : 0, bodies, waiting, wasmBytes: moverWasmBytes },
-      workers: { ...world.workerHealth(), crashed: world.stats.crashed, lacking: world.stats.lacking },
+      workers: { ...world.workerHealth(), crashed: world.stats.crashed, lacking: world.stats.lacking, lastFailure: world.stats.lastFailure },
       gpu: gpu.ledger.snapshot(),
+      fineCore: fineCoreStatus(),
       spent: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, Math.round(v * 10) / 10])),
       notes: report.notes.slice(-20),
     }),
@@ -4462,9 +4640,11 @@ async function main() {
       }
     },
     onUncleanExit: ({ reported }) => {
+      // (How to send one, said where it is: F8 on a keyboard, Settings' Report… anywhere. #385)
+      const how = matchMedia('(pointer: coarse)').matches ? 'Settings → Report…' : 'F8, or Settings → Report…'
       const msg = reported
         ? 'The last session ended suddenly — we sent a note so we can fix it.'
-        : 'The last session ended suddenly — a note is ready if you send a report.'
+        : `The last session ended suddenly — a note is ready if you send a report (${how}).`
       if (first && !first.engaged) {
         let shown = false
         first.during(() => () => { if (!shown) { shown = true; over.notice(msg, 6000) } })
@@ -4475,7 +4655,7 @@ async function main() {
   })
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
-  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, tunnelY: (x: number, z: number) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at) } })
+  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, tunnelY: (x: number, z: number) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at); else if (e.op === 'reset') void reset() } })
   const scenariosApi = createScenarios((globalThis as unknown as { engine: ScenarioEngine }).engine)
   Object.assign((globalThis as unknown as { engine: object }).engine, { scenarios: scenariosApi })
   if (scenarioAsked) {

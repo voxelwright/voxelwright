@@ -11,9 +11,11 @@
 //      on demand so headless QA works even when no user game tab is open!
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+
+const MCP_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const MCP_SERVER_INFO = { name: 'voxelwright-game', version: '1.0.0' }
@@ -111,7 +113,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_camera',
-    description: 'Move or aim the camera/player in the game: teleport to at=[x,y,z] (metres), set look=[yaw,pitch] (degrees), lookAt=[x,y,z], set fov, or restore a saved bookmark. Requires agent control (not human-controlled).',
+    description: 'Move or aim the camera/player in the game: teleport to at=[x,y,z] (metres), set look=[yaw,pitch] (degrees), lookAt=[x,y,z], set fov, or switch mode (flying/foot). Requires agent control (not human-controlled).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -176,7 +178,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_debug',
-    description: 'Control engine debug flags and hot-reload: pause/resume rendering, step N frames, toggle shadows/mirrors/heat/flags, hot-swap core.wasm via recoreUrl, or trigger plugin reload.',
+    description: 'Control engine debug flags and core hot-reload: pause/resume rendering, step N frames (restoring prior pause state), toggle shadows/mirrors/heat/flags, or hot-swap core.wasm via recoreUrl (reports coreReverted and moverRecored). For plugin reload or full worktree verification, use game_worktree_verify.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -206,7 +208,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_flight_recorder',
-    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes, discrete events, replay edits, all 16 passive anomaly detectors, and session summary.',
+    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes (default maxKeyframes=150), discrete events, replay edits, all 23 passive anomaly detectors, and session summary.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -220,7 +222,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_wait_for',
-    description: 'Wait until game conditions match: settled=true (!engine.settling), nearPose={at, radiusM}, mode, minFps, or a JS predicate expression.',
+    description: 'Wait until game conditions match: settled=true (world sectors wanted===0 && stale===0 && ready>0 && !engine.settling), mode, minFps, or a dotted engine expression/comparison (e.g. "engine.pose.x > 10").',
     inputSchema: {
       type: 'object',
       properties: {
@@ -228,7 +230,7 @@ export const CORE_GAME_TOOLS = [
         settled: { type: 'boolean' },
         mode: { type: 'string', enum: ['flying', 'foot', 'riding'] },
         minFps: { type: 'number' },
-        expression: { type: 'string', description: 'JS boolean expression evaluated with `engine` in scope.' },
+        expression: { type: 'string', description: 'CSP-safe dotted engine path or comparison (e.g. "engine.explore", "engine.frameMs < 33"); arbitrary JS requires game_eval on a headless session.' },
         timeoutMs: { type: 'integer', minimum: 100, maximum: 60000 },
       },
       additionalProperties: false,
@@ -318,11 +320,22 @@ const errorResult = (err) => ({
 /** Creates a reusable MCP JSON-RPC 2.0 handler backed directly by a GameSessionHub. */
 export function createMcpHandler(hub, { agentId = 'mcp' } = {}) {
   async function listTools() {
-    const dynamicTools = hub.listExtensionTools().map((t) => ({
-      name: t.name,
-      description: t.description || `Studio extension tool (${t.extensionId})`,
-      inputSchema: t.schema ?? { type: 'object', properties: {} },
-    }))
+    const dynamicTools = hub.listExtensionTools().map((t) => {
+      const base = t.schema && typeof t.schema === 'object' ? t.schema : { type: 'object', properties: {} }
+      const props = base.properties && typeof base.properties === 'object' ? base.properties : {}
+      return {
+        name: t.name,
+        description: t.description || `Studio extension tool (${t.extensionId})`,
+        inputSchema: {
+          ...base,
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string', description: 'Optional target game sessionId (defaults to the latest session advertising this tool).' },
+            ...props,
+          },
+        },
+      }
+    })
     return [...CORE_GAME_TOOLS, ...dynamicTools]
   }
 
@@ -344,13 +357,16 @@ export function createMcpHandler(hub, { agentId = 'mcp' } = {}) {
         return jsonContent(res)
       }
 
-      // Dynamic StudioExtension tool dispatch
-      const dyn = hub.listExtensionTools().find((t) => t.name === name)
+      // Dynamic StudioExtension tool dispatch (prefer explicit sessionId, never pin to first session #391)
+      const dyn = typeof hub.findExtensionTool === 'function'
+        ? hub.findExtensionTool(name, args?.sessionId)
+        : hub.listExtensionTools().find((t) => t.name === name)
       if (dyn) {
+        const { sessionId: reqSessionId, ...toolArgs } = args ?? {}
         const res = await hub.invoke({
-          sessionId: args.sessionId ?? dyn.sessionId,
+          sessionId: reqSessionId ?? dyn.sessionId,
           op: 'extensionTool',
-          params: { name, args },
+          params: { name, args: toolArgs },
           access: dyn.access === 'act' ? 'act' : 'observe',
           agentId,
         })
@@ -497,26 +513,68 @@ async function runStdio() {
   let embeddedBridgePromise = null
 
   const resolveBridge = async () => {
+    if (bridgeUrl && !bridgeSecret) {
+      const running = discoverRunningBridge()
+      if (running && running.url.replace(/\/+$/, '') === bridgeUrl.replace(/\/+$/, '')) {
+        return { url: bridgeUrl, secret: running.secret }
+      }
+      throw new Error(`--bridge ${bridgeUrl} requires --secret (or a matching running bridge in ${BRIDGE_STATE_PATH}).`)
+    }
     if (bridgeUrl && bridgeSecret) return { url: bridgeUrl, secret: bridgeSecret }
-    const running = discoverRunningBridge()
-    if (running) return running
+    // Once an embedded bridge is started, stay pinned to it so sessions spawned on it are never orphaned (#391).
+    if (embeddedBridge) return { url: embeddedBridge.url, secret: embeddedBridge.secret }
     if (!embeddedBridgePromise) {
+      const running = discoverRunningBridge()
+      if (running) return running
       embeddedBridgePromise = (async () => {
         const { createStudioBridge } = await import('./bridge.mjs')
-        embeddedBridge = await createStudioBridge({ port: 0, writeRuntimeState: false, autoConnectT3: false })
-        return embeddedBridge
-      })()
+        const b = await createStudioBridge({ port: 0, writeRuntimeState: false, autoConnectT3: false })
+        embeddedBridge = b
+        return b
+      })().catch((err) => {
+        // Clear a failed embedded bridge startup so the next call can retry (#377).
+        embeddedBridgePromise = null
+        throw err
+      })
     }
     const b = await embeddedBridgePromise
     return { url: b.url, secret: b.secret }
   }
 
+  const writeRpcError = (id, code, message) => {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n')
+  }
+
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  rl.on('line', async (line) => {
+  const inflight = new Set()
+  const handleLine = async (line) => {
     const trimmed = line.trim()
     if (!trimmed) return
     let msg
-    try { msg = JSON.parse(trimmed) } catch { return }
+    try { msg = JSON.parse(trimmed) } catch {
+      // Malformed JSON must get a JSON-RPC Parse error (-32700), never silent drop (#377).
+      writeRpcError(null, -32700, 'Parse error: malformed JSON')
+      return
+    }
+    // When game_session_spawn omits both worktreePath and url, default worktreePath to this MCP server's own
+    // checkout so an agent in a worktree never verifies a different checkout on :5740 or a shared bridge (#377).
+    let outbound = msg
+    if (
+      msg && typeof msg === 'object' &&
+      msg.method === 'tools/call' &&
+      msg.params?.name === 'game_session_spawn'
+    ) {
+      const spawnArgs = msg.params.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}
+      if (!spawnArgs.worktreePath && !spawnArgs.url && !(spawnArgs.realm === 'sf' && spawnArgs.distDir)) {
+        outbound = {
+          ...msg,
+          params: {
+            ...msg.params,
+            arguments: { ...spawnArgs, worktreePath: MCP_REPO_ROOT },
+          },
+        }
+      }
+    }
     try {
       const target = await resolveBridge()
       const res = await fetch(`${target.url}/mcp`, {
@@ -525,27 +583,42 @@ async function runStdio() {
           'content-type': 'application/json',
           'x-studio-secret': target.secret,
         },
-        body: JSON.stringify(msg),
+        body: JSON.stringify(outbound),
         signal: AbortSignal.timeout(660_000), // an SF session may take minutes to come up
       })
       if (res.status === 204) return
       const body = (await res.text()).trim()
+      if (!res.ok) {
+        if (msg?.id !== undefined) {
+          let detail = body.slice(0, 300)
+          try {
+            const parsed = JSON.parse(body)
+            if (parsed?.error?.message) detail = parsed.error.message
+            else if (typeof parsed?.error === 'string') detail = parsed.error
+          } catch { /* plain text error */ }
+          writeRpcError(msg.id, -32603, `Studio bridge HTTP ${res.status}: ${detail || res.statusText}`)
+        }
+        return
+      }
       if (body) {
         try {
           process.stdout.write(JSON.stringify(JSON.parse(body)) + '\n')
         } catch {
-          process.stdout.write(body.replace(/\r?\n/g, ' ') + '\n')
+          if (msg?.id !== undefined) {
+            writeRpcError(msg.id, -32603, `Studio bridge returned non-JSON body: ${body.slice(0, 200)}`)
+          }
         }
       }
     } catch (err) {
       if (msg?.id !== undefined) {
-        process.stdout.write(JSON.stringify({
-          jsonrpc: '2.0',
-          id: msg.id,
-          error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
-        }) + '\n')
+        writeRpcError(msg.id, -32603, err instanceof Error ? err.message : String(err))
       }
     }
+  }
+  rl.on('line', (line) => {
+    const p = handleLine(line)
+    inflight.add(p)
+    void p.finally(() => inflight.delete(p))
   })
 
   // However the host ends this server (stdin closed, or a signal), the embedded bridge closes its headless Chrome
@@ -559,7 +632,7 @@ async function runStdio() {
     })()
     return stopping
   }
-  rl.on('close', () => void stop(0))
+  rl.on('close', () => void Promise.allSettled([...inflight]).then(() => stop(0)))
   process.on('SIGINT', () => void stop(130))
   process.on('SIGTERM', () => void stop(143))
   process.on('SIGHUP', () => void stop(129))

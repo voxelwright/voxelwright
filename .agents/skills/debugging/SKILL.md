@@ -38,7 +38,7 @@ seen failing on the old code.
   San Francisco's arrival is about x 516,467, z 664,023 cells, where a world `f32` moves in steps of 1/32 cell in
   x and 1/16 in z; bodies now count from a floating `Origin` (#331).
 - **What watches.** The flight recorder (`engine/page/recorder.ts`) is always on: 30 s of 5 Hz keyframes, events,
-  edits, and 23 anomaly kinds (`AnomalyKind`), plus a crash breadcrumb in `localStorage` that survives a killed
+  edits, and 24 anomaly kinds (`AnomalyKind`), plus a crash breadcrumb in `localStorage` that survives a killed
   tab and becomes `unclean_exit` on the next boot. `scan.mjs` clusters inbox traces; `replay.mjs` replays one.
 - **What does not.** Replay is not deterministic: 5 Hz inputs, wall-clock sleeps, unseeded `Math.random()` in
   page modules, no state hash. Rust panics reach JS as `RuntimeError: unreachable` with no message (`panic =
@@ -183,10 +183,11 @@ it does not apply. Case numbers point to [references/cases.md](references/cases.
     (Agans's sixth) on the issue: what you ran, what you saw, in order.
 
 16. **The debugging tools must tell the truth.** A tool whose description disagrees with its code sends the
-    next agent down a false path. *Spot:* `game_flight_recorder` says "16 passive anomaly detectors" (there are
-    23); `game_debug` promises a plugin reload it does not do. A detector whose threshold fires on machine load
+    next agent down a false path. *Spot:* a tool description claiming features or detector counts that drifted from its
+    code (before #391, `game_flight_recorder` said "16 passive anomaly detectors" when there were 23, and `game_debug`
+    promised a plugin reload it did not do). A detector whose threshold fires on machine load
     must say so in the anomaly. A state name must mean what a reader assumes: `engine.settling` means blast
-    replies pending, not a built world (#391). A tool that answers `ok` must have checked the effect; read the
+    replies pending, not a built world (fixed in #391 via `isWorldSettled`). A tool that answers `ok` must have checked the effect; read the
     effect back yourself before you trust it. *Does not apply:* never; fix the description or the code.
 
 ## Review rubric

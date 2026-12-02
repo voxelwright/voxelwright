@@ -106,8 +106,18 @@ export class StudioExtensionRegistry {
             const kind = c.kind.startsWith('game-') ? c.kind : `game-${c.kind}`
             out.push({ kind, label: c.label, payload })
           }
-        } catch {
-          /* individual collector errors never break bug capture */
+        } catch (err) {
+          /* individual collector errors never break bug capture, but must be reported (#392) */
+          out.push({
+            kind: 'collector-error',
+            label: `${c.label} (error)`,
+            payload: {
+              extensionId: ext.id,
+              collectorKind: c.kind,
+              error: err instanceof Error ? err.message : String(err),
+              ...(err instanceof Error && err.stack ? { stack: err.stack.slice(0, 1000) } : {}),
+            },
+          })
         }
       }
     }

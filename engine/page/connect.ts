@@ -136,7 +136,10 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
   const line = document.createElement('div'), lineText = document.createElement('p'), lineAct = document.createElement('button'), heard = document.createElement('p')
   line.id = 'ai-line'; line.hidden = true
   lineAct.type = 'button'
-  heard.className = 'ai-hide'; heard.setAttribute('role', 'status')
+  heard.className = 'ai-hide'
+  heard.setAttribute('role', 'status')
+  heard.setAttribute('aria-live', 'polite')
+  heard.setAttribute('aria-atomic', 'true')
   const dot = document.createElement('span')
   dot.className = 'dot'; dot.setAttribute('aria-hidden', 'true')
   line.append(dot, lineText, lineAct)
@@ -144,6 +147,10 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
   ;(document.querySelector('#ask') ?? document.body).prepend(line)
   document.body.append(heard)
   let lineTimer: ReturnType<typeof setTimeout> | undefined
+  const announce = (text: string) => {
+    if (heard.textContent === text) heard.textContent = ''
+    heard.textContent = text
+  }
   /** Shows a line, with a key that does something, for a while (or until changed). `tell` is said to a screen reader. */
   const say = (parts: (string | [string, string])[], act?: { label: string; run: () => void }, ms = 0, tell = true, tone: 'busy' | 'good' | 'bad' = 'bad') => {
     clearTimeout(lineTimer)
@@ -153,42 +160,65 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
     lineAct.hidden = !act
     if (act) { lineAct.textContent = act.label; lineAct.onclick = act.run }
     line.hidden = false
-    if (tell) heard.textContent = lineText.textContent ?? ''
-    if (ms) lineTimer = setTimeout(() => { line.hidden = true }, ms)
+    if (tell) announce(lineText.textContent ?? '')
+    if (ms) lineTimer = setTimeout(() => { line.hidden = true; heard.textContent = '' }, ms)
   }
-  const quiet = () => { clearTimeout(lineTimer); line.hidden = true }
+  const quiet = () => { clearTimeout(lineTimer); line.hidden = true; heard.textContent = '' }
 
   // ── The wish being made, and what it cost ──
   const spent = new Map<Ask, { in: number; out: number; route: Route; model: string }>()
   /** What was said of a wish's last ask that went wrong (the maker asks up to three times): said again as it ends, with what it cost. */
   const failed = new Map<Ask, string>()
+  /** Wishes the visitor pressed Stop on, while streaming or while building: checked before any retry and when `done` confirms the outcome. */
+  const stopped = new Map<Ask, 'streaming' | 'building'>()
   let stopping: AbortController | null = null
   o.wish.on((stage: Stage, ask: Ask) => {
     if (stage.stage !== 'done') return
     const cost = spent.get(ask)
+    const wasStopped = stopped.get(ask)
     // Made, and something is in the way: the bar asks where it goes (making.ts), and what it cost waits for how it ends.
-    if (stage.state === 'held') { if (cost) quiet(); return }
+    if (stage.state === 'held') { if (cost || wasStopped) quiet(); return }
     spent.delete(ask)
+    stopped.delete(ask)
     const failure = failed.get(ask)
     failed.delete(ask)
-    // (Not answered at all: `answer` has said why, with what to do next.)
-    if (!cost) return
-    const all = cost.in + cost.out, by = ABOUT[cost.route].name, counted = all ? ` · ${by} counted ${count(all)} tokens for the answer` : ''
+    // (Not answered at all and not stopped: `answer` has said why, with what to do next.)
+    if (!cost && !wasStopped) return
+    const all = cost ? cost.in + cost.out : 0, by = cost ? ABOUT[cost.route].name : '', counted = all ? ` · ${by} counted ${count(all)} tokens for the answer` : ''
     // An earlier answer stood though a later ask was stopped or went wrong (the maker builds the best it had): said so.
-    if (stage.state === 'there' && failure) say([failure === 'stopped' ? 'Stopped, but what an earlier answer made stands' : 'What an earlier answer made stands', ['quiet', counted ? `${counted}. Type “undo” to take it out.` : ' · Type “undo” to take it out.']], undefined, 12000)
-    else if (stage.state === 'there') { say(['Made with ', named(cost.model), ['quiet', all ? ` · ${count(all)} tokens from your ${by} account` : ` · ${by} gave no count`]], undefined, 9000, true, 'good'); line.title = all ? `${count(cost.in)} read, ${count(cost.out)} written, as ${by} counts them` : '' }
-    else if (stage.why === 'let go' && failure && failure !== 'stopped') say([failure, ['quiet', counted]], undefined, 12000)
-    else if (stage.why === 'let go' && failure) say(['Stopped. Nothing was made.', ['quiet', counted]], undefined, 8000)
+    if (stage.state === 'there' && (wasStopped || failure)) {
+      const lead = wasStopped === 'building' ? 'Stopped, but what was already built stands' : (wasStopped || failure === 'stopped') ? 'Stopped, but what an earlier answer made stands' : 'What an earlier answer made stands'
+      say([lead, ['quiet', counted ? `${counted}. Type “undo” to take it out.` : ' · Type “undo” to take it out.']], undefined, 12000)
+    } else if (stage.state === 'there' && cost) {
+      say(['Made with ', named(cost.model), ['quiet', all ? ` · ${count(all)} tokens from your ${by} account` : ` · ${by} gave no count`]], undefined, 9000, true, 'good')
+      line.title = all ? `${count(cost.in)} read, ${count(cost.out)} written, as ${by} counts them` : ''
+    } else if (stage.why === 'let go' && failure && failure !== 'stopped' && !wasStopped) say([failure, ['quiet', counted]], undefined, 12000)
+    else if (wasStopped || (stage.why === 'let go' && failure)) say(['Stopped. Nothing was made.', ...(counted ? [['quiet', counted] as [string, string]] : [])], undefined, 8000)
     else if (stage.why === 'let go') quiet()
     else say([stage.state === 'refused' ? 'It could not be built from that answer' : 'It did not stand', ['quiet', counted]], undefined, 9000)
   })
   const what = (ask: Ask | null) => (ask?.wish ? ask.wish : ask?.picture ? 'what your picture shows' : 'that')
+  /** Explicit user Stop rejection: `maker.mjs` treats `AbortError` / `aborted` as a hard stop and will not fall back to an earlier `best`. */
+  const abortError = () => Object.assign(new Error('let go'), { name: 'AbortError', aborted: true })
 
   /** One answer from what is connected, the wait shown as it streams; a reason that is not the visitor's to fix is said and the wish let go. */
   const answer = async (c: Connected, q: Question, ask: Ask | null, tell?: (stage: Stage) => void): Promise<{ text: string }> => {
+    // If Stop was pressed while an earlier try was building, do not start another paid request.
+    if (ask && stopped.has(ask)) {
+      say(['Stopping…'], undefined, 0, false, 'busy')
+      throw abortError()
+    }
     const stop = (stopping = new AbortController()), model = named(c.model), wished = what(ask)
-    const writing = (letters: number, name?: string) => say([`${model} is making `, name ?? wished, ['n', letters ? ` · ${count(letters)} letters` : '']], { label: 'Stop', run: () => stop.abort() }, 0, false, 'busy')
-    say([`${model} is making `, wished], { label: 'Stop', run: () => stop.abort() }, 0, true, 'busy')
+    const halt = () => {
+      if (ask) { stopped.set(ask, 'streaming'); failed.set(ask, 'stopped') }
+      say(['Stopping…'], undefined, 0, true, 'busy')
+      stop.abort()
+    }
+    const writing = (letters: number, name?: string) => {
+      if (stop.signal.aborted) return
+      say([`${model} is making `, name ?? wished, ['n', letters ? ` · ${count(letters)} letters` : '']], { label: 'Stop', run: halt }, 0, false, 'busy')
+    }
+    say([`${model} is making `, wished], { label: 'Stop', run: halt }, 0, true, 'busy')
     let shownName: string | undefined
     try {
       const r = await reply(c, q, {
@@ -196,10 +226,29 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
         each: (sofar) => { shownName ??= /"name"\s*:\s*"([^"\\]{1,48})"/.exec(sofar)?.[1]; writing(sofar.length, shownName) },
       })
       if (ask) { const was = spent.get(ask) ?? { in: 0, out: 0, route: c.route, model: r.model }; spent.set(ask, { in: was.in + r.tokens.in, out: was.out + r.tokens.out, route: c.route, model: c.model }) }
-      say([`${model} answered. Building `, shownName ?? wished], undefined, 0, false, 'busy')
+      if (stop.signal.aborted) {
+        if (ask) { stopped.set(ask, 'streaming'); failed.set(ask, 'stopped') }
+        say(ask ? ['Stopping…'] : ['Stopped. Nothing was made.'], undefined, ask ? 0 : 5000, !ask, ask ? 'busy' : 'bad')
+        throw abortError()
+      }
+      const haltBuild = () => {
+        if (ask) { stopped.set(ask, 'building'); failed.set(ask, 'stopped') }
+        say(['Stopping…'], undefined, 0, true, 'busy')
+      }
+      say([`${model} answered. Building `, shownName ?? wished], { label: 'Stop', run: haltBuild }, 0, true, 'busy')
       return { text: r.text }
     } catch (e) {
-      if (stop.signal.aborted) { if (ask) failed.set(ask, 'stopped'); say(['Stopped. Nothing was made.'], undefined, 5000); throw new Error('let go') }
+      if (stop.signal.aborted) {
+        if (ask) {
+          if (!stopped.has(ask)) stopped.set(ask, 'streaming')
+          failed.set(ask, 'stopped')
+          // Say only what is true now; `o.wish.on` reports the real outcome once `done` arrives.
+          say(['Stopping…'], undefined, 0, false, 'busy')
+        } else {
+          say(['Stopped. Nothing was made.'], undefined, 5000)
+        }
+        throw abortError()
+      }
       if (!(e instanceof Unanswered)) { console.info('not answered'); say(['Something went wrong while asking. Nothing was made.'], undefined, 8000); throw new Error('let go') }
       const by = ABOUT[c.route].name
       if (e.why === 'key') {
@@ -230,6 +279,8 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
   /** Where the panel is: choosing a provider and giving a key, or showing what is connected. */
   let route: Route = held?.route ?? 'anthropic'
   let listed: { route: Route; key: string; list: Listed[] } | null = null, trying: AbortController | null = null
+  /** Incremented whenever the panel closes, forgets or switches provider so stale async `go`/`tryKey` completions cannot save. */
+  let session = 0
   let waiting: { wish: Ask | null; done: (connected: boolean) => void } | null = null
   let leave: (() => void) | null = null
   /** The kit, once it has come: what it drew while a part was hidden is drawn again as the part is shown. */
@@ -266,7 +317,7 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
           <span class="vx-field-label">Which model makes things</span>
           <span class="pick"><select aria-describedby="connect-truth"></select></span>
         </label>
-        <p class="said" id="connect-said" role="status"></p>
+        <p class="said" id="connect-said" role="status" aria-live="polite"></p>
         <p class="truth" id="connect-truth"></p>
         <details>
           <summary>How this works</summary>
@@ -281,7 +332,7 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
     document.body.append(d)
     dialog = d
     field = $<HTMLInputElement>('#connect-key')
-    for (const r of d.querySelectorAll<HTMLInputElement>('input[name=connect-route]')) r.addEventListener('change', () => { if (!r.checked) return; route = r.value as Route; field!.value = ''; listed = null; trying?.abort(); said(''); draw() })
+    for (const r of d.querySelectorAll<HTMLInputElement>('input[name=connect-route]')) r.addEventListener('change', () => { if (!r.checked) return; session++; route = r.value as Route; field!.value = ''; listed = null; trying?.abort(); said(''); draw() })
     const reveal = $<HTMLButtonElement>('.reveal')
     reveal.addEventListener('click', () => { const show = field!.type === 'password'; field!.type = show ? 'text' : 'password'; reveal.setAttribute('aria-pressed', String(show)); legend(reveal, show ? 'Hide' : 'Show'); field!.focus() })
     // A key pasted is tried at once (it costs nothing); one typed, when Enter is pressed: half a key is never tried.
@@ -296,12 +347,14 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
     $<HTMLButtonElement>('.go').addEventListener('click', () => void go())
     $<HTMLButtonElement>('.later').addEventListener('click', () => d.close())
     $<HTMLButtonElement>('.forget').addEventListener('click', () => {
+      session++; trying?.abort()
       keep(null); held = null; listed = null; field!.value = ''
       said('Forgotten: this browser no longer holds your key.')
       draw()
       $<HTMLInputElement>(`input[name=connect-route][value=${route}]`).focus()
     })
     d.addEventListener('close', () => {
+      session++
       trying?.abort()
       field!.value = ''; field!.type = 'password'; reveal.setAttribute('aria-pressed', 'false'); legend(reveal, 'Show')
       $<HTMLInputElement>('#connect-remember').checked = false
@@ -373,42 +426,51 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
   /** Asks which models a key can use: how a key is tried, at no cost. */
   const list_ = async (r: Route, key: string): Promise<boolean> => {
     trying?.abort()
-    const t = (trying = new AbortController())
+    const t = (trying = new AbortController()), mine = session
     try {
       const list = await models(r, key, { signal: t.signal })
-      if (t.signal.aborted) return false
+      if (t.signal.aborted || !dialog?.open || session !== mine) return false
       for (const m of list) names.set(m.id, m.name)
       if (!list.length) { said(`${ABOUT[r].name} took the key, and lists no model it can use to make things.`, true); return false }
       listed = { route: r, key, list }
       return true
     } catch (e) {
-      if (t.signal.aborted) return false
+      if (t.signal.aborted || !dialog?.open || session !== mine) return false
       said(e instanceof Unanswered ? (e.why === 'key' ? `${ABOUT[r].name} did not take that key. Check it, or make a new one.` : scrub(e.message)) : 'The key could not be tried just now.', true)
       return false
     } finally { if (trying === t) { trying = null; if (dialog?.open) draw() } }
   }
   const tryKey = async () => {
-    const key = field!.value.trim()
+    const mine = session, pickedRoute = route, key = field!.value.trim()
     if (!key) return false
-    if (listed?.route === route && listed.key === key) return true
-    said(`Trying the key with ${ABOUT[route].name}…`)
-    const ok = await list_(route, key)
-    if (ok && field!.value.trim() === key) { said(`${ABOUT[route].name} accepted the key.`); draw() }
+    if (listed?.route === pickedRoute && listed.key === key) return true
+    said(`Trying the key with ${ABOUT[pickedRoute].name}…`)
+    const ok = await list_(pickedRoute, key)
+    if (!dialog?.open || session !== mine || route !== pickedRoute || field!.value.trim() !== key) return false
+    if (ok) { said(`${ABOUT[pickedRoute].name} accepted the key.`); draw() }
     return ok
   }
   /** The panel's main key: connect what was given, or, connected, be done. */
   const go = async () => {
     if (held && !field!.value) { dialog!.close(); return }
-    const key = field!.value.trim()
-    if (!key) { said(`Paste your ${ABOUT[route].name} key first.`, true); field!.focus(); return }
-    if (!(await tryKey())) { field!.focus(); return }
-    const model = $<HTMLSelectElement>('select').value || preferred(route, listed!.list)!.id
-    held = { route, key, model }
+    const mine = session, pickedRoute = route, key = field!.value.trim()
+    if (!key) { said(`Paste your ${ABOUT[pickedRoute].name} key first.`, true); field!.focus(); return }
+    if (!(await tryKey())) { if (dialog?.open && session === mine) field!.focus(); return }
+    // Guard against Not now / dialog close / provider switch / edited key while awaiting the key check.
+    if (!dialog?.open || session !== mine || route !== pickedRoute || field!.value.trim() !== key || !listed || listed.route !== pickedRoute || listed.key !== key) return
+    const model = $<HTMLSelectElement>('select').value || preferred(pickedRoute, listed.list)!.id
+    const hadRemembered = remembered()
+    held = { route: pickedRoute, key, model }
     const remember = $<HTMLInputElement>('#connect-remember').checked && storable()
-    const kept = keep(held, remember)
+    const saved = keep(held, remember)
     field!.value = ''
-    said(`Connected: ${ABOUT[route].name}, ${named(model)}.${!kept ? ' Until this page closes.' : remember ? ' Remembered in this browser.' : ' For this tab: it is forgotten when the tab closes.'}`)
-    if (waiting) { dialog!.close(); return }
+    const replaced = saved && hadRemembered ? (remember ? ' Your previously remembered key was replaced.' : ' Your previously remembered key was cleared and replaced for this tab.') : ''
+    said(`Connected: ${ABOUT[pickedRoute].name}, ${named(model)}.${!saved ? ' Until this page closes.' : remember ? ' Remembered in this browser.' : ' For this tab: it is forgotten when the tab closes.'}${replaced}`)
+    if (waiting) {
+      if (replaced) o.hud.notice(remember ? `Connected to ${ABOUT[pickedRoute].name}. Your previously remembered key was replaced.` : `Connected to ${ABOUT[pickedRoute].name} for this tab. Your previously remembered key was cleared.`, 6000)
+      dialog!.close()
+      return
+    }
     draw()
     $<HTMLButtonElement>('.go').focus()
   }

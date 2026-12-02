@@ -19,7 +19,7 @@
 // its own profile, so Chrome itself is not shared. Temp folders come from mkdtemp, never shared.
 const MAC_SANDBOX = 'the Elder\'s gates run the candidate under the macOS Seatbelt sandbox (srt) and shoot a WebGPU page'
 const NO_STREET_IN_CI = 'the workflow does not install street/ yet (changing it needs a GitHub token with the workflow scope)'
-const SOFTWARE_GL = 'timeouts or time bounds on a hosted Linux runner, in software WebGL2 (3 CI runs, #89)'
+const SOFTWARE_GL = 'timeouts or time bounds on a hosted Linux runner, in software WebGL2 (3 CI runs, old-tracker #89)'
 
 export const CHECKS = [
   // Static
@@ -28,6 +28,8 @@ export const CHECKS = [
   { name: 'docs-mentions', cwd: 'home', run: ['node', '--test', '../scripts/doc-mentions.test.mjs', '../scripts/doc-coverage.test.mjs', '../scripts/skills.test.mjs'], seconds: 1 },
   { name: 'docs-coverage', cwd: 'home', run: ['node', '../scripts/doc-coverage.mjs'], seconds: 2 },
   { name: 'docs-site', cwd: 'home', run: ['node', '../scripts/mint.mjs'], seconds: 30 },
+  { name: 'hygiene', cwd: 'home', run: ['node', '--test', '../scripts/hygiene.test.mjs'], seconds: 5 },
+  { name: 'antigravity-mcp', cwd: 'home', run: ['node', '--test', '../scripts/antigravity-mcp.test.mjs'], seconds: 1 },
   { name: 'host-typecheck', cwd: 'host', run: ['npm', 'run', 'typecheck'], seconds: 10 },
   { name: 'home-typecheck', cwd: 'home', run: ['npm', 'run', 'typecheck'], seconds: 10 },
   { name: 'home-build', cwd: 'home', run: ['npm', 'run', 'build'], seconds: 15 },
@@ -75,7 +77,7 @@ export const CHECKS = [
   { name: 'build-plan', cwd: 'home', run: ['node', 'scripts/check-build-plan.mjs', '{base}'], needs: 'devServer', serial: true, local: SOFTWARE_GL, seconds: 90 },
   { name: 'babble', cwd: 'home', run: ['node', 'scripts/check-babble.mjs', '{base}'], needs: 'devServer', seconds: 40 },
   { name: 'themes', cwd: 'home', run: ['node', 'scripts/check-themes.mjs', '{base}'], needs: 'devServer', serial: true, skip: 'fails on main: texture count grows 83 to 91 over five q=high cycles', local: SOFTWARE_GL, seconds: 160 },
-  { name: 'villager-gen', cwd: 'home', run: ['node', 'scripts/check-villager-gen.mjs', '{base}'], needs: 'devServer', local: 'its 50 ms bounds miss on a hosted Linux runner (53 ms in one CI run, #89)', seconds: 60 },
+  { name: 'villager-gen', cwd: 'home', run: ['node', 'scripts/check-villager-gen.mjs', '{base}'], needs: 'devServer', local: 'its 50 ms bounds miss on a hosted Linux runner (53 ms in one CI run, old-tracker #89)', seconds: 60 },
   { name: 'villager-motion', cwd: 'home', run: ['node', 'scripts/check-villager-motion.mjs', '{base}'], needs: 'devServer', local: SOFTWARE_GL, seconds: 30 },
   { name: 'music', cwd: 'home', run: ['node', 'scripts/check-music.mjs', '{base}'], needs: 'devServer', serial: true, local: SOFTWARE_GL, seconds: 60 },
   { name: 'sound', cwd: 'home', run: ['node', 'scripts/check-sound.mjs', '{base}'], needs: 'devServer', local: SOFTWARE_GL, seconds: 60 },

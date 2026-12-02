@@ -1,21 +1,25 @@
-// Zero-copy WebGPU compute AVBD rigid-body rubble solver & instanced box renderer (#226).
+// Zero-copy WebGPU compute penalty-Jacobi rigid-body rubble solver & instanced box renderer (#226).
 //
 // Inspired by Small Magic's vendored `three-avbd` (Augmented Vertex Block Descent, Giles et al.
 // SIGGRAPH 2025) adapted for Voxelwright's 10 cm cell coordinates (1 m = 10 cells, Y-up, gravity
-// -98.1 cells/s^2, standard [0, 1] depth matching `to.depth`).
+// -98.0 cells/s^2 matching the core's `G` in `bodies.rs`, standard [0, 1] depth matching `to.depth`).
+// Unlike full AVBD, this solver runs uncoloured ping-pong Jacobi iterations without per-contact
+// stiffness ramping: ground contact keeps one decayed scalar dual (`inertPos.w`, decay 0.82), while
+// wall and box-box contacts use fixed penalty stiffness (`betaGround = 1.65`, `betaBox = 1.15`).
 //
 // All 4,096 dynamic rubble boxes live permanently on the GPU in `bodies: array<AvbdBody>` with
 // ZERO CPU readback. They are held in 16 slabs of 256, one burst a slab; each slab has its own floor, a 64 x 64
 // tile of the ground's height round where it was thrown (one sample every 4 cells, 25.6 m across), so a box lands
 // on the ground under itself, on a hill or in a crater, and not at the camera's (#332). A slab is freed by age: its
 // boxes sleep, sink into the ground after SINK_AT seconds and are gone at LIFE.
-//   (a) predictPass     — gravity + inertial pose prediction + ground warm-start decay, ageing and sinking
-//   (b) broadphase      — spatial-hash grid clear + AABB cell insertion (8192 buckets x 16)
-//   (c) buildNeighbors  — per-body candidate gather + in-place heap-sort truncation at >32
+//   (a) predictPass     — gravity + inertial pose prediction + ground dual decay, ageing and sinking
+//   (b) broadphase      — spatial-hash grid clear (`broadphaseClear`) + AABB cell insertion (`broadphaseInsert`, 8192 buckets x 16)
+//   (c) buildNeighbors  — per-body candidate gather (up to 128) + in-place sort & heap-sort truncation at >32
 //                         (Small Magic's O(n log n) siftDown safeguard so dense piles never hang)
-//   (d) avbdSolvePass   — 4 ping-pong primal-dual AVBD iterations with 8-corner ground OBB contact,
-//                         full 15-axis OBB-OBB SAT narrowphase, and Coulomb friction
-//   (e) finalizePass    — AVBD velocity derivation, air/angular damping, rest-sleep stabilization
+//   (d) avbdSolvePass   — 4 ping-pong penalty-Jacobi iterations with sleep waking, 8-corner ground/wall OBB
+//                         contact, full 15-axis OBB-OBB SAT narrowphase, and Coulomb friction
+//   (e) finalizePass    — hard wall/ground clamp, velocity derivation, floor/wall bounce, air/slide/angular damping,
+//                         and rest-sleep stabilization
 //
 // The render pipeline reads directly from `bodies` storage buffer with zero-copy instancing,
 // depth-tested against `to.depth`, lit via Voxelwright's `LIGHT`/`SUNLIT` plus hot ember tint.

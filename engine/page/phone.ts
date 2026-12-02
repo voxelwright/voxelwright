@@ -224,6 +224,8 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   box-shadow: 0 2px 8px rgba(255, 59, 48, 0.65);
 }
 .ph-trig-badge[hidden] { display: none; }
+/* A pad has no Up Arrow: its key is not named to it (#382). */
+html[data-input="pad"] .ph-trig-kbd { display: none; }
 .ph-trig-kbd {
   padding: 2px 4px;
   border-radius: 4px;
@@ -991,9 +993,12 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   addEventListener('resize', onResize)
   addEventListener('orientationchange', onResize)
 
+  /** Whether the picture held the pointer as the phone opened: put away by a key, it is asked for again (#383). */
+  let heldPointer = false
   const openPhone = (appId?: string) => {
     if (!opts.engaged() || opts.blocked()) return
     const wasOpen = isOpen
+    if (!wasOpen) heldPointer = typeof document !== 'undefined' && !!document.pointerLockElement
     isOpen = true
     lastDriving = opts.driving()
     document.documentElement.classList.add('phone-open')
@@ -1069,7 +1074,11 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     if (isOpen && (e.code === 'Escape' || (e.code === 'ArrowDown' && !e.repeat))) {
       e.preventDefault()
       e.stopImmediatePropagation()
+      const relock = heldPointer && e.code === 'ArrowDown'
       closePhone()
+      // (Put away by ↓, the mouse looks round again, as it did before. Not by Escape: a browser refuses the pointer to a
+      // page right after the Escape that let it go, game-ux rule 5. A click on the picture takes it then.)
+      if (relock) void Promise.resolve(document.querySelector<HTMLCanvasElement>('canvas')?.requestPointerLock()).catch(() => {})
       return
     }
     if (isOpen && activeAppId) {

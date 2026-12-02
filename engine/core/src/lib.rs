@@ -118,11 +118,12 @@ pub fn sector(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edi
 }
 
 /// Edits as whole numbers, one after another: 0, x, y, z, radius, kind for a ball; 1, how many rows, then x0, x1, y, z, kind for each;
-/// 2 as 1, for rows that many edits came to; 3 as 1, for rows of cells a quarter the size (x0, x1, y, z in quarter cells); 4 as 3, in cells an eighth the size.
+/// 2 as 1, for rows that many edits came to; 3 as 1, for rows of cells a quarter the size (x0, x1, y, z in quarter cells); 4 as 3, in cells an eighth the size;
+/// 5, how many boxes, then x0, x1, y0, y1, z0, z1, kind (7 words) for each (`Edit::Boxes`).
 ///
 /// The numbers come from outside the core (a page, another player): any numbers at all are read without harm. An
 /// edit is taken whole or not at all: one that says it has fewer than no rows, or more numbers than there are, is not
-/// read, and nor is anything after it, for where the next would begin is not known. Any number but 0, 2, 3 and 4 that
+/// read, and nor is anything after it, for where the next would begin is not known. Any number but 0, 2, 3, 4 and 5 that
 /// begins an edit is read as 1, as it always was. No kind read has the mark of finer cells (kinds.rs `FINE`): that is
 /// the core's own to give, so nothing that is told of an edit, the solver included, sees one from outside.
 pub fn read_edits(words: &[i32]) -> Vec<Edit> {
@@ -382,20 +383,35 @@ pub extern "C" fn bay_room(bytes: usize) -> *mut u8 {
 /// the same packs.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_load() -> i32 {
-    bay::load()
+    let held = bay::load();
+    // Invalidate `make_finer`'s cached parent sector so it never serves pre-load cells.
+    // What sleeps over a fine pack that has come stands on the ground as it now is (sleep.rs `ground_came`, #370).
+    // Only in a core that moves anything: most only make sectors, and are given no solver for this.
+    INSTANCE.with_borrow_mut(|i| {
+        i.finer_of = None;
+        if let Some((lo, hi, gstep)) = bay::came()
+            && let Some(b) = i.bodies.as_mut()
+        {
+            b.ground_came(lo, hi, Some(gstep));
+        }
+    });
+    held
 }
 
 /// Makes this core's world the Bay's with no pack held yet (bay.rs `begin`): packs then come and go.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_begin() {
-    bay::begin()
+    bay::begin();
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
 /// Takes the road's marks from the street graph in the room (`bay_room`; bay.rs `marks`): every core of a world is told
 /// the same before its sectors are made. Returns how many segments it holds, or -1 where the bytes are not marks.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_marks() -> i32 {
-    bay::marks()
+    let n = bay::marks();
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+    n
 }
 
 /// Takes surveyed kerb polylines from the street graph in the room (`bay_room`; bay.rs `kerbs`): every core of a world
@@ -403,14 +419,18 @@ pub extern "C" fn bay_marks() -> i32 {
 /// many polylines it holds, or -1 where the bytes are not kerbs.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_kerbs() -> i32 {
-    bay::kerbs()
+    let n = bay::kerbs();
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+    n
 }
 
 /// Takes surveyed elevated bridges, viaducts, ramps and piers in the room (`bay_room`; bay.rs `bridges`): every core
 /// of a world is told the same before its sectors are made (#228). Returns span count, or -1 on invalid bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_bridges() -> i32 {
-    bay::bridges()
+    let n = bay::bridges();
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+    n
 }
 
 /// Elevated bridge deck driving-surface top cell (`top_g + 1`, matching `feet_at`) at `(x, z)` for OSM `layer`,
@@ -428,9 +448,12 @@ pub extern "C" fn bay_tunnel_y(x: i32, z: i32) -> i32 {
 }
 
 /// Lets go of one pack, named by where its ground starts and how far apart its samples are. Returns how many are held.
+/// What sleeps on it sleeps on (sleep.rs: a pack that leaves takes the knowing of the ground, not the ground).
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_drop(x0: i32, z0: i32, gstep: i32) -> i32 {
-    bay::drop(x0, z0, gstep)
+    let n = bay::drop(x0, z0, gstep);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+    n
 }
 
 /// A landmark stands here (#450, bay.rs `hero`): its rule's sort, where its frame's middle is (x, z, cells), its foot's
@@ -438,19 +461,38 @@ pub extern "C" fn bay_drop(x0: i32, z0: i32, gstep: i32) -> i32 {
 /// before its sectors are made. 0 where no rule has that sort.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
-    bay::hero(sort, x, z, foot, turn)
+    let n = bay::hero(sort, x, z, foot, turn);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+    n
 }
 
 /// Whether this core makes landmarks as the world's cells (bay.rs `landmarks`): 0 leaves them out.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_landmarks(on: i32) {
-    bay::landmarks(on != 0)
+    bay::landmarks(on != 0);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
+
+/// Maximum padded cell volume for bake-time `hero_faces` calls (64M cells: safely above City Hall's ~23.5M far-bake
+/// block at step 4, while blocking the ~1.08B / 2.15 GiB `1025^3` allocation).
+const MAX_HERO_FACE_CELLS: usize = 1 << 26;
 
 /// The outside faces of a block of a landmark (#423, heroes.rs `faces`) in cells `step` wide, for its far model:
 /// returns how many words, which are at `hero_faces_at`.
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_faces(sort: u32, step: i32, u: i32, y: i32, w: i32, nu: i32, ny: i32, nw: i32) -> usize {
+    if nu <= 0 || ny <= 0 || nw <= 0 || step <= 0 {
+        return 0;
+    }
+    let gu = (nu.min(1023) as usize) + 2;
+    let gy = (ny.min(1023) as usize) + 2;
+    let gw = (nw.min(1023) as usize) + 2;
+    let Some(cells) = gu.checked_mul(gy).and_then(|v| v.checked_mul(gw)) else {
+        return 0;
+    };
+    if cells > MAX_HERO_FACE_CELLS {
+        return 0;
+    }
     heroes::faces(sort, step, [u, y, w], [nu, ny, nw])
 }
 
@@ -591,6 +633,9 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit(after: i32) {
     INSTANCE.with_borrow_mut(|i| {
+        if let Some(b) = i.bodies.as_ref() {
+            i.nav.sync_edits(&b.ground);
+        }
         let edits = read_edits(&i.edits);
         for e in &edits {
             let (lo, hi) = bodies::reach(e);
@@ -616,7 +661,8 @@ pub extern "C" fn world_edit(after: i32) {
 pub extern "C" fn world_regrow(x0: i32, z0: i32, x1: i32, z1: i32) {
     INSTANCE.with_borrow_mut(|i| {
         i.nav.mark_dirty_box([x0, i32::MIN / 2, z0], [x1, i32::MAX / 2, z1]);
-        moving(i).ground.forget_columns(x0, z0, x1, z1);
+        // (and what sleeps over those columns is woken to stand on them as they are now made, #370)
+        moving(i).ground_came([x0, z0], [x1, z1], None);
     })
 }
 
@@ -639,6 +685,9 @@ pub extern "C" fn world_forget() {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, spark: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
+        if let Some(b) = i.bodies.as_ref() {
+            i.nav.sync_edits(&b.ground);
+        }
         let b = begin_out(i);
         let edits_before = b.ground.edits.len();
         b.blast([x, y, z], radius, if after < 0 { None } else { Some(after as usize) }, spark != 0);
@@ -685,10 +734,39 @@ pub extern "C" fn bodies_words() -> *const u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).out.as_ptr())
 }
 
-/// How many bodies are moving, and how many points were tried against the world in the last call: for measuring.
+/// How many bodies are moving (and what else is yet to be stepped for, `Bodies::busy`): none, and there is nothing
+/// to call `bodies_advance` for. What a ghost put somewhere else may have woken is woken first (`busy_now`, #370).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_count() -> usize {
-    INSTANCE.with_borrow_mut(|i| moving(i).busy())
+    INSTANCE.with_borrow_mut(|i| moving(i).busy_now())
+}
+
+/// How many bodies sleep with nothing under them (#370, `Bodies::asleep_unsupported`): none, unless something is
+/// wrong. All of them, for the flight recorder's `asleep_unsupported` when a scene has just come to rest.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_asleep_unsupported() -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).asleep_unsupported() as u32)
+}
+
+/// The same of at most `most` sleepers, going on from where the last call stopped (`asleep_unsupported_some`): what a
+/// call costs does not grow with how many sleep. For asking while things move.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_asleep_unsupported_some(most: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).asleep_unsupported_some(most as usize) as u32)
+}
+
+/// How many sleepers the last of either could not judge (`Bodies::unjudged`): on a joint that may or may not be at
+/// rest, or over a column of the Bay whose fine pack is not held. Told apart, and no fault.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_asleep_unjudged() -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).unjudged as u32)
+}
+
+/// The first body the last `bodies_asleep_unsupported` found: its id (`what` 0) or where it is along x, y or z
+/// (`what` 1 to 3), in the world's cells. Nothing (0) when it found none.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_asleep_unsupported_at(what: u32) -> f64 {
+    INSTANCE.with_borrow_mut(|i| moving(i).unsupported_at.map_or(0.0, |(id, at)| match what { 0 => id as f64, 1..=3 => at[what as usize - 1], _ => 0.0 }))
 }
 
 #[unsafe(no_mangle)]
@@ -952,7 +1030,7 @@ pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, 
         }
 
         if !run_hits.is_empty() {
-            run_hits.sort_unstable_by_key(|&(s, ord, _, _)| (s, ord));
+            run_hits.sort_by_key(|&(s, ord, _, _)| (s, ord));
         }
         let mut run_cur = 0usize;
         let f_idx = depth as usize;
@@ -1098,7 +1176,8 @@ pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, 
                         break;
                     }
                 }
-                found.unwrap_or(c.ground_top as f32)
+                let has_stub = (c.build_lo < y_lo && c.build_hi > y_lo) || (c.deck_lo < y_lo && c.deck_hi > y_lo);
+                found.unwrap_or(if has_stub { y_lo as f32 } else { (c.ground_top.min(y_lo)) as f32 })
             };
             inst.rubble_heights[s] = h;
         }
@@ -1356,6 +1435,22 @@ pub extern "C" fn joints_add_rope(
 #[unsafe(no_mangle)]
 pub extern "C" fn joints_set_winch(joint_id: u32, speed: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).set_winch(joint_id, speed) as u32)
+}
+
+/// Removes a joint from the live solver (#412: a grapple's oldest rope evicted, or cables cleared by the page) and
+/// wakes the bodies it held, so one left hanging falls. Returns 1 if it was there, 0 if not (or there is no solver).
+#[unsafe(no_mangle)]
+pub extern "C" fn joints_remove(joint_id: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let Some(b) = i.bodies.as_mut() else { return 0 };
+        let Some((a, b_id)) = b.joints.get(joint_id).map(|j| (j.body_a, j.body_b)) else { return 0 };
+        if !b.joints.remove(joint_id) {
+            return 0;
+        }
+        b.wake_body_id(a);
+        b.wake_body_id(b_id);
+        1
+    })
 }
 
 /// Adds a breakable weld between `a` and `b` (`0` = static world) anchored at `(lax, lay, laz)` on `a` and
@@ -1855,15 +1950,11 @@ pub extern "C" fn sports_clear_rackets() {
 #[unsafe(no_mangle)]
 pub extern "C" fn sports_step(ticks: u32, use_world: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
-        let finer = i.scratch.finer;
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
         let sw = i.sports.get_or_insert_with(|| Box::new(sports::SportsWorld::new()));
         if use_world != 0 {
             let origin = sw.world_origin;
-            let b = i.bodies.get_or_insert_with(|| {
-                let mut b = Box::new(bodies::Bodies::new());
-                b.ground.scratch.finer = finer;
-                b
-            });
+            let b = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
             sw.step(ticks, true, |[x, y, z]| {
                 match (
                     x.checked_add(origin[0]),
@@ -2011,15 +2102,11 @@ pub extern "C" fn sports_replay_ball_hit(
 #[unsafe(no_mangle)]
 pub extern "C" fn sports_ball_replay_step(id: u32, record_tick: u32, use_world: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
-        let finer = i.scratch.finer;
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
         let sw = i.sports.get_or_insert_with(|| Box::new(sports::SportsWorld::new()));
         if use_world != 0 {
             let origin = sw.world_origin;
-            let b = i.bodies.get_or_insert_with(|| {
-                let mut b = Box::new(bodies::Bodies::new());
-                b.ground.scratch.finer = finer;
-                b
-            });
+            let b = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
             sw.replay_ball_step(id, record_tick, true, |[x, y, z]| {
                 match (
                     x.checked_add(origin[0]),
@@ -2058,15 +2145,11 @@ pub extern "C" fn sports_snapshot_room() -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sports_rollback(id: u32, use_world: u32) -> i32 {
     INSTANCE.with_borrow_mut(|i| {
-        let finer = i.scratch.finer;
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
         let sw = i.sports.get_or_insert_with(|| Box::new(sports::SportsWorld::new()));
         if use_world != 0 {
             let origin = sw.world_origin;
-            let b = i.bodies.get_or_insert_with(|| {
-                let mut b = Box::new(bodies::Bodies::new());
-                b.ground.scratch.finer = finer;
-                b
-            });
+            let b = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
             sw.rollback_from_buf(id, true, |[x, y, z]| {
                 match (
                     x.checked_add(origin[0]),
@@ -2100,7 +2183,12 @@ pub extern "C" fn nav_mark_dirty(x0: i32, z0: i32, x1: i32, z1: i32) {
 /// Number of nav tiles currently queued for incremental rebake.
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_dirty_count() -> usize {
-    INSTANCE.with_borrow(|i| i.nav.cache.dirty_count())
+    INSTANCE.with_borrow_mut(|i| {
+        if let Some(b) = i.bodies.as_ref() {
+            i.nav.sync_edits(&b.ground);
+        }
+        i.nav.cache.dirty_count()
+    })
 }
 
 /// Number of nav tiles currently held in the tile cache.
@@ -2262,6 +2350,12 @@ pub extern "C" fn crowd_add_obstacle(x0: f32, z0: f32, x1: f32, z1: f32) {
     INSTANCE.with_borrow_mut(|i| i.nav.crowd.add_obstacle(x0, z0, x1, z1))
 }
 
+/// Sets the integer fine-cell world origin `(ox, oz)` for local-coordinate crowd simulation.
+#[unsafe(no_mangle)]
+pub extern "C" fn crowd_set_origin(ox: i32, oz: i32) {
+    INSTANCE.with_borrow_mut(|i| i.nav.crowd.set_origin(ox, oz))
+}
+
 /// Runs one ORCA/RVO2 avoidance step over agents `0..count.min(512)` with time step `dt` and
 /// lookahead `time_horizon`. Updates `vel_x, vel_z` and integrates `pos_x, pos_z` (unless flagged
 /// static or velocity-only). Returns the number of agents stepped.
@@ -2297,12 +2391,8 @@ pub extern "C" fn eqs_find_cover(
     radius: f32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let finer = i.scratch.finer;
-        let bodies = i.bodies.get_or_insert_with(|| {
-            let mut b = Box::new(bodies::Bodies::new());
-            b.ground.scratch.finer = finer;
-            b
-        });
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
         i.nav.sync_edits(&bodies.ground);
         eqs::query_cover(&mut i.nav.cache, &mut bodies.ground, ox, oy, oz, tx, ty, tz, radius)
     })
@@ -2313,12 +2403,8 @@ pub extern "C" fn eqs_find_cover(
 #[unsafe(no_mangle)]
 pub extern "C" fn eqs_find_shelter(ox: f32, oy: f32, oz: f32, radius: f32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let finer = i.scratch.finer;
-        let bodies = i.bodies.get_or_insert_with(|| {
-            let mut b = Box::new(bodies::Bodies::new());
-            b.ground.scratch.finer = finer;
-            b
-        });
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
         i.nav.sync_edits(&bodies.ground);
         eqs::query_shelter(&mut i.nav.cache, &mut bodies.ground, ox, oy, oz, radius)
     })
@@ -2339,12 +2425,8 @@ pub extern "C" fn eqs_find_vantage(
     max_range: f32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let finer = i.scratch.finer;
-        let bodies = i.bodies.get_or_insert_with(|| {
-            let mut b = Box::new(bodies::Bodies::new());
-            b.ground.scratch.finer = finer;
-            b
-        });
+        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
         i.nav.sync_edits(&bodies.ground);
         eqs::query_vantage(
             &mut i.nav.cache,
@@ -2737,6 +2819,40 @@ mod tests {
         assert!(read > 8000 && marked > 20000 && refused > 500, "{read} edits read, {marked} cells of finer cells, {refused} refused");
     }
 
+    /// A grapple's rope let go by the page (#412, combat-tools.ts `jointsRemove`): it leaves the live solver, the
+    /// count drops, the bodies it held wake, and asking again (or for a joint never made) removes nothing.
+    #[test]
+    fn joints_remove_drops_a_rope_and_wakes_what_it_held() {
+        world_forget();
+        assert_eq!(joints_remove(1), 0, "with no solver there is nothing to remove");
+        assert!(INSTANCE.with_borrow(|i| i.bodies.is_none()), "removing nothing makes no solver");
+        let g = ground_at(700, 4070);
+        let y0 = (g + 90) as f32;
+        let wood = kinds::kind(kinds::WOOD, kinds::OWN) as u32;
+        assert!(bodies_throw(700.0, y0, 4070.0, 0.0, 0.0, 0.0, 3, wood) > 0);
+        let rope = joints_add_rope(0, 1, 700.0, y0 + 10.0, 4070.0, 700.0, y0, 4070.0, 12.0, 50_000.0);
+        let other = joints_add_rope(0, 1, 704.0, y0 + 10.0, 4070.0, 700.0, y0, 4070.0, 12.0, 50_000.0);
+        assert!(rope != 0 && other != 0 && rope != other);
+        assert_eq!(joints_count(), 2);
+        let asleep = |set: Option<bool>| {
+            INSTANCE.with_borrow_mut(|i| {
+                let b = i.bodies.as_mut().unwrap().list.iter_mut().find(|b| b.id == 1).unwrap();
+                if let Some(s) = set {
+                    b.asleep = s;
+                }
+                b.asleep
+            })
+        };
+        asleep(Some(true));
+        assert_eq!(joints_remove(rope), 1, "a live rope is removed");
+        assert_eq!(joints_count(), 1, "the count drops by one, the other rope kept");
+        assert!(!asleep(None), "the body the rope held is woken");
+        assert_eq!(joints_remove(rope), 0, "a rope already removed is not removed again");
+        assert_eq!(joints_remove(9_999), 0, "a joint never made is not removed");
+        assert_eq!(joints_set_winch(rope, 5.0), 0, "a removed rope has no winch");
+        world_forget();
+    }
+
     /// The Cleave, holding and letting go, poses and plastic welds through the wasm exports (#226).
     #[test]
     fn wasm_abi_cleave_capture_pose_and_plastic_weld_exports() {
@@ -2964,6 +3080,311 @@ mod tests {
         let _ = bodies_advance(0.5);
         let stepped = bodies_last_dt();
         assert!((stepped - 0.1).abs() < 1e-4 || (stepped - 0.025).abs() < 1e-4, "bodies_advance must report clamped last_dt, got {stepped}");
+        world_forget();
+    }
+
+    #[test]
+    fn sports_and_eqs_exports_respect_world_budget() {
+        let reset_budget = || {
+            world_forget();
+            INSTANCE.with_borrow_mut(|i| {
+                i.budget = None;
+                i.keep_limit = None;
+            });
+        };
+        let check_budget = |label: &str| {
+            INSTANCE.with_borrow(|i| {
+                let b = i.bodies.as_ref().unwrap_or_else(|| panic!("{label}: bodies not created"));
+                assert_eq!(b.ground.keep_limit(), 12, "{label}: keep_limit must follow world_budget");
+                assert_eq!(b.tier, bodies::Tier::Phone, "{label}: tier must follow world_budget");
+                assert_eq!(b.max_bodies, 37, "{label}: max_bodies must follow world_budget");
+                assert_eq!(b.max_fires, 9, "{label}: max_fires must follow world_budget");
+            });
+        };
+
+        // 1. sports_step
+        reset_budget();
+        world_budget(2, 12, 37, 9);
+        let _ = sports_step(1, 1);
+        check_budget("sports_step");
+
+        // 2. sports_ball_replay_step
+        reset_budget();
+        world_budget(2, 12, 37, 9);
+        let _ = sports_ball_replay_step(1, 1, 1);
+        check_budget("sports_ball_replay_step");
+
+        // 3. sports_rollback
+        reset_budget();
+        world_budget(2, 12, 37, 9);
+        let _ = sports_rollback(1, 1);
+        check_budget("sports_rollback");
+
+        // 4. eqs_find_cover
+        reset_budget();
+        world_budget(2, 12, 37, 9);
+        let _ = eqs_find_cover(60.0, 10.0, 1820.0, 100.0, 10.0, 1820.0, 40.0);
+        check_budget("eqs_find_cover");
+
+        // 5. eqs_find_shelter
+        reset_budget();
+        world_budget(2, 12, 37, 9);
+        let _ = eqs_find_shelter(60.0, 10.0, 1820.0, 40.0);
+        check_budget("eqs_find_shelter");
+
+        // 6. eqs_find_vantage
+        reset_budget();
+        world_budget(2, 12, 37, 9);
+        let _ = eqs_find_vantage(60.0, 10.0, 1820.0, 100.0, 10.0, 1820.0, 10.0, 40.0);
+        check_budget("eqs_find_vantage");
+
+        reset_budget();
+    }
+
+    #[test]
+    fn hero_faces_rejects_nonpositive_and_oversized_volumes() {
+        // Non-positive dimensions or step must return 0 cleanly.
+        assert_eq!(hero_faces(heroes::TRANSAMERICA, 0, -5, 0, -5, 10, 10, 10), 0);
+        assert_eq!(hero_faces(heroes::TRANSAMERICA, -10, -5, 0, -5, 10, 10, 10), 0);
+        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, 0, 4, 4), 0);
+        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, -4, 4, 4), 0);
+        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, 4, -4, 4), 0);
+        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, 4, 4, -4), 0);
+        // Oversized volume: (512+2)^3 = 135,796,744 > MAX_HERO_FACE_CELLS (67,108,864) must return 0 without allocating.
+        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, -10, 0, -10, 512, 512, 512), 0);
+        // Real far-bake landmark call shape (City Hall at step=4, ~23.5M padded cells) must still succeed.
+        let r = heroes::reach(heroes::CITY_HALL).expect("City Hall reach");
+        let s = 4.0 * 0.1;
+        let u0 = (r[0] / s).floor() as i32;
+        let y0 = (r[1] / s).floor() as i32;
+        let w0 = (r[2] / s).floor() as i32;
+        let nu = (r[3] / s).ceil() as i32 - u0;
+        let ny = (r[4] / s).ceil() as i32 - y0;
+        let nw = (r[5] / s).ceil() as i32 - w0;
+        assert!(hero_faces(heroes::CITY_HALL, 4, u0, y0, w0, nu, ny, nw) > 0, "City Hall far-bake shape must emit faces");
+    }
+
+    #[test]
+    fn bay_mutators_invalidate_make_finer_cache() {
+        bay::clear();
+        world_forget();
+        let finer_of = || INSTANCE.with_borrow(|i| i.finer_of);
+
+        // Town mode: populate finer_of cache on a sector containing ground.
+        let gy = ground_at(16, 16);
+        let sy = gy.div_euclid(tree::SIDE as i32);
+        let town_words = make_finer(0, sy * 2, 0, 1);
+        assert!(town_words > 0, "town ground sector must produce non-empty finer tree");
+        assert_eq!(finer_of(), Some([0, sy, 0]));
+
+        // 1. bay_begin invalidates cache and changes make_finer output (Bay with no packs is empty).
+        bay_begin();
+        assert_eq!(finer_of(), None, "bay_begin must invalidate finer_of");
+        let bay_empty_words = make_finer(0, sy * 2, 0, 1);
+        assert_ne!(bay_empty_words, town_words, "make_finer must not serve stale town cells after bay_begin");
+
+        // 2..8. Every other bay_* state mutator invalidates finer_of.
+        let check_invalidation = |name: &str, f: &dyn Fn()| {
+            let _ = make_finer(0, sy * 2, 0, 1);
+            assert!(finer_of().is_some(), "{name}: setup should populate finer_of");
+            f();
+            assert_eq!(finer_of(), None, "{name} must invalidate finer_of");
+        };
+        check_invalidation("bay_load", &|| { let _ = bay_load(); });
+        check_invalidation("bay_drop", &|| { let _ = bay_drop(0, 0, 16); });
+        check_invalidation("bay_marks", &|| { let _ = bay_marks(); });
+        check_invalidation("bay_kerbs", &|| { let _ = bay_kerbs(); });
+        check_invalidation("bay_bridges", &|| { let _ = bay_bridges(); });
+        check_invalidation("bay_hero", &|| { let _ = bay_hero(0, 0, 0, 0, 0); });
+        check_invalidation("bay_landmarks", &|| { bay_landmarks(0); });
+
+        bay::clear();
+        world_forget();
+    }
+
+    #[test]
+    fn read_edits_parses_tag_5_boxes_and_unknown_tag_as_runs() {
+        let concrete = kinds::kind(kinds::CONCRETE, kinds::OWN) as i32;
+        let words = [
+            5, 1, 10, 20, 5, 15, 30, 40, concrete, // Edit::Boxes (tag 5)
+            99, 1, 1, 4, 2, 3, concrete,            // unknown tag -> Edit::Runs
+        ];
+        let edits = read_edits(&words);
+        assert_eq!(edits.len(), 2);
+        match &edits[0] {
+            Edit::Boxes(boxes) => {
+                assert_eq!(boxes.len(), 1);
+                assert_eq!((boxes[0].x0, boxes[0].x1, boxes[0].y0, boxes[0].y1, boxes[0].z0, boxes[0].z1), (10, 20, 5, 15, 30, 40));
+                assert_eq!(boxes[0].kind, concrete as tree::Kind);
+            }
+            _ => panic!("expected Edit::Boxes"),
+        }
+        assert!(matches!(&edits[1], Edit::Runs(r) if r.len() == 1));
+        // Truncated tag 5 is ignored cleanly.
+        assert!(read_edits(&[5, 1, 10, 20, 5]).is_empty());
+        assert!(read_edits(&[5, -1, 0, 0, 0, 0, 0, 0, 0]).is_empty());
+    }
+
+    #[test]
+    fn rubble_tile_preserves_same_edit_run_order() {
+        world_forget();
+        let (cx, cz) = (60, 1820);
+        let gy = ground_at(cx, cz);
+        let concrete = kinds::kind(kinds::CONCRETE, kinds::OWN) as i32;
+
+        // Part A: Same-edit overlapping runs must preserve last-write-wins order (stable sort).
+        // Build > 64 run hits across multiple samples so an unstable sort partitions and reorders equal (s, ord) keys.
+        let (n, step) = (16i32, 4i32);
+        let (x0, z0) = (cx, cz);
+        let y_test = gy + 6;
+        let from_y = gy + 16;
+        let mut runs: Vec<i32> = Vec::new();
+        // First write solid on every sample along row j=0..4, then overwrite alternating samples in reverse order.
+        for j in 0..8i32 {
+            for i in 0..8i32 {
+                let x = x0 + i * step;
+                let z = z0 + j * step;
+                // Write solid first, then air last for even (i+j), and air first then solid last for odd (i+j).
+                let first_k = if (i + j) % 2 == 0 { concrete } else { 0 };
+                runs.extend([x, x + 1, y_test, z, first_k]);
+            }
+        }
+        for j in (0..8i32).rev() {
+            for i in (0..8i32).rev() {
+                let x = x0 + i * step;
+                let z = z0 + j * step;
+                let last_k = if (i + j) % 2 == 0 { 0 } else { concrete };
+                runs.extend([x, x + 1, y_test, z, last_k]);
+            }
+        }
+        let mut words = Vec::with_capacity(2 + runs.len());
+        words.push(1);
+        words.push((runs.len() / 5) as i32);
+        words.extend_from_slice(&runs);
+        let room = edits_room(words.len());
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), room, words.len()) };
+        world_edit(-1);
+
+        let ptr = rubble_tile(x0, z0, step, n, from_y, 32, 16);
+        let tile = unsafe { std::slice::from_raw_parts(ptr, (n * n) as usize) }.to_vec();
+        for j in 0..8usize {
+            for i in 0..8usize {
+                let h = tile[j * (n as usize) + i];
+                if (i + j) % 2 == 0 {
+                    assert!(
+                        h < (y_test + 1) as f32,
+                        "sample ({i},{j}) had solid then air in same edit; last-write-wins must be air (< {}), got {h}",
+                        y_test + 1
+                    );
+                } else {
+                    assert_eq!(
+                        h,
+                        (y_test + 1) as f32,
+                        "sample ({i},{j}) had air then solid in same edit; last-write-wins must be solid ({}), got {h}",
+                        y_test + 1
+                    );
+                }
+            }
+        }
+
+        world_forget();
+    }
+
+    #[test]
+    fn rubble_tile_deep_crater_floor_clamps_to_y_lo() {
+        world_forget();
+        let (cx, cz) = (60, 1820);
+        let gy = ground_at(cx, cz);
+
+        // Deep crater emptying y_lo..=from_y must not snap back up to pre-crater ground_top,
+        // while unblasted ground below y_lo still returns ground_top.
+        let depth = 12i32;
+        let crater_from_y = gy + 4;
+        let y_lo = crater_from_y - depth; // gy - 8, well below gy
+        let carve = [5, 1, cx - 2, cx + 3, gy - 30, gy + 10, cz - 2, cz + 3, 0];
+        let room = edits_room(carve.len());
+        unsafe { std::ptr::copy_nonoverlapping(carve.as_ptr(), room, carve.len()) };
+        world_edit(-1);
+
+        let ptr_crater = rubble_tile(cx, cz, 4, 4, crater_from_y, depth, 16);
+        let h_crater = unsafe { *ptr_crater };
+        assert_eq!(
+            h_crater, y_lo as f32,
+            "deep crater emptying y_lo..=from_y must return y_lo ({y_lo}), not snap up to pre-crater ground ({gy}), got {h_crater}"
+        );
+
+        // Complementary case: unblasted deep ground below y_lo still returns ground_top.
+        world_forget();
+        let high_from_y = gy + 40;
+        let high_y_lo = high_from_y - depth; // gy + 28 > ground_top
+        // Touch the column with an air box inside [high_y_lo..high_from_y] so the dirty path runs.
+        let noop_air = [5, 1, cx - 2, cx + 3, high_y_lo + 1, high_y_lo + 4, cz - 2, cz + 3, 0];
+        let room = edits_room(noop_air.len());
+        unsafe { std::ptr::copy_nonoverlapping(noop_air.as_ptr(), room, noop_air.len()) };
+        world_edit(-1);
+
+        let ptr_high = rubble_tile(cx, cz, 4, 4, high_from_y, depth, 16);
+        let h_high = unsafe { *ptr_high };
+        assert!(
+            h_high <= (gy + 2) as f32 && h_high < high_y_lo as f32,
+            "unblasted deep ground below y_lo ({high_y_lo}) must return ground_top (~{}), got {h_high}",
+            gy + 1
+        );
+        world_forget();
+    }
+
+    #[test]
+    fn nav_syncs_solver_edits_before_world_edit_blast_and_dirty_count() {
+        let (ax, az) = (60, 1820);
+        let (bx, bz) = (2060, 1820); // far away, uncached tile
+        let gy_a = ground_at(ax, az);
+        let gy_b = ground_at(bx, bz);
+        let push_solver_edit_at_a = || {
+            INSTANCE.with_borrow_mut(|i| {
+                let b = moving(i);
+                b.ground.push(
+                    Edit::Ball { centre: [ax, gy_a, az], radius: 4, kind: kinds::kind(kinds::CONCRETE, kinds::OWN) },
+                    false,
+                    None,
+                );
+            });
+        };
+
+        // 1. nav_dirty_count() must sync pending solver-generated edits immediately.
+        world_forget();
+        assert!(nav_bake_area(ax as f32, az as f32, 0, 4) > 0);
+        assert_eq!(nav_dirty_count(), 0);
+        push_solver_edit_at_a();
+        assert!(
+            nav_dirty_count() > 0,
+            "nav_dirty_count must sync solver-generated ground edits before reporting count"
+        );
+
+        // 2. world_edit at distant uncached tile B must NOT skip prior solver edit at cached tile A.
+        world_forget();
+        assert!(nav_bake_area(ax as f32, az as f32, 0, 4) > 0);
+        assert_eq!(nav_dirty_count(), 0);
+        push_solver_edit_at_a();
+        let edit_b = [0, bx, gy_b, bz, 4, 0];
+        let room = edits_room(edit_b.len());
+        unsafe { std::ptr::copy_nonoverlapping(edit_b.as_ptr(), room, edit_b.len()) };
+        world_edit(-1);
+        assert!(
+            nav_dirty_count() > 0,
+            "world_edit must sync prior solver edits before advancing seen_edits"
+        );
+
+        // 3. bodies_blast at distant uncached tile B must NOT skip prior solver edit at cached tile A.
+        world_forget();
+        assert!(nav_bake_area(ax as f32, az as f32, 0, 4) > 0);
+        assert_eq!(nav_dirty_count(), 0);
+        push_solver_edit_at_a();
+        let _ = bodies_blast(bx, gy_b, bz, 4, -1, 0);
+        assert!(
+            nav_dirty_count() > 0,
+            "bodies_blast must sync prior solver edits before advancing seen_edits"
+        );
+
         world_forget();
     }
 }

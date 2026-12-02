@@ -146,9 +146,14 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promi
       if (dist < 1.4) return
       if (dist > 45) { tails.set(wheel, { x: at[0], y: at[1], z: at[2], a }); return }
       const nx = -dz / dist, nz = dx / dist
+      // A road climbs in steps of a cell: a mark from one tread to the next, laid straight between them, passes under
+      // the higher tread before the riser and is cut there (a dashed mark up a hill). Across a step, lay the whole of
+      // it over the higher end.
+      const step = Math.floor(prev.y) !== Math.floor(at[1])
+      const ay = step ? Math.max(prev.y, at[1]) : prev.y, by = step ? ay : at[1]
       const seg: Seg = {
-        ax: prev.x, ay: prev.y, az: prev.z,
-        bx: at[0], by: at[1], bz: at[2],
+        ax: prev.x, ay, az: prev.z,
+        bx: at[0], by, bz: at[2],
         nx, nz, half: width * 0.5,
         r: colour[0], g: colour[1], b: colour[2],
         a0: prev.a, a1: a, age: 0,

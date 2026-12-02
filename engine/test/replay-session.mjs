@@ -158,10 +158,18 @@ export async function replaySessionOnPhone(bundlePath, options = {}) {
       checkAnomalies: false,
     })
 
-    // Verify something was actually replayed
+    // Verify something was actually replayed and zero replay steps threw (#393)
     const didReplay = (keyframeResult?.replayedFrames ?? 0) > 0 || Boolean(uncleanResult?.replayed)
     if (!didReplay) {
       const msg = 'bundle contained neither keyframes nor previousCrash breadcrumb to replay'
+      console.log(`  FAIL ${msg}`)
+      verdict.failures.push(msg)
+      verdict.ok = false
+    }
+    const failedSteps = (keyframeResult?.failedSteps ?? 0) + (uncleanResult?.failedSteps ?? 0)
+    if (failedSteps > 0) {
+      const firstErr = keyframeResult?.firstError || uncleanResult?.firstError || 'unknown error'
+      const msg = `replay had ${failedSteps} failed step(s) (first: ${firstErr})`
       console.log(`  FAIL ${msg}`)
       verdict.failures.push(msg)
       verdict.ok = false

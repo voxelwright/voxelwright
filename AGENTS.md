@@ -63,19 +63,31 @@ shape comes from (#262).
   `[#<issue>] <change>`.
 - The lead decides, builds or delegates, and merges to main. Builders write
   code in their own worktrees.
-- A change lands when the lead has run the changed flow and `npm run check`
-  for what it touches, and says which. A mocked provider proves orchestration
-  only, never a model integration. Say which one you ran.
+- A change lands when the lead has run the changed flow and the checks that
+  cover what it touches, naming both the command and the count:
+  - Engine changes: iterate with `npm --prefix engine run check -- --changed`,
+    then run `npm --prefix engine run check` (or the relevant named checks on
+    a GPU host) on the head you report; add `npm --prefix engine run sf` when
+    the SF realm is touched.
+  - Site, deploy, master: `npm --prefix site run check`,
+    `npm --prefix deploy test`, or `cargo test` in `master/`.
+  - Root docs/skills/hygiene gate: `npm run check -- --ci --webgl` from the
+    repository root (this covers docs, skills, hygiene, and the paused
+    `home/`/`host/` — it runs **no** engine code, so never cite it alone as
+    proof for an engine PR).
+  A mocked provider proves orchestration only, never a model integration. Say
+  which one you ran.
 - Reviews are a tool, not a gate. Run `.agents/skills/adversarial-review` when
   you expect it to find something: a change you cannot fully test, a format
   others will build on, or anything that handles real people's data.
-- GitHub's check workflows run on pull requests and pushes to main. Run
-  `npm run check -- --ci --webgl` on the Mac with the branch merged with main,
-  and put the result line in the PR.
+- GitHub's check workflows run on pull requests and pushes to main (`check.yml`:
+  root gate, `site` and `deploy` tests, `engine/core` `cargo test`, and
+  `engine` `tsc --noEmit`; no GPU drawing checks). Put the local check commands
+  and result lines (the active package's checks plus the root gate) in the PR.
 - Prefer shipping to main and fixing forward over long-lived branches. Keep
   main's checks green and a change easy to undo.
 - Tilt is optional. Use the shortest repeatable local proof.
-- For interactive local dev, run `npm run dev` (`engine/serve.mjs --studio` + Studio Bridge). Agents have the `voxelwright-game` MCP server enabled by default (`.mcp.json`, `.claude/settings.json`, `.agents/plugins/voxelwright-game/`, `.codex/config.toml`); load `.agents/skills/game-studio` and prefer `game_session_spawn`, `game_snapshot`, `game_frame`, `game_pick`, `game_camera`, `game_act`, `game_assert`, and `game_worktree_verify` over ad-hoc browser scripts.
+- For interactive local dev, run `npm run dev` (`engine/serve.mjs --studio` + Studio Bridge). Claude Code and Codex agents have the `voxelwright-game` MCP server enabled by default (`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`); `.agents/plugins/*/mcp_config.json` is what Antigravity's own app reads, not T3 Code's Antigravity ACP sessions. Under T3, Antigravity (Neon) reads `~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json` (per machine, outside the repository), configured with `node scripts/antigravity-mcp.mjs` on dedicated Voxelwright hosts (knz-omarchy, the ROG Ally) or `--guarded` on machines with other projects (the Mac); Neon reaches `voxelwright-game` and `voxelwright-audio` lazily through `call_mcp_tool`, and a session started before the file was written does not have them. Where `game_*` tools are available, load `.agents/skills/game-studio` and prefer `game_session_spawn`, `game_snapshot`, `game_frame`, `game_pick`, `game_camera`, `game_act`, `game_assert`, and `game_worktree_verify` over ad-hoc browser scripts.
 - Keep evidence short: the command, the result and the measurements that matter.
   Routine changes need no receipt archives.
 - Keep README commands current. Maintain the public guide in `guide/` alongside its source.

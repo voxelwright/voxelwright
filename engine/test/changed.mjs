@@ -18,7 +18,7 @@ export const RULES = [
   [/^(?!engine\/)/, 'outside the engine', []],
   [/^engine\/test\/(kit|all|changed|sf-suite)\.mjs$/, "the checks' own kit", EVERY],
   [/^engine\/test\/plugkit\.mjs$/, "the plugins' checks' kit (plugins/*/check.mjs, which plugged runs)", ['plugkit', 'plugins', 'swap', 'plugged']],
-  [/^engine\/test\/([a-z0-9-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
+  [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/sf\/marks\.mjs$/, "the road's marks, which the page server makes", EVERY],
@@ -31,27 +31,140 @@ export const RULES = [
   [/^engine\/studio\//, 'the in-game T3 Studio Bridge & Game-Use MCP server', ['studio']],
   [/^engine\/page\/studio\/cutaway\.ts$/, "the cutaway review cameras and contact sheet", ['types', 'maker-qa']],
   [/^engine\/page\/studio\//, 'the in-game T3 Studio client runtime & IDE', ['types', 'studio']],
+  [/^engine\/rules\//, 'world rules and NPC simulation logic', ['whole', 'ghost', 'sees', 'brings', 'tough', 'course', 'rules', 'host-timing', 'blows-swap', 'able', 'mind', 'keys', 'sculpt-cars', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city', 'sf-residents', 'social-ui', 'server-security', 'shared']],
+  [/^engine\/make\//, 'maker pipeline, cells, rules guide, and models', ['make', 'maker-qa', 'place', 'placed', 'director', 'words', 'models', 'rulewrite', 'drawn', 'drivable', 'fine', 'helper', 'kept', 'kept-car', 'plugins', 'ai-statetree', 'living-city-hybrid', 'world-living-city']],
+  [/^engine\/plugins(\.mjs|\/)/, 'plugin loader and bundled plugins', ['plugins', 'plugged', 'swap', 'workshop', 'server-security']],
+  [/^engine\/world\.mjs$/, 'world process and protocol', ['whole', 'ghost', 'sees', 'brings', 'tough', 'course', 'rules', 'realms', 'arrival', 'about', 'host-env', 'blows-swap', 'host-timing', 'plugins', 'plugged', 'swap', 'able', 'mind', 'portal', 'said', 'taken', 'moves', 'step', 'shared', 'server-security', 'sf-residents', 'world-living-city']],
+  [/^engine\/serve\.mjs$/, 'page server and websocket bridge', ['about', 'host-env', 'host-timing', 'realms', 'arrival', 'server-security', 'studio', 'telemetry', 'shared', 'plugins', 'plugged', 'swap', 'portal', 'blocks']],
+  [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
+  [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],
   [/^engine\/bay\/[^/]+\.py$/, "the Bay's bake, run outside the checks", []],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],
   [/^engine\/core\//, 'the core, under everything', EVERY],
 ]
 /** The scripts that check one part of the SF realm more closely, by what the part is called. Not part of `npm run sf`. */
-const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: 'sf-explore', heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: 'sf-life', life: 'sf-life', 'pilot-life': 'sf-life' }
-const tests = join(here, 'test'), KIT = ['all.mjs', 'changed.mjs']
+const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: 'sf-explore', heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: ['sf-life', 'sculpt-cars', 'smooth-cars', 'made-cars'], life: 'sf-life', 'pilot-life': 'sf-life' }
+
+/**
+ * Every `engine/test/*.mjs` file intentionally outside `all.mjs`, `sf-suite.mjs` and `lobby-suite.mjs`, with its kind
+ * and reason. `test/runners.test.mjs` fails if any script in `engine/test/` is missing from both the runners and this
+ * manifest, so new regression suites cannot silently become orphans.
+ */
+export const OUTSIDE_RUNNERS = {
+  // Runners
+  'all.mjs': { kind: 'runner', reason: 'engine check runner (npm --prefix engine run check)' },
+  'changed.mjs': { kind: 'runner', reason: 'changed-file to check mapper imported by runners' },
+  'sf-suite.mjs': { kind: 'runner', reason: 'SF realm suite runner (npm --prefix engine run sf)' },
+  'lobby-suite.mjs': { kind: 'runner', reason: 'lobby suite runner (npm --prefix engine run lobby)' },
+  // Helpers imported by checks
+  'ears.mjs': { kind: 'helper', reason: 'audio measurement helper imported by sound checks' },
+  'gpu-watch.mjs': { kind: 'helper', reason: 'WebGPU device-loss probe imported by SF checks' },
+  'kit.mjs': { kind: 'helper', reason: 'shared server, browser, GPU turn lease, and CLI helper' },
+  'lobby.mjs': { kind: 'helper', reason: 'WebRTC lobby wire client helper imported by lobby checks' },
+  'mind-cases.mjs': { kind: 'helper', reason: 'conversation fixtures imported by test/mind.mjs' },
+  'phone-memory.mjs': { kind: 'helper', reason: 'shared CDP memory sampler imported by SF soak checks' },
+  'phrasings.mjs': { kind: 'helper', reason: 'phrasing fixtures imported by test/words.mjs' },
+  'plugkit.mjs': { kind: 'helper', reason: 'plugin check harness imported by plugins/*/check.mjs' },
+  'providers.mjs': { kind: 'helper', reason: 'mocked model provider routes imported by test/models.mjs' },
+  'rows.mjs': { kind: 'helper', reason: 'reference board fixtures imported by test/versus.mjs' },
+  'sf-towers.mjs': { kind: 'helper', reason: 'SF tower projection helper imported by SF sign checks' },
+  'soak-faults.mjs': { kind: 'helper', reason: 'shared soak anomaly fault gate imported by drive-soak, chaos-soak, and sleep-watch' },
+  'webkit.mjs': { kind: 'helper', reason: 'macOS WebKit host wrapper imported by test/webkit-footprint.mjs' },
+  // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)
+  'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
+  'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
+  'sf-boards.mjs': { kind: 'sf-closer', reason: 'closer SF billboards and banner plane check (needs dist-sf)' },
+  'sf-connect.mjs': { kind: 'sf-closer', reason: 'closer SF visitor AI connection check (needs dist-sf)' },
+  'sf-device-loss.mjs': { kind: 'sf-closer', reason: 'repeated SF boot stress check for WebGPU device loss (needs dist-sf)' },
+  'sf-lost.mjs': { kind: 'sf-closer', reason: 'closer SF GPU device-loss modal dialog check (needs dist-sf)' },
+  'sf-drive-touch.mjs': { kind: 'sf-closer', reason: 'closer SF touch driving schemes check (needs dist-sf)' },
+  'sf-eggs.mjs': { kind: 'sf-closer', reason: 'closer SF easter eggs check (needs dist-sf)' },
+  'sf-entry.mjs': { kind: 'sf-closer', reason: 'closer SF 3D map picker and optical dive check (needs dist-sf)' },
+  'sf-explore.mjs': { kind: 'sf-closer', reason: 'closer SF explore entry/return check (needs dist-sf)' },
+  'sf-hud.mjs': { kind: 'sf-closer', reason: 'closer SF HUD layout and safe-area check across 3 viewports (needs dist-sf, exclusive GPU)' },
+  'sf-leaving.mjs': { kind: 'sf-closer', reason: 'closer SF external logo leaving card check (needs dist-sf)' },
+  'sf-life.mjs': { kind: 'sf-closer', reason: 'closer SF street life check (needs dist-sf)' },
+  'sf-live.mjs': { kind: 'sf-closer', reason: 'post-deploy live check against voxelwright.world (needs network/live deploy)' },
+  'sf-lockers.mjs': { kind: 'sf-closer', reason: 'closer SF egg lockers check (needs dist-sf)' },
+  'sf-logos.mjs': { kind: 'sf-closer', reason: 'closer SF skyline logo readability check (needs dist-sf)' },
+  'sf-make.mjs': { kind: 'sf-closer', reason: 'closer SF in-page making check (needs dist-sf)' },
+  'sf-map.mjs': { kind: 'sf-closer', reason: 'closer SF 3D minimap and GPS navigation check (needs dist-sf)' },
+  'sf-modes.mjs': { kind: 'sf-closer', reason: 'closer SF sky modes check (needs dist-sf)' },
+  'sf-neighborhood.mjs': { kind: 'sf-closer', reason: 'closer SF neighborhood character check (needs dist-sf)' },
+  'sf-phone.mjs': { kind: 'sf-closer', reason: 'macOS Safari/WebKit phone check (macOS-only, needs dist-sf)' },
+  'sf-robotaxi.mjs': { kind: 'sf-closer', reason: 'closer SF robotaxi fleet and charging station check (needs dist-sf)' },
+  'sf-sky.mjs': { kind: 'sf-closer', reason: 'closer SF settings gear and sky panel check (needs dist-sf)' },
+  'sf-type.mjs': { kind: 'sf-closer', reason: 'closer SF typeface rendering check (needs dist-sf)' },
+  'sf-window-fx.mjs': { kind: 'sf-closer', reason: 'closer SF drone window effects check (needs dist-sf)' },
+  'shared-sf.mjs': { kind: 'sf-closer', reason: 'closer shared-world SF server check (needs dist-sf)' },
+  'shared-sf-slow.mjs': { kind: 'sf-closer', reason: 'closer slow-host shared-world SF check (needs dist-sf)' },
+  'youtube-skyline.mjs': { kind: 'sf-closer', reason: 'closer SF skyscraper YouTube player check (needs dist-sf)' },
+  // Standalone GPU / static-player checks (run directly on a GPU host)
+  'avbd-rubble.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU compute check for avbd-rubble.ts' },
+  'combat-tools.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU combat/sports pass check' },
+  'dynamic-shadows.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for dynamic-shadows.ts' },
+  'froxel-fog.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for froxel-fog.ts' },
+  'gi.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for gi.ts' },
+  'gpu-particles.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for gpu-particles.ts' },
+  'gtao.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for gtao.ts' },
+  'hitch-fixes-page.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU hitch regression check' },
+  'landing.mjs': { kind: 'gpu-standalone', reason: 'standalone landing player check (needs npm run player build)' },
+  'lights-cluster.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for lights-cluster.ts' },
+  'lights-cluster-live.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for dual-backend lights.ts' },
+  'player.mjs': { kind: 'gpu-standalone', reason: 'standalone static player check (needs npm run player build)' },
+  'restir.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for restir.ts' },
+  'sky-lut.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for sky-lut.ts' },
+  'stunts.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU driving stunt & combo check' },
+  'sun-compute.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check & A/B benchmark for sun-compute.ts' },
+  'taa.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for taa.ts' },
+  'volumetric-clouds.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for volumetric-clouds.ts' },
+  'water-layers.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU multi-layer water brick check' },
+  // Tools, benchmarks, visual capture and model-backed scripts (not pass/fail suite checks)
+  'bench.mjs': { kind: 'tool', reason: 'GPU frame-time benchmark (requires exclusive GPU)' },
+  'clip.mjs': { kind: 'tool', reason: 'real-time video capture tool for visual inspection' },
+  'core-time.mjs': { kind: 'tool', reason: 'wasm sector-generation benchmark' },
+  'crash-perf.mjs': { kind: 'tool', reason: 'crash physics benchmark' },
+  'door-join.mjs': { kind: 'tool', reason: 'join-payload byte measurement tool' },
+  'far-edits.mjs': { kind: 'tool', reason: 'manual screenshot capture tool for far edits' },
+  'finer.mjs': { kind: 'tool', reason: 'experimental fine-voxel capture tool (not a check)' },
+  'lineup.mjs': { kind: 'tool', reason: 'character visual lineup screenshot tool' },
+  'listen.mjs': { kind: 'tool', reason: 'audio and video clip recorder' },
+  'look.mjs': { kind: 'tool', reason: 'ad-hoc camera screenshot tool' },
+  'paired.mjs': { kind: 'tool', reason: 'paired A/B GPU march benchmark' },
+  'quickstart.mjs': { kind: 'tool', reason: 'external smoke check against an already-running quickstart server' },
+  'quiet.mjs': { kind: 'tool', reason: 'GPU contention measurement tool' },
+  'read.mjs': { kind: 'tool', reason: 'report log viewer CLI' },
+  'realm.mjs': { kind: 'tool', reason: 'live model-backed ask-bar capture tool (calls external LLM)' },
+  'replay-session.mjs': { kind: 'tool', reason: 'session report replayer and memory profiler' },
+  'shot.mjs': { kind: 'tool', reason: 'screenshot tool against a running shared world' },
+  'sitting.mjs': { kind: 'tool', reason: 'long interactive playtest frame-time recorder' },
+  'versus.mjs': { kind: 'tool', reason: 'manual visual reference comparison tool' },
+  'wait.mjs': { kind: 'tool', reason: 'film recorder for making-wait UX' },
+  'wish.mjs': { kind: 'tool', reason: 'live model-backed ask-bar capture tool (calls external LLM)' },
+  'words-base.mjs': { kind: 'tool', reason: 'baseline phrasing snapshot generator' },
+}
+
+const tests = join(here, 'test'), KIT = ['all.mjs', 'changed.mjs', 'sf-suite.mjs', 'lobby-suite.mjs']
 /** The scripts directly under test/ whose text names `what`, the runners and this map aside. */
-const naming = (what, but = '') => readdirSync(tests).filter((f) => f.endsWith('.mjs') && f !== but && !KIT.includes(f) && readFileSync(join(tests, f), 'utf8').includes(what))
+const naming = (what, but = '') => {
+  const needles = Array.isArray(what) ? what : [what]
+  return readdirSync(tests).filter((f) => f.endsWith('.mjs') && f !== but && !KIT.includes(f) && needles.some((n) => readFileSync(join(tests, f), 'utf8').includes(n)))
+}
 /** A script under test/: the check it is; and if other scripts there import it (a helper), their checks too. */
 const script = (name, seen = new Set()) => {
   if (seen.has(name)) return []
   seen.add(name)
-  return [name, ...naming(`'./${name}.mjs'`, `${name}.mjs`).flatMap((f) => script(f.slice(0, -4), seen))]
+  return [name, ...naming([`'./${name}.mjs'`, `"./${name}.mjs"`], `${name}.mjs`).flatMap((f) => script(f.slice(0, -4), seen))]
 }
 /** A file under test/ that is not a script there (made-cars/hatchback.json, mind-kept.json): the checks of the scripts that name it; everything if none does. */
 const readers = (path) => { const by = naming(path); return by.length ? [...new Set(by.flatMap((f) => script(f.slice(0, -4))))] : EVERY }
 
 /** The files changed against `base`, committed or not, from the repo's root; null where git cannot say. */
 export function changedFiles(base = 'origin/main') {
+  if (typeof process.env.ENGINE_CHANGED_FILES === 'string') {
+    return process.env.ENGINE_CHANGED_FILES.split('\n').map((s) => s.trim()).filter(Boolean).sort()
+  }
   // (Paths as they are, not quoted where they are not ASCII.)
   const git = (...a) => spawnSync('git', ['-c', 'core.quotePath=false', ...a], { cwd: here, encoding: 'utf8' })
   const root = git('rev-parse', '--show-toplevel').stdout.trim()

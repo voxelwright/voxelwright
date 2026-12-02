@@ -6,12 +6,190 @@
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { about } from '../about.mjs'
 import { arg, chrome, serve, still } from './kit.mjs'
 
 const out = arg('out', '')
 if (out) mkdirSync(out, { recursive: true })
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+// ── Unit checks for about.mjs (#400 items 2, 3, 5, 6, 7, 8 & #410 item 18) ──
+{
+  // Helper: flat floor at y = 0 (standing feet at y = 1) with an optional solid predicate.
+  const makeWorld = (solid = () => false, extra = {}) => {
+    const folk = new Map()
+    const heard = []
+    const kind = (x, y, z) => {
+      const rx = Math.round(x), ry = Math.round(y), rz = Math.round(z)
+      if (solid(rx, ry, rz)) return 1
+      return ry <= 0 ? 1 : 0
+    }
+    const footing = (x, y, z) => {
+      const rx = Math.round(x), ry = Math.round(y), rz = Math.round(z)
+      for (let dy = 2; dy >= -2; dy--) {
+        const f = ry + dy
+        if (kind(rx, f - 1, rz) && !kind(rx, f, rz) && !kind(rx, f + 1, rz) && !kind(rx, f + 17, rz)) {
+          let ok = true
+          for (let k = 0; k < 18 && ok; k++) if (kind(rx, f + k, rz)) ok = false
+          if (ok) return f
+        }
+      }
+      return null
+    }
+    const ab = about({
+      folk, footing, kind, tall: 18, pace: 15,
+      say: () => 'wall in the way',
+      hear: (rule, ev, e) => heard.push({ rule, ev, e }),
+      ...extra,
+    })
+    return { folk, heard, kind, footing, ab }
+  }
+
+  // 1. #400 item 5: 1-cell-thick wall must not be stepped through (stride <= 1).
+  {
+    const { folk, ab } = makeWorld((x, y) => x === 10 && y >= 1 && y <= 25)
+    const p = { by: 'a', name: 'A', at: [9.2, 1, 0], yaw: 0, goal: [20, 0], stopped: '', down: 0 }
+    folk.set('a', p)
+    ab.step(p, 1000, 1, 0.1)
+    check(p.at[0] < 10, `1-cell wall blocks ordinary walk step (x=${p.at[0].toFixed(2)})`)
+  }
+
+  // 2. #400 item 2: WASM nav path refused by live stand() falls back to JS way() / noWay after 2 refusals.
+  {
+    const mem = new WebAssembly.Memory({ initial: 1 })
+    let wasmCalls = 0
+    const core = {
+      memory: mem,
+      nav_path_ptr: () => 0,
+      nav_path_len: () => 2,
+      nav_find_path: () => {
+        wasmCalls++
+        const f32 = new Float32Array(mem.buffer, 0, 8)
+        f32.set([5, 1, 0, 0, 15, 1, 0, 0])
+        return 2
+      },
+    }
+    // Completely sealed wall at x = 6 surrounding goal at [15, 0]
+    const { folk, ab } = makeWorld((x, y) => x === 6 && y >= 1 && y <= 40, { core })
+    const p = { by: 'a', name: 'A', at: [4.8, 1, 0], yaw: 0, goal: [15, 0], stopped: '', down: 0 }
+    folk.set('a', p)
+    for (let t = 1; t <= 12 && p.goal; t++) ab.step(p, 1000 + t * 100, t, 0.1)
+    check(!p.goal && !!p.noWay && wasmCalls <= 3, `refused WASM nav path falls back to JS way()/noWay instead of looping (goal=${p.goal}, wasmCalls=${wasmCalls})`)
+  }
+
+  // 3. #400 item 3: wasmWay allows gradual MOVE_WALK (0) climb > HANDS+1, rejects MOVE_VAULT (1) > HANDS+1.
+  {
+    const mem = new WebAssembly.Memory({ initial: 1 })
+    let kindOut = 0
+    const core = {
+      memory: mem,
+      feet_at: (x) => (x === 60 ? 26 : 1),
+      nav_path_ptr: () => 0,
+      nav_path_len: () => 2,
+      nav_find_path: () => {
+        const f32 = new Float32Array(mem.buffer, 0, 8)
+        f32.set([5, 1, 0, 0, 60, 26, 0, kindOut])
+        return 2
+      },
+    }
+    // Wall at x = 6 triggers path search; slope at [60, 0] stands at y = 26.
+    const { folk, ab } = makeWorld((x, y) => (x === 6 && y >= 1 && y <= 40) || (x === 60 && y <= 25), { core })
+    const p1 = { by: 'a', name: 'A', at: [5, 1, 0], yaw: 0, goal: [60, 0], stopped: '', down: 0 }
+    folk.set('a', p1)
+    kindOut = 0
+    ab.step(p1, 1000, 1, 0.1)
+    const walkAccepted = !!p1.path && ab.stats.wasmWays === 1
+    const p2 = { by: 'b', name: 'B', at: [5, 1, 20], yaw: 0, goal: [60, 20], stopped: '', down: 0 }
+    folk.set('b', p2)
+    kindOut = 1
+    ab.step(p2, 1100, 2, 0.1)
+    const vaultRejected = ab.stats.wasmWays === 1
+    check(walkAccepted && vaultRejected, `wasmWay accepts MOVE_WALK slope rise > HANDS+1 and rejects MOVE_VAULT rise > HANDS+1 (walk=${walkAccepted}, vaultRejected=${vaultRejected})`)
+  }
+
+  // 4. #400 item 6 & 8: prepareTick sets CROWD_FLAG_IGNORE_WORLD for MOVE_VAULT waypoints; RVO branch cannot jump through 1-cell wall.
+  {
+    const mem = new WebAssembly.Memory({ initial: 2 })
+    const cap = 8
+    const flagsSeen = []
+    const core = {
+      memory: mem,
+      crowd_capacity: () => cap,
+      crowd_agents_ptr: () => 256,
+      crowd_step: (total) => {
+        const soa = new Float32Array(mem.buffer, 256, cap * 10)
+        flagsSeen.length = 0
+        for (let i = 0; i < total; i++) {
+          flagsSeen.push(soa[9 * cap + i])
+          // Propose a 4-cell jump across the wall at x = 12 for actor 0.
+          soa[0 * cap + i] += 4
+          soa[3 * cap + i] = 40
+        }
+      },
+    }
+    const { folk, ab } = makeWorld((x, y) => x === 12 && y >= 1 && y <= 25, { core })
+    const wpVault = [25, 0]; wpVault.move = 1
+    const a = { by: 'a', name: 'A', at: [10, 1, 0], yaw: 0, goal: [25, 0], path: [wpVault], stopped: '', down: 0, pace: 40 }
+    const b = { by: 'b', name: 'B', at: [10, 1, 20], yaw: 0, goal: [25, 20], stopped: '', down: 0, pace: 40 }
+    folk.set('a', a); folk.set('b', b)
+    ab.step(a, 1000, 1, 0.1)
+    check(flagsSeen[0] === 4 && flagsSeen[1] === 0, `prepareTick sets CROWD_FLAG_IGNORE_WORLD on vault waypoint only (flags=${JSON.stringify(flagsSeen)})`)
+    check(a.at[0] < 12, `RVO plan marching rejects 4-cell jump across 1-cell wall (x=${a.at[0].toFixed(2)})`)
+  }
+
+  // 5. #400 item 7: p.noWay uses sim clock, not wall clock.
+  {
+    let sim = 10_000
+    const { folk, ab } = makeWorld((x, y) => x === 6 && y >= 1 && y <= 40, { clock: () => sim })
+    const p = { by: 'a', name: 'A', at: [5, 1, 0], yaw: 0, goal: [15, 0], stopped: '', down: 0 }
+    folk.set('a', p)
+    ab.step(p, 1000, 1, 0.1)
+    check(!!p.noWay && p.noWay.until === sim + 3000, `p.noWay deadline is on sim clock (${p.noWay?.until})`)
+    // Wall clock jumps +20s, sim clock advances only +500ms -> noWay still holds without running JS way() again.
+    const waysBefore = ab.stats.none
+    p.goal = [15, 0]; sim += 500
+    ab.step(p, 21_000, 2, 0.1)
+    check(!p.goal && ab.stats.none === waysBefore, `p.noWay still active on sim clock when wall clock jumped`)
+  }
+
+  // 6. #400 item 8 & #410 item 18: pace 0 returns false, riding returns false, leap landing checks carved floor, nearness checks height.
+  {
+    let carved = false
+    const { folk, heard, ab } = makeWorld((x, y, z) => false, {})
+    const pZero = { by: 'z', name: 'Zero', at: [0, 1, 0], yaw: 0, goal: [20, 0], pace: 0, stopped: '', down: 0 }
+    const pRide = { by: 'r', name: 'Rider', at: [0, 1, 10], yaw: 0, goal: [20, 10], riding: 'kart-1', stopped: '', down: 0 }
+    folk.set('z', pZero); folk.set('r', pRide)
+    check(ab.step(pZero, 1000, 1, 0.1) === false, 'pace: 0 actor returns false instead of broadcasting at 10 Hz')
+    check(ab.step(pRide, 1000, 1, 0.1) === false && pRide.at[0] === 0, 'riding actor is skipped by about.step')
+
+    // Leap landing onto carved floor triggers falls.
+    const folk2 = new Map()
+    const ab2 = about({
+      folk: folk2,
+      footing: () => null,
+      kind: (x, y) => (carved && Math.round(x) === 10 && Math.round(y) === 0 ? 0 : Math.round(y) <= -20 ? 1 : Math.round(y) <= 0 ? 1 : 0),
+      tall: 18, pace: 15, say: () => '', hear: () => {},
+    })
+    const jumper = { by: 'j', name: 'Jumper', at: [0, 1, 0], yaw: 0, goal: [10, 0], leap: { from: [0, 1, 0], to: [10, 1, 0], t: 0.25, long: 0.3, high: 4 }, aloft: true, stopped: '', down: 0 }
+    folk2.set('j', jumper)
+    carved = true
+    ab2.step(jumper, 1000, 1, 0.1)
+    check(!jumper.leap && !!jumper.falls && jumper.aloft === true, `leap landing on carved floor starts falling instead of floating (falls=${JSON.stringify(jumper.falls)})`)
+
+    // Actor reach checks 3D height (flyer 100 cells overhead is not near).
+    const nearW = makeWorld()
+    const actor = { by: 'r1/guard', short: 'guard', rule: 'r1', name: 'Guard', at: [0, 1, 0], reach: 30 }
+    const flyer = { by: 'page1', name: 'Flyer', at: [0, 100, 0] }
+    nearW.folk.set(actor.by, actor); nearW.folk.set(flyer.by, flyer)
+    nearW.ab.nearness()
+    check(nearW.heard.length === 0, `actor reach ignores player 100 cells overhead (heard=${nearW.heard.length})`)
+    flyer.at = [0, 5, 0]
+    nearW.ab.nearness()
+    check(nearW.heard.length === 1 && nearW.heard[0].e.actor === 'guard', `actor reach fires when player is at same height (heard=${nearW.heard.length})`)
+  }
+}
+
 const file = join(mkdtempSync(join(tmpdir(), 'engine-about-')), 'world.log')
 let server = await serve('/dev/null', ['--world', file])
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))

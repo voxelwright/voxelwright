@@ -36,12 +36,12 @@ that borrows `INSTANCE` panics again (std's `RefCell::borrow_mut` panics when th
 [../sources.md](../sources.md)). **After any trap, the instance is poisoned. Replace it, and rebuild its state
 from the source of truth.** Catching the error and calling again is never a recovery.
 
-What the code does today (at `f6c6b401`):
+What the code does today (at `f6c6b401`, the mover and maker rows as of #398):
 
 | Where | On a failed call | Gap |
 |---|---|---|
-| `worker.ts` (sector maker) | `catch` posts `{ failed }`; `world.ts` `hire` backs off that column, terminates the worker and hires a new one | none known: the instance is replaced |
-| `mover.ts` (bodies) | `catch` posts `{ failed }`; `main.ts` notes it and calls `loseMover` only if 2 s passed since the last replacement (`moverFailedAt`) | a mover that traps within 2 s of being hired is kept, poisoned, until a failure after the window; meanwhile nothing moves and only `report.notes` says why |
+| `worker.ts` (sector maker) | `catch` posts `{ failed }`; `world.ts` `hire` backs off that column, terminates the worker and hires a new one. A maker lost to `onerror` or the stall watchdog holds off its columns the same way, and makers lost to `onerror` one after another wait 0, 1, 2, 4 ... 30 s to be hired (`worker-recovery.ts`) | none known: the instance is replaced |
+| `mover.ts` (bodies) | `catch` posts `{ failed }` (with `spawned: 0`, `figure: 0` or `ragdoll: 0` for a birth, so its waiter is answered), then the worker marks itself dead and calls `close()`; `main.ts` answers the birth's waiter and calls `loseMover` on every failure, which hires the next at once and, while none takes a clean step, 1, 2, 4 ... 30 s later, as `loseShadow` does | asks posted while no mover is hired are dropped (the next is told the world again by `moverLost`); during a wait above 0, waiters for a cleave, a ragdoll or a spawn and the pieces in flight stay as they are until the next is hired |
 | `mover.ts` `onmessage` | `queue.then(() => handle(...)).catch(() => {})` | an error thrown outside `handle`'s own `try` is dropped |
 | `world.mjs` (multiplayer host) | `fail` sets `stopped` and rethrows; `serve.mjs` logs "the world stopped" on the thread's `error` | stopping is deliberate (better than running on a poisoned core), but questions already sent to the thread are never answered and the realm never counts as idle, so it answers 503 until the server restarts (#398) |
 
@@ -65,8 +65,11 @@ What the code does today (at `f6c6b401`):
 
 ## Worker messages
 
-- A message type with variants is a discriminated union (SKILL rule 12). `Ask` in `mover.ts` is the counter
-  example: about 30 optional fields, dispatch by a `?:` chain whose order decides which of two set fields wins.
+- A message type with variants is a discriminated union (SKILL rule 12). `Ask` in `mover.ts` is still one bag of
+  about 30 optional fields (`AskFields`), but since #398 the type lets through at most one primary (`blast`,
+  `release`, `cleave`, `combat`, `ball`, `spawn`, `figure`, `ragdoll`, `tick`), and `handle` does every order, fire
+  and edit first and then the one primary, so nothing is dropped by a `?:` chain or an early return. A tagged union
+  would also make `handle` exhaustive; that change touches every sender.
 - `postMessage` data is `unknown` on arrival. The receiving side either owns the type (same module imported on
   both sides) or checks it.
 - A worker that dies of out-of-memory says nothing; `main.ts` pings the mover and treats `moverPatience` (10 s)

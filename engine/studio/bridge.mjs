@@ -82,8 +82,28 @@ export function buildRegressionTestSource({ slug, title, bookmark, assert: asser
   const hour = Number.isFinite(Number(bookmark?.hour)) && bookmark?.hour !== null ? Number(bookmark.hour) : null
   const weather = typeof bookmark?.weather === 'string' && /^[a-z]+$/.test(bookmark.weather) ? bookmark.weather : null
   const maxFrameMs = Number.isFinite(Number(assertSpec.maxFrameMs)) ? Number(assertSpec.maxFrameMs) : 33
-  // Numbers and a lowercase word only, so the address is written plainly (commas and all) and nothing else gets in.
-  const query = [`fly=0`, `at=${at.join(',')}`, `look=${look.join(',')}`, ...(hour !== null ? [`hour=${hour}`] : []), ...(weather ? [`weather=${weather}`] : [])].join('&')
+  // Derive route pathname and safe realm/bay params from the bookmark's own reproUrl / realm (#391).
+  let pathname = '/city'
+  const extraParams = []
+  let sawRealm = false
+  if (typeof bookmark?.reproUrl === 'string' && bookmark.reproUrl) {
+    try {
+      const u = new URL(bookmark.reproUrl)
+      if (/^\/[a-zA-Z0-9_./-]*$/.test(u.pathname) && !u.pathname.includes('..')) pathname = u.pathname
+      for (const key of ['realm', 'bay']) {
+        const val = u.searchParams.get(key)
+        if (val && /^[a-zA-Z0-9_-]{1,64}$/.test(val)) {
+          extraParams.push(`${key}=${val}`)
+          if (key === 'realm') sawRealm = true
+        }
+      }
+    } catch { /* ignore malformed reproUrl */ }
+  }
+  if (!sawRealm && typeof bookmark?.realm === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(bookmark.realm)) {
+    extraParams.push(`realm=${bookmark.realm}`)
+  }
+  // Numbers and safe lowercase/slug words only, so the address is written plainly (commas and all) and nothing else gets in.
+  const query = [`fly=0`, `at=${at.join(',')}`, `look=${look.join(',')}`, ...(hour !== null ? [`hour=${hour}`] : []), ...(weather ? [`weather=${weather}`] : []), ...extraParams].join('&')
   const name = String(title || slug).replace(/[\r\n]+/g, ' ').slice(0, 120)
   return `// Auto-generated regression check from Voxelwright Studio (#98): ${name}
 // It must fail before the fix and pass on the fix branch:
@@ -94,7 +114,7 @@ import { join } from 'node:path'
 import { arg, realmShot, start, still, timed } from './kit.mjs'
 
 const SLUG = ${JSON.stringify(slug)}
-const ROUTE = ${JSON.stringify(`/city?${query}`)}
+const ROUTE = ${JSON.stringify(`${pathname}?${query}`)}
 const MAX_FRAME_MS = ${maxFrameMs}
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'studio', 'regressions'))
 
@@ -182,9 +202,44 @@ export async function createStudioBridge({
     res.end(JSON.stringify(data))
   }
 
+  // Bridge-lifetime worktree-scoped tokens for `GET /studio/api/worktree/core.wasm` so `engine.recore(url)`
+  // (page, sector makers, shadow worker, and any worker re-hired later in the session) can fetch the built wasm
+  // without putting X-Studio-Secret in URLs and without 401 expiry causing silent core reverts (#391).
+  const WASM_TOKENS_MAX = 32
+  const wasmTokens = new Map() // token -> worktree (resolved path)
+  const issueWasmToken = (worktreePath) => {
+    const abs = resolve(worktreePath)
+    for (const [tok, wt] of wasmTokens) {
+      if (wt === abs) {
+        // Refresh LRU order and reuse stable token for this worktree while bridge stays up.
+        wasmTokens.delete(tok)
+        wasmTokens.set(tok, abs)
+        return tok
+      }
+    }
+    const token = randomBytes(18).toString('base64url')
+    wasmTokens.set(token, abs)
+    while (wasmTokens.size > WASM_TOKENS_MAX) {
+      const oldest = wasmTokens.keys().next().value
+      if (oldest !== undefined) wasmTokens.delete(oldest)
+      else break
+    }
+    return token
+  }
+  const hasValidWasmToken = (url) => {
+    const tok = url.searchParams.get('token')
+    const wt = url.searchParams.get('worktree')
+    if (!tok || !wt) return false
+    const allowed = wasmTokens.get(tok)
+    if (!allowed) return false
+    return allowed === resolve(wt)
+  }
+
   const authorized = (req, url) => {
     const presented = req.headers['x-studio-secret'] ?? url.searchParams.get('secret') ?? ''
-    return safeEqual(String(presented), secret)
+    if (safeEqual(String(presented), secret)) return true
+    if (req.method === 'GET' && url.pathname === '/studio/api/worktree/core.wasm' && hasValidWasmToken(url)) return true
+    return false
   }
 
   const server = createServer(async (req, res) => {
@@ -562,7 +617,7 @@ export async function createStudioBridge({
 
   const actualPort = server.address().port
   const url = `http://127.0.0.1:${actualPort}`
-  hub.setBridgeInfo({ bridgeUrl: url, secret })
+  hub.setBridgeInfo({ bridgeUrl: url, secret, issueWasmToken })
 
   await t3.load()
   if (autoConnectT3 && t3.list().length === 0) {
@@ -583,6 +638,7 @@ export async function createStudioBridge({
   const link = `${gameUrl.replace(/\/$/, '')}/city?studio=1&fly=0#studio=${encodeURIComponent(url)}&secret=${encodeURIComponent(secret)}`
 
   const close = async () => {
+    wasmTokens.clear()
     for (const ws of [...uiSockets]) ws.close(1001, 'shutdown')
     uiSockets.clear()
     await hub.closeAll()
@@ -593,7 +649,7 @@ export async function createStudioBridge({
     await new Promise((res) => { server.closeAllConnections?.(); server.close(res) })
   }
 
-  return { url, port: actualPort, secret, link, t3, hub, mcp, server, close }
+  return { url, port: actualPort, secret, link, t3, hub, mcp, server, issueWasmToken, close }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -77,7 +77,10 @@ seconds and kilograms.
 - **Who owns what.** `Body::new` (and again `carve::rebuild_physics`) owns mass, centre of mass, inverse inertia
   in the body's own axes and contact points; `Body::turn_resist` turns it into the world frame each use.
   `support.rs` decides what falls; `Bodies::take` and `shatter` turn cells into bodies; `Bodies::rest` turns them
-  back into cells; `settle_islands` sleeps islands from `recent_contacts`; `wake_in_aabb` wakes them after edits.
+  back into cells. `bodies/sleep.rs` owns who is held and who may sleep (#370): `holds` finds what holds each
+  body from a step's touches, `settle` puts down, sleeps (by island, from `recent_contacts` and joints) or lets
+  go as dust, `rouse`, `wake_in_aabb`, `lets_go`, `take_out` and `ground_came` are every wake, and
+  `asleep_unsupported` checks it.
   Budgets: `max_bodies` by tier (`set_budget`), `DEBRIS` (by tier in `debris_small_limit`), `MOST`,
   `CRASH_LUMPS`, `WHOLE`, `OLD`.
 - **Who is believed.** In a shared world `engine/world.mjs` runs the one core everyone sees; pages apply its
@@ -181,18 +184,24 @@ seconds and kilograms.
     collisions where an object may appear to hit an invisible wall" (Catto 2013). *Does not apply:* slow
     debris; projectiles, which march swept rays and spheres (`dda_ray_ex`, `swept_sphere_dda`). *Check:* speed × `STEP` against the thinnest wall it can meet.
 
-12. **Sleep and wake whole islands, and every edit wakes what it touches.** Box2D: "Sleeping must be done per
-    island, not per body." `settle_islands` does, from `recent_contacts` (`CONTACT_TTL`) and joints. Any path
-    that removes world cells must call `wake_in_aabb` around them (`change` does, padding by 2 cells). *Broken:*
-    a body asleep over a carved floor hangs in the air; one woken alone sinks into its neighbours. *Does not
-    apply:* non-persistent bodies, which become cells (`rest`) instead of sleeping. *Check:* grep every caller
-    of `change` and `Ground::push` in a new path for a `wake_in_aabb` over the edited box. Who is held and who
-    may sleep has no single owner yet (`Live::drowse`, `still` in `step`, `settle_islands` and the wake paths
-    each hold part of it): #370 gives it one, and its bar is the tests marked `#[ignore = "#370: …"]` in
-    `bodies/contacts.rs`. Until then a body at rest on a parked car becomes cells on it, touching parked cars
-    never sleep, and a body on a joint never sleeps. A lump's touch on a body that does not live is footing
-    for neither and resets neither's `apart`: the body is held up only by the world and big bodies, and the lump
-    is put down only once what is under it is the world.
+12. **Nothing sleeps without support, anything that loses its support wakes, and one file decides both.** Box2D:
+    "Sleeping must be done per island, not per body." `bodies/sleep.rs` owns it (#370). A body is held by the
+    world under it, a held body under it, or a joint at rest; what holds it is found afresh from each step's
+    touches (`holds`), never carried over, and `settle` sleeps an island only when every member is held and
+    quiet. A loose piece is put down as cells only where it lies on the world and neither on nor against anything
+    that may move off (`lies`), so never on a car, a crate, a raft or a ghost, nor leaning on one from the side. *Broken:* each of these was a body asleep in the
+    air or cells hung where a roof had been, and patching them one path at a time (#354) closed one case and
+    opened the next: a counter filled while something was under a body (`still`, `quiet`, `apart`) is stale the
+    step after it goes. *Spot:* a new `.asleep =` write, a removal from `self.list`, or a rest rule outside
+    `sleep.rs` (wake with `rouse`, remove with `take_out`); a new way of standing on something (a foot, a hover)
+    that `holds` does not read; a path that edits world cells without `change` or `wake_in_aabb` over the box; a
+    body pulled out of the solver (`take_held`) or moved with `rouse` alone and no `lets_go`; a kept place that
+    `recentre_on` does not move.
+    *Does not apply:* a living thing that flies and is in the air (`Live::holds_itself_up`), which sleeps where
+    it hangs. Nothing afloat sleeps. *Check:* `Bodies::asleep_unsupported` reads 0 (every test in
+    `bodies/contacts.rs` and `bodies/sleeping.rs` asks after its steps, and the soaks file it as the
+    `asleep_unsupported` anomaly, which fails them: `engine/test/soak-faults.mjs`). It looks at where sleepers are
+    and shares nothing with the rule; what it cannot tell of it counts apart (`unjudged`).
 
 13. **Solvers that share bodies must not fight.** Contacts, then joints, then integration, then the joints' own
     position pass: a joint can pull a body into the world after contacts were solved, and nothing pushes back
@@ -218,7 +227,7 @@ seconds and kilograms.
 
 16. **Every debris path has a budget, a lifetime and a way out.** `max_bodies` by tier, `DEBRIS` small ones by tier,
     `CRASH_LUMPS` per crush, `WHOLE` below which nothing breaks, `OLD` after which a body is put down,
-    `rest_budget` per 60 Hz queue slice, `retire_oldest_debris_but` (never a body the same call or cut made: past a phone's cap
+    `rest_budget` per 60 Hz queue slice, `retire_oldest_debris_but` (never a sleeper, #424, nor a body the same call or cut made: past a phone's cap
     `take` retired the piece it had just made, #332). *Broken:* a new path that skips the budget owner wins on a
     desktop and kills the phone tab (#255). *Spot:* `self.list.push` outside `take`, `shatter`, carve and
     spawn. *Does not apply:* living things, which do not spend the debris budget.

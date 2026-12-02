@@ -17,6 +17,42 @@ const PLASTER: u16 = 9;
 
 const OPEN_REACH: usize = 3;
 const LEAST_FACING: f64 = 0.0;
+/// Maximum fine-voxel cell count allowed across FFI entrypoints (16M cells).
+pub const MAX_FINE_CELLS: usize = 16_777_216;
+/// Maximum smooth-normal kernel reach allowed across FFI entrypoints.
+pub const MAX_REACH: usize = 16;
+
+#[inline]
+fn checked_volume(w: usize, h: usize, d: usize) -> Option<usize> {
+    let n = w.checked_mul(h)?.checked_mul(d)?;
+    (n <= MAX_FINE_CELLS).then_some(n)
+}
+
+#[inline]
+fn checked_sculpt_dims(len: f64, height: f64, width: f64, per: f64) -> Option<(usize, usize, usize, usize)> {
+    if !(len.is_finite() && height.is_finite() && width.is_finite() && per.is_finite()
+        && len > 0.0 && height > 0.0 && width > 0.0 && per > 0.0)
+    {
+        return None;
+    }
+    let s_scale = per * 10.0;
+    let wf = (len * s_scale).ceil();
+    let hf = (height * s_scale).ceil();
+    let df = (width * s_scale).ceil();
+    if !(wf.is_finite() && hf.is_finite() && df.is_finite())
+        || wf > MAX_FINE_CELLS as f64
+        || hf > MAX_FINE_CELLS as f64
+        || df > MAX_FINE_CELLS as f64
+    {
+        return None;
+    }
+    let (w, h, d) = (wf as usize, hf as usize, df as usize);
+    if w == 0 || h == 0 || d == 0 {
+        return None;
+    }
+    let n = checked_volume(w, h, d)?;
+    Some((w, h, d, n))
+}
 
 #[inline]
 fn js_round(x: f64) -> f64 {
@@ -273,6 +309,9 @@ fn unrun_raw_into(raw: &[u8], palette: &[Kind], n: usize, cells: &mut Vec<Kind>)
 /// Decodes base64 LEB128 runs in `buf.bytes` with `buf.palette` into `buf.cells[..n]`.
 /// Returns filled cell count on success, or -1 on invalid input.
 pub fn unrun_b64(buf: &mut FineBuf, n: usize) -> i32 {
+    if n > MAX_FINE_CELLS {
+        return -1;
+    }
     let FineBuf { bytes, raw_bytes, palette, cells, filled, .. } = buf;
     if !decode_base64(bytes, raw_bytes) {
         return -1;
@@ -352,9 +391,13 @@ fn count_nonzero(cells: &[Kind]) -> usize {
             let batch = left.min(32768);
             let mut acc = zero;
             for _ in 0..batch {
-                // SAFETY: `ptr` is within `cells` for `batch * 8` elements.
-                let v = unsafe { v128_load(ptr as *const v128) };
-                ptr = unsafe { ptr.add(8) };
+                // SAFETY: `ptr` advances in 8-`u16` (16-byte) steps over `chunks.len()` full chunks within `cells`,
+                // so both the load and `ptr.add(8)` stay within `cells`'s allocation (or one-past-the-end).
+                let v = unsafe {
+                    let loaded = v128_load(ptr as *const v128);
+                    ptr = ptr.add(8);
+                    loaded
+                };
                 let nz = v128_andnot(one, u16x8_eq(v, zero));
                 acc = u16x8_add(acc, nz);
             }
@@ -386,11 +429,13 @@ fn add_i32_slice(dst: &mut [i32], src: &[i32]) {
     #[cfg(target_arch = "wasm32")]
     {
         use core::arch::wasm32::*;
-        let n = dst.len();
+        let n = dst.len().min(src.len());
         let mut i = 0;
         let dptr = dst.as_mut_ptr();
         let sptr = src.as_ptr();
         while i + 4 <= n {
+            // SAFETY: `i + 4 <= n <= dst.len()` and `n <= src.len()`, so both `dptr.add(i)` and `sptr.add(i)`
+            // point to 4 valid `i32` elements (16 bytes); `v128_load`/`v128_store` accept unaligned pointers.
             unsafe {
                 let a = v128_load(dptr.add(i) as *const v128);
                 let b = v128_load(sptr.add(i) as *const v128);
@@ -436,8 +481,22 @@ fn fold(x: f64, y: f64, z: f64) -> u32 {
 
 /// Square outside faces (exact match with `fine.ts` `faces`). Returns number of faces.
 pub fn faces_square(buf: &mut FineBuf, w: usize, h: usize, d: usize) -> usize {
-    let n = w * h * d;
+    if w == 0 || h == 0 || d == 0 {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
+        return 0;
+    }
+    let Some(n) = checked_volume(w, h, d) else {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
+        return 0;
+    };
     if buf.cells.len() < n {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
         return 0;
     }
     let cells = &buf.cells[..n];
@@ -567,11 +626,38 @@ fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
 /// Outside faces with smooth corner normals and openness (exact match with `fine.ts` `facesWithSmooth`).
 /// Returns number of faces (`buf.faces.len() / 2`; `buf.smooth.len() == 4 * faces`).
 pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach: usize) -> usize {
-    let n = w * h * d;
+    if w == 0 || h == 0 || d == 0 {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
+        return 0;
+    }
+    if reach > MAX_REACH {
+        return 0;
+    }
+    let Some(n) = checked_volume(w, h, d) else {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
+        return 0;
+    };
     if buf.cells.len() < n {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
         return 0;
     }
     let reach = if reach == 0 { 5 } else { reach };
+    let pad = reach.max(OPEN_REACH) + 2;
+    let Some(pad2) = pad.checked_mul(2) else {
+        return 0;
+    };
+    let (Some(pw), Some(ph), Some(pd)) = (w.checked_add(pad2), h.checked_add(pad2), d.checked_add(pad2)) else {
+        return 0;
+    };
+    let Some(pn) = checked_volume(pw, ph, pd) else {
+        return 0;
+    };
     buf.filled = count_nonzero(&buf.cells[..n]);
     buf.faces.clear();
     buf.smooth.clear();
@@ -579,11 +665,6 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
         return 0;
     }
 
-    let pad = reach.max(OPEN_REACH) + 2;
-    let pw = w + 2 * pad;
-    let ph = h + 2 * pad;
-    let pd = d + 2 * pad;
-    let pn = pw * ph * pd;
     let sz = pw;
     let sy = pw * pd;
 
@@ -655,7 +736,8 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
         macro_rules! visit {
             ($j:expr) => {
                 let j = $j;
-                // SAFETY: outer frame (value 2) surrounds the padded volume, so BFS stays in bounds.
+                // SAFETY: outer frame (value 2) surrounds the padded volume, so BFS stays within `wall[..pn]`;
+                // each cell transitions `0 -> 4` at most once, so `tail < pn == queue.len()`.
                 unsafe {
                     if *wall.get_unchecked(j) == 0 {
                         *wall.get_unchecked_mut(j) = 4;
@@ -881,6 +963,8 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                             nz = 0.0;
                                         }
                                         let mut shut_cnt = 0i32;
+                                        // SAFETY: `qi` is in `[pad..=pad+h, pad..=pad+d, pad..=pad+w]` with `pad >= OPEN_REACH + 2`,
+                                        // while `open_l` offsets span `[-OPEN_REACH - 1..=OPEN_REACH - 1]`, keeping `op_p.offset(at)` in `sum`.
                                         unsafe {
                                             let op_p = sum_ptr.add(qi);
                                             for &(at, sign) in open_l {
@@ -1269,14 +1353,28 @@ fn seal_leaks_impl(
 /// Shell-preserving coarsening (`car-sculpt.ts:coarser`). Reads from `buf.cells[..w*h*d]`,
 /// writes coarsened grid to `buf.out_cells`, sets `buf.out_size`, returns packed `cw | (ch<<10) | (cd<<20)`.
 pub fn coarser(buf: &mut FineBuf, w: usize, h: usize, d: usize, by: usize) -> usize {
-    let n = w * h * d;
-    if by == 0 || buf.cells.len() < n {
+    if by == 0 || w == 0 || h == 0 || d == 0 {
         return 0;
     }
+    let Some(n) = checked_volume(w, h, d) else {
+        buf.out_cells.clear();
+        buf.out_size = [0, 0, 0];
+        return 0;
+    };
+    if buf.cells.len() < n {
+        buf.out_cells.clear();
+        buf.out_size = [0, 0, 0];
+        return 0;
+    }
+    let Some(by3) = by.checked_mul(by).and_then(|v| v.checked_mul(by)) else {
+        return 0;
+    };
     let cw = w.div_ceil(by);
     let ch = h.div_ceil(by);
     let cd = d.div_ceil(by);
-    let cn = cw * ch * cd;
+    let Some(cn) = checked_volume(cw, ch, cd) else {
+        return 0;
+    };
     buf.out_size = [cw, ch, cd];
 
     outside_air_u16(&buf.cells[..n], w, h, d, &mut buf.out_air, &mut buf.queue);
@@ -1287,7 +1385,6 @@ pub fn coarser(buf: &mut FineBuf, w: usize, h: usize, d: usize, by: usize) -> us
     buf.out_cells.resize(cn, 0);
     let mut shut = vec![0u8; cn];
     let mut best = vec![0u16; cn];
-    let by3 = by * by * by;
     let mut counts: Vec<(Kind, f64)> = Vec::with_capacity(16);
 
     for y in 0..ch {
@@ -1296,9 +1393,9 @@ pub fn coarser(buf: &mut FineBuf, w: usize, h: usize, d: usize, by: usize) -> us
                 counts.clear();
                 let mut filled = 0usize;
                 let mut inside = 0usize;
-                let y_end = ((y + 1) * by).min(h);
-                let z_end = ((z + 1) * by).min(d);
-                let x_end = ((x + 1) * by).min(w);
+                let y_end = (y + 1).saturating_mul(by).min(h);
+                let z_end = (z + 1).saturating_mul(by).min(d);
+                let x_end = (x + 1).saturating_mul(by).min(w);
                 for yy in y * by..y_end {
                     for zz in z * by..z_end {
                         let row = (yy * d + zz) * w;
@@ -1509,12 +1606,11 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
     let ez = buf.params[11];
     let paint = buf.params[12] as u16;
 
+    let Some((w, h, d, n)) = checked_sculpt_dims(len, height, width, per) else {
+        return 0;
+    };
     let s_scale = per * 10.0;
-    let w = (len * s_scale).ceil() as usize;
-    let h = (height * s_scale).ceil() as usize;
-    let d = (width * s_scale).ceil() as usize;
     let zc = d as f64 / (2.0 * s_scale);
-    let n = w * h * d;
     let hw = width * 0.5 - 0.005;
     let h_roof = height - 0.02;
 
@@ -2110,16 +2206,18 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
 
 /// Exact port of `car-sculpt.ts:sculptKart`. Params: `paint` and `per` (default 4).
 pub fn sculpt_kart(buf: &mut FineBuf, paint: u16, per: f64) -> usize {
+    if !per.is_finite() {
+        return 0;
+    }
     let per = if per <= 0.0 { 4.0 } else { per };
     let len = 2.4;
     let height = 0.85;
     let width = 1.4;
+    let Some((w, h, d, n)) = checked_sculpt_dims(len, height, width, per) else {
+        return 0;
+    };
     let s_scale = per * 10.0;
-    let w = (len * s_scale).ceil() as usize;
-    let h = (height * s_scale).ceil() as usize;
-    let d = (width * s_scale).ceil() as usize;
     let zc = d as f64 / (2.0 * s_scale);
-    let n = w * h * d;
     buf.cells.clear();
     buf.cells.resize(n, 0);
     let kinds = &mut buf.cells;
@@ -2365,12 +2463,11 @@ pub fn sculpt_ojai(buf: &mut FineBuf) -> usize {
     let liv_text = buf.params[14] as u16;
     let liv_trim = buf.params[15] as u16;
 
+    let Some((w, h, d, n)) = checked_sculpt_dims(len, height, width, per) else {
+        return 0;
+    };
     let s_scale = per * 10.0;
-    let w = (len * s_scale).ceil() as usize;
-    let h = (height * s_scale).ceil() as usize;
-    let d = (width * s_scale).ceil() as usize;
     let zc = d as f64 / (2.0 * s_scale);
-    let n = w * h * d;
     let hw = (0.98f64).min(width * 0.5 - 0.08);
 
     const UPPER_PTS: [(f64, f64); 16] = [
@@ -3002,5 +3099,29 @@ mod tests {
         assert!(nf > 30_000, "coupe faces: {nf}");
         let cpacked = coarser(&mut buf, w, h, d, 4);
         assert_eq!((cpacked & 1023, (cpacked >> 10) & 1023, (cpacked >> 20) & 1023), (45, 13, 20));
+    }
+
+    #[test]
+    fn fine_dims_overflow_and_caps_return_zero() {
+        let mut buf = FineBuf::new();
+        buf.cells = vec![12; 64];
+
+        // Overflowing dimensions must return 0 cleanly instead of panicking or wrapping.
+        assert_eq!(faces_square(&mut buf, usize::MAX, 2, 2), 0);
+        assert_eq!(faces_square(&mut buf, 1024, 1024, 1024), 0);
+        assert_eq!(faces_with_smooth(&mut buf, usize::MAX, 2, 2, 5), 0);
+        assert_eq!(faces_with_smooth(&mut buf, 4, 4, 4, usize::MAX), 0);
+        assert_eq!(faces_with_smooth(&mut buf, 4, 4, 4, 17), 0);
+        assert_eq!(coarser(&mut buf, usize::MAX, 2, 2, 2), 0);
+        assert_eq!(coarser(&mut buf, 4, 4, 4, usize::MAX), 0);
+
+        // Sculptors and unrun must reject non-finite or over-cap dimensions cleanly.
+        buf.params = vec![1e6, 1e6, 1e6, 4.0, 0.95, 3.55, 0.34, 0.34, 0.25, 1.95, 0.98, 0.55, 12.0];
+        assert_eq!(sculpt_coupe(&mut buf), 0);
+        assert_eq!(sculpt_kart(&mut buf, 12, f64::NAN), 0);
+        assert_eq!(sculpt_kart(&mut buf, 12, 1e6), 0);
+        buf.params = vec![1e6; 16];
+        assert_eq!(sculpt_ojai(&mut buf), 0);
+        assert_eq!(unrun_b64(&mut buf, 33_554_433), -1);
     }
 }

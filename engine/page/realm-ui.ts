@@ -319,7 +319,7 @@ export function realmControls(page: RealmPage) {
       </div>` : ''}
       <div class="part acts" role="group" aria-label="Actions">
       <div class="vx-groove" role="separator"></div>
-      <div class="foot">${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="In-car radio &amp; YouTube Music playlists (R while driving)">Radio…</button>' : ''}${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}${page.driveControls ? '<button class="vx-button controls" type="button" aria-haspopup="dialog" title="How a car steers and drives by touch">Controls…</button>' : ''}${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report…</button>' : ''}${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}<button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button><button class="vx-button reset" type="button" data-vx-kind="danger" title="Put the world back as it was (Backspace)">Reset world</button></div>
+      <div class="foot">${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; YouTube Music playlists (N to tune, Shift+N for picker)">Radio…</button>' : ''}${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}${page.driveControls ? '<button class="vx-button controls" type="button" aria-haspopup="dialog" title="How a car steers and drives by touch">Controls…</button>' : ''}${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report…</button>' : ''}${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}<button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button><button class="vx-button reset" type="button" data-vx-kind="danger" title="Put the world back as it was (Backspace)">Reset world</button></div>
       </div>
     </section>
     <div class="vx-toggle-group tools" role="radiogroup" aria-label="Tool">
@@ -327,7 +327,7 @@ export function realmControls(page: RealmPage) {
     </div>
     <div class="thumbs">
       <div class="vx-recess stick" aria-hidden="true"><span class="vx-button cap" tabindex="-1"></span></div>
-      <div class="act">
+      <div class="act" data-play-key>
         <div class="fly">
           <button class="vx-button up" type="button" aria-label="Fly up">Up</button>
           <button class="vx-button down" type="button" aria-label="Fly down">Down</button>
@@ -427,6 +427,7 @@ export function realmControls(page: RealmPage) {
   // On a phone the panel folds away behind its key.
   const folded = (on: boolean) => {
     const wasOpen = !panel.hidden
+    if (on) delete panel.dataset.padMenu
     panel.hidden = on; fold.setAttribute('aria-expanded', String(!on)); root.classList.toggle('open', !on)
     const isOpen = !panel.hidden
     if (wasOpen !== isOpen) page.onSettings?.(isOpen)
@@ -435,7 +436,20 @@ export function realmControls(page: RealmPage) {
       kit.refresh?.(panel)
     }
   }
-  fold.addEventListener('click', () => folded(!panel.hidden))
+  // Opened by a key (Enter, Space, or a pad's A: a click with no pointer), the focus goes in to its first control; put away
+  // from inside it by Escape or a pad's B, the focus comes back to the gear (#384, game-ux rule 7).
+  const firstControl = () => [...panel.querySelectorAll<HTMLElement>('input:checked, input:not([type=radio]), button, select')].find((el) => !el.closest('[hidden]') && !(el as HTMLInputElement).disabled && el.getClientRects().length > 0)
+  const opened = () => { folded(false); firstControl()?.focus({ focusVisible: true } as FocusOptions) }
+  const putAway = () => { folded(true); fold.focus() }
+  fold.addEventListener('click', (e) => { if (!panel.hidden) folded(true); else if (e.detail === 0) opened(); else folded(false) })
+  panel.addEventListener('keydown', (e) => { if (e.key !== 'Escape' || panel.hidden) return; e.preventDefault(); e.stopPropagation(); putAway() })
+  // A pad's Menu opens it as a menu the pad steers (input.ts: a panel marked `data-pad-menu`), and again puts it away.
+  page.controls.always('PadMenu', () => {
+    if (!panel.hidden && 'padMenu' in panel.dataset) { putAway(); return true }
+    panel.dataset.padMenu = ''
+    opened()
+    return true
+  })
   folded(coarse.matches)
   // The bank of tools stands down the right edge on a phone and lies along the bottom elsewhere.
   const lay = () => { $<HTMLElement>('.tools').dataset.vxWay = coarse.matches ? 'down' : ''; if (!coarse.matches) delete $<HTMLElement>('.tools').dataset.vxWay }

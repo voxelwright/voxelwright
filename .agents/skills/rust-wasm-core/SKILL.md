@@ -1,11 +1,11 @@
 ---
 name: rust-wasm-core
-description: "Verified facts and recipes for building Voxelwright's engine core in Rust as wasm (#140): the toolchain, how the page and Node load it with no generated glue, memory views, one instance a worker, what keeps answers the same on every machine. Load before changing engine/core, its build, or how a page or worker calls it."
+description: "Verified facts and recipes for building Voxelwright's engine core in Rust as wasm (old-tracker #140): the toolchain, how the page and Node load it with no generated glue, memory views, one instance a worker, what keeps answers the same on every machine. Load before changing engine/core, its build, or how a page or worker calls it."
 ---
 
 # The engine's core: Rust built as wasm
 
-Adopted November 11, 2026 (#140). The core (`engine/core`) is plain Rust with no dependencies,
+Adopted November 11, 2026 (old-tracker #140). The core (`engine/core`) is plain Rust with no dependencies,
 built as a `cdylib` for `wasm32-unknown-unknown` and as an `rlib` for its own native checks.
 Verified with rustc and cargo 1.96.1 (edition 2024), Node 25.1, Chrome 158 and Safari 27.2 on an
 M1 Pro. Primary sources: the Rust reference's `extern "C"` and `no_mangle` rules, the

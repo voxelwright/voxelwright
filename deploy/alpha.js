@@ -50,6 +50,7 @@
 html:not(.first)[data-hud] #alpha-notice,
 html:not(.first):has(#realm, #first, #over) #alpha-notice,
 html:is(.entry-going, .map-open, .map-dive, .riding) #alpha-notice,
+body:has(#radio-picker[open]) #alpha-notice,
 body:has(#realm .sky:not([hidden]), #first-credits:popover-open) #alpha-notice { display: none !important; }
 #alpha-notice h2 { margin: 0 0 calc(var(--vx, 4px) * 1); font: 600 0.75rem/1.4 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0.06em; text-transform: uppercase; }
 #alpha-notice p { margin: 0; color: var(--vx-ink-quiet, #474d7a); text-wrap: pretty; }

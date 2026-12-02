@@ -341,9 +341,13 @@ export function generateBark({
  * Tracks per-(actor, subject) 3-step social exchange sequences within `escalationWindow` seconds,
  * optionally syncing trust deltas into a `createMemory()` store.
  */
-export function createBarkEngine({ memory = null, escalationWindow = 30 } = {}) {
+export function createBarkEngine({ memory = null, escalationWindow = 30, maxExchanges = 1024 } = {}) {
   /** "actorId|subjectId" -> { mode: 'greet' | 'antagonize' | 'neutral', step: number, lastAt: number } */
   const exchanges = new Map()
+  const pruneExchanges = (now) => {
+    for (const [k, v] of exchanges) if (now - v.lastAt > escalationWindow * 2) exchanges.delete(k)
+    while (exchanges.size > maxExchanges) exchanges.delete(exchanges.keys().next().value)
+  }
 
   return {
     interact({
@@ -358,6 +362,7 @@ export function createBarkEngine({ memory = null, escalationWindow = 30 } = {}) 
       now = 0,
       seed = 0,
     } = {}) {
+      if (exchanges.size > 0) pruneExchanges(now)
       const pairKey = `${actorId}|${subjectId}`
       let ex = exchanges.get(pairKey)
       if (!ex || now - ex.lastAt > escalationWindow) {

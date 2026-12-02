@@ -11,7 +11,7 @@
 //             held tool's key, clicked or Enter, opens it for the numbers, the arrows, Tab and Enter; Escape leaves it
 //             as it was. A pad's LB opens and picks. By touch a tap on the tool's key opens it for a tap on a wedge, and a slide from
 //             the key onto a wedge picks where it is let go. While the picture holds the pointer the corner keys
-//             step away; by touch the thumb's keys dim when no thumb has been down for three seconds.
+//             step away; by touch the thumb's keys dim when no thumb has been down for five seconds.
 //   context   At rest: what can be done now. On a desk the tools stand in a column down the right edge, and Tab and the
 //             mouse's wheel go to the next; by touch the tool's key does. Nothing hides itself.
 //   quiet     At rest: nothing but the picture. While the pointer is held by the picture every control is put away;
@@ -22,7 +22,7 @@
 // body (the thumb is the mark then). What the help card said comes as a cue beside the body when it is of use: the
 // parachute while falling, flying while stood still and never flown. The place's name shows on arrival. Nothing is
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
-import type { Input } from './input.ts'
+import { PAD, type Input } from './input.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
 import { radial, TOOL_ICONS } from './radial.ts'
@@ -117,7 +117,8 @@ html:not(.first)[data-hud] #lobby-tag,
 html:not(.first)[data-hud] #ask-row .ask-voxel,
 html:not(.first)[data-hud] [data-panel="living"] .vx-button,
 html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button,
-html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button {
+html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button,
+html:not(.first)[data-hud] [data-panel="radio-trigger"] .vx-button {
   --vx: 2px;
 }
 html[data-hud] #realm .sky {
@@ -397,6 +398,12 @@ html[data-hud]:not(.arrived) #where { opacity: 0; }
 
 /* The line to say something on (eggs.ts) at the top, in the middle. */
 @media (pointer: fine) { html[data-hud] #realm .egg-line { bottom: auto !important; top: 20px !important; } }
+/* On a desk the say card is one row, the ideas beside the field (#13: two rows, 150 px tall, it met the body under its
+   canopy at 1280 x 720, whose box begins about 150 px down). Too narrow for one row, it wraps as before. */
+@media (pointer: fine) and (min-width: 900px) {
+  html[data-hud] #realm .egg-line { inline-size: min(1000px, calc(100vw - 32px)) !important; }
+  html[data-hud] #realm .egg-line .egg-ideas { flex: 0 1 auto !important; }
+}
 
 /* The wand's key (non-wheel modes) & wand bar. */
 html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { display: inline-flex; align-items: center; gap: 6px; block-size: 38px; min-block-size: 38px; padding: 0 12px; }
@@ -571,7 +578,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html:not(.first)[data-hud] #realm.folds .sky { top: calc(env(safe-area-inset-top, 0px) + 74px); right: max(12px, env(safe-area-inset-right)); }
   /* Say card (.egg-line) sits cleanly in the upper sky, compact and clear of the parachute canopy. */
   html:not(.first)[data-hud] #realm .egg-line { --vx: 2px; --vx-key-size: 12px; border-top: 0; padding: 10px 12px !important; gap: 6px !important; top: calc(env(safe-area-inset-top, 0px) + 74px) !important; }
-  html:not(.first)[data-hud] #realm .egg-line .vx-button { --vx: 2px; min-block-size: 30px; padding: 0 9px; font-size: 12px; }
+  /* (44 px to hit by a finger, #387: the card's keys, upright and on its side.) */
+  html:not(.first)[data-hud] #realm .egg-line .vx-button { --vx: 2px; min-block-size: 44px; padding: 0 12px; font-size: 13px; }
   @media (orientation: landscape) {
     html:not(.first)[data-hud] #realm .sky,
     html:not(.first)[data-hud] #realm.folds .sky,
@@ -591,7 +599,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
       padding: 8px 12px !important;
       gap: 4px !important;
     }
-    html:not(.first)[data-hud] #realm .egg-line .vx-button { min-block-size: 26px; padding: 0 8px; font-size: 11px; }
+    html:not(.first)[data-hud] #realm .egg-line .vx-button { min-block-size: 44px; padding: 0 10px; font-size: 12px; }
   }
 
   /* Wand key (non-wheel modes) & wand bar. */
@@ -849,7 +857,7 @@ export function playHud(o: {
   }
   const refreshAll = (k: Kit) => {
     for (const el of document.querySelectorAll<HTMLElement>('#realm [data-vx-live], #first [data-vx-live]')) if (el.offsetWidth && el.offsetHeight) k.refresh?.(el)
-    for (const sel of ['#lobby-tag', '#ask-row .ask-voxel', '[data-panel="wand-take"] button', '[data-panel="living"] .vx-button', '[data-panel="summon"] .vx-button', '[data-panel="phone-trigger"] .vx-button']) {
+    for (const sel of ['#lobby-tag', '#ask-row .ask-voxel', '[data-panel="wand-take"] button', '[data-panel="living"] .vx-button', '[data-panel="summon"] .vx-button', '[data-panel="phone-trigger"] .vx-button', '[data-panel="radio-trigger"] .vx-button']) {
       for (const el of document.querySelectorAll<HTMLElement>(sel)) {
         if (!el.hasAttribute('data-vx-live')) k.adopt(el)
         else if (el.offsetWidth && el.offsetHeight) k.refresh?.(el)
@@ -901,6 +909,8 @@ export function playHud(o: {
   const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd">Tab</kbd><span class="ic"></span><span class="name"></span>' })
   held.title = 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'
   held.setAttribute('aria-haspopup', 'dialog')
+  held.dataset.playKey = ''
+  const heldKbd = held.querySelector<HTMLElement>('.vx-kbd')!
   root.append(held)
   const toolkey = Object.assign(document.createElement('button'), { className: 'vx-button toolkey', type: 'button', innerHTML: '<span class="ic"></span><span class="name"></span>' })
   root.querySelector('.act')?.append(toolkey)
@@ -1014,6 +1024,15 @@ export function playHud(o: {
   let from: [number, number] | null = null, moved = false
   /** How far the mouse may go from the middle while the picture holds it, radians of turn; inside the ring's share of it nothing is marked. */
   const REACH = 0.12, DEAD = REACH * 0.36
+  /** The head turned while the wheel is open points instead (input.ts `move`, and what is left of `turn()` each frame). */
+  const aimBy = (r: number, u: number) => {
+    // (A pad's right stick points too, locked or not, by touch or not: a pad alone has no mouse to point with. #382)
+    if (!((!coarse.matches && o.input.locked) || o.input.device === 'pad') || (r === 0 && u === 0)) return
+    aim = [aim[0] + r, aim[1] - u]
+    const far = Math.hypot(aim[0], aim[1])
+    if (far > REACH) aim = [(aim[0] * REACH) / far, (aim[1] * REACH) / far]
+    if (far > DEAD * 0.4) { pie.dot([(aim[0] / REACH) * 0.94, (aim[1] / REACH) * 0.94]); const i = pie.towards(aim[0], aim[1], DEAD); if (i !== at) point(i) }
+  }
   const point = (i: number) => { at = i; pie.mark(i); if (i >= 0 && wheel.contains(document.activeElement)) slots[i].focus() }
   const step = (by: number) => { const n = count(); point((((at < 0 ? entryOf(current()) : at) + by) % n + n) % n) }
   const choose = (on: boolean, pick = false) => {
@@ -1067,6 +1086,9 @@ export function playHud(o: {
       use() { if (at >= 0) choose(false, true); return true },
       // A right click pins (or unpins) what the wedge pointed at shows, for the quick swap.
       rightClick() { if (at >= 0) pin(at); return true },
+      // The head is not turned while it is open: what turned it points at a wedge (the walk that reads `turn()` each frame
+      // would take a pad's stick before the wheel saw it).
+      move(dx, dy) { aimBy(dx, dy); return true },
       // The mouse's wheel goes through the marked wedge's tools; with none marked, round the wedges.
       wheel(dy) { if (at >= 0 && L.groups[at].length > 1) cycle(dy > 0 ? 1 : -1); else step(dy > 0 ? 1 : -1); return true },
     })
@@ -1218,7 +1240,7 @@ export function playHud(o: {
   if (!watchName()) { const wait = setInterval(() => { if (watchName()) clearInterval(wait) }, 500) }
 
   // ── quiet: the controls are put away while the picture holds the pointer, and by touch a moment after the last touch ──
-  // (Idle is no pointer down for three seconds: a thumb steering, or a finger on the hour's fader, is not idle however long it stays.)
+  // (Idle is no pointer down for five seconds: a thumb steering, or a finger on the hour's fader, is not idle however long it stays.)
   let touched = performance.now()
   const down = new Set<number>()
   addEventListener('pointerdown', (e) => { down.add(e.pointerId); touched = performance.now() }, true)
@@ -1251,9 +1273,9 @@ export function playHud(o: {
         else if (askWasOpen || lastTouch !== coarse.matches) o.ui.kit.refresh?.(askVoxel)
       }
       askWasOpen = askOpen
-      // The phone key (phone.ts) beside Settings, a slim voxel key as the gear is (#255): it is made after the kit's first
-      // look round, and is shown and put away by display, so it is taken up whenever it is seen and not yet drawn.
-      for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
+      // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
+      // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
+      for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
       if (html.classList.contains('riding')) {
         const driving = html.classList.contains('driving')
         const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
@@ -1350,9 +1372,14 @@ export function playHud(o: {
     const cueFly = !inInterior && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
     const cueLand = !inInterior && !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
     // (By touch the Chute key's picture, not its name: "[Chute] Parachute" said the same thing twice, #255.)
-    if (cueChute) say(chute, touch ? 'Chute' : 'Space', 'Parachute', touch ? CHUTE_SVG : undefined)
-    if (cueFly) say(fly, 'B', 'Fly')
-    if (cueLand) say(land, 'B', 'Walk')
+    // (Each cue names the key of the device used last: a pad's own button, not a key it does not have. #382)
+    const pad = o.input.device === 'pad'
+    if (cueChute) say(chute, pad ? PAD.a : touch ? 'Chute' : 'Space', 'Parachute', touch && !pad ? CHUTE_SVG : undefined)
+    if (cueFly) say(fly, pad ? 'D-pad ↓' : 'B', 'Fly')
+    if (cueLand) say(land, pad ? 'D-pad ↓' : 'B', 'Walk')
+    const heldKey = pad ? PAD.lb : 'Tab'
+    const heldLbl = heldKbd.querySelector<HTMLElement>(':scope > .vx-label') ?? heldKbd
+    if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; held.title = pad ? 'LB · Choose tool   D-pad ← · Stop or start time' : 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'; if (o.ui.kit) o.ui.kit.refresh?.(held) }
     const drawer = touch && root.classList.contains('open'), free = !open && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
     html.classList.toggle('drawer', drawer)
     for (const [el, want] of [[chute, cueChute && free], [fly, cueFly && free], [land, cueLand && free]] as const) {
@@ -1379,10 +1406,10 @@ export function playHud(o: {
         } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88 + up, b.top - h - bleed - 56) }
       } else { x = (vw - w) / 2; y = Math.max(s.top + 72, vh - s.bottom - h - 78) }
       x = Math.max(s.left + 12 + up, Math.min(vw - s.right - 12 - w - bleed, x))
-      // Clear of the keys, minimap, street name, phone trigger, ask pill, and center #aim reticle too (#304):
+      // Clear of the keys, minimap, street name, phone/radio triggers, ask pill, and center #aim reticle too (#304):
       // keep a single crisp 14 px margin around #aim (avoiding double-padding) and hold clearance across transient
       // `aim-body` reticle hides so the cue stays steady instead of dropping into center screen and hopping back.
-      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
+      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
       const aimEl = document.querySelector<HTMLElement>('#aim')
       const aimVisible = Boolean(aimEl && (aimEl.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
       const aimActive = Boolean(aimEl && (aimVisible || html.classList.contains('aim-body')))
@@ -1462,15 +1489,7 @@ export function playHud(o: {
     panelWas = panelOpen
     // The head is not turned while a tool is chosen. With the picture holding the pointer, what the mouse moved is the
     // wheel's: a direction from the middle, kept within reach, shown by a dot (inside the ring nothing is marked).
-    if (open) {
-      const [r, u] = o.input.turn()
-      if (!touch && o.input.locked) {
-        aim = [aim[0] + r, aim[1] - u]
-        const far = Math.hypot(aim[0], aim[1])
-        if (far > REACH) aim = [(aim[0] * REACH) / far, (aim[1] * REACH) / far]
-        if (far > DEAD * 0.4) { pie.dot([(aim[0] / REACH) * 0.94, (aim[1] / REACH) * 0.94]); const i = pie.towards(aim[0], aim[1], DEAD); if (i !== at) point(i) }
-      }
-    }
+    if (open) { const [r, u] = o.input.turn(); aimBy(r, u) }
     // quiet: away while the picture holds the pointer (a desk) or a while after the last touch; a tool chosen shows its bank.
     if (mode !== 'context') {
       html.classList.toggle('away', touch ? idle(now) : o.input.locked)
@@ -1482,7 +1501,7 @@ export function playHud(o: {
     html.classList.toggle('hung', o.me.canopy)
     const frozen = (globalThis as { engine?: { rewind?: { state?: string } } }).engine?.rewind?.state === 'frozen'
     if (timeStopPill.hidden === frozen) timeStopPill.hidden = !frozen
-    const stopText = touch ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume'
+    const stopText = o.input.device === 'pad' ? 'TIME STOPPED · D-pad ← to resume' : touch ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume'
     if (frozen && timeStopPill.textContent !== stopText) timeStopPill.textContent = stopText
   })
   return { mode, body, parts, get choosing() { return open }, choose: (on) => { byHold = false; choose(on) } }

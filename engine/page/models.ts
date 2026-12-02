@@ -180,8 +180,8 @@ export async function reply(c: Connected, q: Question, how: How = {}): Promise<R
     throw new Unanswered('line', how.signal?.aborted ? 'stopped' : `${name} stopped answering part way`)
   }
   // Whatever it wrote before it declined is not an answer.
-  if (declined && !text.trim()) throw new Unanswered('declined', declined)
-  if (!ended && !declined) throw new Unanswered('line', how.signal?.aborted ? 'stopped' : `${name} stopped answering part way`)
+  if (declined) throw new Unanswered('declined', declined)
+  if (!ended) throw new Unanswered('line', how.signal?.aborted ? 'stopped' : `${name} stopped answering part way`)
   if (!text.trim()) throw new Unanswered('line', `${name} answered with nothing`)
   return { text, model, ms: Math.round(performance.now() - began), cut, tokens }
 }
@@ -308,17 +308,32 @@ export function preferred(route: Route, list: Listed[], was?: string): Listed | 
   return best
 }
 
+/** How long a key check (`models`) waits for the provider to answer before giving up (ms). */
+const MODELS_TIMEOUT = 10_000
+
 /**
  * The models a key can use, as its provider lists them, the likeliest to be wanted first. Also how a key is tried:
  * one that is not taken throws `Unanswered` with `key`. Nothing is asked of any model, so it costs nothing.
  */
-export async function models(route: Route, key: string, how: { fetch?: Fetch; signal?: AbortSignal } = {}): Promise<Listed[]> {
-  const ask = how.fetch ?? fetch
+export async function models(route: Route, key: string, how: { fetch?: Fetch; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<Listed[]> {
+  const ask = how.fetch ?? fetch, name = ABOUT[route].name
   const url = route === 'anthropic' ? `${AT.anthropic}/v1/models?limit=100` : route === 'openai' ? `${AT.openai}/v1/models` : route === 'gemini' ? `${AT.gemini}/v1beta/models?pageSize=200` : `${AT.openrouter}/api/v1/models/user`
+  const limit = AbortSignal.timeout(how.timeoutMs ?? MODELS_TIMEOUT)
+  const signal = how.signal ? AbortSignal.any([how.signal, limit]) : limit
+  const timedOut = () => `${name} took too long to answer. Check your connection and try again.`
   let res: Response
-  try { res = await ask(url, { headers: headers({ route, key }), signal: how.signal }) } catch (e) { throw new Unanswered('line', `${ABOUT[route].name} could not be reached: ${e instanceof Error ? e.message : e}`) }
+  try { res = await ask(url, { headers: headers({ route, key }), signal }) } catch (e) {
+    if (how.signal?.aborted) throw new Unanswered('line', 'stopped')
+    if (limit.aborted || (e instanceof DOMException && e.name === 'TimeoutError')) throw new Unanswered('line', timedOut())
+    throw new Unanswered('line', `${name} could not be reached: ${e instanceof Error ? e.message : e}`)
+  }
   if (!res.ok) throw await refused(route, res)
-  const body = await res.json().catch(() => ({})) as Record<string, any>
+  let body: Record<string, any>
+  try { body = await res.json() } catch {
+    if (how.signal?.aborted) throw new Unanswered('line', 'stopped')
+    if (limit.aborted) throw new Unanswered('line', timedOut())
+    body = {}
+  }
   const short = (s: unknown) => String(s ?? '').slice(0, 80)
   let out: Listed[]
   if (route === 'anthropic') {

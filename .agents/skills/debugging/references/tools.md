@@ -13,29 +13,39 @@ throttled watchers, never a soak.
 - **A keyframe** holds the clock, mode (`flying`, `foot`, `riding`), pose in **metres**, held keys and the touch
   stick, the ridden car (speed, gear, slip, surface, dents), perf (`frameMs`, `gpuMs`, `cpuMs`, `workCpuMs`,
   `presentWaitMs`, `scale`, pool use, body counts), up to 24 nearby cars in **cells**, and `streetRng`.
-- **23 anomaly kinds** (`AnomalyKind`): `runtime_error`, `gpu_fault`, `worker_lost`, `nan_state`,
+- **24 anomaly kinds** (`AnomalyKind`): `runtime_error`, `gpu_fault`, `worker_lost`, `nan_state`,
   `player_stuck`, `fell_under_ground`, `inside_solid`, `vehicle_overlap`, `vehicle_stuck`, `vehicle_in_solid`,
   `vehicle_flipped`, `vehicle_ground_glitch`, `physics_explosion`, `pool_exhausted`, `tile_load_failure`,
   `frame_stall`, `console_error`, `hud_overlap`, `hud_safe_area`, `pedestrian_glitch`, `input_lockup`,
-  `memory_pressure`, `unclean_exit`. Each has a threshold and a per-key cooldown in `checkAnomalies`,
+  `memory_pressure`, `asleep_unsupported`, `unclean_exit`. Each has a threshold and a per-key cooldown in `checkAnomalies`,
   `checkVehiclesFast` (10 Hz), `detectPedestrianGlitches` (1 Hz), `auditHudLayout` (0.5 Hz) or `checkMemory`
   (0.2 Hz). Examples: `frame_stall` is a gap over `STALL_MS = 150`; `physics_explosion` is a ridden car above
-  1100 cells/s or jumping 200 cells in under 0.25 s.
+  1100 cells/s or jumping over 200 cells at more than 2000 cells/s (> 720 km/h, `isExplosionJump`). `noteUnreplayableEdit` counts edits replay cannot reconstruct (`lay`, `carveCells`, `echo`) into `summary().unreplayableEdits`.
 - **An anomaly is a symptom detector, not a diagnosis.** `frame_stall` fires for our bug and for a busy machine
   alike: other load on the same machine shows up as `frame_stall`.
 - **Holds.** Harnesses suppress stalls they cause with `beginHold(reason)`/`endHold` and `hold(ms)`. A check that
   stalls on purpose and does not hold will be reported as a fault.
 - **Crash black box.** A breadcrumb in `localStorage` (`CRASH_STORAGE_KEY = 'vw.crashbox.v1'`) every
-  `CRASH_HEARTBEAT_MS = 2000`, at most 8 KB and 20 notable events, marked clean on `pagehide` or hidden. A
-  breadcrumb not marked clean becomes a critical `unclean_exit` on the next boot (#296). This is how an iPhone tab
-  killed by jetsam *while in view* still tells us what led up to it. A tab killed while hidden was already marked
-  clean when it was hidden, so it leaves no `unclean_exit` (#395). Device loss is not an anomaly either: `frame()`
-  returns on `lost` before the recorder runs (#392).
-- **Where traces go.** `flush` posts a `SessionTrace` to `/api/session`; `report` (F8, `/bug`) posts a
-  `FeedbackPayload` with a JPEG of the canvas to `/api/feedback`. `engine/inbox.mjs` keeps them under
-  `~/.village/engine/inbox/`. Static `LOCAL` builds send nothing unless `?telemetry=1`.
-- **Gaps.** `memory_pressure` reads `deps.memory` if given, else `performance.memory`, which is Chromium-only;
-  `main.ts` passes no `memory`, so on Safari and therefore on every iPhone it is silent. Use the crash box and `webkit-footprint` there.
+  `CRASH_HEARTBEAT_MS = 2000`, at most 8 KB and 20 notable events, marked clean only on `pagehide` (unless
+  `deviceLost` fired, which keeps `clean: false` with `lost`). On `visibilitychange` hidden, the breadcrumb keeps
+  `clean: false` with `hidden: true`, so an iPhone tab killed by jetsam while in view *or* in the background
+  becomes a critical `unclean_exit` on the next boot (#296, #395). Each live tab holds a per-session Web Lock
+  (`vw.tab.<sessionId>`) that the browser releases immediately on tab crash/close, so a second live tab never
+  falsely reports the first tab as an `unclean_exit`.
+- **Where traces go.** `flush` posts a `SessionTrace` to `/api/session` (unload beacons measure UTF-8 bytes via
+  `fitBeaconPayload` and trim keyframes, events, edits, stacks and details to <= 60 KB, recording `beacon_dropped`
+  if `sendBeacon` returns `false`); `report` (F8, `/bug`) posts a `FeedbackPayload` with a JPEG of the canvas
+  through `recorder.submitFeedback` to `${endpointBase}/api/feedback` (logging the `feedback` event only on submit,
+  not on preview/cancel). When no endpoint is configured or delivery fails, `/bug` opens the F8 dialog with the
+  captured bundle and a Download button rather than discarding it. `engine/inbox.mjs` keeps them under
+  `~/.village/engine/inbox/` and deduplicates `crashes` by `previousSessionId`. Static `LOCAL` builds send nothing
+  unless `?telemetry=1`.
+- **Memory pressure on all browsers.** `checkMemory` reads Chromium `performance.memory` when available *and*
+  checks combined `crashState` WASM + GPU ledger bytes against a per-tier budget (`phone` 1200 MiB matching
+  `phone-memory.mjs` `BUDGET.total`, `tablet` 1600 MiB, `desktop` 2560 MiB), so Safari and iPhone report
+  `memory_pressure` (`wasm_gpu_budget`, `wasm_gpu_growth`, `wasm_gpu_reset_leak`) even without `performance.memory` (#395). Lifetime anomaly counters and a pinned first
+  critical anomaly ensure ring eviction (`ANOMALIES_MAX = 120`) never hides criticals from `summary()` or
+  `game_assert`.
 
 ## Clustering and replay (`engine/scan.mjs`, `engine/replay.mjs`)
 
@@ -46,12 +56,9 @@ throttled watchers, never a soak.
   `--include-fault-injection`: a test that breaks things on purpose must tag itself, or its faults pollute the
   clusters (#367).
 - `replay.mjs <bundle.json> [--out DIR] [--url URL] [--dist dist-sf] [--inspect]` boots the bundle's place in
-  headless Chrome, applies recorded edits, teleports to the camera, screenshots, re-picks, and for stuck or traffic
-  faults drives the last 8 s of keyframes with wall-clock sleeps. `reproduced` means the pick landed within 25
-  cells, or the physics or traffic check saw the fault again.
+  headless Chrome, checks `meta.release` against `servedRelease` (flagging `releaseMismatch`), applies recorded edits (preserving in-window `reset` edits at their timestamp), teleports to the camera with the recorder paused, screenshots, re-picks (`viewRestored`), drives the last 8 s of keyframes via `replayKeyframes` (handling keyboard `held`, touch `stick`, and `riding` mode while counting `failedSteps`/`firstError`), and for traffic faults polls past the `vehicle_stuck` thresholds (13.5 s, or 46.5 s for `obstruction-no-bypass`) across all five vehicle anomaly kinds. `reproduced` is `true` only when a targeted physics or traffic anomaly actually re-fires (`viewRestored` is reported separately).
 - **Replay is not deterministic.** Inputs are 5 Hz, timing is wall clock, page modules call `Math.random()`
-  unseeded, no state hash is compared, and the richer `replayKeyframes`/`replayUncleanExit` helpers are used by
-  `test/replay-session.mjs` but not by the CLI's `replayBundle`. A replay that does not reproduce proves nothing.
+  unseeded, no state hash is compared, and `scan.mjs --brief` describes it as best-effort rather than deterministic. A replay that does not reproduce proves nothing.
   A replay that does is a lead, not a minimal case.
 
 ## Rewind (`engine/page/rewind.ts`)
@@ -79,18 +86,11 @@ collision; useless for reproducing a solver fault.
 
 How to drive them is in `game-studio`. For debugging:
 
-- `game_flight_recorder`: the recorder's snapshot (keyframes, last 80 events, anomalies, last 40 edits). Its
-  description still says "16 passive anomaly detectors"; there are 23.
-- `game_debug`: pause, `stepFrames` (1 to 120 frames, then pause again), render flag bits (`shadows` 1,
-  `mirrors` 2, `heat` 4), and `recoreUrl` to hot-swap `core.wasm`. Its description also promises a plugin reload
-  it does not do; `game_worktree_verify` does that.
-- **"Settled" means no blast replies pending, not a built world.** `engine.settling` is `waiting > 0`, so
-  `game_wait_for {settled}`, `game_assert {settled}` and `game_session_spawn waitSettled` can pass with sectors
-  still missing (#391). Wait for `world.stats` `wanted === 0 && stale === 0` as `test/kit.mjs` `still()` does.
-- **Verify what a tool says it did.** As of #391, `game_worktree_verify` on a plugins-only change reloads the
-  main checkout's plugins, a hot-swapped core is dropped after three maker failures, `recore` leaves the mover
-  on the old core, and `ignite`/`place` ignore `at` while returning `ok`. Read back the effect (a pick, a stat, a
-  frame) before trusting an `ok`.
+- `game_flight_recorder`: the recorder's snapshot (up to 150 keyframes by default — 30 s at 5 Hz — last 80 events, anomalies, last 40 edits).
+- `game_debug`: pause, `stepFrames` (1 to 120 frames, restoring the previous pause state), render flag bits (`shadows` 1,
+  `mirrors` 2, `heat` 4), `recoreUrl` to hot-swap `core.wasm`, and `coreReverted` / `moverRecored` reporting.
+- **"Settled" checks world streaming and blasts.** `game_wait_for {settled}`, `game_assert {settled}`, `game_status.settled`, and `goToLandmark` use `isWorldSettled()` (`world.stats.wanted === 0 && stale === 0 && ready > 0 && !engine.settling`), matching `test/kit.mjs` `still()`.
+- **Verify what a tool says it did.** `game_world` `ignite`/`place` route through `engine.replayEdit` at `at`, record the edit in `engine.recorder`, and reject calls without `at`; `game_frame` `heat` redraws even when paused; Voxel Inspector converts metres↔cells for `engine.ground` and reports `topKind`; throwing extension collectors emit `collector-error` records; `core_reverted` / `engine.coreReverted` surfaces dropped `recore` builds; `game_worktree_verify` uses a bridge-lifetime scoped wasm token with `act` access, waits for workers to exercise the hot-swapped core before reporting `coreReverted`, routes `bodies*` (rebuilding `core.wasm`) and non-root plugin worktrees to their own preview server, and reports `moverRecored: false` on recore; `game_session_spawn` defaults `worktreePath` to the MCP checkout, refuses to silently serve main's `dist-sf` for a worktree without `engine/dist-sf`, and reports `servedFrom`, `settled`, and `settleError`; live-tab `game_assert` returns `passed: false` with `unsupported` when headless-only error flags are requested.
 - `game_frame` with `mode: 'heat'` (march step count) or `'farIds'` (far building and face ids in false colour).
 - `game_eval`: any JS on a headless session; only dotted paths and comparisons on a live tab.
 - `game_record_start` / `game_record_stop`: WebM of the canvas, 5 to 60 fps.
@@ -115,21 +115,26 @@ How to drive them is in `game-studio`. For debugging:
 ## Errors, panics and lost devices
 
 - **JS errors.** The recorder listens to `error` and `unhandledrejection` and wraps `console.error`
-  (`ensureConsoleErrorHook`; WebGPU-looking messages become critical). `frame()` catches, logs the first error
-  once, and keeps drawing; headless sessions also collect `pageerror`, console errors and failed requests.
-- **Workers.** Sector makers and the mover are terminated and re-hired on `onerror`, on a `{ failed }` reply, or
-  when silent for 10 s (`bay.ts` `share` pings each worker every second). The shadow has its own loss path. The
-  street-face smoother has its own watchdogs (`SMOOTHER_HUNG = 20_000`, `SMOOTH_ASK_CAP = 60_000` ms) and answers a
-  failed bake with `{ key, error }` without being re-hired.
+  (`ensureConsoleErrorHook`, preserving `Error` stacks in `formatConsoleArg`; WebGPU-looking messages become
+  critical). `frame()` calls `recorder.error(err, 'frame')` on every catch so each distinct frame error reaches the
+  trace as a critical `runtime_error` with its stack (throttled per message), and keeps drawing; headless sessions
+  also collect `pageerror`, console errors and failed requests.
+- **Workers.** Sector makers and the mover are terminated and re-hired on `onerror`, on a `{ failed, stack }` reply
+  (stacks capped at 2 KB), or when silent/stalled past their watchdog (`bay.ts` `share` pings each worker every
+  second). `World.stats.lastFailure` records `{ cause, message, stack?, level?, sx?, sz? }`; shadow mover and
+  street-face smoother losses are also counted in `mended()` with their last reason and emitted as `worker_lost`.
+  `fineCoreStatus()` exposes `{ mode: 'wasm' | 'ts', error }` in trace diagnostics.
   A worker that dies over and over is a fault hidden by recovery: count `worker_lost`.
 - **Wasm panics.** `engine/core/Cargo.toml` sets `panic = "abort"` and there is no panic hook anywhere in
   `engine/core`. A Rust panic reaches JS as `RuntimeError: unreachable` with no message, file or line. Workers
   catch it and are replaced; on the main thread `frame()` catches it and the instance carries on with whatever
   state the panic left half-written.
-- **WebGPU.** `probe/gpu.ts` `openGpu` pushes `uncapturederror` messages and `device.lost` reasons to
-  `gpu.faults`; `main.ts` stops drawing on loss and shows a card; there is no device re-creation. Error scopes
-  (`pushErrorScope`/`popErrorScope`) appear only in two tests (`deform.mjs`, `volumetric-bitmasks.mjs`), so a
-  validation error at run time arrives later and names no pass.
+- **WebGPU.** `probe/gpu.ts` `openGpu` deduplicates repeated `uncapturederror` messages with `(xN)` repeat counts
+  (capped at 64 unique entries) and `recorder.ts` emits `gpu_fault` events under the anomaly cooldown so a per-frame
+  error cannot flood the 300-event ring. On `device.lost`, `main.ts` calls `recorder.deviceLost(info)`, which pushes
+  a critical `gpu_fault`, leaves the crash breadcrumb marked `clean: false` with `lost` across Reload (`pagehide`),
+  and flushes where an endpoint exists. Error scopes (`pushErrorScope`/`popErrorScope`) appear only in two tests
+  (`deform.mjs`, `volumetric-bitmasks.mjs`), so a validation error at run time arrives later and names no pass.
 - **Wasm memory views.** No view over `memory.buffer` is cached; each call site calls the growing export first
   and then makes a fresh view. `test/iphone-perf-fixes.mjs` checks that order in `tellCore` by reading the
   source. The rule and its traps are in `performance` (rule 9) and `rust-wasm-core`.

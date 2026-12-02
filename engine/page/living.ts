@@ -393,13 +393,14 @@ export function living(o: {
   seat?: boolean
   /** Dynamic camera lens effects while driving: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed lateral drift blur (-1..1). */
   lens?: (fovAdd: number, rollAdd: number, energy: number, driftBlur?: number) => void
-  /** Driving visual FX: tire smoke, exhaust pops, persistent skidmarks, ground light pools, sparks, and weather/surface reads. */
+  /** Current world time scale (default 1); tyre smoke and boost exhaust spawn on it, so slow motion and a frozen world do not emit at wall-clock speed (#414). Engine smoke is put on world time by puffs.ts. */
+  rate?: () => number
+  /** Driving visual FX: tire smoke, exhaust pops, persistent skidmarks, sparks, and weather/surface reads. */
   fx?: {
     smoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number]): void
     exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
     track(wheel: number, at: readonly [number, number, number], strength: number, colour?: readonly [number, number, number]): void
     lift(wheel?: number): void
-    light(at: readonly [number, number, number], dir: readonly [number, number], size: readonly [number, number], colour: readonly [number, number, number], alpha: number): void
     sparks(at: readonly [number, number, number], strength: number): void
     /** A hard crash (#37): dust, chips of the paint it was struck on (`kind`), and shards of glass if a window cracked. */
     crash?(at: readonly [number, number, number], strength: number, kind: number, glass: boolean): void
@@ -432,7 +433,7 @@ export function living(o: {
   })
   let prevAt: [number, number, number] | null = null, velSm: [number, number, number] = [0, 0, 0], prevFwd = 0
   const air: Air = { up: false, fall: 0 }
-  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, exhaustFlash = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
   let lightMode: 'auto' | 'off' | 'low' | 'high' = 'auto'
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
   let telemetryNow: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null = null
@@ -495,7 +496,7 @@ export function living(o: {
     clearTimeout(camToastTimer)
     dhCam.hidden = true
     prevAt = null; velSm = [0, 0, 0]; prevFwd = 0; air.up = false; air.fall = 0
-    gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; exhaustFlash = 0; wasThrottle = 0; wasDrifting = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
+    gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; wasThrottle = 0; wasDrifting = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
     lightMode = 'auto'; lampState[0] = lampState[1] = lampState[2] = lampState[3] = 0
     telemetryNow = null
     wheelDriveNow = null
@@ -999,7 +1000,18 @@ export function living(o: {
     // The world is told who rides what, and a body on foot is taken up or set down.
     if (was !== riding) {
       if (was?.ref) o.world?.ride(was.ref, false)
-      if (riding?.ref) o.world?.ride(riding.ref, true)
+      // In a shared world the world says whether there is a seat (#410: two pages rode one kart). Got on at once as ever, and
+      // set down again, told why, if the world says no: someone else has it, or it is gone, or the world has stopped.
+      // (Alone, with no world to ask, nothing is asked and nothing is undone.)
+      if (riding?.ref && o.world) {
+        const asked = riding
+        void Promise.resolve(o.world.ride(riding.ref, true)).then((said) => {
+          if ((said !== 'full' && said !== 'gone' && said !== 'down') || riding !== asked) return
+          mount(null)
+          const name = asked.name || 'that'
+          o.hud.notice(said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
+        })
+      }
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
       if (!riding) { leave?.(); leave = null; if (was && (was.controls ?? 'drive') === 'drive') { o.audio?.radio?.('exit'); o.audio?.event('exit', 0.65, powertrainOf(was)) } }
       else if (was && (was.controls ?? 'drive') === 'drive' && (riding.controls ?? 'drive') !== 'drive') o.audio?.radio?.('exit')
@@ -1276,8 +1288,11 @@ export function living(o: {
     },
     frame(dt) {
       follow()
+      const rawRate = o.rate ? o.rate() : 1
+      const worldRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0
+      const worldDt = dt * worldRate
       // A struck engine steams, then smokes, then burns (#37), under the bonnet at its front: only near the eye, and
-      // gentler where motion is to be reduced.
+      // gentler where motion is to be reduced. It is given the page's dt: puffs.ts `engine` puts it on world time (#452).
       if (o.fx?.engine) for (const [thing, worn] of looks) {
         let level = 0, source: Piece | undefined
         for (const { piece } of worn) {
@@ -1409,7 +1424,6 @@ export function living(o: {
         const RATIOS = [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06]
         shiftCool = Math.max(0, shiftCool - dt)
         popCool = Math.max(0, popCool - dt)
-        exhaustFlash = Math.max(0, exhaustFlash - dt * 5.6)
         const exhaustDir = [-at.front[0], 0.05, -at.front[2]] as const
         // Place exhaust tips cleanly at the rear bumper diffuser (combustion vehicles only — EVs & e-scooters have zero tailpipes).
         const fAxis = riding.motor.front
@@ -1437,9 +1451,8 @@ export function living(o: {
           }
         }
         const fireExhaust = (pop: boolean, boost: boolean) => {
-          if (!isCombustion) return
+          if (!isCombustion || worldRate <= 0) return
           for (const tip of rearTips) o.fx?.exhaust(tip, exhaustDir, pop, boost)
-          if (pop) exhaustFlash = 1
         }
         if (boosting && !wasBoosting) {
           o.audio?.event('pop', 0.85, pt)
@@ -1450,7 +1463,7 @@ export function living(o: {
           fireExhaust(true, false)
         }
         if (boosting) {
-          boostAcc += dt * 30
+          boostAcc += worldDt * 30
           if (boostAcc >= 1) {
             boostAcc -= Math.floor(boostAcc)
             fireExhaust(false, true)
@@ -1550,12 +1563,12 @@ export function living(o: {
         const lampRev = gear === -1 ? 1 : 0
         lampState[0] = lampBrake; lampState[1] = lampRev; lampState[2] = headLevel; lampState[3] = riding.motor.front + 1
         setLamps(riding, lampState)
-        // Tire smoke, skidmarks, and road light pools (brake/tail glow, exhaust flame flash, nitrous splash, reverse pool, and headlights).
+        // Tire smoke and skidmarks (spawning on world time, #414).
         if (o.fx) {
           const rearFeet = riding.motor.feet.filter((f) => f.drives || !f.steers)
           const wheels = rearFeet.length ? rearFeet : riding.motor.feet
-          smokeAcc += dt * (18 + slipAmt * 38)
-          const emitSmoke = smokeAcc >= 1
+          smokeAcc += worldDt * (18 + slipAmt * 38)
+          const emitSmoke = worldRate > 0 && smokeAcc >= 1
           if (emitSmoke) smokeAcc -= Math.floor(smokeAcc)
           const smokeCol: readonly [number, number, number] = wet ? [0.76, 0.83, 0.90] : paved ? [0.86, 0.87, 0.90] : [0.64, 0.52, 0.36]
           const trackCol: readonly [number, number, number] = paved ? (wet ? [0.025, 0.035, 0.05] : [0.03, 0.03, 0.035]) : [0.16, 0.11, 0.07]
@@ -1625,7 +1638,7 @@ export function living(o: {
           frontAxis: riding.motor.front, topSpeed: Math.max(120, riding.motor.top),
           place: (local) => placeOf(riding!, local),
           vel: velSm, fwdSpeed, latSpeed, horizSpeed, longAcc: longAcc + (boosting ? 75 : launching ? 45 : 0), steer: axes.turn, drifting,
-          feet: onWheels, turn: [right, up], lookBack: o.input.held('KeyX') || !!gp?.lookBack, reducedMotion: reducedMotion.matches,
+          feet: onWheels, touches: riding.state ? riding.state.touches : 0, turn: [right, up], lookBack: o.input.held('KeyX') || !!gp?.lookBack, reducedMotion: reducedMotion.matches,
         })
         if (telemetryNow) telemetryNow.fovAdd = cam.fovAdd + boostFovPunch
         return true

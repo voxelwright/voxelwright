@@ -603,6 +603,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         const d = scene.driving()
         radio.setDriving(!!d)
         if (d) radio.frame(d.at, d.yaw, dt, d.kmh, scene.kind, d.nearby)
+        else radio.frame(eye, yaw, dt, 0, scene.kind)
       } else {
         radio.frame(eye, yaw, dt, speed * 3.6, scene.kind)
       }

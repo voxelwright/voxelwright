@@ -97,7 +97,7 @@ node make/rules.mjs "a busker who plays when someone stops to listen" --world ht
 
 1. The model is given the guide, fetched from the server each time, so it writes against what this build can really do.
 2. It answers with the rule and with a list of what it could not do with what the engine offers. That list goes to `~/.village/engine/cannot.jsonl` and to the server (`POST /world/gap`). It is the input of [the workshop](https://github.com/voxelwright/voxelwright/tree/main/engine/workshop).
-3. The rule is tried in a world of its own, with someone standing beside it who talks and walks. One that does not start, goes wrong or is slow is sent back with why, up to three times. After that the best one that ran is put in, marked rough.
+3. The rule is tried in a world of its own, with someone standing beside it who talks and walks. One that does not start, goes wrong or is slow is sent back with why, up to three times. After that the best one that kept running is put in, marked rough (one the engine stopped is refused).
 
 `--change id` changes a rule that is there. The ask bar reaches the same writer through the helper's `/rule`, `/imagine` and `/realm`. A realm may also keep a rule under the id `director` (`engine/make/director.mjs`), which watches how people play and stirs things up. The world lets it run only while the realm's record says `director: true` and someone's model answers for the world.
 
@@ -156,7 +156,7 @@ A static page also has a realm of its own, with no server: a `realm.json` that t
 | `guide.txt` | The plugin's lines of the guide. No blank lines, no lines in capitals only, and no lines that start with `GET` or `POST`. At most `GUIDE_MOST` characters. |
 | `check.mjs` | Its check against a real server, built on `engine/test/plugkit.mjs`. |
 
-The `world` argument holds the doors a plugin may use: `builds`, `core()` (call it each time, because the core can be swapped), `folk`, `living`, `text`, `tell`, `release`, `look`, `stand`, `tall`, `happen`, `hear`, `pages.state`, `pages.once` and `was`. `pages.state(v)` reaches the page side's `state` on every page, including pages that join later. `pages.once(v)` reaches only pages there now. A plugin that needs another door adds it to `doors` in `engine/world.mjs`.
+The `world` argument holds the doors a plugin may use: `builds`, `core()` (call it each time, because the core can be swapped), `folk`, `living`, `hasRule`, `during`, `duringMeta`, `lookRange`, `text`, `tell`, `release`, `look`, `stand`, `tall`, `happen`, `hear`, `pages.state`, `pages.once` and `was`. `pages.state(v)` reaches the page side's `state` on every page, including pages that join later. `pages.once(v)` reaches only pages there now. A plugin that needs another door adds it to `doors` in `engine/world.mjs`.
 
 A folder name must match `NAME`: a lower-case letter or digit, then up to 23 more of those or dashes. Each entry of `does` must match `DOES`: a lower-case letter, then up to 23 letters or digits. A plugin may not take a name that the engine or another plugin already has. When a new version fails to load, the old one stays and `GET /plugins` says why.
 

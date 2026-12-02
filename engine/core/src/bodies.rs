@@ -24,10 +24,13 @@ use std::hash::{BuildHasherDefault, Hasher};
 pub mod carve;
 mod hull;
 mod living;
+mod sleep;
 #[cfg(test)]
 mod contacts;
 #[cfg(test)]
 mod pileup;
+#[cfg(test)]
+mod sleeping;
 pub use living::{Foot, Live, Struck};
 
 /// How fast things fall faster: cells a second, each second.
@@ -2992,6 +2995,8 @@ pub struct Body {
     island_id: u32,
     /// How many touches it had in the last step it took.
     pub(crate) touched: u32,
+    /// What holds it up (sleep.rs).
+    pub(crate) hold: sleep::Hold,
 }
 
 impl Body {
@@ -3034,7 +3039,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(),
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -3204,47 +3209,125 @@ impl Body {
         ([q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32], q)
     }
 
-    /// The first solid cell of the body met going from `world` (on or outside its box) the way `dir` points: the
-    /// cell, its kind and its middle (counted as the body's place is). Marched cell by cell through the box.
-    fn first_cell_along(&self, world: V, dir: V) -> Option<([i32; 3], Kind, V)> {
-        let d = back(self.rot, dir);
-        let len = dot(d, d).sqrt();
-        if !(len > 1e-6) {
+    /// Marches a ray `(origin, dir)` (in `Origin`-relative cells, with unit `dir`) through this body's local voxel
+    /// grid over `[t_min, t_max]`. Returns `(t, cell, kind, world_normal)` for the first solid cell hit, or `None`
+    /// when the ray passes only through empty cells (such as a bored tunnel or carved cavity, #356).
+    fn ray_cell(&self, origin: V, dir: V, t_min: f32, t_max: f32) -> Option<(f32, [i32; 3], Kind, V)> {
+        if self.count == 0 || self.size[0] == 0 || self.size[1] == 0 || self.size[2] == 0 {
             return None;
         }
-        let d = scale(d, 1.0 / len);
-        // (from a little before where it met the box: on its face, it is on the cell's edge)
-        let q = sub(add(back(self.rot, sub(world, self.pos)), self.com), scale(d, 0.01));
-        let mut c = [q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32];
-        let mut step = [0i32; 3];
-        let (mut next, mut each) = ([f32::INFINITY; 3], [f32::INFINITY; 3]);
+        let d_raw = back(self.rot, dir);
+        let d_len2 = dot(d_raw, d_raw);
+        if !(d_len2 > 1e-12) || !d_len2.is_finite() {
+            return None;
+        }
+        let rd = scale(d_raw, 1.0 / d_len2.sqrt());
+        let ro = add(back(self.rot, sub(origin, self.pos)), self.com);
+        if !ro[0].is_finite() || !ro[1].is_finite() || !ro[2].is_finite() {
+            return None;
+        }
+
+        // Slab intersection against the body's local grid box [0, size].
+        let mut t_enter = f32::NEG_INFINITY;
+        let mut t_exit = t_max;
+        let mut enter_n = [0.0f32; 3];
         for a in 0..3 {
-            if d[a] > 1e-7 {
-                step[a] = 1;
-                next[a] = (c[a] as f32 + 1.0 - q[a]) / d[a];
-                each[a] = 1.0 / d[a];
-            } else if d[a] < -1e-7 {
-                step[a] = -1;
-                next[a] = (q[a] - c[a] as f32) / -d[a];
-                each[a] = -1.0 / d[a];
+            let hi = self.size[a] as f32;
+            if rd[a].abs() < 1e-12 {
+                if ro[a] < 0.0 || ro[a] > hi {
+                    return None;
+                }
+            } else {
+                let inv = 1.0 / rd[a];
+                let mut t0 = -ro[a] * inv;
+                let mut t1 = (hi - ro[a]) * inv;
+                let mut n_sign = -1.0f32;
+                if t0 > t1 {
+                    core::mem::swap(&mut t0, &mut t1);
+                    n_sign = 1.0;
+                }
+                if t0 > t_enter {
+                    t_enter = t0;
+                    enter_n = [0.0; 3];
+                    enter_n[a] = n_sign;
+                }
+                if t1 < t_exit {
+                    t_exit = t1;
+                }
+                if t_enter > t_exit {
+                    return None;
+                }
             }
         }
-        let inside = |c: [i32; 3]| (0..3).all(|a| c[a] >= 0 && (c[a] as usize) < self.size[a]);
-        let mut entered = false;
-        for _ in 0..(self.size[0] + self.size[1] + self.size[2] + 4) {
-            if inside(c) {
-                entered = true;
-                let k = self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)];
-                if k != 0 {
-                    let middle = add(self.pos, turn(self.rot, sub([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5], self.com)));
-                    return Some((c, k, middle));
-                }
-            } else if entered {
+        if t_exit <= t_min || t_enter > t_max {
+            return None;
+        }
+
+        let (t_start, mut hit_n) = if t_enter >= t_min {
+            (t_enter, enter_n)
+        } else {
+            let (ax, ay, az) = (rd[0].abs(), rd[1].abs(), rd[2].abs());
+            let n = if ax >= ay && ax >= az {
+                [if rd[0] >= 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0]
+            } else if ay >= az {
+                [0.0, if rd[1] >= 0.0 { -1.0 } else { 1.0 }, 0.0]
+            } else {
+                [0.0, 0.0, if rd[2] >= 0.0 { -1.0 } else { 1.0 }]
+            };
+            (t_min, n)
+        };
+        let t_end = t_exit.min(t_max);
+        let p = add(ro, scale(rd, t_start));
+
+        let mut c = [0i32; 3];
+        let mut step = [0i32; 3];
+        let mut next = [f32::INFINITY; 3];
+        let mut each = [f32::INFINITY; 3];
+        for a in 0..3 {
+            let max_c = self.size[a] as i32 - 1;
+            let ci = (p[a].floor() as i32).clamp(0, max_c);
+            c[a] = ci;
+            if rd[a] > 1e-12 {
+                let inv = 1.0 / rd[a];
+                step[a] = 1;
+                next[a] = t_start + ((ci as f32 + 1.0) - p[a]) * inv;
+                each[a] = inv;
+            } else if rd[a] < -1e-12 {
+                let inv = 1.0 / rd[a];
+                step[a] = -1;
+                next[a] = t_start + (ci as f32 - p[a]) * inv;
+                each[a] = -inv;
+            }
+        }
+
+        let mut t_cur = t_start;
+        let max_steps = self.size[0] + self.size[1] + self.size[2] + 4;
+        for _ in 0..max_steps {
+            let k = self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)];
+            if k != 0 {
+                let wn = turn(self.rot, hit_n);
+                let wl = dot(wn, wn).sqrt();
+                let world_n = if wl > 1e-6 { scale(wn, 1.0 / wl) } else { scale(dir, -1.0) };
+                return Some((t_cur.max(t_min), c, k, world_n));
+            }
+            let a = if next[0] <= next[1] && next[0] <= next[2] {
+                0
+            } else if next[1] <= next[2] {
+                1
+            } else {
+                2
+            };
+            t_cur = next[a];
+            if t_cur > t_end {
                 return None;
             }
-            let a = if next[0] <= next[1] && next[0] <= next[2] { 0 } else if next[1] <= next[2] { 1 } else { 2 };
             c[a] += step[a];
+            if c[a] < 0 || (c[a] as usize) >= self.size[a] {
+                return None;
+            }
             next[a] += each[a];
+            hit_n = [0.0; 3];
+            hit_n[a] = -step[a] as f32;
         }
         None
     }
@@ -3899,6 +3982,17 @@ pub struct Bodies {
     islands: IslandSolver,
     recent_contacts: Map<(u32, u32), u8>,
     id_to_idx: Map<u32, usize>,
+    /// Who is held, as `settle` last found it (kept between steps for its room).
+    held_buf: Vec<bool>,
+    /// The ghosts put somewhere else since the last call of `advance`, each with the box it was in (sleep.rs).
+    ghosts_moved: Vec<(u32, Aabb)>,
+    /// The first body `asleep_unsupported` last found asleep with nothing under it, and where it is in the world.
+    pub unsupported_at: Option<(u32, [f64; 3])>,
+    /// How many sleepers it could not judge (sleep.rs): on a joint that may or may not be at rest, or over a column
+    /// of the Bay whose fine pack is not held.
+    pub unjudged: usize,
+    /// Where a look at a few sleepers at a time has got to (`asleep_unsupported_some`).
+    watch: sleep::Watch,
     next_island: u32,
     /// Opt-in hybrid rest policy: when true, newly released/shattered bodies qualifying under
     /// `Body::qualifies_for_persist_sleep` sleep in place as oriented rigid bodies while brittle rubble pours.
@@ -4051,6 +4145,11 @@ impl Bodies {
             islands: IslandSolver::new(),
             recent_contacts: Map::default(),
             id_to_idx: Map::default(),
+            held_buf: Vec::new(),
+            ghosts_moved: Vec::new(),
+            unsupported_at: None,
+            unjudged: 0,
+            watch: sleep::Watch::default(),
             next_island: 1,
             persist_debris: false,
             joints: crate::joints::JointSet::new(),
@@ -4191,186 +4290,6 @@ impl Bodies {
         }
     }
 
-    fn wake_island_id(&mut self, id: u32) {
-        if id == 0 {
-            return;
-        }
-        for b in &mut self.list {
-            if b.island_id == id {
-                b.asleep = false;
-                b.still = 0.0;
-                b.island_id = 0;
-            }
-        }
-    }
-
-    fn wake_body_and_island(&mut self, idx: usize) {
-        let Some(b) = self.list.get_mut(idx) else { return };
-        let id = b.island_id;
-        b.asleep = false;
-        b.still = 0.0;
-        b.island_id = 0;
-        if id != 0 {
-            self.wake_island_id(id);
-        }
-    }
-
-    /// Propagates any wake triggered externally (e.g. direct `b.asleep = false`, `kick`, `drive`, `stir`, `shove`)
-    /// to every body in the same sleeping simulation island before the step runs.
-    fn propagate_wakes(&mut self) {
-        let mut woken: Vec<u32> = Vec::new();
-        for b in &mut self.list {
-            if !b.asleep && b.island_id != 0 {
-                woken.push(b.island_id);
-                b.island_id = 0;
-                b.still = 0.0;
-            }
-        }
-        for id in woken {
-            self.wake_island_id(id);
-        }
-    }
-
-    /// Wakes what sleeps within `pad` cells of a box of the world's cells (`lo` to `hi`, the high corner outside).
-    pub fn wake_in_cells(&mut self, lo: [i32; 3], hi: [i32; 3], pad: i32) {
-        let o = self.origin;
-        self.wake_in_aabb(o.corner(lo.map(|v| v.saturating_sub(pad))), o.corner(hi.map(|v| v.saturating_add(pad))));
-    }
-
-    /// Wakes every sleeping body intersecting `[lo, hi]` (places, counted as the bodies' are) and immediately wakes
-    /// each hit body's entire sleeping island.
-    pub fn wake_in_aabb(&mut self, lo: [f32; 3], hi: [f32; 3]) {
-        // And every ragdoll at rest there: what it lay on may be gone.
-        for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
-            let (rlo, rhi) = r.bounds();
-            if (0..3).all(|a| rlo[a] <= hi[a] && rhi[a] >= lo[a]) {
-                r.stir();
-            }
-        }
-        if self.list.is_empty() || !self.list.iter().any(|b| b.asleep || b.island_id != 0) {
-            return;
-        }
-        if self.broadphase_stale || self.broadphase.len() != self.list.len() {
-            self.rebuild_broadphase();
-        }
-        let aabb = Aabb::new(lo, hi);
-        let mut hits = std::mem::take(&mut self.query_buf);
-        self.broadphase.query_aabb(aabb, &mut hits);
-        for &idx in &hits {
-            if let Some(b) = self.list.get(idx) {
-                if b.asleep || b.island_id != 0 {
-                    self.wake_body_and_island(idx);
-                }
-            }
-        }
-        self.query_buf = hits;
-    }
-
-    /// Builds simulation islands over active contacts and applies island-wide sleep: an island sleeps ONLY when every
-    /// non-ghost body in the island meets its stillness threshold for `STILL_FOR` seconds.
-    fn settle_islands(&mut self) {
-        let n = self.list.len();
-        if n == 0 {
-            self.recent_contacts.clear();
-            return;
-        }
-        self.id_to_idx.clear();
-        for (i, b) in self.list.iter().enumerate() {
-            self.id_to_idx.insert(b.id, i);
-        }
-        // Drop contact edges whose bodies disappeared or have separated beyond a 1-cell margin.
-        let list = &self.list;
-        let id_to_idx = &self.id_to_idx;
-        self.recent_contacts.retain(|&(id_a, id_b), _| {
-            let (Some(&ia), Some(&ib)) = (id_to_idx.get(&id_a), id_to_idx.get(&id_b)) else {
-                return false;
-            };
-            list[ia].aabb().expand(1.0).intersects(&list[ib].aabb())
-        });
-        self.islands.reset(n);
-        for &(id_a, id_b) in self.recent_contacts.keys() {
-            if let (Some(&ia), Some(&ib)) = (self.id_to_idx.get(&id_a), self.id_to_idx.get(&id_b)) {
-                self.islands.union(ia, ib);
-            }
-        }
-        if self.joints.active_count() > 0 {
-            for j in self.joints.joints() {
-                if !j.broken && j.body_a != 0 && j.body_b != 0 {
-                    if let (Some(&ia), Some(&ib)) = (self.id_to_idx.get(&j.body_a), self.id_to_idx.get(&j.body_b)) {
-                        self.islands.union(ia, ib);
-                    }
-                }
-            }
-        }
-        let mut next_island = self.next_island;
-        let islands = self.islands.build_islands(n);
-        let mut slept_ids: Vec<u32> = Vec::new();
-        for island in islands {
-            let mut has_dynamic = false;
-            let mut all_already_asleep = true;
-            let mut all_ready = true;
-            for &m in &island.members {
-                let b = &self.list[m];
-                if b.live.as_ref().is_some_and(|live| live.ghost) {
-                    continue;
-                }
-                has_dynamic = true;
-                if !(b.asleep && b.island_id != 0) {
-                    all_already_asleep = false;
-                }
-                let ready = if b.live.is_some() {
-                    b.asleep
-                } else if b.persist_sleep {
-                    b.asleep || b.still >= STILL_FOR
-                } else {
-                    false
-                };
-                if !ready {
-                    all_ready = false;
-                }
-            }
-            if !has_dynamic || all_already_asleep {
-                continue;
-            }
-            if all_ready {
-                let island_id = next_island;
-                next_island = next_island.wrapping_add(1).max(1);
-                for &m in &island.members {
-                    let b = &mut self.list[m];
-                    if b.live.as_ref().is_some_and(|live| live.ghost) {
-                        continue;
-                    }
-                    b.asleep = true;
-                    b.vel = [0.0; 3];
-                    b.spin = [0.0; 3];
-                    b.still = 0.0;
-                    b.island_id = island_id;
-                    slept_ids.push(b.id);
-                }
-            } else {
-                // Keep every dynamic member of an active island awake together.
-                for &m in &island.members {
-                    let b = &mut self.list[m];
-                    if b.live.as_ref().is_some_and(|live| live.ghost) {
-                        continue;
-                    }
-                    if b.asleep {
-                        b.asleep = false;
-                        b.island_id = 0;
-                    }
-                }
-            }
-        }
-        self.next_island = next_island;
-        if !slept_ids.is_empty() {
-            self.recent_contacts.retain(|&(a, b), _| {
-                let a_asleep = self.id_to_idx.get(&a).is_some_and(|&i| self.list[i].asleep);
-                let b_asleep = self.id_to_idx.get(&b).is_some_and(|&i| self.list[i].asleep);
-                !(a_asleep && b_asleep)
-            });
-        }
-    }
-
     /// Where a body's middle of mass is in the world's own cells, to all the places an `f64` holds.
     pub fn place_of(&self, body: &Body) -> [f64; 3] {
         self.origin.world(body.pos)
@@ -4390,6 +4309,8 @@ impl Bodies {
         for b in &mut self.list {
             moved(&mut b.pos);
         }
+        // And what sleep.rs keeps of where ghosts were (#370): where each last woke anything, and the boxes they left.
+        self.each_place_a_ghost_was(moved);
         self.joints.each_hold_on_the_world(moved);
         for r in &mut self.ragdolls {
             r.each_place(moved);
@@ -4446,6 +4367,8 @@ impl Bodies {
     /// is to be called on, for what a charge left standing may yet come loose.
     pub fn busy(&self) -> usize {
         // A body alight (asleep or not) burns on, and what a beam heated cools, only while the solver is called (#334).
+        // (A ghost put somewhere else is not counted: asked from outside, what it may have woken is woken first and
+        // counted for itself, `busy_now` in sleep.rs.)
         self.list.iter().filter(|b| !b.asleep).count()
             + self.fire.dynamic.len()
             + self.beams.warm()
@@ -4471,16 +4394,6 @@ impl Bodies {
     pub fn enqueue_support_job(&mut self, low: [i32; 3], size: [usize; 3], shove: Option<([i32; 3], i32)>) {
         let region = self.ground.region(low, size);
         self.support_jobs.push(crate::support::SupportJob::new(region, shove));
-    }
-
-    /// Wakes a body by ID along with its entire sleeping simulation island.
-    pub fn wake_body_id(&mut self, body_id: u32) {
-        if body_id == 0 {
-            return;
-        }
-        if let Some(idx) = self.list.iter().position(|b| b.id == body_id) {
-            self.wake_body_and_island(idx);
-        }
     }
 
     fn wake_joint_bodies(&mut self, joint_ids: &[u32]) {
@@ -4772,8 +4685,30 @@ impl Bodies {
         power: f32,
         dt: f32,
     ) -> u32 {
+        #[derive(Default)]
+        struct BeamScratch {
+            targets: Vec<crate::beams::BeamTarget>,
+            body_indices: Vec<usize>,
+            ignite_cells: Vec<[i32; 3]>,
+            melted_runs: Vec<Run>,
+            dyn_burns: Vec<(u32, [f32; 3], [f32; 3], f32, f32, Option<[i32; 3]>)>,
+        }
+        thread_local! {
+            static BEAM_SCRATCH: std::cell::Cell<BeamScratch> = const {
+                std::cell::Cell::new(BeamScratch {
+                    targets: Vec::new(),
+                    body_indices: Vec::new(),
+                    ignite_cells: Vec::new(),
+                    melted_runs: Vec::new(),
+                    dyn_burns: Vec::new(),
+                })
+            };
+        }
+
+        self.last_beam.segments.clear();
+        self.last_beam.events.clear();
+        self.last_beam.glows.clear();
         if !dt.is_finite() || dt < 0.0 {
-            self.last_beam = Default::default();
             return 0;
         }
         // A beam is traced in the world's own cells (`Origin`): what it may meet is told to it there, and where it
@@ -4787,9 +4722,14 @@ impl Bodies {
             max_bounces: crate::beams::MAX_BOUNCES,
             color: 0xFF3322,
         };
-        let mut targets: Vec<crate::beams::BeamTarget> =
-            Vec::with_capacity(self.list.len() + self.ragdolls.len() * crate::ragdoll::BONE_COUNT);
-        for b in &self.list {
+        let mut scratch = BEAM_SCRATCH.with(|s| s.take());
+        scratch.targets.clear();
+        scratch.body_indices.clear();
+        scratch.ignite_cells.clear();
+        scratch.melted_runs.clear();
+        scratch.dyn_burns.clear();
+
+        for (idx, b) in self.list.iter().enumerate() {
             // Not a person's own body, nor whoever it stands for: they are not cut as cells are (#332).
             if b.live.as_ref().is_some_and(|l| l.ghost || l.figure) || b.count == 0 {
                 continue;
@@ -4797,14 +4737,11 @@ impl Bodies {
             let half = [b.size[0] as f32 * 0.5, b.size[1] as f32 * 0.5, b.size[2] as f32 * 0.5];
             let local_mid = [half[0] - b.com[0], half[1] - b.com[1], half[2] - b.com[2]];
             let center = add(b.pos, turn(b.rot, local_mid));
-            let rep_kind = b
-                .cells
-                .iter()
-                .copied()
-                .find(|&k| k & crate::kinds::POLISHED != 0)
-                .unwrap_or_else(|| crate::kinds::kind(b.stuff, crate::kinds::OWN));
-            targets.push(crate::beams::BeamTarget::obb(b.id, o.told(center), half, b.rot, rep_kind));
+            let rep_kind = crate::kinds::kind(b.stuff, crate::kinds::OWN);
+            scratch.targets.push(crate::beams::BeamTarget::obb(b.id, o.told(center), half, b.rot, rep_kind));
+            scratch.body_indices.push(idx);
         }
+        let body_target_count = scratch.body_indices.len();
         for r in &self.ragdolls {
             for bone in crate::ragdoll::BoneId::ALL {
                 if r.ragdoll.is_missing(bone) {
@@ -4812,7 +4749,7 @@ impl Bodies {
                 }
                 let bs = &r.ragdoll.bones[bone.index()];
                 let (a, b_end) = bs.capsule_endpoints();
-                targets.push(crate::beams::BeamTarget::capsule(
+                scratch.targets.push(crate::beams::BeamTarget::capsule(
                     encode_ragdoll_target(r.id, bone),
                     o.told(a),
                     o.told(b_end),
@@ -4820,20 +4757,38 @@ impl Bodies {
                 ));
             }
         }
-        let result = {
-            let (beams, ground) = (&mut self.beams, &mut self.ground);
-            beams.fire_step(&spec, dt, |[x, y, z]| ground.kind(x, y, z), &targets)
-        };
-        let mut ignite_cells: Vec<[i32; 3]> = Vec::new();
-        let mut melted_runs: Vec<Run> = Vec::new();
-        let mut dyn_burns: Vec<(u32, [f32; 3], [f32; 3], [f32; 3], f32, f32)> = Vec::new();
-        for ev in &result.events {
-            match *ev {
+        {
+            let (beams, ground, list, last_beam) = (&mut self.beams, &mut self.ground, &self.list, &mut self.last_beam);
+            let body_indices = &scratch.body_indices;
+            beams.fire_step_into_refined(
+                &spec,
+                dt,
+                |[x, y, z]| ground.kind(x, y, z),
+                &scratch.targets,
+                |target_idx, target, ray_origin, ray_dir, t_min, t_proxy, normal_proxy, t_max| {
+                    if target_idx < body_target_count {
+                        let b = &list[body_indices[target_idx]];
+                        let (t, cell, kind, normal) = b.ray_cell(o.heard(ray_origin), ray_dir, t_min, t_max)?;
+                        Some(crate::beams::RefinedHit { t, normal, kind, cell: Some(cell) })
+                    } else {
+                        Some(crate::beams::RefinedHit {
+                            t: t_proxy,
+                            normal: normal_proxy,
+                            kind: target.kind,
+                            cell: None,
+                        })
+                    }
+                },
+                last_beam,
+            );
+        }
+        for i in 0..self.last_beam.events.len() {
+            match self.last_beam.events[i] {
                 crate::beams::BeamEvent::IgniteVoxel { cell } => {
-                    ignite_cells.push(cell);
+                    scratch.ignite_cells.push(cell);
                 }
                 crate::beams::BeamEvent::MeltedVoxel { cell, kind } => {
-                    melted_runs.push(Run { x0: cell[0], x1: cell[0] + 1, y: cell[1], z: cell[2], kind: 0 });
+                    scratch.melted_runs.push(Run { x0: cell[0], x1: cell[0] + 1, y: cell[1], z: cell[2], kind: 0 });
                     self.record(
                         DUST,
                         &[
@@ -4845,21 +4800,29 @@ impl Bodies {
                         ],
                     );
                 }
-                crate::beams::BeamEvent::DynamicBurn { body_id, pos, normal, dir, energy_delta, sever_power } => {
-                    dyn_burns.push((body_id, o.heard(pos), normal, dir, energy_delta, sever_power));
+                crate::beams::BeamEvent::DynamicBurn { body_id, pos, normal, energy_delta, sever_power, cell, .. } => {
+                    // Convert body-local cell to `born`-anchored coordinates before any carve in this step can crop `born`.
+                    let born_cell = cell.and_then(|c| {
+                        self.list
+                            .iter()
+                            .find(|b| b.id == body_id)
+                            .map(|b| [b.born[0] + c[0], b.born[1] + c[1], b.born[2] + c[2]])
+                    });
+                    scratch.dyn_burns.push((body_id, o.heard(pos), normal, energy_delta, sever_power, born_cell));
                 }
                 crate::beams::BeamEvent::MirrorBounce { .. } => {}
             }
         }
-        if !melted_runs.is_empty() {
-            self.change(melted_runs);
+        if !scratch.melted_runs.is_empty() {
+            let runs = core::mem::take(&mut scratch.melted_runs);
+            self.change(runs);
         }
-        if !ignite_cells.is_empty() {
-            self.ignite_ground_cells(&ignite_cells);
+        if !scratch.ignite_cells.is_empty() {
+            self.ignite_ground_cells(&scratch.ignite_cells);
         }
         // A frame's share of the beam is little; held on one place of a body or one limb it adds up, and cools as a
         // wall's cells do (`BeamSystem::targets`), so a beam cuts a crate or a limb at any frame rate (#334).
-        for (body_id, pos, normal, dir, energy_delta, sever_power) in dyn_burns {
+        for &(body_id, pos, normal, energy_delta, sever_power, born_cell) in &scratch.dyn_burns {
             if let Some((rid, bone)) = decode_ragdoll_target(body_id) {
                 // Half a cell in from where it meets the limb's surface.
                 let pos = sub(pos, scale(normal, 0.5));
@@ -4871,15 +4834,32 @@ impl Bodies {
                     }
                 }
             } else if let Some(idx) = self.list.iter().position(|b| b.id == body_id) {
-                // The beam met the body's box: what it heats is the first of its cells along the beam from there, so a
-                // hole bores on once the cell at its mouth has gone (#334). Through the box and none met, nothing.
-                let Some((cell, cell_kind, middle)) = self.list[idx].first_cell_along(pos, dir) else { continue };
-                let (stuff, born) = (self.list[idx].stuff, self.list[idx].born);
+                let Some(at) = born_cell else { continue };
+                let (cell, cell_kind, middle, stuff) = {
+                    let b = &self.list[idx];
+                    let c = [at[0] - b.born[0], at[1] - b.born[1], at[2] - b.born[2]];
+                    if c[0] < 0
+                        || c[1] < 0
+                        || c[2] < 0
+                        || (c[0] as usize) >= b.size[0]
+                        || (c[1] as usize) >= b.size[1]
+                        || (c[2] as usize) >= b.size[2]
+                    {
+                        continue;
+                    }
+                    let k = b.cells[b.at(c[0] as usize, c[1] as usize, c[2] as usize)];
+                    if k == 0 {
+                        continue;
+                    }
+                    let middle = add(
+                        b.pos,
+                        turn(b.rot, sub([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5], b.com)),
+                    );
+                    (c, k, middle, b.stuff)
+                };
                 if burns(material(cell_kind)).0 != 0 && energy_delta > 0.0 {
                     self.fire.ignite_body(body_id, [cell[0] as usize, cell[1] as usize, cell[2] as usize], cell_kind);
                 }
-                // Kept by where the cell was made (`born`), which a carve's cropping does not move.
-                let at = [born[0] + cell[0], born[1] + cell[1], born[2] + cell[2]];
                 let melts = crate::beams::melt_threshold(stuff);
                 if self.beams.heat_target(body_id, at, energy_delta, melts) >= melts {
                     self.beams.forget_target(body_id, at);
@@ -4887,9 +4867,8 @@ impl Bodies {
                 }
             }
         }
-        let segs = result.segments.len() as u32;
-        self.last_beam = result;
-        segs
+        BEAM_SCRATCH.with(|s| s.set(scratch));
+        self.last_beam.segments.len() as u32
     }
 
     pub(crate) fn record(&mut self, tag: u32, words: &[u32]) {
@@ -5041,7 +5020,7 @@ impl Bodies {
         self.stir(center.map(|c| c - reach), center.map(|c| c + reach));
 
         if report.destroyed {
-            let body = self.list.swap_remove(idx);
+            let body = self.take_out(idx, false);
             self.detach_removed_body(body.id);
             if body.live.is_some() {
                 // A living thing of which nothing is left is told as no more (`BROKE`, nothing born of it, as
@@ -5055,8 +5034,7 @@ impl Bodies {
             return report.removed;
         }
 
-        self.list[idx].asleep = false;
-        self.list[idx].still = 0.0;
+        self.list[idx].rouse();
         if let Some(live) = self.list[idx].live.as_mut() {
             live.carved = true;
         }
@@ -5092,8 +5070,7 @@ impl Bodies {
                 self.record(DUST, &[at[0], at[1], at[2], k as u32, island.count as u32]);
                 continue;
             }
-            island.asleep = false;
-            island.still = 0.0;
+            island.rouse();
             let faces = carve::rebuild_faces(&island);
             self.emit_born(island.id, island.count, island.size, island.com, island.born, faces);
             placed.extend(self.origin.placed(&island));
@@ -5277,11 +5254,13 @@ impl Bodies {
         self.retire_oldest_debris_but(&[])
     }
 
-    /// The same, never one of `spared`, nor anything the cut under way has cut or made (`cutting`).
+    /// The same, never one of `spared`, nor anything the cut under way has cut or made (`cutting`), nor a sleeper:
+    /// put out, it wakes what it sleeps on (`lets_go`), and a parked car on a tile let go fell to the coarse ground
+    /// (#424 review).
     fn retire_oldest_debris_but(&mut self, spared: &[u32]) -> bool {
         let cutting = self.cutting.as_deref().unwrap_or(&[]);
-        let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !spared.contains(&b.id) && !cutting.contains(&b.id) && !self.held(b.id) && !self.jointed(b.id)) else { return false };
-        let old = self.list.remove(idx);
+        let Some(idx) = self.list.iter().position(|b| b.live.is_none() && !b.asleep && !spared.contains(&b.id) && !cutting.contains(&b.id) && !self.held(b.id) && !self.jointed(b.id)) else { return false };
+        let old = self.take_out(idx, true);
         self.detach_removed_body(old.id);
         let words = self.origin.placed(&old);
         let at = self.origin.words(old.pos);
@@ -6811,6 +6790,8 @@ impl Bodies {
         if !held.is_empty() {
             self.rebuild_broadphase();
         }
+        // A ghost put somewhere else wakes what slept on it and what it is now in (sleep.rs, #370).
+        self.stir_about_moved();
         let max_steps = most as u32;
         let mut rest_budget = self.rest_budget;
         while self.owed >= STEP && self.steps < max_steps && self.list.iter().any(|b| !b.asleep) {
@@ -6929,8 +6910,7 @@ impl Bodies {
                     carve::reweigh(&mut self.list[idx]);
                     self.keep_joints_on(idx, old_born, old_com);
                     self.broadphase_stale = true;
-                    self.list[idx].asleep = false;
-                    self.list[idx].still = 0.0;
+                    self.list[idx].rouse();
                     let b = &self.list[idx];
                     let faces = carve::rebuild_faces(b);
                     self.emit_born(b.id, b.count, b.size, b.com, b.born, faces);
@@ -7246,10 +7226,26 @@ impl Bodies {
         let mut found: Vec<(V, V, V, f32)> = Vec::new();
         let mut ploughed: Vec<[i32; 3]> = Vec::new();
         let origin = self.origin;
+        // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
+        // (small against small, sleeping pairs, living hull checks, deterministic ordering).
+        let is_big = |b: &Body| ((b.count >= SMALL || b.persist_sleep) && !b.lump) || b.live.is_some();
+        self.rebuild_broadphase_hash();
+        let mut pairs = std::mem::take(&mut self.pairs);
+        self.broadphase.query_pairs(&mut pairs);
+        // A sleeper that something awake touches wakes, with all that sleeps with it (sleep.rs), and has its turn in
+        // this same step: its own pull, its touches on the world, and its touches on the rest of its island. So
+        // the two that follow are gone through again for whatever the last time through woke (`turn`), until
+        // nothing more wakes. Woken with no turn, a crate struck from above had nothing under it for that step and
+        // was driven into the road, and the one on its roof into it (#335, #370).
+        let mut turn_of: Vec<bool> = self.list.iter().map(|b| !b.asleep).collect();
+        let mut tried_pair = vec![false; pairs.len()];
+        loop {
+        // (who sleeps as this time through begins: whoever of them is awake at its end was woken in it)
+        let slept: Vec<bool> = self.list.iter().map(|b| b.asleep && !b.ghostly()).collect();
         for i in 0..self.list.len() {
             let b = &mut self.list[i];
             // What sleeps is not stepped; and a ghost (living.rs) is where it is put, and meets bodies only.
-            if b.asleep || b.live.as_ref().is_some_and(|live| live.ghost) {
+            if !turn_of[i] || b.asleep || b.ghostly() {
                 continue;
             }
             b.vel[1] -= G * h;
@@ -7363,16 +7359,14 @@ impl Bodies {
                 self.record(DUST, &[(c[0] as f32 + 0.5).to_bits(), (c[1] as f32 + 0.5).to_bits(), (c[2] as f32 + 0.5).to_bits(), kind as u32, 6]);
             }
             self.change(ploughed.iter().map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect());
+            ploughed.clear();
         }
         #[cfg(test)]
         mark(0);
-        // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
-        // (small against small, sleeping pairs, living hull checks, deterministic ordering).
-        let is_big = |b: &Body| ((b.count >= SMALL || b.persist_sleep) && !b.lump) || b.live.is_some();
-        self.rebuild_broadphase_hash();
-        let mut pairs = std::mem::take(&mut self.pairs);
-        self.broadphase.query_pairs(&mut pairs);
-        for &(p, q) in &pairs {
+        for (at, &(p, q)) in pairs.iter().enumerate() {
+            if tried_pair[at] {
+                continue;
+            }
             let big_p = is_big(&self.list[p]);
             let big_q = is_big(&self.list[q]);
             // Small against small is not tried (`SMALL`): a lump lands on the world and on big things.
@@ -7383,9 +7377,11 @@ impl Bodies {
             // whatever their places in the list. Those change when another body is taken out of it, and with them
             // went which was first, the key its touches were kept under, and so the pushes kept for them.
             let (i, j) = if big_p && big_q { if self.list[p].id <= self.list[q].id { (p, q) } else { (q, p) } } else if big_p { (p, q) } else { (q, p) };
-            if self.list[i].asleep && self.list[j].asleep {
+            // (a ghost waits where it is put: against a sleeper it is one more sleeper, struck or not)
+            if (self.list[i].asleep || self.list[i].ghostly()) && (self.list[j].asleep || self.list[j].ghostly()) {
                 continue;
             }
+            tried_pair[at] = true;
             let (a, b) = (&self.list[i], &self.list[j]);
             let apart = sub(b.pos, a.pos);
             let reach = a.radius + b.radius;
@@ -7463,6 +7459,19 @@ impl Bodies {
             }
             keep(&mut found, i, j, self.list[i].rot, &mut self.touches);
         }
+        // Whoever that woke has its turn: moved by its motor if it lives, then as everything awake was above.
+        let mut woke = false;
+        for i in 0..self.list.len() {
+            turn_of[i] = slept[i] && !self.list[i].asleep;
+            if turn_of[i] {
+                woke = true;
+                self.motor_of(i, h);
+            }
+        }
+        if !woke {
+            break;
+        }
+        }
         self.pairs = pairs;
         #[cfg(test)]
         mark(1);
@@ -7476,6 +7485,7 @@ impl Bodies {
                 }
             }
         }
+        self.holds();
         // Each touch stops what is closing and rubs against what is sliding, a few times over. How hard each touch
         // is to push along its own way and the two ways across it is worked out once: nothing turns while the pushes
         // are shared out, and worked out at every push it was half of all the solver did.
@@ -7796,7 +7806,7 @@ impl Bodies {
             }
             let b = &self.list[i];
             if b.count >= WHOLE && !b.asleep && fails && !b.live.as_ref().is_some_and(|live| live.figure) {
-                let whole = self.list.swap_remove(i);
+                let whole = self.take_out(i, false);
                 self.broke(whole.id, met);
                 self.shatter(whole);
             } else {
@@ -7876,7 +7886,7 @@ impl Bodies {
             // moves the body it stands for, and it waits where it was put.
             if b.live.as_ref().is_some_and(|live| live.ghost) {
                 let (id, took) = (b.id, b.vel);
-                (b.vel, b.spin, b.asleep) = ([0.0; 3], [0.0; 3], true);
+                b.lie_as_a_ghost();
                 if dot(took, took) > 0.01 {
                     self.record(TOOK, &[id, took[0].to_bits(), took[1].to_bits(), took[2].to_bits()]);
                 }
@@ -7900,34 +7910,9 @@ impl Bodies {
             } else {
                 [0.0, 0.0, 0.0, 1.0]
             };
-            // The longer a non-persistent body has been about, the less still it need be: something rocking in a
-            // corner is put down. Persistent rigid bodies use strict low-velocity stillness thresholds and sleep
-            // together by simulation island in `settle_islands`.
-            let ease = if b.persist_sleep { 1.0 } else { 1.0 + (b.age - 2.5).max(0.0) * 0.8 };
-            let slow = dot(b.vel, b.vel) < (STILL_SPEED * ease).powi(2) && dot(b.spin, b.spin) < (STILL_SPIN * ease).powi(2);
-            // And it is at rest only if its weight is over what it touches: a chimney starting to go over is slow, not still.
-            let f = b.footing;
-            // Asked only of big things: a lump lies as it lands, propped on whatever is under it.
-            let over = b.count < 1500 || (f[0] <= 0.5 && f[1] >= -0.5 && f[2] <= 0.5 && f[3] >= -0.5);
-            b.still = if slow && b.apart < 0.1 && (over || (!b.persist_sleep && b.age > OLD)) { b.still + h } else { 0.0 };
-            // Old and still on its way (a chimney going over takes its time) is left to it, up to a point.
-            let stuck = !b.persist_sleep && b.age >= OLD && dot(b.vel, b.vel) < 400.0 && dot(b.spin, b.spin) < 0.25;
-            let jointed = !joint_bodies.is_empty()
-                && self.joints.joints().iter().any(|j| !j.broken && (j.body_a == b.id || j.body_b == b.id));
-            if b.live.is_some() {
-                Self::drowse(b, h);
-                i += 1;
-            } else if b.persist_sleep || jointed {
-                i += 1;
-            } else if (b.still >= STILL_FOR || stuck || b.age >= OLD * 3.0) && *rest_budget > 0 {
-                let cost = if b.count >= BREAKS { 4 } else { 1 };
-                *rest_budget = rest_budget.saturating_sub(cost);
-                let body = self.list.swap_remove(i);
-                self.rested.push((body.age * 10.0) as u32);
-                self.rest(body);
-            } else {
-                i += 1;
-            }
+            // What it has counted towards being at rest; `settle` decides what becomes of it (sleep.rs).
+            b.tally(h);
+            i += 1;
         }
         // Post-integration XPBD position projection & zero-bias velocity relaxation for active joints.
         if !joint_bodies.is_empty() && self.joints.active_count() > 0 {
@@ -7959,7 +7944,7 @@ impl Bodies {
             }
         }
         self.joint_bodies_buf = joint_bodies;
-        self.settle_islands();
+        self.settle(rest_budget);
         self.broadphase_stale = true;
         self.stepping = false;
         #[cfg(test)]
@@ -8663,11 +8648,8 @@ impl Bodies {
         for _ in 0..OUT {
             let Some((id, vel, spin, _)) = self.outgoing.pop() else { break };
             if let Some(b) = self.list.iter_mut().find(|b| b.id == id) {
-                b.vel = vel;
-                b.spin = spin;
-                b.asleep = false;
-                b.still = 0.0;
-                b.apart = 1.0;
+                b.rouse();
+                (b.vel, b.spin, b.apart) = (vel, spin, 1.0);
             }
         }
     }
@@ -8724,7 +8706,8 @@ impl Bodies {
             // While a cut is still lifting what it freed, what it lifted already waits for it (a second and a half at most).
             let waits = lifting && h.elapsed < h.snap_dur + h.hang_dur + 1.5;
             if h.elapsed >= h.snap_dur + h.hang_dur && !waits {
-                (b.vel, b.spin, b.asleep, b.still, b.apart) = (h.release_vel, h.release_spin, false, 0.0, 1.0);
+                b.rouse();
+                (b.vel, b.spin, b.apart) = (h.release_vel, h.release_spin, 1.0);
                 self.hangs.remove(k);
             } else {
                 (b.vel, b.spin) = ([0.0; 3], [0.0; 3]);
@@ -8782,7 +8765,8 @@ impl Bodies {
         near.truncate(room);
         for &(_, id) in &near {
             let Some(i) = self.list.iter().position(|b| b.id == id) else { continue };
-            // What rested on it is woken before it is taken away.
+            // What rested on it is woken before it is taken away: what slept with it, and on it (sleep.rs, #370).
+            self.lets_go(i);
             self.wake_body_and_island(i);
             let b = &self.list[i];
             let d = sub(b.pos, center);
@@ -8850,7 +8834,9 @@ impl Bodies {
         self.hangs.retain(|h| h.0 != id);
         self.orbits.retain(|o| o.0 != id);
         self.outgoing.retain(|o| o.0 != id);
-        self.wake_body_and_island(i);
+        // What slept with it or on it where it was wakes (sleep.rs), and it is awake where it is put.
+        self.lets_go(i);
+        self.list[i].rouse();
         self.broadphase_stale = true;
         true
     }
@@ -9639,11 +9625,15 @@ impl Bodies {
             }
         }
         for &i in &upper {
+            // What sleeps with it or on it wakes before it is lifted from under it (sleep.rs, #370): it is out of the
+            // list while it hangs (`take_held`), where no step would wake the rest of its island.
+            self.lets_go(i);
             let b = &mut self.list[i];
             let r = sub(b.pos, pivot);
             let mut vel = add(scale(plane.slide, CLEAVE_SLIDE), cross(plane.spin, r));
             vel[1] += CLEAVE_HOP;
-            (b.vel, b.spin, b.asleep, b.still) = ([0.0; 3], [0.0; 3], false, 0.0);
+            b.rouse();
+            (b.vel, b.spin) = ([0.0; 3], [0.0; 3]);
             let hang = CleaveHang { hang_dur: hold, ..CleaveHang::new(b.pos, plane.lift, vel, plane.spin) };
             let id = b.id;
             self.hangs.retain(|h| h.0 != id);
@@ -12797,6 +12787,113 @@ mod tests {
             let left: usize = bodies.list.iter().map(|b| b.count).sum();
             assert!(left >= 64 - 4 - 8, "at {hz} Hz it bored a hole, not a trench: {left} cells left");
         }
+    }
+
+    #[test]
+    fn a_beam_passes_through_a_bored_crate_and_melts_the_wall_behind_it() {
+        // #356: once a laser has bored a 1-cell tunnel through a body, the body's OBB still ended the ray at its
+        // outer face with a glow in empty air, leaving a wall behind the tunnel untouched.
+        let ground = city::ground(X, Z);
+        let brick = kind(BRICK, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [4, 4, 4], brick, [X, ground + 40, Z]);
+        // Bore a 1-cell tunnel along row y = 1, z = 1 through the 4x4x4 crate without shrinking its box.
+        {
+            let b = &mut bodies.list[0];
+            for cx in 0..4 {
+                let idx = b.at(cx, 1, 1);
+                b.cells[idx] = 0;
+                b.count -= 1;
+            }
+        }
+        // Brick wall 6 cells behind the crate (crate spans X..X+4, wall starts at X+10).
+        let (y, z) = (ground + 41, Z + 1);
+        let wall_runs: Vec<Run> = (-2..=2)
+            .flat_map(|dy| (-2..=2).map(move |dz| Run { x0: X + 10, x1: X + 12, y: y + dy, z: z + dz, kind: brick }))
+            .collect();
+        bodies.ground.push(Edit::Runs(wall_runs), false, None);
+
+        let from = [(X - 20) as f32, y as f32 + 0.5, z as f32 + 0.5];
+        let dt = 1.0 / 60.0;
+        bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, dt);
+        let end_x = bodies.last_beam.segments.iter().map(|s| s.end[0]).fold(f32::MIN, f32::max);
+        assert!(
+            end_x >= (X + 10) as f32 - 0.1,
+            "beam must pass through the crate's tunnel to the wall at x={}, stopped at x={end_x:.2}",
+            X + 10
+        );
+        assert!(
+            !bodies.last_beam.glows.iter().any(|g| (g.pos[0] - X as f32).abs() < 0.5),
+            "must not emit a glow in empty air at the crate's tunnel mouth"
+        );
+
+        // Hold for 4 s total (240 steps at 60 Hz) as in #356's probe: the wall cell behind the tunnel must melt.
+        for _ in 1..240 {
+            bodies.beams.cool(dt);
+            bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, dt);
+        }
+        assert_eq!(
+            bodies.ground.kind(X + 10, y, z),
+            0,
+            "4 s of beam through the bored crate must melt the wall cell at x={} behind it",
+            X + 10
+        );
+        assert_eq!(bodies.list[0].count, 60, "tunnel cells remain clear and the crate's remaining 60 cells stay intact");
+    }
+
+    #[test]
+    fn a_beam_through_a_cavity_stops_at_a_solid_cell_inside_the_box() {
+        // #356: a beam entering a carved cavity must stop at the first solid cell inside the body (not at the
+        // outer OBB face, and not passing through to a wall behind it) until it bores all the way through.
+        let ground = city::ground(X, Z);
+        let brick = kind(BRICK, OWN);
+        let mut bodies = Bodies::new();
+        put_asleep(&mut bodies, 1, [4, 4, 4], brick, [X, ground + 40, Z]);
+        // Carve only the front two cells of row y = 1, z = 1; cells x = 2, 3 remain solid.
+        {
+            let b = &mut bodies.list[0];
+            for cx in 0..2 {
+                let idx = b.at(cx, 1, 1);
+                b.cells[idx] = 0;
+                b.count -= 1;
+            }
+        }
+        let (y, z) = (ground + 41, Z + 1);
+        let wall_runs: Vec<Run> = (-2..=2)
+            .flat_map(|dy| (-2..=2).map(move |dz| Run { x0: X + 10, x1: X + 12, y: y + dy, z: z + dz, kind: brick }))
+            .collect();
+        bodies.ground.push(Edit::Runs(wall_runs), false, None);
+
+        let from = [(X - 20) as f32, y as f32 + 0.5, z as f32 + 0.5];
+        let dt = 1.0 / 60.0;
+        bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, dt);
+
+        let end_x = bodies.last_beam.segments.iter().map(|s| s.end[0]).fold(f32::MIN, f32::max);
+        assert!(
+            (end_x - (X + 2) as f32).abs() < 0.1,
+            "beam must stop at solid cell x={} inside the cavity, got x={end_x:.2}",
+            X + 2
+        );
+        assert!(
+            bodies.last_beam.glows.iter().any(|g| (g.pos[0] - (X + 2) as f32).abs() < 0.5),
+            "glow must sit on the solid cell inside the cavity, not at the empty box face"
+        );
+        assert!(bodies.beams.thermal.is_empty(), "wall behind the solid cell must stay cold");
+        assert!(
+            bodies.beams.targets.keys().any(|(id, c)| *id == 1 && *c == [X + 2, y, z]),
+            "solid cell [2, 1, 1] inside the box must receive heat"
+        );
+
+        // Continue firing for 4 s: the remaining two solid cells bore through and then the wall behind melts.
+        for _ in 1..240 {
+            bodies.beams.cool(dt);
+            bodies.beams_fire(from, [1.0, 0.0, 0.0], 150.0, dt);
+        }
+        assert_eq!(
+            bodies.ground.kind(X + 10, y, z),
+            0,
+            "once the last solid cells bore through, the beam must reach and melt the wall behind"
+        );
     }
 
     #[test]

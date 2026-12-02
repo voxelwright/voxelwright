@@ -555,7 +555,7 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
             body.turned.clear();
             body.radius = 0.0;
             body.still = 0.0;
-            body.asleep = false;
+            body.rouse();
             sync_hull_after_carve(body);
             return CarveReport { removed, removed_cells, split_bodies: Vec::new(), destroyed: true };
         }
@@ -609,7 +609,7 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
             body.vel = add(old_vel, cross(old_spin, r_i));
             body.spin = old_spin;
             body.still = 0.0;
-            body.asleep = false;
+            body.rouse();
             return CarveReport { removed, removed_cells, split_bodies: Vec::new(), destroyed: false };
         }
 
@@ -657,7 +657,7 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
                 body.vel = add(old_vel, cross(old_spin, r_i));
                 body.spin = old_spin;
                 body.still = 0.0;
-                body.asleep = false;
+                body.rouse();
             } else {
                 let id = *next_id;
                 *next_id += 1;
@@ -693,6 +693,7 @@ fn finalize_carve(body: &mut Body, removed_cells: Vec<([usize; 3], Kind)>, next_
                     persist_sleep: false,
                     island_id: 0,
                     touched: 0,
+                    hold: Default::default(),
                 };
                 rebuild_physics(&mut island, &mut s.sharp, &mut s.flat);
                 let com_in_parent = [

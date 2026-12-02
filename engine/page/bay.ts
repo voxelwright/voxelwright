@@ -5,6 +5,7 @@
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
+import { wasmView } from './wasm.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -68,6 +69,8 @@ let tries = 3, wait = 1000, fetchTimeout = 12_000
 export const setFetchTimeout = (ms: number) => { fetchTimeout = ms }
 /** Told that a core has taken a tile, by where it starts and how wide it is (the world's process has its solver make again what it kept of the cells there). */
 let taken: (core: object, x0: number, z0: number, size: number) => void = () => {}
+/** Registers a callback invoked when a core ingests a streamed Bay tile (`ground`), so callers (e.g. `mover.ts`) can regrow cached cells there (#398). */
+export function setTaken(fn: (core: object, x0: number, z0: number, size: number) => void): void { taken = fn }
 /** Where tiles that did not come are not asked for again until a while has passed (the world's process, `hold`): by `level/key`, until when (Infinity: still on its way after it was given up on). */
 const resting = new Map<string, number>()
 /** How long each tile that did not come rests next time: doubled each time it fails again, up to a minute. */
@@ -531,7 +534,7 @@ export function streetLamps(x: number, z: number, radius: number): readonly numb
   return lampScratch
 }
 /** What the page has done for its tiles, for the checks: requests, failures, retries, timeouts, and how many asks were answered from what it held. */
-export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0 }
+export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, lastError: '' }
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -584,6 +587,7 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
       ? setTimeout(() => { timedOut = true; ac.abort(new Error('tile fetch timeout')) }, fetchTimeout)
       : null
     let answer: Response | null = null
+    let mismatch = ''
     try {
       const req = get(found.url, ac ? { signal: ac.signal } : undefined)
       answer = await (ac
@@ -599,8 +603,13 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
         if (!found.listed && !body.byteLength) return null
         // What the manifest says it is: a host that sends Brotli without saying so, or a file cut short, is caught here.
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
-        const sum = found.sha256 ? await digest(body) : null
-        if (body.byteLength === found.bytes && (!found.sha256 || (sum ?? found.sha256) === found.sha256)) { tally.bytes += body.byteLength; if (sum) passed(found.url, body); return body }
+        if (body.byteLength !== found.bytes) {
+          mismatch = `size mismatch (got ${body.byteLength}, expected ${found.bytes})`
+        } else {
+          const sum = found.sha256 ? await digest(body) : null
+          if (!found.sha256 || (sum ?? found.sha256) === found.sha256) { tally.bytes += body.byteLength; if (sum) passed(found.url, body); return body }
+          mismatch = `sha256 mismatch (got ${String(sum).slice(0, 12)}, expected ${found.sha256.slice(0, 12)})`
+        }
       }
     } catch {
       if (timedOut) tally.timedOut++
@@ -608,7 +617,12 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
       if (timer !== null) clearTimeout(timer)
       if (ac && onAbort) ac.signal.removeEventListener('abort', onAbort)
     }
-    if (again >= tries) { tally.failed++; throw new Error(`${new URL(found.url).pathname}: ${timedOut ? 'timeout' : answer ? answer.status : 'no answer'}`) }
+    if (again >= tries) {
+      const errMsg = `${new URL(found.url).pathname}: ${timedOut ? 'timeout' : mismatch || (answer ? answer.status : 'no answer')}`
+      tally.failed++
+      tally.lastError = errMsg
+      throw new Error(errMsg)
+    }
     tally.retried++
     await pause(wait * 2 ** again)
   }
@@ -720,9 +734,9 @@ export async function prepare<T>(instance: object): Promise<T> {
   // Which squares the road's marks cover (#450, sf/marks.mjs): there the bake's own paint is not drawn. The marks
   // themselves come later, for the march alone (`marks`).
   const [lines, kerbs, bridges] = await Promise.all([markedSquares(), surveyedKerbs(), surveyedBridges()])
-  if (lines) { const at = core.bay_room(lines.byteLength); new Uint8Array(core.memory.buffer, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
-  if (kerbs && core.bay_kerbs) { const at = core.bay_room(kerbs.byteLength); new Uint8Array(core.memory.buffer, at, kerbs.byteLength).set(new Uint8Array(kerbs)); if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read') }
-  if (bridges && core.bay_bridges) { const at = core.bay_room(bridges.byteLength); new Uint8Array(core.memory.buffer, at, bridges.byteLength).set(new Uint8Array(bridges)); if (core.bay_bridges() < 0) throw new Error('bridges this core does not read') }
+  if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
+  if (kerbs && core.bay_kerbs) { const at = core.bay_room(kerbs.byteLength); wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs)); if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read') }
+  if (bridges && core.bay_bridges) { const at = core.bay_room(bridges.byteLength); wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges)); if (core.bay_bridges() < 0) throw new Error('bridges this core does not read') }
   for (const name of SQUARES) await take(core, await whole(`${BASE}${name}.bay`))
   return core as unknown as T
 }
@@ -826,7 +840,7 @@ function take(core: Core, body: ArrayBuffer | null): boolean {
   const bytes = new Uint8Array(body)
   // The core's memory moves when it grows: ask for the room first, then look at the memory.
   const at = core.bay_room(bytes.length)
-  new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes)
+  wasmView(Uint8Array, core.memory, at, bytes.length).set(bytes)
   if (core.bay_load() < 0) throw new Error('a tile this core does not read')
   return true
 }
@@ -920,11 +934,17 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
       const entry: Held = { level, x0: tx * size, z0: tz * size, used: stamp, seen: 0, came: Promise.resolve(false), waiters: 0 }
       // Failed, it is let go of (the next ask tries again), and every ask that waited on it hears so: each column made
       // meanwhile is made again (world.ts `lacking`), not only the one that first asked.
+      let fetchedOk = false
       entry.came = body.then(async (b) => {
-        if (mine!.get(key) !== entry) return false
+        fetchedOk = true
+        if (mine!.get(key) !== entry) {
+          if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
+          return false
+        }
         const pace = owns && level === 0 && mine!.size > 4
         const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry)
         if (mine!.get(key) !== entry) {
+          if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
           if (took && !mine!.has(key)) (core as Core).bay_drop(entry.x0, entry.z0, gstep)
           return false
         }
@@ -932,9 +952,14 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
         entry.ready = true; resting.delete(key); restFor.delete(key)
         if (took) taken(core, entry.x0, entry.z0, size)
         return took
-      }).catch(() => {
+      }).catch((err) => {
         if (mine!.get(key) === entry) mine!.delete(key)
         entry.failed = true
+        if (fetchedOk) {
+          // Tile fetched cleanly but failed during WASM ingest (`bay_load` / OOM): tally & record so telemetry sees it (#392).
+          tally.failed++
+          tally.lastError = `${key}: ${err instanceof Error ? err.message : String(err)}`
+        }
         if (rest && !mine!.has(key)) { const r = Math.min(60_000, restFor.get(key) ?? rest); restFor.set(key, r * 2); resting.set(key, Date.now() + r) }
         return false
       })
@@ -969,9 +994,10 @@ const spare = (core: object, mine: Map<string, Held>) => { const keys = own.get(
  * let go, it is dropped from the core as it comes, and no newer ask of the same tile can have taken it meanwhile.
  */
 const free = (core: object, key: string, t: Held) => !t.waiters && !own.get(core)?.has(key)
-/** Evicts a tile from `mine` and drops its WASM pack synchronously if ready, or deferred only if no newer entry reloaded `key` (#330). */
+/** Evicts a tile from `mine` and drops its WASM pack synchronously if ready, or deferred only if no newer entry reloaded `key` (#330, #398). */
 const evict = (core: object, mine: Map<string, Held>, key: string, t: Held, gstep: number) => {
   mine.delete(key)
+  if (resting.get(key) === Infinity) resting.delete(key)
   if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, gstep) }
   else void t.came.then((took) => { if (took && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, gstep) })
 }

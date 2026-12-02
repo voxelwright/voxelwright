@@ -146,8 +146,15 @@ const read = async (page, name) => {
         }
         // Then split on how coloured a pixel is where its colour is a colour (a 1 px eye is a paler purple, nearer the
         // white than the outline is), and on how light for the X and GitHub (black and white; the X's halo over the sky is blue).
-        const axis = b.logo === 'x' || b.logo === 'github' ? 1 : 0, cut = (m[0][axis] + m[1][axis]) / 2, whiteSide = m[0][axis] < cut === (white(m[0]) >= white(m[1]))
-        for (const k of ks) got[k] = tone(k)[axis] < cut === whiteSide ? 2 : 1
+        // When a mark's white matches the bright sky behind it (|A - B| <= 40), `ks` holds only the dark/coloured
+        // strokes; never split single-class pixels in half into colour and white (#306).
+        const axis = b.logo === 'x' || b.logo === 'github' ? 1 : 0
+        if ((axis === 1 && Math.max(m[0][1], m[1][1]) < 120) || (axis === 0 && Math.min(m[0][0], m[1][0]) > 140)) {
+          for (const k of ks) got[k] = 1
+        } else {
+          const cut = (m[0][axis] + m[1][axis]) / 2, whiteSide = m[0][axis] < cut === (white(m[0]) >= white(m[1]))
+          for (const k of ks) got[k] = tone(k)[axis] < cut === whiteSide ? 2 : 1
+        }
       }
       // The best overlap of the shape within 2 px, and there the bright's and the dark's.
       const iou = (dx, dy, which) => { let both = 0, either = 0; for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) { const gi = i + dx, gj = j + dy, g = gi >= 0 && gj >= 0 && gi < cw && gj < ch ? got[gj * cw + gi] : 0, w = want[j * cw + i], a = which ? w === which : w > 0, c = which ? g === which : g > 0; if (a && c) both++; if (a || c) either++ } return either ? both / either : 0 }
@@ -166,9 +173,13 @@ const read = async (page, name) => {
       // (GitHub's head, from 9 to 15 of its disc's 24 down: its widest, between its ears and its chin. Across it a row is
       // black, the head, black: by day the head's white is lit about as light as the sky behind it, and the picture is
       // no different there with the logo or without it (none), as a person sees the cat against the sky all the same.)
+      // By day a mark's white can match the bright sky behind it so the on/off diff reads it as 0 (unchanged);
+      // treat [02]+ inside the coloured outline the same way GitHub's head already does (#305, #306).
       const head = [(1 - 0.9) / 2 + (0.9 * 9) / 24, (1 - 0.9) / 2 + (0.9 * 15) / 24]
       const crossed = (v0, v1) => rowsAt(v0, v1).filter((j) => /1[02]+1/.test(runs(j, true))).length >= 2
-      const feature = b.logo === 'twitch' ? has(eye[0], eye[1], true, '21212') : b.logo === 'github' ? crossed(head[0], head[1]) : b.logo === 'x' ? strokes(0.15, 0.32, 2, 3) && strokes(0.68, 0.85, 2, Infinity) && rowsAt(0.05, 0.45).every((j) => darkRuns(j) <= 3) && rowsAt(0.45, 0.85).every((j) => darkRuns(j) <= 5) : has(0.6, 0.8, true, '21212')
+      const twitchEyes = (v0, v1) => rowsAt(v0, v1).filter((j) => /21212|1[02]+1[02]+1[02]+1/.test(runs(j, true))).length >= 2
+      const linkedinIn = (v0, v1) => rowsAt(v0, v1).filter((j) => /21212|1[02]+1[02]+1[02]+1/.test(runs(j, true))).length >= 2
+      const feature = b.logo === 'twitch' ? twitchEyes(eye[0], eye[1]) : b.logo === 'github' ? crossed(head[0], head[1]) : b.logo === 'x' ? strokes(0.15, 0.32, 2, 3) && strokes(0.68, 0.85, 2, Infinity) && rowsAt(0.05, 0.45).every((j) => darkRuns(j) <= 3) && rowsAt(0.45, 0.85).every((j) => darkRuns(j) <= 5) : linkedinIn(0.6, 0.8)
       out.push({ rows: rowsAt(0, 1).map((j) => runs(j, true)), id: b.id, logo: b.logo, px: Math.round(Math.hypot(bl[0] - tl[0], bl[1] - tl[1]) * 10) / 10, narrow: Math.hypot(tr[0] - tl[0], tr[1] - tl[1]) / Math.hypot(bl[0] - tl[0], bl[1] - tl[1]) / mark.wide, wide: Math.round(Math.hypot(tr[0] - tl[0], tr[1] - tl[1]) * 10) / 10, shape: best.shape, bright: iou(best.dx, best.dy, 2), dark: iou(best.dx, best.dy, 1), feature, cw, ch, crop: Array.from(crop), want: Array.from(want), got: Array.from(got) })
     }
     return { scale: e.scale, target: [tw, th], logos: out }

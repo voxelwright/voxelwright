@@ -4,7 +4,7 @@
 // Also manages worktree preview servers and `core.wasm` / plugin hot-reload for 1-click "Verify Fix Here".
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
@@ -98,7 +98,7 @@ export async function resolveSfDist(distDir, engineDir = ENGINE_ROOT) {
   }
   const found = candidates.find((dir) => existsSync(join(dir, 'sf', 'index.html')))
   if (!found) {
-    throw new Error(`No SF build (sf/index.html) at ${candidates.join(' or ')}. Build one with \`node sf/build.mjs --fast\` in engine/, or pass distDir.`)
+    throw new Error(`No SF build (sf/index.html) at ${candidates.join(' or ')}. Build one in engine/ with \`node sf/build.mjs\` (for dist-sf) or \`node sf/build.mjs --fast --out /tmp/sf-qa\` and pass distDir.`)
   }
   return found
 }
@@ -225,6 +225,29 @@ function startEngineServer({ engineDir = ENGINE_ROOT, port = 0, extraArgs = [] }
   })
 }
 
+/** True when `page/core.wasm` is missing or older than any source/manifest under `engine/core/`. */
+function isCoreWasmStale(engineDir) {
+  const coreWasmPath = join(engineDir, 'page', 'core.wasm')
+  if (!existsSync(coreWasmPath)) return true
+  let wasmMtime = 0
+  try { wasmMtime = statSync(coreWasmPath).mtimeMs } catch { return true }
+  const coreDir = join(engineDir, 'core')
+  const newestMtime = (target) => {
+    if (!existsSync(target)) return 0
+    const st = statSync(target)
+    if (!st.isDirectory()) return st.mtimeMs
+    let max = 0
+    for (const entry of readdirSync(target, { withFileTypes: true })) {
+      if (entry.name === 'target' || entry.name === '.git') continue
+      const m = newestMtime(join(target, entry.name))
+      if (m > max) max = m
+    }
+    return max
+  }
+  const watch = [join(coreDir, 'Cargo.toml'), join(coreDir, 'Cargo.lock'), join(coreDir, '.cargo'), join(coreDir, 'src')]
+  return watch.some((p) => newestMtime(p) > wasmMtime)
+}
+
 export class GameSessionHub {
   #sessions = new Map() // sessionId -> SessionRecord
   #worktreeServers = new Map() // worktreePath -> { url, close, startedAt, engineDir }
@@ -233,14 +256,17 @@ export class GameSessionHub {
   #defaultGameUrl
   #bridgeUrl
   #secret
+  #issueWasmToken = null
   #nextReqId = 1
   #idleMs
   #idleTimer = null
+  #loadRuntime
 
   /**
    * `idleMs`: a headless session nobody has asked anything of for this long is closed, giving back its GPU turn
    * (one of two for the whole machine, test/kit.mjs). A session an agent forgot otherwise holds it for as long as
-   * the bridge runs, and every check on the machine waits. VW_STUDIO_IDLE_MS sets it; 0 never closes.
+   * the bridge runs, and every check on the machine waits. VW_STUDIO_IDLE_MS sets it; 0 disables idle timeout
+   * (dead browsers/pages are still reaped immediately so a dead session never holds a GPU turn).
    */
   constructor({
     capturesDir = DEFAULT_CAPTURES_DIR,
@@ -248,32 +274,64 @@ export class GameSessionHub {
     bridgeUrl = null,
     secret = null,
     idleMs = Number(process.env.VW_STUDIO_IDLE_MS ?? 10 * 60_000),
+    loadRuntime = loadHeadlessRuntime,
   } = {}) {
     this.#capturesDir = capturesDir
     this.#defaultGameUrl = defaultGameUrl
     this.#bridgeUrl = bridgeUrl
     this.#secret = secret
     this.#idleMs = idleMs
+    this.#loadRuntime = loadRuntime
+  }
+
+  #isHeadlessDead(record) {
+    if (!record || record.kind !== 'headless' || !record.headless) return false
+    const { browser, page } = record.headless
+    if (browser && typeof browser.isConnected === 'function' && !browser.isConnected()) return true
+    if (page && typeof page.isClosed === 'function' && page.isClosed()) return true
+    return false
+  }
+
+  #hasHeadlessSession() {
+    for (const s of this.#sessions.values()) if (s.kind === 'headless') return true
+    return false
+  }
+
+  #stopIdleIfEmpty() {
+    if (this.#idleTimer && !this.#hasHeadlessSession()) {
+      clearInterval(this.#idleTimer)
+      this.#idleTimer = null
+    }
   }
 
   #watchIdle() {
-    if (this.#idleTimer || !(this.#idleMs > 0)) return
+    if (this.#idleTimer) return
+    const periodMs = this.#idleMs > 0 ? Math.min(30_000, Math.max(1000, this.#idleMs / 4)) : 30_000
     this.#idleTimer = setInterval(() => {
       const now = Date.now()
-      for (const s of this.#sessions.values()) {
-        if (s.kind !== 'headless' || !s.lastUsedAt || now - s.lastUsedAt < this.#idleMs) continue
+      for (const s of [...this.#sessions.values()]) {
+        if (s.kind !== 'headless') continue
+        if (this.#isHeadlessDead(s)) {
+          void this.closeSession(s.sessionId, { agentId: '*' })
+            .then(() => this.#emit({ type: 'session.deadClosed', sessionId: s.sessionId }))
+            .catch(() => {})
+          continue
+        }
+        if (!(this.#idleMs > 0) || !s.lastUsedAt || now - s.lastUsedAt < this.#idleMs) continue
         s.lastUsedAt = 0
         void this.closeSession(s.sessionId, { agentId: '*' })
           .then(() => this.#emit({ type: 'session.idleClosed', sessionId: s.sessionId, idleMs: this.#idleMs }))
           .catch(() => {})
       }
-    }, Math.min(30_000, Math.max(1000, this.#idleMs / 4)))
+      this.#stopIdleIfEmpty()
+    }, periodMs)
     this.#idleTimer.unref?.()
   }
 
-  setBridgeInfo({ bridgeUrl, secret }) {
+  setBridgeInfo({ bridgeUrl, secret, issueWasmToken }) {
     this.#bridgeUrl = bridgeUrl
     this.#secret = secret
+    if (typeof issueWasmToken === 'function') this.#issueWasmToken = issueWasmToken
   }
 
   onEvent(fn) {
@@ -310,6 +368,7 @@ export class GameSessionHub {
       realm: s.meta.realm ?? null,
       viewport: s.meta.viewport ?? null,
       worktreePath: s.meta.worktreePath ?? null,
+      servedFrom: s.meta.servedFrom ?? null,
       branch: s.meta.branch ?? null,
       device: s.meta.device ?? null,
       distDir: s.meta.distDir ?? null,
@@ -323,37 +382,59 @@ export class GameSessionHub {
     const byName = new Map()
     for (const s of this.#sessions.values()) {
       for (const t of s.extensionTools) {
-        if (!byName.has(t.name)) byName.set(t.name, { ...t, sessionId: s.sessionId })
+        const prev = byName.get(t.name)
+        if (!prev) {
+          byName.set(t.name, { ...t, sessionId: s.sessionId, sessionIds: [s.sessionId] })
+        } else {
+          // Prefer the latest connected session as default while keeping every session that provides the tool (#391).
+          prev.sessionId = s.sessionId
+          prev.sessionIds.push(s.sessionId)
+        }
       }
     }
     return [...byName.values()]
+  }
+
+  /** Finds a dynamic StudioExtension tool definition, preferring `sessionId` when specified (#391). */
+  findExtensionTool(name, sessionId) {
+    if (sessionId) {
+      const rec = this.#sessions.get(sessionId)
+      const hit = rec?.extensionTools?.find((t) => t.name === name)
+      if (hit) return { ...hit, sessionId: rec.sessionId }
+    }
+    const all = this.listExtensionTools()
+    return all.find((t) => t.name === name) ?? null
   }
 
   /** Registers an incoming WebSocket from a live browser tab or a spawned headless Chrome page. */
   attachSocket(ws, { sessionId: requestedId, kind = 'live', agentId = null } = {}) {
     const existing = requestedId ? this.#sessions.get(requestedId) : null
     const sessionId = existing ? existing.sessionId : (requestedId || `game_${randomUUID().slice(0, 8)}`)
+    let record = existing
     const control = existing?.control ?? new SessionControl({
       agentId,
       humanControlled: kind === 'live' && !agentId,
       onChange: (st) => {
-        ws.sendJson({ type: 'control.state', control: st })
+        // Send over the current live socket (`record.ws`), never a stale closed-over socket (#391).
+        record?.ws?.sendJson({ type: 'control.state', control: st })
         this.#emit({ type: 'session.control', sessionId, control: st })
       },
     })
 
-    const record = existing ?? {
-      sessionId,
-      kind,
-      ws: null,
-      control,
-      meta: {},
-      extensionTools: [],
-      pending: new Map(),
-      connectedAt: new Date().toISOString(),
-      lastSeenAt: Date.now(),
-      headless: null,
-      readyResolvers: [],
+    if (!record) {
+      record = {
+        sessionId,
+        kind,
+        ws: null,
+        control,
+        meta: {},
+        extensionTools: [],
+        pending: new Map(),
+        connectedAt: new Date().toISOString(),
+        lastSeenAt: Date.now(),
+        headless: null,
+        readyResolvers: [],
+      }
     }
     record.ws = ws
     record.lastSeenAt = Date.now()
@@ -422,7 +503,9 @@ export class GameSessionHub {
     })
 
     ws.on('close', () => {
-      if (record.ws === ws) record.ws = null
+      // A newer socket has already replaced this one during reconnect: do not reject pending calls or drop the session (#391).
+      if (record.ws !== ws) return
+      record.ws = null
       for (const [id, req] of record.pending) {
         clearTimeout(req.timer)
         req.reject(new Error('Game tab disconnected'))
@@ -468,6 +551,10 @@ export class GameSessionHub {
           : 'No game session is connected. Open the game with ?studio=1 or call game_session_spawn.',
       )
     }
+    if (this.#isHeadlessDead(record)) {
+      await this.closeSession(record.sessionId, { agentId: '*' }).catch(() => {})
+      throw new Error(`Headless game session "${record.sessionId}" is dead (browser or page closed); released its GPU turn.`)
+    }
     if (record.kind === 'headless') record.lastUsedAt = Date.now()
     const exec = async () => {
       if (op === 'eval' && record.headless?.page) {
@@ -499,6 +586,19 @@ export class GameSessionHub {
         }
       }
       const result = await this.#sendCommand(record, op, params, timeoutMs)
+      if (op === 'assert' && !record.diagnostics && result && typeof result === 'object') {
+        const unsupported = []
+        if (params.noPageErrors) unsupported.push('noPageErrors')
+        if (params.noConsoleErrors) unsupported.push('noConsoleErrors')
+        if (params.noHttpErrors) unsupported.push('noHttpErrors')
+        if (unsupported.length) {
+          const failures = [
+            ...(Array.isArray(result.failures) ? result.failures : []),
+            `Cannot verify headless-only assertion(s) on a live browser tab: ${unsupported.join(', ')} (spawn a headless session with game_session_spawn to check them)`,
+          ]
+          return { ...result, passed: false, failures, unsupported }
+        }
+      }
       if (record.diagnostics && (op === 'status' || op === 'snapshot' || op === 'assert') && result && typeof result === 'object') {
         const diagnostics = this.diagnosticsOf(record)
         if (op === 'assert') {
@@ -641,21 +741,27 @@ export class GameSessionHub {
     let browser = null
 
     try {
-      const { chromium, CHROME, acquireGpuTurn } = await loadHeadlessRuntime()
+      const { chromium, CHROME, acquireGpuTurn } = await this.#loadRuntime()
       const engineDir = worktreePath ? join(resolve(worktreePath), 'engine') : ENGINE_ROOT
       let baseUrl = url
       let dist = null
+      let servedFrom = ''
       if (staticSf) {
         dist = await resolveSfDist(distDir ?? (worktreePath ? join(engineDir, 'dist-sf') : undefined), engineDir)
         const { plain } = await import(pathToFileURL(join(ENGINE_ROOT, 'player', 'serve.mjs')).href)
         ownedSite = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engineDir) })
         baseUrl = ownedSite.url
-      } else if (!baseUrl) {
+        servedFrom = dist
+      } else if (baseUrl) {
+        servedFrom = baseUrl
+      } else {
         if (worktreePath) {
-          const wt = await this.ensureWorktreeServer(worktreePath)
+          const absWt = resolve(worktreePath)
+          const wt = await this.ensureWorktreeServer(absWt)
           baseUrl = wt.url
+          servedFrom = absWt
         } else {
-          // Reuse defaultGameUrl if reachable; otherwise spin up a private serve.mjs
+          // Reuse defaultGameUrl if reachable; otherwise spin up a private serve.mjs from this checkout.
           let reachable = false
           try {
             const probe = await fetch(this.#defaultGameUrl, { signal: AbortSignal.timeout(1500) })
@@ -663,9 +769,11 @@ export class GameSessionHub {
           } catch { /* not running */ }
           if (reachable) {
             baseUrl = this.#defaultGameUrl
+            servedFrom = `defaultGameUrl:${this.#defaultGameUrl}`
           } else {
             ownedServer = await startEngineServer({ engineDir: ENGINE_ROOT, port: 0 })
             baseUrl = ownedServer.url
+            servedFrom = REPO_ROOT
           }
         }
       }
@@ -696,7 +804,8 @@ export class GameSessionHub {
         control,
         meta: {
           url: target.origin + target.pathname + target.search,
-          worktreePath: worktreePath ?? null,
+          worktreePath: worktreePath ? resolve(worktreePath) : null,
+          servedFrom,
           viewport: size,
           realm: staticSf || realm === 'sf' ? 'sf' : realm ?? 'city',
           device,
@@ -717,14 +826,32 @@ export class GameSessionHub {
       this.#watchIdle()
 
       let regTimer = null
+      let failRegistered = () => {}
       const registered = new Promise((res, rej) => {
         regTimer = setTimeout(() => rej(new Error(`Headless game did not connect to Studio Bridge within ${budgetMs} ms`)), budgetMs)
+        failRegistered = (reason) => {
+          if (regTimer) { clearTimeout(regTimer); regTimer = null }
+          rej(new Error(`Headless game ended before connecting to Studio Bridge (${reason})`))
+        }
         record.readyResolvers.push(() => { clearTimeout(regTimer); regTimer = null; res(record) })
       })
       registered.catch(() => {})
 
+      let deadHandled = false
+      const onHeadlessDead = (reason) => {
+        if (deadHandled) return
+        deadHandled = true
+        failRegistered(reason)
+        if (this.#sessions.get(sessionId) === record) {
+          void this.closeSession(sessionId, { agentId: '*' })
+            .then(() => this.#emit({ type: 'session.deadClosed', sessionId, reason }))
+            .catch(() => {})
+        }
+      }
+
       browser = await chromium.launch(CHROME)
       record.headless.browser = browser
+      browser.once?.('disconnected', () => onHeadlessDead('browser disconnected'))
       const context = await browser.newContext({
         viewport: { width: size[0], height: size[1] },
         deviceScaleFactor: preset.dpr,
@@ -733,6 +860,8 @@ export class GameSessionHub {
       record.headless.context = context
       const page = await context.newPage()
       record.headless.page = page
+      page.once?.('crash', () => onHeadlessDead('page crashed'))
+      page.once?.('close', () => onHeadlessDead('page closed'))
       // One CDP session for the page: the safe-area override is the session's (a second one leaves env() at 0,
       // test/sf-hud.mjs), and touch input goes through it too.
       const cdp = await context.newCDPSession(page)
@@ -774,19 +903,29 @@ export class GameSessionHub {
         if (regTimer) { clearTimeout(regTimer); regTimer = null }
       }
 
+      let settled = null
+      let settleError = null
       if (waitSettled) {
-        await this.invoke({
-          sessionId,
-          op: 'waitFor',
-          params: { settled: true, timeoutMs: Math.min(20_000, budgetMs) },
-          access: 'observe',
-          agentId,
-          timeoutMs: Math.min(25_000, budgetMs),
-        }).catch(() => {})
+        try {
+          await this.invoke({
+            sessionId,
+            op: 'waitFor',
+            params: { settled: true, timeoutMs: Math.min(20_000, budgetMs) },
+            access: 'observe',
+            agentId,
+            timeoutMs: Math.min(25_000, budgetMs),
+          })
+          settled = true
+        } catch (err) {
+          settled = false
+          settleError = err instanceof Error ? err.message : String(err)
+        }
       }
 
       return {
         ...this.#summarize(record),
+        settled,
+        settleError,
         pageErrors: diagnostics.pageErrors.map((e) => e.message),
         diagnostics: this.diagnosticsOf(record),
       }
@@ -800,6 +939,7 @@ export class GameSessionHub {
       } finally {
         try { ownedSite?.stop?.() } catch { /* ignore */ }
         safeReleaseTurn()
+        this.#stopIdleIfEmpty()
       }
       throw err
     }
@@ -844,6 +984,7 @@ export class GameSessionHub {
     } finally {
       try { record.headless?.ownedSite?.stop?.() } catch { /* ignore */ }
       record.headless?.releaseTurn?.()
+      this.#stopIdleIfEmpty()
     }
     this.#emit({ type: 'session.removed', sessionId })
     return { closed: true, sessionId, diagnostics: this.diagnosticsOf(record) }
@@ -873,69 +1014,96 @@ export class GameSessionHub {
   }
 
   /** Ensures a worktree has a running `serve.mjs` preview server on an ephemeral loopback port. */
-  async ensureWorktreeServer(worktreePath) {
+  async ensureWorktreeServer(worktreePath, { rebuildCore = false } = {}) {
     const abs = resolve(worktreePath)
-    const existing = this.#worktreeServers.get(abs)
-    if (existing && existing.process.exitCode === null) return existing
     const engineDir = join(abs, 'engine')
     if (!existsSync(join(engineDir, 'serve.mjs'))) {
       throw new Error(`Worktree does not contain engine/serve.mjs: ${abs}`)
     }
-    if (!existsSync(join(engineDir, 'page', 'core.wasm'))) {
+    let coreBuilt = false
+    if (rebuildCore || isCoreWasmStale(engineDir)) {
       await execAsync('node', ['core/build.mjs'], { cwd: engineDir })
+      coreBuilt = true
     }
+    const existing = this.#worktreeServers.get(abs)
+    if (existing && existing.process.exitCode === null) return { ...existing, coreBuilt }
     const srv = await startEngineServer({ engineDir, port: 0 })
     const entry = { ...srv, worktreePath: abs, engineDir, startedAt: Date.now() }
     this.#worktreeServers.set(abs, entry)
-    return entry
+    return { ...entry, coreBuilt }
   }
 
   /**
    * 1-Click "Verify Fix Here" orchestration:
    * Inspects what changed in `worktreePath` vs `origin/main` and picks the fastest live verification path:
-   * - `core/` only -> rebuilds `core.wasm` and hot-swaps via `engine.recore(url)` in place!
-   * - `plugins/` only -> calls `POST /plugins/look` on the game server!
-   * - `page/` / shaders / other -> starts/reuses a worktree preview server and returns its URL + bookmark!
+   * - `core/` only (excluding mover/bodies physics) -> rebuilds `core.wasm`, hot-swaps via `engine.recore(url)`
+   *   with `act` access, waits for workers to settle or revert, and reports `coreReverted`!
+   * - `plugins/` only on `REPO_ROOT` -> calls `POST /plugins/look` on the game server!
+   * - `bodies*` / `page/` / shaders / other worktree plugins -> rebuilds `core.wasm` when any `engine/core/` file
+   *   changed and starts/reuses a worktree preview server!
    */
   async verifyWorktree({ worktreePath, sessionId, bookmark = null, forceServer = false }) {
     const abs = resolve(worktreePath)
     const engineDir = join(abs, 'engine')
     if (!existsSync(engineDir)) throw new Error(`Invalid worktree path: ${abs}`)
 
-    let changed = []
-    try {
-      const committed = await execAsync('git', ['diff', '--name-only', 'origin/main...HEAD'], { cwd: abs })
-      const dirty = await execAsync('git', ['diff', '--name-only', 'HEAD'], { cwd: abs })
-      const untracked = await execAsync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: abs })
-      changed = [...new Set(`${committed}\n${dirty}\n${untracked}`.split('\n').map((s) => s.trim()).filter(Boolean))]
-    } catch { /* non-fatal */ }
+    const committed = await execAsync('git', ['diff', '--name-only', 'origin/main...HEAD'], { cwd: abs })
+      .catch(() => execAsync('git', ['diff', '--name-only', 'main...HEAD'], { cwd: abs }))
+      .catch(() => '')
+    const dirty = await execAsync('git', ['diff', '--name-only', 'HEAD'], { cwd: abs }).catch(() => '')
+    const untracked = await execAsync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: abs }).catch(() => '')
+    const changed = [...new Set(`${committed}\n${dirty}\n${untracked}`.split('\n').map((s) => s.trim()).filter(Boolean))]
 
-    const coreOnly = !forceServer && changed.length > 0 && changed.every((f) => f.startsWith('engine/core/'))
+    const touchesCore = changed.some((f) => f.startsWith('engine/core/'))
+    const touchesBodies = changed.some((f) => /^engine\/core\/src\/(bodies|solver|joints|support|ragdoll|fire|water|beams)/.test(f))
+    const coreOnly = !forceServer && !touchesBodies && changed.length > 0 && changed.every((f) => f.startsWith('engine/core/'))
     const pluginsOnly = !forceServer && changed.length > 0 && changed.every((f) => f.startsWith('engine/plugins/'))
 
     if (coreOnly) {
       await execAsync('node', ['core/build.mjs'], { cwd: engineDir })
-      const wasmUrl = `${this.#bridgeUrl}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(abs)}&t=${Date.now()}`
+      const tok = this.#issueWasmToken ? this.#issueWasmToken(abs) : null
+      const wasmUrl = `${this.#bridgeUrl}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(abs)}${tok ? `&token=${encodeURIComponent(tok)}` : ''}&t=${Date.now()}`
       let recoreMs = null
+      let coreReverted = false
       if (sessionId && this.#sessions.has(sessionId)) {
-        const res = await this.invoke({ sessionId, op: 'debug', params: { recoreUrl: wasmUrl }, access: 'observe' })
+        const res = await this.invoke({ sessionId, op: 'debug', params: { recoreUrl: wasmUrl }, access: 'act' })
         recoreMs = res?.recoreMs ?? null
+        // Wait for sector workers to exercise the hot-swapped core (or revert) before reading `coreReverted` (#391).
+        const waited = await this.invoke({
+          sessionId,
+          op: 'waitFor',
+          params: { settled: true, stopOnCoreReverted: true, timeoutMs: 15_000 },
+          access: 'observe',
+        }).catch(() => null)
+        const after = await this.invoke({ sessionId, op: 'debug', params: {}, access: 'observe' }).catch(() => null)
+        coreReverted = Boolean(res?.coreReverted || waited?.coreReverted || after?.coreReverted)
       }
-      return { mode: 'recore', worktreePath: abs, wasmUrl, recoreMs, changedFiles: changed, bookmark }
+      return {
+        mode: 'recore',
+        worktreePath: abs,
+        servedFrom: abs,
+        wasmUrl,
+        recoreMs,
+        moverRecored: false,
+        coreReverted,
+        changedFiles: changed,
+        bookmark,
+      }
     }
 
-    if (pluginsOnly) {
+    // Only reload plugins on defaultGameUrl when verifying this exact checkout; any other worktree must run its own server (#391, #377).
+    if (pluginsOnly && abs === REPO_ROOT) {
       let reloaded = false
       try {
         const r = await fetch(`${this.#defaultGameUrl}/plugins/look`, { method: 'POST', signal: AbortSignal.timeout(5000) })
         reloaded = r.ok
       } catch { /* fallback to server */ }
       if (reloaded) {
-        return { mode: 'plugins', worktreePath: abs, reloaded: true, changedFiles: changed, bookmark }
+        return { mode: 'plugins', worktreePath: abs, servedFrom: this.#defaultGameUrl, reloaded: true, changedFiles: changed, bookmark }
       }
     }
 
-    const srv = await this.ensureWorktreeServer(abs)
+    const srv = await this.ensureWorktreeServer(abs, { rebuildCore: touchesCore })
     const preview = new URL('/city', srv.url)
     preview.searchParams.set('studio', '1')
     preview.searchParams.set('fly', '0')
@@ -948,7 +1116,10 @@ export class GameSessionHub {
     }
     return {
       mode: 'server',
+      ...(touchesBodies ? { reason: 'bodies_requires_server' } : {}),
+      coreBuilt: srv.coreBuilt,
       worktreePath: abs,
+      servedFrom: abs,
       url: srv.url,
       openUrl: preview.toString(),
       changedFiles: changed,

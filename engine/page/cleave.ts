@@ -64,8 +64,6 @@ export interface CleaveStep {
   fovDelta: number
   /** How the eye is turned by the blows (pitch, yaw, roll; radians), moved to a new place 30 times a second. */
   jolt: readonly [number, number, number]
-  /** How hard the ground shakes under the eye as the blast of air arrives, for whoever shakes the view. */
-  shake: number
   phase: CleavePhase
   /** Aimed or being drawn: the view is to be held still (the look moves the point, through `steer`). */
   locked: boolean
@@ -290,7 +288,7 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
   const post = { mode: 0, beat: 0, frame: 0, circle: 0, written: 0, split: 0 }
   const ring = { age: -1, at: [0, 0, 0] as V3, normal: [0, 1, 0] as V3, mid: [0, 0, -1] as V3, size: 30 * M, burst: false, reached: false }
   const seamAt = { glow: 0, width: SEAM_W, eye: [0, 0, 0] as V3, normal: [0, 1, 0] as V3, e1: [0, 0, -1] as V3, e2: [1, 0, 0] as V3, theta: 0 }
-  let haze = 0, quake = 0, gasp = 0, shakeT = 0
+  let haze = 0, gasp = 0, shakeT = 0
   // The rings are a blast of air as well, going out from the middle of the cut over the ground: fast at first, then rolling on.
   const wind = { on: false, r: 0, age: 0, eye: false }
   // The eye is struck: kicks, each a jolt that dies away, shaken at the reel's 30 a second.
@@ -413,7 +411,7 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
     clear() {
       api.cancel()
       phase = 'idle'; t = 0; theta = 0; path.length = 0; cutDone = true; landed = false; ringsDone = true
-      seam = 0; ring.age = -1; haze = 0; wind.on = false; quake = 0; gasp = 0; kicks.length = 0; since = -1; punch = 0
+      seam = 0; ring.age = -1; haze = 0; wind.on = false; gasp = 0; kicks.length = 0; since = -1; punch = 0
       aimT = 0; focus = 0; focusK = 0; seamAt.glow = 0; shown.ribbon = false; shown.glint = false
       post.mode = 0; post.beat = 0; post.frame = 0; post.circle = 0; post.written = 0; post.split = 0
     },
@@ -448,14 +446,13 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       post.mode = 0; post.beat = 0; post.circle = 0; post.split = 0; post.written = 0
       if (since >= 0) { since += dt; if (since > HANG + BACK + 0.5) since = -1 }
       if (ring.age >= 0) { ring.age += dt; if (ring.age > RINGS) ring.age = -1 }
-      // (the blast of air: when its front reaches the eye, a great blow, and the ground goes on shaking under it; harder the nearer the cut)
+      // (the blast of air: when its front reaches the eye, a great blow; harder the nearer the cut)
       if (wind.on) {
         wind.age += dt; wind.r += (45 + 330 * Math.exp(-wind.age * 3.2)) * M * dt
         const from = cam ? Math.hypot(cam.eye[0] - ring.at[0], cam.eye[2] - ring.at[2]) : 0
-        if (!wind.eye && wind.r >= from) { wind.eye = true; const near = clamp(1.3 - from / M / 110, 0.4, 1); kick(4.2 * near); quake = 2.4 * near; gasp = 1 }
+        if (!wind.eye && wind.r >= from) { wind.eye = true; const near = clamp(1.3 - from / M / 110, 0.4, 1); kick(4.2 * near); gasp = 1 }
         if (wind.r > WIND_FAR) wind.on = false
       }
-      quake *= Math.exp(-dt * 1.7); if (quake < 0.004) quake = 0
       gasp *= Math.exp(-dt * 5); if (gasp < 0.004) gasp = 0
       haze = Math.max(0, haze - dt * 0.7)
       // (the blows: each dies away fast; the eye is moved to new places 30 times a second, not smoothly)
@@ -515,7 +512,7 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       else if (phase === 'strike' && t < T.still) timeScale = 0.3
       else if (since >= 0 && since < HANG + BACK) timeScale = AFTER + (1 - AFTER) * (Math.max(0, since - HANG) / BACK) ** 2
       return {
-        timeScale, fovDelta: WIDE * focusK - PUNCH * punch + 9 * gasp, jolt, shake: quake, phase, locked: phase === 'aim' || phase === 'draw',
+        timeScale, fovDelta: WIDE * focusK - PUNCH * punch + 9 * gasp, jolt, phase, locked: phase === 'aim' || phase === 'draw',
         charge: phase === 'draw' ? Math.min(1, Math.abs(theta) / 0.8) : phase === 'aim' ? 0.06 : 0, hanging: since >= 0, executeCut,
       }
     },

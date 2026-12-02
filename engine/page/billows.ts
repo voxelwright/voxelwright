@@ -281,8 +281,9 @@ struct BillowOut {
   // Draw only the front-facing hemisphere per icosphere so soft alpha blending never double-darkens backfaces.
   if (ndv <= 0.01) { discard; }
 
-  // World position in metres (10 cells = 1 m) for physical noise & tear-open frequencies.
-  let wm = in.worldPos * 0.1;
+  // Position from the blast's centre in metres (10 cells = 1 m) for physical noise & tear-open frequencies. Keyed to the
+  // blast, not to worldPos (relative to the eye's 64-cell anchor), so the pattern holds as the eye crosses an anchor line.
+  let wm = (in.worldPos - in.centerAge.xyz) * 0.1;
 
   // Swellings and finer folds on the overturning billow surface.
   let lump = lumps(in.qRot, seed) + (bNoise3(in.qRot * 9.5 + vec3f(seed * 7.0)) - 0.5) * 0.16;
@@ -371,6 +372,7 @@ struct TongueOut {
   @location(0) worldPos: vec3f,
   @location(1) norm: vec3f,
   @location(2) tInfo: vec3f, // seed, detachedFlag, v
+  @location(3) @interpolate(flat) base: vec3f, // anchor-relative base, what the fs noise is keyed to
 }
 
 @vertex fn vs(
@@ -433,12 +435,16 @@ struct TongueOut {
   out.worldPos = w;
   out.norm = normalize(vec3f(localPos.x, 0.4 + 0.5 * v, localPos.z));
   out.tInfo = vec3f(seed, above * parted, v);
+  out.base = iP.xyz;
   return out;
 }
 
 @fragment fn fs(in: TongueOut) -> @location(0) vec4f {
   let v = in.tInfo.z;
-  let wm = in.worldPos * 0.1;
+  // Metres from the tongue's base, offset by its seed so neighbours differ; not worldPos (relative to the eye's anchor),
+  // which jumped to a new pattern each time the eye crossed a 64-cell line.
+  let s = in.tInfo.x;
+  let wm = (in.worldPos - in.base) * 0.1 + vec3f(s * 1.7, s * 0.37, s * 2.3);
 
   // Upward-climbing turbulence eats the upper tip ragged.
   let eat = bNoise3(vec3f(wm.x * 6.0 + 3.0, wm.y * 4.5 - u.clock * 6.0, wm.z * 6.0));
@@ -499,10 +505,12 @@ export interface Billows {
   step(dt: number): void
   /** Set absolute clock (seconds) for Time Rewind; blasts evaluate purely from `age = clock - born`. */
   setClock(t: number): void
+  /** Drop blasts and flame sites born after `t` seconds (called when Time Rewind lets go so future blasts never replay). */
+  pruneAfter(t: number): void
   readonly clock: number
   /** Returns true when at least one billow blast or close-range flame tongue is active for `eye`. */
   hasWork(eye: readonly [number, number, number]): boolean
-  /** Render depth-tested solid billows and close-range 3D flame tongues into `(to.color, to.depth)`. */
+  /** Render close-range 3D flame tongues (opaque, first) and depth-tested see-through billows into `(to.color, to.depth)`. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, sun?: readonly number[], day?: number): void
   /** Clear all active blasts and flame sites. */
   clear(): void
@@ -690,11 +698,12 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
   return {
     get clock() { return clock },
     get stats(): BillowsStats {
+      const active = activeBlastCount()
       return {
-        activeBlasts: lastActiveBlasts,
-        billowInstances: lastBillowInstances,
+        activeBlasts: active,
+        billowInstances: active > 0 || flameSites.size > 0 ? lastBillowInstances : 0,
         flameSites: flameSites.size,
-        tongueInstances: lastTongueInstances,
+        tongueInstances: flameSites.size > 0 ? lastTongueInstances : 0,
         clock,
       }
     },
@@ -722,11 +731,25 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       flameSites.set(key, { x: at[0], y: at[1], z: at[2], heat, height, seed: sd, seenAt: clock })
     },
     step(dt) {
-      clock += dt
+      if (Number.isFinite(dt) && dt > 0) clock += dt
       pruneFlames()
     },
     setClock(t) {
+      if (!Number.isFinite(t)) return
       clock = t
+      pruneFlames()
+    },
+    pruneAfter(t) {
+      if (!Number.isFinite(t)) return
+      for (let i = blasts.length - 1; i >= 0; i--) {
+        if (blasts[i].born > t) blasts.splice(i, 1)
+      }
+      for (const [k, s] of flameSites) {
+        if (s.seenAt > t) flameSites.delete(k)
+      }
+      lastActiveBlasts = activeBlastCount()
+      if (lastActiveBlasts === 0) lastBillowInstances = 0
+      if (flameSites.size === 0) lastTongueInstances = 0
     },
     hasWork(eye) {
       if (activeBlastCount() > 0) return true
@@ -935,19 +958,20 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       pass.setBindGroup(0, viewBind)
 
-      if (bCount > 0) {
-        pass.setPipeline(billowPipe)
-        pass.setVertexBuffer(0, icoVB)
-        pass.setVertexBuffer(1, billowInstBuf)
-        pass.setIndexBuffer(icoIB, 'uint16')
-        pass.drawIndexed(ico.indices.length, bCount)
-      }
+      // Opaque, depth-writing tongues first; then the see-through billows, which write no depth, blend over them.
       if (tCount > 0) {
         pass.setPipeline(tonguePipe)
         pass.setVertexBuffer(0, tubeVB)
         pass.setVertexBuffer(1, tongueInstBuf)
         pass.setIndexBuffer(tubeIB, 'uint16')
         pass.drawIndexed(tube.indices.length, tCount)
+      }
+      if (bCount > 0) {
+        pass.setPipeline(billowPipe)
+        pass.setVertexBuffer(0, icoVB)
+        pass.setVertexBuffer(1, billowInstBuf)
+        pass.setIndexBuffer(icoIB, 'uint16')
+        pass.drawIndexed(ico.indices.length, bCount)
       }
       pass.end()
     },

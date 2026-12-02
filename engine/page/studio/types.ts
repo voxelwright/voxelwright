@@ -138,7 +138,7 @@ export interface StudioEngineHandle {
   input: Input
   hud: Hud
   march?: { rain: number; day: number; flags?: number; pick(v: unknown): Promise<{ t: number; kind?: number; colour?: number } | null> }
-  world?: { stats: { wanted: number; stale: number; cached?: number; poolPct?: number; poolFull?: number; crashed?: number }; options?: Record<string, unknown> }
+  world?: { stats: { wanted: number; stale: number; ready?: number; cached?: number; poolPct?: number; poolFull?: number; crashed?: number }; coreReverted?: boolean; options?: Record<string, unknown> }
   view(): { eye: [number, number, number]; forward: [number, number, number]; right: [number, number, number]; up: [number, number, number] }
   kind(x: number, y: number, z: number): number
   ground(x: number, z: number): number
@@ -169,10 +169,12 @@ export interface StudioEngineHandle {
   place(at: [number, number, number], radius?: number, kind?: number): void
   cut(at: [number, number, number], radius?: number): void
   set(at: [number, number, number], radius: number, kind: number): void
+  replayEdit?(e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }): void
   say?(text: string): void
   spell?(words: string): unknown
   summonCar?(): Promise<unknown> | unknown
   recore?(url: string): Promise<number>
+  readonly coreReverted?: boolean
   paced?(flags?: number): Promise<number>
   passes?(flags?: number, times?: number): Promise<unknown>
   farIds?(size: [number, number]): Promise<Uint8Array>
@@ -181,7 +183,7 @@ export interface StudioEngineHandle {
   alive?: { riding: { id: number; name?: string; at?: [number, number, number] } | null; mount(which: unknown): void; all?: () => unknown[] }
   street?: { snap?(): unknown[]; vehicles?: unknown[] }
   playHud?: { mode: string | null; body?(): { left: number; top: number; right: number; bottom: number } | null }
-  realmControls?: { sky?: { weather?: string; setWeather?(w: string): void } }
+  realmControls?: { sky?: { weather?: string; set?(w: string): void; setWeather?(w: string): void } }
   graphics?: { presets: readonly string[]; preset: string; resolution?: { scale: number; auto: boolean; target: number; fixed: boolean } }
   ears?: { voice?: unknown; radio?: unknown }
   workshop?: { refresh(): Promise<number>; show(open: boolean): void; readonly open: boolean }

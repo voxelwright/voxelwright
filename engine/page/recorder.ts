@@ -8,7 +8,7 @@ import type { Living } from './living.ts'
 import type { Marcher, View } from './march.ts'
 import type { Me } from './person.ts'
 import type { Street } from './street.ts'
-import { FRAME, latLon, ON as BAY_ON, tileOf } from './bay.ts'
+import { FRAME, latLon, ON as BAY_ON, TIER, tileOf } from './bay.ts'
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
 
@@ -35,6 +35,7 @@ export type AnomalyKind =
   | 'pedestrian_glitch'
   | 'input_lockup'
   | 'memory_pressure'
+  | 'asleep_unsupported'
   | 'unclean_exit'
 
 export interface HudRect {
@@ -226,6 +227,8 @@ export interface SessionSummary {
   anomaliesByKind: Record<string, number>
   criticalCount: number
   highCount: number
+  /** Counts of world edits that cannot be reconstructed by `replayEdit` (`lay`, `carveCells`, `echo`, #393). */
+  unreplayableEdits?: Record<string, number>
 }
 
 export interface CrashEvent {
@@ -265,6 +268,10 @@ export interface CrashBreadcrumb {
   uptimeS: number
   seq: number
   clean: boolean
+  /** True when the tab was hidden (`visibilitychange`); clean stays false so background jetsam reports `unclean_exit` (#395). */
+  hidden?: boolean
+  /** Populated when the WebGPU device was lost in this session so Reload never marks the breadcrumb clean (#392). */
+  lost?: { reason: string; message?: string }
   mode: 'flying' | 'foot' | 'riding'
   pos: [number, number, number]
   cell: [number, number, number]
@@ -346,10 +353,11 @@ export interface SessionTrace {
   /** Breadcrumb recovered from a prior session that ended without a clean exit (#255). */
   previousCrash?: CrashBreadcrumb | null
   diagnostics?: {
-    tiles?: { fetched: number; failed: number; retried: number; timedOut: number; shared: number; water: number; held: number; bytes: number }
+    tiles?: { fetched: number; failed: number; retried: number; timedOut: number; shared: number; water: number; held: number; bytes: number; lastError?: string }
     mover?: { ticking: boolean; waitMs: number; bodies: number; waiting: number; wasmBytes?: number }
-    workers?: { busy: number[]; maxAskMs: number; crashed: number; lacking: number; wasmBytes?: number[] }
+    workers?: { busy: number[]; maxAskMs: number; crashed: number; lacking: number; wasmBytes?: number[]; lastFailure?: WorkerFailureInfo | null }
     gpu?: { bufferBytes: number; textureBytes: number; totalBytes: number; buffers: number; textures: number; peakBufferBytes: number; peakTextureBytes: number; peakBytes: number }
+    fineCore?: { mode: 'wasm' | 'ts'; error: string | null }
     spent?: Record<string, number>
     notes?: string[]
   }
@@ -376,10 +384,122 @@ const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'Arro
 
 /** Solid architectural materials from engine/core/src/kinds.rs (BRICK=8, PLASTER=9, WOOD=10, GLASS=11, STEEL=12, ROOFING=14, LAMP=15; excludes terrain EARTH=1..SAND=4, WATER=5, ASPHALT=6, CONCRETE=7, LEAVES=13). */
 const BUILDING_MATERIALS = new Set([8, 9, 10, 11, 12, 14, 15])
+const MAT_WATER = 5
+const MAT_LEAVES = 13
+/** Non-air, non-water, non-foliage voxel check (`kinds.rs`: WATER=5, LEAVES=13, #395). */
+const isSolidMat = (m: number): boolean => m !== 0 && m !== MAT_WATER && m !== MAT_LEAVES
+
+const utf8Encoder = new TextEncoder()
+const utf8Bytes = (s: string): number => utf8Encoder.encode(s).byteLength
+
+/**
+ * Progressively trims a `SessionTrace` so its UTF-8 JSON representation fits inside the browser
+ * `sendBeacon` / `keepalive` 64 KiB cap (default 60_000 bytes), including anomaly stacks and details (#395).
+ */
+export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body: string; bytes: number; trimmed: boolean } {
+  let body = JSON.stringify(trace)
+  let bytes = utf8Bytes(body)
+  if (bytes <= maxBytes) return { body, bytes, trimmed: false }
+
+  const trimAnomaly = (a: Anomaly, mode: 'stack' | 'compact'): Anomaly => {
+    const d = a.detail && typeof a.detail === 'object' ? a.detail : {}
+    if (mode === 'stack') {
+      const next: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(d)) {
+        if (k === 'stack' && typeof v === 'string') next[k] = v.slice(0, 400)
+        else if (k === 'breadcrumb' && a.kind !== 'unclean_exit') continue
+        else if (typeof v === 'string' && v.length > 500) next[k] = v.slice(0, 500)
+        else next[k] = v
+      }
+      return { ...a, detail: next }
+    }
+    const next: Record<string, unknown> = {}
+    for (const k of ['message', 'reason', 'which', 'cause', 'previousSessionId', 'lost', 'hidden', 'subtype', 'deviceLost']) {
+      if (d[k] !== undefined) {
+        const v = d[k]
+        next[k] = typeof v === 'string' ? v.slice(0, 160) : v
+      }
+    }
+    return {
+      id: a.id,
+      t: a.t,
+      at: a.at,
+      kind: a.kind,
+      severity: a.severity,
+      summary: a.summary.slice(0, 160),
+      ...(a.where ? { where: a.where } : {}),
+      detail: next,
+    }
+  }
+
+  const stages: Array<() => Record<string, unknown>> = [
+    () => ({ ...trace, keyframes: trace.keyframes.slice(-25), events: trace.events.slice(-60) }),
+    () => ({
+      ...trace,
+      keyframes: trace.keyframes.slice(-8),
+      events: trace.events.slice(-30),
+      edits: trace.edits.slice(-30),
+      anomalies: trace.anomalies.map((a) => trimAnomaly(a, 'stack')),
+    }),
+    () => ({
+      ...trace,
+      keyframes: trace.keyframes.slice(-2),
+      events: trace.events.slice(-10),
+      edits: trace.edits.slice(-10),
+      diagnostics: undefined,
+      anomalies: trace.anomalies.slice(-40).map((a) => trimAnomaly(a, 'compact')),
+    }),
+    () => ({
+      version: trace.version,
+      kind: trace.kind,
+      sessionId: trace.sessionId,
+      startedAt: trace.startedAt,
+      capturedAt: trace.capturedAt,
+      reason: trace.reason,
+      ...(trace.tags ? { tags: trace.tags } : {}),
+      meta: { url: trace.meta.url, build: trace.meta.build, release: trace.meta.release, bay: trace.meta.bay, localRealm: trace.meta.localRealm, viewport: trace.meta.viewport, dpr: trace.meta.dpr, env: {}, settings: trace.meta.settings },
+      summary: trace.summary,
+      keyframes: [],
+      events: trace.events.slice(-5),
+      edits: [],
+      anomalies: trace.anomalies.slice(-20).map((a) => trimAnomaly(a, 'compact')),
+      ...(trace.previousCrash ? { previousCrash: { ...trace.previousCrash, events: trace.previousCrash.events.slice(-5) } } : {}),
+    }),
+  ]
+
+  for (const build of stages) {
+    body = JSON.stringify(build())
+    bytes = utf8Bytes(body)
+    if (bytes <= maxBytes) return { body, bytes, trimmed: true }
+  }
+  // Last-resort minimal envelope if anomaly list itself still overflows
+  const minimal = {
+    version: trace.version,
+    kind: trace.kind,
+    sessionId: trace.sessionId,
+    startedAt: trace.startedAt,
+    capturedAt: trace.capturedAt,
+    reason: trace.reason,
+    ...(trace.tags ? { tags: trace.tags } : {}),
+    summary: trace.summary,
+    keyframes: [],
+    events: [],
+    edits: [],
+    anomalies: trace.anomalies.slice(-5).map((a) => trimAnomaly(a, 'compact')),
+  }
+  body = JSON.stringify(minimal)
+  bytes = utf8Bytes(body)
+  return { body, bytes, trimmed: true }
+}
 
 const r1 = (n: number) => Math.round(n * 10) / 10
 const r2 = (n: number) => Math.round(n * 100) / 100
 const r3 = (n: number) => Math.round(n * 1000) / 1000
+
+/** True only when a ridden vehicle jumps faster than 720 km/h (`2000 cells/s`) and > 20 m in < 0.25 s (#393). */
+export function isExplosionJump(jumpCells: number, fastDt: number): boolean {
+  return fastDt > 0 && fastDt < 0.25 && jumpCells > 200 && (jumpCells / fastDt) > 2000
+}
 
 /** Controllable vehicle schemes from living.ts `SCHEMES` (excludes handheld weapons/props). */
 export const VEHICLE_CONTROLS: ReadonlySet<string> = new Set(['drive', 'ride', 'fly', 'hover'])
@@ -532,7 +652,7 @@ export function detectPedestrianGlitches(
     const gx = Math.round(x), gz = Math.round(z)
     const ground = groundAt(gx, gz)
     const topMat = topAt(gx, gz) & 15
-    if (y < -200 || (Number.isFinite(ground) && ground > -25 && topMat !== 13 && y < ground - 6)) {
+    if (y < -200 || (Number.isFinite(ground) && ground > -25 && topMat !== MAT_WATER && topMat !== MAT_LEAVES && y < ground - 6)) {
       findings.push({
         subtype: 'sunk',
         severity: 'medium',
@@ -629,13 +749,21 @@ export function detectPedestrianGlitches(
 }
 
 /** Shared singleton console.error interceptor so multiple createRecorder() calls never stack wrappers. */
-const consoleErrorListeners = new Set<(message: string, isWebGpu: boolean) => void>()
+const consoleErrorListeners = new Set<(message: string, isWebGpu: boolean, stack?: string) => void>()
 let consoleErrorHooked = false
 let inConsoleError = false
 
-function formatConsoleArg(arg: unknown): string {
+/** Formats a `console.error` argument into text, preserving Error stack frames (#392). */
+export function formatConsoleArg(arg: unknown): string {
   if (typeof arg === 'string') return arg
-  if (arg instanceof Error) return arg.message || arg.name
+  if (arg instanceof Error) {
+    const head = arg.message || arg.name
+    if (arg.stack) {
+      const stack = arg.stack.trim()
+      return stack.includes(head) ? stack : `${head}\n${stack}`
+    }
+    return head
+  }
   if (arg === null || arg === undefined) return String(arg)
   if (typeof arg === 'object') {
     try { return JSON.stringify(arg).slice(0, 200) } catch { return String(arg) }
@@ -652,11 +780,15 @@ function ensureConsoleErrorHook(): void {
     if (inConsoleError || consoleErrorListeners.size === 0) return
     inConsoleError = true
     try {
+      let stack: string | undefined
+      for (const a of args) {
+        if (a instanceof Error && a.stack) { stack = a.stack.slice(0, 2400); break }
+      }
       const msg = args.map(formatConsoleArg).join(' ').slice(0, 500)
       if (msg) {
         const isWebGpu = /webgpu|gpuvalidation|wgsl|device was lost|gpubuffer|gputexture|gpudevice/i.test(msg)
         for (const fn of consoleErrorListeners) {
-          try { fn(msg, isWebGpu) } catch { /* never break caller */ }
+          try { fn(msg, isWebGpu, stack) } catch { /* never break caller */ }
         }
       }
     } finally {
@@ -700,6 +832,16 @@ export function cellToGeo(cell: readonly [number, number, number], bay = BAY_ON,
   return out
 }
 
+/** Structured worker failure detail passed through `mended()` into `worker_lost` anomalies (#392). */
+export interface WorkerFailureInfo {
+  cause: string
+  message: string
+  stack?: string
+  level?: number
+  sx?: number
+  sz?: number
+}
+
 export interface RecorderDeps {
   build: string
   localRealm: string | null
@@ -716,9 +858,20 @@ export interface RecorderDeps {
   alive: Living
   street: () => Street | null
   worldStats: () => { wanted: number; stale: number; ready: number; poolUsed: number; poolWords: number; full: number; crashed: number }
-  mended: () => { movers: number; makers: number }
+  mended: () => {
+    movers: number
+    makers: number
+    shadows?: number
+    smoothers?: number
+    makerFailure?: WorkerFailureInfo | null
+    moverFailure?: WorkerFailureInfo | null
+    shadowReason?: string
+    smootherReason?: string
+  }
   tileFails: () => number
-  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean }
+  /** Optional last tile fetch/ingest failure reason for `tile_load_failure` detail (#392). */
+  tileLastError?: () => string
+  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
   clock: () => number
   groundAt: (x: number, z: number) => number
@@ -760,11 +913,20 @@ export interface RecorderDeps {
   crashBlackbox?: boolean
   /** Override crash heartbeat cadence in ms (defaults to 2000 ms). */
   heartbeatMs?: number
+  /** Combined WASM + GPU memory budget in bytes for Safari/iPhone `memory_pressure` checks when `performance.memory` is absent (#395). */
+  memoryBudgetBytes?: number
+  /** Optional Web Locks adapter for live-tab detection (defaults to `navigator.locks` when available; `null` disables, #395). */
+  locks?: {
+    query(): Promise<{ held?: readonly { name?: string }[] }>
+    request?(name: string, callback: () => Promise<void>): Promise<void>
+  } | null
   endpointBase: string | null
 }
 
 export interface Recorder {
   readonly sessionId: string
+  /** Base URL for telemetry & feedback endpoints (`''` for same-origin, `null` when disabled/offline). */
+  readonly endpointBase: string | null
   readonly anomalies: readonly Anomaly[]
   readonly events: readonly TraceEvent[]
   readonly keyframes: readonly Keyframe[]
@@ -786,8 +948,14 @@ export interface Recorder {
   onPresented(canvas: HTMLCanvasElement): void
   /** Records a discrete gameplay/system event into the rolling log. */
   event(kind: string, data?: Record<string, unknown>): void
+  /** Records a caught runtime/frame error with its stack into the trace as a critical `runtime_error` anomaly (#392). */
+  error(err: unknown, source?: string): void
+  /** Records WebGPU device loss as a critical `gpu_fault` anomaly, persists `lost` on the breadcrumb, and flushes (#392). */
+  deviceLost(info: { reason: string; message?: string }): void
   /** Records a replayable world edit/action (blast, cut, ignite, shoot, place, set, reset). */
   edit(edit: Omit<ReplayEdit, 't'>): void
+  /** Counts a world edit that `replayEdit` cannot reconstruct (`lay`, `carveCells`, `echo`, #393). */
+  noteUnreplayableEdit(kind: string): void
   /** Records a structured checkpoint/annotation (used by automated & AI playtesters). */
   mark(name: string, data?: Record<string, unknown>): void
   /** Resets jump/teleport baselines (for physics_explosion) on deliberate moves (place, summon, mount, teleport, district jump). */
@@ -810,6 +978,8 @@ export interface Recorder {
   snapshot(options?: { reason?: string; pick?: boolean; pin?: readonly [number, number] | null; voxelBox?: boolean; tags?: readonly string[] }): Promise<SessionTrace>
   /** Captures a full FeedbackPayload (canvas screenshot + pick + frozen 30 s black-box trace) and optionally POSTs it to `/api/feedback`. */
   report(message: string, options?: { category?: string; pin?: readonly [number, number] | null; screenshot?: boolean; submit?: boolean; endpoint?: string }): Promise<{ payload: FeedbackPayload; sent: boolean; id?: string; error?: string }>
+  /** Submits an already-captured FeedbackPayload through the recorder's configured endpoint and logs the `feedback` event (#394). */
+  submitFeedback(payload: FeedbackPayload, endpoint?: string): Promise<{ sent: boolean; id?: string; error?: string }>
   /** Flushes the current session summary & trace to `/api/session`. */
   flush(reason?: string, beacon?: boolean): Promise<boolean>
   /** Concise health summary for playtests and dashboards. */
@@ -919,12 +1089,47 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const crashEvents: CrashEvent[] = []
   let recoveredCrash: CrashBreadcrumb | null = null
   let recoveredCrashAnomaly: Anomaly | null = null
+  let firstCriticalAnomaly: Anomaly | null = null
+  let totalAnomalyCount = 0
+  const lifetimeByKind: Record<string, number> = {}
+  const unreplayableEdits: Record<string, number> = {}
+  let lifetimeCriticalCount = 0
+  let lifetimeHighCount = 0
   let lastCrashBreadcrumb: CrashBreadcrumb | null = null
   let heartbeatSeq = 0
   let lastHeartbeatMs = -Infinity
   let lastHeartbeatWriteMs = -Infinity
   let pageClosed = false
   let pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
+  let deviceLostInfo: { reason: string; message?: string } | null = null
+  let lockGen = 0
+  let lockActive = false
+  let releaseTabLock: (() => void) | null = null
+  const tabLockName = `vw.tab.${sessionId}`
+  const tabLocks: NonNullable<RecorderDeps['locks']> | null = deps.locks !== undefined
+    ? deps.locks
+    : (typeof navigator !== 'undefined' ? ((navigator as Navigator & { locks?: RecorderDeps['locks'] }).locks ?? null) : null)
+  const acquireTabLock = () => {
+    if (!crashStorage || !tabLocks?.request || lockActive) return
+    const gen = ++lockGen
+    lockActive = true
+    try {
+      void tabLocks.request(tabLockName, () => (gen !== lockGen
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+          if (gen !== lockGen) { resolve(); return }
+          releaseTabLock = resolve
+        }))).finally(() => { if (gen === lockGen) lockActive = false })
+    } catch {
+      if (gen === lockGen) lockActive = false
+    }
+  }
+  const dropTabLock = () => {
+    lockGen++
+    lockActive = false
+    releaseTabLock?.()
+    releaseTabLock = null
+  }
   let lastNearbyCarsCount = 0
 
   // Counters & state trackers
@@ -943,6 +1148,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let seenGpuFaults = 0
   let seenMoversLost = 0
   let seenMakersLost = 0
+  let seenShadowsLost = 0
+  let seenSmoothersLost = 0
   let seenTileFails = 0
   let seenPoolFull = 0
   const seenStruck = new WeakSet<object>()
@@ -1052,6 +1259,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const heapSamples: { t: number; usedMb: number; limitMb: number; resets: number }[] = []
   const resetHeaps: number[] = []
+  const nativeSamples: { t: number; usedMb: number; budgetMb: number; resets: number }[] = []
+  const resetNative: number[] = []
   let resetCount = 0
 
   let cachedSafeInsets: SafeInsets | null = null
@@ -1129,7 +1338,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       at: nowEpoch,
       uptimeS: r1((performance.now() - startedMs) / 1000),
       seq: heartbeatSeq,
-      clean,
+      clean: deviceLostInfo ? false : clean,
+      ...(pageHidden && !clean ? { hidden: true } : {}),
+      ...(deviceLostInfo ? { lost: deviceLostInfo } : {}),
       mode,
       pos: [r1(cell[0] / 10), r1(cell[1] / 10), r1(cell[2] / 10)],
       cell,
@@ -1163,6 +1374,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const writeBreadcrumb = (clean: boolean) => {
     if (!crashStorage) return
+    if (pageClosed && !clean && !deviceLostInfo) return
     if (!clean) heartbeatSeq++
     try {
       const crumb = buildBreadcrumb(clean)
@@ -1224,11 +1436,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     whereCell?: readonly [number, number, number],
     cooldownKey: string = kind,
     cooldownMs = 4000,
-  ) => {
-    if (!enabled) return
+  ): boolean => {
+    if (!enabled) return false
     const t = nowT()
     const prev = cooldowns.get(cooldownKey)
-    if (prev !== undefined && t - prev < cooldownMs) return
+    if (prev !== undefined && t - prev < cooldownMs) return false
     cooldowns.set(cooldownKey, t)
     const street = deps.whereLabel() || undefined
     const a: Anomaly = {
@@ -1241,10 +1453,23 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       ...(whereCell ? { where: cellToGeo(whereCell, deps.bay, street) } : {}),
       detail,
     }
+    totalAnomalyCount++
+    lifetimeByKind[kind] = (lifetimeByKind[kind] ?? 0) + 1
+    if (severity === 'critical') {
+      lifetimeCriticalCount++
+      if (!firstCriticalAnomaly) firstCriticalAnomaly = a
+    } else if (severity === 'high') {
+      lifetimeHighCount++
+    }
     anomalies.push(a)
-    if (anomalies.length > ANOMALIES_MAX) anomalies.shift()
+    if (anomalies.length > ANOMALIES_MAX) {
+      // Never evict the first critical anomaly or recovered crash from the ring (#395).
+      const dropIdx = anomalies.findIndex((item) => item !== firstCriticalAnomaly && item !== recoveredCrashAnomaly)
+      anomalies.splice(dropIdx >= 0 ? dropIdx : 0, 1)
+    }
     pushEvent('anomaly', { kind, severity, summary })
     if (kind === 'memory_pressure') pushCrashEvent('memory_pressure', { reason: detail.reason, usedMb: detail.usedMb })
+    return true
   }
 
   const sampleVoxelAround = (center: readonly [number, number, number]) => {
@@ -1254,22 +1479,22 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       for (let dz = -6; dz <= 6; dz += 3) {
         for (let dx = -6; dx <= 6; dx += 3) {
           const mat = deps.worldKind(cx + dx, cy + dy, cz + dz) & 15
-          if (mat !== 0 && mat !== 13) solid++
+          if (isSolidMat(mat)) solid++
         }
       }
     }
     for (let dy = 1; dy <= 10; dy++) {
       const m = deps.worldKind(cx, cy - dy, cz) & 15
-      if (m !== 0 && m !== 13) below++
+      if (isSolidMat(m)) below++
     }
     for (let dy = 14; dy <= 24; dy++) {
       const m = deps.worldKind(cx, cy + dy, cz) & 15
-      if (m !== 0 && m !== 13) above++
+      if (isSolidMat(m)) above++
     }
     const v = deps.view()
     for (let step = 4; step <= 20; step += 2) {
       const m = deps.worldKind(Math.floor(cx + v.forward[0] * step), cy + 10, Math.floor(cz + v.forward[2] * step)) & 15
-      if (m !== 0 && m !== 13) ahead++
+      if (isSolidMat(m)) ahead++
     }
     return { origin: [cx, cy, cz] as [number, number, number], solid, below, above, ahead }
   }
@@ -1314,16 +1539,17 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   // Global browser error, console.error & gameplay event listeners
   ensureConsoleErrorHook()
-  consoleErrorListeners.add((message, isWebGpu) => {
+  consoleErrorListeners.add((message, isWebGpu, stack) => {
     if (!enabled) return
-    pushEvent('console_error', { message: message.slice(0, 300), webgpu: isWebGpu })
+    const firstLine = message.split('\n', 1)[0] || message
+    pushEvent('console_error', { message: message.slice(0, 300), webgpu: isWebGpu, ...(stack ? { stack: stack.slice(0, 360) } : {}) })
     pushAnomaly(
       'console_error',
       isWebGpu ? 'critical' : 'high',
-      `${isWebGpu ? 'WebGPU console error' : 'Console error'}: ${message.slice(0, 140)}`,
-      { message: message.slice(0, 500), webgpu: isWebGpu },
+      `${isWebGpu ? 'WebGPU console error' : 'Console error'}: ${firstLine.slice(0, 140)}`,
+      { message: message.slice(0, 500), webgpu: isWebGpu, ...(stack ? { stack: stack.slice(0, 2400) } : {}) },
       playerCell(),
-      `console_error:${message.replace(/\d+/g, '#').slice(0, 80)}`,
+      `console_error:${firstLine.replace(/\d+/g, '#').slice(0, 80)}`,
       3000,
     )
   })
@@ -1353,7 +1579,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         hiddenUntil = performance.now() + 2000
         pageHidden = true
         pushEvent('visibility', { state: document.visibilityState })
-        writeBreadcrumb(true)
+        // Keep clean=false with hidden=true so background jetsam kills still report unclean_exit (#395).
+        // Never overwrite a clean pagehide breadcrumb when visibilitychange fires after pagehide on reload/close.
+        if (!pageClosed) writeBreadcrumb(false)
       } else {
         hiddenUntil = performance.now() + 1500
         pageHidden = false
@@ -1374,6 +1602,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     })
     window.addEventListener('pagehide', () => {
       pageClosed = true
+      dropTabLock()
       writeBreadcrumb(true)
       if (enabled && deps.endpointBase !== null && frames - lastFlushedFrames >= 30 && (frames > 60 || anomalies.length > 0)) {
         void self.flush('pagehide', true)
@@ -1383,6 +1612,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       if (pageClosed) {
         pageClosed = false
         pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
+        acquireTabLock()
         if (!pageHidden) writeBreadcrumb(false)
       }
     })
@@ -1394,27 +1624,114 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     const mend = deps.mended()
     const center = playerCell()
 
-    // 1. GPU faults
+    // 0. Bodies asleep with nothing under them (#370): the core counts them where each sleeper is against what is
+    // under it (`Bodies::asleep_unsupported`). Nothing sleeps without support, so any at all is a fault.
+    // (Those it could not judge, `unjudged`, are told with it and are no fault: on a joint that may or may not be at
+    // rest, or over a tile whose fine pack was let go.)
+    const adrift = p.asleepUnsupported
+    if (adrift && adrift.count > 0) {
+      pushAnomaly(
+        'asleep_unsupported',
+        'high',
+        `${adrift.count} sleeping ${adrift.count === 1 ? 'body has' : 'bodies have'} nothing under ${adrift.count === 1 ? 'it' : 'them'} (first: body ${adrift.id})`,
+        { count: adrift.count, id: adrift.id, at: adrift.at.map(r1), unjudged: adrift.unjudged ?? 0 },
+        adrift.at,
+        'asleep_unsupported',
+        5000,
+      )
+    }
+
+    // 1. GPU faults (rate-limited event emission so a per-frame GPU error never floods the 300-event ring, #392)
     const gFaults = deps.gpuFaults()
     if (gFaults.length > seenGpuFaults) {
       for (let i = seenGpuFaults; i < gFaults.length; i++) {
         const msg = gFaults[i]
-        pushEvent('gpu_fault', { message: msg })
-        pushAnomaly('gpu_fault', 'critical', `WebGPU fault: ${msg.slice(0, 140)}`, { message: msg }, center, `gpu_fault:${msg.slice(0, 60)}`, 2000)
+        const normKey = msg.replace(/\s*\(x\d+\)$/, '').slice(0, 60)
+        if (pushAnomaly('gpu_fault', 'critical', `WebGPU fault: ${msg.slice(0, 140)}`, { message: msg }, center, `gpu_fault:${normKey}`, 2000)) {
+          pushEvent('gpu_fault', { message: msg })
+        }
       }
       seenGpuFaults = gFaults.length
     }
 
-    // 2. Worker crashes / restarts
+    // 2. Worker crashes / restarts (movers, sector makers, shadow movers, streetface smoothers, #392)
     if (mend.movers > seenMoversLost) {
       seenMoversLost = mend.movers
-      pushEvent('worker_lost', { which: 'mover', count: mend.movers })
-      pushAnomaly('worker_lost', 'high', `Mover physics worker crashed (${mend.movers})`, { which: 'mover', count: mend.movers }, center, 'worker_lost:mover', 2000)
+      const mf = mend.moverFailure
+      const detail: Record<string, unknown> = {
+        which: 'mover',
+        count: mend.movers,
+        ...(mf ? { cause: mf.cause, message: mf.message, ...(mf.stack ? { stack: mf.stack } : {}) } : {}),
+      }
+      pushEvent('worker_lost', { which: 'mover', count: mend.movers, ...(mf ? { cause: mf.cause, message: mf.message.slice(0, 180) } : {}) })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Mover physics worker crashed (${mend.movers}${mf?.message ? `: ${mf.message.slice(0, 100)}` : ''})`,
+        detail,
+        center,
+        'worker_lost:mover',
+        2000,
+      )
     }
     if (mend.makers > seenMakersLost) {
       seenMakersLost = mend.makers
-      pushEvent('worker_lost', { which: 'maker', count: mend.makers })
-      pushAnomaly('worker_lost', 'high', `Sector maker worker crashed (${mend.makers})`, { which: 'maker', count: mend.makers }, center, 'worker_lost:maker', 2000)
+      const f = mend.makerFailure
+      const col = f && f.level !== undefined && f.sx !== undefined && f.sz !== undefined ? ` L${f.level} (${f.sx},${f.sz})` : ''
+      const detail: Record<string, unknown> = {
+        which: 'maker',
+        count: mend.makers,
+        ...(f ? {
+          cause: f.cause,
+          message: f.message,
+          ...(f.stack ? { stack: f.stack } : {}),
+          ...(f.level !== undefined ? { level: f.level } : {}),
+          ...(f.sx !== undefined ? { sx: f.sx } : {}),
+          ...(f.sz !== undefined ? { sz: f.sz } : {}),
+        } : {}),
+      }
+      pushEvent('worker_lost', {
+        which: 'maker',
+        count: mend.makers,
+        ...(f ? { cause: f.cause, message: f.message.slice(0, 180), ...(f.level !== undefined ? { level: f.level, sx: f.sx, sz: f.sz } : {}) } : {}),
+      })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Sector maker worker crashed (${mend.makers}${f ? ` · ${f.cause}${col}: ${f.message.slice(0, 90)}` : ''})`,
+        detail,
+        center,
+        'worker_lost:maker',
+        2000,
+      )
+    }
+    if ((mend.shadows ?? 0) > seenShadowsLost) {
+      seenShadowsLost = mend.shadows!
+      const reason = mend.shadowReason?.slice(0, 300)
+      pushEvent('worker_lost', { which: 'shadow', count: seenShadowsLost, ...(reason ? { reason } : {}) })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Shadow mover worker lost (${seenShadowsLost}${reason ? `: ${reason.slice(0, 100)}` : ''})`,
+        { which: 'shadow', count: seenShadowsLost, ...(reason ? { reason } : {}) },
+        center,
+        'worker_lost:shadow',
+        2000,
+      )
+    }
+    if ((mend.smoothers ?? 0) > seenSmoothersLost) {
+      seenSmoothersLost = mend.smoothers!
+      const reason = mend.smootherReason?.slice(0, 300)
+      pushEvent('worker_lost', { which: 'smoother', count: seenSmoothersLost, ...(reason ? { reason } : {}) })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Streetfaces smoother worker lost (${seenSmoothersLost}${reason ? `: ${reason.slice(0, 100)}` : ''})`,
+        { which: 'smoother', count: seenSmoothersLost, ...(reason ? { reason } : {}) },
+        center,
+        'worker_lost:smoother',
+        2000,
+      )
     }
 
     // 3. GPU tree pool exhaustion
@@ -1429,7 +1746,16 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (tFails > seenTileFails) {
       const delta = tFails - seenTileFails
       seenTileFails = tFails
-      pushAnomaly('tile_load_failure', 'medium', `Tile load failed (${tFails} total)`, { failed: tFails, delta }, center, 'tile_load_failure', 8000)
+      const lastError = deps.tileLastError?.() || undefined
+      pushAnomaly(
+        'tile_load_failure',
+        'medium',
+        `Tile load failed (${tFails} total${lastError ? `: ${lastError.slice(0, 100)}` : ''})`,
+        { failed: tFails, delta, ...(lastError ? { lastError } : {}) },
+        center,
+        'tile_load_failure',
+        8000,
+      )
     }
 
     // 5. NaN / non-finite state check
@@ -1451,7 +1777,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const tunnel = deps.tunnelY?.(cx, cz) ?? -1_000_000_000
       const inTunnel = tunnel > -1_000_000 && center[1] >= tunnel - 15
       const topMat = deps.topAt(cx, cz) & 15
-      const isWater = topMat === 13 || ground <= 2
+      const isWater = topMat === MAT_WATER || ground <= 2
       if (center[1] < -500 || (!isWater && !inTunnel && Number.isFinite(ground) && center[1] < ground - 30)) {
         pushAnomaly(
           'fell_under_ground',
@@ -1470,7 +1796,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const fx = Math.floor(f.at[0]), fy = Math.floor(f.at[1]), fz = Math.floor(f.at[2])
       const chest = deps.worldKind(fx, fy + 10, fz) & 15
       const head = deps.worldKind(fx, fy + 15, fz) & 15
-      const buried = chest !== 0 && chest !== 13 && head !== 0 && head !== 13
+      const buried = isSolidMat(chest) && isSolidMat(head)
       solidElapsed = buried ? solidElapsed + dt : 0
       if (solidElapsed >= 0.6) {
         pushAnomaly(
@@ -1683,7 +2009,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         const activePending = pendingPlaces.get(riding.id)
         if (lastRidePos && lastRidePos.id === riding.id && fastDt > 0 && fastDt < 0.25) {
           const jump = Math.hypot(rw.at[0] - lastRidePos.at[0], rw.at[1] - lastRidePos.at[1], rw.at[2] - lastRidePos.at[2])
-          if (jump > 200) { // > 20 m in <= 0.1 s = > 720 km/h instantaneous teleport/launch
+          if (isExplosionJump(jump, fastDt)) { // > 20 m and > 720 km/h (2000 cells/s) instantaneous teleport/launch (#393)
             const matchesTargeted = Boolean(
               activePending
               && (activePending.target === null
@@ -1779,7 +2105,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           const tunY = deps.tunnelY?.(rx, rz) ?? -1_000_000_000
           const g = tunY > -1_000_000 && a.y < rawG - 10 ? tunY : rawG
           const topMat = deps.topAt(rx, rz) & 15
-          if (Number.isFinite(g) && g > -25 && topMat !== 13) {
+          if (Number.isFinite(g) && g > -25 && topMat !== MAT_WATER && topMat !== MAT_LEAVES) {
             const dy = a.y - g
             if (dy < -8) {
               pushAnomaly(
@@ -2016,14 +2342,86 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     }
   }
 
-  // Passive 0.2 Hz (+ on reset) JS heap memory pressure / leak detector
+  // Passive 0.2 Hz (+ on reset) memory pressure / leak detector: JS heap (Chromium) + WASM/GPU budget (all browsers incl. iPhone Safari, #395).
+  // Phone default matches `engine/test/phone-memory.mjs` BUDGET.total (1200 MiB, leaving headroom under the 2048 MiB iOS jetsam limit;
+  // normal phone play peaks around ~440 MiB WASM+GPU).
+  const nativeBudgetBytes = deps.memoryBudgetBytes ?? (TIER === 'phone' ? 1200 << 20 : TIER === 'tablet' ? 1600 << 20 : 2560 << 20)
+  const checkNativeMemory = (now: number, trigger: 'periodic' | 'reset', center: readonly [number, number, number]) => {
+    const cs = deps.crashState?.()
+    if (!cs || nativeBudgetBytes <= 0) return
+    let wasmBytes = (cs.pageWasm || 0) + (cs.moverWasm || 0)
+    if (Array.isArray(cs.makerWasm)) for (let i = 0; i < cs.makerWasm.length; i++) wasmBytes += cs.makerWasm[i] || 0
+    const gpuBytes = cs.gpu?.totalBytes ?? 0
+    const totalBytes = wasmBytes + gpuBytes
+    if (totalBytes <= 0) return
+    const usedMb = r1(totalBytes / 1048576)
+    const budgetMb = r1(nativeBudgetBytes / 1048576)
+    const wasmMb = r1(wasmBytes / 1048576)
+    const gpuMb = r1(gpuBytes / 1048576)
+    const ratio = totalBytes / nativeBudgetBytes
+
+    if (ratio >= 0.85) {
+      pushAnomaly(
+        'memory_pressure',
+        'high',
+        `WASM+GPU memory near budget (${usedMb} / ${budgetMb} MB, ${Math.round(ratio * 100)}%: WASM ${wasmMb} MB, GPU ${gpuMb} MB)`,
+        { reason: 'wasm_gpu_budget', usedMb, budgetMb, wasmMb, gpuMb, pct: Math.round(ratio * 100), resets: resetCount },
+        center,
+        'memory_pressure:wasm_gpu_budget',
+        15_000,
+      )
+    }
+    if (trigger === 'reset') {
+      nativeSamples.length = 0
+      resetNative.push(usedMb)
+      if (resetNative.length > 12) resetNative.shift()
+      if (resetNative.length >= 3) {
+        const growth = resetNative[resetNative.length - 1] - resetNative[0]
+        if (growth >= 48) {
+          pushAnomaly(
+            'memory_pressure',
+            'high',
+            `WASM+GPU memory grew +${r1(growth)} MB across ${resetNative.length} resets (${resetNative[0]} -> ${usedMb} MB)`,
+            { reason: 'wasm_gpu_reset_leak', growthMb: r1(growth), usedMb, wasmMb, gpuMb, firstResetMb: resetNative[0], resets: resetCount },
+            center,
+            'memory_pressure:wasm_gpu_reset_leak',
+            15_000,
+          )
+        }
+      }
+      return
+    }
+    nativeSamples.push({ t: now, usedMb, budgetMb, resets: resetCount })
+    if (nativeSamples.length > 36) nativeSamples.shift()
+    if (nativeSamples.length >= 6) {
+      const tail = nativeSamples.slice(-6)
+      let monotonic = true
+      for (let i = 1; i < tail.length; i++) {
+        if (tail[i].usedMb <= tail[i - 1].usedMb + 0.5) { monotonic = false; break }
+      }
+      const netMb = tail[tail.length - 1].usedMb - tail[0].usedMb
+      if (monotonic && (netMb >= 120 || (netMb >= 48 && ratio >= 0.50))) {
+        pushAnomaly(
+          'memory_pressure',
+          'medium',
+          `Sustained WASM+GPU growth (+${r1(netMb)} MB across ${tail.length} samples -> ${usedMb} / ${budgetMb} MB)`,
+          { reason: 'wasm_gpu_growth', netMb: r1(netMb), usedMb, wasmMb, gpuMb, budgetMb, samples: tail.length },
+          center,
+          'memory_pressure:wasm_gpu_growth',
+          20_000,
+        )
+      }
+    }
+  }
+
   const checkMemory = (now: number, trigger: 'periodic' | 'reset') => {
+    const center = playerCell()
+    checkNativeMemory(now, trigger, center)
     const mem = readMemorySample()
     if (!mem || mem.jsHeapSizeLimit <= 0) return
     const usedMb = r1(mem.usedJSHeapSize / 1048576)
     const limitMb = r1(mem.jsHeapSizeLimit / 1048576)
     const ratio = mem.usedJSHeapSize / mem.jsHeapSizeLimit
-    const center = playerCell()
 
     if (ratio >= 0.85) {
       pushAnomaly(
@@ -2098,6 +2496,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   const self: Recorder = {
     sessionId,
+    get endpointBase() { return deps.endpointBase },
     get anomalies() { return anomalies },
     get events() { return events },
     get keyframes() { return keyframes },
@@ -2107,7 +2506,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     get crashBreadcrumb() { return lastCrashBreadcrumb },
     get heartbeats() { return heartbeatSeq },
     get enabled() { return enabled },
-    set enabled(v: boolean) { enabled = v },
+    set enabled(v: boolean) {
+      enabled = v
+      if (!v) dropTabLock()
+      else if (!pageClosed && !deviceLostInfo) acquireTabLock()
+    },
 
     tag(name) {
       const clean = String(name ?? '').trim().slice(0, 64)
@@ -2336,6 +2739,56 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       pushEvent(kind, data)
     },
 
+    error(err, source = 'runtime') {
+      if (!enabled) return
+      const msg = err instanceof Error ? (err.message || err.name) : String(err ?? 'error')
+      const stack = err instanceof Error && err.stack ? err.stack.slice(0, 2400) : ''
+      const src = String(source || 'runtime').slice(0, 120)
+      const pushed = pushAnomaly(
+        'runtime_error',
+        'critical',
+        `${src === 'frame' ? 'Frame error' : 'Runtime error'}: ${msg.slice(0, 140)}`,
+        {
+          message: msg.slice(0, 500),
+          source: src,
+          ...(stack ? { stack } : {}),
+        },
+        playerCell(),
+        `runtime_error:${src}:${msg.slice(0, 80)}`,
+        5000,
+      )
+      if (pushed) {
+        pushEvent('error', {
+          message: msg.slice(0, 300),
+          source: src,
+          ...(stack ? { stack: stack.slice(0, 360) } : {}),
+        })
+      }
+    },
+
+    deviceLost(info) {
+      const reason = String(info?.reason || 'unknown').slice(0, 80)
+      const message = String(info?.message || '').slice(0, 300)
+      deviceLostInfo = { reason, ...(message ? { message } : {}) }
+      dropTabLock()
+      if (!enabled) {
+        writeBreadcrumb(false)
+        return
+      }
+      pushEvent('device_lost', { reason, ...(message ? { message } : {}) })
+      pushAnomaly(
+        'gpu_fault',
+        'critical',
+        `WebGPU device lost (${reason})${message ? `: ${message.slice(0, 100)}` : ''}`,
+        { deviceLost: true, reason, message },
+        playerCell(),
+        `gpu_fault:device_lost:${reason}`,
+        0,
+      )
+      writeBreadcrumb(false)
+      if (deps.endpointBase !== null) void self.flush('device_lost', true)
+    },
+
     noteTeleport,
 
     edit(e) {
@@ -2357,6 +2810,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       edits.push(rec)
       if (edits.length > EDITS_MAX) edits.shift()
       pushEvent(`edit:${e.op}`, { at: e.at, radius: e.radius })
+    },
+
+    noteUnreplayableEdit(kind) {
+      if (!enabled) return
+      const key = String(kind || 'other').slice(0, 40)
+      unreplayableEdits[key] = (unreplayableEdits[key] ?? 0) + 1
     },
 
     mark(name, data) {
@@ -2455,13 +2914,6 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const sorted = [...gaps].sort((a, b) => a - b)
       const p50Gap = sorted.length ? sorted[sorted.length >> 1] : 16.7
       const p95Gap = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 16.7
-      const byKind: Record<string, number> = {}
-      let criticalCount = 0, highCount = 0
-      for (const a of anomalies) {
-        byKind[a.kind] = (byKind[a.kind] ?? 0) + 1
-        if (a.severity === 'critical') criticalCount++
-        if (a.severity === 'high') highCount++
-      }
       return {
         sessionId,
         durationS: r1((performance.now() - startedMs) / 1000),
@@ -2475,10 +2927,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         crashes,
         nearMisses,
         vehiclesDriven: drivenIds.size,
-        anomalyCount: anomalies.length,
-        anomaliesByKind: byKind,
-        criticalCount,
-        highCount,
+        anomalyCount: totalAnomalyCount,
+        anomaliesByKind: { ...lifetimeByKind },
+        criticalCount: lifetimeCriticalCount,
+        highCount: lifetimeHighCount,
+        ...(Object.keys(unreplayableEdits).length ? { unreplayableEdits: { ...unreplayableEdits } } : {}),
       }
     },
 
@@ -2540,6 +2993,20 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
     },
 
+    async submitFeedback(payload, explicitEndpoint) {
+      pushEvent('feedback', { message: payload.feedback.message.slice(0, 140), category: payload.feedback.category })
+      const endpoint = explicitEndpoint ?? (deps.endpointBase !== null ? `${deps.endpointBase}/api/feedback` : null)
+      if (!endpoint) return { sent: false, error: 'no feedback endpoint configured' }
+      try {
+        const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+        if (!res.ok) return { sent: false, error: `server answered ${res.status}` }
+        const body = await res.json().catch(() => ({})) as { id?: string }
+        return { sent: true, id: body.id }
+      } catch (e) {
+        return { sent: false, error: e instanceof Error ? e.message : String(e) }
+      }
+    },
+
     async report(message, options = {}) {
       const wantShot = options.screenshot !== false
       const [trace, shot] = await Promise.all([
@@ -2556,36 +3023,31 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         },
         screenshot: shot,
       }
-      pushEvent('feedback', { message: payload.feedback.message.slice(0, 140), category: payload.feedback.category })
-      const endpoint = options.endpoint ?? (deps.endpointBase !== null ? `${deps.endpointBase}/api/feedback` : null)
-      if (options.submit === false || !endpoint) return { payload, sent: false }
-      try {
-        const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
-        if (!res.ok) return { payload, sent: false, error: `server answered ${res.status}` }
-        const body = await res.json().catch(() => ({})) as { id?: string }
-        return { payload, sent: true, id: body.id }
-      } catch (e) {
-        return { payload, sent: false, error: e instanceof Error ? e.message : String(e) }
-      }
+      if (options.submit === false) return { payload, sent: false }
+      const res = await self.submitFeedback(payload, options.endpoint)
+      return { payload, ...res }
     },
 
     async flush(reason = 'manual', beacon = false) {
       if (deps.endpointBase === null) return false
       const trace = await self.snapshot({ reason, pick: false, voxelBox: false })
       const url = `${deps.endpointBase}/api/session`
-      let body = JSON.stringify(trace)
-      // Browser sendBeacon / keepalive has a strict 64 KiB body limit: trim older keyframes on unload beacons only.
-      if (beacon && body.length > 58_000) {
-        const compact = { ...trace, keyframes: trace.keyframes.slice(-25), events: trace.events.slice(-60) }
-        body = JSON.stringify(compact)
-        if (body.length > 58_000) body = JSON.stringify({ ...compact, keyframes: compact.keyframes.slice(-8) })
-      }
+      // Browser sendBeacon / keepalive has a strict 64 KiB UTF-8 byte cap: measure bytes & trim stacks/details (#395).
+      const fitted = beacon ? fitBeaconPayload(trace, 60_000) : { body: JSON.stringify(trace), bytes: 0, trimmed: false }
+      const body = fitted.body
       if (beacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         try {
           const ok = navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))
-          if (ok) lastFlushedFrames = frames
+          if (ok) {
+            lastFlushedFrames = frames
+          } else {
+            pushEvent('beacon_dropped', { reason, bytes: fitted.bytes, trimmed: fitted.trimmed })
+          }
           return ok
-        } catch { return false }
+        } catch {
+          pushEvent('beacon_dropped', { reason, bytes: fitted.bytes, trimmed: fitted.trimmed })
+          return false
+        }
       }
       try {
         const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, ...(beacon ? { keepalive: true } : {}) })
@@ -2601,6 +3063,13 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       events.length = 0
       edits.length = 0
       anomalies.length = 0
+      recoveredCrashAnomaly = null
+      firstCriticalAnomaly = null
+      totalAnomalyCount = 0
+      lifetimeCriticalCount = 0
+      lifetimeHighCount = 0
+      for (const k of Object.keys(lifetimeByKind)) delete lifetimeByKind[k]
+      for (const k of Object.keys(unreplayableEdits)) delete unreplayableEdits[k]
       gaps.length = 0
       cooldowns.clear()
       overlapStreak.clear()
@@ -2609,6 +3078,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       lastPedCheckCenter = null
       heapSamples.length = 0
       resetHeaps.length = 0
+      nativeSamples.length = 0
+      resetNative.length = 0
       resetCount = 0
       frames = 0
       stalls = 0
@@ -2643,16 +3114,21 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     },
   }
 
-  // On boot: check for an unclean exit from the previous session before starting this session's heartbeats (#255).
+  // On boot: hold a per-session Web Lock (released immediately by the browser on tab crash/close) so a second live
+  // tab never falsely reports the first live tab's breadcrumb as `unclean_exit`, while real crashes and background
+  // jetsam kills (`hidden: true`, `clean: false`) still recover immediately (#255, #395).
   if (crashStorage) {
-    const prior = readPreviousBreadcrumb()
-    if (prior) {
+    acquireTabLock()
+
+    const applyCrashRecovery = (prior: { crumb: CrashBreadcrumb; ageMs: number }) => {
       const { crumb, ageMs } = prior
       recoveredCrash = crumb
       const gpuMb = crumb.memory?.gpu ? Math.round(crumb.memory.gpu.totalBytes / 1048576) : null
       const wasmMb = crumb.memory ? Math.round(crumb.memory.totalWasm / 1048576) : null
       const lastEv = crumb.events?.length ? crumb.events[crumb.events.length - 1]?.kind : null
       const bits: string[] = []
+      if (crumb.lost) bits.push(`device lost: ${crumb.lost.reason}`)
+      if (crumb.hidden) bits.push('while hidden')
       if (crumb.street) bits.push(crumb.street)
       if (crumb.ui?.settings) bits.push('settings open')
       if (gpuMb !== null && gpuMb > 0) bits.push(`GPU ${gpuMb} MB`)
@@ -2671,18 +3147,22 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         detail: {
           previousSessionId: crumb.sessionId,
           ageMs,
+          ...(crumb.hidden ? { hidden: true } : {}),
+          ...(crumb.lost ? { lost: crumb.lost } : {}),
           breadcrumb: crumb,
         },
       }
       recoveredCrashAnomaly = anomaly
+      totalAnomalyCount++
+      lifetimeByKind.unclean_exit = (lifetimeByKind.unclean_exit ?? 0) + 1
+      lifetimeCriticalCount++
+      if (!firstCriticalAnomaly) firstCriticalAnomaly = anomaly
       anomalies.push(anomaly)
-      pushEvent('unclean_exit', { previousSessionId: crumb.sessionId, uptimeS: crumb.uptimeS, lastEvent: lastEv })
+      pushEvent('unclean_exit', { previousSessionId: crumb.sessionId, uptimeS: crumb.uptimeS, lastEvent: lastEv, ...(crumb.hidden ? { hidden: true } : {}) })
     }
-    // Overwrite storage immediately with the new session's initial heartbeat so a recovered crash is never reported twice.
-    lastHeartbeatMs = performance.now()
-    writeBreadcrumb(pageHidden)
 
-    if (recoveredCrash) {
+    const flushRecovery = () => {
+      if (!recoveredCrash) return
       const crumb = recoveredCrash
       if (deps.endpointBase !== null) {
         void Promise.race([releaseReady, new Promise<void>((r) => setTimeout(r, 400))])
@@ -2694,6 +3174,29 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       } else {
         queueMicrotask(() => { try { deps.onUncleanExit?.({ breadcrumb: crumb, reported: false }) } catch { /* ignore */ } })
       }
+    }
+
+    const prior = readPreviousBreadcrumb()
+    if (prior && tabLocks && typeof tabLocks.query === 'function') {
+      const priorLock = `vw.tab.${prior.crumb.sessionId}`
+      void tabLocks.query().then((state) => {
+        const stillAlive = Boolean(state?.held?.some((l) => l.name === priorLock))
+        if (!stillAlive) applyCrashRecovery(prior)
+        lastHeartbeatMs = performance.now()
+        writeBreadcrumb(false)
+        flushRecovery()
+      }, () => {
+        applyCrashRecovery(prior)
+        lastHeartbeatMs = performance.now()
+        writeBreadcrumb(false)
+        flushRecovery()
+      })
+    } else {
+      if (prior) applyCrashRecovery(prior)
+      // Overwrite storage immediately with the new session's initial heartbeat so a recovered crash is never reported twice.
+      lastHeartbeatMs = performance.now()
+      writeBreadcrumb(false)
+      flushRecovery()
     }
   }
 

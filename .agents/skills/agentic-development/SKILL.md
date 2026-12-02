@@ -41,8 +41,7 @@ Read [references/facts.md](references/facts.md) before judging anything in this 
   Round 1: 136 findings, 108 defects; the lead re-checked the 14 worst and all were real.
 - **Two different checks are called `npm run check`**: the root one covers the docs gate and the paused
   `home/`, `host/`, `street/`; `engine/`'s covers the active engine.
-- **The dispatch log** (`.claude/hooks/dispatch-log.mjs`) is per checkout and records `effort` only for option ids
-  matching `/effort/i`, so Neon's `thought_level` is lost on every row.
+- **The dispatch log** (`.claude/hooks/dispatch-log.mjs`) writes to the shared machine-level `~/.village/dispatch-log.jsonl` (outside worktrees, overridable via `VOXELWRIGHT_DISPATCH_LOG`) and records both `effort` and Neon's `thought_level` for `delegate_task`, `t3_thread_launch`, and native `Agent` calls. Codex and Antigravity harnesses do not run `.claude/hooks/`.
 - **Six skill descriptions are cut short in Claude Code** by an unquoted ` #`, which YAML reads as a comment;
   `scripts/skills.mjs check` uses its own parser and passes them.
 
@@ -182,12 +181,12 @@ was inside the noise between two identical runs); a judge scoring the path, not 
 ### 11. Record what you dispatched
 
 **Why.** Routing improves only from a record: which model, which level, which task, what came back. AGENTS.md asks
-for every dispatch in the local dispatch log, .agents/dispatch-log.jsonl (git-ignored, so each machine keeps
-its own).
-**Spot it.** A delegate with no row; rows with `effort: null` for a level that was set; logs scattered across
-worktrees that nobody gathers.
-**When not.** The hook only sees `delegate_task` and `t3_thread_launch`; a native subagent (the `Agent` tool) leaves
-no row. Note it in the issue when it did work that routing should learn from.
+for every dispatch in the local dispatch log (`~/.village/dispatch-log.jsonl`, shared outside worktrees so `hygiene.sh`
+never deletes it).
+**Spot it.** A delegate with no row; rows with `effort: null` for a level that was set; logs written inside ephemeral
+worktrees.
+**When not.** The hook sees `delegate_task`, `t3_thread_launch`, and native `Agent` calls from Claude Code; Codex and
+Antigravity leads do not run `.claude/hooks/`, so append a row by hand or note it in the issue when routing should learn from it.
 
 ## What this skill does not cover
 

@@ -239,6 +239,8 @@ export interface CombatToolCallbacks {
   beamsFire?(origin: Vec3, dir: Vec3, power: number, dt: number): number | readonly BeamSegment[] | void
   /** core `joints_add_rope`. Returns the joint id, `0` if refused. */
   jointsAddRope?(a: CableAnchor, b: CableAnchor, maxLen: number, breakForce: number): number
+  /** core `joints_remove`. Removes an evicted or cleared rope joint from the solver. */
+  jointsRemove?(jointId: number): number | boolean | void
   /** core `joints_set_winch` (cells/s, positive reels in). */
   jointsSetWinch?(jointId: number, speed: number): number | boolean
   /** Where an anchor is now (it moves with its body). Without it an anchor stays where it was set. */
@@ -291,6 +293,8 @@ export interface CombatTools {
   draw(encoder: GPUCommandEncoder, to: Target, view: View, time?: number): void
   /** Live weapon action snapshot for animating a third-person character (`peekDt` previews the upcoming step). */
   action(peekDt?: number): WeaponAction
+  /** Empties live projectiles, cables, sparks, flashes and visual state (on world Reset). Pass `removeJoints = true` to also call `jointsRemove` for each cable. */
+  clear(removeJoints?: boolean): void
   state(): CombatToolsState
   destroy(): void
 }
@@ -360,8 +364,8 @@ export function quatTurn(q: readonly number[], v: Vec3): V3 {
 export const SWING_TIME = 0.26, RECOVER_TIME = 0.22
 /** A 5.56 mm round's speed, the tracer streak's length and how far a shot is traced. */
 export const BULLET_SPEED = 9400, TRACER_LENGTH = 70, RIFLE_RANGE = 4000
-/** A rocket's speed, its longest flight and the blast it makes. */
-export const ROCKET_SPEED = 650, ROCKET_FLIGHT = 6, ROCKET_RADIUS = 40, ROCKET_PRESSURE = 8
+/** A rocket's speed, its longest flight, cadence cooldown (s, caps fire below 3 flashes/s), and the blast it makes. */
+export const ROCKET_SPEED = 650, ROCKET_FLIGHT = 6, ROCKET_RADIUS = 40, ROCKET_PRESSURE = 8, ROCKET_COOLDOWN = 0.35
 export const LASER_RANGE = 512, LASER_BOUNCES = 6, LASER_POWER = 150
 export const CABLE_MAX = 8, WINCH_SPEED = 30
 /** How long one reel input winds the winch before it stops by itself (s). */
@@ -381,7 +385,7 @@ const BALL_YELLOW: Vec3 = [0.75, 1.0, 0.08]
 const HOT: Vec3 = [1.0, 0.36, 0.06]
 
 interface Tracer { a: V3; b: V3; born: number; speed: number; life: number; ricochet: boolean }
-interface Rocket { pos: V3; dir: V3; born: number; hitAt: number; hit: RayHit | null; trail: V3[] }
+interface Rocket { origin: V3; pos: V3; dir: V3; born: number; hitAt: number; hit: RayHit | null; trail: V3[] }
 interface Spark { pos: V3; vel: V3; born: number; life: number; color: V3 }
 interface Flash { at: V3; born: number; life: number; radius: number; color: V3 }
 interface Cable { a: CableAnchor; b: CableAnchor; id: number; rest: number; winch: number }
@@ -431,6 +435,7 @@ export async function createCombatTools(
   const sparks: Spark[] = []
   const flashes: Flash[] = []
   let shots = 0, ricochets = 0, rocketsFired = 0, blasts = 0
+  let lastRocketAt = -Infinity
   let laserHeld = false
   let laserSegs: { a: V3; b: V3 }[] = []
   let laserReflections = 0
@@ -693,6 +698,8 @@ export async function createCombatTools(
   }
 
   const fireRocket = (from: Vec3, dir: Vec3) => {
+    if (now - lastRocketAt < ROCKET_COOLDOWN) return
+    lastRocketAt = now
     const d = unit(dir)
     const h = holder()
     const muzzle = muzzleOf(from, d, 'rocket', h)
@@ -703,7 +710,7 @@ export async function createCombatTools(
     const shotDir = h ? unit(sub(resolveAim(from, d, range, h).target, muzzle), d) : d
     const hit = cb.raycast?.(muzzle, shotDir, range) ?? null
     const hitAt = now + (hit ? hit.dist : range) / ROCKET_SPEED
-    rockets.push({ pos: muzzle, dir: shotDir, born: now, hitAt, hit, trail: [muzzle] })
+    rockets.push({ origin: muzzle, pos: muzzle, dir: shotDir, born: now, hitAt, hit, trail: [muzzle] })
     flashes.push({ at: muzzle, born: now, life: 0.07, radius: 0.8, color: [3, 1.8, 0.6] })
   }
 
@@ -790,7 +797,10 @@ export async function createCombatTools(
       return 'refused'
     }
     cables.push({ a, b: anchor, id, rest: span, winch: 0 })
-    if (cables.length > CABLE_MAX) cables.shift()
+    if (cables.length > CABLE_MAX) {
+      const oldest = cables.shift()!
+      cb.jointsRemove?.(oldest.id)
+    }
     return 'linked'
   }
 
@@ -1362,10 +1372,10 @@ export async function createCombatTools(
     for (let i = rockets.length - 1; i >= 0; i--) {
       const r = rockets[i]
       const t = Math.min(now, r.hitAt) - r.born
-      r.pos = add(r.trail[0], mul(r.dir, ROCKET_SPEED * t))
+      r.pos = add(r.origin, mul(r.dir, ROCKET_SPEED * t))
       const last = r.trail[r.trail.length - 1]
       if (len(sub(r.pos, last)) > 6) r.trail.push([...r.pos] as V3)
-      if (r.trail.length > 48) r.trail.splice(1, 1)
+      if (r.trail.length > 48) r.trail.shift()
       if (now >= r.hitAt) {
         if (r.hit) detonate(r, [...r.hit.pos] as V3)
         rockets.splice(i, 1)
@@ -1520,7 +1530,7 @@ export async function createCombatTools(
       const o = court.origin
       const y = o[1] + 0.06
       const hw = court.activeHalfWidth, hl = ITF_COURT.halfLength, sl = ITF_COURT.serviceLineDist
-      const line = (x0: number, z0: number, x1: number, z1: number) => prim([o[0] + x0, y, o[2] + z0], [o[0] + x1, y, o[2] + z1], 0.25, 0.25, [0.85, 0.85, 0.82], 0.9, 0, 0.2, 0.05)
+      const line = (x0: number, z0: number, x1: number, z1: number) => prim([o[0] + x0, y, o[2] + z0], [o[0] + x1, y, o[2] + z1], 0.25, 0.25, mul([0.85, 0.85, 0.82], 0.9), 0.9, 0, 0.2, 0.05)
       line(-hw, -hl, hw, -hl); line(-hw, hl, hw, hl)
       line(-hw, -hl, -hw, hl); line(hw, -hl, hw, hl)
       line(-ITF_COURT.singlesHalfWidth, -sl, ITF_COURT.singlesHalfWidth, -sl)
@@ -1528,8 +1538,8 @@ export async function createCombatTools(
       line(0, -sl, 0, sl)
       const nh = ITF_COURT.netCenterHeight, ns = ITF_COURT.netHalfSpan
       prim([o[0] - ns, o[1] + nh, o[2]], [o[0] + ns, o[1] + nh, o[2]], 0.25, 0.25, [0.9, 0.9, 0.9], 1, 0, 0.15, 0.05)
-      for (const k of [0.33, 0.66]) prim([o[0] - ns, o[1] + nh * k, o[2]], [o[0] + ns, o[1] + nh * k, o[2]], 0.06, 0.06, [0.08, 0.08, 0.08], 0.5, 0, 0.2, 0.05)
-      for (let x = -ns; x <= ns + 0.01; x += 8) prim([o[0] + x, o[1], o[2]], [o[0] + x, o[1] + nh, o[2]], 0.08, 0.08, [0.08, 0.08, 0.08], 0.6, 0, 0.2, 0.05)
+      for (const k of [0.33, 0.66]) prim([o[0] - ns, o[1] + nh * k, o[2]], [o[0] + ns, o[1] + nh * k, o[2]], 0.06, 0.06, mul([0.08, 0.08, 0.08], 0.5), 0.5, 0, 0.2, 0.05)
+      for (let x = -ns; x <= ns + 0.01; x += 8) prim([o[0] + x, o[1], o[2]], [o[0] + x, o[1] + nh, o[2]], 0.08, 0.08, mul([0.08, 0.08, 0.08], 0.6), 0.6, 0, 0.2, 0.05)
       prim([o[0] - ns, o[1], o[2]], [o[0] - ns, o[1] + nh + 0.5, o[2]], 0.4, 0.4, [0.12, 0.2, 0.14], 1, 0, 0.1, 0.05)
       prim([o[0] + ns, o[1], o[2]], [o[0] + ns, o[1] + nh + 0.5, o[2]], 0.4, 0.4, [0.12, 0.2, 0.14], 1, 0, 0.1, 0.05)
       for (let i = 1; i < ballTrail.length; i++) {
@@ -1563,22 +1573,25 @@ export async function createCombatTools(
             const rimPt = (ang: number): V3 =>
               add(cPos, add(mul(rr, semiB * Math.cos(ang)), mul(ru, semiA * Math.sin(ang))))
             const segs = 12
+            const rimColor = mul([0.16, 0.18, 0.22], fade)
+            const strAlpha = 0.55 * fade
+            const strColor = mul([0.85, 0.86, 0.82], strAlpha)
             let prevPt = rimPt(0)
             for (let i = 1; i <= segs; i++) {
               const pt = rimPt((i / segs) * Math.PI * 2)
-              prim(prevPt, pt, 0.09, 0.09, [0.16, 0.18, 0.22], fade, 0, 0.15, 0.05)
+              prim(prevPt, pt, 0.09, 0.09, rimColor, fade, 0, 0.15, 0.05)
               prevPt = pt
             }
             // Cross strings and handle throat.
-            prim(add(cPos, mul(ru, -semiA)), add(cPos, mul(ru, semiA)), 0.03, 0.03, [0.85, 0.86, 0.82], 0.55 * fade, 0, 0.2, 0.05)
-            prim(add(cPos, mul(rr, -semiB)), add(cPos, mul(rr, semiB)), 0.03, 0.03, [0.85, 0.86, 0.82], 0.55 * fade, 0, 0.2, 0.05)
+            prim(add(cPos, mul(ru, -semiA)), add(cPos, mul(ru, semiA)), 0.03, 0.03, strColor, strAlpha, 0, 0.2, 0.05)
+            prim(add(cPos, mul(rr, -semiB)), add(cPos, mul(rr, semiB)), 0.03, 0.03, strColor, strAlpha, 0, 0.2, 0.05)
             const neckL = rimPt(-Math.PI * 0.62)
             const neckR = rimPt(-Math.PI * 0.38)
             const throat = add(cPos, mul(ru, -semiA - 1.0))
             const grip = add(cPos, mul(ru, -semiA - 3.0))
-            prim(neckL, throat, 0.08, 0.08, [0.16, 0.18, 0.22], fade, 0, 0.15, 0.05)
-            prim(neckR, throat, 0.08, 0.08, [0.16, 0.18, 0.22], fade, 0, 0.15, 0.05)
-            prim(throat, grip, 0.12, 0.13, [0.12, 0.12, 0.14], fade, 0, 0.12, 0.05)
+            prim(neckL, throat, 0.08, 0.08, rimColor, fade, 0, 0.15, 0.05)
+            prim(neckR, throat, 0.08, 0.08, rimColor, fade, 0, 0.15, 0.05)
+            prim(throat, grip, 0.12, 0.13, mul([0.12, 0.12, 0.14], fade), fade, 0, 0.12, 0.05)
           }
           prim(trailPos, cPos, 0.25, 0.08, mul([0.9, 0.95, 1.0], 0.45 * fade), 0, 0.2 * fade, 1.4, 0.2)
         } else {
@@ -1694,6 +1707,30 @@ export async function createCombatTools(
       renderer.draw(encoder, to, view, data, n, now)
     },
     action,
+    clear(removeJoints = false) {
+      stopLaser()
+      if (removeJoints) {
+        for (const c of cables) cb.jointsRemove?.(c.id)
+      }
+      cables.length = 0
+      pending = null
+      reelSpeed = 0
+      reelUntil = -1
+      rockets.length = 0
+      tracers.length = 0
+      sparks.length = 0
+      flashes.length = 0
+      glow = new Float32Array(0)
+      ballTrail.length = 0
+      ballVisualPos = null
+      visualRacket = null
+      lastFireTool = null
+      lastFireAt = -1e9
+      lastRocketAt = -Infinity
+      swingAt = -1
+      lastBlade = null
+      lastBladeDir = null
+    },
     state,
     destroy() {
       stopLaser()

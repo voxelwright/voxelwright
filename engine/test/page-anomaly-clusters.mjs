@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
 import { createRecorder } from '../page/recorder.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
-import { fitBlueprintToWalkIn } from '../page/walkin-interiors.ts'
+import { buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint, walkInLocalToWorld } from '../page/walkin-interiors.ts'
 import * as streetMod from '../page/street.ts'
 import { arg, chrome, has, serve, shotBuffer, still } from './kit.mjs'
 
@@ -344,6 +344,82 @@ if (isMain && !browserOnly) {
       minPairDist >= 0.70,
       `all interior NPC pairs across ${totalRooms} fitted rooms stay >= 0.70 m apart (worst: ${worstPair})`,
     )
+
+    // Cluster 2b (#397): near-axis facades (within ~8°, |nx|>0.99 or |nz|>0.99) must not carve square
+    // shells while contents stay rotated.
+    {
+      const bldgLand = {
+        ground_at: () => 400,
+        top_at: () => 7,
+        world_kind(cx, cy, cz) {
+          if (cx >= 860 && cx <= 1000 && cz >= 1920 && cz <= 2080 && cy >= 400 && cy <= 500) return 8
+          return 0
+        },
+      }
+      const ang = 6 * Math.PI / 180
+      const tiltedPlace = {
+        id: 'walkin-tilt-6deg',
+        name: 'Tilted 6deg Cafe',
+        category: 'coffee',
+        x: 100,
+        z: 200,
+        nx: Math.cos(ang),
+        nz: Math.sin(ang),
+        widthM: 8.5,
+        heightM: 10,
+      }
+      const fit = fitWalkInFootprint(tiltedPlace, bldgLand)
+      const bp = fit ? fitBlueprintToWalkIn(synthesizeInteriorBlueprint(tiltedPlace, 2), fit) : null
+      const edit = fit && bp ? buildWalkInShellEdit(bp, fit) : null
+
+      let airBox = null
+      if (edit && edit.words[0] === 5) {
+        const count = edit.words[1]
+        for (let b = 0; b < count; b++) {
+          const o = 2 + b * 7
+          const wx0 = edit.words[o], wx1 = edit.words[o + 1]
+          const wy0 = edit.words[o + 2], wy1 = edit.words[o + 3]
+          const wz0 = edit.words[o + 4], wz1 = edit.words[o + 5]
+          const kind = edit.words[o + 6]
+          if (kind === 0 && (wx1 - wx0) >= 35 && (wz1 - wz0) >= 35 && (wy1 - wy0) >= 20) {
+            airBox = [wx0, wy0, wz0, wx1, wy1, wz1]
+            break
+          }
+        }
+      }
+
+      let worstOutCells = 0
+      if (fit && bp && airBox) {
+        const pts = [
+          [0.3, 1.0, fit.depthM - 0.3],
+          [fit.widthM - 0.3, 1.0, fit.depthM - 0.3],
+          ...bp.modules.map((m) => [m.x, 1.0, m.z]),
+          ...bp.npcs.map((n) => [n.x, 1.0, n.z]),
+        ]
+        for (const [lx, ly, lz] of pts) {
+          const [wx, , wz] = walkInLocalToWorld(fit, lx, ly, lz)
+          const dx = Math.max(airBox[0] - wx, 0, wx - airBox[3])
+          const dz = Math.max(airBox[2] - wz, 0, wz - airBox[5])
+          worstOutCells = Math.max(worstOutCells, Math.hypot(dx, dz))
+        }
+      }
+      check(
+        Boolean(fit && airBox && Math.abs(fit.nx) === 1 && fit.nz === 0 && worstOutCells === 0),
+        `near-axis 6deg facade snaps fit normal before carving & keeps all contents inside carved Edit::Boxes cavity (nx=${fit?.nx.toFixed(4)}, nz=${fit?.nz.toFixed(4)}, worstOut=${worstOutCells.toFixed(2)} cells)`,
+      )
+
+      // Direct caller passing an unsnapped tilted WalkInPlacement must NOT silently carve an axis-aligned box
+      const manualTilted = {
+        doorX: 100, doorZ: 200, floorYCells: 400, nx: Math.cos(ang), nz: Math.sin(ang),
+        widthM: 7.0, depthM: 9.0, heightM: 3.6, doorLocalX: 3.5,
+        box: [880, 397, 1930, 1020, 437, 2070],
+      }
+      const manualEdit = buildWalkInShellEdit(fitBlueprintToWalkIn(synthesizeInteriorBlueprint(tiltedPlace, 2), manualTilted), manualTilted)
+      check(
+        manualEdit.words[0] === 1,
+        `unsnapped tilted WalkInPlacement passed directly to buildWalkInShellEdit uses rotated Edit::Runs instead of mismatched Edit::Boxes (tag=${manualEdit.words[0]})`,
+      )
+    }
   }
 
   // ── Cluster 3: vehicle_overlap (parked cars inside tram / cable-car tracks) ─

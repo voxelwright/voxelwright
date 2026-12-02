@@ -11,7 +11,7 @@ AI agents write most of this repository. One lead agent decides what to build, s
 - **Builder.** An agent given one unit of work, in its own git worktree and its own feature branch, with a stop condition and a time box.
 - **Brief.** The builder's only context: repository, branch, current state with numbers, numbered tasks, the commands that prove the work, files that are off limits and a reply format.
 - **Skill.** A versioned `SKILL.md` under `.agents/skills/<name>/` that holds what was learned about one technology, practice or discipline, from primary sources and short experiments. A new dependency needs one (`.agents/skills/technology-grounding`). A discipline skill, such as `.agents/skills/vehicle-dynamics`, holds the engineering behind an area rather than one library: its rules say what breaking each one costs, and its ground truth is what a sweep's judge checks findings against. Reviewers in a sweep load no skill: in the #304 test, every reviewer given skill material up front found fewer defects than reviewers given none. Codex and Antigravity discover `.agents/skills/` natively; `node scripts/skills.mjs link` maintains relative symlinks in `.claude/skills/` for Claude Code, verified by the `skills` check. An agent loads the skill for the area it changes before changing it.
-- **Dispatch log.** The local file `.agents/dispatch-log.jsonl`, one JSON line per agent started, with its role, issue, task, provider and model. `.claude/hooks/dispatch-log.mjs` appends a row for each T3 delegation. It is the first dataset for routing work to models.
+- **Dispatch log.** The shared local file `~/.village/dispatch-log.jsonl` (outside worktrees so `hygiene.sh` never deletes it, overridable via `VOXELWRIGHT_DISPATCH_LOG`), one JSON line per agent started, with its role, issue, task, provider, model, effort/`thought_level`, and worktree `cwd`. `.claude/hooks/dispatch-log.mjs` appends a row for each T3 delegation and native `Agent` call. It is the first dataset for routing work to models.
 - **Gate.** What must pass before a change lands: the changed flow run by hand, its own tests, and `npm run check -- --ci --webgl --timeout 240` on the branch merged with main.
 
 ## A change, from issue to main
@@ -26,9 +26,9 @@ flowchart LR
 ```
 
 1. Work is tracked in a GitHub issue. The branch is `feature/<issue>-<name>`. Commit subjects are `[#<issue>] <change>`.
-2. Run the flow you changed, then its own tests. Each part has its own: `npm run check` in `engine/` (core tests, types and page checks in Chrome), `npm test` in `site/`, the Python tests in `engine/bay`. [CONTRIBUTING.md](https://github.com/voxelwright/voxelwright/blob/main/CONTRIBUTING.md) lists the command for every part.
-3. Merge current main into the branch and run the root gate from the repository root: `npm run check -- --ci --webgl --timeout 240`. Put its result line in the pull request.
-4. GitHub runs the check workflow on pull requests and pushes to main: the root gate, then the tests of `deploy/` and `site/`, the core's `cargo test` and the engine's TypeScript check, none of which needs a GPU or the city's data. The master workflow tests `master/` on pull requests and pushes that touch it. Include the local Mac result in the pull request.
+2. Run the flow you changed, then its own tests. Each part has its own: `npm --prefix engine run check` (core tests, types and page checks in Chrome; `--changed` while iterating), `npm --prefix site run check`, the Python tests in `engine/bay`. [CONTRIBUTING.md](https://github.com/voxelwright/voxelwright/blob/main/CONTRIBUTING.md) lists the command for every part.
+3. Merge current main into the branch and run the root gate from the repository root: `npm run check -- --ci --webgl --timeout 240` (docs, skills, hygiene, and the paused home/host — no engine code). Put both the active package's check line and the root gate result line in the pull request.
+4. GitHub runs the check workflow on pull requests and pushes to main: the root gate, `deploy/` and `site/` tests, the core's `cargo test`, and the engine's TypeScript check, none of which needs a GPU or the city's data. The master workflow tests `master/` on pull requests and pushes that touch it. Include local check results in the pull request.
 5. Reviews are a tool, not a gate. Run `.agents/skills/adversarial-review` when you expect it to find something: a change you cannot fully test, a format others will build on, anything that touches real people's data.
 
 A mocked provider or a saved model reply proves the pipeline, never a model integration. Say which one you ran.
@@ -75,7 +75,17 @@ It looks in `~/.t3/worktrees/voxelwright` for worktrees of the checkout at `~/De
 - Nothing in it changed in the last 2 hours.
 - It is not under `feature-450-*`, not locked, and no running process has a file or working directory inside it.
 
-If the script cannot check file times, it counts the worktree as changed and keeps it. A HEAD that no branch contains is kept as `refs/backup/wt-<name>` first. Below 60 GiB free it posts a notification. Each removal and disk alarm is logged to `~/.village/hygiene.log`. Rerun `--install` after changing the script. `scripts/hygiene.test.mjs`, run with Node's test runner, tries it on a throwaway repository; `npm run check` does not run it.
+If the script cannot check file times, it counts the worktree as changed and keeps it. A HEAD that no branch contains is kept as `refs/backup/wt-<name>` first. Below 60 GiB free it posts a notification on macOS and logs a disk alarm on Linux and macOS. Each removal and disk alarm is logged to `~/.village/hygiene.log`. Rerun `--install` after changing the script. `scripts/hygiene.test.mjs` tries it on a throwaway repository and runs in `npm run check` as `hygiene`.
+
+Under T3 Code, Antigravity (Neon) sessions read T3's per-machine config (`~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json`, outside the repository) rather than `.agents/plugins/*/mcp_config.json` (which Antigravity's standalone app reads). Register `voxelwright-game` and `voxelwright-audio` there once so Neon sessions can reach both servers through `call_mcp_tool` (a session started before the file was written does not have them):
+
+```sh
+node scripts/antigravity-mcp.mjs            # dedicated Voxelwright hosts (knz-omarchy, the ROG Ally): plain form
+node scripts/antigravity-mcp.mjs --guarded  # machines with other projects (the Mac): /bin/sh guard checks for a Voxelwright checkout
+node scripts/antigravity-mcp.mjs --check    # verify either form is registered (exits non-zero if missing or mismatched)
+```
+
+Without `--guarded` (or `--force`), the script refuses when T3 has other projects besides Voxelwright. It merges into existing JSON, saves a `.before` copy of any non-empty file, and never reads other files in the provider folder. `scripts/antigravity-mcp.test.mjs` proves the script against temp directories and runs in `npm run check` as `antigravity-mcp`.
 
 ## Check a change to this process
 

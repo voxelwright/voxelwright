@@ -5,10 +5,11 @@
 // process of this build, one the rule is tried in and one it is put into. No page, no GPU.
 //
 //   node test/rulewrite.mjs
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BRIEF, guideFor, read, scratch, write } from '../make/rules.mjs'
+import { found } from '../plugins.mjs'
 import { serve } from './kit.mjs'
 
 const failures = []
@@ -68,9 +69,31 @@ try {
     check(directed.state === 'there' && directed.tries === 2 && /asked for no thought and no reading/.test(model.seen[1].prompt) && !directed.rough, 'asked of a rule that is to read the play: one that only watches is sent back, told so, and one that asks for a reading is put in')
     await fetch(`${world}/world/ask`, { method: 'POST', body: JSON.stringify({ by: 'tester', unrule: directed.id }) })
   }
-  // Never right: the best that ran is put in, and said to be rough. Never even a rule: refused.
-  const rough = await write({ wish: 'someone who waves', world, where, model: kept(reply(THROWS)), trial: trial.url, cannot })
-  check(rough.state === 'there' && rough.tries === 3 && /world said|stopped/.test(rough.rough ?? ''), `asked three times and never right, the one that ran is put in and said to be rough (${rough.state}, ${(rough.rough ?? rough.why ?? '').slice(0, 60)})`)
+  // Never right: a still-running try is put in as rough; a rule stopped by the engine (#410 item 23) is refused.
+  const rough = await write({ wish: 'someone who waves', world, where, model: kept(reply(FAR)), trial: trial.url, cannot })
+  check(rough.state === 'there' && rough.tries === 3 && /from the asker/.test(rough.rough ?? ''), `asked three times and never right but still running, the one that ran is put in as rough (${rough.state}, ${(rough.rough ?? rough.why ?? '').slice(0, 60)})`)
+  await fetch(`${world}/world/ask`, { method: 'POST', body: JSON.stringify({ by: 'tester', unrule: rough.id }) })
+  const stoppedRule = await write({ wish: 'someone who waves', world, where, model: kept(reply(THROWS)), trial: trial.url, cannot })
+  check(stoppedRule.state === 'refused' && stoppedRule.tries === 3, `a rule stopped by the engine during trial is refused, never shipped as rough (${stoppedRule.state}: ${(stoppedRule.why ?? '').slice(0, 60)})`)
+  // #378 item 2: plugins.mjs found() surfaces bad folder names, oversized guide.txt, and >64 plugin overflow as errors.
+  {
+    const pdir = join(dir, 'plugs-check')
+    mkdirSync(join(pdir, 'BadName'), { recursive: true })
+    writeFileSync(join(pdir, 'BadName', 'world.mjs'), 'export default () => ({})')
+    mkdirSync(join(pdir, 'longguide'), { recursive: true })
+    writeFileSync(join(pdir, 'longguide', 'world.mjs'), 'export default () => ({})')
+    writeFileSync(join(pdir, 'longguide', 'guide.txt'), 'a'.repeat(6050))
+    for (let i = 0; i < 64; i++) {
+      const n = `p${String(i).padStart(2, '0')}`
+      mkdirSync(join(pdir, n), { recursive: true })
+      writeFileSync(join(pdir, n, 'world.mjs'), 'export default () => ({})')
+    }
+    const list = found(pdir)
+    const bad = list.find((p) => p.name === 'BadName')
+    const big = list.find((p) => p.name === 'longguide')
+    const overflow = list.find((p) => /at most 64/.test(p.error))
+    check(!!bad?.error && /folder name/.test(bad.error) && !!big?.error && /6000/.test(big.error) && !!overflow, `plugins.found surfaces bad folder name, oversized guide.txt and >64 overflow as errors (bad=${!!bad?.error}, big=${!!big?.error}, overflow=${!!overflow})`)
+  }
   const never = await write({ wish: 'someone who waves', world, where, model: kept('I would rather not.'), trial: trial.url, cannot })
   check(never.state === 'refused' && never.tries === 3, 'three replies with no rule in them: refused')
   const before = (await get('rules')).length

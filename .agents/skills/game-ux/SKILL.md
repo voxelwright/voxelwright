@@ -45,19 +45,22 @@ their source) is not up for challenge.
   `v` cells/s is `v * 0.36` km/h (`living.ts`, `updateDriveHud`); San Francisco sits near x 516,000 and
   z 664,000 cells.
 - **Devices.** Keyboard and mouse with pointer lock, touch, and the W3C standard gamepad (`gamepad.ts`), all
-  live together: `input.ts` ORs keys with pad buttons and merges stick sources. Which UI shows is decided by
-  `@media (pointer: coarse)` once, not by the last device used. No gamepad glyphs, no gamepad menu navigation,
-  no remapping.
+  live together: `input.ts` ORs keys with pad buttons and merges stick sources. Layout density follows
+  `@media (pointer: coarse)`. Prompts follow the device used last (`input.device`, `<html data-input>`: keys,
+  mouse, touch or pad), so a pad sees D-pad ↓, A, LB and D-pad ←, and keys it has no button for are not named.
+  A pad steers menus (`input.ts` `nav`): the d-pad moves focus, A presses, B backs out, and Menu opens Settings
+  or takes up a question that came by itself. No remapping (#440, #459, #469).
 - **Bindings.** Play keys use `KeyboardEvent.code`; dialogs and text use `.key`. `keys.ts` owns letter-key
   ownership (`OWN`, `YIELDED`, `FREE`) and `test/keys.mjs` enforces it; non-letter keys and pad buttons are
   hard-coded across about ten modules.
-- **Menus.** The wheel (`radial.ts`) and native `<dialog>`s are keyboard-complete, except that `hud.ts`'s global
-  Enter takes the key from focused buttons in dialogs that push no text mode. Settings (`#realm-sky`), the
-  phone, the map, feedback, Workshop and the Make bar each manage focus differently, and several do not move
-  focus in or give it back.
+- **Menus.** The wheel (`radial.ts`) and native `<dialog>`s are keyboard-complete; Enter and Space on a focused
+  control press it and go no further, and no `always` key runs inside an open dialog (#433). Settings
+  (`#realm-sky`), the phone, the map, feedback, Workshop and the Make bar each manage focus differently, and
+  several do not move focus in or give it back.
 - **Feedback and failure.** Loading has five named stages with `role="progressbar"`. `failCard` speaks plainly
-  for no WebGPU, a failed load and a lost GPU. A Make shows world-anchored progress cues and says
-  `Not made: <why>`; a bring-your-own-AI Make can be stopped, a helper Make cannot; undo is a typed word only.
+  for no WebGPU, a failed load and a lost GPU; a lost GPU shows its card as a modal dialog over everything, with
+  the pointer released (#463). A Make shows world-anchored progress cues and says `Not made: <why>`; a
+  bring-your-own-AI Make can be stopped, and a helper Make can be stopped too (#441); undo is a typed word only.
 - **Comfort.** `prefers-reduced-motion` is honoured widely (camera shake, FOV kick, blur, rumble, dives), but
   there is no in-game switch for any of it, no text size, no colour-vision option and no captions.
 - **Checks that exist.** `test/sf-hud.mjs` (three sizes with real safe insets: body box, overlaps, 4.5:1 quiet
@@ -89,7 +92,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
 4. **Every menu works with each device alone.** XAG 112: "fully navigable by keyboard and controller digital
    input alone". *Chain:* a pad player opens the map with View and cannot pan, pick or leave it without
    reaching for a mouse. *Spot:* a menu whose only exits are a pointer event and `Escape`; a pad that only sends synthetic key codes to
-   play modes, never a click or a focus move (today a pad alone cannot leave the first view, #382). *Not for us
+   play modes, never a click or a focus move (fixed for the first view and DOM menus in #440). *Not for us
    when:* owner-only tools (the Workshop) that no player reaches.
 5. **Pointer lock is a gesture the browser can refuse.** MDN: re-requesting right after the user's Escape
    "will fail"; request lock before fullscreen; listen for `pointerlockerror`. *Chain:* an unhandled refusal →
@@ -110,8 +113,8 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
    round the whole solid (SPEC §10). *Chain:* focus left on the canvas → Space both presses a menu key and
    jumps; a re-render with `replaceChildren()` drops focus to `body` and the next key goes to the world.
    *Spot:* an overlay with `role="dialog"` that is a `div` with no `focus()` in its open path; a list rebuilt
-   wholesale on each state tick; a global key handler that runs while a button has focus (today `hud.ts`'s
-   `always('Enter')` takes Enter from focused buttons, #383). *Not for us when:* the pointer-locked picture, which
+   wholesale on each state tick; a global key handler that runs while a button has focus (fixed for `hud.ts`'s
+   `always('Enter')` in #433). *Not for us when:* the pointer-locked picture, which
    owns the keys by design while nothing is open.
 8. **Every overlay has one obvious way out on every device.** NN/g heuristic 3: "a clearly marked emergency
    exit". Escape, a back control, and the pad's B/Circle. *Chain:* a panel opened by mistake with no visible way
@@ -168,13 +171,14 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
     must show the true state after a worker restart, a dropped server or a lost GPU. *Chain:* an optimistic result
     kept after a refusal → the player builds on a thing the server never accepted → a later desync that looks like
     a different bug. *Spot:* an optimistic "made" that is not rolled back on a refusal; a cancel message written
-    before the cancel is confirmed ("Stopped. Nothing was made." can be followed by a placed Make, #386). *Not for
+    before the cancel is confirmed (page half fixed in #441: shows "Stopping…" until the outcome; `maker.mjs` `best`
+    fallback tracked separately). *Not for
     us when:* local cosmetic effects that never touch shared state.
 18. **Anything slow can be stopped; anything made can be undone, visibly.** HAX G8 "efficient dismissal", G9
     "efficient correction"; XAG 115 "review, confirm, and undo". *Chain:* no Stop → the player waits out a
     stuck helper; undo as a hidden typed word → players think a bad Make is permanent and stop experimenting
     (NN/g: getting out of trouble "encourages exploration"). *Spot:* an `AbortController` on one route of a
-    feature and not its twin; a destructive key with no confirm or undo (bare Backspace resets the world, #385).
+    feature and not its twin; a destructive key with no confirm or undo (Backspace reset confirmation added in #443).
     *Not for us when:* actions that end within a second, which need undo but not Stop.
 
 ### First minutes and load

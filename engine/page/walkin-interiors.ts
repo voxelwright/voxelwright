@@ -182,8 +182,17 @@ export function fitWalkInFootprint(place: StorePlaceMeta, land: InteriorLand): W
   if (place.nx === undefined || place.nz === undefined) return null
   const nLen = Math.hypot(place.nx, place.nz)
   if (!Number.isFinite(nLen) || nLen < 0.1) return null
-  const nx = place.nx / nLen
-  const nz = place.nz / nLen
+  let nx = place.nx / nLen
+  let nz = place.nz / nLen
+  // Snap near-axis facades (within ~8°, |n| > 0.99) to exact cardinal normals before probing or building the
+  // placement so the Edit::Boxes fast path, furniture, NPCs, signs, and containsCellXZ share one frame (#397).
+  if (Math.abs(nx) > 0.99) {
+    nx = Math.sign(nx)
+    nz = 0
+  } else if (Math.abs(nz) > 0.99) {
+    nx = 0
+    nz = Math.sign(nz)
+  }
   const tx = -nz
   const tz = nx
 
@@ -473,11 +482,14 @@ export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement
     return floorKindA
   }
 
-  // Fast path: axis-aligned facades emit ultra-compact BoxRuns (tag 5, < 3 KB per shop!).
-  const axisAligned = Math.abs(fit.nx) > 0.99 || Math.abs(fit.nz) > 0.99
+  // Fast path: genuinely axis-aligned placements emit ultra-compact BoxRuns (tag 5, < 3 KB per shop!).
+  // Near-axis facades are snapped earlier in `fitWalkInFootprint`, so an unsnapped tilted `fit` stays on
+  // the rotated `Edit::Runs` path rather than carving a square shell mismatched to its contents (#397).
+  const axisAligned = (Math.abs(fit.nx) > 1 - 1e-6 && Math.abs(fit.nz) < 1e-6)
+    || (Math.abs(fit.nz) > 1 - 1e-6 && Math.abs(fit.nx) < 1e-6)
   if (axisAligned) {
-    const sx = Math.abs(fit.nx) > 0.99 ? Math.sign(fit.nx) : 0
-    const sz = Math.abs(fit.nz) > 0.99 ? Math.sign(fit.nz) : 0
+    const sx = Math.abs(fit.nx) > 0.5 ? Math.sign(fit.nx) : 0
+    const sz = Math.abs(fit.nz) > 0.5 ? Math.sign(fit.nz) : 0
     const baseDoorX = Math.round(fit.doorX * M)
     const baseDoorZ = Math.round(fit.doorZ * M)
     const yBase = fit.floorYCells

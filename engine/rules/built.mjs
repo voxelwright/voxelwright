@@ -38,7 +38,7 @@ export function built({ core, apply, settle, folk, lives, footing, stand, tell, 
   const builds = new Map()
   const key = (rule, id) => `${rule}/${id}`
   /** A build's rows by "y|z": where in `rows` each begins. */
-  const index = (b) => { b.at = new Map(); for (let i = 0; i < b.rows.length; i += 5) { const k = `${b.rows[i + 2]}|${b.rows[i + 3]}`, list = b.at.get(k); if (list) list.push(i); else b.at.set(k, [i]) } }
+  const index = (b) => { b.at = new Map(); for (let i = 0; i < b.rows.length; i += 5) { if (b.rows[i] >= b.rows[i + 1]) continue; const k = `${b.rows[i + 2]}|${b.rows[i + 3]}`, list = b.at.get(k); if (list) list.push(i); else b.at.set(k, [i]) } }
   const grow = (box, x0, x1, y, z) => { if (x0 < box[0]) box[0] = x0; if (y < box[1]) box[1] = y; if (z < box[2]) box[2] = z; if (x1 > box[3]) box[3] = x1; if (y + 1 > box[4]) box[4] = y + 1; if (z + 1 > box[5]) box[5] = z + 1 }
   const boxOf = (rows) => { const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]; for (let i = 0; i < rows.length; i += 5) grow(box, rows[i], rows[i + 1], rows[i + 2], rows[i + 3]); return box }
   const meet = (a, b) => a[0] < b[3] && b[0] < a[3] && a[1] < b[4] && b[1] < a[4] && a[2] < b[5] && b[2] < a[5]
@@ -63,9 +63,18 @@ export function built({ core, apply, settle, folk, lives, footing, stand, tell, 
           const a = o.rows[r], b = o.rows[r + 1], lo = Math.max(a, x0), hi = Math.min(b, x1)
           if (lo >= hi) continue
           taken.push([lo, hi, o.was[r + 4]])
-          // The earlier build keeps what lies to either side of what it gave up.
-          o.rows[r + 1] = lo; o.was[r + 1] = lo
-          if (hi < b) { list.push(o.rows.length); o.rows.push(hi, b, y, z, o.rows[r + 4]); o.was.push(hi, b, y, z, o.was[r + 4]) }
+          // The earlier build keeps what lies to either side of what it gave up; empty runs are removed from `at`.
+          if (a < lo) {
+            o.rows[r + 1] = lo; o.was[r + 1] = lo
+            if (hi < b) { list.push(o.rows.length); o.rows.push(hi, b, y, z, o.rows[r + 4]); o.was.push(hi, b, y, z, o.was[r + 4]) }
+          } else if (hi < b) {
+            o.rows[r] = hi; o.was[r] = hi
+          } else {
+            o.rows[r + 1] = a; o.was[r + 1] = a
+            const atIdx = list.indexOf(r)
+            if (atIdx >= 0) list.splice(atIdx, 1)
+            if (!list.length) o.at.delete(key)
+          }
           o.cells -= hi - lo
         }
       }
@@ -214,7 +223,7 @@ export function built({ core, apply, settle, folk, lives, footing, stand, tell, 
         if (o.rule === rule || !meet(o.box, box)) continue
         for (let i = 0; i < rows.length; i += 5) {
           const list = o.at.get(`${rows[i + 2]}|${rows[i + 3]}`)
-          if (list) for (const r of list) if (rows[i] < o.rows[r + 1] && rows[i + 1] > o.rows[r]) return { error: `it would change cells of build "${o.id}", another rule's, at ${Math.max(rows[i], o.rows[r])}, ${rows[i + 2]}, ${rows[i + 3]}: build beside or on top of it` }
+          if (list) for (const r of list) if (o.rows[r] < o.rows[r + 1] && rows[i] < o.rows[r + 1] && rows[i + 1] > o.rows[r]) return { error: `it would change cells of build "${o.id}", another rule's, at ${Math.max(rows[i], o.rows[r])}, ${rows[i + 2]}, ${rows[i + 3]}: build beside or on top of it` }
         }
       }
       if (old) take(old)

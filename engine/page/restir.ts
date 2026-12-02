@@ -54,7 +54,7 @@ export const DEFAULT_RESTIR_SPATIAL_RADIUS = 18
 export const DEFAULT_RESTIR_SHADOW_BIAS = 0.15
 
 const LIGHT_FLOATS = 16
-const PARAMS_BYTES = 17 * 16 // 17 x vec4 (272 bytes)
+const PARAMS_BYTES = 18 * 16 // 18 x vec4 (288 bytes)
 const POINT_COS_OUTER = -2.0
 const POINT_COS_INNER = -1.0
 
@@ -148,13 +148,15 @@ fn restirUnpackLightHash24(ageFlags: u32) -> u32 {
   return (ageFlags >> 8u) & 0x00ffffffu;
 }
 
-// 24-bit quantized spatial/radiometric light state hash to detect moving or modified lights.
-fn restirLightHash24(l: ClusterLight) -> u32 {
-  let qPos = vec3i(round(l.posRange.xyz * 2.0));
+// 24-bit quantized spatial/radiometric light state hash to detect moving or modified lights. The position is hashed
+// where it is in the world, not relative to the anchor (#407): anchor2 is the anchor doubled, so the half-cell
+// grid is the world's and a 64-cell anchor hop changes no light's hash. Integer sums wrap the same way on every hop.
+fn restirLightHash24(l: ClusterLight, anchor2: vec3u) -> u32 {
+  let qPos = vec3u(vec3i(round(l.posRange.xyz * 2.0))) + anchor2;
   let qRng = i32(round(l.posRange.w));
   let qDir = vec3i(round(l.dirInner.xyz * 20.0));
   let qLum = i32(round(restirLuma(l.colorType.rgb) * 20.0));
-  var h: u32 = (u32(qPos.x) * 73856093u) ^ (u32(qPos.y) * 19349663u) ^ (u32(qPos.z) * 83492791u);
+  var h: u32 = (qPos.x * 73856093u) ^ (qPos.y * 19349663u) ^ (qPos.z * 83492791u);
   h ^= (u32(qRng) * 2654435761u) ^ (u32(qDir.x) * 2246822519u) ^ (u32(qDir.y) * 3266489917u) ^ (u32(qDir.z) * 668265263u);
   h ^= (u32(qLum) * 374761393u);
   h = (h ^ (h >> 16u)) * 0x45d9f3bu;
@@ -396,6 +398,8 @@ struct RestirParams {
   configU: vec4u,
   // 16: x = clusterX, y = clusterY, z = clusterZ, w = clusterIndexPoolCap
   clusterU: vec4u,
+  // 17: xyz = the anchor doubled (whole cells, wrapped to u32), for light hashes in world space; w = pad
+  anchor2: vec4u,
 }
 
 fn pcgInit(px: vec2u, frameIdx: u32, stageTag: u32) -> u32 {
@@ -675,7 +679,7 @@ fn cs_ris_initial(@builtin(global_invocation_id) gid: vec3u) {
   let sampleId = (frameIdx + u32(ignBlueNoise(vec2f(f32(gid.x), f32(gid.y)), frameIdx) * 128.0)) & 0x7fu;
   if (selectedY != RESTIR_INVALID_LIGHT && selectedPHat > RESTIR_PHAT_EPS) {
     let winLight = lights[selectedY];
-    lightHash = restirLightHash24(winLight);
+    lightHash = restirLightHash24(winLight, params.anchor2.xyz);
     W = restirCleanWeight(wSum / (normDivisor * selectedPHat));
     if (W > 0.0) {
       // Trace 1 shadow visibility ray toward the winning light (supporting soft penumbra disk jitter).
@@ -828,22 +832,14 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
       reservoirOut[idx] = rCur;
       return;
     }
-    let curHash = restirLightHash24(lights[prevY]);
+    let curHash = restirLightHash24(lights[prevY], params.anchor2.xyz);
     if (curHash != prevLightHash) {
-      // Light moved/changed: re-verify shadow visibility immediately (prevents light bleed) and
-      // tighten temporal confidence equally for lit & occluded draws so shadows track with zero ghosts.
+      // The light at this index moved or changed, or it is another light now (indices shift as lights come and go):
+      // the old weight was made for a light that is not this one, so it is dropped rather than reused (#407).
       prevLightHash = curHash;
-      prevM = min(prevM, 2u);
-      if (prevW > 0.0) {
-        let vis = traceLightVisibility(curWorldPos, curN, lights[prevY], params.tuning.x, prevSampleId, isScene);
-        if (vis <= 0.001) {
-          prevW = 0.0;
-          prevVis = false;
-        } else {
-          prevW = restirCleanWeight(prevW * vis);
-          prevVis = true;
-        }
-      }
+      prevW = 0.0;
+      prevM = 0u;
+      prevVis = false;
     }
   }
 
@@ -2291,6 +2287,8 @@ export async function createRestirDI(
       paramsU32[56] = lastRenderW; paramsU32[57] = lastRenderH; paramsU32[58] = lightCount; paramsU32[59] = frameIdx
       paramsU32[60] = candidates; paramsU32[61] = maxTemporalM; paramsU32[62] = spatialNeighbors; paramsU32[63] = flags
       paramsU32[64] = clusterX; paramsU32[65] = clusterY; paramsU32[66] = clusterZ; paramsU32[67] = clusterPoolCap
+      // The anchor is whole cells (a multiple of 64 on the page); doubled and wrapped to u32 as the hash's integers are.
+      paramsU32[68] = (Math.round(ax) * 2) >>> 0; paramsU32[69] = (Math.round(ay) * 2) >>> 0; paramsU32[70] = (Math.round(az) * 2) >>> 0; paramsU32[71] = 0
 
       device.queue.writeBuffer(paramsBuffer, 0, paramsRaw)
 
