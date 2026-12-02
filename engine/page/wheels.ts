@@ -610,7 +610,41 @@ export function wheelsFirst<V extends Pick<WheelVehicle, 'pos' | 'feet' | 'ridde
   return out
 }
 
-const carvedCache = new WeakMap<Uint16Array, { kinds: Uint16Array; profile: WheelProfile }>()
+const carvedCache = new WeakMap<Uint16Array, { kinds: Uint16Array; profile: WheelProfile; carvedMask: Uint8Array }>()
+
+/**
+ * Drops baked surface corner entries touching any cell carved by `carveWheelWells` (#262) so freshly carved
+ * wheel-well liner walls fall back cleanly to cell-based smoothing while untouched painted fender lips keep
+ * their exact baked true surface.
+ */
+export function filterCarvedSurface(
+  surface: Uint32Array,
+  [w, h, d]: readonly [number, number, number],
+  carvedMask: Uint8Array,
+): Uint32Array<ArrayBuffer> {
+  const cw = w + 1, cd = d + 1
+  const out = new Uint32Array(surface.length)
+  let n = 0
+  for (let i = 0; i + 1 < surface.length; i += 2) {
+    const cIdx = surface[i]
+    const cx = cIdx % cw, rem = (cIdx - cx) / cw, cz = rem % cd, cy = (rem - cz) / cd
+    let hit = false
+    for (let dy = -1; dy <= 0 && !hit; dy++) {
+      const yy = cy + dy
+      if (yy < 0 || yy >= h) continue
+      for (let dz = -1; dz <= 0 && !hit; dz++) {
+        const zz = cz + dz
+        if (zz < 0 || zz >= d) continue
+        for (let dx = -1; dx <= 0; dx++) {
+          const xx = cx + dx
+          if (xx >= 0 && xx < w && carvedMask[(yy * d + zz) * w + xx]) { hit = true; break }
+        }
+      }
+    }
+    if (!hit) { out[n++] = cIdx; out[n++] = surface[i + 1] }
+  }
+  return out.slice(0, n)
+}
 
 /**
  * Whether a driven thing rolls on car wheels this pass draws (and carves wells for): two or more feet and nothing
@@ -632,14 +666,21 @@ export function carveWheelWells(
   low: readonly [number, number, number],
   motor: Motor,
   thingSize: readonly [number, number, number],
-): { kinds: Uint16Array; profile: WheelProfile } | null {
+  surface?: Uint32Array | null,
+): { kinds: Uint16Array; profile: WheelProfile; surface?: Uint32Array<ArrayBuffer> } | null {
   if (!rollsOnCarWheels(motor)) return null
   // Only carve the full outside shell part, never an interior cabin sub-part.
   const spanX = size[0] / per, spanZ = size[2] / per
   if (spanX < thingSize[0] * 0.72 || spanZ < thingSize[2] * 0.72) return null
 
   const hit = carvedCache.get(kinds)
-  if (hit) return hit
+  if (hit) {
+    return {
+      kinds: hit.kinds,
+      profile: hit.profile,
+      ...(surface && surface.length ? { surface: filterCarvedSurface(surface, size, hit.carvedMask) } : {}),
+    }
+  }
 
   const [w, h, d] = size
   const alongX = motor.front < 2
@@ -855,9 +896,13 @@ export function carveWheelWells(
     })
   }
 
-  const result = { kinds: out, profile: { feet: feetProfile } }
-  carvedCache.set(kinds, result)
-  return result
+  const cached = { kinds: out, profile: { feet: feetProfile }, carvedMask }
+  carvedCache.set(kinds, cached)
+  return {
+    kinds: out,
+    profile: cached.profile,
+    ...(surface && surface.length ? { surface: filterCarvedSurface(surface, size, carvedMask) } : {}),
+  }
 }
 
 // ── Runtime Per-Vehicle Wheel State & Instanced WebGPU Pass ─────────────────
