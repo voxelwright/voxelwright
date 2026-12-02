@@ -132,9 +132,12 @@ try {
     void window.__over.choose('Put the world back?', ['Keep playing', 'Reset the world'])
     await new Promise((r) => setTimeout(r, 50))
     const h = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length).map((e) => Math.round(Math.min(e.getBoundingClientRect().height, e.getBoundingClientRect().width)))
-    return { row: h('#ask.open #ask-row button'), given: h('#given button'), choice: h('#choice button') }
+    const line = document.getElementById('line').getBoundingClientRect().width
+    return { row: h('#ask.open #ask-row button'), given: h('#given button'), choice: h('#choice button'), line: Math.round(line), chip: Math.round(document.querySelector('#given span').getBoundingClientRect().height) }
   })
   const all = [...sizes.row, ...sizes.given, ...sizes.choice]
+  check(sizes.chip <= 48, `a link's chip stays one key tall (${sizes.chip} px)`)
+  check(sizes.line >= 300, `and the line keeps the width of the bar for the words (${sizes.line} px of 390)`)
   check(sizes.row.length >= 2 && sizes.given.length === 1 && sizes.choice.length === 2 && all.every((n) => n >= 44), `by touch every key is 44 px or more: bar ${sizes.row.join(' ')}, link × ${sizes.given.join(' ')}, answers ${sizes.choice.join(' ')}`)
   await phone.close()
   check(errors.length === 0, `no page errors (${errors.join('; ')})`)
