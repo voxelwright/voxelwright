@@ -2033,7 +2033,8 @@ async function main() {
 
   // ── Breaking ────────────────────────────────────────────────────────────
   // The sun's maps are spoiled where the world changed, once the sectors that reached have been made again.
-  const spoiled: Edit[] = []
+  // Retain only each edit's 6-number `box` (never `edit.words`) so pruned edits are not pinned across long drives (#544).
+  const spoiled: Pick<Edit, 'box'>[] = []
   /** Whether blasts set things alight: `?fire=0` for checks that need a blast to be only a blast. */
   const sparks = query.get('fire') !== '0'
   /** How big a blast is, in cells: keys 1, 2 and 3 pick a hammer blow, a charge, a big one. */
@@ -2176,7 +2177,7 @@ async function main() {
   // Call `edits_room` BEFORE reading `core.memory.buffer`: growing WASM linear memory detaches the previous ArrayBuffer.
   const tellCore = (words: Int32Array) => writeCoreEdits(core, words)
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
-  const change = (edit: Edit, farToo = true) => { if (!adopted) world.edit(edit); trackLampEdit(edit); spoiled.push(edit); giEditPending = true; if (farToo) farModel.edited(edit.box); staff.changed(edit); me.edit(edit.words); tellCore(edit.words); rubble?.refresh(edit.box) }
+  const change = (edit: Edit, farToo = true) => { if (!adopted) world.edit(edit); trackLampEdit(edit); spoiled.push({ box: edit.box }); giEditPending = true; if (farToo) farModel.edited(edit.box); tellCore(edit.words); staff.changed(edit, true); me.edit(edit.words); rubble?.refresh(edit.box) }
   /** Cells that bodies have become, waiting to be put in the world together. */
   let putting: { runs: Int32Array<ArrayBuffer>; box: Edit["box"] }[] = [], putSince = 0
   const put = () => {
@@ -3082,7 +3083,7 @@ async function main() {
       heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; flames = new Float32Array(0)
       for (const id of [...made.all.keys()]) made.heard({ by: '', gone: id }, false)
       // The sun's maps are drawn again where the old world's edits were, once those sectors have been made again.
-      if (trade) { trade(); adopted = true } else spoiled.push(...world.swap([]))
+      if (trade) { trade(); adopted = true } else for (const e of world.swap([])) spoiled.push({ box: e.box })
       core.world_forget()
     },
     came: () => { adopted = false },
@@ -4215,7 +4216,7 @@ async function main() {
         for (const l of lying) l.piece.destroy()
         moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
         heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)
-        spoiled.push(...world.swap([]))
+        for (const e of world.swap([])) spoiled.push({ box: e.box })
         farModel.forget()
         core.world_forget()
         await nextFrame()

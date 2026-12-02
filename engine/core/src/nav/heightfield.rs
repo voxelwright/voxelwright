@@ -207,11 +207,20 @@ impl VoxelSource for Ground {
         let mut g_min = i32::MAX;
         let mut g_max = i32::MIN;
         // Sample 3×3 points across the 6.4 m tile to bound baseline terrain elevation quickly.
+        // Use terrain ground elevation (`city::ground`), NOT `city::footing` which returns 120-326 m
+        // skyscraper rooftops in Bay packs and would blow up `tile_region` to 10-27 MiB per edited nav tile (#544).
+        let bay_on = crate::bay::on();
         for iz in 0..3 {
             let wz = z0 + iz * 30 + 2;
             for ix in 0..3 {
                 let wx = x0 + ix * 30 + 2;
-                let f = city::footing(wx, wz).0;
+                let mut f = city::ground(wx, wz) + 1;
+                if bay_on {
+                    let by = crate::bay::bridge_y(wx, wz, 1);
+                    if by != i32::MIN && by <= f + 180 {
+                        f = f.max(by);
+                    }
+                }
                 g_min = g_min.min(f);
                 g_max = g_max.max(f);
             }
@@ -228,6 +237,8 @@ impl VoxelSource for Ground {
             y_lo = y_lo.min(ey0 - 4).max(g_min - 96).max(-1);
             y_hi = y_hi.max((ey1 + AGENT_TALL + 4).min(walk_hi));
         }
+        // Hard vertical span cap (32 m -> at most 2.5 MiB Region) even across steep cliffs or elevated viaducts (#544).
+        y_hi = y_hi.min(y_lo + 320);
         if y_hi < y_lo + AGENT_TALL + 4 {
             y_hi = y_lo + AGENT_TALL + 4;
         }

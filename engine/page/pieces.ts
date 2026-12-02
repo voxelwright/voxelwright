@@ -1634,6 +1634,12 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         visibleOffsets[visibleCount] = visibleCount * uniformStride
         visibleCount++
       }
+      // Clear trailing slots so destroyed pieces and their `skin`/mesh buffers are never pinned across frames (#544).
+      if (visiblePieces.length > visibleCount) {
+        visiblePieces.length = visibleCount
+        visibleFaces.length = visibleCount
+        visibleOffsets.length = visibleCount
+      }
 
       if (visibleCount > 0) {
         device.queue.writeBuffer(uniformBuf, 0, uniformStage, 0, visibleCount * uniformStride)
@@ -1870,6 +1876,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           }
         }
         shadows.addBoxCasterRaw(wx, wy, wz, hx * 0.92, hy * 0.92, hz * 0.92, x, y, z, w)
+      }
+      // Clear trailing shadow-hero slots so destroyed pieces and their `skin`/mesh buffers are never pinned (#544).
+      if (shadowHeroPieces.length > shadowHeroCount) {
+        shadowHeroPieces.length = shadowHeroCount
+        shadowHeroFaces.length = shadowHeroCount
       }
       return shadowHeroCount > 0
     },
