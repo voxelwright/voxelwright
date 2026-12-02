@@ -114,6 +114,30 @@ struct DroneOut {
   @location(0) local: vec2f,
   @location(1) col: vec3f,
   @location(2) alpha: f32,
+  @location(3) transit: f32,
+}
+
+struct PortalDroneOut {
+  @location(0) colour: vec4f,
+  @location(1) mask: f32,
+}
+
+@fragment fn fogPortalFs(@builtin(position) at: vec4f) -> PortalDroneOut {
+  if (!isSky(vec2i(at.xy))) { discard; }
+  let night = smoothstep(0.68, 0.12, g.day);
+  let presence = smoothstep(0.35, 1.0, u.up) * night * (0.28 + 0.72 * u.settled);
+  if (presence <= 0.001) { discard; }
+
+  let uv = at.xy / u.size;
+  let full = u.rect.x <= 0.001 && u.rect.y <= 0.001 && u.rect.z >= 0.999 && u.rect.w >= 0.999;
+  let feather = vec2f(0.022, 0.022);
+  let edgeX = select(smoothstep(u.rect.x - feather.x, u.rect.x + feather.x, uv.x) * (1.0 - smoothstep(u.rect.z - feather.x, u.rect.z + feather.x, uv.x)), 1.0, full);
+  let edgeY = select(smoothstep(u.rect.y - feather.y, u.rect.y + feather.y, uv.y) * (1.0 - smoothstep(u.rect.w - feather.y, u.rect.w + feather.y, uv.y)), smoothstep(0.0, 0.05, uv.y), full);
+  let inRect = edgeX * edgeY;
+  if (inRect <= 0.001) { discard; }
+
+  let veil = select(0.32 * inRect * presence * u.settled, 0.0, full);
+  return PortalDroneOut(vec4f(vec3f(0.0), veil), 1.0);
 }
 
 @vertex fn droneVs(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) iIdx: u32) -> DroneOut {
@@ -122,6 +146,7 @@ struct DroneOut {
   dead.local = vec2f(0.0);
   dead.col = vec3f(0.0);
   dead.alpha = 0.0;
+  dead.transit = 0.0;
 
   let night = smoothstep(0.68, 0.12, g.day);
   if (night <= 0.001 || u.up <= 0.001) { return dead; }
@@ -137,9 +162,10 @@ struct DroneOut {
   let rnd2 = hash2(cell + vec2i(37, 91));
   let rnd3 = hash2(cell + vec2i(113, 19));
 
+  let portalOn = g.portal.z > g.portal.x;
   // Sample this drone's assigned video pixel (constant per drone even while flying into formation).
   let videoUv = vec2f(mix(u.rect.x, u.rect.z, uNorm), mix(u.rect.y, u.rect.w, vNorm));
-  let videoCol = textureSampleLevel(screenTex, smooth_, clamp(videoUv, u.rect.xy, u.rect.zw), 0.0).rgb;
+  let videoCol = select(textureSampleLevel(screenTex, smooth_, clamp(videoUv, u.rect.xy, u.rect.zw), 0.0).rgb, vec3f(1.0), portalOn);
   let videoLuma = max(videoCol.r, max(videoCol.g, videoCol.b));
 
   // Staggered takeoff: bottom rows lift off first from launch pods behind the skyline, locking by up ~0.92.
@@ -182,13 +208,13 @@ struct DroneOut {
   if (abs(ndcX) > 1.12 || abs(ndcY) > 1.12) { return dead; }
 
   // Nav-light transition: drones glow faintly with warm/cool nav LEDs while flying, then crossfade to exact video pixels.
-  let videoLit = smoothstep(0.035, 0.14, videoLuma);
+  let videoLit = select(smoothstep(0.035, 0.14, videoLuma), 1.0, portalOn);
   let transit = clamp(inFlight * 0.95 + smoothstep(0.025, 0.22, moveGap) * 0.72, 0.0, 1.0);
   let brightness = max(videoLit, transit * 0.44) * smoothstep(0.0, 0.12, tFly) * night;
   if (brightness <= 0.005) { return dead; }
 
   let navCol = mix(vec3f(1.0, 0.78, 0.48), vec3f(0.55, 0.88, 1.0), step(0.5, rnd3));
-  let finalCol = mix(videoCol, mix(videoCol, navCol, 0.58), transit * 0.65);
+  let finalCol = select(mix(videoCol, mix(videoCol, navCol, 0.58), transit * 0.65), navCol, portalOn);
   let shimmer = 0.92 + 0.08 * sin(u.time * (3.0 + rnd1 * 4.0) + rnd2 * 6.2831);
 
   // Two-triangle quad corners (-1..1).
@@ -209,6 +235,7 @@ struct DroneOut {
   out.local = corner;
   out.col = finalCol * shimmer;
   out.alpha = brightness;
+  out.transit = transit;
   return out;
 }
 
@@ -222,6 +249,20 @@ struct DroneOut {
   // Only the solid core occludes behind it; the optical halo adds softly when flying drones cross paths.
   let a = core * 0.76 * in.alpha;
   return vec4f(rgb, a);
+}
+
+@fragment fn dronePortalFs(in: DroneOut) -> PortalDroneOut {
+  if (!isSky(vec2i(in.pos.xy))) { discard; }
+  let d = length(in.local);
+  if (d >= 1.0) { discard; }
+  let core = 1.0 - smoothstep(0.24, 0.58, d);
+  let halo = exp(-d * d * 3.8) * (1.0 - smoothstep(0.74, 1.0, d)) * 0.42;
+  // While flying into formation, show warm/cool nav LEDs; once locked, punch circular drone LED cutouts into portalMask
+  // so each hovering drone displays its live YouTube video pixel against the dark night sky.
+  let videoShow = clamp((core * 0.96 + halo * 0.48) * in.alpha * (1.0 - in.transit * 0.72), 0.0, 0.96);
+  let navGlow = in.col * (core * 1.15 + halo * 0.56) * in.alpha * in.transit * 0.85;
+  let navAlpha = core * 0.72 * in.alpha * in.transit;
+  return PortalDroneOut(vec4f(navGlow, navAlpha), 1.0 - videoShow);
 }
 `
 
@@ -285,7 +326,7 @@ function quatAngle(a: Quat, b: Quat): number {
 
 export interface EggSky {
   /** Draws the atmospheric fog halo and animated instanced drone swarm over open sky in `to`, after `march` and `farModel`. */
-  draw(encoder: GPUCommandEncoder, to: Target, faced: GPUTextureView | null, view: View, time: number): void
+  draw(encoder: GPUCommandEncoder, to: Target, faced: GPUTextureView | null, view: View, time: number, portalMask?: GPUTextureView | null): void
 }
 
 export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<EggSky> {
@@ -306,7 +347,11 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
     color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
     alpha: { srcFactor: 'zero', dstFactor: 'one' },
   }
-  const [fogPipeline, dronePipeline] = await Promise.all([
+  const maskBlend: GPUBlendState = {
+    color: { srcFactor: 'one', dstFactor: 'one', operation: 'min' },
+    alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'min' },
+  }
+  const [fogPipeline, dronePipeline, fogPortalPipeline, dronePortalPipeline] = await Promise.all([
     device.createRenderPipelineAsync({
       label: 'egg-sky-fog', layout: pipelineLayout,
       vertex: { module, entryPoint: 'fogVs' },
@@ -316,6 +361,16 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
       label: 'egg-sky-drones', layout: pipelineLayout,
       vertex: { module, entryPoint: 'droneVs' },
       fragment: { module, entryPoint: 'droneFs', targets: [{ format, blend }] },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'egg-sky-fog-portal', layout: pipelineLayout,
+      vertex: { module, entryPoint: 'fogVs' },
+      fragment: { module, entryPoint: 'fogPortalFs', targets: [{ format, blend }, { format: 'r8unorm', blend: maskBlend }] },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'egg-sky-drones-portal', layout: pipelineLayout,
+      vertex: { module, entryPoint: 'droneVs' },
+      fragment: { module, entryPoint: 'dronePortalFs', targets: [{ format, blend }, { format: 'r8unorm', blend: maskBlend }] },
     }),
   ])
 
@@ -340,7 +395,7 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
   let lagAspect = 1
 
   return {
-    draw(encoder, to, faced, view, time) {
+    draw(encoder, to, faced, view, time, portalMask = null) {
       if (march.screen.up <= 0 || !march.screen.sky) { active = false; return }
       const b = faced ?? none
       if (!held || held.a !== to.depth || held.b !== b) {
@@ -418,13 +473,19 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
       ])
       device.queue.writeBuffer(uniforms, 0, uniformData)
 
-      const pass = encoder.beginRenderPass({ label: 'egg-sky', colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }] })
+      const usePortal = march.screen.portal && !!portalMask
+      const pass = encoder.beginRenderPass({
+        label: 'egg-sky',
+        colorAttachments: usePortal
+          ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: portalMask!, loadOp: 'load', storeOp: 'store' }]
+          : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+      })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       pass.setBindGroup(0, held.bind)
-      pass.setPipeline(fogPipeline)
+      pass.setPipeline(usePortal ? fogPortalPipeline : fogPipeline)
       pass.draw(3)
-      pass.setPipeline(dronePipeline)
+      pass.setPipeline(usePortal ? dronePortalPipeline : dronePipeline)
       pass.draw(6, cols * rows)
       pass.end()
     },

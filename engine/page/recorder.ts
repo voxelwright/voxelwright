@@ -8,7 +8,7 @@ import type { Living } from './living.ts'
 import type { Marcher, View } from './march.ts'
 import type { Me } from './person.ts'
 import type { Street } from './street.ts'
-import { FRAME, latLon, ON as BAY_ON, tileOf } from './bay.ts'
+import { FRAME, latLon, ON as BAY_ON, TIER, tileOf } from './bay.ts'
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low'
 
@@ -29,6 +29,47 @@ export type AnomalyKind =
   | 'pool_exhausted'
   | 'tile_load_failure'
   | 'frame_stall'
+  | 'console_error'
+  | 'hud_overlap'
+  | 'hud_safe_area'
+  | 'pedestrian_glitch'
+  | 'input_lockup'
+  | 'memory_pressure'
+  | 'asleep_unsupported'
+  | 'unclean_exit'
+
+export interface HudRect {
+  name: string
+  left: number
+  top: number
+  right: number
+  bottom: number
+  reticle?: boolean
+  modal?: boolean
+}
+
+export interface SafeInsets {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
+export interface PedestrianSnap {
+  seed: number
+  at: readonly [number, number, number]
+  walking?: number
+  running?: number
+  pace?: number
+  down?: number
+  name?: string
+}
+
+export interface MemorySample {
+  usedJSHeapSize: number
+  totalJSHeapSize: number
+  jsHeapSizeLimit: number
+}
 
 export interface GeoRef {
   cell: [number, number, number]
@@ -54,9 +95,23 @@ export interface VehicleSnap {
   lane: number
   s: number
   wait: string
+  /** Set when traffic is legitimately queued behind an unbypassable stopped living/player obstruction. */
+  waitReason?: 'obstruction-no-bypass'
   stuck: number
   blocked: boolean
   living: boolean
+}
+
+const VALID_TRAFFIC_WAITS = new Set(['lights', 'stop sign', 'bus stop', 'blast', 'person', 'queue'])
+/** Normal stall threshold (seconds) vs extended ceiling for legitimately queued traffic behind an unbypassable living obstruction. */
+export const VEHICLE_STUCK_THRESHOLD_S = 12
+export const VEHICLE_OBSTRUCTION_QUEUE_CEILING_S = 45
+
+/** Returns true when a traffic vehicle snapshot should trigger a `vehicle_stuck` anomaly. */
+export function isVehicleStuckAnomaly(a: VehicleSnap): boolean {
+  if (a.kind !== 'traffic' || a.blocked || VALID_TRAFFIC_WAITS.has(a.wait)) return false
+  const threshold = a.waitReason === 'obstruction-no-bypass' ? VEHICLE_OBSTRUCTION_QUEUE_CEILING_S : VEHICLE_STUCK_THRESHOLD_S
+  return a.stuck > threshold
 }
 
 export interface Keyframe {
@@ -137,6 +192,13 @@ export interface Anomaly {
   summary: string
   where?: GeoRef
   detail: Record<string, unknown>
+  /** Optional captured ring context around the anomaly (populated by soak/session archival). */
+  context?: {
+    keyframes?: Keyframe[]
+    events?: TraceEvent[]
+  }
+  /** Optional relative image filename saved beside the session JSON in the inbox. */
+  screenshotFile?: string
 }
 
 export interface PickInfo {
@@ -165,6 +227,79 @@ export interface SessionSummary {
   anomaliesByKind: Record<string, number>
   criticalCount: number
   highCount: number
+  /** Counts of world edits that cannot be reconstructed by `replayEdit` (`lay`, `carveCells`, `echo`, #393). */
+  unreplayableEdits?: Record<string, number>
+}
+
+export interface CrashEvent {
+  t: number
+  kind: string
+  data?: Record<string, unknown>
+}
+
+export interface CrashMemory {
+  /** Page core `WebAssembly.Memory.buffer.byteLength`. */
+  pageWasm: number
+  /** Mover physics worker `WebAssembly.Memory.buffer.byteLength`. */
+  moverWasm: number
+  /** Sector maker workers' `WebAssembly.Memory.buffer.byteLength`. */
+  makerWasm: number[]
+  /** Sum of reported WASM linear memory bytes across page and workers. */
+  totalWasm: number
+  /** Chromium `performance.memory` snapshot where available. */
+  jsHeap?: { used: number; total: number; limit: number }
+  /** Live & peak GPU allocation ledger snapshot (bytes & counts). */
+  gpu?: {
+    bufBytes: number
+    texBytes: number
+    totalBytes: number
+    bufs: number
+    texs: number
+    peakBytes: number
+  }
+}
+
+export interface CrashBreadcrumb {
+  v: 1
+  sessionId: string
+  release: string | null
+  startedAt: number
+  at: number
+  uptimeS: number
+  seq: number
+  clean: boolean
+  /** True when the tab was hidden (`visibilitychange`); clean stays false so background jetsam reports `unclean_exit` (#395). */
+  hidden?: boolean
+  /** Populated when the WebGPU device was lost in this session so Reload never marks the breadcrumb clean (#392). */
+  lost?: { reason: string; message?: string }
+  mode: 'flying' | 'foot' | 'riding'
+  pos: [number, number, number]
+  cell: [number, number, number]
+  street: string
+  ui: {
+    settings: boolean
+    map: boolean
+    feedback: boolean
+    top: string
+  }
+  perf: {
+    frameMs: number
+    gpuMs: number
+    scale: number
+    graphics: string
+  }
+  counts: {
+    bodies: number
+    debris: number
+    loose: number
+    fires: number
+    smokeGrids: number
+    smokeCells: number
+    cars: number
+    blasts: number
+  }
+  memory: CrashMemory
+  events: CrashEvent[]
 }
 
 export interface SessionTrace {
@@ -174,6 +309,8 @@ export interface SessionTrace {
   startedAt: string
   capturedAt: string
   reason: string
+  /** Optional session tags (e.g. `fault-injection` for intentional fault-testing runs). */
+  tags?: string[]
   meta: {
     url: string
     pathname: string
@@ -197,6 +334,8 @@ export interface SessionTrace {
     }
     /** Exact rendered camera eye (metres) and look angles (radians) at snapshot time, including third-person / driving cam offset. */
     camera?: [number, number, number, number, number, number]
+    /** Optional metadata attached by automated soak runners (seed, route, GPU quietness, etc.). */
+    soak?: Record<string, unknown>
   }
   summary: SessionSummary
   pick?: PickInfo | null
@@ -211,10 +350,14 @@ export interface SessionTrace {
   events: TraceEvent[]
   edits: ReplayEdit[]
   anomalies: Anomaly[]
+  /** Breadcrumb recovered from a prior session that ended without a clean exit (#255). */
+  previousCrash?: CrashBreadcrumb | null
   diagnostics?: {
-    tiles?: { fetched: number; failed: number; retried: number; timedOut: number; shared: number; water: number; held: number; bytes: number }
-    mover?: { ticking: boolean; waitMs: number; bodies: number; waiting: number }
-    workers?: { busy: number[]; maxAskMs: number; crashed: number; lacking: number }
+    tiles?: { fetched: number; failed: number; retried: number; timedOut: number; shared: number; water: number; held: number; bytes: number; lastError?: string }
+    mover?: { ticking: boolean; waitMs: number; bodies: number; waiting: number; wasmBytes?: number }
+    workers?: { busy: number[]; maxAskMs: number; crashed: number; lacking: number; wasmBytes?: number[]; lastFailure?: WorkerFailureInfo | null }
+    gpu?: { bufferBytes: number; textureBytes: number; totalBytes: number; buffers: number; textures: number; peakBufferBytes: number; peakTextureBytes: number; peakBytes: number }
+    fineCore?: { mode: 'wasm' | 'ts'; error: string | null }
     spent?: Record<string, number>
     notes?: string[]
   }
@@ -239,12 +382,420 @@ const TRACKED_KEYS = [
 
 const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] as const
 
-/** Solid architectural materials (not air=0, leaves=5, road=6, grass/earth=7, water=13). */
-const BUILDING_MATERIALS = new Set([1, 2, 3, 4, 8, 9, 10, 11, 12])
+/** Solid architectural materials from engine/core/src/kinds.rs (BRICK=8, PLASTER=9, WOOD=10, GLASS=11, STEEL=12, ROOFING=14, LAMP=15; excludes terrain EARTH=1..SAND=4, WATER=5, ASPHALT=6, CONCRETE=7, LEAVES=13). */
+const BUILDING_MATERIALS = new Set([8, 9, 10, 11, 12, 14, 15])
+const MAT_WATER = 5
+const MAT_LEAVES = 13
+/** Non-air, non-water, non-foliage voxel check (`kinds.rs`: WATER=5, LEAVES=13, #395). */
+const isSolidMat = (m: number): boolean => m !== 0 && m !== MAT_WATER && m !== MAT_LEAVES
+
+const utf8Encoder = new TextEncoder()
+const utf8Bytes = (s: string): number => utf8Encoder.encode(s).byteLength
+
+/**
+ * Progressively trims a `SessionTrace` so its UTF-8 JSON representation fits inside the browser
+ * `sendBeacon` / `keepalive` 64 KiB cap (default 60_000 bytes), including anomaly stacks and details (#395).
+ */
+export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body: string; bytes: number; trimmed: boolean } {
+  let body = JSON.stringify(trace)
+  let bytes = utf8Bytes(body)
+  if (bytes <= maxBytes) return { body, bytes, trimmed: false }
+
+  const trimAnomaly = (a: Anomaly, mode: 'stack' | 'compact'): Anomaly => {
+    const d = a.detail && typeof a.detail === 'object' ? a.detail : {}
+    if (mode === 'stack') {
+      const next: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(d)) {
+        if (k === 'stack' && typeof v === 'string') next[k] = v.slice(0, 400)
+        else if (k === 'breadcrumb' && a.kind !== 'unclean_exit') continue
+        else if (typeof v === 'string' && v.length > 500) next[k] = v.slice(0, 500)
+        else next[k] = v
+      }
+      return { ...a, detail: next }
+    }
+    const next: Record<string, unknown> = {}
+    for (const k of ['message', 'reason', 'which', 'cause', 'previousSessionId', 'lost', 'hidden', 'subtype', 'deviceLost']) {
+      if (d[k] !== undefined) {
+        const v = d[k]
+        next[k] = typeof v === 'string' ? v.slice(0, 160) : v
+      }
+    }
+    return {
+      id: a.id,
+      t: a.t,
+      at: a.at,
+      kind: a.kind,
+      severity: a.severity,
+      summary: a.summary.slice(0, 160),
+      ...(a.where ? { where: a.where } : {}),
+      detail: next,
+    }
+  }
+
+  const stages: Array<() => Record<string, unknown>> = [
+    () => ({ ...trace, keyframes: trace.keyframes.slice(-25), events: trace.events.slice(-60) }),
+    () => ({
+      ...trace,
+      keyframes: trace.keyframes.slice(-8),
+      events: trace.events.slice(-30),
+      edits: trace.edits.slice(-30),
+      anomalies: trace.anomalies.map((a) => trimAnomaly(a, 'stack')),
+    }),
+    () => ({
+      ...trace,
+      keyframes: trace.keyframes.slice(-2),
+      events: trace.events.slice(-10),
+      edits: trace.edits.slice(-10),
+      diagnostics: undefined,
+      anomalies: trace.anomalies.slice(-40).map((a) => trimAnomaly(a, 'compact')),
+    }),
+    () => ({
+      version: trace.version,
+      kind: trace.kind,
+      sessionId: trace.sessionId,
+      startedAt: trace.startedAt,
+      capturedAt: trace.capturedAt,
+      reason: trace.reason,
+      ...(trace.tags ? { tags: trace.tags } : {}),
+      meta: { url: trace.meta.url, build: trace.meta.build, release: trace.meta.release, bay: trace.meta.bay, localRealm: trace.meta.localRealm, viewport: trace.meta.viewport, dpr: trace.meta.dpr, env: {}, settings: trace.meta.settings },
+      summary: trace.summary,
+      keyframes: [],
+      events: trace.events.slice(-5),
+      edits: [],
+      anomalies: trace.anomalies.slice(-20).map((a) => trimAnomaly(a, 'compact')),
+      ...(trace.previousCrash ? { previousCrash: { ...trace.previousCrash, events: trace.previousCrash.events.slice(-5) } } : {}),
+    }),
+  ]
+
+  for (const build of stages) {
+    body = JSON.stringify(build())
+    bytes = utf8Bytes(body)
+    if (bytes <= maxBytes) return { body, bytes, trimmed: true }
+  }
+  // Last-resort minimal envelope if anomaly list itself still overflows
+  const minimal = {
+    version: trace.version,
+    kind: trace.kind,
+    sessionId: trace.sessionId,
+    startedAt: trace.startedAt,
+    capturedAt: trace.capturedAt,
+    reason: trace.reason,
+    ...(trace.tags ? { tags: trace.tags } : {}),
+    summary: trace.summary,
+    keyframes: [],
+    events: [],
+    edits: [],
+    anomalies: trace.anomalies.slice(-5).map((a) => trimAnomaly(a, 'compact')),
+  }
+  body = JSON.stringify(minimal)
+  bytes = utf8Bytes(body)
+  return { body, bytes, trimmed: true }
+}
 
 const r1 = (n: number) => Math.round(n * 10) / 10
 const r2 = (n: number) => Math.round(n * 100) / 100
 const r3 = (n: number) => Math.round(n * 1000) / 1000
+
+/** True only when a ridden vehicle jumps faster than 720 km/h (`2000 cells/s`) and > 20 m in < 0.25 s (#393). */
+export function isExplosionJump(jumpCells: number, fastDt: number): boolean {
+  return fastDt > 0 && fastDt < 0.25 && jumpCells > 200 && (jumpCells / fastDt) > 2000
+}
+
+/** Controllable vehicle schemes from living.ts `SCHEMES` (excludes handheld weapons/props). */
+export const VEHICLE_CONTROLS: ReadonlySet<string> = new Set(['drive', 'ride', 'fly', 'hover'])
+
+/** True only for living things that are actual controllable vehicles, never handheld props/weapons. */
+export function isLivingVehicle(t: { alive?: boolean; controls?: unknown } | null | undefined): boolean {
+  return Boolean(t?.alive && typeof t.controls === 'string' && VEHICLE_CONTROLS.has(t.controls))
+}
+
+/**
+ * Effective HUD viewport size for safe-area and clip auditing.
+ * In standalone iOS PWAs (`pwa.ts` `fitStandaloneHeight`), `--app-h` extends `#over` to the full physical
+ * screen height while `window.innerHeight` remains one status bar shorter; use `--app-h` when it falls
+ * within the standalone status-bar delta so bottom-anchored HUD controls aren't falsely flagged.
+ */
+export function effectiveHudViewport(
+  innerW: number,
+  innerH: number,
+  appH?: string | number | null,
+): [number, number] {
+  const parsed = typeof appH === 'number' ? appH : typeof appH === 'string' ? parseFloat(appH) : NaN
+  const h = Number.isFinite(parsed) && parsed > innerH + 1 && parsed < innerH + 140 ? parsed : innerH
+  return [innerW, h]
+}
+
+/** Pure HUD layout audit: returns overlapping control pairs and viewport/safe-area violations. */
+export function auditHudLayout(
+  items: readonly HudRect[],
+  viewport: readonly [number, number],
+  safe: SafeInsets = { top: 0, right: 0, bottom: 0, left: 0 },
+): {
+  overlaps: { a: string; b: string; overlapPx: number; reticle: boolean; rectA: [number, number, number, number]; rectB: [number, number, number, number] }[]
+  safeViolations: { element: string; edges: string[]; clippedOutside: boolean; rect: [number, number, number, number] }[]
+} {
+  const [vw, vh] = viewport
+  const overlaps: { a: string; b: string; overlapPx: number; reticle: boolean; rectA: [number, number, number, number]; rectB: [number, number, number, number] }[] = []
+  const safeViolations: { element: string; edges: string[]; clippedOutside: boolean; rect: [number, number, number, number] }[] = []
+  const anyModal = items.some((it) => it.modal)
+
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i]
+    const w = a.right - a.left
+    const h = a.bottom - a.top
+    if (w < 1 || h < 1) continue
+
+    // Safe area & viewport clip check (skip tiny center reticle)
+    if (!a.reticle) {
+      const edges: string[] = []
+      let clippedOutside = false
+      if (a.left < -1.5) { edges.push('clip-left'); clippedOutside = true }
+      else if (safe.left > 0 && a.left < safe.left - 1.5) edges.push('safe-left')
+      if (a.top < -1.5) { edges.push('clip-top'); clippedOutside = true }
+      else if (safe.top > 0 && a.top < safe.top - 1.5) edges.push('safe-top')
+      if (a.right > vw + 1.5) { edges.push('clip-right'); clippedOutside = true }
+      else if (safe.right > 0 && a.right > vw - safe.right + 1.5) edges.push('safe-right')
+      if (a.bottom > vh + 1.5) { edges.push('clip-bottom'); clippedOutside = true }
+      else if (safe.bottom > 0 && a.bottom > vh - safe.bottom + 1.5) edges.push('safe-bottom')
+      if (edges.length) {
+        safeViolations.push({
+          element: a.name,
+          edges,
+          clippedOutside,
+          rect: [Math.round(a.left), Math.round(a.top), Math.round(a.right), Math.round(a.bottom)],
+        })
+      }
+    }
+
+    // Pairwise overlap check
+    for (let j = i + 1; j < items.length; j++) {
+      const b = items[j]
+      if (a.modal !== b.modal) continue
+      if (anyModal && (a.reticle || b.reticle)) continue
+      const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+      const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+      if (ox <= 0 || oy <= 0) continue
+      const touchesReticle = Boolean(a.reticle || b.reticle)
+      const area = ox * oy
+      // Require meaningful overlap (>= 4 px on both axes & > 16 px^2) except for the 5x5 reticle dot
+      if (touchesReticle ? (ox >= 1 && oy >= 1) : (ox >= 4 && oy >= 4 && area > 16)) {
+        overlaps.push({
+          a: a.name,
+          b: b.name,
+          overlapPx: Math.round(area),
+          reticle: touchesReticle,
+          rectA: [Math.round(a.left), Math.round(a.top), Math.round(a.right), Math.round(a.bottom)],
+          rectB: [Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)],
+        })
+      }
+    }
+  }
+  return { overlaps, safeViolations }
+}
+
+export interface PedTrackEntry {
+  x: number
+  y: number
+  z: number
+  t: number
+  stuckS: number
+}
+
+export interface PedGlitchFinding {
+  subtype: 'nan' | 'sunk' | 'teleport' | 'stuck' | 'overlap'
+  severity: Severity
+  summary: string
+  at: [number, number, number]
+  detail: Record<string, unknown>
+  cooldownKey: string
+}
+
+/** Pure pedestrian anomaly detector: NaN, subsurface-sunk, teleporting, stuck, or persistently overlapping pedestrians. */
+export function detectPedestrianGlitches(
+  peds: readonly PedestrianSnap[],
+  prevMap: Map<number, PedTrackEntry>,
+  overlapMap: Map<string, number>,
+  nowMs: number,
+  groundAt: (x: number, z: number) => number,
+  topAt: (x: number, z: number) => number,
+  center?: readonly [number, number, number],
+  maxRadius = 600,
+  excludeSeed?: number,
+): PedGlitchFinding[] {
+  const findings: PedGlitchFinding[] = []
+  const seenSeeds = new Set<number>()
+  const activePairs = new Set<string>()
+  const nearby: PedestrianSnap[] = []
+
+  for (let i = 0; i < peds.length && nearby.length < 120; i++) {
+    const p = peds[i]
+    if (!p || !Array.isArray(p.at) || p.at.length < 3) continue
+    if (excludeSeed !== undefined && p.seed === excludeSeed) continue
+    const [x, y, z] = p.at
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      findings.push({
+        subtype: 'nan',
+        severity: 'high',
+        summary: `Pedestrian #${p.seed} has non-finite coordinates`,
+        at: [0, 0, 0],
+        detail: { subtype: 'nan', seed: p.seed, name: p.name ?? null, at: [x, y, z] },
+        cooldownKey: `ped_glitch:nan:${p.seed}`,
+      })
+      continue
+    }
+    if (center && Math.hypot(x - center[0], z - center[2]) > maxRadius) continue
+    if (seenSeeds.has(p.seed)) continue
+    seenSeeds.add(p.seed)
+    nearby.push(p)
+
+    // 1. Subsurface-sunk check (ignore unloaded BED = -30 terrain squares; keep deep y < -200 check unconditional)
+    const gx = Math.round(x), gz = Math.round(z)
+    const ground = groundAt(gx, gz)
+    const topMat = topAt(gx, gz) & 15
+    if (y < -200 || (Number.isFinite(ground) && ground > -25 && topMat !== MAT_WATER && topMat !== MAT_LEAVES && y < ground - 6)) {
+      findings.push({
+        subtype: 'sunk',
+        severity: 'medium',
+        summary: `Pedestrian #${p.seed} sunk ${((ground - y) / 10).toFixed(1)} m below ground`,
+        at: [x, y, z],
+        detail: { subtype: 'sunk', seed: p.seed, name: p.name ?? null, y: r1(y), ground: r1(ground), deltaCells: r1(y - ground) },
+        cooldownKey: `ped_glitch:sunk:${p.seed}`,
+      })
+    }
+
+    // 2. Teleport & stuck checks against prior observation
+    const prev = prevMap.get(p.seed)
+    if (prev) {
+      const dtS = (nowMs - prev.t) / 1000
+      if (dtS >= 0.2 && dtS <= 3.0) {
+        const horiz = Math.hypot(x - prev.x, z - prev.z)
+        const speedCells = horiz / dtS
+        if (speedCells > 140) {
+          findings.push({
+            subtype: 'teleport',
+            severity: 'medium',
+            summary: `Pedestrian #${p.seed} teleported ${(horiz / 10).toFixed(1)} m in ${dtS.toFixed(2)} s`,
+            at: [x, y, z],
+            detail: { subtype: 'teleport', seed: p.seed, name: p.name ?? null, jumpCells: r1(horiz), dtS: r2(dtS), from: [r1(prev.x), r1(prev.y), r1(prev.z)], to: [r1(x), r1(y), r1(z)] },
+            cooldownKey: `ped_glitch:teleport:${p.seed}`,
+          })
+          prev.stuckS = 0
+        } else if ((p.walking ?? 0) > 0.5 && !(p.down && p.down > 0.3)) {
+          if (horiz < 0.5) {
+            prev.stuckS += dtS
+            if (prev.stuckS >= 4.0) {
+              findings.push({
+                subtype: 'stuck',
+                severity: 'low',
+                summary: `Pedestrian #${p.seed} walking in place for ${prev.stuckS.toFixed(1)} s`,
+                at: [x, y, z],
+                detail: { subtype: 'stuck', seed: p.seed, name: p.name ?? null, seconds: r1(prev.stuckS), movedCells: r2(horiz), walking: r2(p.walking ?? 0), pace: r1(p.pace ?? 0) },
+                cooldownKey: `ped_glitch:stuck:${p.seed}`,
+              })
+              prev.stuckS = 0
+            }
+          } else {
+            prev.stuckS = 0
+          }
+        } else {
+          prev.stuckS = 0
+        }
+      } else {
+        prev.stuckS = 0
+      }
+      prev.x = x; prev.y = y; prev.z = z; prev.t = nowMs
+    } else {
+      prevMap.set(p.seed, { x, y, z, t: nowMs, stuckS: 0 })
+    }
+  }
+
+  // Prune stale tracked seeds
+  if (prevMap.size > 240) {
+    for (const [seed, entry] of prevMap) {
+      if (nowMs - entry.t > 10_000) prevMap.delete(seed)
+    }
+  }
+
+  // 3. Pairwise pedestrian overlap check (require >= 2 consecutive samples so passing pedestrians never false-positive)
+  for (let i = 0; i < nearby.length; i++) {
+    const a = nearby[i]
+    for (let j = i + 1; j < nearby.length; j++) {
+      const b = nearby[j]
+      const dx = a.at[0] - b.at[0], dz = a.at[2] - b.at[2], dy = Math.abs(a.at[1] - b.at[1])
+      if (dy > 12 || Math.abs(dx) > 3 || Math.abs(dz) > 3) continue
+      const d = Math.hypot(dx, dz)
+      if (d < 2.2) {
+        const pairKey = a.seed < b.seed ? `${a.seed}:${b.seed}` : `${b.seed}:${a.seed}`
+        activePairs.add(pairKey)
+        const streak = (overlapMap.get(pairKey) ?? 0) + 1
+        overlapMap.set(pairKey, streak)
+        if (streak >= 2) {
+          const mid: [number, number, number] = [(a.at[0] + b.at[0]) * 0.5, (a.at[1] + b.at[1]) * 0.5, (a.at[2] + b.at[2]) * 0.5]
+          findings.push({
+            subtype: 'overlap',
+            severity: 'medium',
+            summary: `Pedestrians #${a.seed} & #${b.seed} overlapping (${(d / 10).toFixed(2)} m apart)`,
+            at: mid,
+            detail: { subtype: 'overlap', aSeed: a.seed, bSeed: b.seed, distCells: r2(d), streak },
+            cooldownKey: `ped_glitch:overlap:${pairKey}`,
+          })
+        }
+      }
+    }
+  }
+  for (const k of overlapMap.keys()) if (!activePairs.has(k)) overlapMap.delete(k)
+
+  return findings
+}
+
+/** Shared singleton console.error interceptor so multiple createRecorder() calls never stack wrappers. */
+const consoleErrorListeners = new Set<(message: string, isWebGpu: boolean, stack?: string) => void>()
+let consoleErrorHooked = false
+let inConsoleError = false
+
+/** Formats a `console.error` argument into text, preserving Error stack frames (#392). */
+export function formatConsoleArg(arg: unknown): string {
+  if (typeof arg === 'string') return arg
+  if (arg instanceof Error) {
+    const head = arg.message || arg.name
+    if (arg.stack) {
+      const stack = arg.stack.trim()
+      return stack.includes(head) ? stack : `${head}\n${stack}`
+    }
+    return head
+  }
+  if (arg === null || arg === undefined) return String(arg)
+  if (typeof arg === 'object') {
+    try { return JSON.stringify(arg).slice(0, 200) } catch { return String(arg) }
+  }
+  return String(arg)
+}
+
+function ensureConsoleErrorHook(): void {
+  if (consoleErrorHooked || typeof console === 'undefined' || typeof console.error !== 'function') return
+  consoleErrorHooked = true
+  const orig = console.error.bind(console)
+  console.error = (...args: unknown[]) => {
+    orig(...args)
+    if (inConsoleError || consoleErrorListeners.size === 0) return
+    inConsoleError = true
+    try {
+      let stack: string | undefined
+      for (const a of args) {
+        if (a instanceof Error && a.stack) { stack = a.stack.slice(0, 2400); break }
+      }
+      const msg = args.map(formatConsoleArg).join(' ').slice(0, 500)
+      if (msg) {
+        const isWebGpu = /webgpu|gpuvalidation|wgsl|device was lost|gpubuffer|gputexture|gpudevice/i.test(msg)
+        for (const fn of consoleErrorListeners) {
+          try { fn(msg, isWebGpu, stack) } catch { /* never break caller */ }
+        }
+      }
+    } finally {
+      inConsoleError = false
+    }
+  }
+}
 
 /** Exact 2D Separating Axis Theorem penetration depth between two oriented rectangles (in cells). Positive means overlapping. */
 export function obbPenetration(
@@ -281,6 +832,16 @@ export function cellToGeo(cell: readonly [number, number, number], bay = BAY_ON,
   return out
 }
 
+/** Structured worker failure detail passed through `mended()` into `worker_lost` anomalies (#392). */
+export interface WorkerFailureInfo {
+  cause: string
+  message: string
+  stack?: string
+  level?: number
+  sx?: number
+  sz?: number
+}
+
 export interface RecorderDeps {
   build: string
   localRealm: string | null
@@ -297,44 +858,128 @@ export interface RecorderDeps {
   alive: Living
   street: () => Street | null
   worldStats: () => { wanted: number; stale: number; ready: number; poolUsed: number; poolWords: number; full: number; crashed: number }
-  mended: () => { movers: number; makers: number }
+  mended: () => {
+    movers: number
+    makers: number
+    shadows?: number
+    smoothers?: number
+    makerFailure?: WorkerFailureInfo | null
+    moverFailure?: WorkerFailureInfo | null
+    shadowReason?: string
+    smootherReason?: string
+  }
   tileFails: () => number
-  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean }
+  /** Optional last tile fetch/ingest failure reason for `tile_load_failure` detail (#392). */
+  tileLastError?: () => string
+  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
   clock: () => number
   groundAt: (x: number, z: number) => number
+  tunnelY?: (x: number, z: number) => number
   topAt: (x: number, z: number) => number
   worldKind: (x: number, y: number, z: number) => number
   whereLabel: () => string
   diagnostics?: () => NonNullable<SessionTrace['diagnostics']>
+  /** Optional pedestrian snapshot hook (defaults to passive observation of `engine.folk.from`). */
+  pedestrians?: () => readonly PedestrianSnap[]
+  /** Optional memory reader hook (defaults to Chromium `performance.memory`). */
+  memory?: () => MemorySample | null
+  /** Optional HUD layout reader hook (defaults to throttled DOM query of visible HUD elements). */
+  hudLayout?: () => { items: HudRect[]; viewport: [number, number]; safe: SafeInsets } | null
+  /** Live UI, counts, WASM memory and GPU ledger hook for the crash black-box heartbeat (#255). */
+  crashState?: () => {
+    settingsOpen: boolean
+    feedbackOpen: boolean
+    debris: number
+    smokeGrids: number
+    smokeCells: number
+    pageWasm: number
+    moverWasm: number
+    makerWasm: number[]
+    gpu?: {
+      bufferBytes: number
+      textureBytes: number
+      totalBytes: number
+      buffers: number
+      textures: number
+      peakBytes: number
+    } | null
+  }
+  /** Optional callback invoked when the previous session ended uncleanly (for a warm player notice). */
+  onUncleanExit?: (info: { breadcrumb: CrashBreadcrumb; reported: boolean }) => void
+  /** Override crash-box storage (defaults to `localStorage` when `crashState` or `crashBlackbox` is set; `null` disables). */
+  storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null
+  /** Explicitly enable or disable localStorage crash black-box persistence (auto-enabled when `crashState` or `storage` is provided). */
+  crashBlackbox?: boolean
+  /** Override crash heartbeat cadence in ms (defaults to 2000 ms). */
+  heartbeatMs?: number
+  /** Combined WASM + GPU memory budget in bytes for Safari/iPhone `memory_pressure` checks when `performance.memory` is absent (#395). */
+  memoryBudgetBytes?: number
+  /** Optional Web Locks adapter for live-tab detection (defaults to `navigator.locks` when available; `null` disables, #395). */
+  locks?: {
+    query(): Promise<{ held?: readonly { name?: string }[] }>
+    request?(name: string, callback: () => Promise<void>): Promise<void>
+  } | null
   endpointBase: string | null
 }
 
 export interface Recorder {
   readonly sessionId: string
+  /** Base URL for telemetry & feedback endpoints (`''` for same-origin, `null` when disabled/offline). */
+  readonly endpointBase: string | null
   readonly anomalies: readonly Anomaly[]
   readonly events: readonly TraceEvent[]
   readonly keyframes: readonly Keyframe[]
   readonly edits: readonly ReplayEdit[]
+  /** Session-level tags persisted on snapshots and flushes (e.g. `fault-injection`). */
+  readonly tags: readonly string[]
+  /** Breadcrumb recovered from a prior session that ended without a clean exit (#255), or null. */
+  readonly recoveredCrash: CrashBreadcrumb | null
+  /** Most recently persisted heartbeat breadcrumb for this session, or null. */
+  readonly crashBreadcrumb: CrashBreadcrumb | null
+  /** Number of heartbeat breadcrumbs written to storage during this session. */
+  readonly heartbeats: number
   enabled: boolean
+  /** Adds a session-level tag (such as `fault-injection`) carried into snapshots and inbox flushes. */
+  tag(name: string): void
   /** Called once per animation frame in main.ts. */
   frame(dt: number, gapMs: number, now: number): void
   /** Called immediately after `device.queue.submit()` inside main.ts's frame loop so canvas captures are never blank. */
   onPresented(canvas: HTMLCanvasElement): void
   /** Records a discrete gameplay/system event into the rolling log. */
   event(kind: string, data?: Record<string, unknown>): void
+  /** Records a caught runtime/frame error with its stack into the trace as a critical `runtime_error` anomaly (#392). */
+  error(err: unknown, source?: string): void
+  /** Records WebGPU device loss as a critical `gpu_fault` anomaly, persists `lost` on the breadcrumb, and flushes (#392). */
+  deviceLost(info: { reason: string; message?: string }): void
   /** Records a replayable world edit/action (blast, cut, ignite, shoot, place, set, reset). */
   edit(edit: Omit<ReplayEdit, 't'>): void
+  /** Counts a world edit that `replayEdit` cannot reconstruct (`lay`, `carveCells`, `echo`, #393). */
+  noteUnreplayableEdit(kind: string): void
   /** Records a structured checkpoint/annotation (used by automated & AI playtesters). */
   mark(name: string, data?: Record<string, unknown>): void
+  /** Resets jump/teleport baselines (for physics_explosion) on deliberate moves (place, summon, mount, teleport, district jump). */
+  noteTeleport(info?: { thingId?: number; target?: readonly [number, number, number] | null; reason?: string }): void
+  /**
+   * Begins a harness-declared stall-suppression window (e.g. screenshot capture). Players never call this.
+   * Returns a numeric token for `endHold(id)`; auto-expires after `maxMs` (default 15 s) so an aborted
+   * script can never permanently mute stall detection.
+   */
+  beginHold(reason?: string, maxMs?: number): number
+  /** Ends a hold started with `beginHold(id)` (or clears all active holds when `id` is omitted). */
+  endHold(id?: number): void
+  /** Convenience timed hold for `ms` milliseconds (clamped to `[0, 60_000]`). */
+  hold(ms: number, reason?: string): void
   /** Captures only the WebGPU `<canvas>` on the next presented frame as a WebP/PNG data URL (never captures HTML DOM). */
   captureCanvas(maxWidth?: number): Promise<string | null>
   /** Raycasts from the current view (or normalized viewport pin [u, v] in 0..1) and resolves material + geo + nearest vehicle. */
   pickAt(pin?: readonly [number, number] | null): Promise<PickInfo | null>
   /** Builds a self-contained SessionTrace snapshot of the current rolling black box. */
-  snapshot(options?: { reason?: string; pick?: boolean; pin?: readonly [number, number] | null; voxelBox?: boolean }): Promise<SessionTrace>
+  snapshot(options?: { reason?: string; pick?: boolean; pin?: readonly [number, number] | null; voxelBox?: boolean; tags?: readonly string[] }): Promise<SessionTrace>
   /** Captures a full FeedbackPayload (canvas screenshot + pick + frozen 30 s black-box trace) and optionally POSTs it to `/api/feedback`. */
   report(message: string, options?: { category?: string; pin?: readonly [number, number] | null; screenshot?: boolean; submit?: boolean; endpoint?: string }): Promise<{ payload: FeedbackPayload; sent: boolean; id?: string; error?: string }>
+  /** Submits an already-captured FeedbackPayload through the recorder's configured endpoint and logs the `feedback` event (#394). */
+  submitFeedback(payload: FeedbackPayload, endpoint?: string): Promise<{ sent: boolean; id?: string; error?: string }>
   /** Flushes the current session summary & trace to `/api/session`. */
   flush(reason?: string, beacon?: boolean): Promise<boolean>
   /** Concise health summary for playtests and dashboards. */
@@ -345,6 +990,21 @@ export interface Recorder {
 
 const KEYFRAME_MS = 200 // 5 Hz
 const FAST_WATCH_MS = 100 // 10 Hz fast vehicle overlap / tunneling / solid check
+const PED_WATCH_MS = 1000 // 1 Hz passive pedestrian glitch check
+const HUD_WATCH_MS = 2000 // 0.5 Hz passive HUD overlap & safe-area check
+const MEM_WATCH_MS = 5000 // 0.2 Hz passive JS heap growth / pressure check
+export const CRASH_STORAGE_KEY = 'vw.crashbox.v1'
+export const CRASH_HEARTBEAT_MS = 2000 // 0.5 Hz crash black-box heartbeat (#255)
+export const CRASH_EVENTS_MAX = 20
+export const CRASH_MAX_AGE_MS = 24 * 3600_000
+const CRASH_MAX_BYTES = 8192
+const IMMEDIATE_CRASH_EVENTS = new Set(['settings_opened', 'graphics_changed', 'device_lost', 'error', 'unhandledrejection'])
+const PROMPT_CRASH_EVENTS = new Set(['blast', 'crash', 'scale_changed', 'gpu_fault', 'worker_lost', 'settings_closed', 'reset'])
+const NOTABLE_CRASH_EVENTS = new Set([
+  'blast', 'crash', 'settings_opened', 'settings_closed', 'graphics_changed', 'scale_changed',
+  'device_lost', 'gpu_fault', 'worker_lost', 'error', 'unhandledrejection', 'mount', 'dismount',
+  'reset', 'feedback', 'summon', 'visibility', 'memory_pressure', 'map_opened',
+])
 const KEYFRAMES_MAX = 150 // 30 seconds at 5 Hz
 const EVENTS_MAX = 300
 const EDITS_MAX = 100
@@ -352,18 +1012,56 @@ const ANOMALIES_MAX = 120
 const GAPS_MAX = 600
 const STUCK_SECONDS = 2.5
 const STUCK_CELLS = 3.5 // 0.35 m
+
+/** Where someone holding a move began to go nowhere, and for how long (seconds of the world's own time). */
+export type StuckClock = { origin: [number, number] | null; elapsed: number }
+
+/**
+ * One look at someone holding a move (#304, cluster c8e58faf9b): `seconds` is how much of the world's time went by
+ * since the last look, not the wall's. The world steps at most 0.1 s a frame (main.ts `fallOn`, steer.ts
+ * `stepFrameClock`), so at 2 fps a car pressed for 3 s of the wall's time has been pressed for 0.6 s of its own, and
+ * told back for 1.1 s it has backed for 0.2 s: too soon to call stuck. Says how long, and how far (cells), when it has
+ * gone nowhere for `STUCK_SECONDS`, and starts again; else null.
+ */
+export function stuckFor(s: StuckClock, at: [number, number], seconds: number): { seconds: number; moved: number } | null {
+  if (!s.origin) { s.origin = at; s.elapsed = 0; return null }
+  const moved = Math.hypot(at[0] - s.origin[0], at[1] - s.origin[1])
+  if (moved >= STUCK_CELLS) { s.origin = at; s.elapsed = 0; return null }
+  s.elapsed += seconds
+  if (s.elapsed < STUCK_SECONDS) return null
+  const was = s.elapsed
+  s.origin = at
+  s.elapsed = 0
+  return { seconds: was, moved }
+}
+const INPUT_LOCKUP_FLY_S = 2.0
+const INPUT_LOCKUP_PLAY_S = 3.0
+const STUCK_THUMB_S = 10.0
+const BLUR_HELD_S = 2.0
 const OVERLAP_MIN_CELLS = 4.0 // 40 cm overlap threshold
 const OVERLAP_DEEP_CELLS = 8.0 // 80 cm instant overlap / high-speed tunneling threshold
 const STALL_MS = 150
+const HUD_CONTROL_SELECTOR = [
+  '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice',
+  '#realm .cue.on', '#realm .act :is(.use, .up, .down, .walks, .toolkey)', '#realm .held',
+  '#realm .fold', '#realm .sky', '#realm .egg-line', '#realm .lobbies',
+  '[data-panel="summon"] button', '[data-panel="wand-take"] button',
+  '[data-panel="living"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',
+  '[data-panel="radio-yt"]',
+].join(', ')
+
+const DELIBERATE_MOVE_EVENTS = new Set(['summon', 'mount', 'dismount', 'teleport', 'visit', 'district', 'district_jump', 'reset'])
+const wrappedAliveListeners = new WeakMap<object, Set<(info: { thingId?: number; target?: readonly [number, number, number] | null; reason: string }) => void>>()
 
 export function createRecorder(deps: RecorderDeps): Recorder {
   const sessionId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
-  const startedAt = new Date().toISOString()
+  const startedEpochMs = Date.now()
+  const startedAt = new Date(startedEpochMs).toISOString()
   const startedMs = performance.now()
 
   let enabled = true
   let releaseSha: string | null = null
-  void deps.release().then((r) => { releaseSha = r }, () => {})
+  const releaseReady = Promise.resolve(deps.release()).then((r) => { releaseSha = r }, () => {})
 
   const keyframes: Keyframe[] = []
   const events: TraceEvent[] = []
@@ -371,6 +1069,68 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const anomalies: Anomaly[] = []
   const gaps: number[] = []
   const cooldowns = new Map<string, number>()
+  const tags = new Set<string>()
+  let anomalySeq = 0
+  if (typeof location !== 'undefined') {
+    try {
+      const qs = new URLSearchParams(location.search)
+      if (qs.get('fault-injection') === '1' || qs.get('faultInjection') === '1') tags.add('fault-injection')
+    } catch { /* ignore invalid location.search */ }
+  }
+
+  // Crash black-box ring & persistence (#255)
+  const crashBoxEnabled = deps.crashBlackbox !== false && (deps.crashBlackbox === true || deps.crashState !== undefined || deps.storage !== undefined)
+  const crashStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null = (() => {
+    if (!crashBoxEnabled) return null
+    if (deps.storage !== undefined) return deps.storage
+    try { return typeof localStorage !== 'undefined' ? localStorage : null } catch { return null }
+  })()
+  const heartbeatIntervalMs = Math.max(100, Number.isFinite(deps.heartbeatMs) ? deps.heartbeatMs! : CRASH_HEARTBEAT_MS)
+  const crashEvents: CrashEvent[] = []
+  let recoveredCrash: CrashBreadcrumb | null = null
+  let recoveredCrashAnomaly: Anomaly | null = null
+  let firstCriticalAnomaly: Anomaly | null = null
+  let totalAnomalyCount = 0
+  const lifetimeByKind: Record<string, number> = {}
+  const unreplayableEdits: Record<string, number> = {}
+  let lifetimeCriticalCount = 0
+  let lifetimeHighCount = 0
+  let lastCrashBreadcrumb: CrashBreadcrumb | null = null
+  let heartbeatSeq = 0
+  let lastHeartbeatMs = -Infinity
+  let lastHeartbeatWriteMs = -Infinity
+  let pageClosed = false
+  let pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
+  let deviceLostInfo: { reason: string; message?: string } | null = null
+  let lockGen = 0
+  let lockActive = false
+  let releaseTabLock: (() => void) | null = null
+  const tabLockName = `vw.tab.${sessionId}`
+  const tabLocks: NonNullable<RecorderDeps['locks']> | null = deps.locks !== undefined
+    ? deps.locks
+    : (typeof navigator !== 'undefined' ? ((navigator as Navigator & { locks?: RecorderDeps['locks'] }).locks ?? null) : null)
+  const acquireTabLock = () => {
+    if (!crashStorage || !tabLocks?.request || lockActive) return
+    const gen = ++lockGen
+    lockActive = true
+    try {
+      void tabLocks.request(tabLockName, () => (gen !== lockGen
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+          if (gen !== lockGen) { resolve(); return }
+          releaseTabLock = resolve
+        }))).finally(() => { if (gen === lockGen) lockActive = false })
+    } catch {
+      if (gen === lockGen) lockActive = false
+    }
+  }
+  const dropTabLock = () => {
+    lockGen++
+    lockActive = false
+    releaseTabLock?.()
+    releaseTabLock = null
+  }
+  let lastNearbyCarsCount = 0
 
   // Counters & state trackers
   let frames = 0
@@ -388,6 +1148,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let seenGpuFaults = 0
   let seenMoversLost = 0
   let seenMakersLost = 0
+  let seenShadowsLost = 0
+  let seenSmoothersLost = 0
   let seenTileFails = 0
   let seenPoolFull = 0
   const seenStruck = new WeakSet<object>()
@@ -395,55 +1157,141 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let lastKeyMs = -Infinity
   let lastFastMs = -Infinity
   let lastWatchMs = -Infinity
+  let lastHudMs = -Infinity
+  let lastPedMs = -Infinity
+  let lastMemMs = -Infinity
   let hiddenUntil = 0
 
-  // Stuck / solid / overlap / flip / explosion persistence trackers
-  let stuckOrigin: [number, number] | null = null
-  let stuckElapsed = 0
+  // Harness-declared stall-suppression windows (never called during live play).
+  let nextHoldId = 1
+  const activeHolds = new Map<number, { reason: string; expiresAt: number }>()
+  let holdUntil = 0
+  let holdSpanned = false
+  let lastHoldEndedAt = -Infinity
+
+  const isHeld = (tNow: number): boolean => {
+    for (const [id, h] of activeHolds) {
+      if (tNow >= h.expiresAt) {
+        activeHolds.delete(id)
+        if (h.expiresAt > lastHoldEndedAt) lastHoldEndedAt = h.expiresAt
+      }
+    }
+    if (activeHolds.size > 0) return true
+    if (tNow < holdUntil) return true
+    if (holdUntil > 0 && holdUntil > lastHoldEndedAt) lastHoldEndedAt = holdUntil
+    return false
+  }
+
+  // Stuck / solid / overlap / flip / explosion / input-lockup / ped / memory persistence trackers
+  const stuck: StuckClock = { origin: null, elapsed: 0 }
+  // The world's own time since the last watch: the frames' steps, each at most 0.1 s, as the world steps (#304).
+  let worldSinceWatch = 0
   let solidElapsed = 0
   let flippedElapsed = 0
   let lastRidePos: { id: number; at: [number, number, number] } | null = null
+  let clockNow = 0
+  const pendingPlaces = new Map<number, { target: [number, number, number] | null; expiresAt: number }>()
+  let untargetedTeleportUntil = -Infinity
   const overlapStreak = new Map<string, number>()
+
+  const noteTeleport = (info?: { thingId?: number; target?: readonly [number, number, number] | null; reason?: string }) => {
+    const tNow = clockNow > 0 ? clockNow : performance.now()
+    const rid = deps.alive.riding?.id
+    const targetId = info?.thingId ?? rid
+    if (info?.thingId === undefined || info.thingId === rid || !rid) {
+      lastRidePos = null
+      flippedElapsed = 0
+      stuck.origin = null
+      stuck.elapsed = 0
+      solidElapsed = 0
+      lastDistAt = null
+    }
+    const target: [number, number, number] | null =
+      info?.target && info.target.length >= 3 && info.target.every(Number.isFinite)
+        ? [info.target[0], info.target[1], info.target[2]]
+        : null
+    if (targetId) {
+      pendingPlaces.set(targetId, { target, expiresAt: tNow + 1500 })
+    } else {
+      untargetedTeleportUntil = Math.max(untargetedTeleportUntil, tNow + 1500)
+    }
+  }
+
+  // Passively observe deliberate `alive.place()` and `alive.mount()` calls without mutating living.ts.
+  if (deps.alive && typeof deps.alive === 'object') {
+    let listeners = wrappedAliveListeners.get(deps.alive)
+    if (!listeners) {
+      listeners = new Set()
+      wrappedAliveListeners.set(deps.alive, listeners)
+      const aliveObj = deps.alive as unknown as {
+        place?: (thing: { id: number }, at: readonly [number, number, number], rot: readonly [number, number, number, number]) => void
+        mount?: (thing: { id: number } | null) => void
+      }
+      if (typeof aliveObj.place === 'function') {
+        const origPlace = aliveObj.place
+        aliveObj.place = function (thing, at, rot) {
+          for (const fn of listeners!) fn({ thingId: thing?.id, target: at, reason: 'place' })
+          return origPlace.call(this, thing, at, rot)
+        }
+      }
+      if (typeof aliveObj.mount === 'function') {
+        const origMount = aliveObj.mount
+        aliveObj.mount = function (thing) {
+          for (const fn of listeners!) fn({ thingId: thing?.id, target: null, reason: 'mount' })
+          return origMount.call(this, thing)
+        }
+      }
+    }
+    listeners.add((info) => noteTeleport(info))
+  }
+
+  let inputLockupPose: [number, number, number] | null = null
+  let inputLockupElapsed = 0
+  let stuckThumbAt: [number, number] | null = null
+  let stuckThumbElapsed = 0
+  let blurHeldElapsed = 0
+
+  const pedTrack = new Map<number, PedTrackEntry>()
+  const pedOverlapStreak = new Map<string, number>()
+  let lastPedCheckCenter: [number, number, number] | null = null
+  const latestFolk: (readonly PedestrianSnap[] | null)[] = []
+  const wrappedFolk = new WeakSet<(...args: unknown[]) => unknown>()
+
+  const heapSamples: { t: number; usedMb: number; limitMb: number; resets: number }[] = []
+  const resetHeaps: number[] = []
+  const nativeSamples: { t: number; usedMb: number; budgetMb: number; resets: number }[] = []
+  const resetNative: number[] = []
+  let resetCount = 0
+
+  let cachedSafeInsets: SafeInsets | null = null
+  let safeProbeEl: HTMLDivElement | null = null
 
   // Pending one-shot canvas capture callbacks resolved synchronously inside `onPresented()`
   const pendingShots: { maxWidth: number; resolve: (dataUrl: string | null) => void; timer: ReturnType<typeof setTimeout> }[] = []
 
   const nowT = () => Math.round(performance.now() - startedMs)
 
-  const pushEvent = (kind: string, data?: Record<string, unknown>) => {
-    if (!enabled) return
-    events.push(data ? { t: nowT(), kind, data } : { t: nowT(), kind })
-    if (events.length > EVENTS_MAX) events.shift()
+  const compactCrashData = (data?: Record<string, unknown>): Record<string, unknown> | undefined => {
+    if (!data) return undefined
+    const out: Record<string, unknown> = {}
+    let count = 0
+    for (const [k, v] of Object.entries(data)) {
+      if (v === undefined) continue
+      if (typeof v === 'string') out[k] = v.slice(0, k === 'stack' ? 360 : 180)
+      else if (typeof v === 'number') out[k] = Number.isFinite(v) ? r2(v) : null
+      else if (typeof v === 'boolean' || v === null) out[k] = v
+      else if (Array.isArray(v) && v.length <= 4 && v.every((x) => typeof x === 'number' && Number.isFinite(x))) out[k] = v.map(r1)
+      else continue
+      if (++count >= 6) break
+    }
+    return count > 0 ? out : undefined
   }
 
-  const pushAnomaly = (
-    kind: AnomalyKind,
-    severity: Severity,
-    summary: string,
-    detail: Record<string, unknown>,
-    whereCell?: readonly [number, number, number],
-    cooldownKey: string = kind,
-    cooldownMs = 4000,
-  ) => {
-    if (!enabled) return
-    const t = nowT()
-    const prev = cooldowns.get(cooldownKey)
-    if (prev !== undefined && t - prev < cooldownMs) return
-    cooldowns.set(cooldownKey, t)
-    const street = deps.whereLabel() || undefined
-    const a: Anomaly = {
-      id: `a-${anomalies.length + 1}-${t.toString(36)}`,
-      t,
-      at: new Date().toISOString(),
-      kind,
-      severity,
-      summary,
-      ...(whereCell ? { where: cellToGeo(whereCell, deps.bay, street) } : {}),
-      detail,
-    }
-    anomalies.push(a)
-    if (anomalies.length > ANOMALIES_MAX) anomalies.shift()
-    pushEvent('anomaly', { kind, severity, summary })
+  const readMemorySample = (): MemorySample | null => {
+    if (deps.memory) return deps.memory()
+    const mem = (performance as Performance & { memory?: MemorySample }).memory
+    if (!mem || !Number.isFinite(mem.usedJSHeapSize) || !Number.isFinite(mem.jsHeapSizeLimit)) return null
+    return { usedJSHeapSize: mem.usedJSHeapSize, totalJSHeapSize: mem.totalJSHeapSize, jsHeapSizeLimit: mem.jsHeapSizeLimit }
   }
 
   const playerCell = (): [number, number, number] => {
@@ -454,6 +1302,176 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     return [deps.pose.x * 10, deps.pose.y * 10, deps.pose.z * 10]
   }
 
+  const buildBreadcrumb = (clean: boolean): CrashBreadcrumb => {
+    const p = deps.perf()
+    const s = deps.settings()
+    const cs = deps.crashState?.()
+    const mem = readMemorySample()
+    const c = playerCell()
+    const riding = deps.alive.riding
+    const mode: 'flying' | 'foot' | 'riding' = riding ? 'riding' : deps.me.on ? 'foot' : 'flying'
+    const pageWasm = cs?.pageWasm ?? 0
+    const moverWasm = cs?.moverWasm ?? 0
+    const makerWasm = cs?.makerWasm ? cs.makerWasm.slice(0, 16) : []
+    let totalWasm = pageWasm + moverWasm
+    for (let i = 0; i < makerWasm.length; i++) totalWasm += makerWasm[i]
+    const g = cs?.gpu
+    const memory: CrashMemory = {
+      pageWasm,
+      moverWasm,
+      makerWasm,
+      totalWasm,
+      ...(mem ? { jsHeap: { used: mem.usedJSHeapSize, total: mem.totalJSHeapSize, limit: mem.jsHeapSizeLimit } } : {}),
+      ...(g ? { gpu: { bufBytes: g.bufferBytes, texBytes: g.textureBytes, totalBytes: g.totalBytes, bufs: g.buffers, texs: g.textures, peakBytes: g.peakBytes } } : {}),
+    }
+    const nowEpoch = Date.now()
+    const cell: [number, number, number] = [
+      Number.isFinite(c[0]) ? Math.round(c[0]) : 0,
+      Number.isFinite(c[1]) ? Math.round(c[1]) : 0,
+      Number.isFinite(c[2]) ? Math.round(c[2]) : 0,
+    ]
+    return {
+      v: 1,
+      sessionId,
+      release: releaseSha,
+      startedAt: startedEpochMs,
+      at: nowEpoch,
+      uptimeS: r1((performance.now() - startedMs) / 1000),
+      seq: heartbeatSeq,
+      clean: deviceLostInfo ? false : clean,
+      ...(pageHidden && !clean ? { hidden: true } : {}),
+      ...(deviceLostInfo ? { lost: deviceLostInfo } : {}),
+      mode,
+      pos: [r1(cell[0] / 10), r1(cell[1] / 10), r1(cell[2] / 10)],
+      cell,
+      street: (deps.whereLabel() || '').slice(0, 80),
+      ui: {
+        settings: Boolean(cs?.settingsOpen),
+        map: Boolean(p.mapOpen),
+        feedback: Boolean(cs?.feedbackOpen),
+        top: deps.input.top,
+      },
+      perf: {
+        frameMs: r1(p.frameMs),
+        gpuMs: r1(p.gpuMs),
+        scale: r2(p.scale),
+        graphics: s.graphics,
+      },
+      counts: {
+        bodies: p.bodies,
+        debris: cs?.debris ?? 0,
+        loose: p.loose,
+        fires: p.burning,
+        smokeGrids: cs?.smokeGrids ?? 0,
+        smokeCells: cs?.smokeCells ?? 0,
+        cars: lastNearbyCarsCount,
+        blasts,
+      },
+      memory,
+      events: crashEvents.slice(-CRASH_EVENTS_MAX),
+    }
+  }
+
+  const writeBreadcrumb = (clean: boolean) => {
+    if (!crashStorage) return
+    if (pageClosed && !clean && !deviceLostInfo) return
+    if (!clean) heartbeatSeq++
+    try {
+      const crumb = buildBreadcrumb(clean)
+      let raw = JSON.stringify(crumb)
+      while (raw.length > CRASH_MAX_BYTES && crumb.events.length > 1) {
+        crumb.events.shift()
+        raw = JSON.stringify(crumb)
+      }
+      crashStorage.setItem(CRASH_STORAGE_KEY, raw)
+      lastCrashBreadcrumb = crumb
+      lastHeartbeatWriteMs = performance.now()
+    } catch {
+      /* storage unavailable, private mode, or quota exceeded */
+    }
+  }
+
+  const readPreviousBreadcrumb = (): { crumb: CrashBreadcrumb; ageMs: number } | null => {
+    if (!crashStorage) return null
+    try {
+      const raw = crashStorage.getItem(CRASH_STORAGE_KEY)
+      if (!raw || raw.length > 64_000) return null
+      const parsed = JSON.parse(raw) as Partial<CrashBreadcrumb> | null
+      if (!parsed || parsed.v !== 1 || typeof parsed.sessionId !== 'string' || parsed.sessionId === sessionId) return null
+      if (parsed.clean !== false) return null
+      if (typeof parsed.at !== 'number' || !Number.isFinite(parsed.at)) return null
+      const ageMs = Date.now() - parsed.at
+      if (ageMs < -60_000 || ageMs > CRASH_MAX_AGE_MS) return null
+      return { crumb: parsed as CrashBreadcrumb, ageMs: Math.max(0, Math.round(ageMs)) }
+    } catch {
+      return null
+    }
+  }
+
+  const pushCrashEvent = (kind: string, data?: Record<string, unknown>) => {
+    if (!enabled) return
+    const compact = compactCrashData(data)
+    crashEvents.push(compact ? { t: nowT(), kind, data: compact } : { t: nowT(), kind })
+    if (crashEvents.length > CRASH_EVENTS_MAX) crashEvents.shift()
+    if (!crashStorage || pageClosed || pageHidden) return
+    if (IMMEDIATE_CRASH_EVENTS.has(kind)) {
+      writeBreadcrumb(false)
+    } else if (PROMPT_CRASH_EVENTS.has(kind) && performance.now() - lastHeartbeatWriteMs >= 250) {
+      writeBreadcrumb(false)
+    }
+  }
+
+  const pushEvent = (kind: string, data?: Record<string, unknown>) => {
+    if (!enabled) return
+    events.push(data ? { t: nowT(), kind, data } : { t: nowT(), kind })
+    if (events.length > EVENTS_MAX) events.shift()
+    if (NOTABLE_CRASH_EVENTS.has(kind)) pushCrashEvent(kind, data)
+  }
+
+  const pushAnomaly = (
+    kind: AnomalyKind,
+    severity: Severity,
+    summary: string,
+    detail: Record<string, unknown>,
+    whereCell?: readonly [number, number, number],
+    cooldownKey: string = kind,
+    cooldownMs = 4000,
+  ): boolean => {
+    if (!enabled) return false
+    const t = nowT()
+    const prev = cooldowns.get(cooldownKey)
+    if (prev !== undefined && t - prev < cooldownMs) return false
+    cooldowns.set(cooldownKey, t)
+    const street = deps.whereLabel() || undefined
+    const a: Anomaly = {
+      id: `a-${++anomalySeq}-${t.toString(36)}`,
+      t,
+      at: new Date().toISOString(),
+      kind,
+      severity,
+      summary,
+      ...(whereCell ? { where: cellToGeo(whereCell, deps.bay, street) } : {}),
+      detail,
+    }
+    totalAnomalyCount++
+    lifetimeByKind[kind] = (lifetimeByKind[kind] ?? 0) + 1
+    if (severity === 'critical') {
+      lifetimeCriticalCount++
+      if (!firstCriticalAnomaly) firstCriticalAnomaly = a
+    } else if (severity === 'high') {
+      lifetimeHighCount++
+    }
+    anomalies.push(a)
+    if (anomalies.length > ANOMALIES_MAX) {
+      // Never evict the first critical anomaly or recovered crash from the ring (#395).
+      const dropIdx = anomalies.findIndex((item) => item !== firstCriticalAnomaly && item !== recoveredCrashAnomaly)
+      anomalies.splice(dropIdx >= 0 ? dropIdx : 0, 1)
+    }
+    pushEvent('anomaly', { kind, severity, summary })
+    if (kind === 'memory_pressure') pushCrashEvent('memory_pressure', { reason: detail.reason, usedMb: detail.usedMb })
+    return true
+  }
+
   const sampleVoxelAround = (center: readonly [number, number, number]) => {
     const cx = Math.floor(center[0]), cy = Math.floor(center[1]), cz = Math.floor(center[2])
     let solid = 0, below = 0, above = 0, ahead = 0
@@ -461,31 +1479,31 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       for (let dz = -6; dz <= 6; dz += 3) {
         for (let dx = -6; dx <= 6; dx += 3) {
           const mat = deps.worldKind(cx + dx, cy + dy, cz + dz) & 15
-          if (mat !== 0 && mat !== 13) solid++
+          if (isSolidMat(mat)) solid++
         }
       }
     }
     for (let dy = 1; dy <= 10; dy++) {
       const m = deps.worldKind(cx, cy - dy, cz) & 15
-      if (m !== 0 && m !== 13) below++
+      if (isSolidMat(m)) below++
     }
     for (let dy = 14; dy <= 24; dy++) {
       const m = deps.worldKind(cx, cy + dy, cz) & 15
-      if (m !== 0 && m !== 13) above++
+      if (isSolidMat(m)) above++
     }
     const v = deps.view()
     for (let step = 4; step <= 20; step += 2) {
       const m = deps.worldKind(Math.floor(cx + v.forward[0] * step), cy + 10, Math.floor(cz + v.forward[2] * step)) & 15
-      if (m !== 0 && m !== 13) ahead++
+      if (isSolidMat(m)) ahead++
     }
     return { origin: [cx, cy, cz] as [number, number, number], solid, below, above, ahead }
   }
 
   const nearbyVehicles = (center: readonly [number, number, number], radius = 900): VehicleSnap[] => {
     const out: VehicleSnap[] = []
-    // Always include active living bodies first so player/crashed cars are never dropped by the 24-car cap.
+    // Always include active living controllable vehicles first (exclude handheld weapons/props without vehicle controls).
     for (const t of deps.alive.things) {
-      if (!t.alive) continue
+      if (!isLivingVehicle(t)) continue
       const w = deps.alive.where(t)
       if (!w || Math.hypot(w.at[0] - center[0], w.at[2] - center[2]) >= radius) continue
       const heading = Math.atan2(w.front[2], w.front[0])
@@ -494,7 +1512,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       out.push({
         id: -t.id, // negative IDs distinguish core living bodies from street.ts vehicles
         kind: 'living',
-        model: t.controls ?? 'drive',
+        model: t.controls!,
         name: t.name,
         x: r1(w.at[0]), y: r1(w.at[1]), z: r1(w.at[2]),
         heading: r3(heading),
@@ -503,36 +1521,74 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         road: '', lane: 0, s: 0, wait: '', stuck: 0, blocked: false, living: true,
       })
     }
+    let livingCount = out.length
     const st = deps.street()
     if (st) {
       const snaps = st.snapshot(center[0], center[2], radius)
+      lastNearbyCarsCount = livingCount + snaps.length
       snaps.sort((a, b) => Math.hypot(a.x - center[0], a.z - center[2]) - Math.hypot(b.x - center[0], b.z - center[2]))
       for (const s of snaps) {
         if (out.length >= 24) break
         out.push(s)
       }
+    } else {
+      lastNearbyCarsCount = livingCount
     }
     return out
   }
 
-  // Global browser error & gameplay event listeners
+  // Global browser error, console.error & gameplay event listeners
+  ensureConsoleErrorHook()
+  consoleErrorListeners.add((message, isWebGpu, stack) => {
+    if (!enabled) return
+    const firstLine = message.split('\n', 1)[0] || message
+    pushEvent('console_error', { message: message.slice(0, 300), webgpu: isWebGpu, ...(stack ? { stack: stack.slice(0, 360) } : {}) })
+    pushAnomaly(
+      'console_error',
+      isWebGpu ? 'critical' : 'high',
+      `${isWebGpu ? 'WebGPU console error' : 'Console error'}: ${firstLine.slice(0, 140)}`,
+      { message: message.slice(0, 500), webgpu: isWebGpu, ...(stack ? { stack: stack.slice(0, 2400) } : {}) },
+      playerCell(),
+      `console_error:${firstLine.replace(/\d+/g, '#').slice(0, 80)}`,
+      3000,
+    )
+  })
+
   if (typeof window !== 'undefined') {
     window.addEventListener('error', (e) => {
       const msg = e.message || String(e.error || 'script error')
       const where = e.filename ? `${e.filename}:${e.lineno}:${e.colno}` : ''
-      pushEvent('error', { message: msg.slice(0, 300), source: where.slice(0, 200) })
-      pushAnomaly('runtime_error', 'critical', `Runtime error: ${msg.slice(0, 140)}`, { message: msg.slice(0, 500), source: where, stack: String(e.error?.stack ?? '').slice(0, 800) }, playerCell(), `runtime_error:${msg.slice(0, 80)}`, 3000)
+      const stack = String(e.error?.stack ?? '')
+      pushEvent('error', { message: msg.slice(0, 300), source: where.slice(0, 200), ...(stack ? { stack: stack.slice(0, 360) } : {}) })
+      pushAnomaly('runtime_error', 'critical', `Runtime error: ${msg.slice(0, 140)}`, { message: msg.slice(0, 500), source: where, stack: stack.slice(0, 2400) }, playerCell(), `runtime_error:${msg.slice(0, 80)}`, 3000)
     })
     window.addEventListener('unhandledrejection', (e) => {
       const reason = e.reason instanceof Error ? e.reason.message : String(e.reason ?? 'unhandled rejection')
       const stack = e.reason instanceof Error ? String(e.reason.stack ?? '') : ''
-      pushEvent('unhandledrejection', { message: reason.slice(0, 300) })
-      pushAnomaly('runtime_error', 'critical', `Unhandled rejection: ${reason.slice(0, 140)}`, { message: reason.slice(0, 500), stack: stack.slice(0, 800) }, playerCell(), `rejection:${reason.slice(0, 80)}`, 3000)
+      pushEvent('unhandledrejection', { message: reason.slice(0, 300), ...(stack ? { stack: stack.slice(0, 360) } : {}) })
+      pushAnomaly('runtime_error', 'critical', `Unhandled rejection: ${reason.slice(0, 140)}`, { message: reason.slice(0, 500), stack: stack.slice(0, 2400) }, playerCell(), `rejection:${reason.slice(0, 80)}`, 3000)
     })
+    window.addEventListener('resize', () => { cachedSafeInsets = null })
+    window.addEventListener('orientationchange', () => { cachedSafeInsets = null })
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) hiddenUntil = performance.now() + 2000
-      else hiddenUntil = performance.now() + 1500
-      pushEvent('visibility', { state: document.visibilityState })
+      pedTrack.clear()
+      pedOverlapStreak.clear()
+      lastPedCheckCenter = null
+      latestFolk.fill(null)
+      if (document.hidden) {
+        hiddenUntil = performance.now() + 2000
+        pageHidden = true
+        pushEvent('visibility', { state: document.visibilityState })
+        // Keep clean=false with hidden=true so background jetsam kills still report unclean_exit (#395).
+        // Never overwrite a clean pagehide breadcrumb when visibilitychange fires after pagehide on reload/close.
+        if (!pageClosed) writeBreadcrumb(false)
+      } else {
+        hiddenUntil = performance.now() + 1500
+        pageHidden = false
+        pageClosed = false
+        pushEvent('visibility', { state: document.visibilityState })
+        writeBreadcrumb(false)
+      }
     })
     window.addEventListener('voxelwright:crash', (e) => {
       crashes++
@@ -545,39 +1601,137 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       pushEvent('nearmiss', detail ?? {})
     })
     window.addEventListener('pagehide', () => {
+      pageClosed = true
+      dropTabLock()
+      writeBreadcrumb(true)
       if (enabled && deps.endpointBase !== null && frames - lastFlushedFrames >= 30 && (frames > 60 || anomalies.length > 0)) {
         void self.flush('pagehide', true)
       }
     })
+    window.addEventListener('pageshow', () => {
+      if (pageClosed) {
+        pageClosed = false
+        pageHidden = typeof document !== 'undefined' && Boolean(document.hidden)
+        acquireTabLock()
+        if (!pageHidden) writeBreadcrumb(false)
+      }
+    })
   }
 
-  const checkAnomalies = (dt: number, now: number, cars: VehicleSnap[]) => {
+  const checkAnomalies = (dt: number, now: number, cars: VehicleSnap[], worldDt = dt) => {
     const p = deps.perf()
     const stats = deps.worldStats()
     const mend = deps.mended()
     const center = playerCell()
 
-    // 1. GPU faults
+    // 0. Bodies asleep with nothing under them (#370): the core counts them where each sleeper is against what is
+    // under it (`Bodies::asleep_unsupported`). Nothing sleeps without support, so any at all is a fault.
+    // (Those it could not judge, `unjudged`, are told with it and are no fault: on a joint that may or may not be at
+    // rest, or over a tile whose fine pack was let go.)
+    const adrift = p.asleepUnsupported
+    if (adrift && adrift.count > 0) {
+      pushAnomaly(
+        'asleep_unsupported',
+        'high',
+        `${adrift.count} sleeping ${adrift.count === 1 ? 'body has' : 'bodies have'} nothing under ${adrift.count === 1 ? 'it' : 'them'} (first: body ${adrift.id})`,
+        { count: adrift.count, id: adrift.id, at: adrift.at.map(r1), unjudged: adrift.unjudged ?? 0 },
+        adrift.at,
+        'asleep_unsupported',
+        5000,
+      )
+    }
+
+    // 1. GPU faults (rate-limited event emission so a per-frame GPU error never floods the 300-event ring, #392)
     const gFaults = deps.gpuFaults()
     if (gFaults.length > seenGpuFaults) {
       for (let i = seenGpuFaults; i < gFaults.length; i++) {
         const msg = gFaults[i]
-        pushEvent('gpu_fault', { message: msg })
-        pushAnomaly('gpu_fault', 'critical', `WebGPU fault: ${msg.slice(0, 140)}`, { message: msg }, center, `gpu_fault:${msg.slice(0, 60)}`, 2000)
+        const normKey = msg.replace(/\s*\(x\d+\)$/, '').slice(0, 60)
+        if (pushAnomaly('gpu_fault', 'critical', `WebGPU fault: ${msg.slice(0, 140)}`, { message: msg }, center, `gpu_fault:${normKey}`, 2000)) {
+          pushEvent('gpu_fault', { message: msg })
+        }
       }
       seenGpuFaults = gFaults.length
     }
 
-    // 2. Worker crashes / restarts
+    // 2. Worker crashes / restarts (movers, sector makers, shadow movers, streetface smoothers, #392)
     if (mend.movers > seenMoversLost) {
       seenMoversLost = mend.movers
-      pushEvent('worker_lost', { which: 'mover', count: mend.movers })
-      pushAnomaly('worker_lost', 'high', `Mover physics worker crashed (${mend.movers})`, { which: 'mover', count: mend.movers }, center, 'worker_lost:mover', 2000)
+      const mf = mend.moverFailure
+      const detail: Record<string, unknown> = {
+        which: 'mover',
+        count: mend.movers,
+        ...(mf ? { cause: mf.cause, message: mf.message, ...(mf.stack ? { stack: mf.stack } : {}) } : {}),
+      }
+      pushEvent('worker_lost', { which: 'mover', count: mend.movers, ...(mf ? { cause: mf.cause, message: mf.message.slice(0, 180) } : {}) })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Mover physics worker crashed (${mend.movers}${mf?.message ? `: ${mf.message.slice(0, 100)}` : ''})`,
+        detail,
+        center,
+        'worker_lost:mover',
+        2000,
+      )
     }
     if (mend.makers > seenMakersLost) {
       seenMakersLost = mend.makers
-      pushEvent('worker_lost', { which: 'maker', count: mend.makers })
-      pushAnomaly('worker_lost', 'high', `Sector maker worker crashed (${mend.makers})`, { which: 'maker', count: mend.makers }, center, 'worker_lost:maker', 2000)
+      const f = mend.makerFailure
+      const col = f && f.level !== undefined && f.sx !== undefined && f.sz !== undefined ? ` L${f.level} (${f.sx},${f.sz})` : ''
+      const detail: Record<string, unknown> = {
+        which: 'maker',
+        count: mend.makers,
+        ...(f ? {
+          cause: f.cause,
+          message: f.message,
+          ...(f.stack ? { stack: f.stack } : {}),
+          ...(f.level !== undefined ? { level: f.level } : {}),
+          ...(f.sx !== undefined ? { sx: f.sx } : {}),
+          ...(f.sz !== undefined ? { sz: f.sz } : {}),
+        } : {}),
+      }
+      pushEvent('worker_lost', {
+        which: 'maker',
+        count: mend.makers,
+        ...(f ? { cause: f.cause, message: f.message.slice(0, 180), ...(f.level !== undefined ? { level: f.level, sx: f.sx, sz: f.sz } : {}) } : {}),
+      })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Sector maker worker crashed (${mend.makers}${f ? ` · ${f.cause}${col}: ${f.message.slice(0, 90)}` : ''})`,
+        detail,
+        center,
+        'worker_lost:maker',
+        2000,
+      )
+    }
+    if ((mend.shadows ?? 0) > seenShadowsLost) {
+      seenShadowsLost = mend.shadows!
+      const reason = mend.shadowReason?.slice(0, 300)
+      pushEvent('worker_lost', { which: 'shadow', count: seenShadowsLost, ...(reason ? { reason } : {}) })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Shadow mover worker lost (${seenShadowsLost}${reason ? `: ${reason.slice(0, 100)}` : ''})`,
+        { which: 'shadow', count: seenShadowsLost, ...(reason ? { reason } : {}) },
+        center,
+        'worker_lost:shadow',
+        2000,
+      )
+    }
+    if ((mend.smoothers ?? 0) > seenSmoothersLost) {
+      seenSmoothersLost = mend.smoothers!
+      const reason = mend.smootherReason?.slice(0, 300)
+      pushEvent('worker_lost', { which: 'smoother', count: seenSmoothersLost, ...(reason ? { reason } : {}) })
+      pushAnomaly(
+        'worker_lost',
+        'high',
+        `Streetfaces smoother worker lost (${seenSmoothersLost}${reason ? `: ${reason.slice(0, 100)}` : ''})`,
+        { which: 'smoother', count: seenSmoothersLost, ...(reason ? { reason } : {}) },
+        center,
+        'worker_lost:smoother',
+        2000,
+      )
     }
 
     // 3. GPU tree pool exhaustion
@@ -592,7 +1746,16 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (tFails > seenTileFails) {
       const delta = tFails - seenTileFails
       seenTileFails = tFails
-      pushAnomaly('tile_load_failure', 'medium', `Tile load failed (${tFails} total)`, { failed: tFails, delta }, center, 'tile_load_failure', 8000)
+      const lastError = deps.tileLastError?.() || undefined
+      pushAnomaly(
+        'tile_load_failure',
+        'medium',
+        `Tile load failed (${tFails} total${lastError ? `: ${lastError.slice(0, 100)}` : ''})`,
+        { failed: tFails, delta, ...(lastError ? { lastError } : {}) },
+        center,
+        'tile_load_failure',
+        8000,
+      )
     }
 
     // 5. NaN / non-finite state check
@@ -611,9 +1774,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (f || rw) {
       const cx = Math.round(center[0]), cz = Math.round(center[2])
       const ground = deps.groundAt(cx, cz)
+      const tunnel = deps.tunnelY?.(cx, cz) ?? -1_000_000_000
+      const inTunnel = tunnel > -1_000_000 && center[1] >= tunnel - 15
       const topMat = deps.topAt(cx, cz) & 15
-      const isWater = topMat === 13 || ground <= 2
-      if (center[1] < -500 || (!isWater && Number.isFinite(ground) && center[1] < ground - 30)) {
+      const isWater = topMat === MAT_WATER || ground <= 2
+      if (center[1] < -500 || (!isWater && !inTunnel && Number.isFinite(ground) && center[1] < ground - 30)) {
         pushAnomaly(
           'fell_under_ground',
           'critical',
@@ -631,7 +1796,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const fx = Math.floor(f.at[0]), fy = Math.floor(f.at[1]), fz = Math.floor(f.at[2])
       const chest = deps.worldKind(fx, fy + 10, fz) & 15
       const head = deps.worldKind(fx, fy + 15, fz) & 15
-      const buried = chest !== 0 && chest !== 13 && head !== 0 && head !== 13
+      const buried = isSolidMat(chest) && isSolidMat(head)
       solidElapsed = buried ? solidElapsed + dt : 0
       if (solidElapsed >= 0.6) {
         pushAnomaly(
@@ -655,45 +1820,136 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const holdingMove = MOVE_KEYS.some((k) => deps.input.held(k)) || Math.hypot(stick[0], stick[1]) > 0.4
       const handbraking = !!riding && (deps.input.held('Space') || (deps.alive.telemetry?.burnout ?? 0) > 0.1)
       if (holdingMove && !handbraking) {
-        if (!stuckOrigin) {
-          stuckOrigin = [center[0], center[2]]
-          stuckElapsed = 0
+        const went = stuckFor(stuck, [center[0], center[2]], worldDt)
+        if (went) {
+          pushAnomaly(
+            'player_stuck',
+            'high',
+            `${riding ? `Vehicle "${riding.name}"` : 'Player'} stuck for ${went.seconds.toFixed(1)} s while holding movement input`,
+            {
+              seconds: r1(went.seconds),
+              movedCells: r1(went.moved),
+              riding: !!riding,
+              vehicle: riding?.name ?? null,
+              held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
+              around: sampleVoxelAround(center),
+            },
+            center,
+            'player_stuck',
+            6000,
+          )
+        }
+      } else {
+        stuck.origin = null
+      }
+    } else {
+      stuck.origin = null
+    }
+
+    // 9. Input lockup detector (sustained movement input with exact zero pose change, stuck touch thumb, or held keys while blurred)
+    const inputTextLike = ['typing', 'feedback', 'choosing', 'connect', 'lobbies', 'saying'].includes(deps.input.top)
+    const unpausedPlay = !p.paused && !p.resting && !p.mapOpen && !p.firstStill && !inputTextLike
+    const stickNow = deps.input.stick
+    const holdingMoveAny = MOVE_KEYS.some((k) => deps.input.held(k)) || Math.hypot(stickNow[0], stickNow[1]) > 0.4
+    if (unpausedPlay) {
+      const handbrakingNow = !!riding && (deps.input.held('Space') || (deps.alive.telemetry?.burnout ?? 0) > 0.1)
+      if (holdingMoveAny && !handbrakingNow) {
+        const curPose: [number, number, number] = [deps.pose.x, deps.pose.y, deps.pose.z]
+        if (!inputLockupPose) {
+          inputLockupPose = curPose
+          inputLockupElapsed = 0
         } else {
-          const moved = Math.hypot(center[0] - stuckOrigin[0], center[2] - stuckOrigin[1])
-          if (moved >= STUCK_CELLS) {
-            stuckOrigin = [center[0], center[2]]
-            stuckElapsed = 0
+          const dPose = Math.hypot(curPose[0] - inputLockupPose[0], curPose[1] - inputLockupPose[1], curPose[2] - inputLockupPose[2])
+          if (dPose > 0.002) {
+            inputLockupPose = curPose
+            inputLockupElapsed = 0
           } else {
-            stuckElapsed += dt
-            if (stuckElapsed >= STUCK_SECONDS) {
-              pushAnomaly(
-                'player_stuck',
-                'high',
-                `${riding ? `Vehicle "${riding.name}"` : 'Player'} stuck for ${stuckElapsed.toFixed(1)} s while holding movement input`,
-                {
-                  seconds: r1(stuckElapsed),
-                  movedCells: r1(moved),
-                  riding: !!riding,
-                  vehicle: riding?.name ?? null,
-                  held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
-                  around: sampleVoxelAround(center),
-                },
-                center,
-                'player_stuck',
-                6000,
-              )
-              stuckElapsed = 0
-              stuckOrigin = [center[0], center[2]]
+            inputLockupElapsed += dt
+            const flying = !deps.me.on && !riding
+            const threshold = flying ? INPUT_LOCKUP_FLY_S : INPUT_LOCKUP_PLAY_S
+            if (inputLockupElapsed >= threshold) {
+              // In foot/riding mode, only treat as input_lockup when not physically blocked by solid voxels right ahead
+              const around = flying ? null : sampleVoxelAround(center)
+              if (flying || (around && around.ahead === 0)) {
+                pushAnomaly(
+                  'input_lockup',
+                  'high',
+                  `Input lockup: sustained movement input (${inputLockupElapsed.toFixed(1)} s) with zero pose change (mode: ${flying ? 'flying' : riding ? 'riding' : 'foot'}, top: ${deps.input.top})`,
+                  {
+                    reason: 'zero_pose',
+                    seconds: r1(inputLockupElapsed),
+                    mode: flying ? 'flying' : riding ? 'riding' : 'foot',
+                    inputTop: deps.input.top,
+                    locked: deps.input.locked,
+                    held: TRACKED_KEYS.filter((k) => deps.input.held(k)),
+                    stick: [r2(stickNow[0]), r2(stickNow[1])],
+                  },
+                  center,
+                  `input_lockup:zero_pose:${deps.input.top}`,
+                  8000,
+                )
+              }
+              inputLockupElapsed = 0
+              inputLockupPose = curPose
             }
           }
         }
       } else {
-        stuckOrigin = null
-        stuckElapsed = 0
+        inputLockupPose = null
+        inputLockupElapsed = 0
+      }
+
+      // Stuck touch thumb detector (pointerdown without matching pointerup/pointercancel)
+      const thumb = deps.input.thumb
+      if (thumb) {
+        const tx = thumb.at[0], ty = thumb.at[1]
+        if (!stuckThumbAt || Math.hypot(tx - stuckThumbAt[0], ty - stuckThumbAt[1]) > 2) {
+          stuckThumbAt = [tx, ty]
+          stuckThumbElapsed = 0
+        } else {
+          stuckThumbElapsed += dt
+          if (stuckThumbElapsed >= STUCK_THUMB_S) {
+            pushAnomaly(
+              'input_lockup',
+              'medium',
+              `Stuck touch state: thumb held stationary for ${stuckThumbElapsed.toFixed(1)} s`,
+              { reason: 'stuck_touch', seconds: r1(stuckThumbElapsed), at: [Math.round(tx), Math.round(ty)], inputTop: deps.input.top },
+              center,
+              'input_lockup:stuck_touch',
+              12000,
+            )
+            stuckThumbElapsed = 0
+          }
+        }
+      } else {
+        stuckThumbAt = null
+        stuckThumbElapsed = 0
+      }
+
+      // Held movement keys while document has lost focus (missed keyup after window blur)
+      if (typeof document !== 'undefined' && typeof document.hasFocus === 'function' && !document.hasFocus() && MOVE_KEYS.some((k) => deps.input.held(k))) {
+        blurHeldElapsed += dt
+        if (blurHeldElapsed >= BLUR_HELD_S) {
+          pushAnomaly(
+            'input_lockup',
+            'medium',
+            `Stuck key state: movement key remained held ${blurHeldElapsed.toFixed(1)} s while window unfocused`,
+            { reason: 'blur_held_key', seconds: r1(blurHeldElapsed), held: MOVE_KEYS.filter((k) => deps.input.held(k)), inputTop: deps.input.top },
+            center,
+            'input_lockup:blur_held_key',
+            10000,
+          )
+          blurHeldElapsed = 0
+        }
+      } else {
+        blurHeldElapsed = 0
       }
     } else {
-      stuckOrigin = null
-      stuckElapsed = 0
+      inputLockupPose = null
+      inputLockupElapsed = 0
+      stuckThumbAt = null
+      stuckThumbElapsed = 0
+      blurHeldElapsed = 0
     }
 
     // 10. Record high-impulse solver impacts from `alive.struck`
@@ -704,13 +1960,14 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         pushEvent('impact', { a: s.a, b: s.b, speed: r1(s.speed), push: r1(s.push), flags: s.flags, at: s.at.map(r1) })
         if (riding && s.speed >= 35 && (s.a === riding.id || s.b === riding.id)) {
           crashes++
+          pushCrashEvent('crash', { speed: r1(s.speed), vehicle: riding.name })
         }
       }
     }
   }
 
   // Fast 10 Hz vehicle invariants (overlap / tunneling, 5-point building clipping, floating/sunk, flipped, explosion)
-  const checkVehiclesFast = (fastDt: number, cars: VehicleSnap[]) => {
+  const checkVehiclesFast = (fastDt: number, cars: VehicleSnap[], now: number) => {
       const riding = deps.alive.riding
       const rw = riding ? deps.alive.where(riding) : null
 
@@ -747,20 +2004,43 @@ export function createRecorder(deps: RecorderDeps): Recorder {
             4000,
           )
         }
+        const pending = pendingPlaces.get(riding.id)
+        if (pending && now > pending.expiresAt) pendingPlaces.delete(riding.id)
+        const activePending = pendingPlaces.get(riding.id)
         if (lastRidePos && lastRidePos.id === riding.id && fastDt > 0 && fastDt < 0.25) {
           const jump = Math.hypot(rw.at[0] - lastRidePos.at[0], rw.at[1] - lastRidePos.at[1], rw.at[2] - lastRidePos.at[2])
-          if (jump > 200) { // > 20 m in <= 0.1 s = > 720 km/h instantaneous teleport/launch
-            pushAnomaly(
-              'physics_explosion',
-              'critical',
-              `Vehicle "${riding.name}" jumped ${(jump / 10).toFixed(1)} m in ${Math.round(fastDt * 1000)} ms`,
-              { id: riding.id, name: riding.name, jumpCells: r1(jump), dtMs: Math.round(fastDt * 1000), from: lastRidePos.at.map(r1), to: rw.at.map(r1) },
-              rw.at,
-              `physics_explosion:jump:${riding.id}`,
-              4000,
+          if (isExplosionJump(jump, fastDt)) { // > 20 m and > 720 km/h (2000 cells/s) instantaneous teleport/launch (#393)
+            const matchesTargeted = Boolean(
+              activePending
+              && (activePending.target === null
+                || Math.hypot(rw.at[0] - activePending.target[0], rw.at[1] - activePending.target[1], rw.at[2] - activePending.target[2]) <= Math.max(250, jump * 0.5)),
             )
+            const matchesUntargeted = !activePending && now <= untargetedTeleportUntil
+            if (matchesTargeted) {
+              pendingPlaces.delete(riding.id)
+            } else if (matchesUntargeted) {
+              untargetedTeleportUntil = -Infinity
+            } else {
+              pushAnomaly(
+                'physics_explosion',
+                'critical',
+                `Vehicle "${riding.name}" jumped ${(jump / 10).toFixed(1)} m in ${Math.round(fastDt * 1000)} ms`,
+                { id: riding.id, name: riding.name, jumpCells: r1(jump), dtMs: Math.round(fastDt * 1000), from: lastRidePos.at.map(r1), to: rw.at.map(r1) },
+                rw.at,
+                `physics_explosion:jump:${riding.id}`,
+                4000,
+              )
+            }
           }
         }
+        if (activePending?.target) {
+          const toTarget = Math.hypot(rw.at[0] - activePending.target[0], rw.at[1] - activePending.target[1], rw.at[2] - activePending.target[2])
+          if (toTarget <= 120) pendingPlaces.delete(riding.id)
+        } else if (activePending && !lastRidePos) {
+          // Synchronous untargeted teleport/mount already observed at its new pose; clear pending so a subsequent real jump fires.
+          pendingPlaces.delete(riding.id)
+        }
+        if (!lastRidePos && now <= untargetedTeleportUntil) untargetedTeleportUntil = -Infinity
         lastRidePos = { id: riding.id, at: [rw.at[0], rw.at[1], rw.at[2]] }
       } else {
         flippedElapsed = 0
@@ -773,12 +2053,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       for (let i = 0; i < checkable.length; i++) {
         const a = checkable[i]
         // Traffic car stuck / gridlocked on unblocked road
-        if (a.kind === 'traffic' && a.stuck > 12 && !a.blocked && !['lights', 'stop sign', 'bus stop', 'blast', 'person', 'queue'].includes(a.wait)) {
+        if (isVehicleStuckAnomaly(a)) {
           pushAnomaly(
             'vehicle_stuck',
             'medium',
-            `Traffic ${a.name} stuck ${a.stuck.toFixed(1)} s on road ${a.road || '?'} (wait: ${a.wait || 'none'})`,
-            { id: a.id, name: a.name, model: a.model, road: a.road, lane: a.lane, s: a.s, stuck: a.stuck, wait: a.wait },
+            `Traffic ${a.name} stuck ${a.stuck.toFixed(1)} s on road ${a.road || '?'} (wait: ${a.wait || 'none'}${a.waitReason ? `, reason: ${a.waitReason}` : ''})`,
+            { id: a.id, name: a.name, model: a.model, road: a.road, lane: a.lane, s: a.s, stuck: a.stuck, wait: a.wait, ...(a.waitReason ? { waitReason: a.waitReason } : {}) },
             [a.x, a.y, a.z],
             `vehicle_stuck:${a.id}`,
             15000,
@@ -818,11 +2098,14 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           }
         }
 
-        // Street vehicle floating in mid-air or sunk deep into terrain
+        // Street vehicle floating in mid-air or sunk deep into terrain (ignore unloaded BED = -30 terrain squares)
         if (a.kind === 'traffic' || a.kind === 'parked') {
-          const g = deps.groundAt(Math.round(a.x), Math.round(a.z))
-          const topMat = deps.topAt(Math.round(a.x), Math.round(a.z)) & 15
-          if (Number.isFinite(g) && topMat !== 13) {
+          const rx = Math.round(a.x), rz = Math.round(a.z)
+          const rawG = deps.groundAt(rx, rz)
+          const tunY = deps.tunnelY?.(rx, rz) ?? -1_000_000_000
+          const g = tunY > -1_000_000 && a.y < rawG - 10 ? tunY : rawG
+          const topMat = deps.topAt(rx, rz) & 15
+          if (Number.isFinite(g) && g > -25 && topMat !== MAT_WATER && topMat !== MAT_LEAVES) {
             const dy = a.y - g
             if (dy < -8) {
               pushAnomaly(
@@ -890,47 +2173,416 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       for (const k of overlapStreak.keys()) if (!activePairs.has(k)) overlapStreak.delete(k)
   }
 
+  // Passive 0.5 Hz HUD overlap & safe-area check (reads cached env(safe-area-inset-*) + visible HUD control rects)
+  const readSafeInsets = (): SafeInsets => {
+    if (cachedSafeInsets) return cachedSafeInsets
+    if (typeof document === 'undefined' || !document.body) return { top: 0, right: 0, bottom: 0, left: 0 }
+    if (!safeProbeEl || !safeProbeEl.isConnected) {
+      safeProbeEl = document.createElement('div')
+      safeProbeEl.setAttribute('aria-hidden', 'true')
+      safeProbeEl.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);'
+      document.body.append(safeProbeEl)
+    }
+    const cs = getComputedStyle(safeProbeEl)
+    cachedSafeInsets = {
+      top: parseFloat(cs.paddingTop) || 0,
+      right: parseFloat(cs.paddingRight) || 0,
+      bottom: parseFloat(cs.paddingBottom) || 0,
+      left: parseFloat(cs.paddingLeft) || 0,
+    }
+    return cachedSafeInsets
+  }
+
+  const labelHudElement = (el: Element): string => {
+    if (el.id) return `#${el.id}`
+    const panel = el.closest('[data-panel]')
+    if (panel) {
+      const pName = panel.getAttribute('data-panel')
+      return el === panel ? `[data-panel="${pName}"]` : `[data-panel="${pName}"] ${el.tagName.toLowerCase()}`
+    }
+    const cls = [...el.classList].filter((c) => !c.startsWith('vx-')).slice(0, 2).join('.')
+    return cls ? `.${cls}` : el.tagName.toLowerCase()
+  }
+
+  const checkHudLayout = () => {
+    const p = deps.perf()
+    if (p.paused || p.resting || p.mapOpen || p.firstStill || (typeof document !== 'undefined' && document.documentElement.classList.contains('first'))) return
+    let layout: { items: HudRect[]; viewport: [number, number]; safe: SafeInsets } | null = null
+    if (deps.hudLayout) {
+      layout = deps.hudLayout()
+    } else if (typeof document !== 'undefined' && !document.hidden) {
+      // Skip while a mobile virtual keyboard or page scroll temporarily shifts fixed HUD chrome off-screen
+      if (document.getElementById('ask')?.classList.contains('open')) return
+      if (typeof window !== 'undefined') {
+        if (Math.abs(window.scrollY || 0) > 4) return
+        const vv = window.visualViewport
+        if (vv && innerHeight > 0 && (vv.height < innerHeight * 0.8 || Math.abs(vv.offsetTop) > 4)) return
+      }
+      const appH = getComputedStyle(document.documentElement).getPropertyValue('--app-h')
+        || document.documentElement.style?.getPropertyValue('--app-h')
+      const [vw, vh] = effectiveHudViewport(innerWidth, innerHeight, appH)
+      if (vw < 100 || vh < 100) return
+      const safe = readSafeInsets()
+      const els = [...document.querySelectorAll(HUD_CONTROL_SELECTOR)]
+      const visible: Element[] = []
+      for (const el of els) {
+        if (el.closest('[hidden]')) continue
+        const checkVis = (el as Element & { checkVisibility?: (opts?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }).checkVisibility
+        if (typeof checkVis === 'function') {
+          if (!checkVis.call(el, { visibilityProperty: true, opacityProperty: true })) continue
+        } else {
+          const cs = getComputedStyle(el)
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.05) continue
+        }
+        const b = el.getBoundingClientRect()
+        if (b.width <= 1 || b.height <= 1) continue
+        visible.push(el)
+      }
+      // Drop elements contained inside another selected element so ancestor/child never clash with themselves
+      const filtered = visible.filter((el) => !visible.some((other) => other !== el && other.contains(el)))
+      const items: HudRect[] = filtered.map((el) => {
+        const b = el.getBoundingClientRect()
+        return {
+          name: labelHudElement(el),
+          left: b.left,
+          top: b.top,
+          right: b.right,
+          bottom: b.bottom,
+          reticle: el.id === 'aim',
+          modal: el.matches('#realm .sky, #alpha-notice'),
+        }
+      })
+      layout = { items, viewport: [vw, vh], safe }
+    }
+    if (!layout || !layout.items.length) return
+    const { overlaps, safeViolations } = auditHudLayout(layout.items, layout.viewport, layout.safe)
+    const center = playerCell()
+    for (const ov of overlaps) {
+      const pairKey = ov.a < ov.b ? `${ov.a}:${ov.b}` : `${ov.b}:${ov.a}`
+      pushAnomaly(
+        'hud_overlap',
+        ov.reticle ? 'high' : 'medium',
+        `HUD overlap: ${ov.a} collides with ${ov.b} (${ov.overlapPx} px²)`,
+        { a: ov.a, b: ov.b, overlapPx: ov.overlapPx, reticle: ov.reticle, rectA: ov.rectA, rectB: ov.rectB, viewport: layout.viewport },
+        center,
+        `hud_overlap:${pairKey}`,
+        10_000,
+      )
+    }
+    for (const sv of safeViolations) {
+      pushAnomaly(
+        'hud_safe_area',
+        sv.clippedOutside ? 'high' : 'medium',
+        `HUD safe-area violation: ${sv.element} (${sv.edges.join(', ')})`,
+        { element: sv.element, edges: sv.edges, clippedOutside: sv.clippedOutside, rect: sv.rect, viewport: layout.viewport, safe: layout.safe },
+        center,
+        `hud_safe_area:${sv.element}:${sv.edges.join(',')}`,
+        10_000,
+      )
+    }
+  }
+
+  // Passive 1 Hz pedestrian glitch detector (observes engine.folk.from without extra simulation calls)
+  const syncFolkObservers = () => {
+    const folk = (globalThis as unknown as { engine?: { folk?: { from?: ((...args: unknown[]) => readonly PedestrianSnap[])[] } } }).engine?.folk
+    const from = folk?.from
+    if (!Array.isArray(from)) return
+    for (let i = 0; i < from.length; i++) {
+      const fn = from[i]
+      if (typeof fn !== 'function' || wrappedFolk.has(fn)) continue
+      const slot = i
+      const wrapped = (...args: unknown[]) => {
+        const res = fn(...args)
+        latestFolk[slot] = Array.isArray(res) ? res : null
+        return res
+      }
+      wrappedFolk.add(wrapped)
+      from[i] = wrapped
+    }
+    if (latestFolk.length > from.length) latestFolk.length = from.length
+  }
+
+  const checkPedestrians = (now: number) => {
+    const p = deps.perf()
+    if (p.paused || p.resting || p.mapOpen || p.firstStill) return
+    if (now <= hiddenUntil) {
+      pedTrack.clear()
+      pedOverlapStreak.clear()
+      lastPedCheckCenter = null
+      latestFolk.fill(null)
+      return
+    }
+    const gEng = (globalThis as { engine?: { rewind?: { state?: string }; interiors?: { active?: boolean } } }).engine
+    if (gEng?.rewind?.state === 'frozen' || gEng?.interiors?.active) {
+      pedTrack.clear()
+      pedOverlapStreak.clear()
+      lastPedCheckCenter = null
+      return
+    }
+    let peds: PedestrianSnap[] = []
+    if (deps.pedestrians) {
+      peds = [...deps.pedestrians()]
+    } else {
+      syncFolkObservers()
+      for (const batch of latestFolk) {
+        if (!batch || !batch.length) continue
+        for (let i = 0; i < batch.length; i++) peds.push(batch[i])
+      }
+    }
+    if (!peds.length) return
+    const center = playerCell()
+    if (lastPedCheckCenter && Math.hypot(center[0] - lastPedCheckCenter[0], center[2] - lastPedCheckCenter[2]) > 500) {
+      pedTrack.clear()
+      pedOverlapStreak.clear()
+    }
+    lastPedCheckCenter = [center[0], center[1], center[2]]
+    const findings = detectPedestrianGlitches(peds, pedTrack, pedOverlapStreak, now, deps.groundAt, deps.topAt, center, 600, deps.me.figure?.seed)
+    for (const f of findings) {
+      pushAnomaly('pedestrian_glitch', f.severity, f.summary, f.detail, f.at, f.cooldownKey, 8000)
+    }
+  }
+
+  // Passive 0.2 Hz (+ on reset) memory pressure / leak detector: JS heap (Chromium) + WASM/GPU budget (all browsers incl. iPhone Safari, #395).
+  // Phone default matches `engine/test/phone-memory.mjs` BUDGET.total (1200 MiB, leaving headroom under the 2048 MiB iOS jetsam limit;
+  // normal phone play peaks around ~440 MiB WASM+GPU).
+  const nativeBudgetBytes = deps.memoryBudgetBytes ?? (TIER === 'phone' ? 1200 << 20 : TIER === 'tablet' ? 1600 << 20 : 2560 << 20)
+  const checkNativeMemory = (now: number, trigger: 'periodic' | 'reset', center: readonly [number, number, number]) => {
+    const cs = deps.crashState?.()
+    if (!cs || nativeBudgetBytes <= 0) return
+    let wasmBytes = (cs.pageWasm || 0) + (cs.moverWasm || 0)
+    if (Array.isArray(cs.makerWasm)) for (let i = 0; i < cs.makerWasm.length; i++) wasmBytes += cs.makerWasm[i] || 0
+    const gpuBytes = cs.gpu?.totalBytes ?? 0
+    const totalBytes = wasmBytes + gpuBytes
+    if (totalBytes <= 0) return
+    const usedMb = r1(totalBytes / 1048576)
+    const budgetMb = r1(nativeBudgetBytes / 1048576)
+    const wasmMb = r1(wasmBytes / 1048576)
+    const gpuMb = r1(gpuBytes / 1048576)
+    const ratio = totalBytes / nativeBudgetBytes
+
+    if (ratio >= 0.85) {
+      pushAnomaly(
+        'memory_pressure',
+        'high',
+        `WASM+GPU memory near budget (${usedMb} / ${budgetMb} MB, ${Math.round(ratio * 100)}%: WASM ${wasmMb} MB, GPU ${gpuMb} MB)`,
+        { reason: 'wasm_gpu_budget', usedMb, budgetMb, wasmMb, gpuMb, pct: Math.round(ratio * 100), resets: resetCount },
+        center,
+        'memory_pressure:wasm_gpu_budget',
+        15_000,
+      )
+    }
+    if (trigger === 'reset') {
+      nativeSamples.length = 0
+      resetNative.push(usedMb)
+      if (resetNative.length > 12) resetNative.shift()
+      if (resetNative.length >= 3) {
+        const growth = resetNative[resetNative.length - 1] - resetNative[0]
+        if (growth >= 48) {
+          pushAnomaly(
+            'memory_pressure',
+            'high',
+            `WASM+GPU memory grew +${r1(growth)} MB across ${resetNative.length} resets (${resetNative[0]} -> ${usedMb} MB)`,
+            { reason: 'wasm_gpu_reset_leak', growthMb: r1(growth), usedMb, wasmMb, gpuMb, firstResetMb: resetNative[0], resets: resetCount },
+            center,
+            'memory_pressure:wasm_gpu_reset_leak',
+            15_000,
+          )
+        }
+      }
+      return
+    }
+    nativeSamples.push({ t: now, usedMb, budgetMb, resets: resetCount })
+    if (nativeSamples.length > 36) nativeSamples.shift()
+    if (nativeSamples.length >= 6) {
+      const tail = nativeSamples.slice(-6)
+      let monotonic = true
+      for (let i = 1; i < tail.length; i++) {
+        if (tail[i].usedMb <= tail[i - 1].usedMb + 0.5) { monotonic = false; break }
+      }
+      const netMb = tail[tail.length - 1].usedMb - tail[0].usedMb
+      if (monotonic && (netMb >= 120 || (netMb >= 48 && ratio >= 0.50))) {
+        pushAnomaly(
+          'memory_pressure',
+          'medium',
+          `Sustained WASM+GPU growth (+${r1(netMb)} MB across ${tail.length} samples -> ${usedMb} / ${budgetMb} MB)`,
+          { reason: 'wasm_gpu_growth', netMb: r1(netMb), usedMb, wasmMb, gpuMb, budgetMb, samples: tail.length },
+          center,
+          'memory_pressure:wasm_gpu_growth',
+          20_000,
+        )
+      }
+    }
+  }
+
+  const checkMemory = (now: number, trigger: 'periodic' | 'reset') => {
+    const center = playerCell()
+    checkNativeMemory(now, trigger, center)
+    const mem = readMemorySample()
+    if (!mem || mem.jsHeapSizeLimit <= 0) return
+    const usedMb = r1(mem.usedJSHeapSize / 1048576)
+    const limitMb = r1(mem.jsHeapSizeLimit / 1048576)
+    const ratio = mem.usedJSHeapSize / mem.jsHeapSizeLimit
+
+    if (ratio >= 0.85) {
+      pushAnomaly(
+        'memory_pressure',
+        'high',
+        `JS heap near limit (${usedMb} / ${limitMb} MB, ${Math.round(ratio * 100)}%)`,
+        { reason: 'heap_limit', usedMb, limitMb, pct: Math.round(ratio * 100), resets: resetCount },
+        center,
+        'memory_pressure:heap_limit',
+        15_000,
+      )
+    }
+
+    if (trigger === 'reset') {
+      // Clear periodic samples across reset reloads so GC sawtooth across world rebuilds never falsely fires periodic checks.
+      heapSamples.length = 0
+      resetHeaps.push(usedMb)
+      if (resetHeaps.length > 12) resetHeaps.shift()
+      if (resetHeaps.length >= 3) {
+        const growth = resetHeaps[resetHeaps.length - 1] - resetHeaps[0]
+        if (growth >= 64) {
+          pushAnomaly(
+            'memory_pressure',
+            'high',
+            `JS heap grew +${r1(growth)} MB across ${resetHeaps.length} world resets (${resetHeaps[0]} -> ${usedMb} MB)`,
+            { reason: 'reset_leak', growthMb: r1(growth), usedMb, firstResetMb: resetHeaps[0], resets: resetCount, resetHeaps: [...resetHeaps] },
+            center,
+            'memory_pressure:reset_leak',
+            15_000,
+          )
+        }
+      }
+      return
+    }
+
+    const prev = heapSamples.length ? heapSamples[heapSamples.length - 1] : null
+    heapSamples.push({ t: now, usedMb, limitMb, resets: resetCount })
+    if (heapSamples.length > 36) heapSamples.shift()
+
+    const deltaMb = prev ? usedMb - prev.usedMb : 0
+    if (prev && (deltaMb >= 700 || (deltaMb >= 180 && ratio >= 0.35))) {
+      pushAnomaly(
+        'memory_pressure',
+        'medium',
+        `JS heap allocation spike (+${r1(deltaMb)} MB -> ${usedMb} MB)`,
+        { reason: 'spike', deltaMb: r1(deltaMb), usedMb, prevMb: prev.usedMb, limitMb },
+        center,
+        'memory_pressure:spike',
+        15_000,
+      )
+    }
+    if (heapSamples.length >= 6) {
+      const tail = heapSamples.slice(-6)
+      let monotonic = true
+      for (let i = 1; i < tail.length; i++) {
+        if (tail[i].usedMb <= tail[i - 1].usedMb + 0.5) { monotonic = false; break }
+      }
+      const netMb = tail[tail.length - 1].usedMb - tail[0].usedMb
+      if (monotonic && (netMb >= 900 || (netMb >= 180 && ratio >= 0.30))) {
+        pushAnomaly(
+          'memory_pressure',
+          'medium',
+          `Sustained JS heap growth (+${r1(netMb)} MB across ${tail.length} samples -> ${usedMb} MB)`,
+          { reason: 'sustained_growth', netMb: r1(netMb), usedMb, startMb: tail[0].usedMb, samples: tail.length, limitMb },
+          center,
+          'memory_pressure:sustained_growth',
+          20_000,
+        )
+      }
+    }
+  }
+
   const self: Recorder = {
     sessionId,
+    get endpointBase() { return deps.endpointBase },
     get anomalies() { return anomalies },
     get events() { return events },
     get keyframes() { return keyframes },
     get edits() { return edits },
+    get tags() { return [...tags] },
+    get recoveredCrash() { return recoveredCrash },
+    get crashBreadcrumb() { return lastCrashBreadcrumb },
+    get heartbeats() { return heartbeatSeq },
     get enabled() { return enabled },
-    set enabled(v: boolean) { enabled = v },
+    set enabled(v: boolean) {
+      enabled = v
+      if (!v) dropTabLock()
+      else if (!pageClosed && !deviceLostInfo) acquireTabLock()
+    },
+
+    tag(name) {
+      const clean = String(name ?? '').trim().slice(0, 64)
+      if (clean) tags.add(clean)
+    },
 
     frame(dt, gapMs, now) {
       if (!enabled) return
       frames++
+      worldSinceWatch += dt
       const p = deps.perf()
-      const active = !p.paused && !p.resting && !p.mapOpen && now > hiddenUntil
-      if (active) {
-        gaps.push(gapMs)
-        if (gaps.length > GAPS_MAX) gaps.shift()
-        if (gapMs > worstGapMs) worstGapMs = gapMs
-        if (gapMs > STALL_MS && now - startedMs > 3000) {
-          stalls++
-          pushAnomaly(
-            'frame_stall',
-            'medium',
-            `Frame stall ${Math.round(gapMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
-            {
-              gapMs: r1(gapMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
-              ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
-              ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
-              scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
-            },
-            playerCell(),
-            'frame_stall',
-            5000,
-          )
+      const perfNow = performance.now()
+      const heldNow = isHeld(perfNow)
+      if (heldNow) {
+        holdSpanned = true
+      } else {
+        const spanned = holdSpanned
+        holdSpanned = false
+        const active = !p.paused && !p.resting && !p.mapOpen && now > hiddenUntil
+        if (active) {
+          if (spanned) {
+            // First frame after a harness hold ended: its rAF gap spans the held window.
+            // Only report a stall if unheld time *after* the hold itself exceeded STALL_MS.
+            const postHoldMs = Math.min(gapMs, Math.max(0, perfNow - lastHoldEndedAt))
+            if (postHoldMs > STALL_MS && now - startedMs > 3000) {
+              stalls++
+              pushAnomaly(
+                'frame_stall',
+                'medium',
+                `Frame stall ${Math.round(postHoldMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
+                {
+                  gapMs: r1(postHoldMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
+                  ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
+                  ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
+                  scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
+                },
+                playerCell(),
+                'frame_stall',
+                5000,
+              )
+            }
+          } else {
+            gaps.push(gapMs)
+            if (gaps.length > GAPS_MAX) gaps.shift()
+            if (gapMs > worstGapMs) worstGapMs = gapMs
+            if (gapMs > STALL_MS && now - startedMs > 3000) {
+              stalls++
+              pushAnomaly(
+                'frame_stall',
+                'medium',
+                `Frame stall ${Math.round(gapMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies})`,
+                {
+                  gapMs: r1(gapMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
+                  ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
+                  ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
+                  scale: r2(p.scale), bodies: p.bodies, loose: p.loose,
+                },
+                playerCell(),
+                'frame_stall',
+                5000,
+              )
+            }
+          }
         }
       }
 
+      clockNow = now
       // Track vehicle mount / dismount transitions
       const riding = deps.alive.riding
       const rid = riding?.id ?? 0
       if (rid !== lastRidingId) {
+        lastRidePos = null
         if (rid && riding) {
           drivenIds.add(rid)
           const w = deps.alive.where(riding)
@@ -959,10 +2611,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         if (wantFast) {
           const fastDt = lastFastMs > 0 ? Math.min(0.5, (now - lastFastMs) / 1000) : dt
           lastFastMs = now
-          checkVehiclesFast(fastDt, cars)
+          checkVehiclesFast(fastDt, cars, now)
         }
         if (wantKey) {
           const watchDt = lastWatchMs > 0 ? Math.min(1, (now - lastWatchMs) / 1000) : dt
+          const worldDt = Math.min(watchDt, worldSinceWatch)
+          worldSinceWatch = 0
           lastKeyMs = now
           lastWatchMs = now
           const stats = deps.worldStats()
@@ -1006,8 +2660,35 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           })
           if (keyframes.length > KEYFRAMES_MAX) keyframes.shift()
 
-          checkAnomalies(watchDt, now, cars)
+          checkAnomalies(watchDt, now, cars, worldDt)
         }
+      }
+
+      // Low-frequency passive detectors (near-zero overhead): 1 Hz pedestrians, 0.5 Hz HUD, 0.2 Hz JS heap
+      // On a > 1.5 s frame stall / suspend resume, `latestFolk` still holds pre-pause snapshots until `folk.draw` runs
+      // later in this frame; clear tracked state and defer the next pedestrian baseline so we never compare stale pre-pause
+      // coordinates against post-pause coordinates 1 s later (#347).
+      if (gapMs > 1500) {
+        pedTrack.clear()
+        pedOverlapStreak.clear()
+        lastPedCheckCenter = null
+        latestFolk.fill(null)
+        lastPedMs = now
+      } else if (now - lastPedMs >= PED_WATCH_MS) {
+        lastPedMs = now
+        checkPedestrians(now)
+      }
+      if (now - lastHudMs >= HUD_WATCH_MS) {
+        lastHudMs = now
+        checkHudLayout()
+      }
+      if (now - lastMemMs >= MEM_WATCH_MS) {
+        lastMemMs = now
+        checkMemory(now, 'periodic')
+      }
+      if (crashStorage && !pageClosed && !pageHidden && now - lastHeartbeatMs >= heartbeatIntervalMs) {
+        lastHeartbeatMs = now
+        writeBreadcrumb(false)
       }
     },
 
@@ -1028,8 +2709,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           const ctx = out.getContext('2d')
           if (!ctx) { req.resolve(null); continue }
           ctx.drawImage(canvas, 0, 0, dw, dh)
-          // Encode off the rAF critical path using async JPEG (iOS WebKit has no WebP encoder and previously
-          // fell back to encoding a full PNG synchronously twice, stalling ~970 ms on high-DPR phones, #155).
+          // Encode off the rAF critical path as JPEG: every browser encodes it, where iOS Safari has no WebP encoder and
+          // falls back to a second, PNG encode (the stall #155 removed). inbox.mjs keeps .jpg as it keeps .webp/.png.
           setTimeout(() => {
             try {
               if (typeof out.toBlob === 'function') {
@@ -1054,20 +2735,128 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     },
 
     event(kind, data) {
+      if (DELIBERATE_MOVE_EVENTS.has(kind)) noteTeleport({ reason: kind })
       pushEvent(kind, data)
     },
 
+    error(err, source = 'runtime') {
+      if (!enabled) return
+      const msg = err instanceof Error ? (err.message || err.name) : String(err ?? 'error')
+      const stack = err instanceof Error && err.stack ? err.stack.slice(0, 2400) : ''
+      const src = String(source || 'runtime').slice(0, 120)
+      const pushed = pushAnomaly(
+        'runtime_error',
+        'critical',
+        `${src === 'frame' ? 'Frame error' : 'Runtime error'}: ${msg.slice(0, 140)}`,
+        {
+          message: msg.slice(0, 500),
+          source: src,
+          ...(stack ? { stack } : {}),
+        },
+        playerCell(),
+        `runtime_error:${src}:${msg.slice(0, 80)}`,
+        5000,
+      )
+      if (pushed) {
+        pushEvent('error', {
+          message: msg.slice(0, 300),
+          source: src,
+          ...(stack ? { stack: stack.slice(0, 360) } : {}),
+        })
+      }
+    },
+
+    deviceLost(info) {
+      const reason = String(info?.reason || 'unknown').slice(0, 80)
+      const message = String(info?.message || '').slice(0, 300)
+      deviceLostInfo = { reason, ...(message ? { message } : {}) }
+      dropTabLock()
+      if (!enabled) {
+        writeBreadcrumb(false)
+        return
+      }
+      pushEvent('device_lost', { reason, ...(message ? { message } : {}) })
+      pushAnomaly(
+        'gpu_fault',
+        'critical',
+        `WebGPU device lost (${reason})${message ? `: ${message.slice(0, 100)}` : ''}`,
+        { deviceLost: true, reason, message },
+        playerCell(),
+        `gpu_fault:device_lost:${reason}`,
+        0,
+      )
+      writeBreadcrumb(false)
+      if (deps.endpointBase !== null) void self.flush('device_lost', true)
+    },
+
+    noteTeleport,
+
     edit(e) {
       if (!enabled) return
-      if (e.op === 'strike') blasts++
+      if (e.op === 'strike') {
+        blasts++
+        pushCrashEvent('blast', { r: e.radius, ...(e.at ? { at: [Math.round(e.at[0]), Math.round(e.at[1]), Math.round(e.at[2])] } : {}) })
+      }
+      if (e.op === 'reset') {
+        resetCount++
+        noteTeleport({ reason: 'reset' })
+        pedTrack.clear()
+        pedOverlapStreak.clear()
+        lastPedCheckCenter = null
+        checkMemory(performance.now(), 'reset')
+        pushCrashEvent('reset')
+      }
       const rec: ReplayEdit = { t: nowT(), ...e }
       edits.push(rec)
       if (edits.length > EDITS_MAX) edits.shift()
       pushEvent(`edit:${e.op}`, { at: e.at, radius: e.radius })
     },
 
+    noteUnreplayableEdit(kind) {
+      if (!enabled) return
+      const key = String(kind || 'other').slice(0, 40)
+      unreplayableEdits[key] = (unreplayableEdits[key] ?? 0) + 1
+    },
+
     mark(name, data) {
       pushEvent('marker', { name, ...(data ?? {}) })
+    },
+
+    beginHold(reason = 'harness', maxMs = 15_000) {
+      const id = nextHoldId++
+      const tNow = performance.now()
+      const clamped = Math.max(0, Math.min(60_000, Number.isFinite(maxMs) ? maxMs : 15_000))
+      activeHolds.set(id, { reason, expiresAt: tNow + clamped })
+      holdSpanned = true
+      pushEvent('hold:begin', { id, reason })
+      return id
+    },
+
+    endHold(id) {
+      const tNow = performance.now()
+      if (id === undefined) {
+        if (activeHolds.size > 0 || holdUntil > tNow) {
+          activeHolds.clear()
+          holdUntil = 0
+          lastHoldEndedAt = tNow
+          holdSpanned = true
+        }
+        return
+      }
+      if (activeHolds.delete(id)) {
+        if (activeHolds.size === 0) lastHoldEndedAt = tNow
+        holdSpanned = true
+        pushEvent('hold:end', { id })
+      }
+    },
+
+    hold(ms, reason = 'harness') {
+      const clamped = Math.max(0, Math.min(60_000, Number.isFinite(ms) ? ms : 0))
+      if (clamped <= 0) return
+      const until = performance.now() + clamped
+      if (until > holdUntil) holdUntil = until
+      holdSpanned = true
+      pushEvent('hold:timed', { ms: Math.round(clamped), reason })
     },
 
     captureCanvas(maxWidth = 960) {
@@ -1125,13 +2914,6 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const sorted = [...gaps].sort((a, b) => a - b)
       const p50Gap = sorted.length ? sorted[sorted.length >> 1] : 16.7
       const p95Gap = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 16.7
-      const byKind: Record<string, number> = {}
-      let criticalCount = 0, highCount = 0
-      for (const a of anomalies) {
-        byKind[a.kind] = (byKind[a.kind] ?? 0) + 1
-        if (a.severity === 'critical') criticalCount++
-        if (a.severity === 'high') highCount++
-      }
       return {
         sessionId,
         durationS: r1((performance.now() - startedMs) / 1000),
@@ -1145,10 +2927,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         crashes,
         nearMisses,
         vehiclesDriven: drivenIds.size,
-        anomalyCount: anomalies.length,
-        anomaliesByKind: byKind,
-        criticalCount,
-        highCount,
+        anomalyCount: totalAnomalyCount,
+        anomaliesByKind: { ...lifetimeByKind },
+        criticalCount: lifetimeCriticalCount,
+        highCount: lifetimeHighCount,
+        ...(Object.keys(unreplayableEdits).length ? { unreplayableEdits: { ...unreplayableEdits } } : {}),
       }
     },
 
@@ -1160,6 +2943,13 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const camPitch = Math.asin(Math.max(-1, Math.min(1, v.forward[1])))
       const pick = options.pick ? await self.pickAt(options.pin ?? null) : null
       const voxelAround = options.voxelBox ? sampleVoxelAround(playerCell()) : null
+      const allTags = new Set<string>(tags)
+      if (Array.isArray(options.tags)) {
+        for (const t of options.tags) {
+          const clean = String(t ?? '').trim().slice(0, 64)
+          if (clean) allTags.add(clean)
+        }
+      }
       return {
         version: 1,
         kind: 'session',
@@ -1167,17 +2957,18 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         startedAt,
         capturedAt: new Date().toISOString(),
         reason: options.reason ?? 'snapshot',
+        ...(allTags.size ? { tags: [...allTags] } : {}),
         meta: {
-          url: location.href,
-          pathname: location.pathname,
-          search: location.search,
+          url: typeof location !== 'undefined' ? location.href : '',
+          pathname: typeof location !== 'undefined' ? location.pathname : '',
+          search: typeof location !== 'undefined' ? location.search : '',
           build: deps.build,
           release: releaseSha,
           frame: deps.bay ? FRAME : null,
           bay: deps.bay,
           localRealm: deps.localRealm,
-          viewport: [innerWidth, innerHeight],
-          dpr: devicePixelRatio,
+          viewport: [typeof innerWidth !== 'undefined' ? innerWidth : 0, typeof innerHeight !== 'undefined' ? innerHeight : 0],
+          dpr: typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1,
           env: deps.env(),
           settings: {
             hour: s.hour,
@@ -1196,8 +2987,23 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         keyframes: [...keyframes],
         events: [...events],
         edits: [...edits],
-        anomalies: [...anomalies],
+        anomalies: recoveredCrashAnomaly && !anomalies.includes(recoveredCrashAnomaly) ? [recoveredCrashAnomaly, ...anomalies] : [...anomalies],
+        ...(recoveredCrash ? { previousCrash: recoveredCrash } : {}),
         ...(deps.diagnostics ? { diagnostics: deps.diagnostics() } : {}),
+      }
+    },
+
+    async submitFeedback(payload, explicitEndpoint) {
+      pushEvent('feedback', { message: payload.feedback.message.slice(0, 140), category: payload.feedback.category })
+      const endpoint = explicitEndpoint ?? (deps.endpointBase !== null ? `${deps.endpointBase}/api/feedback` : null)
+      if (!endpoint) return { sent: false, error: 'no feedback endpoint configured' }
+      try {
+        const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+        if (!res.ok) return { sent: false, error: `server answered ${res.status}` }
+        const body = await res.json().catch(() => ({})) as { id?: string }
+        return { sent: true, id: body.id }
+      } catch (e) {
+        return { sent: false, error: e instanceof Error ? e.message : String(e) }
       }
     },
 
@@ -1217,36 +3023,31 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         },
         screenshot: shot,
       }
-      pushEvent('feedback', { message: payload.feedback.message.slice(0, 140), category: payload.feedback.category })
-      const endpoint = options.endpoint ?? (deps.endpointBase !== null ? `${deps.endpointBase}/api/feedback` : null)
-      if (options.submit === false || !endpoint) return { payload, sent: false }
-      try {
-        const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
-        if (!res.ok) return { payload, sent: false, error: `server answered ${res.status}` }
-        const body = await res.json().catch(() => ({})) as { id?: string }
-        return { payload, sent: true, id: body.id }
-      } catch (e) {
-        return { payload, sent: false, error: e instanceof Error ? e.message : String(e) }
-      }
+      if (options.submit === false) return { payload, sent: false }
+      const res = await self.submitFeedback(payload, options.endpoint)
+      return { payload, ...res }
     },
 
     async flush(reason = 'manual', beacon = false) {
       if (deps.endpointBase === null) return false
       const trace = await self.snapshot({ reason, pick: false, voxelBox: false })
       const url = `${deps.endpointBase}/api/session`
-      let body = JSON.stringify(trace)
-      // Browser sendBeacon / keepalive has a strict 64 KiB body limit: trim older keyframes on unload beacons only.
-      if (beacon && body.length > 58_000) {
-        const compact = { ...trace, keyframes: trace.keyframes.slice(-25), events: trace.events.slice(-60) }
-        body = JSON.stringify(compact)
-        if (body.length > 58_000) body = JSON.stringify({ ...compact, keyframes: compact.keyframes.slice(-8) })
-      }
+      // Browser sendBeacon / keepalive has a strict 64 KiB UTF-8 byte cap: measure bytes & trim stacks/details (#395).
+      const fitted = beacon ? fitBeaconPayload(trace, 60_000) : { body: JSON.stringify(trace), bytes: 0, trimmed: false }
+      const body = fitted.body
       if (beacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         try {
           const ok = navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))
-          if (ok) lastFlushedFrames = frames
+          if (ok) {
+            lastFlushedFrames = frames
+          } else {
+            pushEvent('beacon_dropped', { reason, bytes: fitted.bytes, trimmed: fitted.trimmed })
+          }
           return ok
-        } catch { return false }
+        } catch {
+          pushEvent('beacon_dropped', { reason, bytes: fitted.bytes, trimmed: fitted.trimmed })
+          return false
+        }
       }
       try {
         const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, ...(beacon ? { keepalive: true } : {}) })
@@ -1262,9 +3063,24 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       events.length = 0
       edits.length = 0
       anomalies.length = 0
+      recoveredCrashAnomaly = null
+      firstCriticalAnomaly = null
+      totalAnomalyCount = 0
+      lifetimeCriticalCount = 0
+      lifetimeHighCount = 0
+      for (const k of Object.keys(lifetimeByKind)) delete lifetimeByKind[k]
+      for (const k of Object.keys(unreplayableEdits)) delete unreplayableEdits[k]
       gaps.length = 0
       cooldowns.clear()
       overlapStreak.clear()
+      pedTrack.clear()
+      pedOverlapStreak.clear()
+      lastPedCheckCenter = null
+      heapSamples.length = 0
+      resetHeaps.length = 0
+      nativeSamples.length = 0
+      resetNative.length = 0
+      resetCount = 0
       frames = 0
       stalls = 0
       worstGapMs = 0
@@ -1274,13 +3090,114 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       crashes = 0
       nearMisses = 0
       drivenIds.clear()
-      stuckOrigin = null
-      stuckElapsed = 0
+      stuck.origin = null
+      stuck.elapsed = 0
+      worldSinceWatch = 0
       solidElapsed = 0
       flippedElapsed = 0
       lastRidePos = null
+      pendingPlaces.clear()
+      untargetedTeleportUntil = -Infinity
+      inputLockupPose = null
+      inputLockupElapsed = 0
+      stuckThumbAt = null
+      stuckThumbElapsed = 0
+      blurHeldElapsed = 0
       lastFastMs = -Infinity
+      lastHudMs = -Infinity
+      lastPedMs = -Infinity
+      lastMemMs = -Infinity
+      activeHolds.clear()
+      holdUntil = 0
+      holdSpanned = false
+      lastHoldEndedAt = -Infinity
     },
+  }
+
+  // On boot: hold a per-session Web Lock (released immediately by the browser on tab crash/close) so a second live
+  // tab never falsely reports the first live tab's breadcrumb as `unclean_exit`, while real crashes and background
+  // jetsam kills (`hidden: true`, `clean: false`) still recover immediately (#255, #395).
+  if (crashStorage) {
+    acquireTabLock()
+
+    const applyCrashRecovery = (prior: { crumb: CrashBreadcrumb; ageMs: number }) => {
+      const { crumb, ageMs } = prior
+      recoveredCrash = crumb
+      const gpuMb = crumb.memory?.gpu ? Math.round(crumb.memory.gpu.totalBytes / 1048576) : null
+      const wasmMb = crumb.memory ? Math.round(crumb.memory.totalWasm / 1048576) : null
+      const lastEv = crumb.events?.length ? crumb.events[crumb.events.length - 1]?.kind : null
+      const bits: string[] = []
+      if (crumb.lost) bits.push(`device lost: ${crumb.lost.reason}`)
+      if (crumb.hidden) bits.push('while hidden')
+      if (crumb.street) bits.push(crumb.street)
+      if (crumb.ui?.settings) bits.push('settings open')
+      if (gpuMb !== null && gpuMb > 0) bits.push(`GPU ${gpuMb} MB`)
+      if (wasmMb !== null && wasmMb > 0) bits.push(`WASM ${wasmMb} MB`)
+      if (lastEv) bits.push(`last: ${lastEv}`)
+      const summary = `Previous session (${crumb.sessionId}) ended unexpectedly after ${crumb.uptimeS}s in ${crumb.mode} mode${bits.length ? ` (${bits.join(', ')})` : ''}`
+      const where = Array.isArray(crumb.cell) && crumb.cell.length === 3 ? cellToGeo(crumb.cell, deps.bay, crumb.street || undefined) : undefined
+      const anomaly: Anomaly = {
+        id: `a-${++anomalySeq}-0`,
+        t: 0,
+        at: new Date().toISOString(),
+        kind: 'unclean_exit',
+        severity: 'critical',
+        summary,
+        ...(where ? { where } : {}),
+        detail: {
+          previousSessionId: crumb.sessionId,
+          ageMs,
+          ...(crumb.hidden ? { hidden: true } : {}),
+          ...(crumb.lost ? { lost: crumb.lost } : {}),
+          breadcrumb: crumb,
+        },
+      }
+      recoveredCrashAnomaly = anomaly
+      totalAnomalyCount++
+      lifetimeByKind.unclean_exit = (lifetimeByKind.unclean_exit ?? 0) + 1
+      lifetimeCriticalCount++
+      if (!firstCriticalAnomaly) firstCriticalAnomaly = anomaly
+      anomalies.push(anomaly)
+      pushEvent('unclean_exit', { previousSessionId: crumb.sessionId, uptimeS: crumb.uptimeS, lastEvent: lastEv, ...(crumb.hidden ? { hidden: true } : {}) })
+    }
+
+    const flushRecovery = () => {
+      if (!recoveredCrash) return
+      const crumb = recoveredCrash
+      if (deps.endpointBase !== null) {
+        void Promise.race([releaseReady, new Promise<void>((r) => setTimeout(r, 400))])
+          .then(() => self.flush('unclean_exit', false))
+          .then(
+            (reported) => { try { deps.onUncleanExit?.({ breadcrumb: crumb, reported }) } catch { /* ignore */ } },
+            () => { try { deps.onUncleanExit?.({ breadcrumb: crumb, reported: false }) } catch { /* ignore */ } },
+          )
+      } else {
+        queueMicrotask(() => { try { deps.onUncleanExit?.({ breadcrumb: crumb, reported: false }) } catch { /* ignore */ } })
+      }
+    }
+
+    const prior = readPreviousBreadcrumb()
+    if (prior && tabLocks && typeof tabLocks.query === 'function') {
+      const priorLock = `vw.tab.${prior.crumb.sessionId}`
+      void tabLocks.query().then((state) => {
+        const stillAlive = Boolean(state?.held?.some((l) => l.name === priorLock))
+        if (!stillAlive) applyCrashRecovery(prior)
+        lastHeartbeatMs = performance.now()
+        writeBreadcrumb(false)
+        flushRecovery()
+      }, () => {
+        applyCrashRecovery(prior)
+        lastHeartbeatMs = performance.now()
+        writeBreadcrumb(false)
+        flushRecovery()
+      })
+    } else {
+      if (prior) applyCrashRecovery(prior)
+      // Overwrite storage immediately with the new session's initial heartbeat so a recovered crash is never reported twice.
+      lastHeartbeatMs = performance.now()
+      writeBreadcrumb(false)
+      flushRecovery()
+    }
   }
 
   return self

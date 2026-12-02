@@ -5,6 +5,7 @@
 // Tested against both the raymarched world depth24plus buffer and farModel.depth, realistically
 // shaded by sun & sky in daylight, and warmly self-illuminated at dusk/night.
 import { shader, type Target } from '../probe/gpu.ts'
+import { BUDGET } from './bay.ts'
 import type { View } from './march.ts'
 
 export interface SignStyle {
@@ -61,6 +62,7 @@ export interface StorefrontSigns {
   ): void
   readonly count: number
   clear(): void
+  destroy(): void
 }
 
 const COLS = 4
@@ -93,6 +95,7 @@ struct Out {
   @location(3) @interpolate(flat) both: f32,
   @location(4) @interpolate(flat) glow: f32,
   @location(5) @interpolate(flat) norm: vec3f,
+  @location(6) @interpolate(flat) uFront: f32,
 }
 
 const NEAR = 1.0;
@@ -113,6 +116,8 @@ const FAR = 100000.0;
   let relCenter = atGlow.xyz - u.eye;
   let n = normalize(normPad.xyz);
   let front = select(0.0, 1.0, dot(n, relCenter) < 0.0);
+  // Derive horizontal face handedness from cross(hu, hv) so double-sided blade signs read left-to-right on both sides even if norm differs.
+  let uFront = select(0.0, 1.0, dot(cross(huBoth.xyz, hvPad.xyz), relCenter) < 0.0);
   var p = relCenter + huBoth.xyz * (corner.x * 2.0 - 1.0) + hvPad.xyz * (corner.y * 2.0 - 1.0);
   // Small depth bias toward camera prevents z-fighting on voxel walls at distance without detaching the sign.
   let dist = max(length(p), 1.0);
@@ -131,6 +136,7 @@ const FAR = 100000.0;
   out.both = huBoth.w;
   out.glow = atGlow.w;
   out.norm = select(-n, n, front > 0.5);
+  out.uFront = uFront;
   return out;
 }
 
@@ -142,7 +148,7 @@ const FAR = 100000.0;
     if (behind > in.pos.w * 1.004) { discard; }
   }
   // Keep text reading left-to-right on BOTH faces of double-sided blade & archway signs.
-  let uCoord = select(1.0 - in.uv.x, in.uv.x, in.front > 0.5);
+  let uCoord = select(1.0 - in.uv.x, in.uv.x, in.uFront > 0.5);
   let vCoord = 1.0 - in.uv.y;
   let sampleUv = mix(in.uvRect.xy, in.uvRect.zw, vec2f(uCoord, vCoord));
   let tex = textureSampleLevel(atlas, samp, sampleUv, 0.0);
@@ -336,7 +342,7 @@ function paintSign(pen: OffscreenCanvasRenderingContext2D, spec: SignSpec) {
 
     const text = spec.title.toUpperCase()
     const words = text.split(/\s+/).filter(Boolean)
-    const lines = words.length > 2 && text.length > 13
+    const lines = words.length >= 2 && text.length > 10
       ? [words.slice(0, Math.ceil(words.length / 2)).join(' '), words.slice(Math.ceil(words.length / 2)).join(' ')]
       : [text]
     const leftX = 112, availW = W - leftX - 32
@@ -344,14 +350,14 @@ function paintSign(pen: OffscreenCanvasRenderingContext2D, spec: SignSpec) {
     const weight = font === 'serif' ? '700' : '800'
     pen.font = `${weight} ${size}px ${fam}`
     const widest = Math.max(1, ...lines.map((l) => pen.measureText(l).width))
-    size = Math.max(20, Math.min(size, size * (availW / widest)))
+    size = Math.max(12, Math.min(size, size * (availW / widest)))
     pen.font = `${weight} ${size}px ${fam}`
     pen.fillStyle = ink
     pen.textAlign = 'center'
     pen.textBaseline = 'middle'
     const cx = leftX + availW * 0.5
     lines.forEach((l, i) => {
-      pen.fillText(l, cx, H * 0.5 + (i - (lines.length - 1) / 2) * size * 1.06)
+      pen.fillText(l, cx, H * 0.5 + (i - (lines.length - 1) / 2) * size * 1.06, availW)
     })
     return
   }
@@ -395,12 +401,12 @@ function paintSign(pen: OffscreenCanvasRenderingContext2D, spec: SignSpec) {
   let size = sub ? 44 : 56
   pen.font = `${weight} ${size}px ${fam}`
   const measured = Math.max(1, pen.measureText(title).width)
-  size = Math.max(20, Math.min(size, size * (availW / measured)))
+  size = Math.max(14, Math.min(size, size * (availW / measured)))
   pen.font = `${weight} ${size}px ${fam}`
   pen.fillStyle = ink
   pen.textAlign = 'center'
   pen.textBaseline = 'middle'
-  pen.fillText(title, cx, sub ? H * 0.42 : H * 0.52)
+  pen.fillText(title, cx, sub ? H * 0.42 : H * 0.52, availW)
 
   if (sub) {
     let subSize = 18
@@ -409,11 +415,19 @@ function paintSign(pen: OffscreenCanvasRenderingContext2D, spec: SignSpec) {
     subSize = Math.max(11, Math.min(subSize, subSize * ((availW * 0.92) / sw)))
     pen.font = `700 ${subSize}px system-ui, -apple-system, sans-serif`
     pen.fillStyle = accent
-    pen.fillText(sub, cx, H * 0.76)
+    pen.fillText(sub, cx, H * 0.76, availW * 0.92)
   }
 }
 
-export async function createStorefrontSigns(device: GPUDevice, format: GPUTextureFormat): Promise<StorefrontSigns> {
+export async function createStorefrontSigns(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  options?: { slotW?: number; slotH?: number },
+): Promise<StorefrontSigns> {
+  const slotW = options?.slotW ?? BUDGET.signSlot[0]
+  const slotH = options?.slotH ?? BUDGET.signSlot[1]
+  const atlasW = COLS * slotW
+  const atlasH = ROWS * slotH
   const module = await shader(device, 'storefront-signs', CODE)
   const pipeline = await device.createRenderPipelineAsync({
     label: 'storefront-signs',
@@ -442,7 +456,7 @@ export async function createStorefrontSigns(device: GPUDevice, format: GPUTextur
 
   const atlas = device.createTexture({
     label: 'storefront-sign-atlas',
-    size: [ATLAS_W, ATLAS_H],
+    size: [atlasW, atlasH],
     format: 'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
   })
@@ -489,8 +503,10 @@ export async function createStorefrontSigns(device: GPUDevice, format: GPUTextur
     return bound.group
   }
 
-  const paper = new OffscreenCanvas(SLOT_W, SLOT_H)
+  const paper = new OffscreenCanvas(slotW, slotH)
   const pen = paper.getContext('2d')!
+  const scaleX = slotW / SLOT_W
+  const scaleY = slotH / SLOT_H
 
   // LRU-like slot allocation: maps sign id -> slot index [0..MAX_SIGNS-1].
   const MAX_PAINTS_PER_FRAME = 6
@@ -515,13 +531,14 @@ export async function createStorefrontSigns(device: GPUDevice, format: GPUTextur
       if (slot === undefined) continue
       if (!slotPainted[slot]) {
         if (paintedNow < paintBudget) {
+          pen.setTransform(scaleX, 0, 0, scaleY, 0, 0)
           paintSign(pen, spec)
           const col = slot % COLS
           const row = Math.floor(slot / COLS)
           device.queue.copyExternalImageToTexture(
             { source: paper },
-            { texture: atlas, origin: [col * SLOT_W, row * SLOT_H, 0] },
-            [SLOT_W, SLOT_H],
+            { texture: atlas, origin: [col * slotW, row * slotH, 0] },
+            [slotW, slotH],
           )
           slotPainted[slot] = true
           paintedNow++
@@ -533,10 +550,10 @@ export async function createStorefrontSigns(device: GPUDevice, format: GPUTextur
       const col = slot % COLS
       const row = Math.floor(slot / COLS)
       // Inset UV by half a texel so linear filtering never bleeds from neighboring atlas slots.
-      const u0 = (col * SLOT_W + 0.5) / ATLAS_W
-      const v0 = (row * SLOT_H + 0.5) / ATLAS_H
-      const u1 = ((col + 1) * SLOT_W - 0.5) / ATLAS_W
-      const v1 = ((row + 1) * SLOT_H - 0.5) / ATLAS_H
+      const u0 = (col * slotW + 0.5) / atlasW
+      const v0 = (row * slotH + 0.5) / atlasH
+      const u1 = ((col + 1) * slotW - 0.5) / atlasW
+      const v1 = ((row + 1) * slotH - 0.5) / atlasH
 
       const o = outIdx * FLOATS_PER_INST
       instData[o + 0] = spec.at[0]
@@ -580,6 +597,15 @@ export async function createStorefrontSigns(device: GPUDevice, format: GPUTextur
       hasPendingPaints = false
       activeCount = 0
       preparedCount = 0
+    },
+    destroy() {
+      self.clear()
+      atlas.destroy()
+      nothing.destroy()
+      uniforms.destroy()
+      instances.destroy()
+      bound = null
+      preparedBind = null
     },
     sync(specs) {
       const capped = specs.length > MAX_SIGNS ? specs.slice(0, MAX_SIGNS) : specs

@@ -30,12 +30,14 @@ import {
 import { faces as facesOf } from './fine.ts'
 import { snapToRoad, type GpsStop } from './gps.ts'
 import type { Hud } from './hud.ts'
+import type { Input } from './input.ts'
 import {
   isSupermarketCategory,
   type ActiveShoppingTask,
   type InteriorSystem,
   type StorePlaceMeta,
 } from './interiors.ts'
+import type { WalkInManager } from './walkin-interiors.ts'
 import type { Living, Thing } from './living.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { View } from './march.ts'
@@ -47,7 +49,7 @@ import type { PhoneNotification, PhoneOS } from './phone.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import type { Sound } from './sound/sound.ts'
 import type { Street } from './street.ts'
-import type { Born } from './told.ts'
+import type { Born, Struck } from './told.ts'
 
 const M = 10 // 10 world cells per metre
 const STORAGE_KEY = 'vw.doorsmash.v1'
@@ -224,9 +226,14 @@ export interface DeliveryEngineOptions {
   pieces: Pieces
   phone: PhoneOS
   interiors: InteriorSystem
+  walkIn?: WalkInManager
   map: () => MapSystem | null
   street: () => Street | null
   places: () => PlacesPayload | null
+  /** The keys: while a cue outside is up, E is a mode over the tools', so pressing it never also opens the wheel. */
+  input?: Input
+  /** The eye: a store's door takes E only while it is looked at. */
+  view?: () => View
   player: () => { x: number; y: number; z: number; yaw: number; driving: boolean; onFoot: boolean }
   engaged: () => boolean
   sound: () => Sound | null
@@ -252,6 +259,10 @@ export interface DeliveryController {
   readonly doubleParked: boolean
   readonly nearbyStore: StorePlaceMeta | null
   readonly lastReceipt: DeliveryReceipt | null
+  /** Monotonic play-time clock (ms) accumulated from `frame(dt)`; pauses when the game is paused, in the map, or hidden. */
+  readonly playNowMs: number
+  /** Remaining play-time seconds before an active order's deadline (0 if unknown or expired). */
+  orderRemainingSeconds(orderId: string): number
   subscribe(listener: () => void): () => void
   /** Signs up / clocks into a DoorSmash delivery shift so incoming offers & phone notifications turn on. */
   startShift(opts?: { focus?: ShiftFocus }): boolean
@@ -292,6 +303,7 @@ export interface DeliveryController {
   lights(sink: LocalLightSink, seconds: number): void
   folk(view: View, seconds: number): readonly Person[]
   resetProgress(): void
+  destroy(): void
 }
 
 // ── Curated Names, Dialogue & Hangout Data ──────────────────────────────────
@@ -724,9 +736,39 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   let activeVehicleThing: Thing | null = null
   let doubleParked = false
   let wasRiding = false
-  let lastStruckLen = 0
-  let lastImpactAt = 0
+  let lastStruck: Struck | null = opts.alive.struck[opts.alive.struck.length - 1] ?? null
+  let playMs = 0
+  let shiftStartedPlayMs = 0
+  let lastImpactAt = -1000
   let nearbyStore: StorePlaceMeta | null = null
+  const HANGOUT_COOLDOWN_MS = 60_000
+  const hangoutPaidThisShift = new Set<string>()
+  const hangoutCooldownUntil = new Map<string, number>()
+  const orderClocks = new Map<string, {
+    offerExpiresPlayMs: number
+    acceptedPlayMs: number
+    pickedUpPlayMs: number
+    deadlinePlayMs: number
+    followUpAskedPlayMs: number
+  }>()
+
+  const syncWallClocks = (wallNow: number) => {
+    if (shift.active) shift.startedAt = wallNow - Math.max(0, playMs - shiftStartedPlayMs)
+    for (const o of offers) {
+      const clk = orderClocks.get(o.id)
+      if (clk) o.offerExpiresAt = wallNow + Math.max(0, clk.offerExpiresPlayMs - playMs)
+    }
+    for (const o of activeOrders) {
+      const clk = orderClocks.get(o.id)
+      if (clk && clk.deadlinePlayMs > 0) o.deadlineAt = wallNow + Math.max(0, clk.deadlinePlayMs - playMs)
+    }
+  }
+
+  const orderRemainingSeconds = (orderId: string): number => {
+    const clk = orderClocks.get(orderId)
+    if (!clk || clk.deadlinePlayMs <= 0) return 0
+    return Math.max(0, (clk.deadlinePlayMs - playMs) / 1000)
+  }
 
   // World cues & 3D beacons/props
   let worldCue: { key: string; remove(): void; act(): void } | null = null
@@ -777,11 +819,41 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       brandId: s.br ?? null,
       x: s.x,
       z: s.z,
+      nx: s.nx,
+      nz: s.nz,
       widthM: s.w,
       heightM: s.h,
       address: s.a,
       style: st ? { bg: st[0], ink: st[1], accent: st[2], trim: st[3], font: st[4], glow: !!st[5] } : undefined,
     }
+  }
+
+  /** How near a store's front E reaches its door, metres from where the storefront stands. */
+  const DOOR_REACH_M = 3.5
+  /**
+   * Whether E would take this store's door now: within reach, on its street side, and with the middle of the view on the
+   * door (inside the storefront's width and a doorway's height of it, as the eye sees them, and looking in, not along).
+   */
+  const atDoor = (store: StorePlaceMeta, p: { x: number; z: number }): boolean => {
+    const dx = store.x - p.x, dz = store.z - p.z
+    if (Math.hypot(dx, dz) > DOOR_REACH_M) return false
+    const nLen = Math.hypot(store.nx ?? 0, store.nz ?? 0)
+    const nx = nLen > 0 ? store.nx! / nLen : 0, nz = nLen > 0 ? store.nz! / nLen : 0
+    // Round the back or already in is not at the door.
+    if (nLen > 0 && -(dx * nx + dz * nz) < -1) return false
+    const v = opts.view?.()
+    if (!v) return true
+    const f = v.forward, ff = Math.hypot(f[0], f[2])
+    if (ff < 0.2) return false // straight up or at the feet
+    if (nLen > 0 && -(f[0] * nx + f[2] * nz) / ff < 0.35) return false
+    const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
+    const tx = store.x * M - v.eye[0], ty = gy + 11 - v.eye[1], tz = store.z * M - v.eye[2]
+    const flat = Math.max(1, Math.hypot(tx, tz))
+    const side = Math.acos(Math.max(-1, Math.min(1, (f[0] * tx + f[2] * tz) / (ff * flat))))
+    const halfW = Math.max(1, Math.min(2.5, (store.widthM ?? 4) / 2)) * M
+    if (side > Math.atan2(halfW, flat) + 0.12) return false
+    const up = Math.abs(Math.atan2(f[1], ff) - Math.atan2(ty, flat))
+    return up <= Math.atan2(16, flat) + 0.25
   }
 
   const fallbackStoresNear = (px: number, pz: number): StorePlaceMeta[] => [
@@ -806,7 +878,15 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       }
       if (candidates.length) {
         candidates.sort((a, b) => a.d - b.d)
-        const pool = candidates.slice(0, Math.min(28, candidates.length))
+        let filtered = candidates
+        if (wantPizza) {
+          const foodNamed = candidates.filter(({ shop }) => {
+            const label = shop.fn || shop.n
+            return Boolean(shop.br) || /\b(pizza|pizzeria|slice|pie|trattoria|napoletana|pizzetta|domino'?s|dominoes|pasta|italian|kitchen|bistro|cafe|deli|grill|house|bar|bakery|market|boys?|brothers|bros|corner|express|oven)\b/i.test(label)
+          })
+          if (foodNamed.length) filtered = foodNamed
+        }
+        const pool = filtered.slice(0, Math.min(28, filtered.length))
         const picked = pool[Math.floor(rand() * pool.length)]
         return rawShopToMeta(picked.shop, payload)
       }
@@ -828,8 +908,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       }
       if (candidates.length) {
         const picked = candidates[Math.floor(rand() * candidates.length)]
-        const nx = picked.nx || 1
-        const nz = picked.nz || 0
+        const rawNx = picked.nx ?? 0
+        const rawNz = picked.nz ?? 0
+        const nLen = Math.hypot(rawNx, rawNz)
+        const nx = nLen > 1e-6 ? rawNx / nLen : 1
+        const nz = nLen > 1e-6 ? rawNz / nLen : 0
         let tx = picked.x + nx * 1.45
         let tz = picked.z + nz * 1.45
         let curbVerified = false
@@ -839,7 +922,16 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           tz = verified.z
           curbVerified = true
         }
-        const streetName = picked.a || (opts.map()?.data ? snapToRoad(opts.map()!.data!, tx, tz, 80)?.street : '') || 'Columbus Ave'
+        const formatStreetName = (raw: string): string => {
+          const s = raw.trim()
+          if (!s || s !== s.toUpperCase() || !/[A-Z]{3}/.test(s)) return s
+          return s.split(/\s+/).map((w) => {
+            if (/^(?:SF|US|NW|NE|SW|SE)$/.test(w)) return w
+            if (/^\d+(?:ST|ND|RD|TH)$/.test(w)) return w.toLowerCase()
+            return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()
+          }).join(' ')
+        }
+        const streetName = formatStreetName(picked.a || (opts.map()?.data ? snapToRoad(opts.map()!.data!, tx, tz, 80)?.street : '') || 'Columbus Ave')
         const address = /^\d/.test(streetName) ? streetName : `${100 + Math.floor(rand() * 2600)} ${streetName}`
         return {
           x: Math.round(tx * 10) / 10,
@@ -877,7 +969,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const curbOffset = cls === 0 ? 6.0 : cls === 1 ? 7.2 : 8.8
         tx = snap.x + roadNx * curbOffset
         tz = snap.z + roadNz * curbOffset
-        address = `${100 + Math.floor(rand() * 2800)} ${snap.street || 'Columbus Ave'}`
+        const streetRaw = snap.street || 'Columbus Ave'
+        const prettyStreet = streetRaw === streetRaw.toUpperCase() && /[A-Z]{3}/.test(streetRaw)
+          ? streetRaw.trim().split(/\s+/).map((w) => (/^(?:SF|US|NW|NE|SW|SE)$/.test(w) ? w : /^\d+(?:ST|ND|RD|TH)$/.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())).join(' ')
+          : streetRaw
+        address = `${100 + Math.floor(rand() * 2800)} ${prettyStreet}`
       }
     }
     let curbVerified = false
@@ -951,7 +1047,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const generateOffer = (gOpts?: { supermarket?: boolean; obnoxious?: boolean; pizza?: boolean; soup?: boolean }): DeliveryOrder => {
     const p = opts.player()
-    const wantMarket = gOpts?.supermarket ?? (rand() < 0.24)
+    const wantMarket = gOpts?.supermarket ?? (gOpts?.pizza ? false : rand() < 0.24)
     const store = pickStoreNear(p.x, p.z, wantMarket, gOpts?.pizza)
     const dropoff = pickDropoffFrom(store.x, store.z)
     const distToStore = Math.hypot(store.x - p.x, store.z - p.z)
@@ -982,7 +1078,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       ? OBNOXIOUS_FOLLOWUPS[Math.floor(rand() * OBNOXIOUS_FOLLOWUPS.length)]
       : CHILL_FOLLOWUPS[Math.floor(rand() * CHILL_FOLLOWUPS.length)]
 
-    const now = performance.now()
+    const wallNow = performance.now()
     const etaSeconds = Math.max(75, Math.round(totalDist / 7.2 + (shoppingList.length ? 45 : 22) + delaySeconds))
 
     const order: DeliveryOrder = {
@@ -1009,7 +1105,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       acceptedAt: 0,
       pickedUpAt: 0,
       deadlineAt: 0,
-      offerExpiresAt: now + 55_000,
+      offerExpiresAt: wallNow + 55_000,
       chat: [],
       unreadChat: 0,
       followUpSent: false,
@@ -1024,11 +1120,20 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       stylePoints: 0,
       styleNotes: [],
     }
-    offers = [order, ...offers].slice(0, MAX_OFFERS)
+    orderClocks.set(id, {
+      offerExpiresPlayMs: playMs + 55_000,
+      acceptedPlayMs: 0,
+      pickedUpPlayMs: 0,
+      deadlinePlayMs: 0,
+      followUpAskedPlayMs: 0,
+    })
+    const prevOffers = [order, ...offers]
+    offers = prevOffers.slice(0, MAX_OFFERS)
+    for (let i = MAX_OFFERS; i < prevOffers.length; i++) orderClocks.delete(prevOffers[i].id)
     notifyDriver({
       appId: 'doorsmash',
-      title: `New ${order.isSupermarket ? 'Shop & Deliver' : 'Order'} · $${(order.basePay + order.upfrontTip).toFixed(2)}`,
-      body: `${order.store.name} → ${order.dropoff.address}${order.upfrontTip > 0 ? ` (+$${order.upfrontTip.toFixed(0)} tip)` : ' (tip after)'}`,
+      title: `New ${order.isSupermarket ? 'Shop & Deliver' : 'Order'} · $${(order.basePay + order.upfrontTip).toFixed(2)}${order.upfrontTip > 0 ? ` (+$${order.upfrontTip.toFixed(0)}\u00A0tip)` : ''}`,
+      body: `${order.store.name} → ${order.dropoff.address}`,
       accent: order.isSupermarket ? '#38bdf8' : '#ff4d3d',
       sound: 'order',
     })
@@ -1042,6 +1147,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (shift.focus !== focus) { shift = { ...shift, focus }; emit() }
       return true
     }
+    shiftStartedPlayMs = playMs
+    hangoutPaidThisShift.clear()
     shift = {
       active: true,
       focus,
@@ -1067,7 +1174,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const now = performance.now()
     const summary: ShiftSummary = {
       focus: shift.focus,
-      durationS: Math.max(1, Math.round((now - shift.startedAt) / 1000)),
+      durationS: Math.max(1, Math.round((playMs - shiftStartedPlayMs) / 1000)),
       completed: shift.completed,
       earnings: Math.round(shift.earnings * 100) / 100,
       likes: shift.likes,
@@ -1075,8 +1182,14 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     }
     shift = { ...shift, active: false, endedAt: now }
     lastShiftSummary = summary
+    for (const o of offers) orderClocks.delete(o.id)
     offers = []
+    hangoutPaidThisShift.clear()
     opts.phone.dismissNotification?.()
+    if (activeOrders.length === 0) {
+      routeStops = []
+      syncGpsFromStops()
+    }
     sfx('tap')
     opts.hud.notice('Signed off DoorSmash shift — notifications silenced', 2800)
     emit()
@@ -1091,6 +1204,16 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     order.status = order.isSupermarket ? 'shopping' : 'accepted'
     order.acceptedAt = now
     order.deadlineAt = now + order.etaSeconds * 1000
+    const clk = orderClocks.get(order.id) ?? {
+      offerExpiresPlayMs: playMs,
+      acceptedPlayMs: 0,
+      pickedUpPlayMs: 0,
+      deadlinePlayMs: 0,
+      followUpAskedPlayMs: 0,
+    }
+    clk.acceptedPlayMs = playMs
+    clk.deadlinePlayMs = playMs + order.etaSeconds * 1000
+    orderClocks.set(order.id, clk)
     order.chat.push({
       id: `msg-${now}-0`,
       from: 'system',
@@ -1106,6 +1229,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const declineOffer = (orderId: string) => {
     offers = offers.filter((o) => o.id !== orderId)
+    orderClocks.delete(orderId)
     emit()
   }
 
@@ -1114,6 +1238,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     if (idx < 0) return
     const [ord] = activeOrders.splice(idx, 1)
     ord.status = 'cancelled'
+    orderClocks.delete(orderId)
     cargo.removeOrder(orderId)
     removeStopsForOrder(orderId)
     const b = beaconPieces.get(orderId)
@@ -1222,6 +1347,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     }
     order.status = 'in_transit'
     order.pickedUpAt = performance.now()
+    const clk = orderClocks.get(order.id)
+    if (clk) clk.pickedUpPlayMs = playMs
     // Load physical CargoItems into the player's CargoBay (liquids start unsealed — player must seal them!)
     let idx = 0
     for (const sp of order.itemSpecs) {
@@ -1266,21 +1393,18 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     })
     sfx('cash')
     if (opts.interiors.active) opts.interiors.updatePickup(undefined)
+    opts.walkIn?.setTask(null)
     emit()
     return true
   }
 
   const syncInteriorTask = (order: DeliveryOrder) => {
-    if (!opts.interiors.active) return
-    if (order.isSupermarket) {
-      const task: ActiveShoppingTask = {
-        orderId: order.id,
-        items: order.shoppingList.map((i) => ({ ...i })),
-        onCollect: (itemId) => collectShoppingItem(order.id, itemId),
-      }
-      opts.interiors.updateShopping(task)
-    }
-    opts.interiors.updatePickup({
+    const shoppingTask: ActiveShoppingTask | undefined = order.isSupermarket ? {
+      orderId: order.id,
+      items: order.shoppingList.map((i) => ({ ...i })),
+      onCollect: (itemId) => collectShoppingItem(order.id, itemId),
+    } : undefined
+    const pickupOrder = {
       orderId: order.id,
       label: `${order.store.name} (${order.code})`,
       ready: order.delayRemaining <= 0 && (!order.isSupermarket || order.shoppingList.every((i) => i.collected)),
@@ -1288,7 +1412,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       delayRemainingS: order.delayRemaining,
       onPickup: () => {
         if (collectOrder(order.id)) {
-          opts.interiors.exit()
+          if (opts.interiors.active) opts.interiors.exit()
           opts.phone.openPhone('doorsmash')
         }
       },
@@ -1305,7 +1429,14 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         syncInteriorTask(order)
         emit()
       },
-    })
+    }
+    if (opts.interiors.active) {
+      if (shoppingTask) opts.interiors.updateShopping(shoppingTask)
+      opts.interiors.updatePickup(pickupOrder)
+    }
+    if (opts.walkIn) {
+      opts.walkIn.setTask({ placeId: order.store.id, pickupOrder, shopping: shoppingTask })
+    }
   }
 
   const enterStore = (place?: StorePlaceMeta): boolean => {
@@ -1351,7 +1482,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const anyEaten = order.ateCustomerFood || items.some((i) => i.eaten > 0)
 
     const now = performance.now()
-    const secEarly = (order.deadlineAt - now) / 1000
+    const clk = orderClocks.get(order.id)
+    const secEarly = clk && clk.deadlinePlayMs > 0
+      ? (clk.deadlinePlayMs - playMs) / 1000
+      : (order.deadlineAt - now) / 1000
+    orderClocks.delete(order.id)
     const timeBonus = secEarly > 0 ? Math.round(Math.min(5.5, secEarly * 0.08) * 100) / 100 : 0
     const conditionScore = Math.max(0, Math.min(100, avgIntegrity * 0.78 + avgTemp * 0.22 - (anyVertical ? 30 : 0) - (anyContam ? 22 : 0) - (anyEaten ? 65 : 0)))
     const conditionBonus = conditionScore >= 85 ? Math.round(((conditionScore - 70) / 30) * 3.5 * 100) / 100 : 0
@@ -1652,25 +1787,41 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       ? hangouts.find((h) => h.id === spotId)
       : hangouts.find((h) => Math.hypot(h.x - p.x, h.z - p.z) < 28)
     if (!spot) return null
+    if (shift.active && hangoutPaidThisShift.has(spot.id)) {
+      opts.hud.notice(`Already caught up with couriers at ${spot.name} this shift.`, 2600)
+      return null
+    }
+    const readyAt = hangoutCooldownUntil.get(spot.id) ?? -Infinity
+    if (playMs < readyAt) {
+      const waitS = Math.max(1, Math.ceil((readyAt - playMs) / 1000))
+      opts.hud.notice(`Couriers at ${spot.name} are between runs — check back in ${waitS}s.`, 2600)
+      return null
+    }
+    if (shift.active) hangoutPaidThisShift.add(spot.id)
+    hangoutCooldownUntil.set(spot.id, playMs + HANGOUT_COOLDOWN_MS)
     const bonusLikes = 14 + Math.floor(rand() * 12)
     profile.likes += bonusLikes
     saveProfile(profile)
     const tip = HANGOUT_TIPS[Math.floor(rand() * HANGOUT_TIPS.length)]
     sfx('likes')
     opts.hud.notice(`👍 +${bonusLikes} Likes with fellow couriers! "${tip}"`, 4800)
-    if (shift.active && offers.length < MAX_OFFERS) generateOffer()
     emit()
     return { likes: bonusLikes, tip }
   }
 
-  // Listen for street crash events as a secondary impact source
+  // Listen for street crash events as a secondary impact source (filtered strictly to the ridden vehicle via `ridden`/`thingId`, #411)
   const onCrashEvent = (ev: Event) => {
-    if (!opts.alive.riding || !cargo.items.length) return
-    const det = (ev as CustomEvent<{ speed?: number; force?: number; at?: [number, number, number] }>).detail
-    const now = performance.now()
-    if (now - lastImpactAt < 350) return
-    lastImpactAt = now
-    const speedCells = Math.max(22, (det?.speed ?? 4) * 10)
+    const riding = opts.alive.riding
+    if (!riding || !cargo.items.length) return
+    const det = (ev as CustomEvent<{ speed?: number; force?: number; at?: readonly [number, number, number]; ridden?: boolean; thingId?: number }>).detail
+    if (!det) return
+    if (det.ridden === false) return
+    if (typeof det.thingId === 'number' && det.thingId !== riding.id) return
+    if (det.ridden !== true && det.thingId !== riding.id) return
+    const speedCells = typeof det.speed === 'number' && Number.isFinite(det.speed) ? det.speed : 0
+    if (speedCells < 14) return
+    if (playMs - lastImpactAt < 350) return
+    lastImpactAt = playMs
     const report = cargo.applyImpact({ localFwd: 0.9, localRight: (rand() - 0.5) * 0.6, localUp: 0, speedCells })
     handleImpactReport(report)
   }
@@ -1698,28 +1849,44 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     emit()
   }
 
+  let cueKeys: (() => void) | null = null
   const clearWorldCue = () => {
     worldCue?.remove()
     worldCue = null
+    cueKeys?.()
+    cueKeys = null
   }
 
   // Frame loop: offer dispatch, restaurant delays, customer texts, cargo physics, impacts, beacons, and world cues!
+  let walkInScanAcc = 0
+  let walkInCandidates: StorePlaceMeta[] = []
+  let walkInSyncedOrderId = ''
+
   const frame = (dt: number, seconds: number) => {
     if (!opts.engaged()) { clearWorldCue(); return }
     ensureLocalHangout()
+    const stepDt = Math.max(0, Math.min(0.1, Number.isFinite(dt) ? dt : 0))
+    playMs += stepDt * 1000
     const now = performance.now()
     const p = opts.player()
 
     // 1. Auto-dispatch new offers periodically ONLY while signed into an active shift!
     if (shift.active) {
-      offers = offers.filter((o) => o.offerExpiresAt > now)
-      offerSpawnTimer -= dt
+      const keptOffers: DeliveryOrder[] = []
+      for (const o of offers) {
+        const clk = orderClocks.get(o.id)
+        if ((clk?.offerExpiresPlayMs ?? 0) > playMs) keptOffers.push(o)
+        else orderClocks.delete(o.id)
+      }
+      offers = keptOffers
+      offerSpawnTimer -= stepDt
       if (offerSpawnTimer <= 0 && offers.length < 3) {
         const focusOpts = shift.focus === 'supermarkets' ? { supermarket: true } : shift.focus === 'restaurants' ? { supermarket: false } : undefined
         generateOffer(focusOpts)
         offerSpawnTimer = 14 + rand() * 12
       }
     } else if (offers.length) {
+      for (const o of offers) orderClocks.delete(o.id)
       offers = []
     }
 
@@ -1763,12 +1930,14 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
             sfx('order')
             changed = true
           }
-          if (opts.interiors.active) syncInteriorTask(ord)
+          if (opts.interiors.active || opts.walkIn?.currentPlace?.id === ord.store.id) syncInteriorTask(ord)
         }
       }
-      if (ord.status === 'in_transit' && !ord.followUpSent && now - ord.pickedUpAt > 7500) {
+      const clk = orderClocks.get(ord.id)
+      if (ord.status === 'in_transit' && !ord.followUpSent && clk && playMs - clk.pickedUpPlayMs > 7500) {
         ord.followUpSent = true
         ord.followUpAskedAt = now
+        clk.followUpAskedPlayMs = playMs
         ord.chat.push({ id: `fu-${now}`, from: 'customer', text: ord.followUpText, atMs: now })
         ord.unreadChat++
         notifyDriver({
@@ -1780,7 +1949,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         })
         changed = true
       }
-      if (ord.followUpSent && !ord.ignoredFollowUp && ord.repliedCount === 0 && now - ord.followUpAskedAt > 22_000) {
+      if (ord.followUpSent && !ord.ignoredFollowUp && ord.repliedCount === 0 && clk && playMs - clk.followUpAskedPlayMs > 22_000) {
         ord.ignoredFollowUp = true
         if (ord.customerTrait === 'obnoxious' || ord.customerTrait === 'hangry') {
           ord.chat.push({ id: `ign-${now}`, from: 'customer', text: 'HELLO??? Are you ignoring me?!', atMs: now })
@@ -1789,10 +1958,12 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         }
       }
     }
+    syncWallClocks(now)
     if (stopsMoved) syncGpsFromStops()
 
     // 3. Detect vehicle dismount -> check double-parking style bonus!
     const ridingNow = !!opts.alive.riding
+    const mountedThisFrame = ridingNow && !wasRiding
     if (ridingNow) {
       doubleParked = false
       if (!activeVehicleThing || opts.alive.riding === activeVehicleThing) activeVehicleThing = opts.alive.riding
@@ -1803,7 +1974,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
     // 4. Step CargoBay continuous physics + check real vehicle collision impacts from alive.struck!
     const tel = opts.alive.telemetry
-    const stepRes = cargo.step(dt, {
+    const stepRes = cargo.step(stepDt, {
       moving: ridingNow && (tel?.kmh ?? 0) > 2,
       kmh: tel?.kmh ?? 0,
       slip: tel?.slip ?? 0,
@@ -1816,29 +1987,35 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     }
 
     const struck = opts.alive.struck
-    if (struck.length < lastStruckLen) lastStruckLen = 0
-    if (ridingNow && opts.alive.riding && cargo.items.length && struck.length > lastStruckLen) {
-      const rThing = opts.alive.riding
-      const w = opts.alive.where(rThing)
-      for (let i = lastStruckLen; i < struck.length; i++) {
-        const s = struck[i]
-        if ((s.a !== rThing.id && s.b !== rThing.id) || s.speed < 18) continue
-        if (now - lastImpactAt < 350) continue
-        lastImpactAt = now
-        let localFwd = 0.6, localRight = 0, localUp = 0
-        if (w) {
-          const dx = s.at[0] - w.at[0], dy = s.at[1] - w.at[1], dz = s.at[2] - w.at[2]
-          const fx = w.front[0], fz = w.front[2]
-          const rx = -fz, rz = fx
-          localFwd = (dx * fx + dz * fz) / Math.max(4, rThing.size[0] * 0.5)
-          localRight = (dx * rx + dz * rz) / Math.max(4, rThing.size[2] * 0.5)
-          localUp = dy / Math.max(4, rThing.size[1] * 0.5)
+    if (!struck.length) {
+      lastStruck = null
+    } else if (mountedThisFrame) {
+      lastStruck = struck[struck.length - 1]
+    } else {
+      const idx = lastStruck ? struck.lastIndexOf(lastStruck) : -1
+      if (ridingNow && opts.alive.riding && cargo.items.length && idx + 1 < struck.length) {
+        const rThing = opts.alive.riding
+        const w = opts.alive.where(rThing)
+        for (let i = idx + 1; i < struck.length; i++) {
+          const s = struck[i]
+          if ((s.a !== rThing.id && s.b !== rThing.id) || s.speed < 18) continue
+          if (playMs - lastImpactAt < 350) continue
+          lastImpactAt = playMs
+          let localFwd = 0.6, localRight = 0, localUp = 0
+          if (w) {
+            const dx = s.at[0] - w.at[0], dy = s.at[1] - w.at[1], dz = s.at[2] - w.at[2]
+            const fx = w.front[0], fz = w.front[2]
+            const rx = -fz, rz = fx
+            localFwd = (dx * fx + dz * fz) / Math.max(4, rThing.size[0] * 0.5)
+            localRight = (dx * rx + dz * rz) / Math.max(4, rThing.size[2] * 0.5)
+            localUp = dy / Math.max(4, rThing.size[1] * 0.5)
+          }
+          handleImpactReport(cargo.applyImpact({ localFwd, localRight, localUp, speedCells: s.speed }))
+          changed = true
         }
-        handleImpactReport(cargo.applyImpact({ localFwd, localRight, localUp, speedCells: s.speed }))
-        changed = true
       }
+      lastStruck = struck[struck.length - 1]
     }
-    lastStruckLen = struck.length
 
     // 5. Manage 3D dropoff beacons & hangout parked mopeds outside
     const activeDropIds = new Set<string>()
@@ -1881,9 +2058,44 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       }
     }
 
-    // 6. Outside street contextual cues (Enter store, Deliver to customer, or Hang out with drivers!)
+    // 5b. Seamless walk-in street-level interiors: carve & hydrate nearby storefronts as you approach (zero teleport!)
+    if (opts.walkIn && !opts.interiors.active) {
+      walkInScanAcc += dt
+      if (walkInScanAcc >= 0.35) {
+        walkInScanAcc = 0
+        walkInCandidates = []
+        const payload = opts.places()
+        if (payload?.shops.length) {
+          for (const s of payload.shops) {
+            if (!FOOD_CATEGORIES.has(s.c)) continue
+            if (Math.abs(s.x - p.x) > 36 || Math.abs(s.z - p.z) > 36) continue
+            if (Math.hypot(s.x - p.x, s.z - p.z) <= 34) walkInCandidates.push(rawShopToMeta(s, payload))
+          }
+        }
+      }
+      const priorityOrd = activeOrders.find((o) => o.status !== 'in_transit' && Math.hypot(o.store.x - p.x, o.store.z - p.z) <= 42)
+      opts.walkIn.frame(dt, p, walkInCandidates, priorityOrd?.store ?? null)
+      const inPlace = opts.walkIn.currentPlace
+      if (inPlace) {
+        const match = activeOrders.find((o) =>
+          (o.status === 'accepted' || o.status === 'shopping' || o.status === 'waiting_delay')
+          && (o.store.id === inPlace.id || Math.hypot(o.store.x - inPlace.x, o.store.z - inPlace.z) < 18)
+        )
+        if (match && walkInSyncedOrderId !== match.id) {
+          walkInSyncedOrderId = match.id
+          syncInteriorTask(match)
+        } else if (!match && walkInSyncedOrderId) {
+          walkInSyncedOrderId = ''
+          opts.walkIn.setTask(null)
+        }
+      } else if (walkInSyncedOrderId) {
+        walkInSyncedOrderId = ''
+      }
+    }
+
+    // 6. Outside street contextual cues (Enter store fallback, Deliver to customer, or Hang out with drivers!)
     nearbyStore = null
-    if (!opts.interiors.active && !ridingNow) {
+    if (!opts.interiors.active && !opts.walkIn?.inside && !ridingNow) {
       let bestKey = ''
       let bestText = ''
       let bestAt: [number, number, number] = [0, 0, 0]
@@ -1903,25 +2115,27 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         }
       }
 
-      // Priority 2: Active order pickup store within 12 m
+      // Priority 2: Active order pickup store within 12 m (only show Enter prompt if store isn't already open as walk-in!)
       if (!bestKey) {
         for (const ord of activeOrders) {
           if (ord.status === 'in_transit') continue
           const d = Math.hypot(ord.store.x - p.x, ord.store.z - p.z)
           if (d < 12) {
             nearbyStore = ord.store
-            const gy = opts.land.ground_at(Math.round(ord.store.x * M), Math.round(ord.store.z * M))
-            bestKey = `enter:${ord.store.id}`
-            bestText = `E  Enter ${ord.store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
-            bestAt = [ord.store.x * M, gy + 22, ord.store.z * M]
-            bestAct = () => { enterStore(ord.store) }
+            if (!opts.walkIn?.isWalkInReady(ord.store.id) && atDoor(ord.store, p)) {
+              const gy = opts.land.ground_at(Math.round(ord.store.x * M), Math.round(ord.store.z * M))
+              bestKey = `enter:${ord.store.id}`
+              bestText = `E  Enter ${ord.store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
+              bestAt = [ord.store.x * M, gy + 22, ord.store.z * M]
+              bestAct = () => { enterStore(ord.store) }
+            }
             break
           }
         }
       }
 
-      // Priority 3: Any food/grocery storefront in places.json within 7.5 m!
-      if (!bestKey) {
+      // Priority 3: Any food/grocery storefront in places.json within 7.5 m (skip prompt when already open as walk-in!)
+      if (!bestKey && !nearbyStore) {
         const payload = opts.places()
         if (payload?.shops.length) {
           let bestD = 7.5
@@ -1934,11 +2148,13 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           if (bestShop) {
             const meta = rawShopToMeta(bestShop, payload)
             nearbyStore = meta
-            const gy = opts.land.ground_at(Math.round(meta.x * M), Math.round(meta.z * M))
-            bestKey = `enter:${meta.id}`
-            bestText = `E  Enter ${meta.name}`
-            bestAt = [meta.x * M, gy + 22, meta.z * M]
-            bestAct = () => { enterStore(meta) }
+            if (!opts.walkIn?.isWalkInReady(meta.id) && atDoor(meta, p)) {
+              const gy = opts.land.ground_at(Math.round(meta.x * M), Math.round(meta.z * M))
+              bestKey = `enter:${meta.id}`
+              bestText = `E  Enter ${meta.name}`
+              bestAt = [meta.x * M, gy + 22, meta.z * M]
+              bestAct = () => { enterStore(meta) }
+            }
           }
         }
       }
@@ -1965,6 +2181,15 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           const act = bestAct
           const cue = opts.hud.cue(bestText, () => pos, act)
           worldCue = { key: bestKey, remove: cue.remove, act }
+          // Pushed now, so it is over the tools' mode: E does what the cue says and nothing under it.
+          cueKeys = opts.input?.push({
+            name: 'door',
+            key: (code, e) => {
+              if (code !== 'KeyE' || e.repeat || !worldCue || opts.interiors.active || opts.alive.riding || opts.alive.near) return false
+              worldCue.act()
+              return true
+            },
+          }) ?? null
         }
       }
     } else {
@@ -1975,8 +2200,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     void seconds
   }
 
-  // Listen for E when standing by a delivery cue outside
-  if (typeof window !== 'undefined') {
+  // Listen for E when standing by a delivery cue outside (with no input stack to ask: the keys' mode above has it otherwise)
+  if (typeof window !== 'undefined' && !opts.input) {
     window.addEventListener('keydown', (e) => {
       if (e.code !== 'KeyE' || e.repeat || opts.interiors.active || opts.alive.riding || !worldCue) return
       const target = e.target as HTMLElement | null
@@ -1988,6 +2213,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const lights = (sink: LocalLightSink, seconds: number) => {
     opts.interiors.lights(sink)
+    if (!opts.interiors.active) opts.walkIn?.lights(sink)
     if (activeVehicleThing && activeVehicleThing.alive) {
       emitDeliveryVehicleLights(
         sink,
@@ -2008,6 +2234,9 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     folkBuf.length = 0
     if (!opts.engaged()) return folkBuf
     if (opts.interiors.active) return opts.interiors.folk(view, seconds)
+    if (opts.walkIn) {
+      for (const wp of opts.walkIn.folk(view, seconds)) folkBuf.push(wp)
+    }
     const eyeXM = view.eye[0] / M, eyeZM = view.eye[2] / M
 
     // 1. Clusters of NPC delivery guys at SF Hangout Spots (thermal backpacks + helmets + phones!)
@@ -2018,6 +2247,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const px = h.x + Math.cos(ang) * 2.1
         const pz = h.z + Math.sin(ang) * 2.1
         const gy = opts.land.ground_at(Math.round(px * M), Math.round(pz * M))
+        if (!Number.isFinite(gy) || gy <= -25) continue
         const packCol = i % 3 === 0 ? '#e63946' : i % 3 === 1 ? '#f59e0b' : '#2ec4b6'
         folkBuf.push({
           at: [px * M, gy, pz * M],
@@ -2046,6 +2276,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           const px = ord.store.x + 1.8 + i * 1.15
           const pz = ord.store.z + 1.4
           const gy = opts.land.ground_at(Math.round(px * M), Math.round(pz * M))
+          if (!Number.isFinite(gy) || gy <= -25) continue
           folkBuf.push({
             at: [px * M, gy, pz * M],
             yaw: -Math.PI * 0.5,
@@ -2065,6 +2296,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (ord.status === 'in_transit' && Math.hypot(ord.dropoff.x - eyeXM, ord.dropoff.z - eyeZM) < 110) {
         const cx = Math.round(ord.dropoff.x * M), cz = Math.round(ord.dropoff.z * M)
         const g = opts.land.ground_at(cx, cz)
+        if (!Number.isFinite(g) || g <= -25) continue
         const f = opts.land.feet_at(cx, cz)
         const gy = f - g > 20 ? g : Math.max(g, f)
         folkBuf.push({
@@ -2100,6 +2332,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     get doubleParked() { return doubleParked },
     get nearbyStore() { return nearbyStore },
     get lastReceipt() { return lastReceipt },
+    get playNowMs() { return playMs },
+    orderRemainingSeconds,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
     startShift,
     endShift,
@@ -2150,9 +2384,18 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       routeStops = []
       cargo.items = []
       cargo.configure(profile.activeVehicle, profile.upgrades[profile.activeVehicle])
+      orderClocks.clear()
+      hangoutPaidThisShift.clear()
+      hangoutCooldownUntil.clear()
+      lastImpactAt = -1000
+      lastStruck = opts.alive.struck[opts.alive.struck.length - 1] ?? null
       syncGpsFromStops()
       opts.phone.dismissNotification?.()
       emit()
+    },
+    destroy() {
+      clearWorldCue()
+      if (typeof window !== 'undefined') window.removeEventListener('voxelwright:crash', onCrashEvent)
     },
   }
 }

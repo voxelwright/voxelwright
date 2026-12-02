@@ -5,6 +5,8 @@ description: How Voxelwright's engine makes sound (#247), all of it synthesised 
 
 # Sound in the engine
 
+> **Changed by #267 (November 29, 2026), read `google-ai-audio` for the AI sample/music layer.** Built-in place music, FM car radio stations, ambient/vehicle beds, and built-in SFX now play from the pre-generated AI pack (`engine/page/sound/ai.ts`) when `engine/page/sound/ai/manifest.json` is present (Lyria 3 for music/radio, fal.ai ElevenLabs SFX v3 for beds/SFX). The AudioWorklet synth documented below still runs playable instruments, custom realm-rule patches/modes, and the `?audio=synth` fallback.
+>
 > **Changed by #410 (November 14, 2026), read `sound-judge` first.** The music now plays at 0.95 (not half) through a
 > compressor on its bus and measures about -26 to -21 LUFS; rain is wash and drops, not mostly hiss; steps have a low
 > body; ringing things have a thump under them; a 20 Hz DC blocker sits before the ceiling. Numbers below that say

@@ -18,7 +18,7 @@ from earth import style
 from street_sources import UTM
 from mapped_water import for_square as square_water, level_of, levelled, mask as water_mask
 from street_graph import cells
-from bake import rings
+from bake import grow, rings
 
 
 class Square:
@@ -355,6 +355,300 @@ def facades(sq, src, detail, stats):
                     stats[name] += 1
 
 
+STEPS = 64  # on a pavement sample: a flight of steps, drawn as level treads (core bay.rs `STEPS`)
+
+
+def half_width(lanes):
+    """Half a road's width in cells from its lanes (both ways): 1.75 m a lane and 3.5 m for kerbside parking, at least
+    7 m, less half a metre. Within it a road is always road."""
+    return max(70, 17.5 * lanes + 35) - 5
+
+
+def furthest(lanes):
+    """How far from an OSM road's centreline its carriageway may reach at all (cells): half its width and 6 m more, for
+    a line OSM draws off the middle of the kerbs, less a metre and a half for a surveyed kerb to settle the edge.
+    sf/check-carriageway.mjs allows half the width and 6 m."""
+    return max(70, 17.5 * lanes + 35) + 45
+
+
+def chained(edges):
+    """Street graph edges (`id` way/from/to) joined into each way's lines of points, from an end."""
+    ways = {}
+    for e in edges:
+        ways.setdefault(e["id"].split("/")[0], []).append(e)
+    out = []
+    for list_ in ways.values():
+        at = {}
+        for e in list_:
+            for n in e["nodes"]:
+                at.setdefault(n, []).append(e)
+        used = set()
+        for start in sorted(at, key=lambda n: len(at[n])):
+            node, line = start, None
+            while (e := next((e for e in at[node] if id(e) not in used), None)) is not None:
+                used.add(id(e))
+                forward = e["nodes"][0] == node
+                line = line or [e["line"][0 if forward else 1]]
+                line.append(e["line"][1 if forward else 0])
+                node = e["nodes"][1 if forward else 0]
+            if line:
+                out.append(line)
+    return out
+
+
+def carriageway(sq, src, network, stats):
+    """Carriageway only where OSM has a drivable road (#364). The bake grows asphalt out from every DataSF centreline,
+    and paper streets and stair streets have one with no road under it: over raw ground they were lumpy ramps up to
+    300%. Here each road sample belongs to whichever centreline reaches it first through the road, kerbs being walls:
+    an OSM drivable road's, or a DataSF centreline's where it runs more than half a road's width from any OSM road.
+    Nothing grows past the end of an OSM road that no road carries straight on from (a dead end, the stem of a T, the
+    foot of Kearny Street's steps), nor `furthest` from its centreline. Within half a road's width of an OSM road stays
+    road whatever reaches it, so a road keeps its edge where a stair street meets it. What else was road becomes pavement, or grass where the aerial
+    picture is leafy."""
+    h, tw = sq.h, sq.h[9]
+
+    def pixel(p):
+        return ((p[0] - h[10]) / 5, (p[1] - h[11]) / 5)
+
+    road = (sq.cls & 7) == 0
+    lanes, joins = Counter(), {}
+    for r in network["roads"]:
+        key = tuple(sorted(map(tuple, r["line"])))
+        lanes[key] += r["lanes"]
+    for a, b in lanes:
+        joins.setdefault(a, []).append(b)
+        joins.setdefault(b, []).append(a)
+    walked = np.array([p for e in network["pavements"] for p in e["line"]] or [[0, 0]], float)
+    inside = lambda p: h[1] - 50 <= p[0] <= h[1] + h[3] + 50 and h[2] - 50 <= p[1] <= h[2] + h[3] + 50
+    near, axis, walls, paper, past, reach = (Image.new("1", (tw, tw)) for _ in range(6))
+    dn, da, dw, dp, dpast, dr = map(ImageDraw.Draw, (near, axis, walls, paper, past, reach))
+    for (a, b), n in lanes.items():
+        half, most = half_width(n) / 5, furthest(n) / 5
+        dn.line([pixel(a), pixel(b)], fill=1, width=round(2 * half))
+        dr.line([pixel(a), pixel(b)], fill=1, width=round(2 * most))
+        for x, z in (pixel(a), pixel(b)):
+            dr.ellipse((x - most, z - most, x + most, z + most), fill=1)
+        da.line([pixel(a), pixel(b)], fill=1, width=3)
+        for end, other in ((a, b), (b, a)):
+            x, z = pixel(end)
+            ux, uz = end[0] - other[0], end[1] - other[1]
+            length = max(np.hypot(ux, uz), 1e-6)
+            ux, uz = ux / length, uz / length
+            # Square where a stairway or path goes on from a dead end (Greenwich Street's top), else round.
+            if len(joins[end]) > 1 or np.hypot(*(walked - end).T).min() > 50:
+                dn.ellipse((x - half, z - half, x + half, z + half), fill=1)
+            ahead = any((f[0] - end[0]) * ux + (f[1] - end[1]) * uz > 0.5 * np.hypot(f[0] - end[0], f[1] - end[1]) for f in joins[end] if f != other)
+            if ahead or not inside(end):
+                continue
+            # At a T it starts past the road across, its half width and a metre and a half, so that road keeps its edge.
+            across = max((half_width(lanes[tuple(sorted((end, f)))]) + 15 for f in joins[end] if f != other), default=0) / 5
+            x, z, side = x + ux * across, z + uz * across, half + 4
+            dpast.polygon([(x - uz * side, z + ux * side), (x + uz * side, z - ux * side),
+                           (x + uz * side + ux * 36, z - ux * side + uz * 36), (x - uz * side + ux * 36, z + ux * side + uz * 36)], fill=1)
+    for k in network["kerbs"]:
+        dw.line([pixel(p) for p in k["line"]], fill=1, width=2)
+    sq.centrelines = []
+    for f in json.loads(src.read("streets.geojson"))["features"]:
+        p, g = f["properties"], f["geometry"]
+        if g is None or p.get("active") in (False, "false") or p.get("date_dropped"):
+            continue
+        for line in g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]:
+            sq.centrelines.append([cells(*q[:2]) for q in line])
+            dp.line([pixel(q) for q in sq.centrelines[-1]], fill=1, width=3)
+    near = np.asarray(near)
+    past = np.asarray(past) & ~near
+    free = road & ~np.asarray(walls) & np.asarray(reach)
+    mine = np.asarray(axis) & road
+    theirs = np.asarray(paper) & ~near & road & ~mine
+    for _ in range(36):  # as far as the bake grows a carriageway (18 m)
+        mine = grow(mine) & free & ~theirs & ~past
+        theirs = grow(theirs) & free & ~mine
+    mine = grow(mine) & road & np.asarray(reach) & ~theirs & ~past  # the kerb line itself is the road's, as in the bake
+    demote = road & ~mine & ~near
+    with src.open("naip.png") as f:
+        red = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)
+    with src.open("naip-nir.png") as f:
+        nir = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)
+    m = (red.shape[0] - tw) // 2
+    red, nir = red[m : m + tw, m : m + tw], nir[m : m + tw, m : m + tw]
+    leafy = (nir - red) / (nir + red + 1) > 0.12
+    sq.cls[demote] = (sq.cls[demote] & 24) | np.where(leafy[demote], 2, 1).astype(np.uint8)
+    stats["carriagewayToPavement"] = int((demote & ~leafy).sum())
+    stats["carriagewayToGrass"] = int((demote & leafy).sum())
+    # The paving of paper streets and stairways: what was carriageway, and pavement out of every OSM road's reach.
+    sq.paper = demote | (((sq.cls & 7) == 1) & ~np.asarray(reach))
+    # Within 15 m of a DataSF centreline that runs where no OSM road does: a paper street's right of way and its banks.
+    sq.alongside = grow(np.asarray(paper) & ~near, 30)
+
+
+def ground_samples(sq, px):
+    """A half-metre mask as the 1 m ground samples whose interpolation reaches only samples of it (core `ground_height`
+    reads samples i and i + 1 for half-metre samples 2i to 2i + 1)."""
+    n = sq.h[5]
+    full = np.zeros((2 * n + 2, 2 * n + 2), bool)
+    full[2 : 2 + px.shape[0], 2 : 2 + px.shape[1]] = px
+    out = np.ones((n, n), bool)
+    for dz in range(4):
+        for dx in range(4):
+            out &= full[dz : dz + 2 * n : 2, dx : dx + 2 * n : 2]
+    return out
+
+
+def along(line, g, h):
+    """A line's points (cells) every half metre, how far along each is, and the ground there (bilinear, cells)."""
+    pts = np.asarray(line, float)
+    run = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+    t = np.arange(0, run[-1] + 1e-6, 5.0)
+    x, z = np.interp(t, run, pts[:, 0]), np.interp(t, run, pts[:, 1])
+    n = g.shape[0]
+    fx, fz = np.clip((x - h[6]) / h[4], 0, n - 1.001), np.clip((z - h[7]) / h[4], 0, n - 1.001)
+    i, j = fx.astype(int), fz.astype(int)
+    u, v = fx - i, fz - j
+    y = (g[j, i] * (1 - u) + g[j, i + 1] * u) * (1 - v) + (g[j + 1, i] * (1 - u) + g[j + 1, i + 1] * u) * v
+    return pts, run, t, y
+
+
+def smoothed(y, k):
+    """A running median over 2k + 1 samples, then a running mean over the same."""
+    y = np.array([np.median(y[max(0, s - k) : s + k + 1]) for s in range(len(y))])
+    return np.array([y[max(0, s - k) : s + k + 1].mean() for s in range(len(y))])
+
+
+def rising(y):
+    """The nearest profile that only rises or only falls, end to end (pool adjacent violators)."""
+    up = y[-1] >= y[0]
+    blocks = []
+    for value in y if up else y[::-1]:
+        blocks.append([value, 1])
+        while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+            v2, w2 = blocks.pop()
+            blocks[-1] = [(blocks[-1][0] * blocks[-1][1] + v2 * w2) / (blocks[-1][1] + w2), blocks[-1][1] + w2]
+    out = np.concatenate([[v] * w for v, w in blocks])
+    return out if up else out[::-1]
+
+
+def lay(g, h, mask, lines, reach, square=False, grade=None):
+    """Each ground sample of `mask` within `reach` (cells) of one of `lines` ((pts, run, t, y) each) takes the height of
+    the line it is nearest, where it is nearest it. Returns how many were laid. With `square`, a line whose ends lie
+    within 15 degrees of an axis and which runs steadily along it is read along that axis alone, so its rises run
+    straight across the grid, not in a stagger of short steps, and its height never jumps where it bends (#425);
+    `grade`, if given, takes the line's own rise there (cells a cell)."""
+    n = g.shape[0]
+    gx, gz = np.meshgrid(h[6] + np.arange(n) * h[4], h[7] + np.arange(n) * h[4])
+    rows, cols = np.nonzero(mask)
+    sx, sz = gx[rows, cols].astype(float), gz[rows, cols].astype(float)
+    best, height = np.full(sx.shape, float(reach)), np.full(sx.shape, np.nan)
+    rise = np.full(sx.shape, np.nan)
+    for pts, run, t, y in lines:
+        slope = np.abs(np.gradient(y, t)) if len(t) > 1 else np.zeros_like(y)
+        lo, hi = pts.min(0) - reach, pts.max(0) + reach
+        near = np.nonzero((sx >= lo[0]) & (sx <= hi[0]) & (sz >= lo[1]) & (sz <= hi[1]))[0]
+        if not len(near):
+            continue
+        px, pz = sx[near], sz[near]
+        # The axis the whole line runs along, if it runs steadily along one: then a sample's station is read from its
+        # coordinate on that axis alone, the same whichever stretch of the line it is nearest.
+        axis = None
+        if square and len(pts) > 1:
+            chord = pts[-1] - pts[0]
+            k = 0 if abs(chord[0]) >= abs(chord[1]) else 1
+            c = pts[:, k]
+            if abs(chord[k]) > np.hypot(*chord) * np.cos(np.radians(15)) and (np.all(np.diff(c) > 0) or np.all(np.diff(c) < 0)):
+                order = np.argsort(c)
+                axis = (k, c[order], run[order])
+        for (ax, az), (bx, bz), a0, a1 in zip(pts[:-1], pts[1:], run[:-1], run[1:]):
+            d2 = (bx - ax) ** 2 + (bz - az) ** 2
+            f = np.clip(((px - ax) * (bx - ax) + (pz - az) * (bz - az)) / max(d2, 1e-9), 0, 1)
+            d = np.hypot(px - ax - f * (bx - ax), pz - az - f * (bz - az))
+            closer = d < best[near]
+            best[near[closer]] = d[closer]
+            if axis is None:
+                station = (a0 + f * (a1 - a0))[closer]
+            else:
+                station = np.interp((px if axis[0] == 0 else pz)[closer], axis[1], axis[2])
+            height[near[closer]] = np.interp(station, t, y)
+            rise[near[closer]] = np.interp(station, t, slope)
+    laid = ~np.isnan(height)
+    g[rows[laid], cols[laid]] = height[laid]
+    if grade is not None:
+        grade[rows[laid], cols[laid]] = rise[laid]
+    return int(laid.sum())
+
+
+def paths(sq, network, stats):
+    """Paper streets and flights of steps smooth to walk (#364). Open paving and planting within 15 m of a paper
+    street's DataSF centreline (one that runs where no OSM road does) takes its ground from one smooth profile along the
+    centreline it is nearest, so where its paving climbs more than one in ten (marked STEPS) the treads run straight
+    across the street, and no tread is cut from raw, lumpy ground. Along each of OSM's flights of steps elsewhere (a
+    park's stair) the ground rises steadily and never falls back, and those samples are marked STEPS too. Nothing within
+    3 m of a road is marked, so a stepped sidewalk along a road keeps its ramp and every flight's foot is a kerbed
+    pavement; and no ground sample a road reaches is moved, so a road's grade is never touched."""
+    h, tw = sq.h, sq.h[9]
+    g = sq.ground.astype(np.float64)
+    open_ground = (sq.top == -32768) | ((sq.cls & 8) != 0)
+    soft = open_ground & np.isin(sq.cls & 7, (1, 2))
+    alongside = getattr(sq, "alongside", np.zeros((tw, tw), bool))
+    laid = ground_samples(sq, soft) & ~ground_samples(sq, ~alongside) & (sq.ground > -28)
+    profiles = []
+    for line in getattr(sq, "centrelines", []):
+        pts, run, t, y = along(line, g, h)
+        if run[-1] >= 20:
+            profiles.append((pts, run, t, smoothed(y, 6)))
+    raw = g.copy()
+    grade = np.zeros(g.shape)
+    stats["paperGroundLaid"] = lay(g, h, laid, profiles, 150, square=True, grade=grade)
+    # Ground beside a laid paper street that keeps its own height (a wall's or a building's lidar kept it out of the
+    # profile) and stands more than half a metre off it is the bank beside the flight (#425).
+    beside = ground_samples(sq, alongside) & ~laid & (sq.ground > -28)
+    level = raw.copy()
+    lay(level, h, beside, profiles, 150, square=True)
+    bank = beside & (np.abs(level - raw) > 5)
+    movable = ground_samples(sq, ((sq.cls & 7) != 0) & open_ground) & (sq.ground > -28) & ~laid
+    flights = Image.new("1", (tw, tw))
+    draw = ImageDraw.Draw(flights)
+    stairs = []
+    for line in chained([e for e in network["pavements"] if e["kind"] == "steps"]):
+        pts, run, t, y = along(line, g, h)
+        if run[-1] < 20:
+            continue
+        stairs.append((pts, run, t, rising(smoothed(y, 5))))
+        draw.line([((p[0] - h[10]) / 5, (p[1] - h[11]) / 5) for p in line], fill=1, width=4)
+    stats["flightsOfSteps"] = len(stairs)
+    lay(g, h, movable, stairs, 15)
+    sq.ground[:] = np.rint(g).astype(np.int16)
+    sq.g2 = np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
+    # Half-metre samples 2i and 2i + 1 read ground samples i and i + 1 (`ground_samples`): those that read only `a`, or any.
+    corners = lambda a: (a[:-1, :-1], a[1:, :-1], a[:-1, 1:], a[1:, 1:])
+    every = lambda a: np.repeat(np.repeat(np.logical_and.reduce(corners(a)), 2, 0), 2, 1)[:tw, :tw]
+    some = lambda a: np.repeat(np.repeat(np.logical_or.reduce(corners(a)), 2, 0), 2, 1)[:tw, :tw]
+    away = ~grow((sq.cls & 7) == 0, 6)
+    # Its paving is planting, not a second path climbing the bank beside the flight: the flight keeps one edge (#425).
+    banked = some(bank) & ((sq.cls & 7) == 1) & getattr(sq, "paper", np.zeros((tw, tw), bool)) & ~np.asarray(flights) & away
+    sq.cls[banked] = (sq.cls[banked] & 24) | 2
+    stats["bankPavingPlanted"] = int(banked.sum())
+    # On the laid street, paving and planting meet along clean lines: an open sample there takes what most of the open
+    # 5 by 5 around it is (on the street or off it), twice, so no loose slab lies in the planting and no edge is notched
+    # sample by sample (#425).
+    street = every(laid) & open_ground & np.isin(sq.cls & 7, (1, 2)) & away & ~np.asarray(flights)
+    for _ in range(2):
+        paved = np.pad(((sq.cls & 7) == 1) & open_ground, 2).astype(np.int32)
+        sown = np.pad(((sq.cls & 7) == 2) & open_ground, 2).astype(np.int32)
+        sums = lambda a: sum(a[dz : dz + tw, dx : dx + tw] for dz in range(5) for dx in range(5))
+        more, fewer = sums(paved), sums(sown)
+        lay_paving = street & ((sq.cls & 7) == 2) & (more > fewer) & ~banked
+        plant = street & ((sq.cls & 7) == 1) & (fewer > more)
+        sq.cls[lay_paving] = (sq.cls[lay_paving] & 24) | 1
+        sq.cls[plant] = (sq.cls[plant] & 24) | 2
+        stats["streetEdgesTidied"] = stats.get("streetEdgesTidied", 0) + int(lay_paving.sum() + plant.sum())
+    # Steps where the profile itself climbs more than one in ten, and only where all the ground a tread reads was laid
+    # from it, so a flight's edges run straight across and no tread tilts up into the bank beside it (#425).
+    terraced = every(laid & (grade > 0.1)) & ((sq.cls & 7) == 1) & open_ground & away
+    marked = (np.asarray(flights) & ((sq.cls & 7) != 0) & open_ground & ((sq.cls & 7) != 5) & away) | terraced
+    sq.cls[marked] = (sq.cls[marked] & 24) | 1 | STEPS
+    stats["stepSamples"] = int(marked.sum())
+    stats["terracedSamples"] = int(terraced.sum())
+
+
 def streets(sq, network, stats):
     h = sq.h
 
@@ -508,7 +802,9 @@ def apply(path, archive, sidecar, graph, stage=5, *, public_works_fixtures):
             facades(sq, src, detail, stats)
         if stage >= 4:
             network = json.loads(graph.read_text())
+            carriageway(sq, src, network, stats)
             streets(sq, network, stats)
+            paths(sq, network, stats)
         if stage >= 5:
             survey = None
             if public_works_fixtures:

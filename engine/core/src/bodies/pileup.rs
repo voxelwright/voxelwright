@@ -3,7 +3,7 @@
 //! bodies are: no car is left inside another, none on another's roof, and each can still be driven away.
 //!
 //!   cargo test --release pileup -- --nocapture
-use super::living::tests::{level, shell, the, tipped};
+use super::living::tests::{level, shell, spot, the, tipped};
 use super::*;
 use crate::kinds::{OWN, STEEL, kind};
 
@@ -101,7 +101,7 @@ fn stands_clear_and_drives(bodies: &mut Bodies, ids: &[u32], stands: f32, what: 
     }
     // Told to go, forward and then back, each moves: none is held by another.
     for (i, &id) in ids.iter().enumerate() {
-        let from = the(bodies, id).pos;
+        let from = spot(bodies, id);
         let mut went = 0.0f32;
         for go in [1.0, -1.0] {
             for _ in 0..90 {
@@ -109,7 +109,7 @@ fn stands_clear_and_drives(bodies: &mut Bodies, ids: &[u32], stands: f32, what: 
                 bodies.out.clear();
                 bodies.advance(1.0 / 60.0);
             }
-            let at = the(bodies, id).pos;
+            let at = spot(bodies, id);
             went = went.max(((at[0] - from[0]).powi(2) + (at[2] - from[2]).powi(2)).sqrt());
         }
         assert!(went > 20.0, "{what}: car {i} told to go for 1.5 s each way moved {went:.1} cells: it is held");
@@ -154,6 +154,10 @@ fn a_car_at_150_kmh_into_a_line_of_three_leaves_none_inside_another() {
 /// learns of the touch a frame or three late): 1.5 m in with both standing, and 3.3 m in with the striker still at
 /// 150 km/h, which is further than out through its side (2.2 m). It is put clear ahead of what struck it, in its
 /// lane: not left wedged, not put out sideways into the kerb, not lifted onto the other's roof.
+///
+/// And struck square from behind, it stays in its lane (#335). Of the touches between two cars those kept lay to
+/// one side (`keep`), and eight rounds of pushes do not settle a car between two others: what was left over was a
+/// turn, four and a half degrees on the first blow, and the car rolled 86 cells out of its lane on it.
 #[test]
 fn a_car_put_down_inside_another_comes_out_along_the_road() {
     for moving in [false, true] {
@@ -165,7 +169,7 @@ fn a_car_put_down_inside_another_comes_out_along_the_road() {
         let ahead = if moving { 15 } else { 33 };
         ids.push(suv(&mut bodies, [low[0] + ahead + 56, low[1], low[2]]));
         let stands = settle(&mut bodies, &ids);
-        let at = the(&bodies, ids[0]).pos;
+        let at = spot(&bodies, ids[0]);
         if moving {
             speed(&mut bodies, ids[0], [420.0, 0.0, 0.0]);
         }
@@ -173,7 +177,7 @@ fn a_car_put_down_inside_another_comes_out_along_the_road() {
         let woken = suv(&mut bodies, [low[0], low[1] + 60, low[2] + 200]);
         assert!(bodies.place(woken, [at[0] + ahead as f32, at[1] + 1.0, at[2]], [0.0, 0.0, 0.0, 1.0]));
         if moving {
-            let (put, striker) = (the(&bodies, woken).pos, the(&bodies, ids[0]).pos);
+            let (put, striker) = (spot(&bodies, woken), spot(&bodies, ids[0]));
             assert!(put[0] - striker[0] >= SIZE[0] as f32 && (put[2] - at[2]).abs() < 1.0, "it is put clear ahead of what struck it, in its lane ({:.1} ahead, {:.1} aside)", put[0] - striker[0], put[2] - at[2]);
             assert!(bodies.kick(woken, [330.0, 6.0, 0.0]));
         }
@@ -185,9 +189,56 @@ fn a_car_put_down_inside_another_comes_out_along_the_road() {
         assert_eq!(seen.broke, 0, "{what}: all whole");
         assert!(seen.longest < 0.2, "{what}: two cars stayed over {LASTS} cells into each other for {:.2} s", seen.longest);
         assert!(seen.highest < SIZE[1] as f32 * 0.5, "{what}: a car rose {:.1} cells: onto another", seen.highest);
-        let aside = ids.iter().map(|&id| (the(&bodies, id).pos[2] - at[2]).abs()).fold(0.0, f32::max);
+        let aside = ids.iter().map(|&id| (spot(&bodies, id)[2] - at[2]).abs()).fold(0.0, f32::max);
         assert!(aside < 12.0, "{what}: one ended {aside:.1} cells out of its lane");
         stands_clear_and_drives(&mut bodies, &ids, stands, what);
+    }
+}
+
+/// Where each car of `a_car_put_down_inside_another_comes_out_along_the_road`'s scene is a second after the woken one
+/// is put, in the world's cells, with every place counted from `origin` all the way through.
+fn put_down_ends(moving: bool, origin: Origin) -> Vec<[f64; 3]> {
+    let mut bodies = Bodies::new();
+    bodies.fixed = true;
+    bodies.recentre_on(origin);
+    let low = level(&mut bodies);
+    let ahead = if moving { 15 } else { 33 };
+    let mut ids = vec![suv(&mut bodies, low), suv(&mut bodies, [low[0] + ahead + 56, low[1], low[2]])];
+    settle(&mut bodies, &ids);
+    let at = spot(&bodies, ids[0]);
+    if moving {
+        speed(&mut bodies, ids[0], [420.0, 0.0, 0.0]);
+    }
+    let woken = suv(&mut bodies, [low[0], low[1] + 60, low[2] + 200]);
+    assert!(bodies.place(woken, [at[0] + ahead as f32, at[1] + 1.0, at[2]], [0.0, 0.0, 0.0, 1.0]));
+    if moving {
+        assert!(bodies.kick(woken, [330.0, 6.0, 0.0]));
+    }
+    ids.insert(1, woken);
+    let (mut seen, mut streaks) = (Seen::default(), Vec::new());
+    watch(&mut bodies, &ids, 1.0, if moving { 1.0 } else { 0.0 }, 0.0, &mut seen, &mut streaks);
+    assert_eq!(bodies.origin, origin, "the origin was held");
+    ids.iter().map(|&id| bodies.place_of(the(&bodies, id))).collect()
+}
+
+/// The scene of a car woken inside another ends the same wherever places are counted from (#321), the origin held
+/// at each of a row of cells through the cars' road and either side of it. Worked out from places counted from the
+/// origin, where two vehicles touch (hull.rs `meet`) was rounded to the step an `f32` keeps at the cars' distance
+/// from it: with the origin at x 760 to 840 or 1320 the woken car ended 86 cells out of its lane, and elsewhere in it,
+/// and a second after it was put the cars were 4 cells apart between origins 0 and 760. With that mended it ended 86
+/// cells out at every origin, which was the contacts and not the origin (#335: the test above). Read a second in.
+#[test]
+fn a_car_put_down_inside_another_ends_the_same_wherever_places_are_counted_from() {
+    let origins = [(0, 4055), (400, 4055), (720, 4055), (760, 4055), (800, 4055), (840, 4055), (1000, 4055), (1320, 4055), (800, 3600), (800, 3900), (800, 4300), (1320, 4500)];
+    for moving in [false, true] {
+        let first = put_down_ends(moving, Origin { x: origins[0].0, z: origins[0].1 });
+        for &(x, z) in &origins[1..] {
+            let ends = put_down_ends(moving, Origin { x, z });
+            for (car, (a, b)) in first.iter().zip(&ends).enumerate() {
+                let off = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+                assert!(off < 1.0, "moving {moving}: with the origin at ({x}, {z}) car {car} ends {off:.1} cells from where it ends with it at {:?}: {b:?} against {a:?}", origins[0]);
+            }
+        }
     }
 }
 
@@ -201,7 +252,7 @@ fn cars_struck_in_the_side_off_centre_and_head_on_part_cleanly() {
         let low = plain(&mut bodies);
         let ids = vec![suv(&mut bodies, low), suv(&mut bodies, [low[0] + 300, low[1], low[2]])];
         let stands = settle(&mut bodies, &ids);
-        let at = the(&bodies, ids[1]).pos;
+        let at = spot(&bodies, ids[1]);
         assert!(bodies.place(ids[1], [at[0], at[1], at[2] + off], rot.unwrap_or([0.0, 0.0, 0.0, 1.0])));
         speed(&mut bodies, ids[0], [if back < 0.0 { 300.0 } else { 420.0 }, 0.0, 0.0]);
         if back < 0.0 {
@@ -264,20 +315,21 @@ fn woken_on_a_hill(frames: usize) {
     };
     let mut ids = vec![stand(&mut bodies, 2000, ground(2000) + 5), stand(&mut bodies, 2350, ground(2350) + 5)];
     settle(&mut bodies, &ids);
-    let over = |bodies: &Bodies, id: u32| { let b = the(bodies, id); b.pos[1] - city::ground(b.pos[0] as i32, 4070) as f32 };
+    let over = |bodies: &Bodies, id: u32| { let p = spot(bodies, id); p[1] - city::ground(p[0] as i32, 4070) as f32 };
     let stands = over(&bodies, ids[0]);
     speed(&mut bodies, ids[0], [420.0, 0.0, 0.0]);
     let step = |bodies: &mut Bodies, id: u32| { bodies.drive(id, 1.0, 0.0, 0.0, false, false); bodies.out.clear(); bodies.advance(1.0 / 60.0); };
-    while the(&bodies, ids[0]).pos[0] + 21.0 < 2279.0 { step(&mut bodies, ids[0]); }
+    // Read in the world's cells: counted from the origin, which moves with the striker, its x never got there (#321).
+    while spot(&bodies, ids[0])[0] + 21.0 < 2279.0 { step(&mut bodies, ids[0]); }
     let woken = stand(&mut bodies, 2300, ground(2300) + 3000);
-    let com = sub(the(&bodies, woken).pos, [2279.0, (ground(2300) + 3000) as f32, 4061.0]);
+    let com = sub(spot(&bodies, woken), [2279.0, (ground(2300) + 3000) as f32, 4061.0]);
     for _ in 0..frames { step(&mut bodies, ids[0]); }
-    let was = the(&bodies, ids[0]).pos[0];
+    let was = spot(&bodies, ids[0])[0];
     assert!(bodies.place(woken, [2279.0 + com[0], ground(2300) as f32 + 1.0 + com[1], 4061.0 + com[2]], [0.0, 0.0, 0.0, 1.0]));
     assert!(bodies.kick(woken, [340.0, 6.0, 0.0]));
     ids.insert(1, woken);
-    assert!(the(&bodies, woken).pos[0] - was >= 42.0, "after {frames} frames the striker's middle was {:.0} cells from the drawn car's: it is put ahead of the striker ({:.0})", 2300.0 - was, the(&bodies, woken).pos[0] - was);
-    eprintln!("on a hill, {frames} frames: put at {:?}", ids.iter().map(|&id| { let b = the(&bodies, id); [b.pos[0].round(), (over(&bodies, id) - stands).round()] }).collect::<Vec<_>>());
+    assert!(spot(&bodies, woken)[0] - was >= 42.0, "after {frames} frames the striker's middle was {:.0} cells from the drawn car's: it is put ahead of the striker ({:.0})", 2300.0 - was, spot(&bodies, woken)[0] - was);
+    eprintln!("on a hill, {frames} frames: put at {:?}", ids.iter().map(|&id| [spot(&bodies, id)[0].round(), (over(&bodies, id) - stands).round()]).collect::<Vec<_>>());
     let (mut highest, mut longest, mut streak, mut on_another) = (0.0f32, 0.0f32, 0.0f32, 0usize);
     for k in 0..420 {
         step(&mut bodies, ids[0]);
@@ -295,8 +347,143 @@ fn woken_on_a_hill(frames: usize) {
         longest = longest.max(streak);
         highest = ids.iter().map(|&id| over(&bodies, id) - stands).fold(highest, f32::max);
     }
-    eprintln!("on a hill, {frames} frames: highest {highest:.1} over where a car stands, {on_another} frames one over another, longest {longest:.2} s over {LASTS} cells; at rest {:?}", ids.iter().map(|&id| { let b = the(&bodies, id); [b.pos[0].round(), (over(&bodies, id) - stands).round()] }).collect::<Vec<_>>());
+    eprintln!("on a hill, {frames} frames: highest {highest:.1} over where a car stands, {on_another} frames one over another, longest {longest:.2} s over {LASTS} cells; at rest {:?}", ids.iter().map(|&id| [spot(&bodies, id)[0].round(), (over(&bodies, id) - stands).round()]).collect::<Vec<_>>());
     assert!(longest < 0.2, "two stayed over {LASTS} cells into each other for {longest:.2} s");
     // (How high one's middle rose says little on a hill at this speed: it pitches and leaves the road at each change of slope.)
     assert_eq!(on_another, 0, "one was over another for {on_another} frames (the highest rose {highest:.1} cells; a car is 10 high)");
+}
+
+/// A steel crate that stands between a parked car and a steel wall, when that car is struck from behind at 144 km/h.
+/// Over six steps from the blow: whether the crate broke, the fastest it was left going into the wall while it was
+/// whole and the furthest its face was in it, and the fastest the car against it was left going.
+fn pinned(size: [usize; 3]) -> (bool, f32, f32, f32) {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let ids = vec![suv(&mut bodies, low), suv(&mut bodies, [low[0] + 50, low[1], low[2]])];
+    settle(&mut bodies, &ids);
+    // The parked car's nose is put four tenths past a whole cell, and the crate a tenth into the wall behind it: so
+    // three tenths into the car's nose.
+    let nose = |bodies: &Bodies| spot(bodies, ids[1])[0] - the(bodies, ids[1]).com[0] + SIZE[0] as f32;
+    let face = nose(&bodies).ceil() as i32;
+    let by = face as f32 + 0.4 - nose(&bodies);
+    bodies.list.iter_mut().find(|b| b.id == ids[1]).unwrap().pos[0] += by;
+    let ends = face + size[0] as i32;
+    let wall: Vec<Run> = (2400..2440).flat_map(|y| (low[2] - 10..low[2] + 32).map(move |z| Run { x0: ends, x1: ends + 20, y, z, kind: kind(STEEL, OWN) })).collect();
+    bodies.ground.push(Edit::Runs(wall), false, None);
+    let id = bodies.next;
+    bodies.next += 1;
+    let mut crate_ = Body::new(id, vec![kind(STEEL, OWN); size[0] * size[1] * size[2]], size, [face, 2400, low[2] + 11 - size[2] as i32 / 2]).seat(bodies.origin);
+    crate_.pos[0] += 0.1;
+    bodies.list.push(crate_);
+    speed(&mut bodies, ids[0], [400.0, 0.0, 0.0]);
+    let (mut fastest, mut deepest, mut car) = (f32::MIN, f32::MIN, f32::MIN);
+    for _ in 0..6 {
+        bodies.out.clear();
+        bodies.advance(STEP);
+        car = car.max(the(&bodies, ids[1]).vel[0]);
+        if let Some(b) = bodies.list.iter().find(|b| b.id == id) {
+            (fastest, deepest) = (fastest.max(b.vel[0]), deepest.max(bodies.place_of(b)[0] as f32 - b.com[0] + size[0] as f32 - ends as f32));
+        }
+    }
+    (!bodies.list.iter().any(|b| b.id == id), fastest, deepest, car)
+}
+
+/// What is pinned between a struck car and a wall is held by the wall, and stops the car: a steel crate between a
+/// parked car and a steel wall, when another car strikes the parked one from behind at 144 km/h, is crushed there or
+/// stays, and neither it nor the car against it is left going on into the wall.
+///
+/// Eight rounds do not get there: they left the crate going into the wall at 74 cells a second, three quarters of a
+/// cell in, and the car behind it at 71. Nor did the rounds more for vehicles that met (`PILE_ROUNDS`) as they were:
+/// they pushed the car's touches on the crate again and not the crate's on the wall and the road, so nothing of the
+/// wall's answered them (74, and the car at 75). They are pushed on with every touch of the pile now.
+#[test]
+fn what_is_pinned_between_a_struck_car_and_a_wall_is_held_by_the_wall() {
+    for size in [[6usize, 10, 12], [8, 12, 16]] {
+        let (broke, fastest, deepest, car) = pinned(size);
+        eprintln!("a crate {size:?} pinned: broke {broke}; whole, it was left going into the wall at {fastest:+.2} cells a second at most, {deepest:.3} cells in; the car against it at {car:+.2}");
+        assert!(car < 8.0, "a crate {size:?}: the car against it is left going on at {car:.2} cells a second");
+        assert!(fastest < 8.0 && deepest < 0.45, "a crate {size:?}: it is left going into the wall at {fastest:.2} cells a second, {deepest:.3} cells in");
+    }
+}
+
+/// A pile of cars: so many SUVs parked in four lanes a cell apart, shut in by steel walls ahead and to one side, and
+/// the first of each lane sent into the rest at 150 km/h. `work` is how many pushes the rounds more for vehicles that
+/// met may make in a step (`Bodies::pile_work`). Returns the cars and how high one's middle stands.
+fn pile(cars: usize, work: usize) -> (Bodies, Vec<u32>, f32) {
+    let mut bodies = Bodies::new();
+    bodies.pile_work = work;
+    let low = level(&mut bodies);
+    let (lanes, pitch) = (4, [SIZE[0] as i32 + 1, SIZE[2] as i32 + 1]);
+    let ids: Vec<u32> = (0..cars).map(|k| suv(&mut bodies, [low[0] + (k / lanes) as i32 * pitch[0], low[1], low[2] + (k % lanes) as i32 * pitch[1]])).collect();
+    let stands = settle(&mut bodies, &ids);
+    // Shut in: a wall across the road a cell past the last row, and one along it a cell past the last lane.
+    let (ahead, beside) = (low[0] + cars.div_ceil(lanes) as i32 * pitch[0] + 1, low[2] + lanes as i32 * pitch[1] + 1);
+    let mut walls: Vec<Run> = (2400..2430).flat_map(|y| (low[2] - 40..beside + 10).map(move |z| Run { x0: ahead, x1: ahead + 10, y, z, kind: kind(STEEL, OWN) })).collect();
+    walls.extend((2400..2430).flat_map(|y| (beside..beside + 10).map(move |z| Run { x0: low[0] - 100, x1: ahead, y, z, kind: kind(STEEL, OWN) })));
+    bodies.ground.push(Edit::Runs(walls), false, None);
+    for &id in &ids[..lanes] {
+        speed(&mut bodies, id, [420.0, 0.0, 0.0]);
+    }
+    SPENT.with(|s| *s.borrow_mut() = [0.0; 11]);
+    (bodies, ids, stands)
+}
+
+/// The rounds more for vehicles that met make no more pushes in a step than `PILE_WORK`, however big the pile: 16
+/// cars driven into one another for half a second get rounds more in every step, fewer than `PILE_ROUNDS` of them,
+/// and never more than 1,024 pushes. With no bound a step made 8,904, and for 32 cars 16,240: five times what the
+/// eight rounds cost, a millisecond a frame and more (`what_a_pile_of_cars_costs`, and #354's review).
+#[test]
+fn the_rounds_more_for_a_pile_of_cars_make_no_more_pushes_than_their_bound() {
+    let (mut bodies, ids, _) = pile(16, PILE_WORK);
+    for _ in 0..30 {
+        for &id in &ids {
+            bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+        }
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    let [rounds, most_rounds, steps, most_pushes] = SPENT.with(|s| { let s = s.borrow(); [s[7], s[8], s[9], s[10]] });
+    assert!(steps >= 30.0 && rounds >= steps, "the cars met, and were pushed on: {rounds} rounds more in {steps} steps");
+    assert!(most_rounds < PILE_ROUNDS as f64, "the pile is big enough for the bound to hold it: {most_rounds} rounds more in a step at most");
+    assert!(most_pushes <= PILE_WORK as f64, "{most_pushes} pushes more in a step, where {PILE_WORK} are allowed");
+}
+
+/// What the solver spends on a pile of cars (#335, the review of #354): `pile`, with every one of the cars driven on
+/// at full throttle so that it is held together. For four seconds at sixty frames a second: what the touches' pushes
+/// cost a frame, on average and at most (milliseconds), with the rounds more for vehicles that met left out, given
+/// no bound, and as they are; and what was seen of the cars. (The pile is shut in, so it does not show a car turned
+/// out of its lane: `a_car_put_down_inside_another_comes_out_along_the_road` does, and needs two rounds more.)
+///
+///   cargo test --release --lib what_a_pile_of_cars_costs -- --ignored --nocapture
+#[test]
+#[ignore = "a measurement, not a check: it prints what the touches' pushes cost for 16, 24 and 32 cars in a pile"]
+fn what_a_pile_of_cars_costs() {
+    let run = |cars: usize, work: usize| {
+        let (mut bodies, ids, stands) = pile(cars, work);
+        let (mut seen, mut streaks, mut worst, mut was) = (Seen::default(), Vec::new(), 0.0f64, 0.0f64);
+        let frames = 240;
+        for _ in 0..frames {
+            for &id in &ids {
+                bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+            }
+            watch(&mut bodies, &ids, 1.0 / 60.0, 1.0, stands, &mut seen, &mut streaks);
+            let now = SPENT.with(|s| s.borrow()[2]);
+            (worst, was) = (worst.max(now - was), now);
+        }
+        let s = SPENT.with(|s| *s.borrow());
+        (s[2] / frames as f64 * 1e3, worst * 1e3, s[7] / s[9].max(1.0), s[8], s[10], seen)
+    };
+    for cars in [16, 24, 32] {
+        for (name, work) in [("left out", 0), ("no bound", usize::MAX), ("as they are", PILE_WORK)] {
+            // The least of three runs: others work on this machine.
+            let (mut mean, mut most, mut last) = (f64::MAX, f64::MAX, None);
+            for _ in 0..3 {
+                let r = run(cars, work);
+                (mean, most) = (mean.min(r.0), most.min(r.1));
+                last = Some(r);
+            }
+            let (_, _, rounds, most_rounds, most_work, seen) = last.unwrap();
+            eprintln!("{cars} cars, the rounds more {name}: {mean:.3} ms a frame, {most:.3} at most; {rounds:.1} rounds more a step, {most_rounds:.0} at most, {most_work:.0} pushes at most; {seen:?}");
+        }
+    }
 }

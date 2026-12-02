@@ -15,14 +15,14 @@
 // panoramas kept in ~/.village/engine/bay/450-inputs, sf/pairs.py), go to ~/.village/engine/sf/life.
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, quiet } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
-const dist = join(here, 'dist-sf'), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'life')), seconds = Number(arg('seconds', '6')), hour = Number(arg('hour', '12.5'))
+const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'life')), seconds = Number(arg('seconds', '6')), hour = Number(arg('hour', '12.5'))
 const PY = join(homedir(), '.village', 'engine', 'bay', 'venv', 'bin', 'python')
 const round = (n, to = 1) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []
@@ -66,7 +66,7 @@ const SPOTS = [
 ]
 
 const site = await plain(dist, '127.0.0.1')
-const back = await turn()
+const back = await quiet()
 const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
 const page = await context.newPage()

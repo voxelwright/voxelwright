@@ -15,17 +15,27 @@
 //      (19 core + dynamic extension tools), game_session_spawn, game_status, game_snapshot (saved
 //      non-blank PNG), game_frame (color + heat), game_pick, game_camera, game_world, game_debug,
 //      game_perf, game_flight_recorder, game_assert, game_eval, dynamic extension tool, close.
+//   6. Release QA (#255): the generated regression script imports only kit.mjs exports and runs green, pickTool by
+//      name, vehicle units (cells -> metres), composite HUD+canvas snapshots, console/page/HTTP error tracking, a
+//      url's query kept, the iPhone device preset (size, DPR, touch, safe area, tap/drag, HUD assert), and the
+//      SF landmarks (verified targets, framings aimed at them).
 //
 // Pass `--shots <dir>` to also save full-size UI inspection PNGs (collapsed, drawer, lab, F9 bug).
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { arg, chrome, serve } from './kit.mjs'
-import { createStudioBridge } from '../studio/bridge.mjs'
+import * as kit from './kit.mjs'
+import { buildRegressionTestSource, createStudioBridge } from '../studio/bridge.mjs'
+import { DEVICE_PRESETS, GameSessionHub, resolveSfDist } from '../studio/game-hub.mjs'
+import { CORE_GAME_TOOLS, createMcpHandler } from '../studio/mcp.mjs'
+import { applyWeather, applyWorldEdit, isWorldSettled, resolveToolIndex, vehiclesNear } from '../page/studio/agent-bridge.ts'
+import { StudioExtensionRegistry } from '../page/studio/ext.ts'
+import { inspectVoxelColumn, SF_LANDMARKS } from '../page/studio/extensions.ts'
 import { createDpopProof, dpopThumbprint, generateDpopKeyPair, importDpopKeyPair, normalizeDpopHtu } from '../studio/dpop.mjs'
-import { SessionControl } from '../studio/session-control.mjs'
+import { GameControlInterruptedError, SessionControl } from '../studio/session-control.mjs'
 import { buildGameMessageContext, SOCKET_FRAME_PART_PREFIX } from '../studio/t3-client.mjs'
 import { acceptWebSocket } from '../studio/ws-server.mjs'
 
@@ -97,6 +107,424 @@ mkdirSync(workDir, { recursive: true })
   const studioMatches = [...mainSrc.matchAll(NAMED)].filter((m) => m[3].includes('studio'))
   check(studioMatches.length === 0, 'sf/build.mjs NAMED import walker reaches 0 Studio files from page/main.ts')
 
+
+  // ── Release QA units (#255) ──
+  {
+    const src = buildRegressionTestSource({ slug: 'unit-slug', title: 'Unit\nline', bookmark: { at: [10, 42, -8], look: [15, -10], hour: 12, weather: 'rain' } })
+    const imported = (/import \{([^}]+)\} from '\.\/kit\.mjs'/.exec(src)?.[1] ?? '').split(',').map((n) => n.trim()).filter(Boolean)
+    check(imported.length > 0 && imported.every((n) => typeof kit[n] === 'function'), `generated regression imports only real kit.mjs exports (${imported.join(', ')})`)
+    check(src.includes('ROUTE = "/city?fly=0&at=10,42,-8&look=15,-10&hour=12&weather=rain"') && src.trimEnd().endsWith('await finish(SLUG)') && !src.includes('Unit\nline'), 'generated regression opens the bookmarked route and ends with finish()')
+
+    const names = ['Hammer', 'Charge', 'Big charge', 'Cannon', 'Torch', 'Cleave', 'Brick']
+    const threw = (fn) => { try { fn(); return null } catch (e) { return e.message } }
+    check(resolveToolIndex('torch', names) === 4 && resolveToolIndex('BIG CHARGE', names) === 2 && resolveToolIndex('big-charge', names) === 2 && resolveToolIndex(3, names) === 3 && resolveToolIndex('6', names) === 6, 'pickTool resolves names case-insensitively, indices and numeric strings')
+    const unknown = threw(() => resolveToolIndex('laser', names)), outOfRange = threw(() => resolveToolIndex(9, names)), ambiguous = threw(() => resolveToolIndex('c', names))
+    check(unknown?.includes('Unknown tool "laser"') && unknown.includes('4: Torch') && outOfRange?.includes('No tool at index 9') && ambiguous?.includes('ambiguous'), 'pickTool refuses unknown, ambiguous and out-of-range tools with the tool list')
+
+    const car = (id, x, z, v = 0) => ({ id, kind: 'traffic', model: 'm', name: `c${id}`, x, y: 50, z, heading: 0, v, long: 40, wide: 18, road: 'r', lane: 0, s: 0, wait: '', stuck: 0, blocked: false, living: false })
+    const near = vehiclesNear([car(1, 1300, 2400, 100), car(2, 1000, 2000), car(3, 10_000, 2000)], { x: 100, z: 200 }, 60)
+    check(near.length === 2 && near[0].id === 2 && near[0].distanceM === 0 && near[1].distanceM === 50 && near[1].at[0] === 130 && near[1].at[1] === 5 && near[1].kmh === 36, `nearby vehicles convert cells to metres for at, distance and km/h (${JSON.stringify(near.map((v) => [v.id, v.distanceM, v.kmh]))})`)
+
+    check(DEVICE_PRESETS['iphone-portrait'].viewport.join('x') === '390x844' && DEVICE_PRESETS['iphone-portrait'].safeArea.top === 59 && DEVICE_PRESETS['iphone-landscape'].safeArea.left === 59 && DEVICE_PRESETS.desktop.touch === false, 'device presets carry iPhone sizes and safe areas')
+
+    const spec = { salesforce: [53099, 24, 67338, 139], transamerica: [52580, 24, 66743, 90], ferry: [53402, 23, 66697, 143], goldengate: [45893, 20, 64055, -6], baybridge: [54772, 20, 66394, 40], sutro: [48198, 274, 71200, 90], civic: [51142, 38, 68516, 170], palace: [48557, 22, 65907, 90], ladies: [49954, 81, 68856, 171], coit: [52309, 135, 65943], saloon: [51604.6, 30, 66390.0], embarcadero: [53284, 30, 66913], columbus: [51985, 25, 66155], viaduct: [52313, 35, 69316], taylorgreen: [51599, 60, 66346] }
+    const wrong = Object.entries(spec).filter(([key, [x, y, z, yaw]]) => { const lm = SF_LANDMARKS[key]; return !lm || lm.target?.join() !== [x, y, z].join() || (yaw !== undefined && lm.yaw !== yaw) })
+    const a = SF_LANDMARKS.arrive
+    check(wrong.length === 0 && a.at.join() === '51646.7,86,66402.3' && a.look.join() === '120.21,-0.52', `SF landmarks hold the verified UTM 10N targets and the arrival view${wrong.length ? ` (wrong: ${wrong.map(([k]) => k).join(', ')})` : ''}`)
+    // Every framing stands within 2 km of its landmark, in the city's bounds, and looks no steeper than 40 degrees.
+    const off = Object.entries(SF_LANDMARKS).filter(([, lm]) => { const t = lm.target ?? lm.at; return Math.hypot(lm.at[0] - t[0], lm.at[2] - t[2]) > 2000 || lm.at[0] < 40_000 || lm.at[0] > 60_000 || lm.at[2] < 60_000 || lm.at[2] > 75_000 || Math.abs(lm.look[1]) > 40 })
+    check(off.length === 0, `SF landmark framings stay near their landmarks with sane pitch${off.length ? ` (${off.map(([k]) => k).join(', ')})` : ''}`)
+
+    // ── Studio truth units (#391, #392) ──
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 3, stale: 0, ready: 5 } } }) === false, 'isWorldSettled is false when sectors are still wanted')
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 0, stale: 2, ready: 5 } } }) === false, 'isWorldSettled is false when sectors are stale')
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 0, stale: 0, ready: 0 } } }) === false, 'isWorldSettled is false before any sector is ready')
+    check(isWorldSettled({ settling: true, world: { stats: { wanted: 0, stale: 0, ready: 5 } } }) === false, 'isWorldSettled is false while blasts are settling')
+    check(isWorldSettled({ settling: false, world: { stats: { wanted: 0, stale: 0, ready: 5 } } }) === true, 'isWorldSettled is true once wanted=0, stale=0, ready>0 and !settling')
+
+    let weatherSet = ''
+    check(applyWeather({ realmControls: { sky: { set(w) { weatherSet = w } } } }, 'fog') === true && weatherSet === 'fog', 'applyWeather calls weather.ts sky.set(w)')
+    check(applyWeather({}, 'fog') === false, 'applyWeather reports false when sky control is absent')
+
+    const groundCalls = []
+    const col = inspectVoxelColumn({
+      ground: (xm, zm) => { groundCalls.push([xm, zm]); return 12.5 },
+      feet: () => 130,
+      top: () => 6, // ASPHALT material kind (NOT a Y height!)
+      kind: (_x, y) => (y === 125 ? 6 : y === 151 ? 8 : 0),
+    }, 500, -200)
+    check(groundCalls.length === 1 && groundCalls[0][0] === 50 && groundCalls[0][1] === -20 && col.groundCellY === 125 && col.topKind === 6 && col.yMax === 170 && col.nonEmptyCount === 2, `inspectVoxelColumn converts cells<->metres for engine.ground and treats top as topKind (${JSON.stringify({ groundCalls, groundCellY: col.groundCellY, topKind: col.topKind, yMax: col.yMax })})`)
+
+    const reg = new StudioExtensionRegistry()
+    reg.register({
+      id: 'broken-ext',
+      collectors: [{ kind: 'demo', label: 'Broken Collector', collect() { throw new Error('collector exploded') } }],
+    })
+    const recs = await reg.collectContextRecords({})
+    check(recs.length === 1 && recs[0].kind === 'collector-error' && String(recs[0].payload?.error).includes('collector exploded'), 'StudioExtensionRegistry.collectContextRecords emits collector-error record when a collector throws')
+
+    // ── Studio Hub, Bridge & MCP truth units (#391, #377) ──
+    const sfSrc = buildRegressionTestSource({
+      slug: 'sf-bookmark',
+      title: 'SF Roof',
+      bookmark: { at: [51646, 86, 66402], look: [120, -1], hour: 13, weather: 'clear', realm: 'sf', reproUrl: 'http://127.0.0.1:5740/sf/index.html?fly=0&bay=1&realm=sf&at=51646,86,66402' },
+    })
+    check(sfSrc.includes('ROUTE = "/sf/index.html?fly=0&at=51646,86,66402&look=120,-1&hour=13&weather=clear&realm=sf&bay=1"'), 'buildRegressionTestSource preserves bookmark pathname, realm, and bay query params')
+
+    let sfDistErr = ''
+    try { await resolveSfDist(join(workDir, 'nonexistent-dist-sf')) } catch (e) { sfDistErr = e.message }
+    check(sfDistErr.includes('--out') && !sfDistErr.includes('`node sf/build.mjs --fast`'), `resolveSfDist error gives runnable --out command (${sfDistErr})`)
+
+    // Tool descriptions match actual capabilities (#391)
+    const toolByName = Object.fromEntries(CORE_GAME_TOOLS.map((t) => [t.name, t]))
+    check(toolByName.game_flight_recorder.description.includes('23') && !toolByName.game_flight_recorder.description.includes('16'), 'game_flight_recorder description reports 23 passive anomaly detectors')
+    check(!toolByName.game_wait_for.description.includes('nearPose'), 'game_wait_for description does not promise unimplemented nearPose')
+    check(!toolByName.game_camera.description.includes('saved bookmark'), 'game_camera description does not promise unimplemented bookmark restore')
+    check(!toolByName.game_debug.description.includes('trigger plugin reload'), 'game_debug description does not promise unimplemented plugin reload')
+
+    // Socket reconnect keeps live session & routes control.state to new socket (#391)
+    {
+      const { EventEmitter } = await import('node:events')
+      const makeFakeWs = () => {
+        const ee = new EventEmitter()
+        ee.open = true
+        ee.sent = []
+        ee.sendJson = (m) => { ee.sent.push(m) }
+        ee.close = () => { ee.open = false; ee.emit('close') }
+        return ee
+      }
+      const unitHub = new GameSessionHub({ idleMs: 0 })
+      const ws1 = makeFakeWs()
+      unitHub.attachSocket(ws1, { sessionId: 'live_reconn', kind: 'live' })
+      const ws2 = makeFakeWs()
+      unitHub.attachSocket(ws2, { sessionId: 'live_reconn', kind: 'live' })
+      // Closing stale ws1 must NOT drop the session or reject ws2's pending command
+      const pendingCmd = unitHub.invoke({ sessionId: 'live_reconn', op: 'status', access: 'observe' })
+      await sleep(0)
+      ws1.close()
+      const cmdFrame = ws2.sent.find((m) => m.type === 'command' && m.op === 'status')
+      ws2.emit('message', JSON.stringify({ type: 'response', id: cmdFrame.id, ok: true, result: { alive: true } }))
+      const cmdRes = await pendingCmd
+      // Control changes must reach ws2, not closed ws1
+      const sentBefore1 = ws1.sent.length
+      await unitHub.getSession('live_reconn').control.releaseHuman('human')
+      const controlReachedWs2 = ws2.sent.some((m) => m.type === 'control.state' && m.control.humanInControl === false)
+      check(cmdRes?.alive === true && unitHub.getSession('live_reconn') !== null && controlReachedWs2 && ws1.sent.length === sentBefore1, 'attachSocket reconnect keeps live session, preserves pending calls, and routes control.state to new socket')
+
+      // Live-tab assert must fail loudly (passed: false) and list unsupported headless-only flags (#391)
+      const assertPromise = unitHub.invoke({ sessionId: 'live_reconn', op: 'assert', params: { noPageErrors: true, noConsoleErrors: true, noHttpErrors: true }, access: 'observe' })
+      await sleep(0)
+      const assertCmd = ws2.sent.findLast((m) => m.type === 'command' && m.op === 'assert')
+      ws2.emit('message', JSON.stringify({ type: 'response', id: assertCmd.id, ok: true, result: { passed: true, failures: [] } }))
+      const liveAssertRes = await assertPromise
+      check(
+        liveAssertRes.passed === false
+          && Array.isArray(liveAssertRes.failures) && liveAssertRes.failures.length >= 1
+          && Array.isArray(liveAssertRes.unsupported) && liveAssertRes.unsupported.length === 3,
+        `live-tab assert fails with passed=false and lists unsupported headless-only flags (${JSON.stringify({ passed: liveAssertRes.passed, unsupported: liveAssertRes.unsupported })})`,
+      )
+
+      // Extension tools expose sessionId in schema and route to explicit session (#391)
+      const wsA = makeFakeWs(), wsB = makeFakeWs()
+      unitHub.attachSocket(wsA, { sessionId: 'ext_s1', kind: 'live' })
+      unitHub.attachSocket(wsB, { sessionId: 'ext_s2', kind: 'live' })
+      const toolDef = [{ name: 'game_ext_demo_ping', extensionId: 'demo', description: 'ping', schema: { type: 'object', properties: { n: { type: 'integer' } } }, access: 'observe' }]
+      wsA.emit('message', JSON.stringify({ type: 'register', tools: toolDef }))
+      wsB.emit('message', JSON.stringify({ type: 'register', tools: toolDef }))
+      const unitMcp = createMcpHandler(unitHub)
+      const listedTools = await unitMcp.listTools()
+      const dynSchema = listedTools.find((t) => t.name === 'game_ext_demo_ping')?.inputSchema
+      const callA = unitMcp.callTool('game_ext_demo_ping', { sessionId: 'ext_s1', n: 7 })
+      await sleep(0)
+      const reqA = wsA.sent.findLast((m) => m.type === 'command' && m.op === 'extensionTool')
+      wsA.emit('message', JSON.stringify({ type: 'response', id: reqA.id, ok: true, result: { from: 's1', got: reqA.params.args } }))
+      const resA = await callA
+      check(Boolean(dynSchema?.properties?.sessionId) && resA.structuredContent?.from === 's1' && resA.structuredContent?.got?.n === 7 && resA.structuredContent?.got?.sessionId === undefined, 'extension tool schema accepts sessionId, routes to requested session, and strips sessionId from args')
+      await unitHub.closeAll()
+    }
+
+    // Dead headless sessions release their GPU turn immediately instead of holding it until idle timeout (#431)
+    {
+      const { EventEmitter } = await import('node:events')
+      const makeFakeWs = () => {
+        const ee = new EventEmitter()
+        ee.open = true
+        ee.sent = []
+        ee.sendJson = (m) => { ee.sent.push(m) }
+        ee.close = () => { ee.open = false; ee.emit('close') }
+        return ee
+      }
+      let turnsHeld = 0
+      let turnsAcquired = 0
+      const browsers = []
+      const makeFakeRuntime = (hubRef) => async () => ({
+        CHROME: {},
+        acquireGpuTurn: async () => {
+          turnsHeld++
+          turnsAcquired++
+          let released = false
+          return () => { if (!released) { released = true; turnsHeld-- } }
+        },
+        chromium: {
+          launch: async () => {
+            const browser = new EventEmitter()
+            let connected = true
+            browser.isConnected = () => connected
+            browser.close = async () => { connected = false }
+            browser.process = () => ({ kill() {} })
+            browser._disconnect = () => { connected = false; browser.emit('disconnected') }
+            browser._markDeadSilently = () => { connected = false }
+            browser.newContext = async () => ({
+              newPage: async () => {
+                const page = new EventEmitter()
+                let closed = false
+                page.isClosed = () => closed
+                page.goto = async (urlStr) => {
+                  const u = new URL(urlStr)
+                  const sid = new URLSearchParams(u.hash.slice(1)).get('session')
+                  const ws = makeFakeWs()
+                  hubRef.current.attachSocket(ws, { sessionId: sid, kind: 'headless' })
+                  ws.emit('message', JSON.stringify({ type: 'register', sessionId: sid, tools: [] }))
+                }
+                page._crash = () => { closed = true; page.emit('crash') }
+                browser._page = page
+                return page
+              },
+              newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }),
+            })
+            browsers.push(browser)
+            return browser
+          },
+        },
+      })
+      const hubRef = { current: null }
+      const deadHub = new GameSessionHub({
+        bridgeUrl: 'http://127.0.0.1:1',
+        secret: 'sec',
+        idleMs: 0,
+        loadRuntime: makeFakeRuntime(hubRef),
+      })
+      hubRef.current = deadHub
+      check(turnsHeld === 0 && turnsAcquired === 0, 'hub with no sessions acquires and holds 0 GPU turns')
+
+      // 1. Browser disconnect immediately closes dead headless session and releases GPU turn even when idleMs=0
+      const s1 = await deadHub.spawnHeadless({ url: 'http://127.0.0.1:1/city', waitSettled: false })
+      check(turnsHeld === 1 && deadHub.listSessions().length === 1, 'spawned headless session holds 1 GPU turn')
+      browsers.at(-1)._disconnect()
+      await sleep(20)
+      check(turnsHeld === 0 && deadHub.getSession(s1.sessionId) === null, 'disconnected headless browser immediately releases its GPU turn and removes session')
+
+      // 2. Page crash immediately releases GPU turn
+      const s2 = await deadHub.spawnHeadless({ url: 'http://127.0.0.1:1/city', waitSettled: false })
+      check(turnsHeld === 1, 'second headless session holds 1 GPU turn')
+      browsers.at(-1)._page._crash()
+      await sleep(20)
+      check(turnsHeld === 0 && deadHub.getSession(s2.sessionId) === null, 'crashed headless page immediately releases its GPU turn and removes session')
+
+      // 3. Silently dead browser poked via invoke() is reaped immediately without keeping turn alive
+      const s3 = await deadHub.spawnHeadless({ url: 'http://127.0.0.1:1/city', waitSettled: false })
+      browsers.at(-1)._markDeadSilently()
+      let deadErr = ''
+      try { await deadHub.invoke({ sessionId: s3.sessionId, op: 'status', access: 'observe' }) } catch (e) { deadErr = e.message }
+      check(turnsHeld === 0 && deadHub.getSession(s3.sessionId) === null && /dead/i.test(deadErr), `poking silently dead headless session reaps it and releases GPU turn (${deadErr})`)
+      await deadHub.closeAll()
+    }
+
+    // Stdio MCP proxy: malformed JSON gets -32700, --bridge without --secret fails loudly, non-2xx wrapped as JSON-RPC error (#391, #377)
+    {
+      const badBridge = createServer((_req, res) => { res.writeHead(502, { 'Content-Type': 'text/plain' }); res.end('bad gateway plain text') })
+      await new Promise((r) => badBridge.listen(0, '127.0.0.1', r))
+      const badPort = badBridge.address().port
+      const runStdioLines = (argv, lines) => new Promise((resolveRun) => {
+        const proc = spawn(process.execPath, [join(import.meta.dirname, '..', 'studio', 'mcp.mjs'), ...argv], { stdio: ['pipe', 'pipe', 'pipe'] })
+        const out = []
+        proc.stdout.on('data', (d) => out.push(d.toString('utf8')))
+        proc.once('exit', () => resolveRun(out.join('').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return l } })))
+        for (const l of lines) proc.stdin.write(l + '\n')
+        proc.stdin.end()
+      })
+      const r1 = await runStdioLines(['--bridge', `http://127.0.0.1:${badPort}`, '--secret', 'sec'], [
+        '{not valid json',
+        JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'ping', params: {} }),
+      ])
+      const r2 = await runStdioLines(['--bridge', `http://127.0.0.1:${badPort}`], [
+        JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'ping', params: {} }),
+      ])
+      await new Promise((r) => badBridge.close(r))
+      check(r1.some((m) => m?.error?.code === -32700), `stdio MCP returns -32700 on malformed JSON (${JSON.stringify(r1[0])})`)
+      check(r1.some((m) => m?.id === 42 && m?.error?.code === -32603 && String(m.error.message).includes('502')), `stdio MCP wraps non-2xx plain-text error as JSON-RPC error with id (${JSON.stringify(r1.find((m) => m?.id === 42))})`)
+      check(r2.some((m) => m?.id === 9 && m?.error?.code === -32603 && String(m.error.message).includes('--secret')), `stdio MCP fails loudly when --bridge is given without --secret (${JSON.stringify(r2[0])})`)
+    }
+
+    // Agent ignite / place edits reach engine.recorder.edit and never record on failure (#391, #435)
+    {
+      const replayed = []
+      const recorded = []
+      const fakeEngine = {
+        replayEdit: (e) => replayed.push(e),
+        recorder: { edit: (e) => recorded.push(e) },
+      }
+      applyWorldEdit(fakeEngine, 'ignite', { at: [10, 20, 30], radius: 5 })
+      applyWorldEdit(fakeEngine, 'place', { at: [1, 2, 3], radius: 4, kind: 8 })
+      check(
+        replayed.length === 2 && recorded.length === 2
+          && recorded[0].op === 'ignite' && recorded[0].at.join() === '10,20,30' && recorded[0].radius === 5
+          && recorded[1].op === 'place' && recorded[1].at.join() === '1,2,3' && recorded[1].kind === 8,
+        'applyWorldEdit records ignite and place edits in engine.recorder.edit',
+      )
+      let failRecorded = false
+      let threw = false
+      try {
+        applyWorldEdit({
+          replayEdit: () => { throw new Error('boom') },
+          recorder: { edit: () => { failRecorded = true } },
+        }, 'ignite', { at: [0, 0, 0] })
+      } catch { threw = true }
+      check(threw && !failRecorded, 'applyWorldEdit does not record edit when replayEdit throws')
+    }
+
+    // verifyWorktree real behavior checks: bodies rebuild, plugin isolation, recore act-access + coreReverted, bridge-lifetime wasm token (#391, #446)
+    {
+      const { EventEmitter } = await import('node:events')
+      const makeFakeWs = () => {
+        const ee = new EventEmitter()
+        ee.open = true
+        ee.sent = []
+        ee.sendJson = (m) => { ee.sent.push(m) }
+        ee.close = () => { ee.open = false; ee.emit('close') }
+        return ee
+      }
+      const gitIn = (cwd, args) => execFileSync('git', args, { cwd, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 't@t' } })
+      const makeMockWorktree = (name) => {
+        const dir = join(workDir, name)
+        mkdirSync(join(dir, 'engine', 'core', 'src'), { recursive: true })
+        mkdirSync(join(dir, 'engine', 'page'), { recursive: true })
+        mkdirSync(join(dir, 'engine', 'plugins', 'demo'), { recursive: true })
+        writeFileSync(join(dir, 'engine', 'serve.mjs'), `
+import { createServer } from 'node:http'
+const srv = createServer((_req, res) => { res.writeHead(200); res.end('ok') })
+srv.listen(0, '127.0.0.1', () => { console.log('http://127.0.0.1:' + srv.address().port) })
+process.on('SIGTERM', () => srv.close(() => process.exit(0)))
+`)
+        writeFileSync(join(dir, 'engine', 'core', 'build.mjs'), `
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const seq = String(Date.now()) + ':' + String(Math.random())
+writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_' + seq)
+`)
+        writeFileSync(join(dir, '.gitignore'), 'engine/page/core.wasm\n')
+        writeFileSync(join(dir, 'engine', 'core', 'src', 'bodies.rs'), '// v1\n')
+        writeFileSync(join(dir, 'engine', 'core', 'src', 'world.rs'), '// v1\n')
+        writeFileSync(join(dir, 'engine', 'plugins', 'demo', 'page.ts'), 'export const v = 1\n')
+        writeFileSync(join(dir, 'engine', 'page', 'core.wasm'), 'STALE_CORE')
+        gitIn(dir, ['init', '-b', 'main'])
+        gitIn(dir, ['add', '.gitignore', 'engine/serve.mjs', 'engine/core/build.mjs', 'engine/core/src/bodies.rs', 'engine/core/src/world.rs', 'engine/plugins/demo/page.ts'])
+        gitIn(dir, ['commit', '-m', 'init'])
+        return dir
+      }
+
+      // 1) bodies.rs change -> mode:'server', rebuilds stale core.wasm even when file exists AND when server is already running
+      const wtBodies = makeMockWorktree('wt-bodies')
+      writeFileSync(join(wtBodies, 'engine', 'core', 'src', 'bodies.rs'), '// v2 bodies change\n')
+      let pluginSpyHits = 0
+      const pluginSpy = createServer((req, res) => {
+        if (req.url === '/plugins/look') pluginSpyHits++
+        res.writeHead(200)
+        res.end('ok')
+      })
+      await new Promise((r) => pluginSpy.listen(0, '127.0.0.1', r))
+      const spyUrl = `http://127.0.0.1:${pluginSpy.address().port}`
+      const verifyHub = new GameSessionHub({ defaultGameUrl: spyUrl, bridgeUrl: 'http://127.0.0.1:1', idleMs: 0 })
+      try {
+        const res1 = await verifyHub.verifyWorktree({ worktreePath: wtBodies })
+        const wasm1 = readFileSync(join(wtBodies, 'engine', 'page', 'core.wasm'), 'utf8')
+        check(
+          res1.mode === 'server' && res1.reason === 'bodies_requires_server' && res1.coreBuilt === true && wasm1.startsWith('FRESH_CORE_'),
+          `verifyWorktree rebuilds stale core.wasm when bodies.rs changed (${res1.mode}, coreBuilt=${res1.coreBuilt}, wasm=${wasm1.slice(0, 16)})`,
+        )
+        // Second verify while preview server is already running must STILL rebuild core.wasm
+        writeFileSync(join(wtBodies, 'engine', 'page', 'core.wasm'), 'STALE_AGAIN')
+        const res2 = await verifyHub.verifyWorktree({ worktreePath: wtBodies })
+        const wasm2 = readFileSync(join(wtBodies, 'engine', 'page', 'core.wasm'), 'utf8')
+        check(
+          res2.mode === 'server' && res2.coreBuilt === true && wasm2.startsWith('FRESH_CORE_'),
+          `verifyWorktree rebuilds core.wasm even when worktree preview server is already running (coreBuilt=${res2.coreBuilt})`,
+        )
+
+        // 2) Non-root plugin-only worktree must NOT reload defaultGameUrl (#391, #446)
+        const wtPlugin = makeMockWorktree('wt-plugin')
+        writeFileSync(join(wtPlugin, 'engine', 'plugins', 'demo', 'page.ts'), 'export const v = 2\n')
+        const plugRes = await verifyHub.verifyWorktree({ worktreePath: wtPlugin })
+        check(
+          plugRes.mode === 'server' && plugRes.servedFrom === resolve(wtPlugin) && pluginSpyHits === 0,
+          `non-root plugin-only worktree boots isolated server without touching defaultGameUrl (mode=${plugRes.mode}, spyHits=${pluginSpyHits})`,
+        )
+
+        // 3) Core-only verify requires act access (refuses human-controlled live tab) & waits for post-recore coreReverted (#391, #446)
+        const wtCore = makeMockWorktree('wt-core')
+        writeFileSync(join(wtCore, 'engine', 'core', 'src', 'world.rs'), '// v2 worldgen\n')
+        const wsLive = makeFakeWs()
+        verifyHub.attachSocket(wsLive, { sessionId: 'live_recore', kind: 'live' })
+        let actBlocked = false
+        try {
+          await verifyHub.verifyWorktree({ worktreePath: wtCore, sessionId: 'live_recore' })
+        } catch (err) {
+          actBlocked = err instanceof GameControlInterruptedError
+        }
+        check(
+          actBlocked && !wsLive.sent.some((m) => m.type === 'command'),
+          'verifyWorktree recore requires act access and refuses human-controlled live tab without sending commands',
+        )
+
+        await verifyHub.getSession('live_recore').control.releaseHuman('human')
+        let debugCalls = 0
+        wsLive.sendJson = (m) => {
+          wsLive.sent.push(m)
+          if (m.type !== 'command') return
+          queueMicrotask(() => {
+            if (m.op === 'debug') {
+              debugCalls++
+              // First debug (recore) returns coreReverted: false immediately; worker reverts asynchronously later
+              const reverted = debugCalls >= 2
+              wsLive.emit('message', JSON.stringify({ type: 'response', id: m.id, ok: true, result: { ok: true, recoreMs: 11, coreReverted: reverted, moverRecored: false } }))
+            } else if (m.op === 'waitFor') {
+              wsLive.emit('message', JSON.stringify({ type: 'response', id: m.id, ok: true, result: { ok: true, coreReverted: true, status: {} } }))
+            }
+          })
+        }
+        const recoreRes = await verifyHub.verifyWorktree({ worktreePath: wtCore, sessionId: 'live_recore' })
+        check(
+          recoreRes.mode === 'recore' && recoreRes.moverRecored === false && recoreRes.coreReverted === true && debugCalls >= 2,
+          `verifyWorktree recore waits for workers and surfaces post-recore coreReverted=true (coreReverted=${recoreRes.coreReverted}, debugCalls=${debugCalls})`,
+        )
+
+        // 4) Scoped wasm token on real Studio Bridge remains valid past 60 s (no 401 on late worker re-hire) while rejecting wrong worktree / other routes (#391, #446)
+        const tokBridge = await createStudioBridge({ port: 0, autoConnectT3: false, writeRuntimeState: false })
+        const realNow = Date.now
+        const thisWt = resolve(import.meta.dirname, '..', '..')
+        try {
+          const tok = tokBridge.issueWasmToken(thisWt)
+          Date.now = () => realNow() + 120_000
+          const okRes = await fetch(`${tokBridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(thisWt)}&token=${encodeURIComponent(tok)}`)
+          const wrongWtRes = await fetch(`${tokBridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(wtBodies)}&token=${encodeURIComponent(tok)}`)
+          const wrongRouteRes = await fetch(`${tokBridge.url}/studio/api/t3/status?worktree=${encodeURIComponent(thisWt)}&token=${encodeURIComponent(tok)}`)
+          const hasCore = existsSync(join(thisWt, 'engine', 'page', 'core.wasm'))
+          const okExpected = hasCore ? okRes.status === 200 : okRes.status === 404
+          check(
+            okExpected && wrongWtRes.status === 401 && wrongRouteRes.status === 401,
+            `wasm token stays valid past 60 s for its worktree while rejecting other worktrees/routes (ok=${okRes.status}, wrongWt=${wrongWtRes.status}, wrongRoute=${wrongRouteRes.status})`,
+          )
+        } finally {
+          Date.now = realNow
+          await tokBridge.close()
+        }
+      } finally {
+        await verifyHub.closeAll()
+        await new Promise((r) => pluginSpy.close(r))
+      }
+    }
+  }
+
   // Default MCP auto-registration across Claude Code, Antigravity, and Codex
   const repoRoot = new URL('../..', import.meta.url)
   const mcpJson = JSON.parse(readFileSync(new URL('.mcp.json', repoRoot), 'utf8'))
@@ -161,6 +589,13 @@ mkdirSync(workDir, { recursive: true })
   } finally {
     studioSrv.stop()
   }
+}
+
+if (process.argv.includes('--unit')) {
+  try { rmSync(workDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  console.log(`\nstudio (--unit): ${failures.length ? `${failures.length} FAILED` : 'ok'}`)
+  if (failures.length) console.log(failures.map((f) => `  - ${f}`).join('\n'))
+  process.exit(failures.length ? 1 : 0)
 }
 
 // ── 2. Start Mock T3 Code Server (full Effect RPC + DPoP + Upload + Asset + Voice) ──
@@ -403,6 +838,16 @@ try {
   const unauthRes = await fetch(`${bridge.url}/studio/status`)
   check(unauthRes.status === 401, `Studio Bridge rejects missing X-Studio-Secret (${unauthRes.status})`)
 
+  // Worktree core.wasm endpoint accepts a scoped token (for engine.recore) and rejects bad/missing tokens (#391)
+  {
+    const repoRoot = join(import.meta.dirname, '..', '..')
+    const noTok = await fetch(`${bridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(repoRoot)}`)
+    const tok = bridge.issueWasmToken(repoRoot)
+    const okTok = await fetch(`${bridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(repoRoot)}&token=${encodeURIComponent(tok)}`)
+    const wrongWt = await fetch(`${bridge.url}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(workDir)}&token=${encodeURIComponent(tok)}`)
+    check(noTok.status === 401 && okTok.status === 200 && wrongWt.status === 401, `/studio/api/worktree/core.wasm accepts worktree-scoped token and rejects missing/mismatched token (${noTok.status}/${okTok.status}/${wrongWt.status})`)
+  }
+
   const pairRes = await fetch(`${bridge.url}/studio/api/t3/pair`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Studio-Secret': bridge.secret },
@@ -442,6 +887,26 @@ try {
   })
   const regJson = await regRes.json()
   check(regRes.ok && regJson.filename === 'engine/test/roof-seam.mjs' && regJson.source.includes('at=10,42,-8'), 'Regression test generator creates runnable engine/test/*.mjs')
+
+  // The generated check runs green as it is written: an ordinary engine check on its own server and Chrome.
+  {
+    const slug = `studio-regress-${process.pid}`
+    const file = new URL(`./${slug}.mjs`, import.meta.url)
+    writeFileSync(file, buildRegressionTestSource({ slug, title: 'Studio test regression', bookmark: { at: [12, 46, -18], look: [30, -12], hour: 12 }, assert: { maxFrameMs: 2000 } }))
+    try {
+      const ran = await new Promise((done) => {
+        const child = spawn(process.execPath, [file.pathname, '--shots', workDir], { cwd: new URL('..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'] })
+        let out = ''
+        child.stdout.on('data', (d) => { out += d })
+        child.stderr.on('data', (d) => { out += d })
+        const timer = setTimeout(() => child.kill('SIGTERM'), 240_000)
+        child.on('exit', (code) => { clearTimeout(timer); done({ code, out }) })
+      })
+      check(ran.code === 0 && ran.out.includes(`${slug}: ok`) && existsSync(join(workDir, `${slug}.png`)), `generated regression check runs green via node test/<slug>.mjs (exit ${ran.code}${ran.code ? `: ${ran.out.slice(-400)}` : ''})`)
+    } finally {
+      rmSync(file, { force: true })
+    }
+  }
 
   // ── 3. Default Game Page (NO ?studio=1) Loads ZERO Studio Code or DOM ──────
   const cleanCtx = await browser.newContext({ viewport: { width: 1280, height: 720 } })
@@ -563,12 +1028,12 @@ try {
 
   // Spawn dedicated headless WebGPU Chrome session via MCP!
   const spawned = await mcpTool('game_session_spawn', {
-    url: `${gameServer.url}/city?fly=0`,
-    width: 960,
-    height: 540,
+    url: `${gameServer.url}/city?fly=0&hour=7`,
   })
   const headlessId = spawned.data.sessionId
   check(typeof headlessId === 'string' && spawned.data.kind === 'headless', `MCP game_session_spawn booted headless WebGPU Chrome (${headlessId})`)
+  check(spawned.data.url.includes('/city?') && spawned.data.url.includes('hour=7'), `game_session_spawn keeps the url's own path and query (${spawned.data.url})`)
+  check(typeof spawned.data.servedFrom === 'string' && spawned.data.servedFrom.length > 0 && spawned.data.settled === true && spawned.data.settleError === null, `game_session_spawn reports servedFrom, settled, and settleError (${spawned.data.servedFrom}, settled=${spawned.data.settled})`)
 
   const stRes = await mcpTool('game_status', { sessionId: headlessId })
   check(stRes.data.headless === true && stRes.data.gpuFaults === 0, 'MCP game_status reports clean headless WebGPU state')
@@ -577,6 +1042,17 @@ try {
   const hasImgPart = snapMcp.raw.content.some((c) => c.type === 'image' && c.mimeType === 'image/png' && c.data.length > 500)
   const savedPngPath = snapMcp.data.screenshotPath
   check(hasImgPart && savedPngPath && existsSync(savedPngPath) && statSync(savedPngPath).size > 2000, `MCP game_snapshot returns inline PNG & saves non-blank file (${savedPngPath})`)
+
+  const pngSize = (path) => { const b = readFileSync(path); return [b.readUInt32BE(16), b.readUInt32BE(20)] }
+  check(snapMcp.data.imageKind === 'composite' && pngSize(savedPngPath).join('x') === '1280x720', `game_snapshot captures the composite viewport, HUD over canvas (${snapMcp.data.imageKind}, ${pngSize(savedPngPath).join('x')})`)
+  const canvasOnly = await mcpTool('game_snapshot', { sessionId: headlessId, save: true, canvasOnly: true })
+  check(canvasOnly.data.imageKind === 'canvas' && existsSync(canvasOnly.data.screenshotPath), 'game_snapshot canvasOnly=true captures the bare canvas')
+
+  const byName = await mcpTool('game_act', { sessionId: headlessId, action: 'pickTool', tool: 'TORCH' })
+  const byIndex = await mcpTool('game_act', { sessionId: headlessId, action: 'pickTool', tool: 2 })
+  let badTool = ''
+  try { await mcpTool('game_act', { sessionId: headlessId, action: 'pickTool', tool: 'flux capacitor' }) } catch (e) { badTool = e.message }
+  check(byName.data.tool === 'Torch' && byIndex.data.tool === byIndex.data.tools[2] && badTool.includes('Unknown tool "flux capacitor"') && badTool.includes('Torch'), `game_act pickTool by name and index, unknown names refused (${byName.data.tool}, ${byIndex.data.tool}; ${badTool.slice(0, 80)})`)
 
   const heatFrame = await mcpTool('game_frame', { sessionId: headlessId, mode: 'heat' })
   check(heatFrame.data.mode === 'heat' && heatFrame.raw.content.some((c) => c.type === 'image'), 'MCP game_frame(mode=heat) captures raymarch step heatmap')
@@ -587,12 +1063,33 @@ try {
   const camMcp = await mcpTool('game_camera', { sessionId: headlessId, at: [12, 46, -18], look: [30, -12], mode: 'flying' })
   check(Math.abs(camMcp.data.bookmark.at[0] - 12) < 0.5 && Math.abs(camMcp.data.bookmark.at[2] + 18) < 0.5, 'MCP game_camera teleports headless camera accurately')
 
-  const worldMcp = await mcpTool('game_world', { sessionId: headlessId, hour: 17.5, rain: 0.25 })
-  check(worldMcp.data.ok && Math.abs(worldMcp.data.bookmark.hour - 17.5) < 0.1, 'MCP game_world adjusts time of day & rain')
+  const worldMcp = await mcpTool('game_world', { sessionId: headlessId, hour: 17.5, rain: 0.25, weather: 'rain' })
+  check(worldMcp.data.ok && Math.abs(worldMcp.data.bookmark.hour - 17.5) < 0.1 && typeof worldMcp.data.weatherApplied === 'boolean', 'MCP game_world adjusts time of day & rain and reports weatherApplied')
+
+  // ignite / place must reject missing `at` instead of returning ok silently, and must apply at `at` when given (#391)
+  let missingAtErr = ''
+  try { await mcpTool('game_world', { sessionId: headlessId, op: 'ignite' }) } catch (e) { missingAtErr = e.message }
+  check(missingAtErr.includes('requires at'), `MCP game_world op=ignite without at fails loudly (${missingAtErr})`)
+  const placeAt = [Math.round(pickMcp.data.cell[0]), Math.round(pickMcp.data.cell[1]) + 20, Math.round(pickMcp.data.cell[2])]
+  const placeMcp = await mcpTool('game_world', { sessionId: headlessId, op: 'place', at: placeAt, radius: 4, kind: 8 })
+  const placedKind = (await mcpTool('game_eval', { sessionId: headlessId, expression: `engine.kind(${placeAt[0]}, ${placeAt[1]}, ${placeAt[2]}) & 15` })).data.value
+  const editsAfterPlace = (await mcpTool('game_flight_recorder', { sessionId: headlessId, maxKeyframes: 2 })).data.edits ?? []
+  const placeRecorded = editsAfterPlace.some((e) => e.op === 'place' && Array.isArray(e.at) && e.at.join() === placeAt.join())
+  check(placeMcp.data.ok === true && placedKind === 8 && placeRecorded, `MCP game_world op=place places voxels at requested at=[${placeAt}] and records edit in recorder (kind=${placedKind}, recorded=${placeRecorded})`)
 
   const dbgMcp = await mcpTool('game_debug', { sessionId: headlessId, paused: true, stepFrames: 2 })
-  check(dbgMcp.data.ok && dbgMcp.data.paused === true, 'MCP game_debug pauses & steps exact frames')
+  check(dbgMcp.data.ok && dbgMcp.data.paused === true && dbgMcp.data.coreReverted === false, 'MCP game_debug pauses & steps exact frames and reports coreReverted')
+  // Paused heat shot must still redraw with HEAT flag and leave game paused (#391)
+  const pausedColor = await mcpTool('game_frame', { sessionId: headlessId, mode: 'color' })
+  const pausedHeat = await mcpTool('game_frame', { sessionId: headlessId, mode: 'heat' })
+  const colorB64 = pausedColor.raw.content.find((c) => c.type === 'image')?.data ?? ''
+  const heatB64 = pausedHeat.raw.content.find((c) => c.type === 'image')?.data ?? ''
+  const stAfterPausedHeat = (await mcpTool('game_status', { sessionId: headlessId })).data
+  check(colorB64.length > 500 && heatB64.length > 500 && colorB64 !== heatB64 && stAfterPausedHeat.paused === true, 'Paused game_frame(mode=heat) redraws heatmap and stays paused')
   await mcpTool('game_debug', { sessionId: headlessId, paused: false })
+  // Stepping while unpaused must restore unpaused state (#391)
+  const stepUnpaused = await mcpTool('game_debug', { sessionId: headlessId, stepFrames: 2 })
+  check(stepUnpaused.data.ok && stepUnpaused.data.paused === false, 'MCP game_debug stepFrames restores previous unpaused state')
 
   const perfMcp = await mcpTool('game_perf', { sessionId: headlessId })
   check(typeof perfMcp.data.frameMs === 'number' && typeof perfMcp.data.scale === 'number', `MCP game_perf returns frame timing (${perfMcp.data.frameMs} ms)`)
@@ -600,21 +1097,62 @@ try {
   const recMcp = await mcpTool('game_flight_recorder', { sessionId: headlessId, maxKeyframes: 10 })
   check(recMcp.data.available === true && Array.isArray(recMcp.data.keyframes), `MCP game_flight_recorder returns trace (${recMcp.data.keyframes.length} kf)`)
 
-  const assertMcp = await mcpTool('game_assert', { sessionId: headlessId, noGpuFaults: true, noCriticalAnomalies: true })
-  check(assertMcp.data.passed === true, 'MCP game_assert passes on healthy headless session')
+  // After teleporting to [12, 46, -18], wait for sectors to stream in before asserting settled (#391).
+  const preSettleSt = (await mcpTool('game_status', { sessionId: headlessId })).data
+  if (!preSettleSt.settled) {
+    const preAssert = await mcpTool('game_assert', { sessionId: headlessId, settled: true, noGpuFaults: false, noCriticalAnomalies: false })
+    check(preAssert.data.passed === false && preAssert.data.failures.some((f) => f.includes('World is not settled')), `MCP game_assert settled=true fails while sectors are still streaming (${preAssert.data.failures.join('; ')})`)
+  }
+  await mcpTool('game_wait_for', { sessionId: headlessId, settled: true, timeoutMs: 30_000 })
+  const assertMcp = await mcpTool('game_assert', { sessionId: headlessId, noGpuFaults: true, noCriticalAnomalies: true, settled: true, hudClearOfBody: true })
+  check(assertMcp.data.passed === true && assertMcp.data.status?.settled === true && assertMcp.data.hud?.controls > 0, `MCP game_assert passes on healthy settled headless session, HUD measured (${assertMcp.data.hud?.controls} controls${assertMcp.data.failures.length ? `: ${assertMcp.data.failures.join('; ')}` : ''})`)
 
   const evalMcp = await mcpTool('game_eval', { sessionId: headlessId, expression: 'Math.round(engine.pose.x)' })
   check(evalMcp.data.value === 12, `MCP game_eval reads engine.pose.x (${evalMcp.data.value})`)
 
   // Dynamic StudioExtension MCP tool calls!
   const extCol = await mcpTool('game_ext_voxel_inspector_sample_column', { sessionId: headlessId, x: 0, z: 0 })
-  check(typeof extCol.data.ground === 'number' && Array.isArray(extCol.data.samples), `Dynamic extension MCP tool sample_column works (ground=${extCol.data.ground})`)
+  check(typeof extCol.data.groundCellY === 'number' && typeof extCol.data.topKind === 'number' && Array.isArray(extCol.data.samples), `Dynamic extension MCP tool sample_column returns groundCellY and topKind (groundCellY=${extCol.data.groundCellY}, topKind=${extCol.data.topKind})`)
 
   const extTp = await mcpTool('game_ext_city_tiles_teleport_landmark', { sessionId: headlessId, landmark: 'coit' })
-  check(extTp.data.landmark === 'coit' && Math.abs(extTp.data.bookmark.at[0] + 420) < 1, 'Dynamic extension MCP tool teleport_landmark moves headless camera')
+  const coit = SF_LANDMARKS.coit
+  check(extTp.data.landmark === 'coit' && extTp.data.target?.join() === '52309,135,65943' && Math.abs(extTp.data.bookmark.at[0] - coit.at[0]) < 1 && Math.abs(extTp.data.bookmark.at[2] - coit.at[2]) < 1 && extTp.data.bookmark.at[1] >= coit.at[1] - 0.5, `Dynamic extension MCP tool teleport_landmark frames Coit Tower (${extTp.data.bookmark.at.join(', ')}, raised ${extTp.data.raisedM} m)`)
+
+  // Last, since the page's own recorder counts a thrown error as a critical anomaly.
+  await mcpTool('game_eval', { sessionId: headlessId, expression: "(setTimeout(() => { throw new Error('studio-test-boom') }), console.error('studio-test-console'), fetch('/studio-test-missing.json').then((r) => r.status))" })
+  await sleep(400)
+  const diag = (await mcpTool('game_status', { sessionId: headlessId })).data.diagnostics
+  check(diag?.pageErrors >= 1 && diag.consoleErrors >= 1 && diag.httpErrors >= 1 && diag.recent.pageErrors.some((e) => e.message.includes('studio-test-boom')) && diag.recent.httpErrors.some((e) => e.status === 404 && e.url.includes('studio-test-missing')), `game_status reports page, console and HTTP errors (${diag?.pageErrors}/${diag?.consoleErrors}/${diag?.httpErrors})`)
+  const strict = await mcpTool('game_assert', { sessionId: headlessId, noPageErrors: true, noHttpErrors: true })
+  check(strict.data.passed === false && strict.data.failures.some((f) => f.includes('page errors')), 'game_assert noPageErrors fails once the page has thrown')
 
   const closedMcp = await mcpTool('game_session_close', { sessionId: headlessId })
   check(closedMcp.data.closed === true, 'MCP game_session_close tears down headless Chrome cleanly')
+
+  // An upright iPhone: its size, density, touch and safe area, real taps and drags, and the HUD measured against them.
+  const phone = await mcpTool('game_session_spawn', { url: `${gameServer.url}/city?fly=0`, device: 'iphone-portrait' })
+  const phoneId = phone.data.sessionId
+  try {
+    const st = (await mcpTool('game_status', { sessionId: phoneId })).data
+    const env = (await mcpTool('game_eval', { sessionId: phoneId, expression: "({ dpr: devicePixelRatio, coarse: matchMedia('(pointer: coarse)').matches, touch: navigator.maxTouchPoints > 0 })" })).data.value
+    check(st.viewport?.join('x') === '390x844' && env.dpr === 3 && env.coarse && env.touch && phone.data.device === 'iphone-portrait', `device iphone-portrait is 390x844 @3x with touch (${st.viewport?.join('x')} @${env.dpr}x)`)
+    const tap = await mcpTool('game_act', { sessionId: phoneId, action: 'tap', at: [0.5, 0.4] })
+    const drag = await mcpTool('game_act', { sessionId: phoneId, action: 'touchDrag', at: [0.3, 0.5], to: [0.7, 0.5], durationMs: 200 })
+    check(tap.data.input === 'touch' && drag.data.input === 'touch' && drag.data.steps >= 2, 'game_act tap and touchDrag drive real touch input on a phone session')
+    const hud = await mcpTool('game_assert', { sessionId: phoneId, hudClearOfBody: true })
+    check(hud.data.hud?.safeArea?.top === 59 && hud.data.hud.safeArea.bottom === 34 && hud.data.hud.viewport.join('x') === '390x844', `hudClearOfBody reads the emulated safe area (${JSON.stringify(hud.data.hud?.safeArea)}; ${hud.data.failures.join('; ') || 'clear'})`)
+    // It must be able to fail: a key put into the notch's 59 px, and one off the right edge, are both named.
+    await mcpTool('game_eval', { sessionId: phoneId, expression: "(() => { for (const [id, css] of [['studio-test-notch', 'top:12px;left:120px'], ['studio-test-edge', 'top:300px;left:360px']]) { const b = document.createElement('button'); b.id = id; b.textContent = 'x'; b.style.cssText = `position:fixed;${css};width:80px;height:30px;background:#c33;z-index:9`; document.body.append(b) } return true })()" })
+    const bad = await mcpTool('game_assert', { sessionId: phoneId, hudClearOfBody: true, settleMs: 0 })
+    await mcpTool('game_eval', { sessionId: phoneId, expression: "(document.querySelectorAll('#studio-test-notch, #studio-test-edge').forEach((b) => b.remove()), true)" })
+    check(bad.data.passed === false && bad.data.hud.inSafeArea.includes('#studio-test-notch') && bad.data.hud.outside.includes('#studio-test-edge'), `hudClearOfBody fails on a control in the safe area and one off screen (${bad.data.failures.join('; ')})`)
+    const shot = await mcpTool('game_snapshot', { sessionId: phoneId, save: true })
+    check(shot.data.imageKind === 'composite' && pngSize(shot.data.screenshotPath).join('x') === '390x844', `phone composite snapshot is CSS-sized (${pngSize(shot.data.screenshotPath).join('x')})`)
+    if (shotsDir) writeFileSync(join(shotsDir, 'game-snapshot-iphone-portrait.png'), readFileSync(shot.data.screenshotPath))
+  } finally {
+    const closedPhone = await mcpTool('game_session_close', { sessionId: phoneId })
+    check(closedPhone.data.closed === true && !bridge.hub.listSessions().some((x) => x.sessionId === phoneId), 'phone session closes cleanly')
+  }
 
   await liveCtx.close()
 } finally {

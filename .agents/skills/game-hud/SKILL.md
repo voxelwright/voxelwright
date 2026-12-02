@@ -22,9 +22,10 @@ expands into a centered composer only when opened; mobile puts the minimap top-l
 icon-led slim voxel thumb controls bottom-right, and suppresses the redundant floating `Fly` banner.
 
 **Cross-lane slots (November 26):**
-- **On-foot bottom-left utility slot (`[data-panel="summon"] .vx-button` / `.foot-summon`):** `44×44` slim voxel key
+- **On-foot bottom-left utility slot (`[data-panel="summon"] .vx-button`):** `44×44` slim voxel key
   sitting at `left: safe + 66px, bottom: safe + 14px` beside `✦` Make (`SLIM_ICONS.car`), auto-hiding while steering,
-  riding, choosing a tool, or with a drawer/composer open.
+  riding, choosing a tool, or with a drawer/composer open. At rest it goes as `✦` goes (put away in quiet, dimmed with
+  the wheel) and takes no tap while put away (#255).
 - **Touch driving schemes (#140, `engine/page/drive-touch.ts`, `.dt-cluster` in `[data-panel="living"]`):** one way to
   steer and one way to drive, never two at once (#75's stick steered and, with no pedal held, drove too). The left half of
   the picture turns the head while driving (`input.stickSide = null`), except with Slide, where it is a slide that steers
@@ -38,9 +39,26 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   `>= 24px` apart, the driving cluster stays in the lower half at Medium (lower at Small, higher at Large), no key goes under 44 px (`test/drive-touch.mjs` checks
   every scheme, hand and size on four phone screens). A cluster is one pad: a thumb sliding from key to key holds the
   key it is on. Everything is let go on touch end or cancel, blur, the page hidden, or anything opened over the keys.
-- **Top-right utility rail (`.drive-util`):** quiet `44×44` icon-only keys (`Horn`, `Radio`, `Cam`, `Get off`, no `Seat`
-  key since Cam cycles through seat, #74) beside Settings (`⚙`) on its side, below `drive-hud` and `⚙` upright. `Repair`
-  stays hidden while undamaged (Rule 8) and appears below them only when the car takes damage.
+- **Top-right utility rail (`.drive-util`):** solid `44×44` icon-only keys (`Horn`, `Radio`, `Cam`, `Get off`, no `Seat`
+  key, #74) beside the phone key and Settings (`⚙`) on its side, below `drive-hud`, the
+  phone key and `⚙` upright. The phone key stays where it is on foot, beside `⚙`, while riding (#255); the speed
+  (`drive-hud`) stands left of it upright and right of the minimap (or the YouTube player) on its side. `Repair` stays hidden while undamaged
+  (Rule 8) and appears below them only when the car takes damage. Drift is not lit at rest (#255); held, it shows pressed.
+- **The seat view (#255):** not offered unless the page is opened with `?seat=1`, and never on an upright screen (no
+  `Seat` key, Cam and C skip it, V does nothing; turning the phone upright in the seat goes back behind). Upright its
+  tall lens showed the dashboard over 60% of the picture; on a desk and on its side the car's flat gauge hood filled
+  the lower picture and its A-pillar drew as loose cubes. `sf-hud.mjs` fails a Seat key or an eye put in the seat.
+- **The phone opened while driving (#255, `phone.ts` `computeMobileDriveDock`):** by touch it keeps clear of the thumbs'
+  keys, the keys along the top, the car's box and 48 px of road over it (`ROAD_AHEAD`): upright full width under the top
+  keys, on its side the minimap's corner (minimap, speed, street name and YouTube player step aside) or the right, whichever is
+  bigger. Docked low in the middle for the seat view, it covered the car from behind. `sf-hud.mjs` opens it at each size.
+- **The phone key (#255):** a slim voxel key beside the gear (`play-hud.ts` adopts it when it is first seen), not a flat
+  rounded one.
+- **quiet at rest (#255):** the thumb keys rest only as faint as keeps their words 4.5:1 over white (rule 24; slate 0.74,
+  Use's cobalt 0.93: at 0.22 Jump and Use vanished over a crosswalk), and the wand's key goes with ✦ and the car key.
+  On a desk the tools' bank is in the HUD's face at 14 px on 3 px voxels, ending above Make.
+- **Riding a thing not driven, on its side (#255):** its keys are a block two rows high from the right edge, Up over Down.
+- **Cues by touch (#255):** a cue's key shows the touch key's picture, not its name (`[Chute] Parachute` said it twice).
 - **YouTube mini-player (`[data-panel="radio-yt"]`) by touch:** the bottom corners are the thumbs', so it stands at the
   top left (in the minimap's place on its side, the minimap hidden meanwhile; below it upright), and the keys of that
   corner fit under it (`layout()`'s `below`: the steering keys, with Boost over short arrows or beside a smaller wheel
@@ -58,14 +76,21 @@ missing, two panel controls meeting, a Back key in the HUD, a Seat key while dri
 first-view key not built slim. It switches street life off: a stopped car beside the body offers E over it.
 
 **Direction (owner, November 22):** the wheel, as the lead recommended. It is what the page has with no switch;
-`?hud=classic` keeps the controls as they were, and `?hud=context` and `?hud=quiet` stay to compare. The wand is a
-tool: it is the wheel's last choice, and has no key of its own with the wheel.
+`?hud=context` and `?hud=quiet` stay to compare. The wand is a tool: it is the wheel's last choice, and has no key of
+its own with the wheel. (`?hud=classic`, the realm's keys as they were, was removed in #255 by the lead's decision: nobody
+kept it up and its keys lay on one another. Asked for, the page has the wheel, and `sf-hud.mjs` checks that.)
 
 **Direction (owner, November 24):** the wheel is a pie over the middle of the picture, as a game's buy wheel is
 (`engine/page/radial.ts`): a dark disc of wedges, each with a white picture and a name, a ring round the middle, an
-accent arc on the rim over the wedge pointed at. A tap of E (or a click on the held key, or by touch a tap on the tool
-key) leaves it open until a wedge is clicked; held, letting go picks the wedge pointed at, and a click while held
-picks too. It is the same pie on a phone. While it is open it is over the body: rules 1 and 2 hold for everything
+accent arc on the rim over the wedge pointed at. A click on the held key (or by touch a tap on the tool key) leaves it
+open until a wedge is clicked; held, letting go picks the wedge pointed at, and a click while held picks too. It is
+the same pie on a phone.
+
+**Direction (owner, December 1):** the wheel is on Tab, always, as RDR2's is: hold Tab, point, let go. On a desk kin
+tools share a slot (the owner's pick: Hammer, Charge, Big charge and Brick; Cannon and Rocket; Rifle and Laser; the rest alone), and Q / E or the mouse's wheel go through it while it is pointed at; a tap of Tab swaps back to
+the tool held before, and a right click on a slot pins its tool so the tap swaps only among the pinned. E is the
+world's (doors, cars, things) and never opens the wheel. A pad's LB opens it and picks. By touch the pie keeps one
+tool a wedge (no Q, E or mouse wheel there). The realms' wheel moved to Shift+Tab. While it is open it is over the body: rules 1 and 2 hold for everything
 else, and `sf-hud` reports the wheel as a menu.
 
 Each rule says where it comes from. **Fetched** means the page was opened and the fact is from its text.
@@ -106,9 +131,10 @@ source for it. Don't treat an unverified claim as a rule. Measure it in the real
    Voxelwright: the numbers, the arrows and Enter, a click or a tap on a slot, and Escape to leave unchanged.
 6. **Hold to open, and offer a tap that latches.** Holding and releasing is how console wheels work (RDR2:
    hold to open, snippet). GAG asks to "avoid / provide alternatives to requiring buttons to be held down"
-   (fetched, [GAG full list](https://gameaccessibilityguidelines.com/full-list/)). In Voxelwright a tap of E or of
-   the tool key leaves the wheel open, and on release a hold picks the wedge pointed at (pointed at nothing, a
-   hold of over 280 ms puts it away as it was).
+   (fetched, [GAG full list](https://gameaccessibilityguidelines.com/full-list/)). In Voxelwright Tab held 180 ms
+   opens the wheel and letting go picks the wedge pointed at (pointed at nothing, it goes as it was); a tap of Tab
+   is the quick swap, so the latched route is the held tool's key (a click, or Enter on it), the tool key by touch,
+   and a pad's LB, each of which leaves the wheel open.
 7. **Time slowing while a wheel is open is reported, not confirmed.** For GTA V the evidence is a mod page that
    removes the slowdown. Ratchet & Clank comes from snippets, and Tears of the Kingdom is unverified (see
    [sources.md](sources.md)). Voxelwright stops the body (a solid input mode) but not the world.
@@ -119,7 +145,7 @@ source for it. Don't treat an unverified claim as a rule. Measure it in the real
    relevant" (fetched). In Voxelwright the parachute cue shows while falling, the fly cue while standing and never
    flown, and the walk cue just after taking off. A cue goes once it has been used a few times. Riding (#11) is the
    plainest case: the keys of one on foot, the tool's key, the tools and the cues step aside (`html.riding`, set by
-   `living.ts`), and by touch the thing's own keys (Down, Up, what it does once, Seat, Get off) stand where the
+   `living.ts`), and by touch the thing's own keys (Down, Up, what it does once, Get off) stand where the
    thumb's keys stood, a kit key each. By touch the card of keyboard keys is not shown. While riding, the thing
    ridden is the body that nothing may cover (`parts()`), and `sf-hud.mjs` measures it riding a car and a
    hovering thing (`--ride-only` runs just that).
@@ -138,8 +164,8 @@ source for it. Don't treat an unverified claim as a rule. Measure it in the real
 12. **A minimal mode is a setting, not a loss.** Breath of the Wild and Tears of the Kingdom ship a Pro HUD that
     can be switched any time (snippet, Kotaku). RDR2 lets each HUD piece be switched (snippet). GAG: "Provide an
     option to turn off / hide all non interactive elements" (fetched).
-13. **No source gives fade timings.** Voxelwright's quiet mode hides while the picture holds the pointer and three
-    seconds after the last touch. These are numbers to tune by playing, not rules.
+13. **No source gives fade timings.** Voxelwright's quiet mode hides while the picture holds the pointer and five
+    seconds after the last touch (`play-hud.ts` `idle()`, #459). These are numbers to tune by playing, not rules.
 
 ### Touch
 

@@ -249,16 +249,59 @@ function polylineBox(p) {
   return [x0, z0, x1, z1]
 }
 
-/** Which of a junction's two phases a crossing direction belongs to: main axis (0) or cross axis (1). */
-export const phaseOf = (j, dx, dz) => (Math.abs(dx * j.ax + dz * j.az) >= Math.SQRT1_2 ? 0 : 1)
+/**
+ * Builds 2 or 3 conflict-free signal phase axes for a junction from its incoming road approaches (#379).
+ * Approaches are ordered deterministically (highest class, longest, lowest way/node id); an approach
+ * within `|dot| >= 0.85` (~32°) of an existing axis shares that phase, otherwise it opens a new phase
+ * (up to 3 phases for skewed/5-leg/6-leg junctions such as Columbus Ave).
+ */
+export function buildSignalAxes(approaches) {
+  const sorted = [...approaches].sort(
+    (a, b) => (b.cls - a.cls) || (b.len - a.len) || (a.way - b.way) || (a.a - b.a),
+  )
+  const axes = []
+  for (const r of sorted) {
+    const l = Math.hypot(r.tx, r.tz)
+    if (l < 1e-6) continue
+    const tx = r.tx / l, tz = r.tz / l
+    let matched = false
+    for (let i = 0; i < axes.length; i++) {
+      if (Math.abs(tx * axes[i][0] + tz * axes[i][1]) >= 0.85) { matched = true; break }
+    }
+    if (!matched && axes.length < 3) axes.push([tx, tz])
+  }
+  if (!axes.length) axes.push([1, 0])
+  return axes
+}
+
+/** Per-phase timing window (seconds) for a 2-phase (30 s slot) or 3-phase (20 s slot) junction. */
+export function phaseTiming(j) {
+  if (j.phases === 3) return { phases: 3, slot: CYCLE / 3, green: 16, amber: AMBER, walk: 10 }
+  return { phases: 2, slot: CYCLE / 2, green: GREEN, amber: AMBER, walk: WALK }
+}
+
+/** Which of a junction's phases (0, 1, or 2) a crossing or approach direction belongs to. */
+export function phaseOf(j, dx, dz) {
+  const axes = j.axes
+  if (!axes || axes.length <= 1) {
+    return Math.abs(dx * j.ax + dz * j.az) >= Math.SQRT1_2 ? 0 : 1
+  }
+  let best = 0, bestDot = -1
+  for (let i = 0; i < axes.length; i++) {
+    const d = Math.abs(dx * axes[i][0] + dz * axes[i][1])
+    if (d > bestDot) { bestDot = d; best = i }
+  }
+  return best
+}
 
 /** Seconds into a junction's 60 s cycle at world clock time `t`. */
 export const cycleAt = (j, t) => (((t + j.offset) % CYCLE) + CYCLE) % CYCLE
 
 /** Traffic/pedestrian light state for direction `(dx, dz)` at junction `j` at time `t`. */
 export function lightFor(j, dx, dz, t) {
-  const u = cycleAt(j, t) - phaseOf(j, dx, dz) * (CYCLE / 2)
-  return u >= 0 && u < GREEN ? 'green' : u >= GREEN && u < GREEN + AMBER ? 'amber' : 'red'
+  const { slot, green, amber } = phaseTiming(j)
+  const u = cycleAt(j, t) - phaseOf(j, dx, dz) * slot
+  return u >= 0 && u < green ? 'green' : u >= green && u < green + amber ? 'amber' : 'red'
 }
 
 /**
@@ -269,6 +312,8 @@ export function lightFor(j, dx, dz, t) {
 export function createWalkGraph() {
   const GRID = 1000
   const walks = []
+  const freeWalks = []
+  let liveWalks = 0
   const nodes = new Map()
   const walkGrid = new Map()
   /** Road approaches into each junction node (lightweight subset of life.roads for deterministic signal phase). */
@@ -276,17 +321,20 @@ export function createWalkGraph() {
   const junctions = new Map()
   const routes = new Map()
   const squares = new Set()
+  /** Per-square ingested records so distant street-life squares can be evicted on phones (#255). */
+  const squareData = new Map()
   /** O(1) lookup from resident seed -> `{ wi, h }` (plus array on rare hash collision). */
   const bySeed = new Map()
   const cellKey = (gx, gz) => gx * 100003 + gz
 
-  const fileGrid = (x0, z0, x1, z1, wi) => {
+  const fileGrid = (x0, z0, x1, z1, wi, keysOut) => {
     for (let gx = Math.floor(x0 / GRID); gx <= Math.floor(x1 / GRID); gx++) {
       for (let gz = Math.floor(z0 / GRID); gz <= Math.floor(z1 / GRID); gz++) {
         const k = cellKey(gx, gz)
         let list = walkGrid.get(k)
         if (!list) walkGrid.set(k, (list = []))
         list.push(wi)
+        if (keysOut) keysOut.add(k)
       }
     }
   }
@@ -297,59 +345,150 @@ export function createWalkGraph() {
     return (a.a - b.a) || (a.b - b.b) || (a.seed - b.seed) || (a.mx - b.mx) || (a.mz - b.mz)
   }
 
+  const ingesting = new Map()
+
+  /**
+   * Starts incremental, time-sliced ingestion of one `life/<square>.json` object (idempotent by square name).
+   * Returns a `step(budgetMs)` function (with `.cancel()`) returning `true` once committed, or `null` if already loaded/ingesting.
+   * Staging decodes polylines across frames before committing so queries never see a half-loaded square (#255).
+   */
+  function beginSquare(name, data) {
+    if (!data || squares.has(name) || ingesting.has(name)) return null
+    const rawWalks = data.walk ?? []
+    const rawRoads = data.roads ?? []
+    const stagedWalks = []
+    const stagedRoads = []
+    let wiIdx = 0
+    let riIdx = 0
+    let phase = 0
+    let done = false
+    const tmp = { x: 0, z: 0, tx: 1, tz: 0 }
+    const cancel = () => {
+      done = true
+      if (ingesting.get(name) === cancel) ingesting.delete(name)
+    }
+    ingesting.set(name, cancel)
+
+    const step = (budgetMs = 3.5) => {
+      if (done) return true
+      try {
+        const deadline = Number.isFinite(budgetMs) ? performance.now() + budgetMs : Infinity
+        if (phase === 0) {
+          while (wiIdx < rawWalks.length) {
+            const end = Math.min(rawWalks.length, wiIdx + 64)
+            for (; wiIdx < end; wiIdx++) {
+              const w = rawWalks[wiIdx]
+              const hasSignal = (w.length & 1) === 1
+              const a = w[0], b = w[1], kind = w[2], busy = w[3], signal = hasSignal ? w[4] : 0
+              const { p, cum, len } = decodeLine(w, hasSignal ? 5 : 4)
+              if (len < 1) continue
+              const per = kind === 1 ? 0 : kind === 2 ? 0.4 : 0.5 + 0.045 * busy
+              const seed = mix(idSeed(a), idSeed(b))
+              const homes = Math.floor((len / 1000) * per + chance(seed, 9))
+              const mx = (p[0] + p[p.length - 2]) / 2
+              const mz = (p[1] + p[p.length - 1]) / 2
+              const box = polylineBox(p)
+              stagedWalks.push({ a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz, box })
+            }
+            if (wiIdx < rawWalks.length && performance.now() >= deadline) return false
+          }
+          phase = 1
+          if (rawRoads.length > 0 && performance.now() >= deadline) return false
+        }
+        if (phase === 1) {
+          while (riIdx < rawRoads.length) {
+            const end = Math.min(rawRoads.length, riIdx + 64)
+            for (; riIdx < end; riIdx++) {
+              const r = rawRoads[riIdx]
+              const hasCtl = ((r.length - 7) & 1) === 0 && r.length >= 11
+              const way = r[0], a = r[1], b = r[2], flags = r[4], ctl = hasCtl ? r[6] : 0
+              const { p, cum, len } = decodeLine(r, hasCtl ? 7 : 6)
+              if (len < 1) continue
+              along(p, cum, len, tmp)
+              stagedRoads.push({ way, a, b, cls: flags >> 4, len, tx: tmp.tx, tz: tmp.tz, x: tmp.x, z: tmp.z, ctl })
+            }
+            if (riIdx < rawRoads.length && performance.now() >= deadline) return false
+          }
+          phase = 2
+          if (performance.now() >= deadline) return false
+        }
+        if (phase === 2) {
+          const touchedNodes = new Set()
+          const walkIds = []
+          const gridKeys = new Set()
+          const roadEntries = []
+          for (let i = 0; i < stagedWalks.length; i++) {
+            const sw = stagedWalks[i]
+            const { a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz, box } = sw
+            const edge = { a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz }
+            let wi
+            if (freeWalks.length > 0) {
+              wi = freeWalks.pop()
+              walks[wi] = edge
+            } else {
+              wi = walks.push(edge) - 1
+            }
+            liveWalks++
+            walkIds.push(wi)
+            let na = nodes.get(a)
+            if (!na) nodes.set(a, (na = { x: p[0], z: p[1], walks: [] }))
+            na.walks.push(wi)
+            touchedNodes.add(a)
+            let nb = nodes.get(b)
+            if (!nb) nodes.set(b, (nb = { x: p[p.length - 2], z: p[p.length - 1], walks: [] }))
+            nb.walks.push(wi)
+            touchedNodes.add(b)
+            fileGrid(box[0], box[1], box[2], box[3], wi, gridKeys)
+            for (let h = 0; h < homes; h++) {
+              const s = mix(seed, h)
+              const existing = bySeed.get(s)
+              if (!existing) bySeed.set(s, { wi, h })
+              else if (Array.isArray(existing)) existing.push({ wi, h })
+              else bySeed.set(s, [existing, { wi, h }])
+            }
+          }
+          // Keep node adjacency order-independent across arbitrary square loading sequences.
+          for (const id of touchedNodes) {
+            const n = nodes.get(id)
+            if (n && n.walks.length > 1) n.walks.sort(cmpWalkIndex)
+          }
+          for (let i = 0; i < stagedRoads.length; i++) {
+            const sr = stagedRoads[i]
+            let ins = roadsTo.get(sr.b)
+            if (!ins) roadsTo.set(sr.b, (ins = []))
+            ins.push(sr)
+            roadEntries.push(sr)
+          }
+          if (ingesting.get(name) === cancel) ingesting.delete(name)
+          squares.add(name)
+          squareData.set(name, { walkIds, gridKeys, roadEntries })
+          routes.clear()
+          junctions.clear()
+          phase = 3
+          done = true
+        }
+        return true
+      } catch (err) {
+        cancel()
+        throw err
+      }
+    }
+    step.cancel = cancel
+    return step
+  }
+
   /**
    * Ingests one `life/<square>.json` object (idempotent by square name).
    * Accepts `{ walk, roads? }`. Clears route & junction caches so seam junctions are re-timed cleanly.
+   * If `name` is currently staged via `beginSquare()`, supersedes the staged run and commits immediately.
    */
   function addSquare(name, data) {
     if (!data || squares.has(name)) return false
-    squares.add(name)
-    const touchedNodes = new Set()
-    for (const w of data.walk ?? []) {
-      const hasSignal = (w.length & 1) === 1
-      const a = w[0], b = w[1], kind = w[2], busy = w[3], signal = hasSignal ? w[4] : 0
-      const { p, cum, len } = decodeLine(w, hasSignal ? 5 : 4)
-      if (len < 1) continue
-      const per = kind === 1 ? 0 : kind === 2 ? 0.4 : 0.5 + 0.045 * busy
-      const seed = mix(idSeed(a), idSeed(b))
-      const homes = Math.floor((len / 1000) * per + chance(seed, 9))
-      const mx = (p[0] + p[p.length - 2]) / 2
-      const mz = (p[1] + p[p.length - 1]) / 2
-      const wi = walks.push({ a, b, kind, busy, signal, p, cum, len, homes, seed, mx, mz }) - 1
-      for (const [id, x, z] of [[a, p[0], p[1]], [b, p[p.length - 2], p[p.length - 1]]]) {
-        let node = nodes.get(id)
-        if (!node) nodes.set(id, (node = { x, z, walks: [] }))
-        node.walks.push(wi)
-        touchedNodes.add(id)
-      }
-      const [x0, z0, x1, z1] = polylineBox(p)
-      fileGrid(x0, z0, x1, z1, wi)
-      for (let h = 0; h < homes; h++) {
-        const s = mix(seed, h)
-        const existing = bySeed.get(s)
-        if (!existing) bySeed.set(s, { wi, h })
-        else if (Array.isArray(existing)) existing.push({ wi, h })
-        else bySeed.set(s, [existing, { wi, h }])
-      }
-    }
-    // Keep node adjacency order-independent across arbitrary square loading sequences.
-    for (const id of touchedNodes) {
-      const n = nodes.get(id)
-      if (n && n.walks.length > 1) n.walks.sort(cmpWalkIndex)
-    }
-    const tmp = { x: 0, z: 0, tx: 1, tz: 0 }
-    for (const r of data.roads ?? []) {
-      const hasCtl = ((r.length - 7) & 1) === 0 && r.length >= 11
-      const way = r[0], a = r[1], b = r[2], flags = r[4], ctl = hasCtl ? r[6] : 0
-      const { p, cum, len } = decodeLine(r, hasCtl ? 7 : 6)
-      if (len < 1) continue
-      along(p, cum, len, tmp)
-      let ins = roadsTo.get(b)
-      if (!ins) roadsTo.set(b, (ins = []))
-      ins.push({ way, a, b, cls: flags >> 4, len, tx: tmp.tx, tz: tmp.tz, x: tmp.x, z: tmp.z, ctl })
-    }
-    routes.clear()
-    junctions.clear()
+    const pendingCancel = ingesting.get(name)
+    if (pendingCancel) pendingCancel()
+    const step = beginSquare(name, data)
+    if (!step) return false
+    while (!step(Infinity)) {}
     return true
   }
 
@@ -358,11 +497,12 @@ export function createWalkGraph() {
     if (j) return j
     const ins = roadsTo.get(node) ?? []
     const main = [...ins].sort((a, b) => (b.cls - a.cls) || (b.len - a.len) || (a.way - b.way) || (a.a - b.a))[0]
-    const ax = main ? main.tx : 1
-    const az = main ? main.tz : 0
+    const axes = buildSignalAxes(ins)
+    const ax = axes[0][0]
+    const az = axes[0][1]
     const x = main ? main.x : 0
     const z = main ? main.z : 0
-    j = { x, z, ax, az, offset: chance(idSeed(node), 11) * CYCLE, lights: ins.some((r) => r.ctl >= 2) }
+    j = { x, z, ax, az, axes, phases: Math.max(2, axes.length), offset: chance(idSeed(node), 11) * CYCLE, lights: ins.some((r) => r.ctl >= 2) }
     junctions.set(node, j)
     return j
   }
@@ -545,14 +685,15 @@ export function createWalkGraph() {
         const entry = forward ? Math.max(s, c.s0 - 8) : Math.min(s, c.s1 + 8)
         t += Math.abs(entry - s) / v; s = entry; pts.push(t, s)
         const j = junctionOf(c.node), across = (c.s1 - c.s0) / v
-        const ws = phaseOf(j, c.dx, c.dz) * (CYCLE / 2)
-        const last = Math.max(ws, Math.min(ws + WALK, ws + GREEN - across))
+        const timing = phaseTiming(j)
+        const ws = phaseOf(j, c.dx, c.dz) * timing.slot
+        const last = Math.max(ws, Math.min(ws + timing.walk, ws + timing.green - across))
         const u = cycleAt(j, start + t0 + t)
         const wait = u >= ws && u <= last ? 0 : ((ws - u) % CYCLE + CYCLE) % CYCLE
         if (wait > 0) { t += wait; pts.push(t, s) }
         const exit = forward ? c.s1 : c.s0
         const gone = (((cycleAt(j, start + t0 + t) - ws) % CYCLE) + CYCLE) % CYCLE
-        t += Math.min(Math.abs(exit - s) / v, Math.max(4, GREEN + AMBER - 1 - gone))
+        t += Math.min(Math.abs(exit - s) / v, Math.max(4, timing.green + timing.amber - 1 - gone))
         s = exit
         pts.push(t, s)
       }
@@ -791,6 +932,17 @@ export function createWalkGraph() {
     return null
   }
 
+  /** 3-point foot-height smoothing along `(hx, hz)` that never blends unloaded `BED = -30` (`<= -25`) or steep cliffs into valid ground (#255). */
+  function smoothFeet(feetAt, x, z, hx, hz) {
+    const c = feetAt(x, z)
+    if (!Number.isFinite(c) || c <= -25) return c
+    const f1 = feetAt(x + hx * 2, z + hz * 2)
+    const f2 = feetAt(x - hx * 2, z - hz * 2)
+    const s1 = Number.isFinite(f1) && f1 > -25 && Math.abs(f1 - c) <= 12 ? f1 : c
+    const s2 = Number.isFinite(f2) && f2 > -25 && Math.abs(f2 - c) <= 12 ? f2 : c
+    return (s1 + s2 + c) / 3
+  }
+
   /**
    * Instantaneous whereabouts of a single SF resident by `seed` and `home` (`[mx, mz, h]`) at `(t, hour, rain)`.
    * Used by `world.mjs` for zero-teleport `take()` and smooth `goingBack()` return.
@@ -809,9 +961,7 @@ export function createWalkGraph() {
       by -= Math.round(by / (Math.PI * 2)) * Math.PI * 2
       yaw += by * st.turned
     }
-    const y = opts.feetAt
-      ? (opts.feetAt(ev.x + ev.hx * 2, ev.z + ev.hz * 2) + opts.feetAt(ev.x - ev.hx * 2, ev.z - ev.hz * 2) + opts.feetAt(ev.x, ev.z)) / 3
-      : 0
+    const y = opts.feetAt ? smoothFeet(opts.feetAt, ev.x, ev.z, ev.hx, ev.hz) : 0
     return {
       ...ev,
       yaw,
@@ -902,8 +1052,7 @@ export function createWalkGraph() {
         let y = 0
         if (feetAt) {
           if (lod === 1) {
-            const high = feetAt(ev.x, ev.z)
-            y = (feetAt(ev.x + ev.hx * 2, ev.z + ev.hz * 2) + feetAt(ev.x - ev.hx * 2, ev.z - ev.hz * 2) + high) / 3
+            y = smoothFeet(feetAt, ev.x, ev.z, ev.hx, ev.hz)
           } else if (lod === 2 || opts.ring3Feet) {
             y = feetAt(ev.x, ev.z)
           }
@@ -932,8 +1081,9 @@ export function createWalkGraph() {
     for (let i = 0; i < candidates.length; i++) {
       const c = candidates[i]
       if (applyCaps) {
-        if (c.lod === 1 && stats.ring1 >= stats.caps[1]) { stats.capped++; continue }
-        if (c.lod === 2 && stats.ring2 >= stats.caps[2]) { stats.capped++; continue }
+        // Demote over-cap walkers to the next ring instead of popping them out of existence (#381).
+        if (c.lod === 1 && stats.ring1 >= stats.caps[1]) c.lod = 2
+        if (c.lod === 2 && stats.ring2 >= stats.caps[2]) c.lod = 3
         if (c.lod === 3 && stats.ring3 >= stats.caps[3]) { stats.capped++; continue }
       }
       if (c.lod === 1) stats.ring1++
@@ -1010,11 +1160,80 @@ export function createWalkGraph() {
     return count
   }
 
+  /**
+   * Evicts a previously ingested square from the walk graph and frees its walk slots and routes (#255).
+   * Returns true if the square was present and removed.
+   */
+  function removeSquare(name) {
+    const pendingCancel = ingesting.get(name)
+    if (pendingCancel) pendingCancel()
+    const rec = squareData.get(name)
+    if (!rec) {
+      squares.delete(name)
+      return false
+    }
+    const dropSet = new Set(rec.walkIds)
+    for (let i = 0; i < rec.walkIds.length; i++) {
+      const wi = rec.walkIds[i]
+      const w = walks[wi]
+      if (!w) continue
+      for (const nid of [w.a, w.b]) {
+        const node = nodes.get(nid)
+        if (!node) continue
+        let wr = 0
+        for (let k = 0; k < node.walks.length; k++) if (!dropSet.has(node.walks[k])) node.walks[wr++] = node.walks[k]
+        if (wr === 0) nodes.delete(nid)
+        else node.walks.length = wr
+      }
+      for (let h = 0; h < w.homes; h++) {
+        const s = mix(w.seed, h)
+        const existing = bySeed.get(s)
+        if (!existing) continue
+        if (Array.isArray(existing)) {
+          const kept = existing.filter((e) => e.wi !== wi)
+          if (kept.length === 0) bySeed.delete(s)
+          else if (kept.length === 1) bySeed.set(s, kept[0])
+          else bySeed.set(s, kept)
+        } else if (existing.wi === wi) {
+          bySeed.delete(s)
+        }
+      }
+      walks[wi] = null
+      freeWalks.push(wi)
+      liveWalks--
+    }
+    for (const k of rec.gridKeys) {
+      const list = walkGrid.get(k)
+      if (!list) continue
+      let wr = 0
+      for (let i = 0; i < list.length; i++) if (!dropSet.has(list[i])) list[wr++] = list[i]
+      if (wr === 0) walkGrid.delete(k)
+      else list.length = wr
+    }
+    const dropRoads = new Set(rec.roadEntries)
+    for (let i = 0; i < rec.roadEntries.length; i++) {
+      const sr = rec.roadEntries[i]
+      const ins = roadsTo.get(sr.b)
+      if (!ins) continue
+      let wr = 0
+      for (let k = 0; k < ins.length; k++) if (!dropRoads.has(ins[k])) ins[wr++] = ins[k]
+      if (wr === 0) roadsTo.delete(sr.b)
+      else ins.length = wr
+    }
+    squareData.delete(name)
+    squares.delete(name)
+    routes.clear()
+    junctions.clear()
+    return true
+  }
+
   return {
     addSquare,
+    beginSquare,
+    removeSquare,
     hasSquare: (name) => squares.has(name),
     get squareCount() { return squares.size },
-    get walkCount() { return walks.length },
+    get walkCount() { return liveWalks },
     get residentCount() { return bySeed.size },
     walks,
     junctionOf,

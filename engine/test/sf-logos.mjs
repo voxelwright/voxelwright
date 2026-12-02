@@ -1,5 +1,5 @@
 // The SF realm's logos read at every detail the realm draws them at (#450): the X keeps its two strokes, Twitch its
-// eyes, LinkedIn's "in" its letters. The folder `node sf/build.mjs` writes, served as plain files, in Chrome with WebGPU.
+// eyes, LinkedIn's "in" its letters, GitHub's cat its head (#305). The folder `node sf/build.mjs` writes, served as plain files, in Chrome with WebGPU.
 //
 //   node test/sf-logos.mjs [--no-build] [--dist dist-sf] [--shots ~/.village/engine/sf/logos/after] [--only desktop,phone,night]
 //
@@ -7,15 +7,15 @@
 // then spread over the page. Each logo is read at that share's own pixels (the target's): what the picture is with the
 // logos and without them says which pixels are the logo (within its own quad), and two means over those pixels (from
 // its whitest and its most coloured or darkest) split them into its white and its colour (the X's black, Twitch's
-// purple, LinkedIn's blue; by day Twitch's purple is lit nearly as bright as its white): on how coloured a pixel is
-// where the mark has a colour, on how light where it has not. It is held to:
+// purple, LinkedIn's blue, GitHub's black; by day Twitch's purple is lit nearly as bright as its white): on how coloured a pixel is
+// where the mark has a colour, on how light where it has not (the X and GitHub). It is held to:
 //   - its shape: it overlaps the mark drawn smooth from page/logos.ts over the same four corners at the same pixels
 //     (a pixel the mark covers a quarter of or more is its; IoU, the best within 2 px either way) by IOU or more: it
 //     is there and in its place. (Its colours' overlaps are said, not held to: the mark drawn smooth at 12 px has
 //     lost Twitch's eyes and the "in" itself, so it is no measure of whether they are there.)
 //   - what makes it that mark, on two rows or more of the target's pixels where the mark has it: Twitch's two eyes (white,
 //     purple, white, purple, white across its face); the "in"'s strokes (white, blue, white, blue, white across the
-//     n); the X's two strokes (a row of its top quarter crossing two runs of black, or three where it crosses the
+//     n); GitHub's cat's head (white, or no different from what is behind it, between black across the middle of its disc); the X's two strokes (a row of its top quarter crossing two runs of black, or three where it crosses the
 //     hollow of its broad stroke, and a row of its bottom quarter two or more), and no row above its crossing a
 //     speckle (more than three runs of black; from its crossing down, where its thin stroke's halves meet the broad
 //     one and its tower's spire shows through, more than five; its frame's beam at its foot is no part of it).
@@ -26,9 +26,9 @@
 //     and 40 degrees round them from the park's way (the signs face the park: from there each is seen at most 0.9 as
 //     wide for its height as its mark, which is said and held to); every logo in the picture;
 //   - phone (390 x 844, three pixels to a point): the first view as the page opens, at a phone's first scale (0.5) and the least,
-//     and flying free in the realm; in the first view all three (its upright frame holds them, sf/realm.json: about 19 px tall), flying free two or more;
+//     and flying free in the realm; in the first view all four (its upright frame holds them, sf/realm.json: about 19 px tall), flying free two or more;
 //   - night (said, not held to: the X's black on the night sky is no change to read it by).
-// Pictures: each case's frame, and the three logos at the target's pixels eight times over beside the mark they are held to.
+// Pictures: each case's frame, and the logos at the target's pixels eight times over beside the mark they are held to.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -80,7 +80,7 @@ const roam = (page, fov, aside = 0) => page.evaluate(({ fov, aside, park }) => {
   e.fov = fov
 }, { fov, aside, park: PARK })
 
-/** Reads the three logos off the picture as it is now (see the top). */
+/** Reads the logos off the picture as it is now (see the top). */
 const read = async (page, name) => {
   const shoot = async () => (await page.locator('canvas').first().screenshot()).toString('base64')
   await page.evaluate(() => document.documentElement.classList.add('reading'))
@@ -145,9 +145,16 @@ const read = async (page, name) => {
           m = sum.map((t, n) => (t[3] ? [t[0] / t[3], t[1] / t[3], t[2] / t[3]] : m[n]))
         }
         // Then split on how coloured a pixel is where its colour is a colour (a 1 px eye is a paler purple, nearer the
-        // white than the outline is), and on how light for the X (black and white; its halo over the sky is blue).
-        const axis = b.logo === 'x' ? 1 : 0, cut = (m[0][axis] + m[1][axis]) / 2, whiteSide = m[0][axis] < cut === (white(m[0]) >= white(m[1]))
-        for (const k of ks) got[k] = tone(k)[axis] < cut === whiteSide ? 2 : 1
+        // white than the outline is), and on how light for the X and GitHub (black and white; the X's halo over the sky is blue).
+        // When a mark's white matches the bright sky behind it (|A - B| <= 40), `ks` holds only the dark/coloured
+        // strokes; never split single-class pixels in half into colour and white (#306).
+        const axis = b.logo === 'x' || b.logo === 'github' ? 1 : 0
+        if ((axis === 1 && Math.max(m[0][1], m[1][1]) < 120) || (axis === 0 && Math.min(m[0][0], m[1][0]) > 140)) {
+          for (const k of ks) got[k] = 1
+        } else {
+          const cut = (m[0][axis] + m[1][axis]) / 2, whiteSide = m[0][axis] < cut === (white(m[0]) >= white(m[1]))
+          for (const k of ks) got[k] = tone(k)[axis] < cut === whiteSide ? 2 : 1
+        }
       }
       // The best overlap of the shape within 2 px, and there the bright's and the dark's.
       const iou = (dx, dy, which) => { let both = 0, either = 0; for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) { const gi = i + dx, gj = j + dy, g = gi >= 0 && gj >= 0 && gi < cw && gj < ch ? got[gj * cw + gi] : 0, w = want[j * cw + i], a = which ? w === which : w > 0, c = which ? g === which : g > 0; if (a && c) both++; if (a || c) either++ } return either ? both / either : 0 }
@@ -163,7 +170,16 @@ const read = async (page, name) => {
       // one: more is a speckle of black and white. From its crossing down the halves of its thin stroke meet the broad
       // one's edges, and its feet stand over its tower's spire, which shows through: up to five.)
       const darkRuns = (j) => runs(j, true).split('').filter((c) => c === '1').length, strokes = (v0, v1, least, most) => rowsAt(v0, v1).some((j) => darkRuns(j) >= least && darkRuns(j) <= most)
-      const feature = b.logo === 'twitch' ? has(eye[0], eye[1], true, '21212') : b.logo === 'x' ? strokes(0.15, 0.32, 2, 3) && strokes(0.68, 0.85, 2, Infinity) && rowsAt(0.05, 0.45).every((j) => darkRuns(j) <= 3) && rowsAt(0.45, 0.85).every((j) => darkRuns(j) <= 5) : has(0.6, 0.8, true, '21212')
+      // (GitHub's head, from 9 to 15 of its disc's 24 down: its widest, between its ears and its chin. Across it a row is
+      // black, the head, black: by day the head's white is lit about as light as the sky behind it, and the picture is
+      // no different there with the logo or without it (none), as a person sees the cat against the sky all the same.)
+      // By day a mark's white can match the bright sky behind it so the on/off diff reads it as 0 (unchanged);
+      // treat [02]+ inside the coloured outline the same way GitHub's head already does (#305, #306).
+      const head = [(1 - 0.9) / 2 + (0.9 * 9) / 24, (1 - 0.9) / 2 + (0.9 * 15) / 24]
+      const crossed = (v0, v1) => rowsAt(v0, v1).filter((j) => /1[02]+1/.test(runs(j, true))).length >= 2
+      const twitchEyes = (v0, v1) => rowsAt(v0, v1).filter((j) => /21212|1[02]+1[02]+1[02]+1/.test(runs(j, true))).length >= 2
+      const linkedinIn = (v0, v1) => rowsAt(v0, v1).filter((j) => /21212|1[02]+1[02]+1[02]+1/.test(runs(j, true))).length >= 2
+      const feature = b.logo === 'twitch' ? twitchEyes(eye[0], eye[1]) : b.logo === 'github' ? crossed(head[0], head[1]) : b.logo === 'x' ? strokes(0.15, 0.32, 2, 3) && strokes(0.68, 0.85, 2, Infinity) && rowsAt(0.05, 0.45).every((j) => darkRuns(j) <= 3) && rowsAt(0.45, 0.85).every((j) => darkRuns(j) <= 5) : linkedinIn(0.6, 0.8)
       out.push({ rows: rowsAt(0, 1).map((j) => runs(j, true)), id: b.id, logo: b.logo, px: Math.round(Math.hypot(bl[0] - tl[0], bl[1] - tl[1]) * 10) / 10, narrow: Math.hypot(tr[0] - tl[0], tr[1] - tl[1]) / Math.hypot(bl[0] - tl[0], bl[1] - tl[1]) / mark.wide, wide: Math.round(Math.hypot(tr[0] - tl[0], tr[1] - tl[1]) * 10) / 10, shape: best.shape, bright: iou(best.dx, best.dy, 2), dark: iou(best.dx, best.dy, 1), feature, cw, ch, crop: Array.from(crop), want: Array.from(want), got: Array.from(got) })
     }
     return { scale: e.scale, target: [tw, th], logos: out }
@@ -198,7 +214,7 @@ const judge = (name, got, said = false, need = got.logos.length, narrowed = 0) =
     if (l.missing) { console.log(`  said ${name}: ${l.id} is not wholly in the picture`); continue }
     // (Smaller than SMALLEST, a mark has no room for a pixel to each of its stems and the gaps between: said.)
     const small = l.px < SMALLEST[0] || l.wide < SMALLEST[1]
-    const ok = l.shape >= IOU && l.feature, what = l.logo === 'twitch' ? 'its eyes' : l.logo === 'x' ? 'its two strokes' : 'the strokes of its "in"'
+    const ok = l.shape >= IOU && l.feature, what = l.logo === 'twitch' ? 'its eyes' : l.logo === 'x' ? 'its two strokes' : l.logo === 'github' ? 'its cat\'s head' : 'the strokes of its "in"'
     const line = `${name} (scale ${got.scale}, target ${got.target.join(' x ')}): ${l.id} ${l.px} px tall, overlap with its mark: shape ${r2(l.shape)} (white ${r2(l.bright)}, colour ${r2(l.dark)}); ${what} ${l.feature ? 'there' : 'lost'}`
     if (said || small) console.log(`  said ${line}${small ? ` (under ${SMALLEST.join(' x ')} px: said, not held to)` : ''}`)
     else check(ok, line)
@@ -228,7 +244,7 @@ try {
     for (const s of [0.75, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('flying free 550 m off', await read(page, `desktop-roam-${s * 100}`)) }
     await roam(page, 70, 40)
     await page.waitForTimeout(1500); await settle(page)
-    for (const s of [0.5, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('flying free 550 m off, 40 degrees to one side of them', await read(page, `desktop-aside-${s * 100}`), false, 3, 0.9) }
+    for (const s of [0.5, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('flying free 550 m off, 40 degrees to one side of them', await read(page, `desktop-aside-${s * 100}`), false, undefined, 0.9) }
     if (page.errors.length) check(false, `desktop page errors: ${page.errors.slice(0, 3).join(' | ')}`)
     await context.close()
   }
@@ -237,7 +253,7 @@ try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
     const page = await open(context)
     await page.waitForTimeout(2000); await settle(page)
-    for (const s of [0.5, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('first view', await read(page, `phone-first-${Math.round(s * 100)}`), false, 3) }
+    for (const s of [0.5, 0.3]) { await page.evaluate((s) => { globalThis.engine.scale = s }, s); await frames(page, 6); await settle(page); judge('first view', await read(page, `phone-first-${Math.round(s * 100)}`)) }
     await page.evaluate(() => globalThis.engine.first?.engage())
     await roam(page, 70)
     await page.waitForTimeout(1500); await settle(page)

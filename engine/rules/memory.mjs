@@ -388,6 +388,9 @@ export function createMemory({
      */
     propagateGossip(actorList, now = 0, maxDist = GOSSIP_DEFAULT_DIST) {
       const transfers = []
+      if (pairCooldowns.size > 0) {
+        for (const [k, last] of pairCooldowns) if (now - last >= gossipCooldown) pairCooldowns.delete(k)
+      }
       if (!Array.isArray(actorList) || actorList.length < 2) return transfers
       const eligible = actorList.filter((a) => a && a.id && Array.isArray(a.pos) && GOSSIP_STATES.has(a.state ?? 'calm'))
       for (let i = 0; i < eligible.length; i++) {

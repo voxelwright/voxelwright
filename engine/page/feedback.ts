@@ -31,7 +31,7 @@ const STYLE = /* css */ `
 [data-panel="feedback"] h2 { margin: 0; font: 700 15px/1.2 -apple-system, system-ui, sans-serif; letter-spacing: 0.02em; }
 [data-panel="feedback"] .fb-hint { margin: 0; font-size: 12px; color: #9eb0c7; }
 [data-panel="feedback"] .fb-shot-wrap { position: relative; border-radius: 4px; overflow: hidden; border: 1px solid rgba(255, 255, 255, 0.14); background: #0b0e14; cursor: crosshair; aspect-ratio: 16 / 9; display: grid; place-items: center; }
-[data-panel="feedback"] .fb-shot { width: 100%; height: 100%; object-fit: cover; display: block; }
+[data-panel="feedback"] .fb-shot { width: 100%; height: 100%; object-fit: contain; display: block; }
 [data-panel="feedback"] .fb-pin { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; border: 2px solid #fff600; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.7); pointer-events: none; }
 [data-panel="feedback"] .fb-shot-cap { position: absolute; left: 8px; bottom: 8px; padding: 3px 7px; border-radius: 3px; background: rgba(10, 14, 20, 0.78); font: 500 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; color: #d8e2ef; pointer-events: none; }
 [data-panel="feedback"] .fb-cats { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -46,6 +46,36 @@ const STYLE = /* css */ `
 [data-panel="feedback"] .fb-row button:disabled { opacity: 0.5; cursor: default; }
 [data-panel="feedback"] .fb-status { margin: 0; font-size: 12.5px; color: #f6b26b; }
 `
+
+/**
+ * Maps a click inside an `object-fit: contain` image box to normalized `[u, v]` image coordinates (0..1) and
+ * overlay percentages `(leftPct, topPct)` inside the box, so portrait screenshots never misplace pins (#394).
+ */
+export function imagePinFromClick(
+  box: { left: number; top: number; width: number; height: number },
+  natural: { width: number; height: number },
+  clientX: number,
+  clientY: number,
+): { u: number; v: number; leftPct: number; topPct: number } | null {
+  if (box.width <= 0 || box.height <= 0) return null
+  let drawnW = box.width, drawnH = box.height, offX = 0, offY = 0
+  if (natural.width > 0 && natural.height > 0) {
+    const scale = Math.min(box.width / natural.width, box.height / natural.height)
+    drawnW = natural.width * scale
+    drawnH = natural.height * scale
+    offX = (box.width - drawnW) / 2
+    offY = (box.height - drawnH) / 2
+  }
+  if (drawnW <= 0 || drawnH <= 0) return null
+  const u = Math.max(0, Math.min(1, (clientX - box.left - offX) / drawnW))
+  const v = Math.max(0, Math.min(1, (clientY - box.top - offY) / drawnH))
+  return {
+    u: Math.round(u * 1000) / 1000,
+    v: Math.round(v * 1000) / 1000,
+    leftPct: ((offX + u * drawnW) / box.width) * 100,
+    topPct: ((offY + v * drawnH) / box.height) * 100,
+  }
+}
 
 const downloadJson = (filename: string, data: unknown) => {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
@@ -133,18 +163,44 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   let frozen: FeedbackPayload | null = null
   let pin: [number, number] | null = null
   let busy = false
+  let opening = false
+  let openToken = 0
+  // Keep typed text & selected category across backdrop clicks / Escape / Cancel (#384); clear only on send or download.
+  let draftText = ''
+  let draftCat = ''
 
-  const close = () => {
+  const syncCatButtons = () => {
+    for (const [k, btn] of catButtons) btn.classList.toggle('on', k === selectedCat)
+  }
+
+  const clearDraft = () => {
+    draftText = ''
+    draftCat = ''
+    selectedCat = ''
+    syncCatButtons()
+    textIn.value = ''
+  }
+
+  const close = (opts?: { discardDraft?: boolean }) => {
+    if (opening) {
+      opening = false
+      openToken++
+    }
+    if (!opts?.discardDraft && !panel.hidden) {
+      draftText = textIn.value
+      draftCat = selectedCat
+    }
     if (!leave && panel.hidden) return
+    if (document.activeElement instanceof HTMLElement && panel.contains(document.activeElement)) {
+      document.activeElement.blur()
+    }
     panel.hidden = true
     leave?.()
     leave = null
     frozen = null
     pin = null
     pinDot.hidden = true
-    selectedCat = ''
-    for (const btn of catButtons.values()) btn.classList.remove('on')
-    textIn.value = ''
+    if (opts?.discardDraft) clearDraft()
     statusLine.hidden = true
     dlBtn.hidden = true
     busy = false
@@ -162,29 +218,42 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     if (frozen.pick?.geo?.street) parts.push(frozen.pick.geo.street)
     if (frozen.pick?.nearVehicle) parts.push(`near ${frozen.pick.nearVehicle.name}`)
     parts.push(`${frozen.keyframes.length} frames · ${frozen.anomalies.length} anomalies`)
+    if (frozen.previousCrash) parts.push('includes previous crash')
     metaLine.textContent = parts.join(' · ')
+  }
+
+  const showDownloadFallback = (payload: FeedbackPayload, reason: string) => {
+    statusLine.textContent = reason
+    statusLine.hidden = false
+    dlBtn.hidden = false
+    dlBtn.onclick = () => {
+      downloadJson(`feedback-${payload.sessionId}.json`, payload)
+      close({ discardDraft: true })
+      o.hud.notice('Feedback bundle downloaded', 3500)
+    }
   }
 
   shotWrap.addEventListener('click', (e) => {
     const r = shotWrap.getBoundingClientRect()
-    if (r.width <= 0 || r.height <= 0) return
-    const u = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
-    const v = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))
-    pin = [Math.round(u * 1000) / 1000, Math.round(v * 1000) / 1000]
-    pinDot.style.left = `${u * 100}%`
-    pinDot.style.top = `${v * 100}%`
+    const mapped = imagePinFromClick(
+      r,
+      { width: shotImg.naturalWidth, height: shotImg.naturalHeight },
+      e.clientX,
+      e.clientY,
+    )
+    if (!mapped) return
+    pin = [mapped.u, mapped.v]
+    pinDot.style.left = `${mapped.leftPct}%`
+    pinDot.style.top = `${mapped.topPct}%`
     pinDot.hidden = false
-    shotCap.textContent = `Pinned (${Math.round(u * 100)}%, ${Math.round(v * 100)}%)`
+    shotCap.textContent = `Pinned (${Math.round(mapped.u * 100)}%, ${Math.round(mapped.v * 100)}%)`
     void o.recorder.pickAt(pin).then((picked) => {
       if (frozen && picked) { frozen.pick = picked; updateMeta() }
     })
   })
 
-  const open = async (prefill = '') => {
-    if (!panel.hidden) { textIn.focus(); return }
-    // Freeze the canvas & black-box state BEFORE showing the dialog so the moment isn't lost.
-    const captured = await o.recorder.report('', { screenshot: true, submit: false })
-    frozen = captured.payload
+  const showCaptured = (payload: FeedbackPayload, prefill = '', offlineReason = '') => {
+    frozen = payload
     pin = null
     pinDot.hidden = true
     shotCap.textContent = 'Click image to point at a spot'
@@ -194,13 +263,41 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     } else {
       shotWrap.hidden = true
     }
+    leave?.()
     leave = o.input.push({ name: 'feedback', solid: true, text: true })
     panel.hidden = false
     statusLine.hidden = true
     dlBtn.hidden = true
-    textIn.value = prefill
+    if (prefill) {
+      textIn.value = prefill
+      selectedCat = payload.feedback?.category ?? draftCat
+    } else {
+      textIn.value = draftText
+      selectedCat = draftCat
+    }
+    syncCatButtons()
     updateMeta()
+    if (offlineReason) showDownloadFallback(payload, offlineReason)
     textIn.focus()
+  }
+
+  const open = async (prefill = '') => {
+    if (!panel.hidden) {
+      if (prefill) textIn.value = prefill
+      textIn.focus()
+      return
+    }
+    if (opening) return
+    opening = true
+    const token = ++openToken
+    try {
+      // Freeze the canvas & black-box state BEFORE showing the dialog so the moment isn't lost.
+      const captured = await o.recorder.report('', { screenshot: true, submit: false })
+      if (!opening || token !== openToken) return
+      showCaptured(captured.payload, prefill)
+    } finally {
+      if (token === openToken) opening = false
+    }
   }
 
   const doSend = async () => {
@@ -226,26 +323,16 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
       },
     }
     try {
-      const res = await fetch('/api/feedback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
-      if (res.ok) {
-        const body = await res.json().catch(() => ({})) as { id?: string }
-        close()
-        o.hud.notice(`Feedback saved${body.id ? ` (${body.id})` : ''}`, 4500)
+      const res = await o.recorder.submitFeedback(payload)
+      if (res.sent) {
+        close({ discardDraft: true })
+        o.hud.notice(`Feedback saved${res.id ? ` (${res.id})` : ''}`, 4500)
         return
       }
-      statusLine.textContent = `This host does not accept /api/feedback yet (${res.status}). Download the trace bundle to replay locally.`
-      statusLine.hidden = false
-      dlBtn.hidden = false
-      dlBtn.onclick = () => { downloadJson(`feedback-${payload.sessionId}.json`, payload); close(); o.hud.notice('Feedback bundle downloaded', 3500) }
-    } catch {
-      statusLine.textContent = 'Could not reach /api/feedback. Download the trace bundle to replay locally.'
-      statusLine.hidden = false
-      dlBtn.hidden = false
-      dlBtn.onclick = () => { downloadJson(`feedback-${payload.sessionId}.json`, payload); close(); o.hud.notice('Feedback bundle downloaded', 3500) }
+      const msg = o.recorder.endpointBase === null
+        ? 'This host does not accept feedback reports yet. Download the trace bundle to keep or replay locally.'
+        : `Could not send report (${res.error ?? 'offline'}). Download the trace bundle to replay locally.`
+      showDownloadFallback(payload, msg)
     } finally {
       busy = false
       sendBtn.disabled = false
@@ -253,7 +340,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     }
   }
 
-  cancelBtn.addEventListener('click', close)
+  cancelBtn.addEventListener('click', () => close())
   sendBtn.addEventListener('click', () => void doSend())
   panel.addEventListener('click', (e) => { if (e.target === panel) close() })
   card.addEventListener('keydown', (e) => {
@@ -264,7 +351,8 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   // F8 opens feedback anywhere (not a letter key, so keys.ts and rule offers are unaffected).
   o.input.always('F8', (e) => {
     e.preventDefault()
-    if (panel.hidden) void open()
+    if (e.repeat) return true
+    if (panel.hidden && !opening) void open()
     else close()
     return true
   })
@@ -279,8 +367,15 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     const note = m[1].trim()
     if (!note) { void open(); return true }
     void o.recorder.report(note, { screenshot: true, submit: true }).then((r) => {
-      if (r.sent) o.hud.notice(`Feedback saved${r.id ? ` (${r.id})` : ''}`, 4500)
-      else o.hud.notice(`Feedback captured locally (${r.error ?? 'offline'})`, 5000)
+      if (r.sent) {
+        o.hud.notice(`Feedback saved${r.id ? ` (${r.id})` : ''}`, 4500)
+      } else {
+        // Never discard an unsent /bug report: open the dialog with the captured bundle & Download button (#394).
+        const reason = o.recorder.endpointBase === null
+          ? 'This host does not accept feedback reports yet. Download the trace bundle below so your report is not lost.'
+          : `Could not send report (${r.error ?? 'offline'}). Download the trace bundle below so your report is not lost.`
+        showCaptured(r.payload, note, reason)
+      }
     })
     return true
   }, 'Report')

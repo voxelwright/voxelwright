@@ -2,11 +2,14 @@
 import assert from 'node:assert/strict'
 import { mock } from 'node:test'
 import { marcher, MIRRORS } from '../page/march.ts'
+import { World } from '../page/world.ts'
 
 for (const name of ['GPUTextureUsage', 'GPUShaderStage', 'GPUBufferUsage']) globalThis[name] = {}
 
 const empty = () => ({})
-const world = { options: { grid: [8, 8, 8] }, levels: [] }
+// The real World, on the same stand-in device (no workers, one box): a hand-made world went out of date when march.ts
+// began to call world.flush(), and this check then died before its first assertion (#431).
+const worldOn = (device) => new World(device, { grid: [8, 8, 8], levels: 1, poolWords: 4096, workers: 0, merge: (edits) => edits[0] })
 const view = { eye: [0, 0, 0], up: [0, 1, 0], right: [1, 0, 0], forward: [0, 0, 1], tanHalf: 1 }
 const pipeline = (label) => ({ label, getBindGroupLayout: empty })
 for (const outcome of ['ready', 'failed', 'reshaded']) {
@@ -22,10 +25,12 @@ for (const outcome of ['ready', 'failed', 'reshaded']) {
       }
       return Promise.resolve(pipeline(label))
     },
-    createTexture: () => ({ createView: empty }), createPipelineLayout: empty,
-    createBindGroupLayout: empty, createBuffer: empty, createBindGroup: empty, queue: { writeBuffer() {} },
+    createTexture: () => ({ createView: empty }), createSampler: empty, createPipelineLayout: empty,
+    createBindGroupLayout: empty, createBuffer: empty, createBindGroup: empty,
+    createCommandEncoder: () => ({ beginRenderPass: () => ({ end() {} }), finish: empty }),
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
   }
-  const scene = await marcher(device, 'rgba8unorm', world, false, true)
+  const scene = await marcher(device, 'rgba8unorm', worldOn(device), false, true)
   let last
   const encoder = {
     beginRenderPass({ colorAttachments }) {

@@ -19,7 +19,7 @@
   #tools button.on { background: #e8ecf1; color: #10141a; }
   /* The round button is a thumb's: with a mouse a click on the picture does what it does (#367). */
   @media (hover: hover) and (pointer: fine) { #boom { display: none; } }
-  #boom { position: fixed; right: max(18px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom)); width: 76px; height: 76px; border-radius: 50%; border: 0; background: rgba(210, 70, 40, 0.85); color: #fff; font: 600 15px -apple-system, system-ui, sans-serif; touch-action: manipulation; }
+  #boom { position: fixed; right: max(18px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom)); width: 76px; height: 76px; border-radius: 50%; border: 0; background: rgba(210, 70, 40, 0.85); color: #fff; font: 600 15px -apple-system, system-ui, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   /* The layer over the picture (hud.ts). It takes no touch or click itself: only what is in it that is for pressing. */
   #over { position: fixed; inset: 0; bottom: auto; height: var(--app-h, 100%); pointer-events: none; z-index: 6; }
   #over [hidden] { display: none; }
@@ -66,18 +66,85 @@
   #given span { display: inline-flex; align-items: center; gap: 6px; padding: 4px 4px 4px 10px; border-radius: 3px; background: rgba(18, 24, 34, 0.82); border: 1px solid rgba(94, 114, 146, 0.42); max-width: 100%; overflow: hidden; white-space: nowrap; }
   #given img { height: 44px; max-width: 88px; margin: 0 0 0 -6px; border-radius: 2px; object-fit: cover; display: block; }
   #given button { width: 24px; height: 24px; border: 0; border-radius: 2px; background: rgba(232, 236, 241, 0.16); color: #e8ecf1; font: 600 14px/1 -apple-system, system-ui, sans-serif; }
-  #notices { position: absolute; left: 50%; top: max(20px, calc(env(safe-area-inset-top) + 14px)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: min(480px, 84vw); }
-  #notices p { margin: 0; padding: 7px 14px; border-radius: 3px; background: rgba(18, 24, 34, 0.82); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32); font: 500 13px/1.3 -apple-system, system-ui, sans-serif; overflow-wrap: anywhere; }
+  /* A finger's keys (#387, game-hud rule 16): the open bar's keys, a picture's ×, and a question's answers are 44 px by
+     touch, with room between them. (The closed pill keeps its own size: play-hud.ts.) */
+  @media (pointer: coarse) {
+    #ask.open #ask-row { gap: 4px; }
+    #ask.open #ask-row button, #ask.open #ask-row #ask-send, #ask.open #ask-row #ask-close { min-width: 44px; height: 44px; }
+    /* (The icon keys are 44 px square, no wider: the line keeps the room it had for the words.) */
+    #ask.open #ask-row button:not(#ask-which) { width: 44px; padding: 0; }
+    /* (The chip's × is 44 px with no plate of its own, and the chip has no padding round it: the chip is a little
+       taller, not twice its height.) */
+    #given span { padding-block: 0; padding-inline-end: 0; }
+    #given button { width: 44px; height: 44px; background: transparent; }
+    #choice div { gap: 8px; }
+  }
+  /* On a narrow touch screen the open bar is two rows: the words the whole width on top, the keys under them, so 44 px
+     keys do not squeeze the line to a few words (#387). */
+  @media (pointer: coarse) and (max-width: 560px) {
+    #ask.open #ask-row { flex-wrap: wrap; row-gap: 2px; }
+    #ask.open #ask-row #line { flex: 1 0 100%; order: -1; }
+    #ask.open #ask-row #ask-picture { margin-inline-start: auto; }
+    #choice button { min-height: 44px; padding-inline: 14px 16px; }
+  }
+  #notices { position: absolute; left: 50%; top: max(20px, calc(env(safe-area-inset-top) + 14px)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: min(440px, 84vw); }
+  @media (pointer: fine) { html:not(.plain) #notices { top: calc(max(10px, env(safe-area-inset-top)) + 40px); } }
+  #notices p { margin: 0; padding: 7px 14px; border-radius: 3px; background: rgba(18, 24, 34, 0.82); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32); font: 500 13px/1.3 -apple-system, system-ui, sans-serif; overflow-wrap: anywhere; text-align: center; }
+  @media (pointer: fine) {
+    html:has([data-panel="phone-toast"].show) #notices { max-width: min(420px, calc(100vw - 780px)); }
+  }
+  @media (pointer: coarse) and (orientation: portrait) {
+    #notices { top: calc(env(safe-area-inset-top, 0px) + 132px); max-width: min(362px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px)); }
+    html.riding #notices { top: calc(env(safe-area-inset-top, 0px) + 182px); }
+    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 226px); }
+    html.riding:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 278px); }
+    html.in-interior #notices,
+    html.in-interior.riding #notices,
+    html.in-interior:has([data-panel="phone-toast"].show) #notices,
+    html.in-interior.riding:has([data-panel="phone-toast"].show) #notices {
+      top: auto;
+      bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+      left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 56px);
+      right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
+      transform: none;
+      max-width: none;
+      align-items: stretch;
+    }
+  }
+  @media (pointer: coarse) and (orientation: landscape) {
+    #notices { top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); max-width: min(330px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 380px)); }
+    html.driving #notices { top: calc(env(safe-area-inset-top, 0px) + 74px); }
+    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 108px); }
+    html.driving:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 170px); }
+    html.in-interior #notices,
+    html.in-interior.driving #notices,
+    html.in-interior:has([data-panel="phone-toast"].show) #notices,
+    html.in-interior.driving:has([data-panel="phone-toast"].show) #notices {
+      top: auto;
+      bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+      max-width: min(460px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 180px));
+    }
+  }
   /* Top left, slim machined controls card when mounted on desktop. */
   #card { position: absolute; left: max(18px, env(safe-area-inset-left)); top: max(18px, env(safe-area-inset-top)); min-width: 148px; padding: 10px 13px 11px; border-radius: 3px; background: rgba(20, 26, 38, 0.72); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34), inset 1px 1px 0 rgba(255, 255, 255, 0.12); }
+  /* On non-plain workshop pages where #hud status line sits top-left, place #card cleanly below it (#304). */
+  @media (pointer: fine) { html:not(.plain) #card { top: calc(max(10px, env(safe-area-inset-top)) + 40px); } }
+  /* Summon button is a touch-only slim voxel key (styled by play-hud.ts on coarse pointers); keep hidden on desktop/workshop (#304). */
+  [data-panel="summon"] { display: none; }
+  #card .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  #card .card-head h2 { margin: 0; font: 700 13px/1.2 -apple-system, system-ui, sans-serif; text-transform: capitalize; color: #f2f5f9; }
+  #card .card-toggle { pointer-events: auto; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 3px; background: rgba(255, 255, 255, 0.08); color: rgba(232, 236, 241, 0.85); padding: 2px 7px; font: 600 11px/1.2 -apple-system, system-ui, sans-serif; cursor: pointer; }
+  #card .card-toggle:hover { background: rgba(255, 255, 255, 0.16); color: #ffffff; }
+  #card.collapsed { min-width: 0; padding: 6px 10px; }
+  #card.collapsed p { display: none; }
   /* The keys of a thing ridden, by touch only (living.ts): a column on the corner under the right thumb, wrapping into two columns on short screens. */
   [data-panel="living"] { position: absolute; right: max(14px, env(safe-area-inset-right)); bottom: max(110px, env(safe-area-inset-bottom)); display: none; flex-direction: column-reverse; flex-wrap: wrap-reverse; align-items: flex-end; align-content: flex-end; max-height: calc(100vh - 124px); gap: 8px; pointer-events: auto; }
   @media (pointer: coarse) { html.riding [data-panel="living"] { display: flex; } }
   /* By touch (and while driving a car) the ask bar steps aside unless opened, keeping the car and road clear. */
   @media (pointer: coarse) { html.riding #ask:not(.open) { visibility: hidden; } }
   html.riding.driving #ask:not(.open) { visibility: hidden; }
-  /* Nothing is aimed at from a seat: the aim's dot was over the thing ridden. */
-  html.riding #aim { display: none; }
+  /* Nothing is aimed at from a seat: the aim's dot was over the thing ridden. On-foot tools step aside while riding (game-hud rule 8, #304). */
+  html.riding #aim, html.riding #tools, html.riding [data-panel="wand-take"] { display: none; }
   html:not([data-hud]) [data-panel="living"] button { min-width: 84px; min-height: 44px; padding: 12px 14px; border: 0; border-radius: 12px; background: rgba(12, 16, 22, 0.72); color: #e8ecf1; font: 600 14px -apple-system, system-ui, sans-serif; touch-action: manipulation; }
   html:not([data-hud]) [data-panel="living"] button[aria-pressed="true"] { background: #e8ecf1; color: #10141a; }
   /* First-person cockpit glass overlay (cockpit.ts): windshield rain, wipers, and night dash glow. */
@@ -115,8 +182,15 @@
     [data-panel="drive-hud"] .dh-rpm i { width: 6px; }
     [data-panel="drive-hud"] .dh-boost { height: 2.5px; }
   }
+  /* By touch the speed stands in the top row, clear of the minimap, the phone key and Settings (phone.ts). */
   @media (pointer: coarse) and (orientation: portrait) {
-    [data-panel="drive-hud"] { left: auto; right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 52px); top: calc(env(safe-area-inset-top, 0px) + 14px); transform: none; }
+    [data-panel="drive-hud"] { left: auto; right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 108px); top: calc(env(safe-area-inset-top, 0px) + 14px); transform: none; padding-inline: 6px; }
+    [data-panel="drive-hud"] .dh-top { gap: 4px; }
+  }
+  @media (pointer: coarse) and (orientation: landscape) {
+    [data-panel="drive-hud"] { left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 150px); transform: none; }
+    /* (The YouTube player stands in the minimap's place, 216 px wide: the speed stands beside it.) */
+    html:has([data-panel="radio-yt"]:not([hidden])) [data-panel="drive-hud"] { left: calc(max(12px, env(safe-area-inset-left, 0px)) + 228px); }
   }
   /* Driving stunt & combo HUD (stunts.ts): completely hidden until scoring, banking, or busting. */
   [data-panel="stunts"] { position: absolute; left: 50%; top: max(22px, calc(env(safe-area-inset-top, 0px) + 14px)); transform: translateX(-50%); display: none; flex-direction: column; align-items: center; gap: 4px; min-width: 196px; max-width: min(380px, calc(100vw - 32px)); padding: 8px 16px 10px; border-radius: 13px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(12, 16, 22, 0.76); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); color: #f4f7fb; pointer-events: none; font-variant-numeric: tabular-nums; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.34); overflow: hidden; opacity: 1; transition: opacity 0.22s ease-out, border-color 0.2s ease-out; }
@@ -161,12 +235,44 @@
   @media (prefers-reduced-motion: reduce) {
     [data-panel="stunts"], [data-panel="stunts"].pop { animation: none !important; transition: opacity 0.12s linear !important; }
   }
-  /* Procedural & connected car radio station toast (sound/radio.ts): auto-fading pill shown briefly on tune or track change, hidden when idle. */
-  [data-panel="radio-toast"] { --radio-accent: #ff4fa0; position: absolute; right: max(18px, env(safe-area-inset-right)); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 96px); display: none; align-items: center; gap: 8px; max-width: min(320px, calc(100vw - 36px)); padding: 6px 12px 6px 10px; border-radius: 999px; background: rgba(12, 16, 22, 0.82); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.14); color: #f2f5f9; pointer-events: auto; cursor: pointer; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32); opacity: 0; transform: translateY(6px); transition: opacity 0.22s ease, transform 0.22s ease; white-space: nowrap; }
-  html.yt-mini [data-panel="radio-toast"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 344px); }
+  /* Slim HUD Radio trigger button (on foot & desktop driving; touch driving uses `.drive-util`, first view uses `#first .corner`). */
+  [data-panel="radio-trigger"] { position: fixed; top: max(18px, calc(env(safe-area-inset-top, 0px) + 14px)); right: calc(max(18px, env(safe-area-inset-right, 0px) + 14px) + 58px); z-index: 8; pointer-events: auto; display: flex; align-items: center; }
+  html:has([data-panel="phone-trigger"]) [data-panel="radio-trigger"] { right: calc(max(18px, env(safe-area-inset-right, 0px) + 14px) + 196px); }
+  html.first [data-panel="radio-trigger"],
+  html.map-open [data-panel="radio-trigger"],
+  html.drawer [data-panel="radio-trigger"],
+  html.choosing [data-panel="radio-trigger"],
+  html.phone-open [data-panel="radio-trigger"],
+  html[data-hud="quiet"].away [data-panel="radio-trigger"],
+  html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden])) [data-panel="radio-trigger"] { display: none !important; }
+  [data-panel="radio-trigger"] .rt-trig { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px 0 10px; color: #f0f4fa; font: 600 12.5px/1 "IBM Plex Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; letter-spacing: 0.015em; cursor: pointer; touch-action: manipulation; }
+  [data-panel="radio-trigger"] .rt-trig:not([data-vx-live]) { border-radius: 4px; border: 1.5px solid rgba(110, 134, 170, 0.45); background: rgba(18, 24, 36, 0.78); }
+  [data-panel="radio-trigger"] .rt-trig .vx-label { display: inline-flex; align-items: center; gap: 6px; }
+  [data-panel="radio-trigger"] .rt-trig-kbd { padding: 2px 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.12); color: rgba(240, 244, 250, 0.76); font: 600 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  [data-panel="radio-trigger"] .rt-trig-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--radio-accent, #ff4fa0); box-shadow: 0 0 8px var(--radio-accent, #ff4fa0); flex: none; }
+  [data-panel="radio-trigger"] .rt-trig-dot[hidden] { display: none; }
+  @media (pointer: coarse) {
+    [data-panel="radio-trigger"] { top: calc(env(safe-area-inset-top, 0px) + 14px); right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 56px); }
+    html:has([data-panel="phone-trigger"]) [data-panel="radio-trigger"] { right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 112px); }
+    html.driving [data-panel="radio-trigger"] { display: none !important; }
+    [data-panel="radio-trigger"] .rt-trig { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; touch-action: none; }
+    [data-panel="radio-trigger"] .rt-trig-lbl,
+    [data-panel="radio-trigger"] .rt-trig-kbd { display: none; }
+    [data-panel="radio-trigger"] .rt-trig-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; }
+  }
+  /* Procedural & connected radio station toast (sound/radio.ts): auto-fading pill shown briefly on tune or track change, hidden when idle. */
+  [data-panel="radio-toast"] { --radio-accent: #ff4fa0; position: absolute; right: max(18px, env(safe-area-inset-right)); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 114px); display: none; align-items: center; gap: 8px; max-width: min(320px, calc(100vw - 36px)); padding: 6px 12px 6px 10px; border-radius: 999px; background: rgba(12, 16, 22, 0.82); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.14); color: #f2f5f9; pointer-events: auto; cursor: pointer; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32); opacity: 0; transform: translateY(6px); transition: opacity 0.22s ease, transform 0.22s ease; white-space: nowrap; }
+  html.driving [data-panel="radio-toast"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 96px); }
+  html.yt-mini [data-panel="radio-toast"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 360px); }
+  html.driving.yt-mini [data-panel="radio-toast"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 344px); }
   /* Visible YouTube Music mini-player (>=200x200 px viewport per YouTube ToS); hidden completely when idle or on FM. */
-  [data-panel="radio-yt"] { position: absolute; right: max(18px, env(safe-area-inset-right)); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 98px); width: 216px; border-radius: 14px; overflow: hidden; background: rgba(12, 16, 22, 0.88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.44); pointer-events: auto; display: none; flex-direction: column; }
-  html.riding.driving:not(.drawer):not(.choosing):not(.map-open) [data-panel="radio-yt"]:not([hidden]) { display: flex; }
+  [data-panel="radio-yt"] { position: absolute; right: max(18px, env(safe-area-inset-right)); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 114px); width: 216px; border-radius: 14px; overflow: hidden; background: rgba(12, 16, 22, 0.88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.44); pointer-events: auto; display: none; flex-direction: column; }
+  html.driving [data-panel="radio-yt"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 98px); }
+  /* Landing page (desktop): anchor toast & YouTube mini-player above #first .corner (bottom-left), clear of #alpha-notice (bottom-right). */
+  html.first [data-panel="radio-toast"],
+  html.first [data-panel="radio-yt"] { left: max(18px, env(safe-area-inset-left)); right: auto; bottom: calc(max(18px, env(safe-area-inset-bottom)) + 64px); }
+  html.first.yt-mini [data-panel="radio-toast"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 308px); }
+  html:not(.drawer):not(.choosing):not(.map-open) [data-panel="radio-yt"]:not([hidden]) { display: flex; }
   html:has(#ask.open) [data-panel="radio-yt"] { display: none !important; }
   [data-panel="radio-yt"] .ryt-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; background: rgba(255, 0, 51, 0.14); border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
   [data-panel="radio-yt"] .ryt-lbl { font: 700 10px/1 -apple-system, system-ui, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; color: #ff6b81; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
@@ -179,12 +285,14 @@
        place on a phone on its side and under it upright, and the keys of that corner go under it (drive-touch.ts `below`). */
     [data-panel="radio-yt"] { right: auto; left: max(12px, env(safe-area-inset-left)); bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 12px); z-index: 2; }
     @media (orientation: portrait) { [data-panel="radio-yt"] { top: calc(env(safe-area-inset-top, 0px) + 150px); } }
+    html.first [data-panel="radio-yt"] { left: max(12px, env(safe-area-inset-left)); right: auto; bottom: auto; top: calc(var(--first-corner-bottom, 68px) + 10px); }
     /* (On its side the player stands where the minimap is: the minimap steps aside while it plays.) */
-    @media (orientation: landscape) { html.riding.driving:not(.map-open):has([data-panel="radio-yt"]:not([hidden])) #minimap { visibility: hidden; } }
-    html.yt-mini [data-panel="radio-toast"] { bottom: auto; }
+    @media (orientation: landscape) { html:not(.first):not(.map-open):has([data-panel="radio-yt"]:not([hidden])) #minimap { visibility: hidden; } }
+    html.yt-mini [data-panel="radio-toast"],
+    html.first.yt-mini [data-panel="radio-toast"] { bottom: auto; }
   }
   [data-panel="radio-toast"].has-track { border-radius: 14px; padding: 7px 12px 7px 9px; }
-  html.riding.driving:not(.drawer):not(.choosing):not(.map-open) [data-panel="radio-toast"]:not([hidden]) { display: inline-flex; }
+  html:not(.drawer):not(.choosing):not(.map-open) [data-panel="radio-toast"]:not([hidden]) { display: inline-flex; }
   html:has(#ask.open, #radio-picker[open]) [data-panel="radio-toast"] { display: none !important; }
   html:has(#radio-picker[open]) :is([data-panel="drive-hud"], [data-panel="stunts"]) { display: none !important; }
   html:has(#realm.open, #radio-picker[open], #ask.open) [data-panel="living"] { display: none !important; }
@@ -205,11 +313,14 @@
   [data-panel="radio-toast"] .rt-bars i:nth-child(3) { height: 6px; animation-delay: 0.34s; }
   @keyframes rt-eq { 0% { transform: scaleY(0.35); } 100% { transform: scaleY(1); } }
   @media (pointer: coarse) {
-    [data-panel="radio-toast"] { left: auto; bottom: auto; right: max(14px, env(safe-area-inset-right)); top: calc(env(safe-area-inset-top, 0px) + 66px); transform: translateY(-4px); padding: 5px 10px 5px 8px; }
-    [data-panel="radio-toast"].show { transform: translateY(0); }
+    [data-panel="radio-toast"],
+    html.first [data-panel="radio-toast"] { left: auto; bottom: auto; right: max(14px, env(safe-area-inset-right)); top: calc(env(safe-area-inset-top, 0px) + 66px); transform: translateY(-4px); padding: 5px 10px 5px 8px; }
+    [data-panel="radio-toast"].show,
+    html.first [data-panel="radio-toast"].show { transform: translateY(0); }
   }
   @media (pointer: coarse) and (orientation: portrait) {
     [data-panel="radio-toast"] { left: auto; right: max(14px, env(safe-area-inset-right)); top: calc(env(safe-area-inset-top, 0px) + 124px); transform: translateY(-4px); }
+    html.first [data-panel="radio-toast"] { top: calc(env(safe-area-inset-top, 0px) + 66px); }
     [data-panel="radio-toast"].show { transform: translateY(0); }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -221,9 +332,12 @@
   #card p { margin: 2px 0; color: #cfd6df; }
   #card p.note { margin: -2px 0 6px; color: #9aa5b1; font-size: 12px; }
   #card kbd, #cues kbd { display: inline-block; min-width: 14px; margin-right: 8px; padding: 0 5px; border-radius: 4px; background: rgba(232, 236, 241, 0.16); color: #e8ecf1; font: 600 11px/18px ui-monospace, monospace; text-align: center; }
-  #cues p { position: absolute; left: 0; top: 0; margin: 0; padding: 3px 9px; border-radius: 8px; background: rgba(12, 16, 22, 0.7); width: max-content; max-width: min(320px, 70vw); will-change: transform; }
+  #cues p { position: absolute; left: 0; top: 0; margin: 0; padding: 4px 10px; border-radius: 8px; background: rgba(12, 16, 24, 0.88); border: 1px solid rgba(255, 255, 255, 0.22); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45); width: max-content; max-width: min(320px, 70vw); will-change: transform; }
   /* A cue that does what it says when touched is a key for a thumb: 44 px tall (Apple's least for a frequent control). */
-  @media (pointer: coarse) { #cues p.tap { padding: 13px 16px; line-height: 18px; border-radius: 12px; } }
+  @media (pointer: coarse) {
+    #cues p.tap { padding: 13px 16px; line-height: 18px; border-radius: 12px; }
+    #cues p.tap::before { content: 'Tap · '; opacity: 0.72; font-weight: 700; }
+  }
   [data-panel="wand"] { position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: none; flex-direction: column; align-items: center; gap: 6px; max-width: calc(100vw - 120px); pointer-events: auto; }
   body.wand [data-panel="wand"] { display: flex; }
   body.wand #tools { display: none; }

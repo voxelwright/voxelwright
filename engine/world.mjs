@@ -181,6 +181,7 @@ const { instance } = await WebAssembly.instantiate(await readFile(workerData.cor
 let core = instance.exports
 // Cells may hold finer cells here (#259, #372): a made thing may be of cells of 2.5 or 1.25 cm.
 core.fine_cells(1)
+core.bodies_set_env?.(1, 0, 0)
 if (GROUND) await prepare(core)
 /** While the core is being swapped: what was said meanwhile, to be done in order when the new one is whole; when it began; where the fire was. */
 let swapping = null
@@ -275,6 +276,7 @@ function told(n, released, how = 'loose', also = []) {
   }
   const join = (parts) => { const out = new Uint32Array(parts.reduce((sum, p) => sum + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length } return out }
   const counts = [core.bodies_count(), core.bodies_burning(), core.bodies_flowing(), released ? 1 : 0]
+  if (!counts[1] && fireSeen) fireSeen = null
   if (zones) for (const r of log) if (r[0] === 1) { const rows = new Int32Array(r.length - 6); rows.set([1, (r.length - 8) / 5]); rows.set(new Int32Array(r.buffer, r.byteOffset + 32, r.length - 8), 2); witness(rows, how) }
   if (also.length) log.unshift(rowsRecord(also))
   parentPort.postMessage({ log: join(log), state: join(state), counts })
@@ -305,7 +307,7 @@ function grid(rows, there) {
   return any ? { cells, size, low: lo } : null
 }
 /** Brings a thing to life, or gives one that lives a new motor. `fresh` is false for a world started again: its cells were taken when it first lived. */
-function live(id, value, rows, fresh, name = '') {
+function live(id, value, rows, fresh, name = '', beforePost) {
   const controls = controlsOf(value)
   if (!controls) return
   const known = alive.get(id)
@@ -320,12 +322,12 @@ function live(id, value, rows, fresh, name = '') {
   alive.set(id, a)
   // In a released world a thing stood up again where nobody's ground is held sleeps until someone comes near (`sleeper`).
   if (GROUND && !fresh && !nearSomeone(born.at)) return
-  if (!rise(id, a, fresh, g)) alive.delete(id)
+  if (!rise(id, a, fresh, g, beforePost)) alive.delete(id)
 }
 /** Gives a body its motor. False where the core will not take it (a number past what it reads). */
 const motorOf = (body, motor) => { const room = core.edits_room(motor.length); new Float32Array(core.memory.buffer, room, motor.length).set(motor); return core.living_motor(body, motor.length) }
 /** Has the core make a living thing's body, from its cells (`g`, or its rows as it was made), where it last slept. False where it could not. */
-function rise(id, a, fresh, g = grid(a.rows, false)) {
+function rise(id, a, fresh, g = grid(a.rows, false), beforePost) {
   if (!g) return false
   // The room first, then the memory: making room may grow it.
   const room = core.edits_room(g.cells.length)
@@ -333,9 +335,11 @@ function rise(id, a, fresh, g = grid(a.rows, false)) {
   const n = core.living_spawn(g.size[0], g.size[1], g.size[2], g.low[0], g.low[1], g.low[2], fresh ? 1 : 0), body = core.living_last()
   if (!body) return false
   // A motor the core will not take (a number past what it reads) is no living thing: the body is taken out again, and nothing is said to be alive with a motor it does not have.
-  if (!motorOf(body, numbers(a.controls.motor))) { told(n, false, 'kept'); told(core.living_vanish(body), false, 'kept'); return false }
+  if (!motorOf(body, numbers(a.controls.motor))) { beforePost?.(); told(n, false, 'kept'); told(core.living_vanish(body), false, 'kept'); return false }
   a.body = body; a.awake = true
   if (!fresh && a.controls.rest) core.living_place(body, ...a.controls.rest.at, ...a.controls.rest.rot)
+  if (typeof driven !== 'undefined') driven.tune(id)
+  beforePost?.()
   told(n, false, 'kept')
   parentPort.postMessage({ living: { thing: id, body } })
   nudged = true
@@ -469,13 +473,18 @@ const doing = (p, now) => {
   if (whole) { p.move.told = p.move.n; p.move.toldAt = now }
   return { move: { n: p.move.n, since: p.move.since, ...(p.move.name ? { name: p.move.name } : whole ? { keys: p.move.data } : {}), ...(p.move.aim ? { aim: p.move.aim } : {}) } }
 }
+/** Monotonic simulation clock in ms driven by the physics loop's capped `bodies_last_dt` (`world.clock`), paused during core hot-swap. */
+let worldClockMs = 0
+function simNow() {
+  return worldClockMs
+}
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
 let grasp = null
-const tell = (p) => { blow.seen(p); parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, walking: p.goal && !p.aloft ? 1 : 0, down: p.down > Date.now(), flinch: p.flinch > Date.now(), seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...doing(p, Date.now()), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && Date.now() - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
-const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > Date.now() })
+const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
+const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
 /** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Nobody is hurt. */
 function shock(at, radius, by = null) {
-  const now = Date.now()
+  const now = Date.now(), sim = simNow()
   shocks.push({ at, radius, t: now / 1000 })
   while (shocks.length > 32 || (shocks.length && now / 1000 - shocks[0].t > 60)) shocks.shift()
   emitWorldStimulus('blast', at, {
@@ -486,7 +495,10 @@ function shock(at, radius, by = null) {
   })
   for (const p of folk.values()) {
     const far = Math.hypot(p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2])
-    if (far < radius * 2.5 + 10) { p.down = now + 3500; p.goal = null; p.stopped = 'knocked down by a blast: on your feet again in a few seconds' } else if (far < radius * 6 + 60) p.flinch = now + 1500
+    if (far < radius * 2.5 + 10) {
+      p.down = sim + 3500; p.goal = null; p.stopped = 'knocked down by a blast: on your feet again in a few seconds'
+      if (!p.rule && !p.seat) parentPort.postMessage({ blow: { by: p.by, down: 3.5 } })
+    } else if (far < radius * 6 + 60) p.flinch = sim + 1500
     else continue
     tell(p)
   }
@@ -520,10 +532,10 @@ function seat(m) {
   // A page's body may speak, and be told who and what is around it; everything else a body does here is a seat's.
   if (!p || (!p.seat && !['say', 'around', 'me'].includes(m.op))) return { error: 'nobody of that name has a body here: POST /world/join first' }
   p.last = now
-  if (m.op === 'leave') { folk.delete(m.by); p.gone = true; tell(p); lay(grasp.left(p)); return { left: true } }
+  if (m.op === 'leave') { folk.delete(m.by); p.gone = true; leaveHeld(p); tell(p); return { left: true } }
   if (m.op === 'walk') {
-    if (p.down > now) return { error: 'you are on the ground: wait a few seconds' }
-    p.goal = [m.to[0], m.to[1]]; p.stopped = ''; p.path = undefined
+    if (p.down > simNow()) return { error: 'you are on the ground: wait a few seconds' }
+    p.goal = [m.to[0], m.to[1]]; p.stopped = ''; p.path = undefined; p.noWay = undefined
     const far = Math.hypot(m.to[0] - p.at[0], m.to[1] - p.at[2])
     p.yaw = Math.atan2(m.to[0] - p.at[0], -(m.to[1] - p.at[2]))
     return { you: state(p), far: Math.round(far), seconds: Math.round(far / PACE) }
@@ -540,11 +552,11 @@ function seat(m) {
   }
   if (m.op === 'me') return { you: state(p) }
   if (m.op === 'around') {
-    const within = Math.min(m.within || NEAR, 1200), people = []
+    const within = Math.min(m.within || NEAR, 1200), people = [], sim = simNow()
     for (const o of folk.values()) {
       if (o === p) continue
       const dx = o.at[0] - p.at[0], dz = o.at[2] - p.at[2], far = Math.hypot(dx, dz, o.at[1] - p.at[1])
-      if (far <= within) people.push({ name: o.name, what: o.rule ? 'an actor of a rule' : o.seat ? 'in a seat' : 'at a page', at: o.at.map(Math.round), far: Math.round(far), towards: bearing(dx, dz), doing: o.down > now ? 'on the ground' : o.thinking ? 'thinking' : o.goal ? 'walking' : 'standing' })
+      if (far <= within) people.push({ name: o.name, what: o.rule ? 'an actor of a rule' : o.seat ? 'in a seat' : 'at a page', at: o.at.map(Math.round), far: Math.round(far), towards: bearing(dx, dz), doing: o.down > sim ? 'on the ground' : o.thinking ? 'thinking' : o.goal ? 'walking' : 'standing' })
     }
     // The town's residents, or San Francisco's shared pedestrians (sf-walks.mjs), at the realm's hour & rain.
     let town
@@ -633,11 +645,13 @@ function take(rule, short, id, now, wrong) {
 }
 /** A taken resident is let go: nobody's any more, it walks back to its round. */
 function release(p) {
-  p.rule = '~'; p.name = ''; p.look = undefined; p.move = undefined; p.stopped = ''; p.pace = BACK_PACE; p.back = Date.now() + BACK_WITHIN
+  p.rule = '~'; p.name = ''; p.look = undefined; p.move = undefined; p.stopped = ''
+  p.follow = undefined; p.path = undefined; p.noWay = undefined; p.goalY = undefined
+  p.pace = BACK_PACE; p.back = simNow() + BACK_WITHIN
   tell(p)
 }
 /** A body on its way back: towards where its round has got to; there (or out of time), it is a resident again. Says whether it has gone. */
-function goingBack(p, now) {
+function goingBack(p, now, sim = simNow()) {
   let w
   if (GROUND) {
     ensureSfSquares(p.home[0], p.home[1])
@@ -646,45 +660,76 @@ function goingBack(p, now) {
     w = whereabouts(core, p.home, now / 1000)
   }
   const far = w ? Math.hypot(w.at[0] - p.at[0], w.at[2] - p.at[2]) : 0
-  if (!w || far < 2 || now > p.back) { folk.delete(p.by); taken.delete(p.was); town.at = 0; p.gone = true; tell(p); return true }
+  if (!w || far < 2 || sim > p.back) { folk.delete(p.by); taken.delete(p.was); town.at = 0; p.gone = true; tell(p); return true }
   p.goal = [w.at[0], w.at[2]]
   return false
 }
 /** What is to be kept of the rules' people over a restart (the server writes it beside the world's file): each rule's actors as they stand. */
 /** What a kept actor could do, read back: only the numbers a body has, each within its range. */
 const canKept = (c) => { if (!c || typeof c !== 'object') return null; const out = {}; for (const k of ['jump', 'climb', 'fly', 'fall']) if (Number.isFinite(c[k])) out[k] = Math.max(CAN[k][0], Math.min(CAN[k][1], c[k])); return Object.keys(out).length ? out : null }
-const actorsKept = () => { const out = {}; for (const p of folk.values()) if (p.rule && p.rule !== '~') (out[p.rule] ??= []).push({ id: p.short, name: p.name, at: p.at, yaw: p.yaw, pace: p.pace, can: p.can, aloft: p.aloft || undefined, look: p.look, goal: p.goal, was: p.was, home: p.home, ...(p.move?.stays ? { move: { name: p.move.name, keys: p.move.data, aim: p.move.aim } } : {}) }); return out }
+const actorsKept = () => {
+  const out = {}
+  for (const p of folk.values()) if (p.rule && p.rule !== '~') {
+    const seat = driven.seatOf(p.by)
+    ;(out[p.rule] ??= []).push({
+      id: p.short, name: p.name, at: p.at, yaw: p.yaw, pace: p.pace, can: p.can, aloft: p.aloft || undefined,
+      look: p.look, goal: p.goal, ...(Number.isFinite(p.goalY) ? { goalY: p.goalY } : {}),
+      ...(p.reach ? { reach: p.reach } : {}),
+      ...(p.follow ? { follow: { by: p.follow.by, flee: !!p.follow.flee, keep: p.follow.keep } } : {}),
+      ...(seat ? { seat } : {}),
+      was: p.was, home: p.home,
+      ...(p.move?.stays ? { move: { name: p.move.name, keys: p.move.data, aim: p.move.aim, ...(p.move.aimAt ? { aimAt: p.move.aimAt } : {}) } } : {}),
+    })
+  }
+  return out
+}
 /** A rule's actors as they were kept, put back before the rule starts again. What was kept is read as anything from outside is. */
 function actorsBack(ruleId, actors, now) {
   const three = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)
   for (const a of Array.isArray(actors) ? actors.slice(0, 64) : []) {
     if (!a || typeof a.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(a.id) || !three(a.at) || !Number.isFinite(a.yaw)) continue
     const was = Number.isInteger(a.was) && three(a.home) && !taken.has(a.was) ? a.was : undefined
-    const p = { by: `${ruleId}/${a.id}`, short: a.id, rule: ruleId, name: typeof a.name === 'string' ? text(a.name, 24) : a.id, seat: true, at: [...a.at], yaw: a.yaw, goal: Array.isArray(a.goal) && a.goal.length === 2 && a.goal.every(Number.isFinite) ? a.goal : null, stopped: '', down: 0, flinch: 0, last: now, told: 0, ...(Number.isFinite(a.pace) ? { pace: Math.max(0, Math.min(PACE_MOST, a.pace)) } : {}), ...(canKept(a.can) ? { can: canKept(a.can) } : {}), ...(a.aloft === true ? { aloft: true } : {}), ...(was !== undefined ? { was, home: [...a.home], stride: 0 } : {}) }
+    const follow = a.follow && typeof a.follow === 'object' && typeof a.follow.by === 'string' && a.follow.by.length <= 64
+      ? { by: a.follow.by, flee: a.follow.flee === true, keep: Number.isFinite(a.follow.keep) ? Math.max(4, Math.min(2000, a.follow.keep)) : (a.follow.flee ? 150 : 15) }
+      : undefined
+    const p = {
+      by: `${ruleId}/${a.id}`, short: a.id, rule: ruleId, name: typeof a.name === 'string' ? text(a.name, 24) : a.id, seat: true,
+      at: [...a.at], yaw: a.yaw,
+      goal: Array.isArray(a.goal) && a.goal.length === 2 && a.goal.every(Number.isFinite) ? a.goal : null,
+      ...(Number.isFinite(a.goalY) ? { goalY: a.goalY } : {}),
+      ...(Number.isFinite(a.reach) && a.reach > 0 ? { reach: Math.min(REACH_MOST, a.reach) } : {}),
+      ...(follow ? { follow } : {}),
+      stopped: '', down: 0, flinch: 0, last: now, told: 0,
+      ...(Number.isFinite(a.pace) ? { pace: Math.max(0, Math.min(PACE_MOST, a.pace)) } : {}),
+      ...(canKept(a.can) ? { can: canKept(a.can) } : {}),
+      ...(a.aloft === true ? { aloft: true } : {}),
+      ...(was !== undefined ? { was, home: [...a.home], stride: 0 } : {}),
+    }
     if (a.look && typeof a.look === 'object') p.look = lookOf(a.look)
     // A move it was held in (sitting, aiming, going round and round): it is in it still, at its end.
     const move = a.move && typeof a.move === 'object' ? moveOf(typeof a.move.name === 'string' ? a.move.name : a.move.keys) : null
-    if (move && (move.hold || move.loop)) p.move = { n: 1, since: now - lengthOf(move) * 1000, ...(typeof a.move.name === 'string' ? { name: a.move.name } : { data: move }), long: lengthOf(move), stays: true, aim: three(a.move.aim) ? a.move.aim : undefined }
+    if (move && (move.hold || move.loop)) p.move = { n: 1, since: now - lengthOf(move) * 1000, simSince: simNow() - lengthOf(move) * 1000, ...(typeof a.move.name === 'string' ? { name: a.move.name } : { data: move }), long: lengthOf(move), stays: true, aim: three(a.move.aim) ? a.move.aim : undefined, ...(typeof a.move.aimAt === 'string' && a.move.aimAt.length <= 64 ? { aimAt: a.move.aimAt } : {}) }
     folk.set(p.by, p)
     if (was !== undefined) taken.set(was, p)
+    if (typeof a.seat === 'string') driven.restoreSeat(p.by, a.seat, ruleId, now)
     tell(p)
   }
 }
 
 /** The middle of someone, for aiming at: lower when they are on the ground. */
-const middle = (p, now) => [Math.round(p.at[0] * 10) / 10, Math.round(p.at[1]) + (p.down > now ? 3 : 10), Math.round(p.at[2] * 10) / 10]
+const middle = (p, sim) => [Math.round(p.at[0] * 10) / 10, Math.round(p.at[1]) + (p.down > sim ? 3 : 10), Math.round(p.at[2] * 10) / 10]
 /** A body whose move is aimed turns to what it is aimed at while the move lasts, and its aim goes with whoever it is aimed at. Says whether anything changed. */
-function turned(p, now) {
+function turned(p, sim) {
   const m = p.move
-  if (!m?.aim || !(m.stays || now - m.since < m.long * 1000)) return false
+  if (!m?.aim || !(m.stays || sim - (m.simSince ?? m.since) < m.long * 1000)) return false
   let changed = false
   if (m.aimAt) {
     const them = folk.get(m.aimAt)
     if (!them) m.aimAt = undefined
-    else { const at = middle(them, now); if (Math.hypot(at[0] - m.aim[0], at[1] - m.aim[1], at[2] - m.aim[2]) > 1) { m.aim = at; changed = true } }
+    else { const at = middle(them, sim); if (Math.hypot(at[0] - m.aim[0], at[1] - m.aim[1], at[2] - m.aim[2]) > 1) { m.aim = at; changed = true } }
   }
   // Standing, the whole body faces it. Walking, it faces where it goes, and the page turns chest and head (people.ts).
-  if (!p.goal && p.down <= now) {
+  if (!p.goal && p.down <= sim) {
     const dx = m.aim[0] - p.at[0], dz = m.aim[2] - p.at[2]
     if (Math.hypot(dx, dz) > 3) { const yaw = Math.atan2(dx, -dz); let by = yaw - p.yaw; by -= Math.round(by / (Math.PI * 2)) * Math.PI * 2; if (Math.abs(by) > 0.03) { p.yaw = yaw; changed = true } }
   }
@@ -912,36 +957,38 @@ function handleSocial(req) {
 }
 
 /** How bodies get about: round what is in the way, after or away from someone, and who is near whom (about.mjs). */
-const getting = about({ folk, footing, kind: (x, y, z) => core.world_kind(x, y, z), tall: TALL, pace: PACE, say: inTheWay, hear: (rule, event, e) => ruled.happen(event, e, rule), rate: () => body.rate, core: () => core })
-// Ten times a second: bodies with somewhere to go take a step, and everyone is told where they are.
-let ticks = 0
+const getting = about({ folk, footing, kind: (x, y, z) => core.world_kind(x, y, z), tall: TALL, pace: PACE, say: inTheWay, hear: (rule, event, e) => ruled.happen(event, e, rule), rate: () => 1, core: () => core, clock: simNow })
+// Ten times a second: bodies with somewhere to go take a step by the world's own capped simulation clock, and everyone is told where they are.
+let ticks = 0, actorLastSim = worldClockMs
 setInterval(() => {
   // Bodies stand still for the moment a core is swapped: the world under their feet is being put together again.
-  if (swapping) return
-  const now = Date.now()
+  if (swapping) { actorLastSim = worldClockMs; return }
+  const now = Date.now(), sim = simNow()
+  const stepDt = Math.min(1, Math.max(0, (sim - actorLastSim) / 1000))
+  actorLastSim = sim
   ticks++
   rests(now)
   if (ticks % 3 === 0) stepLivingCity(now)
-  if (ticks % 10 === 0) blow.sweep(now)
+  if (ticks % 10 === 0) blow.sweep(sim)
   if (driven.step(now)) nudged = true
   driven.watch(now)
   driven.carry(now)
-  for (const [by, a] of away) if (now - a.t > AWAY_KEPT * 1000) { away.delete(by); lay(grasp.left({ by, at: a.at })); body.say() }
+  for (const [by, a] of away) if (now - a.t > AWAY_KEPT * 1000) { away.delete(by); leaveHeld({ by, at: a.at }); body.say() }
   for (const p of folk.values()) {
     if (!p.rule && now - p.last > (p.seat ? SEAT_STAYS : PAGE_STAYS) * 1000) {
       folk.delete(p.by); p.gone = true
       // A seat is gone at once; a page is kept its place for a while (AWAY_KEPT).
-      if (p.seat) { tell(p); lay(grasp.left(p)) } else away.set(p.by, { t: now, at: p.at, look: p.look })
+      if (p.seat) { leaveHeld(p); tell(p) } else away.set(p.by, { t: now, at: p.at, look: p.look })
       continue
     }
     if (!p.seat) continue
     // A rule's actor where nobody's own ground is (a released world) sleeps where it stands until someone comes near.
     if (p.asleep) continue
-    if (p.back && goingBack(p, now)) continue
-    // A tenth of a second of its going: straight, or round what is in its way, or after whoever it follows (about.mjs).
-    const aimed = turned(p, now)
-    if (getting.step(p, now, ticks) || aimed) { tell(p); p.told = now
-    } else if (now - p.told > 1000) { if (p.stopped.startsWith('knocked') && p.down <= now) p.stopped = ''; tell(p); p.told = now }
+    if (p.back && goingBack(p, now, sim)) continue
+    // Elapsed time since the last step: straight, or round what is in its way, or after whoever it follows (about.mjs).
+    const aimed = turned(p, sim)
+    if (getting.step(p, now, ticks, stepDt) || aimed) { tell(p); p.told = now
+    } else if (now - p.told > 1000) { if (p.stopped.startsWith('knocked') && p.down <= sim) p.stopped = ''; tell(p); p.told = now }
   }
   // Who has come near whom, and into what: the rules that asked are told.
   getting.nearness()
@@ -949,17 +996,18 @@ setInterval(() => {
 
 /** What a body looks like and does with its limbs, as a rule gives it: for a rule's actor, and for someone at a page (rules/bodies.mjs). */
 function limbs(rule, p, w, now, wrong) {
+  const sim = simNow()
   if (w.look !== undefined) p.look = lookOf(w.look)
   // What it does with its limbs: a move that has a name, or keys of the rule's own; null ends it. And what it is aimed at.
   if (w.move !== undefined) {
     if (w.move === null) p.move = undefined
-    else { const move = moveOf(w.move); if (move) p.move = { n: (p.move?.n ?? 0) + 1, since: now, ...(typeof w.move === 'string' ? { name: w.move } : { data: move }), long: lengthOf(move), stays: !!(move.loop || move.hold), aim: p.move?.aim }; else wrong(typeof w.move === 'string' ? `"${w.move.slice(0, 24)}" is not a move with a name: the guide lists them, or send keys` : 'a move is a name, or {keys: [{t, ...joints}], loop, hold}') }
+    else { const move = moveOf(w.move); if (move) p.move = { n: (p.move?.n ?? 0) + 1, since: now, simSince: sim, ...(typeof w.move === 'string' ? { name: w.move } : { data: move }), long: lengthOf(move), stays: !!(move.loop || move.hold), aim: p.move?.aim }; else wrong(typeof w.move === 'string' ? `"${w.move.slice(0, 24)}" is not a move with a name: the guide lists them, or send keys` : 'a move is a name, or {keys: [{t, ...joints}], loop, hold}') }
   }
   // What the move is aimed at: a place, or someone (an id from world.people), who is then followed by it. The body turns to it while the move lasts.
   if (w.aim !== undefined && p.move) {
     const them = typeof w.aim === 'string' ? folk.get(`${rule.id}/${w.aim}`) ?? folk.get(w.aim) : undefined
     if (w.aim === null) { p.move.aim = undefined; p.move.aimAt = undefined }
-    else if (them && them !== p) { p.move.aimAt = them.by; p.move.aim = middle(them, now) }
+    else if (them && them !== p) { p.move.aimAt = them.by; p.move.aim = middle(them, sim) }
     else if (Array.isArray(w.aim) && w.aim.length === 3 && w.aim.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)) { p.move.aim = w.aim.map((v) => Math.round(v * 10) / 10); p.move.aimAt = undefined }
     else wrong(typeof w.aim === 'string' ? `aim: nobody called "${w.aim.slice(0, 24)}" has a body here (world.people says who has)` : 'what a move is aimed at is aim: [x, y, z], or the id of someone in world.people, or null')
   }
@@ -984,12 +1032,22 @@ const pair = (a) => Array.isArray(a) && (a.length === 2 || a.length === 3) && a.
 const eyes = sight({ folk, kind: (x, y, z) => core.world_kind(x, y, z) })
 /** Who is there, as a rule is told it: its own actors by the names it gave them, anyone else by the name the world knows them by. */
 function people(id) {
-  const now = Date.now(), out = [], seen = eyes.now(now)
+  const now = Date.now(), sim = simNow(), out = [], seen = eyes.now(now)
   /** Whom someone sees, by the ids this rule knows them by. */
   const sees = (p) => { const s = seen.get(p.by); return s ? { sees: [...s].map((by) => folk.get(by)).filter(Boolean).map((q) => (q.rule === id ? q.short : q.by)) } : {} }
+  const pages = [], seats = [], mine = [], others = []
   for (const p of folk.values()) {
-    if (out.length >= PEOPLE_MOST) break
-    out.push({ id: p.rule === id ? p.short : p.by, name: p.name, kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page', mine: p.rule === id, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(2)), walking: !!p.goal, down: p.down > now, ...sees(p), ...(grasp?.of(p.by) ? { holds: grasp.of(p.by) } : {}), ...(p.rule === id && p.stopped ? { stopped: p.stopped } : {}), ...(p.rule === id && p.follow ? { [p.follow.flee ? 'flees' : 'follows']: folk.get(p.follow.by)?.rule === id ? folk.get(p.follow.by).short : p.follow.by } : {}), ...(p.rule === id && p.thinking ? { thinking: true } : {}), ...(p.rule === id && p.can ? { can: { ...p.can } } : {}), ...(p.aloft ? { aloft: true } : {}), ...(p.rule === id && p.was !== undefined ? { was: residentId(p.was) } : {}), ...(p.rule === id && (p.look || p.was !== undefined) ? { look: p.look ?? looksOf(p.was).look } : {}), ...(p.rule ? {} : { person: true }), ...(p.move && (p.move.stays || now - p.move.since < p.move.long * 1000) ? { move: p.move.name ?? 'keys' } : {}) })
+    if (p.rule === '~') continue
+    if (!p.rule && !p.seat) pages.push(p)
+    else if (!p.rule) seats.push(p)
+    else if (p.rule === id) mine.push(p)
+    else others.push(p)
+  }
+  for (const bucket of [pages, seats, mine, others]) {
+    for (const p of bucket) {
+      if (out.length >= PEOPLE_MOST) return out
+      out.push({ id: p.rule === id ? p.short : p.by, name: p.name, kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page', mine: p.rule === id, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(2)), walking: !!p.goal, down: p.down > sim, ...sees(p), ...(grasp?.of(p.by) ? { holds: grasp.of(p.by) } : {}), ...(p.rule === id && p.stopped ? { stopped: p.stopped } : {}), ...(p.rule === id && p.follow ? { [p.follow.flee ? 'flees' : 'follows']: folk.get(p.follow.by)?.rule === id ? folk.get(p.follow.by).short : p.follow.by } : {}), ...(p.rule === id && p.thinking ? { thinking: true } : {}), ...(p.rule === id && p.can ? { can: { ...p.can } } : {}), ...(p.aloft ? { aloft: true } : {}), ...(p.rule === id && p.was !== undefined ? { was: residentId(p.was) } : {}), ...(p.rule === id && (p.look || p.was !== undefined) ? { look: p.look ?? looksOf(p.was).look } : {}), ...(p.rule ? {} : { person: true }), ...(p.move && (p.move.stays || sim - (p.move.simSince ?? p.move.since) < p.move.long * 1000) ? { move: p.move.name ?? 'keys' } : {}) })
+    }
   }
   return out
 }
@@ -1014,17 +1072,19 @@ function keepFine(f) {
   fineKeptCache.set(f.cells, entry)
   return entry
 }
+/** Pending async `world.thing` brings (released worlds wait for `groundFor` before `handle` spawns the body). */
+const bringing = new Map()
 /** Living things as rules have them (rules/things.mjs): told of, and driven. */
-const driven = livingThings({ alive, folk, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
-  // A kept thing is brought in as any made thing is: its record and its cells together in one ask of the world's own, so it is in the world's file and every page has it. Then it is turned to face as asked.
-  bring: ({ id, rule, thing, low, yaw }) => {
+const driven = livingThings({ alive, folk, clock: simNow, rate: () => body.rate, drive: (a, go, turn, rise, jump) => { if (go || turn || rise || jump) rode(a); return core.living_drive(a.body, go, turn, rise, 0, jump ? 1 : 0) }, tell: (p) => tell(p), happen: (event, e) => ruled.happen(event, e), stand: (x, z) => stand(x, z), changed: () => body.say(),
+  // A kept thing is brought in as any made thing is: its record and its cells together in one ask of the world's own, so it is in the world's file and every page has it. Then it is turned to face as asked (once `handle` creates it, immediately in the town or after `groundFor` in a released world).
+  bring: ({ id, rule, thing, low, yaw, done }) => {
     const rows = keptRows(thing, low), mid = [low[0] + thing.size[0] / 2, low[1] + thing.size[1] / 2 + 2, low[2] + thing.size[2] / 2]
     const fine = (thing.fine ?? []).map(keepFine).filter(Boolean)
     const controls = { scheme: thing.scheme, motor: thing.motor, seats: thing.seats, size: thing.size, ...(thing.eye ? { eye: thing.eye } : {}), ...(fine.length ? { fine } : {}) }
+    bringing.set(id, { mid, yaw, done })
     parentPort.emit('message', { ask: { by: 'the world', edit: [1, rows.length / 5, ...rows], box: [low[0], low[1], low[2], low[0] + thing.size[0], low[1] + thing.size[1], low[2] + thing.size[2]], release: [low[0] - 2, low[1] + 1, low[2]], thing: { id, name: thing.name, wish: '', by: 'the world', at: [Math.round(mid[0]), low[1], Math.round(mid[2])], size: thing.size, facing: 'east', rule, controls } } })
-    const a = alive.get(id)
-    if (a && Number.isFinite(yaw)) { const half = (Math.PI / 2 - yaw) / 2; core.living_place(a.body, mid[0], mid[1], mid[2], 0, Math.sin(half), 0, Math.cos(half)); nudged = true }
-    return !!a
+    if (!bringing.has(id)) return alive.has(id)
+    return 'pending'
   },
   place: (a, at, rot) => { core.living_place(a.body, at[0], at[1], at[2], rot[0], rot[1], rot[2], rot[3]); nudged = true },
   hear: (rule, event, e) => ruled.happen(event, e, rule),
@@ -1032,8 +1092,10 @@ const driven = livingThings({ alive, folk, drive: (a, go, turn, rise, jump) => {
   take: (id) => {
     const a = alive.get(id)
     if (!a) return
-    told(core.living_vanish(a.body), false, 'kept')
+    const body = a.body
     alive.delete(id)
+    if (body) told(core.living_vanish(body), false, 'kept')
+    removeMadeThingFromCity(id)
     parentPort.postMessage({ living: { thing: id, body: 0 } })
     parentPort.postMessage({ echo: { by: 'the world', gone: id } })
     nudged = true
@@ -1049,7 +1111,7 @@ const directing = () => realmIs?.director === true && voiced
 let directed = false
 /** Said whenever the record or the voice changes: the director is woken (told 'start', as any rule put back is) or put to rest. */
 const direct = () => { const now = directing(); if (now === directed) return; directed = now; if (now) happen('start', { why: 'woken' }, DIRECTOR); else if (ruled.has(DIRECTOR)) drop(DIRECTOR, true) }
-const ruled = ruling({ people, residents: townTold, things: (id) => driven.near(id), city: () => citySnapshot(), does: () => [...does.keys()], obey: (rule, wants, event) => { during = event; try { obey(rule, wants, Date.now()) } finally { during = '' } }, voiced: () => voiced, realm: () => (realmIs ? { name: String(realmIs.name ?? ''), about: String(realmIs.about ?? ''), director: realmIs.director === true } : null), still: (id) => id === DIRECTOR && !directing() })
+const ruled = ruling({ people, residents: townTold, things: (id) => driven.near(id), city: () => citySnapshot(), does: () => [...does.keys()], obey: (rule, wants, event, meta) => { during = event; duringMeta = meta ?? null; try { obey(rule, wants, Date.now()) } finally { during = ''; duringMeta = null } }, voiced: () => voiced, realm: () => (realmIs ? { name: String(realmIs.name ?? ''), about: String(realmIs.about ?? ''), director: realmIs.director === true } : null), still: (id) => id === DIRECTOR && !directing() })
 /** Something happened that rules may listen for: `only` names the one rule it is told to, when it is nobody else's to hear. */
 const happen = (event, e, only) => ruled.happen(event, e, only)
 /** A rule is taken out, and its actors go with it. `rests`: the rule itself stays, with what it keeps, and only what it put into the world goes. */
@@ -1058,6 +1120,7 @@ function drop(id, rests = false) {
   hand.dropped(id)
   plug.dropped(id)
   getting.dropped(id)
+  simNow()
   body.dropped(id)
   driven.dropped(id)
   minds.drop(id)
@@ -1079,7 +1142,7 @@ function drop(id, rests = false) {
  */
 const does = new Map()
 /** What the rule whose answer is being done now was answering: the name of what it heard, or '' when nothing of a rule's is being done. */
-let during = ''
+let during = '', duringMeta = null
 /**
  * A rule's actor has finished saying something: rules that listen for `spoke` are told, the actor's own rule too
  * (`mine`). It is not `said`: a rule that answers what people say does not hear actors, so nothing that only
@@ -1101,6 +1164,7 @@ let realmIs = null
 const HOUR = 11
 const hourNow = () => (typeof realmIs?.hour === 'number' ? realmIs.hour : typeof realmIs?.look?.hour === 'number' ? realmIs.look.hour : HOUR)
 const rainNow = () => (typeof realmIs?.look?.rain === 'number' ? realmIs.look.rain : typeof realmIs?.rain === 'number' ? realmIs.rain : 0)
+const syncEnv = (c = core) => { c.bodies_set_env?.(1, 0, rainNow()) }
 const minds = thinking({ actor: (rule, id) => { const p = folk.get(`${rule}/${id}`); return p?.rule === rule ? p : undefined }, say: utter, show: (p) => tell(p), hand: (think) => parentPort.postMessage({ think }), happen, spoke, answering: () => during, realm: () => realmIs })
 setInterval(() => minds.tidy(Date.now()), 1000)
 /** Makes an actor of the rule's, or changes one. */
@@ -1117,7 +1181,7 @@ does.set('actor', (rule, w, now, wrong) => {
     if (!(p = take(rule, id, w.take, now, wrong))) return
   }
   if (w.at !== undefined || !p) {
-    if (!pair(w.at)) { wrong(`actor "${id}" is not in the world yet: it needs a place, at: [x, z]`); return }
+    if (!pair(w.at)) { wrong(p ? `actor "${id}": where to put it is at: [x, z]` : `actor "${id}" is not in the world yet: it needs a place, at: [x, z]`); return }
     // Where it was asked for, or a step to one side if someone stands there: nobody is put inside anybody.
     const [x, z] = getting.room(Math.round(w.at[0]), Math.round(w.at[w.at.length - 1]), p, (x, z) => stand(x, z) !== null), feet = stand(x, z)
     if (feet === null) { wrong(`there is no room for actor "${id}" to stand at ${x}, ${z}`); return }
@@ -1174,20 +1238,51 @@ does.set('think', (rule, w, now, wrong) => minds.ask(rule, w, now, wrong))
 /** A model reads what someone said for the notes a rule wants (mind/think.mjs): nobody answers; the rule hears `read`. */
 does.set('read', (rule, w, now, wrong) => minds.read(rule, w, now, wrong))
 // What a realm puts in a person's hands (rules/hands.mjs): things to do, and what the aim of one who does one met.
-const hand = hands({ folk, tall: TALL, look, text, tell: (m) => parentPort.postMessage(m), hear: (rule, event, e) => ruled.happen(event, e, rule), using: (by) => grasp.of(by) })
+const hand = hands({ folk, tall: TALL, look, text, tell: (m) => parentPort.postMessage(m), hear: (rule, event, e) => ruled.happen(event, e, rule), using: (by) => grasp.of(by) , clock: simNow })
 // Holding a thing (rules/holding.mjs): picked up its cells leave the world, put down they go back where it is said.
 grasp = holding({ folk, kind: (x, y, z) => core.world_kind(x, y, z), hear: (event, e) => happen(event, e), seen: (p) => tell(p), want: (m) => parentPort.postMessage({ want: m }) })
 does.set('give', grasp.give)
 does.set('take', grasp.take)
-/** An ask the world's process made itself (what someone who left held is put down): done as any ask is, and told. */
-const lay = (ask) => { if (!ask || grasp.put(ask)) return; parentPort.postMessage({ echo: ask }); edit(ask.edit); told(core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0), true, 'kept'); nudged = true }
+/** An ask the world's process made itself (what someone who left held is put down): done as any ask is, and told. Returns why not, or ''. */
+const lay = (ask) => {
+  if (!ask) return ''
+  const why = grasp.put(ask)
+  if (why) return why
+  edit(ask.edit)
+  const n = core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0)
+  parentPort.postMessage({ echo: ask })
+  told(n, true, 'kept')
+  nudged = true
+  return ''
+}
+/** Puts down what a departing seat or expired page held (searching nearby clear room); if nowhere fits, clears their hand and tells the world the thing is gone so it is never stranded out of the world. */
+const leaveHeld = (p) => {
+  const ask = grasp.left(p)
+  if (!ask) return
+  if (!lay(ask)) return
+  const dropped = grasp.drop(p.by)
+  if (dropped) parentPort.postMessage({ echo: { by: 'the world', gone: dropped.thing } })
+}
 // What a person's body can do, and how fast the world goes (rules/bodies.mjs).
 const body = bodies({ folk, tell: (m) => parentPort.postMessage(m), limbs, shown: tell, seated: () => driven.seated(), kept: (by) => away.has(by) })
 does.set('person', body.person)
 // Blows (rules/blows.mjs): everyone's ghost in the core, what a rule hears of what meets them, and throwing, pushing and putting down.
 // Thrown, what a hand held is a body of its own cells: in the air its record says nobody can hold it (THROWN), and where it comes to rest it is the made thing again (rules/holding.mjs `letGo`, rules/blows.mjs `rested`).
 const THROWN = '(thrown)'
-const blow = blows({ core, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, blast: (at, radius, spark) => { shock(at, radius); witness([0, ...at, radius, 0], 'loose'); told(core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0), true); nudged = true }, ignite: (at, radius) => { core.bodies_ignite(at[0], at[1], at[2], radius); told(core.bodies_advance(0), false); nudged = true } , letGo: (by) => { const h = grasp?.letGo(by); if (!h) return null; const g = grid(h.rows, false); parentPort.postMessage({ echo: { by, thing: { id: h.thing, held: THROWN } } }); return { ...g, thing: h.thing, called: h.called } },
+const blow = blows({ core: () => core, clock: simNow, folk, tell, post: (m) => parentPort.postMessage(m), told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id },
+  blast: (at, radius, spark) => {
+    const torn = witness([0, ...at, radius, 0], 'loose')
+    const n = core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0)
+    const blastEcho = { by: 'the world', blast: at, radius, spark }
+    if (zones) blastEcho.restated = true
+    parentPort.postMessage({ echo: blastEcho })
+    shock(at, radius)
+    told(n, true, 'loose', torn)
+    nudged = true
+  },
+  ignite: (at, radius) => { core.bodies_ignite(at[0], at[1], at[2], radius); told(core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0), false); nudged = true },
+  peek: (by) => { const h = grasp?.peek(by); if (!h) return null; const g = grid(h.rows, false); return g ? { ...g, thing: h.thing, called: h.called } : { thing: h.thing, called: h.called } },
+  letGo: (by) => { const h = grasp?.letGo(by); if (!h) return null; const g = grid(h.rows, false); parentPort.postMessage({ echo: { by, thing: { id: h.thing, held: THROWN } } }); return g ? { ...g, thing: h.thing, called: h.called } : { thing: h.thing, called: h.called } },
   // Come to rest, a thrown thing is the made thing again where it lies (its record says where, and its cells are those rows): it can be picked up again. Broken, or never come to rest, its record goes.
   rested: (id, by, rows) => { const box = boxOf(rows); witness([1, rows.length / 5].concat(Array.from(rows)), 'kept'); parentPort.postMessage({ echo: { by: by ?? 'the world', put: id, at: [(box[0] + box[3]) >> 1, box[1], (box[2] + box[5]) >> 1], edit: [1, rows.length / 5, ...rows], box, thing: { id, held: null, at: [(box[0] + box[3]) >> 1, box[1], (box[2] + box[5]) >> 1] } } }) },
   lost: (id, by) => parentPort.postMessage({ echo: { by: by ?? 'the world', gone: id } }) })
@@ -1196,7 +1291,7 @@ does.set('push', blow.push)
 does.set('down', blow.down)
 does.set('blast', blow.blast)
 does.set('ignite', blow.ignite)
-does.set('clock', body.clock)
+does.set('clock', (rule, w, now, wrong) => { simNow(); body.clock(rule, w, now, wrong) })
 does.set('drive', driven.drive)
 does.set('seat', driven.seat)
 does.set('thing', driven.thing)
@@ -1318,7 +1413,7 @@ does.set('smartObject', (rule, w, now, wrong) => {
 // what it may do with every call, and one started again must find what it used.
 // What rules have built (rules/built.mjs, the BUILD lane): cells a rule put into the world, and what each replaced, so that they can be taken out again. Its edits are done as an ask's are: echoed, put into the core, and what they left unheld let fall.
 const builds = built({ core: () => core, folk, lives: () => livesNow().map((l) => l.at), footing, stand, tell, busy: () => !!swapping, apply: (echo) => { parentPort.postMessage({ echo }); edit(echo.edit) }, settle: (at) => { told(at ? core.bodies_release(at[0], at[1], at[2], 0) : 0, true, 'kept'); nudged = true } })
-const plug = plugger({ does, dir: workerData.plugins, post: (m) => parentPort.postMessage(m), doors: { builds, core: () => core, folk, living: (id) => alive.get(id)?.pose?.at ?? null, text, tell, release, look, stand, tall: TALL, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule) } })
+const plug = plugger({ does, dir: workerData.plugins, post: (m) => parentPort.postMessage(m), doors: { builds, core: () => core, folk, living: (id) => { const a = alive.get(id); return (a?.pose ?? a?.born)?.at ?? null }, hasRule: (id) => ruled.has(id), during: () => during, duringMeta: () => duringMeta, lookRange: LOOK, text, tell, release, look, stand, tall: TALL, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e, meta) => ruled.happen(event, e, rule, undefined, meta) } })
 let plugging = Promise.resolve()
 /** What a rule wants done, a thing at a time. What is not as it should be is left out and said (`error`): the rest is done. */
 function obey(rule, wants, now) {
@@ -1362,7 +1457,14 @@ setInterval(() => { const actors = actorsKept(), out = {}; for (const [id, keep]
 /** How many actors a rule has. */
 const actorsOf = (id) => { let n = 0; for (const p of folk.values()) if (p.rule === id) n++; return n }
 // Twice a second, while anyone is there to see: a world with nobody in it asks nothing of its rules.
-setInterval(() => { for (const p of folk.values()) if (!p.rule) return happen('tick', { dt: 0.5 }) }, 500)
+let ruleTickLastSim = worldClockMs
+setInterval(() => {
+  if (swapping) { ruleTickLastSim = worldClockMs; return }
+  const sim = simNow()
+  const dt = Math.min(2, Math.max(0, (sim - ruleTickLastSim) / 1000))
+  ruleTickLastSim = sim
+  for (const p of folk.values()) if (!p.rule) return happen('tick', { dt: Number(dt.toFixed(3)) })
+}, 500)
 
 let nudged = false
 /** The first thing down each column of a rectangle of the ground, looked for from a height: how high it is (or null) and what it is. One question in place of a look a column. */
@@ -1402,10 +1504,15 @@ function handle(said) {
   if (social) return parentPort.postMessage({ id, ...handleSocial(social) })
   if (made) return syncMadeThingToCity(made, { emit: false, now: Date.now() })
   // A thing a world started again finds still held by nobody: put down where it was taken from.
-  if (settle) { const down = grasp.settle(settle.id, settle.rows, settle.at, settle.grain); if (down) { parentPort.postMessage({ echo: down }); edit(down.edit); nudged = true } return }
+  if (settle) {
+    const down = grasp.settle(settle.id, settle.rows, settle.at, settle.grain)
+    if (down) { parentPort.postMessage({ echo: down }); edit(down.edit); nudged = true }
+    else parentPort.postMessage({ echo: { by: 'the world', gone: settle.id } })
+    return
+  }
   // What the world's people remembered of talk when it last stopped.
   if (talked !== undefined) return minds.back(talked)
-  if (called !== undefined) { realmIs = called && typeof called === 'object' ? called : null; town.at = 0; direct(); return }
+  if (called !== undefined) { realmIs = called && typeof called === 'object' ? called : null; town.at = 0; syncEnv(); direct(); return }
   // Whether a model answers for this world's people now: said at once, whatever else waits.
   if (answers !== undefined) { voiced = answers === true; direct(); return }
   // The core swapped for another build (#264, the workshop): a new module of the same file is started, and from then
@@ -1421,7 +1528,7 @@ function handle(said) {
     // what it had logged is on its way to the server ahead of the answer to this, and is in what the server sends back.
     swapping = { held: [], began, fire: fireSeen }
     alive.clear()
-    void readFile(swap).then((bytes) => WebAssembly.instantiate(bytes, {})).then(async ({ instance }) => { const next = instance.exports; next.fine_cells(1); if (GROUND) { await prepare(next); await Promise.all(owners(Date.now(), next).map((b) => groundOf(next, b[0], b[1], b[2], b[3], 1))); dropped(core) } if (zones) seen = await witnesses(swap); core = next; swapping.ms = performance.now() - began }, (e) => { swapping.error = String(e?.message ?? e).slice(0, 200) }).then(() => parentPort.postMessage({ id, ready: { error: swapping.error ?? '' } }))
+    void readFile(swap).then((bytes) => WebAssembly.instantiate(bytes, {})).then(async ({ instance }) => { const next = instance.exports; next.fine_cells(1); syncEnv(next); if (GROUND) { await prepare(next); await Promise.all(owners(Date.now(), next).map((b) => groundOf(next, b[0], b[1], b[2], b[3], 1))); dropped(core) } if (zones) seen = await witnesses(swap); core = next; swapping.ms = performance.now() - began }, (e) => { swapping.error = String(e?.message ?? e).slice(0, 200) }).then(() => parentPort.postMessage({ id, ready: { error: swapping.error ?? '' } }))
     return
   }
   // While the swap is under way: the world's own history is taken as it comes (the server sends it once the new
@@ -1434,6 +1541,7 @@ function handle(said) {
     let lit = 0
     if (was?.fire && !was.error) for (let f = 0; f + 2 < was.fire.length && lit < 256; f += 3, lit++) core.bodies_ignite(Math.floor(was.fire[f]), Math.floor(was.fire[f + 1]), Math.floor(was.fire[f + 2]), 1)
     nudged = true
+    blow.recored()
     plug.recored()
     parentPort.postMessage({ id, swapped: { instantiate: Number((was?.ms ?? 0).toFixed(1)), ms: Number((performance.now() - (was?.began ?? performance.now())).toFixed(1)), held: was?.held.length ?? 0, relit: lit, error: was?.error ?? '' } })
     // What was said meanwhile is done now, in the order it came, before anything said since (`step`).
@@ -1451,9 +1559,14 @@ function handle(said) {
   if (rule) return void plugging.then(() => { actorsBack(rule.id, kept?.actors, Date.now()); getting.back(rule.id, kept?.marks); ruled.put(rule, 'restart', kept?.keep && typeof kept.keep === 'object' && !Array.isArray(kept.keep) ? kept.keep : undefined) })
   if (area) return parentPort.postMessage({ id, ...tops(area.box, area.from) })
   // What a living thing's rider asks of it: never kept, and nothing if it is not there.
-  if (drive?.on !== undefined) { if (drive.on) rode(alive.get(drive.id)); return driven.rides(drive.by, drive.id, drive.on, Date.now()) }
+  if (drive?.on !== undefined) {
+    const err = driven.rides(drive.by, drive.id, drive.on, Date.now())
+    if (!err && drive.on) rode(alive.get(drive.id))
+    if (id !== undefined) parentPort.postMessage({ id, error: err })
+    return
+  }
   if (drive && driven.held(drive.id)) return
-  if (drive) { const a = alive.get(drive.id); if (a) { a.ridden = Date.now(); a.asked = drive.go; if (drive.go || drive.turn || drive.rise || drive.roll || drive.jump || drive.boost) rode(a) } if (a && core.living_drive(a.body, drive.go, drive.turn, drive.rise, drive.roll ? 1 : 0, drive.jump ? 1 : 0)) { core.living_drive_aux?.(a.body, drive.boost ? 1 : 0, drive.wetness ?? 0, 0); nudged = true } return }
+  if (drive) { const a = alive.get(drive.id); if (a) { a.ridden = Date.now(); a.asked = drive.go; if (drive.go || drive.turn || drive.rise || drive.roll || drive.jump || drive.boost) rode(a) } if (a && core.living_drive(a.body, drive.go, drive.turn, drive.rise, drive.roll ? 1 : 0, drive.jump ? 1 : 0)) { core.living_drive_aux?.(a.body, drive.boost ? 1 : 0, drive.wetness ?? NaN, NaN); nudged = true } return }
   // A world started again: each thing that lived gets up where it last slept.
   if (revive) return live(revive.id, revive.controls, revive.rows, false, text(revive.name ?? '', 40))
   // Someone has joined: where everything is is said once more, for what sleeps says nothing by itself.
@@ -1483,8 +1596,11 @@ function handle(said) {
   // A thing picked up or put down: the ask is made whole here (its edit, what the hand carries), or said why not.
   // A hand that is full puts down what it holds, at its owner's feet, before it takes another: nobody is told no.
   // Someone throws what they hold, themselves: nothing of the ask is kept (the thing's going is, when it leaves the hand).
-  if (ask.throw !== undefined) { blow.toss(ask.by, ask.to); return }
-  if (ask.hold !== undefined && grasp.of(ask.by)) lay({ by: ask.by, put: true })
+  if (ask.throw !== undefined) { const why = blow.toss(ask.by, ask.to); if (why) parentPort.postMessage({ refused: { by: ask.by, why } }); return }
+  if (ask.hold !== undefined && grasp.of(ask.by)) {
+    const why = lay({ by: ask.by, put: true })
+    if (why) return parentPort.postMessage({ refused: { by: ask.by, why: `could not put down what you hold: ${why}`, hold: ask.hold } })
+  }
   if (ask.hold !== undefined || ask.put !== undefined) { const why = ask.hold !== undefined ? grasp.hold(ask, rows) : grasp.put(ask); if (why) return parentPort.postMessage({ refused: { by: ask.by, why, ...(ask.hold !== undefined ? { hold: ask.hold } : {}) } }) }
   // A living thing taken out, awake or asleep: its body goes, wherever it has gone, and nothing of where it was made is
   // emptied (its cells left the world when it first lived).
@@ -1495,46 +1611,71 @@ function handle(said) {
   // A blast or a ball of cells is told again as the rows it changed, so that a heal can take their place in the world's
   // file: the echo says so, and compacting drops it (serve.mjs).
   if (zones && loose === 'loose' && (ask.blast || (ask.edit && [...blocksOf(ask.edit)].some((b) => b.ball) && [...blocksOf(ask.edit)].every((b) => b.ball || b.per === 1)))) ask.restated = true
-  parentPort.postMessage({ echo: ask })
+  // Echo only after the core accepts the ask (so a wasm trap never persists an unapplied ask), while still preceding `told(...)` on the stream.
+  let echoed = false
+  const emitEcho = () => { if (!echoed) { echoed = true; parentPort.postMessage({ echo: ask }) } }
   // A thing taken out that lives: its body goes, wherever it has gone, as a rule's thing taken away does. (Its record goes with the echo.)
   if (ask.gone && !ask.edit) {
     const a = alive.get(ask.gone)
-    // (Its rule hears it broke: the core says so of a body that vanishes, and `heed` tells the rule.)
-    if (a) { told(core.living_vanish(a.body), false, 'kept'); alive.delete(ask.gone); parentPort.postMessage({ living: { thing: ask.gone, body: 0 } }); nudged = true }
+    if (a) {
+      const body = a.body
+      alive.delete(ask.gone)
+      const n = body ? core.living_vanish(body) : 0
+      emitEcho()
+      if (body) told(n, false, 'kept')
+      parentPort.postMessage({ living: { thing: ask.gone, body: 0 } })
+      nudged = true
+    } else emitEcho()
     removeMadeThingFromCity(ask.gone)
     if (id !== undefined) parentPort.postMessage({ id, laid: true, loose: 0 })
     return
   }
   if (ask.gone) removeMadeThingFromCity(ask.gone)
   // A rule put in or taken out, or what the realm is called: kept as every ask is, and nothing of the cells' to do.
-  if (ask.rule) return void plugging.then(() => ruled.put(ask.rule, ruled.has(ask.rule.id) ? 'changed' : 'put'))
-  if (ask.unrule) return drop(ask.unrule)
-  if (ask.realm) return
-  if (ask.blast) shock(ask.blast, ask.radius, ask.by)
+  if (ask.rule) { emitEcho(); return void plugging.then(() => ruled.put(ask.rule, ruled.has(ask.rule.id) ? 'changed' : 'put')) }
+  if (ask.unrule) { emitEcho(); return drop(ask.unrule) }
+  if (ask.realm) { emitEcho(); return }
   if (ask.blast) {
     const torn = witness([0, ...ask.blast, ask.radius, 0], 'loose')
-    told(core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius, -1, ask.spark ? 1 : 0), true, 'loose', torn)
+    const n = core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius, -1, ask.spark ? 1 : 0)
+    emitEcho()
+    shock(ask.blast, ask.radius, ask.by)
+    told(n, true, 'loose', torn)
   }
-  else if (ask.ignite) { core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); told(core.bodies_advance(0), false) }
-  else if (ask.ball) told(core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind), false)
+  else if (ask.ignite) { core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); const n = core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0); emitEcho(); told(n, false) }
+  else if (ask.ball) { const n = core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind); emitEcho(); told(n, false) }
   // Asked to say it was done (`wait`): it was.
   if ((ask.blast || ask.ignite || ask.ball) && id !== undefined) parentPort.postMessage({ id, done: true })
   else if (ask.edit) {
     const changed = edit(ask.edit, loose)
     // A thing that comes with its controls lives at once: before the world is asked what the edit left unheld, or a
     // car set down on a sloping street would be let fall as loose cells first.
-    if (ask.thing?.controls !== undefined) live(ask.thing.id, ask.thing.controls, ask.edit.slice(2), true, text(ask.thing.name ?? '', 40))
-    if (ask.thing) syncMadeThingToCity(ask.thing, { emit: true, now: Date.now() })
+    if (ask.thing?.controls !== undefined) live(ask.thing.id, ask.thing.controls, ask.edit.slice(2), true, text(ask.thing.name ?? '', 40), emitEcho)
+    if (ask.thing && bringing.has(ask.thing.id)) {
+      const b = bringing.get(ask.thing.id)
+      bringing.delete(ask.thing.id)
+      const a = alive.get(ask.thing.id)
+      if (a && a.body && Number.isFinite(b.yaw)) {
+        const half = (Math.PI / 2 - b.yaw) / 2
+        core.living_place(a.body, b.mid[0], b.mid[1], b.mid[2], 0, Math.sin(half), 0, Math.cos(half))
+        nudged = true
+      }
+      b.done?.(!!a)
+    }
     const before = core.bodies_count(), n = core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0)
+    emitEcho()
+    if (ask.thing) syncMadeThingToCity(ask.thing, { emit: true, now: Date.now() })
     // Asked to say how it went (an ask with `wait`, make/place.mjs `send`): how many bodies the edit left loose, now that it is laid.
     if (id !== undefined) parentPort.postMessage({ id, laid: true, loose: Math.max(0, core.bodies_count() - before), ...(ask.thing?.controls !== undefined ? { alive: alive.has(ask.thing.id) } : {}) })
     told(n, true, loose, ask.restated ? changed : [])
   }
   // A thing that is there, given controls with a motor, lives from now on (the server sent its cells with the ask).
   else if (ask.thing) {
-    if (ask.thing.controls !== undefined) live(ask.thing.id, ask.thing.controls, rows, true, text(ask.thing.name ?? '', 40))
+    if (ask.thing.controls !== undefined) live(ask.thing.id, ask.thing.controls, rows, true, text(ask.thing.name ?? '', 40), emitEcho)
+    emitEcho()
     syncMadeThingToCity(ask.thing, { emit: false, now: Date.now() })
   }
+  emitEcho()
   // Water may have been let out: it is found when the world is next moved on.
   nudged = true
 }
@@ -1621,6 +1762,11 @@ const BEFORE = 'something asked before this at the same place was not done, so n
 /** Tells whoever asked that it was not done, and why. */
 function refuse(said, why) {
   const words = why === 'full' ? FULL : why.startsWith?.(BEFORE) ? why : UNHELD
+  if (said.ask?.thing?.id && bringing.has(said.ask.thing.id)) {
+    const b = bringing.get(said.ask.thing.id)
+    bringing.delete(said.ask.thing.id)
+    b.done?.(false, words)
+  }
   if (said.ask) { console.error(`an ask was not done: ${words}`); parentPort.postMessage({ refused: { by: said.ask.by, why: words, ...(said.ask.hold !== undefined ? { hold: said.ask.hold } : {}), ...(said.ask.thing?.id ? { thing: said.ask.thing.id } : {}), ...(said.ask.gone ? { gone: said.ask.gone } : {}) } }) }
   if (said.id !== undefined) parentPort.postMessage({ id: said.id, error: words })
   return words
@@ -1795,7 +1941,7 @@ function heal(now) {
     parentPort.postMessage({ echo: { by: 'the world', edit: words, box: boxRound(rows), heal: what } })
     edit(words, 'replay')
     // A page counts an answer for each edit it is told of (page/main.ts `asked`), as for one the world lays itself.
-    told(core.bodies_advance(0), true)
+    told(core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0), true)
   }
   zonesDirty = true
   nudged = true
@@ -1817,15 +1963,22 @@ if (zones) {
 // Its own clock: sixty times a second while anything moves, burns or flows.
 let last = performance.now()
 setInterval(() => {
-  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000)
+  const now = performance.now(), wallDt = Math.min(0.1, Math.max(0, (now - last) / 1000))
   last = now
   // Not while the core is being swapped: the old one must say nothing more, and the new one is not whole yet.
   if (swapping) { last = performance.now(); return }
-  if (!nudged && !core.bodies_count() && !core.bodies_burning() && !core.bodies_flowing()) { if (fireSeen && !core.bodies_burning()) fireSeen = null; return }
+  const askDt = wallDt * body.rate
+  if (!nudged && !core.bodies_count() && !core.bodies_burning() && !core.bodies_flowing()) {
+    if (fireSeen && !core.bodies_burning()) fireSeen = null
+    worldClockMs += Math.min(0.1, askDt) * 1000
+    return
+  }
   nudged = false
   // Ghosts are carried on as their people were going (rules/blows.mjs), and all moves by the world's clock, which a rule may slow or quicken (rules/bodies.mjs).
   blow.track()
-  told(core.bodies_advance(dt * body.rate), false)
+  told(core.bodies_advance(askDt), false)
+  const stepped = core.bodies_last_dt ? core.bodies_last_dt() : Math.min(askDt, core.bodies_count() > 48 ? 0.025 : 0.1)
+  worldClockMs += stepped * 1000
 }, 16)
 // What cannot be done stops the world, as it always has (serve.mjs says so): never left half done and gone on from.
 // Heard from here on, once everything above is ready to do it; what came meanwhile first, in the order it came.

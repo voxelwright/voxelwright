@@ -99,9 +99,25 @@ fn voxHash3i(c: vec3i, seed: u32) -> f32 {
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 
+struct VoxWindowGlow { power: f32, tint: vec3f }
 fn voxLitWindow(fine: vec3i) -> f32 {
   let w = voxHash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
+}
+fn voxWindowGlow(ci: u32, fine: vec3i) -> VoxWindowGlow {
+  if (ci >= 248u) {
+    if (ci == 248u) { return VoxWindowGlow(0.0, vec3f(0.0)); }
+    if (ci == 249u) { return VoxWindowGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
+    if (ci == 250u) { return VoxWindowGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
+    if (ci == 251u) { return VoxWindowGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
+    if (ci == 252u) { return VoxWindowGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
+    if (ci == 253u) { return VoxWindowGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
+    if (ci == 254u) { return VoxWindowGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
+    return VoxWindowGlow(1.00, vec3f(1.0, 0.84, 0.58));
+  }
+  let win = max(voxLitWindow(fine), select(0.0, 0.8, ci == 146u));
+  let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(win * 91.0)));
+  return VoxWindowGlow(win, warm);
 }
 
 fn isAirKind(k: u32) -> bool {
@@ -226,15 +242,14 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
             if (st == 0u) { continue; }
             let sci = (sk >> 8u) & 255u;
             let sm = looks.material[st];
-            let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u);
+            let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u && !(st == 11u && sci >= 248u));
             if (st == 11u) {
               if (dark > 0.08) {
                 let sfine = (w * 8) + vec3i(sx * 4 + 2, sy * 4 + 2, sz * 4 + 2);
-                let win = max(voxLitWindow(sfine), select(0.0, 0.8, sci == 146u));
-                if (win > 0.05) {
-                  let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(win * 91.0)));
-                  glassWin = max(glassWin, win);
-                  glassWarm = warm;
+                let vwg = voxWindowGlow(sci, sfine);
+                if (vwg.power > 0.05) {
+                  glassWin = max(glassWin, vwg.power);
+                  glassWarm = vwg.tint;
                 }
               }
             } else {
@@ -280,16 +295,15 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   if (!handledSub && stuff != 0u) {
     let ci = (kind >> 8u) & 255u;
     let m = looks.material[stuff];
-    albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u);
+    albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u && !(stuff == 11u && ci >= 248u));
     if (stuff == 11u) {
       // Glass: transparent in daytime so sunlit windows pass daylight indoors; warm emissive on lit panes at night.
       if (dark > 0.08) {
         let fine = w * casVoxel;
-        let win = max(voxLitWindow(fine), select(0.0, 0.8, ci == 146u));
-        if (win > 0.05) {
-          let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(win * 91.0)));
+        let vwg = voxWindowGlow(ci, fine);
+        if (vwg.power > 0.05) {
           opacity = 0.9;
-          emissive = warm * (win * dark * 1.35);
+          emissive = vwg.tint * (vwg.power * dark * 1.35);
         }
       }
     } else if (stuff == 15u) {
@@ -333,11 +347,51 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
     // Evaluate sun visibility on exposed sunward voxel faces (pushed just outside the surface along the
     // face normal) instead of from the voxel center pRel, eliminating self-shadowing on Cascade 0/1/2
     // floors, rubble, sidewalks, and grazing vertical walls while keeping sealed interiors at 0.0.
+    // For Cascade 0, the 2x2x2 L=1 sub-grid skips the bottom L=1 slice (+0..+1 cells) of an air
+    // neighbor, so a flat ground/floor ending at +8..+9 cells inside w + dir leaves w + dir air
+    // while pMin + 8.16 falls underground; check that boundary slice and step past it when solid.
     let sunL = select(min(usedL, select(5u, 3u, casVoxel <= 32)), 1u, casVoxel == 8);
     let halfOff = casVoxelF * 0.52;
     var visSum = 0.0;
     var visW = 0.0;
     var anyExposed = false;
+
+    let ay = abs(g.sun.y);
+    var expY = false;
+    var syDir = 1;
+    if (ay > 0.02) {
+      syDir = select(-1, 1, g.sun.y > 0.0);
+      let wNy = w + vec3i(0, syDir, 0);
+      expY = select(isAirKind(sampleWorldKind(wNy, casVoxel, targetL).x), isCascade0Air(wNy), handledSub);
+      if (expY) {
+        anyExposed = true;
+        let nY = vec3f(0.0, f32(syDir), 0.0);
+        var fPy = pRel + nY * halfOff;
+        if (handledSub && (hasLoY || hasHiY)) {
+          let loY = select(4.0, 0.0, hasLoY);
+          var hiY = select(6.0, 8.0, hasHiY);
+          if (syDir > 0 && hasHiY) {
+            let lv1 = g.level[1u];
+            let cBase1 = (w * 4) - lv1.cells;
+            if (cBase1.y + 4 >= 0 && cBase1.y + 4 < i32(lv1.boxSize.y)) {
+              var lipN = 0u;
+              for (var sz = 0; sz < 2; sz++) {
+                for (var sx = 0; sx < 2; sx++) {
+                  if (!isAirKind(kindAt(cBase1 + vec3i(sx * 2 + 1, 4, sz * 2 + 1), 1u))) { lipN += 1u; }
+                }
+              }
+              if (lipN >= 2u) { hiY = 10.0; }
+            }
+          }
+          fPy.y = select(pMin.y + loY - 0.16, pMin.y + hiY + 0.16, syDir > 0);
+        }
+        let vy = sunlit(fPy, nY, sunL);
+        if (vy >= 0.0) {
+          visSum += clamp(vy, 0.0, 1.0) * ay;
+          visW += ay;
+        }
+      }
+    }
 
     let ax = abs(g.sun.x);
     if (ax > 0.02) {
@@ -350,35 +404,29 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
         var fPx = pRel + nX * halfOff;
         if (handledSub && (hasLoX || hasHiX)) {
           let loX = select(4.0, 0.0, hasLoX);
-          let hiX = select(6.0, 8.0, hasHiX);
+          var hiX = select(6.0, 8.0, hasHiX);
+          if (sxDir > 0 && hasHiX) {
+            let lv1 = g.level[1u];
+            let cBase1 = (w * 4) - lv1.cells;
+            if (cBase1.x + 4 >= 0 && cBase1.x + 4 < i32(lv1.boxSize.x)) {
+              var lipN = 0u;
+              for (var sz = 0; sz < 2; sz++) {
+                for (var sy = 0; sy < 2; sy++) {
+                  if (!isAirKind(kindAt(cBase1 + vec3i(4, sy * 2 + 1, sz * 2 + 1), 1u))) { lipN += 1u; }
+                }
+              }
+              if (lipN >= 2u) { hiX = 10.0; }
+            }
+          }
           fPx.x = select(pMin.x + loX - 0.16, pMin.x + hiX + 0.16, sxDir > 0);
+          if (expY && syDir > 0) {
+            fPx.y = pMin.y + select(5.0, 7.5, hasHiY);
+          }
         }
         let vx = sunlit(fPx, nX, sunL);
         if (vx >= 0.0) {
           visSum += clamp(vx, 0.0, 1.0) * ax;
           visW += ax;
-        }
-      }
-    }
-
-    let ay = abs(g.sun.y);
-    if (ay > 0.02) {
-      let syDir = select(-1, 1, g.sun.y > 0.0);
-      let wNy = w + vec3i(0, syDir, 0);
-      let expY = select(isAirKind(sampleWorldKind(wNy, casVoxel, targetL).x), isCascade0Air(wNy), handledSub);
-      if (expY) {
-        anyExposed = true;
-        let nY = vec3f(0.0, f32(syDir), 0.0);
-        var fPy = pRel + nY * halfOff;
-        if (handledSub && (hasLoY || hasHiY)) {
-          let loY = select(4.0, 0.0, hasLoY);
-          let hiY = select(6.0, 8.0, hasHiY);
-          fPy.y = select(pMin.y + loY - 0.16, pMin.y + hiY + 0.16, syDir > 0);
-        }
-        let vy = sunlit(fPy, nY, sunL);
-        if (vy >= 0.0) {
-          visSum += clamp(vy, 0.0, 1.0) * ay;
-          visW += ay;
         }
       }
     }
@@ -394,8 +442,24 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
         var fPz = pRel + nZ * halfOff;
         if (handledSub && (hasLoZ || hasHiZ)) {
           let loZ = select(4.0, 0.0, hasLoZ);
-          let hiZ = select(6.0, 8.0, hasHiZ);
+          var hiZ = select(6.0, 8.0, hasHiZ);
+          if (szDir > 0 && hasHiZ) {
+            let lv1 = g.level[1u];
+            let cBase1 = (w * 4) - lv1.cells;
+            if (cBase1.z + 4 >= 0 && cBase1.z + 4 < i32(lv1.boxSize.z)) {
+              var lipN = 0u;
+              for (var sy = 0; sy < 2; sy++) {
+                for (var sx = 0; sx < 2; sx++) {
+                  if (!isAirKind(kindAt(cBase1 + vec3i(sx * 2 + 1, sy * 2 + 1, 4), 1u))) { lipN += 1u; }
+                }
+              }
+              if (lipN >= 2u) { hiZ = 10.0; }
+            }
+          }
           fPz.z = select(pMin.z + loZ - 0.16, pMin.z + hiZ + 0.16, szDir > 0);
+          if (expY && syDir > 0) {
+            fPz.y = pMin.y + select(5.0, 7.5, hasHiY);
+          }
         }
         let vz = sunlit(fPz, nZ, sunL);
         if (vz >= 0.0) {

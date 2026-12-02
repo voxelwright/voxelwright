@@ -49,6 +49,6 @@ laspy with lazrs, tifffile with imagecodecs, shapely): `PY=~/.village/engine/lan
 - `spots.json` (`spots.py`): where the long white slab and the towers' crowns stand in the engine's cells, for the signs.
 - `sun.py`: the sun at the photograph's minute (bearing 251.85, height 55.37).
 - `overlay.html`: the photograph and the engine's picture with a slider, difference, edges, skylines and per-building numbers.
-- `queue.mjs`: runs a chain of steps on one turn of the GPU.
+- `queue.mjs`: runs a chain of steps asynchronously on one renewable GPU turn lease (`maxMs` 90 min).
 
 The engine's notes on building a place to lie on a photograph are in `.agents/skills/cell-engine`.

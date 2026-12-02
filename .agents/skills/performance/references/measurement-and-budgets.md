@@ -1,0 +1,37 @@
+# Measurement, Profilers, and Budgets
+
+All constants below come from opened sources in [../sources.md](../sources.md) or direct repo inspection.
+
+## Frame and memory budgets
+
+| Target | Budget | Source / ground truth |
+|---|---|---|
+| 60 Hz display | 16.67 ms/frame | Standard refresh; `engine/page/main.ts` default `frameMs` |
+| 120 Hz display (ProMotion Mac/iPhone) | 8.33 ms/frame | Standard refresh; `main.ts` adapts `fastestMs` every 120 frames |
+| Idle landing view | 33.33 ms (30 Hz) | `REST_MS = 1000 / 30` in `engine/page/main.ts` |
+| Desktop GPU march target | 60% of frame budget minus `fixedGpuMs` | `steerScale` in `engine/page/steer.ts` |
+| Phone CPU-bound threshold | `workCpuMs > budget * 0.72` | `steerScale` in `engine/page/steer.ts` (excludes swapchain wait) |
+| iOS `WebContent` hard kill (jetsam) | 2048 MiB (`LIMIT_MB`) | Owner's iPhone JetsamEvent; `engine/test/webkit-footprint.mjs` |
+| macOS WebKit footprint guard | 1640 MiB (`BUDGET_MB`) | `engine/test/webkit-footprint.mjs` (leaves 408 MiB margin for run variance + iOS delta) |
+
+As Richard Fabian puts it in *Data-Oriented Design* (`node9.html`): *"A frame isn't a slow thing, something in that frame was slow."* Average FPS hides 40 ms stutters. Always inspect **p95/p99 frame gaps**, worst gap (`test/clip.mjs` prints every gap > 25 ms), and per-phase timers (`main.ts` `laps` / `spent` / `engine.perf()`).
+
+## Profilers by layer
+
+| Layer | Tool | What to watch / gotcha |
+|---|---|---|
+| Main thread JS & layout (Chrome) | Chrome DevTools Performance panel | Always profile in **Incognito Mode** (extensions add noise); use **4× or 20× CPU throttling** to model phones; flag red-triangle **Long Tasks** and **Forced Reflows** (style write followed by layout read in the same frame) (Chrome DevTools docs). |
+| Main thread & memory (Safari/WebKit) | Safari Web Inspector Timelines + `node engine/test/webkit-footprint.mjs` | JS heap size is not readable from page JS in WebKit; `webkit-footprint.mjs` samples macOS `WebContent` `ri_phys_footprint` and `ri_lifetime_max_phys_footprint` via `proc_pid_rusage` (see `webkit-footprint`). |
+| WebAssembly in browser (Chrome) | DevTools Performance + `chrome://tracing` (`v8.wasm`, `v8.wasm.detailed`) | **Critical V8 gotcha:** opening DevTools tiers Wasm *down* from TurboFan to Liftoff so breakpoints work; clicking **Record** in the Performance panel tiers it back *up* to TurboFan (`v8.dev/docs/wasm-compilation-pipeline`). Never read console timers with DevTools open and not recording. |
+| WebAssembly in Node / native Rust | `node engine/test/core-time.mjs`, `cargo test --release <bench> -- --ignored --nocapture`, Instruments / DHAT / Cachegrind | Rust dev builds run 10–100× slower than release (Nethercote); `Cargo.toml` sets `[profile.test] opt-level = 2`, while release uses `opt-level = 3`, `lto = true`, `codegen-units = 1`. |
+| GPU passes (desktop) | `timestamp-query` (`main.ts` 18-slot round-robin query set), `probe/gpu.ts` `pace()` & `passTime()`, Xcode Metal GPU Capture (Toji) | Frame rate is display-capped (`vsync`); `pace()` draws offscreen batches back-to-back and waits on `queue.onSubmittedWorkDone()` + 1-pixel readback, agreeing with GPU timestamps within 2% on a quiet GPU (`raw-webgpu`). |
+| GPU passes (iPhone) | `pace()`, late-frame rate (`frameMs` vs `workCpuMs`) | iOS `timestamp-query` returned 0.01 to 10 ms for identical work (`raw-webgpu`); `main.ts` sets `clocked = gpu.canTime && navigator.maxTouchPoints === 0`. |
+
+## Benchmark hygiene
+
+1. **Warm up before timing.** V8 compiles Wasm lazily with one-pass **Liftoff** and re-compiles hot functions on a background thread with **TurboFan** with **no on-stack replacement (OSR)** — a long function entered in Liftoff finishes that call in Liftoff (`v8.dev/docs/wasm-compilation-pipeline`). JavaScriptCore tiers LLInt → Baseline → DFG → FTL/B3 (`webkit.org/blog/5852`). Run warm-up calls before collecting samples (e.g. `pace()` runs `await batch(2)` first).
+2. **Test both cold and hot cache states when memory layout matters.** Casey Muratori measures both a single **cold** run (L1/L2 flushed, branch predictor untrained) and repeated **hot** runs: a tight repeated microbenchmark fits in L1 and trains every branch, hiding the exact L2 misses and mispredictions that dominate a real frame (`computerenhance.com`).
+3. **Check machine quietness and use paired A/B in one session.** On a busy shared GPU (our M1 Pro runs at load 11–18), wall time can double between runs (`raw-webgpu`). `engine/test/bench.mjs` interleaves 3 rounds, takes the median, and paces a fixed reference workload (`engine.quiet()`); if the reference exceeds `BUSY = 1.3×` baseline, the run exits with code 3 (`busy`) rather than reporting false regressions. For A/B changes, alternate A and B in one session (`test/look.mjs --ab`).
+4. **Pin adaptive controllers.** Pin render scale (`?scale=1` or `engine.scale`), disable idle 30 Hz throttle (`?rest=0`), and fix sun tile budgets (`?suntiles=`) before timing; otherwise `steerScale` absorbs regressions into lower resolution and hides them (`cell-engine`).
+5. **Prevent dead-code elimination and layout drift.** Wall-time fluctuates with tiny memory-layout changes (Nethercote `benchmarking.html`); consume benchmark outputs (`black_box` in Rust, readback or accumulator print in JS) and report median + dispersion across multiple rounds.
+6. **Confirm with predictions.** Fabian recommends estimating the expected speedup *before* implementing (`node9.html`): if the measured gain misses your prediction by an order of magnitude, your mental model of the bottleneck is wrong — re-profile before stacking more changes.

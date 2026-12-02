@@ -2,7 +2,7 @@
 //
 // Fields
 //   name      what you pass to --only
-//   cwd       'home', 'host', or 'street'
+//   cwd       'home', 'host', 'street' or 'engine'
 //   run       argv. Any {name} other than {base} and {scratch} becomes a free port the runner picked (the same
 //             port for the same name within a check), {base} the shared dev
 //             server's URL (needs: 'devServer'), {scratch} a private empty folder.
@@ -19,21 +19,24 @@
 // its own profile, so Chrome itself is not shared. Temp folders come from mkdtemp, never shared.
 const MAC_SANDBOX = 'the Elder\'s gates run the candidate under the macOS Seatbelt sandbox (srt) and shoot a WebGPU page'
 const NO_STREET_IN_CI = 'the workflow does not install street/ yet (changing it needs a GitHub token with the workflow scope)'
-const SOFTWARE_GL = 'timeouts or time bounds on a hosted Linux runner, in software WebGL2 (3 CI runs, #89)'
+const SOFTWARE_GL = 'timeouts or time bounds on a hosted Linux runner, in software WebGL2 (3 CI runs, old-tracker #89)'
 
 export const CHECKS = [
   // Static
+  { name: 'skills', cwd: 'home', run: ['node', '../scripts/skills.mjs', 'check'], seconds: 1 },
   { name: 'docs', cwd: 'home', run: ['node', '../scripts/docs.mjs'], seconds: 4 },
-  { name: 'docs-mentions', cwd: 'home', run: ['node', '--test', '../scripts/doc-mentions.test.mjs', '../scripts/doc-coverage.test.mjs'], seconds: 1 },
+  { name: 'docs-mentions', cwd: 'home', run: ['node', '--test', '../scripts/doc-mentions.test.mjs', '../scripts/doc-coverage.test.mjs', '../scripts/skills.test.mjs', '../scripts/checks.test.mjs'], seconds: 1 },
   { name: 'docs-coverage', cwd: 'home', run: ['node', '../scripts/doc-coverage.mjs'], seconds: 2 },
   { name: 'docs-site', cwd: 'home', run: ['node', '../scripts/mint.mjs'], seconds: 30 },
+  { name: 'hygiene', cwd: 'home', run: ['node', '--test', '../scripts/hygiene.test.mjs'], seconds: 5 },
+  { name: 'antigravity-mcp', cwd: 'home', run: ['node', '--test', '../scripts/antigravity-mcp.test.mjs'], seconds: 1 },
   { name: 'host-typecheck', cwd: 'host', run: ['npm', 'run', 'typecheck'], seconds: 10 },
   { name: 'home-typecheck', cwd: 'home', run: ['npm', 'run', 'typecheck'], seconds: 10 },
   { name: 'home-build', cwd: 'home', run: ['npm', 'run', 'build'], seconds: 15 },
 
   // Host stub tests (no model calls)
   { name: 'host-regressions', cwd: 'host', run: ['npm', 'run', 'regressions'], skip: 'flaky under load, on main too: fake-window-village (a plugin that draws nothing) passes the screenshot gate when the kitchen\'s own motion (tree, candle, leaves) differs between the base and candidate shots; failed 2 of 3 on main and on #85-87 at load 25-46 (run it by name: --only host-regressions)', seconds: 400, local: 'uses the macOS Seatbelt sandbox' },
-  { name: 'host-villager', cwd: 'host', run: ['npm', 'run', 'check-villager'], seconds: 30 },
+  { name: 'host-villager', cwd: 'host', run: ['npm', 'run', 'check-villager'], local: 'flaky on the hosted runner (a network reset, then one of 341 cases, on #282 and #283, 2026-11-30); Village is paused', seconds: 30 },
   { name: 'host-plans', cwd: 'host', run: ['npm', 'run', 'check-plans'], seconds: 30 },
   { name: 'host-promote', cwd: 'host', run: ['npm', 'run', 'check-promote', '--', '--port', '{host}'], serial: true, local: MAC_SANDBOX, seconds: 180 },
   { name: 'host-reminders', cwd: 'host', run: ['npm', 'run', 'check-reminders'], seconds: 5 },
@@ -49,6 +52,8 @@ export const CHECKS = [
   { name: 'plan-history', cwd: 'home', run: ['node', 'scripts/check-plan-history.mjs'], seconds: 60 },
   { name: 'route-inside', cwd: 'home', run: ['node', 'scripts/check-route-inside.mjs'], seconds: 20 },
   { name: 'engine-no-page', cwd: 'home', run: ['node', 'scripts/check-engine-no-page.mjs'], seconds: 20 },
+  { name: 'sf-carriageway', cwd: 'engine', run: ['node', 'sf/check-carriageway.mjs'], needsFile: 'engine/dist-sf/sf/current.json', local: 'reads the built SF release (engine/dist-sf, 6 GB, not in git) through engine/page/core.wasm (npm --prefix engine run core)', seconds: 90 },
+  { name: 'sf-steps', cwd: 'engine', run: ['node', 'sf/check-steps.mjs'], needsFile: 'engine/dist-sf/sf/current.json', local: 'reads the built SF release (engine/dist-sf, 6 GB, not in git) through engine/page/core.wasm (npm --prefix engine run core)', seconds: 5 },
 
   // The street (#118): its world process and page
   { name: 'voxels', cwd: 'home', run: ['node', 'scripts/check-voxels.mjs', '300'], seconds: 20 },
@@ -73,7 +78,7 @@ export const CHECKS = [
   { name: 'build-plan', cwd: 'home', run: ['node', 'scripts/check-build-plan.mjs', '{base}'], needs: 'devServer', serial: true, local: SOFTWARE_GL, seconds: 90 },
   { name: 'babble', cwd: 'home', run: ['node', 'scripts/check-babble.mjs', '{base}'], needs: 'devServer', seconds: 40 },
   { name: 'themes', cwd: 'home', run: ['node', 'scripts/check-themes.mjs', '{base}'], needs: 'devServer', serial: true, skip: 'fails on main: texture count grows 83 to 91 over five q=high cycles', local: SOFTWARE_GL, seconds: 160 },
-  { name: 'villager-gen', cwd: 'home', run: ['node', 'scripts/check-villager-gen.mjs', '{base}'], needs: 'devServer', local: 'its 50 ms bounds miss on a hosted Linux runner (53 ms in one CI run, #89)', seconds: 60 },
+  { name: 'villager-gen', cwd: 'home', run: ['node', 'scripts/check-villager-gen.mjs', '{base}'], needs: 'devServer', local: 'its 50 ms bounds miss on a hosted Linux runner (53 ms in one CI run, old-tracker #89)', seconds: 60 },
   { name: 'villager-motion', cwd: 'home', run: ['node', 'scripts/check-villager-motion.mjs', '{base}'], needs: 'devServer', local: SOFTWARE_GL, seconds: 30 },
   { name: 'music', cwd: 'home', run: ['node', 'scripts/check-music.mjs', '{base}'], needs: 'devServer', serial: true, local: SOFTWARE_GL, seconds: 60 },
   { name: 'sound', cwd: 'home', run: ['node', 'scripts/check-sound.mjs', '{base}'], needs: 'devServer', local: SOFTWARE_GL, seconds: 60 },
@@ -98,3 +103,21 @@ export const CHECKS = [
   { name: 'theme-ask', cwd: 'home', run: ['node', 'scripts/check-theme-ask.mjs', '--dev={dev}', '--host={host}'], local: SOFTWARE_GL, seconds: 60 },
   { name: 'villager', cwd: 'home', run: ['node', 'scripts/check-villager.mjs', '--dev={dev}', '--host={host}'], local: SOFTWARE_GL, seconds: 60 },
 ]
+
+const FAIL_LINE = /^\s*(FAIL\b|not ok\b|✖|✗|AssertionError\b|(?:[A-Z]\w*)?Error:)|\berror TS\d+:/
+
+/**
+ * Excerpt a failed check's output for the terminal/CI log: always include the tail, and prepend
+ * the first failing lines when they fell above the tail (e.g. a check that prints many PASS lines
+ * after one FAIL).
+ */
+export function failureExcerpt(output, { tail = 15, fails = 10 } = {}) {
+  const lines = output.trimEnd().split('\n')
+  const tailStart = Math.max(0, lines.length - tail)
+  const tailLines = lines.slice(tailStart)
+  const earlierFails = lines.slice(0, tailStart).filter((l) => FAIL_LINE.test(l))
+  if (!earlierFails.length) return tailLines.join('\n')
+  const shown = earlierFails.slice(0, fails)
+  const more = earlierFails.length - shown.length
+  return [...shown, ...(more ? [`... (${more} more failing line${more === 1 ? '' : 's'})`] : []), '--- tail ---', ...tailLines].join('\n')
+}

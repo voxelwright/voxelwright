@@ -4,7 +4,7 @@
 //
 // Everything shown here that someone typed (a name, a wish, what was said) is put as text, never as markup.
 import type { Ask } from './ask.ts'
-import type { Input } from './input.ts'
+import { written, type Input } from './input.ts'
 import { small } from './picture.ts'
 
 /** Where a place in the world (the finest cells) is on the screen, in CSS pixels, or null if it is behind the eye. */
@@ -59,8 +59,8 @@ export interface Hud {
    * Resolves to which (from 0), or -1 if it was put away with Escape. One question at a time: a second waits.
    */
   choose(text: string, options: readonly string[]): Promise<number>
-  /** A short notice that goes by itself. */
-  notice(text: string, ms?: number): void
+  /** A short notice that goes by itself. Returns a handle to clear it early. */
+  notice(text: string, ms?: number): (() => void) | void
   /** The card of controls (while mounted): a title and pairs of key and what it does. Null takes it away. */
   card(card: { title: string; note?: string; rows: readonly (readonly [string, string])[] } | null): void
   /** A cue beside a place in the world, kept there as the eye moves until it is removed. `at` is asked every frame. With `tap` it can be touched or clicked, and does that: on a phone there is no E. */
@@ -152,6 +152,7 @@ export function hud(input: Input): Hud {
     if (!starters.hidden && !starters.childElementCount) starters.replaceChildren(...self.starters.map((wish) => { const b = button('', `Start from: ${wish}`, wish); b.addEventListener('click', () => { line.value = wish; draw(); line.focus() }); return b }))
   }
   const drop = () => { if (picture) URL.revokeObjectURL(picture.shown); picture = null }
+  let startersList: readonly string[] = []
   const takes = { say: null as ((text: string) => void) | null, ask: null as ((ask: Pick<Ask, 'wish' | 'picture' | 'link' | 'fresh'>) => void) | null }
   /** Who hears the words as they are typed, and what it was last told: told again only when they change. */
   let typed: ((text: string, sent: boolean) => void) | null = null, told = ''
@@ -167,23 +168,24 @@ export function hud(input: Input): Hud {
     get onask() { return takes.ask },
     set onask(f: ((ask: Pick<Ask, 'wish' | 'picture' | 'link' | 'fresh'>) => void) | null) { takes.ask = f; draw() },
     take(take: (ask: Pick<Ask, 'wish' | 'picture' | 'link' | 'fresh'>, dry?: boolean) => boolean, label = 'Make') { takers.push({ take, label }) },
-    starters: [] as readonly string[],
+    // (Drawn again as they come: they arrive after the bar may already be open, which showed none, #386.)
+    get starters(): readonly string[] { return startersList },
+    set starters(list: readonly string[]) { startersList = list; starters.replaceChildren(); draw() },
     get open() { return leave !== null },
     show() {
       if (!self.onask && !self.onsubmit) return
-      if (!leave) leave = input.push({ name: 'typing', solid: true, text: true })
+      if (!leave) { leave = input.push({ name: 'typing', solid: true, text: true }); if (line.value || picture || link) void hear() }
       draw()
       if (document.activeElement !== line) line.focus()
     },
+    // Put away by Escape, the close key or a press off it, what was typed, the picture and the link stay for the next
+    // time it opens (#384): only sending lets them go.
     hide() {
       if (!leave) return
       leave(); leave = null
-      line.value = ''
       heardAsSaid = makeAnyway = false
       hearing++
       tell('')
-      link = ''
-      drop()
       draw()
       line.blur()
     },
@@ -205,12 +207,15 @@ export function hud(input: Input): Hud {
     return { wish, found, asked: { ...(made ? { wish: made } : {}), ...(picture ? { picture: picture.picture } : {}), ...(found ? { link: found } : {}), ...(fresh ? { fresh } : {}) } }
   }
   /** `fresh` (Shift with Enter): make it anew, even if one like it was made before. */
+  /** What was typed and given is let go: only once it is sent (or there was nothing to send). */
+  const clearDraft = () => { line.value = ''; link = ''; drop() }
   const submit = (fresh = false) => {
     const text = line.value.trim()
-    if (isSaying()) { self.hide(); if (text) self.onsubmit?.(text); return }
+    if (isSaying()) { clearDraft(); self.hide(); if (text) self.onsubmit?.(text); return }
     const { wish, found, asked } = asking(text, fresh)
-    if (!wish && !picture && !found) { self.hide(); return }
+    if (!wish && !picture && !found) { clearDraft(); self.hide(); return }
     if (wish && !picture && !found && !fresh) tell(wish, true)
+    clearDraft()
     self.hide()
     if (takers.some((taker) => taker.take(asked))) return
     self.onask?.(asked)
@@ -242,14 +247,16 @@ export function hud(input: Input): Hud {
   addEventListener('keydown', (e) => { if (leave && e.key === 'Escape' && e.target !== line && choice.hidden) self.hide() })
   // A press anywhere off the open bar puts it away (#75): on a phone the picture is the way back to play. That press is
   // only the putting away: its click is not also a click on the picture or on a key under it.
-  let dismissedAt = 0
+  // (Never, to begin with: from 0, every click in the page's first 400 ms was taken for one.)
+  let dismissedAt = -Infinity
   addEventListener('pointerdown', (e) => { if (!leave || ask.contains(e.target as Node)) return; dismissedAt = performance.now(); self.hide() }, true)
   addEventListener('click', (e) => { if (performance.now() - dismissedAt < 400) { e.preventDefault(); e.stopImmediatePropagation(); dismissedAt = 0 } }, true)
   which.addEventListener('click', () => { turn(); self.show(); void hear() })
   library.addEventListener('click', () => picked.click())
   camera.addEventListener('click', () => taken.click())
   for (const f of [picked, taken]) f.addEventListener('change', () => { const file = f.files?.[0]; f.value = ''; if (file) void self.give(file) })
-  // A picture or an address pasted or dropped anywhere on the page is given to the bar.
+  // A picture or an address pasted or dropped on the page is given to the bar; another field keeps what is put into it.
+  const elsewhere = (target: EventTarget | null) => target !== line && written(target)
   const taking = (data: DataTransfer | null): Blob | string | null => {
     const file = [...(data?.files ?? [])].find((f) => f.type.startsWith('image/'))
     if (file) return file
@@ -257,6 +264,7 @@ export function hud(input: Input): Hud {
     return ADDRESS.test(text) ? text : null
   }
   document.addEventListener('paste', (e) => {
+    if (elsewhere(e.target)) return
     const what = taking(e.clipboardData)
     // Words pasted into the line are words, unless they are nothing but an address.
     if (what === null || !self.onask || (typeof what === 'string' && e.target === line && what.trim() !== ADDRESS.exec(what)?.[0])) return
@@ -264,7 +272,7 @@ export function hud(input: Input): Hud {
     void self.give(what)
   })
   document.addEventListener('dragover', (e) => { if (self.onask) e.preventDefault() })
-  document.addEventListener('drop', (e) => { if (!self.onask) return; e.preventDefault(); const what = taking(e.dataTransfer); if (what !== null) void self.give(what) })
+  document.addEventListener('drop', (e) => { if (!self.onask || elsewhere(e.target)) return; e.preventDefault(); const what = taking(e.dataTransfer); if (what !== null) void self.give(what) })
   // A phone's keyboard covers the bottom of the page: the bar is kept over it.
   visualViewport?.addEventListener('resize', () => { ask.style.setProperty('--lift', `${Math.max(0, innerHeight - visualViewport!.height - visualViewport!.offsetTop)}px`) })
   input.always('Enter', (e) => {
@@ -273,18 +281,67 @@ export function hud(input: Input): Hud {
     self.show()
     return true
   })
+  const noticeClearTop = () => {
+    const cards = panels.get('shown'), mid = innerWidth / 2, half = Math.min(240, innerWidth * 0.42)
+    const under = [...document.querySelectorAll<HTMLElement>('[data-hud-clear]')].filter((e) => !e.hidden && e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0 && r.top < innerHeight * 0.45 && r.left < mid + half && r.right > mid - half).map((r) => r.bottom + 6)
+    const toast = document.querySelector<HTMLElement>('[data-panel="phone-toast"].show')
+    if (toast && toast.offsetWidth > 0 && toast.offsetHeight > 0) {
+      const cs = getComputedStyle(toast)
+      const parsedTop = parseFloat(cs.top)
+      const tTop = Number.isFinite(parsedTop) ? parsedTop : toast.offsetTop
+      const tLeft = cs.right === 'auto' ? toast.offsetLeft - toast.offsetWidth / 2 : toast.offsetLeft
+      const tRight = tLeft + toast.offsetWidth
+      if (tTop < innerHeight / 2 && tLeft < mid + half && tRight > mid - half) under.push(tTop + toast.offsetHeight + 10)
+    }
+    if (cards && !cards.hidden && cards.offsetHeight) under.push(cards.offsetTop + cards.offsetHeight + 6)
+    return under.length ? Math.max(...under) : 0
+  }
+  // Notices are said to a screen reader too (#384), and their time does not run while the pointer rests on them or the
+  // page is hidden: one that went by unseen in a tab left open told nobody.
+  notices.setAttribute('role', 'status')
+  notices.setAttribute('aria-live', 'polite')
+  let noticesHeld = false
+  const running = new Set<{ hold(): void; go(): void }>()
+  const holdNotices = (on: boolean) => { if (on === noticesHeld) return; noticesHeld = on; for (const r of running) if (on) r.hold(); else r.go() }
+  // (Notices take no pointer, so the picture under them still takes a click: where the pointer is, is asked of their box.)
+  let over = false
+  const heldNow = () => document.hidden || over
+  addEventListener('pointermove', (e) => {
+    if (!running.size && !over) return
+    const r = notices.getBoundingClientRect()
+    const now = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
+    if (now !== over) { over = now; holdNotices(heldNow()) }
+  }, { passive: true })
+  document.addEventListener('visibilitychange', () => holdNotices(heldNow()))
   const notice = (text: string, ms = 4000) => {
+    // Bound notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
+    while (notices.childElementCount >= 2) notices.firstElementChild?.remove()
     const n = document.createElement('p')
     n.textContent = text
     // Under what a realm's rules show (page/hands.ts puts their cards where notices go): a notice over a card hid both (seen November 14).
     // And under what the page lays across the top of the picture (`data-hud-clear`, as an egg's player is on a phone
-    // held wide): a notice over its keys hid them (#134).
-    const cards = panels.get('shown'), mid = innerWidth / 2, half = Math.min(240, innerWidth * 0.42)
-    const under = [...document.querySelectorAll<HTMLElement>('[data-hud-clear]')].filter((e) => !e.hidden && e.offsetParent).map((e) => e.getBoundingClientRect()).filter((r) => r.top < innerHeight / 3 && r.left < mid + half && r.right > mid - half).map((r) => r.bottom + 6)
-    if (cards && !cards.hidden && cards.offsetHeight) under.push(cards.offsetTop + cards.offsetHeight + 6)
-    notices.style.top = under.length ? `${Math.max(...under)}px` : ''
+    // held wide, or the driving stunts panel while scoring): a notice over them hid both (#134, #304).
+    notices.style.top = ''
+    const cssTop = parseFloat(getComputedStyle(notices).top) || 0
+    const need = noticeClearTop()
+    if (need > cssTop) notices.style.top = `${Math.ceil(need)}px`
     notices.append(n)
-    setTimeout(() => n.remove(), ms)
+    let done = false, left = ms, since = 0, timer: ReturnType<typeof setTimeout> | undefined
+    const run = {
+      hold() { if (timer === undefined) return; clearTimeout(timer); timer = undefined; left -= performance.now() - since },
+      go() { if (done || timer !== undefined) return; since = performance.now(); timer = setTimeout(clear, Math.max(500, left)) },
+    }
+    const clear = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      running.delete(run)
+      n.remove()
+      if (!notices.childElementCount) notices.style.top = ''
+    }
+    running.add(run)
+    if (!noticesHeld) run.go()
+    return clear
   }
   queueMicrotask(draw)
 
@@ -297,12 +354,29 @@ export function hud(input: Input): Hud {
     const mine = choosing.then(() => new Promise<number>((done) => {
       const said = document.createElement('p'), row = document.createElement('div')
       said.textContent = text
-      const pick = (i: number) => { leave(); choice.hidden = true; choice.replaceChildren(); done(i) }
+      said.id = 'choice-said'
+      // A question, for a screen reader and for a pad (input.ts: a panel marked `data-pad-menu` is steered by its d-pad,
+      // A and B) (#384). Its first answer takes the focus only when a press of the player's just asked it, so a question
+      // that comes by itself while one plays does not take a Space meant for a jump.
+      const asked = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive ?? false
+      const back = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+      const pick = (i: number) => {
+        leave(); choice.hidden = true; choice.replaceChildren(); delete choice.dataset.padMenu; delete choice.dataset.padAsk
+        if (back?.isConnected && choice.contains(document.activeElement) === false && document.activeElement === document.body) back.focus()
+        done(i)
+      }
       // Its keys are its own while it is up; everything else still moves the player.
       const leave = input.push({ name: 'choosing', key: (code) => { const i = code === 'Escape' ? -1 : code.startsWith('Digit') ? Number(code.slice(5)) - 1 : -2; if (i < -1 || i >= options.length) return false; pick(i); return true } })
       options.forEach((label, i) => { const b = document.createElement('button'), n = document.createElement('i'); b.type = 'button'; n.textContent = String(i + 1); b.append(n, label); b.addEventListener('click', () => pick(i)); row.append(b) })
       choice.replaceChildren(said, row)
+      choice.setAttribute('role', 'alertdialog')
+      choice.setAttribute('aria-labelledby', 'choice-said')
+      // (Asked by a press, it is the pad's menu at once. Come by itself it waits for the pad's Menu (`data-pad-ask`), so A
+      // and B go on jumping and flying down and do not answer it unseen: "let go" was one B away. input.ts `nav`.)
+      if (asked) choice.dataset.padMenu = ''
+      else choice.dataset.padAsk = ''
       choice.hidden = false
+      if (asked) row.querySelector('button')?.focus({ focusVisible: true } as FocusOptions)
     }))
     choosing = mine
     return mine
@@ -335,15 +409,38 @@ export function hud(input: Input): Hud {
     notice,
     choose,
     card(c) {
+      card.classList.remove('collapsed')
       card.hidden = !c
       if (!c) return
+      const head = document.createElement('div')
+      head.className = 'card-head'
       const title = document.createElement('h2')
       title.textContent = c.title
+      head.append(title)
+      let toggle: HTMLButtonElement | null = null
+      if (c.rows.length > 4) {
+        toggle = document.createElement('button')
+        toggle.type = 'button'
+        toggle.className = 'card-toggle'
+        toggle.title = 'Collapse or expand controls'
+        const syncToggle = (collapsed: boolean) => {
+          card.classList.toggle('collapsed', collapsed)
+          toggle!.setAttribute('aria-expanded', String(!collapsed))
+          toggle!.textContent = collapsed ? 'Controls ▸' : '▾'
+        }
+        syncToggle(true)
+        toggle.addEventListener('click', (e) => {
+          e.stopPropagation()
+          syncToggle(!card.classList.contains('collapsed'))
+          toggle!.blur()
+        })
+        head.append(toggle)
+      }
       // One line under the title (a car's top speed and 0 to 100), when there is one.
       const note = document.createElement('p')
       note.className = 'note'
       note.textContent = c.note ?? ''
-      card.replaceChildren(title, ...(c.note ? [note] : []), ...c.rows.map(([key, what]) => { const p = document.createElement('p'), k = document.createElement('kbd'); k.textContent = key; p.append(k, what); return p }))
+      card.replaceChildren(head, ...(c.note ? [note] : []), ...c.rows.map(([key, what]) => { const p = document.createElement('p'), k = document.createElement('kbd'); k.textContent = key; p.append(k, what); return p }))
     },
     cue(text, at, tap) {
       const e = document.createElement('p'), cue = { text, at, el: e }
@@ -360,38 +457,74 @@ export function hud(input: Input): Hud {
       return p
     },
     frame(project, avoid) {
+      // Keep any live notice clear of top-center [data-hud-clear] panels (such as stunts) that appear or grow while it is up.
+      if (notices.childElementCount > 0) {
+        const need = noticeClearTop()
+        if (need > 0) {
+          const curTop = notices.getBoundingClientRect().top
+          if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need)}px`
+        }
+      }
       if (!shown.size) return
-      // What the page lays over the picture and asks cues to keep clear of (`data-hud-clear`, as an egg's player, plus
-      // any caller-supplied avoidance boxes such as the player's body): a cue that would overlap moves clear or hides.
-      const clear = [...document.querySelectorAll<HTMLElement>('[data-hud-clear]')].filter((e) => !e.hidden && e.offsetParent).map((e) => e.getBoundingClientRect())
+      // What the page lays over the picture and asks cues to keep clear of (`data-hud-clear`, live corner/action
+      // chrome, plus any caller-supplied avoidance boxes such as the player's body): a cue that would overlap moves clear or hides.
+      type HudRect = { left: number; top: number; right: number; bottom: number }
+      const visibleRect = (el: Element): HudRect | null => {
+        const node = el as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
+        if (!node || node.hidden || node.closest?.('[hidden]')) return null
+        if (typeof node.checkVisibility === 'function') {
+          if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
+        } else if (typeof getComputedStyle === 'function') {
+          const st = getComputedStyle(node)
+          if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return null
+        }
+        const b = node.getBoundingClientRect?.()
+        return b && b.width > 1 && b.height > 1 ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null
+      }
+      const clear = [...document.querySelectorAll('[data-hud-clear]')].map(visibleRect).filter((b): b is HudRect => b !== null)
+      const chromeSel = '#realm .act :is(.use, .up, .down, .walks, .toolkey), #realm .held, #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
+      const chrome = [...document.querySelectorAll(chromeSel)].map(visibleRect).filter((b): b is HudRect => b !== null)
+      const aimBox = (() => { const a = document.querySelector('#aim'); return a ? visibleRect(a) : null })()
       const bodies = avoid ?? []
-      const hits = (l: number, t: number, r: number, b: number, box: { left: number; top: number; right: number; bottom: number }, pad = 0) => l < box.right + pad && r > box.left - pad && t < box.bottom + pad && b > box.top - pad
+      const obstacles: HudRect[] = [...bodies, ...chrome]
+      const hits = (l: number, t: number, r: number, b: number, box: HudRect, pad = 0) => l < box.right + pad && r > box.left - pad && t < box.bottom + pad && b > box.top - pad
+      const vw = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
+      const vh = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
+      const rightColChrome = chrome.filter((b) => b.right > vw * 0.55 && b.bottom > vh * 0.45)
       for (const cue of shown) {
         const place = cue.at(), on = !!cue.text && place && project(place)
         cue.el.hidden = !on
         if (!on) continue
         // (Kept inside the screen: a thing near its edge has its cue whole, never cut off by it.)
         const w = cue.el.offsetWidth, h = cue.el.offsetHeight, half = w / 2 + 8
-        let x = Math.max(half, Math.min(innerWidth - half, on[0]))
+        let x = Math.max(half, Math.min(vw - half, on[0]))
         let y = on[1]
         for (const r of clear) if (hits(x - w / 2, y - 1.4 * h, x + w / 2, y - 0.4 * h, r)) y = r.bottom + 8 + 1.4 * h
-        if (bodies.length && w > 0 && h > 0) {
-          const overlapsBody = (cx: number, cy: number) => bodies.some((b) => hits(cx - w / 2, cy - 1.4 * h, cx + w / 2, cy - 0.4 * h, b, 6))
-          if (overlapsBody(x, y)) {
-            const topBody = Math.min(...bodies.map((b) => b.top))
-            const botBody = Math.max(...bodies.map((b) => b.bottom))
-            const leftBody = Math.min(...bodies.map((b) => b.left))
-            const rightBody = Math.max(...bodies.map((b) => b.right))
+        if (obstacles.length && w > 0 && h > 0) {
+          const padFor = (b: HudRect) => (aimBox && b.left === aimBox.left && b.top === aimBox.top ? 18 : 6)
+          const overlapsObstacle = (cx: number, cy: number) =>
+            obstacles.some((b) => hits(cx - w / 2, cy - 1.4 * h, cx + w / 2, cy - 0.4 * h, b, padFor(b)))
+            || clear.some((r) => hits(cx - w / 2, cy - 1.4 * h, cx + w / 2, cy - 0.4 * h, r, 4))
+          const hitting = obstacles.filter((b) => hits(x - w / 2, y - 1.4 * h, x + w / 2, y - 0.4 * h, b, padFor(b)))
+          if (hitting.length) {
+            const topHit = Math.min(...hitting.map((b) => b.top))
+            const botHit = Math.max(...hitting.map((b) => b.bottom))
+            const leftHit = Math.min(...hitting.map((b) => b.left))
+            const rightHit = Math.max(...hitting.map((b) => b.right))
+            const shiftGap = aimBox && hitting.some((b) => b.left === aimBox.left && b.top === aimBox.top) ? 20 : 12
+            const leftEdgeChrome = rightColChrome.length ? Math.min(leftHit, ...rightColChrome.map((b) => b.left)) : leftHit
             const candidates: [number, number][] = [
-              [x, topBody - 10 + 0.4 * h],
-              [rightBody + 10 + w / 2, y],
-              [leftBody - 10 - w / 2, y],
-              [x, botBody + 10 + 1.4 * h],
+              [leftEdgeChrome - shiftGap - w / 2, y],
+              [leftHit - shiftGap - w / 2, y],
+              [x, topHit - shiftGap + 0.4 * h],
+              [rightHit + shiftGap + w / 2, y],
+              [leftEdgeChrome - shiftGap - w / 2, topHit - shiftGap + 0.4 * h],
+              [x, botHit + shiftGap + 1.4 * h],
             ]
             let placed = false
             for (const [cx, cy] of candidates) {
-              if (cx - w / 2 < 8 || cx + w / 2 > innerWidth - 8 || cy - 1.4 * h < 8 || cy - 0.4 * h > innerHeight - 8) continue
-              if (!overlapsBody(cx, cy)) { x = cx; y = cy; placed = true; break }
+              if (cx - w / 2 < 8 || cx + w / 2 > vw - 8 || cy - 1.4 * h < 8 || cy - 0.4 * h > vh - 8) continue
+              if (!overlapsObstacle(cx, cy)) { x = cx; y = cy; placed = true; break }
             }
             if (!placed) { cue.el.hidden = true; continue }
           }

@@ -1,0 +1,396 @@
+// Effects stay put and in order (#414 compositing): each check draws the effect itself on a bare WebGPU page over a
+// small scene of known depth and reads the picture (or the crumbs' own GPU buffer) back.
+//   1. Billow and flame-tongue noise does not jump when the eye crosses a 64-cell anchor line: two eyes 0.2 cells
+//      apart across x = 192 must differ no more than two eyes 0.2 cells apart that do not cross it.
+//   2. Opaque flame tongues behind a see-through billow are seen through it, not painted over it.
+//   3. Debris thrown 25 m from the eye on a slope comes to rest on the ground where it is, not at the eye's height.
+//   4. A skid mark over a road that climbs in one-cell steps stays unbroken.
+//   5. Crumbs bounce off the depth of the picture when the picture uses only part of the depth texture (dynamic
+//      resolution): a wall at the middle of the picture stops sparks thrown at it.
+//   6. Sparks are linear HDR bright enough to bloom (over 2.35, the day threshold), not clamped to 1.
+//
+//   node engine/test/effects-compositing.mjs            (frames: COMPOSITING_FRAMES=before|after writes
+//                                                         engine/test/out/compositing/<scene>-<tag>.png)
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { start } from './kit.mjs'
+
+const tag = process.env.COMPOSITING_FRAMES ?? null
+const outDir = join(dirname(fileURLToPath(import.meta.url)), 'out', 'compositing')
+
+const { url, page: openPage, check, finish } = await start()
+
+try {
+  const page = await openPage({ size: [960, 540], dpr: 1 })
+  await page.route('**/probe-effects-compositing', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body></body></html>' }))
+  await page.goto(`${url}/probe-effects-compositing`)
+
+  const r = await page.evaluate(async (wantFrames) => {
+    const { openGpu, shader, depthFor, NEAR, FAR } = await import('/probe/gpu.ts')
+    const { createBillows } = await import('/page/billows.ts')
+    const { crumbs } = await import('/page/crumbs.ts')
+    const { tracks } = await import('/page/tracks.ts')
+    const gpu = await openGpu()
+    const { device } = gpu
+    const FORMAT = 'rgba16float'
+
+    // The crumbs' particle buffer is internal: give it COPY_SRC so the check reads the GPU's own positions back.
+    const realCreate = device.createBuffer.bind(device)
+    let crumbBuffer = null
+    device.createBuffer = (d) => {
+      if (d.label === 'crumb instances') { crumbBuffer = realCreate({ ...d, usage: d.usage | GPUBufferUsage.COPY_SRC }); return crumbBuffer }
+      return realCreate(d)
+    }
+
+    // ── Helpers ──
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0] / l, a[1] / l, a[2] / l] }
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    const look = (eye, at, fovY = 60) => {
+      const forward = norm(sub(at, eye)), right = norm(cross(forward, [0, 1, 0])), up = cross(right, forward)
+      return { eye, forward, right, up, tanHalf: Math.tan((fovY * Math.PI) / 360) }
+    }
+    const target = (size, alloc = size) => {
+      const color = device.createTexture({ size: alloc, format: FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })
+      const depth = depthFor(device, alloc)
+      return { colorTex: color, depthTex: depth, color: color.createView(), depth: depth.createView(), size, allocSize: alloc }
+    }
+    // The same projection every effect uses (rel = point - eye; depth FAR/(FAR-NEAR)*(d-NEAR)/d).
+    const BACK = /* wgsl */ `
+struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, pad: f32 }
+@group(0) @binding(0) var<uniform> u: U;
+struct Out { @builtin(position) pos: vec4f, @location(0) col: vec3f }
+const NEAR_Z = ${NEAR.toFixed(1)};
+const FAR_Z = ${FAR.toFixed(1)};
+@vertex fn vs(@location(0) at: vec3f, @location(1) col: vec3f) -> Out {
+  let d = dot(at, u.forward);
+  var out: Out;
+  out.pos = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, FAR_Z / (FAR_Z - NEAR_Z) * (d - NEAR_Z), d);
+  out.col = col;
+  return out;
+}
+@fragment fn fs(in: Out) -> @location(0) vec4f { return vec4f(in.col, 1.0); }
+`
+    const backMod = await shader(device, 'compositing-backdrop', BACK)
+    const backPipe = await device.createRenderPipelineAsync({
+      layout: 'auto',
+      vertex: { module: backMod, entryPoint: 'vs', buffers: [{ arrayStride: 24, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }] }] },
+      fragment: { module: backMod, entryPoint: 'fs', targets: [{ format: FORMAT }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    })
+    const backU = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const backBind = device.createBindGroup({ layout: backPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: backU } }] })
+    /** Quads: [[p0, p1, p2, p3], colour]; drawn eye-relative into `to`, clearing it to `sky` first; `rect` limits the viewport. */
+    const backdrop = (encoder, to, view, quads, sky = [0.42, 0.52, 0.66], rect = to.size) => {
+      const v = new Float32Array(quads.length * 6 * 6)
+      let o = 0
+      for (const [ps, c] of quads) {
+        for (const k of [0, 1, 2, 0, 2, 3]) {
+          const p = ps[k]
+          v.set([p[0] - view.eye[0], p[1] - view.eye[1], p[2] - view.eye[2], c[0], c[1], c[2]], o); o += 6
+        }
+      }
+      const vb = device.createBuffer({ size: Math.max(16, v.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(vb, 0, v)
+      device.queue.writeBuffer(backU, 0, new Float32Array([...view.right, view.tanHalf, ...view.up, rect[0] / rect[1], ...view.forward, 0]))
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ view: to.color, loadOp: 'clear', clearValue: [...sky, 1], storeOp: 'store' }],
+        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' },
+      })
+      pass.setViewport(0, 0, rect[0], rect[1], 0, 1)
+      pass.setScissorRect(0, 0, rect[0], rect[1])
+      if (quads.length) { pass.setPipeline(backPipe); pass.setBindGroup(0, backBind); pass.setVertexBuffer(0, vb); pass.draw(quads.length * 6) }
+      pass.end()
+    }
+    const half = (h) => {
+      const s = (h & 0x8000) ? -1 : 1, e = (h >> 10) & 0x1f, f = h & 0x3ff
+      if (e === 0) return s * f * 2 ** -24
+      if (e === 31) return f ? NaN : s * Infinity
+      return s * (1 + f / 1024) * 2 ** (e - 15)
+    }
+    /** The colour target as linear RGBA floats, row by row (the active size only). */
+    const readColor = async (to) => {
+      const [w, h] = to.size, bpr = Math.ceil((to.allocSize[0] * 8) / 256) * 256
+      const buf = device.createBuffer({ size: bpr * to.allocSize[1], usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const enc = device.createCommandEncoder()
+      enc.copyTextureToBuffer({ texture: to.colorTex }, { buffer: buf, bytesPerRow: bpr }, to.allocSize)
+      device.queue.submit([enc.finish()])
+      await buf.mapAsync(GPUMapMode.READ)
+      const u16 = new Uint16Array(buf.getMappedRange())
+      const out = new Float32Array(w * h * 4)
+      for (let y = 0; y < h; y++) for (let x = 0; x < w * 4; x++) out[y * w * 4 + x] = half(u16[(y * bpr) / 2 + x])
+      buf.unmap(); buf.destroy()
+      return out
+    }
+    const lum = (px, i) => 0.2126 * px[i * 4] + 0.7152 * px[i * 4 + 1] + 0.0722 * px[i * 4 + 2]
+    const png = async (px, [w, h]) => {
+      const c = new OffscreenCanvas(w, h), g = c.getContext('2d'), img = g.createImageData(w, h)
+      for (let i = 0; i < w * h; i++) for (let k = 0; k < 3; k++) {
+        const v = Math.max(0, px[i * 4 + k]), t = v / (1 + v)
+        img.data[i * 4 + k] = Math.round(255 * Math.pow(t, 1 / 2.2))
+      }
+      for (let i = 0; i < w * h; i++) img.data[i * 4 + 3] = 255
+      g.putImageData(img, 0, 0)
+      const blob = await c.convertToBlob({ type: 'image/png' })
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      let s = ''
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+      return btoa(s)
+    }
+    const frames = {}
+    const ground = (y, x0, x1, z0, z1, c = [0.34, 0.33, 0.31]) => [[[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]], c]
+    const W = 960, H = 540
+
+    // ── 1. Billow and tongue noise across the anchor line x = 192 ──
+    const noise = async (setup, eyeAt, lookAt, groundY, name) => {
+      const b = await createBillows(device, FORMAT)
+      b.setClock(0)
+      setup(b, 'blast')
+      b.setClock(1.8)
+      setup(b, 'flames') // a flame site lives 0.18 s unless seen again: added at the clock it is drawn at
+      const to = target([W, H])
+      const shots = []
+      for (const x of [191.9, 192.1, 191.5, 191.7]) {
+        const view = look([x, eyeAt[1], eyeAt[2]], lookAt)
+        const enc = device.createCommandEncoder()
+        backdrop(enc, to, view, [ground(groundY, -400, 800, -600, 400)])
+        b.draw(enc, to, view, [0.5, 0.6, 0.62], 1)
+        device.queue.submit([enc.finish()])
+        shots.push(await readColor(to))
+      }
+      // The empty scene from the first eye: what is the effect's.
+      const enc = device.createCommandEncoder()
+      const v0 = look([191.9, eyeAt[1], eyeAt[2]], lookAt)
+      backdrop(enc, to, v0, [ground(groundY, -400, 800, -600, 400)])
+      device.queue.submit([enc.finish()])
+      const empty = await readColor(to)
+      let covered = 0, across = 0, along = 0
+      for (let i = 0; i < W * H; i++) {
+        if (Math.abs(lum(shots[0], i) - lum(empty, i)) < 1e-3 && Math.abs(lum(shots[1], i) - lum(empty, i)) < 1e-3) continue
+        covered++
+        across += Math.abs(lum(shots[0], i) - lum(shots[1], i))
+        along += Math.abs(lum(shots[2], i) - lum(shots[3], i))
+      }
+      if (wantFrames) { frames[`${name}-eye-191.9`] = await png(shots[0], [W, H]); frames[`${name}-eye-192.1`] = await png(shots[1], [W, H]) }
+      b.dispose()
+      return { covered, across: across / Math.max(1, covered), along: along / Math.max(1, covered) }
+    }
+    const billowNoise = await noise((b, when) => { if (when === 'blast') b.spawnBlast([192, 20, -130], 12) }, [0, 70, 20], [192, 48, -130], 20, 'billow')
+    const tongueNoise = await noise((b, when) => {
+      if (when === 'flames') for (let k = -4; k <= 4; k++) for (let j = 0; j < 3; j++) b.addFlame([192 + k * 5, 20, -20 - j * 5], 0.85, 14)
+    }, [0, 34, 22], [192, 22, -25], 20, 'tongue')
+
+    // ── 2. Tongues behind a billow ──
+    const order = await (async () => {
+      const make = async (blast, flames) => {
+        const b = await createBillows(device, FORMAT)
+        b.setClock(0)
+        if (blast) b.spawnBlast([0, 0, -80], 12)
+        // A young blast out of sight behind the eye in every variant: with none, flame sites raise smoke plumes over
+        // themselves, and the flames-only picture would hold smoke the others do not.
+        b.spawnBlast([0, 0, 600], 4)
+        b.setClock(1.0)
+        if (flames) for (let k = -6; k <= 6; k++) for (let j = 0; j < 2; j++) b.addFlame([k * 5, 0, -125 - j * 5], 0.85, 14)
+        return b
+      }
+      const view = look([0, 22, 0], [0, 8, -120])
+      const to = target([W, H])
+      const shot = async (b) => {
+        const enc = device.createCommandEncoder()
+        backdrop(enc, to, view, [ground(0, -400, 400, -400, 200)])
+        if (b) b.draw(enc, to, view, [0.5, 0.6, 0.62], 1)
+        device.queue.submit([enc.finish()])
+        return readColor(to)
+      }
+      const both = await make(true, true), smoke = await make(true, false), fire = await make(false, true)
+      const empty = await shot(null), B = await shot(both), S = await shot(smoke), T = await shot(fire)
+      let overlap = 0, painted = 0, tongue = 0
+      for (let i = 0; i < W * H; i++) {
+        const isT = Math.abs(lum(T, i) - lum(empty, i)) > 1e-3
+        if (isT) tongue++
+        if (!isT || Math.abs(lum(S, i) - lum(empty, i)) < 1e-3) continue
+        overlap++
+        if (Math.abs(B[i * 4] - T[i * 4]) < 1e-3 && Math.abs(B[i * 4 + 1] - T[i * 4 + 1]) < 1e-3 && Math.abs(B[i * 4 + 2] - T[i * 4 + 2]) < 1e-3) painted++
+      }
+      if (wantFrames) frames['order'] = await png(B, [W, H])
+      for (const b of [both, smoke, fire]) b.dispose()
+      return { tongue, overlap, painted }
+    })()
+
+    // ── 3. Debris 25 m away on a slope ──
+    const slope = (x, z) => Math.floor(0.4 * x)
+    const settled = await (async () => {
+      const c = await crumbs(device, FORMAT)
+      const buffer = crumbBuffer
+      const to = target([480, 270])
+      const view = look([0, 60, 0], [250, 90, 0])
+      const tick = (dt) => {
+        c.step(dt, slope)
+        const enc = device.createCommandEncoder()
+        c.prepare(enc, to, view)
+        device.queue.submit([enc.finish()])
+      }
+      // A first burst by the eye, so the floor patch is the eye's as it is in play.
+      c.burst([0, 30, 0], 2, 4, [0.5, 0.5, 0.5], 0.8, 0.1)
+      for (let i = 0; i < 10; i++) tick(1 / 30)
+      c.burst([250, 110, 10], 2, 200, [0.6, 0.55, 0.5], 0.8, 8, 0.3)
+      for (let i = 0; i < 120; i++) tick(1 / 30)
+      await device.queue.onSubmittedWorkDone()
+      const read = device.createBuffer({ size: buffer.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const enc = device.createCommandEncoder()
+      enc.copyBufferToBuffer(buffer, 0, read, 0, buffer.size)
+      device.queue.submit([enc.finish()])
+      await read.mapAsync(GPUMapMode.READ)
+      const f = new Float32Array(read.getMappedRange().slice(0))
+      read.unmap()
+      const anchor = view.eye.map((e) => Math.floor(e / 64) * 64)
+      const errs = []
+      for (let i = 0; i < f.length / 16; i++) {
+        const o = i * 16
+        if (f[o + 11] <= 0 || f[o + 3] <= 0) continue
+        const x = f[o] + anchor[0], y = f[o + 1] + anchor[1], z = f[o + 2] + anchor[2]
+        if (x < 150) continue // the first burst's
+        errs.push(y - slope(x, z))
+      }
+      errs.sort((a, b) => a - b)
+      return { live: errs.length, median: errs.length ? errs[errs.length >> 1] : NaN, low: errs[0], high: errs.at(-1), eyeGround: slope(32, 32), burstGround: slope(250, 10) }
+    })()
+
+    // ── 4. A skid mark over steps ──
+    const skid = await (async () => {
+      const t = await tracks(device, FORMAT)
+      const step = (x) => Math.floor(x / 5) // a road climbing a cell every 5 cells (20 %)
+      const quads = []
+      for (let i = -6; i < 22; i++) {
+        quads.push(ground(i, i * 5, i * 5 + 5, -30, 30, [0.42, 0.41, 0.4]))
+        quads.push([[[i * 5, i - 1, -30], [i * 5, i, -30], [i * 5, i, 30], [i * 5, i - 1, 30]], [0.3, 0.3, 0.3]])
+      }
+      const at = (x) => [x, step(x), 0]
+      for (let x = 0; x <= 80; x += 6.5) t.mark(0, at(x), 1)
+      const view = look([40, 130, 45], [40, 8, 0])
+      const to = target([W, H])
+      const shot = async (marks) => {
+        const enc = device.createCommandEncoder()
+        backdrop(enc, to, view, quads)
+        if (marks) t.draw(enc, to, view, (x, _y, z) => step(x))
+        device.queue.submit([enc.finish()])
+        return readColor(to)
+      }
+      const bare = await shot(false), marked = await shot(true)
+      // Along the mark's centre line, from its first to its last point: is the road darkened there (within 2 px)?
+      const asp = W / H
+      const toPx = (p) => {
+        const rel = sub(p, view.eye), d = rel[0] * view.forward[0] + rel[1] * view.forward[1] + rel[2] * view.forward[2]
+        const nx = (rel[0] * view.right[0] + rel[1] * view.right[1] + rel[2] * view.right[2]) / (view.tanHalf * asp) / d
+        const ny = (rel[0] * view.up[0] + rel[1] * view.up[1] + rel[2] * view.up[2]) / view.tanHalf / d
+        return [Math.round((nx * 0.5 + 0.5) * W), Math.round((0.5 - ny * 0.5) * H)]
+      }
+      let samples = 0, seen = 0
+      for (let x = 1; x <= 77; x += 0.25) {
+        const [px, py] = toPx([x, step(x), 0])
+        samples++
+        let dark = false
+        for (let dy = -2; dy <= 2 && !dark; dy++) for (let dx = -2; dx <= 2 && !dark; dx++) {
+          const i = (py + dy) * W + px + dx
+          if (lum(marked, i) < 0.5 * lum(bare, i)) dark = true
+        }
+        if (dark) seen++
+      }
+      if (wantFrames) frames['skid'] = await png(marked, [W, H])
+      return { samples, seen }
+    })()
+
+    // ── 5. Crumb bounce with the picture in part of the depth texture ──
+    const bounce = await (async () => {
+      const c = await crumbs(device, FORMAT)
+      const buffer = crumbBuffer
+      const size = [256, 144], alloc = [512, 288]
+      const to = target(size, alloc)
+      const view = look([0, 50, 0], [100, 50, 0])
+      // A wall at x = 100 across the whole picture; the rest of the allocation is far (depth 1).
+      const enc0 = device.createCommandEncoder()
+      backdrop(enc0, to, view, [[[[100, -400, -400], [100, 400, -400], [100, 400, 400], [100, -400, 400]], [0.5, 0.5, 0.5]]], [0.4, 0.5, 0.6], size)
+      device.queue.submit([enc0.finish()])
+      c.setDepthSource(to.depthTex)
+      const deep = () => -1000
+      const tick = (dt) => {
+        c.step(dt, deep)
+        const enc = device.createCommandEncoder()
+        c.prepare(enc, to, view)
+        device.queue.submit([enc.finish()])
+      }
+      c.burst([0, 30, 0], 2, 4, [0.5, 0.5, 0.5], 0.8, 0.1)
+      for (let i = 0; i < 6; i++) tick(1 / 30)
+      c.spark([60, 50, 0], 64, { dir: [1, 0, 0], spread: 0.08, speed: 150, lasts: 3 })
+      for (let i = 0; i < 24; i++) tick(1 / 60)
+      await device.queue.onSubmittedWorkDone()
+      const read = device.createBuffer({ size: buffer.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const enc = device.createCommandEncoder()
+      enc.copyBufferToBuffer(buffer, 0, read, 0, buffer.size)
+      device.queue.submit([enc.finish()])
+      await read.mapAsync(GPUMapMode.READ)
+      const f = new Float32Array(read.getMappedRange().slice(0))
+      read.unmap()
+      const kinds = new Uint32Array(f.buffer)
+      let live = 0, through = 0, back = 0
+      for (let i = 0; i < f.length / 16; i++) {
+        const o = i * 16
+        if (f[o + 11] <= 0 || kinds[o + 14] !== 3) continue // live sparks only (anchor x is 0: at.x is world x)
+        live++
+        if (f[o] > 100) through++
+        if (f[o + 8] < 0) back++
+      }
+      return { live, through, back }
+    })()
+
+    // ── 6. Spark brightness ──
+    const spark = await (async () => {
+      const c = await crumbs(device, FORMAT)
+      const to = target([480, 270])
+      const view = look([0, 50, 0], [100, 50, 0])
+      c.light([0.5, 0.6, 0.6], 1)
+      c.spark([40, 50, 0], 48, { dir: [0, 1, 0], spread: 0.6, speed: 20, lasts: 2 })
+      c.step(1 / 60, () => -1000)
+      const enc = device.createCommandEncoder()
+      backdrop(enc, to, view, [])
+      c.draw(enc, to, view)
+      device.queue.submit([enc.finish()])
+      const px = await readColor(to)
+      let peak = 0
+      for (let i = 0; i < 480 * 270; i++) peak = Math.max(peak, px[i * 4], px[i * 4 + 1], px[i * 4 + 2])
+      return { peak }
+    })()
+
+    return { billowNoise, tongueNoise, order, settled, skid, bounce, spark, frames }
+  }, !!tag)
+
+  const { billowNoise: bn, tongueNoise: tn, order, settled, skid, bounce, spark } = r
+  check(bn.covered > 2000 && bn.across <= 2 * bn.along + 0.002,
+    `billow noise holds across the anchor line (mean |Δlum| across x=192 ${bn.across.toFixed(4)}, beside it ${bn.along.toFixed(4)}, over ${bn.covered} px)`)
+  check(tn.covered > 300 && tn.across <= 2 * tn.along + 0.002,
+    `flame-tongue noise holds across the anchor line (mean |Δlum| across x=192 ${tn.across.toFixed(4)}, beside it ${tn.along.toFixed(4)}, over ${tn.covered} px)`)
+  check(order.overlap > 100 && order.painted / order.overlap < 0.1,
+    `tongues behind a billow are seen through it (${order.painted} of ${order.overlap} overlapped px show the bare tongue; ${order.tongue} tongue px)`)
+  check(settled.live > 100 && Math.abs(settled.median) < 8,
+    `debris 25 m away rests on its own ground (median y - ground ${settled.median?.toFixed(1)} cells over ${settled.live} crumbs, range ${settled.low?.toFixed(1)}..${settled.high?.toFixed(1)}; eye ground ${settled.eyeGround}, burst ground ${settled.burstGround})`)
+  check(skid.seen / skid.samples > 0.99,
+    `a skid mark over one-cell steps is unbroken (${skid.seen} of ${skid.samples} centre-line samples darkened)`)
+  check(bounce.live > 32 && bounce.through / bounce.live < 0.1,
+    `sparks bounce off the depth of the active picture (${bounce.through} of ${bounce.live} went through the wall, ${bounce.back} came back)`)
+  check(spark.peak > 2.35 && spark.peak < 12,
+    `sparks are HDR enough to bloom (peak ${spark.peak.toFixed(2)}, day threshold 2.35)`)
+
+  if (tag) {
+    mkdirSync(outDir, { recursive: true })
+    for (const [name, b64] of Object.entries(r.frames)) {
+      const path = join(outDir, `${name}-${tag}.png`)
+      writeFileSync(path, Buffer.from(b64, 'base64'))
+      console.log(`  frame ${path}`)
+    }
+  }
+} catch (e) {
+  check(false, `effects-compositing threw: ${e.stack ?? e}`)
+}
+await finish('effects-compositing')

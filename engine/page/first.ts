@@ -14,6 +14,7 @@
 //              without it a realm the page runs alone never shows it (main.ts sets `plain` on <html>)
 import { embedded, tell } from './host.ts'
 import { legends } from './typeface.ts'
+import { creditLines } from './credits.ts'
 
 export interface First {
   /** Whether the visitor has engaged: the controls are shown. */
@@ -26,15 +27,21 @@ export interface First {
   during(start: () => () => void): void
   /** Whose data the place is made from, each said once: what the credits key opens. */
   credits(list: readonly string[]): void
+  /** Updates the landing page's Radio button live indicator when radio state changes. */
+  syncRadio(st: { playing: boolean; station: { name: string; accent: string } }): void
 }
+
+const RADIO_ICON_SVG = '<svg class="fr-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg>'
 
 const STYLE = /* css */ `
 /* Until the visitor engages, nothing of the page's own is over the picture but the realm's settings key and the panel it
    opens (realm-ui.ts), with the weather, the hour and the graphics (#506): what is for playing, saying and putting the
-   world back (its foot) is the realm's. */
+   world back (its foot) is the realm's. Active radio toast & YouTube mini-player reveal cleanly over #over when playing. */
 html.first :is(#hud, #aim, #where, #over, #realm > :not(.fold, .sky)) { visibility: hidden; opacity: 0; }
-/* (Over the first view's own .part display: contents on a phone on its side, below: only Credits shows in the first view.) */
-html.first #realm .sky .part.acts .foot > :not(.sky-credits-link) { display: none !important; }
+html.first:has([data-panel="radio-toast"]:not([hidden]), [data-panel="radio-yt"]:not([hidden])) #over { visibility: visible; opacity: 1; }
+html.first #over > :not([data-panel="radio-toast"]):not([data-panel="radio-yt"]) { visibility: hidden; opacity: 0; }
+/* (Over the first view's own .part display: contents on a phone on its side, below: Credits and Radio show in the first view.) */
+html.first #realm .sky .part.acts .foot > :not(.sky-credits-link):not(.radio) { display: none !important; }
 /* Open in the first view, the panel leaves the EXPLORE board, its tower and BLOG in sight (#506, measured by
    test/sf-sky.mjs). On a desk it hangs in the top right corner as in the realm, right of the tower. Held upright, a
    phone has EXPLORE and its tower down the last eighth of its picture and BLOG low in the middle: the panel hangs
@@ -49,7 +56,7 @@ html.first #realm .sky .part.acts .foot > :not(.sky-credits-link) { display: non
   html.first #realm.folds .sky:has(.modes) { padding-block-end: calc(var(--vx) * 4); }
 }
 @media (pointer: coarse) and (orientation: landscape) {
-  html.first #realm.folds .sky { top: max(20px, env(safe-area-inset-top)); left: calc(var(--first-corner-right, calc(max(22px, calc(env(safe-area-inset-left) + 16px)) + 78px)) + 14px); right: 43vw; inline-size: auto; padding-inline: calc(var(--vx) * 3); column-gap: calc(var(--vx) * 3); grid-template-columns: 1.15fr 1fr; align-items: start; }
+  html.first #realm.folds .sky { top: max(20px, env(safe-area-inset-top)); left: calc(var(--first-corner-right, calc(max(22px, calc(env(safe-area-inset-left) + 16px)) + 78px)) + 14px); right: 43vw; inline-size: auto; padding-inline: calc(var(--vx) * 3); column-gap: calc(var(--vx) * 3); grid-template-columns: 1fr 1fr; align-items: start; }
   html.first #realm.folds .sky .part { display: contents; }
   html.first #realm.folds .sky :is(header:not(.g), .vx-slider) { grid-column: 1 / -1; }
   html.first #realm.folds .sky :is(.ticks, .sep) { display: none; }
@@ -59,8 +66,9 @@ html.first #realm .sky .part.acts .foot > :not(.sky-credits-link) { display: non
   html.first #realm.folds .sky:has(.modes) .vx-slider { display: none; }
   html.first #realm.folds .sky .weather { grid-column: 1; grid-row: 3 / span 2; }
   html.first #realm.folds .sky header.g { grid-column: 2; grid-row: 3; }
-  html.first #realm.folds .sky .graphics { grid-column: 2; grid-row: 4; grid-auto-flow: row; grid-template-columns: 0.85fr 1.15fr; }
-  html.first #realm.folds .sky .graphics > label:last-child { grid-column: 1 / -1; }
+  /* (Low, Medium and High in one row, as everywhere else, #255: the keys a little narrower in their walls to fit.) */
+  html.first #realm.folds .sky .graphics { grid-column: 2; grid-row: 4; grid-template-columns: auto auto auto; }
+  html.first #realm.folds .sky :is(.graphics, .weather) > label { padding-inline: calc(var(--vx) * 1.5); }
   /* (The resolution's and window glow's rows would take the panel down over BLOG on a short landscape phone: in the first view they wait for portrait or the realm's own panel.) */
   html.first #realm.folds .sky :is(.part.res > *, .win-fx) { display: none; }
   html.first #realm.folds .sky .part.acts .vx-groove { display: none; }
@@ -91,18 +99,37 @@ html.first #realm .tools, html.first #realm .thumbs { translate: 0 10px; }
 #realm :is(.tools, .thumbs) { transition: translate 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
 #first { position: fixed; inset: 0; z-index: 6; pointer-events: none; font: 400 14px/1.4 var(--vx-font, system-ui, sans-serif); }
 #first > * { pointer-events: auto; }
-/* The corner for the first view's lockers count (eggs-lockers.ts); Credits lives in Settings. */
+/* The corner for the first view's radio button and lockers count (eggs-lockers.ts); Credits lives in Settings. */
 #first .corner { position: absolute; left: max(12px, env(safe-area-inset-left)); bottom: max(12px, env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 12px; pointer-events: none; }
 #first .corner > * { pointer-events: auto; }
+#first .corner .first-radio { position: relative; display: inline-flex; align-items: center; gap: 6px; }
+#first .corner .first-radio .vx-label { display: inline-flex; align-items: center; gap: 6px; }
+#first .corner .first-radio .fr-ic { flex: none; }
+#first .corner .first-radio .fr-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--radio-accent, #ff4fa0); box-shadow: 0 0 8px var(--radio-accent, #ff4fa0); flex: none; }
+#first .corner .first-radio .fr-dot[hidden] { display: none; }
+html:has(#radio-picker[open]) #first .corner .first-radio { visibility: hidden; }
 /* By touch the bottom corners are the thumbs': the corner sits at the top, where a phone shows no line of numbers. */
 /* (Its voxel body stands out past its box to the left and up: further in from the corner than 12 px, or the screen's edge cuts it.) */
-@media (pointer: coarse) { #first .corner { bottom: auto; left: max(22px, calc(env(safe-area-inset-left) + 10px)); top: max(20px, calc(env(safe-area-inset-top) + 8px)); } }
+@media (pointer: coarse) {
+  #first .corner { bottom: auto; left: max(22px, calc(env(safe-area-inset-left) + 10px)); top: max(20px, calc(env(safe-area-inset-top) + 8px)); }
+  #first .corner .first-radio { inline-size: 44px; min-inline-size: 44px; block-size: 44px; min-block-size: 44px; padding: 0 !important; justify-content: center; }
+  #first .corner .first-radio .fr-lbl { display: none; }
+  #first .corner .first-radio .fr-dot { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; }
+}
 /* On its side (760 px wide and more) a phone's settings panel lies beside the corner: stack items vertically there. */
 @media (pointer: coarse) and (orientation: landscape) and (min-width: 760px) { #first .corner { flex-direction: column; align-items: flex-start; gap: 10px; } }
-/* Keep .vx-popover itself overflow: visible so its live WebGPU slab (.vx-canvas) never clips or scrolls away; scroll the list inside. */
-#first-credits { --vx: 3px; inline-size: min(calc(var(--vx) * 100), calc(100vw - 24px)); background: rgba(15, 21, 32, 0.84); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
-#first-credits .credits-scroll { max-block-size: min(44dvh, 280px); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--vx-steel) transparent; padding-inline-end: 4px; }
-#first-credits ul { margin: 0; padding: 0; list-style: none; display: grid; gap: calc(var(--vx) * 2.5); font-size: 0.8125rem; line-height: 1.45; color: var(--vx-ink-quiet); }
+/* Keep .vx-popover itself overflow: visible so its live WebGPU slab (.vx-canvas) never clips or scrolls away; scroll the list inside.
+   The credits stand on their own in the middle of the window, in the realm as in the first view, not hung off their key
+   over the Settings panel: the panel steps aside while they are open and comes back as they close (#255). */
+#first-credits { --vx: 3px; --safe-x: calc(env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)); --safe-y: calc(env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px)); inline-size: min(calc(var(--vx) * 164), calc(100vw - 24px - var(--safe-x))); max-block-size: calc(100dvh - 24px - var(--safe-y)); inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px) !important; margin: auto !important; padding: calc(var(--vx) * 4) calc(var(--vx) * 5); gap: calc(var(--vx) * 2.5); background: rgba(15, 21, 32, 0.96); }
+#first-credits::backdrop { background: rgba(8, 12, 20, 0.35); }
+html:has(#first-credits:popover-open) #realm .sky { visibility: hidden; }
+#first-credits .credits-scroll { max-block-size: calc(100dvh - 24px - var(--safe-y) - var(--vx) * 30); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--vx-steel) transparent; padding-inline-end: 4px; }
+#first-credits ul { margin: 0; padding: 0; list-style: none; display: grid; gap: calc(var(--vx) * 1.5); font-size: 0.8125rem; line-height: 1.4; color: var(--vx-ink-quiet); }
+#first-credits li a { color: var(--vx-ink); text-decoration: none; }
+#first-credits li a:is(:hover, :focus-visible) { text-decoration: underline; }
+#first-credits li .licence { white-space: nowrap; }
+#first-credits li .licence::before { content: ' · '; }
 #first-credits .credits-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding-block-start: calc(var(--vx) * 2); border-block-start: 1px solid color-mix(in oklab, var(--vx-steel, #4e5d75) 45%, transparent); }
 #first-credits .credits-foot a { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8125rem; font-weight: 600; color: var(--vx-enamel-top, #6ea0ff); text-decoration: none; }
 #first-credits .credits-foot a:is(:hover, :focus-visible) { text-decoration: underline; }
@@ -114,7 +141,7 @@ html.first #realm .tools, html.first #realm .thumbs { translate: 0 10px; }
 @media (prefers-reduced-motion: reduce) { :is(#hud, #aim, #where, #over, #realm, #realm *) { transition: none !important; } }
 `
 
-export function firstView(on: boolean): First {
+export function firstView(on: boolean, opts?: { onRadio?: () => void }): First {
   const html = document.documentElement
   let engaged = !on
   const style = document.createElement('style')
@@ -122,13 +149,14 @@ export function firstView(on: boolean): First {
   const root = document.createElement('div')
   root.id = 'first'
   root.innerHTML = /* html */ `
-    <div class="corner"></div>
+    <div class="corner">${opts?.onRadio ? `<button class="vx-button first-radio" type="button" aria-haspopup="dialog" aria-label="Radio" title="Radio (N to tune, Shift+N for playlists)">${RADIO_ICON_SVG}<span class="fr-lbl">Radio</span><span class="fr-dot" hidden></span></button>` : ''}</div>
     <div class="vx-popover" id="first-credits" popover aria-label="Credits">
       <h3>This place is made from</h3>
       <div class="credits-scroll"><ul></ul></div>
       <div class="credits-foot">
         <a class="credits-mapillary" href="https://www.mapillary.com/" target="_blank" rel="noopener noreferrer" aria-label="Mapillary street imagery" hidden><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="none" viewBox="0 0 35 35" aria-hidden="true"><path fill="#05cb63" fill-rule="evenodd" d="M16.468 25.735c.624.327 15.734 8.542 16.21 8.807.954.528 1.963-.494 1.444-1.45-.261-.48-8.446-15.977-8.722-16.451-.276-.475-.956-.714-1.467-.396-.5.312-1.077.663-1.4.832-.651.34-.731.851-.439 1.42.643 1.248 2.664 5.038 2.896 5.435.484.831-.596 1.78-1.329 1.366-.31-.176-5.107-2.768-5.446-2.971-.339-.203-.94-.201-1.351.484a53.63 53.63 0 00-.837 1.425c-.334.61-.182 1.172.441 1.499zM.517 17.069c-.805-.448-.658-1.613.357-1.91.86-.252 7.844-2.657 9.957-3.386.382-.131.679-.434.807-.82L15.032.724c.317-.957 1.466-.96 1.935-.034.166.33 6.49 12.106 6.71 12.606.22.5.078 1.053-.42 1.372-.5.319-1.312.796-1.596.977-.513.328-1.004.1-1.238-.408-.234-.507-2.038-3.78-2.774-5.169-.368-.694-1.476-.96-1.848.162l-1.224 3.689a1.343 1.343 0 01-.812.827l-3.683 1.254c-.727.247-1.08 1.392-.099 1.874.205.1 4.626 2.538 5.082 2.76.457.224.71.867.443 1.323-.364.622-.83 1.411-1 1.668-.293.444-.87.591-1.353.33C12.671 23.69.804 17.228.517 17.068z" clip-rule="evenodd"></path></svg><span>Mapillary</span></a>
         <a class="credits-all" href="./CREDITS.txt">Full source credits</a>
+        <button class="vx-button credits-close" type="button" popovertarget="first-credits" popovertargetaction="hide">Close</button>
       </div>
     </div>`
   const mapillary = root.querySelector<HTMLAnchorElement>('.credits-mapillary')!
@@ -172,20 +200,46 @@ export function firstView(on: boolean): First {
   // In a host's frame the keys are the host's until the frame has the focus: the realm is the page's picture, and takes it.
   // Where the corner's keys end (px from the left and the top), for the settings panel to lie clear of them on a phone on its side.
   const corner = root.querySelector<HTMLElement>('.corner')!
+  const radioBtn = root.querySelector<HTMLButtonElement>('.first-radio')
+  const radioDot = radioBtn?.querySelector<HTMLElement>('.fr-dot') ?? null
+  if (radioBtn && opts?.onRadio) {
+    radioBtn.addEventListener('pointerdown', (e) => e.stopPropagation())
+    radioBtn.addEventListener('click', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      opts.onRadio?.()
+    })
+  }
   const cornered = () => { const r = corner.getBoundingClientRect(); html.style.setProperty('--first-corner-right', `${Math.round(r.right)}px`); html.style.setProperty('--first-corner-bottom', `${Math.round(r.bottom)}px`) }
   new ResizeObserver(cornered).observe(corner)
   addEventListener('resize', cornered)
+  cornered()
   if (on && embedded) window.focus()
   return {
     get engaged() { return engaged },
     engage,
     back,
     during(start) { starts.push(start); if (!engaged) stops.push(start()) },
-    // (Said once each, however it was written: two releases name the same terrain with a capital and without.)
+    syncRadio(st) {
+      if (!radioBtn) return
+      radioBtn.style.setProperty('--radio-accent', st.station.accent)
+      radioBtn.classList.toggle('playing', st.playing)
+      if (radioDot) radioDot.hidden = !st.playing
+      radioBtn.title = st.playing ? `Radio · ${st.station.name} (N to tune, Shift+N for playlists)` : 'Radio (N to tune, Shift+N for playlists)'
+      radioBtn.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : 'Radio')
+    },
+    // One line for each source, its name a link and its licence after it; what matches no known source as written (credits.ts).
     credits(said) {
-      const hasMly = said.some(c => c.includes('Mapillary'))
-      mapillary.hidden = !hasMly
-      list.replaceChildren(...said.filter((c, i) => said.findIndex((d) => d.toLowerCase() === c.toLowerCase()) === i).map((c) => Object.assign(document.createElement('li'), { textContent: c })))
+      const { sources, others } = creditLines(said)
+      mapillary.hidden = !sources.some((s) => s.href.includes('mapillary.com'))
+      list.replaceChildren(
+        ...sources.map((s) => {
+          const li = document.createElement('li')
+          li.append(Object.assign(document.createElement('a'), { href: s.href, target: '_blank', rel: 'noopener noreferrer', textContent: s.name }), Object.assign(document.createElement('span'), { className: 'licence', textContent: s.licence }))
+          return li
+        }),
+        ...others.map((c) => Object.assign(document.createElement('li'), { textContent: c })),
+      )
     },
   }
 }

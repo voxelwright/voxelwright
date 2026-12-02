@@ -221,6 +221,53 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   gp.dispose()
 }
 
+// ── 3b. Menu buttons (#382): a button a menu takes is not play's until let go; B reaches a menu in a text mode ──
+{
+  const target = new EventTarget()
+  let currentPads = []
+  let mounted = false, textMode = false, menuUp = true
+  const keysFired = [], navs = []
+  let touched = 0
+  const gp = gamepad({
+    target, getGamepads: () => currentPads, reducedMotion: () => false, now: () => 1000,
+    isMounted: () => mounted, isText: () => textMode,
+    key: (code) => keysFired.push(code),
+    nav: (act) => { navs.push(act); return menuUp },
+    touched: () => { touched++ },
+  })
+  const pressA = makePad({ buttons: { 0: true } })
+  currentPads = [pressA.pad]
+  const ev = new Event('gamepadconnected'); Object.defineProperty(ev, 'gamepad', { value: pressA.pad }); target.dispatchEvent(ev)
+  gp.poll(0.016)
+  check(navs.join() === 'accept' && !gp.held('Space') && !keysFired.includes('Space') && touched === 1, `A taken by a menu: neither jumps nor holds Space (navs ${navs.join()}, keys ${keysFired.join() || 'none'}, touched ${touched})`)
+  gp.poll(0.016)
+  check(!gp.held('Space') && navs.length === 1, `still held, A stays the menu's and is asked once (${navs.length})`)
+  menuUp = false
+  currentPads = [makePad().pad]; gp.poll(0.016)
+  currentPads = [makePad({ buttons: { 0: true } }).pad]; gp.poll(0.016)
+  check(gp.held('Space') && keysFired.includes('Space'), `let go and pressed with no menu up, A jumps again (${keysFired.join()})`)
+  // Mounted, B taken by a menu neither boosts nor holds Shift.
+  mounted = true; menuUp = true
+  currentPads = [makePad().pad]; gp.poll(0.016)
+  currentPads = [makePad({ buttons: { 1: true } }).pad]; gp.poll(0.016)
+  check(gp.driveAxes?.boost === 0 && !gp.held('ShiftLeft'), `B taken by a menu while driving: no boost (${gp.driveAxes?.boost})`)
+  // A text mode (the Make bar): B is still asked, so a pad can back out of it.
+  mounted = false; textMode = true; navs.length = 0
+  currentPads = [makePad().pad]; gp.poll(0.016)
+  currentPads = [makePad({ buttons: { 1: true } }).pad]; gp.poll(0.016)
+  check(navs.join() === 'back', `in a text mode B is asked of the menu (${navs.join()})`)
+  // The d-pad and Menu are asked too.
+  textMode = false; navs.length = 0
+  for (const i of [12, 13, 14, 15, 9]) { currentPads = [makePad().pad]; gp.poll(0.016); currentPads = [makePad({ buttons: { [i]: true } }).pad]; gp.poll(0.016) }
+  check(navs.join() === 'up,down,left,right,menu', `d-pad and Menu are asked of the menu (${navs.join()})`)
+  // With no menu up, D-pad left is T (time stops and starts again), held as the key is (#382: the pill said "T to resume" to a pad).
+  menuUp = false; keysFired.length = 0
+  currentPads = [makePad().pad]; gp.poll(0.016)
+  currentPads = [makePad({ buttons: { 14: true } }).pad]; gp.poll(0.016)
+  check(keysFired.includes('KeyT') && gp.held('KeyT'), `D-pad left with no menu up presses and holds T (${keysFired.join() || 'none'}, held ${gp.held('KeyT')})`)
+  gp.dispose()
+}
+
 // ── 4. Dual-motor haptic rumble & safe browser fallbacks ──────────────────────
 {
   const target = new EventTarget()
@@ -322,7 +369,7 @@ if (process.argv.includes('--browser')) {
   if (out) mkdirSync(out, { recursive: true })
   const { city, finish } = await start()
   try {
-    const page = await city('fire=0&people=0&living=finecar', { size: [1280, 720], dpr: 1 })
+    const page = await city('fire=0&people=0&living=finecar&seat=1', { size: [1280, 720], dpr: 1 })
     await page.waitForFunction(() => globalThis.engine?.alive?.things?.length === 1 && globalThis.engine.alive.where(globalThis.engine.alive.things[0]), null, { timeout: 30_000 })
     await still(page)
 

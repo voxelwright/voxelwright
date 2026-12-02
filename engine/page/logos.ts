@@ -2,7 +2,7 @@
 // head office, the mark or the wordmark alone, cut out, with no plate behind it. (A mark in its rounded square is an
 // app's icon, and on a tower it read as one pasted there.) The glyph outlines are the ones Simple Icons publishes
 // (CC0); the marks themselves are their owners' trademarks, shown here only as the sign of a link to the owner's own
-// page on that network.
+// page on that network (GitHub's: to this project's repository there, #305).
 type Pen = OffscreenCanvasRenderingContext2D
 export interface Mark {
   /** What a person would call it. */
@@ -35,6 +35,15 @@ const IN = 'M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-
 const GLITCH = 'M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714Z'
 const GLITCH_FACE = 'M6.857 1.714h13.714v9.429l-3.428 3.428h-3.429l-3 3v-3H6.857z'
 const GLITCH_OUTER = 'M6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0z'
+const OCTOCAT = 'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12'
+/** Its disc is 0.297 lower than Simple Icons' square's middle: drawn that much higher, it is the square's whole height. */
+const OCTOCAT_DROP = 0.297
+/** The cat's face drawn white under the disc: the cat is the disc's cut-out, open at its foot, and the tower would show through it. */
+const octocat = (pen: Pen, ink: string) => {
+  pen.translate(0, -OCTOCAT_DROP)
+  pen.fillStyle = '#ffffff'; pen.beginPath(); pen.arc(12, 12.297, 11.6, 0, 2 * Math.PI); pen.fill()
+  pen.fillStyle = ink; pen.fill(new Path2D(OCTOCAT))
+}
 
 export const MARKS: Record<string, Mark> = {
   // Its mark alone, as halo-lit letters are made: a near-black face with light round its edge, so that it reads on a
@@ -95,6 +104,27 @@ export const MARKS: Record<string, Mark> = {
       square: (w, h) => [(w - h * 0.93) / 2, (h - h * 0.93) / 2, h * 0.93],
       across: [1.714, 6.857, 11.571, 13.286, 16.286, 18, 20.571, 22.286], up: [0, 1.714, 4.714, 9.857, 14.571, 19.714, 24],
       paint: (pen) => { pen.fillStyle = '#9146ff'; pen.fill(new Path2D(GLITCH_OUTER)); pen.fillStyle = '#ffffff'; pen.fill(new Path2D(GLITCH_FACE)); pen.fillStyle = '#9146ff'; pen.fillRect(11.571, 4.714, 1.715, 5.143); pen.fillRect(16.286, 4.714, 1.714, 5.143) },
+    },
+  },
+  // Its mark: the cat in its black disc, the face white under it (`octocat`). As the X, a ring of light round the
+  // disc gives it an edge on the night sky and on a dark tower.
+  github: {
+    name: 'GitHub', wide: 1,
+    draw: (pen, w, h) => {
+      const side = h * 0.9
+      pen.save()
+      pen.translate((w - side) / 2, (h - side) / 2)
+      pen.scale(side / 24, side / 24)
+      pen.fillStyle = '#ffffff'; pen.beginPath(); pen.arc(12, 12, 13.1, 0, 2 * Math.PI); pen.fill()
+      octocat(pen, '#181717')
+      pen.restore()
+    },
+    // (Its stems: its head's sides, its ears' outer edges, its neck's; its ears' tips, their foot, its chin. Its tail is
+    // left out, the disc whole there: thinner than any other part, as pixel art it broke into stripes up to 48 px. Its halo is a pixel round it.)
+    pixels: {
+      square: (w, h) => [(w - h * 0.9) / 2, (h - h * 0.9) / 2, h * 0.9],
+      across: [0, 4.344, 5.684, 9, 15, 18.269, 19.619, 24], up: [0, 4.977, 6.207, 17.303, 24], halo: '#ffffff',
+      paint: (pen) => { octocat(pen, '#181717'); pen.fill(new Path2D('M3 16.6h2l1.5.3 2.4 1.05V21.3H3z')) },
     },
   },
 }

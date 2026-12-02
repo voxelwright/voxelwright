@@ -100,6 +100,7 @@ Some parts are CSS only, with a sheet in `engine/kit/css/` and no script: badge,
 - By default the kit asks for the engine's WebGPU renderer on first `adopt()`. A GPU device takes a moment, so every page starts plain and nothing moves when the voxels arrive. Without WebGPU, the kit's own WebGL2 renderer draws instead. `data-vx-plain` on the root asks for no GPU at all.
 - `use(renderer)` hands the kit another renderer before the first `adopt()`; `use(null)` keeps the page plain.
 - Give the page `overflow-x: clip`. A part's canvas is larger than its box on each side (its `pad`, up to 16 voxels), to hold its shadow and pieces in flight.
+- A part's canvas is at most 8192 px on a side, and on a screen past two device pixels a CSS pixel it holds at most as many pixels as the window has at two. A larger part (a panel that fills a phone's screen at 3x) is drawn at a lower density, never under two (`core/stage.js` `layout`). Each pixel is drawn through four samples of colour and depth, so a 1280 by 2304 px panel cost 100 MB of GPU memory while it was open.
 - Values set from code (`input.checked = true`) are drawn at once with no sound. For any other change a part is drawn from (its text, its children), call `refresh(el)`.
 - At rest nothing runs: no frame loop, no timers. A part is drawn again only when its state changes, and parts off screen wait until they come near.
 
@@ -130,6 +131,8 @@ Every part must meet these, plain and live:
 - Hit targets are at least 11 voxels (44 px) tall.
 - With `prefers-reduced-motion`, nothing travels: builds and breaks become a short change of scale in place, and keyboard-driven changes never animate.
 - At 390 px wide nothing is cut and nothing scrolls sideways. A long Ukrainian label must fit or wrap.
+- A native select fills the box it is given and ends a long choice in an ellipsis; it never widens a grid cell or a phone-wide column, in WebKit either.
+- On a slim page (`data-vx-look="slim"`) tab seats share the tray's width, and each legend sits above the seat's indicator strip, clear of its descenders.
 - Voxel lettering keeps its words in the DOM, selectable and findable like any heading.
 
 ## Building a part

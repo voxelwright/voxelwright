@@ -315,10 +315,16 @@ interface Laid { first: number; count: number; at: Place; ox: number; oy: number
 export interface Options {
   /** Drawn into the world's picture, at one sample a pixel, and tested against the world's depth, not into a picture of its own at four. */
   world?: boolean
+  /** Shadow depth map side in pixels (default 2048; phones pass 1024 to save 12 MB, #255). */
+  mapSize?: number
+  /** Max MSAA scratch texture bytes cached across sizes (default 96 MiB; phones pass 24 MiB, #255). */
+  scratchBytes?: number
+  /** Max cached scratch texture sizes (default 4; phones pass 1, #255). */
+  scratchMax?: number
 }
 
 export async function blocks(device: GPUDevice, format: GPUTextureFormat, options: Options = {}): Promise<Blocks> {
-  const world = options.world ?? false, samples = world ? 1 : 4, MAP = 2048, SLOTS = 64
+  const world = options.world ?? false, samples = world ? 1 : 4, MAP = options.mapSize ?? 2048, SLOTS = 64
   // At most this many texels a cube in the map of depths: 12 in a page, where a cube is 8 or 12 pixels; 6 in the world, where a whole panel is drawn in one lot and seen from further off.
   const DENSE = world ? 6 : 12
   const module = await shader(device, 'blocks', wgsl(world))
@@ -399,13 +405,16 @@ export async function blocks(device: GPUDevice, format: GPUTextureFormat, option
 
   // In a page the picture is drawn at several samples a pixel into a texture of its own, and comes out into `to`
   // as one. A texture is kept for each of the last few sizes asked for: a button and then a dialog and then the
-  // button again make nothing new.
+  // button again make nothing new. Four at most, and no more than SCRATCH bytes with the one asked for (#255): four
+  // samples of colour and of depth are 32 bytes a pixel, and four sizes of a phone's HUD at 3x were 150 MB kept.
   interface Scratch { size: readonly [number, number]; color: GPUTexture | null; depth: GPUTexture }
-  const scratches: Scratch[] = []
+  const scratches: Scratch[] = [], SCRATCH = options.scratchBytes ?? (96 << 20), SCRATCH_MAX = options.scratchMax ?? 4
+  const scratchBytes = (size: readonly [number, number]) => size[0] * size[1] * 4 * samples * (samples > 1 ? 2 : 1)
   const scratchFor = (size: readonly [number, number]): Scratch => {
     const at = scratches.findIndex((s) => s.size[0] === size[0] && s.size[1] === size[1])
     if (at >= 0) { const [found] = scratches.splice(at, 1); scratches.push(found); return found }
-    if (scratches.length === 4) { const old = scratches.shift()!; old.color?.destroy(); old.depth.destroy() }
+    let kept = scratches.reduce((n, s) => n + scratchBytes(s.size), 0)
+    while (scratches.length && (scratches.length >= SCRATCH_MAX || kept + scratchBytes(size) > SCRATCH)) { const old = scratches.shift()!; kept -= scratchBytes(old.size); old.color?.destroy(); old.depth.destroy() }
     const made: Scratch = {
       size: [size[0], size[1]],
       color: samples > 1 ? device.createTexture({ size: [size[0], size[1]], format, sampleCount: samples, usage: GPUTextureUsage.RENDER_ATTACHMENT }) : null,
@@ -548,8 +557,7 @@ export async function blocks(device: GPUDevice, format: GPUTextureFormat, option
     reserve(n) { if (n > room && !laid.length) hold(2 ** Math.ceil(Math.log2(n))) },
     rest,
     bytes() {
-      const px = scratches.reduce((n, s) => n + s.size[0] * s.size[1], 0)
-      return (map ? MAP * MAP * 4 : 0) + room * 60 + px * 4 * samples * (samples > 1 ? 2 : 1)
+      return (map ? MAP * MAP * 4 : 0) + room * 60 + scratches.reduce((n, s) => n + scratchBytes(s.size), 0)
     },
     destroy() {
       rest()

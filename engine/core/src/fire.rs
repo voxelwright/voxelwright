@@ -7,23 +7,28 @@
 //! Fire is part of what the solver holds (bodies.rs): it reads the same standing world and
 //! changes it the same way. Flames and smoke are the page's, drawn where this says cells burn.
 
-use crate::bodies::{Bodies, Body, FIRE, Map};
+use crate::bodies::{Bodies, Body, DUST, FIRE, Map, Tier};
 use crate::city;
 use crate::hash::hash3;
 use crate::kinds::{EARTH, GRASS, ROCK, WOOD, burns, grey, kind, material};
 use crate::scratch::Run;
 use crate::tree::Kind;
 use crate::water::Water;
+use std::collections::VecDeque;
 
 /// One turn of the fire, seconds.
 pub const TICK: f32 = 0.1;
 /// The most burning cells told to the page each turn: enough flames to see, whatever the fire's size.
 const SHOWN: usize = 260;
 /// The most cells alight at once: past this nothing new catches until some have burnt out.
-const MOST: usize = 60_000;
+pub(crate) const MOST: usize = 60_000;
 /// Maximum burning cells tracked on a single dynamic body, and across all dynamic bodies.
 const MAX_DYNAMIC_PER_BODY: usize = 2_048;
 const MAX_DYNAMIC_TOTAL: usize = 8_192;
+/// The fewest turns between two in which cells burn out of one body (a second): each such turn carves the body or
+/// weighs it again, and tells it to every page as born again with all its faces, which a shared world keeps in its
+/// file. A cell whose fuel is spent before then burns on at its last turn (#332).
+const BURNOUT_TURNS: u32 = 10;
 
 /// World-space position where water, sea, or rain extinguished a flame (for steam emission).
 pub type SteamPuff = [f32; 3];
@@ -134,6 +139,11 @@ fn q_back(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 pub struct Fire {
     /// The cells alight, and how many turns each has left.
     pub(crate) alight: Map<[i32; 3], u16>,
+    /// FIFO ignition queue `(cell, gen)` for O(1) amortised eviction of the oldest burning cell at the phone fire cap (#255).
+    order: VecDeque<([i32; 3], u64)>,
+    /// Live ignition generation per cell so a re-lit cell's stale queue entry cannot evict its fresh flame (#255).
+    order_gen: Map<[i32; 3], u64>,
+    order_seq: u64,
     /// Burning cells on dynamic bodies.
     pub dynamic: Vec<BodyFire>,
     /// World positions of currently burning dynamic-body voxels, emitted into `FIRE` output.
@@ -142,7 +152,16 @@ pub struct Fire {
     dynamic_owed: f32,
     turn: u32,
     dynamic_turn: u32,
+    /// The last `FIRE` told named somewhere burning: when nothing does any more, that is told once (#332).
+    told_some: bool,
+    /// The turn in which cells last burnt out of each body alight (`BURNOUT_TURNS`).
+    burnt_at: Map<u32, u32>,
     rain_step: u32,
+    /// Cells of the world burning bodies came to rest in, to be set alight on the next turn (their cells are there).
+    pub(crate) settled: Vec<[i32; 3]>,
+    /// The fire of the one body `rest` is laying down, kept apart from every other body's until its own cells are
+    /// laid (`keep_burning_at_rest`, `carry_settled_fire`, `fire_laid`): shared, the rubble of one moved another's (#334).
+    pub(crate) laying: Vec<[i32; 3]>,
     /// Cells burnt away since what they held was last asked about, and where the last of them was.
     burnt: usize,
     last: [i32; 3],
@@ -150,6 +169,11 @@ pub struct Fire {
 }
 
 impl Fire {
+    /// Everything alight: cells of the world, cells of moving bodies, and those of bodies just come to rest.
+    pub fn burning(&self) -> usize {
+        self.alight.len() + self.dynamic_cell_count() + self.settled.len() + self.laying.len()
+    }
+
     /// Total number of currently burning dynamic-body cells across all bodies.
     pub fn dynamic_cell_count(&self) -> usize {
         self.dynamic.iter().map(|b| b.cells.len()).sum()
@@ -163,6 +187,20 @@ impl Fire {
     /// Remove all burning state for a body that broke, settled, or despawned.
     pub fn remove_body(&mut self, body_id: u32) {
         self.dynamic.retain(|b| b.body_id != body_id);
+    }
+
+    /// Takes a body's burning cells (each with the turns of fuel it has left), leaving it unlit.
+    pub fn take_body(&mut self, body_id: u32) -> Option<Vec<([usize; 3], u8)>> {
+        let at = self.dynamic.iter().position(|b| b.body_id == body_id)?;
+        Some(self.dynamic.swap_remove(at).cells)
+    }
+
+    /// Sets a body's burning cells to `cells` (as `take_body` took them, moved to where they now are in it).
+    pub fn put_body(&mut self, body_id: u32, cells: Vec<([usize; 3], u8)>) {
+        self.dynamic.retain(|b| b.body_id != body_id);
+        if !cells.is_empty() {
+            self.dynamic.push(BodyFire { body_id, cells });
+        }
     }
 
     /// Ignites one local voxel on a dynamic body if its material can burn and it is not already alight.
@@ -213,8 +251,38 @@ impl Fire {
         }
         for c in quenched {
             self.alight.remove(&c);
+            self.order_gen.remove(&c);
         }
+        self.compact_order();
         steam
+    }
+
+    /// Evicts the oldest live burning cell in O(1) amortised time (#255).
+    pub(crate) fn evict_oldest(&mut self) -> bool {
+        while let Some((c, seq)) = self.order.pop_front() {
+            if self.order_gen.get(&c).copied() == Some(seq) && self.alight.remove(&c).is_some() {
+                self.order_gen.remove(&c);
+                return true;
+            }
+        }
+        if let Some(&c) = self.alight.keys().next() {
+            self.alight.remove(&c);
+            self.order_gen.remove(&c);
+            return true;
+        }
+        false
+    }
+
+    /// Prunes stale entries from `order` when it grows well past the live `alight` count.
+    pub(crate) fn compact_order(&mut self) {
+        if self.alight.is_empty() {
+            self.order.clear();
+            self.order_gen.clear();
+        } else if self.order.len() > self.alight.len().saturating_mul(2) + 256 {
+            let alight = &self.alight;
+            let gens = &self.order_gen;
+            self.order.retain(|(c, seq)| alight.contains_key(c) && gens.get(c).copied() == Some(*seq));
+        }
     }
 
     /// Steps burning dynamic bodies by `dt` seconds:
@@ -233,6 +301,9 @@ impl Fire {
         rain_intensity: f32,
     ) -> DynamicFireReport {
         let mut report = DynamicFireReport::default();
+        if !dt.is_finite() || dt <= 0.0 {
+            return report;
+        }
         if bodies.is_empty() {
             self.dynamic.clear();
             self.dynamic_flames.clear();
@@ -242,6 +313,10 @@ impl Fire {
 
         // Prune fire records for bodies that are no longer present.
         self.dynamic.retain(|bf| bodies.iter().any(|b| b.id == bf.body_id));
+        if !self.burnt_at.is_empty() {
+            let dynamic = &self.dynamic;
+            self.burnt_at.retain(|id, _| dynamic.iter().any(|bf| bf.body_id == *id));
+        }
 
         // Immediately quench any dynamic flame cells that entered water or sea on this frame.
         for bf in &mut self.dynamic {
@@ -291,6 +366,9 @@ impl Fire {
 
                 // Local-space direction corresponding to world +Y, so flames climb upward on tilted bodies.
                 let local_up = q_back(view.rot, [0.0, 1.0, 0.0]);
+                // Whether cells may burn out of it this turn: at most once a second (`BURNOUT_TURNS`).
+                let due = self.burnt_at.get(&body_id).is_none_or(|&t| turn.wrapping_sub(t) >= BURNOUT_TURNS);
+                let mut burnt = false;
                 let existing = std::mem::take(&mut self.dynamic[body_idx].cells);
                 let mut active: Map<[usize; 3], ()> = Map::default();
                 for &(c, _) in &existing {
@@ -400,10 +478,13 @@ impl Fire {
                         }
                     }
 
-                    // Consume fuel tick or burn out / char.
+                    // Consume fuel tick or burn out / char, on its body's burnout turn: till then it burns on.
                     if left > 1 {
                         next_cells.push((cell, left - 1));
+                    } else if !due {
+                        next_cells.push((cell, 1));
                     } else {
+                        burnt = true;
                         let replacement = match mat {
                             GRASS => kind(EARTH, grey(3)),
                             WOOD if hash3(cell[0] as i32, cell[1] as i32, cell[2] as i32, body_id.wrapping_mul(37).wrapping_add(33)) % 5 < 2 => {
@@ -415,6 +496,9 @@ impl Fire {
                     }
                 }
 
+                if burnt {
+                    self.burnt_at.insert(body_id, turn);
+                }
                 next_cells.extend(newly_lit);
                 if next_cells.is_empty() {
                     self.dynamic.swap_remove(body_idx);
@@ -545,12 +629,17 @@ impl Bodies {
         caught
     }
 
+    /// Maximum live static burning cells for this core (single owner: `BUDGET.maxFires` via `world_budget`, #255).
+    pub(crate) fn fire_cap(&self) -> usize {
+        self.max_fires
+    }
+
     /// Sets one cell alight if it is there, can burn and is not burning. `late` is how many turns longer it lasts than its material says.
     fn light(&mut self, c: [i32; 3], late: u16) -> bool {
-        if self.fire.alight.len() >= MOST || self.fire.alight.contains_key(&c) || !self.ground.fuel(c[0], c[1], c[2]) {
+        if self.fire.alight.contains_key(&c) || !self.ground.fuel(c[0], c[1], c[2]) {
             return false;
         }
-        // Nothing burns under the sea: its weed is leaves, and leaves burn.
+        // Nothing burns under the sea: its weed is leaves, and leaves burn. Checked before cap eviction (#255).
         if c[1] <= city::SEA && city::ground(c[0], c[2]) < city::SEA {
             return false;
         }
@@ -558,9 +647,23 @@ impl Bodies {
         if lasts == 0 {
             return false;
         }
+        let fire_cap = self.fire_cap();
+        if self.fire.alight.len() >= fire_cap {
+            if self.tier == Tier::Phone {
+                if !self.fire.evict_oldest() {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
         // No two cells burn for quite the same time.
         let own = (hash3(c[0], c[1], c[2], 32) % (lasts as u32 / 2 + 1)) as u16;
+        self.fire.order_seq = self.fire.order_seq.wrapping_add(1);
+        let seq = self.fire.order_seq;
         self.fire.alight.insert(c, lasts + own + late);
+        self.fire.order_gen.insert(c, seq);
+        self.fire.order.push_back((c, seq));
         true
     }
 
@@ -569,10 +672,87 @@ impl Bodies {
         cells.iter().map(|&c| self.light(c, 0) as usize).sum()
     }
 
+    /// A body alight that comes to rest keeps burning (#334): each of its burning cells is the world's cell it now lies
+    /// in, set alight once `rest` has put its cells there (on the next `burn`). The hook `rest` calls first, while the
+    /// body still holds its fire (not for one passing, which leaves nothing); it reckons where the body lies as `rest`
+    /// will, squared to the world's cells. They wait in `laying`, this body's alone, until `fire_laid`.
+    /// `rest` and `pour` lay a body down by asking of each of the world's cells which of its cells that cell's middle
+    /// is in: the same is asked here of the world's cells round each burning cell, so that its fire is where it is
+    /// laid (askew, that may be the cell beside its middle, or two cells, or none). Rubble poured is moved on in `heap`
+    /// (`carry_settled_fire`).
+    pub(crate) fn keep_burning_at_rest(&mut self, body: &Body) {
+        let Some(cells) = self.fire.take_body(body.id) else { return };
+        let (rot, square) = crate::bodies::squared(body.rot);
+        let mut pos = body.pos;
+        if square {
+            let lever = q_turn(rot, body.com);
+            pos = std::array::from_fn(|a| pos[a] + (pos[a] - lever[a]).round() - (pos[a] - lever[a]));
+        }
+        let back = [-rot[0], -rot[1], -rot[2], rot[3]];
+        for (c, _) in cells {
+            let at = q_turn(rot, std::array::from_fn(|a| c[a] as f32 + 0.5 - body.com[a]));
+            let near = self.origin.cell(std::array::from_fn(|a| pos[a] + at[a]));
+            let mut laid = false;
+            for d in 0..27 {
+                let n = [near[0] + d % 3 - 1, near[1] + d / 3 % 3 - 1, near[2] + d / 9 - 1];
+                let m = self.origin.middle(n);
+                let q = q_turn(back, std::array::from_fn(|a| m[a] - pos[a]));
+                if (0..3).all(|a| (q[a] + body.com[a]).floor() as i32 == c[a] as i32) {
+                    self.fire.laying.push(n);
+                    laid = true;
+                }
+            }
+            if !laid {
+                self.fire.laying.push(near);
+            }
+        }
+    }
+
+    /// `heap` laid the cells of the body `rest` is laying down where they landed (`landed`: from, to): its fire
+    /// (`laying`, this body's alone) is lit where each burning cell landed, and none where one was let go of (#334).
+    /// Another body's fire is not moved by its rubble: theirs is already in `settled`.
+    pub(crate) fn carry_settled_fire(&mut self, landed: &[([i32; 3], [i32; 3])]) {
+        if self.fire.laying.is_empty() {
+            return;
+        }
+        let to: Map<[i32; 3], [i32; 3]> = landed.iter().copied().collect();
+        self.fire.laying.retain_mut(|c| match to.get(c) {
+            Some(&t) => {
+                *c = t;
+                true
+            }
+            None => false,
+        });
+    }
+
+    /// `rest` has laid the body's cells: its fire is lit on the next turn, where they are. Laid as rows (`runs`), a
+    /// burning cell where the world was solid already was not laid, and is not lit (#334).
+    pub(crate) fn fire_laid(&mut self, runs: Option<&[Run]>) {
+        let mut laying = std::mem::take(&mut self.fire.laying);
+        if let Some(runs) = runs {
+            laying.retain(|c| runs.iter().any(|r| r.y == c[1] && r.z == c[2] && r.x0 <= c[0] && c[0] < r.x1));
+        }
+        self.fire.settled.append(&mut laying);
+    }
+
     /// Moves the fire on by `dt` seconds, in whole turns. Tells the page where it burns.
     pub(crate) fn burn(&mut self, dt: f32) {
+        if !self.fire.settled.is_empty() {
+            for c in std::mem::take(&mut self.fire.settled) {
+                self.light(c, 0);
+            }
+        }
+        // A step of no time, or not a number, moves no fire on (#334).
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
         if self.fire.alight.is_empty() && self.fire.dynamic_flames.is_empty() {
             self.fire.owed = 0.0;
+            // Out (burnt out, put out, carved off, gone): told once, so whoever keeps the last flames told (`world.mjs`
+            // `fireSeen`, lit again on a swap of the core) lets them go.
+            if std::mem::take(&mut self.fire.told_some) {
+                self.record(FIRE, &[0]);
+            }
             return;
         }
         if !self.fire.alight.is_empty() {
@@ -581,36 +761,54 @@ impl Bodies {
             while self.fire.owed >= TICK {
                 self.fire.owed -= TICK;
                 self.fire.turn += 1;
-                if self.water.wet() > 0 {
-                    let _ = self.fire.extinguish_in_water(&self.water, None, 0.0);
+                // Water, the sea and rain put it out a turn at a time, whatever the frame rate (#334).
+                if self.sea_level.is_some() || self.water.wet() > 0 || self.rain_intensity > 0.0 {
+                    let steam = self.fire.extinguish_in_water(&self.water, self.sea_level, self.rain_intensity);
+                    let steam_kind = kind(crate::kinds::WATER, crate::kinds::WHITE) as u32;
+                    for p in steam {
+                        self.record(DUST, &[p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), steam_kind, 3]);
+                    }
                 }
                 let turn = self.fire.turn;
+                let cap = self.fire_cap();
                 let cells: Vec<([i32; 3], u16)> = self.fire.alight.iter().map(|(c, left)| (*c, *left)).collect();
                 let mut gone: Vec<Run> = Vec::new();
                 for (c, left) in cells {
+                    if !self.fire.alight.contains_key(&c) {
+                        continue;
+                    }
                     if !self.ground.solid(c[0], c[1], c[2]) {
                         // Blasted away, or come loose and fallen: its fire is out.
                         self.fire.alight.remove(&c);
+                        self.fire.order_gen.remove(&c);
                         continue;
                     }
-                    // It may set each neighbour alight: the one above twice as readily, and now and then one two above.
-                    for (i, d) in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0], [0, 1, 0], [0, 2, 0]].into_iter().enumerate() {
-                        let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
-                        // Most neighbours are air or will not burn: that is asked first, and quickly.
-                        if !self.ground.fuel(n[0], n[1], n[2]) || self.fire.alight.contains_key(&n) {
-                            continue;
-                        }
-                        let (_, catches) = burns(self.ground.fuel_stuff(n[0], n[1], n[2]));
-                        let chance = match i { 5 => catches as u32 * 2, 6 => catches as u32 / 2, 4 => catches as u32 / 2, _ => catches as u32 };
-                        if chance > 0 && hash3(n[0], n[1], n[2], turn.wrapping_mul(7).wrapping_add(i as u32)) % 256 < chance {
-                            self.light(n, 0);
+                    // It may set each neighbour alight (unless already at the tier cap: spread never evicts existing embers).
+                    if self.fire.alight.len() < cap {
+                        for (i, d) in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0], [0, 1, 0], [0, 2, 0]].into_iter().enumerate() {
+                            if self.fire.alight.len() >= cap {
+                                break;
+                            }
+                            let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
+                            // Most neighbours are air or will not burn: that is asked first, and quickly.
+                            if !self.ground.fuel(n[0], n[1], n[2]) || self.fire.alight.contains_key(&n) {
+                                continue;
+                            }
+                            let (_, catches) = burns(self.ground.fuel_stuff(n[0], n[1], n[2]));
+                            let chance = match i { 5 => catches as u32 * 2, 6 => catches as u32 / 2, 4 => catches as u32 / 2, _ => catches as u32 };
+                            if chance > 0 && hash3(n[0], n[1], n[2], turn.wrapping_mul(7).wrapping_add(i as u32)) % 256 < chance {
+                                self.light(n, 0);
+                            }
                         }
                     }
                     if left > 1 {
-                        self.fire.alight.insert(c, left - 1);
+                        if let Some(rem) = self.fire.alight.get_mut(&c) {
+                            *rem = left - 1;
+                        }
                         continue;
                     }
                     self.fire.alight.remove(&c);
+                    self.fire.order_gen.remove(&c);
                     // Burnt out: leaves and roofing are gone, grass is bare earth, wood is gone or (two times in five) char that still stands.
                     let now = match self.ground.fuel_stuff(c[0], c[1], c[2]) {
                         GRASS => kind(EARTH, grey(3)),
@@ -624,6 +822,7 @@ impl Bodies {
                     }
                 }
                 self.change(gone);
+                self.fire.compact_order();
             }
             // What the fire ate may have held something up: asked once a second, where it last ate.
             if self.fire.burnt > 40 && self.fire.since > 1.0 {
@@ -633,7 +832,12 @@ impl Bodies {
                 self.release(at, 0);
             }
         }
-        // Where it burns: static cells plus dynamic body flames, a different subset each turn.
+        self.tell_fire();
+    }
+
+    /// Emits the current static + dynamic flame positions as a `FIRE` record without stepping fire clocks.
+    /// Emits `FIRE [0]` when `n == 0` so callers (such as `world.mjs` core swap) clear stale flames on burnout.
+    pub(crate) fn tell_fire(&mut self) {
         let n_static = self.fire.alight.len();
         let n_dyn = self.fire.dynamic_flames.len();
         let n = n_static + n_dyn;
@@ -651,6 +855,7 @@ impl Bodies {
                 words.extend(p.iter().map(|&v| v.to_bits()));
             }
         }
+        self.fire.told_some = n > 0;
         self.record(FIRE, &words);
     }
 }
@@ -911,5 +1116,198 @@ mod tests {
         assert!(fire.dynamic.is_empty(), "heavy rain should extinguish open dynamic fire");
         assert_eq!(static_steam, 40, "all 40 rained-out static cells should emit steam puffs");
         assert!(dyn_steam >= 4, "rained-out dynamic cells should emit steam puffs (got {dyn_steam})");
+    }
+
+    #[test]
+    fn phone_fire_cap_holds_under_spread() {
+        use super::*;
+        use crate::Edit;
+        use crate::bodies::Bodies;
+        use crate::kinds::{OWN, WOOD};
+
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+        let y0 = city::ground(12, 12).max(city::SEA) + 10;
+        // Build a dense flammable wood block well above sea/ground (24x4x24 = 2,304 cells > phone 1,200 cap).
+        let wood = kind(WOOD, OWN);
+        let mut runs = Vec::new();
+        for y in y0..y0 + 4 {
+            for z in 0..24 {
+                runs.push(Run { x0: 0, x1: 24, y, z, kind: wood });
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        // Ignite more than the cap and tick spread 25 times: count must never exceed 1,200.
+        bodies.ignite([12, y0 + 2, 12], 18, false);
+        assert_eq!(bodies.fire.alight.len(), 1_200, "initial ignite should saturate at phone cap");
+        for _ in 0..25 {
+            bodies.burn(TICK);
+            assert!(bodies.fire.alight.len() <= 1_200, "spread exceeded phone cap: {}", bodies.fire.alight.len());
+        }
+        assert!(!bodies.fire.alight.is_empty(), "fire should remain visibly alight under phone cap");
+    }
+
+    #[test]
+    fn phone_ignite_at_cap_is_o1_and_undersea_preserves_embers() {
+        use super::*;
+        use crate::Edit;
+        use crate::bodies::{Bodies, Tier};
+        use crate::kinds::{LEAVES, OWN, WOOD};
+
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 16, 48, 1_200);
+        let y0 = city::ground(12, 12).max(city::SEA) + 10;
+        let wood = kind(WOOD, OWN);
+        let mut runs = Vec::new();
+        for y in y0..y0 + 24 {
+            for z in 0..48 {
+                runs.push(Run { x0: 0, x1: 48, y, z, kind: wood });
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let t0 = std::time::Instant::now();
+        bodies.ignite([24, y0 + 12, 24], 18, false);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("S2 fixed phone ignite r18: {ms:.2} ms, alight={}", bodies.fire.alight.len());
+        assert_eq!(bodies.fire.alight.len(), 1_200);
+        // Previously took ~72-180 ms due to O(n) min_by_key scan per cell; O(1) ring/queue stays well under 30 ms.
+        assert!(ms < 30.0, "phone ignite r18 should be O(1) amortised, took {ms:.2} ms");
+
+        // N3: attempting to light flammable seaweed under the sea while at cap must return false without losing an ember.
+        let mut sea_spot = None;
+        'find_sea: for z in (-17_000..-12_000).step_by(230) {
+            for x in (-66_400..-63_000).step_by(230) {
+                if city::ground(x, z) < city::SEA - 4 {
+                    sea_spot = Some([x, city::SEA - 2, z]);
+                    break 'find_sea;
+                }
+            }
+        }
+        let sea = sea_spot.expect("city has a spot under sea level");
+        bodies.ground.push(Edit::Runs(vec![Run { x0: sea[0], x1: sea[0] + 1, y: sea[1], z: sea[2], kind: kind(LEAVES, OWN) }]), false, None);
+        let before = bodies.fire.alight.len();
+        assert!(!bodies.light(sea, 0), "under-sea cell must not ignite");
+        assert_eq!(bodies.fire.alight.len(), before, "failed under-sea light must not evict an existing ember");
+    }
+
+    #[test]
+    fn relit_cell_is_not_evicted_before_older_embers() {
+        use super::*;
+        use crate::Edit;
+        use crate::bodies::{Bodies, Tier};
+        use crate::kinds::{OWN, WOOD};
+
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 16, 48, 3);
+        let y0 = city::ground(12, 12).max(city::SEA) + 10;
+        let wood = kind(WOOD, OWN);
+        bodies.ground.push(
+            Edit::Runs(vec![Run { x0: 10, x1: 20, y: y0, z: 12, kind: wood }]),
+            false,
+            None,
+        );
+        let a = [10, y0, 12];
+        let b = [11, y0, 12];
+        let c = [12, y0, 12];
+        let d = [13, y0, 12];
+        assert!(bodies.light(a, 0));
+        assert!(bodies.light(b, 0));
+        // Quench `a` (leaving its stale generation-1 entry at the front of `order`), then light `c` and re-light `a`.
+        bodies.fire.alight.remove(&a);
+        bodies.fire.order_gen.remove(&a);
+        assert!(bodies.light(c, 0));
+        assert!(bodies.light(a, 0));
+        assert_eq!(bodies.fire.alight.len(), 3);
+        // Lighting `d` at cap=3 must evict `b` (oldest live ember), NOT the freshly re-lit `a`.
+        assert!(bodies.light(d, 0));
+        assert!(bodies.fire.alight.contains_key(&a), "freshly re-lit cell `a` must not be evicted by its stale queue entry");
+        assert!(!bodies.fire.alight.contains_key(&b), "oldest live ember `b` should be evicted first");
+        assert!(bodies.fire.alight.contains_key(&c));
+        assert!(bodies.fire.alight.contains_key(&d));
+    }
+
+    /// The turn that puts the last fire in the standing world out tells `FIRE [0]`, so `world.mjs` clears `fireSeen`
+    /// while other bodies keep the world awake and burnt-out cells do not light again across a workshop core swap.
+    /// `burn` has always told this; flames on a moving body are `a_body_burning_out_in_the_air_tells_the_fire_is_out`.
+    #[test]
+    fn burn_out_emits_empty_fire_record_for_swap_clear() {
+        use crate::Edit;
+        use crate::bodies::{Bodies, FIRE};
+        use crate::kinds::{LEAVES, OWN, kind};
+        use crate::scratch::Run;
+
+        let mut bodies = Bodies::new();
+        let (x, z) = (700, 4070);
+        let y0 = city::ground(x, z) + 10;
+        bodies.ground.push(
+            Edit::Runs(vec![Run { x0: x, x1: x + 1, y: y0, z, kind: kind(LEAVES, OWN) }]),
+            false,
+            None,
+        );
+        // Keep an unrelated awake body so the world is not idle when the fire burns out.
+        bodies.spawn(vec![kind(crate::kinds::WOOD, OWN); 8], [2, 2, 2], [x + 30, y0 + 20, z], false);
+        assert!(bodies.light([x, y0, z], 0), "single leaf cell ignites");
+        // Set remaining turns to 1 so the very next 0.1 s burn turn extinguishes it.
+        bodies.fire.alight.insert([x, y0, z], 1);
+        bodies.out.clear();
+        bodies.advance(0.1);
+        assert!(bodies.fire.alight.is_empty(), "single 1-turn leaf must burn out after 0.1 s");
+
+        let mut saw_empty_fire = false;
+        let mut i = 0;
+        while i + 2 <= bodies.out.len() {
+            let (tag, n) = (bodies.out[i], bodies.out[i + 1] as usize);
+            if tag == FIRE && n == 1 && bodies.out[i + 2] == 0 {
+                saw_empty_fire = true;
+                break;
+            }
+            i += 2 + n;
+        }
+        assert!(
+            saw_empty_fire,
+            "the turn that extinguishes the last flame must emit FIRE [0] so world.mjs clears fireSeen"
+        );
+    }
+
+    /// #334: flames on a moving body that go out with nothing alight in the standing world still tell `FIRE [0]` on
+    /// that call. `burn` says nothing once both are empty, so without `advance`'s own check the page and `world.mjs`
+    /// kept the last flames of a body that burnt out in the air.
+    #[test]
+    fn a_body_burning_out_in_the_air_tells_the_fire_is_out() {
+        use crate::bodies::{Bodies, FIRE};
+        use crate::kinds::{OWN, WOOD, kind};
+
+        let mut bodies = Bodies::new();
+        let (x, z) = (700, 4070);
+        let y0 = city::ground(x, z) + 200;
+        // One wood cell high in the air, and something else awake so the world is not idle.
+        let id = bodies.spawn(vec![kind(WOOD, OWN)], [1, 1, 1], [x, y0, z], false);
+        bodies.spawn(vec![kind(WOOD, OWN); 8], [2, 2, 2], [x + 30, y0, z], false);
+        assert!(bodies.fire.ignite_body(id, [0, 0, 0], kind(WOOD, OWN)));
+        bodies.fire.dynamic[0].cells[0].1 = 1;
+        let empty_fire = |out: &[u32]| {
+            let mut i = 0;
+            while i + 2 <= out.len() {
+                let (tag, n) = (out[i], out[i + 1] as usize);
+                if tag == FIRE && n == 1 && out[i + 2] == 0 {
+                    return true;
+                }
+                i += 2 + n;
+            }
+            false
+        };
+        let mut lit = false;
+        for _ in 0..60 {
+            let was = !bodies.fire.dynamic_flames.is_empty() || !bodies.fire.dynamic.is_empty();
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            assert!(bodies.fire.alight.is_empty(), "nothing in the standing world caught");
+            lit |= !bodies.fire.dynamic_flames.is_empty();
+            if was && lit && bodies.fire.dynamic_flames.is_empty() && bodies.fire.dynamic.is_empty() {
+                assert!(empty_fire(&bodies.out), "the call the last flame on a body went out told no FIRE [0]");
+                return;
+            }
+        }
+        panic!("the body's flame never went out (lit {lit})");
     }
 }

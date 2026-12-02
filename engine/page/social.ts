@@ -726,6 +726,21 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   max-width: calc(100vw - 24px);
   transition: opacity 0.18s ease-out;
 }
+@media (pointer: coarse) and (orientation: landscape) {
+  .vw-social-prompt {
+    padding: 4px 6px 4px 9px;
+    gap: 4px;
+  }
+  .vw-social-who {
+    padding-right: 5px;
+    margin-right: 1px;
+    font-size: 11.5px;
+  }
+  .vw-social-btn {
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+}
 .vw-social-prompt[data-witness="true"] {
   border-color: rgba(255, 170, 48, 0.72);
 }
@@ -793,22 +808,33 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
 
 @media (pointer: coarse) {
   .vw-social-prompt {
-    bottom: auto;
-    top: max(66px, calc(env(safe-area-inset-top, 0px) + 58px));
-    padding: 4px 6px 4px 10px;
-    gap: 5px;
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 72px);
+    left: calc(50% - 14px);
+    padding: 3px 6px 3px 9px;
+    gap: 4px;
   }
   .vw-social-btn {
     min-height: 44px;
-    padding: 0 12px;
-    font-size: 13px;
+    padding: 0 10px;
+    font-size: 12.5px;
   }
   .vw-social-kbd {
     display: none;
   }
   .vw-social-bark {
-    bottom: auto;
-    top: max(122px, calc(env(safe-area-inset-top, 0px) + 114px));
+    top: auto;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 128px);
+  }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  .vw-social-prompt {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+    left: 50%;
+    max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 290px);
+  }
+  .vw-social-bark {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 68px);
   }
 }
 
@@ -870,12 +896,14 @@ export function createSocial(opts: SocialOptions): SocialController {
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let pollInFlight: Promise<CityStatus | null> | null = null
   let seedCounter = 0
+  let actSeq = 0
 
   // ── Mount minimal auto-hiding DOM overlay ──
   const root: HTMLElement | null = opts.mount ?? opts.hud?.panel('social') ?? null
   const doc = root?.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
   if (doc && root) ensureStyle(doc)
 
+  let lastObsAt: [number, number, number] | null = null
   let statusEl: HTMLElement | null = null
   let heatBadge: HTMLElement | null = null
   let witnessBadge: HTMLElement | null = null
@@ -991,6 +1019,12 @@ export function createSocial(opts: SocialOptions): SocialController {
   const isDisabled = (): boolean => {
     if (destroyed) return true
     if (opts.disabled?.()) return true
+    if (typeof globalThis !== 'undefined') {
+      const eng = (globalThis as { engine?: { interiors?: { active?: boolean }; me?: { on?: boolean; aloft?: boolean }; billows?: { stats?: { activeBlasts?: number } } } }).engine
+      if (eng?.interiors?.active) return true
+      if (eng?.me && (!eng.me.on || eng.me.aloft)) return true
+      if ((eng?.billows?.stats?.activeBlasts ?? 0) > 0) return true
+    }
     if (typeof document !== 'undefined') {
       const ae = document.activeElement
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || (ae as HTMLElement).isContentEditable)) {
@@ -1014,6 +1048,7 @@ export function createSocial(opts: SocialOptions): SocialController {
 
   const applyAvoidance = (): void => {
     if (!promptEl || promptEl.hidden) return
+    promptEl.style.visibility = ''
     promptEl.style.setProperty('--soc-dx', '0px')
     promptEl.style.setProperty('--soc-dy', '0px')
     const r = promptEl.getBoundingClientRect?.()
@@ -1027,21 +1062,85 @@ export function createSocial(opts: SocialOptions): SocialController {
       lift = box.bottom - b.top + 8
     }
     if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift}px`) }
-    const bodies = opts.avoidBoxes?.()
-    if (!bodies?.length) return
-    if (!bodies.some((b) => rectsMeet(box, b, 8))) return
+    const bodyBoxes: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
+    const blockers: HudBox[] = [...bodyBoxes]
+    const blockerSelectors = [
+      '#aim',
+      '#minimap',
+      '#where',
+      '#ask-row',
+      '#realm .act :is(.use, .up, .down, .walks, .toolkey)',
+      '#realm .held',
+      '[data-panel="summon"] button',
+      '[data-panel="phone-trigger"]',
+      '[data-panel="radio-trigger"]',
+      '#realm .time-stop-pill',
+    ]
+    for (const sel of blockerSelectors) {
+      const found: Element[] = typeof doc?.querySelectorAll === 'function'
+        ? [...doc.querySelectorAll(sel)]
+        : (doc?.querySelector?.(sel) ? [doc.querySelector(sel)!] : [])
+      for (const node of found) {
+        const el = node as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
+        if (!el || el.hidden || el.closest?.('[hidden]')) continue
+        if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
+        const b = el.getBoundingClientRect?.()
+        if (b && b.width > 1 && b.height > 1) blockers.push({ left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+      }
+    }
+    if (!blockers.length) return
+    const hitting = blockers.filter((b) => rectsMeet(box, b, 8))
+    if (!hitting.length) return
 
     const vw = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
     const vh = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
-    const rightBody = Math.max(...bodies.map((b) => b.right))
-    const leftBody = Math.min(...bodies.map((b) => b.left))
-    const topBody = Math.min(...bodies.map((b) => b.top))
+    const rightHit = Math.max(...hitting.map((b) => b.right))
+    const leftHit = Math.min(...hitting.map((b) => b.left))
+    const topHit = Math.min(...hitting.map((b) => b.top))
+    const bottomHit = Math.max(...hitting.map((b) => b.bottom))
 
-    // Try shifting right of body, left of body, or above body within viewport bounds.
+    const lowBlockers = blockers.filter((b) => b.bottom > vh * 0.55)
+    const highRowDy = lowBlockers.length
+      ? Math.floor(Math.min(...lowBlockers.map((b) => b.top)) - 14 - box.bottom)
+      : 0
+    const leftLow = blockers.filter((b) => b.bottom > vh * 0.55 && b.right < vw * 0.45)
+    const leftLowRight = leftLow.length ? Math.max(...leftLow.map((b) => b.right)) : 0
+    const leftLiftDy = leftLow.length ? Math.floor(Math.min(...leftLow.map((b) => b.top)) - 14 - box.bottom) : 0
+    const rightLow = blockers.filter((b) => b.bottom > vh * 0.55 && b.left > vw * 0.55)
+    const rightLowLeft = rightLow.length ? Math.min(...rightLow.map((b) => b.left)) : 0
+    const rightLiftDy = rightLow.length ? Math.floor(Math.min(...rightLow.map((b) => b.top)) - 14 - box.bottom) : 0
+    const aimRect = (doc?.querySelector?.('#aim') as HTMLElement | null | undefined)?.getBoundingClientRect?.()
+    const aimTop = aimRect && aimRect.width > 0 ? aimRect.top : 0
+    const topBlockers = blockers.filter((b) => b.bottom < vh * 0.45)
+    const topChromeBottom = topBlockers.length ? Math.max(...topBlockers.map((b) => b.bottom)) : 0
+
+    // Try shifting in the bottom lane clear of the player and bottom corner buttons first, then beside/above/below (portrait clear lanes above body & aim), then fallback strictly off bodyBoxes.
+    const portraitShifts: [number, number][] = vh > vw
+      ? [
+          [0, Math.ceil(bottomHit + 8 - box.top)],
+          [Math.round(14 - box.left), Math.ceil(bottomHit + 8 - box.top)],
+          [Math.round(14 - box.left), Math.round(vh * 0.84 - box.top)],
+          [0, Math.round(Math.max(topChromeBottom + 14, vh * 0.22) - box.top)],
+        ]
+      : []
     const shifts: [number, number][] = [
-      [Math.ceil(rightBody + 14 - box.left), 0],
-      [Math.floor(leftBody - 14 - box.right), 0],
-      [0, Math.floor(topBody - 14 - box.bottom)],
+      ...portraitShifts,
+      [Math.ceil(rightHit + 22 - box.left), 0],
+      [Math.floor(leftHit - 22 - box.right), 0],
+      [Math.ceil(rightHit + 12 - box.left), 0],
+      [Math.floor(leftHit - 12 - box.right), 0],
+      ...(leftLowRight > 0 ? [[Math.ceil(leftLowRight + 8 - box.left), 0] as [number, number]] : []),
+      ...(rightLowLeft > 0 ? [[Math.floor(rightLowLeft - 8 - box.right), 0] as [number, number]] : []),
+      [Math.floor(leftHit - 12 - box.right), leftLiftDy],
+      [Math.round(16 - box.left), leftLiftDy],
+      [Math.ceil(rightHit + 12 - box.left), rightLiftDy],
+      [0, Math.floor(topHit - 14 - box.bottom)],
+      ...(aimTop > 0 ? [[0, Math.floor(aimTop - 16 - box.bottom)] as [number, number]] : []),
+      [0, Math.round(Math.max(topChromeBottom + 16, vh * 0.24) - box.top)],
+      [0, Math.ceil(bottomHit + 10 - box.top)],
+      [Math.floor(leftHit - 14 - box.right), Math.floor(topHit - 14 - box.bottom)],
+      [Math.ceil(rightHit + 14 - box.left), Math.floor(topHit - 14 - box.bottom)],
+      ...(highRowDy < 0 ? [[0, highRowDy] as [number, number]] : []),
     ]
     for (const [dx, dy] of shifts) {
       const moved: HudBox = {
@@ -1051,7 +1150,22 @@ export function createSocial(opts: SocialOptions): SocialController {
         bottom: box.bottom + dy,
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
-      if (!bodies.some((b) => rectsMeet(moved, b, 6))) {
+      if (!blockers.some((b) => rectsMeet(moved, b, 6))) {
+        promptEl.style.setProperty('--soc-dx', `${dx}px`)
+        promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
+        return
+      }
+    }
+    // Never leave the prompt over the character's box: fall back to the safest viewport position outside all bodyBoxes.
+    for (const [dx, dy] of shifts) {
+      const moved: HudBox = {
+        left: box.left + dx,
+        right: box.right + dx,
+        top: box.top + dy,
+        bottom: box.bottom + dy,
+      }
+      if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
+      if (!bodyBoxes.some((b) => rectsMeet(moved, b, 8))) {
         promptEl.style.setProperty('--soc-dx', `${dx}px`)
         promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
         return
@@ -1081,9 +1195,11 @@ export function createSocial(opts: SocialOptions): SocialController {
           witnessBadge.hidden = !hasWitness
           if (hasWitness) {
             const count = status.witnesses.length
+            // (F is a key's: a pad has no button for it, and is not told of one. #382)
+            const key = doc?.documentElement?.dataset?.input === 'pad' ? '' : ' [F]'
             witnessTextEl.textContent = count > 1
-              ? `${count} witnesses reporting… [F]`
-              : 'Witness reporting… [F]'
+              ? `${count} witnesses reporting…${key}`
+              : `Witness reporting…${key}`
           }
         }
       }
@@ -1150,7 +1266,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       merged.push(c)
     }
     for (const [id, entry] of localCandidates) {
-      if (nowMs - entry.seenAt > 600) {
+      if (nowMs - entry.seenAt > 250) {
         localCandidates.delete(id)
         continue
       }
@@ -1231,7 +1347,7 @@ export function createSocial(opts: SocialOptions): SocialController {
     observeLocal(list) {
       const nowMs = clock()
       const obs = opts.observer()
-      if (obs) {
+      if (!isDisabled() && obs) {
         // Refresh nearby local pedestrians within 90 cells (9 m) for target-lock scanning.
         const distLabel = opts.district?.() ?? ''
         for (let i = 0; i < list.length; i++) {
@@ -1283,11 +1399,23 @@ export function createSocial(opts: SocialOptions): SocialController {
     frame(nowMs = clock()) {
       if (destroyed) return
       if (isDisabled()) {
+        localCandidates.clear()
         target = null
+        lastObsAt = null
         renderDom(nowMs)
         return
       }
       const obs = opts.observer()
+      if (obs && lastObsAt) {
+        const jump = Math.hypot(obs.at[0] - lastObsAt[0], obs.at[1] - lastObsAt[1], obs.at[2] - lastObsAt[2])
+        if (jump > 120) {
+          localCandidates.clear()
+          target = null
+          barkText = ''
+          barkVisibleUntil = 0
+        }
+      }
+      lastObsAt = obs ? [obs.at[0], obs.at[1], obs.at[2]] : null
       target = obs
         ? selectSocialTarget(obs, collectCandidates(nowMs), { witnessIds: witnessSet })
         : null
@@ -1301,8 +1429,9 @@ export function createSocial(opts: SocialOptions): SocialController {
       pollInFlight = (async () => {
         try {
           const res = await opts.world!.fetch(`${opts.world!.base}/city`)
-          if (!res.ok) return null
+          if (destroyed || !res.ok) return null
           const json = await res.json() as Record<string, unknown>
+          if (destroyed) return null
           const next = applyCitySnapshot(json, clock())
           // Re-evaluate target witness flag & render status pill immediately.
           if (target) {
@@ -1329,6 +1458,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       const district = c.district || opts.district?.() || 'downtown'
       const weather = opts.weather?.() ?? 'clear'
       const seed = ++seedCounter
+      const seq = ++actSeq
 
       // 1. Instant 0 ms local resolution (authoritative offline; instant preview online).
       const localRes = barks.interact({
@@ -1387,6 +1517,7 @@ export function createSocial(opts: SocialOptions): SocialController {
             ...(district ? { district } : {}),
           }),
         })
+        if (destroyed || seq !== actSeq) return null
         if (!res.ok) return localOutcome
         const data = await res.json() as {
           actorId?: string
@@ -1398,6 +1529,7 @@ export function createSocial(opts: SocialOptions): SocialController {
           intercepted?: boolean
           escalateToMind?: boolean
         }
+        if (destroyed || seq !== actSeq) return null
         const authBark: LocalBark = data.bark ?? localRes.bark
         const authResult: SocialResult = {
           actorId: data.actorId ?? c.id,
@@ -1433,7 +1565,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         }
         return authResult
       } catch {
-        return localOutcome
+        return destroyed || seq !== actSeq ? null : localOutcome
       }
     },
 

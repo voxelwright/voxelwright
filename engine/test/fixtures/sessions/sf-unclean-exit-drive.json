@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "kind": "session",
+  "sessionId": "sf-unclean-exit-drive",
+  "startedAt": "2026-01-01T00:00:00.000Z",
+  "capturedAt": "2026-01-01T00:04:15.000Z",
+  "reason": "unclean_exit",
+  "meta": {
+    "url": "https://example.invalid/sf",
+    "pathname": "/sf/index.html",
+    "search": "",
+    "build": "city-4",
+    "release": null,
+    "frame": "10n4250",
+    "bay": true,
+    "localRealm": "sf",
+    "viewport": [440, 755],
+    "dpr": 3,
+    "env": {
+      "ua": "SyntheticPhone/1.0 (Mobile)",
+      "touch": true,
+      "cores": 4,
+      "dpr": 3,
+      "screen": [440, 956],
+      "window": [440, 755],
+      "webgpu": true
+    },
+    "settings": {
+      "hour": 16.5,
+      "rain": 0.2,
+      "fog": 0.1,
+      "graphics": "high",
+      "scale": 0.5,
+      "fov": 75,
+      "hud": "wheel"
+    }
+  },
+  "summary": {
+    "sessionId": "sf-unclean-exit-drive",
+    "durationS": 12.0,
+    "frames": 420,
+    "fpsP50": 35,
+    "fpsP95": 24,
+    "worstGapMs": 82,
+    "stalls": 1,
+    "distanceM": 0,
+    "blasts": 0,
+    "crashes": 0,
+    "nearMisses": 0,
+    "vehiclesDriven": 0,
+    "anomalyCount": 1,
+    "anomaliesByKind": { "unclean_exit": 1 },
+    "criticalCount": 1,
+    "highCount": 0
+  },
+  "keyframes": [],
+  "events": [],
+  "edits": [],
+  "anomalies": [
+    {
+      "id": "a-1-synthetic",
+      "t": 1200,
+      "at": "2026-01-01T00:04:10.000Z",
+      "kind": "unclean_exit",
+      "severity": "critical",
+      "summary": "Previous session ended without a clean exit after 242s while riding near Columbus Ave",
+      "detail": { "ageMs": 5000 }
+    }
+  ],
+  "previousCrash": {
+    "v": 1,
+    "sessionId": "sf-prior-crash-synthetic",
+    "release": null,
+    "startedAt": 1767225600000,
+    "at": 1767225842000,
+    "uptimeS": 242.0,
+    "seq": 121,
+    "clean": false,
+    "mode": "riding",
+    "pos": [52136.0, 30.2, 66351.0],
+    "cell": [521360, 302, 663510],
+    "street": "Columbus Ave",
+    "ui": {
+      "settings": true,
+      "map": false,
+      "feedback": false,
+      "top": "mounted"
+    },
+    "perf": {
+      "frameMs": 31.4,
+      "gpuMs": 14.2,
+      "scale": 0.55,
+      "graphics": "high"
+    },
+    "counts": {
+      "bodies": 4,
+      "debris": 28,
+      "loose": 6,
+      "fires": 0,
+      "smokeGrids": 1,
+      "smokeCells": 24,
+      "cars": 34,
+      "blasts": 2
+    },
+    "memory": {
+      "pageWasm": 88080384,
+      "moverWasm": 73400320,
+      "makerWasm": [75497472, 75497472],
+      "totalWasm": 312475648,
+      "gpu": {
+        "bufBytes": 285212672,
+        "texBytes": 440401920,
+        "totalBytes": 725614592,
+        "bufs": 540,
+        "texs": 124,
+        "peakBytes": 754974720
+      }
+    },
+    "events": [
+      { "t": 18200, "kind": "mount", "data": { "vehicle": "white SUV" } },
+      { "t": 74500, "kind": "scale_changed", "data": { "scale": 0.6 } },
+      { "t": 112000, "kind": "crash", "data": { "speed": 58.2, "vehicle": "white SUV" } },
+      { "t": 156400, "kind": "map_opened" },
+      { "t": 188900, "kind": "blast", "data": { "radius": 16 } },
+      { "t": 215000, "kind": "crash", "data": { "speed": 72.5, "vehicle": "white SUV" } },
+      { "t": 236800, "kind": "settings_opened" },
+      { "t": 239100, "kind": "graphics_changed", "data": { "preset": "medium" } }
+    ]
+  }
+}

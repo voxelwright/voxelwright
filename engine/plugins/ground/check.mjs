@@ -6,8 +6,19 @@
 import { readFileSync } from 'node:fs'
 import { guideFor } from '../../make/rules.mjs'
 import { until, wait, world } from '../../test/plugkit.mjs'
+import { surveying } from './world.mjs'
 
 const w = await world(), { check } = w
+// Unit check (#410 item 20): surveying reads fresh core via getter on every slice (survives core swap).
+{
+  let cur = { ground_at: () => 10, feet_at: () => 11, world_kind: (_x, y) => (y < 11 ? 3 : 0), paving_at: () => 0 }
+  const gen = surveying(() => cur, [0, 0], 10, 3)
+  gen.next() // row 0 reads h = 11
+  cur = { ground_at: () => 20, feet_at: () => 21, world_kind: (_x, y) => (y < 21 ? 3 : 0), paving_at: () => 0 }
+  let step
+  for (;;) { step = gen.next(); if (step.done) break }
+  check(step.value.h[0][0] === 11 && step.value.h[1][0] === 21 && step.value.h[2][0] === 21, `surveying reads fresh core from getter after swap (${JSON.stringify(step.value.h.map((r) => r[0]))})`)
+}
 const HOME = [700, 4070]
 const SURVEYOR = `
 const note = (world, e) => { world.keep.heard = (world.keep.heard || []).concat([e]).slice(-12) }

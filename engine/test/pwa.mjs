@@ -149,7 +149,7 @@ import {
     playing: true,
     index: 1,
     station: { id: 'baydrive', name: 'Bay Drive FM', freq: '104.7', mood: 'baydrive', accent: '#ff4fa0' },
-    track: { title: 'Bay Drive FM', artist: 'SF Night Synth · Procedural Outrun' },
+    track: { title: 'Bay Drive FM', artist: 'SF Night Synth · Outrun' },
   }
   emit()
   assert.equal(ms.playbackState, 'playing')
@@ -181,8 +181,14 @@ import {
   handlers.get('previoustrack')()
   assert.deepEqual(calls, ['togglePlay', 'nextTrack', 'prevTrack'])
 
-  // Exit car -> clears Media Session.
-  state = { ...state, driving: false, active: false, playing: false }
+  // On foot with radio playing -> Media Session stays active.
+  state = { ...state, driving: false, active: true, playing: true }
+  emit()
+  assert.equal(ms.playbackState, 'playing')
+  assert.equal(ms.metadata.title, 'Nightcall')
+
+  // Turn radio off -> clears Media Session.
+  state = { ...state, driving: false, active: false, playing: false, provider: 'fm', index: 0, track: null }
   emit()
   assert.equal(ms.playbackState, 'none')
   assert.equal(ms.metadata, null)
@@ -285,6 +291,7 @@ import {
     id: '',
     rel: '',
     href: '',
+    value: '',
     textContent: '',
     innerHTML: '',
     hidden: false,
@@ -293,6 +300,7 @@ import {
     classList: { contains: () => false, toggle: () => false, add: () => {}, remove: () => {} },
     setAttribute() {},
     addEventListener() {},
+    removeEventListener() {},
     querySelectorAll: () => [],
     ...extra,
   })
@@ -303,12 +311,20 @@ import {
   const rootEl = mkEl({
     querySelector: (sel) => elements.get(sel) ?? mkEl(),
   })
+  const winListeners = new Map()
+  const win = {
+    matchMedia: () => ({ matches: false }),
+    addEventListener(t, fn) { winListeners.set(t, [...(winListeners.get(t) ?? []), fn]) },
+    removeEventListener(t, fn) { winListeners.set(t, (winListeners.get(t) ?? []).filter((f) => f !== fn)) },
+  }
   const prev = {
     document: globalThis.document,
     location: globalThis.location,
     matchMedia: globalThis.matchMedia,
     addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener,
   }
+  let install = null
   try {
     globalThis.document = {
       documentElement: mkEl(),
@@ -316,15 +332,30 @@ import {
       body: { append() {} },
       getElementById: () => null,
       querySelector: () => null,
+      querySelectorAll: () => [],
       createElement: (tag) => (tag === 'div' ? rootEl : mkEl()),
+      addEventListener() {},
+      removeEventListener() {},
     }
     globalThis.location = { search: '?kit=plain' }
     globalThis.matchMedia = () => ({ matches: false, addEventListener() {} })
     globalThis.addEventListener = () => {}
+    globalThis.removeEventListener = () => {}
+    const { input } = await import('../page/input.ts')
     const { realmControls } = await import('../page/realm-ui.ts')
+    install = createInstallPrompt({
+      win,
+      nav: { userAgent: 'Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36', maxTouchPoints: 0, webdriver: false },
+    })
+    for (const fn of winListeners.get('beforeinstallprompt') ?? []) {
+      fn({ preventDefault() {}, async prompt() {}, userChoice: Promise.resolve({ outcome: 'accepted' }) })
+    }
+    assert.equal(install.available(), true, 'beforeinstallprompt fired before realmControls mount')
+    const controls = input(mkEl())
+    let onFrame = null
     realmControls({
-      march: { day: 1, weather: () => {} },
-      controls: { hold() {}, use() {}, thumb: null },
+      march: { day: 1, rain: 0, cloud: 0, fog: 0, front: 0 },
+      controls,
       hour: () => 12,
       setHour() {},
       east: () => 0,
@@ -332,11 +363,15 @@ import {
       tool: () => 0,
       pickTool() {},
       reset() {},
-      watch() {},
-      install: { available: () => true, prompt: async () => 'accepted', subscribe: () => () => {} },
+      watch(fn) { onFrame = fn },
+      install,
     })
     assert.equal(installBtn.hidden, false, 'install button becomes visible when already available on mount')
+    onFrame?.(16)
+    for (const fn of winListeners.get('appinstalled') ?? []) fn()
+    assert.equal(installBtn.hidden, true, 'install button hides again after appinstalled')
   } finally {
+    install?.dispose()
     Object.assign(globalThis, prev)
   }
 }

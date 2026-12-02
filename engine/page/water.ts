@@ -4,11 +4,14 @@
 // depth absorption, clean shoreline/obstacle/plunge foam, dual-layer normal ripples, Schlick
 // Fresnel (F0 = 0.02), crisp GGX sun specular glints, and sky/horizon reflection in linear HDR.
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { AIR, GLOBALS, MAX_LEVELS, SUNLIT, type Marcher, type View } from './march.ts'
+import { AIR, GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type View } from './march.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 16
-
+/** The march's motion vectors' target (march.ts VELOCITY_FORMAT), blended by the alpha `told` writes: the sentinel or what was there. */
+const VELOCITY_TARGET: GPUColorTargetState = {
+  format: VELOCITY_FORMAT,
+  blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } },
+}
 const CODE = /* wgsl */ `
 struct U {
   eye: vec3f, tanHalf: f32,
@@ -180,7 +183,7 @@ fn ggxLobe(NdotH: f32, NdotV: f32, NdotL: f32, VdotH: f32, rough: f32) -> f32 {
 // Pass 2 (front-most water shade pass): @invariant position + depthCompare == 'less-equal' against
 // waterDepth guarantees each pixel shades only the single front-most water surface with zero zipper
 // holes while reading to.depth for smoothed Beer-Lambert depth absorption.
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+fn shadeWater(in: Out) -> vec4f {
   let maxCoord = vec2i(max(i32(u.resX) - 1, 0), max(i32(u.resY) - 1, 0));
   let px = clamp(vec2i(in.pos.xy), vec2i(0), maxCoord);
   let sceneD = textureLoad(depthTex, px, 0);
@@ -356,6 +359,15 @@ fn ggxLobe(NdotH: f32, NdotV: f32, NdotL: f32, VdotH: f32, rough: f32) -> f32 {
   outAlpha *= finalMask;
   return vec4f(max(premulRgb, vec3f(0.0)), clamp(outAlpha, 0.0, 1.0));
 }
+@fragment fn fs(in: Out) -> @location(0) vec4f { return shadeWater(in); }
+// TAA reads a velocity of (2, 2) as "nothing to reproject here" (taa.ts). Water writes no depth of the march's and no
+// vector of its own, so where it is drawn the march's vector was that of whatever lies behind it, and a waterfall or a
+// pool was reprojected with the wall or the floor and ghosted when the eye moved (#407). The second target's blend
+// takes the sentinel where the water covers more than a twentieth of the pixel (alpha 1) and keeps the march's
+// vector where it does not (alpha 0).
+struct Told { @location(0) col: vec4f, @location(1) vel: vec4f }
+fn told(c: vec4f) -> Told { return Told(c, vec4f(2.0, 2.0, 0.0, select(0.0, 1.0, c.a > 0.05))); }
+@fragment fn fsVel(in: Out) -> Told { return told(shadeWater(in)); }
 `
 
 export interface Flowing {
@@ -394,7 +406,7 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
   const depthLayout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout] })
   const shadeLayout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, worldLayout] })
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
-  const [depthPipeline, shadePipeline] = await Promise.all([
+  const [depthPipeline, shadePipeline, shadeVelPipeline] = await Promise.all([
     device.createRenderPipelineAsync({
       label: 'water-depth-prepass', layout: depthLayout,
       vertex: { module, entryPoint: 'vs' },
@@ -406,6 +418,13 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       label: 'water-shade', layout: shadeLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
+      depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'water-shade-velocity', layout: shadeLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fsVel', targets: [{ format, blend: { color: blend, alpha: blend } }, VELOCITY_TARGET] },
       depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'less-equal' },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     }),
@@ -462,7 +481,7 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
   let worldBind: { march: Marcher; group: GPUBindGroup } | null = null
   const worldFor = () => {
     const active = march ?? (globalThis as { engine?: { march?: Marcher } }).engine?.march
-    if (!active) return { group: fallbackWorldBind, hasWorld: 0 }
+    if (!active) return { group: fallbackWorldBind, hasWorld: 0, march: null }
     if (worldBind?.march !== active) {
       worldBind = {
         march: active,
@@ -476,7 +495,7 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
         }),
       }
     }
-    return { group: worldBind.group, hasWorld: 1 }
+    return { group: worldBind.group, hasWorld: 1, march: active }
   }
   let cells = new Uint32Array(0), side = 0
   // The window as last told: its low corner in the world, the base its tops are over, a column's width, the box of wet ones.
@@ -530,7 +549,8 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       // cover every layer draws them all, and the heights are left out so that no surface is drawn twice.
       // It is drawn while it only wants bricks too: the rays of that pass are what ask for them. Until the first
       // brick of a forest of all the water has come, the heights still stand in for it.
-      if (bricks && (bricks.bricks > 0 || bricks.wanted > 0)) bricks.draw(encoder, to, view, time)
+      const velocity = worldFor().march?.velocityFor(to.allocSize ?? to.size) ?? null
+      if (bricks && (bricks.bricks > 0 || bricks.wanted > 0)) bricks.draw(encoder, to, view, time, velocity)
       if (!wet || (bricks && bricks.bricks > 0 && bricks.covers === 'all')) return
       const oGroup = ownFor(to.depth)
       if (!oGroup) return
@@ -569,7 +589,9 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       // Pass 2: shade only the single front-most water surface per pixel (depthCompare: 'less-equal'),
       // keeping `to.depth` bound as texture_depth_2d for smoothed Beer-Lambert depth absorption.
       const shadePass = encoder.beginRenderPass({
-        colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+        colorAttachments: velocity
+          ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: velocity, loadOp: 'load', storeOp: 'store' }]
+          : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
           view: wDepth,
           depthLoadOp: 'load',
@@ -578,7 +600,7 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       })
       shadePass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       shadePass.setScissorRect(0, 0, to.size[0], to.size[1])
-      shadePass.setPipeline(shadePipeline)
+      shadePass.setPipeline(velocity ? shadeVelPipeline : shadePipeline)
       shadePass.setBindGroup(0, oGroup)
       shadePass.setBindGroup(1, wGroup)
       shadePass.draw(4, count)
@@ -679,7 +701,7 @@ fn ask(at: vec3i, lod: u32) {
   atomicStore(&ring.version, f.version);
 }
 
-@fragment fn fs(in: VOut) -> @location(0) vec4f {
+fn shadeBricks(in: VOut) -> vec4f {
   let px = vec2i(in.pos.xy);
   let rd = normalize(f.forward + f.right * (in.ndc.x * f.tanHalf * f.aspect) + f.up * (in.ndc.y * f.tanHalf));
   // Nothing behind what the world has already drawn there is looked for.
@@ -800,6 +822,15 @@ fn ask(at: vec3i, lod: u32) {
   let alpha = clamp(1.0 - bgKeep * (1.0 - fresnel), 0.0, 0.96);
   return vec4f(max(rgb, vec3f(0.0)), alpha);
 }
+@fragment fn fs(in: VOut) -> @location(0) vec4f { return shadeBricks(in); }
+// TAA reads a velocity of (2, 2) as "nothing to reproject here" (taa.ts). Water writes no depth of the march's and no
+// vector of its own, so where it is drawn the march's vector was that of whatever lies behind it, and a waterfall or a
+// pool was reprojected with the wall or the floor and ghosted when the eye moved (#407). The second target's blend
+// takes the sentinel where the water covers more than a twentieth of the pixel (alpha 1) and keeps the march's
+// vector where it does not (alpha 0).
+struct Told { @location(0) col: vec4f, @location(1) vel: vec4f }
+fn told(c: vec4f) -> Told { return Told(c, vec4f(2.0, 2.0, 0.0, select(0.0, 1.0, c.a > 0.05))); }
+@fragment fn fsVel(in: VOut) -> Told { return told(shadeBricks(in)); }
 `
 
 /** A brick the rays asked for: which, counted in bricks of its own coarseness as `water_sdf_build_brick_lod` counts them. */
@@ -823,7 +854,8 @@ export interface BrickForest {
   poll(): void
   /** Resolves when the read of the ring now on its way has landed (at once if none is). For the checks. */
   settled(): Promise<void>
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number): void
+  /** Draws the bricks' water; with `velocity` (the march's motion vectors for this target) it tells TAA where it drew. */
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, velocity?: GPUTextureView | null): void
   light(sun: readonly number[], day: number): void
   /** Lets every brick go. */
   clear(): void
@@ -851,12 +883,21 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
     ],
   })
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'water-bricks', layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-    vertex: { module, entryPoint: 'vs' },
-    fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
-    primitive: { topology: 'triangle-list' },
-  })
+  const brickLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] })
+  const [pipeline, velPipeline] = await Promise.all([
+    device.createRenderPipelineAsync({
+      label: 'water-bricks', layout: brickLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
+      primitive: { topology: 'triangle-list' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'water-bricks-velocity', layout: brickLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fsVel', targets: [{ format, blend: { color: blend, alpha: blend } }, VELOCITY_TARGET] },
+      primitive: { topology: 'triangle-list' },
+    }),
+  ])
   const cellsIn = ROOT[0] * ROOT[1] * ROOT[2], slotsIn = ATLAS[0] * ATLAS[1] * ATLAS[2]
   const rootTex = device.createTexture({ label: 'water-brick-root', dimension: '3d', size: [ROOT[0], ROOT[1], ROOT[2]], format: 'r32uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   const atlasTex = device.createTexture({ label: 'water-brick-atlas', dimension: '3d', size: ATLAS.map((n) => n * BRICK_SIDE), format: 'r8snorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
@@ -1035,7 +1076,7 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
     },
     poll,
     settled: () => reading ?? Promise.resolve(),
-    draw(encoder, to, view, time) {
+    draw(encoder, to, view, time, velocity = null) {
       if (!held && !wanting) return
       poll()
       if (sendTo >= sendFrom) {
@@ -1056,10 +1097,11 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
       u.set([ROOT[0], ROOT[1], ROOT[2], frame++], 28)
       device.queue.writeBuffer(uniforms, 0, block)
       // No depth is attached: the world's is read, and a ray stops where the world stands.
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }] })
+      const colour: GPURenderPassColorAttachment = { view: to.color, loadOp: 'load', storeOp: 'store' }
+      const pass = encoder.beginRenderPass({ colorAttachments: velocity ? [colour, { view: velocity, loadOp: 'load', storeOp: 'store' }] : [colour] })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      pass.setPipeline(pipeline)
+      pass.setPipeline(velocity ? velPipeline : pipeline)
       pass.setBindGroup(0, bindFor(to.depth))
       pass.draw(3)
       pass.end()

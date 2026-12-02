@@ -158,9 +158,9 @@ const STYLE = /* css */ `
 html.first #minimap { display: none !important; }
 html.map-open #minimap { opacity: 0; pointer-events: none; }
 html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: none !important; }
-/* The tool bar (index.html #tools, 13 tools since #226) runs under the minimap's corner on a laptop screen: the minimap stands on top of it. */
+/* The tool bar (index.html #tools, 13 tools since #226) runs under the minimap's corner on a laptop screen: lift the minimap only when #tools is actually visible (not hidden by realm-ui / play-hud). */
 @media (pointer: fine) {
-  html:has(body:not(.wand) #tools:not(:empty)) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
+  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
 }
 
 #minimap .mm-clip {
@@ -1288,7 +1288,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   // ── State ──
   let map: MapData | null = null
   let placesPayload: PlacesPayload | null = null
-  let searchIndex: SearchIndex = buildSearchIndex(null, null)
+  let searchIndex: SearchIndex | null = null
+  let categoryPillsDirty = true
+  const getSearchIndex = (): SearchIndex => (searchIndex ??= buildSearchIndex(map, placesPayload))
   let streetLabels: StreetLabel[] = []
   let engagedOnce = false
   let isOpen = false
@@ -1741,6 +1743,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     closeSearch(true)
     updateHint()
     rebuildChips()
+    if (categoryPillsDirty) rebuildCategoryPills()
     syncRouteCard()
     void wmRoot.offsetWidth
     wmRoot.classList.add('open')
@@ -1827,6 +1830,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         wmCam.span = wmCam.span + (wmCam.tSpan - wmCam.span) * 0.65
       }
       wmCam.vx = 0; wmCam.vz = 0
+      if (categoryPillsDirty) rebuildCategoryPills()
       syncRouteCard()
       void wmRoot.offsetWidth
       wmRoot.classList.add('open')
@@ -2024,10 +2028,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }
 
   const rebuildCategoryPills = () => {
+    categoryPillsDirty = false
+    const idx = getSearchIndex()
     wmCatStrip.replaceChildren()
     for (const cat of SEARCH_CATEGORIES) {
       if (!cat.pill) continue
-      const count = searchIndex.countForCategory(cat.id)
+      const count = idx.countForCategory(cat.id)
       // Once places are loaded (or on non-SF towns), hide empty categories so every pill always delivers real hits!
       if (map && count === 0) continue
       const btn = document.createElement('button')
@@ -2194,7 +2200,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     wmFilterBar.hidden = true
     const q = searchQuery.trim()
     if (q.length > 0) {
-      searchSuggestions = searchIndex.suggest(q, anchor.x, anchor.z, 9)
+      searchSuggestions = getSearchIndex().suggest(q, anchor.x, anchor.z, 9)
       if (searchSuggestions.length === 0) {
         const empty = document.createElement('div')
         empty.className = 'wm-empty'
@@ -2277,7 +2283,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
               if (rec.kind === 'category' && rec.categoryId) {
                 runSearch(rec.label, { categoryId: rec.categoryId, useMapCenter: false, frame: true })
               } else if (rec.kind === 'poi' && typeof rec.x === 'number' && typeof rec.z === 'number') {
-                const match = searchIndex.pois.find((p) => p.name === rec.label && Math.hypot(p.x - rec.x!, p.z - rec.z!) < 15)
+                const match = getSearchIndex().pois.find((p) => p.name === rec.label && Math.hypot(p.x - rec.x!, p.z - rec.z!) < 15)
                 if (match) {
                   selectSearchPoi(match, true)
                 } else {
@@ -2297,7 +2303,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       wmSearchScroll.append(grp)
     }
 
-    const nearby = searchIndex.suggestedNearby(anchor.x, anchor.z, 6)
+    const nearby = getSearchIndex().suggestedNearby(anchor.x, anchor.z, 6)
     if (nearby.length > 0) {
       const head = document.createElement('div')
       head.className = 'wm-sec-head'
@@ -2357,7 +2363,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const anchor = getSearchAnchor(Boolean(options.useMapCenter))
     searchAnchor = anchor
     const bounds = searchInViewOnly ? getViewportWorldBounds() : null
-    const res = searchIndex.search({
+    const res = getSearchIndex().search({
       query: q,
       categoryId: options.categoryId ?? null,
       anchorX: anchor.x,
@@ -2833,13 +2839,33 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (mmOv.width !== pw || mmOv.height !== ph) { mmOv.width = pw; mmOv.height = ph }
 
     const ctx = mmCtx
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, mmOv.width, mmOv.height)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.clearRect(0, 0, ovW, ovH)
 
     const radius = cssW < 160 ? 12 : 14
     const pProj = projectMapPoint(vp, cam.playerX, 0.8, cam.playerZ, cssW, cssH)
     const px = pProj ? clamp(pProj[0], 18, cssW - 18) : cssW * 0.5
     const py = pProj ? clamp(pProj[1], 18, cssH - 18) : cssH * 0.74
+
+    const navPill = destination && route ? (() => {
+      const rem = progress ? progress.remainingM : route.totalM
+      const distStr = formatDistance(rem)
+      const sub = cssW >= 180 ? (destination.name.length > 22 ? `${destination.name.slice(0, 21)}…` : destination.name) : ''
+      const mainFont = `700 ${cssW < 160 ? 11.5 : 13.5}px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif`
+      const subFont = '600 10.5px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
+      ctx.font = mainFont
+      const mainW = ctx.measureText(distStr).width
+      let subW = 0
+      if (sub) {
+        ctx.font = subFont
+        subW = ctx.measureText(sub).width
+      }
+      const x = 6, y = 6
+      const w = Math.min(cssW - 12, Math.max(mainW, subW) + 14)
+      const h = sub ? 37 : 22
+      return { distStr, sub, mainFont, subFont, x, y, w, h }
+    })() : null
 
     // 1. Active destination: in-frame pin OR GTA VI neon-pink border pip gliding smoothly around the rounded rim!
     if (destination) {
@@ -2868,7 +2894,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         // Compute exact screen-space direction toward destination from player's position & camera yaw!
         const bearing = Math.atan2(destination.x - cam.playerX, -(destination.z - cam.playerZ)) - cam.yaw
         const dirX = Math.sin(bearing), dirY = -Math.cos(bearing)
-        const [bx, by] = rayOnRoundedRect(px, py, dirX, dirY, cssW, cssH, radius)
+        let [bx, by] = rayOnRoundedRect(px, py, dirX, dirY, cssW, cssH, radius)
+        if (navPill && bx < navPill.x + navPill.w + 8 && by < navPill.y + navPill.h + 8) {
+          if (by <= radius) {
+            bx = Math.min(cssW - radius, navPill.x + navPill.w + 9)
+            by = 0
+          } else {
+            bx = 0
+            by = Math.min(cssH - radius, navPill.y + navPill.h + 9)
+          }
+        }
         ctx.save()
         ctx.shadowColor = 'rgba(255, 42, 133, 0.9)'
         ctx.shadowBlur = 10
@@ -2910,8 +2945,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     {
       const northRel = -cam.yaw // North is world bearing 0
       const ndx = Math.sin(northRel), ndy = -Math.cos(northRel)
-      const [nx, ny] = rayOnRoundedRect(cssW * 0.5, cssH * 0.5, ndx, ndy, cssW, cssH, radius)
+      const [nx0, ny0] = rayOnRoundedRect(cssW * 0.5, cssH * 0.5, ndx, ndy, cssW, cssH, radius)
       const nr = cssW < 160 ? 7.2 : 8.5
+      const inset = nr + 1.5
+      const nx = clamp(nx0, inset, cssW - inset), ny = clamp(ny0, inset, cssH - inset)
       ctx.save()
       ctx.shadowColor = 'rgba(0, 0, 0, 0.65)'
       ctx.shadowBlur = 5
@@ -3002,28 +3039,26 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       ctx.restore()
     }
 
-    // 4. Top-left crisp GTA VI distance readout (`0.78 mi` / `240 ft`) when navigating!
-    if (destination && route) {
-      const rem = progress ? progress.remainingM : route.totalM
-      const distStr = formatDistance(rem)
+    // 4. Top-left crisp GTA VI distance readout (`0.78 mi` / `240 ft`) backed by a compact dark pill when navigating!
+    if (navPill) {
+      const px0 = pad + navPill.x, py0 = pad + navPill.y
       ctx.save()
-      ctx.font = `700 ${cssW < 160 ? 11.5 : 13.5}px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif`
+      ctx.beginPath()
+      ctx.roundRect(px0, py0, navPill.w, navPill.h, 7)
+      ctx.fillStyle = 'rgba(10, 14, 22, 0.78)'
+      ctx.fill()
+      ctx.lineWidth = 1
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+      ctx.stroke()
       ctx.textAlign = 'left'
       ctx.textBaseline = 'top'
-      ctx.lineJoin = 'round'
-      ctx.lineWidth = 3.2
-      ctx.strokeStyle = 'rgba(8, 12, 18, 0.85)'
-      ctx.strokeText(distStr, pad + 11, pad + 10)
+      ctx.font = navPill.mainFont
       ctx.fillStyle = '#ffffff'
-      ctx.fillText(distStr, pad + 11, pad + 10)
-      if (cssW >= 180) {
-        const sub = destination.name.length > 22 ? `${destination.name.slice(0, 21)}…` : destination.name
-        ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
-        ctx.lineWidth = 2.8
-        ctx.strokeStyle = 'rgba(8, 12, 18, 0.82)'
-        ctx.strokeText(sub, pad + 11, pad + 27)
+      ctx.fillText(navPill.distStr, px0 + 7, py0 + 4)
+      if (navPill.sub) {
+        ctx.font = navPill.subFont
         ctx.fillStyle = 'rgba(255, 198, 226, 0.96)'
-        ctx.fillText(sub, pad + 11, pad + 27)
+        ctx.fillText(navPill.sub, px0 + 7, py0 + 21)
       }
       ctx.restore()
     }
@@ -3540,8 +3575,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (mmOv.width !== pw || mmOv.height !== ph) { mmOv.width = pw; mmOv.height = ph }
 
     const ctx = mmCtx
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, mmOv.width, mmOv.height)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.clearRect(0, 0, ovW, ovH)
 
     // Clip to the rounded minimap interior window so we render a crisp GTA 6 store radar cleanly over mmGpu!
     ctx.save()
@@ -3901,7 +3937,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         count: searchResults.length,
         total: searchTotal,
         clusters: renderedClusters.length,
-        pois: searchIndex.pois.length,
+        pois: getSearchIndex().pois.length,
       }
     },
     camera(): MapCameraSnapshot {
@@ -3927,12 +3963,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     setMapData(next: MapData) {
       map = next
       streetLabels = buildStreetLabels(next)
-      searchIndex = buildSearchIndex(map, placesPayload)
+      searchIndex = null
+      categoryPillsDirty = true
       wmSearchInput.placeholder = `Search ${next.title}…`
       gpu.setMap(next)
       wmLoading.hidden = true
       rebuildChips()
-      rebuildCategoryPills()
+      if (isOpen || searchOpen || searchCommitted) rebuildCategoryPills()
       if (searchOpen || searchCommitted) renderSearchList()
       if (entrySession && entryTarget) {
         snapEntryCamera(entryTarget)
@@ -3945,8 +3982,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     },
     setPlacesData(places: PlacesPayload) {
       placesPayload = places
-      searchIndex = buildSearchIndex(map, placesPayload)
-      rebuildCategoryPills()
+      searchIndex = null
+      categoryPillsDirty = true
+      if (isOpen || searchOpen || searchCommitted) rebuildCategoryPills()
       if (searchCommitted) {
         runSearch(searchQuery, { categoryId: searchCategoryId, useMapCenter: false, frame: false })
       } else if (searchOpen) {

@@ -24,8 +24,24 @@ const STOP: f32 = 0.05;
 const HILL: f32 = 0.15;
 /// How many times a step the feet grip, all together each time.
 const GRIPS: usize = 4;
+/// Maximum feet a living motor may hold (matches `Live::set`'s `.take(16)`), used for stack-allocated wheel scratch.
+const MAX_FEET: usize = 16;
+/// Paved-road rolling resistance coefficient (N/N, Chalmers: 0.01 -> ~0.98 cells/s^2 on level ground).
+const ROLL_RESIST: f32 = 0.01;
+/// Quadratic aerodynamic drag factor `0.5 * rho * A * cd / m` (1/cells; ~1.93 cells/s^2 at 100 km/h, Chalmers).
+const AERO_DRAG: f32 = 2.5e-5;
+/// Closed-throttle engine braking / overrun deceleration for cars (cells/s^2, ~0.31 g, independent of `power`).
+const ENGINE_BRAKE: f32 = 30.0;
+/// Crossover speed (cells/s, 0.6 m/s) between standstill hold and engine braking.
+const HOLD_SPEED: f32 = 6.0;
+/// Throttle release scale for the standstill hold in the commanded direction (dimensionless).
+const HOLD_RELEASE: f32 = 0.004;
+/// Throttle knee for engine-braking overrun free-roll speed `top * u * (1 + k) / (u + k)` (dimensionless).
+const DEMAND_THROTTLE: f32 = 0.05;
+/// Speed window (cells/s, 0.5 m/s) over which drive torque blends out while braking against opposing motion.
+const DRIVE_OPPOSE_BLEND: f32 = 5.0;
 /// Seconds a living thing lies quiet, told nothing, before it sleeps: it is then not stepped until something stirs it.
-const QUIET: f32 = 1.0;
+pub(super) const QUIET: f32 = 1.0;
 /// Which way a thing faces in its own cells.
 const FRONTS: [V; 4] = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
 
@@ -179,6 +195,9 @@ pub struct Live {
     /// Whether it is a figure: someone's body. It is drawn by whoever draws people, not as cells; nothing breaks
     /// it into pieces, and it breaks nothing by landing.
     pub figure: bool,
+    /// Cut, and living on (#332): fewer cells than it was made of. Told on each of its births (`BORN`, the top bit of
+    /// its count of cells), so every page, and one that joins later, draws its own cells and not the look of it whole.
+    pub carved: bool,
     /// Whether it is a ghost: it stands where it is put for a body that is moved elsewhere (someone at a page,
     /// an actor), so that what is thrown and what falls meets them. It meets bodies and not the world, goes
     /// nowhere, and what a blow would have done to it is told (`TOOK`).
@@ -195,8 +214,8 @@ pub struct Live {
     pub aloft: bool,
     /// How many feet are on the ground.
     pub on: u32,
-    /// Seconds it has been quiet, and whether a blast has reached it.
-    quiet: f32,
+    /// Seconds it has been quiet (counted and read in sleep.rs), and whether a blast has reached it.
+    pub(super) quiet: f32,
     pub(super) hurt: bool,
     /// How much of the world's pull it feels: 1 as everything, less to fall slowly, none to hang where it is.
     pub fall: f32,
@@ -223,8 +242,9 @@ pub struct Live {
     /// thing that lives is broken by how much of its speed one step takes, however many touches share the blow.
     pub(super) was: V,
     pub jolt: f32,
-    /// Progressive steering angle (-1 to 1) and smoothed longitudinal/lateral acceleration (cells/s²) for weight transfer.
+    /// Progressive steering angle (-1 to 1), current front steering angle (radians), and smoothed longitudinal/lateral acceleration (cells/s²) for weight transfer.
     steer_now: f32,
+    pub steer_rad: f32,
     prev_rolls: f32,
     long_acc: f32,
     lat_acc: f32,
@@ -240,10 +260,12 @@ pub struct Live {
     air_time: f32,
     overturned: f32,
     /// Surface-aware grip & archetype: rain wetness (0..1), optional explicit surface grip override (<= 0 uses `city::top`),
-    /// cached terrain cell and base grip, and wheelbase (cells) derived from feet.
+    /// cached terrain cell, ground elevation, raw terrain grip, effective base grip, and wheelbase (cells) derived from feet.
     pub wetness: f32,
     pub surface_grip: f32,
     surf_cell: [i32; 2],
+    surf_ground: f32,
+    surf_raw: f32,
     surf_base: f32,
     wheelbase: f32,
     /// What another rolling vehicle meets it as (hull.rs): made when it is given a motor that rides. And how much of
@@ -269,11 +291,11 @@ impl Live {
     pub fn new() -> Live {
         Live {
             front: 0, feet: Vec::new(), grip: 1.0, power: 0.0, top: 0.0, steer: 0.0, hover: 0.0, lift: 0.0, upright: 0.0, turns: 0.0, jump: 0.0, tough: 120.0,
-            go: 0.0, turn: 0.0, rise: 0.0, side: 0.0, figure: false, ghost: false, hop: false, rolling: 0.0, rolled: 0.0, heard: HOLD, heading: 0.0, aloft: false, on: 0, quiet: 0.0, hurt: false, fall: 1.0, climb: 0.0, climbing: None, reel: 0.0, base: None, frame: None, cling: false, turning: 0, lost: 0.0, fresh: 0.0, was: [0.0; 3], jolt: 0.0,
-            steer_now: 0.0, prev_rolls: 0.0, long_acc: 0.0, lat_acc: 0.0,
+            go: 0.0, turn: 0.0, rise: 0.0, side: 0.0, figure: false, carved: false, ghost: false, hop: false, rolling: 0.0, rolled: 0.0, heard: HOLD, heading: 0.0, aloft: false, on: 0, quiet: 0.0, hurt: false, fall: 1.0, climb: 0.0, climbing: None, reel: 0.0, base: None, frame: None, cling: false, turning: 0, lost: 0.0, fresh: 0.0, was: [0.0; 3], jolt: 0.0,
+            steer_now: 0.0, steer_rad: 0.0, prev_rolls: 0.0, long_acc: 0.0, lat_acc: 0.0,
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
-            wetness: 0.0, surface_grip: 0.0, surf_cell: [i32::MIN; 2], surf_base: 1.0, wheelbase: 28.0, hull: None, given: [0.0; 3],
+            wetness: 0.0, surface_grip: 0.0, surf_cell: [i32::MIN; 2], surf_ground: 0.0, surf_raw: 1.0, surf_base: 1.0, wheelbase: 28.0, hull: None, given: [0.0; 3],
             detached_wheels: 0, detached_panels: 0, wheel_health: [1.0; 4], panel_health: [1.0; 4],
             front_hitch: TowingHitch::new([0.0; 3], 250_000.0),
             rear_hitch: TowingHitch::new([0.0; 3], 250_000.0),
@@ -302,6 +324,7 @@ impl Live {
         self.detached_panels = 0;
         self.wheel_health = [1.0; 4];
         self.panel_health = [1.0; 4];
+        self.steer_rad = 0.0;
         let fwd = FRONTS[self.front as usize];
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         for f in &self.feet {
@@ -627,32 +650,46 @@ impl Live {
     }
 
     /// Whether it is told nothing and has nothing left to do.
-    fn idle(&self) -> bool {
+    /// Where each of its feet looks for the ground as its body now lies: from where, which way, and how far. For
+    /// asking what is under a living thing that sleeps (`Bodies::asleep_unsupported`); its motor asks for itself.
+    pub(super) fn foot_rays(&self, b: &Body) -> Vec<(V, V, f32)> {
+        let down = turn(b.rot, [0.0, -1.0, 0.0]);
+        self.feet.iter().map(|f| (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, f.reach)).collect()
+    }
+
+    /// Whether it needs nothing under it: it flies and is in the air, where its motor holds it (a broom left
+    /// hanging), or it feels none of the world's pull (`fall`).
+    pub(super) fn holds_itself_up(&self) -> bool {
+        ((self.lift > 0.0 || self.hover > 0.0) && self.aloft) || self.fall == 0.0
+    }
+
+    pub(super) fn idle(&self) -> bool {
         (self.heard >= HOLD || (self.go == 0.0 && self.turn == 0.0 && self.rise == 0.0 && self.side == 0.0 && !self.boost_ask)) && !self.hop && self.rolling == 0.0 && self.launch_timer <= 0.0
     }
 
     /// Effective surface grip multiplier: 1.0 dry asphalt/paved, 0.78 wet rain, 0.64 off-road grass/earth/sand.
     /// Uses fast O(1) `city::top` cached per 4-cell tile (never sector-building `Ground::kind`), or an explicit override.
-    fn surface_factor(&mut self, b: &Body) -> f32 {
+    fn surface_factor(&mut self, b: &Body, o: Origin) -> f32 {
         if self.surface_grip > 0.0 {
             return self.surface_grip.clamp(0.3, 1.5);
         }
-        let (ix, iz) = (b.pos[0].floor() as i32, b.pos[2].floor() as i32);
+        let [ix, _, iz] = o.cell(b.pos);
         let cell = [ix >> 2, iz >> 2];
         if cell != self.surf_cell {
             self.surf_cell = cell;
-            let g = crate::city::ground(ix, iz) as f32;
-            // Elevated structures (bridges, rooftops, elevated test strips) ride on built surfaces.
-            self.surf_base = if b.pos[1] - b.com[1] > g + 10.0 {
-                1.0
-            } else {
-                match material(crate::city::top(ix, iz)) {
-                    GRASS | EARTH | SAND | LEAVES => 0.64,
-                    WATER => 0.55,
-                    _ => 1.0,
-                }
+            self.surf_ground = crate::city::ground(ix, iz) as f32;
+            self.surf_raw = match material(crate::city::top(ix, iz)) {
+                GRASS | EARTH | SAND | LEAVES => 0.64,
+                WATER => 0.55,
+                _ => 1.0,
             };
         }
+        // Elevated structures (bridges, rooftops, elevated test strips) ride on built surfaces.
+        self.surf_base = if b.pos[1] - b.com[1] > self.surf_ground + 10.0 {
+            1.0
+        } else {
+            self.surf_raw
+        };
         let wet = self.wetness.clamp(0.0, 1.0);
         if wet > 0.0 {
             if self.surf_base >= 0.9 {
@@ -690,12 +727,12 @@ fn kick(b: &mut Body, r: V, j: V) {
 }
 
 /// How far along a line from `p` the standing world begins, within `reach`: none if it does not.
-pub(super) fn ray(ground: &mut Ground, p: V, way: V, reach: f32) -> Option<f32> {
+pub(super) fn ray(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32) -> Option<f32> {
     let steps = (reach * 4.0).ceil() as i32;
     for k in 0..=steps {
         let s = (k as f32 * 0.25).min(reach);
         let q = add(p, scale(way, s));
-        let cell = [q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32];
+        let cell = o.cell(q);
         if ground.solid(cell[0], cell[1], cell[2]) {
             // Going mostly down, it is the top of that cell that was met, wherever between two tries.
             if way[1] < -0.5 && k > 0 {
@@ -713,7 +750,7 @@ pub(super) fn ray(ground: &mut Ground, p: V, way: V, reach: f32) -> Option<f32> 
 impl Live {
     /// One step of the motor on its body: the feet carry and grip, it is driven as it was told, kept upright if it
     /// is that sort of thing, and held in the air if it flies.
-    fn step(&mut self, b: &mut Body, ground: &mut Ground, h: f32) {
+    fn step(&mut self, b: &mut Body, ground: &mut Ground, o: Origin, h: f32) {
         // What it found last step turns its frame a quarter turn about its own right: a face ahead becomes its
         // floor, or the face round the edge it walked over does. Long with no floor, it is as it was set again.
         let round = self.turning < 0;
@@ -729,7 +766,7 @@ impl Live {
         } else if self.cling && self.lost > 0.6 && self.frame != self.base {
             self.frame = self.base;
         }
-        let Some(q) = self.frame else { return self.inner(b, ground, h, None) };
+        let Some(q) = self.frame else { return self.inner(b, ground, o, h, None) };
         // The world's pull (which the solver gives everything after this) is taken off, and its own is given in its
         // own frame: there the body's speed, spin and turn are as if its down were the world's.
         let back = [-q[0], -q[1], -q[2], q[3]];
@@ -744,11 +781,11 @@ impl Live {
             let on = dot(b.vel, ahead);
             b.vel = add(b.vel, scale(ahead, (self.top * 0.4 - on).max(0.0)));
         }
-        self.inner(b, ground, h, Some(q));
+        self.inner(b, ground, o, h, Some(q));
         (b.vel, b.spin, b.rot) = (turn(q, b.vel), turn(q, b.spin), qmul(q, b.rot));
     }
 
-    fn inner(&mut self, b: &mut Body, ground: &mut Ground, h: f32, frame: Option<Q>) {
+    fn inner(&mut self, b: &mut Body, ground: &mut Ground, o: Origin, h: f32, frame: Option<Q>) {
         // Out of its own frame into the world's: for where a ray starts and which way it goes.
         let w = |v: V| frame.map_or(v, |q| turn(q, v));
         self.heard += h;
@@ -778,14 +815,21 @@ impl Live {
         // went onto its roof.) How steep is read from the road under its feet at the last step, front against back, not
         // from how the body leans; and no steeper than the town's steepest street is believed: a step is not a hill.
         let rolling = self.rides();
-        let grade = {
-            // The line through the road under each attached foot, by how far along the thing the foot is.
-            let [k, a, y, aa, ay] = self.feet.iter().enumerate().filter(|&(idx, f)| (!rolling || !self.wheel_detached(idx)) && f.road.is_finite()).fold([0.0f32; 5], |[k, a, y, aa, ay], (_, f)| {
-                let along = dot(turn(b.rot, sub(f.at, b.com)), flat);
-                [k + 1.0, a + along, y + f.road, aa + along * along, ay + along * f.road]
-            });
-            let spread = aa - a * a / k.max(1.0);
-            if rolling && spread > 4.0 { ((ay - a * y / k) / spread).clamp(-HILL, HILL) * k / self.feet.len() as f32 } else { 0.0 }
+        let (grade, road_grade, road_cross) = {
+            // The plane through the road under each attached foot, along and across the vehicle.
+            let [k, a, r, y, aa, rr, ay, ry] = self.feet.iter().enumerate()
+                .filter(|&(idx, f)| (!rolling || !self.wheel_detached(idx)) && f.road.is_finite())
+                .fold([0.0f32; 8], |[k, a, r, y, aa, rr, ay, ry], (_, f)| {
+                    let offset = turn(b.rot, sub(f.at, b.com));
+                    let along = dot(offset, flat);
+                    let across = dot(offset, right);
+                    [k + 1.0, a + along, r + across, y + f.road, aa + along * along, rr + across * across, ay + along * f.road, ry + across * f.road]
+                });
+            let spread_a = aa - a * a / k.max(1.0);
+            let spread_r = rr - r * r / k.max(1.0);
+            let rg = if rolling && spread_a > 4.0 { ((ay - a * y / k) / spread_a).clamp(-HILL, HILL) } else { 0.0 };
+            let rc = if rolling && spread_r > 4.0 { ((ry - r * y / k) / spread_r).clamp(-HILL, HILL) } else { 0.0 };
+            (rg * k / self.feet.len().max(1) as f32, rg, rc)
         };
         // Given before the feet push, so that one told nothing holds it where it stopped.
         b.vel = sub(b.vel, scale(flat, G * self.fall * grade * h));
@@ -800,7 +844,7 @@ impl Live {
         // For what rolls and does not fly, `rise > 0` is the handbrake (Space / touch Drift): unlocks the rear to drift.
         let handbrake = if rolling && !flies { rise.clamp(0.0, 1.0) } else { 0.0 };
         let boost_req = rolling && !flies && told && self.boost_ask;
-        let surf = if rolling { self.surface_factor(b) } else { 1.0 };
+        let surf = if rolling { self.surface_factor(b, o) } else { 1.0 };
         // Handling archetypes derived from motor stats: high-speed sports cars get sharper turn-in & playful
         // power-oversteer; heavy long-wheelbase buses/trucks get planted low-roll weight & stronger momentum.
         let sport = if rolling {
@@ -833,6 +877,21 @@ impl Live {
             }
             // Nitrous / turbo boost reserve (0..1): burns for +40% thrust & +24% top speed; refills from drifting,
             // clean high-speed driving, or landing jumps.
+            // Jump-landing boost refill runs whether or not boost is held, keeps air_time while only one wheel has
+            // touched down, and ignores time spent upside down or resting on the hull.
+            if self.on >= 2 {
+                if self.air_time >= 0.25 {
+                    let bonus = (self.air_time * 0.28).clamp(0.12, 0.35);
+                    self.boost_fuel = (self.boost_fuel + bonus).min(1.0);
+                }
+                self.air_time = 0.0;
+            } else if self.on == 0 {
+                if b.apart >= 0.05 && -down[1] > 0.35 {
+                    self.air_time += h;
+                } else {
+                    self.air_time = 0.0;
+                }
+            }
             let want_boost = boost_req && go > 0.1 && !in_burnout;
             let min_fuel = if self.boost_on { 0.001 } else { 0.08 };
             self.boost_on = want_boost && self.boost_fuel >= min_fuel;
@@ -844,10 +903,6 @@ impl Live {
                 }
             } else {
                 self.boost_cd = (self.boost_cd - h).max(0.0);
-                if self.on >= 2 && self.air_time >= 0.25 {
-                    let bonus = (self.air_time * 0.28).clamp(0.12, 0.35);
-                    self.boost_fuel = (self.boost_fuel + bonus).min(1.0);
-                }
                 if self.on >= 2 {
                     let slip_abs = if rolls > 18.0 { lat_vel.abs().atan2(rolls.max(15.0)) } else { 0.0 };
                     if slip_abs > 0.18 && rolls > 22.0 {
@@ -861,7 +916,6 @@ impl Live {
                     }
                 }
             }
-            self.air_time = if self.on == 0 { self.air_time + h } else { 0.0 };
         } else {
             self.burnout_charge = 0.0;
             self.launch_timer = 0.0;
@@ -873,7 +927,10 @@ impl Live {
         } else {
             0.0
         };
-        let boost_thrust = if self.boost_on { 1.40 } else { 1.0 };
+        // Nitrous boost keeps +40% total thrust and +24% top speed without inflating tyre grip above mu*N:
+        // +22% engine torque through driven wheels + 18% direct rear arcade plasma-jet thrust on the chassis.
+        let boost_thrust = if self.boost_on { 1.22 } else { 1.0 };
+        let boost_jet = if self.boost_on { 0.18 } else { 0.0 };
         let boost_top = if self.boost_on { 1.24 } else { 1.0 };
         // Progressive steering ramp (fast counter-steer, smooth turn-in, crisp self-center) so keyboard taps feel
         // planted instead of twitchy, plus speed-sensitive steering falloff and mild slip-angle counter-steer assist.
@@ -892,24 +949,53 @@ impl Live {
             let ratio = (rolls.abs() / self.top.max(1.0)).min(1.5);
             let fall = 1.15 - 0.18 * sport + 0.15 * heavy;
             let curve = 1.0 / (1.0 + ratio * fall + ratio * ratio * 0.55);
-            let slip = if rolls > 20.0 { lat_vel.atan2(rolls.max(15.0)) } else { 0.0 };
-            let assist = if rolls > 25.0 && slip.abs() > 0.14 && handbrake < 0.8 {
-                (slip * 0.35).clamp(-0.22, 0.22)
-            } else {
-                0.0
-            };
+            // Measure slip at the rear axle (not COM) so steady turns do not self-tighten,
+            // and ramp counter-steer assist smoothly in over speed, slip excess, and handbrake release.
+            let (rear_sum, rear_n) = self.feet.iter().enumerate()
+                .filter(|&(idx, f)| !self.wheel_detached(idx) && !f.steers)
+                .fold((0.0f32, 0.0f32), |(s, c), (_, f)| (s + dot(sub(f.at, b.com), FRONTS[self.front as usize]), c + 1.0));
+            let rear_along = if rear_n > 0.0 { rear_sum / rear_n } else { -0.5 * self.wheelbase };
+            let rear_lat = lat_vel - b.spin[1] * rear_along;
+            let rear_slip = if rolls > 20.0 { rear_lat.atan2(rolls.max(15.0)) } else { 0.0 };
+            let speed_fade = ((rolls - 20.0) / 25.0).clamp(0.0, 1.0);
+            let excess_slip = (rear_slip.abs() - 0.14).max(0.0);
+            let hb_fade = 1.0 - ((handbrake - 0.5) / 0.3).clamp(0.0, 1.0);
+            let assist = rear_slip.signum() * (excess_slip * 0.45).min(0.22) * speed_fade * hb_fade;
             (self.steer * self.steer_now * curve + assist).clamp(-self.steer * 1.1, self.steer * 1.1)
         } else {
             self.steer * turning / (1.0 + rolls.abs() / self.top.max(1.0))
         };
+        self.steer_rad = if rolling { steer_rad } else { 0.0 };
         let (sin, cos) = steer_rad.sin_cos();
         self.on = 0;
+        #[derive(Clone, Copy)]
+        struct WheelPatch {
+            at: V,
+            wheel: V,
+            across: V,
+            press: f32,
+            base_most: f32,
+            along: f32,
+            drive: f32,
+            want_long: f32,
+            lat_cap: f32,
+            steers: bool,
+            drives: bool,
+        }
+        const EMPTY_WHEEL: WheelPatch = WheelPatch {
+            at: [0.0; 3], wheel: [1.0, 0.0, 0.0], across: [0.0, 0.0, 1.0],
+            press: 0.0, base_most: 0.0, along: 0.0, drive: 0.0,
+            want_long: 0.0, lat_cap: 0.0, steers: false, drives: false,
+        };
+        let mut wheels = [EMPTY_WHEEL; MAX_FEET];
+        let mut n_wheels = 0usize;
+        let mut total_drive_flat = 0.0f32;
         // Every foot meets the body as it was when the step began, and their pushes are given together after: pushed
         // one after another, each met the body as the one before left it, and whichever went first had the edge (a car
         // whose left feet always pushed first turned right, steadily: 5 m off its line in 335 m).
-        let mut pushes: Vec<(V, V)> = Vec::with_capacity(self.feet.len() * 3);
+        let mut pushes = [([0.0f32; 3], [0.0f32; 3]); MAX_FEET * 2];
+        let mut n_pushes = 0usize;
         let mut held = [0.0; 3];
-        let mut grips: Vec<(V, V, f32)> = Vec::with_capacity(self.feet.len());
         let detached_wheels = self.detached_wheels;
         for (idx, foot) in self.feet.iter_mut().enumerate() {
             if rolling && idx < 8 && (detached_wheels & (1u8 << idx)) != 0 {
@@ -919,8 +1005,16 @@ impl Live {
                 foot.rise = 0.0;
                 continue;
             }
+            if rolling && down[1] > -0.35 {
+                // Overturned or on its side: body local down does not point downward, so skip suspension rays
+                // rather than grounding against walls or ceilings.
+                foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
+                foot.road = f32::NAN;
+                foot.rise = 0.0;
+                continue;
+            }
             let r = turn(b.rot, sub(foot.at, b.com));
-            let far = ray(ground, add(b.pos, w(r)), w(down), foot.reach);
+            let far = ray(ground, o, add(b.pos, w(r)), w(down), foot.reach);
             let Some(far) = far else {
                 foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
                 foot.road = f32::NAN;
@@ -965,10 +1059,14 @@ impl Live {
             // short cart tilted past its feet by a step went over backwards; pushed along a grade, it was thrown.
             if rolling {
                 let f = scale(down, -press * h);
-                pushes.push((r, f));
+                if n_pushes < pushes.len() {
+                    pushes[n_pushes] = (r, f);
+                    n_pushes += 1;
+                }
                 held = add(held, [f[0], 0.0, f[2]]);
-            } else {
-                pushes.push((r, scale(up, press * h)));
+            } else if n_pushes < pushes.len() {
+                pushes[n_pushes] = (r, scale(up, press * h));
+                n_pushes += 1;
             }
             // Grip and drive act most of the way up from where the foot meets the ground to the height of the thing's
             // middle: pushed at the road itself, a car at 12 m/s went onto two wheels in a turn.
@@ -984,100 +1082,199 @@ impl Live {
                 let more = [stride[0] - v[0], 0.0, stride[2] - v[2]];
                 let long = dot(more, more).sqrt();
                 let most = (self.power * mass / n * h).min(self.grip * press * h * 4.0);
-                if long > 1e-4 {
-                    pushes.push((at, scale(more, (long * mass / n).min(most) / long)));
+                if long > 1e-4 && n_pushes < pushes.len() {
+                    pushes[n_pushes] = (at, scale(more, (long * mass / n).min(most) / long));
+                    n_pushes += 1;
                 }
                 continue;
             }
             let (wheel, across) = if foot.steers { (add(scale(flat, cos), scale(right, sin)), sub(scale(right, cos), scale(flat, sin))) } else { (flat, right) };
-            let (base_most, share) = (self.grip * surf * press * h, mass / n);
+            let base_most = self.grip * surf * press * h;
             let along = dot(b.speed_at(at), wheel);
-            // Weight-transfer, surface-aware and archetype drift grip balance: handbrake frees the rear to slide
-            // while keeping the front biting; sports cars get sharper front bite & playful power-oversteer.
-            let lat_grip = if rolling {
-                if !foot.steers {
-                    if handbrake > 0.05 {
-                        base_most * (1.0 - 0.56 * handbrake)
-                    } else if go > 0.5 && self.steer_now.abs() > 0.4 && rolls > 45.0 - 10.0 * sport {
-                        base_most * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * self.steer_now.abs())
-                    } else {
-                        base_most
-                    }
-                } else if along * go < 0.0 {
-                    base_most * (1.08 + 0.06 * sport)
-                } else {
-                    base_most * (1.0 + 0.08 * sport)
-                }
-            } else {
-                base_most
-            };
-            grips.push((at, across, lat_grip));
             if in_burnout && !foot.steers {
                 // Rear wheels spin freely in place while front brakes hold the car during a burnout.
                 foot.spun += (42.0 + 48.0 * self.burnout_charge) * h;
             } else {
                 foot.spun += along * h;
             }
-            let drive_most = if rolling && go > 0.0 && foot.drives && !in_burnout {
-                base_most * (1.0 + 0.55 * launch_surge) * (if self.boost_on { 1.24 } else { 1.0 })
+            // Continuous drive term on driven wheels: fades smoothly out when opposing existing travel (service braking),
+            // and meets rolling resistance + aerodynamic drag cleanly at `top` (vehicle-dynamics rule 12).
+            let drive = if (flies && self.aloft) || in_burnout || !foot.drives {
+                0.0
             } else {
-                base_most
-            };
-            let push = if in_burnout {
-                if foot.steers {
-                    if along.abs() < 8.0 { -along * share } else { -along.signum() * self.grip * surf * G * 0.95 * share * h }
-                } else {
-                    0.0
-                }
-            } else if rolling && !foot.steers && handbrake > 0.05 {
-                // Handbrake on the rear axle: without gas it locks down smoothly to a J-turn stop; with gas held it
-                // bleeds just enough speed to hold a sweeping, smoke-billowing drift.
-                if along.abs() < 6.0 && go <= 0.0 {
-                    -along * share
-                } else if go > 0.0 && foot.drives {
-                    let top = self.top * boost_top;
-                    let gear = 2.0 - (along.abs() / 30.0).min(1.0);
-                    go * self.power * boost_thrust * 0.45 * gear * (1.0 - along.abs() / top.max(1.0)).clamp(0.0, 1.0) * mass / drivers * h
-                        - along.signum() * self.grip * surf * G * 0.14 * mass / n * h * handbrake
-                } else {
-                    -along.signum() * self.grip * surf * G * (if go > 0.0 { 0.16 } else { 0.65 }) * mass / n * h * handbrake
-                }
-            } else if go == 0.0 || flies && self.aloft {
-                // Told nothing it rolls to a stop, and stands where it stopped, on a hill too; heavy vehicles carry more momentum.
-                let coast = 0.6 - 0.26 * heavy;
-                if flies && self.aloft { 0.0 } else if along.abs() < 6.0 { -along * share } else { -along.signum() * self.power.max(40.0) * coast * share * h }
-            } else if along * go < 0.0 {
-                // Against the way it rolls: a brake, on every foot whichever of them drive, and as hard as the road will
-                // hold whatever the engine (the grip caps it below). A car that drove its rear two braked with those
-                // two alone and took 85 m to stop from 100 km/h.
-                go * (self.power * 2.5).max(self.grip * surf * G) * mass / n * h
-            } else if !foot.drives {
-                if rolling && surf < 0.72 { -along * 0.06 * (1.0 - surf) * share * h } else { 0.0 }
-            } else {
-                // Backwards it gets to a third of its speed; forward gets boost & launch surge multipliers.
-                let top = if go > 0.0 { self.top * boost_top } else { self.top * 0.35 };
-                // From standing it pulls twice as hard, as in a low gear: enough to get off a heap of rubble it sits on.
-                let gear = 2.0 - (along.abs() / 30.0).min(1.0);
+                let v_opp = if along * go < 0.0 { along.abs() } else { 0.0 };
+                let drive_gate = 1.0 - (v_opp / DRIVE_OPPOSE_BLEND).clamp(0.0, 1.0);
+                let v_fwd = if along * go > 0.0 { along.abs() } else { 0.0 };
+                let top_dir = if go > 0.0 { self.top * boost_top } else { self.top * 0.35 };
+                let gear = 2.0 - (v_fwd / 30.0).min(1.0);
                 let mult = if go > 0.0 { boost_thrust * (1.0 + 0.45 * launch_surge) } else { 1.0 };
-                let drag = if rolling && surf < 0.72 { along * 0.06 * (1.0 - surf) * share * h } else { 0.0 };
-                go * self.power * mult * gear * (1.0 - along.abs() / top.max(1.0)).clamp(0.0, 1.0) * mass / drivers * h - drag
+                let hb_drive = if rolling && !foot.steers && handbrake > 0.05 && go > 0.0 { 0.45 } else { 1.0 };
+                let drag_top = ROLL_RESIST * G * self.fall.max(0.05) + AERO_DRAG * top_dir * top_dir;
+                let total_power = self.power * (mult + if go > 0.0 { boost_jet } else { 0.0 });
+                let v_zero = top_dir.max(1.0) / (1.0 - (drag_top / total_power.max(1.0)).min(0.45));
+                go * self.power * mult * hb_drive * gear * (1.0 - v_fwd / v_zero).clamp(0.0, 1.0) * drive_gate * (mass / drivers) * h
             };
-            pushes.push((at, scale(wheel, push.clamp(-drive_most, drive_most))));
+            total_drive_flat += drive * dot(wheel, flat);
+            if n_wheels < MAX_FEET {
+                wheels[n_wheels] = WheelPatch {
+                    at,
+                    wheel,
+                    across,
+                    press,
+                    base_most,
+                    along,
+                    drive,
+                    want_long: 0.0,
+                    lat_cap: base_most,
+                    steers: foot.steers,
+                    drives: foot.drives,
+                };
+                n_wheels += 1;
+            }
         }
-        for (at, push) in pushes {
+        // Apply suspension & leg pushes first, removing horizontal spring push (`held`) for rolling bodies.
+        for &(at, push) in &pushes[..n_pushes] {
             kick(b, at, push);
         }
         b.vel = sub(b.vel, scale(held, b.inv_mass));
-        // Then the feet grip, all of them from the body as their pushes left it, then again from the body as that left
-        // it, a few times, each foot no harder in all than the road holds: read once, before the drive's push, the grip let that turn the
-        // body a little every step, and a car heavier on one side went steadily off its line.
+        // Continuous longitudinal model (drive, rolling resistance, aero/overspeed drag, overrun engine braking,
+        // normal-load standstill/hill-start hold, service brake and handbrake) + stack-allocated `GRIPS` lateral solve.
         let share = mass / n;
-        let mut gripped = vec![0.0f32; grips.len()];
-        for _ in 0..GRIPS {
-            let more: Vec<f32> = grips.iter().zip(&gripped).map(|(&(at, across, most), &was)| (was - dot(b.speed_at(at), across) * share).clamp(-most, most) - was).collect();
-            for ((&(at, across, _), was), more) in grips.iter().zip(gripped.iter_mut()).zip(more) {
-                kick(b, at, scale(across, more));
-                *was += more;
+        if n_wheels > 0 {
+            let on_share = mass / n_wheels as f32;
+            // Arcade nitro rear jet impulse along chassis forward (`flat`): not limited by tyre `mu * N`,
+            // scaled by grounded wheel share so airborne vehicles do not rocket-accelerate off crests.
+            let jet = if rolling && !flies && !in_burnout && boost_jet > 0.0 && go > 0.0 {
+                let v_fwd = rolls.max(0.0);
+                let v_opp = (-rolls).max(0.0);
+                let drive_gate = 1.0 - (v_opp / DRIVE_OPPOSE_BLEND).clamp(0.0, 1.0);
+                let top_dir = self.top * boost_top;
+                let drag_top = ROLL_RESIST * G * self.fall.max(0.05) + AERO_DRAG * top_dir * top_dir;
+                let mult = boost_thrust * (1.0 + 0.45 * launch_surge);
+                let total_power = self.power * (mult + boost_jet);
+                let v_zero = top_dir.max(1.0) / (1.0 - (drag_top / total_power.max(1.0)).min(0.45));
+                go * self.power * boost_jet * (1.0 - v_fwd / v_zero).clamp(0.0, 1.0) * drive_gate * (n_wheels as f32 / n) * mass * h
+            } else {
+                0.0
+            };
+            let dv_drive_flat = (total_drive_flat + jet) * b.inv_mass;
+            let eng_max = ENGINE_BRAKE * (1.0 - 0.38 * heavy);
+            for w in &mut wheels[..n_wheels] {
+                let lat_cap = if rolling {
+                    if !w.steers {
+                        if handbrake > 0.05 {
+                            w.base_most * (1.0 - 0.56 * handbrake)
+                        } else if w.drives && go > 0.5 && self.steer_now.abs() > 0.4 && rolls > 45.0 - 10.0 * sport {
+                            // Power-oversteer cut applies only to driven rear wheels (#307).
+                            w.base_most * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * self.steer_now.abs())
+                        } else {
+                            w.base_most
+                        }
+                    } else if w.along * go < 0.0 {
+                        w.base_most * (1.08 + 0.06 * sport)
+                    } else {
+                        w.base_most * (1.0 + 0.08 * sport)
+                    }
+                } else {
+                    w.base_most
+                };
+                // Warm-tyre burnout launch surge applies to driven wheels only (boost no longer stacks extra tyre grip).
+                let long_cap = if rolling && go > 0.0 && w.drives && !in_burnout {
+                    w.base_most * (1.0 + 0.45 * launch_surge)
+                } else {
+                    w.base_most
+                };
+                let want_long = if flies && self.aloft {
+                    0.0
+                } else if in_burnout {
+                    if w.steers {
+                        let pin = self.grip * surf * G * 0.95 * on_share * h;
+                        (-w.along * on_share).clamp(-pin, pin)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    let v_abs = w.along.abs();
+                    let v_pred = w.along + dv_drive_flat * dot(w.wheel, flat);
+                    let p_pred = v_pred * on_share;
+                    let v_pred_abs = v_pred.abs();
+                    // 1. Rolling resistance (Chalmers c_rr = 0.01) + off-road surface drag.
+                    let j_rr = ROLL_RESIST * w.press * h;
+                    let j_offroad = if rolling && surf < 0.72 { v_abs * 0.06 * (1.0 - surf) * share * h } else { 0.0 };
+                    // 2. Aerodynamic drag + quadratic overspeed bleed above `top` (measured above rolling + aero drag
+                    //    so post-boost overspeed bleed stays smooth and never stacks above the overspeed curve).
+                    let j_aero = AERO_DRAG * v_abs * v_abs * share * h;
+                    let over_top = if w.along >= 0.0 { self.top * boost_top } else { self.top * 0.35 };
+                    let j_over = if rolling && v_abs > over_top {
+                        let a_over = 0.25 * (v_abs * v_abs - over_top * over_top) / over_top.max(1.0);
+                        (a_over * share * h - j_rr - j_aero).max(0.0).min((v_abs - over_top) * share)
+                    } else {
+                        0.0
+                    };
+                    // 3. Closed-throttle engine braking (overrun above throttle-demanded speed, independent of `power`).
+                    //    Scales with throttle closure `(1 - u_same)` so wide-open throttle (`go = 1`) after boost ends
+                    //    adds zero engine braking, and stays fourth-order complementary to standstill hold at `go = 0`.
+                    let u_same = if v_pred * go > 0.0 { go.abs() } else { 0.0 };
+                    let top_dir = if v_pred >= 0.0 { self.top * boost_top } else { self.top * 0.35 };
+                    let v_demand = top_dir * (u_same * (1.0 + DEMAND_THROTTLE) / (u_same + DEMAND_THROTTLE));
+                    let overrun = (v_pred_abs - v_demand).max(0.0);
+                    let h2 = HOLD_SPEED * HOLD_SPEED;
+                    let h4 = h2 * h2;
+                    let o2 = overrun * overrun;
+                    let o4 = o2 * o2;
+                    let closed = (1.0 - u_same).clamp(0.0, 1.0);
+                    let j_eng = eng_max * closed * (o4 / (o4 + h4)) * share * h;
+                    // 4. Standstill / hill-start hold: static parking/auto-hold brake up to the tyre's normal-load
+                    //    friction limit (`w.base_most = mu * Fz * h`), releasing smoothly in the commanded direction
+                    //    while keeping full anti-rollback opposite it.
+                    let u_cmd = if p_pred > 0.0 { go.max(0.0) } else if p_pred < 0.0 { (-go).max(0.0) } else { 0.0 };
+                    let rel_r = u_cmd / HOLD_RELEASE;
+                    let v2 = v_pred_abs * v_pred_abs;
+                    let v4 = v2 * v2;
+                    let j_hold = w.base_most * (h4 / (v4 + h4)) / (1.0 + rel_r * rel_r * rel_r);
+                    // 5. Service brake (all wheels when opposing motion) and rear handbrake (stronger of the two).
+                    let svc = if v_pred * go < 0.0 {
+                        go.abs() * (self.power * 2.5).max(self.grip * surf * G) * share * h
+                    } else {
+                        0.0
+                    };
+                    let hb = if rolling && !w.steers && handbrake > 0.0 {
+                        let drift_t = (go.max(0.0) / 0.25).min(1.0);
+                        let drift_coef = if w.drives { 0.14 } else { 0.16 };
+                        let hb_coef = 0.65 + (drift_coef - 0.65) * drift_t;
+                        self.grip * surf * G * hb_coef * share * h * handbrake
+                    } else {
+                        0.0
+                    };
+                    let j_brake = svc.max(hb);
+                    // All passive resistances and brakes oppose `p_pred` and are clamped so they never reverse it.
+                    let resist = (j_rr + j_offroad + j_aero + j_over + j_eng + j_hold + j_brake).min(p_pred.abs());
+                    let j_resist = if p_pred > 0.0 { -resist } else if p_pred < 0.0 { resist } else { 0.0 };
+                    w.drive + j_resist
+                };
+                w.want_long = want_long.clamp(-long_cap, long_cap);
+                w.lat_cap = lat_cap;
+            }
+            for w in &wheels[..n_wheels] {
+                kick(b, w.at, scale(w.wheel, w.want_long));
+            }
+            if jet > 0.0 {
+                kick(b, [0.0; 3], scale(flat, jet));
+            }
+            // Then the feet grip sideways, all of them from the body as their pushes left it, `GRIPS` PGS rounds.
+            let mut gripped = [0.0f32; MAX_FEET];
+            let mut more = [0.0f32; MAX_FEET];
+            for _ in 0..GRIPS {
+                for i in 0..n_wheels {
+                    let w = &wheels[i];
+                    let was = gripped[i];
+                    more[i] = (was - dot(b.speed_at(w.at), w.across) * share).clamp(-w.lat_cap, w.lat_cap) - was;
+                }
+                for i in 0..n_wheels {
+                    let w = &wheels[i];
+                    kick(b, w.at, scale(w.across, more[i]));
+                    gripped[i] += more[i];
+                }
             }
         }
         // GTA-style handling polish for rolling vehicles: drift initiation, yaw stability, visible weight transfer
@@ -1138,14 +1335,24 @@ impl Live {
                     }
                 }
                 self.overturned = 0.0;
-            } else if self.on == 0 && !flies && body_up[1] < 0.45 && b.apart < 0.15 && dot(b.vel, b.vel) < 35.0 * 35.0 {
-                // GTA-style roll-over recovery: an overturned car resting on its roof or side rights itself
-                // when the driver steers (or holds throttle/reverse for > 1.2 s) instead of staying stuck upside down.
-                self.overturned += h;
-                if told && (turning.abs() > 0.1 || (go.abs() > 0.1 && self.overturned > 1.2)) {
-                    let dir = if turning.abs() > 0.1 {
+            } else if self.on == 0 && !flies && body_up[1] < 0.45 && dot(b.vel, b.vel) < 35.0 * 35.0
+                && (b.apart < 0.15 || (self.overturned >= 0.35 && b.apart < 0.45))
+            {
+                // GTA-style roll-over recovery: wait for a tumble to settle before engaging, then roll away from
+                // the side the car lies on (steering only picks direction when lying nearly flat on its roof).
+                let settled = dot(b.vel, b.vel) < 20.0 * 20.0 && dot(b.spin, b.spin) < 2.25;
+                if self.overturned >= 0.35 || settled {
+                    self.overturned += h;
+                } else {
+                    self.overturned = 0.0;
+                }
+                if told && self.overturned >= 0.35 && (turning.abs() > 0.1 || (go.abs() > 0.1 && self.overturned > 1.2)) {
+                    let side_up = dot(body_up, right);
+                    let dir = if side_up.abs() > 0.25 {
+                        if side_up >= 0.0 { -1.0 } else { 1.0 }
+                    } else if turning.abs() > 0.1 {
                         turning.signum()
-                    } else if dot(body_up, right) >= 0.0 {
+                    } else if side_up >= 0.0 {
                         -1.0
                     } else {
                         1.0
@@ -1178,34 +1385,76 @@ impl Live {
             }
         }
         if self.upright > 0.0 {
-            if self.steer == 0.0 || self.feet.is_empty() || self.aloft {
-                self.heading += turning * self.turns * h;
-            } else {
+            if rolling && !self.aloft && self.rolling == 0.0 {
+                // Rolling upright vehicles (scooter, moped): align body up to the road plane measured by the feet
+                // rather than world level, and preserve yaw spin around the road normal.
                 self.heading = flat[2].atan2(flat[0]);
+                let want_up = if self.on >= 2 {
+                    unit(add([0.0, 1.0, 0.0], add(scale(flat, -road_grade), scale(right, -road_cross))))
+                } else {
+                    [0.0, 1.0, 0.0]
+                };
+                let body_up = turn(b.rot, [0.0, 1.0, 0.0]);
+                let axis = cross(body_up, want_up);
+                let sin_t = dot(axis, axis).sqrt();
+                let cos_t = dot(body_up, want_up);
+                let tilt_angle = if sin_t > 1e-5 {
+                    sin_t.atan2(cos_t)
+                } else if cos_t < 0.0 {
+                    std::f32::consts::PI
+                } else {
+                    0.0
+                };
+                // Near rest, damp small riser-straddling tilt oscillations (< 0.06 rad, one voxel step across a narrow
+                // two-wheeler) to zero spin instead of limit-cycling against quantized road steps.
+                let dead = 0.06 * (1.0 - (rolls.abs() / 4.0).clamp(0.0, 1.0));
+                let eff_angle = (tilt_angle - dead).max(0.0);
+                let tilt_err = if sin_t > 1e-5 {
+                    scale(axis, eff_angle / sin_t)
+                } else if cos_t < 0.0 {
+                    scale(flat, eff_angle)
+                } else {
+                    [0.0; 3]
+                };
+                let mut want_tilt = scale(tilt_err, 10.0);
+                let fast = dot(want_tilt, want_tilt).sqrt();
+                if fast > 12.0 {
+                    want_tilt = scale(want_tilt, 12.0 / fast);
+                }
+                let spin_yaw = scale(want_up, dot(b.spin, want_up));
+                let spin_tilt = sub(b.spin, spin_yaw);
+                let k = (self.upright * h).min(1.0);
+                b.spin = add(spin_yaw, add(spin_tilt, scale(sub(want_tilt, spin_tilt), k)));
+            } else {
+                if self.steer == 0.0 || self.feet.is_empty() || self.aloft {
+                    self.heading += turning * self.turns * h;
+                } else {
+                    self.heading = flat[2].atan2(flat[0]);
+                }
+                // A roll that was asked for is turned through in four fifths of a second.
+                if self.rolling > 0.0 {
+                    let d = (std::f32::consts::TAU / 0.8 * h).min(self.rolling);
+                    self.rolling -= d;
+                    self.rolled = if self.rolling > 0.0 { self.rolled + d } else { 0.0 };
+                }
+                // In the air it noses down as it goes and banks as it turns.
+                // What flies leans into its way; what only rides over the ground and the water (no lift) stays level: a hull that
+                // dipped its bow a sixth of a turn dug it into the beach.
+                let (nose, bank) = if self.aloft && self.lift > 0.0 { (-go * 0.18, turning * 0.3) } else { (0.0, 0.0) };
+                let first = [about(1, 0.0), about(1, std::f32::consts::PI), about(1, std::f32::consts::FRAC_PI_2), about(1, -std::f32::consts::FRAC_PI_2)][self.front as usize];
+                let want = qmul(qmul(qmul(about(1, -self.heading), about(2, nose)), about(0, bank + self.rolled)), first);
+                let mut e = qmul(want, [-b.rot[0], -b.rot[1], -b.rot[2], b.rot[3]]);
+                if e[3] < 0.0 {
+                    e = e.map(|v| -v);
+                }
+                // The turn still to make, as a spin: all of it in a tenth of a second, no faster than two turns a second.
+                let mut spin = scale([e[0], e[1], e[2]], 20.0);
+                let fast = dot(spin, spin).sqrt();
+                if fast > 12.0 {
+                    spin = scale(spin, 12.0 / fast);
+                }
+                b.spin = add(b.spin, scale(sub(spin, b.spin), (self.upright * h).min(1.0)));
             }
-            // A roll that was asked for is turned through in four fifths of a second.
-            if self.rolling > 0.0 {
-                let d = (std::f32::consts::TAU / 0.8 * h).min(self.rolling);
-                self.rolling -= d;
-                self.rolled = if self.rolling > 0.0 { self.rolled + d } else { 0.0 };
-            }
-            // In the air it noses down as it goes and banks as it turns.
-            // What flies leans into its way; what only rides over the ground and the water (no lift) stays level: a hull that
-            // dipped its bow a sixth of a turn dug it into the beach.
-            let (nose, bank) = if self.aloft && self.lift > 0.0 { (-go * 0.18, turning * 0.3) } else { (0.0, 0.0) };
-            let first = [about(1, 0.0), about(1, std::f32::consts::PI), about(1, std::f32::consts::FRAC_PI_2), about(1, -std::f32::consts::FRAC_PI_2)][self.front as usize];
-            let want = qmul(qmul(qmul(about(1, -self.heading), about(2, nose)), about(0, bank + self.rolled)), first);
-            let mut e = qmul(want, [-b.rot[0], -b.rot[1], -b.rot[2], b.rot[3]]);
-            if e[3] < 0.0 {
-                e = e.map(|v| -v);
-            }
-            // The turn still to make, as a spin: all of it in a tenth of a second, no faster than two turns a second.
-            let mut spin = scale([e[0], e[1], e[2]], 20.0);
-            let fast = dot(spin, spin).sqrt();
-            if fast > 12.0 {
-                spin = scale(spin, 12.0 / fast);
-            }
-            b.spin = add(b.spin, scale(sub(spin, b.spin), (self.upright * h).min(1.0)));
         }
         let ahead = [self.heading.cos(), 0.0, self.heading.sin()];
         if flies && self.aloft {
@@ -1223,7 +1472,7 @@ impl Live {
                 // The ground under its middle, or under its bow if that is nearer: a long hull met a rising beach with
                 // its bow while its middle was still well clear, and dug in.
                 let bow = add(b.pos, w(scale([self.heading.cos(), 0.0, self.heading.sin()], b.radius * 0.7 * if go < 0.0 { -1.0 } else { 1.0 })));
-                let land = match (ray(ground, b.pos, w([0.0, -1.0, 0.0]), reach), ray(ground, bow, w([0.0, -1.0, 0.0]), reach)) { (Some(m), Some(f)) => Some(m.min(f)), (m, f) => m.or(f) };
+                let land = match (ray(ground, o, b.pos, w([0.0, -1.0, 0.0]), reach), ray(ground, o, bow, w([0.0, -1.0, 0.0]), reach)) { (Some(m), Some(f)) => Some(m.min(f)), (m, f) => m.or(f) };
                 let far = if frame.is_none() && sea >= 0.0 && sea <= reach { Some(land.map_or(sea, |l| l.min(sea))) } else { land };
                 if let Some(far) = far {
                     climb = ((self.hover + under - far) * 4.0).clamp(-fastest, fastest);
@@ -1247,7 +1496,7 @@ impl Live {
         if legs && self.climb > 0.0 && go > 0.0 && !(flies && self.aloft) {
             let reach = b.radius.min(4.0) + 2.5;
             let low = add(b.pos, w(scale(down, b.com[1] + 2.0)));
-            let wall = ray(ground, b.pos, w(ahead), reach).is_some() || ray(ground, low, w(ahead), reach).is_some();
+            let wall = ray(ground, o, b.pos, w(ahead), reach).is_some() || ray(ground, o, low, w(ahead), reach).is_some();
             if self.on > 0 && self.climbing.is_none_or(|from| b.pos[1] < from) {
                 self.climbing = Some(b.pos[1]);
             }
@@ -1271,9 +1520,9 @@ impl Live {
         if legs && self.cling && go > 0.0 && !(flies && self.aloft) {
             let under = b.com[1] + 4.0;
             let reach = b.radius.min(4.0) + 1.5;
-            if self.on > 0 && ray(ground, b.pos, w(ahead), reach).is_some() {
+            if self.on > 0 && ray(ground, o, b.pos, w(ahead), reach).is_some() {
                 self.turning = 1;
-            } else if ray(ground, b.pos, w(ahead), reach + 4.0).is_none() && ray(ground, add(b.pos, w([0.0, -under + 3.0, 0.0])), w(ahead), reach + 1.0).is_some() {
+            } else if ray(ground, o, b.pos, w(ahead), reach + 4.0).is_none() && ray(ground, o, add(b.pos, w([0.0, -under + 3.0, 0.0])), w(ahead), reach + 1.0).is_some() {
                 // Something in its way that is lower than its middle (a sill, a lintel, a kerb too high to step):
                 // it goes over it, as one who climbs goes up a wall, and its floor stays its floor.
                 // Up no faster than it needs and on at its pace: thrown up off a wall it lost the wall and fell.
@@ -1282,7 +1531,7 @@ impl Live {
                 self.lost = 0.0;
             } else if self.on == 0 && (0.0..0.25).contains(&self.lost) {
                 let from = add(b.pos, w(add(scale(ahead, 5.0), [0.0, -under - 2.0, 0.0])));
-                if ray(ground, from, w(scale(ahead, -1.0)), 9.0).is_some_and(|far| far > 0.0) {
+                if ray(ground, o, from, w(scale(ahead, -1.0)), 9.0).is_some_and(|far| far > 0.0) {
                     self.turning = -1;
                 }
             }
@@ -1296,8 +1545,8 @@ impl Live {
         if self.hop {
             self.hop = false;
             if self.jump > 0.0 && touching && !(flies && self.aloft) {
-                if legs {
-                    // A jump on legs keeps the speed it had along the ground.
+                if legs || rolling {
+                    // A jump on legs or wheels keeps the speed it had along the ground.
                     b.vel[1] = b.vel[1].max(0.0) + self.jump;
                 } else {
                     let way = if self.upright > 0.0 { ahead } else { flat };
@@ -1337,40 +1586,45 @@ impl Body {
     }
 }
 
+/// A wheel is where a foot is: the foot carries the thing, and the wheel's own cells under it meet nothing, or they
+/// would catch on every riser of the road as a box's corners do. Its points under its feet are taken away: when it is
+/// given its motor, and whenever its points are made again from its cells (a cut, a char: `carve::after_crop`, #332).
+pub(crate) fn off_the_wheels(b: &mut Body) {
+    let Some(live) = b.live.as_ref() else { return };
+    // (Not under a wheel that is gone, #332: its foot casts no ray, and its floor meets the road by its points.)
+    let feet: Vec<(V, f32)> = live.feet.iter().enumerate().filter(|&(i, _)| !live.wheel_detached(i)).map(|(_, f)| (f.at, f.reach)).collect();
+    let com = b.com;
+    b.points.retain(|p| {
+        let q = add(*p, com);
+        !feet.iter().any(|(at, reach)| q[1] < at[1] && (q[0] - at[0]).abs() <= *reach && (q[2] - at[2]).abs() <= *reach)
+    });
+}
+
 impl Bodies {
     /// Every living thing that is awake is moved by its motor.
     pub(super) fn motors(&mut self, h: f32) {
         for i in 0..self.list.len() {
-            if self.list[i].asleep {
-                continue;
-            }
-            let Some(mut live) = self.list[i].live.take() else { continue };
-            live.step(&mut self.list[i], &mut self.ground, h);
-            live.was = self.list[i].vel;
-            self.list[i].live = Some(live);
+            self.motor_of(i, h);
         }
     }
 
-    /// A living thing that has lain quiet for a second, told nothing, sleeps: it is not stepped again until it is
-    /// told something, struck, or the world near it changes. Putting it down as cells would cut one that stands
-    /// askew along the world's cells each time, and a parked car would wear away.
-    pub(super) fn drowse(b: &mut Body, h: f32) {
-        let (slow, still) = (dot(b.vel, b.vel) < 2.25, dot(b.spin, b.spin) < 0.01);
-        let Some(live) = &mut b.live else { return };
-        live.quiet = if live.idle() && slow && still { live.quiet + h } else { 0.0 };
-        if live.quiet >= QUIET {
-            live.quiet = 0.0;
-            b.asleep = true;
-            b.vel = [0.0; 3];
-            b.spin = [0.0; 3];
+    /// One living thing's motor, if it is awake.
+    pub(super) fn motor_of(&mut self, i: usize, h: f32) {
+        if self.list[i].asleep {
+            return;
         }
+        let Some(mut live) = self.list[i].live.take() else { return };
+        live.step(&mut self.list[i], &mut self.ground, self.origin, h);
+        live.was = self.list[i].vel;
+        self.list[i].live = Some(live);
     }
 
     /// Wakes every sleeper whose reach touches a box of the world that has changed.
     pub(super) fn stir(&mut self, lo: [i32; 3], hi: [i32; 3]) {
+        let (lo, hi) = (self.origin.corner(lo), self.origin.corner(hi));
         for b in &mut self.list {
-            if b.asleep && (0..3).all(|a| b.pos[a] + b.radius + 2.0 >= lo[a] as f32 && b.pos[a] - b.radius - 2.0 <= hi[a] as f32) {
-                b.asleep = false;
+            if b.asleep && !b.ghostly() && (0..3).all(|a| b.pos[a] + b.radius + 2.0 >= lo[a] && b.pos[a] - b.radius - 2.0 <= hi[a]) {
+                b.rouse();
             }
         }
     }
@@ -1383,7 +1637,7 @@ impl Bodies {
 
     /// A blast's push on the living things near it: thrown as what it loosens is, and one that it reaches is broken.
     pub(super) fn shove(&mut self, at: [i32; 3], radius: i32) {
-        let centre = [at[0] as f32, at[1] as f32, at[2] as f32];
+        let centre = self.origin.corner(at);
         let r = radius as f32;
         for b in &mut self.list {
             let away = sub(b.pos, centre);
@@ -1391,7 +1645,7 @@ impl Bodies {
             if b.live.as_ref().is_none_or(|live| live.ghost) || far > r * 3.0 + b.radius {
                 continue;
             }
-            b.asleep = false;
+            b.rouse();
             let push = (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0);
             b.vel = add(b.vel, scale(add(unit(away), [0.0, 0.35, 0.0]), push));
             b.spin = add(b.spin, scale(unit(cross([0.0, 1.0, 0.0], away)), (push * 0.05).min(4.0)));
@@ -1411,6 +1665,7 @@ impl Bodies {
         if cells.len() != size[0] * size[1] * size[2] || cells.iter().all(|&k| k == 0) || size.iter().any(|&s| s > 96) {
             return 0;
         }
+        self.aim(low);
         if take {
             let mut runs: Vec<Run> = Vec::new();
             for y in 0..size[1] {
@@ -1428,7 +1683,7 @@ impl Bodies {
             }
             self.change(runs);
         }
-        let mut body = Body::new(self.next, cells, size, low);
+        let mut body = Body::new(self.next, cells, size, low).seat(self.origin);
         self.next += 1;
         let mut live = Live::new();
         live.heading = 0.0;
@@ -1453,15 +1708,8 @@ impl Bodies {
         }
         let front = turn(rot, FRONTS[live.front as usize]);
         live.heading = front[2].atan2(front[0]);
-        // A wheel is where a foot is: the foot carries the thing, and the wheel's own cells under it meet nothing,
-        // or they would catch on every riser of the road as a box's corners do.
-        let feet: Vec<(V, f32)> = live.feet.iter().map(|f| (f.at, f.reach)).collect();
-        let com = b.com;
-        b.points.retain(|p| {
-            let q = add(*p, com);
-            !feet.iter().any(|(at, reach)| q[1] < at[1] && (q[0] - at[0]).abs() <= *reach && (q[2] - at[2]).abs() <= *reach)
-        });
-        b.asleep = false;
+        off_the_wheels(b);
+        b.rouse();
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
         if b.live.as_ref().unwrap().rides() {
             let mut live = b.live.take().unwrap();
@@ -1493,7 +1741,7 @@ impl Bodies {
         };
         let detached = live.apply_impact(&self.list[idx], world_point, world_normal, impact_speed, push);
         if !detached.is_empty() {
-            self.list[idx].asleep = false;
+            self.list[idx].rouse();
         }
         self.list[idx].live = Some(live);
         detached
@@ -1535,7 +1783,7 @@ impl Bodies {
             src.born[1] + lo[1] as i32,
             src.born[2] + lo[2] as i32,
         ];
-        let mut body = Body::new(self.next, grid, size, born);
+        let mut body = Body::new(self.next, grid, size, born).seat(self.origin);
         self.next += 1;
         body.pos = part.world_pos;
         body.rot = part.rot;
@@ -1562,7 +1810,7 @@ impl Bodies {
         }
         live.hop |= jump;
         if !live.idle() {
-            b.asleep = false;
+            b.rouse();
         }
         true
     }
@@ -1572,7 +1820,9 @@ impl Bodies {
     pub fn drive_aux(&mut self, id: u32, boost: f32, wetness: f32, surface_grip: f32) -> bool {
         let Some(b) = self.living(id) else { return false };
         let live = b.live.as_mut().unwrap();
-        live.boost_ask = boost.is_finite() && boost > 0.5;
+        if boost.is_finite() {
+            live.boost_ask = boost > 0.5;
+        }
         if wetness.is_finite() {
             live.wetness = wetness.clamp(0.0, 1.0);
         }
@@ -1580,7 +1830,7 @@ impl Bodies {
             live.surface_grip = if surface_grip > 0.0 { surface_grip.clamp(0.3, 1.5) } else { 0.0 };
         }
         if live.boost_ask {
-            b.asleep = false;
+            b.rouse();
         }
         true
     }
@@ -1594,22 +1844,34 @@ impl Bodies {
         if !(long > 0.5 && long < 2.0) || pos.iter().any(|v| !v.is_finite()) {
             return false;
         }
-        let Some(b) = self.living(id) else { return false };
-        (b.pos, b.rot, b.vel, b.spin, b.asleep) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3], false);
-        if b.live.as_ref().unwrap().ghost {
-            // A ghost sleeps where it is put, its points turned as it now stands for whatever comes at it.
+        let pos = self.origin.heard(pos);
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
+        // It is somewhere else now: what is asked of where bodies are is asked afresh (#335).
+        self.broadphase_stale = true;
+        if self.list[at].ghostly() {
+            // A ghost waits where it is put, its points turned as it now stands for whatever comes at it. What
+            // slept on it where it was, and what sleeps where it now is, are woken before the next step (sleep.rs).
+            let b = &mut self.list[at];
+            let from = b.aabb();
+            (b.pos, b.rot) = (pos, rot.map(|v| v / long));
             let rot = b.rot;
             b.turned = b.points.iter().map(|&p| turn(rot, p)).collect();
-            b.asleep = true;
+            b.lie_as_a_ghost();
+            self.moved(at, from);
             return true;
         }
+        // What slept with it, or on it, where it was is woken: it is gone from there.
+        self.lets_go(at);
+        let b = &mut self.list[at];
+        b.rouse();
+        (b.pos, b.rot, b.vel, b.spin) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3]);
         let front = turn(b.rot, FRONTS[b.live.as_ref().unwrap().front as usize]);
         let live = b.live.as_mut().unwrap();
         live.heading = front[2].atan2(front[0]);
-        (live.steer_now, live.prev_rolls, live.long_acc, live.lat_acc) = (0.0, 0.0, 0.0, 0.0);
+        (live.steer_now, live.steer_rad, live.prev_rolls, live.long_acc, live.lat_acc) = (0.0, 0.0, 0.0, 0.0, 0.0);
         (live.burnout_charge, live.launch_timer, live.launch_power) = (0.0, 0.0, 0.0);
-        (live.boost_ask, live.boost_on, live.boost_fuel, live.boost_cd, live.air_time) = (false, false, 1.0, 0.0, 0.0);
-        (live.surf_cell, live.surf_base) = ([i32::MIN; 2], 1.0);
+        (live.boost_ask, live.boost_on, live.boost_cd, live.air_time, live.overturned) = (false, false, 0.0, 0.0, 0.0);
+        (live.surf_cell, live.surf_ground, live.surf_raw, live.surf_base) = ([i32::MIN; 2], 0.0, 1.0, 1.0);
         // What its feet knew of the road was where it stood before.
         for foot in &mut live.feet {
             (foot.road, foot.rise) = (f32::NAN, 0.0);
@@ -1627,7 +1889,8 @@ impl Bodies {
         if size.iter().any(|&s| s == 0 || s > 32) {
             return 0;
         }
-        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low);
+        self.aim(low);
+        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low).seat(self.origin);
         self.next += 1;
         let mut live = Live::new();
         live.figure = true;
@@ -1647,13 +1910,14 @@ impl Bodies {
         if size.iter().any(|&s| s == 0 || s > 32) {
             return 0;
         }
-        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low);
+        self.aim(low);
+        let mut body = Body::new(self.next, vec![crate::kinds::kind(crate::kinds::WOOD, crate::kinds::OWN); size[0] * size[1] * size[2]], size, low).seat(self.origin);
         self.next += 1;
         let mut live = Live::new();
         (live.figure, live.ghost) = (true, true);
         body.live = Some(Box::new(live));
         body.turned = body.points.clone();
-        body.asleep = true;
+        body.lie_as_a_ghost();
         self.list.push(body);
         self.spawned = self.next - 1;
         self.spawned
@@ -1665,10 +1929,9 @@ impl Bodies {
         if speed.iter().any(|v| !v.is_finite()) {
             return false;
         }
+        b.rouse();
         b.vel = add(b.vel, speed.map(|v| v.clamp(-2000.0, 2000.0)));
-        b.asleep = false;
         if let Some(live) = &mut b.live {
-            live.quiet = 0.0;
             // Carried by it for a third of a second: legs that stopped it at once made a blow a twitch.
             live.reel = 0.35;
         }
@@ -1690,8 +1953,7 @@ impl Bodies {
         live.heard = 0.0;
         live.hop |= jump;
         if !live.idle() || turned {
-            live.quiet = 0.0;
-            b.asleep = false;
+            b.rouse();
         }
         true
     }
@@ -1699,7 +1961,10 @@ impl Bodies {
     /// Takes a living thing out of the world at once, leaving nothing: someone's body when they go.
     pub fn vanish(&mut self, id: u32) -> bool {
         let Some(at) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else { return false };
-        let body = self.list.swap_remove(at);
+        // What slept with it or on it wakes (sleep.rs); what burned on it or was joined to it is let go; and where
+        // bodies are is asked afresh (#335).
+        let body = self.take_out(at, false);
+        self.detach_removed_body(body.id);
         // Told as a body that is no more, with nothing born of it.
         self.record(BROKE, &[body.id]);
         true
@@ -1713,7 +1978,7 @@ impl Bodies {
         }
         let live = b.live.as_mut().unwrap();
         (live.fall, live.climb) = (fall.clamp(0.0, 3.0), climb.clamp(0.0, 100_000.0));
-        b.asleep = false;
+        b.rouse();
         true
     }
 
@@ -1738,7 +2003,7 @@ impl Bodies {
         };
         let live = b.live.as_mut().unwrap();
         (live.base, live.frame, live.cling, live.turning) = (base, base, cling, 0);
-        b.asleep = false;
+        b.rouse();
         true
     }
 
@@ -1746,7 +2011,7 @@ impl Bodies {
     pub fn end(&mut self, id: u32) -> bool {
         let Some(b) = self.living(id) else { return false };
         b.live = None;
-        b.asleep = false;
+        b.rouse();
         true
     }
 
@@ -1803,7 +2068,8 @@ impl Bodies {
     /// The cell of the standing world that a touch at `p`, pushed out along `n`, was against: a little back into
     /// it, for the touch has been eased out by now, and not far, for a thin wall is soon passed.
     pub(super) fn met(&mut self, p: V, n: V) -> Option<[i32; 3]> {
-        [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| sub(p, scale(n, deep)).map(|v| v.floor() as i32)).find(|c| self.ground.solid(c[0], c[1], c[2]))
+        let o = self.origin;
+        [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| o.cell(sub(p, scale(n, deep)))).find(|c| self.ground.solid(c[0], c[1], c[2]))
     }
 
     /// Marks the meetings of this step that a thing was in as ones that broke something.
@@ -1818,15 +2084,15 @@ impl Bodies {
     /// Tells how each living thing that is awake is doing: for a readout, for drawing its wheels, and for finding what holds one that will not move.
     pub(super) fn tell_live(&mut self) {
         let mut words: Vec<u32> = Vec::new();
-        for (i, b) in self.list.iter().enumerate() {
+        for b in &self.list {
             let Some(live) = &b.live else { continue };
             if b.asleep {
                 continue;
             }
             let front = turn(b.rot, FRONTS[live.front as usize]);
-            let touches = self.touches.iter().filter(|t| t.a == i || t.b == i).count() as u32;
+            let touches = b.touched;
             let told = if live.heard < HOLD { [live.go, live.turn, live.rise] } else { [0.0; 3] };
-            let q = live.frame.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let q = if live.rides() { [live.steer_rad, 0.0, 0.0, 1.0] } else { live.frame.unwrap_or([0.0, 0.0, 0.0, 1.0]) };
             let mut flags = live.aloft as u32;
             if live.rides() {
                 if live.boost_on { flags |= 2; }
@@ -1848,7 +2114,8 @@ impl Bodies {
         let mut struck = std::mem::take(&mut self.struck);
         struck.sort_unstable_by(|x, y| y.push.total_cmp(&x.push));
         for s in struck.iter().take(STRUCK_MOST) {
-            self.record(STRUCK, &[s.a, s.b, s.at[0].to_bits(), s.at[1].to_bits(), s.at[2].to_bits(), s.speed.to_bits(), s.push.to_bits(), s.kinds[0] as u32, s.kinds[1] as u32, s.flags]);
+            let at = self.origin.words(s.at);
+            self.record(STRUCK, &[s.a, s.b, at[0], at[1], at[2], s.speed.to_bits(), s.push.to_bits(), s.kinds[0] as u32, s.kinds[1] as u32, s.flags]);
         }
     }
 }
@@ -1963,8 +2230,9 @@ pub mod tests {
     pub fn clearance(bodies: &mut Bodies, id: u32) -> f32 {
         let b = bodies.list.iter().find(|b| b.id == id).unwrap();
         let points: Vec<V> = b.points.iter().map(|&p| add(b.pos, turn(b.rot, p))).collect();
+        let origin = bodies.origin;
         points.iter().map(|p| {
-            let (x, z) = (p[0].floor() as i32, p[2].floor() as i32);
+            let [x, _, z] = origin.cell(*p);
             let mut y = p[1].floor() as i32 + 2;
             while y > p[1] as i32 - 40 && !bodies.ground.solid(x, y, z) { y -= 1; }
             p[1] - (y + 1) as f32
@@ -1985,7 +2253,7 @@ pub mod tests {
     /// Left to stand for 2 s, then flat out along +x for so many seconds, told no turn. With `say`, a line a second.
     pub fn flat_out(bodies: &mut Bodies, id: u32, seconds: f32, say: bool) -> Drove {
         run(bodies, 2.0, id, [0.0; 3]);
-        let (rest, stands, from) = (clearance(bodies, id), pressed(bodies, id), the(bodies, id).pos);
+        let (rest, stands, from) = (clearance(bodies, id), pressed(bodies, id), spot(bodies, id));
         let mut d = Drove { fastest: 0.0, went: 0.0, seconds: 0.0, lowest: rest, rest, sank: 0.0, struck: 0, broke: false, off: 0.0 };
         let mut sunk = Vec::new();
         for k in 1..=(seconds * 60.0) as usize {
@@ -2007,11 +2275,12 @@ pub mod tests {
             let b = the(bodies, id);
             let speed = dot(b.vel, b.vel).sqrt();
             d.fastest = d.fastest.max(speed);
-            d.off = d.off.max((b.pos[2] - from[2]).abs());
-            d.went = b.pos[0] - from[0];
+            let at = spot(bodies, id);
+            d.off = d.off.max((at[2] - from[2]).abs());
+            d.went = at[0] - from[0];
             if say && k % 60 == 0 {
                 let feet: Vec<f32> = b.live.as_ref().unwrap().feet.iter().map(|f| (f.pressed * 10.0).round() / 10.0).collect();
-                eprintln!("  {:4.0} s: {:4.0} km/h at x {:5.0}, its lowest point {low:.2} over the road, {:5.1} off its line, feet pressed {feet:?}, tipped {:.1}, {} strikes", d.seconds, speed * 0.36, b.pos[0], b.pos[2] - from[2], tipped(b), d.struck);
+                eprintln!("  {:4.0} s: {:4.0} km/h at x {:5.0}, its lowest point {low:.2} over the road, {:5.1} off its line, feet pressed {feet:?}, tipped {:.1}, {} strikes", d.seconds, speed * 0.36, at[0], at[2] - from[2], tipped(b), d.struck);
             }
         }
         d
@@ -2049,6 +2318,13 @@ pub mod tests {
         bodies.list.iter().find(|b| b.id == id).expect("the thing is still a body")
     }
 
+    /// Where a body's middle of mass is in the world's cells (`Bodies::place_of`), as an `f32`: what a test compares
+    /// with the world's cells, measures across a move of the origin, and hands to calls that take the world's cells
+    /// (`place`, `throw_ball`). `b.pos` is counted from the origin, which moves with what is awake (#321).
+    pub fn spot(bodies: &Bodies, id: u32) -> V {
+        bodies.place_of(the(bodies, id)).map(|v| v as f32)
+    }
+
     #[test]
     fn a_hull_rides_the_street_and_the_sea() {
         // An open steel hull 5 m by 2.4 m, as a craft would be: hover 5, no lift.
@@ -2064,12 +2340,11 @@ pub mod tests {
         let mut bodies = Bodies::new();
         let id = hull(&mut bodies, [X, ground + 12, Z - 12]);
         run(&mut bodies, 3.0, id, [0.0; 3]);
-        let b = the(&bodies, id);
-        let over = b.pos[1] - b.com[1] - city::ground(b.pos[0] as i32, b.pos[2] as i32) as f32;
+        let (b, from) = (the(&bodies, id), spot(&bodies, id));
+        let over = from[1] - b.com[1] - city::ground(from[0] as i32, from[2] as i32) as f32;
         eprintln!("the hull over the street: {over:.1} (com {:?}), speed {:?}", b.com, b.vel);
-        let from = b.pos;
         run(&mut bodies, 2.0, id, [1.0, 0.0, 0.0]);
-        let went = sub(the(&bodies, id).pos, from);
+        let went = sub(spot(&bodies, id), from);
         eprintln!("driven two seconds over the street it went {went:?}");
         assert!((over - 5.0).abs() < 3.0 && went[0] > 80.0, "it rides half a metre over the street and goes along it: {over}, {went:?}");
         // Out at sea: found by going west until the land is under the sea's level.
@@ -2083,10 +2358,10 @@ pub mod tests {
         let over = b.pos[1] - b.com[1];
         eprintln!("at sea (x {x}, the floor at {floor}): the hull's bottom {over:.1} over the water, speed {:?}", b.vel);
         assert!(over > 2.0 && over < 8.0, "it rides the sea's top, not its floor: {over}");
-        let from = b.pos;
+        let from = spot(&bodies, id);
         run(&mut bodies, 2.0, id, [1.0, 0.0, 0.0]);
         let b = the(&bodies, id);
-        let went = sub(b.pos, from);
+        let went = sub(spot(&bodies, id), from);
         eprintln!("driven two seconds at sea it went {went:?}");
         assert!(went[0] > 100.0 && (b.pos[1] - b.com[1]) > 2.0, "and goes over it: {went:?}");
         // Up a beach: from the sea 30 m off the shore, east until it is over land.
@@ -2103,10 +2378,10 @@ pub mod tests {
         let id = hull(&mut bodies, [shore - 300, 14, at - 12]);
         run(&mut bodies, 1.0, id, [0.0; 3]);
         run(&mut bodies, 8.0, id, [1.0, 0.0, 0.0]);
-        let b = the(&bodies, id);
-        let under = city::ground(b.pos[0] as i32, b.pos[2] as i32);
-        eprintln!("from the sea towards the shore at x {shore}: it is at {:?}, the land there at {under}, tipped {:.0}", b.pos, tipped(b));
-        assert!(b.pos[0] > shore as f32 + 60.0 && under > 0 && b.pos[1] - b.com[1] > under as f32 && tipped(b) < 30.0, "it comes up the beach onto the land, whole and upright");
+        let (b, p) = (the(&bodies, id), spot(&bodies, id));
+        let under = city::ground(p[0] as i32, p[2] as i32);
+        eprintln!("from the sea towards the shore at x {shore}: it is at {p:?}, the land there at {under}, tipped {:.0}", tipped(b));
+        assert!(p[0] > shore as f32 + 60.0 && under > 0 && p[1] - b.com[1] > under as f32 && tipped(b) < 30.0, "it comes up the beach onto the land, whole and upright");
     }
 
     #[test]
@@ -2117,12 +2392,12 @@ pub mod tests {
         run(&mut bodies, 2.0, id, [0.0; 3]);
         assert!(the(&bodies, id).asleep, "left alone it sleeps");
         assert_eq!(bodies.busy(), 0, "and a sleeper asks for no steps");
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         assert!(from[1] - (ground as f32) > 5.0 && tipped(the(&bodies, id)) < 10.0, "it stands on its feet over the street: {from:?}, tipped {}", tipped(the(&bodies, id)));
         // Uphill for four seconds.
         run(&mut bodies, 4.0, id, [1.0, 0.0, 0.0]);
         let b = the(&bodies, id);
-        let went = sub(b.pos, from);
+        let went = sub(spot(&bodies, id), from);
         eprintln!("driven 4 s: went {went:?}, speed {:?}, tipped {:.1}", b.vel, tipped(b));
         assert!(went[0] > 250.0, "it went up the street: {went:?}");
         assert!(went[2].abs() < 20.0 && tipped(b) < 12.0, "straight, and upright");
@@ -2141,9 +2416,9 @@ pub mod tests {
         run(&mut bodies, 4.0, id, [0.0; 3]);
         let b = the(&bodies, id);
         assert!(b.asleep, "it stopped and sleeps: speed {:?}", b.vel);
-        let at = b.pos;
+        let at = spot(&bodies, id);
         run(&mut bodies, 3.0, id, [0.0; 3]);
-        assert_eq!(the(&bodies, id).pos, at, "and does not creep downhill asleep");
+        assert_eq!(spot(&bodies, id), at, "and does not creep downhill asleep");
     }
 
     #[test]
@@ -2159,7 +2434,8 @@ pub mod tests {
         }
         let b = the(&bodies, id);
         assert!(b.asleep, "a thing whose driver has gone stops: speed {:?}", b.vel);
-        assert!(b.pos[0] - (X as f32 + 21.0) < 120.0, "within a few metres: {:?}", b.pos);
+        let at = spot(&bodies, id);
+        assert!(at[0] - (X as f32 + 21.0) < 120.0, "within a few metres: {at:?}");
     }
 
     #[test]
@@ -2214,7 +2490,7 @@ pub mod tests {
         let low = level(&mut bodies);
         let id = car(&mut bodies, low);
         flat_out(&mut bodies, id, 8.0, false);
-        let (from, speed) = (the(&bodies, id).pos, dot(the(&bodies, id).vel, the(&bodies, id).vel).sqrt());
+        let (from, speed) = (spot(&bodies, id), dot(the(&bodies, id).vel, the(&bodies, id).vel).sqrt());
         let mut went = 0.0;
         for _ in 0..600 {
             bodies.drive(id, -1.0, 0.0, 0.0, false, false);
@@ -2223,7 +2499,7 @@ pub mod tests {
             let b = the(&bodies, id);
             // Stopped (before it would start to back away).
             if dot(b.vel, turn(b.rot, FRONTS[0])) < 2.0 {
-                went = sub(b.pos, from).iter().map(|v| v * v).sum::<f32>().sqrt();
+                went = sub(spot(&bodies, id), from).iter().map(|v| v * v).sum::<f32>().sqrt();
                 break;
             }
         }
@@ -2383,15 +2659,15 @@ pub mod tests {
         eprintln!("parked 30 s in {:.2} ms", t0.elapsed().as_secs_f64() * 1e3);
         assert_eq!(bodies.crushes, 0, "its weight breaks nothing");
         assert!(records(&out, EDIT).is_empty() && the(&bodies, id).asleep);
-        let at = the(&bodies, id).pos;
+        let at = spot(&bodies, id);
         // A ball thrown at its side.
         bodies.throw_ball([at[0], at[1], at[2] + 60.0], [0.0, 0.0, -300.0], 4, kind(STEEL, OWN));
         let out = run(&mut bodies, 1.0, id, [0.0; 3]);
-        let b = the(&bodies, id);
-        assert!(sub(b.pos, at)[2] < -0.5, "the ball moved it: {:?}", sub(b.pos, at));
+        let moved = sub(spot(&bodies, id), at);
+        assert!(moved[2] < -0.5, "the ball moved it: {moved:?}");
         assert!(records(&out, STRUCK).iter().any(|s| s[1] == id || s[0] == id), "and that is told");
         // A charge under it.
-        let p = the(&bodies, id).pos.map(|v| v as i32);
+        let p = spot(&bodies, id).map(|v| v as i32);
         bodies.out.clear();
         bodies.blast([p[0], p[1] - 4, p[2]], 12, None, false);
         run(&mut bodies, 0.5, id, [0.0; 3]);
@@ -2406,14 +2682,13 @@ pub mod tests {
         let id = bodies.spawn(vec![kind(WOOD, OWN); 80], size, [X, ground + 30, Z], false);
         assert!(bodies.motor(id, &[0.0, 1.0, 120.0, 150.0, 0.0, 10.0, 80.0, 20.0, 2.0, 0.0, 150.0]));
         run(&mut bodies, 3.0, id, [0.0; 3]);
-        let b = the(&bodies, id);
-        let over = b.pos[1] - 1.0 - city::ground(b.pos[0] as i32, b.pos[2] as i32) as f32;
-        eprintln!("hovering {over:.1} over the street, speed {:?}", b.vel);
+        let from = spot(&bodies, id);
+        let over = from[1] - 1.0 - city::ground(from[0] as i32, from[2] as i32) as f32;
+        eprintln!("hovering {over:.1} over the street, speed {:?}", the(&bodies, id).vel);
         assert!((over - 10.0).abs() < 2.5, "it hangs a metre over the street: {over}");
         // Forward and up.
-        let from = b.pos;
         run(&mut bodies, 2.0, id, [1.0, 0.0, 1.0]);
-        let went = sub(the(&bodies, id).pos, from);
+        let went = sub(spot(&bodies, id), from);
         assert!(went[0] > 150.0 && went[1] > 100.0, "it flew forward and up: {went:?}");
         // Round to the right.
         run(&mut bodies, 1.0, id, [0.0, 1.0, 0.0]);
@@ -2451,7 +2726,10 @@ pub mod tests {
     fn a_person_walks_up_the_street_steps_aside_jumps_and_is_stopped_by_a_wall() {
         let ground = city::ground(X, Z);
         let mut bodies = Bodies::new();
-        let id = person(&mut bodies, [X, ground + 5, Z + 9], 45.0);
+        // Set down in the middle of a tread of the street, 12 cells from either riser. At X, its middle stood on the
+        // riser at x 702 (#321): whether its feet came to rest on the upper tread or the lower turned on how an `f32`
+        // rounded its place, which moved with the origin.
+        let id = person(&mut bodies, [X - 14, ground + 5, Z + 9], 45.0);
         let walk = |bodies: &mut Bodies, seconds: f32, heading: f32, go: f32, side: f32| {
             for _ in 0..(seconds * 60.0) as usize {
                 bodies.walk(id, heading, go, side, 0.0, false);
@@ -2460,21 +2738,21 @@ pub mod tests {
             }
         };
         walk(&mut bodies, 2.0, 0.0, 0.0, 0.0);
-        let stood = the(&bodies, id);
-        let feet = stood.pos[1] - stood.com[1] - 3.6;
+        let (stood, p) = (the(&bodies, id), spot(&bodies, id));
+        let (feet, under) = (p[1] - stood.com[1] - 3.6, city::ground(p[0] as i32, p[2] as i32));
         assert!(stood.asleep && tipped(stood) < 3.0, "it stands, upright, and sleeps");
-        assert!((feet - (ground as f32 + 1.0)).abs() < 1.2, "with its feet on the street: {feet} over {ground}");
+        assert!((feet - (under as f32 + 1.0)).abs() < 1.2, "with its feet on the street: {feet} over {under}");
         // Up the street, which rises a cell at a time: three seconds at 4.5 m/s.
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         walk(&mut bodies, 3.0, 0.0, 1.0, 0.0);
-        let went = sub(the(&bodies, id).pos, from);
+        let went = sub(spot(&bodies, id), from);
         eprintln!("walked {went:?}, speed {:?}", the(&bodies, id).vel);
         assert!(went[0] > 110.0 && went[0] < 140.0 && went[2].abs() < 3.0, "it ran up the street at its pace: {went:?}");
         assert!(went[1] > 3.0, "and up the steps of the road with it");
         // Sideways, facing the same way.
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         walk(&mut bodies, 1.0, 0.0, 0.0, 1.0);
-        let went = sub(the(&bodies, id).pos, from);
+        let went = sub(spot(&bodies, id), from);
         assert!(went[2] > 30.0 && tipped(the(&bodies, id)) < 6.0, "it stepped to its right: {went:?}");
         // Stops when told nothing.
         walk(&mut bodies, 2.5, 0.0, 0.0, 0.0);
@@ -2490,22 +2768,22 @@ pub mod tests {
         }
         assert!(high > 5.0 && (the(&bodies, id).pos[1] - was).abs() < 1.0, "it jumped {high} cells and came down");
         // A wall across its way stops it, and breaks nothing.
-        let at = the(&bodies, id).pos;
+        let at = spot(&bodies, id);
         let wall = at[0] as i32 + 40;
         let runs: Vec<Run> = (ground - 2..ground + 60).flat_map(|y| (at[2] as i32 - 30..at[2] as i32 + 30).map(move |z| Run { x0: wall, x1: wall + 2, y, z, kind: kind(BRICK, OWN) })).collect();
         bodies.ground.push(Edit::Runs(runs), false, None);
         walk(&mut bodies, 3.0, 0.0, 1.0, 0.0);
-        let b = the(&bodies, id);
-        assert!(b.pos[0] < wall as f32 && b.pos[0] > wall as f32 - 6.0, "the wall stops it: at {} before {wall}", b.pos[0]);
+        let x = spot(&bodies, id)[0];
+        assert!(x < wall as f32 && x > wall as f32 - 6.0, "the wall stops it: at {x} before {wall}");
         assert_eq!(bodies.crushes, 0, "and it breaks nothing");
         // Met at a slant, a wall is gone along (#367): turned 30 degrees off square to it (it stopped dead at that, its
         // body rubbing on the brick), it goes along the wall at its pace's share that way, and no nearer.
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         walk(&mut bodies, 1.0, 30f32.to_radians(), 1.0, 0.0);
-        let b = the(&bodies, id);
-        let went = sub(b.pos, from);
+        let (b, to) = (the(&bodies, id), spot(&bodies, id));
+        let went = sub(to, from);
         eprintln!("along the wall {went:?}");
-        assert!(went[2] > 15.0 && b.pos[0] < wall as f32, "it goes along a wall met at a slant: {went:?} in a second (22 would be all of it)");
+        assert!(went[2] > 15.0 && to[0] < wall as f32, "it goes along a wall met at a slant: {went:?} in a second (22 would be all of it)");
         assert!(tipped(b) < 6.0 && bodies.crushes == 0, "upright, and breaking nothing");
         // Off a drop it falls, and lands on its feet.
         assert!(bodies.vanish(id) && !bodies.list.iter().any(|b| b.id == id), "and it can be taken out of the world");
@@ -2524,7 +2802,7 @@ pub mod tests {
                 bodies.out.clear();
                 bodies.advance(1.0 / per);
             }
-            the(&bodies, id).pos[0] - X as f32
+            spot(&bodies, id)[0] - X as f32
         };
         let (sixty, thirty, fifteen) = (far(60.0), far(30.0), far(15.0));
         eprintln!("ran {sixty} at 60 a second, {thirty} at 30, {fifteen} at 15");
@@ -2537,11 +2815,12 @@ pub mod tests {
         let mut bodies = Bodies::new();
         let id = person(&mut bodies, [X + 100, ground + 5, Z + 9], 45.0);
         run(&mut bodies, 1.5, id, [0.0; 3]);
-        let at = the(&bodies, id).pos;
+        let at = spot(&bodies, id);
         bodies.throw_ball([at[0], at[1], at[2] + 40.0], [0.0, 0.0, -300.0], 2, kind(STEEL, OWN));
         let out = run(&mut bodies, 1.0, id, [0.0; 3]);
         assert!(records(&out, STRUCK).iter().any(|s| (s[1] == id || s[0] == id) && (s[9] & 24) != 0), "a ball that hits a person is told as a blow with a figure flag");
-        assert!(sub(the(&bodies, id).pos, at)[2] < -1.0, "and moves them: {:?}", sub(the(&bodies, id).pos, at));
+        let moved = sub(spot(&bodies, id), at);
+        assert!(moved[2] < -1.0, "and moves them: {moved:?}");
         // A car driven into them.
         let other = person(&mut bodies, [X + 120, ground + 5, Z + 7], 45.0);
         let c = car(&mut bodies, [X, ground + 6, Z]);
@@ -2578,13 +2857,13 @@ pub mod tests {
         wall_of(&mut bodies, X + 40, 40);
         let id = person(&mut bodies, [X, ground + 5, Z + 9], 45.0);
         run(&mut bodies, 1.5, id, [0.0; 3]);
-        let stood = the(&bodies, id).pos[1];
+        let stood = spot(&bodies, id)[1];
         go(&mut bodies, id, 4.0, false);
-        assert!(the(&bodies, id).pos[0] < X as f32 + 40.0 && the(&bodies, id).pos[1] - stood < 3.0, "a wall stops one who cannot climb");
+        assert!(spot(&bodies, id)[0] < X as f32 + 40.0 && spot(&bodies, id)[1] - stood < 3.0, "a wall stops one who cannot climb");
         // Told it climbs two metres, it gets up no wall of four; told it climbs any, it goes up and stands on top.
         assert!(bodies.ways(id, 1.0, 20.0));
         let high = go(&mut bodies, id, 4.0, false);
-        assert!(high - stood > 12.0 && high - stood < 30.0 && the(&bodies, id).pos[0] < X as f32 + 40.0, "one who climbs two metres gets that far up and no further: {}", high - stood);
+        assert!(high - stood > 12.0 && high - stood < 30.0 && spot(&bodies, id)[0] < X as f32 + 40.0, "one who climbs two metres gets that far up and no further: {}", high - stood);
         run(&mut bodies, 1.5, id, [0.0; 3]);
         assert!(bodies.ways(id, 1.0, 1000.0));
         // At a walk, a third of its pace: it climbs as it walks.
@@ -2592,8 +2871,8 @@ pub mod tests {
         let high = go(&mut bodies, id, 12.0, false);
         pace.set(1.0);
         let b = the(&bodies, id);
-        eprintln!("climbed {} to {:?}", high - stood, b.pos);
-        assert!(high - stood > 38.0 && b.pos[0] > X as f32 + 72.0 && tipped(b) < 8.0, "one who climbs any wall goes up it, over it and down the far side: {} up, at {:?}", high - stood, b.pos);
+        eprintln!("climbed {} to {:?}", high - stood, spot(&bodies, id));
+        assert!(high - stood > 38.0 && spot(&bodies, id)[0] > X as f32 + 72.0 && tipped(b) < 8.0, "one who climbs any wall goes up it, over it and down the far side: {} up, at {:?}", high - stood, spot(&bodies, id));
         // How it falls: off the far side as everything falls, and again feeling a fifth of the pull.
         let mut times = Vec::new();
         for fall in [1.0f32, 0.2] {
@@ -2601,7 +2880,7 @@ pub mod tests {
             let id = person(&mut bodies, [X, ground + 60, Z + 9], 45.0);
             assert!(bodies.ways(id, fall, 0.0));
             let mut t = 0.0;
-            while the(&bodies, id).pos[1] > ground as f32 + 14.0 && t < 10.0 {
+            while spot(&bodies, id)[1] > ground as f32 + 14.0 && t < 10.0 {
                 bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
                 bodies.out.clear();
                 bodies.advance(1.0 / 60.0);
@@ -2616,27 +2895,27 @@ pub mod tests {
         let id = bodies.figure(PERSON, [X, ground + 5, Z + 9]);
         assert!(bodies.motor(id, &[0.0, 1.5, 600.0, 120.0, 0.0, 0.0, 0.0, 30.0, 8.0, 100.0, 2000.0, 2.0, 0.5, 1.5, 6.0, 0.0, 1.0]));
         run(&mut bodies, 1.5, id, [0.0; 3]);
-        let (from, stood) = (the(&bodies, id).pos[0], the(&bodies, id).pos[1]);
+        let (from, stood) = (spot(&bodies, id)[0], spot(&bodies, id)[1]);
         go(&mut bodies, id, 0.6, false);
         let high = go(&mut bodies, id, 2.2, true);
-        eprintln!("a jump at 100: {} cells up, {} cells on", high - stood, the(&bodies, id).pos[0] - from);
-        assert!(high - stood > 40.0 && the(&bodies, id).pos[0] - from > 250.0, "a jump of 5 m at 12 m/s crosses a street");
+        eprintln!("a jump at 100: {} cells up, {} cells on", high - stood, spot(&bodies, id)[0] - from);
+        assert!(high - stood > 40.0 && spot(&bodies, id)[0] - from > 250.0, "a jump of 5 m at 12 m/s crosses a street");
         // It flies when its motor lifts: up, on, and down again to its feet.
         assert!(bodies.motor(id, &[0.0, 1.5, 300.0, 45.0, 0.0, 0.0, 80.0, 30.0, 8.0, 38.0, 2000.0, 2.0, 0.5, 1.5, 6.0, 0.0, 1.0]));
-        let was = the(&bodies, id).pos;
+        let was = spot(&bodies, id);
         for _ in 0..120 {
             bodies.walk(id, 0.0, 1.0, 0.0, 1.0, false);
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
         }
-        let up = sub(the(&bodies, id).pos, was);
+        let up = sub(spot(&bodies, id), was);
         assert!(up[1] > 100.0 && up[0] > 50.0, "told to rise and go, one who flies does: {up:?}");
         for _ in 0..60 {
             bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
         }
-        assert!((the(&bodies, id).pos[1] - was[1] - up[1]).abs() < 12.0, "told nothing it hangs where it is");
+        assert!((spot(&bodies, id)[1] - was[1] - up[1]).abs() < 12.0, "told nothing it hangs where it is");
     }
 
     #[test]
@@ -2645,7 +2924,7 @@ pub mod tests {
         let mut bodies = Bodies::new();
         let id = bodies.ghost(PERSON, [X, ground + 4, Z + 9]);
         assert!(id > 0 && bodies.busy() == 0, "a ghost asks for no steps");
-        let at = the(&bodies, id).pos;
+        let at = spot(&bodies, id);
         let tick = |bodies: &mut Bodies, seconds: f32| {
             let mut out = Vec::new();
             for _ in 0..(seconds * 60.0) as usize {
@@ -2665,7 +2944,7 @@ pub mod tests {
             eprintln!("a ball of {radius} at {speed}: {} blows on the ghost, took {:?}", struck.iter().filter(|s| s[0] == id || s[1] == id).count(), took.first().map(|t| [f32::from_bits(t[1]), f32::from_bits(t[2]), f32::from_bits(t[3])]));
             assert!(struck.iter().any(|s| (s[0] == ball && s[1] == id) || (s[0] == id && s[1] == ball)), "a ball of {radius} at {speed} cells a second meets the ghost, and that is told");
             assert!(took.iter().any(|t| t[0] == id && f32::from_bits(t[3]) < -0.5), "and the speed it would give is told, the way the ball went");
-            assert_eq!(the(&bodies, id).pos, at, "the ghost has not moved");
+            assert_eq!(spot(&bodies, id), at, "the ghost has not moved");
             assert!(records(&out, MOVES).iter().all(|m| m.chunks(8).all(|b| b[0] != id)), "and is in nobody's moves");
             tick(&mut bodies, 3.0);
         }
@@ -2680,10 +2959,10 @@ pub mod tests {
         // A kick is speed, at once.
         let p = person(&mut bodies, [X + 300, ground + 5, Z + 9], 45.0);
         run(&mut bodies, 1.5, p, [0.0; 3]);
-        let was = the(&bodies, p).pos;
+        let was = spot(&bodies, p);
         assert!(bodies.kick(p, [0.0, 30.0, 60.0]));
         tick(&mut bodies, 0.4);
-        assert!(the(&bodies, p).pos[2] - was[2] > 6.0, "a kicked body goes the way it was kicked");
+        assert!(spot(&bodies, p)[2] - was[2] > 6.0, "a kicked body goes the way it was kicked");
     }
 
     #[test]
@@ -2728,34 +3007,34 @@ pub mod tests {
         assert!(bodies.down(id, [1.0, 0.0, 0.0], false));
         walk(&mut bodies, id, 2.0, 0.0, 0.0);
         let b = the(&bodies, id);
-        eprintln!("down to the east: at {:?}, its up {:?}", b.pos, up_of(b));
-        assert!((X as f32 + 40.0 - b.pos[0] - 10.1).abs() < 1.5 && up_of(b)[0] < -0.95, "it stands on the wall's face, a body's length out from it, head to the west");
-        let stood = b.pos;
+        eprintln!("down to the east: at {:?}, its up {:?}", spot(&bodies, id), up_of(b));
+        assert!((X as f32 + 40.0 - spot(&bodies, id)[0] - 10.1).abs() < 1.5 && up_of(b)[0] < -0.95, "it stands on the wall's face, a body's length out from it, head to the west");
+        let stood = spot(&bodies, id);
         // Forward for it is up the wall; a quarter turn is along it.
         walk(&mut bodies, id, 1.0, 0.0, 1.0);
-        let up = sub(the(&bodies, id).pos, stood);
+        let up = sub(spot(&bodies, id), stood);
         assert!(up[1] > 30.0 && up[0].abs() < 2.0, "told to go, it runs up the wall: {up:?}");
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         walk(&mut bodies, id, 1.0, std::f32::consts::FRAC_PI_2, 1.0);
-        let along = sub(the(&bodies, id).pos, from);
+        let along = sub(spot(&bodies, id), from);
         eprintln!("ran up {up:?}, then along {along:?}");
         assert!(along[2] > 30.0 && along[1].abs() < 6.0 && along[0].abs() < 2.0, "turned a quarter, it runs sideways along the wall, no higher and no lower: {along:?}");
         // And a jump is away from the wall, and it comes back to it.
         walk(&mut bodies, id, 1.5, std::f32::consts::FRAC_PI_2, 0.0);
-        let on = the(&bodies, id).pos[0];
+        let on = spot(&bodies, id)[0];
         bodies.walk(id, std::f32::consts::FRAC_PI_2, 0.0, 0.0, 0.0, true);
         let mut out = f32::MAX;
         for _ in 0..90 {
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
-            out = out.min(the(&bodies, id).pos[0]);
+            out = out.min(spot(&bodies, id)[0]);
         }
-        assert!(on - out > 5.0 && (the(&bodies, id).pos[0] - on).abs() < 1.0, "a jump takes it off the wall, to the west, and it lands on the wall again");
+        assert!(on - out > 5.0 && (spot(&bodies, id)[0] - on).abs() < 1.0, "a jump takes it off the wall, to the west, and it lands on the wall again");
         // Down put back, it falls to the street and stands as anyone.
         assert!(bodies.down(id, [0.0, 0.0, 0.0], false));
         walk(&mut bodies, id, 3.0, 0.0, 0.0);
         let b = the(&bodies, id);
-        assert!(up_of(b)[1] > 0.97 && b.pos[1] < ground as f32 + 16.0, "its down the world's again, it is on the street, upright: {:?}", b.pos);
+        assert!(up_of(b)[1] > 0.97 && spot(&bodies, id)[1] < ground as f32 + 16.0, "its down the world's again, it is on the street, upright: {:?}", spot(&bodies, id));
 
         // One who clings: walked at the wall, up it, over the top and on along the roof.
         let mut bodies = Bodies::new();
@@ -2771,10 +3050,10 @@ pub mod tests {
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
             let b = the(&bodies, id);
-            let (up, high) = (up_of(b), b.pos[1] - ground as f32);
-            seen[0] |= up[0] < -0.9 && high > 60.0 && b.pos[0] < X as f32 + 40.0;
+            let (up, high) = (up_of(b), spot(&bodies, id)[1] - ground as f32);
+            seen[0] |= up[0] < -0.9 && high > 60.0 && spot(&bodies, id)[0] < X as f32 + 40.0;
             seen[1] |= seen[0] && up[1] > 0.95 && high > 150.0;
-            seen[2] |= seen[1] && up[0] > 0.9 && high < 120.0 && b.pos[0] > X as f32 + 70.0;
+            seen[2] |= seen[1] && up[0] > 0.9 && high < 120.0 && spot(&bodies, id)[0] > X as f32 + 70.0;
         }
         assert!(seen[0], "walked at the wall, it goes up its face with its head out from the wall");
         assert!(seen[1], "over the top, it stands upright on the roof and goes on");
@@ -2793,7 +3072,7 @@ pub mod tests {
             bodies.advance(1.0 / 60.0);
             let b = the(&bodies, id);
             let up = up_of(b);
-            past |= up[1] > 0.95 && b.pos[0] > X as f32 + 75.0 && b.pos[1] < ground as f32 + 16.0;
+            past |= up[1] > 0.95 && spot(&bodies, id)[0] > X as f32 + 75.0 && spot(&bodies, id)[1] < ground as f32 + 16.0;
         }
         assert!(past, "a low thin wall is gone up, over and down to the street beyond");
     }
@@ -2803,10 +3082,11 @@ pub mod tests {
         let ground = city::ground(X, Z);
         let mut bodies = Bodies::new();
         let size = [4, 2, 3];
-        let id = bodies.spawn(vec![kind(crate::kinds::LEAVES, OWN); 24], size, [X, ground + 2, Z + 8], false);
+        // In the middle of a tread, as the person above: at X it sat across the riser at x 702 (#321).
+        let id = bodies.spawn(vec![kind(crate::kinds::LEAVES, OWN); 24], size, [X - 14, ground + 2, Z + 8], false);
         assert!(bodies.motor(id, &[0.0, 1.0, 0.0, 25.0, 0.0, 0.0, 0.0, 20.0, 4.0, 30.0, 400.0]));
         run(&mut bodies, 1.0, id, [0.0; 3]);
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         let mut high = 0.0f32;
         for hop in 0..3 {
             bodies.drive(id, 1.0, 0.0, 0.0, false, true);
@@ -2814,12 +3094,12 @@ pub mod tests {
                 bodies.drive(id, 1.0, 0.0, 0.0, false, false);
                 bodies.out.clear();
                 bodies.advance(1.0 / 60.0);
-                high = high.max(the(&bodies, id).pos[1] - from[1]);
+                high = high.max(spot(&bodies, id)[1] - from[1]);
             }
-            eprintln!("hop {hop}: at {:?}", sub(the(&bodies, id).pos, from));
+            eprintln!("hop {hop}: at {:?}", sub(spot(&bodies, id), from));
         }
         let b = the(&bodies, id);
-        let went = sub(b.pos, from);
+        let went = sub(spot(&bodies, id), from);
         assert!(went[0] > 20.0 && high > 3.0, "three hops took it forward, off the ground: {went:?}, {high} up");
         assert!(tipped(b) < 15.0, "and it lands on its feet");
     }
@@ -3368,6 +3648,929 @@ pub mod tests {
         assert!(is_ram_carvable_material(WOOD) && is_ram_carvable_material(GLASS) && is_ram_carvable_material(PLASTER));
         assert!(!is_ram_carvable_material(STEEL) && !is_ram_carvable_material(CONCRETE));
     }
+
+    /// Delivery fleet vehicles matching `engine/page/delivery-vehicles.ts` (`prius`, `turbo`, `scooter`, `moped`).
+    pub fn fleet(bodies: &mut Bodies, kind_name: &str, low: [i32; 3]) -> u32 {
+        let (size, floor, grip, power, top, steer, upright, tough, reach, foot_y, xr, xf, awd): (
+            [usize; 3], usize, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, bool
+        ) = match kind_name {
+            "prius" => ([45, 15, 18], 2, 1.46, 112.0, 435.0, 0.60, 0.0, 440.0, 5.8, 3.1, 9.2, 35.0, true),
+            "turbo" => ([44, 14, 19], 2, 1.42, 140.0, 540.0, 0.62, 0.0, 510.0, 5.8, 3.1, 9.2, 34.8, true),
+            "scooter" => ([14, 13, 7], 1, 1.55, 118.0, 165.0, 0.68, 16.0, 320.0, 4.5, 2.2, 2.8, 11.2, true),
+            "moped" => ([21, 14, 9], 1, 1.48, 122.0, 265.0, 0.64, 13.0, 360.0, 5.2, 2.8, 4.5, 16.2, false),
+            _ => panic!("unknown fleet vehicle {kind_name}"),
+        };
+        let mut cells = shell(size, kind(STEEL, OWN));
+        for y in 0..floor {
+            for z in 0..size[2] {
+                for x in 0..size[0] {
+                    cells[x + size[0] * (z + size[2] * y)] = 0;
+                }
+            }
+        }
+        let id = bodies.spawn(cells, size, low, false);
+        let z_inset = if size[2] <= 8 { 0.5 } else { 1.0 };
+        let mut numbers = vec![0.0, grip, power, top, steer, 0.0, 0.0, upright, 0.0, 0.0, tough];
+        for (x, z, front) in [
+            (xr, z_inset, false),
+            (xr, size[2] as f32 - z_inset, false),
+            (xf, z_inset, true),
+            (xf, size[2] as f32 - z_inset, true),
+        ] {
+            let drives = if awd { 1.0 } else { (!front) as u32 as f32 };
+            numbers.extend([x, foot_y, z, reach, front as u32 as f32, drives]);
+        }
+        assert!(bodies.motor(id, &numbers));
+        id
+    }
+
+    /// Large flat asphalt pad (`x: 0..2000`, `z: 3500..5500`, top at `y = 2400`) for skidpad and handling tests.
+    pub fn skidpad(bodies: &mut Bodies) -> [i32; 3] {
+        let runs: Vec<Run> = (2398..2400)
+            .flat_map(|y| (3500..5500).map(move |z| Run { x0: 0, x1: 2000, y, z, kind: kind(crate::kinds::ASPHALT, OWN) }))
+            .collect();
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        [1000, 2403, 4100]
+    }
+
+    /// Item 1 (#333): overturned car under ceiling or on its side beside a wall must not count feet down,
+    /// must not drive upside down, and must remain eligible for roll-over recovery.
+    #[test]
+    fn overturned_rays_do_not_count_as_grounded_against_wall_or_ceiling() {
+        // Case A: upside down under a low ceiling.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let ceiling: Vec<Run> = (2415..2418)
+            .flat_map(|y| (4020..4120).map(move |z| Run { x0: low[0] - 40, x1: low[0] + 400, y, z, kind: kind(crate::kinds::ASPHALT, OWN) }))
+            .collect();
+        bodies.ground.push(Edit::Runs(ceiling), false, None);
+        let id = fleet(&mut bodies, "prius", low);
+        let p = [low[0] as f32 + 22.0, 2409.5, low[2] as f32 + 9.0];
+        assert!(bodies.place(id, p, about(0, std::f32::consts::PI)));
+        run(&mut bodies, 1.0, id, [1.0, 0.0, 0.0]);
+        let b = the(&bodies, id);
+        let live = b.live.as_ref().unwrap();
+        let speed = dot(b.vel, b.vel).sqrt();
+        assert_eq!(live.on, 0, "upside down under ceiling must have 0 feet grounded, got {}", live.on);
+        assert!(speed < 5.0, "upside down car must not drive along ceiling: speed={speed:.1}");
+
+        // Case B: on its side right next to a vertical wall facing its wheels.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let wall_z = low[2] - 2;
+        let wall: Vec<Run> = (2400..2430)
+            .flat_map(|y| (wall_z - 3..wall_z).map(move |z| Run { x0: low[0] - 40, x1: low[0] + 200, y, z, kind: kind(BRICK, OWN) }))
+            .collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let id = fleet(&mut bodies, "prius", low);
+        // Roll 90 deg about +x: local up -> +z, local down -> -z (into the wall).
+        assert!(bodies.place(id, [low[0] as f32 + 22.0, 2409.0, wall_z as f32 + 8.0], about(0, std::f32::consts::FRAC_PI_2)));
+        run(&mut bodies, 0.5, id, [0.0; 3]);
+        assert_eq!(the(&bodies, id).live.as_ref().unwrap().on, 0, "car on its side beside a wall must have 0 feet grounded");
+    }
+
+    /// Item 2 (#333): brake + handbrake must stop at least as short as brake alone (including partial handbrake),
+    /// and light throttle with handbrake at standstill must not buzz forward/backward.
+    #[test]
+    fn brake_plus_handbrake_stops_no_worse_than_brake_and_does_not_buzz() {
+        let stop_dist = |go: f32, hb: f32| {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            // Accelerate to 100 km/h (277.78 cells/s).
+            for _ in 0..600 {
+                bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                if the(&bodies, id).vel[0] >= 277.78 { break; }
+            }
+            let x0 = spot(&bodies, id)[0];
+            for _ in 0..600 {
+                bodies.drive(id, go, 0.0, hb, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                if the(&bodies, id).vel[0] <= 1.0 { break; }
+            }
+            (spot(&bodies, id)[0] - x0) / 10.0
+        };
+        let d_brake = stop_dist(-1.0, 0.0);
+        let d_both = stop_dist(-1.0, 1.0);
+        let d_partial = stop_dist(-1.0, 0.1);
+        eprintln!("Prius 100-0 stop: brake={d_brake:.2} m, brake+hb={d_both:.2} m, brake+0.1hb={d_partial:.2} m");
+        assert!(d_both <= d_brake + 0.25, "brake+handbrake ({d_both:.2} m) must not stop worse than brake ({d_brake:.2} m)");
+        assert!(d_partial <= d_brake + 0.25, "brake+0.1 handbrake ({d_partial:.2} m) must not stop worse than brake ({d_brake:.2} m)");
+
+        // Standstill light throttle + handbrake must not buzz forward/backward across zero.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 1.5, id, [0.0; 3]);
+        let mut flips = 0usize;
+        let mut prev_sign = 0i8;
+        let mut max_abs_vx = 0.0f32;
+        for _ in 0..120 {
+            bodies.drive(id, 0.05, 0.0, 1.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let vx = the(&bodies, id).vel[0];
+            max_abs_vx = max_abs_vx.max(vx.abs());
+            let s = if vx > 1e-3 { 1 } else if vx < -1e-3 { -1 } else { 0 };
+            if s != 0 && prev_sign != 0 && s != prev_sign { flips += 1; }
+            if s != 0 { prev_sign = s; }
+        }
+        // The rear handbrake does not hold the front (steering) wheels, so light throttle on an AWD car creeps
+        // (about 0.09 cells/s, 1 cm/s, at go 0.05): allowed, as long as it never flips across zero (#349 review).
+        assert!(flips == 0 && max_abs_vx < 0.5, "light throttle + handbrake at standstill must not buzz: flips={flips}, max_vx={max_abs_vx:.4}");
+    }
+
+    /// Item 3 (#333 + #307): scooter and moped `upright` follows road slope instead of fighting springs,
+    /// and does not damp yaw rate while turning.
+    #[test]
+    fn upright_two_wheelers_follow_hills_and_keep_yaw_rate() {
+        // Part A: hill alignment driving steadily up the 12.5% main street.
+        for name in ["scooter", "moped"] {
+            let mut bodies = Bodies::new();
+            let id = fleet(&mut bodies, name, [3100, city::ground(3110, 4065) + 4, 4060]);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let mut pitch_sum = 0.0f32;
+            let mut max_pressed_ratio = 0.0f32;
+            for k in 0..120 {
+                bodies.drive(id, 0.45, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                if k >= 30 {
+                    let b = the(&bodies, id);
+                    let live = b.live.as_ref().unwrap();
+                    pitch_sum += turn(b.rot, FRONTS[0])[1];
+                    max_pressed_ratio = max_pressed_ratio.max(
+                        live.feet.iter().map(|f| f.pressed / f.reach).fold(0.0f32, f32::max),
+                    );
+                }
+            }
+            let mean_pitch = pitch_sum / 90.0;
+            let x = spot(&bodies, id)[0] as i32;
+            let z = spot(&bodies, id)[2] as i32;
+            let road_slope = (city::ground(x + 20, z) - city::ground(x - 20, z)) as f32 / 40.0;
+            eprintln!("{name} climbing {:.1}% hill: mean_pitch={mean_pitch:.4} vs slope={road_slope:.4}, max pressed/reach={max_pressed_ratio:.3}", road_slope * 100.0);
+            assert!(
+                mean_pitch > road_slope * 0.75,
+                "{name} mean pitch ({mean_pitch:.4}) should match hill slope ({road_slope:.4}), not stay level"
+            );
+            assert!(
+                max_pressed_ratio < 0.55,
+                "{name} must not bottom out uphill/downhill axle against upright (pressed/reach={max_pressed_ratio:.3})"
+            );
+        }
+
+        // Part B: turning yaw rate on flat road is not damped by upright.
+        let turn_yaw = |upright_override: Option<f32>| {
+            let mut bodies = Bodies::new();
+            let low = skidpad(&mut bodies);
+            let id = fleet(&mut bodies, "scooter", low);
+            if let Some(u) = upright_override {
+                bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap().upright = u;
+            }
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            run(&mut bodies, 1.0, id, [0.6, 0.0, 0.0]);
+            let mut yaw_sum = 0.0f32;
+            for _ in 0..60 {
+                bodies.drive(id, 0.6, 1.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                yaw_sum += the(&bodies, id).spin[1].abs();
+            }
+            yaw_sum / 60.0
+        };
+        let yaw_with_upright = turn_yaw(None);
+        let yaw_without_upright = turn_yaw(Some(0.0));
+        eprintln!("scooter turn yaw rate: upright=16 -> {yaw_with_upright:.3} rad/s vs upright=0 -> {yaw_without_upright:.3} rad/s");
+        assert!(
+            yaw_with_upright > yaw_without_upright * 0.85,
+            "upright must not damp scooter yaw rate: {yaw_with_upright:.3} vs {yaw_without_upright:.3}"
+        );
+    }
+
+    /// Item 4 (#333): counter-steer assist must read rear-axle slip (not COM slip) and ramp smoothly over speed,
+    /// so crossing 25 cells/s in an ordinary tight turn does not abruptly tighten the turn radius.
+    #[test]
+    fn counter_steer_reads_rear_axle_and_ramps_smoothly() {
+        let steady_turn = |target_speed: f32| {
+            let mut bodies = Bodies::new();
+            let low = skidpad(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let mut sum_steer = 0.0f32;
+            let mut sum_r = 0.0f32;
+            let mut samples = 0usize;
+            for k in 0..180 {
+                let b = the(&bodies, id);
+                let f = turn(b.rot, FRONTS[0]);
+                let flat = unit([f[0], 0.0, f[2]]);
+                let spd = dot(b.vel, flat);
+                let go = ((target_speed - spd) * 0.04).clamp(-0.5, 1.0);
+                bodies.drive(id, go, 1.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                if k >= 120 {
+                    let b = the(&bodies, id);
+                    let f = turn(b.rot, FRONTS[0]);
+                    let flat = unit([f[0], 0.0, f[2]]);
+                    let spd = dot(b.vel, flat);
+                    let wy = b.spin[1].abs();
+                    if wy > 0.05 {
+                        sum_r += spd / wy;
+                        samples += 1;
+                    }
+                    let live = b.live.as_ref().unwrap();
+                    sum_steer += live.steer_now;
+                }
+            }
+            (sum_r / samples.max(1) as f32, sum_steer / 60.0)
+        };
+        let (r_below, _) = steady_turn(22.0);
+        let (r_above, _) = steady_turn(28.0);
+        eprintln!("tight turn radius: at 22 cells/s = {r_below:.1}, at 28 cells/s = {r_above:.1}");
+        // Because steering falls off slightly with speed, radius at 28 cells/s must NOT abruptly shrink below 22 cells/s!
+        assert!(
+            r_above >= r_below * 0.96,
+            "crossing 25 cells/s must not abruptly tighten turn radius via COM slip: {r_below:.1} -> {r_above:.1}"
+        );
+    }
+
+    /// Item 5 (#333 + #307): landing a jump refills boost when holding boost AND when one wheel touches first;
+    /// time spent upside down on the roof does not earn a jump refill.
+    #[test]
+    fn jump_landing_refills_boost_through_hold_and_tilted_touchdown_not_upside_down() {
+        // Case A: holding boost through landing still awards jump refill.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap().boost_fuel = 0.50;
+        bodies.kick(id, [0.0, 55.0, 0.0]);
+        let mut min_fuel_air = 1.0f32;
+        let mut max_jump_gain = 0.0f32;
+        let mut prev_fuel = 0.50f32;
+        for _ in 0..90 {
+            bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+            bodies.drive_aux(id, 1.0, 0.0, 0.0);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let fuel = the(&bodies, id).live.as_ref().unwrap().boost_fuel;
+            let on = the(&bodies, id).live.as_ref().unwrap().on;
+            if on == 0 { min_fuel_air = min_fuel_air.min(fuel); }
+            if fuel > prev_fuel { max_jump_gain = max_jump_gain.max(fuel - prev_fuel); }
+            prev_fuel = fuel;
+        }
+        assert!(max_jump_gain >= 0.10, "holding boost through landing must still refill boost: max step gain={max_jump_gain:.3}");
+
+        // Case B: tilted landing (one wheel touches before the second) still awards jump refill.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 0.5, id, [0.0; 3]);
+        // Place car high in air, tilted in pitch and roll so one corner lands first.
+        let tilt = qmul(about(0, 0.22), about(2, -0.22));
+        assert!(bodies.place(id, [low[0] as f32 + 120.0, low[1] as f32 + 38.0, low[2] as f32 + 9.0], tilt));
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap().boost_fuel = 0.30;
+        let mut saw_one_wheel = false;
+        let mut max_gain = 0.0f32;
+        let mut prev = 0.30f32;
+        for _ in 0..120 {
+            bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let live = the(&bodies, id).live.as_ref().unwrap();
+            if live.on == 1 { saw_one_wheel = true; }
+            if live.boost_fuel > prev { max_gain = max_gain.max(live.boost_fuel - prev); }
+            prev = live.boost_fuel;
+        }
+        eprintln!("tilted landing: saw_one_wheel={saw_one_wheel}, max_gain={max_gain:.3}");
+        assert!(saw_one_wheel, "the tilted landing must touch down on one wheel first, or it does not test that path");
+        assert!(max_gain >= 0.10, "tilted landing touching one wheel first must still refill boost: gain={max_gain:.3}");
+
+        // Case C: time spent upside down on the ground must not count as air time or award jump refill.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        assert!(bodies.place(id, [low[0] as f32 + 120.0, 2410.0, low[2] as f32 + 9.0], about(0, std::f32::consts::PI)));
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap().boost_fuel = 0.30;
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let air_upside_down = the(&bodies, id).live.as_ref().unwrap().air_time;
+        assert!(air_upside_down < 0.05, "time upside down must not accumulate air_time: {air_upside_down:.3}");
+    }
+
+    /// Item 8 (#307): speed above `top` (after boost ends, or downhill on a 13% street) must bleed off back toward `top`.
+    #[test]
+    fn overspeed_above_top_bleeds_off_after_boost_and_downhill() {
+        // Case A: after boost ends with throttle still held, Prius speed bleeds back down toward top (435).
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        // Start at boosted speed (530 cells/s) with throttle held and boost OFF.
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [530.0, 0.0, 0.0];
+        run(&mut bodies, 5.0, id, [1.0, 0.0, 0.0]);
+        let after = the(&bodies, id).vel[0];
+        eprintln!("Prius overspeed bleed (530 -> {after:.1}, top=435)");
+        assert!(after < 460.0, "overspeed above top must bleed off with throttle held: {after:.1} (top 435)");
+        assert!(after > 425.0, "must not bleed below normal top speed: {after:.1}");
+
+        // Case B: downhill on the 13% street with throttle held must reach a bounded terminal speed, not grow without limit.
+        let mut bodies = Bodies::new();
+        // Face downhill (-x) on the steep part of the main street (x = 3300 down toward 760).
+        let id = fleet(&mut bodies, "scooter", [3300, city::ground(3300, 4065) + 4, 4060]);
+        assert!(bodies.place(id, [3300.0, city::ground(3300, 4065) as f32 + 9.0, 4065.0], about(1, std::f32::consts::PI)));
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        run(&mut bodies, 10.0, id, [1.0, 0.0, 0.0]);
+        let b = the(&bodies, id);
+        let speed = dot(b.vel, turn(b.rot, FRONTS[0]));
+        eprintln!("scooter downhill speed after 10 s: {speed:.1} cells/s (top 165)");
+        // Main, without the overspeed drag, reached 211.7 here; with it the scooter settles near 180.
+        assert!(speed < 195.0, "downhill speed must be bounded by overspeed drag: {speed:.1} (top 165)");
+    }
+
+    /// Item 9 (#307): no exact `go == 0.0` cliff — tiny analog throttle on a 13% hill must not roll backwards.
+    #[test]
+    fn tiny_analog_throttle_holds_on_steep_hill_without_cliff() {
+        let mut bodies = Bodies::new();
+        let id = fleet(&mut bodies, "prius", [3300, city::ground(3321, 4064) + 4, 4055]);
+        run(&mut bodies, 1.5, id, [0.0; 3]);
+        let x0 = spot(&bodies, id)[0];
+        // Feather throttle at go = 0.02 (below gravity break-even) for 2 seconds facing uphill.
+        run(&mut bodies, 2.0, id, [0.02, 0.0, 0.0]);
+        let dx = spot(&bodies, id)[0] - x0;
+        eprintln!("Prius on 13% hill with go=0.02 for 2 s: dx={dx:.2} cells");
+        assert!(dx > -1.0, "tiny analog throttle on 13% hill must not roll backward: dx={dx:.2}");
+    }
+
+    /// #349 review: light throttle moves every fleet vehicle from a standstill on the flat, forward and in reverse,
+    /// and more throttle never takes it less far, from a standstill or already rolling. (A standstill hold that
+    /// outweighed the drive below go ≈ 0.15 left a dead band: the Prius went 0 cells at go 0.04, 34.5 before.)
+    #[test]
+    fn light_throttle_moves_from_standstill_and_more_throttle_never_goes_less_far() {
+        let goes = [0.02f32, 0.04, 0.08, 0.12, 0.16, 0.2, 0.3];
+        for name in ["prius", "turbo", "scooter", "moped"] {
+            for sign in [1.0f32, -1.0] {
+                for start in [0.0f32, 3.0, 50.0] {
+                    let mut last = f32::MIN;
+                    for &go in &goes {
+                        let mut bodies = Bodies::new();
+                        let low = level(&mut bodies);
+                        let id = fleet(&mut bodies, name, low);
+                        run(&mut bodies, 1.0, id, [0.0; 3]);
+                        bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [start * sign, 0.0, 0.0];
+                        let x0 = spot(&bodies, id)[0];
+                        run(&mut bodies, 2.0, id, [go * sign, 0.0, 0.0]);
+                        let went = (spot(&bodies, id)[0] - x0) * sign;
+                        eprintln!("{name} sign {sign} start {start} go {go}: {went:.1} cells");
+                        if start == 0.0 && go >= 0.04 {
+                            assert!(went > 2.0, "{name} at go {} from standstill must move: {went:.2} cells", go * sign);
+                        }
+                        assert!(went >= last - 0.5, "{name} at go {} from {start} cells/s went {went:.2}, less than {last:.2} at less throttle", go * sign);
+                        last = went;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Part throttle on the flat cruises as fast as it did before the throttle-demanded overrun speed existed: a
+    /// two-wheeler held at go 0.2, 0.35 or 0.5 settles within 8% of main's speed (moped, 14 s: 195, 238, 255
+    /// cells/s on main c5ea7b7f). With the knee `DEMAND_THROTTLE` at 0.25 engine braking acted on part throttle
+    /// below that and the moped cruised at 152, 199, 227 (#507 review).
+    #[test]
+    fn part_throttle_cruise_on_the_flat_is_not_braked_by_the_engine() {
+        for (go, main) in [(0.2f32, 195.0f32), (0.35, 238.0), (0.5, 255.0)] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "moped", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            run(&mut bodies, 14.0, id, [go, 0.0, 0.0]);
+            let v = the(&bodies, id).vel;
+            let speed = (v[0] * v[0] + v[2] * v[2]).sqrt();
+            eprintln!("moped flat cruise at go {go}: {speed:.1} cells/s (main {main})");
+            assert!(speed >= main * 0.92, "moped at go {go} cruises at {speed:.1} cells/s, under 92% of main's {main}");
+        }
+    }
+
+    /// #349 review, round 2: on the 13% street a car starts uphill at any throttle that beats the hill and never
+    /// rolls back below it, forward and in reverse (facing downhill), with no jump in distance as throttle grows;
+    /// and on the flat light throttle settles to a steady roll instead of chattering at a speed threshold.
+    #[test]
+    fn light_throttle_starts_uphill_without_a_band_and_rolls_steadily_on_the_flat() {
+        let goes = [0.02f32, 0.04, 0.06, 0.08, 0.1, 0.12, 0.14, 0.15, 0.16, 0.2, 0.3];
+        for name in ["prius", "turbo", "scooter", "moped"] {
+            for sign in [1.0f32, -1.0] {
+                let mut last = f32::MIN;
+                let mut moved_at = None;
+                for &go in &goes {
+                    let mut bodies = Bodies::new();
+                    let id = fleet(&mut bodies, name, [3300, city::ground(3321, 4064) + 4, 4055]);
+                    if sign < 0.0 {
+                        // Facing downhill, reversing up it.
+                        let p = spot(&bodies, id);
+                        assert!(bodies.place(id, p, about(1, std::f32::consts::PI)));
+                    }
+                    run(&mut bodies, 1.5, id, [0.0; 3]);
+                    let x0 = spot(&bodies, id)[0];
+                    run(&mut bodies, 2.0, id, [go * sign, 0.0, 0.0]);
+                    // Uphill is +x either way: forward facing +x, or reversing while facing -x.
+                    let up = spot(&bodies, id)[0] - x0;
+                    eprintln!("{name} {} go {go}: {up:.1} cells uphill", if sign > 0.0 { "forward" } else { "reverse" });
+                    assert!(up > -1.0, "{name} at go {} rolled back down the hill: {up:.2} cells", go * sign);
+                    assert!(up >= last - 1.0, "{name} at go {} went {up:.2} cells uphill, less than {last:.2} at less throttle", go * sign);
+                    if moved_at.is_none() && up > 2.0 { moved_at = Some(go); }
+                    if let Some(first) = moved_at {
+                        // Once throttle beats the hill, the next steps up in throttle add distance gradually: no cliff.
+                        if go > first && last > 2.0 { assert!(up < last * 3.0 + 10.0, "{name} jumped from {last:.1} to {up:.1} cells at go {go}"); }
+                    }
+                    last = up;
+                }
+                assert!(moved_at.is_some_and(|g| g <= 0.12), "{name} {} must start uphill below go 0.12: {moved_at:?}", if sign > 0.0 { "forward" } else { "reverse" });
+            }
+            // Flat, go 0.06 for 4 s: over the last 2 s the speed settles; it does not saw up and down.
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, name, low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            run(&mut bodies, 2.0, id, [0.06, 0.0, 0.0]);
+            let (mut flips, mut prev_v, mut prev_dv) = (0usize, the(&bodies, id).vel[0], 0.0f32);
+            for _ in 0..120 {
+                run(&mut bodies, 1.0 / 60.0, id, [0.06, 0.0, 0.0]);
+                let v = the(&bodies, id).vel[0];
+                let dv = v - prev_v;
+                if dv.abs() > 0.05 && prev_dv.abs() > 0.05 && dv.signum() != prev_dv.signum() { flips += 1; }
+                if dv.abs() > 0.05 { prev_dv = dv; }
+                prev_v = v;
+            }
+            eprintln!("{name} flat go 0.06: speed {prev_v:.2} cells/s, {flips} reversals of acceleration in 2 s");
+            assert!(prev_v > 0.5 && flips <= 6, "{name} at go 0.06 must roll steadily: speed {prev_v:.2}, {flips} reversals");
+        }
+    }
+
+    /// #307 longitudinal model guards: releasing throttle on a 13% downhill brings every fleet vehicle to a
+    /// complete stop and sleep (no walking-pace creep), and service braking from 100 km/h is monotonic in `-go`
+    /// (so light brake never stops less hard than coasting, nor harder than firmer brake).
+    #[test]
+    fn braking_is_monotonic_and_downhill_release_stops() {
+        for name in ["prius", "turbo", "scooter", "moped"] {
+            let mut bodies = Bodies::new();
+            let id = fleet(&mut bodies, name, [3300, city::ground(3321, 4064) + 4, 4055]);
+            let p = spot(&bodies, id);
+            assert!(bodies.place(id, p, about(1, std::f32::consts::PI)));
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [-60.0, 0.0, 0.0];
+            run(&mut bodies, 4.0, id, [0.0; 3]);
+            let x4 = spot(&bodies, id)[0];
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let b = the(&bodies, id);
+            let x5 = spot(&bodies, id)[0];
+            let spd = dot(b.vel, turn(b.rot, FRONTS[0]));
+            assert!(
+                spd.abs() < 0.5 && (x5 - x4).abs() < 0.1 && b.asleep,
+                "{name} released downhill on 13% grade must stop completely and sleep: v={spd:.2}, dx_last_s={:.3}, asleep={}",
+                x5 - x4, b.asleep
+            );
+        }
+
+        // Braking from 100 km/h (278 cells/s): more brake (`go` from 0.0 down to -1.0) must never lose less speed.
+        let brakes = [0.0f32, -0.02, -0.05, -0.10, -0.20, -0.50, -1.00];
+        let mut prev_drop = -1.0f32;
+        for &go in &brakes {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.vel = [278.0, 0.0, 0.0];
+                b.asleep = false;
+            }
+            run(&mut bodies, 0.5, id, [go, 0.0, 0.0]);
+            let drop = 278.0 - the(&bodies, id).vel[0];
+            assert!(
+                drop >= prev_drop - 0.5,
+                "prius brake drop at go={go} ({drop:.2}) must not be weaker than previous ({prev_drop:.2})"
+            );
+            prev_drop = drop;
+        }
+    }
+
+    /// #307 design choice: closed-throttle lift-off engine braking is moderate (~0.3 g) and independent of
+    /// engine `power` (replacing the old `0.6 * power` coast drag that braked at 0.69–0.86 g).
+    #[test]
+    fn liftoff_engine_braking_is_moderate_and_independent_of_power() {
+        let mut decels = [0.0f32; 2];
+        for (idx, name) in ["prius", "turbo"].iter().enumerate() {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, name, low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.vel = [278.0, 0.0, 0.0];
+                b.asleep = false;
+            }
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let v1 = the(&bodies, id).vel[0];
+            let decel = 278.0 - v1;
+            decels[idx] = decel;
+            assert!(
+                (15.0..=45.0).contains(&decel),
+                "{name} lift-off deceleration from 100 km/h must be moderate (15..45 cells/s^2), got {decel:.2}"
+            );
+        }
+        assert!(
+            (decels[1] - decels[0]).abs() < 4.0,
+            "turbo ({:.2}) and prius ({:.2}) lift-off deceleration must not scale with engine power",
+            decels[1], decels[0]
+        );
+    }
+
+    /// #307 chain risk: power-oversteer rear lateral grip cut applies only to driven rear wheels (`!steers && drives`),
+    /// never to undriven rear wheels on a front-wheel-drive car.
+    #[test]
+    fn power_oversteer_cut_only_affects_driven_rear_wheels() {
+        let step_corner = |rear_drives: bool| {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "turbo", low);
+            {
+                let live = bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap();
+                // Zero drive power so longitudinal thrust is identical; isolate the rear lateral grip cap.
+                live.power = 0.0;
+                for f in &mut live.feet {
+                    f.drives = if f.steers { !rear_drives } else { rear_drives };
+                }
+            }
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.vel = [220.0, 0.0, 120.0];
+                b.spin = [0.0; 3];
+                b.asleep = false;
+                b.live.as_mut().unwrap().steer_now = 0.9;
+            }
+            run(&mut bodies, 0.1, id, [1.0, 1.0, 0.0]);
+            let b = the(&bodies, id);
+            (b.vel[2], b.spin[1])
+        };
+        let (fwd_lat, fwd_yaw) = step_corner(false);
+        let (rwd_lat, rwd_yaw) = step_corner(true);
+        assert!(
+            rwd_lat > fwd_lat + 0.8,
+            "driven rear wheels must slide more under power-oversteer than undriven FWD rears: rwd_lat={rwd_lat:.3} vs fwd_lat={fwd_lat:.3} (yaw rwd={rwd_yaw:.4} fwd={fwd_yaw:.4})"
+        );
+    }
+
+    /// #307 review item 1: when boost ends above `top` with wide-open throttle (`go = 1.0`), closed-throttle engine
+    /// braking must be zero so only the overspeed bleed acts (at most main's 49.3 / 61.2 cells/s^2 at 1.22*top,
+    /// much gentler than lifting off the throttle).
+    #[test]
+    fn post_boost_wide_open_throttle_bleeds_smoothly_without_engine_brake_slam() {
+        for (name, top, main_decel) in [("prius", 435.0f32, 49.31f32), ("turbo", 540.0f32, 61.22f32)] {
+            let decel_at = |go: f32| {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = fleet(&mut bodies, name, low);
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                let v0 = 1.22 * top;
+                {
+                    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                    b.vel = [v0, 0.0, 0.0];
+                    b.asleep = false;
+                }
+                run(&mut bodies, 0.25, id, [go, 0.0, 0.0]);
+                (v0 - the(&bodies, id).vel[0]) / 0.25
+            };
+            let wot = decel_at(1.0);
+            let liftoff = decel_at(0.0);
+            assert!(
+                wot <= main_decel + 0.5,
+                "{name} post-boost WOT decel at 1.22*top ({wot:.2}) must not exceed main ({main_decel:.2})"
+            );
+            assert!(
+                liftoff > wot + 20.0,
+                "{name} lifting off at 1.22*top ({liftoff:.2}) must brake noticeably harder than WOT ({wot:.2})"
+            );
+        }
+    }
+
+    /// #307 review item 2: nitrous boost delivers arcade rear jet thrust for traction-limited RWD vehicles
+    /// (`sportsCoupe`, `moped`) and keeps AWD (`prius`, `turbo`) gains within 20% of main, without inflating tyre
+    /// `mu * N` grip (boost acceleration delta on a grip-limited chassis is independent of tyre `grip`).
+    #[test]
+    fn boost_delivers_arcade_jet_thrust_without_inflating_tyre_grip() {
+        let spawn_coupe = |bodies: &mut Bodies, low: [i32; 3]| {
+            let size = [45usize, 13, 20];
+            let mut cells = shell(size, kind(STEEL, OWN));
+            for y in 0..2 {
+                for z in 0..size[2] {
+                    for x in 0..size[0] {
+                        cells[x + size[0] * (z + size[2] * y)] = 0;
+                    }
+                }
+            }
+            let id = bodies.spawn(cells, size, low, false);
+            let mut n = vec![0.0, 1.24, 142.0, 590.0, 0.62, 0.0, 0.0, 0.0, 0.0, 0.0, 420.0];
+            for (x, z, front) in [(9.5, 1.0, false), (9.5, 19.0, false), (35.5, 1.0, true), (35.5, 19.0, true)] {
+                n.extend([x, 3.0, z, 5.5, front as u32 as f32, (!front) as u32 as f32]);
+            }
+            assert!(bodies.motor(id, &n));
+            id
+        };
+        for (name, secs, main_gain) in [
+            ("coupe", 3.0f32, 64.0f32),
+            ("prius", 3.0, 67.2),
+            ("turbo", 3.0, 74.3),
+            ("moped", 1.0, 20.9),
+        ] {
+            let mut res = [0.0f32; 2];
+            for (bi, use_boost) in [false, true].iter().enumerate() {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = if name == "coupe" { spawn_coupe(&mut bodies, low) } else { fleet(&mut bodies, name, low) };
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                for _ in 0..(secs * 60.0) as usize {
+                    bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+                    bodies.drive_aux(id, if *use_boost { 1.0 } else { 0.0 }, 0.0, 0.0);
+                    bodies.out.clear();
+                    bodies.advance(1.0 / 60.0);
+                }
+                res[bi] = the(&bodies, id).vel[0];
+            }
+            let gain = res[1] - res[0];
+            assert!(
+                gain >= main_gain * 0.80 && gain <= main_gain * 1.20,
+                "{name} {secs:.0}s boost gain ({gain:+.1}, dry={:.1} boost={:.1}) must stay within 20% of main ({main_gain:+.1})",
+                res[0], res[1]
+            );
+        }
+
+        // Grip-limited chassis at two different tyre grips: arcade jet thrust adds the same delta regardless of
+        // `grip`, proving nitrous does not multiply tyre `mu * N` (main doubled the delta from +8.3 to +16.5).
+        let boost_delta = |grip: f32| {
+            let accel = |use_boost: bool| {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = fleet(&mut bodies, "prius", low);
+                {
+                    let live = bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap();
+                    live.grip = grip;
+                    live.power = 300.0;
+                    live.top = 500.0;
+                    live.boost_fuel = 1.0;
+                    for f in &mut live.feet {
+                        f.drives = true;
+                    }
+                }
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                {
+                    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                    b.vel = [20.0, 0.0, 0.0];
+                    b.asleep = false;
+                }
+                bodies.drive_aux(id, if use_boost { 1.0 } else { 0.0 }, f32::NAN, f32::NAN);
+                run(&mut bodies, 0.2, id, [1.0, 0.0, 0.0]);
+                (the(&bodies, id).vel[0] - 20.0) / 0.2
+            };
+            accel(true) - accel(false)
+        };
+        let d_low = boost_delta(0.35);
+        let d_high = boost_delta(0.70);
+        assert!(
+            (d_high - d_low).abs() < 2.0,
+            "boost acceleration delta on grip-limited tyres must be grip-independent jet thrust, not a mu*N multiplier: grip=0.35 -> +{d_low:.2}, grip=0.70 -> +{d_high:.2}"
+        );
+    }
+
+    /// #333 counter-steer: with the rear sliding out at speed and no steering held, the assist turns the front
+    /// wheels (into the slide), and the handbrake fades it out. Without the assist `steer_rad` stays 0.
+    #[test]
+    fn counter_steer_fires_when_the_rear_slides_and_fades_with_the_handbrake() {
+        let steer_in_slide = |handbrake: f32| {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.vel = [120.0, 0.0, 40.0];
+                b.spin = [0.0, 0.0, 0.0];
+            }
+            bodies.drive(id, 0.0, 0.0, handbrake, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 120.0);
+            the(&bodies, id).live.as_ref().unwrap().steer_rad
+        };
+        let free = steer_in_slide(0.0);
+        let held = steer_in_slide(1.0);
+        eprintln!("counter-steer in a slide: {free:.3} rad, with the handbrake {held:.3} rad");
+        assert!(free.abs() > 0.03, "the rear sliding at speed must bring counter-steer: {free:.3} rad");
+        assert!(held.abs() < free.abs() * 0.2, "the handbrake fades counter-steer: {held:.3} against {free:.3} rad");
+    }
+
+    /// Item 10 (#307): roll-over recovery must not fire mid-tumble, and when lying on its side must roll away from
+    /// the side it lies on even when steering into that side.
+    #[test]
+    fn rollover_waits_for_tumble_to_settle_and_rolls_away_from_side() {
+        // Case A: tumbling fast while grazing ground must NOT trigger recovery on steering.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        assert!(bodies.place(id, [low[0] as f32 + 120.0, 2408.5, low[2] as f32 + 9.0], about(0, std::f32::consts::FRAC_PI_2)));
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.spin = [4.0, 0.0, 0.0]; // tumbling at 4 rad/s!
+            b.vel = [25.0, 0.0, 0.0];
+            b.apart = 0.0;
+        }
+        // Hold steer left (-1.0) for 2 frames while tumbling: recovery must NOT engage (overturned stays 0, spin stays +).
+        for _ in 0..2 {
+            bodies.drive(id, 0.0, -1.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        let b = the(&bodies, id);
+        let live = b.live.as_ref().unwrap();
+        assert!(live.overturned == 0.0 && b.spin[0] > 1.0, "mid-tumble must not fire roll-over recovery: overturned={}, spin={:?}", live.overturned, b.spin);
+
+        // Case B: lying settled on its right side (body_up ~ +z), steering right (+1.0) must roll UPRIGHT (not onto roof!).
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        assert!(bodies.place(id, [low[0] as f32 + 120.0, 2410.0, low[2] as f32 + 9.0], about(0, std::f32::consts::FRAC_PI_2)));
+        run(&mut bodies, 0.6, id, [0.0; 3]);
+        let mut went_upside_down = false;
+        let mut recovered_at = None;
+        for step in 1..=240 {
+            bodies.drive(id, 0.0, 1.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let b = the(&bodies, id);
+            let up_y = turn(b.rot, [0.0, 1.0, 0.0])[1];
+            if up_y < -0.5 { went_upside_down = true; }
+            if up_y > 0.85 && b.live.as_ref().unwrap().on >= 2 {
+                recovered_at = Some(step as f32 / 60.0);
+                break;
+            }
+        }
+        eprintln!("right-side recovery with turn=+1: recovered_at={recovered_at:?}, went_upside_down={went_upside_down}");
+        assert!(!went_upside_down, "lying on right side with turn=+1 must roll upright, not onto roof");
+        assert!(recovered_at.is_some(), "car lying on its side must recover upright");
+    }
+
+    /// Latent #333 fixes: rolling jump preserves horizontal velocity, `surf_base` updates on vertical drop,
+    /// and `place()` preserves `boost_fuel`.
+    #[test]
+    fn latent_jump_surface_elevation_and_place_boost_fuel() {
+        // 1. Jumping on a wheeled vehicle with jump > 0 keeps horizontal velocity.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap().jump = 45.0;
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        run(&mut bodies, 1.5, id, [1.0, 0.0, 0.0]);
+        let vx_before = the(&bodies, id).vel[0];
+        assert!(vx_before > 80.0);
+        // Hop with go = 0.0: must keep vx_before, not stop dead!
+        bodies.drive(id, 0.0, 0.0, 0.0, false, true);
+        bodies.advance(1.0 / 60.0);
+        let b = the(&bodies, id);
+        assert!(b.vel[0] > vx_before * 0.85 && b.vel[1] > 20.0, "rolling jump must preserve horizontal speed: before={vx_before:.1}, after={:?}", b.vel);
+
+        // 2. Dropping vertically from elevated (> ground + 10) onto grass inside the same 4-cell tile updates surf_base.
+        let mut bodies = Bodies::new();
+        let mut grass = None;
+        'find: for dz in -600..600 {
+            for dx in -600..600 {
+                let (x, z) = (X + dx * 4, Z + dz * 4);
+                if matches!(material(city::top(x, z)), GRASS | EARTH | SAND) {
+                    grass = Some([x, city::ground(x, z), z]);
+                    break 'find;
+                }
+            }
+        }
+        let g = grass.expect("town has grass");
+        let id = fleet(&mut bodies, "prius", [g[0], g[1] + 30, g[2]]);
+        // Put the car's middle at the centre of the grass cell's 4-cell tile, so the drop below stays in that tile
+        // and only the elevation check can change `surf_base` (a cache keyed on the tile alone would keep 1.0).
+        let centre = |v: i32| ((v >> 2) << 2) as f32 + 2.0;
+        assert!(bodies.place(id, [centre(g[0]), g[1] as f32 + 30.0, centre(g[2])], [0.0, 0.0, 0.0, 1.0]));
+        // Step once elevated -> caches 1.0.
+        bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+        bodies.advance(1.0 / 60.0);
+        assert!((the(&bodies, id).live.as_ref().unwrap().surf_base - 1.0).abs() < 0.01);
+        let tile = the(&bodies, id).live.as_ref().unwrap().surf_cell;
+        // Drop vertically inside the same 4-cell tile without calling place().
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.pos[1] = g[1] as f32 + b.com[1] + 2.0;
+            b.vel = [0.0; 3];
+            b.asleep = false;
+        }
+        bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+        bodies.advance(1.0 / 60.0);
+        assert_eq!(the(&bodies, id).live.as_ref().unwrap().surf_cell, tile, "the drop must stay inside one 4-cell tile");
+        assert!((the(&bodies, id).live.as_ref().unwrap().surf_base - 0.64).abs() < 0.01, "dropping into same tile must recompute elevation check: surf_base={}", the(&bodies, id).live.as_ref().unwrap().surf_base);
+
+        // 3. place() preserves boost_fuel instead of refilling it to 1.0, and forgets a roll-over in progress
+        // (`overturned` latches once past 0.35 s; a car put down upright must not carry it).
+        {
+            let live = bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap();
+            live.boost_fuel = 0.25;
+            live.overturned = 1.0;
+        }
+        let p = spot(&bodies, id);
+        assert!(bodies.place(id, p, [0.0, 0.0, 0.0, 1.0]));
+        let fuel = the(&bodies, id).live.as_ref().unwrap().boost_fuel;
+        assert!((fuel - 0.25).abs() < 1e-4, "place() must preserve boost_fuel: got {fuel}");
+        assert_eq!(the(&bodies, id).live.as_ref().unwrap().overturned, 0.0, "place() must clear a roll-over in progress");
+
+        // 4. A drive_aux call that leaves wetness or surface grip out (NaN, as mover.ts and world.mjs now send them)
+        // keeps what the core held: a boost-only call no longer dries the rain grip (#333 latent).
+        assert!(bodies.drive_aux(id, 0.0, 0.8, 1.2));
+        assert!(bodies.drive_aux(id, 1.0, f32::NAN, f32::NAN));
+        let live = the(&bodies, id).live.as_ref().unwrap();
+        assert!(live.boost_ask && (live.wetness - 0.8).abs() < 1e-6 && (live.surface_grip - 1.2).abs() < 1e-6, "omitted fields keep their values: wet {} grip {}", live.wetness, live.surface_grip);
+        // A NaN boost leaves the held boost as it was too.
+        assert!(bodies.drive_aux(id, f32::NAN, f32::NAN, f32::NAN));
+        assert!(the(&bodies, id).live.as_ref().unwrap().boost_ask, "a NaN boost must not clear a held boost");
+    }
+
+    /// Item 6 (#333): core reports `steer_rad` in LIVE records for rolling vehicles (matching physics angle
+    /// across speeds and unclipped on a scooter's 0.68 rad limit) without disturbing non-rolling frame quaternions.
+    #[test]
+    fn live_record_reports_physics_steer_rad_for_rolling_vehicles() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "scooter", low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        // Steer full right at standstill for 1.5 s so progressive steer_now converges near 1.0.
+        let mut out = Vec::new();
+        for _ in 0..90 {
+            bodies.drive(id, 0.0, 1.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            out = bodies.out.clone();
+        }
+        let live_rows = records(&out, LIVE);
+        let row = live_rows.iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id).expect("LIVE row for scooter");
+        let reported = f32::from_bits(row[8]);
+        let physics = the(&bodies, id).live.as_ref().unwrap().steer_rad;
+        assert!((reported - physics).abs() < 1e-5, "LIVE word 8 must match physics steer_rad: {reported} vs {physics}");
+        assert!(reported > 0.63 && reported <= 0.685, "scooter steering reaches ~0.68 rad unclipped: {reported:.3}");
+    }
+
+    /// #333: LIVE records distinguish a car resting upside down on its roof (`feet == 0`, `touches > 0`)
+    /// from a car genuinely airborne in a jump (`feet == 0`, `touches == 0`).
+    #[test]
+    fn live_record_distinguishes_roof_rest_from_jump_via_touches() {
+        // Case A: car resting on its roof reports feet 0 and touches > 0.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        assert!(bodies.place(id, [low[0] as f32 + 120.0, low[1] as f32 + 10.0, low[2] as f32 + 9.0], about(0, std::f32::consts::PI)));
+        let mut last_roof_live: Option<(u32, u32)> = None;
+        for _ in 0..90 {
+            bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let rows = records(&bodies.out, LIVE);
+            if let Some(row) = rows.iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id) {
+                let b = the(&bodies, id);
+                if turn(b.rot, [0.0, 1.0, 0.0])[1] < -0.7 && b.vel[1].abs() < 5.0 {
+                    last_roof_live = Some((row[2], row[3]));
+                }
+            }
+        }
+        let (roof_feet, roof_touches) = last_roof_live.expect("LIVE row while resting upside down on roof");
+        assert_eq!(roof_feet, 0, "overturned car on roof must report 0 feet, got {roof_feet}");
+        assert!(roof_touches > 0, "overturned car resting on roof must report touches > 0, got {roof_touches}");
+
+        // Case B: car launched into a jump reports feet 0 and touches 0 while airborne.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 0.5, id, [0.0; 3]);
+        bodies.kick(id, [0.0, 80.0, 0.0]);
+        let mut saw_jump_live = false;
+        for _ in 0..30 {
+            bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let rows = records(&bodies.out, LIVE);
+            if let Some(row) = rows.iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id) {
+                if row[2] == 0 && row[3] == 0 {
+                    saw_jump_live = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_jump_live, "car launched in a jump must emit LIVE with feet == 0 and touches == 0");
+    }
 }
 
 #[cfg(test)]
@@ -3493,4 +4696,428 @@ mod tune {
             eprintln!("{cars} driven for 4 s: {:.1} us a step, {:.3} ms a frame of two steps", t0.elapsed().as_secs_f64() * 1e6 / steps as f64, t0.elapsed().as_secs_f64() * 1e3 / steps as f64 * 2.0);
         }
     }
+
+    /// Handling table for Prius, Turbo, and Scooter:
+    /// `cargo test --lib handling_table -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn handling_table() {
+        eprintln!("| Vehicle | 0-100 km/h (s) | Stop brake (m) | Stop hb (m) | Stop both (m) | Top (km/h) | 40m skidpad (g) | Side recovery (s) |");
+        eprintln!("|---|---:|---:|---:|---:|---:|---:|---:|");
+        for name in ["prius", "turbo", "scooter"] {
+            // 1. 0-100 km/h (or 0-50 km/h for scooter) and top speed.
+            let (t_accel, top_kmh, brake_from_kmh) = {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = fleet(&mut bodies, name, low);
+                run(&mut bodies, 1.5, id, [0.0; 3]);
+                let target_kmh = if name == "scooter" { 50.0 } else { 100.0 };
+                let target_cells = target_kmh / 0.36;
+                let mut t_hit = f32::NAN;
+                for k in 1..=(20 * 60) {
+                    bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+                    bodies.out.clear();
+                    bodies.advance(1.0 / 60.0);
+                    let spd = the(&bodies, id).vel[0];
+                    if t_hit.is_nan() && spd >= target_cells {
+                        t_hit = k as f32 / 60.0;
+                    }
+                }
+                let top = the(&bodies, id).vel[0] * 0.36;
+                (t_hit, top, target_kmh)
+            };
+
+            // 2. Stopping distances from 100 km/h (50 km/h for scooter): brake, handbrake, both.
+            let stop = |go: f32, hb: f32| {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = fleet(&mut bodies, name, low);
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                let target_cells = brake_from_kmh / 0.36;
+                for _ in 0..(15 * 60) {
+                    bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+                    bodies.out.clear();
+                    bodies.advance(1.0 / 60.0);
+                    if the(&bodies, id).vel[0] >= target_cells { break; }
+                }
+                let x0 = spot(&bodies, id)[0];
+                for _ in 0..(20 * 60) {
+                    bodies.drive(id, go, 0.0, hb, false, false);
+                    bodies.out.clear();
+                    bodies.advance(1.0 / 60.0);
+                    if the(&bodies, id).vel[0] <= 1.0 { break; }
+                }
+                (spot(&bodies, id)[0] - x0) / 10.0
+            };
+            let d_brake = stop(-1.0, 0.0);
+            let d_hb = stop(0.0, 1.0);
+            let d_both = stop(-1.0, 1.0);
+
+            // 3. Lateral g on a 40 m radius (400 cells) skidpad: sweep target speeds with closed-loop path tracking.
+            let mut best_g = 0.0f32;
+            let radius = 400.0f32; // 40 m radius
+            let speeds: &[f32] = if name == "scooter" {
+                &[80.0, 100.0, 120.0, 140.0, 155.0, 165.0]
+            } else {
+                &[120.0, 160.0, 200.0, 220.0, 240.0, 260.0, 280.0, 300.0, 320.0]
+            };
+            for &v_target in speeds {
+                let mut bodies = Bodies::new();
+                let low = skidpad(&mut bodies);
+                let id = fleet(&mut bodies, name, low);
+                run(&mut bodies, 0.8, id, [0.0; 3]);
+                let p0 = spot(&bodies, id);
+                let cx = p0[0];
+                let cz = p0[2] + radius;
+                let mut lat_g_sum = 0.0f32;
+                let mut lat_g_n = 0usize;
+                let mut max_err = 0.0f32;
+                let mut ok = true;
+                for k in 0..(12 * 60) {
+                    let b = the(&bodies, id);
+                    let p = spot(&bodies, id);
+                    let dx = p[0] - cx;
+                    let dz = p[2] - cz;
+                    let dist = (dx * dx + dz * dz).sqrt().max(1.0);
+                    // Unit tangent clockwise (+x at z = cz - radius -> tangent = [-dz/dist, +dx/dist])
+                    let tx = -dz / dist;
+                    let tz = dx / dist;
+                    let f = turn(b.rot, FRONTS[0]);
+                    let flat = unit([f[0], 0.0, f[2]]);
+                    // Heading error: cross(flat, tangent).y = flat.z * tx - flat.x * tz (Wait: flat=[1,0,0], right=[0,0,1];
+                    // positive turn steers toward +right. Dot(tangent, right) = -flat.z * tx + flat.x * tz.)
+                    let right = [-flat[2], 0.0, flat[0]];
+                    let head_err = (tx * right[0] + tz * right[2]).atan2(tx * flat[0] + tz * flat[2]);
+                    let rad_err = dist - radius; // > 0 means outside circle -> steer more right (+)
+                    let turn_cmd = (0.35 + head_err * 2.5 + rad_err * 0.015).clamp(-1.0, 1.0);
+                    let spd = dot(b.vel, flat);
+                    let go_cmd = ((v_target - spd) * 0.05).clamp(-0.5, 1.0);
+                    bodies.drive(id, go_cmd, turn_cmd, 0.0, false, false);
+                    bodies.out.clear();
+                    bodies.advance(1.0 / 60.0);
+                    if k >= 7 * 60 {
+                        let b = the(&bodies, id);
+                        let p = spot(&bodies, id);
+                        let r_now = ((p[0] - cx).powi(2) + (p[2] - cz).powi(2)).sqrt();
+                        max_err = max_err.max((r_now - radius).abs());
+                        let f = turn(b.rot, FRONTS[0]);
+                        let flat = unit([f[0], 0.0, f[2]]);
+                        let spd = dot(b.vel, flat);
+                        let up_y = turn(b.rot, [0.0, 1.0, 0.0])[1];
+                        if up_y < 0.7 || b.live.as_ref().unwrap().on < 2 {
+                            ok = false;
+                            break;
+                        }
+                        // Steady-state centripetal acceleration v * |yaw_rate| / G
+                        let a_lat = (spd * b.spin[1].abs()) / G;
+                        lat_g_sum += a_lat;
+                        lat_g_n += 1;
+                    }
+                }
+                if ok && lat_g_n > 60 && max_err < 45.0 {
+                    let g = lat_g_sum / lat_g_n as f32;
+                    if g > best_g { best_g = g; }
+                }
+            }
+
+            // 4. Time to recover from lying on the right side while steering right (+1.0).
+            let rec_s = {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = fleet(&mut bodies, name, low);
+                assert!(bodies.place(id, [low[0] as f32 + 120.0, 2410.0, low[2] as f32 + 9.0], about(0, std::f32::consts::FRAC_PI_2)));
+                run(&mut bodies, 0.6, id, [0.0; 3]);
+                let mut t = f32::NAN;
+                for step in 1..=(10 * 60) {
+                    bodies.drive(id, 0.0, 1.0, 0.0, false, false);
+                    bodies.out.clear();
+                    bodies.advance(1.0 / 60.0);
+                    let b = the(&bodies, id);
+                    if turn(b.rot, [0.0, 1.0, 0.0])[1] > 0.85 && b.live.as_ref().unwrap().on >= 2 {
+                        t = step as f32 / 60.0;
+                        break;
+                    }
+                }
+                t
+            };
+
+            let accel_str = if name == "scooter" { format!("N/A (0-50: {t_accel:.2})") } else { format!("{t_accel:.2}") };
+            let rec_str = if rec_s.is_nan() { ">10.0".to_string() } else { format!("{rec_s:.2}") };
+            eprintln!("| {name} | {accel_str} | {d_brake:.2} | {d_hb:.2} | {d_both:.2} | {top_kmh:.1} | {best_g:.2} | {rec_str} |");
+        }
+    }
 }
+
+#[cfg(test)]
+mod greenwich_shatter_tests {
+    use super::*;
+    use super::tests::*;
+    use crate::kinds::{ASPHALT, BRICK, OWN, STEEL, kind};
+
+    /// Greenwich St west of Leavenworth as release 28814519 has it: cells above the intersection, 1 sample/m.
+    const GREENWICH: [i32; 45] = [
+        0, 1, 2, 4, 6, 12, 18, 23, 27, 31, 34, 37, 40, 42, 46, 56, 66, 79, 89, 94, 101, 106, 111,
+        116, 121, 127, 133, 134, 135, 138, 140, 142, 144, 150, 156, 161, 165, 168, 173, 175, 178,
+        179, 180, 181, 182,
+    ];
+    const START: i32 = 1400;
+
+    /// SF fleet SUV (`engine/sf/fleet.mjs` suv: 4.8 m × 1.6 m × 2.2 m steel shell, `tough` 460 in source, 280 in release 28814519).
+    fn suv_with_tough(bodies: &mut Bodies, low: [i32; 3], tough: f32) -> u32 {
+        const SIZE: [usize; 3] = [48, 16, 22];
+        let mut cells = shell(SIZE, kind(STEEL, OWN));
+        let at = |x: usize, y: usize, z: usize| x + SIZE[0] * (z + SIZE[2] * y);
+        for y in 0..2 { for z in 0..SIZE[2] { for x in 0..SIZE[0] { cells[at(x, y, z)] = 0; } } }
+        for y in 9..14 { for x in 14..34 { for z in [0, SIZE[2] - 1] { cells[at(x, y, z)] = 0; } } }
+        let id = bodies.spawn(cells, SIZE, low, false);
+        let mut numbers = vec![0.0, 1.48, 96.0, 420.0, 0.54, 0.0, 0.0, 0.0, 0.0, 0.0, tough];
+        for (x, z, reach, front) in [
+            (38.56, 2.7, 5.94, true),
+            (38.56, 19.3, 5.94, true),
+            (9.62, 2.7, 7.09, false),
+            (9.62, 19.3, 7.09, false),
+        ] {
+            numbers.extend([x, 3.88, z, reach, front as u32 as f32, 1.0]);
+        }
+        assert!(bodies.motor(id, &numbers));
+        id
+    }
+
+    fn build_profile(bodies: &mut Bodies, base: i32, x_lo: i32, x_hi: i32, low_y: i32, top_y: i32, h: impl Fn(i32) -> i32) {
+        let mut runs = Vec::new();
+        for dy in low_y..=top_y {
+            let y = base + dy;
+            let mut x = x_lo;
+            while x < x_hi {
+                let want = if dy < h(x) { kind(ASPHALT, OWN) } else { 0 };
+                let x0 = x;
+                while x < x_hi && (if dy < h(x) { kind(ASPHALT, OWN) } else { 0 }) == want {
+                    x += 1;
+                }
+                for z in 3980..4130 {
+                    runs.push(Run { x0, x1: x, y, z, kind: want });
+                }
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+    }
+
+    /// Reproduces #364: an SUV launching off the 21% crest east of Leavenworth over ~15 m onto the >45° Greenwich
+    /// ramp at 120–130 km/h (~340 cells/s). Before #364, `way_back` missed air beyond 3 cells and fell back to
+    /// `unit(-r)`, pinching left/right corners inward along ±Z (`knock` 351–371 vs `closing` 309–339, 1.20× ratio)
+    /// and snapping 45°–52° ramps to 90° vertical faces, shattering release 28814519's SUV (`tough` 280 -> limit 336).
+    #[test]
+    fn greenwich_crest_flight_does_not_inflate_knock_or_shatter_suv() {
+        let base = 2400;
+        let cases: &[(i32, i32, f32, f32)] = &[
+            (120, 40, 125.0, 460.0),
+            (150, 40, 130.0, 460.0),
+            (120, 40, 125.0, 280.0),
+            (150, 40, 130.0, 280.0),
+        ];
+        for &(flat_len, crest_y, kmh, tough) in cases {
+            let mut bodies = Bodies::new();
+            let crest_x = START - flat_len;
+            let climb_len = 500;
+            let climb_start = crest_x - climb_len;
+            let h = |x: i32| -> i32 {
+                if x < climb_start {
+                    return crest_y - (climb_len as f32 * 0.21).round() as i32;
+                }
+                if x < crest_x {
+                    return crest_y - ((crest_x - x) as f32 * 0.21).round() as i32;
+                }
+                let s = x - START;
+                if s < 0 {
+                    return 0;
+                }
+                let i = (s / 10) as usize;
+                if i + 1 >= GREENWICH.len() {
+                    return *GREENWICH.last().unwrap();
+                }
+                let f = (s % 10) as f32 / 10.0;
+                (GREENWICH[i] as f32 * (1.0 - f) + GREENWICH[i + 1] as f32 * f).round() as i32
+            };
+            let low_y = crest_y - (climb_len as f32 * 0.21).round() as i32 - 8;
+            let top_y = (*GREENWICH.last().unwrap()).max(crest_y) + 80;
+            build_profile(&mut bodies, base, climb_start - 100, START + 500, low_y, top_y, h);
+
+            let spawn_x = crest_x - 250;
+            let spawn_y = base + h(spawn_x + 24) + 5;
+            let id = suv_with_tough(&mut bodies, [spawn_x, spawn_y, 4045], tough);
+            let grade_rad = 0.21f32.atan();
+            let want = kmh / 0.36;
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.asleep = false;
+                b.rot = about(2, grade_rad);
+                b.vel = [want * grade_rad.cos(), want * grade_rad.sin(), 0.0];
+            }
+            let (mut worst_k, mut worst_c) = (0.0f32, 0.0f32);
+            for _ in 0..(3 * 120) {
+                let b = bodies.list.iter_mut().find(|b| b.id == id && b.live.is_some())
+                    .unwrap_or_else(|| panic!("SUV (tough={tough}) shattered on Greenwich flight ({kmh} km/h, flat={flat_len})"));
+                let spd = dot(b.vel, b.vel).sqrt();
+                b.live.as_mut().unwrap().jolt = 0.0;
+                bodies.drive(id, if spd < want { 1.0 } else { 0.0 }, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let c = bodies.touches.iter().map(|t| -t.closing).fold(0.0f32, f32::max);
+                if let Some(b) = bodies.list.iter().find(|b| b.id == id && b.live.is_some()) {
+                    let k = b.live.as_ref().unwrap().jolt;
+                    if k > worst_k {
+                        (worst_k, worst_c) = (k, c);
+                    }
+                } else {
+                    panic!("SUV (tough={tough}) shattered on Greenwich flight ({kmh} km/h, flat={flat_len}, closing={c:.1})");
+                }
+            }
+            assert!(worst_k > 100.0, "SUV must actually hit the ramp ({kmh} km/h, worst_k={worst_k:.1})");
+            assert!(
+                worst_k < 310.0 && worst_k <= worst_c * 1.12,
+                "Greenwich ramp knock must stay physical, not inflated (tough={tough}, {kmh} km/h: knock={worst_k:.1} vs closing={worst_c:.1})"
+            );
+        }
+
+        // Direct landings onto a 52° ramp at ~346 cells/s across launch pitches (-10°, 0°, +10°).
+        for &pitch_deg in &[-10.0f32, 0.0, 10.0] {
+            let mut bodies = Bodies::new();
+            build_profile(&mut bodies, base, 1200, 1800, -10, 190, |x| {
+                if x < 1500 { 0 } else { (((x - 1500) as f32 * 1.3).round() as i32).min(180) }
+            });
+            let id = suv_with_tough(&mut bodies, [1460, base + 45, 4045], 460.0);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.asleep = false;
+                b.rot = about(2, pitch_deg.to_radians());
+                b.vel = [346.0, 0.0, 0.0];
+            }
+            let (mut worst_k, mut worst_c) = (0.0f32, 0.0f32);
+            for _ in 0..90 {
+                let b = bodies.list.iter_mut().find(|b| b.id == id && b.live.is_some())
+                    .unwrap_or_else(|| panic!("SUV shattered on 52° ramp at pitch {pitch_deg}°"));
+                b.live.as_mut().unwrap().jolt = 0.0;
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let c = bodies.touches.iter().map(|t| -t.closing).fold(0.0f32, f32::max);
+                if let Some(b) = bodies.list.iter().find(|b| b.id == id && b.live.is_some()) {
+                    let k = b.live.as_ref().unwrap().jolt;
+                    if k > worst_k {
+                        (worst_k, worst_c) = (k, c);
+                    }
+                } else {
+                    panic!("SUV shattered on 52° ramp at pitch {pitch_deg}° (closing={c:.1})");
+                }
+            }
+            assert!(
+                worst_k > 150.0 && worst_k < 336.0 && worst_k <= worst_c * 1.18,
+                "52° ramp pitch={pitch_deg}°: knock={worst_k:.1} vs closing={worst_c:.1} must stay physical"
+            );
+        }
+    }
+
+    /// Entering a legal 21% San Francisco hill at 120 km/h must climb smoothly rather than falling back to
+    /// `unit(-r)` and suffering a brick-wall knock (`341` cells/s before #364).
+    #[test]
+    fn car_climbs_21_percent_hill_at_road_speed_without_wall_knock() {
+        let mut bodies = Bodies::new();
+        let base = 2400;
+        build_profile(&mut bodies, base, 1200, 1900, -10, 140, |x| {
+            if x < 1500 { 0 } else { (((x - 1500) as f32 * 0.21).round() as i32).min(120) }
+        });
+        let id = suv_with_tough(&mut bodies, [1430, base + 4, 4045], 460.0);
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.asleep = false;
+            b.vel = [333.0, 0.0, 0.0];
+        }
+        let mut worst_k = 0.0f32;
+        for _ in 0..80 {
+            let b = bodies.list.iter_mut().find(|b| b.id == id && b.live.is_some()).expect("SUV stays whole on 21% hill");
+            b.live.as_mut().unwrap().jolt = 0.0;
+            bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            let b = bodies.list.iter().find(|b| b.id == id && b.live.is_some()).expect("SUV stays whole on 21% hill");
+            worst_k = worst_k.max(b.live.as_ref().unwrap().jolt);
+        }
+        let b = the(&bodies, id);
+        assert!(worst_k < 100.0, "21% hill at 120 km/h had wall-like knock {worst_k:.1}");
+        assert!(b.vel[0] > 220.0, "SUV must keep climbing the 21% hill, not stop dead (vx={:.1})", b.vel[0]);
+    }
+
+    /// Guardrails for #364: vertical building walls still wreck cars when physical delta-V exceeds their limit,
+    /// and a 2-cell bridge/overpass hit from below blocks the car downward instead of pulling it upward.
+    #[test]
+    fn vertical_wall_crash_still_wrecks_and_overpass_blocks_from_below() {
+        let base = 2400;
+        // 1. Vertical brick wall head-on: tough=280 at 125 km/h (347 cells/s) and tough=460 at 200 km/h (556 cells/s) both shatter.
+        for &(tough, speed) in &[(280.0f32, 347.0f32), (460.0, 556.0)] {
+            let mut bodies = Bodies::new();
+            let mut runs = Vec::new();
+            for dy in -4..=0 {
+                for z in 3980..4130 {
+                    runs.push(Run { x0: 1200, x1: 1650, y: base + dy, z, kind: kind(ASPHALT, OWN) });
+                }
+            }
+            for dy in 1..=60 {
+                for z in 3980..4130 {
+                    runs.push(Run { x0: 1500, x1: 1520, y: base + dy, z, kind: kind(BRICK, OWN) });
+                }
+            }
+            bodies.ground.push(Edit::Runs(runs), false, None);
+            let id = suv_with_tough(&mut bodies, [1430, base + 4, 4045], tough);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.asleep = false;
+                b.vel = [speed, 0.0, 0.0];
+            }
+            let mut broke = false;
+            for _ in 0..40 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+                if !bodies.list.iter().any(|b| b.id == id && b.live.is_some()) {
+                    broke = true;
+                    break;
+                }
+            }
+            assert!(broke, "head-on vertical wall hit at {speed:.0} cells/s must still wreck tough={tough}");
+        }
+
+        // 2. Overpass slab (2 cells thick) struck from underneath pushes the car back down, never up through the deck.
+        let mut bodies = Bodies::new();
+        let mut runs = Vec::new();
+        for dy in -2..0 {
+            for z in 3980..4130 {
+                runs.push(Run { x0: 1350, x1: 1550, y: base + dy, z, kind: kind(ASPHALT, OWN) });
+            }
+        }
+        // Overpass deck at y = base + 30..base + 32 (2 cells thick).
+        for dy in 30..32 {
+            for z in 3980..4130 {
+                runs.push(Run { x0: 1350, x1: 1550, y: base + dy, z, kind: kind(ASPHALT, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let id = suv_with_tough(&mut bodies, [1420, base + 8, 4045], 460.0);
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.asleep = false;
+            b.vel = [0.0, 180.0, 0.0];
+        }
+        let mut max_y = f32::MIN;
+        for _ in 0..30 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+            if bodies.list.iter().any(|b| b.id == id) {
+                max_y = max_y.max(spot(&bodies, id)[1]);
+            }
+        }
+        assert!(
+            max_y < (base + 28) as f32,
+            "overpass hit from below must block downward, not pull the car through the deck (max_y={max_y:.1}, deck={})",
+            base + 30
+        );
+    }
+}
+

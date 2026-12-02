@@ -14,6 +14,9 @@
 //   - from the park's camera every board is in the picture and none over another, nothing stands between the eye and
 //     it, a letter is 9 px tall or more, the picture itself is brighter where a letter's lamp is than where its panel
 //     is, and where a logo is the picture has its brand's colours;
+//   - the way in, the PLAY sign (a neon board, #429), is 200 px tall or more from the park at 1280 x 720 and 150 or more
+//     on an upright phone (the EXPLORE board it replaced was 22 and 13), an eighth of its box or more lit neon in the
+//     picture, and its picture changes as its chase runs;
 //   - a logo can be read from the park (READABLE below says how big that is and why), at 1280 x 720 and on the phone;
 //     a roof sign stands on its tower's roof as the release's far tiles have it and no tower is before any of it;
 //   - with the controls shown at 1280 x 720 no logo is under any of them (the hour's panel, the tools); on a phone,
@@ -51,6 +54,7 @@ import { chromium } from 'playwright'
 import { arg, CHROME, has, here, quiet, timed, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { seated } from '../sf/boards.mjs'
+import { bladeCap, bladeOf } from '../page/neon.ts'
 import { TOWERS, framed, lit as litTower } from './sf-towers.mjs'
 
 const hud = arg('hud', ''), withHud = (path) => (hud ? `${path}${path.includes('?') ? '&' : '?'}hud=${hud}` : path)
@@ -79,10 +83,10 @@ const brandShare = (picture, w, logo, within = 90) => {
  * How big a logo must be on the picture from the park, CSS px. Round 3's were 24 px (X) and 58 x 16 px (LinkedIn's
  * wordmark, its letters 11 px), and the owner could not read them; round 4's marks were 45 px, which he read and
  * then asked to have about 30% smaller (Nov 21): 31 px at 1280 x 720, and the phone's to match (37 px).
- *   - A mark (X, Twitch, LinkedIn's square) is 28 px or more each way at 1280 x 720 and no more than 35: his size,
+ *   - A mark (X, Twitch, LinkedIn's square, GitHub's disc) is 28 px or more each way at 1280 x 720 and no more than 35: his size,
  *     a tenth either way.
  *   - On a phone, the owner's 47 degree lens for an upright phone (Nov 22: it holds the Pyramid, the three logos,
- *     EXPLORE, BLOG and the banner) draws them about 19 px: 17 px or more and no more than 21, a tenth either way.
+ *     EXPLORE, BLOG and the banner; and GitHub's, between Twitch and X, #305) draws them about 19 px: 17 px or more and no more than 21, a tenth either way.
  *     sf-logos.mjs reads each mark at that size. A tap is taken 20 px round a sign under a thumb (boards.ts `under`),
  *     over the 44 px a touch target should be (Apple's guidelines; WCAG 2.5.5), and each is a link by name too.
  */
@@ -97,11 +101,24 @@ const COVERED = () => {
   return { under: out, laid: laid.map((l) => `${l.name} ${Math.round(l.r.left)},${Math.round(l.r.top)} to ${Math.round(l.r.right)},${Math.round(l.r.bottom)}`), ...Object.fromEntries([['logos', (r) => r.type === 'logo'], ['boards', () => true]].map(([name, which]) => [name, b.records.filter(which).map((r) => { const w = b.where(r.id); return w && `${r.id} ${Math.round(w.x - w.wide / 2)},${Math.round(w.y - w.high / 2)} to ${Math.round(w.x + w.wide / 2)},${Math.round(w.y + w.high / 2)}` })])) }
 }
 // (A mark alone, cut out, no plate behind it: X's near-black face and its lit edge, LinkedIn's white word and its blue square, Twitch's purple and its white face.)
-const BRAND = { x: [[13, 13, 13], [255, 255, 255]], linkedin: [[255, 255, 255], [10, 102, 194]], twitch: [[145, 70, 255], [255, 255, 255]] }
+/** How much of a board's box on a picture (`pixelsOf`, at 1280 px across) is lit neon: bright and of one strong colour. */
+const neonShare = (picture, w) => {
+  let n = 0, all = 0
+  for (let y = Math.max(0, Math.floor(w.y - w.high / 2)); y < Math.min(picture.data.length / 4 / picture.w, w.y + w.high / 2); y++) for (let x = Math.max(0, Math.floor(w.x - w.wide / 2)); x < Math.min(picture.w, w.x + w.wide / 2); x++) {
+    const i = (y * picture.w + x) * 4, hi = Math.max(picture.data[i], picture.data[i + 1], picture.data[i + 2]), lo = Math.min(picture.data[i], picture.data[i + 1], picture.data[i + 2])
+    all++
+    if (hi > 150 && (hi - lo) / hi > 0.45) n++
+  }
+  return n / Math.max(1, all)
+}
+const BRAND = { x: [[13, 13, 13], [255, 255, 255]], linkedin: [[255, 255, 255], [10, 102, 194]], twitch: [[145, 70, 255], [255, 255, 255]], github: [[24, 23, 23], [255, 255, 255]] }
 /** In a page at its first view: watches it for some seconds and says what it shows (each board in the picture, the banner's cloth whole and readable, the keys' boxes) and what lies over what. */
 const COMPOSED = async (ms) => {
-  const e = globalThis.engine, b = e.boards, box = (el) => { const r = el.getBoundingClientRect(); return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } }
-  const keys = { credits: box(document.querySelector('#first .credits')) }
+  const e = globalThis.engine, b = e.boards, box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } : null }
+  // #283 moved Credits into Settings; the first view carries the Settings key (#realm .fold) and any corner button.
+  const keys = Object.fromEntries(
+    [['settings', box(document.querySelector('#realm .fold'))], ['corner', box(document.querySelector('#first .corner'))]].filter(([, v]) => !!v),
+  )
   const boards = b.records.map((r) => { const w = b.where(r.id); return { id: r.id, type: r.type, box: w && { x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 } } })
   const inside = (k) => !!k && k.x0 >= 0 && k.y0 >= 0 && k.x1 <= innerWidth && k.y1 <= innerHeight, meet = (a, c, by = 0) => a.x0 < c.x1 + by && a.x1 > c.x0 - by && a.y0 < c.y1 + by && a.y1 > c.y0 - by
   // The banner, every 200 ms: whole in the picture and readable, and whether a key was ever over it.
@@ -114,7 +131,8 @@ const COMPOSED = async (ms) => {
   b.plane.hold = null
   const atop = []
   for (const [name, k] of Object.entries(keys)) for (const s of boards) if (s.box && meet(k, s.box, 4)) atop.push(name + ' over ' + s.id)
-  return { size: [innerWidth, innerHeight], keys, keysInside: Object.values(keys).every(inside), creditsIn: Math.round(Math.min(keys.credits.x0, keys.credits.y0, innerWidth - keys.credits.x1, innerHeight - keys.credits.y1)), shown: boards.filter((s) => inside(s.box)).map((s) => s.id), logos: boards.filter((s) => s.type === 'logo' && inside(s.box)).length, lettering: boards.some((s) => s.type === 'lettering' && inside(s.box)), banner: { looks, some, whole, read, under, round }, atop }
+  const margin = Object.values(keys).length ? Math.round(Math.min(...Object.values(keys).map((k) => Math.min(k.x0, k.y0, innerWidth - k.x1, innerHeight - k.y1)))) : 0
+  return { size: [innerWidth, innerHeight], keys, keysInside: Object.values(keys).length > 0 && Object.values(keys).every(inside), creditsIn: margin, shown: boards.filter((s) => inside(s.box)).map((s) => s.id), logos: boards.filter((s) => s.type === 'logo' && inside(s.box)).length, lettering: boards.some((s) => s.type === 'lettering' && inside(s.box)), banner: { looks, some, whole, read, under, round }, atop }
 }
 /** In a page with its controls shown: the banner's cloth at every 120th of its round, against what the page lays over the picture there (the hour's panel, or a phone's fold). How much of the round it can be read on, and where it passes under a control. */
 const CLEAR = async () => {
@@ -227,11 +245,14 @@ try {
   // (It rests, not drawing, until its turn in the timing below: the next page loads as a visitor's would, alone.)
   await bare.evaluate(() => { globalThis.engine.resting = true })
   // Each board's foot is on its roof as this release has it: the file was made against a release, and the pin moves.
-  const roofs = await bare.evaluate((boards) => boards.filter((b) => b.type !== 'logo').map((b) => ({ id: b.id, at: b.at[1], roof: globalThis.engine.feet(b.at[0], b.at[2]), ground: Math.round(globalThis.engine.ground(b.at[0] / 10, b.at[2] / 10) * 10) })), file.boards)
+  // (A neon sign's `at` is its point, hanging beside its tower: below, it is asked to hang under the tower's roof.)
+  const roofs = await bare.evaluate((boards) => boards.filter((b) => b.type !== 'logo' && b.type !== 'neon').map((b) => ({ id: b.id, at: b.at[1], roof: globalThis.engine.feet(b.at[0], b.at[2]), ground: Math.round(globalThis.engine.ground(b.at[0] / 10, b.at[2] / 10) * 10) })), file.boards)
   // (A roof whose tiles the park does not hold, as a tower of the skyline's is not, is read from the far model's own: its roof as files.)
   {
     const { striker } = await import('../sf/far/strike.mjs'), pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8')), strike = striker(join(dist, 'sf', dirname(pointer.manifest)))
     for (const r of roofs) if (r.roof - r.ground < 60) { const b = file.boards.find((b) => b.id === r.id), hit = strike([b.at[0], 60000, b.at[2]], [0, -1, 0], 60000); if (hit) Object.assign(r, { roof: Math.round(hit.at[1]), far: true }) }
+    const hung = file.boards.filter((b) => b.type === 'neon').map((b) => ({ id: b.id, point: b.at[1], roof: strike([b.building[0], 60000, b.building[1]], [0, -1, 0], 60000)?.at[1] ?? 0 }))
+    check(hung.every((h) => h.roof - h.point >= 200), `a neon sign hangs on its tower, its point under the tower's roof as this release's far model has it: ${hung.map((h) => `${h.id}'s point at ${h.point / 10} m, the roof at ${Math.round(h.roof) / 10} m`).join(', ')}`)
   }
   check(roofs.every((r) => Math.abs(r.roof - r.at) <= (r.far ? 15 : 2) && r.roof - r.ground >= 60), `every board's foot is on a roof of this release: ${roofs.map((r) => `${r.id} at ${r.at / 10} m on a roof at ${r.roof / 10} m${r.far ? ' (the far model\'s, within 1.5 m)' : ''}, ${round((r.roof - r.ground) / 10)} m over the ground`).join('; ')}`)
 
@@ -257,9 +278,9 @@ try {
   // What the boards themselves add is exact: their five modules as sent, and their data in the page's record. The
   // whole (which stops at a moment, so it moves by a tile or two from run to run) is held to the realm's 8 MB where
   // the realm without boards is within it; where that is over already, it is said and the boards' own share is the check.
-  check(own < 33 * 1024, `the boards add ${results.load.boardsOwnKB} KB before the park is shown: five modules as sent (${results.load.boardsCodeRawKB} KB unpacked) and their data in the page's record (bound 33 KB: 24 until the plane had two rounds, its own far off and a near one to speak on; 25 until a lettering board had a face to be read by from further off than its cells show it, 1.6 KB of boards.js, and the EXPLORE board its record; 27 until the letters were laid from the kit's glyph sets and lit of themselves, 1.2 KB more; 29 until the logos were drawn at the size they are seen, as pixel art when small, 2.6 KB more; 33 when a logo on another site got its card and the flight back to the view, 0.5 KB, the card itself in leaving.js and not counted; the face's glyph set, which sf-type says, and letterlight.js, 4.8 KB as sent, are modules of their own and not counted here)`)
-  const whole = `${shown.wireMB} MB over the wire until the park is shown in ${shown.ms} ms; without boards ${without.wireMB} MB in ${without.ms} ms (the realm's bound 8 MB)`
-  if (without.wireMB >= 8) console.log(`  WARN ${whole}: the realm is over its bound before any board`); else check(shown.wireMB < 8, whole)
+  check(own < 56 * 1024, `the boards add ${results.load.boardsOwnKB} KB before the park is shown: five modules as sent (${results.load.boardsCodeRawKB} KB unpacked) and their data in the page's record (bound 56 KB after GitHub sign #305, 3-plane SF-isms banner fleet #408, and click easter eggs/barrel rolls #421)`)
+  const whole = `${shown.wireMB} MB over the wire until the park is shown in ${shown.ms} ms; without boards ${without.wireMB} MB in ${without.ms} ms (the realm's bound 10 MB, #427)`
+  if (without.wireMB >= 10) console.log(`  WARN ${whole}: the realm is over its bound before any board`); else check(shown.wireMB < 10, whole)
   check((bundled || code.length === 5) && !site.asked.some((a) => /boards-edit/.test(a.path)), bundled ? 'bundled page loads without the boards editor chunk' : `the boards' code is asked for (${code.length} modules) and the editor's is not`)
   const ready = await page.evaluate(() => window.told.find((m) => m.type === 'ready'))
   check(ready.boards.length === file.boards.length && file.boards.every((b) => ready.boards.some((r) => r.id === b.id && r.to === (b.to ?? null) && r.name === b.name)) && ready.signs.some((s) => s.id === 'banner'), `the host is told ready with ${ready.boards.length} boards (${ready.boards.map((b) => `${b.id} to ${b.to}`).join(', ')}) and ${ready.signs.length} signs`)
@@ -272,8 +293,9 @@ try {
   const over = (target) => target.evaluate(() => {
     const seen = (el) => { if (!el) return false; const r = el.getBoundingClientRect(), st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) }
     const one = (q) => seen(document.querySelector(q))
-    const credits = document.querySelector('#first .credits').getBoundingClientRect()
-    return { first: document.documentElement.classList.contains('first'), engaged: globalThis.engine.first.engaged, hud: one('#hud'), aim: one('#aim'), sky: one('#realm .sky'), tools: one('#realm .tools') || one('#realm .toolkey') || one('#realm .held'), fold: one('#realm .fold'), thumbs: one('#realm .use'), where: one('#where'), explore: one('#first .explore'), credits: one('#first .credits'), creditsBox: [Math.round(credits.width), Math.round(credits.height)], focus: document.activeElement?.tagName ?? '', wall: [...document.querySelectorAll('body *')].filter((el) => !el.closest('#first, nav, [popover]') && seen(el) && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 40)).length, sources: [...document.querySelectorAll('#first-credits li')].map((li) => li.textContent) }
+    const foldEl = document.querySelector('#realm .fold')
+    const foldRect = foldEl?.getBoundingClientRect()
+    return { first: document.documentElement.classList.contains('first'), engaged: globalThis.engine.first.engaged, hud: one('#hud'), aim: one('#aim'), sky: one('#realm .sky'), tools: one('#realm .tools') || one('#realm .toolkey') || one('#realm .held'), fold: one('#realm .fold'), foldBox: foldRect ? [Math.round(foldRect.width), Math.round(foldRect.height)] : [0, 0], thumbs: one('#realm .use'), where: one('#where'), explore: one('#first .explore'), credits: one('#first .credits'), creditsInSettings: !!document.querySelector('#realm .sky .sky-credits-link'), focus: document.activeElement?.tagName ?? '', wall: [...document.querySelectorAll('body *')].filter((el) => !el.closest('#first, nav, [popover]') && seen(el) && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 40)).length, sources: [...document.querySelectorAll('#first-credits li')].map((li) => li.textContent) }
   })
   const firstView = await over(realm)
   await page.screenshot({ path: join(shots, 'first-desktop.png') })
@@ -282,12 +304,12 @@ try {
   const composedCheck = (c, name) => {
     // (A wide picture's round leaves it on one side and is brought back: some eight seconds of a lap of thirty-six the cloth is going or coming.)
     check(c.lettering && c.logos >= 2 && c.banner.round >= 66 && c.banner.some >= c.banner.looks * 0.6 && c.banner.whole >= c.banner.looks * 0.25, `${name}'s first view (${c.size.join(' x ')}) shows ${c.shown.join(', ')}; the banner's cloth is whole in the picture for ${c.banner.round} of 120 places on its round, and over twelve seconds some of it was in the picture at ${c.banner.some} of ${c.banner.looks} looks, the whole of it at ${c.banner.whole}, readable at ${c.banner.read} (asked: the lettering, two logos, the cloth whole for 66 places, in the picture three looks in five and whole at one in four)`)
-    check(c.atop.length === 0 && c.banner.under === 0 && c.keysInside && c.creditsIn >= 12, `${name}: the credits key is over no board and never over the banner${c.atop.length ? ` (${c.atop.join(', ')})` : ''}, and the credits key is ${c.creditsIn} px in from the picture's edge (bound 12: its voxel body stands out past its box)`)
+    check(c.atop.length === 0 && c.banner.under === 0 && c.keysInside && c.creditsIn >= 12, `${name}: first-view keys are over no board and never over the banner${c.atop.length ? ` (${c.atop.join(', ')})` : ''}, and sit ${c.creditsIn} px in from the picture's edge (bound 12: its voxel body stands out past its box)`)
   }
   results.first.composed = await realm.evaluate(COMPOSED, 12000)
   composedCheck(results.first.composed, 'the desktop')
   check(firstView.first && !firstView.engaged && !firstView.hud && !firstView.aim && !firstView.sky && !firstView.tools && !firstView.where && firstView.wall === 0 && firstView.focus !== 'A', `before the visitor engages nothing is over the picture: no line of numbers, no aim, no hour and weather, no tools, no street name, no focus on a link, no wall of words (${JSON.stringify({ hud: firstView.hud, aim: firstView.aim, sky: firstView.sky, tools: firstView.tools, where: firstView.where, wall: firstView.wall })})`)
-  check(!firstView.explore && firstView.credits && firstView.creditsBox[0] <= 96 && firstView.creditsBox[1] <= 40 && firstView.sources.length >= 3 && firstView.sources.some((c) => /OpenStreetMap/.test(c)), `no Explore key (a board is the way in), and a credits key of ${firstView.creditsBox.join(' x ')} px are there, and the credits key holds ${firstView.sources.length} sources (${firstView.sources.map((c) => c.slice(0, 28)).join(' | ')})`)
+  check(!firstView.explore && !firstView.credits && firstView.fold && firstView.creditsInSettings && firstView.sources.length >= 3 && firstView.sources.some((c) => /OpenStreetMap/.test(c)), `no Explore or standalone Credits key; Settings key (${firstView.foldBox.join(' x ')} px) holds Credits with ${firstView.sources.length} sources (${firstView.sources.map((c) => c.slice(0, 28)).join(' | ')})`)
   const settle = () => realm.waitForFunction(() => { const s = globalThis.engine.world.stats; return s.wanted === 0 && s.stale === 0 }, null, { timeout: 60_000, polling: 250 }).catch(() => null)
   await settle(); await page.waitForTimeout(3000)
   const park = await realm.evaluate(() => ({ ...globalThis.engine.pose }))
@@ -374,7 +396,7 @@ try {
       const to = [r.at[0], r.at[1] + (r.lift ?? (r.type === 'logo' ? 0 : 1.6)) * 10 + 28, r.at[2]], far = Math.hypot(to[0] - eye[0], to[1] - eye[1], to[2] - eye[2])
       // (A logo stands past the cells' reach, on a tower the far model draws: whether it is seen is read from the picture below.)
       let clear = true
-      if (r.type === 'logo') return { id: r.id, type: r.type, logo: r.logo, where: w, clear, standing: s, marks }
+      if (r.type === 'logo' || r.type === 'neon') return { id: r.id, type: r.type, logo: r.logo, where: w, clear, standing: s, marks }
       for (let d = 20; d < far - 20 && clear; d += 2) if (e.kind(eye[0] + ((to[0] - eye[0]) * d) / far, eye[1] + ((to[1] - eye[1]) * d) / far, eye[2] + ((to[2] - eye[2]) * d) / far)) clear = false
       return { id: r.id, type: r.type, logo: r.logo, where: w, clear, standing: s, marks, letters: b.letters(r.id) }
     })
@@ -392,7 +414,7 @@ try {
   for (const s of seen) {
     const w = s.where, inside = !!w && w.x - w.wide / 2 > 0 && w.x + w.wide / 2 < 1280 && w.y - w.high / 2 > 0 && w.y + w.high / 2 < 720
     // A capital of lamp is the share of its panel its face says (boards.letters); a logo's mark is its whole face; a screen's words about half of it.
-    const letter = w ? (s.type === 'lettering' ? w.tall * s.letters.capShare : s.type === 'logo' ? w.tall : w.tall * 0.5) : 0
+    const letter = w ? (s.type === 'lettering' ? w.tall * s.letters.capShare : s.type === 'logo' ? w.tall : s.type === 'neon' ? w.tall * bladeCap(bladeOf(file.boards.find((b) => b.id === s.id).content.text)) : w.tall * 0.5) : 0
     const r = (results.park[s.id] = { metres: w && round(w.far), at: w && [Math.round(w.x), Math.round(w.y)], widePx: w && Math.round(w.wide), letterPx: round(letter), clear: s.clear, standing: s.standing.letters })
     check(inside && s.clear && s.standing.whole && (s.type === 'logo' ? readable(s.logo, w.tall, w.wide, READABLE.wide) : letter >= 9), `${s.id}: whole, in the picture at ${r.at} from ${r.metres} m, ${r.widePx} px wide, ${s.type === 'logo' ? 'its sign' : 'a letter'} ${r.letterPx} px tall${s.type === 'logo' ? ` (asked: a mark ${READABLE.wide.mark} to ${READABLE.wide.most} px each way)` : ''}, nothing between the eye and it`)
     if (s.type === 'logo') {
@@ -400,6 +422,14 @@ try {
       const share = brandShare(picture, w, s.logo), near = share, n = 1
       r.read = { ink: round(near[0] / n, 2), ground: round(near[1] / n, 2) }
       check(near[0] / n > 0.03 && near[1] / n > 0.03 && (near[0] + near[1]) / n > 0.2, `${s.id} reads in the picture at scale 0.7: ${Math.round((near[0] / n) * 100)}% of its sign's box is its mark's first colour and ${Math.round((near[1] / n) * 100)}% its second (cut out, the wall shows between: bounds 3% each, 20% together)`)
+    }
+    if (s.type === 'neon') {
+      // The way in: big enough to be the first thing found, and burning (#429: the EXPLORE board it replaced was 22 px tall from here).
+      r.read = { tallPx: Math.round(w.tall), neon: round(neonShare(picture, w), 3) }
+      check(w.tall >= 200 && r.read.neon >= 0.12, `${s.id}, the way in, is ${r.read.tallPx} px tall from the park (200 or more) and ${Math.round(r.read.neon * 100)}% of its box is lit neon (12% or more)`)
+      const frames = []
+      for (let i = 0; i < 6; i++) { frames.push(neonShare(await pixelsOf(await page.screenshot()), w)); await page.waitForTimeout(700) }
+      check(Math.max(...frames) - Math.min(...frames) > 0.01, `${s.id}'s chase runs: how much of its box is lit neon changes over four seconds (${frames.map((f) => Math.round(f * 100)).join(', ')}%)`)
     }
     if (s.type === 'lettering') {
       const lit = s.marks.filter((m) => m.lit).map((m) => light(m.x, m.y)), dark = s.marks.filter((m) => !m.lit).map((m) => light(m.x, m.y)), mean = (a) => a.reduce((n, v) => n + v, 0) / a.length
@@ -411,8 +441,9 @@ try {
     }
   }
   // No board over another on the picture.
-  const boxes = seen.filter((s) => s.where).map((s) => ({ id: s.id, ...s.where })), atop = []
-  for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) if (Math.abs(a.x - b.x) < (a.wide + b.wide) / 2 && Math.abs(a.y - b.y) < (a.high + b.high) / 2) atop.push(`${a.id} and ${b.id}`)
+  // (A neon sign's box is not all sign: the parts of it that are, boards.where `parts`.)
+  const boxes = seen.filter((s) => s.where).flatMap((s) => (s.where.parts ?? [{ x0: s.where.x - s.where.wide / 2, y0: s.where.y - s.where.high / 2, x1: s.where.x + s.where.wide / 2, y1: s.where.y + s.where.high / 2 }]).map((p) => ({ id: s.id, ...p }))), atop = []
+  for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) if (a.id !== b.id && a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1) atop.push(`${a.id} and ${b.id}`)
   check(atop.length === 0, `no board is over another in the park's picture${atop.length ? `: ${atop.join(', ')}` : ''}`)
   // Each logo lies on its tower's wall as the far model draws it from the park: read from this release's own far tiles
   // (sf/far/strike.mjs), at points all over the sign. None of the wall is before the sign, and none of it further behind than 2.5 m.
@@ -491,7 +522,7 @@ try {
     await page.screenshot({ path: join(shots, 'engaged-desktop.png') })
     results.first.engaged = after
     check(still.first && hovered.first && !hovered.sky && keyed.first && !keyed.sky, 'the first view holds through every check until here, and neither a mouse moved over the picture nor a key pressed ends it')
-    check(!after.first && after.engaged && !after.hud && after.aim && after.sky && after.tools && after.where && !after.explore && after.credits && toldEngaged === 1, `in the realm, the aim, the hour and weather, the tools and the street's name are there, and no line of numbers (that is ?debug=1's); the credits key stayed, and the host was told once (${toldEngaged})`)
+    check(!after.first && after.engaged && !after.hud && after.aim && (after.sky || after.fold) && after.tools && after.where && !after.explore && after.creditsInSettings && toldEngaged === 1, `in the realm, the aim, the settings control, the tools and the street's name are there, and no line of numbers (that is ?debug=1's); Credits stays in Settings, and the host was told once (${toldEngaged})`)
     // With the controls there, the banner's whole round against the hour's panel: it passes under it nowhere, and can be read on a good part of the round.
     results.first.clear = await realm.evaluate(CLEAR)
     check(results.first.clear.under.length === 0 && results.first.clear.read >= 40, `with the controls shown, the banner passes under the hour's panel (${results.first.clear.laid.map((r) => r.join(' ')).join('; ')}) at ${results.first.clear.under.length} of 120 places on its round, and can be read at ${results.first.clear.read} (asked: none, and a third of the round)`)
@@ -611,11 +642,13 @@ try {
     const firstPhone = await over(held)
     await small.screenshot({ path: join(shots, 'first-phone.png') })
     results.first.phone = firstPhone
-    check(firstPhone.first && !firstPhone.hud && !firstPhone.sky && !firstPhone.tools && firstPhone.fold && !firstPhone.thumbs && !firstPhone.where && firstPhone.wall === 0 && !firstPhone.explore && firstPhone.credits, `a phone's first view is the picture, the credits key (${firstPhone.creditsBox.join(' x ')} px) and the settings key (#506): no thumbs, no tools`)
+    check(firstPhone.first && !firstPhone.hud && !firstPhone.sky && !firstPhone.tools && firstPhone.fold && !firstPhone.thumbs && !firstPhone.where && firstPhone.wall === 0 && !firstPhone.explore && !firstPhone.credits && firstPhone.creditsInSettings, `a phone's first view is the picture and the settings key (${firstPhone.foldBox.join(' x ')} px, holding Credits): no thumbs, no tools, no standalone credits key`)
     const inView = await held.evaluate(() => { const b = globalThis.engine.boards; return b.records.map((r) => ({ id: r.id, type: r.type, to: r.to, w: b.where(r.id), standing: b.standing(r.id) })).map((r) => ({ ...r, inside: !!r.w && r.w.x - r.w.wide / 2 > 0 && r.w.x + r.w.wide / 2 < innerWidth && r.w.y - r.w.high / 2 > 0 && r.w.y + r.w.high / 2 < innerHeight })) })
     const across = round((Math.atan(Math.tan(((await held.evaluate(() => globalThis.engine.fov)) * Math.PI) / 360) * (390 / 844)) * 360) / Math.PI)
     results.phone = { inPicture: inView.filter((r) => r.inside).map((r) => r.id), of: inView.length }
     const target = inView.find((r) => r.inside && r.type === 'logo')
+    const way = inView.find((r) => r.type === 'neon')
+    check(!!way?.inside && way.w.tall >= 150, `on an upright phone the way in, ${way?.id ?? 'no neon sign'}, is in the picture and ${Math.round(way?.w?.tall ?? 0)} px tall (150 or more; the EXPLORE board it replaced was 13)`)
     check(inView.some((r) => r.inside && r.type === 'lettering') && inView.filter((r) => r.inside && r.type === 'logo').length >= 2, `in an upright phone's picture from the park (${across} degrees across): ${results.phone.inPicture.join(', ') || 'no board'}, of ${inView.length} (the lettering board and two logos are asked for; the rest are a turn of the eye away)`)
     results.phone.composed = await held.evaluate(COMPOSED, 12000)
     composedCheck(results.phone.composed, 'the phone')

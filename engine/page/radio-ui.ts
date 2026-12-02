@@ -1,8 +1,8 @@
-// Waymo-style In-Car Radio & Connected Media Picker UI:
-// Compact, dark automotive infotainment modal (`<dialog id="radio-picker">`) opened from Settings (`Radio…`),
-// driving shortcut (`R` or `Shift+N`), or tapping the `[data-panel="radio-toast"]` pill. Zero permanent HUD
-// clutter while cruising; clears the car, minimap, drive-hud, stunts, controls card, and phone safe areas,
-// and honors `prefers-reduced-motion: reduce`. All user/provider strings are rendered via `textContent` only.
+// Waymo-style Radio & Connected Media Picker UI:
+// Compact, dark infotainment modal (`<dialog id="radio-picker">`) available everywhere — main landing page,
+// on foot, and while driving — opened from the Radio HUD key, Settings (`Radio…`), `Shift+N` (`R` while driving),
+// or tapping `[data-panel="radio-toast"]`. Clears the body/car, minimap, drive-hud, stunts, controls card,
+// and phone safe areas, and honors `prefers-reduced-motion: reduce`. All strings rendered via `textContent` only.
 import type { Input } from './input.ts'
 import {
   CURATED_PLAYLISTS,
@@ -37,6 +37,8 @@ const STYLE = /* css */ `
   --rp-ink: #f2f5fa;
   --rp-muted: rgba(226, 232, 242, 0.68);
   inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  /* An on-screen keyboard shrinks only the visual viewport (--seen, from fitViewport): centre in what it leaves. */
+  bottom: max(env(safe-area-inset-bottom, 0px), calc(100dvh - var(--seen, 100dvh)));
   margin: auto;
   padding: 0;
   width: min(444px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
@@ -425,12 +427,14 @@ const STYLE = /* css */ `
 @media (pointer: coarse) and (orientation: landscape) {
   #radio-picker {
     width: min(680px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
-    max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px);
+    max-height: min(calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px), calc(var(--seen, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 12px));
   }
   #radio-picker .rp-head { padding: 8px 14px 6px; }
   #radio-picker .rp-now { padding: 8px 14px; gap: 8px 12px; }
   #radio-picker .rp-providers { padding: 6px 14px; }
   #radio-picker .rp-art { width: 46px; height: 46px; }
+  /* Typing a link with the keyboard up: the field needs the room more than the now-playing card does (#387). */
+  #radio-picker:has(.rp-body input:is([type="text"], [type="password"]):focus) .rp-now { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -438,6 +442,16 @@ const STYLE = /* css */ `
   #radio-picker .rp-ctrl:active { transform: none !important; }
 }
 `
+
+const formatPosition = (sec: number): string => {
+  if (!Number.isFinite(sec) || sec < 1) return ''
+  const total = Math.floor(sec)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const ss = String(s).padStart(2, '0')
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
 
 export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPicker {
   const { radio, input } = opts
@@ -451,6 +465,12 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
   let customUrlBad = false
   let spotifyIdDraft = ''
   let appleTokDraft = ''
+  /** What is typed into the playlist fields, by field (and provider), so a render on every notify keeps it (#384). */
+  const drafts = new Map<string, string>()
+  const keepDraft = (el: HTMLInputElement, key: string) => {
+    el.value = drafts.get(key) ?? ''
+    el.addEventListener('input', () => { drafts.set(key, el.value) })
+  }
   let unsubRadio: (() => void) | null = null
 
   const ensureStyle = () => {
@@ -473,7 +493,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     d.innerHTML = /* html */ `
       <header class="rp-head">
         <div class="rp-head-left">
-          <h2 class="rp-title" id="rp-title">Car Radio</h2>
+          <h2 class="rp-title" id="rp-title">Radio</h2>
           <span class="rp-pill rp-drive-pill"></span>
         </div>
         <button class="rp-close" type="button" aria-label="Close radio picker">&times;</button>
@@ -511,7 +531,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     document.body.append(d)
     dialog = d
 
-    const releaseInput = () => { leaveInput?.(); leaveInput = null }
+    const releaseInput = () => { dropPreview(); leaveInput?.(); leaveInput = null }
     d.querySelector<HTMLButtonElement>('.rp-close')!.addEventListener('click', () => close())
     d.addEventListener('click', (e) => { if (e.target === d) close() })
     d.addEventListener('cancel', releaseInput)
@@ -535,6 +555,29 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
 
     visualViewport?.addEventListener('resize', fitViewport)
     fitViewport()
+  }
+
+  /** Unmount the preview iframe, so a preview stops when the picker goes, however it goes (#384). */
+  const dropPreview = () => {
+    previewEmbed = null
+    dialog?.querySelector('.rp-embed-wrap')?.remove()
+  }
+
+  /** Empty a sent field: the one on screen now, which a render may have put in place of the one that sent. */
+  const clearField = (id: string) => {
+    const el = dialog?.querySelector<HTMLInputElement>(`#${id}`)
+    if (el) el.value = ''
+  }
+
+  /** Give the focus back to the field a render replaced, with its caret where it was. */
+  const refocus = (id: string, sel: [number | null, number | null] | null) => {
+    if (!id || !dialog) return
+    const restore = dialog.querySelector<HTMLElement>(`#${id}`)
+    if (!restore || restore === document.activeElement) return
+    restore.focus()
+    if (sel && restore instanceof HTMLInputElement && sel[0] !== null) {
+      try { restore.setSelectionRange(sel[0], sel[1] ?? sel[0]) } catch { /* not a text field */ }
+    }
   }
 
   const makePlaylistRow = (item: PlaylistItem, isActive: boolean, connected: boolean) => {
@@ -624,8 +667,8 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
 
     // Header pill
     const pill = dialog.querySelector<HTMLElement>('.rp-drive-pill')!
-    pill.textContent = st.driving ? 'In Car' : 'Parked'
-    pill.classList.toggle('live', st.driving)
+    pill.textContent = st.driving ? 'In Car' : st.playing ? 'On Air' : 'Ready'
+    pill.classList.toggle('live', st.playing || st.driving)
 
     // Now Playing hero
     const artImg = dialog.querySelector<HTMLImageElement>('.rp-art-img')!
@@ -635,8 +678,9 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     else { artImg.removeAttribute('src'); artImg.hidden = true; artGlyph.hidden = false }
 
     const badge = dialog.querySelector<HTMLElement>('.rp-badge')!
+    const resumeStation = st.station.id === 'off' ? st.lastStation : null
     badge.textContent = !st.active && st.station.id === 'off'
-      ? 'RADIO OFF'
+      ? (resumeStation ? (resumeStation.freq ? `FM ${resumeStation.freq}` : 'LAST STATION') : 'RADIO OFF')
       : st.provider === 'youtube'
         ? 'YOUTUBE MUSIC'
         : st.provider === 'spotify'
@@ -650,15 +694,24 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
 
     const titleEl = dialog.querySelector<HTMLElement>('.rp-track-title')!
     const artistEl = dialog.querySelector<HTMLElement>('.rp-track-artist')!
+    const posStr = !st.playing ? formatPosition(st.positionSec) : ''
     if (st.track) {
       titleEl.textContent = st.track.title
-      artistEl.textContent = st.track.artist
+      artistEl.textContent = posStr ? `${st.track.artist} · ${posStr}` : st.track.artist
     } else if (st.station.id === 'off') {
-      titleEl.textContent = 'Radio Off'
-      artistEl.textContent = st.driving ? 'Pick an FM station or stream YouTube Music' : 'Hop in a car to cruise with music'
+      if (resumeStation) {
+        titleEl.textContent = resumeStation.name
+        artistEl.textContent = posStr
+          ? `Stopped at ${posStr} · press Play to resume`
+          : 'Last station · press Play to resume'
+      } else {
+        titleEl.textContent = 'Radio Off'
+        artistEl.textContent = 'Pick an FM station or stream YouTube Music'
+      }
     } else {
       titleEl.textContent = st.station.name
-      artistEl.textContent = st.station.freq ? `${st.station.freq} FM · Live Procedural` : st.provider
+      const base = st.station.freq ? `${st.station.freq} FM` : st.provider
+      artistEl.textContent = posStr ? `${base} · ${posStr}` : base
     }
 
     const playBtn = dialog.querySelector<HTMLButtonElement>('.rp-play')!
@@ -687,21 +740,43 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     // Body content
     const body = dialog.querySelector<HTMLElement>('.rp-body')!
     const focusedId = document.activeElement instanceof HTMLElement ? document.activeElement.id : ''
+    const focusedSel: [number | null, number | null] | null = document.activeElement instanceof HTMLInputElement && document.activeElement.type === 'text'
+      ? [document.activeElement.selectionStart, document.activeElement.selectionEnd]
+      : null
     body.replaceChildren()
 
     if (selectedProvider === 'fm') {
       const note = document.createElement('p')
       note.className = 'rp-hint'
-      note.textContent = 'Built-in synthesized FM stations — zero audio assets, always available offline and as fallback.'
+      note.textContent = 'Built-in & custom FM stations — always available offline with AI tracks and procedural synth fallback.'
       const list = document.createElement('div')
       list.className = 'rp-list'
-      for (const item of CURATED_PLAYLISTS.fm) {
+      const fmItems: PlaylistItem[] = (st.stations && st.stations.length > 1)
+        ? st.stations
+            .filter((s) => s.id !== 'off')
+            .map((s) => {
+              const curated = CURATED_PLAYLISTS.fm.find((c) => c.id === s.id)
+              return {
+                id: s.id,
+                provider: 'fm' as const,
+                name: s.name,
+                subtitle: s.subtitle ?? curated?.subtitle ?? `${s.freq} FM`,
+                uri: `fm:${s.id}`,
+                accent: s.accent,
+                freq: s.freq,
+                mood: s.mood,
+                trackCount: s.trackCount,
+                curated: true,
+              }
+            })
+        : [...CURATED_PLAYLISTS.fm]
+      for (const item of fmItems) {
         const isOn = st.provider === 'fm' && st.station.id === item.id
         list.append(makePlaylistRow(item, isOn, true))
       }
       // Radio Off row
       const offRow = makePlaylistRow(
-        { id: 'off', provider: 'fm', name: 'Radio Off', subtitle: 'Silence car radio (press N anytime to tune)', uri: 'fm:off', accent: '#9aa5b1', mood: null },
+        { id: 'off', provider: 'fm', name: 'Radio Off', subtitle: 'Silence radio (press N anytime to tune)', uri: 'fm:off', accent: '#9aa5b1', mood: null },
         st.provider === 'fm' && st.station.id === 'off',
         true,
       )
@@ -785,6 +860,8 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
         nameIn.id = 'rp-yt-name'
         nameIn.type = 'text'
         nameIn.placeholder = 'Optional playlist name (e.g. Late Night Drive)'
+        keepDraft(urlIn, 'yt-playlist')
+        keepDraft(nameIn, 'yt-name')
 
         const playAndSave = () => {
           const parsed = parseYouTubeSource(urlIn.value)
@@ -796,12 +873,16 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
           }
           customUrlStatus = ''
           customUrlBad = false
+          // Saving notifies at once and re-renders: let go of the drafts first, so the sent link does not come back.
+          const typed = { url: urlIn.value, name: nameIn.value }
+          drafts.delete('yt-playlist')
+          drafts.delete('yt-name')
           const item = typeof ytProv.addSavedPlaylist === 'function'
-            ? ytProv.addSavedPlaylist(urlIn.value, nameIn.value)
+            ? ytProv.addSavedPlaylist(typed.url, typed.name)
             : {
                 id: `yt-custom-${parsed.id}`,
                 provider: 'youtube' as const,
-                name: nameIn.value.trim() || 'YouTube Playlist',
+                name: typed.name.trim() || 'YouTube Playlist',
                 subtitle: parsed.kind === 'playlist' ? 'YouTube Music Playlist' : 'YouTube Stream',
                 uri: parsed.uri,
                 artwork: parsed.artwork,
@@ -809,9 +890,12 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
                 curated: false,
               }
           if (item) {
-            urlIn.value = ''
-            nameIn.value = ''
+            clearField('rp-yt-playlist')
+            clearField('rp-yt-name')
             void radio.selectPlaylist(item, { playSfx: true, showUi: true })
+          } else {
+            drafts.set('yt-playlist', typed.url)
+            drafts.set('yt-name', typed.name)
           }
         }
         goBtn.addEventListener('click', playAndSave)
@@ -855,10 +939,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
         }
       }
 
-      if (focusedId) {
-        const restore = dialog.querySelector<HTMLElement>(`#${focusedId}`)
-        if (restore && restore !== document.activeElement) restore.focus()
-      }
+      refocus(focusedId, focusedSel)
       return
     }
 
@@ -1037,6 +1118,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
         urlIn.id = 'rp-custom-playlist'
         urlIn.type = 'text'
         urlIn.placeholder = selectedProvider === 'spotify' ? 'Paste Spotify playlist link or URI…' : 'Paste Apple Music playlist link or ID…'
+        keepDraft(urlIn, `custom-${selectedProvider}`)
         const goBtn = document.createElement('button')
         goBtn.type = 'button'
         goBtn.className = 'rp-btn primary'
@@ -1051,6 +1133,8 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
           }
           customUrlStatus = ''
           customUrlBad = false
+          drafts.delete(`custom-${selectedProvider}`)
+          clearField('rp-custom-playlist')
           void radio.selectPlaylist({
             id: `custom-${parsed}`,
             provider: selectedProvider,
@@ -1087,10 +1171,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
       }
     }
 
-    if (focusedId) {
-      const restore = dialog.querySelector<HTMLElement>(`#${focusedId}`)
-      if (restore && restore !== document.activeElement) restore.focus()
-    }
+    refocus(focusedId, focusedSel)
   }
 
   const open = (tab?: ProviderId) => {
@@ -1110,7 +1191,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
 
   const close = () => {
     if (!dialog?.open) return
-    previewEmbed = null
+    dropPreview()
     leaveInput?.()
     leaveInput = null
     dialog.close()

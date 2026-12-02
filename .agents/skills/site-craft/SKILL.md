@@ -1,6 +1,6 @@
 ---
 name: site-craft
-description: Rules for designing and building the site's look, motion and feel: typography, reading column, colour, light and dark, motion curves and durations, press feedback, juice for the playful parts, and how the 2D page and the later 3D world relate. Use for any change to site/static/site.css, the Voxelmorphism kit's parts on the site, page templates, or anything that moves, makes sound or reacts to touch.
+description: "Rules for designing and building the site's look, motion and feel: typography, reading column, colour, light and dark, motion curves and durations, press feedback, juice for the playful parts, and how the 2D page and the later 3D world relate. Use for any change to site/static/site.css, the Voxelmorphism kit's parts on the site, page templates, or anything that moves, makes sound or reacts to touch."
 ---
 
 # Site craft

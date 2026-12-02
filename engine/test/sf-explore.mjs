@@ -6,8 +6,9 @@
 //
 // It fails unless:
 //   - the park is shown within 8 MB over the wire on a cold cache (25 Mbit/s, 40 ms), and the way in is none of it;
-//   - the first view has no Explore key, and the EXPLORE board is in it at 1280 x 720 and on an upright phone, under
-//     nothing, over no other board, and read from the picture's own pixels (brighter where a letter's lamp is);
+//   - the first view has no Explore key, and the PLAY sign (the board `explore`, #429) is in it at 1280 x 720 and on an
+//     upright phone, under nothing, over no other board, 200 px tall or more on a desk, and read from the picture's own
+//     pixels (an eighth of its box lit neon or more);
 //   - the board reads and is easy to hit from the park, wide and on a phone (its face's size, and how far round it a
 //     pointer is on it);
 //   - nothing done by chance enters: keys (none means what it means in the realm), a drag, a click on the picture
@@ -87,14 +88,14 @@ const open = async (options, { hosted = false, slow = false, early = false, quer
   return { context, page, realm, lift, from, shown }
 }
 const at = (realm) => realm.evaluate(() => { const w = globalThis.engine.boards.where('explore'); return w && { x: w.x, y: w.y, wide: w.wide, high: w.high, tall: w.tall } })
-/** What of the first view is wholly in the picture (4 px in from its edges): BLOG, the three logos, EXPLORE, the banner's cloth and the Pyramid from 120 m up to its spire's tip, 30 m across (sf-towers.mjs); and whether BLOG is clear of the credits' key. */
+/** What of the first view is wholly in the picture (4 px in from its edges): BLOG, the four logos, EXPLORE, the banner's cloth and the Pyramid from 120 m up to its spire's tip, 30 m across (sf-towers.mjs); and whether BLOG is clear of the credits' key. */
 const framed = async (realm) => realm.evaluate(({ towers }) => {
   const b = globalThis.engine.boards, p = b.plane?.box, key = document.querySelector('#first .credits')?.getBoundingClientRect(), t = towers.landmarks
   const box = (id) => { const w = b.where(id); return w && { x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 } }
   const whole = (r) => !!r && r.x0 >= 4 && r.y0 >= 4 && r.x1 <= innerWidth - 4 && r.y1 <= innerHeight - 4
   // (TOWERS' box is the middle 10 m of its body, for its windows' light; the body is about 30 m across 120 m up.)
   const pyramid = t.pyramid && t["pyramid's spire"] && { x0: t.pyramid.x0 - (t.pyramid.x1 - t.pyramid.x0), y0: t["pyramid's spire"].y0, x1: t.pyramid.x1 + (t.pyramid.x1 - t.pyramid.x0), y1: t.pyramid.y1 }
-  const all = { blog: box('blog'), x: box('x'), linkedin: box('linkedin'), twitch: box('twitch'), explore: box('explore'), banner: p && { x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1 }, pyramid }
+  const all = { blog: box('blog'), x: box('x'), linkedin: box('linkedin'), twitch: box('twitch'), github: box('github'), explore: box('explore'), banner: p && { x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1 }, pyramid }
   const out = Object.entries(all).filter(([, r]) => !whole(r)).map(([id, r]) => (r ? `${id} at ${Math.round(r.x0)},${Math.round(r.y0)} to ${Math.round(r.x1)},${Math.round(r.y1)}` : `${id} not seen`))
   const blog = all.blog, under = !!blog && !!key && blog.x0 < key.right && blog.x1 > key.left && blog.y0 < key.bottom && blog.y1 > key.top
   return { out, under }
@@ -102,15 +103,22 @@ const framed = async (realm) => realm.evaluate(({ towers }) => {
 const state = (realm) => realm.evaluate(() => globalThis.engine.explore.state)
 const eye = (realm) => realm.evaluate(() => { const e = globalThis.engine, p = e.pose; return { at: [p.x, p.y, p.z], yaw: p.yaw, pitch: p.pitch, fov: e.fov, engaged: e.first.engaged, locked: e.input.locked, top: e.input.top } })
 const same = (a, b) => Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1], a.at[2] - b.at[2]) < 0.01 && Math.abs(a.yaw - b.yaw) < 1e-4 && Math.abs(a.pitch - b.pitch) < 1e-4 && Math.abs(a.fov - b.fov) < 1e-3
-/** How much brighter the picture is where the board's letters are lamp than where they are panel (0 to 255), from a screenshot of the page. */
+/**
+ * How much of the PLAY sign's box on the picture is lit neon, from a screenshot of the page (0 to 1): pixels bright and
+ * of one strong colour (its cyan tubes, its red or warm letters, its gold bulbs), which nothing else in the park is.
+ */
 const read = async (page, realm) => {
-  const marks = await realm.evaluate(() => globalThis.engine.boards.marks('explore')), w = await at(realm)
-  const clip = { x: Math.max(0, Math.floor(w.x - w.wide / 2 - 4)), y: Math.max(0, Math.floor(w.y - w.high / 2 - 4)), width: Math.ceil(w.wide + 8), height: Math.ceil(w.high + 8) }
-  const png = await page.screenshot({ clip }), scale = (await page.evaluate(() => devicePixelRatio)) || 1
-  const picture = await page.evaluate(async ({ data, wide, high }) => { const image = await createImageBitmap(await (await fetch(data)).blob()), c = new OffscreenCanvas(image.width, image.height), g = c.getContext('2d'); g.drawImage(image, 0, 0); return { w: image.width, data: [...g.getImageData(0, 0, image.width, image.height).data], wide, high } }, { data: `data:image/png;base64,${png.toString('base64')}`, wide: clip.width, high: clip.height })
-  const lum = (m) => { const x = Math.floor((m.x - clip.x) * scale), y = Math.floor((m.y - clip.y) * scale), i = (y * picture.w + x) * 4; return i >= 0 && i + 2 < picture.data.length ? 0.2126 * picture.data[i] + 0.7152 * picture.data[i + 1] + 0.0722 * picture.data[i + 2] : null }
-  const mean = (list) => { const v = list.map(lum).filter((n) => n !== null); return v.reduce((a, b) => a + b, 0) / Math.max(1, v.length) }
-  return { lamp: round(mean(marks.filter((m) => m.lit))), panel: round(mean(marks.filter((m) => !m.lit))), marks: marks.length }
+  const w = await at(realm)
+  const clip = { x: Math.max(0, Math.floor(w.x - w.wide / 2)), y: Math.max(0, Math.floor(w.y - w.high / 2)), width: Math.ceil(w.wide), height: Math.ceil(w.high) }
+  const png = await page.screenshot({ clip })
+  const neon = await page.evaluate(async ({ data }) => {
+    const image = await createImageBitmap(await (await fetch(data)).blob()), c = new OffscreenCanvas(image.width, image.height), g = c.getContext('2d'); g.drawImage(image, 0, 0)
+    const d = g.getImageData(0, 0, image.width, image.height).data
+    let n = 0
+    for (let i = 0; i < d.length; i += 4) { const hi = Math.max(d[i], d[i + 1], d[i + 2]), lo = Math.min(d[i], d[i + 1], d[i + 2]); if (hi > 150 && (hi - lo) / hi > 0.45) n++ }
+    return n / (d.length / 4)
+  }, { data: `data:image/png;base64,${png.toString('base64')}` })
+  return { neon: round(neon, 3), marks: 0 }
 }
 /** How far round the board's middle a pointer is on it, as the page's own hand says (boards.ts: the picture's cursor over a board): px across and down. */
 const target = async (page, realm) => {
@@ -124,18 +132,21 @@ const target = async (page, realm) => {
 }
 /**
  * In the page, once the visitor is in: what the settled picture shows. How far off face-on the board is seen (the look
- * against its face's normal, degrees); how much of it is in the picture (percent of `all` its letters' squares, as many
- * as the park sees) and how much of that is clear of the controls; whether the body is in it whole, from its feet to the
+ * against its face's normal, degrees); how much of it is in the picture (percent of a grid of points over its box) and
+ * how much of that is clear of the controls; whether the body is in it whole, from its feet to the
  * top of its head, and clear of them; and whether a drop is in it: among rays across the picture's lower half,
  * one that meets something 20 m or more under the feet, or nothing at all (the near world is behind it) going down.
  */
-const beside_ = async (all) => {
-  const e = globalThis.engine, m = e.boards.marks('explore'), f = e.me.feet, v = e.view(), l = e.boards.letters('explore'), a = innerWidth / innerHeight
+const beside_ = async () => {
+  const e = globalThis.engine, f = e.me.feet, v = e.view(), a = innerWidth / innerHeight
+  // (The sign's face as points: a grid over its box on the picture, as the PLAY sign has no squares of lamp, boards.ts `neon`.)
+  const r = e.boards.records.find((b) => b.id === 'explore'), t = ((r.turn ?? 0) * Math.PI) / 180, w = e.boards.where('explore')
+  const m = w ? Array.from({ length: 45 }, (_, i) => ({ x: w.x + ((i % 5) / 4 - 0.5) * w.wide * 0.9, y: w.y + (Math.floor(i / 5) / 8 - 0.5) * w.high * 0.9 })) : [], all = 45
   const proj = (p) => { const d = [p[0] - v.eye[0], p[1] - v.eye[1], p[2] - v.eye[2]], z = d[0] * v.forward[0] + d[1] * v.forward[1] + d[2] * v.forward[2]; if (z < 1) return null; return [innerWidth / 2 * (1 + (d[0] * v.right[0] + d[1] * v.right[1] + d[2] * v.right[2]) / (z * v.tanHalf * a)), innerHeight / 2 * (1 - (d[0] * v.up[0] + d[1] * v.up[1] + d[2] * v.up[2]) / (z * v.tanHalf))] }
   const laid = [...document.querySelectorAll('#realm > *, #realm .act > *, #first .corner > button')].filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })).map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0 && r.width < innerWidth * 0.95)
   const inside = (p) => !!p && p[0] > 0 && p[0] < innerWidth && p[1] > 0 && p[1] < innerHeight, clear = (p) => !laid.some((r) => p[0] > r.left && p[0] < r.right && p[1] > r.top && p[1] < r.bottom)
   const shown = m.filter((p) => inside([p.x, p.y])), body = [0, 4, 9, 14, 18].map((up) => proj([f.at[0], f.at[1] + up, f.at[2]]))
-  const n = l.normal, level = Math.hypot(v.forward[0], v.forward[2]), off = (Math.acos(Math.max(-1, Math.min(1, -(v.forward[0] * n[0] + v.forward[2] * n[2]) / level))) * 180) / Math.PI
+  const n = [Math.sin(t), 0, -Math.cos(t)], level = Math.hypot(v.forward[0], v.forward[2]), off = (Math.acos(Math.max(-1, Math.min(1, -(v.forward[0] * n[0] + v.forward[2] * n[2]) / level))) * 180) / Math.PI
   let drop = false
   for (let i = -3; i <= 3 && !drop; i++) for (let j = -2; j <= 0.01 && !drop; j += 0.5) {
     const x = (i / 3.5) * v.tanHalf * a, y = (j / 2) * v.tanHalf, d = [0, 1, 2].map((k) => v.forward[k] + v.right[k] * x + v.up[k] * y), len = Math.hypot(...d), dir = d.map((c) => c / len)
@@ -180,7 +191,7 @@ const thereAndBack = async (options, phone) => {
   /** What of the first view a pointer opens: over each board that leads somewhere, and EXPLORE, the picture's cursor is a hand. */
   const clickable = async () => {
     const out = []
-    for (const id of ['blog', 'x', 'linkedin', 'twitch', 'explore']) { const w = await realm.evaluate((id) => globalThis.engine.boards.where(id), id); if (!w) { out.push(`${id} unseen`); continue } await page.mouse.move(w.x, w.y); await page.waitForTimeout(60); if (!(await realm.evaluate(() => document.querySelector('canvas').style.cursor === 'pointer'))) out.push(id) }
+    for (const id of ['blog', 'x', 'linkedin', 'twitch', 'github', 'explore']) { const w = await realm.evaluate((id) => globalThis.engine.boards.where(id), id); if (!w) { out.push(`${id} unseen`); continue } await page.mouse.move(w.x, w.y); await page.waitForTimeout(60); if (!(await realm.evaluate(() => document.querySelector('canvas').style.cursor === 'pointer'))) out.push(id) }
     await page.mouse.move(5, 5)
     return out
   }
@@ -239,7 +250,7 @@ const thereAndBack = async (options, phone) => {
     check(back.first && !back.engaged && back.state === 'idle' && !back.controls.length && back.fold && back.landing && !back.on && back.called && back.cue === null && !back.cues, `the first view again: the controls hidden${back.controls.length ? ` (but ${back.controls.join(', ')})` : ''}, no cue left (${back.cue ?? 'none offered'}, ${back.cues} seen), the settings key there, the first view's mode live: ${back.landing}, no body, the board idle (${back.state}), the banner kept in the picture: ${back.called}`)
     check(words.filter((t) => t === 'engaged').length === 1 && words.filter((t) => t === 'back').length === 1 && words.lastIndexOf('back') > words.lastIndexOf('engaged'), `the host is told \`engaged\` then \`back\` (${words.join(', ')})`)
     const shut = await clickable()
-    check(!shut.length, `the boards a pointer opens are open again: BLOG, X, LinkedIn, Twitch, EXPLORE${shut.length ? ` (not ${shut.join(', ')})` : ''}`)
+    check(!shut.length, `the boards a pointer opens are open again: BLOG, X, LinkedIn, Twitch, GitHub, EXPLORE${shut.length ? ` (not ${shut.join(', ')})` : ''}`)
     const again1 = await settledShot('back-after', before.phase)
     const apart = await differ(before.png, again1.png)
     results[`back-${size}`] = { flight: { frames: out.between, seconds: round(out.took, 2), farM: Math.round(out.far) }, picture: apart }
@@ -312,28 +323,24 @@ try {
   check(parkCode === 0, 'the way in (page/explore.js) is fetched after the park is shown, not before')
   const view = await realm.evaluate(() => {
     const b = globalThis.engine.boards, box = (id) => { const w = b.where(id); return w && { x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 } }
-    const meet = (p, q) => p.x0 < q.x1 && p.x1 > q.x0 && p.y0 < q.y1 && p.y1 > q.y0, mine = box('explore')
+    const meet = (p, q) => p.x0 < q.x1 && p.x1 > q.x0 && p.y0 < q.y1 && p.y1 > q.y0, mine = box('explore'), parts = b.where('explore')?.parts ?? (mine ? [mine] : [])
     const laid = [...document.querySelectorAll('#first .corner > button, #realm .fold, #realm .sky, #realm .tools, #hud')].filter((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })).map((el) => { const r = el.getBoundingClientRect(); return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } })
-    return { key: !!document.querySelector('#first .explore'), mine, inside: mine && mine.x0 > 0 && mine.y0 > 0 && mine.x1 < innerWidth && mine.y1 < innerHeight, over: b.records.filter((r) => r.id !== 'explore').filter((r) => { const o = box(r.id); return o && meet(mine, o) }).map((r) => r.id), under: laid.filter((l) => meet(mine, l)).length, faced: b.faced('explore'), blogFaced: b.faced('blog'), button: document.querySelector('nav [data-board="explore"]')?.tagName, record: b.records.find((r) => r.id === 'explore'), tall: b.where('explore').tall, wide: b.where('explore').wide, blog: b.where('blog').tall, state: globalThis.engine.explore.state, engaged: globalThis.engine.first.engaged }
+    return { key: !!document.querySelector('#first .explore'), mine, inside: mine && mine.x0 > 0 && mine.y0 > 0 && mine.x1 < innerWidth && mine.y1 < innerHeight, over: b.records.filter((r) => r.id !== 'explore').filter((r) => { const o = box(r.id); return o && parts.some((p) => meet(p, o)) }).map((r) => r.id), under: laid.filter((l) => parts.some((p) => meet(p, l))).length, faced: b.faced('explore'), blogFaced: b.faced('blog'), button: document.querySelector('nav [data-board="explore"]')?.tagName, record: b.records.find((r) => r.id === 'explore'), tall: b.where('explore').tall, wide: b.where('explore').wide, blog: b.where('blog').tall, state: globalThis.engine.explore.state, engaged: globalThis.engine.first.engaged }
   })
   // (The picture's own scale held where a quiet machine has it: the GPU is shared with other checks, and at a third of the pixels no sign of 56 px is read.)
   await realm.evaluate(() => { globalThis.engine.scale = 0.75 })
   await page.waitForTimeout(1500)
   await page.screenshot({ path: join(shots, 'first-1280x720.png') })
   check(!view.key && view.state === 'idle' && !view.engaged, 'the first view has no Explore key, and nobody is in the realm yet')
-  check(view.record?.type === 'lettering' && view.record.does === 'explore' && view.button === 'BUTTON', `EXPLORE is a lettering board of the file that does "explore", and a button in the page for a keyboard (${view.button})`)
+  check(view.record?.type === 'neon' && view.record.does === 'explore' && view.button === 'BUTTON', `the PLAY sign is a neon board of the file that does "explore", and a button in the page for a keyboard (${view.button})`)
   check(view.inside && view.over.length === 0 && view.under === 0, `the board is in the picture at 1280 x 720, over no other board and under nothing${view.over.length ? ` (over ${view.over})` : ''}`)
-  check(view.faced && !view.blogFaced, 'from the park EXPLORE is shown as its face and BLOG as its cells, as it always was')
+  check(view.faced && !view.blogFaced, 'from the park the PLAY sign is shown as its face and BLOG as its cells, as it always was')
   const hit = await target(page, realm)
   results.board = { wide: { face: [round(view.wide), round(view.tall)], target: hit } }
-  check(view.tall >= 16 && view.wide >= 56 && hit.wide >= 70 && hit.high >= 40, `its face is ${round(view.wide)} px wide and ${round(view.tall)} tall (56 and 16 or more), and a click is on it ${hit.wide} x ${hit.high} px round its middle`)
+  // (#429: the EXPLORE board it replaced was 67 px wide and 22 tall from here; the owner could not find the way in.)
+  check(view.tall >= 200 && view.wide >= 56 && hit.wide >= 70 && hit.high >= 40, `its face is ${round(view.wide)} px wide and ${round(view.tall)} tall (56 and 200 or more), and a click is on it ${hit.wide} x ${hit.high} px round its middle`)
   const idle = await read(page, realm)
-  /** How many squares the board's letters have, all of them in front of the eye from the park. */
-  const squares = idle.marks
-  // (How far apart lamp and panel are asked to be goes by how big a square of its letters is on the picture: under
-  // 2 px the one pixel read at a square's middle has its neighbours' light in it, as sf-boards.mjs asks of lettering.)
-  const square = await realm.evaluate(() => { const b = globalThis.engine.boards, w = b.where('explore'), l = b.letters('explore'); return (w.tall / l.high) * l.px }), apart = square >= 2 ? 60 : 45
-  check(idle.marks >= 100 && idle.lamp - idle.panel > apart, `read from the picture: where its letters are lamp the picture is ${idle.lamp}, where panel ${idle.panel} (${apart} or more apart, a square ${round(square, 2)} px; ${idle.marks} squares)`)
+  check(idle.neon >= 0.12, `read from the picture: ${round(idle.neon * 100)}% of its box is lit neon (12% or more)`)
   const began = await eye(realm), told = () => page.evaluate(() => window.told.map((m) => m.type))
   check((await told()).includes('ready') && (await page.evaluate(() => window.told.find((m) => m.type === 'ready').boards.some((b) => b.id === 'explore'))), 'the host is told `ready` with the board')
 
@@ -386,8 +393,8 @@ try {
   const lit = await read(page, realm), leaned = await eye(realm)
   check(armed.state === 'armed' && !armed.engaged && !(await told()).includes('engaged'), 'one click does not enter: the board is asked, nobody is in the realm, the host is told nothing')
   check(armed.on && /Click again to explore/.test(armed.hint) && /Esc to stay/.test(armed.hint) && armed.under > 0 && armed.under < 30 && armed.across < 40, `a line under the board says how to go on: "${armed.hint}" (${round(armed.under)} px under it)`)
-  // (Its lamp brighter by 25 of 255 or more, and further from its panel than before: a face 56 px wide lets a lit letter's light a little into the panel beside it.)
-  check(lit.lamp - idle.lamp > (square >= 2 ? 25 : 18) && lit.lamp - lit.panel > idle.lamp - idle.panel + 10, `its letters light: the picture there is ${lit.lamp} from ${idle.lamp}, its panels ${lit.panel} from ${idle.panel}`)
+  // (Asked, every letter of it burns: as much of it lit neon as before or more.)
+  check(lit.neon >= idle.neon - 0.02, `its letters light: ${round(lit.neon * 100)}% of its box lit neon, from ${round(idle.neon * 100)}%`)
   const turned = Math.hypot(leaned.yaw - began.yaw, leaned.pitch - began.pitch) * 180 / Math.PI
   check(turned > 0.02 && turned < 1.5 && leaned.fov < began.fov && leaned.fov > began.fov * 0.94, `the eye leans to it a little: ${round(turned, 2)} degrees, the lens ${round(began.fov, 2)} to ${round(leaned.fov, 2)}`)
   await page.keyboard.press('Escape')
@@ -396,7 +403,7 @@ try {
   await page.waitForTimeout(1600)
   check(escaped.state === 'idle' && !escaped.on && same(await eye(realm), began), 'Esc puts it back: no line, and the eye where it was')
   const back1 = await read(page, realm)
-  check(Math.abs(back1.lamp - idle.lamp) < 12, `and its letters as they were (${back1.lamp} against ${idle.lamp})`)
+  check(back1.neon >= 0.12, `and it burns as it did (${round(back1.neon * 100)}% of its box lit neon)`)
   // A double click is one ask, and so is Enter held until it repeats: the line has to have been there to read.
   w = await at(realm)
   await page.mouse.click(w.x, w.y); await page.waitForTimeout(110); await page.mouse.click(w.x, w.y)
@@ -469,7 +476,7 @@ try {
     return { engaged: e.first.engaged, first: document.documentElement.classList.contains('first'), on: e.me.on, view: e.me.view, back: e.me.back, off: f && Math.hypot(f.at[0] - s.x, f.at[2] - s.z), high: f && f.at[1] - e.feet(Math.round(f.at[0]), Math.round(f.at[2])), yaw: Math.abs(e.pose.yaw - s.yaw), fov: e.fov, card: vis(card), keys: [...(card?.querySelectorAll('kbd') ?? [])].map((k) => k.textContent.trim()), words: card?.textContent, right: r && innerWidth - r.right, top: r?.top, sky: vis(sky), fold: fold && [fold.right, fold.bottom], tools: vis(document.querySelector('#realm .tools')), faced: e.boards.faced('explore'), mode: e.input.top, cue: [...document.querySelectorAll('#realm .cue.on')].filter(vis).map((c) => `${c.querySelector('kbd')?.textContent.trim()} ${c.querySelector('.words')?.textContent.trim()}`) }
   })
   await page.screenshot({ path: join(shots, 'third-1280x720.png') })
-  const beside = await realm.evaluate(beside_, squares)
+  const beside = await realm.evaluate(beside_)
   check(beside.off <= 50 && beside.board >= 60 && beside.body && beside.drop, `settled, the board's face is read beside the body: seen ${beside.off} degrees off face-on (50 at most), ${beside.board}% of its letters in the picture (60 or more; ${beside.clear}% clear of the controls), the body whole and clear of them: ${beside.body}, a drop in the picture: ${beside.drop}`)
   check(inside.engaged && !inside.first && (await told()).filter((t) => t === 'engaged').length === 1, 'the visitor is in: the controls are shown, and the host is told `engaged` once')
   check(inside.on && inside.view === 'behind' && inside.back > 20 && inside.off < 15 && Math.abs(inside.high) < 4 && inside.yaw < 0.01, `the eye is behind their own body, which stands where the record says (${round(inside.off / 10, 2)} m off, the eye ${round(inside.back / 10, 1)} m back)`)
@@ -717,11 +724,10 @@ try {
   console.log('\nthe settled picture with ?hud=wheel')
   {
     const { context, page, realm } = await open(PHONE, { query: '&hud=wheel' })
-    const all = (await realm.evaluate(() => globalThis.engine.boards.marks('explore'))).length
     await realm.evaluate(() => globalThis.engine.explore.go())
     await until(realm, () => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, 60_000)
     await page.waitForTimeout(2500)
-    const w = await realm.evaluate(beside_, all)
+    const w = await realm.evaluate(beside_)
     await page.screenshot({ path: join(shots, 'third-390x844-wheel.png') })
     check(w.off <= 50 && w.clear >= 60 && w.body && w.drop, `with ?hud=wheel on a phone, settled: the board ${w.off} degrees off face-on, ${w.board}% of its letters in the picture and ${w.clear}% clear of the controls (60 or more), the body whole and clear of them: ${w.body}, a drop in the picture: ${w.drop}`)
     await context.close()
@@ -741,7 +747,7 @@ try {
     // (A thumb wants 44 px each way: Apple's least for a touch target. The owner's 47 degree lens on an upright phone draws
     // the face 40 px by 13 (Nov 22); that it reads is the picture's to say, just below.)
     check(v.inside && v.clear && v.tall >= 12 && v.wide >= 36 && hitP.wide >= 44 && hitP.high >= 44, `the board is in the phone's picture, ${round(v.wide)} px wide and ${round(v.tall)} tall, clear of BLOG; a tap is on it ${hitP.wide} x ${hitP.high} px round its middle (44 each way or more)`)
-    check(v.faced && !v.blogFaced && idleP.lamp - idleP.panel > 60, `shown as its face there (BLOG as its cells, as it always was), and read from the picture: lamp ${idleP.lamp}, panel ${idleP.panel}`)
+    check(v.faced && !v.blogFaced && idleP.neon >= 0.12, `shown as its face there (BLOG as its cells, as it always was), and read from the picture: ${round(idleP.neon * 100)}% of its box lit neon`)
     // Without the far model covering 555 California (still loading, failed, or ?farreach=0), the coarse marched voxels
     // of EXPLORE itself (64 cells on a phone) must not occlude its far face (screens.ts `push`).
     {
@@ -749,11 +755,11 @@ try {
       await nf.page.waitForTimeout(1500)
       const nfFaced = await nf.realm.evaluate(() => globalThis.engine.boards.faced('explore'))
       const nfRead = await read(nf.page, nf.realm)
-      check(nfFaced && nfRead.lamp - nfRead.panel > 60, `with coarse voxels (?farreach=0) on a phone, EXPLORE's far face still clears its own voxels and reads: lamp ${nfRead.lamp}, panel ${nfRead.panel}`)
+      check(nfFaced && nfRead.neon >= 0.12, `with coarse voxels (?farreach=0) on a phone, the PLAY sign still reads: ${round(nfRead.neon * 100)}% of its box lit neon`)
       await nf.context.close()
     }
     // The whole first view on the phone, as it was asked for (#450: aa429ad8's cut BLOG at the left, and Twitch and the
-    // Pyramid were out of it): BLOG, the three logos, EXPLORE, the banner and the Pyramid in the picture, and still when a tap leans
+    // Pyramid were out of it): BLOG, the four logos, EXPLORE, the banner and the Pyramid in the picture, and still when a tap leans
     // the eye to the board. (The banner's plane is kept in the picture on its round: waited for, a few seconds at most.)
     await until(realm, () => { const p = globalThis.engine.boards.plane?.box; return !!p && p.x0 >= 4 && p.x1 <= innerWidth - 4 }, 20_000)
     const restP = await framed(realm)
@@ -762,14 +768,13 @@ try {
     const once = await realm.evaluate(() => ({ state: globalThis.engine.explore.state, hint: document.querySelector('#explore-hint').textContent, engaged: globalThis.engine.first.engaged }))
     const leanP = await framed(realm)
     await page.screenshot({ path: join(shots, 'armed-390x844.png') })
-    check(!restP.out.length && !leanP.out.length && !restP.under && !leanP.under, `the phone's first view holds BLOG, X, LinkedIn, Twitch, EXPLORE, the banner and the Pyramid whole${restP.out.length ? `; out of it: ${restP.out.join(', ')}` : ''}${leanP.out.length ? `; leaning to the board, out of it: ${leanP.out.join(', ')}` : ', and so it does leaning to the board'}${restP.under || leanP.under ? '; BLOG is under the credits key' : ''}`)
+    check(!restP.out.length && !leanP.out.length && !restP.under && !leanP.under, `the phone's first view holds BLOG, X, LinkedIn, Twitch, GitHub, EXPLORE, the banner and the Pyramid whole${restP.out.length ? `; out of it: ${restP.out.join(', ')}` : ''}${leanP.out.length ? `; leaning to the board, out of it: ${leanP.out.join(', ')}` : ', and so it does leaning to the board'}${restP.under || leanP.under ? '; BLOG is under the credits key' : ''}`)
     w = await at(realm)
     await page.touchscreen.tap(w.x, w.y)
     const in2 = await until(realm, () => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, 60_000)
     await page.waitForTimeout(3000)
     await page.screenshot({ path: join(shots, 'third-390x844.png') })
-    // (Of the phone's own squares: a phone's board is set in the compact set, and has fewer of them.)
-    const besideP = await realm.evaluate(beside_, idleP.marks)
+    const besideP = await realm.evaluate(beside_)
     check(besideP.off <= 50 && besideP.board >= 60 && besideP.body && besideP.drop, `on the phone too, settled: the board seen ${besideP.off} degrees off face-on, ${besideP.board}% of its letters in the picture (${besideP.clear}% clear of the controls), the body whole and clear of them: ${besideP.body}, a drop in the picture: ${besideP.drop}`)
     const thumbs = await realm.evaluate(() => { const vis = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }), t = (s) => document.querySelector(s)?.textContent.trim(); return { walks: vis(document.querySelector('#realm .walks')) && t('#realm .walks'), up: vis(document.querySelector('#realm .act .up')) && t('#realm .act .up'), cue: [...document.querySelectorAll('#realm .cue.on')].filter(vis).map((c) => c.querySelector('kbd')?.textContent.trim()), fov: globalThis.engine.fov } })
     check(once.state === 'armed' && !once.engaged && /Tap again to explore/.test(once.hint) && in2, `one tap asks ("${once.hint}"), a second enters`)

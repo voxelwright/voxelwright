@@ -15,16 +15,22 @@
 // shadows (`SUNLIT`), wind gusts, blast/cleave shockwave flattening rings, player push, burnt-to-ash
 // glowing ember tips, and backlit sun translucency.
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { GLOBALS, MAX_LEVELS, SUNLIT, type Marcher, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type View } from './march.ts'
 
 export const PATCH_TEXELS = 128
 export const CELLS_PER_TEXEL = 5 // 0.5 m per texel
 export const PATCH_CELLS = PATCH_TEXELS * CELLS_PER_TEXEL // 640 cells = 64 m
 export const TILE_CELLS = 512 // 51.2 m toroidal blade tile (strictly inside 64 m terrain patch)
+/**
+ * How tall a blade grows (cells, 10 cm): `base` times its own seed's share (0.52 to 1.55) times the meadow's noise
+ * (0.75 to 1.35), so never over `BLADE_TALLEST`. Shin high at most: #255 found blades of 26 to 80 cm standing
+ * taller than the people in a meadow, seen from behind and below them. A flower's stem is at most `FLOWER_TALLEST`.
+ */
+export const BLADE_BASE = 2.1, BLADE_TALLEST = BLADE_BASE * 1.55 * 1.35
+export const FLOWER_TALLEST = 4.6 * 0.75 * 1.25
 export const GRASS_COUNT = 24000
 export const FLOWER_COUNT = 3000
 const GRASS_SEGS = 3
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 16
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -292,12 +298,12 @@ struct BladeOut {
   let ember = tap.mask.b;
   let flattened = tap.mask.a;
 
-  // Ragged circular fade toward tile edge so grass thins organically without a hard square edge.
-  let gKeep = 1.0 - smoothstep(175.0, 248.0, gDist + (seed.z - 0.5) * 48.0);
+  // Ragged circular fade toward tile edge and near camera feet so grass stays clear of the bottom frame edge.
+  let gKeep = smoothstep(14.0, 32.0, gDist) * (1.0 - smoothstep(175.0, 248.0, gDist + (seed.z - 0.5) * 48.0));
   let grow = smoothstep(0.18, 0.55, grassMask) * (1.0 - 0.78 * burnt) * (1.0 - 0.55 * flattened);
   let hNoise = 0.75 + 0.6 * gNoise2(wmXZ * 0.06 + vec2f(9.0));
-  // 2.6..6.2 cells (26..62 cm) lush blades.
-  let gH = 3.8 * (0.52 + 0.78 * seed.w * seed.w + 0.25 * seed.z) * grow * gKeep * hNoise;
+  // Ankle to shin high blades (BLADE_TALLEST at most).
+  let gH = ${BLADE_BASE.toFixed(2)} * (0.52 + 0.78 * seed.w * seed.w + 0.25 * seed.z) * grow * gKeep * hNoise;
 
   var out: BladeOut;
   if (gH < 0.08) {
@@ -391,7 +397,7 @@ struct StemOut {
   let wmXZ = gW * 0.1 + u.patchInfo.zw * 0.5;
 
   let tap = samplePatch(gW);
-  let gKeep = 1.0 - smoothstep(160.0, 235.0, gDist + (seed.z - 0.5) * 40.0);
+  let gKeep = smoothstep(14.0, 32.0, gDist) * (1.0 - smoothstep(160.0, 235.0, gDist + (seed.z - 0.5) * 40.0));
   let driftMask = smoothstep(0.32, 0.72, gNoise2(wmXZ * 0.08 + vec2f(53.0)));
   let fThere = step(seed.w, driftMask * 0.85) * tap.mask.r * tap.inside * gKeep
              * (1.0 - smoothstep(0.1, 0.45, tap.mask.g + tap.mask.b)) * (1.0 - 0.75 * tap.mask.a);
@@ -405,7 +411,7 @@ struct StemOut {
   else { fKind = select(1.0, 3.0, fPick < 0.6); }
 
   let baseTall = select(select(select(select(3.8, 3.0, fKind < 3.5), 3.4, fKind < 2.5), 4.2, fKind < 1.5), 4.6, fKind < 0.5);
-  let fTall = baseTall * (0.75 + 0.5 * seed.z) * fThere;
+  let fTall = baseTall * 0.75 * (0.75 + 0.5 * seed.z) * fThere;
 
   var out: StemOut;
   if (fTall < 0.1) {
@@ -479,7 +485,7 @@ fn petalPalette(k: u32) -> vec3f {
   let wmXZ = gW * 0.1 + u.patchInfo.zw * 0.5;
 
   let tap = samplePatch(gW);
-  let gKeep = 1.0 - smoothstep(160.0, 235.0, gDist + (seed.z - 0.5) * 40.0);
+  let gKeep = smoothstep(14.0, 32.0, gDist) * (1.0 - smoothstep(160.0, 235.0, gDist + (seed.z - 0.5) * 40.0));
   let driftMask = smoothstep(0.32, 0.72, gNoise2(wmXZ * 0.08 + vec2f(53.0)));
   let fThere = step(seed.w, driftMask * 0.85) * tap.mask.r * tap.inside * gKeep
              * (1.0 - smoothstep(0.1, 0.45, tap.mask.g + tap.mask.b)) * (1.0 - 0.75 * tap.mask.a);
@@ -493,7 +499,7 @@ fn petalPalette(k: u32) -> vec3f {
   else { fKind = select(1u, 3u, fPick < 0.6); }
 
   let baseTall = array<f32, 5>(4.6, 4.2, 3.4, 3.0, 3.8)[fKind];
-  let fTall = baseTall * (0.75 + 0.5 * seed.z) * fThere;
+  let fTall = baseTall * 0.75 * (0.75 + 0.5 * seed.z) * fThere;
 
   var out: HeadOut;
   if (fTall < 0.1) {
@@ -615,6 +621,8 @@ export interface GrassStats {
   flowerInstances: number
   grassTexels: number
   scorchedTexels: number
+  shockRadius: number
+  shockStrength: number
   updates: number
 }
 
@@ -627,6 +635,8 @@ export interface Grass {
   flatten(pos: readonly [number, number, number], radius: number, amount?: number): void
   /** Sets the expanding blast/cleave shockwave flattening ring (`center` in world cells, `radius` in cells, `strength` 0..2). */
   setShock(center: readonly [number, number, number], radius: number, strength: number): void
+  /** Clears blast/cleave shockwave state and scorch/flatten marks (e.g. on reset or realm leave). */
+  clear(): void
   /** Sets ambient wind direction and strength. */
   setWind(dirX: number, dirZ: number, strength: number): void
   /** Updates sun direction and daylight factor (0 night .. 1 day) for fallback lighting. */
@@ -875,6 +885,8 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         flowerInstances: FLOWER_COUNT,
         grassTexels,
         scorchedTexels,
+        shockRadius: shockR,
+        shockStrength: shockStr,
         updates: updateCount,
       }
     },
@@ -955,6 +967,16 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         }
       }
 
+      // Expand blast/cleave shockwave ring outward (~300 cells/s) and decay over ~1 s on the world's clock.
+      if (shockStr > 0 && Number.isFinite(dt) && dt > 0) {
+        shockR += 300 * dt
+        shockStr *= Math.exp(-3.5 * dt)
+        if (shockStr < 0.002) {
+          shockStr = 0
+          shockR = 0
+        }
+      }
+
       // Gently cool glowing embers over time.
       if (scorchedTexels > 0 && dt > 0) {
         emberCoolAcc += dt * 42
@@ -997,6 +1019,26 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       shockZ = center[2]
       shockR = Math.max(0, radius)
       shockStr = Math.max(0, strength)
+    },
+    clear() {
+      shockX = 0
+      shockZ = 0
+      shockR = 0
+      shockStr = 0
+      pushStr = 0
+      emberCoolAcc = 0
+      if (scorchedTexels > 0 || initialized) {
+        for (let i = 0; i < maskCpu.length; i += 4) {
+          maskCpu[i + 1] = 0
+          maskCpu[i + 2] = 0
+          maskCpu[i + 3] = 0
+        }
+        scorchedTexels = 0
+        if (initialized) {
+          maskDirty = true
+          uploadPatch()
+        }
+      }
     },
     setWind(dirX, dirZ, strength) {
       const len = Math.hypot(dirX, dirZ) || 1

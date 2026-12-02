@@ -25,8 +25,10 @@ struct U {
   hv: vec3f, push: f32,
   // Which tiles show (a bit each, across then up from the lower left), how many across and up, and 1 if it reads from both sides.
   mask: u32, cols: u32, rows: u32, both: u32,
-  // How many LEDs across and up (0: cloth), and how far its picture glows by night.
-  leds: vec2f, glow: f32, pad: f32,
+  // How many LEDs across and up (0: cloth), how far its picture glows by night, and helical ribbon twist (rad).
+  leds: vec2f, glow: f32, twist: f32,
+  // Midpoint 3D bow offset for trailing cloth along curved flight maneuvers (cells).
+  bend: vec3f, pad: f32,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var picture: texture_2d<f32>;
@@ -40,9 +42,14 @@ const FAR = 100000.0;
 @vertex fn vs(@builtin(vertex_index) v: u32) -> Out {
   let s = f32(v >> 1u) / ${SEGMENTS}.0;
   let t = f32(v & 1u);
-  let n = normalize(cross(u.hu, u.hv));
-  // Cloth: held at its leading edge, it waves more the further along.
-  var p = u.at + u.hu * (2.0 * s - 1.0) + u.hv * (2.0 * t - 1.0) + n * u.wave * s * sin(s * 9.0 - u.time * 3.0);
+  let rawN = cross(u.hu, u.hv);
+  let baseN = rawN / max(length(rawN), 1e-5);
+  let angle = u.twist * (s - 0.5);
+  let hvRot = u.hv * cos(angle) + baseN * (length(u.hv) * sin(angle));
+  let segN = cross(u.hu, hvRot);
+  let n = segN / max(length(segN), 1e-5);
+  // Cloth: held at its leading edge, bows smoothly along curved flight trails, twists with roll, and waves more the further along.
+  var p = u.at + u.hu * (2.0 * s - 1.0) + u.bend * (4.0 * s * (1.0 - s)) + hvRot * (2.0 * t - 1.0) + n * u.wave * s * sin(s * 9.0 - u.time * 3.0);
   // A little towards the eye in depth, more from far off: its housing's cells are coarser there than the gap in front of them.
   // Keep x, y and w at the true point so screen alignment and far-model depth occlusion stay exact.
   let d = dot(p, u.forward);
@@ -50,7 +57,7 @@ const FAR = 100000.0;
   var out: Out;
   out.pos = vec4f(dot(p, u.right) / (u.tanHalf * u.aspect), dot(p, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (1.0 - NEAR / dz) * d, d);
   out.uv = vec2f(s, t);
-  out.front = select(0.0, 1.0, dot(n, u.at) < 0.0);
+  out.front = select(0.0, 1.0, dot(baseN, u.at) < 0.0);
   return out;
 }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
@@ -102,6 +109,12 @@ export interface Screen {
   wave: number
   /** Extra depth bias towards the eye, cells: clears coarse marched voxels of the board itself when shown from far. */
   push: number
+  /** World width/height ratio for text layout when a banner changes length dynamically (0: use texture pixel ratio). */
+  aspect: number
+  /** Midpoint 3D bow offset in cells so trailing cloth curves smoothly along 3D maneuvers. */
+  bend: [number, number, number]
+  /** End-to-end helical roll twist along the cloth (radians, leading edge minus trailing edge). */
+  twist: number
   show(content: Content | null): void
   /** Shows what `draw` draws on its picture (clear where nothing is: the face is cut to it). */
   paint(draw: (pen: OffscreenCanvasRenderingContext2D, wide: number, high: number) => void): void
@@ -150,7 +163,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
     get count() { return live.size },
     add({ pixels, tiles = [1, 1], both = false, leds = false, style }) {
       const texture = device.createTexture({ size: pixels, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-      const uniforms = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const uniforms = device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const pictured = texture.createView()
       let bound: { faced: GPUTextureView; group: GPUBindGroup } | null = null
       const bind = (faced: GPUTextureView) => (bound?.faced === faced ? bound : (bound = { faced, group: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: pictured }, { binding: 2, resource: sampler }, { binding: 3, resource: faced }] }) })).group
@@ -168,19 +181,24 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       }
       const words = (text: string) => {
         ground()
-        const lines = text.split('\n').slice(0, 4), room = [pixels[0] * 0.92, pixels[1] * 0.84]
+        const stretch = held.aspect > 0 ? held.aspect / (pixels[0] / pixels[1]) : 1
+        const vWide = pixels[0] * stretch
+        const lines = text.split('\n').slice(0, 4), room = [vWide * 0.92, pixels[1] * 0.84]
         // The biggest letters that fit, every line the same.
         let size = room[1] / lines.length
         pen.font = `800 ${size}px "Helvetica Neue", Arial, sans-serif`
         const widest = Math.max(1, ...lines.map((l) => pen.measureText(l).width))
         size *= Math.min(1, room[0] / widest)
+        pen.save()
+        if (stretch !== 1) pen.scale(1 / stretch, 1)
         pen.font = `800 ${size}px "Helvetica Neue", Arial, sans-serif`
         pen.fillStyle = style.ink; pen.textAlign = 'center'; pen.textBaseline = 'middle'
-        lines.forEach((l, i) => pen.fillText(l, pixels[0] / 2, pixels[1] / 2 + (i - (lines.length - 1) / 2) * size * 1.05))
+        lines.forEach((l, i) => pen.fillText(l, vWide / 2, pixels[1] / 2 + (i - (lines.length - 1) / 2) * size * 1.05))
+        pen.restore()
       }
       let video: HTMLVideoElement | null = null, frame = -1, asked = 0, showing = { kind: 'nothing', ready: false }
       const held: Held = {
-        at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, wave: 0, push: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
+        at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, wave: 0, push: 0, aspect: 0, bend: [0, 0, 0], twist: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
         get showing() { return showing },
         show(content) {
           const mine = ++asked
@@ -217,7 +235,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       pass.setPipeline(pipeline)
-      const block = new ArrayBuffer(128), f = new Float32Array(block), u = new Uint32Array(block)
+      const block = new ArrayBuffer(144), f = new Float32Array(block), u = new Uint32Array(block)
       for (const s of live) {
         s.tick()
         if (s.hidden || !s.mask) continue
@@ -226,7 +244,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat): Prom
         f.set([...view.right, view.tanHalf, ...view.up, to.size[0] / to.size[1], ...view.forward, time, ...from, glows ? 0.94 * (1 - (1 - (s.style.dim ?? 1)) * (1 - day)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull)), ...s.hu, s.wave, ...s.hv, s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : 0])
         u.set([s.mask >>> 0, s.tiles[0], s.tiles[1], s.both ? 1 : 0], 24)
         // (By night a tenth of its light is over what a lit wall gives back: the last pass spreads that.)
-        f.set([s.leds[0], s.leds[1], glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0, 0], 28)
+        f.set([s.leds[0], s.leds[1], glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0, s.twist, s.bend[0], s.bend[1], s.bend[2], 0], 28)
         device.queue.writeBuffer(s.uniforms, 0, block.slice(0))
         pass.setBindGroup(0, s.bind(faced ?? none))
         pass.draw((SEGMENTS + 1) * 2)

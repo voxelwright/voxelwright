@@ -257,9 +257,22 @@ export default ({ builds, core, hear }) => {
    * 14). It is kept, with its cells already worked out, and put in when they have gone; the rule hears `built` then.
    */
   const waiting = new Map()
+  const waitingForRule = (ruleId) => { let n = 0; for (const w of waiting.values()) if (w.rule.id === ruleId && !builds.of(ruleId).some((b) => b.id === w.id)) n++; return n }
+  const waitingNew = () => { let n = 0; for (const w of waiting.values()) if (!builds.of(w.rule.id).some((b) => b.id === w.id)) n++; return n }
   const done = (rule, id, at, made, use) => { if (use) { use.builds++; use.cells += made.cells } told(rule, { build: id, cells: made.cells, at, low: made.box.slice(0, 3), high: made.box.slice(3) }) }
   const clock = setInterval(() => {
     for (const [key, w] of waiting) {
+      const hasOld = builds.of(w.rule.id).some((b) => b.id === w.id)
+      if (!hasOld && builds.of(w.rule.id).length >= BUILDS_A_RULE) {
+        waiting.delete(key)
+        const msg = `a rule has at most ${BUILDS_A_RULE} builds: clear one first`
+        w.rule.error = `build "${w.id}": ${msg}`; told(w.rule, { build: w.id, failed: msg }); continue
+      }
+      if (!hasOld && builds.count() >= BUILDS_A_WORLD) {
+        waiting.delete(key)
+        const msg = `a world has at most ${BUILDS_A_WORLD} builds, of all its rules`
+        w.rule.error = `build "${w.id}": ${msg}`; told(w.rule, { build: w.id, failed: msg }); continue
+      }
       const made = builds.put(w.rule.id, w.id, w.sum, w.rows)
       if (made.error && made.way) continue
       waiting.delete(key)
@@ -275,7 +288,13 @@ export default ({ builds, core, hear }) => {
         if (typeof w.id !== 'string' || !ID.test(w.id)) return wrong('a build has an id of the rule\'s own: lower-case letters, digits and dashes, up to 24')
         if (!builds) return fail('this world cannot be built in yet: its server is older than its plugins and must be started again')
         const mine = builds.of(rule.id), old = mine.find((b) => b.id === w.id), key = `${rule.id}/${w.id}`
-        if (w.clear === true) { waiting.delete(key); const gone = builds.clear(rule.id, w.id); if (gone) told(rule, { build: w.id, cleared: true, back: gone.put, left: gone.left }); return }
+        if (w.clear === true) {
+          waiting.delete(key)
+          const gone = builds.clear(rule.id, w.id)
+          if (gone) told(rule, { build: w.id, cleared: true, back: gone.put, left: gone.left })
+          else if (old) fail('the world is being rebuilt: clear again')
+          return
+        }
         if (w.clear !== undefined) return fail('clear is true, to take the build away, or left out')
         const at = w.at
         if (!Array.isArray(at) || (at.length !== 2 && at.length !== 3) || !at.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 28)) return fail(`build "${w.id}" needs at: [x, z], the place its parts are measured from (or [x, y, z] to say the height too)`)
@@ -285,8 +304,8 @@ export default ({ builds, core, hear }) => {
         if (old?.sum === sum) { waiting.delete(key); return }
         if (waiting.get(key)?.sum === sum) return
         waiting.delete(key)
-        if (!old && mine.length >= BUILDS_A_RULE) return fail(`a rule has at most ${BUILDS_A_RULE} builds: clear one first`)
-        if (!old && builds.count() >= BUILDS_A_WORLD) return fail(`a world has at most ${BUILDS_A_WORLD} builds, of all its rules`)
+        if (!old && mine.length + waitingForRule(rule.id) >= BUILDS_A_RULE) return fail(`a rule has at most ${BUILDS_A_RULE} builds: clear one first`)
+        if (!old && builds.count() + waitingNew() >= BUILDS_A_WORLD) return fail(`a world has at most ${BUILDS_A_WORLD} builds, of all its rules`)
         let use = spent.get(rule.id)
         if (!use || now - use.since > 60_000) spent.set(rule.id, use = { since: now, builds: 0, cells: 0 })
         if (use.builds >= BUILDS_A_MINUTE || use.cells >= CELLS_A_MINUTE) return fail(`a rule builds at most ${BUILDS_A_MINUTE} times a minute and ${CELLS_A_MINUTE} cells: build when something changes, not on every tick`)

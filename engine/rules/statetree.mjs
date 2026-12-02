@@ -749,7 +749,7 @@ export function createCityNpcTree(options = {}) {
               const best = ctx.smartObjects.findBest(ctx.actorId, {
                 pos: ctx.pos,
                 radius: smartSearchRadius,
-                kinds: ['sit', 'browse', 'spectacle', 'queue'],
+                kinds: ['sit', 'browse', 'spectacle'],
                 now: ctx.now ?? 0,
               })
               return Boolean(best && best.score >= 0.35)
@@ -933,7 +933,12 @@ export function createCityNpcTree(options = {}) {
         enter: (ctx, b, ev) => {
           const now = ctx.now ?? 0
           const stim = ev?.stimulus ?? ctx?.stimulus
-          const picked = chooseReaction(ctx?.personality ?? { id: ctx?.actorId }, stim ?? {})
+          // Preserve a reaction already set before transition (e.g., living-city applyMindThought -> transitionTo('Flee')) when no stimulus is passed.
+          if (!stim) {
+            if (!b.get('stateUntil')) b.set('stateUntil', now + reactionDurationMs, { now })
+            return
+          }
+          const picked = chooseReaction(ctx?.personality ?? { id: ctx?.actorId }, stim)
           b.set('reaction', picked.reaction, { now, ttlMs: reactionDurationMs, priority: 6 })
           b.set('stateUntil', now + reactionDurationMs, { now })
           const rawEv = stim?.event ?? stim

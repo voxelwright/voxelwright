@@ -1,6 +1,6 @@
 ---
 name: lobby-transport
-description: Verified facts and recipes for player-hosted multiplayer from an https page (zahynailo.dev) - WebRTC data channels signalled by a master server, WebTransport by certificate hash, NAT traversal, and a page reaching a helper on the visitor's own 127.0.0.1. Load before building the master server, the dedicated server's door, the lobby list, or the local model helper (issue #526).
+description: "Verified facts and recipes for player-hosted multiplayer from an https page (zahynailo.dev) - WebRTC data channels signalled by a master server, WebTransport by certificate hash, NAT traversal, and a page reaching a helper on the visitor's own 127.0.0.1. Load before building the master server, the dedicated server's door, the lobby list, or the local model helper (issue #526)."
 ---
 
 # Lobby transport

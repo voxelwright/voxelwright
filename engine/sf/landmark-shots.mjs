@@ -39,7 +39,7 @@ try {
   // A change to the cell rules can change the picture while every terrain tile keeps its digest.
   let coreHash
   page.on('response', (r) => {
-    if (new URL(r.url()).pathname.endsWith('/core.wasm') && r.ok()) {
+    if (/\/core(-[0-9a-f]+)?\.wasm$/.test(new URL(r.url()).pathname) && r.ok()) {
       coreHash ??= r.body().then((bytes) => createHash('sha256').update(bytes).digest('hex'))
     }
   })

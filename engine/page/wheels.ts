@@ -240,6 +240,8 @@ export interface WheelVehicle {
   finePer?: number
   /** Live driver controls when this vehicle is actively ridden. */
   steerInput?: number
+  /** Front steering angle (radians) reported by the physics core (`LIVE` record), preferred over `steerInput`. */
+  steerRad?: number
   throttle?: number
   brake?: number
   handbrake?: boolean
@@ -248,9 +250,13 @@ export interface WheelVehicle {
   slip?: number
   drifting?: boolean
   burnout?: number
+  /** The core is in a burnout itself and pins the steering wheels (living.rs `in_burnout`). */
+  pinned?: boolean
   decel?: number
   /** Bitmask (`0..15`) of detached wheels (`1 << footIndex`); omitted or 0 keeps all wheels rendered. */
   detachedWheels?: number
+  /** The vehicle the player rides: its wheels are drawn before any other's. */
+  ridden?: boolean
 }
 
 export interface WheelDebug {
@@ -586,7 +592,33 @@ function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
 
 // ── Static Wheel-Well Carving for Fine Looks ────────────────────────────────
 
+/**
+ * Which vehicles get wheels this frame when there are more than `max` wheels to draw (#333): the ridden one first,
+ * then the nearest `eye` (cells), each whole or not at all. In the order given otherwise, so one whose wheels are
+ * carved out never goes without because it was made late.
+ */
+export function wheelsFirst<V extends Pick<WheelVehicle, 'pos' | 'feet' | 'ridden'>>(vehicles: readonly V[], eye: readonly number[] | null, max = MAX_WHEELS): V[] {
+  const all = vehicles.filter((v) => v.feet.length >= 2)
+  let wanted = 0
+  for (const v of all) wanted += v.feet.length
+  if (wanted <= max) return all
+  const far = (v: V) => (eye ? (v.pos[0] - eye[0]) ** 2 + (v.pos[1] - eye[1]) ** 2 + (v.pos[2] - eye[2]) ** 2 : 0)
+  const keyed = all.map((v) => ({ v, key: v.ridden ? -1 : far(v) })).sort((a, b) => a.key - b.key)
+  const out: V[] = []
+  let left = max
+  for (const { v } of keyed) if (v.feet.length <= left) { out.push(v); left -= v.feet.length }
+  return out
+}
+
 const carvedCache = new WeakMap<Uint16Array, { kinds: Uint16Array; profile: WheelProfile }>()
+
+/**
+ * Whether a driven thing rolls on car wheels this pass draws (and carves wells for): two or more feet and nothing
+ * keeping it upright. A thing kept upright balances (`upright > 0`): legs (`steer` 0) or a two-wheeler, the
+ * scooter and the moped, whose four physics feet are not four car wheels. Those keep their own sculpted wheels (#333).
+ */
+export const rollsOnCarWheels = (motor: Pick<Motor, 'feet' | 'upright'>, controls: string = 'drive') =>
+  controls === 'drive' && motor.feet.length >= 2 && motor.upright === 0
 
 /**
  * Carves static baked wheel voxels out of a drivable vehicle's outer `fine` look so animated 3D wheels
@@ -601,7 +633,7 @@ export function carveWheelWells(
   motor: Motor,
   thingSize: readonly [number, number, number],
 ): { kinds: Uint16Array; profile: WheelProfile } | null {
-  if (motor.feet.length < 2) return null
+  if (!rollsOnCarWheels(motor)) return null
   // Only carve the full outside shell part, never an interior cabin sub-part.
   const spanX = size[0] / per, spanZ = size[2] / per
   if (spanX < thingSize[0] * 0.72 || spanZ < thingSize[2] * 0.72) return null
@@ -829,8 +861,21 @@ export function carveWheelWells(
 
 // ── Runtime Per-Vehicle Wheel State & Instanced WebGPU Pass ─────────────────
 
+/** Physics-reported steering angles (radians) keyed by living body id, pushed from `LIVE` records in `living.ts` (#333). */
+const reportedSteer = new Map<number, number>()
+
+/** Records the physics core's steering angle (radians) for a rolling vehicle id. */
+export function setVehicleSteer(id: number, rad: number): void {
+  if (Number.isFinite(rad)) reportedSteer.set(id, rad)
+}
+
+/** Clears cached physics steering angles (one vehicle id, or all when omitted). */
+export function clearVehicleSteer(id?: number): void {
+  if (id === undefined) reportedSteer.clear()
+  else reportedSteer.delete(id)
+}
+
 interface VehicleState {
-  steerSm: number
   prevPos: [number, number, number] | null
   deformState?: DeformState
   deformRev: number
@@ -939,6 +984,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let day = 1
   let tick = 0
   let lastCount = 0
+  /** Where the eye was when the wheels were last drawn (cells): the nearest vehicles get wheels first. */
+  let lastEye: [number, number, number] | null = null
 
   const self: Wheels = {
     get count() { return lastCount },
@@ -951,6 +998,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     clear() {
       states.clear()
       debugView.clear()
+      clearVehicleSteer()
       active.length = 0
       lastCount = 0
     },
@@ -965,13 +1013,11 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       const clampedDt = Math.max(0, Math.min(0.1, dt))
       const calm = reducedMotion?.matches === true
 
-      for (const v of vehicles) {
-        if (v.feet.length < 2) continue
+      for (const v of wheelsFirst(vehicles, lastEye)) {
         const detachedMask = ((v.detachedWheels ?? detachedByVehicle?.get(v.id) ?? 0) | 0) & 0x0f
         let st = states.get(v.id)
         if (!st || st.wheels.length !== v.feet.length) {
           st = {
-            steerSm: 0,
             prevPos: [v.pos[0], v.pos[1], v.pos[2]],
             deformState: undefined,
             deformRev: -1,
@@ -1006,33 +1052,24 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         }
         st.prevPos = [v.pos[0], v.pos[1], v.pos[2]]
 
-        const latSpeed = v.latSpeed ?? 0
         const throttle = v.throttle ?? 0
         const brake = v.brake ?? 0
         const handbrake = v.handbrake ?? false
         const slip = v.slip ?? 0
         const burnout = v.burnout ?? 0
+        const pinned = v.pinned ?? false
         const decel = v.decel ?? 0
 
-        // Smooth front steering yaw matching input + counter-steer into drifts.
-        const steerIn = v.steerInput ?? 0
-        const steerRate = steerIn === 0 ? 10 : steerIn * st.steerSm < 0 ? 15 : 8.5
-        st.steerSm += (steerIn - st.steerSm) * Math.min(1, clampedDt * steerRate)
-        if (steerIn === 0 && Math.abs(st.steerSm) < 0.002) st.steerSm = 0
-
-        const top = Math.max(120, v.topSpeed || 200)
-        const speedRatio = Math.min(1.4, Math.abs(fwdSpeed) / top)
-        const speedFalloff = 1 / (1 + speedRatio * 0.72 + speedRatio * speedRatio * 0.25)
-        const maxSteer = Math.min(0.60, Math.max(0.35, v.steerLimit || 0.55))
-        let counter = 0
-        if (fwdSpeed > 18) {
-          const slipAng = Math.atan2(latSpeed, Math.max(15, fwdSpeed))
-          if (v.drifting || Math.abs(slipAng) > 0.15) {
-            counter = Math.max(-0.34, Math.min(0.34, slipAng * 0.58))
-          }
-        }
+        // Use the physics core's reported steering angle (radians) directly; fall back to steerInput * steerLimit
+        // only when a standalone caller did not supply core telemetry (#333).
+        const coreSteer = v.steerRad !== undefined ? v.steerRad : reportedSteer.get(v.id)
+        const steerLimit = v.steerLimit > 0 ? v.steerLimit : 0.55
+        const maxSteer = steerLimit * 1.1
         const steerScale = calm ? 0.55 : 1.0
-        const targetSteer = Math.max(-0.58, Math.min(0.58, (st.steerSm * maxSteer * speedFalloff + counter) * steerScale))
+        const rawSteer = coreSteer !== undefined && Number.isFinite(coreSteer)
+          ? coreSteer
+          : (v.steerInput ?? 0) * steerLimit
+        const targetSteer = Math.max(-maxSteer, Math.min(maxSteer, rawSteer * steerScale))
         const dbg = debugView.get(v.id)
         if (dbg) dbg.steer = targetSteer
 
@@ -1042,7 +1079,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         const offZ = (v.bornLow[2] - v.low[2]) + v.bornCom[2]
 
         for (let i = 0; i < v.feet.length; i++) {
-          if (active.length >= MAX_WHEELS) break
           const foot = v.feet[i]
           const ws = st.wheels[i]
           if (isWheelDetached(detachedMask, i)) {
@@ -1171,9 +1207,13 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           }
 
           // Roll integration: road speed + rear burnout/drift wheelspin + handbrake rear lockup.
+          // During a burnout the core pins front steering brakes and spins only the rear wheels (#333).
           let omega = fwdSpeed / Math.max(1.5, radius)
-          if (foot.drives && burnout > 0.05) {
-            omega = Math.max(omega, 18 + burnout * 20)
+          if (pinned && foot.steers) {
+            // The core holds the steering wheels still whenever it is in a burnout, whatever the burnout look says.
+            omega = 0
+          } else if (burnout > 0.05) {
+            if (!foot.steers) omega = Math.max(omega, 18 + burnout * 20)
           } else if (foot.drives && slip > 0.25 && throttle > 0.35) {
             omega += slip * 12 * Math.sign(throttle)
           } else if (!foot.steers && handbrake && throttle <= 0.15) {
@@ -1255,6 +1295,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         return false
       }
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
+      lastEye = [ex, ey, ez]
       const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
       const ax0 = Math.floor(ex / 64) * 64
       const ay0 = Math.floor(ey / 64) * 64

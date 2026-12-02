@@ -157,7 +157,7 @@ await step('bay: a tablet holds less than a laptop, a phone least, and the far m
   assert.equal(tierOf({ touch: 5, short: 1024, memory: 4 }), 'tablet')
   assert.equal(tierOf({ touch: 5, short: 1024, memory: 8 }), 'desktop')
   assert.equal(tierOf({ touch: 5, short: 1024 }), 'desktop')
-  assert.deepEqual([BUDGETS.phone.faces, BUDGETS.tablet.faces, BUDGETS.desktop.faces], [3_000_000, 6_000_000, 12_000_000])
+  assert.deepEqual([BUDGETS.phone.faces, BUDGETS.tablet.faces, BUDGETS.desktop.faces], [1_500_000, 5_000_000, 12_000_000])
   assert.ok(BUDGETS.phone.faces * 20 <= 60 * 2 ** 20, 'a phone holds at most about 60 MiB of far faces')
   for (const k of ['pool', 'workers', 'bytes']) assert.ok(BUDGETS.phone[k] <= BUDGETS.tablet[k] && BUDGETS.tablet[k] < BUDGETS.desktop[k], k)
 })

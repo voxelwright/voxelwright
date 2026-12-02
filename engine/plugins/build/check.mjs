@@ -8,8 +8,40 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { guideFor } from '../../make/rules.mjs'
 import { until, wait, world } from '../../test/plugkit.mjs'
+import buildPlugin, { BUILDS_A_RULE } from './world.mjs'
 
 const w = await world(), { check } = w
+// Unit checks (#410 item 19): waiting builds count against BUILDS_A_RULE cap; clear during core swap reports failure.
+{
+  const events = [], wrongs = []
+  let isBusy = false
+  const owned = new Map()
+  const fakeBuilds = {
+    of: (ruleId) => [...owned.values()].filter((b) => b.rule === ruleId),
+    count: () => owned.size,
+    put: (ruleId, id) => {
+      if (id.startsWith('wait')) return { way: true, error: 'someone is in the way' }
+      owned.set(`${ruleId}/${id}`, { rule: ruleId, id, sum: id })
+      return { cells: 8, rows: 2, box: [0, 0, 0, 2, 2, 2], edits: 1 }
+    },
+    clear: (ruleId, id) => (isBusy ? null : owned.delete(`${ruleId}/${id}`) ? { put: 8, left: 0 } : null),
+  }
+  const fakeCore = { feet_at: () => 10 }
+  const bp = buildPlugin({ builds: fakeBuilds, core: () => fakeCore, hear: (_r, _ev, e) => events.push(e) })
+  const rule = { id: 'capr', error: '' }
+  const parts = [['box', 'wood', 'own', 0, 0, 0, 2, 2, 2]]
+  for (let i = 0; i < BUILDS_A_RULE; i++) bp.does.build(rule, { id: `wait-${i}`, at: [i * 10, 0], parts }, 1000, (m) => wrongs.push(m))
+  const beforeCap = wrongs.length
+  bp.does.build(rule, { id: 'over-cap', at: [500, 0], parts }, 1000, (m) => wrongs.push(m))
+  check(wrongs.length === beforeCap + 1 && /at most/.test(wrongs.at(-1)), `waiting builds count toward BUILDS_A_RULE cap (${wrongs.at(-1)})`)
+  bp.does.build(rule, { id: 'wait-0', clear: true }, 1000, (m) => wrongs.push(m))
+  bp.does.build(rule, { id: 'live-1', at: [600, 0], parts }, 1000, (m) => wrongs.push(m))
+  isBusy = true
+  const beforeClear = wrongs.length
+  bp.does.build(rule, { id: 'live-1', clear: true }, 1000, (m) => wrongs.push(m))
+  check(wrongs.length === beforeClear + 1 && /rebuilt/.test(wrongs.at(-1)), `clear during core swap calls fail instead of silent no-op (${wrongs.at(-1)})`)
+  bp.close()
+}
 /** The plain east of the town (rolling ground), and the street by the yard. */
 const P = [45000, 4300], S = [760, 4062]
 const MENDER = `

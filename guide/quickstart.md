@@ -23,12 +23,12 @@ It runs three steps and prints the time of each:
 
 Then it serves the realm on port 5760 and prints the address to open, ending in `/sf/index.html`. Set `PORT` for another port, as in `PORT=8080 ./world`. If the port is taken, `./world` says so before it builds anything. Keep the terminal open while you play and press Ctrl-C there to stop.
 
-The first view looks across the city from Ina Coolbrith Park. Click the **EXPLORE** board to open the interactive 3D map with a scenic starting spot selected (**North Beach**), pick any place you like on the map, and press **Start** (or Enter) to dive into the city.
+The first view looks across the city from Ina Coolbrith Park. Click the neon **PLAY / FREE ROAM** sign on the tall tower to open the interactive 3D map with a scenic starting spot selected (**North Beach**), pick any place you like on the map, and press **Start** (or Enter) to dive into the city.
 
 ## What to try
 
 - Walk with WASD and look with the mouse. B switches between walking and flying.
-- Stand beside a car and press E to get in and drive. Press N to cycle FM stations or R to choose music. On a phone, tap Radio in the driving controls or realm settings.
+- Stand beside a car and press E to get in and drive. Listen to the radio on the landing view, on foot, or behind the wheel: press N to cycle FM stations, Shift+N (or R while driving) to open the Radio picker, or tap the Radio button (and it resumes your last station where you stopped).
 - Press M for the map. Click a place on it to get a route.
 - Open the realm settings to change the hour, the weather and the graphics.
 

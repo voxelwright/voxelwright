@@ -7,6 +7,7 @@ Run `npm run check --` with the following options.
 
 | Option | Type | Default | Purpose |
 | --- | --- | --- | --- |
+| `--help` | switch | `false` | Show usage and options. |
 | `--list` | switch | `false` | List the checks and their eligibility. |
 | `--only` | switch | `false` | Run the named checks, including skipped checks when their prerequisites exist. |
 | `--ci` | switch | `false` | Skip local-only checks. |

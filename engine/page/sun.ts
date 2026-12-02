@@ -13,11 +13,13 @@
 // A map's texel is as wide as its box's cell, and a texel keeps its place in the world: the
 // map wraps round as the camera moves, like the boxes themselves.
 import type { Edit } from './edits.ts'
+import { BUDGET } from './bay.ts'
 
-export const SUN_SIDE = 1024, SUN_TILE = 64
+export const SUN_SIDE = BUDGET.sunSide, SUN_TILE = 64
 const TILES = SUN_SIDE / SUN_TILE
-/** Tiles each side of the camera's that a map covers: 15 across, one fewer than it holds, so none meets itself coming round. */
-const AROUND = 7
+/** Tiles each side of the camera's that a map covers: one fewer than half the ring each side, so none meets itself coming round. */
+export const SUN_AROUND = (TILES >> 1) - 1
+const AROUND = SUN_AROUND
 
 type V3 = readonly [number, number, number]
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]

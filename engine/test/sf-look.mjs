@@ -1,7 +1,7 @@
-// The San Francisco realm's sky and its controls (#450), from the static folder: beside test/sf.mjs, which measures
+// The San Francisco realm's sky (#450), from the static folder: beside test/sf.mjs, which measures
 // the rest of the realm. Served as any host of plain files serves it, opened in Chrome with WebGPU.
 //
-//   node test/sf-look.mjs [--no-build] [--base dist-sf-base] [--only gate,look,controls] [--rounds 5] [--shots ~/.village/engine/sf/look]
+//   node test/sf-look.mjs [--no-build] [--base dist-sf-base] [--only gate,look,steady] [--rounds 5] [--shots ~/.village/engine/sf/look]
 //
 // It says:
 //   - gate: what the march costs on a clear dry day at the park's camera, at street level on Taylor St and 150 m over
@@ -11,21 +11,25 @@
 //     pairs lie apart and 3%.
 //   - look: clear, overcast, fog rolling in, rain and night at the park, each a picture and a number that says it
 //     took (the picture's light and contrast, the march's own state), and a change of weather caught halfway.
-//   - controls: every control there and named, used by a mouse at 1280 x 720 and by touch on a phone's 390 x 844
-//     (the stick, the look, up and down, the tool's key), and reset from its key.
+//   - steady: the first view at night on a phone, still, filmed for three seconds with TAA on: no patch of it bigger
+//     than a few windows goes one way and back again frame after frame. The owner filmed the roofs past the BLOG sign
+//     flickering there (December 2026): where a far model's roof lay level with the cells' roof, the cells' rays moved
+//     with TAA's jitter and the faces did not, and the two took the roof in turns (far.ts `ours`).
+// (Its `controls` part measured the realm's bare keys, `?hud=classic`, removed in #255: the controls in play are
+// test/sf-hud.mjs's.)
 //
 // The base folder: `git worktree add /tmp/base <base>; cd /tmp/base/engine; npm ci; npm run core; node sf/build.mjs --out <here>/dist-sf-base`,
-// or from this checkout before the change. Without it the gate fails (`--only look,controls` leaves it out).
-import { existsSync, mkdirSync } from 'node:fs'
+// or from this checkout before the change. Without it the gate fails (`--only look` leaves it out).
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
-import { arg, CHROME, has, here, quiet, turn } from './kit.mjs'
+import { arg, CHROME, film, has, here, quiet, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
-const dist = join(here, 'dist-sf'), base = join(here, arg('base', 'dist-sf-base')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'look'))
-const only = new Set(arg('only', 'gate,look,controls').split(',')), rounds = Number(arg('rounds', '5'))
+const dist = join(here, arg('dist', 'dist-sf')), base = join(here, arg('base', 'dist-sf-base')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'look'))
+const only = new Set(arg('only', 'gate,look,steady').split(',')), rounds = Number(arg('rounds', '5'))
 const round = (n, to = 2) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -48,10 +52,10 @@ const open = async (site, context) => {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => { if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) errors.push(m.text()) })
-  // (The realm's controls as a bank, `?hud=classic`: the page with no switch has the wheel, whose keys sf-hud measures.)
-  await page.goto(`${site.url}/sf/index.html?hud=classic`)
+  // (The page with no switch: its controls in play are sf-hud's; the look's measures keep clear of them, below.)
+  await page.goto(`${site.url}/sf/index.html`)
   await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
-  // The controls are these checks' business: shown as a visitor's first move shows them (page/first.ts).
+  // In, as a visitor's first move takes them in (page/first.ts).
   await page.evaluate(() => globalThis.engine.first?.engage())
   page.errors = errors
   return page
@@ -137,7 +141,7 @@ try {
     await at(PARK, 25.05)
     // The banner plane is held where it is out of the park's picture: on its near pass its cloth covers 3% of the
     // sky, and the share of the picture that is bright moved by 1.2 points with where the plane happened to be (#450).
-    await page.evaluate(() => { globalThis.engine.hour = 15; const plane = globalThis.engine.boards?.plane; if (plane) plane.hold = 0.52 })
+    await page.evaluate(() => { globalThis.engine.hour = 15; const b = globalThis.engine.boards; for (const p of b?.planes ?? (b?.plane ? [b.plane] : [])) p.hold = 0.52 })
     await page.waitForTimeout(1500); await settle(page)
     const seen = {}
     for (const w of ['clear', 'overcast', 'fog', 'rain']) {
@@ -190,131 +194,64 @@ try {
     await context.close()
   }
 
-  // ── The controls: there, named, used by a mouse and by touch ──
-  if (only.has('controls')) {
-    console.log('\ncontrols, by a mouse at 1280 x 720')
-    const site = await serve(dist)
-    const desk = await browser.newContext({ viewport: { width: 1280, height: 720 } })
-    const page = await open(site, desk)
-    await page.waitForFunction(() => document.querySelector('#realm [data-vx-live]'), null, { timeout: 30_000 }).catch(() => null)
-    await page.waitForTimeout(1500)
-    const roles = {
-      time: page.getByRole('slider', { name: 'Time of day' }),
-      weather: page.getByRole('radiogroup', { name: 'Weather' }),
-      tools: page.getByRole('radiogroup', { name: 'Tool' }),
-      reset: page.getByRole('button', { name: 'Reset world' }),
+  // ── Steady: a still picture holds still ──
+  if (only.has('steady')) {
+    console.log('\nsteady: the first view at night on a phone, filmed still')
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.goto(`${(await serve(dist)).url}/sf/index.html?hour=1.7`)
+    await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
+    // The banner plane is held out of the picture, as in the look: its cloth's letters crawl across the sky and are
+    // not what is asked about here.
+    await page.evaluate(() => { const b = globalThis.engine.boards; for (const p of b?.planes ?? (b?.plane ? [b.plane] : [])) p.hold = 0.52 })
+    await settle(page)
+    await page.waitForTimeout(2000)
+    const taa = await page.evaluate(() => globalThis.engine.taa.enabled)
+    const shot = await film(page, 3)
+    const webm = join(shots, 'steady-night.webm')
+    writeFileSync(webm, shot.webm)
+    // Each frame as grey (ffmpeg): a pixel flickers where it moves by more than 20 of 255 in a quarter or more of the
+    // steps from one frame to the next. Of what flickers, the largest piece (pixels touching, corners too).
+    const size = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', webm], { encoding: 'utf8' })
+    const decoded = size.status === 0 ? spawnSync('ffmpeg', ['-v', 'error', '-i', webm, '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { maxBuffer: 1 << 30 }) : null
+    if (!decoded || decoded.status !== 0) check(false, `steady: the film could not be read (ffprobe and ffmpeg): ${(size.stderr || decoded?.stderr || '').toString().trim()}`)
+    else {
+      const [w, h] = size.stdout.trim().split(',').map(Number), px = w * h
+      // (The first frame aside: the recorder's first is sometimes the page before it drew.)
+      const frames = Math.min(91, Math.floor(decoded.stdout.length / px)) - 1, at = (f, i) => decoded.stdout[(f + 1) * px + i]
+      const moves = new Uint16Array(px)
+      for (let f = 1; f < frames; f++) for (let i = 0; i < px; i++) if (Math.abs(at(f, i) - at(f - 1, i)) > 20) moves[i]++
+      const flickers = new Uint8Array(px)
+      let flickering = 0
+      for (let i = 0; i < px; i++) if (moves[i] >= (frames - 1) / 4) { flickers[i] = 1; flickering++ }
+      let largest = 0
+      const queue = new Int32Array(px)
+      for (let i = 0; i < px; i++) {
+        if (!flickers[i]) continue
+        let head = 0, tail = 0, n = 0
+        queue[tail++] = i; flickers[i] = 0
+        while (head < tail) {
+          const j = queue[head++], x = j % w, y = (j - x) / w
+          n++
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx, ny = y + dy, k = ny * w + nx
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h && flickers[k]) { flickers[k] = 0; queue[tail++] = k }
+          }
+        }
+        largest = Math.max(largest, n)
+      }
+      // A window or two at the far towers' edge moves with TAA's jitter (a few dozen pixels; 100 with TAA off); the
+      // flickering roofs were 735 and 752, of 780 x 1688.
+      const most = Math.round(px * 0.0003)
+      console.log(`  ${frames} frames of ${w} x ${h}, TAA ${taa ? 'on' : 'off'}: ${flickering} pixels flicker, the largest piece ${largest} (${webm})`)
+      check(taa, 'steady: TAA is on, as it is on a phone')
+      check(frames >= 40, `steady: the film holds ${frames} frames`)
+      check(largest <= most, `steady: nothing larger than ${most} pixels flickers in a still picture (the largest piece ${largest})`)
     }
-    const counts = { weather: await roles.weather.getByRole('radio').count(), tools: await roles.tools.getByRole('radio').count() }
-    const live = await page.evaluate(() => document.querySelectorAll('#realm [data-vx-live]').length)
-    check(await roles.time.isVisible() && counts.weather === 4 && counts.tools === 7 && await roles.reset.isVisible(), `there and named: the time of day, ${counts.weather} weathers, ${counts.tools} tools, reset (${live} of them drawn as voxels by the kit)`)
-    check(await page.evaluate(() => getComputedStyle(document.getElementById('tools')).display === 'none' && getComputedStyle(document.getElementById('boom')).display === 'none'), 'the page\'s plain bar of tools and its round key are this panel\'s now')
-    await page.screenshot({ path: join(shots, 'controls-desk.png') })
-    // Each weather by a click.
-    for (const name of ['Overcast', 'Fog', 'Rain', 'Clear']) {
-      await roles.weather.getByText(name, { exact: true }).click()
-      const w = await page.evaluate(() => globalThis.engine.realmControls.sky.weather)
-      check(w === name.toLowerCase(), `a click on ${name}: the weather asked for is ${w}`)
-    }
-    // Each tool by a click, and back from the keys: the bank follows.
-    for (const [i, name] of ['Hammer', 'Charge', 'Big charge', 'Cannon', 'Torch', 'Cleave', 'Brick'].entries()) {
-      await roles.tools.locator('label').nth(i).click()
-      check((await page.evaluate(() => globalThis.engine.tool)) === name, `a click on ${i + 1} ${name}: the tool in hand is ${name}`)
-    }
-    await page.keyboard.press('Digit2')
-    await page.waitForTimeout(500)
-    check(await roles.tools.getByRole('radio').nth(1).isChecked(), 'the key 2 picks Charge and the bank shows it')
-    // The keys are the world's again after a click: W flies.
-    const p0 = await page.evaluate(() => ({ ...globalThis.engine.pose }))
-    await page.keyboard.down('KeyW'); await page.waitForTimeout(800); await page.keyboard.up('KeyW')
-    const p1 = await page.evaluate(() => ({ ...globalThis.engine.pose }))
-    check(Math.hypot(p1.x - p0.x, p1.z - p0.z) > 3, `after a click on the panel W still flies: ${round(Math.hypot(p1.x - p0.x, p1.z - p0.z), 1)} m`)
-    await page.evaluate((p) => Object.assign(globalThis.engine.pose, p), PARK)
-    // The fader, dragged by the mouse: what the frames cost while it moves, the kit drawing (live) and not (plain).
-    const drag = async (p) => {
-      const box = await p.getByRole('slider', { name: 'Time of day' }).boundingBox()
-      const gaps = p.evaluate(() => new Promise((done) => { const g = [], stop = globalThis.engine.watch((x) => g.push(x)); setTimeout(() => { stop(); done(g) }, 2600) }))
-      await p.mouse.move(box.x + box.width * 0.55, box.y + box.height / 2)
-      await p.mouse.down()
-      for (let k = 0; k <= 60; k++) { await p.mouse.move(box.x + box.width * (0.55 + 0.35 * (k / 60)), box.y + box.height / 2); await p.waitForTimeout(30) }
-      await p.mouse.up()
-      const g = (await gaps).filter((x) => x >= 2).sort((a, b) => a - b), q = (f) => round(g[Math.min(g.length - 1, Math.floor(g.length * f))], 1)
-      return { frames: g.length, p50: q(0.5), p99: q(0.99), hour: await p.evaluate(() => globalThis.engine.realmControls.sky.hour) }
-    }
-    await page.evaluate(() => { globalThis.engine.scale = 0.75 })
-    const liveDrag = await drag(page)
-    check(liveDrag.hour > 18, `the fader dragged to the right: the hour asked for is ${round(liveDrag.hour)}`)
-    const stats = await page.evaluate(async () => { const k = globalThis.engine.realmControls.kit; const s = k ? await k.ready() : null; return s?.renderer?.stage?.stats ?? null })
-    // The first page rests while the second comes (#450): drawing at a fixed scale it takes the GPU's whole frame, and
-    // on a GPU that other checks share the second page's own start (its adapter) then never got a turn: 180 s, twice.
-    await page.evaluate(() => { globalThis.engine.resting = true })
-    const plainPage = await (async () => { const p = await desk.newPage(); await p.goto(`${site.url}/sf/index.html?kit=plain&hud=classic`); await p.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 }); await p.waitForTimeout(1500); await p.evaluate(() => { globalThis.engine.first?.engage(); globalThis.engine.scale = 0.75 }); return p })()
-    await page.evaluate(() => { globalThis.engine.resting = true })
-    const plainDrag = await drag(plainPage)
-    await plainPage.screenshot({ path: join(shots, 'controls-plain.png') })
-    await plainPage.close()
-    await page.evaluate(() => { globalThis.engine.resting = false })
-    const liveDrag2 = await drag(page)
-    console.log(`  (report) frames while the fader is dragged, scale 0.75: kit live ${JSON.stringify(liveDrag)} then ${JSON.stringify(liveDrag2)}, plain ${JSON.stringify(plainDrag)}; the kit's stage ${JSON.stringify(stats && { draws: stats.draws, drawMs: round(stats.drawMs), flushes: stats.flushes, flushMs: round(stats.flushMs) })}`)
-    // Reset from its key: a blast, then the key, and the world is as it was.
-    await page.evaluate(async () => { await globalThis.engine.blast(12) })
-    await page.waitForTimeout(1500)
-    // The billboards are edits that reset lays again (boards.ts): what is counted is beyond them.
-    const beyond = () => page.evaluate(() => globalThis.engine.world.done().length - (globalThis.engine.boards?.edits ?? 0))
-    const edits = await beyond()
-    await roles.reset.click()
-    await page.waitForTimeout(1500)
-    const after = await beyond()
-    check(edits > 0 && after === 0, `reset from its key: ${edits} edits, then ${after}`)
-    if (page.errors.length) check(false, `page errors: ${page.errors.slice(0, 3).join(' | ')}`)
-    await desk.close()
-
-    console.log('\ncontrols, by touch on a phone (390 x 844)')
-    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true })
-    const tp = await open(site, phone)
-    await tp.waitForTimeout(2500)
-    const cdp = await phone.newCDPSession(tp)
-    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] })
-    const holdAt = async (x, y, ms, to = null) => { await touch('touchStart', x, y); if (to) for (let k = 1; k <= 10; k++) await touch('touchMove', x + ((to[0] - x) * k) / 10, y + ((to[1] - y) * k) / 10); await tp.waitForTimeout(ms); await touch('touchEnd') }
-    const centre = async (sel) => { const b = await tp.locator(sel).boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2] }
-    const shown = await tp.evaluate(() => [...document.querySelectorAll('#realm .stick, #realm .up, #realm .down, #realm .use, #realm .fold, #realm .tools')].map((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1 }))
-    check(shown.length === 6 && shown.every(Boolean), `on a phone the stick, up, down, use, the sky's key and the tools are there and inside the screen (${shown.map((x) => (x ? 'in' : 'out')).join(', ')})`)
-    await tp.screenshot({ path: join(shots, 'controls-phone.png') })
-    const q = () => tp.evaluate(() => ({ ...globalThis.engine.pose }))
-    // The stick: a thumb on the left half pushed up flies forward; the cap follows it.
-    let a = await q()
-    await touch('touchStart', 90, 690)
-    for (let k = 1; k <= 10; k++) await touch('touchMove', 90, 690 - 5 * k)
-    await tp.waitForTimeout(900)
-    const capMoved = await tp.evaluate(() => getComputedStyle(document.querySelector('#realm .stick .cap')).transform)
-    await tp.screenshot({ path: join(shots, 'controls-phone-stick.png') })
-    await touch('touchEnd')
-    let b = await q()
-    check(Math.hypot(b.x - a.x, b.z - a.z) > 2 && capMoved !== 'none', `the stick: a thumb pushed up flew ${round(Math.hypot(b.x - a.x, b.z - a.z), 1)} m, its cap under the thumb (${capMoved})`)
-    // The look: a drag on the right half turns the head.
-    a = await q(); await holdAt(300, 180, 200, [220, 180]); b = await q()
-    check(Math.abs(b.yaw - a.yaw) > 0.1, `a drag on the right half turns the head ${round(b.yaw - a.yaw)} rad`)
-    // Up and down, held.
-    a = await q(); await holdAt(...(await centre('#realm .up')), 900); b = await q()
-    check(b.y - a.y > 2, `Up held: ${round(b.y - a.y, 1)} m higher`)
-    a = await q(); await holdAt(...(await centre('#realm .down')), 900); b = await q()
-    check(a.y - b.y > 2, `Down held: ${round(a.y - b.y, 1)} m lower`)
-    // A tool by a tap, then Use on what is ahead.
-    await tp.locator('#realm .tools label').nth(2).tap()
-    check((await tp.evaluate(() => globalThis.engine.tool)) === 'Big charge', 'a tap on 3 picks Big charge')
-    await tp.evaluate((p) => Object.assign(globalThis.engine.pose, p), { ...PARK, pitch: -0.3 })
-    await tp.waitForTimeout(1500)
-    const e0 = await tp.evaluate(() => globalThis.engine.world.done().length)
-    await tp.locator('#realm .use').tap()
-    const used = await until(tp, () => globalThis.engine.world.done().length > (globalThis.engine.boards?.edits ?? 0), 8000)
-    check(used, `Use, tapped: the world has ${await tp.evaluate(() => globalThis.engine.world.done().length)} edits (${e0} before)`)
-    // The sky's panel, opened by its key; a weather by a tap.
-    await tp.locator('#realm .fold').tap()
-    await tp.getByRole('radiogroup', { name: 'Weather' }).getByText('Rain', { exact: true }).tap()
-    check((await tp.evaluate(() => globalThis.engine.realmControls.sky.weather)) === 'rain', 'the sky\'s key opens its panel, and a tap on Rain asks for rain')
-    await tp.waitForTimeout(1500)
-    await tp.screenshot({ path: join(shots, 'controls-phone-sky.png') })
-    if (tp.errors.length) check(false, `page errors: ${tp.errors.slice(0, 3).join(' | ')}`)
-    await phone.close()
+    if (errors.length) check(false, `steady: page errors: ${errors.slice(0, 3).join(' | ')}`)
+    await context.close()
   }
 } finally {
   await browser.close()

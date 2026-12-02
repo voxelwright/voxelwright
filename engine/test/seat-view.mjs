@@ -1,5 +1,5 @@
 // The driver's seat is one of the driving camera's views, and every car is seen out of from it (#74). The city page
-// in the installed Chrome with WebGPU, nothing stubbed.
+// in the installed Chrome with WebGPU, nothing stubbed, opened with `?seat=1`: the seat view is off by default (#255).
 //
 // The camera: C (as the touch kit's Cam and a pad's next camera, which press it) goes round every view of
 // drive-cam.ts `DRIVE_CAM_MODES` in turn, the seat among them, the eye in the seat exactly while the camera says
@@ -20,12 +20,12 @@
 //
 //   node test/seat-view.mjs [--out dir] [--shelf dir]   dir: the seat's pictures, and the street's without the car
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DRIVE_CAM_LABELS, DRIVE_CAM_MODES } from '../page/drive-cam.ts'
 import { car } from '../page/living.ts'
-import { arg, here, start, still } from './kit.mjs'
+import { arg, here, shotBuffer, start, still } from './kit.mjs'
 
 const out = arg('out', '') && resolve(arg('out', ''))
 if (out) mkdirSync(out, { recursive: true })
@@ -99,7 +99,9 @@ function firstMet(c, eye, side, down) {
 const BAND = { x: [0.38, 0.62], y: [0.28, 0.42] }
 /** The picture as shown, 160 by 90, as brightness 0 to 1: the band's pixels. */
 const band = async (page, path) => {
-  const png = (await page.screenshot(path ? { path } : {})).toString('base64')
+  const buf = await shotBuffer(page)
+  if (path) writeFileSync(path, buf)
+  const png = buf.toString('base64')
   return page.evaluate(async ([png, B]) => {
     const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())
     const paper = new OffscreenCanvas(160, 90).getContext('2d')
@@ -120,7 +122,7 @@ const follows = (seat, street) => {
 const { city, check, failures, finish } = await start()
 try {
   for (const mirrors of [1, 0]) {
-    const page = await city(`fire=0&sound=0&music=0&people=0&scale=1&hour=11&mirrors=${mirrors}`, { size: [1280, 720], dpr: 1 })
+    const page = await city(`fire=0&sound=0&music=0&people=0&scale=1&hour=11&seat=1&mirrors=${mirrors}`, { size: [1280, 720], dpr: 1 })
     await still(page)
     await page.evaluate(() => { const off = globalThis.engine.off; off.add('puffs'); off.add('crumbs') })
     const tap = async (code) => { await page.keyboard.down(code); await page.waitForTimeout(60); await page.keyboard.up(code); await page.waitForTimeout(150) }

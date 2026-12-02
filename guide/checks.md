@@ -7,6 +7,7 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 
 | Name | Default run | Required file |
 | --- | --- | --- |
+| `antigravity-mcp` | ci |  |
 | `babble` | ci |  |
 | `build-addroom` | local |  |
 | `build-plan` | local |  |
@@ -30,7 +31,8 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `host-stop` | local |  |
 | `host-typecheck` | ci |  |
 | `host-village` | local |  |
-| `host-villager` | ci |  |
+| `host-villager` | local |  |
+| `hygiene` | ci |  |
 | `invent` | local |  |
 | `kernel` | local |  |
 | `music` | local |  |
@@ -46,7 +48,10 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `prop-sandbox` | local |  |
 | `reminders` | local |  |
 | `route-inside` | ci |  |
+| `sf-carriageway` | local | `engine/dist-sf/sf/current.json` |
+| `sf-steps` | local | `engine/dist-sf/sf/current.json` |
 | `sketch` | local |  |
+| `skills` | ci |  |
 | `sound` | local |  |
 | `sound-lab` | local | `home/.sound-lab/manifest.json` |
 | `street-agent` | local |  |

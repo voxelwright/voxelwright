@@ -2,7 +2,8 @@
 // of sectors at one coarseness and answers with each sector's tree. It keeps nothing between
 // asks: the edits that reach the column come with the ask.
 
-import { need, open } from './bay.ts'
+import { dropped, need, open } from './bay.ts'
+import { wasmView } from './wasm.ts'
 
 export interface Ask {
   id: number
@@ -14,7 +15,7 @@ export interface Ask {
   y1: number
   /** What has been done to the world that reaches this column, as the core reads it (edits.ts). */
   edits: Int32Array
-  /** The lowest and one past the highest cell each of those edits can change, two numbers an edit. */
+  /** The lowest and one past the highest cell each of those edits can change, two numbers an edit, in the world's cells (not the finest: `fine`). */
   heights: Int32Array
   /** How many times finer than the core's own the world's finest cells are (#259): the first `fine` boxes hold the core's cells written out 2, 4 times each way. 0 as things are. */
   fine?: number
@@ -38,6 +39,10 @@ export interface Answer {
   lacking?: boolean
   /** Error message if the worker failed to build this column (e.g. WASM OOM/trap): World replaces this worker and retries. */
   failed?: string
+  /** Truncated error stack (up to 2 KB) when `failed` was thrown as an Error (#392). */
+  stack?: string
+  /** Worker core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */
+  wasmBytes?: number
 }
 
 interface Core {
@@ -55,12 +60,17 @@ interface Core {
 const EARTH = 1
 const SIDE = 64
 
-let ready: Promise<Core> = open<Core>(new URL('./core.wasm', import.meta.url).href)
+/**
+ * A core that will not open is reported by the next ask, whose `await ready` throws and posts `{ failed }` (#398):
+ * the rejection is seen here as well only so that a boot that fails before any ask is not an unhandled rejection.
+ */
+const watched = (p: Promise<Core>): Promise<Core> => { p.catch(() => {}); return p }
+let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta.url).href))
 
 self.onmessage = async (e: MessageEvent<Ask>) => {
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
   const anew = (e.data as unknown as { core?: string }).core
-  if (anew) { ready = open<Core>(anew); return }
+  if (anew) { const prev = ready; ready = watched(open<Core>(anew)); void prev.then((c) => dropped(c), () => {}); return }
   const ask = e.data, t0 = performance.now()
   try {
     const core = await ready
@@ -68,12 +78,14 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     // The core's memory moves when it grows: ask for an address first, then look at the memory.
     // A box of cells finer than the core's: its sectors are parts of the core's finest, and the span is theirs.
     const fine = ask.fine ?? 0, finer = Math.max(0, fine - ask.level), lod = Math.max(0, ask.level - fine)
+    // An edit's heights are the world's cells, a sector's the finest (#397): 1, 2 or 4 of these to one of those.
+    const fineScale = 1 << fine
     // In the Bay that comes in tiles (#373): the ones that know this column, before anything is asked of it.
     // Bounded so one stalled tile marks the column lacking and retries rather than pinning the worker queue.
     let lacking = false
     { const wide = SIDE << lod, x0 = (ask.sx >> finer) * wide, z0 = (ask.sz >> finer) * wide; lacking = !(await need(core, x0, z0, x0 + wide, z0 + wide, 1 << lod, 8000)) }
     const spanAt = core.sector_span(ask.sx >> finer, ask.sz >> finer, lod)
-    const span = new Int32Array(core.memory.buffer, spanAt, 2)
+    const span = wasmView(Int32Array, core.memory, spanAt, 2)
     const lo = span[0] << finer, hi = ((span[1] + 1) << finer) - 1
     const count = ask.y1 - ask.y0 + 1, sizes = new Uint32Array(count)
     const parts: Uint32Array[] = []
@@ -81,27 +93,28 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     core.fine_cells(ask.bricks ? 1 : 0)
     // The column's edits are told to the core once: it keeps them for every sector asked of it after.
     const roomAt = core.edits_room(ask.edits.length)
-    new Int32Array(core.memory.buffer, roomAt, ask.edits.length).set(ask.edits)
+    wasmView(Int32Array, core.memory, roomAt, ask.edits.length).set(ask.edits)
     for (let i = 0; i < count; i++) {
       const sy = ask.y0 + i
       // Whether any edit reaches this sector: one that does not is what the rules alone make it.
       let touched = false
-      for (let k = 0; k < ask.heights.length; k += 2) if (ask.heights[k + 1] > sy * size && ask.heights[k] < (sy + 1) * size) { touched = true; break }
+      for (let k = 0; k < ask.heights.length; k += 2) if (ask.heights[k + 1] * fineScale > sy * size && ask.heights[k] * fineScale < (sy + 1) * size) { touched = true; break }
       if (!touched && sy > hi) continue
       if (!touched && sy < lo) { sizes[i] = 1; parts.push(Uint32Array.of(EARTH)); total += 1; continue }
       const n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer) : core.make_sector(ask.sx, sy, ask.sz, lod)
       sizes[i] = n
       if (!finer) refused += core.fine_refused()
-      if (n) { const wordsAt = core.tree_words(); parts.push(new Uint32Array(core.memory.buffer, wordsAt, n).slice()); total += n }
+      if (n) { const wordsAt = core.tree_words(); parts.push(wasmView(Uint32Array, core.memory, wordsAt, n).slice()); total += n }
     }
     const words = new Uint32Array(total)
     let at = 0
     for (const p of parts) { words.set(p, at); at += p.length }
-    const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused, ...(lacking ? { lacking: true } : {}) }
+    const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused, wasmBytes: core.memory.buffer.byteLength, ...(lacking ? { lacking: true } : {}) }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   } catch (failed) {
     const sizes = new Uint32Array(0), words = new Uint32Array(0)
-    const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused: 0, failed: String(failed) }
+    const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined
+    const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused: 0, failed: String(failed), ...(stack ? { stack } : {}) }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   }
 }

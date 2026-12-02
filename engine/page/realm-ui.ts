@@ -9,7 +9,7 @@
 // checks set the same things, and every frame what is shown is read back from the page.
 import { OWN_HOUR, skies, UNSET, WEATHERS, type Weather } from './weather.ts'
 import { modes, MODES, type Mode, type ModesPage } from './modes.ts'
-import type { Input } from './input.ts'
+import { bindUseButton, type Input } from './input.ts'
 import type { Marcher } from './march.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
 import { legends } from './typeface.ts'
@@ -52,6 +52,8 @@ export interface RealmPage {
   driveControls?(): void
   /** Unobtrusive PWA install action (pwa.ts): shown in Settings only when installable and not yet installed. */
   install?: { available(): boolean; prompt(): Promise<unknown>; subscribe(fn: () => void): () => void }
+  /** Called when the Settings drawer opens or closes (for telemetry / crash breadcrumbs, #255). */
+  onSettings?(open: boolean): void
 }
 
 const MODE_NAMES: Record<Mode, string> = { light: 'Light', dark: 'Dark', sf: 'SF now' }
@@ -171,21 +173,29 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .sky .modes { grid-template-columns: repeat(3, 1fr); }
   #realm .sky .modes > label:last-child { grid-column: auto; }
   @media (orientation: portrait) { #realm .sky:has(.modes) .ticks { display: none; } }
-  /* On its side the phone is low: the panel is two columns, the sky's on the left and the graphics and keys on the right. */
+  /* On its side the phone is low: three columns across row 1 (world, graphics, resolution) and action buttons spanning the full foot row 2 so everything fits cleanly above the safe bottom inset. */
   @media (orientation: landscape) {
-    #realm .sky { inline-size: min(calc(100vw - 2 * max(12px, env(safe-area-inset-left)) - 24px), calc(var(--vx) * 150)); grid-template-columns: 1fr 1fr; column-gap: calc(var(--vx) * 6); align-items: start; }
-    /* (With the resolution a third column: the panel as wide as the phone allows.) */
-    #realm .sky:has(.part.res) { left: max(12px, env(safe-area-inset-left)); right: auto; inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left)) - max(12px, env(safe-area-inset-right)) - 68px), calc(var(--vx) * 228)); grid-template-columns: 1fr 1fr 1fr; }
-    #realm .sky .part { display: grid; gap: calc(var(--vx) * 3); align-content: start; }
-    #realm .sky .part.world { grid-column: 1; grid-row: 1 / span 2; }
-    /* (A column a third of the panel: the section's name and the clock kept on one line.) */
-    #realm .sky:has(.part.res) { grid-template-columns: 1.25fr 1fr 1fr; }
-    #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
-    #realm .sky header > output { font-size: 17px; }
-    #realm .sky .part.acts { grid-column: 2 / -1; grid-row: 2; }
-    #realm .sky .sep { display: none; }
+    html:not(.first) #realm .sky { inline-size: min(calc(100vw - 2 * max(12px, env(safe-area-inset-left)) - 24px), calc(var(--vx) * 150)); grid-template-columns: 1fr 1fr; column-gap: calc(var(--vx) * 5); align-items: start; }
+    /* (With the resolution a third column: the panel as wide as the phone allows, clear of the Settings gear.) */
+    html:not(.first) #realm .sky:has(.part.res) { left: max(12px, env(safe-area-inset-left)); right: auto; inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left)) - max(12px, env(safe-area-inset-right)) - 72px), 636px); grid-template-columns: 1.15fr 1fr 1.1fr; }
+    html:not(.first) #realm .sky .part { display: grid; gap: calc(var(--vx) * 2.5); align-content: start; }
+    html:not(.first) #realm .sky .part.world { grid-column: 1; grid-row: 1; }
+    html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
+    html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
+    html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
+    html:not(.first) #realm .sky header > output { font-size: 17px; }
+    html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
+    html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
+    html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
+    html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
+    html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
+    html:not(.first) #realm .sky .rates { grid-template-columns: 1fr 1fr; }
+    html:not(.first) #realm .sky .rates > label:last-child { grid-column: 1 / -1; }
+    html:not(.first) #realm .sky .sep { display: none; }
     /* (The sky's keys are the first view's here, first.ts: in the realm's own panel a row more runs off the screen.) */
-    #realm .sky .modes { display: none; }
+    html:not(.first) #realm .sky .modes { display: none; }
+    /* (The Say card no wider than it was when it took its words' width, #255: clear of the tool key in the top right.) */
+    #realm .egg-line { inline-size: min(424px, calc(100vw - 240px)) !important; }
   }
   #realm .egg-line input { font-size: 16px !important; }
   /* Down the right edge. Held upright, standing on the thumb's key: under the skyline's signs, which are the upper third of an upright
@@ -196,12 +206,13 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .tools > label { min-inline-size: calc(var(--vx) * 20); }
   /* Open, the sky's panel is over where the tools and thumb keys stand: they step aside until it is folded. */
   #realm.open :is(.tools, .thumbs) { display: none; }
-  #realm .thumbs { display: block; pointer-events: none; }
+  #realm .thumbs { position: absolute; inset: 0; display: block; pointer-events: none; }
   #realm .thumbs > * { pointer-events: auto; }
   #realm .stick { position: absolute; left: 0; top: 0; inline-size: 132px; block-size: 132px; margin: -66px 0 0 -66px; pointer-events: none !important; transition: opacity 0.2s; opacity: 0.55; }
   #realm .stick.on { opacity: 1; transition: none; }
   #realm .stick .cap { position: absolute; left: 50%; top: 50%; inline-size: 52px; block-size: 52px; margin: -26px 0 0 -26px; min-inline-size: 0; padding: 0; pointer-events: none; }
   #realm .act { position: absolute; right: max(16px, env(safe-area-inset-right)); bottom: calc(max(20px, env(safe-area-inset-bottom)) + 64px); display: grid; grid-template-columns: auto auto; align-items: end; gap: 14px; }
+  #realm .act .vx-button, #realm .fold { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #realm .fly { display: grid; gap: 10px; }
   #realm .fly .vx-button { min-inline-size: 60px; justify-content: center; }
   #realm .use { --vx: 6px; min-inline-size: 96px; min-block-size: 96px; justify-content: center; }
@@ -210,6 +221,36 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     #realm .act { grid-template-columns: auto; justify-items: end; gap: 10px; bottom: max(20px, env(safe-area-inset-bottom)); }
     #realm .fly { grid-auto-flow: column; order: 2; }
   }
+}
+/* Short landscape viewports (including fine-pointer windows & mobile emulation <= 520px tall): compact 3-column gameplay Settings panel so Dynamic Resolution, Target FPS and actions never clip off-screen. */
+@media (orientation: landscape) and (max-height: 520px) {
+  html:not(.first) #realm .sky,
+  html:not(.first) #realm.folds .sky {
+    top: max(12px, calc(env(safe-area-inset-top, 0px) + 10px));
+    left: max(12px, calc(env(safe-area-inset-left, 0px) + 10px));
+    right: auto;
+    inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 636px);
+    padding: calc(var(--vx) * 2.5) calc(var(--vx) * 4);
+    gap: calc(var(--vx) * 2);
+    column-gap: calc(var(--vx) * 4);
+    grid-template-columns: 1.15fr 1fr 1.1fr;
+    align-items: start;
+  }
+  html:not(.first) #realm .sky .part { display: grid; gap: calc(var(--vx) * 2.5); align-content: start; }
+  html:not(.first) #realm .sky .part.world { grid-column: 1; grid-row: 1; }
+  html:not(.first) #realm .sky .part.gfx { grid-column: 2; grid-row: 1; }
+  html:not(.first) #realm .sky .part.res { grid-column: 3; grid-row: 1; }
+  html:not(.first) #realm .sky .part.acts { grid-column: 1 / -1; grid-row: 2; gap: calc(var(--vx) * 2); }
+  html:not(.first) #realm .sky .part.acts .foot { gap: calc(var(--vx) * 2); }
+  html:not(.first) #realm .sky .part.acts .foot > .vx-button { flex: 1 1 auto; }
+  html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
+  html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
+  html:not(.first) #realm .sky .modes,
+  html:not(.first) #realm .sky .sep { display: none; }
+  html:not(.first) #realm .sky .rates { grid-template-columns: 1fr 1fr; }
+  html:not(.first) #realm .sky .rates > label:last-child { grid-column: 1 / -1; }
+  html:not(.first) #realm .sky h2 { font-size: 11.5px; white-space: nowrap; }
+  html:not(.first) #realm .sky header > output { font-size: 17px; }
 }
 `
 
@@ -278,7 +319,7 @@ export function realmControls(page: RealmPage) {
       </div>` : ''}
       <div class="part acts" role="group" aria-label="Actions">
       <div class="vx-groove" role="separator"></div>
-      <div class="foot">${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="In-car radio &amp; YouTube Music playlists (R while driving)">Radio…</button>' : ''}${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}${page.driveControls ? '<button class="vx-button controls" type="button" aria-haspopup="dialog" title="How a car steers and drives by touch">Controls…</button>' : ''}${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report…</button>' : ''}${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}<button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button><button class="vx-button reset" type="button" data-vx-kind="danger" title="Put the world back as it was (Backspace)">Reset world</button></div>
+      <div class="foot">${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; YouTube Music playlists (N to tune, Shift+N for picker)">Radio…</button>' : ''}${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}${page.driveControls ? '<button class="vx-button controls" type="button" aria-haspopup="dialog" title="How a car steers and drives by touch">Controls…</button>' : ''}${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report…</button>' : ''}${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}<button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button><button class="vx-button reset" type="button" data-vx-kind="danger" title="Put the world back as it was (Backspace)">Reset world</button></div>
       </div>
     </section>
     <div class="vx-toggle-group tools" role="radiogroup" aria-label="Tool">
@@ -286,7 +327,7 @@ export function realmControls(page: RealmPage) {
     </div>
     <div class="thumbs">
       <div class="vx-recess stick" aria-hidden="true"><span class="vx-button cap" tabindex="-1"></span></div>
-      <div class="act">
+      <div class="act" data-play-key>
         <div class="fly">
           <button class="vx-button up" type="button" aria-label="Fly up">Up</button>
           <button class="vx-button down" type="button" aria-label="Fly down">Down</button>
@@ -354,43 +395,91 @@ export function realmControls(page: RealmPage) {
   for (const g of graphics) g.addEventListener('change', () => { if (g.checked) page.graphics?.set(g.value) })
   for (const fx of windowFx) fx.addEventListener('change', () => { if (fx.checked) page.windowEffect?.set(fx.value as WindowEffect) })
   // Dynamic resolution On/Off: On steers resolution to hold Target FPS; Off pins it where the slider stands.
-  let sizing = false
+  let sizing = false, shownRes = ''
+  const syncRes = () => {
+    if (!res || !resAuto || !resFps || !resManual || !resIn || !resOut) return
+    const r = res.get(), at = String(Math.round(r.scale * 100)), key = `${at},${r.auto},${r.target},${r.fixed}`
+    if (key === shownRes) return
+    const toggled = resFps.hidden !== !r.auto
+    shownRes = key
+    resAuto.checked = r.auto
+    resFps.hidden = !r.auto
+    resManual.hidden = r.auto
+    if (!sizing) resIn.value = at
+    resOut.value = `${at}%`
+    for (const el of rates) el.checked = el.value === String(r.target)
+    for (const el of [resAuto, resIn, ...rates]) el.disabled = r.fixed
+    if (toggled && !panel.hidden && kit) {
+      const shown = r.auto ? resFps.querySelector('.rates') : resManual.querySelector('.vx-slider')
+      if (shown) kit.refresh?.(shown)
+      kit.refresh?.(panel)
+    }
+  }
   resIn?.addEventListener('pointerdown', () => { sizing = true })
   addEventListener('pointerup', () => { sizing = false })
-  resAuto?.addEventListener('change', () => res?.set({ auto: resAuto.checked }))
-  resIn?.addEventListener('input', () => res?.set({ scale: Number(resIn.value) / 100 }))
-  for (const r of rates) r.addEventListener('change', () => { if (r.checked) res?.set({ target: Number(r.value), auto: true }) })
+  resAuto?.addEventListener('change', () => { res?.set({ auto: resAuto.checked }); syncRes() })
+  resIn?.addEventListener('input', () => { res?.set({ scale: Number(resIn.value) / 100 }); syncRes() })
+  for (const r of rates) r.addEventListener('change', () => { if (r.checked) { res?.set({ target: Number(r.value), auto: true }); syncRes() } })
   // The line opens in the same press, so that a phone brings its keyboard up (Safari does only for a focus the hand made).
   // Where the panel is a drawer behind its key, it is folded first: the line is to be read.
   // (The line was hidden when the kit took up the controls, and is drawn as a card of it once it is shown.)
   root.querySelector('.say')?.addEventListener('click', () => { if (coarse.matches || root.classList.contains('folds')) folded(true); page.say?.(); const line = root.querySelector('.egg-line:not([hidden])'); if (line && !line.hasAttribute('data-vx-live')) kit?.adopt(line) })
   // On a phone the panel folds away behind its key.
   const folded = (on: boolean) => {
+    const wasOpen = !panel.hidden
+    if (on) delete panel.dataset.padMenu
     panel.hidden = on; fold.setAttribute('aria-expanded', String(!on)); root.classList.toggle('open', !on)
+    const isOpen = !panel.hidden
+    if (wasOpen !== isOpen) page.onSettings?.(isOpen)
     if (!on && kit) {
       for (const el of panel.querySelectorAll('.vx-slider, .vx-toggle-group, .vx-switch')) if (!el.closest('[hidden]')) kit.refresh?.(el)
       kit.refresh?.(panel)
     }
   }
-  fold.addEventListener('click', () => folded(!panel.hidden))
+  // Opened by a key (Enter, Space, or a pad's A: a click with no pointer), the focus goes in to its first control; put away
+  // from inside it by Escape or a pad's B, the focus comes back to the gear (#384, game-ux rule 7).
+  const firstControl = () => [...panel.querySelectorAll<HTMLElement>('input:checked, input:not([type=radio]), button, select')].find((el) => !el.closest('[hidden]') && !(el as HTMLInputElement).disabled && el.getClientRects().length > 0)
+  const opened = () => { folded(false); firstControl()?.focus({ focusVisible: true } as FocusOptions) }
+  const putAway = () => { folded(true); fold.focus() }
+  fold.addEventListener('click', (e) => { if (!panel.hidden) folded(true); else if (e.detail === 0) opened(); else folded(false) })
+  panel.addEventListener('keydown', (e) => { if (e.key !== 'Escape' || panel.hidden) return; e.preventDefault(); e.stopPropagation(); putAway() })
+  // A pad's Menu opens it as a menu the pad steers (input.ts: a panel marked `data-pad-menu`), and again puts it away.
+  page.controls.always('PadMenu', () => {
+    if (!panel.hidden && 'padMenu' in panel.dataset) { putAway(); return true }
+    panel.dataset.padMenu = ''
+    opened()
+    return true
+  })
   folded(coarse.matches)
   // The bank of tools stands down the right edge on a phone and lies along the bottom elsewhere.
   const lay = () => { $<HTMLElement>('.tools').dataset.vxWay = coarse.matches ? 'down' : ''; if (!coarse.matches) delete $<HTMLElement>('.tools').dataset.vxWay }
   lay()
   coarse.addEventListener('change', () => { lay(); folded(coarse.matches || root.classList.contains('folds')); kit?.refresh?.($<HTMLElement>('.tools')) })
-  // Up and down are held, as Space and C are; Use does what a tap of the old round key did.
+  // Up and down are held, as Space and C are; Use fires immediately on press and holds for hold-to-use weapons/tools.
   const holding = (el: HTMLElement, code: string) => {
-    const on = (e: PointerEvent) => { e.preventDefault(); el.setPointerCapture(e.pointerId); page.controls.hold(code, true) }
-    const off = () => page.controls.hold(code, false)
+    const pointers = new Set<number>()
+    const on = (e: PointerEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      try { el.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+      pointers.add(e.pointerId)
+      page.controls.hold(code, true)
+    }
+    const off = (e: PointerEvent) => {
+      if (!pointers.delete(e.pointerId)) return
+      if (pointers.size === 0) page.controls.hold(code, false)
+    }
+    const clear = () => { if (pointers.size) { pointers.clear(); page.controls.hold(code, false) } }
     el.addEventListener('pointerdown', on)
-    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, off)
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.addEventListener(t, off)
+    addEventListener('blur', clear)
   }
   holding($('.up'), 'Space')
   holding($('.down'), 'KeyC')
-  $<HTMLButtonElement>('.use').addEventListener('click', () => page.controls.use())
+  bindUseButton($<HTMLButtonElement>('.use'), page.controls)
 
   // Every frame: the sky goes on towards what was asked, and the controls show what the page has.
-  let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownRes = '', shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''
+  let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''
   page.watch((gap) => {
     sky.step(gap / 1000)
     mode?.step(gap / 1000)
@@ -409,25 +498,7 @@ export function realmControls(page: RealmPage) {
     const fx = page.windowEffect?.get() ?? ''
     if (fx !== shownWindowFx) { shownWindowFx = fx; for (const el of windowFx) el.checked = el.value === fx }
     // Dynamic resolution: On shows the Target FPS bank; Off shows the manual resolution fader.
-    if (res && resAuto && resFps && resManual && resIn && resOut) {
-      const r = res.get(), at = String(Math.round(r.scale * 100)), key = `${at},${r.auto},${r.target},${r.fixed}`
-      if (key !== shownRes) {
-        const toggled = resFps.hidden !== !r.auto
-        shownRes = key
-        resAuto.checked = r.auto
-        resFps.hidden = !r.auto
-        resManual.hidden = r.auto
-        if (!sizing) resIn.value = at
-        resOut.value = `${at}%`
-        for (const el of rates) el.checked = el.value === String(r.target)
-        for (const el of [resAuto, resIn, ...rates]) el.disabled = r.fixed
-        if (toggled && !panel.hidden && kit) {
-          const shown = r.auto ? resFps.querySelector('.rates') : resManual.querySelector('.vx-slider')
-          if (shown) kit.refresh?.(shown)
-          kit.refresh?.(panel)
-        }
-      }
-    }
+    syncRes()
     // The kit's day and night follow the hour (SPEC: a world with a time of day sets data-theme from its clock).
     // (Following San Francisco, by its sun, which sets near five in winter and half past eight in summer.)
     const dark = mode?.showing === 'sf' ? page.march.day < 0.5 : h < 6.5 || h >= 18.5
@@ -456,6 +527,8 @@ export function realmControls(page: RealmPage) {
   }
   return {
     sky, root, get kit() { return kit },
+    /** Whether the Settings panel is currently visible. */
+    get settingsOpen() { return !panel.hidden },
     /** Light, Dark or San Francisco now (modes.ts), where the realm has them. */
     modes: mode,
     /** Folds the hour's panel behind its key, on a wide page too, or opens it. */

@@ -1,6 +1,6 @@
 ---
 name: master-server
-description: The crates, versions and verified recipes behind master/ (village-master, Rust), the server that lists player-hosted lobbies and passes one WebRTC offer and one answer per join (issue #526). Load before changing the master, building a host or page against its protocol, or adding a crate to it.
+description: "The crates, versions and verified recipes behind master/ (village-master, Rust), the server that lists player-hosted lobbies and passes one WebRTC offer and one answer per join (issue #526). Load before changing the master, building a host or page against its protocol, or adding a crate to it."
 ---
 
 # Master server

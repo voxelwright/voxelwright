@@ -16,15 +16,15 @@
 //   - the key folds the panel again, and Low is still chosen after a reload;
 //   - (desk and upright phone) two presses on the EXPLORE board still go in, the panel folded behind the key there,
 //     and the way back comes to the first view with the key shown and the panel folded.
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
-const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'landing-sky'))
+const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'landing-sky'))
 const sizes = arg('sizes', 'desk,phone,side').split(',')
 const failures = [], errors = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -32,6 +32,7 @@ if (!has('no-build')) {
   const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF or pass a valid --dist`); process.exit(1) }
 mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 const back = await turn()
@@ -55,9 +56,11 @@ const look = (page) => page.evaluate(() => {
   // (A kit key's solid stands up and to the left of its face, and a voxel past it all round: 12 px is room for it.)
   const k = box(key), grown = { x0: k.x0 - 12, y0: k.y0 - 12, x1: k.x1 + 4, y1: k.y1 + 4 }
   const meets = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
-  const boards = e.boards.records.map((b) => { const w = e.boards.where(b.id); return w && { id: b.id, x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 } }).filter(Boolean)
-  // What the open panel must leave clear: the EXPLORE board, its tower (the building under it, from the street to its
-  // roof and 30 m either side of its middle, projected as sf-towers.mjs projects the landmarks) and BLOG.
+  // (A neon sign's box is not all sign: the parts of it that are, boards.where `parts`.)
+  const boards = e.boards.records.flatMap((b) => { const w = e.boards.where(b.id); return !w ? [] : (w.parts ?? [{ x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 }]).map((p) => ({ id: b.id, ...p })) })
+  // What the open panel must leave clear: the PLAY sign (the board that leads in), its tower (the building beside it,
+  // from the street up to the sign's point and 30 m either side of its middle, projected as sf-towers.mjs projects
+  // the landmarks; the sign's own box is the rest of it) and BLOG.
   const v = e.view(), rect = document.querySelector('canvas').getBoundingClientRect()
   const on = (c) => { const d = [c[0] - v.eye[0], c[1] - v.eye[1], c[2] - v.eye[2]], far = d[0] * v.forward[0] + d[1] * v.forward[1] + d[2] * v.forward[2]; return { x: (((d[0] * v.right[0] + d[1] * v.right[1] + d[2] * v.right[2]) / (v.tanHalf * (rect.width / rect.height) * far) + 1) / 2) * rect.width, y: ((1 - (d[0] * v.up[0] + d[1] * v.up[1] + d[2] * v.up[2]) / (v.tanHalf * far)) / 2) * rect.height, far } }
   const ex = e.boards.records.find((r) => r.does === 'explore'), foot = ex && on([ex.building[0], 0, ex.building[1]]), roof = ex && on([ex.building[0], ex.at[1], ex.building[1]])
@@ -74,7 +77,7 @@ const look = (page) => page.evaluate(() => {
     key: vis(key), words: key.textContent.trim(), name: key.getAttribute('aria-label'), glyph: key.dataset.vxIcon, covers, cramped, panelAt: [s.left, s.top, s.width, s.height].map(Math.round), keep: keep.map((b) => `${b.id} ${[b.x0, b.y0, b.x1, b.y1].map(Math.round).join(',')}`), at: [Math.round(k.x0), Math.round(k.y0), Math.round(k.x1 - k.x0), Math.round(k.y1 - k.y0)], vw: innerWidth, vh: innerHeight,
     over: boards.filter((b) => meets(grown, b)).map((b) => b.id), credits: !!document.querySelector('#first .credits') && meets(grown, box(document.querySelector('#first .credits'))),
     panel: vis(document.querySelector('#realm .sky')), others,
-    parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .graphics', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
+    parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .graphics', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', radio: '#realm .sky .radio', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
     weather: e.realmControls.sky.weather, preset: e.graphics.preset, resolution: e.graphics.resolution, kept: (() => { try { return localStorage.getItem('village.graphics') } catch { return null } })(),
     checked: document.querySelector('#realm input[name=realm-graphics]:checked')?.value ?? null,
     resAutoShown: vis(document.querySelector('#realm .sky .res-auto')),
@@ -118,7 +121,7 @@ try {
     await page.screenshot({ path: join(shots, `${size}-open.png`) })
     check(open.panel && !open.cramped.length, `every seat's words are inside its key${open.cramped.length ? ` (not ${open.cramped.join(', ')})` : ''}`)
     check(open.panel && !open.covers.length, `the open panel (${open.panelAt.join(', ')}) leaves clear ${open.keep.join('; ')}${open.covers.length ? ` (but covers ${open.covers.join(', ')})` : ''}`)
-    check(open.panel && open.parts.weather && open.parts.graphics && open.parts.credits && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the panel: ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
+    check(open.panel && open.parts.weather && open.parts.graphics && open.parts.credits && open.parts.radio && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the panel: ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
 
     await press(page, phone, ...(await middle(page, `#realm .weather label:has(${label('realm-weather', 'fog')})`)))
     await press(page, phone, ...(await middle(page, `#realm .graphics label:has(${label('realm-graphics', 'low')})`)))
@@ -158,6 +161,26 @@ try {
     check(!(await look(page)).panel, 'the key folds the panel again')
     await page.screenshot({ path: join(shots, `${size}-fog-low.png`) })
 
+    // Radio is directly available on the main landing page (first view) without engaging into play.
+    await press(page, phone, ...(await middle(page, '#first .corner .first-radio')))
+    const pickerOpened = await until(page, () => document.querySelector('#radio-picker')?.open === true, 5000)
+    check(pickerOpened && !(await look(page)).engaged, 'landing Radio button opens the radio picker on the main landing page without engaging')
+    if (pickerOpened) {
+      await press(page, phone, ...(await middle(page, '#radio-picker .rp-item[data-playlist-id="twinpeaks"]')))
+      await page.waitForTimeout(250)
+      const radioOn = await page.evaluate(() => ({
+        id: globalThis.engine.ears?.radio?.state.station.id,
+        playing: globalThis.engine.ears?.radio?.state.playing,
+        dot: document.querySelector('#first .corner .first-radio')?.classList.contains('playing'),
+        engaged: globalThis.engine.first.engaged,
+      }))
+      check(radioOn.id === 'twinpeaks' && radioOn.playing && radioOn.dot && !radioOn.engaged, `landing radio plays Twin Peaks Chill and lights the landing button (${JSON.stringify(radioOn)})`)
+      await press(page, phone, ...(await middle(page, '#radio-picker .rp-close')))
+      await page.waitForTimeout(200)
+      await page.evaluate(() => globalThis.engine.ears?.radio?.tune('off', true))
+      await page.waitForTimeout(150)
+    }
+
     await page.reload()
     await ready(page)
     const kept = await look(page)
@@ -165,17 +188,21 @@ try {
     await page.evaluate(() => { try { localStorage.removeItem('village.graphics'); localStorage.removeItem('village.resolution') } catch { /* nothing kept */ } })
 
     if (size !== 'side') {
-      // Open the panel, then go in: the panel is folded on the roof. On a desk by two presses on the board (the panel
-      // is clear of it); on an upright phone the open panel is over the board, so by the host's `explore`.
+      // Open the panel, then go in: the panel is folded once in play. On a desk by pressing EXPLORE (opening the 3D
+      // map entry picker, #23/#99) and confirming Start; on an upright phone the open panel is over the board, so by the host's `explore`.
       await press(page, phone, ...(await middle(page, '#realm .fold')))
       await page.waitForTimeout(400)
       check((await look(page)).panel, 'the panel is open as the visitor goes in')
       const board = async () => { const w = await page.evaluate(() => globalThis.engine.boards.where('explore')); return [w.x, w.y] }
       if (phone) await page.evaluate(() => void globalThis.engine.explore.go())
-      else { await press(page, phone, ...(await board())); await page.waitForTimeout(800); await press(page, phone, ...(await board())) }
+      else {
+        await press(page, phone, ...(await board()))
+        const picked = await until(page, () => globalThis.engine.explore.state === 'picking' && !!document.querySelector('#world-map .wm-visit'), 15_000)
+        if (picked) await page.locator('#world-map .wm-visit').click()
+      }
       const went = await until(page, () => globalThis.engine.explore.state === 'in', 60_000)
       const inside = await look(page)
-      check(went && inside.engaged && !inside.first && !inside.panel && inside.key, `${phone ? 'the host\'s explore' : 'two presses on EXPLORE'} still go${phone ? 'es' : ''} in (${inside.state}): the panel folded behind the key there`)
+      check(went && inside.engaged && !inside.first && !inside.panel && inside.key, `${phone ? 'the host\'s explore' : 'EXPLORE -> Start'} still goes in (${inside.state}): the panel folded behind the key there`)
       await page.evaluate(() => globalThis.engine.explore.back())
       const home = await until(page, () => globalThis.engine.explore.state === 'idle' && !globalThis.engine.first.engaged, 60_000)
       await page.waitForTimeout(800)

@@ -1,10 +1,10 @@
 {
   "enableAllProjectMcpServers": true,
-  "enabledMcpjsonServers": ["voxelwright-game"],
+  "enabledMcpjsonServers": ["voxelwright-game", "voxelwright-audio"],
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "mcp__t3-code__delegate_task|mcp__t3-code__t3_thread_launch",
+        "matcher": "mcp__t3-code__delegate_task|mcp__t3-code__t3_thread_launch|Agent",
         "hooks": [
           { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/dispatch-log.mjs\"", "timeout": 10 }
         ]

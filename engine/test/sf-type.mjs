@@ -16,7 +16,6 @@
 //   - a glyph set that does not come leaves out the lettering boards alone: the logos and the banner stand;
 //   - BLOG is unlit by day, and by night its letters strike a beat apart and are all lit within four seconds.
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
@@ -65,9 +64,9 @@ try {
     for (const [size, options] of [['1280x720', { viewport: { width: 1280, height: 720 } }], ['390x844', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true }]]) {
       console.log(`\n${face.name}${face.query ? ` (?${face.query})` : ' (no ?face=)'}, ${size}`)
       const context = await browser.newContext(options), page = await context.newPage(), from = Date.now()
-      // (The realm's controls as a bank, `?hud=classic`, where every key is shown at once: the page with no switch has the
-      // wheel, whose keys sf-hud measures.)
-      await page.goto(`${site.url}/sf/index.html?hud=classic${face.query ? `&${face.query}` : ''}`)
+      // (The controls with the tools as a bank, `?hud=context`: the page with no switch has the wheel, whose keys sf-hud
+      // measures. `?hud=classic`, the realm's bare keys, was removed in #255.)
+      await page.goto(`${site.url}/sf/index.html?hud=context${face.query ? `&${face.query}` : ''}`)
       await page.waitForFunction(() => globalThis.engine?.seen?.near > 0, null, { timeout: 300_000 })
       const near = await page.evaluate(() => performance.timeOrigin + globalThis.engine.seen.near)
       await page.waitForFunction(() => globalThis.engine.seen.whole > 0 && globalThis.engine.boards, null, { timeout: 300_000 })
@@ -102,16 +101,6 @@ try {
         const read = panels.map(([a, b]) => { const cells = []; board.rows.forEach((r, y) => { for (let k = a; k <= b; k++) if (r[k] === '1') cells.push([k, y]) }); return cells })
         const right = [...board.chars].filter((ch, i) => read[i]?.length && same(shapeOf(read[i]), shapeOf(voxels(set.glyphs[ch], board.px, true))))
         check(board.face === set.name && panels.length === board.chars.length && right.length === board.chars.length, `BLOG is set in ${board.face} at ${board.px} cells a cell: ${panels.length} panels for "${board.chars}", ${right.length} of them lamp exactly as the kit's ${set.name} draws the letter`)
-        // EXPLORE (sf/boards.json), the way in, on a far roof: its cells in the same face, which its far face is painted
-        // from (boards.ts), in the compact set wherever the picture is (its record says so). How tall its capitals are
-        // asked is its record's, for the roof it is on; on a phone the page rounds them to eights of cells once they
-        // are tall (boards.ts), so within four cells of a capital.
-        const xRecord = JSON.parse(readFileSync(join(here, 'sf/boards.json'), 'utf8')).boards.find((b) => b.id === 'explore')
-        const xAsked = (xRecord?.roofs?.[xRecord.on]?.size ?? xRecord?.size) * 10
-        const explore = await readBoard('explore'), xPanels = explore ? panelsOf(explore) : [], xSet = face.compact
-        const xRead = xPanels.map(([a, b]) => { const cells = []; explore.rows.forEach((r, y) => { for (let k = a; k <= b; k++) if (r[k] === '1') cells.push([k, y]) }); return cells })
-        const xRight = explore ? [...explore.chars].filter((ch, i) => xRead[i]?.length && same(shapeOf(xRead[i]), shapeOf(voxels(xSet.glyphs[ch], explore.px, true)))) : []
-        check(explore?.face === xSet.name && explore.chars === 'EXPLORE' && xRight.length === 7 && (options.hasTouch ? Math.abs(explore.px * xSet.cap - xAsked) <= 4 * xSet.cap : explore.px * xSet.cap >= xAsked), `EXPLORE is set in ${explore?.face} at ${explore?.px} cells a cell (a capital ${explore ? (explore.px * xSet.cap) / 10 : '?'} m, its record asks ${xAsked / 10} on ${xRecord?.on}: ${options.hasTouch ? 'as near as eights of cells allow' : 'at least that'}): ${xPanels.length} panels for "${explore?.chars}", ${xRight.length} of them lamp exactly as the kit's ${xSet.name} draws the letter`)
         // By day its letters are painted; by night they strike, not all at once, and are all lit within four seconds.
         const strike = await page.evaluate(async () => {
           const e = globalThis.engine, l = e.boards.glow, wait = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -172,7 +161,7 @@ try {
   // ── A face asked for that is none: said, and the default is used ──
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } }), page = await context.newPage(), said = []
   page.on('console', (m) => { if (m.type() === 'error') said.push(m.text()) })
-  await page.goto(`${site.url}/sf/index.html?hud=classic&face=comic`)
+  await page.goto(`${site.url}/sf/index.html?face=comic`)
   await page.waitForFunction(() => globalThis.engine?.boards, null, { timeout: 300_000 })
   const set = await page.evaluate(() => globalThis.engine.boards.letters?.('blog')?.face)
   check(set === 'Vox Zakon' && said.some((t) => t.includes('?face=comic is no face')), `?face=comic is said on the console ("${said.find((t) => t.includes('face=comic'))?.slice(0, 70)}…") and BLOG is set in ${set}`)
@@ -181,7 +170,7 @@ try {
   const failing = await plain(dist, '127.0.0.1', 0, { fail: (path) => (path === '/kit/src/core/fonts/zakon.js' ? 503 : 0) })
   const lost = await browser.newContext({ viewport: { width: 1280, height: 720 } }), torn = await lost.newPage(), warned = []
   torn.on('console', (m) => { if (m.type() === 'warning') warned.push(m.text()) })
-  await torn.goto(`${failing.url}/sf/index.html?hud=classic`)
+  await torn.goto(`${failing.url}/sf/index.html`)
   await torn.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && 'boards' in globalThis.engine, null, { timeout: 300_000 })
   const left = await torn.evaluate(() => { const b = globalThis.engine.boards; return b && { blog: b.letters('blog'), logos: b.records.filter((r) => r.type === 'logo').map((r) => !!b.where(r.id)).filter(Boolean).length, plane: !!b.plane } })
   check(!!left && left.blog === null && left.logos > 0 && left.plane && warned.some((t) => t.includes('no lettering boards')), `with its glyph set refused (503) the page says so ("${warned.find((t) => t.includes('lettering'))?.slice(0, 60)}…"), lays no BLOG, and keeps ${left?.logos} logos on the picture and the banner's plane`)

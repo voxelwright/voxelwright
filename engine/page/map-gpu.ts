@@ -3,7 +3,7 @@
 // anti-aliased multi-tier vector roads, real 3D extruded SF buildings with architectural shading,
 // and a glowing animated neon-pink GPS route ribbon + 3D destination beacon.
 import { palette } from './march.ts'
-import { TIER } from './bay.ts'
+import { BUDGET } from './bay.ts'
 import type { MapData } from './nav-data.ts'
 import type { GpsRoute } from './gps.ts'
 
@@ -662,6 +662,8 @@ export class MapGpu {
   private bldgVBuf: GPUBuffer | null = null
   private bldgIBuf: GPUBuffer | null = null
   private bldgChunks: ChunkRange[] = []
+  private bldgGen = 0
+  private bldgRaf = 0
 
   private routeVBuf: GPUBuffer | null = null
   private routeIBuf: GPUBuffer | null = null
@@ -800,22 +802,29 @@ export class MapGpu {
   private uploadRaster(map: MapData) {
     this.rasterTex?.destroy()
     const { rw, rh, raster } = map
-    const rgba = new Uint8Array(rw * rh * 4)
-    for (let i = 0; i < rw * rh; i++) {
-      const b0 = raster[i * 2], b1 = raster[i * 2 + 1]
-      const cls = b0 & 15, hi = (b0 >> 4) & 15
-      rgba[i * 4] = cls === 0 ? 0 : 255 // R: land mask
-      rgba[i * 4 + 1] = cls === 0 ? Math.round((hi / 15) * 255) : 0 // G: shore distance
-      rgba[i * 4 + 2] = cls === 2 ? 255 : cls === 1 && hi > 5 ? 90 : 0 // B: park green
-      rgba[i * 4 + 3] = b1 // A: elevation
+    const div = Math.max(1, BUDGET.mapRasterDiv)
+    const tw = Math.max(1, Math.floor(rw / div)), th = Math.max(1, Math.floor(rh / div))
+    const rgba = new Uint8Array(tw * th * 4)
+    for (let y = 0; y < th; y++) {
+      const sy = y * div
+      for (let x = 0; x < tw; x++) {
+        const si = sy * rw + x * div
+        const di = (y * tw + x) * 4
+        const b0 = raster[si * 2], b1 = raster[si * 2 + 1]
+        const cls = b0 & 15, hi = (b0 >> 4) & 15
+        rgba[di] = cls === 0 ? 0 : 255 // R: land mask
+        rgba[di + 1] = cls === 0 ? Math.round((hi / 15) * 255) : 0 // G: shore distance
+        rgba[di + 2] = cls === 2 ? 255 : cls === 1 && hi > 5 ? 90 : 0 // B: park green
+        rgba[di + 3] = b1 // A: elevation
+      }
     }
     this.rasterTex = this.device.createTexture({
       label: 'map-raster',
-      size: [rw, rh],
+      size: [tw, th],
       format: 'rgba8unorm',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     })
-    this.device.queue.writeTexture({ texture: this.rasterTex }, rgba, { bytesPerRow: rw * 4 }, [rw, rh])
+    this.device.queue.writeTexture({ texture: this.rasterTex }, rgba, { bytesPerRow: tw * 4 }, [tw, th])
     this.terrainBind = this.device.createBindGroup({
       layout: this.terrainPipe.getBindGroupLayout(0),
       entries: [
@@ -831,14 +840,20 @@ export class MapGpu {
     this.roadIBuf?.destroy()
     const { nEdges, edgeA, edgeB, edgeFlags, nodes } = map
     if (nEdges === 0) { this.roadCount = 0; return }
-    // Sort edges by tier ascending (0 -> 3) so major roads & bridges always draw cleanly on top of minor streets!
+    // Sort edges by tier ascending (0..7) via O(N) 8-bucket counting sort so major roads & bridges draw on top without O(N log N) comparator overhead (#255).
+    const counts = new Uint32Array(8)
+    for (let i = 0; i < nEdges; i++) {
+      const f = edgeFlags[i]
+      counts[((f >> 2) & 3) + (f & 64 ? 4 : 0)]++
+    }
+    const offsets = new Uint32Array(8)
+    for (let b = 1; b < 8; b++) offsets[b] = offsets[b - 1] + counts[b - 1]
     const order = new Uint32Array(nEdges)
-    for (let i = 0; i < nEdges; i++) order[i] = i
-    order.sort((a, b) => {
-      const ta = ((edgeFlags[a] >> 2) & 3) + (edgeFlags[a] & 64 ? 4 : 0)
-      const tb = ((edgeFlags[b] >> 2) & 3) + (edgeFlags[b] & 64 ? 4 : 0)
-      return ta - tb
-    })
+    for (let i = 0; i < nEdges; i++) {
+      const f = edgeFlags[i]
+      const bucket = ((f >> 2) & 3) + (f & 64 ? 4 : 0)
+      order[offsets[bucket]++] = i
+    }
     const verts = new Float32Array(nEdges * 4 * 8)
     const idx = new Uint32Array(nEdges * 6)
     let vc = 0, ic = 0
@@ -853,16 +868,16 @@ export class MapGpu {
       const tier = (flags >> 2) & 3
       const lanes = ((flags >> 4) & 3) + 1 + (flags & 64 ? 8 : 0)
       const baseV = vc
-      // 4 corners: (a, left), (a, right), (b, right), (b, left)
-      const corners: [number, number, number, number][] = [
-        [ax, az, -1, -1], [ax, az, 1, -1], [bx, bz, 1, 1], [bx, bz, -1, 1],
-      ]
-      for (const [px, pz, side, cap] of corners) {
-        const o = vc * 8
-        verts[o] = px; verts[o + 1] = pz; verts[o + 2] = tx; verts[o + 3] = tz
-        verts[o + 4] = side; verts[o + 5] = cap; verts[o + 6] = tier; verts[o + 7] = lanes
-        vc++
-      }
+      // 4 corners written inline (zero per-edge tuple allocations): (a, left), (a, right), (b, right), (b, left)
+      let o = vc * 8
+      verts[o] = ax; verts[o + 1] = az; verts[o + 2] = tx; verts[o + 3] = tz; verts[o + 4] = -1; verts[o + 5] = -1; verts[o + 6] = tier; verts[o + 7] = lanes
+      o += 8
+      verts[o] = ax; verts[o + 1] = az; verts[o + 2] = tx; verts[o + 3] = tz; verts[o + 4] = 1; verts[o + 5] = -1; verts[o + 6] = tier; verts[o + 7] = lanes
+      o += 8
+      verts[o] = bx; verts[o + 1] = bz; verts[o + 2] = tx; verts[o + 3] = tz; verts[o + 4] = 1; verts[o + 5] = 1; verts[o + 6] = tier; verts[o + 7] = lanes
+      o += 8
+      verts[o] = bx; verts[o + 1] = bz; verts[o + 2] = tx; verts[o + 3] = tz; verts[o + 4] = -1; verts[o + 5] = 1; verts[o + 6] = tier; verts[o + 7] = lanes
+      vc += 4
       idx[ic++] = baseV; idx[ic++] = baseV + 1; idx[ic++] = baseV + 2
       idx[ic++] = baseV; idx[ic++] = baseV + 2; idx[ic++] = baseV + 3
     }
@@ -876,23 +891,27 @@ export class MapGpu {
   }
 
   private uploadBuildings(map: MapData) {
-    this.bldgVBuf?.destroy()
-    this.bldgIBuf?.destroy()
+    const gen = ++this.bldgGen
+    if (this.bldgRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.bldgRaf)
+      this.bldgRaf = 0
+    }
+    this.bldgVBuf?.destroy(); this.bldgVBuf = null
+    this.bldgIBuf?.destroy(); this.bldgIBuf = null
     this.bldgChunks = []
     const { nBldgs, bldgFirst, bldgCount, bldgColor, bldgFlags, bldgHeight, bldgVerts, x0, z0, spanX, spanZ } = map
     if (nBldgs === 0) return
 
-    // Tier-aware simplification (#83): desktop keeps 100% lossless footprints. On phone/tablet, only simplify
-    // compact, nearly axis-aligned rectangular low-rises (<= 32 m side, polygon area >= 75% of AABB) so angled piers
-    // and L-shaped blocks keep their exact silhouettes without oversized boxes.
-    const minH = TIER === 'phone' ? 4.5 : 0
-    const boxBelow = TIER === 'phone' ? 14 : TIER === 'tablet' ? 10 : 0
+    // Tier-aware simplification (#83, #255): desktop keeps 100% lossless footprints. On phone/tablet, simplify
+    // compact low-rises and skip sub-8m houses that already read crisply on the 1024x1024 base raster.
+    const minH = BUDGET.mapBldgMinH
+    const boxBelow = BUDGET.mapBldgBoxBelow
     const canBox = new Uint8Array(nBldgs)
     const boxBounds = boxBelow > 0 ? new Float32Array(nBldgs * 4) : null
 
-    // Group buildings into 500 m spatial chunks for fast frustum/distance culling on the minimap!
+    // Group buildings into 500 m spatial chunks using integer keys (avoids 45K string allocations).
     const CHUNK = 500
-    const buckets = new Map<string, number[]>()
+    const buckets = new Map<number, { cx: number; cz: number; list: number[] }>()
     let totalVerts = 0, totalIdx = 0
     for (let i = 0; i < nBldgs; i++) {
       const f = bldgFirst[i], c = bldgCount[i]
@@ -912,13 +931,15 @@ export class MapGpu {
       let vcEff = c
       if (boxBounds && !isGlass && rawH < boxBelow && c > 4) {
         const bw = maxX - minX, bd = maxZ - minZ
-        if (bw > 0.5 && bd > 0.5 && bw <= 32 && bd <= 32) {
+        const maxSpan = minH > 0 ? 64 : 32
+        const minFill = minH > 0 ? 0.55 : 0.75
+        if (bw > 0.5 && bd > 0.5 && bw <= maxSpan && bd <= maxSpan) {
           let area2 = 0
           for (let k = 0; k < c; k++) {
             const k2 = (k + 1) % c
             area2 += bldgVerts[(f + k) * 2] * bldgVerts[(f + k2) * 2 + 1] - bldgVerts[(f + k2) * 2] * bldgVerts[(f + k) * 2 + 1]
           }
-          if (Math.abs(area2) * 0.5 >= bw * bd * 0.75) {
+          if (Math.abs(area2) * 0.5 >= bw * bd * minFill) {
             canBox[i] = 1
             boxBounds[i * 4] = minX; boxBounds[i * 4 + 1] = maxX
             boxBounds[i * 4 + 2] = minZ; boxBounds[i * 4 + 3] = maxZ
@@ -929,10 +950,10 @@ export class MapGpu {
       totalVerts += vcEff * 5 // 4 per wall edge + 1 per roof vertex
       totalIdx += vcEff * 6 + (vcEff - 2) * 3
       const cx = Math.floor(sx / c / CHUNK), cz = Math.floor(sz / c / CHUNK)
-      const key = `${cx},${cz}`
-      let list = buckets.get(key)
-      if (!list) buckets.set(key, (list = []))
-      list.push(i)
+      const key = (cx + 32768) * 65536 + (cz + 32768)
+      let bucket = buckets.get(key)
+      if (!bucket) buckets.set(key, (bucket = { cx, cz, list: [] }))
+      bucket.list.push(i)
     }
     if (totalVerts === 0) return
 
@@ -976,11 +997,16 @@ export class MapGpu {
       return vc++
     }
 
-    for (const [key, list] of buckets) {
-      const [cx, cz] = key.split(',').map(Number)
+    const bucketArr = [...buckets.values()]
+    const chunks: ChunkRange[] = []
+    let bIdx = 0
+
+    const processBucket = (bucket: { cx: number; cz: number; list: number[] }) => {
+      const { cx, cz, list } = bucket
       const bx0 = cx * CHUNK - 30, bz0 = cz * CHUNK - 30, bx1 = (cx + 1) * CHUNK + 30, bz1 = (cz + 1) * CHUNK + 30
       let chunkStart = ic, chunkBaseV = vc
-      for (const bi of list) {
+      for (let li = 0; li < list.length; li++) {
+        const bi = list[li]
         const first = bldgFirst[bi], count = bldgCount[bi]
         if (count < 3) continue
         // Tasteful GTA VI architectural height: true scale up to 170 m, gently compressed past that so skyscrapers stay heroic without poking through the camera.
@@ -991,7 +1017,7 @@ export class MapGpu {
         const effCount = useBox ? 4 : count
         if (vc - chunkBaseV + effCount * 5 > 65535) {
           if (ic > chunkStart) {
-            this.bldgChunks.push({ first: chunkStart, count: ic - chunkStart, baseVertex: chunkBaseV, x0: bx0, z0: bz0, x1: bx1, z1: bz1 })
+            chunks.push({ first: chunkStart, count: ic - chunkStart, baseVertex: chunkBaseV, x0: bx0, z0: bz0, x1: bx1, z1: bz1 })
           }
           chunkStart = ic
           chunkBaseV = vc
@@ -1063,17 +1089,43 @@ export class MapGpu {
         }
       }
       if (ic > chunkStart) {
-        this.bldgChunks.push({ first: chunkStart, count: ic - chunkStart, baseVertex: chunkBaseV, x0: bx0, z0: bz0, x1: bx1, z1: bz1 })
+        chunks.push({ first: chunkStart, count: ic - chunkStart, baseVertex: chunkBaseV, x0: bx0, z0: bz0, x1: bx1, z1: bz1 })
       }
     }
 
-    if (ic === 0) return
-    const vByteLen = vc * 20
-    const iSlice = iData.subarray(0, (ic + 1) & ~1)
-    this.bldgVBuf = this.device.createBuffer({ label: 'map-bldgs-v', size: vByteLen, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-    this.bldgIBuf = this.device.createBuffer({ label: 'map-bldgs-i', size: iSlice.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
-    this.device.queue.writeBuffer(this.bldgVBuf, 0, vBuf, 0, vByteLen)
-    this.device.queue.writeBuffer(this.bldgIBuf, 0, iSlice)
+    const commit = () => {
+      if (this.bldgGen !== gen || ic === 0) return
+      const vByteLen = vc * 20
+      const iSlice = iData.subarray(0, (ic + 1) & ~1)
+      this.bldgVBuf = this.device.createBuffer({ label: 'map-bldgs-v', size: vByteLen, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      this.bldgIBuf = this.device.createBuffer({ label: 'map-bldgs-i', size: iSlice.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+      this.device.queue.writeBuffer(this.bldgVBuf, 0, vBuf, 0, vByteLen)
+      this.device.queue.writeBuffer(this.bldgIBuf, 0, iSlice)
+      this.bldgChunks = chunks
+    }
+
+    // Time-slice 45K-building extrusion across animation frames (6 ms budget) so loading map.bin never stalls the main thread (#255).
+    if (typeof requestAnimationFrame !== 'function' || nBldgs <= 2000) {
+      while (bIdx < bucketArr.length) processBucket(bucketArr[bIdx++])
+      commit()
+      return
+    }
+
+    const pump = () => {
+      this.bldgRaf = 0
+      if (this.bldgGen !== gen) return
+      const deadline = performance.now() + 6
+      while (bIdx < bucketArr.length) {
+        processBucket(bucketArr[bIdx++])
+        if (performance.now() >= deadline) break
+      }
+      if (bIdx < bucketArr.length) {
+        this.bldgRaf = requestAnimationFrame(pump)
+      } else {
+        commit()
+      }
+    }
+    this.bldgRaf = requestAnimationFrame(pump)
   }
 
   /** Uploads a smooth mitered neon-pink GPS route ribbon mesh to the GPU. */

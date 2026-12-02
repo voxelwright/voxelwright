@@ -8,7 +8,9 @@ description: How Voxelwright's lead (orchestrator) agent runs many builder agent
 This skill holds what the leads have learned from running Voxelwright's factory
 since November 2026. AGENTS.md has the rules. This skill explains how to follow
 them. The evidence is in the November 20 and 21, 2026 retrospectives and in
-issue #465.
+old-tracker issue 465 (numbers written as `#465` and `#450` below are from the
+tracker before this repository and do not resolve here). Why these rules hold,
+and when to break them, is in `agentic-development`.
 
 ## Taking stock
 
@@ -31,15 +33,15 @@ issue #465.
 
 - Choose models as AGENTS.md says. In practice:
   - Opus, medium effort: merges and conflict resolution.
-  - Opus, high: ordinary building.
-  - Opus, xhigh: diagnosis, look-closely passes and retrospectives.
+  - Opus, high/xhigh: **3D modeling**, visual look work, diagnosis,
+    look-closely passes and retrospectives.
+  - Gemini 4 Neon (`antigravity`, `thought_level` tuned to task: `low`/`medium`/`high`/`xhigh`):
+    first-class default on par with Opus; preferred for **server, backend,
+    systems logic, QA tooling, and bugfixing**.
   - Fable, medium or high: the hardest design and engine problems.
-  - Sonnet or Sol: clearly specified, mechanical work.
-  - Astra, high: when Claude usage runs ahead of the reset. Give it a tighter
-    brief.
-  - Gemini 4 Neon: on trial across every kind of work, look work included,
-    at varied effort (start at high), and only through a route Google's
-    terms allow (AGENTS.md). Log the kind, effort, time and outcome.
+  - Sonnet and ChatGPT/Codex (Astra or Sol): use **only** for targeted, very
+    well-specified tasks with no room for assumptions; avoid ChatGPT/Codex
+    unless genuinely needed or capacity requires it.
 - Start each unit in a fresh thread (`delegate_task`). Do not send new orders
   into a long, finished lane thread: a 1,900-item thread carries stale context,
   and the owner stopped one. A completed delegate wakes the lead, so don't poll
@@ -61,6 +63,8 @@ issue #465.
 - A brief is the agent's only context. It contains:
   - the repo, the worktree path and the branch;
   - the current state, with numbers;
+  - for a builder, the skills for its area, from `node scripts/skills.mjs for <path>...`. A sweep reviewer
+    gets none and is told not to load any; the judge gets the area's facts (#304);
   - a numbered list of tasks;
   - what proves the work, as commands. Iterate with `--changed` checks, and
     run the full suite once, on the head you report. On Nov 21 the full suite
@@ -74,9 +78,10 @@ issue #465.
     kept out of git and public posts;
   - commit format: `[#issue] change`, no co-author lines;
   - a short reply format with a line limit.
-- Have each agent make its own worktree from the right remote branch
-  (`git worktree add <path> -b <branch> origin/<base>`). The root checkout is
-  old and detached. Never build in it.
+- Give each delegate an isolated worktree through `delegate_task`
+  (`isolation: "worktree"`) — never create a child's checkout in the shell or
+  ask a child to run `git worktree add`. The root checkout is old and detached.
+  Never build in it.
 - Run the lead itself from a checkout that is current with main, not the root
   checkout. The root checkout is at a Nov 6 commit with no `.claude/hooks`, so
   the dispatch-log hook never fired for the lead's 13 dispatches on Nov 21.
@@ -105,13 +110,17 @@ issue #465.
 - Ship to main behind a switch. No branch runs more than a day or 15 commits
   ahead. The #450 integration branch reached 96 commits ahead while main moved
   226, and every lane PR then had six or more conflicts.
-- Merge lane PRs into the integration branch as soon as they are green. A
-  known, owned failure (for example a byte budget another agent is fixing)
-  does not block an unrelated merge. Record it in the inventory.
+- Merge lane PRs directly to `main` as soon as they are green (ship unfinished
+  work behind a switch rather than maintaining a long-lived integration branch).
+  A known, owned failure elsewhere (for example a byte budget another agent is
+  fixing) does not block an unrelated merge. Record it in the tracker.
 - Regenerate generated files from merged code. Don't hand-merge them.
-- Before merging into main, run the full gate on the combined tip, one check at
-  a time: the realm's own checks, `npm run check`, and the kit gates, since the
-  kit draws with the engine's renderer.
+- Before merging into main, run the gates for what the change touches, one GPU
+  check at a time: the engine checks (`npm --prefix engine run check` or named
+  checks), the SF realm's checks (`npm --prefix engine run sf` when SF is
+  touched), the root docs/hygiene gate (`npm run check -- --ci --webgl`, which
+  runs no engine code), and the kit gates when `engine/kit` or rendering is
+  touched.
 - Read the diff against main before merging, and keep both sides of each
   conflict.
 

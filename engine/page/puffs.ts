@@ -4,15 +4,15 @@
 // When a voxel solidity sampler is attached (`setSolidSampler`), an internal 32^3 Eulerian
 // `SmokeGrid` advects buoyant indoor smoke beneath solid ceilings and vents it through openings.
 import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { GLOBALS, MAX_LEVELS, SUNLIT, type Marcher, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type View } from './march.ts'
 import { LIGHT_EXTRA, LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { crashOpening } from './crash-opening.ts'
 import type { Piece } from './pieces.ts'
 import { deformPointCpu, type DeformState } from './deform.ts'
-import { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidSampler } from './smoke-grid.ts'
+import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
 import { createBillows, type Billows } from './billows.ts'
 
-export { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidSampler }
+export { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler }
 export type { Billows }
 
 type Point = [number, number, number]
@@ -95,8 +95,6 @@ const LASTS = 8, KEPT = 384
 /** Numbers a puff as the GPU is told it: where (finest cells from the anchor) and how big; its colour and how much it covers; how hot, its own number, how far through its life. */
 const EACH = 12
 
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 16
-
 const CODE = /* wgsl */ `
 struct U {
   eye: vec3f, tanHalf: f32,
@@ -117,20 +115,25 @@ ${SUNLIT}
 ${localLightsEval()}
 
 // Procedural town street lamps (matching pieces.ts / march.ts 1280x800 block grid) so town night smoke catches lamp glow.
+// The pool is the world's (march-shade.ts): squared, so smoke mid-block is as dark as the street under it (#255: summed
+// straight, it glowed amber between the lamps). Smoke scatters light every way, so it takes what faces the lamps, not
+// what faces up.
 fn puffTownLamps(at: vec3f, n: vec3f) -> f32 {
   let worldXZ = at.xz + vec2f(g.fog.w, g.fogTint.a);
   let out = (floor(worldXZ / vec2f(1280.0, 800.0)) + 0.5) * vec2f(1280.0, 800.0) - vec2f(700.0, 4070.0);
   if (dot(out, out) >= 35000.0 * 35000.0) { return 0.0; }
   let block = worldXZ - floor(worldXZ / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
   var pool = 0.0;
+  var aim = 0.0;
   for (var k = 0; k < 9; k++) {
     let lamp = array<vec2f, 9>(vec2f(23.0, 9.0), vec2f(131.0, 23.0), vec2f(9.0, 117.0), vec2f(117.0, 131.0), vec2f(369.0, 35.0), vec2f(673.0, 105.0), vec2f(977.0, 35.0), vec2f(35.0, 361.0), vec2f(105.0, 581.0))[k];
     var to = lamp - block;
     to -= round(to / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
-    let line = vec3f(to.x, 60.0, to.y);
-    pool += (0.35 + 0.65 * max(dot(n, normalize(line)), 0.0)) / (1.0 + dot(to, to) / 6400.0);
+    let each = 1.0 / (1.0 + dot(to, to) / 6400.0);
+    pool += each;
+    aim += each * (0.35 + 0.65 * max(dot(n, normalize(vec3f(to.x, 60.0, to.y))), 0.0));
   }
-  return min(pool, 1.3);
+  return min(pool * pool, 1.2) * aim / max(pool, 0.0001);
 }
 
 // Forward-scattering silver-lining & wrap-around glow from nearby local lights (fires, blasts, headlights, lamps).
@@ -223,12 +226,13 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let sceneD = textureLoad(depthTex, px, 0);
   let sceneLinearZ = select(FAR, NEAR / max(1.0 - sceneD * ((FAR - NEAR) / FAR), 1e-6), sceneD < 1.0);
   let fragLinearZ = dot(in.seen, u.forward);
-  if (fragLinearZ <= NEAR || fragLinearZ >= sceneLinearZ) { discard; }
+  if (fragLinearZ <= NEAR) { discard; }
 
   let heat = in.more.x;
   let age = in.more.z;
   let seed = u32(in.more.y);
   if (in.more.w < 0.0) {
+    if (fragLinearZ >= sceneLinearZ) { discard; }
     let height = in.uv.y * 0.5 + 0.5;
     let phase = -in.more.w;
     let sway = height * (0.17 * sin(phase + height * 6.0) + 0.09 * sin(2.1 * phase - height * 4.0));
@@ -249,14 +253,23 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   // shadow reception, cool sky fill in shadowed undersides, and nearby local fire/lamp lights.
   let r = length(in.uv);
   if (r >= 1.0) { discard; }
+  // Volumetric spherical front-hemisphere soft-particle fade (#347): large blast/fire clouds extend
+  // forward by their front hemisphere so debris standing inside the cloud fades smoothly instead of
+  // punching a razor-sharp flat-plane cutout, while small puffs (<= 0.25 m, e.g. car hood steam/smoke)
+  // keep strict center-plane clipping so smoke never bleeds across foreground metal.
+  let sphereZ = sqrt(max(1.0 - r * r, 0.0));
+  let volBlend = smoothstep(2.5, 8.0, in.radius);
+  let frontSpan = min(in.radius * sphereZ * 0.72, 75.0) * volBlend;
+  let frontZ = max(NEAR, fragLinearZ - frontSpan);
+  if (frontZ >= sceneLinearZ) { discard; }
   let drift = vec2f(f32(seed & 15u), age * 2.4 + f32((seed >> 4u) & 15u));
   let billow = billowAt(in.uv, drift, seed);
   let body = (1.0 - smoothstep(0.42, 0.96, r + (billow - 0.5) * 0.82)) * (1.0 - r * r * r);
   if (body <= 0.004) { discard; }
   // Soft-particle depth fade proportional to puff radius eliminates hard wall/sidewalk billboard cuts
-  // while capping fadeDist so huge lingering clouds stay visible near walls.
-  let fadeDist = clamp(in.radius * 1.4, 1.2, 18.0);
-  let rawSoft = saturate((sceneLinearZ - fragLinearZ) / fadeDist);
+  // while capping back fadeDist so huge lingering clouds stay visible near walls.
+  let fadeDist = clamp(in.radius * 1.4, 1.2, 18.0) + frontSpan;
+  let rawSoft = saturate((sceneLinearZ - frontZ) / fadeDist);
   let softFade = rawSoft * (2.0 - rawSoft);
   if (softFade <= 0.002) { discard; }
   // The smoke a blast leaves comes late (more.w): it shows as the ball of fire goes out, not in front of it.
@@ -265,7 +278,7 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let cover = in.colour.a * body * fade * (1.0 - 0.92 * smoothstep(0.05, 0.6, heat)) * softFade;
   // Directional billow self-shadowing: sample slightly toward the sun in screen space so each lobe
   // has a bright sunlit crest and a cool shadowed underside matching the world's daylight.
-  let round = vec3f(in.uv.x, in.uv.y, sqrt(max(1.0 - r * r, 0.0)));
+  let round = vec3f(in.uv.x, in.uv.y, sphereZ);
   let towards = vec3f(dot(u.sun, u.right), dot(u.sun, u.up), -dot(u.sun, u.forward));
   let sunStep = normalize(towards.xy + vec2f(0.001, 0.001)) * 0.14;
   let billowSun = billowAt(in.uv + sunStep, drift, seed);
@@ -337,6 +350,8 @@ export interface Puffs {
   flame(at: readonly [number, number, number], dt: number): void
   /** A place where falling water lands, for one frame of `dt` seconds: now and then mist. */
   spray(at: readonly [number, number, number], dt: number): void
+  /** Steam off a fire that water or rain put out (#414): `amount` pale puffs that rise, swell and thin out in a few seconds. */
+  steam(at: readonly [number, number, number], amount: number): void
   /** Tire smoke, dirt dust or wet road spray kicked up behind a sliding wheel (intensity 0 to 1). */
   tireSmoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number]): void
   /** Exhaust puff, backfire flame flash on upshift / overrun, or blue-white nitrous boost flame burst. */
@@ -347,8 +362,8 @@ export interface Puffs {
   engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number]): void
   /** Incandescent molten sparks and heat glow for lightsaber cuts, parry clashes, and plasma slag (#166). */
   emitMoltenSparks(at: readonly [number, number, number], count?: number, dir?: readonly [number, number, number], colour?: readonly [number, number, number]): void
-  /** Attaches (or clears) a voxel solidity sampler to drive room-colliding 32^3 volumetric smoke advection (#166). */
-  setSolidSampler(isSolid: SolidSampler | null): void
+  /** Attaches (or clears) a voxel solidity sampler (and optional bulk box sampler) to drive room-colliding 32^3 volumetric smoke advection (#166). */
+  setSolidSampler(isSolid: SolidSampler | null, boxSampler?: SolidBoxSampler | null): void
   /** Resamples obstacle cells in the volumetric smoke grid (e.g. after a blast opens a wall or window). */
   refreshSmokeSolids(bounds?: SmokeBounds): void
   /** Direct access to the internal 32^3 `SmokeGrid` when a solid sampler is attached (null otherwise). */
@@ -357,8 +372,14 @@ export interface Puffs {
   readonly billows: Billows
   /** Enables or disables solid explosion billows & 3D flame tongues (defaults to true unless `?billows=0`). */
   billowsEnabled: boolean
-  /** Sets absolute simulation clock in seconds for Time Rewind (`age = clock - born`). */
+  /** Sets absolute simulation clock in seconds for Time Rewind (`age = clock - born`), rewinding both billows and puffs. */
   setClock(t: number): void
+  /** Drops blasts, flame sites and puffs born after `t` seconds (called when Time Rewind lets go). */
+  pruneAfter(t: number): void
+  /** Clears all live puffs, explosion billows, flame sites and smoke-grid density (e.g. on reset or realm leave). */
+  clear(): void
+  /** Sets the current world time-scale (0 when frozen, < 1 in slow motion) so spawners called with raw frame dt scale cleanly. */
+  setRate(rate: number): void
   /** Current simulation clock in seconds. */
   readonly clock: number
   step(dt: number): void
@@ -445,10 +466,12 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     return { group: worldBind.group, hasWorld: 1 }
   }
   const uBlock = new ArrayBuffer(96), uF32 = new Float32Array(uBlock), uU32 = new Uint32Array(uBlock)
-  // Where each is in the world (as doubles: the world is big), how it moves, and how it changes as it ages.
-  const p = new Float64Array(MOST * 3), v = new Float32Array(MOST * 3)
-  const size = new Float32Array(MOST), grow = new Float32Array(MOST), life = new Float32Array(MOST), span = new Float32Array(MOST)
-  const heat = new Float32Array(MOST), cool = new Float32Array(MOST), rise = new Float32Array(MOST), drag = new Float32Array(MOST)
+  // Where each puff started (`p0`, `v0`, `size0`, `heat0`, `born`) and its current pose at `clock` (`p`, `size`, `heat`, `life`).
+  // Analytic evaluation from `age = clock - born` keeps puffs frame-rate independent and reversible under Time Rewind.
+  const p = new Float64Array(MOST * 3), p0 = new Float64Array(MOST * 3), v0 = new Float32Array(MOST * 3)
+  const size = new Float32Array(MOST), size0 = new Float32Array(MOST), grow = new Float32Array(MOST), life = new Float32Array(MOST), span = new Float32Array(MOST)
+  const heat = new Float32Array(MOST), heat0 = new Float32Array(MOST), cool = new Float32Array(MOST), rise = new Float32Array(MOST), drag = new Float32Array(MOST)
+  const born = new Float64Array(MOST)
   const tone = new Float32Array(MOST * 4), seed = new Float32Array(MOST), late = new Float32Array(MOST), wind = new Float32Array(MOST)
   const packed = new Float32Array(MOST * EACH)
   const order = new Uint16Array(MOST), far = new Float32Array(MOST)
@@ -458,10 +481,20 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   const gridHeat = new Float32Array(GRID_PUFFS_MAX), gridSeed = new Float32Array(GRID_PUFFS_MAX)
   const allOrder = new Uint16Array(MOST), allFar = new Float32Array(MOST)
 
-  let next = 0, lasting = 0, live = 0, flamePhase = 0, smokeAcc = 0
+  let next = 0, lasting = 0, live = 0, flamePhase = 0, smokeAcc = 0, worldRate = 1, evaluatedClock = NaN, dirty = false
   let sun: readonly number[] = [0.52, 0.62, 0.59], sunLength = Math.hypot(sun[0], sun[1], sun[2]), day = 1
   let solidSampler: SolidSampler | null = null
+  let solidBoxSampler: SolidBoxSampler | null = null
   let grid: SmokeGrid | null = null
+  const GRID_SPAN = SMOKE_GRID_SIZE * SMOKE_CELL_SIZE
+  const GRID_HALF = GRID_SPAN >> 1
+  const GRID_MARGIN = SMOKE_CELL_SIZE * 2
+  const MAX_GRID_VIEW_DIST = 480
+  const CLEAR_GRID_VIEW_DIST = 640
+  const lastEye = new Float64Array(3)
+  let hasEye = false
+  let recenterEpoch = 0
+  let lastRecenterEpoch = -1
 
   const rnd = (lo: number, hi: number) => lo + Math.random() * (hi - lo)
   const cellSeed = (wx: number, wy: number, wz: number): number => {
@@ -471,9 +504,43 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     const h = Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663) ^ Math.imul(cz, 83492791)
     return (h >>> 0) & 65535
   }
-  const feedGrid = (at: readonly [number, number, number], density: number, temp: number, vy = 0) => {
+  let gridSolidsStale = false
+  const feedGrid = (at: readonly [number, number, number], density: number, temp: number, vy = 0, forceClaim = false) => {
     if (!grid || !solidSampler) return
-    if (!grid.isInitialized) grid.recenter(at[0], at[1], at[2], solidSampler)
+    if (
+      hasEye &&
+      (Math.abs(at[0] - lastEye[0]) > MAX_GRID_VIEW_DIST ||
+        Math.abs(at[1] - lastEye[1]) > MAX_GRID_VIEW_DIST ||
+        Math.abs(at[2] - lastEye[2]) > MAX_GRID_VIEW_DIST)
+    ) {
+      return
+    }
+    const inside =
+      grid.isInitialized &&
+      at[0] >= grid.originX + GRID_MARGIN &&
+      at[0] < grid.originX + GRID_SPAN - GRID_MARGIN &&
+      at[1] >= grid.originY + GRID_MARGIN &&
+      at[1] < grid.originY + GRID_SPAN - GRID_MARGIN &&
+      at[2] >= grid.originZ + GRID_MARGIN &&
+      at[2] < grid.originZ + GRID_SPAN - GRID_MARGIN
+    const box = solidBoxSampler ?? undefined
+    if (!grid.isInitialized || (!inside && (grid.activeCount === 0 || forceClaim))) {
+      if (!grid.isInitialized || lastRecenterEpoch !== recenterEpoch) {
+        const wasInit = grid.isInitialized
+        const prevOx = grid.originX, prevOy = grid.originY, prevOz = grid.originZ
+        lastRecenterEpoch = recenterEpoch
+        grid.recenter(at[0], at[1], at[2], solidSampler, box)
+        if (gridSolidsStale) {
+          if (wasInit && grid.originX === prevOx && grid.originY === prevOy && grid.originZ === prevOz) {
+            grid.refreshSolids(solidSampler, undefined, box)
+          }
+          gridSolidsStale = false
+        }
+      }
+    } else if (gridSolidsStale) {
+      grid.refreshSolids(solidSampler, undefined, box)
+      gridSolidsStale = false
+    }
     grid.inject(at[0], at[1], at[2], density, temp, 0, vy, 0)
   }
 
@@ -484,13 +551,57 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     const i = o.life > LASTS ? lasting++ % KEPT : KEPT + (next++ % (MOST - KEPT))
     let dx = 0, dy = 0, dz = 0
     do { dx = Math.random() * 2 - 1; dy = Math.random() * 2 - 1; dz = Math.random() * 2 - 1 } while (dx * dx + dy * dy + dz * dz > 1)
-    p[i * 3] = at[0] + dx * spread; p[i * 3 + 1] = at[1] + dy * spread; p[i * 3 + 2] = at[2] + dz * spread
-    v[i * 3] = dx * out + (o.drift?.[0] ?? 0); v[i * 3 + 1] = dy * out + up + (o.drift?.[1] ?? 0); v[i * 3 + 2] = dz * out + (o.drift?.[2] ?? 0)
-    size[i] = o.size; grow[i] = o.grow; life[i] = span[i] = o.life; heat[i] = o.heat; cool[i] = o.cool; rise[i] = o.rise; drag[i] = o.drag
+    p0[i * 3] = p[i * 3] = at[0] + dx * spread
+    p0[i * 3 + 1] = p[i * 3 + 1] = at[1] + dy * spread
+    p0[i * 3 + 2] = p[i * 3 + 2] = at[2] + dz * spread
+    v0[i * 3] = dx * out + (o.drift?.[0] ?? 0)
+    v0[i * 3 + 1] = dy * out + up + (o.drift?.[1] ?? 0)
+    v0[i * 3 + 2] = dz * out + (o.drift?.[2] ?? 0)
+    size0[i] = size[i] = o.size; grow[i] = o.grow; life[i] = span[i] = o.life
+    heat0[i] = heat[i] = o.heat; cool[i] = o.cool; rise[i] = o.rise; drag[i] = o.drag
+    born[i] = billowsInst.clock
     tone.set([o.colour[0], o.colour[1], o.colour[2], o.cover], i * 4)
     seed[i] = Math.floor(Math.random() * 65536)
     late[i] = o.late ?? 0
     wind[i] = o.wind ?? 1
+    dirty = true
+  }
+  const TWO_HUNDRED_PI = 200 * Math.PI
+  const syncPuffs = (clock: number, tickAttached: boolean) => {
+    flamePhase = (((clock * 11) % TWO_HUNDRED_PI) + TWO_HUNDRED_PI) % TWO_HUNDRED_PI
+    live = 0
+    for (let i = 0; i < MOST; i++) {
+      if (span[i] <= 0) continue
+      // An attached flame lives for this draw only, including at a paused simulation rate.
+      if (late[i] < 0) {
+        if (tickAttached) life[i]--
+        if (life[i] > 0) live++
+        else span[i] = 0
+        continue
+      }
+      const age = clock - born[i]
+      if (age < 0 || age >= span[i]) { life[i] = 0; continue }
+      life[i] = span[i] - age
+      live++
+      const d = drag[i], x = d * age
+      let k1: number, k2: number
+      if (x < 1e-4) {
+        k1 = age * (1 - x * (0.5 - x / 6))
+        k2 = age * age * (0.5 - x * (1 / 6 - x / 24))
+      } else {
+        const e = Math.exp(-x)
+        k1 = (1 - e) / d
+        k2 = (age - k1) / d
+      }
+      const j = i * 3
+      p[j] = p0[j] + v0[j] * k1 + 6 * wind[i] * k2
+      p[j + 1] = p0[j + 1] + v0[j + 1] * k1 + rise[i] * k2
+      p[j + 2] = p0[j + 2] + v0[j + 2] * k1
+      size[i] = Math.max(0.05, size0[i] + grow[i] * age)
+      heat[i] = Math.max(0, heat0[i] - cool[i] * age)
+    }
+    evaluatedClock = clock
+    dirty = false
   }
   const fireX = new Float64Array(6), fireY = new Float64Array(6), fireZ = new Float64Array(6)
   const fireW = new Float32Array(6), fireHeat = new Float32Array(6), fireSize = new Float32Array(6)
@@ -501,9 +612,44 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     get billowsEnabled() { return billowsEnabled },
     set billowsEnabled(on: boolean) { billowsEnabled = on },
     get clock() { return billowsInst.clock },
-    setClock(t) { billowsInst.setClock(t) },
-    setSolidSampler(isSolid) {
+    setClock(t) {
+      if (!Number.isFinite(t)) return
+      billowsInst.setClock(t)
+      if (dirty || Math.abs(t - evaluatedClock) > 1e-12) syncPuffs(t, false)
+    },
+    pruneAfter(t) {
+      if (!Number.isFinite(t)) return
+      billowsInst.pruneAfter(t)
+      for (let i = 0; i < MOST; i++) {
+        if (span[i] > 0 && late[i] >= 0 && born[i] > t) {
+          span[i] = 0
+          life[i] = 0
+        }
+      }
+      dirty = true
+      syncPuffs(billowsInst.clock, false)
+    },
+    clear() {
+      span.fill(0)
+      life.fill(0)
+      live = 0
+      next = 0
+      lasting = 0
+      smokeAcc = 0
+      dirty = false
+      evaluatedClock = billowsInst.clock
+      billowsInst.clear()
+      if (grid) {
+        grid.clear()
+        if (grid.isInitialized) gridSolidsStale = true
+      }
+    },
+    setRate(r) {
+      worldRate = Number.isFinite(r) && r > 0 ? r : 0
+    },
+    setSolidSampler(isSolid, boxSampler) {
       solidSampler = isSolid
+      solidBoxSampler = isSolid ? (boxSampler ?? null) : null
       if (isSolid) {
         if (!grid) grid = new SmokeGrid()
       } else {
@@ -511,10 +657,14 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
     },
     refreshSmokeSolids(bounds) {
-      if (grid && solidSampler && grid.isInitialized) grid.refreshSolids(solidSampler, bounds)
+      if (grid && solidSampler && grid.isInitialized) {
+        if (grid.activeCount > 0) grid.refreshSolids(solidSampler, bounds, solidBoxSampler ?? undefined)
+        else gridSolidsStale = true
+      }
     },
     light(from, isDay) { sun = from; sunLength = Math.hypot(sun[0], sun[1], sun[2]); day = isDay },
     lights(sink) {
+      if (dirty) syncPuffs(billowsInst.clock, false)
       if (!live) return
       let nc = 0
       for (let i = 0; i < MOST; i++) {
@@ -589,7 +739,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         const pale = rnd(0.5, 0.62)
         puff(at, r * 1.2, rnd(4, 14), rnd(4, 10), { size: r * rnd(3, 4.4), grow: r * 0.12, life: rnd(70, 110), heat: 0, cool: 0, rise: 4, drag: 6, colour: [pale, pale * 0.97, pale * 0.92], cover: 0.3 })
       }
-      feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18)
+      feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true)
       billowsInst.spawnBlast(at, r)
     },
     dust(at, radius, count, colour) {
@@ -600,6 +750,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
     },
     ball(at, r, dt) {
+      if (!(dt > 0)) return
       puff(at, r * 0.15, 0, 0, { size: r * 0.8, grow: -r * 2, life: 0.1, heat: 0.8, cool: 0, rise: 0, drag: 0, colour: [0, 0, 0], cover: 0 })
       if (Math.random() < dt * 90) puff(at, r * 0.45, rnd(2, 9), rnd(0, 8), { size: r * rnd(0.7, 1.2), grow: r * 1.4, life: rnd(0.25, 0.5), heat: 0.82, cool: rnd(1.1, 1.7), rise: 30, drag: 2.5, colour: [0.1, 0.09, 0.08], cover: 0.3 })
       if (Math.random() < dt * 14) { const grey = rnd(0.2, 0.34); puff(at, r * 0.5, rnd(2, 6), rnd(4, 12), { size: r * rnd(0.9, 1.5), grow: r * 1.2, life: rnd(1.2, 2.4), heat: 0, cool: 0, rise: 16, drag: 1.2, colour: [grey, grey, grey], cover: 0.32, late: 0.1 }) }
@@ -608,6 +759,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       puff(at, 0, 0, 0, { size: r * 2, grow: r * 9, life: 0.22, heat: 0.5, cool: 2, rise: 0, drag: 0, colour: [0, 0, 0], cover: 0 })
     },
     flame(at, dt) {
+      if (!(dt > 0)) return
       // Not white-hot: with the fire's colours as a blast's are, a burning crown at heat 1 was a white blob.
       if (Math.random() < dt * 9) puff(at, 0.8, rnd(1, 5), rnd(18, 40), { size: rnd(1.6, 3.4), grow: rnd(1, 3), life: rnd(0.35, 0.7), heat: 0.62, cool: rnd(0.9, 1.5), rise: 60, drag: 1.5, colour: [0.05, 0.045, 0.04], cover: 0.25 })
       if (Math.random() < dt * 1.2) {
@@ -625,45 +777,60 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       billowsInst.addFlame(at)
     },
     spray(at, dt) {
+      if (!(dt > 0)) return
       if (Math.random() < dt * 0.9) puff(at, 3, rnd(8, 22), rnd(6, 16), { size: rnd(6, 11), grow: rnd(6, 10), life: rnd(0.9, 1.8), heat: 0, cool: 0, rise: 3, drag: 1.6, colour: [0.86, 0.9, 0.94], cover: 0.3 })
     },
+    steam(at, amount) {
+      // Rises faster than the mist off falling water and lasts longer; pale, never dark, and gone well before smoke is.
+      for (let k = Math.min(Math.max(1, Math.round(amount)), 8); k > 0; k--) {
+        puff(at, 1.2, rnd(1, 4), rnd(14, 24), { size: rnd(2.5, 4.5), grow: rnd(3, 6), life: rnd(1.6, 3.2), heat: 0, cool: 0, rise: 18, drag: 1.1, colour: [0.88, 0.9, 0.92], cover: 0.28 })
+      }
+    },
     tireSmoke(at, vel, intensity, colour = [0.84, 0.86, 0.9]) {
+      if (worldRate <= 0) return
       const k = Math.max(0, Math.min(1, intensity))
       if (k <= 0.02) return
       const i = KEPT + (next++ % (MOST - KEPT))
       const dx = (Math.random() - 0.5) * 1.8, dy = 0.25 + Math.random() * 0.55, dz = (Math.random() - 0.5) * 1.8
-      p[i * 3] = at[0] + dx; p[i * 3 + 1] = at[1] + dy; p[i * 3 + 2] = at[2] + dz
-      v[i * 3] = vel[0] * 0.28 + (Math.random() - 0.5) * 8.5
-      v[i * 3 + 1] = 2.6 + 5.2 * k + Math.random() * 3.2
-      v[i * 3 + 2] = vel[2] * 0.28 + (Math.random() - 0.5) * 8.5
-      size[i] = 2.1 + 2.5 * k + Math.random() * 1.2
+      p0[i * 3] = p[i * 3] = at[0] + dx; p0[i * 3 + 1] = p[i * 3 + 1] = at[1] + dy; p0[i * 3 + 2] = p[i * 3 + 2] = at[2] + dz
+      v0[i * 3] = vel[0] * 0.28 + (Math.random() - 0.5) * 8.5
+      v0[i * 3 + 1] = 2.6 + 5.2 * k + Math.random() * 3.2
+      v0[i * 3 + 2] = vel[2] * 0.28 + (Math.random() - 0.5) * 8.5
+      size0[i] = size[i] = 2.1 + 2.5 * k + Math.random() * 1.2
       grow[i] = 6.2 + 5.5 * k
       life[i] = span[i] = 0.85 + 0.95 * k + Math.random() * 0.45
-      heat[i] = 0; cool[i] = 0; rise[i] = 3.4 + 2.8 * k; drag[i] = 2.4
+      heat0[i] = heat[i] = 0; cool[i] = 0; rise[i] = 3.4 + 2.8 * k; drag[i] = 2.4
+      born[i] = billowsInst.clock
       tone.set([colour[0], colour[1], colour[2], 0.28 + 0.36 * k], i * 4)
       seed[i] = Math.floor(Math.random() * 65536)
       late[i] = 0
+      wind[i] = 1
+      dirty = true
     },
     exhaust(at, dir, pop = false, boost = false) {
+      if (worldRate <= 0) return
       if (boost) {
         // Sleek 3-stage nitrous jet hugging the diffuser nozzle: tight white-cyan core, electric-blue plume,
         // and fiery amber-gold shock diamond kiss trailing cleanly out the tailpipe.
         for (let k = 0; k < 3; k++) {
           const i = KEPT + (next++ % (MOST - KEPT))
           const step = k * 0.85
-          p[i * 3] = at[0] + dir[0] * step; p[i * 3 + 1] = at[1] + dir[1] * step; p[i * 3 + 2] = at[2] + dir[2] * step
-          v[i * 3] = dir[0] * (26 + k * 16) + (Math.random() - 0.5) * 1.2
-          v[i * 3 + 1] = dir[1] * (26 + k * 16) + 0.35
-          v[i * 3 + 2] = dir[2] * (26 + k * 16) + (Math.random() - 0.5) * 1.2
-          size[i] = k === 0 ? 1.0 : k === 1 ? 1.22 : 0.92
+          p0[i * 3] = p[i * 3] = at[0] + dir[0] * step; p0[i * 3 + 1] = p[i * 3 + 1] = at[1] + dir[1] * step; p0[i * 3 + 2] = p[i * 3 + 2] = at[2] + dir[2] * step
+          v0[i * 3] = dir[0] * (26 + k * 16) + (Math.random() - 0.5) * 1.2
+          v0[i * 3 + 1] = dir[1] * (26 + k * 16) + 0.35
+          v0[i * 3 + 2] = dir[2] * (26 + k * 16) + (Math.random() - 0.5) * 1.2
+          size0[i] = size[i] = k === 0 ? 1.0 : k === 1 ? 1.22 : 0.92
           grow[i] = 1.6 + k * 0.75
           life[i] = span[i] = 0.08 + k * 0.02
-          heat[i] = k === 0 ? 1.0 : k === 1 ? 0.90 : 0.78
+          heat0[i] = heat[i] = k === 0 ? 1.0 : k === 1 ? 0.90 : 0.78
           cool[i] = 6.0; rise[i] = 1.2; drag[i] = 5.4
+          born[i] = billowsInst.clock
           tone.set(k === 2 ? [1.0, 0.55, 0.08, 0.0] : [0.08, 0.68, 1.0, 0.0], i * 4)
           seed[i] = Math.floor(Math.random() * 65536)
           late[i] = 0
+          wind[i] = 1
         }
+        dirty = true
         return
       }
       if (pop) {
@@ -671,28 +838,33 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         for (let k = 0; k < 3; k++) {
           const i = KEPT + (next++ % (MOST - KEPT))
           const step = k * 0.9
-          p[i * 3] = at[0] + dir[0] * step; p[i * 3 + 1] = at[1] + dir[1] * step; p[i * 3 + 2] = at[2] + dir[2] * step
-          v[i * 3] = dir[0] * (24 + k * 12) + (Math.random() - 0.5) * 1.4
-          v[i * 3 + 1] = dir[1] * (24 + k * 12) + 0.5
-          v[i * 3 + 2] = dir[2] * (24 + k * 12) + (Math.random() - 0.5) * 1.4
-          size[i] = k === 0 ? 0.95 : k === 1 ? 1.18 : 0.90
+          p0[i * 3] = p[i * 3] = at[0] + dir[0] * step; p0[i * 3 + 1] = p[i * 3 + 1] = at[1] + dir[1] * step; p0[i * 3 + 2] = p[i * 3 + 2] = at[2] + dir[2] * step
+          v0[i * 3] = dir[0] * (24 + k * 12) + (Math.random() - 0.5) * 1.4
+          v0[i * 3 + 1] = dir[1] * (24 + k * 12) + 0.5
+          v0[i * 3 + 2] = dir[2] * (24 + k * 12) + (Math.random() - 0.5) * 1.4
+          size0[i] = size[i] = k === 0 ? 0.95 : k === 1 ? 1.18 : 0.90
           grow[i] = 1.6 + k * 0.8
           life[i] = span[i] = 0.11 + k * 0.024
-          heat[i] = k === 0 ? 1.0 : k === 1 ? 0.88 : 0.68
+          heat0[i] = heat[i] = k === 0 ? 1.0 : k === 1 ? 0.88 : 0.68
           cool[i] = 5.0; rise[i] = 1.8; drag[i] = 5.6
+          born[i] = billowsInst.clock
           tone.set([1.0, 0.5, 0.08, 0.0], i * 4)
           seed[i] = Math.floor(Math.random() * 65536)
           late[i] = 0
+          wind[i] = 1
         }
       }
       const j = KEPT + (next++ % (MOST - KEPT))
-      p[j * 3] = at[0]; p[j * 3 + 1] = at[1]; p[j * 3 + 2] = at[2]
-      v[j * 3] = dir[0] * 18 + (Math.random() - 0.5) * 3.5; v[j * 3 + 1] = dir[1] * 18 + 3.2; v[j * 3 + 2] = dir[2] * 18 + (Math.random() - 0.5) * 3.5
-      size[j] = 1.45; grow[j] = 4.2; life[j] = span[j] = pop ? 0.48 : 0.38
-      heat[j] = 0; cool[j] = 0; rise[j] = 6.5; drag[j] = 3.2
+      p0[j * 3] = p[j * 3] = at[0]; p0[j * 3 + 1] = p[j * 3 + 1] = at[1]; p0[j * 3 + 2] = p[j * 3 + 2] = at[2]
+      v0[j * 3] = dir[0] * 18 + (Math.random() - 0.5) * 3.5; v0[j * 3 + 1] = dir[1] * 18 + 3.2; v0[j * 3 + 2] = dir[2] * 18 + (Math.random() - 0.5) * 3.5
+      size0[j] = size[j] = 1.45; grow[j] = 4.2; life[j] = span[j] = pop ? 0.48 : 0.38
+      heat0[j] = heat[j] = 0; cool[j] = 0; rise[j] = 6.5; drag[j] = 3.2
+      born[j] = billowsInst.clock
       tone.set([0.28, 0.29, 0.32, pop ? 0.26 : 0.18], j * 4)
       seed[j] = Math.floor(Math.random() * 65536)
       late[j] = pop ? 0.22 : 0
+      wind[j] = 1
+      dirty = true
     },
     crash(at, strength) {
       for (let k = Math.round(3 + strength * 4); k > 0; k--) {
@@ -701,37 +873,42 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
     },
     engine(at, level, dt, out) {
+      const wdt = Number.isFinite(dt) && dt > 0 ? dt * worldRate : 0
       const ox = out ? out[0] : 0, oz = out ? out[2] : 0
       const forward = (speed: number): readonly [number, number, number] => [ox * speed, 0, oz * speed]
       // Start in the open nose and drift gently forward/upward so steam and smoke clear the hood from every heading (#92).
       if (level < 0.7) {
+        if (wdt <= 0) return
         const frac = (level - 0.35) / 0.35
         const origin: readonly [number, number, number] = out ? [at[0] + ox * 1.45, at[1] + 0.5, at[2] + oz * 1.45] : at
-        if (Math.random() < dt * (14 + 12 * frac)) {
+        if (Math.random() < wdt * (14 + 12 * frac)) {
           const w = rnd(0.84, 0.95)
           puff(origin, 0, rnd(0.4, 1.0), rnd(14, 19), { size: rnd(0.35, 0.52), grow: rnd(2.1, 2.9), life: rnd(0.95, 1.45), heat: 0, cool: 0, rise: 18, drag: 1.45, colour: [w, w * 1.01, Math.min(0.97, w * 1.02)], cover: 0.19 + 0.06 * frac, late: 0.18, wind: 0.12, drift: forward(rnd(2.8, 4.6)) })
         }
         return
       }
       const burning = level > 0.92
-      // Emerge clear of the nose lip and directly from the upper flame tongue with no horizontal gap (#92).
-      const smokeAt: readonly [number, number, number] = [at[0] + ox * 1.45, at[1] + (burning ? 1.55 : 0.9), at[2] + oz * 1.45]
-      // A few lighter wisps mix with the darker engine smoke.
-      if (Math.random() < dt * 14) {
-        const wisp = rnd(0.68, 0.79)
-        puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), { size: rnd(0.44, 0.66), grow: rnd(1.7, 2.5), life: rnd(1.0, 1.5), heat: 0, cool: 0, rise: 20, drag: 1.4, colour: [wisp, wisp, wisp * 1.02], cover: 0.17, late: 0.02, wind: 0.12, drift: forward(rnd(3.2, 5.0)) })
-      }
-      // Oil smoke rises steadily from the upper flame without random droughts or a visible gap, staying clear of the hood.
-      smokeAcc = Math.min(smokeAcc + dt, 0.14)
-      while (smokeAcc >= 0.042) {
-        smokeAcc -= 0.042
-        const grey = rnd(0.30, 0.43)
-        puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), { size: rnd(0.45, 0.64), grow: rnd(1.8, 2.7), life: rnd(1.25, 1.75), heat: 0, cool: 0, rise: 21, drag: 1.35, colour: [grey, grey, grey * 1.03], cover: 0.21, late: 0.0, wind: 0.12, drift: forward(rnd(3.2, 5.0)) })
+      if (wdt > 0) {
+        // Emerge clear of the nose lip and directly from the upper flame tongue with no horizontal gap (#92).
+        const smokeAt: readonly [number, number, number] = [at[0] + ox * 1.45, at[1] + (burning ? 1.55 : 0.9), at[2] + oz * 1.45]
+        // A few lighter wisps mix with the darker engine smoke.
+        if (Math.random() < wdt * 14) {
+          const wisp = rnd(0.68, 0.79)
+          puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), { size: rnd(0.44, 0.66), grow: rnd(1.7, 2.5), life: rnd(1.0, 1.5), heat: 0, cool: 0, rise: 20, drag: 1.4, colour: [wisp, wisp, wisp * 1.02], cover: 0.17, late: 0.02, wind: 0.12, drift: forward(rnd(3.2, 5.0)) })
+        }
+        // Oil smoke rises steadily from the upper flame without random droughts or a visible gap, staying clear of the hood.
+        smokeAcc = Math.min(smokeAcc + wdt, 0.14)
+        while (smokeAcc >= 0.042) {
+          smokeAcc -= 0.042
+          const grey = rnd(0.30, 0.43)
+          puff(smokeAt, 0, rnd(0.35, 0.95), rnd(13, 18), { size: rnd(0.45, 0.64), grow: rnd(1.8, 2.7), life: rnd(1.25, 1.75), heat: 0, cool: 0, rise: 21, drag: 1.35, colour: [grey, grey, grey * 1.03], cover: 0.21, late: 0.0, wind: 0.12, drift: forward(rnd(3.2, 5.0)) })
+        }
       }
       // Redraw one attached flame while the engine burns. Smoke alone drifts away.
+      // Do not feed the coarse 0.8 m Eulerian SmokeGrid from a vehicle engine vent: grid cells ignore dynamic
+      // vehicle geometry and advect giant billboards under full world wind back across the hood and windscreen (#92, #255).
       if (burning) {
         puff(at, 0, 0, 0, { size: 1.64 + 0.24 * Math.sin(flamePhase), grow: 0, life: 2, heat: 0.60, cool: 0, rise: 0, drag: 0, colour: [0.06, 0.05, 0.04], cover: 0.22, late: -1 - flamePhase })
-        feedGrid(smokeAt, dt * 0.9, 1.3, 12)
       }
     },
     emitMoltenSparks(at, count = 14, dir, colour) {
@@ -767,31 +944,30 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       feedGrid(at, 0.14, 1.1, 8)
     },
     step(dt) {
-      flamePhase = (flamePhase + 11 * dt) % (200 * Math.PI)
-      live = 0
-      for (let i = 0; i < MOST; i++) {
-        if (life[i] <= 0) continue
-        // An attached flame lives for this draw only, including at a paused simulation rate.
-        if (late[i] < 0) { if (--life[i] > 0) live++; continue }
-        life[i] -= dt
-        live++
-        const slow = Math.max(0, 1 - drag[i] * dt)
-        v[i * 3] = v[i * 3] * slow + 6 * wind[i] * dt // a light wind along x
-        v[i * 3 + 1] = v[i * 3 + 1] * slow + rise[i] * dt
-        v[i * 3 + 2] *= slow
-        for (let a = 0; a < 3; a++) p[i * 3 + a] += v[i * 3 + a] * dt
-        size[i] = Math.max(0.05, size[i] + grow[i] * dt)
-        heat[i] = Math.max(0, heat[i] - cool[i] * dt)
-      }
-      if (grid && solidSampler) grid.step(dt, 6, 0)
-      billowsInst.step(dt)
+      const h = Number.isFinite(dt) && dt > 0 ? dt : 0
+      recenterEpoch++
+      if (grid && solidSampler && h > 0) grid.step(h, 6, 0)
+      billowsInst.step(h)
+      syncPuffs(billowsInst.clock, true)
     },
     draw(encoder, to, view) {
+      if (dirty) syncPuffs(billowsInst.clock, false)
+      lastEye[0] = view.eye[0]; lastEye[1] = view.eye[1]; lastEye[2] = view.eye[2]
+      hasEye = true
       // Solid depth-tested explosion billows & close-range 3D flame tongues render before transparent puffs.
       if (billowsEnabled && billowsInst.hasWork(view.eye)) {
         billowsInst.draw(encoder, to, view, sun, day)
       }
-      if (grid && solidSampler) grid.recenter(view.eye[0], view.eye[1], view.eye[2], solidSampler)
+      if (grid && grid.isInitialized && grid.activeCount > 0) {
+        const cx = grid.originX + GRID_HALF, cy = grid.originY + GRID_HALF, cz = grid.originZ + GRID_HALF
+        if (
+          Math.abs(view.eye[0] - cx) > CLEAR_GRID_VIEW_DIST ||
+          Math.abs(view.eye[1] - cy) > CLEAR_GRID_VIEW_DIST ||
+          Math.abs(view.eye[2] - cz) > CLEAR_GRID_VIEW_DIST
+        ) {
+          grid.clear()
+        }
+      }
       const gridActive = !!grid && grid.activeCount > 0
       if (!live && !gridActive) return
       const anchor = view.eye.map((e) => Math.floor(e / 64) * 64)

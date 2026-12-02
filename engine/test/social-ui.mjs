@@ -112,6 +112,23 @@ function createMockDom() {
     createElement(tag) { return new MockEl(tag, doc) },
     getElementById(id) { return doc.head.query((e) => e.id === id) || doc.body.query((e) => e.id === id) },
     querySelector(sel) { return sel.startsWith('#') ? doc.getElementById(sel.slice(1)) : null },
+    querySelectorAll(sel) {
+      if (sel.startsWith('#') && !sel.includes(' ')) {
+        const hit = doc.getElementById(sel.slice(1))
+        return hit ? [hit] : []
+      }
+      if (sel === '#realm .act :is(.use, .up, .down, .walks, .toolkey)') {
+        const act = doc.body.query((e) => e.id === 'realm')?.query((e) => e.className.split(/\s+/).includes('act'))
+        return act ? act.queryAll((e) => e.className.split(/\s+/).some((c) => ['use', 'up', 'down', 'walks', 'toolkey'].includes(c))) : []
+      }
+      if (sel === '[data-panel="summon"] button') {
+        const panel = doc.body.query((e) => e.dataset.panel === 'summon')
+        return panel ? panel.queryAll((e) => e.tagName === 'BUTTON') : []
+      }
+      const panelMatch = /^\[data-panel="([^"]+)"\]$/.exec(sel)
+      if (panelMatch) return doc.body.queryAll((e) => e.dataset.panel === panelMatch[1])
+      return []
+    },
   }
   doc.head = new MockEl('head', doc)
   doc.body = new MockEl('body', doc)
@@ -246,6 +263,122 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
   )
   bodyBoxes = []
 
+  // Landscape phone (844x390): when center body box AND bottom-right .up button exist, prompt clears both without sliding onto .up!
+  const prevW = globalThis.innerWidth, prevH = globalThis.innerHeight
+  const prevPromptRect = promptEl._rect
+  globalThis.innerWidth = 844
+  globalThis.innerHeight = 390
+  promptEl._rect = { left: 292, top: 326, right: 552, bottom: 376, width: 260, height: 50 }
+  const realmEl = doc.createElement('div')
+  realmEl.id = 'realm'
+  const actEl = doc.createElement('div')
+  actEl.className = 'act'
+  const upEl = doc.createElement('button')
+  upEl.className = 'vx-button up'
+  upEl._rect = { left: 654, top: 304, right: 700, bottom: 350, width: 46, height: 46 }
+  actEl.append(upEl)
+  realmEl.append(actEl)
+  doc.body.append(realmEl)
+  bodyBoxes = [{ left: 372, top: 150, right: 472, bottom: 360 }]
+  social.frame(nowMs)
+  const lsDx = parseFloat(promptEl.style.getPropertyValue('--soc-dx')) || 0
+  const lsDy = parseFloat(promptEl.style.getPropertyValue('--soc-dy')) || 0
+  const movedPrompt = { left: 292 + lsDx, right: 552 + lsDx, top: 326 + lsDy, bottom: 376 + lsDy }
+  const meetsUp = movedPrompt.left < 700 + 6 && movedPrompt.right > 654 - 6 && movedPrompt.top < 350 + 6 && movedPrompt.bottom > 304 - 6
+  const meetsBody = movedPrompt.left < 472 + 6 && movedPrompt.right > 372 - 6 && movedPrompt.top < 360 + 6 && movedPrompt.bottom > 150 - 6
+  check(
+    !meetsUp && !meetsBody && movedPrompt.left >= 10 && movedPrompt.right <= 834 && movedPrompt.top >= 10 && movedPrompt.bottom <= 380,
+    `landscape prompt clears both center body box and bottom-right .up button (dx=${lsDx}px, dy=${lsDy}px)`,
+  )
+
+  // Landscape phone (844x390) with #aim, #ask-row, summon, and .up: prompt shifts beside body in lower band below #aim!
+  const aimEl = doc.createElement('div')
+  aimEl.id = 'aim'
+  aimEl._rect = { left: 420, top: 192, right: 425, bottom: 198, width: 5, height: 5 }
+  const askRowEl = doc.createElement('div')
+  askRowEl.id = 'ask-row'
+  askRowEl._rect = { left: 14, top: 332, right: 58, bottom: 376, width: 44, height: 44 }
+  const summonPanel = doc.createElement('div')
+  summonPanel.dataset.panel = 'summon'
+  const summonBtn = doc.createElement('button')
+  summonBtn._rect = { left: 66, top: 332, right: 110, bottom: 376, width: 44, height: 44 }
+  summonPanel.append(summonBtn)
+  doc.body.append(aimEl, askRowEl, summonPanel)
+  social.frame(nowMs)
+  const lbDx = parseFloat(promptEl.style.getPropertyValue('--soc-dx')) || 0
+  const lbDy = parseFloat(promptEl.style.getPropertyValue('--soc-dy')) || 0
+  const lowerPrompt = { left: 292 + lbDx, right: 552 + lbDx, top: 326 + lbDy, bottom: 376 + lbDy }
+  const allBlockers = [
+    { name: 'body', ...bodyBoxes[0] },
+    { name: 'aim', ...aimEl._rect },
+    { name: 'ask-row', ...askRowEl._rect },
+    { name: 'summon', ...summonBtn._rect },
+    { name: 'up', ...upEl._rect },
+  ]
+  const lbOverlaps = allBlockers.filter(
+    (b) => lowerPrompt.left < b.right + 6 && lowerPrompt.right > b.left - 6 && lowerPrompt.top < b.bottom + 6 && lowerPrompt.bottom > b.top - 6,
+  )
+  check(
+    lbOverlaps.length === 0 && lowerPrompt.top > aimEl._rect.bottom && lowerPrompt.left >= 10 && lowerPrompt.right <= 834 && lowerPrompt.top >= 10 && lowerPrompt.bottom <= 380,
+    `landscape prompt stays below #aim in lower band and clears all 5 chrome/body blockers (dx=${lbDx}px, dy=${lbDy}px, top=${lowerPrompt.top}px)`,
+  )
+
+  // Compact landscape pill (~200px) with notch safe-left (59px): fits cleanly in open bottom lane beside Make+Summon without lifting up over residents!
+  promptEl._rect = { left: 322, top: 332, right: 522, bottom: 374, width: 200, height: 42 }
+  askRowEl._rect = { left: 73, top: 332, right: 117, bottom: 376, width: 44, height: 44 }
+  summonBtn._rect = { left: 125, top: 332, right: 169, bottom: 376, width: 44, height: 44 }
+  bodyBoxes = [{ left: 405, top: 185, right: 450, bottom: 365 }]
+  social.frame(nowMs)
+  const blDx = parseFloat(promptEl.style.getPropertyValue('--soc-dx')) || 0
+  const blDy = parseFloat(promptEl.style.getPropertyValue('--soc-dy')) || 0
+  const blPrompt = { left: 322 + blDx, right: 522 + blDx, top: 332 + blDy, bottom: 374 + blDy }
+  check(
+    blDy === 0 && blPrompt.left >= summonBtn._rect.right + 6 && blPrompt.right <= bodyBoxes[0].left - 6,
+    `landscape compact prompt stays in bottom lane at dy=0 clear of Make/Summon and player (dx=${blDx}px, dy=${blDy}px)`,
+  )
+
+  // Upright portrait phone (390x844, N1): prompt must move clear above avatar box and never sit over shins/feet or bottom Make/Summon/Use keys!
+  globalThis.innerWidth = 390
+  globalThis.innerHeight = 844
+  promptEl._rect = { left: 68, top: 688, right: 294, bottom: 738, width: 226, height: 50 }
+  askRowEl._rect = { left: 14, top: 750, right: 58, bottom: 794, width: 44, height: 44 }
+  summonBtn._rect = { left: 66, top: 750, right: 110, bottom: 794, width: 44, height: 44 }
+  upEl._rect = { left: 316, top: 660, right: 376, bottom: 794, width: 60, height: 134 }
+  const minimapEl = doc.createElement('div')
+  minimapEl.id = 'minimap'
+  minimapEl._rect = { left: 14, top: 48, right: 136, bottom: 112, width: 122, height: 64 }
+  doc.body.append(minimapEl)
+  aimEl._rect = { left: 192, top: 414, right: 198, bottom: 428, width: 6, height: 14 }
+  bodyBoxes = [{ left: 155, top: 510, right: 235, bottom: 735 }]
+  social.frame(nowMs)
+  const ptDx = parseFloat(promptEl.style.getPropertyValue('--soc-dx')) || 0
+  const ptDy = parseFloat(promptEl.style.getPropertyValue('--soc-dy')) || 0
+  const ptPrompt = { left: 68 + ptDx, right: 294 + ptDx, top: 688 + ptDy, bottom: 738 + ptDy }
+  const ptBlockers = [
+    { name: 'body', ...bodyBoxes[0] },
+    { name: 'aim', ...aimEl._rect },
+    { name: 'minimap', ...minimapEl._rect },
+    { name: 'ask-row', ...askRowEl._rect },
+    { name: 'summon', ...summonBtn._rect },
+    { name: 'up', ...upEl._rect },
+  ]
+  const ptOverlaps = ptBlockers.filter(
+    (b) => ptPrompt.left < b.right + 6 && ptPrompt.right > b.left - 6 && ptPrompt.top < b.bottom + 6 && ptPrompt.bottom > b.top - 6,
+  )
+  check(
+    ptOverlaps.length === 0 && ptPrompt.left >= 10 && ptPrompt.right <= 380 && ptPrompt.top >= 10 && ptPrompt.bottom <= 834,
+    `portrait phone prompt clears avatar box and all chrome (dx=${ptDx}px, dy=${ptDy}px, overlaps=${ptOverlaps.map((o) => o.name).join(',') || 'none'})`,
+  )
+  minimapEl.remove()
+  aimEl.remove()
+  askRowEl.remove()
+  summonPanel.remove()
+  realmEl.remove()
+  bodyBoxes = []
+  promptEl._rect = prevPromptRect
+  globalThis.innerWidth = prevW
+  globalThis.innerHeight = prevH
+
   // The tool bar along the foot of the picture (thirteen tools since #226) is not covered: the prompt stands above it.
   const toolsBar = doc.createElement('div')
   toolsBar.id = 'tools'
@@ -265,6 +398,7 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
     'hides prompt and ignores social keys while driving, typing, or in first view',
   )
   disabled = false
+  social.observeLocal([localPed])
   social.frame(nowMs)
 
   // Suppress G (e.g. holding a made thing in hands.ts) passes G through while H still works.
@@ -333,7 +467,44 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
     social.frame(nowMs)
     check(promptEl.hidden === true, 'auto-hides when typing inside an <input> element')
   } finally {
+    doc.activeElement = null
     globalThis.document = prevDoc
+  }
+
+  // Guard: verify prompt hides cleanly while flying, airborne, or inside a 3D interior, and reappears on foot.
+  const prevEngine = globalThis.engine
+  try {
+    globalThis.engine = { me: { on: false, aloft: false }, interiors: { active: false } }
+    social.observeLocal([localPed])
+    social.frame(nowMs)
+    check(
+      promptEl.hidden === true && !social.promptVisible && mockInput.press('KeyG') === false,
+      'auto-hides prompt and ignores KeyG while flying (!me.on)',
+    )
+
+    globalThis.engine = { me: { on: true, aloft: true }, interiors: { active: false } }
+    social.frame(nowMs)
+    check(
+      promptEl.hidden === true && !social.promptVisible,
+      'auto-hides prompt while airborne (me.aloft)',
+    )
+
+    globalThis.engine = { me: { on: true, aloft: false }, interiors: { active: true } }
+    social.frame(nowMs)
+    check(
+      promptEl.hidden === true && !social.promptVisible,
+      'auto-hides prompt while inside a 3D building interior (interiors.active)',
+    )
+
+    globalThis.engine = { me: { on: true, aloft: false }, interiors: { active: false } }
+    social.observeLocal([localPed])
+    social.frame(nowMs)
+    check(
+      promptEl.hidden === false && social.promptVisible === true,
+      'restores prompt once back on foot outside',
+    )
+  } finally {
+    globalThis.engine = prevEngine
   }
 
   social.destroy()
@@ -480,6 +651,135 @@ try {
 } finally {
   server.stop()
   rmSync(dir, { recursive: true, force: true })
+}
+
+// ── 6. Async lifecycle & out-of-order reply guards (#398) ────────────────────
+{
+  // 6a. pollCity() and act() must not mutate state, render DOM, or escalate after destroy().
+  const { doc, mount } = createMockDom()
+  globalThis.document = doc
+  let resolvePollFetch = null
+  let resolveActFetch = null
+  let escalations = 0
+  let now = 5000
+
+  const actor = { id: 'remote/alex', name: 'Alex', at: [0, 0, -25], yaw: 0, district: 'downtown', seed: 91, remote: true }
+  const social = createSocial({
+    mount,
+    now: () => now,
+    world: {
+      base: 'http://127.0.0.1:0/world',
+      me: 'player1',
+      name: () => 'player1',
+      fetch: (url) => {
+        if (String(url).endsWith('/city')) {
+          return new Promise((resolve) => { resolvePollFetch = resolve })
+        }
+        return new Promise((resolve) => { resolveActFetch = resolve })
+      },
+    },
+    observer: () => ({ at: [0, 0, 0], forward: [0, 0, -1], yaw: 0 }),
+    candidates: () => [actor],
+    canTalk: () => true,
+    onEscalateToMind: () => { escalations++ },
+    pollMs: 0,
+  })
+  social.frame()
+  const pendingPoll = social.pollCity()
+  const pendingAct = social.act('antagonize')
+  social.destroy()
+
+  resolvePollFetch({
+    ok: true,
+    json: async () => ({ heat: 0.85, witnesses: [{ witnessId: 'remote/alex', reportProgress: 0.7 }], mood: { dominant: 'tense', panicRatio: 0.4 } }),
+  })
+  resolveActFetch({
+    ok: true,
+    json: async () => ({
+      actorId: 'remote/alex',
+      name: 'Alex',
+      action: 'antagonize',
+      bark: { text: 'Late reply after destroy', mood: 'hostile', ms: 0, outcome: 'escalated' },
+      trust: -0.9,
+      mood: 'hostile',
+      intercepted: false,
+      escalateToMind: true,
+    }),
+  })
+
+  const [pollAfterDestroy, actAfterDestroy] = await Promise.all([pendingPoll, pendingAct])
+  check(
+    pollAfterDestroy === null && social.status.heat === 0 && social.status.witnesses.length === 0,
+    'pollCity() ignores in-flight reply after destroy() without mutating status',
+  )
+  check(
+    actAfterDestroy === null && escalations === 0 && social.lastResult?.remote === false,
+    'act() ignores in-flight POST /world/social reply after destroy() without escalating or overwriting state',
+  )
+
+  // 6b. Out-of-order POST /world/social replies must not overwrite newer act() state.
+  const dom2 = createMockDom()
+  globalThis.document = dom2.doc
+  const resolvers = []
+  const social2 = createSocial({
+    mount: dom2.mount,
+    now: () => now,
+    world: {
+      base: 'http://127.0.0.1:0/world',
+      me: 'player1',
+      name: () => 'player1',
+      fetch: () => new Promise((resolve) => { resolvers.push(resolve) }),
+    },
+    observer: () => ({ at: [0, 0, 0], forward: [0, 0, -1], yaw: 0 }),
+    candidates: () => [actor],
+    canTalk: () => true,
+    pollMs: 0,
+  })
+  social2.frame()
+  const firstAct = social2.act('greet')
+  const secondAct = social2.act('antagonize')
+  check(resolvers.length === 2, 'two overlapping POST /world/social requests were dispatched')
+
+  // Newer reply (#2) arrives first.
+  resolvers[1]({
+    ok: true,
+    json: async () => ({
+      actorId: 'remote/alex',
+      name: 'Alex',
+      action: 'antagonize',
+      bark: { text: 'Back off!', mood: 'hostile', ms: 0, outcome: 'escalated' },
+      trust: -0.5,
+      mood: 'hostile',
+      intercepted: false,
+      escalateToMind: false,
+    }),
+  })
+  const secondRes = await secondAct
+  check(
+    secondRes?.remote === true && social2.lastResult?.action === 'antagonize' && social2.lastResult?.trust === -0.5,
+    'newer act() reply updates lastResult cleanly',
+  )
+
+  // Stale reply (#1) arrives second and must be dropped.
+  resolvers[0]({
+    ok: true,
+    json: async () => ({
+      actorId: 'remote/alex',
+      name: 'Alex',
+      action: 'greet',
+      bark: { text: 'Stale greet reply', mood: 'friendly', ms: 0, outcome: 'friendly' },
+      trust: 0.9,
+      mood: 'friendly',
+      intercepted: false,
+      escalateToMind: false,
+    }),
+  })
+  const firstRes = await firstAct
+  check(
+    firstRes === null && social2.lastResult?.action === 'antagonize' && social2.lastResult?.trust === -0.5 && social2.lastResult?.bark.text === 'Back off!',
+    'stale out-of-order POST /world/social reply is dropped without overwriting newer act() state',
+  )
+  social2.destroy()
 }
 
 if (failures.length) {

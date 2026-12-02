@@ -3,16 +3,110 @@
 // user/agent engine plugins (`engine/plugins/*/page.ts`) use — panels, T3 bug context collectors,
 // dynamic MCP Game-Use tools (`game_ext_*`), and 1-click AI playbooks.
 import type { PickInfo } from '../recorder.ts'
+import { isWorldSettled } from './agent-bridge.ts'
 import type { StudioExtensionRegistry } from './ext.ts'
-import type { StudioCtx, StudioExtension } from './types.ts'
+import type { StudioCtx, StudioEngineHandle, StudioExtension } from './types.ts'
 
-const SF_LANDMARKS: Record<string, { label: string; at: [number, number, number]; look: [number, number] }> = {
-  embarcadero: { label: 'Embarcadero & Market', at: [0, 48, 0], look: [-35, -14] },
-  transamerica: { label: 'Transamerica Pyramid', at: [-260, 110, -420], look: [35, -12] },
-  coit: { label: 'Coit Tower / Telegraph Hill', at: [-420, 145, -880], look: [140, -16] },
-  ferry: { label: 'Ferry Building Waterfront', at: [380, 44, -220], look: [-110, -10] },
-  civic: { label: 'Civic Center / Market St', at: [-980, 62, 620], look: [55, -12] },
-  baybridge: { label: 'Bay Bridge Approach', at: [720, 96, 360], look: [-60, -14] },
+/**
+ * San Francisco landmarks in world metres (UTM 10N, as `engine.pose` has them on the SF realm). `target` is where the
+ * landmark stands (sf/heroes.json's place, `yaw` its facing, degrees clockwise from north) or the spot itself; `at`
+ * and `look` ([yaw, pitch] in degrees, as a bookmark has them) are the camera that frames it, made from the target
+ * by `framed` below. `arrive` is the realm's own first view (sf/realm.json `arrive`).
+ */
+export interface SfLandmark { label: string; at: [number, number, number]; look: [number, number]; target?: [number, number, number]; yaw?: number }
+
+/** A camera `dist` m from `target` along compass `bearing` (where the camera stands, seen from the target), `up` m above it, aimed at `aimUp` m above the target (`aimAhead` m further along `aimBearing`). */
+function framed(label: string, target: [number, number, number], view: { bearing: number; dist: number; up: number; aimUp?: number; aimAhead?: number; aimBearing?: number }, yaw?: number): SfLandmark {
+  const rad = (d: number) => (d * Math.PI) / 180
+  const aimB = rad(view.aimBearing ?? yaw ?? 0), ahead = view.aimAhead ?? 0
+  const aim: [number, number, number] = [target[0] + Math.sin(aimB) * ahead, target[1] + (view.aimUp ?? 0), target[2] - Math.cos(aimB) * ahead]
+  const b = rad(view.bearing)
+  const at: [number, number, number] = [target[0] + Math.sin(b) * view.dist, target[1] + view.up, target[2] - Math.cos(b) * view.dist]
+  const dx = aim[0] - at[0], dy = aim[1] - at[1], dz = aim[2] - at[2]
+  const r2 = (n: number) => Math.round(n * 100) / 100
+  return {
+    label,
+    target,
+    ...(yaw !== undefined ? { yaw } : {}),
+    at: [r2(at[0]), r2(at[1]), r2(at[2])],
+    look: [r2((Math.atan2(dx, -dz) * 180) / Math.PI), r2((Math.atan2(dy, Math.hypot(dx, dz)) * 180) / Math.PI)],
+  }
+}
+
+export const SF_LANDMARKS: Record<string, SfLandmark> = {
+  arrive: { label: 'Ina Coolbrith Park (arrival)', at: [51646.7, 86.0, 66402.3], look: [120.21, -0.52] },
+  // (The saloon's and Taylor & Green's given heights are under Russian Hill's ground, about 79 m and 69 m there: the eye is set from the ground.
+  // The saloon itself stands on the kerb at sf/realm.json `kept`, cells [516046, 0, 663900].)
+  saloon: framed('Kept Grey Saloon', [51604.6, 30, 66390.0], { bearing: 200, dist: 26, up: 66, aimUp: 50 }),
+  salesforce: framed('Salesforce Tower', [53099, 24, 67338], { bearing: 300, dist: 700, up: 230, aimUp: 170 }, 139),
+  transamerica: framed('Transamerica Pyramid', [52580, 24, 66743], { bearing: 320, dist: 520, up: 140, aimUp: 120 }, 90),
+  ferry: framed('Ferry Building', [53402, 23, 66697], { bearing: 70, dist: 260, up: 25, aimUp: 25 }, 143),
+  goldengate: framed('Golden Gate Bridge', [45893, 20, 64055], { bearing: 110, dist: 1500, up: 70, aimUp: 90, aimAhead: 640 }, -6),
+  baybridge: framed('Bay Bridge (western span)', [54772, 20, 66394], { bearing: 320, dist: 1000, up: 60, aimUp: 60, aimAhead: 700 }, 40),
+  sutro: framed('Sutro Tower', [48198, 274, 71200], { bearing: 80, dist: 900, up: 90, aimUp: 150 }, 90),
+  civic: framed('City Hall', [51142, 38, 68516], { bearing: 90, dist: 230, up: 22, aimUp: 30 }, 170),
+  palace: framed('Palace of Fine Arts', [48557, 22, 65907], { bearing: 90, dist: 230, up: 18, aimUp: 15 }, 90),
+  ladies: framed('Painted Ladies (Alamo Square)', [49954, 81, 68856], { bearing: 270, dist: 130, up: 12, aimUp: 6 }, 171),
+  coit: framed('Coit Tower / Telegraph Hill', [52309, 135, 65943], { bearing: 225, dist: 380, up: 25, aimUp: 0 }),
+  // (At street height the corner is walled in on every side; 60 m up it looks clear over the plaza to the clock tower.)
+  embarcadero: { label: 'Embarcadero & Market', ...lookingAt([53284, 30, 66913], [53402, 45, 66697], 60) },
+  columbus: { label: 'Columbus Ave, North Beach', ...lookingAt([51985, 25, 66155], [52580, 140, 66743]) },
+  viaduct: { label: 'US-101 Central Freeway viaduct', ...lookingAt([52313, 35, 69316], [53099, 120, 67338]) },
+  taylorgreen: { label: 'Taylor & Green, Russian Hill', ...lookingAt([51599, 60, 66346], [51599, 10, 65300], 72) },
+}
+
+/** A camera spot (`spot`, in metres) aimed at a point, the eye at `eyeY` where the spot's own height is in the ground. */
+function lookingAt(spot: [number, number, number], aim: [number, number, number], eyeY = spot[1]): Pick<SfLandmark, 'at' | 'look' | 'target'> {
+  const at: [number, number, number] = [spot[0], eyeY, spot[2]]
+  const dx = aim[0] - at[0], dy = aim[1] - at[1], dz = aim[2] - at[2], r2 = (n: number) => Math.round(n * 100) / 100
+  return { at, target: spot, look: [r2((Math.atan2(dx, -dz) * 180) / Math.PI), r2((Math.atan2(dy, Math.hypot(dx, dz)) * 180) / Math.PI)] }
+}
+
+/**
+ * Teleports the camera to a landmark's framing, then (once what is around it has loaded, at most `settleMs`) lifts it
+ * out of anything solid it landed in: a framing is checked against the release it was made on, and a later release
+ * can put a roof or a hill where the eye was.
+ */
+async function goToLandmark(ctx: StudioCtx, lm: SfLandmark, settleMs = 15_000): Promise<{ raisedM: number }> {
+  const cur = ctx.captureBookmark()
+  ctx.teleportToBookmark({ ...cur, at: lm.at, look: lm.look, mode: 'flying' })
+  // Let world.update() enqueue sectors round the teleported eye before checking settled state (#391).
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  const until = performance.now() + settleMs
+  while (!isWorldSettled(ctx.engine) && performance.now() < until) await new Promise((r) => setTimeout(r, 100))
+  const M = 10, p = ctx.engine.pose
+  const solid = (x: number, y: number, z: number) => { const k = ctx.engine.kind(x * M, y * M, z * M) & 15; return k !== 0 && k !== 13 }
+  const inside = () => [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => solid(p.x + dx, p.y, p.z + dz) || solid(p.x + dx, p.y - 1, p.z + dz))
+  let raisedM = 0
+  while (inside() && raisedM < 300) { p.y += 2; raisedM += 2 }
+  return { raisedM }
+}
+
+/**
+ * Reads ground elevation (in 10 cm world cells), walkable feet height (cells), and surface material kind (`topKind`)
+ * for a world cell column `[x, z]`. `engine.ground(xM, zM)` takes and returns metres, whereas `engine.feet(x, z)` and
+ * `engine.top(x, z)` take 10 cm cells (#391).
+ */
+export function inspectVoxelColumn(
+  engine: Pick<StudioEngineHandle, 'ground' | 'feet' | 'top' | 'kind'>,
+  x: number,
+  z: number,
+  opts: { yMin?: number; yMax?: number; step?: number } = {},
+) {
+  const cx = Math.round(x)
+  const cz = Math.round(z)
+  const groundCellY = Math.round(engine.ground(cx / 10, cz / 10) * 10)
+  const feetCellY = engine.feet(cx, cz)
+  const topKind = engine.top(cx, cz)
+  const yMin = opts.yMin !== undefined ? Math.round(opts.yMin) : groundCellY - 10
+  const yMax = opts.yMax !== undefined ? Math.round(opts.yMax) : Math.max(groundCellY, feetCellY) + 40
+  const step = Math.max(1, Math.min(20, Math.round(opts.step ?? 2)))
+  const samples: Array<{ y: number; kind: number }> = []
+  for (let y = yMin; y <= yMax && samples.length < 200; y += step) {
+    const k = engine.kind(cx, y, cz)
+    if (k !== 0) samples.push({ y, kind: k })
+  }
+  return { x: cx, z: cz, ground: groundCellY, groundCellY, feet: feetCellY, topKind, yMin, yMax, nonEmptyCount: samples.length, samples }
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
@@ -48,15 +142,15 @@ function makeVoxelInspectorExtension(): StudioExtension {
             try {
               const p = await ctx.pickAt(0.5, 0.5)
               lastPick = p
-              const g = ctx.engine.ground(p.cell[0], p.cell[2])
-              const top = ctx.engine.top(p.cell[0], p.cell[2])
+              const g = Math.round(ctx.engine.ground(p.cell[0] / 10, p.cell[2] / 10) * 10)
+              const topKind = ctx.engine.top(p.cell[0], p.cell[2])
               out.textContent = JSON.stringify({
                 cell: p.cell,
                 distanceM: Number(p.distanceM.toFixed(2)),
                 material: p.material,
                 colourHex: `#${(p.colour >>> 0).toString(16).padStart(6, '0')}`,
                 groundCellY: g,
-                topCellY: top,
+                topKind,
                 farBuildingId: p.farBuildingId ?? null,
                 farFace: p.farFace ?? null,
                 geo: p.geo ?? null,
@@ -71,7 +165,7 @@ function makeVoxelInspectorExtension(): StudioExtension {
             lastPick ? `Bug on picked cell [${lastPick.cell.join(',')}]${lastPick.geo?.street ? ` (${lastPick.geo.street})` : ''}${lastPick.farBuildingId ? ` building #${lastPick.farBuildingId}` : ''}` : 'Bug at current crosshair pick',
           )
           cutBtn.onclick = () => { if (lastPick) { ctx.engine.cut(lastPick.cell, 12); ctx.notice(`Cut r=12 at [${lastPick.cell.join(',')}]`, 2000) } }
-          igniteBtn.onclick = () => { if (lastPick) { ctx.engine.ignite(lastPick.cell, 6); ctx.notice(`Ignited [${lastPick.cell.join(',')}]`, 2000) } }
+          igniteBtn.onclick = () => { if (lastPick) { if (ctx.engine.replayEdit) ctx.engine.replayEdit({ op: 'ignite', at: lastPick.cell, radius: 6 }); else ctx.engine.ignite(lastPick.cell, 6); ctx.notice(`Ignited [${lastPick.cell.join(',')}]`, 2000) } }
           blastBtn.onclick = () => { ctx.engine.blast(24); ctx.notice('Blasted crosshair target', 2000) }
 
           bar.append(pickBtn, bugBtn, cutBtn, igniteBtn, blastBtn)
@@ -93,9 +187,9 @@ function makeVoxelInspectorExtension(): StudioExtension {
           return {
             eyeCell: [cx, cy, cz],
             eyeKind: ctx.engine.kind(cx, cy, cz),
-            groundCellY: ctx.engine.ground(cx, cz),
+            groundCellY: Math.round(ctx.engine.ground(cx / 10, cz / 10) * 10),
             feetCellY: ctx.engine.feet(cx, cz),
-            topCellY: ctx.engine.top(cx, cz),
+            topKind: ctx.engine.top(cx, cz),
             lastPick,
           }
         },
@@ -111,26 +205,18 @@ function makeVoxelInspectorExtension(): StudioExtension {
           properties: {
             x: { type: 'integer', description: 'World cell X' },
             z: { type: 'integer', description: 'World cell Z' },
-            yMin: { type: 'integer', description: 'Lowest cell Y (default ground-10)' },
-            yMax: { type: 'integer', description: 'Highest cell Y (default top+10)' },
+            yMin: { type: 'integer', description: 'Lowest cell Y (default groundCellY-10)' },
+            yMax: { type: 'integer', description: 'Highest cell Y (default max(groundCellY, feetCellY)+40)' },
             step: { type: 'integer', description: 'Sampling stride in cells (default 2)' },
           },
           required: ['x', 'z'],
         },
         run(ctx, args) {
-          const x = Math.round(Number(args.x))
-          const z = Math.round(Number(args.z))
-          const ground = ctx.engine.ground(x, z)
-          const top = ctx.engine.top(x, z)
-          const yMin = args.yMin !== undefined ? Math.round(Number(args.yMin)) : ground - 10
-          const yMax = args.yMax !== undefined ? Math.round(Number(args.yMax)) : Math.max(top + 10, ground + 40)
-          const step = Math.max(1, Math.min(20, Math.round(Number(args.step ?? 2))))
-          const samples: Array<{ y: number; kind: number }> = []
-          for (let y = yMin; y <= yMax && samples.length < 200; y += step) {
-            const k = ctx.engine.kind(x, y, z)
-            if (k !== 0) samples.push({ y, kind: k })
-          }
-          return { x, z, ground, feet: ctx.engine.feet(x, z), top, nonEmptyCount: samples.length, samples }
+          return inspectVoxelColumn(ctx.engine, Number(args.x), Number(args.z), {
+            ...(args.yMin !== undefined ? { yMin: Number(args.yMin) } : {}),
+            ...(args.yMax !== undefined ? { yMax: Number(args.yMax) } : {}),
+            ...(args.step !== undefined ? { step: Number(args.step) } : {}),
+          })
         },
       },
     ],
@@ -346,6 +432,7 @@ function makeCityTilesExtension(): StudioExtension {
               look: b.look,
               mode: b.mode,
               settling: ctx.engine.settling,
+              settled: isWorldSettled(ctx.engine),
               bodies: ctx.engine.bodies,
               burning: ctx.engine.burning,
               flowing: ctx.engine.flowing,
@@ -357,10 +444,10 @@ function makeCityTilesExtension(): StudioExtension {
             const btn = el('button', 'st-btn', lm.label)
             btn.dataset.landmark = key
             btn.onclick = () => {
-              const cur = ctx.captureBookmark()
-              ctx.teleportToBookmark({ ...cur, at: lm.at, look: lm.look, mode: 'flying' })
-              ctx.notice(`Teleported to ${lm.label}`, 2000)
-              update()
+              void goToLandmark(ctx, lm).then(({ raisedM }) => {
+                ctx.notice(`Teleported to ${lm.label}${raisedM ? ` (raised ${raisedM} m clear)` : ''}`, 2000)
+                update()
+              })
             }
             marks.append(btn)
           }
@@ -405,12 +492,11 @@ function makeCityTilesExtension(): StudioExtension {
           },
           required: ['landmark'],
         },
-        run(ctx, args) {
+        async run(ctx, args) {
           const lm = SF_LANDMARKS[String(args.landmark)]
           if (!lm) throw new Error(`Unknown landmark: ${String(args.landmark)}`)
-          const cur = ctx.captureBookmark()
-          ctx.teleportToBookmark({ ...cur, at: lm.at, look: lm.look, mode: 'flying' })
-          return { landmark: args.landmark, label: lm.label, bookmark: ctx.captureBookmark() }
+          const { raisedM } = await goToLandmark(ctx, lm)
+          return { landmark: args.landmark, label: lm.label, target: lm.target ?? null, raisedM, bookmark: ctx.captureBookmark() }
         },
       },
     ],

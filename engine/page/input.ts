@@ -18,9 +18,19 @@
 // owner takes it off: one lane taking its mode off (the feet's, as a ride starts or B is pressed) must never take
 // another lane's with it, since that lane would go on thinking its mode is there and its keys would do nothing.
 
-import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
+import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
 
-export type { DriveAxes, RumbleImpact, RumbleTelemetry }
+export type { DriveAxes, PadNav, RumbleImpact, RumbleTelemetry }
+
+/** The device the player used last (#382): what a prompt names. `keys` and `mouse` are a desk's, `touch` a screen's, `pad` a gamepad's. */
+export type Device = 'keys' | 'mouse' | 'touch' | 'pad'
+
+/** A key that does something by device: its label for each (game-ux rule 3, the last device used decides the prompt). */
+export interface Glyphs { keys: string; touch?: string; pad?: string }
+/** The pad's buttons by the standard mapping, as a prompt names them (the Xbox face letters; a DualSense reads the same places). */
+export const PAD = { a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'LB', rb: 'RB', lt: 'LT', rt: 'RT', view: 'View', menu: 'Menu', l3: 'L3', r3: 'R3', up: 'D-pad up', down: 'D-pad down', left: 'D-pad left', right: 'D-pad right' } as const
+/** The label of a key for a device: the pad's or the touch's where there is one, else the keyboard's. */
+export const glyph = (g: Glyphs, device: Device) => (device === 'pad' ? g.pad : device === 'touch' ? g.touch : undefined) ?? g.keys
 
 export interface Mode {
   readonly name: string
@@ -69,8 +79,8 @@ export interface Input {
   always(code: string, act: (e: KeyboardEvent) => boolean | void): void
   /** Does what a click with the pointer held does: for the checks and for buttons a lane adds. */
   use(): void
-  /** Does what the picture's button going down (true) or coming up does, and what a right click does: for the checks and for buttons a lane adds. */
-  press?(down: boolean): void
+  /** Does what the picture's button going down (true) or coming up does, and what a right click does: for the checks and for buttons a lane adds. Returns whether a mode took the press. */
+  press?(down: boolean): boolean
   secondary?(): void
   /** Turns the head by so much (radians: right, up), as the mouse would: a live mode's `move` may take it. For the checks. */
   turnBy?(dx: number, dy: number): void
@@ -85,6 +95,10 @@ export interface Input {
   readonly driveAxes?: DriveAxes | null
   /** Polls connected gamepads once per frame (zero overhead when no gamepad is connected). */
   poll?(dt: number): void
+  /** The device used last (#382): prompts read it, and say the pad's buttons to a pad. Also on `<html data-input>`. */
+  readonly device?: Device
+  /** Hears the device used last change. Returns what stops it. */
+  onDevice?(hear: (device: Device) => void): () => void
   /** Continuous dual-motor haptic feedback while driving; pass null to silence motors. */
   rumble?(telemetry: RumbleTelemetry | null): void
   /** One-shot strong-motor haptic pulse for hill landings, gear upshifts, and crash impacts. */
@@ -93,7 +107,217 @@ export interface Input {
 
 /** Whether keys typed there are letters of the page's own DOM (a line someone is writing on). A key, a fader or a radio in focus takes no letters: W still walks (#450). */
 const PRESSED = new Set(['radio', 'checkbox', 'range', 'button'])
-const written = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && !PRESSED.has(target.type)) || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
+export const written = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || (target instanceof HTMLInputElement && !PRESSED.has(target.type)) || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
+
+/** Keys that press whatever control has the focus (a key, a link, a toggle): there they are the control's, not the world's (#383). */
+const PRESSES = new Set(['Enter', 'NumpadEnter', 'Space'])
+const CONTROL = 'button, a[href], summary, input, [role="button"], [role="link"], [role="option"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [role="menuitem"]'
+/** Whether a key pressed with the focus there presses a control of the page's own DOM (the picture and the page itself are no control). */
+export const pressable = (target: EventTarget | null) => target instanceof Element && target !== document.body && target.tagName !== 'CANVAS' && !!target.closest(CONTROL)
+/** Whether the focus is inside an open dialog: keys there are the dialog's, and none means what it means everywhere (#383). */
+const inDialog = (target: EventTarget | null) => target instanceof Element && !!target.closest('dialog[open], [aria-modal="true"]')
+
+/** Selectors for interactive DOM controls that expect a `click` on a touch tap (even while another finger is held down). */
+const MULTI_TOUCH_CLICKABLE = 'button, a[href], label, input:not([type="range"]), select, textarea, summary, [role="button"], [role="option"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [tabindex]:not([tabindex="-1"]), #minimap, #ask-row, .tap, .says, [data-panel="radio-toast"], .ryt-lbl'
+const TAP_SLOP_PX = 24
+const TAP_MAX_MS = 750
+
+/**
+ * Wires an on-screen Use / Shoot button so touch presses fire immediately on `pointerdown`, hold cleanly for
+ * hold-to-use tools (`press(true)` / `press(false)` such as the Laser or Cleave), fall back to `use()` for one-shot
+ * tools, work during multi-touch while running, and never double-fire on single-touch synthetic clicks while keeping
+ * keyboard and programmatic `.click()` working.
+ */
+export function bindUseButton(el: Element, controls: Pick<Input, 'use' | 'press'>): () => void {
+  const pointers = new Set<number>()
+  let heldPress = false
+  let skipClickUntil = 0
+  const release = () => {
+    pointers.clear()
+    if (heldPress) {
+      heldPress = false
+      controls.press?.(false)
+    }
+  }
+  const onDown = (e: Event) => {
+    const pe = e as PointerEvent
+    if (pe.pointerType === 'mouse' && pe.button !== 0) return
+    pe.preventDefault()
+    pe.stopPropagation()
+    try { (el as HTMLElement).setPointerCapture?.(pe.pointerId) } catch { /* synthetic pointer */ }
+    const first = pointers.size === 0
+    pointers.add(pe.pointerId)
+    skipClickUntil = performance.now() + 450
+    if (!first) return
+    if (controls.press?.(true)) {
+      heldPress = true
+    } else {
+      heldPress = false
+      controls.use()
+    }
+  }
+  const onUp = (e: Event) => {
+    const pe = e as PointerEvent
+    if (!pointers.delete(pe.pointerId)) return
+    if (pointers.size === 0 && heldPress) {
+      heldPress = false
+      controls.press?.(false)
+    }
+  }
+  const onClick = (e: Event) => {
+    if (performance.now() < skipClickUntil) {
+      skipClickUntil = 0
+      e.preventDefault()
+      return
+    }
+    controls.use()
+  }
+  const onHidden = () => { if (document.hidden) release() }
+  el.addEventListener('pointerdown', onDown)
+  for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.addEventListener(t, onUp)
+  el.addEventListener('click', onClick)
+  addEventListener('blur', release)
+  document.addEventListener('visibilitychange', onHidden)
+  return () => {
+    release()
+    el.removeEventListener('pointerdown', onDown)
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.removeEventListener(t, onUp)
+    el.removeEventListener('click', onClick)
+    removeEventListener('blur', release)
+    document.removeEventListener('visibilitychange', onHidden)
+  }
+}
+
+const multiTouchCanvases = new WeakSet<Element>()
+let multiTouchInstalled = false
+
+/**
+ * Mobile browsers (iOS Safari, Android Chrome) suppress synthetic `click` events whenever more than one touch is active
+ * (e.g. tapping Fly, Settings, a world cue, Phone, Minimap, or Social while still holding the left-thumb run stick, or
+ * placing a second finger down before the first finger lifts). This bridge watches active touch pointers and dispatches
+ * a standard bubbling `click` for clean multi-touch taps on interactive controls that did not already handle the touch
+ * via `preventDefault()`, while never interfering with single-touch taps, drags, `<canvas>` touches, or double-firing.
+ */
+function enableMultiTouchClicks(canvas: HTMLCanvasElement) {
+  multiTouchCanvases.add(canvas)
+  if (multiTouchInstalled) return
+  multiTouchInstalled = true
+  type TouchTap = {
+    downEvent: PointerEvent
+    target: Element
+    control: Element | null
+    x: number
+    y: number
+    t: number
+    multi: boolean
+    moved: boolean
+  }
+  const active = new Map<number, TouchTap>()
+  const syntheticClicks = new WeakSet<Event>()
+  let swallowNative: { control: Element; until: number } | null = null
+
+  const clickableOf = (target: EventTarget | null): Element | null => {
+    if (!(target instanceof Element)) return null
+    if (multiTouchCanvases.has(target) || target === document.body || target === document.documentElement) return null
+    if (target.closest(':disabled, [aria-disabled="true"]')) return null
+    const control = target.closest(MULTI_TOUCH_CLICKABLE)
+    if (!control || multiTouchCanvases.has(control) || control.matches(':disabled, [aria-disabled="true"]')) return null
+    return control
+  }
+
+  addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch') return
+    const target = e.target instanceof Element ? e.target : null
+    const control = clickableOf(target)
+    if (swallowNative && control && (swallowNative.control === control || swallowNative.control.contains(control) || control.contains(swallowNative.control))) {
+      swallowNative = null
+    }
+    const multi = active.size > 0 || !e.isPrimary
+    if (active.size > 0) for (const other of active.values()) other.multi = true
+    if (!target) return
+    active.set(e.pointerId, {
+      downEvent: e,
+      target,
+      control,
+      x: e.clientX,
+      y: e.clientY,
+      t: performance.now(),
+      multi,
+      moved: false,
+    })
+  }, true)
+
+  addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'touch') return
+    const tap = active.get(e.pointerId)
+    if (!tap || tap.moved) return
+    if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > TAP_SLOP_PX) tap.moved = true
+  }, true)
+
+  addEventListener('pointercancel', (e) => {
+    if (e.pointerType !== 'touch') return
+    active.delete(e.pointerId)
+  }, true)
+
+  const pendingUp = new WeakMap<PointerEvent, { tap: TouchTap; control: Element }>()
+
+  addEventListener('pointerup', (e) => {
+    if (e.pointerType !== 'touch') return
+    const tap = active.get(e.pointerId)
+    active.delete(e.pointerId)
+    if (!tap || !tap.control) return
+    const wasMulti = tap.multi || active.size > 0 || !e.isPrimary
+    if (!wasMulti || tap.moved) return
+    if (performance.now() - tap.t > TAP_MAX_MS) return
+    if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > TAP_SLOP_PX) return
+    const control = tap.control
+    const rect = control.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) {
+      if (e.clientX < rect.left - 8 || e.clientX > rect.right + 8 || e.clientY < rect.top - 8 || e.clientY > rect.bottom + 8) return
+    }
+    pendingUp.set(e, { tap, control })
+  }, true)
+
+  // Dispatch synchronously in bubble phase so iOS Safari / mobile user-gesture activation stays live (for keyboard focus,
+  // AudioContext wake, etc.) while still letting target `pointerup` handlers preventDefault() or stopPropagation() first.
+  addEventListener('pointerup', (e) => {
+    const pending = pendingUp.get(e)
+    if (!pending) return
+    pendingUp.delete(e)
+    const { tap, control } = pending
+    if (tap.downEvent.defaultPrevented || e.defaultPrevented) return
+    if (!control.isConnected || control.matches(':disabled, [aria-disabled="true"]')) return
+    const dispatchTarget = tap.target.isConnected && control.contains(tap.target) ? tap.target : control
+    swallowNative = { control, until: performance.now() + 350 }
+    const clickEv = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      detail: 1,
+      clientX: e.clientX,
+      clientY: e.clientY,
+    })
+    syntheticClicks.add(clickEv)
+    dispatchTarget.dispatchEvent(clickEv)
+  })
+
+  addEventListener('click', (e) => {
+    if (syntheticClicks.has(e)) return
+    if (!e.isTrusted || !swallowNative) return
+    if (performance.now() >= swallowNative.until) { swallowNative = null; return }
+    const t = e.target
+    if (t instanceof Element && (swallowNative.control === t || swallowNative.control.contains(t) || t.contains(swallowNative.control))) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      swallowNative = null
+    }
+  }, true)
+
+  const clear = () => { active.clear(); swallowNative = null }
+  addEventListener('blur', clear)
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clear() })
+}
 
 export function input(canvas: HTMLCanvasElement, { phone = false, useButton = null as Element | null } = {}): Input {
   const stack: Mode[] = [], down = new Set<string>(), everywhere = new Map<string, (e: KeyboardEvent) => boolean | void>()
@@ -115,15 +339,26 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   }
   /** A press and its release (#226). Whether a mode took the press that is down now: the click that ends it is then not a `use`. */
   let pressTaken = false
+  /** The mode that took the press that is down now: its release is that mode's alone, whatever has come over it since (#383:
+   * a laser held as the wheel or the Make bar opened burned on, its release stopped by the solid mode on top). */
+  let pressedBy: Mode | null = null
+  /** The press that is down ends: its owner hears it come up (once), if it is still in the stack. */
+  const release = () => {
+    const owner = pressedBy
+    pressedBy = null
+    return !!owner && stack.includes(owner) && owner.pointerUp?.() === true
+  }
   const press = (isDown: boolean) => {
-    if (!isDown) { each((m) => m.pointerUp?.()); return }
+    if (!isDown) return release()
+    release()
     pressTaken = false
-    each((m) => { if (m.pointerDown?.() === true) pressTaken = true; return pressTaken })
+    each((m) => { if (m.pointerDown?.() === true) { pressTaken = true; pressedBy = m } return pressTaken })
+    return pressTaken
   }
   /** A right click: whether a mode took it. */
   const secondary = () => { let took = false; each((m) => { if (m.rightClick?.() === true) took = true; return took }); return took }
-  /** Every live mode that was in the middle of something calls it off. */
-  const cancel = () => { for (let i = stack.length - 1; i >= 0; i--) { stack[i].cancel?.(); if (stack[i].solid) return } }
+  /** Every live mode that was in the middle of something calls it off, and a press that is down ends. */
+  const cancel = () => { release(); for (let i = stack.length - 1; i >= 0; i--) { stack[i].cancel?.(); if (stack[i].solid) return } }
   const live = (name: string) => {
     for (let i = stack.length - 1; i >= 0; i--) { if (stack[i].name === name) return true; if (stack[i].solid) return false }
     return false
@@ -136,18 +371,132 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     if (!top()?.every && !still() && everywhere.get(code)?.(synth) === true) return
     each((m) => m.key?.(code, synth))
   }
-  const pad = gamepad({ key: dispatchKey, use, isMounted: () => live('mounted'), isText: () => !!top()?.text })
+  // ── The device used last (#382) ──
+  let device: Device = phone ? 'touch' : 'keys'
+  const hearers = new Set<(d: Device) => void>()
+  const used = (d: Device) => {
+    if (d === device) return
+    device = d
+    document.documentElement.dataset.input = d
+    for (const h of hearers) h(d)
+  }
+  document.documentElement.dataset.input = device
 
+  // ── The pad in menus (#382): the d-pad moves the focus, A presses what has it, B backs out, Menu asks for the menu ──
+  // A pad takes a menu only where one is up: an open dialog or popover, a panel a lane marks `data-pad-menu` while it is
+  // open, a still view (the first view: its keys are the page's DOM), or a control the pad itself put the focus on.
+  // Anywhere else its buttons are play's: the phone open while driving, or a question asked while one walks, leave them so.
+  const LAYER = 'dialog[open], [aria-modal="true"], :popover-open, [data-pad-menu]'
+  const FOCUSABLE = 'button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])'
+  const shown = (el: Element) => !el.closest('[hidden], [inert]') && (el.checkVisibility?.({ visibilityProperty: true }) ?? el.getClientRects().length > 0)
+  /** The control the pad last put the focus on, while it still has it. */
+  let padFocused: Element | null = null
+  addEventListener('focusin', (e) => { if (e.target !== padFocused) padFocused = null }, true)
+  const menuOf = (): Element | null => {
+    const a = document.activeElement
+    const layers = [...document.querySelectorAll(LAYER)].filter(shown)
+    const mine = layers.find((l) => a && l.contains(a))
+    if (mine) return mine
+    if (layers.length) return layers[layers.length - 1]
+    if (still() || top()?.text) return document.body
+    return a && a === padFocused ? document.body : null
+  }
+  const focusables = (scope: Element) => [...scope.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.matches(':disabled') && shown(el) && !(el instanceof HTMLInputElement && el.type === 'hidden'))
+  const padFocus = (el: HTMLElement) => {
+    padFocused = el
+    el.focus({ focusVisible: true } as FocusOptions)
+    padFocused = document.activeElement === el ? el : null
+    el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+  const nav = (act: PadNav): boolean => {
+    const scope = menuOf()
+    // Menu with no menu up: a question waiting for the pad (`data-pad-ask`, hud.ts `choose`) is taken up first, its first
+    // answer in focus; else the page's menu, Settings (realm-ui.ts).
+    if (act === 'menu' && (!scope || scope === document.body)) {
+      const waiting = [...document.querySelectorAll<HTMLElement>('[data-pad-ask]')].find(shown)
+      if (waiting) { delete waiting.dataset.padAsk; waiting.dataset.padMenu = ''; const first = focusables(waiting)[0]; if (first) padFocus(first); return true }
+      if (everywhere.get('PadMenu')?.(synthetic('PadMenu')) === true) return true
+    }
+    if (!scope) {
+      // A solid mode that takes every key (the tool wheel, an instrument) is steered by its keys: the d-pad is the arrows.
+      const t = top()
+      if (!t?.solid || !t.every) return false
+      const code = act === 'accept' ? 'Enter' : act === 'back' ? 'Escape' : `Arrow${act[0].toUpperCase()}${act.slice(1)}`
+      if (code === 'Escape') cancel()
+      t.key?.(code, synthetic(code))
+      return true
+    }
+    const a = document.activeElement instanceof HTMLElement && document.activeElement !== document.body && scope.contains(document.activeElement) ? document.activeElement : null
+    if (act === 'back' || act === 'menu') {
+      if (scope instanceof HTMLDialogElement) {
+        const d = scope as HTMLDialogElement & { requestClose?: () => void }
+        if (d.requestClose) d.requestClose()
+        else if (d.dispatchEvent(new Event('cancel', { cancelable: true }))) d.close()
+      } else if (scope.matches(':popover-open')) (scope as HTMLElement).hidePopover()
+      else {
+        const at = a ?? document.body
+        at.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }))
+        at.dispatchEvent(new KeyboardEvent('keyup', { code: 'Escape', key: 'Escape', bubbles: true }))
+      }
+      // (Focus the pad put on a key in play is let go of: the buttons are play's again.)
+      if (scope === document.body && a && a === padFocused) { a.blur(); padFocused = null }
+      return true
+    }
+    const list = focusables(scope)
+    if (act === 'accept') {
+      if (!a) { if (list[0]) padFocus(list[0]); return true }
+      if (!written(a)) a.click()
+      return true
+    }
+    if (!list.length) return true
+    const at = a ? list.indexOf(a) : -1
+    const back = act === 'up' || act === 'left'
+    padFocus(list[at < 0 ? (back ? list.length - 1 : 0) : (at + (back ? -1 : 1) + list.length) % list.length])
+    return true
+  }
+  function synthetic(code: string) {
+    return typeof KeyboardEvent === 'function' ? new KeyboardEvent('keydown', { code }) : ({ code, preventDefault() {} } as unknown as KeyboardEvent)
+  }
+  const pad = gamepad({ key: dispatchKey, use, isMounted: () => live('mounted'), isText: () => !!top()?.text, nav, touched: () => used('pad') })
+
+  addEventListener('keydown', (e) => { if (e.isTrusted) used('keys') }, true)
+  addEventListener('pointerdown', (e) => { if (e.isTrusted) used(e.pointerType === 'touch' ? 'touch' : 'mouse') }, true)
+  // (Not the mouse events a browser makes up after a touch.)
+  addEventListener('mousemove', (e) => { if (e.isTrusted && (e.movementX || e.movementY) && !(e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities?.firesTouchEvents) used('mouse') }, true)
   addEventListener('keydown', (e) => {
     if (written(e.target) || top()?.text) return
-    down.add(e.code)
+    // Enter or Space with a key, a link or a toggle in focus presses it: it does not open the Make bar, jump, or stay held (#383).
+    // (A key that only has the focus because the mouse pressed it is let go of instead, in play, so Space jumps as it did.)
+    if (PRESSES.has(e.code) && pressable(e.target)) {
+      const el = e.target as HTMLElement
+      // (A key of play over the picture, `data-play-key` (the held tool's key, the thumb keys), leaves Space to the world:
+      // the focus comes back to the held key after a choice by the keys, and the next Space is a jump. Enter still presses
+      // it. #13)
+      const playKey = e.code === 'Space' && !inDialog(el) && !!el.closest('[data-play-key]')
+      if (inDialog(el) || (el !== pointed && !playKey)) return
+      el.blur()
+      e.preventDefault()
+    }
+    // (With ⌘ down a Mac sends no keyup for the letter: it is not held, or it would walk on for good. #383)
+    if (!e.metaKey || !/^(Key|Digit)/.test(e.code)) down.add(e.code)
     if (e.code === 'Escape') cancel()
-    if (!top()?.every && !still() && everywhere.get(e.code)?.(e) === true) return
+    if (!top()?.every && !still() && !inDialog(e.target) && everywhere.get(e.code)?.(e) === true) return
     each((m) => m.key?.(e.code, e))
   })
-  addEventListener('keyup', (e) => down.delete(e.code))
-  // A window that is left never hears the keys come up.
-  addEventListener('blur', () => { down.clear(); cancel() })
+  // The control the pointer last pressed, while it keeps the focus that press gave it (any other focus forgets it).
+  // (Not `:focus-visible`: a key pressed on it makes it so before the keydown is heard.)
+  let pointed: Element | null = null
+  addEventListener('pointerdown', (e) => { pointed = e.target instanceof Element ? e.target.closest(CONTROL) : null }, true)
+  addEventListener('focusin', (e) => { if (e.target !== pointed) pointed = null }, true)
+  addEventListener('keyup', (e) => {
+    down.delete(e.code)
+    // ⌘ let go: any letter or digit pressed under it has had its keyup swallowed by the system.
+    if (e.code === 'MetaLeft' || e.code === 'MetaRight') for (const c of down) if (/^(Key|Digit)/.test(c)) down.delete(c)
+  })
+  // A window that is left never hears the keys or touches come up.
+  const clearAll = () => { down.clear(); touch.move = null; touch.turn = null; cancel() }
+  addEventListener('blur', clearAll)
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll() })
   // Escape with the pointer held lets the pointer go, and a browser may not say the key was pressed: the pointer let go calls off the same.
   document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas) cancel() })
   canvas.addEventListener('mousedown', (e) => {
@@ -164,7 +513,8 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     if (document.pointerLockElement === canvas) { if (pressTaken) pressTaken = false; else use() }
     else void Promise.resolve(canvas.requestPointerLock()).catch(() => {})
   })
-  useButton?.addEventListener('click', use)
+  if (useButton) bindUseButton(useButton, { use, press })
+  enableMultiTouchClicks(canvas)
   addEventListener('mousemove', (e) => {
     if (document.pointerLockElement !== canvas) return
     turned(e.movementX * 0.0022, -e.movementY * 0.0022)
@@ -175,10 +525,13 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     if (e.pointerType !== 'touch') return
     // A browser may only keep the screen on once it has been touched.
     void (navigator as Navigator & { wakeLock?: { request(kind: 'screen'): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {})
-    canvas.setPointerCapture(e.pointerId)
+    try { canvas.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
     const left = e.clientX < innerWidth / 2
-    if (stickSide && left === (stickSide === 'left')) touch.move = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }
-    else touch.turn = { id: e.pointerId, x: e.clientX, y: e.clientY }
+    if (stickSide && left === (stickSide === 'left')) {
+      if (!touch.move) touch.move = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }
+    } else if (!touch.turn) {
+      touch.turn = { id: e.pointerId, x: e.clientX, y: e.clientY }
+    }
   })
   canvas.addEventListener('pointermove', (e) => {
     if (touch.move?.id === e.pointerId) { touch.move.dx = (e.clientX - touch.move.x) / 60; touch.move.dy = (e.clientY - touch.move.y) / 60 }
@@ -191,6 +544,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
   const lift = (e: PointerEvent) => { if (touch.move?.id === e.pointerId) touch.move = null; if (touch.turn?.id === e.pointerId) touch.turn = null }
   canvas.addEventListener('pointerup', lift)
   canvas.addEventListener('pointercancel', lift)
+  canvas.addEventListener('lostpointercapture', lift)
 
   return {
     held: (code) => down.has(code) || (!top()?.text && pad.held(code)),
@@ -214,9 +568,13 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
       const [gr, gu] = pad.poll(dt)
       turned(gr, gu)
     },
+    get device() { return device },
+    onDevice(hear) { hearers.add(hear); return () => { hearers.delete(hear) } },
     rumble(telemetry: RumbleTelemetry | null) { pad.rumble(telemetry) },
     pulse(kind: RumbleImpact, intensity?: number) { pad.pulse(kind, intensity) },
     push(mode) {
+      // A press held under a solid mode ends as it is covered: its owner would not hear what comes next (#383).
+      if (mode.solid) release()
       stack.push(mode)
       empty()
       if (mode.text) { document.exitPointerLock?.(); pad.stopRumble() }
@@ -224,6 +582,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
         const at = stack.indexOf(mode)
         if (at < 0) return
         stack.splice(at, 1)
+        if (pressedBy === mode) pressedBy = null
         empty()
       }
     },
@@ -242,6 +601,7 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
     },
     get thumb() { const m = touch.move; return m ? { from: [m.x, m.y] as const, at: [m.x + m.dx * 60, m.y + m.dy * 60] as const } : null },
     get stickSide() { return stickSide },
-    set stickSide(side) { if (side === stickSide) return; stickSide = side; touch.move = null },
+    // (A thumb already down on the stick keeps steering until it is lifted: the side is for touches that come next. #383)
+    set stickSide(side) { stickSide = side },
   }
 }

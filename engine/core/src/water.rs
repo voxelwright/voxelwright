@@ -22,6 +22,8 @@ pub const COL: i32 = 2;
 pub const N: usize = 384;
 /// One step of the flow, seconds.
 const TICK: f32 = 1.0 / 60.0;
+/// The most ticks one call steps: the shared step cap of `Bodies::advance` (a tenth of a second) in ticks (#334).
+const MOST_TICKS: usize = 6;
 const G: f32 = 98.0;
 /// Seawater density relative to fresh water (`kinds::weighs` uses fresh water = 1.0):
 /// wood (0.6), leaves (0.15) and grass (1.0) float; earth/masonry/steel (1.6..7.8) sink unless supported by enclosed hull air.
@@ -44,13 +46,52 @@ const BUOYANCY_MAX_SAMPLES: usize = 512;
 pub struct BuoyancyResult {
     pub force: [f32; 3],
     pub torque: [f32; 3],
+    /// Pure spin-opposing rotational drag portion of `torque`, applied implicitly against real body inertia.
+    pub rot_drag_torque: [f32; 3],
     pub submerged_cells: usize,
     pub submerged_ratio: f32,
     pub water_contact_pos: [f32; 3],
 }
 
 #[inline]
+fn m3_mul_v(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [v_dot(m[0], v), v_dot(m[1], v), v_dot(m[2], v)]
+}
+
+#[inline]
+fn invert_sym_3x3(m: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let a = m[0][0];
+    let b = m[0][1];
+    let c = m[0][2];
+    let d = m[1][1];
+    let e = m[1][2];
+    let f = m[2][2];
+    let c00 = d * f - e * e;
+    let c01 = -(b * f - c * e);
+    let c02 = b * e - c * d;
+    let c11 = a * f - c * c;
+    let c12 = -(a * e - b * c);
+    let c22 = a * d - b * b;
+    let det = a * c00 + b * c01 + c * c02;
+    if det > 1e-12 && det.is_finite() {
+        let inv = 1.0 / det;
+        [
+            [c00 * inv, c01 * inv, c02 * inv],
+            [c01 * inv, c11 * inv, c12 * inv],
+            [c02 * inv, c12 * inv, c22 * inv],
+        ]
+    } else {
+        [
+            [if a > 1e-8 { 1.0 / a } else { 0.0 }, 0.0, 0.0],
+            [0.0, if d > 1e-8 { 1.0 / d } else { 0.0 }, 0.0],
+            [0.0, 0.0, if f > 1e-8 { 1.0 / f } else { 0.0 }],
+        ]
+    }
+}
+
+#[inline]
 fn v_add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+#[cfg(test)]
 #[inline]
 fn v_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
 #[inline]
@@ -70,7 +111,7 @@ fn q_turn(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 #[inline]
 fn rot_basis(rot: [f32; 4]) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let len2 = rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3];
-    let q = if len2 > 1e-12 {
+    let q = if len2 > 1e-12 && len2.is_finite() {
         let inv = 1.0 / len2.sqrt();
         [rot[0] * inv, rot[1] * inv, rot[2] * inv, rot[3] * inv]
     } else {
@@ -535,14 +576,25 @@ impl Water {
             zs[k] = (iz, (k as f32 + 0.5) * step[2] - com[2]);
         }
 
+        let self_xx = (step[1] * step[1] + step[2] * step[2]) / 12.0;
+        let self_yy = (step[0] * step[0] + step[2] * step[2]) / 12.0;
+        let self_zz = (step[0] * step[0] + step[1] * step[1]) / 12.0;
         let mut total_solid_w = 0.0f32;
         let mut total_mass_w = 0.0f32;
-        let mut r2_sum_w = 0.0f32;
+        let mut i_xx = 0.0f32;
+        let mut i_yy = 0.0f32;
+        let mut i_zz = 0.0f32;
+        let mut i_xy = 0.0f32;
+        let mut i_xz = 0.0f32;
+        let mut i_yz = 0.0f32;
         let mut sub_vol_w = 0.0f32;
         let mut buoy_force_y = 0.0f32;
         let mut buoy_torque = [0.0f32; 3];
         let mut drag_force_raw = [0.0f32; 3];
-        let mut drag_torque_raw = [0.0f32; 3];
+        let mut drag_torque_lin_raw = [0.0f32; 3];
+        let mut drag_torque_rot_raw = [0.0f32; 3];
+        // Where the water meets the body, summed from the body's middle: summed as places of the world, a sum of
+        // San Francisco's cells (half a million each) held a cell or two less than it should, and the hull leaned.
         let mut contact_sum = [0.0f32; 3];
         let mut v_rel_sum = [0.0f32; 3];
 
@@ -558,9 +610,15 @@ impl Water {
                         continue;
                     }
                     let r_world = v_add(ryz_vec, v_scale(ex, lx));
+                    let cell_m = weighs(material(kind)) * cell_weight;
                     total_solid_w += cell_weight;
-                    total_mass_w += weighs(material(kind)) * cell_weight;
-                    r2_sum_w += v_dot(r_world, r_world) * cell_weight;
+                    total_mass_w += cell_m;
+                    i_xx += cell_m * (ly * ly + lz * lz + self_xx);
+                    i_yy += cell_m * (lx * lx + lz * lz + self_yy);
+                    i_zz += cell_m * (lx * lx + ly * ly + self_zz);
+                    i_xy -= cell_m * lx * ly;
+                    i_xz -= cell_m * lx * lz;
+                    i_yz -= cell_m * ly * lz;
 
                     let wx = pos[0] + r_world[0];
                     let wy = pos[1] + r_world[1];
@@ -597,7 +655,7 @@ impl Water {
 
                     let v_eff = sub * cell_weight;
                     sub_vol_w += v_eff;
-                    contact_sum = v_add(contact_sum, v_scale([wx, wy, wz], v_eff));
+                    contact_sum = v_add(contact_sum, v_scale(r_world, v_eff));
 
                     // Displaced water buoyancy force and torque about center of mass.
                     let f_buoy_y = RHO_WATER * G * v_eff;
@@ -606,15 +664,17 @@ impl Water {
                     buoy_torque[0] -= r_world[2] * f_buoy_y;
                     buoy_torque[2] += r_world[0] * f_buoy_y;
 
-                    // Local point velocity relative to water current.
-                    let v_cell = v_add(vel, v_cross(spin, r_world));
-                    let v_rel = [v_cell[0] - flow[0], v_cell[1], v_cell[2] - flow[1]];
+                    // Local point velocity relative to water current, split into linear and rotational parts
+                    // so spin-opposing drag is strictly dissipative and never overshoots low-inertia axes.
+                    let v_lin = [vel[0] - flow[0], vel[1], vel[2] - flow[1]];
+                    let v_rot = v_cross(spin, r_world);
+                    let v_rel = v_add(v_lin, v_rot);
                     v_rel_sum = v_add(v_rel_sum, v_scale(v_rel, v_eff));
                     let v_mag = v_dot(v_rel, v_rel).sqrt();
                     let drag_coeff = v_eff * RHO_WATER * (0.5 * DRAG_QUAD * v_mag + DRAG_LIN);
-                    let f_drag = v_scale(v_rel, -drag_coeff);
-                    drag_force_raw = v_add(drag_force_raw, f_drag);
-                    drag_torque_raw = v_add(drag_torque_raw, v_cross(r_world, f_drag));
+                    drag_force_raw = v_add(drag_force_raw, v_scale(v_rel, -drag_coeff));
+                    drag_torque_lin_raw = v_add(drag_torque_lin_raw, v_cross(r_world, v_scale(v_lin, -drag_coeff)));
+                    drag_torque_rot_raw = v_add(drag_torque_rot_raw, v_cross(r_world, v_scale(v_rot, -drag_coeff)));
                 }
             }
         }
@@ -624,7 +684,8 @@ impl Water {
         }
 
         let submerged_ratio = (sub_vol_w / total_solid_w).clamp(0.0, 1.0);
-        let water_contact_pos = v_scale(contact_sum, 1.0 / sub_vol_w);
+        let r_cb = v_scale(contact_sum, 1.0 / sub_vol_w);
+        let water_contact_pos = v_add(pos, r_cb);
         let total_mass = total_mass_w.max(0.1);
         let l_char = total_solid_w.cbrt().max(1.0);
         let area_per_cell = 1.0 / l_char;
@@ -636,7 +697,6 @@ impl Water {
             if air_retention > 0.0 {
                 let air_buoy_y = RHO_WATER * G * (enclosed_hull_air_cells as f32) * submerged_ratio * air_retention;
                 buoy_force_y += air_buoy_y;
-                let r_cb = v_sub(water_contact_pos, pos);
                 buoy_torque[0] -= r_cb[2] * air_buoy_y;
                 buoy_torque[2] += r_cb[0] * air_buoy_y;
             }
@@ -652,24 +712,46 @@ impl Water {
             drag_force = v_scale(drag_force, max_drag / drag_mag);
         }
 
-        // Rotational water drag from per-cell drag plus explicit angular damping proportional to submerged_ratio.
-        let i_est = (total_mass * (r2_sum_w / total_solid_w + 1.0 / 6.0)).max(total_mass * 0.25);
+        // Rotational water drag projected through the body's real local inertia tensor (never an isotropic
+        // scalar, which exceeds I_min by 10x-128x on slender beams and causes spin runaway, #334).
+        let i_floor = total_mass * (1.0 / 6.0);
+        let i_local = [
+            [i_xx.max(i_floor), i_xy, i_xz],
+            [i_xy, i_yy.max(i_floor), i_yz],
+            [i_xz, i_yz, i_zz.max(i_floor)],
+        ];
+        let inv_i_local = invert_sym_3x3(&i_local);
+        let to_local = |v: [f32; 3]| [v_dot(ex, v), v_dot(ey, v), v_dot(ez, v)];
+        let to_world = |v: [f32; 3]| v_add(v_add(v_scale(ex, v[0]), v_scale(ey, v[1])), v_scale(ez, v[2]));
+
+        let mut drag_torque_lin = v_scale(drag_torque_lin_raw, area_per_cell);
+        let alpha_lin = m3_mul_v(&inv_i_local, to_local(drag_torque_lin));
+        let alpha_lin_mag = v_dot(alpha_lin, alpha_lin).sqrt();
+        let max_alpha_lin = MAX_ANG_DAMP_RATE * (v_rel_mag / l_char).max(1e-3);
+        if alpha_lin_mag > max_alpha_lin && alpha_lin_mag > 1e-6 {
+            drag_torque_lin = v_scale(drag_torque_lin, max_alpha_lin / alpha_lin_mag);
+        }
+
         let spin_mag = v_dot(spin, spin).sqrt();
-        let mut drag_torque = v_scale(drag_torque_raw, area_per_cell);
+        let mut drag_torque_rot = v_scale(drag_torque_rot_raw, area_per_cell);
         if spin_mag > 1e-6 {
             let ang_rate = (submerged_ratio * (ANG_DAMP_LIN + ANG_DAMP_QUAD * spin_mag * l_char)).min(MAX_ANG_DAMP_RATE);
-            drag_torque = v_add(drag_torque, v_scale(spin, -ang_rate * i_est));
-            let dtq_mag = v_dot(drag_torque, drag_torque).sqrt();
-            let max_ang = MAX_ANG_DAMP_RATE * i_est * spin_mag;
-            if dtq_mag > max_ang && dtq_mag > 1e-6 {
-                drag_torque = v_scale(drag_torque, max_ang / dtq_mag);
+            let spin_loc = to_local(spin);
+            let ang_mom_world = to_world(m3_mul_v(&i_local, spin_loc));
+            drag_torque_rot = v_add(drag_torque_rot, v_scale(ang_mom_world, -ang_rate));
+            let alpha_rot = m3_mul_v(&inv_i_local, to_local(drag_torque_rot));
+            let alpha_rot_mag = v_dot(alpha_rot, alpha_rot).sqrt();
+            let max_alpha_rot = MAX_ANG_DAMP_RATE * spin_mag;
+            if alpha_rot_mag > max_alpha_rot && alpha_rot_mag > 1e-6 {
+                drag_torque_rot = v_scale(drag_torque_rot, max_alpha_rot / alpha_rot_mag);
             }
         }
 
         let submerged_cells = (sub_vol_w.round() as usize).clamp(1, total_solid_w.round().max(1.0) as usize);
         BuoyancyResult {
             force: [drag_force[0], buoy_force_y + drag_force[1], drag_force[2]],
-            torque: v_add(buoy_torque, drag_torque),
+            torque: v_add(v_add(buoy_torque, drag_torque_lin), drag_torque_rot),
+            rot_drag_torque: drag_torque_rot,
             submerged_cells,
             submerged_ratio,
             water_contact_pos,
@@ -1385,14 +1467,19 @@ impl Bodies {
             water.changed(&mut self.ground, lo, hi);
             self.water = water;
         }
-        if !self.water.awake {
+        if !self.water.awake || !dt.is_finite() || dt <= 0.0 {
             return;
         }
         let mut water = std::mem::take(&mut self.water);
-        water.owed = (water.owed + dt).min(TICK * 3.0);
-        while water.owed >= TICK {
+        // `dt` is the call's share of the one step cap (`Bodies::advance`, at most a tenth of a second), so water flows
+        // at the pace of everything else. A call steps at most `MOST_TICKS`, a tenth of a second of them, and carries
+        // what is left over to the next call (#334).
+        water.owed = (water.owed + dt).min(TICK * (MOST_TICKS + 1) as f32);
+        let mut ticks = 0usize;
+        while water.owed >= TICK && ticks < MOST_TICKS {
             water.owed -= TICK;
             water.step(&mut self.ground, TICK);
+            ticks += 1;
         }
         water.untold += dt;
         // Still for three seconds with nothing left to come out: it sleeps where it lies until the world changes.
@@ -1564,6 +1651,80 @@ mod tests {
         let inverted = water.compute_buoyancy([0.0, -10.0, 0.0], [0.0, 0.0, 1.0, 0.0], com, size, &cells, [0.0; 3], [0.0; 3], sea, hull_air);
         assert!(upright.force[1] > mass * G, "upright hollow hull should float (F={:.0} vs W={:.0})", upright.force[1], mass * G);
         assert!(inverted.force[1] < mass * G, "inverted hull floods and sinks (F={:.0} vs W={:.0})", inverted.force[1], mass * G);
+    }
+
+    /// A level wooden hull, hollow and the same on every side, floats level in the Bay as it does by the world's first
+    /// cell (#321): its centre of buoyancy is summed from the body, not from the world's first cell, where an `f32` of
+    /// San Francisco's cells holds a sixteenth of a cell and a sum of thousands of them is out by a cell or more.
+    #[test]
+    fn a_level_hull_floats_level_in_the_bay_as_by_the_first_cell() {
+        use crate::kinds::{OWN, WOOD, kind};
+        let water = Water::default();
+        let size = [48usize, 16, 22];
+        // Walls four cells thick, so that the samples a body this size is read by (`stride_counts`) meet them.
+        let wall = |v: usize, n: usize| v < 4 || v >= n - 4;
+        let mut cells = vec![0 as Kind; size[0] * size[1] * size[2]];
+        let mut solid = 0usize;
+        for y in 0..size[1] {
+            for z in 0..size[2] {
+                for x in 0..size[0] {
+                    if wall(x, size[0]) || wall(y, size[1]) || wall(z, size[2]) {
+                        cells[x + size[0] * (z + size[2] * y)] = kind(WOOD, OWN);
+                        solid += 1;
+                    }
+                }
+            }
+        }
+        // As bodies.rs counts a hull's air: a third of what is hollow, at most twice its cells.
+        let air = ((size[0] * size[1] * size[2] - solid) / 3).min(solid * 2);
+        let com = [size[0] as f32 * 0.5, size[1] as f32 * 0.5, size[2] as f32 * 0.5];
+        let mass = solid as f32 * weighs(WOOD);
+        let inertia = [
+            mass * (size[1] * size[1] + size[2] * size[2]) as f32 / 12.0,
+            mass * (size[0] * size[0] + size[2] * size[2]) as f32 / 12.0,
+            mass * (size[0] * size[0] + size[1] * size[1]) as f32 / 12.0,
+        ];
+        // Let go level at the sea's top, and stepped as bodies.rs steps it, for four seconds: how far it leans, and
+        // the turn the water first puts on it.
+        let float = |x: f32, z: f32| {
+            let sea = 5008.0f32;
+            let (mut y, mut vy, mut rot, mut spin) = (5000.0f32, 0.0f32, [0.0f32, 0.0, 0.0, 1.0], [0.0f32; 3]);
+            let first = water.compute_buoyancy([x, y, z], rot, com, size, &cells, [0.0; 3], spin, Some(sea), air);
+            let h = 1.0 / 120.0;
+            for _ in 0..480 {
+                let b = water.compute_buoyancy([x, y, z], rot, com, size, &cells, [0.0, vy, 0.0], spin, Some(sea), air);
+                vy += (b.force[1] / mass - G) * h;
+                y += vy * h;
+                spin = v_scale(spin, 1.0 - 0.4 * h);
+                spin = [spin[0] + b.torque[0] / inertia[0] * h, spin[1] + b.torque[1] / inertia[1] * h, spin[2] + b.torque[2] / inertia[2] * h];
+                let w = [spin[0] * h * 0.5, spin[1] * h * 0.5, spin[2] * h * 0.5];
+                let q = rot;
+                rot = [
+                    q[0] + w[0] * q[3] + w[1] * q[2] - w[2] * q[1],
+                    q[1] - w[0] * q[2] + w[1] * q[3] + w[2] * q[0],
+                    q[2] + w[0] * q[1] - w[1] * q[0] + w[2] * q[3],
+                    q[3] - w[0] * q[0] - w[1] * q[1] - w[2] * q[2],
+                ];
+                let n = rot.iter().map(|v| v * v).sum::<f32>().sqrt();
+                rot = rot.map(|v| v / n);
+            }
+            let up = rot_basis(rot).1;
+            assert!(first.submerged_cells > 0 && y > 4990.0, "it floats: {} cells under, its middle at {y}", first.submerged_cells);
+            (up[1].clamp(-1.0, 1.0).acos().to_degrees(), first.torque, v_sub(first.water_contact_pos, [x, 5000.0, z]))
+        };
+        let (here, there) = (float(10.0, 10.0), float(516_466.0, 664_022.0));
+        if std::env::var("WATCH").is_ok() {
+            eprintln!("by the first cell: leans {:.3}°, turned {:?}, buoyed at {:?}", here.0, here.1, here.2);
+            eprintln!("in the Bay:        leans {:.3}°, turned {:?}, buoyed at {:?}", there.0, there.1, there.2);
+        }
+        assert!(here.0 < 0.05, "by the first cell it leans {:.3}°", here.0);
+        assert!(there.0 < 0.05, "in the Bay it leans {:.3}°, and {:.3}° by the first cell", there.0, here.0);
+        // Its weight on the water is some thousands of units; what is left over from the sums is a few, as it is here.
+        let worst = here.1.iter().map(|v| v.abs()).fold(0.0f32, f32::max).max(100.0);
+        for a in 0..3 {
+            assert!((there.1[a] - here.1[a]).abs() < worst, "the water turns it {:?} in the Bay and {:?} by the first cell", there.1, here.1);
+            assert!((there.2[a] - here.2[a]).abs() < 0.01, "it is buoyed at {:?} from itself in the Bay and {:?} by the first cell", there.2, here.2);
+        }
     }
 
     #[test]

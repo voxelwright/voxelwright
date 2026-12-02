@@ -4,6 +4,21 @@
 // is left. The probe therefore draws a batch of frames into a texture nobody shows, waits until
 // the GPU has finished them all, and divides: milliseconds a frame at the device's own pace.
 
+export interface GpuLedgerSnapshot {
+  bufferBytes: number
+  textureBytes: number
+  totalBytes: number
+  buffers: number
+  textures: number
+  peakBufferBytes: number
+  peakTextureBytes: number
+  peakBytes: number
+}
+
+export interface GpuLedger {
+  snapshot(): GpuLedgerSnapshot
+}
+
 export interface Gpu {
   adapter: GPUAdapter
   device: GPUDevice
@@ -17,6 +32,8 @@ export interface Gpu {
   canTime: boolean
   /** Whatever went wrong on the device after it was opened, as text. */
   faults: string[]
+  /** Live & peak byte counts of GPU buffers and textures allocated on this device (#255). */
+  ledger: GpuLedger
   /**
    * Hears the device lost (#81): a GPU reset, a phone that ran short of memory, a tab long in the background. Told
    * once, at once if it is gone already. Nothing drawn with it is drawn again: the page must stop and say so.
@@ -24,8 +41,228 @@ export interface Gpu {
   onLost(each: (info: { reason: string; message: string }) => void): void
 }
 
+const TEXEL_BYTES: Record<string, number> = {
+  r8unorm: 1, r8snorm: 1, r8uint: 1, r8sint: 1, stencil8: 1,
+  r16uint: 2, r16sint: 2, r16float: 2, rg8unorm: 2, rg8snorm: 2, rg8uint: 2, rg8sint: 2, depth16unorm: 2,
+  r32uint: 4, r32sint: 4, r32float: 4, rg16uint: 4, rg16sint: 4, rg16float: 4,
+  rgba8unorm: 4, 'rgba8unorm-srgb': 4, rgba8snorm: 4, rgba8uint: 4, rgba8sint: 4,
+  bgra8unorm: 4, 'bgra8unorm-srgb': 4, rgb9e5ufloat: 4, rgb10a2uint: 4, rgb10a2unorm: 4, rg11b10ufloat: 4,
+  depth24plus: 4, 'depth24plus-stencil8': 4, depth32float: 4,
+  rg32uint: 8, rg32sint: 8, rg32float: 8, rgba16uint: 8, rgba16sint: 8, rgba16float: 8, 'depth32float-stencil8': 8,
+  rgba32uint: 16, rgba32sint: 16, rgba32float: 16,
+}
+
+const BLOCK_FORMAT: Record<string, readonly [number, number, number]> = {
+  'bc1-rgba-unorm': [4, 4, 8], 'bc1-rgba-unorm-srgb': [4, 4, 8],
+  'bc2-rgba-unorm': [4, 4, 16], 'bc2-rgba-unorm-srgb': [4, 4, 16],
+  'bc3-rgba-unorm': [4, 4, 16], 'bc3-rgba-unorm-srgb': [4, 4, 16],
+  'bc4-r-unorm': [4, 4, 8], 'bc4-r-snorm': [4, 4, 8],
+  'bc5-rg-unorm': [4, 4, 16], 'bc5-rg-snorm': [4, 4, 16],
+  'bc6h-rgb-ufloat': [4, 4, 16], 'bc6h-rgb-float': [4, 4, 16],
+  'bc7-rgba-unorm': [4, 4, 16], 'bc7-rgba-unorm-srgb': [4, 4, 16],
+  'etc2-rgb8unorm': [4, 4, 8], 'etc2-rgb8unorm-srgb': [4, 4, 8],
+  'etc2-rgb8a1unorm': [4, 4, 8], 'etc2-rgb8a1unorm-srgb': [4, 4, 8],
+  'etc2-rgba8unorm': [4, 4, 16], 'etc2-rgba8unorm-srgb': [4, 4, 16],
+  'eac-r11unorm': [4, 4, 8], 'eac-r11snorm': [4, 4, 8],
+  'eac-rg11unorm': [4, 4, 16], 'eac-rg11snorm': [4, 4, 16],
+}
+
+/** Estimates GPU backing bytes for a `GPUTextureDescriptor` across mip levels, array layers/3D depth, and MSAA samples. */
+export function estimateTextureBytes(desc: GPUTextureDescriptor): number {
+  const s = desc.size
+  let w = 1, h = 1, d = 1
+  if (Array.isArray(s)) {
+    w = Math.max(1, Math.floor(Number(s[0]) || 1))
+    h = Math.max(1, Math.floor(Number(s[1]) || 1))
+    d = Math.max(1, Math.floor(Number(s[2]) || 1))
+  } else if (s && typeof s === 'object') {
+    const ext = s as GPUExtent3DDict
+    w = Math.max(1, Math.floor(Number(ext.width) || 1))
+    h = Math.max(1, Math.floor(Number(ext.height) || 1))
+    d = Math.max(1, Math.floor(Number(ext.depthOrArrayLayers) || 1))
+  }
+  const dim = desc.dimension ?? '2d'
+  const mips = Math.max(1, Math.floor(Number(desc.mipLevelCount) || 1))
+  const samples = Math.max(1, Math.floor(Number(desc.sampleCount) || 1))
+  const fmt = String(desc.format ?? 'rgba8unorm')
+  let block = BLOCK_FORMAT[fmt]
+  if (!block && fmt.startsWith('astc-')) {
+    const m = /^astc-(\d+)x(\d+)-/.exec(fmt)
+    if (m) block = [Number(m[1]), Number(m[2]), 16] as const
+  }
+  const bpp = TEXEL_BYTES[fmt] ?? 4
+  let total = 0
+  for (let m = 0; m < mips; m++) {
+    const mw = Math.max(1, w >> m)
+    const mh = dim === '1d' ? 1 : Math.max(1, h >> m)
+    const md = dim === '3d' ? Math.max(1, d >> m) : d
+    if (block) total += Math.ceil(mw / block[0]) * Math.ceil(mh / block[1]) * md * block[2]
+    else total += mw * mh * md * bpp * samples
+  }
+  return total
+}
+
+const deviceLedgers = new WeakMap<object, GpuLedger>()
+const destroyReleases = new WeakMap<object, () => void>()
+const hookedProtos = new WeakSet<object>()
+const gcRegistry = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry<() => void>((release) => { try { release() } catch { /* ignore */ } })
+  : null
+
+function ensureDestroyProtoHook(proto: { destroy?: () => void } | undefined): boolean {
+  if (!proto || typeof proto.destroy !== 'function') return false
+  if (hookedProtos.has(proto)) return true
+  const orig = proto.destroy
+  try {
+    proto.destroy = function (this: object) {
+      const release = destroyReleases.get(this)
+      if (release) {
+        destroyReleases.delete(this)
+        try { gcRegistry?.unregister(this) } catch { /* ignore */ }
+        release()
+      }
+      return orig.call(this)
+    }
+    hookedProtos.add(proto)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Wraps `createBuffer` / `createTexture` once on `device` (and `destroy` once on the resource prototypes, with an
+ * instance fallback for mocks) to maintain a live & peak GPU byte ledger without touching call sites (#255).
+ * Holds no strong references to created buffers or textures.
+ */
+export function attachGpuLedger(device: GPUDevice): GpuLedger {
+  const existing = deviceLedgers.get(device)
+  if (existing) return existing
+
+  const bufProtoHooked = typeof GPUBuffer !== 'undefined' && ensureDestroyProtoHook(GPUBuffer.prototype)
+  const texProtoHooked = typeof GPUTexture !== 'undefined' && ensureDestroyProtoHook(GPUTexture.prototype)
+
+  let bufferBytes = 0, textureBytes = 0, buffers = 0, textures = 0
+  let peakBufferBytes = 0, peakTextureBytes = 0, peakBytes = 0
+
+  const track = (obj: object, kind: 'buffer' | 'texture', bytes: number, useProto: boolean) => {
+    if (!obj || typeof obj !== 'object') return
+    const n = Math.max(0, Math.round(bytes))
+    if (kind === 'buffer') {
+      bufferBytes += n; buffers++
+      if (bufferBytes > peakBufferBytes) peakBufferBytes = bufferBytes
+    } else {
+      textureBytes += n; textures++
+      if (textureBytes > peakTextureBytes) peakTextureBytes = textureBytes
+    }
+    const total = bufferBytes + textureBytes
+    if (total > peakBytes) peakBytes = total
+
+    let alive = true
+    const release = () => {
+      if (!alive) return
+      alive = false
+      if (kind === 'buffer') {
+        bufferBytes = Math.max(0, bufferBytes - n)
+        buffers = Math.max(0, buffers - 1)
+      } else {
+        textureBytes = Math.max(0, textureBytes - n)
+        textures = Math.max(0, textures - 1)
+      }
+    }
+
+    if (useProto) {
+      destroyReleases.set(obj, release)
+    } else {
+      const rec = obj as { destroy?: () => void }
+      const origDestroy = rec.destroy
+      if (typeof origDestroy === 'function') {
+        try {
+          rec.destroy = function () {
+            try { gcRegistry?.unregister(this) } catch { /* ignore */ }
+            release()
+            return origDestroy.call(this)
+          }
+        } catch { /* non-writable destroy: GC registry still reclaims */ }
+      }
+    }
+    try { gcRegistry?.register(obj, release, obj) } catch { /* ignore */ }
+  }
+
+  const origCreateBuffer = device.createBuffer
+  if (typeof origCreateBuffer === 'function') {
+    device.createBuffer = function (this: GPUDevice, desc: GPUBufferDescriptor) {
+      const buf = origCreateBuffer.call(this, desc)
+      const bytes = Math.max(0, Number(buf?.size ?? desc?.size) || 0)
+      const isNative = bufProtoHooked && typeof GPUBuffer !== 'undefined' && buf instanceof GPUBuffer
+      track(buf, 'buffer', bytes, isNative)
+      return buf
+    }
+  }
+
+  const origCreateTexture = device.createTexture
+  if (typeof origCreateTexture === 'function') {
+    device.createTexture = function (this: GPUDevice, desc: GPUTextureDescriptor) {
+      const tex = origCreateTexture.call(this, desc)
+      const bytes = estimateTextureBytes(desc)
+      const isNative = texProtoHooked && typeof GPUTexture !== 'undefined' && tex instanceof GPUTexture
+      track(tex, 'texture', bytes, isNative)
+      return tex
+    }
+  }
+
+  const ledger: GpuLedger = {
+    snapshot: () => ({
+      bufferBytes,
+      textureBytes,
+      totalBytes: bufferBytes + textureBytes,
+      buffers,
+      textures,
+      peakBufferBytes,
+      peakTextureBytes,
+      peakBytes,
+    }),
+  }
+  deviceLedgers.set(device, ledger)
+  return ledger
+}
+
 /** The limits the probe's work depends on. Asked for by name: a device opened with none has the specification's lowest. */
 const LIMITS = ['maxTextureDimension2D', 'maxTextureDimension3D', 'maxBufferSize', 'maxStorageBufferBindingSize', 'maxUniformBufferBindingSize'] as const
+
+/**
+ * Records a WebGPU fault into `faults` while deduplicating identical messages with repeat counts and capping
+ * unique entries so a per-frame validation error cannot grow unboundedly or flood the event ring (#392).
+ */
+export function pushGpuFault(
+  faults: string[],
+  seen: Map<string, { index: number; count: number }>,
+  entry: string,
+  maxUnique = 64,
+): boolean {
+  const prev = seen.get(entry)
+  if (prev) {
+    prev.count++
+    if (prev.index >= 0 && prev.index < faults.length) {
+      faults[prev.index] = `${entry} (x${prev.count})`
+    }
+    return false
+  }
+  if (seen.size >= maxUnique) {
+    const over = seen.get('__overflow__')
+    if (over) {
+      over.count++
+      faults[over.index] = `error: ${over.count} additional unique WebGPU faults omitted`
+    } else {
+      const idx = faults.push('error: 1 additional unique WebGPU faults omitted') - 1
+      seen.set('__overflow__', { index: idx, count: 1 })
+    }
+    return false
+  }
+  const index = faults.push(entry) - 1
+  seen.set(entry, { index, count: 1 })
+  return true
+}
 
 export async function openGpu(): Promise<Gpu> {
   if (!navigator.gpu) throw new Error('this browser has no WebGPU')
@@ -41,19 +278,23 @@ export async function openGpu(): Promise<Gpu> {
   if (canRg11b10) requiredFeatures.push('rg11b10ufloat-renderable')
   if (canF16) requiredFeatures.push('shader-f16')
   const device = await adapter.requestDevice({ requiredLimits, requiredFeatures })
+  const ledger = attachGpuLedger(device)
   const faults: string[] = []
-  device.addEventListener('uncapturederror', (e) => faults.push(`error: ${(e as GPUUncapturedErrorEvent).error.message}`))
+  const faultCounts = new Map<string, { index: number; count: number }>()
+  device.addEventListener('uncapturederror', (e) => {
+    pushGpuFault(faults, faultCounts, `error: ${(e as GPUUncapturedErrorEvent).error.message}`)
+  })
   let gone: { reason: string; message: string } | null = null
   const hearing = new Set<(info: { reason: string; message: string }) => void>()
   void device.lost.then((info) => {
-    faults.push(`lost: ${info.reason} ${info.message}`)
+    pushGpuFault(faults, faultCounts, `lost: ${info.reason} ${info.message}`)
     gone = { reason: String(info.reason ?? 'unknown'), message: String(info.message ?? '') }
     for (const each of hearing) try { each(gone) } catch (e) { console.error(e) }
     hearing.clear()
   })
   const onLost = (each: (info: { reason: string; message: string }) => void) => { if (gone) each(gone); else hearing.add(each) }
   const sceneFormat: GPUTextureFormat = canRg11b10 ? 'rg11b10ufloat' : 'rgba16float'
-  return { adapter, device, format: navigator.gpu.getPreferredCanvasFormat(), sceneFormat, canF16, canTime, faults, onLost }
+  return { adapter, device, format: navigator.gpu.getPreferredCanvasFormat(), sceneFormat, canF16, canTime, faults, ledger, onLost }
 }
 
 /** A shader module, or an error that says what the compiler said. */
@@ -220,7 +461,10 @@ export interface Camera {
   tanHalf: number
 }
 export function camera(eye: V3, target: V3, fovY = 60): Camera {
-  const forward = unit(sub(target, eye)), right = unit(cross(forward, [0, 1, 0])), up = cross(right, forward)
+  const forward = unit(sub(target, eye))
+  const refUp: V3 = Math.abs(forward[1]) > 0.999 ? [0, 0, -1] : [0, 1, 0]
+  const right = unit(cross(forward, refUp))
+  const up = cross(right, forward)
   return { eye, forward, right, up, tanHalf: Math.tan((fovY * Math.PI) / 360) }
 }
 /** World to clip space, 16 numbers column by column, depth 0 (near) to 1 (far). */

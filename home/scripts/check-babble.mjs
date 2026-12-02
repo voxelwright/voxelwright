@@ -404,11 +404,14 @@ const blocksAfter = (p, t) => p.evaluate((t) => window.blocks.filter(([bt]) => b
   // Group talk: a new speaker fades the previous one; only one voice sounds.
   const group = await live.evaluate(async () => {
     const root = window.village.kernel.root
+    const babbler = window.village.babble.babbler
     'Shall I add bread to the list then'.split(' ').forEach((w, i) => root.emit('village/said', { villager: 'Dumpling', word: w, index: i, last: false }))
     await new Promise((r) => setTimeout(r, 120))
-    root.emit('village/said', { villager: 'Tuft', word: 'Bread!', index: 0, last: true })
-    await new Promise((r) => setTimeout(r, 60))
-    return window.village.babble.babbler.liveBySpeaker()
+    const reply = 'Bread, butter, and warm soup please!'.split(' ')
+    reply.forEach((w, i) => root.emit('village/said', { villager: 'Tuft', word: w, index: i, last: i === reply.length - 1 }))
+    const deadline = performance.now() + 250
+    while (babbler.liveBySpeaker().dumpling && performance.now() < deadline) await new Promise((r) => setTimeout(r, 10))
+    return babbler.liveBySpeaker()
   })
   check('In group talk only the active speaker babbles', !group.dumpling && group.tuft > 0, JSON.stringify(group))
   await live.waitForTimeout(500)

@@ -173,6 +173,7 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
   keys.push({
     name: 'offered',
     key(code, e) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return false
       if (code === HOLD && !e.repeat && (holding() || reach)) { grasp(); return true }
       if (code === THROW && !e.repeat && holding()) { self.toss(); return true }
       const o = offered.find((x) => x.code === code)

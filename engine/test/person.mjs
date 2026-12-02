@@ -150,6 +150,8 @@ try {
   for (let i = 0; i < 40 && !(wim && Math.hypot(wim.at[0] - hers.at[0], wim.at[2] - hers.at[2]) < 30); i++) { await ada.waitForTimeout(500); wim = (await (await fetch(`${server.url}/world/around?by=watcher`)).json()).people.find((p) => p.name === 'Wim') }
   check(wim && Math.hypot(wim.at[0] - hers.at[0], wim.at[2] - hers.at[2]) < 30, `a rule finds her by her feet: its actor has walked up to her (${wim ? (Math.hypot(wim.at[0] - hers.at[0], wim.at[2] - hers.at[2]) / 10).toFixed(1) : '?'} m off)`)
   if (out) await ben.screenshot({ path: join(out, 'followed.png') })
+  await ada.context().close()
+  await ben.context().close()
   // ── The eye behind does not pass through walls ──
   const walled = await open('')
   await down(walled)

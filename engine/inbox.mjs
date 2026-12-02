@@ -3,19 +3,44 @@
 // payloads so humans and multimodal agents can open them at full size.
 //
 // Endpoints (same-origin only):
-//   POST /api/feedback   stores feedback/<id>.json (+ <id>.webp|.png if screenshot present) & index.jsonl
+//   POST /api/feedback   stores feedback/<id>.json (+ <id>.jpg|.webp|.png if screenshot present) & index.jsonl
 //   POST /api/session    stores sessions/<id>.json & index.jsonl
 //   GET  /api/inbox      lists recent feedback and session summaries (?limit=50)
 import { randomBytes } from 'node:crypto'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_INBOX = join(homedir(), '.village', 'engine', 'inbox')
 export const INBOX_BODY_MAX = 4 << 20 // 4 MiB
 
 const cleanText = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').trim().slice(0, max) : '')
+
+/** Extracts compact unclean_exit crash summary from a session or feedback bundle, or null when clean. */
+export function extractUncleanExit(body) {
+  const anomalies = Array.isArray(body?.anomalies) ? body.anomalies : []
+  const anomaly = anomalies.find((a) => a?.kind === 'unclean_exit') ?? null
+  const crumb = anomaly?.detail?.breadcrumb ?? body?.previousCrash ?? null
+  if (!anomaly && !crumb) return null
+  const lastEv = Array.isArray(crumb?.events) && crumb.events.length ? crumb.events[crumb.events.length - 1] : null
+  return {
+    previousSessionId: cleanText(crumb?.sessionId ?? anomaly?.detail?.previousSessionId, 64) || null,
+    uptimeS: Number.isFinite(Number(crumb?.uptimeS)) ? Number(crumb.uptimeS) : null,
+    mode: cleanText(crumb?.mode, 20) || null,
+    street: cleanText(crumb?.street ?? anomaly?.where?.street, 100) || null,
+    settingsOpen: Boolean(crumb?.ui?.settings),
+    graphics: cleanText(crumb?.perf?.graphics, 20) || null,
+    scale: Number.isFinite(Number(crumb?.perf?.scale)) ? Number(crumb.perf.scale) : null,
+    gpuBytes: Number.isFinite(Number(crumb?.memory?.gpu?.totalBytes)) ? Number(crumb.memory.gpu.totalBytes) : null,
+    gpuPeakBytes: Number.isFinite(Number(crumb?.memory?.gpu?.peakBytes)) ? Number(crumb.memory.gpu.peakBytes) : null,
+    wasmBytes: Number.isFinite(Number(crumb?.memory?.totalWasm)) ? Number(crumb.memory.totalWasm) : null,
+    jsHeapUsed: Number.isFinite(Number(crumb?.memory?.jsHeap?.used)) ? Number(crumb.memory.jsHeap.used) : null,
+    lastEvent: cleanText(lastEv?.kind, 40) || null,
+    summary: cleanText(anomaly?.summary, 240) || null,
+  }
+}
 
 const stampId = (prefix) => {
   const iso = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '-')
@@ -36,14 +61,14 @@ async function readJsonBody(req, limit = INBOX_BODY_MAX) {
   return { status: 200, body: parsed }
 }
 
-/** Extracts a base64 WebP or PNG data URL into raw bytes + extension. */
+/** Extracts a base64 JPEG, WebP or PNG data URL into raw bytes + extension. */
 function decodeScreenshot(raw) {
   if (typeof raw !== 'string') return null
-  const m = /^data:image\/(webp|png);base64,([A-Za-z0-9+/=]+)$/.exec(raw)
+  const m = /^data:image\/(jpeg|webp|png);base64,([A-Za-z0-9+/=]+)$/.exec(raw)
   if (!m) return null
   const bytes = Buffer.from(m[2], 'base64')
   if (bytes.length < 32 || bytes.length > 3 << 20) return null
-  return { ext: m[1] === 'webp' ? '.webp' : '.png', bytes }
+  return { ext: m[1] === 'jpeg' ? '.jpg' : m[1] === 'webp' ? '.webp' : '.png', bytes }
 }
 
 /** Saves one feedback bundle (and extracted screenshot file) under `<inboxDir>/feedback/`. */
@@ -62,10 +87,12 @@ export async function saveFeedback(inboxDir, body, meta = {}) {
     await writeFile(join(dir, screenshotFile), shot.bytes)
   }
 
+  const tags = cleanTags(body.tags ?? body.meta?.tags)
   const stored = {
     ...body,
     id,
     receivedAt,
+    ...(tags.length ? { tags } : {}),
     feedback: {
       ...(body.feedback && typeof body.feedback === 'object' ? body.feedback : {}),
       message,
@@ -80,6 +107,7 @@ export async function saveFeedback(inboxDir, body, meta = {}) {
   const jsonPath = join(dir, `${id}.json`)
   await writeFile(jsonPath, JSON.stringify(stored, null, 2))
 
+  const crash = extractUncleanExit(body)
   const indexEntry = {
     id,
     kind: 'feedback',
@@ -90,11 +118,24 @@ export async function saveFeedback(inboxDir, body, meta = {}) {
     file: join('feedback', `${id}.json`),
     screenshot: screenshotFile ? join('feedback', screenshotFile) : null,
     anomalies: Array.isArray(body.anomalies) ? body.anomalies.length : 0,
+    uncleanExit: Boolean(crash),
+    ...(crash ? { crash } : {}),
     tile: cleanText(body?.pick?.geo?.tile, 40) || null,
     street: cleanText(body?.pick?.geo?.street, 100) || null,
   }
   await appendFile(join(dir, 'index.jsonl'), JSON.stringify(indexEntry) + '\n')
   return { id, path: jsonPath, screenshotPath: screenshotFile ? join(dir, screenshotFile) : null, indexEntry }
+}
+
+/** Normalizes an optional list of session tags (e.g. `['fault-injection']`). */
+const cleanTags = (raw) => {
+  if (!Array.isArray(raw)) return []
+  const out = []
+  for (const t of raw) {
+    const c = cleanText(t, 64)
+    if (c && !out.includes(c)) out.push(c)
+  }
+  return out
 }
 
 /** Saves one play session black-box trace under `<inboxDir>/sessions/`. */
@@ -104,35 +145,63 @@ export async function saveSession(inboxDir, body, meta = {}) {
   const id = stampId('sess')
   const receivedAt = new Date().toISOString()
 
+  const rawAnomalies = Array.isArray(body.anomalies) ? body.anomalies : []
+  const storedAnomalies = []
+  let shotIndex = 0
+  for (const a of rawAnomalies) {
+    if (!a || typeof a !== 'object') continue
+    const shot = decodeScreenshot(a.screenshot)
+    if (shot) {
+      const safeAid = cleanText(a.id, 32).replace(/[^a-zA-Z0-9_-]/g, '') || `a${++shotIndex}`
+      const screenshotFile = `${id}-${safeAid}${shot.ext}`
+      await writeFile(join(dir, screenshotFile), shot.bytes)
+      const copy = { ...a, screenshotFile }
+      delete copy.screenshot
+      storedAnomalies.push(copy)
+    } else if ('screenshot' in a) {
+      const copy = { ...a }
+      delete copy.screenshot
+      storedAnomalies.push(copy)
+    } else {
+      storedAnomalies.push(a)
+    }
+  }
+
+  const tags = cleanTags(body.tags ?? body.meta?.tags)
   const stored = {
     ...body,
     id,
     receivedAt,
+    ...(tags.length ? { tags } : {}),
+    anomalies: storedAnomalies,
     ...(meta.userAgent ? { serverMeta: { userAgent: cleanText(meta.userAgent, 200) } } : {}),
   }
   const jsonPath = join(dir, `${id}.json`)
   await writeFile(jsonPath, JSON.stringify(stored, null, 2))
 
-  const anomalies = Array.isArray(body.anomalies) ? body.anomalies : []
+  const crash = extractUncleanExit(stored)
   const indexEntry = {
     id,
     kind: 'session',
     receivedAt,
     sessionId: cleanText(body.sessionId, 64),
     reason: cleanText(body.reason, 40) || 'session',
+    ...(tags.length ? { tags } : {}),
     file: join('sessions', `${id}.json`),
     durationS: Number(body?.summary?.durationS ?? 0),
     frames: Number(body?.summary?.frames ?? 0),
     fpsP50: Number(body?.summary?.fpsP50 ?? 0),
-    anomalies: anomalies.length,
+    anomalies: storedAnomalies.length,
     critical: Number(body?.summary?.criticalCount ?? 0),
     high: Number(body?.summary?.highCount ?? 0),
+    uncleanExit: Boolean(crash),
+    ...(crash ? { crash } : {}),
   }
   await appendFile(join(dir, 'index.jsonl'), JSON.stringify(indexEntry) + '\n')
-  return { id, path: jsonPath, anomalies: anomalies.length, indexEntry }
+  return { id, path: jsonPath, anomalies: storedAnomalies.length, indexEntry }
 }
 
-/** Reads recent feedback and session index entries from `<inboxDir>`. */
+/** Reads recent feedback and session index entries from `<inboxDir>`, surfacing `unclean_exit` crashes separately too. */
 export function listInbox(inboxDir, { limit = 50 } = {}) {
   const readIdx = (sub) => {
     const file = join(inboxDir, sub, 'index.jsonl')
@@ -149,7 +218,19 @@ export function listInbox(inboxDir, { limit = 50 } = {}) {
   }
   const feedback = readIdx('feedback').reverse().slice(0, limit)
   const sessions = readIdx('sessions').reverse().slice(0, limit)
-  return { inbox: inboxDir, feedback, sessions }
+  // Deduplicate unclean_exit crashes by previousSessionId so multi-flush sessions & feedback reports count once (#395).
+  const seenCrashes = new Set()
+  const crashes = []
+  for (const e of [...sessions, ...feedback]
+    .filter((x) => x.uncleanExit || x.reason === 'unclean_exit')
+    .sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : -1))) {
+    const key = e.crash?.previousSessionId ? `prev:${e.crash.previousSessionId}` : `id:${e.id}`
+    if (seenCrashes.has(key)) continue
+    seenCrashes.add(key)
+    crashes.push(e)
+    if (crashes.length >= limit) break
+  }
+  return { inbox: inboxDir, feedback, sessions, crashes }
 }
 
 /**
@@ -184,8 +265,14 @@ export function createInboxRoutes(inboxDir, { send, foreign }) {
         return send(res, 201, JSON.stringify({ ok: true, id: saved.id, file: saved.indexEntry.file, screenshot: saved.indexEntry.screenshot }), 'application/json')
       }
       const saved = await saveSession(inboxDir, read.body, meta)
-      console.log(`session ${saved.id}: ${saved.indexEntry.durationS}s, ${saved.anomalies} anomalies (${saved.indexEntry.reason})`)
-      return send(res, 201, JSON.stringify({ ok: true, id: saved.id, file: saved.indexEntry.file, anomalies: saved.anomalies }), 'application/json')
+      if (saved.indexEntry.uncleanExit) {
+        const c = saved.indexEntry.crash
+        const mb = (b) => (typeof b === 'number' && b > 0 ? `${Math.round(b / 1048576)} MB` : '-')
+        console.log(`session ${saved.id}: UNCLEAN_EXIT prev=${c?.previousSessionId ?? '?'} uptime=${c?.uptimeS ?? '?'}s mode=${c?.mode ?? '?'} settings=${c?.settingsOpen ? 'open' : 'closed'} gpu=${mb(c?.gpuBytes)} wasm=${mb(c?.wasmBytes)} last=${c?.lastEvent ?? '-'}`)
+      } else {
+        console.log(`session ${saved.id}: ${saved.indexEntry.durationS}s, ${saved.anomalies} anomalies (${saved.indexEntry.reason})`)
+      }
+      return send(res, 201, JSON.stringify({ ok: true, id: saved.id, file: saved.indexEntry.file, anomalies: saved.anomalies, uncleanExit: saved.indexEntry.uncleanExit }), 'application/json')
     })().catch((e) => {
       const code = typeof e?.status === 'number' ? e.status : 500
       if (!res.headersSent) send(res, code, JSON.stringify({ error: String(e?.message ?? e).slice(0, 200) }), 'application/json')
@@ -197,4 +284,49 @@ export function createInboxRoutes(inboxDir, { send, foreign }) {
 /** Reads a stored JSON bundle by path (helper shared by scan.mjs and replay.mjs). */
 export async function readBundle(filePath) {
   return JSON.parse(await readFile(filePath, 'utf8'))
+}
+
+/** Formats a single-line human summary of an `unclean_exit` crash entry for CLI tools. */
+export function formatCrashLine(entry) {
+  const c = entry?.crash || {}
+  const mb = (b) => (typeof b === 'number' && b > 0 ? `${Math.round(b / 1048576)} MB` : '-')
+  const bits = [
+    `prev=${c.previousSessionId ?? '?'}`,
+    `uptime=${c.uptimeS ?? '?'}s`,
+    `mode=${c.mode ?? '?'}`,
+    c.settingsOpen ? 'settings=OPEN' : 'settings=closed',
+    c.graphics ? `gfx=${c.graphics}` : null,
+    `gpu=${mb(c.gpuBytes)}`,
+    `wasm=${mb(c.wasmBytes)}`,
+    c.lastEvent ? `last=${c.lastEvent}` : null,
+    c.street ? `@ ${c.street}` : null,
+  ].filter(Boolean)
+  return `[UNCLEAN_EXIT] ${entry.id} (${entry.receivedAt}) ${bits.join(' · ')} -> ${entry.file}`
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+  const has = (name) => process.argv.includes(`--${name}`)
+  const inboxDir = resolve(arg('inbox', DEFAULT_INBOX))
+  const limit = Math.max(1, Math.min(200, Number(arg('limit', '50')) || 50))
+  const listed = listInbox(inboxDir, { limit })
+  if (has('json')) {
+    console.log(JSON.stringify(listed, null, 2))
+    process.exit(0)
+  }
+  console.log(`Voxelwright inbox (${inboxDir}): ${listed.crashes.length} unclean_exit · ${listed.feedback.length} feedback · ${listed.sessions.length} sessions`)
+  if (listed.crashes.length) {
+    console.log('\nUnclean exits:')
+    for (const c of listed.crashes) console.log(`  ${formatCrashLine(c)}`)
+  }
+  if (!has('crashes')) {
+    if (listed.feedback.length) {
+      console.log('\nRecent feedback:')
+      for (const f of listed.feedback.slice(0, 10)) console.log(`  ${f.id} (${f.receivedAt}) "${f.message}"${f.uncleanExit ? ' [UNCLEAN_EXIT]' : ''} -> ${f.file}`)
+    }
+    if (listed.sessions.length) {
+      console.log('\nRecent sessions:')
+      for (const s of listed.sessions.slice(0, 10)) console.log(`  ${s.id} (${s.receivedAt}) ${s.reason} ${s.durationS}s anomalies=${s.anomalies}${s.uncleanExit ? ' [UNCLEAN_EXIT]' : ''} -> ${s.file}`)
+    }
+  }
 }

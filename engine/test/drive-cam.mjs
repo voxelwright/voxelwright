@@ -1,7 +1,8 @@
 // Unit tests for the driving camera suite (engine/page/drive-cam.ts): verifies close chase low stance
 // without pitch-height compounding, far/hood/bumper/cinema contrast, dynamic drift swing + lateral blur,
 // speed energy ramping, elastic longitudinal pull/lean-in, and strict prefers-reduced-motion compliance.
-import { createDriveCam, DRIVE_CAM_MODES, nextDriveCam } from '../page/drive-cam.ts'
+import * as driveCam from '../page/drive-cam.ts'
+const { createDriveCam, DRIVE_CAM_MODES, nextDriveCam } = driveCam
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -33,18 +34,29 @@ const baseCtx = (over = {}) => ({
   ...over,
 })
 
-const makeHarness = () => {
+const makeHarness = (ground = () => 0) => {
   const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
   let lens = { fovAdd: 0, rollAdd: 0, energy: 0, driftBlur: 0 }
   const cam = createDriveCam({
     pose,
-    ground: () => 0,
+    ground,
     stands: () => false,
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { lens = { fovAdd, rollAdd, energy, driftBlur } },
   })
   cam.sync(0, 0, true)
   return { cam, pose, lens: () => lens }
 }
+
+/** Projects a world point (metres) to normalized vertical screen coord (-1 bottom..+1 top) for yaw=0 camera facing -Z. */
+const projectNdcY = (pose, fovDeg, ptY, ptZ) => {
+  const dy = ptY - pose.y, dz = ptZ - pose.z
+  const fwd = -dz * Math.cos(pose.pitch) + dy * Math.sin(pose.pitch)
+  const up = dz * Math.sin(pose.pitch) + dy * Math.cos(pose.pitch)
+  return (up / fwd) / Math.tan((fovDeg * Math.PI / 180) / 2)
+}
+
+/** Pitch quaternion around +X for a car facing -Z (frontAxis = 3): negative pitch = nose down (downhill). */
+const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad / 2)]
 
 // 1. Close chase low heroic stance (no pitch-compounding drone height)
 {
@@ -111,6 +123,22 @@ const makeHarness = () => {
   check(brakeDist < restDist - 0.15, `hard braking leans close chase subtly closer (${(brakeDist - restDist).toFixed(2)} m)`)
 }
 
+// 3b. Low-speed driving (<= 28 km/h) never triggers speed energy or drift blur
+{
+  const { cam, lens } = makeHarness()
+  for (let i = 0; i < 60; i++) {
+    cam.frame(baseCtx({
+      fwdSpeed: 44.4, // 16 km/h
+      latSpeed: -30,
+      horizSpeed: 44.4,
+      steer: 1,
+      drifting: true,
+    }))
+  }
+  const l = lens()
+  check(l.energy === 0 && Math.abs(l.driftBlur) === 0, `low-speed driving (16 km/h) keeps energy and drift blur strictly zero (${JSON.stringify(l)})`)
+}
+
 // 4. Dynamic drift swing & tangential drift motion blur
 {
   const { cam, pose, lens } = makeHarness()
@@ -163,6 +191,433 @@ const makeHarness = () => {
   let m = DRIVE_CAM_MODES[0]
   for (let i = 0; i < DRIVE_CAM_MODES.length; i++) { seen.push(m); m = nextDriveCam(m) }
   check(seen.join() === DRIVE_CAM_MODES.join() && m === DRIVE_CAM_MODES[0], `mode cycle covers all 6 modes cleanly (${seen.join(' -> ')})`)
+}
+
+// 7. Immediate first-frame wall anti-clipping (direct wall + inner-shoulder frustum clearance)
+{
+  const wallX = 994
+  const standsWall = (x) => x <= wallX
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  const cam = createDriveCam({ pose, ground: () => 0, stands: standsWall })
+  cam.sync(0, 0.25, true)
+  cam.frame(baseCtx())
+  const eyeX = pose.x * 10
+  check(eyeX > wallX + 2.5 && !standsWall(eyeX, pose.y * 10, pose.z * 10), `left-flank wall clamps camera on very first frame (eyeX=${eyeX.toFixed(2)} > ${wallX + 2.5})`)
+
+  // Shoulder-only graze: car center at x=1000, tiny left swing leaves center ray clear (x≈997.4 > 996) while inner shoulder (3.2) hits x<=996
+  const shoulderWallX = 996
+  const standsShoulder = (x) => x <= shoulderWallX
+  const pose2 = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  const cam2 = createDriveCam({ pose: pose2, ground: () => 0, stands: standsShoulder })
+  cam2.sync(0, 0.04, true)
+  cam2.frame(baseCtx())
+  const pullDist = pose2.z - 100
+  check(pullDist < 4.5 && !standsShoulder(pose2.x * 10, pose2.y * 10, pose2.z * 10), `inner-shoulder frustum ray clamps immediately on frame 1 (dist=${pullDist.toFixed(2)} m)`)
+}
+
+// 8. Downhill SF slope (-15 deg): camera lifts along the rear arc and angles down so the road ahead stays visible over the roofline
+{
+  const slope = 15 * Math.PI / 180
+  const downhillGround = (_x, z) => (z - 100) * Math.tan(slope)
+  const speed = 190 // ~68 km/h
+  const downCtx = () => baseCtx({
+    at: [1000, 7.5, 1000],
+    rot: pitchQuat(-slope),
+    vel: [0, -Math.sin(slope) * speed, -Math.cos(slope) * speed],
+    fwdSpeed: Math.cos(slope) * speed,
+    horizSpeed: Math.cos(slope) * speed,
+  })
+  const rearRoofY = 0.75 + 0.65 * Math.cos(slope) + 1.1 * Math.sin(slope)
+  const rearRoofZ = 100 + 1.1
+
+  for (const [label, w, h, fov] of [
+    ['portrait phone', 390, 844, 80],
+    ['desktop 16:9', 1280, 720, 58],
+  ]) {
+    globalThis.innerWidth = w
+    globalThis.innerHeight = h
+    const { cam, pose } = makeHarness(downhillGround)
+    for (let i = 0; i < 60; i++) cam.frame(downCtx())
+    const groundBehind = downhillGround(pose.x, pose.z)
+    const eyeAboveGround = pose.y - groundBehind
+    const roofNdc = projectNdcY(pose, fov, rearRoofY, rearRoofZ)
+    const road15Ndc = projectNdcY(pose, fov, downhillGround(100, 85), 85)
+    const road30Ndc = projectNdcY(pose, fov, downhillGround(100, 70), 70)
+    check(
+      pose.pitch < -0.32 && eyeAboveGround > 2.0 && road15Ndc > roofNdc + 0.04 && road30Ndc > road15Ndc,
+      `downhill -15 deg (${label}) clears roofline & keeps road ahead visible (pitch=${pose.pitch.toFixed(3)}, eyeH=${eyeAboveGround.toFixed(2)} m, roof=${roofNdc.toFixed(3)}, r15=${road15Ndc.toFixed(3)}, r30=${road30Ndc.toFixed(3)})`,
+    )
+  }
+  globalThis.innerWidth = 1280
+  globalThis.innerHeight = 720
+}
+
+// 9. Cresting a steep hill (car still level while road ahead drops -15 deg): terrain look-ahead reveals the road ahead
+{
+  globalThis.innerWidth = 390
+  globalThis.innerHeight = 844
+  const slope = 15 * Math.PI / 180
+  const crestGround = (_x, z) => (z >= 98 ? 0 : (z - 98) * Math.tan(slope))
+  const { cam, pose } = makeHarness(crestGround)
+  for (let i = 0; i < 60; i++) {
+    cam.frame(baseCtx({
+      vel: [0, 0, -190],
+      fwdSpeed: 190,
+      horizSpeed: 190,
+    }))
+  }
+  const roofNdc = projectNdcY(pose, 80, 1.40, 101.1)
+  const road15Ndc = projectNdcY(pose, 80, crestGround(100, 85), 85)
+  const road30Ndc = projectNdcY(pose, 80, crestGround(100, 70), 70)
+  check(
+    pose.pitch < -0.32 && pose.y > 4.0 && road15Ndc > roofNdc + 0.04 && road30Ndc > road15Ndc,
+    `hill crest look-ahead reveals downhill road before car noses down (pitch=${pose.pitch.toFixed(3)}, eyeY=${pose.y.toFixed(2)} m, roof=${roofNdc.toFixed(3)}, r15=${road15Ndc.toFixed(3)}, r30=${road30Ndc.toFixed(3)})`,
+  )
+  globalThis.innerWidth = 1280
+  globalThis.innerHeight = 720
+}
+
+// 10. Airborne downward descent (after >0.5s air-cam activation): tilts down to show landing road instead of tilting up at sky
+{
+  const { cam, pose } = makeHarness(() => 0)
+  for (let i = 0; i < 60; i++) {
+    cam.frame(baseCtx({
+      at: [1000, 35, 1000], // 3.5 m airborne above flat landing road
+      vel: [0, -60, -180],  // moving downward (-6 m/s) and forward (18 m/s)
+      fwdSpeed: 180,
+      horizSpeed: 180,
+      feet: 0,
+    }))
+  }
+  const roofNdc = projectNdcY(pose, 58, 3.5 + 0.65, 101.1)
+  const landingRoadNdc = projectNdcY(pose, 58, 0, 85)
+  check(
+    pose.pitch < -0.35 && pose.y > 6.5 && landingRoadNdc > roofNdc + 0.02,
+    `airborne downward descent angles down onto the landing road (pitch=${pose.pitch.toFixed(3)}, eyeY=${pose.y.toFixed(2)} m, roof=${roofNdc.toFixed(3)}, landing=${landingRoadNdc.toFixed(3)})`,
+  )
+}
+
+// 11. Guardrails: uphill never drops below roof, elevated bridge ignores ground far below, reversing downhill respects view direction
+{
+  const upSlope = 14 * Math.PI / 180
+  const uphillGround = (_x, z) => (100 - z) * Math.tan(upSlope)
+  const up = makeHarness(uphillGround)
+  for (let i = 0; i < 60; i++) {
+    up.cam.frame(baseCtx({
+      rot: pitchQuat(upSlope),
+      vel: [0, Math.sin(upSlope) * 140, -Math.cos(upSlope) * 140],
+      fwdSpeed: 140,
+      horizSpeed: 140,
+    }))
+  }
+  check(up.pose.y > 2.1 && up.pose.pitch > -0.02, `uphill +14 deg keeps eye above roof and pitches gently up (eyeY=${up.pose.y.toFixed(2)} m, pitch=${up.pose.pitch.toFixed(3)})`)
+
+  // Elevated bridge/roof 20 m above flat terrain: grounded far above ground(x,z) must keep normal flat pitch
+  const bridge = makeHarness(() => 0)
+  for (let i = 0; i < 60; i++) {
+    bridge.cam.frame(baseCtx({
+      at: [1000, 207.5, 1000],
+      vel: [0, 0, -140],
+      fwdSpeed: 140,
+      horizSpeed: 140,
+      feet: 4,
+    }))
+  }
+  check(bridge.pose.pitch > -0.13 && bridge.pose.pitch < -0.08, `elevated bridge keeps flat-road pitch (pitch=${bridge.pose.pitch.toFixed(3)})`)
+
+  // Reversing downhill with nose pointed uphill: forward view stays pitched uphill; lookBack angles down the slope behind
+  const rev = makeHarness(uphillGround)
+  for (let i = 0; i < 60; i++) {
+    rev.cam.frame(baseCtx({
+      rot: pitchQuat(upSlope),
+      vel: [0, -Math.sin(upSlope) * 60, Math.cos(upSlope) * 60],
+      fwdSpeed: -60,
+      horizSpeed: 60,
+      lookBack: false,
+    }))
+  }
+  check(rev.pose.pitch > -0.02, `reversing downhill without look-back stays pitched uphill (pitch=${rev.pose.pitch.toFixed(3)})`)
+  for (let i = 0; i < 60; i++) {
+    rev.cam.frame(baseCtx({
+      rot: pitchQuat(upSlope),
+      vel: [0, -Math.sin(upSlope) * 60, Math.cos(upSlope) * 60],
+      fwdSpeed: -60,
+      horizSpeed: 60,
+      lookBack: true,
+    }))
+  }
+  check(rev.pose.pitch < -0.30, `reversing downhill with look-back angles down to see the road behind (pitch=${rev.pose.pitch.toFixed(3)})`)
+}
+
+// 12. #333: an outer-shoulder graze eases the eye in; it is not clamped to in the same frame.
+{
+  // A pole the outer shoulder rays (5.5 cells either side) cross on their way back and the center and inner (3.2) rays do not.
+  let pole = false
+  const stands = (x, y, z) => pole && x >= 1004 && x < 1005.5 && z >= 1050 && z < 1062
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  const cam = createDriveCam({ pose, ground: () => 0, stands })
+  cam.sync(0, 0, true)
+  for (let i = 0; i < 30; i++) cam.frame(baseCtx())
+  const steady = Math.hypot(pose.x * 10 - 1000, pose.z * 10 - 1000)
+  pole = true
+  let worst = 0, last = steady, final = steady
+  for (let i = 0; i < 60; i++) {
+    cam.frame(baseCtx())
+    const d = Math.hypot(pose.x * 10 - 1000, pose.z * 10 - 1000)
+    worst = Math.max(worst, last - d); last = d; final = d
+  }
+  check(final < steady - 3, `the pole the outer shoulder grazes brings the eye in (${steady.toFixed(1)} -> ${final.toFixed(1)} cells)`)
+  check(worst < 4, `and it comes in over frames, not in one (worst step ${worst.toFixed(2)} cells)`)
+}
+
+// 13. #333: the look ahead still sees what the eye will meet at 90 km/h (250 cells a second), not only below 65 km/h.
+{
+  // A low deck over the road ahead: the eye behind the car is clear of it now, and will not be a third of a second on.
+  const z0 = 1000, v = 250
+  const stands = (x, y, z) => y >= 20.5 && y < 60 && z < z0 - 60
+  const run = (speed) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const cam = createDriveCam({ pose, ground: () => 0, stands: speed ? stands : () => false })
+    cam.sync(0, 0, true)
+    let z = z0
+    for (let i = 0; i < 4; i++) {
+      z -= v / 60
+      cam.frame(baseCtx({ at: [1000, 7.5, z], place: (l) => [1000 + l[0] - 9.5, 7.5 + l[1] - 6.5, z + l[2] - 22.5], vel: [0, 0, -v], fwdSpeed: v, horizSpeed: v }))
+    }
+    return Math.hypot(pose.x * 10 - 1000, pose.z * 10 - z)
+  }
+  const open = run(false), under = run(true)
+  check(under < open - 1, `at 90 km/h the eye starts in before the deck passes over (back ${open.toFixed(1)} -> ${under.toFixed(1)} cells)`)
+}
+
+// 14. #333: Hood to Bumper glides down the nose; it is not a one-frame cut.
+{
+  const { cam, pose } = makeHarness()
+  cam.setMode('hood')
+  for (let i = 0; i < 60; i++) cam.frame(baseCtx())
+  cam.setMode('bumper')
+  let worst = 0, was = [pose.x, pose.y, pose.z]
+  for (let i = 0; i < 40; i++) {
+    cam.frame(baseCtx())
+    worst = Math.max(worst, Math.hypot(pose.x - was[0], pose.y - was[1], pose.z - was[2]))
+    was = [pose.x, pose.y, pose.z]
+  }
+  const want = baseCtx().place([9.6, 12.8 * 0.30, 45 * 0.5 - 0.55 * 45])
+  check(Math.hypot(pose.x * 10 - want[0], pose.z * 10 - want[2]) < 0.5, `it ends on the bumper (${(pose.z * 10).toFixed(2)} vs ${want[2].toFixed(2)})`)
+  check(worst < 0.5, `it moves at most ${worst.toFixed(2)} m in a frame`)
+}
+
+// 14b. #333: the glide between Hood and Bumper goes round the nose, not through the bonnet, on the shipped car looks.
+{
+  const { buildDeliveryVehicle, defaultUpgrades } = await import('../page/delivery-vehicles.ts')
+  const { sculptCoupe } = await import('../page/car-sculpt.ts')
+  const { FINE_CAR_SPEC } = await import('../page/living.ts')
+  const c = sculptCoupe(FINE_CAR_SPEC)
+  const looks = { prius: buildDeliveryVehicle('prius', defaultUpgrades()).fine[0], turbo: buildDeliveryVehicle('turbo', defaultUpgrades()).fine[0], coupe: { cells: c.cells, size: c.size } }
+  for (const [name, f] of Object.entries(looks)) {
+    // Its look in body cells (10 to a metre) with its low corner at the origin, front +x; the camera is kept off the ground only.
+    const [w, h, d] = f.size, per = w / 44.6 > 3 ? 4 : 1, cells = f.cells
+    const solid = (x, y, z) => { const i = Math.floor(x * per), j = Math.floor(y * per), k = Math.floor(z * per); return i >= 0 && j >= 0 && k >= 0 && i < w && j < h && k < d && !!cells[(j * d + k) * w + i] }
+    let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1
+    for (let j = 0; j < h; j++) for (let k = 0; k < d; k++) for (let i = 0; i < w; i++) if (cells[(j * d + k) * w + i]) { x0 = Math.min(x0, i); x1 = Math.max(x1, i); y0 = Math.min(y0, j); y1 = Math.max(y1, j) }
+    const box = [x0 / per, y0 / per, 0, (x1 + 1) / per, (y1 + 1) / per, d / per]
+    const size = [w / per, h / per, d / per]
+    const ctx = (over = {}) => baseCtx({ at: [size[0] / 2, size[1] / 2, size[2] / 2], front: [1, 0, 0], frontAxis: 0, size, visualBox: box, place: (l) => [l[0], l[1], l[2]], ...over })
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const cam = createDriveCam({ pose, ground: () => -100, stands: () => false })
+    cam.sync(Math.PI / 2, 0, true)
+    cam.setMode('hood')
+    for (let i = 0; i < 60; i++) cam.frame(ctx())
+    const inside = []
+    for (const to of ['bumper', 'hood']) {
+      cam.setMode(to)
+      for (let i = 0; i < 40; i++) { cam.frame(ctx()); if (solid(pose.x * 10, pose.y * 10, pose.z * 10)) inside.push(`${to} ${i}`) }
+    }
+    check(inside.length === 0, `the ${name}: hood to bumper and back, no frame inside the body (${inside.join(', ') || 'none'})`)
+  }
+}
+
+// 15. #333: letting go of Look-Back in Bumper cuts back to the front; it does not pan into the boot from the rear.
+{
+  const { cam, pose } = makeHarness()
+  cam.setMode('bumper')
+  for (let i = 0; i < 40; i++) cam.frame(baseCtx())
+  for (let i = 0; i < 20; i++) cam.frame(baseCtx({ lookBack: true }))
+  const behind = pose.z * 10
+  cam.frame(baseCtx())
+  const yawOff = Math.abs(Math.atan2(Math.sin(pose.yaw), Math.cos(pose.yaw)))
+  check(behind > 1000 && pose.z * 10 < 1000 && yawOff < 0.05, `the first frame after letting go looks ahead from the front bumper (z ${behind.toFixed(1)} -> ${(pose.z * 10).toFixed(1)} cells, ${(yawOff * 180 / Math.PI).toFixed(1)} deg off ahead)`)
+}
+
+// 16. #333: Hood and Bumper turn with the car, at any frame rate.
+{
+  for (const hz of [60, 20]) {
+    const { cam, pose } = makeHarness()
+    cam.setMode('hood')
+    let yaw = 0
+    for (let i = 0; i < hz * 2; i++) {
+      yaw += 2.5 / hz
+      const q = [0, Math.sin(-yaw / 2), 0, Math.cos(-yaw / 2)]
+      const front = [Math.sin(yaw), 0, -Math.cos(yaw)]
+      cam.frame(baseCtx({ dt: 1 / hz, rot: q, front, fwdSpeed: 120, horizSpeed: 120, vel: [front[0] * 120, 0, front[2] * 120] }))
+    }
+    const lag = Math.abs(Math.atan2(Math.sin(yaw - pose.yaw), Math.cos(yaw - pose.yaw)))
+    check(lag < 0.01, `at ${hz} Hz turning 2.5 rad/s the hood eye faces where the car does (${(lag * 180 / Math.PI).toFixed(2)} deg behind)`)
+  }
+}
+
+// 17. #333: going into Cinema, the way from the chase eye to the shot is kept out of walls too.
+{
+  const run = (stands) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const cam = createDriveCam({ pose, ground: () => 0, stands })
+    cam.sync(0, 0, true)
+    for (let i = 0; i < 30; i++) cam.frame(baseCtx())
+    cam.setMode('cinema')
+    const path = []
+    for (let i = 0; i < 20; i++) { cam.frame(baseCtx()); path.push([pose.x * 10, pose.y * 10, pose.z * 10]) }
+    return path
+  }
+  // A post where the open blend passes a few frames in, away from the chase eye, the shot, and the way from the car to either.
+  const open = run(() => false), mid = open[2]
+  const post = (x, y, z) => Math.abs(x - mid[0]) < 2.5 && Math.abs(z - mid[2]) < 2.5 && y > mid[1] - 6 && y < mid[1] + 6
+  const walled = run(post)
+  const inside = walled.filter((p) => post(p[0], p[1], p[2])).length
+  check(Math.hypot(open[19][0] - mid[0], open[19][2] - mid[2]) > 8, `the post stands clear of the shot (${Math.hypot(open[19][0] - mid[0], open[19][2] - mid[2]).toFixed(1)} cells)`)
+  check(inside === 0, `no frame of the entry blend is inside the post (${inside} of 20)`)
+}
+
+// 18. #333: an overturned car resting/sliding on its roof (feet === 0, touches > 0) must not trigger air-cam;
+// only a genuine jump (feet === 0, touches === 0) engages it.
+{
+  const runAir = (feet, touches) => {
+    const { cam, pose } = makeHarness(() => 0)
+    for (let i = 0; i < 60; i++) {
+      cam.frame(baseCtx({
+        at: [1000, 7.5, 1000],
+        vel: [0, 0, -180],
+        fwdSpeed: 180,
+        horizSpeed: 180,
+        feet,
+        touches,
+      }))
+    }
+    return { back: pose.z - 100, fov: cam.fovAdd, pitch: pose.pitch }
+  }
+  const grounded = runAir(4, 0)
+  const roof = runAir(0, 4)
+  const jump = runAir(0, 0)
+  check(
+    Math.abs(roof.back - grounded.back) < 0.05 && Math.abs(roof.fov - grounded.fov) < 0.05 && jump.back > roof.back + 1.5 && jump.fov > roof.fov + 3.0,
+    `overturned car with hull touches stays out of air-cam (roof back=${roof.back.toFixed(2)} m fov=+${roof.fov.toFixed(1)} vs grounded ${grounded.back.toFixed(2)} m/+${grounded.fov.toFixed(1)} vs jump ${jump.back.toFixed(2)} m/+${jump.fov.toFixed(1)})`,
+  )
+}
+
+// 19. #333: wrap() is closed-form O(1) and safe on ±Infinity, NaN, ±3π, and huge finite angles.
+{
+  const w = driveCam.wrap
+  check(typeof w === 'function', `drive-cam exports closed-form wrap()`)
+  if (typeof w === 'function') {
+    check(w(Infinity) === 0 && w(-Infinity) === 0 && w(NaN) === 0, `wrap(±Infinity, NaN) returns 0 (${w(Infinity)}, ${w(-Infinity)}, ${w(NaN)})`)
+    check(
+      Math.abs(Math.abs(w(3 * Math.PI)) - Math.PI) < 1e-12 && Math.abs(Math.abs(w(-3 * Math.PI)) - Math.PI) < 1e-12,
+      `wrap(±3π) lands on ±π (${w(3 * Math.PI)}, ${w(-3 * Math.PI)})`,
+    )
+    const big = w(1e9)
+    const expected = 1e9 - 2 * Math.PI * Math.round(1e9 / (2 * Math.PI))
+    check(Number.isFinite(big) && Math.abs(big) <= Math.PI && Math.abs(big - expected) < 1e-9, `wrap(1e9) returns in [-π, π] without looping (${big.toFixed(6)})`)
+    // Passing non-finite look turn into cam.frame must not hang or poison pose.yaw.
+    const { cam, pose } = makeHarness()
+    cam.frame(baseCtx({ turn: [Infinity, 0] }))
+    check(Number.isFinite(pose.yaw), `cam.frame with turn=[Infinity, 0] keeps finite pose.yaw (${pose.yaw})`)
+  }
+}
+
+// 20. #333: in a J-turn the car drives back through the tyre smoke it laid, and the close chase eye rode in that cloud
+// (the car was lost from view). With the rear tyres smoking the eye swings up its back arc, pitched down, and the
+// car's roof line is seen over the cloud through all 3 s; it eases in and out, never a jump. The cloud is laid as
+// puffs.ts `tireSmoke` lays it (lane E's numbers: size, growth, life, rise, drag, cover, body profile; living.ts's
+// rate of 18 + 38 slip puffs a second a rear wheel); on main the roof line was 8-27 % visible from 1.5 s to 2.25 s.
+{
+  const smooth = (lo, hi, v) => { const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo))); return t * t * (3 - 2 * t) }
+  let seed = 7
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296)
+  const puffs = []
+  const tireSmoke = (t, at, vel, k) => puffs.push({
+    t, p0: [at[0] + (rnd() - 0.5) * 1.8, at[1] + 0.25 + rnd() * 0.55, at[2] + (rnd() - 0.5) * 1.8],
+    v0: [vel[0] * 0.28 + (rnd() - 0.5) * 8.5, 2.6 + 5.2 * k + rnd() * 3.2, vel[2] * 0.28 + (rnd() - 0.5) * 8.5],
+    size0: 2.1 + 2.5 * k + rnd() * 1.2, grow: 6.2 + 5.5 * k, life: 0.85 + 0.95 * k + rnd() * 0.45, rise: 3.4 + 2.8 * k, drag: 2.4, a: 0.28 + 0.36 * k,
+  })
+  /** How much of a point (cells) the eye sees through the puffs: each a disc facing the eye, with the shader's body profile and fade. */
+  const seen = (eye, pt, now) => {
+    const dx = pt[0] - eye[0], dy = pt[1] - eye[1], dz = pt[2] - eye[2], L = Math.hypot(dx, dy, dz), u = [dx / L, dy / L, dz / L]
+    let T = 1
+    for (const q of puffs) {
+      const age = now - q.t
+      if (age < 0 || age >= q.life) continue
+      const e = Math.exp(-q.drag * age), k1 = (1 - e) / q.drag, k2 = (age - k1) / q.drag
+      const wx = q.p0[0] + q.v0[0] * k1 + 6 * k2 - eye[0], wy = q.p0[1] + q.v0[1] * k1 + q.rise * k2 - eye[1], wz = q.p0[2] + q.v0[2] * k1 - eye[2]
+      const along = wx * u[0] + wy * u[1] + wz * u[2]
+      if (along <= 1 || along >= L) continue
+      const r = Math.hypot(wx - u[0] * along, wy - u[1] * along, wz - u[2] * along) / (q.size0 + q.grow * age)
+      if (r < 1) T *= 1 - q.a * (1 - smooth(0.42, 0.96, r)) * (1 - r * r * r) * (1 - smooth(0.55, 1, age / q.life))
+    }
+    return T
+  }
+  const { cam, pose } = makeHarness()
+  // 1 s straight at 43 km/h, then the handbrake: the car turns round in 1.2 s while it slides on, slowing, and drives
+  // back the way it came with the rear tyres still spinning.
+  let x = 1000, z = 1000, now = 0, vyaw = 0, cyaw = 0, speed = 120, acc = 0, worst = 1, worstAt = 0, offFrame = 0, smokeIn = []
+  for (let i = 0; i < 60 * 4; i++) {
+    const t = (i - 60) / 60
+    let k = 0
+    if (t >= 0 && t < 1.2) { cyaw = -Math.PI * t / 1.2; speed = 120 - 80 * t / 1.2; k = 1 }
+    else if (t >= 1.2) { cyaw = vyaw = -Math.PI; speed = Math.min(90, 40 + 40 * (t - 1.2)); k = Math.max(0.3, 1 - (t - 1.2)) }
+    const vel = [Math.sin(vyaw) * speed, 0, -Math.cos(vyaw) * speed]
+    x += vel[0] / 60; z += vel[2] / 60; now += 1 / 60
+    const front = [Math.sin(cyaw), 0, -Math.cos(cyaw)], right = [Math.cos(cyaw), 0, Math.sin(cyaw)]
+    acc += k > 0.13 ? (18 + 38 * k) / 60 : 0
+    for (; acc >= 1; acc--) for (const side of [-1, 1]) tireSmoke(now, [x - front[0] * 15 + right[0] * side * 8, 1, z - front[2] * 15 + right[2] * side * 8], [-vel[0] * 0.16, 13, -vel[2] * 0.16], k)
+    const fwdSpeed = vel[0] * front[0] + vel[2] * front[2], latSpeed = vel[0] * right[0] + vel[2] * right[2]
+    cam.frame(baseCtx({ at: [x, 7.5, z], front, vel, fwdSpeed, latSpeed, horizSpeed: speed, steer: t >= 0 ? -0.9 : 0, drifting: k > 0.5 && speed > 26, smoke: k > 0.13 ? k : 0,
+      place: (local) => [x + local[0] - 9.5, 7.5 + local[1] - 6.5, z + local[2] - 22.5] }))
+    if (t < 0 || (i - 60) % 15 !== 14) continue
+    // The roof line: over the middle of the roof and 1.5 m fore and aft of it.
+    const eye = [pose.x * 10, pose.y * 10, pose.z * 10]
+    const roof = [0, 15, -15].map((c) => seen(eye, [x + front[0] * c, 13, z + front[2] * c], now))
+    const mean = (roof[0] + roof[1] + roof[2]) / 3
+    if (mean < worst) { worst = mean; worstAt = t + 1 / 60 }
+    // And the car stays in the picture: the middle of the car within the middle 80 % of the frame's height.
+    const dx = x / 10 - pose.x, dy = 0.75 - pose.y, dz = z / 10 - pose.z, cp = Math.cos(pose.pitch), sp = Math.sin(pose.pitch)
+    const ahead = (Math.sin(pose.yaw) * dx - Math.cos(pose.yaw) * dz) * cp + dy * sp, up = dy * cp - (Math.sin(pose.yaw) * dx - Math.cos(pose.yaw) * dz) * sp
+    if (Math.abs(up / ahead / Math.tan(30 * Math.PI / 180)) > 0.8) offFrame++
+    smokeIn.push(mean.toFixed(2))
+  }
+  check(worst >= 0.5, `in a J-turn the close chase eye sees the car's roof line over its tyre smoke every quarter second for 3 s (worst ${worst.toFixed(2)} at ${worstAt.toFixed(2)} s; ${smokeIn.join(' ')})`)
+  check(offFrame === 0, `the car stays in the middle of the picture while the eye is over the smoke (${offFrame} samples off)`)
+
+  // The rise eases in and out, from rest and back to rest (no step in its speed), with or without reduced motion.
+  for (const reducedMotion of [false, true]) {
+    const h = makeHarness()
+    for (let i = 0; i < 60; i++) h.cam.frame(baseCtx({ reducedMotion }))
+    const low = h.pose.y
+    let step = 0, jerk = 0, was = [h.pose.x, h.pose.y, h.pose.z], wasStep = 0, high = low, by = 0
+    for (let i = 0; i < 240; i++) {
+      h.cam.frame(baseCtx({ smoke: i < 90 ? 1 : 0, reducedMotion }))
+      const moved = Math.hypot(h.pose.x - was[0], h.pose.y - was[1], h.pose.z - was[2])
+      step = Math.max(step, moved); jerk = Math.max(jerk, Math.abs(moved - wasStep))
+      was = [h.pose.x, h.pose.y, h.pose.z]; wasStep = moved
+      high = Math.max(high, h.pose.y)
+      if (i === (reducedMotion ? 41 : 23)) by = h.pose.y
+    }
+    const rise = high - low, back = h.pose.y - low
+    check(rise > 1.5 && (by - low) / rise > 0.85 && step < 0.12 && jerk < 0.025 && back < 0.05,
+      `${reducedMotion ? 'with reduced motion ' : ''}the eye rises ${rise.toFixed(2)} m over smoke, ${Math.round((by - low) / rise * 100)} % of it by ${reducedMotion ? 0.7 : 0.4} s, at most ${step.toFixed(3)} m a frame, its speed changing at most ${jerk.toFixed(3)} m a frame, and comes back down (${back.toFixed(3)} m left after 2.5 s)`)
+  }
+  // No smoke, no change: the stance is the one without the input at all.
+  const a = makeHarness(), b = makeHarness()
+  for (let i = 0; i < 60; i++) { a.cam.frame(baseCtx()); b.cam.frame(baseCtx({ smoke: 0 })) }
+  check(a.pose.y === b.pose.y && a.pose.z === b.pose.z && a.pose.pitch === b.pose.pitch, `with no tyre smoke the close chase stance is unchanged (y=${b.pose.y.toFixed(3)} m, pitch=${b.pose.pitch.toFixed(3)})`)
 }
 
 if (failures.length) {

@@ -10,7 +10,7 @@ Builds and ships the two Cloudflare Workers. `voxelwright` serves the San Franci
 | --- | --- |
 | `assemble.mjs` | Writes `dist/` (zahynailo.dev: `site/dist` as it is) and `dist-world/` (voxelwright.world: `engine/dist-sf` with the alpha notice, the share card, the favicon, the PWA manifest, icons and generated service worker, a dark 404 and `_headers` with immutable caching for content-hashed `/assets/*` and `/kit/voxelmorphism-*.css` and a CSP that hashes the pages' inline scripts). |
 | `manifest.webmanifest`, `sw.js`, `icons/`, `make-icons.mjs` | The PWA manifest (`fullscreen` / `standalone`, shortcuts, `focus-existing` launch handler), Voxelmorphism PNG icons (`192`, `512`, `maskable`, `apple-touch-icon`) and service worker (shell precache, bounded LRU `/releases/*` tile cache with old-release pruning on `/current.json`, `/bay/*` stale-while-revalidate and offline `/weather` fallback). |
-| `notice.mjs`, `alpha.js` | The early-alpha notice that assembly adds to the realm's pages. |
+| `notice.mjs`, `alpha.js`, `alpha-sign.webp` | The early-alpha notice that assembly adds to the realm's pages, and the sign it shows. |
 | `worker.mjs`, `world-worker.mjs`, `encoding.mjs` | The `voxelwright` Worker's code: `/weather`, each release (`.bay`, `.far`, `.pack`, JSON) and bay file sent as its stored `.br` copy, and the security headers and CSP both the Worker and `_headers` use. |
 | `og-world.png` | voxelwright.world's share card (1200 × 630), published as `/og.png`. |
 | `cloudflare.config.ts`, `wrangler.config.ts` | Both Workers. `--mode world` is `voxelwright`; the default is `zahynailo`. |
@@ -96,6 +96,18 @@ gh release create "$tag" "$work/egg-media.tar" --repo "${PRIVATE_OVERLAY_REPO:?s
 ```
 
 Then set `EGG_OVERLAY_TAG` to the new tag.
+
+## On-demand YouTube skyline transcoder
+
+`deploy/yt-egg-server/` holds a zero-dependency Python 3 service (`server.py` + `voxelwright-yt-egg.service`) that prepares single YouTube videos (up to 15 min) on demand via `yt-dlp` + `ffmpeg` into compact CORS-clean H.264/AAC `faststart` MP4s with a 2 GiB LRU disk cache and per-IP rate limiting. Deployed behind Caddy at `https://vps-4ac3c2b9.vps.ovh.us/vw-yt/*`, it lets user-pasted YouTube links on `voxelwright.world` run through the native `videoPicture()` pipeline (Ambilight, live Skyline Equalizer, and native sky-gap drones + atmospheric fog), with automatic fallback to the YouTube IFrame portal when unavailable or for livestreams/playlists. Test locally with `node deploy/yt-egg-server/server.test.mjs`.
+
+## Audio Workbench (`audio.voxelwright.world`)
+
+`voxelwright-audio` (`npx cf deploy --mode audio` via `deploy/cloudflare.config.ts`, Worker `deploy/audio-worker.mjs`, assembled by `node deploy/assemble-audio.mjs`) serves the slim Voxelmorphism Audio Workbench web app, bundled kit, and static fallback catalog/audio directly from Cloudflare Workers Static Assets at `https://audio.voxelwright.world`:
+
+- **Public listening**: anyone can browse all cues, beds, place music, and FM radio stations, inspect prompts and waveforms, and play audio with zero login. Unauthenticated reads strip internal server paths, key presence flags, and unpublished drafts.
+- **Owner-locked modifications**: every write route, draft/staging endpoint, SSE stream, and `POST /mcp` requires Cloudflare Zero Trust Access authentication (`GET /auth/login` verified via RS256 JWKS against `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` + `OWNER_EMAIL`, minting a signed `__Host-vw_audio_session` cookie with same-origin CSRF checks). Remote MCP accepts an Access Service Token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`.
+- **Origin backend (`deploy/audio-server/`)**: `voxelwright-audio.service` runs `engine/sound/workbench/server.mjs --mode hosted` on `127.0.0.1:8796` behind Caddy (`/vw-audio/*`) strictly for live APIs, `ffmpeg` audio processing, persistent saves, and MCP, requiring `X-VW-Origin-Secret` on every request and enforcing SSRF protection on URL imports. If the origin is offline, the Worker falls back seamlessly to its bundled static catalog and `/audio/*` files for public listening.
 
 ## Redirects
 

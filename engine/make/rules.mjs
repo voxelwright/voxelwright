@@ -155,9 +155,14 @@ function heading(head) {
  * A world to try rules in: the real server and world process of this build, started here with a world of its own
  * in a folder that is removed after. Resolves to { url, stop }.
  */
-export async function scratch() {
+export async function scratch(worldUrl) {
   const dir = await mkdtemp(join(tmpdir(), 'rule-trial-'))
-  const child = spawn(process.execPath, ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'world.log')], { cwd: join(here, '..'), stdio: ['ignore', 'pipe', 'ignore'] })
+  const extra = []
+  if (worldUrl) {
+    const g = await fetch(`${worldUrl}/world/ground`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    if (g?.release && g?.pointer) extra.push('--release', new URL(g.pointer, worldUrl).href)
+  }
+  const child = spawn(process.execPath, ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'world.log'), ...extra], { cwd: join(here, '..'), stdio: ['ignore', 'pipe', 'ignore'] })
   const port = await new Promise((resolve, reject) => {
     child.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) })
     child.on('exit', (code) => reject(new Error(`the trial's world ended (${code})`)))
@@ -251,7 +256,7 @@ export async function tried(trial, source, { wish, at, seconds = 4, before, asks
     }
     await wait(1200)
     const end = await how(), around = await send(`around?by=someone&within=1200&since=${heardBefore}`)
-    const did = { listens: end.listens, actors: end.actors, calls: end.calls, ms: end.ms, worst: end.worst, spoke: (around.heard ?? []).filter((h) => h.name !== 'someone').length, near: (around.people ?? []).filter((p) => p.what === 'an actor of a rule' && p.far < 400).length }
+    const did = { running: !!end.running, listens: end.listens, actors: end.actors, calls: end.calls, ms: end.ms, worst: end.worst, spoke: (around.heard ?? []).filter((h) => h.name !== 'someone').length, near: (around.people ?? []).filter((p) => p.what === 'an actor of a rule' && p.far < 400).length }
     if (!end.running) return { ok: false, why: `it was stopped while it ran: ${end.error}`, did }
     // (What the world already said of the rule as it stood is not the change's doing.)
     if (end.error && end.error !== wasWrong) return { ok: false, why: `while it ran the world said: ${end.error}`, did }
@@ -350,7 +355,7 @@ async function writeOne({ wish, world, where, change, unless, by, model, trial, 
   // A rule to change is one that is there: a wrong id is said, not made into a new rule under that id.
   if (change) { const r = await fetch(`${world}/world/rules?id=${encodeURIComponent(change)}`); if (!r.ok) return { state: 'refused', why: `there is no rule "${change}" here to change` }; existing = (await r.json()).source }
   const out = { tries: 0, ms: 0, cost: 0 }
-  const own = trial ? null : await scratch()
+  const own = trial ? null : await scratch(world)
   try {
     const first = asked({ wish, at: where.at, facing: where.facing ?? 'north', existing, beside }), system = BRIEF(guide)
     let prompt = first, best = null, why = ''
@@ -370,9 +375,9 @@ async function writeOne({ wish, world, where, change, unless, by, model, trial, 
         const t = await tried(trial ?? own.url, rule.source, { wish, at: where.at, seconds, before: existing, asks })
         out.trial = (out.trial ?? 0) + Date.now() - began
         why = t.why
-        // The best so far: one that worked, else the one the world saw do most before it went wrong.
+        // The best so far: one that worked, else the one the world saw do most before it went wrong (never one that was stopped).
         const worth = (t.ok ? 1000 : 0) + (t.did.calls ?? 0) + (t.did.actors ?? 0) * 5
-        if (t.did.listens && (!best || worth > best.worth)) best = { rule, worth, ok: t.ok, did: t.did, why: t.why }
+        if (t.did.listens && t.did.running !== false && (!best || worth > best.worth)) best = { rule, worth, ok: t.ok, did: t.did, why: t.why }
       } catch (e) { why = e.message }
       if (!why) break
       say(`asked again: ${why}`, { stage: 'refused', why })

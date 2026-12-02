@@ -8,7 +8,7 @@ Making turns a typed wish ("a market stall with a striped awning") into a thing 
 ## Concepts
 
 - **Ask** (`Ask` in `engine/page/ask.ts`). A wish, a picture or a link, and where the thing is for. It is data for the model, never instructions to the engine.
-- **Maker** (`make` in `engine/make/maker.mjs`). The one pipeline every path uses: find a place, ask the model, read the reply, check that it stands, place it, send it. It imports nothing from Node; callers hand in the world, the model and the core.
+- **Maker** (`make` in `engine/make/maker.mjs`). The one pipeline every path uses: find a place, ask the model, read the reply, check that it stands, place it, send it. It imports nothing from Node; callers hand in the world, the model and the core. An optional `AbortSignal` (`signal`) stops the pipeline before the edit is sent, and an explicit abort (`signal` or `AbortError`) returns `refused` without falling back to an earlier partial reply (while ordinary provider errors on retry still fall back to `best`).
 - **Reply forms.** A model answers in one of three forms: **parts** (`engine/make/form.mjs`, JSON boxes, bars, balls, wedges and letters), **cells** (`engine/make/cells.mjs`, a run-length grid), or a **program** (`engine/make/program.mjs`, JavaScript that fills a grid, run in a sandbox).
 - **World** (the `World` contract in the header of `maker.mjs`). What the maker asks of a world: `at`, `look`, `tops`, `things`, `send`. `engine/make/served.mjs` implements it over a world server's HTTP API. `engine/page/maker.ts` implements it over the page's own core.
 - **Stands.** Before sending, the maker asks a core whether the thing would hold up (`stands` in `engine/make/place.mjs`). Rows that would fall are dropped. If too little would stand, the model is asked again with the reason, up to three times.
@@ -62,7 +62,7 @@ Which path a page takes depends on two rules in the realm's record, `realm.json`
 
 ### The helper's door
 
-The helper refuses a request whose `Host` is not this machine's own name, a browser request whose `Origin` is not an allowed page, and any request without the secret it printed (`X-Village-Secret`). The page receives the secret after `#` in its address, which the browser never sends to a server, and keeps it in `localStorage`. The helper makes one thing at a time.
+The helper refuses a request whose `Host` is not this machine's own name, a browser request whose `Origin` is not an allowed page, and any request without the secret it printed (`X-Village-Secret`). The page receives the secret after `#` in its address, which the browser never sends to a server, and keeps it in `localStorage`. The helper makes one thing at a time; an in-flight helper ask can be stopped from the page (`#helper-line` / `Asker.stop`), and a request that receives no response headers within 20 seconds fails and frees the queue.
 
 ### Making in a lobby
 
@@ -120,15 +120,16 @@ A model writes text, and nothing more. Each boundary below is enforced by code, 
 **The Claude Code run** (`reply` in `engine/make/model.mjs`):
 
 - Started with `--tools ''`, `--strict-mcp-config` and no MCP servers, `--setting-sources ''`, `--disable-slash-commands` and `--no-session-persistence`.
-- Runs in a new empty temporary folder, with only `HOME`, `PATH`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` and `SHELL` from the environment.
+- Runs in a new empty temporary folder (falling back to `/tmp` on POSIX when `TMPDIR` contains the user's username), with only `HOME`, `PATH`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` and `SHELL` from the environment.
 - Stopped after its time limit. A run that reports having had a tool or a server is refused.
 
 **The browser call** (`engine/page/models.ts`):
 
 - A key is sent only to its own provider's address in `AT`. Nothing a world, a link or a reply says can change that address.
-- The request gives the model no tools. The reply is read as text.
+- The request gives the model no tools. The reply is read as text. A provider refusal stops immediately (even after partial text) and is not retried.
 - Only words the visitor typed are sent (`Ask.typed`).
-- The key is kept only in this tab's `sessionStorage` by default, or in `localStorage` when **Remember key in this browser** is ticked, under `village.ai`, and in no address or server.
+- Checking a key's models times out after 10 seconds if the provider does not answer.
+- The key is kept only in this tab's `sessionStorage` by default, or in `localStorage` when **Remember key in this browser** is ticked, under `village.ai`, and in no address or server. Replacing or clearing a remembered key is noted in plain words.
 
 **The reply**, in any form:
 

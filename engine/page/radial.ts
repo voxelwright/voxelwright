@@ -19,13 +19,15 @@ export const TOOL_ICONS: Record<string, string> = {
   Cutter: CLEAVE,
   Brick: '<rect x="4" y="5" width="26" height="10" rx="1.5"/><rect x="33" y="5" width="27" height="10" rx="1.5"/><rect x="4" y="18" width="12" height="10" rx="1.5"/><rect x="19" y="18" width="26" height="10" rx="1.5"/><rect x="48" y="18" width="12" height="10" rx="1.5"/>',
   // The weapons (#166, combat-tools.ts): a hilt and its blade of light; a rifle; a tube on the shoulder; a beam
-  // that bounces; a hook on its line; a racket and its ball.
+  // that bounces; a hook on its line; a racket and its ball, the ball on its throat (apart from the racket, it read as a
+  // stray dot on the pie, #255). The racket is strung, oval, and joins its handle by a throat: a ring on a stick read as a
+  // magnifying glass (#255).
   Lightsaber: '<rect x="2" y="13" width="16" height="6" rx="2"/><rect x="17" y="12" width="3" height="8" rx="1"/><rect x="21" y="14.5" width="40" height="3" rx="1.5"/><rect x="19" y="13.5" width="43" height="5" rx="2.5" fill-opacity=".35"/>',
   Rifle: '<path d="M2 16l8-4h30v-2h14v2h8v4H40l-4 3h-8l-3 6h-6l2-6H10l-8 3z"/><rect x="28" y="7" width="8" height="3" rx="1"/>',
   Rocket: '<rect x="6" y="11" width="44" height="9" rx="2"/><path d="M50 9h6l4 6.5-4 6.5h-6z"/><rect x="18" y="20" width="5" height="8" rx="1"/><path d="M6 12L1 9v13l5-3z" fill-opacity=".55"/>',
   Laser: '<rect x="2" y="12" width="18" height="8" rx="2"/><path d="M20 15h18l10-10 2 2-10 10 2 2H20z"/><path d="M48 5l12 22" stroke="#fff" stroke-width="2" stroke-linecap="round" fill="none" stroke-opacity=".6"/>',
   Grapple: '<path d="M4 28C14 20 26 14 40 12" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/><path d="M44 4v18M44 22c-5 0-8-3-8-7M44 22c5 0 8-3 8-7M44 4l-4 4M44 4l4 4" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>',
-  Tennis: '<ellipse cx="22" cy="13" rx="12" ry="10" fill="none" stroke="#fff" stroke-width="3"/><path d="M14 9h16M12 13h20M14 17h16M18 5v16M22 3v20M26 5v16" stroke="#fff" stroke-width="1" stroke-opacity=".6"/><rect x="31" y="20" width="16" height="4" rx="2" transform="rotate(30 31 20)"/><circle cx="54" cy="10" r="5"/>',
+  Tennis: '<ellipse cx="19" cy="15" rx="15" ry="11" fill="none" stroke="#fff" stroke-width="3"/><path d="M11 6.5v17M15 5v20M19 4.5v21M23 5v20M27 6.5v17M7 10h24M5.5 15h27M7 20h24" fill="none" stroke="#fff" stroke-width="1.4" stroke-opacity=".8"/><path d="M32 9.5L42 15l-10 5.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><rect x="41" y="13" width="21" height="4" rx="2"/><rect x="50" y="12" width="12" height="6" rx="2"/><circle cx="45.5" cy="6" r="5"/><path d="M42 3c2.4 1.6 2.4 4.4 0 6" fill="none" stroke="#0c0e14" stroke-width="1.2" stroke-opacity=".5"/>',
   Wand: '<path d="M8 28L40 10" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/><path d="M47 1l2.2 5.8L55 9l-5.8 2.2L47 17l-2.2-5.8L39 9l5.8-2.2z"/><path d="M58 17l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z"/><path d="M34 2l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
 }
 const ICONS = TOOL_ICONS
@@ -50,7 +52,17 @@ const STYLE = /* css */ `
 .radial .slot .label { display: flex; align-items: baseline; gap: 0.35em; white-space: nowrap; }
 .radial .slot .n { font-size: 0.82em; font-weight: 500; color: rgb(255 255 255 / 0.55); }
 .radial .slot.at { opacity: 1; scale: 1.08; }
-.radial .slot.mine .label .name::after { content: ''; display: inline-block; inline-size: 0.42em; block-size: 0.42em; margin-inline-start: 0.4em; border-radius: 50%; background: var(--vx-enamel-top, #5f6dff); box-shadow: 0 0 4px var(--vx-enamel-top, #5f6dff); vertical-align: 0.12em; }
+/* The one in hand: a lit bar under its number (a round dot beside it read as a stray pip, #255), as the bank marks it. */
+.radial .slot.mine .label { position: relative; }
+.radial .slot.mine .label::after { content: ''; position: absolute; left: 50%; top: 100%; translate: -50% 0; margin-top: 0.3em; inline-size: 1.6em; block-size: 2px; border-radius: 1px; background: var(--vx-enamel-top, #5f6dff); box-shadow: 0 0 4px var(--vx-enamel-top, #5f6dff); }
+.radial .pie.dense .slot { max-inline-size: 13cqi; gap: 0.5cqi; }
+.radial .slot .of { margin-top: 0.4em; font-size: 0.74em; font-weight: 500; line-height: 1; color: rgb(255 255 255 / 0.55); }
+.radial .slot.pinned .label::before { content: ''; align-self: center; inline-size: 0.45em; block-size: 0.45em; border-radius: 50%; background: var(--vx-enamel-top, #5f6dff); box-shadow: 0 0 4px var(--vx-enamel-top, #5f6dff); }
+.radial .pie.dense .slot svg { inline-size: 11.5cqi; block-size: 5.75cqi; }
+.radial .pie.dense .slot .glyph { inline-size: 5.75cqi; block-size: 5.75cqi; font-size: 2.8cqi; }
+.radial .pie.dense .slot .label { gap: 0; line-height: 1; }
+.radial .pie.dense .slot .name { display: none; }
+.radial .pie.dense .slot .n { font-size: clamp(9px, 2.3cqi, 11.5px); font-weight: 600; line-height: 1; color: rgb(255 255 255 / 0.68); }
 .radial .slot:focus-visible { outline: 2px solid var(--vx-enamel-top, #5f6dff); outline-offset: 4px; border-radius: 8px; }
 .radial .middle { position: absolute; left: 50%; top: 50%; translate: -50% -50%; inline-size: 30cqi; display: grid; justify-items: center; gap: 0.8cqi; text-align: center; pointer-events: none; color: #fff; font: 600 clamp(13px, 4cqi, 19px)/1.15 var(--vx-key-font, system-ui), system-ui, sans-serif; text-shadow: 0 1px 2px rgb(0 0 0 / 0.6); }
 .radial .middle small { font-size: clamp(10px, 2.5cqi, 12px); font-weight: 500; color: rgb(255 255 255 / 0.6); letter-spacing: 0.04em; text-transform: uppercase; }
@@ -68,7 +80,7 @@ export interface Radial {
   show(on: boolean): void
   /** Marks an entry (-1: none): its wedge lit, its name in the middle, the rim's arc over it. */
   mark(i: number): void
-  /** Which entry is the one in hand (shown with a dot, and in the middle while none is marked). */
+  /** Which entry is the one in hand (shown by a lit bar under its number, and in the middle while none is marked). */
   held(i: number): void
   /** The entry a direction points at (screen px: x right, y down), or -1 inside `dead` px of the middle. */
   towards(dx: number, dy: number, dead?: number): number
@@ -78,6 +90,10 @@ export interface Radial {
   readonly geometry: { x: number; y: number; r: number }
   /** A dot that shows where a hand with no pointer of its own points (x right, y down, 0 to 1 of the radius), or null to hide it. */
   dot(at: [number, number] | null): void
+  /** Shows another entry on a wedge (a slot whose tools are gone through in place): its picture and name, and where it is among them ("2/3"), or none. */
+  set(i: number, name: string, of?: string): void
+  /** Marks a wedge's entry as one the quick swap goes between (a lit dot before its number). */
+  pinned(i: number, on: boolean): void
 }
 
 let styled = false
@@ -94,7 +110,7 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   el.setAttribute('role', 'dialog')
   el.setAttribute('aria-label', label)
   const pie = document.createElement('div')
-  pie.className = 'pie'
+  pie.className = n > 9 ? 'pie dense' : 'pie'
   el.append(pie)
 
   // The disc in a box of 200 (radius 100, the middle at 0 0).
@@ -130,19 +146,26 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   dotEl.className = 'dot'
   pie.append(dotEl)
 
-  // Each entry's picture and name, over the middle of its wedge's band.
-  const band = (HOLE + 1) / 2 + 0.02
-  const slots = names.map((name, i) => {
+  // Each entry's picture and name (or compact icon + number on dense wheels of more than nine, with the full name in the middle).
+  const band = n > 9 ? 0.73 : (HOLE + 1) / 2 + 0.02
+  const shown = [...names], ofs: (string | undefined)[] = names.map(() => undefined)
+  const paint = (b: HTMLButtonElement, i: number) => {
+    const name = shown[i], of = ofs[i], icon = ICONS[name]
+    b.setAttribute('aria-label', of ? `${name}, ${of}` : name)
+    const pic = icon ? `<svg viewBox="0 0 64 32" aria-hidden="true">${icon}</svg>` : `<span class="glyph" aria-hidden="true"></span>`
+    // (Where it is among its slot's tools goes on a line of its own under the name: beside it, it widened the wedge's label into its neighbour's.)
+    b.innerHTML = `${pic}<span class="label"><span class="n">${i + 1}</span><span class="name"></span></span>${of ? '<span class="of"></span>' : ''}`
+    b.querySelector('.name')!.textContent = name
+    if (of) b.querySelector('.of')!.textContent = of
+    if (!icon) b.querySelector('.glyph')!.textContent = name.slice(0, 1).toUpperCase()
+  }
+  const slots = names.map((_, i) => {
     const b = document.createElement('button')
     b.type = 'button'
     b.className = 'slot'
     b.dataset.i = String(i)
     b.setAttribute('aria-keyshortcuts', i < 9 ? String(i + 1) : '')
-    const icon = ICONS[name]
-    const pic = icon ? `<svg viewBox="0 0 64 32" aria-hidden="true">${icon}</svg>` : `<span class="glyph" aria-hidden="true"></span>`
-    b.innerHTML = `${pic}<span class="label"><span class="n">${i + 1}</span><span class="name"></span></span>`
-    b.querySelector('.name')!.textContent = name
-    if (!icon) b.querySelector('.glyph')!.textContent = name.slice(0, 1).toUpperCase()
+    paint(b, i)
     b.style.left = `${50 + Math.cos(mid(i)) * band * 50}%`
     b.style.top = `${50 + Math.sin(mid(i)) * band * 50}%`
     pie.append(b)
@@ -152,8 +175,8 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
   let marked = -1, inHand = -1
   const tell = () => {
     const i = marked >= 0 ? marked : inHand
-    word.textContent = names[i] ?? ''
-    hint.textContent = marked >= 0 && marked !== inHand ? `Take · ${marked + 1}` : 'In hand'
+    word.textContent = shown[i] ?? ''
+    hint.textContent = (marked >= 0 && marked !== inHand ? `Take · ${marked + 1}` : 'In hand') + (marked >= 0 && ofs[marked] ? ` · ${ofs[marked]} · Q E` : '')
   }
   const mark = (i: number) => {
     if (i === marked) return
@@ -188,5 +211,10 @@ export function radial(names: readonly string[], label = 'Choose'): Radial {
       dotEl.classList.toggle('on', !!at)
       if (at) dotEl.style.translate = `${(at[0] * 50).toFixed(2)}cqi ${(at[1] * 50).toFixed(2)}cqi`
     },
+    set(i, name, of) {
+      if (shown[i] === name && ofs[i] === of) return
+      shown[i] = name; ofs[i] = of; paint(slots[i], i); tell()
+    },
+    pinned(i, on) { slots[i]?.classList.toggle('pinned', on) },
   }
 }

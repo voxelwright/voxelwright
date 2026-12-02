@@ -1,6 +1,6 @@
 ---
 name: fal-model-api
-description: How Voxelwright calls fal.ai's hosted image models (the engine's drawer of five-view sheets, engine/make/drawn.mjs, #245). The sync and queue APIs, fal-ai/nano-banana-2's input and output, price, limits, what fal keeps of a request and how to ask it to keep less, where the key lives, and what was measured. Load before changing how the engine draws, adding another fal endpoint, or sending anything new to fal.
+description: "How Voxelwright calls fal.ai's hosted image models (the engine's drawer of five-view sheets, engine/make/drawn.mjs, #245). The sync and queue APIs, fal-ai/nano-banana-2's input and output, price, limits, what fal keeps of a request and how to ask it to keep less, where the key lives, and what was measured. Load before changing how the engine draws, adding another fal endpoint, or sending anything new to fal."
 ---
 
 # fal.ai Model APIs, for one drawn sheet

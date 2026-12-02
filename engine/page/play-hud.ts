@@ -1,16 +1,18 @@
 // The game's controls in play (#450, issue owner's words of November 21): what is over the picture while someone walks,
 // falls and flies, kept off their own body. Three ways to have them, side by side until the owner picks one
-// (`?hud=wheel|context|quiet`). The wheel is what a page with no switch has; `?hud=classic` keeps the realm's controls as
-// they were before (realm-ui.ts, explore.ts), to compare.
+// (`?hud=wheel|context|quiet`). The wheel is what a page with no switch has, and any other `?hud=` (the old `classic`,
+// removed in #255: nobody kept it up, and its keys lay on one another) gets the wheel too.
 // The rules they follow, and where each came from, are in .agents/skills/game-hud.
 //
-//   wheel     At rest: the held tool's key and, by touch, the thumb's keys. E (or that key) opens a pie of the tools
-//             over the middle of the picture (radial.ts): a tap leaves it open until a wedge is clicked; held, letting
-//             go picks the wedge the mouse points at. The numbers, the arrows, Tab and Enter pick too, and Escape
-//             leaves it as it was. By touch a tap on the tool's key opens it for a tap on a wedge, and a slide from
+//   wheel     At rest: the held tool's key and, by touch, the thumb's keys. Tab held opens a pie over the middle of
+//             the picture (radial.ts) and letting go picks the wedge the mouse points at. On a desk kin tools share a
+//             wedge (`KIN`): Q / E or the mouse's wheel go through them in place. A tap of Tab swaps back to the tool
+//             held before (among those a right click on a wedge pinned, when any are), without opening the pie. The
+//             held tool's key, clicked or Enter, opens it for the numbers, the arrows, Tab and Enter; Escape leaves it
+//             as it was. A pad's LB opens and picks. By touch a tap on the tool's key opens it for a tap on a wedge, and a slide from
 //             the key onto a wedge picks where it is let go. While the picture holds the pointer the corner keys
-//             step away; by touch the thumb's keys dim when no thumb has been down for three seconds.
-//   context   At rest: what can be done now. On a desk the tools stand in a column down the right edge, and E and the
+//             step away; by touch the thumb's keys dim when no thumb has been down for five seconds.
+//   context   At rest: what can be done now. On a desk the tools stand in a column down the right edge, and Tab and the
 //             mouse's wheel go to the next; by touch the tool's key does. Nothing hides itself.
 //   quiet     At rest: nothing but the picture. While the pointer is held by the picture every control is put away;
 //             let go of it (Esc), or touch the screen, and they come back. A tool chosen shows its bank a moment.
@@ -20,9 +22,21 @@
 // body (the thumb is the mark then). What the help card said comes as a cue beside the body when it is of use: the
 // parachute while falling, flying while stood still and never flown. The place's name shows on arrival. Nothing is
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
-import type { Input } from './input.ts'
+import { PAD, type Input } from './input.ts'
 import type { Me } from './person.ts'
+import { CHUTE } from './people.ts'
 import { radial, TOOL_ICONS } from './radial.ts'
+
+/** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
+export const TOOL_WHEEL = 'ToolWheel'
+/** How long Tab is held before the tool wheel comes; let go sooner, it is a tap (the quick swap). */
+const TAB_HOLD_MS = 180
+/** Tools that share a wedge on a desk's wheel, gone through in place with Q / E or the mouse's wheel. Any other has one of its own. */
+const KIN: Readonly<Record<string, string>> = {
+  Hammer: 'blast', Charge: 'blast', 'Big charge': 'blast', Brick: 'blast',
+  Cannon: 'heavy', Rocket: 'heavy',
+  Rifle: 'guns', Laser: 'guns',
+}
 
 export const HUDS = ['wheel', 'context', 'quiet'] as const
 /** The keys that move the body, let go while a tool is chosen. */
@@ -32,8 +46,8 @@ export interface Box { left: number; top: number; right: number; bottom: number 
 type Kit = { adopt(root?: Element): void; refresh?(el: Element): void }
 
 export interface PlayHud {
-  /** Which way the controls are had, or null for the realm's own. */
-  readonly mode: HudMode | null
+  /** Which way the controls are had. */
+  readonly mode: HudMode
   /** Where the body is on the screen now (CSS px, a box round its every corner, the canopy's too while one is open), or null when it is not seen. */
   body(): Box | null
   /** The same in parts: the figure, and under a canopy its lines and its dome. Nothing may be over any of them. */
@@ -46,13 +60,13 @@ export interface PlayHud {
 const JUMP_SVG = '<svg class="hud-ic ic-jump" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15V5"/><path d="M5.5 9.5L10 5l4.5 4.5"/></svg>'
 const CHUTE_SVG = '<svg class="hud-ic ic-chute" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5a7 7 0 0 1 14 0H3z"/><path d="M4.5 10.5L10 16.5l5.5-6"/><path d="M10 10.5v6"/></svg>'
 const FLY_SVG = '<svg class="hud-ic ic-fly" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 13c2.5-5 6-7.5 15-8-1.8 4.2-4.8 7-9.2 7.5"/><path d="M7.5 12.5L5 16.5"/></svg>'
-const WALK_SVG = '<svg class="hud-ic ic-walk" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4.5v10.5"/><path d="M5.5 10.5L10 15l4.5-4.5"/><path d="M5 17.5h10"/></svg>'
+const WALK_SVG = '<svg class="hud-ic ic-walk" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="4.2" r="1.6"/><path d="M10 6.5l-1 4.5-2.8 5"/><path d="M9.5 10l2.8 2 1.2 4"/><path d="M7 9l3.2-1.5 2.8 1.5"/></svg>'
 const DOWN_SVG = '<svg class="hud-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5v10"/><path d="M5.5 10.5L10 15l4.5-4.5"/></svg>'
 const DRIVE_ICONS: Record<string, string> = {
-  // Pedals as pedals (#140): each a treaded plate hinged at its foot, seen from the seat; Gas tall and narrow, Brake broad.
-  gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="24" height="30" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
-  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 32 26" width="30" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5h25l-3 13h-19z"/><path d="M9 8.5l.6 6M14 8.5v6M18 8.5v6M23 8.5l-.6 6" stroke-width="1.8"/><path d="M4.5 22h23"/></svg>',
-  drift: '<svg class="hud-ic" viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15.5c1.5-5 4.5-7 11-7"/><path d="M12.5 5.5L15.5 8.5 12.5 11.5"/><path d="M4.5 11.5c1-2.5 2.8-4 5.5-4.5" opacity="0.55"/></svg>',
+  // Pedals as pedals (#140): Gas ribbed vertical pedal; Brake disc rotor with caliper arcs; Drift twin skid tracks.
+  gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="22" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
+  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.2"/><path d="M5.5 7.5a8.5 8.5 0 0 1 4-3.8" stroke-width="3"/><path d="M18.5 16.5a8.5 8.5 0 0 1-4 3.8" stroke-width="3"/></svg>',
+  drift: '<svg class="hud-ic ic-drift" viewBox="0 0 22 22" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17c1-4 3.5-6.5 8-9"/><path d="M9.5 18c1-4 3.5-6.5 8-9"/><path d="M4.5 12.5c.6-2 1.8-3.6 3.5-4.8" opacity="0.55"/></svg>',
   horn: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5h3.2L12 5v10l-5.3-3.5H3.5z"/><path d="M15 7.5a3.5 3.5 0 0 1 0 5"/><path d="M17 5.5a6.5 6.5 0 0 1 0 9" opacity="0.6"/></svg>',
   cam: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="10.5" height="8" rx="1.5"/><path d="M13 8.8l4.5-2.3v7L13 11.2z"/></svg>',
   seat: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.6"/><path d="M4 9.5h4.4M11.6 9.5H16M10 11.6V16"/></svg>',
@@ -102,7 +116,9 @@ html[data-hud] #first .corner .vx-button,
 html:not(.first)[data-hud] #lobby-tag,
 html:not(.first)[data-hud] #ask-row .ask-voxel,
 html:not(.first)[data-hud] [data-panel="living"] .vx-button,
-html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button {
+html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button,
+html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button,
+html:not(.first)[data-hud] [data-panel="radio-trigger"] .vx-button {
   --vx: 2px;
 }
 html[data-hud] #realm .sky {
@@ -123,8 +139,8 @@ html:not(.first)[data-hud]:has(#realm.open) :is(#ask:not(.open), #realm .held),
 html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !important; }
 
 #realm[data-hud] .help, #realm[data-hud] .stick { display: none !important; }
-/* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings panel or radial wheel. */
-html[data-hud]:is(:has(#realm.open), .choosing) #over > #cues { visibility: hidden; }
+/* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
+html[data-hud]:is(.drawer, .choosing) #over > #cues { visibility: hidden; }
 /* The street's name steps aside while the line to say something on is open (on a phone on its side they share the top). */
 html[data-hud]:has(#realm .egg-line:not([hidden])) #where { visibility: hidden; }
 
@@ -148,6 +164,7 @@ html:not(.first)[data-hud] #realm .act .up.chute {
 
 /* Settings gear button (first view and play): crisp low-profile slim voxel key with inlaid pearl-ivory gear relief. */
 html[data-hud] #realm .fold {
+  position: absolute;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -265,17 +282,62 @@ html:not(.first)[data-hud="wheel"].away #realm .held { opacity: 0.78; }
   color: #f4f7fc;
 }
 #realm .toolkey { touch-action: none; }
+html.in-interior #realm :is(.held, .tools) { display: none !important; }
+html.in-interior #where { display: none !important; }
+html[data-hud] #realm .time-stop-pill {
+  position: absolute;
+  left: 50%;
+  top: max(18px, calc(env(safe-area-inset-top, 0px) + 14px));
+  transform: translateX(-50%);
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 3px;
+  border: 1.5px solid rgba(160, 200, 255, 0.52);
+  background: rgba(16, 24, 38, 0.84);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #e6f0ff;
+  font: 700 11.5px/1.1 var(--hud-font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  white-space: nowrap;
+  transition: transform 0.1s ease-out, background 0.14s ease-out;
+}
+html[data-hud] #realm .time-stop-pill:active { transform: translateX(-50%) scale(0.97); }
+html[data-hud] #realm .time-stop-pill[hidden] { display: none; }
+@media (pointer: coarse) and (orientation: portrait) {
+  html[data-hud] #realm .time-stop-pill { top: calc(env(safe-area-inset-top, 0px) + 130px); }
+}
 
 /* ── context & quiet ── */
 #realm[data-hud="context"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); }
 #realm[data-hud="quiet"] .tools { left: auto; right: max(16px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-50%); transition: opacity 0.3s ease-out; }
-html[data-hud].hung #aim, html.choosing #aim, html.drawer #aim, html:has(#ask.open) #aim { visibility: hidden; }
+html[data-hud].hung #aim, html[data-hud].aim-body #aim, html.choosing #aim, html.drawer #aim, html:has(#ask.open) #aim { visibility: hidden; }
 #realm[data-hud="quiet"]:not(.flash) .tools { opacity: 0; pointer-events: none; }
+/* On a desk the bank stands between Settings and Make, its words in the HUD's face on the Settings panel's 3 px voxels
+   (#255: in the key font's small size they were 8 px tall and thin, and on 4 px voxels the thirteen keys ran under Make). */
+@media (pointer: fine) {
+  #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { --vx: 3px; }
+  #realm:is([data-hud="context"], [data-hud="quiet"]) .tools > label { font: 600 14px/1 var(--hud-font); letter-spacing: 0.01em; }
+}
 @media (pointer: fine) { html[data-hud="quiet"]:not(.away) #realm[data-hud="quiet"] .tools { opacity: 1; pointer-events: auto; } }
 
 /* Active play fade (pointer locked on desktop): fade secondary chrome so San Francisco fills the screen. */
 html:is([data-hud="quiet"], [data-hud="wheel"]).away :is(#realm .fold, #realm .sky, #hud) { opacity: 0 !important; pointer-events: none !important; transition: opacity 0.35s ease-out; }
-html:is([data-hud="quiet"], [data-hud="wheel"]).away #ask:not(.open) { opacity: 0 !important; pointer-events: none !important; }
+/* (The car key, by touch beside ✦, rests and wakes with it: put away in quiet, dimmed with the wheel, #255. Its own
+   selectors, not inside an :is() with #ask, whose weight would beat the rule that puts it away while riding or choosing.) */
+html:is([data-hud="quiet"], [data-hud="wheel"]).away #ask:not(.open),
+html:is([data-hud="quiet"], [data-hud="wheel"]).away [data-panel="summon"] .vx-button { opacity: 0 !important; pointer-events: none !important; }
+/* (The wand's key, context and quiet only, goes with them in quiet: it stayed whole while all else rested, #255.) */
+html[data-hud="quiet"].away [data-panel="wand-take"],
+html[data-hud="quiet"].away [data-panel="wand-take"] .vx-button { opacity: 0 !important; pointer-events: none !important; }
 html:is([data-hud="quiet"], [data-hud="wheel"]).away:not(.arrived) #where { opacity: 0 !important; transition: opacity 0.4s ease-out; }
 html[data-hud="quiet"] :is(#where, #realm .fold) { transition: opacity 0.25s ease-out; }
 
@@ -324,16 +386,24 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
     cursor: pointer;
   }
   html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
-  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 176px) !important; left: max(20px, env(safe-area-inset-left)) !important; font-size: 13px !important; letter-spacing: 0.01em; }
-  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 206px); left: max(18px, env(safe-area-inset-left)); }
+  html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 184px) !important; left: max(20px, env(safe-area-inset-left)) !important; font-size: 13px !important; letter-spacing: 0.01em; }
+  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 214px); left: max(18px, env(safe-area-inset-left)); }
 }
 
-/* Street name: appears smoothly on arrival and fades out cleanly. */
-html[data-hud] #where { transition: opacity 0.55s ease-out; }
+/* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
+html[data-hud] #where { transition: opacity 0.55s ease-out; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88), 0 0 8px rgba(0, 0, 0, 0.6); }
+html[data-hud] #where > div { box-sizing: border-box; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-hud] #where > div:not(:empty) { display: inline-block; padding: 2px 8px; border-radius: 6px; background: rgba(12, 16, 24, 0.48); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
 html[data-hud]:not(.arrived) #where { opacity: 0; }
 
 /* The line to say something on (eggs.ts) at the top, in the middle. */
 @media (pointer: fine) { html[data-hud] #realm .egg-line { bottom: auto !important; top: 20px !important; } }
+/* On a desk the say card is one row, the ideas beside the field (#13: two rows, 150 px tall, it met the body under its
+   canopy at 1280 x 720, whose box begins about 150 px down). Too narrow for one row, it wraps as before. */
+@media (pointer: fine) and (min-width: 900px) {
+  html[data-hud] #realm .egg-line { inline-size: min(1000px, calc(100vw - 32px)) !important; }
+  html[data-hud] #realm .egg-line .egg-ideas { flex: 0 1 auto !important; }
+}
 
 /* The wand's key (non-wheel modes) & wand bar. */
 html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { display: inline-flex; align-items: center; gap: 6px; block-size: 38px; min-block-size: 38px; padding: 0 12px; }
@@ -346,6 +416,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 @media (pointer: coarse) {
   #realm[data-hud] .act { position: absolute; inset: 0; display: block; pointer-events: none !important; }
   #realm[data-hud] .act .fly { display: contents; }
+  #realm[data-hud] .act :is(.use, .up, .down, .walks) { top: auto; }
   #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) {
     position: absolute;
     right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
@@ -359,6 +430,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     align-items: center;
     justify-content: center;
     pointer-events: auto;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     transition: opacity 0.28s ease-out, bottom 0.2s cubic-bezier(0.23, 1, 0.32, 1);
   }
   #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) .vx-label {
@@ -369,7 +444,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     gap: 2px;
   }
   #realm[data-hud] .act .hud-lbl { font: 600 9.5px/1 var(--hud-font); letter-spacing: 0.02em; opacity: 0.9; }
-  html:not(.first)[data-hud] #realm .act .use {
+  #realm[data-hud] .act .use {
     --w: 58px;
     --h: 58px;
     --x: 29px;
@@ -382,6 +457,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .up { --y: 94px; }
   #realm[data-hud] .act .walks { --y: 154px; }
   #realm[data-hud] .act .down { --y: 214px; }
+  html.flying #realm[data-hud] .act .down { --y: 94px; }
+  html.flying #realm[data-hud] .act .up { --y: 154px; }
+  html.flying #realm[data-hud] .act .walks { --y: 214px; }
   #realm[data-hud] .act .down[hidden] { display: none; }
 
   /* Contextual icon swapping on mobile action keys. */
@@ -408,9 +486,12 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   @media (orientation: landscape) {
     #realm[data-hud] .act .use { --w: 56px; --h: 56px; --x: 28px; --y: 28px; }
     #realm[data-hud] .act :is(.up, .down, .walks) { --w: 46px; --h: 46px; }
-    #realm[data-hud] .act .up { --x: 90px; --y: 28px; }
-    #realm[data-hud] .act .walks { --x: 28px; --y: 90px; }
-    #realm[data-hud] .act .down { --x: 90px; --y: 90px; }
+    #realm[data-hud] .act .up { --x: 94px; --y: 28px; }
+    #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
+    #realm[data-hud] .act .down { --x: 94px; --y: 96px; }
+    html.flying #realm[data-hud] .act .up { --x: 94px; --y: 96px; }
+    html.flying #realm[data-hud] .act .down { --x: 94px; --y: 28px; }
+    html.flying #realm[data-hud] .act .walks { --x: 28px; --y: 96px; }
     #realm[data-hud] .act .toolkey {
       --w: 112px;
       --h: 44px;
@@ -425,6 +506,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
 
   #realm[data-hud].open .act .toolkey { display: none; }
+  html.in-interior #realm[data-hud] .act :is(.use, .up, .down, .walks, .toolkey) { display: none !important; }
+  html.in-interior [data-panel="summon"] { display: none !important; }
   #realm[data-hud].choosing .act .toolkey { opacity: 0; }
   #realm[data-hud].choosing .act :is(.use, .up, .down, .walks) { visibility: hidden; }
   html:not(.first)[data-hud="wheel"] #realm .held,
@@ -432,10 +515,14 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { display: none; }
 
   /* Contextual auto-dimming when idle so the city shines through. */
-  #realm[data-hud="quiet"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.22; }
-  #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.7; }
+  /* (quiet: each key rests at the least that keeps its words 4.5:1 over a white street, game-hud rule 24. At 0.22 Jump and
+     Use could not be read over the crosswalk, #255. The slate keys rest at 0.74, Use's cobalt at 0.93.) */
+  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey) { opacity: 0.74; }
+  #realm[data-hud="quiet"].rest .act .use { opacity: 0.93; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .up, .down, .walks, .toolkey) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
-  html[data-hud="wheel"].away #ask:not(.open) { opacity: 0.72 !important; pointer-events: auto !important; }
+  html[data-hud="wheel"].away #ask:not(.open),
+  html[data-hud="wheel"].away [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
 
   /* The Settings gear alone in the top right, matching the minimap top-left. (Back to the view is in its panel, #75.) */
   html[data-hud] #realm .fold {
@@ -445,17 +532,22 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     block-size: 44px;
     min-inline-size: 44px;
     min-block-size: 44px;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
 
-  /* Servers / lobby tag on touch: tucked cleanly under the top-left minimap. */
+  /* Servers / lobby tag on touch: tucked cleanly under the top-left minimap and street name. */
   html:not(.first)[data-hud] #realm .lobbies,
   html:not(.first)[data-hud] #lobby-tag {
-    top: calc(env(safe-area-inset-top, 0px) + 96px);
+    top: calc(env(safe-area-inset-top, 0px) + 128px);
     left: max(14px, calc(env(safe-area-inset-left) + 14px));
     block-size: 36px;
     min-block-size: 36px;
     padding: 0 12px;
     font-size: 12px;
+    touch-action: none;
   }
 
   /* Ask bar on touch: compact 44x44 slim voxel sparkle button at bottom-left, vanishing while thumb steers! */
@@ -486,17 +578,19 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html:not(.first)[data-hud] #realm.folds .sky { top: calc(env(safe-area-inset-top, 0px) + 74px); right: max(12px, env(safe-area-inset-right)); }
   /* Say card (.egg-line) sits cleanly in the upper sky, compact and clear of the parachute canopy. */
   html:not(.first)[data-hud] #realm .egg-line { --vx: 2px; --vx-key-size: 12px; border-top: 0; padding: 10px 12px !important; gap: 6px !important; top: calc(env(safe-area-inset-top, 0px) + 74px) !important; }
-  html:not(.first)[data-hud] #realm .egg-line .vx-button { --vx: 2px; min-block-size: 30px; padding: 0 9px; font-size: 12px; }
+  /* (44 px to hit by a finger, #387: the card's keys, upright and on its side.) */
+  html:not(.first)[data-hud] #realm .egg-line .vx-button { --vx: 2px; min-block-size: 44px; padding: 0 12px; font-size: 13px; }
   @media (orientation: landscape) {
     html:not(.first)[data-hud] #realm .sky,
     html:not(.first)[data-hud] #realm.folds .sky,
     html:not(.first)[data-hud] #realm .sky:has(.part.res) {
-      top: max(18px, calc(env(safe-area-inset-top, 0px) + 12px));
-      left: calc(max(12px, env(safe-area-inset-left, 0px)) + 12px);
+      top: max(14px, calc(env(safe-area-inset-top, 0px) + 10px));
+      left: max(12px, calc(env(safe-area-inset-left, 0px) + 10px));
       right: auto;
-      inline-size: min(calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 96px), 540px);
+      inline-size: min(calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 76px), 636px);
       padding-block: calc(var(--vx) * 2.5);
       gap: calc(var(--vx) * 2);
+      column-gap: calc(var(--vx) * 4);
     }
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
@@ -505,12 +599,13 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
       padding: 8px 12px !important;
       gap: 4px !important;
     }
-    html:not(.first)[data-hud] #realm .egg-line .vx-button { min-block-size: 26px; padding: 0 8px; font-size: 11px; }
+    html:not(.first)[data-hud] #realm .egg-line .vx-button { min-block-size: 44px; padding: 0 10px; font-size: 12px; }
   }
 
   /* Wand key (non-wheel modes) & wand bar. */
   /* (Under the street's name, which stands at the top left by touch; 44 px tall to hit, game-hud rule 16.) */
-  html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 124px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
+  /* (138: the name's pill ends near 125, and the key's raised voxel cap needs a clear gap under it, as on its side.) */
+  html[data-hud] [data-panel="wand-take"] { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 138px); left: max(14px, calc(env(safe-area-inset-left) + 14px)); }
   html:not(.first)[data-hud] [data-panel="wand-take"] button.vx-button { block-size: 44px; min-block-size: 44px; }
   html[data-hud] [data-panel="wand-take"] .vx-kbd { display: none; }
   /* (Upright with a wand key, context and quiet, under that key; with the wheel, and on its side, where it was: lower it
@@ -522,14 +617,30 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .up, .down, .walks, .toolkey)) { visibility: hidden; }
   html:not(.first)[data-hud] #where {
     bottom: auto !important;
-    top: calc(env(safe-area-inset-top, 0px) + 94px) !important;
+    top: calc(env(safe-area-inset-top, 0px) + 104px) !important;
     left: max(16px, calc(env(safe-area-inset-left) + 16px)) !important;
     font-size: 12.5px !important;
+  }
+  @media (orientation: landscape) {
+    html:not(.first)[data-hud] #where { top: calc(env(safe-area-inset-top, 0px) + 108px) !important; }
+    /* (The street's name stands 4 px lower on its side, under the wider minimap: the wand key under it goes down with it,
+       and a few px more, so its voxel cap clears the name's pill.) */
+    html[data-hud] [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 142px); }
+    html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where {
+      max-inline-size: min(176px, calc(50vw - max(180px, env(safe-area-inset-left, 0px) + 180px)));
+      overflow: hidden;
+    }
+    html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where > div {
+      box-sizing: border-box;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-inline-size: 100%;
+    }
   }
 
   /* On-foot bottom-left utility slot beside ✦ (Summon Car G): vanishes while steering, riding, choosing, or drawer open. */
   html:not(.first)[data-hud] [data-panel="summon"] { display: block; position: absolute; inset: 0; pointer-events: none; }
-  html:not(.first)[data-hud] #realm .foot-summon,
   html:not(.first)[data-hud] [data-panel="summon"] .vx-button {
     position: absolute;
     left: calc(max(14px, env(safe-area-inset-left) + 14px) + 52px);
@@ -541,10 +652,16 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     padding: 0;
     --vx: 2px;
     pointer-events: auto;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     transition: opacity 0.22s ease-out;
   }
-  html:not(.first)[data-hud]:is(.thumb-down, .riding, .drawer, .choosing) :is(#realm .foot-summon, [data-panel="summon"]),
-  html:not(.first)[data-hud]:has(#ask.open) :is(#realm .foot-summon, [data-panel="summon"]) { opacity: 0 !important; pointer-events: none !important; }
+  html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button { touch-action: none; }
+  /* (The key itself too: it takes taps of its own, pointer-events: auto above, and would take one while put away.) */
+  html:not(.first)[data-hud]:is(.thumb-down, .riding, .drawer, .choosing) :is([data-panel="summon"], [data-panel="summon"] .vx-button),
+  html:not(.first)[data-hud]:has(#ask.open) :is([data-panel="summon"], [data-panel="summon"] .vx-button) { opacity: 0 !important; pointer-events: none !important; }
 
   /* Riding keys (living.ts): non-drive schemes sit in a compact bottom-right column. */
   html[data-hud] [data-panel="living"] { right: calc(env(safe-area-inset-right, 0px) + 14px); bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); gap: 8px; }
@@ -565,22 +682,30 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     padding: 0;
     pointer-events: auto;
   }
-  html[data-hud].driving [data-panel="living"] .drive-util .vx-button { opacity: 0.82; transition: opacity 0.2s ease-out; }
-  html[data-hud].driving [data-panel="living"] .vx-button[aria-pressed="true"] { opacity: 1; }
-  html[data-hud="wheel"].away.driving [data-panel="living"] .drive-util .vx-button:not([aria-pressed="true"]) { opacity: 0.64; }
+  /* The utility keys are solid caps, awake or at rest (#255: at 0.78 to 0.92 the street showed through them). */
   html[data-hud].driving [data-panel="living"] .vx-button .vx-label {
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
   html[data-hud].driving [data-panel="living"] .vx-button .hud-lbl { display: none; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"], [data-act="boost"]) .vx-label {
+    flex-direction: column;
+    gap: 2px;
+  }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"], [data-act="boost"]) .hud-lbl {
+    display: block;
+    font: 700 9px/1 var(--hud-font);
+    letter-spacing: 0.02em;
+    opacity: 0.92;
+  }
   html[data-hud].driving [data-panel="living"] [data-act="seat"] { display: none !important; }
   html[data-hud].driving [data-panel="living"] [data-act="repair"][hidden] { display: none !important; }
 
   /* Top-right quiet utility rail (portrait: clean row below drive-hud & Settings gear; landscape: beside Settings gear). */
   html[data-hud].driving [data-panel="living"] .drive-util {
     position: absolute;
-    top: calc(env(safe-area-inset-top, 0px) + 72px);
+    top: calc(env(safe-area-inset-top, 0px) + 88px);
     right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
     display: flex;
     flex-direction: row;
@@ -591,29 +716,38 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html[data-hud].driving [data-panel="living"] .drive-util .vx-button {
     inline-size: 44px;
     block-size: 44px;
-    opacity: 0.76;
   }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] {
     position: fixed;
-    top: calc(env(safe-area-inset-top, 0px) + 124px);
+    top: calc(env(safe-area-inset-top, 0px) + 140px);
     right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
-    opacity: 0.92;
   }
-  /* Keep street name neatly under the top-left minimap on portrait while driving so it never meets the top-right utility rail. */
+  /* Keep the street name under the minimap on portrait while driving, ending in an ellipsis rather than clipped mid-glyph. */
   @media (orientation: portrait) {
     html:not(.first)[data-hud].driving #where {
       display: block;
-      max-inline-size: 132px;
+      top: calc(env(safe-area-inset-top, 0px) + 139px) !important;
+      left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)) !important;
+      max-inline-size: calc(100vw - 82px);
+      overflow: hidden;
+    }
+    html:not(.first)[data-hud].driving #where > div {
+      box-sizing: border-box;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      max-inline-size: 100%;
     }
   }
   @media (orientation: landscape) {
-    html[data-hud]:not(.driving) [data-panel="living"]:has(> :nth-child(5)) { flex-wrap: wrap-reverse; block-size: calc(3 * 44px + 2 * 10px); inline-size: calc(2 * 96px + 10px); column-gap: 10px; }
+    /* (Riding a thing not driven: its keys in a block two rows high from the right edge, Up over Down by the thumb and the
+       rest beside them. Laid by a count that took the hidden Seat for a key, Get off stood alone at the bottom left, #255.) */
+    html[data-hud].riding:not(.driving) [data-panel="living"] { display: grid; grid-auto-flow: column; grid-template-rows: repeat(2, auto); direction: rtl; gap: 10px; }
+    html[data-hud].riding:not(.driving) [data-panel="living"] > * { direction: ltr; }
+    html[data-hud].riding:not(.driving) [data-panel="living"] > [data-act="up"] { order: -1; }
     html[data-hud].driving [data-panel="living"] .drive-util {
       top: calc(env(safe-area-inset-top, 0px) + 14px);
-      right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 54px);
+      right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 110px);
     }
     html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] {
       top: calc(env(safe-area-inset-top, 0px) + 66px);
@@ -644,7 +778,7 @@ export function playHud(o: {
   vehicle?: () => readonly (readonly [number, number, number])[] | null
 }): PlayHud {
   const asked = new URLSearchParams(location.search).get('hud')
-  const mode = asked === 'classic' ? null : (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
+  const mode: HudMode = (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
   const root = o.ui.root, html = document.documentElement
 
   /** Boxes round what is drawn of the body (CSS px): the figure, and under a canopy its lines and its dome, each turned as it faces. */
@@ -660,6 +794,11 @@ export function playHud(o: {
     if (!f || o.me.view === 'head') return []
     const ax = Math.cos(f.yaw), az = Math.sin(f.yaw), fx = Math.sin(f.yaw), fz = -Math.cos(f.yaw)
     /** A box about the feet (cells: 10 cm): so wide either side, so deep before and behind, from one height to another. */
+    const canopied = () => {
+      const hands = 22, skirt = 10.5 + CHUTE.skirt, wide = CHUTE.across / 2 + 1, deep = CHUTE.deep / 2 + 1, out = [shown(4, 3, -1, 23), shown(wide, deep, skirt, skirt + CHUTE.high + 1.5)]
+      for (let k = 1; k <= 4; k++) out.push(shown(3 + (wide - 3) * k / 4, 3 + (deep - 3) * k / 4, hands + (skirt - hands) * (k - 1) / 4, hands + (skirt - hands) * k / 4))
+      return out
+    }
     const shown = (wide: number, deep: number, lo: number, hi: number): Box | null => {
       let box: Box | null = null
       for (const sw of [-wide, wide]) for (const dy of [lo, hi]) for (const sd of [-deep, deep]) {
@@ -669,23 +808,24 @@ export function playHud(o: {
       }
       return box
     }
-    // Arms and legs out in a fall; under a canopy the arms up to its lines, the lines, and the dome (35 by 25 cells, 3 m up).
+    // Arms and legs out in a fall; under a canopy the arms up to its lines, the lines, and the dome (people.ts
+    // `CHUTE`) over the chest, which hangs about 10.5 cells over the feet. The lines spread from the hands (22 cells
+    // up) to the skirt: four boxes, each as wide as they are at its top, follow them closer than one would.
     // (Measured against pictures of it: standing it is 0.5 m across, in a fall 1.1 m with its arms out.)
-    const boxes = o.me.canopy ? [shown(4, 3, -1, 23), shown(3, 2, 18, 32), shown(18, 12, 33, 47)] : o.me.aloft ? [shown(6, 3, -3, 20)] : [shown(3, 2, -1, 20)]
+    const boxes = o.me.canopy ? canopied() : o.me.aloft ? [shown(6, 3, -3, 20)] : [shown(3, 2, -1, 20)]
     return boxes.filter((b): b is Box => !!b)
   }
   const body = (): Box | null => {
     const all = parts()
     return all.length ? all.reduce((a, b) => ({ left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) })) : null
   }
-  if (!mode) return { mode, body, parts, choosing: false, choose() {} }
-
   root.dataset.hud = mode
   html.dataset.hud = mode
   const style = document.createElement('style')
   style.textContent = STYLE
   document.head.append(style)
   const coarse = matchMedia('(pointer: coarse)')
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   const short = (name: string) => name === 'Lightsaber' ? 'Saber' : name
 
   // ── The safe area, as the page has it (env() read through a probe) ──
@@ -717,7 +857,7 @@ export function playHud(o: {
   }
   const refreshAll = (k: Kit) => {
     for (const el of document.querySelectorAll<HTMLElement>('#realm [data-vx-live], #first [data-vx-live]')) if (el.offsetWidth && el.offsetHeight) k.refresh?.(el)
-    for (const sel of ['#lobby-tag', '#ask-row .ask-voxel', '[data-panel="wand-take"] button', '[data-panel="living"] .vx-button', '[data-panel="summon"] .vx-button']) {
+    for (const sel of ['#lobby-tag', '#ask-row .ask-voxel', '[data-panel="wand-take"] button', '[data-panel="living"] .vx-button', '[data-panel="summon"] .vx-button', '[data-panel="phone-trigger"] .vx-button', '[data-panel="radio-trigger"] .vx-button']) {
       for (const el of document.querySelectorAll<HTMLElement>(sel)) {
         if (!el.hasAttribute('data-vx-live')) k.adopt(el)
         else if (el.offsetWidth && el.offsetHeight) k.refresh?.(el)
@@ -741,12 +881,14 @@ export function playHud(o: {
   const chute = cue('chute'), fly = cue('fly'), land = cue('land')
   kitDo((k) => k.adopt(cues))
   const said = new Map<HTMLElement, string>()
-  const say = (el: HTMLElement, key: string, words: string) => {
-    if (said.get(el) === key + words) return
-    said.set(el, key + words)
+  /** A cue: its key, or by touch (`icon`) the picture on the key to press with `key` as its name, and what it does. */
+  const say = (el: HTMLElement, key: string, words: string, icon?: string) => {
+    if (said.get(el) === key + words + (icon ?? '')) return
+    said.set(el, key + words + (icon ?? ''))
     const kbd = el.querySelector<HTMLElement>('.vx-kbd')!
     const kbdLbl = kbd.querySelector<HTMLElement>(':scope > .vx-label') ?? kbd
-    kbdLbl.textContent = key
+    if (icon) { kbdLbl.innerHTML = icon; kbd.setAttribute('aria-label', `${key} key`) }
+    else { kbdLbl.textContent = key; kbd.removeAttribute('aria-label') }
     el.querySelector('.words')!.textContent = words
     if (o.ui.kit) {
       if (!el.hasAttribute('data-vx-live')) o.ui.kit.adopt(el)
@@ -764,19 +906,34 @@ export function playHud(o: {
   kitDo((k) => k.adopt(float))
 
   // ── The tool's key: on a desk (wheel) the held tool and its key; by touch, among the thumb's keys ──
-  const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd">E</kbd><span class="ic"></span><span class="name"></span>' })
-  held.title = 'E · Choose tool   T · Rewind time'
+  const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd">Tab</kbd><span class="ic"></span><span class="name"></span>' })
+  held.title = 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'
   held.setAttribute('aria-haspopup', 'dialog')
+  held.dataset.playKey = ''
+  const heldKbd = held.querySelector<HTMLElement>('.vx-kbd')!
   root.append(held)
   const toolkey = Object.assign(document.createElement('button'), { className: 'vx-button toolkey', type: 'button', innerHTML: '<span class="ic"></span><span class="name"></span>' })
   root.querySelector('.act')?.append(toolkey)
+  const timeStopPill = Object.assign(document.createElement('button'), {
+    type: 'button',
+    className: 'time-stop-pill',
+    hidden: true,
+    textContent: coarse.matches ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume',
+  })
+  timeStopPill.setAttribute('role', 'status')
+  timeStopPill.setAttribute('aria-label', 'Resume time')
+  timeStopPill.addEventListener('click', (e) => {
+    e.stopPropagation()
+    ;(globalThis as { engine?: { rewind?: { end?: () => void } } }).engine?.rewind?.end?.()
+  })
+  root.append(timeStopPill)
   adoptOne(held)
   adoptOne(toolkey)
   const next = (step: number) => { const n = o.tools.length; o.pickTool((((o.tool() + step) % n) + n) % n) }
   // What the wheel chooses from: the tools, and the wand after them (with the wheel it is a tool as they are: Q still
   // takes it up and puts it away). Held, it is what is chosen; any other choice puts it away.
   const WAND = o.wand && mode === 'wheel' ? o.tools.length : -1
-  const choices = WAND < 0 ? [...o.tools] : [...o.tools, 'Wand'], n = choices.length
+  const choices = WAND < 0 ? [...o.tools] : [...o.tools, 'Wand']
   const current = () => (WAND >= 0 && o.wand!.held ? WAND : o.tool())
   const take = (i: number) => { if (i === WAND) { o.wand!.held = true; return } if (o.wand && WAND >= 0) o.wand.held = false; o.pickTool(i) }
   const name = (i: number) => choices[i] ?? ''
@@ -814,24 +971,76 @@ export function playHud(o: {
   // (or Escape, or E again); held, letting go picks the wedge pointed at, and a click while held picks too. A direction
   // points: the mouse's own on a desk (or, while the picture holds the pointer, how far it has moved since the wheel
   // came, shown by a dot), and by touch the finger's over the disc.
-  const pie = radial(choices, 'Choose a tool')
-  const wheel = pie.el
-  wheel.classList.add('wheel')
-  root.append(wheel)
-  const slots = pie.slots
-  let open = false, at = -1, aim: [number, number] = [0, 0], leave: (() => void) | null = null, openedAt = 0, byHold = false, byKeys = false
+  // Two layouts of it: one wedge a tool (by touch, where there is no Q, E or mouse wheel to go through a slot), and on a
+  // desk kin tools in one wedge (`KIN`), what each wedge shows kept (`pickIn`). Which is had is settled as it opens.
+  const layout = (groups: number[][]) => {
+    const pickIn = groups.map((g) => g[0]), pie = radial(pickIn.map(name), 'Choose a tool')
+    pie.el.classList.add('wheel')
+    root.append(pie.el)
+    return { pie, groups, pickIn }
+  }
+  const kin: number[][] = [], kinOf = new Map<string, number>()
+  choices.forEach((c, i) => { const k = KIN[c] ?? c; let g = kinOf.get(k); if (g === undefined) { g = kin.length; kinOf.set(k, g); kin.push([]) } kin[g].push(i) })
+  const flat = layout(choices.map((_, i) => [i])), slotted = kin.length < choices.length ? layout(kin) : flat
+  // (The layout had carries `had`, so a check finds its wedges.)
+  let L = coarse.matches ? flat : slotted, pie = L.pie, wheel = pie.el, slots = pie.slots
+  wheel.classList.add('had')
+  const count = () => L.groups.length
+  /** The wedge a tool is on, in the layout had. */
+  const entryOf = (tool: number) => L.groups.findIndex((g) => g.includes(tool))
+  // The quick swap's tools (a right click on a wedge pins what it shows), kept by name in this browser.
+  const PINS = 'vw.toolPins.v1'
+  const pins = new Set<number>()
+  try { for (const nm of JSON.parse(localStorage.getItem(PINS) ?? '[]') as string[]) { const i = choices.indexOf(nm); if (i >= 0) pins.add(i) } } catch { /* nothing kept */ }
+  const paint = (l: typeof L, e: number) => {
+    const g = l.groups[e], k = g.indexOf(l.pickIn[e])
+    l.pie.set(e, name(l.pickIn[e]), g.length > 1 ? `${k + 1}/${g.length}` : undefined)
+    l.pie.pinned(e, pins.has(l.pickIn[e]))
+  }
+  for (const l of new Set([flat, slotted])) l.groups.forEach((_, e) => paint(l, e))
+  const pin = (e: number) => {
+    const t = L.pickIn[e]
+    if (!pins.delete(t)) pins.add(t)
+    try { localStorage.setItem(PINS, JSON.stringify([...pins].map(name))) } catch { /* not kept */ }
+    for (const l of new Set([flat, slotted])) l.groups.forEach((_, i) => paint(l, i))
+  }
+  /** Goes through the tools of the wedge marked, in place: what letting go then takes. */
+  const cycle = (by: number) => {
+    if (at < 0) return
+    const g = L.groups[at]
+    if (g.length < 2) return
+    L.pickIn[at] = g[(g.indexOf(L.pickIn[at]) + by + g.length) % g.length]
+    paint(L, at)
+  }
+  // The tools held, newest first, for the quick swap (whatever changed it: the wheel, a number, Q for the wand).
+  const recent: number[] = []
+  const swap = () => {
+    const cur = current(), ok = (i: number) => i !== cur && (pins.size === 0 || pins.has(i))
+    const to = recent.find(ok) ?? [...pins].find(ok)
+    if (to !== undefined) take(to)
+  }
+  let open = false, at = -1, aim: [number, number] = [0, 0], leave: (() => void) | null = null, byHold = false, byKeys = false
   /** Where the mouse was when the wheel came (a cursor at rest where the pie appears is no choice), CSS px, and whether it has moved since. */
   let from: [number, number] | null = null, moved = false
   /** How far the mouse may go from the middle while the picture holds it, radians of turn; inside the ring's share of it nothing is marked. */
   const REACH = 0.12, DEAD = REACH * 0.36
+  /** The head turned while the wheel is open points instead (input.ts `move`, and what is left of `turn()` each frame). */
+  const aimBy = (r: number, u: number) => {
+    // (A pad's right stick points too, locked or not, by touch or not: a pad alone has no mouse to point with. #382)
+    if (!((!coarse.matches && o.input.locked) || o.input.device === 'pad') || (r === 0 && u === 0)) return
+    aim = [aim[0] + r, aim[1] - u]
+    const far = Math.hypot(aim[0], aim[1])
+    if (far > REACH) aim = [(aim[0] * REACH) / far, (aim[1] * REACH) / far]
+    if (far > DEAD * 0.4) { pie.dot([(aim[0] / REACH) * 0.94, (aim[1] / REACH) * 0.94]); const i = pie.towards(aim[0], aim[1], DEAD); if (i !== at) point(i) }
+  }
   const point = (i: number) => { at = i; pie.mark(i); if (i >= 0 && wheel.contains(document.activeElement)) slots[i].focus() }
-  const step = (by: number) => point((((at < 0 ? current() : at) + by) % n + n) % n)
+  const step = (by: number) => { const n = count(); point((((at < 0 ? entryOf(current()) : at) + by) % n + n) % n) }
   const choose = (on: boolean, pick = false) => {
     if (on === open) return
     // (By touch the sky's panel open hides the tool's key: no wheel until it is folded.)
     if (on && coarse.matches && root.classList.contains('open')) return
     if (!on) {
-      if (pick && at >= 0) take(at)
+      if (pick && at >= 0) take(L.pickIn[at])
       // (The focus was on a tool of the wheel, which is now hidden: it goes back to the key that opened it.)
       const focused = wheel.contains(document.activeElement)
       open = false; pie.show(false); at = -1; root.classList.remove('choosing'); html.classList.remove('choosing'); leave?.(); leave = null; held.setAttribute('aria-expanded', 'false')
@@ -841,8 +1050,13 @@ export function playHud(o: {
       byKeys = false
       return
     }
-    open = true; openedAt = performance.now(); aim = [0, 0]; from = null; moved = false; at = -1
-    pie.held(current()); pie.mark(-1); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
+    // (The layout is the pointer's now: a desk's slots, or by touch a wedge a tool. What is in hand shows on its wedge.)
+    const want = coarse.matches ? flat : slotted
+    if (want !== L) { wheel.classList.remove('had'); L = want; pie = L.pie; wheel = pie.el; slots = pie.slots; wheel.classList.add('had') }
+    const mine = entryOf(current())
+    if (mine >= 0) { L.pickIn[mine] = current(); paint(L, mine) }
+    open = true; aim = [0, 0]; from = null; moved = false; at = -1
+    pie.held(mine); pie.mark(-1); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
     // While it is open the keys and the mouse are its own: the body stands, and the mouse points at a tool.
     leave = o.input.push({
       // Every key is its own while it is open (`every`: Enter, B, Q and the rest mean nothing else meanwhile), and a key
@@ -851,21 +1065,32 @@ export function playHud(o: {
       key(code, e) {
         if (e.repeat) return true
         const d = /^Digit([1-9])$/.exec(code)
-        if (d && Number(d[1]) <= n) { point(Number(d[1]) - 1); choose(false, true); return true }
+        if (d && Number(d[1]) <= count()) { point(Number(d[1]) - 1); choose(false, true); return true }
         if (code === 'ArrowRight' || code === 'ArrowDown') { step(1); return true }
         if (code === 'ArrowLeft' || code === 'ArrowUp') { step(-1); return true }
-        // (Tab goes round the tools and stays in the wheel: the tool focused is always the one marked, which Enter picks.)
-        if (code === 'Tab') { e.preventDefault(); step(e.shiftKey ? -1 : 1); return true }
+        // (Opened by the keys, Tab goes round the wedges and stays in the wheel: the one focused is always the one marked,
+        // which Enter picks. Held open by Tab, Tab is the hold's: its letting go picks.)
+        if (code === 'Tab') { e.preventDefault(); if (!byHold) step(e.shiftKey ? -1 : 1); return true }
+        // Q and E go through the tools of the wedge marked, in place.
+        if (code === 'KeyE' || code === 'KeyQ') { cycle(code === 'KeyE' ? 1 : -1); return true }
+        // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
+        if (code === TOOL_WHEEL) { choose(false, true); return true }
         if (code === 'Space') { e.preventDefault(); return true }
-        // (Not Space: by touch the key that jumps sends one, and a jump is not a choice.) E again, or Enter, picks what is
-        // marked; with nothing marked it puts the wheel away as it was.
-        if (code === 'Enter' || code === 'KeyE') { e.preventDefault(); choose(false, true); return true }
+        // (Not Space: by touch the key that jumps sends one, and a jump is not a choice.) Enter picks what is marked;
+        // with nothing marked it puts the wheel away as it was.
+        if (code === 'Enter') { e.preventDefault(); choose(false, true); return true }
         if (code === 'Escape') { choose(false); return true }
         return true
       },
-      // A click while the picture holds the pointer: the wedge pointed at. On none, the wheel stays (it is put away by a choice, Escape or E).
+      // A click while the picture holds the pointer: the wedge pointed at. On none, the wheel stays (it is put away by a choice, Escape or Tab let go).
       use() { if (at >= 0) choose(false, true); return true },
-      wheel(dy) { step(dy > 0 ? 1 : -1); return true },
+      // A right click pins (or unpins) what the wedge pointed at shows, for the quick swap.
+      rightClick() { if (at >= 0) pin(at); return true },
+      // The head is not turned while it is open: what turned it points at a wedge (the walk that reads `turn()` each frame
+      // would take a pad's stick before the wheel saw it).
+      move(dx, dy) { aimBy(dx, dy); return true },
+      // The mouse's wheel goes through the marked wedge's tools; with none marked, round the wedges.
+      wheel(dy) { if (at >= 0 && L.groups[at].length > 1) cycle(dy > 0 ? 1 : -1); else step(dy > 0 ? 1 : -1); return true },
     })
   }
   // The mouse, free (no pointer lock): its direction from the middle marks, once it has moved from where it was when the wheel came.
@@ -879,32 +1104,73 @@ export function playHud(o: {
   })
   // A click or a tap on a wedge picks it where it was pressed: a tap on the tool's key opens the wheel, and the click of
   // that tap is no choice. (A click from the keys has no press, detail 0: the focused slot's own, below.)
+  // By touch, handle wedge selection directly on pointerdown -> pointerup so picking works while the other thumb is running.
   let pressed = -1
-  const disc = wheel.querySelector<HTMLElement>('.pie')!
-  disc.addEventListener('pointerdown', (e) => { pressed = pie.at(e.clientX, e.clientY, true); if (e.pointerType === 'touch' && pressed >= 0) point(pressed) })
+  let touchPick: number | null = null
+  let discSkipClickUntil = 0
+  for (const disc of new Set([flat, slotted].map((l) => l.pie.el.querySelector<HTMLElement>('.pie')!))) {
+  // (The free mouse's right click on a wedge pins it, as the held pointer's does.)
+  disc.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!open) return; const i = pie.at(e.clientX, e.clientY, true); if (i >= 0) { point(i); pin(i) } })
+  disc.addEventListener('pointerdown', (e) => {
+    pressed = pie.at(e.clientX, e.clientY, true)
+    if (e.pointerType === 'touch') {
+      e.preventDefault()
+      e.stopPropagation()
+      touchPick = e.pointerId
+      try { disc.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+      if (pressed >= 0) point(pressed)
+    }
+  })
+  disc.addEventListener('pointermove', (e) => {
+    if (touchPick === null || e.pointerId !== touchPick) return
+    const i = pie.at(e.clientX, e.clientY, true)
+    if (i !== at) point(i)
+  })
+  disc.addEventListener('pointerup', (e) => {
+    if (touchPick === null || e.pointerId !== touchPick) return
+    e.preventDefault()
+    e.stopPropagation()
+    touchPick = null
+    const i = pie.at(e.clientX, e.clientY, true)
+    pressed = -1
+    discSkipClickUntil = performance.now() + 400
+    if (i >= 0) { dismissedAt = performance.now(); point(i); choose(false, true) }
+  })
+  for (const ev of ['pointercancel', 'lostpointercapture'] as const) {
+    disc.addEventListener(ev, (e) => {
+      if (touchPick !== null && e.pointerId === touchPick) { touchPick = null; pressed = -1 }
+    })
+  }
   disc.addEventListener('click', (e) => {
     if (e.detail === 0) return
+    if (performance.now() < discSkipClickUntil) { discSkipClickUntil = 0; e.preventDefault(); return }
     const i = pie.at(e.clientX, e.clientY, true), was = pressed
     pressed = -1
     if (i >= 0 && i === was) { point(i); choose(false, true) }
   })
-  slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0) { point(i); choose(false, true) } }))
+  }
+  for (const l of new Set([flat, slotted])) l.pie.slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0 && l === L) { point(i); choose(false, true) } }))
   // By touch, a tap away from the disc (not a thumb that steers: a short touch that stays where it was) puts it away as it was.
   const taps = new Map<number, { x: number; y: number; t: number }>()
   let dismissedAt = 0
-  addEventListener('pointerdown', (e) => { if (open && e.pointerType === 'touch' && !disc.contains(e.target as Node) && e.target !== toolkey) taps.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() }) }, true)
+  addEventListener('pointerdown', (e) => { dismissedAt = 0; if (open && e.pointerType === 'touch' && !wheel.querySelector('.pie')!.contains(e.target as Node) && !toolkey.contains(e.target as Node)) taps.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() }) }, true)
   addEventListener('pointerup', (e) => { const t = taps.get(e.pointerId); taps.delete(e.pointerId); if (open && t && performance.now() - t.t < 350 && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 12) { dismissedAt = performance.now(); choose(false) } }, true)
-  addEventListener('click', (e) => { if (performance.now() - dismissedAt < 350) { e.preventDefault(); e.stopImmediatePropagation() } }, true)
+  addEventListener('click', (e) => { if (performance.now() - dismissedAt < 350) { dismissedAt = 0; e.preventDefault(); e.stopImmediatePropagation() } }, true)
   addEventListener('pointercancel', (e) => taps.delete(e.pointerId), true)
-  // E let go: held and pointed, that is the choice; held a while and pointed at nothing, put away as it was; a tap leaves it open.
+  // Tab let go: before the pie came, a tap, which swaps back; after, what is pointed at is the choice, and nothing pointed
+  // at puts it away as it was.
+  let tabTimer = 0
   addEventListener('keyup', (e) => {
-    if (e.code !== 'KeyE' || !open || !byHold) return
+    if (e.code !== 'Tab') return
+    if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0; swap(); return }
+    if (!open || !byHold) return
     if (at >= 0) choose(false, true)
-    else if (performance.now() - openedAt > 280) choose(false)
-    else byHold = false
+    else choose(false)
   })
+  // (A window left never hears Tab come up: a pie it held open goes as it was.)
+  addEventListener('blur', () => { if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0 } if (open && byHold) choose(false) })
 
-  // Keys: E opens the wheel (wheel) or goes to the next tool (context, quiet); a vehicle or a thing beside takes E first (its mode is over this one).
+  // Keys: Tab opens the wheel when held, swaps back when tapped (wheel), or goes to the next tool (context, quiet).
   const tools = mode === 'wheel' ? null : root.querySelector<HTMLElement>('.tools')
   // (realm-ui lays the bank along the bottom on a desk; here it stands in a column at the right edge.)
   // (Set every frame it is not so, below: realm-ui lays the bank again when the pointer's kind changes.)
@@ -913,10 +1179,17 @@ export function playHud(o: {
   o.input.push({
     name: 'tools',
     key(code, e) {
-      if (code !== 'KeyE' || e.repeat || !o.engaged()) return false
-      if (mode === 'wheel') { byHold = true; choose(true) } else { next(e.shiftKey ? -1 : 1); flash() }
+      if (!o.engaged()) return false
+      if (code === TOOL_WHEEL) { if (mode === 'wheel') { byHold = false; choose(!open) } else { next(1); flash() } return true }
+      if (code !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return false
+      e.preventDefault()
+      if (e.repeat || tabTimer) return true
+      if (mode !== 'wheel') { next(e.shiftKey ? -1 : 1); flash(); return true }
+      // (Opened only once it is held: a tap must not stop the body, which the open pie does.)
+      tabTimer = setTimeout(() => { tabTimer = 0; if (o.engaged() && o.input.live('tools')) { byHold = true; choose(true) } }, TAB_HOLD_MS) as unknown as number
       return true
     },
+    cancel() { if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0 } },
     // On foot the mouse's wheel goes through the tools (flying, it is still the speed).
     wheel(dy) { if (mode === 'wheel' || !o.me.on) return false; next(dy > 0 ? 1 : -1); flash(); return true },
   })
@@ -932,7 +1205,7 @@ export function playHud(o: {
     if (e.code !== 'Enter') return
     e.preventDefault(); e.stopPropagation()
     if (e.repeat) return
-    byHold = false; byKeys = true; choose(true); point(current()); slots[at].focus()
+    byHold = false; byKeys = true; choose(true); point(entryOf(current())); slots[at]?.focus()
   })
   // By touch: down on the tool's key opens the wheel; a slide onto a wedge and let go picks it, a tap leaves it open for a tap on one.
   let slide: { id: number; x: number; y: number; far: boolean } | null = null
@@ -940,7 +1213,8 @@ export function playHud(o: {
     e.preventDefault()
     if (mode !== 'wheel') { next(1); flash(); return }
     if (open) { choose(false); return }
-    toolkey.setPointerCapture(e.pointerId); byHold = false; slide = { id: e.pointerId, x: e.clientX, y: e.clientY, far: false }; choose(true)
+    try { toolkey.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+    byHold = false; slide = { id: e.pointerId, x: e.clientX, y: e.clientY, far: false }; choose(true)
   })
   // (Over the disc only: the key is off to one side of it, and a twitch of the finger there is no direction.)
   toolkey.addEventListener('pointermove', (e) => {
@@ -966,7 +1240,7 @@ export function playHud(o: {
   if (!watchName()) { const wait = setInterval(() => { if (watchName()) clearInterval(wait) }, 500) }
 
   // ── quiet: the controls are put away while the picture holds the pointer, and by touch a moment after the last touch ──
-  // (Idle is no pointer down for three seconds: a thumb steering, or a finger on the hour's fader, is not idle however long it stays.)
+  // (Idle is no pointer down for five seconds: a thumb steering, or a finger on the hour's fader, is not idle however long it stays.)
   let touched = performance.now()
   const down = new Set<number>()
   addEventListener('pointerdown', (e) => { down.add(e.pointerId); touched = performance.now() }, true)
@@ -978,6 +1252,8 @@ export function playHud(o: {
   let looked = false, floatShown = false, askWasOpen = false, lastTouch = coarse.matches
   const did = { chute: 0, flew: false, landed: 0 }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
+  let aimMetAt = -Infinity
+  let cuePos: [number, number] | null = null
   const place = (el: HTMLElement, x: number, y: number) => { el.style.translate = `${Math.round(x)}px ${Math.round(y)}px` }
   o.watch((gap) => {
     flushKit()
@@ -997,15 +1273,28 @@ export function playHud(o: {
         else if (askWasOpen || lastTouch !== coarse.matches) o.ui.kit.refresh?.(askVoxel)
       }
       askWasOpen = askOpen
+      // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
+      // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
+      for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
       if (html.classList.contains('riding')) {
         const driving = html.classList.contains('driving')
-        for (const el of document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')) {
-          if (driving && coarse.matches) {
+        const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
+        // Pass 1: icon decoration (DOM writes only) before reading layout to avoid 12x style/layout thrashing on mount (#255).
+        if (driving && coarse.matches) {
+          for (const el of els) {
             const act = el.dataset.act ?? ''
             if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act)
           }
-          if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
         }
+        // Pass 2: budget kit.adopt() to 2 buttons per frame so mounting a vehicle on mobile never stalls the main thread.
+        const toAdopt: HTMLElement[] = []
+        for (const el of els) {
+          if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) {
+            toAdopt.push(el)
+            if (toAdopt.length >= 2) break
+          }
+        }
+        for (const el of toAdopt) o.ui.kit.adopt(el)
       } else {
         for (const el of document.querySelectorAll<HTMLElement>('[data-panel="summon"] .vx-button:not([data-vx-live])')) {
           if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
@@ -1029,14 +1318,22 @@ export function playHud(o: {
     const now = performance.now(), s = safe(), vw = innerWidth, vh = innerHeight, touch = coarse.matches
     b = body()
     const all = parts()
+    // The aim's dot is not laid over the body: where the eye comes in close behind it (a thumb on the body walks it
+    // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then. (The dot as
+    // drawn, index.html #aim: 5 px and its 1 px ring. Standing on a phone on its side the head is 4 px under it.)
+    // It comes back only once clear for 300 ms: walking, the head bobs across it (10 times a second, measured).
+    const dot: Box = { left: vw / 2 - 3.5, top: vh / 2 - 3.5, right: vw / 2 + 3.5, bottom: vh / 2 + 3.5 }
+    if (all.some((p) => meets(dot, p))) aimMetAt = now
+    html.classList.toggle('aim-body', now - aimMetAt < 300)
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
+    if (recent[0] !== t) { const k = recent.indexOf(t); if (k >= 0) recent.splice(k, 1); recent.unshift(t); recent.length = Math.min(recent.length, 16) }
     if (t !== shownTool) {
       shownTool = t
       const label = name(t), ic = toolSvg(label)
       held.querySelector('.ic')!.innerHTML = ic
       held.querySelector('.name')!.textContent = label
-      held.setAttribute('aria-label', `Tool: ${label}. Choose another (E)`)
+      held.setAttribute('aria-label', `Tool: ${label}. Choose another (hold Tab)`)
       toolkey.querySelector('.ic')!.innerHTML = ic
       toolkey.querySelector('.name')!.textContent = short(label)
       toolkey.setAttribute('aria-label', mode === 'wheel' ? `Tool: ${label}. Hold and slide to choose another` : `Tool: ${label}. Tap for the next`)
@@ -1053,29 +1350,36 @@ export function playHud(o: {
       if (useIc && !useIc.firstElementChild) useIc.innerHTML = toolSvg(name(t))
     }
     // What has been done, for the cues.
+    const inInterior = html.classList.contains('in-interior')
     if (o.me.canopy && !wasCanopy) did.chute++
     wasCanopy = o.me.canopy
     // (Riding takes the body off its feet and puts it down again: that is neither a flight nor a landing.)
-    if (o.vehicle?.()) wasOn = true
+    if (o.vehicle?.() || inInterior) wasOn = true
     else {
       if (!o.me.on && wasOn) { did.flew = true; flyingSince = now }
       if (o.me.on && !wasOn) did.landed++
       wasOn = o.me.on
     }
     // (Off one's feet for more than half a second is a fall; a hop on a roof is over before then.)
-    const off = o.me.on && o.me.aloft && !o.me.canopy
+    const off = !inInterior && o.me.on && o.me.aloft && !o.me.canopy
     if (!off) offSince = 0
     else if (!offSince) offSince = now
     const falling = off && now - offSince > 500
-    const cueChute = falling && did.chute < 3
+    const cueChute = !inInterior && falling && did.chute < 3
     // On mobile the Fly button is already visible in the thumb cluster: no redundant floating banner over the character.
     // On desktop show a brief, subtle [B] Fly cue for 12s of on-foot time on first arrival.
-    if (!o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
-    const cueFly = !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
-    const cueLand = !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
-    if (cueChute) say(chute, touch ? 'Chute' : 'Space', 'Parachute')
-    if (cueFly) say(fly, 'B', 'Fly')
-    if (cueLand) say(land, 'B', 'Walk')
+    if (!inInterior && !o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
+    const cueFly = !inInterior && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
+    const cueLand = !inInterior && !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
+    // (By touch the Chute key's picture, not its name: "[Chute] Parachute" said the same thing twice, #255.)
+    // (Each cue names the key of the device used last: a pad's own button, not a key it does not have. #382)
+    const pad = o.input.device === 'pad'
+    if (cueChute) say(chute, pad ? PAD.a : touch ? 'Chute' : 'Space', 'Parachute', touch && !pad ? CHUTE_SVG : undefined)
+    if (cueFly) say(fly, pad ? 'D-pad ↓' : 'B', 'Fly')
+    if (cueLand) say(land, pad ? 'D-pad ↓' : 'B', 'Walk')
+    const heldKey = pad ? PAD.lb : 'Tab'
+    const heldLbl = heldKbd.querySelector<HTMLElement>(':scope > .vx-label') ?? heldKbd
+    if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; held.title = pad ? 'LB · Choose tool   D-pad ← · Stop or start time' : 'Tab (hold) · Choose tool   Tab (tap) · Swap back   T · Rewind time'; if (o.ui.kit) o.ui.kit.refresh?.(held) }
     const drawer = touch && root.classList.contains('open'), free = !open && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
     html.classList.toggle('drawer', drawer)
     for (const [el, want] of [[chute, cueChute && free], [fly, cueFly && free], [land, cueLand && free]] as const) {
@@ -1088,6 +1392,7 @@ export function playHud(o: {
       }
     }
     // Beside the body, on the side with more room; with no body seen, in the middle a third of the way up.
+    const frameMs = Math.max(0, Math.min(gap, 100))
     if (cueChute || cueFly || cueLand) {
       const w = cues.offsetWidth, h = cues.offsetHeight
       const shown = [chute, fly, land].find((el) => el.classList.contains('on')) ?? fly, { lift, bleed } = solidOf(shown), up = lift + bleed, gap = 18
@@ -1098,16 +1403,58 @@ export function playHud(o: {
         if (right >= room || left >= room) {
           x = right >= room ? b.right + up + gap : b.left - bleed - gap - w
           y = Math.max(s.top + 72, Math.min(vh - s.bottom - h - 120, (b.top + b.bottom) / 2 - h))
-        } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88, b.top - h - bleed - 28) }
-      } else { x = (vw - w) / 2; y = vh * 0.62 }
+        } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88 + up, b.top - h - bleed - 56) }
+      } else { x = (vw - w) / 2; y = Math.max(s.top + 72, vh - s.bottom - h - 78) }
       x = Math.max(s.left + 12 + up, Math.min(vw - s.right - 12 - w - bleed, x))
-      // Clear of the keys, minimap and ask pill too: where the cue would meet one, it goes up above them.
-      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
-      for (const k of keys) if (x - up < k.right && x + w + bleed > k.left && y - up < k.bottom && y + h + bleed > k.top) y = Math.min(y, k.top - gap - h - bleed)
+      // Clear of the keys, minimap, street name, phone/radio triggers, ask pill, and center #aim reticle too (#304):
+      // keep a single crisp 14 px margin around #aim (avoiding double-padding) and hold clearance across transient
+      // `aim-body` reticle hides so the cue stays steady instead of dropping into center screen and hopping back.
+      const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"], [data-panel="radio-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
+      const aimEl = document.querySelector<HTMLElement>('#aim')
+      const aimVisible = Boolean(aimEl && (aimEl.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
+      const aimActive = Boolean(aimEl && (aimVisible || html.classList.contains('aim-body')))
+      const aimClear = 14
+      const aimBox: Box | null = aimActive && aimEl
+        ? (() => { const r = aimEl.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { left: r.left - aimClear, top: r.top - aimClear, right: r.right + aimClear, bottom: r.bottom + aimClear } : null })()
+        : null
+      const hitsBox = (cx: number, cy: number, box: Box) => cx - up < box.right && cx + w + bleed > box.left && cy - up < box.bottom && cy + h + bleed > box.top
+      const cardAt = (cx: number, cy: number): Box => ({ left: cx - up, top: cy - up, right: cx + w + bleed, bottom: cy + h + bleed })
+      const hitsBody = (cx: number, cy: number) => {
+        const c = cardAt(cx, cy)
+        return all.some((p) => meets(c, { left: p.left - 12, top: p.top - 12, right: p.right + 12, bottom: p.bottom + 12 }))
+      }
+      for (const k of keys) if (hitsBox(x, y, k)) y = Math.min(y, k.top - gap - h - bleed)
+      if (aimBox && hitsBox(x, y, aimBox)) {
+        const aboveY = Math.floor(aimBox.top - h - bleed - 1)
+        const belowY = Math.ceil(aimBox.bottom + up + 1)
+        const fitsY = (cy: number) => cy - up >= s.top + 20 && cy + h + bleed <= vh - s.bottom && !keys.some((k) => hitsBox(x, cy, k)) && !hitsBody(x, cy)
+        if (fitsY(aboveY)) y = aboveY
+        else if (fitsY(belowY)) y = belowY
+        else y = aboveY
+      }
       y = Math.max(s.top + 20 + up, y)
-      place(cues, x, y)
-      const card: Box = { left: x - up, top: y - up, right: x + w + bleed, bottom: y + h + bleed }
-      cues.style.visibility = all.some((p) => meets(card, { left: p.left - 12, top: p.top - 12, right: p.right + 12, bottom: p.bottom + 12 })) || card.top < s.top || card.bottom > vh - s.bottom || card.left < s.left || card.right > vw - s.right ? 'hidden' : ''
+      const isClearAt = (cx: number, cy: number) => {
+        const c = cardAt(cx, cy)
+        return !(aimBox && meets(c, aimBox)) && !keys.some((k) => hitsBox(cx, cy, k)) && !hitsBody(cx, cy) && c.top >= s.top && c.bottom <= vh - s.bottom && c.left >= s.left && c.right <= vw - s.right
+      }
+      let drawX = x, drawY = y
+      if (cuePos && !reducedMotion.matches) {
+        const k = 1 - Math.exp(-frameMs / 70)
+        const sx = cuePos[0] + (x - cuePos[0]) * k
+        const sy = cuePos[1] + (y - cuePos[1]) * k
+        if (Math.hypot(x - sx, y - sy) >= 0.5 && isClearAt(sx, sy)) {
+          drawX = sx
+          drawY = sy
+        }
+      }
+      place(cues, drawX, drawY)
+      const card = cardAt(drawX, drawY)
+      const hitsAim = Boolean(aimBox && meets(card, aimBox))
+      const hideCue = hitsAim || hitsBody(drawX, drawY) || card.top < s.top || card.bottom > vh - s.bottom || card.left < s.left || card.right > vw - s.right
+      cues.style.visibility = hideCue ? 'hidden' : ''
+      cuePos = hideCue ? null : [drawX, drawY]
+    } else {
+      cuePos = null
     }
     // The stick, where the thumb is; not drawn at all where that is over the body (the thumb is the mark then, and the body is seen).
     const th = o.input.thumb, r = 56
@@ -1142,15 +1489,7 @@ export function playHud(o: {
     panelWas = panelOpen
     // The head is not turned while a tool is chosen. With the picture holding the pointer, what the mouse moved is the
     // wheel's: a direction from the middle, kept within reach, shown by a dot (inside the ring nothing is marked).
-    if (open) {
-      const [r, u] = o.input.turn()
-      if (!touch && o.input.locked) {
-        aim = [aim[0] + r, aim[1] - u]
-        const far = Math.hypot(aim[0], aim[1])
-        if (far > REACH) aim = [(aim[0] * REACH) / far, (aim[1] * REACH) / far]
-        if (far > DEAD * 0.4) { pie.dot([(aim[0] / REACH) * 0.94, (aim[1] / REACH) * 0.94]); const i = pie.towards(aim[0], aim[1], DEAD); if (i !== at) point(i) }
-      }
-    }
+    if (open) { const [r, u] = o.input.turn(); aimBy(r, u) }
     // quiet: away while the picture holds the pointer (a desk) or a while after the last touch; a tool chosen shows its bank.
     if (mode !== 'context') {
       html.classList.toggle('away', touch ? idle(now) : o.input.locked)
@@ -1160,6 +1499,10 @@ export function playHud(o: {
     html.classList.toggle('arrived', now - arrived < 4500)
     // Under the canopy the middle of the picture is the cloth: the aim's dot is put away until the feet are down.
     html.classList.toggle('hung', o.me.canopy)
+    const frozen = (globalThis as { engine?: { rewind?: { state?: string } } }).engine?.rewind?.state === 'frozen'
+    if (timeStopPill.hidden === frozen) timeStopPill.hidden = !frozen
+    const stopText = o.input.device === 'pad' ? 'TIME STOPPED · D-pad ← to resume' : touch ? 'TIME STOPPED · Tap to resume' : 'TIME STOPPED · T to resume'
+    if (frozen && timeStopPill.textContent !== stopText) timeStopPill.textContent = stopText
   })
   return { mode, body, parts, get choosing() { return open }, choose: (on) => { byHold = false; choose(on) } }
 }

@@ -43,26 +43,54 @@ export function holding({ folk, kind, hear, seen, want }) {
     for (const [x, y, z, k] of [...cells.values()].sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0] - b[0])) out.push(x, x + 1, y, z, k)
     return out
   }
-  /** Where a thing's cells go when it is put down at a place: moved so the middle of its foot is there, standing on the highest thing under it, into air only. */
+  /** Where a thing's cells go when it is put down at a place: moved so the middle of its foot is there, standing whole on the lowest clear fit, into air only (refused if any cell would be cut). */
   const placed = (rows, at, g = 1) => {
     // Moved by whole cells of the world, so a thing of finer cells keeps where it lies in them.
     const b = boxOf(rows), dx = Math.round(at[0] - (b[0] + b[3]) / 2 / g) * g, dz = Math.round(at[2] - (b[2] + b[5]) / 2 / g) * g
     const lo = coarse([b[0] + dx, b[1], b[2] + dz, b[3] + dx, b[4], b[5] + dz], g)
-    let top = -Infinity
-    for (let x = lo[0]; x < lo[3]; x += g === 1 ? 2 : 1) for (let z = lo[2]; z < lo[5]; z += g === 1 ? 2 : 1) { let y = Math.round(at[1]) + 12; for (let k = 0; k < 60 && !kind(x, y - 1, z); k++) y--; top = Math.max(top, y) }
-    const dy = top * g - b[1], out = []
-    for (let i = 0; i < rows.length; i += 5) {
-      // A row is cut where something already is: nothing of the world is written over.
-      let from = null
-      for (let x = rows[i] + dx; x <= rows[i + 1] + dx; x++) {
-        const free = x < rows[i + 1] + dx && !kind(Math.floor(x / g), Math.floor((rows[i + 2] + dy) / g), Math.floor((rows[i + 3] + dz) / g))
-        if (free && from === null) from = x
-        if (!free && from !== null) { out.push(from, x, rows[i + 2] + dy, rows[i + 3] + dz, rows[i + 4]); from = null }
+    const tall = Math.max(1, lo[4] - lo[1]), riseCap = Math.max(12, tall)
+    let floor = -Infinity
+    for (let x = lo[0]; x < lo[3]; x++) for (let z = lo[2]; z < lo[5]; z++) {
+      let y = Math.round(at[1])
+      if (kind(x, y, z)) {
+        for (let k = 0; k < riseCap && kind(x, y, z); k++) y++
+      } else {
+        for (let k = 0; k < 60 && !kind(x, y - 1, z); k++) y--
       }
-      // Cut into more rows than a thing may be (stood in a comb of other things): there is no room for it there.
-      if (out.length / 5 > 120_000) return []
+      if (y > floor) floor = y
     }
+    if (!Number.isFinite(floor)) floor = Math.round(at[1])
+    const fits = (baseY) => {
+      const dy = baseY * g - b[1]
+      for (let i = 0; i < rows.length; i += 5) {
+        const cy = Math.floor((rows[i + 2] + dy) / g), cz = Math.floor((rows[i + 3] + dz) / g)
+        const cx0 = Math.floor((rows[i] + dx) / g), cx1 = Math.floor((rows[i + 1] + dx - 1) / g)
+        for (let cx = cx0; cx <= cx1; cx++) if (kind(cx, cy, cz)) return false
+      }
+      return true
+    }
+    // Require the whole thing to fit cleanly in air on the floor; never truncate cells or lift onto a ceiling.
+    if (!fits(floor)) return []
+    const dy = floor * g - b[1], out = []
+    for (let i = 0; i < rows.length; i += 5) out.push(rows[i] + dx, rows[i + 1] + dx, rows[i + 2] + dy, rows[i + 3] + dz, rows[i + 4])
     return out
+  }
+  /** Like `placed`, but when `at` overlaps a wall (e.g. a holder leaving or settling on restart), searches nearby rings and finally the thing's original pickup spot for the nearest clear fit. */
+  const placedNear = (rows, at, g = 1) => {
+    const first = placed(rows, at, g)
+    if (first.length) return { rows: first, at }
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+    for (const r of [2, 4, 8, 12, 16, 24, 32, 48]) {
+      for (const [ox, oz] of dirs) {
+        const cand = [at[0] + ox * r, at[1], at[2] + oz * r]
+        const fit = placed(rows, cand, g)
+        if (fit.length) return { rows: fit, at: cand }
+      }
+    }
+    const b = coarse(boxOf(rows), g)
+    const orig = [(b[0] + b[3]) / 2, b[1], (b[2] + b[5]) / 2]
+    const fitOrig = placed(rows, orig, g)
+    return fitOrig.length ? { rows: fitOrig, at: orig } : null
   }
   const over = (b) => [(b[0] + b[3]) >> 1, b[4] + 2, (b[2] + b[5]) >> 1]
   const self = {
@@ -94,7 +122,17 @@ export function holding({ folk, kind, hear, seen, want }) {
     put(ask) {
       const h = held.get(ask.by), p = folk.get(ask.by)
       if (!h) return 'that hand is empty'
-      const g = h.grain ?? 1, at = ask.at ?? p?.at ?? over(coarse(boxOf(h.rows), g)), rows = placed(h.rows, at, g)
+      const g = h.grain ?? 1, near = ask.near === true
+      delete ask.near
+      let at = ask.at ?? p?.at ?? over(coarse(boxOf(h.rows), g))
+      let rows
+      if (near) {
+        const found = placedNear(h.rows, at, g)
+        rows = found?.rows ?? []
+        if (found) at = found.at
+      } else {
+        rows = placed(h.rows, at, g)
+      }
       if (!rows.length) return 'there is no room for it there'
       held.delete(ask.by)
       const box = coarse(boxOf(rows), g)
@@ -103,12 +141,25 @@ export function holding({ folk, kind, hear, seen, want }) {
       hear('put', { by: ask.by, name: p?.name ?? ask.by, thing: h.thing, called: h.name, at: ask.thing.at })
       return ''
     },
-    /** A world started again finds a thing still marked as held, with nobody to hold it: it is put down where it was taken from. Returns the ask, made whole. */
+    /** A world started again finds a thing still marked as held, with nobody to hold it: it is put down where it was taken from (or nearest clear fit). Returns the ask, made whole. */
     settle(id, rows, at, grain) {
-      const g = grain === 4 || grain === 8 ? grain : 1, placedRows = placed(rows, at ?? over(coarse(boxOf(rows), g)), g)
-      if (!placedRows.length) return null
-      const box = coarse(boxOf(placedRows), g)
-      return { by: 'the world', put: id, at: (at ?? over(box)).map(Math.round), edit: rowsEdit(placedRows, g), box, release: over(box), thing: { id, held: null, at: [(box[0] + box[3]) >> 1, box[1], (box[2] + box[5]) >> 1] } }
+      const g = grain === 4 || grain === 8 ? grain : 1
+      const found = placedNear(rows, at ?? over(coarse(boxOf(rows), g)), g)
+      if (!found) return null
+      const box = coarse(boxOf(found.rows), g)
+      return { by: 'the world', put: id, at: found.at.map(Math.round), edit: rowsEdit(found.rows, g), box, release: over(box), thing: { id, held: null, at: [(box[0] + box[3]) >> 1, box[1], (box[2] + box[5]) >> 1] } }
+    },
+    /** Drops a held thing without placing it (only when a departing holder has no free room anywhere to put it down). Returns { thing, name } or null. */
+    drop(by) {
+      const h = held.get(by)
+      if (!h) return null
+      held.delete(by)
+      return { thing: h.thing, name: h.name }
+    },
+    /** What someone holds, read without emptying their hand: for checking whether a throw can spawn before letting go. */
+    peek(by) {
+      const h = held.get(by)
+      return h ? { thing: h.thing, called: h.name, rows: coarseRows(h.rows, h.grain ?? 1) } : null
     },
     /** What someone holds leaves their hand to be thrown: the hand is empty, and its cells (as rows, where they last stood) are the thrower's to make a body of. Or nothing. */
     letGo(by) {
@@ -119,8 +170,8 @@ export function holding({ folk, kind, hear, seen, want }) {
       hear('thrown', { by, name: p?.name ?? by, thing: h.thing, called: h.name, at: (p?.at ?? [0, 0, 0]).map(Math.round) })
       return { thing: h.thing, called: h.name, rows: coarseRows(h.rows, h.grain ?? 1) }
     },
-    /** Someone is gone: what they held is to be put down where they stood. Returns the ask for it, or nothing. */
-    left: (p) => (held.has(p.by) ? { by: p.by, put: held.get(p.by).thing, at: p.at.map(Math.round) } : null),
+    /** Someone is gone: what they held is to be put down where they stood (or nearest clear room). Returns the ask for it, or nothing. */
+    left: (p) => (held.has(p.by) ? { by: p.by, put: held.get(p.by).thing, at: p.at.map(Math.round), near: true } : null),
     /** `world.give(person, {thing})`: a rule puts a made thing in someone's hand. The server has its cells, so it is asked. */
     give(rule, w, _now, wrong) {
       if (typeof w.id !== 'string' || !folk.has(w.id) || folk.get(w.id).rule) return wrong('who a thing is given to is an id of world.people: someone at a page or in a seat')

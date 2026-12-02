@@ -38,6 +38,14 @@ $PY engine/bay/evidence_check.py engine/bay/evidence-reviewed-sf.json --tiles BE
 
 Use corresponding sets of tiles covering all supplied footprints. The check reports missing and unexpected row edits and compares every other byte, including fixtures and paint.
 
+Before the panel, build the candidate and check that its carriageway lies only on OSM's drivable roads (#364):
+
+```sh
+node engine/sf/build.mjs --from ROOT --fast --out DIR    # stages ROOT's candidate into DIR and points DIR at it
+node engine/sf/check-carriageway.mjs --dist DIR
+node engine/sf/check-steps.mjs --dist DIR
+```
+
 ## 2. Promote after the panel
 
 New tiles need the visual panel. Score each of the 16 places in `engine/bay/neighbourhoods.json` at street level and at 100 m, then run the same command with the receipt:

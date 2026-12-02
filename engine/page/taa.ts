@@ -600,30 +600,36 @@ export async function createTaa(
 
   let histTex: [GPUTexture, GPUTexture] = [makeTarget('taa-hist-0', capW, capH), makeTarget('taa-hist-1', capW, capH)]
   let histView: [GPUTextureView, GPUTextureView] = [histTex[0].createView(), histTex[1].createView()]
-  let sharpTex = makeTarget('taa-sharp', capW, capH)
-  let sharpView = sharpTex.createView()
+  // Lazy-allocate `taa-sharp` only when RCAS sharpening is actually used (saves 10+ MB on phones with sharpness = 0, #255).
+  let sharpTex: GPUTexture | null = null
+  let sharpView: GPUTextureView | null = null
+  let sharpBinds: [GPUBindGroup, GPUBindGroup] | null = null
 
-  const buildSharpenBinds = (): [GPUBindGroup, GPUBindGroup] => [
-    device.createBindGroup({
-      label: 'taa-sharpen-0',
-      layout: sharpenBindLayout,
-      entries: [
-        { binding: 0, resource: histView[0] },
-        { binding: 1, resource: sharpView },
-        { binding: 2, resource: { buffer: uniformBuffer } },
-      ],
-    }),
-    device.createBindGroup({
-      label: 'taa-sharpen-1',
-      layout: sharpenBindLayout,
-      entries: [
-        { binding: 0, resource: histView[1] },
-        { binding: 1, resource: sharpView },
-        { binding: 2, resource: { buffer: uniformBuffer } },
-      ],
-    }),
-  ]
-  let sharpBinds: [GPUBindGroup, GPUBindGroup] = buildSharpenBinds()
+  const ensureSharp = () => {
+    if (sharpTex && sharpView && sharpBinds) return
+    sharpTex = makeTarget('taa-sharp', capW, capH)
+    sharpView = sharpTex.createView()
+    sharpBinds = [
+      device.createBindGroup({
+        label: 'taa-sharpen-0',
+        layout: sharpenBindLayout,
+        entries: [
+          { binding: 0, resource: histView[0] },
+          { binding: 1, resource: sharpView },
+          { binding: 2, resource: { buffer: uniformBuffer } },
+        ],
+      }),
+      device.createBindGroup({
+        label: 'taa-sharpen-1',
+        layout: sharpenBindLayout,
+        entries: [
+          { binding: 0, resource: histView[1] },
+          { binding: 1, resource: sharpView },
+          { binding: 2, resource: { buffer: uniformBuffer } },
+        ],
+      }),
+    ]
+  }
 
   // Cached resolve bind groups for ping=0 and ping=1 so steady-state frames allocate zero bind groups.
   let cachedColor: GPUTextureView | null = null
@@ -640,7 +646,7 @@ export async function createTaa(
   let lastOutH = 0
   let lastRenderW = 0
   let lastRenderH = 0
-  let lastTexture: GPUTexture = sharpTex
+  let lastTexture: GPUTexture = histTex[0]
   let destroyed = false
 
   const ensureCapacity = (outW: number, outH: number) => {
@@ -649,12 +655,12 @@ export async function createTaa(
     capH = Math.max(capH, outH)
     histTex[0].destroy()
     histTex[1].destroy()
-    sharpTex.destroy()
+    sharpTex?.destroy()
+    sharpTex = null
+    sharpView = null
+    sharpBinds = null
     histTex = [makeTarget('taa-hist-0', capW, capH), makeTarget('taa-hist-1', capW, capH)]
     histView = [histTex[0].createView(), histTex[1].createView()]
-    sharpTex = makeTarget('taa-sharp', capW, capH)
-    sharpView = sharpTex.createView()
-    sharpBinds = buildSharpenBinds()
     resolveBinds = null
     cachedColor = null
     cachedDepth = null
@@ -779,6 +785,7 @@ export async function createTaa(
         return histView[writeIdx]
       }
 
+      ensureSharp()
       const sharpPass = encoder.beginComputePass(
         timing
           ? {
@@ -788,12 +795,12 @@ export async function createTaa(
           : SHARPEN_PASS_DESC,
       )
       sharpPass.setPipeline(sharpenPipeline)
-      sharpPass.setBindGroup(0, sharpBinds[writeIdx])
+      sharpPass.setBindGroup(0, sharpBinds![writeIdx])
       sharpPass.dispatchWorkgroups(groupsX, groupsY)
       sharpPass.end()
 
-      lastTexture = sharpTex
-      return sharpView
+      lastTexture = sharpTex!
+      return sharpView!
     },
     reset() {
       historyValid = false
@@ -814,7 +821,10 @@ export async function createTaa(
       destroyed = true
       histTex[0].destroy()
       histTex[1].destroy()
-      sharpTex.destroy()
+      sharpTex?.destroy()
+      sharpTex = null
+      sharpView = null
+      sharpBinds = null
       uniformBuffer.destroy()
       resolveBinds = null
       cachedColor = null

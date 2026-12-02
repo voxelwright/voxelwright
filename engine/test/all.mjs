@@ -5,29 +5,57 @@
 // origin/main, uncommitted files too (test/changed.mjs says which and why; `--list` only says): for iterating. Run
 // everything once on the head you report.
 //
-//   node test/all.mjs [--only falls,blast] [--changed [--base <ref>] [--list]] [--jobs 2]
+//   node test/all.mjs [--only falls,blast] [--changed [--base <ref>] [--list]] [--no-draw] [--ci] [--jobs 2] [--timeout 600]
 import { spawn, spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, hasEveryTurn, here, serve, turn } from './kit.mjs'
+import { arg, CHROME, coreRerunPassed, coreTimingFailures, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, performanceCpuList, serve, turn } from './kit.mjs'
 import { pick } from './changed.mjs'
 
-const only = arg('only', '').split(',').filter(Boolean)
+const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
+const BOOL_FLAGS = new Set(['--changed', '--list', '--headed', '--no-draw', '--ci'])
+const USAGE = 'Usage: node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--no-draw] [--ci] [--list] [--jobs 2] [--cpu-jobs 4] [--timeout 600] [--headed]'
+for (let i = 2; i < process.argv.length; i++) {
+  const a = process.argv[i]
+  if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0) }
+  const eq = a.indexOf('=')
+  const flag = eq > 0 ? a.slice(0, eq) : a
+  if (BOOL_FLAGS.has(a)) continue
+  if (VALUE_FLAGS.has(flag)) {
+    if (eq < 0 && process.argv[i + 1] !== undefined && !process.argv[i + 1].startsWith('--')) i++
+    continue
+  }
+  console.error(`unknown option: ${a}\n${USAGE}`)
+  process.exit(2)
+}
+
 // Run under a process that holds every turn on the GPU (a wrapper's `quiet`), checks that draw go one at a time: two
 // side by side would each take the GPU for its own.
 const jobs = hasEveryTurn() ? 1 : Number(arg('jobs', '2'))
+const timeoutRaw = has('timeout') ? arg('timeout', null) : null
+const cliTimeoutSec = timeoutRaw === null ? null : Number(timeoutRaw)
+if (has('timeout') && (!Number.isInteger(cliTimeoutSec) || cliTimeoutSec < 1)) {
+  console.error('--timeout takes a whole number of seconds, 1 or more (e.g. --timeout 600)')
+  process.exit(2)
+}
+const DEFAULT_TIMEOUT_SEC = 600
 if (hasEveryTurn()) console.log('every turn on the GPU is held for this run: checks that draw go one at a time')
 const t0 = Date.now()
-/** [name, command, arguments, whether it draws]. */
+/** [name, command, arguments, whether it draws, cwd?, opts?]. */
 let checks = [
-  ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`],
-  ['types', 'npx', ['tsc', '--noEmit'], false],
+  ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`, { noCore: true, ciSkip: 'covered by CI engine-core job' }],
+  ['types', 'npx', ['tsc', '--noEmit'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
+  ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
+  ['almanac', 'node', ['--test', 'test/almanac.mjs'], false, here, { noCore: true }],
   ['whole', 'node', ['test/whole.mjs'], false],
+  ['cleave-clock', 'node', ['test/cleave-clock.mjs'], false],
+  ['crash-opening', 'node', ['test/crash-opening.mjs'], false],
+  ['rubble-ground', 'node', ['test/rubble-ground.mjs'], true],
   ['place', 'node', ['test/place.mjs'], false],
   ['placed', 'node', ['test/placed.mjs'], true],
   ['director', 'node', ['test/director.mjs'], false],
+  ['world-art', 'node', ['test/world-art.mjs'], false],
   ['city', 'node', ['test/city.mjs'], true],
   ['blast', 'node', ['test/blast.mjs'], true],
   ['shadows', 'node', ['test/shadows.mjs'], true],
@@ -38,19 +66,31 @@ let checks = [
   ['chain', 'node', ['test/chain.mjs'], true],
   ['wand', 'node', ['test/wand.mjs'], true],
   ['spells', 'node', ['test/spells.mjs'], true],
+  ['effects-clock', 'node', ['test/effects-clock.mjs'], true],
+  ['froxel-seam', 'node', ['test/froxel-seam.mjs'], true],
+  ['main-lighting', 'node', ['test/main-lighting.mjs'], true],
+  ['effects-reset-flash', 'node', ['test/effects-reset-flash.mjs'], true],
+  ['effects-compositing', 'node', ['test/effects-compositing.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
+  ['input-stack', 'node', ['test/input-stack.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['hud-ui', 'node', ['test/hud-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['radio-ui', 'node', ['test/radio-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['doorsmash-ui', 'node', ['test/doorsmash-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download; broken on main #431)' }],
   ['gamepad', 'node', ['test/gamepad.mjs'], false],
   ['drive-touch', 'node', ['test/drive-touch.mjs'], false],
+  ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['pwa', 'node', ['test/pwa.mjs'], false],
   ['drive-cam', 'node', ['test/drive-cam.mjs'], false],
+  ['riding', 'node', ['test/riding.mjs'], false],
   ['turns', 'node', ['test/turns.mjs'], false],
   ['hands', 'node', ['test/hands.mjs'], true],
   ['hold', 'node', ['test/hold.mjs'], true],
   ['back', 'node', ['test/back.mjs'], true],
   ['chase', 'node', ['test/chase.mjs'], false],
   ['conjure', 'node', ['test/conjure.mjs'], true],
-  ['judged', 'node', ['test/judged.mjs'], false],
+  ['judged', 'node', ['test/judged.mjs'], false, here, { ciSkip: 'needs uv and Python ears environment' }],
   ['sounded', 'node', ['test/sounded.mjs'], true],
+  ['drive-quiet', 'node', ['test/drive-quiet.mjs'], true],
   ['tuned', 'node', ['test/tuned.mjs'], true],
   ['inrealm', 'node', ['test/inrealm.mjs'], true],
   ['follows', 'node', ['test/follows.mjs'], true],
@@ -67,6 +107,7 @@ let checks = [
   ['landmark-audit', 'node', ['sf/landmark-audit.mjs'], false],
   ['shared', 'node', ['test/shared.mjs'], true],
   ['people', 'node', ['test/people.mjs'], true],
+  ['people-night', 'node', ['test/people-night.mjs'], true],
   ['living', 'node', ['test/living.mjs'], true],
   ['driven', 'node', ['test/driven.mjs'], true],
   ['fine-living', 'node', ['test/fine-living.mjs'], true],
@@ -92,22 +133,50 @@ let checks = [
   ['rules', 'node', ['test/rules.mjs'], true],
   ['realms', 'node', ['test/realms.mjs'], false],
   ['arrival', 'node', ['test/arrival.mjs'], false],
-  ['plugged', 'node', ['test/plugged.mjs'], false],
+  ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],
   ['swap', 'node', ['test/swap.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
   ['telemetry', 'node', ['test/telemetry.mjs'], true],
+  ['scan-filter', 'node', ['test/scan-filter.mjs'], false],
+  ['stuck-clock', 'node', ['test/stuck-clock.mjs'], false],
+  ['sleep-watch', 'node', ['test/sleep-watch.mjs'], false],
+  ['crash-blackbox', 'node', ['test/crash-blackbox.mjs'], true],
   ['studio', 'node', ['test/studio.mjs'], true],
   ['worker-resilience', 'node', ['test/worker-resilience.mjs'], false],
+  ['frame-worker-fixes', 'node', ['test/frame-worker-fixes.mjs'], false],
+  ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],
+  ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
+  ['phone-budget-node', 'node', ['test/phone-budget-node.mjs'], false],
+  ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],
   ['iphone-perf-fixes', 'node', ['test/iphone-perf-fixes.mjs'], false],
+  ['hitch-fixes-node', 'node', ['test/hitch-fixes-node.mjs'], false],
+  ['feedback-anomalies', 'node', ['test/feedback-anomalies.mjs'], false],
+  ['network-opt', 'node', ['test/network-opt.mjs'], false],
+  ['page-anomaly-clusters-node', 'node', ['test/page-anomaly-clusters.mjs', '--node-only'], false],
+  ['ragdoll-live', 'node', ['test/ragdoll-live.mjs'], false],
+  ['server-security', 'node', ['test/server-security.mjs'], false],
+  ['ai-statetree', 'node', ['test/ai-statetree.mjs'], false],
+  ['eqs-perception', 'node', ['test/eqs-perception.mjs'], false],
+  ['living-city-hybrid', 'node', ['test/living-city-hybrid.mjs'], false],
+  ['nav-rvo', 'node', ['test/nav-rvo.mjs'], false],
+  ['sf-residents', 'node', ['test/sf-residents.mjs'], false],
+  ['social-ui', 'node', ['test/social-ui.mjs'], false],
+  ['witness-dispatch', 'node', ['test/witness-dispatch.mjs'], false],
+  ['world-living-city', 'node', ['test/world-living-city.mjs'], false],
   ['cable-overlap', 'node', ['test/cable-overlap.mjs'], false],
+  ['banner-fleet', 'node', ['test/banner-fleet.mjs'], false],
+  ['neon', 'node', ['test/neon.mjs'], false],
   ['taken', 'node', ['test/taken.mjs'], true],
   ['moves', 'node', ['test/moves.mjs'], true],
   ['step', 'node', ['test/step.mjs'], true],
   ['about', 'node', ['test/about.mjs'], false],
-  ['apart', 'node', ['test/apart.mjs'], false],
+  ['host-env', 'node', ['test/host-env.mjs'], false],
+  ['blows-swap', 'node', ['test/blows-swap.mjs'], false],
+  ['host-timing', 'node', ['test/host-timing.mjs'], false],
+  ['apart', 'node', ['test/apart.mjs'], true],
   ['blocks', 'node', ['test/blocks.mjs'], true],
-  ['upright', 'node', ['test/upright.mjs'], false],
+  ['upright', 'node', ['test/upright.mjs'], true],
   ['able', 'node', ['test/able.mjs'], false],
   ['mind', 'node', ['test/mind.mjs'], true],
   ['portal', 'node', ['test/portal.mjs'], true],
@@ -121,20 +190,32 @@ let checks = [
   ['kept', 'node', ['test/kept.mjs'], true],
   ['kept-car', 'node', ['test/kept-car.mjs'], true],
   ['smooth-cars', 'node', ['test/smooth-cars.mjs', '--page'], true],
-  ['street', 'node', ['test/street.mjs'], true],
+  ['car-speckle', 'node', ['test/car-speckle.mjs'], true],
+  ['car-rear', 'node', ['test/car-rear.mjs'], true],
+  ['street', 'node', ['test/street.mjs'], true, here, { maxMs: 4500_000, timeoutSec: 4200 }],
   ['neighborhood', 'node', ['test/neighborhood.mjs'], false],
+  ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
+  ['driver-headroom', 'node', ['test/driver-headroom.mjs'], false],
+  ['coupe-liner', 'node', ['test/coupe-liner.mjs'], false],
+  ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],
+  ['crowd-wiring', 'node', ['test/crowd-wiring.mjs'], false],
+  ['ped-stuck-sunk', 'node', ['test/ped-stuck-sunk.mjs'], false],
+  ['traffic-ai', 'node', ['test/traffic-ai.mjs'], false],
+  ['traffic-dead-end', 'node', ['test/traffic-dead-end.mjs'], false],
   ['map-search', 'node', ['test/map-search.mjs'], false],
   ['made-cars', 'node', ['test/made-cars.mjs'], true],
   ['drawn', 'node', ['test/drawn.mjs'], true],
-  ['drivable', 'node', ['test/drivable.mjs'], false],
+  ['drivable', 'node', ['test/drivable.mjs'], false, here, { ciSkip: 'takes ~2 min wall time (108 s locally)' }],
   ['keys-stay', 'node', ['test/keys-stay.mjs'], true],
   ['words', 'node', ['test/words.mjs'], false],
   ['models', 'node', ['test/models.mjs'], false],
   ['client-security', 'node', ['test/client-security.mjs'], false],
   ['said', 'node', ['test/said.mjs'], true],
-  ['rulewrite', 'node', ['test/rulewrite.mjs'], false],
+  ['rulewrite', 'node', ['test/rulewrite.mjs'], false, here, { ciSkip: 'takes ~5 min wall time (multi-trial QuickJS worlds)' }],
   ['sound', 'node', ['test/sound.mjs'], false],
   ['sound-combat', 'node', ['test/sound-combat.mjs'], false],
+  ['ai-audio', 'node', ['test/ai-audio.mjs'], true],
+  ['audio-workbench', 'node', ['test/audio-workbench.mjs'], true],
   ['smoke-grid', 'node', ['test/smoke-grid.mjs'], false],
   ['volumetric-bitmasks', 'node', ['test/volumetric-bitmasks.mjs'], true],
   ['autotile', 'node', ['test/autotile.mjs'], true],
@@ -150,59 +231,183 @@ let checks = [
   ['flight', 'node', ['test/flight.mjs'], true],
   ['phone', 'node', ['test/flight.mjs', '--phone'], true],
   ['probe', 'node', ['test/probe.mjs', '--heat', '2'], true],
-].filter((c) => !only.length || only.includes(c[0]))
+  ['stunts-delivery-regressions', 'node', ['test/stunts-delivery-regressions.mjs'], false, here, { noCore: true }],
+  ['combat-spells-regressions', 'node', ['test/combat-spells-regressions.mjs'], false, here, { noCore: true }],
+  ['reset-weapons-regressions', 'node', ['test/reset-weapons-regressions.mjs'], true],
+  ['bay-wasm-camera', 'node', ['test/bay-wasm-camera.mjs'], false, here, { noCore: true }],
+  ['joints-fine-sectors', 'node', ['test/joints-fine-sectors.mjs'], false, here, { noCore: true }],
+  ['wand-look', 'node', ['test/wand-look.mjs'], false, here, { noCore: true }],
+  ['regrow-and-warm', 'node', ['test/regrow-and-warm.mjs'], false, here],
+  ['gi-stall', 'node', ['test/gi-stall.mjs'], true],
+  ['effects-steam-skid', 'node', ['test/effects-steam-skid.mjs'], false, here, { noCore: true }],
+  ['fog-water-rooms', 'node', ['test/fog-water-rooms.mjs'], true],
+  ['rooms-gi', 'node', ['test/rooms-gi.mjs'], true],
+]
+const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
+if (only) checks = checks.filter((c) => only.includes(c[0]))
+
+let elsewhere = []
 if (has('changed')) {
-  const { run, elsewhere } = pick(checks.map(([name, , args]) => [name, /^test\/([a-z0-9-]+)\.mjs$/.exec(args[0])?.[1] ?? name]), arg('base', 'origin/main'))
-  if (elsewhere.some((n) => /^sf(-|$)/.test(n))) console.log(`--changed: the SF realm's checks cover it too (npm run sf -- --changed)`)
-  checks = checks.filter((c) => run.includes(c[0]))
+  const scriptOf = ([name, , args]) => {
+    const found = args.find((a) => /^test\/([a-z0-9.-]+)\.mjs$/.test(a))
+    return [name, found ? /^test\/([a-z0-9.-]+)\.mjs$/.exec(found)[1] : name]
+  }
+  const picked = pick(checks.map(scriptOf), arg('base', 'origin/main'))
+  elsewhere = picked.elsewhere
+  if (elsewhere.some((n) => /^sf(-|$)/.test(n))) console.log(`--changed: the SF realm's checks cover it too (npm --prefix engine run sf -- --changed)`)
+  const standalone = elsewhere.filter((n) => !/^sf(-|$)/.test(n))
+  if (standalone.length) console.log(`--changed: standalone checks outside all.mjs also cover it: ${standalone.map((n) => `node engine/test/${n}.mjs`).join(', ')}`)
+  checks = checks.filter((c) => picked.run.includes(c[0]))
+}
+if (has('no-draw')) {
+  const excluded = checks.filter((c) => c[3]).map((c) => c[0])
+  if (only && excluded.length) {
+    console.error(`--only includes drawing check${excluded.length > 1 ? 's' : ''} excluded by --no-draw: ${excluded.join(', ')}`)
+    process.exit(2)
+  }
+  if (has('changed') && excluded.length) {
+    console.log(`--no-draw: skipped ${excluded.length} drawing check${excluded.length > 1 ? 's' : ''}: ${excluded.join(', ')}`)
+  }
+  checks = checks.filter((c) => !c[3])
+}
+if (has('ci')) {
+  const excluded = checks.filter((c) => c[5]?.ciSkip).map((c) => `${c[0]} (${c[5].ciSkip})`)
+  if (only && excluded.length) {
+    console.error(`--only includes check${excluded.length > 1 ? 's' : ''} skipped in --ci: ${excluded.join('; ')}`)
+    process.exit(2)
+  }
+  if (has('changed') && excluded.length) {
+    console.log(`--ci: skipped ${excluded.length} check${excluded.length > 1 ? 's' : ''}: ${excluded.join('; ')}`)
+  }
+  checks = checks.filter((c) => !c[5]?.ciSkip)
 }
 if (has('list')) { console.log(`${has('changed') ? '' : `all ${checks.length}: `}${checks.map((c) => c[0]).join(', ') || 'nothing'}`); process.exit(0) }
-if (!checks.length) { console.log('nothing to run'); process.exit(0) }
+if (!checks.length) {
+  console.error('FAILED: nothing to run (0 checks selected; a run that ran nothing is not a pass). Use --list to inspect --changed or run checks by name with --only.')
+  process.exit(1)
+}
 
-const built = spawnSync('npm', ['run', '-s', 'core'], { cwd: here, encoding: 'utf8' })
-if (built.status !== 0) { console.error(built.stdout + built.stderr); console.error('FAILED: the core did not build'); process.exit(1) }
-const server = await serve(), browser = await chromium.launchServer(CHROME)
-const env = { ...process.env, ENGINE_KIT: JSON.stringify({ url: server.url, ws: browser.wsEndpoint() }) }
+const nonDrawing = checks.filter((c) => !c[3]), drawing = checks.filter((c) => c[3])
+const needsCore = checks.some((c) => !c[5]?.noCore)
+if (needsCore) {
+  const built = spawnSync('npm', ['run', '-s', 'core'], { cwd: here, encoding: 'utf8' })
+  if (built.status !== 0) { console.error(built.stdout + built.stderr); console.error('FAILED: the core did not build'); process.exit(1) }
+}
+let server = null, browser = null
+if (drawing.length) {
+  server = await serve()
+  browser = await launchChromeServer(CHROME)
+}
+const env = browser ? { ...process.env, ENGINE_KIT: JSON.stringify({ url: server.url, ws: browser.wsEndpoint() }) } : process.env
 
-const run = async ([name, command, args, draws, cwd = here]) => {
+const activeChildren = new Set()
+const stopChildren = () => { for (const c of activeChildren) killProcessTree(c, 'SIGKILL') }
+process.on('exit', stopChildren)
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(sig, () => { console.error(`all.mjs: got ${sig}, stopping`); stopChildren(); process.exit(130) })
+}
+
+const run = async ([name, command, args, draws, cwd = here, opts = {}]) => {
   // What draws waits its turn on the GPU with every other thread's checks (kit.mjs `turn`), and is told it has one. A
   // wait that gives up (it names who held the turns) fails this check, and the run goes on to close what it started.
-  let back = () => {}
-  try { if (draws) back = await turn({ mine: false }) } catch (e) { console.log(`FAILED ${name.padEnd(8)} ${e.message}`); return false }
+  let back = () => {}, child = null, lostReason = null, timedOut = false
+  const limitSec = cliTimeoutSec ?? opts.timeoutSec ?? DEFAULT_TIMEOUT_SEC
+  const onLost = (reason) => {
+    lostReason = reason
+    console.log(`FAILED ${name.padEnd(8)} ${reason}`)
+    killProcessTree(child, 'SIGTERM')
+  }
+  const turnOpts = opts.maxMs ? { maxMs: opts.maxMs } : {}
+  try { if (draws) back = await turn({ mine: false, ...turnOpts, onLost }) } catch (e) { console.log(`FAILED ${name.padEnd(8)} ${e.message}`); return { ok: false, timedOut: false, out: '' } }
   return new Promise((resolve) => {
-  const began = Date.now(), child = spawn(command, args, { cwd, env: draws ? { ...env, ENGINE_TURN: '1' } : env, stdio: ['ignore', 'pipe', 'pipe'] })
-  let out = ''
-  child.stdout.on('data', (d) => { out += d })
-  child.stderr.on('data', (d) => { out += d })
-  child.on('exit', (code) => {
-    const ok = code === 0
-    console.log(`${ok ? 'ok    ' : 'FAILED'} ${name.padEnd(8)} ${((Date.now() - began) / 1000).toFixed(0)} s`)
-    if (!ok) {
-      console.log(out.split('\n').slice(-40).map((l) => `    ${l}`).join('\n'))
-      // All of what it said is kept: a check that fails beside the others and passes alone leaves nothing else to go on.
-      const kept = join(tmpdir(), `engine-check-${name}-${Date.now()}.log`)
-      writeFileSync(kept, out)
-      console.log(`    all of it: ${kept}`)
-    }
-    back()
-    resolve(ok)
-  })
+    const began = Date.now()
+    child = spawn(command, args, { cwd, env: draws ? { ...env, ...(back.env ?? { ENGINE_TURN: '1' }) } : env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    activeChildren.add(child)
+    let out = '', killTimer = null
+    const timer = setTimeout(() => {
+      timedOut = true
+      lostReason = `timed out after ${limitSec} s (adjust with --timeout <seconds>)`
+      killProcessTree(child, 'SIGTERM')
+      killTimer = setTimeout(() => killProcessTree(child, 'SIGKILL'), 5000)
+      killTimer.unref()
+    }, limitSec * 1000)
+    timer.unref()
+    child.stdout.on('data', (d) => { out += d })
+    child.stderr.on('data', (d) => { out += d })
+    child.on('exit', (code) => {
+      clearTimeout(timer)
+      if (killTimer) clearTimeout(killTimer)
+      activeChildren.delete(child)
+      killProcessTree(child, 'SIGKILL')
+      const ok = code === 0 && !lostReason && !timedOut
+      console.log(`${ok ? 'ok    ' : 'FAILED'} ${name.padEnd(8)} ${((Date.now() - began) / 1000).toFixed(0)} s${timedOut ? ` (timed out after ${limitSec} s)` : ''}`)
+      if (!ok) {
+        if (lostReason) out += `\n${lostReason}\n`
+        console.log(out.split('\n').slice(-40).map((l) => `    ${l}`).join('\n'))
+        // All of what it said is kept: a check that fails beside the others and passes alone leaves nothing else to go on.
+        const kept = join(tmpdir(), `engine-check-${name}-${Date.now()}.log`)
+        writeFileSync(kept, out)
+        console.log(`    all of it: ${kept}`)
+      }
+      back()
+      resolve({ ok, timedOut, out })
+    })
   })
 }
-// What does not draw runs beside what does; what draws takes turns, a few at a time.
-const drawing = checks.filter((c) => c[3]), results = checks.filter((c) => !c[3]).map(run)
-let next = 0
+// What does not draw runs in a bounded CPU pool beside what draws (spawning 50+ checks at once starves CPU-timed
+// checks like music, traffic-ai and local servers); what draws takes GPU turns, a few at a time.
+const cpuJobs = Math.max(2, Math.min(4, Number(arg('cpu-jobs', '4'))))
+let nextCpu = 0, next = 0
+const cpuLane = async () => { const mine = []; while (nextCpu < nonDrawing.length) { const i = nextCpu++; mine.push([i, await run(nonDrawing[i])]) } return mine }
 const lane = async () => { const mine = []; while (next < drawing.length) { const i = next++; mine.push([i, await run(drawing[i])]) } return mine }
-const lanes = (await Promise.all(Array.from({ length: jobs }, lane))).flat().sort((a, b) => a[0] - b[0]).map((r) => r[1])
-// A check that draws and failed beside others is run once more with the GPU to itself: some of them time things.
-for (const [i, ok] of lanes.entries()) {
-  if (ok) continue
-  console.log(`again, alone: ${drawing[i][0]}`)
-  lanes[i] = await run(drawing[i])
+const [nonDrawResults, lanes] = await Promise.all([
+  Promise.all(Array.from({ length: Math.min(cpuJobs, nonDrawing.length) }, cpuLane)).then((r) => r.flat().sort((a, b) => a[0] - b[0]).map((x) => x[1])),
+  Promise.all(Array.from({ length: Math.min(jobs, drawing.length) }, lane)).then((r) => r.flat().sort((a, b) => a[0] - b[0]).map((x) => x[1])),
+])
+const flaked = []
+// When `core` fails solely on wall-clock timing assertions in `--lib`, rerun only those timing tests once alone with
+// `--test-threads=1` (and pinned to P-cores on Linux hybrid CPUs), then run the skipped `--test '*'` and `--doc`
+// targets so an integration-test or doc-test failure can never hide behind a `--lib` timing flake (#431, #374).
+const coreIdx = nonDrawing.findIndex((c) => c[0] === 'core')
+if (coreIdx >= 0 && !nonDrawResults[coreIdx].ok && !nonDrawResults[coreIdx].timedOut) {
+  const timingOnly = coreTimingFailures(nonDrawResults[coreIdx].out)
+  if (timingOnly) {
+    const coreCwd = nonDrawing[coreIdx][4] ?? here
+    const coreOpts = nonDrawing[coreIdx][5] ?? {}
+    const pcores = performanceCpuList()
+    const rerunCmd = pcores ? 'taskset' : 'cargo'
+    const rerunArgs = [
+      ...(pcores ? ['-c', pcores, 'cargo'] : []),
+      'test', '--release', '--lib', '--quiet', '--', '--test-threads=1', '--exact', ...timingOnly,
+    ]
+    console.log(`again, alone (timing, --test-threads=1${pcores ? `, P-cores ${pcores}` : ''}): core [${timingOnly.join(', ')}]`)
+    const timingRetry = await run(['core-timing', rerunCmd, rerunArgs, false, coreCwd, coreOpts])
+    if (timingRetry.ok && !coreRerunPassed(timingRetry.out, timingOnly.length)) {
+      console.log(`FAILED core-timing: rerun exited 0 without passing all ${timingOnly.length} failed timing test(s)`)
+    } else if (timingRetry.ok) {
+      const testsDir = join(coreCwd, 'tests')
+      const hasIntegration = existsSync(testsDir) && readdirSync(testsDir).some((f) => f.endsWith('.rs'))
+      const intRes = hasIntegration ? await run(['core-int', 'cargo', ['test', '--release', '--quiet', '--test', '*'], false, coreCwd, coreOpts]) : { ok: true, timedOut: false, out: '' }
+      const docRes = intRes.ok ? await run(['core-doc', 'cargo', ['test', '--release', '--quiet', '--doc'], false, coreCwd, coreOpts]) : { ok: false, timedOut: false, out: '' }
+      if (intRes.ok && docRes.ok) {
+        nonDrawResults[coreIdx] = { ok: true, timedOut: false, out: timingRetry.out }
+        flaked.push('core')
+      }
+    }
+  }
 }
-const all = [...(await Promise.all(results)), ...lanes]
-await browser.close()
-server.stop()
-const failed = all.filter((ok) => !ok).length
-console.log(`${failed ? `FAILED: ${failed} of ${all.length}` : `all ${all.length} ok`} in ${((Date.now() - t0) / 1000).toFixed(0)} s`)
+// A check that draws and failed beside others is run once more with the GPU to itself: some of them time things.
+for (const [i, res] of lanes.entries()) {
+  if (res.ok || res.timedOut) continue
+  console.log(`again, alone: ${drawing[i][0]}`)
+  const retry = await run(drawing[i])
+  lanes[i] = retry
+  if (retry.ok) flaked.push(drawing[i][0])
+}
+const all = [...nonDrawResults, ...lanes]
+if (browser) await browser.close()
+if (server) server.stop()
+const failed = all.filter((r) => !r.ok).length
+const flakeNote = flaked.length ? ` (${flaked.length} flaked beside others, passed alone: ${flaked.join(', ')})` : ''
+console.log(`${failed ? `FAILED: ${failed} of ${all.length}` : `all ${all.length} ok`}${flakeNote} in ${((Date.now() - t0) / 1000).toFixed(0)} s`)
 process.exit(failed ? 1 : 0)

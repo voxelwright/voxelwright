@@ -19,6 +19,7 @@ import { DEFORM_BYTES, DEFORM_STRUCT, DEFORM_WGSL, packDeformUniforms, type Defo
 import { createIndirectCuller, writeFrustumPlanesFromCamera, type GpuCamera, type IndirectCuller } from './gpu-particles.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, palette, type Marcher, type View } from './march.ts'
+import { DEVICE } from './bay.ts'
 import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import type { Born } from './told.ts'
 
@@ -67,7 +68,10 @@ ${LOCAL_LIGHTS_STRUCT}
 ${SUNLIT}
 ${LIGHT}
 ${localLightsEval()}
-// Procedural-town street lamps (city.rs 1280x800 block grid, within 3.5 km of HOME); in San Francisco real lamps arrive via localLights.
+// Procedural-town street lamps (city.rs 1280x800 block grid, within 3.5 km of HOME); in San Francisco real lamps arrive
+// via localLights. The world's rule for the same lamps (march-shade.ts): the pool squared, so it falls off between them,
+// and mostly on what faces up (#255: summed straight and on every side, it lit a car's flanks mid-block as bright as paint
+// by day, and the road beside it stayed dark).
 fn pieceTownLamps(at: vec3f, n: vec3f) -> f32 {
   let worldXZ = at.xz + vec2f(g.fog.w, g.fogTint.a);
   let out = (floor(worldXZ / vec2f(1280.0, 800.0)) + 0.5) * vec2f(1280.0, 800.0) - vec2f(700.0, 4070.0);
@@ -76,17 +80,17 @@ fn pieceTownLamps(at: vec3f, n: vec3f) -> f32 {
   var pool = 0.0;
   for (var k = 0; k < 9; k++) {
     let lamp = array<vec2f, 9>(vec2f(23.0, 9.0), vec2f(131.0, 23.0), vec2f(9.0, 117.0), vec2f(117.0, 131.0), vec2f(369.0, 35.0), vec2f(673.0, 105.0), vec2f(977.0, 35.0), vec2f(35.0, 361.0), vec2f(105.0, 581.0))[k];
-    var to = lamp - block;
-    to -= round(to / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
-    let line = vec3f(to.x, 60.0, to.y);
-    pool += (0.25 + 0.75 * max(dot(n, normalize(line)), 0.0)) / (1.0 + dot(to, to) / 6400.0);
+    var d = abs(block - lamp);
+    d = min(d, vec2f(1280.0, 800.0) - d);
+    pool += 1.0 / (1.0 + dot(d, d) / 6400.0);
   }
-  return min(pool, 1.3);
+  return min(pool * pool, 1.2) * (0.12 + 0.88 * max(n.y, 0.0));
 }
 ${GLASS}
 ${DEFORM_WGSL}
 struct Out {
-  @builtin(position) pos: vec4f,
+  // (Invariant: the glass's nearest-layer pass and the passes that draw it must reach the very same depth.)
+  @builtin(position) @invariant pos: vec4f,
   @location(0) at: vec3f,
   // The face's own square normal, in the piece's cells (n) and in the world (facing): what its cell is, which end of
   // a vehicle it is at, which side of a pane is seen, and how the sun's maps are read.
@@ -174,17 +178,11 @@ fn unfold(word: u32) -> vec3f {
 // face seen from behind its curve: the outside of a pillar or of the windscreen's stair seen through the glass from the
 // seat, which lit smooth mirrored the sky and glowed; or the very rim of a curve. Those are drawn as they always were.
 fn smoothSeen(in: Out, rd: vec3f) -> bool { return in.hasSmooth != 0u && dot(in.lit, -rd) > 0.0; }
-// The normal a smooth face is lit by: its smooth one, eased to its square one only at the very rim of a curve
-// (so shallow sloping or nearly flat hoods and roofs viewed at street-level grazing angles keep smooth normals
-// instead of alternating raw +Y tread and +X riser reflection bands).
+// The normal a smooth face is lit by: its smooth one, eased to its square one only as it turns all but edge-on to
+// the eye. Eased in from 17 degrees off grazing, as it once was, a stair's treads and risers were lit as themselves
+// wherever the surface was seen low: glass mirrored bands of sky across a fastback's rear window (#155), and a
+// roof seen from the chase camera was speckled dark red where each riser, tipped toward the eye, mirrored the street (#255).
 fn litBy(in: Out, rd: vec3f) -> vec3f {
-  let n = normalize(in.lit);
-  return normalize(mix(in.facing, n, smoothstep(0.0, 0.02, dot(n, -rd))));
-}
-// Smooth glass keeps its smooth normal much closer to grazing angles (#155): blending raw voxel stair normals
-// (in.facing, alternating +Y treads and -Z risers) back in at dot(n, -rd) < 0.3 created bright stair-step
-// reflection bands across sloped fastback rear windshields in the chase camera.
-fn litGlass(in: Out, rd: vec3f) -> vec3f {
   let n = normalize(in.lit);
   return normalize(mix(in.facing, n, smoothstep(0.0, 0.06, dot(n, -rd))));
 }
@@ -222,22 +220,20 @@ fn streetEnv(back: vec3f, open: f32, edge: f32) -> vec3f {
 // Soft horizon transition (matching fs_glint #155) so subtle 1-2 degree voxel-step normal ripples across fender
 // shoulders and doors flow cleanly instead of snapping sharply between bright sky and dark asphalt.
 fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.055); }
-// A smooth car's paint: the clear coat mirrors as Schlick says (with a gentle grazing ceiling on fine panels so
-// long shallow hood treads do not pulse bright/dark across step edges), the colour under it has a metal's sheen,
-// and the sun is a hard small spot in the coat.
+// A smooth car's paint: the clear coat mirrors as Schlick says, the colour under it has a metal's sheen, and the sun is
+// a hard small spot in the coat. At a glance the coat mirrors no more than about a third (#255): the chase camera sees the
+// roof nearly along it, where Schlick's whole mirror of a blue sky turned a red roof lilac; and what it mirrors there is
+// the sky's light more than its blue, so the paint under it keeps its own colour, as a red car's roof does in a photograph.
 fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32) -> vec3f {
-  let glance = min(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 0.84);
-  // (More of a mirror head on than Schlick gives a clear coat, and sooner toward a glance: against photographs the
-  // true four in a hundred read as chalk, a body with no sky on its bonnet and no street along its doors.)
-  let f = 0.08 + 0.88 * pow(glance, 4.0);
+  let f = 0.04 + 0.35 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 5.0);
   let back = reflect(rd, n);
+  let env = street(back, open);
+  let mirrored = mix(env, vec3f(dot(env, vec3f(0.2126, 0.7152, 0.0722))), 0.8);
   let toSun = max(dot(back, u.sun), 0.0);
   let sunScale = g.lightSun.rgb * mix(0.25, 1.25, g.day);
-  let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.22 * mix(vec3f(1.0), albedo, 0.55));
-  // (The spot no smaller than a hand at a few metres: a corner's normal is good to a degree or two, and a spot as
-  // small as the sun's own ran along a fender's crease in steps, a plate of white to each cell.)
-  let coat = sunScale * (pow(toSun, 56.0) * direct * 0.8);
-  return col * (1.0 - f) + street(back, open) * f * mix(0.7, 1.0, open) + sheen + coat;
+  let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.35 * mix(vec3f(1.0), albedo, 0.55));
+  let coat = sunScale * (pow(toSun, 150.0) * direct * 1.8);
+  return col * (1.0 - f) + mirrored * f * mix(0.7, 1.0, open) + sheen + coat;
 }
 // The colour of a smooth car's paint: as made, with a flake in it a fine cell across, not the town's blotches of wear.
 fn factoryPaint(kind: u32, fine: vec3f) -> vec3f {
@@ -298,7 +294,8 @@ fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
       if (amp <= 0.01) { return vec3f(0.0); }
       return vec3f(1.3, 0.10, 0.002) * amp;
     }
-    if (rev > 0.05 && across < 0.62) { return vec3f(0.95, 0.98, 1.0) * (rev * 7.6); }
+    // (Not the middle: a high brake lamp stays red.)
+    if (rev > 0.05 && across > 0.25 && across < 0.62) { return vec3f(0.95, 0.98, 1.0) * (rev * 7.6); }
     let tail = min(head, 1.0) * 2.5;
     let stop = brake * 10.5;
     let redPower = max(tail, stop);
@@ -493,7 +490,7 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   if (polished && !lining) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open), soft), coat); }
   // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
   if (glazed > 0.0) {
-    let pn = litGlass(in, rd);
+    let pn = litBy(in, rd);
     let glass = looks.material[11];
     let seenIn = albedo * 0.2 + shade(glass.colour, pn, rd, u.sun, direct, open, glass.rough, 0.0) * 0.1 + streetEnv(reflect(rd, pn), open, 0.045) * paneMirror(rd, pn, true);
     col = mix(col, seenIn, glazed);
@@ -519,11 +516,10 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
 // (fs_tint), then what the pane adds of itself goes on top (fs_glint). Both in the picture's own terms, after tone().
 // Glass is drawn unculled, and which of its faces is a pane is said here.
 // Of a thing of finer cells seen from outside it, the panes are its smooth faces, those that look out of it, from
-// whichever side they are seen (#257): the near window from before it and the far one from behind it, as light goes
-// through both. They are drawn where their moved corners put them, so that which way one looks is not its square
-// normal's to say: at a glance half the steps of a pane's stair look away by that, and the pane was slats, every other
-// step of it tinted. Its inner faces are a stair as it was cut, and are panes only from within it: from the seat the
-// glass is seen by them, and the smooth ones outside them are not drawn twice.
+// whichever side they are seen (#257): they are drawn where their moved corners put them, so that which way one looks
+// is not its square normal's to say (at a glance half the steps of a pane's stair look away by that, and the pane was
+// slats, every other step of it tinted). Its inner faces are a stair as it was cut, and are panes only from within it:
+// from the seat the glass is seen by them, and the smooth ones outside them are not drawn twice.
 // A piece of the world's glass, and a finer thing before its smooth faces are made, has one face a pane, the one that
 // looks at the eye.
 // Whether a smooth face lies folded over its skin: the way it lies (its winding, as drawn) the other way from the way
@@ -535,6 +531,16 @@ fn pane(in: Out) -> bool {
   if (u.cell >= 1.0) { return towards; }
   if (eyeInsidePiece()) { return in.hasSmooth == 0u && towards; }
   return in.hasSmooth != 0u || (towards && dot(in.n, in.at - vec3f(u.midX, u.midY, u.midZ)) > 0.0);
+}
+// Only the pane nearest the eye is drawn at a pixel (#255): its depth is laid first, and the tint and the glint are
+// drawn only where a face is at it. A curved pane of finer cells is a stair that is jagged across it too, and the
+// faces of every step, and of the far windows seen through the near one, each tinted the picture and each added its
+// mirror again: white dashes and the cabin's far glass glowing through a car's rear window. Only from outside the
+// piece: a pane's depth in front of the world tells the TAA (march patchVelocity) a moving thing is there, which keeps
+// no history, and from the seat the whole street through the windscreen shimmered.
+@fragment fn fs_near(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  if (!pane(in) || folded(in, front) || eyeInsidePiece()) { discard; }
+  return vec4f(0.0);
 }
 // How much a pane mirrors. In cells finer than the world's a sloping pane is a stair of small faces, half of them seen
 // nearly along: each mirrored the sky hard and a windscreen was bands of blue. There the look along a face counts for
@@ -656,6 +662,15 @@ fn paneCrack(in: Out) -> vec2f {
   }
   return vec2f(clamp(bestTotal, 0.0, 1.0), bestTilt);
 }
+// A vehicle's glass (one with lamps, street.ts and living.ts: lampAxis is its front, lit or not) is tinted, grey with
+// a little green (#255). Through a rear window from the chase camera a cabin is dark, as a photograph shows it: a grey
+// kind of glass was no tint at all, and the seats showed through it nearly as bright as in the open. From the seat the
+// eye looks through the windscreen, which lets most light through, as a real one must. A lantern's glass, a gem, a
+// house front's panes stay as they were.
+fn carGlass() -> vec3f {
+  if (u.lampAxis == 0.0 || u.cell >= 1.0) { return vec3f(1.0); }
+  return select(vec3f(0.34, 0.38, 0.37), vec3f(0.82, 0.86, 0.85), eyeInsidePiece());
+}
 @fragment fn fs_tint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let band = paneBand(in, dpdx(in.tex), dpdy(in.tex));
   if (!pane(in)) { discard; }
@@ -666,7 +681,7 @@ fn paneCrack(in: Out) -> vec2f {
   let rd = normalize(in.seen);
   // (A picture already toned: what lets a share through of the light lets about that share's root through of the picture.)
   let soft = smoothSeen(in, rd);
-  let n = select(in.facing, litGlass(in, rd), soft);
+  let n = select(in.facing, litBy(in, rd), soft);
   // A crack scatters light and lets less through; interior cabin glass keeps dark fracture contrast while staying drivable.
   let cracked = paneCrack(in).x;
   let block = select(0.74, 0.48, cracked > 0.0 && eyeInsidePiece());
@@ -684,7 +699,7 @@ fn paneCrack(in: Out) -> vec2f {
     let c = looks.palette[ci].rgb;
     dim = mix(0.05, 1.0, pow(clamp(pow(max(max(c.r, c.g), c.b), 1.0 / 2.2) / 0.86, 0.0, 1.0), 1.5));
   }
-  return vec4f(glassTint(in.kind, u.cell + 0.5) * 0.94 * (1.0 - mirrored) * through * dim * (1.0 - band), 1.0);
+  return vec4f(glassTint(in.kind, u.cell + 0.5) * min(vec3f(dim), carGlass()) * 0.94 * (1.0 - mirrored) * through * (1.0 - band), 1.0);
 }
 @fragment fn fs_glint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   if (!pane(in)) { discard; }
@@ -694,7 +709,7 @@ fn paneCrack(in: Out) -> vec2f {
   let rd = normalize(in.seen);
   let m = looks.material[11];
   let soft = smoothSeen(in, rd);
-  var n = select(in.facing, litGlass(in, rd), soft);
+  var n = select(in.facing, litBy(in, rd), soft);
   let crackInfo = paneCrack(in);
   let cracked = crackInfo.x;
   let tilt = crackInfo.y;
@@ -784,8 +799,10 @@ export interface Pieces {
   refit(piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>): void
   /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins; when `encoder` is supplied, also dispatches `createIndirectCuller` on the GPU. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Returns true when at least one piece will draw. */
   prepare(to: Target, view: View, sun: readonly [number, number, number], mirrors?: boolean, encoder?: GPUCommandEncoder, minYCells?: number): boolean
-  /** Records the prepared solid and glass faces into an active `(to.color, to.depth)` render pass. */
+  /** Records the prepared solid faces into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
+  /** Records the prepared glass into the same pass, after everything solid that may be seen through it (people, signs, crumbs): its nearest pane's depth is written. */
+  recordGlass(pass: GPURenderPassEncoder): void
   /** mirrors: false is the M key's mirrors off, under which glass is seen through, tinted, mirroring nothing. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, sun: readonly [number, number, number], timing?: GPURenderPassTimestampWrites, mirrors?: boolean, sharedPass?: GPURenderPassEncoder): void
   /** Uploads all active piece bounds and dispatches GPU compute 6-plane frustum culling via `createIndirectCuller` (returns staged instance count). */
@@ -1060,16 +1077,17 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const detailView = () => detailTexture.createView({ dimension: '2d-array' })
   const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shared] })
-  const drawn = (entryPoint: string, glass?: GPUBlendComponent) => device.createRenderPipelineAsync({
+  const drawn = (entryPoint: string, glass?: GPUBlendComponent, near = false) => device.createRenderPipelineAsync({
     label: `pieces ${entryPoint}`, layout,
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 24, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }, { shaderLocation: 1, offset: 4, format: 'uint32' }, { shaderLocation: 2, offset: 8, format: 'uint32x4' }] }] },
-    fragment: { module, entryPoint, targets: [{ format, ...(glass ? { blend: { color: glass, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } } : {}) }] },
-    primitive: { topology: 'triangle-strip', cullMode: glass ? 'none' : 'back' },
-    // The glass after everything solid, read against its depth and not written to it.
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: !glass, depthCompare: 'less' },
+    fragment: { module, entryPoint, targets: [{ format, ...(near ? { writeMask: 0 } : glass ? { blend: { color: glass, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } } : {}) }] },
+    primitive: { topology: 'triangle-strip', cullMode: glass || near ? 'none' : 'back' },
+    // The glass after everything solid: its nearest pane's depth laid (near), then tinted and lit at that depth only.
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: !glass || near, depthCompare: glass && !near ? 'less-equal' : 'less' },
   })
-  const [pipeline, tint, glint, culler] = await Promise.all([
+  const [pipeline, nearest, tint, glint, culler] = await Promise.all([
     drawn('fs'),
+    drawn('fs_near', undefined, true),
     drawn('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
     drawn('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
     typeof device.createComputePipelineAsync === 'function'
@@ -1128,9 +1146,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     deferDestroy(oldBuf)
   }
 
-  // Pooled vertex-buffer slabs for transient debris faces (24 bytes/face): avoids creating/destroying
+  // Pooled vertex-buffer slabs for transient small/medium debris faces (24 bytes/face): avoids creating/destroying
   // hundreds of GPUBuffers per blast and collapses per-piece `setVertexBuffer` state changes in `record()`.
-  const SLAB_FACES = 65_536
+  // Smaller slabs on phones + excluding large long-lived pieces (`> SLAB_MAX_PIECE`) prevent vehicles/billboards from pinning whole slabs (#255).
+  const SLAB_FACES = DEVICE === 'phone' ? 16_384 : 65_536
+  const SLAB_MAX_PIECE = 8_192
   interface FaceSlab { buffer: GPUBuffer; free: { at: number; size: number }[]; used: number; cap: number }
   const slabs: FaceSlab[] = []
   const allocSlab = (count: number): { slab: FaceSlab; first: number; size: number } | null => {
@@ -1187,7 +1207,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   /** A look's faces on the GPU: the solid ones first, then the glass, each with its corners' smooth words. */
   const upload = (born: Born, deform?: DeformState, openings: readonly CrashOpening[] = [], useSlab = false): Faces => {
     const { sorted, count, glass, hasLamp } = sortFaces(born, deform, openings)
-    if (useSlab && count > 0) {
+    if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
       const alloc = allocSlab(count)
       if (alloc) {
         device.queue.writeBuffer(alloc.slab.buffer, alloc.first * 24, sorted)
@@ -1338,6 +1358,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             last.slot = piece.slot
           }
           piece.slot = -1
+          piece.skin = undefined
+          piece.opening = undefined
+          piece.cracks = undefined
           if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
           if (--piece.held.users === 0) {
             release(piece.held)
@@ -1587,12 +1610,17 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           pass.draw(4, solid, 0, faces.first)
         }
       }
-      // The glass of those that have any: what is behind it tinted, then what it adds of itself. With mirrors off
-      // it is still seen through (#74): a pale face there was a car's every window opaque from its own seat.
+    },
+    recordGlass(pass) {
+      if (!visibleCount || !preparedPanes) return
+      // The glass of those that have any: its nearest pane's depth, what is behind it tinted, then what it adds of
+      // itself. With mirrors off it is still seen through (#74): a pale face there was a car's every window opaque
+      // from its own seat.
       if (preparedGlass) {
-        for (const panes of preparedMirrors ? [tint, glint] : [tint]) {
+        pass.setBindGroup(1, litFor(preparedPanes))
+        for (const panes of preparedMirrors ? [nearest, tint, glint] : [nearest, tint]) {
           pass.setPipeline(panes)
-          boundVbo = null
+          let boundVbo: GPUBuffer | null = null
           for (let i = 0; i < visibleCount; i++) {
             const faces = visibleFaces[i]
             if (!faces.glass) continue
@@ -1611,7 +1639,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const cullEncoder = !sharedPass && liveList.length >= CULLER_BATCH_THRESHOLD ? encoder : undefined
       const ready = self.prepare(to, view, sun, mirrors, cullEncoder)
       if (!ready && !(timing && liveList.length)) return
-      if (sharedPass && !timing) { if (ready) self.record(sharedPass); return }
+      if (sharedPass && !timing) { if (ready) { self.record(sharedPass); self.recordGlass(sharedPass) } return }
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
@@ -1619,7 +1647,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      if (ready) self.record(pass)
+      if (ready) { self.record(pass); self.recordGlass(pass) }
       pass.end()
     },
     emitLights(sink) {

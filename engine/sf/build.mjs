@@ -2,20 +2,26 @@
 // the realm's record (sf/realm.json) in the page, a pinned release of the city's tiles beside it (sf/release.md), and
 // its kept living things. Any host of plain files serves it: no page server, no world's process, no helper.
 //
-//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11]
+//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--fast [--reuse <an earlier build>]]
+//
+// `--fast` is for local QA and Studio sessions, never a release: the release's objects (tiles, far, names, graphs,
+// street life) are linked from the staged release rather than cloned (the city's 12k files and 6.6 GB), or with
+// `--reuse <dist>` from an earlier build of the same release (its manifest the same bytes), and nothing is
+// Brotli-compressed (a host sends the plain files). Only `packs/` is written, since it is the build's own. It needs
+// an `--out` of its own: never dist-sf, which deploy/assemble.mjs ships.
 //
 // By default the page takes the combined release the data lane staged (`450-city-paint/sf`: tiles, names, graphs,
 // street life, cars and the far model), copying its pointer and the one release it names; that release must be the one
 // pinned in sf/pilot/current.json. `--staged` takes another staged folder, so the page follows whichever release its
 // pointer names. `--from` (with `--far`) makes one with sf/release.py, the data lane's one owner of its layout, from
-// the verified output of bay/full_run.py. Every file a host sends is also written Brotli-compressed beside itself
+// the verified output of bay/full_run.py, and points this build at it even before a panel has promoted it. Every file a host sends is also written Brotli-compressed beside itself
 // (`<file>.br`), for a host to send with `Content-Encoding: br` (player/serve.mjs does, as R2 objects stored with that
 // encoding would). A host that does not send the plain file, which is the same release: nothing is lost but bytes.
 //
 // Modules are written as player/build.mjs writes them: Node's own stripper over each module the page reaches, with
 // `.ts` addresses written `.js`, nothing bundled. The tiles, the car and this folder never go in git.
 import { createRequire, stripTypeScriptTypes } from 'node:module'
-import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { availableParallelism, homedir } from 'node:os'
 import { Worker } from 'node:worker_threads'
@@ -44,6 +50,12 @@ const from = resolve(arg('from', PUBLICATION)), far = arg('far', null), staged =
 const SHELF = join(VILLAGE, 'kept-cars', 'shelf')
 const PYTHON = join(VILLAGE, 'bay', 'venv', 'bin', 'python')
 const quality = Number(arg('quality', '11'))
+const fast = process.argv.includes('--fast')
+const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
+if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
+// deploy/assemble.mjs ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
+if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
+if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
 const realm = JSON.parse(readFileSync(join(root, 'sf', 'realm.json'), 'utf8'))
 // Its billboards and banner (sf/boards.json, edited with sf/boards.mjs): in the page's own record, so nothing more is asked for.
 realm.signs = seated(JSON.parse(readFileSync(join(root, 'sf', 'boards.json'), 'utf8')))
@@ -165,6 +177,7 @@ if (esbuild) {
     'page/core.wasm': `./${coreAsset}`,
     'kit/voxelmorphism.css': `../kit/${sheetAsset}`,
     'page/sound/dsp.ts': `./${dspAsset}`,
+    'page/sound/ai/manifest.json': '../page/sound/ai/manifest.json',
     ...Object.fromEntries(Object.entries(entries).map(([key, src]) => [src, `__VW_ASSET_${key}__`])),
   }
   const rewritePlugin = {
@@ -176,7 +189,7 @@ if (esbuild) {
         const fromDir = dirname(a.path)
         const relSelf = relative(root, a.path).split(sep).join('/')
         // Rewrite explicit `new URL('<relative>', import.meta.url)` asset/worker/kit references.
-        text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css))(?=['"`$])/g, (match, lead, relPath) => {
+        text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css|json))(?=['"`$])/g, (match, lead, relPath) => {
           const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
           const mapped = tokenForPath[resolved]
           return mapped ? `${lead}${mapped}` : match
@@ -286,6 +299,12 @@ if (esbuild) {
 const page = readFileSync(join(root, 'page/index.html'), 'utf8')
 if (!page.includes('src="/page/main.ts"')) fail('page/index.html no longer loads /page/main.ts: change the build')
 
+// Copy pre-generated Google AI audio pack (page/sound/ai/) when present so static builds serve it at /page/sound/ai/.
+const aiSoundDir = join(root, 'page/sound/ai')
+if (existsSync(join(aiSoundDir, 'manifest.json'))) {
+  cpSync(aiSoundDir, join(out, 'page/sound/ai'), { recursive: true })
+}
+
 // ── The city: a release, written by its owner, or as a run staged it ──
 if (realm.release !== 'current.json') fail('sf/realm.json must name its release pointer: "release": "current.json"')
 const cloneFile = (from, to) => {
@@ -318,6 +337,19 @@ if (staged) {
     if (!existsSync(PYTHON)) fail(`${PYTHON} is missing: needed to export compact release ${named.release}`)
     const exported = spawnSync(PYTHON, [join(root, 'bay', 'compact_store.py'), relManifest, relDst], { encoding: 'utf8' })
     if (exported.status !== 0) fail(`bay/compact_store.py failed:\n${exported.stdout}${exported.stderr}`)
+  } else if (fast) {
+    // Linked, not cloned: each of the release's own folders and files, from an earlier build of the same release where
+    // one is named (its tiles have their .br beside them), else from the staged release. `packs/` is this build's.
+    const reusedRel = reuse ? join(reuse, 'sf', dirname(named.manifest)) : null
+    const same = reusedRel && existsSync(join(reusedRel, 'manifest.json')) && readFileSync(join(reusedRel, 'manifest.json')).equals(readFileSync(relManifest))
+    if (reuse && !same) console.log(`  --reuse ${reuse} is not a build of release ${named.release.slice(0, 12)}: linking the staged release`)
+    const linkFrom = same ? reusedRel : relSrc
+    mkdirSync(relDst, { recursive: true })
+    for (const entry of readdirSync(linkFrom)) {
+      if (entry.startsWith('.') || entry === 'packs' || entry === 'packs.br') continue
+      symlinkSync(join(linkFrom, entry), join(relDst, entry))
+    }
+    console.log(`  --fast: release ${named.release.slice(0, 12)} linked from ${linkFrom}`)
   } else {
     // Not what a run keeps beside it for itself (`.bay-store`, a link to its store of objects): only the release's files.
     cloneTree(relSrc, relDst)
@@ -326,6 +358,9 @@ if (staged) {
   if (!existsSync(PYTHON)) fail(`${PYTHON} is missing: the Bay's Python environment (bay/README.md)`)
   const made = spawnSync(PYTHON, [join(root, 'sf', 'release.py'), from, join(out, 'sf'), ...(far ? ['--far', far] : [])], { encoding: 'utf8' })
   if (made.status !== 0) fail(`sf/release.py failed:\n${made.stdout}${made.stderr}`)
+  // A candidate no panel has promoted has no pointer yet: this build's own copy points at it as staged.
+  const candidate = /^([0-9a-f]{64}) .*staged/m.exec(made.stdout)?.[1]
+  if (!existsSync(join(out, 'sf', 'current.json')) && candidate) writeFileSync(join(out, 'sf', 'current.json'), JSON.stringify({ version: 1, release: candidate, manifest: `releases/${candidate}/manifest.json` }, null, 2) + '\n')
 }
 const pointer = JSON.parse(readFileSync(join(out, 'sf', 'current.json'), 'utf8'))
 const pinned = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
@@ -473,7 +508,7 @@ put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${rea
 const MEMES = eggOverlay ? memes() : []
 const EGG_VIDEOS = eggOverlay ? [...landingVideos, 'matrix.m4a', ...MEMES.map((m) => `${m.id}.mp4`)] : []
 const lockers = JSON.parse(readFileSync(join(root, 'sf/lockers.json'), 'utf8'))
-put('sf/eggs/lockers.json', JSON.stringify(eggOverlay ? lockers : lockers.filter((l) => ['matrix', 'roll', 'lives'].includes(l.egg))))
+put('sf/eggs/lockers.json', JSON.stringify(eggOverlay ? lockers : lockers.filter((l) => ['matrix', 'roll', 'lives', 'pdoom'].includes(l.egg))))
 put('sf/eggs/memes.json', JSON.stringify(MEMES))
 for (const file of EGG_VIDEOS) copyFileSync(join(eggOverlay, file), join(out, 'sf/eggs', file))
 
@@ -521,6 +556,24 @@ put('sf/CREDITS.txt', [
   'Ground, buildings and trees in the baked squares: public domain (DataSF: PDDL). Planet tiles: ODbL 1.0, a derived database under the same licence; terrain: https://mapterhorn.com/attribution. Street colours from Mapillary: CC BY-SA 4.0. Neighborhood places & plazas: Overture Maps Foundation (CDLA-Permissive-2.0), OpenStreetMap contributors (ODbL 1.0), and DataSF Recreation & Parks (PDDL 1.0).',
   '',
 ].join('\n'))
+
+// ── --fast: no Brotli, and what was linked counted apart ──
+if (fast) {
+  let own = 0, ownBytes = 0, linked = 0
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const at = join(dir, e.name)
+      if (e.isSymbolicLink()) { linked++; continue }
+      if (e.isDirectory()) walk(at)
+      else { own++; ownBytes += lstatSync(at).size }
+    }
+  }
+  walk(out)
+  console.log(`${relative(process.cwd(), out)} (--fast, not for release): ${esbuild ? `${bundleCount} bundled chunks (from ${modules.size} modules)` : `${modules.size} modules`}, ${own} files written (${(ownBytes / 1048576).toFixed(1)} MB), ${linked} release folders linked, no Brotli`)
+  console.log(`  release ${pointer.release.slice(0, 12)}${pointer.release === pinned.release ? ' (the pin)' : ''}: ${tiles} tiles, ${sea} sea keys, ${Object.keys(manifest.names).length} names`)
+  console.log(`  open sf/index.html from any host of plain files (node player/serve.mjs --dir ${relative(root, out)})`)
+  process.exit(0)
+}
 
 // ── Brotli beside every file a host sends ──
 // Tiles are immutable by their hash, so each is compressed once on this machine and kept by it (quality 11 takes

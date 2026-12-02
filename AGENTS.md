@@ -34,6 +34,28 @@ sixteen unmerged PRs, and the home itself was never started. Avoid repeating tha
 - Write plainly. Say once what changed, how it was checked and what is still
   missing. Don't hedge every sentence.
 
+## Persevere or pivot
+
+From the owner on November 28, 2026. Two weeks of repair on the kept cars
+(#257, #261) moved them from 5.5 to 6.5 and from 6.5 to 7 out of 10 in
+independent looks beside photographs, before the work changed where their
+shape comes from (#262).
+
+- Build the thing, not a rough prototype. Building early shows what the engine
+  needs, and each piece is still the best work we can do, improved in place.
+- Doing a piece well is no reason to keep it. When an approach is not working,
+  start a fresh one, and do not cling to the old system or the old rules. A
+  rule in this file that is in the way gets changed in a pull request, like
+  any other. Privacy and authority stays the owner's to change.
+- Judge an approach by how fast it is improving, not by the work already in it.
+- Before starting, say what result counts as working and when it will be
+  checked. At that check, an agent that did not build the work looks at the
+  before and the after and says whether it is converging.
+- Raise the pivot yourself when the results stop improving. Do not wait for
+  the owner to see it.
+- Some of these calls will be wrong. When a pivot comes late, say in its issue
+  what would have shown it sooner.
+
 ## Delivery
 
 - Change docs in the same pull request as their source. The [documentation gate](guide/documentation.md) enforces this: the `docs-coverage` check fails a branch that changes a component's source without touching its pages, unless a `Docs-unchanged:` line in a commit message or the PR body says why.
@@ -41,19 +63,31 @@ sixteen unmerged PRs, and the home itself was never started. Avoid repeating tha
   `[#<issue>] <change>`.
 - The lead decides, builds or delegates, and merges to main. Builders write
   code in their own worktrees.
-- A change lands when the lead has run the changed flow and `npm run check`
-  for what it touches, and says which. A mocked provider proves orchestration
-  only, never a model integration. Say which one you ran.
+- A change lands when the lead has run the changed flow and the checks that
+  cover what it touches, naming both the command and the count:
+  - Engine changes: iterate with `npm --prefix engine run check -- --changed`,
+    then run `npm --prefix engine run check` (or the relevant named checks on
+    a GPU host) on the head you report; add `npm --prefix engine run sf` when
+    the SF realm is touched.
+  - Site, deploy, master: `npm --prefix site run check`,
+    `npm --prefix deploy test`, or `cargo test` in `master/`.
+  - Root docs/skills/hygiene gate: `npm run check -- --ci --webgl` from the
+    repository root (this covers docs, skills, hygiene, and the paused
+    `home/`/`host/` — it runs **no** engine code, so never cite it alone as
+    proof for an engine PR).
+  A mocked provider proves orchestration only, never a model integration. Say
+  which one you ran.
 - Reviews are a tool, not a gate. Run `.agents/skills/adversarial-review` when
   you expect it to find something: a change you cannot fully test, a format
   others will build on, or anything that handles real people's data.
-- GitHub's check workflows run on pull requests and pushes to main. Run
-  `npm run check -- --ci --webgl` on the Mac with the branch merged with main,
-  and put the result line in the PR.
+- GitHub's check workflows run on pull requests and pushes to main (`check.yml`:
+  root gate, `site` and `deploy` tests, `engine/core` `cargo test`, and
+  `engine` `tsc --noEmit`; no GPU drawing checks). Put the local check commands
+  and result lines (the active package's checks plus the root gate) in the PR.
 - Prefer shipping to main and fixing forward over long-lived branches. Keep
   main's checks green and a change easy to undo.
 - Tilt is optional. Use the shortest repeatable local proof.
-- For interactive local dev, run `npm run dev` (`engine/serve.mjs --studio` + Studio Bridge). Agents have the `voxelwright-game` MCP server enabled by default (`.mcp.json`, `.claude/settings.json`, `.agents/plugins/voxelwright-game/`, `.codex/config.toml`); load `.agents/skills/game-studio` and prefer `game_session_spawn`, `game_snapshot`, `game_frame`, `game_pick`, `game_camera`, `game_act`, `game_assert`, and `game_worktree_verify` over ad-hoc browser scripts.
+- For interactive local dev, run `npm run dev` (`engine/serve.mjs --studio` + Studio Bridge). Claude Code and Codex agents have the `voxelwright-game` MCP server enabled by default (`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`); `.agents/plugins/*/mcp_config.json` is what Antigravity's own app reads, not T3 Code's Antigravity ACP sessions. Under T3, Antigravity (Neon) reads `~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json` (per machine, outside the repository), configured with `node scripts/antigravity-mcp.mjs` on dedicated Voxelwright hosts (knz-omarchy, the ROG Ally) or `--guarded` on machines with other projects (the Mac); Neon reaches `voxelwright-game` and `voxelwright-audio` lazily through `call_mcp_tool`, and a session started before the file was written does not have them. Where `game_*` tools are available, load `.agents/skills/game-studio` and prefer `game_session_spawn`, `game_snapshot`, `game_frame`, `game_pick`, `game_camera`, `game_act`, `game_assert`, and `game_worktree_verify` over ad-hoc browser scripts.
 - Keep evidence short: the command, the result and the measurements that matter.
   Routine changes need no receipt archives.
 - Keep README commands current. Maintain the public guide in `guide/` alongside its source.
@@ -88,40 +122,30 @@ The owner had been first to spot six visible faults in 14 days.
 
 - Never work around a block on a tool, model or account. Ask the owner
   instead.
-- Choose each agent's model by how much the work matters, how ambiguous it is
-  and how hard it is (owner, November 20, 2026):
-  - Claude Opus 5.5 is the default for important work, where reliability,
-    comprehension and quality matter, especially when the task is ambiguous.
-  - GPT-6.2 Astra (or the latest Astra) at high or xhigh is a capable
-    alternative. It gets blocked more easily and needs a precise brief and
-    closer supervision.
-  - Claude Fable 5.2 at medium or high is for the most challenging, complex
-    work. Use higher effort only when earlier runs show it needs more thinking.
-    Fable has its own limit on top of the weekly one: never spend it on
-    mundane work, but do use it.
-  - For well-defined work that smaller models do well, the lead may choose
-    Sonnet, Haiku or GPT-6.2 Sol.
-  - Google's Gemini 4 Neon (November 2026) is on trial, not a default. Try it,
-    by the route in the next rule, on every kind of work,
-    3D, rendering and UI look work included, beside the model the lead would
-    otherwise pick: a trial that skips a kind of work tells us nothing about
-    it. The first hands-on reports put it behind Opus on look work, so
-    expect that and measure it. Vary the effort too. High is the starting
-    point, lower for routine units, and the highest setting only where
-    thoroughness is worth its long wait. Log each trial run in the dispatch
-    log with `"trial": true`, the kind of work, the effort and the time
-    taken, and record whether it finished in its time box, passed its checks
-    at hand-back, followed the brief, and what review found. After about ten
-    runs of a kind, keep it for that kind if it matched the usual model, and
-    drop it there if not.
+- Choose each agent's model by the kind of work, how ambiguous it is, and
+  the thinking level it needs (owner, November 20 & November 28, 2026):
+  - **Claude Opus 5.5** (`claudeAgent`, `claude-opus-5-5`, `effort` tuned to
+    the task) is a first-class default — especially strong on **3D modeling**
+    and visual look work, and reliable when requirements are ambiguous.
+  - **Google Gemini 4 Neon** (`antigravity`, `gemini-4-neon`, `thought_level`
+    tuned to the task) is a first-class default on par with Opus — often
+    stronger on **server, backend, systems logic, QA tooling, and bugfixing**.
+  - **Claude Fable 5.2** (`claudeAgent`, `claude-fable-5-2`, `effort` tuned
+    to the task) is for the most challenging, complex work. Fable has its own
+    limit on top of the weekly one: never spend it on mundane work, but do use
+    it where complexity calls for it.
+  - **Sonnet** and **ChatGPT/Codex (`gpt-6.2-astra`, `gpt-6.2-sol`)** may be
+    used **only** for targeted, very well-specified tasks with no room for
+    assumptions; still avoid ChatGPT/Codex unless genuinely needed or
+    Anthropic/Google capacity requires it.
 - Reach a model only by a route its vendor's terms allow. Delegate to Neon
   through T3 Code's Antigravity provider only (`antigravity`, model
   `gemini-4-neon`, option `thought_level`), and never run or wrap its
   command-line tool yourself.
-- Pace usage to each plan's limits. When one model family runs short, shift
-  work toward another. If no work remains, give Opus or Fable a deep
-  improvement task, such as finding implicit state machines or finding and
-  fixing deep debt.
+- Pace usage across Opus, Neon, and Fable to each plan's limits. When one
+  model family runs short, shift work toward the other active defaults. If no
+  work remains, give Opus, Neon, or Fable a deep improvement task, such as
+  finding implicit state machines or finding and fixing deep debt.
 - Start each unit of work in a fresh thread with a self-contained brief. Do not
   hand new work to a long, finished lane thread.
 - A lead coordinating other agents follows `.agents/skills/lead-orchestration`.

@@ -101,13 +101,25 @@ assert.equal(ingest(0, RAGDOLL_MODE.Locomotion), undefined)
 assert.equal(settled[0][0], npc)
 assert.equal(controller.detachedFor(npc), undefined)
 
+// Someone no longer drawn limp is forgotten: the mover lets their ragdoll go, and the next blow makes a new one.
+calls.length = 0
+assert.ok(await hit(BONE.Chest))
+assert.ok(ingest(0, RAGDOLL_MODE.FullRagdoll))
+controller.forget(npc)
+assert.equal(controller.poseFor(npc), undefined)
+assert.equal(ingest(0, RAGDOLL_MODE.FullRagdoll), undefined, 'the old ragdoll is no longer theirs')
+assert.ok(await hit(BONE.Chest))
+assert.deepEqual(calls.map(c => c[0]), ['spawn', 'hit', 'spawn', 'hit'])
+controller.forget(npc)
+cues.length = 3
+
 const pending = controller.onHitOrBlast(npc, feet, impulse, BONE.Chest, mover)
 controller.clear()
 assert.equal(await pending, false)
 assert.equal(await controller.onHitOrBlast(npc, feet, impulse, BONE.Chest, { ...mover, ragdollSpawn: () => 0 }), false)
 assert.equal(await controller.onHitOrBlast(npc, feet, impulse, BONE.Chest, { ...mover, ragdollHit: () => false }), false)
 assert.equal(cues.length, 3)
-console.log('PASS: 256 LIVE flag combinations, wheel instance counts, shared spawn, impact audio, 13 articulated bones, severed subtree, stump cap, recovery and reset')
+console.log('PASS: 256 LIVE flag combinations, wheel instance counts, shared spawn, impact audio, 13 articulated bones, severed subtree, stump cap, recovery, forgetting and reset')
 
 // Optional end-to-end solver check after npm --prefix engine run core.
 if (process.argv.includes('--wasm')) {

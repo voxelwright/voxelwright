@@ -132,9 +132,28 @@ fn finite3(v: [f32; 3]) -> bool {
     v.iter().all(|c| c.is_finite())
 }
 
-fn clamp_len(v: [f32; 3], most: f32) -> [f32; 3] {
-    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if l > most { [v[0] * most / l, v[1] * most / l, v[2] * most / l] } else { v }
+/// Computes `delta / dt` clamped to length `most` in `f64`, preventing `f32` overflow to `Inf` / `Inf/Inf = NaN`
+/// when `dt` is subnormal or tiny (`<= 1e-39`) or `delta` is large (#398).
+fn clamp_rate(delta: [f32; 3], dt: f32, most: f32) -> [f32; 3] {
+    if !finite3(delta) || !dt.is_finite() || dt <= 0.0 {
+        return [0.0; 3];
+    }
+    let dx = delta[0] as f64;
+    let dy = delta[1] as f64;
+    let dz = delta[2] as f64;
+    let len = (dx * dx + dy * dy + dz * dz).sqrt();
+    if len == 0.0 || !len.is_finite() {
+        return [0.0; 3];
+    }
+    let dt64 = dt as f64;
+    let most64 = most as f64;
+    let speed = len / dt64;
+    if speed > most64 || !speed.is_finite() {
+        let s = most64 / len;
+        [(dx * s) as f32, (dy * s) as f32, (dz * s) as f32]
+    } else {
+        [(dx / dt64) as f32, (dy / dt64) as f32, (dz / dt64) as f32]
+    }
 }
 
 /// Angular velocity turning `from` into `to` over `dt` (small-angle: `2 · vec(to · from⁻¹) / dt`).
@@ -150,7 +169,7 @@ fn spin_between(from: [f32; 4], to: [f32; 4], dt: f32) -> [f32; 3] {
     if d[3] < 0.0 {
         d = [-d[0], -d[1], -d[2], -d[3]];
     }
-    clamp_len([2.0 * d[0] / dt, 2.0 * d[1] / dt, 2.0 * d[2] / dt], MAX_HAND_SPIN)
+    clamp_rate([2.0 * d[0], 2.0 * d[1], 2.0 * d[2]], dt, MAX_HAND_SPIN)
 }
 
 fn push_f(out: &mut Vec<u32>, v: &[f32]) {
@@ -300,8 +319,9 @@ fn set_hand(a: &mut Arena, id: u32, pos: [f32; 3], rot: [f32; 4], dt: f32) -> bo
     let (vel, spin) = match a.hand_mut(id) {
         Some(h) if dt > 0.0 => {
             let dt = dt.min(MAX_STEP);
-            let vel = clamp_len(
-                [(pos[0] - h.pos[0]) / dt, (pos[1] - h.pos[1]) / dt, (pos[2] - h.pos[2]) / dt],
+            let vel = clamp_rate(
+                [pos[0] - h.pos[0], pos[1] - h.pos[1], pos[2] - h.pos[2]],
+                dt,
                 MAX_HAND_SPEED,
             );
             let spin = spin_between(h.rot, rot, dt);
@@ -407,9 +427,12 @@ pub extern "C" fn melee_ignite(id: u32, on: i32) -> f32 {
     })
 }
 
-/// Sets a plasma blade's colour (linear RGB). Returns 1 if the weapon is there.
+/// Sets a plasma blade's colour (linear RGB). Returns 1 if the weapon is there and all channels are finite.
 #[unsafe(no_mangle)]
 pub extern "C" fn melee_set_color(id: u32, r: f32, g: f32, b: f32) -> i32 {
+    if !finite3([r, g, b]) {
+        return 0;
+    }
     ARENA.with_borrow_mut(|a| match a.world.weapon_mut(id) {
         Some(w) => {
             w.plasma_color = [r.clamp(0.0, 64.0), g.clamp(0.0, 64.0), b.clamp(0.0, 64.0)];
@@ -753,5 +776,39 @@ mod tests {
         let p = pose(id);
         assert!(p.iter().all(|v| v.is_finite()));
         assert!(p[0] < 100.0, "one clamped step cannot cover 100 cells, x = {}", p[0]);
+    }
+
+    #[test]
+    fn nonfinite_color_is_refused_without_overwriting() {
+        melee_reset();
+        melee_set_ground(0, 0);
+        let id = melee_spawn(6, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+        assert_eq!(melee_set_color(id, 1.0, 2.0, 3.0), 1);
+        assert_eq!(melee_set_color(id, f32::NAN, 1.0, 1.0), 0);
+        assert_eq!(melee_set_color(id, 1.0, f32::INFINITY, 1.0), 0);
+        assert_eq!(melee_set_color(id, 1.0, 1.0, f32::NEG_INFINITY), 0);
+        let color = ARENA.with_borrow(|a| a.world.weapon(id).unwrap().plasma_color);
+        assert_eq!(color, [1.0, 2.0, 3.0], "non-finite colour must not overwrite valid plasma_color");
+    }
+
+    #[test]
+    fn subnormal_dt_never_produces_nan_velocity_or_spin() {
+        melee_reset();
+        melee_set_ground(0, 0);
+        let id = melee_spawn(6, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+        assert_eq!(melee_set_hand(id, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.016), 1);
+        let q1 = [0.0, 0.70710677, 0.0, 0.70710677];
+        assert_eq!(melee_set_hand(id, 10.0, 10.0, 0.0, q1[0], q1[1], q1[2], q1[3], 1e-39), 1);
+        let (vel, spin) = ARENA.with_borrow(|a| {
+            let t = a.world.weapon(id).unwrap().hand_target.as_ref().unwrap();
+            (t.target_vel, t.target_spin)
+        });
+        assert!(vel.iter().all(|v| v.is_finite()), "subnormal dt vel must be finite, got {vel:?}");
+        assert!(spin.iter().all(|v| v.is_finite()), "subnormal dt spin must be finite, got {spin:?}");
+        assert!((vel[0] - MAX_HAND_SPEED).abs() < 1e-3, "clamped vel along +X expected {MAX_HAND_SPEED}, got {vel:?}");
+        assert!(spin[1].abs() > MAX_HAND_SPIN - 1e-2, "clamped spin along Y expected ~{MAX_HAND_SPIN}, got {spin:?}");
+        melee_step(1.0 / 60.0);
+        let p = pose(id);
+        assert!(p.iter().all(|v| v.is_finite()), "weapon pose must remain finite, got {p:?}");
     }
 }

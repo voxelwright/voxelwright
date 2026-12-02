@@ -15,7 +15,7 @@ flowchart LR
   Bridge <-->|Game-Use WS| Headless["Headless WebGPU Chrome<br/>(game_session_spawn)"]
 ```
 
-- **Studio Bridge (`engine/studio/bridge.mjs`)**: loopback-only local daemon (`127.0.0.1:5764`) with per-launch `X-Studio-Secret` auth, foreign-origin rejection, CORP-safe T3 asset proxying (`/studio/api/t3/asset` for COEP pages), voice transcription, binary attachment upload, worktree WebAssembly hot-swap, and Streamable HTTP `/mcp`.
+- **Studio Bridge (`engine/studio/bridge.mjs`)**: loopback-only local daemon (`127.0.0.1:5764`) with per-launch `X-Studio-Secret` auth (plus bridge-lifetime worktree-scoped tokens for `/studio/api/worktree/core.wasm` so workers re-hired later in a session still load the hot-swapped build), foreign-origin rejection, CORP-safe T3 asset proxying (`/studio/api/t3/asset` for COEP pages), voice transcription, binary attachment upload, worktree WebAssembly hot-swap, regression check export preserving the bookmark's path/realm/bay, and Streamable HTTP `/mcp`.
 - **T3 Protocol Client (`engine/studio/t3-client.mjs`, `engine/studio/dpop.mjs`, `engine/page/studio/transport.ts`)**: speaks T3 Code's wire protocol natively — local server discovery (`~/.t3/userdata/server-runtime.json`), CLI pairing, RFC 9449 ES256 DPoP token exchange, `/api/auth/websocket-ticket/rpc`, and Effect RPC JSON over `/ws?orchestrationProtocol=2&frameParts=1` (including `\u001e` multi-part frame reassembly). Also supports direct browser-to-T3 mode over WebCrypto when no local bridge is running.
 - **Game-Use Control Plane (`engine/studio/game-hub.mjs`, `engine/studio/session-control.mjs`, `engine/studio/mcp.mjs`)**: exposes 19 core `game_*` MCP tools plus dynamic extension tools over both live user browser tabs and spawned headless WebGPU Chrome sessions.
 
@@ -47,10 +47,47 @@ Press `F2` or `Cmd/Ctrl+Shift+I` to toggle the dockable Studio IDE drawer (Right
 
 ## Game-Use MCP (`voxelwright-game`)
 
-`voxelwright-game` (`node engine/studio/mcp.mjs`) is registered for agent sessions across Claude Code (`.mcp.json` + `.claude/settings.json`), Antigravity (`.agents/plugins/voxelwright-game/mcp_config.json`), and Codex (`.codex/config.toml`). The stdio entrypoint has zero startup npm dependencies so it boots cleanly in fresh git worktrees before `npm install`; when `game_session_spawn` runs in a bare worktree without its own `engine/node_modules`, `engine/studio/game-hub.mjs` lazy-loads Playwright and the GPU-turn arbiter from the main checkout via `git rev-parse --git-common-dir`. (Note: under T3 Code's Antigravity ACP harness, workspace plugin MCPs are skipped when Antigravity itself is not signed in directly; register `voxelwright-game` in `~/.gemini/config/mcp_config.json` or T3 Code's MCP settings if you want Antigravity sessions to auto-mount it.) Any MCP-capable agent (including agents spawned by T3 Code) can drive either a freshly spawned headless WebGPU Chrome session or a live user tab once the player clicks **Let Agent Drive**:
+`voxelwright-game` (`node engine/studio/mcp.mjs`) is registered for agent sessions across Claude Code (`.mcp.json` + `.claude/settings.json`), Antigravity's own desktop app (`.agents/plugins/voxelwright-game/mcp_config.json`), and Codex (`.codex/config.toml`). The stdio entrypoint has zero startup npm dependencies so it boots cleanly in fresh git worktrees before `npm install`; when `game_session_spawn` runs in a bare worktree without its own `engine/node_modules`, `engine/studio/game-hub.mjs` lazy-loads Playwright and the GPU-turn arbiter from the main checkout via `git rev-parse --git-common-dir`. Under T3 Code's Antigravity ACP harness (`agy acp --gemini-dir ~/.t3/userdata/providers/antigravity/<hash>`), `.agents/plugins/*/mcp_config.json` is not read; T3's Neon sessions read `<gemini-dir>/config/mcp_config.json` (per machine, outside the repository) and reach `voxelwright-game` and `voxelwright-audio` lazily through `call_mcp_tool` (a session started before the file was written does not have them). Dedicated Voxelwright hosts (knz-omarchy, the ROG Ally) register the plain form once with `node scripts/antigravity-mcp.mjs`, and machines with other projects (the Mac) use `node scripts/antigravity-mcp.mjs --guarded`; verify either form with `--check`. Any MCP-capable agent (including agents spawned by T3 Code) can drive either a freshly spawned headless WebGPU Chrome session or a live user tab once the player clicks **Let Agent Drive**:
 
-- **Live safety (`SessionControl`)**: read-only tools (`game_status`, `game_snapshot`, `game_frame`, `game_pick`, `game_perf`, `game_flight_recorder`, `game_assert`) never interrupt play. Mutating tools (`game_camera`, `game_act`, `game_world`, `game_debug`, `game_eval`) are blocked whenever a human controls a live tab, and any live key press or `Esc` instantly takes control back and invalidates in-flight agent turns.
+- **Live safety (`SessionControl`)**: read-only tools (`game_status`, `game_snapshot`, `game_frame`, `game_pick`, `game_perf`, `game_flight_recorder`, `game_assert`) never interrupt play. Mutating tools (`game_camera`, `game_act`, `game_world`, `game_debug`, `game_eval`, and `game_worktree_verify` when hot-swapping the core wasm binary) require `act` access and are blocked whenever a human controls a live tab (ask the human to click **Let Agent Drive**, or spawn a headless session with `game_session_spawn`); any live key press or `Esc` instantly takes control back and invalidates in-flight agent turns. `settled` checks world streaming (`wanted === 0 && stale === 0 && ready > 0`) as well as pending blasts (`!engine.settling`), `game_debug` and `game_worktree_verify` report `coreReverted` when a hot-swapped core is dropped (waiting for workers to exercise the new core after recore), and throwing extension collectors emit `collector-error` context records instead of vanishing.
 - **Extensible tools**: plugins calling `engine.studio?.registerExtension({ id, panels, collectors, gameTools, actions })` automatically expose new panels in **IDE Lab**, extra context records on `F9`/`F10`, and live `game_ext_<ext>_<tool>` MCP tools.
+
+### Sessions for release QA
+
+`game_session_spawn` takes the page to test and the screen to test it on:
+
+- **`realm`**: `"city"` (the default) opens the page server's `/city`. `"sf"` serves an assembled San Francisco build at `/sf/index.html` from a host of plain files (`engine/player/serve.mjs`), as a static site would. A release build carries no Studio code and its page never loads Studio, so the hub answers `/__vw-studio/` with this checkout's `engine/page/studio` modules and boots them into the page itself. With `url` as well, `"sf"` opens that address as it is (an SF page from `serve.mjs --release`, which loads Studio on its own). Any other value is a server realm, passed as `?realm=<id>`.
+- **`distDir`**: the SF build to serve. Without it the hub takes `engine/dist-sf` in the checkout (or in `worktreePath`); when a non-main worktree has no `engine/dist-sf`, `game_session_spawn` throws instead of silently serving main's build — run `node engine/sf/build.mjs` (or `node engine/sf/build.mjs --fast --out /tmp/sf-qa`) first, or pass `url` explicitly. SF opens in its first view, so `realm: "sf"` waits up to 180 s for the page to connect. Then use `game_wait_for` with `expression: "engine.explore"`, and `game_act` with `action: "explore"` to walk in.
+- **`device`**: `desktop` is 1280×720 at 1×. `iphone-portrait` is 390×844 at 3× with touch, with a 59 px top and 34 px bottom safe area. `iphone-landscape` is 844×390 at 3×, with 59 px sides and a 21 px bottom. The safe area is set with CDP `Emulation.setSafeAreaInsetsOverride`, so CSS `env(safe-area-inset-*)` reads it, as in `engine/test/sf-hud.mjs`. `viewport` still overrides the size.
+- **`url` and `path`**: an explicit `url` keeps its own path and query. `path` replaces both and may carry a query of its own.
+
+A headless session holds one of the machine's two GPU turns (`engine/test/kit.mjs`) until it is closed. Close it with `game_session_close` when you are done (`closeSession` bounds browser and server teardown—5 s `browser.close()` with `SIGKILL` fallback—and releases the GPU turn in `finally` so a hung teardown cannot leak a turn). A headless session that nothing has asked anything of for 10 minutes is closed anyway (`VW_STUDIO_IDLE_MS`; `0` disables the idle timeout), and a headless session whose browser disconnects or whose page crashes/closes is reaped immediately (including if poked via `invoke`, without refreshing `lastUsedAt`), so a forgotten or dead session cannot hold a GPU turn.
+
+What a session reports:
+
+- **`game_snapshot`** on a headless session saves or returns the composite viewport: the HTML HUD over the WebGPU frame, at CSS-pixel size, as a person sees it (`imageKind: "composite"`). `canvasOnly: true` gives the bare canvas, and so does a live tab, which has no browser of the hub's (`imageKind: "canvas"`).
+- **Diagnostics**: each headless session records console errors, uncaught page errors, and requests that answered 400 or more or failed. `game_status`, `game_snapshot` and `game_session_close` include the counts and the latest entries. `game_assert` fails on them with `noPageErrors`, `noConsoleErrors` and `noHttpErrors`. On a live tab those three flags cannot be verified, so passing any of them returns `passed: false` with `unsupported` and a failure message pointing to `game_session_spawn`; a live tab counts its own uncaught errors in `game_status.pageErrors`.
+- **`game_assert` `hudClearOfBody`**: checks every visible gameplay HUD control against the body's parts (`engine.playHud.parts()`) and against the viewport and safe area. The controls are the tool pills, prompts, buttons, bars, notices, touch sticks and the Studio pill. It names each element that overlaps, and returns the boxes it measured. A fault is measured again after `settleMs` (600 ms by default), because the HUD can stand anywhere for a moment as it is laid out (right after `explore`, for one). Only a fault that is still there fails; one that was gone by then is listed in `hud.transient`.
+
+`game_act` actions for play on any device:
+
+- `pickTool` takes a 0-based index or a tool's name, in any case (`"torch"`, `"big charge"`). An unknown name or index fails with the tool list, rather than picking the first tool.
+- `tap` (at `at: [u, v]`, `px: [x, y]` or a `selector`'s centre) and `touchDrag` (from `at` to `to` over `durationMs`). On a headless phone session these are real CDP touch events; on desktop they use the mouse, and on a live tab they are synthetic touch pointer events.
+- `explore` walks from the SF first view onto the roof (`back: true` returns). `openPhone` (optional `appId`) and `closePhone` drive the in-game phone.
+
+`teleport_landmark` (in **City & Tiles**) frames San Francisco landmarks from verified world coordinates (UTM 10N metres). Those are the Ina Coolbrith arrival view, the Salesforce Tower, the Transamerica Pyramid, the Ferry Building, both bridges, the Sutro Tower, City Hall, the Palace of Fine Arts, the Painted Ladies, Coit Tower, and a few street corners. Each entry keeps its landmark's `target`, and the camera stands at a distance and height that frames it. Once the area has loaded, the teleport lifts the camera out of anything solid it landed in, and reports `raisedM`.
+
+The regression check that **Review & Verify** generates (`engine/test/<slug>.mjs`) is an ordinary engine check built on `engine/test/kit.mjs` (`start`, `still`, `timed`, `realmShot`). It opens the bookmarked view and waits for the world to settle. Then it fails on WebGPU faults, critical recorder anomalies, page errors, console errors, or a median frame time over its bound, and keeps a composite picture of the view in `~/.village/engine/studio/regressions/` (or `--shots <dir>`).
+
+### Fast SF builds for local QA
+
+```sh
+cd engine
+node sf/build.mjs --fast --out /tmp/sf-qa          # about 20 s, about 170 MB written
+node sf/build.mjs --fast --reuse dist-sf --out /tmp/sf-qa
+```
+
+`--fast` links the release's objects (tiles, far model, names, graphs and street life: 6,000 files, 5.9 GB) from the staged release, rather than cloning them. With `--reuse <dist>` it links them from an earlier build of the same release instead, which also has their `.br` copies. It writes only the page, the modules, the realm's packs and its own files, and compresses nothing. A host of plain files then sends the plain bytes. It is for local QA and Studio sessions only, and it needs an `--out` of its own. It refuses `engine/dist-sf`, which `deploy/assemble.mjs` ships as it finds it. A release uses the default build.
 
 ## Cutaway review helpers
 
@@ -65,6 +102,6 @@ Press `F2` or `Cmd/Ctrl+Shift+I` to toggle the dockable Studio IDE drawer (Right
 ```sh
 cd engine
 npm run typecheck
-node test/studio.mjs
+node test/studio.mjs     # add --shots <dir> to keep the UI and phone snapshots
 node test/maker-qa.mjs   # the cutaway cameras and contact sheet, with the maker's probes
 ```

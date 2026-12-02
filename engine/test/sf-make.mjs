@@ -40,8 +40,8 @@ const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
 const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 const errors = []
-/** What of the maker a page asked for: its module, the modules only it reaches, its shelf. */
-const MAKER = /^\/(page\/maker\.js|make\/|text\.js|sf\/shelf\/)/
+/** What of the maker a page asked for: its module (bundled or unbundled), the modules only it reaches, its shelf. */
+const MAKER = /^\/(page\/maker\.js|assets\/c-maker-[^/]+\.js|make\/|text\.js|sf\/shelf\/)/
 const makerAsked = (from = 0) => site.asked.filter((a) => a.at >= from && MAKER.test(a.path)).map((a) => a.path)
 
 /** A page of the realm, in once the park is whole: by the host's way in (explore.ts `go`), then stood on the street at the kept car's kerb, looking along it. */
@@ -80,23 +80,86 @@ const type = async (page, words) => {
   await page.type('#line', words, { delay: 40 })
 }
 
-// ── On the roof, where the way in leaves a visitor, by the keys alone ──
-// (Found on the live site on November 25: every step below first stands the eye in a street. On the roof a wish was
-// refused, "there is no ground near there to stand it on": only the land's own height counted as a place, and the
-// visitor's first wish is made from a roof, looking at a sign and the sky.)
+// ── On the EXPLORE arrival roof (555 California St, #9), by the keys alone ──
+// (Found on the live site: on the EXPLORE roof facing the sign, Enter, "a car", Enter landed under the EXPLORE sign
+// in its shadow, clipping the sign's legs/overhang. It must land in open sunlit space clearly separated from the sign
+// legs/box, with clear sky overhead, solid roof underfoot, and visible in the picture.)
 {
   const { context, page } = await open('', { roof: true })
+  // First verify where the default way in leaves a visitor also accepts a wish by keys alone.
+  const arrivalStood = await page.evaluate(() => { const e = globalThis.engine, f = e.me.feet?.at; return f ? { feet: f.map(Math.round), on: e.me.on } : null })
+  // Move onto the 555 California EXPLORE arrival roof stand (sf/boards.json `explore.stand`), on foot, facing the sign.
+  await page.evaluate(async () => {
+    const e = globalThis.engine
+    const board = e.boards.records.find((b) => b.does === 'explore')
+    const [sx, sz, yawDeg] = board.stand
+    const yaw = (yawDeg * Math.PI) / 180
+    e.me.walk(false)
+    // (Over every roof: the board's `at` is its own point, which hangs beside the tower, not the roof.)
+    Object.assign(e.pose, { x: sx / 10, y: 300, z: sz / 10, yaw, pitch: -0.1 })
+    await new Promise((r) => setTimeout(r, 1500))
+    const foot = e.core ? e.core.feet_at(sx, sz) : (() => { let y = 3000; for (; y > 0 && !e.kind(sx, y, sz); y--); return y + 1 })()
+    Object.assign(e.pose, { x: sx / 10, y: (foot + 18.5) / 10, z: sz / 10, yaw, pitch: -0.1 })
+    e.me.view = 'behind'
+    e.me.standOff = 1
+    e.me.walk(true)
+  })
+  await page.waitForFunction(() => { const e = globalThis.engine; return e.me.on && !!e.me.feet && e.world.stats.wanted === 0 && e.world.stats.stale === 0 }, null, { timeout: 120_000 }).catch(() => {})
+  await page.waitForTimeout(2000)
   const stood = await page.evaluate(() => { const e = globalThis.engine, f = e.me.feet?.at; return f ? { feet: f.map(Math.round), on: e.me.on } : null })
   await page.keyboard.press('Enter'); await page.waitForTimeout(600)
   await page.keyboard.type('a car', { delay: 40 }); await page.waitForTimeout(2500)
   await page.keyboard.press('Enter')
   const made = await page.waitForFunction(() => globalThis.engine.things.all.size > 0, null, { timeout: 60_000 }).then(() => true, () => false)
   await page.waitForTimeout(1500)
-  const thing = await page.evaluate(() => { const t = [...globalThis.engine.things.all.values()][0]; return t ? { name: t.name, at: t.at } : null })
+  const roofEval = await page.evaluate(() => {
+    const e = globalThis.engine, t = [...e.things.all.values()][0]
+    if (!t) return null
+    const signBox = e.boards.box('explore')
+    const across = t.facing === 'east' || t.facing === 'west'
+    const hx = Math.ceil((across ? t.size[2] : t.size[0]) / 2)
+    const hz = Math.ceil((across ? t.size[0] : t.size[2]) / 2)
+    const cx = t.at[0], cy = t.at[1], cz = t.at[2]
+    const topY = cy + t.size[1]
+    // Horizontal clearance from the PLAY sign's box (its point, beside the tower: boards.box) in cells.
+    const gapX = signBox ? Math.max(0, signBox[0] - (cx + hx), (cx - hx) - signBox[3]) : Infinity
+    const gapZ = signBox ? Math.max(0, signBox[2] - (cz + hz), (cz - hz) - signBox[5]) : Infinity
+    const signClear = Math.hypot(gapX, gapZ)
+    // Open sky overhead: zero solid cells from topY + 2 up to topY + 200 across the car's footprint.
+    let overheadBlocked = 0
+    for (let dx = -hx; dx <= hx; dx += 5) for (let dz = -hz; dz <= hz; dz += 5) {
+      for (let y = topY + 2; y <= topY + 200; y += 2) {
+        if (e.kind(cx + dx, y, cz + dz)) { overheadBlocked++; break }
+      }
+    }
+    // Direct sunlight along the realm's afternoon sun vector (sf/realm.json `air.sun`).
+    const sun = [-0.54006, 0.82279, 0.17708]
+    let sunlit = true
+    for (let d = 6; d <= 240; d += 2) {
+      if (e.kind(Math.floor(cx + sun[0] * d), Math.floor(cy + 10 + sun[1] * d), Math.floor(cz + sun[2] * d))) { sunlit = false; break }
+    }
+    // Roof support under the car's corners (clear of roof edges / drops).
+    const feetY = e.me.feet?.at?.[1] ?? cy
+    let cornersOnRoof = 0
+    for (const sx of [-hx + 2, hx - 2]) for (const sz of [-hz + 2, hz - 2]) {
+      let y = cy + 6
+      for (; y > cy - 30 && !e.kind(cx + sx, y, cz + sz); y--);
+      if (Math.abs(y - feetY) <= 12) cornersOnRoof++
+    }
+    // Visibility in the camera picture.
+    const v = e.view(), aspect = innerWidth / innerHeight
+    const rel = [cx - v.eye[0], cy + t.size[1] / 2 - v.eye[1], cz - v.eye[2]]
+    const z = rel[0] * v.forward[0] + rel[1] * v.forward[1] + rel[2] * v.forward[2]
+    const nx = z > 1 ? (rel[0] * v.right[0] + rel[1] * v.right[1] + rel[2] * v.right[2]) / (z * v.tanHalf * aspect) : 9
+    const ny = z > 1 ? (rel[0] * v.up[0] + rel[1] * v.up[1] + rel[2] * v.up[2]) / (z * v.tanHalf) : 9
+    const inView = z > 5 && Math.abs(nx) < 0.92 && Math.abs(ny) < 0.92
+    return { name: t.name, at: t.at, size: t.size, facing: t.facing, signBox, signClear: Math.round(signClear), overheadBlocked, sunlit, cornersOnRoof, inView, ndc: [+nx.toFixed(2), +ny.toFixed(2)] }
+  })
   const said = await page.evaluate(() => [...document.querySelectorAll('body *')].filter((n) => n.children.length === 0 && /Not made|no ground/.test(n.textContent ?? '') && n.getClientRects().length).map((n) => n.textContent.trim()).join(' | '))
   await page.screenshot({ path: join(shots, 'roof.png') })
-  const level = thing && stood ? Math.abs(thing.at[1] - stood.feet[1]) : null
-  check(!!stood && stood.on && made && thing !== null && level !== null && level <= 20, `on the roof where a visitor arrives (${stood ? `their feet ${(stood.feet[1] / 10).toFixed(0)} m up, on foot ${stood.on}` : 'no body'}), Enter, "a car", Enter makes it on the roof: ${thing ? `${thing.name}, ${level} cells from the height of their feet` : `nothing${said ? ` ("${said}")` : ''}`}`)
+  const level = roofEval && stood ? Math.abs(roofEval.at[1] - stood.feet[1]) : null
+  check(!!arrivalStood && arrivalStood.on && !!stood && stood.on && made && roofEval !== null && level !== null && level <= 20, `on the EXPLORE roof (${stood ? `feet ${(stood.feet[1] / 10).toFixed(0)} m up, on foot ${stood.on}` : 'no body'}), Enter, "a car", Enter makes it on the roof: ${roofEval ? `${roofEval.name}, ${level} cells from feet` : `nothing${said ? ` ("${said}")` : ''}`}`)
+  check(!!roofEval && roofEval.signClear >= 15 && roofEval.overheadBlocked === 0 && roofEval.sunlit && roofEval.cornersOnRoof === 4 && roofEval.inView, `first wish on EXPLORE roof lands in open sunlit space clear of sign legs and roof edges (#9): ${roofEval ? `signClear ${roofEval.signClear} cells, overheadBlocked ${roofEval.overheadBlocked}, sunlit ${roofEval.sunlit}, cornersOnRoof ${roofEval.cornersOnRoof}/4, inView ${roofEval.inView} (${roofEval.ndc.join(', ')})` : 'nothing made'}`)
   await context.close()
 }
 
@@ -132,7 +195,7 @@ const type = async (page, words) => {
   await type(page, 'a car')
   const ghost = await page.waitForFunction(() => globalThis.engine.kept.shown, null, { timeout: 30_000 }).then((h) => h.jsonValue(), () => null)
   check(!!ghost && /car/.test(ghost.name), `typing "a car" shows the kept car's ghost (${ghost ? ghost.name : 'none'})`)
-  check(makerAsked(from).some((p) => p.endsWith('/page/maker.js')) && makerAsked(from).some((p) => p.endsWith('/shelf/index.json')), `the maker and the shelf came when the bar was used (${makerAsked(from).length} files)`)
+  check(makerAsked(from).some((p) => /\/(?:page\/maker|assets\/c-maker-[^/]+)\.js$/.test(p)) && makerAsked(from).some((p) => p.endsWith('/shelf/index.json')), `the maker and the shelf came when the bar was used (${makerAsked(from).length} files)`)
   const madeCar = page.evaluate(() => new Promise((done) => { const off = globalThis.engine.wish.on((s) => { if (s.stage === 'done') { off(); done(s) } }) }))
   await page.keyboard.press('Enter')
   const car = await madeCar

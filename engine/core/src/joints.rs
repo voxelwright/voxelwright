@@ -156,7 +156,7 @@ pub fn quat_angle(a: Q4, b: Q4) -> f32 {
 #[inline]
 pub fn quat_norm(q: Q4) -> Q4 {
     let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if l > 1e-8 {
+    if l > 1e-8 && l.is_finite() {
         let inv = 1.0 / l;
         [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv]
     } else {
@@ -236,7 +236,7 @@ fn quat_error_vec(q_current: Q4, q_target: Q4) -> V3 {
 
 /// Integrates unit quaternion `q` by world angular velocity `omega` over `dt` using exact SO(3) exp.
 #[inline]
-fn quat_integrate(q: Q4, omega: V3, dt: f32) -> Q4 {
+pub(crate) fn quat_integrate(q: Q4, omega: V3, dt: f32) -> Q4 {
     let w_len = v_len(omega);
     let angle = w_len * dt;
     if angle < 1e-6 {
@@ -255,16 +255,17 @@ fn quat_integrate(q: Q4, omega: V3, dt: f32) -> Q4 {
     }
 }
 
-/// Wraps an angle difference into `(-PI, PI]`.
+/// Wraps an angle difference into `(-PI, PI]` in O(1) time without looping.
 #[inline]
-fn wrap_pi(mut a: f32) -> f32 {
-    while a > PI {
-        a -= TAU;
+fn wrap_pi(a: f32) -> f32 {
+    if !a.is_finite() {
+        return 0.0;
     }
-    while a <= -PI {
-        a += TAU;
+    if a > -PI && a <= PI {
+        return a;
     }
-    a
+    let w = ((a as f64 + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI) as f32;
+    if w <= -PI { w + TAU } else { w }
 }
 
 #[inline]
@@ -734,6 +735,7 @@ pub struct SolverBody {
     pub vel: [f32; 3],
     pub spin: [f32; 3],
     pub inv_mass: f32,
+    pub inv_inertia_local: [[f32; 3]; 3],
     pub inv_inertia_world: [[f32; 3]; 3],
     pub asleep: bool,
 }
@@ -748,6 +750,7 @@ impl SolverBody {
             vel: ZERO3,
             spin: ZERO3,
             inv_mass: 0.0,
+            inv_inertia_local: ZERO_M3,
             inv_inertia_world: ZERO_M3,
             asleep: false,
         }
@@ -765,12 +768,12 @@ impl SolverBody {
         asleep: bool,
     ) -> Self {
         let q = quat_norm(rot);
-        let inv_inertia_world = if id == 0 || inv_mass <= 0.0 {
-            ZERO_M3
+        let (inv_inertia_local, inv_inertia_world) = if id == 0 || inv_mass <= 0.0 {
+            (ZERO_M3, ZERO_M3)
         } else {
-            world_inv_inertia(q, inv_inertia_local)
+            (inv_inertia_local, world_inv_inertia(q, inv_inertia_local))
         };
-        Self { id, pos, rot: q, vel, spin, inv_mass, inv_inertia_world, asleep }
+        Self { id, pos, rot: q, vel, spin, inv_mass, inv_inertia_local, inv_inertia_world, asleep }
     }
 
     /// Convenience constructor for a uniform-density dynamic box (`half_extents` in cells).
@@ -780,7 +783,7 @@ impl SolverBody {
         let ix = (mass / 3.0) * (hy * hy + hz * hz);
         let iy = (mass / 3.0) * (hx * hx + hz * hz);
         let iz = (mass / 3.0) * (hx * hx + hy * hy);
-        let inv_inertia_world = if inv_mass == 0.0 {
+        let inv_inertia_local = if inv_mass == 0.0 {
             ZERO_M3
         } else {
             [
@@ -796,7 +799,8 @@ impl SolverBody {
             vel: ZERO3,
             spin: ZERO3,
             inv_mass,
-            inv_inertia_world,
+            inv_inertia_local,
+            inv_inertia_world: inv_inertia_local,
             asleep: false,
         }
     }
@@ -810,32 +814,41 @@ impl SolverBody {
     /// Integrates constant acceleration (e.g. gravity `[0, -98.0, 0]`) into linear velocity.
     #[inline]
     pub fn integrate_forces(&mut self, gravity: [f32; 3], dt: f32) {
-        if self.is_static() || self.asleep {
+        if self.is_static() || self.asleep || !dt.is_finite() || dt <= 0.0 {
             return;
         }
         self.vel = v_add(self.vel, v_scale(gravity, dt));
     }
 
+    /// Recomputes `inv_inertia_world` directly from `self.rot` and `self.inv_inertia_local`.
+    #[inline]
+    fn sync_world_inertia(&mut self) {
+        if self.is_static() {
+            self.inv_inertia_world = ZERO_M3;
+        } else {
+            self.inv_inertia_world = world_inv_inertia(self.rot, self.inv_inertia_local);
+        }
+    }
+
     /// Integrates linear and angular velocity into `pos`, `rot`, and updates `inv_inertia_world`.
     #[inline]
     pub fn integrate_positions(&mut self, dt: f32) {
-        if self.is_static() || self.asleep {
+        if self.is_static() || self.asleep || !dt.is_finite() || dt <= 0.0 {
             return;
         }
         self.pos = v_add(self.pos, v_scale(self.vel, dt));
-        let prev_rot = self.rot;
-        self.rot = quat_integrate(prev_rot, self.spin, dt);
-        // Rotate world inverse inertia by the incremental step rotation dq = rot * prev_rot^-1.
-        let dq = quat_mul(self.rot, quat_conj(prev_rot));
-        self.inv_inertia_world = world_inv_inertia(dq, self.inv_inertia_world);
+        self.rot = quat_integrate(self.rot, self.spin, dt);
+        self.sync_world_inertia();
     }
 
     /// Recomputes `inv_inertia_world` from a known local-space inverse inertia tensor.
     #[inline]
     pub fn refresh_world_inertia(&mut self, inv_inertia_local: [[f32; 3]; 3]) {
         if self.is_static() {
+            self.inv_inertia_local = ZERO_M3;
             self.inv_inertia_world = ZERO_M3;
         } else {
+            self.inv_inertia_local = inv_inertia_local;
             self.inv_inertia_world = world_inv_inertia(self.rot, inv_inertia_local);
         }
     }
@@ -902,7 +915,7 @@ impl Softness {
     /// Computes Erin Catto TGS-Soft coefficients `(bias_rate, mass_coeff, impulse_coeff)` for step `h`.
     #[inline]
     pub fn coeffs(self, h: f32) -> SoftCoeffs {
-        if self.hz <= 0.0 || h <= 0.0 {
+        if !self.hz.is_finite() || self.hz <= 0.0 || !h.is_finite() || h <= 0.0 {
             return SoftCoeffs { bias_rate: 0.0, mass_coeff: 1.0, impulse_coeff: 0.0 };
         }
         let omega = TAU * self.hz;
@@ -919,7 +932,10 @@ impl Softness {
     /// XPBD position-projection compliance factor in `(0, 1]` for step `h`.
     #[inline]
     pub fn pos_factor(self, h: f32) -> f32 {
-        if self.hz <= 0.0 {
+        if !h.is_finite() || h <= 0.0 {
+            return 0.0;
+        }
+        if !self.hz.is_finite() || self.hz <= 0.0 {
             return 1.0;
         }
         let wh = TAU * self.hz * h;
@@ -1468,9 +1484,11 @@ pub struct Joint {
     pub id: u32,
     pub body_a: u32,
     pub body_b: u32,
-    /// Anchor offset in body A's local frame (or world coordinates when `body_a == 0`).
+    /// Anchor offset in body A's local frame (or, when `body_a == 0`, a place in the frame the solver bodies'
+    /// positions are in: bodies.rs counts both from its `Origin`).
     pub local_a: [f32; 3],
-    /// Anchor offset in body B's local frame (or world coordinates when `body_b == 0`).
+    /// Anchor offset in body B's local frame (or, when `body_b == 0`, a place in the frame the solver bodies'
+    /// positions are in: bodies.rs counts both from its `Origin`).
     pub local_b: [f32; 3],
     /// Optional voxel backing for endpoint A.
     pub anchor_a: VoxelAnchor,
@@ -1783,6 +1801,19 @@ impl JointSet {
         &self.joints
     }
 
+    /// Calls `f` on every anchor that is a place and not an offset in a body: an end held by the static world (`0`).
+    /// For whoever counts places from somewhere else (bodies.rs `Origin`).
+    pub fn each_hold_on_the_world(&mut self, mut f: impl FnMut(&mut [f32; 3])) {
+        for j in &mut self.joints {
+            if j.body_a == 0 {
+                f(&mut j.local_a);
+            }
+            if j.body_b == 0 {
+                f(&mut j.local_b);
+            }
+        }
+    }
+
     pub fn active_count(&self) -> usize {
         self.joints.iter().filter(|j| !j.broken).count()
     }
@@ -1893,7 +1924,7 @@ impl JointSet {
         config: &SolverConfig,
     ) -> Vec<JointEvent> {
         let mut events = Vec::new();
-        if dt <= 0.0 {
+        if !dt.is_finite() || dt <= 0.0 {
             return events;
         }
         let substeps = config.substeps.max(1);
@@ -1934,7 +1965,7 @@ impl JointSet {
         config: &SolverConfig,
     ) -> Vec<JointEvent> {
         let mut events = Vec::new();
-        if dt <= 0.0 {
+        if !dt.is_finite() || dt <= 0.0 {
             return events;
         }
         self.prepare_and_warm_start(bodies, dt, config);
@@ -1952,7 +1983,7 @@ impl JointSet {
         dt: f32,
         config: &SolverConfig,
     ) {
-        if dt <= 0.0 {
+        if !dt.is_finite() || dt <= 0.0 {
             return;
         }
         self.build_body_map(bodies);
@@ -2163,10 +2194,15 @@ impl JointSet {
                     let ub = ortho_perp(a2, quat_rotate(bb.rot, cfg.ref_b));
                     let raw_angle = v_dot(ub, va).atan2(v_dot(ub, ua));
                     let cache = &mut self.joints[j_idx].cache;
-                    let angle = if cache.hinge_angle_init {
-                        cache.hinge_angle + wrap_pi(raw_angle - cache.hinge_angle)
+                    let angle = if cfg.limits.is_some() {
+                        if cache.hinge_angle_init {
+                            cache.hinge_angle + wrap_pi(raw_angle - cache.hinge_angle)
+                        } else {
+                            cache.hinge_angle_init = true;
+                            raw_angle
+                        }
                     } else {
-                        cache.hinge_angle_init = true;
+                        cache.hinge_angle_init = false;
                         raw_angle
                     };
                     cache.hinge_angle = angle;
@@ -3277,7 +3313,7 @@ impl JointSet {
     }
 
     fn evaluate_breaks(&mut self, h: f32, events: &mut Vec<JointEvent>) {
-        if h <= 0.0 {
+        if !h.is_finite() || h <= 0.0 {
             return;
         }
         let inv_h = 1.0 / h;
@@ -3354,7 +3390,7 @@ impl JointSet {
     /// `yielded_angle` grows, and once it has bent `break_bend` from where it was made it breaks
     /// ([`JointEvent::Broken`]). Call after position integration and before position projection; `step_bodies` does.
     pub fn evaluate_plastic_yield(&mut self, bodies: &[SolverBody], h: f32, events: &mut Vec<JointEvent>) {
-        if h <= 0.0 {
+        if !h.is_finite() || h <= 0.0 {
             return;
         }
         let any = self
@@ -3613,12 +3649,14 @@ fn apply_pos_linear(
         ba.pos = v_sub(ba.pos, v_scale(dl, inv_ma));
         let dq = v_neg(m3_mul_v(ia, v_cross(ra, dl)));
         ba.rot = quat_integrate(ba.rot, dq, 1.0);
+        ba.sync_world_inertia();
     }
     if inv_mb > 0.0 && sb != NO_SLOT {
         let bb = &mut bodies[sb];
         bb.pos = v_add(bb.pos, v_scale(dl, inv_mb));
         let dq = m3_mul_v(ib, v_cross(rb, dl));
         bb.rot = quat_integrate(bb.rot, dq, 1.0);
+        bb.sync_world_inertia();
     }
 }
 
@@ -3634,10 +3672,12 @@ fn apply_pos_angular(
     if sa != NO_SLOT && !bodies[sa].is_static() {
         let ba = &mut bodies[sa];
         ba.rot = quat_integrate(ba.rot, v_neg(m3_mul_v(ia, dl)), 1.0);
+        ba.sync_world_inertia();
     }
     if sb != NO_SLOT && !bodies[sb].is_static() {
         let bb = &mut bodies[sb];
         bb.rot = quat_integrate(bb.rot, m3_mul_v(ib, dl), 1.0);
+        bb.sync_world_inertia();
     }
 }
 
@@ -4907,6 +4947,7 @@ mod tests {
             vel: ZERO3,
             spin: ZERO3,
             inv_mass: 0.0, // kinematic hand
+            inv_inertia_local: ZERO_M3,
             inv_inertia_world: ZERO_M3,
             asleep: false,
         };
@@ -5255,5 +5296,105 @@ mod tests {
         assert_eq!(a[0].pos, b[0].pos, "restored impulses must step exactly as the original");
         assert_eq!(a[0].vel, b[0].vel);
         assert_ne!(a[0].pos, c[0].pos, "a cold start differs, so the snapshot is what carried it");
+    }
+
+    #[test]
+    fn joint_entry_points_ignore_non_finite_and_non_positive_dt() {
+        let (mut bodies, mut set, _) = cantilever(FixedJoint::default());
+        let cfg = SolverConfig::default();
+        let before = bodies[0];
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.01, 0.0] {
+            let _ = set.step_bodies(&mut bodies, [0.0, -G, 0.0], bad, &cfg);
+            let _ = set.solve_velocities(&mut bodies, bad, &cfg);
+            set.solve_positions(&mut bodies, bad, &cfg);
+            let mut ev = Vec::new();
+            set.evaluate_plastic_yield(&bodies, bad, &mut ev);
+            let sc = Softness::RIGID.coeffs(bad);
+            assert!(sc.bias_rate.is_finite() && sc.mass_coeff.is_finite() && sc.impulse_coeff.is_finite());
+            assert!(Softness::RIGID.pos_factor(bad).is_finite());
+        }
+        assert_eq!(bodies[0].pos, before.pos);
+        assert_eq!(bodies[0].vel, before.vel);
+        assert_eq!(bodies[0].rot, before.rot);
+    }
+
+    #[test]
+    fn quat_norm_guards_zero_and_non_finite() {
+        for bad in [
+            [0.0, 0.0, 0.0, 0.0],
+            [f32::INFINITY, 0.0, 0.0, 1.0],
+            [f32::NEG_INFINITY, 0.0, 0.0, 1.0],
+            [f32::NAN, 0.0, 0.0, 1.0],
+            [1e25, 0.0, 0.0, 0.0],
+        ] {
+            assert_eq!(quat_norm(bad), ID_QUAT, "bad quat {bad:?} must fall back to identity");
+        }
+    }
+
+    #[test]
+    fn unlimited_motorized_hinge_angle_stays_bounded() {
+        // wrap_pi must terminate in O(1) on ±Inf, NaN, and huge angles where f32 `a - TAU == a`.
+        assert_eq!(wrap_pi(f32::INFINITY), 0.0);
+        assert_eq!(wrap_pi(f32::NEG_INFINITY), 0.0);
+        assert_eq!(wrap_pi(f32::NAN), 0.0);
+        assert_eq!(wrap_pi(1e-7), 1e-7);
+        assert!((wrap_pi(-PI) - PI).abs() < 1e-6);
+        assert!((wrap_pi(3.0 * PI) - PI).abs() < 1e-5);
+        for huge in [1e9_f32, -1e9_f32, 268_435_456.0_f32] {
+            let w = wrap_pi(huge);
+            assert!(w.is_finite() && w > -PI && w <= PI, "wrap_pi({huge}) = {w}");
+        }
+
+        let mut bodies = vec![SolverBody::dynamic_box(1, [0.0, 10.0, 0.0], 5.0, [2.0, 1.0, 1.0])];
+        let mut set = JointSet::new();
+        let mut hj = HingeJoint::new([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+        hj.motor = Motor1D::velocity(60.0, 1e6);
+        let jid = set.add(Joint::hinge(0, 1, [0.0, 10.0, 0.0], ZERO3, hj));
+        let cfg = SolverConfig::default();
+        for _ in 0..240 {
+            set.step_bodies(&mut bodies, ZERO3, DT, &cfg);
+        }
+        let a = set.get(jid).unwrap().cache.hinge_angle;
+        assert!(
+            a.is_finite() && a.abs() <= PI + 1e-4,
+            "unlimited hinge_angle must stay bounded in [-PI, PI], got {a}"
+        );
+    }
+
+    #[test]
+    fn solver_body_world_inertia_matches_rot_without_drift_or_staleness() {
+        // 1. Position projection must update inv_inertia_world when rotating an anisotropic body.
+        let mut bodies = vec![SolverBody::dynamic_box(1, [5.0, 20.0, 0.0], 20.0, [0.5, 0.5, 4.0])];
+        let inv_local = bodies[0].inv_inertia_world;
+        bodies[0].rot = quat_from_axis_angle([0.3, 0.7, 0.6], 0.8);
+        bodies[0].refresh_world_inertia(inv_local);
+        let mut set = JointSet::new();
+        set.add(Joint::fixed(0, 1, [0.0, 20.0, 0.0], [-5.0, 0.0, 0.0], FixedJoint::default()));
+        let cfg = SolverConfig::default();
+        set.solve_positions(&mut bodies, DT, &cfg);
+        let expected_after_proj = world_inv_inertia(bodies[0].rot, inv_local);
+        let mut proj_err = 0.0f32;
+        for r in 0..3 {
+            for c in 0..3 {
+                proj_err = proj_err.max((bodies[0].inv_inertia_world[r][c] - expected_after_proj[r][c]).abs());
+            }
+        }
+        assert!(proj_err < 1e-5, "solve_positions left inv_inertia_world stale by {proj_err}");
+
+        // 2. Repeated integrate_positions + step_bodies on a fast-spinning anisotropic body must not drift.
+        let mut bodies2 = vec![SolverBody::dynamic_box(1, [0.0, 20.0, 0.0], 10.0, [0.5, 0.5, 4.0])];
+        let inv_local2 = bodies2[0].inv_inertia_world;
+        bodies2[0].spin = [12.0, 18.0, 25.0];
+        for _ in 0..240 {
+            bodies2[0].integrate_positions(DT);
+        }
+        let expected2 = world_inv_inertia(bodies2[0].rot, inv_local2);
+        let mut drift_err = 0.0f32;
+        for r in 0..3 {
+            for c in 0..3 {
+                drift_err = drift_err.max((bodies2[0].inv_inertia_world[r][c] - expected2[r][c]).abs());
+            }
+        }
+        assert!(drift_err < 1e-5, "integrate_positions drifted inv_inertia_world by {drift_err}");
     }
 }

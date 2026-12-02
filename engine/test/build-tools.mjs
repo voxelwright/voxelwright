@@ -285,10 +285,14 @@ assert.throws(() => stampRuns('wall', O, { mode: 'add' }), /kind/)
   p = snapPlacement([30, 40, 30], [0, -1, 0], [20, 2, 20], { ...snap, mode: 'local', yaw: 0 })
   near(p.basis.up, [0, 1, 0], 'local under a ceiling stays upright')
   ok(p.origin[1] === 38, 'local under a ceiling hangs')
-  // Free: turns kept to 15°, the nearest cell.
+  // Free: turns kept to 15°, nearest cell along the face, lifted by oriented extents when pitched/rolled so it sits on y=20.
   p = snapPlacement([12.6, 20, 7.4], [0, 1, 0], [4, 30, 4], { ...snap, mode: 'free', yaw: 37, pitch: 8, roll: -22 })
   ok(p.yaw === 30 && p.pitch === 15 && p.roll === -15, `free: 15° steps (${p.yaw}, ${p.pitch}, ${p.roll})`)
-  near(p.origin, [13, 20, 7], 'free: the nearest cell')
+  ok(p.origin[0] === 13 && p.origin[2] === 7 && p.origin[1] > 20, `free: nearest cell on face with oriented height offset (${p.origin})`)
+  const tiltedFree = stampRuns('pillar', p.origin, { mode: 'add', kind: 7, size: [4, 30, 4], chamfer: 0, yaw: p.yaw, pitch: p.pitch, roll: p.roll })
+  ok(tiltedFree.box[1] === 20, `free: tilted pillar sits on floor y=20 without sinking (${tiltedFree.box})`)
+  p = snapPlacement([12.6, 20, 7.4], [0, 1, 0], [4, 30, 4], { ...snap, mode: 'free', yaw: 37, pitch: 0, roll: 0 })
+  near(p.origin, [13, 20, 7], 'free upright: the nearest cell')
   p = snapPlacement([12, 20, 7], [0, 1, 0], [4, 30, 4], { ...snap, mode: 'free', yaw: 37.5, angleStep: 0 })
   ok(p.yaw === 37.5, 'free: any angle')
   // The basis is a turn: orthonormal and right-handed.
