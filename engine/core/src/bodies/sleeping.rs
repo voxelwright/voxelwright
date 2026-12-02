@@ -1404,3 +1404,116 @@ fn a_flood_wakes_a_sleeping_wood_crate_and_floats_it() {
     assert!(the(&bodies, dry).asleep, "the dry crate outside the basin stayed asleep");
     assert_eq!(bodies.asleep_unsupported(), 0);
 }
+
+/// Item 4 (#477): a body on a slack rope (or an off-plumb taut mooring rope) does not sleep unless supported by
+/// ground/bodies; a body on a slack rope resting on the road sleeps where it rests; and a body dropped on a slack
+/// rope sleeps only once the rope is taut, plumb, and still.
+#[test]
+fn a_body_on_a_slack_rope_does_not_sleep_unless_supported_and_taut_rope_does_not_sleep_off_plumb() {
+    // 1. Afloat on a slack rope -> must NOT sleep.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        bodies.set_env(Some((ROAD + 30) as f32), 0.0);
+        let wood = body(&mut bodies, [4, 4, 4], WOOD, [X, ROAD + 28, Z]);
+        of(&mut bodies, wood).persist_sleep = true;
+        assert_ne!(bodies.add_rope(0, wood, [(X + 2) as f32, (ROAD + 50) as f32, (Z + 2) as f32], [(X + 2) as f32, (ROAD + 32) as f32, (Z + 2) as f32], 50.0, 0.0), 0);
+        steps(&mut bodies, 480);
+        assert!(!the(&bodies, wood).asleep, "wood afloat on a slack rope must not sleep");
+    }
+
+    // 2. Afloat on a taut horizontal (off-plumb) rope -> must NOT sleep.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        bodies.set_env(Some((ROAD + 30) as f32), 0.0);
+        let wood = body(&mut bodies, [4, 4, 4], WOOD, [X + 40, ROAD + 28, Z]);
+        of(&mut bodies, wood).persist_sleep = true;
+        assert_ne!(bodies.add_rope(0, wood, [(X + 20) as f32, (ROAD + 30) as f32, (Z + 2) as f32], [(X + 40) as f32, (ROAD + 30) as f32, (Z + 2) as f32], 20.0, 0.0), 0);
+        steps(&mut bodies, 480);
+        assert!(!the(&bodies, wood).asleep, "wood afloat on a horizontal taut rope must not sleep");
+    }
+
+    // 3. Resting on the road with a slack rope -> sleeps where it rests.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let crate_ = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD, Z]);
+        of(&mut bodies, crate_).persist_sleep = true;
+        assert_ne!(bodies.add_rope(0, crate_, [(X + 2) as f32, (ROAD + 40) as f32, (Z + 2) as f32], [(X + 2) as f32, (ROAD + 4) as f32, (Z + 2) as f32], 80.0, 0.0), 0);
+        steps(&mut bodies, 360);
+        assert!(the(&bodies, crate_).asleep, "a crate resting on the road with a slack rope sleeps there");
+    }
+
+    // 4. Dropped on a slack rope in air -> does not sleep until taut, plumb, and still.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let crate_ = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 60, Z]);
+        of(&mut bodies, crate_).persist_sleep = true;
+        let hook = [(X + 2) as f32, (ROAD + 80) as f32, (Z + 2) as f32];
+        assert_ne!(bodies.add_rope(0, crate_, hook, [hook[0], (ROAD + 64) as f32, hook[2]], 30.0, 0.0), 0);
+        for _ in 0..2400 {
+            steps(&mut bodies, 1);
+            if the(&bodies, crate_).asleep {
+                break;
+            }
+        }
+        assert!(the(&bodies, crate_).asleep, "after catching on the rope and damping out, it hangs taut and sleeps");
+        assert!(spot(&bodies, crate_)[1] < (ROAD + 52) as f32, "it fell to the taut length before sleeping (at {:.2})", spot(&bodies, crate_)[1]);
+    }
+}
+
+/// Step-cost benchmark (#477): 200 sleeping bodies plus a flood, run alone in release:
+///   cargo test --release --lib what_200_sleepers_and_a_flood_cost -- --ignored --nocapture
+#[test]
+#[ignore = "cost measurement: run alone, in release"]
+fn what_200_sleepers_and_a_flood_cost() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    // A basin holding 20 of the 200 crates, while 180 sleep dry outside.
+    let mut walls = Vec::new();
+    for y in ROAD..ROAD + 10 {
+        for z in Z - 20..Z + 20 {
+            walls.push(Run { x0: X - 22, x1: X - 20, y, z, kind: kind(CONCRETE, OWN) });
+            walls.push(Run { x0: X + 40, x1: X + 42, y, z, kind: kind(CONCRETE, OWN) });
+        }
+        for z in [Z - 22, Z - 21, Z + 20, Z + 21] {
+            walls.push(Run { x0: X - 22, x1: X + 42, y, z, kind: kind(CONCRETE, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(walls), false, None);
+    for k in 0..20 {
+        let id = body(&mut bodies, [4, 4, 4], STEEL, [X + 8 * (k % 5), ROAD, Z - 16 + 8 * (k / 5)]);
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    for k in 0..180 {
+        let id = body(&mut bodies, [4, 4, 4], STEEL, [X + 60 + 8 * (k % 15), ROAD, Z - 40 + 8 * (k / 15)]);
+        of(&mut bodies, id).persist_sleep = true;
+    }
+    for _ in 0..1200 {
+        if bodies.busy() == 0 {
+            break;
+        }
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    assert_eq!(bodies.busy(), 0, "all 200 bodies sleep before the flood");
+    assert!(bodies.water.pour_at(&mut bodies.ground, X - 12, ROAD + 1, Z, 12000.0, crate::water::FRESH));
+    let mut times: Vec<f64> = (0..180).map(|_| {
+        bodies.out.clear();
+        let t0 = std::time::Instant::now();
+        bodies.advance(1.0 / 60.0);
+        t0.elapsed().as_secs_f64() * 1000.0
+    }).collect();
+    let mean = times.iter().sum::<f64>() / times.len() as f64;
+    times.sort_by(f64::total_cmp);
+    eprintln!(
+        "200 sleepers + flood (180 calls): mean {mean:.4} ms, median {:.4} ms, p95 {:.4} ms, max {:.4} ms (wet {}, awake {})",
+        times[times.len() / 2],
+        times[times.len() * 95 / 100],
+        times[times.len() - 1],
+        bodies.water.wet(),
+        bodies.list.iter().filter(|b| !b.asleep).count(),
+    );
+}

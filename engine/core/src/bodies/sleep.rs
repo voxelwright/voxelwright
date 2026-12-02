@@ -584,22 +584,80 @@ impl Bodies {
         }
     }
 
-    /// The joints that hold: the two bodies of each (0 is the world), and whether it is pulling (a winch running,
-    /// a motor, a drive), which is not a joint at rest.
-    fn ties(&self) -> Vec<(u32, u32, bool)> {
+    /// The joints that hold: the two bodies of each (0 is the world), whether it is pulling (a winch running,
+    /// a motor, a drive), and for a unilateral rope its local anchors and taut length (`max_dist`) so `settle`
+    /// counts it as holding only when taut and plumb (#477).
+    fn ties(&self) -> Vec<Tie> {
         if self.joints.active_count() == 0 {
             return Vec::new();
         }
         self.joints.joints().iter().filter(|j| !j.broken).map(|j| {
-            let pulls = match j.kind {
-                crate::joints::JointKind::Distance(d) => d.winch_speed != 0.0,
-                crate::joints::JointKind::Hinge(h) => h.motor.max_effort > 0.0,
-                crate::joints::JointKind::Slider(s) => s.motor.max_effort > 0.0,
-                crate::joints::JointKind::Ball(b) => b.drive.is_some(),
-                _ => false,
+            let (pulls, rope) = match j.kind {
+                crate::joints::JointKind::Distance(d) => (
+                    d.winch_speed != 0.0,
+                    (d.min_dist == 0.0).then_some((j.local_a, j.local_b, d.max_dist)),
+                ),
+                crate::joints::JointKind::Hinge(h) => (h.motor.max_effort > 0.0, None),
+                crate::joints::JointKind::Slider(s) => (s.motor.max_effort > 0.0, None),
+                crate::joints::JointKind::Ball(b) => (b.drive.is_some(), None),
+                _ => (false, None),
             };
-            (j.body_a, j.body_b, pulls)
+            Tie { a: j.body_a, b: j.body_b, pulls, rope }
         }).collect()
+    }
+
+    /// Whether any non-pulling joint to the world or a held body holds `b` up against gravity: welds and non-rope
+    /// joints hold directly; unilateral ropes hold only when taut and hung plumb (or when several taut upward ropes
+    /// horizontally bracket `b`'s centre of mass), never while slack or off-plumb (#477).
+    fn held_by_ties(&self, b: &Body, ties: &[Tie], held: &[bool]) -> bool {
+        let mut taut = [[0.0f32; 3]; 8];
+        let mut taut_n = 0usize;
+        for t in ties {
+            if t.pulls {
+                continue;
+            }
+            let (is_a, other) = if t.a == b.id {
+                (true, t.b)
+            } else if t.b == b.id {
+                (false, t.a)
+            } else {
+                continue;
+            };
+            if other != 0 && !self.id_to_idx.get(&other).is_some_and(|&k| held[k]) {
+                continue;
+            }
+            let Some((local_a, local_b, max_dist)) = t.rope else {
+                return true;
+            };
+            let (here_local, there_local) = if is_a { (local_a, local_b) } else { (local_b, local_a) };
+            let here = add(b.pos, turn(b.rot, here_local));
+            let there = if other == 0 {
+                there_local
+            } else {
+                let o = &self.list[self.id_to_idx[&other]];
+                add(o.pos, turn(o.rot, there_local))
+            };
+            let long = dot(sub(there, here), sub(there, here)).sqrt();
+            if long >= max_dist - 1.0 && taut_n < taut.len() {
+                taut[taut_n] = there;
+                taut_n += 1;
+            }
+        }
+        if taut_n == 1 {
+            rope_plumb(b.pos, taut[0])
+        } else if taut_n >= 2 {
+            let mut up = [[0.0f32; 3]; 8];
+            let mut un = 0usize;
+            for &anchor in &taut[..taut_n] {
+                if anchor[1] > b.pos[1] {
+                    up[un] = anchor;
+                    un += 1;
+                }
+            }
+            (un >= 2 && anchors_bracket(b.pos, &up[..un])) || (un == 1 && rope_plumb(b.pos, up[0]))
+        } else {
+            false
+        }
     }
 
     fn index(&mut self) {
@@ -616,7 +674,7 @@ impl Bodies {
             return;
         }
         let ties = self.ties();
-        let tied = |id: u32| ties.iter().any(|t| t.0 == id || t.1 == id);
+        let tied = |id: u32| ties.iter().any(|t| t.a == id || t.b == id);
         self.index();
         // Loose pieces first: put down where they lie on the world, or gone.
         let mut down: Vec<(u32, bool)> = Vec::new();
@@ -661,8 +719,8 @@ impl Bodies {
                 self.islands.union(ia, ib);
             }
         }
-        for &(a, b, _) in &ties {
-            if let (Some(&ia), Some(&ib)) = (self.id_to_idx.get(&a), self.id_to_idx.get(&b)) {
+        for t in &ties {
+            if let (Some(&ia), Some(&ib)) = (self.id_to_idx.get(&t.a), self.id_to_idx.get(&t.b)) {
                 self.islands.union(ia, ib);
             }
         }
@@ -680,7 +738,7 @@ impl Bodies {
                 let b = &self.list[i];
                 let by = |id: u32| id == 0 || self.id_to_idx.get(&id).is_some_and(|&k| held[k]);
                 let on = b.hold.on.iter().any(|&id| id != 0 && by(id));
-                let hung = b.hold.calm >= HUNG_FOR && ties.iter().any(|&(a, c, pulls)| !pulls && ((a == b.id && by(c)) || (c == b.id && by(a))));
+                let hung = b.hold.calm >= HUNG_FOR && self.held_by_ties(b, &ties, &held);
                 if on || hung {
                     (held[i], more) = (true, true);
                 }
@@ -1090,11 +1148,20 @@ pub(crate) struct Watch {
     last: (usize, usize, Option<(u32, [f64; 3])>),
 }
 
+/// One active joint snapshot for `settle` and `lies`.
+struct Tie {
+    a: u32,
+    b: u32,
+    pulls: bool,
+    /// For unilateral ropes (`Distance` with `min_dist == 0`): `(local_a, local_b, max_dist)`.
+    rope: Option<(V, V, f32)>,
+}
+
 /// Whether a loose piece lies on the world and on nothing that may move off, and leans against nothing that may:
 /// only then is it put down as cells. Walks `Hold::on` and `Hold::beside` transitively up to `CHAIN_CAP` bodies
 /// with fixed stack storage (no recursion, no per-call allocation): a loose plank propped on another loose plank
 /// that rests on a parked car or movable crate is not baked into static world cells (#477).
-fn lies(list: &[Body], id_to_idx: &Map<u32, usize>, b: &Body, ties: &[(u32, u32, bool)]) -> bool {
+fn lies(list: &[Body], id_to_idx: &Map<u32, usize>, b: &Body, ties: &[Tie]) -> bool {
     if !b.hold.ground {
         return false;
     }
@@ -1109,7 +1176,7 @@ fn lies(list: &[Body], id_to_idx: &Map<u32, usize>, b: &Body, ties: &[(u32, u32,
                 continue;
             }
             let Some(&k) = id_to_idx.get(&id) else { continue };
-            if !list[k].loose(ties.iter().any(|t| t.0 == id || t.1 == id)) {
+            if !list[k].loose(ties.iter().any(|t| t.a == id || t.b == id)) {
                 return false;
             }
             if !seen[..seen_len].contains(&id) {
