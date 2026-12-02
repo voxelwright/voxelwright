@@ -46,17 +46,21 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
 - **Where it lives.** `Live::step` and `Live::inner` in `engine/core/src/bodies/living.rs` run every living
   body's motor: cars, carts, aircraft, boats and people on legs share one function, gated by `rides()`, `legs`
   and `flies`. A change for cars must not move people. Each grounded foot's suspension ray (`ray_hit`) returns
-  its hit cell; `surface_kind_at` reads the live `Ground` material (honoring edits while staying zero-allocation
-  on unedited Bay and town columns), `material_base_grip` maps it to a dry factor, and `wet_surface_factor`
+  its hit cell; `surface_kind_at` reads the live `Ground` material via `Ground::live_kind_no_alloc` with per-foot
+  `(cell, edit_gen)` caching (honoring edits without allocating 512 KB `Ground::kept` sectors and keeping unedited
+  procedural town 1-cell street risers on `city::top`), `material_base_grip` maps it to a dry factor (which also
+  gates `j_offroad` so wet paved asphalt never hits an off-road drag cliff), and `wet_surface_factor`
   applies speed-dependent rain/hydroplaning grip loss from core `Bodies::rain_intensity` (`bodies_set_env`, the
   single owner of rain for player, resident, and traffic vehicles, reconciled via `max` with any explicit
   per-vehicle `drive_aux` wetness override) to both live ground and explicit `surface_grip` overrides. The page
   sends motor numbers with `living_motor`, controls with `living_drive` (which clears `boost_ask`), and boost /
-  optional overrides with `living_drive_aux` (`engine/page/mover.ts`); an omitted wetness or surface grip goes
-  as `NaN`, which the core leaves as it was.
+  optional overrides with `living_drive_aux` (`engine/page/mover.ts`); omitted wetness (`NaN`), `HOLD` expiry,
+  sleep, and `living_place` clear `live.wetness` back to `0.0` (follow core `rain_intensity`), while an omitted
+  `surface_grip` (`NaN`) leaves the surface override as it was.
 - **The rung we are on.** See the ladder below. Today's cars are on rung 1 with hand-written handling layered on
   top (drift, boost, launch, recovery). `Live::inner` fits a 2×2 road plane `(road_grade, road_cross)` across
-  grounded attached feet and applies uncapped 3D inclined-plane gravity `-dv_load * (rg·flat + rc·right) / (1 + rg² + rc²)`
+  grounded attached feet (holding/decaying the previous plane on diagonal rank-1 two-wheel contacts so straight
+  grades never fabricate phantom cross-slope) and applies uncapped 3D inclined-plane gravity `-dv_load * (rg·flat + rc·right) / (1 + rg² + rc²)`
   proportional to actual vertical spring support (never double-counting vertical `-G·h`), uses a continuous
   longitudinal model with no `go == 0.0` branch:
   drive torque calibrated to meet Chalmers rolling resistance (`ROLL_RESIST = 0.01`, `0.01·Fz`) and quadratic

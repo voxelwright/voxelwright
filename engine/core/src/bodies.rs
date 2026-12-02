@@ -320,6 +320,8 @@ pub struct Ground {
     /// Whether any cell that goes up when hit (kinds.rs `CHARGED`) has been seen in the world: a fire need not look
     /// for one beside it until then.
     pub(crate) charged: bool,
+    /// Monotonic generation bumped whenever `edits` or loaded Bay/ground columns change, for O(1) per-foot caches.
+    pub(crate) edit_gen: u64,
     /// The boxes of the edits made since the water last asked (water.rs): what flows goes by what stands.
     pub(crate) latest: Vec<([i32; 3], [i32; 3])>,
 }
@@ -381,12 +383,14 @@ impl Ground {
             fills: 0,
             asked: 0,
             charged: false,
+            edit_gen: 0,
             latest: Vec::new(),
         }
     }
 
     /// Indexes edit `at` into `sector_edits` and `col_edits`. Handles both O(1) appends and rare middle inserts.
     fn index_edit(&mut self, at: usize) {
+        self.edit_gen = self.edit_gen.wrapping_add(1);
         let last = at + 1 == self.edits.len();
         if !last {
             let cut = at as u32;
@@ -861,6 +865,7 @@ impl Ground {
     #[cfg(test)]
     fn undo(&mut self) {
         if let (Some(_), Some(_), Some(b)) = (self.edits.pop(), self.ours.pop(), self.boxes.pop()) {
+            self.edit_gen = self.edit_gen.wrapping_add(1);
             self.rebuild_edit_index();
             self.forget(b);
             let s = SIDE as i32;
@@ -870,6 +875,7 @@ impl Ground {
 
     /// Every sector made is forgotten: asked for again, each is made from the edits as they are now read.
     pub(crate) fn forget_all(&mut self) {
+        self.edit_gen = self.edit_gen.wrapping_add(1);
         self.forget(([i32::MIN; 3], [i32::MAX; 3]));
         self.kept.clear();
     }
@@ -877,6 +883,7 @@ impl Ground {
     /// What was made of the columns from (x0, z0) to (x1, z1) is forgotten (#526: a pack of the Bay came there after
     /// it was asked about, when it was water): asked for again, it is made from the packs and the edits as they are now.
     pub(crate) fn forget_columns(&mut self, x0: i32, z0: i32, x1: i32, z1: i32) {
+        self.edit_gen = self.edit_gen.wrapping_add(1);
         let (lo, hi) = ([x0, i32::MIN, z0], [x1, i32::MAX, z1]);
         self.forget((lo, hi));
         let s = SIDE as i32;
@@ -2751,6 +2758,144 @@ impl Ground {
         let Sector::Bits(_, _, coarse) = &self.slots[slot] else { return 0 };
         let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
         FUELS[(coarse.sort[0][i >> 6] >> (i & 63) & 1 | (coarse.sort[1][i >> 6] >> (i & 63) & 1) << 1) as usize]
+    }
+
+    /// What the cell is made of, without allocating or evicting 512 KB `Ground::kept` sectors (#307).
+    /// On unedited procedural town columns, treats the top surface and its 1-cell street riser face (`cy >= g - 1`)
+    /// as the procedural surface material (`city::top`) so tilted suspension rays never drop to subsurface `EARTH`.
+    /// Otherwise reads warm `self.kept` when present, or scans only edits in `sector_edits[key]` whose AABB covers
+    /// `(cx, cy, cz)` in reverse order before falling back to the procedural surface.
+    pub(crate) fn live_kind_no_alloc(&mut self, cx: i32, cy: i32, cz: i32) -> Kind {
+        let bay = crate::bay::on();
+        let has_col_edit = self.box_hits_col(cx, cz, cy, cy);
+        if !has_col_edit {
+            if bay {
+                let key = [cx >> 6, cy >> 6, cz >> 6];
+                if let Some(kept) = self.kept.get_mut(&key) {
+                    self.asked = self.asked.wrapping_add(1);
+                    kept.1 = self.asked;
+                    return match &kept.0 {
+                        Kept::Same(kind) => *kind,
+                        Kept::Cells(cells) => cells[at((cx & 63) as usize, (cy & 63) as usize, (cz & 63) as usize)],
+                    };
+                }
+                return crate::bay::kind_single(cx, cy, cz);
+            }
+            let g = crate::city::ground(cx, cz);
+            if cy > g + 2 {
+                return crate::kinds::kind(CONCRETE, crate::kinds::OWN);
+            }
+            if cy >= g - 1 {
+                return crate::city::top(cx, cz);
+            }
+        }
+        let key = [cx >> 6, cy >> 6, cz >> 6];
+        if let Some(kept) = self.kept.get_mut(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            kept.1 = self.asked;
+            return match &kept.0 {
+                Kept::Same(kind) => *kind,
+                Kept::Cells(cells) => cells[at((cx & 63) as usize, (cy & 63) as usize, (cz & 63) as usize)],
+            };
+        }
+        let mut base: Option<(usize, Kind)> = None;
+        let mut saw_blast = false;
+        if has_col_edit {
+            if let Some(indices) = self.sector_edits.get(&key) {
+                for (pos, &idx) in indices.iter().enumerate().rev() {
+                    let i = idx as usize;
+                    let (lo, hi) = self.boxes[i];
+                    if cx < lo[0] || cx >= hi[0] || cy < lo[1] || cy >= hi[1] || cz < lo[2] || cz >= hi[2] {
+                        continue;
+                    }
+                    match &self.edits[i] {
+                        Edit::Runs(runs) | Edit::Rows(runs) => {
+                            if let Some(r) = runs.iter().rev().find(|r| r.y == cy && r.z == cz && r.x0 <= cx && cx < r.x1) {
+                                base = Some((pos, crate::scratch::plain(r.kind)));
+                                break;
+                            }
+                        }
+                        Edit::Boxes(boxes) => {
+                            if let Some(bx) = boxes.iter().rev().find(|b| {
+                                b.x0 <= cx && cx < b.x1 && b.y0 <= cy && cy < b.y1 && b.z0 <= cz && cz < b.z1
+                            }) {
+                                base = Some((pos, crate::scratch::plain(bx.kind)));
+                                break;
+                            }
+                        }
+                        Edit::Ball { centre, radius, kind: 0 } => {
+                            if *radius > 0 {
+                                let reach = (*radius as i64) * 44 / 16 + 1;
+                                let dx = (cx as i64).saturating_sub(centre[0] as i64);
+                                let dy = (cy as i64).saturating_sub(centre[1] as i64);
+                                let dz = (cz as i64).saturating_sub(centre[2] as i64);
+                                let d2 = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)).saturating_add(dz.saturating_mul(dz));
+                                if d2 <= reach.saturating_mul(reach) {
+                                    saw_blast = true;
+                                }
+                            }
+                        }
+                        Edit::Ball { centre, radius, kind } => {
+                            if *radius >= 0 {
+                                let dx = (cx as i64).saturating_sub(centre[0] as i64);
+                                let dy = (cy as i64).saturating_sub(centre[1] as i64);
+                                let dz = (cz as i64).saturating_sub(centre[2] as i64);
+                                let r = *radius as i64;
+                                let d2 = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)).saturating_add(dz.saturating_mul(dz));
+                                if d2 <= r.saturating_mul(r) {
+                                    base = Some((pos, crate::scratch::plain(*kind)));
+                                    break;
+                                }
+                            }
+                        }
+                        Edit::Fine(..) => {}
+                    }
+                }
+            }
+        }
+        let (start_pos, mut k) = match base {
+            Some((pos, kind)) => (pos + 1, kind),
+            None => {
+                let proc_kind = if bay {
+                    crate::bay::kind_single(cx, cy, cz)
+                } else {
+                    let g = crate::city::ground(cx, cz);
+                    if cy > g + 2 {
+                        crate::kinds::kind(CONCRETE, crate::kinds::OWN)
+                    } else if cy >= g - 1 {
+                        crate::city::top(cx, cz)
+                    } else {
+                        crate::kinds::kind(EARTH, crate::kinds::OWN)
+                    }
+                };
+                (0, proc_kind)
+            }
+        };
+        if saw_blast && k != 0 {
+            if let Some(indices) = self.sector_edits.get(&key) {
+                for &idx in &indices[start_pos..] {
+                    let i = idx as usize;
+                    let (lo, hi) = self.boxes[i];
+                    if cx < lo[0] || cx >= hi[0] || cy < lo[1] || cy >= hi[1] || cz < lo[2] || cz >= hi[2] {
+                        continue;
+                    }
+                    if let Edit::Ball { centre, radius, kind: 0 } = &self.edits[i] {
+                        if *radius > 0 {
+                            let bb = crate::scratch::BlastBounds::new(*centre, *radius, crate::scratch::lumps(centre));
+                            let dx = (cx as i64).saturating_sub(centre[0] as i64);
+                            let dy = (cy as i64).saturating_sub(centre[1] as i64);
+                            let dz = (cz as i64).saturating_sub(centre[2] as i64);
+                            let d2 = dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)).saturating_add(dz.saturating_mul(dz));
+                            if bb.hits(cx as i64, cy as i64, cz as i64, d2, k) {
+                                k = 0;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        k
     }
 
     /// What the cell is made of. Slower than `solid`: its sector is made whole, and the last few asked about are kept.

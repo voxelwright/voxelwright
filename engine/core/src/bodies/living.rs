@@ -94,6 +94,10 @@ pub struct Foot {
     pub road: f32,
     pub rise: f32,
     pub surf: f32,
+    /// Per-foot cached dry base grip for `(surf_cell, surf_gen)` so stationary or same-cell wheels pay O(1) (#307).
+    surf_cell: [i32; 3],
+    surf_gen: u64,
+    surf_base: f32,
 }
 
 pub struct Live {
@@ -199,6 +203,9 @@ pub struct Live {
     pub surface_grip: f32,
     surf_base: f32,
     wheelbase: f32,
+    /// Last resolved 2D road plane slopes `(road_grade, road_cross)` held/decayed across rank-1 or diagonal contacts.
+    road_grade: f32,
+    road_cross: f32,
     /// What another rolling vehicle meets it as (hull.rs): made when it is given a motor that rides. And how much of
     /// its speed other vehicles' hulls took from it in the step.
     pub(super) hull: Option<Box<super::hull::Hull>>,
@@ -220,7 +227,7 @@ impl Live {
             steer_now: 0.0, steer_rad: 0.0, prev_rolls: 0.0, long_acc: 0.0, lat_acc: 0.0,
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
-            wetness: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, hull: None, given: [0.0; 3],
+            wetness: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
             detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
         }
     }
@@ -242,11 +249,13 @@ impl Live {
         self.turns = n[8].clamp(0.0, 12.0);
         self.jump = n[9].clamp(0.0, 300.0);
         self.tough = n[10].clamp(10.0, 2000.0);
-        self.feet = n[11..].chunks_exact(6).take(16).map(|f| Foot { at: [f[0], f[1], f[2]], reach: f[3].clamp(1.0, 24.0), steers: f[4] != 0.0, drives: f[5] != 0.0, pressed: 0.0, spun: 0.0, road: f32::NAN, rise: 0.0, surf: 1.0 }).collect();
+        self.feet = n[11..].chunks_exact(6).take(16).map(|f| Foot { at: [f[0], f[1], f[2]], reach: f[3].clamp(1.0, 24.0), steers: f[4] != 0.0, drives: f[5] != 0.0, pressed: 0.0, spun: 0.0, road: f32::NAN, rise: 0.0, surf: 1.0, surf_cell: [i32::MIN; 3], surf_gen: u64::MAX, surf_base: 1.0 }).collect();
         self.detached_wheels = 0;
         self.carved_wheels = 0;
         self.wheel_health = [1.0; 4];
         self.steer_rad = 0.0;
+        self.road_grade = 0.0;
+        self.road_cross = 0.0;
         let fwd = FRONTS[self.front as usize];
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         for f in &self.feet {
@@ -449,36 +458,10 @@ fn material_base_grip(mat: u8) -> f32 {
 }
 
 /// Live cell kind at a grounded foot's hit cell, honoring all world edits (craters, placed patches) without
-/// allocating 512 KB `Ground::kept` sectors on unedited Bay or procedural town columns.
+/// allocating 512 KB `Ground::kept` sectors on edited or unedited Bay and procedural town columns (#307).
 #[inline]
 fn surface_kind_at(ground: &mut Ground, cell: [i32; 3]) -> Kind {
-    let [cx, cy, cz] = cell;
-    let key = [cx >> 6, cy >> 6, cz >> 6];
-    if let Some(kept) = ground.kept.get_mut(&key) {
-        ground.asked += 1;
-        kept.1 = ground.asked;
-        return match &kept.0 {
-            Kept::Same(kind) => *kind,
-            Kept::Cells(cells) => cells[at((cx & 63) as usize, (cy & 63) as usize, (cz & 63) as usize)],
-        };
-    }
-    if crate::bay::on() {
-        if !ground.box_hits_col(cx, cz, cy, cy) {
-            return crate::bay::kind_single(cx, cy, cz);
-        }
-        return ground.kind(cx, cy, cz);
-    }
-    if ground.box_hits_col(cx, cz, cy, cy) {
-        return ground.kind(cx, cy, cz);
-    }
-    let g = crate::city::ground(cx, cz);
-    if cy < g {
-        return ground.kind(cx, cy, cz);
-    }
-    if cy > g + 2 {
-        return crate::kinds::kind(CONCRETE, crate::kinds::OWN);
-    }
-    crate::city::top(cx, cz)
+    ground.live_kind_no_alloc(cell[0], cell[1], cell[2])
 }
 
 /// Speed-dependent wet grip multiplier: combines low-speed wet-film reduction (Bosch) with quadratic
@@ -589,6 +572,9 @@ impl Live {
         let w = |v: V| frame.map_or(v, |q| turn(q, v));
         self.heard += h;
         let told = self.heard < HOLD;
+        if !told {
+            self.wetness = 0.0;
+        }
         let (go, turning, rise) = if told { (self.go, self.turn, self.rise) } else { (0.0, 0.0, 0.0) };
         let side = if told { self.side } else { 0.0 };
         // What only rides over the ground and the water (it hovers and has no lift) cannot be told to rise: it is no aircraft.
@@ -634,6 +620,7 @@ impl Live {
                         ry + across * f.road,
                     ]
                 });
+            let decay = (1.0 - 4.0 * h).max(0.0);
             if rolling && k > 0.0 {
                 let sa = aa - a * a / k;
                 let sr = rr - r * r / k;
@@ -643,14 +630,28 @@ impl Live {
                 let det = sa * sr - sar * sar;
                 let (rg, rc) = if det > 16.0 {
                     ((say * sr - sry * sar) / det, (sry * sa - say * sar) / det)
+                } else if sr < 4.0 && sa > 4.0 {
+                    // Same lateral side (or narrow 2-wheel inline chord): resolve grade only, gently decay cross-slope.
+                    (say / sa, self.road_cross * decay)
+                } else if sa < 4.0 && sr > 4.0 {
+                    // Same axle: resolve cross-slope only, gently decay grade.
+                    (self.road_grade * decay, sry / sr)
                 } else {
-                    (
-                        if sa > 4.0 { say / sa } else { 0.0 },
-                        if sr > 4.0 { sry / sr } else { 0.0 },
-                    )
+                    // Diagonal rank-1 chord (both sa >= 4 and sr >= 4 with det <= 16) or single foot: hold/decay
+                    // previous plane instead of fabricating a phantom cross-slope from the longitudinal grade (#307).
+                    (self.road_grade * decay, self.road_cross * decay)
                 };
+                self.road_grade = rg;
+                self.road_cross = rc;
                 (k / self.standing().max(1) as f32, rg, rc)
             } else {
+                if rolling {
+                    self.road_grade *= decay;
+                    self.road_cross *= decay;
+                } else {
+                    self.road_grade = 0.0;
+                    self.road_cross = 0.0;
+                }
                 (0.0, 0.0, 0.0)
             }
         };
@@ -803,6 +804,7 @@ impl Live {
             wheel: V,
             across: V,
             press: f32,
+            base: f32,
             surf: f32,
             base_most: f32,
             along: f32,
@@ -815,7 +817,7 @@ impl Live {
         const EMPTY_WHEEL: WheelPatch = WheelPatch {
             foot_idx: 0,
             at: [0.0; 3], wheel: [1.0, 0.0, 0.0], across: [0.0, 0.0, 1.0],
-            press: 0.0, surf: 1.0, base_most: 0.0, along: 0.0, drive: 0.0,
+            press: 0.0, base: 1.0, surf: 1.0, base_most: 0.0, along: 0.0, drive: 0.0,
             want_long: 0.0, lat_cap: 0.0, steers: false, drives: false,
         };
         let mut wheels = [EMPTY_WHEEL; MAX_FEET];
@@ -928,11 +930,18 @@ impl Live {
             }
             let (wheel, across) = if foot.steers { (add(scale(flat, cos), scale(right, sin)), sub(scale(right, cos), scale(flat, sin))) } else { (flat, right) };
             let v_at = b.speed_at(at);
+            let surf_gen = (ground.edit_gen << 1) | u64::from(crate::bay::on());
             let w_base = if rolling {
                 if self.surface_grip > 0.0 {
                     self.surface_grip.clamp(0.3, 1.5)
+                } else if hit_cell == foot.surf_cell && surf_gen == foot.surf_gen {
+                    foot.surf_base
                 } else {
-                    material_base_grip(material(surface_kind_at(ground, hit_cell)))
+                    let base = material_base_grip(material(surface_kind_at(ground, hit_cell)));
+                    foot.surf_cell = hit_cell;
+                    foot.surf_gen = surf_gen;
+                    foot.surf_base = base;
+                    base
                 }
             } else {
                 1.0
@@ -950,6 +959,7 @@ impl Live {
                     wheel,
                     across,
                     press,
+                    base: w_base,
                     surf: w_surf,
                     base_most,
                     along: 0.0,
@@ -1074,9 +1084,10 @@ impl Live {
                     let v_pred = w.along + dv_drive_flat * dot(w.wheel, flat);
                     let p_pred = v_pred * on_share;
                     let v_pred_abs = v_pred.abs();
-                    // 1. Rolling resistance (Chalmers c_rr = 0.01) + off-road surface drag.
+                    // 1. Rolling resistance (Chalmers c_rr = 0.01) + off-road surface drag (gated on dry base grip,
+                    //    never wet paved asphalt hydroplaning).
                     let j_rr = ROLL_RESIST * w.press * h;
-                    let j_offroad = if rolling && w.surf < 0.72 { v_abs * 0.06 * (1.0 - w.surf) * share * h } else { 0.0 };
+                    let j_offroad = if rolling && w.base < 0.72 { v_abs * 0.06 * (1.0 - w.base) * share * h } else { 0.0 };
                     // 2. Aerodynamic drag + quadratic overspeed bleed above `top` (measured above rolling + aero drag
                     //    so post-boost overspeed bleed stays smooth and never stacks above the overspeed curve).
                     let j_aero = AERO_DRAG * v_abs * v_abs * share * h;
@@ -1508,6 +1519,14 @@ impl Bodies {
     /// One living thing's motor, if it is awake.
     pub(super) fn motor_of(&mut self, i: usize, h: f32) {
         if self.list[i].asleep {
+            if let Some(live) = &mut self.list[i].live {
+                if live.wetness > 0.0 {
+                    live.heard += h;
+                    if live.heard >= HOLD {
+                        live.wetness = 0.0;
+                    }
+                }
+            }
             return;
         }
         let Some(mut live) = self.list[i].live.take() else { return };
@@ -1894,9 +1913,8 @@ impl Bodies {
         if boost.is_finite() {
             live.boost_ask = boost > 0.5;
         }
-        if wetness.is_finite() {
-            live.wetness = wetness.clamp(0.0, 1.0);
-        }
+        // NaN wetness means "no per-vehicle override — follow core `Bodies::rain_intensity`" (#307).
+        live.wetness = if wetness.is_finite() { wetness.clamp(0.0, 1.0) } else { 0.0 };
         if surface_grip.is_finite() {
             live.surface_grip = if surface_grip > 0.0 { surface_grip.clamp(0.3, 1.5) } else { 0.0 };
         }
@@ -1942,10 +1960,13 @@ impl Bodies {
         (live.steer_now, live.steer_rad, live.prev_rolls, live.long_acc, live.lat_acc) = (0.0, 0.0, 0.0, 0.0, 0.0);
         (live.burnout_charge, live.launch_timer, live.launch_power) = (0.0, 0.0, 0.0);
         (live.boost_ask, live.boost_on, live.boost_cd, live.air_time, live.overturned) = (false, false, 0.0, 0.0, 0.0);
+        live.wetness = 0.0;
         live.surf_base = 1.0;
+        (live.road_grade, live.road_cross) = (0.0, 0.0);
         // What its feet knew of the road was where it stood before.
         for foot in &mut live.feet {
-            (foot.road, foot.rise) = (f32::NAN, 0.0);
+            (foot.road, foot.rise, foot.surf) = (f32::NAN, 0.0, 1.0);
+            foot.surf_cell = [i32::MIN; 3];
         }
         // A vehicle is put clear of whatever is coming into the place (hull.rs): by now a car that struck it is there.
         self.clear(id);
@@ -4815,12 +4836,12 @@ pub mod tests {
         assert!((fuel - 0.25).abs() < 1e-4, "place() must preserve boost_fuel: got {fuel}");
         assert_eq!(the(&bodies, id).live.as_ref().unwrap().overturned, 0.0, "place() must clear a roll-over in progress");
 
-        // 4. A drive_aux call that leaves wetness or surface grip out (NaN, as mover.ts and world.mjs now send them)
-        // keeps what the core held: a boost-only call no longer dries the rain grip (#333 latent).
+        // 4. In drive_aux, NaN wetness clears any per-vehicle wetness override so the car follows core `rain_intensity`
+        // (#307), while omitted `surface_grip` and `boost` keep what the core held.
         assert!(bodies.drive_aux(id, 0.0, 0.8, 1.2));
         assert!(bodies.drive_aux(id, 1.0, f32::NAN, f32::NAN));
         let live = the(&bodies, id).live.as_ref().unwrap();
-        assert!(live.boost_ask && (live.wetness - 0.8).abs() < 1e-6 && (live.surface_grip - 1.2).abs() < 1e-6, "omitted fields keep their values: wet {} grip {}", live.wetness, live.surface_grip);
+        assert!(live.boost_ask && live.wetness == 0.0 && (live.surface_grip - 1.2).abs() < 1e-6, "NaN wetness clears override while surface_grip keeps its value: wet {} grip {}", live.wetness, live.surface_grip);
         // A NaN boost leaves the held boost as it was too.
         assert!(bodies.drive_aux(id, f32::NAN, f32::NAN, f32::NAN));
         assert!(the(&bodies, id).live.as_ref().unwrap().boost_ask, "a NaN boost must not clear a held boost");
@@ -5716,6 +5737,294 @@ mod handling_307_tests {
         assert!(
             decel_ovr_wet < decel_ovr_dry * 0.80,
             "rain must still reduce grip when a surface_grip override is active: dry={decel_ovr_dry:.2}, wet={decel_ovr_wet:.2} cells/s^2"
+        );
+    }
+
+    /// #307 review fix 1: 12 cars spanning 12 edited sectors at phone-tier `keep_limit = 8` must not thrash
+    /// 512 KB `Ground::kept` sectors during per-wheel surface sampling.
+    #[test]
+    fn box18_edited_sectors_phone_tier_no_kept_thrash() {
+        let mut bodies = Bodies::new();
+        bodies.ground.set_keep_limit(8);
+        let mut runs = Vec::new();
+        for y in 2398..2400 {
+            for z in 4020..4100 {
+                runs.push(Run { x0: 0, x1: 820, y, z, kind: kind(ASPHALT, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let mut ids = Vec::new();
+        for i in 0..12i32 {
+            let id = fleet(&mut bodies, "prius", [8 + i * 64, 2403, 4050]);
+            ids.push(id);
+        }
+        // Settle wheels onto the edited road and warm `Sector::Bits`.
+        for _ in 0..30 {
+            for &id in &ids {
+                bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+            }
+            bodies.out.clear();
+            bodies.advance(STEP);
+        }
+        let fills_before = bodies.ground.fills;
+        let t0 = std::time::Instant::now();
+        for _ in 0..20 {
+            for &id in &ids {
+                bodies.drive(id, 0.5, 0.0, 0.0, false, false);
+            }
+            bodies.out.clear();
+            bodies.advance(STEP);
+        }
+        let ms_per_step = t0.elapsed().as_secs_f64() * 1e3 / 20.0;
+        let delta_fills = bodies.ground.fills - fills_before;
+        let kept_cells = bodies.ground.kept_cells_count();
+        eprintln!("box18 12-car phone tier: delta_fills={delta_fills}, kept_cells={kept_cells}, {ms_per_step:.3} ms/step");
+        assert!(
+            delta_fills <= 12,
+            "12 cars across 12 edited sectors at keep_limit=8 must not thrash sector fills: delta_fills={delta_fills}"
+        );
+        assert_eq!(kept_cells, 0, "per-wheel surface reads must not allocate 512 KB Ground::kept sectors");
+        #[cfg(not(debug_assertions))]
+        assert!(
+            ms_per_step < 0.5,
+            "12 cars across 12 edited sectors must stay < 0.5 ms/step in release: got {ms_per_step:.3} ms/step"
+        );
+    }
+
+    /// #307 review fix 2: diagonal 2-wheel grounding (FL+RR) on a straight 30% grade (zero cross-slope) must not
+    /// fabricate a phantom cross-slope that pulls a Prius sideways or rolls a scooter.
+    #[test]
+    fn box17_diagonal_two_wheel_grounding_no_phantom_cross_slope() {
+        let base = 2400;
+        let grade = 0.30f32;
+        // Part A: Prius on straight 30% grade with only FL (idx 2) + RR (idx 1) grounded.
+        {
+            let mut bodies = Bodies::new();
+            build_profile(&mut bodies, base, 1200, 1800, -10, 220, |x| {
+                (((x - 1200) as f32 * grade).round() as i32).max(0)
+            });
+            let y0 = base + (250.0 * grade).round() as i32 + 6;
+            let id = fleet(&mut bodies, "prius", [1450, y0, 4050]);
+            run(&mut bodies, 1.5, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.vel = [0.0; 3];
+                b.spin = [0.0; 3];
+                let live = b.live.as_mut().unwrap();
+                live.grip = 0.0;
+                // Detach RL (0) and FR (3), leaving diagonal FL (2) + RR (1).
+                live.detached_wheels = (1 << 0) | (1 << 3);
+                live.feet[0].road = f32::NAN;
+                live.feet[3].road = f32::NAN;
+            }
+            bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            let dv_z = the(&bodies, id).vel[2];
+            eprintln!("box17 diagonal FL+RR Prius on straight 30% grade: dv_z={dv_z:.4} cells/step");
+            assert!(
+                dv_z.abs() < 0.01,
+                "diagonal 2-wheel grounding on straight 30% grade must not pull Prius sideways: dv_z={dv_z:.4}"
+            );
+        }
+        // Part B: Scooter on straight 30% grade with only FL (idx 2) + RR (idx 1) grounded stays upright.
+        {
+            let mut bodies = Bodies::new();
+            build_profile(&mut bodies, base, 1200, 1800, -10, 220, |x| {
+                (((x - 1200) as f32 * grade).round() as i32).max(0)
+            });
+            let y0 = base + (250.0 * grade).round() as i32 + 5;
+            let id = fleet(&mut bodies, "scooter", [1450, y0, 4050]);
+            run(&mut bodies, 1.5, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.vel = [0.0; 3];
+                b.spin = [0.0; 3];
+                let live = b.live.as_mut().unwrap();
+                live.detached_wheels = (1 << 0) | (1 << 3);
+                live.feet[0].road = f32::NAN;
+                live.feet[3].road = f32::NAN;
+            }
+            let mut max_up_z = 0.0f32;
+            for _ in 0..30 {
+                bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let up = turn(the(&bodies, id).rot, [0.0, 1.0, 0.0]);
+                max_up_z = max_up_z.max(up[2].abs());
+            }
+            eprintln!("box17 diagonal FL+RR scooter on straight 30% grade: max |up[2]|={max_up_z:.4}");
+            assert!(
+                max_up_z < 0.05,
+                "diagonal 2-wheel grounding on straight 30% grade must not roll scooter: max |up[2]|={max_up_z:.4}"
+            );
+        }
+    }
+
+    /// #307 review fix 3: `j_offroad` must gate on dry base grip (`w_base < 0.72`), never wet paved `w.surf < 0.72` —
+    /// coasting across 165..170 cells/s in rain=1.0 is smooth and wet flat asphalt top speed stays within 2% of dry.
+    #[test]
+    fn box18_wet_paved_asphalt_no_offroad_cliff_and_keeps_top_speed() {
+        // Part A: smooth monotonic deceleration across 170 -> 165 cells/s in rain = 1.0.
+        {
+            let mut bodies = Bodies::new();
+            bodies.set_env(Some(0.0), 1.0);
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.rouse();
+                b.vel = [174.0, 0.0, 0.0];
+                b.spin = [0.0; 3];
+            }
+            let mut prev_v = 174.0f32;
+            let mut prev_decel: Option<f32> = None;
+            let mut max_jump = 0.0f32;
+            let mut crossed = false;
+            for _ in 0..120 {
+                bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let v = the(&bodies, id).vel[0];
+                let decel = (prev_v - v) / STEP;
+                if v <= 171.0 && prev_v >= 162.0 {
+                    crossed = true;
+                    if let Some(pd) = prev_decel {
+                        max_jump = max_jump.max((decel - pd).abs());
+                    }
+                    prev_decel = Some(decel);
+                }
+                prev_v = v;
+                if v < 160.0 {
+                    break;
+                }
+            }
+            eprintln!("box18 rain coast 171->162 cells/s max step decel jump={max_jump:.3} cells/s^2");
+            assert!(crossed, "must cross 171..162 cells/s window");
+            assert!(
+                max_jump < 0.5,
+                "wet paved asphalt coasting must not hit a discontinuous j_offroad cliff near 167 cells/s: max_jump={max_jump:.3} cells/s^2"
+            );
+        }
+        // Part B: flat paved asphalt top speed in rain=1.0 stays within 2% of dry.
+        let top_at = |rain: f32| {
+            let mut bodies = Bodies::new();
+            bodies.set_env(Some(0.0), rain);
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            run(&mut bodies, 14.0, id, [1.0, 0.0, 0.0]);
+            the(&bodies, id).vel[0]
+        };
+        let dry_top = top_at(0.0);
+        let wet_top = top_at(1.0);
+        eprintln!("box18 flat asphalt top speed: dry={dry_top:.2}, wet={wet_top:.2} cells/s");
+        assert!(
+            wet_top >= dry_top * 0.98,
+            "wet flat paved asphalt top speed must stay within 2% of dry: dry={dry_top:.2}, wet={wet_top:.2}"
+        );
+    }
+
+    /// #307 review fix 4: Prius climbing unedited procedural town main street (`x = 3050..3250, z = 4069`) must keep
+    /// `foot.surf == 1.0` across 1-cell street risers and allocate 0 `Ground::kept` sectors.
+    #[test]
+    fn box18_unedited_town_street_riser_keeps_asphalt_grip_and_zero_kept() {
+        let mut bodies = Bodies::new();
+        let id = fleet(&mut bodies, "prius", [3050, city::ground(3072, 4069) + 4, 4060]);
+        let mut min_surf = 1.0f32;
+        for step in 0..360 {
+            let go = if step < 40 { 0.0 } else { 0.7 };
+            bodies.drive(id, go, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            let live = the(&bodies, id).live.as_ref().unwrap();
+            for f in &live.feet {
+                if f.road.is_finite() {
+                    min_surf = min_surf.min(f.surf);
+                }
+            }
+        }
+        let end_x = spot(&bodies, id)[0];
+        let kept = bodies.ground.kept_count();
+        eprintln!("box18 unedited town hill climb: end_x={end_x:.1}, min_surf={min_surf:.4}, kept={kept}");
+        assert!(end_x > 3200.0, "Prius must climb past x=3200 on town main street: end_x={end_x:.1}");
+        assert!(
+            (min_surf - 1.0).abs() < 1e-4,
+            "unedited town street 1-cell risers must keep foot.surf == 1.0 (not drop to EARTH 0.64): min_surf={min_surf:.4}"
+        );
+        assert_eq!(kept, 0, "unedited town street climb must allocate 0 Ground::kept sectors: kept={kept}");
+    }
+
+    /// #307 review fix 5: a one-time `drive_aux` wetness override must clear on `place()`, on `HOLD` expiry (> 1.0 s),
+    /// and when `drive_aux` is called with `wetness = NaN` ("follow core `rain_intensity`").
+    #[test]
+    fn box16_drive_aux_wetness_override_clears_on_place_hold_and_nan() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        bodies.set_env(Some(0.0), 0.0);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+
+        // Path 1: cleared by place().
+        bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+        assert!(bodies.drive_aux(id, 0.0, 1.0, f32::NAN));
+        bodies.advance(STEP);
+        assert_eq!(the(&bodies, id).live.as_ref().unwrap().wetness, 1.0);
+        assert!(the(&bodies, id).live.as_ref().unwrap().feet.iter().all(|f| !f.road.is_finite() || f.surf < 0.9));
+        let p = spot(&bodies, id);
+        assert!(bodies.place(id, p, [0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(the(&bodies, id).live.as_ref().unwrap().wetness, 0.0, "place() must clear wetness override");
+        for _ in 0..10 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+        }
+        assert!(
+            the(&bodies, id).live.as_ref().unwrap().feet.iter().all(|f| !f.road.is_finite() || (f.surf - 1.0).abs() < 1e-4),
+            "grounded feet must return to dry grip 1.0 after place()"
+        );
+
+        // Path 2: cleared after 1.5 s > HOLD without drive().
+        bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+        assert!(bodies.drive_aux(id, 0.0, 1.0, f32::NAN));
+        bodies.advance(STEP);
+        assert_eq!(the(&bodies, id).live.as_ref().unwrap().wetness, 1.0);
+        for _ in 0..90 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        assert_eq!(
+            the(&bodies, id).live.as_ref().unwrap().wetness,
+            0.0,
+            "1.5 s > HOLD without drive() must clear wetness override"
+        );
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.rouse();
+        }
+        bodies.advance(STEP);
+        assert!(
+            the(&bodies, id).live.as_ref().unwrap().feet.iter().all(|f| !f.road.is_finite() || (f.surf - 1.0).abs() < 1e-4),
+            "grounded feet must return to dry grip 1.0 after HOLD expiry"
+        );
+
+        // Path 3: cleared by drive_aux(id, 0.0, NaN, NaN).
+        bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+        assert!(bodies.drive_aux(id, 0.0, 1.0, f32::NAN));
+        bodies.advance(STEP);
+        assert_eq!(the(&bodies, id).live.as_ref().unwrap().wetness, 1.0);
+        assert!(bodies.drive_aux(id, 0.0, f32::NAN, f32::NAN));
+        assert_eq!(
+            the(&bodies, id).live.as_ref().unwrap().wetness,
+            0.0,
+            "drive_aux with wetness=NaN must clear override to follow core rain_intensity"
+        );
+        bodies.advance(STEP);
+        assert!(
+            the(&bodies, id).live.as_ref().unwrap().feet.iter().all(|f| !f.road.is_finite() || (f.surf - 1.0).abs() < 1e-4),
+            "grounded feet must return to dry grip 1.0 after drive_aux(NaN)"
         );
     }
 }
