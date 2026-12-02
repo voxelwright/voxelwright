@@ -3051,7 +3051,7 @@ mod tests {
     #[test]
     fn perf_20_active_balls_1s_under_half_ms() {
         let court = Court::regulation(CourtSurface::Hard, 0.0, 0.0);
-        let mut balls: Vec<SportsBall> = (0..20)
+        let balls: Vec<SportsBall> = (0..20)
             .map(|i| {
                 let f = i as f32;
                 SportsBall::new_tennis(
@@ -3070,25 +3070,32 @@ mod tests {
             }
         }
 
-        let start = std::time::Instant::now();
-        for _ in 0..TICK_HZ {
-            for b in &mut balls {
-                step_ball_tick(b, Some(&court), &[], CourtSurface::Hard, |_| false, false, None);
+        // Best of 5 runs from the same initial ball state, as melee.rs and nav/mod.rs time theirs:
+        // one sample judged alone flakes when `cargo test --release` saturates every core (#374).
+        let mut elapsed_ms = f64::INFINITY;
+        let mut last_balls = Vec::new();
+        for _ in 0..5 {
+            let mut run = balls.clone();
+            let start = std::time::Instant::now();
+            for _ in 0..TICK_HZ {
+                for b in &mut run {
+                    step_ball_tick(b, Some(&court), &[], CourtSurface::Hard, |_| false, false, None);
+                }
             }
+            elapsed_ms = elapsed_ms.min(start.elapsed().as_secs_f64() * 1000.0);
+            last_balls = run;
         }
-        let elapsed = start.elapsed();
-        let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
 
         // Prevent dead-code elimination.
-        let checksum: f32 = balls.iter().map(|b| b.pos[0] + b.pos[1] + b.pos[2]).sum();
+        let checksum: f32 = last_balls.iter().map(|b| b.pos[0] + b.pos[1] + b.pos[2]).sum();
         assert!(checksum.is_finite());
-        eprintln!("[sports perf] 20 active balls x 1s (120 ticks / 480 substeps): {elapsed_ms:.4} ms");
+        eprintln!("[sports perf] 20 active balls x 1s (120 ticks / 480 substeps), best of 5: {elapsed_ms:.4} ms");
 
         // Enforce strict < 0.5 ms budget under release optimization (`!cfg!(debug_assertions)`).
         if !cfg!(debug_assertions) {
             assert!(
                 elapsed_ms < 0.5,
-                "20 balls x 1s (120 ticks / 480 substeps) took {elapsed_ms:.3} ms (budget < 0.5 ms)"
+                "20 balls x 1s (120 ticks / 480 substeps) best of 5 took {elapsed_ms:.3} ms (budget < 0.5 ms)"
             );
         }
     }
