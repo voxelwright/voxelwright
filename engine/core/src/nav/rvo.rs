@@ -108,8 +108,13 @@ pub struct ObstacleSeg {
 pub struct Crowd {
     /// Contiguous SoA buffer: `data[field * MAX_AGENTS + idx]`.
     data: Box<[f32; CROWD_FLOATS]>,
-    /// Explicit 2D static obstacle segments (doorways, barricades, walls).
+    /// Explicit 2D static obstacle segments (doorways, barricades, walls) in local XZ coordinates.
     obstacles: Vec<ObstacleSeg>,
+    /// Integer world fine-cell origin `(origin_x, origin_z)` added to local agent XZ when querying `TileCache`.
+    origin_x: i32,
+    origin_z: i32,
+    /// Number of `resolve_overlaps` passes executed on the most recent `step`.
+    last_overlap_iters: usize,
     // Reusable scratch (zero allocations per `step`).
     grid_head: [u16; GRID_BUCKETS],
     grid_next: [u16; MAX_AGENTS],
@@ -131,6 +136,9 @@ impl Crowd {
         Self {
             data: Box::new([0.0; CROWD_FLOATS]),
             obstacles: Vec::new(),
+            origin_x: 0,
+            origin_z: 0,
+            last_overlap_iters: 0,
             grid_head: [u16::MAX; GRID_BUCKETS],
             grid_next: [u16::MAX; MAX_AGENTS],
             new_vx: [0.0; MAX_AGENTS],
@@ -144,6 +152,28 @@ impl Crowd {
     pub fn reset(&mut self) {
         self.data.fill(0.0);
         self.obstacles.clear();
+        self.origin_x = 0;
+        self.origin_z = 0;
+        self.last_overlap_iters = 0;
+    }
+
+    /// Sets the integer fine-cell world origin `(ox, oz)` for local-coordinate crowd simulation.
+    #[inline]
+    pub fn set_origin(&mut self, ox: i32, oz: i32) {
+        self.origin_x = ox;
+        self.origin_z = oz;
+    }
+
+    /// Returns the active local-coordinate world origin `(origin_x, origin_z)`.
+    #[inline]
+    pub fn origin(&self) -> (i32, i32) {
+        (self.origin_x, self.origin_z)
+    }
+
+    /// Returns the number of `resolve_overlaps` passes executed in the most recent `step`.
+    #[inline]
+    pub fn last_overlap_iters(&self) -> usize {
+        self.last_overlap_iters
     }
 
     pub fn clear_obstacles(&mut self) {
@@ -226,6 +256,7 @@ impl Crowd {
     pub fn step(&mut self, count: usize, dt: f32, time_horizon: f32, nav_tiles: Option<&TileCache>) -> usize {
         let n = count.min(MAX_AGENTS);
         if n == 0 || !dt.is_finite() || dt <= 0.0 {
+            self.last_overlap_iters = 0;
             return 0;
         }
         let tau = if time_horizon.is_finite() && time_horizon > dt {
@@ -312,7 +343,17 @@ impl Crowd {
             // 3b. Automatic static voxel wall / crater constraints from cached NavTile (O(1)).
             if has_nav && (flags_i & CROWD_FLAG_IGNORE_WORLD) == 0 {
                 if let Some(tiles) = nav_tiles {
-                    push_nav_tile_obstacles(&mut self.lines, tiles, pos_i, py_i, rad_i, inv_tau_obs, inv_dt);
+                    push_nav_tile_obstacles(
+                        &mut self.lines,
+                        tiles,
+                        pos_i,
+                        py_i,
+                        rad_i,
+                        inv_tau_obs,
+                        inv_dt,
+                        self.origin_x,
+                        self.origin_z,
+                    );
                 }
             }
 
@@ -641,8 +682,10 @@ impl Crowd {
     fn resolve_overlaps(&mut self, n: usize, inv_cell: f32, nav_tiles: Option<&TileCache>) {
         let has_nav = nav_tiles.is_some_and(|c| c.tile_count() > 0);
         let has_obst = !self.obstacles.is_empty() || has_nav;
+        self.last_overlap_iters = 0;
         self.build_grid(n, inv_cell);
         for iter in 0..48 {
+            self.last_overlap_iters = iter + 1;
             // Rebuild grid every 2 passes if iterations continue so shifted agents stay indexed.
             if iter > 0 && (iter & 1) == 0 {
                 self.build_grid(n, inv_cell);
@@ -764,7 +807,7 @@ impl Crowd {
                     }
                     if has_nav && (flags_i & CROWD_FLAG_IGNORE_WORLD) == 0 {
                         if let Some(tiles) = nav_tiles {
-                            if clamp_to_nav_tile(tiles, &mut pos, py, rad) {
+                            if clamp_to_nav_tile(tiles, &mut pos, py, rad, self.origin_x, self.origin_z) {
                                 max_pen = max_pen.max(0.1);
                             }
                         }
@@ -890,6 +933,7 @@ fn push_segment_orca(
 }
 
 /// Emits static ORCA half-planes for any blocked/crater cardinal neighbor around the agent's cached `NavTile` column.
+#[allow(clippy::too_many_arguments)]
 fn push_nav_tile_obstacles(
     lines: &mut Vec<Line>,
     cache: &TileCache,
@@ -898,10 +942,12 @@ fn push_nav_tile_obstacles(
     radius: f32,
     inv_tau_obs: f32,
     inv_dt: f32,
+    origin_x: i32,
+    origin_z: i32,
 ) {
-    let ix = pos.x.floor() as i32;
+    let ix = (pos.x.floor() as i32).saturating_add(origin_x);
     let iy = py.round() as i32;
-    let iz = pos.y.floor() as i32;
+    let iz = (pos.y.floor() as i32).saturating_add(origin_z);
     let tx = world_to_tile(ix);
     let tz = world_to_tile(iz);
     let Some(tile) = cache.get((tx, tz)) else { return };
@@ -929,9 +975,15 @@ fn push_nav_tile_obstacles(
         }
     }
 
-    let x0 = (tx * TILE_CELLS + cx as i32 * NAV_STEP) as f32;
+    let x0 = tx
+        .saturating_mul(TILE_CELLS)
+        .saturating_add(cx as i32 * NAV_STEP)
+        .saturating_sub(origin_x) as f32;
     let x1 = x0 + NAV_STEP as f32;
-    let z0 = (tz * TILE_CELLS + cz as i32 * NAV_STEP) as f32;
+    let z0 = tz
+        .saturating_mul(TILE_CELLS)
+        .saturating_add(cz as i32 * NAV_STEP)
+        .saturating_sub(origin_z) as f32;
     let z1 = z0 + NAV_STEP as f32;
     // Clamp wall standoff slightly under half-column width so narrow 1-column corridors stay traversable.
     let eff_r = radius.min(NAV_STEP as f32 * 0.45);
@@ -959,10 +1011,17 @@ fn push_nav_tile_obstacles(
 }
 
 /// Keeps `pos` from penetrating a blocked/crater cardinal edge of its cached `NavTile` column.
-fn clamp_to_nav_tile(cache: &TileCache, pos: &mut Vec2, py: f32, radius: f32) -> bool {
-    let ix = pos.x.floor() as i32;
+fn clamp_to_nav_tile(
+    cache: &TileCache,
+    pos: &mut Vec2,
+    py: f32,
+    radius: f32,
+    origin_x: i32,
+    origin_z: i32,
+) -> bool {
+    let ix = (pos.x.floor() as i32).saturating_add(origin_x);
     let iy = py.round() as i32;
-    let iz = pos.y.floor() as i32;
+    let iz = (pos.y.floor() as i32).saturating_add(origin_z);
     let tx = world_to_tile(ix);
     let tz = world_to_tile(iz);
     let Some(tile) = cache.get((tx, tz)) else { return false };
@@ -988,9 +1047,15 @@ fn clamp_to_nav_tile(cache: &TileCache, pos: &mut Vec2, py: f32, radius: f32) ->
         }
     }
 
-    let x0 = (tx * TILE_CELLS + cx as i32 * NAV_STEP) as f32;
+    let x0 = tx
+        .saturating_mul(TILE_CELLS)
+        .saturating_add(cx as i32 * NAV_STEP)
+        .saturating_sub(origin_x) as f32;
     let x1 = x0 + NAV_STEP as f32;
-    let z0 = (tz * TILE_CELLS + cz as i32 * NAV_STEP) as f32;
+    let z0 = tz
+        .saturating_mul(TILE_CELLS)
+        .saturating_add(cz as i32 * NAV_STEP)
+        .saturating_sub(origin_z) as f32;
     let z1 = z0 + NAV_STEP as f32;
     let eff_r = radius.min(NAV_STEP as f32 * 0.45);
     let mut moved = false;

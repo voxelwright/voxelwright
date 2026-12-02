@@ -3,14 +3,14 @@
 
 use crate::nav::heightfield::{
     DIR_OFFSETS, MOVE_WALK, NAV_ALLOW_CLIMB, NAV_ALLOW_DROP, NAV_ALLOW_VAULT, NAV_STEP,
-    NAV_WALK_ONLY, TILE_COLS, VoxelSource, move_allowed, opposite_dir, world_to_tile,
+    NAV_WALK_ONLY, TILE_CELLS, TILE_COLS, VoxelSource, move_allowed, opposite_dir, world_to_tile,
 };
 use crate::nav::tiles::{NavMap, NavSet, NavTile, TileCache, TileKey, edge_step_cost, tile_dijkstra};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 /// Maximum on-demand tiles baked during a single `find_path` call so a distant query cannot stall.
-const MAX_ON_DEMAND_TILES: usize = 196;
+pub const MAX_ON_DEMAND_TILES: usize = 32;
 /// Maximum fine-level A* node expansions per search.
 const MAX_FINE_EXPANSIONS: usize = 16_384;
 /// Maximum coarse HPA* portal expansions per search.
@@ -32,6 +32,7 @@ struct SpanRef {
 }
 
 /// Finds a multi-layer path from `(sx, sy, sz)` to `(gx, gy, gz)` under capability `flags`,
+/// baking at most [`MAX_ON_DEMAND_TILES`] cold tiles along the start->goal corridor,
 /// writing compact `[x, y, z, move_kind]` floats into `out` and returning the waypoint count.
 #[allow(clippy::too_many_arguments)]
 pub fn find_path<S: VoxelSource>(
@@ -46,6 +47,26 @@ pub fn find_path<S: VoxelSource>(
     flags: u32,
     out: &mut Vec<f32>,
 ) -> usize {
+    find_path_budgeted(cache, src, sx, sy, sz, gx, gy, gz, flags, MAX_ON_DEMAND_TILES, out)
+}
+
+/// Finds a multi-layer path from `(sx, sy, sz)` to `(gx, gy, gz)` under capability `flags`,
+/// baking at most `max_bake` cold tiles ordered by distance to the start->goal segment while
+/// pinning the start and goal tiles against cache eviction.
+#[allow(clippy::too_many_arguments)]
+pub fn find_path_budgeted<S: VoxelSource>(
+    cache: &mut TileCache,
+    src: &mut S,
+    sx: f32,
+    sy: f32,
+    sz: f32,
+    gx: f32,
+    gy: f32,
+    gz: f32,
+    flags: u32,
+    max_bake: usize,
+    out: &mut Vec<f32>,
+) -> usize {
     out.clear();
     if !sx.is_finite() || !sy.is_finite() || !sz.is_finite() || !gx.is_finite() || !gy.is_finite() || !gz.is_finite() {
         return 0;
@@ -56,31 +77,98 @@ pub fn find_path<S: VoxelSource>(
     let gtx = world_to_tile(gx.floor() as i32);
     let gtz = world_to_tile(gz.floor() as i32);
 
-    // Ensure tiles in a padded corridor around start and goal exist in cache.
-    let tile_dist = (stx - gtx).abs().max((stz - gtz).abs());
-    let pad = if tile_dist <= 2 { 1 } else { 2 };
-    let min_tx = stx.min(gtx) - pad;
-    let max_tx = stx.max(gtx) + pad;
-    let min_tz = stz.min(gtz) - pad;
-    let max_tz = stz.max(gtz) + pad;
+    // Ensure tiles along the start->goal corridor exist in cache, pinned so eviction never drops start/goal.
+    let tile_dist = (stx as i64 - gtx as i64).abs().max((stz as i64 - gtz as i64).abs());
+    let pad: i32 = if tile_dist <= 2 { 1 } else { 2 };
+    let min_tx = stx.min(gtx).saturating_sub(pad);
+    let max_tx = stx.max(gtx).saturating_add(pad);
+    let min_tz = stz.min(gtz).saturating_sub(pad);
+    let max_tz = stz.max(gtz).saturating_add(pad);
 
     let mut baked = 0usize;
-    // Always ensure start & goal tiles first.
+    cache.set_pinned([Some((stx, stz)), Some((gtx, gtz))]);
+    // Always prioritize start & goal tiles first (within `max_bake`).
     for key in [(stx, stz), (gtx, gtz)] {
+        if baked >= max_bake {
+            break;
+        }
         if cache.ensure_tile(src, key) {
             baked += 1;
         }
     }
-    'fill: for tz in min_tz..=max_tz {
-        for tx in min_tx..=max_tx {
-            if baked >= MAX_ON_DEMAND_TILES {
-                break 'fill;
+    if baked < max_bake {
+        let ax = sx as f64;
+        let az = sz as f64;
+        let bx = gx as f64;
+        let bz = gz as f64;
+        let half = TILE_CELLS as f64 * 0.5;
+        let box_w = (max_tx as i64 - min_tx as i64 + 1).max(0);
+        let box_h = (max_tz as i64 - min_tz as i64 + 1).max(0);
+        let mut missing: Vec<(TileKey, f64, f64)> = Vec::new();
+
+        if box_w.saturating_mul(box_h) <= 1024 {
+            for tz in min_tz..=max_tz {
+                let cz = tz as f64 * TILE_CELLS as f64 + half;
+                for tx in min_tx..=max_tx {
+                    let key = (tx, tz);
+                    if cache.get(key).is_some() {
+                        continue;
+                    }
+                    let cx = tx as f64 * TILE_CELLS as f64 + half;
+                    let d_seg = point_to_seg_dist_sq(cx, cz, ax, az, bx, bz);
+                    let d_start = (cx - ax) * (cx - ax) + (cz - az) * (cz - az);
+                    missing.push((key, d_seg, d_start));
+                }
             }
-            if cache.ensure_tile(src, (tx, tz)) {
+        } else {
+            // Very long diagonal or far query: gather a bounded strip along start->goal so we never
+            // scan O(dist^2) bounding boxes, while keeping exact segment-distance priority.
+            let steps = tile_dist.min((max_bake.clamp(32, 256) * 2) as i64).max(1);
+            let band: i32 = if tile_dist <= 128 { pad } else { 1 };
+            let mut seen: NavSet<TileKey> = NavSet::default();
+            for s in 0..=steps {
+                let t = s as f64 / tile_dist.max(1) as f64;
+                let base_tx = (stx as f64 + (gtx as f64 - stx as f64) * t).round() as i32;
+                let base_tz = (stz as f64 + (gtz as f64 - stz as f64) * t).round() as i32;
+                for dz in -band..=band {
+                    let tz = base_tz.saturating_add(dz);
+                    if tz < min_tz || tz > max_tz {
+                        continue;
+                    }
+                    let cz = tz as f64 * TILE_CELLS as f64 + half;
+                    for dx in -band..=band {
+                        let tx = base_tx.saturating_add(dx);
+                        if tx < min_tx || tx > max_tx {
+                            continue;
+                        }
+                        let key = (tx, tz);
+                        if cache.get(key).is_some() || !seen.insert(key) {
+                            continue;
+                        }
+                        let cx = tx as f64 * TILE_CELLS as f64 + half;
+                        let d_seg = point_to_seg_dist_sq(cx, cz, ax, az, bx, bz);
+                        let d_start = (cx - ax) * (cx - ax) + (cz - az) * (cz - az);
+                        missing.push((key, d_seg, d_start));
+                    }
+                }
+            }
+        }
+
+        missing.sort_unstable_by(|a, b| {
+            a.1.total_cmp(&b.1)
+                .then_with(|| a.2.total_cmp(&b.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        for (key, _, _) in missing {
+            if baked >= max_bake {
+                break;
+            }
+            if cache.ensure_tile(src, key) {
                 baked += 1;
             }
         }
     }
+    cache.clear_pinned();
 
     let Some((start_tile, start_span)) = cache.snap_to_span(sx, sy, sz) else {
         return 0;
@@ -663,6 +751,26 @@ fn walk_line_of_sight(cache: &TileCache, a: SpanRef, b: SpanRef) -> bool {
         }
     }
     cur == b
+}
+
+#[inline]
+fn point_to_seg_dist_sq(px: f64, pz: f64, ax: f64, az: f64, bx: f64, bz: f64) -> f64 {
+    let abx = bx - ax;
+    let abz = bz - az;
+    let apx = px - ax;
+    let apz = pz - az;
+    let ab_len_sq = abx * abx + abz * abz;
+    let t = if ab_len_sq <= 1e-12 {
+        0.0
+    } else {
+        ((apx * abx + apz * abz) / ab_len_sq).clamp(0.0, 1.0)
+    };
+    let cx = ax + abx * t;
+    let cz = az + abz * t;
+    let dx = px - cx;
+    let dz = pz - cz;
+    // Quantise to 1/1024 cell^2 so ~1e-26 rounding noise on collinear tiles ties cleanly by start distance.
+    ((dx * dx + dz * dz) * 1024.0).round()
 }
 
 #[inline]

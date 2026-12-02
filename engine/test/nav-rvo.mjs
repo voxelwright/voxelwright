@@ -375,6 +375,30 @@ for (let i = 0; i < 16; i++) {
 }
 assert.ok(bidirCrossed >= 28, `expected >= 28/32 bidirectional doorway agents to cross (got ${bidirCrossed})`)
 
+// Local-origin RVO at SF coordinates + nav-tile wall avoidance via crowd_set_origin (#381).
+core.crowd_reset()
+assert.equal(typeof core.crowd_set_origin, 'function', 'crowd_set_origin WASM export must exist')
+{
+  const originX = 516416
+  const originZ = 663936
+  const lx = 50
+  const lz = 86
+  const angle = (20 * Math.PI) / 180
+  const vx = 11 * Math.cos(angle)
+  const vz = 11 * Math.sin(angle)
+  const stepDt = 1 / 120
+  core.crowd_set_origin(originX, originZ)
+  core.crowd_set_agent(0, lx, 10, lz, vx, vz, vx, vz, 3.0, 20.0, CROWD_FLAG_IGNORE_WORLD)
+  for (let s = 0; s < 120; s++) core.crowd_step(1, stepDt, 1.5)
+  soa = new Float32Array(core.memory.buffer, core.crowd_agents_ptr(), MAX_AGENTS * 10)
+  const dx = soa[FIELD_POS_X * MAX_AGENTS] - lx
+  const dz = soa[FIELD_POS_Z * MAX_AGENTS] - lz
+  assert.ok(
+    Math.abs(dx - vx) < 1e-2 && Math.abs(dz - vz) < 1e-2,
+    `crowd_set_origin walk drifted: (${dx.toFixed(4)}, ${dz.toFixed(4)}) vs (${vx.toFixed(4)}, ${vz.toFixed(4)})`,
+  )
+}
+
 console.log(
   `nav-rvo wasm ok: tile_rebake=${singleRebakeMs.toFixed(3)} ms (ring_avg=${avgRebakeMs.toFixed(3)} ms), ` +
     `path_crater=${pathCraterMs.toFixed(3)} ms (${craterPathLen} wps), path_bridge=${pathBridgeMs.toFixed(3)} ms (${bridgePathLen} wps), ` +
