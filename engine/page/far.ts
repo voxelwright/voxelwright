@@ -1347,7 +1347,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         if (!baseAll) {
           seenMissingBase = true
           if (d <= 25_000) nearMissingBase = true
-          else {
+          else if (t.held[0] === null && nowPerf >= t.retry[0]) {
             const est = (t.recs[0]?.bytes ?? 0) / 20
             if (est < minMissingFarBase) minMissingFarBase = est
           }
@@ -1385,7 +1385,23 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         if (bx >= 0 && bx < 64 && bz >= 0 && bz < 64) { const bit = bz * 64 + bx; cover[bit >> 5] &= ~(1 << (bit & 31)) }
       }
     }
-    const needsVisibleFinerReclaim = minMissingFiner < Infinity && want.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)
+    const horizonBudget = Math.floor(BUDGET * 0.9)
+    const phoneCapHorizon = TIER === 'phone' && !first && !landed
+    let fetchWant = want
+    if (phoneCapHorizon) {
+      let horizonAcc = held + comingFaces
+      fetchWant = []
+      for (let i = 0; i < want.length; i++) {
+        const w = want[i]
+        if (w.band === 0 && w.seen > 0) {
+          const est = w.bytes / 20
+          if (w.d > 25_000 && horizonAcc + est > horizonBudget) continue
+          horizonAcc += est
+        }
+        fetchWant.push(w)
+      }
+    }
+    const needsVisibleFinerReclaim = minMissingFiner < Infinity && fetchWant.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)
     if (stats.coming < 6 && needsVisibleFinerReclaim) {
       const evictable: { t: Tile; h: Held; k: number; tier: 0 | 1 | 2; band: number; dist: number; used: number; faces: number }[] = []
       const phoneBaseStaleMs = 8_000
@@ -1403,24 +1419,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
           evictable.push({ t, h, k, tier, band: k, dist: t.lastD, used: h.used, faces: h.bytes / 20 })
         }
       }
-      const reclaim = planVisibleFinerReclaim(want, evictable, held, comingFaces, stats.coming, BUDGET)
+      const reclaim = planVisibleFinerReclaim(fetchWant, evictable, held, comingFaces, stats.coming, BUDGET)
       for (const e of reclaim) evictHeld(e.t, e.h, e.k)
-    }
-    const horizonBudget = Math.floor(BUDGET * 0.9)
-    const phoneCapHorizon = TIER === 'phone' && !first && !landed
-    let fetchWant = want
-    if (phoneCapHorizon) {
-      let horizonAcc = held + comingFaces
-      fetchWant = []
-      for (let i = 0; i < want.length; i++) {
-        const w = want[i]
-        if (w.band === 0 && w.seen > 0) {
-          const est = w.bytes / 20
-          if (w.d > 25_000 && horizonAcc + est > horizonBudget) continue
-          horizonAcc += est
-        }
-        fetchWant.push(w)
-      }
     }
     const effMissingBase = phoneCapHorizon
       ? nearMissingBase || (minMissingFarBase < Infinity && held + comingFaces + minMissingFarBase <= horizonBudget)
@@ -1438,7 +1438,8 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       const loose = tiles.flatMap((t) => t.held.map((h, k) => ({ t, h, k }))).filter((e) => e.k < C && e.h && e.h !== 'coming' && (e.k === 0 && TIER === 'phone' ? nowPerf - e.h.seenAt >= 6_000 : e.h.used < frame - 120)) as { t: Tile; h: Held; k: number }[]
       loose.sort((a, b) => b.k - a.k || a.h.seenAt - b.h.seenAt)
       for (const e of loose) { if (held <= BUDGET * 0.9) break; evictHeld(e.t, e.h, e.k) }
-      if (held > BUDGET * 1.05) {
+      const trimOver = phoneCapHorizon && stationary ? 1.0 : 1.05
+      if (held > BUDGET * trimOver) {
         const finer = tiles.flatMap((t) => {
           const d = t.lastD, vis = t.lastSeen > 0 ? 1 : 0
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
@@ -1446,7 +1447,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         finer.sort((a, b) => a.vis - b.vis || b.k - a.k || b.d - a.d)
         for (const e of finer) { if (held <= BUDGET * 0.95) break; evictHeld(e.t, e.h, e.k); if (TIER === 'phone' && e.vis) e.t.retry[e.k] = Math.max(e.t.retry[e.k], nowPerf + 4_000) }
       }
-      if (held > BUDGET * (TIER === 'phone' ? 1.05 : 1.15)) {
+      if (held > BUDGET * (TIER === 'phone' ? trimOver : 1.15)) {
         const coarse = tiles.flatMap((t) => {
           const d = t.lastD, vis = t.lastSeen > 0 ? 1 : 0
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
@@ -1454,7 +1455,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         coarse.sort((a, b) => b.d - a.d || a.h.seenAt - b.h.seenAt)
         for (const e of coarse) { if (held <= BUDGET) break; evictHeld(e.t, e.h, e.k) }
       }
-      if (phoneCapHorizon && held > BUDGET * (stationary ? 1.0 : 1.05)) {
+      if (phoneCapHorizon && held > BUDGET * trimOver) {
         const farVis = tiles.flatMap((t) => {
           const d = t.lastD, vis = t.lastSeen > 0 ? 1 : 0
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
