@@ -56,9 +56,11 @@ const look = (page) => page.evaluate(() => {
   // (A kit key's solid stands up and to the left of its face, and a voxel past it all round: 12 px is room for it.)
   const k = box(key), grown = { x0: k.x0 - 12, y0: k.y0 - 12, x1: k.x1 + 4, y1: k.y1 + 4 }
   const meets = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
-  const boards = e.boards.records.map((b) => { const w = e.boards.where(b.id); return w && { id: b.id, x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 } }).filter(Boolean)
-  // What the open panel must leave clear: the EXPLORE board, its tower (the building under it, from the street to its
-  // roof and 30 m either side of its middle, projected as sf-towers.mjs projects the landmarks) and BLOG.
+  // (A neon sign's box is not all sign: the parts of it that are, boards.where `parts`.)
+  const boards = e.boards.records.flatMap((b) => { const w = e.boards.where(b.id); return !w ? [] : (w.parts ?? [{ x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 }]).map((p) => ({ id: b.id, ...p })) })
+  // What the open panel must leave clear: the PLAY sign (the board that leads in), its tower (the building beside it,
+  // from the street up to the sign's point and 30 m either side of its middle, projected as sf-towers.mjs projects
+  // the landmarks; the sign's own box is the rest of it) and BLOG.
   const v = e.view(), rect = document.querySelector('canvas').getBoundingClientRect()
   const on = (c) => { const d = [c[0] - v.eye[0], c[1] - v.eye[1], c[2] - v.eye[2]], far = d[0] * v.forward[0] + d[1] * v.forward[1] + d[2] * v.forward[2]; return { x: (((d[0] * v.right[0] + d[1] * v.right[1] + d[2] * v.right[2]) / (v.tanHalf * (rect.width / rect.height) * far) + 1) / 2) * rect.width, y: ((1 - (d[0] * v.up[0] + d[1] * v.up[1] + d[2] * v.up[2]) / (v.tanHalf * far)) / 2) * rect.height, far } }
   const ex = e.boards.records.find((r) => r.does === 'explore'), foot = ex && on([ex.building[0], 0, ex.building[1]]), roof = ex && on([ex.building[0], ex.at[1], ex.building[1]])

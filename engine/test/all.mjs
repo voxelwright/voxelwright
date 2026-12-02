@@ -115,6 +115,7 @@ let checks = [
   ['hitch-fixes-node', 'node', ['test/hitch-fixes-node.mjs'], false],
   ['cable-overlap', 'node', ['test/cable-overlap.mjs'], false],
   ['banner-fleet', 'node', ['test/banner-fleet.mjs'], false],
+  ['neon', 'node', ['test/neon.mjs'], false],
   ['taken', 'node', ['test/taken.mjs'], true],
   ['moves', 'node', ['test/moves.mjs'], true],
   ['step', 'node', ['test/step.mjs'], true],

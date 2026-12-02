@@ -47,7 +47,7 @@ Start here:
 
 Play:
 
-- [Gameplay](/gameplay): walking, driving, cameras, stunts, the HUD, the map and GPS, gamepads, the sky and the EXPLORE board.
+- [Gameplay](/gameplay): walking, driving, cameras, stunts, the HUD, the map and GPS, gamepads, the sky and the PLAY sign that leads in.
 - [Sound](/sound): how the engine makes every sound as it plays, and how sound is judged with nobody listening.
 
 World and engine:

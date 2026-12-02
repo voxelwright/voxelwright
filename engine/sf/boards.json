@@ -283,10 +283,10 @@
     },
     {
       "id": "explore",
-      "name": "Explore",
-      "type": "lettering",
+      "name": "Play: free roam San Francisco",
+      "type": "neon",
       "content": {
-        "text": "EXPLORE"
+        "text": "PLAY\nFREE ROAM"
       },
       "does": "explore",
       "on": "555-california",
@@ -297,38 +297,26 @@
             670800
           ],
           "at": [
-            524936,
-            2400,
-            670688
+            525303,
+            1180,
+            670495
           ],
           "facing": 1,
-          "size": 11,
-          "letters": "compact",
-          "lift": 2.8,
+          "turn": 307.2,
+          "size": 180,
           "stand": [
             525240,
             670625,
             228
-          ]
-        },
-        "895-pacific": {
-          "building": [
-            519968,
-            666112
           ],
-          "at": [
-            519968,
-            523,
-            666112
-          ],
-          "facing": 0,
-          "size": 3,
-          "lift": 4.2,
-          "stand": [
-            519987,
-            666227,
-            115
-          ]
+          "upright": {
+            "at": [
+              525315,
+              1060,
+              670480
+            ],
+            "size": 225
+          }
         }
       }
     }

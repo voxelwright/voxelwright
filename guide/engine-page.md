@@ -285,7 +285,7 @@ If the GPU device is lost (`probe/gpu.ts` `onLost`: a reset, a phone short of me
 
 ## Invariants
 
-- Keys, pointer and touch for play go through `input.ts`: a lane pushes a mode on its stack and pops it, rather than reading keys itself. Some DOM panels, such as the EXPLORE board (`explore.ts`), world entry (`entry.ts`), and the AI dialog (`connect.ts`), still listen for their own events.
+- Keys, pointer and touch for play go through `input.ts`: a lane pushes a mode on its stack and pops it, rather than reading keys itself. Some DOM panels, such as the PLAY sign's way in (`explore.ts`), world entry (`entry.ts`), and the AI dialog (`connect.ts`), still listen for their own events.
 - A pass records into the encoder it is given and reads the target's depth to sit behind nearer things.
 - A page in a shared world applies changes only as the world's stream orders them.
 
