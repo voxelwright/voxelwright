@@ -2180,6 +2180,7 @@ async function main() {
   const change = (edit: Edit, farToo = true) => { if (!adopted) world.edit(edit); trackLampEdit(edit); spoiled.push({ box: edit.box }); giEditPending = true; if (farToo) farModel.edited(edit.box); tellCore(edit.words); staff.changed(edit, true); me.edit(edit.words); rubble?.refresh(edit.box) }
   /** Cells that bodies have become, waiting to be put in the world together. */
   let putting: { runs: Int32Array<ArrayBuffer>; box: Edit["box"] }[] = [], putSince = 0
+  const clearPutting = () => { for (const p of putting) releaseBuffer(p.runs.buffer); putting = [] }
   const put = () => {
     if (!putting.length) return
     // Spatially cluster settled rubble edits so distant debris does not union into one city-spanning AABB (#330).
@@ -2187,7 +2188,14 @@ async function main() {
     putting = []
     for (const cluster of clusterBoxes(batch)) {
       const box = cluster.box
-      const all = merge(cluster.items.map((p) => rows(p.runs, p.box)), 0, box[0], box[3], box[2], box[5])
+      const rowEdits = cluster.items.map((p) => rows(p.runs, p.box))
+      let all: Edit
+      try {
+        all = merge(rowEdits, 0, box[0], box[3], box[2], box[5])
+      } finally {
+        for (const r of rowEdits) releaseBuffer(r.words.buffer)
+        for (const p of cluster.items) releaseBuffer(p.runs.buffer)
+      }
       change(all)
     }
   }
@@ -2243,17 +2251,21 @@ async function main() {
     for (const { runs, box, boxes: isBoxes } of told.edits) {
       heard++
       if (isBoxes) {
-        if (runs.length < 7) continue
+        if (runs.length < 7) { releaseBuffer(runs.buffer); continue }
+        const be = boxEdit(runs, box)
+        releaseBuffer(runs.buffer)
         put()
-        change(boxEdit(runs, box))
+        change(be)
         continue
       }
-      if (runs.length < 5) continue
+      if (runs.length < 5) { releaseBuffer(runs.buffer); continue }
       // Cells put back wait a moment for others near them: a heap comes down as hundreds of bodies, and the town
       // is made again once for many of them. Cells taken out go at once, after whatever was waiting.
       if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box }); continue }
+      const split = splitWideRemovals(runs, box)
+      releaseBuffer(runs.buffer)
       put()
-      for (const edit of splitWideRemovals(runs, box)) change(edit)
+      for (const edit of split) change(edit)
     }
     // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
     // drawn (a body cut, or charred by its fire, #332) replaces what was drawn: the old piece is let go, not left frozen.
@@ -3078,7 +3090,7 @@ async function main() {
       shadow?.postMessage({ forget: true })
       for (const piece of moving.values()) piece.destroy()
       for (const l of lying) l.piece.destroy()
-      moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+      moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
       roadTracks.clear(); carWheels.clear(); cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); smoke.clear(); debris.clear(); grass?.clear(); grassNeedsRefresh = true; lastBlast = null
       heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; flames = new Float32Array(0)
       for (const id of [...made.all.keys()]) made.heard({ by: '', gone: id }, false)
@@ -4214,7 +4226,7 @@ async function main() {
         releaseResetInput ??= controls.push({ name: 'resetting', solid: true, key: (code) => { if (code === 'Backspace') { void reset(); return true } return true } })
         for (const piece of moving.values()) piece.destroy()
         for (const l of lying) l.piece.destroy()
-        moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+        moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
         heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)
         for (const e of world.swap([])) spoiled.push({ box: e.box })
         farModel.forget()
@@ -4279,7 +4291,7 @@ async function main() {
     for (const done of cleftWaiters.splice(0)) done()
     for (const piece of moving.values()) piece.destroy()
     for (const l of lying) l.piece.destroy()
-    moving.clear(); lying = []; putting = []; asked.length = 0
+    moving.clear(); lying = []; clearPutting(); asked.length = 0
     heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; ticking = false; tickSentAt = 0; owed = 0; flames = new Float32Array(0)
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
     const done = world.done().filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))

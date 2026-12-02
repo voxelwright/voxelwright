@@ -214,14 +214,15 @@ impl VoxelSource for Ground {
             let wz = z0 + iz * 30 + 2;
             for ix in 0..3 {
                 let wx = x0 + ix * 30 + 2;
-                let mut f = city::ground(wx, wz) + 1;
+                let g = city::ground(wx, wz) + 1;
+                g_min = g_min.min(g);
+                let mut f = g;
                 if bay_on {
                     let by = crate::bay::bridge_y(wx, wz, 1);
-                    if by != i32::MIN && by <= f + 180 {
+                    if by != i32::MIN && by <= g + 180 {
                         f = f.max(by);
                     }
                 }
-                g_min = g_min.min(f);
                 g_max = g_max.max(f);
             }
         }

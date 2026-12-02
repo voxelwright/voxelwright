@@ -18,7 +18,7 @@ export function ball(x: number, y: number, z: number, radius: number, kind: numb
 }
 
 /** Rows of cells (x0, x1, y, z, kind each, sorted by y, then z, then x), moved `down` cells and all set to `kind` when one is given. */
-export function rows(runs: Int32Array, box: readonly [number, number, number, number, number, number], down = 0, kind?: number): Edit {
+export function rows(runs: ArrayLike<number>, box: readonly [number, number, number, number, number, number], down = 0, kind?: number): Edit {
   const words = new Int32Array(2 + runs.length)
   words[0] = 1
   words[1] = runs.length / 5
@@ -45,6 +45,11 @@ export function stream(edits: readonly Edit[]): Int32Array {
  * requested column box `[x0..x1, y0..y1, z0..z1]` at `lod`, matching `engine/core/src/lib.rs` `make_sector` bit-for-bit
  * (#544). Eliminates multi-GB worker transfer churn when wide rubble/burn/billboard edits span many untouched columns.
  */
+let sModes = new Uint8Array(0)
+let sCounts = new Int32Array(0)
+let sMinYs = new Int32Array(0)
+let sMaxYs = new Int32Array(0)
+
 export function streamForColumn(
   edits: readonly Edit[],
   x0: number,
@@ -57,11 +62,30 @@ export function streamForColumn(
 ): { words: Int32Array<ArrayBuffer>; heights: Int32Array<ArrayBuffer> } {
   if (!edits.length) return { words: new Int32Array(0), heights: new Int32Array(0) }
   // Pass 1: classify each edit as skip (0), verbatim (1), filtered runs (2), or filtered boxes (3) and sum output words.
+  // Reuse module scratch arrays across column sends to avoid per-column ArrayBuffer churn (#544).
   const nEdits = edits.length
-  const modes = new Uint8Array(nEdits)
-  const counts = new Int32Array(nEdits)
-  const minYs = new Int32Array(nEdits)
-  const maxYs = new Int32Array(nEdits)
+  let modes: Uint8Array
+  let counts: Int32Array
+  let minYs: Int32Array
+  let maxYs: Int32Array
+  if (nEdits <= 16_384) {
+    if (sModes.length < nEdits) {
+      let cap = Math.max(64, sModes.length)
+      while (cap < nEdits) cap *= 2
+      cap = Math.min(cap, 16_384)
+      sModes = new Uint8Array(cap)
+      sCounts = new Int32Array(cap)
+      sMinYs = new Int32Array(cap)
+      sMaxYs = new Int32Array(cap)
+    }
+    sModes.fill(0, 0, nEdits)
+    modes = sModes; counts = sCounts; minYs = sMinYs; maxYs = sMaxYs
+  } else {
+    modes = new Uint8Array(nEdits)
+    counts = new Int32Array(nEdits)
+    minYs = new Int32Array(nEdits)
+    maxYs = new Int32Array(nEdits)
+  }
   let totalWords = 0
   let keptEdits = 0
   for (let ei = 0; ei < nEdits; ei++) {
@@ -284,7 +308,7 @@ export function splitWideRemovals(
   if (buckets.size <= 1) return [rows(runs, box)]
   const out: Edit[] = []
   for (const b of buckets.values()) {
-    out.push(rows(Int32Array.from(b.runs), b.box))
+    out.push(rows(b.runs, b.box))
   }
   return out
 }
