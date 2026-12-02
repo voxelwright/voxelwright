@@ -19,8 +19,7 @@ import { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from 'node
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, timed, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, timed, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { TOWERS } from './sf-towers.mjs'
 
@@ -39,7 +38,7 @@ mkdirSync(shots, { recursive: true })
 const site = await plain(join(here, 'dist-sf'), '127.0.0.1')
 const back = await turn()
 // The browser's rule for sound as a visitor's browser has it: no sound until the page has had a press or a tap.
-const browser = await chromium.launch({ ...CHROME, args: [...CHROME.args, '--autoplay-policy=document-user-activation-required'] })
+const browser = await launchChrome({ ...CHROME, args: [...CHROME.args, '--autoplay-policy=document-user-activation-required'] })
 const results = {}
 
 /** A page of the realm, up with the world round the park whole. */
@@ -253,11 +252,13 @@ const things = async (page, kind) => {
         const e = globalThis.engine, f = ((t.facing + (t.behind ? 180 : 0) - 55) * Math.PI) / 180, away = Math.max(t.size[0], t.size[2]) / 2 + 16
         const x = t.at[0] + Math.sin(f) * away, z = t.at[2] - Math.cos(f) * away
         if (e.me.on) e.me.walk(false)
-        Object.assign(e.pose, { x: x / 10, y: (t.at[1] + 40) / 10, z: z / 10, yaw: f + Math.PI - 0.3, pitch: -0.12 })
+        const gy = e.ground(x / 10, z / 10)
+        const y = Number.isFinite(gy) && Math.abs(gy * 10 - t.at[1]) < 40 ? gy + 1.8 : (t.at[1] + 40) / 10
+        Object.assign(e.pose, { x: x / 10, y, z: z / 10, yaw: f + Math.PI - 0.3, pitch: -0.12 })
       }, t)
       await settle(page)
       await page.evaluate(() => globalThis.engine.me.walk(true))
-      const near = await page.waitForFunction((id) => globalThis.engine.me.feet && globalThis.engine.eggs.things.near === id && [...document.querySelectorAll('#cues p.tap')].some((p) => !p.hidden), t.id, { timeout: 20_000 }).then(() => true, () => false)
+      const near = await page.waitForFunction((id) => globalThis.engine.me.feet && !globalThis.engine.me.aloft && globalThis.engine.eggs.things.near === id && [...document.querySelectorAll('#cues p.tap')].some((p) => !p.hidden), t.id, { timeout: 20_000 }).then(() => true, () => false)
       // (Until the eye behind the body has come all the way out, and what an egg before said has gone.)
       await page.waitForFunction(() => { const b = globalThis.engine.me.back, w = globalThis.backWas ?? -1; globalThis.backWas = b; return b > 0 && Math.abs(b - w) < 0.05 && ![...document.querySelectorAll('#notices > *')].some((n) => n.checkVisibility()) }, null, { timeout: 9000, polling: 400 }).catch(() => null)
       await settle(page)

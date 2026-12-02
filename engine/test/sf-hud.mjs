@@ -24,13 +24,13 @@
 // the picture, Escape), the input given back to the world and the keys of play shown again.
 // Street life is switched off for it (`engine.street.enabled`, kept off as the first view is left): a car that stops
 // beside the body offers E to take it over the body, and took the E that opens the wheel.
-// A picture with the boxes drawn on (red the body, green what is over the picture) is kept beside each, in `boxes/`.
+// Pictures of every state and `boxes/` overlay copies (red the body, green what is over the picture) are saved when
+// `--shots` is given (plus `stand` and any failing state in default runs).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, quiet, realmShot } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, realmShot, shotBuffer } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { watch } from './gpu-watch.mjs'
 
@@ -54,7 +54,8 @@ const site = await plain(dist, '127.0.0.1', 0)
 const back = await quiet()
 let browser = null, released = false
 const release = () => { if (!released) { released = true; back() } }
-const closeBrowser = async () => {
+const saveShots = has('shots')
+const closeBrowser = async (cooldown = true) => {
   const b = browser
   browser = null
   if (!b) return
@@ -64,7 +65,7 @@ const closeBrowser = async () => {
     new Promise((r) => setTimeout(r, 5000)),
   ])
   if (!closed) { try { b.process()?.kill('SIGKILL') } catch {} }
-  await new Promise((r) => setTimeout(r, 3000))
+  if (cooldown) await new Promise((r) => setTimeout(r, 3000))
 }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { release(); site.stop(); try { browser?.process()?.kill('SIGKILL') } catch {}; process.exit(1) })
 // (`--reduced`: the same where less motion is wanted, and the pictures named so.)
@@ -164,7 +165,7 @@ const firstView = async (page, phone, safe) => {
     const noticeBehindSky = await page.evaluate(() => !document.querySelector('#alpha-notice')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
     check(noticeBehindSky, 'first view (#16): #alpha-notice steps aside while the Settings panel is open')
   }
-  await realmShot(page, join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
+  if (saveShots) await realmShot(page, join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
   // The panel's banks of keys (#255): no raised ends on the slim caps (they read as dark brackets), the chosen key's words
   // in line with the others' (it is lit, not latched down), and Low, Medium and High in one row with their words inside.
   const banks = await panelBanks(page)
@@ -192,7 +193,7 @@ const firstView = async (page, phone, safe) => {
       const mly = pop.querySelector('a[href*="mapillary.com"]')
       return { overflow, popoverOverflow: getComputedStyle(pop).overflow, inView: pr.top >= 0 && pr.bottom <= innerHeight + 1, hasMapillaryLink: !!mly && !mly.hidden, whole, inSafe, panelBehind, lines }
     }, safe)
-    await realmShot(page, join(shots, `default-first-credits-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
+    if (saveShots) await realmShot(page, join(shots, `default-first-credits-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
     check(!!card && card.overflow.length === 0 && card.popoverOverflow === 'visible' && card.inView && card.hasMapillaryLink, `first view: Credits card stays inside its box with Mapillary inside (${JSON.stringify(card && { overflow: card.overflow, popoverOverflow: card.popoverOverflow, inView: card.inView, hasMapillaryLink: card.hasMapillaryLink })})`)
     // The credits (#255): one source to a line, each with its licence and a link, every source the build uses, none cut
     // in two (a line that starts with "(" or a bare address), none said twice; whole on the screen with the panel away.
@@ -270,15 +271,16 @@ const drawn = async (page, m, file) => {
     for (const p of m.parts) box(p, 'rgba(255,40,40,1)')
     document.body.append(layer)
   }, m)
-  await realmShot(page, file)
+  writeFileSync(file, await shotBuffer(page))
   await page.evaluate(() => document.getElementById('hud-boxes')?.remove())
 }
 const results = {}
 try {
-  for (const size of sizes) {
+  for (let si = 0; si < sizes.length; si++) {
+    const size = sizes[si]
     // (`phone`: by touch, upright or on its side.)
     const phone = size !== 'wide', upright = size === 'phone', safe = SAFES[size], { width: vw, height: vh } = SIZES[size].viewport
-    browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+    browser = await launchChrome({ ...CHROME, headless: !has('headed') })
     try {
       const context = await browser.newContext(SIZES[size])
       // (What the device says if it is lost, #255: the card on the page says only that it was.)
@@ -290,7 +292,10 @@ try {
         // (One session: the override is the session's, and a second one opened after it was found to leave env() at 0.)
         const cdp = await ctx.newCDPSession(page)
         if (phone) await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: safe })
-        await page.goto(`${site.url}/sf/index.html${mode === 'default' ? '' : `?hud=${mode}`}`)
+        const qs = []
+        if (mode !== 'default') qs.push(`hud=${mode}`)
+        if (!saveShots && mode !== 'default') qs.push(`scale=${phone ? '0.35' : '0.5'}`)
+        await page.goto(`${site.url}/sf/index.html${qs.length ? `?${qs.join('&')}` : ''}`)
         await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore && globalThis.engine.playHud), null, { timeout: 300_000 })
         const surfaceFailed = await page.evaluate(() => document.documentElement?.dataset?.failed === '1').catch(() => false)
         const failText = surfaceFailed ? await page.evaluate(() => { const lost = globalThis.__gpuWatch?.lost; return lost ? `device lost at ${lost.at} ms, ${lost.reason}: ${lost.message.split('\n')[0]}` : document.body?.innerText?.trim().replace(/\s+/g, ' ').slice(0, 240) ?? '' }).catch(() => '') : ''
@@ -306,7 +311,7 @@ try {
         if (surfaceFailed) { await page.close(); continue }
       if (mode === 'default') await firstView(page, phone, safe)
       // (Off, and kept off: leaving the first view wakes street life, main.ts `leaveLanding`.)
-      await page.evaluate(() => { const st = globalThis.engine.street; if (st) { globalThis.__stEnabledDesc = Object.getOwnPropertyDescriptor(st, 'enabled'); st.enabled = false; Object.defineProperty(st, 'enabled', { get: () => false, set() {}, configurable: true }) } globalThis.engine.scale = 0.75; void globalThis.engine.explore.go() })
+      await page.evaluate((s) => { const st = globalThis.engine.street; if (st) { globalThis.__stEnabledDesc = Object.getOwnPropertyDescriptor(st, 'enabled'); st.enabled = false; Object.defineProperty(st, 'enabled', { get: () => false, set() {}, configurable: true }) } globalThis.engine.scale = s; void globalThis.engine.explore.go() }, saveShots ? 0.75 : (phone ? 0.35 : 0.5))
       const inside = await until(page, () => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, 90_000)
       check(inside, 'on the roof, the eye behind the body')
       if (mode === 'default' && phone) {
@@ -320,16 +325,21 @@ try {
       // (`menu`: the Sky panel open is a menu, which the game-hud rules leave out: what is under it is said, not failed.)
       const look = async (name, what, menu = false) => {
         const file = join(shots, `${mode}${reduced ? '-less' : ''}-${name}-${NAMED[size]}.png`)
-        await realmShot(page, file)
         const m = await measure(page, safe)
         at[name] = { body: m.body && Object.fromEntries(Object.entries(m.body).map(([k, v]) => [k, Math.round(v)])), over: m.over.map((s) => s.id), unsafe: m.unsafe.map((s) => s.id), state: m.state }
-        await drawn(page, m, join(shots, 'boxes', `${mode}${reduced ? '-less' : ''}-${name}-${NAMED[size]}.png`))
+        const standOk = name !== 'stand' || (!!m.body && m.body.top >= safe.top && m.body.bottom <= vh - safe.bottom - vh * 0.05)
+        const failed = !m.body || (!menu && m.over.length > 0) || m.clash.length > 0 || !standOk || (phone && m.unsafe.length > 0)
+        // Always verify opaque WebGPU canvas readback on `stand` (once per page); save all plain + box-overlay PNGs
+        // whenever `--shots` was requested or a layout check failed (skipping redundant intermediate PNG encodes
+        // keeps full 3-viewport × 3-mode QA runs well within timeout).
+        if (name === 'stand' || saveShots || failed) writeFileSync(file, await shotBuffer(page, { requireCanvas: name === 'stand' }))
+        if (saveShots || failed) await drawn(page, m, join(shots, 'boxes', `${mode}${reduced ? '-less' : ''}-${name}-${NAMED[size]}.png`))
         check(!!m.body, `${name}: the body is seen (${what})`)
         check(m.body && m.over.length === 0, `${name}: nothing over the body${m.over.length ? `: ${[...new Set(m.over.map((s) => s.path || s.id))].join(', ')}` : ''} (${m.seen} things over the picture)`, !menu)
         check(m.clash.length === 0, `${name}: no control on another${m.clash.length ? `: ${m.clash.join(', ')}` : ''}`)
         // (#255: on a desk the eye cropped the figure at the knees, its box's bottom at 815 of 720.) Standing, the whole
         // figure is in the picture, and some ground under its feet: 5% of the height clear above the bottom (or the safe area).
-        if (name === 'stand') check(!!m.body && m.body.top >= safe.top && m.body.bottom <= vh - safe.bottom - vh * 0.05, `stand: the whole figure is in the picture with ground under it${m.body ? ` (top ${Math.round(m.body.top)}, bottom ${Math.round(m.body.bottom)} of ${vh - safe.bottom})` : ''}`)
+        if (name === 'stand') check(standOk, `stand: the whole figure is in the picture with ground under it${m.body ? ` (top ${Math.round(m.body.top)}, bottom ${Math.round(m.body.bottom)} of ${vh - safe.bottom})` : ''}`)
         if (phone) check(m.unsafe.length === 0, `${name}: nothing in the safe area${m.unsafe.length ? `: ${[...new Set(m.unsafe.map((s) => s.path || s.id))].join(', ')}` : ''}`)
       }
       // The wheel is a pie over the middle of the picture (owner, November 24: over the body too, as a game's buy wheel is):
@@ -369,8 +379,12 @@ try {
         check(dots.lone.length === 0 && dots.marks.length === 1 && !dots.marks[0].round, `no stray dot on the pie: every round part of a tool's picture touches the rest of it${dots.lone.length ? ` (apart: ${dots.lone.join(', ')})` : ''}, and the tool in hand is marked once, not by a round dot (${JSON.stringify(dots.marks)})`)
       }
       // (The body as it is in play: where it arrives the eye stands off from it, until it walks (explore.ts, sf-explore.mjs).)
-      await page.evaluate(() => { globalThis.engine.me.standOff = 0 })
-      await page.waitForTimeout(3500)
+      await page.evaluate(() => { globalThis.engine.me.standOff = 0; globalThis.__backPrev = -1 })
+      await page.waitForFunction(() => { const b = globalThis.engine.me.back, w = globalThis.__backPrev; globalThis.__backPrev = b; return b > 0 && w > 0 && Math.abs(b - w) < 0.05 && !!globalThis.engine.playHud.body() }, null, { timeout: 3500, polling: 100 }).catch(() => {})
+      await page.waitForTimeout(150)
+      if (mode === 'quiet' && await page.evaluate(() => document.documentElement.classList.contains('away'))) {
+        await until(page, () => !document.querySelector('#minimap')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }), 1000)
+      }
       {
         // Minimap (including its .mm-ov compass/destination pip bounds) never touches #where, and Phone trigger hides its keyboard ↑ badge on touch viewports.
         const polish = await page.evaluate((safe) => {
@@ -410,7 +424,8 @@ try {
       // puts it away at rest.)
       {
         await page.evaluate((touch) => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9303, pointerType: touch ? 'touch' : 'mouse' })) }, phone)
-        await page.waitForTimeout(500)
+        await until(page, () => !!document.querySelector('[data-panel="phone-trigger"] .ph-trig')?.hasAttribute('data-vx-live'), 2000)
+        await page.waitForTimeout(150)
         const k = await slimKey(page, '[data-panel="phone-trigger"] .ph-trig')
         check(!!k && k.look === 'slim' && k.live && k.faceZ > 0 && k.faceZ <= 3, `stand: the phone key is a slim voxel key, as Settings is (${JSON.stringify(k)})`)
       }
@@ -426,7 +441,7 @@ try {
         })
         // (context never rests: nothing hides itself there, and the two keys stay as they are.)
         const rested = mode === 'context' || await until(page, () => document.documentElement.classList.contains('away'), 9000)
-        await page.waitForTimeout(700)
+        if (mode !== 'context') await page.waitForTimeout(600)
         const rest = await pair()
         // (#255) quiet at rest: the thumb keys faded to 0.22, and over the white crosswalk Jump and Use could not be read; and
         // the wand's key stayed whole while everything else rested. Each key's words against its face, both faded as they
@@ -450,7 +465,8 @@ try {
           check(!!faded.wand && faded.wand.a < 0.05 && !faded.wand.takes, `quiet at rest: the wand's key is put away as ✦ is, and takes no tap (${JSON.stringify(faded.wand)})`)
         }
         await page.evaluate(() => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9301, pointerType: 'touch' })) })
-        await page.waitForTimeout(700)
+        if (mode !== 'context') await until(page, () => { const b = document.querySelector('[data-panel="summon"] .vx-button'); return !!b && parseFloat(getComputedStyle(b).opacity) > 0.95 && !document.documentElement.classList.contains('away') }, 1500)
+        if (mode !== 'context') await page.waitForTimeout(150)
         const woke = await pair()
         const alike = (s) => !!s && Math.abs(s.car - s.make) < 0.03 && (s.car > 0.05 || !s.takes)
         check(rested && alike(rest) && alike(woke), `the car key rests and wakes with ✦ beside it (${JSON.stringify({ rested, rest, woke })})`)
@@ -476,8 +492,13 @@ try {
           const e = globalThis.engine
           e.hud?.notice?.('DoorSmash shift started — now receiving offers!', 5000)
           e.phone?.notify?.({ appId: 'doorsmash', title: 'New Order · $14.50', body: 'Market Boy Pizza → 100 Market St', accent: '#ff4d3d' })
-          await new Promise((r) => setTimeout(r, 320))
           const vis = (el) => !!el && !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+          const deadline = performance.now() + 3000
+          while (performance.now() < deadline) {
+            const tEl = document.querySelector('[data-panel="phone-toast"].show'), nEl = document.querySelector('#notices p')
+            if (vis(tEl) && vis(nEl) && parseFloat(getComputedStyle(tEl).opacity) > 0.9) break
+            await new Promise((r) => setTimeout(r, 80))
+          }
           const sels = [
             ['#notices', '#notices'],
             ['[data-panel="phone-toast"]', '[data-panel="phone-toast"].show'],
@@ -536,8 +557,9 @@ try {
             unsafe,
           }
         }, safe)
-        await realmShot(page, join(shots, `default-notices-toast-${NAMED[size]}.png`))
-        check(toastAudit.hasNotice && toastAudit.hasToast && toastAudit.overlaps.length === 0 && toastAudit.unsafe.length === 0,
+        const toastOk = toastAudit.hasNotice && toastAudit.hasToast && toastAudit.overlaps.length === 0 && toastAudit.unsafe.length === 0
+        if (saveShots || !toastOk) await realmShot(page, join(shots, `default-notices-toast-${NAMED[size]}.png`))
+        check(toastOk,
           `stand: simultaneous notice + phone-toast stay inside safe areas with zero overlaps (${JSON.stringify(toastAudit)})`)
         await page.evaluate(async () => {
           globalThis.engine?.phone?.dismissNotification?.()
@@ -570,14 +592,16 @@ try {
         }, scheme)
         check(got, `${scheme}: a car got into on the roof`)
         if (!got) return
-        await page.waitForTimeout(2500)
+        await until(page, () => !!globalThis.engine.playHud.body(), 5000)
+        await page.waitForTimeout(350)
         await look(`ride-${scheme}`, `riding (${scheme})`)
         // (#255: opened while driving, the phone was docked low in the middle of the picture, its place for the seat view
         // that is no longer offered: from behind it covered the car, upright and on its side.) The phone keeps clear of
         // the car and of the road just ahead of it (phone.ts ROAD_AHEAD, 48 px over the car's box), and of every control.
         if (scheme === 'drive') {
           await page.evaluate(() => globalThis.engine.phone.openPhone())
-          await page.waitForTimeout(900)
+          await until(page, () => { const p = document.querySelector('[data-panel="phone"].open'); return !!p && parseFloat(getComputedStyle(p).opacity) > 0.9 && !!p.querySelector('.ph-chassis')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }, 3000)
+          await page.waitForTimeout(200)
           const ph = await page.evaluate(() => {
             const c = document.querySelector('[data-panel="phone"].open .ph-chassis'), car = globalThis.engine.playHud.body(), road = 48
             if (!c?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !car) return { phone: !!c, car }
@@ -595,7 +619,8 @@ try {
           check(!!ph.app, `drive: the phone opened shows its first app whole, above its foot (${JSON.stringify(ph)})`)
           await look('ride-drive-phone', 'driving with the phone open')
           await page.evaluate(() => globalThis.engine.phone.closePhone())
-          await page.waitForTimeout(700)
+          await until(page, () => !document.querySelector('[data-panel="phone"].open'), 1500)
+          await page.waitForTimeout(150)
         }
         // While riding the car key is put away and takes no tap, at rest too (#255: the rule that rests it beside ✦ must
         // not outweigh the one that puts it away).
@@ -670,7 +695,7 @@ try {
           check(bad.length === 0, `${scheme}: each of its keys is 44 px a side or more, and a touch at its middle reaches it${bad.length ? `: not ${bad.map((k) => `${k.act} ${k.w}x${k.h}${k.reached ? '' : ' (under something)'}`).join(', ')}` : ''}`)
           check(shown.keys.every((k) => k.kit), `${scheme}: its keys are live Voxelmorphism controls`)
           check(!shown.card, `${scheme}: the card of keyboard keys is not shown by touch`)
-          const tap = async (act) => { const k = shown.keys.find((k) => k.act === act); if (k) { await page.touchscreen.tap(k.x, k.y); await page.waitForTimeout(500) } return !!k }
+          const tap = async (act, wait = 450) => { const k = shown.keys.find((k) => k.act === act); if (k) { await page.touchscreen.tap(k.x, k.y); if (wait) await page.waitForTimeout(wait) } return !!k }
           if (scheme === 'drive') {
             // Contextual Repair appears only after damage, is reachable and live slim voxel, and hides again once tapped.
             await page.evaluate(() => {
@@ -722,7 +747,7 @@ try {
             if (opened) await page.locator('#radio-picker .rp-close').tap()
             // Cam goes round the views and never reaches the seat (five taps: the outside views and back to Close).
             let seated = false
-            for (let i = 0; i < 5; i++) { await tap('cam'); seated ||= await page.evaluate(() => globalThis.engine.alive.inside) }
+            for (let i = 0; i < 5; i++) { await tap('cam', 150); seated ||= await page.evaluate(() => globalThis.engine.alive.inside) }
             check(!seated, 'drive: Cam never puts the eye in the seat')
           }
           await tap('leave')
@@ -738,12 +763,13 @@ try {
           await page.keyboard.press('KeyE')
         }
         const off = await until(page, () => !globalThis.engine.alive.riding, 3000)
-        await page.waitForTimeout(600)
+        await until(page, () => [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act .use' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })), 1500)
+        await page.waitForTimeout(120)
         const after = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, ask: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true }), afoot: [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act .use' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })) }))
         check(off && !after.choosing && after.afoot && after.ask, `${scheme}: ${phone ? 'Get off' : 'E'} sets the body down, the wheel not opened, and the keys of one on foot and the ask bar are back (${JSON.stringify({ off, ...after })})`)
         await page.evaluate(() => { const e = globalThis.engine; for (const t of e.alive.things) if (t.alive) e.alive.vanish(t); document.querySelector('#realm .lobbies.stand-in')?.remove() })
       }
-      if (mode === 'default') { await ride('drive'); await ride('hover'); await page.waitForTimeout(1500) }
+      if (mode === 'default') { await ride('drive'); await ride('hover'); await page.waitForTimeout(300) }
       if (rideOnly) {
         check(errors.length === 0, `no errors${errors.length ? `: ${errors.slice(0, 2).join(' | ')}` : ''}`)
         results[`${mode}-${size}`] = at
@@ -799,7 +825,7 @@ try {
       // giving the keys back to the world (no line being typed on) and the keys of play shown again.
       if (wheel) {
         const playing = () => page.evaluate((phone) => ({ open: !!document.querySelector('#ask')?.classList.contains('open'), typing: !globalThis.engine.input.live('moving'), keys: !!document.querySelector(phone ? '#realm .act .use' : '#realm .held')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }), trigger: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }), phone)
-        const press = async (x, y) => { if (phone) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y); await page.waitForTimeout(400) }
+        const press = async (x, y) => { if (phone) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y); await page.waitForTimeout(200) }
         const at = (sel) => page.evaluate((sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null }, sel)
         const tool = await page.evaluate(() => globalThis.engine.tool)
         for (const how of ['×', 'a press on the picture', 'Escape']) {
@@ -835,6 +861,7 @@ try {
             let was = await face()
             for (let t = 0; t < 20; t++) { await page.waitForTimeout(100); const now = await face(); if (t >= 2 && apart(now, was) < 0.05) break; was = now }
           }
+          if (wheel) await until(page, () => !document.querySelector('#realm .act .toolkey')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }), 1200)
           await look('choose', wheel ? 'the tool\'s key down' : 'the next tool taken', wheel)
           const shot = wheel ? null : await face()
           if (wheel) await pie()
@@ -842,12 +869,14 @@ try {
           // The next tool's key had come to rest when its picture was taken (#255): caught with the cap still down, "Big
           // charge" stood a few px off the Settings column above it. Its face does not move once it is left alone.
           if (!wheel) {
-            await page.waitForTimeout(1500)
+            await page.waitForTimeout(700)
             const still = await face(), moved = apart(shot, still)
             check(moved !== null && moved < 0.5, `the tool key had come to rest when the choose picture was taken (its face moved ${moved === null ? '?' : moved.toFixed(2)} px after; pressed it stood ${apart(pressed, still)?.toFixed(2)} px off, ${JSON.stringify({ pressed, shot, still })})`)
           }
         } else {
-          await page.keyboard.down('Tab'); await page.waitForFunction(() => globalThis.engine.playHud.choosing, null, { timeout: 5000 }).catch(() => {}); await page.waitForTimeout(200)
+          await page.keyboard.down('Tab')
+          if (wheel) await page.waitForFunction(() => globalThis.engine.playHud.choosing, null, { timeout: 5000 }).catch(() => {})
+          await page.waitForTimeout(200)
           await look('choose', 'Tab held', wheel)
           if (wheel) await pie()
           // (Held on, the key repeats: a repeat is not another press, and the wheel stays open to aim.)
@@ -1003,7 +1032,8 @@ try {
         const locked = await page.evaluate(() => globalThis.engine.input.locked)
         check(locked, 'a click on the picture takes the pointer')
         if (locked) {
-          await page.waitForTimeout(600)
+          await page.waitForTimeout(350)
+          if (mode === 'quiet') await until(page, () => !document.querySelector('#realm .tools')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }), 1500)
           await look('play', 'in play, the pointer held')
           const shown = await page.evaluate(() => Object.fromEntries(Object.entries({ sky: '#realm .fold', ask: '#ask', held: '#realm .held', bank: '#realm .tools' }).map(([k, sel]) => [k, !!document.querySelector(sel)?.checkVisibility({ visibilityProperty: true, opacityProperty: true })])))
           if (wheel) check(!shown.sky && !shown.ask && shown.held, `in play secondary chrome and collapsed ask pill step away while the tool pill stays (${JSON.stringify(shown)})`)
@@ -1087,7 +1117,7 @@ try {
       // The Sky panel (the page with no switch), after the fall and the canopy (what the line hears is said over the picture a while): the line to say something to the city on, opened by its Say key (a phone
       // has no Enter or slash), and the graphics presets, kept in this browser.
       if (mode === 'default') {
-        const press = async (sel) => { const r = await page.evaluate((sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && b.width > 0 ? [b.left + b.width / 2, b.top + b.height / 2] : null }, sel); if (!r) return false; if (phone) await page.touchscreen.tap(r[0], r[1]); else await page.mouse.click(r[0], r[1]); await page.waitForTimeout(400); return true }
+        const press = async (sel) => { const r = await page.evaluate((sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && b.width > 0 ? [b.left + b.width / 2, b.top + b.height / 2] : null }, sel); if (!r) return false; if (phone) await page.touchscreen.tap(r[0], r[1]); else await page.mouse.click(r[0], r[1]); await page.waitForTimeout(220); return true }
         const opened = await press('#realm .fold')
         await look('sky', 'the Sky panel open', true)
         const laid = await panelLaid(page)
@@ -1129,7 +1159,7 @@ try {
         }))
         check(!dynOff.res.auto && !dynOff.fpsShown && dynOff.sliderShown, `Dynamic resolution Off hides Target FPS and shows the resolution slider (${JSON.stringify(dynOff)})`)
         // (Pinned again for the pictures that follow, as at the start.)
-        await page.evaluate(() => { globalThis.engine.scale = 0.75; try { localStorage.removeItem('village.resolution') } catch {} })
+        await page.evaluate((s) => { globalThis.engine.scale = s; try { localStorage.removeItem('village.resolution') } catch {} }, saveShots ? 0.75 : (phone ? 0.35 : 0.5))
         // Say: the line opens with the focus in it (a phone's keyboard comes up for that), stays, and takes what is typed.
         await press('#realm .sky .say')
         const line = await page.evaluate(() => { const f = document.querySelector('#realm .egg-line input'); return { open: !!f?.closest('.egg-line')?.checkVisibility(), focused: document.activeElement === f, folded: !document.querySelector('#realm .sky')?.checkVisibility() } })
@@ -1212,32 +1242,39 @@ try {
           check(afterDisable === 0, `disabling street life clears any active traffic cue (${afterDisable})`)
         }
       }
-      // A preset and resolution setting chosen are there again when the page is opened again (once: a load is long), and an address's ?shadows=0 is kept over it.
-      if (mode === 'default' && size === 'wide') {
-        await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.graphics.resolution = { auto: false, scale: 0.6 } })
-        await page.goto(`${site.url}/sf/index.html?shadows=0`)
-        await page.waitForFunction(() => globalThis.engine?.graphics, null, { timeout: 300_000 })
-        const again = await page.evaluate(() => ({ preset: globalThis.engine.graphics.preset, scale: globalThis.engine.scale, res: globalThis.engine.graphics.resolution, flags: globalThis.engine.flags }))
-        check(again.preset === 'high' && again.scale === 0.6 && !again.res.auto && (again.flags & 3) === 2, `opened again, the page has High and manual 0.6 resolution as chosen, and the address's ?shadows=0 over it (${JSON.stringify(again)})`)
-        await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.graphics.resolution = { auto: true, target: 60 }; try { localStorage.removeItem('village.graphics'); localStorage.removeItem('village.resolution') } catch {} })
-      }
         check(errors.length === 0, `no errors${errors.length ? `: ${errors.slice(0, 2).join(' | ')}` : ''}`)
         results[`${mode}-${size}`] = at
         await page.close()
       }
       // (#255) The old `?hud=classic` is gone: a page asked for it has the default HUD, the wheel, not the realm's bare keys.
-      if (size === sizes[0]) {
-        console.log(`\n?hud=classic at ${size}`)
+      // And a preset + resolution setting chosen are there again when the page is opened again (once: a load is long), with
+      // an address's ?shadows=0 kept over it — run at the end of `wide` so closing the reload never contends with `context`.
+      const wantClassic = size === sizes[0]
+      const wantPersist = size === 'wide' && modes.includes('default')
+      if (wantClassic || wantPersist) {
         const page = await context.newPage()
-        await page.goto(`${site.url}/sf/index.html?hud=classic`)
-        const up = await until(page, () => !!globalThis.engine?.playHud, 300_000)
-        const got = up ? await page.evaluate(() => ({ mode: globalThis.engine.playHud.mode, html: document.documentElement.dataset.hud ?? null, realm: document.querySelector('div#realm')?.dataset.hud ?? null, wheel: !!document.querySelector('#realm .wheel') })) : null
-        check(!!got && got.mode === 'wheel' && got.html === 'wheel' && got.realm === 'wheel' && got.wheel, `?hud=classic gives the default HUD, the wheel (${JSON.stringify(got)})`)
+        if (wantClassic) {
+          console.log(`\n?hud=classic at ${size}`)
+          await page.goto(`${site.url}/sf/index.html?hud=classic`)
+          const up = await until(page, () => !!globalThis.engine?.playHud, 300_000)
+          const got = up ? await page.evaluate(() => ({ mode: globalThis.engine.playHud.mode, html: document.documentElement.dataset.hud ?? null, realm: document.querySelector('div#realm')?.dataset.hud ?? null, wheel: !!document.querySelector('#realm .wheel') })) : null
+          check(!!got && got.mode === 'wheel' && got.html === 'wheel' && got.realm === 'wheel' && got.wheel, `?hud=classic gives the default HUD, the wheel (${JSON.stringify(got)})`)
+        }
+        if (wantPersist) {
+          if (!wantClassic) await page.goto(`${site.url}/sf/index.html`)
+          await page.waitForFunction(() => globalThis.engine?.graphics, null, { timeout: 300_000 })
+          await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.graphics.resolution = { auto: false, scale: 0.6 } })
+          await page.goto(`${site.url}/sf/index.html?shadows=0`)
+          await page.waitForFunction(() => globalThis.engine?.graphics, null, { timeout: 300_000 })
+          const again = await page.evaluate(() => ({ preset: globalThis.engine.graphics.preset, scale: globalThis.engine.scale, res: globalThis.engine.graphics.resolution, flags: globalThis.engine.flags }))
+          check(again.preset === 'high' && again.scale === 0.6 && !again.res.auto && (again.flags & 3) === 2, `opened again, the page has High and manual 0.6 resolution as chosen, and the address's ?shadows=0 over it (${JSON.stringify(again)})`)
+          await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.graphics.resolution = { auto: true, target: 60 }; try { localStorage.removeItem('village.graphics'); localStorage.removeItem('village.resolution') } catch {} })
+        }
         await page.close()
       }
       await context.close()
     } finally {
-      await closeBrowser()
+      await closeBrowser(si + 1 < sizes.length)
     }
   }
 } catch (e) {
@@ -1246,7 +1283,7 @@ try {
 } finally {
   site.stop()
   release()
-  await closeBrowser()
+  await closeBrowser(false)
 }
 writeFileSync(join(shots, reduced ? 'results-less.json' : 'results.json'), JSON.stringify(results, null, 1))
 if (said.length) console.log(`\nmeasured and said, not failed (the Sky panel open, a menu):\n${said.map((f) => `  - ${f}`).join('\n')}`)

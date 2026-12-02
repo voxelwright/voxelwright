@@ -221,7 +221,7 @@ export function hud(input: Input): Hud {
     self.onask?.(asked)
   }
   line.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.isComposing) submit(e.shiftKey)
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(e.shiftKey) }
     else if (e.key === 'Escape') self.hide()
     else if (e.key === 'Tab' && self.onask && self.onsubmit) { e.preventDefault(); turn(); draw(); void hear() }
   })
@@ -360,7 +360,9 @@ export function hud(input: Input): Hud {
       // that comes by itself while one plays does not take a Space meant for a jump.
       const asked = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive ?? false
       const back = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+      let focusTimer: ReturnType<typeof setTimeout> | undefined
       const pick = (i: number) => {
+        clearTimeout(focusTimer)
         leave(); choice.hidden = true; choice.replaceChildren(); delete choice.dataset.padMenu; delete choice.dataset.padAsk
         if (back?.isConnected && choice.contains(document.activeElement) === false && document.activeElement === document.body) back.focus()
         done(i)
@@ -376,7 +378,14 @@ export function hud(input: Input): Hud {
       if (asked) choice.dataset.padMenu = ''
       else choice.dataset.padAsk = ''
       choice.hidden = false
-      if (asked) row.querySelector('button')?.focus({ focusVisible: true } as FocusOptions)
+      // A task later: a question opened in the microtask of a keydown (e.g. Enter submitting the Make bar once connect.ts
+      // is cached) must not move focus onto option 0 before that key's keypress/keyup finishes, or the key auto-clicks it.
+      if (asked) focusTimer = setTimeout(() => {
+        if (choice.hidden || !row.isConnected) return
+        const active = document.activeElement
+        if (choice.contains(active) || active?.closest('dialog[open], [aria-modal="true"]')) return
+        row.querySelector('button')?.focus({ focusVisible: true } as FocusOptions)
+      })
     }))
     choosing = mine
     return mine

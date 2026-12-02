@@ -370,8 +370,10 @@ export function things(o: ThingsPage): Things {
           }
         }
         // Near enough to use: the feet beside it (on it, or a step from it), or the eye flying close.
+        // Downhill reach matches horizontal REACH (22 cells = 2.2 m) so a standing person on SF hills/stairs beside a
+        // ledge-mounted thing (e.g. the Ina Coolbrith Park payphone) stays in reach after landing.
         const reach = REACH + Math.max(p.size[0], p.size[2]) / 2, h = Math.hypot(from[0] - p.at[0], from[2] - p.at[2])
-        const up = from[1] - p.y, ok = feet ? up > -10 && up < p.size[1] + 10 : up > -10 && up < p.size[1] + 30
+        const up = from[1] - p.y, ok = feet ? up > -REACH && up < p.size[1] + 10 : up > -REACH && up < p.size[1] + 30
         if (free && h < reach && ok && h < bestFar) { best = p; bestFar = h }
       }
       if (near !== best) {
