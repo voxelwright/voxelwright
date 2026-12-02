@@ -885,6 +885,8 @@ export const VELOCITY_FORMAT: GPUTextureFormat = 'rg16float'
 export const VIS_NORMAL_FORMAT: GPUTextureFormat = 'rgba16float'
 /** Tiles of the sun's maps drawn each frame. */
 export const SUN_TILES_A_FRAME = 8
+/** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407). */
+export const DEFAULT_SKY_EXPOSURE = 1.12
 
 export interface MarcherDrawExtra {
   /** Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]). Defaults to [0, 0]. */
@@ -1030,7 +1032,8 @@ export interface Marcher {
   /** The lettering boards' own light (letterlight.ts). */
   letters(data: Float32Array | null): void
   /** Where the light comes from, how much of the day it is (1 day, 0 night) and how low the sun (1 at the horizon). */
-  light(sun: readonly [number, number, number], day: number, low: number): void
+  /** `direct` (0 to 1, default 1) scales the sun's own light alone: it is 0 once the sky's sun has set, while `day` still says how much of the day the sky has (#407). */
+  light(sun: readonly [number, number, number], day: number, low: number, direct?: number): void
   readonly day: number
   /** The air (#450): haze and cloud against the town's own (1), and a sky of its own by day. */
   air: Air
@@ -1044,7 +1047,13 @@ export interface Marcher {
   moon: Moon
 }
 
-export interface Moon { readonly sun: readonly [number, number, number]; readonly disc: -1 | 0 | 1; readonly light: number }
+export interface Moon {
+  readonly sun: readonly [number, number, number]
+  readonly disc: -1 | 0 | 1
+  readonly light: number
+  /** Visibility of the moon disc and water glint (0..1, default 1); fades in once day reaches 0 (#407). */
+  readonly fade?: number
+}
 export const WHOLE_MOON: Moon = { sun: [0, -1, 0], disc: 0, light: 1 }
 export interface Beacon { at: readonly [number, number, number]; night: readonly number[]; /** How far from its middle it reaches, m. */ reach: number }
 /** A neon blade sign's light emitter (world cells, converted to anchor-relative on upload, #429). */
@@ -1900,7 +1909,7 @@ fn neonFace(idx: u32) -> vec3f {
     const some = 0.42 + 0.58 * day, grey = times([0.4, 0.43, 0.48], some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
     const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55) : c
     f.set([
-      ...times(mix(times([0.45, 0.58, 0.9], 0.26 * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), 1 - 0.45 * low), day), 1 - 0.8 * overcast), day * (1 - 0.5 * low) * (1 - 0.6 * overcast),
+      ...times(mix(times([0.45, 0.58, 0.9], 0.26 * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
       ...fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), some,
       ...wet(hour([0.006, 0.01, 0.03], [0.07, 0.22, 0.62], [0.07, 0.11, 0.36])), 0.42 + 0.18 * low,
       ...wet(hour(dark, [0.5, 0.66, 0.88], [0.62, 0.4, 0.46])), 1.1 * low * day * (1 - overcast),
@@ -2034,7 +2043,7 @@ fn neonFace(idx: u32) -> vec3f {
     return anchor as [number, number, number]
   }
 
-  let detail = 1, day = 1, low = 0, under = false, rain = 0, roofed = 0, cloud = 0, fog = 0, front = 0
+  let detail = 1, day = 1, direct = 1, low = 0, under = false, rain = 0, roofed = 0, cloud = 0, fog = 0, front = 0
   let air: Air = { haze: 1, clouds: 1 }
   let beacons: readonly Beacon[] = []
   let neonLights: readonly NeonLight[] = []
@@ -2077,9 +2086,9 @@ fn neonFace(idx: u32) -> vec3f {
     set detail(v: number) { detail = v },
     get day() { return day },
     get moon() { return moon },
-    set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
-    light(sun, isDay, isLow) {
-      sunMaps.turn(sun); day = isDay; low = isLow; colours()
+    set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || (m.fade ?? 1) !== (moon.fade ?? 1) || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
+    light(sun, isDay, isLow, isDirect = 1) {
+      sunMaps.turn(sun); day = isDay; low = isLow; direct = isDirect; colours()
       if (lightsNow() > 0) {
         const wantOcc = localLights.count > 0 && localLights.stats.quality === 'high'
         warmShade(false, false, true, under, false)
@@ -2445,7 +2454,7 @@ fn neonFace(idx: u32) -> vec3f {
       shadeExtraBuf[24] = aoW
       shadeExtraBuf[25] = aoH
       shadeExtraBuf[26] = runGtao ? 1 : 0
-      shadeExtraBuf[27] = 0
+      shadeExtraBuf[27] = moon.disc < 0 ? 0 : (moon.fade ?? 1)
       // Atmosphere, volumetric clouds, dynamic shadows, cluster shading & anchor metadata (floats 28..43).
       const physSun = extra?.skySunDir ?? sunMaps.s
       const skyLutBlend = !isReadback && extSkyLut ? Math.max(0, Math.min(1, extra?.skyLutBlend ?? 0)) : 0
@@ -2456,7 +2465,7 @@ fn neonFace(idx: u32) -> vec3f {
       shadeExtraBuf[32] = physSun[0]
       shadeExtraBuf[33] = physSun[1]
       shadeExtraBuf[34] = physSun[2]
-      shadeExtraBuf[35] = extra?.skyExposure ?? 0.68
+      shadeExtraBuf[35] = extra?.skyExposure ?? DEFAULT_SKY_EXPOSURE
       shadeExtraBuf[36] = extra?.skyOvercast ?? 0
       shadeExtraBuf[37] = extra?.aerialStrength ?? 0
       shadeExtraBuf[38] = extra?.camAltKm ?? Math.max(0.005, view.eye[1] * 0.0001)

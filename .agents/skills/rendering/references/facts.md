@@ -57,13 +57,15 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
 
 - No physical units and no auto-exposure: `glow.ts` `DAY_EXPOSURE = 1.08`, `NIGHT_EXPOSURE = 0.70`. The scale of
   light is spread over files: the march's direct sun `× 3.6` (`shadePbrAo`), the sky LUTs' `sunIlluminance` 20 and
-  their own `skyExposure` (`main.ts`; `march.ts` falls back to 0.68), GI's sun `× 7.2`, lamps `3.2` plus `10.5` at
+  their own `skyExposure` (`DEFAULT_SKY_EXPOSURE = 1.12` in `march.ts`, shared with `main.ts`), GI's sun `× 7.2`, lamps `3.2` plus `10.5` at
   night, local lights tuned by eye in `lights.ts`.
 - Bloom extracts above `mix(GLOWS_OVER * 2.35, 1.10, nightMask)` after exposure, so 2.35 by day, 1.10 at night.
 - Tone map AgX (ACES on `?tonemap=aces`), then grade and tint in display space, to a non-sRGB swapchain, with no
   dither. Rain is added after the tone map.
-- Two sun directions (`main.ts` `sunlight`): `sun` (y held at ≥ 0.06, the moon at night) for the march, shadows
-  and froxels; `rawSun` for the sky LUTs and clouds.
+- Two sun directions (`main.ts` `sunlight`): `sun` (y held at ≥ 0.06 for shadow-map stability, while the sun's own
+  light, `direct`, fades to zero over `rawSun.y` in `[0, 0.06]`; it turns to the moon once `day == 0` at `rawSun.y`
+  -0.1, the moon's light faded in over `[-0.10, -0.18]`) for the march, shadows and froxels; `rawSun` for the sky LUTs
+  and clouds. `day` (sky colours, stars, exposure, lamps) eases over `rawSun.y` in `[-0.1, 0.1]` as before.
 - Fog: the march's `inFog`, `fog.ts`'s marine bank and the froxels; `froxelFogActive` is meant to choose one, but
   `far.ts` applies `inFog` whenever `g.fog.x > 0`, so with froxels on the far model is fogged twice (#407).
 - Water's F0 differs by file: 0.04 for the sea in `march-shade.ts`, 0.02 in `water.ts`.
@@ -75,8 +77,8 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   march's, and TAA skips history there; anything that draws without writing depth keeps the vector of the surface
   behind it.
 - Histories and what resets them: TAA (`resetTaa` on hour, sky and own-light jumps; `reset: true` on camera cuts;
-  `taa.ts` itself on canvas size, not render scale); GI clipmap and SVGF, ReSTIR (on cuts, hour jumps and every
-  change of half-size buffers, `halfResized`); clouds and froxels (`resetVolumetrics`). A world edit resets only GI's
+  `taa.ts` itself on canvas size, not render scale); GI clipmap and SVGF, ReSTIR (on cuts and hour jumps; both
+  reproject across dynamic render-scale steps via `prevRenderInfo` without resetting); clouds and froxels (`resetVolumetrics`). A world edit resets only GI's
   SVGF and forces a full voxelise. GTAO keeps no history and relies on TAA.
 
 ## Shadows and lights

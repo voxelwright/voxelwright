@@ -60,7 +60,7 @@ struct ShadeExtra {
   info: vec4f,
   // xy: Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]), zw: pad
   jitter: vec4f,
-  // xy: active GTAO texture size (aoW, aoH), z: 1.0 if halfRes else 0.0, w: pad
+  // xy: active GTAO texture size (aoW, aoH), z: 1.0 if halfRes else 0.0, w: moon disc/glint visibility (0..1)
   gtaoInfo: vec4f,
   // x: skyLutBlend (0..1), y: volCloudsActive (0/1), z: dynShadowActive (0/1), w: clusterActive (0/1)
   atmoInfo: vec4f,
@@ -501,7 +501,8 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
     let sunGlow = min(g.lightSun.rgb * (pow(toward, 900.0) * g.cloudTintSun.a * discScale + pow(toward, 60.0) * 0.35 * haloScale) * g.day, vec3f(60000.0));
     ${useF16 ? 'col += vec3<f16>(sunGlow);' : 'col += sunGlow;'}
   }
-  if (g.day < 1.0 && g.moon.w >= 0.0) {
+  let moonVis = shadeExtra.gtaoInfo.w;
+  if (g.day < 1.0 && g.moon.w >= 0.0 && moonVis > 0.0) {
     let r = (1.0 + g.air.w) * (1.0 + g.air.w);
     var disc = smoothstep(1.0 - 0.00025 * r, 1.0 - 0.0002 * r, toward);
     var halo = pow(toward, 400.0 / r) * 0.06;
@@ -511,7 +512,7 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
       disc *= mix(0.05, 1.0, smoothstep(-0.04, 0.04, dot(n, g.moon.xyz)));
       halo *= 0.5 - 0.5 * dot(g.sun, g.moon.xyz);
     }
-    let moonAdd = vec3f(0.8, 0.86, 1.0) * (disc * 0.9 + halo) * (1.0 - g.day);
+    let moonAdd = vec3f(0.8, 0.86, 1.0) * (disc * 0.9 + halo) * (1.0 - g.day) * moonVis;
     ${useF16 ? 'col += vec3<f16>(moonAdd);' : 'col += moonAdd;'}
   }
   if (g.day < 0.98 && rd.y > 0.0) {
@@ -1532,7 +1533,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let toward = dot(normalize(flat.xz + vec2f(0.0001, 0.0)), vec2f(g.skyHorizonSun.a, g.cloudTint.a));
           let rise = flat.y - g.sun.y;
           let glint = 0.35 + 1.3 * noise2(p.xz * 0.05 + vec2f(g.time * 1.1, g.time * 0.8)) * noise2(p.zx * 0.21 - vec2f(g.time * 0.7, g.time * 1.3));
-          add += mix(vec3f(0.8, 0.86, 1.0) * 0.25, g.lightSun.rgb * 3.6, g.day) * pow(max(toward, 0.0), 300.0) * exp(-rise * rise * 5.0) * glint;
+          add += mix(vec3f(0.8, 0.86, 1.0) * 0.25 * shadeExtra.gtaoInfo.w, g.lightSun.rgb * 3.6, g.day) * pow(max(toward, 0.0), 300.0) * exp(-rise * rise * 5.0) * glint;
         }
       }
       if (glass) {
