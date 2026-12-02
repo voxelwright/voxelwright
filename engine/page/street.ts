@@ -1256,7 +1256,7 @@ export function street(o: {
     return Math.max(-12, Math.min(12, step))
   }
   const shown: Person[] = [], held = new Map<number, { x: number; z: number; at: number }>()
-  const watching = new Map<number, { car: number; when: number; seen: number; left?: number }>()
+  const watching = new Map<number, { car: number; when: number; seen: number; left?: number; gather?: { dx: number; dz: number; dist: number } }>()
   // ── WASM ORCA/RVO2 Crowd Avoidance, Panic Flow Fields & Rain-Awning Shelter (#164) ──
   const CROWD_FLAG_STATIC = 1 << 0
   const CROWD_FLAG_IGNORE_WORLD = 1 << 2
@@ -1711,43 +1711,72 @@ export function street(o: {
           const env = ease((age - 0.5) / 0.7) * (1 - ease((bestD - 200) / 80))
           if (env > 0.05) {
             rtReact = { car: bestC, env, toward: Math.atan2(bestC.x - x, -(bestC.z - z)), dist: bestD }
-            const watch = watching.get(seed)
+            let watch = watching.get(seed)
             if (!watch || watch.car !== bestC.id || watch.left !== undefined) {
-              watching.set(seed, { car: bestC.id, when: ev.routeTime, seen: seconds })
+              watch = { car: bestC.id, when: ev.routeTime, seen: seconds }
+              watching.set(seed, watch)
             }
-            const vx = bestC.x - x, vz = bestC.z - z, vl = Math.hypot(vx, vz) || 1
-            const ux = vx / vl, uz = vz / vl
-            const curbSafe = (tx: number, tz: number) => {
-              if (inLane(tx, tz, 12)) return false
-              const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
-              if (Math.abs(fy - high) > 8) return false
-              const groundCell = o.land.world_kind(ix, fy - 1, iz)
-              const groundMat = groundCell & 15
-              // Keep bystanders on sidewalks (never asphalt=6, track=12, water=5, sand=4, rubble bit 16, or road markings/crosswalks: CONCRETE=7 + grey(1)=2).
-              if (groundMat === 6 || groundMat === 12 || groundMat === 5 || groundMat === 4 || (groundCell & 16) !== 0 || (groundMat === 7 && (groundCell >> 8) === 2)) return false
-              return o.land.world_kind(ix, fy + 6, iz) === 0
-                && o.land.world_kind(ix, fy + 10, iz) === 0
-                && o.land.world_kind(ix, fy + 14, iz) === 0
+            if (!watch.gather) {
+              const curbSafe = (tx: number, tz: number) => {
+                if (inLane(tx, tz, 7)) return false
+                const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
+                if (Math.abs(fy - high) > 8) return false
+                const groundCell = o.land.world_kind(ix, fy - 1, iz)
+                const groundMat = groundCell & 15
+                // Keep bystanders on sidewalks (never asphalt=6, track=12, water=5, sand=4, rubble bit 16, or road markings/crosswalks: CONCRETE=7 + grey(1)=2).
+                if (groundMat === 6 || groundMat === 12 || groundMat === 5 || groundMat === 4 || (groundCell & 16) !== 0 || (groundMat === 7 && (groundCell >> 8) === 2)) return false
+                return o.land.world_kind(ix, fy + 6, iz) === 0
+                  && o.land.world_kind(ix, fy + 10, iz) === 0
+                  && o.land.world_kind(ix, fy + 14, iz) === 0
+              }
+              const openSky = (tx: number, tz: number) => {
+                const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
+                for (let yy = 18; yy <= 40; yy += 4) if (o.land.world_kind(ix, fy + yy, iz) !== 0) return false
+                return true
+              }
+              // Walk briskly along the sidewalk curb to gather beside the stuck robotaxi (sliding parallel to the curb
+              // when the direct chord crosses asphalt, while staying off road lanes, crosswalks, and walls).
+              const cfx = Math.cos(bestC.heading), cfz = Math.sin(bestC.heading)
+              const alongOff = (chance(seed, 74) - 0.5) * 44
+              const tgtX = bestC.x + cfx * alongOff, tgtZ = bestC.z + cfz * alongOff
+              let cx = x, cz = z
+              const STEP = 4
+              for (let s = 0; s < 35; s++) {
+                const toCar = Math.hypot(bestC.x - cx, bestC.z - cz)
+                const tdx = tgtX - cx, tdz = tgtZ - cz, toTgt = Math.hypot(tdx, tdz)
+                if (toCar <= 44 || toTgt <= 10) break
+                if (Math.hypot(cx - x, cz - z) >= 24 && toCar <= 58 && openSky(cx, cz)) break
+                const ux = tdx / toTgt, uz = tdz / toTgt
+                const parSign = (tdx * cfx + tdz * cfz) >= 0 ? 1 : -1
+                const px = cfx * parSign, pz = cfz * parSign
+                const bx = ux + px, bz = uz + pz, bl = Math.hypot(bx, bz) || 1
+                const c35 = 0.819152, s35 = 0.573576, c65 = 0.422618, s65 = 0.906308
+                const dirs: readonly [number, number][] = [
+                  [ux, uz],
+                  [bx / bl, bz / bl],
+                  [px, pz],
+                  [ux * c35 - uz * s35, ux * s35 + uz * c35],
+                  [ux * c35 + uz * s35, -ux * s35 + uz * c35],
+                  [ux * c65 - uz * s65, ux * s65 + uz * c65],
+                  [ux * c65 + uz * s65, -ux * s65 + uz * c65],
+                ]
+                let moved = false
+                for (let di = 0; di < dirs.length; di++) {
+                  const nx = cx + dirs[di][0] * STEP, nz = cz + dirs[di][1] * STEP
+                  if (Math.hypot(tgtX - nx, tgtZ - nz) >= toTgt - 0.8) continue
+                  if (Math.hypot(bestC.x - nx, bestC.z - nz) < 40) continue
+                  if (!curbSafe(nx, nz)) continue
+                  cx = nx; cz = nz; moved = true; break
+                }
+                if (!moved) break
+              }
+              watch.gather = { dx: cx - x, dz: cz - z, dist: Math.hypot(cx - x, cz - z) }
             }
-            const openSky = (tx: number, tz: number) => {
-              const ix = Math.round(tx), iz = Math.round(tz), fy = feetAt(tx, tz)
-              for (let yy = 18; yy <= 40; yy += 4) if (o.land.world_kind(ix, fy + yy, iz) !== 0) return false
-              return true
-            }
-            // Walk briskly up to the open curb edge near the stuck robotaxi (never into road lanes, crosswalks, or walls).
-            const maxGather = Math.min(96, Math.max(0, Math.floor(vl - 42)))
-            let bestStep = 0
-            for (let step = 4; step <= maxGather; step += 4) {
-              const tx = x + ux * step, tz = z + uz * step
-              if (!curbSafe(tx, tz)) break
-              bestStep = step
-              if (openSky(tx, tz) && step >= 24 && vl - step <= 58) break
-            }
-            if (bestStep > 0) {
-              const moveDur = Math.max(0.9, bestStep / 28)
-              const moveEnv = ease((age - 0.45) / moveDur)
-              rtdx = ux * bestStep * moveEnv
-              rtdz = uz * bestStep * moveEnv
+            if (watch.gather.dist > 0.5) {
+              const moveDur = Math.max(0.9, watch.gather.dist / 30)
+              const moveEnv = ease((age - 0.35) / moveDur)
+              rtdx = watch.gather.dx * moveEnv
+              rtdz = watch.gather.dz * moveEnv
             }
           }
         }
@@ -2022,7 +2051,7 @@ export function street(o: {
               const pull = ev.crossing || ev.kind === 1 ? 5.0 : 3.2
               prefVx = routeVx + (goalX - st!.x) * pull
               prefVz = routeVz + (goalZ - st!.z) * pull
-              maxSpeed = distNom > 450 ? Math.max(26, ev.speed * 1.8) : Math.max(16, ev.speed * 1.4)
+              maxSpeed = distNom > 450 ? Math.max(26, ev.speed * 1.8) : rtReact ? Math.max(22, ev.speed * 1.6) : Math.max(16, ev.speed * 1.4)
               if (lod === 1 && distNom > 3) flags = 0
             }
           }
@@ -4780,7 +4809,7 @@ export function street(o: {
               why = 'robotaxi-stuck'
             }
           }
-        } else if (dEye < 1300 && nowDrive > (c.rtCool ?? 0) && rtStuckCount < 2 && !traffic.some((o2) => o2 !== c && o2.rtStuck && Math.hypot(o2.x - c.x, o2.z - c.z) < 280)) {
+        } else if (dEye < 1300 && nowDrive > (c.rtCool ?? 0) && rtStuckCount < 2 && !traffic.some((o2) => o2 !== c && o2.rtStuck && Math.hypot(o2.x - c.x, o2.z - c.z) < 450)) {
           if (left > 14 && left < 78 && busyJunction(r.b) && c.rtNode !== r.b) {
             c.rtNode = r.b
             const nearOtherRT = traffic.some((o2) => o2 !== c && o2.model.kind === 'robotaxi' && Math.hypot(o2.x - c.x, o2.z - c.z) < 180)
@@ -6268,24 +6297,25 @@ export function street(o: {
           const nowT = simTime
           // Prefer a visible, level intersection beside actual non-crossing sidewalk traffic with both filmers and yellers.
           const crowdNear = (x: number, y: number, z: number) => {
-            let film = 0, yell = 0
+            let film = 0, yell = 0, filmN = 0, yellN = 0
             for (const p of shown) {
               const q = p as { crossing?: boolean; lod?: number }
               if (p.down || p.flinch || q.crossing || (q.lod ?? 1) > 2 || Math.abs(p.at[1] - y) >= 40) continue
               const dist = Math.hypot(p.at[0] - x, p.at[2] - z)
-              if (dist >= 115) continue
-              const w = (1 - dist / 115) * (dist < 80 ? 1.6 : 0.75)
-              if (chance(p.seed, 71) < 0.54) film += w
-              else yell += w
+              if (dist >= 155) continue
+              const w = (1 - dist / 155) * (dist < 95 ? 1.8 : 0.85)
+              if (chance(p.seed, 71) < 0.54) { film += w; filmN++ }
+              else { yell += w; yellN++ }
             }
-            const base = Math.min(4, film) + Math.min(4, yell) + 4 * Math.min(3, film, yell)
-            return film >= 0.9 ? base : base * 0.3
+            const base = Math.min(5, film) + Math.min(5, yell) + 4 * Math.min(3, film, yell)
+            return filmN >= 1 && filmN + yellN >= 3 ? base : filmN >= 1 && filmN + yellN >= 2 ? base * 0.6 : base * 0.25
           }
           const slopePenalty = (grade: number) => (kind === 'intersection' ? Math.max(0, Math.abs(grade) - 0.08) * 18000 : 0)
           let target: Car | null = null, bestD = Infinity, bestCrowd = 0
           for (const c of traffic) {
             if (c.model.kind !== 'robotaxi' || !c.road || (c.s ?? 0) < 75) continue
             if (serviceId && c.model.serviceId !== serviceId) continue
+            if (kind === 'intersection' && (c.lane ?? 0) !== 0) continue
             const ok = kind === 'intersection' ? busyJunction(c.road.b) && c.road.len - c.s! < 120 : (c.road.lanes === 1 || (c.road.flags & 4) !== 0)
             const d = Math.hypot(c.x - eye[0], c.z - eye[2])
             if (!ok || c.rtStuck || d >= 850) continue
@@ -6293,7 +6323,7 @@ export function street(o: {
             if (rank < bestD) { bestD = rank; bestCrowd = crowd; target = c }
           }
           if (!target || bestCrowd < 9) {
-            let bestR: Road | null = null, bestRd = bestD
+            let bestR: Road | null = null, bestS = 0, bestRd = bestD
             for (let gx = Math.floor((eye[0] - 950) / GRID); gx <= Math.floor((eye[0] + 950) / GRID); gx++) {
               for (let gz = Math.floor((eye[2] - 950) / GRID); gz <= Math.floor((eye[2] + 950) / GRID); gz++) {
                 for (const r of roadGrid.get(cell(gx, gz)) ?? []) {
@@ -6301,20 +6331,29 @@ export function street(o: {
                   if (!open(r) || r.len < 130) continue
                   const match = kind === 'intersection' ? busyJunction(r.b) : (r.lanes === 1 || (r.flags & 4) !== 0)
                   if (!match) continue
-                  const sTest = kind === 'intersection' ? Math.max(85, r.len - 45) : r.len * 0.5
-                  lanePoint(r, 0, sTest, P)
+                  const sOpts = kind === 'intersection'
+                    ? [Math.max(85, r.len - 45), Math.max(85, r.len - 75), Math.max(60, r.len - 24)]
+                    : [r.len * 0.5, r.len * 0.35, r.len * 0.65]
+                  let chosenS = -1
+                  for (let si = 0; si < sOpts.length; si++) {
+                    const sCand = sOpts[si]
+                    lanePoint(r, 0, sCand, P)
+                    const d = Math.hypot(P.x - eye[0], P.z - eye[2])
+                    if (d >= 950 || traffic.some((c) => Math.hypot(P.x - c.x, P.z - c.z) < (svcModel.long + c.model.long) / 2 + 4)) continue
+                    chosenS = sCand
+                    break
+                  }
+                  if (chosenS < 0) continue
                   const d = Math.hypot(P.x - eye[0], P.z - eye[2])
-                  if (d >= 950 || traffic.some((c) => Math.hypot(P.x - c.x, P.z - c.z) < (svcModel.long + c.model.long) / 2 + 4)) continue
                   const py = feetAt(P.x, P.z)
                   const grade = (feetAt(P.x + P.tx * 35, P.z + P.tz * 35) - feetAt(P.x - P.tx * 35, P.z - P.tz * 35)) / 70
                   const rank = d * 0.35 + 3600 / (1 + crowdNear(P.x, py, P.z)) + slopePenalty(grade) + 60
-                  if (rank < bestRd) { bestRd = rank; bestR = r }
+                  if (rank < bestRd) { bestRd = rank; bestR = r; bestS = chosenS }
                 }
               }
             }
             if (bestR) {
-              const sAt = kind === 'intersection' ? Math.max(85, bestR.len - 45) : bestR.len * 0.5
-              target = { id: ids++, model: svcModel, paint: -1, kind: 'traffic', seed: ids, x: 0, y: 0, z: 0, heading: 0, pitch: 0, v: 0, piece: null, shown: '', road: bestR, prev: null, next: choose(bestR, 'robotaxi'), lane: 0, s: sAt, hold: null, stuck: 0, lidarAngle: 0 }
+              target = { id: ids++, model: svcModel, paint: -1, kind: 'traffic', seed: ids, x: 0, y: 0, z: 0, heading: 0, pitch: 0, v: 0, piece: null, shown: '', road: bestR, prev: null, next: choose(bestR, 'robotaxi'), lane: 0, s: bestS, hold: null, stuck: 0, lidarAngle: 0 }
               pose(target)
               traffic.push(target)
             }
