@@ -456,18 +456,22 @@ impl Bodies {
         if lift >= 0.85 * weight {
             return true;
         }
-        // If it already settled in water, steady flow that did not grow materially stronger cannot thrash it awake.
-        if b.hold.water_settled
-            && push <= b.hold.water_push + 0.08 * weight
-            && lift <= b.hold.water_lift + 0.08 * weight
-        {
-            return false;
-        }
         // Hanging/ungrounded sleeper in water has no floor friction holding it horizontally.
         if !b.hold.ground && b.hold.on[0] == 0 {
-            return lift > 0.05 * weight || push > 0.05 * weight;
+            let hang_thresh = 0.05 * weight;
+            if lift <= hang_thresh && push <= hang_thresh {
+                return false;
+            }
+            if b.hold.water_settled
+                && push <= b.hold.water_push + 0.5 * hang_thresh
+                && lift <= b.hold.water_lift + 0.5 * hang_thresh
+            {
+                return false;
+            }
+            return true;
         }
-        // Ground/body-supported sleeper: wake only if current drag or tipping moment can overcome static support.
+        // Ground/body-supported sleeper: compute static slip and tipping thresholds from the rotated footprint first
+        // so `water_settled` hysteresis scales with the body's real wake threshold and never hides tipping wakes.
         let mu = if b.live.as_ref().is_some_and(|l| l.figure) {
             0.03
         } else if b.live.as_ref().is_some_and(|l| l.hull.is_some()) {
@@ -476,12 +480,23 @@ impl Bodies {
             0.7
         };
         let n_eff = (weight - lift).max(0.0);
-        if push > mu * n_eff * 0.9 {
+        let half_base = (0.5 * (hi[0] - lo[0]).min(hi[2] - lo[2])).max(0.5);
+        let torque_xz = buoy.torque[0].hypot(buoy.torque[2]);
+        if torque_xz > n_eff * half_base * 0.8 {
             return true;
         }
-        let half_base = 0.5 * (b.size[0].min(b.size[2]) as f32).max(1.0);
-        let torque_xz = buoy.torque[0].hypot(buoy.torque[2]);
-        torque_xz > n_eff * half_base * 0.8
+        let slip_threshold = mu * n_eff * 0.9;
+        if push <= slip_threshold {
+            return false;
+        }
+        if b.hold.water_settled {
+            let push_hyst = (0.08 * weight).min(0.5 * slip_threshold);
+            let lift_hyst = (0.08 * weight).min(0.5 * (0.85 * weight - b.hold.water_lift).max(0.0));
+            if push <= b.hold.water_push + push_hyst && lift <= b.hold.water_lift + lift_hyst {
+                return false;
+            }
+        }
+        true
     }
 
     /// The ground of a box of columns (from `lo`, up to but not at `hi`) is known anew: a pack of the Bay came there
@@ -1194,24 +1209,35 @@ impl Bodies {
     }
 
     /// Whether a body has the standing world under one of its underside/lower-face points or under a foot.
-    /// Computes each corner's inward voxel normal in body space (`dot(inward, up_local) > 0`), so genuine floor and
-    /// top-flange ledge contacts above COM pass while ceiling-only top-face contacts are rejected (#477).
+    /// Checks each exposed face meeting a corner individually (`corner_down_inward_local`, keeping 45..59-degree
+    /// tilted ledge sleepers and top-flange ledges supported while rejecting ceiling-only top faces) and verifies
+    /// solid world directly underneath the corner rather than grazing a vertical wall with air below (#477).
     fn stands_on_world(&mut self, i: usize) -> bool {
         let origin = self.origin;
         let b = &self.list[i];
         let ground = &mut self.ground;
         let up_local = back(b.rot, [0.0, 1.0, 0.0]);
-        let mut solid = |p: V| {
-            let c = origin.cell(p);
-            ground.solid(c[0], c[1], c[2])
-        };
         if b.points.iter().any(|&p_local| {
-            let inward = point_inward_local(b, p_local);
-            if dot(inward, up_local) <= 1e-3 {
+            let Some(inward_local) = corner_down_inward_local(b, p_local, up_local) else {
                 return false;
-            }
+            };
             let p = add(b.pos, turn(b.rot, p_local));
-            solid(p) || solid([p[0], p[1] - 0.75, p[2]])
+            let iw = turn(b.rot, inward_local);
+            let ilen = dot(iw, iw).sqrt();
+            let (ix, iz) = if ilen > 1e-6 { (iw[0] / ilen, iw[2] / ilen) } else { (0.0, 0.0) };
+            // Probe slightly inward horizontally (0.08 cells) to clear exact-face floor() bias and <= 0.02 wall
+            // slop, and require an exposed horizontal top surface directly beneath (solid below, air above it) so
+            // grazing a vertical wall with air underneath never counts as ground support.
+            let q1 = [p[0] + ix * 0.08, p[1] - 0.75, p[2] + iz * 0.08];
+            let c1 = origin.cell(q1);
+            if ground.solid(c1[0], c1[1], c1[2]) && !ground.solid(c1[0], c1[1] + 1, c1[2]) {
+                return true;
+            }
+            // Buried sleeper fallback: solid world directly beneath the corner stepped well inside the body's own
+            // footprint (0.35 cells inward horizontally), so a vertical wall grazed from outside cannot match.
+            let q2 = [p[0] + ix * 0.35, p[1] - 0.75, p[2] + iz * 0.35];
+            let c2 = origin.cell(q2);
+            ground.solid(c2[0], c2[1], c2[2])
         }) {
             return true;
         }
@@ -1379,7 +1405,9 @@ impl Bodies {
         }
     }
 
-    /// Whether solid world cells block sleeper `i` on its pull-facing side along horizontal pull `pull_xz` (#477).
+    /// Whether solid world cells laterally block sleeper `i` on its pull-facing side along horizontal pull `pull_xz`
+    /// (#477). Probes horizontally outward at a height shifted slightly inward along the corner's inward normal so a
+    /// ceiling strictly above the body's top face (or a floor below its bottom face) cannot masquerade as a wall.
     fn wall_opposes_pull(&mut self, i: usize, pull_xz: [f32; 2]) -> bool {
         let len2 = pull_xz[0] * pull_xz[0] + pull_xz[1] * pull_xz[1];
         if len2 <= 1e-6 {
@@ -1396,10 +1424,13 @@ impl Bodies {
                 return false;
             }
             let p = add(b.pos, r);
-            let probe = [p[0] + ux * 0.75, p[1], p[2] + uz * 0.75];
-            let c0 = origin.cell(p);
-            let c1 = origin.cell(probe);
-            ground.solid(c0[0], c0[1], c0[2]) || ground.solid(c1[0], c1[1], c1[2])
+            let iw = turn(b.rot, point_inward_local(b, p_local));
+            let ilen = dot(iw, iw).sqrt();
+            let iy = if ilen > 1e-6 { iw[1] / ilen } else { 0.0 };
+            let py = p[1] + iy * 0.25;
+            let c_near = origin.cell([p[0] + ux * 0.15, py, p[2] + uz * 0.15]);
+            let c_far = origin.cell([p[0] + ux * 0.75, py, p[2] + uz * 0.75]);
+            ground.solid(c_near[0], c_near[1], c_near[2]) || ground.solid(c_far[0], c_far[1], c_far[2])
         })
     }
 }
@@ -1423,6 +1454,56 @@ fn point_inward_local(b: &Body, p_local: V) -> V {
         }
     }
     n
+}
+
+/// If any exposed voxel face meeting grid-corner point `p_local` has its inward normal pointing upward in world
+/// space (`dot(face_inward_local, up_local) > 1e-3`), returns the corner's inward vector in body space (#477).
+/// Checking each incident exposed face individually (rather than averaging perpendicular faces into a 45-degree
+/// diagonal) keeps 45..59-degree tilted ledge sleepers supported while rejecting ceiling-only top-face contacts.
+#[inline]
+fn corner_down_inward_local(b: &Body, p_local: V, up_local: V) -> Option<V> {
+    let ix = (p_local[0] + b.com[0]).round() as i32;
+    let iy = (p_local[1] + b.com[1]).round() as i32;
+    let iz = (p_local[2] + b.com[2]).round() as i32;
+    let mut occ = 0u8;
+    let mut n = [0.0f32; 3];
+    for dz in 0..2 {
+        for dy in 0..2 {
+            for dx in 0..2 {
+                if b.solid([ix + dx - 1, iy + dy - 1, iz + dz - 1]) {
+                    occ |= 1u8 << (dx + (dy << 1) + (dz << 2));
+                    n[0] += dx as f32 - 0.5;
+                    n[1] += dy as f32 - 0.5;
+                    n[2] += dz as f32 - 0.5;
+                }
+            }
+        }
+    }
+    let (mut px, mut nx, mut py, mut ny, mut pz, mut nz) = (false, false, false, false, false, false);
+    for a in 0..2 {
+        for c in 0..2 {
+            let x0 = (occ >> ((a << 1) + (c << 2))) & 1 != 0;
+            let x1 = (occ >> (1 + (a << 1) + (c << 2))) & 1 != 0;
+            px |= x1 && !x0;
+            nx |= x0 && !x1;
+            let y0 = (occ >> (a + (c << 2))) & 1 != 0;
+            let y1 = (occ >> (a + (1 << 1) + (c << 2))) & 1 != 0;
+            py |= y1 && !y0;
+            ny |= y0 && !y1;
+            let z0 = (occ >> (a + (c << 1))) & 1 != 0;
+            let z1 = (occ >> (a + (c << 1) + (1 << 2))) & 1 != 0;
+            pz |= z1 && !z0;
+            nz |= z0 && !z1;
+        }
+    }
+    const EPS: f32 = 1e-3;
+    let has_down_face = (px && up_local[0] > EPS)
+        || (nx && -up_local[0] > EPS)
+        || (py && up_local[1] > EPS)
+        || (ny && -up_local[1] > EPS)
+        || (pz && up_local[2] > EPS)
+        || (nz && -up_local[2] > EPS);
+    has_down_face.then_some(n)
 }
 
 /// Whether accumulated horizontal world-wall contact normal `wall_push` opposes horizontal rope pull `pull_xz`
@@ -1472,21 +1553,31 @@ fn rope_pull_xz(pos: V, anchors: &[V]) -> [f32; 2] {
     if n == 1 {
         return [anchors[0][0] - p[0], anchors[0][2] - p[1]];
     }
-    // Inside the convex hull iff inside some triangle of three anchors (2D Carathéodory).
+    // Inside the convex hull iff inside some non-degenerate triangle of three anchors (2D Carathéodory).
     if n >= 3 {
         for i in 0..n {
             let a = [anchors[i][0], anchors[i][2]];
             for j in i + 1..n {
                 let b = [anchors[j][0], anchors[j][2]];
+                let ab = (b[0] - a[0]).hypot(b[1] - a[1]);
+                if ab < 1e-3 {
+                    continue;
+                }
                 for k in j + 1..n {
                     let c = [anchors[k][0], anchors[k][2]];
+                    let bc = (c[0] - b[0]).hypot(c[1] - b[1]);
+                    let ca = (a[0] - c[0]).hypot(a[1] - c[1]);
+                    if bc < 1e-3 || ca < 1e-3 {
+                        continue;
+                    }
                     let area = orient_xz(a, b, c);
-                    if area.abs() <= 1e-6 {
+                    if area.abs() <= 1e-6 * ab.max(bc).max(ca) {
                         continue;
                     }
                     let (o1, o2, o3) = (orient_xz(a, b, p), orient_xz(b, c, p), orient_xz(c, a, p));
-                    if (area > 0.0 && o1 >= -1e-5 && o2 >= -1e-5 && o3 >= -1e-5)
-                        || (area < 0.0 && o1 <= 1e-5 && o2 <= 1e-5 && o3 <= 1e-5)
+                    let (t1, t2, t3) = (1e-4 * ab, 1e-4 * bc, 1e-4 * ca);
+                    if (area > 0.0 && o1 >= -t1 && o2 >= -t2 && o3 >= -t3)
+                        || (area < 0.0 && o1 <= t1 && o2 <= t2 && o3 <= t3)
                     {
                         return [0.0, 0.0];
                     }
@@ -1696,5 +1787,114 @@ mod tests {
             !lies(&bodies.list, &bodies.id_to_idx, &bodies.list[bodies.id_to_idx[&ids[0]]], &[], &mut scratch),
             "35-hop ungrounded chain must return false"
         );
+    }
+
+    /// Fix 4 (#477 round-2): `water_settled` hysteresis scales with the body's real wake threshold (so a settled
+    /// `person` with `mu = 0.03` wakes in `v = 10` flow), and tipping uses the body's rotated XZ AABB half-base
+    /// (so a `[10, 2, 10]` slab standing on its 2-cell edge uses ~1.0-cell half-base instead of unrotated 5.0).
+    #[test]
+    fn water_settled_hysteresis_scales_with_threshold_and_tipping_uses_rotated_half_base() {
+        use super::super::living::tests::person;
+
+        // Part A: `person` (`water_settled = true`, `water_push = 0`) in `v = 10` flow wakes.
+        {
+            let mut bodies = Bodies::new();
+            level(&mut bodies);
+            let p_id = person(&mut bodies, [X, ROAD, Z], 45.0);
+            let idx = bodies.list.iter().position(|b| b.id == p_id).unwrap();
+            let r = bodies.list[idx].aabb();
+            let (lo, hi) = (bodies.origin.told(r.min), bodies.origin.told(r.max));
+            let y0 = lo[1].floor();
+            let depth = (hi[1] - lo[1]).max(6.0);
+            for gz in ((lo[2].floor() as i32) - 2..=(hi[2].ceil() as i32) + 2).step_by(2) {
+                for gx in ((lo[0].floor() as i32) - 2..=(hi[0].ceil() as i32) + 2).step_by(2) {
+                    bodies.water.seed_gained_column(gx, gz, y0, depth, [10.0, 0.0]);
+                }
+            }
+            let (boxes, n, epoch) = bodies.water.take_gained();
+            assert!(n > 0);
+            let b = &mut bodies.list[idx];
+            b.asleep = true;
+            b.hold.ground = true;
+            b.hold.water_settled = true;
+            b.hold.water_push = 0.0;
+            b.hold.water_lift = 0.0;
+            assert!(
+                bodies.water_wakes_body(idx, &boxes[0], epoch),
+                "water_settled person (mu=0.03, water_push=0) must wake in v=10 flow"
+            );
+        }
+
+        // Part B: `[10, 2, 10]` steel slab rotated 90 deg around Z (standing on its 2-cell edge) in shallow water
+        // pushing its bottom cells: `push` stays below static friction (`mu=0.7`), while `torque_xz` exceeds the
+        // rotated ~1.05-cell half-base tipping limit (and stays well below the old unrotated 5.0-cell limit).
+        {
+            let mut bodies = Bodies::new();
+            level(&mut bodies);
+            let id = body(&mut bodies, [10, 2, 10], crate::kinds::STEEL, [X, ROAD, Z]);
+            let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+            let s = std::f32::consts::FRAC_1_SQRT_2;
+            bodies.list[idx].rot = [0.0, 0.0, s, s]; // 90 deg around Z: 2 cells along X, 10 cells tall along Y
+            let r = bodies.list[idx].aabb();
+            let (lo, hi) = (bodies.origin.told(r.min), bodies.origin.told(r.max));
+            let rot_half_base = (0.5 * (hi[0] - lo[0]).min(hi[2] - lo[2])).max(0.5);
+            assert!(rot_half_base < 1.2, "rotated slab half_base should be ~1.05, got {rot_half_base:.2}");
+            // Submerge only the bottom 2 cells of the 10-cell-tall upright slab so drag acts ~4 cells below COM,
+            // creating large tipping torque with moderate total push (< static friction).
+            let floor_y = lo[1].floor();
+            let flow_v = 125.0;
+            for gz in ((lo[2].floor() as i32) - 2..=(hi[2].ceil() as i32) + 2).step_by(2) {
+                for gx in ((lo[0].floor() as i32) - 2..=(hi[0].ceil() as i32) + 2).step_by(2) {
+                    bodies.water.seed_gained_column(gx, gz, floor_y, 2.2, [flow_v, 0.0]);
+                }
+            }
+            let (boxes, n, epoch) = bodies.water.take_gained();
+            assert!(n > 0);
+            let b = &bodies.list[idx];
+            let buoy = bodies.water.compute_buoyancy(
+                bodies.origin.told(b.pos),
+                b.rot,
+                b.com,
+                b.size,
+                &b.cells,
+                [0.0; 3],
+                [0.0; 3],
+                bodies.sea_level,
+                b.enclosed_air(),
+            );
+            let weight = G / b.inv_mass;
+            let n_eff = (weight - buoy.force[1]).max(0.0);
+            let push = buoy.force[0].hypot(buoy.force[2]);
+            let torque_xz = buoy.torque[0].hypot(buoy.torque[2]);
+            assert!(push <= 0.7 * n_eff * 0.9, "test must exercise tipping, not sliding (push={push:.1}, slip={:.1})", 0.7 * n_eff * 0.9);
+            assert!(
+                torque_xz > n_eff * rot_half_base * 0.8 && torque_xz < n_eff * 5.0 * 0.8,
+                "torque ({torque_xz:.1}) must sit between rotated ({:.1}) and unrotated ({:.1}) tipping thresholds",
+                n_eff * rot_half_base * 0.8,
+                n_eff * 5.0 * 0.8,
+            );
+            let b = &mut bodies.list[idx];
+            b.asleep = true;
+            b.hold.ground = true;
+            b.hold.water_settled = true;
+            b.hold.water_push = push;
+            b.hold.water_lift = buoy.force[1];
+            assert!(
+                bodies.water_wakes_body(idx, &boxes[0], epoch),
+                "rotated [10,2,10] upright slab must wake to tip using its rotated ~1.05-cell half_base"
+            );
+        }
+    }
+
+    /// Fix 7 (#477 round-2): `rope_pull_xz` normalizes edge tolerance by edge length and skips degenerate skinny
+    /// triangles so near-coincident anchors `(0,0)`, `(1e-6,0)` plus distant `(0,1000)` reject `pos = (0, 0, -9)`.
+    #[test]
+    fn rope_pull_xz_rejects_skinny_degenerate_triangle_outside_hull() {
+        let anchors = [[0.0, 100.0, 0.0], [1e-6, 100.0, 0.0], [0.0, 100.0, 1000.0]];
+        let pos = [0.0, 0.0, -9.0];
+        let pull = rope_pull_xz(pos, &anchors);
+        let dist = pull[0].hypot(pull[1]);
+        assert!(!anchors_bracket(pos, &anchors), "point 9 cells outside skinny triangle must not bracket");
+        assert!(dist > 8.5, "rope_pull_xz must return nonzero pull toward hull (got {pull:?}, len={dist:.3})");
     }
 }

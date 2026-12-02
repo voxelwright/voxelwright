@@ -157,8 +157,10 @@ begin to dislodge." Waking is by island too, and all of it is in `sleep.rs`:
 
 `Bodies::asleep_unsupported` checks the result in O(V + E) (component BFS + monotone fixed-point propagation over
 `Hangs < Unjudged < Held`) and shares none of `Hold`: for each sleeper (`under`) it looks for world cells under an
-underside/lower-face corner (`dot(inward, up_local) > 0`, so top-flange ledges above COM and truly buried sleepers
-read as held while ceiling-only contact is rejected) or feet, another body's cells under it walked transitively with
+underside/lower-face corner (testing each incident exposed face individually via `corner_down_inward_local` and
+checking solid world directly underneath rather than grazing a vertical wall, so 45°–59° tilted ledge sleepers,
+top-flange ledges above COM, and truly buried sleepers read as held while vertical-wall grazing and ceiling-only
+contact are rejected) or feet, another body's cells under it walked transitively with
 cycle detection (catching mutual-support pairs in mid-air and stacks on floating bodies), or a joint it hangs at rest
 from (`eval_joints`): a weld, taut ropes hung plumb, convex-hull bracketed in XZ, or braced against a solid wall
 opposing their pull (all-slack ropes and slack ropes from an unjudged body hang), and rejecting free non-vertical

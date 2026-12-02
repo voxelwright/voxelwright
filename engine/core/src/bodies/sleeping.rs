@@ -1958,3 +1958,114 @@ fn rod_struts_from_below_sleep_without_false_unsupported() {
     assert!(the(&bodies, c).asleep, "crate held from below by rigid rod struts sleeps");
     assert_eq!(bodies.asleep_unsupported(), 0, "rod struts from below must not report as unsupported");
 }
+
+/// Fix 1 (#477 round-2): mid-air sleeper flush against a `+X` wall, or `0.02`-slop against a `-X` wall, or on a
+/// wrong-side wall-hook rope (pulling away from the wall) all report `asleep_unsupported == 1`, while a wall-hook
+/// rope pulling into the opposing wall passes via `eval_joints` / `wall_opposes_pull`.
+#[test]
+fn midair_sleeper_against_vertical_wall_and_wrong_side_wall_rope_are_unsupported() {
+    // 1a. Mid-air 4x4x4 crate flush against +X wall -> unsupported.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let wall: Vec<Run> = (ROAD..ROAD + 70).flat_map(|y| (Z - 10..Z + 14).map(move |z| Run { x0: X + 4, x1: X + 6, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 20, Z]);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "mid-air crate flush against +X wall must report unsupported");
+    }
+
+    // 1b. Mid-air 4x4x4 crate with 0.02 slop into -X wall -> unsupported.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let wall: Vec<Run> = (ROAD..ROAD + 70).flat_map(|y| (Z - 10..Z + 14).map(move |z| Run { x0: X - 2, x1: X, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 20, Z]);
+        of(&mut bodies, c).pos[0] -= 0.02;
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "mid-air crate with 0.02 slop into -X wall must report unsupported");
+    }
+
+    // 1c. Wrong-side wall-hook rope (crate flush against +X wall, taut rope pulling -X away from wall) -> unsupported,
+    // while flipping the rope to pull +X into the opposing wall -> held (0).
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let wall: Vec<Run> = (ROAD..ROAD + 70).flat_map(|y| (Z - 10..Z + 14).map(move |z| Run { x0: X + 4, x1: X + 6, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 20, Z]);
+        let top = [(X + 2) as f32, (ROAD + 24) as f32, (Z + 2) as f32];
+        let wrong_hook = [(X - 10) as f32, (ROAD + 40) as f32, (Z + 2) as f32];
+        let dist = ((wrong_hook[0] - top[0]).powi(2) + (wrong_hook[1] - top[1]).powi(2)).sqrt();
+        let j_wrong = bodies.add_rope(0, c, wrong_hook, top, dist, 0.0);
+        assert_ne!(j_wrong, 0);
+        of(&mut bodies, c).asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "wrong-side wall-hook rope must report unsupported");
+
+        assert!(bodies.joints.remove(j_wrong));
+        let right_hook = [(X + 14) as f32, (ROAD + 40) as f32, (Z + 2) as f32];
+        let dist_r = ((right_hook[0] - top[0]).powi(2) + (right_hook[1] - top[1]).powi(2)).sqrt();
+        assert_ne!(bodies.add_rope(0, c, right_hook, top, dist_r, 0.0), 0);
+        assert_eq!((bodies.asleep_unsupported(), bodies.unjudged), (0, 0), "opposing wall-hook rope passes via eval_joints / wall_opposes_pull");
+    }
+}
+
+/// Fix 2 (#477 round-2): a `2x2x2` block tilted 48 degrees resting its `-X/+Y` corner on a horizontal ledge reads as
+/// held (`asleep_unsupported == 0`), while ceiling-only contact (unrotated and tilted) still reports `1`.
+#[test]
+fn tilted_48_deg_ledge_sleeper_is_held_while_ceiling_only_stays_unsupported() {
+    // 2a. 2x2x2 block tilted +48 deg around Z so ONLY its (+1, -1) corner rests on the horizontal ledge [X..X+8, ROAD+18..ROAD+20].
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let ledge: Vec<Run> = (ROAD + 18..ROAD + 20).flat_map(|y| (Z - 4..Z + 8).map(move |z| Run { x0: X, x1: X + 8, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(ledge), false, None);
+        let c = body(&mut bodies, [2, 2, 2], STEEL, [X, ROAD + 20, Z]);
+        let half = 24.0_f32.to_radians();
+        let rot = [0.0, 0.0, half.sin(), half.cos()]; // +48 deg around Z
+        let r_corner = turn(rot, [1.0, -1.0, 0.0]); // (+1.412, +0.074, 0)
+        let target_corner = [X as f32 + 0.6, (ROAD + 20) as f32, Z as f32 + 1.0];
+        let pos = bodies.origin.heard([target_corner[0] - r_corner[0], target_corner[1] - r_corner[1], target_corner[2]]);
+        let b = of(&mut bodies, c);
+        b.rot = rot;
+        b.pos = pos;
+        b.asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 0, "48-deg tilted 2x2x2 block resting on a horizontal ledge must be held");
+    }
+
+    // 2b. Ceiling-only contact (both flat and tilted 5 deg under ceiling, air below) still reports 1.
+    for deg in [0.0_f32, 5.0_f32] {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let ceiling: Vec<Run> = (ROAD + 44..ROAD + 46).flat_map(|y| (Z - 4..Z + 10).map(move |z| Run { x0: X - 4, x1: X + 10, y, z, kind: kind(CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(ceiling), false, None);
+        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+        let half = (deg * 0.5).to_radians();
+        let rot = [0.0, 0.0, half.sin(), half.cos()];
+        // Shift down so the highest corner grazes y = ROAD + 44.0.
+        let top_y = (deg.to_radians().sin() * 2.0) + (deg.to_radians().cos() * 2.0);
+        let b = of(&mut bodies, c);
+        b.rot = rot;
+        b.pos[1] = (ROAD + 44) as f32 - top_y;
+        b.asleep = true;
+        assert_eq!(bodies.asleep_unsupported(), 1, "ceiling-only contact at {deg} deg must report unsupported");
+    }
+}
+
+/// Fix 3 (#477 round-2): a `4x4x4` crate under a concrete ceiling with a taut diagonal rope (`+12` cells in `+X`,
+/// no walls) reports `asleep_unsupported == 1` rather than letting the ceiling fool `wall_opposes_pull`.
+#[test]
+fn ceiling_only_contact_does_not_fool_wall_opposes_pull() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let ceiling: Vec<Run> = (ROAD + 44..ROAD + 46).flat_map(|y| (Z - 4..Z + 10).map(move |z| Run { x0: X - 4, x1: X + 20, y, z, kind: kind(CONCRETE, OWN) })).collect();
+    bodies.ground.push(Edit::Runs(ceiling), false, None);
+    let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
+    let top = [(X + 2) as f32, (ROAD + 44) as f32, (Z + 2) as f32];
+    let hook = [(X + 14) as f32, (ROAD + 56) as f32, (Z + 2) as f32];
+    let dist = ((hook[0] - top[0]).powi(2) + (hook[1] - top[1]).powi(2)).sqrt();
+    assert_ne!(bodies.add_rope(0, c, hook, top, dist, 0.0), 0);
+    of(&mut bodies, c).asleep = true;
+    assert_eq!(bodies.asleep_unsupported(), 1, "ceiling-only contact with taut diagonal rope (no walls) must report unsupported");
+}

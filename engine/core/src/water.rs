@@ -521,6 +521,17 @@ impl Water {
         }
     }
 
+    /// Test helper: seeds one column and marks it as having gained water in the current `wake_gen` epoch.
+    #[cfg(test)]
+    pub(crate) fn seed_gained_column(&mut self, x: i32, z: i32, floor: f32, depth: f32, flow_vel: [f32; 2]) {
+        self.seed_column(x, z, floor, depth, flow_vel);
+        if depth > 0.0 {
+            if let Some(idx) = self.column_at(x as f32 + 0.5, z as f32 + 0.5) {
+                self.mark_gained_layer(idx, 0, floor, floor + depth);
+            }
+        }
+    }
+
     /// Computes per-submerged-cell buoyancy force, center-of-buoyancy righting torque, flow-current push,
     /// and quadratic linear/angular water drag for a rigid body against both `sea_level` and shallow water.
     ///
@@ -903,15 +914,18 @@ impl Water {
         out[..n].copy_from_slice(&self.gained[..n]);
         self.gained.clear();
         self.last_gained = 0;
-        let epoch = self.wake_gen.max(1);
+        let mut epoch = self.wake_gen.max(1);
         let next = epoch.wrapping_add(1);
         if next == 0 {
+            // Remap current-step gains to epoch 1 (clearing older epochs) and advance wake_gen to 2 so
+            // gained_in_aabb(..., 1) matches this step's gains without leaking into the following step (#477).
             for col in &mut self.cols {
                 for l in &mut col.layers[..col.n as usize] {
-                    l.gained_gen = 0;
+                    l.gained_gen = if l.gained_gen == epoch { 1 } else { 0 };
                 }
             }
-            self.wake_gen = 1;
+            epoch = 1;
+            self.wake_gen = 2;
         } else {
             self.wake_gen = next;
         }
@@ -919,8 +933,8 @@ impl Water {
     }
 
     /// Whether any column inside the XZ overlap of `[lo, hi]` and `d` has a wet layer that gained water in
-    /// generation `epoch` and vertically intersects `(lo[1], hi[1])` (#477). Strides large bodies to at most an 8×8
-    /// column grid so cost stays O(1) per candidate while never being fooled by merged `DirtyBox`es or roof puddles.
+    /// generation `epoch` and vertically intersects `(lo[1], hi[1])` (#477). Visits every column in the overlap
+    /// (bounded by the body's own footprint) so large bodies never skip odd columns inside a wide merged `DirtyBox`.
     pub(crate) fn gained_in_aabb(&self, lo: [f32; 3], hi: [f32; 3], d: &DirtyBox, epoch: u32) -> bool {
         if self.slot.is_empty() {
             return false;
@@ -939,20 +953,15 @@ impl Water {
         if cx0 >= cx1 || cz0 >= cz1 {
             return false;
         }
-        let step_x = ((cx1 - cx0) / 8).max(1);
-        let step_z = ((cz1 - cz0) / 8).max(1);
-        let mut cz = cz0;
-        while cz < cz1 {
-            let mut cx = cx0;
-            while cx < cx1 {
-                if let Some(col) = self.col(cx + N * cz) {
+        for cz in cz0..cz1 {
+            let row = N * cz;
+            for cx in cx0..cx1 {
+                if let Some(col) = self.col(cx + row) {
                     if col.known().iter().any(|l| l.gained_gen == epoch && l.height > FILM && lo[1] < l.top() && hi[1] > l.bottom) {
                         return true;
                     }
                 }
-                cx += step_x;
             }
-            cz += step_z;
         }
         false
     }
@@ -2215,5 +2224,74 @@ mod tests {
         // Far from any water a brick is nothing.
         assert_eq!(w.sdf_brick([b[0], b[1] + 9, b[2]], 0, &mut next), 0);
         assert!(next.iter().all(|&v| v == 127));
+    }
+
+    /// Fix 5 (#477 round-2): `take_gained` wraparound at `wake_gen == u32::MAX` remaps current-step gains to epoch 1
+    /// and advances `wake_gen` to 2 so the wrap step keeps its wakes without leaking into the next step.
+    #[test]
+    fn take_gained_wraparound_preserves_current_step_wakes_and_advances_epoch() {
+        use crate::kinds::CONCRETE;
+        let at = sky();
+        let mut bodies = Bodies::new();
+        basin(&mut bodies, at, 12, 12, 6, CONCRETE);
+        // Seed an older pour on one side so we also verify stale generations are cleared to 0 on wrap.
+        assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + 2, at[1] + 1, at[2] + 2, 20.0, FRESH));
+        let _ = bodies.water.take_gained();
+
+        bodies.water.wake_gen = u32::MAX;
+        assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + 8, at[1] + 1, at[2] + 8, 20.0, FRESH));
+        let (boxes, n, epoch) = bodies.water.take_gained();
+        assert_eq!(n, 1, "wrap step drained the poured DirtyBox");
+        assert_eq!(epoch, 1, "wrap step remaps current-step epoch to 1");
+        assert_eq!(bodies.water.wake_gen, 2, "next generation advances to 2");
+
+        let poured_lo = [(at[0] + 6) as f32, at[1] as f32, (at[2] + 6) as f32];
+        let poured_hi = [(at[0] + 10) as f32, (at[1] + 4) as f32, (at[2] + 10) as f32];
+        assert!(
+            bodies.water.gained_in_aabb(poured_lo, poured_hi, &boxes[0], epoch),
+            "gained_in_aabb must match the wrap-step pour"
+        );
+        let stale_lo = [(at[0] + 1) as f32, at[1] as f32, (at[2] + 1) as f32];
+        let stale_hi = [(at[0] + 4) as f32, (at[1] + 4) as f32, (at[2] + 4) as f32];
+        let wide = DirtyBox { min: [at[0], at[1], at[2]], max: [at[0] + 12, at[1] + 6, at[2] + 12] };
+        assert!(
+            !bodies.water.gained_in_aabb(stale_lo, stale_hi, &wide, epoch),
+            "older epochs must be cleared and not match on wrap"
+        );
+
+        // Following step: a pour elsewhere uses epoch 2 and does not falsely match the wrap-step cell.
+        assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + 2, at[1] + 1, at[2] + 2, 20.0, FRESH));
+        let (_, n2, epoch2) = bodies.water.take_gained();
+        assert_eq!((n2, epoch2), (1, 2));
+        assert!(
+            !bodies.water.gained_in_aabb(poured_lo, poured_hi, &wide, epoch2),
+            "wrap-step gains must not leak into the following epoch"
+        );
+    }
+
+    /// Fix 6 (#477 round-2): `gained_in_aabb` visits every column inside the overlap so a 40-cell raft under a wide
+    /// merged `DirtyBox` does not miss a ground pour on an odd column.
+    #[test]
+    fn gained_in_aabb_checks_odd_columns_under_large_body_in_wide_dirty_box() {
+        use crate::kinds::CONCRETE;
+        let at = sky();
+        let mut bodies = Bodies::new();
+        basin(&mut bodies, at, 48, 48, 6, CONCRETE);
+        // Align raft AABB so its overlap spans 20 columns (40 cells) in X and Z, then pour strictly in odd column +1.
+        let raft_lo = [(at[0] + 4) as f32, at[1] as f32, (at[2] + 4) as f32];
+        let raft_hi = [(at[0] + 44) as f32, (at[1] + 4) as f32, (at[2] + 44) as f32];
+        let odd_x = at[0] + 4 + COL;
+        let odd_z = at[2] + 4 + COL;
+        assert!(bodies.water.pour_at(&mut bodies.ground, odd_x, at[1] + 1, odd_z, 20.0, FRESH));
+        let (_, n, epoch) = bodies.water.take_gained();
+        assert_eq!(n, 1);
+        let wide_box = DirtyBox {
+            min: [at[0], at[1] - 1, at[2]],
+            max: [at[0] + 48, at[1] + 6, at[2] + 48],
+        };
+        assert!(
+            bodies.water.gained_in_aabb(raft_lo, raft_hi, &wide_box, epoch),
+            "40-cell raft must detect ground pour on odd column inside wide merged DirtyBox"
+        );
     }
 }
