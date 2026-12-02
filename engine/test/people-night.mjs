@@ -13,7 +13,7 @@
 //   node test/people-night.mjs [--out dir]
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { arg, start, still } from './kit.mjs'
+import { arg, shotBuffer, start, still } from './kit.mjs'
 
 /** eb16f00d, before (#255): by night the body mid-block averaged 0.0048 and 0.0049 (linear luminance, two runs), the
  * street round it 0.0095, the body by day 0.031. After, with a person's own night light (people.ts): 0.0094 to 0.0096,
@@ -64,7 +64,7 @@ try {
   await still(page, { sun: true }).catch(() => {})
   await page.waitForTimeout(1500)
 
-  const shot = async (name) => { await page.waitForTimeout(600); const png = await page.screenshot(); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
+  const shot = async (name) => { await page.waitForTimeout(600); const png = await shotBuffer(page); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
   const pair = async (name) => {
     const lit = await shot(name)
     await page.evaluate(() => globalThis.engine.off.add('people'))
