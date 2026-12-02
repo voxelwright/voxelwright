@@ -75,7 +75,7 @@ struct VehicleImpact {
 /// (cells a second) and its impulse: nothing under 35 cells a second (12.6 km/h), up to 2.32 cells (23 cm).
 /// The severity follows the page's `recordImpact` curve. Collision works on whole faces and the fine look dents locally.
 fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
-    if !closing_speed.is_finite() || closing_speed < CRUSH_FROM || !push.is_finite() || push < 0.0 {
+    if !closing_speed.is_finite() || closing_speed < CRUSH_FROM || !push.is_finite() || push <= 0.0 {
         return 0.0;
     }
     let severity = ((closing_speed - 18.0) / 110.0).clamp(0.0, 1.0) * (0.85 + 0.15 * push / (push + 8000.0));
@@ -328,7 +328,7 @@ impl Live {
             || !impact_speed.is_finite()
             || impact_speed <= 0.0
             || !push.is_finite()
-            || push < 0.0
+            || push <= 0.0
             || point.iter().any(|v| !v.is_finite())
             || outward.iter().any(|v| !v.is_finite())
         {
@@ -1342,6 +1342,9 @@ pub struct Struck {
 /// The slowest two things may meet and be told of (cells a second), and how many meetings a call tells of.
 pub const STRUCK_FROM: f32 = 8.0;
 const CRUSH_FROM: f32 = 35.0;
+/// Normal upright road landings and driveable ramp entries (world surface pushing upward onto the car's underside)
+/// only crush below this speed if it is a genuinely violent slam (e.g. a multi-storey drop).
+const BELLY_CRUSH_FROM: f32 = 120.0;
 pub const STRUCK_MOST: usize = 8;
 
 impl Body {
@@ -1525,24 +1528,181 @@ impl Bodies {
         detached
     }
 
+    /// Distance along `dir` from origin-relative point `start` (up to `dist`) to the first solid world cell,
+    /// refined with bisection so thin 1-cell walls are caught accurately.
+    fn first_solid_along(ground: &mut Ground, o: Origin, start: V, dir: V, dist: f32) -> Option<f32> {
+        let steps = (dist * 4.0).ceil().max(1.0) as i32;
+        let mut prev = 0.0f32;
+        for k in 0..=steps {
+            let s = (k as f32 * 0.25).min(dist);
+            let cell = o.cell(add(start, scale(dir, s)));
+            if ground.solid(cell[0], cell[1], cell[2]) {
+                if k == 0 {
+                    return Some(0.0);
+                }
+                let (mut lo, mut hi) = (prev, s);
+                for _ in 0..5 {
+                    let mid = 0.5 * (lo + hi);
+                    let mc = o.cell(add(start, scale(dir, mid)));
+                    if ground.solid(mc[0], mc[1], mc[2]) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                return Some(hi);
+            }
+            prev = s;
+        }
+        None
+    }
+
     /// Makes a vehicle whole again (#333, the page's Repair, KeyF): its hull and its points as its cells make them, its
     /// chassis' wear gone, and every wheel back that a crash took. A wheel carved off stays off: its cells are gone.
-    /// Answers whether it was a vehicle.
+    /// If restoring a crushed face would penetrate a solid wall, backs the chassis out along that face normal (or lifts
+    /// slightly if pinned between two walls) so a thin wall is never impaled. Answers whether it was a vehicle.
     pub fn repair(&mut self, id: u32) -> bool {
-        let Some(b) = self.living(id) else { return false };
-        if !b.live.as_ref().is_some_and(|l| l.rides()) {
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else {
             return false;
+        };
+        let old_bounds = self.list[at].live.as_ref().and_then(|l| l.hull_bounds());
+        let new_bounds = {
+            let b = &mut self.list[at];
+            let live = b.live.as_mut().unwrap();
+            live.detached_wheels = live.carved_wheels;
+            live.wheel_health = [1.0; 4];
+            if let Some(hull) = &mut live.hull {
+                hull.clear_crush();
+            }
+            b.wear = 0.0;
+            // Its points are made again from its cells, and those under the wheels it has taken away (`off_the_wheels`).
+            super::carve::reweigh(b);
+            b.live.as_ref().and_then(|l| l.hull_bounds())
+        };
+        if let (Some((old_lo, old_hi)), Some((new_lo, new_hi))) = (old_bounds, new_bounds) {
+            let origin = self.origin;
+            let mut moved = false;
+            for a in 0..3 {
+                let mut axis_v = [0.0f32; 3];
+                axis_v[a] = 1.0;
+                let b1 = (a + 1) % 3;
+                let b2 = (a + 2) % 3;
+                for (s, old_face, delta) in [
+                    (1.0f32, old_hi[a], new_hi[a] - old_hi[a]),
+                    (-1.0f32, old_lo[a], old_lo[a] - new_lo[a]),
+                ] {
+                    if delta <= 1e-3 {
+                        continue;
+                    }
+                    let (pos, rot) = (self.list[at].pos, self.list[at].rot);
+                    let out_w = scale(turn(rot, axis_v), s);
+                    let back_w = scale(out_w, -1.0);
+                    let mut span1 = [f32::MAX, f32::MIN];
+                    let mut span2 = [f32::MAX, f32::MIN];
+                    let mut probes: Vec<(V, f32)> = Vec::new();
+                    for &p in &self.list[at].points {
+                        let d_p = s * (p[a] - old_face);
+                        if d_p > 1e-3 {
+                            let mut p_old = p;
+                            p_old[a] = old_face;
+                            probes.push((p_old, d_p));
+                            span1[0] = span1[0].min(p[b1]);
+                            span1[1] = span1[1].max(p[b1]);
+                            span2[0] = span2[0].min(p[b2]);
+                            span2[1] = span2[1].max(p[b2]);
+                        }
+                    }
+                    // Also sample a 3x3 grid over the restored face's point span so thin posts between corners are caught.
+                    if span1[0] <= span1[1] && span2[0] <= span2[1] {
+                        for i1 in 0..3 {
+                            let f1 = i1 as f32 * 0.5;
+                            let v1 = span1[0] + (span1[1] - span1[0]) * f1;
+                            for i2 in 0..3 {
+                                let f2 = i2 as f32 * 0.5;
+                                let v2 = span2[0] + (span2[1] - span2[0]) * f2;
+                                let mut p_old = [0.0f32; 3];
+                                p_old[a] = old_face;
+                                p_old[b1] = v1;
+                                p_old[b2] = v2;
+                                probes.push((p_old, delta));
+                            }
+                        }
+                    }
+                    let mut need = 0.0f32;
+                    for (p_old, d_p) in probes {
+                        let w_old = add(pos, turn(rot, p_old));
+                        if let Some(t_hit) = Self::first_solid_along(&mut self.ground, origin, w_old, out_w, d_p) {
+                            // Ignore a bottom bumper point merely resting in <= 0.15-cell flat road contact slop.
+                            if t_hit == 0.0 && a != 1 && out_w[1].abs() < 0.5 {
+                                let c = origin.cell(w_old);
+                                if !self.ground.solid(c[0], c[1] + 1, c[2]) && w_old[1] > (c[1] + 1) as f32 - 0.15 {
+                                    continue;
+                                }
+                            }
+                            need = need.max((d_p - t_hit + 0.05).min(delta + 0.1));
+                        }
+                    }
+                    if need <= 0.0 {
+                        continue;
+                    }
+                    // Verify backing out does not embed the opposite side into another solid wall.
+                    let mut avail = need;
+                    let trailing: Vec<V> = self.list[at].points.iter().copied()
+                        .filter(|p| s * (p[a] - old_face) <= 1e-3)
+                        .collect();
+                    for p in trailing {
+                        let w = add(pos, turn(rot, p));
+                        let c = origin.cell(w);
+                        if self.ground.solid(c[0], c[1], c[2]) {
+                            continue;
+                        }
+                        if let Some(d_back) = Self::first_solid_along(&mut self.ground, origin, w, back_w, avail + 0.05) {
+                            avail = avail.min((d_back - 0.05).max(0.0));
+                        }
+                    }
+                    if avail > 1e-4 {
+                        if !moved {
+                            self.lets_go(at);
+                            moved = true;
+                        }
+                        self.list[at].pos = add(self.list[at].pos, scale(back_w, avail));
+                    }
+                    // Fallback when pinned between two walls: lift slightly if clear overhead.
+                    if avail + 0.1 < need && a != 1 {
+                        let up_want = (need - avail).clamp(0.5, 2.0);
+                        let mut up_avail = up_want;
+                        let pos_now = self.list[at].pos;
+                        let pts: Vec<V> = self.list[at].points.clone();
+                        for p in pts {
+                            let w = add(pos_now, turn(rot, p));
+                            let c = origin.cell(w);
+                            if self.ground.solid(c[0], c[1], c[2]) {
+                                continue;
+                            }
+                            if let Some(d_up) = Self::first_solid_along(&mut self.ground, origin, w, [0.0, 1.0, 0.0], up_avail + 0.05) {
+                                up_avail = up_avail.min((d_up - 0.05).max(0.0));
+                            }
+                        }
+                        if up_avail > 0.1 {
+                            if !moved {
+                                self.lets_go(at);
+                                moved = true;
+                            }
+                            self.list[at].pos[1] += up_avail;
+                        }
+                    }
+                }
+            }
+            if moved {
+                self.broadphase_stale = true;
+                if let Some(live) = &mut self.list[at].live {
+                    for foot in &mut live.feet {
+                        (foot.road, foot.rise) = (f32::NAN, 0.0);
+                    }
+                }
+            }
         }
-        let live = b.live.as_mut().unwrap();
-        live.detached_wheels = live.carved_wheels;
-        live.wheel_health = [1.0; 4];
-        if let Some(hull) = &mut live.hull {
-            hull.clear_crush();
-        }
-        b.wear = 0.0;
-        // Its points are made again from its cells, and those under the wheels it has taken away (`off_the_wheels`).
-        super::carve::reweigh(b);
-        b.rouse();
+        self.list[at].rouse();
         true
     }
 
@@ -1860,15 +2020,61 @@ impl Bodies {
                 {
                     continue;
                 }
+                let rot = self.list[idx].rot;
                 let Some(hit) = self.touches[start..end].iter()
-                    .filter(|t| t.pushed > 0.0 && -t.closing >= CRUSH_FROM)
+                    .filter(|t| {
+                        if t.pushed <= 0.0 || -t.closing < CRUSH_FROM {
+                            return false;
+                        }
+                        // Normal upright road landings and driveable ramp entries (world surface pushing upward onto
+                        // the vehicle's underside) must not crush the bottom hull face or clip the nose on a ramp.
+                        if other == NONE {
+                            let inward = if idx == a { t.n } else { scale(t.n, -1.0) };
+                            if inward[1] > 0.7 {
+                                let local_out = back(rot, scale(inward, -1.0));
+                                if local_out[1] < -0.7 && -t.closing < BELLY_CRUSH_FROM {
+                                    return false;
+                                }
+                            }
+                        }
+                        true
+                    })
                     .max_by(|x, y| y.closing.total_cmp(&x.closing).then(x.pushed.total_cmp(&y.pushed)))
                 else { continue };
                 let (r, outward) = if idx == a { (hit.ra, scale(hit.n, -1.0)) } else { (hit.rb, hit.n) };
+                let inward = scale(outward, -1.0);
+                // Measure the vehicle's actual velocity change at the struck corner from touches aligned with this face.
+                // Against static walls (infinite mass) this matches closing speed; against tiny loose debris it scales
+                // by actual momentum transfer so leaves/wood/glass lumps cannot crush the hull or shear off a wheel.
+                let mut face_push = 0.0f32;
+                let mut j_sum = [0.0f32; 3];
+                let mut l_sum = [0.0f32; 3];
+                for t in &self.touches[start..end] {
+                    if t.pushed <= 0.0 {
+                        continue;
+                    }
+                    let dir = if idx == a { t.n } else { scale(t.n, -1.0) };
+                    if dot(dir, inward) <= 0.2 {
+                        continue;
+                    }
+                    let rt = if idx == a { t.ra } else { t.rb };
+                    let j = scale(dir, t.pushed);
+                    j_sum = add(j_sum, j);
+                    l_sum = add(l_sum, cross(rt, j));
+                    face_push += t.pushed;
+                }
+                let body = &self.list[idx];
+                let dv_com = scale(j_sum, body.inv_mass);
+                let dw = body.turn_resist(l_sum);
+                let dv_n = dot(add(dv_com, cross(dw, r)), inward).max(0.0);
+                let speed = if other != NONE { (-hit.closing).min(dv_n) } else { -hit.closing };
+                if speed < CRUSH_FROM || face_push <= 0.0 {
+                    continue;
+                }
                 let against_hull = other != NONE && self.list[other].live.as_ref().is_some_and(|l| l.hull.is_some());
-                let crash = VehicleImpact { body: idx, point: add(self.list[idx].pos, r), outward, speed: -hit.closing, push, against_hull };
+                let crash = VehicleImpact { body: idx, point: add(body.pos, r), outward, speed, push: face_push, against_hull };
                 if let Some(previous) = crashes.iter_mut().find(|c| c.body == idx) {
-                    if push > previous.push {
+                    if face_push > previous.push {
                         *previous = crash;
                     }
                 } else {
@@ -3419,6 +3625,234 @@ pub mod tests {
         assert_eq!(live.attached_wheel_count(), 4);
         // Curb bumps below 35 cells/s also leave physical hull untouched (55 cells/s only causes minor crease).
         assert!(live.hull_half().unwrap()[0] > orig_half[0] * 0.85);
+    }
+
+    #[test]
+    fn tiny_loose_debris_does_not_crush_car_or_detach_wheel() {
+        for (name, stuff) in [
+            ("leaves", crate::kinds::LEAVES),
+            ("wood", WOOD),
+            ("glass", crate::kinds::GLASS),
+        ] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let (before_lo, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+            let pos = spot(&bodies, id);
+            // Place a tiny 4-cell (2x2x1) loose debris lump directly ahead of the front-right corner.
+            let lump_low = [
+                (pos[0] + before_hi[0]).ceil() as i32 + 2,
+                2402,
+                (pos[2] + before_hi[2]).floor() as i32 - 2,
+            ];
+            let lump_id = bodies.next;
+            bodies.next += 1;
+            let mut lump = Body::new(lump_id, vec![kind(stuff, OWN); 4], [2, 2, 1], lump_low).seat(bodies.origin);
+            lump.lump = true;
+            bodies.list.push(lump);
+            let lump_x0 = spot(&bodies, lump_id)[0];
+
+            assert!(bodies.kick(id, [200.0, 0.0, 0.0]));
+            for _ in 0..20 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+            }
+            let lump_moved = bodies.list.iter().find(|b| b.id == lump_id).map_or(true, |b| {
+                let x = bodies.origin.told(b.pos)[0];
+                x > lump_x0 + 5.0 || b.vel[0] > 50.0
+            });
+            assert!(lump_moved, "{name} lump must be struck by the car");
+            let body = the(&bodies, id);
+            let live = body.live.as_ref().unwrap();
+            let (lo, hi) = live.hull_bounds().unwrap();
+            let nose_crush = before_hi[0] - hi[0];
+            assert!(
+                nose_crush.abs() < 1e-6 && !live.hull.as_ref().unwrap().is_crushed(),
+                "{name} lump must cause 0.0 nose crush: nose_crush={nose_crush:.4}, before=({before_lo:?},{before_hi:?}), after=({lo:?},{hi:?})"
+            );
+            assert_eq!(live.detached_wheels, 0, "{name} lump must not shear any wheel: detached={:#06b}", live.detached_wheels);
+            assert_eq!(live.wheel_health[3], 1.0, "{name} lump must leave FR wheel health at 1.0, got {}", live.wheel_health[3]);
+        }
+
+        // Guardrail: a heavy loose steel container (~15 t) struck at 160 cells/s still crushes the nose.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let (_, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+        let pos = spot(&bodies, id);
+        let block_low = [(pos[0] + before_hi[0]).ceil() as i32 + 3, 2400, low[2] + 2];
+        let block_id = bodies.next;
+        bodies.next += 1;
+        let block = Body::new(block_id, vec![kind(STEEL, OWN); 14 * 10 * 14], [14, 10, 14], block_low).seat(bodies.origin);
+        bodies.list.push(block);
+        assert!(bodies.kick(id, [160.0, 0.0, 0.0]));
+        for _ in 0..20 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+        }
+        let (_, hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+        assert!(
+            before_hi[0] - hi[0] > 0.5,
+            "heavy loose steel block must still crush nose: before={:.3}, after={:.3}",
+            before_hi[0], hi[0]
+        );
+    }
+
+    #[test]
+    fn normal_jump_landing_and_ramp_entry_do_not_crush_hull() {
+        // Case A: dropping car() upright onto flat road from 25 cells (2.5 m).
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, [low[0], low[1] + 25, low[2]]);
+            let (before_lo, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+            for _ in 0..180 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+            }
+            let body = the(&bodies, id);
+            let live = body.live.as_ref().unwrap();
+            let (lo, hi) = live.hull_bounds().unwrap();
+            assert_eq!(live.on, 4, "car must land upright on all 4 feet");
+            assert!(
+                !live.hull.as_ref().unwrap().is_crushed() && (lo[1] - before_lo[1]).abs() < 1e-6,
+                "2.5 m upright drop must not crush bottom face: crushed={}, dlo_y={:.4}, before=({before_lo:?},{before_hi:?}), after=({lo:?},{hi:?})",
+                live.hull.as_ref().unwrap().is_crushed(),
+                lo[1] - before_lo[1],
+            );
+            let live_flags = records(&bodies.out, LIVE).iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id).map(|c| c[7]).unwrap_or(0);
+            assert_eq!(live_flags & 8, 0, "2.5 m upright drop must not trip LIVE needsRepair bit");
+        }
+
+        // Case B: driving car() onto a 1:2 (26.5 deg) ramp at 160 cells/s (58 km/h).
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let ramp_x0 = low[0] + 80;
+            let mut ramp = Vec::new();
+            for dx in 0..100 {
+                let h = (dx + 1) / 2;
+                for dy in 0..h {
+                    for z in low[2] - 10..low[2] + 30 {
+                        ramp.push(Run { x0: ramp_x0 + dx, x1: ramp_x0 + dx + 1, y: 2400 + dy, z, kind: kind(crate::kinds::ASPHALT, OWN) });
+                    }
+                }
+            }
+            bodies.ground.push(Edit::Runs(ramp), false, None);
+            let id = car(&mut bodies, low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let (before_lo, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+            assert!(bodies.kick(id, [160.0, 0.0, 0.0]));
+            for _ in 0..70 {
+                bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+            }
+            let body = the(&bodies, id);
+            let live = body.live.as_ref().unwrap();
+            let (lo, hi) = live.hull_bounds().unwrap();
+            let y_now = spot(&bodies, id)[1];
+            assert!(y_now > 2410.0, "car must actually climb the 1:2 ramp (y={y_now:.2})");
+            assert!(
+                !live.hull.as_ref().unwrap().is_crushed()
+                    && (lo[1] - before_lo[1]).abs() < 1e-6
+                    && (hi[0] - before_hi[0]).abs() < 1e-6,
+                "1:2 ramp entry at 160 cells/s must not crush hull: crushed={}, dlo_y={:.4}, dhi_x={:.4}",
+                live.hull.as_ref().unwrap().is_crushed(),
+                lo[1] - before_lo[1],
+                hi[0] - before_hi[0],
+            );
+        }
+
+        // Case C: upside-down roof drop from 25 cells (2.5 m) still crushes the roof (+y).
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, low);
+            assert!(bodies.place(id, [low[0] as f32 + 21.0, 2400.0 + 30.0, low[2] as f32 + 9.0], about(0, std::f32::consts::PI)));
+            let (_, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+            for _ in 0..150 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+            }
+            let live = the(&bodies, id).live.as_ref().unwrap();
+            let (_, hi) = live.hull_bounds().unwrap();
+            assert!(
+                live.hull.as_ref().unwrap().is_crushed() && before_hi[1] - hi[1] > 0.2,
+                "upside-down roof landing must still crush roof (+y): before_hi={before_hi:?}, after_hi={hi:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn repair_against_thin_wall_backs_out_instead_of_impaling() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        // Build a 1-cell steel wall at x = 800..801.
+        let wall: Vec<Run> = (2400..2425).flat_map(|y| (low[2] - 5..low[2] + 25).map(move |z| Run {
+            x0: 800, x1: 801, y, z, kind: kind(STEEL, OWN),
+        })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+
+        // Crush the nose by ~2.3 cells and place the crushed nose flush at x = 799.95 against the wall.
+        let (crushed_hi_x, y_rest, z_rest) = {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.live.as_mut().unwrap().hull.as_mut().unwrap().crush_local([1.0, 0.0, 0.0], 2.3);
+            fit_points_to_hull(b);
+            let (_, hi) = b.live.as_ref().unwrap().hull_bounds().unwrap();
+            let p = bodies.origin.told(b.pos);
+            (hi[0], p[1], p[2])
+        };
+        assert!(bodies.place(id, [799.95 - crushed_hi_x, y_rest, z_rest], [0.0, 0.0, 0.0, 1.0]));
+
+        assert!(bodies.repair(id));
+        for _ in 0..120 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+        }
+        let b = the(&bodies, id);
+        let (_, hi) = b.live.as_ref().unwrap().hull_bounds().unwrap();
+        let nose = spot(&bodies, id)[0] + hi[0];
+        let max_pt_x = b.points.iter().map(|&p| spot(&bodies, id)[0] + turn(b.rot, p)[0]).fold(f32::MIN, f32::max);
+        assert!(
+            nose <= 800.1 && max_pt_x <= 800.1,
+            "repaired car must stay on near side of 1-cell wall at x=800..801, not impale: nose={nose:.3}, max_pt_x={max_pt_x:.3}"
+        );
+
+        // Guardrail: when pinned flush between a front wall and a rear wall, repair must not push the rear through the rear wall.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let (crushed_lo_x, crushed_hi_x, y_rest, z_rest) = {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.live.as_mut().unwrap().hull.as_mut().unwrap().crush_local([1.0, 0.0, 0.0], 2.3);
+            fit_points_to_hull(b);
+            let (lo, hi) = b.live.as_ref().unwrap().hull_bounds().unwrap();
+            let p = bodies.origin.told(b.pos);
+            (lo[0], hi[0], p[1], p[2])
+        };
+        let pos_x = 799.95 - crushed_hi_x;
+        let rear_wall_x1 = (pos_x + crushed_lo_x).floor() as i32;
+        let walls: Vec<Run> = (2400..2425).flat_map(|y| (low[2] - 5..low[2] + 25).flat_map(move |z| [
+            Run { x0: 800, x1: 801, y, z, kind: kind(STEEL, OWN) },
+            Run { x0: rear_wall_x1 - 1, x1: rear_wall_x1, y, z, kind: kind(STEEL, OWN) },
+        ])).collect();
+        bodies.ground.push(Edit::Runs(walls), false, None);
+        assert!(bodies.place(id, [pos_x, y_rest, z_rest], [0.0, 0.0, 0.0, 1.0]));
+        assert!(bodies.repair(id));
+        let p_after = spot(&bodies, id);
+        let (lo_after, _) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+        assert!(
+            p_after[0] + lo_after[0] >= rear_wall_x1 as f32 - 0.1,
+            "pinned repair must not push rear through rear wall at x={rear_wall_x1}: rear={:.3}",
+            p_after[0] + lo_after[0]
+        );
+        assert!(p_after[1] > y_rest + 0.1, "pinned repair falls back to slight upward lift: {y_rest:.3} -> {:.3}", p_after[1]);
     }
 
     /// Delivery fleet vehicles matching `engine/page/delivery-vehicles.ts` (`prius`, `turbo`, `scooter`, `moped`).

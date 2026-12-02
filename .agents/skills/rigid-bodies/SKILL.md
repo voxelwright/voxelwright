@@ -35,11 +35,13 @@ seconds and kilograms.
 
 ## Our ground truth
 
-- **Vehicle crash faces.** `Bodies::meetings` uses the solved impulse to pick one impact per car per step.
-  A hard hit on standing cells or loose bodies can shorten a hull face, and the sampled collision points move
-  inside it. `Hull::keep_crush` carries the face through a carve's change of corner and mass centre.
-  Hull pairs keep their face support during car-to-car knocks. `living_repair` rebuilds contact points and restores
-  the hull from the surviving cells.
+- **Vehicle crash faces.** `Bodies::meetings` uses the solved impulse to pick one impact per car per step, scaling
+  loose-body hits by the car's actual velocity change at the struck point (so light debris never crushes a hull or
+  shears a wheel) and gating normal upright road landings and driveable ramp entries under `BELLY_CRUSH_FROM` (120
+  cells/s). A hard hit on standing cells or heavy loose bodies can shorten a hull face, and the sampled collision
+  points move inside it. `Hull::keep_crush` carries the face through a carve's change of corner and mass centre.
+  Hull pairs keep their face support during car-to-car knocks. `living_repair` rebuilds contact points, restores
+  the hull from the surviving cells, and backs the car clear of any wall the restored face would penetrate.
 
 - **Units.** A cell is 10 cm; times are seconds. `G = 98.0` cells/s² and `STEP = 1/120` s in
   `engine/core/src/bodies.rs`. A cell is a litre, and `weighs` in `engine/core/src/kinds.rs` is its mass against
