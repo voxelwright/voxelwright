@@ -12159,7 +12159,12 @@ mod tests {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             eprintln!("buried 4096-cell lay_spilt ({label}): {ms:.2} ms");
             assert!(bodies.spilt.is_empty());
-            assert!(ms < 5.0, "buried 4096-cell lay_spilt ({label}) took {ms:.2} ms (budget < 5 ms)");
+            // Unoptimized debug CI runs ~10-20x slower than release (0.6-1.6 ms release vs ~400+ ms unbudgeted debug).
+            let budget_ms = if cfg!(debug_assertions) { 100.0 } else { 5.0 };
+            assert!(
+                ms < budget_ms,
+                "buried 4096-cell lay_spilt ({label}) took {ms:.2} ms (budget < {budget_ms:.0} ms)"
+            );
         }
     }
 
