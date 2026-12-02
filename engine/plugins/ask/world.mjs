@@ -6,22 +6,32 @@
 // scoreboard): with a rule's budget and a rule's doors, and no more.
 const ID = /^[a-z0-9][a-z0-9-]{0,23}$/
 /** The most one rule may ask and answer a second, how big what it sends may be (JSON characters), the deepest nested ask chain, and open-ask tracking bounds. */
-const A_SECOND = 32, MOST = 4000, DEPTH_MOST = 4, OPEN_TTL = 60_000, OPEN_MOST = 512
+const A_SECOND = 32, MOST = 4000, DEPTH_MOST = 4, OPEN_TTL = 60_000, OPEN_MOST = 512, OPEN_PER_ASKER = 4
 
 export default ({ hear, hasRule, during, duringMeta }) => {
   const sent = new Map()
   /** Pending asks by `${from}\0${to}\0${id}` -> [{ callerDepth, at }] so each answer must match an open ask and unwinds to the caller's depth. */
   const open = new Map()
+  /** Open-ask count per asking rule, so one noisy rule cannot crowd out others. */
+  const openBy = new Map()
   let openTotal = 0
+  const decOpen = (from, n = 1) => {
+    openTotal -= n
+    const left = (openBy.get(from) ?? 0) - n
+    if (left > 0) openBy.set(from, left)
+    else openBy.delete(from)
+  }
   const pruneOpen = (now) => {
     for (const [k, q] of open) {
-      while (q.length && now - q[0].at > OPEN_TTL) { q.shift(); openTotal-- }
+      const from = k.slice(0, k.indexOf('\0'))
+      while (q.length && now - q[0].at > OPEN_TTL) { q.shift(); decOpen(from) }
       if (!q.length) open.delete(k)
     }
     while (openTotal > OPEN_MOST && open.size) {
       const firstKey = open.keys().next().value
+      const from = firstKey.slice(0, firstKey.indexOf('\0'))
       const q = open.get(firstKey)
-      q.shift(); openTotal--
+      q.shift(); decOpen(from)
       if (!q.length) open.delete(firstKey)
     }
   }
@@ -50,16 +60,18 @@ export default ({ hear, hasRule, during, duringMeta }) => {
     else if (++count.n > A_SECOND) return wrong(`a rule asks and answers other rules at most ${A_SECOND} times a second`)
     if (event === 'asked') {
       pruneOpen(now)
+      if ((openBy.get(rule.id) ?? 0) >= OPEN_PER_ASKER) return wrong(`a rule may have at most ${OPEN_PER_ASKER} open asks at once`)
       const okKey = `${rule.id}\0${other}\0${id}`
       const q = open.get(okKey) ?? []
       q.push({ callerDepth: curDepth, at: now })
       open.set(okKey, q)
+      openBy.set(rule.id, (openBy.get(rule.id) ?? 0) + 1)
       openTotal++
     } else {
       const okKey = `${other}\0${rule.id}\0${id}`
       const q = open.get(okKey)
       if (q) {
-        q.shift(); openTotal--
+        q.shift(); decOpen(other)
         if (!q.length) open.delete(okKey)
       }
     }
@@ -71,7 +83,7 @@ export default ({ hear, hasRule, during, duringMeta }) => {
       sent.delete(ruleId)
       for (const [k, q] of open) {
         const [from, to] = k.split('\0')
-        if (from === ruleId || to === ruleId) { openTotal -= q.length; open.delete(k) }
+        if (from === ruleId || to === ruleId) { decOpen(from, q.length); open.delete(k) }
       }
     },
   }
