@@ -23,6 +23,7 @@ if (!given) {
 }
 // Which of its looks: its own (4 and 8 to a body cell), or with --lod 2 the coarser copy the street draws from 20 m to 90 m.
 const lod = Number(arg('lod', '0'))
+const variant = arg('variant', '')
 /** Runs (sf/cars.mjs `runsOf`) as a grid of kinds, base64 of 16-bit kinds: as a page's look takes its cells. */
 function unrun(runs, palette, n, polish = []) {
   const bytes = Buffer.from(runs, 'base64'), cells = new Uint16Array(n)
@@ -34,10 +35,15 @@ function unrun(runs, palette, n, polish = []) {
 const library = {}
 for (const c of JSON.parse(readFileSync(join(lib, 'index.json'), 'utf8')).cars) {
   const r = JSON.parse(readFileSync(join(lib, c.path), 'utf8')), n = (s) => s[0] * s[1] * s[2]
+  const pick = variant ? r.variants?.find((v) => v.name === variant) : null
+  const bodyPal = pick ? pick.body : r.body.palette
   // Its own looks, not the coarser copies of its outside made for far off: the finest and, for a kept car, its inside.
-  const looks = r.looks.filter((l) => (lod ? l.per === lod && Math.abs(l.low[0]) < 0.5 : l.per >= 4)).map((l) => ({ size: l.size, per: l.per, low: l.low, cells: Buffer.from(unrun(l.runs, l.palette, n(l.size), l.roles.map((x) => x === 'paint')).buffer).toString('base64') }))
+  const looks = r.looks
+    .map((l, idx) => ({ l, idx }))
+    .filter(({ l }) => (lod ? l.per === lod && Math.abs(l.low[0]) < 0.5 : l.per >= 4))
+    .map(({ l, idx }) => ({ size: l.size, per: l.per, low: l.low, ...(l.surface ? { surface: l.surface } : {}), cells: Buffer.from(unrun(l.runs, pick ? pick.looks[idx] : l.palette, n(l.size), l.roles.map((x) => x === 'paint')).buffer).toString('base64') }))
   // (With its detail atlas where it has one, sf/detail.mjs: `--no-detail` draws its cells alone.)
-  library[c.id] = { id: c.id, name: r.name, size: r.size, body: [...unrun(r.body.runs, r.body.palette, n(r.size))], motor: r.motor, seats: r.seats, eye: r.eye, fine: looks, detail: has('no-detail') ? null : r.detail?.png ?? null }
+  library[c.id] = { id: c.id, name: r.name, size: r.size, body: [...unrun(r.body.runs, bodyPal, n(r.size))], motor: r.motor, seats: r.seats, eye: r.eye, fine: looks, detail: has('no-detail') ? null : r.detail?.png ?? null }
 }
 if (!given) rmSync(lib, { recursive: true, force: true })
 

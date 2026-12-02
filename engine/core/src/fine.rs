@@ -143,6 +143,7 @@ pub struct FineBuf {
     pub palette: Vec<Kind>,
     pub faces: Vec<u32>,
     pub smooth: Vec<u32>,
+    pub surface: Vec<u32>,
     pub params: Vec<f64>,
     pub filled: usize,
     // Reusable working arrays for smooth normals & flood fills (`queue` is reused as `slot` after BFS finishes).
@@ -156,6 +157,9 @@ pub struct FineBuf {
     even: Vec<[f32; 4]>,
     eased: Vec<f64>,
     places: Vec<u32>,
+    baked_words: Vec<u32>,
+    baked_set: Vec<usize>,
+    baked_flag: Vec<u8>,
     holes: Vec<u32>,
     pub raw_bytes: Vec<u8>,
 }
@@ -493,6 +497,120 @@ fn fold(x: f64, y: f64, z: f64) -> u32 {
     (js_round((u * 0.5 + 0.5) * 1022.0) as u32) | ((js_round((v * 0.5 + 0.5) * 1022.0) as u32) << 10)
 }
 
+#[inline]
+pub(crate) fn fold_oct(x: f64, y: f64, z: f64) -> u32 {
+    fold(x, y, z)
+}
+
+#[inline]
+pub(crate) fn unfold_oct(word: u32) -> [f64; 3] {
+    let fx = ((word & 1023) as f64 / 1022.0) * 2.0 - 1.0;
+    let fy = (((word >> 10) & 1023) as f64 / 1022.0) * 2.0 - 1.0;
+    let mut nx = fx;
+    let mut ny = fy;
+    let nz = 1.0 - fx.abs() - fy.abs();
+    if nz < 0.0 {
+        let t = -nz;
+        nx += if nx >= 0.0 { -t } else { t };
+        ny += if ny >= 0.0 { -t } else { t };
+    }
+    let l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-12);
+    [nx / l, ny / l, nz / l]
+}
+
+#[inline]
+fn write_leb128(mut v: usize, out: &mut Vec<u8>) {
+    loop {
+        let mut b = (v & 127) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 128;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+#[inline]
+fn read_leb128(raw: &[u8], at: &mut usize) -> Option<usize> {
+    let mut v = 0u64;
+    let mut shift = 0u32;
+    loop {
+        if *at >= raw.len() || shift > 28 {
+            return None;
+        }
+        let b = raw[*at];
+        *at += 1;
+        v += ((b & 127) as u64) << shift;
+        if b < 128 {
+            return usize::try_from(v).ok();
+        }
+        shift += 7;
+    }
+}
+
+/// Encodes sorted interleaved `[corner_idx, smooth_word, ...]` pairs into base64 of
+/// `[count: LEB128] + count * ([delta_idx: LEB128][word_u32_le: 4 bytes])`.
+pub fn encode_surface_b64(pairs: &[u32], raw: &mut Vec<u8>, b64: &mut Vec<u8>) {
+    raw.clear();
+    let count = pairs.len() / 2;
+    write_leb128(count, raw);
+    let mut prev = 0u32;
+    for chunk in pairs.chunks_exact(2) {
+        let idx = chunk[0];
+        let word = chunk[1];
+        let delta = idx.saturating_sub(prev);
+        prev = idx;
+        write_leb128(delta as usize, raw);
+        raw.extend_from_slice(&word.to_le_bytes());
+    }
+    encode_base64(raw, b64);
+}
+
+/// Decodes base64 surface stream from `buf.bytes` into `buf.surface` (`[idx, word, ...]`).
+/// Returns the number of corner pairs decoded, or `-1` on invalid input.
+pub fn decode_surface_b64(buf: &mut FineBuf) -> i32 {
+    if !decode_base64(&buf.bytes, &mut buf.raw_bytes) {
+        buf.surface.clear();
+        return -1;
+    }
+    let raw = &buf.raw_bytes;
+    let mut i = 0usize;
+    let Some(count) = read_leb128(raw, &mut i) else {
+        buf.surface.clear();
+        return -1;
+    };
+    if count > MAX_FINE_CELLS {
+        buf.surface.clear();
+        return -1;
+    }
+    buf.surface.clear();
+    buf.surface.reserve(count * 2);
+    let mut prev = 0u32;
+    for _ in 0..count {
+        let Some(delta) = read_leb128(raw, &mut i) else {
+            buf.surface.clear();
+            return -1;
+        };
+        if i + 4 > raw.len() {
+            buf.surface.clear();
+            return -1;
+        }
+        let Some(idx) = prev.checked_add(delta as u32) else {
+            buf.surface.clear();
+            return -1;
+        };
+        prev = idx;
+        let word = u32::from_le_bytes([raw[i], raw[i + 1], raw[i + 2], raw[i + 3]]);
+        i += 4;
+        buf.surface.push(idx);
+        buf.surface.push(word);
+    }
+    count as i32
+}
+
 /// Square outside faces (exact match with `fine.ts` `faces`). Returns number of faces.
 pub fn faces_square(buf: &mut FineBuf, w: usize, h: usize, d: usize) -> usize {
     if w == 0 || h == 0 || d == 0 {
@@ -650,6 +768,17 @@ fn build_lookups(pw: usize, pd: usize, r: usize, few: usize) -> Lookups {
 /// Outside faces with smooth corner normals and openness (exact match with `fine.ts` `facesWithSmooth`).
 /// Returns number of faces (`buf.faces.len() / 2`; `buf.smooth.len() == 4 * faces`).
 pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach: usize) -> usize {
+    faces_with_smooth_impl(buf, w, h, d, reach, false)
+}
+
+/// Outside faces using baked true-surface corner words in `buf.surface` (`[corner_idx, word, ...]`,
+/// #262), falling back seamlessly to cell-based smooth estimation on any corner not present in
+/// `buf.surface` (such as freshly carved wheel wells or damaged/edited cells).
+pub fn faces_with_smooth_baked(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach: usize) -> usize {
+    faces_with_smooth_impl(buf, w, h, d, reach, !buf.surface.is_empty())
+}
+
+fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach: usize, use_surface: bool) -> usize {
     if w == 0 || h == 0 || d == 0 {
         buf.filled = 0;
         buf.faces.clear();
@@ -850,8 +979,40 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     let most_move = (MOST_MOVE * reach as f64) / REACH;
     buf.queue.fill(0);
     buf.known.clear();
+    buf.baked_flag.clear();
+    if use_surface {
+        if buf.baked_words.len() < pn {
+            resize_exact_zero(&mut buf.baked_words, pn);
+        }
+        buf.baked_set.clear();
+        let cw = w + 1;
+        let cd = d + 1;
+        let ch = h + 1;
+        for chunk in buf.surface.chunks_exact(2) {
+            let c_idx = chunk[0] as usize;
+            let word = chunk[1];
+            if word == 0 {
+                continue;
+            }
+            let cx = c_idx % cw;
+            let rem = c_idx / cw;
+            let cz = rem % cd;
+            let cy = rem / cd;
+            if cy < ch {
+                let qi = ((cy + pad) * pd + (cz + pad)) * pw + (cx + pad);
+                if qi < pn {
+                    if buf.baked_words[qi] == 0 {
+                        buf.baked_set.push(qi);
+                    }
+                    buf.baked_words[qi] = word;
+                }
+            }
+        }
+    }
     let slot = &mut buf.queue;
     let known = &mut buf.known;
+    let baked_flag = &mut buf.baked_flag;
+    let baked_words = &buf.baked_words;
     let sum_ref = &buf.sum;
     let shut_ref = &buf.shut;
     let wall_ref = &buf.wall;
@@ -888,6 +1049,10 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
         for _ in 0..EVEN_TURNS {
             for c in 0..count {
                 let kc = known[c];
+                if use_surface && baked_flag[c] != 0 {
+                    even[c] = [kc[0], kc[1], kc[2], kc[3]];
+                    continue;
+                }
                 let (nx, ny, nz) = (kc[0] as f64, kc[1] as f64, kc[2] as f64);
                 let (mut sx, mut sy2, mut sz2, mut so, mut n) = (nx, ny, nz, kc[3] as f64, 1.0f64);
                 if nx != 0.0 || ny != 0.0 || nz != 0.0 {
@@ -928,6 +1093,10 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
         eased.resize(count, 0.0);
         for _ in 0..EASE_TURNS {
             for c in 0..count {
+                if use_surface && baked_flag[c] != 0 {
+                    eased[c] = moves[c];
+                    continue;
+                }
                 let mut least = f64::INFINITY;
                 let at = places[c] as isize;
                 for &st in strides.iter() {
@@ -1009,6 +1178,24 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                             } else {
                                 for q in 0..4usize {
                                     let qi = (pi + lift + ((q & 1) as isize) * u_stride + ((q >> 1) as isize) * v_stride) as usize;
+                                    if use_surface {
+                                        let bw = baked_words[qi];
+                                        if bw != 0 {
+                                            if slot[qi] == 0 {
+                                                let n = unfold_oct(bw);
+                                                let mv = ((((bw >> 20) & 63) as i32) - 32) as f64 * (3.0 / 64.0);
+                                                let op = ((bw >> 26) & 31) as f32;
+                                                let id = known.len();
+                                                known.push([n[0] as f32, n[1] as f32, n[2] as f32, op, ((bw >> 20) & 63) as f32]);
+                                                moves.push(mv);
+                                                places.push(qi as u32);
+                                                baked_flag.push(1);
+                                                slot[qi] = (id + 1) as u32;
+                                            }
+                                            here[q] = bw;
+                                            continue;
+                                        }
+                                    }
                                     let idx = if slot[qi] != 0 {
                                         (slot[qi] - 1) as usize
                                     } else {
@@ -1154,6 +1341,9 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                         known.push([nx as f32, ny as f32, nz as f32, op, 32.0]);
                                         moves.push(mv);
                                         places.push(qi as u32);
+                                        if use_surface {
+                                            baked_flag.push(0);
+                                        }
                                         slot[qi] = (id + 1) as u32;
                                         id
                                     };
@@ -1232,7 +1422,14 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
         }
     }
     }
-    faces_out.len() / 2
+    let out_faces = faces_out.len() / 2;
+    if use_surface {
+        for &qi in &buf.baked_set {
+            buf.baked_words[qi] = 0;
+        }
+        buf.baked_set.clear();
+    }
+    out_faces
 }
 
 // ── Outside air, leak sealing, and shell-preserving coarsening (`car-sculpt.ts`) ──
