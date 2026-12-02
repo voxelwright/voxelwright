@@ -451,3 +451,122 @@ test('kit.mjs Linux Vulkan flags omit --disable-vulkan-surface so canvas readbac
     }
   }
 })
+
+test('all.mjs passes a shortened TMPDIR to child checks and cleans it up on exit, and drive-smooth uses launchChrome (#431)', () => {
+  const longTmp = join('/tmp', `vw-all-long-tmp-${'x'.repeat(99)}`)
+  assert.equal(Buffer.byteLength(longTmp, 'utf8'), 120)
+  const bin = mkdtempSync(join(tmpdir(), 'all-tmpdir-shim-'))
+  const outFile = join(bin, 'child-tmpdir.txt')
+  mkdirSync(longTmp, { recursive: true })
+  try {
+    const shim = join(bin, 'npx')
+    writeFileSync(shim, `#!/bin/sh\nprintf '%s' "$TMPDIR" > "${outFile}"\nexit 0\n`)
+    chmodSync(shim, 0o755)
+    const r = runNode('test/all.mjs', ['--only', 'types'], {
+      PATH: `${bin}:${process.env.PATH ?? ''}`,
+      TMPDIR: longTmp,
+    })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    const childTmp = readFileSync(outFile, 'utf8').trim()
+    assert.notEqual(childTmp, longTmp, 'all.mjs must shorten an overly long TMPDIR for spawned checks')
+    assert.ok(
+      Buffer.byteLength(childTmp, 'utf8') <= kit.MAX_CHROME_TMPDIR_BYTES,
+      `expected child TMPDIR <= ${kit.MAX_CHROME_TMPDIR_BYTES} bytes, got ${childTmp} (${Buffer.byteLength(childTmp, 'utf8')} bytes)`,
+    )
+    assert.match(childTmp, /vw-chrome-/, `expected vw-chrome-* temp dir, got ${childTmp}`)
+    assert.ok(!existsSync(childTmp), `all.mjs must clean up ${childTmp} before exiting`)
+  } finally {
+    rmSync(longTmp, { recursive: true, force: true })
+    rmSync(bin, { recursive: true, force: true })
+  }
+
+  const driveSmoothSrc = readFileSync(join(here, 'test', 'drive-smooth.mjs'), 'utf8')
+  assert.match(driveSmoothSrc, /\blaunchChrome\s*\(/, 'drive-smooth.mjs must launch Chromium via kit.mjs launchChrome')
+  assert.doesNotMatch(driveSmoothSrc, /\bchromium\.launch\s*\(/, 'drive-smooth.mjs must not bypass launchChrome with chromium.launch')
+})
+
+test('CORE_TIMING_TESTS covers newly added wall-clock tests and excludes warm-sector regression (#431)', () => {
+  const expected = [
+    'bodies::living::handling_307_tests::box18_edited_sectors_phone_tier_no_kept_thrash',
+    'bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles',
+    'bodies::tests::blast_release_slices_fresh_sectors_without_stall_and_finishes_within_200ms',
+    'bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms',
+    'bodies::tests::sf_like_bay_barrage_profile_and_worst_step',
+  ]
+  for (const name of expected) {
+    assert.ok(kit.CORE_TIMING_TESTS.has(name), `expected ${name} in CORE_TIMING_TESTS`)
+  }
+  assert.ok(
+    !kit.CORE_TIMING_TESTS.has('tests::world_warm_sector_keeps_a_sector_and_hits_it_again'),
+    'warm-sector regression test must NOT be in CORE_TIMING_TESTS',
+  )
+
+  const twoTimingOut = `
+running 665 tests
+failures:
+
+---- bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles stdout ----
+thread 'bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles' (12) panicked at src/bodies/sleeping.rs:1547:9:
+18 mid-air crates took 2.410 ms (expected < 2 ms)
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace
+
+---- bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms stdout ----
+buried 4096-cell lay_spilt (dense): 6.14 ms
+thread 'bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms' (34) panicked at src/bodies.rs:13063:9:
+buried 4096-cell lay_spilt (dense) took 6.14 ms (budget < 5 ms)
+
+
+failures:
+    bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles
+    bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms
+
+test result: FAILED. 663 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.0s
+
+error: test failed, to rerun pass \`--lib\`
+`
+  assert.deepEqual(coreTimingFailures(twoTimingOut), [
+    'bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles',
+    'bodies::tests::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms',
+  ])
+
+  // Logic failure in detector_scales_linearly must NOT be treated as a timing flake.
+  const detectorLogicOut = `
+running 665 tests
+failures:
+
+---- bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles stdout ----
+18 mid-air crates (3x3x2): hanging=18, 0.4100 ms
+thread 'bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles' (12) panicked at src/bodies/sleeping.rs:1570:9:
+assertion \`left == right\` failed: door + 12 crates on hinged door must be 0 hanging, 13 unjudged
+  left: (1, 12)
+ right: (0, 13)
+
+
+failures:
+    bodies::sleeping::detector_scales_linearly_on_midair_clusters_and_hinged_door_piles
+
+test result: FAILED. 664 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.0s
+
+error: test failed, to rerun pass \`--lib\`
+`
+  assert.equal(coreTimingFailures(detectorLogicOut), null)
+
+  // Warm-sector regression must NOT be treated as a timing flake.
+  const warmOut = `
+running 665 tests
+failures:
+
+---- tests::world_warm_sector_keeps_a_sector_and_hits_it_again stdout ----
+thread 'tests::world_warm_sector_keeps_a_sector_and_hits_it_again' (55) panicked at src/lib.rs:4079:9:
+a kept sector is a hit: 1.5ms again against 1.2ms the first time
+
+
+failures:
+    tests::world_warm_sector_keeps_a_sector_and_hits_it_again
+
+test result: FAILED. 664 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.0s
+
+error: test failed, to rerun pass \`--lib\`
+`
+  assert.equal(coreTimingFailures(warmOut), null)
+})

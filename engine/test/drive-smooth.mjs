@@ -25,8 +25,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { extname, join, resolve } from 'node:path'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, quiet, serve, timed, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, serve, timed, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
 const seconds = Number(arg('seconds', '12')), kmh = Number(arg('kmh', '180')), scale = arg('scale', '0.5') === 'own' ? null : Number(arg('scale', '0.5'))
@@ -91,7 +90,7 @@ const kit = !sf && code === here && process.env.ENGINE_KIT ? JSON.parse(process.
 const site = kit ? { url: kit.url, stop: () => {} } : sf ? await overlay(sfDist, code) : code === here ? await serve() : await (await import(join(code, 'test/kit.mjs'))).serve()
 const back = await turn()
 // A browser of its own (not the one a run of every check shares): its frames are timed.
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: Number(arg('dpr', '1')) })
 const page = await context.newPage()
 page.on('pageerror', (e) => failures.push(`page error: ${e.message}`))
