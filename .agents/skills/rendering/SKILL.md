@@ -42,7 +42,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
   500 m (where the far model takes over), 6 cells at 1 km. That is arithmetic, not a measurement.
 - **Light scale.** No physical units and no auto-exposure. Exposure is fixed: `DAY_EXPOSURE = 1.08`,
   `NIGHT_EXPOSURE = 0.70`. The march scales the direct sun by 3.6, the sky LUT has `sunIlluminance` 20 and its own
-  `skyExposure`, GI injects sun at 7.2, and lamps and headlights are numbers tuned by eye.
+  `skyExposure`, GI injects sun at `7.2 + 4.8 * day` and replaces the 34 % `ROOM_LIGHT` + outdoor floor with `nightFill + GI_FLOOR` (`0.042`) while scaling `envSpec` by `giOpenness` (#407), and lamps and headlights are numbers tuned by eye.
 - **Colour.** Linear HDR (`rg11b10ufloat` or `rgba16float`), bloom, then AgX (ACES on `?tonemap=aces`), then grade and
   tint in display space, written to a non-sRGB swapchain with no dither. Rain streaks go on after the tone map.
 - **Time.** 16-sample Halton(2, 3) jitter on the march only. Motion vectors are camera-only; anything drawn by
@@ -60,7 +60,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
    `1 / (2^EV100 × 1.2)`. *Broken:* each pass gets its own multiplier; the sky drifts from the ground it lights,
    fog glows brighter than the sky behind it, GI outshines direct light after a tweak, and bloom thresholds stop
    meaning anything. *Spot:* a new bare constant multiplying radiance (`* 7.2`, `* 3.6`, `* 10.5`) or a second
-   exposure (`skyExposure` and its 0.68 fallback). *Does not apply:* we need not adopt lux; a fixed exposure makes
+   exposure (`skyExposure` now shares `DEFAULT_SKY_EXPOSURE = 1.12` across `march.ts` and `main.ts`). *Does not apply:* we need not adopt lux; a fixed exposure makes
    relative scales enough. Adding auto-exposure would change that, because absolute values then decide what is
    seen.
 
@@ -85,9 +85,13 @@ our code where it is wrong and change this file. What does not bend: float spaci
    The converse is the same rule: anything that must stay fixed to the world (noise, ripples, glints, hashes, a
    lookup into another pass's map) must add the anchor back, wrapped by a whole number of the pattern's periods
    (computed in f64 on the CPU), or it jumps every 64 cells the eye moves; a wrap that is not a multiple of the
-   period leaves a seam (`froxel-fog.ts` `fbm3` at every 65,536 cells, #407). A lookup into another pass's map
-   must use that pass's anchor (`grass.ts` hands its 512-cell-relative position to the march's `sunlit`). The eye moves (`march.ts` `FOG` adds it, though without the modulo; `grass.ts` uses `% 1024`; the water's
-   `noise2(p.xz ...)` in `march-shade.ts` does not add it at all).
+   period leaves a seam (`froxel-fog.ts` `fbm3` had one at every 65,536 cells until #437, which took the noise origin
+   from the CPU in f64 instead of wrapping). For march-shaded patterns (`march-shade.ts`, #453), precompute each
+   pattern's wrapped phase (`mod 2048` into `[-1024, 1024)`) in f64 on the CPU in `ShadeExtra` and wrap `noise2`/`soft`
+   lattice coordinates `& 2047`, so the shader pays only a uniform add with no per-pixel anchor split or register
+   pressure. A lookup into another pass's map must use that pass's anchor (`grass.ts` passes
+   `worldPos - u.eye + g.eye` to the march's `sunlit`, #407). `march.ts` `FOG` adds the anchor without a modulo;
+   `grass.ts` uses `% 1024`.
 
 4. **One depth convention per buffer, decoded by its own function.** Standard Z loses precision with the square
    of the distance; reversed-Z with a float buffer does not. *Broken:* a raster pass depth-tested against
@@ -98,7 +102,8 @@ our code where it is wrong and change this file. What does not bend: float spaci
 5. **Every pixel in a temporal pass has a true motion vector, or says it has none.** Karis: "Need velocity (motion
    vectors) for everything – Motion without correct velocity will smear". Ours: camera-only vectors, and a sentinel
    that switches history off where raster draws in front. *Broken:* anything new that moves but writes neither
-   (smoke, water, rubble drawn without depth) inherits the surface behind's vector and ghosts; anything given the
+   (smoke, rubble drawn without depth) inherits the surface behind's vector and ghosts (water blends the sentinel in
+   itself, `water.ts`); anything given the
    sentinel is never anti-aliased and shimmers. *Spot:* a new draw into `to.color` before TAA; ask what velocity
    its pixels end with. *Does not apply:* passes drawn after TAA, which then must not need anti-aliasing.
 
@@ -124,9 +129,10 @@ our code where it is wrong and change this file. What does not bend: float spaci
    pass with no history of its own. *Does not apply:* passes whose noise is below a pixel's contrast.
 
 9. **One sun, one moon, one direction.** The direction that lights, shadows, scatters in fog and paints the sky's
-   bright spot must be the same vector, or the scene contradicts itself. *Broken:* at sunset the march's sun is held
-   at y ≥ 0.06 while the sky's sets, so shadows fall away from the glow, while the sky LUTs and clouds (drawn until
-   the day fade drops under 0.12) follow `rawSun`. *Spot:* two copies (`sun`, `rawSun`) feeding different passes. *Does not
+   bright spot must be the same vector, or the scene contradicts itself. *Broken:* holding the march's sun at y ≥ 0.06
+   while the sky's sets sends shadows away from the glow (`main.ts` `lightBy` now fades the sun's own light, `direct`,
+   to zero over `rawSun.y` in `[0, 0.06]`, while `day`, the sky's share of the day, keeps its pace through twilight).
+   *Spot:* two copies (`sun`, `rawSun`) feeding different passes without fading direct light before the hold takes over. *Does not
    apply:* a deliberate artistic hold, if the sky is held the same way.
 
 10. **Shadows: caster, receiver and bias are decisions; stability beats resolution.** Shadow acne comes from a map

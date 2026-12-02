@@ -533,6 +533,93 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
   }
 }
 
+// 20. #333: in a J-turn the car drives back through the tyre smoke it laid, and the close chase eye rode in that cloud
+// (the car was lost from view). With the rear tyres smoking the eye swings up its back arc, pitched down, and the
+// car's roof line is seen over the cloud through all 3 s; it eases in and out, never a jump. The cloud is laid as
+// puffs.ts `tireSmoke` lays it (lane E's numbers: size, growth, life, rise, drag, cover, body profile; living.ts's
+// rate of 18 + 38 slip puffs a second a rear wheel); on main the roof line was 8-27 % visible from 1.5 s to 2.25 s.
+{
+  const smooth = (lo, hi, v) => { const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo))); return t * t * (3 - 2 * t) }
+  let seed = 7
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296)
+  const puffs = []
+  const tireSmoke = (t, at, vel, k) => puffs.push({
+    t, p0: [at[0] + (rnd() - 0.5) * 1.8, at[1] + 0.25 + rnd() * 0.55, at[2] + (rnd() - 0.5) * 1.8],
+    v0: [vel[0] * 0.28 + (rnd() - 0.5) * 8.5, 2.6 + 5.2 * k + rnd() * 3.2, vel[2] * 0.28 + (rnd() - 0.5) * 8.5],
+    size0: 2.1 + 2.5 * k + rnd() * 1.2, grow: 6.2 + 5.5 * k, life: 0.85 + 0.95 * k + rnd() * 0.45, rise: 3.4 + 2.8 * k, drag: 2.4, a: 0.28 + 0.36 * k,
+  })
+  /** How much of a point (cells) the eye sees through the puffs: each a disc facing the eye, with the shader's body profile and fade. */
+  const seen = (eye, pt, now) => {
+    const dx = pt[0] - eye[0], dy = pt[1] - eye[1], dz = pt[2] - eye[2], L = Math.hypot(dx, dy, dz), u = [dx / L, dy / L, dz / L]
+    let T = 1
+    for (const q of puffs) {
+      const age = now - q.t
+      if (age < 0 || age >= q.life) continue
+      const e = Math.exp(-q.drag * age), k1 = (1 - e) / q.drag, k2 = (age - k1) / q.drag
+      const wx = q.p0[0] + q.v0[0] * k1 + 6 * k2 - eye[0], wy = q.p0[1] + q.v0[1] * k1 + q.rise * k2 - eye[1], wz = q.p0[2] + q.v0[2] * k1 - eye[2]
+      const along = wx * u[0] + wy * u[1] + wz * u[2]
+      if (along <= 1 || along >= L) continue
+      const r = Math.hypot(wx - u[0] * along, wy - u[1] * along, wz - u[2] * along) / (q.size0 + q.grow * age)
+      if (r < 1) T *= 1 - q.a * (1 - smooth(0.42, 0.96, r)) * (1 - r * r * r) * (1 - smooth(0.55, 1, age / q.life))
+    }
+    return T
+  }
+  const { cam, pose } = makeHarness()
+  // 1 s straight at 43 km/h, then the handbrake: the car turns round in 1.2 s while it slides on, slowing, and drives
+  // back the way it came with the rear tyres still spinning.
+  let x = 1000, z = 1000, now = 0, vyaw = 0, cyaw = 0, speed = 120, acc = 0, worst = 1, worstAt = 0, offFrame = 0, smokeIn = []
+  for (let i = 0; i < 60 * 4; i++) {
+    const t = (i - 60) / 60
+    let k = 0
+    if (t >= 0 && t < 1.2) { cyaw = -Math.PI * t / 1.2; speed = 120 - 80 * t / 1.2; k = 1 }
+    else if (t >= 1.2) { cyaw = vyaw = -Math.PI; speed = Math.min(90, 40 + 40 * (t - 1.2)); k = Math.max(0.3, 1 - (t - 1.2)) }
+    const vel = [Math.sin(vyaw) * speed, 0, -Math.cos(vyaw) * speed]
+    x += vel[0] / 60; z += vel[2] / 60; now += 1 / 60
+    const front = [Math.sin(cyaw), 0, -Math.cos(cyaw)], right = [Math.cos(cyaw), 0, Math.sin(cyaw)]
+    acc += k > 0.13 ? (18 + 38 * k) / 60 : 0
+    for (; acc >= 1; acc--) for (const side of [-1, 1]) tireSmoke(now, [x - front[0] * 15 + right[0] * side * 8, 1, z - front[2] * 15 + right[2] * side * 8], [-vel[0] * 0.16, 13, -vel[2] * 0.16], k)
+    const fwdSpeed = vel[0] * front[0] + vel[2] * front[2], latSpeed = vel[0] * right[0] + vel[2] * right[2]
+    cam.frame(baseCtx({ at: [x, 7.5, z], front, vel, fwdSpeed, latSpeed, horizSpeed: speed, steer: t >= 0 ? -0.9 : 0, drifting: k > 0.5 && speed > 26, smoke: k > 0.13 ? k : 0,
+      place: (local) => [x + local[0] - 9.5, 7.5 + local[1] - 6.5, z + local[2] - 22.5] }))
+    if (t < 0 || (i - 60) % 15 !== 14) continue
+    // The roof line: over the middle of the roof and 1.5 m fore and aft of it.
+    const eye = [pose.x * 10, pose.y * 10, pose.z * 10]
+    const roof = [0, 15, -15].map((c) => seen(eye, [x + front[0] * c, 13, z + front[2] * c], now))
+    const mean = (roof[0] + roof[1] + roof[2]) / 3
+    if (mean < worst) { worst = mean; worstAt = t + 1 / 60 }
+    // And the car stays in the picture: the middle of the car within the middle 80 % of the frame's height.
+    const dx = x / 10 - pose.x, dy = 0.75 - pose.y, dz = z / 10 - pose.z, cp = Math.cos(pose.pitch), sp = Math.sin(pose.pitch)
+    const ahead = (Math.sin(pose.yaw) * dx - Math.cos(pose.yaw) * dz) * cp + dy * sp, up = dy * cp - (Math.sin(pose.yaw) * dx - Math.cos(pose.yaw) * dz) * sp
+    if (Math.abs(up / ahead / Math.tan(30 * Math.PI / 180)) > 0.8) offFrame++
+    smokeIn.push(mean.toFixed(2))
+  }
+  check(worst >= 0.5, `in a J-turn the close chase eye sees the car's roof line over its tyre smoke every quarter second for 3 s (worst ${worst.toFixed(2)} at ${worstAt.toFixed(2)} s; ${smokeIn.join(' ')})`)
+  check(offFrame === 0, `the car stays in the middle of the picture while the eye is over the smoke (${offFrame} samples off)`)
+
+  // The rise eases in and out, from rest and back to rest (no step in its speed), with or without reduced motion.
+  for (const reducedMotion of [false, true]) {
+    const h = makeHarness()
+    for (let i = 0; i < 60; i++) h.cam.frame(baseCtx({ reducedMotion }))
+    const low = h.pose.y
+    let step = 0, jerk = 0, was = [h.pose.x, h.pose.y, h.pose.z], wasStep = 0, high = low, by = 0
+    for (let i = 0; i < 240; i++) {
+      h.cam.frame(baseCtx({ smoke: i < 90 ? 1 : 0, reducedMotion }))
+      const moved = Math.hypot(h.pose.x - was[0], h.pose.y - was[1], h.pose.z - was[2])
+      step = Math.max(step, moved); jerk = Math.max(jerk, Math.abs(moved - wasStep))
+      was = [h.pose.x, h.pose.y, h.pose.z]; wasStep = moved
+      high = Math.max(high, h.pose.y)
+      if (i === (reducedMotion ? 41 : 23)) by = h.pose.y
+    }
+    const rise = high - low, back = h.pose.y - low
+    check(rise > 1.5 && (by - low) / rise > 0.85 && step < 0.12 && jerk < 0.025 && back < 0.05,
+      `${reducedMotion ? 'with reduced motion ' : ''}the eye rises ${rise.toFixed(2)} m over smoke, ${Math.round((by - low) / rise * 100)} % of it by ${reducedMotion ? 0.7 : 0.4} s, at most ${step.toFixed(3)} m a frame, its speed changing at most ${jerk.toFixed(3)} m a frame, and comes back down (${back.toFixed(3)} m left after 2.5 s)`)
+  }
+  // No smoke, no change: the stance is the one without the input at all.
+  const a = makeHarness(), b = makeHarness()
+  for (let i = 0; i < 60; i++) { a.cam.frame(baseCtx()); b.cam.frame(baseCtx({ smoke: 0 })) }
+  check(a.pose.y === b.pose.y && a.pose.z === b.pose.z && a.pose.pitch === b.pose.pitch, `with no tyre smoke the close chase stance is unchanged (y=${b.pose.y.toFixed(3)} m, pitch=${b.pose.pitch.toFixed(3)})`)
+}
+
 if (failures.length) {
   console.error(`FAILED\n  ${failures.join('\n  ')}`)
   process.exit(1)

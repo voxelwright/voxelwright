@@ -67,6 +67,10 @@ export function palette(): Float32Array<ArrayBuffer> {
 export const PANE_LIGHT = 1.25
 /** How many lettering boards' letters have a light of their own (letterlight.ts, Looks.letters). */
 export const LIT_LETTERS = 32
+/** How many neon blade signs may wash nearby walls and roofs by night (`Globals.neon`, #429). */
+export const NEON_LIGHTS = 2
+/** Byte size of the shared `Globals` uniform buffer across every pass that binds `march.globals`. */
+export const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32 + NEON_LIGHTS * 80
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16
 /**
@@ -119,13 +123,122 @@ fn landmarkLamp(p: vec3f) -> vec3f {
 `
 
 /**
+ * Neon blade signs' light wash on nearby walls and roofs by night (#429, boards.ts `neon`).
+ * Kept in `Globals.neon` (2 slots) rather than `LocalLights` / `lights-cluster.ts` because `LocalLights` caps reach
+ * at 105–400 m (555 California sits ~1.1 km from Ina Coolbrith Park), `far.ts` does not bind `LocalLights`, and a tall
+ * neon blade is a vertical line emitter with a per-letter chase rather than a point/spot light.
+ * One rule shared by the far model (`far.ts`, lazy additive `vsNeon`/`fsNeon` overlay with `depthCompare: 'equal'` over
+ * only overlapping sections) and the march's cells (`march.ts`, lazy additive `march-neon` overlay over `vis0`/`vis1`
+ * only when marched cells overlap an emitter's reach), so a sign washes its tower the same way from the park and up
+ * close while leaving `shadeFar`, `march-shade`, out-of-range views, and daytime/dark frames at zero shader overhead.
+ * Needs `g`. `p` is anchor-relative cells, `n` unit surface normal, `rd` unit view ray (eye to surface), `albedo`
+ * linear surface colour, `rough` roughness (0..1). Returns linear HDR radiance to add (caller gates on night and scales
+ * by `dark`).
+ */
+export const NEON_LIGHT = /* wgsl */ `
+fn neonBit(mask: u32, idx: i32, n: i32) -> f32 {
+  let k = clamp(idx, 0, n - 1);
+  return f32((mask >> u32(k)) & 1u);
+}
+fn neonOne(h: Neon, p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32) -> vec3f {
+  // Fast horizontal cylinder reject (4 ALU ops, zero divisions): skips >98% of skyline pixels immediately.
+  let dx = h.base.x - p.x;
+  let dz = h.base.z - p.z;
+  let xz2 = dx * dx + dz * dz;
+  if (xz2 * h.cyan.w >= 1.0) { return vec3f(0.0); }
+  var out = vec3f(0.0);
+  let qy = clamp(p.y, h.base.y, h.base.y + h.base.w);
+  let dy = qy - p.y;
+  let d2 = xz2 + dy * dy;
+  let norm2 = d2 * h.cyan.w;
+  if (norm2 < 1.0) {
+    let invD = inverseSqrt(max(d2, 16.0));
+    let L = vec3f(dx, dy, dz) * invD;
+    let ndl = dot(n, L);
+    if (ndl > -0.05) {
+      let win = 1.0 - norm2 * norm2;
+      let att = (win * win) / (1.0 + d2 * h.red.w);
+      var redShare = 0.0;
+      let count = i32(h.chase.y);
+      if (count > 0 && h.chase.x != 0u) {
+        let u = (qy - h.base.y) / h.base.w;
+        let pos = (1.0 - u) * f32(count) - 0.5;
+        let i0 = i32(floor(pos));
+        let f = pos - f32(i0);
+        let b0 = neonBit(h.chase.x, i0 - 1, count);
+        let b1 = neonBit(h.chase.x, i0, count);
+        let b2 = neonBit(h.chase.x, i0 + 1, count);
+        let b3 = neonBit(h.chase.x, i0 + 2, count);
+        let local = mix(b0 * 0.25 + b1 * 0.50 + b2 * 0.25, b1 * 0.25 + b2 * 0.50 + b3 * 0.25, f);
+        let whole = f32(countOneBits(h.chase.x)) / f32(count);
+        redShare = mix(local, whole, 0.28);
+      }
+      let rad = (h.cyan.rgb * (1.0 - 0.84 * redShare) + h.red.rgb * redShare) * att;
+      let diff = clamp((ndl + 0.05) / 1.05, 0.0, 1.0);
+      let surf = max(albedo, vec3f(0.05));
+      out = surf * rad * diff;
+      if (ndl > 0.0) {
+        let hv = normalize(L - rd);
+        let ndh = max(dot(n, hv), 0.0);
+        let smoothness = max(1.0 - rough, 0.0);
+        let k = mix(1.5, 12.0, smoothness);
+        let r = ndh / (k - (k - 1.0) * ndh);
+        let r2 = r * r;
+        let f1 = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
+        let f2 = f1 * f1;
+        let fres = 0.05 + 0.45 * f2 * f2;
+        let spec = (r2 * r2) * (0.40 * smoothness * smoothness) * (0.35 + fres) * clamp(ndl * 2.5, 0.0, 1.0);
+        out += rad * spec;
+      }
+    }
+  }
+  if (h.top.w > 0.0) {
+    let toT = h.top.xyz - p;
+    let td2 = dot(toT, toT);
+    let tnorm2 = td2 * h.cyan.w * 2.25;
+    if (tnorm2 < 1.0) {
+      let tInvD = inverseSqrt(max(td2, 16.0));
+      let tL = toT * tInvD;
+      let tNdl = dot(n, tL);
+      if (tNdl > -0.05) {
+        let twin = 1.0 - tnorm2 * tnorm2;
+        let tatt = (twin * twin) / (1.0 + td2 * h.red.w * 2.0);
+        let tDiff = clamp((tNdl + 0.05) / 1.05, 0.0, 1.0);
+        let tRad = vec3f(1.0, 0.58, 0.16) * (h.top.w * tatt);
+        out += max(albedo, vec3f(0.05)) * tRad * tDiff;
+      }
+    }
+  }
+  return out;
+}
+fn neonLight(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32) -> vec3f {
+  var sum = vec3f(0.0);
+  for (var i = 0u; i < ${NEON_LIGHTS}u; i++) {
+    let h = g.neon[i];
+    if (h.base.w <= 0.0) { break; }
+    sum += neonOne(h, p, n, rd, albedo, rough);
+  }
+  let peak = max(sum.r, max(sum.g, sum.b));
+  if (peak <= 0.50) { return sum; }
+  return sum / (1.0 + (peak - 0.50) * 1.15);
+}
+`
+
+/**
  * A tree's crown by night (#450). A crown in a city is lit from under and from the side by the sky's glow and the
- * street's lamps, clump by clump.
+ * street's lamps, clump by clump: clumps of 30 cells counted from the world's corner (`g.fog.w`, `-g.sea`,
+ * `g.fogTint.a`), so they stay put across 64-cell anchor hops (#407). Shared by march and far.ts (both bind `g`).
  */
 export const LEAF_NIGHT = /* wgsl */ `
 fn leafNight(albedo: vec3f, n: vec3f, at: vec3f) -> vec3f {
-  let c = floor(at / 30.0);
-  let clump = fract(sin(dot(c, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
+  let corner = vec3i(vec3f(g.fog.w, -g.sea, g.fogTint.a));
+  let hi = vec3i(floor(vec3f(corner) / 21000.0));
+  let lo = vec3f(corner - hi * 21000);
+  let c = hi * 700 + vec3i(floor((lo + at) / 30.0));
+  var h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  let clump = f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
   let glow = vec3f(0.62, 0.5, 0.46) * (0.35 + 0.3 * max(n.y, 0.0));
   let lamps = vec3f(1.0, 0.72, 0.4) * (0.2 + 0.5 * max(-n.y, 0.0) + 0.3 * (1.0 - abs(n.y))) * (0.25 + 1.1 * clump * clump);
   return albedo * (glow + lamps) * 0.95;
@@ -229,8 +342,10 @@ struct Globals {
   beacon: array<Beacon, 8>,
   moon: vec4f,
   portal: vec4f,
+  neon: array<Neon, ${NEON_LIGHTS}>,
 }
 struct Beacon { at: vec4f, span: vec4f, colour: vec4f, more: vec4f }
+struct Neon { base: vec4f, cyan: vec4f, red: vec4f, top: vec4f, chase: vec4u }
 struct SunLevel { base: vec2f, pad: vec2f, drawn0: vec4u, drawn1: vec4u }
 `
 
@@ -256,10 +371,11 @@ fn hash2i(c: vec2i) -> f32 {
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 fn noise2(p: vec2f) -> f32 {
-  let i = vec2i(floor(p));
+  let i0 = vec2i(floor(p)) & vec2i(2047);
+  let i1 = (i0 + vec2i(1)) & vec2i(2047);
   let f = fract(p);
   let u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash2i(i), hash2i(i + vec2i(1, 0)), u.x), mix(hash2i(i + vec2i(0, 1)), hash2i(i + vec2i(1, 1)), u.x), u.y);
+  return mix(mix(hash2i(i0), hash2i(vec2i(i1.x, i0.y)), u.x), mix(hash2i(vec2i(i0.x, i1.y)), hash2i(i1), u.x), u.y);
 }
 `
 export const FOG = /* wgsl */ `
@@ -428,6 +544,21 @@ fn nightFill(ndv: f32) -> vec3f { return vec3f(0.062, 0.074, 0.100) * g.weather.
 var<private> roomLit: f32 = 1.0;
 var<private> skyLit: f32 = 1.0;
 var<private> giOverride: vec4f = vec4f(0.0);
+// Where the voxel GI is on (giOverride.a > 0) it is the ambient: a room it finds sealed is dark but readable. Its floor
+// is the brighter of nightFill and GI_FLOOR (linear irradiance), not a third of the outdoors' ambient with the room light
+// in it, which lit every closed room like a shaded street (#407). Taking max (not sum) keeps night sealed rooms from
+// inflating above nightFill. ROOM_LIGHT (the guess at light through windows the march cannot see) stays out of it: the GI
+// sees the windows.
+const GI_FLOOR = 0.042;
+// How open to the sky GI finds a point: what it gathers over what the open sky would give there. Twice the ratio, so that
+// a face GI sees half as bright as the sky model still mirrors the whole sky; a sealed room (giOverride.rgb == 0) mirrors
+// none of it at day or night. 1 where GI is off.
+fn giOpenness(outdoor: vec3f, ndv: f32) -> f32 {
+  if (giOverride.a <= 0.001) { return 1.0; }
+  let lum = vec3f(0.2126, 0.7152, 0.0722);
+  let open = clamp(2.0 * dot(giOverride.rgb, lum) / max(dot(outdoor, lum), 1e-3), 0.0, 1.0);
+  return mix(1.0, open, giOverride.a);
+}
 fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {
   let r = clamp(rough, 0.045, 1.0);
   let a = r * r;
@@ -473,14 +604,17 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let skylight = mix(vec3<f16>(0.12h, 0.118h, 0.115h) * f16(g.lightFill.a), fillCol, f16(above));
   let bounce = vec3<f16>(0.24h, 0.2h, 0.15h) * f16(bounceW);
   let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
-  let baseAmb = (skylight + bounce) * f16(skyLit) + room + vec3<f16>(nightFill(ndv));
+  let outAmb = (skylight + bounce) * f16(skyLit);
+  let baseAmb = outAmb + room + vec3<f16>(nightFill(ndv));
   let giRgbH = vec3<f16>(min(max(giOverride.rgb, vec3f(0.0)), vec3f(60000.0)));
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, baseAmb * 0.34h), f16(giOverride.a)), giOverride.a > 0.001);
+  let giFloor = vec3<f16>(max(nightFill(ndv), vec3f(GI_FLOOR)));
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001);
+  let giOpen = giOpenness(vec3f(outAmb), ndv);
   let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
   let kDEnv = (vec3<f16>(1.0h) - fEnv * f16(mix(1.0 - r, 1.0, metallic))) * (1.0h - met);
   let envGround = fillCol * 0.55h + vec3<f16>(0.14h, 0.145h, 0.155h) * f16(g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
   let envSkyH = vec3<f16>(min(max(envSky, vec3f(0.0)), vec3f(60000.0)));
-  let envSpec = mix(envGround, mix(fillCol, envSkyH, f16(1.0 - r * 0.75)), f16(envUp)) * fEnv * f16(envWeight);
+  let envSpec = mix(envGround, mix(fillCol, envSkyH, f16(1.0 - r * 0.75)), f16(envUp)) * fEnv * f16(envWeight * giOpen);
   let ambientLit = alb * kDEnv * ambIrrad * vec3<f16>(min(max(ambientAo, vec3f(0.0)), vec3f(60000.0))) + envSpec * f16(specAo);
   return vec3f(directLit + ambientLit + alb * f16(glow * 3.2));` : `let f0 = mix(vec3f(0.04), albedo, metallic);
   let F = f0 + (vec3f(1.0) - f0) * omVdh5;
@@ -490,12 +624,14 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let skylight = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, above);
   let bounce = vec3f(0.24, 0.2, 0.15) * bounceW;
   let room = SUN_LIGHT * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
-  let baseAmb = (skylight + bounce) * skyLit + room + nightFill(ndv);
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, baseAmb * 0.34), giOverride.a), giOverride.a > 0.001);
+  let outAmb = (skylight + bounce) * skyLit;
+  let baseAmb = outAmb + room + nightFill(ndv);
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
+  let giOpen = giOpenness(outAmb, ndv);
   let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
   let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);
   let envGround = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
-  let envSpec = mix(envGround, mix(g.lightFill.rgb, envSky, 1.0 - r * 0.75), envUp) * fEnv * envWeight;
+  let envSpec = mix(envGround, mix(g.lightFill.rgb, envSky, 1.0 - r * 0.75), envUp) * fEnv * envWeight * giOpen;
   let ambientLit = albedo * kDEnv * ambIrrad * ambientAo + envSpec * specAo;
   return directLit + ambientLit + albedo * glow * 3.2;`}
 }
@@ -517,10 +653,11 @@ fn hash3i(c: vec3i, seed: u32) -> f32 {
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 fn soft(p: vec2f, seed: u32) -> f32 {
-  let i = vec2i(floor(p));
+  let i0 = vec2i(floor(p)) & vec2i(2047);
+  let i1 = (i0 + vec2i(1)) & vec2i(2047);
   let f = fract(p);
   let u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash3i(vec3i(i.x, i.y, 0), seed), hash3i(vec3i(i.x + 1, i.y, 0), seed), u.x), mix(hash3i(vec3i(i.x, i.y + 1, 0), seed), hash3i(vec3i(i.x + 1, i.y + 1, 0), seed), u.x), u.y);
+  return mix(mix(hash3i(vec3i(i0.x, i0.y, 0), seed), hash3i(vec3i(i1.x, i0.y, 0), seed), u.x), mix(hash3i(vec3i(i0.x, i1.y, 0), seed), hash3i(vec3i(i1.x, i1.y, 0), seed), u.x), u.y);
 }
 fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> vec3f {
   let stuff = kind & 15u;
@@ -777,6 +914,8 @@ export const VELOCITY_FORMAT: GPUTextureFormat = 'rg16float'
 export const VIS_NORMAL_FORMAT: GPUTextureFormat = 'rgba16float'
 /** Tiles of the sun's maps drawn each frame. */
 export const SUN_TILES_A_FRAME = 8
+/** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407). */
+export const DEFAULT_SKY_EXPOSURE = 1.12
 
 export interface MarcherDrawExtra {
   /** Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]). Defaults to [0, 0]. */
@@ -809,7 +948,8 @@ export interface MarcherDrawExtra {
   readonly clusterActive?: boolean
   /** Skips local-light evaluation in `march-shade.ts` when `localLights` is anchored to a different camera frame (e.g. sky-elevated interior room lighting). */
   readonly skipLocalLights?: boolean
-  /** Suppresses legacy `inFog()` in `march-shade.ts` when 3D froxel volumetric fog composites after overlays. */
+  /** Suppresses legacy `inFog()` in `march-shade.ts` when 3D froxel volumetric fog composites after overlays, and zeroes the
+   * bank's thickness (`g.fog.x`) so that the far model, which reads it, is not fogged a second time (#407). */
   readonly froxelFogActive?: boolean
   /** Enables live Voxel-Native 3D Clipmap GI + SVGF (`gi.ts` + `gi-world.ts`). */
   readonly giActive?: boolean
@@ -893,6 +1033,9 @@ export interface Marcher {
   panes(size: readonly [number, number]): GPUTextureView
   /** Analytic screen-space motion vectors (rg16float: prevUV - curUV, active sub-rect to.size inside allocSize). */
   readonly velocityView: GPUTextureView
+  /** The last frame's motion vectors if they are the size of a target allocated at `size` (to.allocSize), else null: for
+   * a pass that draws into the same picture and tells TAA where it has no history (water.ts, #407). */
+  velocityFor(size: readonly [number, number]): GPUTextureView | null
   /** World-space surface normals (rgba16float: xyz normal, w roughness; 0 on sky). */
   readonly visNormalView: GPUTextureView
   /** Primary geometry visibility buffer 0 (rgba32uint: cell xyz, packed kind/level/face/flags w). */
@@ -922,21 +1065,43 @@ export interface Marcher {
   /** The lettering boards' own light (letterlight.ts). */
   letters(data: Float32Array | null): void
   /** Where the light comes from, how much of the day it is (1 day, 0 night) and how low the sun (1 at the horizon). */
-  light(sun: readonly [number, number, number], day: number, low: number): void
+  /** `direct` (0 to 1, default 1) scales the sun's own light alone: it is 0 once the sky's sun has set, while `day` still says how much of the day the sky has (#407). */
+  light(sun: readonly [number, number, number], day: number, low: number, direct?: number): void
   readonly day: number
   /** The air (#450): haze and cloud against the town's own (1), and a sky of its own by day. */
   air: Air
   /** The landmarks as the night knows them (heroes.rs `night`). Eight at most. */
   beacons: readonly Beacon[]
+  /** Neon blade signs' light emitters (`Globals.neon`, #429). Up to `NEON_LIGHTS`. */
+  neonLights: readonly NeonLight[]
   /** The window screen (#450, eggs.ts). */
   readonly screen: { readonly texture: GPUTexture; readonly view: GPUTextureView; up: number; moon: number; sky: boolean; portal: boolean; rect: [number, number, number, number] }
   /** The moon (#524). */
   moon: Moon
 }
 
-export interface Moon { readonly sun: readonly [number, number, number]; readonly disc: -1 | 0 | 1; readonly light: number }
+export interface Moon {
+  readonly sun: readonly [number, number, number]
+  readonly disc: -1 | 0 | 1
+  readonly light: number
+  /** Visibility of the moon disc and water glint (0..1, default 1); fades in once day reaches 0 (#407). */
+  readonly fade?: number
+}
 export const WHOLE_MOON: Moon = { sun: [0, -1, 0], disc: 0, light: 1 }
 export interface Beacon { at: readonly [number, number, number]; night: readonly number[]; /** How far from its middle it reaches, m. */ reach: number }
+/** A neon blade sign's light emitter (world cells, converted to anchor-relative on upload, #429). */
+export interface NeonLight {
+  readonly from: readonly [number, number, number]
+  readonly span: number
+  readonly range: number
+  readonly dHalf: number
+  readonly cyan: readonly [number, number, number]
+  readonly red: readonly [number, number, number]
+  readonly mask: number
+  readonly letters: number
+  readonly top: readonly [number, number, number]
+  readonly topPower: number
+}
 export interface Air { haze: number; clouds: number; sky?: { zenith: readonly [number, number, number]; horizon: readonly [number, number, number] } }
 
 interface TargetAux {
@@ -978,7 +1143,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const initMods = await buildModules()
   const sunMaps = new SunMaps(device, world.levels.length, [0.52, 0.62, 0.59])
   let maps = true
-  const globals = device.createBuffer({ size: 144 + MAX_LEVELS * 128 + 192 + 512 + 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const globals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const looks = device.createBuffer({ size: EDITS_AT + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   device.queue.writeBuffer(looks, 0, palette())
   device.queue.writeBuffer(looks, 256 * 16, materials())
@@ -1358,11 +1523,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   // ── Persistent grow-only Visibility, Beam & Half-Res G-Buffer textures (0 reallocs across steer scale changes!) ──
   const traceParams = device.createBuffer({ label: 'march-trace-params', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const shadeExtra = device.createBuffer({ label: 'march-shade-extra', size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const shadeExtra = device.createBuffer({ label: 'march-shade-extra', size: 368, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const traceParamsRaw = new ArrayBuffer(64)
   const traceParamsU32 = new Uint32Array(traceParamsRaw)
   const traceParamsF32 = new Float32Array(traceParamsRaw)
-  const shadeExtraBuf = new Float32Array(48)
+  const shadeExtraBuf = new Float32Array(92)
 
   let visAllocW = 0, visAllocH = 0
   let halfAllocW = 0, halfAllocH = 0
@@ -1477,8 +1642,113 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         { binding: 2, resource: vis1View },
       ],
     })
+    neonBind = null
     if (halfDepthTex) ensureHalfGbufTextures(visAllocW, visAllocH)
     rebuildShadeBind1()
+  }
+  // ── Lazy additive neon-wash pass over vis0/vis1 for marched cells (#429) ──
+  // Kept out of the 1,500-line march-shade mega-shader so night/day/park frames pay zero shader cost and
+  // approaching a neon sign compiles a tiny ~60-line additive pass in milliseconds instead of duplicating march-shade.
+  const neonLayout = device.createBindGroupLayout({
+    label: 'march-neon-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+    ],
+  })
+  const neonPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [neonLayout] })
+  const neonPassCode = () => /* wgsl */ `
+${GLOBALS}
+struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
+struct NeonLooks { palette: array<vec4f, 256>, material: array<Material, 16> }
+struct NeonExtra { prevViewProj: mat4x4f, info: vec4f, jitter: vec4f }
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<uniform> looks: NeonLooks;
+@group(0) @binding(2) var vis0Tex: texture_2d<u32>;
+@group(0) @binding(3) var vis1Tex: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> shadeExtra: NeonExtra;
+${AIR}
+${NOISE}
+${FOG}
+${NEON_LIGHT}
+fn neonFace(idx: u32) -> vec3f {
+  switch idx {
+    case 1u: { return vec3f(1.0, 0.0, 0.0); }
+    case 2u: { return vec3f(-1.0, 0.0, 0.0); }
+    case 3u: { return vec3f(0.0, 1.0, 0.0); }
+    case 4u: { return vec3f(0.0, -1.0, 0.0); }
+    case 5u: { return vec3f(0.0, 0.0, 1.0); }
+    case 6u: { return vec3f(0.0, 0.0, -1.0); }
+    default: { return vec3f(0.0); }
+  }
+}
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  let dark = clamp(g.weather.z * 3.0, 0.0, 1.0);
+  if (dark <= 0.0) { return vec4f(0.0); }
+  let px = vec2i(at.xy);
+  let v0 = textureLoad(vis0Tex, px, 0);
+  let v1 = textureLoad(vis1Tex, px, 0);
+  let packed = v0.w;
+  let hitValid = ((packed >> 23u) & 1u) != 0u;
+  let hasPane = ((packed >> 24u) & 1u) != 0u && v1.y >= 0.0;
+  if (!hitValid && !hasPane) { return vec4f(0.0); }
+  let jitUV = (at.xy + shadeExtra.jitter.xy) / g.res;
+  let uv = jitUV * 2.0 - 1.0;
+  var rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
+  rd = select(rd, vec3f(0.00001), abs(rd) < vec3f(0.00001));
+  var t = v1.x;
+  var n = neonFace((packed >> 20u) & 7u);
+  var stuff = packed & 15u;
+  var ci = (packed >> 8u) & 255u;
+  if (hasPane) {
+    let pMeta = u32(v1.z);
+    t = v1.y;
+    n = neonFace((pMeta >> 12u) & 7u);
+    stuff = 11u;
+    ci = pMeta & 255u;
+  }
+  if (t < 0.0) { return vec4f(0.0); }
+  if (dot(n, n) < 0.5) { n = -rd; }
+  let m = looks.material[stuff];
+  let albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u && !(stuff == 11u && ci >= 248u));
+  var add = neonLight(g.eye + rd * t, n, rd, albedo, m.rough) * dark;
+  if (add.r + add.g + add.b <= 0.0) { return vec4f(0.0); }
+  add *= 1.0 - haze(rd, t);
+  if (g.fog.x > 0.0) { add *= 1.0 - fogged(rd, t).x; }
+  return vec4f(max(add, vec3f(0.0)), 0.0);
+}
+`
+  let neonModPromise: Promise<GPUShaderModule> | null = null
+  const neonPipelines = new Map<GPUTextureFormat, GPURenderPipeline>()
+  const neonMaking = new Set<GPUTextureFormat>()
+  let neonBind: GPUBindGroup | null = null
+  const warmMarchNeon = (targetFormat: GPUTextureFormat) => {
+    if (neonPipelines.has(targetFormat) || neonMaking.has(targetFormat)) return
+    neonMaking.add(targetFormat)
+    neonModPromise ??= shader(device, 'march-neon', neonPassCode())
+    void neonModPromise.then((module) => device.createRenderPipelineAsync({
+      label: `march-neon (${targetFormat})`,
+      layout: neonPipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        targets: [{
+          format: targetFormat,
+          blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } },
+        }],
+      },
+    })).then(
+      (p) => { neonPipelines.set(targetFormat, p) },
+      (error: unknown) => { console.error('The march-neon pipeline could not be compiled', error) },
+    ).finally(() => { neonMaking.delete(targetFormat) })
   }
   ensureVisTextures(1, 1)
 
@@ -1660,7 +1930,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     return { buffer, bind: device.createBindGroup({ layout: sunLayout1, entries: [{ binding: 0, resource: { buffer } }] }) }
   })
 
-  const block = new ArrayBuffer(144 + MAX_LEVELS * 128 + 192 + 512 + 32), f = new Float32Array(block), u = new Uint32Array(block), i32 = new Int32Array(block)
+  const block = new ArrayBuffer(GLOBALS_BYTES), f = new Float32Array(block), u = new Uint32Array(block), i32 = new Int32Array(block)
   const lightsNow = () => Math.max(1 - ((t) => t * t * (3 - 2 * t))(Math.max(0, Math.min(1, (day - 0.55) / 0.4))), 0.7 * rain, 0.45 * fog, 0.25 * cloud)
   const colours = () => {
     type Colour = readonly [number, number, number]
@@ -1672,7 +1942,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     const some = 0.42 + 0.58 * day, grey = times([0.4, 0.43, 0.48], some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
     const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55) : c
     f.set([
-      ...times(mix(times([0.45, 0.58, 0.9], 0.26 * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), 1 - 0.45 * low), day), 1 - 0.8 * overcast), day * (1 - 0.5 * low) * (1 - 0.6 * overcast),
+      ...times(mix(times([0.45, 0.58, 0.9], 0.26 * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
       ...fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), some,
       ...wet(hour([0.006, 0.01, 0.03], [0.07, 0.22, 0.62], [0.07, 0.11, 0.36])), 0.42 + 0.18 * low,
       ...wet(hour(dark, [0.5, 0.66, 0.88], [0.62, 0.4, 0.46])), 1.1 * low * day * (1 - overcast),
@@ -1775,7 +2045,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     const s = (144 + MAX_LEVELS * 128 + 128) / 4
     if (starts) f.set([starts[0], starts[1], starts[2], starts[3] - starts[0] * anchor[0] - starts[1] * anchor[1] - starts[2] * anchor[2]], s); else f.fill(0, s, s + 4)
     f.set([air.haze, air.clouds, screen.up, screen.moon], s + 4)
-    f.set([fog * FOG_THICK, FOG_TOP, front - anchor[0], anchor[0]], s + 8)
+    // While the froxels fog the picture (froxel-fog.ts, over the march and the far model's depth both) the bank is
+    // told as nothing: the far model reads its thickness (far.ts `shadeFar`), and the skyline past the handover was
+    // fogged twice, paler than the cells in front of it (#407). The rest of the row (top, front, corner) stays.
+    f.set([froxelsOwnFog ? 0 : fog * FOG_THICK, FOG_TOP, front - anchor[0], anchor[0]], s + 8)
     f[s + 15] = anchor[2]
     for (let i = 0; i < 8; i++) {
       const b = beacons[i], at = s + 16 + i * 16
@@ -1785,13 +2058,34 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     f.set([...moon.sun, moon.disc], s + 16 + 8 * 16)
     if (screen.portal && screen.up > 0) f.set(screen.rect, s + 16 + 8 * 16 + 4)
     else f.fill(0, s + 16 + 8 * 16 + 4, s + 16 + 8 * 16 + 8)
+    const neonBase = s + 16 + 8 * 16 + 8
+    for (let i = 0; i < NEON_LIGHTS; i++) {
+      const nl = neonLights[i], at = neonBase + i * 20
+      if (!nl || nl.span <= 0 || nl.range <= 0) { f.fill(0, at, at + 20); continue }
+      const invR2 = 1 / (nl.range * nl.range)
+      const invH2 = 1 / Math.max(1, nl.dHalf * nl.dHalf)
+      f.set([
+        nl.from[0] - anchor[0], nl.from[1] - anchor[1], nl.from[2] - anchor[2], nl.span,
+        nl.cyan[0], nl.cyan[1], nl.cyan[2], invR2,
+        nl.red[0], nl.red[1], nl.red[2], invH2,
+        nl.top[0] - anchor[0], nl.top[1] - anchor[1], nl.top[2] - anchor[2], nl.topPower,
+      ], at)
+      u[at + 16] = nl.mask >>> 0
+      u[at + 17] = Math.min(31, Math.max(0, nl.letters | 0)) >>> 0
+      u[at + 18] = 0
+      u[at + 19] = 0
+    }
     device.queue.writeBuffer(globals, 0, block)
     return anchor as [number, number, number]
   }
 
-  let detail = 1, day = 1, low = 0, under = false, rain = 0, roofed = 0, cloud = 0, fog = 0, front = 0
+  let detail = 1, day = 1, direct = 1, low = 0, under = false, rain = 0, roofed = 0, cloud = 0, fog = 0, front = 0
+  /** Whether the last frame's draw had the froxels fog the picture: every `tell` until the next one says so (the sun's
+   * plan and a readback write the globals too, and the last write before the submit is what the far model reads). */
+  let froxelsOwnFog = false
   let air: Air = { haze: 1, clouds: 1 }
   let beacons: readonly Beacon[] = []
+  let neonLights: readonly NeonLight[] = []
   let moon: Moon = WHOLE_MOON
   colours()
 
@@ -1831,9 +2125,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set detail(v: number) { detail = v },
     get day() { return day },
     get moon() { return moon },
-    set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
-    light(sun, isDay, isLow) {
-      sunMaps.turn(sun); day = isDay; low = isLow; colours()
+    set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || (m.fade ?? 1) !== (moon.fade ?? 1) || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
+    light(sun, isDay, isLow, isDirect = 1) {
+      sunMaps.turn(sun); day = isDay; low = isLow; direct = isDirect; colours()
       if (lightsNow() > 0) {
         const wantOcc = localLights.count > 0 && localLights.stats.quality === 'high'
         warmShade(false, false, true, under, false)
@@ -1851,6 +2145,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set air(a: Air) { air = a; colours() },
     get beacons() { return beacons },
     set beacons(b: readonly Beacon[]) { beacons = [...b].sort((p, q) => (q.night[7] > 0 ? 1 : 0) - (p.night[7] > 0 ? 1 : 0)).slice(0, 8) },
+    get neonLights() { return neonLights },
+    set neonLights(n: readonly NeonLight[]) { neonLights = n.slice(0, NEON_LIGHTS) },
     screen,
     pick(view, plain = false) {
       const next = picking.then(() => once(view, plain))
@@ -1871,6 +2167,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     get localLights() { return localLights },
     panes: panesView,
     get velocityView() { return lastAux.velocityView },
+    velocityFor(size) { return lastAux.velocity.width === size[0] && lastAux.velocity.height === size[1] ? lastAux.velocityView : null },
     get visNormalView() { return lastAux.visNormalView },
     get vis0View() { return vis0View },
     get vis1View() { return vis1View },
@@ -2033,8 +2330,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     draw(encoder, to, view, flags, time, timing, only, starts, extra) {
       // Ensure topBuffer matches any poolBuffer writes that arrived between frames or while paused (#330).
       world.flush()
-      const anchor = tell(view, to.size, flags, time, starts)
       const isReadback = (flags & (PICK | COUNT)) !== 0
+      if (!isReadback) froxelsOwnFog = Boolean(extra?.froxelFogActive)
+      const anchor = tell(view, to.size, flags, time, starts)
       const targetFormat: GPUTextureFormat = to.format ?? (isReadback ? pickFormat : format)
       const wantsMirrors = !isReadback && (flags & MIRRORS) !== 0
       const wantsCluster = !isReadback && Boolean(extra?.clusterActive) && localLights.clustered !== null
@@ -2045,6 +2343,28 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       const wantFog = !isReadback && !wantUnder && fog > 0 && !extra?.froxelFogActive
       const wantOcc = !wantUnder && wantNight && hasLocal && localLights.stats.quality === 'high'
       const wantClusterShade = wantNight && !wantUnder && wantsCluster
+      // Run the march-neon wash only when an active neon blade emitter's reach can touch marched cells (never by day,
+      // never under boards.dark, and not at the park, where 555 California is the far model's: far.ts washes it there).
+      let wantNeon = false
+      if (!isReadback && !wantUnder && wantNight && lightsNow() > 0 && neonLights.length > 0) {
+        const farReach = farMap[3]
+        const cellReachSq = (farReach + 640) * (farReach + 640)
+        for (let i = 0; i < neonLights.length; i++) {
+          const nl = neonLights[i]
+          if (nl.span <= 0 || nl.range <= 0) continue
+          if (farReach <= 0) { wantNeon = true; break }
+          const dx = Math.max(0, Math.abs(nl.from[0] - view.eye[0]) - nl.range)
+          const dz = Math.max(0, Math.abs(nl.from[2] - view.eye[2]) - nl.range)
+          if (dx * dx + dz * dz < cellReachSq) { wantNeon = true; break }
+          for (let ei = 0; ei < farEdits.length; ei++) {
+            const eb = farEdits[ei]
+            if (eb[3] >= nl.from[0] - nl.range && eb[0] <= nl.from[0] + nl.range && eb[5] >= nl.from[2] - nl.range && eb[2] <= nl.from[2] + nl.range) {
+              wantNeon = true; break
+            }
+          }
+          if (wantNeon) break
+        }
+      }
 
       // Async pre-warm underwater vis + shade pipelines when approaching sea level (< 12 m) so splashing in never stalls.
       if (!isReadback && !wantUnder && view.eye[1] < 120) {
@@ -2175,7 +2495,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       shadeExtraBuf[24] = aoW
       shadeExtraBuf[25] = aoH
       shadeExtraBuf[26] = runGtao ? 1 : 0
-      shadeExtraBuf[27] = 0
+      shadeExtraBuf[27] = moon.disc < 0 ? 0 : (moon.fade ?? 1)
       // Atmosphere, volumetric clouds, dynamic shadows, cluster shading & anchor metadata (floats 28..43).
       const physSun = extra?.skySunDir ?? sunMaps.s
       const skyLutBlend = !isReadback && extSkyLut ? Math.max(0, Math.min(1, extra?.skyLutBlend ?? 0)) : 0
@@ -2186,7 +2506,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       shadeExtraBuf[32] = physSun[0]
       shadeExtraBuf[33] = physSun[1]
       shadeExtraBuf[34] = physSun[2]
-      shadeExtraBuf[35] = extra?.skyExposure ?? 0.68
+      shadeExtraBuf[35] = extra?.skyExposure ?? DEFAULT_SKY_EXPOSURE
       shadeExtraBuf[36] = extra?.skyOvercast ?? 0
       shadeExtraBuf[37] = extra?.aerialStrength ?? 0
       shadeExtraBuf[38] = extra?.camAltKm ?? Math.max(0.005, view.eye[1] * 0.0001)
@@ -2200,6 +2520,31 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       shadeExtraBuf[45] = halfH
       shadeExtraBuf[46] = useGi ? (extra?.giGain ?? 0.87) : 0
       shadeExtraBuf[47] = useRestir ? 1 : 0
+      // World-fixed pattern lattice phases at the march anchor, wrapped in f64 mod 2048 into [-1024, 1024) so
+      // noise2/soft (& 2047) stay seamless across 64-cell anchor hops with zero per-pixel anchor splitting (#407).
+      const ax = anchor[0], ay = anchor[1], az = anchor[2]
+      const wrap = (x: number) => { const m = ((x % 2048) + 2048) % 2048; return m >= 1024 ? m - 2048 : m }
+      const wrap1 = (x: number) => ((x % 1) + 1) % 1
+      shadeExtraBuf[48] = wrap(ax * 0.23); shadeExtraBuf[49] = wrap(az * 0.23)
+      shadeExtraBuf[50] = wrap(az * 0.29); shadeExtraBuf[51] = wrap(ax * 0.29)
+      shadeExtraBuf[52] = wrap(ax * 0.11 + time * 0.5); shadeExtraBuf[53] = wrap(az * 0.11 + time * 0.31)
+      shadeExtraBuf[54] = wrap(az * 0.13 - time * 0.43); shadeExtraBuf[55] = wrap(ax * 0.13 - time * 0.27)
+      shadeExtraBuf[56] = wrap(ax * 0.37 - time * 0.9); shadeExtraBuf[57] = wrap(az * 0.37)
+      shadeExtraBuf[58] = wrap(az * 0.41); shadeExtraBuf[59] = wrap(ax * 0.41 + time * 0.8)
+      shadeExtraBuf[60] = wrap(ax * 0.05 + time * 1.1); shadeExtraBuf[61] = wrap(az * 0.05 + time * 0.8)
+      shadeExtraBuf[62] = wrap(az * 0.21 - time * 0.7); shadeExtraBuf[63] = wrap(ax * 0.21 - time * 1.3)
+      shadeExtraBuf[64] = wrap1(ax / 7.5); shadeExtraBuf[65] = wrap1(ay / 14.0); shadeExtraBuf[66] = wrap1(az / 7.5); shadeExtraBuf[67] = 0
+      shadeExtraBuf[68] = wrap(ax * 0.065); shadeExtraBuf[69] = wrap(ay * 0.065); shadeExtraBuf[70] = wrap(az * 0.065); shadeExtraBuf[71] = 0
+      shadeExtraBuf[72] = wrap(ax * 0.034 + time * 0.21); shadeExtraBuf[73] = wrap(az * 0.034 + time * 0.13)
+      shadeExtraBuf[74] = wrap(ax * 0.047 + 7.3 - time * 0.17); shadeExtraBuf[75] = wrap(az * 0.047 + 1.9 - time * 0.24)
+      shadeExtraBuf[76] = wrap(ax * 0.09 + time * 0.5); shadeExtraBuf[77] = wrap(az * 0.09 + time * 0.3)
+      shadeExtraBuf[78] = wrap(az * 0.11 - time * 0.4); shadeExtraBuf[79] = wrap(ax * 0.11 - time * 0.27)
+      shadeExtraBuf[80] = wrap(ax * 0.13 + time * 0.4); shadeExtraBuf[81] = wrap(az * 0.13 + time * 0.23)
+      shadeExtraBuf[82] = wrap(ax * 0.19 + 3.1 - time * 0.31); shadeExtraBuf[83] = wrap(az * 0.19 + 8.7 - time * 0.37)
+      shadeExtraBuf[84] = wrap(ax * 0.023 + time * 0.05); shadeExtraBuf[85] = wrap(az * 0.023)
+      shadeExtraBuf[86] = wrap(ax * 0.045 + time * 0.11); shadeExtraBuf[87] = wrap(az * 0.045 + time * 0.07)
+      shadeExtraBuf[88] = wrap(ax * 0.006 + time * 0.05); shadeExtraBuf[89] = wrap(az * 0.006 + time * 0.035)
+      shadeExtraBuf[90] = 0; shadeExtraBuf[91] = 0
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraBuf)
 
       lastGiRan = false
@@ -2328,21 +2673,23 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
           // Pass 1.5c: Live Voxel-Native 3D Clipmap Radiance Cache GI + SVGF Denoiser.
           if (runGi && extGi && voxelizer) {
             const lb = 36 + MAX_LEVELS * 32
-            // Physically balanced sun-to-sky cache ratio so sunlit streets, brick, and blasted rubble
-            // flood warm multi-bounce GI indoors & into shaded facades while sealed rooms stay dark (0 * 7.2 = 0).
-            giSunIrrBuf[0] = f[lb] * 7.2
-            giSunIrrBuf[1] = f[lb + 1] * 7.2
-            giSunIrrBuf[2] = f[lb + 2] * 7.2
             const hDay = day
-            const skyZenDay = 1.08 + 0.18 * hDay
+            // Physically balanced sun-to-sky cache ratio: midday open-sky GI matches ~25% of direct sun
+            // (Filament 25k/105k lx) so shaded canopies, street shadows, and windowed rooms stay lit without
+            // the old 34% outdoor+ROOM_LIGHT ambient floor, while sealed rooms stay exact 0 (#407).
+            const sunScale = 7.2 + 4.8 * hDay
+            giSunIrrBuf[0] = f[lb] * sunScale
+            giSunIrrBuf[1] = f[lb + 1] * sunScale
+            giSunIrrBuf[2] = f[lb + 2] * sunScale
+            const skyZenDay = 1.08 + 0.92 * hDay
             giSkyZenithBuf[0] = f[lb + 4] * skyZenDay
             giSkyZenithBuf[1] = f[lb + 5] * skyZenDay
             giSkyZenithBuf[2] = f[lb + 6] * skyZenDay
-            const skyHorDay = 1.04 + 0.20 * hDay
+            const skyHorDay = 1.04 + 1.56 * hDay
             giSkyHorizonBuf[0] = ((f[lb + 4] * 0.62 + f[lb + 12] * 0.38 * 1.16) * hDay + f[lb + 4] * (1 - hDay)) * skyHorDay
             giSkyHorizonBuf[1] = ((f[lb + 5] * 0.62 + f[lb + 13] * 0.38 * 1.01) * hDay + f[lb + 5] * (1 - hDay)) * skyHorDay
             giSkyHorizonBuf[2] = ((f[lb + 6] * 0.62 + f[lb + 14] * 0.38 * 0.84) * hDay + f[lb + 6] * (1 - hDay)) * skyHorDay
-            const gndDay = 0.28 + 0.10 * hDay
+            const gndDay = 0.28 + 0.24 * hDay
             giSkyGroundBuf[0] = gndDay * 1.14 * f[lb + 7]
             giSkyGroundBuf[1] = gndDay * 1.00 * f[lb + 7]
             giSkyGroundBuf[2] = gndDay * 0.84 * f[lb + 7]
@@ -2517,6 +2864,38 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       pass.setBindGroup(3, shadeBind3)
       pass.draw(3)
       pass.end()
+
+      // Pass 2b: Lazy additive neon wall-wash over marched cells (runs only when an active neon blade emitter overlaps marched cells).
+      if (wantNeon && runCompute && vis0View && vis1View && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0) {
+        const neonPipe = neonPipelines.get(targetFormat)
+        if (neonPipe) {
+          if (!neonBind) {
+            neonBind = device.createBindGroup({
+              layout: neonLayout,
+              entries: [
+                { binding: 0, resource: { buffer: globals } },
+                { binding: 1, resource: { buffer: looks } },
+                { binding: 2, resource: vis0View },
+                { binding: 3, resource: vis1View },
+                { binding: 4, resource: { buffer: shadeExtra } },
+              ],
+            })
+          }
+          const np = encoder.beginRenderPass({
+            label: 'march-neon',
+            colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+          })
+          np.setViewport?.(0, 0, w, h, 0, 1)
+          if (only) np.setScissorRect?.(only[0], only[1], only[2], only[3])
+          else np.setScissorRect?.(0, 0, w, h)
+          np.setPipeline(neonPipe)
+          np.setBindGroup(0, neonBind)
+          np.draw(3)
+          np.end()
+        } else {
+          warmMarchNeon(targetFormat)
+        }
+      }
 
       if (!isReadback) {
         prevEye[0] = view.eye[0]; prevEye[1] = view.eye[1]; prevEye[2] = view.eye[2]

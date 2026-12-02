@@ -42,15 +42,15 @@ const filled = (kinds) => { let n = 0; for (const k of kinds) if (k) n++; return
 
 /** A living() on a flat road at `road` metres, with `walls` (cells) standing; the looks it is asked for are kept. */
 const harness = ({ road = 15.6, walls = () => false, world = null } = {}) => {
-  const pieces = new Map(), looks = [], notices = []
+  const pieces = new Map(), looks = [], notices = [], sent = [], modes = []
   const pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
   const opts = {
     body: () => null,
     kind: (x, y, z) => (walls(x, y, z) ? 6 : y < road * M ? 6 : 0),
-    send: () => {}, wake: () => {},
+    send: (ask) => sent.push(ask), wake: () => {},
     piece: (id) => pieces.get(id),
     look: (kinds, size) => { looks.push(kinds); return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { id: 0, cells: 1, low: [0, 0, 0], size: [...size], com: [0, 0, 0], faces: new Uint32Array(0) }, destroy() {} } },
-    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
+    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: (mode) => { modes.push(mode); return () => {} }, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
     hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice(text) { notices.push(text) } },
     pose,
     ground: () => road,
@@ -68,7 +68,7 @@ const harness = ({ road = 15.6, walls = () => false, world = null } = {}) => {
     await new Promise((r) => setTimeout(r, 20))
     return thing
   }
-  return { alive, pieces, looks, notices, pose, spawn }
+  return { alive, pieces, looks, notices, pose, spawn, sent, modes }
 }
 
 const road = 15.6, x0 = 760, z0 = 4074, low = (y = road * M) => [x0, y, z0]
@@ -168,7 +168,7 @@ console.log('7. core-reported wheel steering angle')
   // Simulate LIVE telemetry from core reporting steer_rad = 0.21 rad at top speed (vs steerInput = 1.0).
   h.alive.heard(said(0), {
     ...told,
-    live: [{ id: thing.id, speed: 435, feet: 4, touches: 0, go: 1, turn: 1, rise: 0, aloft: false, boosting: false, launching: false, boost: 1, burnout: 0, detachedWheels: 0, detachedPanels: 0, frame: [0.21, 0, 0, 1] }],
+    live: [{ id: thing.id, speed: 435, feet: 4, touches: 0, go: 1, turn: 1, rise: 0, aloft: false, boosting: false, launching: false, boost: 1, burnout: 0, detachedWheels: 0, frame: [0.21, 0, 0, 1] }],
   })
   const wv = {
     id: thing.id, pos: [x0 + 22, road * M + 7, z0 + 9], rot: [0, 0, 0, 1],
@@ -244,7 +244,7 @@ console.log('7. core-reported wheel steering angle')
     aliveFx.mount(prius)
     aliveFx.heard(said(0), {
       ...told,
-      live: [{ id: 1, speed, feet: 4, touches: 0, go: 1, turn: 0, rise: held.includes('Space') ? 1 : 0, aloft: false, boosting: false, launching: false, boost: 1, burnout, detachedWheels: 0, detachedPanels: 0, frame: [0, 0, 0, 1] }],
+      live: [{ id: 1, speed, feet: 4, touches: 0, go: 1, turn: 0, rise: held.includes('Space') ? 1 : 0, aloft: false, boosting: false, launching: false, boost: 1, burnout, detachedWheels: 0, frame: [0, 0, 0, 1] }],
     })
     // Rolling along x at `speed` cells a second (the page reads the speed from where the piece goes).
     for (let f = 0; f < 20; f++) { pieces.get(1).pos[0] += speed / 60; aliveFx.frame(1 / 60) }
@@ -407,6 +407,33 @@ console.log('10. real shared server refuses a second page on an occupied two-sea
   } finally {
     server.stop()
   }
+}
+
+console.log('11. Repair reaches the mover and clears the paint on acknowledgement')
+{
+  const h = harness()
+  const making = live.car(low())
+  const com = making.size.map(v => v / 2), at = low().map((v, a) => v + com[a])
+  const thing = await h.spawn(making, com, at)
+  h.alive.hit(thing, [at[0] + 16, at[1], at[2]], [1, 0, 0], 105, 8000)
+  const state = h.alive.damage(thing)
+  check(state?.dentCount === 1, 'the car starts with a dent')
+  const center = [...state.dents[0].center], fine = making.fine[0]
+  const crop = [3, 0, 1], born = h.pieces.get(thing.id).born
+  h.alive.heard(said(), { ...told, born: [{ ...born, carved: true, low: born.low.map((v, a) => v + crop[a]) }] })
+  const rebased = h.alive.damage(thing)
+  check(rebased?.dentCount === 1 &&
+    rebased.dents[0].center.every((v, a) => Math.abs(v - (center[a] / fine.per + fine.low[a] - crop[a])) < 1e-8),
+  'a BORN update for a cropped car retains its dent in the new grid')
+  const worn = await h.spawn(making, com, at)
+  h.alive.hit(worn, [at[0] + 16, at[1], at[2]], [1, 0, 0], 105, 8000)
+  h.alive.mount(worn)
+  const mounted = h.modes.findLast(mode => mode.name === 'mounted')
+  check(mounted?.key('KeyF', { repeat: false }) && h.sent.some(ask => ask.repair === worn.id),
+    'KeyF sends the solver the id of the car to repair')
+  check(h.alive.damage(worn)?.dentCount === 1, 'the look waits for the repair acknowledgement')
+  h.alive.heard({ ...said(), repaired: worn.id }, told)
+  check(h.alive.damage(worn)?.dentCount === 0, 'the repair acknowledgement clears the dent')
 }
 
 if (failures.length) {

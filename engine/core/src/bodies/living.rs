@@ -24,42 +24,32 @@ const STOP: f32 = 0.05;
 const HILL: f32 = 0.15;
 /// How many times a step the feet grip, all together each time.
 const GRIPS: usize = 4;
+/// Maximum feet a living motor may hold (matches `Live::set`'s `.take(16)`), used for stack-allocated wheel scratch.
+const MAX_FEET: usize = 16;
+/// Paved-road rolling resistance coefficient (N/N, Chalmers: 0.01 -> ~0.98 cells/s^2 on level ground).
+const ROLL_RESIST: f32 = 0.01;
+/// Quadratic aerodynamic drag factor `0.5 * rho * A * cd / m` (1/cells; ~1.93 cells/s^2 at 100 km/h, Chalmers).
+const AERO_DRAG: f32 = 2.5e-5;
+/// Closed-throttle engine braking / overrun deceleration for cars (cells/s^2, ~0.31 g, independent of `power`).
+const ENGINE_BRAKE: f32 = 30.0;
+/// Crossover speed (cells/s, 0.6 m/s) between standstill hold and engine braking.
+const HOLD_SPEED: f32 = 6.0;
+/// Throttle release scale for the standstill hold in the commanded direction (dimensionless).
+const HOLD_RELEASE: f32 = 0.004;
+/// Throttle knee for engine-braking overrun free-roll speed `top * u * (1 + k) / (u + k)` (dimensionless).
+const DEMAND_THROTTLE: f32 = 0.05;
+/// Speed window (cells/s, 0.5 m/s) over which drive torque blends out while braking against opposing motion.
+const DRIVE_OPPOSE_BLEND: f32 = 5.0;
 /// Seconds a living thing lies quiet, told nothing, before it sleeps: it is then not stepped until something stirs it.
 pub(super) const QUIET: f32 = 1.0;
 /// Which way a thing faces in its own cells.
 const FRONTS: [V; 4] = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
 
-/// Bitmask flags for detachable vehicle body panels (`Live::detached_panels`).
-pub const PANEL_HOOD: u8 = 1;
-pub const PANEL_TRUNK: u8 = 2;
-pub const PANEL_DOOR_L: u8 = 4;
-pub const PANEL_DOOR_R: u8 = 8;
-
-/// Thresholds for heavy vehicles ramming cleanly through brittle wood/glass/plaster walls.
-pub const RAM_CARVE_MIN_SPEED: f32 = 45.0;
-pub const RAM_CARVE_MIN_MASS: f32 = 4000.0;
-pub const RAM_CARVE_MIN_IMPULSE: f32 = 400_000.0;
-
-/// Which vehicle component sheared off during a severe localized impact.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DetachedKind {
-    /// One of the vehicle's wheels (`0..4`, matching `Live::feet` index and bit `1 << index`).
-    Wheel(u8),
-    /// Front hood / bonnet (`PANEL_HOOD = 1`).
-    Hood,
-    /// Rear trunk / tailgate (`PANEL_TRUNK = 2`).
-    Trunk,
-    /// Left-side door (`PANEL_DOOR_L = 4`).
-    DoorL,
-    /// Right-side door (`PANEL_DOOR_R = 8`).
-    DoorR,
-}
-
-/// Specification for a sheared-off wheel or body panel so the caller/solver can spawn
-/// an independent tumbling voxel `Body` inheriting chassis velocity and angular spin.
+/// A wheel sheared off a vehicle in a crash (`Live::apply_impact`): its foot's index, the box of the chassis' cells it
+/// is copied from, and how it leaves (where, turned how, how fast, spinning how), for `Bodies::spawn_detached_part`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetachedPart {
-    pub kind: DetachedKind,
+    pub wheel: u8,
     /// Local voxel bounding box `(min_cell, max_cell)` (inclusive-exclusive) in chassis grid coordinates.
     pub local_box: ([usize; 3], [usize; 3]),
     /// World-space spawn center of the detached part (cells).
@@ -72,65 +62,24 @@ pub struct DetachedPart {
     pub spin: V,
 }
 
-/// Tow / winch anchor on a vehicle chassis, ready to bind to `joints.rs` ropes/cables.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TowingHitch {
-    /// Anchor position in body-local coordinates relative to the body's center of mass (cells).
-    pub local_anchor: [f32; 3],
-    /// Maximum cable tension (mass * cells/s^2) before the tow hitch shears free.
-    pub max_tension: f32,
-    /// Whether a tow line / winch cable is currently bound to this hitch.
-    pub active: bool,
+struct VehicleImpact {
+    body: usize,
+    point: V,
+    outward: V,
+    speed: f32,
+    push: f32,
+    against_hull: bool,
 }
 
-impl TowingHitch {
-    pub const fn new(local_anchor: [f32; 3], max_tension: f32) -> Self {
-        Self { local_anchor, max_tension, active: false }
-    }
-
-    /// World-space position of this hitch anchor for a given chassis pose `(pos, rot)`.
-    #[inline]
-    pub fn world_anchor(&self, pos: V, rot: Q) -> V {
-        add(pos, turn(rot, self.local_anchor))
-    }
-
-    /// World-space position of this hitch anchor for the given chassis `Body`.
-    #[inline]
-    pub fn world_anchor_of(&self, b: &Body) -> V {
-        self.world_anchor(b.pos, b.rot)
-    }
-
-    /// Whether an applied cable tension exceeds this hitch's structural limit.
-    #[inline]
-    pub fn exceeds_tension(&self, tension: f32) -> bool {
-        self.active && tension.is_finite() && tension > self.max_tension
-    }
-}
-
-/// Pure mapping from crash closing speed (cells/s) and impulse `push` to physical `Hull::crush_local`
-/// indentation depth in coarse 10 cm cells. Mirrors `engine/page/deform.ts` `crushDepthForImpact`.
-pub fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
-    if !closing_speed.is_finite() || closing_speed < 35.0 || !push.is_finite() || push < 0.0 {
+/// How far a crash pushes a vehicle's hull in (`Hull::crush_local`, cells), from how fast it closed on what it hit
+/// (cells a second) and its impulse: nothing under 35 cells a second (12.6 km/h), up to 2.32 cells (23 cm).
+/// The severity follows the page's `recordImpact` curve. Collision works on whole faces and the fine look dents locally.
+fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
+    if !closing_speed.is_finite() || closing_speed < CRUSH_FROM || !push.is_finite() || push <= 0.0 {
         return 0.0;
     }
     let severity = ((closing_speed - 18.0) / 110.0).clamp(0.0, 1.0) * (0.85 + 0.15 * push / (push + 8000.0));
-    ((0.08 + 2.5 * severity) * 0.9).clamp(0.0, 6.0)
-}
-
-/// Returns the ramming-carve impulse when a heavy vehicle is moving fast enough to chew cleanly
-/// through brittle wood, glass, or plaster walls; `None` for slow or lightweight impacts.
-pub fn ram_carve_impulse(speed: f32, mass: f32) -> Option<f32> {
-    if !speed.is_finite() || !mass.is_finite() || speed < RAM_CARVE_MIN_SPEED || mass < RAM_CARVE_MIN_MASS {
-        return None;
-    }
-    let impulse = speed * mass;
-    (impulse >= RAM_CARVE_MIN_IMPULSE).then_some(impulse)
-}
-
-/// Whether a wall material is brittle enough for a ramming heavy vehicle to carve cleanly through.
-#[inline]
-pub const fn is_ram_carvable_material(mat: u8) -> bool {
-    matches!(mat, WOOD | GLASS | PLASTER | LEAVES)
+    (0.08 + 2.5 * severity) * 0.9
 }
 
 /// A foot: where the ray starts (from the body's own low corner, in cells), how far down it reaches, and whether it
@@ -256,19 +205,13 @@ pub struct Live {
     /// its speed other vehicles' hulls took from it in the step.
     pub(super) hull: Option<Box<super::hull::Hull>>,
     pub(super) given: V,
-    /// Detachable vehicle wheels bitmask (bit `i` = `1 << i` for foot `i` in `0..4`).
+    /// Wheels gone (bit `i` for foot `i` of the first eight): knocked off in a crash (`apply_impact`) or carved off
+    /// (`carve::after_crop`). A gone wheel's foot casts no ray and carries nothing.
     pub detached_wheels: u8,
-    /// Detachable body panels bitmask (`PANEL_HOOD=1`, `PANEL_TRUNK=2`, `PANEL_DOOR_L=4`, `PANEL_DOOR_R=8`).
-    pub detached_panels: u8,
-    /// Remaining structural health (`0.0..=1.0`) for each of the 4 wheels.
+    /// Wheels permanently missing because a carve removed their mounts.
+    pub(super) carved_wheels: u8,
+    /// What each of the first four wheels can still take (`1.0` whole, `0.0` sheared off).
     pub wheel_health: [f32; 4],
-    /// Remaining structural health (`0.0..=1.0`) for body panels `[Hood, Trunk, DoorL, DoorR]`.
-    pub panel_health: [f32; 4],
-    /// Front and rear towing / winch hitches ready to bind to `joints.rs` ropes/cables.
-    #[allow(private_interfaces)]
-    pub front_hitch: TowingHitch,
-    #[allow(private_interfaces)]
-    pub rear_hitch: TowingHitch,
 }
 
 impl Live {
@@ -280,9 +223,7 @@ impl Live {
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
             wetness: 0.0, surface_grip: 0.0, surf_cell: [i32::MIN; 2], surf_ground: 0.0, surf_raw: 1.0, surf_base: 1.0, wheelbase: 28.0, hull: None, given: [0.0; 3],
-            detached_wheels: 0, detached_panels: 0, wheel_health: [1.0; 4], panel_health: [1.0; 4],
-            front_hitch: TowingHitch::new([0.0; 3], 250_000.0),
-            rear_hitch: TowingHitch::new([0.0; 3], 250_000.0),
+            detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
         }
     }
 
@@ -305,9 +246,8 @@ impl Live {
         self.tough = n[10].clamp(10.0, 2000.0);
         self.feet = n[11..].chunks_exact(6).take(16).map(|f| Foot { at: [f[0], f[1], f[2]], reach: f[3].clamp(1.0, 24.0), steers: f[4] != 0.0, drives: f[5] != 0.0, pressed: 0.0, spun: 0.0, road: f32::NAN, rise: 0.0 }).collect();
         self.detached_wheels = 0;
-        self.detached_panels = 0;
+        self.carved_wheels = 0;
         self.wheel_health = [1.0; 4];
-        self.panel_health = [1.0; 4];
         self.steer_rad = 0.0;
         let fwd = FRONTS[self.front as usize];
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
@@ -326,79 +266,21 @@ impl Live {
         index < 8 && (self.detached_wheels & (1u8 << index)) != 0
     }
 
-    /// Whether a body panel (`PANEL_HOOD`, `PANEL_TRUNK`, `PANEL_DOOR_L`, `PANEL_DOOR_R`) has detached.
-    #[inline]
-    pub fn panel_detached(&self, panel_bit: u8) -> bool {
-        (self.detached_panels & panel_bit) != 0
-    }
-
     /// Number of wheels still attached to the chassis.
     #[inline]
     pub fn attached_wheel_count(&self) -> usize {
         (0..self.feet.len()).filter(|&i| !self.wheel_detached(i)).count()
     }
 
-    /// Restores all detachable wheels and body panels to full structural health.
-    pub fn repair_parts(&mut self) {
-        self.detached_wheels = 0;
-        self.detached_panels = 0;
-        self.wheel_health = [1.0; 4];
-        self.panel_health = [1.0; 4];
-    }
-
-    /// World-space anchor position of the front (`rear == false`) or rear (`rear == true`) towing hitch.
+    /// How many feet it stands on: for what rolls, the wheels it still has; anything else has all its feet.
     #[inline]
-    pub fn hitch_world_pos(&self, b: &Body, rear: bool) -> V {
-        if rear { self.rear_hitch.world_anchor_of(b) } else { self.front_hitch.world_anchor_of(b) }
-    }
-
-    /// Binds or releases the front or rear towing hitch.
-    #[inline]
-    pub fn bind_hitch(&mut self, rear: bool, active: bool) {
-        if rear {
-            self.rear_hitch.active = active;
-        } else {
-            self.front_hitch.active = active;
-        }
-    }
-
-    /// Threshold check for heavy vehicles ramming cleanly through brittle wood/glass/plaster walls.
-    #[inline]
-    pub fn ram_carve_impulse(speed: f32, mass: f32) -> Option<f32> {
-        ram_carve_impulse(speed, mass)
-    }
-
-    /// Whether a wall material is brittle enough for a ramming heavy vehicle to carve cleanly through.
-    #[inline]
-    pub const fn is_ram_carvable_material(mat: u8) -> bool {
-        is_ram_carvable_material(mat)
-    }
-
-    /// Evaluates whether this vehicle's current forward speed and mass exceed the ram-carve threshold.
-    #[inline]
-    pub fn current_ram_carve_impulse(&self, b: &Body) -> Option<f32> {
-        if !self.rides() || b.inv_mass <= 0.0 {
-            return None;
-        }
-        let front = turn(b.rot, FRONTS[self.front as usize]);
-        let fwd_speed = dot(b.vel, front).abs();
-        ram_carve_impulse(fwd_speed, 1.0 / b.inv_mass)
-    }
-
-    /// Deforms the vehicle's physical `Hull` half-extents at a body-local COM-relative point.
-    pub fn crush_hull_local(&mut self, point: V, normal: V, depth: f32) -> f32 {
-        self.hull.as_mut().map_or(0.0, |hull| hull.crush_local(point, normal, depth))
-    }
-
-    /// Deforms the vehicle's physical `Hull` half-extents at a world-space impact point and normal.
-    pub fn crush_hull_world(&mut self, b: &Body, world_point: V, world_normal: V, depth: f32) -> f32 {
-        let local_point = back(b.rot, sub(world_point, b.pos));
-        let local_normal = back(b.rot, world_normal);
-        self.crush_hull_local(local_point, local_normal, depth)
+    fn standing(&self) -> usize {
+        if self.rides() { self.attached_wheel_count() } else { self.feet.len() }
     }
 
     /// Current physical `Hull` half-extents `(hx, hy, hz)` if this living thing has a vehicle hull.
     #[inline]
+    #[cfg(test)]
     pub fn hull_half(&self) -> Option<V> {
         self.hull.as_ref().map(|h| h.half())
     }
@@ -407,28 +289,6 @@ impl Live {
     #[inline]
     pub fn hull_bounds(&self) -> Option<(V, V)> {
         self.hull.as_ref().map(|h| h.bounds())
-    }
-
-    /// Computes default front/rear towing hitch anchors from chassis dimensions and mass.
-    fn configure_hitches(&mut self, b: &Body) {
-        let fwd = FRONTS[self.front as usize];
-        let long_axis = if self.front < 2 { 0 } else { 2 };
-        let lat_axis = if self.front < 2 { 2 } else { 0 };
-        let y = (b.size[1] as f32 * 0.30).clamp(1.0, b.size[1] as f32 - 1.0);
-        let lat_mid = b.size[lat_axis] as f32 * 0.5;
-        let long_sign = fwd[long_axis];
-        let mut front_grid = [0.0f32; 3];
-        let mut rear_grid = [0.0f32; 3];
-        front_grid[1] = y;
-        rear_grid[1] = y;
-        front_grid[lat_axis] = lat_mid;
-        rear_grid[lat_axis] = lat_mid;
-        front_grid[long_axis] = if long_sign > 0.0 { b.size[long_axis] as f32 } else { 0.0 };
-        rear_grid[long_axis] = if long_sign > 0.0 { 0.0 } else { b.size[long_axis] as f32 };
-        let mass = if b.inv_mass > 0.0 { 1.0 / b.inv_mass } else { 10_000.0 };
-        let max_tension = (mass * G * 4.0).max(50_000.0);
-        self.front_hitch = TowingHitch::new(sub(front_grid, b.com), max_tension);
-        self.rear_hitch = TowingHitch::new(sub(rear_grid, b.com), max_tension);
     }
 
     /// Computes a wheel's local voxel bounding box `(min, max)` in chassis grid coordinates.
@@ -451,96 +311,56 @@ impl Live {
         (lo, hi)
     }
 
-    /// Computes a body panel's local voxel bounding box `(min, max)` in chassis grid coordinates.
-    fn panel_local_box(&self, b: &Body, kind: DetachedKind) -> ([usize; 3], [usize; 3]) {
-        let [sx, sy, sz] = b.size;
-        let along_x = self.front < 2;
-        let fwd_pos = self.front % 2 == 0;
-        let long_s = if along_x { sx } else { sz }.max(1);
-        let lat_s = if along_x { sz } else { sx }.max(1);
-        // Right side in local grid along `lat_axis`:
-        // front 0 (+x): right = +z (high lat); front 1 (-x): right = -z (low lat)
-        // front 2 (+z): right = -x (low lat);  front 3 (-z): right = +x (high lat)
-        let right_is_high = self.front == 0 || self.front == 3;
-        let (l0, l1, w0, w1, y0, y1) = match kind {
-            DetachedKind::Hood => {
-                let len = (long_s * 28 / 100).max(2).min(long_s);
-                let (a0, a1) = if fwd_pos { (long_s - len, long_s) } else { (0, len) };
-                (a0, a1, 1.min(lat_s - 1), lat_s.saturating_sub(1).max(1), sy * 30 / 100, (sy * 70 / 100).max(sy * 30 / 100 + 1).min(sy))
-            }
-            DetachedKind::Trunk => {
-                let len = (long_s * 24 / 100).max(2).min(long_s);
-                let (a0, a1) = if fwd_pos { (0, len) } else { (long_s - len, long_s) };
-                (a0, a1, 1.min(lat_s - 1), lat_s.saturating_sub(1).max(1), sy * 30 / 100, (sy * 70 / 100).max(sy * 30 / 100 + 1).min(sy))
-            }
-            DetachedKind::DoorL | DetachedKind::DoorR => {
-                let is_right = matches!(kind, DetachedKind::DoorR);
-                let high_side = is_right == right_is_high;
-                let a0 = long_s * 28 / 100;
-                let a1 = (long_s * 70 / 100).max(a0 + 1).min(long_s);
-                let thick = 2.min(lat_s);
-                let (b0, b1) = if high_side { (lat_s - thick, lat_s) } else { (0, thick) };
-                (a0, a1, b0, b1, sy * 20 / 100, (sy * 85 / 100).max(sy * 20 / 100 + 1).min(sy))
-            }
-            DetachedKind::Wheel(idx) => return self.wheel_local_box(b, idx as usize),
-        };
-        let y0 = y0.min(sy.saturating_sub(1));
-        let y1 = y1.max(y0 + 1).min(sy.max(1));
-        let w1 = w1.max(w0 + 1).min(lat_s);
-        let l1 = l1.max(l0 + 1).min(long_s);
-        if along_x { ([l0, y0, w0], [l1, y1, w1]) } else { ([w0, y0, l0], [w1, y1, l1]) }
-    }
-
-    /// Evaluates a localized world-space impact on a rolling vehicle:
-    /// - Syncs physical `Hull::crush_local` for substantial hits (`impact_speed >= 35` cells/s).
-    /// - Ignores curb chatter and moderate bumps (`impact_speed <= tough * 0.55`) for part detachment.
-    /// - Damages and shears off struck wheels (disabling their `Foot` suspension ray) or body panels
-    ///   (Hood/Trunk/DoorL/DoorR), returning `DetachedPart` specs carrying inherited velocity & spin.
-    #[allow(private_interfaces)]
-    pub fn apply_impact(
+    /// A crash on a rolling vehicle at a point of the world, its outward normal there, how fast it closed and how hard
+    /// (`Bodies::meetings` calls it, by way of `Bodies::apply_vehicle_impact`, #332):
+    /// - from 35 cells a second a strike on the world or a loose body can push in the struck face. Hull pairs
+    ///   retain their box support during car-to-car impacts, where a whole face moving exaggerates a local dent;
+    /// - over `tough * 0.55` the wheels near the point lose health, and one with none left is sheared off: its foot
+    ///   carries nothing and casts no ray, and what is to fly off is answered (`DetachedPart`).
+    fn apply_impact(
         &mut self,
         b: &Body,
-        world_point: V,
-        world_normal: V,
-        impact_speed: f32,
-        push: f32,
+        impact: VehicleImpact,
     ) -> Vec<DetachedPart> {
+        let VehicleImpact { point, outward, speed: impact_speed, push, against_hull, .. } = impact;
         let mut detached = Vec::new();
-        if !self.rides()
+        if self.hull.is_none() || !self.rides()
             || !impact_speed.is_finite()
             || impact_speed <= 0.0
             || !push.is_finite()
-            || push < 0.0
-            || world_point.iter().any(|v| !v.is_finite())
-            || world_normal.iter().any(|v| !v.is_finite())
+            || push <= 0.0
+            || point.iter().any(|v| !v.is_finite())
+            || outward.iter().any(|v| !v.is_finite())
         {
             return detached;
         }
-        let local_com = back(b.rot, sub(world_point, b.pos));
+        let local_com = back(b.rot, sub(point, b.pos));
         let local_grid = add(local_com, b.com);
-        let local_norm = if dot(world_normal, world_normal) > 1e-10 {
-            unit(back(b.rot, world_normal))
+        let local_norm = if dot(outward, outward) > 1e-10 {
+            unit(back(b.rot, outward))
         } else {
             unit(local_com)
         };
 
-        // 1. Physical hull crush sync (matches deform.ts `crushDepthForImpact`).
         let hull_depth = crush_depth_for_impact(impact_speed, push);
-        if hull_depth > 0.0 {
-            self.crush_hull_local(local_com, local_norm, hull_depth);
+        if hull_depth > 0.0 && !against_hull {
+            if let Some(hull) = &mut self.hull {
+                hull.crush_local(local_norm, hull_depth);
+            }
         }
 
-        // 2. Curb chatter and moderate bumps never damage or shear off wheels or panels.
+        // Curb chatter and moderate bumps leave the wheels attached.
         let tough = self.tough.max(40.0);
         let quiet_limit = tough * 0.55;
-        if impact_speed <= quiet_limit {
+        // Two-wheelers keep their sculpted wheels. Only cars with separate wheel meshes shed one.
+        if impact_speed <= quiet_limit || self.upright > 0.0 || self.feet.len() < 2 {
             return detached;
         }
         let excess = (impact_speed - quiet_limit) / (tough * 0.65);
         let mass_mod = 0.85 + 0.15 * (push / (push + 8000.0));
         let damage = (excess * excess * mass_mod).max(0.0);
 
-        let build_part = |kind: DetachedKind, local_box: ([usize; 3], [usize; 3]), eject_up: f32| -> DetachedPart {
+        let build_part = |wheel: u8, local_box: ([usize; 3], [usize; 3]), eject_up: f32| -> DetachedPart {
             let mid_local = [
                 (local_box.0[0] + local_box.1[0]) as f32 * 0.5,
                 (local_box.0[1] + local_box.1[1]) as f32 * 0.5,
@@ -554,10 +374,9 @@ impl Live {
             let vel = add(b.speed_at(r_world), add(scale(out_dir, eject_spd), [0.0, eject_up, 0.0]));
             let tumble_axis = unit(cross(out_dir, [0.0, 1.0, 0.0]));
             let spin = add(b.spin, scale(tumble_axis, (impact_speed * 0.03).clamp(2.0, 8.0)));
-            DetachedPart { kind, local_box, world_pos, rot: b.rot, vel, spin }
+            DetachedPart { wheel, local_box, world_pos, rot: b.rot, vel, spin }
         };
 
-        // 3. Localized wheel shear check.
         let wheel_count = self.feet.len().min(4);
         for i in 0..wheel_count {
             if self.wheel_detached(i) {
@@ -578,45 +397,12 @@ impl Live {
             self.wheel_health[i] = (self.wheel_health[i] - damage * prox).max(0.0);
             if self.wheel_health[i] <= 0.0 {
                 self.detached_wheels |= 1u8 << i;
+                self.on = self.on.saturating_sub(u32::from(self.feet[i].road.is_finite()));
                 self.feet[i].pressed = 0.0;
                 self.feet[i].road = f32::NAN;
                 self.feet[i].rise = 0.0;
                 let local_box = self.wheel_local_box(b, i);
-                detached.push(build_part(DetachedKind::Wheel(i as u8), local_box, 12.0));
-            }
-        }
-
-        // 4. Localized body panel rip-off check (Hood=1, Trunk=2, DoorL=4, DoorR=8).
-        let fwd = FRONTS[self.front as usize];
-        let right_local = [-fwd[2], 0.0, fwd[0]];
-        let long_axis = if self.front < 2 { 0 } else { 2 };
-        let lat_axis = if self.front < 2 { 2 } else { 0 };
-        let center = [b.size[0] as f32 * 0.5, b.size[1] as f32 * 0.5, b.size[2] as f32 * 0.5];
-        let rel = sub(local_grid, center);
-        let along = dot(rel, fwd) / (b.size[long_axis] as f32 * 0.5).max(1.0);
-        let across = dot(rel, right_local) / (b.size[lat_axis] as f32 * 0.5).max(1.0);
-
-        let panel_hit = if along >= 0.35 && along.abs() >= across.abs() * 0.75 {
-            Some((0usize, PANEL_HOOD, DetachedKind::Hood))
-        } else if along <= -0.35 && along.abs() >= across.abs() * 0.75 {
-            Some((1usize, PANEL_TRUNK, DetachedKind::Trunk))
-        } else if across <= -0.35 {
-            Some((2usize, PANEL_DOOR_L, DetachedKind::DoorL))
-        } else if across >= 0.35 {
-            Some((3usize, PANEL_DOOR_R, DetachedKind::DoorR))
-        } else {
-            None
-        };
-
-        if let Some((idx, bit, kind)) = panel_hit {
-            if !self.panel_detached(bit) {
-                self.panel_health[idx] = (self.panel_health[idx] - damage).max(0.0);
-                if self.panel_health[idx] <= 0.0 {
-                    self.detached_panels |= bit;
-                    let local_box = self.panel_local_box(b, kind);
-                    let eject_up = if matches!(kind, DetachedKind::Hood | DetachedKind::Trunk) { 22.0 } else { 10.0 };
-                    detached.push(build_part(kind, local_box, eject_up));
-                }
+                detached.push(build_part(i as u8, local_box, 12.0));
             }
         }
 
@@ -638,7 +424,8 @@ impl Live {
     /// asking what is under a living thing that sleeps (`Bodies::asleep_unsupported`); its motor asks for itself.
     pub(super) fn foot_rays(&self, b: &Body) -> Vec<(V, V, f32)> {
         let down = turn(b.rot, [0.0, -1.0, 0.0]);
-        self.feet.iter().map(|f| (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, f.reach)).collect()
+        self.feet.iter().enumerate().filter(|&(i, _)| !self.wheel_detached(i))
+            .map(|(_, f)| (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, f.reach)).collect()
     }
 
     /// Whether it needs nothing under it: it flies and is in the air, where its motor holds it (a broom left
@@ -813,13 +600,14 @@ impl Live {
             let spread_r = rr - r * r / k.max(1.0);
             let rg = if rolling && spread_a > 4.0 { ((ay - a * y / k) / spread_a).clamp(-HILL, HILL) } else { 0.0 };
             let rc = if rolling && spread_r > 4.0 { ((ry - r * y / k) / spread_r).clamp(-HILL, HILL) } else { 0.0 };
-            (rg * k / self.feet.len().max(1) as f32, rg, rc)
+            (rg * k / self.standing().max(1) as f32, rg, rc)
         };
         // Given before the feet push, so that one told nothing holds it where it stopped.
         b.vel = sub(b.vel, scale(flat, G * self.fall * grade * h));
         let flies = self.lift > 0.0 || self.hover > 0.0;
-        let n = self.feet.len().max(1) as f32;
-        let drivers = self.feet.iter().filter(|f| f.drives).count().max(1) as f32;
+        // Its weight and its drive are shared by the feet it has: a wheel knocked or carved off carries none (#333).
+        let n = self.standing().max(1) as f32;
+        let drivers = self.feet.iter().enumerate().filter(|&(i, f)| f.drives && !(rolling && self.wheel_detached(i))).count().max(1) as f32;
         // What goes on legs reaches down along its frame's down, not its body's: turning to a new floor, the body
         // takes a moment to come round, and its legs must find the floor meanwhile.
         let down = if self.steer == 0.0 && self.upright > 0.0 { [0.0, -1.0, 0.0] } else { turn(b.rot, [0.0, -1.0, 0.0]) };
@@ -911,7 +699,10 @@ impl Live {
         } else {
             0.0
         };
-        let boost_thrust = if self.boost_on { 1.40 } else { 1.0 };
+        // Nitrous boost keeps +40% total thrust and +24% top speed without inflating tyre grip above mu*N:
+        // +22% engine torque through driven wheels + 18% direct rear arcade plasma-jet thrust on the chassis.
+        let boost_thrust = if self.boost_on { 1.22 } else { 1.0 };
+        let boost_jet = if self.boost_on { 0.18 } else { 0.0 };
         let boost_top = if self.boost_on { 1.24 } else { 1.0 };
         // Progressive steering ramp (fast counter-steer, smooth turn-in, crisp self-center) so keyboard taps feel
         // planted instead of twitchy, plus speed-sensitive steering falloff and mild slip-angle counter-steer assist.
@@ -949,12 +740,34 @@ impl Live {
         self.steer_rad = if rolling { steer_rad } else { 0.0 };
         let (sin, cos) = steer_rad.sin_cos();
         self.on = 0;
+        #[derive(Clone, Copy)]
+        struct WheelPatch {
+            at: V,
+            wheel: V,
+            across: V,
+            press: f32,
+            base_most: f32,
+            along: f32,
+            drive: f32,
+            want_long: f32,
+            lat_cap: f32,
+            steers: bool,
+            drives: bool,
+        }
+        const EMPTY_WHEEL: WheelPatch = WheelPatch {
+            at: [0.0; 3], wheel: [1.0, 0.0, 0.0], across: [0.0, 0.0, 1.0],
+            press: 0.0, base_most: 0.0, along: 0.0, drive: 0.0,
+            want_long: 0.0, lat_cap: 0.0, steers: false, drives: false,
+        };
+        let mut wheels = [EMPTY_WHEEL; MAX_FEET];
+        let mut n_wheels = 0usize;
+        let mut total_drive_flat = 0.0f32;
         // Every foot meets the body as it was when the step began, and their pushes are given together after: pushed
         // one after another, each met the body as the one before left it, and whichever went first had the edge (a car
         // whose left feet always pushed first turned right, steadily: 5 m off its line in 335 m).
-        let mut pushes: Vec<(V, V)> = Vec::with_capacity(self.feet.len() * 3);
+        let mut pushes = [([0.0f32; 3], [0.0f32; 3]); MAX_FEET * 2];
+        let mut n_pushes = 0usize;
         let mut held = [0.0; 3];
-        let mut grips: Vec<(V, V, f32)> = Vec::with_capacity(self.feet.len());
         let detached_wheels = self.detached_wheels;
         for (idx, foot) in self.feet.iter_mut().enumerate() {
             if rolling && idx < 8 && (detached_wheels & (1u8 << idx)) != 0 {
@@ -1018,10 +831,14 @@ impl Live {
             // short cart tilted past its feet by a step went over backwards; pushed along a grade, it was thrown.
             if rolling {
                 let f = scale(down, -press * h);
-                pushes.push((r, f));
+                if n_pushes < pushes.len() {
+                    pushes[n_pushes] = (r, f);
+                    n_pushes += 1;
+                }
                 held = add(held, [f[0], 0.0, f[2]]);
-            } else {
-                pushes.push((r, scale(up, press * h)));
+            } else if n_pushes < pushes.len() {
+                pushes[n_pushes] = (r, scale(up, press * h));
+                n_pushes += 1;
             }
             // Grip and drive act most of the way up from where the foot meets the ground to the height of the thing's
             // middle: pushed at the road itself, a car at 12 m/s went onto two wheels in a turn.
@@ -1037,133 +854,199 @@ impl Live {
                 let more = [stride[0] - v[0], 0.0, stride[2] - v[2]];
                 let long = dot(more, more).sqrt();
                 let most = (self.power * mass / n * h).min(self.grip * press * h * 4.0);
-                if long > 1e-4 {
-                    pushes.push((at, scale(more, (long * mass / n).min(most) / long)));
+                if long > 1e-4 && n_pushes < pushes.len() {
+                    pushes[n_pushes] = (at, scale(more, (long * mass / n).min(most) / long));
+                    n_pushes += 1;
                 }
                 continue;
             }
             let (wheel, across) = if foot.steers { (add(scale(flat, cos), scale(right, sin)), sub(scale(right, cos), scale(flat, sin))) } else { (flat, right) };
-            let (base_most, share) = (self.grip * surf * press * h, mass / n);
+            let base_most = self.grip * surf * press * h;
             let along = dot(b.speed_at(at), wheel);
-            // Weight-transfer, surface-aware and archetype drift grip balance: handbrake frees the rear to slide
-            // while keeping the front biting; sports cars get sharper front bite & playful power-oversteer.
-            let lat_grip = if rolling {
-                if !foot.steers {
-                    if handbrake > 0.05 {
-                        base_most * (1.0 - 0.56 * handbrake)
-                    } else if go > 0.5 && self.steer_now.abs() > 0.4 && rolls > 45.0 - 10.0 * sport {
-                        base_most * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * self.steer_now.abs())
-                    } else {
-                        base_most
-                    }
-                } else if along * go < 0.0 {
-                    base_most * (1.08 + 0.06 * sport)
-                } else {
-                    base_most * (1.0 + 0.08 * sport)
-                }
-            } else {
-                base_most
-            };
-            grips.push((at, across, lat_grip));
             if in_burnout && !foot.steers {
                 // Rear wheels spin freely in place while front brakes hold the car during a burnout.
                 foot.spun += (42.0 + 48.0 * self.burnout_charge) * h;
             } else {
                 foot.spun += along * h;
             }
-            let drive_most = if rolling && go > 0.0 && foot.drives && !in_burnout {
-                base_most * (1.0 + 0.55 * launch_surge) * (if self.boost_on { 1.24 } else { 1.0 })
-            } else {
-                base_most
-            };
-            let over_top = if along >= 0.0 { self.top * boost_top } else { self.top * 0.35 };
-            let over_drag = if rolling && along.abs() > over_top {
-                let v = along.abs();
-                let a_over = 0.25 * (v * v - over_top * over_top) / over_top.max(1.0);
-                along.signum() * (a_over * share * h).min((v - over_top) * share)
-            } else {
+            // Continuous drive term on driven wheels: fades smoothly out when opposing existing travel (service braking),
+            // and meets rolling resistance + aerodynamic drag cleanly at `top` (vehicle-dynamics rule 12).
+            let drive = if (flies && self.aloft) || in_burnout || !foot.drives {
                 0.0
-            };
-            let push = if flies && self.aloft {
-                0.0
-            } else if in_burnout {
-                if foot.steers {
-                    if along.abs() < 8.0 { -along * share } else { -along.signum() * self.grip * surf * G * 0.95 * share * h }
-                } else {
-                    0.0
-                }
-            } else if rolling && !foot.steers && handbrake > 0.05 {
-                // Handbrake on the rear axle: service braking takes the stronger of service brake and handbrake;
-                // with gas held it bleeds speed smoothly into a drift without signum buzz at standstill.
-                if along * go < 0.0 {
-                    let svc = go.abs() * (self.power * 2.5).max(self.grip * surf * G) * share * h;
-                    let hb = self.grip * surf * G * 0.65 * share * h * handbrake;
-                    let mag = svc.max(hb);
-                    if along.abs() < 6.0 {
-                        -along.signum() * mag.min(along.abs() * share)
-                    } else {
-                        -along.signum() * mag
-                    }
-                } else if go > 0.0 && foot.drives {
-                    let top = self.top * boost_top;
-                    let gear = 2.0 - (along.abs() / 30.0).min(1.0);
-                    let drive = go * self.power * boost_thrust * 0.45 * gear * (1.0 - along.abs() / top.max(1.0)).clamp(0.0, 1.0) * mass / drivers * h - over_drag;
-                    let hb_mag = self.grip * surf * G * 0.14 * share * h * handbrake;
-                    let p_after = along * share + drive;
-                    if p_after.abs() <= hb_mag {
-                        -along * share
-                    } else {
-                        drive - p_after.signum() * hb_mag
-                    }
-                } else {
-                    let hb_mag = self.grip * surf * G * (if go > 0.0 { 0.16 } else { 0.65 }) * share * h * handbrake;
-                    if along.abs() < 6.0 && go <= 0.0 {
-                        -along * share
-                    } else {
-                        -along.signum() * hb_mag.min(along.abs() * share)
-                    }
-                }
-            } else if go == 0.0 || flies && self.aloft {
-                // Told nothing it rolls to a stop, and stands where it stopped, on a hill too; heavy vehicles carry more
-                // momentum. An exact zero still decides this (#307's analog-throttle cliff): three review rounds of a
-                // blended hold each made a new dead band, chatter or roll-away (#349), so it waits for the longitudinal
-                // model (#307, the tyre-model unit), with the ignored tests below as its bar.
-                let coast = 0.6 - 0.26 * heavy;
-                if flies && self.aloft { 0.0 } else if along.abs() < 6.0 { -along * share } else { -along.signum() * self.power.max(40.0) * coast * share * h }
-            } else if along * go < 0.0 {
-                // Against the way it rolls: a brake, on every foot whichever of them drive, and as hard as the road will
-                // hold whatever the engine (the grip caps it below). A car that drove its rear two braked with those
-                // two alone and took 85 m to stop from 100 km/h.
-                go * (self.power * 2.5).max(self.grip * surf * G) * share * h
-            } else if !foot.drives {
-                let drag = if rolling && surf < 0.72 { along * 0.06 * (1.0 - surf) * share * h } else { 0.0 };
-                -drag - over_drag
             } else {
-                // Backwards it gets to a third of its speed; forward gets boost & launch surge multipliers.
-                let top = if go > 0.0 { self.top * boost_top } else { self.top * 0.35 };
-                // From standing it pulls twice as hard, as in a low gear: enough to get off a heap of rubble it sits on.
-                let gear = 2.0 - (along.abs() / 30.0).min(1.0);
+                let v_opp = if along * go < 0.0 { along.abs() } else { 0.0 };
+                let drive_gate = 1.0 - (v_opp / DRIVE_OPPOSE_BLEND).clamp(0.0, 1.0);
+                let v_fwd = if along * go > 0.0 { along.abs() } else { 0.0 };
+                let top_dir = if go > 0.0 { self.top * boost_top } else { self.top * 0.35 };
+                let gear = 2.0 - (v_fwd / 30.0).min(1.0);
                 let mult = if go > 0.0 { boost_thrust * (1.0 + 0.45 * launch_surge) } else { 1.0 };
-                let drag = if rolling && surf < 0.72 { along * 0.06 * (1.0 - surf) * share * h } else { 0.0 };
-                // Above `top` (after boost, or downhill) the overspeed drag bleeds it back (#307).
-                go * self.power * mult * gear * (1.0 - along.abs() / top.max(1.0)).clamp(0.0, 1.0) * mass / drivers * h - drag - over_drag
+                let hb_drive = if rolling && !foot.steers && handbrake > 0.05 && go > 0.0 { 0.45 } else { 1.0 };
+                let drag_top = ROLL_RESIST * G * self.fall.max(0.05) + AERO_DRAG * top_dir * top_dir;
+                let total_power = self.power * (mult + if go > 0.0 { boost_jet } else { 0.0 });
+                let v_zero = top_dir.max(1.0) / (1.0 - (drag_top / total_power.max(1.0)).min(0.45));
+                go * self.power * mult * hb_drive * gear * (1.0 - v_fwd / v_zero).clamp(0.0, 1.0) * drive_gate * (mass / drivers) * h
             };
-            pushes.push((at, scale(wheel, push.clamp(-drive_most, drive_most))));
+            total_drive_flat += drive * dot(wheel, flat);
+            if n_wheels < MAX_FEET {
+                wheels[n_wheels] = WheelPatch {
+                    at,
+                    wheel,
+                    across,
+                    press,
+                    base_most,
+                    along,
+                    drive,
+                    want_long: 0.0,
+                    lat_cap: base_most,
+                    steers: foot.steers,
+                    drives: foot.drives,
+                };
+                n_wheels += 1;
+            }
         }
-        for (at, push) in pushes {
+        // Apply suspension & leg pushes first, removing horizontal spring push (`held`) for rolling bodies.
+        for &(at, push) in &pushes[..n_pushes] {
             kick(b, at, push);
         }
         b.vel = sub(b.vel, scale(held, b.inv_mass));
-        // Then the feet grip, all of them from the body as their pushes left it, then again from the body as that left
-        // it, a few times, each foot no harder in all than the road holds: read once, before the drive's push, the grip let that turn the
-        // body a little every step, and a car heavier on one side went steadily off its line.
+        // Continuous longitudinal model (drive, rolling resistance, aero/overspeed drag, overrun engine braking,
+        // normal-load standstill/hill-start hold, service brake and handbrake) + stack-allocated `GRIPS` lateral solve.
         let share = mass / n;
-        let mut gripped = vec![0.0f32; grips.len()];
-        for _ in 0..GRIPS {
-            let more: Vec<f32> = grips.iter().zip(&gripped).map(|(&(at, across, most), &was)| (was - dot(b.speed_at(at), across) * share).clamp(-most, most) - was).collect();
-            for ((&(at, across, _), was), more) in grips.iter().zip(gripped.iter_mut()).zip(more) {
-                kick(b, at, scale(across, more));
-                *was += more;
+        if n_wheels > 0 {
+            let on_share = mass / n_wheels as f32;
+            // Arcade nitro rear jet impulse along chassis forward (`flat`): not limited by tyre `mu * N`,
+            // scaled by grounded wheel share so airborne vehicles do not rocket-accelerate off crests.
+            let jet = if rolling && !flies && !in_burnout && boost_jet > 0.0 && go > 0.0 {
+                let v_fwd = rolls.max(0.0);
+                let v_opp = (-rolls).max(0.0);
+                let drive_gate = 1.0 - (v_opp / DRIVE_OPPOSE_BLEND).clamp(0.0, 1.0);
+                let top_dir = self.top * boost_top;
+                let drag_top = ROLL_RESIST * G * self.fall.max(0.05) + AERO_DRAG * top_dir * top_dir;
+                let mult = boost_thrust * (1.0 + 0.45 * launch_surge);
+                let total_power = self.power * (mult + boost_jet);
+                let v_zero = top_dir.max(1.0) / (1.0 - (drag_top / total_power.max(1.0)).min(0.45));
+                go * self.power * boost_jet * (1.0 - v_fwd / v_zero).clamp(0.0, 1.0) * drive_gate * (n_wheels as f32 / n) * mass * h
+            } else {
+                0.0
+            };
+            let dv_drive_flat = (total_drive_flat + jet) * b.inv_mass;
+            let eng_max = ENGINE_BRAKE * (1.0 - 0.38 * heavy);
+            for w in &mut wheels[..n_wheels] {
+                let lat_cap = if rolling {
+                    if !w.steers {
+                        if handbrake > 0.05 {
+                            w.base_most * (1.0 - 0.56 * handbrake)
+                        } else if w.drives && go > 0.5 && self.steer_now.abs() > 0.4 && rolls > 45.0 - 10.0 * sport {
+                            // Power-oversteer cut applies only to driven rear wheels (#307).
+                            w.base_most * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * self.steer_now.abs())
+                        } else {
+                            w.base_most
+                        }
+                    } else if w.along * go < 0.0 {
+                        w.base_most * (1.08 + 0.06 * sport)
+                    } else {
+                        w.base_most * (1.0 + 0.08 * sport)
+                    }
+                } else {
+                    w.base_most
+                };
+                // Warm-tyre burnout launch surge applies to driven wheels only (boost no longer stacks extra tyre grip).
+                let long_cap = if rolling && go > 0.0 && w.drives && !in_burnout {
+                    w.base_most * (1.0 + 0.45 * launch_surge)
+                } else {
+                    w.base_most
+                };
+                let want_long = if flies && self.aloft {
+                    0.0
+                } else if in_burnout {
+                    if w.steers {
+                        let pin = self.grip * surf * G * 0.95 * on_share * h;
+                        (-w.along * on_share).clamp(-pin, pin)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    let v_abs = w.along.abs();
+                    let v_pred = w.along + dv_drive_flat * dot(w.wheel, flat);
+                    let p_pred = v_pred * on_share;
+                    let v_pred_abs = v_pred.abs();
+                    // 1. Rolling resistance (Chalmers c_rr = 0.01) + off-road surface drag.
+                    let j_rr = ROLL_RESIST * w.press * h;
+                    let j_offroad = if rolling && surf < 0.72 { v_abs * 0.06 * (1.0 - surf) * share * h } else { 0.0 };
+                    // 2. Aerodynamic drag + quadratic overspeed bleed above `top` (measured above rolling + aero drag
+                    //    so post-boost overspeed bleed stays smooth and never stacks above the overspeed curve).
+                    let j_aero = AERO_DRAG * v_abs * v_abs * share * h;
+                    let over_top = if w.along >= 0.0 { self.top * boost_top } else { self.top * 0.35 };
+                    let j_over = if rolling && v_abs > over_top {
+                        let a_over = 0.25 * (v_abs * v_abs - over_top * over_top) / over_top.max(1.0);
+                        (a_over * share * h - j_rr - j_aero).max(0.0).min((v_abs - over_top) * share)
+                    } else {
+                        0.0
+                    };
+                    // 3. Closed-throttle engine braking (overrun above throttle-demanded speed, independent of `power`).
+                    //    Scales with throttle closure `(1 - u_same)` so wide-open throttle (`go = 1`) after boost ends
+                    //    adds zero engine braking, and stays fourth-order complementary to standstill hold at `go = 0`.
+                    let u_same = if v_pred * go > 0.0 { go.abs() } else { 0.0 };
+                    let top_dir = if v_pred >= 0.0 { self.top * boost_top } else { self.top * 0.35 };
+                    let v_demand = top_dir * (u_same * (1.0 + DEMAND_THROTTLE) / (u_same + DEMAND_THROTTLE));
+                    let overrun = (v_pred_abs - v_demand).max(0.0);
+                    let h2 = HOLD_SPEED * HOLD_SPEED;
+                    let h4 = h2 * h2;
+                    let o2 = overrun * overrun;
+                    let o4 = o2 * o2;
+                    let closed = (1.0 - u_same).clamp(0.0, 1.0);
+                    let j_eng = eng_max * closed * (o4 / (o4 + h4)) * share * h;
+                    // 4. Standstill / hill-start hold: static parking/auto-hold brake up to the tyre's normal-load
+                    //    friction limit (`w.base_most = mu * Fz * h`), releasing smoothly in the commanded direction
+                    //    while keeping full anti-rollback opposite it.
+                    let u_cmd = if p_pred > 0.0 { go.max(0.0) } else if p_pred < 0.0 { (-go).max(0.0) } else { 0.0 };
+                    let rel_r = u_cmd / HOLD_RELEASE;
+                    let v2 = v_pred_abs * v_pred_abs;
+                    let v4 = v2 * v2;
+                    let j_hold = w.base_most * (h4 / (v4 + h4)) / (1.0 + rel_r * rel_r * rel_r);
+                    // 5. Service brake (all wheels when opposing motion) and rear handbrake (stronger of the two).
+                    let svc = if v_pred * go < 0.0 {
+                        go.abs() * (self.power * 2.5).max(self.grip * surf * G) * share * h
+                    } else {
+                        0.0
+                    };
+                    let hb = if rolling && !w.steers && handbrake > 0.0 {
+                        let drift_t = (go.max(0.0) / 0.25).min(1.0);
+                        let drift_coef = if w.drives { 0.14 } else { 0.16 };
+                        let hb_coef = 0.65 + (drift_coef - 0.65) * drift_t;
+                        self.grip * surf * G * hb_coef * share * h * handbrake
+                    } else {
+                        0.0
+                    };
+                    let j_brake = svc.max(hb);
+                    // All passive resistances and brakes oppose `p_pred` and are clamped so they never reverse it.
+                    let resist = (j_rr + j_offroad + j_aero + j_over + j_eng + j_hold + j_brake).min(p_pred.abs());
+                    let j_resist = if p_pred > 0.0 { -resist } else if p_pred < 0.0 { resist } else { 0.0 };
+                    w.drive + j_resist
+                };
+                w.want_long = want_long.clamp(-long_cap, long_cap);
+                w.lat_cap = lat_cap;
+            }
+            for w in &wheels[..n_wheels] {
+                kick(b, w.at, scale(w.wheel, w.want_long));
+            }
+            if jet > 0.0 {
+                kick(b, [0.0; 3], scale(flat, jet));
+            }
+            // Then the feet grip sideways, all of them from the body as their pushes left it, `GRIPS` PGS rounds.
+            let mut gripped = [0.0f32; MAX_FEET];
+            let mut more = [0.0f32; MAX_FEET];
+            for _ in 0..GRIPS {
+                for i in 0..n_wheels {
+                    let w = &wheels[i];
+                    let was = gripped[i];
+                    more[i] = (was - dot(b.speed_at(w.at), w.across) * share).clamp(-w.lat_cap, w.lat_cap) - was;
+                }
+                for i in 0..n_wheels {
+                    let w = &wheels[i];
+                    kick(b, w.at, scale(w.across, more[i]));
+                    gripped[i] += more[i];
+                }
             }
         }
         // GTA-style handling polish for rolling vehicles: drift initiation, yaw stability, visible weight transfer
@@ -1194,7 +1077,7 @@ impl Live {
                 }
                 // Expressive, flip-safe weight transfer: rear squats on launch/burnout/boost, nose dives on brakes,
                 // chassis rolls in corners (heavy buses/trucks stay planted with reduced body roll).
-                if self.on as usize >= self.feet.len() {
+                if self.on as usize >= n as usize {
                     let local_right = cross(FRONTS[self.front as usize], [0.0, 1.0, 0.0]);
                     let body_right = turn(b.rot, local_right);
                     let cur_pitch = front[1] - grade;
@@ -1287,10 +1170,21 @@ impl Live {
                 let axis = cross(body_up, want_up);
                 let sin_t = dot(axis, axis).sqrt();
                 let cos_t = dot(body_up, want_up);
-                let tilt_err = if sin_t > 1e-5 {
-                    scale(axis, sin_t.atan2(cos_t) / sin_t)
+                let tilt_angle = if sin_t > 1e-5 {
+                    sin_t.atan2(cos_t)
                 } else if cos_t < 0.0 {
-                    scale(flat, std::f32::consts::PI)
+                    std::f32::consts::PI
+                } else {
+                    0.0
+                };
+                // Near rest, damp small riser-straddling tilt oscillations (< 0.06 rad, one voxel step across a narrow
+                // two-wheeler) to zero spin instead of limit-cycling against quantized road steps.
+                let dead = 0.06 * (1.0 - (rolls.abs() / 4.0).clamp(0.0, 1.0));
+                let eff_angle = (tilt_angle - dead).max(0.0);
+                let tilt_err = if sin_t > 1e-5 {
+                    scale(axis, eff_angle / sin_t)
+                } else if cos_t < 0.0 {
+                    scale(flat, eff_angle)
                 } else {
                     [0.0; 3]
                 };
@@ -1447,6 +1341,10 @@ pub struct Struck {
 }
 /// The slowest two things may meet and be told of (cells a second), and how many meetings a call tells of.
 pub const STRUCK_FROM: f32 = 8.0;
+const CRUSH_FROM: f32 = 35.0;
+/// Normal upright road landings and driveable ramp entries (world surface pushing upward onto the car's underside)
+/// only crush below this speed if it is a genuinely violent slam (e.g. a multi-storey drop).
+const BELLY_CRUSH_FROM: f32 = 120.0;
 pub const STRUCK_MOST: usize = 8;
 
 impl Body {
@@ -1469,13 +1367,29 @@ impl Body {
 /// given its motor, and whenever its points are made again from its cells (a cut, a char: `carve::after_crop`, #332).
 pub(crate) fn off_the_wheels(b: &mut Body) {
     let Some(live) = b.live.as_ref() else { return };
-    // (Not under a wheel that is gone, #332: its foot casts no ray, and its floor meets the road by its points.)
-    let feet: Vec<(V, f32)> = live.feet.iter().enumerate().filter(|&(i, _)| !live.wheel_detached(i)).map(|(_, f)| (f.at, f.reach)).collect();
+    // A carve already took out the old wheel's cells, so leave the floor samples round that cut. A wheel lost in a
+    // crash still has its original cells in the source grid. Those samples must stay out when the points rebuild.
+    let feet: Vec<(V, f32)> = live.feet.iter().enumerate().filter(|&(i, _)| i >= 8 || live.carved_wheels & (1 << i) == 0)
+        .map(|(_, f)| (f.at, f.reach)).collect();
     let com = b.com;
     b.points.retain(|p| {
         let q = add(*p, com);
         !feet.iter().any(|(at, reach)| q[1] < at[1] && (q[0] - at[0]).abs() <= *reach && (q[2] - at[2]).abs() <= *reach)
     });
+}
+
+/// A vehicle meets the world by its points and another vehicle by its hull (hull.rs): when a crash pushes its hull in
+/// (`Hull::crush_local`), its points are brought inside it too, onto the face that moved, so a crushed nose meets a
+/// wall where its hull does and not where its cells were (#332). Points are counted from its middle of mass, as the hull is.
+pub(crate) fn fit_points_to_hull(b: &mut Body) {
+    let Some((lo, hi)) = b.live.as_ref().and_then(|l| l.hull.as_ref()).map(|h| h.bounds()) else { return };
+    for p in &mut b.points {
+        for a in 0..3 {
+            p[a] = p[a].clamp(lo[a], hi[a]);
+        }
+    }
+    b.turned.clear();
+    b.turned.extend(b.points.iter().map(|&p| turn(b.rot, p)));
 }
 
 impl Bodies {
@@ -1589,46 +1503,215 @@ impl Bodies {
         off_the_wheels(b);
         b.rouse();
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
-        if b.live.as_ref().unwrap().rides() {
-            let mut live = b.live.take().unwrap();
-            live.hull = hull;
-            live.configure_hitches(b);
-            b.live = Some(live);
-        } else {
-            b.live.as_mut().unwrap().hull = hull;
-        }
+        b.live.as_mut().unwrap().hull = hull;
         true
     }
 
-    /// Evaluates a localized impact on vehicle `id`, syncing physical hull crush and detaching
-    /// sheared wheels or panels. Returns `DetachedPart` specs for the caller/solver to spawn.
-    #[allow(private_interfaces)]
-    pub fn apply_vehicle_impact(
-        &mut self,
-        id: u32,
-        world_point: V,
-        world_normal: V,
-        impact_speed: f32,
-        push: f32,
-    ) -> Vec<DetachedPart> {
-        let Some(idx) = self.list.iter().position(|b| b.id == id && b.live.is_some()) else {
+    /// A crash on vehicle `id` (`Live::apply_impact`): its hull pushed in where it was struck, and its points with it
+    /// (`fit_points_to_hull`), so it meets the world and other vehicles by the outline it is drawn with. Answers the
+    /// wheels it lost, for `spawn_detached_part`.
+    fn apply_vehicle_impact(&mut self, impact: VehicleImpact) -> Vec<DetachedPart> {
+        let b = &mut self.list[impact.body];
+        let Some(mut live) = b.live.take() else {
             return Vec::new();
         };
-        let Some(mut live) = self.list[idx].live.take() else {
-            return Vec::new();
-        };
-        let detached = live.apply_impact(&self.list[idx], world_point, world_normal, impact_speed, push);
-        if !detached.is_empty() {
-            self.list[idx].rouse();
+        let before = live.hull_bounds();
+        let detached = live.apply_impact(b, impact);
+        let dented = live.hull_bounds() != before;
+        b.live = Some(live);
+        if dented {
+            fit_points_to_hull(b);
         }
-        self.list[idx].live = Some(live);
+        if !detached.is_empty() {
+            b.rouse();
+        }
         detached
+    }
+
+    /// Distance along `dir` from origin-relative point `start` (up to `dist`) to the first solid world cell,
+    /// refined with bisection so thin 1-cell walls are caught accurately.
+    fn first_solid_along(ground: &mut Ground, o: Origin, start: V, dir: V, dist: f32) -> Option<f32> {
+        let steps = (dist * 4.0).ceil().max(1.0) as i32;
+        let mut prev = 0.0f32;
+        for k in 0..=steps {
+            let s = (k as f32 * 0.25).min(dist);
+            let cell = o.cell(add(start, scale(dir, s)));
+            if ground.solid(cell[0], cell[1], cell[2]) {
+                if k == 0 {
+                    return Some(0.0);
+                }
+                let (mut lo, mut hi) = (prev, s);
+                for _ in 0..5 {
+                    let mid = 0.5 * (lo + hi);
+                    let mc = o.cell(add(start, scale(dir, mid)));
+                    if ground.solid(mc[0], mc[1], mc[2]) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                return Some(hi);
+            }
+            prev = s;
+        }
+        None
+    }
+
+    /// Makes a vehicle whole again (#333, the page's Repair, KeyF): its hull and its points as its cells make them, its
+    /// chassis' wear gone, and every wheel back that a crash took. A wheel carved off stays off: its cells are gone.
+    /// If restoring a crushed face would penetrate a solid wall, backs the chassis out along that face normal (or lifts
+    /// slightly if pinned between two walls) so a thin wall is never impaled. Answers whether it was a vehicle.
+    pub fn repair(&mut self, id: u32) -> bool {
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else {
+            return false;
+        };
+        let old_bounds = self.list[at].live.as_ref().and_then(|l| l.hull_bounds());
+        let new_bounds = {
+            let b = &mut self.list[at];
+            let live = b.live.as_mut().unwrap();
+            live.detached_wheels = live.carved_wheels;
+            live.wheel_health = [1.0; 4];
+            if let Some(hull) = &mut live.hull {
+                hull.clear_crush();
+            }
+            b.wear = 0.0;
+            // Its points are made again from its cells, and those under the wheels it has taken away (`off_the_wheels`).
+            super::carve::reweigh(b);
+            b.live.as_ref().and_then(|l| l.hull_bounds())
+        };
+        if let (Some((old_lo, old_hi)), Some((new_lo, new_hi))) = (old_bounds, new_bounds) {
+            let origin = self.origin;
+            let mut moved = false;
+            for a in 0..3 {
+                let mut axis_v = [0.0f32; 3];
+                axis_v[a] = 1.0;
+                let b1 = (a + 1) % 3;
+                let b2 = (a + 2) % 3;
+                for (s, old_face, delta) in [
+                    (1.0f32, old_hi[a], new_hi[a] - old_hi[a]),
+                    (-1.0f32, old_lo[a], old_lo[a] - new_lo[a]),
+                ] {
+                    if delta <= 1e-3 {
+                        continue;
+                    }
+                    let (pos, rot) = (self.list[at].pos, self.list[at].rot);
+                    let out_w = scale(turn(rot, axis_v), s);
+                    let back_w = scale(out_w, -1.0);
+                    let mut span1 = [f32::MAX, f32::MIN];
+                    let mut span2 = [f32::MAX, f32::MIN];
+                    let mut probes: Vec<(V, f32)> = Vec::new();
+                    for &p in &self.list[at].points {
+                        let d_p = s * (p[a] - old_face);
+                        if d_p > 1e-3 {
+                            let mut p_old = p;
+                            p_old[a] = old_face;
+                            probes.push((p_old, d_p));
+                            span1[0] = span1[0].min(p[b1]);
+                            span1[1] = span1[1].max(p[b1]);
+                            span2[0] = span2[0].min(p[b2]);
+                            span2[1] = span2[1].max(p[b2]);
+                        }
+                    }
+                    // Also sample a 3x3 grid over the restored face's point span so thin posts between corners are caught.
+                    if span1[0] <= span1[1] && span2[0] <= span2[1] {
+                        for i1 in 0..3 {
+                            let f1 = i1 as f32 * 0.5;
+                            let v1 = span1[0] + (span1[1] - span1[0]) * f1;
+                            for i2 in 0..3 {
+                                let f2 = i2 as f32 * 0.5;
+                                let v2 = span2[0] + (span2[1] - span2[0]) * f2;
+                                let mut p_old = [0.0f32; 3];
+                                p_old[a] = old_face;
+                                p_old[b1] = v1;
+                                p_old[b2] = v2;
+                                probes.push((p_old, delta));
+                            }
+                        }
+                    }
+                    let mut need = 0.0f32;
+                    for (p_old, d_p) in probes {
+                        let w_old = add(pos, turn(rot, p_old));
+                        if let Some(t_hit) = Self::first_solid_along(&mut self.ground, origin, w_old, out_w, d_p) {
+                            // Ignore a bottom bumper point merely resting in <= 0.15-cell flat road contact slop.
+                            if t_hit == 0.0 && a != 1 && out_w[1].abs() < 0.5 {
+                                let c = origin.cell(w_old);
+                                if !self.ground.solid(c[0], c[1] + 1, c[2]) && w_old[1] > (c[1] + 1) as f32 - 0.15 {
+                                    continue;
+                                }
+                            }
+                            need = need.max((d_p - t_hit + 0.05).min(delta + 0.1));
+                        }
+                    }
+                    if need <= 0.0 {
+                        continue;
+                    }
+                    // Verify backing out does not embed the opposite side into another solid wall.
+                    let mut avail = need;
+                    let trailing: Vec<V> = self.list[at].points.iter().copied()
+                        .filter(|p| s * (p[a] - old_face) <= 1e-3)
+                        .collect();
+                    for p in trailing {
+                        let w = add(pos, turn(rot, p));
+                        let c = origin.cell(w);
+                        if self.ground.solid(c[0], c[1], c[2]) {
+                            continue;
+                        }
+                        if let Some(d_back) = Self::first_solid_along(&mut self.ground, origin, w, back_w, avail + 0.05) {
+                            avail = avail.min((d_back - 0.05).max(0.0));
+                        }
+                    }
+                    if avail > 1e-4 {
+                        if !moved {
+                            self.lets_go(at);
+                            moved = true;
+                        }
+                        self.list[at].pos = add(self.list[at].pos, scale(back_w, avail));
+                    }
+                    // Fallback when pinned between two walls: lift slightly if clear overhead.
+                    if avail + 0.1 < need && a != 1 {
+                        let up_want = (need - avail).clamp(0.5, 2.0);
+                        let mut up_avail = up_want;
+                        let pos_now = self.list[at].pos;
+                        let pts: Vec<V> = self.list[at].points.clone();
+                        for p in pts {
+                            let w = add(pos_now, turn(rot, p));
+                            let c = origin.cell(w);
+                            if self.ground.solid(c[0], c[1], c[2]) {
+                                continue;
+                            }
+                            if let Some(d_up) = Self::first_solid_along(&mut self.ground, origin, w, [0.0, 1.0, 0.0], up_avail + 0.05) {
+                                up_avail = up_avail.min((d_up - 0.05).max(0.0));
+                            }
+                        }
+                        if up_avail > 0.1 {
+                            if !moved {
+                                self.lets_go(at);
+                                moved = true;
+                            }
+                            self.list[at].pos[1] += up_avail;
+                        }
+                    }
+                }
+            }
+            if moved {
+                self.broadphase_stale = true;
+                if let Some(live) = &mut self.list[at].live {
+                    for foot in &mut live.feet {
+                        (foot.road, foot.rise) = (f32::NAN, 0.0);
+                    }
+                }
+            }
+        }
+        self.list[at].rouse();
+        true
     }
 
     /// Spawns an independent tumbling voxel `Body` for a `DetachedPart` sheared from `vehicle_id`,
     /// inheriting the part's world pose, linear velocity, and angular spin.
-    #[allow(private_interfaces)]
-    pub fn spawn_detached_part(&mut self, vehicle_id: u32, part: &DetachedPart) -> Option<u32> {
+    fn spawn_detached_part(&mut self, vehicle_id: u32, part: &DetachedPart) -> Option<u32> {
+        if self.list.len() >= self.body_limit() {
+            return None;
+        }
         let src = self.list.iter().find(|b| b.id == vehicle_id)?;
         let (lo, hi) = part.local_box;
         let size = [
@@ -1668,6 +1751,8 @@ impl Bodies {
         body.vel = part.vel;
         body.spin = part.spin;
         body.lump = true;
+        // A piece of the visual wheel can tumble and collide, then disappears instead of adding cells to the road.
+        body.passing = true;
         body.limit_points(LUMP_POINTS);
         let id = body.id;
         self.born(&body);
@@ -1898,6 +1983,8 @@ impl Bodies {
     pub(super) fn meetings(&mut self) -> usize {
         let from = self.struck.len();
         let mut found: Vec<(Struck, usize)> = Vec::new();
+        // Damage follows the solver even when a particularly busy step drops some of its cosmetic STRUCK events.
+        let mut crashes: Vec<VehicleImpact> = Vec::new();
         let mut t = 0;
         while t < self.touches.len() {
             let (a, b) = (self.touches[t].a, self.touches[t].b);
@@ -1910,6 +1997,7 @@ impl Bodies {
                 push += self.touches[end].pushed;
                 end += 1;
             }
+            let start = t;
             t = end;
             let touch = &self.touches[hardest];
             if -touch.closing < STRUCK_FROM {
@@ -1923,6 +2011,76 @@ impl Bodies {
                 | if fig_a { 8 } else { 0 }
                 | if fig_b { 16 } else { 0 };
             found.push((Struck { a: body.id, b: if b == NONE { 0 } else { self.list[b].id }, at: add(body.pos, touch.ra), speed: -touch.closing, push, kinds: [0, 0], flags }, hardest));
+            if push <= 0.0 || -touch.closing < CRUSH_FROM || flags & 24 != 0 {
+                continue;
+            }
+            for (idx, other) in [(a, b), (b, a)] {
+                if idx == NONE || self.list[idx].live.as_ref().is_none_or(|live| live.hull.is_none() || live.ghost)
+                    || (other != NONE && self.list[other].ghostly())
+                {
+                    continue;
+                }
+                let rot = self.list[idx].rot;
+                let Some(hit) = self.touches[start..end].iter()
+                    .filter(|t| {
+                        if t.pushed <= 0.0 || -t.closing < CRUSH_FROM {
+                            return false;
+                        }
+                        // Normal upright road landings and driveable ramp entries (world surface pushing upward onto
+                        // the vehicle's underside) must not crush the bottom hull face or clip the nose on a ramp.
+                        if other == NONE {
+                            let inward = if idx == a { t.n } else { scale(t.n, -1.0) };
+                            if inward[1] > 0.7 {
+                                let local_out = back(rot, scale(inward, -1.0));
+                                if local_out[1] < -0.7 && -t.closing < BELLY_CRUSH_FROM {
+                                    return false;
+                                }
+                            }
+                        }
+                        true
+                    })
+                    .max_by(|x, y| y.closing.total_cmp(&x.closing).then(x.pushed.total_cmp(&y.pushed)))
+                else { continue };
+                let (r, outward) = if idx == a { (hit.ra, scale(hit.n, -1.0)) } else { (hit.rb, hit.n) };
+                let inward = scale(outward, -1.0);
+                // Measure the vehicle's actual velocity change at the struck corner from touches aligned with this face.
+                // Against static walls (infinite mass) this matches closing speed; against tiny loose debris it scales
+                // by actual momentum transfer so leaves/wood/glass lumps cannot crush the hull or shear off a wheel.
+                let mut face_push = 0.0f32;
+                let mut j_sum = [0.0f32; 3];
+                let mut l_sum = [0.0f32; 3];
+                for t in &self.touches[start..end] {
+                    if t.pushed <= 0.0 {
+                        continue;
+                    }
+                    let dir = if idx == a { t.n } else { scale(t.n, -1.0) };
+                    if dot(dir, inward) <= 0.2 {
+                        continue;
+                    }
+                    let rt = if idx == a { t.ra } else { t.rb };
+                    let j = scale(dir, t.pushed);
+                    j_sum = add(j_sum, j);
+                    l_sum = add(l_sum, cross(rt, j));
+                    face_push += t.pushed;
+                }
+                let body = &self.list[idx];
+                let dv_com = scale(j_sum, body.inv_mass);
+                let dw = body.turn_resist(l_sum);
+                let dv_n = dot(add(dv_com, cross(dw, r)), inward).max(0.0);
+                let speed = if other != NONE { (-hit.closing).min(dv_n) } else { -hit.closing };
+                if speed < CRUSH_FROM || face_push <= 0.0 {
+                    continue;
+                }
+                let against_hull = other != NONE && self.list[other].live.as_ref().is_some_and(|l| l.hull.is_some());
+                let crash = VehicleImpact { body: idx, point: add(body.pos, r), outward, speed, push: face_push, against_hull };
+                if let Some(previous) = crashes.iter_mut().find(|c| c.body == idx) {
+                    if face_push > previous.push {
+                        *previous = crash;
+                    }
+                } else {
+                    crashes.push(crash);
+                }
+            }
         }
         // Only the hardest few of a call are told, so only those of this step that could be among them are finished:
         // what the world is made of is not cheap to ask.
@@ -1939,6 +2097,12 @@ impl Bodies {
             };
             s.kinds = [self.list[a].kind_at(ra), theirs];
             self.struck.push(s);
+        }
+        for crash in crashes {
+            let id = self.list[crash.body].id;
+            for part in self.apply_vehicle_impact(crash) {
+                self.spawn_detached_part(id, &part);
+            }
         }
         from
     }
@@ -1975,10 +2139,10 @@ impl Bodies {
             if live.rides() {
                 if live.boost_on { flags |= 2; }
                 if live.launch_timer > 0.0 { flags |= 4; }
+                if live.detached_wheels & !live.carved_wheels != 0 || live.hull.as_ref().is_some_and(|h| h.is_crushed()) { flags |= 8; }
                 flags |= ((live.boost_fuel.clamp(0.0, 1.0) * 255.0).round() as u32) << 8;
                 flags |= ((live.burnout_charge.clamp(0.0, 1.0) * 255.0).round() as u32) << 16;
                 flags |= ((live.detached_wheels & 0x0f) as u32) << 24;
-                flags |= ((live.detached_panels & 0x0f) as u32) << 28;
             }
             words.extend([b.id, dot(b.vel, front).to_bits(), live.on, touches, told[0].to_bits(), told[1].to_bits(), told[2].to_bits(), flags, q[0].to_bits(), q[1].to_bits(), q[2].to_bits(), q[3].to_bits()]);
         }
@@ -3313,6 +3477,65 @@ pub mod tests {
     }
 
     #[test]
+    fn wall_crash_compresses_the_struck_face() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let (before_lo, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+        let wall_x = low[0] + 47;
+        let wall: Vec<Run> = (2400..2425).flat_map(|y| (low[2] - 5..low[2] + 25).map(move |z| Run {
+            x0: wall_x, x1: wall_x + 5, y, z, kind: kind(STEEL, OWN),
+        })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        assert!(bodies.kick(id, [105.0, 0.0, 0.0]));
+        for _ in 0..20 {
+            bodies.advance(STEP);
+        }
+        let body = the(&bodies, id);
+        let (lo, hi) = body.live.as_ref().unwrap().hull_bounds().unwrap();
+        assert!(before_hi[0] - hi[0] > 1.0, "wall crushes the nose by over one cell: {before_hi:?} -> {hi:?}");
+        assert!((0..3).all(|a| (lo[a] - before_lo[a]).abs() < 1e-4), "opposite faces stay where they were: {before_lo:?} -> {lo:?}");
+        assert!((1..3).all(|a| (hi[a] - before_hi[a]).abs() < 1e-4), "other faces stay where they were: {before_hi:?} -> {hi:?}");
+        let furthest = body.points.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+        assert!((furthest - hi[0]).abs() < 1e-4, "world contact follows the dented nose: {furthest} vs {}", hi[0]);
+    }
+
+    #[test]
+    fn corner_wall_crash_removes_one_supporting_wheel() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let wall: Vec<Run> = (2400..2420).flat_map(|y| (low[2] + 20..low[2] + 23).map(move |z| Run {
+            x0: low[0] + 29, x1: low[0] + 39, y, z, kind: kind(STEEL, OWN),
+        })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        assert!(bodies.kick(id, [0.0, 0.0, 165.0]));
+        for _ in 0..12 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+        }
+        let body = the(&bodies, id);
+        let live = body.live.as_ref().unwrap();
+        assert_eq!(live.detached_wheels, 1 << 3, "a wall hit beside the front-right hub shears off its wheel");
+        assert_eq!(live.attached_wheel_count(), 3);
+        assert_eq!(live.foot_rays(body).len(), 3);
+        assert!(live.on <= 3 && live.feet[3].road.is_nan() && live.feet[3].pressed == 0.0);
+        assert!(bodies.list.iter().any(|b| b.id != id && b.passing && b.live.is_none()), "the wheel tumbles as debris");
+        assert!(bodies.repair(id), "the surviving chassis can be repaired");
+        let body = the(&bodies, id);
+        let live = body.live.as_ref().unwrap();
+        assert_eq!(live.detached_wheels, 0, "repair restores the crash-detached wheel");
+        assert_eq!(live.wheel_health, [1.0; 4]);
+        assert_eq!(live.foot_rays(body).len(), 4);
+        let (_, hi) = live.hull_bounds().unwrap();
+        assert!((hi[2] + body.com[2] - CAR[2] as f32).abs() < 1e-4, "repair restores the crushed side");
+        let outermost = body.points.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+        assert!((outermost - hi[2]).abs() < 1e-4, "the repaired side meets the world by its original outline");
+    }
+
+    #[test]
     fn severe_corner_impact_detaches_front_right_wheel() {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
@@ -3335,8 +3558,9 @@ pub mod tests {
             let r_world = turn(b.rot, sub(foot_at, b.com));
             (add(b.pos, r_world), turn(b.rot, [0.6, 0.0, 0.8]), add(b.pos, r_world), b.speed_at(r_world))
         };
-        let parts = bodies.apply_vehicle_impact(id, hit_world, norm_world, 165.0, 32_000.0);
-        let wheel_part = parts.iter().find(|p| p.kind == DetachedKind::Wheel(3)).expect("front-right wheel (index 3) must detach");
+        let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+        let parts = bodies.apply_vehicle_impact(VehicleImpact { body: idx, point: hit_world, outward: norm_world, speed: 165.0, push: 32_000.0, against_hull: false });
+        let wheel_part = parts.iter().find(|p| p.wheel == 3).expect("front-right wheel (index 3) must detach");
         {
             let b = the(&bodies, id);
             let live = b.live.as_ref().unwrap();
@@ -3377,65 +3601,7 @@ pub mod tests {
     }
 
     #[test]
-    fn catastrophic_front_crash_detaches_hood_and_crushes_hull() {
-        let mut bodies = Bodies::new();
-        let low = level(&mut bodies);
-        let id = car(&mut bodies, low);
-        run(&mut bodies, 1.0, id, [0.0; 3]);
-
-        let (orig_lo, orig_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().expect("car has hull");
-        let orig_half = the(&bodies, id).live.as_ref().unwrap().hull_half().expect("car has hull");
-
-        // Dead-center catastrophic front bumper impact: rips off hood and shortens front hull extent.
-        let (hit_world, norm_world) = {
-            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
-            b.asleep = false;
-            b.vel = [180.0, 0.0, 0.0];
-            let local_front = sub([41.0, 5.0, 9.0], b.com);
-            (add(b.pos, turn(b.rot, local_front)), turn(b.rot, [1.0, 0.0, 0.0]))
-        };
-        let parts = bodies.apply_vehicle_impact(id, hit_world, norm_world, 180.0, 40_000.0);
-        assert!(parts.iter().any(|p| p.kind == DetachedKind::Hood), "catastrophic front crash detaches hood: {parts:?}");
-
-        let b = the(&bodies, id);
-        let live = b.live.as_ref().unwrap();
-        assert!(live.panel_detached(PANEL_HOOD) && (live.detached_panels & PANEL_HOOD) != 0);
-        assert_eq!(live.panel_health[0], 0.0);
-        assert_eq!(live.detached_wheels, 0, "dead-center front hit leaves corner wheels attached");
-
-        let (new_lo, new_hi) = live.hull_bounds().unwrap();
-        let new_half = live.hull_half().unwrap();
-        let expected_depth = crush_depth_for_impact(180.0, 40_000.0);
-        assert!(expected_depth > 2.0, "expected substantial crush depth: {expected_depth}");
-        assert!((orig_hi[0] - new_hi[0] - expected_depth).abs() < 1e-3, "front +x hull face shortened by {expected_depth:.2}: was {:.2}, now {:.2}", orig_hi[0], new_hi[0]);
-        assert!((new_lo[0] - orig_lo[0]).abs() < 1e-3, "rear -x hull face stays intact: was {:.2}, now {:.2}", orig_lo[0], new_lo[0]);
-        assert!(new_half[0] < orig_half[0] - 1.0, "hull half-extent shortened: {:.2} -> {:.2}", orig_half[0], new_half[0]);
-
-        // Repeated extreme hits respect the 55% cabin survival floor and never invert the hull.
-        for _ in 0..25 {
-            bodies.apply_vehicle_impact(id, hit_world, norm_world, 220.0, 60_000.0);
-        }
-        let clamped_half = the(&bodies, id).live.as_ref().unwrap().hull_half().unwrap();
-        assert!(clamped_half[0] >= orig_half[0] * 0.55 - 1e-3, "cabin survival floor preserved: {:.2} vs {:.2}", clamped_half[0], orig_half[0] * 0.55);
-
-        // Verify Trunk, DoorL, and DoorR detach cleanly on severe rear/left/right impacts.
-        for (local_pt, norm, expected_bit, expected_kind) in [
-            ([1.0, 5.0, 9.0], [-1.0, 0.0, 0.0], PANEL_TRUNK, DetachedKind::Trunk),
-            ([21.0, 5.0, 1.0], [0.0, 0.0, -1.0], PANEL_DOOR_L, DetachedKind::DoorL),
-            ([21.0, 5.0, 17.0], [0.0, 0.0, 1.0], PANEL_DOOR_R, DetachedKind::DoorR),
-        ] {
-            let b = the(&bodies, id);
-            let wp = add(b.pos, turn(b.rot, sub(local_pt, b.com)));
-            let wn = turn(b.rot, norm);
-            let detached = bodies.apply_vehicle_impact(id, wp, wn, 180.0, 35_000.0);
-            assert!(detached.iter().any(|p| p.kind == expected_kind), "expected {expected_kind:?} to detach");
-            assert!(the(&bodies, id).live.as_ref().unwrap().panel_detached(expected_bit));
-        }
-        assert_eq!(the(&bodies, id).live.as_ref().unwrap().detached_panels, PANEL_HOOD | PANEL_TRUNK | PANEL_DOOR_L | PANEL_DOOR_R);
-    }
-
-    #[test]
-    fn moderate_curb_bump_leaves_wheels_and_panels_intact() {
+    fn moderate_curb_bump_leaves_wheels_intact() {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = car(&mut bodies, low);
@@ -3448,83 +3614,245 @@ pub mod tests {
                 let b = the(&bodies, id);
                 let wp = add(b.pos, turn(b.rot, sub(local_pt, b.com)));
                 let wn = turn(b.rot, [1.0, 0.0, 0.0]);
-                let parts = bodies.apply_vehicle_impact(id, wp, wn, speed, 6_000.0);
+                let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
+                let parts = bodies.apply_vehicle_impact(VehicleImpact { body: idx, point: wp, outward: wn, speed, push: 6_000.0, against_hull: false });
                 assert!(parts.is_empty(), "moderate bump at speed {speed} must not detach anything: {parts:?}");
             }
         }
         let live = the(&bodies, id).live.as_ref().unwrap();
         assert_eq!(live.detached_wheels, 0);
-        assert_eq!(live.detached_panels, 0);
         assert_eq!(live.wheel_health, [1.0; 4]);
-        assert_eq!(live.panel_health, [1.0; 4]);
         assert_eq!(live.attached_wheel_count(), 4);
         // Curb bumps below 35 cells/s also leave physical hull untouched (55 cells/s only causes minor crease).
         assert!(live.hull_half().unwrap()[0] > orig_half[0] * 0.85);
     }
 
     #[test]
-    fn towing_hitch_world_anchor_transforms_with_chassis_pose() {
+    fn tiny_loose_debris_does_not_crush_car_or_detach_wheel() {
+        for (name, stuff) in [
+            ("leaves", crate::kinds::LEAVES),
+            ("wood", WOOD),
+            ("glass", crate::kinds::GLASS),
+        ] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let (before_lo, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+            let pos = spot(&bodies, id);
+            // Place a tiny 4-cell (2x2x1) loose debris lump directly ahead of the front-right corner.
+            let lump_low = [
+                (pos[0] + before_hi[0]).ceil() as i32 + 2,
+                2402,
+                (pos[2] + before_hi[2]).floor() as i32 - 2,
+            ];
+            let lump_id = bodies.next;
+            bodies.next += 1;
+            let mut lump = Body::new(lump_id, vec![kind(stuff, OWN); 4], [2, 2, 1], lump_low).seat(bodies.origin);
+            lump.lump = true;
+            bodies.list.push(lump);
+            let lump_x0 = spot(&bodies, lump_id)[0];
+
+            assert!(bodies.kick(id, [200.0, 0.0, 0.0]));
+            for _ in 0..20 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+            }
+            let lump_moved = bodies.list.iter().find(|b| b.id == lump_id).map_or(true, |b| {
+                let x = bodies.origin.told(b.pos)[0];
+                x > lump_x0 + 5.0 || b.vel[0] > 50.0
+            });
+            assert!(lump_moved, "{name} lump must be struck by the car");
+            let body = the(&bodies, id);
+            let live = body.live.as_ref().unwrap();
+            let (lo, hi) = live.hull_bounds().unwrap();
+            let nose_crush = before_hi[0] - hi[0];
+            assert!(
+                nose_crush.abs() < 1e-6 && !live.hull.as_ref().unwrap().is_crushed(),
+                "{name} lump must cause 0.0 nose crush: nose_crush={nose_crush:.4}, before=({before_lo:?},{before_hi:?}), after=({lo:?},{hi:?})"
+            );
+            assert_eq!(live.detached_wheels, 0, "{name} lump must not shear any wheel: detached={:#06b}", live.detached_wheels);
+            assert_eq!(live.wheel_health[3], 1.0, "{name} lump must leave FR wheel health at 1.0, got {}", live.wheel_health[3]);
+        }
+
+        // Guardrail: a heavy loose steel container (~15 t) struck at 160 cells/s still crushes the nose.
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = car(&mut bodies, low);
-
-        // Verify default front & rear hitches are configured at bumpers with sensible max_tension.
-        {
-            let b = the(&bodies, id);
-            let live = b.live.as_ref().unwrap();
-            assert!(!live.front_hitch.active && !live.rear_hitch.active);
-            assert!(live.front_hitch.local_anchor[0] > 15.0, "front hitch is at +x bumper: {:?}", live.front_hitch.local_anchor);
-            assert!(live.rear_hitch.local_anchor[0] < -15.0, "rear hitch is at -x bumper: {:?}", live.rear_hitch.local_anchor);
-            assert!(live.front_hitch.max_tension >= 50_000.0);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let (_, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+        let pos = spot(&bodies, id);
+        let block_low = [(pos[0] + before_hi[0]).ceil() as i32 + 3, 2400, low[2] + 2];
+        let block_id = bodies.next;
+        bodies.next += 1;
+        let block = Body::new(block_id, vec![kind(STEEL, OWN); 14 * 10 * 14], [14, 10, 14], block_low).seat(bodies.origin);
+        bodies.list.push(block);
+        assert!(bodies.kick(id, [160.0, 0.0, 0.0]));
+        for _ in 0..20 {
+            bodies.out.clear();
+            bodies.advance(STEP);
         }
+        let (_, hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+        assert!(
+            before_hi[0] - hi[0] > 0.5,
+            "heavy loose steel block must still crush nose: before={:.3}, after={:.3}",
+            before_hi[0], hi[0]
+        );
+    }
 
-        // Test binding and tension limit check.
+    #[test]
+    fn normal_jump_landing_and_ramp_entry_do_not_crush_hull() {
+        // Case A: dropping car() upright onto flat road from 25 cells (2.5 m).
         {
-            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
-            let live = b.live.as_mut().unwrap();
-            let limit = live.rear_hitch.max_tension;
-            assert!(!live.rear_hitch.exceeds_tension(limit * 2.0), "inactive hitch does not trip tension limit");
-            live.bind_hitch(true, true);
-            assert!(live.rear_hitch.active);
-            assert!(!live.rear_hitch.exceeds_tension(limit * 0.5));
-            assert!(live.rear_hitch.exceeds_tension(limit * 1.1));
-        }
-
-        // Test accurate world transform across multiple translated and rotated chassis poses.
-        let poses: [(V, Q); 4] = [
-            ([1000.0, 2410.0, 4100.0], [0.0, 0.0, 0.0, 1.0]),
-            ([1250.0, 2425.0, 3980.0], about(1, std::f32::consts::FRAC_PI_2)),
-            ([900.0, 2405.0, 4200.0], about(1, std::f32::consts::PI)),
-            ([1111.5, 2418.25, 4042.75], {
-                let q = qmul(qmul(about(1, 0.7), about(2, -0.2)), about(0, 0.15));
-                let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-                q.map(|v| v / l)
-            }),
-        ];
-        for (pos, rot) in poses {
-            assert!(bodies.place(id, pos, rot));
-            let b = the(&bodies, id);
-            let live = b.live.as_ref().unwrap();
-            let front_w = live.hitch_world_pos(b, false);
-            let rear_w = live.hitch_world_pos(b, true);
-            let expect_front = add(b.pos, turn(b.rot, live.front_hitch.local_anchor));
-            let expect_rear = add(b.pos, turn(b.rot, live.rear_hitch.local_anchor));
-            for a in 0..3 {
-                assert!((front_w[a] - expect_front[a]).abs() < 1e-4, "front hitch mismatch on axis {a}");
-                assert!((rear_w[a] - expect_rear[a]).abs() < 1e-4, "rear hitch mismatch on axis {a}");
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, [low[0], low[1] + 25, low[2]]);
+            let (before_lo, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+            for _ in 0..180 {
+                bodies.out.clear();
+                bodies.advance(STEP);
             }
-            let span = sub(front_w, rear_w);
-            let dist = dot(span, span).sqrt();
-            assert!((dist - CAR[0] as f32).abs() < 1e-3, "rigid hitch span preserved under pose transform: {dist}");
+            let body = the(&bodies, id);
+            let live = body.live.as_ref().unwrap();
+            let (lo, hi) = live.hull_bounds().unwrap();
+            assert_eq!(live.on, 4, "car must land upright on all 4 feet");
+            assert!(
+                !live.hull.as_ref().unwrap().is_crushed() && (lo[1] - before_lo[1]).abs() < 1e-6,
+                "2.5 m upright drop must not crush bottom face: crushed={}, dlo_y={:.4}, before=({before_lo:?},{before_hi:?}), after=({lo:?},{hi:?})",
+                live.hull.as_ref().unwrap().is_crushed(),
+                lo[1] - before_lo[1],
+            );
+            let live_flags = records(&bodies.out, LIVE).iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id).map(|c| c[7]).unwrap_or(0);
+            assert_eq!(live_flags & 8, 0, "2.5 m upright drop must not trip LIVE needsRepair bit");
         }
 
-        // Verify ram_carve_impulse thresholds and material filter.
-        assert_eq!(Live::ram_carve_impulse(30.0, 20_000.0), None);
-        assert_eq!(Live::ram_carve_impulse(120.0, 2_000.0), None);
-        assert_eq!(Live::ram_carve_impulse(f32::NAN, 20_000.0), None);
-        assert_eq!(Live::ram_carve_impulse(100.0, 20_000.0), Some(2_000_000.0));
-        assert!(is_ram_carvable_material(WOOD) && is_ram_carvable_material(GLASS) && is_ram_carvable_material(PLASTER));
-        assert!(!is_ram_carvable_material(STEEL) && !is_ram_carvable_material(CONCRETE));
+        // Case B: driving car() onto a 1:2 (26.5 deg) ramp at 160 cells/s (58 km/h).
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let ramp_x0 = low[0] + 80;
+            let mut ramp = Vec::new();
+            for dx in 0..100 {
+                let h = (dx + 1) / 2;
+                for dy in 0..h {
+                    for z in low[2] - 10..low[2] + 30 {
+                        ramp.push(Run { x0: ramp_x0 + dx, x1: ramp_x0 + dx + 1, y: 2400 + dy, z, kind: kind(crate::kinds::ASPHALT, OWN) });
+                    }
+                }
+            }
+            bodies.ground.push(Edit::Runs(ramp), false, None);
+            let id = car(&mut bodies, low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let (before_lo, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+            assert!(bodies.kick(id, [160.0, 0.0, 0.0]));
+            for _ in 0..70 {
+                bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+            }
+            let body = the(&bodies, id);
+            let live = body.live.as_ref().unwrap();
+            let (lo, hi) = live.hull_bounds().unwrap();
+            let y_now = spot(&bodies, id)[1];
+            assert!(y_now > 2410.0, "car must actually climb the 1:2 ramp (y={y_now:.2})");
+            assert!(
+                !live.hull.as_ref().unwrap().is_crushed()
+                    && (lo[1] - before_lo[1]).abs() < 1e-6
+                    && (hi[0] - before_hi[0]).abs() < 1e-6,
+                "1:2 ramp entry at 160 cells/s must not crush hull: crushed={}, dlo_y={:.4}, dhi_x={:.4}",
+                live.hull.as_ref().unwrap().is_crushed(),
+                lo[1] - before_lo[1],
+                hi[0] - before_hi[0],
+            );
+        }
+
+        // Case C: upside-down roof drop from 25 cells (2.5 m) still crushes the roof (+y).
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, low);
+            assert!(bodies.place(id, [low[0] as f32 + 21.0, 2400.0 + 30.0, low[2] as f32 + 9.0], about(0, std::f32::consts::PI)));
+            let (_, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+            for _ in 0..150 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+            }
+            let live = the(&bodies, id).live.as_ref().unwrap();
+            let (_, hi) = live.hull_bounds().unwrap();
+            assert!(
+                live.hull.as_ref().unwrap().is_crushed() && before_hi[1] - hi[1] > 0.2,
+                "upside-down roof landing must still crush roof (+y): before_hi={before_hi:?}, after_hi={hi:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn repair_against_thin_wall_backs_out_instead_of_impaling() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        // Build a 1-cell steel wall at x = 800..801.
+        let wall: Vec<Run> = (2400..2425).flat_map(|y| (low[2] - 5..low[2] + 25).map(move |z| Run {
+            x0: 800, x1: 801, y, z, kind: kind(STEEL, OWN),
+        })).collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+
+        // Crush the nose by ~2.3 cells and place the crushed nose flush at x = 799.95 against the wall.
+        let (crushed_hi_x, y_rest, z_rest) = {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.live.as_mut().unwrap().hull.as_mut().unwrap().crush_local([1.0, 0.0, 0.0], 2.3);
+            fit_points_to_hull(b);
+            let (_, hi) = b.live.as_ref().unwrap().hull_bounds().unwrap();
+            let p = bodies.origin.told(b.pos);
+            (hi[0], p[1], p[2])
+        };
+        assert!(bodies.place(id, [799.95 - crushed_hi_x, y_rest, z_rest], [0.0, 0.0, 0.0, 1.0]));
+
+        assert!(bodies.repair(id));
+        for _ in 0..120 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+        }
+        let b = the(&bodies, id);
+        let (_, hi) = b.live.as_ref().unwrap().hull_bounds().unwrap();
+        let nose = spot(&bodies, id)[0] + hi[0];
+        let max_pt_x = b.points.iter().map(|&p| spot(&bodies, id)[0] + turn(b.rot, p)[0]).fold(f32::MIN, f32::max);
+        assert!(
+            nose <= 800.1 && max_pt_x <= 800.1,
+            "repaired car must stay on near side of 1-cell wall at x=800..801, not impale: nose={nose:.3}, max_pt_x={max_pt_x:.3}"
+        );
+
+        // Guardrail: when pinned flush between a front wall and a rear wall, repair must not push the rear through the rear wall.
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let (crushed_lo_x, crushed_hi_x, y_rest, z_rest) = {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.live.as_mut().unwrap().hull.as_mut().unwrap().crush_local([1.0, 0.0, 0.0], 2.3);
+            fit_points_to_hull(b);
+            let (lo, hi) = b.live.as_ref().unwrap().hull_bounds().unwrap();
+            let p = bodies.origin.told(b.pos);
+            (lo[0], hi[0], p[1], p[2])
+        };
+        let pos_x = 799.95 - crushed_hi_x;
+        let rear_wall_x1 = (pos_x + crushed_lo_x).floor() as i32;
+        let walls: Vec<Run> = (2400..2425).flat_map(|y| (low[2] - 5..low[2] + 25).flat_map(move |z| [
+            Run { x0: 800, x1: 801, y, z, kind: kind(STEEL, OWN) },
+            Run { x0: rear_wall_x1 - 1, x1: rear_wall_x1, y, z, kind: kind(STEEL, OWN) },
+        ])).collect();
+        bodies.ground.push(Edit::Runs(walls), false, None);
+        assert!(bodies.place(id, [pos_x, y_rest, z_rest], [0.0, 0.0, 0.0, 1.0]));
+        assert!(bodies.repair(id));
+        let p_after = spot(&bodies, id);
+        let (lo_after, _) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+        assert!(
+            p_after[0] + lo_after[0] >= rear_wall_x1 as f32 - 0.1,
+            "pinned repair must not push rear through rear wall at x={rear_wall_x1}: rear={:.3}",
+            p_after[0] + lo_after[0]
+        );
+        assert!(p_after[1] > y_rest + 0.1, "pinned repair falls back to slight upward lift: {y_rest:.3} -> {:.3}", p_after[1]);
     }
 
     /// Delivery fleet vehicles matching `engine/page/delivery-vehicles.ts` (`prius`, `turbo`, `scooter`, `moped`).
@@ -3871,7 +4199,6 @@ pub mod tests {
 
     /// Item 9 (#307): no exact `go == 0.0` cliff — tiny analog throttle on a 13% hill must not roll backwards.
     #[test]
-    #[ignore = "#307 item 9 (no cliff at go 0) is left for the longitudinal model in the tyre-model unit: three blended holds in #349 each made a dead band, chatter or roll-away. This test is its bar."]
     fn tiny_analog_throttle_holds_on_steep_hill_without_cliff() {
         let mut bodies = Bodies::new();
         let id = fleet(&mut bodies, "prius", [3300, city::ground(3321, 4064) + 4, 4055]);
@@ -3915,11 +4242,29 @@ pub mod tests {
         }
     }
 
+    /// Part throttle on the flat cruises as fast as it did before the throttle-demanded overrun speed existed: a
+    /// two-wheeler held at go 0.2, 0.35 or 0.5 settles within 8% of main's speed (moped, 14 s: 195, 238, 255
+    /// cells/s on main c5ea7b7f). With the knee `DEMAND_THROTTLE` at 0.25 engine braking acted on part throttle
+    /// below that and the moped cruised at 152, 199, 227 (#507 review).
+    #[test]
+    fn part_throttle_cruise_on_the_flat_is_not_braked_by_the_engine() {
+        for (go, main) in [(0.2f32, 195.0f32), (0.35, 238.0), (0.5, 255.0)] {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "moped", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            run(&mut bodies, 14.0, id, [go, 0.0, 0.0]);
+            let v = the(&bodies, id).vel;
+            let speed = (v[0] * v[0] + v[2] * v[2]).sqrt();
+            eprintln!("moped flat cruise at go {go}: {speed:.1} cells/s (main {main})");
+            assert!(speed >= main * 0.92, "moped at go {go} cruises at {speed:.1} cells/s, under 92% of main's {main}");
+        }
+    }
+
     /// #349 review, round 2: on the 13% street a car starts uphill at any throttle that beats the hill and never
     /// rolls back below it, forward and in reverse (facing downhill), with no jump in distance as throttle grows;
     /// and on the flat light throttle settles to a steady roll instead of chattering at a speed threshold.
     #[test]
-    #[ignore = "#307 item 9 (no cliff at go 0) is left for the longitudinal model in the tyre-model unit: three blended holds in #349 each made a dead band, chatter or roll-away. This test is its bar."]
     fn light_throttle_starts_uphill_without_a_band_and_rolls_steadily_on_the_flat() {
         let goes = [0.02f32, 0.04, 0.06, 0.08, 0.1, 0.12, 0.14, 0.15, 0.16, 0.2, 0.3];
         for name in ["prius", "turbo", "scooter", "moped"] {
@@ -3969,6 +4314,242 @@ pub mod tests {
             eprintln!("{name} flat go 0.06: speed {prev_v:.2} cells/s, {flips} reversals of acceleration in 2 s");
             assert!(prev_v > 0.5 && flips <= 6, "{name} at go 0.06 must roll steadily: speed {prev_v:.2}, {flips} reversals");
         }
+    }
+
+    /// #307 longitudinal model guards: releasing throttle on a 13% downhill brings every fleet vehicle to a
+    /// complete stop and sleep (no walking-pace creep), and service braking from 100 km/h is monotonic in `-go`
+    /// (so light brake never stops less hard than coasting, nor harder than firmer brake).
+    #[test]
+    fn braking_is_monotonic_and_downhill_release_stops() {
+        for name in ["prius", "turbo", "scooter", "moped"] {
+            let mut bodies = Bodies::new();
+            let id = fleet(&mut bodies, name, [3300, city::ground(3321, 4064) + 4, 4055]);
+            let p = spot(&bodies, id);
+            assert!(bodies.place(id, p, about(1, std::f32::consts::PI)));
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [-60.0, 0.0, 0.0];
+            run(&mut bodies, 4.0, id, [0.0; 3]);
+            let x4 = spot(&bodies, id)[0];
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let b = the(&bodies, id);
+            let x5 = spot(&bodies, id)[0];
+            let spd = dot(b.vel, turn(b.rot, FRONTS[0]));
+            assert!(
+                spd.abs() < 0.5 && (x5 - x4).abs() < 0.1 && b.asleep,
+                "{name} released downhill on 13% grade must stop completely and sleep: v={spd:.2}, dx_last_s={:.3}, asleep={}",
+                x5 - x4, b.asleep
+            );
+        }
+
+        // Braking from 100 km/h (278 cells/s): more brake (`go` from 0.0 down to -1.0) must never lose less speed.
+        let brakes = [0.0f32, -0.02, -0.05, -0.10, -0.20, -0.50, -1.00];
+        let mut prev_drop = -1.0f32;
+        for &go in &brakes {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "prius", low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.vel = [278.0, 0.0, 0.0];
+                b.asleep = false;
+            }
+            run(&mut bodies, 0.5, id, [go, 0.0, 0.0]);
+            let drop = 278.0 - the(&bodies, id).vel[0];
+            assert!(
+                drop >= prev_drop - 0.5,
+                "prius brake drop at go={go} ({drop:.2}) must not be weaker than previous ({prev_drop:.2})"
+            );
+            prev_drop = drop;
+        }
+    }
+
+    /// #307 design choice: closed-throttle lift-off engine braking is moderate (~0.3 g) and independent of
+    /// engine `power` (replacing the old `0.6 * power` coast drag that braked at 0.69–0.86 g).
+    #[test]
+    fn liftoff_engine_braking_is_moderate_and_independent_of_power() {
+        let mut decels = [0.0f32; 2];
+        for (idx, name) in ["prius", "turbo"].iter().enumerate() {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, name, low);
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.vel = [278.0, 0.0, 0.0];
+                b.asleep = false;
+            }
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            let v1 = the(&bodies, id).vel[0];
+            let decel = 278.0 - v1;
+            decels[idx] = decel;
+            assert!(
+                (15.0..=45.0).contains(&decel),
+                "{name} lift-off deceleration from 100 km/h must be moderate (15..45 cells/s^2), got {decel:.2}"
+            );
+        }
+        assert!(
+            (decels[1] - decels[0]).abs() < 4.0,
+            "turbo ({:.2}) and prius ({:.2}) lift-off deceleration must not scale with engine power",
+            decels[1], decels[0]
+        );
+    }
+
+    /// #307 chain risk: power-oversteer rear lateral grip cut applies only to driven rear wheels (`!steers && drives`),
+    /// never to undriven rear wheels on a front-wheel-drive car.
+    #[test]
+    fn power_oversteer_cut_only_affects_driven_rear_wheels() {
+        let step_corner = |rear_drives: bool| {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fleet(&mut bodies, "turbo", low);
+            {
+                let live = bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap();
+                // Zero drive power so longitudinal thrust is identical; isolate the rear lateral grip cap.
+                live.power = 0.0;
+                for f in &mut live.feet {
+                    f.drives = if f.steers { !rear_drives } else { rear_drives };
+                }
+            }
+            run(&mut bodies, 1.0, id, [0.0; 3]);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.vel = [220.0, 0.0, 120.0];
+                b.spin = [0.0; 3];
+                b.asleep = false;
+                b.live.as_mut().unwrap().steer_now = 0.9;
+            }
+            run(&mut bodies, 0.1, id, [1.0, 1.0, 0.0]);
+            let b = the(&bodies, id);
+            (b.vel[2], b.spin[1])
+        };
+        let (fwd_lat, fwd_yaw) = step_corner(false);
+        let (rwd_lat, rwd_yaw) = step_corner(true);
+        assert!(
+            rwd_lat > fwd_lat + 0.8,
+            "driven rear wheels must slide more under power-oversteer than undriven FWD rears: rwd_lat={rwd_lat:.3} vs fwd_lat={fwd_lat:.3} (yaw rwd={rwd_yaw:.4} fwd={fwd_yaw:.4})"
+        );
+    }
+
+    /// #307 review item 1: when boost ends above `top` with wide-open throttle (`go = 1.0`), closed-throttle engine
+    /// braking must be zero so only the overspeed bleed acts (at most main's 49.3 / 61.2 cells/s^2 at 1.22*top,
+    /// much gentler than lifting off the throttle).
+    #[test]
+    fn post_boost_wide_open_throttle_bleeds_smoothly_without_engine_brake_slam() {
+        for (name, top, main_decel) in [("prius", 435.0f32, 49.31f32), ("turbo", 540.0f32, 61.22f32)] {
+            let decel_at = |go: f32| {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = fleet(&mut bodies, name, low);
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                let v0 = 1.22 * top;
+                {
+                    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                    b.vel = [v0, 0.0, 0.0];
+                    b.asleep = false;
+                }
+                run(&mut bodies, 0.25, id, [go, 0.0, 0.0]);
+                (v0 - the(&bodies, id).vel[0]) / 0.25
+            };
+            let wot = decel_at(1.0);
+            let liftoff = decel_at(0.0);
+            assert!(
+                wot <= main_decel + 0.5,
+                "{name} post-boost WOT decel at 1.22*top ({wot:.2}) must not exceed main ({main_decel:.2})"
+            );
+            assert!(
+                liftoff > wot + 20.0,
+                "{name} lifting off at 1.22*top ({liftoff:.2}) must brake noticeably harder than WOT ({wot:.2})"
+            );
+        }
+    }
+
+    /// #307 review item 2: nitrous boost delivers arcade rear jet thrust for traction-limited RWD vehicles
+    /// (`sportsCoupe`, `moped`) and keeps AWD (`prius`, `turbo`) gains within 20% of main, without inflating tyre
+    /// `mu * N` grip (boost acceleration delta on a grip-limited chassis is independent of tyre `grip`).
+    #[test]
+    fn boost_delivers_arcade_jet_thrust_without_inflating_tyre_grip() {
+        let spawn_coupe = |bodies: &mut Bodies, low: [i32; 3]| {
+            let size = [45usize, 13, 20];
+            let mut cells = shell(size, kind(STEEL, OWN));
+            for y in 0..2 {
+                for z in 0..size[2] {
+                    for x in 0..size[0] {
+                        cells[x + size[0] * (z + size[2] * y)] = 0;
+                    }
+                }
+            }
+            let id = bodies.spawn(cells, size, low, false);
+            let mut n = vec![0.0, 1.24, 142.0, 590.0, 0.62, 0.0, 0.0, 0.0, 0.0, 0.0, 420.0];
+            for (x, z, front) in [(9.5, 1.0, false), (9.5, 19.0, false), (35.5, 1.0, true), (35.5, 19.0, true)] {
+                n.extend([x, 3.0, z, 5.5, front as u32 as f32, (!front) as u32 as f32]);
+            }
+            assert!(bodies.motor(id, &n));
+            id
+        };
+        for (name, secs, main_gain) in [
+            ("coupe", 3.0f32, 64.0f32),
+            ("prius", 3.0, 67.2),
+            ("turbo", 3.0, 74.3),
+            ("moped", 1.0, 20.9),
+        ] {
+            let mut res = [0.0f32; 2];
+            for (bi, use_boost) in [false, true].iter().enumerate() {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = if name == "coupe" { spawn_coupe(&mut bodies, low) } else { fleet(&mut bodies, name, low) };
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                for _ in 0..(secs * 60.0) as usize {
+                    bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+                    bodies.drive_aux(id, if *use_boost { 1.0 } else { 0.0 }, 0.0, 0.0);
+                    bodies.out.clear();
+                    bodies.advance(1.0 / 60.0);
+                }
+                res[bi] = the(&bodies, id).vel[0];
+            }
+            let gain = res[1] - res[0];
+            assert!(
+                gain >= main_gain * 0.80 && gain <= main_gain * 1.20,
+                "{name} {secs:.0}s boost gain ({gain:+.1}, dry={:.1} boost={:.1}) must stay within 20% of main ({main_gain:+.1})",
+                res[0], res[1]
+            );
+        }
+
+        // Grip-limited chassis at two different tyre grips: arcade jet thrust adds the same delta regardless of
+        // `grip`, proving nitrous does not multiply tyre `mu * N` (main doubled the delta from +8.3 to +16.5).
+        let boost_delta = |grip: f32| {
+            let accel = |use_boost: bool| {
+                let mut bodies = Bodies::new();
+                let low = level(&mut bodies);
+                let id = fleet(&mut bodies, "prius", low);
+                {
+                    let live = bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap();
+                    live.grip = grip;
+                    live.power = 300.0;
+                    live.top = 500.0;
+                    live.boost_fuel = 1.0;
+                    for f in &mut live.feet {
+                        f.drives = true;
+                    }
+                }
+                run(&mut bodies, 1.0, id, [0.0; 3]);
+                {
+                    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                    b.vel = [20.0, 0.0, 0.0];
+                    b.asleep = false;
+                }
+                bodies.drive_aux(id, if use_boost { 1.0 } else { 0.0 }, f32::NAN, f32::NAN);
+                run(&mut bodies, 0.2, id, [1.0, 0.0, 0.0]);
+                (the(&bodies, id).vel[0] - 20.0) / 0.2
+            };
+            accel(true) - accel(false)
+        };
+        let d_low = boost_delta(0.35);
+        let d_high = boost_delta(0.70);
+        assert!(
+            (d_high - d_low).abs() < 2.0,
+            "boost acceleration delta on grip-limited tyres must be grip-independent jet thrust, not a mu*N multiplier: grip=0.35 -> +{d_low:.2}, grip=0.70 -> +{d_high:.2}"
+        );
     }
 
     /// #333 counter-steer: with the rear sliding out at speed and no steering held, the assist turns the front

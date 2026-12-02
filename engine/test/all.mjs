@@ -68,6 +68,7 @@ let checks = [
   ['spells', 'node', ['test/spells.mjs'], true],
   ['effects-clock', 'node', ['test/effects-clock.mjs'], true],
   ['froxel-seam', 'node', ['test/froxel-seam.mjs'], true],
+  ['main-lighting', 'node', ['test/main-lighting.mjs'], true],
   ['effects-reset-flash', 'node', ['test/effects-reset-flash.mjs'], true],
   ['effects-compositing', 'node', ['test/effects-compositing.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
@@ -162,6 +163,7 @@ let checks = [
   ['world-living-city', 'node', ['test/world-living-city.mjs'], false],
   ['cable-overlap', 'node', ['test/cable-overlap.mjs'], false],
   ['banner-fleet', 'node', ['test/banner-fleet.mjs'], false],
+  ['neon', 'node', ['test/neon.mjs'], false],
   ['taken', 'node', ['test/taken.mjs'], true],
   ['moves', 'node', ['test/moves.mjs'], true],
   ['step', 'node', ['test/step.mjs'], true],
@@ -234,6 +236,12 @@ let checks = [
   ['wand-look', 'node', ['test/wand-look.mjs'], false, here, { noCore: true }],
   ['regrow-and-warm', 'node', ['test/regrow-and-warm.mjs'], false, here],
   ['gi-stall', 'node', ['test/gi-stall.mjs'], true],
+  ['effects-steam-skid', 'node', ['test/effects-steam-skid.mjs'], false, here, { noCore: true }],
+  ['fog-water-rooms', 'node', ['test/fog-water-rooms.mjs'], true],
+  ['rooms-gi', 'node', ['test/rooms-gi.mjs'], true],
+  ['blast-core', 'node', ['test/blast-core.mjs'], true],
+  ['grass-sun-shadow', 'node', ['test/grass-sun-shadow.mjs'], true],
+  ['anchor-patterns', 'node', ['test/anchor-patterns.mjs'], true],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))

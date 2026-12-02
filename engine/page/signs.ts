@@ -12,7 +12,7 @@ export type Content = { text: string } | { image: string } | { video: HTMLVideoE
 export type Accepts = 'text' | 'image' | 'video'
 export interface Sign {
   id: string
-  kind: 'banner' | 'digital' | 'lettering'
+  kind: 'banner' | 'digital' | 'lettering' | 'neon'
   /** What a person would call it: its accessible name. */
   name: string
   accepts: readonly Accepts[]
