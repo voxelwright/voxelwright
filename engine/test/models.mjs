@@ -1062,6 +1062,37 @@ await step('#386 task 5: maker.mjs honours AbortSignal and AbortError without fa
     assert.equal(putRes.why, 'let go')
     assert.equal(world.sends.length, 0)
   }
+
+  // 8) When `instead` already removed the original on try 1 (`out.swapped`), aborting try 2 falls back to `best` so the original is never left missing.
+  for (const mode of ['abortError', 'signal']) {
+    const world = makeWorld()
+    const origId = 'orig-1', origAt = [0, 11, 0]
+    world.things = async () => [{ id: origId, at: origAt, held: null }]
+    const journalLines = [{ id: origId, state: 'there', world: world.address, name: 'old crate', rows: [[0, 2, 11, 0, 10]] }]
+    const journal = { note: async (l) => journalLines.push(l), lines: async () => journalLines }
+    const ac = new AbortController()
+    let calls = 0
+    const r = await make({
+      wish: 'a better crate',
+      world,
+      where: { at: [0, 0] },
+      instead: { id: origId, at: origAt },
+      journal,
+      core: fakeCore(),
+      signal: mode === 'signal' ? ac.signal : null,
+      model: async () => {
+        calls++
+        if (calls === 1) return { text: partialReply, model: 'test', ms: 1, cost: 0 }
+        if (mode === 'signal') ac.abort()
+        throw Object.assign(new Error('let go'), { name: 'AbortError' })
+      },
+    })
+    const removals = world.sends.filter((s) => s.opts?.gone === origId).length
+    const placements = world.sends.filter((s) => !s.opts?.gone).length
+    assert.equal(r.state, 'there', `instead (${mode}): expected fallback to best after original was removed, got ${r.state}`)
+    assert.equal(removals, 1, `instead (${mode}): expected 1 removal, got ${removals}`)
+    assert.equal(placements, 1, `instead (${mode}): expected 1 placement, got ${placements}`)
+  }
 })
 
 console.log(`\n${steps} steps passed. No provider was asked and no model was run.`)

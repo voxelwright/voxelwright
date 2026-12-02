@@ -417,16 +417,16 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
   /** The best of what the replies gave so far: the thing, where it stands, and how much of what was described is left. */
   let prompt = first, best = null, why = ''
   for (; out.tries < tries;) {
-    if (signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
+    if (signal?.aborted) { if (out.swapped && best) break; return { ...out, state: 'refused', why: 'let go' } }
     out.tries++
     say(`asking the model${out.tries > 1 ? ' again' : ''}`, { stage: 'asking', try: out.tries })
     let got
     try { got = await model({ system, prompt, pictures, ...(signal ? { signal } : {}) }) } catch (e) {
-      if (isAbort(e, signal)) return { ...out, state: 'refused', why: 'let go' }
+      if (isAbort(e, signal)) { if (out.swapped && best) break; return { ...out, state: 'refused', why: 'let go' } }
       if (best) break
       return { ...out, state: 'refused', why: e?.message ?? String(e) }
     }
-    if (signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
+    if (signal?.aborted) { if (out.swapped && best) break; return { ...out, state: 'refused', why: 'let go' } }
     lap('reply')
     out.ms += got.ms; out.cost += got.cost ?? 0; out.model = got.model; out.reply = got.text
     why = ''
@@ -435,7 +435,7 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
         await enlivened(how === 'parts' ? scaled(read(got.text, { lenient: true, most }), times) : await built(got.text, how, proved.joined), say),
         { rawAffordances: how === 'parts' ? extractRawAffordances(got.text) : null, wish, scale: times }
       )
-      if (signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
+      if (signal?.aborted) { if (out.swapped && best) break; return { ...out, state: 'refused', why: 'let go' } }
       if (proved.stands) thing.stands = true
       // (What is made only to be kept, below, is kept as cells too.)
       if (thing.made) { const m = thing.made; out.toCells = () => written(m, m.extra) }
