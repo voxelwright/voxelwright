@@ -824,15 +824,18 @@ function open(of) {
   let peopleKept = {}
   try { const read = JSON.parse(readFileSync(peopleFile, 'utf8')); if (read && typeof read === 'object' && !Array.isArray(read)) peopleKept = read } catch { /* none kept, or not readable: the rules start with nothing */ }
   // The engine's plugins first: a rule started again must find what it used (the world's process holds rules until they are in).
+  let down = ''
   /** What each plugin's page side was last given, as a frame, by the plugin's name: for whoever joins. */
   const pluginStates = new Map()
   const plug = async () => {
     const n = questions++
     const m = await new Promise((resolve) => {
+      if (down) return resolve({ error: 'the world has stopped', plugged: [] })
       waiting.set(n, resolve)
       // One that is wrong on disk is asked for as the version that is in: it stays.
       thread.postMessage({ plugins: plugins.filter((p) => p.world && (!p.error || plugged.get(p.name)?.v)).map((p) => ({ name: p.name, v: p.error ? plugged.get(p.name).v : p.world })), id: n })
     })
+    if (m.error) return []
     for (const l of m.plugged) plugged.set(l.name, { v: l.v, does: l.does, ms: l.ms, error: l.error })
     for (const name of [...pluginStates.keys()]) if (!plugins.some((p) => p.name === name)) pluginStates.delete(name)
     const list = pluggedList()
@@ -848,7 +851,6 @@ function open(of) {
   /** Which body of the core each living thing is now, by the thing's id: told to every page as it joins. */
   const living = new Map()
   const readers = new Set()
-  let down = ''
   /** What the rules offer people to do, as last said: a frame for whoever joins. */
   let offered = null, showing = null, bodied = null
   const keep = (kind, payload) => { const f = frame(kind, log.length, payload); log.push(f); logBytes += f.length; appendFileSync(worldFile, f); for (const r of readers) r.write(f) }
@@ -873,7 +875,7 @@ function open(of) {
   } })
   thread.on('message', (m) => {
     // An object of an address's release the world's process has not on disk (#526): asked of the host once for every world here.
-    if (m.wants) return void ground.fetchOnce(m.wants.url).then((got) => thread.postMessage({ got: { n: m.wants.n, ...got } }))
+    if (m.wants) return void ground.fetchOnce(m.wants.url).then((got) => { if (!down) thread.postMessage({ got: { n: m.wants.n, ...got } }) })
     if (m.id !== undefined) { waiting.get(m.id)?.(m); waiting.delete(m.id); return }
     // What the anchor zones remember (#226), written beside the world's file; and the file compacted after heals.
     if (m.anchorsKept !== undefined) { try { replace(anchorsFile(worldFile), m.anchorsKept) } catch (e) { console.error(`the anchor zones were not kept: ${e}`) } return }
@@ -911,19 +913,42 @@ function open(of) {
     // A reader a megabyte behind is not sent where things are: by the time it read that, they would be elsewhere.
     for (const r of readers) if (r.writableLength < 1 << 20) r.write(now)
   })
-  thread.on('error', (e) => { down = String(e); console.error(`the world stopped: ${down}`) })
+  let closing = false
+  const settleWaiting = (why = 'the world has stopped') => {
+    for (const [id, resolve] of [...waiting]) {
+      waiting.delete(id)
+      resolve({ id, error: why, status: 503, plugged: [] })
+    }
+  }
+  const died = (why) => {
+    if (down) return
+    down = String(why || 'the world stopped')
+    moving = false
+    console.error(`the world stopped: ${down}`)
+    settleWaiting('the world has stopped')
+    for (const r of [...readers]) r.end()
+    readers.clear()
+    minds.close()
+  }
+  thread.on('error', (e) => died(e))
+  thread.on('exit', (code) => { if (!closing) died(`the world thread exited (${code})`) })
   let asked = 0, since = Date.now(), seated = 0, seatedSince = Date.now(), driven = 0, drivenSince = Date.now(), socialed = 0, socialSince = Date.now()
   const body = async (req, most) => { const parts = []; let size = 0; for await (const chunk of req) { size += chunk.length; if (size > most) return null; parts.push(chunk) } try { return JSON.parse(Buffer.concat(parts).toString('utf8')) } catch { return undefined } }
   world = {
     body,
-    /** Whether nobody reads it, nothing waits for its answer and nothing in it moves: it may then be stopped. */
-    get idle() { return readers.size === 0 && waiting.size === 0 && !moving },
+    /** Whether nobody reads it, nothing waits for its answer and nothing in it moves — or its thread died: it may then be stopped or restarted. */
+    get idle() { return !!down || (readers.size === 0 && waiting.size === 0 && !moving) },
+    /** Whether this world's worker thread has died and must be replaced before handling new requests. */
+    get dead() { return !!down && !closing },
     get readers() { return readers.size },
     /** Stops it: what waits is answered first, whoever reads is hung up on, and the process ends. What was done to it is in its file. */
     async close() {
-      down = 'this realm has been stopped'
+      closing = true
+      if (!down) down = 'this realm has been stopped'
       for (let i = 0; i < 40 && waiting.size; i++) await new Promise((r) => setTimeout(r, 50))
+      settleWaiting('this realm has been stopped')
       for (const r of readers) r.end()
+      readers.clear()
       minds.close()
       await thread.terminate()
     },
@@ -933,16 +958,18 @@ function open(of) {
     plugged: (m) => { const f = frame(PLUGGED, 0, Buffer.from(JSON.stringify(m))); for (const r of readers) r.write(f) },
     /** Has the world's process take the core as it now is on disk, while it runs (world.mjs `swap`): the edits kept are sent again, living things get up where they slept. Answers how long each part took. */
     async swap() {
+      if (down) return { edits: 0, error: 'the world has stopped', all: 0 }
       const began = performance.now(), first = questions++, n = questions++
       // The world's process stops its core and starts the new one, and says when it has: everything the old core
       // logged has reached this process by then (it was said first), so the history sent back is whole. Anything
       // asked meanwhile waits in the world's process until its history is in, and is done once, after.
       const ready = await new Promise((resolve) => { waiting.set(first, resolve); thread.postMessage({ swap: join(root, 'page', 'core.wasm'), id: first }) })
-      if (ready.ready.error) return { edits: 0, error: ready.ready.error, all: Number((performance.now() - began).toFixed(1)) }
+      if (ready.error || ready.ready?.error) return { edits: 0, error: ready.error || ready.ready.error, all: Number((performance.now() - began).toFixed(1)) }
       let edits = 0
       for (const f of log) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) { thread.postMessage({ replay: k.edit, built: k.ask?.built }); edits++ } }
       for (const t of things.values()) if (t.record.controls?.motor) thread.postMessage({ revive: { id: t.record.id, name: t.record.name, controls: t.record.controls, rows: rowsOf(t) } })
       const m = await new Promise((resolve) => { waiting.set(n, resolve); thread.postMessage({ swapped: true, id: n }) })
+      if (m.error) return { edits, error: m.error, all: Number((performance.now() - began).toFixed(1)) }
       return { edits, ...m.swapped, all: Number((performance.now() - began).toFixed(1)) }
     },
     /** What a cell is, asked of the world itself. */
@@ -994,8 +1021,8 @@ function open(of) {
       if (typeof b.rule !== 'string' || typeof b.id !== 'string' || b.rule.length > 24 || b.id.length > 24) return send(res, 400, 'which thing is done is "rule" and "id", as it was offered')
       if (!three(b.from, 2 ** 30) || !three(b.to, 1e6) || !b.to.some((v) => v !== 0)) return send(res, 400, 'an aim is "from": [x, y, z] (the eyes) and "to": [dx, dy, dz] (the way they look)')
       const id = questions++
-      const { error } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ act: { by, rule: b.rule, id: b.id, phase: b.phase === 'up' ? 'up' : 'down', from: b.from, to: b.to }, id }) })
-      if (error) return send(res, 409, error)
+      const { error, status } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ act: { by, rule: b.rule, id: b.id, phase: b.phase === 'up' ? 'up' : 'down', from: b.from, to: b.to }, id }) })
+      if (error) return send(res, status || 409, error)
       send(res, 202, '{"done":true}', TYPES['.json'])
     },
     /** Someone picks from a choice a rule shows them (rules/hands.mjs): the rule hears which. */
@@ -1005,8 +1032,8 @@ function open(of) {
       if (!b || !by || by.includes('/')) return send(res, 400, 'say who you are: "by"')
       if (![b.rule, b.id, b.pick].every((v) => typeof v === 'string' && v.length <= 24)) return send(res, 400, 'a pick is "rule" and "id" (what is shown) and "pick" (which of its picks)')
       const id = questions++
-      const { error } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ pick: { by, rule: b.rule, id: b.id, pick: b.pick }, id }) })
-      if (error) return send(res, 409, error)
+      const { error, status } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ pick: { by, rule: b.rule, id: b.id, pick: b.pick }, id }) })
+      if (error) return send(res, status || 409, error)
       send(res, 202, '{"done":true}', TYPES['.json'])
     },
     /** Something a body does or asks (world.mjs `seat`): the world answers. */
@@ -1026,8 +1053,8 @@ function open(of) {
       if (op === 'say') { m.text = text(from.text, 200); if (!m.text) return send(res, 400, 'what you say is "text": up to 200 characters') }
       if (op === 'around') { m.since = Number(from.since) || 0; m.within = Number(from.within) || 0 }
       const id = questions++
-      const { id: _, error, ...answer } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ seat: m, id }) })
-      if (error) return send(res, 409, error)
+      const { id: _, error, status, ...answer } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ seat: m, id }) })
+      if (error) return send(res, status || 409, error)
       send(res, 200, JSON.stringify(answer), TYPES['.json'])
     },
     /** The made things: every record without its cells, or one with them. */
@@ -1047,6 +1074,7 @@ function open(of) {
       if (down) return send(res, 503, 'the world has stopped')
       const n = questions++
       const m = await new Promise((resolve) => { waiting.set(n, resolve); thread.postMessage({ rules: true, id: n }) })
+      if (m.error) return send(res, m.status || 503, m.error)
       // The rule the engine gives every world (talk) is not one of the world's own: listed only when asked for.
       send(res, 200, JSON.stringify(url.searchParams.has('given') ? m.rules : m.rules.filter((r) => !r.given)), TYPES['.json'])
     },
@@ -1105,7 +1133,7 @@ function open(of) {
       }
       const id = questions++
       const m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ anchors: op, id }) })
-      if (m.error) return send(res, 409, m.error)
+      if (m.error) return send(res, m.status || 409, m.error)
       if (m.removed === false) return send(res, 404, 'no anchor zone of that id is in the world')
       send(res, m.added ? 201 : 200, JSON.stringify(m.stats ?? (m.added ? { anchor: m.added, promoted: m.promoted } : { removed: true })), TYPES['.json'])
     },
@@ -1114,6 +1142,7 @@ function open(of) {
       if (down) return send(res, 503, 'the world has stopped')
       const id = questions++
       const m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ grounds: true, id }) })
+      if (m.error) return send(res, m.status || 503, m.error)
       send(res, 200, JSON.stringify({ ...groundWord(), held: m.held, rss: process.memoryUsage().rss }), TYPES['.json'])
     },
     stream(res, from) {
@@ -1394,7 +1423,8 @@ const rest = (r) => { const was = r.world; r.world = null; console.log(`the real
 /** A realm's world, started if it was not running; or null when too many are awake and none of them can be stopped. */
 function awake(r) {
   r.used = Date.now()
-  if (r.world) return r.world
+  if (r.world && !r.world.dead) return r.world
+  if (r.world) void rest(r)
   const up = [...realms.values()].filter((o) => o.world)
   if (up.length >= AWAKE_MOST) {
     const idlest = up.filter((o) => o.world.idle && o.id !== HOME).sort((a, b) => a.used - b.used)[0]

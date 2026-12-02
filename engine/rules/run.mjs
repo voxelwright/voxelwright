@@ -128,7 +128,12 @@ export function rules({ people, residents = () => [], things = () => [], city = 
         if ((only !== undefined && rule.id !== only) || (but !== undefined && rule.id === but)) continue
         if (rule.stopped || (rule.listens && !rule.listens.has(event)) || still(rule.id)) continue
         if (event === 'tick' && (rule.at?.event === 'tick' || rule.waiting.some((w) => w.event === 'tick'))) continue
-        if (rule.waiting.length >= WAITING_MOST) { rule.waiting.shift(); rule.error = `more than ${WAITING_MOST} things waited for the rule: the oldest was left out` }
+        if (rule.waiting.length >= WAITING_MOST) {
+          const drop = rule.waiting.findIndex((w) => w.event !== 'start')
+          if (drop >= 0) rule.waiting.splice(drop, 1)
+          else rule.waiting.shift()
+          rule.error = `more than ${WAITING_MOST} things waited for the rule: the oldest was left out`
+        }
         rule.waiting.push({ event, e })
         send(rule)
       }
