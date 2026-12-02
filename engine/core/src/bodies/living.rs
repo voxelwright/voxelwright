@@ -2261,12 +2261,12 @@ pub mod tests {
         run(&mut bodies, 2.0, id, [0.0; 3]);
         assert!(the(&bodies, id).asleep, "left alone it sleeps");
         assert_eq!(bodies.busy(), 0, "and a sleeper asks for no steps");
-        let from = the(&bodies, id).pos;
+        let from = spot(&bodies, id);
         assert!(from[1] - (ground as f32) > 5.0 && tipped(the(&bodies, id)) < 10.0, "it stands on its feet over the street: {from:?}, tipped {}", tipped(the(&bodies, id)));
         // Uphill for four seconds.
         run(&mut bodies, 4.0, id, [1.0, 0.0, 0.0]);
         let b = the(&bodies, id);
-        let went = sub(b.pos, from);
+        let went = sub(spot(&bodies, id), from);
         eprintln!("driven 4 s: went {went:?}, speed {:?}, tipped {:.1}", b.vel, tipped(b));
         assert!(went[0] > 250.0, "it went up the street: {went:?}");
         assert!(went[2].abs() < 20.0 && tipped(b) < 12.0, "straight, and upright");
@@ -2285,9 +2285,9 @@ pub mod tests {
         run(&mut bodies, 4.0, id, [0.0; 3]);
         let b = the(&bodies, id);
         assert!(b.asleep, "it stopped and sleeps: speed {:?}", b.vel);
-        let at = b.pos;
+        let at = spot(&bodies, id);
         run(&mut bodies, 3.0, id, [0.0; 3]);
-        assert_eq!(the(&bodies, id).pos, at, "and does not creep downhill asleep");
+        assert_eq!(spot(&bodies, id), at, "and does not creep downhill asleep");
     }
 
     #[test]
@@ -2359,7 +2359,7 @@ pub mod tests {
         let low = level(&mut bodies);
         let id = car(&mut bodies, low);
         flat_out(&mut bodies, id, 8.0, false);
-        let (from, speed) = (the(&bodies, id).pos, dot(the(&bodies, id).vel, the(&bodies, id).vel).sqrt());
+        let (from, speed) = (spot(&bodies, id), dot(the(&bodies, id).vel, the(&bodies, id).vel).sqrt());
         let mut went = 0.0;
         for _ in 0..600 {
             bodies.drive(id, -1.0, 0.0, 0.0, false, false);
@@ -2368,7 +2368,7 @@ pub mod tests {
             let b = the(&bodies, id);
             // Stopped (before it would start to back away).
             if dot(b.vel, turn(b.rot, FRONTS[0])) < 2.0 {
-                went = sub(b.pos, from).iter().map(|v| v * v).sum::<f32>().sqrt();
+                went = sub(spot(&bodies, id), from).iter().map(|v| v * v).sum::<f32>().sqrt();
                 break;
             }
         }
@@ -4413,6 +4413,279 @@ mod tune {
             let rec_str = if rec_s.is_nan() { ">10.0".to_string() } else { format!("{rec_s:.2}") };
             eprintln!("| {name} | {accel_str} | {d_brake:.2} | {d_hb:.2} | {d_both:.2} | {top_kmh:.1} | {best_g:.2} | {rec_str} |");
         }
+    }
+}
+
+#[cfg(test)]
+mod greenwich_shatter_tests {
+    use super::*;
+    use super::tests::*;
+    use crate::kinds::{ASPHALT, BRICK, OWN, STEEL, kind};
+
+    /// Greenwich St west of Leavenworth as release 28814519 has it: cells above the intersection, 1 sample/m.
+    const GREENWICH: [i32; 45] = [
+        0, 1, 2, 4, 6, 12, 18, 23, 27, 31, 34, 37, 40, 42, 46, 56, 66, 79, 89, 94, 101, 106, 111,
+        116, 121, 127, 133, 134, 135, 138, 140, 142, 144, 150, 156, 161, 165, 168, 173, 175, 178,
+        179, 180, 181, 182,
+    ];
+    const START: i32 = 1400;
+
+    /// SF fleet SUV (`engine/sf/fleet.mjs` suv: 4.8 m × 1.6 m × 2.2 m steel shell, `tough` 460 in source, 280 in release 28814519).
+    fn suv_with_tough(bodies: &mut Bodies, low: [i32; 3], tough: f32) -> u32 {
+        const SIZE: [usize; 3] = [48, 16, 22];
+        let mut cells = shell(SIZE, kind(STEEL, OWN));
+        let at = |x: usize, y: usize, z: usize| x + SIZE[0] * (z + SIZE[2] * y);
+        for y in 0..2 { for z in 0..SIZE[2] { for x in 0..SIZE[0] { cells[at(x, y, z)] = 0; } } }
+        for y in 9..14 { for x in 14..34 { for z in [0, SIZE[2] - 1] { cells[at(x, y, z)] = 0; } } }
+        let id = bodies.spawn(cells, SIZE, low, false);
+        let mut numbers = vec![0.0, 1.48, 96.0, 420.0, 0.54, 0.0, 0.0, 0.0, 0.0, 0.0, tough];
+        for (x, z, reach, front) in [
+            (38.56, 2.7, 5.94, true),
+            (38.56, 19.3, 5.94, true),
+            (9.62, 2.7, 7.09, false),
+            (9.62, 19.3, 7.09, false),
+        ] {
+            numbers.extend([x, 3.88, z, reach, front as u32 as f32, 1.0]);
+        }
+        assert!(bodies.motor(id, &numbers));
+        id
+    }
+
+    fn build_profile(bodies: &mut Bodies, base: i32, x_lo: i32, x_hi: i32, low_y: i32, top_y: i32, h: impl Fn(i32) -> i32) {
+        let mut runs = Vec::new();
+        for dy in low_y..=top_y {
+            let y = base + dy;
+            let mut x = x_lo;
+            while x < x_hi {
+                let want = if dy < h(x) { kind(ASPHALT, OWN) } else { 0 };
+                let x0 = x;
+                while x < x_hi && (if dy < h(x) { kind(ASPHALT, OWN) } else { 0 }) == want {
+                    x += 1;
+                }
+                for z in 3980..4130 {
+                    runs.push(Run { x0, x1: x, y, z, kind: want });
+                }
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+    }
+
+    /// Reproduces #364: an SUV launching off the 21% crest east of Leavenworth over ~15 m onto the >45° Greenwich
+    /// ramp at 120–130 km/h (~340 cells/s). Before #364, `way_back` missed air beyond 3 cells and fell back to
+    /// `unit(-r)`, pinching left/right corners inward along ±Z (`knock` 351–371 vs `closing` 309–339, 1.20× ratio)
+    /// and snapping 45°–52° ramps to 90° vertical faces, shattering release 28814519's SUV (`tough` 280 -> limit 336).
+    #[test]
+    fn greenwich_crest_flight_does_not_inflate_knock_or_shatter_suv() {
+        let base = 2400;
+        let cases: &[(i32, i32, f32, f32)] = &[
+            (120, 40, 125.0, 460.0),
+            (150, 40, 130.0, 460.0),
+            (120, 40, 125.0, 280.0),
+            (150, 40, 130.0, 280.0),
+        ];
+        for &(flat_len, crest_y, kmh, tough) in cases {
+            let mut bodies = Bodies::new();
+            let crest_x = START - flat_len;
+            let climb_len = 500;
+            let climb_start = crest_x - climb_len;
+            let h = |x: i32| -> i32 {
+                if x < climb_start {
+                    return crest_y - (climb_len as f32 * 0.21).round() as i32;
+                }
+                if x < crest_x {
+                    return crest_y - ((crest_x - x) as f32 * 0.21).round() as i32;
+                }
+                let s = x - START;
+                if s < 0 {
+                    return 0;
+                }
+                let i = (s / 10) as usize;
+                if i + 1 >= GREENWICH.len() {
+                    return *GREENWICH.last().unwrap();
+                }
+                let f = (s % 10) as f32 / 10.0;
+                (GREENWICH[i] as f32 * (1.0 - f) + GREENWICH[i + 1] as f32 * f).round() as i32
+            };
+            let low_y = crest_y - (climb_len as f32 * 0.21).round() as i32 - 8;
+            let top_y = (*GREENWICH.last().unwrap()).max(crest_y) + 80;
+            build_profile(&mut bodies, base, climb_start - 100, START + 500, low_y, top_y, h);
+
+            let spawn_x = crest_x - 250;
+            let spawn_y = base + h(spawn_x + 24) + 5;
+            let id = suv_with_tough(&mut bodies, [spawn_x, spawn_y, 4045], tough);
+            let grade_rad = 0.21f32.atan();
+            let want = kmh / 0.36;
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.asleep = false;
+                b.rot = about(2, grade_rad);
+                b.vel = [want * grade_rad.cos(), want * grade_rad.sin(), 0.0];
+            }
+            let (mut worst_k, mut worst_c) = (0.0f32, 0.0f32);
+            for _ in 0..(3 * 120) {
+                let b = bodies.list.iter_mut().find(|b| b.id == id && b.live.is_some())
+                    .unwrap_or_else(|| panic!("SUV (tough={tough}) shattered on Greenwich flight ({kmh} km/h, flat={flat_len})"));
+                let spd = dot(b.vel, b.vel).sqrt();
+                b.live.as_mut().unwrap().jolt = 0.0;
+                bodies.drive(id, if spd < want { 1.0 } else { 0.0 }, 0.0, 0.0, false, false);
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let c = bodies.touches.iter().map(|t| -t.closing).fold(0.0f32, f32::max);
+                if let Some(b) = bodies.list.iter().find(|b| b.id == id && b.live.is_some()) {
+                    let k = b.live.as_ref().unwrap().jolt;
+                    if k > worst_k {
+                        (worst_k, worst_c) = (k, c);
+                    }
+                } else {
+                    panic!("SUV (tough={tough}) shattered on Greenwich flight ({kmh} km/h, flat={flat_len}, closing={c:.1})");
+                }
+            }
+            assert!(worst_k > 100.0, "SUV must actually hit the ramp ({kmh} km/h, worst_k={worst_k:.1})");
+            assert!(
+                worst_k < 310.0 && worst_k <= worst_c * 1.12,
+                "Greenwich ramp knock must stay physical, not inflated (tough={tough}, {kmh} km/h: knock={worst_k:.1} vs closing={worst_c:.1})"
+            );
+        }
+
+        // Direct landings onto a 52° ramp at ~346 cells/s across launch pitches (-10°, 0°, +10°).
+        for &pitch_deg in &[-10.0f32, 0.0, 10.0] {
+            let mut bodies = Bodies::new();
+            build_profile(&mut bodies, base, 1200, 1800, -10, 190, |x| {
+                if x < 1500 { 0 } else { (((x - 1500) as f32 * 1.3).round() as i32).min(180) }
+            });
+            let id = suv_with_tough(&mut bodies, [1460, base + 45, 4045], 460.0);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.asleep = false;
+                b.rot = about(2, pitch_deg.to_radians());
+                b.vel = [346.0, 0.0, 0.0];
+            }
+            let (mut worst_k, mut worst_c) = (0.0f32, 0.0f32);
+            for _ in 0..90 {
+                let b = bodies.list.iter_mut().find(|b| b.id == id && b.live.is_some())
+                    .unwrap_or_else(|| panic!("SUV shattered on 52° ramp at pitch {pitch_deg}°"));
+                b.live.as_mut().unwrap().jolt = 0.0;
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let c = bodies.touches.iter().map(|t| -t.closing).fold(0.0f32, f32::max);
+                if let Some(b) = bodies.list.iter().find(|b| b.id == id && b.live.is_some()) {
+                    let k = b.live.as_ref().unwrap().jolt;
+                    if k > worst_k {
+                        (worst_k, worst_c) = (k, c);
+                    }
+                } else {
+                    panic!("SUV shattered on 52° ramp at pitch {pitch_deg}° (closing={c:.1})");
+                }
+            }
+            assert!(
+                worst_k > 150.0 && worst_k < 336.0 && worst_k <= worst_c * 1.18,
+                "52° ramp pitch={pitch_deg}°: knock={worst_k:.1} vs closing={worst_c:.1} must stay physical"
+            );
+        }
+    }
+
+    /// Entering a legal 21% San Francisco hill at 120 km/h must climb smoothly rather than falling back to
+    /// `unit(-r)` and suffering a brick-wall knock (`341` cells/s before #364).
+    #[test]
+    fn car_climbs_21_percent_hill_at_road_speed_without_wall_knock() {
+        let mut bodies = Bodies::new();
+        let base = 2400;
+        build_profile(&mut bodies, base, 1200, 1900, -10, 140, |x| {
+            if x < 1500 { 0 } else { (((x - 1500) as f32 * 0.21).round() as i32).min(120) }
+        });
+        let id = suv_with_tough(&mut bodies, [1430, base + 4, 4045], 460.0);
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.asleep = false;
+            b.vel = [333.0, 0.0, 0.0];
+        }
+        let mut worst_k = 0.0f32;
+        for _ in 0..80 {
+            let b = bodies.list.iter_mut().find(|b| b.id == id && b.live.is_some()).expect("SUV stays whole on 21% hill");
+            b.live.as_mut().unwrap().jolt = 0.0;
+            bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            let b = bodies.list.iter().find(|b| b.id == id && b.live.is_some()).expect("SUV stays whole on 21% hill");
+            worst_k = worst_k.max(b.live.as_ref().unwrap().jolt);
+        }
+        let b = the(&bodies, id);
+        assert!(worst_k < 100.0, "21% hill at 120 km/h had wall-like knock {worst_k:.1}");
+        assert!(b.vel[0] > 220.0, "SUV must keep climbing the 21% hill, not stop dead (vx={:.1})", b.vel[0]);
+    }
+
+    /// Guardrails for #364: vertical building walls still wreck cars when physical delta-V exceeds their limit,
+    /// and a 2-cell bridge/overpass hit from below blocks the car downward instead of pulling it upward.
+    #[test]
+    fn vertical_wall_crash_still_wrecks_and_overpass_blocks_from_below() {
+        let base = 2400;
+        // 1. Vertical brick wall head-on: tough=280 at 125 km/h (347 cells/s) and tough=460 at 200 km/h (556 cells/s) both shatter.
+        for &(tough, speed) in &[(280.0f32, 347.0f32), (460.0, 556.0)] {
+            let mut bodies = Bodies::new();
+            let mut runs = Vec::new();
+            for dy in -4..=0 {
+                for z in 3980..4130 {
+                    runs.push(Run { x0: 1200, x1: 1650, y: base + dy, z, kind: kind(ASPHALT, OWN) });
+                }
+            }
+            for dy in 1..=60 {
+                for z in 3980..4130 {
+                    runs.push(Run { x0: 1500, x1: 1520, y: base + dy, z, kind: kind(BRICK, OWN) });
+                }
+            }
+            bodies.ground.push(Edit::Runs(runs), false, None);
+            let id = suv_with_tough(&mut bodies, [1430, base + 4, 4045], tough);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.asleep = false;
+                b.vel = [speed, 0.0, 0.0];
+            }
+            let mut broke = false;
+            for _ in 0..40 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+                if !bodies.list.iter().any(|b| b.id == id && b.live.is_some()) {
+                    broke = true;
+                    break;
+                }
+            }
+            assert!(broke, "head-on vertical wall hit at {speed:.0} cells/s must still wreck tough={tough}");
+        }
+
+        // 2. Overpass slab (2 cells thick) struck from underneath pushes the car back down, never up through the deck.
+        let mut bodies = Bodies::new();
+        let mut runs = Vec::new();
+        for dy in -2..0 {
+            for z in 3980..4130 {
+                runs.push(Run { x0: 1350, x1: 1550, y: base + dy, z, kind: kind(ASPHALT, OWN) });
+            }
+        }
+        // Overpass deck at y = base + 30..base + 32 (2 cells thick).
+        for dy in 30..32 {
+            for z in 3980..4130 {
+                runs.push(Run { x0: 1350, x1: 1550, y: base + dy, z, kind: kind(ASPHALT, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let id = suv_with_tough(&mut bodies, [1420, base + 8, 4045], 460.0);
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.asleep = false;
+            b.vel = [0.0, 180.0, 0.0];
+        }
+        let mut max_y = f32::MIN;
+        for _ in 0..30 {
+            bodies.out.clear();
+            bodies.advance(STEP);
+            if bodies.list.iter().any(|b| b.id == id) {
+                max_y = max_y.max(spot(&bodies, id)[1]);
+            }
+        }
+        assert!(
+            max_y < (base + 28) as f32,
+            "overpass hit from below must block downward, not pull the car through the deck (max_y={max_y:.1}, deck={})",
+            base + 30
+        );
     }
 }
 

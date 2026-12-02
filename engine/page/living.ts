@@ -925,9 +925,21 @@ export function living(o: {
   }
   // In a shared world a thing lives when the world says which body it is: what it is comes from its record.
   const hoped = new Map<string, (thing: Thing) => void>()
+  const tellWrecked = (thing: Thing) => {
+    o.hud.notice(thing.name ? `Your ${thing.name} is wrecked` : 'Vehicle wrecked', 4000)
+  }
   if (o.world) o.world.onliving = ({ thing: ref, body }) => {
     const was = things.findIndex((t) => t.ref === ref)
-    if (was >= 0) { const old = things[was]; old.alive = false; things.splice(was, 1); unwear(old); if (riding === old) mount(null) }
+    if (was >= 0) {
+      const old = things[was]
+      old.alive = false
+      things.splice(was, 1)
+      unwear(old)
+      if (riding === old) {
+        mount(null)
+        if (!body) tellWrecked(old)
+      }
+    }
     const record = o.made?.().all.get(ref), controls = controlsOf(record?.controls)
     if (!body || !record || !controls) return
     const b = record.box, thing: Thing = { id: body, ref, alive: true, name: record.name, cells: new Int32Array(0), size: [b[3] - b[0], b[4] - b[1], b[5] - b[2]], low: [b[0], b[1], b[2]], motor: controls.motor, controls: controls.scheme, seats: controls.seats, eye: controls.eye, bare: controls.bare, kept: controls.fine, facts: factsLine(record.facts) || undefined, seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined }
@@ -1166,11 +1178,14 @@ export function living(o: {
       for (const id of told.broke) {
         const thing = things.find((t) => t.id === id)
         if (!thing) continue
-        // Broken: it lives no more, and whoever rode it is on their own feet where it broke.
+        // Broken: it lives no more, and whoever rode it is on their own feet where it broke — tell them why (#364).
         thing.alive = false
         things.splice(things.indexOf(thing), 1)
         unwear(thing)
-        if (riding === thing) mount(null)
+        if (riding === thing) {
+          mount(null)
+          tellWrecked(thing)
+        }
       }
       for (const state of told.live) {
         const thing = things.find((t) => t.id === state.id)

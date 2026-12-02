@@ -817,6 +817,7 @@ export function playHud(o: {
   style.textContent = STYLE
   document.head.append(style)
   const coarse = matchMedia('(pointer: coarse)')
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   const short = (name: string) => name === 'Lightsaber' ? 'Saber' : name
 
   // ── The safe area, as the page has it (env() read through a probe) ──
@@ -1230,6 +1231,7 @@ export function playHud(o: {
   const did = { chute: 0, flew: false, landed: 0 }
   let wasOn = true, wasCanopy = false, flyingSince = 0, afootMs = 0, offSince = 0
   let aimMetAt = -Infinity
+  let cuePos: [number, number] | null = null
   const place = (el: HTMLElement, x: number, y: number) => { el.style.translate = `${Math.round(x)}px ${Math.round(y)}px` }
   o.watch((gap) => {
     flushKit()
@@ -1363,6 +1365,7 @@ export function playHud(o: {
       }
     }
     // Beside the body, on the side with more room; with no body seen, in the middle a third of the way up.
+    const frameMs = Math.max(0, Math.min(gap, 100))
     if (cueChute || cueFly || cueLand) {
       const w = cues.offsetWidth, h = cues.offsetHeight
       const shown = [chute, fly, land].find((el) => el.classList.contains('on')) ?? fly, { lift, bleed } = solidOf(shown), up = lift + bleed, gap = 18
@@ -1376,13 +1379,55 @@ export function playHud(o: {
         } else { x = (b.left + b.right - w) / 2; y = Math.max(s.top + 88 + up, b.top - h - bleed - 56) }
       } else { x = (vw - w) / 2; y = Math.max(s.top + 72, vh - s.bottom - h - 78) }
       x = Math.max(s.left + 12 + up, Math.min(vw - s.right - 12 - w - bleed, x))
-      // Clear of the keys, minimap, street name, phone trigger and ask pill too: where the cue would meet one, it goes up above them.
+      // Clear of the keys, minimap, street name, phone trigger, ask pill, and center #aim reticle too (#304):
+      // keep a single crisp 14 px margin around #aim (avoiding double-padding) and hold clearance across transient
+      // `aim-body` reticle hides so the cue stays steady instead of dropping into center screen and hopping back.
       const keys = [...root.querySelectorAll<HTMLElement>('.act .use, .act .up, .act .down, .act .walks, .act .toolkey, .held'), ...document.querySelectorAll<HTMLElement>('#minimap, #ask-row, #where, [data-panel="phone-trigger"]')].filter((el) => el.offsetParent).map((el) => { const r = el.getBoundingClientRect(), k = solidOf(el); return { left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed } })
-      for (const k of keys) if (x - up < k.right && x + w + bleed > k.left && y - up < k.bottom && y + h + bleed > k.top) y = Math.min(y, k.top - gap - h - bleed)
+      const aimEl = document.querySelector<HTMLElement>('#aim')
+      const aimVisible = Boolean(aimEl && (aimEl.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true))
+      const aimActive = Boolean(aimEl && (aimVisible || html.classList.contains('aim-body')))
+      const aimClear = 14
+      const aimBox: Box | null = aimActive && aimEl
+        ? (() => { const r = aimEl.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { left: r.left - aimClear, top: r.top - aimClear, right: r.right + aimClear, bottom: r.bottom + aimClear } : null })()
+        : null
+      const hitsBox = (cx: number, cy: number, box: Box) => cx - up < box.right && cx + w + bleed > box.left && cy - up < box.bottom && cy + h + bleed > box.top
+      const cardAt = (cx: number, cy: number): Box => ({ left: cx - up, top: cy - up, right: cx + w + bleed, bottom: cy + h + bleed })
+      const hitsBody = (cx: number, cy: number) => {
+        const c = cardAt(cx, cy)
+        return all.some((p) => meets(c, { left: p.left - 12, top: p.top - 12, right: p.right + 12, bottom: p.bottom + 12 }))
+      }
+      for (const k of keys) if (hitsBox(x, y, k)) y = Math.min(y, k.top - gap - h - bleed)
+      if (aimBox && hitsBox(x, y, aimBox)) {
+        const aboveY = Math.floor(aimBox.top - h - bleed - 1)
+        const belowY = Math.ceil(aimBox.bottom + up + 1)
+        const fitsY = (cy: number) => cy - up >= s.top + 20 && cy + h + bleed <= vh - s.bottom && !keys.some((k) => hitsBox(x, cy, k)) && !hitsBody(x, cy)
+        if (fitsY(aboveY)) y = aboveY
+        else if (fitsY(belowY)) y = belowY
+        else y = aboveY
+      }
       y = Math.max(s.top + 20 + up, y)
-      place(cues, x, y)
-      const card: Box = { left: x - up, top: y - up, right: x + w + bleed, bottom: y + h + bleed }
-      cues.style.visibility = all.some((p) => meets(card, { left: p.left - 12, top: p.top - 12, right: p.right + 12, bottom: p.bottom + 12 })) || card.top < s.top || card.bottom > vh - s.bottom || card.left < s.left || card.right > vw - s.right ? 'hidden' : ''
+      const isClearAt = (cx: number, cy: number) => {
+        const c = cardAt(cx, cy)
+        return !(aimBox && meets(c, aimBox)) && !keys.some((k) => hitsBox(cx, cy, k)) && !hitsBody(cx, cy) && c.top >= s.top && c.bottom <= vh - s.bottom && c.left >= s.left && c.right <= vw - s.right
+      }
+      let drawX = x, drawY = y
+      if (cuePos && !reducedMotion.matches) {
+        const k = 1 - Math.exp(-frameMs / 70)
+        const sx = cuePos[0] + (x - cuePos[0]) * k
+        const sy = cuePos[1] + (y - cuePos[1]) * k
+        if (Math.hypot(x - sx, y - sy) >= 0.5 && isClearAt(sx, sy)) {
+          drawX = sx
+          drawY = sy
+        }
+      }
+      place(cues, drawX, drawY)
+      const card = cardAt(drawX, drawY)
+      const hitsAim = Boolean(aimBox && meets(card, aimBox))
+      const hideCue = hitsAim || hitsBody(drawX, drawY) || card.top < s.top || card.bottom > vh - s.bottom || card.left < s.left || card.right > vw - s.right
+      cues.style.visibility = hideCue ? 'hidden' : ''
+      cuePos = hideCue ? null : [drawX, drawY]
+    } else {
+      cuePos = null
     }
     // The stick, where the thumb is; not drawn at all where that is over the body (the thumb is the mark then, and the body is seen).
     const th = o.input.thumb, r = 56

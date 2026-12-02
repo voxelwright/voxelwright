@@ -37,7 +37,7 @@ const filled = (kinds) => { let n = 0; for (const k of kinds) if (k) n++; return
 
 /** A living() on a flat road at `road` metres, with `walls` (cells) standing; the looks it is asked for are kept. */
 const harness = ({ road = 15.6, walls = () => false } = {}) => {
-  const pieces = new Map(), looks = []
+  const pieces = new Map(), looks = [], notices = []
   const pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
   const alive = live.living({
     body: () => null,
@@ -46,7 +46,7 @@ const harness = ({ road = 15.6, walls = () => false } = {}) => {
     piece: (id) => pieces.get(id),
     look: (kinds, size) => { looks.push(kinds); return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { id: 0, cells: 1, low: [0, 0, 0], size: [...size], com: [0, 0, 0], faces: new Uint32Array(0) }, destroy() {} } },
     input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
-    hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice() {} },
+    hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice(text) { notices.push(text) } },
     pose,
     ground: () => road,
   })
@@ -60,7 +60,7 @@ const harness = ({ road = 15.6, walls = () => false } = {}) => {
     await new Promise((r) => setTimeout(r, 20))
     return thing
   }
-  return { alive, pieces, looks, pose, spawn }
+  return { alive, pieces, looks, notices, pose, spawn }
 }
 
 const road = 15.6, x0 = 760, z0 = 4074, low = (y = road * M) => [x0, y, z0]
@@ -262,6 +262,30 @@ console.log('7. core-reported wheel steering angle')
   check(
     rollingFx.frontTracks === 0 && rollingFx.frontSmokes === 0,
     `handbrake at speed leaves the front wheels clean (tracks front=${rollingFx.frontTracks}, smoke front=${rollingFx.frontSmokes}; rear ${rollingFx.rearTracks}/${rollingFx.rearSmokes})`,
+  )
+}
+
+// 9. When the vehicle being driven breaks (`told.broke`), the HUD tells the driver it was wrecked (#364).
+console.log('9. wrecked notice when ridden vehicle breaks')
+{
+  const h = harness()
+  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), name: 'beige SUV', low: low() }
+  const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
+  const suv = await h.spawn(making, com, at)
+  const bystander = await h.spawn({ ...making, name: 'parked saloon' }, com, [at[0] + 100, at[1], at[2]])
+  h.alive.mount(suv)
+  // A non-ridden car breaking says nothing to the driver.
+  h.alive.heard(said(0), { ...told, broke: [bystander.id] })
+  check(h.notices.length === 0 && h.alive.riding === suv, `a bystander breaking leaves the rider in their seat with no notice (${JSON.stringify(h.notices)})`)
+  // Dismounting voluntarily says nothing.
+  h.alive.mount(null)
+  check(h.notices.length === 0, `getting off manually triggers no wrecked notice (${JSON.stringify(h.notices)})`)
+  // Remount, then break the ridden vehicle: ends riding and tells the HUD it is wrecked.
+  h.alive.mount(suv)
+  h.alive.heard(said(0), { ...told, broke: [suv.id] })
+  check(
+    h.alive.riding === null && h.notices.length === 1 && /wrecked/i.test(h.notices[0]),
+    `breaking the ridden vehicle ends riding and shows a wrecked notice (${JSON.stringify(h.notices)})`,
   )
 }
 

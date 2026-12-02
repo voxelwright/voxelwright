@@ -5880,6 +5880,22 @@ pub fn surface4(x: i32, z: i32) -> i32 {
     })
 }
 
+/// Which building a column is in, as a number the same in every pack that holds it (its footprint's corners), or
+/// `None` outside every building: so that a Cleave cuts through the one building it was drawn across and stops at
+/// the party wall of the next (bodies.rs `cleave_targets`).
+pub fn building_at(x: i32, z: i32) -> Option<u64> {
+    PACKS.with_borrow(|packs| {
+        let p = pick(packs, x, z, 1)?;
+        let (bi, probe) = p.building_idx(x, z)?;
+        if !probe.inside {
+            return None;
+        }
+        let b = &p.buildings[bi];
+        let h = |v: i32| v as u32 as u64;
+        Some(h(b.low[0]) ^ h(b.low[1]).rotate_left(16) ^ h(b.high[0]).rotate_left(32) ^ h(b.high[1]).rotate_left(48))
+    })
+}
+
 /// Fast zero-allocation unedited column summary `(ground_y, built_top_y, built_kind)` for coarse 8-cell skyscraper
 /// block sampling. Skips kerb SDF, surface texturing, fixture spans, and eave blending (~15x faster than `column`).
 /// Returns `built_top_y <= ground_y` when the column has no building mass (open street, park, or tree canopy).
