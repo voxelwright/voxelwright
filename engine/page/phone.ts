@@ -224,6 +224,8 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   box-shadow: 0 2px 8px rgba(255, 59, 48, 0.65);
 }
 .ph-trig-badge[hidden] { display: none; }
+/* A pad has no Up Arrow: its key is not named to it (#382). */
+html[data-input="pad"] .ph-trig-kbd { display: none; }
 .ph-trig-kbd {
   padding: 2px 4px;
   border-radius: 4px;

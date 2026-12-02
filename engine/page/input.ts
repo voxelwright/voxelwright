@@ -428,7 +428,11 @@ export function input(canvas: HTMLCanvasElement, { phone = false, useButton = nu
         if (d.requestClose) d.requestClose()
         else if (d.dispatchEvent(new Event('cancel', { cancelable: true }))) d.close()
       } else if (scope.matches(':popover-open')) (scope as HTMLElement).hidePopover()
-      else (a ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }))
+      else {
+        const at = a ?? document.body
+        at.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true }))
+        at.dispatchEvent(new KeyboardEvent('keyup', { code: 'Escape', key: 'Escape', bubbles: true }))
+      }
       // (Focus the pad put on a key in play is let go of: the buttons are play's again.)
       if (scope === document.body && a && a === padFocused) { a.blur(); padFocused = null }
       return true

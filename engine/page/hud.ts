@@ -152,6 +152,7 @@ export function hud(input: Input): Hud {
     if (!starters.hidden && !starters.childElementCount) starters.replaceChildren(...self.starters.map((wish) => { const b = button('', `Start from: ${wish}`, wish); b.addEventListener('click', () => { line.value = wish; draw(); line.focus() }); return b }))
   }
   const drop = () => { if (picture) URL.revokeObjectURL(picture.shown); picture = null }
+  let startersList: readonly string[] = []
   const takes = { say: null as ((text: string) => void) | null, ask: null as ((ask: Pick<Ask, 'wish' | 'picture' | 'link' | 'fresh'>) => void) | null }
   /** Who hears the words as they are typed, and what it was last told: told again only when they change. */
   let typed: ((text: string, sent: boolean) => void) | null = null, told = ''
@@ -167,23 +168,24 @@ export function hud(input: Input): Hud {
     get onask() { return takes.ask },
     set onask(f: ((ask: Pick<Ask, 'wish' | 'picture' | 'link' | 'fresh'>) => void) | null) { takes.ask = f; draw() },
     take(take: (ask: Pick<Ask, 'wish' | 'picture' | 'link' | 'fresh'>, dry?: boolean) => boolean, label = 'Make') { takers.push({ take, label }) },
-    starters: [] as readonly string[],
+    // (Drawn again as they come: they arrive after the bar may already be open, which showed none, #386.)
+    get starters(): readonly string[] { return startersList },
+    set starters(list: readonly string[]) { startersList = list; starters.replaceChildren(); draw() },
     get open() { return leave !== null },
     show() {
       if (!self.onask && !self.onsubmit) return
-      if (!leave) leave = input.push({ name: 'typing', solid: true, text: true })
+      if (!leave) { leave = input.push({ name: 'typing', solid: true, text: true }); if (line.value || picture || link) void hear() }
       draw()
       if (document.activeElement !== line) line.focus()
     },
+    // Put away by Escape, the close key or a press off it, what was typed, the picture and the link stay for the next
+    // time it opens (#384): only sending lets them go.
     hide() {
       if (!leave) return
       leave(); leave = null
-      line.value = ''
       heardAsSaid = makeAnyway = false
       hearing++
       tell('')
-      link = ''
-      drop()
       draw()
       line.blur()
     },
@@ -205,12 +207,15 @@ export function hud(input: Input): Hud {
     return { wish, found, asked: { ...(made ? { wish: made } : {}), ...(picture ? { picture: picture.picture } : {}), ...(found ? { link: found } : {}), ...(fresh ? { fresh } : {}) } }
   }
   /** `fresh` (Shift with Enter): make it anew, even if one like it was made before. */
+  /** What was typed and given is let go: only once it is sent (or there was nothing to send). */
+  const clearDraft = () => { line.value = ''; link = ''; drop() }
   const submit = (fresh = false) => {
     const text = line.value.trim()
-    if (isSaying()) { self.hide(); if (text) self.onsubmit?.(text); return }
+    if (isSaying()) { clearDraft(); self.hide(); if (text) self.onsubmit?.(text); return }
     const { wish, found, asked } = asking(text, fresh)
-    if (!wish && !picture && !found) { self.hide(); return }
+    if (!wish && !picture && !found) { clearDraft(); self.hide(); return }
     if (wish && !picture && !found && !fresh) tell(wish, true)
+    clearDraft()
     self.hide()
     if (takers.some((taker) => taker.take(asked))) return
     self.onask?.(asked)
@@ -242,7 +247,8 @@ export function hud(input: Input): Hud {
   addEventListener('keydown', (e) => { if (leave && e.key === 'Escape' && e.target !== line && choice.hidden) self.hide() })
   // A press anywhere off the open bar puts it away (#75): on a phone the picture is the way back to play. That press is
   // only the putting away: its click is not also a click on the picture or on a key under it.
-  let dismissedAt = 0
+  // (Never, to begin with: from 0, every click in the page's first 400 ms was taken for one.)
+  let dismissedAt = -Infinity
   addEventListener('pointerdown', (e) => { if (!leave || ask.contains(e.target as Node)) return; dismissedAt = performance.now(); self.hide() }, true)
   addEventListener('click', (e) => { if (performance.now() - dismissedAt < 400) { e.preventDefault(); e.stopImmediatePropagation(); dismissedAt = 0 } }, true)
   which.addEventListener('click', () => { turn(); self.show(); void hear() })
@@ -290,6 +296,23 @@ export function hud(input: Input): Hud {
     if (cards && !cards.hidden && cards.offsetHeight) under.push(cards.offsetTop + cards.offsetHeight + 6)
     return under.length ? Math.max(...under) : 0
   }
+  // Notices are said to a screen reader too (#384), and their time does not run while the pointer rests on them or the
+  // page is hidden: one that went by unseen in a tab left open told nobody.
+  notices.setAttribute('role', 'status')
+  notices.setAttribute('aria-live', 'polite')
+  let noticesHeld = false
+  const running = new Set<{ hold(): void; go(): void }>()
+  const holdNotices = (on: boolean) => { if (on === noticesHeld) return; noticesHeld = on; for (const r of running) if (on) r.hold(); else r.go() }
+  // (Notices take no pointer, so the picture under them still takes a click: where the pointer is, is asked of their box.)
+  let over = false
+  const heldNow = () => document.hidden || over
+  addEventListener('pointermove', (e) => {
+    if (!running.size && !over) return
+    const r = notices.getBoundingClientRect()
+    const now = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
+    if (now !== over) { over = now; holdNotices(heldNow()) }
+  }, { passive: true })
+  document.addEventListener('visibilitychange', () => holdNotices(heldNow()))
   const notice = (text: string, ms = 4000) => {
     // Bound notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
     while (notices.childElementCount >= 2) notices.firstElementChild?.remove()
@@ -303,15 +326,21 @@ export function hud(input: Input): Hud {
     const need = noticeClearTop()
     if (need > cssTop) notices.style.top = `${Math.ceil(need)}px`
     notices.append(n)
-    let done = false
+    let done = false, left = ms, since = 0, timer: ReturnType<typeof setTimeout> | undefined
+    const run = {
+      hold() { if (timer === undefined) return; clearTimeout(timer); timer = undefined; left -= performance.now() - since },
+      go() { if (done || timer !== undefined) return; since = performance.now(); timer = setTimeout(clear, Math.max(500, left)) },
+    }
     const clear = () => {
       if (done) return
       done = true
       clearTimeout(timer)
+      running.delete(run)
       n.remove()
       if (!notices.childElementCount) notices.style.top = ''
     }
-    const timer = setTimeout(clear, ms)
+    running.add(run)
+    if (!noticesHeld) run.go()
     return clear
   }
   queueMicrotask(draw)
@@ -325,12 +354,26 @@ export function hud(input: Input): Hud {
     const mine = choosing.then(() => new Promise<number>((done) => {
       const said = document.createElement('p'), row = document.createElement('div')
       said.textContent = text
-      const pick = (i: number) => { leave(); choice.hidden = true; choice.replaceChildren(); done(i) }
+      said.id = 'choice-said'
+      // A question, for a screen reader and for a pad (input.ts: a panel marked `data-pad-menu` is steered by its d-pad,
+      // A and B) (#384). Its first answer takes the focus only when a press of the player's just asked it, so a question
+      // that comes by itself while one plays does not take a Space meant for a jump.
+      const asked = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive ?? false
+      const back = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+      const pick = (i: number) => {
+        leave(); choice.hidden = true; choice.replaceChildren(); delete choice.dataset.padMenu
+        if (back?.isConnected && choice.contains(document.activeElement) === false && document.activeElement === document.body) back.focus()
+        done(i)
+      }
       // Its keys are its own while it is up; everything else still moves the player.
       const leave = input.push({ name: 'choosing', key: (code) => { const i = code === 'Escape' ? -1 : code.startsWith('Digit') ? Number(code.slice(5)) - 1 : -2; if (i < -1 || i >= options.length) return false; pick(i); return true } })
       options.forEach((label, i) => { const b = document.createElement('button'), n = document.createElement('i'); b.type = 'button'; n.textContent = String(i + 1); b.append(n, label); b.addEventListener('click', () => pick(i)); row.append(b) })
       choice.replaceChildren(said, row)
+      choice.setAttribute('role', 'alertdialog')
+      choice.setAttribute('aria-labelledby', 'choice-said')
+      choice.dataset.padMenu = ''
       choice.hidden = false
+      if (asked) row.querySelector('button')?.focus({ focusVisible: true } as FocusOptions)
     }))
     choosing = mine
     return mine

@@ -260,6 +260,11 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   textMode = false; navs.length = 0
   for (const i of [12, 13, 14, 15, 9]) { currentPads = [makePad().pad]; gp.poll(0.016); currentPads = [makePad({ buttons: { [i]: true } }).pad]; gp.poll(0.016) }
   check(navs.join() === 'up,down,left,right,menu', `d-pad and Menu are asked of the menu (${navs.join()})`)
+  // With no menu up, D-pad left is T (time stops and starts again), held as the key is (#382: the pill said "T to resume" to a pad).
+  menuUp = false; keysFired.length = 0
+  currentPads = [makePad().pad]; gp.poll(0.016)
+  currentPads = [makePad({ buttons: { 14: true } }).pad]; gp.poll(0.016)
+  check(keysFired.includes('KeyT') && gp.held('KeyT'), `D-pad left with no menu up presses and holds T (${keysFired.join() || 'none'}, held ${gp.held('KeyT')})`)
   gp.dispose()
 }
 

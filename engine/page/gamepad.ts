@@ -382,6 +382,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
           if ((btnPressed(pad, 1) && free(1)) || btnPressed(pad, 6)) heldCodes.add('KeyC') // B/Circle or LT: fly down
           if (btnPressed(pad, 4) || btnPressed(pad, 10)) heldCodes.add('ShiftLeft') // LB or L3: sprint
         }
+        // D-pad left: T, which stops time and starts it again (main.ts reads it held, as the key is). #382
+        if (btnPressed(pad, 14) && free(14)) heldCodes.add('KeyT')
       }
 
       // Rising-edge button triggers.
@@ -410,7 +412,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       const eR3 = edge(11)
       const eUp = edge(12)
       const eDown = edge(13)
-      edge(14)
+      const eLeft = edge(14)
       const eRight = edge(15)
 
       // Enter/exit vehicle (Y/Triangle -> KeyE)
@@ -419,6 +421,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       if (eR3 || eUp) fireKey('KeyV')
       // Map (View/Share -> KeyM)
       if (eSelect) fireKey('KeyM')
+      // Time (D-pad left -> KeyT)
+      if (eLeft) fireKey('KeyT')
 
       if (mounted) {
         // Cycle chase camera (RB/R1 or D-pad Down -> KeyC)

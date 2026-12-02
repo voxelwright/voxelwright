@@ -74,7 +74,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Turn and tilt | Right-drag or Shift-drag | - | - |
 | 2D or 3D | 2, 3 | 2D / 3D button | - |
 | **Anywhere** | | | |
-| Make something from words ([making](/making)) | Enter opens the ask bar (where the realm does not make things, Enter opens the eggs' line) | Ask bar | - |
+| Make something from words ([making](/making)) | Enter opens the ask bar (where the realm does not make things, Enter opens the eggs' line). Put away with Esc, its close key or a press off it, it keeps what was typed, and its picture or link, until they are sent | Ask bar | - |
 | Type an egg's phrase | / (and Enter in the first view) | - | - |
 | End an egg | Esc | Tap the banner (first view) | - |
 | Open the billboard ahead | O | Tap the board | - |
@@ -304,9 +304,10 @@ The road graph, places and landmarks come from `map.bin` (format `MAP1`), which 
 | R3, D-pad up | V | V |
 | D-pad down | Walk or fly (B) | Next camera |
 | View / Share | Map | Map |
+| D-pad left | Stop or start time (T) | Stop or start time (T) |
 | Menu / Options | Settings, and again to put them away | Settings |
 
-**Menus by pad alone** (`nav` in `engine/page/input.ts`). Where a menu is up, the pad steers it instead of play: an open dialog or popover, the map, Settings opened by Menu, the first view, or a key the pad itself put the focus on. There the d-pad moves the focus from key to key, A presses the focused key, and B backs out (it closes a dialog or popover, or is Escape to the panel). A button a menu takes does nothing in play until it is let go, so A in a menu never jumps or holds the handbrake. With the tool wheel open, the d-pad goes round the wedges, the right stick points at one (with or without the mouse held), and A or LB picks. Anywhere else the buttons are play's, as in the table. A phone open while driving and a question asked while walking leave them so. Whichever device was used last (keys, mouse, touch or pad) is `input.device`, and `<html data-input>`, for prompts to read.
+**Menus by pad alone** (`nav` in `engine/page/input.ts`). Where a menu is up, the pad steers it instead of play: an open dialog or popover, the map, Settings opened by Menu, the first view, or a key the pad itself put the focus on. There the d-pad moves the focus from key to key, A presses the focused key, and B backs out (it closes a dialog or popover, or is Escape to the panel). A button a menu takes does nothing in play until it is let go, so A in a menu never jumps or holds the handbrake. With the tool wheel open, the d-pad goes round the wedges, the right stick points at one (with or without the mouse held), and A or LB picks. Anywhere else the buttons are play's, as in the table. A phone open while driving leaves them so. A question (`hud.choose`, such as Reset world's) is a pad's menu while it is up; its first answer takes the focus only when a press of the player's asked it. Whichever device was used last (keys, mouse, touch or pad) is `input.device`, and `<html data-input>`. Prompts read it: the Fly and Walk cues say D-pad ↓, the Parachute cue A, the tool's key LB and the stopped-time pill D-pad ←, and keys a pad has no button for (the phone's ↑, a witness's F) are not named to it.
 
 The left stick has a radial dead zone of 0.12 (`STICK_DEADZONE`), the triggers 0.04 (`TRIGGER_DEADZONE`). Steering follows a cubic curve for precision near the centre, and the triggers a gentle square curve. **Rumble** runs on pads that support dual-rumble: a continuous hum from revs, tyre slip and rough ground, and pulses for crashes, hard landings and gear shifts. Reduced motion turns it off.
 
