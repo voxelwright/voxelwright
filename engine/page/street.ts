@@ -122,7 +122,7 @@ interface Car {
   shaken?: number
   /** Thrown by a blast or struck by a driven car: it lives until the street is reset or the eye is far from it, wherever nobody is. */
   thrown?: boolean
-  /** When this car was woken by a driven-vehicle crash (seconds on `performance.now()`), for cap recycling. */
+  /** When this car was woken by a driven-vehicle crash (sim seconds), for cap recycling. */
   crashed?: number
   /** Last non-waking contact timestamp (seconds), for cooldown on rail/non-motorized vehicles. */
   hitAt?: number
@@ -145,7 +145,7 @@ interface Car {
   route?: { piece: BusPiece; i: number; served: number; dwell?: number }
   /** Robotaxi spinning roof LiDAR turret piece, mode ('normal' | 'stuck'), and spin phase (radians). */
   dome?: Piece | null; domeMode?: '' | 'normal' | 'stuck'; lidarAngle?: number
-  /** Active robotaxi freeze/deadlock at an intersection or blocking a narrow street (seconds on performance.now()). */
+  /** Active robotaxi freeze/deadlock at an intersection or blocking a narrow street (sim seconds). */
   rtStuck?: { at: number; until: number; kind: 'intersection' | 'narrow'; stutter: number; microEnd: number; lastHazard?: number; nextChime?: number; chimeStep?: number; wasMicro?: boolean }
   /** Cooldown timestamp after recovering from a robotaxi freeze, and last evaluated junction/road so rolls happen once. */
   rtCool?: number; rtNode?: number; rtRoadKey?: string
@@ -1387,6 +1387,7 @@ export function street(o: {
   }
   let lastSeconds = 0
   let lastFolkClock = 0
+  let hasFolkStep = false
   let lastLod: LodStats = { ring1: 0, ring2: 0, ring3: 0, total: 0, capped: 0, suppressedTaken: 0, caps: { ...DEFAULT_RING_CAPS } }
   let macroAt = -99, macroRing3 = 0
   /** Where people were drawn last, for the cars to wait for them on a crossing, plus Ring-1 sidewalk pedestrians for near-miss reactions. */
@@ -1411,10 +1412,12 @@ export function street(o: {
     const settled = o.settled?.() ?? NOBODY_SETTLED
     const prevSeconds = lastSeconds
     const prevFolkClock = lastFolkClock
-    const dt = Math.max(0, Math.min(0.1, seconds - lastSeconds))
-    const pausedGap = prevSeconds > 0 && seconds - prevSeconds > 1.0
+    const dt = hasFolkStep ? Math.max(0, Math.min(0.1, seconds - lastSeconds)) : Math.max(0, Math.min(0.1, seconds))
+    const pausedGap = hasFolkStep && seconds - prevSeconds > 1.0
+    const rewound = hasFolkStep && (t < prevFolkClock - 1e-4 || seconds < prevSeconds - 1e-4)
     lastSeconds = seconds
     lastFolkClock = t
+    hasFolkStep = true
     wanted(eye)
     if (o.shocks.length !== lastAwningShockLen) {
       awningCache.clear()
@@ -1429,7 +1432,7 @@ export function street(o: {
       }
     }
     const activeThreats = syncPanicFlow(eye, t)
-    const nowPerf = performance.now() / 1000
+    const nowPerf = simTime
     const activeHorn = hornPulse && nowPerf - hornPulse.t < 2.6 ? hornPulse : null
     if (hornPulse && !activeHorn) hornPulse = null
     // Stuck robotaxis that nearby Ring-1 sidewalk pedestrians react to (turning, yelling, and filming with phones).
@@ -1580,7 +1583,7 @@ export function street(o: {
     lastLod = { ...queried.stats, ring3: Math.max(queried.stats.ring3, macroRing3), total: queried.stats.ring1 + queried.stats.ring2 + Math.max(queried.stats.ring3, macroRing3) }
 
     const wasmRvo = hasWasmCrowd()
-    const rvoDt = dt > 1e-4 ? dt : 0.016
+    const rvoDt = dt > 1e-4 ? dt : 0
     interface PedPrep {
       ev: (typeof queried.people)[number]
       st: CrowdAgentState | null
@@ -1741,7 +1744,7 @@ export function street(o: {
           : false
         const gapSinceSeen = st ? (pausedGap ? prevSeconds - st.seen : seconds - st.seen) : Infinity
         const stGround = st ? groundAt(st.x, st.z) : gNom
-        const stale = !st || clockJump || gapSinceSeen > 1.5 || seconds < st.seen - 0.5 || distNom > 800 || !Number.isFinite(stGround) || stGround <= -25
+        const stale = !st || rewound || clockJump || gapSinceSeen > 1.5 || seconds < st.seen - 0.5 || distNom > 800 || !Number.isFinite(stGround) || stGround <= -25
         if (stale) {
           st = {
             x: nomX,
@@ -1832,7 +1835,7 @@ export function street(o: {
                 st!.crouched = stayCrouched
                 if (!stayCrouched) {
                   maxSpeed = Math.max(20, ev.speed * 1.4)
-                  const spd = Math.min(maxSpeed, cd / rvoDt)
+                  const spd = rvoDt > 0 ? Math.min(maxSpeed, cd / rvoDt) : 0
                   prefVx = (cdx / cd) * spd
                   prefVz = (cdz / cd) * spd
                 } else {
@@ -1898,7 +1901,7 @@ export function street(o: {
             const adx = st!.rainSpot.x - st!.x, adz = st!.rainSpot.z - st!.z, ad = Math.hypot(adx, adz)
             if (ad > 6 && hasAwningAt(st!.x, st!.z, st!.y) === null) {
               maxSpeed = Math.max(16, ev.speed * 1.25)
-              const spd = Math.min(maxSpeed, ad / rvoDt)
+              const spd = rvoDt > 0 ? Math.min(maxSpeed, ad / rvoDt) : 0
               prefVx = (adx / ad) * spd
               prefVz = (adz / ad) * spd
             } else {
@@ -2043,6 +2046,8 @@ export function street(o: {
               movedSpeed = Math.hypot(st!.x - prevX, st!.z - prevZ) / dt
             }
             x = st!.x; z = st!.z; y = st!.y
+          } else if (dt <= 1e-4 && !stale) {
+            x = st!.x; z = st!.z; y = st!.y
           } else if (lod === 1) {
             let a = held.get(seed)
             if (want || hdx || hdz || rtdx || rtdz || a) {
@@ -2078,7 +2083,7 @@ export function street(o: {
     // Batched WASM ORCA/RVO2 step across all Ring 1 & Ring 2 pedestrians + player/vehicle static obstacle agents.
     let rvoStepMs = 0
     const rvoPedCount = rvoIndices.length
-    if (wasmRvo && rvoPedCount > 0) {
+    if (wasmRvo && rvoPedCount > 0 && rvoDt > 0) {
       o.land.crowd_clear_obstacles?.()
       const mem = o.land.memory!
       const ptr = o.land.crowd_agents_ptr!()
@@ -2244,6 +2249,26 @@ export function street(o: {
           const g2 = groundAt(pr.x, pr.z)
           pr.y = Number.isFinite(g2) && g2 > -25 ? Math.max(st.y, g2) : -30
         }
+        if (pr.mode === 'rain' && !pr.rainSheltered && st.rainSpot && Math.hypot(st.rainSpot.x - st.x, st.rainSpot.z - st.z) <= 6) {
+          pr.rainSheltered = true
+          rainShelteredNow++
+        }
+      }
+    } else if (wasmRvo && rvoPedCount > 0) {
+      // Time stopped (`dt === 0`): skip `crowd_step` and hold every walker at its frozen `CrowdAgentState` (#379).
+      for (let i = 0; i < rvoPedCount; i++) {
+        const pr = preps[rvoIndices[i]], st = pr.st!
+        pr.x = st.x; pr.z = st.z
+        if (pr.ev.lod === 1) {
+          const spd = Math.hypot(st.vx, st.vz)
+          const sx = spd > 1.5 ? st.vx / spd : pr.ev.hx
+          const sz = spd > 1.5 ? st.vz / spd : pr.ev.hz
+          pr.y = smoothFeetAt(pr.x, pr.z, sx, sz, st.y)
+        } else {
+          const g2 = groundAt(pr.x, pr.z)
+          pr.y = Number.isFinite(g2) && g2 > -25 ? Math.max(st.y, g2) : -30
+        }
+        pr.movedSpeed = Math.hypot(st.vx, st.vz)
         if (pr.mode === 'rain' && !pr.rainSheltered && st.rainSpot && Math.hypot(st.rainSpot.x - st.x, st.rainSpot.z - st.z) <= 6) {
           pr.rainSheltered = true
           rainShelteredNow++
@@ -2881,7 +2906,7 @@ export function street(o: {
     a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
   ]
   const drawn = new Set<Car>()
-  const show = (c: Car, view: View, nowShow = performance.now() / 1000) => {
+  const show = (c: Car, view: View, nowShow = simTime) => {
     const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
     const dFlat = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
     const isMoving = c.kind === 'traffic' || c.kind === 'tram' || c.kind === 'cable'
@@ -4045,7 +4070,8 @@ export function street(o: {
   }
   const hideStations = () => { for (const depot of depots) hideDepot(depot) }
   const depotStep = (dt: number, view: View) => {
-    const now = performance.now() / 1000
+    if (dt <= 0) return
+    const now = simTime
     for (const depot of depots) {
       if (!depot.model) continue
       const st = depot.service.station, sid = depot.service.id
@@ -4226,7 +4252,7 @@ export function street(o: {
   /** How long a vehicle is, halved, from which it is a streetcar, a cable car or a bus (cells): in the way by where its sides are (`inPath`), not its middle. */
   const LONG = 40
   const drive = (dt: number, view: View, t: number) => {
-    simTime += dt
+    if (dt <= 0) return
     for (let k = nearMissCues.length - 1; k >= 0; k--) {
       if (simTime - nearMissCues[k].at > 2.4) nearMissCues.splice(k, 1)
     }
@@ -4471,7 +4497,7 @@ export function street(o: {
       }
       // Individualized driver speed, rain wet-surface scaling, cornering slowdown, siren yield cap, and blast shock.
       let v0 = limit(r) * profile.speedBias * rf.topSpeedScale
-      const nowDrive = performance.now() / 1000
+      const nowDrive = simTime
       const isRT = c.model.kind === 'robotaxi'
       const nudged = !!c.honked && nowDrive - c.honked < 2.5
       if (nudged && c.shaken !== undefined) c.shaken = undefined
@@ -5127,7 +5153,9 @@ export function street(o: {
         let v = schedV
         if (st) {
           seenKeys.add(key)
-          const stepS = Math.min(schedS, st.s + Math.max(schedV, CABLE_SPEED) * Math.max(dt, 0.001))
+          const stepS = dt > 0
+            ? Math.min(schedS, st.s + Math.max(schedV, CABLE_SPEED) * dt)
+            : Math.min(schedS, st.s)
           along(l.p, l.cum, st.s, Q)
           along(l.p, l.cum, stepS, P)
           const prevBox = { x: Q.x, z: Q.z, heading: Math.atan2(Q.tz, Q.tx), halfL, halfW }
@@ -5243,6 +5271,7 @@ export function street(o: {
   const tramsDrive = (dt: number, view: View, t: number, any: boolean) => {
     const m = ready.get('streetcar') ?? ready.get('cable-car')
     if (!m) return
+    if (dt <= 0 && trams.length) return
     const eye = view.eye
     // As many on each line near the eye as its length holds, set down out of sight once the street is filled.
     for (const l of tramLines) {
@@ -5594,7 +5623,8 @@ export function street(o: {
     if (m.car?.going) { m.car.going.vx = m.vx; m.car.going.vz = m.vz }
   }
   const reactiveDrive = (dt: number) => {
-    const now = performance.now() / 1000
+    if (dt <= 0) return
+    const now = simTime
     // Drain scheduled traffic horn responses even right after horn release.
     for (let i = hornQueue.length - 1; i >= 0; i--) {
       if (now < hornQueue[i].when) continue
@@ -5790,7 +5820,7 @@ export function street(o: {
         // Both the striking vehicle and the woken street car dent immediately on impact; keep woken crash cars exterior-only
         // so collisions never decode or draw 3.6M-cell per=8 interiors (reachable on-foot waking still loads interiors).
         if (m.thing) o.alive.hit(m.thing, hitAt, [nx, 0, nz], hitSpeed, hitSpeed * 80)
-        pending.set(c, { inside: false, push: [px, py, pz], asked: now, then: (thing: Thing) => o.alive.hit(thing, hitAt, [-nx, 0, -nz], hitSpeed, hitSpeed * 80) })
+        pending.set(c, { inside: false, push: [px, py, pz], asked: performance.now() / 1000, then: (thing: Thing) => o.alive.hit(thing, hitAt, [-nx, 0, -nz], hitSpeed, hitSpeed * 80) })
         void wake(c, pending.get(c)!)
         // Immediate tactile recoil on the striking vehicle.
         if (recoil > 0) shove(m, -nx * recoil, m.ridden ? Math.min(12, recoil * 0.08) : 0, -nz * recoil)
@@ -5854,23 +5884,25 @@ export function street(o: {
       lastEye = [eye[0], eye[1], eye[2]]
       let tl = performance.now()
       const lap = (n: string) => { const now = performance.now(); laps[n] = (laps[n] ?? 0) + ((now - tl) - (laps[n] ?? 0)) * 0.1; tl = now }
+      const simDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.1, dt) : 0
+      simTime += simDt
       park(eye, o.hour())
       lap('park')
-      if (roads.size && ready.size) { spawn(view, !filled); busSpawn(view, !filled, o.clock()); filled = true }
+      if (roads.size && ready.size && (!filled || simDt > 0)) { spawn(view, !filled); busSpawn(view, !filled, o.clock()); filled = true }
       lap('spawn')
-      drive(dt, view, o.clock())
+      drive(simDt, view, o.clock())
       lap('drive')
-      depotStep(dt, view)
+      depotStep(simDt, view)
       lap('depot')
-      tramsDrive(dt, view, o.clock(), !trams.length)
+      tramsDrive(simDt, view, o.clock(), !trams.length)
       lap('trams')
-      cableCars(dt, o.clock(), view)
+      cableCars(simDt, o.clock(), view)
       lap('cables')
       const feet = o.feet()
       lap('feet')
       shaken(view)
       lap('shaken')
-      reactiveDrive(dt)
+      reactiveDrive(simDt)
       lap('reactive')
       probe()
       lap('probe')
@@ -5880,14 +5912,14 @@ export function street(o: {
       lap('reachable')
       offer(feet)
       lap('offer')
-      const nowShow = performance.now() / 1000
+      const nowShow = simTime
       for (const c of parked.values()) show(c, view, nowShow)
       lap('showParked')
       for (const c of traffic) show(c, view, nowShow)
       lap('showTraffic')
       for (const c of depotCars) show(c, view, nowShow)
       lap('showDepot')
-      showStations(view, dt)
+      showStations(view, simDt)
       lap('showStation')
       for (const c of cables) show(c, view, nowShow)
       lap('showCables')
@@ -5916,6 +5948,7 @@ export function street(o: {
       hornWas = false; lastHornPulse = -99; lastTrafficHorn = -99
       lastCrowdShout = -99; crowdShoutsStat = 0; rtFilmersStat = 0; rtYellersStat = 0; stuckHonksStat = 0; lastStuckHorn = -99
       simTime = 0
+      lastSeconds = 0; lastFolkClock = 0; hasFolkStep = false
       aiStats.laneChanges = 0; aiStats.detours = 0; aiStats.sirenYields = 0; aiStats.activeEmergency = 0; aiStats.deadlocksResolved = 0
       detourCache.map.clear(); nearMissCues.length = 0; pedNearMissCool.clear(); activeCongested.clear(); activeBlockedSig = ''
       watching.clear(); crowdAgents.clear(); awningCache.clear(); lastFlowSig = ''; lastFlowRefresh = -99; flowSpansActive = 0; lastAwningShockLen = o.shocks.length
@@ -5956,7 +5989,7 @@ export function street(o: {
       }
     },
     get robotaxis() {
-      const now = performance.now() / 1000
+      const now = simTime
       return {
         services: ROBOTAXI_SERVICES.map((s) => ({ id: s.id, name: s.name, badge: s.badge, station: s.station.name })),
         stations: depots.map((depot) => {
@@ -5989,7 +6022,7 @@ export function street(o: {
           const svcModel = robotaxiModels.get(svc.id)
           if (!svcModel) return null
           const eye = lastEye ?? [svc.station.cx, 50, svc.station.cz]
-          const nowT = performance.now() / 1000
+          const nowT = simTime
           // Prefer a visible incident beside actual sidewalk traffic, keeping existing taxis when equally suitable.
           const crowdNear = (x: number, z: number) => {
             let film = 0, yell = 0
@@ -6252,7 +6285,7 @@ export function street(o: {
     },
     lights(sink) {
       if (!on) return
-      const nowSec = performance.now() / 1000
+      const nowSec = simTime
       const emitList = (list: readonly Car[]) => {
         for (let i = 0; i < list.length; i++) {
           const c = list[i]

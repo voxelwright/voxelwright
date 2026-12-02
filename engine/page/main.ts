@@ -728,7 +728,11 @@ async function main() {
   // Who stands in the world for the residents to go round (#371): said once the person's own body and the others are there.
   let inTheWay: () => readonly (readonly [number, number, number])[] = () => []
   // The town's residents (#218): by rule from place and from the clock every page of a world shares. `?people=0` leaves them out.
-  const folkClock = { now: () => Date.now() / 1000 }
+  // On solo pages this clock advances with sim time (`worldRate` / `rewind.clock`), so stopping, slowing or rewinding time freezes street life too (#379).
+  const soloClockEpoch = Date.now() / 1000
+  let soloSimTime = 0
+  let rewindPrevClock: number | null = null
+  const folkClock = { now: () => soloClockEpoch + soloSimTime }
   const shocks: Shock[] = []
   /** Where the cutter cut (street life closes the roads it broke, as a blast's). */
   const cuts: { at: [number, number, number]; radius: number }[] = []
@@ -1331,6 +1335,12 @@ async function main() {
     stepSpells(dt)
     /** How fast the world goes this frame: its own pace (a shared world's), times the spells'. */
     const worldRate = tempo.rate * spellRate
+    if (rewind) {
+      if (rewindPrevClock !== null) soloSimTime += rewind.clock - rewindPrevClock
+      rewindPrevClock = rewind.clock
+    } else {
+      soloSimTime += dt * worldRate
+    }
     rainTime += dt * worldRate
     smoke.setRate(worldRate)
     const v = view(), to = fit()
@@ -1351,11 +1361,11 @@ async function main() {
       if (!indoors) {
         if (resetWarmFrames > 0) {
           // Stagger post-reset world cut, street repopulation, and neighborhood hydration across frames (#255).
-          if (resetWarmFrames <= 2) streetLife?.frame(dt, v)
+          if (resetWarmFrames <= 2) streetLife?.frame(dt * worldRate, v)
           if (resetWarmFrames <= 1) neighborhood?.frame(v)
           resetWarmFrames--
         } else {
-          streetLife?.frame(dt, v)
+          streetLife?.frame(dt * worldRate, v)
           neighborhood?.frame(v)
         }
       }
@@ -3993,7 +4003,7 @@ async function main() {
     })
     streetLife = life
     if (landing && first && !first.engaged) life.enabled = false
-    if (query.get('people') !== '0') folk.from.push(observeNpcFolk(life.folk, true))
+    if (query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
   }
   if (BAY_ON && !far && query.get('neighborhood') !== '0') {
     void firstPicture.then(() => createNeighborhood({
