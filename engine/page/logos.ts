@@ -63,9 +63,10 @@ export const MARKS: Record<string, Mark> = {
       pen.restore()
     },
     // (The hairline of light inside its broad stroke, as its halo lights it; under 28 px that is under a pixel, and
-    // the stroke is solid. Its halo is a pixel round it; `art` already reserves that 1 px margin via `clear = 1`,
-    // so cap `side` at `min(h, (h + 2) * 0.9)` to match `draw`'s 0.9 box without double-shrinking small sizes.)
-    pixels: { square: (w, h) => { const side = Math.min(h, (h + 2) * 0.9); return [(w - side) / 2, (h - side) / 2, side] }, across: [0, 24], up: [1.153, 22.846], finer: 22, halo: '#ffffff', paint: (pen, fine) => { pen.fillStyle = '#0d0d0d'; pen.fill(new Path2D(X_SOLID)); if (fine) { pen.fillStyle = '#ffffff'; pen.fill(new Path2D(X_HAIRLINE)) } } },
+    // the stroke is solid with slight optical weight compensation so the thin diagonal arm stays >= 2 px wide at 10-18 px.
+    // Its halo is a pixel round it; `art` already reserves that 1 px margin via `clear = 1`, so cap `side` at
+    // `min(h, (h + 2) * 0.9)` to match `draw`'s 0.9 box without double-shrinking small sizes.)
+    pixels: { square: (w, h) => { const side = Math.min(h, (h + 2) * 0.9); return [(w - side) / 2, (h - side) / 2, side] }, across: [0, 24], up: [1.153, 22.846], finer: 22, halo: '#ffffff', paint: (pen, fine) => { const p = new Path2D(X_SOLID); pen.fillStyle = '#0d0d0d'; pen.fill(p); if (fine) { pen.fillStyle = '#ffffff'; pen.fill(new Path2D(X_HAIRLINE)) } else { pen.strokeStyle = '#0d0d0d'; pen.lineJoin = 'round'; pen.lineWidth = 1.2; pen.stroke(p) } } },
   },
   // Its mark: the white "in" in its blue square, as the top of its offices carries it. (Its wordmark was tried, #450:
   // "Linked" beside the square is 3.7 times as wide as it is tall, so tall enough to be read from the park it was
@@ -162,11 +163,11 @@ export function art(pen: Pen, mark: Mark, w: number, h: number): void {
   // keeps it within 0.75 px of where it is (a stem 1.8 px wide is 2, not 1 as rounding each edge alone may make it),
   // else the nearest; at least a pixel past the one before it, and none past the picture's own edge (`most`): a mark
   // too small for a pixel each (Twitch under 7 px, LinkedIn under 9) runs out of room at its far side.
-  const snap = (keys: number[], at: number, unit: number, most: number) => {
+  const snap = (keys: number[], at: number, unit: number, least: number, most: number) => {
     const to: number[] = []
     keys.forEach((k, i) => {
       const where = at + k * unit, kept = i ? to[i - 1] + Math.round((k - keys[i - 1]) * unit) : Math.round(where)
-      to.push(Math.max(Math.abs(kept - where) <= 0.75 ? kept : Math.round(where), i ? to[i - 1] + 1 : -Infinity))
+      to.push(Math.max(Math.abs(kept - where) <= 0.75 ? kept : Math.round(where), i ? to[i - 1] + 1 : least))
     })
     for (let i = to.length - 1; i >= 0; i--) to[i] = Math.min(to[i], i === to.length - 1 ? most : to[i + 1] - 1)
     return to
@@ -177,7 +178,7 @@ export function art(pen: Pen, mark: Mark, w: number, h: number): void {
     for (let i = 1; i < to.length; i++) if (p < to[i]) return keys[i - 1] + ((p - to[i - 1]) / Math.max(1, to[i] - to[i - 1])) * (keys[i] - keys[i - 1])
     return keys[keys.length - 1] + (p - to[to.length - 1]) / unit
   }
-  const { across, up } = mark.pixels, ax = snap(across, x0, unit * squeeze, w - clear), ay = snap(up, y0, unit, h - clear)
+  const { across, up } = mark.pixels, ax = snap(across, x0, unit * squeeze, clear, w - clear), ay = snap(up, y0, unit, clear, h - clear)
   const flat = glyphOf(mark, side)
   const picture = pen.createImageData(w, h), d = picture.data, us = Array.from({ length: w }, (_, i) => Math.floor(back(i + 0.5, across, ax, unit * squeeze) * FINE))
   for (let j = 0; j < h; j++) {

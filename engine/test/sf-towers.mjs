@@ -58,8 +58,9 @@ export function decodePng(png) {
   }
   const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 0 ? 1 : 0
   if (!w || !h || bitDepth !== 8 || !bpp || interlace !== 0) throw new Error(`unsupported PNG ${w}x${h} depth=${bitDepth} colorType=${colorType} interlace=${interlace}`)
-  const stride = w * bpp, raw = inflateSync(Buffer.concat(idat)), data = new Uint8Array(w * h * 4)
+  const stride = w * bpp, raw = inflateSync(Buffer.concat(idat))
   if (raw.length < h * (stride + 1)) throw new Error(`truncated PNG data (${raw.length} < ${h * (stride + 1)})`)
+  const data = new Uint8Array(w * h * 4)
   const prev = new Uint8Array(stride), cur = new Uint8Array(stride)
   for (let y = 0; y < h; y++) {
     const f = raw[y * (stride + 1)], rowOff = y * (stride + 1) + 1
