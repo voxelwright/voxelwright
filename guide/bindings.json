@@ -143,7 +143,7 @@
     "engine/core/src/bodies/carve.rs": "lines:^fn (rebuild_physics|finalize_carve)\\(",
     "engine/core/src/ragdoll.rs": "lines:pub const RAGDOLL_STEP:|pub fn step_substep\\(",
     "engine/core/src/ballistics.rs": "lines:fn (dda_ray_ex|swept_sphere_dda|step_projectile)\\(",
-    "engine/core/src/bodies/living.rs": "lines:let drag = |let coast = ",
+    "engine/core/src/bodies/living.rs": "lines:^const (ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE):|let j_(rr|offroad|aero|over|eng) = ",
     "engine/page/avbd-rubble.ts": "lines:^export const MAX_RUBBLE_BODIES|^const AVBD_ITERATIONS|stepF32\\[(2|6|7)\\] = |const clampedDt",
     "engine/page/main.ts": "lines:rubble\\.step\\(encoder",
     "engine/world.mjs": "lines:Nobody else decides anything"
@@ -234,7 +234,7 @@
   },
   ".agents/skills/vehicle-dynamics/SKILL.md": {
     "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):",
-    "engine/core/src/bodies/living.rs": "lines:^const (SAG|DAMP|ROAD|STOP|HILL|GRIPS):|fn (surface_factor|inner|step|rides)\\(|GRASS \\| EARTH \\| SAND",
+    "engine/core/src/bodies/living.rs": "lines:^const (SAG|DAMP|ROAD|STOP|HILL|GRIPS|MAX_FEET|ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE|HOLD_SPEED|HOLD_RELEASE|DEMAND_THROTTLE|DRIVE_OPPOSE_BLEND):|fn (surface_factor|inner|step|rides)\\(|GRASS \\| EARTH \\| SAND",
     "engine/page/mover.ts": "lines:living_(motor|drive_aux)"
   },
   ".agents/skills/village-home-stack/SKILL.md": {

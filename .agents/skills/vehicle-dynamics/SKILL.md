@@ -5,7 +5,7 @@ description: How a car makes and loses grip (tyre slip, the friction circle, loa
 
 # Vehicle dynamics
 
-Version 2, 2026-11-30 (#304): rules 12 and 13 and the rule 4 variant come from the pilot review. A discipline skill: it holds the physics and the engineering judgment, not one
+Version 3, 2026-12-01 (#307): updates ground truth for the continuous longitudinal model in `Live::inner` (rolling resistance, quadratic aero, power-independent overrun engine braking, normal-load hill-start hold, driven-rear-only power oversteer, boost grip cap removal, stack-allocated wheel loop). Rules 12 and 13 and the rule 4 variant came from the pilot review (#304). A discipline skill: it holds the physics and the engineering judgment, not one
 library's API. For Jolt's vehicle classes see `jolt-physics`; for wasm hot loops see `rust-wasm-core`; for how a
 drive sounds see `game-sound`; for touch and pad driving controls see `game-hud`.
 
@@ -49,7 +49,17 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   into a grip factor. The page sends motor numbers with `living_motor` and boost, wetness and surface grip with
   `living_drive_aux` (`engine/page/mover.ts`); an omitted wetness or surface grip goes as `NaN`, which the core leaves as it was.
 - **The rung we are on.** See the ladder below. Today's cars are on rung 1 with hand-written handling layered on
-  top (drift, boost, launch, recovery). Name the rung before judging a line.
+  top (drift, boost, launch, recovery). `Live::inner` uses a continuous longitudinal model with no `go == 0.0` branch:
+  drive torque calibrated to meet Chalmers rolling resistance (`ROLL_RESIST = 0.01`, `0.01·Fz`) and quadratic
+  aerodynamic drag (`AERO_DRAG = 2.5e-5`, ~1.93 cells/s² at 100 km/h) at `top`, closed-throttle overrun engine braking
+  (`ENGINE_BRAKE = 30.0` cells/s², ~0.31 g, scaled down for `heavy` and independent of `power`), and a normal-load
+  standstill/hill-start hold (`HOLD_SPEED = 6.0`, `HOLD_RELEASE = 0.004`) fourth-order complementary to overrun so
+  vehicles stop cleanly downhill, hold against bumper nudges, never roll back on light throttle, and release smoothly
+  in the commanded direction.
+  Wheel scratch buffers live on the stack (`MAX_FEET = 16`, zero heap allocations per step), power-oversteer cuts
+  driven rear wheels only (`!w.steers && w.drives`), and nitrous boost raises thrust and `top` without inflating the
+  tyre's `μ·N` grip cap. Per-axis longitudinal/lateral grip caps remain on rung 1 until the combined friction circle
+  lands alongside archetype test re-baselining. Name the rung before judging a line.
 
 ## The fidelity ladder
 
