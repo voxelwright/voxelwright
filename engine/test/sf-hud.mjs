@@ -24,7 +24,8 @@
 // the picture, Escape), the input given back to the world and the keys of play shown again.
 // Street life is switched off for it (`engine.street.enabled`, kept off as the first view is left): a car that stops
 // beside the body offers E to take it over the body, and took the E that opens the wheel.
-// A picture with the boxes drawn on (red the body, green what is over the picture) is kept beside each, in `boxes/`.
+// Pictures of every state and `boxes/` overlay copies (red the body, green what is over the picture) are saved when
+// `--shots` is given (plus `stand` and any failing state in default runs).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -1243,16 +1244,21 @@ try {
         await page.close()
       }
       // (#255) The old `?hud=classic` is gone: a page asked for it has the default HUD, the wheel, not the realm's bare keys.
-      if (size === sizes[0]) {
-        console.log(`\n?hud=classic at ${size}`)
+      // And a preset + resolution setting chosen are there again when the page is opened again (once: a load is long), with
+      // an address's ?shadows=0 kept over it — run at the end of `wide` so closing the reload never contends with `context`.
+      const wantClassic = size === sizes[0]
+      const wantPersist = size === 'wide' && modes.includes('default')
+      if (wantClassic || wantPersist) {
         const page = await context.newPage()
-        await page.goto(`${site.url}/sf/index.html?hud=classic`)
-        const up = await until(page, () => !!globalThis.engine?.playHud, 300_000)
-        const got = up ? await page.evaluate(() => ({ mode: globalThis.engine.playHud.mode, html: document.documentElement.dataset.hud ?? null, realm: document.querySelector('div#realm')?.dataset.hud ?? null, wheel: !!document.querySelector('#realm .wheel') })) : null
-        check(!!got && got.mode === 'wheel' && got.html === 'wheel' && got.realm === 'wheel' && got.wheel, `?hud=classic gives the default HUD, the wheel (${JSON.stringify(got)})`)
-        // A preset and resolution setting chosen are there again when the page is opened again (once: a load is long), and an address's ?shadows=0 is kept over it.
-        // Run here at the end of `wide` so closing this reload never contends with `context at wide`'s WebGPU boot.
-        if (size === 'wide' && modes.includes('default')) {
+        if (wantClassic) {
+          console.log(`\n?hud=classic at ${size}`)
+          await page.goto(`${site.url}/sf/index.html?hud=classic`)
+          const up = await until(page, () => !!globalThis.engine?.playHud, 300_000)
+          const got = up ? await page.evaluate(() => ({ mode: globalThis.engine.playHud.mode, html: document.documentElement.dataset.hud ?? null, realm: document.querySelector('div#realm')?.dataset.hud ?? null, wheel: !!document.querySelector('#realm .wheel') })) : null
+          check(!!got && got.mode === 'wheel' && got.html === 'wheel' && got.realm === 'wheel' && got.wheel, `?hud=classic gives the default HUD, the wheel (${JSON.stringify(got)})`)
+        }
+        if (wantPersist) {
+          if (!wantClassic) await page.goto(`${site.url}/sf/index.html`)
           await page.waitForFunction(() => globalThis.engine?.graphics, null, { timeout: 300_000 })
           await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.graphics.resolution = { auto: false, scale: 0.6 } })
           await page.goto(`${site.url}/sf/index.html?shadows=0`)

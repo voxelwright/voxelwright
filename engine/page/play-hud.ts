@@ -602,7 +602,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     }
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
-      top: max(6px, calc(env(safe-area-inset-top, 0px) + 4px)) !important;
+      top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
       max-inline-size: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 120px) !important;
       padding: 4px 10px !important;
       gap: 2px !important;

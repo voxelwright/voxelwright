@@ -380,7 +380,12 @@ export function hud(input: Input): Hud {
       choice.hidden = false
       // A task later: a question opened in the microtask of a keydown (e.g. Enter submitting the Make bar once connect.ts
       // is cached) must not move focus onto option 0 before that key's keypress/keyup finishes, or the key auto-clicks it.
-      if (asked) focusTimer = setTimeout(() => { if (!choice.hidden && row.isConnected) row.querySelector('button')?.focus({ focusVisible: true } as FocusOptions) })
+      if (asked) focusTimer = setTimeout(() => {
+        if (choice.hidden || !row.isConnected) return
+        const active = document.activeElement
+        if (choice.contains(active) || active?.closest('dialog[open], [aria-modal="true"]')) return
+        row.querySelector('button')?.focus({ focusVisible: true } as FocusOptions)
+      })
     }))
     choosing = mine
     return mine

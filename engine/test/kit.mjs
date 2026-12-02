@@ -868,9 +868,9 @@ export async function film(page, seconds, act = async () => {}) {
 /** Captures a PNG screenshot, compositing any presented WebGPU canvas beneath HTML HUD so headless Vulkan frames are non-blank. */
 export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
   // Headless Vulkan can omit the swap chain from a browser screenshot. Chrome paints
-  // an ordinary image from the same canvas in the right stacking order, including on mobile.
-  // Every canvas that is seen gets the same treatment: the minimap and the kit's own canvases are WebGPU swap chains
-  // too, and were left out (a blank minimap in every QA picture).
+  // an ordinary image/2D copy from the same canvas in the right stacking order, including on mobile.
+  // Live WebGPU canvases (`body > canvas`, `.mm-gpu`) are blitted right after their render turn;
+  // 2D overlays (`.mm-ov`, `.wm-ov`) and retained on-demand kit WebGPU canvases (`.vx-canvas`) are composited directly by Chrome.
   // Declare a harness hold around the capture so synchronous canvas.toDataURL and headless page.screenshot pauses
   // are never counted as player-facing frame_stall anomalies (#255).
   const holdId = await page.evaluate(() => globalThis.engine?.recorder?.beginHold?.('shotBuffer') ?? null).catch(() => null)
@@ -879,13 +879,24 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
     frame = await page.evaluateHandle(async () => {
       const world = document.querySelector('body > canvas') ?? document.querySelector('canvas')
       if (!world || !world.width || !world.height) return null
-      await new Promise((done) => requestAnimationFrame(done))
+      // Wait for an actually rendered frame (not a skipped rest rAF) and run in its microtask right after queue.submit().
+      await new Promise((done) => {
+        const e = globalThis.engine
+        if (typeof e?.watch === 'function' && !e.resting) {
+          let off = () => {}
+          const timer = setTimeout(() => { off(); done() }, 1000)
+          off = e.watch(() => { off(); clearTimeout(timer); queueMicrotask(done) })
+        } else {
+          requestAnimationFrame(done)
+        }
+      })
       const pictures = []
       const clones = []
       for (const canvas of document.querySelectorAll('canvas')) {
         if (!canvas.width || !canvas.height) continue
-        // 2D canvases (.mm-ov, .wm-ov, and Voxelmorphism kit .vx-canvas controls) are painted directly by Chrome in
-        // screenshots; never probe via getContext('2d') on source canvases because that permanently locks an
+        // 2D overlays (.mm-ov, .wm-ov) and retained on-demand Voxelmorphism kit WebGPU canvases (.vx-canvas) are
+        // composited directly by Chrome (reading a retained WebGPU swap chain outside its draw turn returns blank
+        // pixels); never probe via getContext('2d') on source canvases because that permanently locks an
         // uninitialized WebGPU canvas (such as .mm-gpu before map.bin loads) into a 2D context (#304).
         if (canvas.matches('.mm-ov, .wm-ov, .vx-canvas')) continue
         const box = canvas.getBoundingClientRect()
@@ -894,13 +905,18 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
         if (style.display === 'none' || style.visibility === 'hidden') continue
         // Prefer a direct 2D canvas blit (GPU->2D copy in ~0 ms) over synchronous PNG toDataURL + Image decode (~1.3 s).
         let copy = null
+        let c2 = null
         try {
-          const c2 = document.createElement('canvas')
+          c2 = document.createElement('canvas')
           c2.width = canvas.width
           c2.height = canvas.height
           const ctx = c2.getContext('2d')
           if (ctx) { ctx.drawImage(canvas, 0, 0); copy = c2 }
-        } catch { copy = null }
+          else { c2.width = 0; c2.height = 0 }
+        } catch {
+          if (c2) { c2.width = 0; c2.height = 0 }
+          copy = null
+        }
         if (copy) {
           clones.push({ canvas, box, style, node: copy })
           continue
