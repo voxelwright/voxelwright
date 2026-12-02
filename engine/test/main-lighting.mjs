@@ -216,9 +216,9 @@ try {
   const belowHorizon = sunsetSamples.filter((s) => s.rawSun[1] <= 0.001)
   const maxDayAtOrBelow = Math.max(...belowHorizon.map((s) => s.day))
   const maxSunAlphaAtOrBelow = Math.max(...belowHorizon.map((s) => s.lightSun[3]))
-  // Direct light coming from the held sunset direction (west, dot(sun.xz, rawSun.xz) > 0) while rawSun.y <= 0:
+  // Direct light coming from the held low-sun direction (sun.y < 0.2, as opposed to the moon at sun.y ~= 0.7) while rawSun.y <= 0:
   const maxHeldSunLuma = Math.max(0, ...belowHorizon
-    .filter((s) => s.sun[0] * s.rawSun[0] + s.sun[2] * s.rawSun[2] > 0)
+    .filter((s) => s.sun[1] < 0.2)
     .map((s) => luma(s.lightSun)))
   const horizonLuma = luma(atHorizon.lightSun)
 
