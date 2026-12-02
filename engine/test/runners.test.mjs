@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
-const { here } = kit
+const { coreRerunPassed, coreTimingFailures, here } = kit
 
 const runNode = (script, args, extraEnv = {}) =>
   spawnSync(process.execPath, [script, ...args], {
@@ -173,12 +173,14 @@ test('kit.mjs launches Chrome under a 120-char TMPDIR without mutating process.e
   mkdirSync(longTmp, { recursive: true })
   try {
     // End-to-end launch first so old code fails on the real Chrome SingletonSocket SIGABRT.
-    const r = spawnSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        `import { browsers } from './test/kit.mjs'
+    // Skipped only in browser-free CI where PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1.
+    if (process.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD !== '1') {
+      const r = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { browsers } from './test/kit.mjs'
 const before = process.env.TMPDIR
 const browser = await browsers.chrome()
 try {
@@ -188,13 +190,14 @@ try {
 } finally {
   await browser.close()
 }`,
-      ],
-      { cwd: here, env: { ...process.env, TMPDIR: longTmp }, encoding: 'utf8', timeout: 30_000 },
-    )
-    assert.equal(r.status, 0, `expected Chrome to start under 120-char TMPDIR:\nstdout: ${r.stdout}\nstderr: ${r.stderr}`)
-    const out = JSON.parse(r.stdout.trim().split('\n').at(-1))
-    assert.equal(out.ok, 4)
-    assert.equal(out.sameTmp, true)
+        ],
+        { cwd: here, env: { ...process.env, TMPDIR: longTmp }, encoding: 'utf8', timeout: 30_000 },
+      )
+      assert.equal(r.status, 0, `expected Chrome to start under 120-char TMPDIR:\nstdout: ${r.stdout}\nstderr: ${r.stderr}`)
+      const out = JSON.parse(r.stdout.trim().split('\n').at(-1))
+      assert.equal(out.ok, 4)
+      assert.equal(out.sameTmp, true)
+    }
 
     // Unit check for chromeLaunchEnv: short TMPDIR stays untouched; long TMPDIR gets a short private dir cleaned up.
     assert.equal(typeof kit.chromeLaunchEnv, 'function', 'kit.mjs should export chromeLaunchEnv')
@@ -214,4 +217,226 @@ try {
   } finally {
     rmSync(longTmp, { recursive: true, force: true })
   }
+})
+
+test('all.mjs --no-draw and --ci select the GPU-free / pure-Node CI set and reject excluded --only names', () => {
+  const noDraw = runNode('test/all.mjs', ['--no-draw', '--list'])
+  assert.equal(noDraw.status, 0, noDraw.stdout + noDraw.stderr)
+  const noDrawNames = noDraw.stdout.trim().replace(/^all \d+:\s*/, '').split(',').map((s) => s.trim())
+  assert.ok(noDrawNames.includes('core') && noDrawNames.includes('types') && noDrawNames.includes('pwa') && noDrawNames.includes('city-glass'))
+  for (const drawing of ['city', 'falls', 'rubble-ground', 'flight']) {
+    assert.ok(!noDrawNames.includes(drawing), `--no-draw must exclude drawing check ${drawing}`)
+  }
+
+  const ci = runNode('test/all.mjs', ['--no-draw', '--ci', '--list'])
+  assert.equal(ci.status, 0, ci.stdout + ci.stderr)
+  const ciNames = ci.stdout.trim().replace(/^all \d+:\s*/, '').split(',').map((s) => s.trim())
+  for (const want of ['runners', 'almanac', 'pwa', 'city-glass', 'social-ui', 'traffic-dead-end', 'server-security']) {
+    assert.ok(ciNames.includes(want), `--no-draw --ci should include ${want}`)
+  }
+  for (const skip of ['core', 'types', 'doorsmash-ui', 'hud-ui', 'judged', 'drivable', 'rulewrite']) {
+    assert.ok(!ciNames.includes(skip), `--no-draw --ci must exclude ${skip}`)
+  }
+
+  const badDraw = runNode('test/all.mjs', ['--no-draw', '--only', 'falls', '--list'])
+  assert.equal(badDraw.status, 2, `expected exit 2 when --only names a drawing check with --no-draw\n${badDraw.stdout}\n${badDraw.stderr}`)
+  assert.match(badDraw.stderr, /excluded by --no-draw: falls/)
+
+  const badCi = runNode('test/all.mjs', ['--no-draw', '--ci', '--only', 'doorsmash-ui', '--list'])
+  assert.equal(badCi.status, 2, `expected exit 2 when --only names a ciSkip check with --ci\n${badCi.stdout}\n${badCi.stderr}`)
+  assert.match(badCi.stderr, /skipped in --ci: doorsmash-ui/)
+})
+
+test('coreTimingFailures and coreRerunPassed only accept pure wall-clock timing failures in --lib', () => {
+  const timingOut = `
+running 566 tests
+melee::tests::perf_16_dueling_weapons_one_second --- FAILED
+failures:
+
+---- melee::tests::perf_16_dueling_weapons_one_second stdout ----
+melee perf: 16 dueling weapons x 120 ticks (240 substeps) = 1.695 ms (661 events)
+
+thread 'melee::tests::perf_16_dueling_weapons_one_second' (123) panicked at src/melee.rs:4288:9:
+16 dueling weapons x 120 ticks (240 substeps) took 1.695 ms (budget < 1.5 ms; 661 events)
+note: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace
+
+
+failures:
+    melee::tests::perf_16_dueling_weapons_one_second
+
+test result: FAILED. 541 passed; 1 failed; 24 ignored; 0 measured; 0 filtered out; finished in 30.0s
+
+error: test failed, to rerun pass \`--lib\`
+`
+  assert.deepEqual(coreTimingFailures(timingOut), ['melee::tests::perf_16_dueling_weapons_one_second'])
+
+  // A non-timing test failing beside a timing test must stay red (return null).
+  const mixedOut = timingOut
+    .replace('1 failed;', '2 failed;')
+    .replace(
+      '    melee::tests::perf_16_dueling_weapons_one_second',
+      '    bodies::tests::some_logic_test\n    melee::tests::perf_16_dueling_weapons_one_second',
+    )
+  assert.equal(coreTimingFailures(mixedOut), null)
+
+  // A timing test failing a logic assertion (even after printing ms earlier in stdout) must return null.
+  const logicPanicInTimingTest = `
+running 566 tests
+failures:
+
+---- nav::tests::rvo2_200_agent_antipodal_crossing_and_narrow_doorway stdout ----
+RVO2 200-agent antipodal crossing: mean step=0.514 ms, arrived=10/200
+
+thread 'nav::tests::rvo2_200_agent_antipodal_crossing_and_narrow_doorway' (456) panicked at src/nav/mod.rs:691:9:
+expected >= 180/200 agents to cross antipodal ring without deadlock (got 10)
+
+
+failures:
+    nav::tests::rvo2_200_agent_antipodal_crossing_and_narrow_doorway
+
+test result: FAILED. 541 passed; 1 failed; 24 ignored; 0 measured; 0 filtered out; finished in 30.0s
+
+error: test failed, to rerun pass \`--lib\`
+`
+  assert.equal(coreTimingFailures(logicPanicInTimingTest), null)
+
+  // Integration test failure or count mismatch must return null.
+  assert.equal(coreTimingFailures(timingOut.replace('`--lib`', '`--test probe_shift`')), null)
+  assert.equal(coreTimingFailures(timingOut.replace('1 failed;', '2 failed;')), null)
+
+  assert.equal(coreRerunPassed('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 565 filtered out; finished in 0.1s\n', 1), true)
+  assert.equal(coreRerunPassed('test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 566 filtered out; finished in 0.0s\n', 1), false)
+  assert.equal(coreRerunPassed('test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 564 filtered out; finished in 0.1s\n', 1), false)
+})
+
+test('all.mjs --only core reruns timing-only --lib failures once alone, runs integration/doc targets, and keeps real failures red', () => {
+  const withFakeCargo = (scriptBody) => {
+    const bin = mkdtempSync(join(tmpdir(), 'all-core-shim-'))
+    const logFile = join(bin, 'calls.log')
+    try {
+      const shim = join(bin, 'cargo')
+      writeFileSync(shim, `#!/bin/sh\necho "$*" >> "${logFile}"\n${scriptBody}\n`)
+      chmodSync(shim, 0o755)
+      const r = runNode('test/all.mjs', ['--only', 'core'], { PATH: `${bin}:${process.env.PATH ?? ''}` })
+      const calls = readFileSync(logFile, 'utf8').trim().split('\n')
+      return { r, calls }
+    } finally {
+      rmSync(bin, { recursive: true, force: true })
+    }
+  }
+
+  const timingFailBlock = `cat <<'EOF'
+running 566 tests
+failures:
+
+---- melee::tests::perf_16_dueling_weapons_one_second stdout ----
+melee perf: 16 dueling weapons x 120 ticks (240 substeps) = 1.620 ms (661 events)
+
+thread 'melee::tests::perf_16_dueling_weapons_one_second' (99) panicked at src/melee.rs:4288:9:
+16 dueling weapons x 120 ticks (240 substeps) took 1.620 ms (budget < 1.5 ms; 661 events)
+
+
+failures:
+    melee::tests::perf_16_dueling_weapons_one_second
+
+test result: FAILED. 541 passed; 1 failed; 24 ignored; 0 measured; 0 filtered out; finished in 1.0s
+
+error: test failed, to rerun pass '--lib'
+EOF
+exit 101`
+
+  // 1. Timing-only flake passes single-threaded rerun + integration + doc -> exits 0 and reports flake.
+  {
+    const { r, calls } = withFakeCargo(`
+case "$*" in
+  *"--test-threads=1"*)
+    echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 565 filtered out; finished in 0.1s"
+    exit 0 ;;
+  *"--test *"*)
+    echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s"
+    exit 0 ;;
+  *"--doc"*)
+    echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.0s"
+    exit 0 ;;
+  *)
+    ${timingFailBlock} ;;
+esac`)
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.match(r.stdout, /flaked beside others, passed alone: core/)
+    assert.equal(calls.length, 4, `expected initial + timing rerun + integration + doc, got:\n${calls.join('\n')}`)
+    assert.match(calls[1], /--lib --quiet -- --test-threads=1 --exact melee::tests::perf_16_dueling_weapons_one_second/)
+    assert.match(calls[2], /--test \*/)
+    assert.match(calls[3], /--doc/)
+  }
+
+  // 2. Non-timing test failing beside timing test -> never retried, exits 1.
+  {
+    const { r, calls } = withFakeCargo(`
+cat <<'EOF'
+running 566 tests
+failures:
+
+---- melee::tests::perf_16_dueling_weapons_one_second stdout ----
+thread 'melee::tests::perf_16_dueling_weapons_one_second' (99) panicked at src/melee.rs:4288:9:
+16 dueling weapons x 120 ticks (240 substeps) took 1.620 ms (budget < 1.5 ms; 661 events)
+
+---- bodies::tests::broken_physics stdout ----
+thread 'bodies::tests::broken_physics' (100) panicked at src/bodies.rs:10:5:
+assertion failed: left == right
+
+
+failures:
+    bodies::tests::broken_physics
+    melee::tests::perf_16_dueling_weapons_one_second
+
+test result: FAILED. 540 passed; 2 failed; 24 ignored; 0 measured; 0 filtered out; finished in 1.0s
+
+error: test failed, to rerun pass '--lib'
+EOF
+exit 101`)
+    assert.equal(r.status, 1, r.stdout + r.stderr)
+    assert.equal(calls.length, 1, `mixed failure must never trigger a rerun, got:\n${calls.join('\n')}`)
+  }
+
+  // 3. Integration test failing after timing rerun passes -> stays red (exits 1).
+  {
+    const { r, calls } = withFakeCargo(`
+case "$*" in
+  *"--test-threads=1"*)
+    echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 565 filtered out; finished in 0.1s"
+    exit 0 ;;
+  *"--test *"*)
+    echo "shifted core unit tests failed"
+    exit 101 ;;
+  *)
+    ${timingFailBlock} ;;
+esac`)
+    assert.equal(r.status, 1, r.stdout + r.stderr)
+    assert.equal(calls.length, 3, `expected initial + timing rerun + failing integration, got:\n${calls.join('\n')}`)
+  }
+
+  // 4. Real slowdown: timing rerun also fails -> stays red (exits 1).
+  {
+    const { r, calls } = withFakeCargo(`
+case "$*" in
+  *"--test-threads=1"*)
+    ${timingFailBlock} ;;
+  *)
+    ${timingFailBlock} ;;
+esac`)
+    assert.equal(r.status, 1, r.stdout + r.stderr)
+    assert.equal(calls.length, 2, `expected initial + failed timing rerun only, got:\n${calls.join('\n')}`)
+  }
+})
+
+test('all.mjs --changed --no-draw and --changed --ci report excluded checks', () => {
+  const r = runNode('test/all.mjs', ['--changed', '--no-draw', '--list'], { ENGINE_CHANGED_FILES: 'engine/test/falls.mjs' })
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  assert.match(r.stdout, /--no-draw: skipped 1 drawing check: falls/)
+  assert.match(r.stdout, /\bnothing\b/)
+
+  const rCi = runNode('test/all.mjs', ['--changed', '--no-draw', '--ci', '--list'], { ENGINE_CHANGED_FILES: 'engine/test/doorsmash-ui.mjs' })
+  assert.equal(rCi.status, 0, rCi.stdout + rCi.stderr)
+  assert.match(rCi.stdout, /--ci: skipped 1 check: doorsmash-ui/)
+  assert.match(rCi.stdout, /\bnothing\b/)
 })
