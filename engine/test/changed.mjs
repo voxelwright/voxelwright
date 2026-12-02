@@ -69,6 +69,7 @@ export const OUTSIDE_RUNNERS = {
   'providers.mjs': { kind: 'helper', reason: 'mocked model provider routes imported by test/models.mjs' },
   'rows.mjs': { kind: 'helper', reason: 'reference board fixtures imported by test/versus.mjs' },
   'sf-towers.mjs': { kind: 'helper', reason: 'SF tower projection helper imported by SF sign checks' },
+  'smooth-shapes.mjs': { kind: 'helper', reason: 'synthetic voxel shapes imported by test/smooth-cars.mjs' },
   'soak-faults.mjs': { kind: 'helper', reason: 'shared soak anomaly fault gate imported by drive-soak, chaos-soak, and sleep-watch' },
   'webkit.mjs': { kind: 'helper', reason: 'macOS WebKit host wrapper imported by test/webkit-footprint.mjs' },
   // Closer SF realm checks (require built dist-sf or live deploy; run directly by name)

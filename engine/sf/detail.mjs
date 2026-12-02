@@ -43,7 +43,7 @@ const SEAM = [12, 12, 14], ARCH = [14, 14, 16], PANE = [9, 10, 12], CLEAR = [34,
 /** How wide the black band round a pane is, in texels (4.5 cm), and over how many it ends. */
 const BAND = 7, BAND_EDGE = 1.5
 /** A seam is a line: as long as this at least, in texels (15 cm), and no wider on the whole than this. */
-const SEAM_LONG = 24, SEAM_WIDE = 4.5
+const SEAM_LONG = 24, SEAM_WIDE = 6
 /** A lamp this far down a view (of its height, from the top) is a reflector or a fog lamp, and does not light. */
 const LAMPS_ABOVE = 0.62
 
@@ -413,7 +413,12 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
     // (A seam is a long thin line. The dark edge of a mirrored cloud, the shade under a crease, a blot: not drawn.)
     for (const part of partsOf(seamMask, W, H)) {
       const long = Math.max(part.x1 - part.x0, part.y1 - part.y0) + 1
-      if (long < SEAM_LONG || part.texels.length > long * SEAM_WIDE) for (const t of part.texels) seamMask[t] = 0
+      let fat = 0
+      for (const t of part.texels) {
+        const x = t % W, y = (t - x) / W
+        if (x >= 2 && x + 2 < W && y >= 2 && y + 2 < H && seamMask[t - 2] && seamMask[t + 2] && seamMask[t - 2 * W] && seamMask[t + 2 * W]) fat++
+      }
+      if (long < SEAM_LONG || part.texels.length > long * SEAM_WIDE || fat > part.texels.length * 0.12) for (const t of part.texels) seamMask[t] = 0
     }
     // (What is left of a seam's faint edge goes with it: only texels beside a kept one are drawn.)
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {

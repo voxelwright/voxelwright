@@ -734,6 +734,7 @@ export function carveWheelWells(
         }
       }
       if (sawTyre) tyreTopY = (y + 1) / per + low[1]
+      else if (tyreTopY > minY + 3.0) break
     }
     const bakedR = tyreTopY > minY + 5.6 ? (tyreTopY - minY) * 0.47 : 0
 
