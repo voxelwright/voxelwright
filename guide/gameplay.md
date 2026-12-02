@@ -462,7 +462,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 
 | Part | Source | Check |
 | --- | --- | --- |
-| Keys and modes | `engine/page/input.ts`, `engine/page/keys.ts` | `engine/test/keys.mjs`, `engine/test/keys-stay.mjs` |
+| Keys and modes | `engine/page/input.ts`, `engine/page/keys.ts` | `engine/test/keys.mjs`, `engine/test/keys-stay.mjs`, `engine/test/input-stack.mjs` |
 | First view, EXPLORE & Map Dive | `engine/page/first.ts`, `engine/page/entry.ts`, `engine/page/explore.ts` | `engine/test/sf-entry.mjs`, `engine/test/sf-explore.mjs` |
 | Body, canopy | `engine/page/person.ts` | `engine/test/person.mjs` |
 | Driving, boost, grip | `engine/page/living.ts`, `engine/core/src/bodies/living.rs` | `engine/test/living.mjs`, `engine/test/fine-living.mjs`, the core's `cargo test` |
