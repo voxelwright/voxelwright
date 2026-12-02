@@ -525,30 +525,44 @@ on('tick', (world, e) => {
       if (!rejoined) await wait(150)
     }
     check(rejoined, `released resident cleared flee and rejoined its round quickly (rejoined=${rejoined})`)
+    for (let r = 0; r < 5; r++) w4.postMessage({ ask: { by: 'test', unrule: `crowd${r}` } })
+    await wait(200)
 
-    // 8e. #410 item 16: live world.mjs rise() re-applies rule tuning after a core hot swap (top:0, power:0 stays applied instead of reverting to stock 140).
+    // 8e. #410 item 16: live world.mjs rise() re-applies rule tuning after a core hot swap (top:0, power:0 stays applied instead of reverting to stock 140),
+    // paired with an untuned stock kart on the same open street as a positive control.
     const TUNE_RULE = `
     on('start', (world) => {
-      world.thing('tunekart', { like: 'kart', at: [750, 4050] })
+      world.thing('stockkart', { like: 'kart', at: [750, 4050], yaw: 1.57 })
+      world.thing('tunekart', { like: 'kart', at: [750, 4065], yaw: 1.57 })
       world.thing('tunekart', { top: 0, power: 0 })
-      world.actor('tuner', { name: 'Tuner', at: [745, 4050] })
+      world.actor('tuner', { name: 'Tuner', at: [740, 4050] })
     })
     on('said', (world, e) => {
-      if (e.text === 'drive-tuned') world.drive('tunekart', { go: 1 })
+      if (e.text === 'drive-tuned') {
+        world.drive('stockkart', { go: 1 })
+        world.drive('tunekart', { go: 1 })
+      }
       if (e.text === 'report-tuned') {
+        const s = world.things.find((t) => t.id === 'tunecheck-stockkart')
         const k = world.things.find((t) => t.id === 'tunecheck-tunekart')
-        world.actor('tuner', { say: 'TUNED ' + (k ? Math.round(k.speed) : 'missing') })
+        const fmt = (t) => (t ? Math.round(t.speed) + ',' + t.top + ',' + t.power : 'missing')
+        world.actor('tuner', { say: 'TUNED ' + fmt(s) + ' ' + fmt(k) })
       }
     })
     `
     echoes4.length = 0
     w4.postMessage({ ask: { by: 'test', rule: { id: 'tunecheck', name: 'Tune', source: TUNE_RULE } } })
-    let tuneEcho = null
-    for (let i = 0; i < 30 && !tuneEcho; i++) { tuneEcho = echoes4.find((e) => e.thing?.id === 'tunecheck-tunekart'); if (!tuneEcho) await wait(100) }
-    check(!!tuneEcho, 'tunecheck spawned tunekart before core swap')
+    let stockEcho = null, tuneEcho = null
+    for (let i = 0; i < 30 && (!stockEcho || !tuneEcho); i++) {
+      stockEcho = echoes4.find((e) => e.thing?.id === 'tunecheck-stockkart')
+      tuneEcho = echoes4.find((e) => e.thing?.id === 'tunecheck-tunekart')
+      if (!stockEcho || !tuneEcho) await wait(100)
+    }
+    check(!!stockEcho && !!tuneEcho, 'tunecheck spawned both stockkart and tunekart before core swap')
     // Perform real core swap + revive (same sequence as serve.mjs).
     const swReady = await ask4({ swap: corePath })
     check(!swReady.ready?.error, `core swap ready for tuning persistence check (${swReady.ready?.error || 'ok'})`)
+    w4.postMessage({ revive: { id: stockEcho.thing.id, name: stockEcho.thing.name, controls: stockEcho.thing.controls, rows: stockEcho.edit.slice(2) } })
     w4.postMessage({ revive: { id: tuneEcho.thing.id, name: tuneEcho.thing.name, controls: tuneEcho.thing.controls, rows: tuneEcho.edit.slice(2) } })
     const swDone = await ask4({ swapped: true })
     check(!swDone.swapped?.error, `core swap completed for tuning persistence check (${swDone.swapped?.error || 'ok'})`)
@@ -558,14 +572,25 @@ on('tick', (world, e) => {
     await ask4({ seat: { op: 'say', by: 'player-seat', text: 'report-tuned' } })
     let tunedLine = ''
     for (let i = 0; i < 20 && !tunedLine; i++) { tunedLine = said4.find((s) => s.startsWith('TUNED ')) ?? ''; if (!tunedLine) await wait(100) }
-    const tunedSpeed = Number(tunedLine.split(' ')[1])
-    check(Number.isFinite(tunedSpeed) && Math.abs(tunedSpeed) < 3, `live world.mjs rise() preserves top:0/power:0 tuning after core swap (${tunedLine})`)
+    const [, stockPart = '', tunedPart = ''] = tunedLine.split(' ')
+    const [stockSpeed, stockTop, stockPower] = stockPart.split(',').map(Number)
+    const [tunedSpeed, tunedTop, tunedPower] = tunedPart.split(',').map(Number)
+    check(
+      Number.isFinite(stockSpeed) && stockSpeed >= 15 && stockTop === 140 && stockPower === 70,
+      `untuned positive-control kart accelerates on the same street after core swap (${tunedLine})`,
+    )
+    check(
+      Number.isFinite(tunedSpeed) && Math.abs(tunedSpeed) < 5 && tunedTop === 0 && tunedPower === 0,
+      `live world.mjs rise() preserves top:0/power:0 tuning after core swap (${tunedLine})`,
+    )
   } finally {
     await w4.terminate()
   }
 
   // 8b part 2: Restart a fresh world.mjs Worker with savedKeepActors (`kept`) and verify actorsBack restores seat, reach, goalY, aimAt and follow!
-  if (keepKartEcho && savedKeepActors) {
+  if (!keepKartEcho || !savedKeepActors) {
+    check(false, `actorsBack restart check skipped because prerequisite state was missing (keepKartEcho=${!!keepKartEcho}, savedKeepActors=${!!savedKeepActors})`)
+  } else {
     const w4b = new Worker(worldUrl, { workerData: { core: corePath } })
     const pending4b = new Map()
     let keptAfterRestart = null
@@ -590,7 +615,28 @@ on('tick', (world, e) => {
       const bShadow = back.find((a) => a.id === 'shadow')
       check(
         bDriver?.seat === 'keepcheck-k1' && bDriver?.reach === 40 && bScout?.goalY === 200 && bScout?.reach === 55 && bScout?.move?.aimAt === 'player-seat' && bShadow?.follow?.by === 'player-seat',
-        `actorsBack restores seat, reach, goalY, aimAt and follow on fresh Worker restart (${JSON.stringify({ driver: bDriver?.seat, reach: bDriver?.reach, goalY: bScout?.goalY, aimAt: bScout?.move?.aimAt, follow: bShadow?.follow })})`,
+        `actorsBack round-trips savedKeepActors on fresh Worker restart (${JSON.stringify({ driver: bDriver?.seat, reach: bDriver?.reach, goalY: bScout?.goalY, aimAt: bScout?.move?.aimAt, follow: bShadow?.follow })})`,
+      )
+      // Also test actorsBack independently with an explicit full kept payload (so actorsBack is proven even if actorsKept were empty on parent).
+      w4b.postMessage({ ask: { by: 'test', unrule: 'keepcheck' } })
+      await wait(150)
+      keptAfterRestart = null
+      const explicitKept = {
+        actors: [
+          { id: 'driver', name: 'Driver', at: [720, 157, 4050], yaw: 0, seat: 'keepcheck-k1', reach: 40 },
+          { id: 'scout', name: 'Scout', at: [715, 157, 4050], yaw: 0, goal: [716, 4050], goalY: 200, reach: 55, move: { name: 'wave', aimAt: 'player-seat' } },
+          { id: 'shadow', name: 'Shadow', at: [710, 157, 4050], yaw: 0, follow: { by: 'player-seat', flee: false, keep: 18 } },
+        ],
+      }
+      w4b.postMessage({ rule: { id: 'keepback', name: 'KeepBack', source: `on('start', () => {})` }, kept: explicitKept })
+      for (let i = 0; i < 30 && !keptAfterRestart?.keepback?.actors?.length; i++) await wait(150)
+      const back2 = keptAfterRestart?.keepback?.actors ?? []
+      const d2 = back2.find((a) => a.id === 'driver')
+      const s2 = back2.find((a) => a.id === 'scout')
+      const sh2 = back2.find((a) => a.id === 'shadow')
+      check(
+        d2?.seat === 'keepcheck-k1' && d2?.reach === 40 && s2?.goalY === 200 && s2?.reach === 55 && s2?.move?.aimAt === 'player-seat' && sh2?.follow?.by === 'player-seat',
+        `actorsBack independently restores seat, reach, goalY, aimAt and follow from explicit kept payload (${JSON.stringify({ driver: d2?.seat, reach: d2?.reach, goalY: s2?.goalY, aimAt: s2?.move?.aimAt, follow: sh2?.follow })})`,
       )
     } finally {
       await w4b.terminate()

@@ -472,7 +472,7 @@ const check = (ok, what) => {
     }
   }
 
-  // #402 item 2: mind/model.mjs default limit is 20_000 ms (matching think.mjs THOUGHT_MOST), not 60_000 ms.
+  // #402 item 2: mind/model.mjs default limit is 20_000 ms (matching think.mjs THOUGHT_MOST), not 30_000 ms.
   {
     const origSetTimeout = globalThis.setTimeout
     const binDir = mkdtempSync(join(tmpdir(), 'engine-mind-limit-'))

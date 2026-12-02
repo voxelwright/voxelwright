@@ -140,11 +140,29 @@ check(leapt.carried <= 1000.01, `put somewhere else at once (a hundred metres of
 // #410 item 7: Failed living_spawn in fling keeps the held thing in a real holding() hand instead of calling letGo() first.
 {
   const memory = new WebAssembly.Memory({ initial: 2 })
+  let spawnCalls = 0
   const core = {
     memory,
     edits_room: () => 0,
-    living_spawn: () => 0,
+    living_spawn: () => { spawnCalls++; return 0 },
     living_last: () => 0,
+  }
+  const toGrid = (h) => {
+    if (!h) return null
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+    for (let i = 0; i + 4 < h.rows.length; i += 5) {
+      lo[0] = Math.min(lo[0], h.rows[i]); hi[0] = Math.max(hi[0], h.rows[i + 1])
+      lo[1] = Math.min(lo[1], h.rows[i + 2]); hi[1] = Math.max(hi[1], h.rows[i + 2] + 1)
+      lo[2] = Math.min(lo[2], h.rows[i + 3]); hi[2] = Math.max(hi[2], h.rows[i + 3] + 1)
+    }
+    const size = hi.map((v, a) => v - lo[a])
+    const cells = new Int32Array(size[0] * size[1] * size[2])
+    for (let i = 0; i + 4 < h.rows.length; i += 5) {
+      for (let x = h.rows[i]; x < h.rows[i + 1]; x++) {
+        cells[x - lo[0] + size[0] * (h.rows[i + 3] - lo[2] + size[2] * (h.rows[i + 2] - lo[1]))] = h.rows[i + 4]
+      }
+    }
+    return { cells, size, thing: h.thing, called: h.called }
   }
   const p = { by: 'holder', name: 'Holder', at: [100, 20, 100], yaw: 0, seat: false }
   const folk = new Map([[p.by, p]])
@@ -155,13 +173,13 @@ check(leapt.carried <= 1000.01, `put somewhere else at once (a hundred metres of
   const blow = blows({
     core, folk,
     tell: () => {}, post: () => {}, told: () => {}, happen: () => {}, hear: () => {}, thing: () => undefined,
-    peek: grasp.peek ? (by) => grasp.peek(by) : undefined,
-    letGo: (by) => { letGoCalled++; return grasp.letGo(by) },
+    peek: grasp.peek ? (by) => toGrid(grasp.peek(by)) : undefined,
+    letGo: (by) => { letGoCalled++; return toGrid(grasp.letGo(by)) },
   })
   const why = blow.toss('holder', [1, 0, 0], 100)
   check(
-    !!why && letGoCalled === 0 && grasp.of('holder')?.thing === 'mug-1',
-    `failed throw spawn keeps mug-1 in real holding() hand without calling letGo (why="${why}", letGo=${letGoCalled}, held=${grasp.of('holder')?.thing})`,
+    !!why && spawnCalls === 1 && letGoCalled === 0 && grasp.of('holder')?.thing === 'mug-1',
+    `failed throw spawn reaches living_spawn and keeps mug-1 in real holding() hand without calling letGo (why="${why}", spawns=${spawnCalls}, letGo=${letGoCalled}, held=${grasp.of('holder')?.thing})`,
   )
 }
 
