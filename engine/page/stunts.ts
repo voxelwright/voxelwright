@@ -68,6 +68,14 @@ export interface NearMissDetail {
   label?: string
 }
 
+export interface CrashDetail {
+  speed?: number
+  force?: number
+  at?: readonly [number, number, number]
+  ridden?: boolean
+  thingId?: number
+}
+
 export type StuntFeedback = (
   kind: 'stunt' | 'tier' | 'bank' | 'bust',
   meta?: { score?: number; multiplier?: number; newBest?: boolean },
@@ -110,6 +118,8 @@ const DRIFT_MIN_TIME = 0.22
 const DRIFT_MIN_POINTS = 25
 const DRIFT_BREAK_GRACE = 0.18
 const AIR_MIN_TIME = 0.35
+const AIR_MIN_UP = 0.3
+const OVERTURNED_BUST_SECONDS = 0.5
 const SPEED_DEMON_KMH = 130
 const SPEED_RESET_KMH = 118
 const NEARMISS_COOLDOWN = 0.35
@@ -203,13 +213,14 @@ export function createStuntEngine(o: {
   let driftDistM = 0
   let driftTier = 0
 
-  // Big Air tracking
+  // Big Air & rollover tracking
   let inAir = false
   let airShown = false
   let airTime = 0
   let airDistM = 0
   let airStart: [number, number, number] = [0, 0, 0]
   let airPeakY = 0
+  let overturnedTime = 0
 
   // 180 / 360 J-Turn spin tracking
   let prevYaw: number | null = null
@@ -262,6 +273,7 @@ export function createStuntEngine(o: {
     airShown = false
     airTime = 0
     airDistM = 0
+    overturnedTime = 0
     spinRad = 0
     spinIdle = 0
     spin180 = false
@@ -462,8 +474,28 @@ export function createStuntEngine(o: {
 
     const grounded = sample.feet >= 2
 
-    // 2. Big Air (all wheels off the ground: feet === 0)
-    if (sample.feet === 0) {
+    // Overturned car (roof down / rolled past ~72°): never counts as airborne and busts after 0.5 s.
+    if (up <= AIR_MIN_UP) {
+      overturnedTime += dt
+      if (overturnedTime >= OVERTURNED_BUST_SECONDS) {
+        inAir = false; airShown = false; airTime = 0; airDistM = 0
+        driftTime = 0; driftPts = 0; driftDistM = 0; driftActive = false
+        speedTime = 0; speedAwarded = false; speedNext = 0
+        if (phase === 'active' && currentBase() > 0) {
+          bust()
+          return
+        }
+        if (phase === 'active') {
+          phase = 'idle'
+          label = ''
+        }
+      }
+    } else {
+      overturnedTime = 0
+    }
+
+    // 2. Big Air (all wheels off the ground while upright: feet === 0 && up > AIR_MIN_UP)
+    if (sample.feet === 0 && up > AIR_MIN_UP) {
       if (!inAir) {
         inAir = true
         airShown = false
@@ -585,7 +617,8 @@ export function createStuntEngine(o: {
     }
 
     // 5. Speed Demon (sustained clean run > 130 km/h)
-    if (grounded && sample.kmh > SPEED_DEMON_KMH) {
+    const speedSustained = grounded && sample.kmh > SPEED_DEMON_KMH
+    if (speedSustained) {
       speedTime += dt
       if (!speedAwarded && speedTime >= 2.5) {
         speedAwarded = true
@@ -594,6 +627,9 @@ export function createStuntEngine(o: {
       } else if (speedAwarded && speedTime >= speedNext) {
         speedNext = speedTime + 3.0
         awardInstant('speed', sample.kmh >= 170 ? 'Ultimate Speed!' : 'Speed Demon', sample.kmh >= 170 ? 450 : 350)
+      } else if (speedAwarded && phase === 'active') {
+        // Keep the combo alive across the 3.0 s repeat interval while sustaining > 130 km/h.
+        grace = GRACE_SECONDS
       }
     } else if (sample.kmh < SPEED_RESET_KMH) {
       speedTime = 0
@@ -603,7 +639,7 @@ export function createStuntEngine(o: {
 
     // 6. Combo grace timer countdown & bank, or banked/busted banner fade-out
     if (phase === 'active') {
-      if (!driftActive && !airShown) {
+      if (!driftActive && !airShown && !(speedSustained && speedAwarded)) {
         grace = Math.max(0, grace - dt)
         if (grace <= 0) bank()
       }
@@ -728,8 +764,22 @@ export function stunts(o: {
     if (core.nearMiss(detail)) render()
   }
   const onCrash = (e: Event) => {
-    const detail = (e as CustomEvent<{ speed?: number } | undefined>).detail
-    if (typeof detail?.speed === 'number' && detail.speed > BUST_IMPACT_SPEED && core.bust()) render()
+    const riding = o.alive.riding
+    if (!riding || (riding.controls ?? 'drive') !== 'drive') return
+    const detail = (e as CustomEvent<CrashDetail | undefined>).detail
+    if (!detail || typeof detail.speed !== 'number' || detail.speed <= BUST_IMPACT_SPEED) return
+    if (detail.ridden === false) return
+    if (typeof detail.thingId === 'number' && detail.thingId !== riding.id) return
+    if (detail.ridden !== true && typeof detail.thingId !== 'number' && detail.at) {
+      const w = o.alive.where(riding)
+      if (w) {
+        const reach = Math.hypot(riding.size[0], riding.size[2]) * 0.65 + 15
+        const horiz = Math.hypot(detail.at[0] - w.at[0], detail.at[2] - w.at[2])
+        const vert = Math.abs(detail.at[1] - w.at[1])
+        if (horiz > reach || vert > riding.size[1] + 20) return
+      }
+    }
+    if (core.bust()) render()
   }
   addEventListener('voxelwright:nearmiss', onNearMiss)
   addEventListener('voxelwright:crash', onCrash)
@@ -888,6 +938,8 @@ export function stunts(o: {
       return n
     },
     reset() {
+      wasRidingId = 0
+      lastStruck = o.alive.struck[o.alive.struck.length - 1] ?? null
       core.resetSession()
       bannerFadeLeft = 0
       render()

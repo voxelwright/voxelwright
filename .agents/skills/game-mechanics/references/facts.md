@@ -105,7 +105,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Mechanic | Where | Seen by others | Stepped while paused | Undone by Reset world |
 |---|---|---|---|---|
 | Stunts | `stunts.ts` (`createStuntEngine`, `stunts`); `localStorage` `voxelwright.stunts.v1` | no | no | no hook; `alive.forget` ends the ride, which banks the combo |
-| Delivery | `delivery*.ts`; `localStorage` `vw.doorsmash.v1`; phone on `KeyP` only when `!far` | no | `frame` no; its deadlines and offers are `performance.now()` times and run on | no hook |
+| Delivery | `delivery*.ts`; `localStorage` `vw.doorsmash.v1`; phone on `KeyP` only when `!far` | no | no (`frame` advances `playMs` from `dt`; wall timestamps sync on resume) | no hook |
 | Combat tools | `combat-tools.ts`; `fight`, `carveCells`, `igniteCell` and `knock` in `main.ts` return when `far` (`shootFolk` reaches people only through `knock`) | the rocket's crater only (see Authority) | no | `combat.select(null)` |
 | Tennis | `sports-court.ts`, `core/src/sports.rs`; off unless `FINE === 1`; the court ignores world cells (`useWorld` false) | no | no; `stepFight` passes `dt * worldRate` | no |
 | Wand and spells | `wand.ts`, `spells.ts`; `KeyQ`, not while mounted | edits, blasts and fire: yes; the aim and the fireball's flight: no | no | flights are not emptied; `strike` returns while `resetInProgress` |
@@ -119,10 +119,10 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 - **Input** (`engine/page/input.ts`): a stack of modes; `blur` and a hidden tab release held keys and a held press
   (`release`, `clearAll`), and losing pointer lock calls each mode's `cancel`.
 - **Crash events.** `street.ts` reports `StreetCrash.speed` as `relSpeed`, cells/s, and `main.ts` passes it on
-  unchanged as `voxelwright:crash`. `stunts.ts` compares it with `BUST_IMPACT_SPEED = 45` cells/s; today
-  `onCrashEvent` in `delivery.ts` multiplies it by 10 before `cargo.applyImpact`.
-- **Impacts on the ridden car** are `alive.struck` in `living.ts`, kept to 64 by `shift()`. Today `delivery.ts` reads
-  them from index `lastStruckLen`, which stops at 64 once the list is full.
+  unchanged as `voxelwright:crash`. Both `stunts.ts` (`BUST_IMPACT_SPEED = 45` cells/s) and `delivery.ts`
+  (`cargo.applyImpact`, cells/s) filter crashes to `alive.riding` (by `ridden`/`thingId` or hull proximity on `at`).
+- **Impacts on the ridden car** are `alive.struck` in `living.ts`, kept to 64 by `shift()`. Both `stunts.ts` and
+  `delivery.ts` track the last seen `Struck` reference via `lastIndexOf`.
 
 ## Authority
 

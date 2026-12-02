@@ -228,12 +228,12 @@ They react to you:
 | Stunt | Scores when |
 | --- | --- |
 | Drift | Sliding with two wheels down at 22 km/h or more. Points grow with speed and slip angle: Drift, Great Drift (450), Ultimate Drift (1200). |
-| Air | 0.35 s with no wheels down, landed upright after 4 m or 0.45 s. Great Air at 10 m, Big Air at 20 m. |
+| Air | 0.35 s upright (`up > 0.3`) with no wheels down, landed upright after 4 m or 0.45 s. Great Air at 10 m, Big Air at 20 m. |
 | Spin | Turning fast while sliding: a J-turn past 150 degrees, a spin past 320. |
 | Near miss | Traffic's near-miss event, worth more the faster and closer. |
-| Speed | Above 130 km/h for 2.5 s, repeating every 3 s until you drop below 118. |
+| Speed | Above 130 km/h for 2.5 s, repeating every 3 s while sustained until you drop below 118. |
 
-Stunts in a row make a **combo**. A stunt of a different kind from the last raises the multiplier by one, up to 5 (`MAX_MULTIPLIER`). The combo banks when 2.8 s pass with no new stunt (`GRACE_SECONDS`, paused while drifting or airborne) or when you get out. A hard impact (over 4.5 m/s), a crash event or landing on your roof busts it and loses the points. Records (best combo, longest drift, biggest jump, total banked) are kept in the browser under `voxelwright.stunts.v1`.
+Stunts in a row make a **combo**. A stunt of a different kind from the last raises the multiplier by one, up to 5 (`MAX_MULTIPLIER`). The combo banks when 2.8 s pass with no new stunt (`GRACE_SECONDS`, paused while drifting, airborne, or sustaining Speed Demon) or when you get out. A hard impact (over 4.5 m/s), a ridden-vehicle crash event, staying overturned past 0.5 s, or landing on your roof busts it and loses the points. Records (best combo, longest drift, biggest jump, total banked) are kept in the browser under `voxelwright.stunts.v1`.
 
 ## The HUD
 
