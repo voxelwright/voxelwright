@@ -79,7 +79,8 @@ seconds and kilograms.
   `support.rs` decides what falls; `Bodies::take` and `shatter` turn cells into bodies; `Bodies::rest` turns them
   back into cells. `bodies/sleep.rs` owns who is held and who may sleep (#370): `holds` finds what holds each
   body from a step's touches, `settle` puts down, sleeps (by island, from `recent_contacts` and joints) or lets
-  go as dust, `rouse`, `wake_in_aabb`, `lets_go` and `take_out` are every wake, and `asleep_unsupported` checks it.
+  go as dust, `rouse`, `wake_in_aabb`, `lets_go`, `take_out` and `ground_came` are every wake, and
+  `asleep_unsupported` checks it.
   Budgets: `max_bodies` by tier (`set_budget`), `DEBRIS` (by tier in `debris_small_limit`), `MOST`,
   `CRASH_LUMPS`, `WHOLE`, `OLD`.
 - **Who is believed.** In a shared world `engine/world.mjs` runs the one core everyone sees; pages apply its
@@ -187,17 +188,20 @@ seconds and kilograms.
     "Sleeping must be done per island, not per body." `bodies/sleep.rs` owns it (#370). A body is held by the
     world under it, a held body under it, or a joint at rest; what holds it is found afresh from each step's
     touches (`holds`), never carried over, and `settle` sleeps an island only when every member is held and
-    quiet. A loose piece is put down as cells only where it lies on the world and on nothing that may move off
-    (`lies`), so never on a car, a crate, a raft or a ghost. *Broken:* each of these was a body asleep in the
+    quiet. A loose piece is put down as cells only where it lies on the world and neither on nor against anything
+    that may move off (`lies`), so never on a car, a crate, a raft or a ghost, nor leaning on one from the side. *Broken:* each of these was a body asleep in the
     air or cells hung where a roof had been, and patching them one path at a time (#354) closed one case and
     opened the next: a counter filled while something was under a body (`still`, `quiet`, `apart`) is stale the
     step after it goes. *Spot:* a new `.asleep =` write, a removal from `self.list`, or a rest rule outside
     `sleep.rs` (wake with `rouse`, remove with `take_out`); a new way of standing on something (a foot, a hover)
-    that `holds` does not read; a path that edits world cells without `change` or `wake_in_aabb` over the box.
+    that `holds` does not read; a path that edits world cells without `change` or `wake_in_aabb` over the box; a
+    body pulled out of the solver (`take_held`) or moved with `rouse` alone and no `lets_go`; a kept place that
+    `recentre_on` does not move.
     *Does not apply:* a living thing that flies and is in the air (`Live::holds_itself_up`), which sleeps where
     it hangs. Nothing afloat sleeps. *Check:* `Bodies::asleep_unsupported` reads 0 (every test in
     `bodies/contacts.rs` and `bodies/sleeping.rs` asks after its steps, and the soaks file it as the
-    `asleep_unsupported` anomaly). It looks at where sleepers are and shares nothing with the rule.
+    `asleep_unsupported` anomaly, which fails them: `engine/test/soak-faults.mjs`). It looks at where sleepers are
+    and shares nothing with the rule; what it cannot tell of it counts apart (`unjudged`).
 
 13. **Solvers that share bodies must not fight.** Contacts, then joints, then integration, then the joints' own
     position pass: a joint can pull a body into the world after contacts were solved, and nothing pushes back

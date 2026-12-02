@@ -112,12 +112,31 @@ begin to dislodge." Waking is by island too, and all of it is in `sleep.rs`:
 - An edit to world cells wakes sleepers near it (`wake_in_aabb`, called by `change` with 2 cells of padding, by
   `blast`, `crush` and the Cleave).
 - `take_out` is the only way out of the list, and `lets_go` runs before a body is taken out or put elsewhere
-  (`vanish`, `retire_oldest_debris`, a carve to nothing, `place`, `set_pose`): its island wakes, and whatever
-  sleeps on it (`Hold::on`).
+  (`vanish`, `retire_oldest_debris`, a carve to nothing, `place`, `set_pose`, a lift by the Cleave `hang_above`,
+  `capture_orbit`): its island wakes, and whatever sleeps on it or leaning against it (`Hold::on`,
+  `Hold::beside`). `rouse` alone is not enough for a body about to leave the list: `take_held` has it out before
+  a step can wake its island.
+- A touch from the side holds nothing up, but a loose piece that leans against something that may move off
+  (alive, `persist_sleep`, on a joint) is kept as `Hold::beside` and is not put down (`lies`): a plank leaning on
+  a parked car's side was made cells there, a slant of them left when the car went. What lies on top of a piece
+  is not something it leans against.
+- A pack of the Bay that arrives wakes what sleeps over the columns it now answers for (`ground_came`, from
+  `bay_load` and `world_regrow`), and a fine one has the solver make its kept cells there again. A pack that
+  leaves wakes nothing: woken, a parked car fell to the coarser pack (2 m in the test world) and was under the
+  road when its tile came back, or with no pack left fell out of the world.
 - A ghost put somewhere else (`place`) is noted in `moved` only when it went `GHOST_MOVED = 0.25` cells or turned
   from where it last woke anything. `stir_about_moved` runs once per `advance`: what slept on it where it was
-  wakes, and what sleeps where it now is wakes if the two are in each other's cells. `busy` counts the notes, so
-  the solver is called.
+  wakes, and what sleeps where it now is wakes if the two are in each other's cells. `busy` does not count the
+  notes: `bodies_count` runs `busy_now`, which stirs first and counts what woke, so a ghost that woke nothing
+  does not have the world's process step and tell everyone where each sleeper lies. `recentre_on` moves the
+  notes' boxes and `Hold::at` with every other place.
 
 `Bodies::asleep_unsupported` checks the result and shares none of the above: for each sleeper it looks for world
-cells under its points or feet, another body's cells under it, or a joint. Any count above 0 is a fault.
+cells under its points or feet, another body's cells under it (asked of the broadphase, not of every body), or
+a joint it hangs at rest from (`hung`): a weld, or its one rope taut with its middle of mass within `PLUMB` of
+straight below, to the world or to a body itself held. Any count above 0 is a fault. What it cannot tell of is
+`unjudged` and no fault: other joints, a body on several, and a column of the Bay whose fine pack is not held.
+`asleep_unsupported_some(n)` looks at `n` sleepers a call and reports the more of the last whole pass and this
+one so far; the page asks that while things move (`engine/page/sleep-watch.ts`). Native release: 1,200 crates
+whole 6.2 ms before the broadphase and 0.81 ms after, a look at 48 of them 0.03 ms; 306 cars 0.70 ms and 0.04
+to 0.11 ms.
