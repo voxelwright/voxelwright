@@ -1094,17 +1094,23 @@ fn read(b: &[u8]) -> Option<Pack> {
             }
         }
     }
+    // A sample that straddles a block's edge (0.5 m samples at 12.8 m, 2 m ones at 6.4 m) is in both blocks, or the
+    // columns of it past the edge are cut off over the ground (#425).
     for j in 0..p.tw {
-        let bz = (((p.tz0 - p.gz0 + j * p.tstep) >> BLOCK).clamp(0, p.bw - 1) * p.bw) as usize;
+        let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1);
+        let (z0, z1) = (block(p.tz0 - p.gz0 + j * p.tstep), block(p.tz0 - p.gz0 + j * p.tstep + p.tstep - 1));
         let row = (j * p.tw) as usize;
         let tx_off = p.tx0 - p.gx0;
-        let bw_max = p.bw - 1;
         for i in 0..p.tw {
             let t = p.top[row + i as usize];
             if t != NONE {
-                let bx = ((tx_off + i * p.tstep) >> BLOCK).clamp(0, bw_max) as usize;
-                let k = bz + bx;
-                p.highs[k] = p.highs[k].max(t);
+                let (x0, x1) = (block(tx_off + i * p.tstep), block(tx_off + i * p.tstep + p.tstep - 1));
+                for bz in z0..=z1 {
+                    for bx in x0..=x1 {
+                        let k = (bz * p.bw + bx) as usize;
+                        p.highs[k] = p.highs[k].max(t);
+                    }
+                }
             }
         }
     }
@@ -2463,24 +2469,32 @@ impl Pack {
     /// broken into plants a metre and a half across that are broader than they are tall. Never above `t`.
     fn bush_top(&self, x: i32, z: i32, g: i32, t: i32, size: i32) -> i32 {
         let here = t - g;
-        if size >= 8 {
-            // From 0.8 m a cell is as wide as the falloff: a bed is a mass at the height its middle has.
+        let s = self.tstep;
+        if size >= 8 || s > 5 {
+            // From 0.8 m a cell is as wide as the falloff, and a coarse pack (picked while the fine one loads) has samples
+            // as wide as the blur below: a bed is a mass at the height its middle has.
             return g + ((here as f32 * 0.8).round() as i32).max(1);
         }
-        let s = self.tstep;
-        // Samples are of what stands; a bed sample is canopy as the callers grow a bush (not road or steps, 4 < tall < 28).
+        // Samples are of what stands; a bed sample is one the callers grow a bush on: canopy 4 < tall < 28 that is not
+        // road, steps, built or in a building. Anything else, a tree's crown included, is air at the ground there, so
+        // it is an edge the bed falls off to.
         let bed = |si: i32, sj: i32| -> Option<i32> {
             if si < 0 || sj < 0 || si >= self.tw || sj >= self.tw {
                 return Some(here); // off the pack the bed goes on as it is here
             }
             let k = (sj * self.tw + si) as usize;
             let (top, cls) = (self.top[k], self.class[k]);
-            if top == NONE || cls & CANOPY == 0 || cls & 7 == ROAD || (cls & 7 == PAVEMENT && self.tread(k)) {
+            if top == NONE || cls & CANOPY == 0 || cls & BUILT != 0 || cls & 7 == ROAD || (cls & 7 == PAVEMENT && self.tread(k)) {
                 return None;
             }
-            let tall = top as i32 - self.ground(self.tx0 + si * s + s / 2, self.tz0 + sj * s + s / 2);
-            // A tree's crown over the bed is no edge of it, and lends it no height (0).
-            if tall >= 28 { Some(0) } else { (tall > 4).then_some(tall) }
+            let (cx, cz) = (self.tx0 + si * s + s / 2, self.tz0 + sj * s + s / 2);
+            let tall = top as i32 - self.ground(cx, cz);
+            if !(5..28).contains(&tall) {
+                return None;
+            }
+            let patch = (((cz - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((cx - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+            let housed = self.near.get(patch).is_some_and(|near| near.iter().any(|&i| self.point_inside(&self.buildings[i as usize], cx, cz)));
+            (!housed).then_some(tall)
         };
         const RAMP: f32 = 2.5; // cells a column a plant may stand over a lower one beside it
         const BLUR: f32 = 7.0; // cells round a column over which the bed's share and height are taken
@@ -2500,7 +2514,6 @@ impl Pack {
                 let d2 = dx * dx + dz * dz;
                 all += w;
                 match bed(si, sj) {
-                    Some(0) => share += w,
                     Some(tall) => {
                         share += w;
                         tallest += w;
@@ -7797,13 +7810,30 @@ mod tests {
         clear();
     }
 
-    /// A bed's shape at a column, in cells over the ground (100): the top `bush_top` gives where leaves are drawn, 0
-    /// elsewhere. Walls and spikes are judged on it, not on the drawing, whose fringe has holes of its own.
+    /// A bed's top at a column as drawn, in cells over the ground (100), 0 where nothing grows: the top of the crown both
+    /// callers build (`column_for_min_y` and `owned_column`, which must agree), checked against the leaves `kind_single`
+    /// draws, whose fringe may open the top three cells but never puts a leaf over it.
     fn shape(x: i32, z: i32) -> i32 {
-        if !((101..=102).any(|y| material(kind_single(x, y, z)) == LEAVES)) {
-            return 0;
+        let g = 100;
+        let (a, b, tree) = PACKS.with_borrow(|packs| {
+            let (a, tree) = match column(packs, x, z, 1).what {
+                What::Crown { foot, top, trunk: None, .. } if foot == g + 1 => (top - g, false),
+                What::Crown { .. } => (0, true), // a tree's crown, standing on its trunk or over air
+                _ => (0, false),
+            };
+            let b = match owned_column(packs, &[0], &[], &[], &[], &[], &[], false, x, z, 1, 0).what {
+                OwnedWhat::Crown { foot, top, trunk: None, .. } if foot == g + 1 => top - g,
+                _ => 0,
+            };
+            (a.max(0), b.max(0), tree)
+        });
+        assert_eq!(a, b, "the two callers build different bushes at ({x}, {z})");
+        if tree {
+            return 0; // a tree's crown, which is no bed
         }
-        PACKS.with_borrow(|packs| packs[0].top(x, z).map_or(0, |t| packs[0].bush_top(x, z, 100, t, 1) - 100))
+        let leaf = ((g + 1)..=(g + 60)).rev().find(|&y| material(kind_single(x, y, z)) == LEAVES).map_or(0, |y| y - g);
+        assert!(leaf <= a && leaf + 3 >= a, "drawn leaves reach {leaf} where the column's top is {a} at ({x}, {z})");
+        a
     }
 
     /// Loads a 3 m x 1 m bed of equal-height (1.2 m) trunkless canopy in a yard, the Greenwich Street steps' hedge
@@ -7814,10 +7844,15 @@ mod tests {
 
     /// Loads a pack on ground 100 whose samples (0.5 m) are canopy `tall` cells tall where `tall(i, j)` says so.
     fn bed_of(tall: &dyn Fn(i32, i32) -> Option<i16>) {
-        let (gw, tw) = (33i32, 64i32);
+        bed_at(5, tall);
+    }
+
+    /// `bed_of` with samples `step` cells wide over the same 32 m.
+    fn bed_at(step: i32, tall: &dyn Fn(i32, i32) -> Option<i16>) {
+        let (gw, tw) = (33i32, 320 / step);
         let g = 100i16;
         let mut b = Vec::new();
-        for w in [0x3159_4142i32, 0, 0, 320, 10, gw, 0, 0, 5, tw, 0, 0, 0, 0, 0, 0] { b.extend(w.to_le_bytes()); }
+        for w in [0x3159_4142i32, 0, 0, 320, 10, gw, 0, 0, step, tw, 0, 0, 0, 0, 0, 0] { b.extend(w.to_le_bytes()); }
         for _ in 0..(gw * gw) { b.extend(g.to_le_bytes()); }
         let mut top = vec![NONE; (tw * tw) as usize];
         let mut cls = vec![YARD; (tw * tw) as usize];
@@ -7862,6 +7897,57 @@ mod tests {
         assert!(most >= 18, "the tall bed is all but gone: {most}\n{map}");
         // The low plant is a dip: under its tall neighbours, and nothing in it over its own 1.2 m.
         assert!((81..84).all(|x| (161..164).all(|z| at(x, z) <= 12 && at(x, z) + 4 <= most)), "no dip at the low plant\n{map}");
+        clear();
+    }
+
+    /// Every wall between two columns of a map (rows z0.., columns x0..), with nothing growing beyond it.
+    fn walls(h: &[Vec<i32>], most: i32) -> Option<(usize, usize, i32)> {
+        let at = |i: isize, j: isize| if i < 0 || j < 0 || j as usize >= h.len() || i as usize >= h[0].len() { 0 } else { h[j as usize][i as usize] };
+        for j in -1..=h.len() as isize {
+            for i in -1..=h[0].len() as isize {
+                for (a, b) in [(at(i, j), at(i + 1, j)), (at(i, j), at(i, j + 1))] {
+                    if (a - b).abs() > most {
+                        return Some((i.max(0) as usize, j.max(0) as usize, (a - b).abs()));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_hedge_beside_a_tree_crown_falls_off_to_it() {
+        // Greenwich Street steps (#425): round 2 took canopy 2.8 m and over (a tree's crown, or trunkless canopy the
+        // callers do not draw) as more of the bed, so a 1.2 m hedge met the air under the crown in a sheer face.
+        // Here a 3 m x 3 m bed has a 3.5 m crown along its front and over one corner.
+        bed_of(&|i, j| {
+            let crown = (j == 36 && (12..22).contains(&i)) || ((18..20).contains(&i) && (30..32).contains(&j));
+            ((12..22).contains(&i) && (28..37).contains(&j)).then_some(if crown { 35 } else { 12 })
+        });
+        let h: Vec<Vec<i32>> = (136..190).map(|z| (56..114).map(|x| shape(x, z)).collect()).collect();
+        let map: String = h.iter().map(|r| r.iter().map(|v| format!("{v:3}")).collect::<String>() + "\n").collect();
+        if let Some((i, j, d)) = walls(&h, 3) {
+            panic!("a wall of {d} cells at ({}, {})\n{map}", 56 + i, 136 + j);
+        }
+        let most = h.iter().flatten().copied().max().unwrap();
+        assert!((7..=12).contains(&most), "the bed is gone or over the lidar: {most}\n{map}");
+        // At the front, a row in from the crown, the bed is a low skirt and not its full height.
+        for x in 66..104 {
+            assert!(h[(179 - 136) as usize][(x - 56) as usize] * 10 <= most * 5, "a face at the crown at x={x}\n{map}");
+        }
+        clear();
+    }
+
+    #[test]
+    fn a_hedge_from_a_coarse_pack_has_no_holes() {
+        // While the fine pack loads, a fine column may be drawn from a pack of 2 m samples (#425): round 2's 0.7 m blur
+        // met none of them and the hedge was full of holes.
+        bed_at(20, &|i, j| ((4..7).contains(&i) && j == 8).then_some(12));
+        for z in 162..178 {
+            for x in 82..138 {
+                assert!(shape(x, z) > 0, "a hole in the hedge at ({x}, {z})");
+            }
+        }
         clear();
     }
 
