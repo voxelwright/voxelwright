@@ -172,23 +172,7 @@ test('kit.mjs launches Chrome under a 120-char TMPDIR without mutating process.e
   assert.equal(Buffer.byteLength(longTmp, 'utf8'), 120)
   mkdirSync(longTmp, { recursive: true })
   try {
-    // Unit check for chromeLaunchEnv: short TMPDIR stays untouched; long TMPDIR gets a short private dir cleaned up.
-    assert.equal(typeof kit.chromeLaunchEnv, 'function', 'kit.mjs should export chromeLaunchEnv')
-    const shortRes = kit.chromeLaunchEnv({ TMPDIR: '/tmp' })
-    assert.equal(shortRes.dir, null)
-    const beforeTmp = process.env.TMPDIR
-    const longRes = kit.chromeLaunchEnv({ TMPDIR: longTmp })
-    try {
-      assert.ok(longRes.dir && Buffer.byteLength(longRes.dir, 'utf8') <= kit.MAX_CHROME_TMPDIR_BYTES, `expected short dir <= ${kit.MAX_CHROME_TMPDIR_BYTES} bytes, got ${longRes.dir}`)
-      assert.equal(longRes.env.TMPDIR, longRes.dir)
-      assert.equal(process.env.TMPDIR, beforeTmp, 'chromeLaunchEnv must not mutate process.env.TMPDIR')
-      assert.ok(existsSync(longRes.dir))
-    } finally {
-      longRes.cleanup()
-    }
-    assert.ok(!existsSync(longRes.dir), 'cleanup() must remove the temporary Chrome dir')
-
-    // End-to-end launch through browsers.chrome() in a child with a 120-char TMPDIR.
+    // End-to-end launch first so old code fails on the real Chrome SingletonSocket SIGABRT.
     const r = spawnSync(
       process.execPath,
       [
@@ -211,6 +195,22 @@ try {
     const out = JSON.parse(r.stdout.trim().split('\n').at(-1))
     assert.equal(out.ok, 4)
     assert.equal(out.sameTmp, true)
+
+    // Unit check for chromeLaunchEnv: short TMPDIR stays untouched; long TMPDIR gets a short private dir cleaned up.
+    assert.equal(typeof kit.chromeLaunchEnv, 'function', 'kit.mjs should export chromeLaunchEnv')
+    const shortRes = kit.chromeLaunchEnv({ TMPDIR: '/tmp' })
+    assert.equal(shortRes.dir, null)
+    const beforeTmp = process.env.TMPDIR
+    const longRes = kit.chromeLaunchEnv({ TMPDIR: longTmp })
+    try {
+      assert.ok(longRes.dir && Buffer.byteLength(longRes.dir, 'utf8') <= kit.MAX_CHROME_TMPDIR_BYTES, `expected short dir <= ${kit.MAX_CHROME_TMPDIR_BYTES} bytes, got ${longRes.dir}`)
+      assert.equal(longRes.env.TMPDIR, longRes.dir)
+      assert.equal(process.env.TMPDIR, beforeTmp, 'chromeLaunchEnv must not mutate process.env.TMPDIR')
+      assert.ok(existsSync(longRes.dir))
+    } finally {
+      longRes.cleanup()
+    }
+    assert.ok(!existsSync(longRes.dir), 'cleanup() must remove the temporary Chrome dir')
   } finally {
     rmSync(longTmp, { recursive: true, force: true })
   }
