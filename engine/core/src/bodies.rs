@@ -1240,6 +1240,40 @@ impl Ground {
         }
     }
 
+    /// Returns `true` when every sector overlapping `[low, low + size)` can be read without a cold `fill_of`
+    /// (already cached in `self.kept`, or an unedited sky/underground sector outside `city::span`).
+    fn is_box_warm(&self, low: [i32; 3], size: [usize; 3]) -> bool {
+        if size[0] == 0 || size[1] == 0 || size[2] == 0 {
+            return true;
+        }
+        let s = SIDE as i32;
+        let sx0 = low[0].div_euclid(s);
+        let sx1 = (low[0] + size[0] as i32 - 1).div_euclid(s);
+        let sy0 = low[1].div_euclid(s);
+        let sy1 = (low[1] + size[1] as i32 - 1).div_euclid(s);
+        let sz0 = low[2].div_euclid(s);
+        let sz1 = (low[2] + size[2] as i32 - 1).div_euclid(s);
+        for sz in sz0..=sz1 {
+            for sx in sx0..=sx1 {
+                let mut span: Option<(i32, i32)> = None;
+                for sy in sy0..=sy1 {
+                    let key = [sx, sy, sz];
+                    if self.kept.contains_key(&key) {
+                        continue;
+                    }
+                    if self.sector_edits.contains_key(&key) {
+                        return false;
+                    }
+                    let sp = *span.get_or_insert_with(|| city::span(sx, sz, 0));
+                    if sy >= sp.0 && sy <= sp.1 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Fills one sector `(sx, sy, sz)` into `region`, returning `true` if a cold `fill_of` ran and `false` on a
     /// `kept` cache hit or unedited `city::span` sky/earth fast-skip.
     ///
@@ -1252,6 +1286,7 @@ impl Ground {
         sz: i32,
         span: (i32, i32),
         sbox: ([i32; 3], [i32; 3]),
+        avoid_evict: bool,
         region: &mut Region,
     ) -> bool {
         let key = [sx, sy, sz];
@@ -1295,12 +1330,13 @@ impl Ground {
                 && k[1] >= sbox.0[1] && k[1] <= sbox.1[1]
                 && k[2] >= sbox.0[2] && k[2] <= sbox.1[2]
         };
-        // If the cache is already full of sectors belonging to THIS region (`sbox`), copy straight from
-        // `self.scratch.cells` instead of evicting another `sbox` sector and thrashing the cache on every warm blast.
+        // If the cache is already full of sectors belonging to THIS region (`sbox`), or while another
+        // queued support job (`avoid_evict`) is waiting to read sectors `blast_stream` just warmed,
+        // copy straight from `self.scratch.cells` instead of evicting hot sectors and thrashing `kept`.
         let cells_in_kept = self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count();
-        let has_outside_victim = cells_in_kept < self.keep_limit
-            || self.kept.iter().any(|(k, v)| !in_sbox(k) && matches!(v.0, Kept::Cells(_)));
-        if has_outside_victim {
+        let can_store = cells_in_kept < self.keep_limit
+            || (!avoid_evict && self.kept.iter().any(|(k, v)| !in_sbox(k) && matches!(v.0, Kept::Cells(_))));
+        if can_store {
             self.kept.insert(key, (Kept::Cells(self.scratch.cells.clone().into_boxed_slice()), self.asked));
             self.evict_kept(Some(key), Some(sbox));
             if let Some((Kept::Cells(cells), _)) = self.kept.get(&key) {
@@ -1337,7 +1373,7 @@ impl Ground {
                     sp
                 }
             };
-            self.region_sector(sx, sy, sz, span, sbox, region);
+            self.region_sector(sx, sy, sz, span, sbox, false, region);
         });
         region
     }
@@ -5280,21 +5316,215 @@ impl Bodies {
         self.wake_in_cells(low, hi, 2);
         #[cfg(test)]
         let t0 = std::time::Instant::now();
-        let mut region = self.ground.region(low, size);
+        #[cfg(test)]
+        let mut sync_cold = 0usize;
+        let mut region = {
+            let mut region = Region::new(low, size);
+            if size[0] > 0 && size[1] > 0 && size[2] > 0 {
+                let s = SIDE as i32;
+                let sbox = (
+                    low.map(|v| v.div_euclid(s)),
+                    [
+                        (low[0] + size[0] as i32 - 1).div_euclid(s),
+                        (low[1] + size[1] as i32 - 1).div_euclid(s),
+                        (low[2] + size[2] as i32 - 1).div_euclid(s),
+                    ],
+                );
+                let mut last_col: Option<(i32, i32, (i32, i32))> = None;
+                region.sectors(|sx, sy, sz, region| {
+                    let span = match last_col {
+                        Some((cx, cz, sp)) if cx == sx && cz == sz => sp,
+                        _ => {
+                            let sp = city::span(sx, sz, 0);
+                            last_col = Some((sx, sz, sp));
+                            sp
+                        }
+                    };
+                    let _c = self.ground.region_sector(sx, sy, sz, span, sbox, false, region);
+                    #[cfg(test)]
+                    if _c { sync_cold += 1; }
+                });
+            }
+            region
+        };
         #[cfg(test)]
         let t1 = std::time::Instant::now();
         let (pieces, dust) = support::release(&mut region, Some((at, radius)));
         #[cfg(test)]
-        if std::env::var("TIMES").is_ok() { eprintln!("    release in {size:?}: gathered in {:.0} ms, asked in {:.0} ms, {} pieces", (t1 - t0).as_secs_f32() * 1e3, t1.elapsed().as_secs_f32() * 1e3, pieces.len()) }
-        self.take(pieces, dust, Some((at, radius)), max_bodies)
+        let t2 = std::time::Instant::now();
+        #[cfg(test)]
+        if std::env::var("TIMES").is_ok() { eprintln!("    release in {size:?}: gathered in {:.0} ms, asked in {:.0} ms, {} pieces", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, pieces.len()) }
+        let made = self.take(pieces, dust, Some((at, radius)), max_bodies);
+        #[cfg(test)]
+        {
+            let gms = (t1 - t0).as_secs_f64() * 1e3;
+            let sms = (t2 - t1).as_secs_f64() * 1e3;
+            let tms = t2.elapsed().as_secs_f64() * 1e3;
+            tests::SF_PROF.with(|p| {
+                let mut p = p.borrow_mut();
+                p.gather_ms += gms;
+                p.gather_max_ms = p.gather_max_ms.max(gms);
+                p.gather_cold_sectors += sync_cold;
+                p.solve_ms += sms;
+                p.solve_max_ms = p.solve_max_ms.max(sms);
+                p.take_ms += tms;
+                p.take_max_ms = p.take_max_ms.max(tms);
+                p.jobs_done += 1;
+            });
+        }
+        made
+    }
+
+    /// Revalidates a completed [`support::SupportJob`] against live `Ground` edits (dropping cells already
+    /// cleared while preserving solid cells with their current live kind, #259, #332) and hands the pieces to `take()`.
+    fn take_finished_support_job(&mut self, job: support::SupportJob) {
+        let shove = job.shove();
+        let max_bodies = job.max_bodies();
+        let edits_at = job.edits_at();
+        let jlow = job.low();
+        let jsize = job.size();
+        let jhi = [jlow[0] + jsize[0] as i32, jlow[1] + jsize[1] as i32, jlow[2] + jsize[2] as i32];
+        let (pieces, dust) = job.finish_pieces();
+        if pieces.is_empty() && dust.is_empty() {
+            #[cfg(test)]
+            tests::SF_PROF.with(|p| p.borrow_mut().jobs_done += 1);
+            return;
+        }
+        #[cfg(test)]
+        let t_rev = std::time::Instant::now();
+        #[cfg(test)]
+        let fills_before_rev = self.ground.fills;
+        let cur_len = self.ground.edits.len();
+        let (pieces, dust) = if cur_len != edits_at {
+            let all_fills = edits_at > cur_len;
+            let mut clear_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+            let mut fill_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+            if !all_fills {
+                for i in edits_at..cur_len {
+                    let b = self.ground.boxes[i];
+                    if b.0[0] >= jhi[0]
+                        || b.1[0] <= jlow[0]
+                        || b.0[1] >= jhi[1]
+                        || b.1[1] <= jlow[1]
+                        || b.0[2] >= jhi[2]
+                        || b.1[2] <= jlow[2]
+                    {
+                        continue;
+                    }
+                    let is_fill = match &self.ground.edits[i] {
+                        Edit::Ball { kind: 0, .. } => false,
+                        Edit::Runs(runs) | Edit::Rows(runs) if runs.iter().all(|r| r.kind == 0) => false,
+                        Edit::Boxes(boxes) if boxes.iter().all(|bx| bx.kind == 0) => false,
+                        _ => true,
+                    };
+                    if is_fill {
+                        fill_boxes.push(b);
+                    } else {
+                        clear_boxes.push(b);
+                    }
+                }
+            }
+            if !all_fills && clear_boxes.is_empty() && fill_boxes.is_empty() {
+                (pieces, dust)
+            } else {
+                let in_any = |boxes: &[([i32; 3], [i32; 3])], x: i32, y: i32, z: i32| -> bool {
+                    boxes.iter().any(|&(lo, hi)| {
+                        x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2]
+                    })
+                };
+                support::revalidate_loose(pieces, dust, |x, y, z, k| {
+                    let key = [x >> 6, y >> 6, z >> 6];
+                    if let Some((kept, _)) = self.ground.kept.get(&key) {
+                        return match kept {
+                            Kept::Same(k0) => *k0,
+                            Kept::Cells(cells) => cells[at_cell((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)],
+                        };
+                    }
+                    if all_fills || in_any(&fill_boxes, x, y, z) {
+                        return self.ground.kind(x, y, z);
+                    }
+                    if in_any(&clear_boxes, x, y, z) {
+                        return if self.ground.solid(x, y, z) { k } else { 0 };
+                    }
+                    k
+                })
+            }
+        } else {
+            (pieces, dust)
+        };
+        #[cfg(test)]
+        let rev_ms = t_rev.elapsed().as_secs_f64() * 1e3;
+        #[cfg(test)]
+        let rev_fills = self.ground.fills.saturating_sub(fills_before_rev) as usize;
+        #[cfg(test)]
+        let t_take = std::time::Instant::now();
+        if !pieces.is_empty() || !dust.is_empty() {
+            self.take(pieces, dust, shove, max_bodies);
+        }
+        #[cfg(test)]
+        {
+            let take_ms = t_take.elapsed().as_secs_f64() * 1e3;
+            tests::SF_PROF.with(|p| {
+                let mut p = p.borrow_mut();
+                p.reval_ms += rev_ms;
+                p.reval_max_ms = p.reval_max_ms.max(rev_ms);
+                p.reval_fills += rev_fills;
+                p.take_ms += take_ms;
+                p.take_max_ms = p.take_max_ms.max(take_ms);
+                p.jobs_done += 1;
+            });
+        }
+    }
+
+    /// Finishes the front queued `SupportJob` synchronously when `support_jobs` reaches its hard cap so
+    /// bursts of non-overlapping blasts never grow the queue without bound or drop releases (#259).
+    fn finish_front_support_job(&mut self) {
+        if self.support_jobs.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        let tf = std::time::Instant::now();
+        let mut job = self.support_jobs.remove(0);
+        if job.needs_gather() {
+            let sbox = job.sector_box();
+            let edits_len = self.ground.edits.len();
+            let mut last_col: Option<(i32, i32, (i32, i32))> = None;
+            while job.needs_gather() {
+                job.gather_step(usize::MAX, usize::MAX, false, edits_len, |sx, sy, sz, region| {
+                    let span = match last_col {
+                        Some((cx, cz, sp)) if cx == sx && cz == sz => sp,
+                        _ => {
+                            let sp = city::span(sx, sz, 0);
+                            last_col = Some((sx, sz, sp));
+                            sp
+                        }
+                    };
+                    self.ground.region_sector(sx, sy, sz, span, sbox, true, region)
+                });
+            }
+        }
+        while !job.step(usize::MAX / 2) {}
+        self.take_finished_support_job(job);
+        #[cfg(test)]
+        tests::SF_PROF.with(|p| {
+            let mut p = p.borrow_mut();
+            p.forced_flushes += 1;
+            p.forced_flush_ms += tf.elapsed().as_secs_f64() * 1e3;
+        });
     }
 
     /// Like `release_box`, with an explicit downward margin (`below` cells under `at[1]`) so street-level vehicle
     /// impacts bias their scan window upward to catch tall severed tree trunks and canopies without leaving them floating.
     ///
     /// Enqueues a deferred time-sliced [`support::SupportJob`] so neither sector gathering (`Ground::region`) nor
-    /// `support::release` stalls the mover on a single call (#259, #332).
+    /// `support::release` stalls the mover on a single call (#259, #332). Overlapping unstarted boxes whose union fits
+    /// within the per-tier merged ceiling coalesce into one job; a hard queue cap (`4` phone, `8` desktop/tablet)
+    /// bounds worst-case burst depth by finishing the front job.
     fn release_box_below(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
+        #[cfg(test)]
+        if tests::SYNC_RELEASE_FOR_BENCH.with(|c| c.get()) {
+            return self.release_box_below_sync(at, radius, size, below, max_bodies);
+        }
         // Phone tier: cap every support-analysis box (including secondary fuse blasts and
         // release_in callers) to 80x112x80 (~716K cells) so mover SupportScratch never blows Wasm linear memory (#255).
         let size = if self.tier == Tier::Phone {
@@ -5304,14 +5534,31 @@ impl Bodies {
         };
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
+        // Small already-warm impact boxes (e.g. `crush()` `[20,32,20]`, `[28,48,28]`, `[48,96,48]` right after `burst()`)
+        // take < 1.5 ms with zero cold sector builds; run them synchronously so debris impacts never clog `support_jobs`,
+        // delay rocket jobs into cache eviction, or trigger synchronous queue-cap flushes (#259).
+        let vol = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
+        if vol <= 250_000 && self.ground.is_box_warm(low, size) {
+            return self.release_box_below_sync(at, radius, size, below, max_bodies);
+        }
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
         self.wake_in_cells(low, hi, 2);
         let edits_at = self.ground.edits.len();
-        // Coalesce only with an unstarted queued job covering the exact same box; an already-started job
-        // must finish and revalidate against live ground before this blast's fresh snapshot runs.
-        if let Some(existing) = self.support_jobs.iter_mut().find(|j| j.is_unstarted() && j.low() == low && j.size() == size) {
-            existing.set_shove(Some((at, radius)), max_bodies, edits_at);
+        // Coalesce with any unstarted queued job whose box overlaps this one and whose union stays within
+        // the per-tier merged ceiling; an already-started job must finish and revalidate first.
+        let max_merged = if self.tier == Tier::Phone {
+            [80, 112, 80]
+        } else {
+            [SETTLE[0] + 32, SETTLE[1], SETTLE[2] + 32]
+        };
+        if self.support_jobs.iter_mut().any(|j| {
+            j.try_merge_unstarted(low, size, Some((at, radius)), max_bodies, edits_at, max_merged)
+        }) {
             return 0;
+        }
+        let max_jobs = if self.tier == Tier::Phone { 4 } else { 8 };
+        if self.support_jobs.len() >= max_jobs {
+            self.finish_front_support_job();
         }
         self.support_jobs.push(crate::support::SupportJob::new_deferred(
             low,
@@ -6805,22 +7052,63 @@ impl Bodies {
         // Time-sliced structural support jobs (#259, #332): gather sectors lazily in column-major order,
         // advance the pruned support solver within a per-slice budget, revalidate against live ground edits,
         // and hand detached pieces to `take()` with the original blast shove and body cap.
-        let support_ops = if self.tier == Tier::Phone { 250_000 } else { 550_000 };
+        // Slices follow frame world time `dt` (clamped to `STEP * FEW_STEPS = 0.1 s`, not shrunk to 0.025 s
+        // when `> MANY` debris bodies are awake) with a per-call ceiling (`6` desktop/tablet, `4` phone,
+        // `3` Bay) so low frame rates (20 Hz, 10 Hz) still release within ~0.2 s while bounding single-call work.
         let bay_on = crate::bay::on();
-        let gather_cold = if bay_on { 1 } else if self.tier == Tier::Phone { 4 } else { 6 };
+        let support_ops = if self.tier == Tier::Phone { 250_000 } else if bay_on { 800_000 } else { 550_000 };
+        let queued_pressure = self.support_jobs.len() >= 2;
+        let gather_cold = if bay_on {
+            if queued_pressure { 2 } else { 1 }
+        } else if self.tier == Tier::Phone {
+            4
+        } else {
+            6
+        };
         let gather_fast = 24usize;
-        for _ in 0..slices {
+        let support_cap: u32 = if bay_on { 3 } else if self.tier == Tier::Phone { 4 } else { 6 };
+        let frame_dt = dt.min(STEP * FEW_STEPS);
+        let dt_slices = if frame_dt >= QUEUE_TICK - 1e-4 {
+            ((frame_dt / QUEUE_TICK) - 1e-3).ceil().max(1.0) as u32
+        } else {
+            0
+        };
+        let support_slices = slices.max(dt_slices).min(support_cap);
+        let cold_bay_cap: usize = if bay_on {
+            if queued_pressure {
+                (support_slices as usize + 1).min(3)
+            } else {
+                (support_slices as usize).clamp(1, 2)
+            }
+        } else {
+            usize::MAX
+        };
+        let mut cold_bay_used = 0usize;
+        let mut bay_solve_used = 0usize;
+        for _ in 0..support_slices {
             if self.support_jobs.is_empty() {
                 break;
             }
             if self.support_jobs[0].needs_gather() {
+                if bay_on && cold_bay_used >= cold_bay_cap {
+                    break;
+                }
+                let slice_cold = if bay_on {
+                    gather_cold.min(cold_bay_cap - cold_bay_used)
+                } else {
+                    gather_cold
+                };
+                let avoid_evict = self.support_jobs.len() >= 2;
+                #[cfg(test)]
+                let tg = std::time::Instant::now();
+                let mut cold_n = 0usize;
                 let sbox = self.support_jobs[0].sector_box();
                 let edits_len = self.ground.edits.len();
                 let mut last_col: Option<(i32, i32, (i32, i32))> = None;
                 let (gather_done, did_cold) = self.support_jobs[0].gather_step(
-                    gather_cold,
+                    slice_cold,
                     gather_fast,
-                    bay_on,
+                    false,
                     edits_len,
                     |sx, sy, sz, region| {
                         let span = match last_col {
@@ -6831,43 +7119,61 @@ impl Bodies {
                                 sp
                             }
                         };
-                        self.ground.region_sector(sx, sy, sz, span, sbox, region)
+                        let c = self.ground.region_sector(sx, sy, sz, span, sbox, avoid_evict, region);
+                        if c { cold_n += 1; }
+                        c
                     },
                 );
+                #[cfg(test)]
+                {
+                    let gms = tg.elapsed().as_secs_f64() * 1e3;
+                    tests::SF_PROF.with(|p| {
+                        let mut p = p.borrow_mut();
+                        p.gather_ms += gms;
+                        p.gather_max_ms = p.gather_max_ms.max(gms);
+                        p.gather_cold_sectors += cold_n;
+                        p.gather_slices += 1;
+                    });
+                }
+                if did_cold && bay_on {
+                    cold_bay_used += cold_n.max(1);
+                    if cold_bay_used >= cold_bay_cap {
+                        break;
+                    }
+                    continue;
+                }
                 if !gather_done || did_cold {
                     continue;
                 }
             }
-            if self.support_jobs[0].step(support_ops) {
-                let job = self.support_jobs.remove(0);
-                let shove = job.shove();
-                let max_bodies = job.max_bodies();
-                let edits_at = job.edits_at();
-                let (pieces, dust) = job.finish_pieces();
-                if !pieces.is_empty() || !dust.is_empty() {
-                    let cur_len = self.ground.edits.len();
-                    let (pieces, dust) = if cur_len != edits_at {
-                        let has_fill = edits_at > cur_len
-                            || self.ground.edits[edits_at..cur_len].iter().any(|e| match e {
-                                Edit::Ball { kind: 0, .. } => false,
-                                Edit::Runs(runs) | Edit::Rows(runs) if runs.iter().all(|r| r.kind == 0) => false,
-                                Edit::Boxes(boxes) if boxes.iter().all(|bx| bx.kind == 0) => false,
-                                _ => true,
-                            });
-                        support::revalidate_loose(pieces, dust, |x, y, z, k| {
-                            if has_fill {
-                                self.ground.kind(x, y, z) == k
-                            } else {
-                                self.ground.solid(x, y, z)
-                            }
-                        })
-                    } else {
-                        (pieces, dust)
-                    };
-                    if !pieces.is_empty() || !dust.is_empty() {
-                        self.take(pieces, dust, shove, max_bodies);
+            // In Bay mode, never stack solve slices onto a call that already paid for cold `bay::make`
+            // builds, and cap pure-solve Bay calls at 2 slices so low-FPS calls never stack 2.4M ops.
+            if bay_on && (cold_bay_used > 0 || bay_solve_used >= 2) {
+                break;
+            }
+            #[cfg(test)]
+            let phase_before = self.support_jobs[0].phase_name();
+            #[cfg(test)]
+            let ts = std::time::Instant::now();
+            let done = self.support_jobs[0].step(support_ops);
+            bay_solve_used += 1;
+            #[cfg(test)]
+            {
+                let sms = ts.elapsed().as_secs_f64() * 1e3;
+                let phase_after = self.support_jobs[0].phase_name();
+                tests::SF_PROF.with(|p| {
+                    let mut p = p.borrow_mut();
+                    p.solve_ms += sms;
+                    if sms > p.solve_max_ms {
+                        p.solve_max_ms = sms;
+                        p.solve_max_phase = (phase_before, phase_after);
                     }
-                }
+                    p.solve_slices += 1;
+                });
+            }
+            if done {
+                let job = self.support_jobs.remove(0);
+                self.take_finished_support_job(job);
             }
         }
         self.recentre();
@@ -13813,26 +14119,57 @@ mod tests {
         let (at60, _) = fuses_after(1.0 / 60.0, 30);
         assert_eq!(at60, 30, "half a second at 60 frames a second");
         assert_eq!(fuses_after(1.0 / 30.0, 15), (at60, 2), "half a second at 30 frames a second");
-        // Behind after slow calls, it catches up on the next ones.
-        let mut bodies = Bodies::new();
-        bodies.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
-        let mut paced = Bodies::new();
-        paced.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
+        // Behind after slow calls, `queue_owed` carries what `QUEUE_SLICES` held back and catches up on the next calls.
+        let mut slow_fuses = Bodies::new();
+        let mut paced_fuses = Bodies::new();
+        for k in 0..40 {
+            slow_fuses.fuses.push(([X + k * 4, ground + 30, Z], 1, 0.0));
+            paced_fuses.fuses.push(([X + k * 4, ground + 30, Z], 1, 0.0));
+        }
         for _ in 0..3 {
-            bodies.advance(0.1);
+            slow_fuses.advance(0.1);
         }
         for _ in 0..18 {
-            paced.advance(1.0 / 60.0);
+            paced_fuses.advance(1.0 / 60.0);
         }
+        assert!(40 - slow_fuses.fuses.len() < 40 - paced_fuses.fuses.len(), "three calls of a tenth of a second ran more than six fuse slices");
+        for _ in 0..12 {
+            slow_fuses.advance(1.0 / 60.0);
+            paced_fuses.advance(1.0 / 60.0);
+        }
+        assert_eq!(slow_fuses.fuses.len(), paced_fuses.fuses.len(), "what three slow calls owed was not made up");
+
+        // `support_jobs` follows world time at 10 Hz (`dt = 0.1` matches 6 calls of `1/60`) while enforcing a per-call
+        // ceiling of 6 slices so a larger stall (`dt = 0.2`) remains bounded against 12 calls of `1/60` (#259).
         let progress = |b: &Bodies| b.support_jobs.first().map_or(1.0, |j| j.progress());
-        assert!(progress(&bodies) < progress(&paced), "three calls of a tenth of a second ran more than six slices");
-        for _ in 0..12 {
-            bodies.advance(1.0 / 60.0);
+        let mut at_10hz = Bodies::new();
+        at_10hz.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
+        let mut at_60hz = Bodies::new();
+        at_60hz.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
+        at_10hz.advance(0.1);
+        for _ in 0..6 {
+            at_60hz.advance(1.0 / 60.0);
         }
+        assert!(
+            (progress(&at_10hz) - progress(&at_60hz)).abs() < 1e-4,
+            "support_jobs at 10 Hz must match 60 Hz world-time pace ({} vs {})",
+            progress(&at_10hz),
+            progress(&at_60hz)
+        );
+        let mut stalled = Bodies::new();
+        stalled.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
+        let mut steady = Bodies::new();
+        steady.enqueue_support_job([X - 80, ground, Z - 80], [160, 128, 160], None);
+        stalled.advance(0.2);
         for _ in 0..12 {
-            paced.advance(1.0 / 60.0);
+            steady.advance(1.0 / 60.0);
         }
-        assert!((progress(&bodies) - progress(&paced)).abs() < 1e-4, "what three slow calls owed was not made up: {} against {}", progress(&bodies), progress(&paced));
+        assert!(
+            progress(&stalled) < progress(&steady),
+            "a 0.2 s stall call must be bounded by the 6-slice per-call ceiling ({} vs {})",
+            progress(&stalled),
+            progress(&steady)
+        );
 
         // Water steps the ticks its time holds, whatever the frame rate or the clock's rate, and six a call at most.
         let water_after = |dt: f32, calls: usize| {
@@ -14506,7 +14843,32 @@ mod tests {
                 .flat_map(|y| (Z - 2..Z + 2).flat_map(move |z| (X - 14..X + 14).map(move |x| [x, y, z])))
                 .filter(|c| bodies.ground.solid(c[0], c[1], c[2]))
                 .collect();
-            assert_eq!(bodies.release([X, base_y + 16, Z], 0), 0, "no unsupported cells may remain floating after both blasts finish");
+            // Count unsupported cells directly (not `bodies.release(..., 0)`, whose `quiet` mode turns `< SMALL`
+            // pieces into heaps and returns 0 bodies even when floating remnants exist).
+            let check_low = [X - 24, base_y - 4, Z - 24];
+            let check_size = [48usize, 48, 48];
+            let check_region = bodies.ground.region(check_low, check_size);
+            let mut check_loose = support::loose(&check_region);
+            support::topple(&check_region, &mut check_loose);
+            let mut floating_cells = 0usize;
+            for y in base_y..base_y + 32 {
+                for z in Z - 10..Z + 10 {
+                    for x in X - 18..X + 18 {
+                        let idx = check_region.at(
+                            (x - check_low[0]) as usize,
+                            (y - check_low[1]) as usize,
+                            (z - check_low[2]) as usize,
+                        );
+                        if check_loose[idx] {
+                            floating_cells += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                floating_cells, 0,
+                "no unsupported cells (including < SMALL remnants) may remain floating in Ground after both blasts finish"
+            );
             // Any upper cell still in Ground must be grounded rubble heaped by Blast 2, never floating;
             // and every cell in `solid_after_blast2` is accounted for as either claimed by a body, grounded, or dust (<= 3 cells per crumb).
             assert!(
@@ -14522,6 +14884,470 @@ mod tests {
                 solid_after_blast2.len().saturating_sub(claimed.len() + remaining_upper.len()),
                 solid_after_blast2.len()
             );
+        }
+    }
+
+    /// #529 review item 1: A loose cell whose kind changes mid-job (e.g. fire charring wood -> char,
+    /// or a build overwrite) must still detach with its current live kind instead of being dropped by
+    /// revalidation and left floating in `Ground`. Fails on 7411f340.
+    #[test]
+    fn kind_change_on_loose_cell_mid_job_detaches_with_live_kind_and_leaves_nothing_floating() {
+        let ground = city::ground(X, Z);
+        let y0 = ground + 120;
+        let changed_at = [X, y0 + 6, Z];
+        let concrete = kind(CONCRETE, OWN);
+        let brick = kind(BRICK, OWN);
+
+        let mut b = Bodies::new();
+        let mut runs = Vec::new();
+        for y in y0..y0 + 12 {
+            for z in Z - 3..Z + 3 {
+                runs.push(Run { x0: X - 12, x1: X + 12, y, z, kind: brick });
+            }
+        }
+        b.ground.push(Edit::Runs(runs.clone()), false, None);
+        b.enqueue_support_job([X - 80, y0 - 32, Z - 80], [160, 128, 160], Some(([X - 40, y0 + 6, Z], 24)));
+        let mut g = 0;
+        while !b.support_jobs.is_empty() && b.support_jobs[0].progress() < 0.20 && g < 40 {
+            b.out.clear();
+            b.advance(1.0 / 60.0);
+            g += 1;
+        }
+        assert!(!b.support_jobs.is_empty(), "job must still be in flight after Gather");
+        // Overwrite one cell inside the already-snapshotted loose slab (same edit shape as fire char).
+        b.ground.push(
+            Edit::Runs(vec![Run { x0: changed_at[0], x1: changed_at[0] + 1, y: changed_at[1], z: changed_at[2], kind: concrete }]),
+            false,
+            None,
+        );
+        let mut ticks = 0;
+        while !b.support_jobs.is_empty() && ticks < 60 {
+            b.out.clear();
+            b.advance(1.0 / 60.0);
+            ticks += 1;
+        }
+        assert!(b.support_jobs.is_empty(), "job must finish");
+
+        let left = (y0..y0 + 12)
+            .flat_map(|y| (Z - 3..Z + 3).flat_map(move |z| (X - 12..X + 12).map(move |x| (x, y, z))))
+            .filter(|&(x, y, z)| b.ground.solid(x, y, z))
+            .count();
+        let sliced_cells: usize = b.list.iter().map(|body| body.count).sum();
+
+        // Sync reference on the same world.
+        let mut s = Bodies::new();
+        s.ground.push(Edit::Runs(runs), false, None);
+        s.ground.push(
+            Edit::Runs(vec![Run { x0: changed_at[0], x1: changed_at[0] + 1, y: changed_at[1], z: changed_at[2], kind: concrete }]),
+            false,
+            None,
+        );
+        s.release_box_below_sync([X - 40, y0 + 6, Z], 24, [160, 128, 160], 38, usize::MAX);
+        let sync_cells: usize = s.list.iter().map(|body| body.count).sum();
+
+        assert_eq!(left, 0, "a loose cell whose kind changed mid-job must not be left floating in Ground");
+        assert_eq!(b.list.len(), s.list.len(), "sliced body count must match sync");
+        assert_eq!(sliced_cells, sync_cells, "sliced cell count must match sync ({sliced_cells} vs {sync_cells})");
+        let body = &b.list[0];
+        let local = [
+            (changed_at[0] - body.born[0]) as usize,
+            (changed_at[1] - body.born[1]) as usize,
+            (changed_at[2] - body.born[2]) as usize,
+        ];
+        assert_eq!(
+            body.cells[body.at(local[0], local[1], local[2])],
+            concrete,
+            "detached body must carry the cell's updated live kind"
+        );
+    }
+
+    /// #529 review item 2: Release enqueue-to-completion must follow world time (`dt`) so low frame rates
+    /// (20 Hz, 10 Hz) finish within ~0.25 s of world time even under five charges 0.2 s apart, and the
+    /// queue must stay bounded under bursts. Fails on 7411f340 (0.50 s at 20 Hz, 1.60 s / maxq=5 at 10 Hz).
+    #[test]
+    fn release_latency_follows_world_time_at_low_frame_rates_and_bounds_queue() {
+        use crate::city::{BLOCK_X, BLOCK_Z, Block, block as what};
+        let (bx, bz) = (-12..12)
+            .flat_map(|bz| (-12..12).map(move |bx| (bx, bz)))
+            .find(|&(bx, bz)| what(bx, bz) == Block::Homes && city::ground(bx * BLOCK_X + 500, bz * BLOCK_Z + 150) > 80)
+            .unwrap();
+        let (x, z) = (bx * BLOCK_X + 140 + 76 * 4 + 38, bz * BLOCK_Z + 150);
+        let at = [x, city::ground(x, z) + 14, z];
+
+        let mut lat_10hz_5 = 0.0f32;
+        let mut lat_20hz_5 = 0.0f32;
+        let mut maxq_10hz_5 = 0usize;
+        for &(phone, dt) in &[
+            (false, 1.0f32 / 60.0),
+            (false, 1.0 / 20.0),
+            (false, 1.0 / 10.0),
+            (true, 1.0 / 30.0),
+            (true, 1.0 / 20.0),
+        ] {
+            for &charges in &[1usize, 5] {
+                let mut b = Bodies::new();
+                if phone {
+                    b.set_budget(Tier::Phone, 48, 48, 1_200);
+                }
+                let mut t = 0.0f32;
+                let mut fired = 0usize;
+                let mut seen: std::collections::HashMap<([i32; 3], [usize; 3]), f32> = std::collections::HashMap::new();
+                let mut lat: Vec<f32> = Vec::new();
+                let (mut maxq, mut worst_ms) = (0usize, 0.0f64);
+                let mut calls = 0usize;
+                while (fired < charges || !b.support_jobs.is_empty()) && calls < 4000 {
+                    while fired < charges && t >= fired as f32 * 0.2 - 1e-4 {
+                        let px = at[0] - 240 + fired as i32 * 120;
+                        let p = [px, city::ground(px, at[2]) + 14, at[2]];
+                        b.blast(p, 16, None, false);
+                        fired += 1;
+                    }
+                    for j in &b.support_jobs {
+                        seen.entry((j.low(), j.size())).or_insert(t);
+                    }
+                    maxq = maxq.max(b.support_jobs.len());
+                    b.out.clear();
+                    let ts = std::time::Instant::now();
+                    b.advance(dt);
+                    worst_ms = worst_ms.max(ts.elapsed().as_secs_f64() * 1e3);
+                    t += dt;
+                    calls += 1;
+                    let live: std::collections::HashSet<_> = b.support_jobs.iter().map(|j| (j.low(), j.size())).collect();
+                    seen.retain(|k, t0| if live.contains(k) { true } else { lat.push(t - *t0); false });
+                    for j in &b.support_jobs {
+                        seen.entry((j.low(), j.size())).or_insert(t);
+                    }
+                }
+                let maxlat = lat.iter().cloned().fold(0.0f32, f32::max);
+                eprintln!(
+                    "[#529 latency] phone={phone} dt=1/{:.0} charges={charges}: done={} maxq={maxq} max_lat={maxlat:.3}s worst_advance={worst_ms:.2}ms",
+                    1.0 / dt,
+                    lat.len()
+                );
+                if !phone && charges == 5 && (dt - 0.1).abs() < 1e-4 {
+                    lat_10hz_5 = maxlat;
+                    maxq_10hz_5 = maxq;
+                }
+                if !phone && charges == 5 && (dt - 0.05).abs() < 1e-4 {
+                    lat_20hz_5 = maxlat;
+                }
+            }
+        }
+        assert!(
+            lat_10hz_5 <= 0.25 + 1e-4,
+            "enqueue-to-release at dt=1/10 with 5 charges must stay within 0.25 s of world time (got {lat_10hz_5:.3} s, maxq={maxq_10hz_5})"
+        );
+        assert!(
+            lat_20hz_5 <= 0.25 + 1e-4,
+            "enqueue-to-release at dt=1/20 with 5 charges must stay within 0.25 s of world time (got {lat_20hz_5:.3} s)"
+        );
+
+        // Part B: Queue bounds — overlapping nearby unstarted blasts merge into one job, and a burst of
+        // non-overlapping blasts stays strictly bounded by the per-tier cap (`8` desktop, `4` phone).
+        {
+            let mut b = Bodies::new();
+            b.release_box_below(at, 16, SETTLE, 48, usize::MAX);
+            b.release_box_below([at[0] + 20, at[1], at[2] + 12], 16, SETTLE, 48, usize::MAX);
+            assert_eq!(
+                b.support_jobs.len(),
+                1,
+                "overlapping nearby unstarted release boxes within the merged ceiling must coalesce into one job"
+            );
+            assert!(b.support_jobs[0].size()[0] == SETTLE[0] + 20 && b.support_jobs[0].size()[2] == SETTLE[2] + 12);
+
+            for k in 0..12 {
+                let px = at[0] + k * 400;
+                b.release_box_below([px, city::ground(px, at[2]) + 14, at[2]], 16, SETTLE, 48, usize::MAX);
+                assert!(b.support_jobs.len() <= 8, "desktop support_jobs queue exceeded hard cap 8 (len={})", b.support_jobs.len());
+            }
+
+            let mut p = Bodies::new();
+            p.set_budget(Tier::Phone, 48, 48, 1_200);
+            for k in 0..8 {
+                let px = at[0] + k * 400;
+                p.release_box_below([px, city::ground(px, at[2]) + 14, at[2]], 16, SETTLE, 48, usize::MAX);
+                assert!(p.support_jobs.len() <= 4, "phone support_jobs queue exceeded hard cap 4 (len={})", p.support_jobs.len());
+            }
+        }
+    }
+
+    #[derive(Default, Clone, Debug)]
+    pub(super) struct SfProf {
+        pub gather_ms: f64,
+        pub gather_max_ms: f64,
+        pub gather_cold_sectors: usize,
+        pub gather_slices: usize,
+        pub solve_ms: f64,
+        pub solve_max_ms: f64,
+        pub solve_max_phase: (&'static str, &'static str),
+        pub solve_slices: usize,
+        pub reval_ms: f64,
+        pub reval_max_ms: f64,
+        pub reval_fills: usize,
+        pub take_ms: f64,
+        pub take_max_ms: f64,
+        pub jobs_done: usize,
+        pub forced_flushes: usize,
+        pub forced_flush_ms: f64,
+    }
+
+    thread_local! {
+        pub(super) static SF_PROF: std::cell::RefCell<SfProf> = std::cell::RefCell::new(SfProf::default());
+        pub(super) static SYNC_RELEASE_FOR_BENCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// SF-like Bay barrage benchmark: Salesforce Tower + Transamerica Pyramid heroes plus dense tall/medium
+    /// mapped Bay buildings, 48 overlapping r=40 rockets fired at 4/s sweeping foot faces and neighboring
+    /// buildings with Desktop sector cache budget (64). Measures sync (`main`) vs queued (`SupportJob`) at
+    /// both 60 Hz (`dt = 1/60`) and stressed 25 Hz (`dt = 1/25`, matching headless WebGPU frame gaps) with
+    /// an exact per-phase `advance()` split (gather, solve, revalidate, take, other).
+    #[test]
+    fn sf_like_bay_barrage_profile_and_worst_step() {
+        struct ClearBay;
+        impl Drop for ClearBay {
+            fn drop(&mut self) {
+                crate::bay::clear();
+            }
+        }
+        let _guard = ClearBay;
+        crate::bay::clear();
+
+        // Build a 1280x1280 cell (128 m x 128 m) fine Bay pack with dense mapped medium (28-34 m,
+        // `tall_owned = false` -> 160x224x160 boxes) and tall (46-58 m) buildings around two SF landmarks
+        // (Salesforce Tower 326 m and Transamerica Pyramid 260 m).
+        let (gstep, gw, tstep, tw) = (10i32, 129i32, 10i32, 129i32);
+        let mut b_defs: Vec<(Vec<[i32; 3]>, i32)> = Vec::new();
+        for gz in 0..4i32 {
+            for gx in 0..4i32 {
+                if (gx <= 1 && gz <= 1) || (gx >= 2 && gz == 0) {
+                    continue; // Reserve (0..640, 0..640) for Salesforce Tower and (640..1280, 0..380) for Transamerica.
+                }
+                let x0 = 40 + gx * 300;
+                let z0 = 40 + gz * 300;
+                // Mix of 28-34 m (below 36 m TallFar cutoff -> full 160x224x160 release box) and 48-58 m towers.
+                let roof = match (gx + gz * 3) % 4 {
+                    0 => 300,
+                    1 => 340,
+                    2 => 480,
+                    _ => 580,
+                };
+                // 8-vertex stepped-L footprint so `bay::make` building polygon tests mirror real SF lots.
+                let verts = vec![
+                    [x0, z0, 3 | 4],
+                    [x0 + 240, z0, 3 | 4],
+                    [x0 + 240, z0 + 110, 3 | 4],
+                    [x0 + 180, z0 + 110, 3 | 4],
+                    [x0 + 180, z0 + 240, 3 | 4],
+                    [x0, z0 + 240, 3 | 4],
+                ];
+                b_defs.push((verts, roof));
+            }
+        }
+        let nb = b_defs.len() as i32;
+        let nv: i32 = b_defs.iter().map(|(v, _)| v.len() as i32).sum();
+        let mut bytes: Vec<u8> = Vec::new();
+        for w in [0x3159_4142i32, 0, 0, 1280, gstep, gw, 0, 0, tstep, tw, 0, 0, nb, nv, 0, 0] {
+            bytes.extend(w.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(20i16.to_le_bytes()); }
+        for r in 0..tw {
+            for c in 0..tw {
+                let (wx, wz) = (c * tstep, r * tstep);
+                let mut top = 20i16;
+                for (verts, roof) in &b_defs {
+                    if wx >= verts[0][0] && wx <= verts[1][0] && wz >= verts[0][1] && wz <= verts[4][1] {
+                        top = *roof as i16;
+                        break;
+                    }
+                }
+                bytes.extend(top.to_le_bytes());
+            }
+        }
+        for _ in 0..(tw * tw) { bytes.push(1u8); }
+        bytes.extend(vec![1u8; (tw * tw) as usize]);
+        let wall = kind(CONCRETE, OWN) as i32;
+        let trim = kind(PLASTER, OWN) as i32;
+        let style = (30u32 | (30u32 << 8)) as i32;
+        let mut off = 0i32;
+        for (verts, _) in &b_defs {
+            for w in [off, verts.len() as i32, wall, trim, style, 20] {
+                bytes.extend(w.to_le_bytes());
+            }
+            off += verts.len() as i32;
+        }
+        for (verts, _) in &b_defs {
+            for v in verts {
+                for c in v { bytes.extend(c.to_le_bytes()); }
+            }
+        }
+        crate::bay::begin();
+        let ptr = crate::bay::room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+        assert_eq!(crate::bay::load(), 1);
+        crate::bay::hero(crate::heroes::SALESFORCE, 320, 320, 20, 0);
+        crate::bay::hero(crate::heroes::TRANSAMERICA, 960, 220, 20, 0);
+        assert!(crate::bay::on());
+
+        // 48 rockets at 4/s:
+        // - 20 sweeping Salesforce Tower's foot (-240..+240 wide, y = 35..55 so upper hero sectors sy=2,3 are cold),
+        // - 12 sweeping Transamerica Pyramid's foot (y = 35..55),
+        // - 16 sweeping the dense medium & tall buildings behind them (mixing 160x224x160 and 112x144x112 boxes).
+        let mut targets: Vec<[i32; 3]> = Vec::new();
+        for i in 0..20usize {
+            let s = ((i as f32) * 0.618) % 1.0;
+            let row = ((i as f32) * 0.381) % 1.0;
+            let x = 320 + ((s - 0.5) * 480.0) as i32;
+            let y = 35 + (row * 20.0) as i32;
+            let z = 110 + ((i % 3) as i32) * 35;
+            targets.push([x, y, z]);
+        }
+        for i in 0..12usize {
+            let s = ((i as f32) * 0.618) % 1.0;
+            let row = ((i as f32) * 0.381) % 1.0;
+            let x = 960 + ((s - 0.5) * 380.0) as i32;
+            let y = 35 + (row * 20.0) as i32;
+            let z = 90 + ((i % 3) as i32) * 35;
+            targets.push([x, y, z]);
+        }
+        for i in 0..16usize {
+            let b_idx = i % b_defs.len();
+            let v0 = b_defs[b_idx].0[0];
+            let s = ((i as f32) * 0.618) % 1.0;
+            let x = v0[0] + 20 + (s * 180.0) as i32;
+            let y = 40 + ((i % 3) as i32) * 20;
+            let z = v0[1] + 20 + (((i / 2) % 3) as i32) * 60;
+            targets.push([x, y, z]);
+        }
+
+        // In debug builds (`cargo test --locked` on CI), run a fast 4-rocket smoke pass so CI stays quick;
+        // in release builds, run the full 48-rocket barrage at both 60 Hz and 25 Hz and enforce the #259 bar.
+        #[cfg(debug_assertions)]
+        targets.truncate(4);
+
+        let pct = |xs: &[f64], f: f64| -> f64 {
+            if xs.is_empty() { return 0.0; }
+            let mut s = xs.to_vec();
+            s.sort_by(|a, b| a.total_cmp(b));
+            s[((s.len() - 1) as f64 * f).round() as usize]
+        };
+
+        let run_barrage = |sync_mode: bool, dt: f32| {
+            struct ResetSync;
+            impl Drop for ResetSync {
+                fn drop(&mut self) {
+                    SYNC_RELEASE_FOR_BENCH.with(|c| c.set(false));
+                }
+            }
+            let _reset_sync = ResetSync;
+            SYNC_RELEASE_FOR_BENCH.with(|c| c.set(sync_mode));
+            SF_PROF.with(|p| *p.borrow_mut() = SfProf::default());
+            let mut b = Bodies::new();
+            b.set_budget(Tier::Desktop, 64, 320, 2_000);
+            let mut blast_times = Vec::new();
+            let mut adv_times = Vec::new();
+            let mut worst_sup_call = (0.0f64, 0.0f64, 0usize, 0.0f64, 0.0f64, 0usize, 0.0f64);
+            let mut worst_nosup_ms = 0.0f64;
+            let mut max_sup_in_call = 0.0f64;
+            let frames_per_rocket = ((0.25 / dt).round() as usize).max(1);
+
+            let mut step_once = |b: &mut Bodies| {
+                b.out.clear();
+                let before = SF_PROF.with(|p| p.borrow().clone());
+                let ta = std::time::Instant::now();
+                b.advance(dt);
+                let ams = ta.elapsed().as_secs_f64() * 1e3;
+                let after = SF_PROF.with(|p| p.borrow().clone());
+                let dg = after.gather_ms - before.gather_ms;
+                let dcold = after.gather_cold_sectors - before.gather_cold_sectors;
+                let ds = after.solve_ms - before.solve_ms;
+                let dr = after.reval_ms - before.reval_ms;
+                let drf = after.reval_fills - before.reval_fills;
+                let dtake = after.take_ms - before.take_ms;
+                let sup_ms = dg + ds + dr + dtake;
+                let did_sup = after.gather_slices > before.gather_slices
+                    || after.solve_slices > before.solve_slices
+                    || after.jobs_done > before.jobs_done;
+                if did_sup {
+                    max_sup_in_call = max_sup_in_call.max(sup_ms);
+                    if ams > worst_sup_call.0 {
+                        worst_sup_call = (ams, dg, dcold, ds, dr, drf, dtake);
+                    }
+                } else {
+                    worst_nosup_ms = worst_nosup_ms.max(ams);
+                }
+                adv_times.push(ams);
+            };
+
+            let mut max_q = 0usize;
+            for &at in &targets {
+                let tb = std::time::Instant::now();
+                b.blast(at, 40, None, false);
+                blast_times.push(tb.elapsed().as_secs_f64() * 1e3);
+                max_q = max_q.max(b.support_jobs.len());
+                for _ in 0..frames_per_rocket {
+                    step_once(&mut b);
+                    max_q = max_q.max(b.support_jobs.len());
+                }
+            }
+            // Equal watch tail (2.0 s of world time) in BOTH sync and queued, plus drain any leftover jobs.
+            let watch_frames = ((2.0 / dt).round() as usize).max(1);
+            for _ in 0..watch_frames {
+                step_once(&mut b);
+                max_q = max_q.max(b.support_jobs.len());
+            }
+            let mut extra_drain = 0usize;
+            while !b.support_jobs.is_empty() {
+                step_once(&mut b);
+                extra_drain += 1;
+            }
+            let prof = SF_PROF.with(|p| p.borrow().clone());
+            let b_tot: f64 = blast_times.iter().sum();
+            let a_tot: f64 = adv_times.iter().sum();
+            let b_max = blast_times.iter().copied().fold(0.0f64, f64::max);
+            let a_max = adv_times.iter().copied().fold(0.0f64, f64::max);
+            let b_p50 = pct(&blast_times, 0.5);
+            let b_p90 = pct(&blast_times, 0.9);
+            let a_p90 = pct(&adv_times, 0.9);
+            (b_tot, b_p50, b_p90, b_max, a_tot, a_p90, a_max, max_sup_in_call, worst_sup_call, worst_nosup_ms, adv_times.len(), extra_drain, max_q, b.ground.fills, prof)
+        };
+
+        #[cfg(debug_assertions)]
+        let schedules: &[(&str, f32)] = &[("60Hz", 1.0f32 / 60.0)];
+        #[cfg(not(debug_assertions))]
+        let schedules: &[(&str, f32)] = &[("60Hz", 1.0f32 / 60.0), ("25Hz", 1.0f32 / 25.0)];
+
+        for &(label, dt) in schedules {
+            let (sb_tot, sb_p50, sb_p90, sb_max, sa_tot, sa_p90, sa_max, _, _, _, s_calls, _, _, s_fills, sprof) = run_barrage(true, dt);
+            let (qb_tot, qb_p50, qb_p90, qb_max, qa_tot, qa_p90, qa_max, qsup_max, wsup, wnosup, q_calls, q_drain, q_maxq, q_fills, qprof) = run_barrage(false, dt);
+            let q_other = qa_tot - (qprof.gather_ms + qprof.solve_ms + qprof.reval_ms + qprof.take_ms);
+            eprintln!(
+                "[SF {label} SYNC  ] blast p50/p90/max={sb_p50:.1}/{sb_p90:.1}/{sb_max:.1}ms tot={sb_tot:.1}ms | adv({s_calls}) p90/max={sa_p90:.1}/{sa_max:.1}ms tot={sa_tot:.1}ms | TOTAL={:.1}ms | jobs={} cold={} gfills={s_fills} gather={:.1}ms solve={:.1}ms take={:.1}ms",
+                sb_tot + sa_tot, sprof.jobs_done, sprof.gather_cold_sectors, sprof.gather_ms, sprof.solve_ms, sprof.take_ms
+            );
+            eprintln!(
+                "[SF {label} QUEUED] blast p50/p90/max={qb_p50:.1}/{qb_p90:.1}/{qb_max:.1}ms tot={qb_tot:.1}ms | adv({q_calls},drain={q_drain}) p90/max={qa_p90:.1}/{qa_max:.1}ms tot={qa_tot:.1}ms | TOTAL={:.1}ms | jobs={} maxq={q_maxq} flush={}({:.1}ms) cold={} gfills={q_fills} gather={:.1}ms(max={:.1}ms,{}sl) solve={:.1}ms(max={:.1}ms {:?},{}sl) reval={:.1}ms(max={:.1}ms,fills={}) take={:.1}ms(max={:.1}ms) other={q_other:.1}ms",
+                qb_tot + qa_tot, qprof.jobs_done, qprof.forced_flushes, qprof.forced_flush_ms, qprof.gather_cold_sectors, qprof.gather_ms, qprof.gather_max_ms, qprof.gather_slices, qprof.solve_ms, qprof.solve_max_ms, qprof.solve_max_phase, qprof.solve_slices, qprof.reval_ms, qprof.reval_max_ms, qprof.reval_fills, qprof.take_ms, qprof.take_max_ms
+            );
+            let ratio = (qb_tot + qa_tot) / (sb_tot + sa_tot).max(1.0);
+            eprintln!(
+                "[SF {label} SPLIT ] worst_adv={qa_max:.1}ms (sup_call={:.1}ms [g={:.1}({}cold) s={:.1} r={:.1}({}f) t={:.1} rest={:.1}], nosup_call={wnosup:.1}ms, max_sup_only={qsup_max:.1}ms) vs sync_blast_max={sb_max:.1}ms | total_ratio={ratio:.2}x",
+                wsup.0, wsup.1, wsup.2, wsup.3, wsup.4, wsup.5, wsup.6, (wsup.0 - (wsup.1 + wsup.3 + wsup.4 + wsup.6)).max(0.0)
+            );
+            assert_eq!(qprof.forced_flushes, 0, "SF {label} 4/s barrage must not hit queue-cap synchronous flushes");
+            assert_eq!(q_drain, 0, "SF {label} support queue must finish within the watch tail");
+            #[cfg(not(debug_assertions))]
+            {
+                assert!(
+                    qa_max <= sb_max,
+                    "SF {label} worst queued advance ({qa_max:.1} ms) must not exceed sync worst blast ({sb_max:.1} ms)"
+                );
+                assert!(
+                    ratio <= 1.20,
+                    "SF {label} total queued work ({:.1} ms) must stay within 20% of sync ({:.1} ms), got {ratio:.2}x",
+                    qb_tot + qa_tot,
+                    sb_tot + sa_tot
+                );
+            }
         }
     }
 }

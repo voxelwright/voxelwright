@@ -209,9 +209,13 @@ falls). The cutter and the brick are edits of the page's own, told to the solver
   edges, thrown from the middle (glass and the middle fifth are dust). Then what it left
   unheld is queued in `release_box_below` as a deferred time-sliced `SupportJob` (column-major
   sector gathering with `city::span` fast-skips, bounding-box-pruned solve matching
-  `loose_bits_pruned`, live `Ground` revalidation via `revalidate_loose`, and forwarded blast
-  `shove`, finishing within ~0.2 s so a blast on fresh sectors does not stall the mover, #259;
-  explicit `bodies_release` stays synchronous). A body knocked harder than its material takes (`kinds.rs`
+  `loose_bits_pruned`, `dt`-paced slices capped at `6` desktop / `4` phone / `3` Bay per call (Bay
+  bounded to `1` cold sector/slice or `2` under queue pressure, `<= 2` solve slices/call, never
+  stacking solve after cold Bay gather), volume-checked overlapping unstarted box merging with hard
+  queue cap `8` desktop / `4` phone, AABB-filtered `kept`-first live-solidity revalidation keeping
+  each cell's current kind via `revalidate_loose`, and forwarded blast `shove`, finishing within
+  ~0.2 s across frame rates so a blast on fresh sectors does not stall the mover, #259; small
+  `<= 250 000`-cell already-warm impact boxes and explicit `bodies_release` stay synchronous). A body knocked harder than its material takes (`kinds.rs`
   `breaks_at`) is shared out among a few points in it and each share is a body.
 - Bodies under 160 cells do not meet each other, only the world and big bodies. With all
   pairs tried, 700 lumps in one cloud took 111 ms a frame; without, 19 ms.

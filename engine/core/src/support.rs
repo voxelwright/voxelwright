@@ -3810,6 +3810,25 @@ impl SupportJob {
         job
     }
 
+    #[cfg(test)]
+    pub(crate) fn phase_name(&self) -> &'static str {
+        match self.phase {
+            SupportPhase::Gather => "Gather",
+            SupportPhase::SeedPack => "SeedPack",
+            SupportPhase::SeedFrontier => "SeedFrontier",
+            SupportPhase::Propagate => "Propagate",
+            SupportPhase::LoadAccum => "LoadAccum",
+            SupportPhase::ColumnBearing => "ColumnBearing",
+            SupportPhase::LoadTear => "LoadTear",
+            SupportPhase::MarkUnreached => "MarkUnreached",
+            SupportPhase::ToppleEdgeFill => "ToppleEdgeFill",
+            SupportPhase::ToppleScan => "ToppleScan",
+            SupportPhase::AdriftScan => "AdriftScan",
+            SupportPhase::ExtractPieces => "ExtractPieces",
+            SupportPhase::Done => "Done",
+        }
+    }
+
     #[inline]
     pub(crate) fn needs_gather(&self) -> bool {
         self.phase == SupportPhase::Gather
@@ -3835,11 +3854,49 @@ impl SupportJob {
         self.shove
     }
 
-    #[inline]
-    pub(crate) fn set_shove(&mut self, shove: Option<([i32; 3], i32)>, max_bodies: usize, edits_at: usize) {
-        self.shove = shove;
-        self.max_bodies = self.max_bodies.max(max_bodies);
-        self.edits_at = edits_at;
+    /// Merges an overlapping incoming release box into this job if it has not yet started gathering
+    /// (`is_unstarted`) and the union fits within `max_dims`. Returns `true` when merged (#259).
+    pub(crate) fn try_merge_unstarted(
+        &mut self,
+        low: [i32; 3],
+        size: [usize; 3],
+        shove: Option<([i32; 3], i32)>,
+        max_bodies: usize,
+        edits_at: usize,
+        max_dims: [usize; 3],
+    ) -> bool {
+        if !self.is_unstarted() || size[0] == 0 || size[1] == 0 || size[2] == 0 {
+            return false;
+        }
+        let a0 = self.region.low;
+        let a1 = [
+            a0[0] + self.region.size[0] as i32,
+            a0[1] + self.region.size[1] as i32,
+            a0[2] + self.region.size[2] as i32,
+        ];
+        let b0 = low;
+        let b1 = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        if a0[0] >= b1[0] || b0[0] >= a1[0] || a0[1] >= b1[1] || b0[1] >= a1[1] || a0[2] >= b1[2] || b0[2] >= a1[2] {
+            return false;
+        }
+        let u0 = [a0[0].min(b0[0]), a0[1].min(b0[1]), a0[2].min(b0[2])];
+        let u1 = [a1[0].max(b1[0]), a1[1].max(b1[1]), a1[2].max(b1[2])];
+        let usize_box = [(u1[0] - u0[0]) as usize, (u1[1] - u0[1]) as usize, (u1[2] - u0[2]) as usize];
+        if usize_box[0] > max_dims[0] || usize_box[1] > max_dims[1] || usize_box[2] > max_dims[2] {
+            return false;
+        }
+        // Only merge when the union genuinely saves volume (at least half of the smaller box lies inside the
+        // overlap), so corner-grazing boxes never bloat a 112x144x112 box into a 192x224x192 box of cold sectors.
+        let a_vol = self.region.size[0].saturating_mul(self.region.size[1]).saturating_mul(self.region.size[2]);
+        let b_vol = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
+        let u_vol = usize_box[0].saturating_mul(usize_box[1]).saturating_mul(usize_box[2]);
+        if u_vol > a_vol.max(b_vol).saturating_add(a_vol.min(b_vol) / 2) {
+            return false;
+        }
+        let merged_shove = shove.or(self.shove);
+        let merged_max = self.max_bodies.max(max_bodies);
+        *self = Self::new_deferred(u0, usize_box, merged_shove, merged_max, edits_at);
+        true
     }
 
     #[inline]
@@ -5235,28 +5292,32 @@ impl SupportJob {
 }
 
 /// Revalidates detached pieces and dust from an incremental [`SupportJob`] against the live world
-/// (`keep(x, y, z, kind)`). Cells already removed or overwritten by an overlapping blast since the job
-/// began are dropped (preventing phantom bodies); pieces partially eaten by a later edit are split into
-/// 6-connected surviving components, with `< 4`-cell remnants downgraded to dust (#259, #332).
+/// (`live_kind(x, y, z, snap_kind) -> Kind`, returning `0` if cleared or the cell's current non-zero kind
+/// if still solid). Cells already cleared by an overlapping blast are dropped (preventing phantom bodies);
+/// solid cells whose kind changed mid-job (e.g. fire charring wood -> char) stay detached with their live
+/// kind instead of being left floating; pieces partially eaten by a later edit are split into 6-connected
+/// surviving components, with `< 4`-cell remnants downgraded to dust (#259, #332).
 pub(crate) fn revalidate_loose(
     pieces: Vec<Loose>,
     dust: Vec<Run>,
-    mut keep: impl FnMut(i32, i32, i32, Kind) -> bool,
+    mut live_kind: impl FnMut(i32, i32, i32, Kind) -> Kind,
 ) -> (Vec<Loose>, Vec<Run>) {
     let mut out_dust: Vec<Run> = Vec::with_capacity(dust.len());
     for r in dust {
-        let mut x = r.x0;
-        while x < r.x1 {
-            if !keep(x, r.y, r.z, r.kind) {
-                x += 1;
-                continue;
+        let mut cur_k: Kind = 0;
+        let mut cur_s = r.x0;
+        for x in r.x0..r.x1 {
+            let lk = live_kind(x, r.y, r.z, r.kind);
+            if lk != cur_k {
+                if cur_k != 0 {
+                    out_dust.push(Run { x0: cur_s, x1: x, y: r.y, z: r.z, kind: cur_k });
+                }
+                cur_k = lk;
+                cur_s = x;
             }
-            let start = x;
-            x += 1;
-            while x < r.x1 && keep(x, r.y, r.z, r.kind) {
-                x += 1;
-            }
-            out_dust.push(Run { x0: start, x1: x, y: r.y, z: r.z, kind: r.kind });
+        }
+        if cur_k != 0 {
+            out_dust.push(Run { x0: cur_s, x1: r.x1, y: r.y, z: r.z, kind: cur_k });
         }
     }
 
@@ -5264,30 +5325,44 @@ pub(crate) fn revalidate_loose(
     for p in pieces {
         let mut surv_runs: Vec<Run> = Vec::with_capacity(p.runs.len());
         let mut surv_cells = 0usize;
+        let mut kind_changed = false;
         let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
         for r in &p.runs {
-            let mut x = r.x0;
-            while x < r.x1 {
-                if !keep(x, r.y, r.z, r.kind) {
-                    x += 1;
-                    continue;
+            let mut cur_k: Kind = 0;
+            let mut cur_s = r.x0;
+            for x in r.x0..r.x1 {
+                let lk = live_kind(x, r.y, r.z, r.kind);
+                if lk != 0 {
+                    surv_cells += 1;
+                    if lk != r.kind {
+                        kind_changed = true;
+                    }
                 }
-                let start = x;
-                x += 1;
-                while x < r.x1 && keep(x, r.y, r.z, r.kind) {
-                    x += 1;
+                if lk != cur_k {
+                    if cur_k != 0 {
+                        lo = [lo[0].min(cur_s), lo[1].min(r.y), lo[2].min(r.z)];
+                        hi = [hi[0].max(x), hi[1].max(r.y + 1), hi[2].max(r.z + 1)];
+                        surv_runs.push(Run { x0: cur_s, x1: x, y: r.y, z: r.z, kind: cur_k });
+                    }
+                    cur_k = lk;
+                    cur_s = x;
                 }
-                surv_cells += (x - start) as usize;
-                lo = [lo[0].min(start), lo[1].min(r.y), lo[2].min(r.z)];
-                hi = [hi[0].max(x), hi[1].max(r.y + 1), hi[2].max(r.z + 1)];
-                surv_runs.push(Run { x0: start, x1: x, y: r.y, z: r.z, kind: r.kind });
+            }
+            if cur_k != 0 {
+                lo = [lo[0].min(cur_s), lo[1].min(r.y), lo[2].min(r.z)];
+                hi = [hi[0].max(r.x1), hi[1].max(r.y + 1), hi[2].max(r.z + 1)];
+                surv_runs.push(Run { x0: cur_s, x1: r.x1, y: r.y, z: r.z, kind: cur_k });
             }
         }
         if surv_cells == 0 {
             continue;
         }
         if surv_cells == p.cells {
-            out_pieces.push(p);
+            if !kind_changed {
+                out_pieces.push(p);
+            } else {
+                out_pieces.push(Loose { runs: surv_runs, cells: p.cells, low: p.low, high: p.high });
+            }
             continue;
         }
         if surv_cells < 4 {
