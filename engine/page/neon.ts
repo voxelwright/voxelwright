@@ -137,9 +137,9 @@ export interface BladeLight {
 }
 
 /** Linear RGB radiance of the sign's tubes on nearby facades at full night (`night = 1`), before distance attenuation. */
-const WASH_CYAN: readonly [number, number, number] = [0.055 * 8.2, 0.88 * 8.2, 1.0 * 8.2]
-const WASH_RED: readonly [number, number, number] = [1.0 * 11.5, 0.025 * 11.5, 0.09 * 11.5]
-const WASH_TOP = 3.8
+const WASH_CYAN: readonly [number, number, number] = [0.04 * 12.0, 0.86 * 12.0, 1.0 * 12.0]
+const WASH_RED: readonly [number, number, number] = [1.0 * 9.5, 0.03 * 9.5, 0.015 * 9.5]
+const WASH_TOP = 5.0
 
 /**
  * Builds the wall-wash light emitter for a neon sign from its world box (`middle`, `right`, `wide`, `high` in 10 cm
@@ -166,8 +166,8 @@ export function neonEmitter(
   return {
     from: [bx, yPoint + sp.y0 * sh.high, bz],
     span: (sp.y1 - sp.y0) * sh.high,
-    range: sh.high * 0.50,
-    dHalf: sh.high * 0.13,
+    range: sh.high * 0.45,
+    dHalf: sh.high * 0.06,
     cyan: [WASH_CYAN[0] * boost, WASH_CYAN[1] * boost, WASH_CYAN[2] * boost],
     red: [WASH_RED[0] * boost, WASH_RED[1] * boost, WASH_RED[2] * boost],
     mask: mask >>> 0,

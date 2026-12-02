@@ -155,7 +155,7 @@ fn neonOne(h: Neon, p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32) ->
     let invD = inverseSqrt(max(d2, 16.0));
     let L = vec3f(dx, dy, dz) * invD;
     let ndl = dot(n, L);
-    if (ndl > -0.18) {
+    if (ndl > -0.05) {
       let win = 1.0 - norm2 * norm2;
       let att = (win * win) / (1.0 + d2 * h.red.w);
       var redShare = 0.0;
@@ -174,9 +174,8 @@ fn neonOne(h: Neon, p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32) ->
         redShare = mix(local, whole, 0.28);
       }
       let rad = (h.cyan.rgb * (1.0 - 0.84 * redShare) + h.red.rgb * redShare) * att;
-      let dt = clamp((ndl + 0.18) / 1.18, 0.0, 1.0);
-      let diff = dt * (1.20 - 0.20 * dt);
-      let surf = max(albedo, vec3f(0.06));
+      let diff = clamp((ndl + 0.05) / 1.05, 0.0, 1.0);
+      let surf = max(albedo, vec3f(0.05));
       out = surf * rad * diff;
       if (ndl > 0.0) {
         let hv = normalize(L - rd);
@@ -188,7 +187,7 @@ fn neonOne(h: Neon, p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32) ->
         let f1 = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
         let f2 = f1 * f1;
         let fres = 0.05 + 0.45 * f2 * f2;
-        let spec = (r2 * r2) * (0.06 + 0.42 * smoothness * smoothness) * (0.35 + fres) * clamp(ndl * 2.5, 0.0, 1.0);
+        let spec = (r2 * r2) * (0.40 * smoothness * smoothness) * (0.35 + fres) * clamp(ndl * 2.5, 0.0, 1.0);
         out += rad * spec;
       }
     }
@@ -201,13 +200,12 @@ fn neonOne(h: Neon, p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32) ->
       let tInvD = inverseSqrt(max(td2, 16.0));
       let tL = toT * tInvD;
       let tNdl = dot(n, tL);
-      if (tNdl > -0.1) {
+      if (tNdl > -0.05) {
         let twin = 1.0 - tnorm2 * tnorm2;
         let tatt = (twin * twin) / (1.0 + td2 * h.red.w * 2.0);
-        let tdt = clamp((tNdl + 0.1) / 1.1, 0.0, 1.0);
-        let tDiff = tdt * (1.20 - 0.20 * tdt);
+        let tDiff = clamp((tNdl + 0.05) / 1.05, 0.0, 1.0);
         let tRad = vec3f(1.0, 0.58, 0.16) * (h.top.w * tatt);
-        out += max(albedo, vec3f(0.06)) * tRad * tDiff;
+        out += max(albedo, vec3f(0.05)) * tRad * tDiff;
       }
     }
   }
@@ -221,8 +219,8 @@ fn neonLight(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32) -> vec3f 
     sum += neonOne(h, p, n, rd, albedo, rough);
   }
   let peak = max(sum.r, max(sum.g, sum.b));
-  if (peak <= 0.65) { return sum; }
-  return sum / (1.0 + (peak - 0.65) * 0.75);
+  if (peak <= 0.50) { return sum; }
+  return sum / (1.0 + (peak - 0.50) * 1.15);
 }
 `
 
