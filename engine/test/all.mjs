@@ -69,6 +69,7 @@ let checks = [
   ['effects-clock', 'node', ['test/effects-clock.mjs'], true],
   ['froxel-seam', 'node', ['test/froxel-seam.mjs'], true],
   ['main-lighting', 'node', ['test/main-lighting.mjs'], true],
+  ['effects-reset-flash', 'node', ['test/effects-reset-flash.mjs'], true],
   ['effects-compositing', 'node', ['test/effects-compositing.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
   ['input-stack', 'node', ['test/input-stack.mjs'], false],
@@ -141,6 +142,7 @@ let checks = [
   ['studio', 'node', ['test/studio.mjs'], true],
   ['worker-resilience', 'node', ['test/worker-resilience.mjs'], false],
   ['frame-worker-fixes', 'node', ['test/frame-worker-fixes.mjs'], false],
+  ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['test/phone-budget-node.mjs'], false],
   ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],
@@ -228,6 +230,8 @@ let checks = [
   ['stunts-delivery-regressions', 'node', ['test/stunts-delivery-regressions.mjs'], false, here, { noCore: true }],
   ['combat-spells-regressions', 'node', ['test/combat-spells-regressions.mjs'], false, here, { noCore: true }],
   ['reset-weapons-regressions', 'node', ['test/reset-weapons-regressions.mjs'], true],
+  ['bay-wasm-camera', 'node', ['test/bay-wasm-camera.mjs'], false, here, { noCore: true }],
+  ['joints-fine-sectors', 'node', ['test/joints-fine-sectors.mjs'], false, here, { noCore: true }],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))

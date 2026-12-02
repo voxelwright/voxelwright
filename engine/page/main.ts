@@ -7,7 +7,7 @@
 //   ?fly=1 (on by default at the address /): the flight that measures this device and posts what it found; ?seconds=40 how long it flies
 //   ?shadows=0  ?mirrors=0  ?heat=1 (show how many steps each pixel took)  ?detail=1 (pixels a thing must be wide to be drawn as itself)
 import { offscreen, openGpu, pace, type Offscreen } from '../probe/gpu.ts'
-import { fxLive, glow, postFx, type GlowSource } from './glow.ts'
+import { blastCanInk, createInkGate, fxLive, glow, postFx, type BlastFlashState, type GlowSource } from './glow.ts'
 import { createCleave, type Cleave, type CleaveCut } from './cleave.ts'
 import { createRewind, type Rewind } from './rewind.ts'
 import { createGrass, type Grass } from './grass.ts'
@@ -58,6 +58,7 @@ import { fineCoreStatus, useFineCore } from './fine-core.ts'
 import { presence, seedOf } from './presence.ts'
 import type { Shock } from './residents.ts'
 import type { Answer, Ask, Combat } from './mover.ts'
+import { rehireDelay } from './worker-recovery.ts'
 import { createToldScratch, extrapolatePose, read, readInto, type Born } from './told.ts'
 import { wand, type Target as Aim } from './wand.ts'
 import { hands } from './hands.ts'
@@ -2054,10 +2055,25 @@ async function main() {
     w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w, { cause: 'error', message: (e.message || 'mover error').slice(0, 400) }) }
     return w
   }
-  const loseMover = (w: Worker | null, failure?: { cause: string; message: string; stack?: string }) => { if (!w || w !== moverWorker) return; if (failure) lastMoverFailure = failure; moverWasmBytes = 0; w.terminate(); moverWorker = hireMover(); moverLost() }
+  /** Movers lost one after another with no clean step between (#398, #392): the next is hired at once, then 1, 2, 4 s ... 30 s later (worker-recovery.ts), as a shadow is. */
+  let moverLosses = 0
+  const loseMover = (w: Worker | null, failure?: { cause: string; message: string; stack?: string }) => {
+    if (!w || w !== moverWorker) return
+    if (failure) lastMoverFailure = failure
+    moverWasmBytes = 0
+    w.terminate()
+    moverWorker = null
+    // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
+    const rehire = () => { if (moverWorker || lost) return; moverWorker = hireMover(); moverLost() }
+    const wait = rehireDelay(++moverLosses)
+    if (wait > 0) setTimeout(rehire, wait)
+    else rehire()
+  }
   if (!far) moverWorker = hireMover()
   const mover: { postMessage(ask: Ask): void; onmessage: ((e: MessageEvent<Answer>) => void) | null; onerror: ((e: ErrorEvent) => void) | null } = far ? (far as never) : {
-    postMessage: (ask: Ask) => moverWorker!.postMessage({ ...ask, age: moverAge }),
+    // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
+    // is told the world afresh (`moverLost`); a step let go is not waited for, so the stall watchdog does not fire on it.
+    postMessage: (ask: Ask) => { if (moverWorker) moverWorker.postMessage({ ...ask, age: moverAge }); else if (ask.tick !== undefined) { ticking = false; tickSentAt = 0 } },
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
     get onerror() { return heed.error }, set onerror(f) { heed.error = f },
   }
@@ -2135,7 +2151,7 @@ async function main() {
   }
   /** Bodies that are cells again, drawn where they lay until those cells are in the picture. */
   let lying: { piece: Piece; shown: number }[] = []
-  let heard = 0, waiting = 0, ticking = false, tickSentAt = 0, moverFailedAt = -Infinity, owed = 0, bodies = 0, burning = 0
+  let heard = 0, waiting = 0, ticking = false, tickSentAt = 0, owed = 0, bodies = 0, burning = 0
   /** Whether water is flowing, or may be: after anything is broken the mover is asked once, and says. */
   let running = false
   /** Where it burns, as the mover last said: some of the burning cells. */
@@ -2191,10 +2207,17 @@ async function main() {
     else if (answer.step) { ticking = false; tickSentAt = 0 }
     if (answer.failed) {
       report.notes.push(`moving failed: ${answer.failed}`)
-      const now = performance.now()
-      if (!far && now - moverFailedAt > 2000) { moverFailedAt = now; loseMover(moverWorker, { cause: 'failed', message: String(answer.failed).slice(0, 400), ...(answer.stack ? { stack: String(answer.stack).slice(0, 2048) } : {}) }) }
+      if (!far) {
+        // A birth that failed says 0 (#398): whoever waits for it is answered, in order, before the mover is let go.
+        if (answer.spawned !== undefined || answer.figure !== undefined) { const none = readInto(answer.words, moverTold); alive.heard(answer, none); me.heard(answer, none) }
+        // Every failure lets the mover go (#398): its core trapped, it has closed itself, and a kept one answered nothing more.
+        loseMover(moverWorker, { cause: 'failed', message: String(answer.failed).slice(0, 400), ...(answer.stack ? { stack: String(answer.stack).slice(0, 2048) } : {}) })
+      }
       return
     }
+    // Only a step the world took counts as a mover that works: a new one answers the births it is told again (`moverLost`)
+    // cleanly, and a world that traps on its first step after them would otherwise hire one every round trip (#398).
+    if (!far && answer.step) moverLosses = 0
     if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
     if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
     const told = readInto(answer.words, moverTold)
@@ -2536,7 +2559,7 @@ async function main() {
       exhaust: (at, dir, pop, boost) => smoke.exhaust(at, dir, pop, boost),
       track: (wheel, at, strength, colour) => roadTracks.mark(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], strength, colour),
       lift: (wheel) => roadTracks.lift(wheel),
-      sparks: (at, strength) => { debris.burst(at, 1.6, Math.round(5 + strength * 9), [1.0, 0.68, 0.16], 0.12, 0.42, 0.6 + strength * 0.45, true); smoke.glint(at, 4.5 + strength * 5.5) },
+      sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5) },
       // A hard crash (#37, #62): road dust, tight wreck cluster of painted body chips, dark bumper trim pieces, and glinting glass shards near the impact.
       crash: (at, strength, kind, glass) => {
         const c = hue(kind)
@@ -2695,7 +2718,7 @@ async function main() {
   // This page moves it: in the core that moves everything else here, or in a shared world in a core of its own that
   // is told every edit, so that the body walks on the world as it is.
   let shadow: Worker | null = null
-  let shadowAge = 0, shadowFailedAt = -Infinity, recoreUrl: string | null = null, shadowLosses = 0, shadowCoreReverted = false
+  let shadowAge = 0, recoreUrl: string | null = null, shadowLosses = 0, shadowCoreReverted = false
   world.onCoreReverted = (info) => {
     report.notes.push(`core reverted (maker): ${info.url} after ${info.failures} failures (${info.message.slice(0, 120)})`)
     telemetry?.event('core_reverted', { which: 'maker', url: info.url, failures: info.failures, message: info.message.slice(0, 200) })
@@ -2711,12 +2734,13 @@ async function main() {
       if (ans.age !== undefined && ans.age !== shadowAge) return
       if (ans.failed) {
         report.notes.push(`shadow failed: ${ans.failed}`)
-        const now = performance.now()
-        if (now - shadowFailedAt > 2000) { shadowFailedAt = now; loseShadow(w, `failed: ${ans.failed}`) }
-        else if (ans.words) me.heard(ans, read(ans.words))
+        // Every failure lets the shadow go (#398): its core trapped and it closed itself. Hired again later each time.
+        if (ans.figure !== undefined) me.heard(ans, read(ans.words))
+        loseShadow(w, `failed: ${ans.failed}`)
         return
       }
-      if (ans.words) { shadowLosses = 0; me.heard(ans, read(ans.words)) }
+      // As for the mover (#398): only a clean step resets the back-off, not the figure a new shadow makes first.
+      if (ans.words) { if (ans.step) shadowLosses = 0; me.heard(ans, read(ans.words)) }
     }
     w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w, `error: ${e.message || 'worker error'}`) }
     return w
@@ -2749,7 +2773,7 @@ async function main() {
       const done = world.done()
       if (done.length) hired.postMessage({ edit: stream(done), after: -1, age: shadowAge } satisfies Ask)
       if (wasOn) me.walk(true)
-    }, shadowLosses > 1 ? Math.min(30_000, 1000 * 2 ** (shadowLosses - 2)) : 0)
+    }, rehireDelay(shadowLosses))
   }
   if (far) shadow = hireShadow()
   const me = person({ kind: (x, y, z) => core.world_kind(x, y, z), send: (ask) => far ? shadow?.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask), wake: () => { if (!far) bodies = Math.max(bodies, 1) }, own: !!far, input: controls, hud: over, pose, folk, seed: seedOf(others?.name ?? 'me'), name: others?.name })
@@ -3027,6 +3051,7 @@ async function main() {
       for (const piece of moving.values()) piece.destroy()
       for (const l of lying) l.piece.destroy()
       moving.clear(); lying = []; putting = []; asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+      roadTracks.clear(); carWheels.clear(); cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); smoke.clear(); debris.clear(); grass?.clear(); grassNeedsRefresh = true; lastBlast = null
       heard = 0; waiting = 0; bodies = 0; burning = 0; running = false; flames = new Float32Array(0)
       for (const id of [...made.all.keys()]) made.heard({ by: '', gone: id }, false)
       // The sun's maps are drawn again where the old world's edits were, once those sectors have been made again.
@@ -3128,7 +3153,9 @@ async function main() {
   /** Its plain numbers as they are with nothing on, put back each frame before the spells fill theirs. */
   const fxNone = (({ view: _v, depthUv: _d, line: _l, rings: _r, seam: _s, shock: _k, hole: _h, doomTint: _t, ...plain }) => plain)(postFx())
   /** The last blast seen, for its frame of ink and its ring in the air. */
-  let lastBlast: { at: V3; radius: number; t: number } | null = null
+  let lastBlast: BlastFlashState | null = null
+  const inkGate = createInkGate()
+  const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
   const unitV = (a: readonly number[]): V3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l] }
   const turnV = (q: readonly number[], v: readonly number[]): V3 => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)] }
 
@@ -3211,7 +3238,11 @@ async function main() {
     if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), core.ground_at(Math.round(at[0]), Math.round(at[2])), [0.42, 0.38, 0.34], { emberHeat: 0.6 })
     const r = radius * 2 + 16
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
-    if (radius >= 10) lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0 }
+    if (radius >= 10) {
+      const v = view(), aspect = canvas.width / Math.max(1, canvas.height)
+      const ink = blastCanInk(at, radius, v, aspect) && inkGate.allow(performance.now() / 1000, reducedMotion?.matches ?? false)
+      lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink }
+    }
     knock(at, radius * 3 + 20, 40 + radius * 4)
   }
 
@@ -3357,6 +3388,8 @@ async function main() {
         return handle
       },
       jointsSetWinch: (handle, speed) => { if (far || resetInProgress) return false; mover.postMessage({ winch: { handle, speed } } satisfies Ask); bodies = Math.max(bodies, 1); return true },
+      // A rope let go (#412): an evicted grapple cable leaves the live solver too, not only the picture.
+      jointsRemove: (handle) => { if (far || resetInProgress) return false; mover.postMessage({ removeJoint: handle } satisfies Ask); bodies = Math.max(bodies, 1); return true },
       anchorAt: (end) => { if (!end.bodyId) return end.pos; const p = moving.get(end.bodyId), local = anchored.get(end); if (!p || !local) return null; const w = turnV(p.rot, local); return [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]] },
     }, { cellScale: FINE }).then((made) => { combat = made; pickTool(tool) }),
   ]).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) })
@@ -3421,13 +3454,9 @@ async function main() {
     fx.seam.glow = 0; fx.rings.age = 0; fx.shock.power = 0; fx.hole.power = 0
     cleave?.postFx(fx)
     rewind?.postFx(fx)
-    if (lastBlast) {
-      const k = lastBlast.t / 0.7
-      fx.ink = lastBlast.t < 1 / 30 ? 1 : lastBlast.t < 2 / 30 ? -1 : 0
-      fx.blaze = Math.max(0, 0.6 * (1 - k * 3))
-      fx.shock.at[0] = lastBlast.at[0]; fx.shock.at[1] = lastBlast.at[1]; fx.shock.at[2] = lastBlast.at[2]
-      fx.shock.radius = lastBlast.radius * (1.5 + 14 * k); fx.shock.power = (1 - k) * Math.min(1, lastBlast.radius / 24)
-    }
+    const nowSec = performance.now() / 1000, reduced = reducedMotion?.matches ?? false
+    inkGate.gateRewind(fx, nowSec, reduced)
+    if (lastBlast) inkGate.applyBlast(fx, lastBlast, reduced)
     return fxLive(fx) ? fx : null
   }
 
@@ -4022,7 +4051,7 @@ async function main() {
         window.dispatchEvent(new CustomEvent('voxelwright:nearmiss', { detail: info }))
       },
       onCrash: (info) => {
-        debris.burst(info.at, 2.5, Math.round(8 + info.force * 16), [1.0, 0.72, 0.18], 0.35, 1.4, 0.85 + info.force * 0.5)
+        debris.spark(info.at, Math.round(12 + info.force * 20), { speed: 80 + info.force * 65, lasts: 0.55 + info.force * 0.35, size: 0.18 + info.force * 0.06 })
         smoke.glint(info.at, 4 + info.force * 6)
         ears?.carCrash(info.at, info.force, info.speed)
         window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: info }))
@@ -4045,7 +4074,8 @@ async function main() {
     if (query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
   }
   if (BAY_ON && !far && query.get('neighborhood') !== '0') {
-    void firstPicture.then(() => createNeighborhood({
+    // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
+    void nearPicture.then(() => createNeighborhood({
       device, format: gpu.sceneFormat, pieces: falling, land: core,
       hour: () => hour ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
@@ -4155,7 +4185,7 @@ async function main() {
         mover.postMessage({ forget: true } satisfies Ask)
         moverAge++
         // What the spells and weapons held of the world before (#226, #166) is let go with it.
-        cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.clear(); magic.clear(); combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
+        cleave?.clear(); rewind?.end(); rewind?.forget(); rubble?.clear(); combat?.clear(); magic.clear(); smoke.clear(); debris.clear(); grass?.clear(); grassNeedsRefresh = true; lastBlast = null; combat?.select(null); ragdolls.clear(); limp.clear(); folkSeen.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
         for (const done of ragdollMade.splice(0)) done(0)
         pickTool(tool)
         // Push solid input block after pickTool() so movement/tools are blocked during frames 0-3 while Backspace still queues.
@@ -4219,6 +4249,9 @@ async function main() {
     roadTracks.clear()
     carWheels.clear()
     if (afoot) me.walk(false)
+    // The cables and the stunt run held bodies of the lost mover (#412): let go, as reset does. The new mover holds no
+    // joints, so there is none to remove from it.
+    combat?.clear(); stuntHud.reset()
     ragdolls.clear(); limp.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
     for (const done of ragdollMade.splice(0)) done(0)
     for (const done of cleftWaiters.splice(0)) done()

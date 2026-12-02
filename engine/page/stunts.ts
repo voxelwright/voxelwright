@@ -53,6 +53,8 @@ export interface StuntSample {
   slip: number
   drifting: boolean
   feet: number
+  /** How many touches the body had in the core's last step (LIVE). A body with no wheel down that still touches something is lying on its hull, not flying (#333). */
+  touches?: number
   at: readonly [number, number, number]
   rot: readonly [number, number, number, number]
   front: readonly [number, number, number]
@@ -118,6 +120,8 @@ const DRIFT_MIN_TIME = 0.22
 const DRIFT_MIN_POINTS = 25
 const DRIFT_BREAK_GRACE = 0.18
 const AIR_MIN_TIME = 0.35
+/** How long a body with no wheel down must keep touching something before it is lying on its hull rather than scraping past it in the air (s, #333). */
+const HULL_REST = 0.15
 const AIR_MIN_UP = 0.3
 const OVERTURNED_BUST_SECONDS = 0.5
 const SPEED_DEMON_KMH = 130
@@ -221,6 +225,7 @@ export function createStuntEngine(o: {
   let airStart: [number, number, number] = [0, 0, 0]
   let airPeakY = 0
   let overturnedTime = 0
+  let hullTime = 0
 
   // 180 / 360 J-Turn spin tracking
   let prevYaw: number | null = null
@@ -274,6 +279,7 @@ export function createStuntEngine(o: {
     airTime = 0
     airDistM = 0
     overturnedTime = 0
+    hullTime = 0
     spinRad = 0
     spinIdle = 0
     spin180 = false
@@ -494,8 +500,11 @@ export function createStuntEngine(o: {
       overturnedTime = 0
     }
 
-    // 2. Big Air (all wheels off the ground while upright: feet === 0 && up > AIR_MIN_UP)
-    if (sample.feet === 0 && up > AIR_MIN_UP) {
+    // 2. Big Air (all wheels off the ground while upright: feet === 0 && up > AIR_MIN_UP). A body with no wheel down that
+    // has touched something for HULL_REST is lying on its hull, not flying; a frame's scrape on a wall in the air is not (#333).
+    hullTime = sample.feet === 0 && (sample.touches ?? 0) > 0 ? hullTime + dt : 0
+    const hullDown = hullTime >= HULL_REST
+    if (sample.feet === 0 && up > AIR_MIN_UP && !hullDown) {
       if (!inAir) {
         inAir = true
         airShown = false
@@ -516,6 +525,17 @@ export function createStuntEngine(o: {
         grace = GRACE_SECONDS
         const m = Math.max(1, Math.round(airDistM))
         label = airDistM >= 20 ? `Big Air ${m}m` : airDistM >= 8 ? `Airborne ${m}m` : 'Airborne'
+      }
+    } else if (hullDown && inAir) {
+      // Came down on the hull, not the wheels: the jump ends with no award.
+      const wasShown = airShown
+      inAir = false
+      airShown = false
+      airTime = 0
+      airDistM = 0
+      if (wasShown && basePoints === 0 && !driftActive) {
+        phase = 'idle'
+        label = ''
       }
     } else if (grounded && inAir) {
       const landedAirTime = airTime
@@ -770,15 +790,7 @@ export function stunts(o: {
     if (!detail || typeof detail.speed !== 'number' || detail.speed <= BUST_IMPACT_SPEED) return
     if (detail.ridden === false) return
     if (typeof detail.thingId === 'number' && detail.thingId !== riding.id) return
-    if (detail.ridden !== true && typeof detail.thingId !== 'number' && detail.at) {
-      const w = o.alive.where(riding)
-      if (w) {
-        const reach = Math.hypot(riding.size[0], riding.size[2]) * 0.65 + 15
-        const horiz = Math.hypot(detail.at[0] - w.at[0], detail.at[2] - w.at[2])
-        const vert = Math.abs(detail.at[1] - w.at[1])
-        if (horiz > reach || vert > riding.size[1] + 20) return
-      }
-    }
+    if (detail.ridden !== true && detail.thingId !== riding.id) return
     if (core.bust()) render()
   }
   addEventListener('voxelwright:nearmiss', onNearMiss)
@@ -907,6 +919,7 @@ export function stunts(o: {
       const at = o.alive.where(riding)
       if (!tel || !at) return
       const feet = riding.state ? riding.state.feet : riding.motor.feet.length
+      const touches = riding.state ? riding.state.touches : 0
       if (bannerFadeLeft > 0) bannerFadeLeft = Math.max(0, bannerFadeLeft - dt)
       core.step({
         driving: true,
@@ -915,6 +928,7 @@ export function stunts(o: {
         slip: tel.slip,
         drifting: tel.drifting,
         feet,
+        touches,
         at: at.at,
         rot: at.rot,
         front: at.front,

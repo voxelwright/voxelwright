@@ -1437,6 +1437,22 @@ pub extern "C" fn joints_set_winch(joint_id: u32, speed: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).set_winch(joint_id, speed) as u32)
 }
 
+/// Removes a joint from the live solver (#412: a grapple's oldest rope evicted, or cables cleared by the page) and
+/// wakes the bodies it held, so one left hanging falls. Returns 1 if it was there, 0 if not (or there is no solver).
+#[unsafe(no_mangle)]
+pub extern "C" fn joints_remove(joint_id: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let Some(b) = i.bodies.as_mut() else { return 0 };
+        let Some((a, b_id)) = b.joints.get(joint_id).map(|j| (j.body_a, j.body_b)) else { return 0 };
+        if !b.joints.remove(joint_id) {
+            return 0;
+        }
+        b.wake_body_id(a);
+        b.wake_body_id(b_id);
+        1
+    })
+}
+
 /// Adds a breakable weld between `a` and `b` (`0` = static world) anchored at `(lax, lay, laz)` on `a` and
 /// `(lbx, lby, lbz)` on `b`: each from that body's middle of mass in its own frame (world coordinates on a static
 /// side), as `MOVES` tells where each body is and how it is turned. It holds them as they are turned now. `break_force` / `break_torque` (`<= 0` =
@@ -2334,6 +2350,12 @@ pub extern "C" fn crowd_add_obstacle(x0: f32, z0: f32, x1: f32, z1: f32) {
     INSTANCE.with_borrow_mut(|i| i.nav.crowd.add_obstacle(x0, z0, x1, z1))
 }
 
+/// Sets the integer fine-cell world origin `(ox, oz)` for local-coordinate crowd simulation.
+#[unsafe(no_mangle)]
+pub extern "C" fn crowd_set_origin(ox: i32, oz: i32) {
+    INSTANCE.with_borrow_mut(|i| i.nav.crowd.set_origin(ox, oz))
+}
+
 /// Runs one ORCA/RVO2 avoidance step over agents `0..count.min(512)` with time step `dt` and
 /// lookahead `time_horizon`. Updates `vel_x, vel_z` and integrates `pos_x, pos_z` (unless flagged
 /// static or velocity-only). Returns the number of agents stepped.
@@ -2795,6 +2817,40 @@ mod tests {
         }
         // The edits met: there were cells of finer cells, and edits refused where the switch was off.
         assert!(read > 8000 && marked > 20000 && refused > 500, "{read} edits read, {marked} cells of finer cells, {refused} refused");
+    }
+
+    /// A grapple's rope let go by the page (#412, combat-tools.ts `jointsRemove`): it leaves the live solver, the
+    /// count drops, the bodies it held wake, and asking again (or for a joint never made) removes nothing.
+    #[test]
+    fn joints_remove_drops_a_rope_and_wakes_what_it_held() {
+        world_forget();
+        assert_eq!(joints_remove(1), 0, "with no solver there is nothing to remove");
+        assert!(INSTANCE.with_borrow(|i| i.bodies.is_none()), "removing nothing makes no solver");
+        let g = ground_at(700, 4070);
+        let y0 = (g + 90) as f32;
+        let wood = kinds::kind(kinds::WOOD, kinds::OWN) as u32;
+        assert!(bodies_throw(700.0, y0, 4070.0, 0.0, 0.0, 0.0, 3, wood) > 0);
+        let rope = joints_add_rope(0, 1, 700.0, y0 + 10.0, 4070.0, 700.0, y0, 4070.0, 12.0, 50_000.0);
+        let other = joints_add_rope(0, 1, 704.0, y0 + 10.0, 4070.0, 700.0, y0, 4070.0, 12.0, 50_000.0);
+        assert!(rope != 0 && other != 0 && rope != other);
+        assert_eq!(joints_count(), 2);
+        let asleep = |set: Option<bool>| {
+            INSTANCE.with_borrow_mut(|i| {
+                let b = i.bodies.as_mut().unwrap().list.iter_mut().find(|b| b.id == 1).unwrap();
+                if let Some(s) = set {
+                    b.asleep = s;
+                }
+                b.asleep
+            })
+        };
+        asleep(Some(true));
+        assert_eq!(joints_remove(rope), 1, "a live rope is removed");
+        assert_eq!(joints_count(), 1, "the count drops by one, the other rope kept");
+        assert!(!asleep(None), "the body the rope held is woken");
+        assert_eq!(joints_remove(rope), 0, "a rope already removed is not removed again");
+        assert_eq!(joints_remove(9_999), 0, "a joint never made is not removed");
+        assert_eq!(joints_set_winch(rope, 5.0), 0, "a removed rope has no winch");
+        world_forget();
     }
 
     /// The Cleave, holding and letting go, poses and plastic welds through the wasm exports (#226).

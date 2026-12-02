@@ -170,11 +170,12 @@ pub enum BeamEvent {
         body_id: u32,
         pos: [f32; 3],
         normal: [f32; 3],
-        /// The way the beam was going when it met the target: a body's box is not its cells, so the cell it heats is
-        /// the first solid one along this from `pos` (#334).
+        /// The way the beam was going when it met the target.
         dir: [f32; 3],
         energy_delta: f32,
         sever_power: f32,
+        /// Body-local cell hit when refined against a voxel body (#356), or `None` for proxy-only targets.
+        cell: Option<[i32; 3]>,
     },
     /// Specular or grazing-angle reflection off a polished metal or glass surface.
     MirrorBounce {
@@ -182,6 +183,20 @@ pub enum BeamEvent {
         normal: [f32; 3],
         remaining_power: f32,
     },
+}
+
+/// Exact surface hit returned by refining a coarse [`BeamTarget`] proxy (for example marching a body's voxel grid,
+/// #356).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RefinedHit {
+    /// Distance along the ray (`t_min <= t < t_max`).
+    pub t: f32,
+    /// Outward surface normal in world space.
+    pub normal: [f32; 3],
+    /// Material kind at the hit point (drives reflection / grazing split).
+    pub kind: Kind,
+    /// Body-local cell hit by the ray, when refined against a voxel body.
+    pub cell: Option<[i32; 3]>,
 }
 
 /// Output of a single [`BeamSystem::fire_step`] call.
@@ -606,8 +621,40 @@ impl BeamSystem {
         &mut self,
         spec: &BeamSpec,
         dt: f32,
+        kind_at: impl FnMut([i32; 3]) -> Kind,
+        dynamic_targets: &[BeamTarget],
+        out: &mut BeamResult,
+    ) {
+        self.fire_step_into_refined(
+            spec,
+            dt,
+            kind_at,
+            dynamic_targets,
+            |_, target, _, _, _, t, normal, _| {
+                Some(RefinedHit {
+                    t,
+                    normal,
+                    kind: target.kind,
+                    cell: None,
+                })
+            },
+            out,
+        );
+    }
+
+    /// Zero-allocation variant of [`Self::fire_step`] that lets the caller refine each coarse [`BeamTarget`] proxy
+    /// hit before the ray stops there (#356).
+    ///
+    /// `refine` receives `(target_index, target, ray_origin, ray_dir, t_min, proxy_t, proxy_normal, t_max)`.
+    /// Returning `None` lets the ray pass through the target (for example through a bored tunnel or carved cavity in
+    /// a voxel body) to the next target or the world.
+    pub fn fire_step_into_refined(
+        &mut self,
+        spec: &BeamSpec,
+        dt: f32,
         mut kind_at: impl FnMut([i32; 3]) -> Kind,
         dynamic_targets: &[BeamTarget],
+        mut refine: impl FnMut(usize, &BeamTarget, [f32; 3], [f32; 3], f32, f32, [f32; 3], f32) -> Option<RefinedHit>,
         out: &mut BeamResult,
     ) {
         if !spec.power.is_finite()
@@ -663,6 +710,7 @@ impl BeamSystem {
                 job.remaining_range,
                 job.skip_body,
                 dynamic_targets,
+                &mut refine,
             );
             let voxel_limit = dyn_hit.map_or(job.remaining_range, |h| h.t);
 
@@ -797,6 +845,7 @@ impl BeamSystem {
                             dir: job.dir,
                             energy_delta: absorbed_power * dt,
                             sever_power: absorbed_power / dh.resistance.max(0.1),
+                            cell: dh.cell,
                         });
                     }
                     let glow_heat = (absorbed_power / 100.0).clamp(0.2, 1.0);
@@ -1008,6 +1057,7 @@ struct DynamicHit {
     body_id: u32,
     kind: Kind,
     resistance: f32,
+    cell: Option<[i32; 3]>,
 }
 
 fn intersect_dynamic_targets(
@@ -1016,11 +1066,12 @@ fn intersect_dynamic_targets(
     max_dist: f32,
     skip_body: Option<u32>,
     targets: &[BeamTarget],
+    refine: &mut impl FnMut(usize, &BeamTarget, [f32; 3], [f32; 3], f32, f32, [f32; 3], f32) -> Option<RefinedHit>,
 ) -> Option<DynamicHit> {
     let mut best: Option<DynamicHit> = None;
     let mut best_t = max_dist;
 
-    for target in targets {
+    for (idx, target) in targets.iter().enumerate() {
         let t_min = if Some(target.body_id) == skip_body {
             1e-3
         } else {
@@ -1040,17 +1091,24 @@ fn intersect_dynamic_targets(
                 ray_capsule(origin, dir, a, b, radius, t_min, best_t)
             }
         };
-        if let Some((t, normal)) = hit {
-            if t < best_t {
-                best_t = t;
-                best = Some(DynamicHit {
-                    t,
-                    pos: add_scaled3(origin, dir, t),
-                    normal,
-                    body_id: target.body_id,
-                    kind: target.kind,
-                    resistance: target.resistance,
-                });
+        if let Some((t_proxy, normal_proxy)) = hit {
+            if t_proxy < best_t {
+                if let Some(refined) =
+                    refine(idx, target, origin, dir, t_min, t_proxy, normal_proxy, best_t)
+                {
+                    if refined.t.is_finite() && refined.t >= t_min && refined.t < best_t {
+                        best_t = refined.t;
+                        best = Some(DynamicHit {
+                            t: refined.t,
+                            pos: add_scaled3(origin, dir, refined.t),
+                            normal: refined.normal,
+                            body_id: target.body_id,
+                            kind: refined.kind,
+                            resistance: target.resistance,
+                            cell: refined.cell,
+                        });
+                    }
+                }
             }
         }
     }
@@ -1927,5 +1985,50 @@ mod tests {
         assert_eq!(res.segments.len(), 2);
         assert!((res.segments[0].end[0] - (-9.0)).abs() < 1e-4);
         assert!(res.segments[1].end[0] > res.segments[1].start[0]);
+    }
+
+    #[test]
+    fn refined_empty_proxy_passes_beam_to_target_behind_it() {
+        let mut beams = BeamSystem::new();
+        let front_bored = BeamTarget::aabb(1, [8.0, 4.0, 4.0], [12.0, 8.0, 8.0]);
+        let back_solid = BeamTarget::aabb(2, [18.0, 4.0, 4.0], [22.0, 8.0, 8.0]);
+        let targets = [front_bored, back_solid];
+        let spec = BeamSpec {
+            origin: [0.0, 5.5, 5.5],
+            dir: [1.0, 0.0, 0.0],
+            power: 120.0,
+            max_range: 40.0,
+            max_bounces: 1,
+            color: 0xff2244,
+        };
+        let mut out = BeamResult::default();
+        beams.fire_step_into_refined(
+            &spec,
+            0.05,
+            |_| 0,
+            &targets,
+            |_, target, _, _, _, t_proxy, n_proxy, _| {
+                if target.body_id == 1 {
+                    None
+                } else {
+                    Some(RefinedHit {
+                        t: t_proxy + 1.0,
+                        normal: n_proxy,
+                        kind: target.kind,
+                        cell: Some([1, 1, 1]),
+                    })
+                }
+            },
+            &mut out,
+        );
+        assert_eq!(out.segments.len(), 1);
+        assert!((out.segments[0].end[0] - 19.0).abs() < 1e-4);
+        assert!(
+            out.events.iter().any(|e| matches!(
+                *e,
+                BeamEvent::DynamicBurn { body_id: 2, cell: Some([1, 1, 1]), .. }
+            )),
+            "ray passing through refined-away body 1 must burn refined cell on body 2 behind it"
+        );
     }
 }

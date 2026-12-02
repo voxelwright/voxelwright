@@ -9,7 +9,8 @@
 //      and near-misses emit structured cues that trigger visible pedestrian flinch & step-back reactions.
 //
 //   node engine/test/traffic-ai.mjs
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { createWalkGraph, lightFor, phaseOf, phaseTiming } from '../sf-walks.mjs'
 import {
   SIREN_RANGE,
   createDetourCache,
@@ -22,7 +23,7 @@ import {
   planLocalDetour,
   rainDrivingFactors,
 } from '../page/traffic-ai.ts'
-import { boxGap, street } from '../page/street.ts'
+import { boxGap, street, trafficObstacleGap } from '../page/street.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -1091,6 +1092,155 @@ console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_st
     rawStreetCalls.length === 0 && scaledStreetCalls.length >= 2,
     `main.ts passes dt * worldRate to every streetLife?.frame call (raw=${rawStreetCalls.length}, scaled=${scaledStreetCalls.length})`,
   )
+}
+
+// ── 10. Opposing Overtake Sightline, Multi-Phase Signals & Hold Release (#379 items 2, 4, 5) ──
+console.log('10. Opposing overtake sightline, conflict-free SF signals & unsignalled hold release (#379)')
+{
+  // 10A. Item 2: opposing-lane overtake rejects oncoming cars within ~6 s closing window (> old scanR clip)
+  // and `trafficObstacleGap` checks oncoming vehicles once either car leaves its lane (`offLane: true`).
+  const qBase = {
+    id: 1, x: 0, z: 0, hx: 1, hz: 0, halfL: 22, halfW: 9, v: 60,
+    lateralShift: -33, forwardClear: 120, opposingLane: true, margin: 4,
+  }
+  const oncoming450 = [{ id: 2, x: 450, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 110 }]
+  const oncoming900 = [{ id: 2, x: 900, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 110 }]
+  const oncomingFast = [{ id: 2, x: 2600, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 400 }]
+  const oncomingFar = [{ id: 2, x: 1800, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 110 }]
+  const clear450 = isLaneClear(qBase, oncoming450)
+  const clear900 = isLaneClear(qBase, oncoming900)
+  const clearFast = isLaneClear(qBase, oncomingFast)
+  const clearFar = isLaneClear(qBase, oncomingFar)
+  check(
+    !clear450 && !clear900 && !clearFast && clearFar,
+    `opposing-lane overtake rejects oncoming cars within 6 s (incl. fast v=400 at 2600) and allows far car at 1800 (c450=${clear450}, c900=${clear900}, cFast=${clearFast}, c1800=${clearFar})`,
+  )
+
+  const overtaker = { x: 0, z: -33, hx: 1, hz: 0, halfL: 22, halfW: 9, v: 60, id: 1, offLane: true }
+  const oncoming = { x: 160, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 80, id: 2, offLane: false }
+  const gOvertakerSees = trafficObstacleGap(overtaker, { ...oncoming, long: 22, wide: 9 })
+  const gOncomingSees = trafficObstacleGap(oncoming, { ...overtaker, long: 22, wide: 9 })
+  const gNormalLanes = trafficObstacleGap(
+    { ...overtaker, z: 0, offLane: false },
+    { ...oncoming, long: 22, wide: 9, offLane: false },
+  )
+  check(
+    Number.isFinite(gOvertakerSees) && gOvertakerSees > 0 && gOvertakerSees < 140
+      && Number.isFinite(gOncomingSees) && gOncomingSees > 0 && gOncomingSees < 140
+      && gNormalLanes === Infinity,
+    `trafficObstacleGap brakes both cars during off-lane opposing pass while sparing normal opposite lanes (overtaker=${gOvertakerSees}, oncoming=${gOncomingSees}, normal=${gNormalLanes})`,
+  )
+
+  // 10B. Item 4: conflict-free 2-or-3-phase signals across all local SF pilot squares (0 crossing conflicts).
+  const pilotDir = new URL('../sf/pilot-life/', import.meta.url)
+  const sqFiles = readdirSync(pilotDir).filter((f) => f.endsWith('.json') && f !== 'index.json').sort()
+  const graph = createWalkGraph()
+  const roadsToNode = new Map()
+  for (const file of sqFiles) {
+    const data = JSON.parse(readFileSync(new URL(file, pilotDir), 'utf8'))
+    graph.addSquare(file.replace(/\.json$/, ''), data)
+    for (const r of data.roads ?? []) {
+      const [way, a, b, _lanes, flags, _next, ctl] = r
+      if (r.length < 11) continue
+      const x1 = r[r.length - 4], z1 = r[r.length - 3], x2 = r[r.length - 2], z2 = r[r.length - 1]
+      const l = Math.hypot(x2 - x1, z2 - z1)
+      if (l < 1e-6) continue
+      let list = roadsToNode.get(b)
+      if (!list) roadsToNode.set(b, (list = []))
+      list.push({ way, a, ctl, cls: (flags >> 4) & 3, tx: (x2 - x1) / l, tz: (z2 - z1) / l })
+    }
+  }
+  let litBusy = 0, conflicts = 0, threePhaseCount = 0
+  const conflictNodes = []
+  for (const [node, ins] of roadsToNode) {
+    if (ins.length < 3 || !ins.some((r) => r.ctl >= 2)) continue
+    litBusy++
+    const j = graph.junctionOf(node)
+    if (j.phases === 3) threePhaseCount++
+    let bad = false
+    for (let i = 0; i < ins.length && !bad; i++) {
+      for (let k = i + 1; k < ins.length; k++) {
+        const dot = Math.abs(ins[i].tx * ins[k].tx + ins[i].tz * ins[k].tz)
+        if (dot < Math.SQRT1_2 && phaseOf(j, ins[i].tx, ins[i].tz) === phaseOf(j, ins[k].tx, ins[k].tz)) {
+          bad = true; break
+        }
+      }
+    }
+    if (bad) { conflicts++; if (conflictNodes.length < 6) conflictNodes.push(node) }
+  }
+  // Verify 3-phase timing gives every phase green, amber, and red without simultaneous greens.
+  const j3 = graph.junctionOf(65364443)
+  const t3 = phaseTiming(j3)
+  let threePhaseOk = j3.phases === 3 && t3.slot === 20 && t3.green === 16
+  if (threePhaseOk) {
+    for (let sec = 0; sec < 60; sec++) {
+      let greens = 0
+      for (const [ax, az] of j3.axes) if (lightFor(j3, ax, az, sec) === 'green') greens++
+      if (greens > 1) { threePhaseOk = false; break }
+    }
+  }
+  const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
+  const dupPhaseOf = streetSrc.match(/\bconst\s+phaseOf\s*=/g) ?? []
+  check(
+    litBusy >= 100 && conflicts === 0 && threePhaseCount >= 4 && threePhaseOk && dupPhaseOf.length === 0,
+    `all SF pilot lit busy junctions have 0 crossing-phase conflicts & shared sf-walks signal code (litBusy=${litBusy}, conflicts=${conflicts}, 3phase=${threePhaseCount}, j65364443Ok=${threePhaseOk}, dupPhaseOf=${dupPhaseOf.length}${conflictNodes.length ? `, nodes=${conflictNodes.join(',')}` : ''})`,
+  )
+
+  // 10C. Item 5: a car queued behind a pedestrian-stopped lead car (> 40 cells before an unsignalled junction)
+  // has `queued = true` (`stuck` stays 0 forever on old code), starving cross-traffic for 25 s on the parent.
+  // Use `reset()` + a single pedestrian at x=470 on E/W (`5001/100/500`) with only our 3 deterministic cars:
+  //   - ewLead stops for the pedestrian near x=440 (`wait='person'`, drops its own hold after stuck>6 or 2 s).
+  //   - ewTail queues behind ewLead near s=285 (`left=115 > 40`, `wait='queue'`, `stuck=0` forever!).
+  //   - nsCar approaches node 500 on `6001/200/500` after ewTail is queued: on parent it starves > 20 s; on fix it crosses < 8 s!
+  const crossSquare = {
+    walk: [], park: [], rail: [], heads: [],
+    roads: [
+      // E/W road (node 100 -> 500 -> 300), ctl=0 (unsignalled, 1-lane)
+      [5001, 100, 500, 1, 0x30, [5001, 300], 0, 100, 500, 500, 500],
+      [5001, 500, 300, 1, 0x30, [5002, 101], 0, 500, 500, 900, 500],
+      [5002, 300, 101, 1, 0x30, [5003, 102], 0, 900, 500, 900, 900],
+      [5003, 101, 102, 1, 0x30, [5004, 100], 0, 900, 900, 100, 900],
+      [5004, 102, 100, 1, 0x30, [5001, 500], 0, 100, 900, 100, 500],
+      // N/S road (node 200 -> 500 -> 400), ctl=0 (unsignalled, 1-lane)
+      [6001, 200, 500, 1, 0x30, [6001, 400], 0, 500, 100, 500, 500],
+      [6001, 500, 400, 1, 0x30, [6002, 201], 0, 500, 500, 500, 900],
+      [6002, 400, 201, 1, 0x30, [6003, 202], 0, 500, 900, 100, 900],
+      [6003, 201, 202, 1, 0x30, [6004, 200], 0, 100, 900, 100, 100],
+      [6004, 202, 200, 1, 0x30, [6001, 500], 0, 100, 100, 500, 100],
+    ],
+  }
+  const pedHoldBody = [[450, 41, 516.5]]
+  await runHeadlessStreet({
+    square: crossSquare,
+    bodies: pedHoldBody,
+  }, async ({ st, step }) => {
+    // Clear ambient traffic so only our 3 deterministic cars compete for unsignalled junction 500.
+    st.reset()
+    // Spawn ewLead ahead (stops at ped x=450 -> stops near s=320, left=80 > 40, clear of N/S lane x=483.5)
+    // and ewTail behind it (`s=252`, enters `left<150` while queueing behind ewLead with `wait='queue'`, `stuck=0`).
+    const ewLead = st.spawnEmergency({ roadKey: '5001/100/500', s: 310, siren: false })
+    const ewTail = st.spawnEmergency({ roadKey: '5001/100/500', s: 252, siren: false })
+    for (let tick = 0; tick < 60; tick++) step(0.05) // 3 s: ewLead stops for ped, ewTail queues behind ewLead (`wait='queue'`, `stuck=0`)
+    const nsCar = st.spawnEmergency({ roadKey: '6001/200/500', s: 260, siren: false })
+    let nsCrossedAt = -1
+    let sawTailQueued = false
+    let turnWaitSec = 0
+    for (let tick = 1; tick <= 240; tick++) { // 12 s (on parent ewTail keeps holding node 500 for 25 s -> nsCar never crosses within 12 s)
+      step(0.05)
+      const snap = st.snapshot(500, 500, 1200).filter((c) => c.kind === 'traffic')
+      const tail = snap.find((c) => c.id === ewTail?.id)
+      if (tail && tail.wait === 'queue' && tail.stuck === 0 && (400 - tail.s) > 40) sawTailQueued = true
+      const ns = snap.find((c) => c.id === nsCar?.id)
+      if (ns) {
+        if (ns.wait === 'its turn') turnWaitSec += 0.05
+        if (ns.road === '6001/500/400' && nsCrossedAt < 0) nsCrossedAt = tick * 0.05
+      }
+    }
+    check(
+      !!ewLead && !!ewTail && !!nsCar && sawTailQueued && nsCrossedAt > 0 && nsCrossedAt <= 8.0,
+      `queued E/W tail car >40 cells before unsignalled junction does not starve N/S cross-traffic (tailQueued=${sawTailQueued}, crossedAt=${nsCrossedAt.toFixed(1)}s, turnWait=${turnWaitSec.toFixed(1)}s)`,
+    )
+  })
 }
 
 if (failures.length) {

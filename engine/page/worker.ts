@@ -14,7 +14,7 @@ export interface Ask {
   y1: number
   /** What has been done to the world that reaches this column, as the core reads it (edits.ts). */
   edits: Int32Array
-  /** The lowest and one past the highest cell each of those edits can change, two numbers an edit. */
+  /** The lowest and one past the highest cell each of those edits can change, two numbers an edit, in the world's cells (not the finest: `fine`). */
   heights: Int32Array
   /** How many times finer than the core's own the world's finest cells are (#259): the first `fine` boxes hold the core's cells written out 2, 4 times each way. 0 as things are. */
   fine?: number
@@ -59,12 +59,17 @@ interface Core {
 const EARTH = 1
 const SIDE = 64
 
-let ready: Promise<Core> = open<Core>(new URL('./core.wasm', import.meta.url).href)
+/**
+ * A core that will not open is reported by the next ask, whose `await ready` throws and posts `{ failed }` (#398):
+ * the rejection is seen here as well only so that a boot that fails before any ask is not an unhandled rejection.
+ */
+const watched = (p: Promise<Core>): Promise<Core> => { p.catch(() => {}); return p }
+let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta.url).href))
 
 self.onmessage = async (e: MessageEvent<Ask>) => {
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
   const anew = (e.data as unknown as { core?: string }).core
-  if (anew) { const prev = ready; ready = open<Core>(anew); void prev.then((c) => dropped(c), () => {}); return }
+  if (anew) { const prev = ready; ready = watched(open<Core>(anew)); void prev.then((c) => dropped(c), () => {}); return }
   const ask = e.data, t0 = performance.now()
   try {
     const core = await ready
@@ -72,6 +77,8 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
     // The core's memory moves when it grows: ask for an address first, then look at the memory.
     // A box of cells finer than the core's: its sectors are parts of the core's finest, and the span is theirs.
     const fine = ask.fine ?? 0, finer = Math.max(0, fine - ask.level), lod = Math.max(0, ask.level - fine)
+    // An edit's heights are the world's cells, a sector's the finest (#397): 1, 2 or 4 of these to one of those.
+    const fineScale = 1 << fine
     // In the Bay that comes in tiles (#373): the ones that know this column, before anything is asked of it.
     // Bounded so one stalled tile marks the column lacking and retries rather than pinning the worker queue.
     let lacking = false
@@ -90,7 +97,7 @@ self.onmessage = async (e: MessageEvent<Ask>) => {
       const sy = ask.y0 + i
       // Whether any edit reaches this sector: one that does not is what the rules alone make it.
       let touched = false
-      for (let k = 0; k < ask.heights.length; k += 2) if (ask.heights[k + 1] > sy * size && ask.heights[k] < (sy + 1) * size) { touched = true; break }
+      for (let k = 0; k < ask.heights.length; k += 2) if (ask.heights[k + 1] * fineScale > sy * size && ask.heights[k] * fineScale < (sy + 1) * size) { touched = true; break }
       if (!touched && sy > hi) continue
       if (!touched && sy < lo) { sizes[i] = 1; parts.push(Uint32Array.of(EARTH)); total += 1; continue }
       const n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer) : core.make_sector(ask.sx, sy, ask.sz, lod)
