@@ -2,7 +2,68 @@
 // faces, as a body's are (pieces.ts), each cell a fraction of a world cell. An experiment's way in: the page is
 // handed the cells, nothing is sent anywhere, and the world's own cells know nothing of it.
 import type { Born } from './told.ts'
-import { wasmFaces, wasmFacesWithSmooth } from './fine-core.ts'
+import { wasmDecodeSurface, wasmEncodeSurface, wasmFaces, wasmFacesWithSmooth } from './fine-core.ts'
+
+/** Encodes sorted interleaved `[corner_idx, smooth_word, ...]` pairs as base64 (delta-LEB128 index + u32 LE word, #262). */
+export function encodeSurface(pairs: Uint32Array): string {
+  const fast = wasmEncodeSurface(pairs)
+  if (fast !== null) return fast
+  const count = pairs.length >>> 1
+  const out: number[] = []
+  const leb = (v: number) => {
+    let x = v >>> 0
+    for (;;) {
+      let b = x & 127
+      x >>>= 7
+      if (x) b |= 128
+      out.push(b)
+      if (!x) break
+    }
+  }
+  leb(count)
+  let prev = 0
+  for (let i = 0; i < count * 2; i += 2) {
+    const idx = pairs[i] >>> 0, w = pairs[i + 1] >>> 0
+    leb((idx - prev) >>> 0)
+    prev = idx
+    out.push(w & 255, (w >>> 8) & 255, (w >>> 16) & 255, (w >>> 24) & 255)
+  }
+  const bytes = new Uint8Array(out)
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(bin)
+}
+
+/** Decodes a base64 baked surface stream (`encodeSurface`) into flat `[corner_idx, smooth_word, ...]` pairs. */
+export function decodeSurface(b64: string): Uint32Array<ArrayBuffer> {
+  const fast = wasmDecodeSurface(b64)
+  if (fast !== null) return fast
+  const bin = atob(b64), raw = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i)
+  let at = 0
+  const leb = () => {
+    let v = 0, shift = 0
+    for (;;) {
+      if (at >= raw.length || shift > 28) throw new Error('invalid baked surface stream')
+      const b = raw[at++]
+      v += (b & 127) * 2 ** shift
+      if (b < 128) return v
+      shift += 7
+    }
+  }
+  const count = leb()
+  const out = new Uint32Array(count * 2)
+  let prev = 0
+  for (let k = 0; k < count; k++) {
+    prev = (prev + leb()) >>> 0
+    if (at + 4 > raw.length) throw new Error('truncated baked surface stream')
+    const w = (raw[at] | (raw[at + 1] << 8) | (raw[at + 2] << 16) | (raw[at + 3] << 24)) >>> 0
+    at += 4
+    out[k * 2] = prev
+    out[k * 2 + 1] = w
+  }
+  return out
+}
 
 /**
  * The outside faces of a block of cells, rows of them merged, in the two words a face is to pieces.ts: where its row
@@ -244,17 +305,36 @@ function lookups(W: number, D: number, r: number, few: number): Lookups {
  * The same faces as `faces`, a row of smooth faces merged only over a flat stretch, and four smooth words for each
  * face, one a corner (0 for a face that keeps its square normal).
  */
-export function facesWithSmooth(cells: Uint16Array, size: readonly [number, number, number], reach = REACH): { faces: Uint32Array<ArrayBuffer>; smooth: Uint32Array<ArrayBuffer> } {
-  const fast = wasmFacesWithSmooth(cells, size, reach)
+export function facesWithSmooth(cells: Uint16Array, size: readonly [number, number, number], reach = REACH, surface?: Uint32Array | null): { faces: Uint32Array<ArrayBuffer>; smooth: Uint32Array<ArrayBuffer> } {
+  const useSurface = surface && surface.length >= 2 ? surface : undefined
+  const fast = wasmFacesWithSmooth(cells, size, reach, useSurface)
   if (fast) return { faces: fast.faces, smooth: fast.smooth }
-  const [w, , d] = size, { pad, W, D, out, wall, sum, shut: seamless } = shape(cells, size, reach), sy = W * D, few = reach >= REACH ? SMALL_REACH : reach, way = lookups(W, D, reach, few)
+  const [w, h, d] = size, { pad, W, D, out, wall, sum, shut: seamless } = shape(cells, size, reach), sy = W * D, few = reach >= REACH ? SMALL_REACH : reach, way = lookups(W, D, reach, few)
   const strides = [1, sy, W], openSize = (2 * OPEN_REACH) ** 3, shapeSize = (2 * reach) ** 3, smallSize = (2 * few) ** 3, mostMove = (MOST_MOVE * reach) / REACH
+  // Optional baked true-surface words indexed by padded corner coordinate.
+  const cw = w + 1, cd = d + 1, ch = h + 1
+  const bakedWords = useSurface ? new Uint32Array(W * D * (h + 2 * pad)) : null
+  if (bakedWords && useSurface) {
+    for (let k = 0; k + 1 < useSurface.length; k += 2) {
+      const idx = useSurface[k]!, word = useSurface[k + 1]!
+      if (!word) continue
+      const x = idx % cw, z = Math.floor(idx / cw) % cd, y = Math.floor(idx / (cw * cd))
+      if (x < cw && z < cd && y < ch) bakedWords[((y + pad) * D + (z + pad)) * W + (x + pad)] = word >>> 0
+    }
+  }
+  const unfold = (word: number): [number, number, number] => {
+    const ox = ((word & 1023) / 1023) * 2 - 1, oy = (((word >>> 10) & 1023) / 1023) * 2 - 1
+    let x = ox, y = oy, z = 1 - Math.abs(ox) - Math.abs(oy)
+    if (z < 0) { const nx = (1 - Math.abs(oy)) * (ox >= 0 ? 1 : -1), ny = (1 - Math.abs(ox)) * (oy >= 0 ? 1 : -1); x = nx; y = ny }
+    const l = Math.hypot(x, y, z)
+    return l > 1e-6 ? [x / l, y / l, z / l] : [0, 1, 0]
+  }
   // Each corner's normal and openness, worked out once for the faces that meet there: its place in `known` by the
   // padded cell it is the low corner of (0: not yet).
-  const slot = new Int32Array(W * D * (size[1] + 2 * pad))
+  const slot = new Int32Array(W * D * (h + 2 * pad))
   let known = new Float32Array(5 * 4096), count = 0
   // (And how far each is moved, before its moves are eased and written into its word; and where on the lattice it is.)
-  let moves = new Float64Array(4096), places = new Int32Array(4096)
+  let moves = new Float64Array(4096), places = new Int32Array(4096), bakedFlag = new Uint8Array(4096)
   const corner = (i: number) => {
     if (slot[i]) return slot[i] - 1
     const n = way.normal
@@ -323,9 +403,9 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
       }
       move = move < 0 ? Math.max(move, -within) : Math.min(move, within, roomIn(false))
     }
-    if (count * 5 === known.length) { const more = new Float32Array(known.length * 2); more.set(known); known = more; const m2 = new Float64Array(moves.length * 2); m2.set(moves); moves = m2; const p2 = new Int32Array(places.length * 2); p2.set(places); places = p2 }
+    if (count * 5 === known.length) { const more = new Float32Array(known.length * 2); more.set(known); known = more; const m2 = new Float64Array(moves.length * 2); m2.set(moves); moves = m2; const p2 = new Int32Array(places.length * 2); p2.set(places); places = p2; const b2 = new Uint8Array(bakedFlag.length * 2); b2.set(bakedFlag); bakedFlag = b2 }
     known.set([nx, ny, nz, Math.max(0, Math.min(1, 1 - 2 * (shut / openSize - 0.5))) * 31, 32], count * 5)
-    moves[count] = move; places[count] = i
+    moves[count] = move; places[count] = i; bakedFlag[count] = 0
     slot[i] = ++count
     return count - 1
   }
@@ -340,7 +420,22 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
     // The face's corners as pieces.ts makes them: along its row (u) and across it (v), and on its own side of its cell.
     const lift = side * strides[axis], u = axis === 0 ? W : 1, v = axis === 1 ? W : sy
     for (let q = 0; q < 4; q++) {
-      const at = corner(i + lift + (q & 1) * u + (q >> 1) * v) * 5
+      const qi = i + lift + (q & 1) * u + (q >> 1) * v
+      if (bakedWords) {
+        const bw = bakedWords[qi]
+        if (bw) {
+          if (!slot[qi]) {
+            if (count * 5 === known.length) { const more = new Float32Array(known.length * 2); more.set(known); known = more; const m2 = new Float64Array(moves.length * 2); m2.set(moves); moves = m2; const p2 = new Int32Array(places.length * 2); p2.set(places); places = p2; const b2 = new Uint8Array(bakedFlag.length * 2); b2.set(bakedFlag); bakedFlag = b2 }
+            const [bnx, bny, bnz] = unfold(bw), bmv = (((bw >>> 20) & 63) - 32) * (3 / 64), bop = (bw >>> 26) & 31
+            known.set([bnx, bny, bnz, bop, (bw >>> 20) & 63], count * 5)
+            moves[count] = bmv; places[count] = qi; bakedFlag[count] = 1
+            slot[qi] = ++count
+          }
+          into[q] = bw
+          continue
+        }
+      }
+      const at = corner(qi) * 5
       let nx = known[at], ny = known[at + 1], nz = known[at + 2]
       const move = known[at + 4]
       if (!nx && !ny && !nz) { nx = ox; ny = oy; nz = oz }
@@ -366,6 +461,7 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
   for (let turn = 0; turn < EVEN_TURNS; turn++) {
     for (let c = 0; c < count; c++) {
       const nx = known[c * 5], ny = known[c * 5 + 1], nz = known[c * 5 + 2]
+      if (useSurface && bakedFlag[c]) { even[c * 4] = nx; even[c * 4 + 1] = ny; even[c * 4 + 2] = nz; even[c * 4 + 3] = known[c * 5 + 3]; continue }
       let sx = nx, sy2 = ny, sz2 = nz, so = known[c * 5 + 3], n = 1
       if (nx || ny || nz) for (const s of strides) for (const j of [places[c] - s, places[c] + s]) {
         if (!slot[j]) continue
@@ -381,6 +477,7 @@ export function facesWithSmooth(cells: Uint16Array, size: readonly [number, numb
   let next = new Float64Array(count)
   for (let turn = 0; turn < EASE_TURNS; turn++) {
     for (let c = 0; c < count; c++) {
+      if (useSurface && bakedFlag[c]) { next[c] = moves[c]; continue }
       let least = Infinity
       for (const s of strides) for (const j of [places[c] - s, places[c] + s]) if (slot[j]) least = Math.min(least, Math.abs(moves[slot[j] - 1]))
       const most = Math.min(Math.abs(moves[c]), least + EASE)

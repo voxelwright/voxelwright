@@ -30,10 +30,29 @@ export interface FineCore {
   fine_encode_runs(n: number, fromOut: number): number
   fine_faces(w: number, h: number, d: number): number
   fine_faces_smooth(w: number, h: number, d: number, reach: number): number
+  fine_surface_room(n: number): number
+  fine_surface_ptr(): number
+  fine_surface_len(): number
+  fine_faces_smooth_baked(w: number, h: number, d: number, reach: number): number
+  fine_decode_surface_b64(): number
+  fine_encode_surface_b64(): number
   fine_coarser(w: number, h: number, d: number, by: number): number
   fine_sculpt_coupe(): number
   fine_sculpt_kart(paint: number, per: number): number
   fine_sculpt_ojai(): number
+  bake_verts_room(floats: number): number
+  bake_indices_room(count: number): number
+  bake_uvs_room(floats: number): number
+  bake_tex_room(bytes: number): number
+  bake_mr_room(bytes: number): number
+  bake_mesh(long: number, pad: number, upAxis: number, flags: number, fitTall: number, fitWide: number, bilateralIters: number, creaseCos: number, paintKind: number): number
+  bake_posed_verts_ptr(): number
+  bake_metrics_ptr(): number
+  bake_raster_views(texW: number, texH: number, mrW: number, mrH: number, scale: number): number
+  bake_views_rgba_ptr(): number
+  bake_views_mr_ptr(): number
+  bake_views_norm_ptr(): number
+  bake_view_dims_ptr(): number
 }
 
 export interface FineCoupeParams {
@@ -196,12 +215,37 @@ export function wasmFaces(cells: Uint16Array, [w, h, d]: readonly [number, numbe
   return wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
 }
 
-export function wasmFacesWithSmooth(cells: Uint16Array, [w, h, d]: readonly [number, number, number], reach = 5): { faces: Uint32Array<ArrayBuffer>; smooth: Uint32Array<ArrayBuffer>; filled: number } | null {
+export function wasmDecodeSurface(b64: string): Uint32Array<ArrayBuffer> | null {
+  const c = getFineCore()
+  if (!c || typeof c.fine_decode_surface_b64 !== 'function') return null
+  writeAscii(c, b64)
+  const count = c.fine_decode_surface_b64()
+  if (count < 0) return null
+  return wasmView(Uint32Array, c.memory, c.fine_surface_ptr(), count * 2).slice()
+}
+
+export function wasmEncodeSurface(pairs: Uint32Array): string | null {
+  const c = getFineCore()
+  if (!c || typeof c.fine_encode_surface_b64 !== 'function') return null
+  const ptr = c.fine_surface_room(pairs.length)
+  wasmView(Uint32Array, c.memory, ptr, pairs.length).set(pairs)
+  const b64Len = c.fine_encode_surface_b64()
+  return asciiDecoder.decode(wasmView(Uint8Array, c.memory, c.fine_bytes_ptr(), b64Len))
+}
+
+export function wasmFacesWithSmooth(cells: Uint16Array, [w, h, d]: readonly [number, number, number], reach = 5, surface?: Uint32Array | null): { faces: Uint32Array<ArrayBuffer>; smooth: Uint32Array<ArrayBuffer>; filled: number } | null {
   const c = getFineCore()
   if (!c) return null
   const n = w * h * d
   writeCells(c, cells, n)
-  const count = c.fine_faces_smooth(w, h, d, reach)
+  let count: number
+  if (surface && surface.length > 0 && typeof c.fine_faces_smooth_baked === 'function') {
+    const sPtr = c.fine_surface_room(surface.length)
+    wasmView(Uint32Array, c.memory, sPtr, surface.length).set(surface)
+    count = c.fine_faces_smooth_baked(w, h, d, reach)
+  } else {
+    count = c.fine_faces_smooth(w, h, d, reach)
+  }
   const faces = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
   const smooth = wasmView(Uint32Array, c.memory, c.fine_smooth_ptr(), count * 4).slice()
   return { faces, smooth, filled: c.fine_filled() }
@@ -219,8 +263,8 @@ export function wasmUnrun(runs: string, n: number, kinds: readonly number[]): Ui
   return wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), n).slice()
 }
 
-/** Worker fast-path: decodes base64 RLE directly inside Wasm and meshes faces (square or smooth) with zero intermediate copies. */
-export function wasmUnrunAndFaces(runs: string, [w, h, d]: readonly [number, number, number], kinds: readonly number[], reach?: number): { faces: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled: number } | null {
+/** Worker fast-path: decodes base64 RLE directly inside Wasm and meshes faces (square, smooth, or baked-surface) with zero intermediate copies. */
+export function wasmUnrunAndFaces(runs: string, [w, h, d]: readonly [number, number, number], kinds: readonly number[], reach?: number, surfaceB64?: string): { faces: Uint32Array<ArrayBuffer>; smooth?: Uint32Array<ArrayBuffer>; filled: number } | null {
   const c = getFineCore()
   if (!c) return null
   const n = w * h * d
@@ -231,7 +275,14 @@ export function wasmUnrunAndFaces(runs: string, [w, h, d]: readonly [number, num
   const filled = c.fine_unrun_b64(n)
   if (filled < 0) throw new Error('the runs do not fit the size and the palette')
   if (reach) {
-    const count = c.fine_faces_smooth(w, h, d, reach)
+    let count: number
+    if (surfaceB64 && typeof c.fine_decode_surface_b64 === 'function' && typeof c.fine_faces_smooth_baked === 'function') {
+      writeAscii(c, surfaceB64)
+      const sc = c.fine_decode_surface_b64()
+      count = sc > 0 ? c.fine_faces_smooth_baked(w, h, d, reach) : c.fine_faces_smooth(w, h, d, reach)
+    } else {
+      count = c.fine_faces_smooth(w, h, d, reach)
+    }
     const faces = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
     const smooth = wasmView(Uint32Array, c.memory, c.fine_smooth_ptr(), count * 4).slice()
     return { faces, smooth, filled: c.fine_filled() }
@@ -346,4 +397,132 @@ export function wasmBuildOjaiLods(o: FineOjaiParams): {
   const look1 = readEncodedRuns(c, b1)
 
   return { size4, look4, size2, look2, size1, look1 }
+}
+
+export interface BakeMeshOptions {
+  long?: number
+  pad?: number
+  upAxis?: number
+  flipFront?: boolean
+  symmetrize?: boolean
+  fitTall?: number
+  fitWide?: number
+  bilateralIters?: number
+  creaseCos?: number
+  paintKind?: number
+}
+
+export interface BakedMeshResult {
+  size: [number, number, number]
+  cells: Uint16Array<ArrayBuffer>
+  surface: Uint32Array<ArrayBuffer>
+  posedVerts: Float32Array<ArrayBuffer>
+  metrics: {
+    rawTallRatio: number
+    rawWideRatio: number
+    finalTallRatio: number
+    finalWideRatio: number
+    yawDeg: number
+    frontWasPlus: boolean
+    leaky: boolean
+    filled: number
+    surfaceCorners: number
+    medianOff: number
+    p95Off: number
+    sidesAlike: number
+  }
+}
+
+/** Runs the Rust/Wasm true-surface mesh baker (`core/src/bake.rs`, #262) on triangle geometry. */
+export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: BakeMeshOptions = {}): BakedMeshResult | null {
+  const c = getFineCore()
+  if (!c || typeof c.bake_mesh !== 'function') return null
+  const vPtr = c.bake_verts_room(verts.length)
+  wasmView(Float32Array, c.memory, vPtr, verts.length).set(verts)
+  const iPtr = c.bake_indices_room(indices.length)
+  wasmView(Uint32Array, c.memory, iPtr, indices.length).set(indices)
+  const flags = (opts.flipFront ? 1 : 0) | (opts.symmetrize === false ? 0 : 2)
+  const ok = c.bake_mesh(
+    opts.long ?? 188,
+    opts.pad ?? 3,
+    opts.upAxis ?? 1,
+    flags,
+    opts.fitTall ?? 0,
+    opts.fitWide ?? 0,
+    opts.bilateralIters ?? 3,
+    opts.creaseCos ?? 0.72,
+    opts.paintKind ?? (12 | (5 << 8) | 128),
+  )
+  if (!ok) return null
+  const m = wasmView(Float64Array, c.memory, c.bake_metrics_ptr(), 16).slice()
+  const size: [number, number, number] = [m[0], m[1], m[2]]
+  const n = size[0] * size[1] * size[2]
+  const cells = wasmView(Uint16Array, c.memory, c.fine_out_cells_ptr(), n).slice()
+  const surface = wasmView(Uint32Array, c.memory, c.fine_surface_ptr(), c.fine_surface_len()).slice()
+  const posedVerts = wasmView(Float32Array, c.memory, c.bake_posed_verts_ptr(), verts.length).slice()
+  return {
+    size,
+    cells,
+    surface,
+    posedVerts,
+    metrics: {
+      rawTallRatio: m[3],
+      rawWideRatio: m[4],
+      finalTallRatio: m[5],
+      finalWideRatio: m[6],
+      yawDeg: m[7],
+      frontWasPlus: m[8] > 0.5,
+      leaky: m[9] > 0.5,
+      filled: m[10],
+      surfaceCorners: m[11],
+      medianOff: m[12],
+      p95Off: m[13],
+      sidesAlike: m[14],
+    },
+  }
+}
+
+export interface BakedViewsResult {
+  dims: [[number, number], [number, number], [number, number], [number, number], [number, number]]
+  rgba: Uint8Array<ArrayBuffer>
+  mr: Uint8Array<ArrayBuffer>
+  norm: Uint8Array<ArrayBuffer>
+}
+
+/** Rasterizes the last baked mesh (`wasmBakeMesh`) into 5 orthographic views (`right, left, top, front, rear`). */
+export function wasmBakeRasterViews(
+  uvs: Float32Array,
+  texRgba: Uint8Array,
+  texW: number,
+  texH: number,
+  mrRgba: Uint8Array = new Uint8Array(0),
+  mrW = 0,
+  mrH = 0,
+  scale = 4,
+): BakedViewsResult | null {
+  const c = getFineCore()
+  if (!c || typeof c.bake_raster_views !== 'function') return null
+  const uPtr = c.bake_uvs_room(uvs.length)
+  if (uvs.length) wasmView(Float32Array, c.memory, uPtr, uvs.length).set(uvs)
+  const tPtr = c.bake_tex_room(texRgba.length)
+  if (texRgba.length) wasmView(Uint8Array, c.memory, tPtr, texRgba.length).set(texRgba)
+  const mPtr = c.bake_mr_room(mrRgba.length)
+  if (mrRgba.length) wasmView(Uint8Array, c.memory, mPtr, mrRgba.length).set(mrRgba)
+  const ok = c.bake_raster_views(texW, texH, mrW, mrH, scale)
+  if (!ok) return null
+  const dRaw = wasmView(Uint32Array, c.memory, c.bake_view_dims_ptr(), 10).slice()
+  const dims: [[number, number], [number, number], [number, number], [number, number], [number, number]] = [
+    [dRaw[0], dRaw[1]],
+    [dRaw[2], dRaw[3]],
+    [dRaw[4], dRaw[5]],
+    [dRaw[6], dRaw[7]],
+    [dRaw[8], dRaw[9]],
+  ]
+  const totalPx = dims.reduce((s, [vw, vh]) => s + vw * vh, 0)
+  return {
+    dims,
+    rgba: wasmView(Uint8Array, c.memory, c.bake_views_rgba_ptr(), totalPx * 4).slice(),
+    mr: wasmView(Uint8Array, c.memory, c.bake_views_mr_ptr(), totalPx * 4).slice(),
+    norm: wasmView(Uint8Array, c.memory, c.bake_views_norm_ptr(), totalPx * 4).slice(),
+  }
 }

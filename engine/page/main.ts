@@ -2478,15 +2478,17 @@ async function main() {
     by.set(key, born)
     return born
   }
-  const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000) => {
+  const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000, surface?: Uint32Array) => {
     smoothing.set(born, [])
     const key = ++smoothAsked
     const entry = { born, timer: undefined as unknown as ReturnType<typeof setTimeout> }
     entry.timer = watchSmooth(() => smoothKeys.get(key) === entry, timeoutMs, () => { smoothKeys.delete(key); smoothing.delete(born) }, (t) => { entry.timer = t })
     smoothKeys.set(key, entry)
     const raw = kinds.slice()
+    const surf = surface?.length ? surface.slice() : undefined
+    const xfer: Transferable[] = surf ? [raw.buffer, surf.buffer] : [raw.buffer]
     try {
-      ensureSmoother().postMessage({ key, raw, size: [size[0], size[1], size[2]], reach: 5 }, [raw.buffer])
+      ensureSmoother().postMessage({ key, raw, size: [size[0], size[1], size[2]], reach: 5, ...(surf ? { surface: surf } : {}) }, xfer)
     } catch {
       clearTimeout(entry.timer)
       smoothKeys.delete(key)
@@ -2537,11 +2539,11 @@ async function main() {
         if (pre) {
           born = { ...pre, com: [...pre.com], low: [...pre.low] }
           by.set(key, born)
-          if (opts?.smooth !== false) smoothen(kinds, size, born)
+          if (opts?.smooth !== false) smoothen(kinds, size, born, 15_000, opts?.surface)
         } else {
           born = thing(kinds, size)
           by.set(key, born)
-          if (!born.smooth && opts?.smooth !== false) smoothen(kinds, size, born)
+          if (!born.smooth && opts?.smooth !== false) smoothen(kinds, size, born, 15_000, opts?.surface)
         }
       }
       const piece = falling.add({ ...born, com: [...born.com], low: [...born.low] })
