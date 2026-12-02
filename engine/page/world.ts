@@ -46,34 +46,77 @@ export interface WorldOptions {
 /** A run of the pool that is free. */
 interface Run { at: number; size: number }
 
-/** The pool of words every sector's tree lives in: first fit, neighbours joined when freed. */
-class Pool {
+/** The pool of words every sector's tree lives in: best fit, neighbours joined when freed. */
+export class Pool {
   private free: Run[]
+  readonly capacity: number
   used = 0
-  constructor(words: number) { this.free = [{ at: 64, size: words - 64 }] }
-  /** Room for `size` words, or -1. */
+  constructor(words: number) {
+    this.capacity = Math.max(0, words - 64)
+    this.free = this.capacity > 0 ? [{ at: 64, size: this.capacity }] : []
+  }
+  /** Number of free runs currently tracked (diagnostic for fragmentation). */
+  get runs(): number { return this.free.length }
+  /** Total free words across all runs. */
+  freeWords(): number { return this.capacity - this.used }
+  /** Size of the largest contiguous free run, in words. */
+  largestFree(): number {
+    let best = 0
+    for (let i = 0; i < this.free.length; i++) if (this.free[i].size > best) best = this.free[i].size
+    return best
+  }
+  /** Current sorted free runs (read-only view for coalescing eviction planning). */
+  freeRuns(): readonly Run[] { return this.free }
+  /** Room for `size` words (best fit to curb external fragmentation), or -1. */
   take(size: number): number {
     size = (size + 63) & ~63
+    let bestIdx = -1, bestSize = Infinity
     for (let i = 0; i < this.free.length; i++) {
       const run = this.free[i]
       if (run.size < size) continue
-      const at = run.at
-      if (run.size === size) this.free.splice(i, 1)
-      else { run.at += size; run.size -= size }
-      this.used += size
-      return at
+      if (run.size === size) { bestIdx = i; break }
+      if (run.size < bestSize) { bestSize = run.size; bestIdx = i }
     }
-    return -1
+    if (bestIdx < 0) return -1
+    const run = this.free[bestIdx], at = run.at
+    if (run.size === size) this.free.splice(bestIdx, 1)
+    else { run.at += size; run.size -= size }
+    this.used += size
+    return at
+  }
+  /** Size of the contiguous free run formed if `[at, at + aligned(oldSize))` were freed right now, without mutating. */
+  coalescedSize(at: number, oldSize: number): number {
+    const aligned = (oldSize + 63) & ~63
+    let lo = 0, hi = this.free.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.free[mid].at < at) lo = mid + 1
+      else hi = mid
+    }
+    let span = aligned
+    const before = this.free[lo - 1], next = this.free[lo]
+    if (before && before.at + before.size === at) span += before.size
+    if (next && at + aligned === next.at) span += next.size
+    return span
+  }
+  /** Whether freeing `[at, at + aligned(oldSize))` would create a contiguous run of at least `size` words. */
+  canTakeAfterGiving(size: number, at: number, oldSize: number): boolean {
+    const need = (size + 63) & ~63
+    return this.coalescedSize(at, oldSize) >= need
   }
   give(at: number, size: number) {
     size = (size + 63) & ~63
     this.used -= size
-    let i = 0
-    while (i < this.free.length && this.free[i].at < at) i++
-    this.free.splice(i, 0, { at, size })
-    const here = this.free[i], next = this.free[i + 1], before = this.free[i - 1]
-    if (next && here.at + here.size === next.at) { here.size += next.size; this.free.splice(i + 1, 1) }
-    if (before && before.at + before.size === here.at) { before.size += here.size; this.free.splice(i, 1) }
+    let lo = 0, hi = this.free.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.free[mid].at < at) lo = mid + 1
+      else hi = mid
+    }
+    this.free.splice(lo, 0, { at, size })
+    const here = this.free[lo], next = this.free[lo + 1], before = this.free[lo - 1]
+    if (next && here.at + here.size === next.at) { here.size += next.size; this.free.splice(lo + 1, 1) }
+    if (before && before.at + before.size === here.at) { before.size += here.size; this.free.splice(lo, 1) }
   }
 }
 
@@ -212,8 +255,12 @@ export class World {
   private asks: { level: number; sx: number; sz: number; y0: number; y1: number; rank: number }[] = []
   private nextId = 1
   private edits: Edit[] = []
-  /** For each box, the edits that reach each column of its sectors, in order: a column made again is told only of those. */
-  private reach: Map<number, Edit[]>[] = []
+  /**
+   * For each box, the edits that reach each column of its sectors, in order: a column made again is told only of those.
+   * Out-of-box columns drop their cached/merged `Edit[]` arrays to a `null` sentinel on box shift and reconstruct lazily
+   * from `this.edits` if visited again (#544).
+   */
+  private reach: Map<number, Edit[] | null>[] = []
   private plan = true
   /** The boxes that moved in the last update. */
   moved: number[] = []
@@ -360,17 +407,19 @@ export class World {
   private rehires: number[] = []
   /** Columns held off after `pool.take` returned -1; woken immediately when `drainFreed()` frees words (#330). */
   private poolFullKeys = new Set<number>()
+  /** Outer-rim columns evicted by `evictFor`; kept on cooldown in `holdOff` and woken only on box shift with headroom or expiry (#543). */
+  private evictedKeys = new Set<number>()
   /** Pool ranges waiting for `flush()` to upload updated `topBuffer` before returning to `this.pool` (#330). */
   private freed: { at: number; size: number }[] = []
   private deferFree(at: number, size: number) { this.freed.push({ at, size }) }
-  private drainFreed() {
+  private drainFreed(wakePoolFull = true) {
     if (!this.freed.length) return
     for (let i = 0; i < this.freed.length; i++) {
       const f = this.freed[i]
       this.pool.give(f.at, f.size)
     }
     this.freed.length = 0
-    if (this.poolFullKeys.size) {
+    if (wakePoolFull && this.poolFullKeys.size) {
       for (const k of this.poolFullKeys) this.holdOff.delete(k)
       this.poolFullKeys.clear()
       this.plan = true
@@ -407,6 +456,7 @@ export class World {
     this.failTries.clear()
     this.holdOff.clear()
     this.poolFullKeys.clear()
+    this.evictedKeys.clear()
     for (const e of old) this.touch(e, false)
     for (const e of edits) this.edit(e)
     return old
@@ -449,6 +499,7 @@ export class World {
     this.failTries.clear()
     this.holdOff.clear()
     this.poolFullKeys.clear()
+    this.evictedKeys.clear()
     for (const w of this.workers) w.worker.postMessage({ core: url })
     for (const level of this.levels) {
       let changed = false
@@ -462,6 +513,39 @@ export class World {
     this.plan = true
   }
 
+  /** Whether column `(sx, sz)` lies inside `level`'s current horizontal box (with optional 1-column hysteresis margin). */
+  private inBoxXZ(level: Level, sx: number, sz: number, margin = 1): boolean {
+    const o = level.origin, g = level.grid
+    if (Number.isNaN(o[0])) return false
+    return sx >= o[0] - margin && sx < o[0] + g[0] + margin && sz >= o[2] - margin && sz < o[2] + g[2] + margin
+  }
+
+  /** Returns the ordered edits reaching `(levelIndex, sx, sz)`, lazily reconstructing evicted (`null`) entries from `this.edits`. */
+  private getReach(levelIndex: number, sx: number, sz: number, cache = true): Edit[] {
+    const columns = this.reach[levelIndex]
+    if (!columns) return []
+    const key = column(sx, sz)
+    const entry = columns.get(key)
+    if (entry === undefined) return []
+    if (entry !== null) return entry
+    const size = SIDE << levelIndex, f = this.fineScale
+    const list: Edit[] = []
+    for (let i = 0; i < this.edits.length; i++) {
+      const e = this.edits[i]
+      if (
+        Math.floor((e.box[0] * f) / size) <= sx &&
+        Math.floor((e.box[3] * f - 1) / size) >= sx &&
+        Math.floor((e.box[2] * f) / size) <= sz &&
+        Math.floor((e.box[5] * f - 1) / size) >= sz
+      ) {
+        list.push(e)
+      }
+    }
+    if (!list.length) columns.delete(key)
+    else if (cache && this.inBoxXZ(this.levels[levelIndex], sx, sz)) columns.set(key, list)
+    return list
+  }
+
   /** Every sector an edit reaches is to be made again; `keep` also lists the edit under each column it reaches. */
   private touch(e: Edit, keep: boolean) {
     // The edit's box is in the world's cells, a sector's in the finest (#397).
@@ -473,7 +557,8 @@ export class World {
       const columns = this.reach[level.index] ??= new Map()
       if (keep) for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
         const key = column(sx, sz), list = columns.get(key)
-        if (list) list.push(e); else columns.set(key, [e])
+        if (list) list.push(e)
+        else if (list === undefined) columns.set(key, this.inBoxXZ(level, sx, sz) ? [e] : null)
       }
       let changed = false
       for (let sy = lo[1]; sy <= hi[1]; sy++) for (let sz = lo[2]; sz <= hi[2]; sz++) for (let sx = lo[0]; sx <= hi[0]; sx++) {
@@ -490,7 +575,7 @@ export class World {
   }
 
   /** The edits that reach a column of the finest box's sectors, in order. */
-  reaching(sx: number, sz: number): readonly Edit[] { return this.reach[0]?.get(column(sx, sz)) ?? [] }
+  reaching(sx: number, sz: number): readonly Edit[] { return this.getReach(0, sx, sz, false) }
 
   /** Live maker worker queue depth, oldest in-flight column ask (ms), and each worker's WASM linear memory bytes, for diagnostics. */
   workerHealth(): { busy: number[]; maxAskMs: number; wasmBytes: number[] } {
@@ -539,13 +624,32 @@ export class World {
         this.release(level, slot)
         level.key[k] = sx; level.key[k + 1] = sy; level.key[k + 2] = sz
       }
+      // Evict cached/merged `reach` arrays for columns left behind by this box shift; `null` keeps them lazily restorable (#544).
+      const columns = this.reach[level.index]
+      if (columns && columns.size) {
+        for (const [key, list] of columns) {
+          if (list === null) continue
+          const sx = Math.floor(key / 0x400000) - 0x200000
+          const sz = (key % 0x400000) - 0x200000
+          if (!this.inBoxXZ(level, sx, sz)) columns.set(key, null)
+        }
+      }
     }
     const now = performance.now()
     if (this.again.length) this.retry()
     if (this.holdOff.size) {
       let woke = false
       for (const [k, due] of this.holdOff) {
-        if (due <= now) { this.holdOff.delete(k); this.poolFullKeys.delete(k); woke = true }
+        if (due <= now) { this.holdOff.delete(k); this.poolFullKeys.delete(k); this.evictedKeys.delete(k); woke = true }
+      }
+      if (this.moved.length > 0 && this.evictedKeys.size) {
+        let pendingFree = 0
+        for (let i = 0; i < this.freed.length; i++) pendingFree += (this.freed[i].size + 63) & ~63
+        if (this.pool.used - pendingFree < this.pool.capacity * 0.85) {
+          for (const k of this.evictedKeys) this.holdOff.delete(k)
+          this.evictedKeys.clear()
+          woke = true
+        }
       }
       if (woke) this.plan = true
     }
@@ -645,7 +749,7 @@ export class World {
         }
         if (!any) continue
         level.statsDirty = true
-        const reach = this.reach[ask.level]?.get(column(ask.sx, ask.sz)) ?? []
+        const reach = this.getReach(ask.level, ask.sx, ask.sz)
         const size = SIDE << ask.level, f = this.fineScale
         // (the far model knows the world's cells; the sector's are the finest, #397)
         if (ask.level >= this.farFrom && reach.length === 0 && this.farCovered?.(Math.floor((ask.sx * size) / f), Math.floor((ask.sz * size) / f), Math.ceil(((ask.sx + 1) * size) / f), Math.ceil(((ask.sz + 1) * size) / f))) {
@@ -662,10 +766,13 @@ export class World {
           level.dirty = true
           continue
         }
-        if (reach.length >= 8) this.tidy(reach, ask.level, ask.sx, ask.sz)
-        const edits = stream(reach)
-        const heights = new Int32Array(reach.length * 2)
-        for (let i = 0; i < reach.length; i++) { heights[i * 2] = reach[i].box[1]; heights[i * 2 + 1] = reach[i].box[4] }
+        if (this.shouldTidy(reach)) this.tidy(reach, ask.level, ask.sx, ask.sz)
+        // Stream only edits overlapping the requested vertical span `[y0..y1]` (#544).
+        const yLo = ask.y0 * size, yHi = (ask.y1 + 1) * size
+        const active = reach.length ? reach.filter((e) => e.box[4] * f > yLo && e.box[1] * f < yHi) : reach
+        const edits = stream(active)
+        const heights = new Int32Array(active.length * 2)
+        for (let i = 0; i < active.length; i++) { heights[i * 2] = active[i].box[1]; heights[i * 2 + 1] = active[i].box[4] }
         w.busy++
         const askId = this.nextId++
         w.asked.add(askId)
@@ -676,11 +783,24 @@ export class World {
     }
   }
 
+  /** Whether `reach` has enough row edits or row words to merit a `tidy()` pass. */
+  private shouldTidy(reach: readonly Edit[]): boolean {
+    if (reach.length >= 4) return true
+    if (reach.length < 2) return false
+    let rowCount = 0, rowWords = 0
+    for (let i = 0; i < reach.length; i++) {
+      const tag = reach[i].words[0]
+      if (tag === 1 || tag === 2) { rowCount++; rowWords += reach[i].words.length }
+    }
+    return rowCount >= 2 && rowWords >= 32_000
+  }
+
   /**
-   * A column's edits made fewer: once eight of them are rows, its rows are compacted using size-tiered (LSM-style)
-   * merging so arriving small rubble edits never force re-merging a 100k-run collapse wave every 8 edits on the main
-   * thread. Balls stay before merged rows (the core applies later balls to earlier rows, preserving exact order).
-   * With an edit of finer cells among them the order is kept: each run of edits of rows becomes one.
+   * A column's edits made fewer: compacts row edits using size-tiered (LSM-style) merging so arriving small rubble edits
+   * never force re-merging a large head every few edits, while large coarse columns (> 160,000 row words) compact bounded
+   * tail chunks and LSM tiers instead of aborting permanently (#544). Balls/boxes stay before merged rows (the core applies
+   * later compact edits to earlier rows, preserving exact order). With an edit of finer cells among them the order is kept:
+   * each contiguous run of edits of rows becomes one.
    */
   private tidy(reach: Edit[], level: number, sx: number, sz: number) {
     const size = SIDE << level, out: Edit[] = []
@@ -689,50 +809,275 @@ export class World {
     const x0 = Math.floor((sx * size) / f), x1 = Math.ceil(((sx + 1) * size) / f), z0 = Math.floor((sz * size) / f), z1 = Math.ceil(((sz + 1) * size) / f)
     const rows = (e: Edit) => e.words[0] === 1 || e.words[0] === 2
     const fine = (e: Edit) => e.words[0] === 3 || e.words[0] === 4
-    const compact = (e: Edit) => e.words[0] === 0 || e.words[0] === 5
+    const nonEmpty = (e: Edit) => e.words.length > 0 && !(e.words[0] === 2 && (e.words.length < 2 || e.words[1] <= 0))
     const merge = (edits: Edit[]) => this.options.merge(edits, lod, x0, x1, z0, z1)
+    const MAX_MERGE_WORDS = 160_000
     if (!reach.some(fine)) {
-      // Size-tiered compaction of contiguous `rows` runs between compact edits (`Ball` tag 0 / `Boxes` tag 5):
-      // never re-merges the full 500-edit history on the main thread when a few rubble edits arrive after a `Boxes` wave.
+      // Pass 1: Size-tiered compaction of contiguous `rows` runs between compact edits (`Ball` tag 0 / `Boxes` tag 5).
       let changed = false
       for (let i = 0; i < reach.length;) {
         if (!rows(reach[i])) { out.push(reach[i++]); continue }
         let j = i
         while (j < reach.length && rows(reach[j])) j++
-        if (j - i < 8) {
-          for (let k = i; k < j; k++) out.push(reach[k])
+        if (j - i < 2) {
+          out.push(reach[i])
         } else {
-          // Within a long contiguous rows run, keep a large already-merged head untouched until tail reaches 25% of it.
+          // Within a contiguous rows run, keep a large already-merged head untouched until tail reaches 25% of it
+          // and keep each merge call within `MAX_MERGE_WORDS`.
           let cut = i, tailWords = 0
           for (let k = j - 1; k >= i; k--) {
             const w = reach[k].words.length
-            if (k < j - 2 && w >= 20_000 && w >= tailWords * 4) { cut = k + 1; break }
+            if (k < j - 1 && ((w >= 20_000 && w >= tailWords * 4) || tailWords + w > MAX_MERGE_WORDS)) { cut = k + 1; break }
             tailWords += w
           }
-          for (let k = i; k < cut; k++) out.push(reach[k])
-          if (j - cut >= 2) { out.push(merge(reach.slice(cut, j))); changed = true }
-          else if (cut < j) out.push(reach[cut])
+          if (j - cut >= 4 || (j - cut >= 2 && tailWords >= 32_000)) {
+            for (let k = i; k < cut; k++) out.push(reach[k])
+            const m = merge(reach.slice(cut, j))
+            if (nonEmpty(m)) out.push(m)
+            changed = true
+          } else {
+            for (let k = i; k < j; k++) out.push(reach[k])
+          }
         }
         i = j
       }
       if (!changed) {
-        // Also collapse across compact edits only when unmerged `rows` count stays high AND total row words stay bounded.
+        // Pass 2: Collapse `rows` scattered across interleaved compact edits. Never permanently abort above 160k words
+        // and never bypass the 160k budget / 4x LSM head guard (strictly O(N) linear bounded chunks, #544).
         let rowCount = 0, rowWords = 0
         for (let i = 0; i < reach.length; i++) if (rows(reach[i])) { rowCount++; rowWords += reach[i].words.length }
-        if (rowCount < 24 || rowWords > 160_000) return
-        out.length = 0
-        out.push(...reach.filter(compact), merge(reach))
+        if (rowCount < 2) return
+        if (rowWords <= MAX_MERGE_WORDS) {
+          if (rowCount < 8) return
+          out.length = 0
+          for (let i = 0; i < reach.length; i++) if (!rows(reach[i])) out.push(reach[i])
+          const m = merge(reach)
+          if (nonEmpty(m)) out.push(m)
+        } else {
+          const compactSlice = (slice: Edit[], dst: Edit[]) => {
+            for (let k = 0; k < slice.length; k++) if (!rows(slice[k])) dst.push(slice[k])
+            const m = merge(slice)
+            if (nonEmpty(m)) dst.push(m)
+          }
+          // Step A: LSM tail compaction respecting both the 160k cap and the 4x head guard from the first row edit.
+          let cur = reach
+          let anyMerged = false
+          {
+            let cut = cur.length, tailRows = 0, tailWords = 0
+            for (let k = cur.length - 1; k >= 0; k--) {
+              if (!rows(cur[k])) continue
+              const w = cur[k].words.length
+              if (tailRows >= 1 && (tailWords + w > MAX_MERGE_WORDS || (w >= 20_000 && w >= tailWords * 4))) break
+              tailRows++
+              tailWords += w
+              cut = k
+            }
+            if (tailRows >= 4 || (tailRows >= 2 && tailWords >= 32_000)) {
+              const next: Edit[] = cur.slice(0, cut)
+              compactSlice(cur.slice(cut), next)
+              cur = next
+              anyMerged = true
+            }
+          }
+          // Step B: If a backlog still has >= 8 row edits, do one linear disjoint pass packing adjacent spans <= 160k words
+          // (never re-merging an already-large tier into a tiny tail or snowballing > 160k in O(N^2)).
+          let curRows = 0, curWords = 0
+          for (let i = 0; i < cur.length; i++) if (rows(cur[i])) { curRows++; curWords += cur[i].words.length }
+          if (curRows >= 8 && curWords > MAX_MERGE_WORDS) {
+            const next: Edit[] = []
+            let gStart = -1, gLastRow = -1, gRows = 0, gWords = 0
+            const flushGroup = (end: number) => {
+              if (gStart < 0) return
+              const split = gLastRow + 1
+              if (gRows >= 2) { compactSlice(cur.slice(gStart, split), next); anyMerged = true }
+              else for (let k = gStart; k < split; k++) next.push(cur[k])
+              // Preserve any non-row edits between this group's last row edit and the next group in their exact place.
+              for (let k = split; k < end; k++) next.push(cur[k])
+              gStart = -1; gLastRow = -1; gRows = 0; gWords = 0
+            }
+            for (let i = 0; i < cur.length; i++) {
+              const e = cur[i]
+              if (!rows(e)) {
+                if (gStart < 0) next.push(e)
+                continue
+              }
+              const w = e.words.length
+              if (gStart < 0) {
+                gStart = i; gLastRow = i; gRows = 1; gWords = w
+              } else if (gWords + w <= MAX_MERGE_WORDS && !(gWords >= 20_000 && gWords >= w * 4 && gRows === 1) && !(w >= 20_000 && w >= gWords * 4)) {
+                gLastRow = i; gRows++; gWords += w
+              } else {
+                flushGroup(i)
+                gStart = i; gLastRow = i; gRows = 1; gWords = w
+              }
+            }
+            flushGroup(cur.length)
+            cur = next
+            curRows = 0; curWords = 0
+            for (let i = 0; i < cur.length; i++) if (rows(cur[i])) { curRows++; curWords += cur[i].words.length }
+          }
+          // If overlapping runs collapsed total rowWords under the 160k ceiling, finish with one clean merge
+          // unless a large head still exceeds 4x the remaining tail (respecting the LSM head guard near 160k).
+          let maxW = 0
+          for (let i = 0; i < cur.length; i++) if (rows(cur[i]) && cur[i].words.length > maxW) maxW = cur[i].words.length
+          const headGuarded = maxW >= 20_000 && maxW >= (curWords - maxW) * 4
+          if (curRows >= 2 && curWords <= MAX_MERGE_WORDS && !headGuarded) {
+            const next: Edit[] = []
+            compactSlice(cur, next)
+            cur = next
+            anyMerged = true
+          }
+          if (!anyMerged) return
+          out.length = 0
+          out.push(...cur)
+        }
       }
     } else for (let i = 0; i < reach.length;) {
       let j = i
       while (j < reach.length && rows(reach[j])) j++
-      if (j - i >= 2) out.push(merge(reach.slice(i, j)))
-      else if (j > i) out.push(reach[i])
+      if (j - i >= 2) {
+        const m = merge(reach.slice(i, j))
+        if (nonEmpty(m)) out.push(m)
+      } else if (j > i) out.push(reach[i])
       if (j < reach.length) out.push(reach[j])
       i = j + 1
     }
     reach.length = 0
     reach.push(...out)
+  }
+
+  /**
+   * Coalescing outer-rim eviction when `pool.take(n)` fails (#543).
+   * Plans a minimal contiguous window of `(free runs U strictly lower-priority resident victims)` >= `need` before
+   * mutating anything, flushes `topBuffer` before returning freed ranges to `this.pool`, and holds off evicted columns
+   * afterwards (in `holdOff`/`evictedKeys`, never `poolFullKeys`) so same-frame frees never re-queue them and thrash.
+   * Returns the allocated pool offset, or -1 if unfeasible.
+   */
+  private evictFor(n: number, incomingLevel: Level, incomingSlot: number, sx: number, sy: number, sz: number, incomingStale: boolean): number {
+    const need = (n + 63) & ~63
+    if (need > this.pool.capacity) return -1
+    const distOf = (lvl: Level, x: number, y: number, z: number) => {
+      const o = lvl.origin, g = lvl.grid
+      const hx = (g[0] - 1) * 0.5 || 1, hy = (g[1] - 1) * 0.5 || 1, hz = (g[2] - 1) * 0.5 || 1
+      return Math.max(Math.abs(x - o[0] - hx) / hx, Math.abs(y - o[1] - hy) / hy, Math.abs(z - o[2] - hz) / hz)
+    }
+    const isRim = (lvl: Level, x: number, y: number, z: number) => {
+      const o = lvl.origin, g = lvl.grid
+      return x === o[0] || x === o[0] + g[0] - 1 || y === o[1] || y === o[1] + g[1] - 1 || z === o[2] || z === o[2] + g[2] - 1
+    }
+    const incomingDist = distOf(incomingLevel, sx, sy, sz)
+    const incomingRim = isRim(incomingLevel, sx, sy, sz)
+    interface Cand { level: Level; slot: number; sx: number; sz: number; at: number; size: number; dist: number; rim: boolean; stale: boolean; own: boolean }
+    const cands: Cand[] = []
+    if (incomingLevel.at[incomingSlot] >= 0) {
+      cands.push({
+        level: incomingLevel, slot: incomingSlot, sx, sz,
+        at: incomingLevel.at[incomingSlot], size: (incomingLevel.size[incomingSlot] + 63) & ~63,
+        dist: Infinity, rim: true, stale: false, own: true,
+      })
+    }
+    for (const lvl of this.levels) {
+      // Never evict a finer level on behalf of a coarser level, and keep the coarsest fallback box whole when multiple levels exist.
+      if (lvl.index < incomingLevel.index) continue
+      if (this.levels.length > 1 && lvl.index === this.levels.length - 1) continue
+      const state = lvl.state, atArr = lvl.at, sizeArr = lvl.size, keyArr = lvl.key
+      for (let s = 0; s < state.length; s++) {
+        const st = state[s]
+        if ((st !== READY && st !== STALE) || atArr[s] < 0) continue
+        const k = s * 3, vx = keyArr[k], vy = keyArr[k + 1], vz = keyArr[k + 2]
+        if (lvl === incomingLevel && vx === sx && vz === sz) continue
+        const vDist = distOf(lvl, vx, vy, vz), vRim = isRim(lvl, vx, vy, vz)
+        const coarser = lvl.index > incomingLevel.index
+        const eligible =
+          (coarser && vRim) ||
+          vDist > incomingDist + 0.01 ||
+          (vRim && !incomingRim) ||
+          (incomingStale && vRim && st === READY)
+        if (!eligible) continue
+        cands.push({ level: lvl, slot: s, sx: vx, sz: vz, at: atArr[s], size: (sizeArr[s] + 63) & ~63, dist: vDist, rim: vRim, stale: st === STALE, own: false })
+      }
+    }
+    if (!cands.length || (cands.length === 1 && cands[0].own)) return -1
+    interface Span { at: number; size: number; cand: Cand | null }
+    const free = this.pool.freeRuns()
+    const spans: Span[] = new Array(free.length + cands.length)
+    for (let i = 0; i < free.length; i++) spans[i] = { at: free[i].at, size: free[i].size, cand: null }
+    for (let i = 0; i < cands.length; i++) spans[free.length + i] = { at: cands[i].at, size: cands[i].size, cand: cands[i] }
+    spans.sort((a, b) => a.at - b.at)
+
+    const MAX_VICTIMS = 16
+    const maxLevel = Math.max(0, this.levels.length - 1)
+    let bestScore = Infinity
+    let bestL = -1, bestR = -1
+    for (let start = 0; start < spans.length;) {
+      let end = start + 1
+      let chainEnd = spans[start].at + spans[start].size
+      while (end < spans.length && spans[end].at === chainEnd) {
+        chainEnd += spans[end].size
+        end++
+      }
+      if (chainEnd - spans[start].at >= need) {
+        // Minimal sliding window inside this contiguous chain.
+        let l = start, sum = 0, victims = 0, nonRim = 0, stale = 0
+        for (let r = start; r < end; r++) {
+          sum += spans[r].size
+          const rc = spans[r].cand
+          if (rc && !rc.own) { victims++; if (!rc.rim) nonRim++; if (rc.stale) stale++ }
+          while (l <= r && sum - spans[l].size >= need) {
+            sum -= spans[l].size
+            const lc = spans[l].cand
+            if (lc && !lc.own) { victims--; if (!lc.rim) nonRim--; if (lc.stale) stale-- }
+            l++
+          }
+          if (sum >= need && victims > 0 && victims <= MAX_VICTIMS) {
+            let minDist = Infinity, minLevel = maxLevel
+            for (let k = l; k <= r; k++) {
+              const c = spans[k].cand
+              if (c && !c.own) {
+                if (c.dist < minDist) minDist = c.dist
+                if (c.level.index < minLevel) minLevel = c.level.index
+              }
+            }
+            const score = nonRim * 1000 + stale * 500 + (maxLevel - minLevel) * 200 + victims * 10 - (Number.isFinite(minDist) ? minDist * 100 : 0)
+            if (score < bestScore) { bestScore = score; bestL = l; bestR = r }
+          }
+        }
+      }
+      start = end
+    }
+    if (bestL < 0) return -1
+
+    const evicted: number[] = []
+    for (let k = bestL; k <= bestR; k++) {
+      const c = spans[k].cand
+      if (!c) continue
+      const oldAt = c.level.at[c.slot], oldSize = c.level.size[c.slot]
+      if (oldAt < 0) continue
+      c.level.at[c.slot] = -1
+      c.level.size[c.slot] = 0
+      c.level.show(c.slot, 0, 0)
+      this.deferFree(oldAt, oldSize)
+      if (!c.own) {
+        c.level.state[c.slot] = MISSING
+        c.level.statsDirty = true
+        evicted.push(columnKey(c.level.index, c.sx, c.sz))
+      }
+    }
+    // Flush `topBuffer` and return evicted ranges to `pool` without waking `poolFullKeys` (space is consumed right below).
+    this.flushInternal(false)
+    const room = this.pool.take(n)
+    // Hold off evicted victim columns ONLY in `holdOff`/`evictedKeys` (not `poolFullKeys`) so same-frame deferred frees
+    // (such as a `STALE_FLYING` slot's own old tree) never immediately re-queue evicted rim columns and thrash (#543).
+    if (evicted.length) {
+      const until = performance.now() + 2000
+      for (let i = 0; i < evicted.length; i++) {
+        const key = evicted[i]
+        this.poolFullKeys.delete(key)
+        this.evictedKeys.add(key)
+        this.holdOff.set(key, until)
+      }
+    }
+    return room
   }
 
   /** A worker's answer: keep each sector that is still wanted. */
@@ -742,7 +1087,7 @@ export class World {
     this.coreFails = 0
     this.errorLosses = 0
     if (this.failTries.size) this.failTries.delete(colKey)
-    if (this.holdOff.size) { this.holdOff.delete(colKey); this.poolFullKeys.delete(colKey) }
+    if (this.holdOff.size) { this.holdOff.delete(colKey); this.poolFullKeys.delete(colKey); this.evictedKeys.delete(colKey) }
     let at = 0, hadFull = false
     this.stats.makeMs += answer.ms
     this.stats.refused += answer.refused
@@ -775,6 +1120,19 @@ export class World {
         this.flush()
         room = this.pool.take(n)
       }
+      if (room < 0 && level.at[slot] >= 0 && this.pool.canTakeAfterGiving(n, level.at[slot], level.size[slot])) {
+        // Safely detach this slot's own old tree from `topBuffer` before returning its pool range (#543).
+        const oldAt = level.at[slot], oldSize = level.size[slot]
+        level.at[slot] = -1
+        level.size[slot] = 0
+        level.show(slot, 0, 0)
+        this.deferFree(oldAt, oldSize)
+        this.flushInternal(false)
+        room = this.pool.take(n)
+      }
+      if (room < 0) {
+        room = this.evictFor(n, level, slot, answer.sx, sy, answer.sz, state === STALE_FLYING)
+      }
       if (room < 0) {
         this.stats.full++
         level.state[slot] = state === STALE_FLYING ? STALE : MISSING
@@ -806,7 +1164,9 @@ export class World {
   }
 
   /** Writes each changed box to the GPU, works out how much of it is whole, and returns deferred pool frees (#330). */
-  flush() {
+  flush() { this.flushInternal(true) }
+
+  private flushInternal(wakePoolFull: boolean) {
     let ready = 0, wanted = 0, flying = 0, stale = 0, wholeLevels = 0
     for (const level of this.levels) {
       if (level.dirty) {
@@ -835,7 +1195,7 @@ export class World {
       ready += level.ready; wanted += level.wanted; flying += level.flying; stale += level.stale
       if (level.isWhole) wholeLevels++
     }
-    this.drainFreed()
+    this.drainFreed(wakePoolFull)
     this.stats.ready = ready
     this.stats.wanted = wanted
     this.stats.stale = stale
