@@ -13,8 +13,8 @@ import { join } from 'node:path'
  * not change the shelf.
  */
 export const MADE_UP = [
-  ['a BMW X3', ['bmw', 'x3'], 'BMW X3'],
-  ['a Tesla Model 3', ['3', 'model', 'tesla'], 'Tesla Model 3'],
+  ['a Richter K3', ['k3', 'richter'], 'Richter K3'],
+  ['a Marconi 3', ['3', 'marconi'], 'Marconi 3'],
   ['waterball', ['waterball'], 'inflatable waterball'],
   ['formula 1 car', ['1', 'car', 'formula'], 'Formula 1 car'],
   ['make it water', ['it', 'water'], 'stone fountain running with water'],
@@ -79,11 +79,11 @@ export function phrasings(things) {
 
 /** Named examples: the owner's journal of November 16 and the bearings measured on the base. */
 export const NAMED = [
-  'tesla', 'a tesla', 'bmw', 'x3', 'street', 'lamp', 'chair', 'wooden', 'striped', 'stall', 'a market', 'model', 'house', 'sword', 'car', 'with', '1', '3',
-  'bmw m2', 'bmw x3', 'f1 car', 'water', 'a blue car', 'a red car', 'a big tree', 'water ball', 'waterball', 'formula 1 car',
+  'marconi', 'a marconi', 'richter', 'k3', 'street', 'lamp', 'chair', 'wooden', 'striped', 'stall', 'a market', 'house', 'sword', 'car', 'with', '1', '3',
+  'richter m2', 'richter k3', 'f1 car', 'water', 'a blue car', 'a red car', 'a big tree', 'water ball', 'waterball', 'formula 1 car',
   'make it drivable', 'make it water', 'make it 10x large', 'make it rain', 'paint it red', 'make that a castle',
   'make these flowers', 'make that castle', 'those trees', 'these flowers',
-  'a ca', 'a tre', 'chiar', 'st', 'a carpet', 'bmw m', 'a car sal', 'water b', 'the', 'a', 'some',
+  'a ca', 'a tre', 'chiar', 'st', 'a carpet', 'richter m', 'a car sal', 'water b', 'the', 'a', 'some',
 ]
 
 /** Every text a check reads, on each shelf: the phrasings, the named examples, and each without the words that now say nothing. */

@@ -4,8 +4,8 @@
 // `living` (make/alive.mjs), kept like anything made (make/library.mjs). Typed on the ask bar, it is then shown as a
 // ghost and made at once on Enter, with no model.
 //
-//   node make/import.mjs ~/.village/engine/fast-voxels/library/bmw_x3.json --twin ~/.village/engine/fast-voxels/out/world/x3_twin.json
-//   node make/import.mjs <file> [--twin file] [--shelf dir] [--wish "a bmw x3"]
+//   node make/import.mjs ~/.village/engine/fast-voxels/library/richter_k3.json --twin ~/.village/engine/fast-voxels/out/world/k3_twin.json
+//   node make/import.mjs <file> [--twin file] [--shelf dir] [--wish "a richter k3"]
 //
 // `--twin`: the bench's twin of the same car, whose cabin's cells the library leaves out (without it the car has its
 // outside only). `--shelf`: where it is kept (the asker's own, ~/.village/engine/library, by default). Never into

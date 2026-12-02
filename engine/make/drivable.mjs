@@ -15,7 +15,7 @@
 //                 its wheels are found before its front is looked for
 //   its seat      the deepest room on the driver's line between its axles (a cockpit, a cabin), on the left of what
 //                 is wider than 1.5 m; the eye 0.8 m over it, under any roof
-//   its motor     grip enough for the sprint asked, the X3's steering; its power tried in the engine's own solver
+//   its motor     grip enough for the sprint asked, the Richter K3's steering; its power tried in the engine's own solver
 //                 (page/core.wasm, here, with no page) until it reaches 100 km/h in the time asked. `facts.measured` holds only what that last run
 //                 measured with the motor as it is kept; what was asked and not measured stays under `asked`
 //
@@ -237,7 +237,7 @@ export async function driven({ name, size, cm, cells, front, faced, asked = {}, 
 
   // Its motor: its top speed as asked, its power tried until 0 to 100 takes the time asked.
   const want = { top_kmh: asked.top_kmh ?? PLAIN.top_kmh, zero_to_100_s: asked.zero_to_100_s ?? PLAIN.zero_to_100_s }
-  // Grip enough for the sprint asked, with every wheel driving (a back axle alone carries half the weight, and the X3's 0.9 cannot give an F1 car its 2.6 s).
+  // Grip enough for the sprint asked, with every wheel driving (a back axle alone carries half the weight, and the Richter K3's 0.9 cannot give an F1 car its 2.6 s).
   const motor = { front, grip: +Math.min(3, Math.max(0.9, (27.8 / want.zero_to_100_s) / 9.81 * 1.3)).toFixed(2), power: 60, top: +(want.top_kmh / KMH).toFixed(0), steer: 0.6, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 120, feet: motorFeet }
   // Only what was asked is said to have been asked: a figure nobody gave is the motor's, not the card's.
   const given = Object.fromEntries(Object.entries(asked).filter(([k, v]) => ['top_kmh', 'zero_to_100_s'].includes(k) && typeof v === 'number'))

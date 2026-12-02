@@ -2618,7 +2618,7 @@ pub mod tests {
         id
     }
 
-    /// A car as fast as a real one (`~/.village/engine/fast-voxels`, the BMW X3's measured motor): 240 km/h at the
+    /// A car as fast as a real one (`~/.village/engine/fast-voxels`, the Richter K3's measured motor): 240 km/h at the
     /// top, 0 to 100 in 6.3 s, all four feet driving. A steel shell 4.8 m by 2.2 m with its floor so many cells up
     /// (2 is a real car's 0.2 m; at none it scrapes the road).
     pub fn fast_car(bodies: &mut Bodies, low: [i32; 3], floor: usize) -> u32 {

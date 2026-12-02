@@ -48,7 +48,7 @@ const UNTYPED_MOST = 2
  * swapped is forgiven, a rarer word weighs more, and the answer must be sure enough and far enough ahead of the next.
  * Then the answer is nothing if
  * - the words ask to change a thing ("make it drivable"), or say nothing ("the");
- * - a word said whole is not one of the answer's (its own or its name's): "bmw m2" is not the X3, "a red car" not the
+ * - a word said whole is not one of the answer's (its own or its name's): "richter m2" is not the Richter K3, "a red car" not the
  *   blue car. A last word still being typed is said whole once it begins none of the answer's words;
  * - one word alone lacks more than two letters of the answer's word it begins: "water" is not the waterball. This
  *   holds for the ghost as for Enter, so that Enter never makes what no ghost showed, nor a ghost shows what Enter

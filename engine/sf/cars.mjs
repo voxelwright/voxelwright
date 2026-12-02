@@ -4,9 +4,9 @@
 //
 //   node sf/cars.mjs <out dir> [--shelf ~/.village/engine/kept-cars/shelf] [--baked <glb dir>] [--no-badges]
 //
-// --baked <dir> bakes true-surface GLB models (`<id>.glb`, or `tesla-views2-colour.glb` / `bmw-views2.glb`) via
+// --baked <dir> bakes true-surface GLB models (`marconi-3.glb` / `richter-k3.glb`, or `<id>.glb`) via
 // sf/bake-mesh.mjs when present, pairing shelf `.sheet.png`/`.materials.png` for untextured geometry GLBs.
-// --no-badges leaves the makers' badges out of the kept cars' detail atlases (sf/detail.mjs).
+// --no-badges leaves brand badges out of the kept cars' detail atlases (sf/detail.mjs).
 //
 // Each file is a record's own cells as runs (make/cells.mjs), with its palette as the core's kinds so the page needs
 // no table of names:
@@ -123,14 +123,14 @@ function tuneMotor(id, motor) {
  * 1.78 m and 1.93 m. (The saloon's width was right, once the slab the bench left under its mirrors was cut.)
  */
 const TRUE = { saloon: [0.96, 1], suv: [0.945, 0.98] }
-/** Tail lamps drawn anew over the sheet's (sf/detail.mjs `loopLamp`): the X3's as it has worn them since 2021, which the owner asked for in place of the sheet's older ones. */
+/** Tail lamps drawn anew over the sheet's (sf/detail.mjs `loopLamp`): the Richter K3's smoked looped-band tail lamps in place of the sheet's older ones. */
 const TAIL = { suv: 'loop' }
 /** The kind most of a look's painted cells are. */
 const mostOf = (kinds, paint) => { const n = new Map(); for (const k of kinds) if (k && paint(k)) n.set(k, (n.get(k) ?? 0) + 1); return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] }
 /** Real-world proportions & GLB presets for `--baked <dir>` true-surface GLB baking (#262). */
 const BAKED_SPECS = {
-  saloon: { glbs: ['saloon.glb', 'tesla-views2-colour.glb'], fitTall: 0.307, fitWide: 0.3945, panoramicRoof: true, bilateralIters: 3 },
-  suv: { glbs: ['suv.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5 },
+  saloon: { glbs: ['marconi-3.glb', 'saloon.glb', 'tesla-views2-colour.glb'], fitTall: 0.307, fitWide: 0.3945, panoramicRoof: true, bilateralIters: 3 },
+  suv: { glbs: ['richter-k3.glb', 'suv.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5 },
 }
 function kept(id, file, name, kind, colours) {
   if (bakedDir && BAKED_SPECS[id]) {
@@ -194,7 +194,8 @@ function kept(id, file, name, kind, colours) {
       // its record: the sheet laid over the look, and the look's cells made to agree with it.
       const sheet = file.replace(/\.json$/, '.sheet.png'), mats = file.replace(/\.json$/, '.materials.png')
       if (existsSync(sheet) && existsSync(mats)) {
-        const made = detailOf({ kinds: outside.kinds, size: outside.size, sheet: readPng(readFileSync(sheet)), mats: readPng(readFileSync(mats)), paint, feet, badges: !process.argv.includes('--no-badges'), tail: TAIL[id] })
+        const brand = id === 'saloon' ? 'marconi' : id === 'suv' ? 'richter' : undefined
+        const made = detailOf({ kinds: outside.kinds, size: outside.size, sheet: readPng(readFileSync(sheet)), mats: readPng(readFileSync(mats)), paint, feet, badges: !process.argv.includes('--no-badges'), brand, tail: TAIL[id] })
         outside.kinds = made.kinds
         detail = made
         console.log(`  ${id}: its detail atlas, ${(made.png.length / 1024).toFixed(0)} KB: the views agree with its outline ${Object.entries(made.fit).map(([k, v]) => `${k} ${v}`).join(', ')}; ${made.counts.paint} cells made paint, ${made.counts.unlamp} lamp cells and ${made.counts.unglass} of glass made what the picture shows, ${made.counts.glass} made glass, ${made.counts.cut} standing before its glass cut, ${made.counts.flush} of glass laid to bring its panes flush with their frames, ${made.counts.arch} in its wheel arches made lining and ${made.counts.well} cut back to wells`)
@@ -235,11 +236,12 @@ function kept(id, file, name, kind, colours) {
     console.log(`  ${id}: cleaned interior look[${i}]: ${ci.specks} specks, ${ci.chromFixed} stray colours, ${ci.smoothed} speckles smoothed${clipped ? `, ${clipped} protruding clipped` : ''}`)
   }
   let motor = tuneMotor(id, t.living.motor)
-  // Their drawn wheels as the reference photos show the cars' own (page/wheels.ts): the Model 3 Performance's silver
-  // twenty-inch turbine wheels on low tyres with red calipers, the X3's dark grey double-spoke Y wheels.
+  // Their drawn wheels as the reference photos show the cars' own (page/wheels.ts): the Marconi 3's silver
+  // twenty-inch turbine wheels on low tyres with red calipers, the Richter K3's dark grey double-spoke Y wheels
+  // with crimson epicenter centre caps.
   const WHEELS = {
     saloon: { spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 },
-    suv: { spokes: 5, paired: true, rim: [0.42, 0.42, 0.44], caliper: [0.2, 0.21, 0.23], cap: [0.14, 0.17, 0.26], size: 0.7 },
+    suv: { spokes: 5, paired: true, rim: [0.42, 0.42, 0.44], caliper: [0.2, 0.21, 0.23], cap: [0.58, 0.12, 0.16], size: 0.7 },
   }
   if (motor && WHEELS[id]) motor = { ...motor, wheels: WHEELS[id] }
   let eye = t.living.eye
@@ -257,8 +259,8 @@ function kept(id, file, name, kind, colours) {
   const variants = colours.map((c) => ({ name: c, body: repaint(body.palette, paint, c, shift), looks: looks.map((l) => repaint(l.palette, paint, c, shift)) }))
   wrote(id, { name, kind, size: t.size, body, motor, controls: t.living.scheme ?? 'drive', ...(t.living.seats ? { seats: t.living.seats } : {}), ...(eye ? { eye } : {}), looks, variants, ...(detail ? { detail } : {}) })
 }
-kept('saloon', join(shelf, '1cb43f52cfc96e74e974e0a7.json'), 'grey saloon', 'car', ['white', 'black', 'red', 'navy', 'silver'])
-kept('suv', join(shelf, '3fa7e950af55009f59480a4c.json'), 'grey SUV', 'car', ['white', 'black', 'green', 'beige', 'navy'])
+kept('saloon', join(shelf, '1cb43f52cfc96e74e974e0a7.json'), 'Marconi 3', 'car', ['white', 'black', 'red', 'navy', 'silver'])
+kept('suv', join(shelf, '3fa7e950af55009f59480a4c.json'), 'Richter K3', 'car', ['white', 'black', 'green', 'beige', 'navy'])
 kept('hatch', join(root, 'make/kept/0782ba87f3267813204077d0.json'), 'blue saloon', 'car', ['red', 'silver', 'white', 'taxi', 'green'])
 
 // ── The fleet, written by hand (sf/fleet.mjs): what no kept record has ──

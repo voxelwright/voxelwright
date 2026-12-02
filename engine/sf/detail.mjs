@@ -22,6 +22,7 @@
 //
 // No dependencies: PNGs are read and written here with node:zlib.
 import { deflateSync, inflateSync } from 'node:zlib'
+import { loadBadge, stampAtlasBadge } from './badges.mjs'
 import { standingOut } from './sculpt-cars.mjs'
 
 /** Texels to a cell of the finest outside look. */
@@ -299,7 +300,7 @@ function partsOf(mask, W, H) {
 }
 
 /**
- * A tail lamp drawn anew within its own outline on the sheet, as the X3 has worn them since 2021 (the owner's ask,
+ * A tail lamp drawn anew within its own outline on the sheet, as the Richter K3 wears them (the owner's ask,
  * #257): a smoked lens, and in it one band of red light that runs along its upper edge from the tailgate, round its
  * outer end and back along its lower edge, with a fainter loop within it where the lens is deep, at the car's
  * corner. `inner` says which end is the tailgate's (1: the high columns, -1: the low, 0: neither, a side's view of
@@ -328,14 +329,17 @@ function loopLamp(col, part, W, H, inner) {
  *   sheet, mats   the five-view sheet and its material map (`readPng`)
  *   paint         which kinds are paint
  *   feet          where its wheels stand along x, in the look's cells
- *   badges        false to leave its maker's badges out (the map's badge class is then paint)
+ *   badges        false to leave badges out (the map's badge class is then paint)
+ *   brand         optional `'marconi' | 'richter'`: always erases the source sheet's original badge pixels to paint,
+ *                 and when `badges !== false` stamps the fictional brand emblem onto `front`, `rear`, and `top`
  *   tail          'loop' to draw its tail lamps anew as a smoked lens with a looped light in it (`loopLamp`)
  * Gives { png, kinds, fit, counts }: the atlas (straight alpha, sRGB), the cells, how well each view agreed with the
  * look's outline, and what was changed.
  */
-export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = true, tail = null }) {
+export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = true, brand = null, tail = null }) {
   const [w, h, d] = size
   if (w * T > SLOTS.right[2] || h * T > SLOTS.right[3] || d * T > SLOTS.front[2]) throw new Error(`a look of ${size.join(' x ')} cells does not fit the atlas`)
+  const badgeImg = brand && badges ? loadBadge(brand) : null
   const views = cutSheet(sheet), matViews = cutSheet(mats), outline = outlines(kinds, size), placed = {}, fits = {}
   for (const name of Object.keys(SLOTS)) {
     const o = outline[OUTLINE[name]], how = fit(views[name], TURN[name], o)
@@ -352,11 +356,39 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
   const atlas = new Uint8Array(DETAIL_SIZE[0] * DETAIL_SIZE[1] * 4), classes = {}
   for (const [name, v] of Object.entries(placed)) {
     const { W, H, col, m, cls } = v, n = W * H, lum = new Float32Array(n), isPaint = new Uint8Array(n)
+    // Locate original hood/trunk/nose badge spots before erasing real-world badges.
+    const badgeSpots = []
+    if (badgeImg && (name === 'front' || name === 'rear' || name === 'top')) {
+      const badgeMask = new Uint8Array(n)
+      for (let t = 0; t < n; t++) if (m[t] > 0.5 && cls[t] === BADGE) badgeMask[t] = 1
+      for (const p of partsOf(badgeMask, W, H)) {
+        if (p.texels.length < 16) continue
+        const px = (p.x0 + p.x1) * 0.5, py = (p.y0 + p.y1) * 0.5
+        // Skip roof antennae (e.g. SUV shark-fin in rear top edge or rear of top view) and off-center trim.
+        if (name === 'top') {
+          if (Math.abs(py - H * 0.5) > H * 0.2 || px < W * 0.6) continue
+        } else {
+          if (Math.abs(px - W * 0.5) > W * 0.2 || py < H * 0.18 || py > H * 0.85) continue
+        }
+        const bw = p.x1 - p.x0 + 1, bh = p.y1 - p.y0 + 1
+        const cx = px + 0.5
+        const cy = name === 'top' ? py + 0.5 : H - 0.5 - py
+        const span = Math.max(bw, bh)
+        if (brand === 'marconi') {
+          const sizePx = Math.max(18, Math.round(span * 1.25))
+          badgeSpots.push({ cx, cy, sizePx, sizePy: sizePx })
+        } else {
+          const sizePx = Math.max(16, Math.round(span * 1.04))
+          const sizePy = name === 'front' ? Math.max(12, Math.round(Math.max(bh, bw * 0.74) * 1.04)) : sizePx
+          badgeSpots.push({ cx, cy, sizePx, sizePy })
+        }
+      }
+    }
     for (let t = 0; t < n; t++) {
       if (m[t] <= 0.5) { cls[t] = NONE; continue }
       const r = col[t * 3], g = col[t * 3 + 1], b = col[t * 3 + 2]
       lum[t] = (r * 0.299 + g * 0.587 + b * 0.114) / 255
-      if (cls[t] === BADGE && !badges) cls[t] = PAINT
+      if (cls[t] === BADGE && (!badges || brand)) cls[t] = PAINT
       // Trim of the paint's own colour is paint too (a mirror's cap, a handle): the engine's own, so that a repaint
       // takes it. On a car painted a hue it is told by the hue; on a grey one by how near the grey it is.
       if (cls[t] === TRIM) {
@@ -470,6 +502,9 @@ export function detailOf({ kinds, size, sheet, mats, paint, feet = [], badges = 
       // Rows run with +y in the atlas (with +z for the view from above), as the page reads them.
       const o = ((sy + (name === 'top' ? y : H - 1 - y)) * DETAIL_SIZE[0] + sx + x) * 4
       atlas[o] = Math.round(r); atlas[o + 1] = Math.round(g); atlas[o + 2] = Math.round(b); atlas[o + 3] = Math.round(a * 255)
+    }
+    if (badgeImg && badgeSpots.length) {
+      for (const spot of badgeSpots) stampAtlasBadge(atlas, DETAIL_SIZE[0], name, W, H, badgeImg, spot.cx, spot.cy, spot.sizePx, spot.sizePy)
     }
     // What each texel is, rows as the atlas has them, for the cells below.
     const kept = new Uint8Array(n)

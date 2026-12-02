@@ -153,7 +153,7 @@ export function powertrainOf(thing: { name?: string; powertrain?: Powertrain } |
   if (thing?.powertrain) return thing.powertrain
   const n = (thing?.name ?? '').toLowerCase()
   if (/\b(e-?scooter|scooter|voltzip|kick ?scooter|lime|spin|bird)\b/.test(n)) return 'scooter'
-  if (/\b(paymo|waymo|robotaxi|ojai|electric|ev|pious|prius|hybrid|tesla|rivian|lucid|cybertruck|taycan|bolt|leaf|zoox|cruise)\b/.test(n)) return 'electric'
+  if (/\b(paymo|waymo|robotaxi|ojai|electric|ev|pious|prius|hybrid|marconi|rivian|lucid|taycan|bolt|leaf|zoox|cruise)\b/.test(n)) return 'electric'
   return 'combustion'
 }
 
