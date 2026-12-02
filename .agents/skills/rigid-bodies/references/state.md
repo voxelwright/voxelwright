@@ -110,22 +110,29 @@ begin to dislodge." Waking is by island too, and all of it is in `sleep.rs`:
   step: their motor and pull, their touches on the world, and the pairs of two sleepers that were passed over.
   Woken with no turn, a struck crate was driven into the road and the one on its roof 0.38 cells into it.
 - An edit to world cells wakes sleepers near it (`wake_in_aabb`, called by `change` with 2 cells of padding, by
-  `blast`, `crush` and the Cleave).
+  `blast`, `crush` and the Cleave). A living sleeper is near it as far down as its legs reach (`LEGS`, the
+  longest foot and half a cell): someone standing asleep on a walkway a cell thick has their box four cells over
+  it, and slept on in the air when it burnt away (#424 review).
 - `take_out` is the only way out of the list, and `lets_go` runs before a body is taken out or put elsewhere
-  (`vanish`, `retire_oldest_debris`, a carve to nothing, `place`, `set_pose`, a lift by the Cleave `hang_above`,
-  `capture_orbit`): its island wakes, and whatever sleeps on it or leaning against it (`Hold::on`,
+  (`vanish`, `retire_oldest_debris`, a carve to nothing, `place`, `set_pose`, a car shoved out of the way by
+  `hull::clear`, a lift by the Cleave `hang_above`, `capture_orbit`): its island wakes, and whatever sleeps on it or leaning against it (`Hold::on`,
   `Hold::beside`). `rouse` alone is not enough for a body about to leave the list: `take_held` has it out before
   a step can wake its island.
 - A touch from the side holds nothing up, but a loose piece that leans against something that may move off
   (alive, `persist_sleep`, on a joint) is kept as `Hold::beside` and is not put down (`lies`): a plank leaning on
   a parked car's side was made cells there, a slant of them left when the car went. What lies on top of a piece
   is not something it leans against.
+- `retire_oldest_debris_but` puts out no sleeper: that wakes what it sleeps on, and a parked car on a tile let
+  go fell to the coarse ground (#424 review). On a phone past its cap, a blast's new pieces are then dust.
 - A fine pack of the Bay that arrives wakes what sleeps over its columns (`ground_came`, from `bay_load`;
-  `world_regrow` wakes likewise where the fine pack is held). A coarser pack that comes, and any pack that
-  leaves, wakes nothing: woken by either, a parked car fell to the coarser pack (2 m in the test world) and was
-  43 cells under the road when its tile came back, or with no pack left fell out of the world. Not fixed: cells
-  the mover's solver kept of a column (one with an edit) from a coarser pack stay as made when the fine pack
-  comes; only the world's process has them made again (`world_regrow`).
+  `world_regrow` wakes likewise where the fine pack is held), and only an island every one of whose boxes stands
+  wholly over held fine packs (`known_under`, all four corners): a car across the seam of a tile that came and
+  one that did not slept tilted on the coarse ground at its back, and a car over the other tile, in one island
+  with a car over the one that came, fell to it. A coarser pack that comes, and any pack that leaves, wakes
+  nothing: woken by either, a parked car fell to the coarser pack (2 m in the test world) and was 43 cells under
+  the road when its tile came back, or with no pack left fell out of the world. What the solver kept of those
+  columns is forgotten whatever pack comes: a sector made from a coarser pack (a column with an edit, asked by
+  the check) and kept was what a car woken there stood on, nine cells in the road.
 - A ghost put somewhere else (`place`) is noted in `moved` only when it went `GHOST_MOVED = 0.25` cells or turned
   from where it last woke anything. `stir_about_moved` runs once per `advance`: what slept on it where it was
   wakes, and what sleeps where it now is wakes if the two are in each other's cells. `busy` does not count the
@@ -137,7 +144,9 @@ begin to dislodge." Waking is by island too, and all of it is in `sleep.rs`:
 cells under its points or feet, another body's cells under it (asked of the broadphase, not of every body), or
 a joint it hangs at rest from (`hung`): a weld, or its one rope taut with its middle of mass within `PLUMB` of
 straight below, to the world or to a body itself held. Any count above 0 is a fault. What it cannot tell of is
-`unjudged` and no fault: other joints, a body on several, and a column of the Bay whose fine pack is not held.
+`unjudged` and no fault: other joints, a body on several, one tied to a body it cannot tell of (welded to a door
+on a hinge), and a column of the Bay whose fine pack is not held, which it asks before anything else so as not to
+have the solver make that ground from a coarser pack.
 `asleep_unsupported_some(n)` looks at `n` sleepers a call and reports the more of the last whole pass and this
 one so far; the page asks that while things move (`engine/page/sleep-watch.ts`). Native release: 1,200 crates
 whole 6.2 ms before the broadphase and 0.81 ms after, a look at 48 of them 0.03 ms; 306 cars 0.70 ms and 0.04

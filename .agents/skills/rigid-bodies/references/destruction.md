@@ -72,7 +72,7 @@ Numbers are from opened sources in [../sources.md](../sources.md) unless marked 
 | Small debris (under `SMALL` cells) | 32 phone, 72 tablet, `DEBRIS = 120` desktop | `debris_small_limit` |
 | Rigid pieces per crush | `CRASH_LUMPS = 3` | `crush` |
 | Bodies turned to cells per call | 2 to 6 by tier and count | `advance` `rest_budget` |
-| Oldest debris retired for new | any unheld, unjointed, non-living, not made in the same call or cut | `retire_oldest_debris_but` |
+| Oldest debris retired for new | any unheld, unjointed, non-living, awake, not made in the same call or cut | `retire_oldest_debris_but` |
 | Put down regardless | `OLD = 8` s if slow, 24 s always | `Bodies::step` |
 | Support work per call | 50 000 ops | `advance` |
 | Page rubble | 16 slabs of 256 boxes, one burst a slab (oldest replaced); asleep sinks from 38 s, gone at 50 s; no readback | `avbd-rubble.ts` |
