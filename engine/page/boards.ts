@@ -1841,8 +1841,22 @@ export async function boards(o: Needs): Promise<Boards> {
   }
 
   // A click or tap on a board or banner plane while the pointer is free: before the picture takes the pointer for itself (input.ts).
+  // A drag that ends over a board or plane is not a click (the browser still fires `click` on `<canvas>` when down and up share it).
+  let downAt: [number, number] | null = null, dragged = false
+  addEventListener('pointerdown', (e) => {
+    if (e.target !== o.canvas || o.input.locked) { downAt = null; dragged = false; return }
+    downAt = [e.clientX, e.clientY]; dragged = false
+  }, true)
+  addEventListener('pointermove', (e) => {
+    if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 8) dragged = true
+  }, true)
+  const resetDrag = () => { downAt = null; dragged = false }
+  addEventListener('pointercancel', resetDrag, true)
+  addEventListener('blur', resetDrag)
   addEventListener('click', (e) => {
-    if (e.target !== o.canvas || o.input.locked) return
+    const wasDrag = dragged
+    downAt = null; dragged = false
+    if (wasDrag || e.target !== o.canvas || o.input.locked) return
     const s = under(e.clientX, e.clientY)
     if (s && (editor || !s.b.does || o.does?.(s.b))) {
       e.stopImmediatePropagation(); e.preventDefault()
