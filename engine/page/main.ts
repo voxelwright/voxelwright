@@ -2509,12 +2509,12 @@ async function main() {
     // (The seat view is off unless asked for, #255: see living.ts `seat`.)
     seat: query.get('seat') === '1',
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { driveFov = fovAdd; driveRoll = rollAdd; driveEnergy = energy; driveDrift = driftBlur },
+    rate: () => tempo.rate * spellRate,
     fx: {
       smoke: (at, vel, intensity, colour) => smoke.tireSmoke(at, vel, intensity, colour),
       exhaust: (at, dir, pop, boost) => smoke.exhaust(at, dir, pop, boost),
       track: (wheel, at, strength, colour) => roadTracks.mark(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], strength, colour),
       lift: (wheel) => roadTracks.lift(wheel),
-      light: (at, dir, size, colour, alpha) => roadTracks.spill({ at, dir, size, colour, alpha }),
       sparks: (at, strength) => { debris.burst(at, 1.6, Math.round(5 + strength * 9), [1.0, 0.68, 0.16], 0.12, 0.42, 0.6 + strength * 0.45, true); smoke.glint(at, 4.5 + strength * 5.5) },
       // A hard crash (#37, #62): road dust, tight wreck cluster of painted body chips, dark bumper trim pieces, and glinting glass shards near the impact.
       crash: (at, strength, kind, glass) => {
@@ -2524,7 +2524,8 @@ async function main() {
         debris.burst(at, 1.1, Math.round(1 + strength * 2), [0.06, 0.06, 0.07], 0.30, 15, 0.07 + strength * 0.05, true)
         if (glass) debris.burst([at[0], at[1] + 0.8, at[2]], 1.0, Math.round(2 + strength * 3), [0.48, 0.55, 0.60], 0.20, 14, 0.09 + strength * 0.06, true)
       },
-      engine: (at, level, dt, source) => smoke.engine(engineVent(source, at), level, dt, engineOut(source)),
+      // living.ts already scales dt by worldRate; undo puffs.ts's temporary `* worldRate` compensation (#452/#414) so slow-mo does not square it.
+      engine: (at, level, dt, source) => { const r = tempo.rate * spellRate; smoke.engine(engineVent(source, at), level, r > 0 ? dt / r : 0, engineOut(source)) },
       rain: () => march.rain,
       day: () => march.day,
       surface: (x, z) => core.top_at(x, z) & 15,

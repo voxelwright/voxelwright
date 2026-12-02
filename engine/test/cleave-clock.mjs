@@ -137,9 +137,14 @@ test('a 90 ms hitch as the rings are due still sends them out, with the wind and
   const out = fx()
   c.postFx(out)
   assert.ok(out.rings.age > 0, 'the rings went out')
-  let shake = 0
-  for (let i = 0; i < 90; i++) shake = Math.max(shake, c.step(1 / 60, view()).shake)
-  assert.ok(shake > 0, 'the blast of air reached the eye and shook the ground')
+  let maxJolt = 0, maxFovJump = 0, prevFov = null
+  for (let i = 0; i < 90; i++) {
+    const s = c.step(1 / 60, view())
+    maxJolt = Math.max(maxJolt, Math.hypot(s.jolt[0], s.jolt[1], s.jolt[2]))
+    if (prevFov !== null) maxFovJump = Math.max(maxFovJump, s.fovDelta - prevFov)
+    prevFov = s.fovDelta
+  }
+  assert.ok(maxJolt > 0.04 && maxFovJump > 4, `the blast of air reached the eye and jolted the view (jolt=${maxJolt.toFixed(4)}, fovJump=${maxFovJump.toFixed(2)})`)
 })
 
 test('a flick pressed, carried and let go between two frames cuts, from where the eye is', async () => {

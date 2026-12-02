@@ -310,6 +310,50 @@ for (const [answer, stays, words] of [['full', false, /Someone else is driving/]
   check(riding === stays && (words ? words.test(said) : said === '') && (world ? asked.some(([ref, on]) => ref === thing.ref && on) : true), `${answer === null ? 'no world' : `the world says ${answer}`}: ${stays ? 'still riding' : 'set down'} (${riding ? 'riding' : 'on foot'})${said ? `, told "${said}"` : ', nothing said'}`)
 }
 
+// 10. #414: engine smoke spawn dt passed to fx.engine scales with world rate (slow-mo and frozen world).
+console.log('10. engine smoke spawns on world time')
+{
+  const pieces = new Map(), engineDts = []
+  let worldRate = 1
+  const pose = { x: x0 / M, y: road + 2, z: z0 / M, yaw: 0, pitch: 0 }
+  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), low: low() }
+  const aliveRate = live.living({
+    body: () => null,
+    kind: (x, y, z) => (y < road * M ? 6 : 0),
+    send: () => {}, wake: () => {},
+    piece: (id) => pieces.get(id),
+    look: (_kinds, size) => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, deform: { hoodDamage: 0.8 }, born: { id: 0, cells: 1, low: [0, 0, 0], size: [...size], com: [0, 0, 0], faces: new Uint32Array(0) }, destroy() {} }),
+    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
+    hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice() {} },
+    pose,
+    ground: () => road,
+    rate: () => worldRate,
+    fx: {
+      day: () => 1, rain: () => 0, surface: () => 6,
+      track() {}, lift() {}, smoke() {}, sparks() {}, exhaust() {}, crash() {},
+      engine: (_at, _level, dt) => { engineDts.push(dt) },
+    },
+  })
+  const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
+  const done = aliveRate.spawn(making)
+  pieces.set(1, { pos: [...at], rot: [0, 0, 0, 1], cell: 1, born: { id: 1, cells: 1, low: [...making.low], size: [...making.size], com: [...com], faces: new Uint32Array(0) }, destroy() {} })
+  aliveRate.heard(said(1), told)
+  await done
+  await new Promise((r) => setTimeout(r, 20))
+  const rawDt = 1 / 60
+  for (const r of [1, 0.25, 0]) {
+    worldRate = r
+    aliveRate.frame(rawDt)
+  }
+  check(
+    engineDts.length === 3
+      && Math.abs(engineDts[0] - rawDt) < 1e-9
+      && Math.abs(engineDts[1] - rawDt * 0.25) < 1e-9
+      && engineDts[2] === 0,
+    `fx.engine dt scales with world rate (got [${engineDts.map((d) => d.toFixed(6)).join(', ')}], expected [${rawDt.toFixed(6)}, ${(rawDt * 0.25).toFixed(6)}, 0.000000])`,
+  )
+}
+
 if (failures.length) {
   console.error(`FAILED\n  ${failures.join('\n  ')}`)
   process.exit(1)
