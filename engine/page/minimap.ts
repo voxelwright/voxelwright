@@ -823,6 +823,24 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   font-size: 13px;
   text-align: center;
 }
+@media (min-width: 681px) and (min-height: 481px) and (pointer: fine) {
+  #world-map.entry-pick .wm-route-card {
+    position: fixed;
+    top: calc(50% + 20px);
+    left: 50%;
+    transform: translateX(-50%);
+    box-sizing: border-box;
+    width: 320px;
+  }
+}
+@media (681px <= width <= 1080px) and (min-height: 481px) and (pointer: fine) {
+  #world-map.entry-pick.search-open .wm-route-card {
+    left: auto;
+    right: 16px;
+    transform: none;
+    width: min(320px, calc(100vw - 404px));
+  }
+}
 #world-map .wm-loading {
   position: absolute;
   left: 50%;

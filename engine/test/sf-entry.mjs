@@ -110,6 +110,12 @@ try {
     `click 1 opens 3D map picker in ${openMs} ms with default scenic spot (${JSON.stringify(picked)})`,
   )
   check(mapRequests.length >= 1, `opening map triggered /bay/map.bin fetch (${mapRequests.length})`)
+  const playNearPin = await page.locator('#world-map .wm-visit').evaluate((button) => {
+    const { left, width, top, height } = button.getBoundingClientRect()
+    const x = left + width / 2, y = top + height / 2
+    return Math.abs(x - innerWidth / 2) < 16 && y > innerHeight / 2 && y - innerHeight / 2 < 125
+  })
+  check(playNearPin, 'desktop Play here is centered just below the initial spawn pin')
   const startPlaces = await defaultMapPlaces(page)
   check(startPlaces.parkAndLandmark && !startPlaces.clutter.length, `spawn map shows curated places (${JSON.stringify(startPlaces)})`)
   await page.screenshot({ path: join(shots, '02-entry-map-desktop.png') })
