@@ -33,11 +33,30 @@ export interface RoutineInfo {
   presence: number
 }
 
+export interface SignalApproach {
+  cls: number
+  len: number
+  way: number
+  a: number
+  tx: number
+  tz: number
+}
+
+export interface SignalPhaseTiming {
+  phases: 2 | 3
+  slot: number
+  green: number
+  amber: number
+  walk: number
+}
+
 export interface WalkJunction {
   x: number
   z: number
   ax: number
   az: number
+  axes?: readonly (readonly [number, number])[]
+  phases?: number
   offset: number
   lights: boolean
 }
@@ -204,7 +223,9 @@ export function schedulePhase(hour: number): SchedulePhase
 export function archetypeOf(seed: number, busy?: number): Archetype
 export function routineOf(seed: number, busy: number, hour: number, rain?: number): RoutineInfo
 export function along(p: ArrayLike<number>, cum: ArrayLike<number>, s: number, into: { x: number; z: number; tx: number; tz: number }): number
-export function phaseOf(j: WalkJunction, dx: number, dz: number): 0 | 1
-export function cycleAt(j: WalkJunction, t: number): number
-export function lightFor(j: WalkJunction, dx: number, dz: number, t: number): 'green' | 'amber' | 'red'
+export function buildSignalAxes(approaches: readonly SignalApproach[]): [number, number][]
+export function phaseTiming(j: Pick<WalkJunction, 'phases'>): SignalPhaseTiming
+export function phaseOf(j: Pick<WalkJunction, 'ax' | 'az' | 'axes'>, dx: number, dz: number): 0 | 1 | 2
+export function cycleAt(j: Pick<WalkJunction, 'offset'>, t: number): number
+export function lightFor(j: Pick<WalkJunction, 'ax' | 'az' | 'axes' | 'phases' | 'offset'>, dx: number, dz: number, t: number): 'green' | 'amber' | 'red'
 export function createWalkGraph(): WalkGraph

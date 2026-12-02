@@ -332,7 +332,9 @@ export function isLaneClear(q: LaneClearQuery, obstacles: readonly ObstacleBox[]
   const tz = q.z + rz * q.lateralShift
   const mx = q.x + rx * (q.lateralShift * 0.5)
   const mz = q.z + rz * (q.lateralShift * 0.5)
-  const scanR = Math.max(fwdClear, rearClear) + 260
+  const scanR = q.opposingLane
+    ? Math.max(fwdClear + 150 + (q.v + 260) * 6.0, rearClear + 260)
+    : Math.max(fwdClear, rearClear) + 260
 
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i]
@@ -370,9 +372,9 @@ export function isLaneClear(q: LaneClearQuery, obstacles: readonly ObstacleBox[]
       return false
     }
 
-    // Opposing lane pass: require generous clear sightline against oncoming vehicles.
+    // Opposing lane pass: require a ~6 s closing sightline against oncoming vehicles (#379).
     if (q.opposingLane && dot < -0.5) {
-      const closingNeed = fwdClear + 150 + (q.v + ob.v) * 1.4
+      const closingNeed = fwdClear + 150 + (q.v + ob.v) * 6.0
       if (along > -q.halfL - obAlongHalf - 10 && along < closingNeed + obAlongHalf) return false
     }
 

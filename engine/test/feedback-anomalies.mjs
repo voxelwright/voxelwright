@@ -374,7 +374,9 @@ console.log('4. street.ts recycles traffic car permanently blocked by swept livi
 
     let targetId = 0
     let sawBlocked = false
-    let recycled = false
+    let sawRetiring = false
+    let poppedVisible = false
+    let recycledUnseen = false
     let maxVehicleStuck = 0
     let stuckAnomalies = 0
     for (let i = 0; i < 600; i++) {
@@ -390,16 +392,29 @@ console.log('4. street.ts recycles traffic car permanently blocked by swept livi
         }
       } else {
         const car = snaps.find((c) => c.id === targetId)
-        if (!car) { recycled = true; break }
+        if (!car) { poppedVisible = true; break }
         if (car.wait === 'vehicle' && !car.waitReason && car.stuck > 2) sawBlocked = true
+        if (sawBlocked && car.wait === 'queue' && car.stuck === 0) { sawRetiring = true; break }
         if (car.stuck > maxVehicleStuck) maxVehicleStuck = car.stuck
         if (isVehicleStuckAnomaly(car)) stuckAnomalies++
       }
     }
-    check(sawBlocked && recycled, `traffic car #${targetId} hit vehicle wait and recycled cleanly (sawBlocked=${sawBlocked}, recycled=${recycled})`)
+    // Turn camera away (`unseen` = true): retiring car must vanish on the very next frame (#379).
+    if (sawRetiring) {
+      view.forward = [-1, 0, 0]
+      view.right = [0, 0, -1]
+      clockSec += 0.05
+      st.frame(0.05, view)
+      const snapsAfter = st.snapshot(650, 250, 1200).filter((c) => c.kind === 'traffic')
+      recycledUnseen = !snapsAfter.some((c) => c.id === targetId)
+    }
+    check(
+      sawBlocked && sawRetiring && !poppedVisible && recycledUnseen,
+      `traffic car #${targetId} enters retiring while visible without popping out, then recycles immediately when unseen (sawBlocked=${sawBlocked}, sawRetiring=${sawRetiring}, poppedVisible=${poppedVisible}, recycledUnseen=${recycledUnseen})`,
+    )
     check(
       maxVehicleStuck <= 11.6 && stuckAnomalies === 0,
-      `vehicle stall recycles before 12 s threshold with 0 vehicle_stuck anomalies (max stuck=${maxVehicleStuck.toFixed(2)}s, anomalies=${stuckAnomalies})`,
+      `vehicle stall transitions before 12 s threshold with 0 vehicle_stuck anomalies (max stuck=${maxVehicleStuck.toFixed(2)}s, anomalies=${stuckAnomalies})`,
     )
   } finally {
     globalThis.fetch = origFetch
