@@ -45,6 +45,8 @@ export interface RagdollMoverCallbacks {
   ragdollReleaseGrab?(id: number, hand: GrabHandBone): Reply<boolean>
   /** Optional Wave 2 hook initiating dynamic prone/supine `GetUp` transition (#601). */
   ragdollStandUp?(id: number): Reply<boolean>
+  /** Optional Wave 2 hook reading live `SurvivalReflex` state directly from `core.wasm` (#601). */
+  ragdollActiveReflex?(id: number): Reply<RagdollReflexKind>
   /** Notified whenever an actor's active survival reflex state changes (#601). */
   onReflexChange?(npcId: number, state: Readonly<RagdollReflexState>): void
   /** The final feet anchor is available to the NPC owner when locomotion resumes. */
@@ -309,6 +311,16 @@ export class RagdollLiveController {
     }
   }
 
+  /** Queries `core.wasm` for the actor's live `SurvivalReflex` discriminant and syncs local state (#601). */
+  async syncActiveReflex(npcId: number): Promise<RagdollReflexKind> {
+    const actor = this.byNpc.get(npcId)
+    if (!actor || !actor.ragdollId) return RAGDOLL_REFLEX.None
+    if (!actor.mover.ragdollActiveReflex) return actor.reflex.active
+    const live = await actor.mover.ragdollActiveReflex(actor.ragdollId)
+    if (this.byNpc.get(npcId) === actor) this.setActiveReflex(actor, live)
+    return live
+  }
+
   /** Forget someone's ragdoll once they are no longer drawn as it lies: the mover lets a ragdoll go 30 s after it
    * was last struck (bodies.rs `RAGDOLL_RETIRE`), so the next blow makes them a new one where they are. */
   forget(npcId: number): void {
@@ -322,5 +334,48 @@ export class RagdollLiveController {
   clear(): void {
     this.byNpc.clear()
     this.byRagdoll.clear()
+  }
+}
+
+/** Subset of `core.wasm` exports used by `createWasmRagdollCallbacks` (#601). */
+export interface RagdollWasmCore {
+  ragdoll_spawn(x: number, y: number, z: number): number
+  ragdoll_hit(id: number, bone: number, ix: number, iy: number, iz: number, cutEnergy: number): number
+  ragdoll_enable_reflexes?(id: number): number
+  ragdoll_blast_cover?(id: number, bx: number, by: number, bz: number, intensity: number): number
+  ragdoll_try_grab?(id: number, handBone: number, ax: number, ay: number, az: number): number
+  ragdoll_release_grab?(id: number, handBone: number): number
+  ragdoll_stand_up?(id: number): number
+  ragdoll_active_reflex?(id: number): number
+}
+
+function toReflexKind(code: number): RagdollReflexKind {
+  switch (code) {
+    case 1: return RAGDOLL_REFLEX.StumbleRecovery
+    case 2: return RAGDOLL_REFLEX.BlastCover
+    case 3: return RAGDOLL_REFLEX.GrabCling
+    case 4: return RAGDOLL_REFLEX.StandingUp
+    default: return RAGDOLL_REFLEX.None
+  }
+}
+
+/** Creates a `RagdollMoverCallbacks` adapter directly bound to a loaded `core.wasm` instance (#601). */
+export function createWasmRagdollCallbacks(
+  core: RagdollWasmCore,
+  opts: Pick<RagdollMoverCallbacks, 'onReflexChange' | 'onSettled' | 'combatAudio'> = {},
+): RagdollMoverCallbacks {
+  return {
+    ...opts,
+    ragdollSpawn: (feet) => core.ragdoll_spawn(feet[0], feet[1], feet[2]),
+    ragdollHit: (id, bone, impulse, cutEnergy) => core.ragdoll_hit(id, bone, impulse[0], impulse[1], impulse[2], cutEnergy) !== 0,
+    ragdollEnableReflexes: (id) => (core.ragdoll_enable_reflexes ? core.ragdoll_enable_reflexes(id) !== 0 : false),
+    ragdollBlastCover: (id, blastPos, intensity) =>
+      core.ragdoll_blast_cover ? core.ragdoll_blast_cover(id, blastPos[0], blastPos[1], blastPos[2], intensity) !== 0 : false,
+    ragdollGrab: (id, hand, anchorPos) =>
+      core.ragdoll_try_grab ? core.ragdoll_try_grab(id, hand, anchorPos[0], anchorPos[1], anchorPos[2]) !== 0 : false,
+    ragdollReleaseGrab: (id, hand) =>
+      core.ragdoll_release_grab ? core.ragdoll_release_grab(id, hand) !== 0 : false,
+    ragdollStandUp: (id) => (core.ragdoll_stand_up ? core.ragdoll_stand_up(id) !== 0 : false),
+    ragdollActiveReflex: (id) => (core.ragdoll_active_reflex ? toReflexKind(core.ragdoll_active_reflex(id)) : RAGDOLL_REFLEX.None),
   }
 }

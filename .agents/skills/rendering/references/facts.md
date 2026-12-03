@@ -27,7 +27,9 @@ row) is not repeated here; read the file.
 ## The frame, in order (`main.ts` `frame`, `march.ts` `draw`)
 
 Sun-map tiles, light clusters, sky LUTs, clouds (half size, 1 pixel in 16 a frame), dynamic shadows; the march's
-beam (quarter size), visibility, GTAO (half), half-size G-buffer, GI and ReSTIR (half), shade (render size: colour,
+beam (quarter size), visibility, GTAO (half), half-size G-buffer, GI and ReSTIR (half), compacted split reflections
+(`cs_refl_classify` -> indirect `cs_refl_trace` -> `cs_refl_denoise`, half size on desktop/tablet via `BUDGET.splitRefl`,
+off on phones), shade (render size: colour,
 velocity, normals, panes); far model, cloud composite, marine fog, water, grass, rubble; one overlay pass
 (`OVERLAY_STAGES`: under, tracks, wheels, pieces, signs, people, crumbs, then glass); smoke and combat; froxel fog;
 spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone map, grade; rain on the swapchain.
@@ -44,7 +46,7 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   toroidal wraps) and marches `traceClipmapDDA` relative to each cascade origin (`orig.xyz * s`, #397/#407). Grass
   anchors to its own 512-cell tiles (`TILE_CELLS`) and converts to the march's anchor via `worldPos - u.eye + g.eye`
   before calling `sunlit` (#407, #414). The far model subtracts its own dataset corner. `march.ts` `FOG` adds the
-  anchor back for its noise; wet road, water ripple/glint, underwater and night-pane patterns in `march-shade.ts`
+  anchor back for its noise; wet road, rainwater puddle/ripple (`patPuddle`/`patRipple`), water ripple/glint, underwater and night-pane patterns in `march-shade.ts` / `march-trace.ts`
   add CPU f64 phases from `ShadeExtra` with `noise2`/`soft` wrapped `& 2047`, `leafNight` splits the anchor from `g`,
   and `water.ts`'s swells take per-wave phases worked out in f64 (#453).
 - Absolute f32 positions still reach the GPU in `fog.ts`, `froxel-fog.ts`
@@ -81,7 +83,7 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   the march and to `grass.ts`, `pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `under.ts`, `tracks.ts`,
   `crumbs.ts`, `screens.ts`, and `billows.ts` when `upscaleMode === 'tsr'`.
 - Motion vectors: `march-shade.ts` computes analytic camera + virtual-reflection motion vectors (`hit.t + reflT` when
-  `mirror > 0.55 && !hasPane && lamp < 0.25`) into `march.velocityView`, plus `surfaceAux` (`visNormalView` repurposed
+  `!hasPane` on mirror-dominant glass or smooth wet puddles) into `march.velocityView`, plus `surfaceAux` (`visNormalView` repurposed
   post-GTAO as `[0.25, 1.0]`-clamped matte demodulation albedo in `.rgb` and voxel-property reactive weight in `.a`).
   `grass.ts` and `overlay-tbdr` track per-object motion (`pieces.ts` rigid body, `wheels.ts` hub-frame spin-free,
   `people.ts` Y-rotation, `storefront-signs.ts` `eyeDelta`) via 2-target `*Vel` pipelines (`writeMask: 0` on transparent
@@ -97,14 +99,21 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   reproject across dynamic render-scale steps via `prevRenderInfo` without resetting and reject cross-plane samples
   via `visSurfTag` in `halfMatView.a`); GTAO keeps ping-pong `histTextures[2]` (`rgba16float`) on desktop/tablet
   (`BUDGET.taaMeta`, reset on camera cuts/`resetHistory`, spatial-only on phones) and filters by `visSurfTag`
-  (`visNormal.a`); clouds and froxels (`resetVolumetrics`). A world edit resets only GI's SVGF and forces a full
-  voxelise. `march-shade.ts` `sampleGtao` and `sampleHalfBilateral` share `VIS_SURF_TAG_WGSL` (`sameVoxelPlane`)
-  for plane-ID bilateral upsampling.
+  (`visNormal.a`); compacted split reflections (`march.ts`, `march-trace.ts`, `BUDGET.splitRefl`, off on phones) keep
+  grow-only ping-pong `reflHistTex[2]`/`reflMetaTex[2]` (`rgba16float`), reproject by virtual path `hit.t + reflT`
+  with surface-point fallback and exact integer `visSurfTag` plane-ID checks (`curTag`), and reset on `rain`/sun
+  jumps, `resetHistory`, `reshade`, render-size change, or stateless `extra === undefined` probe draws; clouds and
+  froxels (`resetVolumetrics`). A world edit resets only GI's SVGF and forces a full voxelise. `march-shade.ts`
+  `sampleGtao`, `sampleHalfBilateral`, and `sampleReflBilateral` (using `ShadeExtra.info.w` Bayer phase) share
+  `VIS_SURF_TAG_WGSL` (`sameVoxelPlane`) for plane-ID bilateral upsampling.
 
 ## Shadows and lights
 
 - Sun maps (`sun.ts`) hold the cells' shadows, a texel per cell of each level; `main.ts` `sunRoom` decides how many
-  tiles a frame can redraw.
+  tiles a frame can redraw. `march-shade.ts` `sunlitSoft` uses a coarse-to-edge 4-tap diamond early-exit, estimates
+  blocker distance (`r - d`) from `sunMap` depths with receiver-plane slope bias, and scales an 8-tap golden-angle
+  Vogel PCF kernel clamped along `visSurfTag` plane boundaries so penumbras soften cleanly without leaking across
+  distinct voxel planes or thin walls.
 - Dynamic shadows (`dynamic-shadows.ts`): casters are only `falling.castShadows` and `folk.castShadows`; the only
   receiver is the march (`sampleDynamicSunShadow` in `march-shade.ts`). Wheels, crumbs, rubble, smoke, grass, water
   and the far model cast nothing; pieces, people, grass and water receive nothing.
@@ -122,5 +131,9 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
 ## Measured, and claimed
 
 Measured, per `main.ts` comments: sun tiles 0.4 ms at midday in SF, 3.5 ms with the sun low; an iPhone's GPU
-timer read "0.01 to 10 ms for the same work". Claimed with no measurement: `volumetric-clouds.ts` "< 0.5 ms",
+timer read "0.01 to 10 ms for the same work". Measured in headless Chrome WebGPU (`engine/test/split-shade.mjs`,
+1280×720, 19.9% reflective coverage): compacted split reflections `45.99 ms` vs inline `58.76 ms` (`1.28×` faster),
+matte-only scene `0` tiles / `0` indirect workgroups, parity `mirrorRmse = 0.0033`, `matteRmse = 0.0000`, 2×2 Bayer
+temporal rough GGX `f0→1 RMSE 0.0390 → f10→11 0.0084` (`0.22×`), `0` reallocs across dynamic resolution changes.
+Claimed with no measurement: `volumetric-clouds.ts` "< 0.5 ms",
 `sky-lut.ts` "near 0 ms", `gpu-particles.ts` "< 0.5 ms on Apple Silicon".

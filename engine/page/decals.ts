@@ -23,7 +23,7 @@ export const DECAL_HEADER_BYTES = 32
 /** Total GPU storage buffer byte length. */
 export const DECALS_BUFFER_BYTES = DECAL_HEADER_BYTES + MAX_WORLD_DECALS * DECAL_STRIDE_BYTES
 
-/** Decal archetypes packed into the low 4 bits of `meta.x`. */
+/** Decal archetypes packed into the low 4 bits of `stampParams.x`. */
 export const DECAL_KINDS = {
   scorch: 0,
   laserBurn: 1,
@@ -158,7 +158,7 @@ struct WorldDecal {
   // rgb: linear HDR tint/colour; a: effective opacity (age & wash-off attenuated)
   colorAlpha: vec4f,
   // x: packed (kind | (faceMask << 4u)); y: half-height along V (cells); z: seed; w: emissive glow
-  meta: vec4f,
+  stampParams: vec4f,
 }
 
 struct WorldDecalBuffer {
@@ -254,7 +254,7 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
         continue;
       }
 
-      let packedMeta = u32(max(d.meta.x, 0.0));
+      let packedMeta = u32(max(d.stampParams.x, 0.0));
       let kind = packedMeta & 15u;
       let faceMask = (packedMeta >> 4u) & 63u;
       if ((faceMask & faceBit) == 0u) {
@@ -276,7 +276,7 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
       let tanU = d.tangentSize.xyz;
       let bitanV = cross(projN, tanU);
       let invW = 1.0 / max(d.tangentSize.w, 0.25);
-      let invH = 1.0 / max(d.meta.y, 0.25);
+      let invH = 1.0 / max(d.stampParams.y, 0.25);
       let uCoord = dot(rel, tanU) * invW;
       let vCoord = dot(rel, bitanV) * invH;
       if (abs(uCoord) > 1.05 || abs(vCoord) > 1.05) {
@@ -285,8 +285,8 @@ fn evalDecals(relPos: vec3f, faceIdx: u32, surfNormal: vec3f, pixelFootprint: f3
 
       let depthFade = 1.0 - smoothstep(maxDepth * 0.55, maxDepth, distN);
       let angleFade = smoothstep(0.28, 0.65, ndot);
-      let seedU = u32(max(d.meta.z, 0.0)) + i * 17u;
-      let glow = max(d.meta.w, 0.0);
+      let seedU = u32(max(d.stampParams.z, 0.0)) + i * 17u;
+      let glow = max(d.stampParams.w, 0.0);
 
       var dCol = d.colorAlpha.rgb;
       var dAlpha = 0.0;
