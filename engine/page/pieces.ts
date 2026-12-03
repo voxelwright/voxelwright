@@ -420,9 +420,37 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   let dt = detailAt(in.tex, in.own, dx, dy);
   return dt.band * smoothstep(0.5, 0.9, dt.pane) * dt.colour.a;
 }
+fn materialFalseColour(stuff: u32) -> vec3f {
+  switch (stuff) {
+    case 1u: { return vec3f(0.28, 0.70, 0.24); }
+    case 2u: { return vec3f(0.62, 0.44, 0.26); }
+    case 3u: { return vec3f(0.54, 0.54, 0.58); }
+    case 6u: { return vec3f(0.72, 0.50, 0.24); }
+    case 7u: { return vec3f(0.76, 0.74, 0.70); }
+    case 9u: { return vec3f(0.22, 0.68, 0.96); }
+    case 11u: { return vec3f(0.06, 0.90, 0.80); }
+    case 12u: { return vec3f(0.92, 0.20, 0.22); }
+    case 14u: { return vec3f(0.62, 0.16, 0.74); }
+    case 15u: { return vec3f(1.00, 0.84, 0.08); }
+    default: { return vec3f(0.94, 0.52, 0.16); }
+  }
+}
+fn atlasViewColour(own: vec3f) -> vec3f {
+  let n = normalize(own);
+  let wx = abs(n.x);
+  let wy = max(n.y, 0.0);
+  let wz = abs(n.z);
+  if (wx >= wy && wx >= wz) {
+    return select(vec3f(0.98, 0.54, 0.10), vec3f(0.95, 0.20, 0.16), n.x >= 0.0);
+  }
+  if (wy >= wz) {
+    return vec3f(0.98, 0.86, 0.12);
+  }
+  return select(vec3f(0.18, 0.48, 0.98), vec3f(0.16, 0.86, 0.34), n.z >= 0.0);
+}
 fn pieceVel(in: Out) -> vec2f {
   if (u.hasPrevCam < 0.5) { return vec2f(0.0); }
-  if (u.hasPrevObj < 0.5 || u.ghost != 0 || in.curClip.w <= 1e-4 || in.prevClip.w <= 1e-4) {
+  if (u.hasPrevObj < 0.5 || (u.ghost & 1) != 0 || in.curClip.w <= 1e-4 || in.prevClip.w <= 1e-4) {
     return vec2f(2.0, 2.0);
   }
   let curNdc = in.curClip.xy / in.curClip.w;
@@ -574,6 +602,38 @@ fn evalSolid(in: Out) -> vec4f {
     glazed *= clamp(1.0 - ch * 3.0, 0.0, 1.0);
     brokenLamp = max(brokenLamp, ch);
   }
+  let dbg = (u32(u.ghost) >> 1u) & 7u;
+  if (dbg != 0u) {
+    let dbgShade = 0.55 + 0.45 * max(dot(n, u.sun), 0.0);
+    if (dbg == 1u) {
+      var roleCol = vec3f(0.95, 0.50, 0.14);
+      if (lining || stuff == 14u) { roleCol = vec3f(0.62, 0.14, 0.72); }
+      else if (stuff == 11u || glazed > 0.25) { roleCol = vec3f(0.05, 0.92, 0.78); }
+      else if (stuff == 15u || lens > 0.25) { roleCol = vec3f(1.00, 0.84, 0.06); }
+      else if (detailCover > 0.25 && lens <= 0.25 && glazed <= 0.25) { roleCol = vec3f(0.12, 0.45, 0.98); }
+      else if (polished) { roleCol = vec3f(0.92, 0.14, 0.18); }
+      else if (stuff == 9u) { roleCol = vec3f(0.24, 0.72, 0.96); }
+      else if (stuff == 12u) { roleCol = vec3f(0.22, 0.88, 0.30); }
+      return vec4f(roleCol * dbgShade, 1.0);
+    }
+    if (dbg == 2u) {
+      let mc = materialFalseColour(stuff) * select(0.75, 1.15, polished);
+      return vec4f(mc * dbgShade, 1.0);
+    }
+    if (dbg == 3u) {
+      let baseCol = select(vec3f(0.22, 0.24, 0.28), atlasViewColour(in.own), pictured) * select(0.25, 0.25 + 0.75 * detailCover, pictured);
+      return vec4f(baseCol * dbgShade, 1.0);
+    }
+    if (dbg == 4u) {
+      return vec4f(n * 0.5 + 0.5, 1.0);
+    }
+    var defCol = vec3f(0.08, 0.09, 0.12) * dbgShade;
+    defCol = mix(defCol, vec3f(0.95, 0.18, 0.10), clamp(in.wear.x * 1.4, 0.0, 1.0));
+    defCol = mix(defCol, vec3f(1.00, 0.86, 0.10), clamp((in.wear.x - 0.55) * 2.2, 0.0, 1.0));
+    defCol = mix(defCol, vec3f(0.05, 0.90, 0.96), clamp(in.wear.y * 1.3, 0.0, 1.0));
+    defCol = mix(defCol, vec3f(0.88, 0.14, 0.86), clamp(u.texOffChar.w, 0.0, 1.0) * 0.75);
+    return vec4f(defCol, 1.0);
+  }
   let worldP = in.seen + u.eye;
   var direct = max(dot(n, u.sun), 0.0);
   if (direct > 0.0) {
@@ -636,7 +696,7 @@ fn evalSolid(in: Out) -> vec4f {
     col += evalLocalLights(worldP, n, rd, albedo, rough, select(0.0, paintCoat, polished), 0.0);
   }
   let lin = max(col, vec3f(0.0));
-  if (u.ghost != 0) {
+  if ((u.ghost & 1) != 0) {
     // Every other pixel, in a grain that drifts upward, and paler: the world shows through.
     let p = vec2u(in.pos.xy);
     if (((p.x + p.y + u32(in.at.y * u.cell * 4.0)) & 1u) == 0u) { discard; }
@@ -825,6 +885,10 @@ fn evalTint(in: Out, front: bool) -> vec4f {
   // looks the other way from the skin round it and lies over it, and tinted too it was a dot at every step of a
   // window. A face is drawn where the way it lies agrees with the way its skin looks: toward the eye, or away.
   if (folded(in, front)) { discard; }
+  let dbg = (u32(u.ghost) >> 1u) & 7u;
+  if (dbg != 0u) {
+    return vec4f(0.14, 0.14, 0.16, 1.0);
+  }
   let rd = normalize(in.seen);
   // (A picture already toned: what lets a share through of the light lets about that share's root through of the picture.)
   let soft = smoothSeen(in, rd);
@@ -866,6 +930,18 @@ fn evalGlint(in: Out, front: bool) -> vec4f {
   let crackInfo = paneCrack(in);
   let cracked = crackInfo.x;
   let tilt = crackInfo.y;
+  let dbg = (u32(u.ghost) >> 1u) & 7u;
+  if (dbg != 0u) {
+    let dbgShade = 0.55 + 0.45 * max(dot(n, u.sun), 0.0);
+    if (dbg == 1u) { return vec4f(vec3f(0.05, 0.92, 0.78) * dbgShade, 0.0); }
+    if (dbg == 2u) { return vec4f(materialFalseColour(in.kind & 15u) * dbgShade, 0.0); }
+    if (dbg == 3u) {
+      let hasPic = u.detail >= 64.0 && in.hasSmooth != 0u;
+      return vec4f(select(vec3f(0.22, 0.24, 0.28), atlasViewColour(in.own), hasPic) * 0.85 * dbgShade, 0.0);
+    }
+    if (dbg == 4u) { return vec4f(n * 0.5 + 0.5, 0.0); }
+    return vec4f(mix(vec3f(0.06, 0.08, 0.10), vec3f(0.15, 0.92, 0.96), clamp(cracked, 0.0, 1.0)), 0.0);
+  }
   // Slightly tilt reflected sky on shattered exterior glass facets for crystalline broken-glass sparkle.
   if (in.hasSmooth != 0u && abs(tilt) > 0.01) {
     let side = normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9)));
@@ -959,11 +1035,24 @@ export interface PiecesStats {
   lastPrepareMs: number
 }
 
+export type PieceDebugView = 'beauty' | 'role' | 'material' | 'atlas' | 'normal' | 'deform'
+
+const DEBUG_VIEW_CODES: Record<PieceDebugView, number> = {
+  beauty: 0,
+  role: 1,
+  material: 2,
+  atlas: 3,
+  normal: 4,
+  deform: 5,
+}
+
 export interface Pieces {
   /** share: its faces may be drawn from one buffer with every other piece made from the same `born.faces`. */
   add(born: Born, share?: boolean): Piece
-  /** Takes a look's detail atlas (#257, sf/detail.mjs: 1416 x 1040, premultiplied), once a key, and answers what a piece's `detail` is to be before the texels a cell are added. */
-  detail(key: string, image: ImageBitmap): number
+  /** Read-only snapshot of live Piece handles currently managed by this renderer (#630). */
+  list(): readonly Piece[]
+  /** Takes a look's detail atlas (#257, sf/detail.mjs: 1416 x 1040, premultiplied), once a key (or replacing an existing layer when `replace` is true), and answers what a piece's `detail` is to be before the texels a cell are added. */
+  detail(key: string, image: ImageBitmap, replace?: boolean): number
   /** Gives a piece made unshared new faces (and smooth words) for the same look: its square faces once its smooth ones are made (#38). Nothing for one destroyed. */
   refit(piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>): void
   /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins; when `encoder` is supplied, also dispatches `createIndirectCuller` on the GPU. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Returns true when at least one piece will draw. */
@@ -993,6 +1082,8 @@ export interface Pieces {
   smooth: boolean
   /** Whether a smooth face's corners are moved onto the surface its cells were cut from (#257); off leaves its stairs as they are, lit smooth. */
   shaped: boolean
+  /** False-color inspection mode (`'beauty'`, `'role'`, `'material'`, `'atlas'`, `'normal'`, `'deform'`) (#630). */
+  debugView: PieceDebugView
 }
 
 /** One local-space light cluster automatically extracted from a Born's LAMP (material 15) faces. */
@@ -1563,9 +1654,14 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const prevCamWrap = { eye: prevCamEye, forward: [0, 0, -1] as readonly [number, number, number], right: [1, 0, 0] as readonly [number, number, number], up: [0, 1, 0] as readonly [number, number, number], tanHalf: 1 }
   let smooth = true
   let shaped = true
+  let debugView: PieceDebugView = 'beauty'
   const self: Pieces = {
-    detail(key, image) {
+    detail(key, image, replace = false) {
       let layer = detailHeld.findIndex((d) => d.key === key)
+      if (layer >= 0 && replace) {
+        detailHeld[layer].image = image
+        detailUpload(image, layer)
+      }
       if (layer < 0) {
         layer = detailHeld.length
         detailHeld.push({ key, image })
@@ -1583,6 +1679,9 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     set smooth(on: boolean) { smooth = on },
     get shaped() { return shaped },
     set shaped(on: boolean) { shaped = on },
+    get debugView() { return debugView },
+    set debugView(mode: PieceDebugView) { debugView = mode in DEBUG_VIEW_CODES ? mode : 'beauty' },
+    list() { return liveList },
     get count() { return liveList.length },
     get culler() { return culler },
     get faces() { let n = 0; for (let i = 0; i < liveList.length; i++) n += facesOf(liveList[i], false).count; return n },
@@ -1747,6 +1846,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const eye0 = cullEye[0], eye1 = cullEye[1], eye2 = cullEye[2], tanHalf = view.tanHalf
       const sun0 = sun[0], sun1 = sun[1], sun2 = sun[2]
       const smoothF = smooth ? (shaped ? 2 : 1) : 0, mirrorsF = mirrors ? 1 : 0
+      const debugCode = DEBUG_VIEW_CODES[debugView] ?? 0
 
       const stageGpuCull = culler !== null && encoder !== undefined && n >= CULLER_BATCH_THRESHOLD
       const maxCullSlots = culler ? culler.maxInstances : 0
@@ -1817,7 +1917,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[base + 22] = piece.pos[2] - anchorZ
         f[base + 23] = cell
         i32[base + 24] = b.low[0]; i32[base + 25] = b.low[1]; i32[base + 26] = b.low[2]
-        i32[base + 27] = piece.ghost ? 1 : 0
+        i32[base + 27] = (piece.ghost ? 1 : 0) | (debugCode << 1)
         f[base + 28] = b.com[0]; f[base + 29] = b.com[1]; f[base + 30] = b.com[2]
         f[base + 31] = lamps ? lamps[0] : 0
         // The turn as a matrix, a column at a time.

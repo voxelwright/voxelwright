@@ -32,8 +32,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
 import { stripTypeScriptTypes } from 'node:module'
-import { homedir } from 'node:os'
-import { basename, dirname, extname, join, normalize, sep } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, extname, join, normalize, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CHANNELS, KEYS_MOST, NAMED as MOVES } from './page/moves.ts'
 import { CARRIED, WORN } from './page/wear.ts'
@@ -52,6 +52,8 @@ const root = dirname(fileURLToPath(import.meta.url))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const port = Number(arg('port', '5740'))
 const studioOn = process.argv.includes('--studio')
+const workbenchOn = process.argv.includes('--workbench')
+const workbenchDir = resolve(arg('workbench-dir', join(tmpdir(), 'vw-workbench')))
 const studioPort = Number(arg('studio-port', '5764'))
 let studioBridge = null
 const reports = arg('reports', join(homedir(), '.village', 'engine', 'reports.jsonl'))
@@ -99,22 +101,174 @@ async function file(res, path, host = '') {
   send(res, 200, body, TYPES[extname(rel)])
 }
 
-/** Keeps one report. The page sends JSON; the line kept adds when it came. */
-async function report(req, res) {
+/** Reads a bounded JSON object body from an HTTP request, returning null if already answered. */
+async function readJsonBody(req, res) {
   const parts = []
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > BODY_MOST) return send(res, 413, 'too much')
+    if (size > BODY_MOST) { send(res, 413, 'too much'); return null }
     parts.push(chunk)
   }
   let body
-  try { body = JSON.parse(Buffer.concat(parts).toString('utf8')) } catch { return send(res, 400, 'not JSON') }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return send(res, 400, 'a report is an object')
+  try { body = JSON.parse(Buffer.concat(parts).toString('utf8')) } catch { send(res, 400, 'not JSON'); return null }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) { send(res, 400, 'expected JSON object'); return null }
+  return body
+}
+
+/** Keeps one report. The page sends JSON; the line kept adds when it came. */
+async function report(req, res) {
+  const body = await readJsonBody(req, res)
+  if (!body) return
   await mkdir(dirname(reports), { recursive: true })
   await appendFile(reports, JSON.stringify({ at: new Date().toISOString(), ...body }) + '\n')
   console.log(`report ${body.run ?? '?'} ${body.stage ?? ''} ${String(body.env?.ua ?? '').slice(0, 80)}`)
   send(res, 200, '{"kept":true}', TYPES['.json'])
+}
+
+const isLoopbackReq = (req) => {
+  const reqHost = String(req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase()
+  const remote = req.socket?.remoteAddress
+  const remoteOk = !remote || remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
+  return !foreign(req) && remoteOk && ['127.0.0.1', 'localhost', '[::1]'].includes(reqHost)
+}
+
+const isInsideDir = (rootDir, targetPath, allowEqual = false) => {
+  const r = relative(resolve(rootDir), resolve(targetPath))
+  if (r === '') return allowEqual
+  return !r.startsWith('..') && !r.startsWith('/') && !r.startsWith('\\') && !r.includes(':')
+}
+
+async function runWorkbenchBake(body) {
+  const glb = typeof body.glb === 'string' ? resolve(body.glb) : ''
+  const id = typeof body.id === 'string' && /^[a-z0-9_-]{1,80}$/i.test(body.id) ? body.id : ''
+  if (!id) throw Object.assign(new Error('invalid or missing asset id'), { status: 400 })
+  if (!glb || !glb.toLowerCase().endsWith('.glb') || !existsSync(glb)) throw Object.assign(new Error('glb file not found'), { status: 400 })
+  const outDir = body.outDir ? resolve(String(body.outDir)) : workbenchDir
+  if (!isInsideDir(workbenchDir, outDir, true)) throw Object.assign(new Error('outDir outside workbenchDir'), { status: 403 })
+  const sfMasksRoot = join(root, 'sf', 'masks')
+  const checkMaskPath = (p, label) => {
+    if (!p) return null
+    const rp = resolve(String(p))
+    if (!isInsideDir(workbenchDir, rp, true) && !isInsideDir(sfMasksRoot, rp, true)) {
+      throw Object.assign(new Error(`${label} outside allowed mask roots`), { status: 403 })
+    }
+    return rp
+  }
+  const maskDir = checkMaskPath(body.maskDir ?? body.masks, 'maskDir')
+  const exportMasksDir = checkMaskPath(body.exportMasksDir ?? body.exportMasks, 'exportMasksDir')
+  mkdirSync(outDir, { recursive: true })
+  const { bakeGlbToCar, writeBakedCar, writeProvenance } = await import('./sf/bake-mesh.mjs')
+  const useProvenance = body.provenance !== false
+  const baked = bakeGlbToCar({
+    glbPath: glb,
+    id,
+    name: typeof body.name === 'string' ? body.name : id,
+    kind: typeof body.kind === 'string' ? body.kind : 'car',
+    ...(typeof body.long === 'number' || typeof body.targetLen === 'number' ? { long: Number(body.long ?? body.targetLen) } : {}),
+    ...(typeof body.cabin === 'string' || typeof body.style === 'string' ? { cabin: String(body.cabin ?? body.style) } : {}),
+    ...(typeof body.brand === 'string' ? { brand: body.brand } : {}),
+    ...(Array.isArray(body.colours) ? { colours: body.colours } : {}),
+    ...(body.cacheDir ? { cacheDir: resolve(String(body.cacheDir)) } : {}),
+    ...(body.preset && typeof body.preset === 'object' ? body.preset : {}),
+    ...(maskDir ? { maskDir } : {}),
+    ...(exportMasksDir ? { exportMasksDir } : {}),
+    cache: body.cache !== false,
+    provenance: useProvenance,
+  })
+  writeBakedCar(outDir, id, baked.record)
+  if (baked.provenance && useProvenance) writeProvenance(join(outDir, id), baked.provenance)
+  const relOut = relative(workbenchDir, outDir)
+  const prefix = relOut ? `/workbench/asset/${relOut.split(sep).join('/')}` : '/workbench/asset'
+  return {
+    ok: true,
+    id,
+    assetUrl: `${prefix}/${id}.json`,
+    ...(baked.provenance && useProvenance ? { provenanceUrl: `${prefix}/${id}.json` } : {}),
+    stats: baked.stats,
+    cacheHit: baked.stats.cacheHit,
+    stage1Ms: baked.stats.stage1Ms,
+    stage2Ms: baked.stats.stage2Ms,
+    totalMs: baked.stats.ms,
+  }
+}
+
+async function handleWorkbenchRoute(req, res, url) {
+  if (!(studioOn || workbenchOn) || !url.pathname.startsWith('/workbench/')) return false
+  if (!isLoopbackReq(req)) { send(res, 403, 'loopback only'); return true }
+
+  if (req.method === 'GET' && url.pathname.startsWith('/workbench/asset/')) {
+    let rawRel = ''
+    try { rawRel = decodeURIComponent(url.pathname.slice('/workbench/asset/'.length)) } catch { send(res, 400, 'bad path'); return true }
+    if (!rawRel || rawRel.includes('..') || rawRel.startsWith('/') || rawRel.startsWith('\\')) { send(res, 403, 'forbidden path'); return true }
+    const ext = extname(rawRel)
+    const mime = ext === '.json' ? TYPES['.json'] : ext === '.png' ? 'image/png' : ext === '.bin' ? 'application/octet-stream' : null
+    if (!mime) { send(res, 403, 'unsupported asset type'); return true }
+    let filePath = null
+    if (rawRel.startsWith('sf/')) {
+      const sub = rawRel.slice(3)
+      for (const base of [join(root, 'sf', 'cars'), join(root, 'dist-sf', 'cars')]) {
+        const cand = resolve(base, sub)
+        if (isInsideDir(base, cand) && existsSync(cand)) { filePath = cand; break }
+      }
+    } else {
+      const cand = resolve(workbenchDir, rawRel)
+      if (!isInsideDir(workbenchDir, cand)) { send(res, 403, 'forbidden path'); return true }
+      if (existsSync(cand)) filePath = cand
+    }
+    if (!filePath) { send(res, 404, 'asset not found'); return true }
+    try { send(res, 200, readFileSync(filePath), mime) } catch { send(res, 404, 'asset unreadable') }
+    return true
+  }
+
+  if (req.method === 'POST' && url.pathname === '/workbench/bake') {
+    const body = await readJsonBody(req, res)
+    if (!body) return true
+    try {
+      const result = await runWorkbenchBake(body)
+      send(res, 200, JSON.stringify(result), TYPES['.json'])
+    } catch (e) {
+      const status = typeof e?.status === 'number' ? e.status : 500
+      send(res, status, JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }), TYPES['.json'])
+    }
+    return true
+  }
+
+  if (req.method === 'POST' && url.pathname === '/workbench/mask') {
+    const body = await readJsonBody(req, res)
+    if (!body) return true
+    try {
+      const rawMaskDir = typeof body.maskDir === 'string' ? body.maskDir : ''
+      if (!rawMaskDir || rawMaskDir.includes('..')) throw Object.assign(new Error('invalid maskDir'), { status: 403 })
+      const resolvedMaskDir = resolve(rawMaskDir)
+      const sfMasksRoot = join(root, 'sf', 'masks')
+      if (!isInsideDir(workbenchDir, resolvedMaskDir, true) && !isInsideDir(sfMasksRoot, resolvedMaskDir, true)) {
+        throw Object.assign(new Error('maskDir outside allowed roots'), { status: 403 })
+      }
+      const { patchSemanticMask } = await import('./sf/asset-masks.mjs')
+      const patchRes = patchSemanticMask(resolvedMaskDir, {
+        view: String(body.view ?? ''),
+        op: String(body.op ?? ''),
+        cls: body.cls,
+        rect: body.rect,
+        circle: body.circle,
+        polygon: body.polygon ?? body.points,
+        seed: body.seed ?? body.start,
+        radius: body.radius,
+        ...(body.viewDims ? { viewDims: body.viewDims } : {}),
+      })
+      const rebake = body.rebake && typeof body.rebake === 'object'
+        ? await runWorkbenchBake({ ...body.rebake, maskDir: resolvedMaskDir })
+        : null
+      send(res, 200, JSON.stringify({ ok: true, ...patchRes, ...(rebake ?? {}) }), TYPES['.json'])
+    } catch (e) {
+      const status = typeof e?.status === 'number' ? e.status : 400
+      send(res, status, JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }), TYPES['.json'])
+    }
+    return true
+  }
+
+  return false
 }
 
 // ── The shared world ─────────────────────────────────────────────────────
@@ -1571,6 +1725,7 @@ const server = createServer((req, res) => {
     } catch { /* no running bridge */ }
     return send(res, 200, JSON.stringify({ active: false }), TYPES['.json'])
   }
+  if ((studioOn || workbenchOn) && url.pathname.startsWith('/workbench/')) return void done(handleWorkbenchRoute(req, res, url))
   if (handleInbox(req, res, url)) return
   if (url.pathname === '/gaps' && req.method === 'GET') return foreign(req) ? send(res, 403, 'not from another site') : send(res, 200, JSON.stringify({ gaps: gapsAll() }), TYPES['.json'])
   if (url.pathname === '/realms' || url.pathname.startsWith('/realm/')) {

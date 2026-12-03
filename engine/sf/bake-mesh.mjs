@@ -20,19 +20,60 @@
 //     [--sheet <sheet.png> --mats <materials.png>] [--colours white,black,red,navy,silver] [--no-badges]
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
 import { wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
+import { MASK_ID, readSemanticMasks, writeSemanticMasks } from './asset-masks.mjs'
 import { brandForCar, loadBadge, stampAtlasBadge } from './badges.mjs'
 import { cabinOf, packWord } from './cabin.mjs'
 import { buildMechanicalInterior } from './chassis.mjs'
 import { DETAIL_SIZE, detailOf, readPng, writePng } from './detail.mjs'
 import { HANDLING } from './fleet.mjs'
 import { clipInteriorToShell, fillPockets, hollowShell, lightOf, paintOf } from './sculpt-cars.mjs'
+
+export const BAKE_CACHE_VERSION = 1
+
+export const RULE_NAMES = [
+  'none',
+  'mask-override',
+  'wheel-zone',
+  'end-tyre-rubber',
+  'pbr-chrome',
+  'pbr-glass',
+  'pbr-matte-trim',
+  'pbr-gloss-trim',
+  'pbr-paint',
+  'pbr-shadow-paint',
+  'glass-band',
+  'pano-roof',
+  'rear-lamp',
+  'front-lamp-pbr',
+  'top-brow-glare',
+  'mirror-cap-paint',
+  'pbr-near-paint',
+  'color-paint',
+  'front-lamp-housing',
+  'fallback-trim',
+  'swallow-inside-glass',
+  'swallow-lamp-paint',
+  'pillar-seal',
+  'rear-tail-promote',
+  'chmsl',
+  'badge-clear',
+  'despeckle',
+  'reconcile-views',
+  'front-lens-proc',
+  'badge-stamp',
+  'plate-stamp',
+  'mask-badge',
+  'mask-plate',
+]
+const RULE_ID = Object.fromEntries(RULE_NAMES.map((n, i) => [n, i]))
 
 const T = 4
 const SLOTS = {
@@ -343,7 +384,11 @@ function depthIn(mask, W, H) {
  * Fills interior non-glass blobs inside glass panes (e.g. a painted-on fake steering wheel, headrest silhouette,
  * or roof-crossbar shadow inside the windscreen/rear glass) while leaving true body pillars (side B-pillars) intact.
  */
-function swallowInsideGlass(cls, W, H, viewName, maxArea = 9000) {
+function swallowInsideGlass(cls, W, H, viewName, maxArea = 9000, locked = null, ruleId = null) {
+  const setGlass = (t) => {
+    if (locked?.[t]) return
+    if (cls[t] !== GLASS) { cls[t] = GLASS; if (ruleId) ruleId[t] = RULE_ID['swallow-inside-glass'] }
+  }
   // 1. Mark all non-glass pixels reachable from the image border or from large PAINT/NONE regions.
   //    First swallow tiny isolated PAINT specks (< 350 texels) surrounded by GLASS/TRIM (e.g. roof-seam bleed dots).
   const paintMask = new Uint8Array(W * H)
@@ -361,7 +406,7 @@ function swallowInsideGlass(cls, W, H, viewName, maxArea = 9000) {
     const cy = (part.y0 + part.y1) * 0.5
     const atGlass = viewName === 'front' ? cy >= H * 0.55 : viewName === 'rear' ? cy >= H * 0.60 : viewName === 'top' || (cy >= H * 0.45 && cy <= H * 0.87)
     if (totalNbr > 0 && gNbr > totalNbr * 0.85 && (atGlass || glassNbr > totalNbr * 0.3)) {
-      for (const t of part.texels) cls[t] = GLASS
+      for (const t of part.texels) setGlass(t)
     }
   }
 
@@ -379,7 +424,7 @@ function swallowInsideGlass(cls, W, H, viewName, maxArea = 9000) {
     if (y > 0) seed(i - W)
     if (y + 1 < H) seed(i + W)
   }
-  for (let i = 0; i < W * H; i++) if (cls[i] !== GLASS && !ext[i]) cls[i] = GLASS
+  for (let i = 0; i < W * H; i++) if (cls[i] !== GLASS && !ext[i]) setGlass(i)
 
   // 2. For front, rear, and top views, any non-PAINT/non-NONE pixel well inside the glass opening (> margin texels
   //    from PAINT/NONE, reachable from GLASS without crossing PAINT/NONE) is interior clutter (painted steering
@@ -403,7 +448,7 @@ function swallowInsideGlass(cls, W, H, viewName, maxArea = 9000) {
         const j = py * W + px
         if (!reach[j] && insideMask[j] && distFromBody[j] > margin) {
           reach[j] = 1
-          cls[j] = GLASS
+          setGlass(j)
           q[tail++] = j
         }
       }
@@ -442,7 +487,7 @@ function swallowInsideGlass(cls, W, H, viewName, maxArea = 9000) {
       if (part.y0 - 2 >= 0 && gMask[(part.y0 - 2) * W + x]) glassBelow++
     }
     if (part.texels.length <= maxArea && (glassAbove > bw * 0.4 || glassBelow > bw * 0.4) && bh < H * 0.45) {
-      for (const t of part.texels) cls[t] = GLASS
+      for (const t of part.texels) setGlass(t)
     }
   }
 }
@@ -452,21 +497,25 @@ function swallowInsideGlass(cls, W, H, viewName, maxArea = 9000) {
  * eight neighbours have (five or more), and a patch of fewer than `small` texels set wholly in one other class (paint,
  * trim or lamp) takes that class. Lone texels of trim scattered over paint drew teeth along a headlamp's brow (#262).
  */
-function despeckle(cls, W, H, small = 10) {
+function despeckle(cls, W, H, small = 10, locked = null, ruleId = null) {
   const free = (k) => k === PAINT || k === TRIM || k === LAMP || k === GLASS
+  const setD = (t, next) => {
+    if (locked?.[t]) return
+    if (cls[t] !== next) { cls[t] = next; if (ruleId) ruleId[t] = RULE_ID['despeckle'] }
+  }
   // (In place: each change makes more neighbours agree, so it settles; on a copy, pairs of lone texels swapped.)
   const majority = () => { for (let pass = 0, changed = 1; pass < 8 && changed; pass++) {
     changed = 0
     const count = new Uint8Array(256)
     for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
       const t = y * W + x, own = cls[t]
-      if (!free(own)) continue
+      if (locked?.[t] || !free(own)) continue
       count.fill(0)
       for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) if (a || b) count[cls[t + b * W + a]]++
       if (count[own] > 1) continue
       let best = own, most = 0
       for (const k of [PAINT, TRIM, LAMP, GLASS]) if (count[k] > most) { most = count[k]; best = k }
-      if (most >= 5 && best !== own) { cls[t] = best; changed++ }
+      if (most >= 5 && best !== own) { setD(t, best); changed++ }
     }
   } }
   majority()
@@ -483,7 +532,7 @@ function despeckle(cls, W, H, small = 10) {
     const snap = Uint8Array.from(cls)
     for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
       const t = y * W + x
-      if (!lamp[t]) continue
+      if (!lamp[t] || locked?.[t]) continue
       let kept = false
       for (let b = -1; b <= 1 && !kept; b++) for (let a = -1; a <= 1; a++) if (core[t + b * W + a]) { kept = true; break }
       if (kept) continue
@@ -496,7 +545,7 @@ function despeckle(cls, W, H, small = 10) {
       }
       let best = -1, most = 0
       for (const [k, c] of count) if (c > most) { most = c; best = k }
-      if (best >= 0) cls[t] = best
+      if (best >= 0) setD(t, best)
     }
   }
   for (const k of [TRIM, LAMP, PAINT]) {
@@ -518,7 +567,7 @@ function despeckle(cls, W, H, small = 10) {
           else if (c !== around) whole = false
         }
       }
-      if (whole && around >= 0 && free(around) && around !== GLASS && (part.texels.length < small || around === LAMP)) for (const t of part.texels) cls[t] = around
+      if (whole && around >= 0 && free(around) && around !== GLASS && (part.texels.length < small || around === LAMP)) for (const t of part.texels) setD(t, around)
     }
   }
   // (What the lamp's opening and the patches gave over may leave a texel alone again.)
@@ -529,14 +578,14 @@ function despeckle(cls, W, H, small = 10) {
     const snap = Uint8Array.from(cls)
     for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
       const t = y * W + x, own = snap[t]
-      if (own !== PAINT && own !== TRIM) continue
+      if (locked?.[t] || (own !== PAINT && own !== TRIM)) continue
       const other = own === PAINT ? TRIM : PAINT
       let sameC = 0, otherC = 0
       for (const nIdx of [t - 1, t + 1, t - W, t + W]) {
         if (snap[nIdx] === own) sameC++
         else if (snap[nIdx] === other) otherC++
       }
-      if (sameC <= 1 && otherC >= 3) cls[t] = other
+      if (sameC <= 1 && otherC >= 3) setD(t, other)
     }
   }
 }
@@ -870,14 +919,17 @@ function reconcileViews(classified, vData, kinds, [w, h, d]) {
       const bDeep = first[best][(by >> 2) * BU + (bx >> 2)]
       if (bDeep < 0 || Math.abs(bDeep - far) > 2.5) continue
       const k = B.cls[by * B.W + bx]
-      if (kept(k)) out[t] = k
+      if (kept(k) && !classified[name].locked?.[t] && out[t] !== k) {
+        out[t] = k
+        if (classified[name].ruleId) classified[name].ruleId[t] = RULE_ID['reconcile-views']
+      }
     }
     next[name] = out
   }
   for (const name of VIEW_NAMES) classified[name].cls.set(next[name])
 }
 
-function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = true, badges = true, brand = null }) {
+function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = true, badges = true, brand = null, semanticMasks = null }) {
   const [w, h, d] = size
   if (w * T > SLOTS.right[2] || h * T > SLOTS.right[3] || d * T > SLOTS.front[2]) {
     throw new Error(`a look of ${size.join(' x ')} cells does not fit the detail atlas (max ${SLOTS.right[2] / T} x ${SLOTS.right[3] / T} x ${SLOTS.front[2] / T})`)
@@ -897,6 +949,10 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
     }
     off += len
   }
+  const resolvedMasks = typeof semanticMasks === 'string'
+    ? readSemanticMasks(semanticMasks, vData)
+    : semanticMasks
+  const fullMaskMode = resolvedMasks?.mode === 'full'
 
   // 1. Measure dominant body paint RGB + PBR signature from the mid-door zone of the right view.
   const right = vData.right
@@ -950,16 +1006,16 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
   const pNorm = Math.hypot(paintRgb[0], paintRgb[1], paintRgb[2]) || 1
   const hueOfPaint = (r, g, b) => (r * paintRgb[0] + g * paintRgb[1] + b * paintRgb[2]) / (pNorm * (Math.hypot(r, g, b) || 1))
   const pbrClass = (rough, metal, l, dist, glassBand, r, g, b) => {
-    if (metal >= 140 || (metal > paintMetal + 70 && rough < 38)) return TRIM // chrome / brightwork
-    if (glassBand && rough <= Math.min(26, paintRough - 20) && metal <= Math.min(8, paintMetal - 1) && l > 0.06 && l < 0.85) return GLASS
-    if (rough >= paintRough + 10) return TRIM // matte cladding, rubber, intakes, diffuser, wiper
-    if (rough <= paintRough - 8 && l < paintLum * 0.80 && metal <= paintMetal - 2) return TRIM // gloss-black pillars
+    if (metal >= 140 || (metal > paintMetal + 70 && rough < 38)) return [TRIM, RULE_ID['pbr-chrome']] // chrome / brightwork
+    if (glassBand && rough <= Math.min(26, paintRough - 20) && metal <= Math.min(8, paintMetal - 1) && l > 0.06 && l < 0.85) return [GLASS, RULE_ID['pbr-glass']]
+    if (rough >= paintRough + 10) return [TRIM, RULE_ID['pbr-matte-trim']] // matte cladding, rubber, intakes, diffuser, wiper
+    if (rough <= paintRough - 8 && l < paintLum * 0.80 && metal <= paintMetal - 2) return [TRIM, RULE_ID['pbr-gloss-trim']] // gloss-black pillars
     const paintLike = Math.abs(rough - paintRough) <= 9 && Math.abs(metal - paintMetal) <= 8
-    if (paintLike && dist < 44 && l >= paintLum * 0.45) return PAINT
+    if (paintLike && dist < 44 && l >= paintLum * 0.45) return [PAINT, RULE_ID['pbr-paint']]
     // Paint in its own shadow (a door handle's recess, a shut line, the underside of a crease): the same PBR and hue,
     // only darker. Its darkness is drawn by the seams; told as trim it drew short black bars on a repaint.
-    if (paintLike && l >= paintLum * 0.30 && l < paintLum && hueOfPaint(r, g, b) > 0.985) return PAINT
-    return -1
+    if (paintLike && l >= paintLum * 0.30 && l < paintLum && hueOfPaint(r, g, b) > 0.985) return [PAINT, RULE_ID['pbr-shadow-paint']]
+    return [-1, 0]
   }
 
   // 3. Classify every view into PAINT / GLASS / LAMP / TRIM / WHEEL / NONE and write the detail atlas.
@@ -976,12 +1032,31 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
   const atlas = new Uint8Array(DETAIL_SIZE[0] * DETAIL_SIZE[1] * 4)
   const classes = {}
 
+  const applyRuleDiff = (v, snap, ruleName) => {
+    const rid = RULE_ID[ruleName]
+    for (let t = 0; t < v.n; t++) {
+      if (v.locked[t]) {
+        v.cls[t] = v.overrideCls[t]
+        v.wheel[t] = v.overrideWheel[t]
+        v.ruleId[t] = v.overrideRule[t]
+        continue
+      }
+      if (v.cls[t] !== snap[t]) v.ruleId[t] = rid
+    }
+  }
+
   const classified = {}
   for (const name of VIEW_NAMES) {
     const { W, H, rgba, mr } = vData[name]
     const n = W * H
     const cls = new Uint8Array(n).fill(NONE)
     const wheel = new Uint8Array(n)
+    const ruleId = new Uint8Array(n)
+    const locked = new Uint8Array(n)
+    const chromeOverride = new Uint8Array(n)
+    const overrideCls = new Uint8Array(n)
+    const overrideWheel = new Uint8Array(n)
+    const overrideRule = new Uint8Array(n)
     const lum = new Float32Array(n)
     const alpha = new Float32Array(n)
 
@@ -998,6 +1073,8 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         const rough = hasMR ? mr[o + 1] : 128
         const metal = hasMR ? mr[o + 2] : 0
 
+        if (fullMaskMode) continue
+
         // Side wheel zones first.
         if (name === 'right' || name === 'left') {
           let inWheel = false
@@ -1008,6 +1085,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
             if (dist <= wl.r * 1.18 && !isPaintColor(r, g, b)) {
               wheel[t] = 1
               cls[t] = WHEEL
+              ruleId[t] = RULE_ID['wheel-zone']
               inWheel = true
               break
             }
@@ -1020,6 +1098,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           const distEdge = Math.min(x, W - 1 - x) / W
           if (distEdge < 0.22 && !isPaintColor(r, g, b) && l < 0.30 && (!hasMR || rough >= 100)) {
             cls[t] = RUBBER
+            ruleId[t] = RULE_ID['end-tyre-rubber']
             continue
           }
         }
@@ -1037,7 +1116,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         //      and non-metallic, even when smoked/tinted down to lum ~0.12.
         const dist = Math.hypot(r - paintRgb[0], g - paintRgb[1], b - paintRgb[2])
         const inGlassBand = inSideGlassBand || inFrontGlassBand || inRearGlassBand || inTopGlassBand
-        const pbr = pbrClusters ? pbrClass(rough, metal, l, dist, inGlassBand && sat < 0.32, r, g, b) : -1
+        const [pbr, pbrRule] = pbrClusters ? pbrClass(rough, metal, l, dist, inGlassBand && sat < 0.32, r, g, b) : [-1, 0]
         const isGlossyGlass = pbrClusters
           ? pbr === GLASS
           : hasMR
@@ -1049,6 +1128,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
 
         if (inGlassBand && isGlossyGlass) {
           cls[t] = GLASS
+          ruleId[t] = pbr === GLASS ? pbrRule : RULE_ID['glass-band']
           continue
         }
 
@@ -1061,6 +1141,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           const darkerThanPaint = l < paintLum * 0.68 && (paintSat < 0.22 || r < paintRgb[0] * 0.76)
           if (y >= H * latMargin && y <= H * (1 - latMargin) && darkerThanPaint && (!hasMR || rough < 85)) {
             cls[t] = GLASS
+            ruleId[t] = RULE_ID['pano-roof']
             continue
           }
         }
@@ -1080,6 +1161,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
 
         if (inRearLamp && (!isPaintColor(r, g, b) || (hasMR && metal < paintMetal - 22)) && l > 0.14 && (!hasMR || rough < 140)) {
           cls[t] = LAMP
+          ruleId[t] = RULE_ID['rear-lamp']
           continue
         }
 
@@ -1087,6 +1169,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         // dark-charcoal SUV headlamps never get misclassified as body paint and turn white on light repaints!).
         if (inFrontLamp && hasMR && (metal > paintMetal + 15 || rough < paintRough - 10) && sat < 0.28 && l > 0.06) {
           cls[t] = LAMP
+          ruleId[t] = RULE_ID['front-lamp-pbr']
           continue
         }
 
@@ -1101,6 +1184,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           (pbrClusters ? pbr !== GLASS && (!hasMR || metal < 140) : paintSat <= 0.25)
         if (isTopLampBrowGlare) {
           cls[t] = PAINT
+          ruleId[t] = RULE_ID['top-brow-glare']
           continue
         }
         if (pbrClusters) {
@@ -1115,13 +1199,19 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
             (inTopMirrorCap && (!hasMR || (rough < 66 && !(rough >= 30 && rough <= 38 && metal <= 6 && l < 0.17))) && l >= 0.06)
           ) {
             cls[t] = PAINT
+            ruleId[t] = RULE_ID['mirror-cap-paint']
             continue
           }
           // By its PBR cluster; between clusters, paint only where it is near paint in both roughness and colour.
-          if (pbr === PAINT || pbr === TRIM) { cls[t] = pbr; continue }
-          if (pbr === -1 && Math.abs(rough - paintRough) <= 14 && dist < 52 && l >= paintLum * 0.45) { cls[t] = PAINT; continue }
+          if (pbr === PAINT || pbr === TRIM) { cls[t] = pbr; ruleId[t] = pbrRule; continue }
+          if (pbr === -1 && Math.abs(rough - paintRough) <= 14 && dist < 52 && l >= paintLum * 0.45) {
+            cls[t] = PAINT
+            ruleId[t] = RULE_ID['pbr-near-paint']
+            continue
+          }
         } else if (isPaintColor(r, g, b) && (!hasMR || rough < 115)) {
           cls[t] = PAINT
+          ruleId[t] = RULE_ID['color-paint']
           continue
         }
 
@@ -1129,16 +1219,82 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         // smoked reflector housings on `!pbrClusters` cars so night headlights never extinguish except tiny LEDs!).
         if (inFrontLamp && (!pbrClusters ? sat < 0.35 : (sat < 0.28 && l > 0.06 && (!hasMR || rough < 145)))) {
           cls[t] = LAMP
+          ruleId[t] = RULE_ID['front-lamp-housing']
           continue
         }
 
         // Matte dark trim, pillars, grilles, diffusers, mirror stalks, badges.
         cls[t] = TRIM
+        ruleId[t] = RULE_ID['fallback-trim']
       }
     }
 
+    // Apply saved 5-view semantic mask (`override` or `full` mode, #630).
+    let maskBadgeSpot = null
+    let maskPlateRect = null
+    const maskView = resolvedMasks?.views?.[name]
+    if (maskView) {
+      let mbx0 = W, mbx1 = -1, mby0 = H, mby1 = -1
+      let mpx0 = W, mpx1 = -1, mpy0 = H, mpy1 = -1
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const t = y * W + x
+          const mId = maskView.mask[t]
+          if (!fullMaskMode && mId === MASK_ID.NONE) continue
+          if (!fullMaskMode && alpha[t] <= 0) continue
+          locked[t] = 1
+          let mappedCls = NONE
+          let mappedRule = RULE_ID['mask-override']
+          let isWheel = 0
+          if (mId === MASK_ID.PAINT) mappedCls = PAINT
+          else if (mId === MASK_ID.TRIM) mappedCls = TRIM
+          else if (mId === MASK_ID.GLASS) mappedCls = GLASS
+          else if (mId === MASK_ID.LAMP) mappedCls = LAMP
+          else if (mId === MASK_ID.WHEEL) { mappedCls = WHEEL; isWheel = 1 }
+          else if (mId === MASK_ID.CHROME) { mappedCls = TRIM; chromeOverride[t] = 1 }
+          else if (mId === MASK_ID.RUBBER) mappedCls = RUBBER
+          else if (mId === MASK_ID.BADGE) {
+            mappedCls = PAINT
+            mappedRule = RULE_ID['mask-badge']
+            if (x < mbx0) mbx0 = x; if (x > mbx1) mbx1 = x
+            if (y < mby0) mby0 = y; if (y > mby1) mby1 = y
+          } else if (mId === MASK_ID.PLATE) {
+            mappedCls = TRIM
+            mappedRule = RULE_ID['mask-plate']
+            if (x < mpx0) mpx0 = x; if (x > mpx1) mpx1 = x
+            if (y < mpy0) mpy0 = y; if (y > mpy1) mpy1 = y
+          } else {
+            mappedCls = NONE
+            mappedRule = RULE_ID['none']
+          }
+          cls[t] = mappedCls
+          wheel[t] = isWheel
+          ruleId[t] = mappedRule
+          overrideCls[t] = mappedCls
+          overrideWheel[t] = isWheel
+          overrideRule[t] = mappedRule
+        }
+      }
+      if (mbx1 >= mbx0) {
+        const bw = mbx1 - mbx0 + 1, bh = mby1 - mby0 + 1
+        maskBadgeSpot = { cx: (mbx0 + mbx1) * 0.5 + 0.5, cy: (mby0 + mby1) * 0.5 + 0.5, span: Math.max(bw, bh) }
+      }
+      if (mpx1 >= mpx0) {
+        maskPlateRect = { x0: mpx0, x1: mpx1, y0: mpy0, y1: mpy1 }
+      }
+    }
+
+    if (fullMaskMode) {
+      classified[name] = {
+        W, H, rgba, mr, n, cls, wheel, lum, alpha,
+        ruleId, locked, chromeOverride, overrideCls, overrideWheel, overrideRule,
+        badgeSpot: maskBadgeSpot, clearedBadgeRect: null, maskPlateRect, plateRect: null,
+      }
+      continue
+    }
+
     // Swallow fake painted steering wheels / interior silhouettes enclosed inside glass panes.
-    swallowInsideGlass(cls, W, H, name)
+    swallowInsideGlass(cls, W, H, name, 9000, locked, ruleId)
 
     // Swallow enclosed PAINT islands trapped inside front headlamp housings (e.g. dark smoked reflector pockets on
     // charcoal SUVs whose RGB matches charcoal paint) so white/light repaints NEVER splatter paint inside headlights!
@@ -1166,7 +1322,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
       }
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
         const t = y * W + x
-        if (cls[t] === PAINT && !vis[t] && inZone(x, y)) cls[t] = LAMP
+        if (!locked[t] && cls[t] === PAINT && !vis[t] && inZone(x, y)) { cls[t] = LAMP; ruleId[t] = RULE_ID['swallow-lamp-paint'] }
       }
       // Close 1-2 texel TRIM/PAINT bays & sawteeth along the swept front headlamp bezel so borders stay crisp.
       if (name === 'front') {
@@ -1174,11 +1330,12 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
           if (!inZone(x, y)) continue
           const t = y * W + x
-          if (snap[t] !== PAINT && snap[t] !== TRIM) continue
+          if (locked[t] || (snap[t] !== PAINT && snap[t] !== TRIM)) continue
           let lc = 0
           for (const ni of [t - 1, t + 1, t - W, t + W]) if (snap[ni] === LAMP) lc++
           if (lc >= 3 || (snap[t - 1] === LAMP && snap[t + 1] === LAMP) || (snap[t - W] === LAMP && snap[t + W] === LAMP)) {
             cls[t] = LAMP
+            ruleId[t] = RULE_ID['swallow-lamp-paint']
           }
         }
       }
@@ -1190,13 +1347,16 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
       const snap = Uint8Array.from(cls)
       for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
         const t = y * W + x
-        if (snap[t] !== TRIM) continue
+        if (locked[t] || snap[t] !== TRIM) continue
         if (snap[t - 1] !== GLASS && snap[t + 1] !== GLASS && snap[t - W] !== GLASS && snap[t + W] !== GLASS) continue
         const o = t * 4, r = rgba[o], g = rgba[o + 1], b = rgba[o + 2]
         const mx = Math.max(r, g, b), mn = Math.min(r, g, b)
         const sat = (mx - mn) / Math.max(1, mx)
         // (Not chrome: a PBR car's bright window strip is brightwork, not fringe.)
-        if (sat < 0.25 && lum[t] > 0.26 && !(pbrClusters && mr[o + 2] >= 140)) cls[t] = GLASS
+        if (sat < 0.25 && lum[t] > 0.26 && !(pbrClusters && mr[o + 2] >= 140)) {
+          cls[t] = GLASS
+          ruleId[t] = RULE_ID['glass-band']
+        }
       }
     }
     // Scrub tiny isolated TRIM flecks along the upper edge/corners of rear glass (`suv-close-rear.png`).
@@ -1204,7 +1364,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
       const topSpeckMask = new Uint8Array(n)
       for (let y = Math.floor(H * 0.60); y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
         const t = y * W + x
-        if (cls[t] === TRIM && lum[t] > 0.24) topSpeckMask[t] = 1
+        if (!locked[t] && cls[t] === TRIM && lum[t] > 0.24) topSpeckMask[t] = 1
       }
       for (const part of partsOf(topSpeckMask, W, H)) {
         if (part.texels.length > 28) continue
@@ -1212,7 +1372,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         for (const t of part.texels) {
           if (cls[t - 1] === GLASS || cls[t + 1] === GLASS || cls[t - W] === GLASS || cls[t + W] === GLASS) { touchesGlass = true; break }
         }
-        if (touchesGlass) for (const t of part.texels) cls[t] = GLASS
+        if (touchesGlass) for (const t of part.texels) if (!locked[t]) { cls[t] = GLASS; ruleId[t] = RULE_ID['glass-band'] }
       }
     }
 
@@ -1223,7 +1383,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         const snap = Uint8Array.from(cls)
         for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
           const t = y * W + x
-          if (snap[t] !== TRIM && snap[t] !== PAINT) continue
+          if (locked[t] || (snap[t] !== TRIM && snap[t] !== PAINT)) continue
           const inRearZone =
             (name === 'rear' && y >= H * 0.44 && y <= H * 0.64 && Math.abs(x - W * 0.5) >= W * 0.14 && Math.abs(x - W * 0.5) <= W * 0.47 && isRearTail(x, y)) ||
             ((name === 'right' || name === 'left') && x <= W * 0.14 && y >= H * 0.44 && y <= H * 0.64)
@@ -1232,7 +1392,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           const o = t * 4, r = rgba[o], g = rgba[o + 1], b = rgba[o + 2]
           const isReddish = r > g * 1.40 && r > b * 1.15 && r > 32
           const isLens = snap[t] === TRIM && lum[t] > 0.20
-          if (isReddish || isLens) cls[t] = LAMP
+          if (isReddish || isLens) { cls[t] = LAMP; ruleId[t] = RULE_ID['rear-tail-promote'] }
         }
       }
       // Absorb stray inner/bottom TRIM notches cutting into the tail-lamp silhouette on PBR SUVs.
@@ -1240,10 +1400,10 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         const snap = Uint8Array.from(cls)
         for (let y = Math.floor(H * 0.44); y < Math.floor(H * 0.64); y++) for (let x = 1; x < W - 1; x++) {
           const t = y * W + x
-          if (snap[t] !== TRIM || Math.abs(x - W * 0.5) < W * 0.14) continue
+          if (locked[t] || snap[t] !== TRIM || Math.abs(x - W * 0.5) < W * 0.14) continue
           let lc = 0
           for (const ni of [t - 1, t + 1, t - W, t + W]) if (snap[ni] === LAMP) lc++
-          if (lc >= 2) cls[t] = LAMP
+          if (lc >= 2) { cls[t] = LAMP; ruleId[t] = RULE_ID['rear-tail-promote'] }
         }
       }
       // Center high-mounted stop lamp (CHMSL) bar aligned to 4-texel LAMPS rows so night braking always lights full red.
@@ -1259,7 +1419,11 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           const yLo = Math.max(0, yHi - 7)
           for (let y = yLo; y <= yHi; y++) {
             for (let x = Math.max(0, cxMid - halfBar); x <= Math.min(W - 1, cxMid + halfBar); x++) {
-              if (cls[y * W + x] === GLASS || (y >= yHi - 3 && cls[y * W + x] === TRIM)) cls[y * W + x] = LAMP
+              const t = y * W + x
+              if (!locked[t] && (cls[t] === GLASS || (y >= yHi - 3 && cls[t] === TRIM))) {
+                cls[t] = LAMP
+                ruleId[t] = RULE_ID['chmsl']
+              }
             }
           }
         }
@@ -1268,10 +1432,10 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
 
     // Locate and erase source OEM badges on front/rear/top paint whenever `--no-badges` is passed OR a fictional
     // `brand` ('marconi' | 'richter') is stamped in their place (#569).
-    let badgeSpot = null
+    let badgeSpot = maskBadgeSpot
     if ((!badges || brand) && (name === 'front' || name === 'rear' || name === 'top')) {
       const nonPaint = new Uint8Array(n)
-      for (let t = 0; t < n; t++) if (cls[t] === TRIM) nonPaint[t] = 1
+      for (let t = 0; t < n; t++) if (cls[t] === TRIM && !locked[t]) nonPaint[t] = 1
       let bx0 = W, by0 = H, bx1 = -1, by1 = -1
       for (const part of partsOf(nonPaint, W, H)) {
         const bw = part.x1 - part.x0 + 1, bh = part.y1 - part.y0 + 1
@@ -1292,14 +1456,15 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           (name === 'top' && Math.abs(pcy - H * 0.5) < H * 0.08 && pcx >= W * 0.75 && bw >= 4 && bh >= 4)
         // Wipe isolated small OEM model/trim badges or bumper smudges (e.g. rear-left badge on saloon) when `--no-badges` or branded.
         if (paintNbr > totalNbr * 0.78 && part.texels.length < 220 && (!badges || (brand && !inCenterBadge && (name === 'front' || (name === 'rear' && part.y0 >= H * 0.16 && Math.abs(pcx - W * 0.5) < W * 0.42))))) {
-          for (const t of part.texels) cls[t] = PAINT
+          for (const t of part.texels) if (!locked[t]) { cls[t] = PAINT; ruleId[t] = RULE_ID['badge-clear'] }
         }
         if (inCenterBadge) {
-          for (const t of part.texels) cls[t] = PAINT
+          for (const t of part.texels) if (!locked[t]) { cls[t] = PAINT; ruleId[t] = RULE_ID['badge-clear'] }
           // Also clear 1-texel halo right around the source emblem so zero dark/silver rim leaks under the new badge.
           for (let y = Math.max(0, part.y0 - 1); y <= Math.min(H - 1, part.y1 + 1); y++) {
             for (let x = Math.max(0, part.x0 - 1); x <= Math.min(W - 1, part.x1 + 1); x++) {
-              if (cls[y * W + x] === TRIM) cls[y * W + x] = PAINT
+              const t = y * W + x
+              if (!locked[t] && cls[t] === TRIM) { cls[t] = PAINT; ruleId[t] = RULE_ID['badge-clear'] }
             }
           }
           if (part.x0 < bx0) bx0 = part.x0
@@ -1308,7 +1473,6 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           if (part.y1 > by1) by1 = part.y1
         }
       }
-      let badgeSpot = null
       let clearedBadgeRect = null
       if (bx1 >= bx0) {
         // Clear a generous 9-texel shadow/outline halo around the erased source OEM emblem on front/rear/top paint so
@@ -1321,16 +1485,16 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           const hy1 = Math.min(Math.ceil(H * 0.76), by1 + 9)
           for (let y = hy0; y <= hy1; y++) for (let x = hx0; x <= hx1; x++) {
             const t = y * W + x
-            if (cls[t] !== TRIM) continue
+            if (locked[t] || cls[t] !== TRIM) continue
             let adjGlassOrLamp = false
             for (const q of [-1, 1, -W, W]) {
               const nk = cls[t + q]
               if (nk === GLASS || nk === LAMP || nk === NONE) { adjGlassOrLamp = true; break }
             }
-            if (!adjGlassOrLamp) cls[t] = PAINT
+            if (!adjGlassOrLamp) { cls[t] = PAINT; ruleId[t] = RULE_ID['badge-clear'] }
           }
         }
-        if (badgeImg) {
+        if (badgeImg && !badgeSpot) {
           const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1
           const span = Math.max(bw, bh)
           const cx = name === 'top' ? (bx0 + bx1) * 0.5 + 0.5 : W * 0.5
@@ -1338,15 +1502,23 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           badgeSpot = { cx, cy, span }
         }
       }
-      despeckle(cls, W, H)
-      classified[name] = { W, H, rgba, mr, n, cls, wheel, lum, alpha, badgeSpot, clearedBadgeRect }
+      despeckle(cls, W, H, 10, locked, ruleId)
+      classified[name] = {
+        W, H, rgba, mr, n, cls, wheel, lum, alpha,
+        ruleId, locked, chromeOverride, overrideCls, overrideWheel, overrideRule,
+        badgeSpot, clearedBadgeRect, maskPlateRect, plateRect: null,
+      }
       continue
     }
-    despeckle(cls, W, H)
-    classified[name] = { W, H, rgba, mr, n, cls, wheel, lum, alpha, badgeSpot, clearedBadgeRect: null }
+    despeckle(cls, W, H, 10, locked, ruleId)
+    classified[name] = {
+      W, H, rgba, mr, n, cls, wheel, lum, alpha,
+      ruleId, locked, chromeOverride, overrideCls, overrideWheel, overrideRule,
+      badgeSpot, clearedBadgeRect: null, maskPlateRect, plateRect: null,
+    }
   }
 
-  reconcileViews(classified, vData, kinds, size)
+  if (!fullMaskMode) reconcileViews(classified, vData, kinds, size)
   const isPbrTrimCluster = (v, t) => {
     if (!hasMR) return false
     const o = t * 4, r0 = v.rgba[o], g0 = v.rgba[o + 1], b0 = v.rgba[o + 2]
@@ -1356,8 +1528,9 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
   }
   // Reclassify tiny isolated < 120-texel GLASS islands (OEM badges, backup camera lenses, taillight corners)
   // so shiny spots never render as black window-frit blotches (#262).
-  for (const name of VIEW_NAMES) {
+  if (!fullMaskMode) for (const name of VIEW_NAMES) {
     const v = classified[name], { W, H, cls } = v
+    const snap = Uint8Array.from(cls)
     const gMask = new Uint8Array(v.n)
     for (let t = 0; t < v.n; t++) if (cls[t] === GLASS) gMask[t] = 1
     for (const part of partsOf(gMask, W, H)) {
@@ -1376,11 +1549,13 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         for (const t of part.texels) cls[t] = pbrClusters && isPbrTrimCluster(v, t) ? TRIM : PAINT
       }
     }
+    applyRuleDiff(v, snap, 'despeckle')
   }
   // On swept-back panoramic cars (`saloon`), project the top 2 rows of the rear CHMSL bar into `top` view as a
   // thin 3-texel strip along the top edge of the rear glass (#262).
-  if (panoramicRoof && classified.rear && classified.top) {
+  if (!fullMaskMode && panoramicRoof && classified.rear && classified.top) {
     const r = classified.rear, tp = classified.top, cxMid = r.W >> 1
+    const snapTop = Uint8Array.from(tp.cls)
     let chmslHi = -1, chmslLo = -1
     for (let y = r.H - 1; y >= Math.floor(r.H * 0.65); y--) {
       if (r.cls[y * r.W + cxMid] === LAMP) {
@@ -1407,10 +1582,11 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           }
         }
       }
+      applyRuleDiff(tp, snapTop, 'chmsl')
     }
   }
   // Clean saloon rear-left taillight black holes, lower-left bumper shadow scuff, and painted roof-rail A-pillar slit.
-  if (!pbrClusters) {
+  if (!fullMaskMode && !pbrClusters) {
     if (panoramicRoof && classified.top) {
       const tp = classified.top
       const snapTop = Uint8Array.from(tp.cls)
@@ -1424,9 +1600,11 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           if (!adjGlass) tp.cls[t] = PAINT
         }
       }
+      applyRuleDiff(tp, snapTop, 'pillar-seal')
     }
     if (classified.rear) {
       const r = classified.rear
+      const snapRInit = Uint8Array.from(r.cls)
       for (let pass = 0; pass < 3; pass++) {
         const snapR = Uint8Array.from(r.cls)
         for (let y = Math.floor(r.H * 0.44); y < Math.floor(r.H * 0.66); y++) for (let x = 1; x < r.W - 1; x++) {
@@ -1438,6 +1616,8 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           if (lc >= (snapR[t] === TRIM ? 1 : 2) && (snapR[t] === TRIM || r.lum[t] < 0.28)) r.cls[t] = LAMP
         }
       }
+      applyRuleDiff(r, snapRInit, 'rear-tail-promote')
+      const snapR2 = Uint8Array.from(r.cls)
       const bMask = new Uint8Array(r.n)
       for (let y = Math.floor(r.H * 0.18); y <= Math.ceil(r.H * 0.42); y++) for (let x = 0; x < r.W; x++) {
         if (Math.abs(x - r.W * 0.5) < r.W * 0.14) continue
@@ -1451,12 +1631,14 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           for (const t of part.texels) r.cls[t] = PAINT
         }
       }
+      applyRuleDiff(r, snapR2, 'despeckle')
     }
   }
   // Scrub white/grey specular teeth along curved headlamp brows (`front` & `top`), lower rear bumper shadow tears,
   // and jagged curved roof-rail/mirror cutouts on PBR cars after cross-view reconciliation (#262).
-  if (pbrClusters) {
+  if (!fullMaskMode && pbrClusters) {
     const f = classified.front
+    const snapF = Uint8Array.from(f.cls)
     for (let y = Math.floor(f.H * 0.46); y < Math.floor(f.H * 0.68); y++) for (let x = 0; x < f.W; x++) {
       if (Math.abs(x - f.W * 0.5) < f.W * 0.19) continue
       const t = y * f.W + x
@@ -1474,8 +1656,10 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
     for (const part of partsOf(fBrowMask, f.W, f.H)) {
       if (part.texels.length <= 80) for (const t of part.texels) f.cls[t] = PAINT
     }
+    applyRuleDiff(f, snapF, 'despeckle')
     for (const sName of ['right', 'left']) {
       const v = classified[sName]
+      const snapS = Uint8Array.from(v.cls)
       const sBrowMask = new Uint8Array(v.n)
       for (let y = Math.floor(v.H * 0.44); y <= Math.floor(v.H * 0.64); y++) {
         for (let x = Math.floor(v.W * 0.80); x < v.W; x++) {
@@ -1486,8 +1670,10 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
       for (const part of partsOf(sBrowMask, v.W, v.H)) {
         if (part.texels.length <= 55) for (const t of part.texels) v.cls[t] = PAINT
       }
+      applyRuleDiff(v, snapS, 'despeckle')
     }
     const r = classified.rear
+    const snapRear1 = Uint8Array.from(r.cls)
     const rMask = new Uint8Array(r.n)
     for (let y = Math.floor(r.H * 0.20); y < Math.floor(r.H * 0.68); y++) for (let x = 0; x < r.W; x++) {
       const t = y * r.W + x
@@ -1508,7 +1694,9 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         for (const t of part.texels) r.cls[t] = PAINT
       }
     }
+    applyRuleDiff(r, snapRear1, 'despeckle')
     // Close small inner/lower notches on PBR rear taillights so lower edges stay smooth.
+    const snapRear2 = Uint8Array.from(r.cls)
     for (let pass = 0; pass < 2; pass++) {
       const snapR = Uint8Array.from(r.cls)
       for (let y = Math.floor(r.H * 0.44); y < Math.floor(r.H * 0.64); y++) for (let x = 1; x < r.W - 1; x++) {
@@ -1520,9 +1708,11 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         if (lc >= 2 && (snapR[t] === TRIM || r.rgba[t * 4] > r.rgba[t * 4 + 1] * 1.25)) r.cls[t] = LAMP
       }
     }
+    applyRuleDiff(r, snapRear2, 'rear-tail-promote')
     // Smooth horizontal valance step (`y = 0.15..0.30 * H`) and drop small roof/arch/mirror TRIM specks (preserving true gloss-black & matte PBR clusters & continuous roof rails).
     for (const vName of ['right', 'left']) {
       const v = classified[vName]
+      const snapPillar = Uint8Array.from(v.cls)
       // Seal PAINT bleed inside the greenhouse B/C pillars and window surrounds so light repaints never stain pillars,
       // while leaving the protruding body-color wing-mirror cap (`x >= 0.55*W && y <= 0.68*H`) painted.
       const gy0 = Math.floor(v.H * 0.45), gy1 = Math.min(v.H - 1, Math.floor(v.H * 0.88))
@@ -1556,7 +1746,9 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           for (const t of part.texels) v.cls[t] = TRIM
         }
       }
+      applyRuleDiff(v, snapPillar, 'pillar-seal')
       // Scrub tiny stray TRIM flecks floating in painted fender/door panels above wheel arches (never touching PBR clusters).
+      const snapSpec = Uint8Array.from(v.cls)
       const tSpecMask = new Uint8Array(v.n)
       for (let y = Math.floor(v.H * 0.18); y < Math.floor(v.H * 0.72); y++) {
         for (let x = 1; x < v.W - 1; x++) {
@@ -1575,9 +1767,11 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         }
         if (totNbr > 0 && paintNbr >= totNbr * 0.75) for (const t of part.texels) v.cls[t] = PAINT
       }
+      applyRuleDiff(v, snapSpec, 'despeckle')
     }
     for (const vName of ['right', 'left', 'top']) {
       const v = classified[vName]
+      const snapRailAll = Uint8Array.from(v.cls)
       const gMask = new Uint8Array(v.n)
       for (let y = 0; y < v.H; y++) for (let x = 0; x < v.W; x++) {
         const t = y * v.W + x
@@ -1608,9 +1802,22 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           }
         }
       }
+      applyRuleDiff(v, snapRailAll, 'pillar-seal')
     }
   }
-  if (badgeImg) placeBadges(classified, vData, kinds, size, brand)
+  if (badgeImg) {
+    const prevFront = Uint8Array.from(classified.front.cls)
+    const prevRear = Uint8Array.from(classified.rear.cls)
+    const prevTop = Uint8Array.from(classified.top.cls)
+    const savedSpots = { front: classified.front.badgeSpot, rear: classified.rear.badgeSpot, top: classified.top.badgeSpot }
+    placeBadges(classified, vData, kinds, size, brand)
+    for (const bName of ['front', 'rear', 'top']) {
+      if (savedSpots[bName] && !classified[bName].badgeSpot) classified[bName].badgeSpot = savedSpots[bName]
+    }
+    applyRuleDiff(classified.front, prevFront, 'badge-clear')
+    applyRuleDiff(classified.rear, prevRear, 'badge-clear')
+    applyRuleDiff(classified.top, prevTop, 'badge-clear')
+  }
   // Ensure any fallback-located front/rear badge (such as Richter nose roundel) also clears `clearedBadgeRect` on `front` & `top`.
   for (const name of ['front', 'rear', 'top']) {
     const c = classified[name]
@@ -1622,26 +1829,36 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
     else c.clearedBadgeRect = [Math.min(c.clearedBadgeRect[0], x0), Math.max(c.clearedBadgeRect[1], x1), Math.min(c.clearedBadgeRect[2], y0), Math.max(c.clearedBadgeRect[3], y1)]
   }
   // Keep central front grille trim/chrome strictly free of misprojected side-view or top-view LAMP texels before despeckle.
-  {
+  if (!fullMaskMode) {
     const f = classified.front
     for (let y = 0; y < f.H; y++) for (let x = 0; x < f.W; x++) {
-      if (Math.abs(x - f.W * 0.5) < f.W * 0.22 && f.cls[y * f.W + x] === LAMP) f.cls[y * f.W + x] = TRIM
+      const t = y * f.W + x
+      if (!f.locked[t] && Math.abs(x - f.W * 0.5) < f.W * 0.22 && f.cls[t] === LAMP) {
+        f.cls[t] = TRIM; f.ruleId[t] = RULE_ID['despeckle']
+      }
     }
     const topV = classified.top
     for (let y = 0; y < topV.H; y++) for (let x = Math.floor(topV.W * 0.78); x < topV.W; x++) {
-      if (Math.abs(y - topV.H * 0.5) < topV.H * 0.22 && topV.cls[y * topV.W + x] === LAMP) topV.cls[y * topV.W + x] = TRIM
+      const t = y * topV.W + x
+      if (!topV.locked[t] && Math.abs(y - topV.H * 0.5) < topV.H * 0.22 && topV.cls[t] === LAMP) {
+        topV.cls[t] = TRIM; topV.ruleId[t] = RULE_ID['despeckle']
+      }
+    }
+    for (const name of VIEW_NAMES) {
+      const v = classified[name]
+      despeckle(v.cls, v.W, v.H, 10, v.locked, v.ruleId)
     }
   }
-  for (const name of VIEW_NAMES) despeckle(classified[name].cls, classified[name].W, classified[name].H)
   // Smooth border steps along the lower rear bumper valance & upper roof rails on PBR cars without biting thin trims or genuine gloss-black/matte clusters.
-  if (pbrClusters) {
+  if (!fullMaskMode && pbrClusters) {
     for (const name of VIEW_NAMES) {
       const v = classified[name], { cls, W, H } = v
+      const snapAll = Uint8Array.from(cls)
       for (let pass = 0; pass < 4; pass++) {
         const snap = Uint8Array.from(cls)
         for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
           const t = y * W + x, own = snap[t]
-          if (own !== PAINT && own !== TRIM) continue
+          if (v.locked[t] || (own !== PAINT && own !== TRIM)) continue
           if (own === TRIM && hasMR) {
             const o = t * 4, r0 = v.rgba[o], g0 = v.rgba[o + 1], b0 = v.rgba[o + 2]
             const l0 = (0.299 * r0 + 0.587 * g0 + 0.114 * b0) / 255
@@ -1658,11 +1875,24 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           if (otherC >= 3) cls[t] = own === PAINT ? TRIM : PAINT
         }
       }
+      applyRuleDiff(v, snapAll, 'despeckle')
+    }
+  }
+
+  // Final belt-and-suspenders enforcement of semantic mask overrides (#630).
+  for (const name of VIEW_NAMES) {
+    const v = classified[name]
+    for (let t = 0; t < v.n; t++) {
+      if (v.locked[t]) {
+        v.cls[t] = v.overrideCls[t]
+        v.wheel[t] = v.overrideWheel[t]
+        v.ruleId[t] = v.overrideRule[t]
+      }
     }
   }
 
   for (const name of VIEW_NAMES) {
-    const { W, H, rgba, mr, n, cls, wheel, lum, alpha, badgeSpot, clearedBadgeRect } = classified[name]
+    const { W, H, rgba, mr, n, cls, wheel, lum, alpha, badgeSpot, clearedBadgeRect, chromeOverride, ruleId, maskPlateRect } = classified[name]
 
     // Thin shut-line seams on PAINT (door cuts, hood cut, trunk cut): exact same thin-seam filter as sf/detail.mjs.
     const isPaint = new Uint8Array(n)
@@ -1898,16 +2128,17 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
           // Eliminate white-background PNG anti-aliasing halo on dark trim (A-pillars, mirror undersides, window
           // surrounds, lamp rims) and convert PBR SUV upper-greenhouse/roof-rail brightwork to clean Shadowline trim.
           if (cls[t] === TRIM) {
-            const chrome = hasMR && mr[so + 2] >= 140
-            const isFrontLampBrow = pbrClusters && name === 'front' && y >= H * 0.40 && y <= H * 0.64 && Math.abs(x - W * 0.5) >= W * 0.21
-            const isSideLampBrow = pbrClusters && (name === 'right' || name === 'left') && x >= W * 0.82 && y >= H * 0.40 && y <= H * 0.62
+            const forcedChrome = chromeOverride?.[t] === 1
+            const chrome = forcedChrome || (hasMR && mr[so + 2] >= 140)
+            const isFrontLampBrow = !forcedChrome && pbrClusters && name === 'front' && y >= H * 0.40 && y <= H * 0.64 && Math.abs(x - W * 0.5) >= W * 0.21
+            const isSideLampBrow = !forcedChrome && pbrClusters && (name === 'right' || name === 'left') && x >= W * 0.82 && y >= H * 0.40 && y <= H * 0.62
             const browL = (0.299 * r + 0.587 * g + 0.114 * b) / 255
             const browMx = Math.max(r, g, b), browMn = Math.min(r, g, b)
             const browSat = (browMx - browMn) / Math.max(1, browMx)
-            const isFrontLowerIntakeTrim = pbrClusters && name === 'front' && y < H * 0.36 && Math.abs(x - W * 0.5) >= W * 0.22 && browL > 0.36 && browSat < 0.22
-            const isRearReflector = pbrClusters && name === 'rear' && y >= H * 0.18 && y <= H * 0.42 && r > g * 1.35 && r > 55
-            const isFrontLampBrowTrim = pbrClusters && name === 'front' && y >= H * 0.46 && Math.abs(x - W * 0.5) >= W * 0.19 && !chrome
-            const inShadowlineZone = pbrClusters && (
+            const isFrontLowerIntakeTrim = !forcedChrome && pbrClusters && name === 'front' && y < H * 0.36 && Math.abs(x - W * 0.5) >= W * 0.22 && browL > 0.36 && browSat < 0.22
+            const isRearReflector = !forcedChrome && pbrClusters && name === 'rear' && y >= H * 0.18 && y <= H * 0.42 && r > g * 1.35 && r > 55
+            const isFrontLampBrowTrim = !forcedChrome && pbrClusters && name === 'front' && y >= H * 0.46 && Math.abs(x - W * 0.5) >= W * 0.19 && !chrome
+            const inShadowlineZone = !forcedChrome && pbrClusters && (
               ((name === 'right' || name === 'left') && y >= H * 0.44) ||
               (name === 'rear' && (y >= H * 0.50 || y < H * 0.42)) ||
               (name === 'top' && (y < H * 0.30 || y > H * 0.70))
@@ -1993,9 +2224,11 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
               } else if (pbrFrontLens && pbrFrontLens[t]) {
                 [r, g, b] = pbrFrontLens[t]
                 a = Math.max(a, 0.98)
+                ruleId[t] = RULE_ID['front-lens-proc']
               } else if (isAmberBrow) {
                 a = Math.max(a, 0.95)
                 r = 244; g = 168; b = 56
+                ruleId[t] = RULE_ID['front-lens-proc']
               } else if (isUpperBrow || fringe[t] || isDiffuseGlare) {
                 a = Math.max(a, 0.96)
                 r = 16; g = 20; b = 26
@@ -2033,8 +2266,8 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         const t = y * W + x
         if (cls[t] === TRIM && (isSuvRear || lum[t] > 0.22)) plateMask[t] = 1
       }
-      let bestPlate = null
-      for (const part of partsOf(plateMask, W, H)) {
+      let bestPlate = maskPlateRect ?? null
+      if (!bestPlate) for (const part of partsOf(plateMask, W, H)) {
         const pw = part.x1 - part.x0 + 1, ph = part.y1 - part.y0 + 1
         if (pw >= 24 && ph >= 8 && Math.abs((part.x0 + part.x1) * 0.5 - W * 0.5) < W * 0.07) {
           if (!bestPlate || part.texels.length > bestPlate.texels.length) bestPlate = part
@@ -2050,6 +2283,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
       if (bestPlate) {
         const px0 = Math.max(0, bestPlate.x0 - 2), px1 = Math.min(W - 1, bestPlate.x1 + 2)
         const py0 = Math.max(0, bestPlate.y0 - 1), py1 = Math.min(H - 1, bestPlate.y1 + 1)
+        classified[name].plateRect = [px0, px1, py0, py1]
         const pw = px1 - px0 + 1, ph = py1 - py0 + 1
         const innerW = Math.max(8, pw - 2), innerH = Math.max(4, ph - 2)
         const hdrH = Math.max(2, Math.min(5, Math.round(innerH * 0.24)))
@@ -2100,6 +2334,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
             }
             const o = ((sy + y) * DETAIL_SIZE[0] + sx + x) * 4
             atlas[o] = pr; atlas[o + 1] = pg; atlas[o + 2] = pb; atlas[o + 3] = 255
+            ruleId[y * W + x] = RULE_ID['plate-stamp']
           }
         }
       }
@@ -2136,6 +2371,12 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
         }
       }
       stampAtlasBadge(atlas, DETAIL_SIZE[0], name, W, H, badgeImg, badgeSpot.cx, badgeSpot.cy, badgeSpot.sizePx, badgeSpot.sizePy)
+      for (let y = Math.max(0, Math.floor(badgeSpot.cy - badgeSpot.sizePy * 0.5)); y <= Math.min(H - 1, Math.ceil(badgeSpot.cy + badgeSpot.sizePy * 0.5)); y++) {
+        for (let x = Math.max(0, Math.floor(badgeSpot.cx - badgeSpot.sizePx * 0.5)); x <= Math.min(W - 1, Math.ceil(badgeSpot.cx + badgeSpot.sizePx * 0.5)); x++) {
+          const o = ((sy + y) * DETAIL_SIZE[0] + sx + x) * 4
+          if (atlas[o + 3] > 32 && ruleId[y * W + x] !== RULE_ID['mask-badge']) ruleId[y * W + x] = RULE_ID['badge-stamp']
+        }
+      }
     }
 
     classes[name] = { W, H, cls, wells: name === 'right' || name === 'left' ? wells : [] }
@@ -2184,9 +2425,21 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
     wells,
     paintKind,
     paintRgb,
+    paintRough,
+    paintMetal,
+    hasMR,
     pictureOf,
-    // Each view's classes beside its colour and PBR texels, for checks (test/bake-mesh.mjs).
-    views: Object.fromEntries(VIEW_NAMES.map((name) => [name, { W: classified[name].W, H: classified[name].H, cls: classified[name].cls, rgba: classified[name].rgba, mr: classified[name].mr }])),
+    // Each view's classes beside its colour, PBR texels, and rule attribution (#262, #630).
+    views: Object.fromEntries(VIEW_NAMES.map((name) => [name, {
+      W: classified[name].W,
+      H: classified[name].H,
+      cls: classified[name].cls,
+      ruleId: classified[name].ruleId,
+      rgba: classified[name].rgba,
+      mr: classified[name].mr,
+      badgeSpot: classified[name].badgeSpot,
+      plateRect: classified[name].plateRect,
+    }])),
   }
 }
 
@@ -2651,14 +2904,23 @@ function computeCabinSeatsAndEye(kinds, [w, h, d], per) {
   }
 }
 
-// ── Main GLB-to-library-car pipeline ──
+// ── Stage-1 geometry + 5-view raster disk cache & per-texel provenance (#630) ──
 
-export function bakeGlbToCar(opts) {
+function writeAtomic(filePath, data) {
+  mkdirSync(dirname(filePath), { recursive: true })
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`
+  writeFileSync(tmp, data)
+  renameSync(tmp, filePath)
+}
+
+/**
+ * Stage 1 of GLB baking (GLB parse, Wasm watertight voxel/smooth bake, and 5-view orthographic rasterization),
+ * cached on disk by content hash + geometry parameters (`VWBK` binary) so Stage-2 material/mask/cabin edits
+ * skip GLB decoding and Wasm mesh baking in ~20 ms.
+ */
+export function bakeGlbGeometryStage(opts) {
   const {
     glbPath,
-    id,
-    name = id,
-    kind = 'car',
     long = 184,
     pad = 2,
     fitTall = 0,
@@ -2667,20 +2929,57 @@ export function bakeGlbToCar(opts) {
     symmetrize = true,
     bilateralIters = 3,
     creaseCos = 0.72,
-    sheetPath = '',
-    matsPath = '',
-    cabin = 'saloon',
-    wheels = WHEEL_PRESETS[cabin] ?? WHEEL_PRESETS.saloon,
-    colours = ['white', 'black', 'red', 'navy', 'silver'],
-    badges = true,
-    brand = brandForCar(id),
-    preferSheet = false,
-    tail,
-    panoramicRoof = true,
+    needViews = true,
+    cache = true,
+    cacheDir = join(homedir(), '.village', 'engine', 'bake-cache'),
   } = opts
+  const s0 = performance.now()
+  const glbBytes = readFileSync(glbPath)
+  const hash = createHash('sha256')
+    .update(`VWBK:${BAKE_CACHE_VERSION}:`)
+    .update(glbBytes)
+    .update(JSON.stringify({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos, T, needViews }))
+    .digest('hex')
+  const cachePath = cache ? join(resolve(cacheDir), `${hash}.vwbake.bin`) : ''
 
-  const t0 = performance.now()
-  const glb = readGlb(readFileSync(glbPath))
+  if (cachePath && existsSync(cachePath)) {
+    try {
+      const buf = readFileSync(cachePath)
+      if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'VWBK') {
+        const hdrLen = buf.readUInt32LE(4)
+        if (8 + hdrLen <= buf.length) {
+          const hdr = JSON.parse(buf.toString('utf8', 8, 8 + hdrLen))
+          if (hdr.version === BAKE_CACHE_VERSION) {
+            let at = 8 + hdrLen
+            const cells = new Uint16Array(hdr.cellsLen)
+            Buffer.from(cells.buffer).set(buf.subarray(at, at + hdr.cellsLen * 2))
+            at += hdr.cellsLen * 2
+            const surface = new Uint32Array(hdr.surfaceLen)
+            Buffer.from(surface.buffer).set(buf.subarray(at, at + hdr.surfaceLen * 4))
+            at += hdr.surfaceLen * 4
+            let views = null
+            if (hdr.dims?.length === 5) {
+              const rgba = Uint8Array.from(buf.subarray(at, at + hdr.rgbaLen)); at += hdr.rgbaLen
+              const mr = Uint8Array.from(buf.subarray(at, at + hdr.mrLen)); at += hdr.mrLen
+              const norm = Uint8Array.from(buf.subarray(at, at + hdr.normLen)); at += hdr.normLen
+              views = { dims: hdr.dims, rgba, mr, norm }
+            }
+            return {
+              baked: { size: hdr.size, metrics: hdr.metrics, cells, surface },
+              views,
+              hasMR: !!hdr.hasMR,
+              hasBaseTex: !!hdr.hasBaseTex,
+              cacheHit: true,
+              cacheKey: hash,
+              stage1Ms: +(performance.now() - s0).toFixed(0),
+            }
+          }
+        }
+      }
+    } catch { /* fall through to cold compute */ }
+  }
+
+  const glb = readGlb(glbBytes)
   const baked = wasmBakeMesh(glb.verts, glb.indices, {
     long,
     pad,
@@ -2693,6 +2992,177 @@ export function bakeGlbToCar(opts) {
   })
   if (!baked) throw new Error('wasmBakeMesh failed (core.wasm not loaded or invalid mesh)')
 
+  const hasBaseTex = !!glb.baseTex
+  const hasMR = !!glb.mrTex
+  let views = null
+  if (needViews && glb.baseTex) {
+    views = wasmBakeRasterViews(
+      glb.uvs,
+      glb.baseTex.data,
+      glb.baseTex.width,
+      glb.baseTex.height,
+      glb.mrTex?.data ?? new Uint8Array(0),
+      glb.mrTex?.width ?? 0,
+      glb.mrTex?.height ?? 0,
+      T,
+    )
+    if (!views) throw new Error('wasmBakeRasterViews failed')
+  }
+
+  if (cachePath) {
+    const hdrObj = {
+      version: BAKE_CACHE_VERSION,
+      size: baked.size,
+      metrics: baked.metrics,
+      hasMR,
+      hasBaseTex,
+      cellsLen: baked.cells.length,
+      surfaceLen: baked.surface.length,
+      dims: views ? views.dims : null,
+      rgbaLen: views ? views.rgba.byteLength : 0,
+      mrLen: views ? views.mr.byteLength : 0,
+      normLen: views ? views.norm.byteLength : 0,
+    }
+    const hdrBuf = Buffer.from(JSON.stringify(hdrObj), 'utf8')
+    const head = Buffer.alloc(8)
+    head.write('VWBK', 0, 4, 'ascii')
+    head.writeUInt32LE(hdrBuf.length, 4)
+    const parts = [
+      head,
+      hdrBuf,
+      Buffer.from(baked.cells.buffer, baked.cells.byteOffset, baked.cells.byteLength),
+      Buffer.from(baked.surface.buffer, baked.surface.byteOffset, baked.surface.byteLength),
+    ]
+    if (views) {
+      parts.push(
+        Buffer.from(views.rgba.buffer, views.rgba.byteOffset, views.rgba.byteLength),
+        Buffer.from(views.mr.buffer, views.mr.byteOffset, views.mr.byteLength),
+        Buffer.from(views.norm.buffer, views.norm.byteOffset, views.norm.byteLength),
+      )
+    }
+    try { writeAtomic(cachePath, Buffer.concat(parts)) } catch { /* cache write is best-effort */ }
+  }
+
+  return {
+    baked,
+    views,
+    hasMR,
+    hasBaseTex,
+    cacheHit: false,
+    cacheKey: hash,
+    stage1Ms: +(performance.now() - s0).toFixed(0),
+  }
+}
+
+/** Writes compact `<basePath>.prov.json` + `<basePath>.prov.bin` provenance sidecar (10 bytes/texel). */
+export function writeProvenance(basePath, prov) {
+  const stem = resolve(basePath).replace(/\.(json|prov\.json|prov\.bin)$/, '')
+  const viewMeta = {}
+  const chunks = []
+  let offset = 0
+  for (const name of VIEW_NAMES) {
+    const v = prov.views?.[name]
+    if (!v) continue
+    const n = v.W * v.H
+    const rgbaBuf = Buffer.from(v.rgba.buffer, v.rgba.byteOffset, n * 4)
+    const mrBuf = v.mr?.byteLength >= n * 4 ? Buffer.from(v.mr.buffer, v.mr.byteOffset, n * 4) : Buffer.alloc(n * 4)
+    const clsBuf = Buffer.from(v.cls.buffer, v.cls.byteOffset, n)
+    const ruleBuf = Buffer.from(v.ruleId.buffer, v.ruleId.byteOffset, n)
+    chunks.push(rgbaBuf, mrBuf, clsBuf, ruleBuf)
+    viewMeta[name] = { W: v.W, H: v.H, offset, len: n }
+    offset += n * 10
+  }
+  const meta = {
+    version: 1,
+    id: prov.id,
+    size: prov.size,
+    per: prov.per ?? 4,
+    hasMR: !!prov.hasMR,
+    paintRgb: prov.paintRgb,
+    paintRough: prov.paintRough,
+    paintMetal: prov.paintMetal,
+    ruleNames: prov.ruleNames ?? RULE_NAMES,
+    views: viewMeta,
+  }
+  writeAtomic(`${stem}.prov.json`, JSON.stringify(meta, null, 1))
+  writeAtomic(`${stem}.prov.bin`, Buffer.concat(chunks))
+  return { jsonPath: `${stem}.prov.json`, binPath: `${stem}.prov.bin` }
+}
+
+/** Reads `<basePath>.prov.json` + `<basePath>.prov.bin` into typed per-view views. */
+export function readProvenance(basePath) {
+  const stem = resolve(basePath).replace(/\.(json|prov\.json|prov\.bin)$/, '')
+  const jsonPath = `${stem}.prov.json`
+  const binPath = `${stem}.prov.bin`
+  if (!existsSync(jsonPath) || !existsSync(binPath)) return null
+  const meta = JSON.parse(readFileSync(jsonPath, 'utf8'))
+  const bin = readFileSync(binPath)
+  const views = {}
+  for (const [name, info] of Object.entries(meta.views ?? {})) {
+    const n = info.len
+    let at = info.offset
+    const rgba = Uint8Array.from(bin.subarray(at, at + n * 4)); at += n * 4
+    const mr = Uint8Array.from(bin.subarray(at, at + n * 4)); at += n * 4
+    const cls = Uint8Array.from(bin.subarray(at, at + n)); at += n
+    const ruleId = Uint8Array.from(bin.subarray(at, at + n))
+    views[name] = { W: info.W, H: info.H, rgba, mr, cls, ruleId }
+  }
+  return { ...meta, views }
+}
+
+// ── Main GLB-to-library-car pipeline ──
+
+export function bakeGlbToCar(opts) {
+  const {
+    glbPath = opts.glb,
+    id,
+    name = id,
+    kind = 'car',
+    long = opts.targetLen ?? 184,
+    pad = 2,
+    fitTall = 0,
+    fitWide = 0,
+    flipFront = false,
+    symmetrize = true,
+    bilateralIters = 3,
+    creaseCos = 0.72,
+    sheetPath = '',
+    matsPath = '',
+    cabin = opts.style ?? 'saloon',
+    wheels = WHEEL_PRESETS[cabin] ?? WHEEL_PRESETS.saloon,
+    colours = ['white', 'black', 'red', 'navy', 'silver'],
+    badges = true,
+    brand = brandForCar(id),
+    preferSheet = false,
+    tail,
+    panoramicRoof = true,
+    cache = opts.useCache ?? true,
+    cacheDir = join(homedir(), '.village', 'engine', 'bake-cache'),
+    maskDir = '',
+    semanticMasks = null,
+    exportMasksDir = '',
+    provenance: wantProvenance = false,
+  } = opts
+
+  const t0 = performance.now()
+  const extSheetReady = Boolean(sheetPath && matsPath && existsSync(sheetPath) && existsSync(matsPath))
+  const stage1 = bakeGlbGeometryStage({
+    glbPath,
+    long,
+    pad,
+    fitTall,
+    fitWide,
+    flipFront,
+    symmetrize,
+    bilateralIters,
+    creaseCos,
+    needViews: !(extSheetReady && preferSheet),
+    cache,
+    cacheDir,
+  })
+  const baked = stage1.baked
+  const s2Start = performance.now()
+
   const [w, h, d] = baked.size
   const per = 4
   const origCells = Uint16Array.from(baked.cells)
@@ -2703,8 +3173,10 @@ export function bakeGlbToCar(opts) {
   let paintKind = MAT_STEEL | (8 << 8)
   let detailStats = null
   let viewStats = null
+  let builtProvenance = null
+  let builtClassified = null
 
-  const useModeA = sheetPath && matsPath && existsSync(sheetPath) && existsSync(matsPath) && (preferSheet || !glb.baseTex)
+  const useModeA = extSheetReady && (preferSheet || !stage1.hasBaseTex)
   if (useModeA) {
     // Mode A: External 5-view sheet + material map (fallback for untextured high-res geometry GLBs).
     const groundRow = (() => {
@@ -2830,26 +3302,40 @@ export function bakeGlbToCar(opts) {
     const pockets = fillPockets(outsideKinds, baked.size)
     outsideKinds = pockets.kinds
     detailPng = made.pictureOf(outsideKinds)
-  } else if (glb.baseTex) {
-    // Mode B: Pure GLB textured bake (zero external sheets!).
-    const hasMR = !!glb.mrTex
-    const views = wasmBakeRasterViews(
-      glb.uvs,
-      glb.baseTex.data,
-      glb.baseTex.width,
-      glb.baseTex.height,
-      glb.mrTex?.data ?? new Uint8Array(0),
-      glb.mrTex?.width ?? 0,
-      glb.mrTex?.height ?? 0,
-      T,
-    )
-    if (!views) throw new Error('wasmBakeRasterViews failed')
-    const built = buildDetailFromGlbViews({ kinds: outsideKinds, size: baked.size, views, hasMR, panoramicRoof, badges, brand })
+  } else if (stage1.views) {
+    // Mode B: Pure GLB textured bake (zero external sheets, Stage-1 views already cached!).
+    const hasMR = stage1.hasMR
+    const views = stage1.views
+    const built = buildDetailFromGlbViews({
+      kinds: outsideKinds,
+      size: baked.size,
+      views,
+      hasMR,
+      panoramicRoof,
+      badges,
+      brand,
+      semanticMasks: semanticMasks ?? (maskDir || null),
+    })
     outsideKinds = built.kinds
     wells = built.wells
     paintKind = built.paintKind
     detailStats = built.counts
     viewStats = built.views
+    builtClassified = built.views
+    if (wantProvenance || exportMasksDir) {
+      builtProvenance = {
+        version: 1,
+        id,
+        size: baked.size,
+        per,
+        hasMR: built.hasMR,
+        paintRgb: built.paintRgb,
+        paintRough: built.paintRough,
+        paintMetal: built.paintMetal,
+        ruleNames: RULE_NAMES,
+        views: built.views,
+      }
+    }
     // (The arch gaps cut above keep their baked surface words: the GLB's own arch is open there, so its true surface
     // is the fender lip's, and dropping the words drew the lip as a stair of bare cells. The call that once meant to
     // drop them passed the wrong arguments to page/wheels.ts filterCarvedSurface and dropped nothing.)
@@ -3161,10 +3647,23 @@ export function bakeGlbToCar(opts) {
     ...(detailPng ? { detail: { size: DETAIL_SIZE, png: detailPng.toString('base64') } } : {}),
   }
 
+  if (exportMasksDir && builtClassified) {
+    writeSemanticMasks(exportMasksDir, builtClassified, { assetId: id, assetType: kind, mode: 'full' })
+  }
+
+  const totalMs = +(performance.now() - t0).toFixed(0)
+  const stage2Ms = +(performance.now() - s2Start).toFixed(0)
+
   return {
     record,
+    ...(builtProvenance ? { provenance: builtProvenance } : {}),
+    ...(builtClassified ? { classified: builtClassified } : {}),
     stats: {
-      ms: +(performance.now() - t0).toFixed(0),
+      ms: totalMs,
+      stage1Ms: stage1.stage1Ms,
+      stage2Ms,
+      cacheHit: stage1.cacheHit,
+      cacheKey: stage1.cacheKey,
       size: baked.size,
       bodySize: bodyCoarse.size,
       metrics: baked.metrics,
@@ -3218,10 +3717,11 @@ if (isMain) {
   const outDir = arg('out')
   const id = arg('id', 'car')
   if (!glbPath || !outDir) {
-    console.error('usage: node sf/bake-mesh.mjs --glb <file.glb> --out <lib-dir> --id <id> [--name "..."] [--long 184] [--tall 0.307] [--wide 0.435] [--cabin saloon|suv] [--sheet <png> --mats <png>]')
+    console.error('usage: node sf/bake-mesh.mjs --glb <file.glb> --out <lib-dir> --id <id> [--name "..."] [--long 184] [--tall 0.307] [--wide 0.435] [--cabin saloon|suv] [--sheet <png> --mats <png>] [--masks <dir>] [--export-masks <dir>] [--provenance] [--no-cache]')
     process.exit(1)
   }
-  const { record, stats } = bakeGlbToCar({
+  const outAbs = resolve(outDir)
+  const { record, provenance, stats } = bakeGlbToCar({
     glbPath: resolve(glbPath),
     id,
     name: arg('name', id),
@@ -3236,9 +3736,15 @@ if (isMain) {
     badges: !flag('no-badges'),
     tail: arg('tail') || undefined,
     panoramicRoof: !flag('no-glass-roof'),
+    cache: !flag('no-cache'),
+    ...(arg('cache') ? { cacheDir: resolve(arg('cache')) } : {}),
+    ...(arg('masks') ? { maskDir: resolve(arg('masks')) } : {}),
+    ...(arg('export-masks') ? { exportMasksDir: resolve(arg('export-masks')) } : {}),
+    provenance: flag('provenance'),
   })
-  const entry = writeBakedCar(resolve(outDir), id, record)
-  console.log(`baked ${id} (${record.name}) in ${stats.ms} ms -> ${join(resolve(outDir), entry.path)} (${(entry.bytes / 1024).toFixed(0)} KB)`)
+  const entry = writeBakedCar(outAbs, id, record)
+  if (provenance) writeProvenance(join(outAbs, id), provenance)
+  console.log(`baked ${id} (${record.name}) in ${stats.ms} ms (${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms) -> ${join(outAbs, entry.path)} (${(entry.bytes / 1024).toFixed(0)} KB)`)
   console.log(`  size=${stats.size.join('x')} body=${stats.bodySize.join('x')} surface=${stats.surfaceCorners} corners (${(stats.surfaceBytes / 1024).toFixed(0)} KB b64) detail=${(stats.detailBytes / 1024).toFixed(0)} KB cabin=${stats.cabinCells} cells (${stats.cabinClipped} clipped)`)
   console.log(`  metrics: yaw=${stats.metrics.yawDeg.toFixed(2)}° tall=${stats.metrics.finalTallRatio.toFixed(3)} wide=${stats.metrics.finalWideRatio.toFixed(3)} sym=${(stats.metrics.sidesAlike * 100).toFixed(1)}% leaky=${stats.metrics.leaky}`)
   console.log(`  wheels: ${stats.wells.map((w) => `(x=${w.x.toFixed(1)}, y=${w.y.toFixed(1)}, r=${w.r.toFixed(1)})`).join('  ')}`)

@@ -4,6 +4,7 @@
 // & `engine.recorder`, detects live human input for instant `SessionControl` takeover, and maintains
 // an optional rolling WebM video ring buffer for `F10` ("What Just Happened?") & `game_record_*`.
 import type { BufferFrame } from '../buffer-qa.ts'
+import type { PieceDebugView } from '../pieces.ts'
 import type { PickInfo, VehicleSnap } from '../recorder.ts'
 import type { StudioExtensionRegistry } from './ext.ts'
 import type { GameBookmark, StudioControlState, StudioCtx, StudioEngineHandle } from './types.ts'
@@ -308,8 +309,8 @@ export interface AgentBridgeHandle {
   readonly connected: boolean
   captureBookmark(): GameBookmark
   teleportToBookmark(b: GameBookmark): void
-  captureFrame(mode?: 'color' | 'heat' | 'farIds'): Promise<{ dataUrl: string; width: number; height: number; mode: string }>
-  pickAt(u?: number, v?: number): Promise<PickInfo & { farBuildingId?: number | null; farFace?: number | null }>
+  captureFrame(mode?: 'color' | 'heat' | 'farIds' | PieceDebugView): Promise<{ dataUrl: string; width: number; height: number; mode: string }>
+  pickAt(u?: number, v?: number): Promise<PickInfo & { farBuildingId?: number | null; farFace?: number | null; assetPick?: unknown }>
   takeControl(): void
   releaseControl(): void
   startRollingVideo(fps?: number): boolean
@@ -415,7 +416,7 @@ export function createAgentBridge(opts: {
     if (typeof b.flags === 'number') engine.flags = b.flags
   }
 
-  const captureFrame = async (mode: 'color' | 'heat' | 'farIds' = 'color') => {
+  const captureFrame = async (mode: 'color' | 'heat' | 'farIds' | PieceDebugView = 'color') => {
     if (mode === 'farIds' && typeof engine.farIds === 'function') {
       const w = Math.min(640, Math.max(160, Math.round(canvas.width / 2)))
       const h = Math.min(360, Math.max(90, Math.round(canvas.height / 2)))
@@ -432,6 +433,19 @@ export function createAgentBridge(opts: {
         return { ...shot, mode }
       } finally {
         engine.flags = prev
+        if (wasPaused) engine.pause(true)
+      }
+    }
+    if ((mode === 'beauty' || mode === 'role' || mode === 'material' || mode === 'atlas' || mode === 'normal' || mode === 'deform') && engine.falling) {
+      const prev = engine.falling.debugView
+      const wasPaused = engine.resting
+      engine.falling.debugView = mode
+      if (wasPaused) engine.pause(false)
+      try {
+        const shot = await grabCanvasPng(canvas)
+        return { ...shot, mode }
+      } finally {
+        engine.falling.debugView = prev
         if (wasPaused) engine.pause(true)
       }
     }
@@ -463,7 +477,8 @@ export function createAgentBridge(opts: {
         }
       } catch { /* optional */ }
     }
-    return { ...base, farBuildingId, farFace }
+    const assetPick = engine.workbench?.pick(u, v)
+    return { ...base, farBuildingId, farFace, ...(assetPick?.hit ? { assetPick } : {}) }
   }
 
   const buildStatus = () => {
@@ -556,7 +571,8 @@ export function createAgentBridge(opts: {
       }
 
       case 'frame': {
-        const mode = (params.mode === 'heat' || params.mode === 'farIds' ? params.mode : 'color')
+        const raw = String(params.mode ?? 'color')
+        const mode = (raw === 'heat' || raw === 'farIds' || raw === 'beauty' || raw === 'role' || raw === 'material' || raw === 'atlas' || raw === 'normal' || raw === 'deform' ? raw : 'color')
         const shot = await captureFrame(mode)
         return {
           mode: shot.mode,

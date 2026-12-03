@@ -144,7 +144,10 @@ const { report, post: send } = reporter('city-4')
 /** A realm this page runs alone (local.ts) has no page server to send what was measured to. */
 const post: typeof send = LOCAL ? async () => false : send
 if (query.get('status') === '1') document.body.classList.add('status')
-const flying = !LOCAL && (query.get('fly') ?? (location.pathname === '/' ? '1' : '0')) === '1'
+const stageWorkbench = !LOCAL && query.get('stage') === 'workbench'
+const headlessSession = query.get('headless') === '1'
+if (stageWorkbench) document.documentElement.classList.add('workbench')
+const flying = !LOCAL && !stageWorkbench && (query.get('fly') ?? (location.pathname === '/' ? '1' : '0')) === '1'
 
 /**
  * The host's `explore` (host.ts), heard from the moment this script runs: said before there is anyone to take it (the
@@ -586,8 +589,8 @@ async function main() {
   loading.step('streets')
   while (!BAY_ON && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
   // A place given by latitude and longitude may be a roof: the eye starts over what stands there, not inside it.
-  const at = arrive ? arrive.at.map((c) => c / M) : numbers('at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.feet_at(startX, startZ) : 0) / M + 12, startZ / M])
-  const look = arrive && !query.has('look') ? [(arrive.yaw * 180) / Math.PI, (arrive.pitch * 180) / Math.PI] : numbers('look', directLL ? [0, -10] : BAY_ON ? [64, 4] : [20, -8])
+  const at = arrive ? arrive.at.map((c) => c / M) : stageWorkbench && !query.has('at') ? [83.5, Math.max(-2, core.ground_at(760, 4074) / M) + 2.4, 412.9] : numbers('at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.feet_at(startX, startZ) : 0) / M + 12, startZ / M])
+  const look = arrive && !query.has('look') ? [(arrive.yaw * 180) / Math.PI, (arrive.pitch * 180) / Math.PI] : stageWorkbench && !query.has('look') ? [-53.75, -8.56] : numbers('look', directLL ? [0, -10] : BAY_ON ? [64, 4] : [20, -8])
   /** The eye's angle from top to bottom, degrees. */
   let fov = Number(query.get('fov') ?? (arrive && upright?.fov) ?? (directLL ? undefined : LOCAL?.fov) ?? 70)
   /** How far the picture is turned about the look, clockwise as the eye sees, radians: a photograph's camera has it (#423). */
@@ -811,7 +814,7 @@ async function main() {
     return list.map((p) => { const ragdollPose = limp.has(p.seed) ? ragdolls.poseFor(p.seed) : undefined; return ragdollPose ? { ...p, ragdollPose } : p })
   }
   const lively = !!LOCAL?.street && query.get('street') !== '0'
-  if (query.get('people') !== '0' && !LOCAL?.street && !WORLD?.release) folk.from.push(observeNpcFolk(townsfolk(core, () => (worldHour ? worldHour() : hour ?? 11), () => march.rain, () => folkClock.now(), shocks, takenOff, () => inTheWay()), true))
+  if (!stageWorkbench && query.get('people') !== '0' && !LOCAL?.street && !WORLD?.release) folk.from.push(observeNpcFolk(townsfolk(core, () => (worldHour ? worldHour() : hour ?? 11), () => march.rain, () => folkClock.now(), shocks, takenOff, () => inTheWay()), true))
   /** How much colour and how much contrast the last pass gives the picture (glow.ts): the day's, until an hour is set. */
   let grade: [number, number] = [0.9, 0.1]
   /** By the sun wherever it is (towards it, a unit direction): how much of the day it is, how low it is, and where the light comes from: by day the sun, never from under the ground; by night the moon, from a fixed place. */
@@ -927,6 +930,7 @@ async function main() {
   }
   if (query.has('hour')) setHour(Number(query.get('hour')))
   else if (LOCAL?.look?.hour !== undefined) setHour(LOCAL.look.hour)
+  else if (stageWorkbench) setHour(12.5)
   // `?rain=1` or the R key: rain.
   march.rain = Number(query.get('rain') ?? LOCAL?.look?.rain ?? 0)
   // A realm's own look (#264, realms.ts): its hour and rain are set as the keys would set them; its grade stands in
@@ -1425,7 +1429,7 @@ async function main() {
     if (mapSys?.opaque) {
       const dtMap = Math.min(0.1, rawGap / 1000)
       // A pad still steers the map's keys (#382: input.ts's menu layer); what its stick turned is the map's, not the eye's.
-      controls.poll?.(dtMap)
+      if (!headlessSession) controls.poll?.(dtMap)
       controls.turn()
       for (const each of watchers) each(rawGap)
       telemetry?.frame(dtMap, rawGap, now)
@@ -1440,7 +1444,7 @@ async function main() {
     for (const each of watchers) each(gap)
     telemetry?.frame(dt, gap, now)
     // Riding a thing, the eye goes where it goes; otherwise where the keys take it.
-    controls.poll?.(dt)
+    if (!headlessSession) controls.poll?.(dt)
     shot?.before?.()
     drawAhead(now)
     if (!resetInProgress && !interiorSys?.frame(dt) && !alive.frame(dt) && !me.frame(dt)) walk(dt)
@@ -2156,7 +2160,7 @@ async function main() {
   // Retain only each edit's 6-number `box` (never `edit.words`) so pruned edits are not pinned across long drives (#544).
   const spoiled: Pick<Edit, 'box'>[] = []
   /** Whether blasts set things alight: `?fire=0` for checks that need a blast to be only a blast. */
-  const sparks = query.get('fire') !== '0'
+  const sparks = query.has('fire') ? query.get('fire') !== '0' : !stageWorkbench
   /** How big a blast is, in cells: keys 1, 2 and 3 pick a hammer blow, a charge, a big one. */
   const force = 12
 
@@ -4885,7 +4889,7 @@ async function main() {
     onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true).catch(() => {}) },
   })
   phoneOs.registerApp(createDoorSmashApp(deliveryCtrl))
-  if (query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
+  if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
   Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys, walkIn: walkInSys })
   if (!far) {
     controls.always('KeyP', (e) => {
@@ -4996,13 +5000,57 @@ async function main() {
       }
     })
   }
-  // Native in-game T3 Studio & Game-Use runtime (#98): local dev only; computed URL keeps it out of static sf/build.mjs deploys.
+  // Native in-game T3 Studio & Asset Workbench (#98, #630): local dev only; computed URLs keep them out of static sf/build.mjs deploys.
   const studioWanted = query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
-  if (!LOCAL && studioWanted) {
-    const studioEntry = ['./studio', 'index.ts'].join('/')
-    void import(studioEntry).then((m: { bootStudio: (o: { engine: unknown; canvas: HTMLCanvasElement }) => Promise<unknown> }) =>
-      m.bootStudio({ engine: (globalThis as unknown as { engine: unknown }).engine, canvas }),
-    ).catch((e: unknown) => console.warn(`studio: ${e instanceof Error ? e.message : String(e)}`))
+  if (!LOCAL && (stageWorkbench || studioWanted)) {
+    const wbMod = ['./workbench', 'ts'].join('.')
+    const wbVehMod = ['./workbench-vehicle', 'ts'].join('.')
+    const wbReady = Promise.all([
+      import(wbMod) as Promise<typeof import('./workbench.ts')>,
+      import(wbVehMod) as Promise<typeof import('./workbench-vehicle.ts')>,
+    ]).then(([wb, wbVeh]) => {
+      const workbench = wb.createAssetWorkbench({
+        pieces: falling,
+        pose,
+        canvas,
+        view,
+        groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+        setHour,
+        getHour: () => hour,
+        setRain: (v) => { march.rain = v },
+        getRain: () => march.rain,
+        setFog: (v) => { marine.strength = Math.max(0, Math.min(1, v)) },
+        getFog: () => marine.strength,
+        setWeather: (w) => {
+          const sky = (globalThis as unknown as { engine: { realmControls?: { sky?: { set?(s: string): void } } } }).engine?.realmControls?.sky
+          sky?.set?.(w)
+        },
+        setFov: (v) => { fov = Math.max(20, Math.min(120, v)) },
+        getFov: () => fov,
+        smoothen,
+      })
+      workbench.registerAdapter(wbVeh.createVehicleWorkbenchAdapter({
+        alive,
+        send: (ask) => { if (!far) mover.postMessage(ask) },
+        wake: () => { bodies = Math.max(bodies, 1) },
+      }))
+      Object.assign((globalThis as unknown as { engine: object }).engine, { workbench })
+      const assetAsked = query.get('asset')?.trim()
+      if (stageWorkbench && assetAsked) {
+        void firstPicture.then(() => workbench.load({
+          url: assetAsked,
+          ...(query.get('assetType') ? { type: query.get('assetType')! } : {}),
+          ...(query.get('variant') ? { variant: query.get('variant')! } : {}),
+        })).catch((e: unknown) => console.warn(`workbench asset: ${e instanceof Error ? e.message : String(e)}`))
+      }
+      return workbench
+    }).catch((e: unknown) => console.warn(`workbench: ${e instanceof Error ? e.message : String(e)}`))
+    if (studioWanted) {
+      const studioEntry = ['./studio', 'index.ts'].join('/')
+      void wbReady.then(() => import(studioEntry)).then((m: { bootStudio: (o: { engine: unknown; canvas: HTMLCanvasElement }) => Promise<unknown> }) =>
+        m.bootStudio({ engine: (globalThis as unknown as { engine: unknown }).engine, canvas }),
+      ).catch((e: unknown) => console.warn(`studio: ${e instanceof Error ? e.message : String(e)}`))
+    }
   }
   // The portal (#264, portal.ts), an experiment: a second world like this one, marched into a window.
   // Made last, and the page goes on without it if it cannot be: nothing else waits on it.

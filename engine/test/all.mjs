@@ -161,6 +161,7 @@ let checks = [
   ['sleep-watch', 'node', ['test/sleep-watch.mjs'], false],
   ['crash-blackbox', 'node', ['test/crash-blackbox.mjs'], true],
   ['studio', 'node', ['test/studio.mjs'], true],
+  ['asset-workbench', 'node', ['test/asset-workbench.mjs'], true],
   ['worker-resilience', 'node', ['test/worker-resilience.mjs'], false],
   ['frame-worker-fixes', 'node', ['test/frame-worker-fixes.mjs'], false],
   ['worker-recovery', 'node', ['test/worker-recovery.mjs'], false],

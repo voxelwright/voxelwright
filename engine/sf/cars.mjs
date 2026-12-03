@@ -21,7 +21,7 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { read } from '../make/cells.mjs'
 import { coarser } from '../page/car-sculpt.ts'
@@ -32,14 +32,33 @@ import { cleanInterior, cleanShell, clipInteriorToShell, fillPockets, groundClea
 import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
 import { brandForCar } from './badges.mjs'
 import { cabinOf } from './cabin.mjs'
-import { bakeGlbToCar } from './bake-mesh.mjs'
+import { bakeGlbToCar, writeProvenance } from './bake-mesh.mjs'
 
-const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const hereDir = dirname(fileURLToPath(import.meta.url))
+const root = dirname(hereDir)
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const hasFlag = (name) => process.argv.includes(`--${name}`)
 const out = process.argv[2]
-if (!out) { console.error('node sf/cars.mjs <out dir> [--shelf dir] [--baked dir]'); process.exit(1) }
+if (!out) { console.error('node sf/cars.mjs <out dir> [--shelf dir] [--baked dir] [--cars id1,id2] [--cache dir|--no-cache] [--masks dir] [--export-masks dir] [--provenance]'); process.exit(1) }
 const shelf = arg('shelf', join(homedir(), '.village', 'engine', 'kept-cars', 'shelf'))
 const bakedDir = arg('baked', '')
+const carsArg = arg('cars', '')
+const wantedCars = carsArg ? new Set(carsArg.split(',').map((s) => s.trim()).filter(Boolean)) : null
+const useCache = !hasFlag('no-cache')
+const cacheDir = arg('cache', join(homedir(), '.village', 'engine', 'bake-cache'))
+const masksRoot = arg('masks', '')
+const exportMasksRoot = arg('export-masks', '')
+const wantProvenance = hasFlag('provenance')
+const wantsCar = (id) => !wantedCars || wantedCars.has(id)
+
+function resolveMaskDir(id) {
+  const candidates = [
+    ...(masksRoot ? [join(resolve(masksRoot), id)] : []),
+    join(hereDir, 'masks', id),
+    ...(bakedDir ? [join(resolve(bakedDir), `${id}-masks`)] : []),
+  ]
+  return candidates.find((p) => existsSync(p)) ?? ''
+}
 
 // ── Runs ──
 const leb = (bytes, v) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
@@ -128,13 +147,16 @@ const BAKED_SPECS = {
   suv: { glbs: ['richter-k3.glb', 'suv.glb', 'bmw-views2-colour.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5 },
 }
 function kept(id, file, name, kind, colours) {
+  if (!wantsCar(id)) return
   if (bakedDir && BAKED_SPECS[id]) {
     const spec = BAKED_SPECS[id]
     const glbPath = spec.glbs.map((g) => join(bakedDir, g)).find((p) => existsSync(p))
     if (glbPath) {
       const sheet = file.replace(/\.json$/, '.sheet.png'), mats = file.replace(/\.json$/, '.materials.png')
       const hasSheet = existsSync(sheet) && existsSync(mats)
-      const { record, stats } = bakeGlbToCar({
+      const maskDir = resolveMaskDir(id)
+      const exportMasksDir = exportMasksRoot ? join(resolve(exportMasksRoot), id) : ''
+      const { record, provenance, stats } = bakeGlbToCar({
         glbPath,
         id,
         name,
@@ -149,10 +171,16 @@ function kept(id, file, name, kind, colours) {
         brand: brandForCar(id),
         tail: TAIL[id],
         panoramicRoof: spec.panoramicRoof,
+        cache: useCache,
+        cacheDir,
+        ...(maskDir ? { maskDir } : {}),
+        ...(exportMasksDir ? { exportMasksDir } : {}),
+        provenance: wantProvenance,
         ...(hasSheet ? { sheetPath: sheet, matsPath: mats } : {}),
       })
-      console.log(`  ${id}: baked from GLB ${glbPath}: ${stats.size.join('x')}, ${stats.surfaceCorners} surface corners, ${stats.cabinCells} cabin cells (${stats.ms} ms)`)
+      console.log(`  ${id}: baked from GLB ${glbPath}: ${stats.size.join('x')}, ${stats.surfaceCorners} surface corners, ${stats.cabinCells} cabin cells (${stats.ms} ms; ${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms${maskDir ? `, masks=${maskDir}` : ''})`)
       wrote(id, record)
+      if (provenance) writeProvenance(join(out, id), provenance)
       return
     }
   }
@@ -263,6 +291,7 @@ kept('hatch', join(root, 'make/kept/0782ba87f3267813204077d0.json'), 'blue saloo
 // Each look as written, then coarser by halves down to a cell of 10 cm, which is its body. The coupe, van and truck are
 // driven like any kept car (a motor, seats); the rest are driven by the street.
 for (const [id, make, colours] of [['coupe', sportsCoupe, ['white', 'black', 'silver', 'blue', 'green']], ...ROBOTAXI_SERVICES.map((s) => [s.id, () => robotaxi(s), []]), ['streetcar', streetcar, []], ['bus', cityBus, []], ['trolley', trolleybus, []], ['van', van, ['silver', 'black', 'navy', 'red']], ['truck', boxTruck, ['beige', 'white']], ['cable-car', cableCar, []]]) {
+  if (!wantsCar(id)) continue
   const v = make(), clean = cleanShell(v.cells, v.size, (k) => v.paint.includes(k))
   if (clean.specks + clean.holes + clean.leaks + clean.pimples) console.log(`  ${id}: cleaned its look: ${clean.specks} specks, ${clean.holes} holes, ${clean.leaks} leaks, ${clean.pimples} pimples`)
   v.cells = clean.kinds
@@ -275,5 +304,15 @@ for (const [id, make, colours] of [['coupe', sportsCoupe, ['white', 'black', 'si
   wrote(id, { name: v.name, kind: v.kind, size: b.size, body, ...(v.motor ? { motor: v.motor, controls: 'drive', seats: v.seats, ...(v.eye ? { eye: v.eye } : {}) } : {}), looks, variants })
 }
 
-writeFileSync(join(out, 'index.json'), JSON.stringify({ version: 1, cars: library, ...(missingShelf.length ? { missingShelf } : {}) }, null, 1))
+let mergedLibrary = library
+const indexPath = join(out, 'index.json')
+if (wantedCars && existsSync(indexPath)) {
+  try {
+    const prev = JSON.parse(readFileSync(indexPath, 'utf8'))
+    const updatedById = new Map(library.map((c) => [c.id, c]))
+    const keptPrev = (prev.cars ?? []).filter((c) => !updatedById.has(c.id))
+    mergedLibrary = [...keptPrev, ...library]
+  } catch { /* ignore corrupt prior index */ }
+}
+writeFileSync(indexPath, JSON.stringify({ version: 1, cars: mergedLibrary, ...(missingShelf.length ? { missingShelf } : {}) }, null, 1))
 for (const c of library) console.log(`  ${c.id}: ${c.name}, ${c.size.join('x')}, ${(c.bytes / 1024).toFixed(0)} KB, colours ${c.variants.join(' ') || 'its own'}`)
