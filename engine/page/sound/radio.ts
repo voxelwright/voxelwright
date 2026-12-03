@@ -90,7 +90,18 @@ export interface NearMissDetail {
   at?: readonly [number, number, number]
 }
 
+export interface CityBulletin {
+  readonly eventId: string
+  readonly origin: string
+  readonly district: string
+  readonly hops: number
+  readonly headline: string
+  readonly cue: string
+}
+
 export interface RadioState {
+  readonly cityNews: readonly CityBulletin[]
+  readonly djCue: CityBulletin | null
   readonly station: Station
   readonly lastStation: Station | null
   readonly stations: readonly Station[]
@@ -111,6 +122,7 @@ export interface RadioState {
 }
 
 export interface Radio {
+  receiveBulletin(item: CityBulletin): void
   readonly state: RadioState
   /** Cycle to the next station or active provider's playlist (FM: Off -> Bay Drive -> Twin Peaks -> Fillmore -> Off). */
   cycle(step?: 1 | -1): Station
@@ -254,6 +266,7 @@ export function createRadio(
     playlist: null,
   }
 
+  let cityNews: readonly CityBulletin[] = []
   let driving = false
   let current = 0
   let activeProvider: ProviderId = 'fm'
@@ -560,6 +573,8 @@ export function createRadio(
   }
 
   const getState = (): RadioState => ({
+    cityNews,
+    djCue: driving && isSourceActive() ? cityNews.at(-1) ?? null : null,
     station: currentStationView(),
     lastStation: lastStationView(),
     stations: fmStations,
@@ -1297,6 +1312,11 @@ export function createRadio(
   }
 
   return {
+    receiveBulletin(item) {
+      if (cityNews.some(n => n.eventId === item.eventId && n.district === item.district && n.hops === item.hops)) return
+      cityNews = Object.freeze([...cityNews.slice(-15), Object.freeze({ ...item })])
+      notify()
+    },
     get state(): RadioState { return getState() },
     cycle,
     tune,
