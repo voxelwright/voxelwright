@@ -13,7 +13,7 @@ import { NEAR, FAR, GLOWS_OVER } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import { VIS_SURF_TAG_WGSL } from './march-trace.ts'
 
-export type LookThemeId = 'natural' | 'spiderverse' | 'ghibli' | 'noir' | 'blueprint' | 'retro16'
+export type LookThemeId = 'natural' | 'spiderverse' | 'ghibli' | 'noir' | 'blueprint' | 'retro16' | 'retrowave'
 
 export const LOOK_THEME_IDS: readonly LookThemeId[] = [
   'natural',
@@ -22,6 +22,7 @@ export const LOOK_THEME_IDS: readonly LookThemeId[] = [
   'noir',
   'blueprint',
   'retro16',
+  'retrowave',
 ] as const
 
 export interface LookThemeSpec {
@@ -177,6 +178,26 @@ export const LOOK_THEMES: readonly LookThemeSpec[] = [
     highlightTint: [1.10, 1.05, 0.94],
     saturation: 1.18,
     contrast: 0.18,
+  },
+  {
+    id: 'retrowave',
+    mode: 6,
+    label: 'Retrowave',
+    shortLabel: 'Retrowave',
+    description: 'A striped sunset over violet streets, with cyan contours and a luminous pavement grid.',
+    celSteps: 0,
+    celSoftness: 0,
+    inkStrength: 0.52,
+    inkColor: [0.12, 0.88, 1.0],
+    inkBright: true,
+    halftoneStrength: 0,
+    paperGrain: 0,
+    speedLines: 0,
+    pixelGrid: 0,
+    shadowTint: [1, 1, 1],
+    highlightTint: [1, 1, 1],
+    saturation: 1,
+    contrast: 0,
   },
 ] as const
 
@@ -463,7 +484,7 @@ ${VIS_SURF_TAG_WGSL}
 struct LookU {
   // xy: srcSize (output pixels), zw: auxSize (active renderSize inside aux buffers)
   sizes: vec4f,
-  // x: mode (0..5), y: celSteps, z: celSoftness, w: inkStrength
+  // x: mode (0..6), y: celSteps, z: celSoftness, w: inkStrength
   style0: vec4f,
   // rgb: inkColor, a: inkBright (1 = bright technical ink, 0 = dark ink)
   inkCol: vec4f,
@@ -536,6 +557,32 @@ fn celQuantizeLuma(lum: f32, steps: f32, softness: f32) -> f32 {
   return outLum;
 }
 
+fn lookRay(uv: vec2f) -> vec3f {
+  let ndc = vec2f(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
+  return normalize(
+    lk.camF.xyz +
+    lk.camR.xyz * (ndc.x * lk.camF.w * lk.camR.w) +
+    lk.camU.xyz * (ndc.y * lk.camF.w)
+  );
+}
+
+// Angular coordinates keep the sunset at a fixed bearing as the player looks around.
+fn retrowaveSky(ray: vec3f, pixelAngle: f32) -> vec3f {
+  let sun = normalize(vec3f(0.27, 0.18, -1.0));
+  let radius = 0.105;
+  let r = length(ray - sun) / radius;
+  let h = (ray.y - sun.y) / radius;
+  let aa = clamp(pixelAngle / radius, 0.002, 0.16);
+  let disc = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r);
+  let slot = abs(fract(h * 4.6 + 0.5) - 0.5);
+  let cut = (1.0 - smoothstep(0.02, 0.15, h)) *
+    (1.0 - smoothstep(0.05 - aa, 0.05 + aa + 0.14 * max(-h, 0.0), slot));
+  let horizon = exp(-8.5 * abs(ray.y));
+  let sky = mix(vec3f(0.042, 0.025, 0.15), vec3f(0.76, 0.13, 0.51), horizon);
+  let ember = mix(vec3f(1.0, 0.16, 0.29), vec3f(1.0, 0.86, 0.29), smoothstep(-0.9, 0.75, h));
+  return mix(sky + vec3f(0.30, 0.074, 0.036) * exp(-1.5 * r * r), ember, disc * (1.0 - cut));
+}
+
 // Computes 3D surface-locked 2D tangent coordinates from vis0 voxel coordinates (and optional ray-hit point)
 // so halftone dots, watercolor paper grain, and blueprint grids stick rigidly to 3D buildings.
 fn surfaceTangentCoord(v0: vec4u, hitT: f32, uv: vec2f, hasView: bool) -> vec2f {
@@ -545,12 +592,7 @@ fn surfaceTangentCoord(v0: vec4u, hitT: f32, uv: vec2f, hasView: bool) -> vec2f 
   let cell = vec3f(bitcast<vec3i>(v0.xyz)) * cellScale;
   var p3 = cell;
   if (hasView && hitT > 0.0 && hitT < 50000.0) {
-    let ndc = vec2f(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
-    let rd = normalize(
-      lk.camF.xyz +
-      lk.camR.xyz * (ndc.x * lk.camF.w * lk.camR.w) +
-      lk.camU.xyz * (ndc.y * lk.camF.w)
-    );
+    let rd = lookRay(uv);
     p3 = lk.eyeWrap.xyz + rd * hitT;
   }
   // Wrap modulo 2048 so f32 lattice precision never degrades in San Francisco coordinates.
@@ -784,6 +826,29 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
 
   // Tonemap linear HDR -> sRGB display space (AgX default, ACES optional).
   var outCol = select(tonemapAgX(exposed), tonemapAces(exposed), u.extra.x > 0.5);
+
+  if (mode == 6u) {
+    let value = clamp(luma(outCol), 0.0, 1.0);
+    let warmth = smoothstep(-0.10, 0.18, outCol.r - outCol.b);
+    let mid = mix(vec3f(0.10, 0.19, 0.52), vec3f(0.50, 0.09, 0.46), warmth);
+    let high = mix(vec3f(0.31, 0.87, 1.0), vec3f(1.0, 0.52, 0.34), warmth);
+    let shade = mix(vec3f(0.026, 0.018, 0.088), mid, smoothstep(0.02, 0.68, value));
+    outCol = mix(shade, high, smoothstep(0.53, 1.0, value));
+
+    // A 32-cell lattice closes exactly at the wrapped eye's 2048-cell boundary.
+    // Fade each axis as its projected spacing approaches a pixel.
+    let grid = surfCoord / 32.0;
+    let footprint = max(fwidth(grid), vec2f(0.001));
+    let dist = abs(fract(grid + 0.5) - 0.5);
+    let lines = (1.0 - smoothstep(vec2f(0.008), vec2f(0.018) + footprint, dist)) *
+      (1.0 - smoothstep(vec2f(0.06), vec2f(0.28), footprint));
+    if (hasVis && surfC.marched && ((v0.w >> 20u) & 7u) == 3u) {
+      outCol += vec3f(0.04, 0.64, 0.76) * lines.x + vec3f(0.54, 0.075, 0.40) * lines.y;
+    }
+    if (hasView && hasDepth && textureLoad(depthTex, auxPx, 0) >= 1.0 && !surfC.marched) {
+      outCol = retrowaveSky(lookRay(sampleUv), 2.0 * lk.camF.w / srcSize.y);
+    }
+  }
 
   // Film Noir: selective warm crimson/amber accent preservation over high-contrast monochrome.
   if (mode == 3u) {

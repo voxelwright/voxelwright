@@ -476,7 +476,7 @@ struct DvOut {
     const srcA = { texture: colorTex, color: colorView, size: [W, H], allocSize: [W, H] }
     const buffers = { vis0: vis0View, vis1: vis1View, surfaceAux: surfView, velocity: velView, depth: depthView, renderSize: [W, H], allocSize: [W, H] }
 
-    // ── Test 1: All 6 Look Themes render cleanly (0 faults/NaNs) & produce distinct outputs ────────
+    // ── Test 1: All Look Themes render cleanly (0 faults/NaNs) & produce distinct outputs ────────
     renderScene(0, { velPx: 8 })
     /** @type {Record<string, Uint8Array>} */
     const themePixels = {}
@@ -497,7 +497,7 @@ struct DvOut {
       }
       themeLumas[id] = sum / (W * H)
     }
-    // Check pairwise distinctiveness across all 6 themes
+    // Check pairwise distinctiveness across all themes
     let minPairDiff = Infinity
     let minPairNames = ''
     for (let a = 0; a < looksMod.LOOK_THEME_IDS.length; a++) {
@@ -1004,7 +1004,7 @@ struct DvOut {
 
   check(
     report.warmedLook && report.minPairDiff > 0.015 && report.plainNonZero > 384 * 256 * 0.9,
-    `Test 1 (6 look themes & plain compat): warmed=${report.warmedLook}, minPairDiff=${report.minPairDiff.toFixed(4)} (${report.minPairNames}), lumas=${JSON.stringify(Object.fromEntries(Object.entries(report.themeLumas).map(([k, v]) => [k, Number(v.toFixed(3))])))}`,
+    `Test 1 (7 look themes & plain compat): warmed=${report.warmedLook}, minPairDiff=${report.minPairDiff.toFixed(4)} (${report.minPairNames}), lumas=${JSON.stringify(Object.fromEntries(Object.entries(report.themeLumas).map(([k, v]) => [k, Number(v.toFixed(3))])))}`,
   )
 
   check(
