@@ -199,6 +199,7 @@ fn unfold(word: u32) -> vec3f {
 // seat, which lit smooth mirrored the sky and glowed; or the very rim of a curve. Those are drawn as they always were.
 fn smoothSeen(in: Out, rd: vec3f) -> bool {
   if (in.hasSmooth == 0u) { return false; }
+  if (u.cell < 1.0 && eyeInsidePiece() && (in.inner != 0u || (in.kind & 15u) == 14u)) { return true; }
   if (u.cell < 1.0 && in.inner == 0u && (in.kind & 128u) != 0u && eyeInsidePiece()) { return dot(in.lit, -rd) > -0.22; }
   return dot(in.lit, -rd) > 0.0;
 }
@@ -207,8 +208,10 @@ fn smoothSeen(in: Out, rd: vec3f) -> bool {
 // wherever the surface was seen low: glass mirrored bands of sky across a fastback's rear window (#155), and a
 // roof seen from the chase camera was speckled dark red where each riser, tipped toward the eye, mirrored the street (#255).
 fn litBy(in: Out, rd: vec3f) -> vec3f {
-  let n = normalize(in.lit);
-  let w = select(smoothstep(0.0, 0.06, dot(n, -rd)), max(0.75, smoothstep(-0.22, 0.06, dot(n, -rd))), u.cell < 1.0 && in.inner == 0u && (in.kind & 128u) != 0u && eyeInsidePiece());
+  let nRaw = normalize(in.lit);
+  let flipCab = eyeInsidePiece() && (in.inner != 0u || (in.kind & 15u) == 14u) && dot(nRaw, -rd) < 0.0;
+  let n = select(nRaw, -nRaw, flipCab);
+  let w = select(smoothstep(0.0, 0.06, dot(n, -rd)), max(0.75, smoothstep(-0.22, 0.06, dot(n, -rd))), u.cell < 1.0 && ((in.inner != 0u) || ((in.kind & 15u) == 14u) || ((in.kind & 128u) != 0u)) && eyeInsidePiece());
   return normalize(mix(in.facing, n, w));
 }
 ${PAINT}
@@ -452,7 +455,7 @@ fn evalSolid(in: Out) -> vec4f {
   var lens = 0.0;
   var glazed = 0.0;
   var detailCover = 0.0;
-  let pictured = u.detail >= 64.0 && in.hasSmooth != 0u;
+  let pictured = u.detail >= 64.0 && in.hasSmooth != 0u && !lining && stuff != 14u;
   if (pictured) {
     let dt = detailAt(in.tex, in.own, texDx, texDy);
     albedo = mix(albedo, dt.colour.rgb, dt.colour.a);
@@ -473,15 +476,17 @@ fn evalSolid(in: Out) -> vec4f {
   let chrome = smoothstep(0.22, 0.45, detailLum) * (1.0 - smoothstep(0.12, 0.3, (max(albedo.r, max(albedo.g, albedo.b)) - min(albedo.r, min(albedo.g, albedo.b))) / max(max(albedo.r, max(albedo.g, albedo.b)), 0.001)));
   if (pictured && polished) {
     rough = mix(rough, mix(0.78, 0.42, chrome), detailCover * (1.0 - glazed) * (1.0 - lens));
-    rough = mix(rough, 0.1, lens);
+    rough = mix(rough, 0.18, lens);
   }
   // Geometric specular anti-aliasing: broaden microfacet roughness across high-curvature smooth edges so GGX
-  // specular stays silky on curved A-pillars, mirror housings, and fender ridges instead of sparkling white.
+  // specular stays silky on curved A-pillars, mirror housings, lens borders, and fender ridges instead of sparkling white.
   if (soft) { rough = min(1.0, sqrt(rough * rough + min(nSpread * nSpread * 1.4, 0.36))); }
   // From the driver's seat looking at grazing angles across the car's own hood, tame extreme Fresnel sky glare
-  // so dark hoods read as calm painted metal rather than a blinding silver foil strip along the windshield base.
+  // so dark hoods read as calm painted metal rather than a blinding silver foil strip along the windshield base,
+  // and keep cabin lining strictly matte.
   let fromSeat = u.cell < 1.0 && eyeInsidePiece();
-  if (fromSeat && polished && !lining) { rough = max(rough, 0.56); }
+  if (fromSeat && (lining || stuff == 14u)) { rough = max(rough, 0.88); }
+  else if (fromSeat && polished && !lining) { rough = max(rough, 0.56); }
   // On smooth car paint, lift shallow stair-step openness (0.78..1.0 along gentle hood/roof slopes) toward 1.0 so
   // individual 2.5 cm treads do not cast dark horizontal AO stripes, while keeping deep wheel wells & grilles shaded.
   let open = select(in.open, mix(0.38, 1.0, smoothstep(0.0, 0.78, (in.open - 0.38) / 0.62)), soft && polished);
@@ -562,7 +567,8 @@ fn evalSolid(in: Out) -> vec4f {
     let sootNoise = deformNoise(in.tex * 0.19) * 0.55 + deformNoise(in.tex * 0.53 + vec3f(7.1, 3.4, 9.2)) * 0.45;
     let scorchMask = clamp(ch * (0.90 + 0.20 * sootNoise), 0.0, 1.0);
     let scorchCol = mix(vec3f(0.012, 0.011, 0.013), vec3f(0.040, 0.035, 0.033), sootNoise);
-    albedo = mix(albedo, scorchCol, scorchMask * mix(0.90, 0.98, select(0.0, 1.0, polished)));
+    albedo = mix(albedo, vec3f(dot(albedo, vec3f(0.3, 0.6, 0.1))), clamp(ch * 1.15, 0.0, 1.0));
+    albedo = mix(albedo, scorchCol, scorchMask * mix(0.72, 0.96, select(0.0, 1.0, polished)));
     rough = mix(rough, 0.96, ch);
     coat *= (1.0 - ch);
     glazed *= clamp(1.0 - ch * 3.0, 0.0, 1.0);
@@ -586,10 +592,11 @@ fn evalSolid(in: Out) -> vec4f {
     var shine = vehicleLamp(in, albedo, lf, cornerMask) * (1.0 - brokenLamp);
     if (pictured) {
       let lampVis = max(lens, select(0.0, 0.85, stuff == 15u));
+      let headLampVis = smoothstep(0.32, 0.82, lampVis);
       let lum = dot(albedo, vec3f(0.3, 0.6, 0.1));
-      let headMod = mix(0.32, 1.0, smoothstep(0.012, 0.16, lum));
-      let rearMod = smoothstep(0.02, 0.22, lum) * select(1.0, select(0.20, 0.30, shine.r > 5.0), shine.g < shine.r * 0.2);
-      shine *= lampVis * select(rearMod, headMod, lf.along >= 0.0);
+      let headMod = headLampVis * mix(0.32, 1.0, smoothstep(0.012, 0.16, lum));
+      let rearMod = lampVis * smoothstep(0.02, 0.22, lum) * select(1.0, select(0.20, 0.30, shine.r > 5.0), shine.g < shine.r * 0.2);
+      shine *= select(rearMod, headMod, lf.along >= 0.0);
     }
     col += shine;
   }
@@ -603,11 +610,16 @@ fn evalSolid(in: Out) -> vec4f {
   if (pictured && lens > 0.05 && !lining && !fromSeat && ch <= 0.5 && brokenLamp < 0.95) {
     let facingEye = clamp(dot(-rd, n), 0.0, 1.0);
     let fres = 0.06 + 0.56 * pow(1.0 - facingEye, 4.0);
+    let specAA = 1.0 / (1.0 + nSpread * nSpread * 16.0);
     col = mix(col, streetEnv(reflect(rd, n), open, 0.03), fres * lens * (1.0 - brokenLamp));
-    col += vec3f(pow(max(dot(n, normalize(u.sun - rd)), 0.0), 180.0) * direct * 5.0 * lens * (1.0 - brokenLamp));
+    col += vec3f(pow(max(dot(n, normalize(u.sun - rd)), 0.0), 180.0) * direct * 1.6 * specAA * lens * (1.0 - brokenLamp));
     let hi = max(albedo.r, max(albedo.g, albedo.b));
     let neutral = 1.0 - smoothstep(0.12, 0.3, (hi - min(albedo.r, min(albedo.g, albedo.b))) / max(hi, 0.001));
     col += albedo * (smoothstep(0.42, 0.72, detailLum) * neutral * lens * 0.35 * (1.0 - brokenLamp));
+  }
+  // Subtle night rear license-plate lamp illumination so CA plate stays readable in dark shots.
+  if (pictured && u.lampHead > 0.05 && hasLampAxis && lf.along < -0.75 && lf.across < 0.28 && lf.faceFwd < -0.5 && detailCover > 0.5 && detailLum > 0.45 && ch <= 0.5) {
+    col += albedo * (0.45 * min(u.lampHead, 1.0));
   }
   // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
   if (glazed > 0.0) {

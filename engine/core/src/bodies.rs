@@ -8496,25 +8496,33 @@ impl Bodies {
         let focus = Some(self.origin.cell(whole.pos));
         let mut made_here: Vec<u32> = Vec::new();
 
-        // Pick 2–4 breakaway panels deterministically from [hood, frontBumper, rearBumper, doorL, doorR],
-        // skipping any already detached before the fatal hit.
-        const CANDIDATES: [usize; 5] = [2, 0, 1, 4, 5];
-        let mut available = Vec::with_capacity(5);
-        for &p in &CANDIDATES {
-            if (already_detached & (1u8 << p)) == 0 {
-                available.push(p);
-            }
-        }
+        // Pick 3–4 breakaway panels deterministically, always prioritizing hood (2), one side door (4 or 5),
+        // and one bumper (0 or 1), then optional 4th panel — skipping any panel already detached before the fatal hit.
         let seed_base = whole.id ^ 0x5041_4E4C;
-        let want_panels = 2 + (hash3(whole.born[0], whole.born[1], whole.born[2], seed_base) as usize % 3);
-        let mut ejected_panels = Vec::with_capacity(want_panels.min(available.len()));
-        if !available.is_empty() {
-            let start = hash3(whole.born[0] + 7, whole.born[1], whole.born[2], seed_base.wrapping_add(1)) as usize
-                % available.len();
-            let count = want_panels.min(available.len());
-            for k in 0..count {
-                ejected_panels.push(available[(start + k) % available.len()]);
+        let want_panels = (3 + (hash3(whole.born[0], whole.born[1], whole.born[2], seed_base) as usize % 2)).min(4);
+        let door_a = if (hash3(whole.born[0] + 3, whole.born[1], whole.born[2], seed_base) & 1) == 0 { 4 } else { 5 };
+        let door_b = door_a ^ 1;
+        let bump_a = if (hash3(whole.born[0] + 7, whole.born[1], whole.born[2], seed_base.wrapping_add(1)) & 1) == 0 { 0 } else { 1 };
+        let bump_b = bump_a ^ 1;
+        let mut ejected_panels = Vec::with_capacity(want_panels);
+        let try_push = |p: usize, out: &mut Vec<usize>| {
+            if out.len() < want_panels && (already_detached & (1u8 << p)) == 0 && !out.contains(&p) {
+                out.push(p);
             }
+        };
+        try_push(2, &mut ejected_panels);
+        if (already_detached & (1u8 << door_a)) == 0 {
+            try_push(door_a, &mut ejected_panels);
+        } else {
+            try_push(door_b, &mut ejected_panels);
+        }
+        if (already_detached & (1u8 << bump_a)) == 0 {
+            try_push(bump_a, &mut ejected_panels);
+        } else {
+            try_push(bump_b, &mut ejected_panels);
+        }
+        for &p in &[bump_b, door_b, 3usize, 0, 1, 4, 5] {
+            try_push(p, &mut ejected_panels);
         }
         let mut all_detached_panels = already_detached;
         for &p in &ejected_panels {
@@ -8524,6 +8532,53 @@ impl Bodies {
         // Build 1 intact wrecked chassis hulk: strip all GLASS (collect for explicit glass-shard DUST bursts)
         // and extinguish all LAMP voxels to dark char (`grey(14)`).
         let [wx, wy, wz] = whole.size;
+        let whole_n = wx * wy * wz;
+        let mut ext_air = vec![false; whole_n];
+        let mut q = Vec::with_capacity(whole_n / 2);
+        let seed_air = |x: usize, y: usize, z: usize, ext_air: &mut Vec<bool>, q: &mut Vec<usize>| {
+            let idx = whole.at(x, y, z);
+            if !ext_air[idx] && whole.cells[idx] == 0 {
+                ext_air[idx] = true;
+                q.push(idx);
+            }
+        };
+        for y in 0..wy {
+            for z in 0..wz {
+                for x in 0..wx {
+                    if x == 0 || x + 1 == wx || y == 0 || y + 1 == wy || z == 0 || z + 1 == wz {
+                        seed_air(x, y, z, &mut ext_air, &mut q);
+                    }
+                }
+            }
+        }
+        let mut head = 0usize;
+        while head < q.len() {
+            let idx = q[head];
+            head += 1;
+            let x = idx % wx;
+            let rem = idx / wx;
+            let z = rem % wz;
+            let y = rem / wz;
+            if x > 0 { seed_air(x - 1, y, z, &mut ext_air, &mut q); }
+            if x + 1 < wx { seed_air(x + 1, y, z, &mut ext_air, &mut q); }
+            if z > 0 { seed_air(x, y, z - 1, &mut ext_air, &mut q); }
+            if z + 1 < wz { seed_air(x, y, z + 1, &mut ext_air, &mut q); }
+            if y > 0 { seed_air(x, y - 1, z, &mut ext_air, &mut q); }
+            if y + 1 < wy { seed_air(x, y + 1, z, &mut ext_air, &mut q); }
+        }
+        let is_ext_shell = |x: usize, y: usize, z: usize| -> bool {
+            let k = whole.cells[whole.at(x, y, z)];
+            if k == 0 || material(k) == GLASS {
+                return false;
+            }
+            x == 0 || x + 1 == wx || y == 0 || y + 1 == wy || z == 0 || z + 1 == wz
+                || ext_air[whole.at(x - 1, y, z)]
+                || ext_air[whole.at(x + 1, y, z)]
+                || ext_air[whole.at(x, y, z - 1)]
+                || ext_air[whole.at(x, y, z + 1)]
+                || ext_air[whole.at(x, y - 1, z)]
+                || ext_air[whole.at(x, y + 1, z)]
+        };
         let mut glass_cells: Vec<([usize; 3], Kind)> = Vec::new();
         let mut lo = [usize::MAX; 3];
         let mut hi = [0usize; 3];
@@ -8646,7 +8701,9 @@ impl Bodies {
             }
         }
 
-        // Spawn 2–4 ejected breakaway panels with outward explosion impulse + SKIN_CLIP (cut_kind = 5).
+        // Spawn 3–4 ejected breakaway panels with outward explosion impulse + SKIN_CLIP (cut_kind = 5).
+        // Extract ONLY exterior-shell coarse cells so thin panel colliders match `keepExteriorPanelShell`
+        // and rest flush on asphalt with zero levitation.
         for (pi, &panel_idx) in ejected_panels.iter().enumerate() {
             let (p_lo, p_hi) = living::panel_local_box(whole.size, front, panel_idx);
             let mut c_lo = [usize::MAX; 3];
@@ -8655,8 +8712,7 @@ impl Bodies {
             for y in p_lo[1]..p_hi[1].min(wy) {
                 for z in p_lo[2]..p_hi[2].min(wz) {
                     for x in p_lo[0]..p_hi[0].min(wx) {
-                        let k = whole.cells[whole.at(x, y, z)];
-                        if k != 0 && material(k) != GLASS {
+                        if is_ext_shell(x, y, z) {
                             c_lo[0] = c_lo[0].min(x);
                             c_lo[1] = c_lo[1].min(y);
                             c_lo[2] = c_lo[2].min(z);
@@ -8664,6 +8720,28 @@ impl Bodies {
                             c_hi[1] = c_hi[1].max(y + 1);
                             c_hi[2] = c_hi[2].max(z + 1);
                             p_count += 1;
+                        }
+                    }
+                }
+            }
+            let use_ext_only = p_count >= 4;
+            if !use_ext_only {
+                c_lo = [usize::MAX; 3];
+                c_hi = [0usize; 3];
+                p_count = 0;
+                for y in p_lo[1]..p_hi[1].min(wy) {
+                    for z in p_lo[2]..p_hi[2].min(wz) {
+                        for x in p_lo[0]..p_hi[0].min(wx) {
+                            let k = whole.cells[whole.at(x, y, z)];
+                            if k != 0 && material(k) != GLASS {
+                                c_lo[0] = c_lo[0].min(x);
+                                c_lo[1] = c_lo[1].min(y);
+                                c_lo[2] = c_lo[2].min(z);
+                                c_hi[0] = c_hi[0].max(x + 1);
+                                c_hi[1] = c_hi[1].max(y + 1);
+                                c_hi[2] = c_hi[2].max(z + 1);
+                                p_count += 1;
+                            }
                         }
                     }
                 }
@@ -8717,7 +8795,7 @@ impl Bodies {
                     for z in use_lo[2]..use_hi[2] {
                         for x in use_lo[0]..use_hi[0] {
                             let mut k = whole.cells[whole.at(x, y, z)];
-                            if k == 0 || material(k) == GLASS {
+                            if k == 0 || material(k) == GLASS || (use_ext_only && !is_ext_shell(x, y, z)) {
                                 continue;
                             }
                             if material(k) == crate::kinds::LAMP {

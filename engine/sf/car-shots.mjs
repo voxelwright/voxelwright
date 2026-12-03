@@ -49,7 +49,7 @@ if (!given) rmSync(lib, { recursive: true, force: true })
 
 // One turn on the GPU, as the checks take theirs, so that neither's timings suffer the other's frames.
 const back = await turn(), { city, finish } = await start()
-const page = await city('fire=0&people=0&seat=1', { size: [1600, 1000], dpr: 1 })
+const page = await city('fire=0&people=0&seat=1&scale=1', { size: [1600, 1000], dpr: 1 })
 await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #where, #first, #card, #toast { display: none !important }' })
 await still(page)
 const tap = async (code, ms = 80) => { await page.keyboard.down(code); await page.waitForTimeout(ms); await page.keyboard.up(code) }

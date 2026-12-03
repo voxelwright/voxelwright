@@ -893,17 +893,18 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       const hasOut = out !== undefined && (ox !== 0 || oz !== 0)
       const forward = (speed: number): readonly [number, number, number] => [ox * speed, 0, oz * speed]
 
-      // Stage 1 (0.25 <= level < 0.52): billowy pressurized white radiator steam curling off the hood, no dark soot.
+      // Stage 1 (0.25 <= level < 0.52): wispy translucent white radiator steam curling steeply upward from the buckled hood/cowl seam.
       if (level < 0.52) {
         const frac = Math.max(0, Math.min(1, (level - 0.25) / 0.27))
-        const origin: readonly [number, number, number] = hasOut ? [at[0] + ox * 1.45, at[1] + 0.5, at[2] + oz * 1.45] : at
-        if (Math.random() < wdt * (10 + 7 * frac)) {
-          const w = rnd(0.88, 0.98)
-          puff(origin, 0.65, rnd(2.2, 5.2), rnd(6, 12), {
-            size: rnd(1.05, 1.65), grow: rnd(3.2, 4.8), life: rnd(1.3, 2.0),
-            heat: 0, cool: 0, rise: 9 + 3 * frac, drag: 1.8,
-            colour: [w, Math.min(0.99, w * 1.01), Math.min(1.0, w * 1.02)],
-            cover: 0.44 + 0.14 * frac, late: 0.14, wind: 0.65, drift: forward(rnd(2.6, 4.4)),
+        const origin: readonly [number, number, number] = hasOut
+          ? [at[0] + ox * 0.70 + (Math.random() - 0.5) * 0.85, at[1] + 0.95, at[2] + oz * 0.70 + (Math.random() - 0.5) * 0.85]
+          : at
+        if (Math.random() < wdt * (22 + 12 * frac)) {
+          puff(origin, 0.55, rnd(1.8, 3.8), rnd(8, 13), {
+            size: rnd(0.78, 1.22), grow: rnd(1.8, 2.8), life: rnd(1.2, 1.7),
+            heat: 0, cool: 0, rise: 15 + 4 * frac, drag: 1.65,
+            colour: [0.95, 0.97, 1.0],
+            cover: 0.40 + 0.14 * frac, late: 0.08, wind: 0.32, drift: forward(rnd(0.25, 0.70)),
           })
         }
         return
@@ -942,12 +943,12 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       const rx = hasOut ? -oz : 0.85, rz = hasOut ? ox : 0.45
       const smokeAt: readonly [number, number, number] = [at[0] + ox * 1.65 + (Math.random() - 0.5) * 2.2, at[1] + 1.45, at[2] + oz * 1.65 + (Math.random() - 0.5) * 2.2]
       if (Math.random() < wdt * 8) {
-        const wisp = rnd(0.42, 0.52)
+        const wisp = rnd(0.16, 0.28)
         puff(smokeAt, 1.3, rnd(3.0, 6.2), rnd(7, 13), {
-          size: rnd(1.4, 2.2), grow: rnd(3.0, 4.4), life: rnd(1.6, 2.4),
+          size: rnd(1.3, 2.0), grow: rnd(2.8, 4.0), life: rnd(1.5, 2.2),
           heat: 0, cool: 0, rise: 12, drag: 1.45,
-          colour: [wisp * 1.04, wisp * 0.97, wisp * 0.90],
-          cover: 0.30, late: 0.02, wind: 0.85, drift: forward(rnd(3.0, 4.8)),
+          colour: [wisp * 1.04, wisp * 0.98, wisp * 0.94],
+          cover: 0.24, late: 0.02, wind: 0.85, drift: forward(rnd(3.0, 4.8)),
         })
       }
       if (Math.random() < wdt * (12 + 10 * s3)) {
@@ -969,23 +970,46 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           cover: 0.36 + 0.12 * s3, late: 0.0, wind: 0.85, drift: forward(rnd(3.0, 5.0)),
         })
       }
-      // Redraw three swaying attached flame tongues across the open engine bay (`cover: 0.22, heat >= 0.78` on the primary tongue drives `lights()` firelight).
-      // Do not feed the coarse 0.8 m Eulerian SmokeGrid from a vehicle engine vent (#92, #255).
-      puff(at, 0, 0, 0, {
-        size: 3.1 + 0.45 * s3 + 0.38 * Math.sin(flamePhase), grow: 0, life: 2,
-        heat: 0.78 + 0.20 * s3, cool: 0, rise: 0, drag: 0,
+      // Redraw 5 asymmetrically positioned, varied-scale flame tongues rooted low in the open engine bay
+      // (`cover: 0.22, heat >= 0.78` on the primary tongue drives `lights()` firelight), plus buoyant rising flame licks
+      // so static freeze frames never collapse into a flat 2D teardrop (#584).
+      puff([at[0], at[1] - 0.25, at[2]], 0, 0, 0, {
+        size: 3.1 + 0.45 * s3 + 0.35 * Math.sin(flamePhase), grow: 0, life: 2,
+        heat: 0.88 + 0.12 * s3, cool: 0, rise: 0, drag: 0,
         colour: [0.06, 0.05, 0.04], cover: 0.22, late: -1 - flamePhase,
       })
-      puff([at[0] - rx * 1.15, at[1] + 0.15, at[2] - rz * 1.15], 0, 0, 0, {
-        size: 2.6 + 0.35 * s3 + 0.32 * Math.sin(flamePhase * 1.2 + 1.7), grow: 0, life: 2,
-        heat: 0.65, cool: 0, rise: 0, drag: 0,
+      puff([at[0] - rx * 1.35 + ox * 0.45, at[1] - 0.10, at[2] - rz * 1.35 + oz * 0.45], 0, 0, 0, {
+        size: 2.75 + 0.35 * s3 + 0.32 * Math.sin(flamePhase * 1.2 + 1.7), grow: 0, life: 2,
+        heat: 0.74, cool: 0, rise: 0, drag: 0,
         colour: [0.06, 0.05, 0.04], cover: 0.16, late: -1 - flamePhase * 1.1 - 1.3,
       })
-      puff([at[0] + rx * 1.15, at[1] + 0.15, at[2] + rz * 1.15], 0, 0, 0, {
-        size: 2.6 + 0.35 * s3 + 0.32 * Math.sin(flamePhase * 0.9 + 3.1), grow: 0, life: 2,
-        heat: 0.65, cool: 0, rise: 0, drag: 0,
+      puff([at[0] + rx * 1.25 - ox * 0.25, at[1] + 0.10, at[2] + rz * 1.25 - oz * 0.25], 0, 0, 0, {
+        size: 2.4 + 0.35 * s3 + 0.30 * Math.sin(flamePhase * 0.9 + 3.1), grow: 0, life: 2,
+        heat: 0.72, cool: 0, rise: 0, drag: 0,
         colour: [0.06, 0.05, 0.04], cover: 0.16, late: -1 - flamePhase * 0.9 - 2.6,
       })
+      puff([at[0] - ox * 0.55 - rx * 0.45, at[1] + 0.25, at[2] - oz * 0.55 - rz * 0.45], 0, 0, 0, {
+        size: 2.0 + 0.30 * s3 + 0.26 * Math.cos(flamePhase * 1.35 + 0.8), grow: 0, life: 2,
+        heat: 0.94 + 0.06 * s3, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.20, late: -1 - flamePhase * 1.3 - 0.7,
+      })
+      puff([at[0] + ox * 0.65 + rx * 0.55, at[1] - 0.15, at[2] + oz * 0.65 + rz * 0.55], 0, 0, 0, {
+        size: 1.9 + 0.28 * s3 + 0.24 * Math.sin(flamePhase * 1.6 + 2.2), grow: 0, life: 2,
+        heat: 0.84, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.18, late: -1 - flamePhase * 1.5 - 1.9,
+      })
+      if (Math.random() < wdt * (18 + 12 * s3)) {
+        const lickAt: readonly [number, number, number] = [
+          at[0] + (Math.random() - 0.5) * 1.9,
+          at[1] + rnd(-0.15, 0.45),
+          at[2] + (Math.random() - 0.5) * 1.9,
+        ]
+        puff(lickAt, 0.35, rnd(1.2, 2.8), rnd(11, 17), {
+          size: rnd(1.0, 1.85), grow: rnd(-0.6, 0.4), life: rnd(0.24, 0.48),
+          heat: rnd(0.82, 1.0), cool: 2.6, rise: 24, drag: 1.7,
+          colour: [0.08, 0.05, 0.04], cover: 0.14, late: 0.0, wind: 0.45, drift: forward(rnd(0.8, 1.8)),
+        })
+      }
     },
     emitMoltenSparks(at, count = 14, dir, colour) {
       // Intense white-hot clash/cut core glow (pure emissive, triggers bloom).
@@ -1073,15 +1097,21 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           allOrder[k] = i
           allFar[k] = far[i]
         }
+        const jitter = 0.35 * SMOKE_CELL_SIZE
+        const jFrac = (h: number) => ((h & 1023) / 511.5) - 1
         for (let g = 0; g < gCount; g++) {
           const s = samples[g]
-          gridX[g] = s.x; gridY[g] = s.y; gridZ[g] = s.z
-          gridSize[g] = s.size; gridDens[g] = s.density
+          const seed0 = cellSeed(s.x, s.y, s.z)
+          const jx = s.x + jitter * jFrac(seed0)
+          const jy = s.y + jitter * jFrac(Math.imul(seed0, 2654435761) >>> 16)
+          const jz = s.z + jitter * jFrac(Math.imul(seed0 ^ 0x9e37, 2246822519) >>> 16)
+          gridX[g] = jx; gridY[g] = jy; gridZ[g] = jz
+          gridSize[g] = s.size * (1.1 + 0.18 * ((seed0 & 31) / 31)); gridDens[g] = s.density
           gridHeat[g] = Math.min(0.85, Math.max(0, (s.temp - 0.55) * 0.48))
-          gridSeed[g] = cellSeed(s.x, s.y, s.z)
+          gridSeed[g] = seed0
           const slot = n + g
           allOrder[slot] = MOST + g
-          allFar[slot] = (s.x - view.eye[0]) * view.forward[0] + (s.y - view.eye[1]) * view.forward[1] + (s.z - view.eye[2]) * view.forward[2]
+          allFar[slot] = (jx - view.eye[0]) * view.forward[0] + (jy - view.eye[1]) * view.forward[1] + (jz - view.eye[2]) * view.forward[2]
         }
         const total = n + gCount
         // Pack index array 0..total-1 sorted back-to-front by allFar.
@@ -1099,9 +1129,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           } else {
             const g = tag - MOST
             const dens = gridDens[g]
-            const grey = Math.max(0.16, 0.34 - Math.min(0.14, dens * 0.08))
+            const grey = Math.max(0.14, 0.24 - Math.min(0.10, dens * 0.06))
             packed[o] = gridX[g] - anchor[0]; packed[o + 1] = gridY[g] - anchor[1]; packed[o + 2] = gridZ[g] - anchor[2]; packed[o + 3] = gridSize[g]
-            packed[o + 4] = grey; packed[o + 5] = grey; packed[o + 6] = grey * 1.03; packed[o + 7] = Math.min(0.62, dens * 0.45)
+            packed[o + 4] = grey; packed[o + 5] = grey; packed[o + 6] = grey * 1.02; packed[o + 7] = Math.min(0.32, dens * 0.24)
             packed[o + 8] = gridHeat[g]; packed[o + 9] = gridSeed[g]; packed[o + 10] = 0.28; packed[o + 11] = 0
           }
         }

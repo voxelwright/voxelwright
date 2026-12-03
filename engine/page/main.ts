@@ -2491,7 +2491,7 @@ async function main() {
     }
     if (!far || far.live) for (const d of told.dust) {
       if ((d.kind & 15) === 11) {
-        debris.burst(d.at, 1.5, Math.min(40, Math.max(8, d.amount * 2)), [0.68, 0.78, 0.86], 0.18, 6.5, 0.55, true)
+        debris.burst(d.at, 1.5, Math.min(40, Math.max(8, d.amount * 2)), [0.24, 0.30, 0.34], 0.22, 2.6, 0.55, true)
       } else {
         const c = hue(d.kind)
         debris.dust(d.at, d.kind, d.amount, [c[0], c[1], c[2]])

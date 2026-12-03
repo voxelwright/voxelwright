@@ -437,6 +437,27 @@ export function stripPanelFromSkin(
     }
   }
 
+  for (let y = y0; y < y1; y++) {
+    const yOff = y * strideY
+    for (let z = z0; z < z1; z++) {
+      const row = yOff + z * w
+      for (let x = x0; x < x1; x++) {
+        const i = row + x
+        if (!kinds[i] || shellDepth[i] !== 0) continue
+        if (
+          (x > 0 && shellDepth[i - 1] === 2) ||
+          (x + 1 < w && shellDepth[i + 1] === 2) ||
+          (z > 0 && shellDepth[i - w] === 2) ||
+          (z + 1 < d && shellDepth[i + w] === 2) ||
+          (y > 0 && shellDepth[i - strideY] === 2) ||
+          (y + 1 < h && shellDepth[i + strideY] === 2)
+        ) {
+          shellDepth[i] = 3
+        }
+      }
+    }
+  }
+
   // Guard against stripping already-exposed unpainted chassis when `minPaintGuard > 0`.
   const guard = finite(minPaintGuard) && minPaintGuard > 0 ? minPaintGuard : 0
   if (guard > 0) {
@@ -487,6 +508,55 @@ export function stripPanelFromSkin(
         const i = row + x
         const k = kinds[i]
         if (shellDepth[i] !== 2 || !isExteriorPanelMaterial(k)) continue
+        const backedPanel =
+          (x > 0 && carvedMask[i - 1] !== 0) ||
+          (x + 1 < w && carvedMask[i + 1] !== 0) ||
+          (z > 0 && carvedMask[i - w] !== 0) ||
+          (z + 1 < d && carvedMask[i + w] !== 0) ||
+          (y > 0 && carvedMask[i - strideY] !== 0) ||
+          (y + 1 < h && carvedMask[i + strideY] !== 0)
+        if (!backedPanel) continue
+        outKinds[i] = 0
+        carvedMask[i] = 1
+        removedCount++
+      }
+    }
+  }
+
+  // Pass 3: remove layer-3 panel lining or polished skin backing a removed layer-2 cell when it bounds interior
+  // air or exposed deeper interior hardware so sloped hoods/doors peel cleanly without touching solid chassis cores.
+  const liningKind = MAT_ROOFING | (14 << 8)
+  const revealsInterior26 = (x: number, y: number, z: number): boolean => {
+    for (let dy = -1; dy <= 1; dy++) {
+      const yy = y + dy
+      if (yy < 0 || yy >= h) continue
+      for (let dz = -1; dz <= 1; dz++) {
+        const zz = z + dz
+        if (zz < 0 || zz >= d) continue
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx
+          if (xx < 0 || xx >= w) continue
+          const j = yy * strideY + zz * w + xx
+          const nk = kinds[j]
+          if (nk === 0) {
+            if (!outside[j]) return true
+          } else if ((shellDepth[j] === 0 || shellDepth[j] === 3) && (nk & 15) !== MAT_ROOFING && (nk & POLISHED_BIT) === 0) {
+            return true
+          }
+        }
+      }
+    }
+    return false
+  }
+  for (let y = y0; y < y1; y++) {
+    const yOff = y * strideY
+    for (let z = z0; z < z1; z++) {
+      const row = yOff + z * w
+      for (let x = x0; x < x1; x++) {
+        const i = row + x
+        const k = kinds[i]
+        if (shellDepth[i] !== 3) continue
+        if ((k & POLISHED_BIT) === 0 && (k !== liningKind || !revealsInterior26(x, y, z))) continue
         const backedPanel =
           (x > 0 && carvedMask[i - 1] !== 0) ||
           (x + 1 < w && carvedMask[i + 1] !== 0) ||
@@ -812,6 +882,7 @@ export function keepExteriorPanelShell(
     readonly origSize?: SkinVec3
     readonly texOffset?: SkinVec3
     readonly maxDepth?: number
+    readonly backingKind?: number
   },
 ): StripSkinResult {
   const [w, h, d] = size
@@ -890,6 +961,7 @@ export function keepExteriorPanelShell(
             : 1
         if (rdVal >= 1 && rdVal <= maxDepth) {
           keptCount++
+          if (rdVal >= 2 && opts?.backingKind && (outKinds[i] & 15) !== 11) outKinds[i] = opts.backingKind
         } else {
           outKinds[i] = 0
           carvedMask[i] = 1

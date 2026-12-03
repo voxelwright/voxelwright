@@ -37,24 +37,24 @@ export const CABINS = {
   // one wide screen in the middle, a two-spoke wheel with a lower spoke, white armrests.
   saloon: {
     seat: k(grey(2)), bolster: k(grey(3)), seam: k(grey(5)), base: k(grey(13)),
-    dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(8)), slot: k(grey(14)), lower: k(grey(13)),
+    dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(4)), slot: k(grey(14)), lower: k(grey(13)),
     card: k(grey(12)), cap: k(grey(13)), insert: k(grey(11)), armrest: k(grey(12)), floor: k(grey(13)),
-    rim: k(grey(14)), spoke: k(grey(13)), hub: k(grey(13)), accent: k(grey(6)),
+    rim: k(grey(14)), spoke: k(grey(13)), hub: k(grey(12)), accent: k(grey(2)),
     screen: 'marconi', spokes: 'two', headrest: 'one-piece',
   },
   // The Richter K3: black leather, a dark dash with a silver strip, the instrument binnacle behind a three-spoke wheel, a
   // display standing on the dash.
   suv: {
     seat: k(grey(12)), bolster: k(grey(13)), seam: k(grey(10)), base: k(grey(13)),
-    dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(6)), slot: k(grey(14)), lower: k(grey(13)),
+    dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(3)), slot: k(grey(14)), lower: k(grey(13)),
     card: k(grey(12)), cap: k(grey(13)), insert: k(grey(10)), armrest: k(grey(11)), floor: k(grey(13)),
-    rim: k(grey(14)), spoke: k(grey(13)), hub: k(grey(13)), accent: k(grey(6)),
+    rim: k(grey(14)), spoke: k(grey(13)), hub: k(grey(12)), accent: k(grey(2)),
     screen: 'richter', spokes: 'three', headrest: 'apart',
   },
 }
 const SCREEN_FACE = k(grey(13)), SCREEN_PANEL = k(grey(12)), SCREEN_DARK = k(grey(14)), SCREEN_LIGHT = k(grey(6))
 const SCREEN_ROAD = k(grey(11)), SCREEN_ROUTE = k(hue(14, 3)), SCREEN_WATER = k(hue(16, 7)), SCREEN_PARK = k(hue(9, 8))
-const BEZEL = k(grey(14)), DIAL = k(grey(4))
+const BEZEL = k(grey(14)), DIAL = k(grey(2))
 
 function foldNormal(x, y, z) {
   const s = Math.abs(x) + Math.abs(y) + Math.abs(z) || 1
@@ -145,7 +145,11 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
 
   // ── The shapes, each a kind or 0 at a point ──
   const xf = ex + 0.62
-  const dashTop = (X) => Math.min(ey - 0.215, sight(X) - 0.03)
+  const dashTop = (X) => {
+    const cowlGap = X > xf + 0.14 ? 0.014 : 0.03
+    const ceiling = X > xf + 0.14 ? ey - 0.195 : ey - 0.215
+    return Math.min(ceiling, sight(X) - cowlGap)
+  }
   const top0 = dashTop(xf)
 
   function dash(X, Y, Z) {
@@ -161,7 +165,7 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
       if (X < xf + r2 && Y < under + r2 && (X - xf - r2) ** 2 + (Y - under - r2) ** 2 > r2 * r2 && mid > 0.13) return 0
       // A vent slot along the face, the trim strip under it.
       if (Y > t - 0.068 && Y < t - 0.052) return X < xf + 0.022 ? 0 : C.slot
-      if (X < xf + 0.015 && Y > t - (C.screen === 'marconi' ? 0.13 : 0.105) && Y < t - (C.screen === 'marconi' ? 0.08 : 0.088) && (C.screen === 'marconi' || Z > middle + 0.14)) return C.strip
+      if (X < xf + 0.016 && Y > t - (C.screen === 'marconi' ? 0.125 : 0.105) && Y < t - (C.screen === 'marconi' ? 0.084 : 0.086) && (C.screen === 'marconi' || Z > middle + 0.14)) return C.strip
       return Y > t - 0.02 || X > xf + 0.06 && Y > t - 0.04 ? C.dashTop : C.dashFace
     }
     // Under it: the knee panel set back, the centre stack down to the console, the toe board further forward.
@@ -170,21 +174,24 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
     return X >= xf + 0.14 ? C.lower : 0
   }
 
-  // The steering wheel before the driver: its middle 47 cm before the eye and 33 cm under it, its column leaning 22
-  // degrees from level, so its face looks up at the driver and its top stands furthest off.
+  // The steering wheel before the driver: its middle 47 cm before the eye and 27 cm under it (clear of the 6m road sightline),
+  // its column leaning 22 degrees from level, so its sculpted hub, satin spokes and lower bar read clearly in the frame.
   const lean = (22 * Math.PI) / 180, nrm = [-Math.cos(lean), Math.sin(lean)], up = [Math.sin(lean), Math.cos(lean)]
-  const wx = ex + 0.47, wy = ey - 0.33, R = 0.165, tube = 0.022
+  const wx = ex + 0.47, wy = ey - 0.27, R = 0.160, tube = 0.021
   function wheel(X, Y, Z) {
     const vx = X - wx, vy = Y - wy, vz = Z - ez
     if (Math.abs(vz) > 0.25 || vx < -0.15 || vx > 0.45 || Math.abs(vy) > 0.3) return 0
     const a = vx * nrm[0] + vy * nrm[1], c = vx * up[0] + vy * up[1], b = vz, r = Math.hypot(b, c)
     if (Math.hypot(r - R, a) <= tube) return C.rim
-    // The hub: a pad, wider than tall.
-    if (Math.abs(a + 0.005) < 0.028 && (b / 0.07) ** 2 + (c / 0.055) ** 2 <= 1) return Math.abs(a + 0.005) > 0.02 && a < 0 ? C.hub : C.spoke
-    // The spokes: to either side, a little under the middle; and down (the Marconi's wider, as its lower bar is).
+    // The hub: sculpted airbag pad with crisp brushed metallic emblem center.
+    if (Math.abs(a + 0.005) < 0.028 && (b / 0.068) ** 2 + (c / 0.052) ** 2 <= 1) {
+      if (a < -0.024 && r < 0.017) return C.accent
+      return Math.abs(a + 0.005) > 0.018 && a < 0 ? C.hub : C.spoke
+    }
+    // The spokes: horizontal satin-trimmed spokes & sculpted lower spoke (`two`-spoke saloon has bright accent bar).
     if (Math.abs(a) < 0.014 && r < R) {
-      if (Math.abs(c + 0.012) < 0.02 && Math.abs(b) > 0.05) return Math.abs(c + 0.012) < 0.006 && a < -0.006 && Math.abs(b) < 0.1 ? C.accent : C.spoke
-      if (c < -0.05 && Math.abs(b) < (C.spokes === 'two' ? 0.032 : 0.02)) return C.spoke
+      if (Math.abs(c + 0.012) < 0.021 && Math.abs(b) > 0.048) return Math.abs(c + 0.012) < 0.008 && a < -0.004 && Math.abs(b) < 0.125 ? C.accent : C.spoke
+      if (c < -0.048 && Math.abs(b) < (C.spokes === 'two' ? 0.032 : 0.022)) return Math.abs(b) < 0.008 && a < -0.005 && c < -0.07 ? C.accent : C.spoke
     }
     // The column: from the hub forward and down into the dash, in a shroud for its far half.
     const along = -(vx * nrm[0] + vy * nrm[1]), px = vx + along * nrm[0], py = vy + along * nrm[1], off = Math.hypot(px, py, vz)

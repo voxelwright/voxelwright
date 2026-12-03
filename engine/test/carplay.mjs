@@ -128,8 +128,8 @@ try {
         const e = globalThis.engine
         e.alive.mount(e.alive.things.find((t) => t.alive))
       })
-      await still(page)
       await page.waitForTimeout(350)
+      await still(page)
     }
 
     const inspect = () => page.evaluate(() => {
@@ -155,6 +155,7 @@ try {
 
     // Measure pixel difference in the dashboard screen region (CarPlay ON vs OFF) to prove it renders visibly in WebGPU.
     const measureScreenDiff = async (shotPath) => {
+      await still(page)
       // Suspend temporal passes (TAA Halton jitter, GI, ReSTIR) only across the A/B toggle so
       // skyline edges across the clear windshield don't shift between frames (#621).
       await page.evaluate(async () => {

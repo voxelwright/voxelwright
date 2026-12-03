@@ -98,6 +98,7 @@ const FRONTS: readonly (readonly [number, number, number])[] = [
 
 const SALOON_PIXELS: readonly [number, number] = [1024, 600]
 const SUV_PIXELS: readonly [number, number] = [1024, 480]
+const CLUSTER_PIXELS: readonly [number, number] = [512, 220]
 
 /**
  * Identifies whether a driven vehicle has a `cabin.mjs` CarPlay-capable dashboard screen (`saloon` or `suv`).
@@ -227,6 +228,155 @@ export function computeCarPlayScreenLocal(
     heightM: halfHM * 2,
     pixels,
   }
+}
+
+/** Computes the digital instrument cluster quad inside the Richter K3 binnacle behind the steering wheel (#262). */
+function computeRichterClusterLocal(
+  opts: {
+    eye: readonly [number, number, number]
+    outside: { low: readonly [number, number, number]; size: readonly [number, number, number]; per: number; cells?: Uint16Array | string }
+    front?: number
+  },
+): CarPlayScreenSpec {
+  const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
+  const out = opts.outside
+  const xf = ex + 0.62
+  let top0 = ey - 0.215
+  if (out.cells instanceof Uint16Array && out.cells.length === out.size[0] * out.size[1] * out.size[2]) {
+    const [W, H, D] = out.size, P = out.per, LO = out.low, OK = out.cells
+    const ox = (X: number) => Math.floor((X * M - LO[0]) * P)
+    const oy = (Y: number) => Math.floor((Y * M - LO[1]) * P)
+    const oz = (Z: number) => Math.floor((Z * M - LO[2]) * P)
+    const zc = oz(ez)
+    if (zc >= 0 && zc < D) {
+      let fx = -1, fy = 1e9
+      for (let x = Math.max(0, ox(ex)); x < Math.min(W, ox(ex + 1.6)); x++) {
+        for (let y = Math.max(0, oy(ey - 0.45)); y < Math.min(H, oy(ey + 0.4)); y++) {
+          const k = OK[x + W * (zc + D * y)]
+          if ((k & 15) === GLASS && (x > fx || (x === fx && y < fy))) {
+            if (x > fx) fy = 1e9
+            fx = x
+            fy = Math.min(fy, y)
+          }
+        }
+      }
+      if (fx >= 0) {
+        const footX = (LO[0] + (fx + 0.5) / P) / M
+        const footY = (LO[1] + fy / P) / M
+        if (Math.abs(footX - ex) > 1e-4) top0 = Math.min(top0, ey + (xf - ex) * ((footY - ey) / (footX - ex)) - 0.03)
+      }
+    }
+  }
+  const leanRad = (10 * Math.PI) / 180
+  const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
+  const cxM = xf + 0.034
+  const cyM = top0 - 0.072
+  const czM = ez
+  const halfWM = 0.132 // 26.4 cm wide (fits cleanly inside the +-15 cm inner binnacle opening)
+  const halfHM = 0.052 // 10.4 cm tall (fits cleanly under crown .. top0 - 0.15)
+  const f = FRONTS[(opts.front ?? 0) & 3] ?? FRONTS[0]
+  const r: readonly [number, number, number] = [-f[2], 0, f[0]]
+  return {
+    profile: 'suv',
+    center: [cxM * M, cyM * M, czM * M],
+    hu: [r[0] * halfWM * M, 0, r[2] * halfWM * M],
+    hv: [f[0] * sinL * halfHM * M, cosL * halfHM * M, f[2] * sinL * halfHM * M],
+    normal: [-f[0] * cosL, sinL, -f[2] * cosL],
+    widthM: halfWM * 2,
+    heightM: halfHM * 2,
+    pixels: CLUSTER_PIXELS,
+  }
+}
+
+/** Paints crisp BMW-style digital instrument gauges for the Richter K3 cockpit cluster (#262). */
+function paintRichterCluster(
+  ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  state: CarPlayPaintState,
+): void {
+  ctx.save()
+  ctx.clearRect(0, 0, w, h)
+  roundRectPath(ctx, 0, 0, w, h, 14)
+  ctx.clip()
+
+  ctx.fillStyle = '#070b12'
+  ctx.fillRect(0, 0, w, h)
+
+  const cy = h * 0.54
+  const r = h * 0.37
+  const drawDial = (cx: number, frac: number, valStr: string, unit: string, accent: string, cwSweep: boolean) => {
+    // Outer track arc
+    const aStart = Math.PI * 0.78
+    const aSpan = Math.PI * 1.44
+    ctx.lineWidth = 10
+    ctx.lineCap = 'round'
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)'
+    ctx.beginPath()
+    ctx.arc(cx, cy, r, aStart, aStart + aSpan)
+    ctx.stroke()
+
+    // Active neon arc
+    const endA = cwSweep ? aStart + aSpan * clamp01(frac) : aStart + aSpan
+    const begA = cwSweep ? aStart : aStart + aSpan * (1 - clamp01(frac))
+    ctx.strokeStyle = accent
+    ctx.beginPath()
+    ctx.arc(cx, cy, r, begA, endA)
+    ctx.stroke()
+
+    // Subtle tick marks
+    for (let i = 0; i <= 8; i++) {
+      const a = aStart + (aSpan * i) / 8
+      const rIn = r - 12, rOut = r - 5
+      ctx.strokeStyle = i >= 7 ? '#f97316' : 'rgba(226, 232, 240, 0.75)'
+      ctx.lineWidth = 2.5
+      ctx.beginPath()
+      ctx.moveTo(cx + Math.cos(a) * rIn, cy + Math.sin(a) * rIn)
+      ctx.lineTo(cx + Math.cos(a) * rOut, cy + Math.sin(a) * rOut)
+      ctx.stroke()
+    }
+
+    // Center digital readout
+    ctx.fillStyle = '#f8fafc'
+    ctx.font = `800 40px ${FONT_UI}`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(valStr, cx, cy - 4)
+    ctx.fillStyle = '#94a3b8'
+    ctx.font = `700 15px ${FONT_UI}`
+    ctx.fillText(unit, cx, cy + 28)
+  }
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
+
+  const speedFrac = clamp01(state.kmh / 200)
+  drawDial(w * 0.23, speedFrac, String(Math.round(state.kmh)), 'KM/H', '#38bdf8', true)
+  const rpmNum = (1 + state.rpm * 6.5).toFixed(1)
+  drawDial(w * 0.77, state.rpm, state.isEv ? `${Math.round(state.rpm * 100)}%` : rpmNum, state.isEv ? 'PWR' : 'x1000', state.rpm > 0.78 ? '#f43f5e' : '#f59e0b', true)
+
+  // Center gear + heading badge between twin dials
+  const midX = w * 0.5
+  const gc = gearColors(state.gearLabel)
+  ctx.fillStyle = gc.bg
+  roundRectPath(ctx, midX - 24, h * 0.20, 48, 36, 9)
+  ctx.fill()
+  ctx.fillStyle = gc.fg
+  ctx.font = `800 24px ${FONT_UI}`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(state.gearLabel, midX, h * 0.20 + 18.5)
+
+  ctx.fillStyle = '#cbd5e1'
+  ctx.font = `700 18px ${FONT_UI}`
+  ctx.fillText(compassOf(state.headingDeg), midX, h * 0.58)
+  ctx.fillStyle = '#38bdf8'
+  ctx.font = `700 15px ${FONT_UI}`
+  ctx.fillText('AWD · AUTO', midX, h * 0.78)
+
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)'
+  ctx.lineWidth = 2
+  roundRectPath(ctx, 1, 1, w - 2, h - 2, 13)
+  ctx.stroke()
+  ctx.restore()
 }
 
 /** Rotates vector `(vx, vy, vz)` by unit quaternion `q = [x, y, z, w]` into `out` with zero allocations. */
@@ -497,9 +647,9 @@ function drawLiveMapCard(
     // Bold high-contrast bottom-left heading + neighborhood glass pill when cruising without a route.
     const distName = state.district && state.district.length <= 10 ? state.district : 'SF Bay'
     const pillText = `${compassOf(state.headingDeg)} · ${distName}`
-    ctx.font = `800 20px ${FONT_UI}`
-    const pw = Math.min(mw - 14, ctx.measureText(pillText).width + 24)
-    const ph = 36
+    ctx.font = `800 ${compact ? 23 : 20}px ${FONT_UI}`
+    const pw = Math.min(mw - 14, ctx.measureText(pillText).width + (compact ? 26 : 24))
+    const ph = compact ? 40 : 36
     const px = mx + 7, py = my + mh - ph - 7
     ctx.fillStyle = 'rgba(9, 13, 20, 0.88)'
     roundRectPath(ctx, px, py, pw, ph, 9)
@@ -873,7 +1023,7 @@ export function paintCarPlay(
     ctx.textAlign = 'left'
     ctx.textBaseline = 'alphabetic'
     ctx.fillStyle = '#f8fafc'
-    ctx.font = `800 19px ${FONT_UI}`
+    ctx.font = `800 21px ${FONT_UI}`
     const shortBadge = media.badge.replace('FM RADIO', 'FM').replace('AI RADIO', 'RADIO')
     ctx.fillText(fitText(ctx, shortBadge, maxW - 16), tx + 15, ry + 32)
 
@@ -882,7 +1032,7 @@ export function paintCarPlay(
     ctx.fillText(fitText(ctx, media.title, rw - 20), rx + 10, ry + 86)
 
     ctx.fillStyle = '#cbd5e1'
-    ctx.font = `700 18px ${FONT_UI}`
+    ctx.font = `700 20px ${FONT_UI}`
     const shortSub = media.subtitle.replace('Press N to tune FM', 'Press N · FM')
     ctx.fillText(fitText(ctx, shortSub, rw - 20), rx + 10, ry + 111)
 
@@ -959,16 +1109,21 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   const style = { ground: '#0a0d14', ink: '#f8fafc', glows: true, glow: 0.35, dim: 0.92 }
   const saloonScreen: Screen = scr.add({ pixels: [SALOON_PIXELS[0], SALOON_PIXELS[1]], both: false, style })
   const suvScreen: Screen = scr.add({ pixels: [SUV_PIXELS[0], SUV_PIXELS[1]], both: false, style })
+  const clusterScreen: Screen = scr.add({ pixels: [CLUSTER_PIXELS[0], CLUSTER_PIXELS[1]], both: false, style })
   saloonScreen.hidden = true
   suvScreen.hidden = true
+  clusterScreen.hidden = true
 
-  const specCache = new WeakMap<Thing, { eyeKey: string; spec: CarPlayScreenSpec }>()
+  const specCache = new WeakMap<Thing, { eyeKey: string; spec: CarPlayScreenSpec; clusterSpec?: CarPlayScreenSpec }>()
   const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false }
 
   // Pre-allocated scratch vectors for zero-GC per-frame 3D transform updates.
   const curAt: [number, number, number] = [0, 0, 0]
   const curHu: [number, number, number] = [1, 0, 0]
   const curHv: [number, number, number] = [0, 1, 0]
+  const clAt: [number, number, number] = [0, 0, 0]
+  const clHu: [number, number, number] = [1, 0, 0]
+  const clHv: [number, number, number] = [0, 1, 0]
 
   let active = false
   let visible = false
@@ -985,22 +1140,21 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   let reversing = false
   const displayCamera = (): 'backup' | 'dashcam' | null => reversing ? 'backup' : dashcamEnabled ? 'dashcam' : null
 
-  const resolveSpec = (thing: Thing, parts: ReturnType<Living['look']>['parts']): CarPlayScreenSpec | null => {
+  const resolveSpecs = (thing: Thing, parts: ReturnType<Living['look']>['parts']): { spec: CarPlayScreenSpec; clusterSpec?: CarPlayScreenSpec } | null => {
     const profile = detectCarPlayProfile(thing, parts)
     if (!profile) return null
     const eye = thing.eye ?? (thing.seats?.[0] ? [thing.seats[0][0], thing.seats[0][1] + 12, thing.seats[0][2]] as [number, number, number] : [thing.size[0] / 2, thing.size[1] * 0.72, thing.size[2] / 2] as [number, number, number])
     const eyeKey = `${profile}:${eye[0]},${eye[1]},${eye[2]}`
     const cached = specCache.get(thing)
-    if (cached && cached.eyeKey === eyeKey) return cached.spec
+    if (cached && cached.eyeKey === eyeKey) return cached
     const p0 = parts[0]
     const rawCells = thing.fine?.[0]?.cells
-    const spec = computeCarPlayScreenLocal(profile, {
-      eye,
-      outside: { low: p0.low, size: p0.size, per: p0.per, ...(rawCells instanceof Uint16Array ? { cells: rawCells } : {}) },
-      front: thing.motor.front,
-    })
-    specCache.set(thing, { eyeKey, spec })
-    return spec
+    const outside = { low: p0.low, size: p0.size, per: p0.per, ...(rawCells instanceof Uint16Array ? { cells: rawCells } : {}) }
+    const spec = computeCarPlayScreenLocal(profile, { eye, outside, front: thing.motor.front })
+    const clusterSpec = profile === 'suv' ? computeRichterClusterLocal({ eye, outside, front: thing.motor.front }) : undefined
+    const next = { eyeKey, spec, clusterSpec }
+    specCache.set(thing, next)
+    return next
   }
 
   const syncDock = (want: boolean, mm: MapSystem | null) => {
@@ -1047,22 +1201,25 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         vehicleName = null
         saloonScreen.hidden = true
         suvScreen.hidden = true
+        clusterScreen.hidden = true
         syncDock(false, mm)
         return
       }
 
       const look = opts.living.look(riding)
-      const spec = resolveSpec(riding, look.parts)
-      if (!spec) {
+      const resolved = resolveSpecs(riding, look.parts)
+      if (!resolved) {
         active = false
         visible = false
         activeProfile = null
         vehicleName = null
         saloonScreen.hidden = true
         suvScreen.hidden = true
+        clusterScreen.hidden = true
         syncDock(false, mm)
         return
       }
+      const { spec, clusterSpec } = resolved
 
       const p0 = look.parts[0]
       transformCarPlayScreenWorld(spec, p0, curAt, curHu, curHv)
@@ -1092,6 +1249,15 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       targetScreen.at[0] = curAt[0]; targetScreen.at[1] = curAt[1]; targetScreen.at[2] = curAt[2]
       targetScreen.hu[0] = curHu[0]; targetScreen.hu[1] = curHu[1]; targetScreen.hu[2] = curHu[2]
       targetScreen.hv[0] = curHv[0]; targetScreen.hv[1] = curHv[1]; targetScreen.hv[2] = curHv[2]
+
+      const showCluster = Boolean(visible && inside && clusterSpec)
+      clusterScreen.hidden = !showCluster
+      if (showCluster && clusterSpec) {
+        transformCarPlayScreenWorld(clusterSpec, p0, clAt, clHu, clHv)
+        clusterScreen.at[0] = clAt[0]; clusterScreen.at[1] = clAt[1]; clusterScreen.at[2] = clAt[2]
+        clusterScreen.hu[0] = clHu[0]; clusterScreen.hu[1] = clHu[1]; clusterScreen.hu[2] = clHu[2]
+        clusterScreen.hv[0] = clHv[0]; clusterScreen.hv[1] = clHv[1]; clusterScreen.hv[2] = clHv[2]
+      }
 
       if (!visible) return
 
@@ -1144,6 +1310,11 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         const res = paintCarPlay(pen, pw, ph, paintState)
         mapBlitted = res.mapBlitted
       })
+      if (showCluster) {
+        clusterScreen.paint((pen, pw, ph) => {
+          paintRichterCluster(pen, pw, ph, paintState)
+        })
+      }
       paints++
     },
     draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal) {
@@ -1156,6 +1327,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       syncDock(false, opts.minimap())
       saloonScreen.destroy()
       suvScreen.destroy()
+      clusterScreen.destroy()
       active = false
       visible = false
       cameraScreen = null

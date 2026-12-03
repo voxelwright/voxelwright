@@ -833,12 +833,23 @@ export function living(o: {
     thingLow: [number, number, number]
     coarseSize: [number, number, number]
     front: VehicleFront
+    inside?: {
+      kinds: Uint16Array
+      size: [number, number, number]
+      low: [number, number, number]
+      per: number
+      surfaceB64?: string
+      surfaceRef?: Uint32Array
+    }
   }
   interface ChunkSkin {
     parentId: number
     cutKind: number
     charred: number
     piece: Piece
+    cabinPiece?: Piece
+    cabinPer?: number
+    cabinOriginInOrig?: [number, number, number]
     kinds: Uint16Array
     size: [number, number, number]
     surface?: Uint32Array
@@ -927,7 +938,7 @@ export function living(o: {
       releaseBuffer(out.buffer)
     }
   }
-  const decodeOrigSurface = (orig: OrigSkin): Uint32Array<ArrayBuffer> | undefined => {
+  const decodeOrigSurface = (orig: { kinds: Uint16Array; size: readonly number[]; carveWheels?: boolean; surfaceB64?: string; surfaceRef?: Uint32Array }): Uint32Array<ArrayBuffer> | undefined => {
     const prune = (raw: Uint32Array) => orig.carveWheels ? pruneEmptySurfaceCorners(raw, orig.size, orig.kinds) : raw.slice()
     if (orig.surfaceRef) return prune(orig.surfaceRef)
     if (!orig.surfaceB64) return undefined
@@ -1094,6 +1105,8 @@ export function living(o: {
     for (const f of parts) filled += filledOf(f.kinds)
     if (!fineWithin(parts) || filled > FINE_FILLED) { console.warn(`a look of ${parts.length} parts with ${filled} filled cells is more than a look may be: the thing is drawn as its own cells`); return }
     const carveWheels = rollsOnCarWheels(thing.motor, thing.controls)
+    let primaryOrig: OrigSkin | undefined
+    let insideOrig: OrigSkin['inside'] | undefined
     looks.set(thing, parts.map((f, i) => {
       // High-resolution interior cabin parts (i > 0 && per > 4, the kept cars' 1.25 cm seats and dash) need no wheel-well
       // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
@@ -1119,7 +1132,7 @@ export function living(o: {
       // Its detail atlas: four of its texels to a cell of 2.5 cm, so sixteen over this look's cells to the 10 cm.
       if (f.detail && !interior) piece.detail = f.detail + Math.round(16 / f.per)
       if (i === 0 && !interior) {
-        origSkins.set(thing.id, {
+        primaryOrig = {
           kinds,
           size: [f.size[0], f.size[1], f.size[2]],
           low: [f.low[0], f.low[1], f.low[2]],
@@ -1132,10 +1145,20 @@ export function living(o: {
           thingLow: [thing.low[0], thing.low[1], thing.low[2]],
           coarseSize: [thing.size[0], thing.size[1], thing.size[2]],
           front: (thing.motor.front & 3) as VehicleFront,
-        })
+        }
+        origSkins.set(thing.id, primaryOrig)
+      } else if (interior && !insideOrig) {
+        insideOrig = {
+          kinds: kinds.slice(),
+          size: [f.size[0], f.size[1], f.size[2]],
+          low: [f.low[0], f.low[1], f.low[2]],
+          per: f.per,
+          ...(decodedRawSurface ? { surfaceB64: f.surface as string } : rawSurface ? { surfaceRef: rawSurface.slice() } : {}),
+        }
       }
       return { piece, kinds, size: f.size, low: f.low, per: f.per, glass: interior ? EMPTY_GLASS : glassOf(kinds, f.size), shatteredGlass: 0, ...(piece.detail !== undefined ? { detail: piece.detail } : {}) }
     }))
+    if (primaryOrig && insideOrig) primaryOrig.inside = insideOrig
     // The eye where it sees out (#74) and the cabin envelope where the rider sits: measured once as its look is worn.
     const eye = clearEye(eyeOf(thing), thing.motor.front, parts)
     if (eye) thing.eye = eye
@@ -1315,6 +1338,7 @@ export function living(o: {
       if (!body) {
         if (chunk.seenOnce || ++chunk.waitTicks > 4) {
           chunk.piece.destroy()
+          chunk.cabinPiece?.destroy()
           chunkSkins.delete(id)
           smolderingWrecks.delete(id)
           maybePruneOrigSkin(chunk.parentId)
@@ -1331,6 +1355,21 @@ export function living(o: {
       chunk.piece.pos = [body.pos[0] + v[0], body.pos[1] + v[1], body.pos[2] + v[2]]
       chunk.piece.rot = body.rot
       chunk.piece.cell = 1 / chunk.per
+      if (chunk.cabinPiece && chunk.cabinPer && chunk.cabinOriginInOrig) {
+        const farCab = ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
+        if (farCab) {
+          chunk.cabinPiece.cell = 0
+        } else {
+          const vc = turned(body.rot, [
+            chunk.cabinOriginInOrig[0] - chunk.off[0] - body.born.com[0],
+            chunk.cabinOriginInOrig[1] - chunk.off[1] - body.born.com[1],
+            chunk.cabinOriginInOrig[2] - chunk.off[2] - body.born.com[2],
+          ])
+          chunk.cabinPiece.pos = [body.pos[0] + vc[0], body.pos[1] + vc[1], body.pos[2] + vc[2]]
+          chunk.cabinPiece.rot = body.rot
+          chunk.cabinPiece.cell = 1 / chunk.cabinPer
+        }
+      }
     }
   }
   // In a shared world the cells of a look are the world's to keep and every page's to fetch, once each.
@@ -1644,7 +1683,7 @@ export function living(o: {
     }),
     forget() {
       carvedBodies.clear()
-      for (const c of chunkSkins.values()) c.piece.destroy()
+      for (const c of chunkSkins.values()) { c.piece.destroy(); c.cabinPiece?.destroy() }
       chunkSkins.clear()
       origSkins.clear()
       origBorns.clear()
@@ -1803,6 +1842,7 @@ export function living(o: {
           })
           if (res.kinds.length === 0 || filledOf(res.kinds) === 0) {
             existing.piece.destroy()
+            existing.cabinPiece?.destroy()
             chunkSkins.delete(clip.childId)
             smolderingWrecks.delete(clip.childId)
             maybePruneOrigSkin(existing.parentId)
@@ -1838,7 +1878,7 @@ export function living(o: {
               rawBox[0] - shift[0], rawBox[1] - shift[1], rawBox[2] - shift[2],
               rawBox[3] - shift[0], rawBox[4] - shift[1], rawBox[5] - shift[2],
             ]
-            const stripped = stripPanelFromSkin(curKinds, orig.size, orig.per, curSurface, shiftedBox, 1)
+            const stripped = stripPanelFromSkin(curKinds, orig.size, orig.per, curSurface, shiftedBox, 0)
             curKinds = stripped.kinds
             curSurface = stripped.surface
           }
@@ -1868,6 +1908,7 @@ export function living(o: {
             origSize: orig.size,
             texOffset: res.texOffset,
             maxDepth: 2,
+            backingKind: 12 | (13 << 8),
           })
           res = { ...res, kinds: shell.kinds, surface: shell.surface }
         }
@@ -1882,15 +1923,39 @@ export function living(o: {
         piece.lamps = [0, 0, 0, orig.front + 1]
         const isHulk = clip.cutKind === 4
         const isExplodedPanel = clip.cutKind === 5 && brokeSet.has(clip.parentId)
-        const charred = isHulk ? 0.92 : isExplodedPanel ? 0.78 : 0
+        const charred = isHulk ? 0.92 : isExplodedPanel ? 0.76 : 0
         piece.charred = charred
         piece.lampMask = [0, 0, 0, 0]
         if (isHulk && parentThing) piece.deform = cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset)
+        let cabinPiece: Piece | undefined
+        let cabinPer: number | undefined
+        let cabinOriginInOrig: [number, number, number] | undefined
+        if (isHulk && orig.inside) {
+          const cabSurf = decodeOrigSurface({ ...orig.inside, carveWheels: false })
+          try {
+            cabinPiece = o.look(orig.inside.kinds, orig.inside.size, { smooth: true, surface: cabSurf })
+          } finally {
+            if (cabSurf) releaseBuffer(cabSurf.buffer)
+          }
+          cabinPiece.born.com = [0, 0, 0]
+          cabinPiece.cell = 0
+          cabinPiece.lamps = [0, 0, 0, orig.front + 1]
+          cabinPiece.charred = 0.78
+          cabinPiece.lampMask = [0, 0, 0, 0]
+          if (parentThing) cabinPiece.deform = cloneDeform(dents.get(dentId(parentThing, 1)), [0, 0, 0])
+          cabinPer = orig.inside.per
+          cabinOriginInOrig = [
+            shift[0] + (orig.inside.low[0] - orig.low[0]),
+            shift[1] + (orig.inside.low[1] - orig.low[1]),
+            shift[2] + (orig.inside.low[2] - orig.low[2]),
+          ]
+        }
         chunkSkins.set(clip.childId, {
           parentId: clip.parentId,
           cutKind: clip.cutKind,
           charred,
           piece,
+          ...(cabinPiece ? { cabinPiece, cabinPer, cabinOriginInOrig } : {}),
           kinds: res.kinds,
           size: res.size,
           surface: res.surface,
@@ -1906,7 +1971,7 @@ export function living(o: {
           smolderingWrecks.set(clip.childId, {
             age: 0,
             maxAge: 28,
-            hoodFromCom: [f[0] * half * 0.68, orig.coarseSize[1] * 0.16, f[2] * half * 0.68],
+            hoodFromCom: [f[0] * half * 0.68, orig.coarseSize[1] * 0.06, f[2] * half * 0.68],
           })
         }
       }
@@ -1916,6 +1981,7 @@ export function living(o: {
         const brokenChunk = chunkSkins.get(id)
         if (brokenChunk) {
           brokenChunk.piece.destroy()
+          brokenChunk.cabinPiece?.destroy()
           chunkSkins.delete(id)
           maybePruneOrigSkin(brokenChunk.parentId)
         }
