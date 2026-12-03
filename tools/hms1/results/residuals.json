@@ -3,54 +3,72 @@
     "source": "irid_flake_paint1_fine",
     "test_samples": 15731,
     "grazing_samples": 5174,
-    "all_linear_rmse": 82.86520989206547,
-    "all_log_rmse": 0.36409940863090506,
-    "grazing_linear_rmse": 144.4075290393136,
-    "grazing_log_rmse": 0.4541490670098111
+    "all_linear_rmse": 725.6841672934339,
+    "all_log_rmse": 0.4371927993112999,
+    "grazing_linear_rmse": 1265.3468862820835,
+    "grazing_log_rmse": 0.6962495087845653,
+    "before_log_rmse": 0.3640994086422559,
+    "train_specular_pairs": 2048,
+    "train_pairs": 4096
   },
   "Pearl flake": {
     "source": "irid_flake_paint2",
     "test_samples": 15731,
     "grazing_samples": 5174,
-    "all_linear_rmse": 7.400303300822825,
-    "all_log_rmse": 0.3900763709493577,
-    "grazing_linear_rmse": 12.804489510132717,
-    "grazing_log_rmse": 0.4779498841949416
+    "all_linear_rmse": 121.14737000644196,
+    "all_log_rmse": 0.4122115723503594,
+    "grazing_linear_rmse": 211.238800205941,
+    "grazing_log_rmse": 0.6674414080394587,
+    "before_log_rmse": 0.3900763712484531,
+    "train_specular_pairs": 2048,
+    "train_pairs": 4096
   },
   "Military green wrap": {
     "source": "cm_military_green",
     "test_samples": 15731,
     "grazing_samples": 5174,
-    "all_linear_rmse": 1.3800557796539044,
-    "all_log_rmse": 0.2251574324671286,
-    "grazing_linear_rmse": 2.3922366990412027,
-    "grazing_log_rmse": 0.3376057151450774
+    "all_linear_rmse": 1.9884486402873862,
+    "all_log_rmse": 0.2746884783791888,
+    "grazing_linear_rmse": 3.444543257359253,
+    "grazing_log_rmse": 0.3565623537553095,
+    "before_log_rmse": 0.2251574323872437,
+    "train_specular_pairs": 2048,
+    "train_pairs": 4096
   },
   "Brushed alloy": {
     "source": "aniso_brushed_aluminium_1",
     "test_samples": 15731,
     "grazing_samples": 5174,
-    "all_linear_rmse": 94.86712699676856,
-    "all_log_rmse": 1.1305076114788817,
-    "grazing_linear_rmse": 161.585907605173,
-    "grazing_log_rmse": 1.304491994464409
+    "all_linear_rmse": 58.34145080553949,
+    "all_log_rmse": 0.4831701829128663,
+    "grazing_linear_rmse": 99.67404998364727,
+    "grazing_log_rmse": 0.700454857454825,
+    "before_log_rmse": 1.1305076116213888,
+    "train_specular_pairs": 2048,
+    "train_pairs": 4096
   },
   "Solid gloss": {
     "source": "synthetic",
     "test_samples": 15731,
     "grazing_samples": 5174,
-    "all_linear_rmse": 27.300067418767068,
-    "all_log_rmse": 0.15098259553439078,
-    "grazing_linear_rmse": 47.59941918724247,
-    "grazing_log_rmse": 0.2292147636466172
+    "all_linear_rmse": 24.793147125782262,
+    "all_log_rmse": 0.15232043142642118,
+    "grazing_linear_rmse": 43.23061598357891,
+    "grazing_log_rmse": 0.24317310257285984,
+    "before_log_rmse": 0.15098259551974272,
+    "train_specular_pairs": 2048,
+    "train_pairs": 4096
   },
   "Chrome": {
     "source": "synthetic",
     "test_samples": 15731,
     "grazing_samples": 5174,
-    "all_linear_rmse": 662.7294185009755,
-    "all_log_rmse": 0.07412728245271133,
-    "grazing_linear_rmse": 1153.1823147392176,
-    "grazing_log_rmse": 0.11751600187990158
+    "all_linear_rmse": 632.9318961770672,
+    "all_log_rmse": 0.07622781938567805,
+    "grazing_linear_rmse": 1100.6719091016435,
+    "grazing_log_rmse": 0.12595369947696303,
+    "before_log_rmse": 0.07412728229670301,
+    "train_specular_pairs": 2048,
+    "train_pairs": 4096
   }
 }

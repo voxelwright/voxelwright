@@ -5,6 +5,9 @@ import json
 import subprocess
 from pathlib import Path
 
+from lighting import render_row, ROW, SIZE
+from material import fresnel, geometry, ggx, model, parameters, unit
+
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy.optimize import minimize
@@ -26,10 +29,6 @@ BASELINES = {
 }
 
 
-def unit(v):
-    return v / np.linalg.norm(v, axis=-1, keepdims=True)
-
-
 def direction(z, azimuth):
     radius = np.sqrt(1 - z*z)
     return np.column_stack((radius*np.cos(azimuth), radius*np.sin(azimuth), z))
@@ -47,39 +46,6 @@ def sample(seed, power):
     light[mirror] = (2*np.sum(view*half, axis=1)[:, None]*half-view)[mirror]
     valid = light[:, 2] > .001
     return view[valid], light[valid]
-
-
-def geometry(view, light):
-    half = unit(view+light)
-    return (view[:, 2:3], light[:, 2:3], half[:, 2:3],
-            np.clip(np.sum(view*half, axis=1)[:, None], 0, 1))
-
-
-def fresnel(cosine, f0=.04):
-    return f0 + (1-f0)*(1-cosine)**5
-
-
-def ggx(g, roughness):
-    # D * G / (4*N.V), including N.L; separable exact Smith G1.
-    v, l, h, _ = g
-    a2 = roughness**4
-    d = a2 / (np.pi*((1-h*h) + h*h*a2)**2)
-    def smith_den(c):
-        return c + np.sqrt(c*c + a2*(1-c*c))
-    return d*l / (smith_den(v)*smith_den(l))
-
-
-def model(p, g):
-    v, l, _, vh = g
-    color = p[:3] + (p[7:10]-p[:3])*(1-vh)**p[10]
-    f = fresnel(vh, .04 + p[3]*(color-.04))
-    base = ggx(g, p[4])*f + (1-f)*(1-p[3])*color*l/np.pi
-    trans = (1-p[5]*fresnel(v))*(1-p[5]*fresnel(l))
-    return trans*base + p[5]*fresnel(vh)*ggx(g, p[6])
-
-
-def parameters(rgb, metallic, rough):
-    return np.array([*rgb, metallic, rough, 0., .2, *rgb, 1.])
 
 
 def reference(name, cache, view, light):
@@ -100,7 +66,8 @@ def reference(name, cache, view, light):
         rgb = ggx(g, .075)*.5*(abs(rs)**2 + abs(rp)**2)
     else:
         # Single dielectric interface over Lambertian red pigment.
-        v, l, _, vh = g = geometry(view, light)
+        g = geometry(view, light)
+        v, l, _, vh = g[:4]
         rgb = (ggx(g, .16)*fresnel(vh) + (1-fresnel(v))*(1-fresnel(l))
                * np.array([.36, .018, .012])*l/np.pi)
     if not np.all(np.isfinite(rgb)) or np.any(rgb < 0):
@@ -112,82 +79,125 @@ def perceptual(x):
     return np.log1p(x/.01)
 
 
+def training(seed, count, coaxial_slices=True):
+    # Equal accepted counts after rejecting below-horizon reflected rays.
+    u = qmc.Sobol(6, scramble=True, seed=seed).random_base2(int(np.ceil(np.log2(count)))+1)
+    z = np.where(u[:, 4] < .25, .01+.24*u[:, 0], np.sqrt(u[:, 0]))
+    v = direction(z, 2*np.pi*u[:, 1])
+    angle = np.deg2rad(15)*u[:, 2]**2
+    h = direction(np.cos(angle), 2*np.pi*u[:, 3])
+    near_view = v.copy()
+    coaxial = (u[:, 5] < .2) & coaxial_slices
+    near_view[coaxial] = h[coaxial]
+    near = 2*np.sum(near_view*h, axis=1)[:, None]*h-near_view
+    far = direction(np.sqrt(u[:, 2]), 2*np.pi*u[:, 3])
+    far[coaxial] = v[coaxial]
+    ok = near[:, 2] > 0
+    wide = unit(v+far)[:, 2] < np.cos(np.deg2rad(15))
+    n = count//2
+    return np.vstack([near_view[ok][:n], v[wide][:n]]), np.vstack([near[ok][:n], far[wide][:n]])
+
+
 def fit(name, g, target):
     flake = "flake" in name
-    alloy = name in ("Brushed alloy", "Chrome")
-    bounds = [(0, 1)]*4 + [(.045, 1), (0, 1), (.045, 1)] + [(0, 1)]*3 + [(.15, 8)]
-    p = parameters([.1]*3, float(alloy or flake), .35)
+    metal = name in ("Brushed alloy", "Chrome")
     active = [0, 1, 2, 4]
-    if not alloy:
-        active.extend([5, 6])
+    if name != "Chrome":
+        active += [5, 6]
     if flake:
-        active.extend([3, 7, 8, 9, 10])
+        active += [3, 14, 15, 16]
+    if name == "Military green wrap":
+        active += [11, 12, 13]
+    if name == "Brushed alloy":
+        active += [3, 7, 8, 9, 10, 17]
+    bounds = [(0, 1)]*4 + [(.035, 1), (0, 1), (.035, 1)] + [(0, 1)]*3 + [(.15, 8)] + [(.05, 1)]*3 + [(0, 1), (-2.4, 2.4), (1.01, 2.3), (-1., 1.)]
+    expected = np.cbrt(target.astype(float))
+    weight = (.1+.9*g[1])*(1 + 2*np.exp(-2*(1-g[2])/np.deg2rad(2)**2))
+    if name == "Military green wrap":
+        weight *= 1 + 4*g[3]**100
+    weight /= np.mean(weight)
+    # Scaled residual gives body and specular samples comparable influence.
+    # Offset keeps dark measured channels finite. Difference is in cube-root space.
+    scale = .12 + expected
+    seed = parameters([.35]*3 if metal else [.03]*3, float(metal or flake), .3)
+    seed[5:7] = [0, .18] if name == "Chrome" else [.5, .14]
+    if name == "Brushed alloy":
+        seed[17] = .98
+    if flake:
+        seed[14:17] = [.95, .5, 1.4]
     def expand(x):
-        full = p.copy()
-        full[active] = x
-        if not flake:
-            full[7:10] = full[:3]
-        return full
-    expected = perceptual(target)
+        p = seed.copy()
+        p[active] = x
+        if name != "Brushed alloy":
+            p[7:10] = p[:3]
+        p[15] *= 1000 if flake else 1
+        return p
     def loss(x):
-        return np.mean((perceptual(model(expand(x), g))-expected)**2)
-    candidates = []
-    for rough, coat in [(.18, .1), (.5, .32)]:
-        p[4] = rough
-        if not alloy:
-            p[5:7] = [.7, coat]
-        res = minimize(loss, p[active], bounds=[bounds[i] for i in active],
-                       method="L-BFGS-B", options={"maxiter": 600, "ftol": 1e-10})
+        pred = np.cbrt(model(expand(x), g)+1.e-12)
+        err = (pred-expected)/scale
+        # Pseudo-Huber, quadratic near zero and linear for large residuals.
+        val = np.mean(weight*(np.sqrt(err**2+.12**2)-.12))
+        if flake:
+            # Isolate spectral shape from brightness for pigment identification.
+            chroma = (pred-pred.mean(axis=1, keepdims=True)) - (expected-expected.mean(axis=1, keepdims=True))
+            val += np.mean(np.abs(chroma)/(.06+expected.mean(axis=1, keepdims=True)))
+        return val
+    starts = []
+    if flake:
+        # Interference is periodic in thickness. Screen optical paths before local fitting.
+        for d in np.r_[np.linspace(-1.8, -.15, 49), np.linspace(.10, 2.4, 49)]:
+            for ior in [1.12, 1.45, 1.85]:
+                seed[15:17] = [d, ior]
+                x = seed[active].copy()
+                starts.append((loss(x), x))
+        chosen = []
+        for sign in [-1, 1]:
+            family = []
+            for _, x in sorted(starts, key=lambda it: it[0]):
+                if sign*x[-2] > 0 and all(abs(x[-2]-y[-2]) > .10 for y in family):
+                    family.append(x)
+                if len(family) == 4:
+                    break
+            chosen.extend(family)
+    else:
+        chosen = [seed[active].copy()]
+        seed[4] = .14
+        if name != "Chrome":
+            seed[5:7] = [.8, .36]
+        chosen.append(seed[active].copy())
+    fits = []
+    for x in chosen:
+        limits = [bounds[i] for i in active]
+        if flake:
+            limits[-2] = (-2.4, -.05) if x[-2] < 0 else (.05, 2.4)
+        res = minimize(loss, x, bounds=limits, method="L-BFGS-B",
+                       options={"maxiter": 350, "ftol": 2e-9, "maxls": 35})
         if res.success:
-            candidates.append((res.fun, expand(res.x)))
-    if not candidates:
+            fits.append((res.fun, expand(res.x)))
+    if not fits:
         raise RuntimeError(f"{name}: optimization failed: {res.message}")
-    return min(candidates, key=lambda item: item[0])[1].astype(np.float32)
+    return min(fits, key=lambda item: item[0])[1]
 
 
-def strip(name, cache, p):
-    # Orthographic sphere, local tangent follows latitude; two directional lights.
-    y, x = np.mgrid[-80:80, -80:80] + .5
-    x, y = x/76, -y/76
-    mask = x*x + y*y < 1
-    n = np.column_stack((x[mask], y[mask], np.sqrt(1-x[mask]**2-y[mask]**2)))
-    tangent = unit(np.cross([0, 1, 0], n))
-    frame = np.stack((tangent, np.cross(n, tangent), n), axis=1)
-    view = frame[:, :, 2]
-    pair = np.zeros((2, len(n), 3))
-    for axis, strength in [([-.6, .8, 1], 3.), ([1, .2, -.2], 1.5)]:
-        light = frame @ unit(np.array(axis))
-        hit = light[:, 2] > 0
-        pair[0, hit] += strength*reference(name, cache, view[hit], light[hit])
-        pair[1, hit] += strength*model(p, geometry(view[hit], light[hit]))
-    out = Image.new("RGB", (320, 184), "#202020")
-    for i, rgb in enumerate(pair):
-        mapped = rgb/(1+rgb)
-        srgb = np.where(mapped <= .0031308, 12.92*mapped, 1.055*mapped**(1/2.4)-.055)
-        pixels = np.full((160, 160, 3), 32, np.uint8)
-        pixels[mask] = np.rint(255*srgb)
-        out.paste(Image.fromarray(pixels), (160*i, 24))
-    kind = "RGL" if name in FILES else "analytic"
-    ImageDraw.Draw(out).text((4, 4), f"{name} ({kind})", fill="white")
-    return out
+HALF_PAIRS = [(3,5), (7,8), (9,10), (11,12), (13,14), (16,17)]
+
+
+def quantize(p):
+    q = p.astype(np.float32)
+    for pair in HALF_PAIRS:
+        q[list(pair)] = q[list(pair)].astype(np.float16)
+    return q.astype(float)
 
 
 def wgsl(rows):
     def number(x):
         return np.format_float_positional(np.float32(x), unique=True, trim="0")
-    def vec(rgb):
-        return "vec3f(" + ", ".join(map(number, rgb)) + ")"
-    lines = ["""struct OemMaterial {
-    baseColor: vec3f,
-    metallic: f32,
-    roughness: f32,
-    coatWeight: f32,
-    coatRoughness: f32,
-    flopColor: vec3f,
-    flopPower: f32,
-}""", f"const OEM_MATERIALS = array<OemMaterial, {len(rows)}>("]
-    for name, p in rows.items():
-        fields = [vec(p[:3]), *map(number, p[3:7]), vec(p[7:10]), number(p[10])]
+    lines = [(HERE/"shader.wgsl").read_text(), f"const OEM_MATERIALS = array<OemMaterial, {len(rows)}>("]
+    for name, q in rows.items():
+        fields = ["vec3f(" + ", ".join(map(number, q[:3])) + ")", *map(number,q[[4,15,6]])]
+        for pair in HALF_PAIRS:
+            packed = q[list(pair)].astype("<f2").tobytes()
+            fields.append(f"0x{int.from_bytes(packed,'little'):08x}u")
         lines.append(f"    OemMaterial({', '.join(fields)}), // {name}")
     return "\n".join([*lines, ");", ""])
 
@@ -201,10 +211,12 @@ def main():
         digest, filename = line.split()
         if hashlib.sha256((args.cache/filename).read_bytes()).hexdigest() != digest:
             raise ValueError(f"Measurement checksum mismatch: {filename}")
-    train, test = sample(131, 12), sample(881, 14)
+    test = sample(881, 14)
     rows, metrics, strips = {}, {}, []
+    baseline = json.loads((HERE/"baseline.json").read_text())
     for name in [*FILES, "Solid gloss", "Chrome"]:
-        p = fit(name, geometry(*train), reference(name, args.cache, *train))
+        train = training(131, 4096, name == "Military green wrap")
+        p = quantize(fit(name, geometry(*train), reference(name, args.cache, *train)))
         rows[name] = p
         actual = reference(name, args.cache, *test)
         predicted = model(p, geometry(*test))
@@ -215,18 +227,23 @@ def main():
         for label, mask in [("all", slice(None)), ("grazing", grazing)]:
             for domain, err in [("linear", difference), ("log", perceptual(predicted)-perceptual(actual))]:
                 metrics[name][label+"_"+domain+"_rmse"] = float(np.sqrt(np.mean(err[mask]**2)))
-        strips.append(strip(name, args.cache, p))
+        before = np.r_[baseline[name], parameters([0,0,0],0,.5)[11:]]
+        metrics[name]["before_log_rmse"] = float(np.mean((perceptual(model(before, geometry(*test))) - perceptual(actual))**2)**.5)
+        metrics[name]["train_specular_pairs"] = int(np.sum(geometry(*train)[2] >= np.cos(np.deg2rad(15))))
+        metrics[name]["train_pairs"] = len(train[0])
+        strips.append(render_row(name, args.cache, p, before, FILES.get(name), reference))
     for name, baseline in BASELINES.items():
-        rows[name] = parameters(*baseline)
+        rows[name] = quantize(parameters(*baseline))
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out/"oem.wgsl").write_text(wgsl(rows))
     (args.out/"residuals.json").write_text(json.dumps(metrics, indent=2)+"\n")
-    sheet = Image.new("RGB", (320, 24+184*len(strips)), "#202020")
+    sheet = Image.new("RGB", (SIZE*3, 24+ROW*len(strips)), "#202020")
     draw = ImageDraw.Draw(sheet)
     draw.text((5, 4), "Reference", fill="white")
-    draw.text((165, 4), "HMS1 fit", fill="white")
+    draw.text((SIZE+5, 4), "Previous HMS1", fill="white")
+    draw.text((2*SIZE+5, 4), "Upgraded HMS1", fill="white")
     for i, row in enumerate(strips):
-        sheet.paste(row, (0, 24+i*184))
+        sheet.paste(row, (0, 24+i*ROW))
     sheet.save(args.out/"comparison.png")
 
 

@@ -1,6 +1,8 @@
 # Fit the HMS1 car materials
 
-Paste [the WGSL table](results/oem.wgsl) into the car shader. It contains four fits to EPFL measurements, two fits to analytic references and four authored baselines. Review [the paired renders](results/comparison.png) and [held-out residuals](results/residuals.json) before choosing a preset. The wrap and solid gloss preserve the broad appearance. Both flake fits lose the measured iridescent rings. The isotropic alloy fit replaces the brushed streak with a round highlight.
+Paste [the WGSL evaluator and table](results/oem.wgsl) into the car shader. There are four fits to EPFL measurements, two analytic references and four authored baselines. The [outdoor comparison](results/comparison.png) shows the reference, original HMS1 and upgraded HMS1 under identical lighting. The [residuals](results/residuals.json) use the same 15,731 held-out angle pairs as the original fits.
+
+**Brushed alloy is experimental.** The highlight follows the brush direction. Its held-out log-radiance RMSE is 0.483 against the required 0.30. The independent acceptance command exits with failure on this row.
 
 ## Reproduce
 
@@ -29,25 +31,30 @@ cache="$HOME/.cache/hms1-fit"
 OPENBLAS_NUM_THREADS=1 "$cache/venv/bin/python" fit.py --cache "$cache" --out results
 ```
 
-## Shader contract
+Rebuild the C++ adapter when upgrading an existing cache. The renderer uses the new `sample` operation. To test the material gates, run the following offline command. Add `--gpu` to dispatch the WGSL for numerical parity against Python. The optional GPU check requires `wgpu==0.33.0` and a WebGPU adapter.
 
-All colors and reflectances are linear sRGB. For unit directions L and V, H is the normalized half vector. Both GGX lobes use alpha = roughness squared, separable Smith masking/shadowing, and Schlick Fresnel. The fit uses the following reciprocal flop convention. Match these choices when using the table.
-
-```text
-C = mix(baseColor, flopColor, (1 - V.H)^flopPower)
-F = Schlick(mix(0.04, C, metallic), V.H)
-base = GGX(base roughness, F) + (1 - F) * (1 - metallic) * C / pi
-T(x) = 1 - coatWeight * Schlick(0.04, x)
-BRDF = T(N.L) * T(N.V) * base + coatWeight * GGX(coat roughness, Schlick(0.04, V.H))
+```sh
+"$cache/venv/bin/python" verify.py --cache "$cache"
 ```
 
-Here GGX returns DGF/(4 N.L N.V). Multiply the final BRDF by N.L once. The base pays Fresnel losses on entry and exit through the coat. The fitted weights are effective appearance parameters. The glass preset describes dielectric surface reflection at F0 = 0.04. The car renderer supplies window transmission separately.
+## Using the WGSL
 
-## References and residuals
+```wgsl
+let m = unpackOem(OEM_MATERIALS[materialIndex]);
+let reflected = oemReflect(m, viewTangentSpace, lightTangentSpace) * incidentRadiance;
+```
 
-- Fine flake, pearl flake, wrap and alloy use the RGB files identified by SHA256SUMS. EPFL lists these measurements in its [material database](https://rgl.epfl.ch/materials) and provides its [data licensing terms](https://rgl.epfl.ch/pages/lab/material-database). The table contains only model parameters.
-- Solid gloss uses a synthetic lacquer with roughness 0.16 over red Lambertian pigment. Chrome uses exact conductor Fresnel at 617, 549 and 451 nm as three representative channels and an assumed polished roughness of 0.075. The optical constants come from [Johnson and Christy](https://doi.org/10.1103/PhysRevB.9.5056). Chrome is an analytic reference with measured optical constants.
-- Tire, trim, cabin liner and glass use authored neutral dielectric baselines. They have no measured target or residual.
-- Scrambled Sobol draws start with cosine-weighted view/light hemispheres. A quarter of views specifically probe grazing incidence and half of the lights probe log-spaced slopes around the mirror direction. Below-horizon lights are discarded. Absolute azimuth varies for the brushed sample. Every retained direction pair has equal weight in the objective.
-- SciPy L-BFGS-B uses two starts and numerical gradients of squared differences in log(1 + radiance/0.01), averaged over RGB and samples. The separate validation scramble evaluates the exported float32 coefficients. The JSON gives both linear and log-domain RMSE. Grazing means either direction exceeds 75 degrees from the normal. Linear RMSE includes bright, narrow mirror peaks. The metrics describe this mixture of angles under unit incident light.
-- Each pair uses the same sphere, tangent frame, two directional lights, exposure, Reinhard mapping and sRGB encoding. The first four reference spheres use the downloaded measurements. The last two use their analytic references. The paired renders are single-light-direction evaluations summed per pixel and do not simulate individual flake grains.
+Use unit directions pointing away from the surface in an orthonormal material tangent frame. Local +Z is the normal. Local +X follows the broad axis of the RGL brushed reflection. The result includes N.L. Decode the material once per shading point and reuse it across lights. The packed struct has a 48-byte array stride, so 200 entries occupy 9,600 bytes. Six scalar fields retain float32 precision. The other twelve occupy six packed float16 pairs decoded with core WGSL builtins. No textures or shader-f16 device feature are required. The fitter evaluates the quantized table for metrics and rendering.
+
+The base uses Schlick Fresnel, Lambertian diffuse and separable Smith GGX. A signed anisotropy splits the two slope widths around roughness squared, preserving their product. The aspect ratio uses sqrt(1 − 0.995 |anisotropy|) to include polished brush grooves. The dielectric clearcoat has its own isotropic lobe and F0 of 0.04. Fresnel transmission attenuates the base on entry and exit. Coat tint is the linear RGB transmittance at normal incidence for one pass, with Beer absorption along the two refracted paths.
+
+The iridescence term retains the first interference harmonic and integrates it analytically with Gaussian XYZ sensitivities before converting to linear RGB. A flat film uses the refracted optical path at the microfacet. The two RGL flake samples also change hue when the light and view coincide and move together, where V.H is one. The fitter therefore also tests a diffractive pigment with path difference `period * length((V + L).xy)`. It searches film thickness and pigment period separately. The selected pigment model stores its period in the same word, using the sign as a tag. The decoder exposes positive `iridescenceThicknessNm` and `gratingPeriodNm` separately. This is a smooth angular response. The fit estimates effective optical lengths. See [Belcour and Barla](https://belcour.github.io/blog/research/publication/2017/05/01/brdf-thin-film.html) and the [Khronos iridescence reference](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_iridescence).
+
+## Fit and verification
+
+- Each material uses 4,096 accepted training pairs split evenly inside and outside the 15° half-vector cone. Squared-angle sampling resolves its core. The wide stratum includes cosine-weighted and grazing samples. Wrap also uses coaxial samples in both strata to resolve its body and highlight profile.
+- Bounded L-BFGS-B minimizes pseudo-Huber differences of cube-root linear radiance, normalized by the cube-root target plus 0.12. The loss weight combines a light cosine with a grazing floor and a Gaussian peak emphasis inside roughly 2°. The pigment fits also penalize differences in channel contrasts. Their multi-start search screens optical lengths and IOR before refinement.
+- Reported log RMSE retains the original transform, log(1 + radiance/0.01). Grazing means either direction exceeds 75°. The wrap and flake fits improve their targeted visual features while increasing overall log RMSE. The verification script samples the exported table directly, checks angular chromaticity profiles, wrap core and body, brushed response in both tangent directions, alloy RMSE and the rendered chrome sky/ground reflection.
+- The reference, previous and upgraded columns share an orthographic sphere, tangent frame, deterministic procedural sky, distant horizon ridge, ground and one warm direct sun. Each pixel integrates 128 scrambled sky samples in linear radiance, with common exposure, Reinhard mapping and sRGB encoding. RGL uses its measured VNDF sampler. The parametric models use a cosine/base/coat mixture with the full mixture PDF. The old table is frozen in baseline.json for this comparison.
+- The measured inputs come from the [EPFL RGL database](https://rgl.epfl.ch/materials), with [licensing terms](https://rgl.epfl.ch/pages/lab/material-database) and SHA-256 pins in this directory. The analytic red lacquer uses roughness 0.16 over Lambertian pigment. Chrome uses GGX roughness 0.075 and chromium optical constants at 617, 549 and 451 nm from [Johnson and Christy](https://doi.org/10.1103/PhysRevB.9.5056).
+- Tire, trim, cabin liner and glass use authored dielectric baselines. The glass preset covers surface reflection. Window transmission belongs to the car renderer.

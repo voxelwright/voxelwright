@@ -136,8 +136,8 @@ The other folders in `engine/kit/fonts/` are typefaces from the type study (`eng
 
 ```mermaid
 flowchart LR
-  G["src/core/fonts/*.js: rows of cells"] -->|"tools/vox-text-export.mjs SET"| J[glyphs.json]
-  J -->|"tools/vox-text-build.py"| W["fonts/vox-*/*.woff2"]
+  G["src/core/fonts/*.js: rows of cells"] -->|"engine/kit/tools/vox-text-export.mjs SET"| J[glyphs.json]
+  J -->|"engine/kit/tools/vox-text-build.py"| W["fonts/vox-*/*.woff2"]
 ```
 
 `vox-text-export.mjs` writes a set's metrics, glyph rows and kerning pairs as JSON. `vox-text-build.py` turns every cell into a square of outline at 100 units, on a 1000-unit em, so the font is ten cells to the em: one cell is 2 px at 20 px. It needs Python with `fonttools` and `brotli`.
