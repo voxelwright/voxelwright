@@ -324,6 +324,71 @@ impl Mesh {
         result
     }
 
+    fn smooth_semantic_edges(&mut self) {
+        let original: Vec<_> = self.vertices.iter().map(|v| v.p).collect();
+        let mut seams = Vec::new();
+        for (id, vertex) in self.vertices.iter().enumerate() {
+            if vertex.fixed || vertex.labels.count_ones() != 2 || vertex.labels & 0b111 == 0 {
+                continue;
+            }
+            let mut normal = [0.0; 3];
+            let mut edges = Vec::new();
+            for face in vertex.faces.iter().flatten_faces(&self.faces) {
+                let [a, b, c] = face.ids.map(|i| original[i]);
+                let area_normal = v_cross(v_sub(b, a), v_sub(c, a));
+                for axis in 0..3 {
+                    normal[axis] += area_normal[axis];
+                }
+                for other in face.ids.into_iter().filter(|&other| other != id) {
+                    edges.push((other, face.label));
+                }
+            }
+            edges.sort_unstable();
+            let neighbors: Vec<_> = edges
+                .chunks_exact(2)
+                .filter_map(|pair| {
+                    let [(a, first), (b, second)] = pair else {
+                        return None;
+                    };
+                    (a == b && first != second).then_some(*a)
+                })
+                .collect();
+            if let ([a, b], Some(normal)) = (neighbors.as_slice(), unit(normal)) {
+                seams.push((id, *a, *b, normal));
+            }
+        }
+        for weight in [0.55, -0.28, 0.55, -0.28] {
+            let previous: Vec<_> = self.vertices.iter().map(|v| v.p).collect();
+            for &(id, a, b, normal) in &seams {
+                let p = previous[id];
+                let delta = std::array::from_fn(|i| (previous[a][i] + previous[b][i]) * 0.5 - p[i]);
+                let across = v_dot(delta, normal);
+                let drift = std::array::from_fn(|i| {
+                    p[i] - original[id][i] + weight * (delta[i] - normal[i] * across)
+                });
+                // Leave room for both QEM and float16 rounding in the
+                // half-cell source envelope checked by the baker.
+                let scale = 0.24 / v_dot(drift, drift).sqrt().max(0.24);
+                let next = std::array::from_fn(|i| original[id][i] + drift[i] * scale);
+                let valid = self.vertices[id]
+                    .faces
+                    .iter()
+                    .flatten_faces(&self.faces)
+                    .all(|f| {
+                        let [a, b, c] = f
+                            .ids
+                            .map(|i| if i == id { next } else { self.vertices[i].p });
+                        let [x, y, z] = f.ids.map(|i| original[i]);
+                        let was = v_cross(v_sub(y, x), v_sub(z, x));
+                        v_dot(v_cross(v_sub(b, a), v_sub(c, a)), was) > 0.25 * v_dot(was, was)
+                    });
+                if valid {
+                    self.vertices[id].p = next;
+                }
+            }
+        }
+    }
+
     fn apply(&mut self, c: &Collapse) -> Option<Vec<usize>> {
         let Collapse { a, b, p, .. } = *c;
         let ring_a = self.neighbors(a);
@@ -490,6 +555,7 @@ pub(crate) fn reduce(
             }
         }
     }
+    mesh.smooth_semantic_edges();
     let mut result = Reduced::default();
     let mut remap = vec![u32::MAX; mesh.vertices.len()];
     for f in mesh.faces.into_iter().flatten() {

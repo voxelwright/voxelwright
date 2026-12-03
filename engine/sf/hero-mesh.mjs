@@ -1,5 +1,7 @@
 import { deflateRawSync } from 'node:zlib'
 import { getFineCore } from '../page/fine-core.ts'
+import { MAX_HMS_BYTES } from '../page/hero-limits.mjs'
+export { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
 
 export function stageHeroGeometry(positions, indices) {
   if (positions.length % 3 || indices.length % 3) {
@@ -37,7 +39,6 @@ export const HERO_SUBROLE = Object.freeze({
 })
 
 const ATLAS_LENGTH = 128 * 128 * 4
-const MAX_HMS_BYTES = 400_000
 
 function hmsInput(length) {
   const core = getFineCore()

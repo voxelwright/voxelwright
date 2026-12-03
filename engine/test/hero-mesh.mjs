@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { inflateRawSync } from 'node:zlib'
 import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
-import { inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
+import { MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID } from '../sf/asset-masks.mjs'
 import { decodeReviewedHeroMask } from '../sf/hero-bake.mjs'
@@ -139,6 +139,13 @@ test('HMS1 packing is deterministic and rejects corrupt length, index, and detai
   const vertices = mesh.vertices.slice()
   vertices[23] = 0
   assert.throws(() => packHeroMesh({ ...mesh, vertices }), /packing rejected/)
+  const overBudgetIndices = new Uint16Array((MAX_HMS_TRIANGLES + 1) * 3)
+  for (let i = 0; i < overBudgetIndices.length; i += 3) overBudgetIndices.set(mesh.indices, i)
+  const atLimit = overBudgetIndices.subarray(3)
+  validateHeroMesh(packHeroMesh({ ...mesh, indices: atLimit, ranges: Uint32Array.of(0, atLimit.length, 6, 5) }))
+  assert.throws(() => packHeroMesh({
+    ...mesh, indices: overBudgetIndices, ranges: Uint32Array.of(0, overBudgetIndices.length, 6, 5),
+  }), /packing rejected/)
 })
 
 test('baked manifest publishes its addressed sidecar and refuses an inconsistent descriptor', () => {
@@ -213,8 +220,8 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   const { hero } = bake.stats
   t.diagnostic(JSON.stringify(hero))
   validateHeroMesh(bake.heroBytes)
-  assert.ok(hero.immutableBytes <= 400_000)
-  assert.ok(hero.triangles >= 12_000 && hero.triangles <= 20_000)
+  assert.ok(hero.immutableBytes <= MAX_HMS_BYTES)
+  assert.ok(hero.triangles >= 12_000 && hero.triangles <= MAX_HMS_TRIANGLES)
   assert.ok(hero.layers.every(({ triangles }) => triangles > 0))
   assert.deepEqual(hero.components.map(({ triangles }) => triangles), [330002, 43360, 42188, 42188, 42174])
   assert.ok(hero.components.every(({ invalidEdges }) => invalidEdges === 0))

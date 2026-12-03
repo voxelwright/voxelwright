@@ -1,4 +1,5 @@
 // HMS1 exterior skins. Drawn over the authoritative fine core in its original rest coordinates.
+import { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from './hero-limits.mjs'
 import { DEPTH, shader } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, deformPointCpu, packRestDeform, type DeformState, type DeformVec3 } from './deform.ts'
@@ -67,7 +68,7 @@ function decodeMesh(buffer: ArrayBuffer): MeshData {
   const words = new DataView(buffer)
   const word = (at: number) => words.getUint32(at, true)
   const fail = () => new Error('Invalid HMS1 payload')
-  if (buffer.byteLength < 32 || buffer.byteLength > 400_000 || word(0) !== 0x31534d48
+  if (buffer.byteLength < 32 || buffer.byteLength > MAX_HMS_BYTES || word(0) !== 0x31534d48
       || word(4) !== buffer.byteLength || word(20) !== SIDE || word(24) !== SIDE || word(28) !== 0) throw fail()
   const vertexCount = word(8), indexCount = word(12), rangeCount = word(16)
   const vertexOffset = 32 + rangeCount * 16
@@ -75,7 +76,7 @@ function decodeMesh(buffer: ArrayBuffer): MeshData {
   const indexEnd = indexOffset + indexCount * 2
   const atlasOffset = align(indexEnd, 4)
   if (!vertexCount || vertexCount > 65_536 || !indexCount || indexCount % 3
-      || !rangeCount || rangeCount > indexCount / 3 || atlasOffset + ATLAS_BYTES !== buffer.byteLength) throw fail()
+      || indexCount / 3 > MAX_HMS_TRIANGLES || !rangeCount || rangeCount > indexCount / 3 || atlasOffset + ATLAS_BYTES !== buffer.byteLength) throw fail()
   const vertices = new Uint8Array(buffer, vertexOffset, indexOffset - vertexOffset)
   const indices = new Uint8Array(buffer, indexOffset, atlasOffset - indexOffset)
   const half = (at: number) => words.getUint16(at, true)
@@ -300,7 +301,7 @@ function cacheFor(device: GPUDevice) {
 function acquire(device: GPUDevice, input: HeroAssetInput, get: typeof fetch) {
   const { descriptor } = input
   if (descriptor.version !== 1 || !/^[a-f0-9]{64}$/.test(descriptor.sha256)
-      || !Number.isSafeInteger(descriptor.byteLength) || descriptor.byteLength < 32 || descriptor.byteLength > 400_000) {
+      || !Number.isSafeInteger(descriptor.byteLength) || descriptor.byteLength < 32 || descriptor.byteLength > MAX_HMS_BYTES) {
     throw new Error('Invalid HMS1 descriptor')
   }
   const cache = cacheFor(device), key = descriptor.sha256
@@ -593,9 +594,11 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   let b = b0 - n*dot(n,b0);
   var texel = vec4f(0);
   if (!CAP) { texel = heroAtlas(in.uv); }
+  // Paint and glass use the smooth mesh normal. Authored shutlines
+  // and cracks are evaluated separately from the scanned tangent map.
   let mapXY = texel.rg * 2 - 1;
   var normal = n;
-  if (dot(t,t) > 1e-14 && dot(b,b) > 1e-14 && layer != CUT_CORE) {
+  if (dot(t,t) > 1e-14 && dot(b,b) > 1e-14 && layer != CUT_CORE && layer > 1u) {
     normal = normalize(n*sqrt(max(0.02,1.0-dot(mapXY,mapXY))) + normalize(t)*mapXY.x + normalize(b)*mapXY.y);
   }
   let localX = dpdx(in.rest);
@@ -609,12 +612,13 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       m.metal *= knobs.paint1.x;
       m.coat = clamp(obj.paintTint.w * knobs.paint0.z,0,1);
       if (sub == 9u) {
-        let shutD = abs(uv.x-0.5)-0.20;
-        let shut = aaEdge(shutD,aa);
-        let bevel = sign(uv.x-0.5)*(aaEdge(shutD-0.10,aa)-shut);
-        m.albedo *= 1.0 - clamp(.60 * knobs.paint1.z,0,.95) * shut;
-        m.ao -= .22 * shut;
-        m.normal = normalize(normal + .45*bevel*t*inverseSqrt(max(dot(t,t),1e-14)));
+        let seam = abs(uv.x-0.5);
+        let width = abs(du.x) + abs(dv.x);
+        let shut = aaEdge(seam-.018,width);
+        let bevel = sign(uv.x-0.5)*(aaEdge(seam-.035,width)-shut);
+        m.albedo *= 1.0 - clamp(.26 * knobs.paint1.z,0,.9) * shut;
+        m.ao -= .10 * shut;
+        m.normal = normalize(normal + .12*bevel*t*inverseSqrt(max(dot(t,t),1e-14)));
       }
       if (!front) { m.albedo = vec3f(.30,.32,.34); m.metal = .78; m.rough = .46; m.coat = 0; }
     }
@@ -672,7 +676,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       if (dot(m.emission,m.emission)>1e-6) { m.reactive = .90; }
     }
     case 5u: {
-      m = Material(vec3f(.042,.037,.034),vec3f(0),vec3f(0),.79,0,0,.74,.10,0,n);
+      m = Material(vec3f(.055,.052,.050),vec3f(0),vec3f(0),.72,0,0,1,.10,0,n);
     }
     case 6u: {
       m = Material(vec3f(.79,.81,.76),
@@ -718,7 +722,7 @@ fn specular(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
   return a2/(PI*d*d)*0.5/max(gV+gL,1e-5);
 }
 struct LightTerms { hdr: vec3f, diffuse: vec3f, coat: vec3f, env: vec3f, trans: vec3f, opacity: f32 }
-fn shade(in: SurfaceVertex,m: Material) -> LightTerms {
+fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
   let n = m.normal;
   let v = normalize(view.eye.xyz-in.world);
   let l = view.sun.xyz;
@@ -762,6 +766,12 @@ fn shade(in: SurfaceVertex,m: Material) -> LightTerms {
   if (SCENE_LIGHTING && studio > .11) {
     diffuse += evalLocalLights(anchorP,n,-v,m.albedo,m.rough,m.coat,0)*knobs.lighting1.x*exposure;
   }
+  if (in.tags.x == 5u) {
+    // The cabin receives bounced daylight even where the dash occludes sun.
+    // Keep the grazing lobe neutral and broad on the charcoal plastic.
+    diffuse += m.albedo * dot(amb,vec3f(.2126,.7152,.0722)) * .45 * exposure;
+    env = vec3f(dot(env,vec3f(.2126,.7152,.0722))) * .28;
+  }
   var trans = vec3f(0);
   var opacity = 1.0;
   if (m.optics > 0.5) {
@@ -773,7 +783,10 @@ fn shade(in: SurfaceVertex,m: Material) -> LightTerms {
       opacity = clamp(select(reflected,knobs.glass0.y,knobs.glass0.y>=0),0,1);
       let pixel = clamp(vec2i(in.position.xy),vec2i(0),vec2i(textureDimensions(opaqueScene))-1);
       trans = textureLoad(opaqueScene,pixel,0).rgb * (1.0-opacity) * m.dispersion * knobs.glass0.w;
-      env = (sky*reflected + evalTubeGlass(anchorP,n,-v,reflected)*knobs.lighting0.w)*exposure;
+      // The exterior sky lookup represents an unoccluded environment.
+      // At a pane's inside face, the reflected hemisphere is the cabin.
+      let glassSky = select(vec3f(dot(amb,vec3f(.2126,.7152,.0722)))*.08,sky,front);
+      env = (glassSky*reflected + evalTubeGlass(anchorP,n,-v,reflected)*knobs.lighting0.w)*exposure;
       diffuse = m.albedo*amb*(1.0-max(max(m.dispersion.r,m.dispersion.g),m.dispersion.b))*exposure;
     } else {
       env += (sky*lens+evalTubeGlass(anchorP,n,-v,lens)*knobs.lighting0.w)*knobs.lamps0.z*exposure;
@@ -781,7 +794,7 @@ fn shade(in: SurfaceVertex,m: Material) -> LightTerms {
   }
   return LightTerms(diffuse+coat+env+trans+m.emission*exposure,diffuse,coat,env,trans,opacity);
 }
-fn display(in: SurfaceVertex,m: Material) -> vec4f {
+fn display(in: SurfaceVertex,m: Material,front: bool) -> vec4f {
   switch DEBUG {
     case 1u: {
       let col = array<vec3f,8>(vec3f(.85,.21,.24),vec3f(.08,.65,.76),vec3f(.23,.37,.71),vec3f(.54,.57,.65),
@@ -793,7 +806,7 @@ fn display(in: SurfaceVertex,m: Material) -> vec4f {
     case 4u: { return vec4f(m.normal*.5+.5,1); }
     case 5u: { return vec4f(in.supportScuff.w,clamp(length(in.world-(obj.worldMat*vec4f(in.rest,1)).xyz),0,1),0,1); }
     default: {
-      let terms = shade(in,m);
+      let terms = shade(in,m,front);
       if (m.optics == 1.0) {
         let pixel = clamp(vec2i(in.position.xy),vec2i(0),vec2i(textureDimensions(opaqueScene))-1);
         let behind = textureLoad(opaqueScene,pixel,0).a;
@@ -807,13 +820,13 @@ fn display(in: SurfaceVertex,m: Material) -> vec4f {
 struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 @fragment fn colour(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
   let m = material(in,front);
-  let rgb = display(in,m);
+  let rgb = display(in,m,front);
   if (!covered(in,front)) { discard; }
   return rgb;
 }
 @fragment fn colourVel(in: SurfaceVertex,@builtin(front_facing) front: bool) -> WithVelocity {
   let m = material(in,front);
-  let rgb = display(in,m);
+  let rgb = display(in,m,front);
   if (!covered(in,front)) { discard; }
   return WithVelocity(rgb,motion(in));
 }
@@ -829,7 +842,7 @@ struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
   if (slot < 0 || !covered(in,front)) { return; }
   let depth = textureLoad(finalDepth,vec2i(in.position.xy),0);
   if (abs(depth-in.position.z)>0.00000018) { return; }
-  let terms = shade(in,m);
+  let terms = shade(in,m,front);
   let source = select(5.0,6.0,in.tags.x==1u);
   probeOut[slot] = ProbeSample(vec4f(m.albedo,m.rough),vec4f(terms.diffuse,source),
     vec4f(terms.coat,m.coat),vec4f(terms.env,1),vec4f(terms.trans,terms.opacity),vec4f(terms.hdr,0),

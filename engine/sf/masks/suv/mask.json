@@ -141,7 +141,7 @@
       "aliases": []
     }
   },
-  "review": "Corrected orthographic traces for spoiler lip, mirror caps and windshield header.",
+  "review": "Corrected orthographic traces for spoiler lip, mirror caps, windshield header, rocker ends, rear diffuser and side windows.",
   "sourceSha256": "44a229d88dec44b25fbde8c3665f98aecba5af4f321f3d17739b1a6f15852573",
   "components": [
     330002,
@@ -176,9 +176,9 @@
   },
   "maskSha256": {
     "front": "97be5a5eec79761740a5ca0af22d3723ae4e8e952854eabb4207450679807dbd",
-    "rear": "f86cd25feb50f36b8dad404cda20b9d343d0b2509a7f64d5594ce485728e556f",
-    "left": "f57b947b369896907c35aab0a530b2a06fe0ced518dfa35adfe809ef71f0ec47",
-    "right": "f57b947b369896907c35aab0a530b2a06fe0ced518dfa35adfe809ef71f0ec47",
+    "rear": "a7c256a3fa04a59c55c5671140e1db19c678d7fe97169fd9ac1427ce810b373d",
+    "left": "e374aad7b6dfd46d5b782e8c6af63c988f948bf92520f5c149170395c87acfaf",
+    "right": "e374aad7b6dfd46d5b782e8c6af63c988f948bf92520f5c149170395c87acfaf",
     "top": "f81ed80e9bca5e8479140aad38d5e3c9f20528c7c41e3212a4b06187d4c38ba8"
   },
   "seeds": [],

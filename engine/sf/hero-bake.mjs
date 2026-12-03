@@ -4,12 +4,12 @@ import { decodeSemanticMask, MASK_VIEWS } from './asset-masks.mjs'
 import { chartHeroMesh } from './hero-atlas.mjs'
 import { crashedFrontLeft, heroCenterOfMass, heroDeformError, heroSilhouette, refineHeroDeformation } from './hero-check.mjs'
 import { buildHeroCabin } from './hero-cabin.mjs'
-import { HERO_SUBROLE, inspectHeroTopology, packHeroMesh, quantizeHeroExterior, reduceHeroExterior } from './hero-mesh.mjs'
+import { HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, quantizeHeroExterior, reduceHeroExterior } from './hero-mesh.mjs'
 import { heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
 
 const masksDir = new URL('./masks/suv/', import.meta.url)
 const reviewedSource = '44a229d88dec44b25fbde8c3665f98aecba5af4f321f3d17739b1a6f15852573'
-const recipeVersion = 'richter-hero:1:hms1'
+const recipeVersion = 'richter-hero:5:hms1'
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 export function decodeReviewedHeroMask(name, png, expectedDigest) {
@@ -109,14 +109,14 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     masks: recipe.masks, metadata: { primitives, materials: glb.hero.materials }, overrides: recipe.seeds,
   })
   const state = crashedFrontLeft({ size: bodyCoarse.size, centerOfMass: heroCenterOfMass(bodyCoarse), outside, seats, eye })
-  const reduced = reduceHeroExterior(source.positions, source.indices, labels, 13_250)
+  const reduced = reduceHeroExterior(source.positions, source.indices, labels, 22_000)
   const exterior = quantizeHeroExterior(refineHeroDeformation(reduced, state))
   const silhouette = heroSilhouette(source, exterior, baked.size)
   const deform = heroDeformError({ ...source, labels }, exterior, state)
   if (Object.values(silhouette).some((error) => error > 0.5) || deform.deformedSurface > 0.5) {
     throw new Error(`Richter geometry exceeds half a fine cell (${JSON.stringify({ silhouette, deform })})`)
   }
-  if (exterior.labels.length < 13000 || exterior.labels.length > 15500) {
+  if (exterior.labels.length < 21_000 || exterior.labels.length > 24_000) {
     throw new Error(`Richter exterior exceeds its triangle target (${exterior.labels.length})`)
   }
   const reducedTopology = inspectHeroTopology(exterior.positions, exterior.indices).components
@@ -128,14 +128,14 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     throw new Error(`Richter cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed})`)
   }
   const roles = markRoles(exterior, baked.size, recipe.marks)
-  const mesh = chartHeroMesh({ source: { ...source, labels }, exterior, roles, cabin, glb, normalAxes: baked.normalAxes, size: baked.size })
+  const mesh = chartHeroMesh({ source: { ...source, labels }, exterior, roles, cabin, glb, normalAxes: baked.normalAxes, size: baked.size, marks: recipe.marks })
   const triangles = mesh.indices.length / 3
-  if (triangles < 12000 || triangles > 20000 || mesh.layers.some((layer) => !layer.triangles)) {
+  if (triangles < 12000 || triangles > MAX_HMS_TRIANGLES || mesh.layers.some((layer) => !layer.triangles)) {
     throw new Error(`Richter triangle budget or layer coverage failed (${triangles} triangles)`)
   }
   const heroBytes = packHeroMesh(mesh)
   const immutableBytes = heroBytes.length + Buffer.byteLength(JSON.stringify(mesh.detailCharts)) + Buffer.byteLength(JSON.stringify(mechanical))
-  if (immutableBytes > 400_000) throw new Error(`Richter hero mesh, detail charts and mechanical ownership exceed the byte budget (${immutableBytes})`)
+  if (immutableBytes > MAX_HMS_BYTES) throw new Error(`Richter hero mesh, detail charts and mechanical ownership exceed the byte budget (${immutableBytes})`)
   return {
     heroBytes,
     heroCharts: mesh.detailCharts,

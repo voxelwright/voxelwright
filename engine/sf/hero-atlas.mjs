@@ -69,22 +69,25 @@ function roleOf(layer, point, size) {
   return 0
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes, size }) {
-  const charts = new Map(), corners = new Map(), vertices = [], tags = [], samples = []
+export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes, size, marks }) {
+  const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
-  const geometricNormals = []
+  const geometricNormals = [], unitNormals = []
   const patchNormals = new Map()
   for (let face = 0; face < exterior.labels.length; face++) {
     const ids = Array.from(exterior.indices.subarray(face * 3, face * 3 + 3))
     const [a,b,c] = ids.map((id) => pointAt(exterior.positions, id))
     const n = cross(difference(b,a), difference(c,a))
     geometricNormals.push(n)
+    unitNormals.push(unit(n))
     for (const id of ids) {
       const key = id * 8 + exterior.labels[face]
       const sum = patchNormals.get(key)
       patchNormals.set(key, sum ? sum.map((x,i) => x+n[i]) : n)
     }
   }
+  const shutlineBySide = new Map(marks.filter(({ role }) => role === 'SHUTLINE')
+    .map(({ view, line }) => [view === 'left' ? -1 : 1, line]))
   const chartFor = (layer, role, normal, centroid) => {
     let axis = 0
     for (let i = 1; i < 3; i++) if (Math.abs(normal[i]) > Math.abs(normal[axis])) axis = i
@@ -103,6 +106,17 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
         projected = (p) => [p[0], Math.atan2(p[1]-centerY, (p[2]-centerZ)*sign)]
       }
     }
+    const line = role === HERO_SUBROLE.SHUTLINE ? shutlineBySide.get(sign) : undefined
+    if (line) {
+      // Unroll the two door charts around the traced shutline. Their UV
+      // center stays on the trace even when a face extends beyond its width.
+      projected = ([x,y]) => {
+        const index = line.findIndex((point, i) => i > 0 && y * 4 >= point[1])
+        const [[ax,ay],[bx,by]] = line.slice(index < 0 ? -2 : index-1, index < 0 ? undefined : index+1)
+        const t = Math.max(0,Math.min(1,(y*4-ay)/(by-ay)))
+        return [x - (ax + t*(bx-ax))/4, y]
+      }
+    }
     const key = layer * 100 + role * 10 + axis * 2 + (sign > 0 ? 1 : 0)
     let chart = charts.get(key)
     if (!chart) {
@@ -117,7 +131,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     const ids = Array.from(exterior.indices.subarray(face * 3, face * 3 + 3))
     const points = ids.map((id) => pointAt(exterior.positions, id))
     const n = geometricNormals[face]
-    const normal = unit(n)
+    const normal = unitNormals[face]
     const layer = exterior.labels[face]
     const centroid = blend(points, [1/3,1/3,1/3])
     const role = roles[face] || roleOf(layer, centroid, size)
@@ -130,24 +144,59 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
       chart.min[i] = Math.min(chart.min[i], value)
       chart.max[i] = Math.max(chart.max[i], value)
     }
-    faces.push({ ids, points, normal, chart })
+    faces.push({ ids, points, normal, chart, fans: [] })
+  }
 
-    for (const id of ids) {
-      const key = id * 8 + layer
-      if (!corners.has(key)) corners.set(key, [])
-      const fans = corners.get(key)
-      let fan = fans.find((fan) => dot(fan.first, normal) >= CREASE)
-      if (!fan) {
-        fan = { first: normal, normal: [0,0,0], index: samples.length / 7, p: pointAt(exterior.positions, id), layer, charts: new Map() }
-        fans.push(fan)
-        samples.push(...fan.p, ...normal, layer)
+  // Join corners only across same-layer edges below the crease threshold.
+  // The same fan is shared by every atlas chart that uses that corner.
+  const parent = Int32Array.from({ length: faces.length * 3 }, (_, i) => i)
+  const root = (i) => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]]
+      i = parent[i]
+    }
+    return i
+  }
+  const vertexCount = exterior.positions.length / 3
+  const edges = new Map()
+  for (let f = 0; f < faces.length; f++) {
+    const { ids, chart, normal } = faces[f]
+    for (let i = 0; i < 3; i++) {
+      const j = (i + 1) % 3
+      const key = Math.min(ids[i],ids[j]) * vertexCount + Math.max(ids[i],ids[j])
+      const edge = edges.get(key)
+      if (!edge) {
+        edges.set(key, { f, i, j })
+        continue
       }
-      fan.normal = fan.normal.map((x,i) => x + n[i])
+      const other = faces[edge.f]
+      if (other.chart.layer !== chart.layer || dot(other.normal,normal) < CREASE) continue
+      parent[root(3*f+i)] = root(3*edge.f+edge.j)
+      parent[root(3*f+j)] = root(3*edge.f+edge.i)
     }
   }
-  for (const fans of corners.values()) for (const fan of fans) {
-    const n = unit(fan.normal)
-    for (let i = 0; i < 3; i++) samples[fan.index * 7 + 3 + i] = n[i]
+  const fans = new Map(), byVertex = new Map(), samples = []
+  for (let f = 0; f < faces.length; f++) {
+    const face = faces[f]
+    const layer = face.chart.layer
+    for (let i = 0; i < 3; i++) {
+      const key = root(3*f+i)
+      let fan = fans.get(key)
+      if (!fan) {
+        const vertex = face.ids[i] * 8 + layer
+        fan = { p: face.points[i], layer, vertex, sum: [0,0,0], charts: new Map(), neighbors: new Set() }
+        fans.set(key, fan)
+        byVertex.set(vertex, (byVertex.get(vertex) ?? 0) + 1)
+      }
+      const n = geometricNormals[f]
+      for (let axis = 0; axis < 3; axis++) fan.sum[axis] += n[axis]
+      face.fans.push(fan)
+    }
+  }
+  for (const fan of fans.values()) {
+    fan.normal = unit(fan.sum)
+    fan.crease = byVertex.get(fan.vertex) > 1
+    samples.push(...fan.p, ...fan.normal, fan.layer)
   }
 
   const lookup = heroSurface(source.positions, source.indices, source.labels)
@@ -160,27 +209,49 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     return dot(raw,raw) > 0 ? unit(axes.map((axis) => dot(axis, raw))) : fallback
   }
 
-  // Reduced facets alone are noisy on the AI source. Split normals only
-  // where the closest same-layer source samples actually disagree.
-  for (const fans of corners.values()) {
-    const canonical = []
-    for (const fan of fans) {
-      const hit = matches.subarray(fan.index * 5, fan.index * 5 + 5)
-      fan.transferred = hit[0] < 0
-        ? unit(fan.normal)
-        : normalAt(sourceCorners(hit[0]), hit.subarray(1,4), unit(fan.normal))
-      fan.canonical = canonical.find((other) => dot(fan.transferred,other.transferred) >= CREASE)
-      if (!fan.canonical) {
-        fan.canonical = fan
-        canonical.push(fan)
-      }
+  let sampleIndex = 0
+  for (const fan of fans.values()) {
+    const hit = matches.subarray(sampleIndex, sampleIndex + 5)
+    sampleIndex += 5
+    const sourceNormal = hit[0] < 0
+      ? fan.normal
+      : normalAt(sourceCorners(hit[0]), hit.subarray(1,4), fan.normal)
+    fan.transferred = dot(sourceNormal,fan.normal) >= CREASE ? sourceNormal : fan.normal
+  }
+
+  // Bilateral smoothing follows each connected paint or glass fan.
+  // At a crease, keep the two sides separate and limit smoothing to the
+  // interior of each side. Spatial weights keep dense microfacets from
+  // pulling the highlights away from larger nearby panels.
+  for (const { fans: corners, chart } of faces) {
+    if (chart.layer > 1) continue
+    for (const fan of corners) for (const other of corners) {
+      if (fan !== other && dot(fan.normal,other.normal) >= CREASE) fan.neighbors.add(other)
     }
-    for (const fan of canonical) fan.crease = canonical.length > 1
+  }
+  for (let pass = 0; pass < 5; pass++) {
+    for (const fan of fans.values()) {
+      if (!fan.neighbors.size) continue
+      const sum = fan.transferred.map((x) => x * 0.7)
+      for (const other of fan.neighbors) {
+        const cosine = dot(fan.transferred,other.transferred)
+        if (cosine < CREASE) continue
+        const weight = ((cosine-CREASE)/(1-CREASE)) ** 2 / Math.max(0.4,Math.hypot(...difference(fan.p,other.p)))
+        for (let axis = 0; axis < 3; axis++) sum[axis] += other.transferred[axis] * weight
+      }
+      fan.next = unit(sum)
+    }
+    for (const fan of fans.values()) if (fan.next) fan.transferred = fan.next
   }
 
   const totalArea = [...charts.values()].reduce((sum,c) => sum + c.area, 0)
   const ordered = [...charts.values()]
   for (const chart of ordered) {
+    if (chart.role === HERO_SUBROLE.SHUTLINE) {
+      const span = Math.max(Math.abs(chart.min[0]),Math.abs(chart.max[0]))
+      chart.min[0] = -span
+      chart.max[0] = span
+    }
     const dx = chart.max[0] - chart.min[0], dy = chart.max[1] - chart.min[1]
     const ratio = Math.max(1/3, Math.min(3, dx / Math.max(dy, 1e-5)))
     const budget = chart.area / totalArea * 10000
@@ -192,12 +263,10 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
   const texels = new Array(SIZE * SIZE)
   const texelSamples = []
 
-  for (const { ids, points, normal, chart } of faces) {
+  for (const { points, normal, chart, fans: corners } of faces) {
     const { layer, role } = chart
     const uv = points.map((p) => paintChart(chart,p))
-    const indices = ids.map((id, i) => {
-      const fans = corners.get(id * 8 + layer)
-      const fan = fans.find((fan) => dot(fan.first, normal) >= CREASE).canonical
+    const indices = corners.map((fan, i) => {
       let index = fan.charts.get(chart.key)
       if (index === undefined) {
         index = vertices.length / 8
@@ -260,23 +329,29 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     const ids = sourceCorners(face)
     const uv = sourceUV(ids)
     const uvPoint = blend(uv, bary)
-    const n = normalAt(ids,bary,sample.normal)
-    const sourceFrame = tangentFrame(ids.map((id) => pointAt(source.positions,id)),uv,n)
-    const chartFrame = tangentFrame(sample.points,sample.uv,n)
-    const material = glb.hero.materials[source.materials[face]]
-    const scale = material?.material.normalTexture?.scale ?? 1
-    const normalPixel = texture(material?.normalTex,uvPoint,[127.5,127.5,255])
-    const tangentNormal = unit(normalPixel.map((v,i) => (v / 127.5 - 1) * (i < 2 ? scale : 1)))
-    let [nx,ny] = tangentNormal
-    if (sourceFrame && chartFrame) {
-      const world = blend(sourceFrame,tangentNormal)
-      nx = dot(world, chartFrame[0]); ny = dot(world,chartFrame[1])
+    let nx = 0, ny = 0
+    if (sample.layer > 1) {
+      const n = normalAt(ids,bary,sample.normal)
+      const sourceFrame = tangentFrame(ids.map((id) => pointAt(source.positions,id)),uv,n)
+      const chartFrame = tangentFrame(sample.points,sample.uv,n)
+      const material = glb.hero.materials[source.materials[face]]
+      const scale = material?.material.normalTexture?.scale ?? 1
+      const normalPixel = texture(material?.normalTex,uvPoint,[127.5,127.5,255])
+      const tangentNormal = unit(normalPixel.map((v,i) => (v / 127.5 - 1) * (i < 2 ? scale : 1)))
+      nx = tangentNormal[0]
+      ny = tangentNormal[1]
+      if (sourceFrame && chartFrame) {
+        const world = blend(sourceFrame,tangentNormal)
+        nx = dot(world, chartFrame[0])
+        ny = dot(world,chartFrame[1])
+      }
     }
     const rough = texture(glb.mrTex,uvPoint,[0,128,0])[1]
     const [r,g,b] = texture(glb.baseTex,uvPoint,[255,255,255])
     const albedo = linear((0.213*r + 0.715*g + 0.072*b)/255)
     const byte = (v) => Math.round(Math.max(0,Math.min(255,v)))
-    atlas.set([byte((nx+1)*127.5), byte((ny+1)*127.5), byte(rough), 255],i*4)
+    const paintRough = sample.layer === 0 ? 128 + (rough - 128) * 0.35 : rough
+    atlas.set([byte((nx+1)*127.5), byte((ny+1)*127.5), byte(paintRough), 255],i*4)
     albedos[i] = albedo
     distributions[sample.layer].push(albedo)
   }
@@ -286,7 +361,11 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     return Math.max(0.003, values[values.length >> 1] ?? 1)
   })
   for (let i=0; i<texels.length; i++) if (texels[i]) {
-    atlas[i*4+3] = Math.round(Math.min(1, 0.85 * albedos[i] / baseline[texels[i].layer]) * 255)
+    const { layer } = texels[i]
+    const value = Math.min(1, 0.85 * albedos[i] / baseline[layer])
+    // Keep subtle paint variation while preventing the projected source
+    // texture from coloring the region around a separately charted seam.
+    atlas[i*4+3] = Math.round((layer === 0 ? 0.85 + (value - 0.85) * 0.2 : value) * 255)
   }
 
   // Extend the nearest rasterized texel to the chart's padding and subpixel gaps.

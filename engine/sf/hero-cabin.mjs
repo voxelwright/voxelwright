@@ -98,9 +98,20 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
       const { p, n } = samples[i]
       const tangent = unit(difference(samples[(i + 1) % samples.length].p, samples[(i + samples.length - 1) % samples.length].p))
       const outward = unit(cross(tangent, n))
+      // A lower front return overlaps the dash and upper door trim. Fade
+      // the overlap up the pillar to retain the full window opening.
+      const overlap = Math.max(0, Math.min(1, -outward[1] * 2, (p[0] - 78) / 20))
       for (const [across, depth] of profiles) {
-        const position = p.map((x, axis) => Math.f16round(x + across * outward[axis] - depth * n[axis]))
-        vertices.push({ p: position, n: unit(n.map((x, axis) => -x - outward[axis] * 0.4)) })
+        const apron = Math.max(0, (depth - 0.5) / 1.15) * overlap
+        // Door-side returns also overlap rearward, where the sloped pillar
+        // meets the top of the interior door panel.
+        const doorOverlap = 4.3 * apron * Math.abs(n[2])
+        const offset = [doorOverlap, 5.0 * apron, 0]
+        const position = p.map((x, axis) => Math.f16round(x + across * outward[axis]
+          - (depth + 1.7 * apron) * n[axis] - offset[axis]))
+        const facing = n.map((x, axis) => -x - outward[axis] * 0.4)
+        if (apron > 0) facing[1] -= 0.75 * apron
+        vertices.push({ p: position, n: unit(facing) })
       }
     }
     for (let i = 0; i < samples.length; i++) {

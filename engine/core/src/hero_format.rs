@@ -3,7 +3,8 @@ use std::cell::RefCell;
 
 const ATLAS_SIDE: u32 = 128;
 const ATLAS_LEN: usize = 128 * 128 * 4;
-const MAX_LEN: usize = 400_000;
+const MAX_LEN: usize = 750_000;
+const MAX_TRIANGLES: usize = 28_000;
 const HEADER: usize = 32;
 const RANGE_STRIDE: usize = 16;
 const VERTEX_STRIDE: usize = 20;
@@ -73,7 +74,14 @@ struct Layout {
 
 impl Layout {
     fn new(v: usize, i: usize, r: usize) -> Option<Self> {
-        if v == 0 || v > 65_536 || i == 0 || i % 3 != 0 || r == 0 || r > i / 3 {
+        if v == 0
+            || v > 65_536
+            || i == 0
+            || i % 3 != 0
+            || i / 3 > MAX_TRIANGLES
+            || r == 0
+            || r > i / 3
+        {
             return None;
         }
         let vertices = HEADER.checked_add(r.checked_mul(RANGE_STRIDE)?)?;

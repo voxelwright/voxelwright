@@ -507,8 +507,16 @@ pub extern "C" fn hero_label_cut() -> usize {
             .iter()
             .map(|&(mut b, length)| {
                 let [u, v] = b.faces.map(|i| dominant[i as usize]);
-                let transition = matches!((u, v), (Some(a), Some(b)) if a != b);
-                b.weight *= length / median_length * if transition { 0.15 } else { 1.0 };
+                // A mask pixel is evidence for the material on either side
+                // of a window or rocker, with some uncertainty at its edge.
+                // Keep more of the edge-length cost there so the cut need
+                // not follow every pixel stair over smooth bodywork.
+                let evidence_weight = match (u, v) {
+                    (Some(0), Some(1 | 2)) | (Some(1 | 2), Some(0)) => 0.5,
+                    (Some(a), Some(b)) if a != b => 0.15,
+                    _ => 1.0,
+                };
+                b.weight *= length / median_length * evidence_weight;
                 b
             })
             .collect();
