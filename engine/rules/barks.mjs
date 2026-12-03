@@ -433,3 +433,13 @@ export function createBarkEngine({ memory = null, escalationWindow = 30, maxExch
     },
   }
 }
+
+/** Preserve attribution while detail gets less specific on the second retelling. */
+export function cityBulletin(transfer) {
+  if (transfer.kind !== 'event' || !transfer.eyewitness || ![1, 2].includes(transfer.hops)) return null
+  const { eventId, eventKind, origin, district, hops } = transfer
+  const report = hops === 1 ? `a witness reported a ${eventKind.replaceAll('_', ' ')}` :
+    'neighbors are talking about a disturbance'
+  return { eventId, district, origin, hops, headline: `In ${origin}, ${report}.`,
+    cue: `Word from ${district}: ${report} in ${origin}.` }
+}
