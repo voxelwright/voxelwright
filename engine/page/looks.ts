@@ -582,7 +582,8 @@ fn retroPlanet(sky: vec3f, ray: vec3f, pixelAngle: f32) -> vec3f {
     let light = smoothstep(-0.18, 0.82, dot(normal, normalize(vec3f(-0.86, 0.4, 0.12))));
     let latitude = p.y + 0.22 * p.x + 0.08 * normal.z;
     let bands = 0.5 + 0.5 * sin(18.0 * latitude + 2.4 * sin(4.0 * p.x + latitude));
-    let surface = mix(vec3f(0.045, 0.028, 0.095), mix(vec3f(0.25, 0.13, 0.39), vec3f(0.54, 0.36, 0.68), bands), light);
+    let wisps = lkNoise2(vec2f(p.x * 12.0, latitude * 54.0));
+    let surface = mix(vec3f(0.045, 0.028, 0.095), mix(vec3f(0.25, 0.13, 0.39), vec3f(0.54, 0.36, 0.68), bands * 0.8 + wisps * 0.2), light);
     let limb = exp(-18.0 * abs(radius - 1.0)) * light;
     col = mix(col, surface, 1.0 - smoothstep(1.0 - aa, 1.0 + aa, radius));
     col += vec3f(0.44, 0.28, 0.55) * limb;
@@ -879,6 +880,8 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   // Tonemap linear HDR -> sRGB display space (AgX default, ACES optional).
   var outCol = select(tonemapAgX(exposed), tonemapAces(exposed), u.extra.x > 0.5);
 
+  let frontPane = mode == 6u && (v0.w & (1u << 24u)) != 0u && v1.y > 0.0 &&
+    (!hasDepth || v1.y * dot(lookRay(sampleUv), lk.camF.xyz) <= lookLinearDepth(textureLoad(depthTex, auxPx, 0)) * 1.015);
   if (mode == 6u) {
     let value = clamp(luma(outCol), 0.0, 1.0);
     let warmth = smoothstep(-0.10, 0.18, outCol.r - outCol.b);
@@ -903,10 +906,33 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     let fade = 1.0 - smoothstep(vec2f(0.045), vec2f(0.18), footprint);
     let core = (1.0 - smoothstep(vec2f(0.002), vec2f(0.007) + footprint * 0.55, dist)) * fade;
     let spill = (1.0 - smoothstep(vec2f(0.005), vec2f(0.045) + footprint, dist)) * fade;
-    if (hasVis && surfC.marched && material == 6u) {
-      outCol *= vec3f(0.53, 0.48, 0.66);
-      outCol += vec3f(0.09, 0.50, 0.59) * (core.x + spill.x * 0.27) +
-                vec3f(0.46, 0.07, 0.38) * (core.y + spill.y * 0.23);
+    if (hasVis && surfC.marched && material == 6u && !frontPane) {
+      outCol *= vec3f(0.57, 0.50, 0.74);
+      // Broken inlays leave asphalt visible between each pair of lights.
+      let mark = 1.0 - smoothstep(vec2f(0.055), vec2f(0.12) + footprint.yx, abs(fract(grid.yx + 0.25) - 0.5));
+      outCol += vec3f(0.09, 0.50, 0.59) * (core.x + spill.x * 0.48) * mark.x +
+                vec3f(0.46, 0.07, 0.38) * (core.y + spill.y * 0.34) * mark.y;
+      if (hasView) {
+        // A grazing wet-road sheen samples the blurred incident light above
+        // the horizon. Fade out at the screen boundaries before clamping UV.
+        let ray = lookRay(sampleUv);
+        let reflected = reflect(ray, vec3f(0.0, 1.0, 0.0));
+        let forward = dot(reflected, lk.camF.xyz);
+        let uv = 0.5 + vec2f(dot(reflected, lk.camR.xyz) / lk.camR.w, -dot(reflected, lk.camU.xyz)) /
+          (2.0 * lk.camF.w * max(forward, 0.01));
+        let edge = min(uv, 1.0 - uv);
+        let weight = smoothstep(0.0, 0.09, min(edge.x, edge.y)) * smoothstep(0.05, 0.3, forward);
+        let light = textureSampleLevel(spread, smooth_, clamp(uv * u.spreadMax, srcLo, sprHi), 0.0).rgb;
+        let sheen = 0.22 * (1.0 - smoothstep(0.0, 0.7, abs(ray.y)));
+        outCol += sheen * (vec3f(0.16, 0.11, 0.30) + weight * light / (1.0 + light));
+      }
+    }
+    if (frontPane || (surfC.marched && material == 11u)) {
+      let face = select((v0.w >> 20u) & 7u, (u32(v1.z) >> 12u) & 7u, frontPane);
+      let ray = lookRay(sampleUv);
+      let facing = select(abs(ray.z), abs(ray.x), face == 1u || face == 2u);
+      let sheen = mix(vec3f(0.075, 0.10, 0.19), vec3f(0.27, 0.17, 0.34), 1.0 - facing);
+      outCol = mix(outCol, sheen, 0.42 * (1.0 - hot));
     }
     if (hasView && hasDepth && textureLoad(depthTex, auxPx, 0) >= 1.0 && !surfC.marched && v1.y <= 0.0) {
       outCol = retrowaveSky(lookRay(sampleUv), 2.0 * lk.camF.w / srcSize.y);
@@ -961,7 +987,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   // core is sized in output pixels, even when dynamic resolution coarsens visibility.
   if (mode == 6u && hasVis && surfC.tag != 0u && inkStrength > 0.0) {
     let material = v0.w & 15u;
-    if (material >= 8u && material != 13u) {
+    if (material >= 8u && material != 11u && material != 13u && !frontPane) {
       let sub = fract(sampleUv * auxSize) - 0.5;
       let x = loadSurfSample(auxPx + vec2i(select(-1, 1, sub.x > 0.0), 0), auxMaxI, true, hasDepth);
       let y = loadSurfSample(auxPx + vec2i(0, select(-1, 1, sub.y > 0.0)), auxMaxI, true, hasDepth);
