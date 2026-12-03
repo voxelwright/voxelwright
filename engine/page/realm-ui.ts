@@ -187,16 +187,19 @@ html.first #realm .sky .capture-row { display: none; }
 #realm .sky .part.acts .foot .vx-button { justify-content: center; min-inline-size: 0; white-space: nowrap; padding-inline: calc(var(--vx) * 2); }
 #realm .sky .part.acts .foot > .home { grid-column: 1 / -2; }
 #realm .sky .utility { display: none; }
+#realm .sky .more-mark { display: inline-block; margin-inline-start: 6px; border: 4px solid transparent; border-block-end: 0; border-block-start-color: currentColor; vertical-align: middle; }
+#realm .sky .more[aria-expanded="true"] .more-mark { rotate: 180deg; }
 #realm .sky .more[aria-expanded="true"] ~ .utility { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--vx) * 2); }
 html.first #realm .sky .part.acts .foot > .utility { display: contents; }
 html.first #realm .sky .utility > :not(.sky-credits-link) { display: none; }
 #realm .sky label.vx-toggle .r-title { margin-inline-end: auto; }
 /* The state is engraved on the moving key. Its position also communicates the value
    in grayscale, with the native checkbox supplying the state to assistive technology. */
-#realm .sky .switch-state { position: relative; flex: none; box-sizing: border-box; inline-size: 72px; block-size: 26px; border: 2px solid var(--vx-steel); background: var(--vx-slate); box-shadow: inset 2px 2px 0 var(--vx-shadow); pointer-events: none; }
-#realm .sky .switch-state::after { content: 'Off'; position: absolute; inset: 2px auto 2px 2px; display: grid; place-items: center; inline-size: 35px; background: var(--vx-steel); color: var(--vx-ink); border-block: 1px solid; border-color: var(--vx-ink-quiet) var(--vx-shadow) var(--vx-shadow); font: 400 14px/1 var(--vx-key-font); }
+#realm .sky .switch-state { position: relative; flex: none; box-sizing: border-box; inline-size: 76px; block-size: 27px; border: 3px solid; border-color: var(--vx-steel) var(--vx-steel) var(--vx-shadow) var(--vx-shadow); background: var(--vx-slate); box-shadow: inset 2px 2px 0 var(--vx-shadow); clip-path: polygon(2px 0, calc(100% - 3px) 0, 100% 3px, 100% calc(100% - 2px), calc(100% - 2px) 100%, 3px 100%, 0 calc(100% - 3px), 0 2px); pointer-events: none; }
+#realm .sky .switch-state::after { content: 'Off'; position: absolute; inset: 0 auto 2px 1px; display: grid; place-items: center; inline-size: 35px; box-sizing: border-box; background: var(--vx-steel); color: var(--vx-ink); border: 2px solid; border-color: var(--vx-ink-quiet) var(--vx-steel) var(--vx-shadow) var(--vx-ink-quiet); box-shadow: 2px 2px 0 var(--vx-shadow); font: 400 14px/1 var(--vx-key-font); }
+#realm .sky input:checked + .switch-state { background: #204861; }
 #realm .sky input:checked + .switch-state::after { content: 'On'; inset-inline: auto 2px; background: #286686; color: white; border-block-start-color: #a8e7ff; }
-#realm .sky input:focus-visible + .switch-state { outline: 2px dashed var(--vx-ink); outline-offset: 2px; }
+#realm .sky label.vx-toggle:has(input:focus-visible) { outline: 2px dashed var(--vx-ink); outline-offset: 1px; }
 #realm .sky input:disabled + .switch-state { opacity: 0.55; }
 #realm .sky .vx-toggle-group label:has(input:checked:enabled)::before { content: ''; position: absolute; inset: 4px 5px; background: rgb(76 160 203 / 23%); border-inline-start: 3px solid #9adfff; pointer-events: none; }
 #realm .sky .vx-toggle-group label:has(input:checked) .vx-label { color: var(--vx-ink); text-shadow: 0 0 0.5px currentColor; }
@@ -243,7 +246,10 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
      words are 16 px, under which Safari zooms the page to the field. */
   #realm .egg-line { bottom: auto !important; top: calc(env(safe-area-inset-top, 0px) + 140px) !important; z-index: 2; }
   /* Upright, with the sky's keys, the fader's figures are left out (the clock over it says the hour). */
-  @media (orientation: portrait) { html.first #realm .sky:has(.modes) .ticks { display: none; } }
+  @media (orientation: portrait) {
+    html.first #realm .sky:has(.modes) .ticks { display: none; }
+    html:not(.first) #realm .sky { inset-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); margin-inline: auto; }
+  }
   @media (orientation: landscape) {
     /* (The Say card no wider than it was when it took its words' width, #255: clear of the tool key in the top right.) */
     #realm .egg-line { inline-size: min(424px, calc(100vw - 240px)) !important; }
@@ -322,7 +328,7 @@ export function realmControls(page: RealmPage) {
     ${page.servers ? '<button class="vx-button lobbies" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers</button>' : ''}
     <button class="vx-button fold" type="button" aria-expanded="false" aria-controls="realm-sky" aria-label="Weather, time of day and graphics" title="Weather, time of day and graphics" data-vx-icon="gear" data-vx-icon-only></button>
     <section class="vx-card sky" id="realm-sky" aria-label="Settings">
-      <header class="deck-heading"><h2>Settings</h2><button type="button" class="vx-button deck-done" data-vx-kind="main" aria-label="Close settings">Done</button></header>
+      <header class="deck-heading"><h2>Settings</h2><button type="button" class="vx-button deck-done" aria-label="Close settings">Done</button></header>
       <div class="vx-tabs deck-tabs" role="tablist" aria-label="Settings" data-vx-size="small">
         ${DECK.filter((d) => d.id !== 'picture' || page.graphics).map((d, i) => `<button type="button" role="tab" id="realm-tab-${d.id}" data-deck-tab="${d.id}" aria-controls="realm-deck-${d.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" title="${d.title}">${d.name}</button>`).join('')}
       </div>
@@ -395,7 +401,7 @@ export function realmControls(page: RealmPage) {
       <div class="part acts" role="group" aria-label="Actions">
       <div class="vx-groove" role="separator"></div>
       <div class="foot">
-        <button class="vx-button more" type="button" aria-expanded="false" aria-controls="realm-more">More</button>
+        <button class="vx-button more" type="button" aria-expanded="false" aria-controls="realm-more">More<span class="more-mark" aria-hidden="true"></span></button>
         ${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}
         ${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; YouTube Music playlists (N to tune, Shift+N for picker)">Radio…</button>' : ''}
         ${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}
