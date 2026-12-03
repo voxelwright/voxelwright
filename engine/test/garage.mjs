@@ -13,8 +13,8 @@ try {
     await page.locator('[data-app-id="garage"]').click()
     for (const [model, color, name, paint] of [['kart', 'Blue', 'kart', 180], ['coupe', 'Green', 'sports coupe', 100]]) {
       await page.getByLabel('Model', { exact: true }).selectOption(model)
-      await page.getByLabel('Color', { exact: true }).selectOption(color)
-      await page.locator('.garage').getByRole('button', { name: 'Summon car', exact: true }).click()
+      await page.getByRole('radio', { name: color, exact: true }).check()
+      await page.locator('.garage').getByRole('button', { name: 'Request vehicle', exact: true }).click()
       await page.waitForFunction(() => document.querySelector('.garage output')?.value.includes('parked'))
       const bodies = await page.evaluate(() => globalThis.engine.alive.things.filter(t => t.alive && ['kart', 'sports coupe'].includes(t.name)).map(t => ({
         name: t.name, drive: t.controls, colors: Array.from(new Set(t.fine[0].cells)).map(k => k >> 8),

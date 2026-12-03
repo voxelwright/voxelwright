@@ -201,7 +201,7 @@ The mover (`engine/page/mover.ts`) is asked once a frame to move bodies on by th
 
 ## Summon a car
 
-In solo play, open the in-game phone with ↑ or the phone button, then open **Garage**. Choose a sports coupe or racing kart and its paint color. Choose **Summon car** while on foot to park it on a clear street nearby. G and the touch car button repeat your current selection. A new delivery replaces your previous summoned car.
+In solo play, open the in-game phone with ↑ or the phone button, then open **Valet**. Choose a sports coupe or racing kart and its paint color. Choose **Request vehicle** while on foot to park it on a clear street nearby. G and the touch car button repeat your current selection. A new delivery replaces your previous summoned car.
 
 ## Vehicle damage
 
