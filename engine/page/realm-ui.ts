@@ -137,10 +137,8 @@ const STYLE = /* css */ `
 #realm { position: fixed; inset: 0; pointer-events: none; z-index: 5; font: 400 14px/1.4 var(--vx-font); color: var(--vx-ink); }
 #realm > * { pointer-events: auto; }
 #realm [hidden] { display: none !important; }
-/* Settings is a deck (#631), shaped like a compact keyboard: a row of layer keys along its top (World, Picture, Look) picks
-   which one bank of settings is under the hand, and the keys that act sit below it on every layer, the way back as wide
-   as a space bar and Reset world last at the right, like a keyboard's Delete. One column, never wider than the screen; a
-   short window puts the keys that act in a second column beside the bank instead of under it. */
+/* The tab strip and action keys stay in the same place in the reading order. A short
+   viewport puts the actions beside the selected settings to save vertical space. */
 #realm .sky { position: absolute; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); inline-size: min(calc(100vw - 32px), calc(var(--vx) * 118)); box-sizing: border-box; padding: 14px 17px 15px; display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--vx) * 3); align-content: start; max-block-size: calc(100dvh - 88px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
 /* Keep the settings surface above the minimap, street name and entry title. */
 html:not(:has(#choice:not([hidden]))) #realm.open { z-index: 9; }
@@ -152,7 +150,7 @@ html:not(:has(#choice:not([hidden]))) #realm.open { z-index: 9; }
 @media (pointer: coarse) { #realm:not(.folds) .sky .deck-done { display: inline-flex; } }
 html.first #realm .sky .part.acts .foot { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #realm .sky .deck-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); inline-size: 100%; }
-#realm .sky .deck-tabs > [role="tab"]:focus-visible { outline: 2px solid #9fdcff; outline-offset: -3px; border-radius: 5px; }
+#realm .sky .deck-tabs > [role="tab"]:focus-visible { outline: 2px dashed var(--vx-ink); outline-offset: -5px; border-radius: 4px; }
 #realm .sky .deck-tabs > [role="tab"] { min-inline-size: 0; padding-inline: calc(var(--vx) * 2); }
 #realm .sky .part { display: grid; gap: 11px; align-content: start; min-inline-size: 0; }
 #realm .sky .row { display: grid; gap: 9px; min-inline-size: 0; }
@@ -183,8 +181,7 @@ html.first #realm .sky .part.acts .foot { grid-template-columns: repeat(2, minma
 #realm .sky .capture { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--vx) * 2); }
 #realm .sky .capture > .vx-button { font-family: var(--vx-key-font); justify-content: center; min-inline-size: 0; white-space: nowrap; }
 html.first #realm .sky .capture-row { display: none; }
-/* The keys that act, on every layer: three to a row; the way back the whole row wide, Reset world at the right end. Which
-   keys there are depends on the page (Say, Radio, Your AI, Controls, Report, Install are each where it has them). */
+/* Return to skyline occupies two keys. The utility keys unfold below the everyday actions. */
 #realm .sky .part.acts { gap: calc(var(--vx) * 2.5); }
 #realm .sky .part.acts .foot { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: calc(var(--vx) * 2); min-inline-size: 0; }
 #realm .sky .part.acts .foot .vx-button { justify-content: center; min-inline-size: 0; white-space: nowrap; padding-inline: calc(var(--vx) * 2); }
@@ -194,10 +191,15 @@ html.first #realm .sky .capture-row { display: none; }
 html.first #realm .sky .part.acts .foot > .utility { display: contents; }
 html.first #realm .sky .utility > :not(.sky-credits-link) { display: none; }
 #realm .sky label.vx-toggle .r-title { margin-inline-end: auto; }
-#realm .sky .switch-state { font: 600 12px var(--vx-font); color: var(--vx-ink-quiet); }
-#realm .sky .switch-state::after { content: 'Off'; }
-#realm .sky label:has(input:checked) .switch-state::after { content: 'On'; color: var(--vx-ink); }
-#realm .sky .vx-toggle-group label:has(input:checked) .vx-label { color: #cef0ff; text-shadow: 0 0 0.5px currentColor; }
+/* The state is engraved on the moving key. Its position also communicates the value
+   in grayscale, with the native checkbox supplying the state to assistive technology. */
+#realm .sky .switch-state { position: relative; flex: none; box-sizing: border-box; inline-size: 72px; block-size: 26px; border: 2px solid var(--vx-steel); background: var(--vx-slate); box-shadow: inset 2px 2px 0 var(--vx-shadow); pointer-events: none; }
+#realm .sky .switch-state::after { content: 'Off'; position: absolute; inset: 2px auto 2px 2px; display: grid; place-items: center; inline-size: 35px; background: var(--vx-steel); color: var(--vx-ink); border-block: 1px solid; border-color: var(--vx-ink-quiet) var(--vx-shadow) var(--vx-shadow); font: 400 14px/1 var(--vx-key-font); }
+#realm .sky input:checked + .switch-state::after { content: 'On'; inset-inline: auto 2px; background: #286686; color: white; border-block-start-color: #a8e7ff; }
+#realm .sky input:focus-visible + .switch-state { outline: 2px dashed var(--vx-ink); outline-offset: 2px; }
+#realm .sky input:disabled + .switch-state { opacity: 0.55; }
+#realm .sky .vx-toggle-group label:has(input:checked:enabled)::before { content: ''; position: absolute; inset: 4px 5px; background: rgb(76 160 203 / 23%); border-inline-start: 3px solid #9adfff; pointer-events: none; }
+#realm .sky .vx-toggle-group label:has(input:checked) .vx-label { color: var(--vx-ink); text-shadow: 0 0 0.5px currentColor; }
 @media (pointer: fine) { html.first #realm .sky { max-inline-size: 310px; } }
 /* Controls… (touch driving, #140) is for a phone: a desk drives by its keys or a pad. */
 @media (pointer: fine) { #realm .sky .part.acts .foot .controls { display: none; } }
@@ -348,8 +350,7 @@ export function realmControls(page: RealmPage) {
         ${page.graphics.resolution ? `<div class="row res" role="group" aria-label="Resolution">
           <label class="vx-toggle res-auto" title="Dynamic resolution: adjust resolution automatically to hold the target FPS">
             <span class="r-title">Dynamic resolution</span>
-            <span class="switch-state" aria-hidden="true"></span><input type="checkbox" role="switch" class="res-auto">
-            <span class="vx-switch"></span>
+            <input type="checkbox" role="switch" class="res-auto"><span class="switch-state" aria-hidden="true"></span>
           </label>
           <div class="res-fps">
             <header class="sub"><h3>Target frame rate</h3></header>
@@ -359,10 +360,10 @@ export function realmControls(page: RealmPage) {
           </div>
           <div class="res-manual" hidden>
             <header class="sub"><h3>Resolution</h3><output class="res" aria-live="off"></output></header>
+            <span class="vx-slider"><input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen's pixels"></span>
             ${page.graphics.upscaler ? `<div class="vx-toggle-group res-presets" role="radiogroup" aria-label="Upscaling quality preset">
               ${page.graphics.upscaler.presets.filter((p) => MANUAL_PRESETS.includes(p.id)).map((p) => `<label title="${p.label}"><input type="radio" name="realm-up-preset" value="${p.id}">${p.shortLabel}</label>`).join('')}
             </div>` : ''}
-            <span class="vx-slider"><input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen's pixels"></span>
           </div>
         </div>` : ''}
         ${page.graphics.upscaler ? `<div class="res-upscale">
@@ -451,7 +452,7 @@ export function realmControls(page: RealmPage) {
     }
     const state = Object.assign(document.createElement('span'), { className: 'switch-state' })
     state.setAttribute('aria-hidden', 'true')
-    label.append(title, state, toggle, Object.assign(document.createElement('span'), { className: 'vx-switch' }))
+    label.append(title, toggle, state)
     effects.append(label)
   }
   effects.hidden = !effects.childElementCount
