@@ -303,6 +303,61 @@
           "loop": false,
           "source": "upload",
           "sha256": "06e9a8ac419af2fe"
+        },
+        {
+          "id": "afterburn_on_army",
+          "title": "Afterburn on Army",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/afterburn_on_army.mp3",
+          "duration": 117.86,
+          "bpm": 132,
+          "loop": false,
+          "source": "original",
+          "sha256": "fe10d88fd7fd2afa"
+        },
+        {
+          "id": "saltwater_vhs",
+          "title": "Saltwater VHS",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/saltwater_vhs.mp3",
+          "duration": 125.94,
+          "bpm": 108,
+          "loop": false,
+          "source": "original",
+          "sha256": "599a5ceb7616ee93"
+        },
+        {
+          "id": "sutro_afterimage",
+          "title": "Sutro Afterimage",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/sutro_afterimage.mp3",
+          "duration": 125.37,
+          "bpm": 124,
+          "loop": false,
+          "source": "original",
+          "sha256": "24e312fd34a06e77"
+        },
+        {
+          "id": "pacific_in_reverse",
+          "title": "Pacific in Reverse",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/pacific_in_reverse.mp3",
+          "duration": 119.39,
+          "bpm": 114,
+          "loop": false,
+          "source": "original",
+          "sha256": "68b921191f0f428e"
+        },
+        {
+          "id": "last_exit_daybreak",
+          "title": "Last Exit Daybreak",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/last_exit_daybreak.mp3",
+          "duration": 124.93,
+          "bpm": 140,
+          "loop": false,
+          "source": "original",
+          "sha256": "fd96ca128247e473"
         }
       ]
     },
