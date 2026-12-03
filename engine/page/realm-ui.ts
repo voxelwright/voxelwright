@@ -13,9 +13,46 @@ import { bindUseButton, type Input } from './input.ts'
 import type { Marcher } from './march.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
 import type { UpscaleMode, UpscalePreset, UpscalePresetSpec } from './taa.ts'
+import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, prefersReducedMotion, type LookThemeId } from './looks.ts'
 import { legends } from './typeface.ts'
 
-export interface RealmPage {
+export interface RealmLookOptions {
+  onLookTheme?(theme: LookThemeId): void
+  motionBlur?: boolean
+  dof?: boolean
+  frameInterp?: boolean
+  onMotionBlur?(enabled: boolean): void
+  onDof?(enabled: boolean): void
+  onFrameInterp?(enabled: boolean): void
+  photo?(): void
+  snapshot?(): void
+}
+
+const themeLabels: Record<LookThemeId, string> = {
+  natural: 'Natural', spiderverse: 'Spider-Verse', ghibli: 'Ghibli',
+  noir: 'Noir', blueprint: 'Blueprint', retro16: 'Retro 16-Bit',
+}
+
+export function realmLookOptions(selected: LookThemeId) {
+  return LOOK_THEME_IDS.map(id => ({ id, label: themeLabels[id], checked: id === selected }))
+}
+
+export function realmPostFx(options: RealmLookOptions, reduced: boolean) {
+  return [
+    { id: 'motionBlur', label: 'Motion blur', checked: !reduced && (options.motionBlur ?? true), disabled: reduced, change: options.onMotionBlur },
+    { id: 'dof', label: 'Depth of field / bokeh', checked: options.dof ?? false, disabled: false, change: options.onDof },
+    { id: 'frameInterp', label: 'Frame interpolation', checked: options.frameInterp ?? false, disabled: false, change: options.onFrameInterp },
+  ].filter(effect => effect.change)
+}
+
+export function realmCaptureActions(options: RealmLookOptions) {
+  return [
+    { label: 'Cinema photo…', run: options.photo },
+    { label: 'Share snapshot…', run: options.snapshot },
+  ].filter(action => action.run)
+}
+
+export interface RealmPage extends RealmLookOptions {
   march: Marcher
   controls: Input
   /** The hour the page is lit for, or null for its unset light. */
@@ -132,6 +169,12 @@ const STYLE = /* css */ `
   html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
   html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
 }
+#realm .sky:has(.realm-looks) { max-block-size: calc(100dvh - 88px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
+#realm .realm-looks { min-inline-size: 0; }
+#realm .realm-looks summary { cursor: pointer; }
+#realm .realm-looks .themes { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 6px; }
+#realm .themes label { cursor: pointer; padding: 2px 8px; border: 1px solid currentColor; border-radius: 1em; }
+#realm .realm-looks > label { display: block; }
 /* The graphics: three quality tiers across one row, with Medium given extra room so its words stay clear of its walls. */
 #realm .sky .graphics { grid-auto-flow: column; grid-template-columns: 1fr 1.4fr 1fr; }
 #realm .sky .win-fx { display: grid; gap: calc(var(--vx) * 2); }
@@ -364,6 +407,67 @@ export function realmControls(page: RealmPage) {
         <button class="vx-button use" type="button" data-vx-kind="main" aria-label="Use the tool">Use</button>
       </div>
     </div>`
+  const looks = document.createElement('details')
+  looks.className = 'realm-looks'
+  const summary = document.createElement('summary')
+  summary.textContent = 'Look theme'
+  const themes = document.createElement('div')
+  themes.className = 'themes'
+  themes.setAttribute('role', 'radiogroup')
+  themes.setAttribute('aria-label', 'Look theme')
+  looks.append(summary, themes)
+  for (const option of realmLookOptions(loadSavedLookTheme())) {
+    const label = document.createElement('label')
+    label.textContent = option.label
+    const radio = document.createElement('input')
+    radio.type = 'radio'
+    radio.name = 'realm-look'
+    radio.value = option.id
+    radio.checked = option.checked
+    radio.addEventListener('change', () => {
+      if (!radio.checked) return
+      saveLookTheme(option.id)
+      page.onLookTheme?.(option.id)
+    })
+    label.prepend(radio)
+    themes.append(label)
+  }
+  for (const effect of realmPostFx(page, prefersReducedMotion())) {
+    const label = document.createElement('label')
+    label.textContent = effect.label
+    const toggle = document.createElement('input')
+    toggle.type = 'checkbox'
+    toggle.checked = effect.checked
+    toggle.disabled = effect.disabled
+    toggle.addEventListener('change', () => effect.change?.(toggle.checked))
+    if (effect.id === 'motionBlur') {
+      const preference = matchMedia('(prefers-reduced-motion: reduce)')
+      const hint = document.createElement('span')
+      hint.textContent = ' (reduced motion)'
+      hint.hidden = !preference.matches
+      label.append(hint)
+      preference.addEventListener('change', event => {
+        hint.hidden = !event.matches
+        toggle.disabled = event.matches
+        if (event.matches && toggle.checked) {
+          toggle.checked = false
+          page.onMotionBlur?.(false)
+        }
+      })
+    }
+    label.prepend(toggle)
+    looks.append(label)
+  }
+  const lookSection = root.querySelector('.part.gfx') ?? root.querySelector('.part.world')!
+  lookSection.append(looks)
+  for (const action of realmCaptureActions(page)) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'vx-button'
+    button.textContent = action.label
+    button.addEventListener('click', () => action.run?.())
+    root.querySelector('.foot .reset')!.before(button)
+  }
   document.body.append(root)
   // The page's own bar of tools, its round button and its plain reset are this one's now.
   for (const id of ['tools', 'boom']) { const old = document.getElementById(id); if (old) old.style.display = 'none' }
