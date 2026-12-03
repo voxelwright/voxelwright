@@ -33,9 +33,11 @@ export const NOTE = 12
  * hills send back (`hillGain`).
  */
 export const SET = { rain: 0, wind: 1, fire: 2, firePan: 3, fireLp: 4, surf: 5, surfPan: 6, under: 7, rumble: 8, rumblePan: 9, muffle: 10, roomTime: 11, roomGain: 12, world: 13, music: 14, play: 15, master: 16, cover: 17, engineRpm: 18, engineLoad: 19, engineTone: 20, tireSlip: 21, roadRoll: 22, roadRough: 23, turboBoost: 24, worldHush: 25, earMuffle: 26, hillGain: 27, engineKind: 28, waymoAvas: 29, waymoAvasPan: 30 } as const
-const SETS = 31
+/** Real-time voxel acoustics channels extending `SET` (31..46): FDN high-frequency damping, early-reflection gain/damping, architectural enclosure, and 4 spatialized early-reflection delay taps. */
+export const ACOUSTIC = { roomDamp: 31, erGain: 32, enclosure: 33, erDamp: 34, erDelay0: 35, erGain0: 36, erPan0: 37, erDelay1: 38, erGain1: 39, erPan1: 40, erDelay2: 41, erGain2: 42, erPan2: 43, erDelay3: 44, erGain3: 45, erPan3: 46 } as const
+const SETS = 47
 /** The least and the most each may be set to: a level is 0 to 1 whoever asks. */
-const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, -1], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1, 2, 1, 1]
+const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, -1, 0.05, 0, 0, 0.05, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1, 2, 1, 1, 0.95, 1, 1, 0.95, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1]
 /** `head` is heard inside the head: it is not hushed, dulled or muffled with the world, and nothing of the world or the music takes its voices. */
 export const BUS = { world: 0, music: 1, play: 2, head: 3 } as const
 /** The hills: how late they answer (s), where their answer loses its top (Hz), how much of it they answer again, and how loud it comes back. */
@@ -85,8 +87,9 @@ export class Synth {
   private gOn = new Uint8Array(GV); private gPh = new Float32Array(GV); private gInc = new Float32Array(GV); private gMul = new Float32Array(GV); private gAmp = new Float32Array(GV); private gDec = new Float32Array(GV); private gGl = new Float32Array(GV); private gGr = new Float32Array(GV)
   // Beds' own state.
   private bed = new Float64Array(96)
-  // The room.
+  // The room and spatial early reflections (4 fractional-delay taps for slap-echo, canyons, and rooms).
   private rLen: Int32Array; private rBuf: Float32Array[]; private rAt = new Int32Array(4); private rZ = new Float32Array(4); private rPre: Float32Array; private rPreAt = 0
+  private erLen: number; private erBuf: Float32Array; private erAt = 0; private erZ = new Float32Array(2); private erLive = 0
   // Precomputed sample-rate constants (eliminates repeated Math.exp / Math.pow per 128-sample block, #139).
   private readonly c80: number; private readonly c300: number; private readonly c1200: number; private readonly c3500: number; private readonly c7000: number
   private readonly toneFade: number; private readonly limRelease: number; private readonly limAttack: number; private readonly duckEase: number; private readonly dcHold: number; private readonly glueDown: number
@@ -116,19 +119,36 @@ export class Synth {
     this.rLen = Int32Array.from([0.0317, 0.0379, 0.0443, 0.0521].map((s) => Math.round(s * sr)))
     this.rBuf = [...this.rLen].map((n) => new Float32Array(n))
     this.rPre = new Float32Array(Math.round(0.012 * sr))
+    this.erLen = Math.max(16, Math.ceil(0.25 * sr))
+    this.erBuf = new Float32Array(this.erLen)
     this.hLen = Math.max(1, Math.round(HILL_LATE * sr))
     this.hBuf = [new Float32Array(this.hLen), new Float32Array(this.hLen)]
     this.hillCut = 1 - Math.exp((-TAU * HILL_DARK) / sr)
     this.look = Math.round(0.003 * sr)
     this.lBuf = [new Float32Array(this.look), new Float32Array(this.look)]
     this.target.set([0, 0, 0, 0, 20000, 0, 0, 0, 0, 0, 20000, 0.9, 0.5, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20000, 0])
+    this.target.set([0.55, 0, 0, 0.35, 0.018, 0, -0.7, 0.029, 0, 0.7, 0.043, 0, -0.35, 0.061, 0, 0.35], 31)
     this.now.set(this.target)
   }
 
   /** A patch under a number. Whatever it holds is kept within what is safe when a voice starts. */
   define(id: number, p: Compiled) { if (id >= 0 && id < 4096) this.patches[id] = p }
-  /** Sets something eased to (SET): a bed's level, the room, a bus. */
+  /** Sets something eased to (SET or ACOUSTIC): a bed's level, the room, early reflections, or a bus. */
   set(which: number, value: number) { if (which >= 0 && which < SETS && Number.isFinite(value)) this.target[which | 0] = Math.min(MOST[which | 0], Math.max(LEAST[which | 0], value)) }
+  /** Applies a 20-float Rust `RoomSignature` buffer atomically (enclosure, RT60, HF damping, wet gain, ER gain, and 4 early-reflection taps). */
+  acoustics(room: Float32Array | number[]) {
+    if (!room || room.length < 20) return
+    this.set(ACOUSTIC.enclosure, room[0])
+    this.set(SET.roomTime, room[2])
+    this.set(ACOUSTIC.roomDamp, room[3])
+    this.set(SET.roomGain, room[4])
+    this.set(ACOUSTIC.erGain, room[5])
+    this.set(ACOUSTIC.erDamp, room[3])
+    this.set(ACOUSTIC.erDelay0, room[8]); this.set(ACOUSTIC.erGain0, room[9]); this.set(ACOUSTIC.erPan0, room[10])
+    this.set(ACOUSTIC.erDelay1, room[11]); this.set(ACOUSTIC.erGain1, room[12]); this.set(ACOUSTIC.erPan1, room[13])
+    this.set(ACOUSTIC.erDelay2, room[14]); this.set(ACOUSTIC.erGain2, room[15]); this.set(ACOUSTIC.erPan2, room[16])
+    this.set(ACOUSTIC.erDelay3, room[17]); this.set(ACOUSTIC.erGain3, room[18]); this.set(ACOUSTIC.erPan3, room[19])
+  }
   /** Notes to play, NOTE numbers each (the first is when, in frames of this clock; one already past plays now). */
   notes(list: Float64Array | number[]) {
     for (let i = 0; i + NOTE <= list.length; i += NOTE) {
@@ -587,8 +607,8 @@ export class Synth {
   private beds(len: number) {
     const l = this.bus[0], r = this.bus[1], sr = this.sr, now = this.now, S = this.bed, dt = len / sr
     const rain = now[SET.rain], wind = now[SET.wind], fire = now[SET.fire], surf = now[SET.surf], under = now[SET.under], rumble = now[SET.rumble]
-    // What is over your head keeps the weather out: under a roof, under the sea.
-    const open = 1 - Math.min(1, Math.max(0, now[SET.cover]))
+    // What is over your head keeps the weather out: under a roof, under the sea, or inside an enclosed building.
+    const open = 1 - Math.min(1, Math.max(0, Math.max(now[SET.cover], now[ACOUSTIC.enclosure] * 0.72)))
     // One-pole low-passes at fixed pitches, precomputed for this rate.
     const c80 = this.c80, c300 = this.c300, c1200 = this.c1200, c3500 = this.c3500, c7000 = this.c7000
 
@@ -818,6 +838,9 @@ export class Synth {
       this.rG3 = 10 ** ((-3 * rl[3]) / (time * sr))
     }
     const g0 = this.rG0, g1 = this.rG1, g2 = this.rG2, g3 = this.rG3
+    // Material-driven FDN high-frequency damping (default 0.55 -> 0.45 one-pole coefficient, bit-exact with legacy room).
+    const rDampRaw = now[ACOUSTIC.roomDamp]
+    const damp = Math.abs(rDampRaw - 0.55) < 1e-6 ? 0.45 : 1 - Math.min(0.92, Math.max(0.08, rDampRaw))
     let pa = this.rPreAt
     const rb0 = rb[0], rb1 = rb[1], rb2 = rb[2], rb3 = rb[3]
     const rl0 = rl[0], rl1 = rl[1], rl2 = rl[2], rl3 = rl[3], preLen = pre.length
@@ -828,7 +851,7 @@ export class Synth {
       pre[pa] = send[i]
       if (++pa === preLen) pa = 0
       const a = rb0[ra0], b = rb1[ra1], c = rb2[ra2], d = rb3[ra3], half = 0.5 * (a + b + c + d)
-      rz0 += 0.45 * ((a - half) * g0 - rz0); rz1 += 0.45 * ((b - half) * g1 - rz1); rz2 += 0.45 * ((c - half) * g2 - rz2); rz3 += 0.45 * ((d - half) * g3 - rz3)
+      rz0 += damp * ((a - half) * g0 - rz0); rz1 += damp * ((b - half) * g1 - rz1); rz2 += damp * ((c - half) * g2 - rz2); rz3 += damp * ((d - half) * g3 - rz3)
       rb0[ra0] = x + rz0; rb1[ra1] = x + rz1; rb2[ra2] = x + rz2; rb3[ra3] = x + rz3
       if (++ra0 === rl0) ra0 = 0
       if (++ra1 === rl1) ra1 = 0
@@ -839,6 +862,57 @@ export class Synth {
     ra[0] = ra0; ra[1] = ra1; ra[2] = ra2; ra[3] = ra3
     rz[0] = rz0; rz[1] = rz1; rz[2] = rz2; rz[3] = rz3
     this.rPreAt = pa
+    // Early reflections: 4 fractional-delay spatial taps off nearby walls (slap-echo, tunnels, urban canyons, rooms).
+    const erMaster = now[ACOUSTIC.erGain]
+    if (erMaster > 0.0005 || this.erLive > 0) {
+      const eb = this.erBuf, elen = this.erLen, erScale = erMaster * 0.42
+      const erCut = 1 - Math.min(0.92, Math.max(0.08, now[ACOUSTIC.erDamp]))
+      const d0 = Math.max(1, Math.min(elen - 2, now[ACOUSTIC.erDelay0] * sr)), g0e = now[ACOUSTIC.erGain0] * erScale, p0 = now[ACOUSTIC.erPan0]
+      const d1 = Math.max(1, Math.min(elen - 2, now[ACOUSTIC.erDelay1] * sr)), g1e = now[ACOUSTIC.erGain1] * erScale, p1 = now[ACOUSTIC.erPan1]
+      const d2 = Math.max(1, Math.min(elen - 2, now[ACOUSTIC.erDelay2] * sr)), g2e = now[ACOUSTIC.erGain2] * erScale, p2 = now[ACOUSTIC.erPan2]
+      const d3 = Math.max(1, Math.min(elen - 2, now[ACOUSTIC.erDelay3] * sr)), g3e = now[ACOUSTIC.erGain3] * erScale, p3 = now[ACOUSTIC.erPan3]
+      const i0 = d0 | 0, f0 = d0 - i0, l0 = g0e * Math.sqrt(0.5 * (1 - p0)), r0 = g0e * Math.sqrt(0.5 * (1 + p0))
+      const i1 = d1 | 0, f1 = d1 - i1, l1 = g1e * Math.sqrt(0.5 * (1 - p1)), r1 = g1e * Math.sqrt(0.5 * (1 + p1))
+      const i2 = d2 | 0, f2 = d2 - i2, l2 = g2e * Math.sqrt(0.5 * (1 - p2)), r2 = g2e * Math.sqrt(0.5 * (1 + p2))
+      const i3 = d3 | 0, f3 = d3 - i3, l3 = g3e * Math.sqrt(0.5 * (1 - p3)), r3 = g3e * Math.sqrt(0.5 * (1 + p3))
+      let ea = this.erAt, zl = this.erZ[0], zr = this.erZ[1], loud = 0
+      for (let i = 0; i < len; i++) {
+        const sIn = send[i]
+        eb[ea] = sIn
+        let sl = 0, sr2 = 0
+        if (g0e > 1e-4) {
+          let a0 = ea - i0; if (a0 < 0) a0 += elen
+          let b0 = a0 - 1; if (b0 < 0) b0 += elen
+          const v = eb[a0] + (eb[b0] - eb[a0]) * f0
+          sl += v * l0; sr2 += v * r0
+        }
+        if (g1e > 1e-4) {
+          let a1 = ea - i1; if (a1 < 0) a1 += elen
+          let b1 = a1 - 1; if (b1 < 0) b1 += elen
+          const v = eb[a1] + (eb[b1] - eb[a1]) * f1
+          sl += v * l1; sr2 += v * r1
+        }
+        if (g2e > 1e-4) {
+          let a2 = ea - i2; if (a2 < 0) a2 += elen
+          let b2 = a2 - 1; if (b2 < 0) b2 += elen
+          const v = eb[a2] + (eb[b2] - eb[a2]) * f2
+          sl += v * l2; sr2 += v * r2
+        }
+        if (g3e > 1e-4) {
+          let a3 = ea - i3; if (a3 < 0) a3 += elen
+          let b3 = a3 - 1; if (b3 < 0) b3 += elen
+          const v = eb[a3] + (eb[b3] - eb[a3]) * f3
+          sl += v * l3; sr2 += v * r3
+        }
+        zl += erCut * (sl - zl); zr += erCut * (sr2 - zr)
+        wl[i] += zl; wr[i] += zr
+        const mag = (sIn < 0 ? -sIn : sIn) + (zl < 0 ? -zl : zl) + (zr < 0 ? -zr : zr)
+        if (mag > loud) loud = mag
+        if (++ea === elen) ea = 0
+      }
+      this.erAt = ea; this.erZ[0] = zl; this.erZ[1] = zr
+      this.erLive = loud > 1e-5 && erMaster > 0.0005 ? elen : this.erLive - len
+    }
     // The hills: what the world sends them comes back late and dull, and comes back again fainter. Nothing is done
     // while nothing is sent and the lines have had two trips of silence.
     const hills = now[SET.hillGain]
@@ -912,8 +986,8 @@ export class Synth {
   silence() {
     this.stats.reset++
     for (const on of [this.mOn, this.sOn, this.tOn, this.aOn, this.gOn]) on.fill(0)
-    for (const b of [...this.rBuf, ...this.lBuf, ...this.hBuf, this.rPre, this.rZ, this.mfl, this.sBuf]) b.fill(0)
-    this.bed.fill(0); this.dc.fill(0); this.hZ.fill(0); this.ear.fill(0); this.hLive = 0; this.glue = 0; this.duck = 0; this.lEnv = 0; this.lGain = 1
+    for (const b of [...this.rBuf, ...this.lBuf, ...this.hBuf, this.rPre, this.rZ, this.erBuf, this.erZ, this.mfl, this.sBuf]) b.fill(0)
+    this.bed.fill(0); this.dc.fill(0); this.hZ.fill(0); this.ear.fill(0); this.hLive = 0; this.erLive = 0; this.glue = 0; this.duck = 0; this.lEnv = 0; this.lGain = 1
   }
 }
 
@@ -940,6 +1014,7 @@ if (typeof AudioWorkletProcessor !== 'undefined') {
         if (m.release !== undefined) this.synth.release(m.release)
         if (m.glide) this.synth.glide(m.glide[0], m.glide[1], m.glide[2])
         if (m.place) this.synth.place(m.place[0], m.place[1], m.place[2], m.place[3], m.place[4], m.place[5])
+        if (m.acoustics) this.synth.acoustics(m.acoustics)
       }
     }
     process(_: Float32Array[][], outputs: Float32Array[][]) {
