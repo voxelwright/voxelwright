@@ -14,7 +14,7 @@ import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localL
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './dynamic-shadows.ts'
 import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
 import { GTAO_WGSL } from './gtao.ts'
-import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL } from './march-trace.ts'
+import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
 const STEP_WALLS = new URLSearchParams(globalThis.location?.search ?? '').get('stepwalls') !== '0'
@@ -135,6 +135,7 @@ fn screenOf(at: vec3f) -> vec4f {
 
 ${treeCommonWgsl(world)}
 ${VIS_PACK_WGSL}
+${VIS_SURF_TAG_WGSL}
 
 // Lean octree ray-march used ONLY by shadow fallback (sunMap miss / K mode) and MIRRORS reflection rays.
 // Strips FAR_MODEL, through, and plain checks so Pass 2 stays tiny and fast to compile on Metal.
@@ -395,35 +396,45 @@ ${deps.sunlitText(!!world.options.fineSun)}
 ${deps.FOG}
 ${GTAO_WGSL}
 
-fn sampleGtao(px: vec2i, linearZ: f32) -> f32 {
+fn sampleGtao(px: vec2i, linearZ: f32, v0Center: vec4u) -> f32 {
   let aoDim = vec2i(shadeExtra.gtaoInfo.xy);
   let maxAo = max(aoDim - vec2i(1), vec2i(0));
   if (shadeExtra.gtaoInfo.z < 0.5) {
     return clamp(textureLoad(gtaoTex, clamp(px, vec2i(0), maxAo), 0).r, 0.0, 1.0);
   }
-  // Half-res texel (ax, ay) sits at full-res pixel (2*ax, 2*ay); 4-tap depth-aware bilateral upsample.
+  // Half-res texel (ax, ay) sits at full-res pixel (2*ax, 2*ay); 4-tap depth + voxel plane-ID bilateral upsample.
+  let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
   let f = vec2f(px) * 0.5;
   let b0 = clamp(vec2i(floor(f)), vec2i(0), maxAo);
   let b1 = min(b0 + vec2i(1), maxAo);
   let frac = clamp(f - vec2f(b0), vec2f(0.0), vec2f(1.0));
-  let t00 = textureLoad(gtaoTex, b0, 0);
-  let t10 = textureLoad(gtaoTex, vec2i(b1.x, b0.y), 0);
-  let t01 = textureLoad(gtaoTex, vec2i(b0.x, b1.y), 0);
-  let t11 = textureLoad(gtaoTex, b1, 0);
+  let c00 = b0;
+  let c10 = vec2i(b1.x, b0.y);
+  let c01 = vec2i(b0.x, b1.y);
+  let c11 = b1;
+  let t00 = textureLoad(gtaoTex, c00, 0);
+  let t10 = textureLoad(gtaoTex, c10, 0);
+  let t01 = textureLoad(gtaoTex, c01, 0);
+  let t11 = textureLoad(gtaoTex, c11, 0);
+  let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c00 * 2, maxFull), 0));
+  let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c10 * 2, maxFull), 0));
+  let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c01 * 2, maxFull), 0));
+  let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c11 * 2, maxFull), 0));
   let invSig = 1.0 / max(linearZ * 0.06, 0.5);
-  let w00 = (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(t00.g - linearZ) * invSig);
-  let w10 = frac.x * (1.0 - frac.y) * exp(-abs(t10.g - linearZ) * invSig);
-  let w01 = (1.0 - frac.x) * frac.y * exp(-abs(t01.g - linearZ) * invSig);
-  let w11 = frac.x * frac.y * exp(-abs(t11.g - linearZ) * invSig);
+  let w00 = (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(t00.g - linearZ) * invSig) * p00;
+  let w10 = frac.x * (1.0 - frac.y) * exp(-abs(t10.g - linearZ) * invSig) * p10;
+  let w01 = (1.0 - frac.x) * frac.y * exp(-abs(t01.g - linearZ) * invSig) * p01;
+  let w11 = frac.x * frac.y * exp(-abs(t11.g - linearZ) * invSig) * p11;
   let wSum = w00 + w10 + w01 + w11;
   if (wSum <= 1e-5) { return clamp(t00.r, 0.0, 1.0); }
   return clamp((t00.r * w00 + t10.r * w10 + t01.r * w01 + t11.r * w11) / wSum, 0.0, 1.0);
 }
 
-// 4-tap depth + normal bilateral upsample from half-res GI / ReSTIR-DI targets using halfGeomTex (normal.xyz, linearZ.w).
-fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32) -> vec4f {
+// 4-tap depth + normal + voxel plane-ID bilateral upsample from half-res GI / ReSTIR-DI targets.
+fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32, v0Center: vec4u) -> vec4f {
   let hDim = vec2i(shadeExtra.moonshotInfo.xy);
   let maxH = max(hDim - vec2i(1), vec2i(0));
+  let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
   let f = vec2f(px) * 0.5;
   let b0 = clamp(vec2i(floor(f)), vec2i(0), maxH);
   let b1 = min(b0 + vec2i(1), maxH);
@@ -436,15 +447,19 @@ fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32) 
   let g10 = textureLoad(halfGeomTex, c10, 0);
   let g01 = textureLoad(halfGeomTex, c01, 0);
   let g11 = textureLoad(halfGeomTex, c11, 0);
+  let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c00 * 2, maxFull), 0));
+  let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c10 * 2, maxFull), 0));
+  let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c01 * 2, maxFull), 0));
+  let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c11 * 2, maxFull), 0));
   let invSig = 1.0 / max(linearZ * 0.08, 1.0);
   let n00 = pow(max(dot(g00.xyz, n), 0.0), 6.0);
   let n10 = pow(max(dot(g10.xyz, n), 0.0), 6.0);
   let n01 = pow(max(dot(g01.xyz, n), 0.0), 6.0);
   let n11 = pow(max(dot(g11.xyz, n), 0.0), 6.0);
-  let w00 = select(0.0, (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(g00.w - linearZ) * invSig) * n00, g00.w > 0.0);
-  let w10 = select(0.0, frac.x * (1.0 - frac.y) * exp(-abs(g10.w - linearZ) * invSig) * n10, g10.w > 0.0);
-  let w01 = select(0.0, (1.0 - frac.x) * frac.y * exp(-abs(g01.w - linearZ) * invSig) * n01, g01.w > 0.0);
-  let w11 = select(0.0, frac.x * frac.y * exp(-abs(g11.w - linearZ) * invSig) * n11, g11.w > 0.0);
+  let w00 = select(0.0, (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(g00.w - linearZ) * invSig) * n00 * p00, g00.w > 0.0);
+  let w10 = select(0.0, frac.x * (1.0 - frac.y) * exp(-abs(g10.w - linearZ) * invSig) * n10 * p10, g10.w > 0.0);
+  let w01 = select(0.0, (1.0 - frac.x) * frac.y * exp(-abs(g01.w - linearZ) * invSig) * n01 * p01, g01.w > 0.0);
+  let w11 = select(0.0, frac.x * frac.y * exp(-abs(g11.w - linearZ) * invSig) * n11 * p11, g11.w > 0.0);
   let wSum = w00 + w10 + w01 + w11;
   let v00 = textureLoad(tex, c00, 0);
   let v10 = textureLoad(tex, c10, 0);
@@ -454,10 +469,10 @@ fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32) 
     return (v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11) / wSum;
   }
   // Fallback to nearest valid-depth half-res tap so silhouettes never pull black sky texels.
-  let d00 = select(1e9, abs(g00.w - linearZ), g00.w > 0.0);
-  let d10 = select(1e9, abs(g10.w - linearZ), g10.w > 0.0);
-  let d01 = select(1e9, abs(g01.w - linearZ), g01.w > 0.0);
-  let d11 = select(1e9, abs(g11.w - linearZ), g11.w > 0.0);
+  let d00 = select(1e9, abs(g00.w - linearZ) + select(50.0, 0.0, p00 > 0.5), g00.w > 0.0);
+  let d10 = select(1e9, abs(g10.w - linearZ) + select(50.0, 0.0, p10 > 0.5), g10.w > 0.0);
+  let d01 = select(1e9, abs(g01.w - linearZ) + select(50.0, 0.0, p01 > 0.5), g01.w > 0.0);
+  let d11 = select(1e9, abs(g11.w - linearZ) + select(50.0, 0.0, p11 > 0.5), g11.w > 0.0);
   var best = v00;
   var bestD = d00;
   if (d10 < bestD) { best = v10; bestD = d10; }
@@ -853,7 +868,7 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
 
 // Single-site primary surface shading: evaluates paint, slope/diagonal normals, compute GTAO or legacy openness,
 // shadows, GGX Metallic/Roughness PBR, night windows/landmarks, and local lights (with LOCAL_OCCLUDE / 3D clustering).
-fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> PrimaryLit {
+fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u) -> PrimaryLit {
   let rawStuff = hit.kind & 15u;
   let p = ro + rd * hit.t;
   let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
@@ -1002,7 +1017,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (USE_GTAO) {
     if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
       let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-      let ao = select(sampleGtao(px, linZ), bwAo, bwSmooth);
+      let ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
       ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
       specAo = mix(ao, 1.0, 0.25);
     }
@@ -1022,7 +1037,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001) {
     let giMix = 1.0 - smoothstep(3200.0, 3900.0, hit.t);
     if (giMix > 0.001) {
-      let giRaw = sampleHalfBilateral(giTex, px, n, linZPrimary);
+      let giRaw = sampleHalfBilateral(giTex, px, n, linZPrimary, v0Center);
       let giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;
       giOverride = vec4f(min(giIrr, vec3f(60000.0)), giMix);
       // Soften GTAO slightly when combined with 80 cm voxel GI so fine contact creases stay crisp without double-darkening corners.
@@ -1134,7 +1149,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (NIGHT && stuff != 5u) {
     if (USE_RESTIR && !bwSmooth) {
       if (shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0) {
-        let rs = sampleHalfBilateral(restirTex, px, n, linZPrimary);
+        let rs = sampleHalfBilateral(restirTex, px, n, linZPrimary, v0Center);
         let diffIrr = max(rs.rgb, vec3f(0.0));
         let specLum = max(rs.a, 0.0);
         let dLuma = dot(diffIrr, vec3f(0.2126, 0.7152, 0.0722));
@@ -1244,7 +1259,7 @@ fn net(at: vec2f) -> f32 {
   let b = noise2(at * 0.047 + shadeExtra.patDeep0.zw);
   return pow(clamp(1.0 - abs(a - b) * 3.2, 0.0, 1.0), 5.0);
 }
-fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> PrimaryLit {
+fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u) -> PrimaryLit {
   let M = 0.1;
   let down = (g.sea - g.eye.y) * M;
   var out = 1e9;
@@ -1260,7 +1275,7 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> Primar
     far = hit.t;
     let p = g.eye + rd * hit.t;
     let under = max(g.sea - p.y, 0.0);
-    let lp = litPrimary(g.eye, rd, hit, shadows, px, screenUv);
+    let lp = litPrimary(g.eye, rd, hit, shadows, px, screenUv, v0Center);
     outN = lp.n;
     outR = lp.rough;
     col = lp.col * (1.05 + 1.1 * net(p.xz + sun.xz * (under / sun.y)) * (0.15 + 0.85 * max(hit.n.y, 0.0)));
@@ -1366,7 +1381,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       depthT = max((g.sea - g.eye.y) / rd.y, 0.0);
     }
     let d = depthOf(depthT, rd);
-    let dp = deep(rd, hit, shadows, px, jitUV);
+    let dp = deep(rd, hit, shadows, px, jitUV, v0);
     let vel = motionVector(rd, depthT, jitUV);
     let deepAux = vec4f(1.0, 1.0, 1.0, 0.65);
     if ((g.flags & 4u) != 0u) {
@@ -1479,7 +1494,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let glass = stuff == 11u && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
-      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV);
+      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0);
       var own = lp.col;
       outAlpha = min(outAlpha, lp.alpha);
       var n = lp.n;
