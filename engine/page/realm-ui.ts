@@ -164,8 +164,8 @@ const STYLE = /* css */ `
 #realm .sky .rates { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #realm .sky .upscale-modes { grid-auto-flow: column; grid-template-columns: 0.95fr 1.3fr 0.85fr; }
 #realm .sky .res-presets { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-/* Look: the themes three across, the window glow, the picture's effects as switches, and the two ways to keep a picture. */
-#realm .sky .themes { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); --vx-key-size: var(--vx-key-small); }
+/* Look: the themes two across, the window glow, the picture's effects as switches, and the two ways to keep a picture. */
+#realm .sky .themes { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #realm .sky .window-fx { grid-auto-flow: column; grid-template-columns: 1.45fr 0.8fr 0.85fr; }
 #realm .sky .effects { display: grid; gap: calc(var(--vx) * 1); }
 #realm .sky .effects .vx-toggle { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--vx) * 2); min-block-size: calc(var(--vx) * 9); }
@@ -219,7 +219,6 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .sky { top: calc(max(12px, env(safe-area-inset-top)) + 56px); right: max(12px, env(safe-area-inset-right)); inline-size: min(calc(100vw - 24px), 344px); --vx-key-size: var(--vx-key-small); }
   #realm .sky :is(.deck-tabs > [role="tab"], .vx-toggle-group > label, .vx-button) { min-block-size: 44px; }
   #realm .sky .vx-toggle { min-block-size: 44px; }
-  #realm .sky .themes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* The line to say something on (eggs.ts) stands at the top by touch: the phone's keyboard comes up over the bottom. Its
      words are 16 px, under which Safari zooms the page to the field. */
   #realm .egg-line { bottom: auto !important; top: calc(env(safe-area-inset-top, 0px) + 140px) !important; z-index: 2; }
@@ -254,9 +253,10 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     #realm .fly { grid-auto-flow: column; order: 2; }
   }
 }
-/* A short window on its side (a phone, or a desk window 520 px tall or less), in play: the bank of the chosen layer on the
-   left, the keys that act in a column on the right, so that nothing runs off the bottom. */
-@media (orientation: landscape) and (max-height: 520px) {
+/* A window on its side that is short (520 px tall or less) or touched (a phone or a tablet, where play-hud.ts anchors the
+   deck at the left and up to 636 px wide), in play: the bank of the chosen layer on the left, the keys that act in a
+   column on the right, so that nothing runs off the bottom. */
+@media (orientation: landscape) and (max-height: 520px), (pointer: coarse) and (orientation: landscape) {
   html:not(.first) #realm .sky,
   html:not(.first) #realm.folds .sky {
     top: max(12px, calc(env(safe-area-inset-top, 0px) + 10px));
@@ -270,7 +270,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     grid-template-columns: minmax(0, 1fr) minmax(0, 0.72fr);
     grid-template-rows: auto minmax(0, 1fr);
   }
-  html:not(.first) #realm .sky > :not(.acts) { grid-column: 1; }
+  html:not(.first) #realm .sky > :is(.deck-tabs, .part:not(.acts)) { grid-column: 1; }
   html:not(.first) #realm .sky > .part.acts { grid-column: 2; grid-row: 1 / -1; align-self: start; }
   html:not(.first) #realm .sky .part.acts > .vx-groove { display: none; }
   html:not(.first) #realm .sky .part.acts .foot { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -550,7 +550,7 @@ export function realmControls(page: RealmPage) {
   const tablist = $<HTMLElement>('.deck-tabs')
   const tabs = [...tablist.querySelectorAll<HTMLButtonElement>('[role=tab]')]
   let layer: DeckLayer = 'world'
-  const showLayer = (id: DeckLayer, focus = false) => {
+  const showLayer = (id: DeckLayer, focus = false, byKit = false) => {
     const i = tabs.findIndex((t) => t.dataset.deckTab === id)
     if (i < 0) return
     const changed = id !== layer
@@ -565,12 +565,13 @@ export function realmControls(page: RealmPage) {
     if (changed && kit && !panel.hidden) {
       const bank = document.getElementById(tabs[i].getAttribute('aria-controls') ?? '')
       if (bank) for (const el of bank.querySelectorAll('.vx-slider, .vx-toggle-group, .vx-switch, .vx-button')) if (!el.closest('[hidden]')) kit.refresh?.(el)
-      kit.refresh?.(tablist)
+      // (Chosen by the kit's own tabs, their block is gliding: they are left to land it.)
+      if (!byKit) kit.refresh?.(tablist)
       kit.refresh?.(panel)
     }
   }
   // (After the kit's own handler, where it has one: the layer is read back from the tab it marked.)
-  const settle = () => queueMicrotask(() => { const on = tabs.find((t) => t.getAttribute('aria-selected') === 'true'); if (on) showLayer(on.dataset.deckTab as DeckLayer) })
+  const settle = () => queueMicrotask(() => { const on = tabs.find((t) => t.getAttribute('aria-selected') === 'true'); if (on) showLayer(on.dataset.deckTab as DeckLayer, false, true) })
   tablist.addEventListener('click', (e) => {
     const t = (e.target as Element).closest<HTMLButtonElement>('[role=tab]')
     if (!t) return
