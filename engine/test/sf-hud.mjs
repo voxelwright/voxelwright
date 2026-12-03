@@ -76,10 +76,10 @@ const until = (page, what, ms = 60_000) => page.waitForFunction(what, null, { ti
 /** The Settings panel (#75, #631): its active deck layer and actions there, and no two of its controls meeting, nor any outside the panel's reachable vertical scroll range or the screen. */
 const panelLaid = (page) => page.evaluate(() => {
   const sky = document.querySelector('#realm .sky'), seen = (el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2
-  const tabs = [...sky.querySelectorAll('.deck-tabs > [role="tab"]')].filter(seen).map((t) => t.dataset.deckTab)
-  const layer = sky.querySelector('.deck-tabs > [role="tab"][aria-selected="true"]')?.dataset.deckTab ?? null
+  const tabs = [...sky.querySelectorAll('.section-key')].filter(seen).map((t) => t.dataset.section)
+  const layer = sky.dataset.section
   const parts = [...sky.querySelectorAll(':scope > .part')].filter((p) => !p.hidden && getComputedStyle(p).display !== 'none' && [...p.children].some(seen)).map((p) => p.classList[1])
-  const ctl = [...sky.querySelectorAll('.deck-tabs > [role="tab"], header, .vx-toggle-group > label, .vx-slider, .vx-toggle, .capture > .vx-button, .foot > .vx-button')].filter(seen)
+  const ctl = [...sky.querySelectorAll('.section-key, .section-back, .deck-done, header:not(.deck-heading), .vx-toggle-group > label, .vx-slider, .vx-toggle, .capture > .vx-button, .section-actions > .vx-button')].filter(seen)
   const box = (el) => el.getBoundingClientRect(), p = box(sky), name = (el) => (el.textContent.trim() || el.className).slice(0, 24)
   // The settings deck scrolls vertically whenever a layer exceeds its max-block-size.
   // Check the full vertical range reachable by scrolling, and keep the viewport and horizontal bounds checks for the panel itself.
@@ -178,7 +178,7 @@ const firstView = async (page, phone, safe) => {
   if (phone) await page.touchscreen.tap(r[0], r[1]); else await page.mouse.click(r[0], r[1])
   await page.waitForTimeout(700)
   const laid = await panelLaid(page)
-  check(laid.tabs.join() === 'world,picture,look' && laid.layer === 'world' && laid.parts.join() === 'world,acts' && laid.meet.length === 0 && laid.out.length === 0, `first view: the Settings deck opens on World (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
+  check(laid.tabs.join() === 'world,picture,look,help' && laid.layer === 'index' && !laid.parts.length && laid.meet.length === 0 && laid.out.length === 0, `first view: the Settings index opens (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
   const panel = await slimKey(page, '#realm .sky')
   check(panel?.look === 'slim' && panel.live && panel.faceZ > 0 && panel.faceZ <= 4, `first view: the Settings panel is built in the slim look, a low enclosure (${JSON.stringify(panel)})`)
   if (phone) {
@@ -188,19 +188,23 @@ const firstView = async (page, phone, safe) => {
   if (saveShots) await realmShot(page, join(shots, `default-first-sky-${NAMED[phone ? (page.viewportSize().width > page.viewportSize().height ? 'side' : 'phone') : 'wide']}.png`))
   // The panel's banks of keys (#255, #631): no raised ends on the slim caps (they read as dark brackets), the chosen key's words
   // in line with the others' (it is lit, not latched down), and Low, Medium and High in one row on Picture with their words inside.
+  await press('#realm-tab-world')
   const banksWorld = await panelBanks(page)
   check(!!banksWorld && banksWorld.kit && banksWorld.ears.length === 0 && banksWorld.offLine.length === 0 && banksWorld.spill.length === 0, `first view: World layer keys have no raised ends, words in line and inside seats (${JSON.stringify(banksWorld)})`)
+  await press('#realm .section-back')
   const picTab = await press('#realm-tab-picture')
   const laidPic = await panelLaid(page)
-  check(picTab && laidPic.layer === 'picture' && laidPic.parts.join() === 'gfx,acts' && laidPic.meet.length === 0 && laidPic.out.length === 0, `first view: Picture layer (${laidPic.parts.join(', ')}), ${laidPic.controls} controls, none on another${laidPic.meet.length ? `: ${laidPic.meet.join('; ')}` : ''}${laidPic.out.length ? `, outside: ${laidPic.out.join(', ')}` : ''}`)
+  check(picTab && laidPic.layer === 'picture' && laidPic.parts.join() === 'gfx' && laidPic.meet.length === 0 && laidPic.out.length === 0, `first view: Picture layer (${laidPic.parts.join(', ')}), ${laidPic.controls} controls, none on another${laidPic.meet.length ? `: ${laidPic.meet.join('; ')}` : ''}${laidPic.out.length ? `, outside: ${laidPic.out.join(', ')}` : ''}`)
   const banksPic = await panelBanks(page)
   check(!!banksPic && banksPic.kit && banksPic.ears.length === 0 && banksPic.offLine.length === 0 && banksPic.gfxRows === 1 && banksPic.spill.length === 0, `first view: Picture layer keys have no raised ends, words in line, Graphics in one row (${JSON.stringify(banksPic)})`)
+  await press('#realm .section-back')
   const lookTab = await press('#realm-tab-look')
   const laidLook = await panelLaid(page)
-  check(lookTab && laidLook.layer === 'look' && laidLook.parts.join() === 'look,acts' && laidLook.meet.length === 0 && laidLook.out.length === 0, `first view: Look layer (${laidLook.parts.join(', ')}), ${laidLook.controls} controls, none on another${laidLook.meet.length ? `: ${laidLook.meet.join('; ')}` : ''}${laidLook.out.length ? `, outside: ${laidLook.out.join(', ')}` : ''}`)
+  check(lookTab && laidLook.layer === 'look' && laidLook.parts.join() === 'look' && laidLook.meet.length === 0 && laidLook.out.length === 0, `first view: Look layer (${laidLook.parts.join(', ')}), ${laidLook.controls} controls, none on another${laidLook.meet.length ? `: ${laidLook.meet.join('; ')}` : ''}${laidLook.out.length ? `, outside: ${laidLook.out.join(', ')}` : ''}`)
   const banksLook = await panelBanks(page)
   check(!!banksLook && banksLook.kit && banksLook.ears.length === 0 && banksLook.offLine.length === 0 && banksLook.spill.length === 0, `first view: Look layer keys have no raised ends, words in line and inside seats (${JSON.stringify(banksLook)})`)
-  await press('#realm-tab-world', 250)
+  await press('#realm .section-back')
+  await press('#realm-tab-help', 250)
   // Open Credits from Settings: Mapillary lives inside Credits and nothing overflows the card box.
   await page.locator('#realm .sky .sky-credits-link').scrollIntoViewIfNeeded()
   const cr = await page.evaluate(() => { const b = document.querySelector('#realm .sky .sky-credits-link')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
@@ -1159,17 +1163,17 @@ try {
         const opened = await press('#realm .fold', 350)
         await look('sky', 'the Sky panel open', true)
         const laid = await panelLaid(page)
-        check(laid.tabs.join() === 'world,picture,look' && laid.layer === 'world' && laid.parts.join() === 'world,acts' && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings deck opens on World (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
+        check(laid.tabs.join() === 'world,picture,look,player,help' && laid.layer === 'index' && !laid.parts.length && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings index opens (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
         const picTab = await press('#realm-tab-picture', 350)
         const laidPic = await panelLaid(page)
-        check(picTab && laidPic.layer === 'picture' && laidPic.parts.join() === 'gfx,acts' && laidPic.meet.length === 0 && laidPic.out.length === 0 && laidPic.bottom <= vh - safe.bottom + 0.5, `in play Picture layer (${laidPic.parts.join(', ')}), ${laidPic.controls} controls, none on another, bottom ${laidPic.bottom}/${vh - safe.bottom}${laidPic.meet.length ? `: ${laidPic.meet.join('; ')}` : ''}${laidPic.out.length ? `, outside: ${laidPic.out.join(', ')}` : ''}`)
+        check(picTab && laidPic.layer === 'picture' && laidPic.parts.join() === 'gfx' && laidPic.meet.length === 0 && laidPic.out.length === 0 && laidPic.bottom <= vh - safe.bottom + 0.5, `in play Picture layer (${laidPic.parts.join(', ')}), ${laidPic.controls} controls, none on another, bottom ${laidPic.bottom}/${vh - safe.bottom}${laidPic.meet.length ? `: ${laidPic.meet.join('; ')}` : ''}${laidPic.out.length ? `, outside: ${laidPic.out.join(', ')}` : ''}`)
         const keys = await page.evaluate(() => ({
           say: !!document.querySelector('#realm .sky .say')?.checkVisibility(),
           graphics: [...document.querySelectorAll('#realm .sky input[name=realm-graphics]')].filter((el) => el.closest('label')?.checkVisibility()).map((el) => el.value),
           chosen: document.querySelector('#realm .sky input[name=realm-graphics]:checked')?.value,
           rates: [...document.querySelectorAll('#realm .sky .rates label')].map((el) => el.textContent.trim()),
         }))
-        check(opened && keys.say && keys.graphics.join() === 'low,medium,high' && keys.chosen === 'high', `the Settings deck has a Say key and Picture graphics, High chosen (${JSON.stringify(keys)})`)
+        check(opened && !keys.say && keys.graphics.join() === 'low,medium,high' && keys.chosen === 'high', `the Settings deck shows only Graphics, High chosen (${JSON.stringify(keys)})`)
         // Graphics presets change shadows/mirrors only and never change resolution (scale or dynamic resolution state).
         const beforeLow = await page.evaluate(() => ({ scale: globalThis.engine.scale, res: globalThis.engine.graphics.resolution }))
         await press('#realm .sky .graphics label:has(input[value=low])')
@@ -1188,7 +1192,7 @@ try {
         }))
         check(dynOn.res.auto && dynOn.fpsShown && !dynOn.sliderShown && dynOn.rates.some((t) => /FPS/.test(t)), `Dynamic resolution On shows Target FPS toggles and hides the resolution slider (${JSON.stringify(dynOn)})`)
         const laidDyn = await panelLaid(page)
-        check(laidDyn.layer === 'picture' && laidDyn.parts.join() === 'gfx,acts' && laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Picture layer fits cleanly with Target FPS (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
+        check(laidDyn.layer === 'picture' && laidDyn.parts.join() === 'gfx' && laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Picture layer fits cleanly with Target FPS (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
         await press('#realm .sky .rates label:has(input[value="30"])')
         const fps30 = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, preset: globalThis.engine.graphics.preset }))
         check(fps30.res.auto && fps30.res.target === 30 && fps30.preset === 'high', `Target FPS 30 selected without changing graphics preset (${JSON.stringify(fps30)})`)
@@ -1199,12 +1203,15 @@ try {
           sliderShown: !!document.querySelector('#realm .sky .res-manual')?.checkVisibility(),
         }))
         check(!dynOff.res.auto && !dynOff.fpsShown && dynOff.sliderShown, `Dynamic resolution Off hides Target FPS and shows the resolution slider (${JSON.stringify(dynOff)})`)
+        await press('#realm .section-back')
         const lookTab = await press('#realm-tab-look', 350)
         const laidLook = await panelLaid(page)
-        check(lookTab && laidLook.layer === 'look' && laidLook.parts.join() === 'look,acts' && laidLook.meet.length === 0 && laidLook.out.length === 0 && laidLook.bottom <= vh - safe.bottom + 0.5, `in play Look layer (${laidLook.parts.join(', ')}), ${laidLook.controls} controls, none on another, bottom ${laidLook.bottom}/${vh - safe.bottom}${laidLook.meet.length ? `: ${laidLook.meet.join('; ')}` : ''}${laidLook.out.length ? `, outside: ${laidLook.out.join(', ')}` : ''}`)
+        check(lookTab && laidLook.layer === 'look' && laidLook.parts.join() === 'look' && laidLook.meet.length === 0 && laidLook.out.length === 0 && laidLook.bottom <= vh - safe.bottom + 0.5, `in play Look layer (${laidLook.parts.join(', ')}), ${laidLook.controls} controls, none on another, bottom ${laidLook.bottom}/${vh - safe.bottom}${laidLook.meet.length ? `: ${laidLook.meet.join('; ')}` : ''}${laidLook.out.length ? `, outside: ${laidLook.out.join(', ')}` : ''}`)
         // (Pinned again for the pictures that follow, as at the start.)
         await page.evaluate((s) => { globalThis.engine.scale = s; try { localStorage.removeItem('village.resolution') } catch {} }, saveShots ? 0.75 : (phone ? 0.35 : 0.5))
         // Say: the line opens with the focus in it (a phone's keyboard comes up for that), stays, and takes what is typed.
+        await press('#realm .section-back')
+        await press('#realm-tab-player')
         await press('#realm .sky .say')
         const line = await page.evaluate(() => { const f = document.querySelector('#realm .egg-line input'); return { open: !!f?.closest('.egg-line')?.checkVisibility(), focused: document.activeElement === f, folded: !document.querySelector('#realm .sky')?.checkVisibility() } })
         await look('say', 'the line to say something on')
@@ -1229,6 +1236,7 @@ try {
         const at = (sel) => page.evaluate((sel) => { const el = document.querySelector(sel); el?.scrollIntoView({ block: 'nearest' }); const r = el?.getBoundingClientRect(); return el && r && r.width && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? [r.left + r.width / 2, r.top + r.height / 2] : null }, sel)
         const gear = await at('#realm .fold')
         if (gear) { await page.touchscreen.tap(...gear); await page.waitForTimeout(500) }
+        await page.locator('#realm-tab-world').tap()
         const key = await at('#realm .sky .home')
         check(!!key, 'by touch the Settings panel has Back to the view')
         if (key) {

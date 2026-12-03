@@ -182,7 +182,7 @@ try {
   await touch('touchStart', 6, ...fold); await touch('touchEnd', 6); await settle(500)
 
   // The Controls sheet is under More during play.
-  await page.locator('#realm .sky .more').tap()
+  await page.locator('#realm-tab-help').tap()
   await page.locator('#realm .sky .controls').scrollIntoViewIfNeeded()
   const ctl = await page.evaluate(() => { const b = document.querySelector('#realm .sky .controls'); if (!b || !b.checkVisibility()) return null; const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })
   check(!!ctl, 'Settings has Controls… by touch')

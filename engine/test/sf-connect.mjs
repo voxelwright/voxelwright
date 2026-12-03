@@ -308,7 +308,7 @@ const stands = (done) => realm.evaluate((id) => {
 }, done.id)
 const lineSays = () => realm.evaluate(() => { const l = document.querySelector('#ai-line'); return l && !l.hidden ? l.textContent : '' })
 /** The realm's settings, opened where they are folded, and its key for the visitor's own AI pressed. */
-const settingsKey = async () => { await realm.evaluate(() => globalThis.engine.realmControls.fold(false)); await realm.click('#realm button.ai') }
+const settingsKey = async () => { await realm.evaluate(() => globalThis.engine.realmControls.fold(false)); await realm.click('#realm-tab-player'); await realm.click('#realm button.ai') }
 const stored = () => realm.evaluate(() => localStorage.getItem('village.ai') ?? sessionStorage.getItem('village.ai'))
 /** Where it is kept (#81): 'tab' (sessionStorage, the default), 'browser' (localStorage, asked for), or 'none'. */
 const keptWhere = () => realm.evaluate(() => localStorage.getItem('village.ai') ? 'browser' : sessionStorage.getItem('village.ai') ? 'tab' : 'none')

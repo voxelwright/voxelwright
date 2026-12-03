@@ -66,6 +66,7 @@ try {
   // The credits, opened from Settings.
   await page.click('#realm .fold')
   await page.waitForTimeout(300)
+  await page.click('#realm-tab-help')
   await page.click('#realm .sky .sky-credits-link')
   await page.waitForTimeout(300)
   const text = await page.evaluate(() => document.querySelector('#first-credits').innerText)

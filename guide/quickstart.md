@@ -30,13 +30,13 @@ The first view looks across the city from Ina Coolbrith Park. Click the neon **P
 - Walk with WASD and look with the mouse. B switches between walking and flying.
 - Stand beside a car and press E to get in and drive. Listen to the radio on the landing view, on foot, or behind the wheel: press N to cycle FM stations, Shift+N (or R while driving) to open the Radio picker, or tap the Radio button (and it resumes your last station where you stopped).
 - Press M for the map. Click a place on it to get a route.
-- Open the settings gear. Choose **World** for time and weather, **Graphics** for resolution, or **Look** for a visual theme.
+- Open the settings gear. Choose **World** for time and weather, **Graphics** for resolution, or **Appearance** for a visual theme.
 
 Every key, the gamepad and the touch controls are on [gameplay](/gameplay).
 
 ## Make something
 
-Exploring needs no account or key. To make something new, open the realm settings, choose **Your AI…**, select your provider and paste your own API key. The browser sends requests directly to that provider. The page keeps the key for this tab only, so it is gone when you close the tab. Tick **Remember key in this browser** before you connect to keep it for later visits. Use **Forget this key** in the same panel to remove the saved key.
+Exploring needs no account or key. To make something new, open the realm settings, choose **Player tools** and then **Your AI…**, select your provider and paste your own API key. The browser sends requests directly to that provider. The page keeps the key for this tab only, so it is gone when you close the tab. Tick **Remember key in this browser** before you connect to keep it for later visits. Use **Forget this key** in the same panel to remove the saved key.
 
 ## The city's data
 

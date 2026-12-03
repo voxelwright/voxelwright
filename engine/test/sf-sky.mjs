@@ -80,7 +80,7 @@ const look = (page) => page.evaluate(() => {
     const top = scrolls ? s.top - sky.scrollTop : s.top
     const bottom = scrolls ? top + Math.max(sky.scrollHeight + sky.offsetHeight - sky.clientHeight, s.height) : s.bottom
     if (s.left < -0.5 || s.right > innerWidth + 0.5 || s.top < -0.5 || s.bottom > innerHeight + 0.5) out.push('Settings panel')
-    const ctl = [...sky.querySelectorAll('.deck-tabs > [role="tab"], header, .vx-toggle-group > label, .vx-slider, .vx-toggle, .capture > .vx-button, .foot .vx-button')].filter(vis)
+    const ctl = [...sky.querySelectorAll('.section-key, .section-back, .deck-done, header:not(.deck-heading), .vx-toggle-group > label, .vx-slider, .vx-toggle, .capture > .vx-button, .section-actions > .vx-button')].filter(vis)
     const labelOf = (el) => (el.textContent.trim() || el.className).slice(0, 24)
     for (let i = 0; i < ctl.length; i++) {
       const a = ctl[i].getBoundingClientRect()
@@ -97,7 +97,7 @@ const look = (page) => page.evaluate(() => {
     key: vis(key), words: key.textContent.trim(), name: key.getAttribute('aria-label'), glyph: key.dataset.vxIcon, covers, cramped, meet, out, panelAt: [s.left, s.top, s.width, s.height].map(Math.round), keep: keep.map((b) => `${b.id} ${[b.x0, b.y0, b.x1, b.y1].map(Math.round).join(',')}`), at: [Math.round(k.x0), Math.round(k.y0), Math.round(k.x1 - k.x0), Math.round(k.y1 - k.y0)], vw: innerWidth, vh: innerHeight,
     over: boards.filter((b) => meets(grown, b)).map((b) => b.id), credits: !!document.querySelector('#first .credits') && meets(grown, box(document.querySelector('#first .credits'))),
     panel: vis(document.querySelector('#realm .sky')), others,
-    layer: sky.querySelector('.deck-tabs > [role="tab"][aria-selected="true"]')?.dataset.deckTab ?? null,
+    layer: sky.dataset.section,
     parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .graphics', themes: '#realm .sky .themes', winFx: '#realm .sky .window-fx', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', radio: '#realm .sky .radio', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
     weather: e.realmControls.sky.weather, preset: e.graphics.preset, resolution: e.graphics.resolution, kept: (() => { try { return localStorage.getItem('village.graphics') } catch { return null } })(),
     checked: document.querySelector('#realm input[name=realm-graphics]:checked')?.value ?? null,
@@ -138,18 +138,25 @@ try {
 
     await press(page, phone, ...(await middle(page, '#realm .fold')))
     await page.waitForTimeout(600)
+    const menu = page.locator('#realm .sky')
+    check(await menu.locator('.section-key:visible').count() === 4 && await menu.locator('.part:visible').count() === 0, 'the landing menu opens on four destinations without gameplay actions')
+    const section = async (id) => {
+      if (await menu.locator('.section-back').isVisible()) await press(page, phone, ...(await middle(page, '#realm .section-back')))
+      await press(page, phone, ...(await middle(page, '#realm-tab-' + id)))
+    }
+    await section('world')
     const open = await look(page)
     await page.screenshot({ path: join(shots, `${size}-open.png`) })
     check(open.panel && !open.cramped.length && !open.meet.length && !open.out.length, `World layer seats and controls fit cleanly${open.cramped.length ? ` (cramped: ${open.cramped.join(', ')})` : ''}${open.meet.length ? ` (meet: ${open.meet.join('; ')})` : ''}${open.out.length ? ` (out: ${open.out.join(', ')})` : ''}`)
     check(open.panel && !open.covers.length, `the open World layer (${open.panelAt.join(', ')}) leaves clear ${open.keep.join('; ')}${open.covers.length ? ` (but covers ${open.covers.join(', ')})` : ''}`)
-    check(open.panel && open.layer === 'world' && open.parts.weather && open.parts.time && !open.parts.graphics && !open.parts.themes && open.parts.credits && open.parts.radio && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the World layer: ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
+    check(open.panel && open.layer === 'world' && open.parts.weather && open.parts.time && !open.parts.graphics && !open.parts.themes && !open.parts.credits && !open.parts.radio && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the World layer: ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
 
     await press(page, phone, ...(await middle(page, `#realm .weather label:has(${label('realm-weather', 'fog')})`)))
     await page.waitForTimeout(300)
-    await press(page, phone, ...(await middle(page, '#realm-tab-picture')))
+    await section('picture')
     await page.waitForTimeout(350)
     const pic = await look(page)
-    check(pic.panel && pic.layer === 'picture' && pic.parts.graphics && !pic.parts.weather && !pic.parts.themes && pic.parts.credits && pic.parts.radio && !pic.cramped.length && !pic.meet.length && !pic.out.length && !pic.covers.length, `Picture tab shows graphics cleanly and leaves boards clear (${JSON.stringify({ layer: pic.layer, cramped: pic.cramped, meet: pic.meet, out: pic.out, covers: pic.covers })})`)
+    check(pic.panel && pic.layer === 'picture' && pic.parts.graphics && !pic.parts.weather && !pic.parts.themes && !pic.parts.credits && !pic.parts.radio && !pic.cramped.length && !pic.meet.length && !pic.out.length && !pic.covers.length, `Picture tab shows graphics cleanly and leaves boards clear (${JSON.stringify({ layer: pic.layer, cramped: pic.cramped, meet: pic.meet, out: pic.out, covers: pic.covers })})`)
 
     await press(page, phone, ...(await middle(page, `#realm .graphics label:has(${label('realm-graphics', 'low')})`)))
     await page.waitForTimeout(600)
@@ -172,15 +179,15 @@ try {
     const dynamic = await look(page)
     check(dynamic.resolution.auto && dynamic.resFpsShown && !dynamic.resManualShown && !dynamic.meet.length && !dynamic.out.length, 'Dynamic resolution shows Target FPS cleanly')
 
-    await press(page, phone, ...(await middle(page, '#realm-tab-look')))
+    await section('look')
     await page.waitForTimeout(350)
     const lookLayer = await look(page)
-    check(lookLayer.panel && lookLayer.layer === 'look' && lookLayer.parts.themes && !lookLayer.parts.weather && !lookLayer.parts.graphics && lookLayer.parts.credits && lookLayer.parts.radio && !lookLayer.cramped.length && !lookLayer.meet.length && !lookLayer.out.length && !lookLayer.covers.length, `Look tab shows themes cleanly and leaves boards clear (${JSON.stringify({ layer: lookLayer.layer, cramped: lookLayer.cramped, meet: lookLayer.meet, out: lookLayer.out, covers: lookLayer.covers })})`)
+    check(lookLayer.panel && lookLayer.layer === 'look' && lookLayer.parts.themes && !lookLayer.parts.weather && !lookLayer.parts.graphics && !lookLayer.parts.credits && !lookLayer.parts.radio && !lookLayer.cramped.length && !lookLayer.meet.length && !lookLayer.out.length && !lookLayer.covers.length, `Look tab shows themes cleanly and leaves boards clear (${JSON.stringify({ layer: lookLayer.layer, cramped: lookLayer.cramped, meet: lookLayer.meet, out: lookLayer.out, covers: lookLayer.covers })})`)
     await press(page, phone, ...(await middle(page, '#realm .themes > label:nth-of-type(2)')))
     await page.waitForTimeout(200)
     check(await page.evaluate(() => engine.march.lookTheme === document.querySelector('input[name=realm-look]:checked')?.value && engine.march.lookTheme !== 'natural' && !engine.first.engaged), 'look themes apply before entering play')
 
-    await press(page, phone, ...(await middle(page, '#realm-tab-world')))
+    await section('world')
     await page.waitForTimeout(300)
     check((await look(page)).layer === 'world', 'World tab returns to the World layer')
     if (!phone) {
@@ -263,8 +270,13 @@ try {
         await page.keyboard.press('Escape')
         check(await panel.isHidden() && await gear.evaluate(el => el === document.activeElement), 'Escape closes Settings and returns focus to its gear')
         await gear.press('Enter')
-        await panel.locator('.more').click()
-        check(await panel.locator('.reset').isVisible() && await panel.locator('.report').isVisible(), 'More reveals reset and feedback during play')
+        check(await panel.locator('.section-key:visible').count() === 5 && await panel.getByRole('button', { name: 'More', exact: true }).count() === 0, 'the five named destinations replace the common action footer')
+        await panel.locator('#realm-tab-help').click()
+        check(await panel.locator('.report').isVisible() && await panel.locator('.reset').isHidden(), 'Help contains feedback and keeps world reset separate')
+        await panel.locator('.section-back').focus()
+        await page.keyboard.press('Escape')
+        check(await panel.locator('#realm-tab-help').evaluate(el => el === document.activeElement), 'Escape from a section returns focus to its destination')
+        await panel.locator('#realm-tab-world').click()
         await panel.locator('.reset').click()
         await page.locator('#choice button').filter({ hasText: 'Keep playing' }).click()
         check(await panel.isHidden() && await page.locator('#choice').isHidden(), 'Reset can be cancelled over the minimap in a narrow window')

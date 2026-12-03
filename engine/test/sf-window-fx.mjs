@@ -99,7 +99,7 @@ const inspectLowerBand = (page) => page.evaluate(async () => {
 const checkSettingsPanel = (page) => page.evaluate(() => {
   const sky = document.querySelector('#realm .sky')
   const vis = (el) => !!el && !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2
-  const ctl = [...sky.querySelectorAll('.deck-tabs > [role="tab"], header, .vx-toggle-group > label, .vx-slider, .vx-toggle, .capture > .vx-button, .foot > .vx-button')].filter(vis)
+  const ctl = [...sky.querySelectorAll('.section-key, .section-back, .deck-done, header:not(.deck-heading), .vx-toggle-group > label, .vx-slider, .vx-toggle, .capture > .vx-button, .section-actions > .vx-button')].filter(vis)
   const p = sky.getBoundingClientRect()
   const cell = parseFloat(getComputedStyle(sky).getPropertyValue('--vx')) || 4
   const scrolls = ['auto', 'scroll'].includes(getComputedStyle(sky).overflowY)
@@ -121,7 +121,7 @@ const checkSettingsPanel = (page) => page.evaluate(() => {
     const w = (l.querySelector('.vx-label') ?? l).getBoundingClientRect(), r = l.getBoundingClientRect()
     if (w.left < r.left + 2 * cell || w.right > r.right - 2 * cell) cramped.push(l.textContent.trim())
   }
-  const layer = sky.querySelector('.deck-tabs > [role="tab"][aria-selected="true"]')?.dataset.deckTab ?? null
+  const layer = sky.dataset.section
   return { layer, meet, out, cramped, winFxVisible: vis(sky.querySelector('.win-fx')), checked: sky.querySelector('input[name=realm-window-fx]:checked')?.value ?? null }
 })
 
@@ -144,20 +144,20 @@ try {
   await phone.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.eggs && globalThis.engine.far?.whole, null, { timeout: 180_000 })
   await phone.waitForTimeout(1200)
 
-  // Open Settings via tap on the gear: World opens first, then tap Look to verify default 'ambilight' and clean layout.
+  // Open Settings via tap on the gear: the index opens first, then tap Look to verify default 'ambilight' and clean layout.
   const gearBox = await phone.locator('#realm .fold').boundingBox()
   await phone.touchscreen.tap(gearBox.x + gearBox.width / 2, gearBox.y + gearBox.height / 2)
   await phone.waitForTimeout(600)
   const panelPhoneWorld = await checkSettingsPanel(phone)
-  check(panelPhoneWorld.layer === 'world' && !panelPhoneWorld.winFxVisible && !panelPhoneWorld.meet.length && !panelPhoneWorld.out.length && !panelPhoneWorld.cramped.length,
-    `portrait Settings: World opens first with clean layout (${JSON.stringify(panelPhoneWorld)})`)
+  check(panelPhoneWorld.layer === 'index' && !panelPhoneWorld.winFxVisible && !panelPhoneWorld.meet.length && !panelPhoneWorld.out.length && !panelPhoneWorld.cramped.length,
+    `portrait Settings: the index opens first with clean layout (${JSON.stringify(panelPhoneWorld)})`)
   await tapControl(phone, '#realm-tab-look')
   await phone.waitForTimeout(350)
   const panelPhone = await checkSettingsPanel(phone)
   check(panelPhone.layer === 'look' && panelPhone.winFxVisible && panelPhone.checked === 'ambilight' && !panelPhone.meet.length && !panelPhone.out.length && !panelPhone.cramped.length,
     `portrait Settings Look: Window glow visible, default Ambient checked, clean layout (${JSON.stringify(panelPhone)})`)
   // Return to World and close Settings before starting video eggs.
-  await tapControl(phone, '#realm-tab-world')
+  await tapControl(phone, '#realm .section-back')
   await phone.waitForTimeout(200)
   await phone.touchscreen.tap(gearBox.x + gearBox.width / 2, gearBox.y + gearBox.height / 2)
   await phone.waitForTimeout(400)
@@ -239,8 +239,8 @@ try {
   await side.touchscreen.tap(sideGear.x + sideGear.width / 2, sideGear.y + sideGear.height / 2)
   await side.waitForTimeout(500)
   const panelSideWorld = await checkSettingsPanel(side)
-  check(panelSideWorld.layer === 'world' && !panelSideWorld.meet.length && !panelSideWorld.out.length && !panelSideWorld.cramped.length,
-    `landscape phone first-view Settings World clean (${JSON.stringify(panelSideWorld)})`)
+  check(panelSideWorld.layer === 'index' && !panelSideWorld.meet.length && !panelSideWorld.out.length && !panelSideWorld.cramped.length,
+    `landscape phone first-view Settings index clean (${JSON.stringify(panelSideWorld)})`)
   await tapControl(side, '#realm-tab-look')
   await side.waitForTimeout(350)
   const panelSide = await checkSettingsPanel(side)

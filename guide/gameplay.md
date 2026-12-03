@@ -54,13 +54,13 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Drift (handbrake) | Hold Space | Hold Drift (beside Gas) | A / Cross (analog) |
 | Boost | Hold Shift | Hold Boost (above Gas) | B / Circle |
 | Burnout, then launch | Hold W and Space at a standstill, then let go of Space | Hold Gas and Drift at a standstill, then let go of Drift | RT and A, then let go of A |
-| Change how touch drives | - | Settings → More → Controls… | - |
+| Change how touch drives | - | Settings → Help & app → Driving controls… | - |
 | Next camera | C | Cam (top-right utility rail) | RB or D-pad down |
 | Look back | Hold X | - | Hold LB |
 | Headlights | L | - | - |
 | Horn | Hold H | Hold Horn (top-right utility rail) | L3 |
 | Next FM station | N | Radio key (landing corner, top-right on foot/driving) | - |
-| Open the radio picker | Shift+N (R while driving) | Radio key, Radio in Settings, or tap the station toast | - |
+| Open the radio picker | Shift+N (R while driving) | Radio key, Radio in Player tools, or tap the station toast | - |
 | Repair car | F | Repair (appears in top-right rail when damaged) | D-pad right |
 | Straight into the seat, and back (only with `?seat=1`) | V | Seat (hover things); while driving, Cam goes round to the seat. Never on an upright phone | R3 or D-pad up |
 | Get out | E | Exit (top-right utility rail) | Y / Triangle |
@@ -83,8 +83,8 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Back to the first view | Backquote (under Esc) | Return to skyline, in settings | - |
 | Hour back or forward 30 minutes | [ and ] | Hour fader, in settings | - |
 | Rain on or off | R | Rain, in settings | - |
-| Reset the world (asks first: Keep playing, or Reset the world; clears smoke, billows, smoke grid, crumbs, grass marks and blast flash, as does switching realms) | Backspace, then 2 | Settings → More → Reset world | Menu → More → Reset world |
-| Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Settings → More → Report… | - |
+| Reset the world (asks first: Keep playing, or Reset the world; clears smoke, billows, smoke grid, crumbs, grass marks and blast flash, as does switching realms) | Backspace, then 2 | Settings → World → Reset world | Menu → World → Reset world |
+| Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Settings → Help & app → Report a problem… | - |
 | Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
 | Mirrors, shadows, traced shadows, heat view | Shift+M, L, K, H (on foot) | - | - |
 | In a [shared world](/multiplayer): pick up, throw, portal, realm wheel | G, T, P, Shift+Tab | - | - |
@@ -201,7 +201,7 @@ Inside, the picture's rain effect is at 45% and the outside sounds dull ([sound]
 
 Open the radio picker to read the **City Scanner**. Each bulletin shows the headline, the district and how many witness hops the account has travelled.
 
-Radio works everywhere: on the main landing page, on foot, and while driving. N cycles through Radio Off, Bay Drive FM, Twin Peaks Chill, Fillmore Funk, and any custom stations; `,` and `.` skip tracks. Tap the Radio button (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), Radio in Settings, the station toast during its 2.5-second display, or press Shift+N (R while driving) to open the picker. Choose FM, a curated YouTube stream or a saved playlist. Playback continues seamlessly between the landing page, walking, and driving, and the page remembers the station you used last along with the exact track and timestamp where you stopped so Play, switching back, or reloading resumes from that moment. A browser driven by a check (`navigator.webdriver`) starts with it off, and `?radio=` picks the station. Each station is composed as it plays or backed by AI tracks; [sound](/sound#in-a-car) explains how, and the pass-by whooshes heard at speed.
+Radio works everywhere: on the main landing page, on foot, and while driving. N cycles through Radio Off, Bay Drive FM, Twin Peaks Chill, Fillmore Funk, and any custom stations; `,` and `.` skip tracks. Tap the Radio button (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), Radio in Player tools, the station toast during its 2.5-second display, or press Shift+N (R while driving) to open the picker. Choose FM, a curated YouTube stream or a saved playlist. Playback continues seamlessly between the landing page, walking, and driving, and the page remembers the station you used last along with the exact track and timestamp where you stopped so Play, switching back, or reloading resumes from that moment. A browser driven by a check (`navigator.webdriver`) starts with it off, and `?radio=` picks the station. Each station is composed as it plays or backed by AI tracks; [sound](/sound#in-a-car) explains how, and the pass-by whooshes heard at speed.
 
 ### Wheels
 
@@ -270,7 +270,7 @@ No control is laid over the body. The aim's dot (`#aim`) is put away while it wo
 
 ### Touch driving
 
-`engine/page/drive-touch.ts` owns how a phone drives a car. A scheme is one way of steering and one way of driving, never two at once: the left half of the picture turns the head while you drive, and never drives. Settings → **More** → **Controls…** (by touch only) opens a sheet that sets the scheme, and the keys behind it change as you choose:
+`engine/page/drive-touch.ts` owns how a phone drives a car. A scheme is one way of steering and one way of driving, never two at once: the left half of the picture turns the head while you drive, and never drives. Settings → **Help & app** → **Driving controls…** (by touch only) opens a sheet that sets the scheme, and the keys behind it change as you choose:
 
 | Setting | Choices | Default |
 | --- | --- | --- |
@@ -291,9 +291,9 @@ The **ask bar** (Make) is a slim key in the corner until it is opened. Open, it 
 
 Open the **settings gear** from the landing view or during play. Choose **World** for the hour fader and weather keys. Changes appear in the city immediately. Choose **SF now** to follow San Francisco’s time and weather again.
 
-The **Graphics** tab starts with **TSR** at **Quality**. Choose **Spatial** or **Off** to change upscaling. For a fixed render scale, choose a resolution preset or move the fader. Turn on **Dynamic resolution** to target a frame rate. In **Look**, choose a visual theme or take a cinema photo during play. When video eggs are installed, **Window glow** sets what the surrounding windows show during playback. Choose **Ambient** for reflected light, **EQ** for the audio spectrum, or **Off**.
+The **Graphics** page starts with **TSR** at **Quality**. Choose **Spatial** or **Off** to change upscaling. For a fixed render scale, choose a resolution preset or move the fader. Turn on **Dynamic resolution** to target a frame rate. In **Appearance**, choose a visual theme or take a cinema photo during play. When video eggs are installed, **Window glow** sets what the surrounding windows show during playback. Choose **Ambient** for reflected light, **EQ** for the audio spectrum, or **Off**.
 
-During play, **More** opens the driving controls on touch, bug reporting, credits and world reset. **Credits** lists the sources used to build the city, their licences and links. It’s available before entering the city and during play. **Done** closes Settings. **Return to skyline** takes you to the landing view.
+**World** also holds **Return to skyline** and **Reset world** during play. **Player tools** opens the chat line, your AI connection and the radio. **Help & app** contains touch driving controls, bug reporting, installation when available and the city’s data credits. The back arrow returns to the settings index. **Done** resumes play.
 
 ## The minimap, the map and GPS
 

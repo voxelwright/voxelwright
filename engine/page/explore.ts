@@ -129,7 +129,6 @@ const STYLE = /* css */ `
 @media (pointer: coarse) { #realm .help { right: max(12px, env(safe-area-inset-right)); top: calc(max(12px, env(safe-area-inset-top)) + 56px); font-size: 13px; } }
 /* Back to the view: the first of the hour's panel's keys at its foot. Where they do not all fit across the panel the rest
    go under it, each to the right as the foot has them (the panel is no wider for it). */
-#realm .sky .foot { flex-wrap: wrap; row-gap: calc(var(--vx) * 3); min-inline-size: 0; }
 @media (prefers-reduced-motion: reduce) { #explore-hint, #realm .help, #realm .help p { transition: none; scale: 1; translate: 0 0; } }
 `
 
@@ -549,7 +548,7 @@ export function explore(o: Needs): Explore {
     const leave = Object.assign(document.createElement('button'), { className: 'vx-button home', type: 'button', textContent: 'Return to skyline', title: 'Back to the first view (`)' })
     leave.setAttribute('aria-keyshortcuts', '`')
     leave.addEventListener('click', () => void back())
-    ui.root.querySelector('.sky .foot')?.prepend(leave)
+    ui.root.querySelector('.sky .world-actions')?.prepend(leave)
     const touch = matchMedia('(pointer: coarse)').matches
     const card = document.createElement('aside')
     card.className = 'vx-card help'
