@@ -7,6 +7,25 @@
 // some effect is on: with none, or with no `fx` given, the plain pass below draws exactly as it always has.
 import { shader, type Gpu, type Offscreen, GLOWS_OVER, NEAR, FAR } from '../probe/gpu.ts'
 import type { View } from './march.ts'
+import {
+  BRIGHT_ALBEDO_WGSL,
+  DOF_BOKEH_WGSL,
+  DOF_UNIFORM_BYTES,
+  DOF_UNIFORM_FLOATS,
+  isDofActive,
+  isLookCompositeActive,
+  isMotionBlurActive,
+  LOOK_FRAG_WGSL,
+  LOOK_UNIFORM_BYTES,
+  LOOK_UNIFORM_FLOATS,
+  MOTION_BLUR_WGSL,
+  MOTION_TILE_K,
+  MOTION_UNIFORM_BYTES,
+  MOTION_UNIFORM_FLOATS,
+  packLookUniforms,
+  type GlowLookInput,
+} from './looks.ts'
+export type { DofSettings, GlowLookInput, LookBuffers, LookThemeId, LookThemeSpec } from './looks.ts'
 
 /** Diagnostic tonemap override: `?tonemap=aces` selects Narkowicz ACES; default is AgX. */
 const TONEMAP_ACES = typeof location !== 'undefined' && new URLSearchParams(location.search).get('tonemap') === 'aces'
@@ -1099,9 +1118,32 @@ export interface PortalMask {
 }
 
 /** The last pass: draws the picture to the screen. */
-type GlowDraw = (encoder: GPUCommandEncoder, from: GlowSource, to: GPUTextureView, rain?: number, time?: number, grade?: readonly [number, number], night?: number, tint?: readonly [number, number, number], drive?: number, drift?: number, /** What the spells do to the picture this frame; left out, or with nothing on, the plain pass draws. */ fx?: PostFx | null, /** The picture's depth (a texture that can be read: gpu.ts `depthFor`), for what must know how far off things are; left out, nothing is hidden and the seam is not drawn. */ depth?: GPUTextureView | null, /** Optional window-portal alpha mask for YouTube skyscraper cutout (`alphaMode: 'premultiplied'`). */ portal?: PortalMask | null) => void
-/** The last pass, and `warmFx`: builds the spells' pass ahead of its first use and says whether it could be built. */
-export type GlowPass = GlowDraw & { warmFx(): Promise<boolean> }
+type GlowDraw = (
+  encoder: GPUCommandEncoder,
+  from: GlowSource,
+  to: GPUTextureView,
+  rain?: number,
+  time?: number,
+  grade?: readonly [number, number],
+  night?: number,
+  tint?: readonly [number, number, number],
+  drive?: number,
+  drift?: number,
+  /** What the spells do to the picture this frame; left out, or with nothing on, the plain pass draws. */
+  fx?: PostFx | null,
+  /** The picture's depth (a texture that can be read: gpu.ts `depthFor`), for what must know how far off things are; left out, nothing is hidden and the seam is not drawn. */
+  depth?: GPUTextureView | null,
+  /** Optional window-portal alpha mask for YouTube skyscraper cutout (`alphaMode: 'premultiplied'`). */
+  portal?: PortalMask | null,
+  /** Optional surface-locked Look Theme, McGuire velocity-tile motion blur, halo-free DoF/anamorphic bokeh, and albedo-preserving bloom (#601). */
+  look?: GlowLookInput | null,
+) => void
+/** The last pass, plus async pre-warm hooks for spells (`warmFx`) and stylised looks/motion-blur/DoF (`warmLook`). */
+export type GlowPass = GlowDraw & {
+  warmFx(): Promise<boolean>
+  warmLook(): Promise<boolean>
+  destroy(): void
+}
 
 /** Draws Linear HDR `from` to swapchain `to` with Karis-averaged luminance bloom, AgX tonemapping, and optional rain. */
 export async function glow(gpu: Gpu): Promise<GlowPass> {
@@ -1284,10 +1326,442 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     p.end()
   }
 
-  const draw: GlowDraw = (encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1], drive = 0, drift = 0, fx = null, depth = null, portal = null) => {
-    const { k, binds } = keep(from)
-    const alloc = from.allocSize ?? from.size
+  // ── Surface-locked Look Themes, Albedo-Preserving Bloom, McGuire Motion Blur & Halo-Free DoF (#601) ──
+  // Lazily built only when `look` is active or pre-warmed via `warmLook()`: zero extra VRAM or compile cost in plain mode.
+  interface LookState {
+    lookLayout: GPUBindGroupLayout
+    lookPipe: GPURenderPipeline
+    lookUbo: GPUBuffer
+    brightAuxLayout: GPUBindGroupLayout
+    brightAlbedoPipe: GPURenderPipeline
+    brightAuxUbo: GPUBuffer
+    motionLayout: GPUBindGroupLayout
+    tileMaxPipe: GPUComputePipeline
+    neighborMaxPipe: GPUComputePipeline
+    motionBlurPipe: GPUComputePipeline
+    motionUbo: GPUBuffer
+    dofLayout: GPUBindGroupLayout
+    dofCocPipe: GPUComputePipeline
+    dofGatherPipe: GPUComputePipeline
+    dofUbo: GPUBuffer
+    dummyVis0Tex: GPUTexture
+    dummyVis0: GPUTextureView
+    dummyVis1Tex: GPUTexture
+    dummyVis1: GPUTextureView
+    dummySurfAuxTex: GPUTexture
+    dummySurfAux: GPUTextureView
+    dummyVelTex: GPUTexture
+    dummyVel: GPUTextureView
+    dummyDepthTex: GPUTexture
+    dummyDepth: GPUTextureView
+    dummyColorTex: GPUTexture
+    dummyColor: GPUTextureView
+    // Grow-only intermediate compute targets (allocated only when motion blur or DoF runs).
+    capW: number
+    capH: number
+    tileW: number
+    tileH: number
+    tileMaxTex: GPUTexture | null
+    tileMaxView: GPUTextureView | null
+    neighborMaxTex: GPUTexture | null
+    neighborMaxView: GPUTextureView | null
+    motionOutTex: GPUTexture | null
+    motionOutView: GPUTextureView | null
+    dofCocTex: GPUTexture | null
+    dofCocView: GPUTextureView | null
+    dofOutTex: GPUTexture | null
+    dofOutView: GPUTextureView | null
+  }
+
+  let lookState: LookState | null = null
+  let lookWarming: Promise<boolean> | null = null
+  const lookScratch = new Float32Array(LOOK_UNIFORM_FLOATS)
+  const brightAuxScratch = new Float32Array(4)
+  const motionScratch = new Float32Array(MOTION_UNIFORM_FLOATS)
+  const dofScratch = new Float32Array(DOF_UNIFORM_FLOATS)
+
+  const makeLookResources = (
+    lookLayout: GPUBindGroupLayout,
+    lookPipe: GPURenderPipeline,
+    brightAuxLayout: GPUBindGroupLayout,
+    brightAlbedoPipe: GPURenderPipeline,
+    motionLayout: GPUBindGroupLayout,
+    tileMaxPipe: GPUComputePipeline,
+    neighborMaxPipe: GPUComputePipeline,
+    motionBlurPipe: GPUComputePipeline,
+    dofLayout: GPUBindGroupLayout,
+    dofCocPipe: GPUComputePipeline,
+    dofGatherPipe: GPUComputePipeline,
+  ): LookState => {
+    const dummyVis0Tex = device.createTexture({ label: 'glow-look-d-vis0', size: [1, 1], format: 'rgba32uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    device.queue.writeTexture({ texture: dummyVis0Tex }, new Uint32Array([0, 0, 0, 0]), { bytesPerRow: 16 }, [1, 1])
+    const dummyVis1Tex = device.createTexture({ label: 'glow-look-d-vis1', size: [1, 1], format: 'rgba32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    device.queue.writeTexture({ texture: dummyVis1Tex }, new Float32Array([-1, -1, 0, 1]), { bytesPerRow: 16 }, [1, 1])
+    const dummySurfAuxTex = device.createTexture({ label: 'glow-look-d-surfaux', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    device.queue.writeTexture({ texture: dummySurfAuxTex }, new Uint16Array([0x3c00, 0x3c00, 0x3c00, 0]), { bytesPerRow: 8 }, [1, 1])
+    const dummyVelTex = device.createTexture({ label: 'glow-look-d-vel', size: [1, 1], format: 'rg16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    device.queue.writeTexture({ texture: dummyVelTex }, new Uint16Array([0, 0]), { bytesPerRow: 4 }, [1, 1])
+    const dummyDepthTex = device.createTexture({ label: 'glow-look-d-depth', size: [1, 1], format: 'depth24plus', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
+    const dummyColorTex = device.createTexture({ label: 'glow-look-d-color', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    device.queue.writeTexture({ texture: dummyColorTex }, new Uint16Array([0, 0, 0, 0x3c00]), { bytesPerRow: 8 }, [1, 1])
+    return {
+      lookLayout,
+      lookPipe,
+      lookUbo: device.createBuffer({ label: 'glow-look-u', size: LOOK_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      brightAuxLayout,
+      brightAlbedoPipe,
+      brightAuxUbo: device.createBuffer({ label: 'glow-bright-aux-u', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      motionLayout,
+      tileMaxPipe,
+      neighborMaxPipe,
+      motionBlurPipe,
+      motionUbo: device.createBuffer({ label: 'glow-motion-u', size: MOTION_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      dofLayout,
+      dofCocPipe,
+      dofGatherPipe,
+      dofUbo: device.createBuffer({ label: 'glow-dof-u', size: DOF_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      dummyVis0Tex,
+      dummyVis0: dummyVis0Tex.createView(),
+      dummyVis1Tex,
+      dummyVis1: dummyVis1Tex.createView(),
+      dummySurfAuxTex,
+      dummySurfAux: dummySurfAuxTex.createView(),
+      dummyVelTex,
+      dummyVel: dummyVelTex.createView(),
+      dummyDepthTex,
+      dummyDepth: dummyDepthTex.createView(),
+      dummyColorTex,
+      dummyColor: dummyColorTex.createView(),
+      capW: 0,
+      capH: 0,
+      tileW: 0,
+      tileH: 0,
+      tileMaxTex: null,
+      tileMaxView: null,
+      neighborMaxTex: null,
+      neighborMaxView: null,
+      motionOutTex: null,
+      motionOutView: null,
+      dofCocTex: null,
+      dofCocView: null,
+      dofOutTex: null,
+      dofOutView: null,
+    }
+  }
+
+  const createLookLayouts = () => {
+    const lookLayout = device.createBindGroupLayout({
+      label: 'glow-look-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      ],
+    })
+    const brightAuxLayout = device.createBindGroupLayout({
+      label: 'glow-bright-aux-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      ],
+    })
+    const motionLayout = device.createBindGroupLayout({
+      label: 'glow-motion-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      ],
+    })
+    const dofLayout = device.createBindGroupLayout({
+      label: 'glow-dof-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      ],
+    })
+    return { lookLayout, brightAuxLayout, motionLayout, dofLayout }
+  }
+
+  const buildLookAsync = async (): Promise<boolean> => {
+    if (lookState) return true
+    const [lookMod, brightMod, motionMod, dofMod] = await Promise.all([
+      shader(device, 'glow look', `${HEAD}${TONE}${LOOK_FRAG_WGSL}`),
+      shader(device, 'glow bright-albedo', `${HEAD}${BRIGHT_ALBEDO_WGSL}`),
+      shader(device, 'glow motion-blur', MOTION_BLUR_WGSL),
+      shader(device, 'glow dof-bokeh', DOF_BOKEH_WGSL),
+    ])
+    if (lookState) return true
+    const { lookLayout, brightAuxLayout, motionLayout, dofLayout } = createLookLayouts()
+    const motionPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [motionLayout] })
+    const dofPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [dofLayout] })
+    const [lookPipe, brightAlbedoPipe, tileMaxPipe, neighborMaxPipe, motionBlurPipe, dofCocPipe, dofGatherPipe] = await Promise.all([
+      device.createRenderPipelineAsync({
+        label: 'glow lastLook',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout, lookLayout] }),
+        vertex: { module: lookMod, entryPoint: 'vs' },
+        fragment: { module: lookMod, entryPoint: 'lastLook', targets: [{ format: gpu.format }] },
+      }),
+      device.createRenderPipelineAsync({
+        label: 'glow brightAlbedo',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout, brightAuxLayout] }),
+        vertex: { module: brightMod, entryPoint: 'vs' },
+        fragment: { module: brightMod, entryPoint: 'brightAlbedo', targets: [{ format: small }] },
+      }),
+      device.createComputePipelineAsync({ label: 'glow tileMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_tile_max' } }),
+      device.createComputePipelineAsync({ label: 'glow neighborMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_neighbor_max' } }),
+      device.createComputePipelineAsync({ label: 'glow motionBlur', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_motion_blur' } }),
+      device.createComputePipelineAsync({ label: 'glow dofCoc', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_coc' } }),
+      device.createComputePipelineAsync({ label: 'glow dofGather', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_gather' } }),
+    ])
+    if (!lookState) {
+      lookState = makeLookResources(
+        lookLayout, lookPipe, brightAuxLayout, brightAlbedoPipe,
+        motionLayout, tileMaxPipe, neighborMaxPipe, motionBlurPipe,
+        dofLayout, dofCocPipe, dofGatherPipe,
+      )
+    }
+    return true
+  }
+
+  const ensureLookSync = (): LookState => {
+    if (lookState) return lookState
+    const lookMod = device.createShaderModule({ label: 'glow look', code: `${HEAD}${TONE}${LOOK_FRAG_WGSL}` })
+    const brightMod = device.createShaderModule({ label: 'glow bright-albedo', code: `${HEAD}${BRIGHT_ALBEDO_WGSL}` })
+    const motionMod = device.createShaderModule({ label: 'glow motion-blur', code: MOTION_BLUR_WGSL })
+    const dofMod = device.createShaderModule({ label: 'glow dof-bokeh', code: DOF_BOKEH_WGSL })
+    const { lookLayout, brightAuxLayout, motionLayout, dofLayout } = createLookLayouts()
+    const motionPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [motionLayout] })
+    const dofPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [dofLayout] })
+    lookState = makeLookResources(
+      lookLayout,
+      device.createRenderPipeline({
+        label: 'glow lastLook',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout, lookLayout] }),
+        vertex: { module: lookMod, entryPoint: 'vs' },
+        fragment: { module: lookMod, entryPoint: 'lastLook', targets: [{ format: gpu.format }] },
+      }),
+      brightAuxLayout,
+      device.createRenderPipeline({
+        label: 'glow brightAlbedo',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout, brightAuxLayout] }),
+        vertex: { module: brightMod, entryPoint: 'vs' },
+        fragment: { module: brightMod, entryPoint: 'brightAlbedo', targets: [{ format: small }] },
+      }),
+      motionLayout,
+      device.createComputePipeline({ label: 'glow tileMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_tile_max' } }),
+      device.createComputePipeline({ label: 'glow neighborMax', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_neighbor_max' } }),
+      device.createComputePipeline({ label: 'glow motionBlur', layout: motionPipeLayout, compute: { module: motionMod, entryPoint: 'cs_motion_blur' } }),
+      dofLayout,
+      device.createComputePipeline({ label: 'glow dofCoc', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_coc' } }),
+      device.createComputePipeline({ label: 'glow dofGather', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_gather' } }),
+    )
+    return lookState
+  }
+
+  const warmLook = () => (lookWarming ??= buildLookAsync().catch((e) => {
+    console.warn('glow: stylised look passes could not be built', e)
+    return false
+  }))
+
+  const ensureLookComputeTargets = (ls: LookState, w: number, h: number, needMotion: boolean, needDof: boolean) => {
+    const rw = Math.max(1, w)
+    const rh = Math.max(1, h)
+    const grow = rw > ls.capW || rh > ls.capH
+    if (grow) {
+      ls.capW = Math.max(ls.capW, rw)
+      ls.capH = Math.max(ls.capH, rh)
+      ls.tileW = Math.max(1, Math.ceil(ls.capW / MOTION_TILE_K))
+      ls.tileH = Math.max(1, Math.ceil(ls.capH / MOTION_TILE_K))
+      ls.tileMaxTex?.destroy(); ls.tileMaxTex = null; ls.tileMaxView = null
+      ls.neighborMaxTex?.destroy(); ls.neighborMaxTex = null; ls.neighborMaxView = null
+      ls.motionOutTex?.destroy(); ls.motionOutTex = null; ls.motionOutView = null
+      ls.dofCocTex?.destroy(); ls.dofCocTex = null; ls.dofCocView = null
+      ls.dofOutTex?.destroy(); ls.dofOutTex = null; ls.dofOutView = null
+    }
+    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC
+    if (needMotion && !ls.motionOutTex) {
+      ls.tileMaxTex = device.createTexture({ label: 'glow-tile-max', size: [ls.tileW, ls.tileH], format: 'rgba16float', usage })
+      ls.tileMaxView = ls.tileMaxTex.createView()
+      ls.neighborMaxTex = device.createTexture({ label: 'glow-neighbor-max', size: [ls.tileW, ls.tileH], format: 'rgba16float', usage })
+      ls.neighborMaxView = ls.neighborMaxTex.createView()
+      ls.motionOutTex = device.createTexture({ label: 'glow-motion-out', size: [ls.capW, ls.capH], format: 'rgba16float', usage })
+      ls.motionOutView = ls.motionOutTex.createView()
+    }
+    if (needDof && !ls.dofOutTex) {
+      ls.dofCocTex = device.createTexture({ label: 'glow-dof-coc', size: [ls.capW, ls.capH], format: 'rgba16float', usage })
+      ls.dofCocView = ls.dofCocTex.createView()
+      ls.dofOutTex = device.createTexture({ label: 'glow-dof-out', size: [ls.capW, ls.capH], format: 'rgba16float', usage })
+      ls.dofOutView = ls.dofOutTex.createView()
+    }
+  }
+
+  const draw: GlowDraw = (
+    encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1],
+    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null,
+  ) => {
+    const wantMotion = isMotionBlurActive(look)
+    const wantDof = isDofActive(look)
+    const wantLookComposite = isLookCompositeActive(look)
+    const wantAlbedoBloom = Boolean(look?.buffers?.surfaceAux && look.albedoPreserveBloom !== false)
+    const anyLookPass = wantMotion || wantDof || wantLookComposite || wantAlbedoBloom
+
+    const ls = anyLookPass ? ensureLookSync() : null
+    const buffers = look?.buffers ?? null
+    const effDepth = buffers?.depth ?? depth ?? null
     const srcW = from.size[0], srcH = from.size[1]
+    const auxW = buffers?.renderSize ? buffers.renderSize[0] : srcW
+    const auxH = buffers?.renderSize ? buffers.renderSize[1] : srcH
+
+    // Optional pre-bloom linear HDR stages: Stage A (McGuire 2-stage velocity-tile motion blur) -> Stage B (Halo-free DoF + anamorphic bokeh).
+    let workSrc: GlowSource = from
+    if (ls && (wantMotion || wantDof)) {
+      ensureLookComputeTargets(ls, srcW, srcH, wantMotion, wantDof)
+      const groupsX = (srcW + 7) >> 3
+      const groupsY = (srcH + 7) >> 3
+
+      if (wantMotion && buffers?.velocity && effDepth && ls.tileMaxView && ls.neighborMaxView && ls.motionOutTex && ls.motionOutView) {
+        const activeTileW = Math.max(1, Math.ceil(srcW / MOTION_TILE_K))
+        const activeTileH = Math.max(1, Math.ceil(srcH / MOTION_TILE_K))
+        const mStrength = Math.max(0, Math.min(1, look?.motionBlur ?? 0))
+        const mMaxPx = Math.max(4, Math.min(48, look?.motionBlurMaxPx ?? 24))
+        const workAlloc = workSrc.allocSize ?? workSrc.size
+        motionScratch[0] = srcW; motionScratch[1] = srcH; motionScratch[2] = auxW; motionScratch[3] = auxH
+        motionScratch[4] = activeTileW; motionScratch[5] = activeTileH; motionScratch[6] = mStrength; motionScratch[7] = mMaxPx
+        motionScratch[8] = srcW / workAlloc[0]; motionScratch[9] = srcH / workAlloc[1]; motionScratch[10] = 1 / srcW; motionScratch[11] = 1 / srcH
+        motionScratch[12] = 6.0; motionScratch[13] = time; motionScratch[14] = 0; motionScratch[15] = 0
+        device.queue.writeBuffer(ls.motionUbo, 0, motionScratch)
+
+        // Stage 1: TileMax (16x16 workgroup reduction)
+        const bgTile = device.createBindGroup({
+          layout: ls.motionLayout,
+          entries: [
+            { binding: 0, resource: { buffer: ls.motionUbo } },
+            { binding: 1, resource: buffers.velocity },
+            { binding: 2, resource: effDepth },
+            { binding: 3, resource: ls.dummyColor },
+            { binding: 4, resource: ls.dummyColor },
+            { binding: 5, resource: workSrc.color },
+            { binding: 6, resource: ls.tileMaxView },
+          ],
+        })
+        const p1 = encoder.beginComputePass({ label: 'glow-motion-tilemax' })
+        p1.setPipeline(ls.tileMaxPipe)
+        p1.setBindGroup(0, bgTile)
+        p1.dispatchWorkgroups(activeTileW, activeTileH)
+        p1.end()
+
+        // Stage 2: NeighborMax (3x3 tile dilation)
+        const bgNeigh = device.createBindGroup({
+          layout: ls.motionLayout,
+          entries: [
+            { binding: 0, resource: { buffer: ls.motionUbo } },
+            { binding: 1, resource: buffers.velocity },
+            { binding: 2, resource: effDepth },
+            { binding: 3, resource: ls.tileMaxView },
+            { binding: 4, resource: ls.dummyColor },
+            { binding: 5, resource: workSrc.color },
+            { binding: 6, resource: ls.neighborMaxView },
+          ],
+        })
+        const p2 = encoder.beginComputePass({ label: 'glow-motion-neighbormax' })
+        p2.setPipeline(ls.neighborMaxPipe)
+        p2.setBindGroup(0, bgNeigh)
+        p2.dispatchWorkgroups((activeTileW + 7) >> 3, (activeTileH + 7) >> 3)
+        p2.end()
+
+        // Stage 3: Soft depth-aware directional gather
+        const bgGather = device.createBindGroup({
+          layout: ls.motionLayout,
+          entries: [
+            { binding: 0, resource: { buffer: ls.motionUbo } },
+            { binding: 1, resource: buffers.velocity },
+            { binding: 2, resource: effDepth },
+            { binding: 3, resource: ls.tileMaxView },
+            { binding: 4, resource: ls.neighborMaxView },
+            { binding: 5, resource: workSrc.color },
+            { binding: 6, resource: ls.motionOutView },
+          ],
+        })
+        const p3 = encoder.beginComputePass({ label: 'glow-motion-blur' })
+        p3.setPipeline(ls.motionBlurPipe)
+        p3.setBindGroup(0, bgGather)
+        p3.dispatchWorkgroups(groupsX, groupsY)
+        p3.end()
+
+        workSrc = { texture: ls.motionOutTex, color: ls.motionOutView, size: [srcW, srcH], allocSize: [ls.capW, ls.capH] }
+      }
+
+      if (wantDof && look?.dof && effDepth && ls.dofCocView && ls.dofOutTex && ls.dofOutView) {
+        const d = look.dof
+        const focusDepth = Math.max(1, d.focusDepth)
+        const aperture = Math.max(0, Math.min(24, d.aperture))
+        const focusRange = Math.max(0, d.focusRange ?? focusDepth * 0.08)
+        const aniso = Math.max(1, Math.min(3, d.anamorphicRatio ?? 1.0))
+        const bokehBoost = Math.max(0, Math.min(6, d.bokehBoost ?? 1.6))
+        const hasSurfAux = Boolean(buffers?.surfaceAux)
+
+        dofScratch[0] = srcW; dofScratch[1] = srcH; dofScratch[2] = auxW; dofScratch[3] = auxH
+        dofScratch[4] = focusDepth; dofScratch[5] = aperture; dofScratch[6] = focusRange; dofScratch[7] = Math.max(4, Math.min(24, aperture * 1.35))
+        dofScratch[8] = aniso; dofScratch[9] = bokehBoost; dofScratch[10] = hasSurfAux ? 1 : 0; dofScratch[11] = 0
+        dofScratch[12] = 0; dofScratch[13] = 0; dofScratch[14] = 0; dofScratch[15] = 0
+        dofScratch[16] = 0; dofScratch[17] = 0; dofScratch[18] = 0; dofScratch[19] = 0
+        device.queue.writeBuffer(ls.dofUbo, 0, dofScratch)
+
+        const surfAuxView = buffers?.surfaceAux ?? ls.dummySurfAux
+        const bgCoc = device.createBindGroup({
+          layout: ls.dofLayout,
+          entries: [
+            { binding: 0, resource: { buffer: ls.dofUbo } },
+            { binding: 1, resource: workSrc.color },
+            { binding: 2, resource: effDepth },
+            { binding: 3, resource: surfAuxView },
+            { binding: 4, resource: ls.dummyColor },
+            { binding: 5, resource: ls.dofCocView },
+          ],
+        })
+        const pc = encoder.beginComputePass({ label: 'glow-dof-coc' })
+        pc.setPipeline(ls.dofCocPipe)
+        pc.setBindGroup(0, bgCoc)
+        pc.dispatchWorkgroups(groupsX, groupsY)
+        pc.end()
+
+        const bgDof = device.createBindGroup({
+          layout: ls.dofLayout,
+          entries: [
+            { binding: 0, resource: { buffer: ls.dofUbo } },
+            { binding: 1, resource: workSrc.color },
+            { binding: 2, resource: effDepth },
+            { binding: 3, resource: surfAuxView },
+            { binding: 4, resource: ls.dofCocView },
+            { binding: 5, resource: ls.dofOutView },
+          ],
+        })
+        const pg = encoder.beginComputePass({ label: 'glow-dof-gather' })
+        pg.setPipeline(ls.dofGatherPipe)
+        pg.setBindGroup(0, bgDof)
+        pg.dispatchWorkgroups(groupsX, groupsY)
+        pg.end()
+
+        workSrc = { texture: ls.dofOutTex, color: ls.dofOutView, size: [srcW, srcH], allocSize: [ls.capW, ls.capH] }
+      }
+    }
+
+    const { k, binds } = keep(workSrc)
+    const alloc = workSrc.allocSize ?? workSrc.size
     const srcUvX = srcW / alloc[0], srcUvY = srcH / alloc[1]
     const srcStepX = 1 / alloc[0], srcStepY = 1 / alloc[1]
 
@@ -1302,7 +1776,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const nightBloom = Math.min(1, night * 1.45)
     const bloomGain = 0.42 + nightBloom * 1.45
 
-    // 0: bright extraction (Karis average) from active HDR scene sub-rect -> quarter[0]
+    // 0: bright extraction (Karis average; albedo-preserving when surfaceAux is bound) -> quarter[0]
     writeU(0, srcStepX, srcStepY, night, 0, 1, 1, 1, 1, srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5), 1, 1, 0, exposure)
     // 1, 2: separable blur on quarter[0] <-> quarter[1]
     writeU(1, qStepX, 0, 0, 0, 1, 1, 1, 1, qUvX, qUvY, Math.max(qStepX * 0.5, qUvX - qStepX * 0.5), Math.max(qStepY * 0.5, qUvY - qStepY * 0.5))
@@ -1310,7 +1784,30 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     // 3: final composite + AgX tonemap -> swapchain
     writeU(3, grade[0], grade[1], bloomGain, Math.max(0, Math.min(1, drive)), tint[0], tint[1], tint[2], Math.max(-1, Math.min(1, drift)), srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5), qUvX, qUvY, TONEMAP_ACES ? 1 : 0, exposure)
 
-    pass(encoder, bright, binds[0], k.views[0], false, qActive)
+    if (ls && wantAlbedoBloom && buffers?.surfaceAux) {
+      const baFlags = (buffers.vis1 ? 1 : 0) | (effDepth ? 2 : 0)
+      brightAuxScratch[0] = auxW; brightAuxScratch[1] = auxH; brightAuxScratch[2] = baFlags; brightAuxScratch[3] = 1
+      device.queue.writeBuffer(ls.brightAuxUbo, 0, brightAuxScratch)
+      const baBind = device.createBindGroup({
+        layout: ls.brightAuxLayout,
+        entries: [
+          { binding: 0, resource: { buffer: ls.brightAuxUbo } },
+          { binding: 1, resource: buffers.surfaceAux },
+          { binding: 2, resource: buffers.vis1 ?? ls.dummyVis1 },
+          { binding: 3, resource: effDepth ?? ls.dummyDepth },
+        ],
+      })
+      const pb = encoder.beginRenderPass({ colorAttachments: [{ view: k.views[0], loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
+      pb.setViewport(0, 0, qActive[0], qActive[1], 0, 1)
+      pb.setScissorRect(0, 0, qActive[0], qActive[1])
+      pb.setPipeline(ls.brightAlbedoPipe)
+      pb.setBindGroup(0, binds[0])
+      pb.setBindGroup(1, baBind)
+      pb.draw(3)
+      pb.end()
+    } else {
+      pass(encoder, bright, binds[0], k.views[0], false, qActive)
+    }
     for (let twice = 0; twice < 2; twice++) {
       pass(encoder, blur, binds[1], k.views[1], false, qActive)
       pass(encoder, blur, binds[2], k.views[0], false, qActive)
@@ -1333,14 +1830,38 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     // The spells' pass in place of the plain one, in a frame some effect is on and once it is built.
     if (fx && !fxBuilding) void warmFx()
     if (fx && fxPass && fxLive(fx)) {
-      const view = depth ?? fxPass.none
+      const view = effDepth ?? fxPass.none
       let bg = fxPass.binds.get(view)
       if (!bg) { bg = device.createBindGroup({ layout: fxPass.layout, entries: [{ binding: 0, resource: { buffer: fxPass.block } }, { binding: 1, resource: view }, { binding: 2, resource: fxPass.runes }] }); fxPass.binds.set(view, bg) }
-      writeFx(fxPass, fx, srcW, srcH, !!depth)
+      writeFx(fxPass, fx, srcW, srcH, !!effDepth)
       const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
       p.setPipeline(fxPass.pipeline)
       p.setBindGroup(0, binds[3])
       p.setBindGroup(1, bg)
+      p.draw(3)
+      p.end()
+    } else if (ls && look && wantLookComposite) {
+      const hasVis = Boolean(buffers?.vis0 && buffers?.vis1)
+      const hasSurfAux = Boolean(buffers?.surfaceAux)
+      const hasVel = Boolean(buffers?.velocity)
+      const hasDepth = Boolean(effDepth)
+      packLookUniforms(lookScratch, look, srcW, srcH, auxW, auxH, hasVis, hasSurfAux, hasVel, hasDepth, look.time ?? time)
+      device.queue.writeBuffer(ls.lookUbo, 0, lookScratch)
+      const lookBind = device.createBindGroup({
+        layout: ls.lookLayout,
+        entries: [
+          { binding: 0, resource: { buffer: ls.lookUbo } },
+          { binding: 1, resource: buffers?.vis0 ?? ls.dummyVis0 },
+          { binding: 2, resource: buffers?.vis1 ?? ls.dummyVis1 },
+          { binding: 3, resource: buffers?.surfaceAux ?? ls.dummySurfAux },
+          { binding: 4, resource: buffers?.velocity ?? ls.dummyVel },
+          { binding: 5, resource: effDepth ?? ls.dummyDepth },
+        ],
+      })
+      const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
+      p.setPipeline(ls.lookPipe)
+      p.setBindGroup(0, binds[3])
+      p.setBindGroup(1, lookBind)
       p.draw(3)
       p.end()
     } else if (portal) {
@@ -1365,5 +1886,32 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       p.end()
     }
   }
-  return Object.assign(draw, { warmFx })
+
+  const destroy = () => {
+    for (const t of kept?.textures ?? []) t.destroy()
+    kept = null
+    for (const b of blocks) b.destroy()
+    portalBlock.destroy()
+    rainBlock.destroy()
+    if (lookState) {
+      lookState.lookUbo.destroy()
+      lookState.brightAuxUbo.destroy()
+      lookState.motionUbo.destroy()
+      lookState.dofUbo.destroy()
+      lookState.dummyVis0Tex.destroy()
+      lookState.dummyVis1Tex.destroy()
+      lookState.dummySurfAuxTex.destroy()
+      lookState.dummyVelTex.destroy()
+      lookState.dummyDepthTex.destroy()
+      lookState.dummyColorTex.destroy()
+      lookState.tileMaxTex?.destroy()
+      lookState.neighborMaxTex?.destroy()
+      lookState.motionOutTex?.destroy()
+      lookState.dofCocTex?.destroy()
+      lookState.dofOutTex?.destroy()
+      lookState = null
+    }
+  }
+
+  return Object.assign(draw, { warmFx, warmLook, destroy })
 }

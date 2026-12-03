@@ -110,6 +110,29 @@ export function upscaleJitter(
 }
 
 /**
+ * 64-sample Halton(2, 3) pixel jitter in `[-0.5, 0.5]` render-resolution pixels (used by Cinema Photo Mode).
+ * Zero-GC: returns a pre-allocated tuple from `HALTON_64`.
+ */
+export function halton64Jitter(sampleIndex: number): readonly [number, number] {
+  const idx = (((sampleIndex | 0) % MAX_HALTON_COUNT) + MAX_HALTON_COUNT) % MAX_HALTON_COUNT
+  return HALTON_64[idx]
+}
+
+/**
+ * 64-sample Halton(2, 3) NDC jitter `[+2*jx/w, -2*jy/h]` for Cinema Photo Mode supersampling.
+ */
+export function halton64JitterNdc(
+  sampleIndex: number,
+  renderWidth: number,
+  renderHeight: number,
+): readonly [number, number] {
+  const [jx, jy] = halton64Jitter(sampleIndex)
+  const w = Math.max(1, renderWidth)
+  const h = Math.max(1, renderHeight)
+  return [(2 * jx) / w, (-2 * jy) / h]
+}
+
+/**
  * Converts the frame's Halton(2, 3) pixel jitter into WebGPU clip/NDC offset `[+2*jx/w, -2*jy/h]`.
  * Raymarchers add this offset to the primary ray NDC; rasterizers subtract it from clip XY
  * (`clip.xy -= ndcJitter * clip.w`) so pixel centers sample the same continuous scene point.
@@ -194,11 +217,42 @@ export interface TaaStats {
   renderSize: readonly [number, number]
 }
 
+export interface FrameInterpInput {
+  /** Previous resolved linear HDR frame (`rgba16float`, frame `N - 1`). */
+  prevColor: GPUTextureView
+  /** Current resolved linear HDR frame (`rgba16float`, frame `N`). */
+  currColor: GPUTextureView
+  /** Current frame screen-space velocity (`rg16float`, `prevUV - curUV`; active `renderSize` inside `allocSize`). */
+  velocity: GPUTextureView
+  /** Current frame depth (`depth24plus`, 0 = near, 1 = far; active `renderSize` inside `allocSize`). */
+  depth: GPUTextureView
+  /** Optional previous frame depth (`depth24plus`) for symmetric disocclusion detection. */
+  prevDepth?: GPUTextureView | null
+  /** Active rendered pixels `[width, height]` inside `velocity` / `depth`. */
+  renderSize: readonly [number, number]
+  /** Allocated dimensions `[width, height]` of `velocity` / `depth`. */
+  allocSize: readonly [number, number]
+  /** Output resolution `[width, height]` (matches `prevColor` / `currColor` active region). */
+  outputSize: readonly [number, number]
+  /** Interpolation fraction `alpha` in `[0, 1]` (`0` = `prevColor`, `0.5` = mid-frame, `1` = `currColor`; default `0.5`). */
+  alpha?: number
+  /** Bypass warping on camera cuts and output `currColor` directly. */
+  reset?: boolean
+}
+
 export interface TaaPass {
   /** Resolves and upscales the current frame into a native-res linear HDR `GPUTextureView`. */
   resolve(encoder: GPUCommandEncoder, input: TaaInput, timing?: GPUComputePassTimestampWrites): GPUTextureView
+  /**
+   * Standalone optical-flow-free frame interpolation compute pass (#601):
+   * forward/backward warping with foreground-priority velocity dilation and occlusion handling.
+   * Lazily allocates its working textures only when first invoked (0 extra VRAM when unused).
+   */
+  interpolateFrame(encoder: GPUCommandEncoder, input: FrameInterpInput, timing?: GPUComputePassTimestampWrites): GPUTextureView
   /** Underlying `GPUTexture` of the most recently returned resolved output view. */
   readonly texture: GPUTexture
+  /** Underlying `GPUTexture` of the most recently interpolated frame (null until `interpolateFrame` is called). */
+  readonly interpTexture: GPUTexture | null
   /** Marks temporal history invalid so the next `resolve()` starts fresh without blending stale history. */
   reset(): void
   /** Returns allocation and frame statistics. */
@@ -415,9 +469,18 @@ fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
   return karisFwd(cleanRgb(textureLoad(colorTex, clamp(coord, vec2i(0), maxI), 0).rgb));
 }
 
-// Low-register AMD FidelityFX FSR 1.0 EASU (12-tap Edge-Adaptive Spatial Upsampling) in Karis HDR space.
-// Streams the outer 8 taps in a second pass after gradient analysis to keep register pressure low inside cs_resolve.
-fn sampleEasuKaris(renderPos: vec2f, renderMaxI: vec2i) -> vec3f {
+fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
+  let q = clamp(coord, vec2i(0), maxI);
+  let d = textureLoad(depthTex, q, 0);
+  let marched = isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w);
+  return visSurfTag(textureLoad(vis0Tex, q, 0), marched);
+}
+
+// Silhouette-guided AMD FidelityFX FSR 1.0 EASU (12-tap Edge-Adaptive Spatial Upsampling) in Karis HDR space.
+// When visibility plane/face IDs (hasVis) are available, augments the local edge tensor with a 3x3 visSurfTag
+// silhouette Sobel gradient and damps cross-plane outer taps so jagged building silhouettes smooth cleanly
+// even on isoluminant facades, while keeping identical luma-only behavior when hasVis is false.
+fn sampleEasuKaris(renderPos: vec2f, renderMaxI: vec2i, hasVis: bool) -> vec3f {
   let pp = renderPos - vec2f(0.5);
   let p0 = vec2i(floor(pp));
   let fp = pp - vec2f(p0);
@@ -449,6 +512,39 @@ fn sampleEasuKaris(renderPos: vec2f, renderMaxI: vec2i) -> vec3f {
   grad = easuAccumGrad(grad, omx * fp.y, lf, li, lj, lk, ln);
   grad = easuAccumGrad(grad, fp.x * fp.y, lg, lj, lk, ll, lo);
 
+  var nearTag = 0u;
+  var hasSilEdge = false;
+  if (hasVis) {
+    let nearI = p0 + vec2i(select(0, 1, fp.x >= 0.5), select(0, 1, fp.y >= 0.5));
+    nearTag = loadSurfTagClamped(nearI, renderMaxI);
+    // 3x3 Sobel on visSurfTag membership extracts the exact silhouette normal even across isoluminant walls.
+    let sTL = select(0.0, 1.0, loadSurfTagClamped(nearI + vec2i(-1, -1), renderMaxI) == nearTag);
+    let sTC = select(0.0, 1.0, loadSurfTagClamped(nearI + vec2i( 0, -1), renderMaxI) == nearTag);
+    let sTR = select(0.0, 1.0, loadSurfTagClamped(nearI + vec2i( 1, -1), renderMaxI) == nearTag);
+    let sML = select(0.0, 1.0, loadSurfTagClamped(nearI + vec2i(-1,  0), renderMaxI) == nearTag);
+    let sMR = select(0.0, 1.0, loadSurfTagClamped(nearI + vec2i( 1,  0), renderMaxI) == nearTag);
+    let sBL = select(0.0, 1.0, loadSurfTagClamped(nearI + vec2i(-1,  1), renderMaxI) == nearTag);
+    let sBC = select(0.0, 1.0, loadSurfTagClamped(nearI + vec2i( 0,  1), renderMaxI) == nearTag);
+    let sBR = select(0.0, 1.0, loadSurfTagClamped(nearI + vec2i( 1,  1), renderMaxI) == nearTag);
+
+    let sameSum = sTL + sTC + sTR + sML + sMR + sBL + sBC + sBR;
+    if (sameSum < 7.5) {
+      hasSilEdge = true;
+      let silGx = (sTR + 2.0 * sMR + sBR) - (sTL + 2.0 * sML + sBL);
+      let silGy = (sBL + 2.0 * sBC + sBR) - (sTL + 2.0 * sTC + sTR);
+      let silV = vec2f(silGx, silGy);
+      let silLen = length(silV);
+      if (silLen > 0.25) {
+        let silDir = silV / silLen;
+        let silStrength = clamp(silLen * 0.35, 0.0, 1.0);
+        // Align gradient normal to the architectural silhouette and boost directional anisotropy along it.
+        let lumaSign = select(1.0, -1.0, dot(grad.dir, silDir) < -1e-4);
+        grad.dir = grad.dir * 0.45 + silDir * (lumaSign * 0.95 * silStrength);
+        grad.len = max(grad.len, 1.85 * silStrength);
+      }
+    }
+  }
+
   let dir2 = dot(grad.dir, grad.dir);
   let zro = dir2 < 1e-6;
   let dir = select(grad.dir * inverseSqrt(max(dir2, 1e-6)), vec2f(1.0, 0.0), zro);
@@ -471,16 +567,39 @@ fn sampleEasuKaris(renderPos: vec2f, renderMaxI: vec2i) -> vec3f {
   w = easuTapWeight(vec2f(0.0, 1.0) - fp, dir, aniso, lob, clp); aC += j * w; aW += w;
   w = easuTapWeight(vec2f(1.0, 1.0) - fp, dir, aniso, lob, clp); aC += k * w; aW += w;
 
-  w = easuTapWeight(vec2f( 0.0, -1.0) - fp, dir, aniso, lob, clp); aC += loadKarisClamped(p0 + vec2i( 0, -1), renderMaxI) * w; aW += w;
-  w = easuTapWeight(vec2f( 1.0, -1.0) - fp, dir, aniso, lob, clp); aC += loadKarisClamped(p0 + vec2i( 1, -1), renderMaxI) * w; aW += w;
-  w = easuTapWeight(vec2f(-1.0,  0.0) - fp, dir, aniso, lob, clp); aC += loadKarisClamped(p0 + vec2i(-1,  0), renderMaxI) * w; aW += w;
-  w = easuTapWeight(vec2f( 2.0,  0.0) - fp, dir, aniso, lob, clp); aC += loadKarisClamped(p0 + vec2i( 2,  0), renderMaxI) * w; aW += w;
-  w = easuTapWeight(vec2f(-1.0,  1.0) - fp, dir, aniso, lob, clp); aC += loadKarisClamped(p0 + vec2i(-1,  1), renderMaxI) * w; aW += w;
-  w = easuTapWeight(vec2f( 2.0,  1.0) - fp, dir, aniso, lob, clp); aC += loadKarisClamped(p0 + vec2i( 2,  1), renderMaxI) * w; aW += w;
-  w = easuTapWeight(vec2f( 0.0,  2.0) - fp, dir, aniso, lob, clp); aC += loadKarisClamped(p0 + vec2i( 0,  2), renderMaxI) * w; aW += w;
-  w = easuTapWeight(vec2f( 1.0,  2.0) - fp, dir, aniso, lob, clp); aC += loadKarisClamped(p0 + vec2i( 1,  2), renderMaxI) * w; aW += w;
+  let silDamp = select(1.0, 0.30, hasSilEdge);
+  let wB = easuTapWeight(vec2f( 0.0, -1.0) - fp, dir, aniso, lob, clp) * select(1.0, silDamp, hasSilEdge && loadSurfTagClamped(p0 + vec2i( 0, -1), renderMaxI) != nearTag);
+  aC += loadKarisClamped(p0 + vec2i( 0, -1), renderMaxI) * wB; aW += wB;
+  let wC = easuTapWeight(vec2f( 1.0, -1.0) - fp, dir, aniso, lob, clp) * select(1.0, silDamp, hasSilEdge && loadSurfTagClamped(p0 + vec2i( 1, -1), renderMaxI) != nearTag);
+  aC += loadKarisClamped(p0 + vec2i( 1, -1), renderMaxI) * wC; aW += wC;
+  let wE = easuTapWeight(vec2f(-1.0,  0.0) - fp, dir, aniso, lob, clp) * select(1.0, silDamp, hasSilEdge && loadSurfTagClamped(p0 + vec2i(-1,  0), renderMaxI) != nearTag);
+  aC += loadKarisClamped(p0 + vec2i(-1,  0), renderMaxI) * wE; aW += wE;
+  let wH = easuTapWeight(vec2f( 2.0,  0.0) - fp, dir, aniso, lob, clp) * select(1.0, silDamp, hasSilEdge && loadSurfTagClamped(p0 + vec2i( 2,  0), renderMaxI) != nearTag);
+  aC += loadKarisClamped(p0 + vec2i( 2,  0), renderMaxI) * wH; aW += wH;
+  let wI = easuTapWeight(vec2f(-1.0,  1.0) - fp, dir, aniso, lob, clp) * select(1.0, silDamp, hasSilEdge && loadSurfTagClamped(p0 + vec2i(-1,  1), renderMaxI) != nearTag);
+  aC += loadKarisClamped(p0 + vec2i(-1,  1), renderMaxI) * wI; aW += wI;
+  let wL = easuTapWeight(vec2f( 2.0,  1.0) - fp, dir, aniso, lob, clp) * select(1.0, silDamp, hasSilEdge && loadSurfTagClamped(p0 + vec2i( 2,  1), renderMaxI) != nearTag);
+  aC += loadKarisClamped(p0 + vec2i( 2,  1), renderMaxI) * wL; aW += wL;
+  let wN = easuTapWeight(vec2f( 0.0,  2.0) - fp, dir, aniso, lob, clp) * select(1.0, silDamp, hasSilEdge && loadSurfTagClamped(p0 + vec2i( 0,  2), renderMaxI) != nearTag);
+  aC += loadKarisClamped(p0 + vec2i( 0,  2), renderMaxI) * wN; aW += wN;
+  let wO = easuTapWeight(vec2f( 1.0,  2.0) - fp, dir, aniso, lob, clp) * select(1.0, silDamp, hasSilEdge && loadSurfTagClamped(p0 + vec2i( 1,  2), renderMaxI) != nearTag);
+  aC += loadKarisClamped(p0 + vec2i( 1,  2), renderMaxI) * wO; aW += wO;
 
-  return clamp(aC / max(aW, 1e-5), min4, max4);
+  var outKaris = clamp(aC / max(aW, 1e-5), min4, max4);
+  if (hasSilEdge) {
+    let tang = vec2f(-dir.y, dir.x);
+    let stepT = vec2i(round(tang));
+    if (stepT.x != 0 || stepT.y != 0) {
+      let nearI = p0 + vec2i(select(0, 1, fp.x >= 0.5), select(0, 1, fp.y >= 0.5));
+      let tPlus = loadKarisClamped(nearI + stepT, renderMaxI);
+      let tMinus = loadKarisClamped(nearI - stepT, renderMaxI);
+      let tangAvg = 0.25 * tPlus + 0.50 * outKaris + 0.25 * tMinus;
+      let tMin = min(outKaris, min(tPlus, tMinus));
+      let tMax = max(outKaris, max(tPlus, tMinus));
+      outKaris = clamp(mix(outKaris, tangAvg, 0.55 * len2), tMin, tMax);
+    }
+  }
+  return outKaris;
 }
 
 // Anti-ringing 5-tap Catmull-Rom bicubic history fetch in Karis tone-mapped space.
@@ -557,9 +676,17 @@ fn cs_easu(@builtin(global_invocation_id) gid: vec3u) {
   let renderSizeF = params.renderInfo.xy;
   let renderMaxI = vec2i(renderSizeF) - vec2i(1, 1);
   let renderPos = curUV * renderSizeF;
+  let hasVis = params.metaFlags.y > 0.5;
+  let hasMeta = params.metaFlags.x > 0.5;
 
-  let easuKaris = sampleEasuKaris(renderPos, renderMaxI);
+  let easuKaris = sampleEasuKaris(renderPos, renderMaxI, hasVis);
   textureStore(historyOut, px, vec4f(karisInv(easuKaris), 0.01));
+  if (hasMeta) {
+    let centerI = clamp(vec2i(floor(renderPos)), vec2i(0), renderMaxI);
+    let dRaw = textureLoad(depthTex, centerI, 0);
+    let tag = select(0u, loadSurfTagClamped(centerI, renderMaxI), hasVis);
+    storeMeta(px, true, depthToLogNorm(linearizeDepth(dRaw)), tag, 0.0, 0.0);
+  }
 }
 
 @compute @workgroup_size(8, 8)
@@ -601,7 +728,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       let cAlb = clamp(textureLoad(surfaceAuxTex, unjitCenterI, 0).rgb, vec3f(0.25), vec3f(1.0));
       textureStore(historyOut, px, vec4f(cRaw / cAlb, 0.01));
     } else {
-      let easuKaris = sampleEasuKaris(renderPos, renderMaxI);
+      let easuKaris = sampleEasuKaris(renderPos, renderMaxI, hasVis);
       textureStore(historyOut, px, vec4f(karisInv(easuKaris), 0.01));
     }
     storeMeta(px, hasMeta, ovDepthNorm, ovTag, 0.0, 1.0);
@@ -747,7 +874,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
     if (demodMode) {
       textureStore(historyOut, px, vec4f(karisInv(curKaris), 0.01));
     } else {
-      let easuKaris = sampleEasuKaris(renderPos, renderMaxI);
+      let easuKaris = sampleEasuKaris(renderPos, renderMaxI, hasVis);
       textureStore(historyOut, px, vec4f(karisInv(easuKaris), 0.01));
     }
     storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
@@ -764,7 +891,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let maxSamples = mix(10.0, 18.0, clamp((upscaleArea - 1.0) / 5.0, 0.0, 1.0));
 
   if (resetFlag > 0.5 || offScreen) {
-    let resetKaris = select(mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI), 0.5), curKaris, demodMode);
+    let resetKaris = select(mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.5), curKaris, demodMode);
     let initConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
     textureStore(historyOut, px, vec4f(karisInv(resetKaris), initConf));
     storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
@@ -774,7 +901,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let hist = fetchHistoryBicubic(prevUV, outSizeF, params.capInfo.zw);
   let histConf = hist.a;
   if (histConf <= 0.001) {
-    let resetKaris = select(mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI), 0.5), curKaris, demodMode);
+    let resetKaris = select(mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.5), curKaris, demodMode);
     let initConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
     textureStore(historyOut, px, vec4f(karisInv(resetKaris), initConf));
     storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
@@ -870,7 +997,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   // On strong depth/plane disocclusion, blend in crisp edge-adaptive EASU (when upscaling).
   var incomingKaris = curKaris;
   if (disocc > 0.45 && !demodMode) {
-    let easuFresh = sampleEasuKaris(renderPos - jitter, renderMaxI);
+    let easuFresh = sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis);
     incomingKaris = mix(curKaris, easuFresh, smoothstep(0.45, 0.90, disocc) * 0.7);
   }
 
@@ -996,6 +1123,191 @@ fn cs_sharpen(@builtin(global_invocation_id) gid: vec3u) {
 }
 `
 
+// Optical-flow-free frame interpolation compute passes (#601):
+//   1. `cs_interp_dilate`: 3x3 foreground-depth-priority velocity dilation into `rgba16float` (vel.xy, logDepth, sentinel).
+//   2. `cs_interp_frame`:  iterative midpoint velocity inversion + bidirectional Karis-HDR warping with occlusion handling.
+const INTERP_PARAMS_BYTES = 48 // 3 vec4f
+const INTERP_WGSL = /* wgsl */ `
+${COMMON_WGSL}
+
+struct InterpParams {
+  // xy: renderSize (velocity/depth active size), zw: outputSize
+  sizes: vec4f,
+  // xy: 1 / outputSize, z: alpha (0..1), w: flags (bit 0 = reset, bit 1 = hasPrevDepth)
+  cfg: vec4f,
+  // xy: 1 / renderSize, zw: pad
+  invRender: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> ip: InterpParams;
+@group(0) @binding(1) var prevColorTex: texture_2d<f32>;
+@group(0) @binding(2) var currColorTex: texture_2d<f32>;
+@group(0) @binding(3) var velTex: texture_2d<f32>;
+@group(0) @binding(4) var depthTex: texture_depth_2d;
+@group(0) @binding(5) var prevDepthTex: texture_depth_2d;
+@group(0) @binding(6) var dilateInTex: texture_2d<f32>;
+@group(0) @binding(7) var linSamp: sampler;
+@group(0) @binding(8) var outStorage: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(8, 8)
+fn cs_interp_dilate(@builtin(global_invocation_id) gid: vec3u) {
+  let outSizeI = vec2i(ip.sizes.zw);
+  let px = vec2i(gid.xy);
+  if (px.x >= outSizeI.x || px.y >= outSizeI.y) { return; }
+
+  let renderSize = max(ip.sizes.xy, vec2f(1.0));
+  let renderMaxI = vec2i(renderSize) - vec2i(1, 1);
+  let uv = (vec2f(px) + 0.5) * ip.cfg.xy;
+  let centerR = clamp(vec2i(floor(uv * renderSize)), vec2i(0), renderMaxI);
+
+  var bestD = 2.0;
+  var bestCoord = centerR;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let tc = clamp(centerR + vec2i(dx, dy), vec2i(0), renderMaxI);
+      let d = textureLoad(depthTex, tc, 0);
+      if (d < bestD) {
+        bestD = d;
+        bestCoord = tc;
+      }
+    }
+  }
+
+  let vRaw = textureLoad(velTex, bestCoord, 0).xy;
+  let isSent = (abs(vRaw.x) > 1.45 || abs(vRaw.y) > 1.45);
+  let vel = select(vRaw, vec2f(0.0), isSent);
+  let logZ = depthToLogNorm(linearizeDepth(bestD));
+  textureStore(outStorage, px, vec4f(vel.x, vel.y, logZ, select(0.0, 1.0, isSent)));
+}
+
+fn sampleDilate(uv: vec2f, outSizeF: vec2f, outMaxI: vec2i) -> vec4f {
+  let q = clamp(vec2i(floor(uv * outSizeF)), vec2i(0), outMaxI);
+  return textureLoad(dilateInTex, q, 0);
+}
+
+fn sampleColorClean(tex: texture_2d<f32>, uv: vec2f, outSizeF: vec2f) -> vec3f {
+  let dim = max(vec2f(textureDimensions(tex)), vec2f(1.0));
+  let maxUv = (outSizeF - vec2f(0.5)) / dim;
+  let minUv = vec2f(0.5) / dim;
+  let suv = clamp(uv * (outSizeF / dim), minUv, max(minUv, maxUv));
+  return cleanRgb(textureSampleLevel(tex, linSamp, suv, 0.0).rgb);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_interp_frame(@builtin(global_invocation_id) gid: vec3u) {
+  let outSizeF = max(ip.sizes.zw, vec2f(1.0));
+  let outSizeI = vec2i(outSizeF);
+  let px = vec2i(gid.xy);
+  if (px.x >= outSizeI.x || px.y >= outSizeI.y) { return; }
+
+  let outMaxI = outSizeI - vec2i(1, 1);
+  let invOut = ip.cfg.xy;
+  let uv = (vec2f(px) + 0.5) * invOut;
+  let alpha = clamp(ip.cfg.z, 0.0, 1.0);
+  let flags = u32(ip.cfg.w + 0.5);
+  let isReset = (flags & 1u) != 0u;
+  let hasPrevDepth = (flags & 2u) != 0u;
+
+  if (isReset) {
+    textureStore(outStorage, px, vec4f(sampleColorClean(currColorTex, uv, outSizeF), 1.0));
+    return;
+  }
+
+  let d0 = textureLoad(dilateInTex, px, 0);
+  var bestVel = d0.xy;
+  var bestZ = d0.z;
+  var bestSent = d0.w;
+  var bestErr = length(((uv + (1.0 - alpha) * d0.xy) - uv) * outSizeF);
+  // Score favors candidates whose trajectory lands at uv, breaking ties toward foreground depth (smaller z).
+  var bestScore = bestErr + bestZ * 0.25;
+
+  // Iterative midpoint fixed-point + foreground radial probes locate fast moving objects at time alpha without optical flow.
+  let probe1 = clamp(uv - (1.0 - alpha) * d0.xy, vec2f(0.0), vec2f(1.0));
+  let d1 = sampleDilate(probe1, outSizeF, outMaxI);
+  let probe2 = clamp(uv - (1.0 - alpha) * d1.xy, vec2f(0.0), vec2f(1.0));
+  let d2 = sampleDilate(probe2, outSizeF, outMaxI);
+  let probe3 = clamp(uv + alpha * d0.xy, vec2f(0.0), vec2f(1.0));
+  let d3 = sampleDilate(probe3, outSizeF, outMaxI);
+
+  // Evaluate fixed-point probes (probe1, probe2, probe3).
+  for (var pIdx = 0; pIdx < 3; pIdx++) {
+    let candUv = select(select(probe1, probe2, pIdx == 1), probe3, pIdx == 2);
+    let cd = select(select(d1, d2, pIdx == 1), d3, pIdx == 2);
+    let landUv = candUv + (1.0 - alpha) * cd.xy;
+    let errPx = length((landUv - uv) * outSizeF);
+    let score = errPx + cd.z * 0.25;
+    if (score < bestScore - 0.05 || (errPx < 1.5 && cd.z + 0.02 < bestZ && bestErr > 0.75)) {
+      bestVel = cd.xy;
+      bestZ = cd.z;
+      bestSent = cd.w;
+      bestErr = errPx;
+      bestScore = score;
+    }
+  }
+
+  // Coarse 8-direction foreground sweep (catches fast foreground sprites/cars translating across static background).
+  let sweepPx = max(6.0, min(length(bestVel * outSizeF) * 0.65, 24.0));
+  for (var k = 0; k < 8; k++) {
+    let ang = f32(k) * 0.78539816;
+    let off = vec2f(cos(ang), sin(ang)) * sweepPx * invOut;
+    let candUv = clamp(uv + off, vec2f(0.0), vec2f(1.0));
+    let cd = sampleDilate(candUv, outSizeF, outMaxI);
+    if (dot(cd.xy, cd.xy) > 1e-8) {
+      let landUv = candUv + (1.0 - alpha) * cd.xy;
+      let errPx = length((landUv - uv) * outSizeF);
+      let score = errPx + cd.z * 0.25;
+      if (errPx < 2.0 && (score < bestScore - 0.1 || cd.z + 0.03 < bestZ)) {
+        bestVel = cd.xy;
+        bestZ = cd.z;
+        bestSent = cd.w;
+        bestErr = errPx;
+        bestScore = score;
+      }
+    }
+  }
+
+  // Bidirectional warping using exact velocity convention vel = prevUV - currUV.
+  let uvPrev = uv + alpha * bestVel;
+  let uvCurr = uv - (1.0 - alpha) * bestVel;
+  let prevOff = uvPrev.x < 0.0 || uvPrev.x > 1.0 || uvPrev.y < 0.0 || uvPrev.y > 1.0;
+  let currOff = uvCurr.x < 0.0 || uvCurr.x > 1.0 || uvCurr.y < 0.0 || uvCurr.y > 1.0;
+
+  let colPrev = sampleColorClean(prevColorTex, uvPrev, outSizeF);
+  let colCurr = sampleColorClean(currColorTex, uvCurr, outSizeF);
+
+  var prevTrust = select(1.0, 0.0, prevOff);
+  var currTrust = select(1.0, 0.0, currOff);
+
+  // Occlusion & disocclusion rejection:
+  if (bestSent < 0.5) {
+    let dCurr = sampleDilate(uvCurr, outSizeF, outMaxI);
+    let velGapPx = length((dCurr.xy - bestVel) * outSizeF);
+    // If uvCurr is covered by a closer object in frame N than the tracked surface, prefer prevColor.
+    if (dCurr.z + 0.025 < bestZ || velGapPx > 3.0) {
+      currTrust *= 0.12;
+    }
+    if (hasPrevDepth && !prevOff) {
+      let renderSize = max(ip.sizes.xy, vec2f(1.0));
+      let renderMaxI = vec2i(renderSize) - vec2i(1, 1);
+      let pR = clamp(vec2i(floor(uvPrev * renderSize)), vec2i(0), renderMaxI);
+      let prevZ = depthToLogNorm(linearizeDepth(textureLoad(prevDepthTex, pR, 0)));
+      // If uvPrev was occluded by a closer foreground object in frame N-1 (disoccluded in frame N), prefer currColor.
+      if (prevZ + 0.025 < dCurr.z) {
+        prevTrust *= 0.12;
+      }
+    }
+  }
+
+  let wPrev = (1.0 - alpha) * prevTrust;
+  let wCurr = alpha * currTrust;
+  let wSum = wPrev + wCurr;
+  let tBlend = select(alpha, wCurr / wSum, wSum > 1e-4);
+
+  let blended = karisInv(mix(karisFwd(colPrev), karisFwd(colCurr), tBlend));
+  textureStore(outStorage, px, vec4f(cleanRgb(blended), 1.0));
+}
+`
+
 /**
  * Creates a persistent, zero-GC WebGPU Image Upscaling Engine (Custom FSR/TSR + FSR 1 EASU + Perceptual RCAS).
  *
@@ -1009,9 +1321,10 @@ export async function createTaa(
 ): Promise<TaaPass> {
   const useDepthHistory = options.depthHistory ?? true
 
-  const [resolveModule, sharpenModule] = await Promise.all([
+  const [resolveModule, sharpenModule, interpModule] = await Promise.all([
     shader(device, 'taa-resolve', RESOLVE_WGSL),
     shader(device, 'taa-sharpen', SHARPEN_WGSL),
+    shader(device, 'taa-interp', INTERP_WGSL),
   ])
 
   const resolveBindLayout = device.createBindGroupLayout({
@@ -1044,8 +1357,24 @@ export async function createTaa(
     ],
   })
 
+  const interpBindLayout = device.createBindGroupLayout({
+    label: 'taa-interp-layout',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+    ],
+  })
+
   const resolvePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [resolveBindLayout] })
-  const [resolvePipeline, easuPipeline, sharpenPipeline] = await Promise.all([
+  const interpPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [interpBindLayout] })
+  const [resolvePipeline, easuPipeline, sharpenPipeline, interpDilatePipeline, interpFramePipeline] = await Promise.all([
     device.createComputePipelineAsync({
       label: 'taa-resolve',
       layout: resolvePipelineLayout,
@@ -1060,6 +1389,16 @@ export async function createTaa(
       label: 'fsr-rcas',
       layout: device.createPipelineLayout({ bindGroupLayouts: [sharpenBindLayout] }),
       compute: { module: sharpenModule, entryPoint: 'cs_sharpen' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'taa-interp-dilate',
+      layout: interpPipelineLayout,
+      compute: { module: interpModule, entryPoint: 'cs_interp_dilate' },
+    }),
+    device.createComputePipelineAsync({
+      label: 'taa-interp-frame',
+      layout: interpPipelineLayout,
+      compute: { module: interpModule, entryPoint: 'cs_interp_frame' },
     }),
   ])
 
@@ -1276,9 +1615,143 @@ export async function createTaa(
     return resolveBinds
   }
 
+  // Lazy-allocated optical-flow-free frame interpolation targets (0 VRAM unless `interpolateFrame` is invoked).
+  let interpUbo: GPUBuffer | null = null
+  const interpUniformRaw = new ArrayBuffer(INTERP_PARAMS_BYTES)
+  const interpUniformF32 = new Float32Array(interpUniformRaw)
+  let interpCapW = 0
+  let interpCapH = 0
+  let interpDilateTex: GPUTexture | null = null
+  let interpDilateView: GPUTextureView | null = null
+  let interpOutTex: GPUTexture | null = null
+  let interpOutView: GPUTextureView | null = null
+  let interpDummyTex: GPUTexture | null = null
+  let interpDummyView: GPUTextureView | null = null
+
+  const ensureInterpTargets = (w: number, h: number) => {
+    if (!interpUbo) {
+      interpUbo = device.createBuffer({
+        label: 'taa-interp-params',
+        size: INTERP_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      })
+      interpDummyTex = device.createTexture({
+        label: 'taa-interp-dummy',
+        size: [1, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      device.queue.writeTexture({ texture: interpDummyTex }, new Uint16Array([0, 0, 0, 0x3c00]), { bytesPerRow: 8 }, [1, 1])
+      interpDummyView = interpDummyTex.createView()
+    }
+    if (!interpOutTex || w > interpCapW || h > interpCapH) {
+      interpCapW = Math.max(interpCapW, w)
+      interpCapH = Math.max(interpCapH, h)
+      interpDilateTex?.destroy()
+      interpOutTex?.destroy()
+      interpDilateTex = makeTarget('taa-interp-dilate', interpCapW, interpCapH)
+      interpDilateView = interpDilateTex.createView()
+      interpOutTex = makeTarget('taa-interp-out', interpCapW, interpCapH)
+      interpOutView = interpOutTex.createView()
+    }
+  }
+
   const self: TaaPass = {
     get texture() {
       return lastTexture
+    },
+    get interpTexture() {
+      return interpOutTex
+    },
+    interpolateFrame(encoder, input, timing) {
+      if (destroyed) throw new Error('TaaPass was destroyed')
+      const outW = Math.max(1, Math.round(input.outputSize[0]))
+      const outH = Math.max(1, Math.round(input.outputSize[1]))
+      const allocW = Math.max(1, Math.round(input.allocSize[0]))
+      const allocH = Math.max(1, Math.round(input.allocSize[1]))
+      const renderW = Math.max(1, Math.min(allocW, Math.round(input.renderSize[0])))
+      const renderH = Math.max(1, Math.min(allocH, Math.round(input.renderSize[1])))
+      const alpha = Math.max(0, Math.min(1, input.alpha ?? 0.5))
+      const hasPrevDepth = Boolean(input.prevDepth)
+      const flags = (input.reset ? 1 : 0) | (hasPrevDepth ? 2 : 0)
+
+      ensureInterpTargets(outW, outH)
+
+      interpUniformF32[0] = renderW
+      interpUniformF32[1] = renderH
+      interpUniformF32[2] = outW
+      interpUniformF32[3] = outH
+      interpUniformF32[4] = 1 / outW
+      interpUniformF32[5] = 1 / outH
+      interpUniformF32[6] = alpha
+      interpUniformF32[7] = flags
+      interpUniformF32[8] = 1 / renderW
+      interpUniformF32[9] = 1 / renderH
+      interpUniformF32[10] = 0
+      interpUniformF32[11] = 0
+      device.queue.writeBuffer(interpUbo!, 0, interpUniformRaw)
+
+      const prevDepthView = input.prevDepth ?? input.depth
+      const groupsX = (outW + 7) >> 3
+      const groupsY = (outH + 7) >> 3
+
+      const dilateBg = device.createBindGroup({
+        label: 'taa-interp-dilate-bg',
+        layout: interpBindLayout,
+        entries: [
+          { binding: 0, resource: { buffer: interpUbo! } },
+          { binding: 1, resource: input.prevColor },
+          { binding: 2, resource: input.currColor },
+          { binding: 3, resource: input.velocity },
+          { binding: 4, resource: input.depth },
+          { binding: 5, resource: prevDepthView },
+          { binding: 6, resource: interpDummyView! },
+          { binding: 7, resource: sampler },
+          { binding: 8, resource: interpDilateView! },
+        ],
+      })
+      const p1 = encoder.beginComputePass(
+        timing
+          ? {
+              label: 'taa-interp-dilate',
+              timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex },
+            }
+          : { label: 'taa-interp-dilate' },
+      )
+      p1.setPipeline(interpDilatePipeline)
+      p1.setBindGroup(0, dilateBg)
+      p1.dispatchWorkgroups(groupsX, groupsY)
+      p1.end()
+
+      const frameBg = device.createBindGroup({
+        label: 'taa-interp-frame-bg',
+        layout: interpBindLayout,
+        entries: [
+          { binding: 0, resource: { buffer: interpUbo! } },
+          { binding: 1, resource: input.prevColor },
+          { binding: 2, resource: input.currColor },
+          { binding: 3, resource: input.velocity },
+          { binding: 4, resource: input.depth },
+          { binding: 5, resource: prevDepthView },
+          { binding: 6, resource: interpDilateView! },
+          { binding: 7, resource: sampler },
+          { binding: 8, resource: interpOutView! },
+        ],
+      })
+      const p2 = encoder.beginComputePass(
+        timing
+          ? {
+              label: 'taa-interp-frame',
+              timestampWrites: { querySet: timing.querySet, endOfPassWriteIndex: timing.endOfPassWriteIndex },
+            }
+          : { label: 'taa-interp-frame' },
+      )
+      p2.setPipeline(interpFramePipeline)
+      p2.setBindGroup(0, frameBg)
+      p2.dispatchWorkgroups(groupsX, groupsY)
+      p2.end()
+
+      return interpOutView!
     },
     resolve(encoder, input, timing) {
       if (destroyed) throw new Error('TaaPass was destroyed')
@@ -1419,6 +1892,17 @@ export async function createTaa(
       sharpTex = null
       sharpView = null
       sharpBinds = null
+      interpDilateTex?.destroy()
+      interpDilateTex = null
+      interpDilateView = null
+      interpOutTex?.destroy()
+      interpOutTex = null
+      interpOutView = null
+      interpDummyTex?.destroy()
+      interpDummyTex = null
+      interpDummyView = null
+      interpUbo?.destroy()
+      interpUbo = null
       uniformBuffer.destroy()
       resolveBinds = null
       cachedColor = null

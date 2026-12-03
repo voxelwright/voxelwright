@@ -588,6 +588,13 @@
     "engine/core/.cargo/config.toml": "file",
     "engine/page/edits.ts": "lines:^export function (ball|rows|stream|fineRows)"
   },
+  "guide/engine-looks.md": {
+    "engine/page/looks.ts": "lines:^export (const (LOOK_THEME_IDS|LOOK_THEMES|MOTION_TILE_K)|function (getLookTheme|isLookThemeId|loadSavedLookTheme|saveLookTheme|prefersReducedMotion|isMotionBlurActive|isDofActive|isLookCompositeActive|packLookUniforms)|interface (LookThemeSpec|LookBuffers|DofSettings|GlowLookInput))",
+    "engine/page/glow.ts": "lines:^export type GlowPass =|warmLook\\(\\): Promise<boolean>",
+    "engine/page/taa.ts": "lines:^export function halton64Jitter|^export interface FrameInterpInput|interpolateFrame\\(",
+    "engine/page/photo.ts": "lines:^export (const (PHOTO_MIN_SAMPLES|PHOTO_MAX_SAMPLES|PHOTO_DEFAULT_SAMPLES|PHOTO_PRESETS)|async function createPhotoMode|interface (PhotoConfig|PhotoModePass))",
+    "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
+  },
   "guide/engine-page.md": {
     "engine/page/worker.ts": "types:Ask,Answer",
     "engine/page/world.ts": "lines:^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(",
