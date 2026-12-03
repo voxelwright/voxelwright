@@ -1,27 +1,23 @@
 # Richter K3 (`suv`) Polish & Destruction State
 
-- **Branch / Commit**: `t3/9a3d34b1` (`feature/262-auto-polish-main`) @ `ff1c7a0b` + state commit (Phase 0+0.5 complete; `v21` Review #6 `5.0/4.0`; Track 2 auto-killed; Track 1 Slices 1A+1B verified).
-- **Goal**: Perfect ONLY Richter K3 (`suv`) via **Track 1 (Hybrid Smooth Hero Mesh + Solid Volumetric Core)** (`>= 8.0/10` proof, `>= 9.0/10` gate) before scaling to other cars.
+- **Branch / Commit**: `t3/9a3d34b1` (`feature/262-auto-polish-main`) @ `464b63e4` + state commit (Track 1 Slices 1A–1C integrated, 17/17 rendered; Track 2 auto-killed).
+- **Goal**: Perfect ONLY Richter K3 (`suv`) via **Track 1** (`>= 8.0/10` proof, `>= 9.0/10` gate) before scaling to other cars.
 
 ## Track 2 Auto-Kill Log (DO NOT RE-OPEN)
-- **Isolated commit `9ead36c4` (`engine/probe/sdf-car/`, unmerged)**: Failed `< 1.50 ms` @ `1280×720` gate on Intel UHD 770.
-  - GPU pass ms: `podium-3q` **`10.03 ms`** (`marchOnly 3.43 ms`, `floorOnly 2.76 ms`), `podium-side` **`11.37 ms`**, `driver-apillar` **`32.02 ms`** (`marchOnly 11.53 ms`), `cleaved` **`10.52 ms`**.
-  - `409,570 B` brick VRAM forced `43 mm` spacing (`B=6, S=9`, 279 bricks, `[45,63,72]` `r16float`), leaving rippled reflections, blocky 40 cm A-pillar bands, ragged window borders, and `2.82°` `±0.1 mm` seam jump.
+- **Isolated `9ead36c4` (`engine/probe/sdf-car/`, unmerged)**: `10.03–32.02 ms` @ 720p on Intel UHD 770 (`marchOnly 3.33–11.53 ms` vs `< 1.50 ms` gate); `409,570 B` forced `43 mm` spacing causing rippled reflections & blocky 40 cm A-pillar bands.
 
-## Track 1 Status & Verified Checkpoints
-- **Slice 1A (`b18d66cd`, 10/10 `hero-mesh.mjs`)**: `395,796 B` `HMS1` (`399,135 B` total), `14,914` tris (`13,316` ext + `1,598` `CABIN_SHELL`), `0.25` fine-cell silhouette max, `0.494` `crashed-fl` deform max, `117/117` CarPlay 40 cm rays clear, reviewed masks (`engine/sf/masks/suv/`). User approved up to `<= 28K tris / <= 750 KB` if curve fidelity needs it.
-- **Slice 1B (`ff1c7a0b`, 35/35 + 38/38 reviewed `hero-render.mjs`, 0 GPU faults)**: `1,628,328 B` GPU archetype footprint (`hero-mesh.ts`, `deform.ts`, `crumbs.ts`, `puffs.ts`, `shader-probe.ts`), `*Vel` MRT, `surfaceAux` replay, 3D crumple normals, 4-plane cleave + `CUT_CORE` bare-steel cap, live occupancy coupling, uneven charring + dark ash crumbs.
-- **Slice 1C (In progress — `track1-slice1c-sol-1`)**: Wire `living.ts`, `main.ts`, `podium-refl.ts`, `workbench*.ts`, `pieces.ts`, `workbench.mjs` + render & inspect all 17 shots.
+## Track 1 Status & Active Polish Queue (`track1-v1`)
+- **Slices 1A–1C Done**: `b18d66cd`, `ff1c7a0b`, `464b63e4` (typecheck, `hero-mesh` 10/10, `hero-render` 38/38, `bake-mesh` 9/9, `skin-clip` 74/74, `car-destruction` 38/38, `workbench-tooling` 11/11, `car-chassis` 7/7, `carplay` 31/31; 17/17 `track1-v1` zero errors/blank frames).
+- **Wave 1 (Active — Mesh, Masks & Cabin)**:
+  - **D1**: Relax `HMS1` cap to `<= 28K tris / <= 750 KB`; smooth 2-layer semantic polylines (rocker sill, rear diffuser, window frames); fair `BODY_PAINT`/`GLASS` normals & flatten AI normal-map noise for unbroken ribbons; remove L-shaped grey fender vent bleed behind front wheel arch (`podium-white-side`, `podium-neon-rear`, `podium-badge-rear`, `podium-wheel`, `city-day-3q`).
+  - **D4**: Close gap under left A-pillar/cowl leaking street + soften `#000000` A-pillar & lower windshield hood reflection (`driver-seat.png`).
+- **Wave 2 (Queued — Optics, Badges, Chrome & Track B)**:
+  - **D2**: Headlight Ref-6 amber louver brow + bright twin hex U-DRLs + dual projectors; brighter crimson taillights; crisp Richter CNC roundel + clean `8VXL415` typography (`podium-headlight`, `podium-badge-front/rear`, `podium-neon-rear`).
+  - **D3**: Neutralize neon baby-blue daylight `CHROME_METAL` reflection (`city-day-3q`, `trackb-crashed-fl`, `trackb-sliced-engine`).
+  - **D5**: Eliminate jagged black voxel-staircase rim along surviving body cut edge (`trackb-sliced-engine`).
+  - **D6**: Keep `trackb-wreck-*` upright, suppress white road confetti specks, darken ejected panel inner steel face (`trackb-wreck-front/rear`).
 
-## Local Assets & Commands (`knz-omarchy`)
+## Local Paths & Commands (`knz-omarchy`)
 - **GLB / Refs**: `/home/pasha_knz/.village/engine/asset-bench/2026-11-28-kill-test/fal-out/bmw-views2-colour.glb` | `/home/pasha_knz/.village/engine/asset-bench/richter-refs/`
-- **Specs**: `.voxelwright/workbench/specs/track1-spec.md` | `.voxelwright/workbench/specs/track2-spec.md`
-- **Workbench CLI**: `node engine/sf/workbench.mjs run richter-all [--bake] [--shots a,b] [--crop u0,v0,u1,v1 --baseline <dir>] --out <dir>` | `pick` | `knobs` | `sweep` | `check --static`
-- **Checks**: `npm --prefix engine run typecheck && node engine/test/hero-mesh.mjs --glb ~/.village/engine/asset-bench/2026-11-28-kill-test/fal-out/bmw-views2-colour.glb && node engine/test/hero-render.mjs && node engine/test/bake-mesh.mjs && node engine/test/skin-clip.mjs && node engine/test/car-destruction.mjs && node engine/test/workbench-tooling.mjs`
-
-## Known Traps
-1. **`march.day == 0` kills shadows & scorch**: Never gate `under.ts` shadows/scorch on `march.day` or `alive.things.length > 0`.
-2. **`voidFade` erases sky below horizon**: Composite `evalNeonVWall` in `march-shade.ts` AFTER `voidFade`.
-3. **`CUT_CORE` & `lining` safeguards**: Cleaved cap strips shade as bare sheared metal/core, never exterior atlas. Never let `!fromSeat` `inCabinShell` overwrite `inner==0u`.
-4. **No backticks in WGSL template strings** (`*.ts`) and **never emit `k(STEEL, grey(4))` (`1292`)** in `chassis.mjs`/`bake-mesh.mjs`.
-5. **QEM seam locking & API pacing**: Unlock raw Blender UV seams in QEM (`>= 3`-layer junctions & `> 40°` boundary corners only). Keep `antigravity_antigravity_api` `<= 1` concurrent worker. Never `archive` finished child threads (only `settle`).
+- **CLI**: `node engine/sf/workbench.mjs run richter-all [--bake] [--shots a,b] [--crop u0,v0,u1,v1 --baseline <dir>] --out <dir>` | `pick` | `knobs` | `sweep` | `check --static`
+- **Known Traps**: Never gate `under.ts` on `march.day` or `alive.things.length > 0`; `evalNeonVWall` after `voidFade`; `CUT_CORE` never samples exterior atlas; no backticks in WGSL strings; never emit `k(STEEL, grey(4))` (`1292`); keep `antigravity_antigravity_api <= 1` concurrent; never `archive` finished threads.
