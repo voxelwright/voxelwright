@@ -510,9 +510,11 @@ console.log('7. World <-> Worker PillarAsk / PillarAnswer RPC plumbing')
   const prevWorker = globalThis.Worker
   const prevGPU = globalThis.GPUBufferUsage
   globalThis.GPUBufferUsage = { STORAGE: 1, COPY_DST: 2 }
+  const spawnedWorkers = []
   globalThis.Worker = class MockPillarWorker {
     onmessage = null
     onerror = null
+    constructor() { spawnedWorkers.push(this) }
     postMessage(msg) {
       if (msg && msg.kind === 'pillars') {
         const results = msg.commands.map((cmd) => executePillarCommand(core, cmd))
@@ -560,6 +562,7 @@ console.log('7. World <-> Worker PillarAsk / PillarAnswer RPC plumbing')
       `World.addCableSpan + severCablesAt roundtrips through PillarAsk/PillarAnswer (id=${cableId}, snaps=${snaps.length})`,
     )
   } finally {
+    for (const w of spawnedWorkers) w.terminate()
     globalThis.Worker = prevWorker
     globalThis.GPUBufferUsage = prevGPU
   }
@@ -570,3 +573,4 @@ if (failures.length) {
   process.exit(1)
 }
 console.log('wasm-pillars-ffi: ok')
+process.exit(0)
