@@ -203,36 +203,34 @@ export function analyzeAudioFile(filePath, bars = 80) {
   if (analysisCache.has(key)) return analysisCache.get(key)
 
   const duration = probeDuration(filePath)
-  const sr = 8000
-  const pcm = execFileSync(
-    'ffmpeg',
-    ['-v', 'error', '-i', filePath, '-ac', '1', '-ar', String(sr), '-f', 's16le', 'pipe:1'],
-    { maxBuffer: 64 * 1024 * 1024 },
-  )
-  const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1)
-  let maxAbs = 0
-  let sumSq = 0
-  for (let i = 0; i < samples.length; i++) {
-    const v = Math.abs(samples[i]) / 32768
-    if (v > maxAbs) maxAbs = v
-    sumSq += v * v
-  }
-  const rms = samples.length ? Math.sqrt(sumSq / samples.length) : 0
-  const peakDb = maxAbs > 1e-6 ? Number((20 * Math.log10(maxAbs)).toFixed(1)) : -96
-  const rmsDb = rms > 1e-6 ? Number((20 * Math.log10(rms)).toFixed(1)) : -96
-
-  const peaks = []
-  const chunk = Math.max(1, Math.floor(samples.length / bars))
-  for (let b = 0; b < bars; b++) {
-    const start = b * chunk
-    const end = b === bars - 1 ? samples.length : Math.min(samples.length, start + chunk)
-    let p = 0
-    for (let i = start; i < end; i++) {
-      const a = Math.abs(samples[i]) / 32768
-      if (a > p) p = a
+  // Measure all audible frequencies and channels before reducing the waveform to display bars.
+  // ffmpeg sends only meter readings, so long pack recordings do not fill the Node process with PCM.
+  const samplesPerFrame = Math.max(1, Math.min(48000, Math.ceil(duration * 48000 / bars)))
+  const filters = [
+    'aresample=48000',
+    `asetnsamples=n=${samplesPerFrame}:p=0`,
+    'astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level+RMS_level+Number_of_samples',
+    'ametadata=print:file=-',
+  ]
+  const readings = execFileSync('ffmpeg', ['-v', 'error', '-i', filePath, '-vn', '-af', filters.join(','),
+    '-f', 'null', '-'], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024})
+  const peaks = Array(bars).fill(0)
+  let peakDb = -96, energy = 0, samples = 0
+  for (const frame of readings.split('frame:').slice(1)) {
+    const fields = Object.fromEntries(frame.trim().split('\n').slice(1).map(line => line.split('=')))
+    const size = Number(fields['lavfi.astats.Overall.Number_of_samples'])
+    const peak = parseFloat(fields['lavfi.astats.Overall.Peak_level'])
+    const rms = parseFloat(fields['lavfi.astats.Overall.RMS_level'])
+    const bar = Math.min(bars - 1, Math.floor(samples / Math.max(1, duration * 48000) * bars))
+    if (Number.isFinite(peak)) {
+      peakDb = Math.max(peakDb, peak)
+      peaks[bar] = Math.max(peaks[bar], Number((10 ** (peak / 20)).toFixed(3)))
     }
-    peaks.push(Number(p.toFixed(3)))
+    if (Number.isFinite(rms)) energy += size * 10 ** (rms / 10)
+    samples += size
   }
+  peakDb = Number(peakDb.toFixed(1))
+  const rmsDb = energy && samples ? Number((10 * Math.log10(energy / samples)).toFixed(1)) : -96
 
   const result = {
     duration: Number(duration.toFixed(3)),

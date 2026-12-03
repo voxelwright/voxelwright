@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { AudioLibraryService } from '../sound/workbench/library.mjs'
+import { AudioLibraryService, analyzeAudioFile } from '../sound/workbench/library.mjs'
 import { readOverlay, withRecordings } from '../sound/packs/overlay.mjs'
 import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.mjs'
 import { createAudioWorkbenchServer } from '../sound/workbench/server.mjs'
@@ -117,6 +117,11 @@ try {
     const reg = await lib.regenerate('sfx/world_car_horn', { falKey: 'mock-fal', save: false })
     check(!reg.saved && reg.draft?.draftId && reg.item.drafts.length === 1 && !existsSync(join(outDir, 'sfx/world_car_horn_0.mp3')), 'regenerate(save=false) creates staged preview draft without mutating saved pack')
     check(Array.isArray(reg.draft.fileDetails?.[0]?.peaks) && reg.draft.fileDetails[0].peaks.length === 80, 'waveform analysis computes 80-bar amplitude envelope and peak/RMS metrics')
+    const bell = join(work, 'bright-bell.mp3')
+    makeMp3(bell, 7500, 0.8)
+    const meter = analyzeAudioFile(bell)
+    check(meter.peakDb > -8 && meter.rmsDb > -12 && meter.peaks.filter(p => p > 0.3).length > 65,
+      'the scope and level meters include high-frequency content such as a scooter bell')
 
     // Commit draft to live pack.
     const saved = lib.saveDraft(reg.draft.draftId)

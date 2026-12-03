@@ -257,7 +257,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 .audition.has-draft { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .source-note { grid-column: 1 / -1; color: var(--vx-ink-quiet); word-break: break-all; }
 
-.scope { display: grid; gap: calc(var(--vx) * 4); padding: calc(var(--vx) * 5) calc(var(--vx) * 6); min-width: 0; }
+.scope { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--vx) * 4); padding: calc(var(--vx) * 5) calc(var(--vx) * 6); min-width: 0; }
 .scope-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .scope-title { flex: none; white-space: nowrap; font: 600 0.6875rem/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--vx-signal); }
 .scope-draft .scope-title { color: var(--amber); }
@@ -535,6 +535,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 .cue-group summary { padding:10px 12px; cursor:pointer; background:var(--panel); border-bottom:1px solid var(--panel-edge); font-weight:600; font-size:.92rem; }
 .cue-group summary::before { content:'▸'; color:var(--signal); }
 .cue-group[open] summary::before { content:'▾'; }
+.cue-group[open] summary { position:sticky; top:0; z-index:1; }
 .cue-group summary span { margin-left:auto; color:var(--vx-ink-quiet); font: .75rem var(--mono); }
 .tag-recording { color:var(--signal); }
 .cm-browser { min-width:0; }
