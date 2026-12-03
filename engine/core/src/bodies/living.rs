@@ -268,6 +268,8 @@ pub struct Live {
     pub(super) carved_wheels: u8,
     /// What each of the first four wheels can still take (`1.0` whole, `0.0` sheared off).
     pub wheel_health: [f32; 4],
+    /// Remaining seconds of electrical powertrain stall caused by live wire / flooded electrical arcs (#601).
+    pub elec_stall: f32,
 }
 
 impl Live {
@@ -281,7 +283,7 @@ impl Live {
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
             wetness: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
-            detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
+            detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4], elec_stall: 0.0,
         }
     }
 
@@ -331,6 +333,25 @@ impl Live {
         }
         self.wheelbase = if hi > lo { hi - lo } else { 28.0 };
         true
+    }
+
+    /// Applies an electrical arc shock (e.g. from snapped overhead wires or energized floodwater)
+    /// that temporarily stalls vehicle drive torque without breaking suspension or collision momentum (#601).
+    pub fn apply_electrical_shock(&mut self, intensity: f32, duration: f32) {
+        if !intensity.is_finite() || intensity <= 0.0 || !duration.is_finite() || duration <= 0.0 {
+            return;
+        }
+        let stall = (duration * intensity.clamp(0.2, 2.0)).clamp(0.15, 8.0);
+        self.elec_stall = self.elec_stall.max(stall);
+        self.burnout_charge = 0.0;
+        self.launch_timer = 0.0;
+        self.boost_on = false;
+    }
+
+    /// Whether this vehicle's powertrain is currently stalled by an electrical hazard.
+    #[inline]
+    pub fn is_stalled(&self) -> bool {
+        self.elec_stall > 0.0
     }
 
     /// Whether wheel/foot `index` has been sheared off.
@@ -735,7 +756,9 @@ impl Live {
         let lat_vel = dot(b.vel, right);
         // For what rolls and does not fly, `rise > 0` is the handbrake (Space / touch Drift): unlocks the rear to drift.
         let handbrake = if rolling && !flies { rise.clamp(0.0, 1.0) } else { 0.0 };
-        let boost_req = rolling && !flies && told && self.boost_ask;
+        self.elec_stall = (self.elec_stall - h).max(0.0);
+        let stalled = rolling && self.elec_stall > 0.0;
+        let boost_req = rolling && !flies && !stalled && told && self.boost_ask;
         // Single-owner rain wetness: core `Bodies::rain_intensity` applies to every vehicle (player, residents, traffic),
         // reconciled with any explicit per-vehicle `drive_aux` wetness override (#307).
         let env_rain = if rain_intensity.is_finite() { rain_intensity.clamp(0.0, 1.0) } else { 0.0 };
@@ -750,7 +773,7 @@ impl Live {
         }
         // Burnout & launch control: stationary/slow (< 18 cells/s) with throttle + handbrake pins front brakes,
         // spins rear tires and builds launch charge; releasing handbrake unleashes a crisp 0.8 s launch grip surge.
-        let in_burnout = rolling && !flies && self.on >= 2 && rolls.abs() < 18.0 && go > 0.5 && handbrake > 0.5;
+        let in_burnout = rolling && !flies && !stalled && self.on >= 2 && rolls.abs() < 18.0 && go > 0.5 && handbrake > 0.5;
         if rolling && !flies {
             if in_burnout {
                 self.burnout_charge = (self.burnout_charge + h / 1.15).min(1.0);
@@ -1161,7 +1184,7 @@ impl Live {
             }
             // Continuous drive term on driven wheels: fades smoothly out when opposing existing travel (service braking),
             // and meets rolling resistance + aerodynamic drag cleanly at `top` (vehicle-dynamics rule 12).
-            let drive = if (flies && self.aloft) || in_burnout || !w.drives {
+            let drive = if (flies && self.aloft) || in_burnout || stalled || !w.drives {
                 0.0
             } else {
                 let v_opp = if along * go < 0.0 { along.abs() } else { 0.0 };
@@ -1190,7 +1213,7 @@ impl Live {
             let on_share = mass / n_wheels as f32;
             // Arcade nitro rear jet impulse along chassis forward (`flat`): not limited by tyre `mu * N`,
             // scaled by grounded wheel share so airborne vehicles do not rocket-accelerate off crests.
-            let jet = if rolling && !flies && !in_burnout && boost_jet > 0.0 && go > 0.0 {
+            let jet = if rolling && !flies && !in_burnout && !stalled && boost_jet > 0.0 && go > 0.0 {
                 let v_fwd = rolls.max(0.0);
                 let v_opp = (-rolls).max(0.0);
                 let drive_gate = 1.0 - (v_opp / DRIVE_OPPOSE_BLEND).clamp(0.0, 1.0);
@@ -1738,6 +1761,7 @@ impl Bodies {
                     live.heard += h;
                     if live.heard >= HOLD {
                         live.wetness = 0.0;
+        live.elec_stall = 0.0;
                     }
                 }
             }
@@ -1786,6 +1810,27 @@ impl Bodies {
                 live.impact_cool = live.impact_cool.max(0.5);
                 if far < r + b.radius * 0.5 {
                     live.hurt = true;
+                }
+            }
+        }
+        // Push nearby breakable XPBD overhead cables / awning ropes with the blast wave (#601).
+        if !self.joints.cables().is_empty() {
+            let cable_force = (r * 16.0).min(180.0);
+            for chain in self.joints.cables_mut() {
+                chain.apply_impulse_radius(centre, r * 3.0, cable_force);
+            }
+        }
+        // Trigger PD blast-cover survival reflex on nearby active ragdolls (#601).
+        let cover_reach = (r * 6.0).max(40.0);
+        for active in &mut self.ragdolls {
+            let pel = active.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+            let away = sub(pel, centre);
+            let dist = dot(away, away).sqrt();
+            if dist < cover_reach {
+                let intensity = (1.0 - dist / cover_reach).clamp(0.25, 1.0);
+                active.ragdoll.trigger_blast_cover(centre, intensity);
+                if active.resting() {
+                    active.stir();
                 }
             }
         }
@@ -1926,6 +1971,7 @@ impl Bodies {
             let live = b.live.as_mut().unwrap();
             live.detached_wheels = live.carved_wheels;
             live.wheel_health = [1.0; 4];
+            live.elec_stall = 0.0;
             if let Some(hull) = &mut live.hull {
                 hull.clear_crush();
             }
@@ -2192,6 +2238,7 @@ impl Bodies {
         (live.burnout_charge, live.launch_timer, live.launch_power) = (0.0, 0.0, 0.0);
         (live.boost_ask, live.boost_on, live.boost_cd, live.air_time, live.overturned) = (false, false, 0.0, 0.0, 0.0);
         live.wetness = 0.0;
+        live.elec_stall = 0.0;
         live.surf_base = 1.0;
         (live.road_grade, live.road_cross) = (0.0, 0.0);
         // What its feet knew of the road was where it stood before.
@@ -2520,6 +2567,7 @@ impl Bodies {
                 if live.boost_on { flags |= 2; }
                 if live.launch_timer > 0.0 { flags |= 4; }
                 if live.detached_wheels & !live.carved_wheels != 0 || live.hull.as_ref().is_some_and(|h| h.is_crushed()) { flags |= 8; }
+                if live.is_stalled() { flags |= 16; }
                 flags |= ((live.boost_fuel.clamp(0.0, 1.0) * 255.0).round() as u32) << 8;
                 flags |= ((live.burnout_charge.clamp(0.0, 1.0) * 255.0).round() as u32) << 16;
                 flags |= ((live.detached_wheels & 0x0f) as u32) << 24;

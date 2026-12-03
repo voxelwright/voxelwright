@@ -11,10 +11,11 @@
 //!
 //! Lengths are in the finest cells (10 cm), times in seconds. Told to the page as heights (FLOW, bodies.rs).
 
-use crate::bodies::{Bodies, FLOW, Ground};
+use crate::bodies::{Bodies, FLOW, Ground, Map};
 use crate::city;
 use crate::kinds::{material, weighs};
 use crate::tree::Kind;
+use std::collections::VecDeque;
 
 /// Cells a column is wide.
 pub const COL: i32 = 2;
@@ -296,6 +297,42 @@ impl DirtyBox {
     }
 }
 
+/// Live electrical source (snapped overhead trolley cable / power line) capable of energizing floodwater (#601).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveWireSource {
+    pub id: u32,
+    /// World-space coordinates of the live energized wire tip (cells).
+    pub pos: [f32; 3],
+    /// Nominal voltage (e.g. `600.0` V for Muni trolley wire).
+    pub voltage: f32,
+    /// Direct dry-air arc hazard radius (cells).
+    pub radius: f32,
+    pub active: bool,
+}
+
+/// Electrical arc / vehicle-stall hazard event emitted when live wires or conductive water strike a target (#601).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ElectricArcEvent {
+    pub source_id: u32,
+    /// World-space position of the electrical arc (cells).
+    pub pos: [f32; 3],
+    /// Normalized electrical hazard intensity (`0.0..=1.0`).
+    pub intensity: f32,
+    /// True if conducted through shallow water or seawater rather than direct air contact.
+    pub water_conducted: bool,
+    /// Affected rigid/vehicle body id (`0` if ambient surface spark).
+    pub target_body_id: u32,
+}
+
+/// Dynamic rigid-body / rubble-dam obstruction box in world cell coordinates that diverts shallow floodwater (#601).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DamObstruction {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    /// Flow permeability in `0.02..=1.0` (`0.05` = dense masonry slab dam, `0.30` = loose rubble pile).
+    pub permeability: f32,
+}
+
 struct Tank {
     /// The middle of its floor, inside.
     at: [i32; 3],
@@ -343,6 +380,15 @@ pub struct Water {
     pub sunk: f32,
     pub soaked: f32,
     pub steps: u32,
+    /// Live electrical sources (snapped overhead trolley/power cables) energizing connected water (#601).
+    live_wires: Vec<LiveWireSource>,
+    next_wire_id: u32,
+    /// Deterministic electrical charge (`0..=1`) per wet layer key `(col << 2 | layer_k)` (#601).
+    charged_layers: Map<u32, f32>,
+    /// Bounded drainable buffer of electrical arc events (#601).
+    electric_arcs: Vec<ElectricArcEvent>,
+    /// Dynamic rubble/body dam obstructions keyed by column index -> `(dam_bottom, dam_top, permeability)` (#601).
+    dam_obstructions: Map<usize, (f32, f32, f32)>,
     /// What `flow` has cost, in all and at worst, ms: for the test.
     #[cfg(test)]
     pub spent: (f32, f32),
@@ -1227,6 +1273,423 @@ impl Water {
         true
     }
 
+    /// Evaporates up to `cells` of shallow water from the wet layer touching world `(x, y, z)` (e.g. fire steam coupling).
+    /// Returns the actual cell volume evaporated (`>= 0.0`).
+    pub fn evaporate_at(&mut self, x: f32, y: f32, z: f32, cells: f32) -> f32 {
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() || !cells.is_finite() || cells <= 0.0 {
+            return 0.0;
+        }
+        let Some(idx) = self.column_at(x, z) else {
+            return 0.0;
+        };
+        let s = self.slot[idx] as usize;
+        if s == 0 {
+            return 0.0;
+        }
+        let col = &mut self.cols[s - 1];
+        let mut best: Option<usize> = None;
+        for k in 0..col.n as usize {
+            let l = &col.layers[k];
+            if l.height > 0.0
+                && l.bottom <= y + 1.5
+                && l.top() >= y - 1.5
+                && best.is_none_or(|b| l.bottom > col.layers[b].bottom)
+            {
+                best = Some(k);
+            }
+        }
+        let Some(k) = best else {
+            return 0.0;
+        };
+        let col_area = (COL * COL) as f32;
+        let l = &mut col.layers[k];
+        let want_depth = cells / col_area;
+        let removed_depth = want_depth.min(l.height);
+        if removed_depth <= 0.0 {
+            return 0.0;
+        }
+        l.height = (l.height - removed_depth).max(0.0);
+        l.stirred += removed_depth;
+        let (bottom, top) = (l.bottom, l.top().max(l.bottom + removed_depth));
+        self.soaked += removed_depth * col_area;
+        self.mark_layer(idx, bottom, top);
+        (self.awake, self.still) = (true, 0.0);
+        removed_depth * col_area
+    }
+
+    // ── Conductive Water & Live Wire Electrical Hazards (#601) ───────────────
+
+    /// Registers a live electrical source (e.g. a snapped trolley wire) at world `pos`. Returns its non-zero id.
+    pub fn add_live_wire(&mut self, pos: [f32; 3], voltage: f32, radius: f32) -> u32 {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return 0;
+        }
+        let id = self.next_wire_id.wrapping_add(1).max(1);
+        self.next_wire_id = id;
+        self.live_wires.push(LiveWireSource {
+            id,
+            pos,
+            voltage: if voltage.is_finite() && voltage > 0.0 { voltage } else { 600.0 },
+            radius: if radius.is_finite() && radius > 0.5 { radius.min(24.0) } else { 4.0 },
+            active: true,
+        });
+        id
+    }
+
+    /// Updates a live wire's world position and active state (for swinging snapped cable ends).
+    pub fn update_live_wire(&mut self, id: u32, pos: [f32; 3], active: bool) -> bool {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        if let Some(w) = self.live_wires.iter_mut().find(|w| w.id == id) {
+            w.pos = pos;
+            w.active = active;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn remove_live_wire(&mut self, id: u32) -> bool {
+        if let Some(i) = self.live_wires.iter().position(|w| w.id == id) {
+            self.live_wires.remove(i);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn live_wires(&self) -> &[LiveWireSource] {
+        &self.live_wires
+    }
+
+    pub fn energized_layers(&self) -> usize {
+        self.charged_layers.len()
+    }
+
+    pub fn record_electric_arc(&mut self, ev: ElectricArcEvent) {
+        if self.electric_arcs.len() < 128 {
+            self.electric_arcs.push(ev);
+        }
+    }
+
+    pub fn drain_electric_arcs(&mut self) -> Vec<ElectricArcEvent> {
+        std::mem::take(&mut self.electric_arcs)
+    }
+
+    /// Deterministic BFS conduction of live wire electrical hazards across connected wet shallow-water columns.
+    /// Seawater (`SEA`) conducts ~1.67x further than fresh water (`FRESH`).
+    pub fn propagate_electricity(&mut self, sea_level: Option<f32>) {
+        self.charged_layers.clear();
+        if self.live_wires.is_empty() || self.slot.is_empty() || self.wet.is_empty() {
+            return;
+        }
+        let mut queue: VecDeque<(u32, f32)> = VecDeque::new();
+        let mut wires: Vec<LiveWireSource> = self.live_wires.iter().copied().filter(|w| w.active).collect();
+        wires.sort_unstable_by_key(|w| w.id);
+
+        for w in &wires {
+            let v_scale = (w.voltage / 600.0).clamp(0.35, 1.5).min(1.0);
+            if let Some(col_idx) = self.column_at(w.pos[0], w.pos[2]) {
+                let mut hits = [(0u32, 0.0f32); 4];
+                let mut n_hits = 0usize;
+                if let Some(col) = self.col(col_idx) {
+                    for (k, l) in col.known().iter().enumerate() {
+                        if l.height > FILM && w.pos[1] - w.radius <= l.top() && w.pos[1] + w.radius >= l.bottom && n_hits < 4 {
+                            hits[n_hits] = (((col_idx as u32) << 2) | (k as u32), v_scale);
+                            n_hits += 1;
+                        }
+                    }
+                }
+                for &(key, charge) in &hits[..n_hits] {
+                    let entry = self.charged_layers.entry(key).or_insert(0.0);
+                    if charge > *entry {
+                        *entry = charge;
+                        queue.push_back((key, charge));
+                    }
+                }
+            }
+            // If a wire hits seawater and shallow water connects to sea level nearby, seed coastal wet layers.
+            if let Some(sea) = sea_level {
+                if w.pos[1] - w.radius <= sea {
+                    for &e in &self.wet {
+                        let c = (e >> 2) as usize;
+                        let l = self.layer(e);
+                        if l.bottom <= sea + 1.0 && l.top() >= sea - 1.0 {
+                            let wx = self.low[0] as f32 + (c % N) as f32 * COL as f32 + 1.0;
+                            let wz = self.low[1] as f32 + (c / N) as f32 * COL as f32 + 1.0;
+                            let dx = wx - w.pos[0];
+                            let dz = wz - w.pos[2];
+                            let dist = (dx * dx + dz * dz).sqrt();
+                            if dist < 40.0 {
+                                let charge = ((1.0 - dist / 40.0) * v_scale).clamp(0.0, 1.0);
+                                if charge > 0.08 {
+                                    let entry = self.charged_layers.entry(e).or_insert(0.0);
+                                    if charge > *entry {
+                                        *entry = charge;
+                                        queue.push_back((e, charge));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        while let Some((e, charge)) = queue.pop_front() {
+            if charge <= 0.08 {
+                continue;
+            }
+            // Skip stale lower-charge queue entries when a stronger path already reached this layer.
+            if self.charged_layers.get(&e).copied().unwrap_or(0.0) > charge + 1e-5 {
+                continue;
+            }
+            let (i, k) = ((e >> 2) as usize, (e & 3) as usize);
+            let Some(src_col) = self.col(i) else { continue };
+            let src = src_col.layers[k];
+            let decay = if src.fluid == SEA { 0.045 } else { 0.075 };
+            let next_charge = charge - decay;
+            if next_charge <= 0.08 {
+                continue;
+            }
+            let (cx, cz) = (i % N, i / N);
+            let neighbors = [
+                if cx + 1 < N { Some(i + 1) } else { None },
+                if cx > 0 { Some(i - 1) } else { None },
+                if cz + 1 < N { Some(i + N) } else { None },
+                if cz > 0 { Some(i - N) } else { None },
+            ];
+            for nb_opt in neighbors {
+                let Some(j) = nb_opt else { continue };
+                let mut nb_keys = [0u32; 4];
+                let mut n_nb = 0usize;
+                if let Some(nb_col) = self.col(j) {
+                    for (nk, nl) in nb_col.known().iter().enumerate() {
+                        if nl.height <= FILM {
+                            continue;
+                        }
+                        // Adjacent water layers conduct when their vertical pools touch or cascade across a step.
+                        if nl.bottom <= src.top() + 2.0 && nl.top() >= src.bottom - 2.0 && n_nb < 4 {
+                            nb_keys[n_nb] = ((j as u32) << 2) | (nk as u32);
+                            n_nb += 1;
+                        }
+                    }
+                }
+                for &nb_key in &nb_keys[..n_nb] {
+                    let prev = self.charged_layers.get(&nb_key).copied().unwrap_or(0.0);
+                    if next_charge > prev + 1e-4 {
+                        self.charged_layers.insert(nb_key, next_charge);
+                        queue.push_back((nb_key, next_charge));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Samples electrical hazard intensity (`0.0..=1.0`, `> 0.15` stalls nearby vehicles) at world `(x, y, z)`.
+    /// Returns `(intensity, water_conducted, source_id)`.
+    pub fn electricity_sample(&self, x: f32, y: f32, z: f32, sea_level: Option<f32>) -> (f32, bool, u32) {
+        if self.live_wires.is_empty() || !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            return (0.0, false, 0);
+        }
+        let mut best = 0.0f32;
+        let mut water_conducted = false;
+        let mut src_id = 0u32;
+
+        // 1. Direct dry-air arc radius around active live wires.
+        for w in &self.live_wires {
+            if !w.active {
+                continue;
+            }
+            let dx = x - w.pos[0];
+            let dy = y - w.pos[1];
+            let dz = z - w.pos[2];
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            if dist < w.radius {
+                let c = ((1.0 - dist / w.radius) * (w.voltage / 600.0).clamp(0.35, 1.5)).clamp(0.0, 1.0);
+                if c > best {
+                    best = c;
+                    water_conducted = false;
+                    src_id = w.id;
+                }
+            }
+            // Sea-plane conduction when both wire and target touch the global sea plane.
+            if let Some(sea) = sea_level {
+                if w.pos[1] - w.radius <= sea && y <= sea + 2.5 {
+                    let hdist = (dx * dx + dz * dz).sqrt();
+                    const SEA_REACH: f32 = 44.0;
+                    if hdist < SEA_REACH {
+                        let c = ((1.0 - hdist / SEA_REACH) * (w.voltage / 600.0).clamp(0.35, 1.5)).clamp(0.0, 1.0);
+                        if c > best {
+                            best = c;
+                            water_conducted = true;
+                            src_id = w.id;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Conducted shallow-water pool charge.
+        if !self.charged_layers.is_empty() {
+            if let Some(idx) = self.column_at(x, z) {
+                if let Some(col) = self.col(idx) {
+                    for (k, l) in col.known().iter().enumerate() {
+                        if l.height > FILM && y - 2.0 <= l.top() && y + 1.5 >= l.bottom {
+                            let key = ((idx as u32) << 2) | (k as u32);
+                            if let Some(&charge) = self.charged_layers.get(&key) {
+                                if charge > best {
+                                    best = charge;
+                                    water_conducted = true;
+                                    src_id = self.live_wires.iter().find(|w| w.active).map_or(0, |w| w.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (best, water_conducted, src_id)
+    }
+
+    /// Convenience wrapper returning electrical hazard intensity (`0.0..=1.0`) at world `(x, y, z)`.
+    #[inline]
+    pub fn electricity_at(&self, x: f32, y: f32, z: f32, sea_level: Option<f32>) -> f32 {
+        self.electricity_sample(x, y, z, sea_level).0
+    }
+
+    // ── Dynamic Rubble Dams Diverting Flood Flow (#601) ──────────────────────
+
+    /// Replaces active dynamic rigid-body / rubble dam obstructions in the shallow-water window.
+    /// Wakes water whenever obstructions change in wet columns so backed-up pools divert or surge immediately.
+    pub fn set_dynamic_dams(&mut self, dams: &[DamObstruction]) {
+        if self.slot.is_empty() {
+            self.dam_obstructions.clear();
+            return;
+        }
+        let mut next: Map<usize, (f32, f32, f32)> = Map::default();
+        for d in dams {
+            if !d.min.iter().all(|v| v.is_finite()) || !d.max.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            if d.min[0] >= d.max[0] || d.min[1] >= d.max[1] || d.min[2] >= d.max[2] {
+                continue;
+            }
+            let perm = if d.permeability.is_finite() { d.permeability.clamp(0.02, 1.0) } else { 0.1 };
+            let x0 = d.min[0].floor() as i32;
+            let x1 = d.max[0].ceil() as i32;
+            let z0 = d.min[2].floor() as i32;
+            let z1 = d.max[2].ceil() as i32;
+            let cx0 = ((x0 - self.low[0]).div_euclid(COL)).clamp(0, N as i32) as usize;
+            let cx1 = (((x1 - 1) - self.low[0]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+            let cz0 = ((z0 - self.low[1]).div_euclid(COL)).clamp(0, N as i32) as usize;
+            let cz1 = (((z1 - 1) - self.low[1]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+            if cx0 >= cx1 || cz0 >= cz1 {
+                continue;
+            }
+            for cz in cz0..cz1 {
+                let row = cz * N;
+                for cx in cx0..cx1 {
+                    let c = cx + row;
+                    match next.get_mut(&c) {
+                        Some(cur) => {
+                            cur.0 = cur.0.min(d.min[1]);
+                            cur.1 = cur.1.max(d.max[1]);
+                            cur.2 = cur.2.min(perm);
+                        }
+                        None => {
+                            next.insert(c, (d.min[1], d.max[1], perm));
+                        }
+                    }
+                }
+            }
+        }
+        let mut wet_changed = false;
+        if !self.wet.is_empty() {
+            for (&c, &(n_bot, n_top, n_perm)) in &next {
+                let changed = match self.dam_obstructions.get(&c) {
+                    Some(&(o_bot, o_top, o_perm)) => {
+                        (n_bot - o_bot).abs() > 0.25
+                            || (n_top - o_top).abs() > 0.25
+                            || (n_perm - o_perm).abs() > 0.05
+                    }
+                    None => true,
+                };
+                if changed
+                    && self.col(c).is_some_and(|col| {
+                        col.known().iter().any(|l| l.listed && n_top > l.bottom + 0.2 && n_bot < l.top() + 0.5)
+                    })
+                {
+                    wet_changed = true;
+                    break;
+                }
+            }
+            if !wet_changed {
+                for (&c, &(o_bot, o_top, _)) in &self.dam_obstructions {
+                    if !next.contains_key(&c)
+                        && self.col(c).is_some_and(|col| {
+                            col.known().iter().any(|l| l.listed && o_top > l.bottom + 0.2 && o_bot < l.top() + 0.5)
+                        })
+                    {
+                        wet_changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        self.dam_obstructions = next;
+        if wet_changed {
+            self.awake = true;
+            self.still = 0.0;
+        }
+    }
+
+    pub fn clear_dynamic_dams(&mut self) {
+        if self.dam_obstructions.is_empty() {
+            return;
+        }
+        let mut wet_changed = false;
+        if !self.wet.is_empty() {
+            for (&c, &(o_bot, o_top, _)) in &self.dam_obstructions {
+                if self.col(c).is_some_and(|col| {
+                    col.known().iter().any(|l| l.listed && o_top > l.bottom + 0.2 && o_bot < l.top() + 0.5)
+                }) {
+                    wet_changed = true;
+                    break;
+                }
+            }
+        }
+        self.dam_obstructions.clear();
+        if wet_changed {
+            self.awake = true;
+            self.still = 0.0;
+        }
+    }
+
+    pub fn dam_count(&self) -> usize {
+        self.dam_obstructions.len()
+    }
+
+    /// Pipe conductance factor in `(0, 1]` between column `i` and neighbor `j` when dynamic rubble dams overlap.
+    #[inline]
+    fn dam_conductance(&self, col_i: usize, col_j: usize, bottom: f32, head: f32, height: f32) -> f32 {
+        if self.dam_obstructions.is_empty() {
+            return 1.0;
+        }
+        let mut factor = 1.0f32;
+        for c in [col_i, col_j] {
+            if let Some(&(dbot, dtop, perm)) = self.dam_obstructions.get(&c) {
+                if dtop > bottom + 0.2 && dbot < head + 0.5 {
+                    let overtop = ((head - dtop) / height.max(0.1)).clamp(0.0, 1.0);
+                    let f = perm + (1.0 - perm) * overtop;
+                    factor = factor.min(f);
+                }
+            }
+        }
+        factor
+    }
+
     fn step(&mut self, ground: &mut Ground, dt: f32) {
         if self.stale {
             self.settle(ground);
@@ -1269,11 +1732,16 @@ impl Water {
             // Thin water drags on what it runs over.
             let drag = 1.0 / (1.0 + dt * 2.5 / l.height.max(0.25));
             let probe = h.min(l.ceiling - 1.0).max(l.bottom) as i32;
+            let has_dams = !self.dam_obstructions.is_empty();
             let (mut out, mut link) = ([0.0f32; 4], [0u8; 4]);
             for (d, j) in [i + 1, i - 1, i + N, i - N].into_iter().enumerate() {
                 let (sj, kj) = self.layer_for(ground, j, probe);
                 let fall = h - self.cols[sj].layers[kj].head();
-                out[d] = (l.flow[d] * drag + dt * G * COL as f32 * fall).max(0.0);
+                let mut f_out = (l.flow[d] * drag + dt * G * COL as f32 * fall).max(0.0);
+                if has_dams && f_out > 0.0 {
+                    f_out *= self.dam_conductance(i, j, l.bottom, h, l.height);
+                }
+                out[d] = f_out;
                 link[d] = kj as u8;
             }
             let (all, have) = (out.iter().sum::<f32>() * dt, l.height * (COL * COL) as f32);
@@ -1575,7 +2043,38 @@ impl Bodies {
             water.changed(&mut self.ground, lo, hi);
             self.water = water;
         }
+        // Update massive grounded non-buoyant rubble & vehicle dams obstructing the shallow-water window (#601).
+        // Buoyant wood and small crates let floodwater pass beneath/around them so they float or submerge naturally.
+        if !self.water.slot.is_empty() && !self.list.is_empty() {
+            let o = self.origin;
+            let mut dams: Vec<DamObstruction> = Vec::new();
+            for b in &self.list {
+                if b.passing
+                    || b.lump
+                    || b.count < 256
+                    || weighs(b.stuff) < 1.5
+                    || b.live.as_ref().is_some_and(|l| l.ghost || l.figure)
+                {
+                    continue;
+                }
+                let speed2 = b.vel[0] * b.vel[0] + b.vel[1] * b.vel[1] + b.vel[2] * b.vel[2];
+                if !b.asleep && (b.apart > 0.25 || speed2 > 25.0) {
+                    continue;
+                }
+                let aabb = b.aabb();
+                let lo = o.told(aabb.min);
+                let hi = o.told(aabb.max);
+                let perm = if b.count < 512 { 0.16 } else { 0.05 };
+                dams.push(DamObstruction { min: lo, max: hi, permeability: perm });
+            }
+            self.water.set_dynamic_dams(&dams);
+        } else if self.water.dam_count() > 0 {
+            self.water.clear_dynamic_dams();
+        }
         if !self.water.awake || !dt.is_finite() || dt <= 0.0 {
+            if !self.water.live_wires.is_empty() {
+                self.water.propagate_electricity(self.sea_level);
+            }
             return;
         }
         let mut water = std::mem::take(&mut self.water);
@@ -1588,6 +2087,9 @@ impl Bodies {
             water.owed -= TICK;
             water.step(&mut self.ground, TICK);
             ticks += 1;
+        }
+        if !water.live_wires.is_empty() {
+            water.propagate_electricity(self.sea_level);
         }
         water.untold += dt;
         // Still for three seconds with nothing left to come out: it sleeps where it lies until the world changes.
@@ -2292,6 +2794,77 @@ mod tests {
         assert!(
             bodies.water.gained_in_aabb(raft_lo, raft_hi, &wide_box, epoch),
             "40-cell raft must detect ground pour on odd column inside wide merged DirtyBox"
+        );
+    }
+
+    #[test]
+    fn water_conducts_live_wire_electricity_evaporates_and_diverts_around_rubble_dam() {
+        use crate::kinds::CONCRETE;
+        let at = sky();
+        let mut bodies = Bodies::new();
+        basin(&mut bodies, at, 44, 24, 8, CONCRETE);
+
+        // 1. Fill a flooded street channel along X and energize one end with a snapped live trolley wire.
+        for dx in (4..36).step_by(2) {
+            assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + dx, at[1] + 2, at[2] + 12, 16.0, FRESH));
+        }
+        for _ in 0..20 {
+            bodies.flow(1.0 / 60.0);
+        }
+        let wire_id = bodies.water.add_live_wire([(at[0] + 6) as f32, (at[1] + 2) as f32, (at[2] + 12) as f32], 600.0, 4.0);
+        assert!(wire_id > 0);
+        bodies.water.propagate_electricity(None);
+        assert!(bodies.water.energized_layers() > 5, "connected flood channel must conduct electricity");
+
+        // Mid-channel flooded cell 12 cells away from the wire must be energized through water.
+        let (mid_charge, via_water, _) = bodies.water.electricity_sample(
+            (at[0] + 18) as f32,
+            (at[1] + 2) as f32,
+            (at[2] + 12) as f32,
+            None,
+        );
+        assert!(mid_charge > 0.25 && via_water, "flooded cell must conduct electrical hazard (charge={mid_charge})");
+
+        // Dry point far away outside the basin must read 0.
+        assert_eq!(bodies.water.electricity_at((at[0] + 80) as f32, (at[1] + 2) as f32, (at[2] + 80) as f32, None), 0.0);
+
+        // 2. Evaporation removes shallow water cleanly when fire is quenched.
+        let (before_vol, _) = bodies.water.held();
+        let evap = bodies.water.evaporate_at((at[0] + 18) as f32, (at[1] + 2) as f32, (at[2] + 12) as f32, 4.0);
+        let (after_vol, _) = bodies.water.held();
+        assert!(evap > 0.5 && after_vol < before_vol, "evaporate_at must reduce held water volume");
+
+        // 3. Rubble dam blocks direct downstream flow and diverts water around its flanks.
+        let mut dam_bodies = Bodies::new();
+        let d_at = [at[0] + 200, at[1], at[2]];
+        basin(&mut dam_bodies, d_at, 36, 28, 8, CONCRETE);
+        // Pour a flood head on the left (x = d_at[0] + 2..10, z = d_at[2] + 10..18).
+        for dx in (2..10).step_by(2) {
+            for dz in (10..18).step_by(2) {
+                dam_bodies.water.pour_at(&mut dam_bodies.ground, d_at[0] + dx, d_at[1] + 2, d_at[2] + dz, 40.0, FRESH);
+            }
+        }
+        // Place a dense masonry rubble dam resting on the floor across the middle (x = 12..16, z = 10..18)
+        // leaving flanks open (z < 10 and z > 18).
+        let dam = DamObstruction {
+            min: [(d_at[0] + 12) as f32, d_at[1] as f32, (d_at[2] + 10) as f32],
+            max: [(d_at[0] + 16) as f32, (d_at[1] + 7) as f32, (d_at[2] + 18) as f32],
+            permeability: 0.03,
+        };
+        dam_bodies.water.set_dynamic_dams(&[dam]);
+        for _ in 0..90 {
+            dam_bodies.water.step(&mut dam_bodies.ground, 1.0 / 60.0);
+        }
+        let upstream = dam_bodies.water.depth_at((d_at[0] + 10) as f32, (d_at[2] + 14) as f32);
+        let behind_dam = dam_bodies.water.depth_at((d_at[0] + 18) as f32, (d_at[2] + 14) as f32);
+        let flank = dam_bodies.water.depth_at((d_at[0] + 14) as f32, (d_at[2] + 6) as f32);
+        assert!(
+            upstream > behind_dam * 1.5,
+            "rubble dam must hold water upstream vs directly behind it: upstream={upstream:.3}, behind={behind_dam:.3}"
+        );
+        assert!(
+            flank > 0.05,
+            "rubble dam must divert floodwater around its open flank: flank={flank:.3}"
         );
     }
 }
