@@ -20,7 +20,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           <header><i aria-hidden="true">V</i><h2>Valet</h2></header>
           <div class="garage-hero"><img alt=""></div>
           <main>
-            <label class="garage-model"><span>Your vehicle</span><select aria-label="Model"></select></label>
+            <label class="garage-model"><span>Your vehicle · ${Object.keys(carModels).length} models</span><select aria-label="Model"></select></label>
             <fieldset><legend>Finish <strong></strong></legend><div class="garage-colors"></div></fieldset>
             <button type="button" class="garage-call"><span>Request vehicle</span><b aria-hidden="true">→</b></button>
             <output aria-live="polite"></output>
