@@ -101,7 +101,7 @@ import { gather } from './gather.ts'
 import { cadence, describe, environment, reporter } from '../probe/tell.ts'
 import { loading } from './loading.ts'
 import { sound } from './sound/sound.ts'
-import { hearing } from './sound/world.ts'
+import { hearing as rawHearing } from './sound/world.ts'
 import type { Patch } from './sound/patch.ts'
 import { buildTownMap, parseMap } from './nav-data.ts'
 import { createMapSystem, type MapSystem } from './minimap.ts'
@@ -117,6 +117,7 @@ import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { createDeliveryEngine, type DeliveryController } from './delivery.ts'
 import { createDoorSmashApp } from './delivery-ui.ts'
+import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 
 const query = new URLSearchParams(location.search)
 const numbers = (name: string, fallback: number[]) => query.get(name)?.split(',').map(Number) ?? fallback
@@ -395,11 +396,11 @@ async function main() {
   const ensureFroxelFog = () => {
     if (froxelFog || froxelFogOpening || !froxelFogAsked || !hasCompute) return
     froxelFogOpening = createFroxelFog(device, BUDGET.froxelDims).then(
-      (pass) => { froxelFog = pass; froxelFogNeedsReset = true },
+      (pass) => { froxelFog = pass; froxelFogNeedsReset = true; march.setExternalPasses({ froxelFog: pass }) },
       (e: unknown) => { console.warn('froxelFog lazy init failed:', e); froxelFogEnabled = false },
     ).finally(() => { froxelFogOpening = null })
   }
-  march.setExternalPasses({ dynShadows, skyLut, gi: giPass })
+  march.setExternalPasses({ dynShadows, skyLut, gi: giPass, glow: blit, taa: taaPass, froxelFog })
   let volClouds: VolumetricClouds | null = initVolClouds
   let volCloudsMax: [number, number] = [renderMax[0], renderMax[1]]
   let volCloudsGrowing: Promise<void> | null = null
@@ -537,7 +538,11 @@ async function main() {
   const firstPicture = new Promise<void>((r) => { firstPictured = r })
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
   const soundEnabled = query.get('sound') !== '0'
-  let ears: ReturnType<typeof hearing> | null = null
+  let ears: ReturnType<typeof rawHearing> | null = null
+  let pillars: PillarsLoop | null = null
+  let pillarsResetHook: (() => void) | null = null
+  let portalToggle: (() => void) | null = null
+  const hearing: typeof rawHearing = (voice, scene, opts) => rawHearing(voice, { ...scene, acoustics: pillars?.acoustics ?? scene.acoustics ?? null }, opts)
   let syncRadioTriggers: ((st: import('./sound/radio.ts').RadioState) => void) | null = null
   // Waymo-style radio & connected music picker (radio-ui.ts): loaded lazily on first open; works on landing, on foot, and driving.
   let radioPickerPromise: Promise<import('./radio-ui.ts').RadioPicker> | null = null
@@ -555,6 +560,7 @@ async function main() {
       first?.syncRadio(ears.radio.state)
       syncRadioTriggers?.(ears.radio.state)
       pwa.bindRadio(ears.radio)
+      pillars?.onSoundReady(ears)
       return ears
     }).catch(() => { soundPromise = null; return null })
     return soundPromise
@@ -1371,6 +1377,7 @@ async function main() {
         : (preset === 'high' ? 1450 : preset === 'medium' ? 1050 : 650)
       march.localLights.addStreetLamps(streetLamps(v.eye[0], v.eye[2], lampRadius))
     }
+    pillars?.syncLocalLights()
     march.localLights.finishFrame()
   }
   let frameErrored = false, lastFrameError = '', frameErrorNotes = 0, frameRan = 0
@@ -1722,6 +1729,7 @@ async function main() {
       const giDoReset = giNeedsReset || cameraCut
       const giDoForceFull = giForceFullFrames > 0 || giDoReset
       const restirDoReset = restirNeedsReset || cameraCut
+      const pillarsFrame = pillars?.beforeDraw(dt, extView, seconds, giActive, froxelFogActive)
       march.draw(
         encoder,
         to,
@@ -1732,6 +1740,8 @@ async function main() {
         undefined,
         undefined,
         {
+          dt,
+          waterCausticsPool: pillarsFrame?.waterCausticsPool ?? null,
           jitter,
           resetHistory: taaReset || cameraCut,
           gtaoFrame: taaActive ? taaFrame : 0,
@@ -1929,7 +1939,7 @@ async function main() {
         const fAmbSky: [number, number, number] = [geo(0.09, coolSkyR), geo(0.12, coolSkyG), geo(0.21, coolSkyB)]
         const fAmbGnd: [number, number, number] = [geo(0.08, coolSkyR * 0.78), geo(0.09, coolSkyG * 0.79), geo(0.13, coolSkyB * 0.81)]
         const fogSkyWeight = Math.min(1, Math.max(0, fogLvl * 1.15 + march.rain * 0.65 + cloudMist * 0.45))
-        froxelFog.update(encoder, {
+        march.updateFroxelFog(encoder, {
           view: v,
           aspect,
           time: seconds,
@@ -1999,7 +2009,7 @@ async function main() {
       taaGlowSrc.color = resolvedView
       taaGlowSrc.size[0] = canvas.width; taaGlowSrc.size[1] = canvas.height
       taaGlowSrc.allocSize[0] = cap[0]; taaGlowSrc.allocSize[1] = cap[1]
-      blitSrc = taaGlowSrc
+      blitSrc = pillars ? pillars.applyFrameInterp(encoder, taaGlowSrc, to.size, to.allocSize, [canvas.width, canvas.height], taaReset) : taaGlowSrc
       taaRan = true
       if (taaActive) taaFrame++
       taaNeedsReset = false
@@ -2031,10 +2041,11 @@ async function main() {
           uvClamp: [Math.max(0.5 / to.allocSize[0], (to.size[0] - 0.5) / to.allocSize[0]), Math.max(0.5 / to.allocSize[1], (to.size[1] - 0.5) / to.allocSize[1])] as const,
         }
       : null
-    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), rainTime, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask)
+    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), rainTime, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask, pillars?.glowLookForFrame((now - started) / 1000) ?? null)
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
+    if (pose.y <= SPACE && !indoors) pillars?.afterSubmit(now, v, flags, (now - started) / 1000)
     const presentMs = texMs + (performance.now() - subBegan)
     laps.present = presentMs
     spent.present = (spent.present ?? 0) * 0.95 + presentMs * 0.05
@@ -2713,7 +2724,7 @@ async function main() {
       exhaust: (at, dir, pop, boost) => smoke.exhaust(at, dir, pop, boost),
       track: (wheel, at, strength, colour) => roadTracks.mark(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], strength, colour),
       lift: (wheel) => roadTracks.lift(wheel),
-      sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5) },
+      sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5); pillars?.onVehicleSkid([at[0] - 2, at[1], at[2] - 2], [at[0] + 2, at[1], at[2] + 2], [0, 1, 0], Math.min(1, 0.35 + strength * 0.5)) },
       // A hard crash (#37, #62): road dust, tight wreck cluster of painted body chips, dark bumper trim pieces, and glinting glass shards near the impact.
       crash: (at, strength, kind, glass) => {
         const c = hue(kind)
@@ -3120,6 +3131,7 @@ async function main() {
     radio: () => ears?.radio.state ?? null,
     hour: () => hour ?? 12,
     district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
+    cameraFeed: (id) => pillars?.cameraFeed(id) ?? null,
   }).then((cp) => { carplay = cp }, (e: unknown) => { console.warn('carplay init failed:', e) })
   watchers.add((gap) => {
     mapSys?.frame(gap / 1000)
@@ -3381,6 +3393,30 @@ async function main() {
     onSettled: (npc) => { limp.delete(npc) },
     combatAudio: { bluntHit: (o) => ears?.combat.bluntHit(o) ?? false, bladeStab: (o) => ears?.combat.bladeStab(o) ?? false, shockwaveBoom: (o) => ears?.combat.shockwaveBoom(o) ?? false },
   }
+  pillars = createPillarsLoop({
+    gpu, world, march, core: core as never, hud: over, staff, alive, moving, smoke, debris, water,
+    ragdolls, limbs, folkSeen, pose, tempo, query, phone, bayOn: BAY_ON, far, view,
+    canvasSize: () => [canvas.width, canvas.height],
+    getEars: () => ears,
+    getCarPlay: () => carplay,
+    getFlames: () => flames,
+    getPortalToggle: () => portalToggle,
+    jumpEye,
+    make,
+    applySnapshotEdits: (edits) => {
+      if (resetInProgress) return
+      put()
+      for (const e of edits) {
+        change(e)
+        mover.postMessage({ edit: e.words, after: heard } satisfies Ask)
+      }
+      grassNeedsRefresh = true
+    },
+    flagsNow: () => flags,
+    resetTemporal: resetTaa,
+    onReset: (fn) => { pillarsResetHook = fn },
+  })
+  void firstPicture.then(() => { void pillars?.restoreHashSnapshot() })
   /** The most people down at once. */
   const LIMP_MOST = 12
   const localRagdolls = !far && query.get('ragdolls') !== '0'
@@ -3427,6 +3463,7 @@ async function main() {
       lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink }
     }
     knock(at, radius * 3 + 20, 40 + radius * 4)
+    pillars?.onBlast(at, radius)
   }
 
   /** The cut made (cleave.ts `onCut`): told to the mover, and its marks on the world beside it. */
@@ -3525,6 +3562,7 @@ async function main() {
     }),
     createRewind(gpu, gpu.sceneFormat, { ground: (x, z) => core.ground_at(Math.round(x), Math.round(z)), onCue: (what) => ears?.rewind(what === 'back' ? 'rewinding' : what === 'go' ? 'live' : 'frozen') }).then((made) => {
       rewind = made
+      pillars?.attachRewind(made)
       made.onPose = (id, pos, rot) => { const p = moving.get(id); if (!p) return; p.pos = [pos[0], pos[1], pos[2]]; p.rot = [rot[0], rot[1], rot[2], rot[3]]; went.delete(p) }
       // Let go after it was wound back: each piece goes on from where it was put, as it was going then.
       made.onResumePose = (id, pos, rot, vel, spin) => { if (!far && moving.has(id)) mover.postMessage({ pose: { id, pos: [pos[0], pos[1], pos[2]], rot: [rot[0], rot[1], rot[2], rot[3]], vel: [vel[0], vel[1], vel[2]], spin: [spin[0], spin[1], spin[2]] } } satisfies Ask) }
@@ -3555,7 +3593,7 @@ async function main() {
       igniteCell: (cell) => { const now = performance.now(); if (far || resetInProgress || blockIfShielded() || now - litAt < 200) return; litAt = now; mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask) },
       ballisticsFire: (caliber, from, dir) => { fight({ op: 'ballistics', caliber, from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]] }); shootFolk(from, dir, rayHit(from, dir, 4000)?.dist ?? 4000, 60); return 0 },
       shockwaveBlast: (at, radius, pressure, shrapnel) => { fight({ op: 'shockwave', at: [at[0], at[1], at[2]], radius, pressure, shrapnel }); strike([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])], Math.min(16, Math.round(radius * 0.3)), true); return 1 },
-      beamsFire: (from, dir, power, dt) => { fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt }); shootFolk(from, dir, rayHit(from, dir, 512)?.dist ?? 512, 10, 200) },
+      beamsFire: (from, dir, power, dt) => { fight({ op: 'beams', from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]], power, dt }); const bh = rayHit(from, dir, 512); shootFolk(from, dir, bh?.dist ?? 512, 10, 200); if (bh) pillars?.onLaserHit(from, bh.pos, bh.normal) },
       jointsAddRope: (a, b, length, breaks) => {
         if (far || resetInProgress) return 0
         for (const end of [a, b]) { const p = end.bodyId ? moving.get(end.bodyId) : undefined; if (p) anchored.set(end, turnV([-p.rot[0], -p.rot[1], -p.rot[2], p.rot[3]], [end.pos[0] - p.pos[0], end.pos[1] - p.pos[1], end.pos[2] - p.pos[2]])) }
@@ -3855,6 +3893,10 @@ async function main() {
   // For the checks, and for looking round from the console.
   Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, steps, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; held = 1e9 }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high') }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high') }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'ears', { get: () => ears })
+  Object.assign((globalThis as unknown as { engine: object }).engine, {
+    pillars,
+    captureBuffers: () => (pillars ? pillars.captureBuffers() : Promise.resolve(null)),
+  })
   if (joined) Object.assign((globalThis as unknown as { engine: object }).engine, { lobby: joined.lobby, arrival })
   // In a lobby: whose server this is in the corner, who is here, what it says, the way out (lobbies.ts).
   if (joined) void import('./lobbies.ts').then((l) => l.inside({ master: MASTER!, hud: over, input: controls, door: joined }))
@@ -4469,6 +4511,7 @@ async function main() {
     keptGraphics()
     const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
     const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+      ...(pillars?.realmLookOptions ?? {}),
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
       // The servers (#526, lobbies.ts): where the realm's rule allows lobbies and a master is known, out of any lobby; fetched when first pressed.
@@ -4779,7 +4822,7 @@ async function main() {
       return true
     })
   }
-  resetting.add(() => { stuntHud.reset(); carSummon.clear(); if (interiorSys?.active) interiorSys.exit(); walkInSys?.reset(); telemetry?.edit({ op: 'reset' }) })
+  resetting.add(() => { stuntHud.reset(); carSummon.clear(); if (interiorSys?.active) interiorSys.exit(); walkInSys?.reset(); pillarsResetHook?.(); telemetry?.edit({ op: 'reset' }) })
   // Black-box gameplay flight recorder & passive anomaly watchers + F8 / /bug feedback UI (#64).
   telemetry = createRecorder({
     build: 'city-4',
@@ -4910,6 +4953,7 @@ async function main() {
   }).catch((e: unknown) => { console.warn(`no portal: ${e instanceof Error ? e.message : String(e)}`); return null }) : null
   // P opens a window to the selected realm (from a realm: to home) and closes it; on a phone, a button.
   if (gate) {
+    portalToggle = () => { void gate.toggle() }
     controls.always('KeyP', () => { void gate.toggle(); return true })
     const buttons = over.panel('realms')
     buttons.style.cssText = 'position:absolute;right:16px;top:64px;display:flex;flex-direction:column;gap:10px;pointer-events:auto'
