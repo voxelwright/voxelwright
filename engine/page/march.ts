@@ -3369,6 +3369,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         reducedMotion: extra?.reducedMotion ?? reducedMotion,
         cameraCut: extra?.cameraCut ?? lastCameraCut,
         time: extra?.time ?? lastTime,
+        cityLamps: !world.options.surveyedWalls,
         ...(extra?.inkScale !== undefined ? { inkScale: extra.inkScale } : {}),
         ...(extra?.exposureEv !== undefined ? { exposureEv: extra.exposureEv } : {}),
         ...(extra?.albedoPreserveBloom !== undefined ? { albedoPreserveBloom: extra.albedoPreserveBloom } : {}),
@@ -3500,6 +3501,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             reducedMotion,
             cameraCut: true,
             time: photoTime,
+            cityLamps: !world.options.surveyedWalls,
           },
         )
         if (options?.presentTo && extGlow) {
