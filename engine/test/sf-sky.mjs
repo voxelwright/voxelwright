@@ -204,6 +204,28 @@ try {
       const went = await until(page, () => globalThis.engine.explore.state === 'in', 60_000)
       const inside = await look(page)
       check(went && inside.engaged && !inside.first && !inside.panel && inside.key, `${phone ? 'the host\'s explore' : 'EXPLORE -> Start'} still goes in (${inside.state}): the panel folded behind the key there`)
+      if (size === 'desk' && went) {
+        // A narrow desktop window still has a fine pointer. The former two-column
+        // drawer stood 114 px beyond its left edge at this width.
+        await page.setViewportSize({ width: 420, height: 640 })
+        const gear = page.locator('#realm .fold'), panel = page.locator('#realm .sky')
+        await gear.focus()
+        await page.keyboard.press('Enter')
+        await panel.waitFor({ state: 'visible' })
+        const fits = await panel.evaluate(el => {
+          const r = el.getBoundingClientRect()
+          return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
+        })
+        check(fits, 'the open settings menu fits a 420 px fine-pointer viewport')
+        check(await panel.evaluate(el => el.contains(document.activeElement)), 'opening by keyboard moves focus inside Settings')
+        const firstControl = await page.evaluateHandle(() => document.activeElement)
+        await page.keyboard.press('Tab')
+        check(await firstControl.evaluate(first => document.querySelector('#realm .sky').contains(document.activeElement) && first !== document.activeElement), 'Tab moves to the next menu control during play')
+        await firstControl.dispose()
+        await page.keyboard.press('Escape')
+        check(await panel.isHidden() && await gear.evaluate(el => el === document.activeElement), 'Escape closes Settings and returns focus to its gear')
+        await page.setViewportSize(SIZES.desk.viewport)
+      }
       await page.evaluate(() => globalThis.engine.explore.back())
       const home = await until(page, () => globalThis.engine.explore.state === 'idle' && !globalThis.engine.first.engaged, 60_000)
       await page.waitForTimeout(800)
