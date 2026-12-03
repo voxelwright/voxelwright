@@ -518,6 +518,22 @@ struct DvOut {
       }
     }
 
+    // At this focal length the sun straddles the roof at row 40. Turn the camera
+    // halfway round: open sky changes, but the wall under the same disc stays solid.
+    const retroViews = []
+    for (const facing of [-1, 1]) {
+      const enc = device.createCommandEncoder()
+      blit(enc, srcA, outView, 0, 0, [1, 0], 0, [1, 1, 1], 0, 0, null, depthView, null, {
+        theme: 'retrowave', buffers,
+        view: { eye: [0, 0, 0], forward: [0, 0, facing], right: [-facing, 0, 0], up: [0, 1, 0], tanHalf: 0.28 },
+      })
+      device.queue.submit([enc.finish()])
+      retroViews.push(await readRgba8(outTex))
+    }
+    const redAt = (pixels, y) => pixels[(y * W + 315) * 4 + cR]
+    const sunChange = redAt(retroViews[0], 30) - redAt(retroViews[1], 30)
+    const wallChange = redAt(retroViews[0], 56) - redAt(retroViews[1], 56)
+
     // Also verify backward-compat plain glow call (no `look` argument) matches natural cleanly!
     {
       const enc = device.createCommandEncoder()
@@ -978,7 +994,7 @@ struct DvOut {
     genUbo.destroy(); readBufU8.destroy(); readBufF16.destroy()
 
     return {
-      warmedLook,
+      warmedLook, sunChange, wallChange,
       themeLumas,
       minPairDiff,
       minPairNames,
@@ -1006,6 +1022,9 @@ struct DvOut {
     report.warmedLook && report.minPairDiff > 0.015 && report.plainNonZero > 384 * 256 * 0.9,
     `Test 1 (7 look themes & plain compat): warmed=${report.warmedLook}, minPairDiff=${report.minPairDiff.toFixed(4)} (${report.minPairNames}), lumas=${JSON.stringify(Object.fromEntries(Object.entries(report.themeLumas).map(([k, v]) => [k, Number(v.toFixed(3))])))}`,
   )
+
+  check(report.sunChange > 120 && report.wallChange === 0,
+    `Retrowave sunset follows the camera bearing and is occluded by the building (sky delta=${report.sunChange}, wall delta=${report.wallChange})`)
 
   check(
     report.brickContrastSpider > report.brickContrastNatural * 0.85 &&

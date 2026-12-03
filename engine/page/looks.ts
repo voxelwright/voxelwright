@@ -187,7 +187,7 @@ export const LOOK_THEMES: readonly LookThemeSpec[] = [
     description: 'A striped sunset over violet streets, with cyan contours and a luminous pavement grid.',
     celSteps: 0,
     celSoftness: 0,
-    inkStrength: 0.52,
+    inkStrength: 0.9,
     inkColor: [0.12, 0.88, 1.0],
     inkBright: true,
     halftoneStrength: 0,
@@ -577,10 +577,16 @@ fn retrowaveSky(ray: vec3f, pixelAngle: f32) -> vec3f {
   let slot = abs(fract(h * 4.6 + 0.5) - 0.5);
   let cut = (1.0 - smoothstep(0.02, 0.15, h)) *
     (1.0 - smoothstep(0.05 - aa, 0.05 + aa + 0.14 * max(-h, 0.0), slot));
-  let horizon = exp(-8.5 * abs(ray.y));
-  let sky = mix(vec3f(0.042, 0.025, 0.15), vec3f(0.76, 0.13, 0.51), horizon);
+  let horizon = exp(-4.0 * abs(ray.y));
+  // Stereographic sky coordinates give the visible hemisphere a seamless star field.
+  let stars = ray.xz / max(1.0 + ray.y, 0.5) * 155.0;
+  let seed = lkHash2(floor(stars));
+  let offset = vec2f(fract(seed * 73.0), fract(seed * 139.0)) * 0.6 + 0.2;
+  let star = (1.0 - smoothstep(0.025, 0.22, length(fract(stars) - offset))) *
+    smoothstep(0.92, 0.995, seed) * smoothstep(0.03, 0.32, ray.y);
+  let sky = mix(vec3f(0.024, 0.028, 0.12), vec3f(0.92, 0.12, 0.58), horizon);
   let ember = mix(vec3f(1.0, 0.16, 0.29), vec3f(1.0, 0.86, 0.29), smoothstep(-0.9, 0.75, h));
-  return mix(sky + vec3f(0.30, 0.074, 0.036) * exp(-1.5 * r * r), ember, disc * (1.0 - cut));
+  return mix(sky + vec3f(0.6, 0.21, 0.06) * exp(-0.75 * r * r) + star * vec3f(0.59, 0.75, 1.0), ember, disc * (1.0 - cut));
 }
 
 // Computes 3D surface-locked 2D tangent coordinates from vis0 voxel coordinates (and optional ray-hit point)
@@ -830,10 +836,14 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   if (mode == 6u) {
     let value = clamp(luma(outCol), 0.0, 1.0);
     let warmth = smoothstep(-0.10, 0.18, outCol.r - outCol.b);
-    let mid = mix(vec3f(0.10, 0.19, 0.52), vec3f(0.50, 0.09, 0.46), warmth);
+    let mid = mix(vec3f(0.054, 0.10, 0.25), vec3f(0.31, 0.045, 0.25), warmth);
     let high = mix(vec3f(0.31, 0.87, 1.0), vec3f(1.0, 0.52, 0.34), warmth);
-    let shade = mix(vec3f(0.026, 0.018, 0.088), mid, smoothstep(0.02, 0.68, value));
-    outCol = mix(shade, high, smoothstep(0.53, 1.0, value));
+    let shade = mix(vec3f(0.013, 0.009, 0.042), mid, smoothstep(0.02, 0.68, value));
+    outCol = mix(shade, high, smoothstep(0.65, 1.0, value));
+    let material = v0.w & 15u;
+    // Carry hot signs and lamps through the night grade with a coloured shoulder.
+    let hot = smoothstep(0.95, 3.0, max(exposed.r, max(exposed.g, exposed.b)));
+    outCol = mix(outCol, mix(high, vec3f(1.0), 0.55), hot);
 
     // A 32-cell lattice closes exactly at the wrapped eye's 2048-cell boundary.
     // Fade each axis as its projected spacing approaches a pixel.
@@ -842,10 +852,10 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     let dist = abs(fract(grid + 0.5) - 0.5);
     let lines = (1.0 - smoothstep(vec2f(0.008), vec2f(0.018) + footprint, dist)) *
       (1.0 - smoothstep(vec2f(0.06), vec2f(0.28), footprint));
-    if (hasVis && surfC.marched && ((v0.w >> 20u) & 7u) == 3u) {
+    if (hasVis && surfC.marched && material == 6u && ((v0.w >> 20u) & 7u) == 3u) {
       outCol += vec3f(0.04, 0.64, 0.76) * lines.x + vec3f(0.54, 0.075, 0.40) * lines.y;
     }
-    if (hasView && hasDepth && textureLoad(depthTex, auxPx, 0) >= 1.0 && !surfC.marched) {
+    if (hasView && hasDepth && textureLoad(depthTex, auxPx, 0) >= 1.0 && !surfC.marched && v1.y <= 0.0) {
       outCol = retrowaveSky(lookRay(sampleUv), 2.0 * lk.camF.w / srcSize.y);
     }
   }
@@ -894,8 +904,26 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     }
   }
 
+  // Sample across the nearest horizontal and vertical texel boundaries. The tube
+  // core is sized in output pixels, even when dynamic resolution coarsens visibility.
+  if (mode == 6u && hasVis && surfC.tag != 0u && inkStrength > 0.0) {
+    let material = v0.w & 15u;
+    if (material >= 6u && material != 13u) {
+      let sub = fract(sampleUv * auxSize) - 0.5;
+      let x = loadSurfSample(auxPx + vec2i(select(-1, 1, sub.x > 0.0), 0), auxMaxI, true, hasDepth);
+      let y = loadSurfSample(auxPx + vec2i(0, select(-1, 1, sub.y > 0.0)), auxMaxI, true, hasDepth);
+      let gap = (0.5 - abs(sub)) * srcSize / auxSize;
+      let rim = min(select(5.0, gap.x, x.tag != surfC.tag && x.z >= surfC.z * 0.992),
+                    select(5.0, gap.y, y.tag != surfC.tag && y.z >= surfC.z * 0.992));
+      let near = 1.0 - smoothstep(180.0, 1250.0, surfC.z);
+      let core = 1.0 - smoothstep(0.1, 0.85, rim);
+      let glow = exp(-1.8 * rim * rim);
+      outCol += (lk.inkCol.rgb * glow * 0.42 + vec3f(0.52, 0.86, 0.94) * core) * near * inkStrength;
+    }
+  }
+
   // 1-px architectural ink outlines strictly on visSurfTag plane/face discontinuities.
-  if (inkStrength > 0.001 && hasVis) {
+  if (mode != 6u && inkStrength > 0.001 && hasVis) {
     let edge = planeInkEdge(auxPx, auxMaxI, surfC, hasVis, hasDepth);
     if (edge > 0.001) {
       let k = clamp(edge * inkStrength, 0.0, 1.0);
