@@ -184,7 +184,7 @@ export const LOOK_THEMES: readonly LookThemeSpec[] = [
     mode: 6,
     label: 'Retrowave',
     shortLabel: 'Retrowave',
-    description: 'A striped sunset over violet streets, with cyan contours and a luminous pavement grid.',
+    description: 'A striped sunset and ringed planet over violet hills, two-tone neon architecture and dark, gridded streets.',
     celSteps: 0,
     celSoftness: 0,
     inkStrength: 0.9,
@@ -566,6 +566,37 @@ fn lookRay(uv: vec2f) -> vec3f {
   );
 }
 
+// The ring plane intersects the sphere. Its nearer arc crosses the lit face and
+// its farther arc disappears behind the planet. Coordinates are angular, so
+// both remain at the same bearing through camera turns and photo captures.
+fn retroPlanet(sky: vec3f, ray: vec3f, pixelAngle: f32) -> vec3f {
+  let bearing = normalize(vec3f(-0.32, 0.51, 1.0));
+  let east = normalize(cross(vec3f(0.0, 1.0, 0.0), bearing));
+  let north = cross(bearing, east);
+  var col = sky;
+  if (dot(ray, bearing) > 0.70) {
+    let p = vec2f(dot(ray, east), dot(ray, north)) / 0.27;
+    let radius = length(p);
+    let aa = max(pixelAngle / 0.27, 0.002);
+    let normal = vec3f(p, sqrt(max(0.0, 1.0 - dot(p, p))));
+    let light = smoothstep(-0.18, 0.82, dot(normal, normalize(vec3f(-0.86, 0.4, 0.12))));
+    let latitude = p.y + 0.22 * p.x + 0.08 * normal.z;
+    let bands = 0.5 + 0.5 * sin(18.0 * latitude + 2.4 * sin(4.0 * p.x + latitude));
+    let surface = mix(vec3f(0.045, 0.028, 0.095), mix(vec3f(0.25, 0.13, 0.39), vec3f(0.54, 0.36, 0.68), bands), light);
+    let limb = exp(-18.0 * abs(radius - 1.0)) * light;
+    col = mix(col, surface, 1.0 - smoothstep(1.0 - aa, 1.0 + aa, radius));
+    col += vec3f(0.44, 0.28, 0.55) * limb;
+    let ringPlane = vec2f(0.96 * p.x + 0.28 * p.y, -0.28 * p.x + 0.96 * p.y);
+    let ringR = length(vec2f(ringPlane.x, ringPlane.y / 0.22));
+    let ringAA = aa / 0.22;
+    let ring = smoothstep(1.24 - ringAA, 1.29 + ringAA, ringR) * (1.0 - smoothstep(1.72 - ringAA, 1.75 + ringAA, ringR));
+    let visible = select(smoothstep(1.0 - aa, 1.0 + aa, radius), 1.0, ringPlane.y < 0.0);
+    let division = smoothstep(0.015, 0.04 + ringAA, abs(ringR - 1.53));
+    col = mix(col, vec3f(0.52, 0.38, 0.68), ring * visible * (0.12 + 0.50 * division));
+  }
+  return col;
+}
+
 // Angular coordinates keep the sunset at a fixed bearing as the player looks around.
 fn retrowaveSky(ray: vec3f, pixelAngle: f32) -> vec3f {
   let sun = normalize(vec3f(0.27, 0.18, -1.0));
@@ -577,16 +608,28 @@ fn retrowaveSky(ray: vec3f, pixelAngle: f32) -> vec3f {
   let slot = abs(fract(h * 4.6 + 0.5) - 0.5);
   let cut = (1.0 - smoothstep(0.02, 0.15, h)) *
     (1.0 - smoothstep(0.05 - aa, 0.05 + aa + 0.14 * max(-h, 0.0), slot));
-  let horizon = exp(-4.0 * abs(ray.y));
-  // Stereographic sky coordinates give the visible hemisphere a seamless star field.
-  let stars = ray.xz / max(1.0 + ray.y, 0.5) * 155.0;
+  let horizon = exp(-7.0 * abs(ray.y));
+  let dusk = smoothstep(-0.25, 0.98, dot(ray, sun));
+  let horizonColor = mix(vec3f(0.22, 0.115, 0.37), vec3f(0.94, 0.28, 0.43), dusk);
+  let skyUv = ray.xz / max(1.0 + ray.y, 0.5);
+  let stars = skyUv * 78.0;
   let seed = lkHash2(floor(stars));
   let offset = vec2f(fract(seed * 73.0), fract(seed * 139.0)) * 0.6 + 0.2;
-  let star = (1.0 - smoothstep(0.025, 0.22, length(fract(stars) - offset))) *
-    smoothstep(0.92, 0.995, seed) * smoothstep(0.03, 0.32, ray.y);
-  let sky = mix(vec3f(0.024, 0.028, 0.12), vec3f(0.92, 0.12, 0.58), horizon);
-  let ember = mix(vec3f(1.0, 0.16, 0.29), vec3f(1.0, 0.86, 0.29), smoothstep(-0.9, 0.75, h));
-  return mix(sky + vec3f(0.6, 0.21, 0.06) * exp(-0.75 * r * r) + star * vec3f(0.59, 0.75, 1.0), ember, disc * (1.0 - cut));
+  let dist = length(fract(stars) - offset);
+  let width = clamp(pixelAngle * 45.0, 0.07, 0.17);
+  let star = exp(-2.0 * dist * dist / (width * width)) * min(1.0, 0.012 / (width * width)) *
+    smoothstep(0.84, 0.99, seed) * smoothstep(0.035, 0.28, ray.y);
+  var sky = mix(vec3f(0.028, 0.023, 0.098), horizonColor, horizon);
+  sky += vec3f(0.63, 0.25, 0.10) * exp(-0.58 * r * r) + star * vec3f(0.64, 0.76, 1.0);
+  sky = retroPlanet(sky, ray, pixelAngle);
+  let ember = mix(vec3f(1.0, 0.19, 0.34), vec3f(1.0, 0.90, 0.52), smoothstep(-0.9, 0.75, h));
+  sky = mix(sky, ember, disc * (1.0 - cut));
+
+  // Two distant ridge lines share a continuous profile across the yaw seam.
+  let farY = 0.03 + 0.055 * lkNoise2(ray.xz * 7.0) + 0.019 * lkNoise2(ray.xz * 28.0);
+  let nearY = 0.004 + 0.042 * lkNoise2(ray.xz * 12.0 + 19.0);
+  sky = mix(mix(vec3f(0.15, 0.085, 0.23), vec3f(0.39, 0.15, 0.29), dusk), sky, smoothstep(farY - pixelAngle, farY + pixelAngle, ray.y));
+  return mix(vec3f(0.072, 0.049, 0.14), sky, smoothstep(nearY - pixelAngle, nearY + pixelAngle, ray.y));
 }
 
 // Computes 3D surface-locked 2D tangent coordinates from vis0 voxel coordinates (and optional ray-hit point)
@@ -839,24 +882,31 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   if (mode == 6u) {
     let value = clamp(luma(outCol), 0.0, 1.0);
     let warmth = smoothstep(-0.10, 0.18, outCol.r - outCol.b);
-    let mid = mix(vec3f(0.054, 0.10, 0.25), vec3f(0.31, 0.045, 0.25), warmth);
-    let high = mix(vec3f(0.31, 0.87, 1.0), vec3f(1.0, 0.52, 0.34), warmth);
-    let shade = mix(vec3f(0.028, 0.020, 0.062), mid, smoothstep(0.02, 0.68, value));
-    outCol = mix(shade, high, smoothstep(0.65, 1.0, value));
+    let mid = mix(vec3f(0.12, 0.18, 0.38), vec3f(0.40, 0.18, 0.34), warmth);
+    let high = mix(vec3f(0.47, 0.81, 0.94), vec3f(1.0, 0.66, 0.48), warmth);
+    let shade = mix(vec3f(0.028, 0.023, 0.075), mid, smoothstep(0.015, 0.60, value));
+    outCol = mix(shade, high, smoothstep(0.52, 1.0, value));
     let material = v0.w & 15u;
-    // Carry hot signs and lamps through the night grade with a coloured shoulder.
-    let hot = smoothstep(0.95, 3.0, max(exposed.r, max(exposed.g, exposed.b)));
-    outCol = mix(outCol, mix(high, vec3f(1.0), 0.55), hot);
-
-    // A 32-cell lattice closes exactly at the wrapped eye's 2048-cell boundary.
-    // Fade each axis as its projected spacing approaches a pixel.
-    let grid = surfCoord / 32.0;
+    let peak = max(rawC.r, max(rawC.g, rawC.b)) * exposure;
+    let hot = smoothstep(0.85, 3.2, peak);
+    // Keep brake lights red and headlights pale; diffuse facades keep their colour.
+    let sourceHue = rawC / max(max(rawC.r, rawC.g), max(rawC.b, 0.001));
+    outCol = mix(outCol, mix(sourceHue, vec3f(1.0), 0.13), hot * 0.90);
+    if (surfC.tag != 0u && material == 13u) {
+      outCol = mix(vec3f(0.048, 0.03, 0.11), vec3f(0.71, 0.18, 0.57), smoothstep(0.08, 0.91, value));
+    }
+    // A narrow filament and softer shoulder on a 64-cell street lattice.
+    // Both axes fade independently before the lines crowd into a solid band.
+    let grid = surfCoord / 64.0;
     let footprint = max(fwidth(grid), vec2f(0.001));
     let dist = abs(fract(grid + 0.5) - 0.5);
-    let lines = (1.0 - smoothstep(vec2f(0.008), vec2f(0.018) + footprint, dist)) *
-      (1.0 - smoothstep(vec2f(0.06), vec2f(0.28), footprint));
+    let fade = 1.0 - smoothstep(vec2f(0.045), vec2f(0.18), footprint);
+    let core = (1.0 - smoothstep(vec2f(0.002), vec2f(0.007) + footprint * 0.55, dist)) * fade;
+    let spill = (1.0 - smoothstep(vec2f(0.005), vec2f(0.045) + footprint, dist)) * fade;
     if (hasVis && surfC.marched && material == 6u) {
-      outCol += vec3f(0.04, 0.64, 0.76) * lines.x + vec3f(0.54, 0.075, 0.40) * lines.y;
+      outCol *= vec3f(0.53, 0.48, 0.66);
+      outCol += vec3f(0.09, 0.50, 0.59) * (core.x + spill.x * 0.27) +
+                vec3f(0.46, 0.07, 0.38) * (core.y + spill.y * 0.23);
     }
     if (hasView && hasDepth && textureLoad(depthTex, auxPx, 0) >= 1.0 && !surfC.marched && v1.y <= 0.0) {
       outCol = retrowaveSky(lookRay(sampleUv), 2.0 * lk.camF.w / srcSize.y);
@@ -921,7 +971,10 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
       let near = 1.0 - smoothstep(135.0, 850.0, surfC.z);
       let core = 1.0 - smoothstep(0.1, 0.85, rim);
       let glow = exp(-1.8 * rim * rim);
-      outCol += (lk.inkCol.rgb * glow * 0.42 + vec3f(0.52, 0.86, 0.94) * core) * near * inkStrength;
+      let face = (v0.w >> 20u) & 7u;
+      let tube = mix(lk.inkCol.rgb, vec3f(0.95, 0.25, 0.59), select(0.0, 0.82, face == 1u || face == 2u));
+      let stroke = (glow * 0.25 + core * 0.50) * near * inkStrength;
+      outCol = mix(outCol, tube, stroke);
     }
   }
 
