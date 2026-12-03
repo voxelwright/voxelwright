@@ -11,6 +11,7 @@ import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
+import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { CLUSTER_GOBO_WGSL, clusterGoboBindings } from './lights-cluster.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './dynamic-shadows.ts'
 import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
@@ -107,6 +108,9 @@ ${world.options.surveyedWalls ? MARKS : ''}
 ${world.options.surveyedWalls ? BROADWAY_WGSL : ''}
 ${LOCAL_LIGHTS_STRUCT}
 @group(0) @binding(7) var<uniform> localLights: LocalLights;
+${TUBE_LIGHTS_STRUCT}
+@group(0) @binding(8) var<uniform> tubeLights: TubeLights;
+${TUBE_LIGHTS_EVAL_WGSL}
 @group(1) @binding(0) var vis0Tex: texture_2d<u32>;
 @group(1) @binding(1) var vis1Tex: texture_2d<f32>;
 @group(1) @binding(2) var<uniform> shadeExtra: ShadeExtra;
@@ -205,7 +209,11 @@ fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
       supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
-      if (rd.y < 0.0 && ro.y + rd.y * t > roof) { t = min((roof - ro.y) * inv.y, leaveAt) + eps; }
+      if (rd.y < 0.0 && ro.y + rd.y * t > roof) {
+        let roofT = (roof - ro.y) * inv.y;
+        if (roofT < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+        t = min(roofT, leaveAt) + eps;
+      }
     }
     if (t >= leaveAt) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
     let q = q0 + rd * (t * lv.scale);
@@ -810,6 +818,10 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
       let cloudCol = min(body * mix(1.25, 1.85, g.day), vec3f(60000.0));
       ${useF16 ? 'col = mix(col, vec3<f16>(cloudCol), f16(cover * 0.92 * cloudWeight));' : 'col = mix(col, cloudCol, cover * 0.92 * cloudWeight);'}
     }
+  }
+  let studioDark = tubeLights.header.y;
+  if (studioDark > 0.001) {
+    return mix(vec3f(col), vec3f(0.0007, 0.0009, 0.0013), studioDark);
   }
   return vec3f(col);
 }
@@ -1481,6 +1493,36 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
     }
   }
+  let studioDark = tubeLights.header.y;
+  let studioGloss = tubeLights.header.z;
+  if (studioDark > 0.001 || studioGloss > 0.001 || tubeLights.header.x > 0.5) {
+    if (studioDark > 0.001) {
+      ${useF16 ? 'col *= f16(1.0 - studioDark * 0.92);' : 'col *= (1.0 - studioDark * 0.92);'}
+    }
+    var tubeN = n;
+    var tubeAlbedo = albedo;
+    var tubeRough = surfRough;
+    var tubeMet = surfMet;
+    var tubeCoat = 0.0;
+    if (studioGloss > 0.001 && n.y > 0.5) {
+      let wxz = p.xz + shadeExtra.anchorInfo.xz;
+      let m0 = noise2(wxz * 0.065);
+      let m1 = noise2(wxz * 0.21 + vec2f(17.3, 9.1));
+      let m2 = noise2(wxz * 0.62 + vec2f(41.7, 23.4));
+      let mottle = clamp(m0 * 0.52 + m1 * 0.32 + m2 * 0.16, 0.0, 1.0);
+      let epTone = mix(vec3f(0.035, 0.038, 0.044), vec3f(0.095, 0.10, 0.115), mottle);
+      let epAlbedo = mix(albedo, albedo * epTone, studioDark * 0.96);
+      tubeAlbedo = select(epAlbedo, mix(albedo, albedo * 0.20, studioDark * 0.88), stuff == 12u);
+      tubeRough = mix(surfRough, mix(0.065, 0.25, mottle), studioGloss);
+      tubeCoat = studioGloss * mix(0.82, 0.26, mottle);
+      tubeMet = max(surfMet, select(0.0, 0.35, stuff == 12u));
+      tubeN = normalize(vec3f((m1 - 0.5) * 0.011 * studioGloss, 1.0, (m2 - 0.5) * 0.011 * studioGloss));
+    }
+    if (tubeLights.header.x > 0.5) {
+      let tubeAdd = evalTubeLights(p, tubeN, rd, tubeAlbedo, tubeRough, tubeMet, tubeCoat, 0.0);
+      ${useF16 ? 'col += vec3<f16>(min(max(tubeAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += tubeAdd;'}
+    }
+  }
   return PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo, surfMet);
 }
 
@@ -1953,22 +1995,36 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     }
   }
 
+  let studioDarkFs = tubeLights.header.y;
   if (first >= 0.0) {
-    let hazed = mix(col, airColour, haze(rd, first));
-    let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
-    if (apBlend > 0.001) {
-      let ap = sampleAerialPerspective(jitUV, first * 0.0001);
-      var apScatter = ap.rgb * shadeExtra.skySunDir.w * shadeExtra.skyOvercast.w;
-      // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes so distant
-      // towers keep warm golden rim light and lit-window contrast without washing out.
-      apScatter = apScatter / (vec3f(1.0) + apScatter * (0.40 + 1.15 * g.low));
-      let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
-      col = mix(hazed, phys, apBlend);
+    if (studioDarkFs > 0.001) {
+      let pFirst = g.eye + rd * first;
+      let dStage = length((pFirst - tubeLights.stage.xyz).xz);
+      let rOut = max(tubeLights.stage.w, 80.0);
+      let voidFade = smoothstep(rOut * 0.36, rOut, dStage) * studioDarkFs;
+      let voidCol = vec3f(0.0007, 0.0009, 0.0013);
+      let atmoScale = 1.0 - studioDarkFs;
+      if (atmoScale > 0.001) {
+        col = mix(col, airColour, haze(rd, first) * atmoScale);
+      }
+      col = mix(col, voidCol, voidFade);
     } else {
-      col = hazed;
+      let hazed = mix(col, airColour, haze(rd, first));
+      let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
+      if (apBlend > 0.001) {
+        let ap = sampleAerialPerspective(jitUV, first * 0.0001);
+        var apScatter = ap.rgb * shadeExtra.skySunDir.w * shadeExtra.skyOvercast.w;
+        // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes so distant
+        // towers keep warm golden rim light and lit-window contrast without washing out.
+        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.40 + 1.15 * g.low));
+        let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
+        col = mix(hazed, phys, apBlend);
+      } else {
+        col = hazed;
+      }
     }
   }
-  if (FOGGY) { col = inFog(col, rd, select(1e7, first, first >= 0.0)); }
+  if (FOGGY && studioDarkFs < 0.99) { col = mix(col, inFog(col, rd, select(1e7, first, first >= 0.0)), 1.0 - studioDarkFs); }
   let depth = depthOf(visT, rd);
   let velT = select(visT, reflVirtT, useReflVel);
   let vel = motionVector(rd, velT, jitUV);

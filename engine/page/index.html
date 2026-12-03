@@ -11,7 +11,7 @@
   /* --app-h: an installed iOS app is laid out a status bar short of the screen; pwa.ts measures the screen (fitStandaloneHeight). */
   /* The line that says how the page is doing is the workshop's, not a phone's: on a small screen held in the hand it took the top of the picture (#367). `?status=1` shows it there. */
   @media (pointer: coarse) and (max-height: 520px), (pointer: coarse) and (max-width: 520px) { body:not(.status) #hud { display: none; } }
-  html.workbench #hud, html.workbench #aim, html.workbench #tools, html.workbench #boom, html.workbench #over { display: none !important; }
+  html.workbench #hud, html.workbench #aim, html.workbench #tools, html.workbench #boom, html.workbench #minimap, html.workbench #world-map, html.workbench #over > :not([data-panel="studio"]) { display: none !important; }
   #hud { position: fixed; left: max(10px, env(safe-area-inset-left)); top: max(10px, env(safe-area-inset-top)); padding: 5px 9px; border-radius: 8px; background: rgba(12, 16, 22, 0.6); font-variant-numeric: tabular-nums; max-width: calc(100vw - 20px); pointer-events: none; }
   #aim { position: fixed; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: rgba(255, 255, 255, 0.82); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4); pointer-events: none; transition: opacity 0.2s ease-out; }
   #tools { position: fixed; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 4px; padding: 5px; border-radius: 12px; background: rgba(12, 16, 22, 0.62); max-width: calc(100vw - 120px); overflow-x: auto; }

@@ -69,6 +69,7 @@ interface Core {
   bodies_ignite(x: number, y: number, z: number, radius: number): number
   world_edit(after: number): void
   world_forget(): void
+  world_podium?(on: number): void
   world_set_focus?(x: number, z: number): void
   world_memory_budget?(keeps: number): void
   /** Has the solver make again what it kept over a box of columns, and wake what sleeps there (#398). Missing from an older core. */
@@ -164,7 +165,9 @@ let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta
 /** Explicit device tier, sector cache, body, and fire budget forwarded from main.ts so Rust never guesses tier from keeps (#255). */
 type CoreBudget = { tier: number; keeps: number; maxBodies: number; maxFires: number }
 let coreBudget: CoreBudget | null = null
+let podiumOn = false
 const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
+  if (podiumOn) core.world_podium?.(1)
   if (coreBudget !== null) {
     if (core.world_budget) core.world_budget(coreBudget.tier, coreBudget.keeps, coreBudget.maxBodies, coreBudget.maxFires)
     else core.world_memory_budget?.(coreBudget.keeps)
@@ -250,6 +253,13 @@ let dead = false
 
 async function handle(data: Ask): Promise<void> {
   if (dead) return
+  const podium = (data as unknown as { podium?: boolean }).podium
+  if (typeof podium === 'boolean') {
+    podiumOn = podium
+    const core = await ready
+    core.world_podium?.(podiumOn ? 1 : 0)
+    return
+  }
   const budget = (data as unknown as { budget?: number | CoreBudget }).budget
   if (typeof budget === 'number' && Number.isFinite(budget)) {
     coreBudget = { tier: 0, keeps: budget, maxBodies: 0, maxFires: 0 }

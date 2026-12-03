@@ -311,9 +311,12 @@ try {
       wbClass: document.documentElement.classList.contains('workbench'),
       hudHidden: getComputedStyle(document.querySelector('#hud')).display === 'none',
       adapters: globalThis.engine.workbench.adapters(),
+      environment: globalThis.engine.workbench.getEnvironment(),
+      podiumGround: globalThis.engine.ground(0, 0),
     }))
     check(hygiene.wbClass && hygiene.hudHidden, 'stage=workbench activates html.workbench and hides game HUD')
     check(hygiene.adapters.includes('piece') && hygiene.adapters.includes('vehicle'), `workbench registers ['piece', 'vehicle'] adapters (${hygiene.adapters.join(',')})`)
+    check(hygiene.environment === 'podium' && Math.abs(hygiene.podiumGround - 25.5) < 0.01, `stage=workbench defaults to pure Studio Podium (env=${hygiene.environment}, ground=${hygiene.podiumGround}m)`)
 
     // Load generic 'piece' asset directly
     const genericSpec = {
@@ -399,6 +402,53 @@ try {
     })
     const repStatus = await bridge.hub.invoke({ sessionId: 'wb_e2e', access: 'observe', op: 'extensionTool', params: { name: 'game_ext_workbench_status', args: {} } })
     check(repStatus?.asset?.dentCount === 0 && repStatus?.asset?.alive === true, 'pristine repair clears damage cleanly')
+
+    // Studio Podium NFS Heat LED tube lighting presets, rig rotation, per-tube toggle, and environment switch
+    const lightHashes = new Map()
+    for (const preset of ['sunlight', 'nfs-white', 'nfs-neon', 'zebra-tunnel']) {
+      const lst = await bridge.hub.invoke({
+        sessionId: 'wb_e2e',
+        agentId: 'wb-test',
+        access: 'act',
+        op: 'extensionTool',
+        params: { name: 'game_ext_workbench_lighting', args: { preset } },
+      })
+      check(lst?.lighting?.preset === preset, `lighting preset "${preset}" applied (tubes=${lst?.lighting?.enabledTubes}, dark=${lst?.lighting?.darkBackdrop})`)
+      const lf = await bridge.hub.invoke({ sessionId: 'wb_e2e', op: 'frame', params: { mode: 'beauty' }, access: 'observe' })
+      const b64 = String(lf.imageBase64 ?? '').replace(/^data:image\/png;base64,/, '')
+      lightHashes.set(preset, createHash('sha256').update(b64).digest('hex'))
+    }
+    check(
+      lightHashes.get('nfs-white') !== lightHashes.get('sunlight')
+      && lightHashes.get('nfs-neon') !== lightHashes.get('nfs-white')
+      && lightHashes.get('zebra-tunnel') !== lightHashes.get('nfs-white'),
+      'studio lighting presets (sunlight / nfs-white / nfs-neon / zebra-tunnel) visibly change rendered output',
+    )
+    const rotSt = await bridge.hub.invoke({
+      sessionId: 'wb_e2e',
+      agentId: 'wb-test',
+      access: 'act',
+      op: 'extensionTool',
+      params: { name: 'game_ext_workbench_lighting', args: { preset: 'nfs-white', rigYawDeg: 45, toggleLight: { id: 'ov-left', enabled: false } } },
+    })
+    check(rotSt?.lighting?.rigYawDeg === 45 && rotSt?.lighting?.enabledTubes === rotSt?.lighting?.tubeCount - 1, `rig rotation (45°) and per-tube toggle applied cleanly (${rotSt?.lighting?.enabledTubes}/${rotSt?.lighting?.tubeCount})`)
+
+    const citySt = await bridge.hub.invoke({
+      sessionId: 'wb_e2e',
+      agentId: 'wb-test',
+      access: 'act',
+      op: 'extensionTool',
+      params: { name: 'game_ext_workbench_env', args: { environment: 'city' } },
+    })
+    check(citySt?.environment === 'city', `env switch podium -> city ok (env=${citySt?.environment})`)
+    const podSt = await bridge.hub.invoke({
+      sessionId: 'wb_e2e',
+      agentId: 'wb-test',
+      access: 'act',
+      op: 'extensionTool',
+      params: { name: 'game_ext_workbench_env', args: { environment: 'podium' } },
+    })
+    check(podSt?.environment === 'podium', `env switch city -> podium ok (env=${podSt?.environment})`)
 
     const gpuFaults = await page.evaluate(() => globalThis.engine.gpu?.faults?.length ?? 0)
     check(pageErrors.length === 0 && gpuFaults === 0, `zero page errors (${pageErrors.length}) and zero GPU faults (${gpuFaults})`)

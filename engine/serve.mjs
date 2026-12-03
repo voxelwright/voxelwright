@@ -139,6 +139,11 @@ const isInsideDir = (rootDir, targetPath, allowEqual = false) => {
   return !r.startsWith('..') && !r.startsWith('/') && !r.startsWith('\\') && !r.includes(':')
 }
 
+const WORKBENCH_VEHICLE_PRESETS = {
+  suv: { long: 47, fitTall: 0.357, fitWide: 0.4013, cabin: 'suv', bilateralIters: 4, panoramicRoof: true, tail: 'band' },
+  saloon: { long: 47, fitTall: 0.305, fitWide: 0.391, cabin: 'saloon', bilateralIters: 4, panoramicRoof: true, tail: 'band' },
+}
+
 async function runWorkbenchBake(body) {
   const glb = typeof body.glb === 'string' ? resolve(body.glb) : ''
   const id = typeof body.id === 'string' && /^[a-z0-9_-]{1,80}$/i.test(body.id) ? body.id : ''
@@ -160,7 +165,10 @@ async function runWorkbenchBake(body) {
   mkdirSync(outDir, { recursive: true })
   const { bakeGlbToCar, writeBakedCar, writeProvenance } = await import('./sf/bake-mesh.mjs')
   const useProvenance = body.provenance !== false
+  const styleKey = String(body.cabin ?? body.style ?? id).toLowerCase()
+  const styleDefaults = WORKBENCH_VEHICLE_PRESETS[styleKey] ?? {}
   const baked = bakeGlbToCar({
+    ...styleDefaults,
     glbPath: glb,
     id,
     name: typeof body.name === 'string' ? body.name : id,

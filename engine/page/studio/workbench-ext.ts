@@ -1,8 +1,17 @@
 // Native in-game Studio Extension for the generalized Asset Workbench (#630):
-// Exposes rail panel UI, T3 bug context collector, and `game_ext_workbench_*` MCP tools.
+// Exposes the Studio Podium & NFS Heat–style configurable lighting deck, camera/debug/scenario controls,
+// T3 bug context collector, and `game_ext_workbench_*` MCP tools.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import type { PieceDebugView } from '../pieces.ts'
-import { WORKBENCH_DEBUG_VIEWS, type AssetWorkbench } from '../workbench.ts'
+import {
+  STUDIO_LIGHT_PRESETS,
+  WORKBENCH_DEBUG_VIEWS,
+  hexToLinearRgb,
+  linearRgbToHex,
+  type AssetWorkbench,
+  type StudioLightPresetId,
+  type StudioLightingPatch,
+} from '../workbench.ts'
 import type { StudioCtx, StudioExtension } from './types.ts'
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
@@ -21,7 +30,7 @@ const getWb = (ctx: StudioCtx): AssetWorkbench => {
 export function makeAssetWorkbenchExtension(): StudioExtension {
   return {
     id: 'workbench',
-    title: 'Asset Workbench (Generalized Inspector)',
+    title: 'Asset Workbench (Studio Podium & Lighting Rig)',
     panels: [
       {
         id: 'workbench',
@@ -30,11 +39,82 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
         slot: 'rail',
         mount(container, ctx) {
           const root = el('div', 'st-ext-box')
-          const statusOut = el('pre', 'st-mono', 'Workbench initializing...')
+
+          // 1. Stage & Asset selector card
+          const stageCard = el('div', 'st-card')
+          stageCard.append(el('div', 'st-card-title', 'Stage & Asset'))
+          const envRow = el('div', 'st-row')
+          const assetRow = el('div', 'st-row')
+          const variantRow = el('div', 'st-row')
+          stageCard.append(envRow, assetRow, variantRow)
+
+          // 2. Studio Lighting Presets (NFS Heat LED rigs + Outdoor Sunlight)
+          const presetCard = el('div', 'st-card st-accent-card')
+          presetCard.append(el('div', 'st-card-title', 'Lighting Presets (NFS Tubes & Sun)'))
+          const presetPills = el('div', 'st-pills')
+          presetCard.append(presetPills)
+
+          // 3. Live Lighting & Reflection Controls (sliders)
+          const tuneCard = el('div', 'st-card')
+          tuneCard.append(el('div', 'st-card-title', 'Reflection & Environment Tuning'))
+          const slidersBox = el('div', 'st-list')
+          tuneCard.append(slidersBox)
+
+          // 4. Configurable Light Sources (per-tube / per-point toggles, color, intensity, add/remove)
+          const sourcesCard = el('div', 'st-card')
+          const sourcesHead = el('div', 'st-row st-space')
+          sourcesHead.append(el('div', 'st-card-title', 'Light Sources'))
+          const sourcesActions = el('div', 'st-row')
+          sourcesHead.append(sourcesActions)
+          const sourcesList = el('div', 'st-list')
+          sourcesCard.append(sourcesHead, sourcesList)
+
+          // 5. Inspection Views, Cameras & Vehicle Scenarios
+          const inspectCard = el('div', 'st-card')
+          inspectCard.append(el('div', 'st-card-title', 'Inspection Views & Camera'))
           const debugRow = el('div', 'st-row')
-          const lightRow = el('div', 'st-row')
-          const presetRow = el('div', 'st-row')
-          const actRow = el('div', 'st-row')
+          const camRow = el('div', 'st-row')
+          const scenarioRow = el('div', 'st-row')
+          const pickRow = el('div', 'st-row')
+          const statusOut = el('pre', 'st-mono', 'Workbench initializing...')
+          statusOut.style.maxHeight = '160px'
+          statusOut.style.overflow = 'auto'
+          inspectCard.append(el('div', 'st-label', 'Shader View'), debugRow, el('div', 'st-label', 'Camera'), camRow, el('div', 'st-label', 'Scenarios & Lamps'), scenarioRow, pickRow, statusOut)
+
+          let pendingRender = false
+          const scheduleRender = () => {
+            if (pendingRender) return
+            pendingRender = true
+            requestAnimationFrame(() => { pendingRender = false; render() })
+          }
+
+          const addSlider = (
+            label: string,
+            min: number,
+            max: number,
+            step: number,
+            value: number,
+            fmt: (v: number) => string,
+            onChange: (v: number) => void,
+          ) => {
+            const row = el('div', 'st-wb-slider')
+            const top = el('div', 'st-row st-space')
+            const valSpan = el('span', 'st-tag', fmt(value))
+            top.append(el('span', 'st-muted', label), valSpan)
+            const input = el('input', 'st-wb-range')
+            input.type = 'range'
+            input.min = String(min)
+            input.max = String(max)
+            input.step = String(step)
+            input.value = String(value)
+            input.oninput = () => {
+              const v = Number(input.value)
+              valSpan.textContent = fmt(v)
+              onChange(v)
+            }
+            row.append(top, input)
+            slidersBox.append(row)
+          }
 
           const render = () => {
             const wb = ctx.engine.workbench
@@ -43,47 +123,215 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
               return
             }
             const st = wb.status()
-            statusOut.textContent = JSON.stringify(st, null, 2)
-            presetRow.replaceChildren()
+            const light = wb.getLighting()
+            const env = wb.getEnvironment()
+            const asset = st.asset as { type?: string; id?: string; variant?: number; variants?: string[] } | null
+
+            // Stage switcher (Podium vs City)
+            envRow.replaceChildren()
+            for (const [id, label] of [['podium', 'Pure Podium'], ['city', 'City Street']] as const) {
+              const b = el('button', `st-btn sm ${env === id ? 'primary' : ''}`, label)
+              b.onclick = () => { void wb.setEnvironment(id).then(render) }
+              envRow.append(b)
+            }
+
+            // Quick asset switcher
+            assetRow.replaceChildren()
+            for (const [id, label] of [['suv', 'SUV (Richter K3)'], ['saloon', 'Saloon (Marconi 3)']] as const) {
+              const b = el('button', `st-btn sm ${asset?.id === id ? 'on' : ''}`, label)
+              b.onclick = () => {
+                void wb.load({ id, url: `/workbench/asset/${id}.json?t=${Date.now()}`, provenanceUrl: `/workbench/asset/${id}.json` })
+                  .then(() => wb.setCamera('three-quarter'))
+                  .then(render)
+                  .catch((err) => { statusOut.textContent = String(err) })
+              }
+              assetRow.append(b)
+            }
+
+            // Variants
+            variantRow.replaceChildren()
+            if (asset?.variants?.length) {
+              for (let i = 0; i < asset.variants.length; i++) {
+                const name = asset.variants[i]
+                const b = el('button', `st-pill ${asset.variant === i ? 'on' : ''}`, name)
+                b.onclick = () => { void wb.setVariant(i).then(render) }
+                variantRow.append(b)
+              }
+            }
+
+            // Lighting Preset pills
+            presetPills.replaceChildren()
+            for (const p of STUDIO_LIGHT_PRESETS) {
+              const b = el('button', `st-pill ${light.preset === p.id ? 'on' : ''}`, p.label)
+              b.title = p.description
+              b.onclick = () => { void wb.setLighting({ preset: p.id }).then(render) }
+              presetPills.append(b)
+            }
+
+            // Live tuning sliders
+            slidersBox.replaceChildren()
+            addSlider('Tube Rig Rotation', 0, 360, 1, Math.round(light.rigYawDeg), (v) => `${Math.round(v)}°`, (v) => {
+              void wb.setLighting({ rigYawDeg: v })
+            })
+            addSlider('Sun Azimuth', 0, 360, 1, Math.round(light.sunAzimuthDeg), (v) => `${Math.round(v)}°`, (v) => {
+              void wb.setLighting({ sunAzimuthDeg: v })
+            })
+            addSlider('Sun Elevation', -25, 85, 1, Math.round(light.sunElevationDeg), (v) => `${Math.round(v)}°`, (v) => {
+              void wb.setLighting({ sunElevationDeg: v })
+            })
+            addSlider('Dark Void Backdrop', 0, 1, 0.02, light.darkBackdrop, (v) => `${Math.round(v * 100)}%`, (v) => {
+              void wb.setLighting({ darkBackdrop: v, envDim: v })
+            })
+            addSlider('Podium Floor Gloss', 0, 1, 0.02, light.floorGloss, (v) => `${Math.round(v * 100)}%`, (v) => {
+              void wb.setLighting({ floorGloss: v })
+            })
+            addSlider('Overcast / Softbox', 0, 1, 0.02, light.overcast, (v) => `${Math.round(v * 100)}%`, (v) => {
+              void wb.setLighting({ overcast: v })
+            })
+            addSlider('Rain / Wetness', 0, 1, 0.05, light.rain, (v) => `${Math.round(v * 100)}%`, (v) => {
+              void wb.setLighting({ rain: v })
+            })
+
+            // Light source list actions (+ Tube, + Point, Clear)
+            sourcesActions.replaceChildren()
+            const addTubeBtn = el('button', 'st-btn sm primary', '+ Tube')
+            addTubeBtn.onclick = () => {
+              const angle = (light.tubes.length * 48) * (Math.PI / 180)
+              const x0 = Math.round(Math.cos(angle) * 30 - Math.sin(angle) * 18)
+              const z0 = Math.round(Math.sin(angle) * 30 + Math.cos(angle) * 18)
+              const x1 = Math.round(Math.cos(angle) * 30 + Math.sin(angle) * 18)
+              const z1 = Math.round(Math.sin(angle) * 30 - Math.cos(angle) * 18)
+              void wb.setLighting({ addTube: { a: [x0, 20, z0], b: [x1, 26, z1], color: [0.95, 0.97, 1.0], intensity: 4.5 } }).then(render)
+            }
+            const addPtBtn = el('button', 'st-btn sm', '+ Point')
+            addPtBtn.onclick = () => {
+              void wb.setLighting({ addPoint: { pos: [18, 22, 18], color: [1.0, 0.85, 0.6], intensity: 1.4, range: 60 } }).then(render)
+            }
+            const clearBtn = el('button', 'st-btn sm danger', 'Clear')
+            clearBtn.onclick = () => { void wb.setLighting({ clearLights: true }).then(render) }
+            sourcesActions.append(addTubeBtn, addPtBtn, clearBtn)
+
+            // Individual configurable light sources
+            sourcesList.replaceChildren()
+            if (!light.tubes.length && !light.points.length) {
+              sourcesList.append(el('p', 'st-muted', 'No studio tubes or point lights active (pure sky/sun). Click "+ Tube" or a preset above.'))
+            }
+            for (const tube of light.tubes) {
+              const row = el('div', 'st-wb-light-row')
+              const cb = el('input')
+              cb.type = 'checkbox'
+              cb.checked = tube.enabled
+              cb.onchange = () => { void wb.setLighting({ toggleLight: { id: tube.id, enabled: cb.checked } }).then(scheduleRender) }
+
+              const colorIn = el('input', 'st-wb-color')
+              colorIn.type = 'color'
+              colorIn.value = linearRgbToHex(tube.color)
+              colorIn.oninput = () => { void wb.setLighting({ updateTube: { id: tube.id, color: hexToLinearRgb(colorIn.value) } }) }
+
+              const name = el('span', 'st-wb-light-name', tube.label)
+              name.title = `${tube.group} · [${tube.a.join(',')}] -> [${tube.b.join(',')}]`
+
+              const intIn = el('input', 'st-wb-mini-range')
+              intIn.type = 'range'
+              intIn.min = '0'
+              intIn.max = '10'
+              intIn.step = '0.2'
+              intIn.value = String(tube.intensity)
+              intIn.title = `Intensity: ${tube.intensity.toFixed(1)}`
+              intIn.oninput = () => {
+                const val = Number(intIn.value)
+                intIn.title = `Intensity: ${val.toFixed(1)}`
+                void wb.setLighting({ updateTube: { id: tube.id, intensity: val } })
+              }
+
+              const del = el('button', 'st-btn sm', '×')
+              del.title = 'Remove tube'
+              del.onclick = () => { void wb.setLighting({ removeLight: tube.id }).then(render) }
+              row.append(cb, colorIn, name, intIn, del)
+              sourcesList.append(row)
+            }
+            for (const pt of light.points) {
+              const row = el('div', 'st-wb-light-row')
+              const cb = el('input')
+              cb.type = 'checkbox'
+              cb.checked = pt.enabled
+              cb.onchange = () => { void wb.setLighting({ toggleLight: { id: pt.id, enabled: cb.checked } }).then(scheduleRender) }
+
+              const colorIn = el('input', 'st-wb-color')
+              colorIn.type = 'color'
+              colorIn.value = linearRgbToHex(pt.color)
+              colorIn.oninput = () => { void wb.setLighting({ updatePoint: { id: pt.id, color: hexToLinearRgb(colorIn.value) } }) }
+
+              const name = el('span', 'st-wb-light-name', `• ${pt.label}`)
+              const intIn = el('input', 'st-wb-mini-range')
+              intIn.type = 'range'
+              intIn.min = '0'
+              intIn.max = '4'
+              intIn.step = '0.1'
+              intIn.value = String(pt.intensity)
+              intIn.oninput = () => { void wb.setLighting({ updatePoint: { id: pt.id, intensity: Number(intIn.value) } }) }
+
+              const del = el('button', 'st-btn sm', '×')
+              del.onclick = () => { void wb.setLighting({ removeLight: pt.id }).then(render) }
+              row.append(cb, colorIn, name, intIn, del)
+              sourcesList.append(row)
+            }
+
+            // Debug views
+            debugRow.replaceChildren()
+            for (const mode of WORKBENCH_DEBUG_VIEWS) {
+              const b = el('button', `st-btn sm ${st.debugView === mode ? 'primary' : ''}`, mode)
+              b.onclick = () => { wb.setDebugView(mode); render() }
+              debugRow.append(b)
+            }
+
+            // Camera presets
+            camRow.replaceChildren()
             for (const p of wb.presets()) {
-              const btn = el('button', 'st-btn', p.name)
-              btn.onclick = () => { void wb.setCamera(p.name).then(render) }
-              presetRow.append(btn)
+              const b = el('button', 'st-btn sm', p.name)
+              b.onclick = () => { void wb.setCamera(p.name).then(render) }
+              camRow.append(b)
             }
-          }
 
-          for (const mode of WORKBENCH_DEBUG_VIEWS) {
-            const btn = el('button', 'st-btn', mode)
-            btn.onclick = () => {
-              const wb = ctx.engine.workbench
-              if (!wb) return
-              wb.setDebugView(mode)
-              render()
+            // Vehicle scenarios & lamps
+            scenarioRow.replaceChildren()
+            if (asset?.type === 'vehicle') {
+              const lampsOn = el('button', 'st-btn sm accent', 'Lamps On')
+              lampsOn.onclick = () => { void wb.action('setLamps', { head: 1.4, brake: 1.0, reverse: 0 }).then(render) }
+              const lampsOff = el('button', 'st-btn sm', 'Lamps Off')
+              lampsOff.onclick = () => { void wb.action('setLamps', { head: 0, brake: 0, reverse: 0 }).then(render) }
+              scenarioRow.append(lampsOn, lampsOff)
+              for (const sc of ['pristine', 'crashed-fl', 'sliced-engine', 'wreck']) {
+                const b = el('button', 'st-btn sm', sc)
+                b.onclick = () => { void wb.action('stageScenario', { scenario: sc }).then(render) }
+                scenarioRow.append(b)
+              }
             }
-            debugRow.append(btn)
+
+            statusOut.textContent = JSON.stringify({
+              environment: st.environment,
+              debugView: st.debugView,
+              lighting: st.lighting,
+              asset: st.asset,
+            }, null, 2)
           }
 
-          for (const [label, hour] of [['Noon', 12.5], ['Sunset', 18.2], ['Night', 22.5]] as const) {
-            const btn = el('button', 'st-btn', label)
-            btn.onclick = () => { void ctx.engine.workbench?.setLighting({ hour }).then(render) }
-            lightRow.append(btn)
-          }
-
-          const pickBtn = el('button', 'st-btn primary', 'Pick (0.5, 0.5)')
+          const pickBtn = el('button', 'st-btn sm primary', 'Pick Center (0.5, 0.5)')
           pickBtn.onclick = () => {
             const wb = ctx.engine.workbench
             if (!wb) return
-            const p = wb.pick(0.5, 0.5)
-            statusOut.textContent = JSON.stringify(p, null, 2)
+            statusOut.textContent = JSON.stringify(wb.pick(0.5, 0.5), null, 2)
           }
-          const refreshBtn = el('button', 'st-btn', 'Refresh')
+          const refreshBtn = el('button', 'st-btn sm', 'Refresh')
           refreshBtn.onclick = render
-          actRow.append(pickBtn, refreshBtn)
+          pickRow.append(pickBtn, refreshBtn)
 
-          root.append(debugRow, lightRow, presetRow, actRow, statusOut)
+          root.append(stageCard, presetCard, tuneCard, sourcesCard, inspectCard)
           container.replaceChildren(root)
           render()
-          return () => { container.replaceChildren() }
+          // Refresh once shortly after boot so async asset + default preset load appear immediately in UI.
+          const initTimer = setTimeout(render, 900)
+          return () => { clearTimeout(initTimer); container.replaceChildren() }
         },
       },
     ],
@@ -96,6 +344,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           if (!wb) return null
           return {
             status: wb.status(),
+            lighting: wb.getLighting(),
             presets: wb.presets().map((p) => p.name),
           }
         },
@@ -131,6 +380,20 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           }
           return args.hotSwap === false ? wb.load(spec) : wb.hotSwap(spec)
         },
+      },
+      {
+        name: 'env',
+        description: 'Switch the Asset Workbench stage environment between pure Studio Podium (`podium`, zero buildings/roads) and city street context (`city`).',
+        access: 'act',
+        schema: {
+          type: 'object',
+          properties: {
+            environment: { type: 'string', enum: ['podium', 'city'] },
+          },
+          required: ['environment'],
+          additionalProperties: false,
+        },
+        run: (ctx, args) => getWb(ctx).setEnvironment(args.environment === 'city' ? 'city' : 'podium'),
       },
       {
         name: 'bake',
@@ -221,24 +484,34 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
       },
       {
         name: 'lighting',
-        description: 'Set workbench time of day (`hour`), `rain`, `fog`, or `weather` preset.',
+        description: 'Configure studio lighting preset (`nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel`, `sunlight`, `golden-hour`, `overcast`, `street-night`), tube rig rotation, sun angles, dark void, floor gloss, or individual tube/point light sources.',
         access: 'act',
         schema: {
           type: 'object',
           properties: {
+            preset: { type: 'string', enum: STUDIO_LIGHT_PRESETS.map((p) => p.id) },
             hour: { type: ['number', 'null'] },
+            rigYawDeg: { type: 'number' },
+            sunAzimuthDeg: { type: 'number' },
+            sunElevationDeg: { type: 'number' },
+            overcast: { type: 'number' },
             rain: { type: 'number' },
             fog: { type: 'number' },
             weather: { type: 'string' },
+            darkBackdrop: { type: 'number' },
+            floorGloss: { type: 'number' },
+            envDim: { type: 'number' },
+            toggleLight: { type: 'object', properties: { id: { type: 'string' }, enabled: { type: 'boolean' } }, required: ['id'] },
+            updateTube: { type: 'object' },
+            updatePoint: { type: 'object' },
+            addTube: { type: 'object' },
+            addPoint: { type: 'object' },
+            removeLight: { type: 'string' },
+            clearLights: { type: 'boolean' },
           },
           additionalProperties: false,
         },
-        run: (ctx, args) => getWb(ctx).setLighting({
-          ...(args.hour !== undefined ? { hour: args.hour === null ? null : Number(args.hour) } : {}),
-          ...(typeof args.rain === 'number' ? { rain: args.rain } : {}),
-          ...(typeof args.fog === 'number' ? { fog: args.fog } : {}),
-          ...(typeof args.weather === 'string' ? { weather: args.weather } : {}),
-        }),
+        run: (ctx, args) => getWb(ctx).setLighting(args as StudioLightingPatch),
       },
       {
         name: 'action',
@@ -274,12 +547,12 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
       },
       {
         name: 'status',
-        description: 'Read current Asset Workbench status, registered adapters, active asset metadata, and available camera presets.',
+        description: 'Read current Asset Workbench status, environment, lighting state, registered adapters, active asset metadata, and available camera presets.',
         access: 'observe',
         schema: { type: 'object', properties: {}, additionalProperties: false },
         run: (ctx) => {
           const wb = getWb(ctx)
-          return { ...wb.status(), presets: wb.presets().map((p) => p.name) }
+          return { ...wb.status(), lightingState: wb.getLighting(), presets: wb.presets().map((p) => p.name), lightPresets: STUDIO_LIGHT_PRESETS.map((p) => p.id) }
         },
       },
     ],

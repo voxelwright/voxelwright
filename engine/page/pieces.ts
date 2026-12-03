@@ -21,6 +21,7 @@ import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, VELOCITY_FORMAT, palette, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { DEVICE } from './bay.ts'
 import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
+import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import type { Born } from './told.ts'
 import { releaseBuffer } from './wasm.ts'
 
@@ -73,14 +74,17 @@ struct Looks { palette: array<vec4f, 256>, material: array<Material, 16> }
 @group(0) @binding(3) var detailSamp: sampler;
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
+${TUBE_LIGHTS_STRUCT}
 @group(1) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(1) var sunMap: texture_2d_array<f32>;
 // Where the march looked through a pane of the world's glass: what it lets through, and how far off it is (march.ts panes).
 @group(1) @binding(2) var panes: texture_2d<f32>;
 @group(1) @binding(3) var<uniform> localLights: LocalLights;
+@group(1) @binding(4) var<uniform> tubeLights: TubeLights;
 ${SUNLIT}
 ${LIGHT}
 ${localLightsEval()}
+${TUBE_LIGHTS_EVAL_WGSL}
 // Procedural-town street lamps (city.rs 1280x800 block grid, within 3.5 km of HOME); in San Francisco real lamps arrive
 // via localLights. The world's rule for the same lamps (march-shade.ts): the pool squared, so it falls off between them,
 // and mostly on what faces up (#255: summed straight and on every side, it lit a car's flanks mid-block as bright as paint
@@ -243,7 +247,7 @@ fn streetEnv(back: vec3f, open: f32, edge: f32) -> vec3f {
   let near = g.skyHorizon.rgb * vec3f(0.42, 0.37, 0.31);
   let road = g.skyHorizon.rgb * vec3f(0.07, 0.068, 0.066);
   let ground = mix(road, near, smoothstep(-0.2, 0.0, back.y)) * mix(0.65, 1.0, open);
-  return mix(ground, sky, smoothstep(-edge, edge, back.y));
+  return mix(ground, sky, smoothstep(-edge, edge, back.y)) * (1.0 - tubeLights.header.w * 0.94);
 }
 // Soft horizon transition (matching fs_glint #155) so subtle 1-2 degree voxel-step normal ripples across fender
 // shoulders and doors flow cleanly instead of snapping sharply between bright sky and dark asphalt.
@@ -643,7 +647,9 @@ fn evalSolid(in: Out) -> vec4f {
     if (sunny >= 0.0) { direct *= sunny; }
   }
   let dynLamp = lamp && hasLampAxis;
-  var col = shade(albedo, n, rd, u.sun, direct, open, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp));
+  let studioEnvKeep = 1.0 - tubeLights.header.w * 0.90;
+  direct *= studioEnvKeep;
+  var col = shade(albedo, n, rd, u.sun, direct, open, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp)) * studioEnvKeep;
   // A lamp the picture draws shines as the picture has it: a tail lamp where it is red, brightest where it is.
   // (A red one at a fifth of the strength a lamp of cells has, and two fifths when braking: the whole of a lens
   // shines here and not a few cells of it, and at full strength the picture's tone took a braking car's lamps to
@@ -685,15 +691,21 @@ fn evalSolid(in: Out) -> vec4f {
   if (glazed > 0.0) {
     let pn = litBy(in, rd);
     let glass = looks.material[11];
-    let seenIn = albedo * 0.2 + shade(glass.colour, pn, rd, u.sun, direct, open, glass.rough, 0.0) * 0.1 + streetEnv(reflect(rd, pn), open, 0.045) * paneMirror(rd, pn, true);
+    let gMir = paneMirror(rd, pn, true);
+    let seenIn = albedo * 0.2 * studioEnvKeep + shade(glass.colour, pn, rd, u.sun, direct * studioEnvKeep, open, glass.rough, 0.0) * (0.1 * studioEnvKeep) + streetEnv(reflect(rd, pn), open, 0.045) * gMir + evalTubeGlass(worldP, pn, rd, gMir);
     col = mix(col, seenIn, glazed);
   }
-  if (g.weather.z > 0.0) {
+  if (g.weather.z > 0.0 && tubeLights.header.w < 0.95) {
     let townPool = pieceTownLamps(worldP, n);
-    if (townPool > 0.0) { col += albedo * vec3f(1.0, 0.78, 0.48) * townPool * g.weather.z * 1.5; }
+    if (townPool > 0.0) { col += albedo * vec3f(1.0, 0.78, 0.48) * townPool * g.weather.z * 1.5 * (1.0 - tubeLights.header.w); }
   }
   if (localLights.info.x > 0u && !dynLamp) {
     col += evalLocalLights(worldP, n, rd, albedo, rough, select(0.0, paintCoat, polished), 0.0);
+  }
+  if (tubeLights.header.x > 0.5 && !dynLamp) {
+    let tubeCoat = select(0.0, paintCoat, polished && !lining) + select(0.0, lens * 0.85 * (1.0 - brokenLamp), pictured && lens > 0.05 && !lining && !fromSeat);
+    let tubeMet = select(0.0, 0.78, stuff == 12u || stuff == 13u);
+    col += evalTubeLights(worldP, n, rd, albedo, rough, tubeMet, clamp(tubeCoat, 0.0, 1.0), nSpread);
   }
   let lin = max(col, vec3f(0.0));
   if ((u.ghost & 1) != 0) {
@@ -951,11 +963,12 @@ fn evalGlint(in: Out, front: bool) -> vec4f {
   // world); a smooth pane, the street below the horizon too, with a softer horizon edge so grazing curved windshields
   // don't strobe across adjacent voxel steps (#155).
   let back = reflect(rd, n);
-  let sky = select(mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(clamp(back.y, 0.0, 1.0), g.skyZenith.a)), streetEnv(back, in.open, 0.045), soft);
+  let envKeep = 1.0 - tubeLights.header.w * 0.94;
+  let sky = select(mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(clamp(back.y, 0.0, 1.0), g.skyZenith.a)) * envKeep, streetEnv(back, in.open, 0.045), soft);
   var direct = max(dot(n, u.sun), 0.0);
   if (direct > 0.0) { let sunny = sunlit(in.seen + u.eye, in.facing, 0u); if (sunny >= 0.0) { direct *= sunny; } }
   // Its own faint film, and the sun's glint off it.
-  let own = shade(m.colour, n, rd, u.sun, direct, in.open, m.rough, 0.0);
+  let own = shade(m.colour, n, rd, u.sun, direct * envKeep, in.open, m.rough, 0.0) * envKeep;
   // Crisp white-silver internal reflection along laminated fracture planes; interior faces are
   // strictly capped below glow.ts's bloom threshold so cracks never bloom into a lens-flare starburst.
   let crackStrength = select(0.95, 0.35, cracked > 0.0 && eyeInsidePiece());
@@ -963,7 +976,9 @@ fn evalGlint(in: Out, front: bool) -> vec4f {
   let transmitted = vec3f(0.74, 0.82, 0.90) * max(g.lightSun.a, 0.50);
   let crackLight = select(min(max(litCrack, transmitted), vec3f(0.78)), min(max(litCrack, transmitted), vec3f(1.08)), in.hasSmooth != 0u);
   // (From the seat it mirrors nothing: see fs_tint.)
-  let add = (own * 0.1 + sky * paneMirror(rd, n, soft)) * select(1.0, 0.0, u.cell < 1.0 && eyeInsidePiece()) + crackLight * cracked * crackStrength;
+  let mir = paneMirror(rd, n, soft);
+  let tubeGlass = evalTubeGlass(in.seen + u.eye, n, rd, mir);
+  let add = (own * 0.1 + sky * mir + tubeGlass) * select(1.0, 0.0, u.cell < 1.0 && eyeInsidePiece()) + crackLight * cracked * crackStrength;
   return vec4f(max(add, vec3f(0.0)), 0.0);
 }
 @fragment fn fs_glint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
@@ -1361,7 +1376,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const detailHeld: { key: string; image: ImageBitmap }[] = []
   let detailTexture = device.createTexture({ label: 'pieces detail', size: [1, 1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
   const detailView = () => detailTexture.createView({ dimension: '2d-array' })
-  const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
+  const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shared] })
   const drawn = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true) => device.createRenderPipelineAsync({
     label: `pieces ${entryPoint}`, layout,
@@ -1393,7 +1408,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   ])
   let lit: { panes: GPUTextureView; group: GPUBindGroup } | null = null
   const litFor = (panes: GPUTextureView) => {
-    if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: shared, entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }] }) }
+    if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: shared, entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }, { binding: 4, resource: { buffer: march.tubeLights.buffer } }] }) }
     return lit.group
   }
 
@@ -1659,8 +1674,14 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     detail(key, image, replace = false) {
       let layer = detailHeld.findIndex((d) => d.key === key)
       if (layer >= 0 && replace) {
+        const prev = detailHeld[layer].image
         detailHeld[layer].image = image
         detailUpload(image, layer)
+        if (prev && prev !== image) {
+          const done = device.queue.onSubmittedWorkDone?.()
+          if (done) void done.then(() => prev.close(), () => prev.close())
+          else prev.close()
+        }
       }
       if (layer < 0) {
         layer = detailHeld.length

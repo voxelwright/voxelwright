@@ -51,7 +51,9 @@ if (!cmd || hasFlag('help')) {
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached]',
     '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--no-cache] [--swap]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--hour <h>] [--scenario <name>] [--variant <v>]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>]',
+    '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
+    '  env <podium|city>',
     '  pick [u] [v]',
     '  state <action> [jsonParams]',
     '  mask <maskDir> <view> <op> --class <cls> [--rect x,y,w,h] [--circle cx,cy,r] [--points x,y;...] [--start x,y] [--swap --glb <glb> --id <id>]',
@@ -348,8 +350,18 @@ async function cmdShot(opts = {}) {
   }
   const scenario = opts.scenario ?? flag('scenario')
   if (scenario) await invokeTool(st, 'game_ext_workbench_action', { action: 'stageScenario', params: { scenario } })
+  const env = opts.env ?? flag('env')
+  if (env) await invokeTool(st, 'game_ext_workbench_env', { environment: env })
+  const lightPreset = opts.light ?? flag('light')
+  const rigYaw = opts.rigYawDeg ?? flag('rig-yaw')
   const hour = opts.hour ?? flag('hour')
-  if (hour !== undefined) await invokeTool(st, 'game_ext_workbench_lighting', { hour: Number(hour) })
+  if (lightPreset || rigYaw !== undefined || hour !== undefined) {
+    await invokeTool(st, 'game_ext_workbench_lighting', {
+      ...(lightPreset ? { preset: lightPreset } : {}),
+      ...(rigYaw !== undefined ? { rigYawDeg: Number(rigYaw) } : {}),
+      ...(hour !== undefined ? { hour: Number(hour) } : {}),
+    })
+  }
   const preset = opts.preset ?? flag('preset')
   const atRaw = opts.at ?? flag('at')
   const lookRaw = opts.look ?? flag('look')
@@ -434,6 +446,41 @@ async function cmdMask(opts = {}) {
   return res
 }
 
+async function cmdLight(opts = {}) {
+  const st = readDaemonState()
+  const raw = opts.preset ?? positionals[1]
+  let patch = {}
+  if (raw) {
+    if (typeof raw === 'string' && raw.trim().startsWith('{')) patch = JSON.parse(raw)
+    else patch = { preset: raw }
+  }
+  const rigYaw = opts.rigYawDeg ?? flag('rig-yaw')
+  const sunAz = opts.sunAzimuthDeg ?? flag('sun-az')
+  const sunEl = opts.sunElevationDeg ?? flag('sun-el')
+  const gloss = opts.floorGloss ?? flag('gloss')
+  const darkVoid = opts.darkBackdrop ?? flag('void')
+  const overcast = opts.overcast ?? flag('overcast')
+  const hour = opts.hour ?? flag('hour')
+  if (rigYaw !== undefined) patch.rigYawDeg = Number(rigYaw)
+  if (sunAz !== undefined) patch.sunAzimuthDeg = Number(sunAz)
+  if (sunEl !== undefined) patch.sunElevationDeg = Number(sunEl)
+  if (gloss !== undefined) patch.floorGloss = Number(gloss)
+  if (darkVoid !== undefined) { patch.darkBackdrop = Number(darkVoid); patch.envDim = Number(darkVoid) }
+  if (overcast !== undefined) patch.overcast = Number(overcast)
+  if (hour !== undefined) patch.hour = Number(hour)
+  const res = await invokeTool(st, 'game_ext_workbench_lighting', patch)
+  console.log(JSON.stringify(res, null, 2))
+  return res
+}
+
+async function cmdEnv(opts = {}) {
+  const st = readDaemonState()
+  const environment = opts.environment ?? positionals[1] ?? 'podium'
+  const res = await invokeTool(st, 'game_ext_workbench_env', { environment })
+  console.log(JSON.stringify(res, null, 2))
+  return res
+}
+
 async function cmdBatch() {
   const specFile = resolve(positionals[1] ?? '')
   if (!specFile || !existsSync(specFile)) throw new Error('batch requires an existing <spec.json>')
@@ -459,7 +506,13 @@ async function cmdBatch() {
       }
       case 'lighting': {
         const st = readDaemonState()
-        await invokeTool(st, 'game_ext_workbench_lighting', step)
+        const { op: _op, ...patch } = step
+        await invokeTool(st, 'game_ext_workbench_lighting', patch)
+        break
+      }
+      case 'env': {
+        const st = readDaemonState()
+        await invokeTool(st, 'game_ext_workbench_env', { environment: step.environment ?? 'podium' })
         break
       }
       default:
@@ -474,6 +527,8 @@ switch (cmd) {
   case 'bake': await cmdBake(); break
   case 'load': await cmdLoad(); break
   case 'shot': await cmdShot(); break
+  case 'light': await cmdLight(); break
+  case 'env': await cmdEnv(); break
   case 'pick': await cmdPick(); break
   case 'state': await cmdState(); break
   case 'mask': await cmdMask(); break

@@ -63,7 +63,7 @@ Core tools exposed to AI agents:
 
 Built-in extensions (`voxel-inspector`, `render-lab`, `city-tiles`, `sound-lab`, `workshop-plus`, `workbench`) and engine plugins (`engine/plugins/*/page.ts`) register panels, context collectors, dynamic MCP tools, and quick-launch playbooks via `engine.studio?.registerExtension(...)`.
 
-The **Asset Workbench** (`?stage=workbench`, `engine/page/workbench.ts`, `engine/page/workbench-vehicle.ts`, `engine/page/studio/workbench-ext.ts`, loopback `/workbench/*` routes in `serve.mjs`) provides hot-swap loading (`piece` + `vehicle` adapters), 6 shader debug views, 3D DDA voxel-to-provenance picking (`.prov.json` / `.prov.bin`), cached Stage-1 GLB bakes (`engine/sf/bake-mesh.mjs`), 5-view semantic part masks (`engine/sf/asset-masks.mjs`), and the warm CLI daemon (`node sf/workbench.mjs`).
+The **Asset Workbench** (`?stage=workbench`, `engine/core/src/podium.rs`, `engine/page/tube-lights.ts`, `engine/page/workbench.ts`, `engine/page/workbench-lights.ts`, `engine/page/workbench-vehicle.ts`, `engine/page/studio/workbench-ext.ts`, loopback `/workbench/*` routes in `serve.mjs`) defaults to a pure Studio Podium (`env=podium|city`) with analytical NFS-style linear LED light-tube rigs (`nfs-white`, `nfs-neon`, `nfs-cyber`, `zebra-tunnel`, `sunlight`, `golden-hour`, `overcast`, `street-night`), hot-swap loading (`piece` + `vehicle` adapters), 6 shader debug views, 3D DDA voxel-to-provenance picking (`.prov.json` / `.prov.bin`), cached Stage-1 GLB bakes (`engine/sf/bake-mesh.mjs`), 5-view semantic part masks (`engine/sf/asset-masks.mjs`), and the warm CLI daemon (`node sf/workbench.mjs`).
 
 ## Security
 

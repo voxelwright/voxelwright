@@ -15,6 +15,7 @@ import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
 import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
+import { createTubeLights, type TubeLights } from './tube-lights.ts'
 import { beamCode, halfGbufCode, patchVelocityCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
 import { shadeCode, type ShadeCodeDeps } from './march-shade.ts'
 import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme, type DofSettings, type GlowLookInput, type LookThemeId } from './looks.ts'
@@ -1139,6 +1140,8 @@ export interface Marcher {
   readonly globals: GPUBuffer
   /** Dynamic local lights shared across march, pieces, people and wheels. */
   readonly localLights: LocalLights
+  /** Analytical linear LED tube lights and darkroom studio backdrop shared across march, pieces, and wheels (#630). */
+  readonly tubeLights: TubeLights
   /** Glass pane transmittance & distance target for downstream passes. */
   panes(size: readonly [number, number]): GPUTextureView
   /** Analytic screen-space motion vectors (rg16float: prevUV - curUV, active sub-rect to.size inside allocSize). */
@@ -1489,6 +1492,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 5, visibility: F, texture: {} },
       { binding: 6, visibility: F, buffer: { type: 'read-only-storage' } },
       { binding: 7, visibility: F, buffer: {} },
+      { binding: 8, visibility: F, buffer: {} },
     ],
   })
   const shadeLayout1 = device.createBindGroupLayout({
@@ -2481,6 +2485,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
+  const tubeLights = createTubeLights(device, format)
 
   // Lightweight fallback bindings for @group(2) (clustered lights) and @group(3) (dynamic shadows + sky LUTs)
   // so standalone marchers (portal / ?flag=0) validate cleanly with zero per-frame allocations.
@@ -2650,6 +2655,7 @@ fn clayNormal(p: vec3f) -> vec3f {
       { binding: 5, resource: screen.view },
       { binding: 6, resource: { buffer: marksBuffer } },
       { binding: 7, resource: { buffer: localLights.buffer } },
+      { binding: 8, resource: { buffer: tubeLights.buffer } },
     ],
   })
   const makeSunBind0 = () => device.createBindGroup({
@@ -3268,6 +3274,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get looks() { return looks },
     get globals() { return globals },
     get localLights() { return localLights },
+    get tubeLights() { return tubeLights },
     panes: panesView,
     get velocityView() { return lastAux.velocityView },
     velocityFor(size) { return lastAux.velocity.width === size[0] && lastAux.velocity.height === size[1] ? lastAux.velocityView : null },
@@ -3847,6 +3854,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const isReadback = (flags & (PICK | COUNT)) !== 0
       if (!isReadback) froxelsOwnFog = Boolean(extra?.froxelFogActive)
       const anchor = tell(view, to.size, flags, time, starts)
+      if (!isReadback) tubeLights.upload(anchor[0], anchor[1], anchor[2])
       const targetFormat: GPUTextureFormat = to.format ?? (isReadback ? pickFormat : format)
       const wantsMirrors = !isReadback && (flags & MIRRORS) !== 0
       const wantsCluster = !isReadback && Boolean(extra?.clusterActive) && localLights.clustered !== null

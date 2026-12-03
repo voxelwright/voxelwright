@@ -244,7 +244,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         doc.detail?.png ? decodeImageRgba(doc.detail.png) : Promise.resolve(null),
         fetchProvenance(spec.provenanceUrl ?? (spec.url ?? '')),
       ])
-      const detailId = detail ? host.pieces.detail(`workbench:${id}`, detail.bitmap, true) : 0
+      const detailId = detail ? host.pieces.detail('workbench:active', detail.bitmap, true) : 0
       const spawned = await spawnDoc(doc, spec, variantIdx, detailId, host, null)
 
       const primaryLook = (doc.looks?.length ? doc.looks : doc.fine)?.[0]
@@ -362,7 +362,6 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
             send({ vanish: ch.id })
           }
           if (st.primarySurface) releaseBuffer(st.primarySurface.buffer)
-          st.detail?.bitmap.close()
           await nextFrames(2)
         },
 
@@ -394,14 +393,15 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       const d = Math.max(len, wide)
       const off = (along: number, up: number, side: number) => orientOffset(fwd, along, up, side)
       return [
-        { name: 'three-quarter', offset: off(d * 1.15, tall * 0.9 + 5, d * 0.95), lookOffset: [0, 0, 0], fov: 56 },
-        { name: 'front', offset: off(len * 0.5 + 32, tall * 0.35 + 3, 0), lookOffset: [0, 0, 0], fov: 52 },
-        { name: 'rear', offset: off(-(len * 0.5 + 32), tall * 0.35 + 3, 0), lookOffset: [0, 0, 0], fov: 52 },
-        { name: 'side', offset: off(0, tall * 0.35 + 3, wide * 0.5 + 36), lookOffset: [0, 0, 0], fov: 52 },
+        { name: 'three-quarter', offset: off(d * 0.98, tall * 0.22 + 3.0, d * 0.80), lookOffset: [0, -0.5, 0], fov: 46 },
+        { name: 'three-quarter-high', offset: off(d * 1.15, tall * 0.9 + 5, d * 0.95), lookOffset: [0, 0, 0], fov: 56 },
+        { name: 'front', offset: off(len * 0.5 + 32, tall * 0.25 + 2, 0), lookOffset: [0, 0, 0], fov: 48 },
+        { name: 'rear', offset: off(-(len * 0.5 + 32), tall * 0.25 + 2, 0), lookOffset: [0, 0, 0], fov: 48 },
+        { name: 'side', offset: off(0, tall * 0.22 + 2, wide * 0.5 + 36), lookOffset: [0, 0, 0], fov: 48 },
         { name: 'top', offset: off(0, tall + d * 1.25, 2), lookOffset: [0, 0, 0], fov: 54 },
-        { name: 'close', offset: off(d * 0.85, tall * 0.45 + 3, d * 0.65), lookOffset: [0, 0, 0], fov: 44 },
-        { name: 'close-front', offset: off(len * 0.5 + 22, 2, wide * 0.35 + 14), lookOffset: off(len * 0.3, -1, 0), fov: 42 },
-        { name: 'close-rear', offset: off(-(len * 0.5 + 22), 2, -(wide * 0.35 + 14)), lookOffset: off(-len * 0.3, -1, 0), fov: 42 },
+        { name: 'close', offset: off(d * 0.78, tall * 0.25 + 2.5, d * 0.62), lookOffset: [0, -0.4, 0], fov: 42 },
+        { name: 'close-front', offset: off(len * 0.5 + 22, 1.5, wide * 0.35 + 14), lookOffset: off(len * 0.25, -0.8, 0), fov: 42 },
+        { name: 'close-rear', offset: off(-(len * 0.5 + 24), 1.6, -(wide * 0.42 + 15)), lookOffset: off(-len * 0.12, -0.5, 0), fov: 44 },
         { name: 'close-side', offset: off(4, 1, wide * 0.5 + 24), lookOffset: [0, -1, 0], fov: 42 },
         { name: 'close-badge-front', offset: off(len * 0.5 + 12, 0.5, 0), lookOffset: off(len * 0.42, -0.5, 0), fov: 35 },
         { name: 'close-badge-rear', offset: off(-(len * 0.5 + 12), 1.5, 0), lookOffset: off(-len * 0.42, -0.5, 0), fov: 35 },

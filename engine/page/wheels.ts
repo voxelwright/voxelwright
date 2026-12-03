@@ -8,6 +8,7 @@ import { deformPointCpu, type DeformState } from './deform.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
+import { TUBE_LIGHTS_BYTES, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
 
 const MAX_WHEELS = 64
@@ -30,7 +31,10 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 ${LOCAL_LIGHTS_STRUCT}
 @group(0) @binding(1) var<uniform> localLights: LocalLights;
+${TUBE_LIGHTS_STRUCT}
+@group(0) @binding(2) var<uniform> tubeLights: TubeLights;
 ${localLightsEval()}
+${TUBE_LIGHTS_EVAL_WGSL}
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -192,8 +196,9 @@ fn evalFs(in: Out) -> vec4f {
   let spec = min(pow(max(dot(n, h), 0.0), shininess) * (shininess + 8.0) / 25.13, 4.0) * ndl;
   let refl = reflect(rd, n);
   let blurred = normalize(mix(refl, n, rough * rough));
-  let env = wheelEnv(blurred) * mix(1.0, 0.55, rough) * mix(0.3, 1.0, in.arch);
-  var col = albedo * (1.0 - metal) * (ndl * sunCol + skyAmb) + fres * (spec * sunCol + env);
+  let envKeep = 1.0 - tubeLights.header.w * 0.90;
+  let env = wheelEnv(blurred) * mix(1.0, 0.55, rough) * mix(0.3, 1.0, in.arch) * envKeep;
+  var col = (albedo * (1.0 - metal) * (ndl * sunCol + skyAmb) + fres * (spec * sunCol)) * envKeep + fres * env;
 
   // Thermal blackbody glow on brake rotors (and faint bounce inside the rim barrel) under hard braking.
   let heat = clamp(in.fx.x, 0.0, 1.0);
@@ -206,6 +211,9 @@ fn evalFs(in: Out) -> vec4f {
 
   if (localLights.info.x > 0u) {
     col += evalLocalLights(in.seen + u.eye, n, rd, albedo, rough, metal * 0.65, 0.0);
+  }
+  if (tubeLights.header.x > 0.5) {
+    col += evalTubeLights(in.seen + u.eye, n, rd, albedo, rough, metal, metal * 0.35, 0.0);
   }
 
   return vec4f(max(col, vec3f(0.0)), 1.0);
@@ -1025,7 +1033,7 @@ interface ActiveWheel {
   state: VehicleState['wheels'][number]
 }
 
-export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer): Promise<Wheels> {
+export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer): Promise<Wheels> {
   const module = await shader(device, 'wheels', CODE)
   // One mesh a look of wheel (the stock one, and each vehicle's own that it asks for), made the first time it is seen.
   const meshes = new Map<string, { buf: GPUBuffer; count: number; order: number }>()
@@ -1049,6 +1057,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
     ],
   })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindLayout] })
@@ -1104,7 +1113,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
 
   const instBuf = device.createBuffer({ size: MAX_WHEELS * INST_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const uniforms = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const bind = device.createBindGroup({ layout: bindLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: localLightsBuffer } }] })
+  const fallbackTubes = tubeLightsBuffer ?? device.createBuffer({ label: 'wheels-tubes-fallback', size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const bind = device.createBindGroup({ layout: bindLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: localLightsBuffer } }, { binding: 2, resource: { buffer: fallbackTubes } }] })
 
   const instData = new Float32Array(new ArrayBuffer(MAX_WHEELS * INST_FLOATS * 4))
   const uniformData = new Float32Array(new ArrayBuffer(160))

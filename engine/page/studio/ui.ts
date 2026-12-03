@@ -133,6 +133,12 @@ const STUDIO_CSS = /* css */ `
 [data-panel="studio"] .st-time { font-size: 11px; color: #8093b0; }
 [data-panel="studio"] .st-timeline { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow-y: auto; padding-right: 2px; }
 [data-panel="studio"] .st-msg { padding: 8px 10px; border-radius: 5px; background: #161e2c; border: 1px solid #29364c; display: flex; flex-direction: column; gap: 5px; }
+[data-panel="studio"] .st-wb-slider { display: flex; flex-direction: column; gap: 3px; }
+[data-panel="studio"] .st-wb-range { width: 100%; accent-color: #4b79ff; cursor: pointer; }
+[data-panel="studio"] .st-wb-light-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; background: #121926; border: 1px solid #253147; }
+[data-panel="studio"] .st-wb-light-name { flex: 1; font-size: 11.5px; color: #dbe5f4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-panel="studio"] .st-wb-color { width: 24px; height: 20px; padding: 0; border: 1px solid #3c4b64; border-radius: 3px; background: transparent; cursor: pointer; }
+[data-panel="studio"] .st-wb-mini-range { width: 64px; accent-color: #4b79ff; cursor: pointer; }
 [data-panel="studio"] .st-msg-user { background: #1a2742; border-color: #355496; }
 [data-panel="studio"] .st-msg-head { display: flex; justify-content: space-between; font-size: 11px; color: #9eb0ca; font-weight: 600; text-transform: uppercase; }
 [data-panel="studio"] .st-msg-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
@@ -188,10 +194,11 @@ export function createStudioUI(opts: {
   let labCleanup: (() => void) | null = null
   let voiceRec: MediaRecorder | null = null
 
+  const workbenchMode = document.documentElement.classList.contains('workbench')
   const state: StudioState = {
-    open: false,
+    open: workbenchMode,
     layout: 'drawer',
-    tab: 'threads',
+    tab: workbenchMode ? 'lab' : 'threads',
     environments: [],
     activeEnvironmentId: null,
     localT3: null,
@@ -235,7 +242,7 @@ export function createStudioUI(opts: {
     spatialPinsOn: false,
     autoCatchOn: true,
     sessions: [],
-    activeLabPanel: 'voxel-inspector',
+    activeLabPanel: workbenchMode ? 'workbench' : 'voxel-inspector',
     prs: [],
     selectedPr: null,
     prGuide: null,
@@ -488,7 +495,10 @@ export function createStudioUI(opts: {
     if (state.open === open) return
     state.open = open
     if (open) {
-      leaveInput = engine.input.push({ name: 'studio', solid: true, text: true })
+      // In interactive Workbench mode, keep 3D canvas orbit/WASD active while tweaking studio lights on the right.
+      if (!workbenchMode) {
+        leaveInput = engine.input.push({ name: 'studio', solid: true, text: true })
+      }
       void actions.refreshStatus()
       void actions.refreshWorktrees()
     } else {

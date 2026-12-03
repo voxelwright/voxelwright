@@ -145,6 +145,7 @@ const { report, post: send } = reporter('city-4')
 const post: typeof send = LOCAL ? async () => false : send
 if (query.get('status') === '1') document.body.classList.add('status')
 const stageWorkbench = !LOCAL && query.get('stage') === 'workbench'
+let podiumActive = stageWorkbench && query.get('env') !== 'city'
 const headlessSession = query.get('headless') === '1'
 if (stageWorkbench) document.documentElement.classList.add('workbench')
 const flying = !LOCAL && !stageWorkbench && (query.get('fly') ?? (location.pathname === '/' ? '1' : '0')) === '1'
@@ -238,7 +239,7 @@ async function main() {
     // had the page ask that master and join that server with no click. It asks first now, and says whose it is;
     // until the visitor agrees nothing is sent to either, and the door's code is not fetched.)
     : query.has('lobby') && MASTER && RULES.lobbies === 'preview' && agreed('join') ? await import('./door.ts').then((d) => d.enter({ master: MASTER!, lobby: query.get('lobby')!, name: query.get('name') }).then((door) => { door.ongone = d.notice; door.ontold = (t) => over.notice(`The server says: ${t}`, 6000); return door }, (e: Error) => { d.notice(e.message); return null })) : null
-  type Core = { memory: WebAssembly.Memory; town_shop_front(x: number, z: number, shop: number): number; hero_night(sort: number, which: number): number; hero_reach(sort: number, which: number): number; ground_at(x: number, z: number): number; top_at(x: number, z: number): number; feet_at(x: number, z: number): number; bay_bridge_y?(x: number, z: number, layer: number): number; bay_tunnel_y?(x: number, z: number): number; world_edit(after: number): void; world_forget(): void; world_memory_budget?(keeps: number): void; world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void; world_regrow?(x0: number, z0: number, x1: number, z1: number): void; core_mem_stat?(which: number): number; paving_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; world_solid?(x: number, y: number, z: number): number; world_solid_box?(ox: number, oy: number, oz: number, step: number, nx: number, ny: number, nz: number): number; world_under?(x: number, y: number, z: number, depth: number): number; rubble_tile?(x0: number, z0: number, step: number, n: number, fromY: number, depth: number, up: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number; fine_cells(on: number): void; fine_refused(): number; make_sector(sx: number, sy: number, sz: number, lod: number): number }
+  type Core = { memory: WebAssembly.Memory; town_shop_front(x: number, z: number, shop: number): number; hero_night(sort: number, which: number): number; hero_reach(sort: number, which: number): number; ground_at(x: number, z: number): number; top_at(x: number, z: number): number; feet_at(x: number, z: number): number; bay_bridge_y?(x: number, z: number, layer: number): number; bay_tunnel_y?(x: number, z: number): number; world_edit(after: number): void; world_forget(): void; world_podium?(on: number): void; world_memory_budget?(keeps: number): void; world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void; world_regrow?(x0: number, z0: number, x1: number, z1: number): void; core_mem_stat?(which: number): number; paving_at(x: number, z: number): number; world_kind(x: number, y: number, z: number): number; world_solid?(x: number, y: number, z: number): number; world_solid_box?(ox: number, oy: number, oz: number, step: number, nx: number, ny: number, nz: number): number; world_under?(x: number, y: number, z: number, depth: number): number; rubble_tile?(x0: number, z0: number, step: number, n: number, fromY: number, depth: number, up: number): number; edits_room(words: number): number; merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number; merged_words(): number; fine_cells(on: number): void; fine_refused(): number; make_sector(sx: number, sy: number, sz: number, lod: number): number }
   // Open GPU and the page's WASM core in parallel so core compilation overlaps adapter/device creation (#83).
   const [gpu, innerInit] = await Promise.all([openGpu(), open<Core>(new URL('./core.wasm', import.meta.url).href)])
   useFineCore(innerInit)
@@ -287,6 +288,7 @@ async function main() {
     else inner.world_memory_budget?.(MAIN_BUDGET.keeps)
   }
   applyMainBudget()
+  if (podiumActive) inner.world_podium?.(1)
   // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
   // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).
   setTaken((c, x0, z0, size) => (c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96))
@@ -300,8 +302,8 @@ async function main() {
   const upright = innerHeight > innerWidth && !query.has('look') ? LOCAL?.upright : undefined
   const directLL = query.has('ll') && !!BAY_START
   const arrive = !query.has('at') && !directLL && LOCAL?.arrive?.at.length === 3 ? { ...LOCAL.arrive, ...(upright?.yaw !== undefined ? { yaw: upright.yaw } : {}), ...(upright?.pitch !== undefined ? { pitch: upright.pitch } : {}) } : null
-  let startX = arrive ? arrive.at[0] : BAY_START ? BAY_START[0] : BAY_ON ? 519_500 : 700, startZ = arrive ? arrive.at[2]! : BAY_START ? BAY_START[1] : BAY_ON ? 661_150 : 4070
-  const underfootPromise = STREAM ? underfoot(inner, startX, startZ) : Promise.resolve(true)
+  let startX = arrive ? arrive.at[0] : podiumActive ? 0 : BAY_START ? BAY_START[0] : BAY_ON ? 519_500 : 700, startZ = arrive ? arrive.at[2]! : podiumActive ? 0 : BAY_START ? BAY_START[1] : BAY_ON ? 661_150 : 4070
+  const underfootPromise = STREAM && !podiumActive ? underfoot(inner, startX, startZ) : Promise.resolve(true)
   const releasedPromise = LOCAL?.release ? where().catch(() => null) : Promise.resolve(null)
 
   const room = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize)
@@ -338,6 +340,7 @@ async function main() {
     bricksLater: !BAY_ON && query.get('bricks') === null ? { fineSun: query.get('finesun') === '1' } : undefined,
     // Each maker holds its own core and the tiles round what it makes (bay.ts `HOLD`): a phone has two (#450).
     workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
+    podium: podiumActive,
   })
   // Build independent GPU pipelines concurrently in two batches (#83) so shader compilation never serializes startup.
   const initDpr = Math.min(devicePixelRatio || 1, 2)
@@ -486,7 +489,7 @@ async function main() {
     eggSky(device, gpu.sceneFormat, march),
     people(device, gpu.sceneFormat, march),
     wand(device, gpu.sceneFormat, march, core, controls, over),
-    wheels(device, gpu.sceneFormat, march.localLights.buffer),
+    wheels(device, gpu.sceneFormat, march.localLights.buffer, march.tubeLights.buffer),
     restirAlloc && hasCompute
       ? createRestirDI(device, {
           maxSize: halfInitMax,
@@ -580,17 +583,17 @@ async function main() {
   }
   if (soundEnabled) void firstPicture.then(() => setTimeout(() => { void startSound() }, 0))
   march.detail = Number(query.get('detail') ?? 1)
-  march.maps = query.get('maps') !== '0'
+  march.maps = podiumActive ? false : query.get('maps') !== '0'
 
   // Where the Bay comes in tiles, the ones round the start and round where the page was told to stand come first.
   // Before the first picture only the finest round the start (#450): what is asked of the ground there, first on the
   // line. The coarser ones come after; the makers of sectors ask for what they need themselves.
-  if (STREAM) { const there = query.get('at')?.split(',').map(Number); await underfootPromise; void nearMain(inner, startX, startZ); if (there?.length === 3) await nearMain(inner, Math.round(there[0] * M), Math.round(there[2] * M)) }
+  if (STREAM && !podiumActive) { const there = query.get('at')?.split(',').map(Number); await underfootPromise; void nearMain(inner, startX, startZ); if (there?.length === 3) await nearMain(inner, Math.round(there[0] * M), Math.round(there[2] * M)) }
   loading.step('streets')
-  while (!BAY_ON && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
+  while (!BAY_ON && !podiumActive && core.ground_at(startX, startZ) < 120 && startX < 400_000) startX += 1280
   // A place given by latitude and longitude may be a roof: the eye starts over what stands there, not inside it.
-  const at = arrive ? arrive.at.map((c) => c / M) : stageWorkbench && !query.has('at') ? [83.5, Math.max(-2, core.ground_at(760, 4074) / M) + 2.4, 412.9] : numbers('at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.feet_at(startX, startZ) : 0) / M + 12, startZ / M])
-  const look = arrive && !query.has('look') ? [(arrive.yaw * 180) / Math.PI, (arrive.pitch * 180) / Math.PI] : stageWorkbench && !query.has('look') ? [-53.75, -8.56] : numbers('look', directLL ? [0, -10] : BAY_ON ? [64, 4] : [20, -8])
+  const at = arrive ? arrive.at.map((c) => c / M) : stageWorkbench && !query.has('at') ? (podiumActive ? [5.8, Math.max(0, core.ground_at(0, 0) / M) + 2.1, 5.0] : [83.5, Math.max(-2, core.ground_at(760, 4074) / M) + 2.4, 412.9]) : numbers('at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.feet_at(startX, startZ) : 0) / M + 12, startZ / M])
+  const look = arrive && !query.has('look') ? [(arrive.yaw * 180) / Math.PI, (arrive.pitch * 180) / Math.PI] : stageWorkbench && !query.has('look') ? (podiumActive ? [-131, -8.5] : [-53.75, -8.56]) : numbers('look', directLL ? [0, -10] : BAY_ON ? [64, 4] : [20, -8])
   /** The eye's angle from top to bottom, degrees. */
   let fov = Number(query.get('fov') ?? (arrive && upright?.fov) ?? (directLL ? undefined : LOCAL?.fov) ?? 70)
   /** How far the picture is turned about the look, clockwise as the eye sees, radians: a photograph's camera has it (#423). */
@@ -880,6 +883,15 @@ async function main() {
     hour = next
     const { sun, rawSun, day, low } = sunOf(hour)
     lightBy(sun, day, low, WHOLE_MOON, undefined, rawSun)
+  }
+  const setSunAngles = (azimuthDeg: number, elevationDeg: number) => {
+    const az = (azimuthDeg * Math.PI) / 180
+    const el = (Math.max(-35, Math.min(89, elevationDeg)) * Math.PI) / 180
+    const ce = Math.cos(el)
+    const lit = sunlight([ce * Math.sin(az), Math.sin(el), ce * Math.cos(az)])
+    hour = null
+    resetTaa()
+    lightBy(lit.sun, lit.day, lit.low, WHOLE_MOON, undefined, lit.rawSun)
   }
   /**
    * Lights the page as a real sky is (#524, almanac.ts: San Francisco's now): the hour its clocks say, its sun where it
@@ -1359,6 +1371,7 @@ async function main() {
     }
   }
   let portalLights: ((sink: LocalLightSink) => void) | null = null
+  let workbenchLights: ((sink: LocalLightSink) => void) | null = null
   const updateLocalLights = (v: View) => {
     if (pose.y > SPACE || off.has('lights')) { march.localLights.clear(); return }
     const ancX = Math.floor(v.eye[0] / SIDE) * SIDE
@@ -1376,6 +1389,7 @@ async function main() {
     falling.emitLights(march.localLights)
     smoke.lights(march.localLights)
     portalLights?.(march.localLights)
+    workbenchLights?.(march.localLights)
     deliveryCtrl?.lights(march.localLights, (performance.now() - started) / 1000)
     emitPlacedLamps(march.localLights)
     emitTunnelLights(march.localLights, v)
@@ -1814,10 +1828,11 @@ async function main() {
         restirFrame++
       }
       windowed = portalDraw?.(encoder, to, v, seconds, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined) === true
+      const studioDarkBackdrop = march.tubeLights.darkBackdrop > 0.01
       if (!march.under) {
-        farModel.draw(encoder, to, extView)
+        if (!studioDarkBackdrop) farModel.draw(encoder, to, extView)
         // Composite volumetric 3D clouds strictly behind marched geometry, farModel skyscrapers, and glass panes.
-        if (!indoors && volCloudsActive && volClouds) {
+        if (!indoors && !studioDarkBackdrop && volCloudsActive && volClouds) {
           volClouds.compositeSky(encoder, {
             target: to.color,
             format: gpu.sceneFormat,
@@ -1833,8 +1848,8 @@ async function main() {
             aspect,
           })
         }
-        if (!indoors) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
-        if (!froxelFogActive) marine.draw(encoder, to, farModel.depth, extView, seconds)
+        if (!indoors && !studioDarkBackdrop) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
+        if (!froxelFogActive && !studioDarkBackdrop) marine.draw(encoder, to, farModel.depth, extView, seconds)
       }
       if (!off.has('water')) water.draw(encoder, to, extView, seconds)
       // Draw loose rubble before patching velocity so its depth writes get marked (2.0, 2.0), then patch far/portal/eggs/rubble BEFORE tracked dynamic overlays.
@@ -1864,9 +1879,10 @@ async function main() {
         debris.draw(encoder, to, v, overlayTemporal)
         drawCrumbs = debris.ready
       }
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0)
+      const drawTubes = !indoors && march.tubeLights.prepare(to.size, v, overlayTemporal)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0)
       overlayPasses.passes = overlayMask ? 1 : 0
       if (overlayMask) {
         if (indoors) {
@@ -1896,6 +1912,7 @@ async function main() {
         if (drawInteriorSigns) interiorSys!.recordSigns(pass)
         if (drawPeople) folk.record(pass)
         if (drawCrumbs) debris.record(pass)
+        if (drawTubes) march.tubeLights.record(pass)
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (drawPieces) falling.recordGlass(pass)
         pass.end()
@@ -1908,7 +1925,7 @@ async function main() {
       if (combat && !off.has('combat')) combat.draw(encoder, to, v, seconds)
 
       // 6. 3D Froxel Volumetric Fog (active only during fog/rain/overcast; composited onto linear HDR BEFORE TAA & bloom).
-      if (froxelFogActive && froxelFog) {
+      if (froxelFogActive && froxelFog && !studioDarkBackdrop) {
         march.localLights.feedFroxel(froxelFog, 64)
         const cloudMist = Math.max(0, march.cloud - 0.15)
         const baseDens = fogLvl * 0.00095 + march.rain * 0.00075 + cloudMist * 0.00025
@@ -2186,6 +2203,7 @@ async function main() {
   const hireMover = () => {
     const w = share(new Worker(new URL(`./mover.ts${BAY}`, import.meta.url), { type: 'module' }))
     w.postMessage({ budget: MOVER_BUDGET })
+    if (podiumActive) w.postMessage({ podium: true })
     w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
       heed.message?.(e as MessageEvent<Answer>)
@@ -3996,6 +4014,7 @@ async function main() {
     dropped(prev)
     useFineCore(inner)
     applyMainBudget()
+  if (podiumActive) inner.world_podium?.(1)
     if (world.options.bricks) inner.fine_cells(1)
     for (const e of world.done()) tellCore(e.words)
     if (STREAM) {
@@ -5009,6 +5028,34 @@ async function main() {
       import(wbMod) as Promise<typeof import('./workbench.ts')>,
       import(wbVehMod) as Promise<typeof import('./workbench-vehicle.ts')>,
     ]).then(([wb, wbVeh]) => {
+      const setWorkbenchEnvironment = async (env: 'podium' | 'city') => {
+        const wantPodium = env === 'podium'
+        if (wantPodium === podiumActive) return
+        podiumActive = wantPodium
+        inner.world_podium?.(wantPodium ? 1 : 0)
+        march.maps = wantPodium ? false : query.get('maps') !== '0'
+        world.setPodium(wantPodium)
+        if (moverWorker) moverWorker.postMessage({ podium: wantPodium })
+        if (wantPodium) {
+          pose.x = 5.8
+          pose.y = core.ground_at(0, 0) / M + 2.1
+          pose.z = 5.0
+          pose.yaw = (-131 * Math.PI) / 180
+          pose.pitch = (-8.5 * Math.PI) / 180
+        } else {
+          pose.x = 83.5
+          pose.y = Math.max(-2, core.ground_at(760, 4074) / M) + 2.4
+          pose.z = 412.9
+          pose.yaw = (-53.75 * Math.PI) / 180
+          pose.pitch = (-8.56 * Math.PI) / 180
+        }
+        world.update([pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE])
+        resetTaa()
+        const waitEnd = performance.now() + 2500
+        while (performance.now() < waitEnd && world.stats.wholeLevels < 1) {
+          await new Promise<void>((r) => requestAnimationFrame(() => r()))
+        }
+      }
       const workbench = wb.createAssetWorkbench({
         pieces: falling,
         pose,
@@ -5017,6 +5064,9 @@ async function main() {
         groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
         setHour,
         getHour: () => hour,
+        setSunAngles,
+        setCloud: (v) => { march.cloud = Math.max(0, Math.min(1, v)); resetTaa() },
+        getCloud: () => march.cloud,
         setRain: (v) => { march.rain = v },
         getRain: () => march.rain,
         setFog: (v) => { marine.strength = Math.max(0, Math.min(1, v)) },
@@ -5027,6 +5077,11 @@ async function main() {
         },
         setFov: (v) => { fov = Math.max(20, Math.min(120, v)) },
         getFov: () => fov,
+        tubeLights: march.tubeLights,
+        setWorkbenchLights: (fn) => { workbenchLights = fn },
+        setEnvironment: setWorkbenchEnvironment,
+        getEnvironment: () => (podiumActive ? 'podium' : 'city'),
+        resetTaa,
         smoothen,
       })
       workbench.registerAdapter(wbVeh.createVehicleWorkbenchAdapter({
@@ -5035,13 +5090,25 @@ async function main() {
         wake: () => { bodies = Math.max(bodies, 1) },
       }))
       Object.assign((globalThis as unknown as { engine: object }).engine, { workbench })
+      const lightAsked = query.get('light')?.trim() as import('./workbench-lights.ts').StudioLightPresetId | undefined
+      const defaultLightPreset = lightAsked || (stageWorkbench && podiumActive && !query.has('hour') ? 'nfs-white' : undefined)
       const assetAsked = query.get('asset')?.trim()
-      if (stageWorkbench && assetAsked) {
-        void firstPicture.then(() => workbench.load({
-          url: assetAsked,
-          ...(query.get('assetType') ? { type: query.get('assetType')! } : {}),
-          ...(query.get('variant') ? { variant: query.get('variant')! } : {}),
-        })).catch((e: unknown) => console.warn(`workbench asset: ${e instanceof Error ? e.message : String(e)}`))
+      if (stageWorkbench && (assetAsked || defaultLightPreset)) {
+        void firstPicture.then(async () => {
+          if (assetAsked) {
+            await workbench.load({
+              url: assetAsked,
+              ...(query.get('assetType') ? { type: query.get('assetType')! } : {}),
+              ...(query.get('variant') ? { variant: query.get('variant')! } : {}),
+            })
+            if (!query.has('at') && !query.has('look')) {
+              try { await workbench.setCamera('three-quarter') } catch {}
+            }
+          }
+          if (defaultLightPreset) {
+            await workbench.setLighting({ preset: defaultLightPreset })
+          }
+        }).catch((e: unknown) => console.warn(`workbench boot: ${e instanceof Error ? e.message : String(e)}`))
       }
       return workbench
     }).catch((e: unknown) => console.warn(`workbench: ${e instanceof Error ? e.message : String(e)}`))

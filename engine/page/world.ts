@@ -61,6 +61,8 @@ export interface WorldOptions {
   maxWorkerWasmBytes?: number
   /** Minimum ms between lossless maker worker recycles (#544). Defaults to 15_000 ms. */
   recycleCooldownMs?: number
+  /** Pure Studio Podium world mode (#630): flat floor + turntable with zero buildings/roads. */
+  podium?: boolean
 }
 
 /** A run of the pool that is free. */
@@ -340,6 +342,7 @@ export class World {
     this.poolBuffer = device.createBuffer({ label: 'trees', size: poolWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     this.topBuffer = device.createBuffer({ label: 'boxes', size: this.stride * levels * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })) }
+    this.podium = !!options.podium
     for (let i = 0; i < options.workers; i++) this.workers.push(this.hire())
   }
 
@@ -348,6 +351,7 @@ export class World {
     const worker = share(new Worker(new URL(`./worker.ts${BAY}`, import.meta.url), { type: 'module' }))
     const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, retiring: false, lose: () => {} }
     if (this.core) worker.postMessage({ core: this.core })
+    if (this.podium) worker.postMessage({ podium: true })
     const isPillarAnswer = (msg: WorkerAnswer): msg is PillarAnswer => 'kind' in msg && msg.kind === 'pillars'
     worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
       if (isPillarAnswer(e.data)) {
@@ -496,6 +500,8 @@ export class World {
   }
   /** The core the workers were last told to use (`recore`), for one hired after. */
   private core: string | null = null
+  /** Pure Studio Podium world mode (#630): forwarded to newly hired workers and toggled via `setPodium`. */
+  private podium = false
   /** Consecutive `{ failed }` responses while `this.core` is active: caps bad-URL respawn churn (#330). */
   private coreFails = 0
   /** True once a hot-swapped `recore()` URL was dropped after repeated maker failures (#391). */
@@ -627,6 +633,31 @@ export class World {
         if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
         else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; changed = true }
         else if (level.state[slot] === STALE_FLYING) { level.state[slot] = STALE; changed = true }
+      }
+      if (changed) level.statsDirty = true
+    }
+    this.plan = true
+  }
+
+  /**
+   * Switches all sector-making workers into or out of pure Studio Podium mode (#630), marking loaded sectors stale
+   * so they rebuild cleanly against the podium floor or city terrain without leaving stale geometry behind.
+   */
+  setPodium(on: boolean) {
+    const want = !!on
+    if (this.podium === want) return
+    this.podium = want
+    this.failTries.clear()
+    this.holdOff.clear()
+    this.poolFullKeys.clear()
+    this.evictedKeys.clear()
+    for (const w of this.workers) w.worker.postMessage({ podium: want })
+    for (const level of this.levels) {
+      let changed = false
+      for (let slot = 0; slot < level.state.length; slot++) {
+        if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
+        else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; level.asked[slot] = 0; changed = true }
+        else if (level.state[slot] === STALE_FLYING) { level.state[slot] = STALE; level.asked[slot] = 0; changed = true }
       }
       if (changed) level.statsDirty = true
     }

@@ -2,10 +2,38 @@
 // Pixel-to-Source 3D DDA picking + bake provenance join, and extensible asset-type adapters.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { decodeSurface, faces as facesOf, thing as buildPiece } from './fine.ts'
+import type { LocalLightSink } from './lights.ts'
 import type { Piece, PieceDebugView, Pieces } from './pieces.ts'
 import { clipFineSkin } from './skin-clip.ts'
 import type { Born } from './told.ts'
+import type { TubeLights } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
+import {
+  STUDIO_LIGHT_PRESETS,
+  buildPresetState,
+  buildWorldTubeConfig,
+  emitStudioPoints,
+  hexToLinearRgb,
+  linearRgbToHex,
+  type StudioLightPresetId,
+  type StudioLightPresetMeta,
+  type StudioLightingPatch,
+  type StudioLightingState,
+  type StudioPointLightSpec,
+  type StudioTubeLocalSpec,
+} from './workbench-lights.ts'
+
+export {
+  STUDIO_LIGHT_PRESETS,
+  hexToLinearRgb,
+  linearRgbToHex,
+  type StudioLightPresetId,
+  type StudioLightPresetMeta,
+  type StudioLightingPatch,
+  type StudioLightingState,
+  type StudioPointLightSpec,
+  type StudioTubeLocalSpec,
+}
 
 export const WORKBENCH_DEBUG_VIEWS: readonly PieceDebugView[] = ['beauty', 'role', 'material', 'atlas', 'normal', 'deform']
 
@@ -160,6 +188,9 @@ export interface AssetWorkbenchHost {
   groundAt?(xCells: number, zCells: number): number
   setHour?(h: number | null): void
   getHour?(): number | null
+  setSunAngles?(azimuthDeg: number, elevationDeg: number): void
+  setCloud?(v: number): void
+  getCloud?(): number
   setRain?(r: number): void
   getRain?(): number
   setFog?(f: number): void
@@ -167,6 +198,11 @@ export interface AssetWorkbenchHost {
   setWeather?(w: string): void
   setFov?(fov: number): void
   getFov?(): number
+  tubeLights?: TubeLights
+  setWorkbenchLights?(fn: ((sink: LocalLightSink) => void) | null): void
+  setEnvironment?(env: 'podium' | 'city'): Promise<void> | void
+  getEnvironment?(): 'podium' | 'city'
+  resetTaa?(): void
   smoothen?(kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs?: number, surface?: Uint32Array): void
 }
 
@@ -186,7 +222,11 @@ export interface AssetWorkbench {
   patchMaskAndSwap(opts: Record<string, unknown>): Promise<Record<string, unknown>>
   unload(): Promise<void>
   setVariant(v: number | string): Promise<Record<string, unknown>>
-  setLighting(opts: { hour?: number | null; rain?: number; fog?: number; weather?: string }): Promise<Record<string, unknown>>
+  setLighting(opts: StudioLightingPatch): Promise<Record<string, unknown>>
+  getLighting(): StudioLightingState
+  lightPresets(): readonly StudioLightPresetMeta[]
+  setEnvironment(env: 'podium' | 'city'): Promise<Record<string, unknown>>
+  getEnvironment(): 'podium' | 'city'
   setDebugView(mode: PieceDebugView): PieceDebugView
   setCamera(presetOrPose: string | { preset?: string; at?: readonly [number, number, number]; look?: readonly [number, number]; lookAt?: readonly [number, number, number]; fov?: number }): Promise<Record<string, unknown>>
   action(name: string, params?: Record<string, unknown>): Promise<unknown>
@@ -688,6 +728,10 @@ export function pickFinePieces(
 /** Resolves default flat stage pad coordinates (world cells) when `spec.at` is omitted. */
 export function defaultStageAnchor(host: AssetWorkbenchHost, spec: Pick<AssetLoadSpec, 'at'>): [number, number, number] {
   if (spec.at) return [Math.round(spec.at[0]), Math.round(spec.at[1]), Math.round(spec.at[2])]
+  if (host.getEnvironment?.() === 'podium') {
+    const y = host.groundAt ? host.groundAt(0, 0) : 255
+    return [0, y, 0]
+  }
   const nearPad = Math.hypot(host.pose.x * 10 - 760, host.pose.z * 10 - 4074) < 500
   const x = nearPad ? 760 : Math.round(host.pose.x * 10)
   const z = nearPad ? 4074 : Math.round(host.pose.z * 10)
@@ -754,7 +798,7 @@ function createGenericPieceAdapter(): AssetWorkbenchAdapter {
 
       const detail = doc.detail?.png ? await decodeImageRgba(doc.detail.png) : null
       const provenance = await fetchProvenance(spec.provenanceUrl ?? (spec.url ?? ''))
-      const detailId = detail ? host.pieces.detail(`workbench:${id}`, detail.bitmap, true) : 0
+      const detailId = detail ? host.pieces.detail('workbench:active', detail.bitmap, true) : 0
       const anchor = defaultStageAnchor(host, spec)
       const basePos: [number, number, number] = [anchor[0], spec.at ? anchor[1] : anchor[1] + 4, anchor[2]]
 
@@ -874,7 +918,6 @@ function createGenericPieceAdapter(): AssetWorkbenchAdapter {
             if (p.surface) releaseBuffer(p.surface.buffer)
             if (p.origSurface) releaseBuffer(p.origSurface.buffer)
           }
-          detail?.bitmap.close()
         },
         meta: () => ({ parts: builtParts.length, hasDetail: !!detail, hasProvenance: !!provenance }),
       }
@@ -947,6 +990,43 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
   let active: LoadedAssetHandle | null = null
   let lastSpec: AssetLoadSpec | null = null
   let lastPick: AssetPickResult | null = null
+  let lighting: StudioLightingState = buildPresetState('sunlight')
+  let customSeq = 1
+
+  const stageFloorCenter = (): [number, number, number] => {
+    if (active) {
+      const gx = active.origin[0]
+      const gz = active.origin[2]
+      const gy = (host.groundAt ? host.groundAt(gx, gz) : Math.round(active.origin[1] - 4)) + 1
+      return [gx, gy, gz]
+    }
+    if (host.getEnvironment?.() === 'podium') return [0, (host.groundAt ? host.groundAt(0, 0) : 255) + 1, 0]
+    return [760, (host.groundAt ? host.groundAt(760, 4074) : 120) + 1, 4074]
+  }
+
+  const syncLightingRig = () => {
+    const center = stageFloorCenter()
+    const spanM = active ? Math.max(...active.boundsM) : 4.6
+    host.tubeLights?.setConfig(buildWorldTubeConfig(lighting, center, spanM))
+    if (lighting.points.some((p) => p.enabled && p.intensity > 0)) {
+      host.setWorkbenchLights?.((sink) => emitStudioPoints(lighting, center, spanM, sink))
+    } else {
+      host.setWorkbenchLights?.(null)
+    }
+  }
+
+  const applyLightingToHost = (useHour?: number | null) => {
+    if (useHour !== undefined) {
+      host.setHour?.(useHour)
+    } else {
+      host.setSunAngles?.(lighting.sunAzimuthDeg, lighting.sunElevationDeg)
+    }
+    host.setCloud?.(lighting.overcast)
+    host.setRain?.(lighting.rain)
+    host.setFog?.(lighting.fog)
+    syncLightingRig()
+    host.resetTaa?.()
+  }
 
   const inferType = async (spec: AssetLoadSpec): Promise<{ type: string; data?: unknown }> => {
     if (spec.type && adapters.has(spec.type)) return { type: spec.type, data: spec.data }
@@ -983,6 +1063,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       if (!adapter) throw new Error(`no workbench adapter registered for "${resolved.type}"`)
       active = await adapter.load({ ...spec, type: resolved.type, ...(resolved.data !== undefined ? { data: resolved.data } : {}) }, host)
       lastSpec = { ...spec, type: resolved.type }
+      syncLightingRig()
       await nextFrames(2)
       return workbench.status()
     },
@@ -990,9 +1071,6 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       const savedPose = { x: host.pose.x, y: host.pose.y, z: host.pose.z, yaw: host.pose.yaw, pitch: host.pose.pitch }
       const savedFov = host.getFov?.()
       const savedDebug = host.pieces.debugView
-      const savedHour = host.getHour?.()
-      const savedRain = host.getRain?.()
-      const savedFog = host.getFog?.()
       const nextSpec: AssetLoadSpec = {
         ...(lastSpec ? { type: lastSpec.type, at: active?.origin, yaw: active?.yaw } : {}),
         ...spec,
@@ -1005,9 +1083,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       host.pose.pitch = savedPose.pitch
       if (savedFov !== undefined) host.setFov?.(savedFov)
       host.pieces.debugView = savedDebug
-      if (savedHour !== undefined) host.setHour?.(savedHour)
-      if (savedRain !== undefined) host.setRain?.(savedRain)
-      if (savedFog !== undefined) host.setFog?.(savedFog)
+      syncLightingRig()
       await nextFrames(2)
       return workbench.status()
     },
@@ -1070,12 +1146,145 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       return workbench.status()
     },
     async setLighting(opts) {
-      if (opts.hour !== undefined) host.setHour?.(opts.hour)
-      if (opts.rain !== undefined) host.setRain?.(opts.rain)
-      if (opts.fog !== undefined) host.setFog?.(opts.fog)
+      let useHour: number | null | undefined = undefined
+      if (opts.preset) {
+        lighting = buildPresetState(opts.preset)
+      }
+      if (opts.clearLights) {
+        lighting.tubes = []
+        lighting.points = []
+        lighting.preset = 'custom'
+      }
+      if (opts.tubes) {
+        lighting.tubes = opts.tubes.map((t) => ({
+          ...t,
+          a: [t.a[0], t.a[1], t.a[2]],
+          b: [t.b[0], t.b[1], t.b[2]],
+          color: [t.color[0], t.color[1], t.color[2]],
+        }))
+        lighting.preset = 'custom'
+      }
+      if (opts.points) {
+        lighting.points = opts.points.map((p) => ({
+          ...p,
+          pos: [p.pos[0], p.pos[1], p.pos[2]],
+          color: [p.color[0], p.color[1], p.color[2]],
+        }))
+        lighting.preset = 'custom'
+      }
+      if (opts.addTube) {
+        const id = opts.addTube.id || `tube-${customSeq++}`
+        lighting.tubes.push({
+          id,
+          label: opts.addTube.label || `Custom Tube ${customSeq - 1}`,
+          group: opts.addTube.group || 'custom',
+          a: opts.addTube.a ? [opts.addTube.a[0], opts.addTube.a[1], opts.addTube.a[2]] : [-26, 22, -24],
+          b: opts.addTube.b ? [opts.addTube.b[0], opts.addTube.b[1], opts.addTube.b[2]] : [26, 22, -24],
+          radius: opts.addTube.radius ?? 0.45,
+          color: opts.addTube.color ? [opts.addTube.color[0], opts.addTube.color[1], opts.addTube.color[2]] : [0.95, 0.97, 1.0],
+          intensity: opts.addTube.intensity ?? 4.2,
+          enabled: opts.addTube.enabled !== false,
+        })
+        lighting.preset = 'custom'
+      }
+      if (opts.addPoint) {
+        const id = opts.addPoint.id || `point-${customSeq++}`
+        lighting.points.push({
+          id,
+          label: opts.addPoint.label || `Point Light ${customSeq - 1}`,
+          pos: opts.addPoint.pos ? [opts.addPoint.pos[0], opts.addPoint.pos[1], opts.addPoint.pos[2]] : [16, 20, 16],
+          color: opts.addPoint.color ? [opts.addPoint.color[0], opts.addPoint.color[1], opts.addPoint.color[2]] : [1.0, 0.9, 0.75],
+          intensity: opts.addPoint.intensity ?? 1.2,
+          range: opts.addPoint.range ?? 60,
+          enabled: opts.addPoint.enabled !== false,
+        })
+        lighting.preset = 'custom'
+      }
+      if (opts.removeLight) {
+        lighting.tubes = lighting.tubes.filter((t) => t.id !== opts.removeLight)
+        lighting.points = lighting.points.filter((p) => p.id !== opts.removeLight)
+        lighting.preset = 'custom'
+      }
+      if (opts.toggleLight) {
+        const { id, enabled } = opts.toggleLight
+        const tube = lighting.tubes.find((t) => t.id === id)
+        if (tube) tube.enabled = enabled !== undefined ? enabled : !tube.enabled
+        const pt = lighting.points.find((p) => p.id === id)
+        if (pt) pt.enabled = enabled !== undefined ? enabled : !pt.enabled
+      }
+      if (opts.updateTube) {
+        const u = opts.updateTube
+        const tube = lighting.tubes.find((t) => t.id === u.id)
+        if (tube) {
+          if (u.enabled !== undefined) tube.enabled = u.enabled
+          if (u.color) tube.color = [u.color[0], u.color[1], u.color[2]]
+          if (u.intensity !== undefined) tube.intensity = Math.max(0, u.intensity)
+          if (u.radius !== undefined) tube.radius = clamp(u.radius, 0.15, 2.0)
+          if (u.a) tube.a = [u.a[0], u.a[1], u.a[2]]
+          if (u.b) tube.b = [u.b[0], u.b[1], u.b[2]]
+        }
+      }
+      if (opts.updatePoint) {
+        const u = opts.updatePoint
+        const pt = lighting.points.find((p) => p.id === u.id)
+        if (pt) {
+          if (u.enabled !== undefined) pt.enabled = u.enabled
+          if (u.color) pt.color = [u.color[0], u.color[1], u.color[2]]
+          if (u.intensity !== undefined) pt.intensity = Math.max(0, u.intensity)
+          if (u.range !== undefined) pt.range = clamp(u.range, 8, 68)
+          if (u.pos) pt.pos = [u.pos[0], u.pos[1], u.pos[2]]
+        }
+      }
+      if (opts.rigYawDeg !== undefined) lighting.rigYawDeg = ((opts.rigYawDeg % 360) + 360) % 360
+      if (opts.sunAzimuthDeg !== undefined) lighting.sunAzimuthDeg = ((opts.sunAzimuthDeg % 360) + 360) % 360
+      if (opts.sunElevationDeg !== undefined) lighting.sunElevationDeg = clamp(opts.sunElevationDeg, -30, 88)
+      if (opts.overcast !== undefined) lighting.overcast = clamp(opts.overcast, 0, 1)
+      if (opts.rain !== undefined) lighting.rain = clamp(opts.rain, 0, 1)
+      if (opts.fog !== undefined) lighting.fog = clamp(opts.fog, 0, 1)
+      if (opts.darkBackdrop !== undefined) lighting.darkBackdrop = clamp(opts.darkBackdrop, 0, 1)
+      if (opts.floorGloss !== undefined) lighting.floorGloss = clamp(opts.floorGloss, 0, 1)
+      if (opts.envDim !== undefined) lighting.envDim = clamp(opts.envDim, 0, 1)
+      if (opts.hour !== undefined) {
+        useHour = opts.hour
+        // If caller explicitly sets an outdoor hour without specifying darkBackdrop/preset, reveal the sky/sunlight.
+        if (!opts.preset && opts.darkBackdrop === undefined && opts.envDim === undefined) {
+          lighting.darkBackdrop = 0
+          lighting.envDim = 0
+          lighting.preset = 'custom'
+        }
+      }
       if (opts.weather !== undefined) host.setWeather?.(opts.weather)
+      applyLightingToHost(useHour)
       await nextFrames(2)
       return workbench.status()
+    },
+    getLighting() {
+      return {
+        ...lighting,
+        tubes: lighting.tubes.map((t) => ({ ...t, a: [...t.a] as [number, number, number], b: [...t.b] as [number, number, number], color: [...t.color] as [number, number, number] })),
+        points: lighting.points.map((p) => ({ ...p, pos: [...p.pos] as [number, number, number], color: [...p.color] as [number, number, number] })),
+      }
+    },
+    lightPresets() {
+      return STUDIO_LIGHT_PRESETS
+    },
+    async setEnvironment(env) {
+      const targetEnv = env === 'city' ? 'city' : 'podium'
+      await host.setEnvironment?.(targetEnv)
+      await nextFrames(2)
+      if (active && lastSpec) {
+        const reloadSpec: AssetLoadSpec = { ...lastSpec }
+        delete reloadSpec.at
+        await workbench.load(reloadSpec)
+        try { await workbench.setCamera('three-quarter') } catch {}
+      } else {
+        syncLightingRig()
+      }
+      await nextFrames(3)
+      return workbench.status()
+    },
+    getEnvironment() {
+      return host.getEnvironment?.() ?? 'city'
     },
     setDebugView(mode) {
       host.pieces.debugView = WORKBENCH_DEBUG_VIEWS.includes(mode) ? mode : 'beauty'
@@ -1154,11 +1363,25 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     status() {
       return {
         adapters: workbench.adapters(),
+        environment: workbench.getEnvironment(),
         debugView: host.pieces.debugView,
         hour: host.getHour?.() ?? null,
         rain: host.getRain?.() ?? 0,
         fog: host.getFog?.() ?? 0,
         fov: host.getFov?.() ?? 70,
+        lighting: {
+          preset: lighting.preset,
+          rigYawDeg: lighting.rigYawDeg,
+          sunAzimuthDeg: lighting.sunAzimuthDeg,
+          sunElevationDeg: lighting.sunElevationDeg,
+          overcast: lighting.overcast,
+          darkBackdrop: lighting.darkBackdrop,
+          floorGloss: lighting.floorGloss,
+          envDim: lighting.envDim,
+          tubeCount: lighting.tubes.length,
+          enabledTubes: lighting.tubes.filter((t) => t.enabled && t.intensity > 0).length,
+          pointCount: lighting.points.length,
+        },
         pose: {
           x: Number(host.pose.x.toFixed(2)),
           y: Number(host.pose.y.toFixed(2)),

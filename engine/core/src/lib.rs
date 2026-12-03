@@ -26,6 +26,7 @@ pub mod melee;
 mod melee_ffi;
 pub mod nav;
 pub mod perception;
+pub mod podium;
 pub mod ragdoll;
 pub mod scratch;
 pub mod solver;
@@ -1117,10 +1118,27 @@ pub extern "C" fn hero_owns_tree(sort: u32, u: f32, w: f32) -> i32 {
     (sort == heroes::CONSERVATORY && heroes::valley_palm_return(u, w)) as i32
 }
 
-/// Generated-town shop nearest the requested column, or null in the Bay or outside a town block.
+/// Switches this instance into or out of pure Studio Podium mode (#630): an infinite flat studio floor at
+/// `y = 255` with a flush circular turntable at `(0, 0)` and zero buildings, roads, trees, or poles.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_podium(on: u32) {
+    let want = on != 0;
+    if podium::on() == want {
+        return;
+    }
+    podium::set(want);
+    INSTANCE.with_borrow_mut(|i| {
+        i.finer_of = None;
+        i.bodies = None;
+        i.out_pending = false;
+        i.nav.reset();
+    });
+}
+
+/// Generated-town shop nearest the requested column, or null in the Bay, on the podium, or outside a town block.
 #[unsafe(no_mangle)]
 pub extern "C" fn town_shop_front(x: i32, z: i32, shop: u32) -> *const i32 {
-    if bay::on() || shop >= 5 || x.unsigned_abs() > 10_000_000 || z.unsigned_abs() > 10_000_000 {
+    if podium::on() || bay::on() || shop >= 5 || x.unsigned_abs() > 10_000_000 || z.unsigned_abs() > 10_000_000 {
         return std::ptr::null();
     }
     let Some(front) = city::shop_front(x, z, shop) else { return std::ptr::null() };
@@ -1140,10 +1158,16 @@ pub extern "C" fn feet_at(x: i32, z: i32) -> i32 {
 }
 
 /// Where the ground's surface is at a column of the Bay, in quarter cells (2.5 cm): what a wheel meets on a graded road
-/// (bay.rs `surface4`). In the town, the top of its top cell.
+/// (bay.rs `surface4`). On the podium or in the town, the top of its top cell.
 #[unsafe(no_mangle)]
 pub extern "C" fn surface4_at(x: i32, z: i32) -> i32 {
-    if bay::on() { bay::surface4(x, z) } else { city::footing(x, z).0 * 4 }
+    if podium::on() {
+        (podium::FLOOR_Y + 1) * 4
+    } else if bay::on() {
+        bay::surface4(x, z)
+    } else {
+        city::footing(x, z).0 * 4
+    }
 }
 
 /// What is under someone on foot at a column by the town's rule: the sort of block (0 open country, 1 shore, 2 park,
@@ -1547,7 +1571,9 @@ pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, 
         inst.rubble_cols.resize(count, empty_col);
         inst.rubble_heights.resize(count, 0.0);
 
-        if bay::on() {
+        if podium::on() {
+            podium::rubble_tile_cols(x0, z0, step, n_u, &mut inst.rubble_cols[..count]);
+        } else if bay::on() {
             bay::rubble_tile_cols(x0, z0, step, n_u, &mut inst.rubble_cols[..count]);
         } else {
             city::rubble_tile_cols(x0, z0, step, n_u, &mut inst.rubble_cols[..count]);

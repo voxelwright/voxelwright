@@ -736,7 +736,11 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { if (t >= seaOut) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
-      if (rd.y < 0.0 && ro.y + rd.y * t > roof && !plain) { t = min((roof - ro.y) * inv.y, leaveAt) + eps; }
+      if (rd.y < 0.0 && ro.y + rd.y * t > roof && !plain) {
+        let roofT = (roof - ro.y) * inv.y;
+        if (roofT < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+        t = min(roofT, leaveAt) + eps;
+      }
     }
     if (t >= leaveAt) { if (rd.y > 0.0 && ro.y < g.sea && !through && t >= (g.sea - ro.y) * inv.y) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
     var size = 0;
@@ -2304,7 +2308,11 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
       supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
-      if (rd.y < 0.0 && ro.y + rd.y * t > roof) { t = min((roof - ro.y) * inv.y, leaveAt) + eps; }
+      if (rd.y < 0.0 && ro.y + rd.y * t > roof) {
+        let roofT = (roof - ro.y) * inv.y;
+        if (roofT < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+        t = min(roofT, leaveAt) + eps;
+      }
     }
     if (t >= leaveAt) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
     let q = q0 + rd * (t * lv.scale);
