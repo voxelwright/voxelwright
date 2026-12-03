@@ -3416,6 +3416,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         opts?.depth !== undefined ? opts.depth : lastDepthView,
         opts?.portal ?? null,
         look,
+        day,
+        1,
+        low,
       )
       return true
     },
@@ -3506,7 +3509,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         )
         if (options?.presentTo && extGlow) {
           const presentEnc = device.createCommandEncoder({ label: 'march-photo-present' })
-          extGlow(presentEnc, photoPass.source, options.presentTo, rain, photoTime, undefined, lightsNow(), undefined, 0, 0, null, renderTarget.depth, null, photoLook)
+          extGlow(presentEnc, photoPass.source, options.presentTo, rain, photoTime, undefined, lightsNow(), undefined, 0, 0, null, renderTarget.depth, null, photoLook, day, 1, low)
           device.queue.submit([presentEnc.finish()])
         }
         return {
