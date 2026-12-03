@@ -189,7 +189,6 @@ const STYLE = /* css */ `
 #realm .sky .rates > label:last-child { grid-column: 1 / -1; }
 #realm .sky .upscale-modes { grid-auto-flow: column; grid-template-columns: 0.95fr 1.3fr 0.85fr; }
 #realm .sky .res-presets { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
-html.first #realm .sky :is(.res-upscale, .res-presets) { display: none; }
 /* The tools: a bank along the bottom, in the smaller size of the key font (typeface.ts), so that the bank stands clear of
    the place's name in the corner. The kit draws a key's side walls over its padding, the left one the wider: five and a
    half cells before its words and four after, so a word's first figure stands clear of the wall (3 Big charge, #450). */
