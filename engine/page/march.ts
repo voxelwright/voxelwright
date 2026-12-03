@@ -15,7 +15,7 @@ import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
 import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
-import { beamCode, halfGbufCode, patchVelocityCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, type TraceCodeDeps } from './march-trace.ts'
+import { beamCode, halfGbufCode, patchVelocityCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
 import { shadeCode, type ShadeCodeDeps } from './march-shade.ts'
 
 /**
@@ -41,6 +41,8 @@ const GTAO_ON = new URLSearchParams(globalThis.location?.search ?? '').get('gtao
 /** Diagnostic override: `?gi=0` disables voxel-native 3D clipmap GI + SVGF allocation and warmup; `?gi=1` forces it on phones. */
 const giQuery = new URLSearchParams(globalThis.location?.search ?? '').get('gi')
 const GI_ON = giQuery === '1' || (giQuery !== '0' && BUDGET.gi)
+/** Diagnostic override: `?split_refl=0` falls back to inline reflections in `march-shade.ts`. */
+const SPLIT_REFL_ASKED = new URLSearchParams(globalThis.location?.search ?? '').get('split_refl') !== '0'
 
 /** The colours every thing in the world shares: 0 is the material's own, 1 to 15 white to black, then 24 hues in ten tones (kinds.rs). */
 export function palette(): Float32Array<ArrayBuffer> {
@@ -983,6 +985,8 @@ export interface MarcherDrawExtra {
   readonly restirReset?: boolean
   /** Monotonic frame counter seeding ReSTIR-DI RNG & Vogel disk jitter. */
   readonly restirFrame?: number
+  /** Monotonic frame counter seeding 2x2 Bayer temporal rough GGX reflection accumulation. */
+  readonly reflFrame?: number
 }
 
 export interface MarcherExternalPasses {
@@ -1053,6 +1057,14 @@ export interface Marcher {
   readonly surfaceAuxView: GPUTextureView
   /** Sparse half-res primary raymarch + analytic plane re-intersection (zero extra VRAM when false on phones). */
   sparseVis: boolean
+  /** Compacted material-split reflection indirect worklist + 2x2 Bayer temporal rough GGX pass (zero extra VRAM when false on phones). */
+  splitRefl: boolean
+  /** Whether the compacted material-split reflection pass ran on the most recent `draw()`. */
+  readonly reflRan: boolean
+  /** Persistent resource & dispatch statistics for the compacted reflection pass. */
+  readonly reflStats: { readonly active: boolean; readonly size: readonly [number, number]; readonly reallocs: number; readonly dispatches: number }
+  /** Reads back the most recent compacted reflection worklist dispatch stats (`wgX`, active tile `count`, `totalTiles`). Allocates readback staging lazily on first call. */
+  readReflWorklistStats(): Promise<{ wgX: number; count: number; totalTiles: number } | null>
   /** Primary geometry visibility buffer 0 (rgba32uint: cell xyz, packed kind/level/face/flags w). */
   readonly vis0View: GPUTextureView
   /** Primary geometry visibility buffer 1 (rgba32float: hitT, pane1T, pane1Meta, workSteps). */
@@ -1134,16 +1146,23 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
   const canF16 = device.features?.has?.('shader-f16') ?? false
 
+  let splitReflOn: boolean = SPLIT_REFL_ASKED && BUDGET.sparseVis && BUDGET.splitRefl && hasCompute && !behind
+
   const traceDeps: TraceCodeDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP }
   const shadeDepsFor = (useF16: boolean): ShadeCodeDeps => ({
     GLOBALS, SCREEN, LIGHT: lightWgsl(useF16), GLASS, PAINT: PAINT + AUTOTILE, AIR, NOISE,
     NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, FOG, sunlitText,
     PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, INLOOP,
+    SUN_AROUND, SUN_SIDE, SUN_TILE,
   })
+  const reflDeps: ReflCodeDeps = {
+    GLOBALS, LIGHT: lightWgsl(canF16), GLASS, AIR, NOISE, LANDMARK_LIGHT, sunlitText,
+    PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, INLOOP,
+  }
 
   const buildModules = async (change?: (wgsl: string) => string) => {
     const shadeSrc = shadeCode(world, shadeDepsFor(canF16), canF16)
-    const [shadeMod, sunMod, beamMod, visMod, visDepthMod, halfGbufMod, patchVelMod] = await Promise.all([
+    const [shadeMod, sunMod, beamMod, visMod, visDepthMod, halfGbufMod, patchVelMod, reflMod] = await Promise.all([
       shader(device, 'march-shade', change ? change(shadeSrc) : shadeSrc),
       shader(device, 'march-sun', sunCode(world, traceDeps)),
       hasCompute ? shader(device, 'march-beam', beamCode(world, traceDeps, behind)) : Promise.resolve(null),
@@ -1151,8 +1170,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       hasCompute ? shader(device, 'march-vis-depth', visDepthCode(traceDeps)) : Promise.resolve(null),
       hasCompute && !behind ? shader(device, 'march-half-gbuf', halfGbufCode(traceDeps)) : Promise.resolve(null),
       hasCompute ? shader(device, 'march-patch-vel', patchVelocityCode(traceDeps)) : Promise.resolve(null),
+      hasCompute && !behind && splitReflOn ? shader(device, 'march-refl', reflCode(world, reflDeps, canF16)) : Promise.resolve(null),
     ])
-    return { shadeMod, sunMod, beamMod, visMod, visDepthMod, halfGbufMod, patchVelMod }
+    return { shadeMod, sunMod, beamMod, visMod, visDepthMod, halfGbufMod, patchVelMod, reflMod }
   }
 
   const initMods = await buildModules()
@@ -1289,8 +1309,71 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 4, visibility: F, texture: { sampleType: 'unfilterable-float' } },
       { binding: 5, visibility: F, texture: { sampleType: 'unfilterable-float' } },
       { binding: 6, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 7, visibility: F, texture: { sampleType: 'unfilterable-float' } },
     ],
   })
+  // Pass 1.6 compacted material-split reflection compute layouts (#601).
+  const reflWorldLayout0 = device.createBindGroupLayout({
+    label: 'march-refl-world-bgl0',
+    entries: [
+      { binding: 0, visibility: C, buffer: {} },
+      { binding: 1, visibility: C, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: C, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: C, buffer: {} },
+      { binding: 4, visibility: C, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+    ],
+  })
+  const reflClassifyLayout1 = device.createBindGroupLayout({
+    label: 'march-refl-classify-bgl1',
+    entries: [
+      { binding: 0, visibility: C, buffer: {} },
+      { binding: 1, visibility: C, buffer: {} },
+      { binding: 2, visibility: C, texture: { sampleType: 'uint' } },
+      { binding: 3, visibility: C, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 4, visibility: C, buffer: { type: 'storage' } },
+      { binding: 5, visibility: C, buffer: { type: 'storage' } },
+      { binding: 6, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+    ],
+  })
+  const reflTraceLayout1 = device.createBindGroupLayout({
+    label: 'march-refl-trace-bgl1',
+    entries: [
+      { binding: 0, visibility: C, buffer: {} },
+      { binding: 1, visibility: C, buffer: {} },
+      { binding: 2, visibility: C, texture: { sampleType: 'uint' } },
+      { binding: 3, visibility: C, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 6, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      { binding: 7, visibility: C, buffer: { type: 'read-only-storage' } },
+      { binding: 8, visibility: C, buffer: { type: 'read-only-storage' } },
+    ],
+  })
+  const reflDenoiseLayout1 = device.createBindGroupLayout({
+    label: 'march-refl-denoise-bgl1',
+    entries: [
+      { binding: 0, visibility: C, buffer: {} },
+      { binding: 1, visibility: C, buffer: {} },
+      { binding: 2, visibility: C, texture: { sampleType: 'uint' } },
+      { binding: 3, visibility: C, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 9, visibility: C, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 10, visibility: C, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 11, visibility: C, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 12, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      { binding: 13, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+    ],
+  })
+  const reflSkyLayout2 = device.createBindGroupLayout({
+    label: 'march-refl-sky-bgl2',
+    entries: [
+      { binding: 0, visibility: C, texture: { sampleType: 'float', viewDimension: '2d' } },
+      { binding: 1, visibility: C, sampler: { type: 'filtering' } },
+      { binding: 2, visibility: C, texture: { sampleType: 'float', viewDimension: '3d' } },
+      { binding: 3, visibility: C, sampler: { type: 'filtering' } },
+      { binding: 4, visibility: C, buffer: { type: 'read-only-storage' } },
+    ],
+  })
+  const reflClassifyLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, reflClassifyLayout1] })
+  const reflTraceLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, reflTraceLayout1, reflSkyLayout2] })
+  const reflDenoiseLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, reflDenoiseLayout1] })
   // @group(2): 512-light 3D frustum-clustered light buffers (matches lights.ts `clusterBindGroupLayout`).
   const shadeLayout2 = device.createBindGroupLayout({
     label: 'march-shade-cluster-bgl',
@@ -1414,6 +1497,18 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
           fragment: { module: mod, entryPoint: 'fs_patch_vel', targets: [{ format: VELOCITY_FORMAT }] },
         })
       : Promise.resolve(null)
+  const makeReflClassifyPipeline = (mod: GPUShaderModule | null) =>
+    mod && hasCompute
+      ? device.createComputePipelineAsync({ label: 'march-refl-classify', layout: reflClassifyLayout, compute: { module: mod, entryPoint: 'cs_refl_classify' } })
+      : Promise.resolve(null)
+  const makeReflTracePipeline = (mod: GPUShaderModule | null, night: boolean) =>
+    mod && hasCompute
+      ? device.createComputePipelineAsync({ label: `march-refl-trace${night ? ' night' : ''}`, layout: reflTraceLayout, compute: { module: mod, entryPoint: 'cs_refl_trace', constants: { NIGHT: night ? 1 : 0 } } })
+      : Promise.resolve(null)
+  const makeReflDenoisePipeline = (mod: GPUShaderModule | null) =>
+    mod && hasCompute
+      ? device.createComputePipelineAsync({ label: 'march-refl-denoise', layout: reflDenoiseLayout, compute: { module: mod, entryPoint: 'cs_refl_denoise' } })
+      : Promise.resolve(null)
   const makeSunUpdater = () =>
     hasCompute && SUN_COMPUTE_ON
       ? createComputeSunUpdater(device, {
@@ -1440,11 +1535,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   ]
 
   // ── Deferred Shade pipeline cache (Pass 2: no FAR_MODEL permutation needed!) ──
-  const shadeKeyOf = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false) =>
-    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0)}`
-  const shadeLabel = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean) => {
-    if (!foggy && !night && !isUnder && !occ && !readback && !useCluster && !useGi && !useRestir && targetFormat === format) return `${mirrors ? 'march' : 'march without mirrors'}${useGtao ? ' gtao' : ''}`
-    return `march${mirrors ? '' : ' without mirrors'}${foggy ? ' in fog' : ''}${night ? ' night' : ''}${isUnder ? ' under' : ''}${occ ? ' occ' : ''}${useGtao ? ' gtao' : ''}${useCluster ? ' cluster' : ''}${useGi ? ' gi' : ''}${useRestir ? ' restir' : ''}${readback ? ' readback' : ''} (${targetFormat})`
+  const defaultSplitRefl = (mirrors: boolean) => mirrors && splitReflOn && hasCompute && !behind
+  const shadeKeyOf = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false) =>
+    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0)}`
+  const shadeLabel = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean, useSplitRefl: boolean) => {
+    const sr = mirrors && useSplitRefl && !isUnder && !readback
+    if (!foggy && !night && !isUnder && !occ && !readback && !useCluster && !useGi && !useRestir && !sr && targetFormat === format) return `${mirrors ? 'march' : 'march without mirrors'}${useGtao ? ' gtao' : ''}`
+    return `march${mirrors ? '' : ' without mirrors'}${foggy ? ' in fog' : ''}${night ? ' night' : ''}${isUnder ? ' under' : ''}${occ ? ' occ' : ''}${useGtao ? ' gtao' : ''}${useCluster ? ' cluster' : ''}${useGi ? ' gi' : ''}${useRestir ? ' restir' : ''}${sr ? ' split-refl' : ''}${readback ? ' readback' : ''} (${targetFormat})`
   }
   const shadeTargets = (mirrors: boolean, targetFormat: GPUTextureFormat, readback: boolean): GPUColorTargetState[] => {
     if (readback) return [{ format: targetFormat }]
@@ -1453,8 +1550,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       ? [{ format: targetFormat }, { format: VELOCITY_FORMAT }, { format: VIS_NORMAL_FORMAT }, { format: PANES_FORMAT }]
       : [{ format: targetFormat }, { format: VELOCITY_FORMAT }, { format: VIS_NORMAL_FORMAT }]
   }
-  const shadeDesc = (mod: GPUShaderModule, mirrors: boolean, foggy = false, night = false, isUnder = false, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false): GPURenderPipelineDescriptor => ({
-    label: shadeLabel(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir),
+  const shadeDesc = (mod: GPUShaderModule, mirrors: boolean, foggy = false, night = false, isUnder = false, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false): GPURenderPipelineDescriptor => ({
+    label: shadeLabel(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl),
     layout: shadeLayout,
     vertex: { module: mod, entryPoint: 'vs' },
     fragment: {
@@ -1462,6 +1559,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       entryPoint: 'fs',
       constants: {
         MIRRORS: mirrors && !isUnder ? 1 : 0,
+        SPLIT_REFL: mirrors && useSplitRefl && !isUnder && !readback ? 1 : 0,
         FOGGY: foggy ? 1 : 0,
         NIGHT: night ? 1 : 0,
         UNDERWATER: isUnder ? 1 : 0,
@@ -1476,9 +1574,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
   })
-  const shadingAs = (mod: GPUShaderModule, mirrors: boolean, foggy = false, night = false, isUnder = false, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false) =>
-    device.createRenderPipelineAsync(shadeDesc(mod, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir))
-  const shading = (mod: GPUShaderModule, defer = false, useGtao = gtaoWanted) => Promise.all([defer ? null : shadingAs(mod, true, false, false, false, false, format, false, useGtao), shadingAs(mod, false, false, false, false, false, format, false, useGtao)])
+  const shadingAs = (mod: GPUShaderModule, mirrors: boolean, foggy = false, night = false, isUnder = false, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false) =>
+    device.createRenderPipelineAsync(shadeDesc(mod, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl))
+  const shading = (mod: GPUShaderModule, defer = false, useGtao = gtaoWanted, useSplitRefl = defaultSplitRefl(true)) => Promise.all([defer ? null : shadingAs(mod, true, false, false, false, false, format, false, useGtao, false, false, false, useSplitRefl), shadingAs(mod, false, false, false, false, false, format, false, useGtao, false, false, false, false)])
   const sunning = (mod: GPUShaderModule) => device.createRenderPipelineAsync({
     label: 'sun map',
     layout: sunLayout,
@@ -1486,8 +1584,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     fragment: { module: mod, entryPoint: 'fs_sun', targets: [{ format: 'r32float' }] },
   })
 
-  const [[initMirrors, initPlain], initSun, initBeam, initVisPlain, initVisMirrors, initVisCoarsePlain, initVisFlatPlain, initVisEdgePlain, initVisCoarseMirrors, initVisFlatMirrors, initVisEdgeMirrors, initVisDepth, initHalfGbuf, initPatchVel, initSunUpdater, initGtao, initVoxelizer] = await Promise.all([
-    shading(initMods.shadeMod, deferMirrors, gtaoWanted),
+  const initUseSplitRefl = defaultSplitRefl(true)
+  const [[initMirrors, initPlain], initSun, initBeam, initVisPlain, initVisMirrors, initVisCoarsePlain, initVisFlatPlain, initVisEdgePlain, initVisCoarseMirrors, initVisFlatMirrors, initVisEdgeMirrors, initVisDepth, initHalfGbuf, initPatchVel, initReflClassify, initReflTraceDay, initReflTraceNight, initReflDenoise, initSunUpdater, initGtao, initVoxelizer] = await Promise.all([
+    shading(initMods.shadeMod, deferMirrors, gtaoWanted, initUseSplitRefl),
     sunning(initMods.sunMod),
     makeBeamPipeline(initMods.beamMod),
     makeVisPipeline(initMods.visMod, false, false, false),
@@ -1501,6 +1600,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     makeVisDepthPipeline(initMods.visDepthMod),
     makeHalfGbufPipeline(initMods.halfGbufMod),
     makePatchVelPipeline(initMods.patchVelMod),
+    makeReflClassifyPipeline(initMods.reflMod),
+    makeReflTracePipeline(initMods.reflMod, false),
+    makeReflTracePipeline(initMods.reflMod, true),
+    makeReflDenoisePipeline(initMods.reflMod),
     makeSunUpdater(),
     gtaoWanted ? createGtao(device, gtaoMax, { halfRes: true, temporal: BUDGET.taaMeta }) : Promise.resolve<GtaoPass | null>(null),
     makeVoxelizer(),
@@ -1508,11 +1611,38 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   let shadeModNow = initMods.shadeMod
   let visModNow = initMods.visMod
+  let reflModNow: GPUShaderModule | null = initMods.reflMod
   let beamPipeline = initBeam
   let sunPipeline = initSun
   const visDepthPipeline = initVisDepth
   const halfGbufPipeline = initHalfGbuf
   const patchVelPipeline = initPatchVel
+  let reflClassifyPipe: GPUComputePipeline | null = initReflClassify
+  let reflTraceDayPipe: GPUComputePipeline | null = initReflTraceDay
+  let reflTraceNightPipe: GPUComputePipeline | null = initReflTraceNight
+  let reflDenoisePipe: GPUComputePipeline | null = initReflDenoise
+  let reflLoading: Promise<void> | null = null
+  const ensureReflPipelines = () => {
+    if (!hasCompute || behind || !splitReflOn) return
+    if (reflClassifyPipe && reflTraceDayPipe && reflTraceNightPipe && reflDenoisePipe) return
+    if (reflLoading) return
+    reflLoading = (async () => {
+      const mod = reflModNow ?? await shader(device, 'march-refl', reflCode(world, reflDeps, canF16))
+      const [cls, trDay, trNight, den] = await Promise.all([
+        makeReflClassifyPipeline(mod),
+        makeReflTracePipeline(mod, false),
+        makeReflTracePipeline(mod, true),
+        makeReflDenoisePipeline(mod),
+      ])
+      reflModNow = mod
+      reflClassifyPipe = cls
+      reflTraceDayPipe = trDay
+      reflTraceNightPipe = trNight
+      reflDenoisePipe = den
+    })().catch((error: unknown) => {
+      console.error('The march-refl compute pipelines could not be compiled', error)
+    }).finally(() => { reflLoading = null })
+  }
   let sunUpdater: ComputeSunUpdater | null = initSunUpdater
   let gtaoPass: GtaoPass | null = initGtao
   let gtaoGrowing: Promise<void> | null = null
@@ -1520,6 +1650,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let lastGtaoRan = false
   let lastGiRan = false
   let lastRestirRan = false
+  let lastReflRan = false
 
   // 1x1 fallbacks bound when GTAO, GI, or ReSTIR-DI are disabled or unavailable.
   const gtaoFallbackTex = device.createTexture({ label: 'march-gtao-fallback', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
@@ -1560,7 +1691,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const visSparseMaking = new Map<string, Promise<unknown>>()
 
   const shadePipelines = new Map<string, GPURenderPipeline>([[shadeKeyOf(false, false, false, false, false, format, false, gtaoWanted), initPlain]])
-  if (initMirrors) shadePipelines.set(shadeKeyOf(true, false, false, false, false, format, false, gtaoWanted), initMirrors)
+  if (initMirrors) shadePipelines.set(shadeKeyOf(true, false, false, false, false, format, false, gtaoWanted, false, false, false, initUseSplitRefl), initMirrors)
   const shadeMaking = new Map<string, Promise<unknown>>()
   const drawnShadePipelines = new WeakSet<GPURenderPipeline>()
   let coldShadePending = false
@@ -1571,6 +1702,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     useCluster: boolean
     useGi: boolean
     useRestir: boolean
+    useSplitRefl: boolean
     format: GPUTextureFormat
   } | null = null
   let mirrorsStarted = !deferMirrors
@@ -1620,38 +1752,44 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     return p!
   }
 
-  const warmShade = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, onReady?: () => void, targetFormat: GPUTextureFormat = format, readback = false, useGtao = gtaoPass !== null, useCluster = false, useGi = false, useRestir = false) => {
-    const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir)
+  const warmShadeWith = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, onReady?: () => void, targetFormat: GPUTextureFormat = format, readback = false, useGtao = gtaoPass !== null, useCluster = false, useGi = false, useRestir = false, useSplitRefl = defaultSplitRefl(mirrors)) => {
+    const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl)
     if (shadePipelines.has(k) || shadeMaking.has(k)) return
     const of = shadeModNow
-    const p = shadingAs(of, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir).then(
+    const p = shadingAs(of, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl).then(
       (ready) => { if (of === shadeModNow) { if (!shadePipelines.has(k)) shadePipelines.set(k, ready); onReady?.() } },
       (error: unknown) => { console.error('The march pipeline could not be compiled', error) },
     ).finally(() => { if (shadeMaking.get(k) === p) shadeMaking.delete(k) })
     shadeMaking.set(k, p)
   }
+  const warmShade = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, onReady?: () => void, targetFormat: GPUTextureFormat = format, readback = false, useGtao = gtaoPass !== null, useCluster = false, useGi = false, useRestir = false) => {
+    warmShadeWith(mirrors, foggy, night, isUnder, occ, onReady, targetFormat, readback, useGtao, useCluster, useGi, useRestir, defaultSplitRefl(mirrors))
+  }
   // Background-warm the daytime blast/local-light and daytime GI mirrors variants so boot and explosions never hitch.
   if (initMirrors && !behind) {
-    warmShade(true, false, true, false, true, undefined, format, false, gtaoWanted, false, false, false)
-    if (GI_ON) warmShade(true, false, false, false, false, undefined, format, false, gtaoWanted, false, true, false)
+    warmShadeWith(true, false, true, false, true, undefined, format, false, gtaoWanted, false, false, false, initUseSplitRefl)
+    if (GI_ON) warmShadeWith(true, false, false, false, false, undefined, format, false, gtaoWanted, false, true, false, initUseSplitRefl)
   }
-  const requireShadePipeline = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false) => {
-    const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir)
+  const requireShadePipelineWith = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false) => {
+    const k = shadeKeyOf(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl)
     let p = shadePipelines.get(k)
     if (!p) {
-      p = device.createRenderPipeline(shadeDesc(shadeModNow, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir))
+      p = device.createRenderPipeline(shadeDesc(shadeModNow, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl))
       shadePipelines.set(k, p)
     }
     return p
   }
+  const requireShadePipeline = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false) => {
+    return requireShadePipelineWith(mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, false)
+  }
 
   // ── Persistent grow-only Visibility, Beam & Half-Res G-Buffer textures (0 reallocs across steer scale changes!) ──
   const traceParams = device.createBuffer({ label: 'march-trace-params', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const shadeExtra = device.createBuffer({ label: 'march-shade-extra', size: 368, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const shadeExtra = device.createBuffer({ label: 'march-shade-extra', size: 400, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const traceParamsRaw = new ArrayBuffer(64)
   const traceParamsU32 = new Uint32Array(traceParamsRaw)
   const traceParamsF32 = new Float32Array(traceParamsRaw)
-  const shadeExtraBuf = new Float32Array(92)
+  const shadeExtraBuf = new Float32Array(100)
 
   let visAllocW = 0, visAllocH = 0
   let coarseAllocW = 0, coarseAllocH = 0
@@ -1678,23 +1816,54 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let visDepthBind1: GPUBindGroup | null = null
   let halfGbufBind1: GPUBindGroup | null = null
   let shadeBind1: GPUBindGroup | null = null
+  let shadeBind1Refl: [GPUBindGroup, GPUBindGroup] | null = null
   let boundGiView: GPUTextureView = zeroHalfView
   let boundRestirView: GPUTextureView = zeroHalfView
 
+  // Grow-only Pass 1.6 compacted reflection resources (allocated lazily ONLY when splitRefl runs -> 0 bytes on phones).
+  const reflParamsRaw = new ArrayBuffer(48)
+  const reflParamsU32 = new Uint32Array(reflParamsRaw)
+  const reflParamsF32 = new Float32Array(reflParamsRaw)
+  let reflParamsBuf: GPUBuffer | null = null
+  let reflArgsResetBuf: GPUBuffer | null = null
+  let reflArgsBuf: GPUBuffer | null = null
+  let reflArgsReadBuf: GPUBuffer | null = null
+  let reflListBuf: GPUBuffer | null = null
+  let reflListCap = 0
+  let reflAllocW = 0, reflAllocH = 0
+  let reflReallocs = 0, reflDispatches = 0
+  let reflRawTex: GPUTexture | null = null, reflRawView: GPUTextureView | null = null
+  let reflHistTex: [GPUTexture, GPUTexture] | null = null, reflHistView: [GPUTextureView, GPUTextureView] | null = null
+  let reflMetaTex: [GPUTexture, GPUTexture] | null = null, reflMetaView: [GPUTextureView, GPUTextureView] | null = null
+  let reflWorldBind0: GPUBindGroup | null = null
+  let reflSkyBind2: GPUBindGroup | null = null
+  let reflClassifyBind1: GPUBindGroup | null = null
+  let reflTraceBind1: GPUBindGroup | null = null
+  let reflDenoiseBind1: [GPUBindGroup, GPUBindGroup] | null = null
+  let reflPing = 0
+  let prevReflW = 0, prevReflH = 0, prevFullW = 0, prevFullH = 0
+  let reflNeedsReset = true
+  let reflAutoFrame = 0
+  let lastReflTiles = 0
+
+  const makeShadeBind1With = (reflView: GPUTextureView) => device.createBindGroup({
+    layout: shadeLayout1,
+    entries: [
+      { binding: 0, resource: vis0View },
+      { binding: 1, resource: vis1View },
+      { binding: 2, resource: { buffer: shadeExtra } },
+      { binding: 3, resource: gtaoPass?.view ?? gtaoFallbackView },
+      { binding: 4, resource: boundGiView },
+      { binding: 5, resource: boundRestirView },
+      { binding: 6, resource: halfGeomView ?? zeroHalfView },
+      { binding: 7, resource: reflView },
+    ],
+  })
+
   const rebuildShadeBind1 = () => {
     if (!vis0View || !vis1View) return
-    shadeBind1 = device.createBindGroup({
-      layout: shadeLayout1,
-      entries: [
-        { binding: 0, resource: vis0View },
-        { binding: 1, resource: vis1View },
-        { binding: 2, resource: { buffer: shadeExtra } },
-        { binding: 3, resource: gtaoPass?.view ?? gtaoFallbackView },
-        { binding: 4, resource: boundGiView },
-        { binding: 5, resource: boundRestirView },
-        { binding: 6, resource: halfGeomView ?? zeroHalfView },
-      ],
-    })
+    shadeBind1 = makeShadeBind1With(zeroHalfView)
+    shadeBind1Refl = reflHistView ? [makeShadeBind1With(reflHistView[0]), makeShadeBind1With(reflHistView[1])] : null
   }
 
   const ensureGtaoSize = (needW: number, needH: number) => {
@@ -1783,6 +1952,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     visCoarseBind1 = null
     visFlatBind1 = null
     visEdgeBind1 = null
+    reflClassifyBind1 = null
+    reflTraceBind1 = null
+    reflDenoiseBind1 = null
     neonBind = null
     if (halfDepthTex) ensureHalfGbufTextures(visAllocW, visAllocH)
     rebuildShadeBind1()
@@ -2126,6 +2298,136 @@ fn neonFace(idx: u32) -> vec3f {
     layout: sunLayout0,
     entries: [{ binding: 0, resource: { buffer: globals } }, { binding: 1, resource: { buffer: world.poolBuffer } }, { binding: 2, resource: { buffer: world.topBuffer } }],
   })
+  const makeReflWorldBind0 = () => device.createBindGroup({
+    label: 'march-refl-world-bg0',
+    layout: reflWorldLayout0,
+    entries: [
+      { binding: 0, resource: { buffer: globals } },
+      { binding: 1, resource: { buffer: world.poolBuffer } },
+      { binding: 2, resource: { buffer: world.topBuffer } },
+      { binding: 3, resource: { buffer: looks } },
+      { binding: 4, resource: sunMaps.all },
+    ],
+  })
+  const makeReflSkyBind2 = () => device.createBindGroup({
+    label: 'march-refl-sky-bg2',
+    layout: reflSkyLayout2,
+    entries: [
+      { binding: 0, resource: extSkyLut?.skyView ?? skyViewFallbackView },
+      { binding: 1, resource: extSkyLut?.skyViewSampler ?? skyFallbackLinear },
+      { binding: 2, resource: extSkyLut?.aerialView ?? skyAerialFallbackView },
+      { binding: 3, resource: extSkyLut?.clampSampler ?? skyFallbackLinear },
+      { binding: 4, resource: { buffer: extSkyLut?.shBuffer ?? skyShFallbackBuf } },
+    ],
+  })
+
+  const ensureReflTextures = (w: number, h: number) => {
+    const needW = Math.max(1, (w + 1) >> 1)
+    const needH = Math.max(1, (h + 1) >> 1)
+    const needTiles = needW * needH
+    let rebuiltTex = false
+    if (!reflParamsBuf) {
+      reflParamsBuf = device.createBuffer({ label: 'march-refl-params', size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    }
+    if (!reflArgsResetBuf) {
+      reflArgsResetBuf = device.createBuffer({ label: 'march-refl-args-reset', size: 16, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true })
+      new Uint32Array(reflArgsResetBuf.getMappedRange()).set([0, 1, 1, 0])
+      reflArgsResetBuf.unmap()
+    }
+    if (!reflArgsBuf) {
+      reflArgsBuf = device.createBuffer({ label: 'march-refl-args', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
+      reflClassifyBind1 = null
+      reflTraceBind1 = null
+    }
+    if (!reflListBuf || needTiles > reflListCap) {
+      const hadList = reflListBuf !== null
+      reflListCap = Math.max(reflListCap, needTiles)
+      reflListBuf?.destroy()
+      reflListBuf = device.createBuffer({ label: 'march-refl-list', size: reflListCap * 4, usage: GPUBufferUsage.STORAGE })
+      reflClassifyBind1 = null
+      reflTraceBind1 = null
+      if (hadList) rebuiltTex = true
+    }
+    if (!reflRawTex || !reflHistTex || !reflMetaTex || needW > reflAllocW || needH > reflAllocH) {
+      const hadTex = reflRawTex !== null
+      reflAllocW = Math.max(reflAllocW, needW)
+      reflAllocH = Math.max(reflAllocH, needH)
+      reflRawTex?.destroy()
+      if (reflHistTex) { reflHistTex[0].destroy(); reflHistTex[1].destroy() }
+      if (reflMetaTex) { reflMetaTex[0].destroy(); reflMetaTex[1].destroy() }
+      const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING
+      reflRawTex = device.createTexture({ label: 'march-refl-raw', size: [reflAllocW, reflAllocH], format: 'rgba16float', usage })
+      const hist0 = device.createTexture({ label: 'march-refl-hist-0', size: [reflAllocW, reflAllocH], format: 'rgba16float', usage })
+      const hist1 = device.createTexture({ label: 'march-refl-hist-1', size: [reflAllocW, reflAllocH], format: 'rgba16float', usage })
+      const meta0 = device.createTexture({ label: 'march-refl-meta-0', size: [reflAllocW, reflAllocH], format: 'rgba16float', usage })
+      const meta1 = device.createTexture({ label: 'march-refl-meta-1', size: [reflAllocW, reflAllocH], format: 'rgba16float', usage })
+      reflRawView = reflRawTex.createView()
+      reflHistTex = [hist0, hist1]
+      reflHistView = [hist0.createView(), hist1.createView()]
+      reflMetaTex = [meta0, meta1]
+      reflMetaView = [meta0.createView(), meta1.createView()]
+      reflClassifyBind1 = null
+      reflTraceBind1 = null
+      reflDenoiseBind1 = null
+      reflNeedsReset = true
+      rebuildShadeBind1()
+      if (hadTex) rebuiltTex = true
+    }
+    if (rebuiltTex) reflReallocs++
+    if (!reflWorldBind0) reflWorldBind0 = makeReflWorldBind0()
+    if (!reflSkyBind2) reflSkyBind2 = makeReflSkyBind2()
+    if (!reflClassifyBind1) {
+      reflClassifyBind1 = device.createBindGroup({
+        label: 'march-refl-classify-bg1',
+        layout: reflClassifyLayout1,
+        entries: [
+          { binding: 0, resource: { buffer: reflParamsBuf } },
+          { binding: 1, resource: { buffer: shadeExtra } },
+          { binding: 2, resource: vis0View },
+          { binding: 3, resource: vis1View },
+          { binding: 4, resource: { buffer: reflArgsBuf } },
+          { binding: 5, resource: { buffer: reflListBuf } },
+          { binding: 6, resource: reflRawView! },
+        ],
+      })
+    }
+    if (!reflTraceBind1) {
+      reflTraceBind1 = device.createBindGroup({
+        label: 'march-refl-trace-bg1',
+        layout: reflTraceLayout1,
+        entries: [
+          { binding: 0, resource: { buffer: reflParamsBuf } },
+          { binding: 1, resource: { buffer: shadeExtra } },
+          { binding: 2, resource: vis0View },
+          { binding: 3, resource: vis1View },
+          { binding: 6, resource: reflRawView! },
+          { binding: 7, resource: { buffer: reflArgsBuf } },
+          { binding: 8, resource: { buffer: reflListBuf } },
+        ],
+      })
+    }
+    if (!reflDenoiseBind1) {
+      const makeDen = (readIdx: 0 | 1) => {
+        const writeIdx: 0 | 1 = readIdx === 0 ? 1 : 0
+        return device.createBindGroup({
+          label: `march-refl-denoise-bg1-${readIdx}`,
+          layout: reflDenoiseLayout1,
+          entries: [
+            { binding: 0, resource: { buffer: reflParamsBuf! } },
+            { binding: 1, resource: { buffer: shadeExtra } },
+            { binding: 2, resource: vis0View },
+            { binding: 3, resource: vis1View },
+            { binding: 9, resource: reflRawView! },
+            { binding: 10, resource: reflHistView![readIdx] },
+            { binding: 11, resource: reflMetaView![readIdx] },
+            { binding: 12, resource: reflHistView![writeIdx] },
+            { binding: 13, resource: reflMetaView![writeIdx] },
+          ],
+        })
+      }
+      reflDenoiseBind1 = [makeDen(0), makeDen(1)]
+    }
+  }
 
   let beamBind0 = makeBeamBind0()
   let visBind0 = makeVisBind0()
@@ -2329,7 +2631,15 @@ fn neonFace(idx: u32) -> vec3f {
 
   const self: Marcher = {
     get rain() { return rain },
-    set rain(v: number) { rain = Math.max(0, Math.min(1, v)); colours() },
+    set rain(v: number) {
+      const next = Math.max(0, Math.min(1, v))
+      if (Math.abs(next - rain) > 0.08) reflNeedsReset = true
+      rain = next
+      colours()
+      if (next > 0 && (mirrorsStarted || mirrorsReady)) {
+        warmShade(true, false, true, under, false, () => { mirrorsReady = true })
+      }
+    },
     get cloud() { return cloud },
     set cloud(v: number) { cloud = Math.max(0, Math.min(1, v)); colours() },
     get fog() { return fog },
@@ -2346,6 +2656,9 @@ fn neonFace(idx: u32) -> vec3f {
     get moon() { return moon },
     set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || (m.fade ?? 1) !== (moon.fade ?? 1) || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
     light(sun, isDay, isLow, isDirect = 1) {
+      if (Math.abs(isDay - day) > 0.08 || Math.abs(isLow - low) > 0.08 || Math.hypot(sun[0] - sunMaps.s[0], sun[1] - sunMaps.s[1], sun[2] - sunMaps.s[2]) > 0.05) {
+        reflNeedsReset = true
+      }
       sunMaps.turn(sun); day = isDay; low = isLow; direct = isDirect; colours()
       if (lightsNow() > 0) {
         const wantOcc = localLights.count > 0 && localLights.stats.quality === 'high'
@@ -2394,6 +2707,40 @@ fn neonFace(idx: u32) -> vec3f {
       sparseVisOn = v
       if (v) warmSparseVis(mirrorsReady, farMap[3] > 0, under)
     },
+    get splitRefl() { return splitReflOn },
+    set splitRefl(v: boolean) {
+      const next = Boolean(v) && hasCompute && !behind
+      if (next === splitReflOn) return
+      splitReflOn = next
+      reflNeedsReset = true
+      if (next) ensureReflPipelines()
+      if (mirrorsStarted || mirrorsReady) {
+        const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
+        warmShadeWith(true, false, wantNightNow, under, false, undefined, format, false, gtaoPass !== null, false, false, false, next)
+      }
+    },
+    get reflRan() { return lastReflRan },
+    get reflStats() {
+      return {
+        active: lastReflRan,
+        size: [reflAllocW, reflAllocH] as readonly [number, number],
+        reallocs: reflReallocs,
+        dispatches: reflDispatches,
+      }
+    },
+    async readReflWorklistStats() {
+      if (!reflArgsBuf) return null
+      if (!reflArgsReadBuf) {
+        reflArgsReadBuf = device.createBuffer({ label: 'march-refl-args-read', size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      }
+      const enc = device.createCommandEncoder({ label: 'march-refl-stats-readback' })
+      enc.copyBufferToBuffer(reflArgsBuf, 0, reflArgsReadBuf, 0, 16)
+      device.queue.submit([enc.finish()])
+      await reflArgsReadBuf.mapAsync(GPUMapMode.READ, 0, 16)
+      const words = new Uint32Array(reflArgsReadBuf.getMappedRange(0, 16).slice(0))
+      reflArgsReadBuf.unmap()
+      return { wgX: words[0], count: words[3], totalTiles: lastReflTiles }
+    },
     get vis0View() { return vis0View },
     get vis1View() { return vis1View },
     get maps() { return maps },
@@ -2407,6 +2754,7 @@ fn neonFace(idx: u32) -> vec3f {
       if (ext.skyLut !== undefined && ext.skyLut !== extSkyLut) {
         extSkyLut = ext.skyLut ?? null
         changedBind3 = true
+        if (reflSkyBind2) reflSkyBind2 = makeReflSkyBind2()
       }
       if (changedBind3) shadeBind3 = makeShadeBind3()
       let changedBind1 = false
@@ -2490,6 +2838,7 @@ fn neonFace(idx: u32) -> vec3f {
       visBind0 = makeVisBind0()
       shadeBind0 = makeShadeBind0()
       sunBind0 = makeSunBind0()
+      if (reflWorldBind0) reflWorldBind0 = makeReflWorldBind0()
       voxelizer?.rebind()
     },
     marks(bytes) {
@@ -2524,18 +2873,29 @@ fn neonFace(idx: u32) -> vec3f {
       const nextMods = await buildModules(change)
       const compiled = performance.now() - began
       const useGtaoDefault = gtaoPass !== null
-      const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPlain, nextVisMirrors, nextSunUpdater] = await Promise.all([
-        shading(nextMods.shadeMod, false, useGtaoDefault),
+      const useSplitDefault = defaultSplitRefl(true)
+      const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPlain, nextVisMirrors, nextReflCls, nextReflDay, nextReflNight, nextReflDen, nextSunUpdater] = await Promise.all([
+        shading(nextMods.shadeMod, false, useGtaoDefault, useSplitDefault),
         sunning(nextMods.sunMod),
         makeBeamPipeline(nextMods.beamMod),
         makeVisPipeline(nextMods.visMod, false, false, false),
         makeVisPipeline(nextMods.visMod, true, false, false),
+        makeReflClassifyPipeline(nextMods.reflMod),
+        makeReflTracePipeline(nextMods.reflMod, false),
+        makeReflTracePipeline(nextMods.reflMod, true),
+        makeReflDenoisePipeline(nextMods.reflMod),
         makeSunUpdater(),
       ])
       shadeModNow = nextMods.shadeMod
       visModNow = nextMods.visMod
+      reflModNow = nextMods.reflMod
       beamPipeline = nextBeam
       sunPipeline = nextSun
+      reflClassifyPipe = nextReflCls
+      reflTraceDayPipe = nextReflDay
+      reflTraceNightPipe = nextReflNight
+      reflDenoisePipe = nextReflDen
+      reflNeedsReset = true
       if (nextSunUpdater) { sunUpdater?.destroy(); sunUpdater = nextSunUpdater }
       visPipelines.clear()
       visMaking.clear()
@@ -2555,13 +2915,14 @@ fn neonFace(idx: u32) -> vec3f {
       coldShadePending = false
       lastDrawnShade = null
       shadePipelines.set(shadeKeyOf(false, false, false, false, false, format, false, useGtaoDefault), nextPlain)
-      if (nextMirrors) shadePipelines.set(shadeKeyOf(true, false, false, false, false, format, false, useGtaoDefault), nextMirrors)
+      if (nextMirrors) shadePipelines.set(shadeKeyOf(true, false, false, false, false, format, false, useGtaoDefault, false, false, false, useSplitDefault), nextMirrors)
       mirrorsStarted = true
       mirrorsReady = true
       beamBind0 = makeBeamBind0()
       visBind0 = makeVisBind0()
       shadeBind0 = makeShadeBind0()
       sunBind0 = makeSunBind0()
+      if (reflWorldBind0) reflWorldBind0 = makeReflWorldBind0()
       return { compiled, ms: performance.now() - began }
     },
     draw(encoder, to, rawView, flags, time, timing, only, starts, extra) {
@@ -2654,49 +3015,59 @@ fn neonFace(idx: u32) -> vec3f {
       let useCluster = wantClusterShade
       let useGi = runGi
       let useRestir = runRestir
+      const reflPipesReady = Boolean(reflClassifyPipe && reflDenoisePipe && (wantNight ? reflTraceNightPipe : reflTraceDayPipe))
+      const wantSplitRefl = Boolean(
+        runCompute && !behind && splitReflOn
+        && !isReadback && !wantUnder && !only
+        && w >= 16 && h >= 16
+        && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
+        && reflPipesReady,
+      )
+      let useSplitRefl = wantSplitRefl
       if (wantsMirrors && !wantUnder) {
         const visMirrorsReady = !runCompute || visPipelines.has(visKeyOf(true, useFar, wantUnder))
         if (!visMirrorsReady) warmVis(true, useFar, wantUnder)
-        const wantMirrorFog = wantFog && shadePipelines.has(shadeKeyOf(true, true, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir))
-        if (visMirrorsReady && shadePipelines.has(shadeKeyOf(true, wantMirrorFog, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir))) {
+        const wantMirrorFog = wantFog && shadePipelines.has(shadeKeyOf(true, true, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl))
+        if (visMirrorsReady && shadePipelines.has(shadeKeyOf(true, wantMirrorFog, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl))) {
           mirrors = true
           mirrorsReady = true
-        } else if (visMirrorsReady && wantOcc && shadePipelines.has(shadeKeyOf(true, false, wantNight, wantUnder, false, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir))) {
+        } else if (visMirrorsReady && wantOcc && shadePipelines.has(shadeKeyOf(true, false, wantNight, wantUnder, false, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl))) {
           mirrors = true
           useOcc = false
-          warmShade(true, false, wantNight, wantUnder, true, undefined, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir)
-        } else if (visMirrorsReady && (runGi || runRestir) && shadePipelines.has(shadeKeyOf(true, false, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, false, false))) {
+          warmShadeWith(true, false, wantNight, wantUnder, true, undefined, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl)
+        } else if (visMirrorsReady && (runGi || runRestir) && shadePipelines.has(shadeKeyOf(true, false, wantNight, wantUnder, wantOcc, targetFormat, false, shadeUseGtao, wantClusterShade, false, false, wantSplitRefl))) {
           // Keep transparent glass alive while the GI/ReSTIR mirrors permutation warms in the background.
           mirrors = true
           useGi = false
           useRestir = false
-          warmShade(true, false, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir)
-        } else if (visMirrorsReady && wantNight && lightsNow() === 0 && screen.up === 0 && shadePipelines.has(shadeKeyOf(true, false, false, wantUnder, false, targetFormat, false, shadeUseGtao, false, runGi, false))) {
-          // Transient daytime local light (e.g. a blast): keep transparent glass alive while the night+mirrors variant warms in the background.
+          warmShadeWith(true, false, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl)
+        } else if (visMirrorsReady && wantNight && ((lightsNow() === 0 && screen.up === 0) || day > 0.5) && shadePipelines.has(shadeKeyOf(true, false, false, wantUnder, false, targetFormat, false, shadeUseGtao, false, runGi, false, wantSplitRefl))) {
+          // Transient daytime local light or daytime rain onset: keep glass & split reflections alive while night+mirrors warms.
           mirrors = true
           useNight = false
           useOcc = false
           useCluster = false
           useRestir = false
-          warmShade(true, false, true, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir)
+          warmShadeWith(true, false, true, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl)
         } else {
           mirrorsStarted = true
-          warmShade(true, false, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir)
-          if (wantFog) warmShade(true, true, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir)
+          warmShadeWith(true, false, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl)
+          if (wantFog) warmShadeWith(true, true, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl)
         }
       }
-      if (!mirrors && useOcc && !shadePipelines.has(shadeKeyOf(false, false, useNight, wantUnder, true, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir))) {
-        warmShade(false, false, useNight, wantUnder, true, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir)
-        if (shadePipelines.has(shadeKeyOf(false, false, useNight, wantUnder, false, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir))) {
+      if (!mirrors) useSplitRefl = false
+      if (!mirrors && useOcc && !shadePipelines.has(shadeKeyOf(false, false, useNight, wantUnder, true, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false))) {
+        warmShadeWith(false, false, useNight, wantUnder, true, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false)
+        if (shadePipelines.has(shadeKeyOf(false, false, useNight, wantUnder, false, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, false))) {
           useOcc = false
         }
       }
       let useFog = false
       if (wantFog) {
-        if (shadePipelines.has(shadeKeyOf(mirrors, true, useNight, wantUnder, useOcc, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir))) useFog = true
-        else warmShade(mirrors, true, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir)
+        if (shadePipelines.has(shadeKeyOf(mirrors, true, useNight, wantUnder, useOcc, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl))) useFog = true
+        else warmShadeWith(mirrors, true, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl)
       }
-      const wantShadeKey = shadeKeyOf(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir)
+      const wantShadeKey = shadeKeyOf(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl)
       let activeShade = shadePipelines.get(wantShadeKey)
       const canReuseLast = !isReadback
         && !wantUnder
@@ -2707,14 +3078,15 @@ fn neonFace(idx: u32) -> vec3f {
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain so multiple
         // variants never stack past WebKit's 15 s IPC stream timeout (#431).
-        if (!activeShade) warmShade(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir)
+        if (!activeShade) warmShadeWith(mirrors, useFog, useNight, wantUnder, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl)
         activeShade = lastDrawnShade!.pipeline
         mirrors = lastDrawnShade!.mirrors
         useCluster = lastDrawnShade!.useCluster
         useGi = lastDrawnShade!.useGi
         useRestir = lastDrawnShade!.useRestir
+        useSplitRefl = lastDrawnShade!.useSplitRefl
       } else {
-        if (!activeShade) activeShade = requireShadePipeline(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir)
+        if (!activeShade) activeShade = requireShadePipelineWith(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl)
         if (!isReadback && !wantUnder) {
           if (!drawnShadePipelines.has(activeShade)) {
             drawnShadePipelines.add(activeShade)
@@ -2729,7 +3101,7 @@ fn neonFace(idx: u32) -> vec3f {
               })
             }
           }
-          lastDrawnShade = { pipeline: activeShade, mirrors, useCluster, useGi, useRestir, format: targetFormat }
+          lastDrawnShade = { pipeline: activeShade, mirrors, useCluster, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, format: targetFormat }
         }
       }
 
@@ -2741,8 +3113,15 @@ fn neonFace(idx: u32) -> vec3f {
       const aoH = runGtao ? Math.max(1, (h + 1) >> 1) : 1
       const halfW = Math.max(1, (w + 1) >> 1)
       const halfH = Math.max(1, (h + 1) >> 1)
+      const runSplitRefl = Boolean(wantSplitRefl && mirrors && useSplitRefl)
 
-      if (extra?.resetHistory) hasPrevView = false
+      if (extra?.resetHistory) { hasPrevView = false; reflNeedsReset = true }
+      const reflFrame = extra === undefined
+        ? 0
+        : (extra.reflFrame !== undefined
+            ? (extra.reflFrame >>> 0)
+            : (extra.gtaoFrame !== undefined && extra.gtaoFrame > 0 ? (extra.gtaoFrame >>> 0) : ((reflAutoFrame++) >>> 0)))
+      const reflTemporalValid = extra !== undefined && !reflNeedsReset && hasPrevView && !extra.resetHistory && prevReflW === halfW && prevReflH === halfH ? 1 : 0
 
       // Upload previous-frame unjittered viewProjection relative to CURRENT anchor + jitter + GTAO + GI/ReSTIR metadata
       // BEFORE Pass 1.5 so both `fs_half_gbuf` and Pass 2 `march-shade` share one exact upload with zero extra copies.
@@ -2755,16 +3134,17 @@ fn neonFace(idx: u32) -> vec3f {
         shadeExtraBuf[16] = 1
         shadeExtraBuf[17] = w
         shadeExtraBuf[18] = h
-        shadeExtraBuf[19] = 0
+        shadeExtraBuf[19] = runSplitRefl ? (reflFrame & 3) : 0
       } else {
         shadeExtraBuf.fill(0)
         shadeExtraBuf[17] = w
         shadeExtraBuf[18] = h
+        shadeExtraBuf[19] = runSplitRefl ? (reflFrame & 3) : 0
       }
       shadeExtraBuf[20] = jx
       shadeExtraBuf[21] = jy
-      shadeExtraBuf[22] = 0
-      shadeExtraBuf[23] = 0
+      shadeExtraBuf[22] = halfW
+      shadeExtraBuf[23] = halfH
       shadeExtraBuf[24] = aoW
       shadeExtraBuf[25] = aoH
       shadeExtraBuf[26] = runGtao ? 1 : 0
@@ -2818,10 +3198,15 @@ fn neonFace(idx: u32) -> vec3f {
       shadeExtraBuf[86] = wrap(ax * 0.045 + time * 0.11); shadeExtraBuf[87] = wrap(az * 0.045 + time * 0.07)
       shadeExtraBuf[88] = wrap(ax * 0.006 + time * 0.05); shadeExtraBuf[89] = wrap(az * 0.006 + time * 0.035)
       shadeExtraBuf[90] = 0; shadeExtraBuf[91] = 0
+      shadeExtraBuf[92] = wrap(ax * 0.023); shadeExtraBuf[93] = wrap(az * 0.023)
+      shadeExtraBuf[94] = wrap(ax * 0.071); shadeExtraBuf[95] = wrap(az * 0.071)
+      shadeExtraBuf[96] = wrap(ax * 0.25); shadeExtraBuf[97] = wrap(az * 0.25)
+      shadeExtraBuf[98] = wrap(ax * 0.37); shadeExtraBuf[99] = wrap(az * 0.37)
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraBuf)
 
       lastGiRan = false
       lastRestirRan = false
+      lastReflRan = false
 
       if (runCompute) {
         ensureVisTextures(allocSize[0], allocSize[1])
@@ -3133,6 +3518,53 @@ fn neonFace(idx: u32) -> vec3f {
 
           if (bind1Dirty) rebuildShadeBind1()
         }
+
+        // Pass 1.6: Compacted material-split reflection indirect worklist + 2x2 Bayer temporal rough GGX denoiser (#601).
+        if (runSplitRefl && reflClassifyPipe && reflDenoisePipe) {
+          const tracePipe = useNight ? reflTraceNightPipe : reflTraceDayPipe
+          if (tracePipe) {
+            ensureReflTextures(allocSize[0], allocSize[1])
+            reflParamsU32[0] = w; reflParamsU32[1] = h; reflParamsU32[2] = halfW; reflParamsU32[3] = halfH
+            reflParamsU32[4] = reflFrame; reflParamsU32[5] = reflTemporalValid; reflParamsU32[6] = (flags & SHADOWS) !== 0 ? 1 : 0; reflParamsU32[7] = 0
+            reflParamsF32[8] = prevReflW; reflParamsF32[9] = prevReflH; reflParamsF32[10] = prevFullW; reflParamsF32[11] = prevFullH
+            device.queue.writeBuffer(reflParamsBuf!, 0, reflParamsRaw)
+            encoder.copyBufferToBuffer(reflArgsResetBuf!, 0, reflArgsBuf!, 0, 16)
+
+            const clsPass = encoder.beginComputePass({ label: 'march-refl-classify' })
+            clsPass.setPipeline(reflClassifyPipe)
+            clsPass.setBindGroup(0, reflWorldBind0!)
+            clsPass.setBindGroup(1, reflClassifyBind1!)
+            clsPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+            clsPass.end()
+
+            const trPass = encoder.beginComputePass({ label: 'march-refl-trace' })
+            trPass.setPipeline(tracePipe)
+            trPass.setBindGroup(0, reflWorldBind0!)
+            trPass.setBindGroup(1, reflTraceBind1!)
+            trPass.setBindGroup(2, reflSkyBind2!)
+            trPass.dispatchWorkgroupsIndirect(reflArgsBuf!, 0)
+            trPass.end()
+
+            const readIdx = reflPing
+            const writeIdx = readIdx === 0 ? 1 : 0
+            const denPass = encoder.beginComputePass({ label: 'march-refl-denoise' })
+            denPass.setPipeline(reflDenoisePipe)
+            denPass.setBindGroup(0, reflWorldBind0!)
+            denPass.setBindGroup(1, reflDenoiseBind1![readIdx])
+            denPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+            denPass.end()
+
+            reflPing = writeIdx
+            prevReflW = halfW
+            prevReflH = halfH
+            prevFullW = w
+            prevFullH = h
+            lastReflTiles = halfW * halfH
+            reflNeedsReset = false
+            lastReflRan = true
+            reflDispatches++
+          }
+        }
       } else {
         lastGtaoRan = false
       }
@@ -3178,7 +3610,8 @@ fn neonFace(idx: u32) -> vec3f {
       else pass.setScissorRect?.(0, 0, w, h)
       pass.setPipeline(activeShade)
       pass.setBindGroup(0, shadeBind0)
-      if (shadeBind1) pass.setBindGroup(1, shadeBind1)
+      const activeShadeBind1 = runSplitRefl && shadeBind1Refl ? shadeBind1Refl[reflPing] : shadeBind1
+      if (activeShadeBind1) pass.setBindGroup(1, activeShadeBind1)
       pass.setBindGroup(2, resolveShadeBind2())
       pass.setBindGroup(3, shadeBind3)
       pass.draw(3)
