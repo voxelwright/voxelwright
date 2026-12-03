@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { CEILING, SET } from '../page/sound/dsp.ts'
 import { patch } from '../page/sound/patch.ts'
 import { cueOf, makeCeilingCurve } from '../page/sound/ai.ts'
-import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
+import { BREAK, HIT, UI, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
 import { RADIO_PATCHES } from '../page/sound/radio.ts'
 import { MOODS, RADIO_MOODS } from '../page/sound/music/compose.ts'
@@ -44,8 +44,9 @@ import {
   matchImportFile,
   probeDuration,
 } from '../sound/generate-ai-audio.mjs'
+import { NEW_BED_CUES, NEW_SFX_CUES } from '../sound/packs/cues.mjs'
 import * as ears from './ears.mjs'
-import { chrome, has, serve } from './kit.mjs'
+import { CHROME, has, launchChrome, serve } from './kit.mjs'
 
 const nodeOnly = has('node-only')
 const failures = []
@@ -100,11 +101,13 @@ try {
       'powertrainOf distinguishes combustion cars, electric cars/Waymo, and electric scooters',
     )
 
-    const sfxCues = new Set(SFX_SOURCES.flatMap((s) => s.slices.map((sl) => sl.cue)))
+    // A cue counts as catalogued in ai-catalog.mjs (generated) or in the recorded packs' list (sound/packs/cues.mjs, #648).
+    const sfxCues = new Set([...SFX_SOURCES.flatMap((s) => s.slices.map((sl) => sl.cue)), ...NEW_SFX_CUES])
     const taggedPatches = [
       ...Object.values(HIT),
       ...Object.values(BREAK),
       ...Object.values(WORLD),
+      ...Object.values(UI),
       ...Object.values(COMBAT_PATCHES),
       ...Object.values(RADIO_PATCHES),
       PHONE_ORDER_PING_A,
@@ -115,8 +118,15 @@ try {
     const unmapped = taggedPatches.filter((p) => { const c = cueOf(p); return c && !sfxCues.has(c) && c !== 'combat_saber_hum_harmonic' })
     const invalidPatch = taggedPatches.find((p) => !('patch' in patch(JSON.parse(JSON.stringify(p)))))
     check(untagged.length === 0, `all ${taggedPatches.length} built-in SFX patches have registered AI cue IDs`)
-    check(unmapped.length === 0, `every registered SFX cue exists in ai-catalog.mjs (${sfxCues.size} cues across ${SFX_SOURCES.length} source packs)`)
+    check(unmapped.length === 0, `every registered SFX cue exists in the sound catalogs (${sfxCues.size} cues across ${SFX_SOURCES.length} source packs)`)
     check(!invalidPatch, 'WeakMap cue registration never mutates Patch objects (strict patch() schema preserved)')
+    // Every recorded-pack cue has a synthesised stand-in tagged with it, so a cue the pack lacks still sounds (#648).
+    const tagged = new Set(taggedPatches.map((p) => cueOf(p)))
+    const orphaned = NEW_SFX_CUES.filter((c) => !tagged.has(c))
+    check(orphaned.length === 0, `each of the ${NEW_SFX_CUES.length} recorded-pack cues has a synth fallback patch tagged with it${orphaned.length ? ` (missing: ${orphaned.join(', ')})` : ''}`)
+    const ambSource = readFileSync(new URL('../page/sound/ai.ts', import.meta.url), 'utf8')
+    const unmixed = NEW_BED_CUES.filter((bed) => !ambSource.includes(`${bed}: { set: AMB.`))
+    check(unmixed.length === 0, `each of the ${NEW_BED_CUES.length} ambience beds is mixed in ai.ts from an AMB level${unmixed.length ? ` (missing: ${unmixed.join(', ')})` : ''}`)
 
     const est = estimateCostUsd(ALL_CATALOG_ITEMS)
     const falEst = estimateCostUsd(ALL_FAL_ITEMS)
@@ -262,6 +272,11 @@ try {
       { ...imp.manifest.radio.baydrive, id: 'first' },
       { ...imp.manifest.music.town, id: 'second' },
     ]
+    // A place's ambience bed (#648) at its own pitch (660 Hz), loaded only once it is wanted.
+    const parkWav = join(work, 'src-park.mp3')
+    makeToneFile(parkWav, 660.0, 5.0)
+    writeFileSync(join(packDir, 'beds', 'amb_park.mp3'), readFileSync(parkWav))
+    imp.manifest.beds.amb_park = { ...imp.manifest.beds.rain, file: 'beds/amb_park.mp3' }
     writeFileSync(join(packDir, 'manifest.json'), JSON.stringify(imp.manifest))
     const townDur = probeDuration(join(packDir, imp.manifest.music.town.file))
     const brickDur = probeDuration(join(packDir, imp.manifest.sfx.hit_brick.files[0]))
@@ -289,15 +304,31 @@ try {
     const appServer = await serve('/dev/null')
     let browser
     try {
-      browser = await chrome()
+      browser = await launchChrome({ ...CHROME, args: [...CHROME.args, '--disable-gpu'] })
       const page = await (await browser.newContext({ viewport: { width: 800, height: 600 } })).newPage()
       page.on('pageerror', (e) => failures.push(`page error: ${e.message}`))
       await page.goto(`${appServer.url}/page/sound/lab.html`)
       await page.mouse.click(200, 200)
 
+      const coldBeds = await page.evaluate(async (url) => {
+        const { createAiAudio } = await import('/page/sound/ai.ts')
+        const { AMB, SET } = await import('/page/sound/dsp.ts')
+        const context = new AudioContext()
+        await context.suspend()
+        const ai = createAiAudio(context, { manifestUrl: url })
+        await ai.ready
+        ai.set(AMB.park, 1)
+        ai.set(SET.cover, 0)
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        const { decodedBuffers, activeBeds } = ai.stats
+        await context.close()
+        return { decodedBuffers, activeBeds }
+      }, manifestUrl)
+      check(coldBeds.decodedBuffers === 0 && coldBeds.activeBeds.length === 0, 'a suspended context fetches no bed audio before playback is unlocked')
+
       // Mount a dedicated Sound instance pointed at our temporary AI pack manifest and tap `voice.out`.
       const setup = await page.evaluate(async (mUrl) => {
-        const [{ sound, SET, BUS }, { HIT }, { conductor }] = await Promise.all([
+        const [{ sound, SET, AMB, BUS }, { HIT }, { conductor }] = await Promise.all([
           import('/page/sound/sound.ts'),
           import('/page/sound/kinds.ts'),
           import('/page/sound/music/conductor.ts'),
@@ -317,11 +348,11 @@ try {
         const parts = []
         tap.port.onmessage = (e) => parts.push(e.data)
         const music = conductor(v)
-        globalThis.__aiTest = { v, SET, BUS, HIT, music, parts, sr: v.context.sampleRate }
+        globalThis.__aiTest = { v, SET, AMB, BUS, HIT, music, parts, sr: v.context.sampleRate }
         return { ok, stats: v.ai.stats }
       }, manifestUrl)
 
-      check(setup.ok && setup.stats.tracksAvailable === 2 && setup.stats.bedsAvailable === 1 && setup.stats.sfxAvailable >= 7, `browser loaded AI manifest (${setup.stats.tracksAvailable} tracks, ${setup.stats.bedsAvailable} bed, ${setup.stats.sfxAvailable} SFX, ${setup.stats.decodedBuffers} decoded)`)
+      check(setup.ok && setup.stats.tracksAvailable === 2 && setup.stats.bedsAvailable === 2 && setup.stats.sfxAvailable >= 7, `browser loaded AI manifest (${setup.stats.tracksAvailable} tracks, ${setup.stats.bedsAvailable} beds, ${setup.stats.sfxAvailable} SFX, ${setup.stats.decodedBuffers} decoded)`)
 
       const take = async (from, to) => {
         const got = await page.evaluate(([aSec, bSec]) => {
@@ -391,6 +422,30 @@ try {
         v.flush()
       })
       check(rainHz > 840 && rainHz < 920 && ears.rms(rainMuffled.l) < ears.rms(rainDry.l) * 0.45, `AI rain bed plays at ${rainHz.toFixed(0)} Hz and underwater muffle attenuates it by ${ears.db(ears.rms(rainMuffled.l) / Math.max(1e-6, ears.rms(rainDry.l))).toFixed(1)} dB`)
+
+      // C2) A place's ambience bed (#648): silent and not decoded until its level rises, then heard at its own pitch;
+      // a bed the pack does not have stays silent and throws nothing; set to nothing it is stopped and gives its buffer back.
+      const ambBefore = await page.evaluate(() => globalThis.__aiTest.v.ai.stats.activeBeds)
+      const tAmb = await page.evaluate(async () => {
+        const { v, AMB } = globalThis.__aiTest
+        v.set(AMB.city, 1)
+        v.set(AMB.park, 1)
+        v.flush()
+        const deadline = Date.now() + 5000
+        while (Date.now() < deadline && !v.ai.stats.activeBeds.includes('amb_park')) { await new Promise((r) => setTimeout(r, 50)); v.set(AMB.park, 1) }
+        return v.context.currentTime
+      })
+      await page.waitForTimeout(3200)
+      const amb = await take(tAmb + 2.6, tAmb + 3.0)
+      const ambHz = ears.peaks(amb.l, amb.sr, 0, 8192, 1)[0]?.hz ?? 0
+      const ambStopped = await page.evaluate(async () => {
+        const { v, AMB } = globalThis.__aiTest
+        v.set(AMB.park, 0); v.set(AMB.city, 0)
+        await new Promise((r) => setTimeout(r, 6600))
+        v.set(AMB.park, 0)
+        return v.ai.stats.activeBeds
+      })
+      check(!ambBefore.includes('amb_park') && ambHz > 620 && ambHz < 700 && ears.rms(amb.l) > 0.01 && !ambStopped.includes('amb_park') && !ambStopped.includes('amb_city'), `the park's ambience bed is decoded only once wanted, plays at ${ambHz.toFixed(0)} Hz (rms ${ears.db(ears.rms(amb.l)).toFixed(1)} dB), a bed the pack lacks stays silent, and silent for 6 s it is stopped (active after: ${ambStopped.join(', ') || 'none'})`)
 
       // D) Conductor music replacement (town @ 523.25 Hz) + strict -1 dBFS ceiling under overload + synth fallback.
       const tMusic = await page.evaluate(async () => {

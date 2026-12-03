@@ -67,6 +67,8 @@ export interface BannerEggsHost {
   undressSky(): void
   startScreenPicture(pic: Picture, opts: { egg: string; look?: Look; durationSec: number }): void
   hasRunningEgg(): boolean
+  /** A firework bursts here (cells), for its sound (#648). */
+  firework?(at: readonly [number, number, number]): void
 }
 
 const STEEL = 12
@@ -1251,6 +1253,7 @@ export function createBannerEggs(host: BannerEggsHost) {
         host.smoke?.glint(burstAt, 130)
         host.debris?.spark(burstAt, 90, { dir: [0, 0.3, 0], spread: 3.1, speed: 380, colour: col, lasts: 1.9, size: 22, plasma: true })
         host.debris?.burst(burstAt, 90, 60, col2, 22, 2.4, 2.4)
+        host.firework?.(burstAt)
       }
       if (fw.t >= fw.duration) {
         fw.plane.overrideText(null)

@@ -38,6 +38,23 @@ const settled = (page) => page.waitForFunction(() => { const f = globalThis.engi
 try {
   // ── Alone ──
   const page = await open('')
+  await page.mouse.click(20, 20)
+  await page.waitForFunction(() => globalThis.engine.ears?.voice.ai.enabled, null, { timeout: 15_000 })
+  await page.evaluate(async () => {
+    const { cueOf } = await import('/page/sound/ai.ts')
+    const v = globalThis.engine.ears.voice
+    const play = v.play.bind(v)
+    globalThis.footCues = []
+    globalThis.recordedSteps = 0
+    v.play = (patch, opts) => {
+      const cue = cueOf(patch)
+      const before = v.ai.stats.sfxPlayed
+      const played = play(patch, opts)
+      if (cue?.startsWith('world_')) globalThis.footCues.push(cue)
+      if (cue?.startsWith('world_step') && v.ai.stats.sfxPlayed > before) globalThis.recordedSteps++
+      return played
+    }
+  })
   await down(page)
   await page.waitForFunction(() => globalThis.engine.me.feet, null, { timeout: 10_000 })
   await page.waitForTimeout(1200)
@@ -47,17 +64,26 @@ try {
   await page.waitForTimeout(2000)
   const walked = await feet(page)
   check(walked.speed > 11 && walked.speed < 18 && walked.at[0] - stood.at[0] > 15, `W walks it east at ${(walked.speed / 10).toFixed(1)} m/s (${((walked.at[0] - stood.at[0]) / 10).toFixed(1)} m in two seconds)`)
+  const stepSound = await page.evaluate(() => ({
+    steps: globalThis.footCues.filter((cue) => cue.startsWith('world_step')).length,
+    samples: globalThis.recordedSteps,
+  }))
+  check(stepSound.samples >= 1, `walking plays recorded footsteps (${stepSound.samples} samples for ${stepSound.steps} footfalls)`)
   if (out) await page.screenshot({ path: join(out, 'walking.png') })
   await page.keyboard.down('ShiftLeft')
   await page.waitForTimeout(2000)
   const ran = await feet(page)
   check(ran.speed > 38 && ran.at[1] - stood.at[1] > 2, `with Shift it runs at ${(ran.speed / 10).toFixed(1)} m/s, up the road's steps (${((ran.at[1] - stood.at[1]) / 10).toFixed(1)} m higher)`)
+  await page.evaluate(() => { globalThis.footCues.length = 0 })
   await page.keyboard.press('Space')
   let high = 0
   for (let i = 0; i < 8; i++) { await page.waitForTimeout(60); high = Math.max(high, (await feet(page)).at[1] - ran.at[1]) }
   check(high > 4, `Space jumps (${(high / 10).toFixed(2)} m off the road, still running)`)
   await page.keyboard.up('ShiftLeft'); await page.keyboard.up('KeyW')
   await settled(page)
+  const jumpSounds = await page.evaluate(() => globalThis.footCues.filter((cue) => /world_(jump|land)/.test(cue)))
+  check(jumpSounds.length === 2 && jumpSounds[0] === 'world_jump' && jumpSounds[1].startsWith('world_land'),
+    `one takeoff and one landing sound after jumping (${jumpSounds.join(', ')})`)
   // To its left, the eye still looking east: the body turns that way and goes (cars are parked close on the right).
   const before = await feet(page)
   await page.keyboard.down('KeyA'); await page.waitForTimeout(800); await page.keyboard.up('KeyA')

@@ -151,6 +151,8 @@ export interface SocialOptions {
   district?: () => string
   /** Whether free-text Talk / Mind input is available in this world. */
   canTalk?: () => boolean
+  /** Told as someone answers (their feet, cells; the answer's mood and words), for the sound of it (#648). */
+  onBark?: (at: readonly [number, number, number], mood: string, text: string) => void
   /** Invoked when an exchange hits `escalateToMind: true` (e.g. 3rd Greet or high-tension confrontation). */
   onEscalateToMind?: (target: SocialTarget, result: SocialResult) => void
   /** Invoked when the player clicks the `[↵] Talk` nudge to open/focus the Talk input. */
@@ -1490,6 +1492,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       }
 
       showBarkLine(c.name, localRes.bark.text, localRes.bark.mood, c.seed, nowMs)
+      opts.onBark?.(c.at, localRes.bark.mood, localRes.bark.text)
       if (localOutcome.escalateToMind) {
         escalated.set(c.id, nowSec + ESCALATION_WINDOW_SEC)
       }

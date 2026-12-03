@@ -84,6 +84,8 @@ export interface MapSystemOptions {
   onEngage?(): void
   /** Called right before the fullscreen map opens (lets an active optical dive cancel cleanly). */
   onOpen?(): void
+  /** Told as the fullscreen map opens (true) and is put away (false), for its sound (#648). */
+  onToggle?(open: boolean): void
   /** Optional fast-travel handler: lets the visitor dive straight to the chosen destination from the map camera. */
   onVisit?(x: number, z: number, name: string, cam: MapCameraSnapshot): Promise<boolean | void> | boolean | void
   /** Optional indoor store floorplan state (switches minimap into GTA 6 indoor store radar with pink target dots). */
@@ -1873,6 +1875,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (want && !opts.engaged()) return
     if (want) opts.onOpen?.()
     isOpen = want
+    opts.onToggle?.(want)
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null }
     if (isOpen) {
       diveState = null

@@ -5,6 +5,14 @@ description: How Voxelwright generates, imports, processes, and plays Google AI 
 
 # Google AI Audio (Lyria 3 & Flow Music)
 
+> **Changed by #648 (December 3, 2026).** Most SFX and the ambience/weather/vehicle beds are now cut from recorded
+> libraries (Sonniss GDC 2026, Nox Essentials) by `engine/sound/packs/build.mjs`. Sonniss clips are in
+> the local overlay and Nox clips ship in the bundled bank. See
+> `engine/sound/packs/README.md`. Generated (ElevenLabs) clips remain only for cues no pack fits (tennis, ricochet,
+> scooter bell, food crunch, rude honk, tyre squeal, turbo/EV/Waymo alert beds). Running
+> `generate-ai-audio.mjs --provider fal` overwrites pack-built cues: run `packs/build.mjs` after it. Its
+> `loadManifest` also drops `stations[]`; keep that in mind before saving with it. Music and radio are unchanged.
+
 Version 1, November 28, 2026.
 Scope: `engine/sound/ai-catalog.mjs`, `engine/sound/generate-ai-audio.mjs`, `engine/page/sound/ai.ts`, `engine/page/sound/ai/`, and the browser audio wiring in `engine/page/sound/{sound,world,kinds,combat,radio,music/conductor}.ts`, `engine/page/{delivery-sound,stunts}.ts`.
 

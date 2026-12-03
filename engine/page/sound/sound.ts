@@ -6,12 +6,12 @@
 // by the first pointer-up, touch-end, click or key anywhere: a touch going down is not enough for a browser, its
 // coming up is. On an iPhone the ringer switch silences a page's sound unless the page says it is playing something
 // (navigator.audioSession), so it says so.
-import { ACOUSTIC, NOTE, SET, BUS } from './dsp.ts'
+import { ACOUSTIC, AMB, NOTE, SET, BUS } from './dsp.ts'
 import { compile, type Patch } from './patch.ts'
 import { createAiAudio, cueOf, makeCeilingCurve, type AiAudio } from './ai.ts'
 import { applyPathToHear, type AcousticProbe, type RoomAcoustics } from './acoustics.ts'
 
-export { ACOUSTIC, SET, BUS }
+export { ACOUSTIC, AMB, SET, BUS }
 /** Metres a second. */
 const SPEED = 343
 /** Cells in a metre. */
@@ -186,8 +186,8 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       send = Math.min(0.65, 0.08 + h.far / 120 + roomEnclosure * 0.22)
     }
     const whenSec = (how.when ?? context.currentTime + (how.after ?? 0)) + late
-    // One-shot built-in cues use Google AI generated/sliced audio when available; held notes, playable instruments,
-    // custom realm-rule patches, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
+    // One-shot built-in cues use samples when available; held notes, playable instruments,
+    // custom realm-rule patches, and cues without samples fall back seamlessly to AudioWorklet synthesis.
     if (name === 0) {
       const cue = cueOf(patch)
       if (cue && ai.playSfx(cue, {

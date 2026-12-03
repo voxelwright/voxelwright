@@ -11,3 +11,5 @@ node_modules/
 __pycache__/
 /.voxelwright/
 /dist-packages/
+/engine/.recorded-sound/
+/engine/sound/packs/build.log

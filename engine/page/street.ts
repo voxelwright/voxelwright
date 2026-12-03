@@ -127,6 +127,8 @@ interface Car {
   uturn?: { fromX: number; fromZ: number; fromHeading: number; toX: number; toZ: number; toHeading: number; t: number; dur: number }
   /** Accumulated seconds this stopped/slow vehicle has remained in OBB overlap with another vehicle (independent of `queued`). */
   overlapTime?: number
+  /** Heard by someone on foot (#648): its squared distance from the ears last frame (cells squared), and whether its going by has been heard this pass. */
+  heardD2?: number; heardPass?: boolean
   /** The junction it last came to a stop at (a stop sign's), and how long it has waited on a control (lights, a sign, its turn). */
   stopped?: number; held?: number
   slot?: number; slotKey?: string; square?: string; evicted?: boolean; thing?: Thing | null; waking?: boolean
@@ -555,6 +557,8 @@ export interface Street {
   onNearMiss?: (info: NearMiss) => void
   /** What is in sight: people and vehicles within `r` cells of a point (both counted on the ground plan) and in the eye's view. */
   count(view: View, r?: number): { people: number; peopleSeen: number; parked: number; traffic: number; cable: number; tram: number; bus: number; trolley: number; van: number; truck: number; robotaxi: number; robotaxiStuck: number; vehiclesSeen: number; living: number; waiting: number; crossingRed: number; crossingLights: number; craters: number; blockedRoads: number; parkedInLane: number; signStops: number; parkedInLaneNow: number; heads: number; headsShown: number; headsLit: Record<string, number> }
+  /** How many people are within 30 m of the eye and how many vehicles are moving within 50 m, counted twice a second without allocating (for the place's ambience, #648). */
+  readonly around: { readonly people: number; readonly cars: number }
   /** Autonomous robotaxi services, stations, stuck-incident & crowd-reaction inspection and deterministic test triggers. */
   readonly robotaxis: {
     readonly services: { id: string; name: string; badge: string; station: string }[]
@@ -763,6 +767,8 @@ export function street(o: {
   onRobotaxiAudio?: (info: { kind: 'stuck' | 'hazard' | 'lidar' | 'brake' | 'support' | 'reverse' | 'yield'; at: [number, number, number] }) => void
   /** Updated each frame with the nearest audible autonomous robotaxi for spatialized exterior AVAS hum, or null when none are nearby. */
   onWaymoNear?: (info: { at: [number, number, number]; speed: number; stuck: boolean } | null) => void
+  /** Called once as a moving street vehicle goes by the eye at its nearest, within 12 m and faster than 20 km/h (#648): what kind it is heard as, where (cells), how fast (km/h). */
+  onPass?: (info: { kind: 'car' | 'truck' | 'moto' | 'tram'; at: [number, number, number]; kmh: number }) => void
   /** Optional shared `streetfaces.ts` lent worker pool (used on phones so two Wasm face workers never coexist, #255). */
   facePool?: SharedLent | null
 }): Street {
@@ -5317,6 +5323,42 @@ export function street(o: {
     }
   }
 
+  // ── Heard by someone on foot (#648): who goes by, and how busy it is round the eye ──
+  /** People within 30 m and vehicles moving within 50 m, counted twice a second (`Street.around`). */
+  const around = { people: 0, cars: 0 }
+  let aroundAt = -1
+  /** What a street vehicle is heard as when it goes by. */
+  const heardAs = (c: Car): 'car' | 'truck' | 'moto' | 'tram' => {
+    if (c.kind === 'tram' || c.kind === 'cable') return 'tram'
+    const k = c.model.kind
+    return k === 'bus' || k === 'trolley' || k === 'truck' ? 'truck' : /moto|bike|scooter/.test(k) ? 'moto' : 'car'
+  }
+  /** One car's nearest moment: it was within 12 m, faster than 20 km/h, and is now going away. Once a pass. */
+  const passing = (c: Car, eye: readonly number[]) => {
+    const dx = c.x - eye[0], dz = c.z - eye[2], d2 = dx * dx + dz * dz, was = c.heardD2 ?? Infinity
+    c.heardD2 = d2
+    if (d2 > 200 ** 2) c.heardPass = false
+    else if (d2 > was && was < 120 ** 2 && !c.heardPass && c.v > 55 && Math.abs(c.y - eye[1]) < 120) {
+      c.heardPass = true
+      o.onPass?.({ kind: heardAs(c), at: [c.x, c.y + 6, c.z], kmh: c.v * 0.36 })
+    }
+  }
+  const heardBy = (view: View) => {
+    const eye = view.eye
+    if (o.onPass) {
+      for (const c of traffic) if (!c.thing) passing(c, eye)
+      for (const c of trams) passing(c, eye)
+      for (const c of cables) passing(c, eye)
+    }
+    if (simTime - aroundAt < 0.5) return
+    aroundAt = simTime
+    let people = 0, cars = 0
+    for (const p of shown) if (Math.hypot(p.at[0] - eye[0], p.at[2] - eye[2]) < 300) people++
+    for (const c of traffic) if (c.v > 20 && Math.hypot(c.x - eye[0], c.z - eye[2]) < 500) cars++
+    for (const c of trams) if (c.v > 20 && Math.hypot(c.x - eye[0], c.z - eye[2]) < 500) cars++
+    around.people = people; around.cars = cars
+  }
+
   // ── Cable cars: a rule of the line and the clock ──
   // Every line leaves on a shared cycle-aligned period (CABLE_EVERY = 2 * CYCLE = 120 s) with phases coordinated across
   // all lines (`coordinateCablePhases`) so Powell–Hyde and Powell–Mason never drift into each other on shared tracks
@@ -6218,6 +6260,7 @@ export function street(o: {
       lap('trams')
       cableCars(simDt, o.clock(), view)
       lap('cables')
+      heardBy(view)
       const feet = o.feet()
       lap('feet')
       shaken(view)
@@ -6288,6 +6331,7 @@ export function street(o: {
       cue?.remove(); cue = null; beside?.(); beside = null
       rng = 0x2545f491; filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
     },
+    get around() { return around },
     count(view, r = 1500) {
       const eye = view.eye, seen = (x: number, y: number, z: number) => {
         const dx = x - eye[0], dy = y - eye[1], dz = z - eye[2], ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]

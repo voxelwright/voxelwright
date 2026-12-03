@@ -1,6 +1,8 @@
 # page/sound: the sound engine
 
-Every sound the engine plays is synthesised here as it plays, from patches: small JSON objects that describe what is struck, plucked, blown or rubbed. No recording is used. `dsp.ts` is the synthesiser and runs on the audio thread as an AudioWorklet; everything else runs on the page's main thread and decides what to play, where and how loud.
+The game plays recorded sound effects and ambience beds, generated tracks, and live synthesis. The
+[recorded pack catalog](../../sound/packs/README.md) maps files to game cues and explains the local overlay.
+`dsp.ts` runs on the audio thread as an AudioWorklet and provides synth playback and fallback patches.
 
 The concepts, the patch form, the signal chain and how sound is judged are in [guide/sound.md](../../../guide/sound.md). The sources and measurements behind it are in the [game-sound skill](../../../.agents/skills/game-sound/SKILL.md).
 
@@ -13,8 +15,9 @@ The concepts, the patch form, the signal chain and how sound is judged are in [g
 | `patch.ts` | the patch form: `patch()` checks one, `sounds()` checks a thing's set of sounds, `compile()` turns a checked patch into numbers for the synthesiser |
 | `dsp.ts` | the synthesiser (`Synth`): voice pools, beds, the room, the buses and the ceiling. No runtime imports, so the same file is the page's worklet (`village-voice`) and what the checks render in Node |
 | `sound.ts` | `sound()`: the audio context, the unlock on the first gesture, `play()`, `hold()`, `hear()`, and the shared `-1 dBFS` master ceiling merging `dsp.ts` and `ai.ts` |
-| `ai.ts` | Google AI (Lyria 3 / Flow Music) asset loader and Web Audio mixer: replaces place music, car radio FM stations, ambient/vehicle beds, and built-in SFX when `ai/manifest.json` is present, with seamless fallback to `dsp.ts` |
+| `ai.ts` | Sample asset loader and Web Audio mixer: replaces place music, car radio FM stations, ambient/vehicle beds, and built-in SFX when `ai/manifest.json` is present, with seamless fallback to `dsp.ts` |
 | `world.ts` | `hearing()`: turns what the page knows (tools, blasts, the solver's report, weather, steps, the driven vehicle, rules' sounds) into plays and bed levels each frame, and picks the place's music |
+| `life.ts` | chooses footsteps and landings by surface, reacts to water, weather, doors and nearby people, and sets levels for place ambience |
 | `radio.ts` | the car radio's stations, ducking and station memory, and the pass-by whooshes heard driving fast |
 | `kinds.ts` | the world's own patches: `HIT` and `BREAK` for each of the core's materials, `WORLD` for steps, blasts, tools, vehicle foley, and damped body/car impacts (`bodyBump`, `carBump`, `carCrunch`) |
 | `likes.ts` | `LIKES`: the small kept set of sounds a rule can ask for by a word (`bell`, `drum`, `horn` and others) |
@@ -44,7 +47,7 @@ npm run serve
 
 Open `http://127.0.0.1:5740/page/sound/lab.html` and tap anywhere to start sound.
 
-In the game page, `?sound=0` turns sound off, `?audio=ai` (default) or `?audio=synth` switches between pre-generated Google AI audio (`ai/manifest.json`) and the procedural AudioWorklet fallback, `?music=1` turns the place's music on, `?radio=` picks the car radio's first station (`0`, `1` or a station's id), and `?voices=babble` or `?voices=speech` gives a voice to what people say in a shared world.
+In the game page, `?sound=0` turns sound off, `?audio=ai` (default) or `?audio=synth` switches between sample audio (`ai/manifest.json`) and the procedural AudioWorklet fallback, `?music=1` turns the place's music on, `?radio=` picks the car radio's first station (`0`, `1` or a station's id), and `?voices=babble` or `?voices=speech` gives a voice to what people say in a shared world.
 
 To generate or import AI audio assets into `engine/page/sound/ai/` (Google AI Lyria 3 for music/radio + fal.ai ElevenLabs SFX v3 for beds/SFX):
 

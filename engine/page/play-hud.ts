@@ -784,6 +784,8 @@ export function playHud(o: {
   wand?: { held: boolean }
   /** While riding (living.ts): the corners of the thing ridden (cells), which are kept clear as the body is; none with the eye in the seat. Null on foot. */
   vehicle?: () => readonly (readonly [number, number, number])[] | null
+  /** The wheel's own sounds (#648): it opens, it is put away without a pick, the pointer moves onto another tool. */
+  cue?: (what: 'open' | 'close' | 'hover') => void
 }): PlayHud {
   const asked = new URLSearchParams(location.search).get('hud')
   const mode: HudMode = (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
@@ -1041,7 +1043,7 @@ export function playHud(o: {
     if (far > REACH) aim = [(aim[0] * REACH) / far, (aim[1] * REACH) / far]
     if (far > DEAD * 0.4) { pie.dot([(aim[0] / REACH) * 0.94, (aim[1] / REACH) * 0.94]); const i = pie.towards(aim[0], aim[1], DEAD); if (i !== at) point(i) }
   }
-  const point = (i: number) => { at = i; pie.mark(i); if (i >= 0 && wheel.contains(document.activeElement)) slots[i].focus() }
+  const point = (i: number) => { if (open && i >= 0 && i !== at) o.cue?.('hover'); at = i; pie.mark(i); if (i >= 0 && wheel.contains(document.activeElement)) slots[i].focus() }
   const step = (by: number) => { const n = count(); point((((at < 0 ? entryOf(current()) : at) + by) % n + n) % n) }
   const choose = (on: boolean, pick = false) => {
     if (on === open) return
@@ -1049,6 +1051,7 @@ export function playHud(o: {
     if (on && coarse.matches && root.classList.contains('open')) return
     if (!on) {
       if (pick && at >= 0) take(L.pickIn[at])
+      else o.cue?.('close')
       // (The focus was on a tool of the wheel, which is now hidden: it goes back to the key that opened it.)
       const focused = wheel.contains(document.activeElement)
       open = false; pie.show(false); at = -1; root.classList.remove('choosing'); html.classList.remove('choosing'); leave?.(); leave = null; held.setAttribute('aria-expanded', 'false')
@@ -1064,6 +1067,7 @@ export function playHud(o: {
     const mine = entryOf(current())
     if (mine >= 0) { L.pickIn[mine] = current(); paint(L, mine) }
     open = true; aim = [0, 0]; from = null; moved = false; at = -1
+    o.cue?.('open')
     pie.held(mine); pie.mark(-1); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
     // While it is open the keys and the mouse are its own: the body stands, and the mouse points at a tool.
     leave = o.input.push({

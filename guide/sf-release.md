@@ -49,7 +49,7 @@ There are two pointers:
 
 The committed pin is what ships. Beside it, `engine/sf/pilot/releases/<sha256>/manifest.json` keeps a copy of each manifest that has been pinned. The tiles are never in git.
 
-`build.mjs` (by default) and `deploy/data.mjs pack` (always) read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged or copied there before it can ship. When a pre-generated AI audio pack exists at `engine/page/sound/ai/manifest.json`, `build.mjs` also copies `engine/page/sound/ai/` into the static build and rewrites the bundled manifest URL to point to it.
+`build.mjs` (by default) and `deploy/data.mjs pack` (always) read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged or copied there before it can ship. The static build copies the bundled recordings, music and generated effects from `engine/page/sound/ai/`. Local `--fast` builds also use the recorded overlay from `engine/.recorded-sound/` when present.
 
 ## The manifest
 

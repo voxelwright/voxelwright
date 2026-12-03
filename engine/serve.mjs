@@ -46,6 +46,7 @@ import { text } from './text.mjs'
 import { controlsOf } from './page/living.ts'
 import { arrival, ground as groundOf } from './ground.mjs'
 import { createInboxRoutes, DEFAULT_INBOX } from './inbox.mjs'
+import { clipPath, pathForClip, withRecordings } from './sound/packs/overlay.mjs'
 import { AnchorZoneManager, ballCovers, blocksOf, compactLogEntries, policyOf, worldRows, zoneOf } from './anchor-zones.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -72,6 +73,9 @@ async function file(res, path, host = '') {
   if (rel.startsWith('..') || !(OPEN.includes(rel.split(sep)[0]) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) || !(extname(rel) in TYPES)) return send(res, 404, 'not here')
   let body
   try { body = await readFile(rel.startsWith('plugins') ? join(pluginsDir, rel.slice(8)) : join(root, rel)) } catch { return send(res, 404, 'not here') }
+  if (rel === 'page/sound/ai/manifest.json') {
+    body = JSON.stringify(withRecordings(JSON.parse(body)))
+  }
   if (extname(rel) === '.ts') {
     try { body = stripTypeScriptTypes(body.toString('utf8')) } catch (e) { return send(res, 500, `${rel}: ${e.message}`) }
   }
@@ -1684,6 +1688,13 @@ const server = createServer((req, res) => {
     // Whole squares, and the tiles cut from them that come as the eye moves (bay/tiles.py): tiles/<level>/<x>_<z>.bay, tiles/index.json.
     const named = /^\/bay\/([0-9._]+|tiles\/[0-2]\/-?[0-9]+_-?[0-9]+|tiles\/index)\.(bay|json)$/.exec(url.pathname)
     try { return send(res, 200, readFileSync(join(process.env.VILLAGE_BAY_ROOT ?? join(homedir(), '.village', 'engine', 'bay'), 'packs', `${named[1]}.${named[2]}`)), named[2] === 'json' ? TYPES['.json'] : 'application/octet-stream') } catch { return send(res, 404, 'no such square of the Bay') }
+  }
+  const soundClip = url.pathname.slice('/page/sound/ai/'.length)
+  if (url.pathname.startsWith('/page/sound/ai/') && clipPath.test(soundClip)) {
+    return void readFile(pathForClip(soundClip)).then(
+      (bytes) => send(res, 200, bytes, TYPES['.mp3']),
+      () => send(res, 404, 'no such recorded clip'),
+    )
   }
   if (url.pathname === '/favicon.ico') return send(res, 204, '')
   // The address a phone is sent is the city, which measures itself; the probe keeps its own.

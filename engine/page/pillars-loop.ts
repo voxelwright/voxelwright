@@ -62,7 +62,7 @@ import type { Rewind, TimeBubbleMode, TimeCloneInput, TimeClonePose } from './re
 import { cameraFeeds, type CameraDescriptor, type CameraFeed, type Screen } from './screens.ts'
 import { bakeSdfToCellRuns, SdfSculpt, type ClayStroke } from './sdf-sculpt.ts'
 import { createWasmAcoustics, type AcousticProbe, type AcousticsCore } from './sound/acoustics.ts'
-import type { Patch } from './sound/patch.ts'
+import { WORLD } from './sound/kinds.ts'
 import type { CityBulletin, Radio } from './sound/radio.ts'
 import type { Sound } from './sound/sound.ts'
 import type { hearing } from './sound/world.ts'
@@ -82,24 +82,6 @@ const MAX_PENDING_BULLETINS = 16
 const MAX_BLAST_FLASHES = 8
 const CLAY_KIND = 8 | (30 << 8)
 const RAMP_KIND = 7
-
-/** Procedural sound patches for coupled systemic hazards (4A). */
-const STEAM_HISS_PATCH: Patch = {
-  how: 'struck', hard: 0.12, rough: 1, shape: 'lump', pitch: 640, ring: 0.08, damp: 0.9,
-  air: { from: 4200, to: 1400, for: 0.55, gain: 0.85, q: 1.6 }, gain: 0.42,
-}
-const ELECTRIC_ARC_PATCH: Patch = {
-  how: 'struck', hard: 0.92, rough: 0.95, shape: 'wire', pitch: 980, ring: 0.12, damp: 0.72,
-  air: { from: 6800, to: 2100, for: 0.18, gain: 0.9, q: 3.2 }, gain: 0.55,
-}
-const CABLE_SNAP_PATCH: Patch = {
-  how: 'struck', hard: 0.88, rough: 0.55, shape: 'wire', pitch: 420, ring: 0.24, damp: 0.55,
-  air: { from: 3200, to: 420, for: 0.22, gain: 0.65, q: 2.0 }, gain: 0.62,
-}
-const STRESS_CREAK_PATCH: Patch = {
-  how: 'struck', hard: 0.4, rough: 0.82, shape: 'beam', pitch: 135, ring: 0.35, damp: 0.68,
-  air: { from: 460, to: 180, for: 0.32, gain: 0.45, q: 2.4 }, gain: 0.44,
-}
 
 type PillarsTool = NonNullable<PillarsState['tool']>
 type ClayUiSettings = Parameters<Parameters<typeof createPillarsUi>[0]['clay']>[0]
@@ -653,7 +635,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       track.scale = step.scale
       piece.cell = track.baseCell * step.scale
       activeScaled.add(piece)
-      deps.getEars()?.voice.play(STRESS_CREAK_PATCH, {
+      deps.getEars()?.voice.play(WORLD.stressCreak, {
         at: piece.pos,
         force: 0.35,
         pitch: Math.max(80, Math.min(1200, 260 * step.audioPitch)),
@@ -801,7 +783,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       grid?.triggerSteamBurst(s.pos[0], s.pos[1], s.pos[2], s.intensity)
       if (voice && now - lastSteamAudioMs > 180) {
         lastSteamAudioMs = now
-        voice.play(STEAM_HISS_PATCH, { at: s.pos, force: Math.min(1, 0.35 + s.intensity * 0.45), reach: 18, travels: false })
+        voice.play(WORLD.steamHiss, { at: s.pos, force: Math.min(1, 0.35 + s.intensity * 0.45), reach: 18, travels: false })
       }
     }
 
@@ -812,7 +794,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       smoke.glint(arc.pos, 3.5 + arc.intensity * 3.5)
       if (voice && now - lastArcAudioMs > 120) {
         lastArcAudioMs = now
-        voice.play(ELECTRIC_ARC_PATCH, { at: arc.pos, force: Math.min(1, 0.45 + arc.intensity * 0.5), reach: 22, travels: false })
+        voice.play(WORLD.electricArc, { at: arc.pos, force: Math.min(1, 0.45 + arc.intensity * 0.5), reach: 22, travels: false })
       }
     }
 
@@ -821,7 +803,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       debris.spark(snap.pos, snap.energized ? 18 : 8, { speed: 75, lasts: 0.45, size: 0.18 })
       if (snap.energized) smoke.glint(snap.pos, 6.5)
       if (voice) {
-        voice.play(CABLE_SNAP_PATCH, { at: snap.pos, force: snap.energized ? 0.95 : 0.7, reach: 28, travels: false })
+        voice.play(WORLD.cableSnap, { at: snap.pos, force: snap.energized ? 0.95 : 0.7, reach: 28, travels: false })
       }
     }
 
@@ -833,7 +815,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     if (creakPos && voice && now - lastCreakAudioMs > 280) {
       lastCreakAudioMs = now
       const stress = events.creaks[0]?.stress ?? events.jointCreaks[0]?.stressRatio ?? 0.65
-      voice.play(STRESS_CREAK_PATCH, { at: creakPos, force: Math.min(1, 0.35 + stress * 0.55), reach: 24, travels: false })
+      voice.play(WORLD.stressCreak, { at: creakPos, force: Math.min(1, 0.35 + stress * 0.55), reach: 24, travels: false })
     }
 
     for (let i = 0; i < events.pancakes.length; i++) {

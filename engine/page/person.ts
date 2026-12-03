@@ -90,6 +90,17 @@ const REST: Move = { keys: [{ t: 0 }], hold: true }
 /** How high the eyes are over the feet, and what share of a run a walk is. */
 const EYES = 16.5, WALK = 0.32
 
+/**
+ * What the feet do that is heard (#648), told as it happens: a foot put down while walking or running (`pace`, cells a
+ * second), off the ground by a jump, down again (`impact`: how fast it was coming down, cells a second; `air`: seconds
+ * off its feet), and a canopy opened. Never while it flies. The page turns these into sounds (sound/life.ts).
+ */
+export type FootEvent =
+  | { kind: 'step'; at: readonly [number, number, number]; pace: number }
+  | { kind: 'jump'; at: readonly [number, number, number] }
+  | { kind: 'land'; at: readonly [number, number, number]; impact: number; air: number }
+  | { kind: 'chute'; at: readonly [number, number, number] }
+
 export interface Me {
   /** Whether the person is on their feet (and not flying as an eye). */
   readonly on: boolean
@@ -156,6 +167,8 @@ export function person(o: {
   /** Who they are to look at, and what they are called. */
   seed: number
   name?: string
+  /** Told of each footfall, jump, landing and canopy (FootEvent), for the sounds of them. */
+  onFoot?: (e: FootEvent) => void
 }): Me {
   const M = 10
   let on = false, id = 0, asked = false, askedAt = 0, askRetries = 0, view: Me['view'] = 'behind', can: Can = AS_IT_IS, clock = 1
@@ -172,6 +185,7 @@ export function person(o: {
     if (!on || !f || !off || canopy || can.fly > 0) return false
     for (let d = 1; d <= CANOPY.room; d++) if (o.kind?.(Math.floor(f.at[0]), Math.floor(f.at[1] - d), Math.floor(f.at[2]))) return false
     canopy = true; since = 0; opened = performance.now(); airborne = opened / 1000
+    o.onFoot?.({ kind: 'chute', at: f.at })
     return true
   }
   /** How fast it is going down (cells a second, eased), and when it last left its feet or opened its canopy: for what its limbs do in the air. */
@@ -187,6 +201,8 @@ export function person(o: {
   const stands = standsBy(o.kind)
   // Which way it faces (the core's heading: its front at cos, 0, sin), a jump still to ask, and its walk for the drawing.
   let heading = 0, jump = false, stride = 0, speed = 0, walking = 0
+  /** For what the feet are heard doing: which half-stride the last footfall was in, when a jump was last asked (ms), and the fastest it came down while off its feet (cells a second). */
+  let footfall = 0, jumpAsked = -1e9, fallPeak = 0
   let downUntil = 0, lying = 0
   let waiting = false, owed = 0, since = 0, awake = true, leave: (() => void) | null = null
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
@@ -265,7 +281,7 @@ export function person(o: {
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
     const low: [number, number, number] = [Math.round(o.pose.x * M) - 2, Math.round(o.pose.y * M - EYES + LEG), Math.round(o.pose.z * M) - 1]
     heading = o.pose.yaw - Math.PI / 2
-    sinking = 0
+    sinking = 0; fallPeak = 0; jumpAsked = -Infinity
     eyeY = o.pose.y * M
     asked = true
     askedAt = performance.now()
@@ -275,7 +291,7 @@ export function person(o: {
     o.wake()
     // On foot the page's own keys still do what they did (tools, the wand); Space jumps and V changes where the eye rides.
     // (In the air Space opens a canopy, where there is room for one.)
-    leave = o.input.push({ name: 'afoot', key: (code) => { if (code === 'Space') { if (!open()) jump = true; return true } if (code === 'KeyV') { view = view === 'behind' ? 'head' : 'behind'; return true } return false } })
+    leave = o.input.push({ name: 'afoot', key: (code) => { if (code === 'Space') { if (!open()) { jump = true; jumpAsked = performance.now() } return true } if (code === 'KeyV') { view = view === 'behind' ? 'head' : 'behind'; return true } return false } })
   }
   return {
     get on() { return on },
@@ -326,7 +342,18 @@ export function person(o: {
         if (l.feet === 0 && !off) airborne = performance.now() / 1000
         // Its feet on something, the canopy is done: the air had it and has let it go, or it never took the air at all.
         if (canopy && !l.aloft && (aloft || (l.feet > 0 && performance.now() - opened > 300))) canopy = false
+        const wasOff = off
         aloft = l.aloft; off = l.feet === 0
+        // Heard: off the ground by a jump asked a moment ago; down again after a real time off its feet or a real fall.
+        if (o.onFoot && can.fly === 0 && at) {
+          const now = performance.now()
+          if (!wasOff && off) { fallPeak = 0; if (now - jumpAsked < 400) { jumpAsked = -1e9; o.onFoot({ kind: 'jump', at: feet()!.at }) } }
+          else if (wasOff && !off) {
+            const air = now / 1000 - airborne, impact = Math.max(fallPeak, sinking)
+            if (air > 0.12 || impact > 25) o.onFoot({ kind: 'land', at: feet()!.at, impact, air })
+            fallPeak = 0; footfall = Math.floor(stride * 2)
+          }
+        }
       }
       if (motorNow() !== flyingMotor) { flyingMotor = motorNow(); o.send({ motor: { id, numbers: numbers(motorOf(can, flying(), canopy)) } }) }
     },
@@ -388,6 +415,10 @@ export function person(o: {
         const step = Math.hypot(d[0] - mine[0] * rise, d[1] - mine[1] * rise, d[2] - mine[2] * rise)
         if (step < 20) { stride += step / strideAt(speed); speed += ((dt > 0 ? step / dt : 0) - speed) * Math.min(1, dt * 10) }
         if (dt > 0 && Math.abs(rise) < 60) sinking += (-rise / dt - sinking) * Math.min(1, dt * 10)
+        if (off && sinking > fallPeak) fallPeak = sinking
+        // A foot put down every half stride, while it walks on something and does not fly (the stride itself is a pair of steps).
+        const half = Math.floor(stride * 2)
+        if (half !== footfall) { footfall = half; if (o.onFoot && !off && !flying() && can.fly === 0 && speed > 3) o.onFoot({ kind: 'step', at: f.at, pace: speed }) }
         walking += ((speed > 3 ? 1 : 0) - walking) * Math.min(1, dt * 8)
         shown.at = f.at
         // The eye: in the head, or behind and above it, the height eased so that a kerb is not a jolt.
@@ -411,15 +442,15 @@ export function person(o: {
         if (walking > 0.5) standOff = 0
         stoodOff += (standOff - stoodOff) * (1 - Math.exp(-dt * 2))
         const near = behind(), inHead = view === 'head' || tilted(), back = inHead ? 0 : near.back + 30 * hung + STAND_OFF.back * stoodOff, over = inHead ? 0 : near.over + 12 * hung + STAND_OFF.over * stoodOff, aside = inHead ? 0 : near.aside + STAND_OFF.aside * stoodOff
-        const off = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside], far = Math.hypot(off[0], off[1], off[2])
+        const eyeOffset = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside], far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
         // Not through a wall (`clearWay`): it comes in at once and goes out again slowly.
         // And what will be in the way where the body is going brings it in before it gets there (`roomAfter`).
         const going = [Math.cos(heading) * speed * AHEAD, 0, Math.sin(heading) * speed * AHEAD]
-        room = roomAfter(room, clearWay(stands, head, off), level && speed > 1 ? clearWay(stands, [head[0] + going[0], head[1], head[2] + going[2]], off) : 1, dt)
+        room = roomAfter(room, clearWay(stands, head, eyeOffset), level && speed > 1 ? clearWay(stands, [head[0] + going[0], head[1], head[2] + going[2]], eyeOffset) : 1, dt)
         backNow = inHead ? 0 : far * room
-        o.pose.x = (head[0] + off[0] * room) / M
-        o.pose.y = (head[1] + off[1] * room) / M
-        o.pose.z = (head[2] + off[2] * room) / M
+        o.pose.x = (head[0] + eyeOffset[0] * room) / M
+        o.pose.y = (head[1] + eyeOffset[1] * room) / M
+        o.pose.z = (head[2] + eyeOffset[2] * room) / M
       }
       return true
     },

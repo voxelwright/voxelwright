@@ -100,6 +100,7 @@ import { signs } from './signs.ts'
 import { gather } from './gather.ts'
 import { cadence, describe, environment, reporter } from '../probe/tell.ts'
 import { loading } from './loading.ts'
+import { tagCue } from './sound/ai.ts'
 import { sound } from './sound/sound.ts'
 import { hearing as rawHearing } from './sound/world.ts'
 import type { Patch } from './sound/patch.ts'
@@ -541,6 +542,8 @@ async function main() {
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
   const soundEnabled = query.get('sound') !== '0'
   let ears: ReturnType<typeof rawHearing> | null = null
+  /** No water falling anywhere (sound/life.ts's falling-water bed). */
+  const NO_FALLS: readonly (readonly [number, number, number])[] = []
   let pillars: PillarsLoop | null = null
   let pillarsResetHook: (() => void) | null = null
   let portalToggle: (() => void) | null = null
@@ -553,7 +556,7 @@ async function main() {
     if (!soundEnabled) return Promise.resolve(null)
     if (soundPromise) return soundPromise
     soundPromise = sound().then((voice) => {
-      ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query })
+      ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), afoot: () => me.on, top: (x, z) => core.top_at(x, z), indoors: () => Boolean(interiorSys?.active || walkInSys?.inside), around: () => streetLife?.around ?? null, falls: () => (running ? water.landings : NO_FALLS), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query })
       ears.radio.onOpenPicker((tab) => openRadioPicker(tab))
       ears.radio.subscribe((st) => {
         first?.syncRadio(st)
@@ -2955,7 +2958,7 @@ async function main() {
     }, rehireDelay(shadowLosses))
   }
   if (far) shadow = hireShadow()
-  const me = person({ kind: (x, y, z) => core.world_kind(x, y, z), send: (ask) => far ? shadow?.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask), wake: () => { if (!far) bodies = Math.max(bodies, 1) }, own: !!far, input: controls, hud: over, pose, folk, seed: seedOf(others?.name ?? 'me'), name: others?.name })
+  const me = person({ kind: (x, y, z) => core.world_kind(x, y, z), send: (ask) => far ? shadow?.postMessage({ ...ask, age: shadowAge }) : mover.postMessage(ask), wake: () => { if (!far) bodies = Math.max(bodies, 1) }, own: !!far, input: controls, hud: over, pose, folk, seed: seedOf(others?.name ?? 'me'), name: others?.name, onFoot: (e) => ears?.life.feet(e) })
   // The residents go round this person's own body when it is on its feet, and round everyone else who is here.
   const waysFull: (readonly [number, number, number])[] = []
   inTheWay = () => { waysFull.length = 0; const f = me.feet; if (f) waysFull.push(f.at); if (others) for (const at of others.standing()) waysFull.push(at); return waysFull }
@@ -3092,6 +3095,7 @@ async function main() {
     }
     const floor = Math.max(core.ground_at(gx, gz), core.feet_at(gx, gz)) / M
     jumpEye({ x, y: Math.max(12, floor + 22), z, pitch: -0.22 })
+    ears?.life.teleport()
     over.notice(`Arrived at ${name}`, 3000)
   }
   mapSys = createMapSystem({
@@ -3118,6 +3122,7 @@ async function main() {
     },
     onEngage: () => { void ensureMap() },
     onOpen: () => { entryCtrl?.cancelDive() },
+    onToggle: (open) => ears?.life.ui(open ? 'open' : 'close'),
     onVisit: async (x, z, name, cam) => {
       // The trip is asked for: the Cleave is over, and held so until the eye is there (`stepSpells`, #332). The mover's
       // world goes ahead to where it ends at once, and the eye follows seconds later (a dive, a still, a plain wait).
@@ -3253,7 +3258,7 @@ async function main() {
     },
     came: () => { adopted = false },
     // On foot the body is set down where it is to be, and the eye put back where it rides: it stays there until the body is made.
-    place: (to, body) => { jumpEye(body ?? to); if (afoot) { afoot = false; me.walk(true); for (const code of heldKeys) dispatchEvent(new KeyboardEvent('keydown', { code })) } jumpEye(to) },
+    place: (to, body) => { ears?.life.teleport(); jumpEye(body ?? to); if (afoot) { afoot = false; me.walk(true); for (const code of heldKeys) dispatchEvent(new KeyboardEvent('keydown', { code })) } jumpEye(to) },
     arrival: (a) => ({ x: a.at[0] / M, y: (a.at.length === 3 ? a.at[1] : core.feet_at(a.at[0], a.at[a.at.length - 1])) / M + 1.65, z: a.at[a.at.length - 1] / M, yaw: a.yaw, pitch: a.pitch }),
     look: (l) => { setHour(l?.hour !== undefined ? l.hour : ownLook.hour); march.rain = l?.rain ?? ownLook.rain; realmLook.grade = l?.grade ?? null; realmLook.tint = l?.tint ?? [1, 1, 1] },
     made: () => ({ shown: far.live && world.levels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2)), near: far.live && world.levels.slice(0, 3).every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] === l.grid[a])) && world.stats.stale === 0, whole: far.live && world.stats.wanted === 0 && world.stats.stale === 0, sectors: world.stats.made, edits: world.done().length }),
@@ -3717,6 +3722,8 @@ async function main() {
   let tool = 1, putCleaveAway: (() => void) | null = null, putWeaponAway: (() => void) | null = null
   const bar = over.tools(tools.map((t) => t.name), (i) => pickTool(i))
   const pickTool = (i: number) => {
+    // Heard (#648): a weapon taken up or another tool in hand; a weapon put away for a tool.
+    if (i !== tool) ears?.life.ui(FIGHTS[tools[tool]?.name ?? ''] && !FIGHTS[tools[i]?.name ?? ''] ? 'holster' : 'equip')
     tool = i; bar.picked(i)
     const name = tools[i]?.name ?? ''
     // The Cleave's gesture is the picture's while it is in hand; put away, whatever was begun comes to nothing.
@@ -3876,6 +3883,7 @@ async function main() {
   })
   const casts = () => { staff.powers = [{ name: inHand.name }, ...grip.offered.filter((o) => o.aim).map((o) => ({ name: o.word, offer: o }))] }
   grip.onchange = casts
+  grip.onact = (what) => ears?.life.hands(what)
   casts()
   /** Casts a spell at a target, and says why not if it could not be. */
   const spell = (which: Spell, target: Aim | null) => { const why = magic.cast(which, target, view()); if (why) over.notice(why); return why }
@@ -4262,6 +4270,7 @@ async function main() {
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
   if (LOCAL?.street && lively && !far) {
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
+    tagCue(nearMissWhoosh, 'radio_whoosh')
     // Sculpt robotaxis off the page thread right after first picture (#83).
     // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a
     // second concurrent fine-core instance (`-100 MB` peak Wasm at first view, #255).
@@ -4303,6 +4312,9 @@ async function main() {
       },
       onWaymoNear: (info) => {
         ears?.waymoNear(info)
+      },
+      onPass: (info) => {
+        ears?.life.pass(info.kind, info.at, info.kmh)
       },
     })
     streetLife = life
@@ -4518,13 +4530,17 @@ async function main() {
   const askReset = async () => {
     if (askingReset || resettingNow) return
     askingReset = true
-    try { if (await over.choose('Put the world back as it was? Everything made or broken here goes.', ['Keep playing', 'Reset the world']) === 1) await reset() } finally { askingReset = false }
+    try {
+      const choice = await over.choose('Put the world back as it was? Everything made or broken here goes.', ['Keep playing', 'Reset the world'])
+      if (choice === 1) { await reset(); ears?.life.ui('confirm') }
+      else ears?.life.ui('deny')
+    } finally { askingReset = false }
   }
   if (LOCAL) {
     own.keys.set('Backspace', () => void askReset())
     // The realm's controls (#450, realm-ui.ts): the hour, the weather, the tools, reset, and a phone's thumbs.
     const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
-    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
+    const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => { telemetry?.event(open ? 'settings_opened' : 'settings_closed'); ears?.life.ui(open ? 'open' : 'close') }, say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
       ...(pillars?.realmLookOptions ?? {}),
       // Light, Dark or San Francisco now (#524): only where the realm is lit as San Francisco is (its own light is the photograph's).
       modes: LOCAL.air?.sun ? { setSky, claim: () => (globalThis as unknown as { engine: { eggs?: { letSkyGo(): void } } }).engine.eggs?.letSkyGo(), weather: new URL('/weather', location.href).href, pinned: query.has('hour') || query.has('rain') || LOCAL.look?.hour !== undefined || LOCAL.look?.rain !== undefined } : undefined, ...(makesHere ? { ai: () => void connecting().then((c) => c.open()) } : {}), ...(query.get('sound') !== '0' ? { radio: () => openRadioPicker() } : {}),
@@ -4543,9 +4559,16 @@ async function main() {
     Object.assign((globalThis as unknown as { engine: object }).engine, { pwa, realmControls: realmUi, graphics: { get presets() { return graphics.presets }, get preset() { return preset }, set preset(p: string) { graphics.set(p) }, /** The resolution: { scale, auto, target, fixed }; set with any of scale, auto and target, as the panel does. */ get resolution() { return graphics.resolution.get() }, set resolution(to: { scale?: number; auto?: boolean; target?: number }) { resolve(to) }, /** The screen's own frame, ms, as a target of 0 aims at. */ get screenMs() { return fastestMs }, /** Whether the scale is pinned (manual resolution, the address, a check), not the GPU's to steer. */ get pinned() { return fixed || held > 1e6 } } })
     Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'windowEffect', { get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m), configurable: true, enumerable: true })
     // The controls in play, kept off the body (#450, play-hud.ts): the wheel, or `?hud=context|quiet` (#255: `classic` is gone, and gives the wheel).
-    const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null })
+    const played = playHud({ ui: realmUi, me, input: controls, project, fine: 1, tools: tools.map((t) => t.name), tool: () => tool, pickTool, watch: (each) => void watchers.add(each), engaged: () => first?.engaged ?? true, wand: staff, vehicle: () => alive.riding ? (alive.inside ? [] : alive.corners(alive.riding) ?? []) : null, cue: (what) => ears?.life.ui(what) })
     playedHud = played
     Object.assign((globalThis as unknown as { engine: object }).engine, { playHud: played })
+    // The interface heard (#648): a press of any of the realm's buttons (after its own handler, so that a panel's opening
+    // is heard in its place, sound/life.ts), and each notice. Not the tool wheel's wedges: picking one is heard as the tool.
+    realmUi.root.addEventListener('click', (e) => {
+      if (!e.isTrusted || document.documentElement.classList.contains('choosing') || !(e.target instanceof Element) || !e.target.closest('button, .vx-button, [role="button"]')) return
+      setTimeout(() => ears?.life.ui('click'), 0)
+    }, { capture: true, passive: true })
+    over.onnotice = () => ears?.life.ui('notice')
     // The landing's easter eggs (#450, eggs.ts): on the city's windows, its sky and the banner its plane tows
     // (signs.ts, boards.ts). Fetched once the park is shown, so that nothing of them is in the bytes before it.
     let hushed: AudioContext | null = null, said: { open(): void } | null = null
@@ -4626,6 +4649,7 @@ async function main() {
           },
           feet: () => me.feet?.at ?? null, ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)), far: farModel, windowEffect: () => windowEffect, setPortal,
           // The city's sound steps aside for an egg's: taken off the speakers, and put back.
+          firework: (at) => ears?.life.firework(at),
           hush: (on) => {
             const voice = ears?.voice
             if (!voice) return
@@ -4734,6 +4758,7 @@ async function main() {
     district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
     canTalk: () => Boolean(far && over.line.onsubmit),
     openTalk: () => { if (far && over.line.onsubmit) over.line.show() },
+    onBark: (at, mood, text) => ears?.life.bark(at, mood === 'warm' && /\b(ha(ha)+|heh|lol)\b/i.test(text)),
   })
   // Extensible GTA 6–style Smartphone OS, Modular Store Interiors & DoorSmash Food Delivery Game.
   let phoneWasInsideBeforeOpen = false
@@ -4774,6 +4799,7 @@ async function main() {
     onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
     onEnterChanged: (inside) => {
       jumped()
+      ears?.life.door(inside)
       if (inside) {
         wasAfootBeforeInterior = me.on
         if (me.on) me.walk(false)
@@ -4796,6 +4822,7 @@ async function main() {
     blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),
     pushPlayer: (vx, vz) => { if (me.on && !alive.riding) me.push([vx, 0, vz]) },
     onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
+    onInsideChanged: (place) => ears?.life.door(place !== null),
   }) : null
   deliveryCtrl = createDeliveryEngine({
     townFront: BAY_ON ? undefined : (x, z, shop) => {

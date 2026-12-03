@@ -1,10 +1,17 @@
 ---
 name: game-sound
-description: How Voxelwright's engine makes sound (#247), all of it synthesised in an AudioWorklet from patches that are strict data (engine/page/sound/). What makes game sound good, physically informed synthesis (modes, strings, noise beds), the patch form a model writes, the loudness ceiling, how it is checked without ears, AudioWorklet on iOS Safari, and what is not verified. Load before changing engine/page/sound/, adding a sound to the engine, or asking a model for a patch. The old home's sound (samples, babble) is `web-audio-voice`.
+description: How Voxelwright's engine makes sound (#247), from recorded samples and an AudioWorklet synthesiser with strict data patches (engine/page/sound/). What makes game sound good, physically informed synthesis (modes, strings, noise beds), the patch form a model writes, the loudness ceiling, how it is checked without ears, AudioWorklet on iOS Safari, and what is not verified. Load before changing engine/page/sound/, adding a sound to the engine, or asking a model for a patch. The old home's sound (samples, babble) is `web-audio-voice`.
 ---
 
 # Sound in the engine
 
+> **Changed by #648 (December 3, 2026).** The built-in SFX and beds that play as samples are now mostly recorded
+> sound cut from the Sonniss GDC 2026 and Nox Essentials packs (`engine/sound/packs/`, README there): footsteps by
+> surface, landings, city/night/park/crowd/traffic/water/indoor ambience beds, passing traffic, thunder, water,
+> doors, voices and interface sounds were added then. A new built-in sound needs a patch (the synth fallback)
+> tagged with a cue, and a recipe in `engine/sound/packs/map.mjs`. Nox clips go in the bundled bank.
+> Sonniss clips are built into a local overlay read by the dev server and fast SF builds.
+>
 > **Changed by #267 (November 29, 2026), read `google-ai-audio` for the AI sample/music layer.** Built-in place music, FM car radio stations, ambient/vehicle beds, and built-in SFX now play from the pre-generated AI pack (`engine/page/sound/ai.ts`) when `engine/page/sound/ai/manifest.json` is present (Lyria 3 for music/radio, fal.ai ElevenLabs SFX v3 for beds/SFX). The AudioWorklet synth documented below still runs playable instruments, custom realm-rule patches/modes, and the `?audio=synth` fallback.
 >
 > **Changed by #410 (November 14, 2026), read `sound-judge` first.** The music now plays at 0.95 (not half) through a

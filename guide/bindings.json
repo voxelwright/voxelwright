@@ -438,6 +438,11 @@
     "engine/mind/talk.rule.js": "lines:^const NEAR",
     "engine/helper.mjs": "lines:^//\\s+--(voice|no-voice|reply) "
   },
+  "engine/sound/packs/README.md": {
+    "engine/sound/packs/build.mjs": "lines:^function (main|publish)|^const names",
+    "engine/sound/packs/cues.mjs": "lines:^export const|world_steam_hiss|amb_city",
+    "engine/sound/packs/overlay.mjs": "lines:^export (const|function)"
+  },
   "engine/page/sound/README.md": {
     "engine/page/sound/lab.html": "lines:<script type=\"module\"",
     "engine/serve.mjs": "lines:^const OPEN =|^const port =",

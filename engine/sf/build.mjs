@@ -38,6 +38,7 @@ import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
 import { seated } from './boards.mjs'
+import { pathForClip, readOverlay, withRecordings } from '../sound/packs/overlay.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -300,10 +301,18 @@ if (esbuild) {
 const page = readFileSync(join(root, 'page/index.html'), 'utf8')
 if (!page.includes('src="/page/main.ts"')) fail('page/index.html no longer loads /page/main.ts: change the build')
 
-// Copy pre-generated Google AI audio pack (page/sound/ai/) when present so static builds serve it at /page/sound/ai/.
+// Copy the bundled sound pack (page/sound/ai/) when present so static builds serve it at /page/sound/ai/.
 const aiSoundDir = join(root, 'page/sound/ai')
 if (existsSync(join(aiSoundDir, 'manifest.json'))) {
   cpSync(aiSoundDir, join(out, 'page/sound/ai'), { recursive: true })
+  if (fast) {
+    const overlay = readOverlay()
+    const clips = [...Object.values(overlay.sfx).flatMap((cue) => cue.files), ...Object.values(overlay.beds).map((bed) => bed.file)]
+    for (const clip of clips) put(`page/sound/ai/${clip}`, readFileSync(pathForClip(clip)))
+    const path = 'page/sound/ai/manifest.json'
+    const bank = JSON.parse(readFileSync(join(root, path), 'utf8'))
+    put(path, JSON.stringify(withRecordings(bank, overlay)))
+  }
 }
 
 // ── The city: a release, written by its owner, or as a run staged it ──

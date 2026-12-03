@@ -1,6 +1,6 @@
-// Google AI (Lyria 3 / Flow Music) audio playback layer for Voxelwright's Web Audio engine.
+// Sample playback for Voxelwright's Web Audio engine.
 //
-// Loads `ai/manifest.json` lazily without ever blocking rendering. When generated MP3 assets are present
+// Loads `ai/manifest.json` lazily without ever blocking rendering. When MP3 assets are present
 // (and `?audio=synth` is not set), replaces procedural place music, car radio FM stations, ambient/vehicle
 // loop beds, and built-in world/combat/vehicle/UI SFX while preserving:
 //   - exact spatialization (distance attenuation, stereo pan, distance low-pass, speed-of-sound delay)
@@ -8,10 +8,10 @@
 //   - music bus volume & world-to-music ducking
 //   - strict -1 dBFS master ceiling (CEILING = 0.89) on the combined output (`voice.out`)
 //   - automatic fallback to AudioWorklet synthesis (`dsp.ts`) for playable instruments, custom realm-rule
-//     patches (`plugins/sound`, `kept/`), custom realm-rule musical modes, and any ungenerated cue.
+//     patches (`plugins/sound`, `kept/`), custom realm-rule musical modes, and any cue without a sample.
 
 import { BUDGET, DEVICE } from '../bay.ts'
-import { BUS, CEILING, SET } from './dsp.ts'
+import { AMB, BUS, CEILING, SET } from './dsp.ts'
 import type { Patch } from './patch.ts'
 
 export interface AiRadioTrack {
@@ -120,7 +120,7 @@ export interface AiAudio {
   updateTrack(channel: string, opts: { pace?: number; drive?: number | null }): void
   /** Immediately hushes/stops all active AI music tracks (used by `voice.hush(BUS.music)`). */
   hushMusic(fadeSec?: number): void
-  /** Returns true if a Google AI SFX cue exists in the manifest AND its buffer is ready (starts lazy decode if not yet decoded). */
+  /** Returns true if an SFX cue exists in the manifest AND its buffer is ready (starts lazy decode if not yet decoded). */
   playSfx(cue: string, opts: AiSfxPlay): boolean
   /** Updates a `SET.*` parameter. Returns true when `ai` owns that bed and `dsp.ts` should receive 0 for it. */
   set(which: number, value: number): boolean
@@ -131,7 +131,7 @@ export interface AiAudio {
 /** Non-mutating Patch -> AI SFX cue registry (keeps Patch objects strict-schema valid for patch.ts). */
 const PATCH_CUES = new WeakMap<Patch, string>()
 
-/** Associates a built-in Patch object with its Google AI SFX cue ID without mutating the Patch. */
+/** Associates a built-in Patch object with its sample cue ID without mutating the Patch. */
 export function tagCue(patch: Patch, cue: string): void {
   PATCH_CUES.set(patch, cue)
 }
@@ -144,7 +144,7 @@ export function tagCues(record: Record<string, Patch>, prefixOrMap: string | ((k
   }
 }
 
-/** Looks up the Google AI SFX cue ID for a Patch object, if registered. */
+/** Looks up the sample cue ID for a Patch object, if registered. */
 export function cueOf(patch: Patch): string | undefined {
   return PATCH_CUES.get(patch)
 }
@@ -186,7 +186,23 @@ type BedName =
   | 'waymo_avas'
   | 'scooter_motor'
   | 'scooter_roll'
+  | AmbBed
 
+/** The place's ambience beds (#648): recordings only, each driven 0..1 by `world.ts` through `AMB`. */
+type AmbBed = 'amb_city' | 'amb_night' | 'amb_crickets' | 'amb_park' | 'amb_crowd' | 'amb_traffic' | 'amb_water' | 'amb_indoor'
+const AMB_BEDS: Record<AmbBed, { set: number; gain: number; outdoor: boolean }> = {
+  amb_city: { set: AMB.city, gain: 0.3, outdoor: true },
+  amb_night: { set: AMB.night, gain: 0.26, outdoor: true },
+  amb_crickets: { set: AMB.crickets, gain: 0.22, outdoor: true },
+  amb_park: { set: AMB.park, gain: 0.28, outdoor: true },
+  amb_crowd: { set: AMB.crowd, gain: 0.3, outdoor: true },
+  amb_traffic: { set: AMB.traffic, gain: 0.32, outdoor: true },
+  amb_water: { set: AMB.water, gain: 0.34, outdoor: true },
+  amb_indoor: { set: AMB.indoor, gain: 0.3, outdoor: false },
+}
+const isAmb = (name: BedName): name is AmbBed => Object.hasOwn(AMB_BEDS, name)
+/** Seconds an ambience bed may sit silent before its source is stopped and its buffer can be evicted (phones keep only the beds that sound). */
+const AMB_IDLE_STOP = 6
 const ALL_BEDS: readonly BedName[] = [
   'rain',
   'wind',
@@ -204,6 +220,7 @@ const ALL_BEDS: readonly BedName[] = [
   'waymo_avas',
   'scooter_motor',
   'scooter_roll',
+  ...(Object.keys(AMB_BEDS) as AmbBed[]),
 ]
 
 const BED_SET_INDEX: Record<number, BedName> = {
@@ -218,6 +235,7 @@ const BED_SET_INDEX: Record<number, BedName> = {
   [SET.tireSlip]: 'tire',
   [SET.roadRoll]: 'road',
   [SET.waymoAvas]: 'waymo_avas',
+  ...Object.fromEntries(Object.entries(AMB_BEDS).map(([name, b]) => [b.set, name as AmbBed])),
 }
 
 interface ActiveBed {
@@ -433,7 +451,7 @@ export function createAiAudio(
   }
 
   // Cached SET parameter values for smooth cross-parameter beds (cover, engine kind/load/boost, waymo AVAS, fire pan/lp, etc.).
-  const setVals = new Float32Array(31)
+  const setVals = new Float32Array(AMB.indoor + 1)
   setVals[SET.muffle] = 20000
   setVals[SET.earMuffle] = 20000
   setVals[SET.fireLp] = 20000
@@ -479,6 +497,10 @@ export function createAiAudio(
 
   const CORE_WARMUP = [
     'world_step',
+    'world_step_soft',
+    'world_jump',
+    'world_land',
+    'ui_click',
     'world_crack',
     'world_boom',
     'hit_brick',
@@ -814,6 +836,7 @@ export function createAiAudio(
     if (!entry) return null
     const existing = activeBeds.get(name)
     if (existing) return existing
+    if (context.state !== 'running') return null
 
     const buf = touchBuffer(entry.file)
     if (!buf) {
@@ -913,15 +936,48 @@ export function createAiAudio(
       }
       case 'tire': return clamp(setVals[SET.tireSlip], 0, 1) * (engineKind === 2 ? 0.18 : 0.36)
       case 'road': return engineKind === 2 ? 0 : clamp(setVals[SET.roadRoll], 0, 1) * 0.24
+      case 'amb_city': case 'amb_night': case 'amb_crickets': case 'amb_park': case 'amb_crowd': case 'amb_traffic': case 'amb_water': case 'amb_indoor': {
+        const b = AMB_BEDS[name]
+        return clamp(setVals[b.set], 0, 1) * b.gain * (b.outdoor ? ext : 1)
+      }
     }
+  }
+
+  /** When each ambience bed fell silent (context seconds), for stopping it after `AMB_IDLE_STOP`. */
+  const ambQuiet = new Map<AmbBed, number>()
+  const ambGain = new Map<AmbBed, number>()
+  const stopAmbience = (name: AmbBed, bed: ActiveBed, fadeSec: number) => {
+    const now = context.currentTime
+    bed.gain.gain.cancelScheduledValues(now)
+    bed.gain.gain.setTargetAtTime(0, now, fadeSec / 3)
+    try { bed.source.stop(now + fadeSec) } catch { /* already stopped */ }
+    bed.source.onended = () => { bed.source.disconnect(); bed.gain.disconnect() }
+    activeBeds.delete(name)
+    ambGain.delete(name)
+    evictBuffers()
   }
 
   const refreshBeds = () => {
     const now = context.currentTime
     for (const name of ALL_BEDS) {
       const target = bedMixGain(name)
-      const bed = target > 0.001 ? ensureBed(name) : activeBeds.get(name) ?? null
+      const bed = mode === 'ai' && target > 0.001 ? ensureBed(name) : activeBeds.get(name)
       if (!bed) continue
+      if (isAmb(name)) {
+        const gain = mode === 'ai' && target > 0.001 ? target : 0
+        if (ambGain.get(name) !== gain) {
+          bed.gain.gain.setTargetAtTime(gain, now, 0.9)
+          ambGain.set(name, gain)
+        }
+        // A bed that has been silent a while gives its buffer back: on a phone only what sounds stays decoded.
+        if (gain > 0) ambQuiet.delete(name)
+        else {
+          const since = ambQuiet.get(name)
+          if (since === undefined) ambQuiet.set(name, now)
+          else if (now - since > AMB_IDLE_STOP) { ambQuiet.delete(name); stopAmbience(name, bed, 0.3); continue }
+        }
+        continue
+      }
       bed.gain.gain.setTargetAtTime(mode === 'ai' ? target : 0, now, 0.06)
       if (name === 'fire') {
         bed.panner.pan.setTargetAtTime(clamp(setVals[SET.firePan], -1, 1), now, 0.08)
@@ -1181,7 +1237,9 @@ export function createAiAudio(
     // On phones skip eager decode of all ~16 ambient beds (~56 MB uncompressed stereo float32 PCM at boot);
     // `set()` lazy-loads each bed on demand the moment its level rises above 0.005 (#255).
     if (DEVICE !== 'phone') {
-      for (const bed of Object.values(manifest.beds)) void loadBuffer(bed.file)
+      // (The place's ambience beds are left to load when they are first wanted: eight more loops decoded at boot would
+      // crowd the music out of the cache for beds most places never sound.)
+      for (const [name, bed] of Object.entries(manifest.beds)) if (!name.startsWith('amb_')) void loadBuffer(bed.file)
     }
     for (const cue of cues) {
       const entry = manifest.sfx[cue]

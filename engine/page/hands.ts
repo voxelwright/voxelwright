@@ -41,6 +41,8 @@ export interface Hands {
   put(at?: readonly [number, number, number]): void
   /** Told whenever what is offered changes. */
   onchange: (() => void) | null
+  /** Told when the hands take something up, throw it or set it down (#648: for its sound). */
+  onact: ((what: 'take' | 'toss' | 'put') => void) | null
 }
 
 /** How near (cells) a thing must be to be picked up, and to put one down: from the person on foot, from the eye when they fly as one. */
@@ -102,15 +104,23 @@ export function hands(far: Link | null, keys: Input, over: Hud, aim: () => { fro
     get offered() { return offered },
     get holding() { return holding() },
     get reach() { return reach },
-    take(id) { void far?.ask({ hold: id }) },
-    toss() { if (holding()) void far?.ask({ throw: true, to: [...aim().to] }) },
+    take(id) {
+      if (far) void far.ask({ hold: id }).then((ok) => { if (ok) self.onact?.('take') })
+    },
+    toss() {
+      if (far && holding()) void far.ask({ throw: true, to: [...aim().to] }).then((ok) => { if (ok) self.onact?.('toss') })
+    },
     put(at) {
-      if (at) { void far?.ask({ put: true, at: at.map(Math.round) }); return }
+      if (!far) return
+      const put = (cell?: readonly number[]) => far.ask(cell ? { put: true, at: cell } : { put: true })
+        .then((ok) => { if (ok) self.onact?.('put') })
+      if (at) { void put(at.map(Math.round)); return }
       // Where the eye looks, if that is near; else at the feet.
-      void ahead().then((met) => far?.ask(met && met.far <= REACH ? { put: true, at: [met.cell[0], met.cell[1] + 1, met.cell[2]] } : { put: true }))
+      void ahead().then((met) => put(met && met.far <= REACH ? [met.cell[0], met.cell[1] + 1, met.cell[2]] : undefined))
     },
     get shown() { return shown },
     onchange: null,
+    onact: null,
     do(o, phase) { if (phase === 'up') lift(o); else if (o.hold) { const mine = offered.find((x) => name(x) === name(o)); if (mine) press(mine, false) } else send(o, 'down') },
     frame() {
       for (const { offer, key } of [...down.values()]) if (key && !keys.held(offer.code)) lift(offer)

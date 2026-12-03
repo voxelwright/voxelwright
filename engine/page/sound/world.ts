@@ -16,6 +16,7 @@ import { played } from './things.ts'
 import { createRadio } from './radio.ts'
 import { combatSound } from './combat.ts'
 import { speak, type Way } from './voice.ts'
+import { life as lifeSound } from './life.ts'
 import type { Things } from '../things.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
@@ -52,6 +53,16 @@ export interface Scene {
   seam?(): { things: Things; hud: Hud; input: Input }
   /** Optional live voxel-acoustics probe (from `createWasmAcoustics`) for dynamic room reverb, early reflections, and wall occlusion/diffraction. */
   acoustics?: AcousticProbe | null
+  /** Whether the person at this page is on their own feet (their footfalls are then told by the body, sound/life.ts, and the eye's own steps keep quiet). */
+  afoot?(): boolean
+  /** Whether the listener is inside a building (a shop, a restaurant): the place's outdoor beds are mostly shut out and the indoor one comes up. */
+  indoors?(): boolean
+  /** How many people and moving cars are near the ears (the street's own count, cheap), or null where there is no street. */
+  around?(): { people: number; cars: number } | null
+  /** What the ground's top is made of at a column by the land's own rule (the core's `top_at`): cheap, and makes no sector as `kind` does. */
+  top?(x: number, z: number): number
+  /** Where water falls and lands (cells), for the falling-water bed. */
+  falls?(): readonly (readonly [number, number, number])[]
 }
 /** A body as the page keeps it: how many cells, and a face of it (whose kind says what it is made of). */
 interface Body { born: { cells: number; faces: Uint32Array } }
@@ -79,6 +90,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
   const music = withMusic ? conductor(voice) : null
   const radio = createRadio(voice, { ambient: music, query })
   const combat = combatSound(voice)
+  /** The sounds of living in the world (#648): feet, water, weather, traffic going by, doors, the interface, the place's beds. */
+  const life = lifeSound(voice, scene)
   /** How much is going wrong near by, 0 to 1: blasts, things coming down, fire. It dies away over some seconds. */
   let threat = 0, snow = false, snowLooked = -9, place = ''
   /** Made things that sound and are played: there once the page's own parts are (asked each frame until they are). */
@@ -321,7 +334,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
     realm = { key: moodKey(m.like, 0, typeof m.mode === 'string' && Object.hasOwn(MODES, m.mode) ? m.mode : ''), pace: num(m.pace, PACE[0], PACE[1], 0), drive: typeof m.drive === 'number' ? num(m.drive, 0, 1, 0) : null, now: m.now === true }
   }
   return {
-    voice, blast, count, music, radio, combat, sounded, tuned, follows,
+    voice, blast, count, music, radio, combat, life, sounded, tuned, follows,
     cleave, rewind, blastHush: blastHushed,
     /** Updates the driven vehicle's continuous engine/motor, tire screech, and road roll beds (null silences them). */
     drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: VehiclePowertrain } | null) {
@@ -592,8 +605,9 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       voice.set(SET.rumble, scene.bodies() > 0 || grind > 0.02 ? Math.min(0.55, grind + Math.min(0.15, scene.bodies() / 3000)) : 0)
       voice.set(SET.rumblePan, grindPan)
       // Steps: with the eye at head height over the ground and going at a walk or a run, a foot falls every 75 cm.
+      // (On one's own feet the body tells each footfall itself, by what is underfoot: sound/life.ts.)
       const along = Math.hypot(eye[0] - last[0], eye[2] - last[2]) / M
-      if (!under && !scene.riding?.() && high < 2.6 && speed > 0.4 && speed < 9) {
+      if (!under && !scene.riding?.() && !scene.afoot?.() && !life.walking && high < 2.6 && speed > 0.4 && speed < 9) {
         walked += along
         if (walked > 0.75) {
           walked = 0; foot ^= 1
@@ -602,17 +616,21 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         }
       } else walked = 0
       last = [eye[0], eye[1], eye[2]]
-      // The music follows the place. Danger first and at once; then making; then where the ears are.
+      const hour = scene.hour()
+      life.frame(eye, { under, cabin, high, speed, shore: shore.level, hour, dt })
+      // The place, for the music: danger first and at once; then making; then where the ears are.
+      // (Open country or the coast is the shore near, or ground that is neither built on nor paved: in the Bay the core's
+      // paving says sort 0 everywhere, which read as the coast all day.)
+      threat = Math.max(threat * Math.exp(-dt / 7), Math.min(1, scene.bodies() / 150), fire > 6 ? 0.6 : 0)
+      if (clock - snowLooked > 2) {
+        snowLooked = clock
+        // Snow is white sand lying high up (the core paints surf the same, at the sea's edge).
+        const k = ground > 300 ? scene.kind(Math.round(eye[0]), ground, Math.round(eye[2])) : 0
+        snow = (k & 15) === 4 && k >> 8 === 1
+      }
+      const sort = scene.paving(Math.round(eye[0]), Math.round(eye[2])) & 7
+      place = threat > 0.4 ? 'danger' : scene.making() ? 'making' : under || high > 2500 ? 'sea' : snow ? 'snow' : hour < 5.5 || hour > 20.5 ? 'night' : shore.level > 0.3 || (sort < 2 && life.town < 0.25) ? 'coast' : 'town'
       if (music) {
-        threat = Math.max(threat * Math.exp(-dt / 7), Math.min(1, scene.bodies() / 150), fire > 6 ? 0.6 : 0)
-        if (clock - snowLooked > 2) {
-          snowLooked = clock
-          // Snow is white sand lying high up (the core paints surf the same, at the sea's edge).
-          const k = ground > 300 ? scene.kind(Math.round(eye[0]), ground, Math.round(eye[2])) : 0
-          snow = (k & 15) === 4 && k >> 8 === 1
-        }
-        const hour = scene.hour(), sort = scene.paving(Math.round(eye[0]), Math.round(eye[2])) & 7
-        place = threat > 0.4 ? 'danger' : scene.making() ? 'making' : under || high > 2500 ? 'sea' : snow ? 'snow' : hour < 5.5 || hour > 20.5 ? 'night' : shore.level > 0.3 || sort < 2 ? 'coast' : 'town'
         // A realm whose rule has said what its music is has that, whatever the place; one that has not keeps the place's.
         // A lean lies on top of either: more or less of the music in, and its pace up or down by as much as an eighth.
         leaning = Math.abs(lean - leaning) < 0.01 ? lean : leaning + (lean - leaning) * (1 - Math.exp(-dt / 2))

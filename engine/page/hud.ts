@@ -61,6 +61,8 @@ export interface Hud {
   choose(text: string, options: readonly string[]): Promise<number>
   /** A short notice that goes by itself. Returns a handle to clear it early. */
   notice(text: string, ms?: number): (() => void) | void
+  /** Told as each notice is shown, for its sound (#648). */
+  onnotice?: ((text: string) => void) | null
   /** The card of controls (while mounted): a title and pairs of key and what it does. Null takes it away. */
   card(card: { title: string; note?: string; rows: readonly (readonly [string, string])[] } | null): void
   /** A cue beside a place in the world, kept there as the eye moves until it is removed. `at` is asked every frame. With `tap` it can be touched or clicked, and does that: on a phone there is no E. */
@@ -313,6 +315,7 @@ export function hud(input: Input): Hud {
     if (now !== over) { over = now; holdNotices(heldNow()) }
   }, { passive: true })
   document.addEventListener('visibilitychange', () => holdNotices(heldNow()))
+  let noticeHook: ((text: string) => void) | null = null
   const notice = (text: string, ms = 4000) => {
     // Bound notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
     while (notices.childElementCount >= 2) notices.firstElementChild?.remove()
@@ -326,6 +329,7 @@ export function hud(input: Input): Hud {
     const need = noticeClearTop()
     if (need > cssTop) notices.style.top = `${Math.ceil(need)}px`
     notices.append(n)
+    noticeHook?.(text)
     let done = false, left = ms, since = 0, timer: ReturnType<typeof setTimeout> | undefined
     const run = {
       hold() { if (timer === undefined) return; clearTimeout(timer); timer = undefined; left -= performance.now() - since },
@@ -416,6 +420,8 @@ export function hud(input: Input): Hud {
       quiet = setTimeout(() => { said.hidden = true }, 15_000)
     },
     notice,
+    get onnotice() { return noticeHook },
+    set onnotice(f) { noticeHook = f ?? null },
     choose,
     card(c) {
       card.classList.remove('collapsed')

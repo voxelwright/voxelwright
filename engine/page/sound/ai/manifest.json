@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-01T08:45:48.026Z",
+  "generatedAt": "2026-12-03T20:08:13.781Z",
   "music": {
     "town": {
       "file": "music/town.mp3",
@@ -299,31 +299,39 @@
     },
     "wind": {
       "file": "beds/wind.mp3",
-      "duration": 11.4,
+      "duration": 14,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "90871c3b1517b27a"
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Nature_Essentials_NOX_SOUND/Ambiance_Wind_Calm_Loop_Stereo.wav"
+      ]
     },
     "fire": {
       "file": "beds/fire.mp3",
-      "duration": 9.4,
+      "duration": 8,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "34d116940fdfc5e3"
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Nature_Essentials_NOX_SOUND/Ambiance_Fire_Big_Loop_Mono.wav"
+      ]
     },
     "surf": {
       "file": "beds/surf.mp3",
-      "duration": 13.2,
+      "duration": 16,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "af573fe5dac90b06"
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Nature_Essentials_NOX_SOUND/Ambiance_Sea_Loop_Stereo.wav"
+      ]
     },
     "under": {
       "file": "beds/under.mp3",
-      "duration": 9.4,
+      "duration": 12,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "eb9e0d55a669f98c"
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/S╞o_Miguel_Flows_NOX_SOUND/Ambiance_Hot_Spring_Furnas_Caldeiras_Loop_Stereo_01.wav"
+      ]
     },
     "rumble": {
       "file": "beds/rumble.mp3",
@@ -334,10 +342,12 @@
     },
     "engine": {
       "file": "beds/engine.mp3",
-      "duration": 7.55,
+      "duration": 8,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "000362bd11197843"
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Engine_1000_RPM_Front_Exterior_Loop_Mono.wav"
+      ]
     },
     "road": {
       "file": "beds/road.mp3",
@@ -362,10 +372,12 @@
     },
     "engine_high": {
       "file": "beds/engine_high.mp3",
-      "duration": 7.55,
+      "duration": 8,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "f535b5ddcf30295d"
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Engine_2000_RPM_Front_Exterior_Loop_Mono.wav"
+      ]
     },
     "scooter_roll": {
       "file": "beds/scooter_roll.mp3",
@@ -390,10 +402,12 @@
     },
     "ev_motor": {
       "file": "beds/ev_motor.mp3",
-      "duration": 7.55,
+      "duration": 8,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "b88d40ba1e12b83f"
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Electromagnetic_NOX_SOUND/Electromagnetic_Engine_Pool_Loop_Mono_Elektrousi.wav"
+      ]
     },
     "waymo_avas": {
       "file": "beds/waymo_avas.mp3",
@@ -401,59 +415,137 @@
       "loop": true,
       "source": "fal-ai/elevenlabs/sound-effects/v3",
       "sha256": "2375921435c6e411"
+    },
+    "amb_crickets": {
+      "file": "beds/amb_crickets.mp3",
+      "duration": 14,
+      "loop": true,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Nature_Essentials_NOX_SOUND/Ambiance_Night_Loop_Stereo.wav"
+      ]
+    },
+    "amb_park": {
+      "file": "beds/amb_park.mp3",
+      "duration": 16,
+      "loop": true,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Nature_Essentials_NOX_SOUND/Ambiance_Forest_Birds_Loop_Stereo.wav"
+      ]
+    },
+    "amb_water": {
+      "file": "beds/amb_water.mp3",
+      "duration": 12,
+      "loop": true,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Nature_Essentials_NOX_SOUND/Ambiance_Waterfall_Calm_Loop_Stereo.wav"
+      ]
     }
   },
   "sfx": {
     "hit_brick": {
       "files": [
         "sfx/hit_brick_0.mp3",
-        "sfx/hit_brick_1.mp3"
+        "sfx/hit_brick_1.mp3",
+        "sfx/hit_brick_2.mp3",
+        "sfx/hit_brick_3.mp3"
       ],
-      "duration": 0.52,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.521,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_04.wav"
+      ]
     },
     "hit_concrete": {
       "files": [
         "sfx/hit_concrete_0.mp3",
-        "sfx/hit_concrete_1.mp3"
+        "sfx/hit_concrete_1.mp3",
+        "sfx/hit_concrete_2.mp3"
       ],
-      "duration": 0.561,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.711,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_03.wav"
+      ]
     },
     "hit_rock": {
       "files": [
-        "sfx/hit_rock_0.mp3"
+        "sfx/hit_rock_0.mp3",
+        "sfx/hit_rock_1.mp3",
+        "sfx/hit_rock_2.mp3",
+        "sfx/hit_rock_3.mp3"
       ],
-      "duration": 0.465,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.521,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Jump/Footsteps_Iceland_Jump_Land_Black_Pebble_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Jump/Footsteps_Iceland_Jump_Land_Black_Pebble_Mono_02.wav"
+      ]
     },
     "hit_asphalt": {
       "files": [
-        "sfx/hit_asphalt_0.mp3"
+        "sfx/hit_asphalt_0.mp3",
+        "sfx/hit_asphalt_1.mp3",
+        "sfx/hit_asphalt_2.mp3"
       ],
-      "duration": 0.475,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.613,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Land/Footsteps_DirtyGround_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Land/Footsteps_DirtyGround_Jump_Land_02.wav"
+      ]
     },
     "hit_plaster": {
       "files": [
-        "sfx/hit_plaster_0.mp3"
+        "sfx/hit_plaster_0.mp3",
+        "sfx/hit_plaster_1.mp3",
+        "sfx/hit_plaster_2.mp3"
       ],
-      "duration": 0.48,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.889,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_03.wav"
+      ]
     },
     "hit_roofing": {
       "files": [
-        "sfx/hit_roofing_0.mp3"
+        "sfx/hit_roofing_0.mp3",
+        "sfx/hit_roofing_1.mp3",
+        "sfx/hit_roofing_2.mp3"
       ],
-      "duration": 0.52,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.879,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Jump/Footsteps_MetalV1_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Jump/Footsteps_MetalV1_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Jump/Footsteps_MetalV1_Jump_Land_03.wav"
+      ]
     },
     "world_place": {
       "files": [
-        "sfx/world_place_0.mp3"
+        "sfx/world_place_0.mp3",
+        "sfx/world_place_1.mp3",
+        "sfx/world_place_2.mp3"
       ],
-      "duration": 0.48,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.618,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_03.wav"
+      ]
     },
     "break_brick": {
       "files": [
@@ -526,8 +618,12 @@
         "sfx/hit_wood_0.mp3",
         "sfx/hit_wood_1.mp3"
       ],
-      "duration": 0.481,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.429,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Jump/Footsteps_Wood_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Jump/Footsteps_Wood_Jump_Land_02.wav"
+      ]
     },
     "break_wood": {
       "files": [
@@ -539,45 +635,83 @@
     },
     "hit_earth": {
       "files": [
-        "sfx/hit_earth_0.mp3"
+        "sfx/hit_earth_0.mp3",
+        "sfx/hit_earth_1.mp3",
+        "sfx/hit_earth_2.mp3"
       ],
-      "duration": 0.48,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.541,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Land/Footsteps_DirtyGround_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Mud/Footsteps_Mud_Jump/Footsteps_Mud_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Land/Footsteps_DirtyGround_Jump_Land_02.wav"
+      ]
     },
     "hit_grass": {
       "files": [
-        "sfx/hit_grass_0.mp3"
+        "sfx/hit_grass_0.mp3",
+        "sfx/hit_grass_1.mp3",
+        "sfx/hit_grass_2.mp3"
       ],
-      "duration": 0.48,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.479,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Grass/Footsteps_Grass_Jump/Footsteps_Grass_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Jump/Footsteps_Iceland_Jump_Land_Grass_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Grass/Footsteps_Grass_Jump/Footsteps_Grass_Jump_Land_02.wav"
+      ]
     },
     "hit_sand": {
       "files": [
-        "sfx/hit_sand_0.mp3"
+        "sfx/hit_sand_0.mp3",
+        "sfx/hit_sand_1.mp3",
+        "sfx/hit_sand_2.mp3"
       ],
-      "duration": 0.48,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.67,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Jump/Footsteps_Sand_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Jump/Footsteps_Sand_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Jump/Footsteps_Sand_Jump_Land_03.wav"
+      ]
     },
     "hit_leaves": {
       "files": [
-        "sfx/hit_leaves_0.mp3"
+        "sfx/hit_leaves_0.mp3",
+        "sfx/hit_leaves_1.mp3",
+        "sfx/hit_leaves_2.mp3"
       ],
-      "duration": 0.398,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.593,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Leaves/Footsteps_Leaves_Jump/Footsteps_Leaves_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Leaves/Footsteps_Leaves_Run/Footsteps_Leaves_Run_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Leaves/Footsteps_Leaves_Jump/Footsteps_Leaves_Jump_Land_02.wav"
+      ]
     },
     "break_earth": {
       "files": [
-        "sfx/break_earth_0.mp3"
+        "sfx/break_earth_0.mp3",
+        "sfx/break_earth_1.mp3"
       ],
-      "duration": 0.829,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.636,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Mud/Footsteps_Mud_Jump/Footsteps_Mud_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Jump/Footsteps_Iceland_Jump_Land_Gravel_Wet_Mono_01.wav"
+      ]
     },
     "break_leaves": {
       "files": [
-        "sfx/break_leaves_0.mp3"
+        "sfx/break_leaves_0.mp3",
+        "sfx/break_leaves_1.mp3"
       ],
-      "duration": 0.476,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 1,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Grass/Foley_Grass/Footsteps_Grass_Tall_Movement_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Grass/Foley_Grass/Footsteps_Grass_Tall_Movement_02.wav"
+      ]
     },
     "world_crack": {
       "files": [
@@ -625,10 +759,17 @@
     },
     "hit_water": {
       "files": [
-        "sfx/hit_water_0.mp3"
+        "sfx/hit_water_0.mp3",
+        "sfx/hit_water_1.mp3",
+        "sfx/hit_water_2.mp3"
       ],
-      "duration": 0.68,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.985,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Light_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Light_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Light_03.wav"
+      ]
     },
     "delivery_spill": {
       "files": [
@@ -647,10 +788,16 @@
     "world_car_bump": {
       "files": [
         "sfx/world_car_bump_0.mp3",
-        "sfx/world_car_bump_1.mp3"
+        "sfx/world_car_bump_1.mp3",
+        "sfx/world_car_bump_2.mp3"
       ],
-      "duration": 0.64,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.659,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Trunk_Close_Impact_Mono.wav",
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Truck/Vehicle_Truck_Back_Door_Closing_Exterior_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Truck/Vehicle_Truck_Back_Door_Closing_Exterior_Mono_02.wav"
+      ]
     },
     "world_car_crunch": {
       "files": [
@@ -663,26 +810,38 @@
     "world_car_door": {
       "files": [
         "sfx/world_car_door_0.mp3",
-        "sfx/world_car_door_1.mp3"
+        "sfx/world_car_door_1.mp3",
+        "sfx/world_car_door_2.mp3"
       ],
-      "duration": 0.585,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.429,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Door_Closing_Exterior_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Door_Closing_Exterior_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Door_Closing_Exterior_Mono_03.wav"
+      ]
     },
     "world_car_start": {
       "files": [
-        "sfx/world_car_start_0.mp3",
-        "sfx/world_car_start_1.mp3"
+        "sfx/world_car_start_0.mp3"
       ],
-      "duration": 1.256,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.867,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Start_Engine_Exterior_Mono.wav"
+      ]
     },
     "world_car_shift": {
       "files": [
         "sfx/world_car_shift_0.mp3",
         "sfx/world_car_shift_1.mp3"
       ],
-      "duration": 0.381,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.6,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Hand_Brake_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Hand_Brake_Mono_02.wav"
+      ]
     },
     "world_car_pop": {
       "files": [
@@ -695,10 +854,16 @@
     "world_car_thump": {
       "files": [
         "sfx/world_car_thump_0.mp3",
-        "sfx/world_car_thump_1.mp3"
+        "sfx/world_car_thump_1.mp3",
+        "sfx/world_car_thump_2.mp3"
       ],
-      "duration": 0.6,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.793,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Trunk_Close_Impact_Mono.wav",
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Truck/Vehicle_Truck_Trunk_Closing_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Truck/Vehicle_Truck_Trunk_Closing_Mono_02.wav"
+      ]
     },
     "radio_click": {
       "files": [
@@ -797,8 +962,11 @@
       "files": [
         "sfx/world_car_horn_0.mp3"
       ],
-      "duration": 1,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.464,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Horn_Exterior_Mono.wav"
+      ]
     },
     "combat_saber_ignite": {
       "files": [
@@ -848,8 +1016,11 @@
       "files": [
         "sfx/combat_laser_hum_0.mp3"
       ],
-      "duration": 1.061,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 1.4,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Electromagnetic_NOX_SOUND/Electromagnetic_Neon_Light_Loop_Mono_Elektrousi_01.wav"
+      ]
     },
     "combat_bullet_crack": {
       "files": [
@@ -965,8 +1136,11 @@
       "files": [
         "sfx/delivery_thud_0.mp3"
       ],
-      "duration": 0.386,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.655,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Sample_A_Sound_Effect/Backpack_Medium_Polyester_Drop_Stereo.wav"
+      ]
     },
     "delivery_door": {
       "files": [
@@ -1000,28 +1174,65 @@
       "files": [
         "sfx/world_step_0.mp3",
         "sfx/world_step_1.mp3",
-        "sfx/world_step_2.mp3"
+        "sfx/world_step_2.mp3",
+        "sfx/world_step_3.mp3",
+        "sfx/world_step_4.mp3",
+        "sfx/world_step_5.mp3",
+        "sfx/world_step_6.mp3",
+        "sfx/world_step_7.mp3"
       ],
-      "duration": 0.467,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.488,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Walk/Footsteps_Rock_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Walk/Footsteps_Rock_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Walk/Footsteps_Rock_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Walk/Footsteps_Rock_Walk_04.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Walk/Footsteps_Rock_Walk_05.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Walk/Footsteps_Rock_Walk_06.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Walk/Footsteps_Rock_Walk_07.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Walk/Footsteps_Rock_Walk_08.wav"
+      ]
     },
     "world_step_soft": {
       "files": [
         "sfx/world_step_soft_0.mp3",
         "sfx/world_step_soft_1.mp3",
-        "sfx/world_step_soft_2.mp3"
+        "sfx/world_step_soft_2.mp3",
+        "sfx/world_step_soft_3.mp3",
+        "sfx/world_step_soft_4.mp3",
+        "sfx/world_step_soft_5.mp3"
       ],
-      "duration": 0.333,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.403,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Walk/Footsteps_DirtyGround_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Walk/Footsteps_DirtyGround_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Walk/Footsteps_DirtyGround_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Walk/Footsteps_DirtyGround_Walk_04.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Walk/Footsteps_DirtyGround_Walk_05.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Walk/Footsteps_DirtyGround_Walk_06.wav"
+      ]
     },
     "world_step_loose": {
       "files": [
         "sfx/world_step_loose_0.mp3",
         "sfx/world_step_loose_1.mp3",
-        "sfx/world_step_loose_2.mp3"
+        "sfx/world_step_loose_2.mp3",
+        "sfx/world_step_loose_3.mp3",
+        "sfx/world_step_loose_4.mp3",
+        "sfx/world_step_loose_5.mp3"
       ],
-      "duration": 0.477,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.689,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Gravel/Footsteps_Gravel_Walk/Footsteps_Gravel_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Walk/Footsteps_Iceland_Walk_Black_Pebble_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Gravel/Footsteps_Gravel_Walk/Footsteps_Gravel_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Walk/Footsteps_Iceland_Walk_Black_Pebble_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Gravel/Footsteps_Gravel_Walk/Footsteps_Gravel_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Walk/Footsteps_Iceland_Walk_Black_Pebble_Mono_03.wav"
+      ]
     },
     "world_catch": {
       "files": [
@@ -1042,8 +1253,12 @@
         "sfx/world_ev_door_0.mp3",
         "sfx/world_ev_door_1.mp3"
       ],
-      "duration": 0.522,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 1.396,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Truck/Vehicle_Truck_Sliding_Door_Closing_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Truck/Vehicle_Truck_Sliding_Door_Closing_Mono_02.wav"
+      ]
     },
     "world_waymo_stuck_chime": {
       "files": [
@@ -1079,11 +1294,13 @@
     },
     "world_waymo_brake_sigh": {
       "files": [
-        "sfx/world_waymo_brake_sigh_0.mp3",
-        "sfx/world_waymo_brake_sigh_1.mp3"
+        "sfx/world_waymo_brake_sigh_0.mp3"
       ],
-      "duration": 0.598,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.311,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Hand_Brake_Mono_01.wav"
+      ]
     },
     "world_waymo_lidar_scan": {
       "files": [
@@ -1144,10 +1361,16 @@
     "world_scooter_thump": {
       "files": [
         "sfx/world_scooter_thump_0.mp3",
-        "sfx/world_scooter_thump_1.mp3"
+        "sfx/world_scooter_thump_1.mp3",
+        "sfx/world_scooter_thump_2.mp3"
       ],
-      "duration": 0.48,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.6,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Jump/Footsteps_MetalV2_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Jump/Footsteps_MetalV2_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Jump/Footsteps_MetalV2_Jump_Land_03.wav"
+      ]
     },
     "world_scooter_boost": {
       "files": [
@@ -1156,6 +1379,452 @@
       ],
       "duration": 0.351,
       "source": "fal-ai/elevenlabs/sound-effects/v3"
+    },
+    "world_step_wood": {
+      "files": [
+        "sfx/world_step_wood_0.mp3",
+        "sfx/world_step_wood_1.mp3",
+        "sfx/world_step_wood_2.mp3",
+        "sfx/world_step_wood_3.mp3",
+        "sfx/world_step_wood_4.mp3",
+        "sfx/world_step_wood_5.mp3"
+      ],
+      "duration": 0.524,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Walk/Footsteps_Wood_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Walk/Footsteps_Wood_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Walk/Footsteps_Wood_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Walk/Footsteps_Wood_Walk_04.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Walk/Footsteps_Wood_Walk_05.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Walk/Footsteps_Wood_Walk_06.wav"
+      ]
+    },
+    "world_step_metal": {
+      "files": [
+        "sfx/world_step_metal_0.mp3",
+        "sfx/world_step_metal_1.mp3",
+        "sfx/world_step_metal_2.mp3",
+        "sfx/world_step_metal_3.mp3",
+        "sfx/world_step_metal_4.mp3",
+        "sfx/world_step_metal_5.mp3"
+      ],
+      "duration": 0.547,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Walk/Footsteps_MetalV1_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Walk/Footsteps_MetalV2_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Walk/Footsteps_MetalV1_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Walk/Footsteps_MetalV2_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Walk/Footsteps_MetalV1_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Walk/Footsteps_MetalV2_Walk_03.wav"
+      ]
+    },
+    "world_step_grass": {
+      "files": [
+        "sfx/world_step_grass_0.mp3",
+        "sfx/world_step_grass_1.mp3",
+        "sfx/world_step_grass_2.mp3",
+        "sfx/world_step_grass_3.mp3",
+        "sfx/world_step_grass_4.mp3",
+        "sfx/world_step_grass_5.mp3"
+      ],
+      "duration": 0.661,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Grass/Footsteps_Grass_Walk/Footsteps_Walk_Grass_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Walk/Footsteps_Iceland_Walk_Grass_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Grass/Footsteps_Grass_Walk/Footsteps_Walk_Grass_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Walk/Footsteps_Iceland_Walk_Grass_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Grass/Footsteps_Grass_Walk/Footsteps_Walk_Grass_Mono_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Walk/Footsteps_Iceland_Walk_Grass_Mono_03.wav"
+      ]
+    },
+    "world_step_sand": {
+      "files": [
+        "sfx/world_step_sand_0.mp3",
+        "sfx/world_step_sand_1.mp3",
+        "sfx/world_step_sand_2.mp3",
+        "sfx/world_step_sand_3.mp3",
+        "sfx/world_step_sand_4.mp3",
+        "sfx/world_step_sand_5.mp3"
+      ],
+      "duration": 0.724,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Walk/Footsteps_Sand_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Walk/Footsteps_Sand_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Walk/Footsteps_Sand_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Walk/Footsteps_Sand_Walk_04.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Walk/Footsteps_Sand_Walk_05.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Walk/Footsteps_Sand_Walk_06.wav"
+      ]
+    },
+    "world_step_snow": {
+      "files": [
+        "sfx/world_step_snow_0.mp3",
+        "sfx/world_step_snow_1.mp3",
+        "sfx/world_step_snow_2.mp3",
+        "sfx/world_step_snow_3.mp3",
+        "sfx/world_step_snow_4.mp3",
+        "sfx/world_step_snow_5.mp3"
+      ],
+      "duration": 0.725,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Snow/Footsteps_Snow_Walk/Footsteps_Snow_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Walk/Footsteps_Iceland_Walk_Snow_Hard_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Snow/Footsteps_Snow_Walk/Footsteps_Snow_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Walk/Footsteps_Iceland_Walk_Snow_Hard_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Snow/Footsteps_Snow_Walk/Footsteps_Snow_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Iceland_Packs_NOX_SOUND/Iceland_Footsteps_Pack_NOX_SOUND/Footsteps_Iceland_Walk/Footsteps_Iceland_Walk_Snow_Hard_Mono_03.wav"
+      ]
+    },
+    "world_step_water": {
+      "files": [
+        "sfx/world_step_water_0.mp3",
+        "sfx/world_step_water_1.mp3",
+        "sfx/world_step_water_2.mp3",
+        "sfx/world_step_water_3.mp3",
+        "sfx/world_step_water_4.mp3"
+      ],
+      "duration": 0.6,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Walk/Footsteps_WaterV1_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Walk/Footsteps_WaterV1_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Walk/Footsteps_WaterV1_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Walk/Footsteps_WaterV1_Walk_04.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Walk/Footsteps_WaterV1_Walk_05.wav"
+      ]
+    },
+    "world_step_leaves": {
+      "files": [
+        "sfx/world_step_leaves_0.mp3",
+        "sfx/world_step_leaves_1.mp3",
+        "sfx/world_step_leaves_2.mp3",
+        "sfx/world_step_leaves_3.mp3",
+        "sfx/world_step_leaves_4.mp3"
+      ],
+      "duration": 0.682,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Leaves/Footsteps_Leaves_Walk/Footsteps_Leaves_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Leaves/Footsteps_Leaves_Walk/Footsteps_Leaves_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Leaves/Footsteps_Leaves_Walk/Footsteps_Leaves_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Leaves/Footsteps_Leaves_Walk/Footsteps_Leaves_Walk_04.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Leaves/Footsteps_Leaves_Walk/Footsteps_Leaves_Walk_05.wav"
+      ]
+    },
+    "world_step_mud": {
+      "files": [
+        "sfx/world_step_mud_0.mp3",
+        "sfx/world_step_mud_1.mp3",
+        "sfx/world_step_mud_2.mp3",
+        "sfx/world_step_mud_3.mp3",
+        "sfx/world_step_mud_4.mp3"
+      ],
+      "duration": 0.636,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Mud/Footsteps_Mud_Walk/Footsteps_Mud_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Mud/Footsteps_Mud_Walk/Footsteps_Mud_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Mud/Footsteps_Mud_Walk/Footsteps_Mud_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Mud/Footsteps_Mud_Walk/Footsteps_Mud_Walk_04.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Mud/Footsteps_Mud_Walk/Footsteps_Mud_Walk_05.wav"
+      ]
+    },
+    "world_jump": {
+      "files": [
+        "sfx/world_jump_0.mp3",
+        "sfx/world_jump_1.mp3",
+        "sfx/world_jump_2.mp3",
+        "sfx/world_jump_3.mp3"
+      ],
+      "duration": 0.412,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Start_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Land/Footsteps_DirtyGround_Jump_Start_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Start_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Land/Footsteps_DirtyGround_Jump_Start_02.wav"
+      ]
+    },
+    "world_land": {
+      "files": [
+        "sfx/world_land_0.mp3",
+        "sfx/world_land_1.mp3",
+        "sfx/world_land_2.mp3",
+        "sfx/world_land_3.mp3"
+      ],
+      "duration": 0.711,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Rock/Footsteps_Rock_Jump/Footsteps_Rock_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Tile/Footsteps_Tile_Jump/Footsteps_Tile_Jump_Land_02.wav"
+      ]
+    },
+    "world_land_soft": {
+      "files": [
+        "sfx/world_land_soft_0.mp3",
+        "sfx/world_land_soft_1.mp3",
+        "sfx/world_land_soft_2.mp3",
+        "sfx/world_land_soft_3.mp3"
+      ],
+      "duration": 0.479,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Grass/Footsteps_Grass_Jump/Footsteps_Grass_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Land/Footsteps_DirtyGround_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Grass/Footsteps_Grass_Jump/Footsteps_Grass_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_DirtyGround/Footsteps_DirtyGround_Land/Footsteps_DirtyGround_Jump_Land_02.wav"
+      ]
+    },
+    "world_land_sand": {
+      "files": [
+        "sfx/world_land_sand_0.mp3",
+        "sfx/world_land_sand_1.mp3",
+        "sfx/world_land_sand_2.mp3"
+      ],
+      "duration": 0.67,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Jump/Footsteps_Sand_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Jump/Footsteps_Sand_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Sand/Footsteps_Sand_Jump/Footsteps_Sand_Jump_Land_03.wav"
+      ]
+    },
+    "world_land_snow": {
+      "files": [
+        "sfx/world_land_snow_0.mp3",
+        "sfx/world_land_snow_1.mp3",
+        "sfx/world_land_snow_2.mp3"
+      ],
+      "duration": 0.457,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Snow/Footsteps_Snow_Jump/Footsteps_Snow_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Snow/Footsteps_Snow_Jump/Footsteps_Snow_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Snow/Footsteps_Snow_Jump/Footsteps_Snow_Jump_Land_03.wav"
+      ]
+    },
+    "world_land_wood": {
+      "files": [
+        "sfx/world_land_wood_0.mp3",
+        "sfx/world_land_wood_1.mp3"
+      ],
+      "duration": 0.429,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Jump/Footsteps_Wood_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Wood/Footsteps_Wood_Jump/Footsteps_Wood_Jump_Land_02.wav"
+      ]
+    },
+    "world_land_metal": {
+      "files": [
+        "sfx/world_land_metal_0.mp3",
+        "sfx/world_land_metal_1.mp3",
+        "sfx/world_land_metal_2.mp3"
+      ],
+      "duration": 0.879,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Jump/Footsteps_MetalV1_Jump_Land_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Jump/Footsteps_MetalV1_Jump_Land_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Metal/Footsteps_Metal_Jump/Footsteps_MetalV1_Jump_Land_03.wav"
+      ]
+    },
+    "world_land_water": {
+      "files": [
+        "sfx/world_land_water_0.mp3",
+        "sfx/world_land_water_1.mp3",
+        "sfx/world_land_water_2.mp3"
+      ],
+      "duration": 0.985,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Light_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Light_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Light_03.wav"
+      ]
+    },
+    "world_voice_land": {
+      "files": [
+        "sfx/world_voice_land_0.mp3",
+        "sfx/world_voice_land_1.mp3",
+        "sfx/world_voice_land_2.mp3",
+        "sfx/world_voice_land_3.mp3",
+        "sfx/world_voice_land_4.mp3"
+      ],
+      "duration": 0.339,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Jump_Land/Voice_Male_V1_Land_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Jump_Land/Voice_Male_V1_Land_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Jump_Land/Voice_Male_V1_Land_Mono_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Jump_Land/Voice_Male_V1_Land_Mono_04.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Jump_Land/Voice_Male_V1_Land_Mono_05.wav"
+      ]
+    },
+    "world_voice_hurt": {
+      "files": [
+        "sfx/world_voice_hurt_0.mp3",
+        "sfx/world_voice_hurt_1.mp3",
+        "sfx/world_voice_hurt_2.mp3",
+        "sfx/world_voice_hurt_3.mp3",
+        "sfx/world_voice_hurt_4.mp3"
+      ],
+      "duration": 0.444,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Hit/Voice_Male_V1_Hit_Short_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Hit/Voice_Male_V1_Hit_Short_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Hit/Voice_Male_V1_Hit_Short_Mono_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Hit/Voice_Male_V1_Hit_Short_Mono_04.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Hit/Voice_Male_V1_Hit_Short_Mono_05.wav"
+      ]
+    },
+    "world_splash_out": {
+      "files": [
+        "sfx/world_splash_out_0.mp3",
+        "sfx/world_splash_out_1.mp3",
+        "sfx/world_splash_out_2.mp3"
+      ],
+      "duration": 0.996,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Run/Footsteps_Water_Run_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Run/Footsteps_Water_Run_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Run/Footsteps_Water_Run_03.wav"
+      ]
+    },
+    "world_swim": {
+      "files": [
+        "sfx/world_swim_0.mp3",
+        "sfx/world_swim_1.mp3",
+        "sfx/world_swim_2.mp3",
+        "sfx/world_swim_3.mp3"
+      ],
+      "duration": 1,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Walk/Footsteps_WaterV2_Walk_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Walk/Footsteps_WaterV2_Walk_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Walk/Footsteps_WaterV2_Walk_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Walk/Footsteps_WaterV2_Walk_04.wav"
+      ]
+    },
+    "world_npc_voice": {
+      "files": [
+        "sfx/world_npc_voice_0.mp3",
+        "sfx/world_npc_voice_1.mp3",
+        "sfx/world_npc_voice_2.mp3",
+        "sfx/world_npc_voice_3.mp3",
+        "sfx/world_npc_voice_4.mp3",
+        "sfx/world_npc_voice_5.mp3",
+        "sfx/world_npc_voice_6.mp3",
+        "sfx/world_npc_voice_7.mp3"
+      ],
+      "duration": 1.034,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Expressions/Voice_Male_V1_Reflexion_Mouth_Close_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Expressions/Voice_Female_V1_Reflexion_Mouth_Close_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Expressions/Voice_Male_V2_Nod_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Expressions/Voice_Female_V1_Nod_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Expressions/Voice_Male_V1_Reflexion_Mouth_Close_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Expressions/Voice_Female_V1_Reflexion_Mouth_Close_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Expressions/Voice_Male_V2_Nod_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Expressions/Voice_Female_V1_Nod_Mono_02.wav"
+      ]
+    },
+    "world_npc_laugh": {
+      "files": [
+        "sfx/world_npc_laugh_0.mp3",
+        "sfx/world_npc_laugh_1.mp3",
+        "sfx/world_npc_laugh_2.mp3",
+        "sfx/world_npc_laugh_3.mp3",
+        "sfx/world_npc_laugh_4.mp3",
+        "sfx/world_npc_laugh_5.mp3"
+      ],
+      "duration": 0.56,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Expressions/Voice_Male_V2_Laugh_Short_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Expressions/Voice_Female_V1_Laugh_Short_Mono_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Expressions/Voice_Male_V2_Laugh_Short_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Expressions/Voice_Female_V1_Laugh_Short_Mono_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Male/Voice_Male_Expressions/Voice_Male_V2_Laugh_Short_Mono_03.wav",
+        "nox:Essentials_Series_NOX_SOUND/Voices_Essentials_NOX_SOUND/Voice_Essential_Female/Voice_Female_Expressions/Voice_Female_V1_Laugh_Short_Mono_03.wav"
+      ]
+    },
+    "world_splash_in": {
+      "files": [
+        "sfx/world_splash_in_0.mp3",
+        "sfx/world_splash_in_1.mp3",
+        "sfx/world_splash_in_2.mp3"
+      ],
+      "duration": 2,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Big_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Big_02.wav",
+        "nox:Essentials_Series_NOX_SOUND/Footsteps_Essentials_NOX_SOUND/Footsteps_Water/Footsteps_Water_Jump/Footsteps_Water_Jump_Big_03.wav"
+      ]
+    },
+    "world_pickup": {
+      "files": [
+        "sfx/world_pickup_0.mp3"
+      ],
+      "duration": 0.595,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Sample_A_Sound_Effect/Backpack_Small_Polyester_PickUp_Stereo.wav"
+      ]
+    },
+    "world_put": {
+      "files": [
+        "sfx/world_put_0.mp3"
+      ],
+      "duration": 0.655,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Sample_A_Sound_Effect/Backpack_Medium_Polyester_Drop_Stereo.wav"
+      ]
+    },
+    "world_door_open": {
+      "files": [
+        "sfx/world_door_open_0.mp3"
+      ],
+      "duration": 0.914,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Sample_A_Sound_Effect/Household_Door_Wood_Open_Stereo.wav"
+      ]
+    },
+    "world_steam_hiss": {
+      "files": [
+        "sfx/world_steam_hiss_0.mp3",
+        "sfx/world_steam_hiss_1.mp3"
+      ],
+      "duration": 0.9,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/S╞o_Miguel_Flows_NOX_SOUND/Ambiance_Hot_Spring_Furnas_Caldeiras_Loop_Stereo_01.wav",
+        "nox:Essentials_Series_NOX_SOUND/S╞o_Miguel_Flows_NOX_SOUND/Ambiance_Hot_Spring_Furnas_Caldeiras_Loop_Stereo_02.wav"
+      ]
+    },
+    "world_chute": {
+      "files": [
+        "sfx/world_chute_0.mp3"
+      ],
+      "duration": 0.867,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Sample_A_Sound_Effect/Cloth_Winter_Coat_Throw_Moderate_Stereo.wav"
+      ]
     }
   },
   "stations": [

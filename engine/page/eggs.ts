@@ -75,6 +75,8 @@ export interface EggsPage {
   watch(each: (gap: number) => void): void
   /** The city's own sound steps aside while an egg's plays (true), and comes back (false). */
   hush(on: boolean): void
+  /** A firework bursts here (cells): heard (#648). */
+  firework?(at: readonly [number, number, number]): void
   /** Called when the world is put back (Backspace, Reset world). */
   onReset(each: () => void): void
   signs: Signs
@@ -917,6 +919,7 @@ export function eggs(page: EggsPage) {
     smoke: page.smoke,
     debris: page.debris,
     view: page.view,
+    firework: (at) => page.firework?.(at),
     planes: () => page.planes?.() ?? (page.plane() ? [page.plane()!] : []),
     canvas: page.canvas,
     laidOn,

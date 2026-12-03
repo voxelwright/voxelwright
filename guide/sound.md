@@ -299,9 +299,15 @@ What people say has no voice unless the address asks for one. In a shared world,
 | `?voices=babble` or `?voices=speech` | a voice for what people say (shared world only) |
 | `?radio=0`, `?radio=1`, `?radio=baydrive`, `twinpeaks` or `fillmore` | the car radio's first station: off, Bay Drive FM, or the one named |
 
-## AI audio (Google AI Lyria 3 music + fal.ai ElevenLabs SFX v3)
+## Sample audio: recorded packs, Lyria 3 music, ElevenLabs leftovers
 
-When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, and replaces all 16 continuous ambient/vehicle beds and 101 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips.
+[ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) plays samples from
+`engine/page/sound/ai/manifest.json`. Place music and car radio use Lyria 3 tracks. Nox Sound Essentials recordings
+supply effects and beds in the bundled game. The dev server and fast San Francisco builds also load the local
+Sonniss GDC overlay when it has been built. Each sampled cue records its source and takes in the manifest.
+
+- **Recorded sounds** (`engine/sound/packs/`): `inventory.mjs` catalogs 1,991 source WAVs. `map.mjs` maps them to game cues, and `build.mjs` trims, filters, level-matches and loops the cuts. `verify.mjs` checks for silence, late starts, clipping and loop seams. Footsteps and landings follow the surface. The place changes how much street traffic, birds, crickets, crowds or falling water is heard. Jumps, swimming, thunder, doors, object handling and nearby voices have their own cues.
+- **Generated sounds**: Tennis, ricochet, the scooter bell, food crunch, the rude horn, on-road tire squeal, turbo and pedestrian alerts still use their existing sounds. Other effects use the bundled sound bank or synthesizer when the overlay has no recording.
 
 - **Powertrain-aware vehicles & autonomous Waymo/PayMo audio**: Driven vehicles route distinct beds, one-shot foley, and horns by powertrain (`SET.engineKind` via `powertrainOf` in [living.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/living.ts)):
   - **Combustion cars**: dual-RPM `engine` + `engine_high` crossfade, `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
@@ -323,7 +329,14 @@ When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.
 
   # Or import exported .mp3/.wav tracks from Google Flow Music (flowmusic.app)
   node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
+
+  # Rebuild the Nox bank, then build the full local mix and verify its clips
+  node engine/sound/packs/build.mjs --bundled
+  node engine/sound/packs/build.mjs
+  node engine/sound/packs/verify.mjs
   ```
+
+  The fal.ai generator can overwrite cue files in the bundled bank. Run `packs/build.mjs --bundled` after it to restore the Nox cuts.
 
 Pass `?audio=synth` (or toggle **Google AI (Lyria)** vs **Procedural Synth** in `/page/sound/lab.html`) to A/B compare against the AudioWorklet synthesiser. See the [google-ai-audio skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/google-ai-audio/SKILL.md) for API details and limits.
 
