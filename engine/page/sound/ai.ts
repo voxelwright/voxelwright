@@ -607,8 +607,8 @@ export function createAiAudio(
     stationPositions.set(mood, { trackIndex: idx, offsetSec: off })
   }
 
-  const stopTrackNode = (track: ActiveTrack, fadeSec = 0.6) => {
-    recordTrackPosition(track)
+  const stopTrackNode = (track: ActiveTrack, fadeSec = 0.6, rememberPosition = true) => {
+    if (rememberPosition) recordTrackPosition(track)
     const now = context.currentTime
     const fade = Math.max(0.02, fadeSec)
     track.source.onended = null
@@ -708,7 +708,8 @@ export function createAiAudio(
       if (!latest || latest.token !== myToken || mode !== 'ai') return
       const prev = activeTracks.get(channel)
       if (prev) {
-        stopTrackNode(prev, fadeSec)
+        // A skip within one station already selected the incoming song and its offset.
+        stopTrackNode(prev, fadeSec, prev.mood !== mood)
         activeTracks.delete(channel)
       }
       const src = context.createBufferSource()
