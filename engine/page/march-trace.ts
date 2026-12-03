@@ -56,6 +56,46 @@ fn packPaneMeta(kind: u32, faceIdx: u32, thickCells: f32) -> f32 {
 }
 `
 
+/** Shared 8-bit voxel plane/face identifier (1..255, 0 = sky/unmarched/overlay) and single-exit coplanarity weight. */
+export const VIS_SURF_TAG_WGSL = /* wgsl */ `
+// Compact 8-bit voxel plane hash (1..255, 0 = sky/unmarched/overlay) from (face, level, planeCoord).
+fn visSurfTag(v0: vec4u, marched: bool) -> u32 {
+  if (!marched || ((v0.w >> 23u) & 1u) == 0u) { return 0u; }
+  let face = (v0.w >> 20u) & 7u;
+  if (face == 0u) { return 0u; }
+  let level = (v0.w >> 16u) & 15u;
+  let cell = bitcast<vec3i>(v0.xyz);
+  let planeCoord = select(select(cell.z, cell.y, face == 3u || face == 4u), cell.x, face == 1u || face == 2u);
+  var h = (u32(planeCoord) * 73856093u) ^ (face * 19349663u) ^ (level * 83492791u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  h = h ^ (h >> 15u);
+  return (h % 255u) + 1u;
+}
+
+fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 {
+  var w = 1.0;
+  let aHit = ((a.w >> 23u) & 1u) != 0u;
+  let bHit = ((b.w >> 23u) & 1u) != 0u;
+  if (aHit && bHit) {
+    let fA = (a.w >> 20u) & 7u;
+    let fB = (b.w >> 20u) & 7u;
+    let lA = (a.w >> 16u) & 15u;
+    let lB = (b.w >> 16u) & 15u;
+    if (fA == fB && lA == lB && fA != 0u) {
+      let cA = bitcast<vec3i>(a.xyz);
+      let cB = bitcast<vec3i>(b.xyz);
+      let pA = select(select(cA.z, cA.y, fA == 3u || fA == 4u), cA.x, fA == 1u || fA == 2u);
+      let pB = select(select(cB.z, cB.y, fA == 3u || fA == 4u), cB.x, fA == 1u || fA == 2u);
+      if (abs(pA - pB) >= 2) { w = 0.02; }
+    } else if (fA != 0u && fB != 0u) {
+      w = 0.0;
+    }
+  }
+  return w;
+}
+`
+
 const TRACE_PARAMS_WGSL = /* wgsl */ `
 struct TraceParams {
   // Active full-res pixel rect: x=ox, y=oy, z=ow, w=oh
@@ -1312,6 +1352,7 @@ export function visDepthCode(deps: Pick<TraceCodeDeps, 'GLOBALS'>): string {
 ${deps.GLOBALS}
 ${TRACE_PARAMS_WGSL}
 ${VIS_PACK_WGSL}
+${VIS_SURF_TAG_WGSL}
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var<uniform> tp: TraceParams;
@@ -1353,7 +1394,7 @@ struct VisPreOut {
       }
     }
   }
-  return VisPreOut(vec4f(n, 1.0), d);
+  return VisPreOut(vec4f(n, f32(visSurfTag(v0, true)) / 255.0), d);
 }
 `
 }
@@ -1362,12 +1403,14 @@ struct VisPreOut {
  * Generates the shared half-res G-Buffer pass (`vs` + `fs_half_gbuf`) consumed by live Voxel GI
  * and ReSTIR-DI right after Pass 1 (`cs_vis`) and before Pass 2 (`march-shade.ts`).
  * Outputs half-res depth (`depth24plus`), world normal + linearZ (`rgba16float`), analytic motion
- * vectors (`rg16float`, `prevUV - jitUV`), and surface material (`rgba8unorm`: rough, metal, wetSurf, 1).
+ * vectors (`rg16float`, `prevUV - jitUV`), surface material (`rgba8unorm`: rough, metal, wetSurf, surfTag),
+ * and linear surface albedo (`rgba8unorm`: baseAlbedo.rgb, surfTag).
  */
 export function halfGbufCode(deps: Pick<TraceCodeDeps, 'GLOBALS' | 'LIT_LETTERS' | 'EDITS'>): string {
   return /* wgsl */ `
 ${deps.GLOBALS}
 ${VIS_PACK_WGSL}
+${VIS_SURF_TAG_WGSL}
 
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: vec4f, cover: array<vec4u, 32>, wedge: vec4f, bear: vec4f, keep0: vec4f, keep1: vec4f, letters: array<vec4f, ${2 + 2 * deps.LIT_LETTERS}>, edits: array<vec4f, ${2 * deps.EDITS}> }
@@ -1396,6 +1439,7 @@ struct HalfGbufOut {
   @location(0) geom: vec4f,
   @location(1) velocity: vec2f,
   @location(2) material: vec4f,
+  @location(3) albedo: vec4f,
   @builtin(frag_depth) depth: f32,
 }
 
@@ -1410,7 +1454,7 @@ struct HalfGbufOut {
   let fpx = clamp(hpx * 2, vec2i(0), maxFull);
   let v1 = textureLoad(vis1Tex, fpx, 0);
   if (v1.x < 0.0) {
-    return HalfGbufOut(vec4f(0.0), vec2f(0.0), vec4f(0.9, 0.0, 0.0, 0.0), 1.0);
+    return HalfGbufOut(vec4f(0.0), vec2f(0.0), vec4f(0.9, 0.0, 0.0, 0.0), vec4f(1.0, 1.0, 1.0, 0.0), 1.0);
   }
   let jitUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / g.res;
   let uv = jitUV * 2.0 - 1.0;
@@ -1451,7 +1495,11 @@ struct HalfGbufOut {
   let surfRough = select(m.rough, min(m.rough, 0.22), (kind & 128u) != 0u);
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((kind & 128u) != 0u) || ci == 0u));
   let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
-  return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vel, vec4f(surfRough, surfMet, wetSurf, 1.0), d);
+  let surfTagNorm = f32(visSurfTag(v0, true)) / 255.0;
+  var baseAlb = m.colour;
+  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { baseAlb = looks.palette[ci].rgb; }
+  baseAlb = clamp(baseAlb, vec3f(0.04), vec3f(1.0));
+  return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vel, vec4f(surfRough, surfMet, wetSurf, surfTagNorm), vec4f(baseAlb, surfTagNorm), d);
 }
 `
 }

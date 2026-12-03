@@ -1399,6 +1399,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
               { format: VIS_NORMAL_FORMAT },
               { format: VELOCITY_FORMAT },
               { format: 'rgba8unorm' },
+              { format: 'rgba8unorm' },
             ],
           },
           depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
@@ -1501,7 +1502,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     makeHalfGbufPipeline(initMods.halfGbufMod),
     makePatchVelPipeline(initMods.patchVelMod),
     makeSunUpdater(),
-    gtaoWanted ? createGtao(device, gtaoMax, { halfRes: true }) : Promise.resolve<GtaoPass | null>(null),
+    gtaoWanted ? createGtao(device, gtaoMax, { halfRes: true, temporal: BUDGET.taaMeta }) : Promise.resolve<GtaoPass | null>(null),
     makeVoxelizer(),
   ])
 
@@ -1528,10 +1529,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const zeroHalfTex = device.createTexture({ label: 'march-moonshot-fallback', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: zeroHalfTex }, new Uint16Array([0, 0, 0, 0]), { bytesPerRow: 8 }, [1, 1])
   const zeroHalfView = zeroHalfTex.createView()
-
-  const whiteAlbedoTex = device.createTexture({ label: 'march-restir-white-albedo', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-  device.queue.writeTexture({ texture: whiteAlbedoTex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1])
-  const whiteAlbedoView = whiteAlbedoTex.createView()
 
   // 1x1 zero depth32float fallback bound when farModel has no depth texture (e.g. Town).
   const emptyFarDepthTex = device.createTexture({ label: 'march-far-depth-empty', size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
@@ -1668,6 +1665,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let halfGeomTex: GPUTexture | null = null, halfGeomView: GPUTextureView
   let halfVelTex: GPUTexture | null = null, halfVelView: GPUTextureView
   let halfMatTex: GPUTexture | null = null, halfMatView: GPUTextureView
+  let halfAlbedoTex: GPUTexture | null = null, halfAlbedoView: GPUTextureView
   let beamBind1: GPUBindGroup | null = null
   let visBind1: GPUBindGroup | null = null
   let visCoarseBind1: GPUBindGroup | null = null
@@ -1702,7 +1700,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const ensureGtaoSize = (needW: number, needH: number) => {
     if (!gtaoWanted || gtaoGrowing || (needW <= gtaoMax[0] && needH <= gtaoMax[1])) return
     const nextMax: [number, number] = [Math.max(gtaoMax[0], needW), Math.max(gtaoMax[1], needH)]
-    gtaoGrowing = createGtao(device, nextMax, { halfRes: true }).then(
+    gtaoGrowing = createGtao(device, nextMax, { halfRes: true, temporal: BUDGET.taaMeta }).then(
       (nextPass) => {
         gtaoPass?.destroy()
         gtaoPass = nextPass
@@ -1716,21 +1714,24 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const ensureHalfGbufTextures = (w: number, h: number) => {
     const needHalfW = Math.max(1, (w + 1) >> 1)
     const needHalfH = Math.max(1, (h + 1) >> 1)
-    if (needHalfW <= halfAllocW && needHalfH <= halfAllocH && halfDepthTex && halfGeomTex && halfVelTex && halfMatTex) return
+    if (needHalfW <= halfAllocW && needHalfH <= halfAllocH && halfDepthTex && halfGeomTex && halfVelTex && halfMatTex && halfAlbedoTex) return
     halfAllocW = Math.max(halfAllocW, needHalfW)
     halfAllocH = Math.max(halfAllocH, needHalfH)
     halfDepthTex?.destroy()
     halfGeomTex?.destroy()
     halfVelTex?.destroy()
     halfMatTex?.destroy()
+    halfAlbedoTex?.destroy()
     halfDepthTex = device.createTexture({ label: 'march-half-depth', size: [halfAllocW, halfAllocH], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfGeomTex = device.createTexture({ label: 'march-half-geom', size: [halfAllocW, halfAllocH], format: VIS_NORMAL_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfVelTex = device.createTexture({ label: 'march-half-vel', size: [halfAllocW, halfAllocH], format: VELOCITY_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfMatTex = device.createTexture({ label: 'march-half-mat', size: [halfAllocW, halfAllocH], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+    halfAlbedoTex = device.createTexture({ label: 'march-half-albedo', size: [halfAllocW, halfAllocH], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     halfDepthView = halfDepthTex.createView()
     halfGeomView = halfGeomTex.createView()
     halfVelView = halfVelTex.createView()
     halfMatView = halfMatTex.createView()
+    halfAlbedoView = halfAlbedoTex.createView()
     rebuildShadeBind1()
   }
 
@@ -2947,10 +2948,17 @@ fn neonFace(idx: u32) -> vec3f {
             falloffRange: 0.55,
             maxScreenRadius: 96,
             slices: 2,
-            steps: 3,
+            steps: BUDGET.taaMeta ? 2 : 3,
             frameIndex: extra?.gtaoFrame ?? 0,
             halfRes: true,
             timestampWrites: extra?.gtaoTiming,
+            prevViewProj: hasPrevView ? shadeExtraBuf.subarray(0, 16) : null,
+            eyeLocal: [view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2]],
+            eyeDelta: hasPrevView ? [view.eye[0] - prevEye[0], view.eye[1] - prevEye[1], view.eye[2] - prevEye[2]] : [0, 0, 0],
+            prevForward: prevFwd,
+            reset: !hasPrevView || Boolean(extra?.resetHistory),
+            jitter: [jx, jy],
+            surfTagInNormalAlpha: true,
           })
           lastGtaoRan = true
         } else {
@@ -2966,6 +2974,7 @@ fn neonFace(idx: u32) -> vec3f {
               { view: halfGeomView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
               { view: halfVelView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
               { view: halfMatView, loadOp: 'clear', storeOp: 'store', clearValue: [0.9, 0, 0, 0] },
+              { view: halfAlbedoView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] },
             ],
             depthStencilAttachment: { view: halfDepthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
           })
@@ -3053,6 +3062,7 @@ fn neonFace(idx: u32) -> vec3f {
                 sky: giSkyObj,
                 spp: 1,
                 atrousPasses: 3,
+                surfTag: halfMatView,
                 reset: Boolean(extra?.giReset || extra?.giSvgfReset),
               },
               extra?.giTiming && (extra.giTiming.trace || extra.giTiming.svgfBegin || extra.giTiming.svgfEnd)
@@ -3080,7 +3090,7 @@ fn neonFace(idx: u32) -> vec3f {
               {
                 depth: halfDepthView,
                 normal: halfGeomView,
-                albedo: whiteAlbedoView,
+                albedo: halfAlbedoView,
                 material: halfMatView,
                 velocity: halfVelView,
                 lightsBuffer: c.lightsBuffer,

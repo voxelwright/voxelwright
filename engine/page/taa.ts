@@ -25,6 +25,7 @@
 //     1. `cs_easu` (@workgroup_size(8, 8)): Pure 12-tap AMD FSR 1 EASU in Karis HDR space (zero history).
 //     2. `cs_sharpen` (optional perceptual RCAS).
 import { shader } from '../probe/gpu.ts'
+import { VIS_SURF_TAG_WGSL } from './march-trace.ts'
 
 /** Default 16-sample Halton(2, 3) cycle length (backward-compatible with `haltonJitter`). */
 export const HALTON_COUNT = 16
@@ -308,20 +309,7 @@ fn isMarchedDepth(dScene: f32, dMarch: f32) -> bool {
   return abs(dScene - dMarch) <= 5e-7;
 }
 
-// Compact 8-bit voxel plane hash (1..255, 0 = sky/unmarched/overlay) from (face, level, planeCoord).
-fn visSurfTag(v0: vec4u, marched: bool) -> u32 {
-  if (!marched || ((v0.w >> 23u) & 1u) == 0u) { return 0u; }
-  let face = (v0.w >> 20u) & 7u;
-  if (face == 0u) { return 0u; }
-  let level = (v0.w >> 16u) & 15u;
-  let cell = bitcast<vec3i>(v0.xyz);
-  let planeCoord = select(select(cell.z, cell.y, face == 3u || face == 4u), cell.x, face == 1u || face == 2u);
-  var h = (u32(planeCoord) * 73856093u) ^ (face * 19349663u) ^ (level * 83492791u);
-  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
-  h = (h ^ (h >> 12u)) * 0x297a2d39u;
-  h = h ^ (h >> 15u);
-  return (h % 255u) + 1u;
-}
+${VIS_SURF_TAG_WGSL}
 
 fn packLockReact(lockVal: f32, reactive: f32) -> f32 {
   let l4 = u32(floor(clamp(lockVal, 0.0, 1.0) * 15.0 + 0.5));

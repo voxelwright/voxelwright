@@ -8,6 +8,7 @@
 //   4. Dynamic resolution stability across 0.50x, 0.75x, 1.0x + halfRes mode: reallocs === 0, zero faults, zero NaNs.
 //   5. GTAO_WGSL multi-bounce helper compilation and algebraic sanity on GPU.
 //   6. GPU execution timing at 1280x720 via timestamp-query and paced batch timing.
+//   7. Temporal GTAO (halfRes + temporal: true) noise suppression, plane-ID anti-bleed, and zero reallocs.
 //
 //   node engine/test/gtao.mjs
 import { start } from './kit.mjs'
@@ -20,7 +21,7 @@ try {
   await page.goto(`${url}/probe-gtao`)
 
   const result = await page.evaluate(async () => {
-    const { openGpu, shader, NEAR, FAR, DEPTH } = await import('/probe/gpu.ts')
+    const { openGpu, shader, viewProjection, NEAR, FAR, DEPTH } = await import('/probe/gpu.ts')
     const { createGtao, GTAO_WGSL } = await import('/page/gtao.ts')
 
     const gpu = await openGpu()
@@ -102,6 +103,29 @@ fn worldToViewN(nw: vec3f) -> vec3f {
         bestN = vec3f(0.0, 0.0, 1.0);
       }
     }
+  } else if (s.mode == 3u) {
+    // Adjacent same-normal parallel walls at nearly matching depth (~0.15 cells apart, within depthSigma):
+    // Left half (px.x < half) is an alcove at z = -45.0 with floor y=0 & protruding soffit y=4.0, z in [-45, -35] (occluded, tag=10/255).
+    // Right half (px.x >= half) is an open wall at z = -44.85 (unoccluded, tag=20/255).
+    if (px.x < s.renderSize.x * 0.5) {
+      if (rd.z < -1e-5) {
+        let t = (-45.0 - ro.z) / rd.z;
+        if (t > 0.0) { bestT = t; bestN = vec3f(0.0, 0.0, 1.0); }
+      }
+      if (rd.y < -1e-5) {
+        let t = -ro.y / rd.y;
+        let hit = ro + rd * t;
+        if (t > 0.0 && hit.z >= -45.0 && t < bestT) { bestT = t; bestN = vec3f(0.0, 1.0, 0.0); }
+      }
+      if (rd.y > 1e-5) {
+        let t = (4.0 - ro.y) / rd.y;
+        let hit = ro + rd * t;
+        if (t > 0.0 && hit.z >= -45.0 && hit.z <= -33.0 && t < bestT) { bestT = t; bestN = vec3f(0.0, -1.0, 0.0); }
+      }
+    } else if (rd.z < -1e-5) {
+      let t = (-44.85 - ro.z) / rd.z;
+      if (t > 0.0) { bestT = t; bestN = vec3f(0.0, 0.0, 1.0); }
+    }
   } else {
     // Foreground pillar (box x in [-5, 5], z in [-29, -21], y in [-40, 40]) in front of distant wall z = -120.
     if (rd.z < -1e-5) {
@@ -132,11 +156,13 @@ fn worldToViewN(nw: vec3f) -> vec3f {
   }
 
   if (bestT > 1e8) {
-    return FOut(vec4f(0.0, 0.0, 1.0, 1.0), 1.0);
+    return FOut(vec4f(0.0, 0.0, 1.0, 0.0), 1.0);
   }
   let linearZ = bestT * dot(rd, s.camForward.xyz);
   let vn = worldToViewN(bestN);
-  return FOut(vec4f(vn, 1.0), encodeDepth(linearZ));
+  var tag = 1.0;
+  if (s.mode == 3u) { tag = select(10.0 / 255.0, 20.0 / 255.0, px.x >= s.renderSize.x * 0.5); }
+  return FOut(vec4f(vn, tag), encodeDepth(linearZ));
 }
 `
 
@@ -475,6 +501,102 @@ fn testMb() {
     const timingFull = await benchGtao(false)
     const timingHalf = await benchGtao(true)
 
+    // ── 7. Temporal GTAO (halfRes + temporal: true) + Plane-ID Anti-Bleed ─────
+    const gtaoTemp = await createGtao(device, [MAX_W, MAX_H], { halfRes: true, temporal: true })
+    const rbBGTemp = device.createBindGroup({
+      layout: rbPipe.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: gtaoTemp.view },
+        { binding: 1, resource: { buffer: rbStorage } },
+        { binding: 2, resource: { buffer: rbUBuf } },
+      ],
+    })
+    async function runTempAndReadAo({ mode, renderSize, cam, frameIndex = 0, reset = false, surfTagInNormalAlpha = true, render = true }) {
+      const enc = device.createCommandEncoder()
+      if (render) renderScene(enc, mode, renderSize, cam)
+      const vp = viewProjection({ ...cam, tanHalf: cam.tanHalfFovY }, renderSize[0] / renderSize[1], NEAR, FAR)
+      gtaoTemp.dispatch(enc, {
+        depth: depthView,
+        normal: normalView,
+        renderSize,
+        allocSize: [MAX_W, MAX_H],
+        projParams: { tanHalfFovY: cam.tanHalfFovY, aspect: renderSize[0] / renderSize[1], near: NEAR, far: FAR, right: cam.right, up: cam.up, forward: cam.forward },
+        radius: 16,
+        power: 1.0,
+        steps: 2,
+        frameIndex,
+        halfRes: true,
+        prevViewProj: vp,
+        eyeLocal: cam.eye,
+        eyeDelta: [0, 0, 0],
+        prevForward: cam.forward,
+        reset,
+        surfTagInNormalAlpha,
+      })
+      const st = gtaoTemp.stats()
+      const [aw, ah] = st.aoSize
+      device.queue.writeBuffer(rbUBuf, 0, new Uint32Array([aw, ah, 0, 0]))
+      const cp = enc.beginComputePass()
+      cp.setPipeline(rbPipe); cp.setBindGroup(0, rbBGTemp)
+      cp.dispatchWorkgroups(Math.ceil(aw / 8), Math.ceil(ah / 8))
+      cp.end()
+      const byteLen = aw * ah * 16
+      enc.copyBufferToBuffer(rbStorage, 0, rbRead, 0, byteLen)
+      device.queue.submit([enc.finish()])
+      await rbRead.mapAsync(GPUMapMode.READ, 0, byteLen)
+      const data = new Float32Array(rbRead.getMappedRange(0, byteLen).slice(0))
+      rbRead.unmap()
+      return { data, width: aw, height: ah, stats: st }
+    }
+
+    const pairRmse = (a, b, w, x0, y0, x1, y1) => {
+      let sq = 0, n = 0
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const i = (y * w + x) * 4
+          const d = a[i] - b[i]
+          sq += d * d
+          n++
+        }
+      }
+      return Math.sqrt(sq / Math.max(n, 1))
+    }
+
+    const r0 = await runTempAndReadAo({ mode: 1, renderSize: [1280, 720], cam: cornerCam, frameIndex: 0, reset: true })
+    const r1Reset = await runTempAndReadAo({ mode: 1, renderSize: [1280, 720], cam: cornerCam, frameIndex: 1, reset: true, render: false })
+    let prevTemp = r0, r6 = r0, r7 = r0
+    for (let f = 0; f < 8; f++) {
+      const res = await runTempAndReadAo({ mode: 1, renderSize: [1280, 720], cam: cornerCam, frameIndex: f, reset: f === 0, render: false })
+      if (f === 6) r6 = res
+      if (f === 7) r7 = res
+      prevTemp = res
+    }
+    const aw7 = r7.width, ah7 = r7.height
+    const tempResetStepRmse = pairRmse(r0.data, r1Reset.data, aw7, aw7 >> 2, (ah7 * 0.4) | 0, (aw7 * 3) >> 2, (ah7 * 0.9) | 0)
+    const tempConvStepRmse = pairRmse(r6.data, r7.data, aw7, aw7 >> 2, (ah7 * 0.4) | 0, (aw7 * 3) >> 2, (ah7 * 0.9) | 0)
+    const tempFin = checkAllFinite(r7.data, aw7, ah7)
+
+    // Dynamic scale stability on temporal GTAO (0.50x -> 0.75x -> 1.00x).
+    for (const [fi, sz] of [[10, [640, 360]], [11, [960, 540]], [12, [1280, 720]]]) {
+      await runTempAndReadAo({ mode: 1, renderSize: sz, cam: cornerCam, frameIndex: fi, reset: false })
+    }
+    const tempDynStats = gtaoTemp.stats()
+
+    // Plane-ID spatial edge-stopping check on split parallel wall (mode 3).
+    const splitCam = makeCam([0, 2, 0], [0, 2, -45], 60)
+    const splitOff = await runTempAndReadAo({ mode: 3, renderSize: [1280, 720], cam: splitCam, frameIndex: 20, reset: true, surfTagInNormalAlpha: false })
+    const splitOn = await runTempAndReadAo({ mode: 3, renderSize: [1280, 720], cam: splitCam, frameIndex: 21, reset: true, surfTagInNormalAlpha: true, render: false })
+    const seamMeasure = (buf, w, h) => {
+      const cx = w >> 1
+      const y0 = Math.floor(h * 0.42), y1 = Math.floor(h * 0.58)
+      const left = regionStats(buf, w, cx - 2, y0, cx, y1).mean
+      const right = regionStats(buf, w, cx, y0, cx + 2, y1).mean
+      return { left, right, jump: right - left }
+    }
+    const seamOff = seamMeasure(splitOff.data, splitOff.width, splitOff.height)
+    const seamOn = seamMeasure(splitOn.data, splitOn.width, splitOn.height)
+
+    gtaoTemp.destroy()
     gtao.destroy()
     depthTex.destroy(); normalTex.destroy(); sceneUBuf.destroy()
     rbStorage.destroy(); rbRead.destroy(); rbUBuf.destroy()
@@ -495,6 +617,16 @@ fn testMb() {
       haloFar,
       dynChecks,
       finalStats,
+      temporalCheck: {
+        temporalFlag: tempDynStats.temporal,
+        reallocs: tempDynStats.reallocs,
+        bad: tempFin.bad,
+        outOfRange: tempFin.outOfRange,
+        tempResetStepRmse,
+        tempConvStepRmse,
+        seamOff,
+        seamOn,
+      },
       timingFull,
       timingHalf,
     }
@@ -538,6 +670,17 @@ fn testMb() {
   const mb1 = result.mbOut[0], mb0 = result.mbOut[4], mbBright = result.mbOut[8], mbDark = result.mbOut[12]
   check(Math.abs(mb1 - 1.0) < 1e-3 && Math.abs(mb0) < 1e-5 && mbBright > mbDark && mbBright > 0.7 && mbDark >= 0.5,
     `GTAO_WGSL gtaoMultiBounce: vis1=${mb1.toFixed(4)}, vis0=${mb0.toFixed(4)}, bright(0.5)=${mbBright.toFixed(4)} > dark(0.5)=${mbDark.toFixed(4)}`)
+
+  // Temporal GTAO convergence + plane-ID anti-bleed + zero reallocs
+  const tc = result.temporalCheck
+  check(
+    tc.temporalFlag === true && tc.reallocs === 0 && tc.bad === 0 && tc.outOfRange === 0 && tc.tempConvStepRmse < tc.tempResetStepRmse * 0.75,
+    `temporal GTAO 8f convergence (steps=2, halfRes): frame-to-frame RMSE ${tc.tempResetStepRmse.toFixed(4)} -> ${tc.tempConvStepRmse.toFixed(4)}, reallocs=${tc.reallocs}`,
+  )
+  check(
+    tc.seamOn.jump > tc.seamOff.jump + 0.01 && tc.seamOn.right > tc.seamOff.right,
+    `plane-ID edge-stopping across split parallel alcove: tag=off jump=${tc.seamOff.jump.toFixed(4)} (L=${tc.seamOff.left.toFixed(3)} R=${tc.seamOff.right.toFixed(3)}), tag=on jump=${tc.seamOn.jump.toFixed(4)} (L=${tc.seamOn.left.toFixed(3)} R=${tc.seamOn.right.toFixed(3)})`,
+  )
 
   // Timing report
   const fmt = (t) => t.gpuMs != null
