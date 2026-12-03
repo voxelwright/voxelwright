@@ -53,7 +53,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         status.value = ''
         refresh()
         try {
-          status.value = await summon() ? 'Your car is parked nearby.' : 'Car unavailable here. Try again near a clear street.'
+          status.value = await summon() ? 'Your car is parked nearby.' : 'Couldn’t deliver your car. Try again.'
         } catch {
           status.value = 'Delivery failed. Try again.'
         } finally {

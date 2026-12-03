@@ -1058,8 +1058,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   const onKeyDown = (e: KeyboardEvent) => {
     if (!opts.engaged() || opts.blocked()) return
     const target = e.target as HTMLElement | null
-    if (isOpen && target?.tagName === 'SELECT') return
-    const inText = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+    const inText = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
     if (inText) {
       if (isOpen && e.code === 'Escape') {
         ;(target as HTMLElement).blur()
