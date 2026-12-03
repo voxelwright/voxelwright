@@ -9,7 +9,7 @@ import { heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
 
 const masksDir = new URL('./masks/suv/', import.meta.url)
 const reviewedSource = '44a229d88dec44b25fbde8c3665f98aecba5af4f321f3d17739b1a6f15852573'
-const recipeVersion = 'richter-hero:5:hms1'
+const recipeVersion = 'richter-hero:8:hms1'
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 export function decodeReviewedHeroMask(name, png, expectedDigest) {
@@ -109,7 +109,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     masks: recipe.masks, metadata: { primitives, materials: glb.hero.materials }, overrides: recipe.seeds,
   })
   const state = crashedFrontLeft({ size: bodyCoarse.size, centerOfMass: heroCenterOfMass(bodyCoarse), outside, seats, eye })
-  const reduced = reduceHeroExterior(source.positions, source.indices, labels, 22_000)
+  const reduced = reduceHeroExterior(source.positions, source.indices, labels, 21_880)
   const exterior = quantizeHeroExterior(refineHeroDeformation(reduced, state))
   const silhouette = heroSilhouette(source, exterior, baked.size)
   const deform = heroDeformError({ ...source, labels }, exterior, state)

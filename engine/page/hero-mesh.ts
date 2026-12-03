@@ -8,8 +8,10 @@ import { TUBE_LIGHTS_STRUCT, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_BYTES } from './
 import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs.ts'
 import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_BYTES, type ShaderProbeGpu } from './shader-probe.ts'
 
+import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
+
 export const HERO_INSTANCE_BYTES = 704
-export const HERO_VIEW_BYTES = 224
+export const HERO_VIEW_BYTES = 240
 export const HERO_CUT_CORE = 7
 export const HERO_SOOT = [0.022,0.019,0.016] as const
 /** Rest-normal offsets for authored fascia/trim whose primary backing is recessed. */
@@ -361,6 +363,25 @@ export function heroCacheStats(device: GPUDevice) {
   return [...(deviceAssets.get(device) ?? [])].map(([sha256, entry]) => ({ sha256, refs: entry.refs, bytes: entry.asset?.bytes }))
 }
 
+// Linear reflectances and perceptual roughness for the HMS1 semantic layers.
+const OEM_MATERIALS = [
+  { name: 'BODY_PAINT',  albedo: [.80,.81,.82], rough: .29, metal: .09, ior: 1.50, reactive: .55 },
+  { name: 'GLASS',       albedo: [.04,.04,.04], rough: .065, metal: 0, ior: 1.52, reactive: .85 },
+  { name: 'TRIM_MATTE',  albedo: [.024,.026,.028], rough: .76, metal: 0, ior: 1.47, reactive: .10 },
+  { name: 'CHROME_METAL',albedo: [.78,.80,.82], rough: .14, metal: 1, ior: 1.50, reactive: .80 },
+  { name: 'LAMP',        albedo: [.014,.016,.020], rough: .21, metal: 0, ior: 1.58, reactive: .25 },
+  { name: 'CABIN_SHELL', albedo: [.047,.044,.042], rough: .82, metal: 0, ior: 1.46, reactive: .10 },
+  { name: 'BADGE_PLATE', albedo: [.76,.78,.75], rough: .38, metal: 0, ior: 1.50, reactive: .35 },
+] as const
+const OEM_MATERIAL_WGSL = /* wgsl */ `
+struct OemPreset { albedo: vec3f, rough: f32, metal: f32, dielectric: f32, reactive: f32 }
+${OEM_MATERIALS.map(({ name }, layer) => `const ${name} = ${layer}u;`).join('\n')}
+const OEM_MATERIAL = array(
+  ${OEM_MATERIALS.map(({ albedo, rough, metal, ior, reactive }) =>
+    `OemPreset(vec3f(${albedo.join(',')}), ${rough}, ${metal}, ${((ior-1)/(ior+1))**2}, ${reactive})`).join(',\n  ')}
+);
+`
+
 const HERO_SHADER = /* wgsl */ `
 ${DEFORM_STRUCT}
 ${DEFORM_WGSL}
@@ -371,10 +392,11 @@ ${WORKBENCH_KNOBS_STRUCT}
 ${SHADER_PROBE_STRUCTS_WGSL}
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
+${OEM_MATERIAL_WGSL}
 
 struct View {
   vp: mat4x4f, prevVP: mat4x4f, jitterSize: vec4f, eye: vec4f,
-  sun: vec4f, sunColour: vec4f, ambient: vec4f, tubeAnchor: vec4f,
+  sun: vec4f, sunColour: vec4f, ambient: vec4f, tubeAnchor: vec4f, skySunExposure: vec4f,
 }
 struct Instance {
   worldMat: mat4x4f, prevWorldMat: mat4x4f, planes: array<vec4f,4>,
@@ -387,6 +409,11 @@ struct Instance {
 @group(0) @binding(3) var<uniform> g: Globals;
 @group(0) @binding(4) var sunMap: texture_2d_array<f32>;
 @group(0) @binding(5) var<uniform> localLights: LocalLights;
+@group(0) @binding(6) var skyViewTex: texture_2d<f32>;
+@group(0) @binding(7) var skyViewSampler: sampler;
+@group(0) @binding(8) var<uniform> skySh: array<vec4f,9>;
+${SKY_VIEW_SAMPLE_WGSL}
+${SKY_IRRADIANCE_WGSL}
 ${SUNLIT}
 ${localLightsEval()}
 @group(1) @binding(0) var atlas: texture_2d<f32>;
@@ -521,40 +548,88 @@ fn hexU(p: vec2f) -> f32 {
     min(lineDist(q, vec2f(0.12,-0.19), vec2f(0.20,-0.05)),
         lineDist(q, vec2f(0.20,-0.05), vec2f(0.15,0.16))));
 }
-fn lampShape(uv: vec2f, rear: bool, aa: f32) -> vec3f {
-  let p = uv-0.5;
-  let side = vec2f(abs(p.x)-0.235,p.y+0.07);
-  let drl = aaEdge(hexU(side)-0.018,aa);
-  let projector = aaEdge(length((side-vec2f(0,0.03))*vec2f(1.7,1))-0.10,aa);
-  let brow = aaEdge(boxDist(vec2f(p.x,p.y-0.27-0.13*abs(p.x)),vec2f(0.45,0.042)),aa);
-  let louver = smoothstep(0.06,0.25,abs(sin(p.x*105.0)));
-  let blade = max(aaEdge(boxDist(vec2f(p.x,p.y-0.12-0.16*p.x),vec2f(0.43,0.045)),aa),
-    0.66*aaEdge(boxDist(vec2f(p.x,p.y+0.045-0.12*p.x),vec2f(0.35,0.026)),aa));
-  return select(vec3f(brow*louver,drl,projector), vec3f(blade,0,0), rear);
+// The refractor sits behind the brow. Its elliptical projector rim stays
+// metallic even with electrical power off.
+fn frontOptics(uv: vec2f, outward: f32, aa: f32) -> vec4f {
+  let x = outward;
+  let y = uv.y;
+  let browY = .81 + .12*x - .10*x*x;
+  let slats = mix(.50,1.0,smoothstep(0.16,0.36,abs(fract(x*29.0)-.5)));
+  let brow = aaEdge(boxDist(vec2f(x-.5,y-browY),vec2f(.435,.023)),aa)*slats;
+  let opticsP = vec2f(abs(x-.5)-.21,(y-(.47+.17*x))*.56);
+  let drl = aaEdge(hexU(opticsP*vec2f(1.08,1.55))-.018,aa);
+  let r = length((opticsP-vec2f(0,.009))*vec2f(1,1.5));
+  let ring = aaEdge(abs(r-.110)-.014,aa);
+  let lens = aaEdge(r-.080,aa);
+  return vec4f(brow,drl,ring,lens);
 }
-// Seven-segment-style plate face with diagonals for V and X. Distances are in glyph space.
-fn plateGlyph(p: vec2f, glyph: i32) -> f32 {
-  let masks = array<u32,7>(127u,0u,0u,48u|8u,6u|32u|64u,6u,109u);
-  let ends = array<vec4f,7>(
-    vec4f(-.25,.38,.25,.38), vec4f(.25,.38,.25,0), vec4f(.25,0,.25,-.38),
-    vec4f(-.25,-.38,.25,-.38), vec4f(-.25,0,-.25,-.38), vec4f(-.25,.38,-.25,0),
-    vec4f(-.25,0,.25,0));
-  var d = 1.0;
-  if (glyph == 1) {
-    d = lineDist(vec2f(abs(p.x),p.y), vec2f(0,-.38), vec2f(.26,.38));
-  } else if (glyph == 2) {
-    d = lineDist(vec2f(abs(p.x),abs(p.y)), vec2f(0,0), vec2f(.26,.38));
-  } else {
-    for (var k = 0u; k < 7u; k++) {
-      if ((masks[glyph] & (1u << k)) != 0u) { d = min(d,lineDist(p,ends[k].xy,ends[k].zw)); }
+fn rearBlade(uv: vec2f, outward: f32, aa: f32) -> f32 {
+  let p = vec2f(outward,uv.y);
+  let bar = lineDist(p,vec2f(.07,.49),vec2f(.72,.47));
+  let bend = lineDist(p,vec2f(.72,.47),vec2f(.84,.55));
+  let hook = lineDist(p,vec2f(.84,.55),vec2f(.92,.77));
+  return aaEdge(min(bar,min(bend,hook))-.037,aa);
+}
+// Stroke distances for the plate's DIN-style numerals and capitals in
+// character space. The 8 and 5 have round bowls and the 1 has a flag.
+fn ovalStroke(p: vec2f, radii: vec2f) -> f32 {
+  return abs(length(p/radii)-1.0)*min(radii.x,radii.y);
+}
+fn plateGlyph(p: vec2f, letter: i32) -> f32 {
+  switch letter {
+    case 0: {
+      return min(ovalStroke((p-vec2f(0,.202)),vec2f(.17,.165)),
+        ovalStroke((p+vec2f(0,.181)),vec2f(.195,.199)));
+    }
+    case 1: {
+      return lineDist(vec2f(abs(p.x),p.y),vec2f(0,-.37),vec2f(.22,.37));
+    }
+    case 2: {
+      return lineDist(abs(p),vec2f(0),vec2f(.21,.37));
+    }
+    case 3: {
+      return min(lineDist(p,vec2f(-.17,.37),vec2f(-.17,-.37)),
+        lineDist(p,vec2f(-.17,-.37),vec2f(.21,-.37)));
+    }
+    case 4: {
+      return min(lineDist(p,vec2f(.13,.37),vec2f(-.22,-.10)),
+        min(lineDist(p,vec2f(-.22,-.10),vec2f(.24,-.10)),lineDist(p,vec2f(.13,.37),vec2f(.13,-.37))));
+    }
+    case 5: {
+      return min(lineDist(p,vec2f(-.14,.24),vec2f(.02,.37)),
+        lineDist(p,vec2f(.02,.37),vec2f(.02,-.37)));
+    }
+    default: {
+      let stem = min(lineDist(p,vec2f(.19,.37),vec2f(-.16,.37)),
+        min(lineDist(p,vec2f(-.16,.37),vec2f(-.19,.04)),lineDist(p,vec2f(-.19,.04),vec2f(.08,.04))));
+      let bowlP = p-vec2f(.015,-.165);
+      let bowl = max(ovalStroke(bowlP,vec2f(.183,.211)),-bowlP.x+bowlP.y*.7);
+      return min(stem,min(bowl,lineDist(p,vec2f(.04,-.37),vec2f(-.18,-.32))));
     }
   }
-  return d-0.055;
 }
-fn plateMark(uv: vec2f, aa: f32) -> f32 {
-  let x = (uv.x-0.12)*7.0/0.76;
-  return aaEdge(plateGlyph(vec2f(fract(x)-.5,(uv.y-.5)*1.25),clamp(i32(floor(x)),0,6)),aa*7.0/0.76)
+fn plateColour(uv: vec2f, footprint: vec2f, paper: vec3f) -> vec3f {
+  let x = (uv.x-.095)*7.0/.81;
+  let aa = max(footprint.x*7.0/.81,footprint.y*1.85);
+  let ink = aaEdge(plateGlyph(vec2f(fract(x)-.5,(uv.y-.40)*1.85),i32(floor(x)))-.040,aa)
     * step(0.0,x)*step(x,7.0);
+  let header = aaEdge(boxDist(uv-vec2f(.50,.83),vec2f(.18,.043)),footprint.y);
+  let border = aaEdge(abs(boxDist(uv-.5,vec2f(.48,.45)))-.012,max(footprint.x,footprint.y));
+  return mix(mix(paper,vec3f(.27,.012,.021),header*.75),vec3f(.015,.024,.057),max(ink,border*.46));
+}
+struct Roundel { colour: vec3f, metal: f32 }
+fn roundel(uv: vec2f, aa: f32) -> Roundel {
+  let p = (uv-.5)*2.0;
+  let r = length(p);
+  let ring = max(aaEdge(abs(r-.89)-.061,aa),aaEdge(abs(r-.745)-.021,aa));
+  let crescent = aaEdge(r-.70,aa)*(1.0-aaEdge(length(p+vec2f(.20,.015))-.65,aa));
+  let hub = aaEdge(r-.29,aa);
+  // Radial machining changes reflectance subtly across the enamel faces.
+  let polar = p / max(r,.01);
+  let spun = .79+.21*(polar.x*polar.x);
+  let colour = mix(vec3f(.027,.034,.043),vec3f(.037,.19,.72)*spun,crescent);
+  return Roundel(mix(mix(colour,vec3f(.70,.025,.045)*spun,hub),vec3f(.87,.90,.93),ring),
+    mix(.08,.45,ring));
 }
 fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
   let r = length(p);
@@ -568,7 +643,7 @@ fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
 
 struct Material {
   albedo: vec3f, emission: vec3f, dispersion: vec3f, rough: f32, metal: f32,
-  coat: f32, ao: f32, reactive: f32, optics: f32, normal: vec3f,
+  coat: f32, ao: f32, reactive: f32, optics: f32, normal: vec3f, dielectric: f32, coatRough: f32, atlasSample: vec4f,
 }
 fn heroAtlas(uv: vec2f) -> vec4f {
   let x = dpdx(uv);
@@ -598,18 +673,24 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   // and cracks are evaluated separately from the scanned tangent map.
   let mapXY = texel.rg * 2 - 1;
   var normal = n;
-  if (dot(t,t) > 1e-14 && dot(b,b) > 1e-14 && layer != CUT_CORE && layer > 1u) {
+  if (dot(t,t) > 1e-14 && dot(b,b) > 1e-14 && (layer == TRIM_MATTE || layer == CHROME_METAL)) {
     normal = normalize(n*sqrt(max(0.02,1.0-dot(mapXY,mapXY))) + normalize(t)*mapXY.x + normalize(b)*mapXY.y);
   }
   let localX = dpdx(in.rest);
   let localY = dpdy(in.rest);
   let aa = length(du)+length(dv);
-  var m = Material(vec3f(.8,.81,.82),vec3f(0),vec3f(0),.27,.05,1,1,.55,0,normal);
+  let preset = OEM_MATERIAL[min(layer,BADGE_PLATE)];
+  let coatRough = clamp(select(.064,knobs.paint0.w,knobs.paint0.w>=0),.045,1);
+  let nx = dpdx(n);
+  let ny = dpdy(n);
+  let variance = max(dot(nx,nx),dot(ny,ny))*.25;
+  let filteredCoat = sqrt(sqrt(coatRough*coatRough*coatRough*coatRough + variance));
+  var m = Material(preset.albedo,vec3f(0),vec3f(0),preset.rough,preset.metal,0,1,preset.reactive,0,normal,preset.dielectric,filteredCoat,texel);
   switch layer {
-    case 0u: {
+    case BODY_PAINT: {
       m.albedo *= obj.paintTint.rgb * (texel.a/.85);
-      m.rough = .27*knobs.paint0.x + knobs.paint0.y + (texel.b-.5)*.24 + in.supportScuff.w*.4;
-      m.metal *= knobs.paint1.x;
+      m.rough = preset.rough*knobs.paint0.x + knobs.paint0.y + (texel.b-.5)*.24 + in.supportScuff.w*.4;
+      m.metal = clamp(m.metal * knobs.paint1.x,0,1);
       m.coat = clamp(obj.paintTint.w * knobs.paint0.z,0,1);
       if (sub == 9u) {
         let seam = abs(uv.x-0.5);
@@ -622,8 +703,9 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       }
       if (!front) { m.albedo = vec3f(.30,.32,.34); m.metal = .78; m.rough = .46; m.coat = 0; }
     }
-    case 1u: {
-      m = Material(vec3f(.04),vec3f(0),vec3f(.84,.91,.89),.065,0,0,1,.85,1,normal);
+    case GLASS: {
+      m.optics = 1;
+      m.dispersion = vec3f(.84,.91,.89);
       m.dispersion = mix(vec3f(1),m.dispersion,knobs.glass0.x);
       if (obj.state.y > 0.0) {
         let delta = in.rest-obj.crackCenter.xyz;
@@ -640,62 +722,58 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.reactive = .90;
       }
     }
-    case 2u: {
-      m = Material(vec3f(.023,.025,.027),vec3f(0),vec3f(0),.72,0,0,1,.10,0,normal);
+    case TRIM_MATTE: {
       if (sub == 8u) {
         let edge = min(min(uv.x,1-uv.x),min(uv.y,1-uv.y));
         let dots = aaEdge(length(fract(uv*vec2f(19,23))-.5)-.20,aa*23.0);
         let frit = max(aaEdge(edge-0.32,aa),aaEdge(edge-0.45,aa)*dots);
         m.albedo = mix(m.albedo,vec3f(.009,.011,.013),frit);
-        m.rough = mix(.72,.29,frit);
+        m.rough = mix(preset.rough,.29,frit);
       }
     }
-    case 3u: {
-      m = Material(vec3f(.78,.81,.84),vec3f(0),vec3f(0),.16,1,0,1,.80,0,normal);
-    }
-    case 4u: {
-      m = Material(vec3f(.015,.018,.022),vec3f(0),vec3f(0),.34,0,0,1,.25,2,normal);
-      // Intersect the sight ray with the recessed emitter plane. The lens
-      // remains on the exterior skin and can reflect when the emitter is out.
-      let ray = normalize(in.world-view.eye.xyz);
-      let lensDenom = max(abs(dot(ray,n)),0.24);
-      let setback = ray*(0.12/lensDenom);
-      let xx = dot(dpX,dpX);
-      let yy = dot(dpY,dpY);
-      let xy = dot(dpX,dpY);
-      let relative = mat2x2f(du,dv)*(mat2x2f(vec2f(yy,-xy),vec2f(-xy,xx))
-        *vec2f(dot(setback,dpX),dot(setback,dpY))/max(xx*yy-xy*xy,1e-12));
-      let lamp = lampShape(uv+clamp(relative,vec2f(-.16),vec2f(.16)),sub>=3u,aa);
-      let lens = max(lamp.x,max(lamp.y,lamp.z));
-      m.rough = mix(.34,.075,lens);
-      let gain = select(0.0,obj.lampMask[clamp(sub,1u,4u)-1u],sub >= 1u && sub <= 4u && (obj.sizeMode.w&4u)==0u);
-      let amber = 2.0*vec3f(1,.32,.025)*lamp.x;
-      let white = 3.0*vec3f(.92,.96,1)*(lamp.y*knobs.lamps0.y+lamp.z*.56);
-      let red = 3.0*vec3f(1,.014,.008)*lamp.x;
-      m.emission = gain * knobs.lamps0.x * select(amber+white,red,sub>=3u);
+    case CHROME_METAL: {}
+    case LAMP: {
+      m.optics = 2;
+      let rear = sub >= 3u;
+      let outward = select(uv.x,1.0-uv.x,sub == 1u || sub == 4u);
+      let footprint = abs(du)+abs(dv);
+      let lampAA = max(.56*footprint.y,footprint.x);
+      if (sub >= 1u && sub <= 4u) {
+        let gain = select(obj.lampMask[sub-1u],0.0,(obj.sizeMode.w&4u)!=0u) * knobs.lamps0.x;
+        if (rear) {
+          let blade = rearBlade(uv,outward,lampAA);
+          m.albedo = mix(m.albedo,vec3f(.16,.007,.012),blade);
+          m.emission = vec3f(3.8,.025,.016)*blade*gain;
+        } else {
+          let optics = frontOptics(uv,outward,lampAA);
+          m.albedo = mix(m.albedo,vec3f(.071,.092,.123),optics.w);
+          m.albedo = mix(m.albedo,vec3f(.68,.72,.77),optics.z);
+          m.metal = optics.z*.56;
+          let amber = vec3f(2.0,.62,.045)*optics.x;
+          let drl = vec3f(5.6,5.8,6.0)*optics.y*knobs.lamps0.y;
+          let projector = vec3f(2.0,2.2,2.45)*optics.w*smoothstep(.23,1.0,gain);
+          m.emission = (amber+drl)*gain + projector;
+        }
+      }
       if (dot(m.emission,m.emission)>1e-6) { m.reactive = .90; }
     }
-    case 5u: {
-      m = Material(vec3f(.055,.052,.050),vec3f(0),vec3f(0),.72,0,0,1,.10,0,n);
+    case CABIN_SHELL: {
+      m.normal = n;
     }
-    case 6u: {
-      m = Material(vec3f(.79,.81,.76),
-        vec3f(0),vec3f(0),.42,.15,0,1,.35,0,normal);
+    case BADGE_PLATE: {
       if (sub == 5u) {
-        let radius = length(uv-.5);
-        let rim = aaEdge(radius-.49,aa) - aaEdge(radius-.40,aa);
-        let roundel = roundelMark(uv);
-        m.albedo = mix(mix(vec3f(.022,.041,.09),vec3f(.72,.76,.8),roundel),vec3f(.71,.75,.80),rim);
-        m.metal = mix(.24,1,rim);
-        m.rough = mix(.24,.19,rim);
+        let mark = roundel(uv,aa);
+        m.albedo = mark.colour;
+        m.metal = mark.metal;
+        m.rough = mix(.30,.19,mark.metal);
       } else if (sub == 6u || sub == 7u) {
-        m.albedo = mix(vec3f(.72,.75,.70),vec3f(.012,.017,.022),plateMark(vec2f(1.0-uv.x,uv.y),aa));
+        m.albedo = plateColour(vec2f(select(uv.x,1.0-uv.x,sub == 7u),uv.y),abs(du)+abs(dv),m.albedo);
       }
     }
     default: {
       // CUT_CORE is generated geometry. Its material never takes an atlas or exterior projection.
       let shear = .06 * deformNoise(in.rest * vec3f(4,19,4));
-      m = Material(vec3f(.22,.23,.24)+shear,vec3f(0),vec3f(0),.49,.79,0,.78,.90,0,n);
+      m = Material(vec3f(.22,.23,.24)+shear,vec3f(0),vec3f(0),.49,.79,0,.78,.90,0,n,.04,1,vec4f(.22,.23,.24,1));
     }
   }
   let char = charAt(in.rest);
@@ -711,12 +789,15 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
 }
 
 fn schlick(f0: vec3f, c: f32) -> vec3f {
-  return f0+(1.0-f0)*pow(1.0-clamp(c,0,1),5);
+  let x = 1.0-clamp(c,0,1);
+  let x2 = x*x;
+  return f0+(1.0-f0)*(x2*x2*x);
 }
 fn specular(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
   let a = rough*rough;
   let a2 = a*a;
-  let d = 1.0+(a2-1.0)*nh*nh;
+  let nh2 = nh*nh;
+  let d = (1.0-nh2)+a2*nh2;
   let gV = nl*sqrt(nv*nv*(1.0-a2)+a2);
   let gL = nv*sqrt(nl*nl*(1.0-a2)+a2);
   return a2/(PI*d*d)*0.5/max(gV+gL,1e-5);
@@ -730,12 +811,14 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
   let h = h0*inverseSqrt(max(dot(h0,h0),1e-12));
   let nl = max(dot(n,l),0.0);
   let nv = max(dot(n,v),.001);
-  let nh = max(dot(n,h),0.0);
+  let nh = clamp(dot(n,h),0,1);
   let vh = max(dot(v,h),0.0);
-  let f0 = mix(vec3f(.04),m.albedo,m.metal);
-  let f = clamp(schlick(f0,vh)*knobs.paint1.y,vec3f(0),vec3f(1));
-  let coatF = clamp(schlick(vec3f(.04),vh).r*m.coat*knobs.paint1.y,0,1);
-  let coatR = clamp(select(.095,knobs.paint0.w,knobs.paint0.w>=0),.045,1);
+  let f0 = mix(vec3f(m.dielectric),m.albedo,m.metal);
+  let reflectGain = knobs.paint1.y;
+  let f = schlick(f0,vh);
+  let coatF = schlick(vec3f(.04),vh).r;
+  let coatR = m.coatRough;
+  let coatWeight = m.coat * coatF;
   let studio = 1.0 - min(tubeLights.header.w,1.0)*.90;
   let anchorP = in.world-view.tubeAnchor.xyz;
   var visibility = 1.0;
@@ -743,41 +826,76 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
     let shadow = sunlit(anchorP,n,0u);
     visibility = select(shadow,1.0,shadow < 0.0);
   }
-  let sun = view.sunColour.rgb * view.sun.w * knobs.lighting0.y * nl * studio * visibility;
+  // The scene supplies the overlay sun in diffuse-light units. GGX and
+  // Lambert here use incident irradiance, so undo the diffuse 1/pi.
+  let solar = view.sunColour.rgb * view.sun.w * knobs.lighting0.y * PI;
+  let sun = solar * nl * studio * visibility;
+  let reflectionDir = reflect(-v,n);
+  let rough2 = m.rough*m.rough;
   var fill = view.ambient.xyz;
-  if (SCENE_LIGHTING) {
-    let skyLuma = dot(fill,vec3f(.2126,.7152,.0722));
-    fill = mix(fill,vec3f(skyLuma*1.42),smoothstep(.15,.55,view.sunColour.w)*.72);
+  var reflectedSky = fill;
+  var reflectedCoat = fill;
+  if (SCENE_LIGHTING && studio > .11) {
+    // Asphalt is a dark Lambertian reflector under the same incident light.
+    let groundAlbedo = .058;
+    let blend = view.eye.w;
+    // The backdrop's exposure is set for direct viewing. Match its IBL
+    // intensity to the scene's directional light before applying the BRDF.
+    let skyExposure = view.skySunExposure.w * .45;
+    let up = vec3f(0,1,0);
+    let hemi = n.y*.5+.5;
+    var skyUp = fill;
+    var skyDiffuse = fill*hemi;
+    if (blend > 0.0) {
+      skyUp = mix(fill,evalSkyIrradianceSH(up)*(skyExposure/PI),blend);
+      skyDiffuse = mix(skyDiffuse,evalSkyIrradianceSH(n)*(skyExposure/PI),blend);
+    }
+    let ground = groundAlbedo*(skyUp + solar*max(l.y,0.0)/PI);
+    let building = .18*(skyUp*.50 + solar*(.35+.20*length(l.xz))/PI);
+    fill = skyDiffuse + ground*(1.0-hemi) + building*(1.0-abs(n.y))*.40;
+    reflectedSky = ground;
+    reflectedCoat = ground;
+    if (reflectionDir.y >= 0.0) {
+      var radiance = view.ambient.xyz;
+      if (blend > 0.0) {
+        radiance = mix(radiance,sampleSkyView(reflectionDir,view.skySunExposure.xyz)*skyExposure,blend);
+      }
+      // Near the street horizon, nearby façades replace the distant sky.
+      let horizonBounce = mix(ground,building,smoothstep(0.0,.12,reflectionDir.y));
+      let skyVisibility = smoothstep(0.0,.68,reflectionDir.y);
+      reflectedSky = mix(horizonBounce,mix(radiance,skyUp,rough2),skyVisibility);
+      reflectedCoat = mix(horizonBounce,mix(radiance,skyUp,coatR*coatR),skyVisibility);
+    }
   }
   let amb = fill * knobs.lighting0.z * studio;
-  let reflectionDir = reflect(-v,n);
-  let horizon = mix(.40,1.75,smoothstep(-.3,.75,reflectionDir.y));
-  let zebra = tubeLights.header.w > 1.2;
-  var skyBase = amb*horizon;
-  if (SCENE_LIGHTING) {
-    skyBase = mix(g.skyHorizon.rgb*.13,g.skyZenith.rgb*1.1,smoothstep(-.06,.85,reflectionDir.y))*studio;
+  let environmentGain = knobs.lamps0.w;
+  var sky = reflectedSky*studio*environmentGain;
+  var skyCoat = reflectedCoat*studio*environmentGain;
+  if (tubeLights.header.w > 1.2) {
+    sky = evalZebraDome(reflectionDir,rough2)*environmentGain;
+    skyCoat = evalZebraDome(reflectionDir,coatR*coatR)*environmentGain;
   }
-  let sky = select(skyBase,evalZebraDome(reflectionDir,m.rough*m.rough),zebra)*knobs.lamps0.w;
   let exposure = view.ambient.w * knobs.lighting0.x;
-  var diffuse = m.albedo*(1.0-m.metal)*(1.0-coatF)*(sun*(1.0-f)/PI + amb*m.ao)*exposure;
-  let coat = sun * specular(coatR,nv,nl,nh)*coatF*exposure;
-  var env = ((sun*specular(m.rough,nv,nl,nh)*f+sky*schlick(f0,nv))*(1.0-coatF)
-      + evalTubeLights(anchorP,n,-v,m.albedo,m.rough,m.metal,m.coat,0)*knobs.lighting0.w*select(1.0,.32,SCENE_LIGHTING))*exposure;
-  if (SCENE_LIGHTING && studio > .11) {
-    diffuse += evalLocalLights(anchorP,n,-v,m.albedo,m.rough,m.coat,0)*knobs.lighting1.x*exposure;
+  let baseF = schlick(f0,nv);
+  let coatV = schlick(vec3f(.04),nv).r*m.coat;
+  var diffuse = m.albedo*(1.0-m.metal) *
+    (sun*(1.0-f)*(1.0-coatWeight)/PI + amb*m.ao*(1.0-baseF)*(1.0-coatV))*exposure;
+  var env = (sun*specular(m.rough,nv,nl,nh)*f*(1.0-coatWeight) +
+    sky*baseF*(1.0-coatV))*reflectGain*exposure;
+  env += evalTubeLights(anchorP,n,-v,m.albedo,m.rough,m.metal,0,0) *
+    (1.0-coatV)*knobs.lighting0.w*select(1.0,.32,SCENE_LIGHTING)*exposure;
+  var coat = vec3f(0);
+  if (m.coat > 0.0) {
+    let studioCoat = evalTubeGlass(anchorP,n,-v,coatV)*knobs.lighting0.w;
+    coat = (sun*specular(coatR,nv,nl,nh)*coatWeight + skyCoat*coatV + studioCoat)*reflectGain*exposure;
   }
-  if (in.tags.x == 5u) {
-    // The cabin receives bounced daylight even where the dash occludes sun.
-    // Keep the grazing lobe neutral and broad on the charcoal plastic.
-    diffuse += m.albedo * dot(amb,vec3f(.2126,.7152,.0722)) * .45 * exposure;
-    env = vec3f(dot(env,vec3f(.2126,.7152,.0722))) * .28;
+  if (SCENE_LIGHTING && studio > .11) {
+    diffuse += evalLocalLights(anchorP,n,-v,m.albedo,m.rough,0,0)*(1.0-coatV)*knobs.lighting1.x*exposure;
   }
   var trans = vec3f(0);
   var opacity = 1.0;
   if (m.optics > 0.5) {
-    let ior = select(1.58,1.52,m.optics==1.0);
-    let fLens = pow((ior-1.0)/(ior+1.0),2);
-    let lens = schlick(vec3f(fLens),nv).r;
+    let lens = schlick(vec3f(m.dielectric),nv).r;
     if (m.optics == 1.0) {
       let reflected = clamp(lens*knobs.glass0.z,0,1);
       opacity = clamp(select(reflected,knobs.glass0.y,knobs.glass0.y>=0),0,1);
@@ -786,10 +904,11 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
       // The exterior sky lookup represents an unoccluded environment.
       // At a pane's inside face, the reflected hemisphere is the cabin.
       let glassSky = select(vec3f(dot(amb,vec3f(.2126,.7152,.0722)))*.08,sky,front);
-      env = (glassSky*reflected + evalTubeGlass(anchorP,n,-v,reflected)*knobs.lighting0.w)*exposure;
+      let sunGlint = sun*specular(m.rough,nv,nl,nh)*f*knobs.glass0.z;
+      env = (sunGlint + glassSky*reflected + evalTubeGlass(anchorP,n,-v,reflected)*knobs.lighting0.w)*exposure;
       diffuse = m.albedo*amb*(1.0-max(max(m.dispersion.r,m.dispersion.g),m.dispersion.b))*exposure;
     } else {
-      env += (sky*lens+evalTubeGlass(anchorP,n,-v,lens)*knobs.lighting0.w)*knobs.lamps0.z*exposure;
+      env = env*(1.0-lens) + (sky+evalTubeGlass(anchorP,n,-v,1.0)*knobs.lighting0.w)*lens*knobs.lamps0.z*exposure;
     }
   }
   return LightTerms(diffuse+coat+env+trans+m.emission*exposure,diffuse,coat,env,trans,opacity);
@@ -802,7 +921,7 @@ fn display(in: SurfaceVertex,m: Material,front: bool) -> vec4f {
       return vec4f(col[in.tags.x],1);
     }
     case 2u: { return vec4f(m.albedo,1); }
-    case 3u: { if (CAP) { return vec4f(.22,.23,.24,1); } return heroAtlas(in.uv); }
+    case 3u: { return m.atlasSample; }
     case 4u: { return vec4f(m.normal*.5+.5,1); }
     case 5u: { return vec4f(in.supportScuff.w,clamp(length(in.world-(obj.worldMat*vec4f(in.rest,1)).xyz),0,1),0,1); }
     default: {
@@ -820,15 +939,13 @@ fn display(in: SurfaceVertex,m: Material,front: bool) -> vec4f {
 struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 @fragment fn colour(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
   let m = material(in,front);
-  let rgb = display(in,m,front);
   if (!covered(in,front)) { discard; }
-  return rgb;
+  return display(in,m,front);
 }
 @fragment fn colourVel(in: SurfaceVertex,@builtin(front_facing) front: bool) -> WithVelocity {
   let m = material(in,front);
-  let rgb = display(in,m,front);
   if (!covered(in,front)) { discard; }
-  return WithVelocity(rgb,motion(in));
+  return WithVelocity(display(in,m,front),motion(in));
 }
 @fragment fn aux(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
   let m = material(in,front);
@@ -849,31 +966,6 @@ struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
     vec4f(1,0,f32(in.tags.x),f32(in.tags.z)),vec4f(motion(in),in.position.z,0));
 }
 `
-
-// Monochrome relief from sf/badges/richter.png (128 bytes of mark data).
-const ROUNDEL_WGSL = /* wgsl */ `
-fn roundelBit(p: vec2i) -> f32 {
-  let rows = array<u32,32>(
-    0x00000000u,0x000c1000u,0x00600000u,0x01800000u,
-    0x02400000u,0x04800000u,0x08000000u,0x10000000u,
-    0x14800000u,0x29c00004u,0x21c00000u,0x53800000u,
-    0x43800002u,0x47800002u,0x47000002u,0x00000000u,
-    0x00000000u,0x40000002u,0x40000002u,0x40000002u,
-    0x0000000au,0x00000004u,0x20000014u,0x00000028u,
-    0x00000008u,0x00000010u,0x00000120u,0x00000240u,
-    0x00000180u,0x00000600u,0x00083000u,0x00000000u);
-  let xy = clamp(p,vec2i(0),vec2i(31));
-  return f32((rows[xy.y] >> u32(xy.x)) & 1u);
-}
-fn roundelMark(uv: vec2f) -> f32 {
-  let p = vec2f(uv.x,1-uv.y)*32.0-.5;
-  let xy = vec2i(floor(p));
-  let f = fract(p);
-  return mix(mix(roundelBit(xy),roundelBit(xy+vec2i(1,0)),f.x),
-    mix(roundelBit(xy+vec2i(0,1)),roundelBit(xy+vec2i(1,1)),f.x),f.y);
-}
-`
-
 
 const dot = (a: V3, b: V3) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
 const add = (a: V3, b: V3, bScale = 1): V3 => [a[0]+b[0]*bScale,a[1]+b[1]*bScale,a[2]+b[2]*bScale]
@@ -1159,6 +1251,12 @@ export interface HeroView {
   readonly tubeLights: GPUBuffer
   readonly knobs: GPUBuffer
   readonly mirrored?: boolean
+  readonly sky?: {
+    readonly lut: Pick<SkyLut, 'skyView' | 'skyViewSampler' | 'shBuffer'>
+    readonly sun: V3
+    readonly exposure: number
+    readonly blend: number
+  }
   readonly lighting?: { readonly globals: GPUBuffer; readonly sunMap: GPUTextureView; readonly localLights: GPUBuffer; readonly reflected?: boolean }
 }
 export interface HeroTarget {
@@ -1286,10 +1384,12 @@ function checkCrop(crop: HeroCrop, original: V3) {
 
 /** A new device gets a fresh renderer. Reuse validated descriptors and the authoritative fine grids. */
 export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = fetch): Promise<HeroRenderer> {
-  const module = await shader(device,'hero-mesh',ROUNDEL_WGSL+HERO_SHADER)
+  const module = await shader(device,'hero-mesh',HERO_SHADER)
   const viewLayout = device.createBindGroupLayout({ label: 'hero-view', entries: [
     uniform(0,HERO_VIEW_BYTES,vStage()), uniform(1,TUBE_LIGHTS_BYTES,fStage()), uniform(2,WORKBENCH_KNOBS_BYTES,fStage()),
     uniform(3,GLOBALS_BYTES,fStage()), tex(4,'unfilterable-float','2d-array'), uniform(5,LIGHTS_BYTES,fStage()),
+    tex(6,'float'), { binding: 7, visibility: fStage(), sampler: { type: 'filtering' } },
+    uniform(8,SKY_LUT_DIMS.shBytes,fStage()),
   ] })
   const assetLayout = device.createBindGroupLayout({ label: 'hero-asset', entries: [
     tex(0,'float'), { binding: 1, visibility: fStage(), sampler: { type: 'filtering' } }, tex(2,'unfilterable-float'), tex(3,'uint','3d'),
@@ -1312,6 +1412,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   const dummyGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const dummyLights = device.createBuffer({ size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const dummySun = device.createTexture({ size: [1,1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const dummySkySh = device.createBuffer({ size: SKY_LUT_DIMS.shBytes, usage: GPUBufferUsage.UNIFORM })
   const dummySunView = dummySun.createView({ dimension: '2d-array' })
   const stride = align(HERO_INSTANCE_BYTES,device.limits.minUniformBufferOffsetAlignment)
   const freeSlots: Slot[] = []
@@ -1386,7 +1487,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     pipes.clear()
     history.clear()
     dummyOcc.destroy(); dummyHeat.destroy(); dummyScene.destroy()
-    dummyGlobals.destroy(); dummySun.destroy(); dummyLights.destroy()
+    dummyGlobals.destroy(); dummySun.destroy(); dummyLights.destroy(); dummySkySh.destroy()
   }
   void device.lost.then(destroy)
 
@@ -1464,11 +1565,12 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       viewWords.set(view.vp,0)
       viewWords.set(temporal.prevVP ?? view.vp,16)
       viewWords.set([...temporal.ndcJitter,target.width,target.height],32)
-      viewWords.set(view.eye,36)
+      viewWords.set([...view.eye,view.sky?.blend ?? 0],36)
       viewWords.set(view.sun,40)
       viewWords.set(view.sunColour,44)
       viewWords.set(view.ambient,48)
       viewWords.set([...view.tubeAnchor, view.clipBelowY ?? -1e9],52)
+      viewWords.set(view.sky ? [...view.sky.sun,view.sky.exposure] : [1,0,0,0],56)
       device.queue.writeBuffer(slot.view,0,viewWords)
       const viewGroup = device.createBindGroup({ layout: viewLayout, entries: [
         { binding: 0, resource: { buffer: slot.view } }, { binding: 1, resource: { buffer: view.tubeLights } },
@@ -1476,6 +1578,9 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         { binding: 3, resource: { buffer: view.lighting?.globals ?? dummyGlobals } },
         { binding: 4, resource: view.lighting && !view.lighting.reflected ? view.lighting.sunMap : dummySunView },
         { binding: 5, resource: { buffer: view.lighting && !view.lighting.reflected ? view.lighting.localLights : dummyLights } },
+        { binding: 6, resource: view.sky?.lut.skyView ?? dummySceneView },
+        { binding: 7, resource: view.sky?.lut.skyViewSampler ?? sampler },
+        { binding: 8, resource: { buffer: view.sky?.lut.shBuffer ?? dummySkySh } },
       ] })
 
       const words = new Float32Array(required/4)

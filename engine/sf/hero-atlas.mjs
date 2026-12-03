@@ -69,6 +69,49 @@ function roleOf(layer, point, size) {
   return 0
 }
 
+// Classifier spill can leave an isolated lamp-colored facet far below the
+// housing. Fit each optical chart to the largest continuous lens surface.
+function lensComponents(exterior, roles, size, geometricNormals) {
+  const byEdge = new Map()
+  const parent = new Int32Array(exterior.labels.length).fill(-1)
+  const lampRoles = new Uint8Array(exterior.labels.length)
+  const root = (face) => {
+    while (parent[face] !== face) {
+      parent[face] = parent[parent[face]]
+      face = parent[face]
+    }
+    return face
+  }
+  const vertexCount = exterior.positions.length / 3
+  for (let face = 0; face < exterior.labels.length; face++) {
+    if (exterior.labels[face] !== 4) continue
+    const ids = exterior.indices.subarray(face * 3, face * 3 + 3)
+    const center = blend(Array.from(ids,id => pointAt(exterior.positions,id)),[1/3,1/3,1/3])
+    const role = roles[face] || roleOf(4,center,size)
+    lampRoles[face] = role
+    parent[face] = face
+    for (let corner = 0; corner < 3; corner++) {
+      const a = ids[corner], b = ids[(corner+1)%3]
+      const key = Math.min(a,b)*vertexCount+Math.max(a,b)
+      const other = byEdge.get(key)
+      if (other === undefined) byEdge.set(key,face)
+      else if (lampRoles[other] === role) parent[root(face)] = root(other)
+    }
+  }
+
+  const area = new Float64Array(parent.length)
+  const dominant = new Int32Array(5).fill(-1)
+  for (let face = 0; face < parent.length; face++) {
+    if (parent[face] >= 0) area[root(face)] += Math.abs(geometricNormals[face][0])
+  }
+  for (let face = 0; face < parent.length; face++) {
+    if (parent[face] !== face) continue
+    const role = lampRoles[face]
+    if (dominant[role] < 0 || area[face] > area[dominant[role]]) dominant[role] = face
+  }
+  return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
+}
+
 export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes, size, marks }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
@@ -86,6 +129,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
       patchNormals.set(key, sum ? sum.map((x,i) => x+n[i]) : n)
     }
   }
+  const lensRoles = lensComponents(exterior,roles,size,geometricNormals)
   const shutlineBySide = new Map(marks.filter(({ role }) => role === 'SHUTLINE')
     .map(({ view, line }) => [view === 'left' ? -1 : 1, line]))
   const chartFor = (layer, role, normal, centroid) => {
@@ -134,8 +178,8 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     const normal = unitNormals[face]
     const layer = exterior.labels[face]
     const centroid = blend(points, [1/3,1/3,1/3])
-    const role = roles[face] || roleOf(layer, centroid, size)
-    const region = role
+    const role = layer === 4 ? lensRoles[face] : roles[face] || roleOf(layer, centroid, size)
+    const region = role || layer === 4
       ? [centroid[0] < size[0] * 0.5 ? -1 : 1,0,0]
       : unit(blend(ids.map((id) => patchNormals.get(id * 8 + layer)), [1/3,1/3,1/3]))
     const chart = chartFor(layer, role, region, centroid)
@@ -262,6 +306,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
   placeCharts(ordered)
   const texels = new Array(SIZE * SIZE)
   const texelSamples = []
+  const unmarked = new Map()
 
   for (const { points, normal, chart, fans: corners } of faces) {
     const { layer, role } = chart
@@ -286,9 +331,14 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     if (resolvedRole !== role) {
       for (let i = 0; i < indices.length; i++) {
         const original = indices[i]
-        indices[i] = vertices.length / 8
-        vertices.push(...vertices.slice(original * 8, original * 8 + 8))
-        tags.push(layer, 2, resolvedRole, 0)
+        let index = unmarked.get(original)
+        if (index === undefined) {
+          index = vertices.length / 8
+          vertices.push(...vertices.slice(original * 8, original * 8 + 8))
+          tags.push(layer, 2, resolvedRole, 0)
+          unmarked.set(original,index)
+        }
+        indices[i] = index
       }
     }
     const key = layer * 10 + resolvedRole

@@ -354,36 +354,64 @@ impl Mesh {
                 })
                 .collect();
             if let ([a, b], Some(normal)) = (neighbors.as_slice(), unit(normal)) {
-                seams.push((id, *a, *b, normal));
+                let paint_glass_or_trim = matches!(vertex.labels, 0b011 | 0b101);
+                seams.push((id, *a, *b, normal, paint_glass_or_trim));
             }
         }
-        for weight in [0.55, -0.28, 0.55, -0.28] {
+        for pass in 0..8 {
             let previous: Vec<_> = self.vertices.iter().map(|v| v.p).collect();
-            for &(id, a, b, normal) in &seams {
+            for &(id, a, b, normal, paint_glass_or_trim) in &seams {
+                if pass >= 4 && !paint_glass_or_trim {
+                    continue;
+                }
                 let p = previous[id];
-                let delta = std::array::from_fn(|i| (previous[a][i] + previous[b][i]) * 0.5 - p[i]);
+                let mut weight = if pass % 2 == 0 { 0.55 } else { -0.28 };
+                let mut t = 0.5;
+                if paint_glass_or_trim {
+                    weight = if pass % 2 == 0 { 0.70 } else { -0.32 };
+                    // Preserve arc-length parameterization across unequal
+                    // edges so a long QEM edge cannot pull a nearby corner.
+                    let left = v_sub(previous[a], p);
+                    let right = v_sub(previous[b], p);
+                    let length_a = v_dot(left, left).sqrt();
+                    let length_b = v_dot(right, right).sqrt();
+                    t = length_a / (length_a + length_b);
+                }
+                let delta = std::array::from_fn(|i| {
+                    previous[a][i] + t * (previous[b][i] - previous[a][i]) - p[i]
+                });
                 let across = v_dot(delta, normal);
                 let drift = std::array::from_fn(|i| {
                     p[i] - original[id][i] + weight * (delta[i] - normal[i] * across)
                 });
                 // Leave room for both QEM and float16 rounding in the
                 // half-cell source envelope checked by the baker.
-                let scale = 0.24 / v_dot(drift, drift).sqrt().max(0.24);
-                let next = std::array::from_fn(|i| original[id][i] + drift[i] * scale);
-                let valid = self.vertices[id]
-                    .faces
-                    .iter()
-                    .flatten_faces(&self.faces)
-                    .all(|f| {
-                        let [a, b, c] = f
-                            .ids
-                            .map(|i| if i == id { next } else { self.vertices[i].p });
-                        let [x, y, z] = f.ids.map(|i| original[i]);
-                        let was = v_cross(v_sub(y, x), v_sub(z, x));
-                        v_dot(v_cross(v_sub(b, a), v_sub(c, a)), was) > 0.25 * v_dot(was, was)
-                    });
-                if valid {
-                    self.vertices[id].p = next;
+                let limit = if paint_glass_or_trim { 0.45 } else { 0.24 };
+                let scale = limit / v_dot(drift, drift).sqrt().max(limit);
+                let target: Point = std::array::from_fn(|i| original[id][i] + drift[i] * scale);
+                let fractions: &[f32] = if paint_glass_or_trim {
+                    &[1.0, 0.5, 0.25]
+                } else {
+                    &[1.0]
+                };
+                for fraction in fractions {
+                    let next = std::array::from_fn(|i| p[i] + fraction * (target[i] - p[i]));
+                    let valid = self.vertices[id]
+                        .faces
+                        .iter()
+                        .flatten_faces(&self.faces)
+                        .all(|f| {
+                            let [a, b, c] = f
+                                .ids
+                                .map(|i| if i == id { next } else { self.vertices[i].p });
+                            let [x, y, z] = f.ids.map(|i| original[i]);
+                            let was = v_cross(v_sub(y, x), v_sub(z, x));
+                            v_dot(v_cross(v_sub(b, a), v_sub(c, a)), was) > 0.25 * v_dot(was, was)
+                        });
+                    if valid {
+                        self.vertices[id].p = next;
+                        break;
+                    }
                 }
             }
         }
