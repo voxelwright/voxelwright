@@ -1,0 +1,413 @@
+// Offscreen WebGPU proof for HMS1. All samples come from the actual attachments or the depth-matched probe.
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { crashedFrontLeft, heroCenterOfMass } from '../sf/hero-check.mjs'
+import { unrun as decodeRuns } from '../page/runs.ts'
+import { packHeroMesh } from '../sf/hero-mesh.mjs'
+import { start } from './kit.mjs'
+
+const vertices = [], indices = [], tags = [], ranges = []
+const range = (layer, sub, build) => {
+  const first = indices.length
+  const tri = (points, normal, uv = [[0,0],[1,0],[1,1]]) => {
+    for (const [i, p] of points.entries()) {
+      indices.push(vertices.length / 8)
+      vertices.push(...p, ...normal, ...uv[i])
+      tags.push(layer,0,sub,0)
+    }
+  }
+  const quad = ([a,b,c,d], n) => {
+    tri([a,b,c],n)
+    tri([a,c,d],n,[[0,0],[1,1],[0,1]])
+  }
+  build(tri,quad)
+  ranges.push(first,indices.length-first,layer,sub)
+}
+const F = [0,0,-1]
+range(0,0,(tri,quad) => {
+  // Face split into a fan, making vertex motion visible within a stationary rigid matrix.
+  const a = [3,3,3], b = [3,15,3], c = [25,15,3], d = [25,3,3], m = [12,8,3]
+  for (const [p,q] of [[a,b],[b,c],[c,d],[d,a]]) tri([p,q,m],F)
+  quad([[25,3,12],[25,15,12],[3,15,12],[3,3,12]],[0,0,1])
+  quad([[3,3,12],[3,15,12],[3,15,3],[3,3,3]],[-1,0,0])
+  quad([[25,3,3],[25,15,3],[25,15,12],[25,3,12]],[1,0,0])
+  quad([[3,3,3],[25,3,3],[25,3,12],[3,3,12]],[0,-1,0])
+  quad([[25,15,3],[3,15,3],[3,15,12],[25,15,12]],[0,1,0])
+})
+range(1,0,(_tri,quad) => quad([[17,9,2.875],[17,14,2.875],[24,14,2.875],[24,9,2.875]],F))
+for (const [layer,sub,x,y] of [[2,8,4,12],[3,0,6,12],[4,1,8,12],[5,0,10,12],[6,6,13,12]]) {
+  range(layer,sub,(_tri,quad) => quad([[x,y,2.875],[x,y+2,2.875],[x+1.75,y+2,2.875],[x+1.75,y,2.875]],F))
+}
+const atlas = new Uint8Array(128*128*4)
+for (let i = 0; i < atlas.length; i += 4) atlas.set([128,128,128,217],i)
+const hms = packHeroMesh({
+  vertices: Float32Array.from(vertices), tags: Uint8Array.from(tags),
+  ranges: Uint32Array.from(ranges), indices: Uint16Array.from(indices), atlas,
+})
+const descriptor = (bytes, url) => ({ version: 1, sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length, url })
+const realPath = process.argv.find(arg => arg.startsWith('--asset='))?.slice('--asset='.length)
+const realRecord = realPath ? JSON.parse(await readFile(realPath,'utf8')) : null
+const realBytes = realRecord ? await readFile(resolve(dirname(realPath),realRecord.heroMesh.url)) : null
+
+const crashed = realRecord && crashedFrontLeft({
+  size: realRecord.size, outside: realRecord.looks[0], seats: realRecord.seats, eye: realRecord.eye,
+  centerOfMass: heroCenterOfMass({ size: realRecord.size, kinds: decodeRuns(realRecord.body.runs,
+    realRecord.size.reduce((n,v)=>n*v,1),realRecord.body.palette) }),
+})
+const realDent = crashed && { ...crashed, dents: crashed.dents.map(d=>({ ...d, center: [...d.center], dir: [...d.dir] })),
+  glassCrack: [...crashed.glassCrack] }
+
+const { url, page: openPage, check, finish } = await start()
+try {
+  const page = await openPage({ size: [128,96], dpr: 1 })
+  await page.route('**/hero-render-offscreen',route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
+  await page.route('**/missing-hero-test.hms',route => route.fulfill({ status: 404 }))
+  await page.route('**/hero-fixture.hms',route => route.fulfill({ body: Buffer.from(hms) }))
+  if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
+  await page.goto(`${url}/hero-render-offscreen`)
+  const results = await page.evaluate(async ({ desc, real, realDent }) => {
+    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS } = await import('/page/hero-mesh.ts')
+    const { createWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
+    const { createShaderProbeGpu } = await import('/page/shader-probe.ts')
+    const { VehicleDeformation, deformPointCpu, packRestDeform } = await import('/page/deform.ts')
+    const { crumbs, panelCrumbColour } = await import('/page/crumbs.ts')
+    const { unrun } = await import('/page/runs.ts')
+    const adapter = await navigator.gpu?.requestAdapter()
+    if (!adapter) throw new Error('No WebGPU adapter for the offscreen test')
+    const device = await adapter.requestDevice()
+    const errors = []
+    device.addEventListener('uncapturederror',e => errors.push(e.error.message))
+    device.pushErrorScope('validation')
+    let fetches = 0
+    const gpu = await createHeroRenderer(device,(url,init)=>{
+      fetches++
+      return fetch(url,init)
+    })
+    const report = []
+    const expect = (name, passed, evidence) => report.push({ name, passed: !!passed, evidence })
+    const near = (a,b,error = .002) => Math.abs(a-b) <= error
+    const vector = (a,b,error) => b.every((v,i) => near(a[i],v,error))
+    const size = [30,18,17]
+    const flatten = (p,dim) => (p[1]*dim[2]+p[2])*dim[0]+p[0]
+    const kinds = new Uint16Array(size[0]*size[1]*size[2])
+    for (let y=3;y<15;y++) for (let z=3;z<12;z++) for (let x=3;x<25;x++) kinds[flatten([x,y,z],size)] = 128+12
+    const baseline = { size, kinds }
+    const input = { descriptor: desc, baseline }
+    const skin = await gpu.loadSkin(1,1,input)
+    const query = createShaderProbeGpu(device)
+    const knobs = createWorkbenchKnobs(device)
+    const { TUBE_LIGHTS_BYTES } = await import('/page/tube-lights.ts')
+    const tubeLights = device.createBuffer({ size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
+    const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
+    const vp = [2/30,0,0,0,0,2/18,0,0,0,0,1/20,0,-1,-1,0,1]
+    const sideVP = [0,0,1/35,0,0,2/18,0,0,2/17,0,0,0,-1,-1,0,1]
+    const backVP = [-2/30,0,0,0,0,2/18,0,0,0,0,-1/20,0,1,-1,1,1]
+    const baseView = { vp, eye: [15,9,-30], sun: [0,0,-1,0], sunColour: [1,1,1,1],
+      ambient: [.42,.42,.42,1], tubeAnchor: [0,0,0], mirrored: true, tubeLights, knobs: knobs.buffer }
+    const pose = (owner,more = {}) => ({ skin: owner, worldMat: identity, ...more })
+    const px = (x,y,w,h,span = 30) => [Math.floor(x*w/span), Math.floor((1-y/18)*h)]
+    const readSamples = (encoder,texture,coords,channels) => {
+      const staging = device.createBuffer({ size: 256*coords.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      for (const [i, at] of coords.entries()) {
+        encoder.copyTextureToBuffer({ texture, origin: at },{ buffer: staging, offset: 256*i, bytesPerRow: 256 },[1,1])
+      }
+      return async () => {
+        await staging.mapAsync(GPUMapMode.READ)
+        const view = new DataView(staging.getMappedRange())
+        const samples = coords.map((_,i) => Array.from({ length: channels },(_,c) => view.getFloat16(256*i+c*2,true)))
+        staging.destroy()
+        return samples
+      }
+    }
+    const bg = [.13,.37,.69,1], auxBg = [.31,.42,.52,.22]
+    async function draw(instances, points, options = {}) {
+      const [w,h] = options.size ?? [128,96]
+      const size = [w,h]
+      const view = { ...baseView, ...options.view }
+      const make = (label,format,usage) => device.createTexture({ label, size, format, usage })
+      const attachment = GPUTextureUsage.RENDER_ATTACHMENT, copied = GPUTextureUsage.COPY_SRC
+      const colour = make('scene','rgba16float',attachment|copied)
+      const opaque = make('behind-pane','rgba16float',GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING)
+      const aux = make('surface-aux','rgba16float',attachment|copied)
+      const scratch = make('probe-target','rgba16float',attachment)
+      const velocity = make('velocity','rg16float',attachment|copied)
+      const depth = make('depth','depth24plus',attachment|GPUTextureUsage.TEXTURE_BINDING)
+      const depthView = depth.createView()
+      const coords = points.map(([x,y]) => px(x,y,w,h,options.span))
+      const frame = gpu.prepare(view,{ width:w,height:h,format:'rgba16float',opaqueScene:opaque.createView() },
+        { ndcJitter: options.jitter ?? [0,0], prevVP: view.vp, writeVelocity: !options.colourOnly,
+          main: options.main ?? true, cameraCut: options.cameraCut },instances,options.debug ?? 'material')
+      const encoder = device.createCommandEncoder()
+      const colorAttachment = (tex,op,value=[0,0,0,0]) => ({ view:tex.createView(), loadOp:op,storeOp:'store',clearValue:value })
+      const scenePass = (op,clear) => encoder.beginRenderPass({
+        colorAttachments: [colorAttachment(colour,op,bg),...(options.colourOnly ? [] : [colorAttachment(velocity,op)])],
+        depthStencilAttachment: { view:depthView,depthClearValue:1,depthLoadOp:clear?'clear':'load',depthStoreOp:'store' },
+      })
+      let pass = scenePass('clear',true)
+      frame.recordOpaque(pass); pass.end()
+      encoder.copyTextureToTexture({ texture: colour },{ texture: opaque },size)
+      pass = scenePass('load',false)
+      frame.recordGlass(pass); pass.end()
+      let auxPass = encoder.beginRenderPass({ colorAttachments:[colorAttachment(aux,'clear',auxBg)] })
+      auxPass.end()
+      auxPass = encoder.beginRenderPass({
+        colorAttachments:[colorAttachment(aux,'load')],depthStencilAttachment:{ view:depthView,depthReadOnly:true },
+      })
+      frame.recordAux(auxPass); auxPass.end()
+      const scissor = query.prepare(coords,size)
+      pass = encoder.beginRenderPass({ colorAttachments:[colorAttachment(scratch,'clear')] })
+      frame.recordProbe(pass,query,depthView,scissor); pass.end()
+      query.copyForReadback(encoder)
+      const readers = [readSamples(encoder,colour,coords,4),readSamples(encoder,aux,coords,4),
+        readSamples(encoder,velocity,coords,2)]
+      let full
+      let bytesPerRow
+      if (options.silhouette) {
+        bytesPerRow = Math.ceil(w*8/256)*256
+        full = device.createBuffer({ size:bytesPerRow*h,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ })
+        encoder.copyTextureToBuffer({ texture:colour },{ buffer:full,bytesPerRow },size)
+      }
+      device.queue.submit([encoder.finish()])
+      frame.submitted()
+      const [col,surf,vel,probe] = await Promise.all([...readers.map(fn=>fn()),query.readback(coords.length,[])])
+      for (const texture of [colour,opaque,aux,scratch,velocity,depth]) texture.destroy()
+      let silhouette
+      if (full) {
+        await full.mapAsync(GPUMapMode.READ)
+        const words = new DataView(full.getMappedRange())
+        silhouette = new Uint8Array(w*h)
+        for (let y=0;y<h;y++) for (let x=0;x<w;x++) silhouette[y*w+x] =
+          Number(!near(words.getFloat16(y*bytesPerRow+x*8,true),bg[0]))
+        full.destroy()
+      }
+      return { col,surf,vel,probe,coords,silhouette }
+    }
+    const door = [12,7], beside = [21,6], outside = [1,1]
+    let r = await draw([pose(skin)], [door,outside,[17.9,10],[4.5,13],[6.5,13],[14,13]])
+    expect('birth motion is exact sentinel',vector(r.vel[0],[2,2],0),r.vel[0])
+    expect('surfaceAux preserves an uncovered background pixel',vector(r.surf[1],auxBg),r.surf[1])
+    expect('glass probe is nearest pane at final depth',r.probe[2].source==='hero-glass' && r.probe[2].hero.layer===1,r.probe[2])
+    expect('trim/chrome/badge share final-depth coverage',[2,3,6].every((layer,i)=>r.probe[3+i].hero?.layer===layer),r.probe.slice(3).map(p=>p.hero))
+    expect('paint diffuse demodulation is linear RGB',vector(r.surf[0].slice(0,3),[.8,.81,.82]),r.surf[0])
+    r = await draw([pose(skin)], [door,outside,[17.9,10],[4.5,13],[6.5,13],[14,13]],{size:[73,61],jitter:[.003,-.006]})
+    expect('surfaceAux reactive values at second resolution with jitter',
+      [.55,.22,.85,.10,.80,.35].every((v,i)=>near(r.surf[i][3],v)),r.surf.map(p=>p[3]))
+    expect('optics and chrome use unit demodulation',vector(r.surf[2],[1,1,1],0) && vector(r.surf[4],[1,1,1],0))
+    const tracker = new VehicleDeformation()
+    const dent = tracker.recordImpact(1,{ pos:[0,0,0],rot:[0,0,0,1],cell:1,born:{com:[0,0,0],size},front:2 },
+      [12,8,3],[-1,0,0],140,70000,{min:[26,15,13],max:[29,17,16]})
+    const uniformWords = new Float32Array(176).fill(123)
+    packRestDeform(dent,uniformWords,48,2,[7,8,9])
+    packRestDeform(dent,uniformWords,100,.5,[1,2,3])
+    expect('current and previous deformation use distinct 208-byte ranges and original-rest reframing',
+      uniformWords[47]===123 && uniformWords[152]===123 && uniformWords[48]===1 && uniformWords[100]===1
+      && vector([...uniformWords.slice(52,55)],[31,24,15],0)
+      && vector([...uniformWords.slice(104,107)],[7,6,4.5],0))
+    r = await draw([pose(skin,{ deform:dent,frontZ:true })],[[12,7]])
+    const perimeter = [[3,3,3],[3,15,3],[25,15,3],[25,3,3]]
+    const triangles = perimeter.map((p,i)=>[p,perimeter[(i+1)%4],[12,8,3]])
+    function expectedVelocity(rest,bent,[x,y]) {
+      const [rx,ry] = [(x+.5)*30/128,(1-(y+.5)/96)*18]
+      const [a,b,c] = bent
+      const u = ((b[1]-c[1])*(rx-c[0])+(c[0]-b[0])*(ry-c[1]))/((b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]))
+      const v = ((c[1]-a[1])*(rx-c[0])+(a[0]-c[0])*(ry-c[1]))/((b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]))
+      const at = [u,v,1-u-v]
+      if (at.some(n=>n<0)) return null
+      return [(rest.reduce((n,p,i)=>n+p[0]*at[i],0)-rx)/30,-(rest.reduce((n,p,i)=>n+p[1]*at[i],0)-ry)/18]
+    }
+    const expected = triangles.map(rest=>expectedVelocity(rest,rest.map(p=>deformPointCpu(p,[0,0,-1],dent).pos),r.coords[0])).find(Boolean)
+    expect('dent-only motion agrees with CPU projection within one pixel',
+      Math.abs(r.vel[0][0])*128>.3 && expected && Math.abs(r.vel[0][0]-expected[0])*128<=1 && Math.abs(r.vel[0][1]-expected[1])*96<=1,{gpu:r.vel[0],cpu:expected})
+    r = await draw([pose(skin,{ deform:dent,frontZ:true })],[door])
+    expect('stationary dent motion returns to zero',vector(r.vel[0],[0,0],.0001),r.vel[0])
+    await draw([pose(skin,{ deform:dent,frontZ:true,worldMat:[...identity.slice(0,12),7,0,0,1] })],
+      [door],{main:false,colourOnly:true})
+    const child = gpu.forkSkin(skin,2,1)
+    const childMat = [...identity.slice(0,12),1.5,0,0,1]
+    r = await draw([pose(child,{ deform:dent,frontZ:true,worldMat:childMat })],[door])
+    expect('child birth inherits submitted parent transform and deformation across a reflection',vector(r.vel[0],[-.05,0]),r.vel[0])
+
+    function crop(origin,dim,keep,revision) {
+      const cropped = new Uint16Array(dim[0]*dim[1]*dim[2])
+      for (let y=0;y<dim[1];y++) for (let z=0;z<dim[2];z++) for (let x=0;x<dim[0];x++) {
+        const local = [x,y,z], p = local.map((v,i)=>v+origin[i])
+        if (keep(...p)) cropped[flatten(local,dim)] = kinds[flatten(p,size)]
+      }
+      return { origin,size:dim,kinds:cropped,revision }
+    }
+    const carved = (x,y,z) => (x+.5-12)**2+(y+.5-7)**2+(z+.5-3)**2>2.4**2
+    const hit = p => p.source === 'hero-solid'
+    r = await draw([pose(skin,{live:crop([0,0,0],size,carved,1)})],[door,beside])
+    // The uncarved rear shell is back-facing at this camera.
+    expect('sphere removes the front skin and preserves adjacent material',!hit(r.probe[0]) && hit(r.probe[1]),r.probe.map(p=>p.hero))
+    const leftGrid = crop([2,2,2],[15,14,11],(x,y,z)=>x<17&&carved(x,y,z),2)
+    const paneLoss = crop([0,0,0],size,(x,y,z)=>!(x>=17&&x<19&&y>=9&&y<14&&z===3),2)
+    r = await draw([pose(skin,{live:paneLoss,glassCrack:.8,crackCenter:[17.5,11.5,3,2]})],
+      [[17.5,10],[22,10]],{debug:'beauty'})
+    expect('cracked glass obeys the same carve and writes a reactive pane only where it remains',
+      r.probe[0].source==='none' && r.probe[1].source==='hero-glass' && near(r.surf[1][3],.9),r.probe)
+    const rightGrid = crop([16,1,2],[11,16,12],(x,y,z)=>x>=17&&carved(x,y,z),1)
+    const right = gpu.forkSkin(skin,3,1)
+    const left = gpu.forkSkin(skin,4,1)
+    r = await draw([pose(left,{live:leftGrid}),pose(right,{live:rightGrid})],[door,[7,7],beside])
+    expect('split uses independent unequal XYZ grids and overlapping crops',!hit(r.probe[0])&&hit(r.probe[1])&&hit(r.probe[2]))
+    const fragment = gpu.forkSkin(left,5,1)
+    const fragmentGrid = crop([9,2,2],[8,9,11],(x,y,z)=>x>=9&&x<17&&y<10&&carved(x,y,z),1)
+    r = await draw([pose(fragment,{ live:fragmentGrid,ejected:true })],[door,[15,7],[7,7],[15,11]])
+    expect('secondary split retains child carve with independent ejected coverage',
+      (r.probe[0].hero?.depth ?? 1)>.4 && hit(r.probe[1])&&!hit(r.probe[2])&&!hit(r.probe[3]),r.probe.map(p=>p.hero))
+    const planes = [[1,0,0,-8],[0,1,0,-4],[-1,0,0,24],[0,-1,0,14],[0,1,0,-5]]
+    const five = crop([2,2,2],[25,14,12],(x,y)=>x>=8&&x<24&&y>=5&&y<14,3)
+    r = await draw([pose(skin,{ live:five,planes })],[[6,7],[9,7],[18,4.4]])
+    expect('fifth plane leaves the first cut enforced by occupancy',!hit(r.probe[0])&&hit(r.probe[1])&&!hit(r.probe[2]),r.probe.map(p=>p.hero))
+
+    const cut = [[1,0,0,-12]]
+    const cutGrid = crop([12,2,2],[15,14,12],x=>x>=12,4)
+    r = await draw([pose(skin,{live:cutGrid,planes:cut})],[[3.5,7],[6,7],[11.6,7]],
+      {span:17,view:{vp:sideVP,mirrored:false,eye:[-20,9,7]},debug:'material'})
+    expect('CUT_CORE draws front and rear ribbons with an open engine bay',r.probe[0].hero?.layer===7
+      && !hit(r.probe[1]) && r.probe[2].hero?.layer===7,r.probe.map(p=>p.hero))
+    expect('CUT_CORE is bare steel without exterior atlas colour',r.col[0][0]>.21 && r.col[0][0]<.29 && r.col[0][2]<.31,r.col[0])
+
+    const repaired = await gpu.loadSkin(1,2,input)
+    r = await draw([pose(repaired)],[door,beside])
+    const healthy = r.col[1]
+    expect('repair uses the pristine grid and a fresh generation',hit(r.probe[0])&&vector(r.vel[0],[2,2],0))
+    repaired.heat.deposit([12.5,7.5,3.5],2,4)
+    r = await draw([pose(repaired)],[door,beside])
+    expect('local heat chars paint and preserves unheated paint within one output byte',
+      vector(r.col[0],[.022,.019,.016],.012)&&vector(r.col[1],healthy,1/255),r.col)
+    const hotChild = gpu.forkSkin(repaired,6,1)
+    const thin = crop([10,5,3],[7,5,1],()=>true,1)
+    r = await draw([pose(hotChild,{live:thin,ejected:true})],[[18,7],[14,7]],
+      {view:{vp:backVP,eye:[15,9,30]}})
+    expect('ejected panel back face inherits heat and shades as soot',vector(r.col[0],[.022,.019,.016],.012),r.col)
+    const ash = panelCrumbColour([.8,.81,.82],hotChild.heat.at([12.5,7.5,3.5]))
+    expect('burning flakes inherit dark ash and cold paint retains its colour',
+      vector(ash,[.022,.019,.016],1e-6)&&vector(panelCrumbColour([.8,.81,.82],0),[.8,.81,.82],0),ash)
+
+    const fx = await crumbs(device,'rgba16float')
+    const emitted = []
+    fx.burst = (...args) => emitted.push(args)
+    fx.dust([0,0,0],140,45,[.8,.81,.82],{field:hotChild.heat,rest:[12.5,7.5,3.5]})
+    fx.dust([0,0,0],140,45,[.8,.81,.82],{field:hotChild.heat,rest:[21,6,3]})
+    expect('crumb emission routes hot paint to a short dark splinter burst',
+      emitted.length===2 && emitted[0][7]==='splinter' && emitted[0][4]<emitted[1][4]
+      && vector(emitted[0][3],ash,1e-6) && vector(emitted[1][3],[.8,.81,.82],0),emitted)
+
+    const greenCabin = await draw([pose(repaired)],[[18,10]],{debug:'beauty'})
+    expect('glass probe reports coloured transmission from actual opaque capture',
+      greenCabin.probe[0].source==='hero-glass' && greenCabin.probe[0].transmission.rgb.every(v=>v>.1),greenCabin.probe[0])
+    const copies = await Promise.all(Array.from({length:32},(_,i)=>gpu.loadSkin(100+i,1,input)))
+    await draw(copies.map((s,i)=>pose(s,{worldMat:[...identity.slice(0,12),i*31,0,0,1]})),[door])
+    const shared = heroCacheStats(device)
+    expect('32 simultaneous instances and descendants use a single immutable archetype',shared.length===1 && shared[0].refs>=33,shared)
+    // Keep a descendant after all of its own ancestors have released.
+    for (const s of [...copies,repaired,child,right,left,fragment]) s.release()
+    expect('lineage survives after parent release',hotChild.heat.at([12.5,7.5,3.5])>.85 && heroCacheStats(device).length===1)
+    hotChild.release()
+    await device.queue.onSubmittedWorkDone()
+    expect('last descendant releases the complete cache entry',heroCacheStats(device).length===0,heroCacheStats(device))
+    const before = fetches
+    const outdated = gpu.loadSkin('rapid',1,input)
+    const incoming = gpu.loadSkin('rapid',2,input)
+    const sibling = gpu.loadSkin('coalesced',1,input)
+    const outcome = await Promise.allSettled([outdated,incoming,sibling])
+    expect('cold fetch coalesces and superseded load cannot publish',fetches-before===1
+      && outcome[0].status==='rejected' && outcome[1].value?.generation===2 && outcome[2].status==='fulfilled')
+    gpu.releaseSkin('rapid',1)
+    expect('release of stale generation preserves its replacement',heroCacheStats(device)[0]?.refs===2)
+    gpu.releaseSkin('rapid',2); gpu.releaseSkin('coalesced',1)
+    const abandoned = gpu.loadSkin('abandoned',1,input)
+    gpu.releaseSkin('abandoned',1)
+    const dropped = await Promise.allSettled([abandoned])
+    expect('abandoned generation never publishes a cache entry',dropped[0].status==='rejected' && heroCacheStats(device).length===0)
+    let coldError
+    try { await gpu.loadSkin(0,1,{...input,descriptor:{ ...desc, url:'/missing-hero-test.hms' }}) }
+    catch (e) { coldError = String(e) }
+    expect('cold failure leaves no GPU cache entry',/fetch failed/.test(coldError ?? '') && heroCacheStats(device).length===0,coldError)
+
+    if (real) {
+      const fine = real.looks?.[0]
+      if (!fine?.runs || !fine?.size) throw new Error('Reviewed asset needs a primary fine record')
+      const recordKinds = unrun(fine.runs, fine.size.reduce((n,v)=>n*v,1), fine.palette)
+      const model = await gpu.loadSkin('baked',1,{descriptor:real.heroMesh,baseline:{size:fine.size,kinds:recordKinds},charts:real.heroCharts})
+      expect('reviewed HMS1 real archetype uploads',model.bytes.vertices>100000,model.bytes)
+      const body = await (await fetch(real.heroMesh.url)).arrayBuffer()
+      const packed = new DataView(body)
+      const vertexStart = 32+packed.getUint32(16,true)*16
+      const indexStart = vertexStart+packed.getUint32(8,true)*20
+      const surface = heroSurfaceOccupancy({size:fine.size,kinds:recordKinds})
+      function packedCorner(i) {
+        const o = vertexStart+packed.getUint16(indexStart+2*i,true)*20
+        let x=packed.getInt16(o+8,true)/32767, y=packed.getInt16(o+10,true)/32767
+        const z=1-Math.abs(x)-Math.abs(y)
+        if (z<0) [x,y]=[(1-Math.abs(y))*Math.sign(x||1),(1-Math.abs(x))*Math.sign(y||1)]
+        const len=Math.hypot(x,y,z)
+        return { p:[0,2,4].map(k=>packed.getFloat16(o+k,true)), n:[x/len,y/len,z/len], layer:packed.getUint8(o+16) }
+      }
+      function hasSupport(p) {
+        const [cx,cy,cz] = p.map(Math.floor), [sx,sy,sz] = fine.size
+        for (let y=cy-1;y<=cy+1;y++) for (let z=cz-1;z<=cz+1;z++) for (let x=cx-1;x<=cx+1;x++) {
+          if (x>=0&&y>=0&&z>=0&&x<sx&&y<sy&&z<sz&&surface[flatten([x,y,z],fine.size)]) return true
+        }
+        return false
+      }
+      const counts = new Uint32Array(7), misses = new Uint32Array(7)
+      for (let i=0;i<packed.getUint32(12,true);i+=3) {
+        const [a,b,c]=[0,1,2].map(k=>packedCorner(i+k))
+        const len=(v,w)=>Math.hypot(...v.map((n,j)=>n-w[j]))
+        const steps=Math.max(1,Math.ceil(Math.max(len(a.p,b.p),len(b.p,c.p),len(c.p,a.p))*2))
+        for(let j=0;j<=steps;j++) for(let k=0;j+k<=steps;k++) {
+          const interp=key=>a[key].map((n,t)=>n+(b[key][t]-n)*j/steps+(c[key][t]-n)*k/steps)
+          const p=interp('p')
+          counts[a.layer]++
+          if (hasSupport(p)) continue
+          const n=interp('n')
+          if ((a.layer===2||a.layer===5) && HERO_BACKING_OFFSETS.some(t=>hasSupport(p.map((x,k)=>x+n[k]*t)))) continue
+          misses[a.layer]++
+        }
+      }
+      expect('reviewed exterior, frit and cabin backing cover every sampled triangle',misses.every(n=>n===0),{counts:[...counts],misses:[...misses]})
+      const { camera, viewProjection } = await import('/probe/gpu.ts')
+      const cameraSize = [768,384]
+      const eye = [252,79,-105]
+      const cam = camera(eye,[98,34,46],38)
+      const realView = { eye, vp:viewProjection(cam,2,1,550), mirrored:false }
+      const opts = { size:cameraSize,view:realView,silhouette:true,debug:'material',colourOnly:true }
+      const a = await draw([pose(model)],[outside],opts)
+      const b = await draw([pose(model,{deform:realDent})],[outside],opts)
+      const changed = a.silhouette.reduce((n,v,i)=>n+Number(v!==b.silhouette[i]),0)
+      expect('reviewed crashed-fl moves the silhouette in neutral material shading',changed>40,changed)
+      model.release()
+    }
+    const dying = await gpu.loadSkin('lost',1,input)
+    query.destroy(); knobs.destroy(); tubeLights.destroy()
+    const validation = await device.popErrorScope()
+    expect('offscreen renderer has zero WebGPU validation errors',!validation && !errors.length,[validation?.message,...errors])
+    device.destroy()
+    await device.lost
+    expect('device loss clears skin cache',heroCacheStats(device).length===0,heroCacheStats(device))
+    const nextDevice = await (await navigator.gpu.requestAdapter()).requestDevice()
+    const nextRenderer = await createHeroRenderer(nextDevice)
+    const rebuilt = await nextRenderer.loadSkin('lost',2,input)
+    expect('replacement device rebuilds the archetype from the descriptor',rebuilt.bytes.total===dying.bytes.total,rebuilt.bytes)
+    nextRenderer.destroy()
+    expect('explicit teardown leaves no archetype',heroCacheStats(nextDevice).length===0)
+    nextDevice.destroy()
+    return report
+
+  }, { desc: descriptor(hms,'/hero-fixture.hms'), real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent })
+  for (const { name, passed, evidence } of results) {
+    const measure = !passed || /real archetype|sampled triangle|crashed-fl/.test(name)
+    check(passed,measure ? name+' '+JSON.stringify(evidence) : name)
+  }
+  console.log(`  ${results.filter(r=>r.passed).length}/${results.length} passed`)
+  assert.ok(results.length >= 20)
+} catch (error) {
+  check(false,String(error))
+} finally {
+  await finish('hero-render')
+}

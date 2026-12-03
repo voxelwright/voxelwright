@@ -10,6 +10,7 @@ import { crashOpening } from './crash-opening.ts'
 import type { Piece } from './pieces.ts'
 import { deformPointCpu, type DeformState } from './deform.ts'
 import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
+import type { HeroHeat } from './hero-mesh.ts'
 import { createBillows, type Billows } from './billows.ts'
 
 export { SmokeGrid, SMOKE_CELL_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler }
@@ -22,7 +23,7 @@ function rotate(point: Point, rotation: Piece['rot'], inverse = false): Point {
   const spin = inverse ? -w : w
   return [px + spin * tx + y * tz - z * ty, py + spin * ty + z * tx - x * tz, pz + spin * tz + x * ty - y * tx]
 }
-const vents = new WeakMap<Piece, { state: DeformState; revision: number; faces: Uint32Array; offset: Point }>()
+const vents = new WeakMap<Piece, { state: DeformState; revision: number; faces: Uint32Array; offset: Point; rest: Point }>()
 /** Find the grille, lamp or trim face nearest the front impact, then carry it with the car. */
 export function engineVent(piece: Piece, bonnet: readonly [number, number, number]): readonly [number, number, number] {
   const state = piece.deform
@@ -71,12 +72,27 @@ export function engineVent(piece: Piece, bonnet: readonly [number, number, numbe
     const root = piece.opening?.root
     const bent = deformPointCpu(root ?? face, normal, state)
     for (let i = 0; i < 3; i++) offset[i] = (bent.pos[i] - com[i]) * piece.cell + (root ? 0 : bent.norm[i] * 0.16)
-    vent = { state, revision: state.revision, faces, offset }
+    vent = { state, revision: state.revision, faces, offset, rest: [...(root ?? face)] }
     vents.set(piece, vent)
   }
   const offset = rotate(vent.offset, piece.rot)
   return [piece.pos[0] + offset[0], piece.pos[1] + offset[1], piece.pos[2] + offset[2]]
 }
+/** Original-rest counterpart to the world-space vent, for thermal deposition. */
+export function engineVentRest(piece: Piece, bonnet: readonly [number,number,number], origin: readonly [number, number, number], scale = 1): Point {
+  engineVent(piece,bonnet)
+  const rest = piece.cell && piece.deform?.dentCount ? vents.get(piece)?.rest : undefined
+  const fallback = rotate([bonnet[0]-piece.pos[0],bonnet[1]-piece.pos[1],bonnet[2]-piece.pos[2]],piece.rot,true)
+  const p = rest ?? fallback.map((v,i) => piece.born.com[i]+v/(piece.cell || 1))
+  return [origin[0]+p[0]*scale,origin[1]+p[1]*scale,origin[2]+p[2]*scale]
+}
+
+export interface EngineVentHeat {
+  readonly field: HeroHeat
+  readonly rest: readonly [number,number,number]
+  readonly bodyLength: number
+}
+
 /** World horizontal outward direction of a damaged vehicle's nose so steam and smoke clear the hood from every heading (#92). */
 export function engineOut(piece: Piece): readonly [number, number, number] | undefined {
   const state = piece.deform
@@ -386,7 +402,7 @@ export interface Puffs {
   /** A crash (#37): a little road dust and grit knocked up where two things met, `strength` 0 to 1; gone in two seconds. */
   crash(at: readonly [number, number, number], strength: number): void
   /** A struck engine under a vehicle's bonnet (#37, #92, #584), for one frame of `dt` seconds: white radiator steam in Stage 1 (`0.25 <= level < 0.52`), dark-grey oil smoke with warm wisps in Stage 2 (`0.52 <= level < 0.78`), and roaring orange engine-bay fire + thick dark soot + firelight in Stage 3 (`level >= 0.78`). `out` is the nose's outward world direction (optional; works for stationary charred hulks when omitted). */
-  engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number]): void
+  engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number], thermal?: EngineVentHeat): void
   /** Incandescent molten sparks and heat glow for lightsaber cuts, parry clashes, and plasma slag (#166). */
   emitMoltenSparks(at: readonly [number, number, number], count?: number, dir?: readonly [number, number, number], colour?: readonly [number, number, number]): void
   /** Attaches (or clears) a voxel solidity sampler (and optional bulk box sampler) to drive room-colliding 32^3 volumetric smoke advection (#166). */
@@ -917,7 +933,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         puff(at, 1.6, rnd(10, 24) * (0.5 + strength), rnd(3, 9), { size: rnd(1.3, 2.5), grow: rnd(2.8, 4.6), life: rnd(1.0, 1.8), heat: 0, cool: 0, rise: 4, drag: 2.6, colour: [pale, pale * 0.97, pale * 0.92], cover: 0.36 })
       }
     },
-    engine(at, level, dt, out) {
+    engine(at, level, dt, out, thermal) {
       if (!Number.isFinite(level) || level < 0.25) return
       const wdt = Number.isFinite(dt) && dt > 0 ? dt * worldRate : 0
       if (wdt <= 0) return
@@ -973,6 +989,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       // Stage 3 (level >= 0.78): roaring multi-tongue engine-bay fire + volumetric sunlit billowing dark-charcoal smoke plume
       // with warm fire-underlit orange-amber smoke billows directly above the flames (never flat pure-black ink!).
       const s3 = Math.max(0, Math.min(1, (level - 0.78) / 0.22))
+      if (thermal) thermal.field.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
       const rx = hasOut ? -oz : 0.85, rz = hasOut ? ox : 0.45
       const smokeAt: readonly [number, number, number] = [at[0] + ox * 0.45 + (Math.random() - 0.5) * 1.2, at[1] + 2.2, at[2] + oz * 0.45 + (Math.random() - 0.5) * 1.2]
       if (Math.random() < wdt * 12) {

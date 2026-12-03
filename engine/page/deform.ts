@@ -510,3 +510,38 @@ fn deformGlass(crack: f32, scuff: f32, p: vec3f) -> f32 {
   return clamp(crack, 0.0, 1.0) * clamp(scuff, 0.0, 1.0) * clamp(max(spokes, rings * 0.72) + crack * 0.12, 0.0, 1.0);
 }
 `
+
+/** Move a packed dent from an owner's local grid into the primary rest grid. */
+export function packRestDeform(
+  state: DeformState | undefined, out: Float32Array, offset: number,
+  scale = 1, origin: DeformVec3 = [0, 0, 0],
+): void {
+  packDeformUniforms(state, out, offset)
+  for (let i = 0; i < out[offset]; i++) {
+    const p = offset + 4 + i * 4
+    for (let a = 0; a < 3; a++) out[p + a] = out[p + a] * scale + origin[a]
+    out[p + 3] *= scale
+    out[offset + 31 + i * 4] *= scale
+  }
+}
+
+export const DEFORM_SMOOTH_WGSL = /* wgsl */ `
+fn deformPosition(p: vec3f, def: Deform, frontZ: bool) -> vec3f {
+  return deformPoint(p, vec3f(0, 1, 0), def, frontZ).pos;
+}
+
+// Each corner starts in its own smooth fan. A split fan stays split under deformation.
+fn deformSmooth(p: vec3f, n: vec3f, def: Deform, frontZ: bool) -> DeformResult {
+  var bent = deformPoint(p, n, def, frontZ);
+  if (def.status.x >= 0.5) {
+    let axis = select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(n.y) > 0.9);
+    let t = 0.25 * normalize(cross(axis, n));
+    let b = cross(n, t);
+    let dt = deformPosition(p+t, def, frontZ) - deformPosition(p-t, def, frontZ);
+    let db = deformPosition(p+b, def, frontZ) - deformPosition(p-b, def, frontZ);
+    let transported = cross(dt, db);
+    if (dot(transported, transported) > 1e-8) { bent.norm = normalize(transported); }
+  }
+  return bent;
+}
+`

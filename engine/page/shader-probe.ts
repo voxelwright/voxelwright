@@ -12,10 +12,11 @@ export const SHADER_PROBE_SAMPLE_FLOATS = 32
 export const SHADER_PROBE_SAMPLE_BYTES = SHADER_PROBE_SAMPLE_FLOATS * 4
 export const SHADER_PROBE_OUT_BYTES = SHADER_PROBE_MAX_SAMPLES * SHADER_PROBE_SAMPLE_BYTES
 
-export type ShaderProbeSource = 'none' | 'world' | 'sky' | 'piece-solid' | 'piece-glass'
+export type ShaderProbeSource = 'none' | 'world' | 'sky' | 'piece-solid' | 'piece-glass' | 'hero-solid' | 'hero-glass'
 
 export interface ShaderProbeBreakdown {
   source: ShaderProbeSource
+  hero?: { layer: number; subrole: number; velocity: [number, number]; depth: number }
   albedo: [number, number, number]
   roughness: number
   diffuse: [number, number, number]
@@ -40,7 +41,7 @@ struct ProbeQuery {
 struct ProbeSample {
   // xyz = albedo (linear RGB), w = roughness
   albedoRough: vec4f,
-  // xyz = diffuse (linear RGB), w = source (0=none, 1=world, 2=sky, 3=piece-solid, 4=piece-glass)
+  // xyz = diffuse (linear RGB), w = source (0=none, 1=world, 2=sky, 3=piece-solid, 4=piece-glass, 5=hero-solid, 6=hero-glass)
   diffuseSource: vec4f,
   // xyz = clearcoat (linear RGB), w = clearcoat factor
   clearcoat: vec4f,
@@ -50,7 +51,7 @@ struct ProbeSample {
   transOpacity: vec4f,
   // xyz = preTonemapHdr (linear RGB), w = voidFade
   hdrVoid: vec4f,
-  // x = hitFlag (>0 written), y = pieceKind, z = unused, w = unused
+  // x = hitFlag (>0 written), y = pieceKind, z = hero layer, w = hero subrole
   info: vec4f,
   reserved: vec4f,
 }
@@ -108,7 +109,7 @@ fn readHdr(@builtin(global_invocation_id) gid: vec3u) {
 }
 `
 
-const SOURCE_NAMES: readonly ShaderProbeSource[] = ['none', 'world', 'sky', 'piece-solid', 'piece-glass']
+const SOURCE_NAMES: readonly ShaderProbeSource[] = ['none', 'world', 'sky', 'piece-solid', 'piece-glass', 'hero-solid', 'hero-glass']
 const r4 = (v: number) => Number((Number.isFinite(v) ? v : 0).toFixed(4))
 
 /** Unpacks a single 32-float `ProbeSample` record plus sRGB readback into a clean JS breakdown object. */
@@ -125,6 +126,8 @@ export function unpackShaderProbeSample(
   const hdrB = r4(floats[o + 22])
   return {
     source,
+    ...(source === 'hero-solid' || source === 'hero-glass' ? { hero: { layer: floats[o+26], subrole: floats[o+27],
+      velocity: [r4(floats[o+28]),r4(floats[o+29])] as [number, number], depth: r4(floats[o+30]) } } : {}),
     albedo: [r4(floats[o + 0]), r4(floats[o + 1]), r4(floats[o + 2])],
     roughness: r4(floats[o + 3]),
     diffuse: [r4(floats[o + 4]), r4(floats[o + 5]), r4(floats[o + 6])],
