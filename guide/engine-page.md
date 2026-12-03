@@ -57,7 +57,9 @@ sequenceDiagram
   M->>G: march.draw reads trees and boxes
 ```
 
-A worker keeps nothing between asks. Each ask carries every edit that reaches its column, so any worker can answer any ask, and a worker that fails is replaced and its asks sent again (`hire` in `world.ts`). An answer to an older ask for the same slot is dropped.
+Each sector request carries every edit that reaches its column, so any maker can rebuild the column. When a worker fails, the world replaces it and can request the column again (`hire` in `world.ts`). An answer to an older ask for the same slot is dropped.
+
+A column request can carry physics commands in `pillars`. Their results arrive with the sector data, and setting `drainPillars` also returns queued events such as cable snaps and steam bursts. To run commands without rebuilding a column, use `World.runPillars(commands, { drain: true })`. Its standalone request and reply use `kind: 'pillars'` and a matching request ID. Each call goes to the least busy active maker. Physics state and queued events belong to that worker’s core, so batch dependent commands and their event drain in one request. Losing the worker rejects its pending calls.
 
 {/* schema engine/page/worker.ts Ask,Answer */}
 ```ts
@@ -72,6 +74,8 @@ export interface Ask {
     heights: Int32Array;
     fine?: number;
     bricks?: boolean;
+    pillars?: readonly PillarCommand[];
+    drainPillars?: boolean;
 }
 
 export interface Answer {
@@ -88,6 +92,8 @@ export interface Answer {
     failed?: string;
     stack?: string;
     wasmBytes?: number;
+    pillarResults?: PillarResult[];
+    pillarEvents?: DrainedPillarEvents;
 }
 ```
 
