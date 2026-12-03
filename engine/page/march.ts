@@ -1212,7 +1212,7 @@ export interface Marcher {
   readonly reducedMotion: boolean
   /** Whether the most recent frame was a camera cut / history reset. */
   readonly cameraCut: boolean
-  /** Switches active stylised look theme (`'natural' | 'spiderverse' | 'ghibli' | 'noir' | 'blueprint' | 'retro16'`). */
+  /** Switches active stylised look theme. */
   setLookTheme(theme: LookThemeId, persist?: boolean): LookThemeId
   /** Sets McGuire motion-blur strength `[0, 1]` and optional max blur radius `[4, 48]` px. */
   setMotionBlur(strength: number, maxPx?: number): void

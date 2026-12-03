@@ -7,11 +7,11 @@ globalThis.location = new URL('https://realm.invalid/')
 const { realmLookOptions, realmPostFx, realmCaptureActions } = await import('../page/realm-ui.ts')
 delete globalThis.location
 
-test('each persisted theme selects exactly one of the six labelled options', () => {
+test('each persisted theme selects exactly one of the labelled options', () => {
   for (const id of LOOK_THEME_IDS) {
     const options = realmLookOptions(id)
     assert.deepEqual(options.map(o => o.id), LOOK_THEME_IDS)
-    assert.deepEqual(options.map(o => o.label), ['Natural', 'Spider-Verse', 'Ghibli', 'Noir', 'Blueprint', 'Retro 16-Bit'])
+    assert.deepEqual(options.map(o => o.label), ['Natural', 'Spider-Verse', 'Ghibli', 'Noir', 'Blueprint', 'Retro 16-Bit', 'Retrowave'])
     assert.deepEqual(options.filter(o => o.checked).map(o => o.id), [id])
   }
 })

@@ -44,14 +44,14 @@ test('clone progress follows recording capacity or playback clip length', () => 
   assert.equal(formatClone({ state: 'paused', duration: 0, playhead: NaN }).progress, 0)
 })
 
-test('nextLookTheme cycles cleanly across all 6 themes', () => {
+test('nextLookTheme cycles cleanly across all themes', () => {
   const seq = []
   let cur = 'natural'
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 7; i++) {
     cur = nextLookTheme(cur)
     seq.push(cur)
   }
-  assert.deepEqual(seq, ['spiderverse', 'ghibli', 'noir', 'blueprint', 'retro16', 'natural'])
+  assert.deepEqual(seq, ['spiderverse', 'ghibli', 'noir', 'blueprint', 'retro16', 'retrowave', 'natural'])
 })
 
 test('bindPillarHotkeys handles Shift+L/K/B/P, ignores editable/dialog focus, and unregisters cleanly', () => {
