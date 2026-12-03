@@ -3,7 +3,18 @@
 // asks: the edits that reach the column come with the ask.
 
 import { dropped, need, open } from './bay.ts'
+import {
+  drainPillarEvents,
+  emptyPillarEvents,
+  executePillarCommand,
+  type DrainedPillarEvents,
+  type PillarCommand,
+  type PillarResult,
+  type PillarWasmCore,
+} from './contraptions.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
+
+export type { DrainedPillarEvents, PillarCommand, PillarResult, PillarWasmCore }
 
 export interface Ask {
   id: number
@@ -21,6 +32,10 @@ export interface Ask {
   fine?: number
   /** Whether cells may hold finer cells (#259, `?bricks=1`): where not, the core refuses every edit of tags 3 and 4. */
   bricks?: boolean
+  /** Optional Wave 2C-1 systemic physics / contraption / AI commands executed on this worker's core (#601). */
+  pillars?: readonly PillarCommand[]
+  /** When true, drains queued physics/chemistry events into `Answer.pillarEvents` (#601). */
+  drainPillars?: boolean
 }
 export interface Answer {
   id: number
@@ -43,9 +58,36 @@ export interface Answer {
   stack?: string
   /** Worker core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */
   wasmBytes?: number
+  /** Results for piggybacked `Ask.pillars` commands (#601). */
+  pillarResults?: PillarResult[]
+  /** Drained systemic physics/chemistry events when `Ask.drainPillars` was requested (#601). */
+  pillarEvents?: DrainedPillarEvents
 }
 
-interface Core {
+/** Standalone Wave 2C-1 pillar RPC message handled by `worker.ts` without building a sector column (#601). */
+export interface PillarAsk {
+  kind: 'pillars'
+  id: number
+  commands: readonly PillarCommand[]
+  drain?: boolean
+}
+
+/** Reply to a standalone `PillarAsk` RPC (#601). */
+export interface PillarAnswer {
+  kind: 'pillars'
+  id: number
+  results: PillarResult[]
+  events: DrainedPillarEvents
+  ms: number
+  failed?: string
+  stack?: string
+  wasmBytes?: number
+}
+
+export type WorkerAsk = Ask | PillarAsk
+export type WorkerAnswer = Answer | PillarAnswer
+
+interface Core extends PillarWasmCore {
   memory: WebAssembly.Memory
   edits_room(words: number): number
   make_sector(sx: number, sy: number, sz: number, lod: number): number
@@ -83,10 +125,45 @@ function ensureScratch(need: number, used: number): Uint32Array<ArrayBuffer> {
   return scratch
 }
 
-async function handle(data: Ask): Promise<void> {
+async function handlePillars(ask: PillarAsk): Promise<void> {
+  const t0 = performance.now()
+  try {
+    const core = await ready
+    const results = ask.commands.map((cmd) => executePillarCommand(core, cmd))
+    const events = ask.drain ? drainPillarEvents(core) : emptyPillarEvents()
+    const reply: PillarAnswer = {
+      kind: 'pillars',
+      id: ask.id,
+      results,
+      events,
+      ms: performance.now() - t0,
+      wasmBytes: core.memory.buffer.byteLength,
+    }
+    ;(self as unknown as Worker).postMessage(reply)
+  } catch (failed) {
+    const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined
+    const reply: PillarAnswer = {
+      kind: 'pillars',
+      id: ask.id,
+      results: [],
+      events: emptyPillarEvents(),
+      ms: performance.now() - t0,
+      failed: String(failed),
+      ...(stack ? { stack } : {}),
+    }
+    ;(self as unknown as Worker).postMessage(reply)
+  }
+}
+
+function isPillarAsk(data: WorkerAsk): data is PillarAsk {
+  return 'kind' in data && data.kind === 'pillars'
+}
+
+async function handle(data: WorkerAsk): Promise<void> {
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
   const anew = (data as unknown as { core?: string }).core
   if (anew) { const prev = ready; ready = watched(open<Core>(anew)); void prev.then((c) => dropped(c), () => {}); return }
+  if (isPillarAsk(data)) { await handlePillars(data); return }
   const ask = data, t0 = performance.now()
   try {
     const core = await ready
@@ -152,7 +229,14 @@ async function handle(data: Ask): Promise<void> {
       }
       if (scratch.length > MAX_SCRATCH_WORDS) scratch = new Uint32Array(0)
     }
-    const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused, wasmBytes: core.memory.buffer.byteLength, ...(lacking ? { lacking: true } : {}) }
+    const pillarResults = ask.pillars?.length ? ask.pillars.map((cmd) => executePillarCommand(core, cmd)) : undefined
+    const pillarEvents = ask.drainPillars ? drainPillarEvents(core) : undefined
+    const answer: Answer = {
+      id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused, wasmBytes: core.memory.buffer.byteLength,
+      ...(lacking ? { lacking: true } : {}),
+      ...(pillarResults ? { pillarResults } : {}),
+      ...(pillarEvents ? { pillarEvents } : {}),
+    }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   } catch (failed) {
     const sizes = new Uint32Array(0), words = new Uint32Array(0)
@@ -166,7 +250,7 @@ async function handle(data: Ask): Promise<void> {
   }
 }
 
-self.onmessage = (e: MessageEvent<Ask>) => {
+self.onmessage = (e: MessageEvent<WorkerAsk>) => {
   const next = queue.then(() => handle(e.data))
   queue = next.catch(() => {})
   return next

@@ -3,6 +3,8 @@
 // directional thrusters, compliant springs, winch cables, breakable cable chains, and
 // proximity/speed/altitude/tilt sensors) attachable to vehicles or arbitrary dynamic bodies.
 
+import { wasmView } from './wasm.ts'
+
 export type Vec3 = readonly [number, number, number]
 export type Quat = readonly [number, number, number, number]
 export type Cell3 = readonly [number, number, number]
@@ -257,7 +259,10 @@ export interface ContraptionBackend {
   removeThruster?(thrusterId: number): Reply<boolean>
   addCableSpan?(spec: CableChainPartSpec): Reply<number>
   removeCableSpan?(cableId: number): Reply<boolean>
+  severCablesAt?(pos: Vec3, radius: number): Reply<{ severed: number; snaps: CableSnapRecord[] }>
   addSensor?(spec: SensorPartSpec, targetRuntimeId: number): Reply<number>
+  removeSensor?(sensorId: number): Reply<boolean>
+  evaluateSensors?(): Reply<SensorReadingRecord[]>
   setJointMotor?(jointId: number, opts: { velocity?: number; position?: number; maxEffort?: number }): Reply<boolean>
 }
 
@@ -1022,7 +1027,9 @@ export class ContraptionController {
         await this.backend.removeThruster?.(handle.runtimeId)
       } else if (handle.kind === 'cable_chain') {
         await this.backend.removeCableSpan?.(handle.runtimeId)
-      } else if (handle.kind !== 'sensor') {
+      } else if (handle.kind === 'sensor') {
+        await this.backend.removeSensor?.(handle.runtimeId)
+      } else {
         await this.backend.removeJoint?.(handle.runtimeId)
       }
     }
@@ -1130,5 +1137,809 @@ export class ContraptionController {
           assertNever(act)
       }
     }
+  }
+}
+
+// ── Wave 2C-1: Typed Wasm FFI contracts, event drains & contraption backend (#601) ──
+
+export interface SteamEventRecord {
+  pos: [number, number, number]
+  intensity: number
+  waterEvaporated: number
+}
+
+export interface ElectricArcRecord {
+  sourceId: number
+  pos: [number, number, number]
+  intensity: number
+  waterConducted: boolean
+  targetBodyId: number
+}
+
+export interface CableSnapRecord {
+  chainId: number
+  segmentIndex: number
+  pos: [number, number, number]
+  recoilVel: [number, number, number]
+  tension: number
+  kind: number
+  energized: boolean
+}
+
+export interface StressCreakRecord {
+  pos: [number, number, number]
+  material: number
+  stress: number
+  cantileverCells: number
+  failureMode: number
+  bendAxis: [number, number, number]
+}
+
+export interface PancakeEventRecord {
+  pos: [number, number, number]
+  stages: number
+  crushedCells: number
+  targetBodyId: number
+}
+
+export interface ThermalPlumeRecord {
+  origin: [number, number, number]
+  radius: number
+  height: number
+  strength: number
+  cellCount: number
+}
+
+export interface JointYieldRecord {
+  jointId: number
+  yieldedAngle: number
+  deltaAngle: number
+  torque: number
+}
+
+export interface JointCreakRecord {
+  jointId: number
+  stressRatio: number
+  force: number
+  torque: number
+}
+
+export interface SensorReadingRecord {
+  sensorId: number
+  triggered: boolean
+  value: number
+}
+
+export interface SightSampleRecord {
+  visibility: number
+  glimpse: [number, number, number] | null
+}
+
+export interface EqsCandidateRecord {
+  pos: [number, number, number]
+  score: number
+}
+
+export interface DrainedPillarEvents {
+  steam: SteamEventRecord[]
+  electricArcs: ElectricArcRecord[]
+  cableSnaps: CableSnapRecord[]
+  creaks: StressCreakRecord[]
+  pancakes: PancakeEventRecord[]
+  updrafts: ThermalPlumeRecord[]
+  jointYields: JointYieldRecord[]
+  jointCreaks: JointCreakRecord[]
+}
+
+export type PillarCommand =
+  | { op: 'stressAnalyze'; low: Cell3; size: readonly [number, number, number] }
+  | { op: 'pancakeCrush'; at: Cell3; massKg: number; speed: number; radius: number }
+  | { op: 'liveWireAdd'; pos: Vec3; voltage: number; radius: number }
+  | { op: 'liveWireUpdate'; id: number; pos: Vec3; active: boolean }
+  | { op: 'liveWireRemove'; id: number }
+  | { op: 'fireExtinguishCoupled'; rainIntensity?: number }
+  | { op: 'queryUpdraft'; pos: Vec3 }
+  | { op: 'queryThermalPlumes' }
+  | { op: 'cableAdd'; start: Vec3; end: Vec3; segments: number; kind: number; startCell?: Cell3; endCell?: Cell3 }
+  | { op: 'cableRemove'; id: number }
+  | { op: 'cableSever'; pos: Vec3; radius: number }
+  | { op: 'thrusterAdd'; bodyId: number; localPos: Vec3; localDir: Vec3; maxThrust: number; throttle: number; fuelSeconds?: number }
+  | { op: 'thrusterThrottle'; id: number; throttle: number }
+  | { op: 'thrusterRemove'; id: number }
+  | { op: 'jointAddAxle'; bodyA: number; bodyB: number; pivot: Vec3; axis: Vec3; targetVelocity: number; maxTorque: number; breakForce?: number }
+  | { op: 'jointAddPiston'; bodyA: number; bodyB: number; localA: Vec3; localB: Vec3; axis: Vec3; minTravel: number; maxTravel: number; targetPosition: number; maxForce: number; breakForce?: number }
+  | { op: 'jointAddSpring'; bodyA: number; bodyB: number; localA: Vec3; localB: Vec3; linHz: number; linZeta: number; angHz: number; angZeta: number; maxForce: number; maxTorque: number }
+  | { op: 'jointSetMotor'; jointId: number; mode: 0 | 1 | 2; target: number; maxEffort?: number }
+  | { op: 'sensorAdd'; bodyId: number; kindTag: number; params: readonly [number, number, number, number, number, number, number, number]; actionTag: number; targetId: number; onVal: number; offVal: number }
+  | { op: 'sensorRemove'; id: number }
+  | { op: 'sensorEvalAll' }
+  | { op: 'ragdollEnableReflexes'; id: number }
+  | { op: 'ragdollBlastCover'; id: number; blastPos: Vec3; intensity: number }
+  | { op: 'ragdollTryGrab'; id: number; handBone: number; anchorPos: Vec3 }
+  | { op: 'ragdollReleaseGrab'; id: number; handBone: number }
+  | { op: 'ragdollStandUp'; id: number }
+  | { op: 'ragdollActiveReflex'; id: number }
+  | { op: 'perceptionMediaClear' }
+  | { op: 'perceptionMediaAdd'; pos: Vec3; radius: number; smoke: number; steam: number }
+  | { op: 'perceptionSampleSight'; from: Vec3; to: Vec3; luminance: number }
+  | { op: 'eqsFindCoverLive'; observer: Vec3; threat: Vec3; radius: number }
+  | { op: 'drainEvents' }
+
+export interface PillarResult {
+  op: PillarCommand['op']
+  ok: boolean
+  value?: number
+  updraft?: [number, number, number]
+  plumes?: ThermalPlumeRecord[]
+  sight?: SightSampleRecord
+  cover?: EqsCandidateRecord[]
+  sensorReadings?: SensorReadingRecord[]
+  events?: DrainedPillarEvents
+}
+
+/** Subset of `core.wasm` exports used by Wave 2C-1 systemic physics, contraptions, ragdoll reflexes & AI FFI. */
+export interface PillarWasmCore {
+  memory: WebAssembly.Memory
+  joints_add_fixed?(a: number, b: number, lax: number, lay: number, laz: number, lbx: number, lby: number, lbz: number, bf: number, bt: number, yt: number, bb: number): number
+  joints_add_hinge?(a: number, b: number, px: number, py: number, pz: number, ax: number, ay: number, az: number, wx: number, wy: number, wz: number): number
+  joints_add_rope?(a: number, b: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, maxLen: number, breakForce: number): number
+  joints_set_winch?(jointId: number, speed: number): number
+  joints_remove?(jointId: number): number
+  joints_add_axle?(a: number, b: number, px: number, py: number, pz: number, ax: number, ay: number, az: number, targetVel: number, maxTorque: number, breakForce: number): number
+  joints_add_piston?(a: number, b: number, lax: number, lay: number, laz: number, lbx: number, lby: number, lbz: number, ax: number, ay: number, az: number, minTravel: number, maxTravel: number, targetPos: number, maxForce: number, breakForce: number): number
+  joints_add_spring_6dof?(a: number, b: number, lax: number, lay: number, laz: number, lbx: number, lby: number, lbz: number, linHz: number, linZeta: number, angHz: number, angZeta: number, maxForce: number, maxTorque: number): number
+  joints_set_motor?(jointId: number, mode: number, target: number, maxEffort: number): number
+  joints_yields_drain?(): number
+  joints_yields_ptr?(): number
+  joints_yields_stride?(): number
+  joints_creaks_drain?(): number
+  joints_creaks_ptr?(): number
+  joints_creaks_stride?(): number
+  stress_analyze?(x0: number, y0: number, z0: number, sx: number, sy: number, sz: number): number
+  stress_creaks_drain?(): number
+  stress_creaks_ptr?(): number
+  stress_creaks_stride?(): number
+  pancake_crush?(x: number, y: number, z: number, massKg: number, speed: number, radius: number): number
+  pancake_drain?(): number
+  pancake_ptr?(): number
+  pancake_stride?(): number
+  water_live_wire_add?(x: number, y: number, z: number, voltage: number, radius: number): number
+  water_live_wire_update?(id: number, x: number, y: number, z: number, active: number): number
+  water_live_wire_remove?(id: number): number
+  water_propagate_electricity?(): number
+  water_electricity_at?(x: number, y: number, z: number): number
+  water_electric_arcs_drain?(): number
+  water_electric_arcs_ptr?(): number
+  water_electric_arcs_stride?(): number
+  fire_extinguish_coupled?(rainIntensity: number): number
+  fire_steam_drain?(): number
+  fire_steam_ptr?(): number
+  fire_steam_stride?(): number
+  fire_updraft_at?(x: number, y: number, z: number): number
+  fire_thermal_plumes_query?(): number
+  fire_thermal_plumes_ptr?(): number
+  fire_thermal_plumes_stride?(): number
+  cable_span_add?(sx: number, sy: number, sz: number, ex: number, ey: number, ez: number, segments: number, kind: number): number
+  cable_span_add_anchored?(sx: number, sy: number, sz: number, ex: number, ey: number, ez: number, segments: number, kind: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number): number
+  cable_span_remove?(id: number): number
+  cable_sever_at?(x: number, y: number, z: number, radius: number): number
+  cable_snaps_drain?(): number
+  cable_snaps_ptr?(): number
+  cable_snaps_stride?(): number
+  thruster_add?(bodyId: number, lx: number, ly: number, lz: number, dx: number, dy: number, dz: number, maxThrust: number, throttle: number, fuelSeconds: number): number
+  thruster_set_throttle?(id: number, throttle: number): number
+  thruster_remove?(id: number): number
+  sensor_add?(bodyId: number, kindTag: number, p0: number, p1: number, p2: number, p3: number, p4: number, p5: number, p6: number, p7: number, actionTag: number, targetId: number, onVal: number, offVal: number): number
+  sensor_remove?(id: number): number
+  sensor_eval_all?(): number
+  sensor_readings_ptr?(): number
+  sensor_readings_stride?(): number
+  ragdoll_enable_reflexes?(id: number): number
+  ragdoll_blast_cover?(id: number, bx: number, by: number, bz: number, intensity: number): number
+  ragdoll_try_grab?(id: number, handBone: number, ax: number, ay: number, az: number): number
+  ragdoll_release_grab?(id: number, handBone: number): number
+  ragdoll_stand_up?(id: number): number
+  ragdoll_active_reflex?(id: number): number
+  perception_media_clear?(): void
+  perception_media_add?(x: number, y: number, z: number, radius: number, smoke: number, steam: number): number
+  perception_sample_sight?(ax: number, ay: number, az: number, bx: number, by: number, bz: number, luminance: number): number
+  perception_sight_sample_ptr?(): number
+  eqs_find_cover_live?(ox: number, oy: number, oz: number, tx: number, ty: number, tz: number, radius: number): number
+  eqs_results_ptr?(): number
+}
+
+export function emptyPillarEvents(): DrainedPillarEvents {
+  return {
+    steam: [],
+    electricArcs: [],
+    cableSnaps: [],
+    creaks: [],
+    pancakes: [],
+    updrafts: [],
+    jointYields: [],
+    jointCreaks: [],
+  }
+}
+
+export function cableKindToCode(kind: CableKind): number {
+  switch (kind) {
+    case CABLE_KIND.TrolleyWire: return 0
+    case CABLE_KIND.PowerLine: return 1
+    case CABLE_KIND.AwningRope: return 2
+    case CABLE_KIND.GuyCable: return 3
+    default: assertNever(kind)
+  }
+}
+
+function readThermalPlumes(core: PillarWasmCore): ThermalPlumeRecord[] {
+  if (!core.fire_thermal_plumes_query || !core.fire_thermal_plumes_ptr) return []
+  const n = core.fire_thermal_plumes_query()
+  if (n <= 0) return []
+  const stride = core.fire_thermal_plumes_stride?.() ?? 7
+  const ptr = core.fire_thermal_plumes_ptr()
+  const v = wasmView(Float32Array, core.memory, ptr, n * stride)
+  const out: ThermalPlumeRecord[] = []
+  for (let i = 0; i < n; i++) {
+    const o = i * stride
+    out.push({
+      origin: [v[o]!, v[o + 1]!, v[o + 2]!],
+      radius: v[o + 3]!,
+      height: v[o + 4]!,
+      strength: v[o + 5]!,
+      cellCount: Math.round(v[o + 6]!),
+    })
+  }
+  return out
+}
+
+function drainCableSnapsFromCore(core: PillarWasmCore): CableSnapRecord[] {
+  if (!core.cable_snaps_drain || !core.cable_snaps_ptr) return []
+  const n = core.cable_snaps_drain()
+  if (n <= 0) return []
+  const stride = core.cable_snaps_stride?.() ?? 11
+  const ptr = core.cable_snaps_ptr()
+  const v = wasmView(Float32Array, core.memory, ptr, n * stride)
+  const out: CableSnapRecord[] = []
+  for (let i = 0; i < n; i++) {
+    const o = i * stride
+    out.push({
+      chainId: Math.round(v[o]!),
+      segmentIndex: Math.round(v[o + 1]!),
+      pos: [v[o + 2]!, v[o + 3]!, v[o + 4]!],
+      recoilVel: [v[o + 5]!, v[o + 6]!, v[o + 7]!],
+      tension: v[o + 8]!,
+      kind: Math.round(v[o + 9]!),
+      energized: v[o + 10]! > 0.5,
+    })
+  }
+  return out
+}
+
+/** Drains all queued Wave 2C-1 systemic physics & chemistry events from `core.wasm`. */
+export function drainPillarEvents(core: PillarWasmCore): DrainedPillarEvents {
+  const events = emptyPillarEvents()
+  if (core.fire_steam_drain && core.fire_steam_ptr) {
+    const n = core.fire_steam_drain()
+    if (n > 0) {
+      const stride = core.fire_steam_stride?.() ?? 5
+      const ptr = core.fire_steam_ptr()
+      const v = wasmView(Float32Array, core.memory, ptr, n * stride)
+      for (let i = 0; i < n; i++) {
+        const o = i * stride
+        events.steam.push({ pos: [v[o]!, v[o + 1]!, v[o + 2]!], intensity: v[o + 3]!, waterEvaporated: v[o + 4]! })
+      }
+    }
+  }
+  if (core.water_electric_arcs_drain && core.water_electric_arcs_ptr) {
+    const n = core.water_electric_arcs_drain()
+    if (n > 0) {
+      const stride = core.water_electric_arcs_stride?.() ?? 7
+      const ptr = core.water_electric_arcs_ptr()
+      const v = wasmView(Float32Array, core.memory, ptr, n * stride)
+      for (let i = 0; i < n; i++) {
+        const o = i * stride
+        events.electricArcs.push({
+          sourceId: Math.round(v[o]!),
+          pos: [v[o + 1]!, v[o + 2]!, v[o + 3]!],
+          intensity: v[o + 4]!,
+          waterConducted: v[o + 5]! > 0.5,
+          targetBodyId: Math.round(v[o + 6]!),
+        })
+      }
+    }
+  }
+  events.cableSnaps = drainCableSnapsFromCore(core)
+  if (core.stress_creaks_drain && core.stress_creaks_ptr) {
+    const n = core.stress_creaks_drain()
+    if (n > 0) {
+      const stride = core.stress_creaks_stride?.() ?? 10
+      const ptr = core.stress_creaks_ptr()
+      const v = wasmView(Float32Array, core.memory, ptr, n * stride)
+      for (let i = 0; i < n; i++) {
+        const o = i * stride
+        events.creaks.push({
+          pos: [Math.round(v[o]!), Math.round(v[o + 1]!), Math.round(v[o + 2]!)],
+          material: Math.round(v[o + 3]!),
+          stress: v[o + 4]!,
+          cantileverCells: Math.round(v[o + 5]!),
+          failureMode: Math.round(v[o + 6]!),
+          bendAxis: [v[o + 7]!, v[o + 8]!, v[o + 9]!],
+        })
+      }
+    }
+  }
+  if (core.pancake_drain && core.pancake_ptr) {
+    const n = core.pancake_drain()
+    if (n > 0) {
+      const stride = core.pancake_stride?.() ?? 6
+      const ptr = core.pancake_ptr()
+      const v = wasmView(Float32Array, core.memory, ptr, n * stride)
+      for (let i = 0; i < n; i++) {
+        const o = i * stride
+        events.pancakes.push({
+          pos: [Math.round(v[o]!), Math.round(v[o + 1]!), Math.round(v[o + 2]!)],
+          stages: Math.round(v[o + 3]!),
+          crushedCells: Math.round(v[o + 4]!),
+          targetBodyId: Math.round(v[o + 5]!),
+        })
+      }
+    }
+  }
+  events.updrafts = readThermalPlumes(core)
+  if (core.joints_yields_drain && core.joints_yields_ptr) {
+    const n = core.joints_yields_drain()
+    if (n > 0) {
+      const stride = core.joints_yields_stride?.() ?? 4
+      const ptr = core.joints_yields_ptr()
+      const v = wasmView(Float32Array, core.memory, ptr, n * stride)
+      for (let i = 0; i < n; i++) {
+        const o = i * stride
+        events.jointYields.push({
+          jointId: Math.round(v[o]!),
+          yieldedAngle: v[o + 1]!,
+          deltaAngle: v[o + 2]!,
+          torque: v[o + 3]!,
+        })
+      }
+    }
+  }
+  if (core.joints_creaks_drain && core.joints_creaks_ptr) {
+    const n = core.joints_creaks_drain()
+    if (n > 0) {
+      const stride = core.joints_creaks_stride?.() ?? 4
+      const ptr = core.joints_creaks_ptr()
+      const v = wasmView(Float32Array, core.memory, ptr, n * stride)
+      for (let i = 0; i < n; i++) {
+        const o = i * stride
+        events.jointCreaks.push({
+          jointId: Math.round(v[o]!),
+          stressRatio: v[o + 1]!,
+          force: v[o + 2]!,
+          torque: v[o + 3]!,
+        })
+      }
+    }
+  }
+  return events
+}
+
+/** Executes one typed `PillarCommand` against a loaded `core.wasm` instance. */
+export function executePillarCommand(core: PillarWasmCore, cmd: PillarCommand): PillarResult {
+  switch (cmd.op) {
+    case 'stressAnalyze': {
+      if (!core.stress_analyze) return { op: cmd.op, ok: false }
+      const v = core.stress_analyze(cmd.low[0], cmd.low[1], cmd.low[2], cmd.size[0], cmd.size[1], cmd.size[2])
+      return { op: cmd.op, ok: true, value: v }
+    }
+    case 'pancakeCrush': {
+      if (!core.pancake_crush) return { op: cmd.op, ok: false }
+      const stages = core.pancake_crush(cmd.at[0], cmd.at[1], cmd.at[2], cmd.massKg, cmd.speed, cmd.radius)
+      return { op: cmd.op, ok: true, value: stages }
+    }
+    case 'liveWireAdd': {
+      if (!core.water_live_wire_add) return { op: cmd.op, ok: false }
+      const id = core.water_live_wire_add(cmd.pos[0], cmd.pos[1], cmd.pos[2], cmd.voltage, cmd.radius)
+      return { op: cmd.op, ok: id > 0, value: id }
+    }
+    case 'liveWireUpdate': {
+      if (!core.water_live_wire_update) return { op: cmd.op, ok: false }
+      const ok = core.water_live_wire_update(cmd.id, cmd.pos[0], cmd.pos[1], cmd.pos[2], cmd.active ? 1 : 0) !== 0
+      return { op: cmd.op, ok }
+    }
+    case 'liveWireRemove': {
+      if (!core.water_live_wire_remove) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.water_live_wire_remove(cmd.id) !== 0 }
+    }
+    case 'fireExtinguishCoupled': {
+      if (!core.fire_extinguish_coupled) return { op: cmd.op, ok: false }
+      const count = core.fire_extinguish_coupled(cmd.rainIntensity ?? -1)
+      return { op: cmd.op, ok: true, value: count }
+    }
+    case 'queryUpdraft': {
+      if (!core.fire_updraft_at) return { op: cmd.op, ok: false }
+      const ptr = core.fire_updraft_at(cmd.pos[0], cmd.pos[1], cmd.pos[2])
+      const v = wasmView(Float32Array, core.memory, ptr, 3)
+      return { op: cmd.op, ok: true, updraft: [v[0]!, v[1]!, v[2]!] }
+    }
+    case 'queryThermalPlumes': {
+      if (!core.fire_thermal_plumes_query) return { op: cmd.op, ok: false }
+      const plumes = readThermalPlumes(core)
+      return { op: cmd.op, ok: true, value: plumes.length, plumes }
+    }
+    case 'cableAdd': {
+      if (cmd.startCell && cmd.endCell && core.cable_span_add_anchored) {
+        const id = core.cable_span_add_anchored(
+          cmd.start[0], cmd.start[1], cmd.start[2],
+          cmd.end[0], cmd.end[1], cmd.end[2],
+          cmd.segments, cmd.kind,
+          cmd.startCell[0], cmd.startCell[1], cmd.startCell[2],
+          cmd.endCell[0], cmd.endCell[1], cmd.endCell[2],
+        )
+        return { op: cmd.op, ok: id > 0, value: id }
+      }
+      if (!core.cable_span_add) return { op: cmd.op, ok: false }
+      const id = core.cable_span_add(
+        cmd.start[0], cmd.start[1], cmd.start[2],
+        cmd.end[0], cmd.end[1], cmd.end[2],
+        cmd.segments, cmd.kind,
+      )
+      return { op: cmd.op, ok: id > 0, value: id }
+    }
+    case 'cableRemove': {
+      if (!core.cable_span_remove) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.cable_span_remove(cmd.id) !== 0 }
+    }
+    case 'cableSever': {
+      if (!core.cable_sever_at) return { op: cmd.op, ok: false }
+      const severed = core.cable_sever_at(cmd.pos[0], cmd.pos[1], cmd.pos[2], cmd.radius)
+      return { op: cmd.op, ok: true, value: severed }
+    }
+    case 'thrusterAdd': {
+      if (!core.thruster_add) return { op: cmd.op, ok: false }
+      const id = core.thruster_add(
+        cmd.bodyId,
+        cmd.localPos[0], cmd.localPos[1], cmd.localPos[2],
+        cmd.localDir[0], cmd.localDir[1], cmd.localDir[2],
+        cmd.maxThrust, cmd.throttle, cmd.fuelSeconds ?? 0,
+      )
+      return { op: cmd.op, ok: id > 0, value: id }
+    }
+    case 'thrusterThrottle': {
+      if (!core.thruster_set_throttle) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.thruster_set_throttle(cmd.id, cmd.throttle) !== 0 }
+    }
+    case 'thrusterRemove': {
+      if (!core.thruster_remove) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.thruster_remove(cmd.id) !== 0 }
+    }
+    case 'jointAddAxle': {
+      if (!core.joints_add_axle) return { op: cmd.op, ok: false }
+      const id = core.joints_add_axle(
+        cmd.bodyA, cmd.bodyB,
+        cmd.pivot[0], cmd.pivot[1], cmd.pivot[2],
+        cmd.axis[0], cmd.axis[1], cmd.axis[2],
+        cmd.targetVelocity, cmd.maxTorque, cmd.breakForce ?? 0,
+      )
+      return { op: cmd.op, ok: id > 0, value: id }
+    }
+    case 'jointAddPiston': {
+      if (!core.joints_add_piston) return { op: cmd.op, ok: false }
+      const id = core.joints_add_piston(
+        cmd.bodyA, cmd.bodyB,
+        cmd.localA[0], cmd.localA[1], cmd.localA[2],
+        cmd.localB[0], cmd.localB[1], cmd.localB[2],
+        cmd.axis[0], cmd.axis[1], cmd.axis[2],
+        cmd.minTravel, cmd.maxTravel, cmd.targetPosition, cmd.maxForce, cmd.breakForce ?? 0,
+      )
+      return { op: cmd.op, ok: id > 0, value: id }
+    }
+    case 'jointAddSpring': {
+      if (!core.joints_add_spring_6dof) return { op: cmd.op, ok: false }
+      const id = core.joints_add_spring_6dof(
+        cmd.bodyA, cmd.bodyB,
+        cmd.localA[0], cmd.localA[1], cmd.localA[2],
+        cmd.localB[0], cmd.localB[1], cmd.localB[2],
+        cmd.linHz, cmd.linZeta, cmd.angHz, cmd.angZeta, cmd.maxForce, cmd.maxTorque,
+      )
+      return { op: cmd.op, ok: id > 0, value: id }
+    }
+    case 'jointSetMotor': {
+      if (!core.joints_set_motor) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.joints_set_motor(cmd.jointId, cmd.mode, cmd.target, cmd.maxEffort ?? -1) !== 0 }
+    }
+    case 'sensorAdd': {
+      if (!core.sensor_add) return { op: cmd.op, ok: false }
+      const p = cmd.params
+      const id = core.sensor_add(
+        cmd.bodyId, cmd.kindTag,
+        p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+        cmd.actionTag, cmd.targetId, cmd.onVal, cmd.offVal,
+      )
+      return { op: cmd.op, ok: id > 0, value: id }
+    }
+    case 'sensorRemove': {
+      if (!core.sensor_remove) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.sensor_remove(cmd.id) !== 0 }
+    }
+    case 'sensorEvalAll': {
+      if (!core.sensor_eval_all || !core.sensor_readings_ptr) return { op: cmd.op, ok: false }
+      const n = core.sensor_eval_all()
+      const readings: SensorReadingRecord[] = []
+      if (n > 0) {
+        const stride = core.sensor_readings_stride?.() ?? 3
+        const ptr = core.sensor_readings_ptr()
+        const v = wasmView(Float32Array, core.memory, ptr, n * stride)
+        for (let i = 0; i < n; i++) {
+          const o = i * stride
+          readings.push({ sensorId: Math.round(v[o]!), triggered: v[o + 1]! > 0.5, value: v[o + 2]! })
+        }
+      }
+      return { op: cmd.op, ok: true, value: readings.length, sensorReadings: readings }
+    }
+    case 'ragdollEnableReflexes': {
+      if (!core.ragdoll_enable_reflexes) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.ragdoll_enable_reflexes(cmd.id) !== 0 }
+    }
+    case 'ragdollBlastCover': {
+      if (!core.ragdoll_blast_cover) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.ragdoll_blast_cover(cmd.id, cmd.blastPos[0], cmd.blastPos[1], cmd.blastPos[2], cmd.intensity) !== 0 }
+    }
+    case 'ragdollTryGrab': {
+      if (!core.ragdoll_try_grab) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.ragdoll_try_grab(cmd.id, cmd.handBone, cmd.anchorPos[0], cmd.anchorPos[1], cmd.anchorPos[2]) !== 0 }
+    }
+    case 'ragdollReleaseGrab': {
+      if (!core.ragdoll_release_grab) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.ragdoll_release_grab(cmd.id, cmd.handBone) !== 0 }
+    }
+    case 'ragdollStandUp': {
+      if (!core.ragdoll_stand_up) return { op: cmd.op, ok: false }
+      return { op: cmd.op, ok: core.ragdoll_stand_up(cmd.id) !== 0 }
+    }
+    case 'ragdollActiveReflex': {
+      if (!core.ragdoll_active_reflex) return { op: cmd.op, ok: false }
+      const reflex = core.ragdoll_active_reflex(cmd.id)
+      return { op: cmd.op, ok: true, value: reflex }
+    }
+    case 'perceptionMediaClear': {
+      if (!core.perception_media_clear) return { op: cmd.op, ok: false }
+      core.perception_media_clear()
+      return { op: cmd.op, ok: true }
+    }
+    case 'perceptionMediaAdd': {
+      if (!core.perception_media_add) return { op: cmd.op, ok: false }
+      const count = core.perception_media_add(cmd.pos[0], cmd.pos[1], cmd.pos[2], cmd.radius, cmd.smoke, cmd.steam)
+      return { op: cmd.op, ok: true, value: count }
+    }
+    case 'perceptionSampleSight': {
+      if (!core.perception_sample_sight || !core.perception_sight_sample_ptr) return { op: cmd.op, ok: false }
+      const visibility = core.perception_sample_sight(cmd.from[0], cmd.from[1], cmd.from[2], cmd.to[0], cmd.to[1], cmd.to[2], cmd.luminance)
+      const ptr = core.perception_sight_sample_ptr()
+      const v = wasmView(Float32Array, core.memory, ptr, 5)
+      const glimpse: [number, number, number] | null = v[1]! > 0.5 ? [Math.round(v[2]!), Math.round(v[3]!), Math.round(v[4]!)] : null
+      return { op: cmd.op, ok: true, value: visibility, sight: { visibility, glimpse } }
+    }
+    case 'eqsFindCoverLive': {
+      if (!core.eqs_find_cover_live || !core.eqs_results_ptr) return { op: cmd.op, ok: false }
+      const n = core.eqs_find_cover_live(cmd.observer[0], cmd.observer[1], cmd.observer[2], cmd.threat[0], cmd.threat[1], cmd.threat[2], cmd.radius)
+      const cover: EqsCandidateRecord[] = []
+      if (n > 0) {
+        const ptr = core.eqs_results_ptr()
+        const v = wasmView(Float32Array, core.memory, ptr, n * 4)
+        for (let i = 0; i < n; i++) {
+          const o = i * 4
+          cover.push({ pos: [v[o]!, v[o + 1]!, v[o + 2]!], score: v[o + 3]! })
+        }
+      }
+      return { op: cmd.op, ok: true, value: cover.length, cover }
+    }
+    case 'drainEvents': {
+      return { op: cmd.op, ok: true, events: drainPillarEvents(core) }
+    }
+    default:
+      assertNever(cmd)
+  }
+}
+
+/** Encodes a `SensorPartSpec` into flat `sensor_add` Wasm arguments. */
+export function encodeSensorSpec(spec: SensorPartSpec, targetRuntimeId: number): {
+  kindTag: number
+  params: [number, number, number, number, number, number, number, number]
+  actionTag: number
+  targetId: number
+  onVal: number
+  offVal: number
+} {
+  let kindTag = 0
+  let params: [number, number, number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0, 0, 0]
+  switch (spec.trigger.kind) {
+    case 'proximity':
+      kindTag = 0
+      params = [
+        spec.trigger.localOrigin[0], spec.trigger.localOrigin[1], spec.trigger.localOrigin[2],
+        spec.trigger.localDir[0], spec.trigger.localDir[1], spec.trigger.localDir[2],
+        spec.trigger.maxRange, spec.trigger.coneCos,
+      ]
+      break
+    case 'speed':
+      kindTag = 1
+      params = [spec.trigger.minSpeed, 1, 0, 0, 0, 0, 0, 0]
+      break
+    case 'altitude':
+      kindTag = 2
+      params = [spec.trigger.thresholdY, spec.trigger.triggerBelow ? 0 : 1, 0, 0, 0, 0, 0, 0]
+      break
+    case 'tilt':
+      kindTag = 3
+      params = [Math.acos(Math.min(1, Math.max(-1, spec.trigger.maxUpCos))), 0, 0, 0, 0, 0, 0, 0]
+      break
+    default:
+      assertNever(spec.trigger)
+  }
+  let actionTag = 0, onVal = 0, offVal = 0
+  switch (spec.action.kind) {
+    case 'set_thruster_throttle':
+      actionTag = 0; onVal = spec.action.onThrottle; offVal = spec.action.offThrottle
+      break
+    case 'set_motor_velocity':
+      actionTag = 1; onVal = spec.action.onVelocity; offVal = spec.action.offVelocity
+      break
+    case 'set_motor_position':
+      actionTag = 2; onVal = spec.action.onPosition; offVal = spec.action.offPosition
+      break
+    case 'set_winch_speed':
+      actionTag = 3; onVal = spec.action.onSpeed; offVal = spec.action.offSpeed
+      break
+    case 'break_joint':
+      actionTag = 4; onVal = 0; offVal = 0
+      break
+    default:
+      assertNever(spec.action)
+  }
+  return { kindTag, params, actionTag, targetId: targetRuntimeId, onVal, offVal }
+}
+
+const NO_WORLD_CELL = -2147483648
+
+/** Creates a live `ContraptionBackend` directly bound to a loaded `core.wasm` instance (#601). */
+export function createWasmContraptionBackend(core: PillarWasmCore): ContraptionBackend {
+  return {
+    addFixed(a, b, localA, localB, breakForce, breakTorque, yieldTorque = 0, breakBend = 0) {
+      if (!core.joints_add_fixed) return 0
+      return core.joints_add_fixed(
+        a, b,
+        localA[0], localA[1], localA[2],
+        localB[0], localB[1], localB[2],
+        Number.isFinite(breakForce) ? breakForce : 0,
+        Number.isFinite(breakTorque) ? breakTorque : 0,
+        Number.isFinite(yieldTorque) ? yieldTorque : 0,
+        Number.isFinite(breakBend) ? breakBend : 0,
+      )
+    },
+    addHinge(a, b, pivot, axis, worldCell) {
+      if (!core.joints_add_hinge) return 0
+      const wx = worldCell ? worldCell[0] : NO_WORLD_CELL
+      const wy = worldCell ? worldCell[1] : NO_WORLD_CELL
+      const wz = worldCell ? worldCell[2] : NO_WORLD_CELL
+      return core.joints_add_hinge(a, b, pivot[0], pivot[1], pivot[2], axis[0], axis[1], axis[2], wx, wy, wz)
+    },
+    addRope(a, b, worldA, worldB, maxLen, breakForce) {
+      if (!core.joints_add_rope) return 0
+      return core.joints_add_rope(
+        a, b,
+        worldA[0], worldA[1], worldA[2],
+        worldB[0], worldB[1], worldB[2],
+        maxLen,
+        Number.isFinite(breakForce) ? breakForce : 0,
+      )
+    },
+    setWinch(jointId, speed) {
+      return core.joints_set_winch ? core.joints_set_winch(jointId, speed) !== 0 : false
+    },
+    removeJoint(jointId) {
+      return core.joints_remove ? core.joints_remove(jointId) !== 0 : false
+    },
+    addAxle(spec) {
+      if (!core.joints_add_axle) return 0
+      return core.joints_add_axle(
+        spec.bodyA, spec.bodyB,
+        spec.pivot[0], spec.pivot[1], spec.pivot[2],
+        spec.axis[0], spec.axis[1], spec.axis[2],
+        spec.targetVelocity, spec.maxTorque,
+        Number.isFinite(spec.breakForce) ? spec.breakForce : 0,
+      )
+    },
+    addPiston(spec) {
+      if (!core.joints_add_piston) return 0
+      return core.joints_add_piston(
+        spec.bodyA, spec.bodyB,
+        spec.anchorA[0], spec.anchorA[1], spec.anchorA[2],
+        spec.anchorB[0], spec.anchorB[1], spec.anchorB[2],
+        spec.axis[0], spec.axis[1], spec.axis[2],
+        spec.minTravel, spec.maxTravel, spec.targetPosition, spec.maxForce,
+        Number.isFinite(spec.breakForce) ? spec.breakForce : 0,
+      )
+    },
+    addSpring(spec) {
+      if (!core.joints_add_spring_6dof) return 0
+      const linHz = Math.max(0.5, Math.min(40, Math.sqrt(spec.stiffness) / (2 * Math.PI)))
+      const linZeta = Math.max(0.05, Math.min(2, spec.damping / Math.max(1, 2 * Math.sqrt(spec.stiffness))))
+      return core.joints_add_spring_6dof(
+        spec.bodyA, spec.bodyB,
+        spec.localA[0], spec.localA[1], spec.localA[2],
+        spec.localB[0], spec.localB[1], spec.localB[2],
+        linHz, linZeta, 0, 0, spec.maxForce, 0,
+      )
+    },
+    addThruster(spec) {
+      if (!core.thruster_add) return 0
+      return core.thruster_add(
+        spec.bodyId,
+        spec.localPos[0], spec.localPos[1], spec.localPos[2],
+        spec.localDir[0], spec.localDir[1], spec.localDir[2],
+        spec.maxThrust, spec.throttle,
+        Number.isFinite(spec.fuelSeconds) ? spec.fuelSeconds : 0,
+      )
+    },
+    setThrusterThrottle(thrusterId, throttle) {
+      return core.thruster_set_throttle ? core.thruster_set_throttle(thrusterId, throttle) !== 0 : false
+    },
+    removeThruster(thrusterId) {
+      return core.thruster_remove ? core.thruster_remove(thrusterId) !== 0 : false
+    },
+    addCableSpan(spec) {
+      const code = cableKindToCode(spec.cableKind)
+      if (spec.startCell && spec.endCell && core.cable_span_add_anchored) {
+        return core.cable_span_add_anchored(
+          spec.start[0], spec.start[1], spec.start[2],
+          spec.end[0], spec.end[1], spec.end[2],
+          spec.segments, code,
+          spec.startCell[0], spec.startCell[1], spec.startCell[2],
+          spec.endCell[0], spec.endCell[1], spec.endCell[2],
+        )
+      }
+      if (!core.cable_span_add) return 0
+      return core.cable_span_add(
+        spec.start[0], spec.start[1], spec.start[2],
+        spec.end[0], spec.end[1], spec.end[2],
+        spec.segments, code,
+      )
+    },
+    removeCableSpan(cableId) {
+      return core.cable_span_remove ? core.cable_span_remove(cableId) !== 0 : false
+    },
+    severCablesAt(pos, radius) {
+      const severed = core.cable_sever_at ? core.cable_sever_at(pos[0], pos[1], pos[2], radius) : 0
+      const snaps = drainCableSnapsFromCore(core)
+      return { severed, snaps }
+    },
+    addSensor(spec, targetRuntimeId) {
+      if (!core.sensor_add) return 0
+      const enc = encodeSensorSpec(spec, targetRuntimeId)
+      const p = enc.params
+      return core.sensor_add(
+        spec.bodyId, enc.kindTag,
+        p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+        enc.actionTag, enc.targetId, enc.onVal, enc.offVal,
+      )
+    },
+    removeSensor(sensorId) {
+      return core.sensor_remove ? core.sensor_remove(sensorId) !== 0 : false
+    },
+    evaluateSensors() {
+      const res = executePillarCommand(core, { op: 'sensorEvalAll' })
+      return res.sensorReadings ?? []
+    },
+    setJointMotor(jointId, opts) {
+      if (!core.joints_set_motor) return false
+      const maxEffort = opts.maxEffort ?? -1
+      if (opts.position !== undefined) {
+        return core.joints_set_motor(jointId, 2, opts.position, maxEffort) !== 0
+      }
+      if (opts.velocity !== undefined) {
+        return core.joints_set_motor(jointId, 1, opts.velocity, maxEffort) !== 0
+      }
+      return core.joints_set_motor(jointId, 0, 0, maxEffort) !== 0
+    },
   }
 }
