@@ -700,14 +700,14 @@ async function cmdBake(opts = {}) {
     name: isSuv ? 'Richter K3' : id,
     kind: 'car',
     long: body.targetLen ?? 184,
-    ...(isSuv ? { fitTall: 0.357, fitWide: 0.4013, bilateralIters: 5, panoramicRoof: false, tail: 'loop', cabin: 'suv', colours: ['white', 'black', 'green', 'beige', 'navy'] } : {}),
+    ...(isSuv ? { hero: true, fitTall: 0.357, fitWide: 0.4013, bilateralIters: 5, panoramicRoof: false, tail: 'loop', cabin: 'suv', colours: ['white', 'black', 'green', 'beige', 'navy'] } : {}),
     ...(body.style ? { cabin: body.style } : {}),
     ...(body.maskDir ? { maskDir: body.maskDir } : {}),
     ...(body.exportMasksDir ? { exportMasksDir: body.exportMasksDir } : {}),
     cache: body.cache,
     provenance: body.provenance,
   })
-  writeBakedCar(outDir, id, baked.record)
+  writeBakedCar(outDir, id, baked.record, { heroBytes: baked.heroBytes })
   const prov = baked.provenance && body.provenance ? writeProvenance(join(outDir, id), baked.provenance) : null
   const out = { ok: true, id, outDir, jsonPath: join(outDir, `${id}.json`), prov, stats: baked.stats }
   if (!opts.quiet) console.log(JSON.stringify(out, null, 2))

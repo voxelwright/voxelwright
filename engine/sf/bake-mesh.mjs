@@ -26,8 +26,10 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
-import { wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
+import { getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
+import { bakeReviewedHero, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
+import { packHeroMechanical, validateHeroMesh } from './hero-mesh.mjs'
 import { MASK_ID, readSemanticMasks, writeSemanticMasks } from './asset-masks.mjs'
 import { brandForCar, loadBadge, stampAtlasBadge } from './badges.mjs'
 import { cabinOf, packWord } from './cabin.mjs'
@@ -181,7 +183,7 @@ function nodeMatrix(n) {
  * Applies full node hierarchy transforms (matrix/TRS, with negative-determinant winding correction)
  * and decodes embedded PNG `baseColorTexture` and `metallicRoughnessTexture` images.
  */
-export function readGlb(bytes) {
+export function readGlb(bytes, { hero = false } = {}) {
   const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
   if (buf.length < 20) throw new Error('GLB file is too short')
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
@@ -240,6 +242,7 @@ export function readGlb(bytes) {
   const ID = Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
   const verts = [], uvs = [], indices = []
   let vBase = 0, primMatIdx = -1
+  const normals = [], primitives = []
 
   const visit = (nodeIdx, parentM) => {
     const n = json.nodes[nodeIdx]
@@ -257,6 +260,37 @@ export function readGlb(bytes) {
         const uv = prim.attributes.TEXCOORD_0 !== undefined ? readAccessor(prim.attributes.TEXCOORD_0, true) : null
         const idx = prim.indices !== undefined ? readAccessor(prim.indices, false) : null
         const vc = pos.length / 3
+        if (hero) {
+          const normal = prim.attributes.NORMAL === undefined ? null : readAccessor(prim.attributes.NORMAL, true)
+          if (det === 0 || !Number.isFinite(det) || (normal && normal.length !== pos.length)) {
+            throw new Error('invalid GLB hero normal transform')
+          }
+          const inverseDet = 1 / det
+          // Columns of the cofactor matrix apply inverse-transpose, including mirrored nodes.
+          const transform = [
+            m[5] * m[10] - m[6] * m[9], m[6] * m[8] - m[4] * m[10], m[4] * m[9] - m[5] * m[8],
+            m[9] * m[2] - m[10] * m[1], m[10] * m[0] - m[8] * m[2], m[8] * m[1] - m[9] * m[0],
+            m[1] * m[6] - m[2] * m[5], m[2] * m[4] - m[0] * m[6], m[0] * m[5] - m[1] * m[4],
+          ].map((x) => x * inverseDet)
+          for (let i = 0; i < pos.length; i += 3) {
+            const [x, y, z] = normal ? normal.subarray(i, i + 3) : [0, 0, 0]
+            const nx = transform[0] * x + transform[3] * y + transform[6] * z
+            const ny = transform[1] * x + transform[4] * y + transform[7] * z
+            const nz = transform[2] * x + transform[5] * y + transform[8] * z
+            const length = Math.hypot(nx, ny, nz)
+            if (normal && (!Number.isFinite(length) || length <= 0)) throw new Error('invalid GLB hero normal')
+            normals.push(...(normal ? [nx / length, ny / length, nz / length] : [0, 0, 0]))
+          }
+          const corners = idx?.length ?? vc
+          if (corners % 3 || (uv && uv.length !== vc * 2) || idx?.some((index) => index >= vc)) {
+            throw new Error('invalid GLB hero primitive')
+          }
+          primitives.push({
+            firstTriangle: indices.length / 3,
+            triangleCount: corners / 3,
+            material: prim.material ?? -1,
+          })
+        }
         for (let i = 0; i < vc; i++) {
           const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2]
           verts.push(
@@ -306,6 +340,16 @@ export function readGlb(bytes) {
     indices: Uint32Array.from(indices),
     baseTex: loadTex(mat?.baseColorTexture),
     mrTex: loadTex(mat?.metallicRoughnessTexture),
+    ...(hero ? {
+      hero: {
+        normals: Float32Array.from(normals),
+        primitives,
+        materials: (json.materials ?? []).map((material) => ({
+          material,
+          normalTex: loadTex(material.normalTexture),
+        })),
+      },
+    } : {}),
   }
 }
 
@@ -990,7 +1034,7 @@ function reconcileViews(classified, vData, kinds, [w, h, d]) {
   for (const name of VIEW_NAMES) classified[name].cls.set(next[name])
 }
 
-function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = true, badges = true, brand = null, semanticMasks = null }) {
+function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = true, badges = true, brand = null, semanticMasks = null, preparedWells = null }) {
   const [w, h, d] = size
   if (w * T > SLOTS.right[2] || h * T > SLOTS.right[3] || d * T > SLOTS.front[2]) {
     throw new Error(`a look of ${size.join(' x ')} cells does not fit the detail atlas (max ${SLOTS.right[2] / T} x ${SLOTS.right[3] / T} x ${SLOTS.front[2] / T})`)
@@ -1039,7 +1083,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
   const paintKind = MAT_STEEL | (paintCol << 8)
 
   // 2. Detect wheels from the right view.
-  const wells = detectWheelsFromSide(right.rgba, right.mr, right.W, right.H, hasMR)
+  const wells = preparedWells ?? detectWheelsFromSide(right.rgba, right.mr, right.W, right.H, hasMR)
 
   // Color distance helper (Euclidean in RGB + hue awareness).
   const isPaintColor = (r, g, b) => {
@@ -3407,7 +3451,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
   }
 
   // 4. Rebase shell cells to agree with the 5-view classification (symmetric L/R) + carve recessed wheel wells.
-  const rebased = rebaseBakedCells(kinds, size, classes, paintKind)
+  const rebased = rebaseBakedCells(kinds, size, classes, paintKind, Boolean(preparedWells))
 
   const writeDepths = (cells) => {
     const first = (n, cell) => { for (let t = 0; t < n; t++) if (cells[cell(t)]) return t; return 255 }
@@ -3456,7 +3500,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
  * Colours outside surface voxels from the 5-view material classification (symmetric L/R) and carves recessed wheel
  * arch wells around the tyres while leaving the tyre cylinders intact for `wheels.ts` `carveWheelWells`.
  */
-function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
+function rebaseBakedCells(kinds, [w, h, d], classes, paintKind, prepared = false) {
   // Initialize every solid voxel to `paintKind` (never leaving `bake.rs`'s light-grey placeholder `1420` on
   // downward-facing mirror undersides, A-pillar overhangs, or headlight rims where 5-view weights sum near zero).
   const out = new Uint16Array(kinds.length)
@@ -3594,6 +3638,8 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
       counts.paint++
     }
   }
+
+  if (prepared) return { kinds: out, counts, voxelRule }
 
   // Wheel arch lining + recessed wheel wells: keep ONLY deep inner-arch cells (`z` inward of outer fender lip)
   // as `LINING_KIND` (`MAT_ROOFING`, which disables detail atlas) so the outer fender arch lip stays smooth `paintKind`!
@@ -4007,12 +4053,14 @@ export function bakeGlbGeometryStage(opts) {
   } = opts
   const s0 = performance.now()
   const glbBytes = readFileSync(glbPath)
+  const recipe = opts.hero ? reviewedHeroRecipe(opts.id, glbBytes, { long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos }) : null
   const hash = createHash('sha256')
     .update(`VWBK:${BAKE_CACHE_VERSION}:`)
     .update(glbBytes)
     .update(JSON.stringify({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos, T, needViews }))
+    .update(recipe?.cacheKey ?? '')
     .digest('hex')
-  const cachePath = cache ? join(resolve(cacheDir), `${hash}.vwbake.bin`) : ''
+  const cachePath = cache && !recipe ? join(resolve(cacheDir), `${hash}.vwbake.bin`) : ''
 
   if (cachePath && existsSync(cachePath)) {
     try {
@@ -4051,7 +4099,7 @@ export function bakeGlbGeometryStage(opts) {
     } catch { /* fall through to cold compute */ }
   }
 
-  const glb = readGlb(glbBytes)
+  const glb = readGlb(glbBytes, { hero: Boolean(recipe) })
   const baked = wasmBakeMesh(glb.verts, glb.indices, {
     long,
     pad,
@@ -4061,13 +4109,21 @@ export function bakeGlbGeometryStage(opts) {
     symmetrize,
     bilateralIters,
     creaseCos,
+    largestComponentOnly: Boolean(recipe),
   })
   if (!baked) throw new Error('wasmBakeMesh failed (core.wasm not loaded or invalid mesh)')
+
+  const source = recipe ? selectHeroBody(glb, baked, recipe) : null
+  if (source) {
+    const core = getFineCore()
+    const ptr = core.bake_indices_room(source.indices.length)
+    new Uint32Array(core.memory.buffer, ptr, source.indices.length).set(source.indices)
+  }
 
   const hasBaseTex = !!glb.baseTex
   const hasMR = !!glb.mrTex
   let views = null
-  if (needViews && glb.baseTex) {
+  if ((needViews || recipe) && glb.baseTex) {
     views = wasmBakeRasterViews(
       glb.uvs,
       glb.baseTex.data,
@@ -4121,6 +4177,7 @@ export function bakeGlbGeometryStage(opts) {
     hasMR,
     hasBaseTex,
     cacheHit: false,
+    ...(source ? { hero: { source, glb, recipe } } : {}),
     cacheKey: hash,
     stage1Ms: +(performance.now() - s0).toFixed(0),
   }
@@ -4243,6 +4300,7 @@ export function bakeGlbToCar(opts) {
     bilateralIters,
     creaseCos,
     needViews: !(extSheetReady && preferSheet),
+    id, hero: opts.hero,
     cache,
     cacheDir,
   })
@@ -4272,7 +4330,7 @@ export function bakeGlbToCar(opts) {
     }
   }
 
-  const useModeA = extSheetReady && (preferSheet || !stage1.hasBaseTex)
+  const useModeA = !stage1.hero && extSheetReady && (preferSheet || !stage1.hasBaseTex)
   if (useModeA) {
     // Mode A: External 5-view sheet + material map (fallback for untextured high-res geometry GLBs).
     const groundRow = (() => {
@@ -4411,6 +4469,7 @@ export function bakeGlbToCar(opts) {
       badges,
       brand,
       semanticMasks: semanticMasks ?? (maskDir || null),
+      preparedWells: stage1.hero?.source.wells,
     })
     outsideKinds = built.kinds
     if (built.voxelRule) voxelRule = built.voxelRule
@@ -5018,6 +5077,7 @@ export function bakeGlbToCar(opts) {
     wells,
     cabin: { seats, eye, per, low: [0, 0, 0] },
     avoidKind: paintKind,
+    hero: Boolean(stage1.hero),
   })
   markVoxelDiff(outsideKinds, mech.kinds, 'chassis-fill')
   outsideKinds = mech.kinds
@@ -5038,8 +5098,9 @@ export function bakeGlbToCar(opts) {
       }
     }
   }
-  const footZLeft = +((zMin + 4) / per).toFixed(2)
-  const footZRight = +((zMax - 4) / per).toFixed(2)
+  const wheelRow = stage1.hero?.source.wheels.slice(2).sort((a,b) => a.z-b.z)
+  const footZLeft = +((wheelRow?.[0].z ?? zMin + 4) / per).toFixed(2)
+  const footZRight = +((wheelRow?.[1].z ?? zMax - 4) / per).toFixed(2)
   const footY = +((frontW.y) / per).toFixed(2)
   const footReach = +Math.max(5.5, (frontW.r + 6.5) / per).toFixed(2)
   const frontX = +(frontW.x / per).toFixed(2)
@@ -5097,7 +5158,7 @@ export function bakeGlbToCar(opts) {
       }
     }
     // Carve invisible static outer tyre cavities out of coarse physics `bodyCoarse` so cleaved noses rest flush on asphalt (#584).
-    for (const wl of wells) {
+    for (const wl of stage1.hero ? [] : wells) {
       for (let cy = 0; cy < ch; cy++) {
         const fy = (cy + 0.5) * 4
         if (fy >= wl.y + wl.r * 0.25) continue
@@ -5156,11 +5217,16 @@ export function bakeGlbToCar(opts) {
     writeSemanticMasks(exportMasksDir, builtClassified, { assetId: id, assetType: kind, mode: 'full' })
   }
 
+  const mechanical = mech.authored ? packHeroMechanical(mech.authored,baked.size) : null
+  const hero = stage1.hero ? bakeReviewedHero({ ...stage1.hero, baked, outside, eye, seats, bodyCoarse, mechanical }) : null
+  if (hero) record.heroCharts = hero.heroCharts
+  if (mechanical) record.mechanical = mechanical
   const totalMs = +(performance.now() - t0).toFixed(0)
   const stage2Ms = +(performance.now() - s2Start).toFixed(0)
 
   return {
     record,
+    ...(hero ? { heroBytes: hero.heroBytes } : {}),
     ...(builtProvenance ? { provenance: builtProvenance } : {}),
     ...(builtClassified ? { classified: builtClassified } : {}),
     stats: {
@@ -5178,6 +5244,7 @@ export function bakeGlbToCar(opts) {
       cabinCells: cab.laid,
       cabinClipped: clipped.clipped,
       chassisCells: mech.added,
+      ...(hero ? { hero: hero.stats } : {}),
       wells,
       detail: detailStats,
       views: viewStats,
@@ -5186,10 +5253,27 @@ export function bakeGlbToCar(opts) {
 }
 
 /** Writes a baked car JSON and merges/updates `index.json` in `outDir`. */
-export function writeBakedCar(outDir, id, record) {
-  mkdirSync(outDir, { recursive: true })
-  const body = JSON.stringify(record)
-  writeFileSync(join(outDir, `${id}.json`), body)
+export function writeBakedCar(outDir, id, record, { heroBytes = null } = {}) {
+  let published = record
+  if (heroBytes) {
+    validateHeroMesh(heroBytes)
+    const sha256 = createHash('sha256').update(heroBytes).digest('hex')
+    const url = `${sha256}.hms`
+    writeAtomic(join(outDir, url), heroBytes)
+    published = { ...record, heroMesh: { version: 1, url, sha256, byteLength: heroBytes.byteLength } }
+  } else if (record.heroMesh) {
+    const { version, url, sha256, byteLength } = record.heroMesh
+    if (version !== 1 || !/^[\da-f]{64}$/.test(sha256) || url !== `${sha256}.hms`) {
+      throw new Error('invalid HMS1 descriptor')
+    }
+    const bytes = readFileSync(join(outDir, url))
+    if (bytes.byteLength !== byteLength || createHash('sha256').update(bytes).digest('hex') !== sha256) {
+      throw new Error('HMS1 descriptor does not match the local sidecar')
+    }
+    validateHeroMesh(bytes)
+  }
+  const body = JSON.stringify(published)
+  writeAtomic(join(outDir, `${id}.json`), body)
   const entry = {
     id,
     name: record.name,
@@ -5208,7 +5292,7 @@ export function writeBakedCar(outDir, id, record) {
   }
   index.cars = (index.cars ?? []).filter((c) => c.id !== id)
   index.cars.push(entry)
-  writeFileSync(indexPath, JSON.stringify(index, null, 1))
+  writeAtomic(indexPath, JSON.stringify(index, null, 1))
   return entry
 }
 
@@ -5226,14 +5310,16 @@ if (isMain) {
     process.exit(1)
   }
   const outAbs = resolve(outDir)
-  const { record, provenance, stats } = bakeGlbToCar({
+  const { record, provenance, stats, heroBytes } = bakeGlbToCar({
     glbPath: resolve(glbPath),
     id,
+    hero: id === 'suv',
     name: arg('name', id),
     long: Number(arg('long', '184')),
     fitTall: Number(arg('tall', '0')),
     fitWide: Number(arg('wide', '0')),
     flipFront: flag('flip-front'),
+    bilateralIters: Number(arg('bilateral-iters', '3')),
     sheetPath: arg('sheet') ? resolve(arg('sheet')) : '',
     matsPath: arg('mats') ? resolve(arg('mats')) : '',
     cabin: arg('cabin', 'saloon'),
@@ -5247,7 +5333,7 @@ if (isMain) {
     ...(arg('export-masks') ? { exportMasksDir: resolve(arg('export-masks')) } : {}),
     provenance: !flag('no-provenance'),
   })
-  const entry = writeBakedCar(outAbs, id, record)
+  const entry = writeBakedCar(outAbs, id, record, { heroBytes })
   if (provenance) writeProvenance(join(outAbs, id), provenance)
   console.log(`baked ${id} (${record.name}) in ${stats.ms} ms (${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms) -> ${join(outAbs, entry.path)} (${(entry.bytes / 1024).toFixed(0)} KB)`)
   console.log(`  size=${stats.size.join('x')} body=${stats.bodySize.join('x')} surface=${stats.surfaceCorners} corners (${(stats.surfaceBytes / 1024).toFixed(0)} KB b64) detail=${(stats.detailBytes / 1024).toFixed(0)} KB cabin=${stats.cabinCells} cells (${stats.cabinClipped} clipped)`)

@@ -1,0 +1,174 @@
+import { fitCabin } from '../page/living.ts'
+import { computeCarPlayScreenLocal } from '../page/carplay.ts'
+import { blend, cross, difference, dot, pointAt, unit } from './hero-mesh.mjs'
+
+const GLASS = 1
+const CABIN_SHELL = 5
+
+/** Directed pane sockets. Both sides of every source edge share welded IDs. */
+function paneLoops({ positions, indices, labels }) {
+  const byTail = new Map()
+  const sides = new Map()
+  const faceNormals = new Map()
+  for (let f = 0; f < labels.length; f++) {
+    if (labels[f] !== GLASS) continue
+    const face = indices.subarray(f * 3, f * 3 + 3)
+    const [a, b, c] = Array.from(face, (id) => pointAt(positions, id))
+    const n = cross(difference(b, a), difference(c, a))
+    for (const id of face) {
+      const sum = faceNormals.get(id)
+      faceNormals.set(id, sum ? sum.map((x, i) => x + n[i]) : n)
+    }
+    for (let i = 0; i < 3; i++) {
+      const a = face[i], b = face[(i + 1) % 3]
+      const key = Math.min(a, b) * (positions.length / 3) + Math.max(a, b)
+      if (!sides.delete(key)) sides.set(key, { a, b })
+    }
+  }
+  for (const e of sides.values()) {
+    if (!byTail.has(e.a)) byTail.set(e.a, [])
+    byTail.get(e.a).push(e)
+  }
+  const visited = new Set()
+  const loops = []
+  for (const seed of sides.values()) {
+    if (visited.has(seed)) continue
+    const ids = []
+    let edge = seed
+    do {
+      visited.add(edge)
+      ids.push(edge.a)
+      if (edge.b === seed.a) break
+      edge = byTail.get(edge.b)?.find((next) => !visited.has(next))
+      if (!edge) throw new Error('glass socket has an open perimeter')
+    } while (!visited.has(edge))
+    const points = ids.map((id) => pointAt(positions, id))
+    const centroid = [0, 1, 2].map((axis) => points.reduce((sum, p) => sum + p[axis], 0) / points.length)
+    const area = points.reduce((sum, p, i) => {
+      const a = difference(p, centroid), b = difference(points[(i + 1) % points.length], centroid)
+      return sum.map((v, j) => v + cross(a, b)[j])
+    }, [0, 0, 0])
+    // Tiny islands in the evidence cannot be used as cabin openings.
+    if (Math.hypot(...area) >= 80) loops.push({ points, centroid, area: Math.hypot(...area) / 2, normals: ids.map((id) => unit(faceNormals.get(id))) })
+  }
+  return loops
+}
+
+function resample({ points, normals }, count) {
+  const lengths = points.map((p, i) => Math.hypot(...difference(p, points[(i + 1) % points.length])))
+  const period = lengths.reduce((a,b) => a+b, 0)
+  let cursor = 0, start = 0
+  return Array.from({ length: count }, (_, i) => {
+    const at = i * period / count
+    while (at > start + lengths[cursor]) start += lengths[cursor++]
+    const next = (cursor + 1) % points.length
+    const t = (at - start) / lengths[cursor]
+    return {
+      p: blend([points[cursor], points[next]], [1-t, t]),
+      n: unit(blend([normals[cursor], normals[next]], [1-t, t])),
+    }
+  })
+}
+
+function intersection(origin, target, a, b, c) {
+  const motion = difference(target, origin)
+  const ab = difference(b, a), ac = difference(c, a)
+  const h = cross(motion, ac), det = dot(ab, h)
+  if (Math.abs(det) < 1e-7) return false
+  const s = difference(origin, a), u = dot(s, h) / det
+  if (u < 0 || u > 1) return false
+  const q = cross(s, ab), v = dot(motion, q) / det
+  if (v < 0 || u + v > 1) return false
+  const t = dot(ac, q) / det
+  return t > 1e-5 && t < 1 - 1e-5
+}
+
+/** Form rounded inward returns along the reviewed glass sockets in fine cells. */
+export function buildHeroCabin(exterior, { eye, outside, seats }) {
+  const loops = paneLoops(exterior)
+  if (loops.length < 8) throw new Error(`expected the eight Richter pane sockets, found ${loops.length}`)
+  const vertices = [], triangles = [], innerRings = []
+  const profiles = [[0.02, 0.15], [0.05, 0.50], [0.20, 1.05], [0.65, 1.65]]
+  const samplesPerLoop = Math.max(16, Math.floor(264 / loops.length))
+  for (const loop of loops) {
+    const samples = resample(loop, samplesPerLoop)
+    const base = vertices.length
+    innerRings.push(samples.map((_,i) => base + i * profiles.length + profiles.length - 1))
+    for (let i = 0; i < samples.length; i++) {
+      const { p, n } = samples[i]
+      const tangent = unit(difference(samples[(i + 1) % samples.length].p, samples[(i + samples.length - 1) % samples.length].p))
+      const outward = unit(cross(tangent, n))
+      for (const [across, depth] of profiles) {
+        const position = p.map((x, axis) => Math.f16round(x + across * outward[axis] - depth * n[axis]))
+        vertices.push({ p: position, n: unit(n.map((x, axis) => -x - outward[axis] * 0.4)) })
+      }
+    }
+    for (let i = 0; i < samples.length; i++) {
+      for (let ring = 0; ring < profiles.length - 1; ring++) {
+        const a = base + i * profiles.length + ring
+        const b = base + ((i + 1) % samples.length) * profiles.length + ring
+        triangles.push([a, b, a + 1], [a + 1, b, b + 1])
+      }
+    }
+  }
+  // Attach the inner edges of nearby fascia loops across the pillars.
+  const joins = []
+  const root = innerRings.map((_,i) => i)
+  const find = (i) => {
+    while (root[i] !== i) i = root[i]
+    return i
+  }
+  for (let i=0; i<innerRings.length; i++) for (let j=i+1; j<innerRings.length; j++) {
+    const first = innerRings[i], second = innerRings[j]
+    let best = null
+    for (let a=0; a<first.length; a++) for (let c=0; c<second.length; c++) {
+      const pair = [first[a], first[(a+1)%first.length], second[c], second[(c+1)%second.length]]
+      const [p,q,r,s] = pair.map((id) => vertices[id].p)
+      const width = Math.max(Math.hypot(...difference(p,s)), Math.hypot(...difference(q,r)))
+      if (width > 15 || width >= (best?.width ?? Infinity)) continue
+      const normal = blend(pair.map((id) => vertices[id].n), [0.25,0.25,0.25,0.25])
+      if (dot(normal,cross(difference(q,p),difference(r,p))) <= 0 ||
+          dot(normal,cross(difference(r,p),difference(s,p))) <= 0) continue
+      best = { pair, i, j, width }
+    }
+    if (best) joins.push(best)
+  }
+  joins.sort((a,b) => a.width-b.width)
+  const used = new Set()
+  let joined = 0
+  for (const { i, j, pair: [a,b,c,d] } of joins) {
+    const x = find(i), y = find(j)
+    if (x === y || used.has(a) || used.has(c)) continue
+    used.add(a); used.add(c)
+    root[x] = y
+    joined++
+    triangles.push([a,b,c], [a,c,d])
+  }
+  const size = outside.size.map((v) => v / outside.per)
+  const fit = fitCabin(size,0,seats,eye,[outside])
+  const per = outside.per
+  const toFine = (p) => p.map((x, i) => (x - outside.low[i]) * per)
+  const screen = computeCarPlayScreenLocal('suv', { eye, outside: { ...outside, cells: outside.kinds } })
+  const eyeFine = toFine(eye)
+  // Shift the origin toward the display until the center ray is 40 cm long.
+  const center = toFine(screen.center)
+  const aim = unit(difference(eyeFine, center))
+  const nearEye = center.map((x, i) => x + aim[i] * 4 * per)
+  const hits = (a, b) => triangles.some((ids) => intersection(a, b, ...ids.map((id) => vertices[id].p)))
+  let clear = 0, rays = 0, clear40Cm = 0, rays40Cm = 0
+  for (const origin of [eyeFine, nearEye]) {
+    for (let row = 0; row <= 8; row++) for (let column = 0; column <= 12; column++) {
+      const u = column / 6 - 1, v = row / 4 - 1
+      const target = center.map((x, i) => x + per * (screen.hu[i] * u + screen.hv[i] * v))
+      const unobstructed = !hits(origin, target)
+      rays++
+      if (unobstructed) clear++
+      if (origin === nearEye) {
+        rays40Cm++
+        if (unobstructed) clear40Cm++
+      }
+    }
+  }
+  const panesClear = loops.filter(({ centroid }) => !hits(eyeFine, centroid)).length
+  return { layer: CABIN_SHELL, vertices, triangles, panesClear, panes: loops.length, clear, rays, clear40Cm, rays40Cm, joined, enclosed: fit.enclosed }
+}

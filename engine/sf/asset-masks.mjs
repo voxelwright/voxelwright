@@ -234,6 +234,17 @@ export function writeSemanticMasks(dir, classified, meta = {}) {
   return { dir: outDir, manifest }
 }
 
+/** Read the canonical mask palette from one bottom-up PNG. */
+export function decodeSemanticMask(bytes) {
+  const { width: W, height: H, data } = readPng(bytes)
+  const mask = new Uint8Array(W * H)
+  for (let t = 0; t < mask.length; t++) {
+    const o = t * 4
+    mask[t] = snapPixelToMaskId(data[o], data[o + 1], data[o + 2], data[o + 3])
+  }
+  return { W, H, mask }
+}
+
 /**
  * Loads semantic masks from `dir`. Transparent pixels (`alpha < 128`) become `0` (`NONE` in `full` mode,
  * or "fall through to automatic classifier" in `override` mode).
@@ -253,19 +264,14 @@ export function readSemanticMasks(dir, viewDims = null) {
     const pngPath = join(maskDir, `${name}.png`)
     if (!existsSync(pngPath)) continue
     foundAny = true
-    const png = readPng(readFileSync(pngPath))
+    const view = decodeSemanticMask(readFileSync(pngPath))
     if (viewDims?.[name]) {
       const exp = viewDims[name]
-      if (png.width !== exp.W || png.height !== exp.H) {
-        throw new Error(`Semantic mask ${pngPath} is ${png.width}x${png.height}, expected ${exp.W}x${exp.H} to match baked view "${name}".`)
+      if (view.W !== exp.W || view.H !== exp.H) {
+        throw new Error(`Semantic mask ${pngPath} is ${view.W}x${view.H}, expected ${exp.W}x${exp.H} to match baked view "${name}".`)
       }
     }
-    const ids = new Uint8Array(png.width * png.height)
-    for (let t = 0; t < ids.length; t++) {
-      const o = t * 4
-      ids[t] = snapPixelToMaskId(png.data[o], png.data[o + 1], png.data[o + 2], png.data[o + 3])
-    }
-    views[name] = { W: png.width, H: png.height, mask: ids }
+    views[name] = view
   }
   if (!foundAny) return null
   return { mode, meta, views }

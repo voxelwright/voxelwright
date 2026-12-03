@@ -1,0 +1,267 @@
+{
+  "version": 1,
+  "mode": "override",
+  "assetId": "suv",
+  "assetType": "vehicle",
+  "yAxis": "bottom-up (matches detailAtlas tx,ty)",
+  "views": {
+    "front": {
+      "W": 368,
+      "H": 280
+    },
+    "rear": {
+      "W": 368,
+      "H": 280
+    },
+    "left": {
+      "W": 752,
+      "H": 280
+    },
+    "right": {
+      "W": 752,
+      "H": 280
+    },
+    "top": {
+      "W": 752,
+      "H": 368
+    }
+  },
+  "classes": {
+    "NONE": {
+      "id": 0,
+      "rgba": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "aliases": [
+        "EMPTY",
+        "VOID"
+      ]
+    },
+    "PAINT": {
+      "id": 1,
+      "rgba": [
+        230,
+        57,
+        70,
+        255
+      ],
+      "aliases": [
+        "ALBEDO"
+      ]
+    },
+    "TRIM": {
+      "id": 2,
+      "rgba": [
+        58,
+        134,
+        255,
+        255
+      ],
+      "aliases": [
+        "MATTE"
+      ]
+    },
+    "GLASS": {
+      "id": 3,
+      "rgba": [
+        0,
+        245,
+        212,
+        255
+      ],
+      "aliases": []
+    },
+    "LAMP": {
+      "id": 4,
+      "rgba": [
+        255,
+        190,
+        11,
+        255
+      ],
+      "aliases": [
+        "EMISSIVE"
+      ]
+    },
+    "WHEEL": {
+      "id": 5,
+      "rgba": [
+        155,
+        93,
+        229,
+        255
+      ],
+      "aliases": []
+    },
+    "CHROME": {
+      "id": 6,
+      "rgba": [
+        216,
+        226,
+        220,
+        255
+      ],
+      "aliases": [
+        "METAL"
+      ]
+    },
+    "RUBBER": {
+      "id": 7,
+      "rgba": [
+        92,
+        71,
+        66,
+        255
+      ],
+      "aliases": [
+        "TYRE"
+      ]
+    },
+    "BADGE": {
+      "id": 8,
+      "rgba": [
+        255,
+        0,
+        110,
+        255
+      ],
+      "aliases": []
+    },
+    "PLATE": {
+      "id": 9,
+      "rgba": [
+        46,
+        196,
+        182,
+        255
+      ],
+      "aliases": []
+    }
+  },
+  "review": "Corrected orthographic traces for spoiler lip, mirror caps and windshield header.",
+  "sourceSha256": "44a229d88dec44b25fbde8c3665f98aecba5af4f321f3d17739b1a6f15852573",
+  "components": [
+    330002,
+    43360,
+    42188,
+    42188,
+    42174
+  ],
+  "componentSha256": "2e06b6a6ec138ae756b18f758f836a090bb2b231d6a114eaf0139933de0b7fdb",
+  "projection": {
+    "pose": {
+      "long": 184,
+      "pad": 2,
+      "fitTall": 0.357,
+      "fitWide": 0.4013,
+      "bilateralIters": 5
+    },
+    "scale": 4,
+    "axes": [
+      "right",
+      "left",
+      "top",
+      "front",
+      "rear"
+    ],
+    "size": [
+      188,
+      70,
+      92
+    ],
+    "component": 0
+  },
+  "maskSha256": {
+    "front": "97be5a5eec79761740a5ca0af22d3723ae4e8e952854eabb4207450679807dbd",
+    "rear": "f86cd25feb50f36b8dad404cda20b9d343d0b2509a7f64d5594ce485728e556f",
+    "left": "f57b947b369896907c35aab0a530b2a06fe0ced518dfa35adfe809ef71f0ec47",
+    "right": "f57b947b369896907c35aab0a530b2a06fe0ced518dfa35adfe809ef71f0ec47",
+    "top": "f81ed80e9bca5e8479140aad38d5e3c9f20528c7c41e3212a4b06187d4c38ba8"
+  },
+  "seeds": [],
+  "marks": [
+    {
+      "view": "front",
+      "layer": 2,
+      "role": "FRIT",
+      "line": [
+        [
+          75,
+          212
+        ],
+        [
+          83,
+          225
+        ],
+        [
+          96,
+          230
+        ],
+        [
+          260,
+          230
+        ],
+        [
+          279,
+          226
+        ],
+        [
+          290,
+          214
+        ]
+      ],
+      "radius": 1.25
+    },
+    {
+      "view": "left",
+      "layer": 0,
+      "role": "SHUTLINE",
+      "line": [
+        [
+          511,
+          144
+        ],
+        [
+          513,
+          122
+        ],
+        [
+          513,
+          97
+        ],
+        [
+          509,
+          73
+        ]
+      ],
+      "radius": 1
+    },
+    {
+      "view": "right",
+      "layer": 0,
+      "role": "SHUTLINE",
+      "line": [
+        [
+          511,
+          144
+        ],
+        [
+          513,
+          122
+        ],
+        [
+          513,
+          97
+        ],
+        [
+          509,
+          73
+        ]
+      ],
+      "radius": 1
+    }
+  ]
+}

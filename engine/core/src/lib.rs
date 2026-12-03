@@ -12,6 +12,11 @@ pub mod bay;
 pub mod beams;
 pub mod bridges;
 pub mod heroes;
+mod hero_topology;
+mod hero_qem;
+mod hero_surface;
+mod hero_format;
+mod hero_cut;
 pub mod bodies;
 pub mod broadphase;
 pub mod city;
@@ -747,6 +752,12 @@ fn prune_phone_ground_edits(i: &mut Instance) {
         b.ground.shrink_edit_indices();
         b.invalidate_joint_world_anchors();
     }
+}
+
+/// Current material weight without changing the world table.
+#[unsafe(no_mangle)]
+pub extern "C" fn material_weight(material: u32) -> f32 {
+    kinds::weighs((material & 255) as u8)
 }
 
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
@@ -2595,7 +2606,7 @@ pub extern "C" fn bake_mr_room(bytes: usize) -> *mut u8 {
 }
 
 /// Runs the true-surface mesh baker on `bake_buf.verts` and `bake_buf.indices`.
-/// `flags`: bit 0 = flip_front, bit 1 = symmetrize.
+/// `flags`: bit 0 = flip_front, bit 1 = symmetrize, bit 2 = bake only the largest closed component.
 /// Writes cells into `fine_buf.out_cells`, surface `[idx, word]` pairs into `fine_buf.surface`,
 /// posed vertices into `bake_buf.posed_verts`, and metrics into `bake_buf.metrics`.
 /// Returns `1` on success or `0` on invalid input.
@@ -2624,11 +2635,12 @@ pub extern "C" fn bake_mesh(
             crease_cos,
             paint_kind: paint_kind as u16,
         };
-        let Some(out) = bake::bake_mesh_data(&i.bake_buf.verts, &i.bake_buf.indices, &spec) else {
+        let Some(out) = bake::bake_selected_mesh(&i.bake_buf.verts, &i.bake_buf.indices, &spec, (flags & 4) != 0) else {
             return 0;
         };
         i.bake_buf.size = out.size;
         i.bake_buf.posed_verts = out.posed_verts;
+        i.bake_buf.normal_axes = out.normal_axes;
         i.fine_buf.out_size = out.size;
         i.fine_buf.out_cells = out.cells;
         i.fine_buf.surface = out.surface;
@@ -2659,6 +2671,11 @@ pub extern "C" fn bake_mesh(
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_posed_verts_ptr() -> *const f32 {
     INSTANCE.with_borrow(|i| i.bake_buf.posed_verts.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_normal_axes_ptr() -> *const [f32; 3] {
+    INSTANCE.with_borrow(|i| i.bake_buf.normal_axes.as_ptr())
 }
 
 #[unsafe(no_mangle)]

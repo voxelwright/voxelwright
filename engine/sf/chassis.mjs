@@ -150,7 +150,9 @@ export function panelBoxesOf(size, per = 4, wells = null) {
  * Returns `{ kinds, added, powertrain, parts, firewallX, rearBulkheadX, underbodyTop }`.
  * Never mutates `outsideKinds`.
  */
-export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'combustion', wells = null, cabin = null, avoidKind = 0 } = {}) {
+export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'combustion', wells = null, cabin = null, avoidKind = 0, hero = false } = {}) {
+  const shaped = hero && powertrain === 'combustion'
+  const authored = shaped ? new Uint8Array(outsideKinds.length) : null
   const safeKind = (kind) => {
     if (!avoidKind || kind !== avoidKind || (kind & 15) !== STEEL) return kind
     const pal = (kind >> 8) & 255
@@ -269,7 +271,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     battery: 0,
   }
   if (intX0 >= intX1 || intY0 >= intY1 || intZ0 >= intZ1) {
-    return { kinds: out, added: 0, powertrain, parts, firewallX: 0, rearBulkheadX: 0, underbodyTop: 0 }
+    return { kinds: out, ...(authored ? { authored } : {}), added: 0, powertrain, parts, firewallX: 0, rearBulkheadX: 0, underbodyTop: 0 }
   }
 
   // Wheel well anchors (fine-grid coords).
@@ -352,6 +354,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     if (checkCabin && inCabinKeepOut(x, y, z)) return false
     if (out[i] === 0) added++
     out[i] = safeKind(kind)
+    if (authored) authored[i] = 1
     parts[bucket]++
     return true
   }
@@ -402,10 +405,23 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
   fillBox(frontBeamX0, frontBeamX1, beamY0, beamY1, beamZ0, beamZ1, CHASSIS_KINDS.crashBeam, 'crashBeams')
   fillBox(rearBeamX0, rearBeamX1, beamY0, beamY1, beamZ0, beamZ1, CHASSIS_KINDS.crashBeam, 'crashBeams')
   // Crush cans connecting frame rail tips to front & rear crash beams.
-  fillBox(frontBeamX0 - 4, frontBeamX0, railY0, beamY1, railLZ0, railLZ1, CHASSIS_KINDS.crashBeam, 'crashBeams')
-  fillBox(frontBeamX0 - 4, frontBeamX0, railY0, beamY1, railRZ0, railRZ1, CHASSIS_KINDS.crashBeam, 'crashBeams')
-  fillBox(rearBeamX1, rearBeamX1 + 4, railY0, beamY1, railLZ0, railLZ1, CHASSIS_KINDS.crashBeam, 'crashBeams')
-  fillBox(rearBeamX1, rearBeamX1 + 4, railY0, beamY1, railRZ0, railRZ1, CHASSIS_KINDS.crashBeam, 'crashBeams')
+  if (shaped) {
+    for (const [beamX, towardBay] of [[frontBeamX0, -1], [rearBeamX1, 1]]) {
+      for (const [z0, z1] of [[railLZ0, railLZ1], [railRZ0, railRZ1]]) {
+        for (let slice = 0; slice <= 6; slice++) {
+          const x = beamX + slice * towardBay
+          const shoulder = slice < 2 ? 1 : 0
+          const top = Math.max(railY1, beamY1 - slice)
+          fillBox(x, x, railY0, top, z0 - shoulder, z1 + shoulder, CHASSIS_KINDS.crashBeam, 'crashBeams')
+        }
+      }
+    }
+  } else {
+    fillBox(frontBeamX0 - 4, frontBeamX0, railY0, beamY1, railLZ0, railLZ1, CHASSIS_KINDS.crashBeam, 'crashBeams')
+    fillBox(frontBeamX0 - 4, frontBeamX0, railY0, beamY1, railRZ0, railRZ1, CHASSIS_KINDS.crashBeam, 'crashBeams')
+    fillBox(rearBeamX1, rearBeamX1 + 4, railY0, beamY1, railLZ0, railLZ1, CHASSIS_KINDS.crashBeam, 'crashBeams')
+    fillBox(rearBeamX1, rearBeamX1 + 4, railY0, beamY1, railRZ0, railRZ1, CHASSIS_KINDS.crashBeam, 'crashBeams')
+  }
 
   // ── 6. Front & rear MacPherson strut towers ──
   const buildStrutTower = (cx, sideSign, topY) => {
@@ -417,7 +433,8 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     for (let y = yStart; y <= yEnd; y++) {
       // Taper slightly toward top mount dome.
       const t = (y - yStart) / Math.max(1, yEnd - yStart)
-      const rad = r * (1.0 - 0.22 * t)
+      const dome = shaped ? Math.min(1, Math.sqrt(Math.max(0.22, (yEnd - y + 1) / 4))) : 1
+      const rad = r * (1.0 - 0.22 * t) * dome
       const rad2 = rad * rad
       for (let z = Math.floor(cz - r); z <= Math.ceil(cz + r); z++) {
         for (let x = Math.floor(cx - r); x <= Math.ceil(cx + r); x++) {
@@ -600,12 +617,38 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     const apronY1 = Math.min(beltY - 1, Math.round(h * 0.56))
     // Closed dark stamped inner fender aprons / wheelhouse liners on BOTH flanks + full-floor steel engine-bay
     // subframe cradle & lower splash pan so cleaved engine bays never reveal an open black/asphalt void underneath!
-    fillBox(firewallX, frontBeamX1, apronY0, apronY1, railLZ0, railLZ1, CHASSIS_KINDS.apron, 'rails')
-    fillBox(firewallX, frontBeamX1, apronY0, apronY1, railRZ0, railRZ1, CHASSIS_KINDS.apron, 'rails')
-    fillBox(firewallX, frontBeamX1, railY0, railY0 + 1, innerZ0, innerZ1, CHASSIS_KINDS.frameRail, 'rails')
-    // Solid dark inner wheelhouse bulkhead baffles closing off the upper fender pockets behind the front tires
-    fillBox(firewallX, frontBeamX1 - 2, railY0 + 1, apronY1, intZ0 + 1, railLZ0, CHASSIS_KINDS.apron, 'rails')
-    fillBox(firewallX, frontBeamX1 - 2, railY0 + 1, apronY1, railRZ1, intZ1 - 1, CHASSIS_KINDS.apron, 'rails')
+    if (shaped) {
+      fillBox(firewallX, frontBeamX1, railY0, railY0 + 1, innerZ0, innerZ1, CHASSIS_KINDS.frameRail, 'rails')
+      // Place the outboard return above the measured tire arc and run the inner
+      // wall down to the rail. The flange turns toward the dome over the crown.
+      const radius = frontW.r + 2
+      const axle = Math.round(frontW.x)
+      for (const [rail, side] of [[railLZ0, -1], [railRZ1, 1]]) {
+        const edge = side < 0 ? intZ0 + 1 : intZ1 - 1
+        for (let x = firewallX; x <= frontBeamX1; x++) {
+          const offset = x - frontW.x
+          const rises = Math.abs(offset) < radius
+          const crown = rises ? Math.ceil(frontW.y + Math.sqrt(radius * radius - offset * offset)) : apronY0
+          const cap = Math.min(apronY1, Math.max(apronY0 + 2, crown + 1))
+          const wall = rail + side * Math.round(2 * Math.max(0, 1 - Math.abs(offset) / radius))
+          fillBox(x, x, apronY0, cap, Math.min(rail, wall), Math.max(rail, wall), CHASSIS_KINDS.apron, 'rails')
+          if (crown <= apronY1) {
+            fillBox(x, x, cap - 1, cap, Math.min(wall, edge), Math.max(wall, edge), CHASSIS_KINDS.apron, 'rails')
+            setCell(x, cap + 1, wall, CHASSIS_KINDS.frameRail, 'rails')
+          }
+          if (x <= axle && x < firewallX + 9) {
+            const reach = Math.ceil((9 - (x - firewallX)) / 3)
+            fillBox(x, x, apronY0, cap, Math.min(rail, rail - side * reach), Math.max(rail, rail - side * reach), CHASSIS_KINDS.strutTower, 'strutTowers')
+          }
+        }
+      }
+    } else {
+      fillBox(firewallX, frontBeamX1, apronY0, apronY1, railLZ0, railLZ1, CHASSIS_KINDS.apron, 'rails')
+      fillBox(firewallX, frontBeamX1, apronY0, apronY1, railRZ0, railRZ1, CHASSIS_KINDS.apron, 'rails')
+      fillBox(firewallX, frontBeamX1, railY0, railY0 + 1, innerZ0, innerZ1, CHASSIS_KINDS.frameRail, 'rails')
+      fillBox(firewallX, frontBeamX1 - 2, railY0 + 1, apronY1, intZ0 + 1, railLZ0, CHASSIS_KINDS.apron, 'rails')
+      fillBox(firewallX, frontBeamX1 - 2, railY0 + 1, apronY1, railRZ1, intZ1 - 1, CHASSIS_KINDS.apron, 'rails')
+    }
     // Solid dark matte rear headlight buckets & front radiator core support flanking the radiator out to both fenders
     // so cleaving behind the front bumper leaves a 100% opaque, solid nose clip with zero asphalt peek-through!
     const coreX1 = Math.min(intX1 - 1, frontBeamX1)
@@ -631,6 +674,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
           const isTank = z <= radZ0 + 1 || z >= radZ1 - 1 || y <= radY0 + 1 || y >= radY1 - 1
           // Front layers (x > radX0) stay 100% solid metallic condenser/radiator fin stack (zero sky/road leak!);
           // rear shroud face (x === radX0) carves twin recessed circular electric cooling-fan hubs & blades!
+          if (shaped && !isTank && x === radX1 && ((y + (z & 1)) & 1) !== 0) continue
           if (!isTank && x === radX0) {
             const dFanL = Math.hypot(y - fanCy, z - (midZ - fanR * 1.12))
             const dFanR = Math.hypot(y - fanCy, z - (midZ + fanR * 1.12))
@@ -663,12 +707,13 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     for (let y = engY0; y <= engY1; y++) {
       const isSump = y < engY0 + 3
       const isHead = y >= engY1 - 3
-      const narrow = isSump ? 1 : 0
+      const narrow = shaped ? (isSump ? Math.max(1, engY0 + 3 - y) : isHead ? 1 : 0) : isSump ? 1 : 0
+      const endInset = shaped && (y === engY0 || y === engY1) ? 1 : 0
       for (let z = engZ0 + narrow; z <= engZ1 - narrow; z++) {
         const dzMid = Math.abs(z - midZ)
-        for (let x = engX0; x <= engX1; x++) {
+        for (let x = engX0 + endInset; x <= engX1 - endInset; x++) {
           let kind = isSump ? CHASSIS_KINDS.sump : isHead ? CHASSIS_KINDS.cylinderHead : CHASSIS_KINDS.engineBlock
-          if (!isSump && dzMid <= Math.max(2, engHalfZ - 1.3) && y >= engY0 + 4) {
+          if (!shaped && !isSump && dzMid <= Math.max(2, engHalfZ - 1.3) && y >= engY0 + 4) {
             // 4 hollow inline cylinder bore chambers with gleaming steel piston crowns & deep cutaway cavities
             // so any vertical slice through the engine block reveals unmistakable 3D mechanical depth!
             const phase = ((x - engX0) * 4) / engSpanX
@@ -685,6 +730,18 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
             }
           }
           setCell(x, y, z, kind, 'engine')
+        }
+      }
+    }
+
+    if (shaped) {
+      for (const mountX of [engX0 + 3, engX1 - 3]) {
+        for (const [inner, outer] of [[engZ0 + 2, railLZ1], [engZ1 - 2, railRZ0]]) {
+          const span = Math.max(1, Math.abs(inner - outer))
+          for (let z = Math.min(inner, outer); z <= Math.max(inner, outer); z++) {
+            const y = railY0 + Math.round(4 * Math.abs(z - outer) / span)
+            fillBox(mountX - 1, mountX + 1, y, y + 2, z, z, CHASSIS_KINDS.strutTower, 'engine')
+          }
         }
       }
     }
@@ -783,5 +840,5 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     }
   }
 
-  return { kinds: out, added, powertrain, parts, firewallX, rearBulkheadX, underbodyTop }
+  return { kinds: out, ...(authored ? { authored } : {}), added, powertrain, parts, firewallX, rearBulkheadX, underbodyTop }
 }

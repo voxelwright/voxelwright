@@ -138,6 +138,31 @@ test('combustion mechanical interior builds all parts with zero surface/glass bl
   }
 })
 
+test('hero combustion owns only newly authored internal cells and varies engine cross sections', () => {
+  const res = buildMechanicalInterior(skin, size, { powertrain: 'combustion', wells, hero: true })
+  assertInteriorInvariants(skin, size, res, 'combustion')
+  const [w, h, d] = size
+  const sections = new Map()
+  let authored = 0
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+    const i = x + w * (z + d * y)
+    assert.equal(res.authored[i], Number(!skin[i] && !!res.kinds[i]))
+    if (!res.authored[i]) continue
+    authored++
+    assert.notEqual(res.kinds[i], 1292)
+    if (![CHASSIS_KINDS.sump, CHASSIS_KINDS.engineBlock, CHASSIS_KINDS.cylinderHead].includes(res.kinds[i])) continue
+    const section = sections.get(y) ?? new Set()
+    section.add(x + w * z)
+    sections.set(y, section)
+  }
+  assert.equal(authored, res.added)
+  assert.ok(res.parts.valveCover > 0 && res.parts.radiator > 0)
+  assert.ok([...sections].some(([y, a]) => {
+    const b = sections.get(y + 1), c = sections.get(y + 2)
+    return b && c && new Set([a.size, b.size, c.size]).size === 3
+  }), 'stepped sump has three different consecutive contours')
+})
+
 test('electric mechanical interior builds frunk, inverter, orange HV cables, skateboard battery with zero bleed', () => {
   const res = buildMechanicalInterior(skin, size, { powertrain: 'electric', wells })
   assertInteriorInvariants(skin, size, res, 'electric')

@@ -34,7 +34,7 @@ import { cleanInterior, cleanShell, clipInteriorToShell, fillPockets, groundClea
 import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
 import { brandForCar } from './badges.mjs'
 import { cabinOf } from './cabin.mjs'
-import { bakeGlbToCar, WHEEL_PRESETS, writeProvenance } from './bake-mesh.mjs'
+import { bakeGlbToCar, WHEEL_PRESETS, writeBakedCar, writeProvenance } from './bake-mesh.mjs'
 
 const hereDir = dirname(fileURLToPath(import.meta.url))
 const root = dirname(hereDir)
@@ -217,7 +217,7 @@ const mostOf = (kinds, paint) => { const n = new Map(); for (const k of kinds) i
 /** Real-world proportions & GLB presets for `--baked <dir>` true-surface GLB baking (#262). */
 const BAKED_SPECS = {
   saloon: { glbs: ['marconi-3.glb', 'saloon.glb', 'tesla-views2-colour.glb'], fitTall: 0.307, fitWide: 0.3945, panoramicRoof: true, bilateralIters: 3 },
-  suv: { glbs: ['richter-k3.glb', 'suv.glb', 'bmw-views2-colour.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5 },
+  suv: { glbs: ['richter-k3.glb', 'suv.glb', 'bmw-views2-colour.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5, hero: true },
 }
 
 function runCli(argv = process.argv.slice(2)) {
@@ -230,7 +230,8 @@ function runCli(argv = process.argv.slice(2)) {
   const resolveMaskDir = (id) => {
     const candidates = [
       ...(masksRoot ? [join(resolve(masksRoot), id)] : []),
-      join(hereDir, 'masks', id),
+      // Richter's checked-in traces belong to its fingerprinted hero recipe.
+      ...(id === 'suv' ? [] : [join(hereDir, 'masks', id)]),
       ...(bakedDir ? [join(resolve(bakedDir), `${id}-masks`)] : []),
     ]
     return candidates.find((p) => existsSync(p)) ?? ''
@@ -238,7 +239,11 @@ function runCli(argv = process.argv.slice(2)) {
 
   const library = []
   const missingShelf = []
-  const wrote = (id, record) => {
+  const wrote = (id, record, heroBytes) => {
+    if (heroBytes) {
+      library.push(writeBakedCar(out, id, record, { heroBytes }))
+      return
+    }
     const body = JSON.stringify(record)
     mkdirSync(out, { recursive: true })
     writeFileSync(join(out, `${id}.json`), body)
@@ -261,9 +266,10 @@ function runCli(argv = process.argv.slice(2)) {
         }
         const skipCabin = Boolean(existingCabin)
         const t0 = performance.now()
-        const { record: rawRecord, provenance, stats } = bakeGlbToCar({
+        const { record: rawRecord, provenance, stats, heroBytes } = bakeGlbToCar({
           glbPath,
           id,
+          hero: spec.hero,
           name,
           kind,
           long: 184,
@@ -297,7 +303,7 @@ function runCli(argv = process.argv.slice(2)) {
           ? `reused per=8 cabin (${existingCabin.look.size.join('x')}, skipped cabin rebuild)`
           : `${stats.cabinCells} cabin cells`
         console.log(`  ${id}: baked from GLB ${glbPath}${skipCabin ? ' [--primary-only]' : ''}: ${stats.size.join('x')}, ${stats.surfaceCorners} surface corners, ${cabinSummary} (${totalMs} ms; ${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms${maskDir ? `, masks=${maskDir}` : ''})`)
-        wrote(id, record)
+        wrote(id, record, heroBytes)
         if (provenance) writeProvenance(join(out, id), provenance)
         return
       }

@@ -61,7 +61,7 @@ const inboxDir = arg('inbox', DEFAULT_INBOX)
 const handleInbox = createInboxRoutes(inboxDir, { send: (res, code, body, type) => send(res, code, body, type), foreign })
 /** What the page may ask for: the folders of pages, never the server or its tests. */
 const OPEN = ['probe', 'page']
-const TYPES = { '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
+const TYPES = { '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.hms': 'application/octet-stream', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
 const BODY_MOST = 2 << 20
@@ -169,6 +169,7 @@ async function runWorkbenchBake(body) {
   const styleDefaults = WORKBENCH_VEHICLE_PRESETS[styleKey] ?? {}
   const baked = bakeGlbToCar({
     ...styleDefaults,
+    hero: id === 'suv',
     glbPath: glb,
     id,
     name: typeof body.name === 'string' ? body.name : id,
@@ -184,7 +185,7 @@ async function runWorkbenchBake(body) {
     cache: body.cache !== false,
     provenance: useProvenance,
   })
-  writeBakedCar(outDir, id, baked.record)
+  writeBakedCar(outDir, id, baked.record, { heroBytes: baked.heroBytes })
   if (baked.provenance && useProvenance) writeProvenance(join(outDir, id), baked.provenance)
   const relOut = relative(workbenchDir, outDir)
   const prefix = relOut ? `/workbench/asset/${relOut.split(sep).join('/')}` : '/workbench/asset'
@@ -210,7 +211,7 @@ async function handleWorkbenchRoute(req, res, url) {
     try { rawRel = decodeURIComponent(url.pathname.slice('/workbench/asset/'.length)) } catch { send(res, 400, 'bad path'); return true }
     if (!rawRel || rawRel.includes('..') || rawRel.startsWith('/') || rawRel.startsWith('\\')) { send(res, 403, 'forbidden path'); return true }
     const ext = extname(rawRel)
-    const mime = ext === '.json' ? TYPES['.json'] : ext === '.png' ? 'image/png' : ext === '.bin' ? 'application/octet-stream' : null
+    const mime = ext === '.json' ? TYPES['.json'] : ext === '.png' ? 'image/png' : ext === '.bin' ? 'application/octet-stream' : ext === '.hms' ? TYPES['.hms'] : null
     if (!mime) { send(res, 403, 'unsupported asset type'); return true }
     let filePath = null
     if (rawRel.startsWith('sf/')) {

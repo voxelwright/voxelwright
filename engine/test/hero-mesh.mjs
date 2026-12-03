@@ -1,0 +1,246 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { inflateRawSync } from 'node:zlib'
+import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
+import { inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
+import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
+import { MASK_CLASSES, MASK_ID } from '../sf/asset-masks.mjs'
+import { decodeReviewedHeroMask } from '../sf/hero-bake.mjs'
+import { unrun } from '../page/runs.ts'
+import { readPng, writePng } from '../sf/detail.mjs'
+
+const tetra = [
+  [0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2],
+]
+const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+const corners = faces.flatMap((face) => face.flatMap((id) => tetra[id]))
+
+test('unwelded source attribute corners share geometric topology', () => {
+  const indices = Uint32Array.from({ length: 12 }, (_, i) => i)
+  const { components, membership } = inspectHeroTopology(Float32Array.from(corners), indices)
+  assert.deepEqual(components, [{
+    triangles: 4, vertices: 4, edges: 6, invalidEdges: 0, firstTriangle: 0, euler: 2,
+  }])
+  assert.deepEqual([...membership], [0, 0, 0, 0])
+  assert.deepEqual(inspectHeroTopology(Float32Array.from(corners), indices), { components, membership })
+  indices[11] = 99
+  assert.throws(() => inspectHeroTopology(Float32Array.from(corners), indices), /invalid vertices/)
+})
+
+test('mask votes see only the closest face and preserve a single visible badge texel', () => {
+  const points = Float32Array.of(0, 0, 1, 2, 0, 1, 0, 2, 1, 0, 0, 2, 2, 0, 2, 0, 2, 2)
+  const faces = Uint32Array.of(0, 1, 2, 3, 4, 5)
+  const mask = new Uint8Array(16).fill(MASK_ID.GLASS)
+  mask[0] = MASK_ID.BADGE
+  const evidence = heroViewEvidence(points, faces, [4, 4, 4], 1, { right: { W: 4, H: 4, mask } })
+  assert.equal(evidence.views.right.ids[0], 1)
+  assert.equal(evidence.votes[HERO_LAYER.GLASS], 0)
+  assert.ok(evidence.votes[7 + HERO_LAYER.GLASS] > 0)
+  assert.equal(evidence.votes[7 + HERO_LAYER.BADGE_PLATE], 1)
+  assert.deepEqual(heroViewEvidence(points, faces, [4, 4, 4], 1, { right: { W: 4, H: 4, mask } }), evidence)
+})
+
+test('metadata respects explicit names and transmission without treating alpha as glass', () => {
+  assert.equal(heroMaterialLayer({ name: 'Dark rubber', alphaMode: 'BLEND' }, { 'Dark rubber': 'TRIM_MATTE' }), HERO_LAYER.TRIM_MATTE)
+  assert.equal(heroMaterialLayer({ alphaMode: 'MASK' }), HERO_UNKNOWN)
+  assert.equal(heroMaterialLayer({ alphaMode: 'BLEND' }), HERO_UNKNOWN)
+  assert.equal(heroMaterialLayer({ extensions: { KHR_materials_transmission: { transmissionFactor: 1 } } }), HERO_LAYER.GLASS)
+})
+
+test('reviewed trim seeds hold against a conflicting glass mask', () => {
+  const positions = Float32Array.of(0, 0, 1, 2, 0, 1, 0, 2, 1, 2, 2, 1)
+  const indices = Uint32Array.of(0, 1, 2, 2, 1, 3)
+  const mask = new Uint8Array(16).fill(MASK_ID.GLASS)
+  const input = { positions, indices, size: [4, 4, 4], scale: 1, masks: { right: { W: 4, H: 4, mask } } }
+  assert.deepEqual([...segmentHeroMesh(input).labels], [1, 1])
+  const withTrim = { ...input, overrides: [{ face: 0, layer: HERO_LAYER.TRIM_MATTE }] }
+  const labels = segmentHeroMesh(withTrim).labels
+  assert.equal(labels[0], HERO_LAYER.TRIM_MATTE)
+  assert.deepEqual(segmentHeroMesh(withTrim).labels, labels)
+})
+
+function fixtureGlb() {
+  const pos = Buffer.from(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, -1).buffer)
+  const normals = Buffer.from(Float32Array.of(0, 1, 1, 0, 1, 1, 0, 1, 1).buffer)
+  const indices = Buffer.from(Uint16Array.of(0, 1, 2).buffer)
+  const bin = Buffer.concat([pos, normals, indices, Buffer.alloc(2)])
+  const doc = {
+    asset: { version: '2.0' },
+    scenes: [{ nodes: [0] }],
+    nodes: [{ translation: [2, 3, 4], children: [1] }, { mesh: 0, scale: [-2, 3, 4] }],
+    meshes: [{ primitives: [
+      { attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 },
+      { attributes: { POSITION: 0, NORMAL: 1 }, material: 1 },
+    ] }],
+    materials: [{ name: 'Steel' }, { name: 'Glass' }],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: pos.length },
+      { buffer: 0, byteOffset: pos.length, byteLength: normals.length },
+      { buffer: 0, byteOffset: pos.length + normals.length, byteLength: indices.length },
+    ],
+    accessors: [
+      { bufferView: 0, type: 'VEC3', componentType: 5126, count: 3 },
+      { bufferView: 1, type: 'VEC3', componentType: 5126, count: 3 },
+      { bufferView: 2, type: 'SCALAR', componentType: 5123, count: 3 },
+    ],
+  }
+  const json = JSON.stringify(doc)
+  const payload = Buffer.from(json.padEnd(Math.ceil(Buffer.byteLength(json) / 4) * 4))
+  const head = Buffer.alloc(20)
+  head.write('glTF')
+  head.writeUInt32LE(2, 4)
+  head.writeUInt32LE(28 + payload.length + bin.length, 8)
+  head.writeUInt32LE(payload.length, 12)
+  head.write('JSON', 16)
+  const binHead = Buffer.alloc(8)
+  binHead.writeUInt32LE(bin.length)
+  binHead.write('BIN\0', 4)
+  return Buffer.concat([head, payload, binHead, bin])
+}
+
+test('optional GLB metadata preserves indexed and unindexed mirrored primitives', () => {
+  const bytes = fixtureGlb()
+  const { hero, ...legacy } = readGlb(bytes, { hero: true })
+  assert.deepEqual(readGlb(bytes), legacy)
+  assert.deepEqual([...legacy.indices], [0, 2, 1, 3, 5, 4])
+  assert.deepEqual([...legacy.verts.slice(0, 9)], [2, 3, 4, 0, 3, 4, 2, 6, 0])
+  assert.deepEqual(hero.primitives, [
+    { firstTriangle: 0, triangleCount: 1, material: 0 },
+    { firstTriangle: 1, triangleCount: 1, material: 1 },
+  ])
+  assert.equal(hero.materials[1].material.name, 'Glass')
+  assert.ok(Math.abs(hero.normals[1] - 0.8) < 1e-7)
+  assert.ok(Math.abs(hero.normals[2] - 0.6) < 1e-7)
+})
+
+const mesh = {
+  vertices: Float32Array.of(0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1),
+  ranges: Uint32Array.of(0, 3, 6, 5),
+  tags: Uint8Array.of(6, 0, 5, 0, 6, 0, 5, 0, 6, 0, 5, 0),
+  indices: Uint16Array.of(0, 1, 2),
+  atlas: new Uint8Array(128 * 128 * 4),
+}
+
+test('HMS1 packing is deterministic and rejects corrupt length, index, and detailed chart', () => {
+  const bytes = packHeroMesh(mesh)
+  assert.deepEqual(packHeroMesh(mesh), bytes)
+  validateHeroMesh(bytes)
+  const view = new DataView(bytes.buffer)
+  assert.equal(view.getUint32(4, true), 32 + 16 + 3 * 20 + 8 + 128 * 128 * 4)
+  assert.equal(view.getUint16(48 + 20, true), 0x3c00)
+  assert.throws(() => validateHeroMesh(bytes.subarray(0, bytes.length - 1)), /invalid HMS1/)
+  view.setUint16(32 + 16 + 3 * 20, 99, true)
+  assert.throws(() => validateHeroMesh(bytes), /invalid HMS1/)
+  const vertices = mesh.vertices.slice()
+  vertices[23] = 0
+  assert.throws(() => packHeroMesh({ ...mesh, vertices }), /packing rejected/)
+})
+
+test('baked manifest publishes its addressed sidecar and refuses an inconsistent descriptor', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-hms-'))
+  try {
+    const heroBytes = packHeroMesh(mesh)
+    writeBakedCar(dir, 'test', { name: 'Fixture', variants: [] }, { heroBytes })
+    const record = JSON.parse(readFileSync(join(dir, 'test.json')))
+    const { version, url, sha256, byteLength } = record.heroMesh
+    assert.equal(version, 1)
+    assert.equal(byteLength, heroBytes.length)
+    assert.equal(url, `${sha256}.hms`)
+    assert.equal(createHash('sha256').update(readFileSync(join(dir, url))).digest('hex'), sha256)
+    assert.throws(() => writeBakedCar(dir, 'test', { ...record, heroMesh: { ...record.heroMesh, byteLength: 1 } }), /does not match/)
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'test.json'))), record)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('paired semantic loops survive a deterministic closed reduction', () => {
+  const points = Float32Array.of(0,0,0, 1,0,0, 1,0,1, 0,0,1, 0.5,0.4,0.5, 0.5,-0.4,0.5)
+  const indices = Uint32Array.of(0,1,4, 1,2,4, 2,3,4, 3,0,4, 1,0,5, 2,1,5, 3,2,5, 0,3,5)
+  const labels = Uint8Array.of(0,0,0,0,1,1,1,1)
+  const reduced = reduceHeroExterior(points, indices, labels, 4)
+  assert.deepEqual(reduced, reduceHeroExterior(points, indices, labels, 4))
+  const topology = inspectHeroTopology(reduced.positions, reduced.indices).components[0]
+  assert.equal(topology.euler, 2)
+  assert.equal(topology.invalidEdges, 0)
+  assert.ok(topology.triangles < 8)
+  for (let id=0; id<4; id++) {
+    const expected = points.subarray(id*3,id*3+3)
+    const at = reduced.positions.findIndex((_,i,p) => i%3===0 && p[i]===expected[0] && p[i+1]===expected[1] && p[i+2]===expected[2])
+    assert.ok(at >= 0, 'all sharp seam corners remain fixed')
+    const touching = reduced.labels.filter((_,i) => reduced.indices.subarray(i*3,i*3+3).includes(at/3))
+    assert.ok(touching.includes(0) && touching.includes(1))
+  }
+})
+
+test('reviewed full-size masks reject a glass and trim swap', () => {
+  const dir = new URL('../sf/masks/suv/', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('mask.json', dir)))
+  for (const [name, dimensions] of Object.entries(manifest.views)) {
+    const png = readFileSync(new URL(`${name}.png`, dir))
+    const { W, H, mask } = decodeReviewedHeroMask(name, png, manifest.maskSha256[name])
+    assert.deepEqual({ W,H }, dimensions)
+    const image = readPng(png)
+    const glass = MASK_CLASSES.find(({ id }) => id === MASK_ID.GLASS).rgba
+    const trim = MASK_CLASSES.find(({ id }) => id === MASK_ID.TRIM).rgba
+    let changes = 0
+    for (let i=0; i<mask.length; i++) {
+      if (mask[i]===MASK_ID.TRIM) { image.data.set(glass, i*4); changes++ }
+      if (mask[i]===MASK_ID.GLASS) { image.data.set(trim, i*4); changes++ }
+    }
+    assert.ok(changes > 0)
+    assert.throws(
+      () => decodeReviewedHeroMask(name, writePng(W,H,image.data), manifest.maskSha256[name]),
+      /differs from the reviewed sheet/,
+    )
+  }
+})
+
+const opt = process.argv.indexOf('--glb')
+const path = opt < 0 ? null : process.argv[opt + 1]
+const available = path && existsSync(path)
+test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels', { skip: available ? false : 'real-asset check unavailable without --glb' }, (t) => {
+  const bake = bakeGlbToCar({
+    glbPath: path, id: 'suv', hero: true, cabin: 'suv', long: 184, pad: 2,
+    fitTall: 0.357, fitWide: 0.4013, bilateralIters: 5, panoramicRoof: false,
+  })
+  assert.ok(bake.heroBytes, 'the supplied GLB must match the reviewed fingerprint')
+  const { hero } = bake.stats
+  t.diagnostic(JSON.stringify(hero))
+  validateHeroMesh(bake.heroBytes)
+  assert.ok(hero.immutableBytes <= 400_000)
+  assert.ok(hero.triangles >= 12_000 && hero.triangles <= 20_000)
+  assert.ok(hero.layers.every(({ triangles }) => triangles > 0))
+  assert.deepEqual(hero.components.map(({ triangles }) => triangles), [330002, 43360, 42188, 42188, 42174])
+  assert.ok(hero.components.every(({ invalidEdges }) => invalidEdges === 0))
+  assert.equal(hero.cabin.rays, 234)
+  assert.equal(hero.cabin.clear, hero.cabin.rays)
+  assert.equal(hero.cabin.panesClear, 8)
+  assert.equal(hero.cabin.joins, 7)
+  assert.deepEqual([hero.cabin.clear40Cm, hero.cabin.rays40Cm], [117,117])
+  assert.ok(hero.cabin.enclosed)
+  const roles = new Set(bake.record.heroCharts.map(([, role]) => role))
+  for (const role of [1,2,3,4,5,7,8,9]) assert.ok(roles.has(role), `missing HMS1 subrole ${role}`)
+  assert.ok(Object.values(hero.silhouette).every((error) => error <= 0.5), 'five-view silhouette distance')
+  assert.ok(hero.deform.deformedSurface <= 0.5, 'crashed-fl surface distance')
+  const { encoding, low, size, bits } = bake.record.mechanical
+  assert.equal(encoding, 'deflate-z-bitset')
+  const owned = inflateRawSync(Buffer.from(bits,'base64'))
+  const [w,h,d] = bake.record.looks[0].size
+  const cells = unrun(bake.record.looks[0].runs, w*h*d, bake.record.looks[0].palette)
+  const row = Math.ceil(size[2]/8)
+  assert.equal(owned.length,size[0]*size[1]*row)
+  let count = 0
+  for (let x=0; x<size[0]; x++) for (let y=0; y<size[1]; y++) for (let z=0; z<size[2]; z++) {
+    if (!(owned[(x*size[1]+y)*row + (z>>3)] & (1<<(z%8)))) continue
+    const at = x+low[0] + w * (z+low[2] + d*(y+low[1]))
+    assert.ok(cells[at] && cells[at]!==1292)
+    count++
+  }
+  assert.equal(count,bake.stats.chassisCells)
+})

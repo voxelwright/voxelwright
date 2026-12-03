@@ -95,6 +95,7 @@ pub struct BakeBuf {
     pub tex_rgba: Vec<u8>,
     pub mr_rgba: Vec<u8>,
     pub posed_verts: Vec<f32>,
+    pub normal_axes: [[f32; 3]; 3],
     pub size: [usize; 3],
     pub metrics: [f64; 16],
     /// Five-view orthographic RGBA color, metallic-roughness RGBA, and encoded outward normal RGBA.
@@ -118,6 +119,7 @@ pub struct BakeOutput {
     /// Sorted interleaved `[corner_idx, smooth_word, ...]` where `corner_idx = cx + (w+1)*(cz + (d+1)*cy)`.
     pub surface: Vec<u32>,
     pub posed_verts: Vec<f32>,
+    pub normal_axes: [[f32; 3]; 3],
     pub metrics: BakeMetrics,
 }
 
@@ -129,7 +131,7 @@ fn v_add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 #[inline]
-fn v_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn v_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
@@ -139,12 +141,12 @@ fn v_scale(a: [f32; 3], s: f32) -> [f32; 3] {
 }
 
 #[inline]
-fn v_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn v_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 #[inline]
-fn v_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn v_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -246,7 +248,7 @@ fn tri_overlaps_box(a: [f32; 3], b: [f32; 3], c: [f32; 3], center: [f32; 3], hal
 
 /// Exact closest point `q` on triangle `(a, b, c)` to query point `p`, returning `(q, barycentric)`.
 #[inline]
-fn closest_point_on_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+pub(crate) fn closest_point_on_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let ab = v_sub(b, a);
     let ac = v_sub(c, a);
     let ap = v_sub(p, a);
@@ -313,7 +315,7 @@ fn pose_and_fit(
     verts: &[f32],
     indices: &[u32],
     spec: &BakeSpec,
-) -> Option<(Vec<f32>, [usize; 3], f64, f64, f64, bool)> {
+) -> Option<(Vec<f32>, [usize; 3], f64, f64, f64, bool, [[f32; 3]; 3])> {
     let v_count = verts.len() / 3;
     let t_count = indices.len() / 3;
     if v_count < 3 || t_count < 1 || v_count > MAX_BAKE_VERTS || t_count > MAX_BAKE_TRIS {
@@ -603,7 +605,13 @@ fn pose_and_fit(
         posed.push((p[2] + half_d) as f32);
     }
 
-    Some((posed, [w, h, d], raw_tall_ratio, raw_wide_ratio, yaw_in_file, front_was_plus))
+    let sign = if do_flip { -1.0 } else { 1.0 };
+    let normal_axes = [
+        ax_x.map(|x| (x * sign) as f32),
+        ax_y.map(|y| (y / sy) as f32),
+        ax_z.map(|z| (z * sign / sz) as f32),
+    ];
+    Some((posed, [w, h, d], raw_tall_ratio, raw_wide_ratio, yaw_in_file, front_was_plus, normal_axes))
 }
 
 // ── Watertight outside-air flood on FINE=2 grid ─────────────────────────────
@@ -1055,9 +1063,23 @@ fn corner_openness(sum: &[i32], pw: usize, pd: usize, pad: usize, cx: usize, cy:
 // ── Main Rust baker entry point ─────────────────────────────────────────────
 
 /// Bakes a triangle mesh into fine cells plus exact, feature-preserving baked corner surface words.
-pub fn bake_mesh_data(verts: &[f32], indices: &[u32], spec: &BakeSpec) -> Option<BakeOutput> {
-    let (posed, size, raw_tall_ratio, raw_wide_ratio, yaw_deg, front_was_plus) =
+#[cfg(test)]
+fn bake_mesh_data(verts: &[f32], indices: &[u32], spec: &BakeSpec) -> Option<BakeOutput> {
+    bake_selected_mesh(verts, indices, spec, false)
+}
+
+pub(crate) fn bake_selected_mesh(
+    verts: &[f32], indices: &[u32], spec: &BakeSpec, largest_only: bool,
+) -> Option<BakeOutput> {
+    let (posed, size, raw_tall_ratio, raw_wide_ratio, yaw_deg, front_was_plus, normal_axes) =
         pose_and_fit(verts, indices, spec)?;
+    let selected;
+    let indices = if largest_only {
+        selected = crate::hero_topology::largest_component(&posed, indices)?;
+        &selected
+    } else {
+        indices
+    };
     let [w, h, d] = size;
     let v_count = posed.len() / 3;
     let t_count = indices.len() / 3;
@@ -1646,6 +1668,7 @@ pub fn bake_mesh_data(verts: &[f32], indices: &[u32], spec: &BakeSpec) -> Option
         cells,
         surface,
         posed_verts: posed,
+        normal_axes,
         metrics: BakeMetrics {
             raw_tall_ratio,
             raw_wide_ratio,
@@ -1700,6 +1723,95 @@ fn sample_bilinear(rgba: &[u8], w: usize, h: usize, u: f32, v: f32) -> [u8; 4] {
     out
 }
 
+pub(crate) fn view_layout([w, h, d]: [usize; 3], scale: usize) -> ([(usize, usize); 5], [usize; 5], usize) {
+    let [w, h, d] = [w, h, d].map(|n| n * scale);
+    let dims = [(w, h), (w, h), (w, d), (d, h), (d, h)];
+    let mut offsets = [0; 5];
+    let mut len = 0;
+    for (offset, (width, height)) in offsets.iter_mut().zip(dims) {
+        *offset = len;
+        len += width * height;
+    }
+    (dims, offsets, len)
+}
+
+pub(crate) fn rasterize_view_ids(
+    positions: &[[f32; 3]],
+    faces: &[[u32; 3]],
+    size: [usize; 3],
+    scale: usize,
+) -> Option<Vec<u32>> {
+    let (dims, offsets, len) = view_layout(size, scale);
+    let mut depth = vec![f32::INFINITY; len];
+    let mut ids = vec![u32::MAX; len];
+    for (id, &[a, b, c]) in faces.iter().enumerate() {
+        let corners = [*positions.get(a as usize)?, *positions.get(b as usize)?, *positions.get(c as usize)?];
+        if corners.iter().flatten().any(|v| !v.is_finite()) {
+            return None;
+        }
+        sample_triangle_views(corners, size.map(|s| s as f32), scale as f32, &dims, &offsets, |pixel, z, _| {
+            if z < depth[pixel] {
+                depth[pixel] = z;
+                ids[pixel] = id as u32;
+            }
+        });
+    }
+    Some(ids)
+}
+
+// Both texture evidence and triangle identity use the same projection, pixel
+// centers and edge test. The caller owns visibility and pixel payload.
+#[inline]
+fn sample_triangle_views(
+    [p0, p1, p2]: [[f32; 3]; 3],
+    [wf, hf, df]: [f32; 3],
+    sf: f32,
+    dims: &[(usize, usize); 5],
+    offsets: &[usize; 5],
+    mut sample: impl FnMut(usize, f32, [f32; 3]),
+) {
+    for vi in 0..5usize {
+        let (vw, vh) = dims[vi];
+        let base_px = offsets[vi];
+        let proj = |p: [f32; 3]| -> [f32; 3] {
+            match vi {
+                0 => [p[0] * sf, p[1] * sf, df - p[2]], // right (+z)
+                1 => [p[0] * sf, p[1] * sf, p[2]],      // left  (-z)
+                2 => [p[0] * sf, p[2] * sf, hf - p[1]], // top   (+y)
+                3 => [p[2] * sf, p[1] * sf, wf - p[0]], // front (+x)
+                _ => [p[2] * sf, p[1] * sf, p[0]],      // rear  (-x)
+            }
+        };
+        let a = proj(p0);
+        let b = proj(p1);
+        let c = proj(p2);
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        let inv_area = 1.0 / area;
+        let x0 = (a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize).min(vw - 1);
+        let x1 = (a[0].max(b[0]).max(c[0]).ceil().max(0.0) as usize).min(vw - 1);
+        let y0 = (a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize).min(vh - 1);
+        let y1 = (a[1].max(b[1]).max(c[1]).ceil().max(0.0) as usize).min(vh - 1);
+
+        for py in y0..=y1 {
+            let fy = py as f32 + 0.5;
+            for px in x0..=x1 {
+                let fx = px as f32 + 0.5;
+                let w0 = ((b[0] - fx) * (c[1] - fy) - (b[1] - fy) * (c[0] - fx)) * inv_area;
+                let w1 = ((c[0] - fx) * (a[1] - fy) - (c[1] - fy) * (a[0] - fx)) * inv_area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                    continue;
+                }
+                let z = w0 * a[2] + w1 * b[2] + w2 * c[2];
+                sample(base_px + py * vw + px, z, [w0, w1, w2]);
+            }
+        }
+    }
+}
+
 /// Rasterizes the posed mesh into 5 orthographic views (`right, left, top, front, rear`) at `scale`
 /// pixels per cell, matching `pieces.ts` / `detail.mjs` coordinate conventions:
 /// - `right`: `a = x`, `b = y`, seen from `+z` (`depth = d - z`), dim `w*scale × h*scale`
@@ -1735,18 +1847,10 @@ pub fn rasterize_five_views(
     let has_uv = uvs.len() >= v_count * 2 && tex_w > 0 && tex_h > 0 && tex_rgba.len() >= tex_w * tex_h * 4;
     let has_mr = has_uv && mr_w > 0 && mr_h > 0 && mr_rgba.len() >= mr_w * mr_h * 4;
 
-    let dims = [
-        (w * scale, h * scale),
-        (w * scale, h * scale),
-        (w * scale, d * scale),
-        (d * scale, h * scale),
-        (d * scale, h * scale),
-    ];
-    let mut total_px = 0usize;
+    let (dims, view_offsets, total_px) = view_layout([w, h, d], scale);
     for (vi, &(vw, vh)) in dims.iter().enumerate() {
         view_dims[vi * 2] = vw;
         view_dims[vi * 2 + 1] = vh;
-        total_px += vw * vh;
     }
     out_rgba.clear();
     out_rgba.resize(total_px * 4, 0);
@@ -1758,13 +1862,6 @@ pub fn rasterize_five_views(
     let mut depth = vec![f32::INFINITY; total_px];
     let sf = scale as f32;
     let (wf, hf, df) = (w as f32, h as f32, d as f32);
-
-    let mut view_offsets = [0usize; 5];
-    let mut acc = 0usize;
-    for vi in 0..5 {
-        view_offsets[vi] = acc;
-        acc += dims[vi].0 * dims[vi].1;
-    }
 
     for t in 0..t_count {
         let i0 = indices[t * 3] as usize;
@@ -1793,76 +1890,38 @@ pub fn rasterize_five_views(
             ([0.0, 0.0], [0.0, 0.0], [0.0, 0.0])
         };
 
-        for vi in 0..5usize {
-            let (vw, vh) = dims[vi];
-            let base_px = view_offsets[vi];
-            let proj = |p: [f32; 3]| -> [f32; 3] {
-                match vi {
-                    0 => [p[0] * sf, p[1] * sf, df - p[2]], // right (+z)
-                    1 => [p[0] * sf, p[1] * sf, p[2]],      // left  (-z)
-                    2 => [p[0] * sf, p[2] * sf, hf - p[1]], // top   (+y)
-                    3 => [p[2] * sf, p[1] * sf, wf - p[0]], // front (+x)
-                    _ => [p[2] * sf, p[1] * sf, p[0]],      // rear  (-x)
-                }
-            };
-            let a = proj(p0);
-            let b = proj(p1);
-            let c = proj(p2);
-            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-            if area.abs() < 1e-6 {
-                continue;
+        sample_triangle_views([p0, p1, p2], [wf, hf, df], sf, &dims, &view_offsets, |idx, z, [w0, w1, w2]| {
+            if z >= depth[idx] {
+                return;
             }
-            let inv_area = 1.0 / area;
-            let x0 = (a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize).min(vw - 1);
-            let x1 = (a[0].max(b[0]).max(c[0]).ceil().max(0.0) as usize).min(vw - 1);
-            let y0 = (a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize).min(vh - 1);
-            let y1 = (a[1].max(b[1]).max(c[1]).ceil().max(0.0) as usize).min(vh - 1);
-
-            for py in y0..=y1 {
-                let fy = py as f32 + 0.5;
-                for px in x0..=x1 {
-                    let fx = px as f32 + 0.5;
-                    let w0 = ((b[0] - fx) * (c[1] - fy) - (b[1] - fy) * (c[0] - fx)) * inv_area;
-                    let w1 = ((c[0] - fx) * (a[1] - fy) - (c[1] - fy) * (a[0] - fx)) * inv_area;
-                    let w2 = 1.0 - w0 - w1;
-                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                        continue;
-                    }
-                    let z = w0 * a[2] + w1 * b[2] + w2 * c[2];
-                    let idx = base_px + py * vw + px;
-                    if z >= depth[idx] {
-                        continue;
-                    }
-                    depth[idx] = z;
-                    let o = idx * 4;
-                    if has_uv {
-                        let u = w0 * uv0[0] + w1 * uv1[0] + w2 * uv2[0];
-                        let v = w0 * uv0[1] + w1 * uv1[1] + w2 * uv2[1];
-                        let col = sample_bilinear(tex_rgba, tex_w, tex_h, u, v);
-                        out_rgba[o] = col[0];
-                        out_rgba[o + 1] = col[1];
-                        out_rgba[o + 2] = col[2];
-                        out_rgba[o + 3] = 255;
-                        if has_mr {
-                            let mr = sample_bilinear(mr_rgba, mr_w, mr_h, u, v);
-                            out_mr[o] = mr[0];
-                            out_mr[o + 1] = mr[1];
-                            out_mr[o + 2] = mr[2];
-                            out_mr[o + 3] = 255;
-                        }
-                    } else {
-                        out_rgba[o] = 180;
-                        out_rgba[o + 1] = 180;
-                        out_rgba[o + 2] = 180;
-                        out_rgba[o + 3] = 255;
-                    }
-                    out_norm[o] = enc_n[0];
-                    out_norm[o + 1] = enc_n[1];
-                    out_norm[o + 2] = enc_n[2];
-                    out_norm[o + 3] = 255;
+            depth[idx] = z;
+            let o = idx * 4;
+            if has_uv {
+                let u = w0 * uv0[0] + w1 * uv1[0] + w2 * uv2[0];
+                let v = w0 * uv0[1] + w1 * uv1[1] + w2 * uv2[1];
+                let col = sample_bilinear(tex_rgba, tex_w, tex_h, u, v);
+                out_rgba[o] = col[0];
+                out_rgba[o + 1] = col[1];
+                out_rgba[o + 2] = col[2];
+                out_rgba[o + 3] = 255;
+                if has_mr {
+                    let mr = sample_bilinear(mr_rgba, mr_w, mr_h, u, v);
+                    out_mr[o] = mr[0];
+                    out_mr[o + 1] = mr[1];
+                    out_mr[o + 2] = mr[2];
+                    out_mr[o + 3] = 255;
                 }
+            } else {
+                out_rgba[o] = 180;
+                out_rgba[o + 1] = 180;
+                out_rgba[o + 2] = 180;
+                out_rgba[o + 3] = 255;
             }
-        }
+            out_norm[o] = enc_n[0];
+            out_norm[o + 1] = enc_n[1];
+            out_norm[o + 2] = enc_n[2];
+            out_norm[o + 3] = 255;
+        });
     }
 
     true

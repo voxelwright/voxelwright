@@ -1,0 +1,339 @@
+// HMS1 attribute seams and texture transfer for the reviewed Richter exterior.
+import { HERO_SUBROLE, blend, cross, difference, dot, heroSurface, pointAt, unit } from './hero-mesh.mjs'
+
+const SIZE = 128
+const GUTTER = 2
+const CREASE = Math.cos(35 * Math.PI / 180)
+
+function paintChart({ min, max, rect, projected, sign }, p) {
+  return projected(p).map((value, i) => {
+    const q = (value - min[i]) / Math.max(0.0001, max[i] - min[i])
+    const t = i === 0 && sign < 0 ? 1 - q : q
+    return (rect[i] + GUTTER + 0.5 + t * (rect[i + 2] - GUTTER * 2 - 1)) / SIZE
+  })
+}
+
+function placeCharts(charts) {
+  for (let scale = 1; scale >= 0.35; scale -= 0.05) {
+    const heights = new Uint8Array(SIZE)
+    let placed = 0
+    for (const chart of charts) {
+      const w = Math.max(8, Math.floor(chart.w * scale)), h = Math.max(8, Math.floor(chart.h * scale))
+      let x = -1, y = SIZE
+      for (let lo = 0; lo <= SIZE - w; lo++) {
+        let top = 0
+        for (let i = lo; i < lo + w; i++) top = Math.max(top, heights[i])
+        if (top < y && top + h <= SIZE) { x = lo; y = top }
+      }
+      if (x < 0) break
+      heights.fill(y + h, x, x + w)
+      chart.rect = [x,y,w,h]
+      placed++
+    }
+    if (placed === charts.length) return
+  }
+  throw new Error('hero atlas charts do not fit with two-texel gutters')
+}
+
+function texture(tex, uv, fallback) {
+  if (!tex) return fallback
+  const [u, v] = uv
+  const x = (u - Math.floor(u)) * tex.width - 0.5
+  const y = (v - Math.floor(v)) * tex.height - 0.5
+  const ix = Math.floor(x), iy = Math.floor(y)
+  const fx = x - ix, fy = y - iy
+  const at = (x, y) => {
+    const i = ((y + tex.height) % tex.height * tex.width + (x + tex.width) % tex.width) * 4
+    return tex.data.subarray(i, i + 3)
+  }
+  return blend([at(ix,iy), at(ix+1,iy), at(ix,iy+1), at(ix+1,iy+1)], [(1-fx)*(1-fy), fx*(1-fy), (1-fx)*fy, fx*fy])
+}
+
+function tangentFrame(points, uv, n) {
+  const e = difference(points[1], points[0]), f = difference(points[2], points[0])
+  const [u, v] = difference(uv[1], uv[0]), [s, t] = difference(uv[2], uv[0])
+  const det = u*t - s*v
+  if (Math.abs(det) < 1e-12) return null
+  const tangent = e.map((x, i) => (x*t-f[i]*v)/det)
+  const bitangent = e.map((x, i) => (f[i]*u-x*s)/det)
+  const along = dot(n, tangent)
+  const a = unit(tangent.map((x,i) => x - along * n[i]))
+  const b = cross(n,a)
+  return [a, dot(b,bitangent) < 0 ? b.map((x) => -x) : b, n]
+}
+
+function roleOf(layer, point, size) {
+  if (layer === 4) return (point[0] >= size[0] / 2 ? HERO_SUBROLE.LAMP_FL : HERO_SUBROLE.LAMP_RL) + Number(point[2] >= size[2] / 2)
+  if (layer === 6) return point[0] < size[0] / 2 && point[1] < 34 ? HERO_SUBROLE.PLATE_REAR : HERO_SUBROLE.ROUNDEL
+  return 0
+}
+
+export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes, size }) {
+  const charts = new Map(), corners = new Map(), vertices = [], tags = [], samples = []
+  const faces = [], groups = new Map()
+  const geometricNormals = []
+  const patchNormals = new Map()
+  for (let face = 0; face < exterior.labels.length; face++) {
+    const ids = Array.from(exterior.indices.subarray(face * 3, face * 3 + 3))
+    const [a,b,c] = ids.map((id) => pointAt(exterior.positions, id))
+    const n = cross(difference(b,a), difference(c,a))
+    geometricNormals.push(n)
+    for (const id of ids) {
+      const key = id * 8 + exterior.labels[face]
+      const sum = patchNormals.get(key)
+      patchNormals.set(key, sum ? sum.map((x,i) => x+n[i]) : n)
+    }
+  }
+  const chartFor = (layer, role, normal, centroid) => {
+    let axis = 0
+    for (let i = 1; i < 3; i++) if (Math.abs(normal[i]) > Math.abs(normal[axis])) axis = i
+    let sign = normal[axis] < 0 ? -1 : 1
+    let projected
+    const centerY = size[1] * 0.45, centerZ = size[2] / 2
+    if (layer === 0 || layer === 2 || layer === 3) {
+      const x = centroid[0]
+      const end = x < 21 || x > size[0]-20
+      if (end) {
+        axis = 0
+        sign = x < 21 ? -1 : 1
+      } else {
+        axis = 2
+        sign = centroid[2] < centerZ ? -1 : 1
+        projected = (p) => [p[0], Math.atan2(p[1]-centerY, (p[2]-centerZ)*sign)]
+      }
+    }
+    const key = layer * 100 + role * 10 + axis * 2 + (sign > 0 ? 1 : 0)
+    let chart = charts.get(key)
+    if (!chart) {
+      const axes = [[2,1],[0,2],[0,1]][axis]
+      chart = { key, layer, role, axis, sign, projected: projected ?? ((p) => axes.map((i) => p[i])), min: [Infinity,Infinity], max: [-Infinity,-Infinity], area: 0 }
+      charts.set(key, chart)
+    }
+    return chart
+  }
+
+  for (let face = 0; face < exterior.labels.length; face++) {
+    const ids = Array.from(exterior.indices.subarray(face * 3, face * 3 + 3))
+    const points = ids.map((id) => pointAt(exterior.positions, id))
+    const n = geometricNormals[face]
+    const normal = unit(n)
+    const layer = exterior.labels[face]
+    const centroid = blend(points, [1/3,1/3,1/3])
+    const role = roles[face] || roleOf(layer, centroid, size)
+    const region = role
+      ? [centroid[0] < size[0] * 0.5 ? -1 : 1,0,0]
+      : unit(blend(ids.map((id) => patchNormals.get(id * 8 + layer)), [1/3,1/3,1/3]))
+    const chart = chartFor(layer, role, region, centroid)
+    chart.area += Math.hypot(...n) * 0.5
+    for (const p of points) for (const [i, value] of chart.projected(p).entries()) {
+      chart.min[i] = Math.min(chart.min[i], value)
+      chart.max[i] = Math.max(chart.max[i], value)
+    }
+    faces.push({ ids, points, normal, chart })
+
+    for (const id of ids) {
+      const key = id * 8 + layer
+      if (!corners.has(key)) corners.set(key, [])
+      const fans = corners.get(key)
+      let fan = fans.find((fan) => dot(fan.first, normal) >= CREASE)
+      if (!fan) {
+        fan = { first: normal, normal: [0,0,0], index: samples.length / 7, p: pointAt(exterior.positions, id), layer, charts: new Map() }
+        fans.push(fan)
+        samples.push(...fan.p, ...normal, layer)
+      }
+      fan.normal = fan.normal.map((x,i) => x + n[i])
+    }
+  }
+  for (const fans of corners.values()) for (const fan of fans) {
+    const n = unit(fan.normal)
+    for (let i = 0; i < 3; i++) samples[fan.index * 7 + 3 + i] = n[i]
+  }
+
+  const lookup = heroSurface(source.positions, source.indices, source.labels)
+  const matches = lookup(Float32Array.from(samples), CREASE)
+  const axes = Array.from({length:3}, (_,i) => normalAxes.subarray(i*3,i*3+3))
+  const sourceCorners = (index) => Array.from(source.indices.subarray(index*3, index*3+3))
+  const sourceUV = (ids) => ids.map((i) => Array.from(glb.uvs.subarray(i*2, i*2+2)))
+  const normalAt = (ids, bary, fallback) => {
+    const raw = blend(ids.map((i) => pointAt(glb.hero.normals,i)), bary)
+    return dot(raw,raw) > 0 ? unit(axes.map((axis) => dot(axis, raw))) : fallback
+  }
+
+  // Reduced facets alone are noisy on the AI source. Split normals only
+  // where the closest same-layer source samples actually disagree.
+  for (const fans of corners.values()) {
+    const canonical = []
+    for (const fan of fans) {
+      const hit = matches.subarray(fan.index * 5, fan.index * 5 + 5)
+      fan.transferred = hit[0] < 0
+        ? unit(fan.normal)
+        : normalAt(sourceCorners(hit[0]), hit.subarray(1,4), unit(fan.normal))
+      fan.canonical = canonical.find((other) => dot(fan.transferred,other.transferred) >= CREASE)
+      if (!fan.canonical) {
+        fan.canonical = fan
+        canonical.push(fan)
+      }
+    }
+    for (const fan of canonical) fan.crease = canonical.length > 1
+  }
+
+  const totalArea = [...charts.values()].reduce((sum,c) => sum + c.area, 0)
+  const ordered = [...charts.values()]
+  for (const chart of ordered) {
+    const dx = chart.max[0] - chart.min[0], dy = chart.max[1] - chart.min[1]
+    const ratio = Math.max(1/3, Math.min(3, dx / Math.max(dy, 1e-5)))
+    const budget = chart.area / totalArea * 10000
+    chart.w = Math.min(92, Math.max(9, Math.round(Math.sqrt(budget * ratio) + 4)))
+    chart.h = Math.min(92, Math.max(9, Math.round(Math.sqrt(budget / ratio) + 4)))
+  }
+  ordered.sort((a,b) => b.h-a.h || b.w-a.w || a.key-b.key)
+  placeCharts(ordered)
+  const texels = new Array(SIZE * SIZE)
+  const texelSamples = []
+
+  for (const { ids, points, normal, chart } of faces) {
+    const { layer, role } = chart
+    const uv = points.map((p) => paintChart(chart,p))
+    const indices = ids.map((id, i) => {
+      const fans = corners.get(id * 8 + layer)
+      const fan = fans.find((fan) => dot(fan.first, normal) >= CREASE).canonical
+      let index = fan.charts.get(chart.key)
+      if (index === undefined) {
+        index = vertices.length / 8
+        vertices.push(...points[i], ...fan.transferred, ...uv[i])
+        tags.push(layer, Number(fan.crease), role, 0)
+        if (fan.charts.size) {
+          tags[index * 4 + 1] |= 2
+          for (const other of fan.charts.values()) tags[other * 4 + 1] |= 2
+        }
+        fan.charts.set(chart.key,index)
+      }
+      return index
+    })
+    const localUv = uv.map((p) => p.map((x) => Math.round(x * 65535)))
+    const [[u0,v0],[u1,v1],[u2,v2]] = localUv
+    const resolvedRole = role && (u1-u0)*(v2-v0) === (u2-u0)*(v1-v0) ? 0 : role
+    if (resolvedRole !== role) {
+      for (let i = 0; i < indices.length; i++) {
+        const original = indices[i]
+        indices[i] = vertices.length / 8
+        vertices.push(...vertices.slice(original * 8, original * 8 + 8))
+        tags.push(layer, 2, resolvedRole, 0)
+      }
+    }
+    const key = layer * 10 + resolvedRole
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(...indices)
+
+    const projected = uv.map((p) => p.map((x) => x * SIZE - 0.5))
+    const [a,b,c] = projected
+    const edge = (a,b,c) => (b[0]-a[0]) * (c[1]-a[1]) - (b[1]-a[1]) * (c[0]-a[0])
+    const area = edge(a,b,c)
+    if (Math.abs(area) < 1e-9) continue
+    const x0 = Math.ceil(Math.min(a[0],b[0],c[0])), x1 = Math.floor(Math.max(a[0],b[0],c[0]))
+    const y0 = Math.ceil(Math.min(a[1],b[1],c[1])), y1 = Math.floor(Math.max(a[1],b[1],c[1]))
+    for (let y=y0; y<=y1; y++) for (let x=x0; x<=x1; x++) {
+      const p = [x,y], texel = y * SIZE + x
+      const bary = [edge(b,c,p)/area, edge(c,a,p)/area, edge(a,b,p)/area]
+      if (bary.some((v) => v < -1e-5)) continue
+      const point = blend(points, bary)
+      const depth = point[chart.axis]*chart.sign
+      if (texels[texel]?.depth >= depth) continue
+      texels[texel] = { point, normal, depth, layer, points, uv }
+    }
+  }
+  for (const sample of texels) if (sample) texelSamples.push(...sample.point, ...sample.normal, sample.layer)
+  const texelHits = lookup(Float32Array.from(texelSamples), CREASE)
+  const atlas = new Uint8Array(SIZE * SIZE * 4)
+  for (let i = 0; i < atlas.length; i+=4) atlas.set([128,128,128,255],i)
+  const albedos = new Float32Array(SIZE * SIZE)
+  const distributions = Array.from({ length: 7 }, () => [])
+  let hitIndex = 0
+  const linear = (v) => v <= 0.04045 ? v/12.92 : ((v+0.055)/1.055)**2.4
+  for (let i=0; i<texels.length; i++) {
+    const sample = texels[i]
+    if (!sample) continue
+    const face = texelHits[hitIndex], bary = texelHits.subarray(hitIndex+1, hitIndex+4)
+    hitIndex += 5
+    if (face < 0) continue
+    const ids = sourceCorners(face)
+    const uv = sourceUV(ids)
+    const uvPoint = blend(uv, bary)
+    const n = normalAt(ids,bary,sample.normal)
+    const sourceFrame = tangentFrame(ids.map((id) => pointAt(source.positions,id)),uv,n)
+    const chartFrame = tangentFrame(sample.points,sample.uv,n)
+    const material = glb.hero.materials[source.materials[face]]
+    const scale = material?.material.normalTexture?.scale ?? 1
+    const normalPixel = texture(material?.normalTex,uvPoint,[127.5,127.5,255])
+    const tangentNormal = unit(normalPixel.map((v,i) => (v / 127.5 - 1) * (i < 2 ? scale : 1)))
+    let [nx,ny] = tangentNormal
+    if (sourceFrame && chartFrame) {
+      const world = blend(sourceFrame,tangentNormal)
+      nx = dot(world, chartFrame[0]); ny = dot(world,chartFrame[1])
+    }
+    const rough = texture(glb.mrTex,uvPoint,[0,128,0])[1]
+    const [r,g,b] = texture(glb.baseTex,uvPoint,[255,255,255])
+    const albedo = linear((0.213*r + 0.715*g + 0.072*b)/255)
+    const byte = (v) => Math.round(Math.max(0,Math.min(255,v)))
+    atlas.set([byte((nx+1)*127.5), byte((ny+1)*127.5), byte(rough), 255],i*4)
+    albedos[i] = albedo
+    distributions[sample.layer].push(albedo)
+  }
+
+  const baseline = distributions.map((values) => {
+    values.sort((a,b) => a-b)
+    return Math.max(0.003, values[values.length >> 1] ?? 1)
+  })
+  for (let i=0; i<texels.length; i++) if (texels[i]) {
+    atlas[i*4+3] = Math.round(Math.min(1, 0.85 * albedos[i] / baseline[texels[i].layer]) * 255)
+  }
+
+  // Extend the nearest rasterized texel to the chart's padding and subpixel gaps.
+  // Each chart owns its complete two-texel border, including at atlas edges.
+  for (const { rect: [left, bottom, w, h] } of ordered) {
+    const seeds = []
+    for (let y=bottom; y<bottom+h; y++) for (let x=left; x<left+w; x++) {
+      if (texels[y*SIZE+x]) seeds.push([x,y])
+    }
+    if (!seeds.length) continue
+    for (let y=bottom; y<bottom+h; y++) for (let x=left; x<left+w; x++) {
+      const i = y*SIZE+x
+      if (texels[i]) continue
+      let nearest = -1, distance = Infinity
+      for (const [sx,sy] of seeds) {
+        const d = (sx-x)**2 + (sy-y)**2
+        if (d < distance) { nearest = sy*SIZE+sx; distance = d }
+      }
+      atlas.copyWithin(i*4, nearest*4, nearest*4+4)
+    }
+  }
+
+  const firstCabinVertex = vertices.length / 8
+  for (const { p,n } of cabin.vertices) {
+    vertices.push(...p,...n,0,0)
+    tags.push(cabin.layer,0,0,0)
+  }
+  groups.set(cabin.layer*10, cabin.triangles.flatMap((face) => face.map((id) => id+firstCabinVertex)))
+
+  const ranges = [], indices = [], layers = Array.from({ length: 7 }, () => ({ triangles: 0, vertices: 0 }))
+  for (const [key, group] of [...groups].sort(([a],[b]) => a-b)) {
+    const layer = Math.floor(key / 10)
+    layers[layer].triangles += group.length / 3
+    ranges.push(indices.length,group.length,layer,key%10)
+    for (const i of group) indices.push(i)
+  }
+  for (let i=0; i<tags.length; i+=4) layers[tags[i]].vertices++
+  if (vertices.length / 8 > 65535) throw new Error('hero mesh exceeds 16-bit indices')
+  const detailCharts = ordered.filter((chart) => chart.role).map(({ layer, role, rect: [x,y,w,h] }) => [
+    layer, role, (x + GUTTER + 0.5) / SIZE, (y + GUTTER + 0.5) / SIZE,
+    (w - GUTTER * 2 - 1) / SIZE, (h - GUTTER * 2 - 1) / SIZE,
+  ])
+  return {
+    detailCharts,
+    vertices: Float32Array.from(vertices),
+    tags: Uint8Array.from(tags),
+    ranges: Uint32Array.from(ranges),
+    indices: Uint16Array.from(indices),
+    atlas, layers,
+  }
+}
