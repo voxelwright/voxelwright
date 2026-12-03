@@ -748,7 +748,10 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   // Compute world-locked 2D surface coordinate on marched geometry (falls back smoothly to sky UV).
   var surfCoord = sampleUv * 120.0;
   if (hasVis && surfC.marched) {
-    surfCoord = surfaceTangentCoord(v0, v1.x, sampleUv, hasView);
+    // Project asphalt onto XZ on both the treads and the short risers of voxel hills.
+    let asphalt = mode == 6u && (v0.w & 15u) == 6u;
+    let plane = select(v0.w, (v0.w & ~(7u << 20u)) | (3u << 20u), asphalt);
+    surfCoord = surfaceTangentCoord(vec4u(v0.xyz, plane), v1.x, sampleUv, hasView);
   }
 
   // Separated Albedo + Demodulated Lighting Stylisation:
@@ -838,7 +841,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     let warmth = smoothstep(-0.10, 0.18, outCol.r - outCol.b);
     let mid = mix(vec3f(0.054, 0.10, 0.25), vec3f(0.31, 0.045, 0.25), warmth);
     let high = mix(vec3f(0.31, 0.87, 1.0), vec3f(1.0, 0.52, 0.34), warmth);
-    let shade = mix(vec3f(0.013, 0.009, 0.042), mid, smoothstep(0.02, 0.68, value));
+    let shade = mix(vec3f(0.028, 0.020, 0.062), mid, smoothstep(0.02, 0.68, value));
     outCol = mix(shade, high, smoothstep(0.65, 1.0, value));
     let material = v0.w & 15u;
     // Carry hot signs and lamps through the night grade with a coloured shoulder.
@@ -852,7 +855,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     let dist = abs(fract(grid + 0.5) - 0.5);
     let lines = (1.0 - smoothstep(vec2f(0.008), vec2f(0.018) + footprint, dist)) *
       (1.0 - smoothstep(vec2f(0.06), vec2f(0.28), footprint));
-    if (hasVis && surfC.marched && material == 6u && ((v0.w >> 20u) & 7u) == 3u) {
+    if (hasVis && surfC.marched && material == 6u) {
       outCol += vec3f(0.04, 0.64, 0.76) * lines.x + vec3f(0.54, 0.075, 0.40) * lines.y;
     }
     if (hasView && hasDepth && textureLoad(depthTex, auxPx, 0) >= 1.0 && !surfC.marched && v1.y <= 0.0) {
@@ -915,7 +918,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
       let gap = (0.5 - abs(sub)) * srcSize / auxSize;
       let rim = min(select(5.0, gap.x, x.tag != surfC.tag && x.z >= surfC.z * 0.992),
                     select(5.0, gap.y, y.tag != surfC.tag && y.z >= surfC.z * 0.992));
-      let near = 1.0 - smoothstep(180.0, 1250.0, surfC.z);
+      let near = 1.0 - smoothstep(135.0, 850.0, surfC.z);
       let core = 1.0 - smoothstep(0.1, 0.85, rim);
       let glow = exp(-1.8 * rim * rim);
       outCol += (lk.inkCol.rgb * glow * 0.42 + vec3f(0.52, 0.86, 0.94) * core) * near * inkStrength;

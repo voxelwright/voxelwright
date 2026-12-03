@@ -29,7 +29,7 @@ flowchart LR
 | `noir` | Film Noir | 3-step chiaroscuro monochrome with selective crimson/amber accent | 1 px stark black ink | World-locked mezzotint halftone grain |
 | `blueprint` | Blueprint | 2-step Prussian-to-cyan cyanotype drafting ramp | 1 px luminous cyan-white linework | World-locked 1 m major / 20 cm minor drafting grid |
 | `retro16` | Retro 16-Bit | 5-step demodulated lighting + 4×4 Bayer ordered dither | 1 px pixel-aligned dark ink | 2×2 virtual pixel grid snap |
-| `retrowave` | Retrowave | Indigo shadows, violet midtones and sunset highlights | Cyan contours | Cyan and pink grid on upward asphalt faces beneath a striped amber sun |
+| `retrowave` | Retrowave | Indigo shadows, violet midtones and sunset highlights | Cyan contours | Cyan and pink grid projected across asphalt beneath a striped amber sun |
 
 Key invariants:
 
