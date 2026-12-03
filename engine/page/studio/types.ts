@@ -178,6 +178,7 @@ export interface StudioEngineHandle {
   paced?(flags?: number): Promise<number>
   passes?(flags?: number, times?: number): Promise<unknown>
   farIds?(size: [number, number]): Promise<Uint8Array>
+  captureBuffers?: () => Promise<import('../buffer-qa.ts').BufferCapture | null>
   recorder?: Recorder
   me?: { on: boolean; walk(on: boolean): void; feet: { at: [number, number, number]; yaw: number } | null; view: string }
   alive?: { riding: { id: number; name?: string; at?: [number, number, number] } | null; mount(which: unknown): void; all?: () => unknown[] }

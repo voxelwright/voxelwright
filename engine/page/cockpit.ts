@@ -4,6 +4,53 @@
 // whose cadence adapts to rain intensity, and a minimal backlit interior dash vignette at night.
 // Outside the seat, or in dry daylight for the overlay, it allocates nothing and performs zero DOM/canvas work.
 import type { Hud } from './hud.ts'
+import type { V3 } from '../probe/gpu.ts'
+import type { View } from './march.ts'
+import { quatRotate, type Quat } from './ragdoll-bridge.ts'
+import type { CameraDescriptor, CameraKind } from './screens.ts'
+
+export interface CockpitMirrorPlane {
+  readonly id: string
+  readonly kind: Extract<CameraKind, 'rear-view' | 'left-mirror' | 'right-mirror'>
+  /** Centre of the physical mirror face in world cells. The normal points out of its reflective side. */
+  readonly at: V3
+  readonly normal: V3
+}
+
+/** Move a model-authored mirror plane with the body. Its local centre is relative to the supplied origin. */
+export function mountCockpitMirror(mirror: CockpitMirrorPlane, origin: V3, rotation: Readonly<Quat>): CockpitMirrorPlane {
+  const at = quatRotate(rotation, mirror.at)
+  return { ...mirror, at: [origin[0] + at[0], origin[1] + at[1], origin[2] + at[2]], normal: quatRotate(rotation, mirror.normal) }
+}
+
+/** Build reflected first-person views for the visible mirror planes on this vehicle's current pose. */
+export function cockpitMirrorViews(driveView: View, mirrors: readonly CockpitMirrorPlane[]): CameraDescriptor[] {
+  const result: CameraDescriptor[] = []
+  for (const mirror of mirrors) {
+    const [x, y, z] = mirror.normal
+    const length = Math.hypot(x, y, z)
+    if (!Number.isFinite(length) || length === 0) continue
+    const nx = x / length, ny = y / length, nz = z / length
+    const dot = (v: V3) => nx * v[0] + ny * v[1] + nz * v[2]
+    // Measure from the plane's centre to keep precision at city coordinates.
+    const distance = dot([driveView.eye[0] - mirror.at[0], driveView.eye[1] - mirror.at[1], driveView.eye[2] - mirror.at[2]])
+    if (!(distance > 0)) continue
+    const reflect = (v: V3, sign = 1): V3 => {
+      const twice = 2 * dot(v)
+      return [sign * (v[0] - twice * nx), sign * (v[1] - twice * ny), sign * (v[2] - twice * nz)]
+    }
+    // Reflecting all three axes changes handedness. Negate the capture's right axis and flip its projected UV.
+    result.push({
+      id: mirror.id, kind: mirror.kind, scale: mirror.kind === 'rear-view' ? 0.5 : 0.35, intervalMs: 50,
+      projection: 'scene', mirrorX: true, clip: [nx, ny, nz, dot(mirror.at)],
+      view: {
+        eye: [driveView.eye[0] - 2 * distance * nx, driveView.eye[1] - 2 * distance * ny, driveView.eye[2] - 2 * distance * nz],
+        right: reflect(driveView.right, -1), up: reflect(driveView.up), forward: reflect(driveView.forward), tanHalf: driveView.tanHalf,
+      },
+    })
+  }
+  return result
+}
 
 export interface CockpitInput {
   dt: number

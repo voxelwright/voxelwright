@@ -321,3 +321,14 @@ export function whereabouts(land: Land, home: readonly [number, number, number],
   walk(bx * BLOCK_X, bz * BLOCK_Z, mix(bx, bz, i), t)
   return { at: [W.x, land.feet_at(Math.round(W.x), Math.round(W.z)), W.z], yaw: Math.atan2(W.hx, -W.hz) }
 }
+
+type Point = [number, number, number]
+
+/** Decode the picked vis0 texel and matching world-space hit from the same frame. */
+export function residentGaze(vis0: Uint32Array, worldPos: Point) {
+  const meta = vis0[3]
+  const faceIdx = (meta >>> 20) & 7
+  if (vis0.length < 4 || !(meta & (1 << 23)) || faceIdx < 1 || faceIdx > 6 || !worldPos.every(Number.isFinite)) return null
+  const cell: Point = [vis0[0] | 0, vis0[1] | 0, vis0[2] | 0]
+  return { cell, faceIdx, kind: meta & 0xffff, worldPos: [...worldPos] as Point }
+}

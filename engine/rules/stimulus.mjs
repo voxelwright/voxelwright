@@ -498,11 +498,20 @@ export function createStimulusBus({ tileSize = 128, maxEvents = 256 } = {}) {
           const salience = clamp(intensity * ageFactor, 0, 1)
           if (salience < minSalience) continue
 
+          // The acoustic solver supplies the last reflecting surface, in world cells.
+          // A listener hears the return from that surface, even when the emitter is elsewhere.
+          const audible = ev.modality !== 'visual'
+          const bounce = audible ? opts.echoPoint?.(earPos, ev.pos) : null
+          const bearing = (point) => Math.atan2(point[0] - earPos[0], earPos[2] - point[2])
           out.push({
             event: ev,
             kind: ev.kind,
             distance: dist,
             ageMs: age,
+            azimuth: audible ? bearing(ev.pos) : null,
+            echoAzimuth: bounce?.length === 3 && bounce.every(Number.isFinite) &&
+              Math.hypot(...bounce.map((v, i) => v - earPos[i])) +
+              Math.hypot(...bounce.map((v, i) => v - ev.pos[i])) <= ev.radius ? bearing(bounce) : null,
             occludedCells,
             absorption,
             visualBlocked,

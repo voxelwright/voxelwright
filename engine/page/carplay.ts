@@ -8,7 +8,7 @@ import type { Living, Thing } from './living.ts'
 import { powertrainOf } from './living.ts'
 import type { MapSystem } from './minimap.ts'
 import { formatDistance } from './gps.ts'
-import { screens as screensOf, type Screen, type Screens } from './screens.ts'
+import { screens as screensOf, type CameraDescriptor, type CameraFeed, type Screen, type Screens } from './screens.ts'
 import type { RadioState } from './sound/radio.ts'
 
 export type CarPlayProfile = 'saloon' | 'suv'
@@ -73,6 +73,10 @@ export interface CarPlay {
   readonly visible: boolean
   readonly docked: boolean
   readonly state: CarPlayStatus
+  /** When selected in the seat, show the forward dashcam. Reverse takes precedence. */
+  dashcam(enabled: boolean): void
+  /** Active camera requests after frame(), for the shared feed renderer. */
+  cameraViews(): CameraDescriptor[]
   /** Updates 3D screen placement, HUD minimap docking, and throttled ~20 Hz canvas repaint. */
   frame(nowMs: number, timeSec: number, viewEye?: readonly [number, number, number]): void
   /** Draws the 3D CarPlay screen into the active linear HDR scene target (zero GPU pass when hidden). */
@@ -949,6 +953,31 @@ export interface CarPlayOptions {
   radio(): RadioState | null
   hour(): number
   district?(): string
+  /** Resolves the latest completed capture just before the dashboard draws. */
+  cameraFeed?(id: string): CameraFeed | null
+}
+
+type CameraPart = Pick<ReturnType<Living['look']>['parts'][number], 'pos' | 'rot' | 'low'>
+const carPlayCameraId = (id: number, kind: 'dashcam' | 'backup') => `carplay:${id}:${kind}`
+
+/** Exterior vehicle cameras in the rendered body's frame, including suspension pitch and roll. */
+export function carPlayCameraView(kind: 'dashcam' | 'backup', vehicle: Pick<Thing, 'id' | 'size' | 'motor'>, part: CameraPart): CameraDescriptor {
+  const front = FRONTS[vehicle.motor.front] ?? FRONTS[0]
+  const rear = kind === 'backup', sign = rear ? -1 : 1
+  const fx = front[0] * sign, fz = front[2] * sign
+  const yawRightX = -fz, yawRightZ = fx
+  const pitch = rear ? 0.26 : 0.04
+  const cos = Math.cos(pitch), sin = Math.sin(pitch)
+  const eye: [number, number, number] = [0, 0, 0], forward: [number, number, number] = [0, 0, 0]
+  const right: [number, number, number] = [0, 0, 0], up: [number, number, number] = [0, 0, 0]
+  const [width, height, length] = vehicle.size
+  // Clear the vehicle's outer face by one cell. The backup camera is lower for seeing the curb.
+  rotateInto(part.rot, width / 2 + fx * (width / 2 + 1) - part.low[0], height * (rear ? 0.48 : 0.83) - part.low[1], length / 2 + fz * (length / 2 + 1) - part.low[2], eye)
+  eye[0] += part.pos[0]; eye[1] += part.pos[1]; eye[2] += part.pos[2]
+  rotateInto(part.rot, fx * cos, -sin, fz * cos, forward)
+  rotateInto(part.rot, yawRightX, 0, yawRightZ, right)
+  rotateInto(part.rot, fx * sin, cos, fz * sin, up)
+  return { id: carPlayCameraId(vehicle.id, kind), kind, scale: rear ? 0.5 : 0.4, intervalMs: 50, mirrorX: rear, view: { eye, forward, right, up, tanHalf: Math.tan((rear ? 35 : 27) * Math.PI / 180) } }
 }
 
 /**
@@ -979,6 +1008,11 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   let mapBlitted = false
   let lastPaintMs = -1e9
   let lastSignature = ''
+  let dashcamEnabled = false
+  let cameraVehicle: { thing: Thing; part: CameraPart } | null = null
+  let cameraScreen: Screen | null = null
+  let reversing = false
+  const displayCamera = (): 'backup' | 'dashcam' | null => reversing ? 'backup' : dashcamEnabled ? 'dashcam' : null
 
   const resolveSpec = (thing: Thing, parts: ReturnType<Living['look']>['parts']): CarPlayScreenSpec | null => {
     const profile = detectCarPlayProfile(thing, parts)
@@ -1006,6 +1040,13 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   return {
     get visible() { return visible },
     get docked() { return docked },
+    dashcam(enabled) { dashcamEnabled = enabled },
+    cameraViews() {
+      const kind = displayCamera()
+      if (!cameraVehicle || !kind) return []
+      const [w, h] = activeProfile === 'suv' ? SUV_PIXELS : SALOON_PIXELS
+      return [{ ...carPlayCameraView(kind, cameraVehicle.thing, cameraVehicle.part), aspect: w / h }]
+    },
     get state(): CarPlayStatus {
       return {
         active,
@@ -1022,6 +1063,9 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       }
     },
     frame(nowMs, timeSec, viewEye) {
+      cameraVehicle = null
+      cameraScreen = null
+      reversing = false
       const riding = opts.living.riding
       const mm = opts.minimap()
 
@@ -1073,6 +1117,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       const otherScreen = spec.profile === 'saloon' ? suvScreen : saloonScreen
       otherScreen.hidden = true
       targetScreen.hidden = !visible
+      if (visible) cameraScreen = targetScreen
       targetScreen.at[0] = curAt[0]; targetScreen.at[1] = curAt[1]; targetScreen.at[2] = curAt[2]
       targetScreen.hu[0] = curHu[0]; targetScreen.hu[1] = curHu[1]; targetScreen.hu[2] = curHu[2]
       targetScreen.hv[0] = curHv[0]; targetScreen.hv[1] = curHv[1]; targetScreen.hv[2] = curHv[2]
@@ -1082,6 +1127,10 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       const tel = opts.living.telemetry
       const kmh = tel ? tel.kmh : 0
       const g = tel ? tel.gear : 0
+      if (inside) {
+        cameraVehicle = { thing: riding, part: p0 }
+        reversing = g < 0
+      }
       const isEv = spec.profile === 'saloon' || powertrainOf(riding) === 'electric'
       const gearLabel = g < 0 ? 'R' : g === 0 ? (kmh < 1 ? 'P' : 'N') : isEv ? 'EV' : 'D'
       const radioState = opts.radio()
@@ -1128,6 +1177,8 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     },
     draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal) {
       if (!visible) return
+      const kind = displayCamera()
+      if (cameraScreen) cameraScreen.feed = kind && cameraVehicle ? opts.cameraFeed?.(carPlayCameraId(cameraVehicle.thing.id, kind)) ?? null : null
       scr.draw(encoder, to, view, time, day, dull, faced, velocityView, temporal)
     },
     destroy() {
@@ -1136,6 +1187,8 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       suvScreen.destroy()
       active = false
       visible = false
+      cameraScreen = null
+      cameraVehicle = null
     },
   }
 }
