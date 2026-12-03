@@ -550,6 +550,49 @@ function faceMaskForNormal(n: readonly [number, number, number]): number {
   return mask || DECAL_FACE_MASK_ALL
 }
 
+const FALLBACK_DECAL_COLOR: V3 = [0.06, 0.05, 0.05]
+
+const DECAL_KIND_ALIASES: Readonly<Record<string, DecalKind>> = {
+  scorch: 'scorch',
+  blastscorch: 'scorch',
+  blast_scorch: 'scorch',
+  'blast-scorch': 'scorch',
+  soot: 'scorch',
+  laserburn: 'laserBurn',
+  laser_burn: 'laserBurn',
+  'laser-burn': 'laserBurn',
+  burn: 'laserBurn',
+  wallskid: 'wallSkid',
+  wall_skid: 'wallSkid',
+  'wall-skid': 'wallSkid',
+  skid: 'wallSkid',
+  skidmark: 'wallSkid',
+  graffiti: 'graffiti',
+  poster: 'poster',
+}
+
+function isFiniteVec3(v: unknown): v is readonly [number, number, number] {
+  if (!Array.isArray(v) && !ArrayBuffer.isView(v)) return false
+  const arr = v as ArrayLike<unknown>
+  return (
+    arr.length >= 3 &&
+    typeof arr[0] === 'number' && Number.isFinite(arr[0]) &&
+    typeof arr[1] === 'number' && Number.isFinite(arr[1]) &&
+    typeof arr[2] === 'number' && Number.isFinite(arr[2])
+  )
+}
+
+function resolveDecalKind(raw: unknown): { kind: DecalKind; recognized: boolean } {
+  if (typeof raw === 'string') {
+    if (Object.prototype.hasOwnProperty.call(DECAL_KINDS, raw)) {
+      return { kind: raw as DecalKind, recognized: true }
+    }
+    const aliased = DECAL_KIND_ALIASES[raw.trim().toLowerCase()]
+    if (aliased) return { kind: aliased, recognized: true }
+  }
+  return { kind: 'scorch', recognized: false }
+}
+
 function defaultWashRate(kind: DecalKind): number {
   switch (kind) {
     case 'scorch': return 0.045
@@ -557,6 +600,7 @@ function defaultWashRate(kind: DecalKind): number {
     case 'poster': return 0.014
     case 'graffiti': return 0.005
     case 'laserBurn': return 0.004
+    default: return 0.045
   }
 }
 
@@ -567,6 +611,7 @@ function defaultTtl(kind: DecalKind): number {
     case 'wallSkid': return 90
     case 'graffiti': return Infinity
     case 'poster': return Infinity
+    default: return 180
   }
 }
 
@@ -577,6 +622,7 @@ function defaultColor(kind: DecalKind): V3 {
     case 'wallSkid': return [0.032, 0.032, 0.036]
     case 'graffiti': return [0.95, 0.18, 0.42]
     case 'poster': return [0.85, 0.22, 0.16]
+    default: return FALLBACK_DECAL_COLOR
   }
 }
 
@@ -643,6 +689,31 @@ export class DecalRingBuffer {
   get washedOff(): number { return this._washedOff }
 
   add(input: WorldDecalInput): number {
+    if (!input || typeof input !== 'object') {
+      throw new RangeError('DecalRingBuffer.add requires a decal input object')
+    }
+    if (!isFiniteVec3((input as { position?: unknown }).position)) {
+      throw new RangeError('DecalRingBuffer.add requires position as [x, y, z] of finite numbers')
+    }
+    const pos = input.position
+    const { kind, recognized } = resolveDecalKind((input as { kind?: unknown }).kind)
+    const n = isFiniteVec3((input as { normal?: unknown }).normal)
+      ? normalize3(input.normal, [0, 1, 0])
+      : ([0, 1, 0] as [number, number, number])
+    const t = buildTangent(n, isFiniteVec3((input as { tangent?: unknown }).tangent) ? input.tangent : undefined)
+    const col = isFiniteVec3((input as { color?: unknown }).color)
+      ? input.color!
+      : (recognized ? (defaultColor(kind) ?? FALLBACK_DECAL_COLOR) : FALLBACK_DECAL_COLOR)
+    const { exposure } = surfaceRainExposure(n)
+    const halfWidth = Number.isFinite(input.halfWidth) ? Math.max(0.5, input.halfWidth) : 12
+    const halfHeight = Number.isFinite(input.halfHeight) ? Math.max(0.5, input.halfHeight!) : halfWidth
+    const depth = Number.isFinite(input.depth) ? Math.max(0.5, input.depth!) : 4.5
+    const opacity = Number.isFinite(input.opacity) ? Math.max(0, Math.min(1, input.opacity!)) : 0.92
+    const emissive = Number.isFinite(input.emissive) ? Math.max(0, input.emissive!) : 0
+    const coolRate = Number.isFinite(input.coolRate) ? Math.max(0.05, input.coolRate!) : 0.45
+    const ttl = typeof input.ttl === 'number' && !Number.isNaN(input.ttl) && input.ttl >= 0 ? input.ttl : defaultTtl(kind)
+    const washRate = Number.isFinite(input.washRate) ? Math.max(0, input.washRate!) : defaultWashRate(kind)
+
     let idx = -1
     for (let i = 0; i < this.capacity; i++) {
       const k = (this.cursor + i) % this.capacity
@@ -659,35 +730,31 @@ export class DecalRingBuffer {
       this._evicted++
     }
     const s = this.slots[idx]
-    const n = normalize3(input.normal, [0, 1, 0])
-    const t = buildTangent(n, input.tangent)
-    const col = input.color ?? defaultColor(input.kind)
-    const { exposure } = surfaceRainExposure(n)
     const id = this.nextId++
 
     s.active = true
     s.id = id
-    s.kind = input.kind
-    s.kindNum = DECAL_KINDS[input.kind]
-    s.x = input.position[0]
-    s.y = input.position[1]
-    s.z = input.position[2]
+    s.kind = kind
+    s.kindNum = DECAL_KINDS[kind]
+    s.x = pos[0]
+    s.y = pos[1]
+    s.z = pos[2]
     s.nx = n[0]; s.ny = n[1]; s.nz = n[2]
     s.tx = t[0]; s.ty = t[1]; s.tz = t[2]
-    s.halfWidth = Math.max(0.5, input.halfWidth)
-    s.halfHeight = Math.max(0.5, input.halfHeight ?? input.halfWidth)
-    s.depth = Math.max(0.5, input.depth ?? 4.5)
+    s.halfWidth = halfWidth
+    s.halfHeight = halfHeight
+    s.depth = depth
     s.r = col[0]; s.g = col[1]; s.b = col[2]
-    s.opacity = Math.max(0, Math.min(1, input.opacity ?? 0.92))
-    s.emissive = Math.max(0, input.emissive ?? 0)
-    s.coolRate = Math.max(0.05, input.coolRate ?? 0.45)
-    s.seed = input.seed ?? ((id * 2654435761) >>> 0) % 65535
+    s.opacity = opacity
+    s.emissive = emissive
+    s.coolRate = coolRate
+    s.seed = Number.isFinite(input.seed) ? input.seed! : ((id * 2654435761) >>> 0) % 65535
     s.age = 0
-    s.ttl = input.ttl ?? defaultTtl(input.kind)
+    s.ttl = ttl
     s.washProgress = 0
-    s.washRate = input.washRate ?? defaultWashRate(input.kind)
+    s.washRate = washRate
     s.washExposure = exposure
-    s.faceMask = (input.faceMask ?? faceMaskForNormal(n)) & DECAL_FACE_MASK_ALL
+    s.faceMask = (Number.isFinite(input.faceMask) ? input.faceMask! : faceMaskForNormal(n)) & DECAL_FACE_MASK_ALL
     this._totalAdded++
     return id
   }

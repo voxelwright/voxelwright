@@ -210,25 +210,122 @@ await p.evaluate(() => {
 await p.waitForSelector('#radio-picker[open] .rp-scanner', { timeout: 10_000 })
 const scannerCheck = await p.evaluate(() => {
   const dialog = document.querySelector('#radio-picker')
+  const body = dialog?.querySelector('.rp-body')
   const scanner = dialog?.querySelector('.rp-scanner')
+  const headline = scanner?.querySelector('.rp-scanner-headline') ?? scanner?.querySelector('p:not(.rp-breaking)')
   const text = scanner?.textContent ?? ''
-  const rect = scanner?.getBoundingClientRect()
+  const dialogRect = dialog?.getBoundingClientRect()
+  const bodyRect = body?.getBoundingClientRect()
+  const scannerRect = scanner?.getBoundingClientRect()
+  const headlineRect = headline?.getBoundingClientRect()
   return {
     open: Boolean(dialog?.open),
-    visible: Boolean(rect && rect.width > 0 && rect.height > 0),
+    visible: Boolean(scannerRect && scannerRect.width > 0 && scannerRect.height > 0),
+    headlineFound: Boolean(headline),
+    headlineClientHeight: headline?.clientHeight ?? 0,
+    headlineInView: Boolean(
+      headlineRect && dialogRect && bodyRect &&
+      headlineRect.width > 0 &&
+      headlineRect.height > 0 &&
+      headlineRect.top >= bodyRect.top - 1 &&
+      headlineRect.bottom <= bodyRect.bottom + 1 &&
+      headlineRect.top >= dialogRect.top - 1 &&
+      headlineRect.bottom <= dialogRect.bottom + 1,
+    ),
     text,
   }
 })
 check(
   scannerCheck.open &&
   scannerCheck.visible &&
+  scannerCheck.headlineFound &&
+  scannerCheck.headlineClientHeight > 0 &&
+  scannerCheck.headlineInView &&
   scannerCheck.text.includes('City Scanner') &&
   scannerCheck.text.includes('Mission District') &&
   scannerCheck.text.includes('2 witness hops') &&
   scannerCheck.text.includes('Waymo convoy detours around collapsed brick awning'),
-  `#radio-picker City Scanner populated by radio.receiveBulletin (${scannerCheck.text.slice(0, 120)})`,
+  `#radio-picker City Scanner headline cleanly visible without clipping (clientHeight=${scannerCheck.headlineClientHeight}, inView=${scannerCheck.headlineInView}, text=${scannerCheck.text.slice(0, 120)})`,
 )
 await p.click('#radio-picker .rp-close')
+
+// 6. Creation/Clay sub-bar hotkey (`Shift+B`) opens cleanly ABOVE bottom HUD controls with zero overlap, and `Shift+L` cycles looks.
+await p.keyboard.press('Shift+KeyB')
+await p.waitForSelector('.pillars:not([hidden]) section.tools:not([hidden])', { timeout: 5_000 })
+const clayOverlap = await p.evaluate(() => {
+  const bar = document.querySelector('.pillars section.tools')
+  const barRect = bar?.getBoundingClientRect()
+  const bakeBtn = [...(bar?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Bake')
+  const intersects = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+  const targets = ['#tools', '.bar', '#ask', '[data-panel="wand-take"]', '#wand', '#minimap']
+  const hits = []
+  if (barRect) {
+    for (const sel of targets) {
+      for (const el of document.querySelectorAll(sel)) {
+        const cs = getComputedStyle(el)
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue
+        const r = el.getBoundingClientRect()
+        if (r.width <= 0 || r.height <= 0) continue
+        if (intersects(barRect, r)) {
+          hits.push({ sel, bar: [Math.round(barRect.left), Math.round(barRect.top), Math.round(barRect.right), Math.round(barRect.bottom)], el: [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)] })
+        }
+      }
+    }
+  }
+  return {
+    visible: Boolean(barRect && barRect.width > 0 && barRect.height > 0),
+    withinViewport: Boolean(barRect && barRect.left >= 0 && barRect.top >= 0 && barRect.right <= innerWidth && barRect.bottom <= innerHeight),
+    bakePrimary: Boolean(bakeBtn?.classList.contains('primary')),
+    hits,
+  }
+})
+check(
+  clayOverlap.visible && clayOverlap.withinViewport && clayOverlap.bakePrimary && clayOverlap.hits.length === 0,
+  `Clay creation sub-bar opens via Shift+B with Voxelmorphism styling and zero HUD overlap (${JSON.stringify(clayOverlap)})`,
+)
+await p.keyboard.press('Shift+KeyB')
+const hiddenAgain = await p.evaluate(() => Boolean(document.querySelector('.pillars')?.hidden))
+check(hiddenAgain, 'Shift+B toggles Clay creation sub-bar cleanly back to hidden')
+
+await p.keyboard.press('Shift+KeyL')
+const afterShiftL = await p.evaluate(() => ({
+  theme: globalThis.engine?.march?.lookTheme ?? null,
+  notice: document.querySelector('#notices')?.textContent ?? '',
+}))
+check(
+  afterShiftL.theme === 'spiderverse' && afterShiftL.notice.includes('Spider-Verse'),
+  `Shift+L cycles look theme to spiderverse with HUD toast (theme=${afterShiftL.theme}, notice="${afterShiftL.notice.trim()}")`,
+)
+await p.evaluate(() => globalThis.engine.pillars.setLookTheme('natural', false))
+
+// 7. `Shift+K` opens Voxelmorphism World Snapshot modal, and hotkeys are ignored while `<dialog open>` is active.
+await p.keyboard.press('Shift+KeyK')
+await p.waitForSelector('.pillars dialog[open]', { timeout: 5_000 })
+await p.keyboard.press('Shift+KeyL')
+const modalCheck = await p.evaluate(() => {
+  const dlg = document.querySelector('.pillars dialog[open]')
+  const actions = dlg?.querySelector('.pillars-actions')
+  const btns = [...(dlg?.querySelectorAll('button') ?? [])]
+  const primaryLabels = btns.filter((b) => b.classList.contains('primary')).map((b) => b.textContent?.trim())
+  const cs = actions ? getComputedStyle(actions) : null
+  return {
+    open: Boolean(dlg?.open),
+    gapPx: cs ? parseFloat(cs.columnGap || cs.gap || '0') : 0,
+    primaryLabels,
+    themeWhileModalOpen: globalThis.engine?.march?.lookTheme ?? null,
+  }
+})
+check(
+  modalCheck.open &&
+  modalCheck.gapPx >= 8 &&
+  modalCheck.primaryLabels.includes('Copy link') &&
+  modalCheck.primaryLabels.includes('Drop snapshot portal') &&
+  modalCheck.themeWhileModalOpen === 'natural',
+  `Shift+K opens styled World Snapshot modal and blocks Shift+L while open (${JSON.stringify(modalCheck)})`,
+)
+await p.click('.pillars dialog[open] button:has-text("Close")')
+const closedAfterModal = await p.evaluate(() => Boolean(document.querySelector('.pillars')?.hidden))
+check(closedAfterModal, 'Closing World Snapshot modal returns .pillars to hidden')
 
 // Final zero-fault check after full exercise.
 const endFaults = await p.evaluate(() => globalThis.engine?.gpu?.faults ?? [])

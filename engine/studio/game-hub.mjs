@@ -259,6 +259,76 @@ function isCoreWasmStale(engineDir) {
   return watch.some((p) => newestMtime(p) > wasmMtime)
 }
 
+/** Computes compact QA metrics over a captured buffer frame (bounded ~300-byte stdio payload). */
+function summarizeBufferCapture(capture) {
+  const width = Number(capture?.width) || 0
+  const height = Number(capture?.height) || 0
+  const samples = capture?.samples
+  const pxCount = width > 0 && height > 0 ? width * height : 0
+  const stride = Math.max(1, Math.floor(pxCount / 4096))
+  let sampled = 0
+  let sumLum = 0
+  let nonZeroAlbedo = 0
+  if (pxCount > 0 && samples && samples.length >= pxCount * 9) {
+    for (let i = 0; i < pxCount; i += stride) {
+      const o = i * 9
+      const r = samples[o], g = samples[o + 1], b = samples[o + 2]
+      const ar = samples[o + 3], ag = samples[o + 4], ab = samples[o + 5]
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        sumLum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+      }
+      if (Number.isFinite(ar) && Number.isFinite(ag) && Number.isFinite(ab) && ar + ag + ab > 0.01) {
+        nonZeroAlbedo++
+      }
+      sampled++
+    }
+  }
+  let vis0Hits = 0
+  const vis0 = capture?.vis0
+  if (pxCount > 0 && vis0?.values) {
+    if (vis0.kind === 'packed' && vis0.values.length >= pxCount * 4) {
+      for (let i = 0; i < pxCount; i += stride) {
+        const w = vis0.values[i * 4 + 3] >>> 0
+        if (((w >>> 23) & 1) !== 0) vis0Hits++
+      }
+    } else if (vis0.kind === 'visSurfTag' && vis0.values.length >= pxCount) {
+      for (let i = 0; i < pxCount; i += stride) {
+        if ((vis0.values[i] >>> 0) !== 0) vis0Hits++
+      }
+    }
+  }
+  return {
+    meanLum: sampled > 0 ? Math.round((sumLum / sampled) * 1e6) / 1e6 : 0,
+    nonZeroAlbedo,
+    vis0Hits,
+    sampled,
+  }
+}
+
+/** Reads and validates a JSON buffer capture written to disk by `bufferCapture()`. */
+function loadBufferCaptureFile(filePath, label) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw new TypeError(`bufferDiff ${label} must be a non-empty file path`)
+  }
+  const abs = resolve(filePath)
+  if (!existsSync(abs) || !statSync(abs).isFile()) {
+    throw new Error(`bufferDiff ${label} not found: ${abs}`)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(abs, 'utf8'))
+  } catch (err) {
+    throw new Error(`bufferDiff ${label} contains invalid JSON (${abs}): ${err instanceof Error ? err.message : String(err)}`)
+  }
+  const capture = parsed && typeof parsed === 'object' && parsed.capture && typeof parsed.capture === 'object'
+    ? parsed.capture
+    : parsed
+  if (!capture || typeof capture !== 'object' || !Array.isArray(capture.samples)) {
+    throw new TypeError(`bufferDiff ${label} is not a valid buffer capture JSON file: ${abs}`)
+  }
+  return capture
+}
+
 export class GameSessionHub {
   #sessions = new Map() // sessionId -> SessionRecord
   #worktreeServers = new Map() // worktreePath -> { url, close, startedAt, engineDir }
@@ -295,14 +365,47 @@ export class GameSessionHub {
     this.#loadRuntime = loadRuntime
   }
 
-  /** Capture the renderer's QA buffers as JSON-compatible arrays. */
-  bufferCapture(sessionId) {
-    return this.invoke({ sessionId, op: 'bufferCapture', access: 'observe' })
+  /** Capture the renderer's QA buffers, persisting the full JSON to disk and returning a bounded summary. */
+  async bufferCapture(sessionId) {
+    const res = await this.invoke({ sessionId, op: 'bufferCapture', access: 'observe' })
+    if (!res || !res.available || !res.capture) return res
+    await mkdir(this.#capturesDir, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const capturePath = join(this.#capturesDir, `buffers-${stamp}-${randomUUID().slice(0, 6)}.json`)
+    await writeFile(capturePath, JSON.stringify(res.capture), 'utf8')
+    return {
+      available: true,
+      capturePath,
+      width: res.capture.width,
+      height: res.capture.height,
+      hasPrevious: Boolean(res.capture.previous),
+      summary: summarizeBufferCapture(res.capture),
+    }
   }
 
-  /** Compare optional QA captures without opening a game session. */
-  diffBufferCaptures(...args) {
-    return diffBufferCaptures(...args)
+  /** Compare optional QA captures (inline objects or JSON file paths) without opening a game session. */
+  diffBufferCaptures(baselineOrOpts, candidate, options) {
+    if (
+      candidate === undefined &&
+      options === undefined &&
+      baselineOrOpts &&
+      typeof baselineOrOpts === 'object' &&
+      ('baseline' in baselineOrOpts || 'baselinePath' in baselineOrOpts || 'candidate' in baselineOrOpts || 'candidatePath' in baselineOrOpts)
+    ) {
+      const { baseline, candidate: cand, baselinePath, candidatePath, mode, limits } = baselineOrOpts
+      const baseCap = baseline ?? (baselinePath !== undefined ? loadBufferCaptureFile(baselinePath, 'baselinePath') : null)
+      const candCap = cand ?? (candidatePath !== undefined ? loadBufferCaptureFile(candidatePath, 'candidatePath') : null)
+      if (!baseCap || !candCap) {
+        throw new TypeError('bufferDiff requires baseline and candidate captures (inline or via baselinePath/candidatePath).')
+      }
+      return diffBufferCaptures(baseCap, candCap, { mode, limits })
+    }
+    const baseCap = typeof baselineOrOpts === 'string' ? loadBufferCaptureFile(baselineOrOpts, 'baselinePath') : baselineOrOpts
+    const candCap = typeof candidate === 'string' ? loadBufferCaptureFile(candidate, 'candidatePath') : candidate
+    if (!baseCap || !candCap) {
+      throw new TypeError('bufferDiff requires baseline and candidate captures (inline or via baselinePath/candidatePath).')
+    }
+    return diffBufferCaptures(baseCap, candCap, options)
   }
 
   #isHeadlessDead(record) {
