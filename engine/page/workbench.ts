@@ -8,6 +8,13 @@ import { clipFineSkin } from './skin-clip.ts'
 import type { Born } from './told.ts'
 import type { TubeLights } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
+import type { ShaderProbeBreakdown } from './shader-probe.ts'
+import {
+  defaultWorkbenchKnobs,
+  isWorkbenchKnobsNeutral,
+  type WorkbenchKnobs,
+  type WorkbenchKnobsGpu,
+} from './workbench-knobs.ts'
 import {
   STUDIO_LIGHT_PRESETS,
   buildPresetState,
@@ -101,6 +108,8 @@ export interface ProvenanceData {
   per?: number
   hasMR?: boolean
   ruleNames: string[]
+  voxelRuleNames?: string[]
+  voxelRule?: Uint8Array | null
   views: Record<string, ProvenanceViewData>
 }
 
@@ -129,6 +138,8 @@ export interface AssetCameraPreset {
 
 export interface AssetPickResult {
   hit: boolean
+  u?: number
+  v?: number
   pieceIndex?: number
   label?: string
   distanceM?: number
@@ -139,6 +150,8 @@ export interface AssetPickResult {
   colourIdx?: number
   polished?: boolean
   role?: string
+  voxelRule?: string | null
+  surfaceFairing?: string | null
   localNormal?: [number, number, number]
   smoothNormal?: [number, number, number]
   detailView?: 'front' | 'rear' | 'left' | 'right' | 'top' | null
@@ -158,6 +171,47 @@ export interface AssetPickResult {
     rule: string
     neighbors3x3: string[][]
   } | null
+  shader?: ShaderProbeBreakdown | null
+}
+
+export interface AssetPickBoxQuery {
+  box: readonly [number, number, number, number]
+  grid?: number
+}
+
+export interface ChannelStats {
+  min: number
+  median: number
+  max: number
+}
+
+export interface AssetBoxPickSummary {
+  dominantMaterial: string | null
+  dominantVoxelRule: string | null
+  dominantAtlasRule: string | null
+  dominantShaderSource: string | null
+  hdrClippingFraction: number
+  channels: {
+    albedoLuma: ChannelStats
+    roughness: ChannelStats
+    diffuseLuma: ChannelStats
+    clearcoatFactor: ChannelStats
+    clearcoatLuma: ChannelStats
+    envLuma: ChannelStats
+    contactShadow: ChannelStats
+    transmissionOpacity: ChannelStats
+    voidFade: ChannelStats
+    preTonemapHdrLuma: ChannelStats
+  }
+}
+
+export interface AssetBoxPickResult {
+  box: [number, number, number, number]
+  grid: number
+  sampleCount: number
+  hitCount: number
+  samples: AssetPickResult[]
+  summary: AssetBoxPickSummary
 }
 
 export interface LoadedAssetHandle {
@@ -199,6 +253,9 @@ export interface AssetWorkbenchHost {
   setFov?(fov: number): void
   getFov?(): number
   tubeLights?: TubeLights
+  knobs?: WorkbenchKnobsGpu
+  onKnobsChange?(): void
+  probePixels?(uvs: readonly (readonly [number, number])[]): Promise<ShaderProbeBreakdown[]>
   setWorkbenchLights?(fn: ((sink: LocalLightSink) => void) | null): void
   setEnvironment?(env: 'podium' | 'city'): Promise<void> | void
   getEnvironment?(): 'podium' | 'city'
@@ -231,7 +288,12 @@ export interface AssetWorkbench {
   setDebugView(mode: PieceDebugView): PieceDebugView
   setCamera(presetOrPose: string | { preset?: string; at?: readonly [number, number, number]; look?: readonly [number, number]; lookAt?: readonly [number, number, number]; fov?: number }): Promise<Record<string, unknown>>
   action(name: string, params?: Record<string, unknown>): Promise<unknown>
-  pick(u?: number, v?: number): AssetPickResult
+  pick(u?: number, v?: number): Promise<AssetPickResult>
+  pick(query: AssetPickBoxQuery): Promise<AssetBoxPickResult>
+  pick(uOrQuery?: number | AssetPickBoxQuery, v?: number): Promise<AssetPickResult | AssetBoxPickResult>
+  getKnobs(): WorkbenchKnobs
+  patchKnobs(patch: Record<string, unknown>): Promise<WorkbenchKnobs>
+  resetKnobs(): Promise<WorkbenchKnobs>
   status(): Record<string, unknown>
   presets(): readonly AssetCameraPreset[]
 }
@@ -309,6 +371,8 @@ export async function fetchProvenance(urlOrStem: string): Promise<ProvenanceData
       per?: number
       hasMR?: boolean
       ruleNames?: string[]
+      voxelRuleNames?: string[]
+      voxelRules?: { offset: number; len: number; size?: [number, number, number] }
       views?: Record<string, { W: number; H: number; offset: number; len: number }>
     }
     const buf = new Uint8Array(await br.arrayBuffer())
@@ -322,6 +386,9 @@ export async function fetchProvenance(urlOrStem: string): Promise<ProvenanceData
       const ruleId = buf.subarray(at, at + n)
       views[name] = { W: info.W, H: info.H, rgba, mr, cls, ruleId }
     }
+    const voxelRule = meta.voxelRules && meta.voxelRules.len > 0
+      ? buf.subarray(meta.voxelRules.offset | 0, (meta.voxelRules.offset | 0) + (meta.voxelRules.len | 0))
+      : null
     return {
       version: meta.version ?? 1,
       id: meta.id,
@@ -329,6 +396,8 @@ export async function fetchProvenance(urlOrStem: string): Promise<ProvenanceData
       per: meta.per,
       hasMR: meta.hasMR,
       ruleNames: Array.isArray(meta.ruleNames) ? meta.ruleNames : [],
+      ...(Array.isArray(meta.voxelRuleNames) ? { voxelRuleNames: meta.voxelRuleNames } : {}),
+      voxelRule,
       views,
     }
   } catch {
@@ -570,6 +639,112 @@ function joinProvenance(
   }
 }
 
+function joinVoxelRule(
+  prov: ProvenanceData | null | undefined,
+  cell: readonly [number, number, number],
+  pieceSize: readonly [number, number, number],
+  texOffset?: readonly [number, number, number],
+): { voxelRule: string | null; surfaceFairing: string | null } {
+  if (!prov?.voxelRule || !prov.size) return { voxelRule: null, surfaceFairing: null }
+  const [pw, ph, pd] = prov.size
+  const ox = Math.round(texOffset?.[0] ?? 0)
+  const oy = Math.round(texOffset?.[1] ?? 0)
+  const oz = Math.round(texOffset?.[2] ?? 0)
+  const x = cell[0] + ox
+  const y = cell[1] + oy
+  const z = cell[2] + oz
+  if (x < 0 || y < 0 || z < 0 || x >= pw || y >= ph || z >= pd) {
+    if (pieceSize[0] !== pw || pieceSize[1] !== ph || pieceSize[2] !== pd) {
+      return { voxelRule: null, surfaceFairing: null }
+    }
+    return { voxelRule: null, surfaceFairing: null }
+  }
+  const code = prov.voxelRule[(y * pd + z) * pw + x] ?? 0
+  const rid = code & 63
+  const voxelRule = prov.voxelRuleNames?.[rid] ?? (rid > 0 ? `voxel_rule_${rid}` : 'air')
+  const fairTags: string[] = []
+  if ((code & 64) !== 0) fairTags.push('glass-corner-fair')
+  if ((code & 128) !== 0) fairTags.push('cabin-interior-fair')
+  return { voxelRule, surfaceFairing: fairTags.length ? fairTags.join('+') : null }
+}
+
+const rgbLuma = (rgb: readonly [number, number, number]) => 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+const r4 = (v: number) => Number((Number.isFinite(v) ? v : 0).toFixed(4))
+
+function channelStats(values: number[]): ChannelStats {
+  if (!values.length) return { min: 0, median: 0, max: 0 }
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = sorted.length >>> 1
+  const med = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) * 0.5
+  return { min: r4(sorted[0]), median: r4(med), max: r4(sorted[sorted.length - 1]) }
+}
+
+function dominantKey(items: (string | null | undefined)[]): string | null {
+  const counts = new Map<string, number>()
+  for (const it of items) {
+    if (!it) continue
+    counts.set(it, (counts.get(it) ?? 0) + 1)
+  }
+  let best: string | null = null
+  let bestC = 0
+  for (const [k, c] of counts) {
+    if (c > bestC || (c === bestC && best !== null && k < best)) {
+      best = k
+      bestC = c
+    }
+  }
+  return best
+}
+
+/** Summarizes a box pick's samples into dominant material/tagger rule, channel min/median/max, and HDR clipping fraction. */
+export function summarizeBoxPick(samples: readonly AssetPickResult[]): AssetBoxPickSummary {
+  const withShader = samples.filter((s) => s.shader != null)
+  const clipped = withShader.filter((s) => s.shader!.hdrClipped).length
+  return {
+    dominantMaterial: dominantKey(samples.map((s) => s.role ?? s.shader?.source ?? null)),
+    dominantVoxelRule: dominantKey(samples.map((s) => s.voxelRule ?? null)),
+    dominantAtlasRule: dominantKey(samples.map((s) => s.provenance?.rule ?? null)),
+    dominantShaderSource: dominantKey(withShader.map((s) => s.shader!.source)),
+    hdrClippingFraction: withShader.length ? r4(clipped / withShader.length) : 0,
+    channels: {
+      albedoLuma: channelStats(withShader.map((s) => rgbLuma(s.shader!.albedo))),
+      roughness: channelStats(withShader.map((s) => s.shader!.roughness)),
+      diffuseLuma: channelStats(withShader.map((s) => rgbLuma(s.shader!.diffuse))),
+      clearcoatFactor: channelStats(withShader.map((s) => s.shader!.clearcoat.factor)),
+      clearcoatLuma: channelStats(withShader.map((s) => rgbLuma(s.shader!.clearcoat.rgb))),
+      envLuma: channelStats(withShader.map((s) => rgbLuma(s.shader!.env))),
+      contactShadow: channelStats(withShader.map((s) => s.shader!.contactShadow)),
+      transmissionOpacity: channelStats(withShader.map((s) => s.shader!.transmission.opacity)),
+      voidFade: channelStats(withShader.map((s) => s.shader!.voidFade)),
+      preTonemapHdrLuma: channelStats(withShader.map((s) => rgbLuma(s.shader!.preTonemapHdr))),
+    },
+  }
+}
+
+/** Builds normalized `(u, v)` sample grid points for a box query `[u0, v0, u1, v1]` with `grid x grid` points (clamped 1..8). */
+export function buildBoxSampleGrid(box: readonly [number, number, number, number], grid = 5): {
+  box: [number, number, number, number]
+  grid: number
+  uvs: [number, number][]
+} {
+  const u0 = clamp(Math.min(box[0], box[2]), 0, 1)
+  const v0 = clamp(Math.min(box[1], box[3]), 0, 1)
+  const u1 = clamp(Math.max(box[0], box[2]), 0, 1)
+  const v1 = clamp(Math.max(box[1], box[3]), 0, 1)
+  const g = Math.max(1, Math.min(8, Math.round(Number(grid) || 5)))
+  const uvs: [number, number][] = []
+  for (let iy = 0; iy < g; iy++) {
+    const ty = g === 1 ? 0.5 : iy / (g - 1)
+    const v = v0 + (v1 - v0) * ty
+    for (let ix = 0; ix < g; ix++) {
+      const tx = g === 1 ? 0.5 : ix / (g - 1)
+      const u = u0 + (u1 - u0) * tx
+      uvs.push([r4(u), r4(v)])
+    }
+  }
+  return { box: [r4(u0), r4(v0), r4(u1), r4(v1)], grid: g, uvs }
+}
+
 /** Exact CPU 3D Amanatides-Woo DDA raycast against loaded fine pieces + smooth normal & provenance join. */
 export function pickFinePieces(
   rayOriginCells: readonly [number, number, number],
@@ -695,6 +870,7 @@ export function pickFinePieces(
     ]
     const mat = hitKind & 15
     const role = item.roleOf?.(hitKind) ?? DEFAULT_MAT_NAMES[mat] ?? `mat_${mat}`
+    const voxTag = joinVoxelRule(item.provenance, [x, y, z], item.size, item.piece.texOffset)
     bestHit = {
       hit: true,
       pieceIndex,
@@ -707,6 +883,8 @@ export function pickFinePieces(
       colourIdx: (hitKind >>> 8) & 255,
       polished: (hitKind & 128) !== 0,
       role,
+      voxelRule: voxTag.voxelRule,
+      ...(voxTag.surfaceFairing ? { surfaceFairing: voxTag.surfaceFairing } : {}),
       localNormal,
       smoothNormal: [
         Number(smoothNormal[0].toFixed(4)),
@@ -1049,6 +1227,71 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     return { type: 'piece', data }
   }
 
+  function pick(u?: number, v?: number): Promise<AssetPickResult>
+  function pick(query: AssetPickBoxQuery): Promise<AssetBoxPickResult>
+  function pick(uOrQuery?: number | AssetPickBoxQuery, vArg?: number): Promise<AssetPickResult | AssetBoxPickResult>
+  async function pick(uOrQuery: number | AssetPickBoxQuery = 0.5, vArg = 0.5): Promise<AssetPickResult | AssetBoxPickResult> {
+    const cam = host.view()
+    const aspect = host.canvas.width > 0 && host.canvas.height > 0 ? host.canvas.width / host.canvas.height : 16 / 9
+    const inspectList = active ? active.inspectPieces() : []
+    const rayPickOne = (u: number, v: number): AssetPickResult => {
+      const cu = clamp(u, 0, 1)
+      const cv = clamp(v, 0, 1)
+      if (!inspectList.length) return { hit: false, u: r4(cu), v: r4(cv) }
+      const ndcX = cu * 2 - 1
+      const ndcY = 1 - cv * 2
+      const dx = cam.forward[0] + cam.right[0] * (ndcX * cam.tanHalf * aspect) + cam.up[0] * (ndcY * cam.tanHalf)
+      const dy = cam.forward[1] + cam.right[1] * (ndcX * cam.tanHalf * aspect) + cam.up[1] * (ndcY * cam.tanHalf)
+      const dz = cam.forward[2] + cam.right[2] * (ndcX * cam.tanHalf * aspect) + cam.up[2] * (ndcY * cam.tanHalf)
+      const res = pickFinePieces(cam.eye, [dx, dy, dz], inspectList)
+      return { ...res, u: r4(cu), v: r4(cv) }
+    }
+
+    if (typeof uOrQuery === 'object' && uOrQuery !== null && Array.isArray(uOrQuery.box)) {
+      const { box, grid, uvs } = buildBoxSampleGrid(uOrQuery.box, uOrQuery.grid ?? 5)
+      const cpuSamples = uvs.map(([u, v]) => rayPickOne(u, v))
+      let gpuSamples: ShaderProbeBreakdown[] | null = null
+      if (host.probePixels) {
+        try {
+          gpuSamples = await host.probePixels(uvs)
+        } catch {
+          gpuSamples = null
+        }
+      }
+      const samples = cpuSamples.map((s, i) => ({
+        ...s,
+        shader: gpuSamples?.[i] ?? null,
+      }))
+      const hitCount = samples.filter((s) => s.hit).length
+      const centerSample = samples[samples.length >>> 1] ?? samples[0] ?? null
+      if (centerSample) lastPick = centerSample
+      return {
+        box,
+        grid,
+        sampleCount: samples.length,
+        hitCount,
+        samples,
+        summary: summarizeBoxPick(samples),
+      }
+    }
+
+    const u = typeof uOrQuery === 'number' ? uOrQuery : 0.5
+    const v = typeof vArg === 'number' ? vArg : 0.5
+    const cpu = rayPickOne(u, v)
+    let shader: ShaderProbeBreakdown | null = null
+    if (host.probePixels) {
+      try {
+        const list = await host.probePixels([[clamp(u, 0, 1), clamp(v, 0, 1)]])
+        shader = list[0] ?? null
+      } catch {
+        shader = null
+      }
+    }
+    const res: AssetPickResult = { ...cpu, shader }
+    lastPick = res
+    return res
+  }
+
   const workbench: AssetWorkbench = {
     registerAdapter(adapter) {
       adapters.set(adapter.type, adapter)
@@ -1360,18 +1603,23 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       await nextFrames(2)
       return out
     },
-    pick(u = 0.5, v = 0.5) {
-      if (!active) return { hit: false }
-      const cam = host.view()
-      const aspect = host.canvas.width > 0 && host.canvas.height > 0 ? host.canvas.width / host.canvas.height : 16 / 9
-      const ndcX = clamp(u, 0, 1) * 2 - 1
-      const ndcY = 1 - clamp(v, 0, 1) * 2
-      const dx = cam.forward[0] + cam.right[0] * (ndcX * cam.tanHalf * aspect) + cam.up[0] * (ndcY * cam.tanHalf)
-      const dy = cam.forward[1] + cam.right[1] * (ndcX * cam.tanHalf * aspect) + cam.up[1] * (ndcY * cam.tanHalf)
-      const dz = cam.forward[2] + cam.right[2] * (ndcX * cam.tanHalf * aspect) + cam.up[2] * (ndcY * cam.tanHalf)
-      const res = pickFinePieces(cam.eye, [dx, dy, dz], active.inspectPieces())
-      lastPick = res
-      return res
+    pick,
+    getKnobs() {
+      return host.knobs ? host.knobs.get() : defaultWorkbenchKnobs()
+    },
+    async patchKnobs(patch) {
+      if (!host.knobs) throw new Error('workbench knobs GPU buffer unavailable on this host')
+      const next = host.knobs.patch(patch)
+      host.onKnobsChange?.()
+      await nextFrames(2)
+      return next
+    },
+    async resetKnobs() {
+      if (!host.knobs) return defaultWorkbenchKnobs()
+      const next = host.knobs.reset()
+      host.onKnobsChange?.()
+      await nextFrames(2)
+      return next
     },
     presets() {
       if (!active) return []
@@ -1416,6 +1664,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
           pieceCount: active.inspectPieces().length,
           ...(active.meta?.() ?? {}),
         } : null,
+        knobsActive: host.knobs ? !isWorkbenchKnobsNeutral(host.knobs.values) : false,
         lastPick,
       }
     },

@@ -22,10 +22,12 @@ import { GLASS, GLOBALS, LIGHT, PAINT, SUNLIT, VELOCITY_FORMAT, palette, type Ma
 import { DEVICE } from './bay.ts'
 import { LIGHT_EXTRA, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
+import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
+import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 import type { Born } from './told.ts'
 import { releaseBuffer } from './wasm.ts'
 
-const CODE = /* wgsl */ `
+const pieceCode = (probe: boolean) => /* wgsl */ `
 ${DEFORM_STRUCT}
 struct U {
   eye: vec3f, tanHalf: f32,
@@ -75,12 +77,20 @@ struct Looks { palette: array<vec4f, 256>, material: array<Material, 16> }
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
 ${TUBE_LIGHTS_STRUCT}
+${WORKBENCH_KNOBS_STRUCT}
 @group(1) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(1) var sunMap: texture_2d_array<f32>;
 // Where the march looked through a pane of the world's glass: what it lets through, and how far off it is (march.ts panes).
 @group(1) @binding(2) var panes: texture_2d<f32>;
 @group(1) @binding(3) var<uniform> localLights: LocalLights;
 @group(1) @binding(4) var<uniform> tubeLights: TubeLights;
+@group(1) @binding(5) var<uniform> wbKnobs: WorkbenchKnobs;
+${probe ? `${SHADER_PROBE_STRUCTS_WGSL}
+@group(2) @binding(0) var<uniform> probeQuery: ProbeQuery;
+@group(2) @binding(1) var<storage, read_write> probeOut: array<ProbeSample>;
+@group(2) @binding(2) var probeDepthTex: texture_depth_2d;
+${SHADER_PROBE_FIND_WGSL}
+` : ''}
 ${SUNLIT}
 ${LIGHT}
 ${localLightsEval()}
@@ -231,13 +241,20 @@ ${PAINT}
 // glance counts for no more than at 57 degrees, as a pane's does, or a door would be bands of sky.
 fn carPaint(col: vec3f, n: vec3f, rd: vec3f, direct: f32) -> vec3f {
   let glance = min(1.0 - clamp(dot(-rd, n), 0.0, 1.0), select(1.0, 0.45, u.cell < 1.0));
-  let f = 0.04 + 0.96 * pow(glance, 5.0);
+  var f = 0.04 + 0.96 * pow(glance, 5.0);
+  var envGain = 1.0;
+  var coatGain = 1.0;
+  if (wbKnobs.fx1.y > 0.5) {
+    f = clamp(f * wbKnobs.paint1.y, 0.0, 1.0);
+    envGain = wbKnobs.lamps0.w;
+    coatGain = wbKnobs.paint0.z;
+  }
   let back = reflect(rd, n);
   let sky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(clamp(back.y, 0.0, 1.0), g.skyZenith.a));
-  let seen = select(sky, sky * 0.2, back.y < 0.0);
+  let seen = select(sky, sky * 0.2, back.y < 0.0) * envGain;
   let sunScale = g.lightSun.rgb * mix(0.25, 1.25, g.day);
   let sheen = sunScale * (pow(max(dot(back, u.sun), 0.0), 60.0) * direct * 1.2);
-  return col * (1.0 - f) + seen * f + sheen;
+  return col * (1.0 - f * clamp(coatGain, 0.0, 1.0)) + (seen * f + sheen) * coatGain;
 }
 // What a smooth panel of glass or clear coat mirrors (#38): the sky as the hour colours it, a bright band along the
 // horizon (the line down a car's flank), and below it the street: warm with light thrown up from the road near the
@@ -261,21 +278,32 @@ fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.026)
 // and tight specular sun highlights so daylight vehicles read as wet automotive lacquer rather than matte clay.
 fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32, nSpread: f32) -> vec3f {
   let ndv = clamp(dot(-rd, n), 0.0, 1.0);
-  let f = 0.115 + 0.66 * pow(1.0 - ndv, 3.0);
+  var f = 0.115 + 0.66 * pow(1.0 - ndv, 3.0);
+  var envGain = 1.0;
+  var coatGain = 1.0;
+  var coatExp = 190.0;
+  if (wbKnobs.fx1.y > 0.5) {
+    f = clamp(f * wbKnobs.paint1.y, 0.0, 1.0);
+    envGain = wbKnobs.lamps0.w;
+    coatGain = wbKnobs.paint0.z;
+    if (wbKnobs.paint0.w >= 0.0) {
+      coatExp = mix(360.0, 22.0, clamp(wbKnobs.paint0.w, 0.0, 1.0));
+    }
+  }
   let back = reflect(rd, n);
-  let env = street(back, open);
+  let env = street(back, open) * envGain;
   let luma = vec3f(dot(env, vec3f(0.2126, 0.7152, 0.0722)));
   let horizonBand = smoothstep(-0.04, 0.03, back.y) * (1.0 - smoothstep(0.05, 0.26, back.y)) * g.day * open;
-  let mirrored = mix(env, luma, 0.24) + g.lightFill.rgb * (horizonBand * 0.58);
+  let mirrored = mix(env, luma, 0.24) + g.lightFill.rgb * (horizonBand * 0.58 * envGain);
   let toSun = max(dot(back, u.sun), 0.0);
   let sunScale = g.lightSun.rgb * mix(0.25, 1.50, g.day);
   // Specular anti-aliasing on high-curvature edges (A-pillars, mirror rims, fender creases) so sharp clearcoat
   // sun glints stay glossy on broad panels without aliasing into harsh white stair-step sparkles.
   let specAA = 1.0 / (1.0 + nSpread * nSpread * 14.0);
   let sheen = sunScale * (pow(toSun, 26.0) * direct * 0.56 * mix(vec3f(1.0), albedo, 0.42) * (0.40 + 0.60 * specAA));
-  let coat = sunScale * (pow(toSun, 190.0) * direct * 3.4 * specAA);
+  let coat = sunScale * (pow(toSun, coatExp) * direct * 3.4 * specAA);
   // Darken basecoat slightly under strong clearcoat Fresnel to preserve rich automotive color depth under sky bounce.
-  return col * (1.0 - f * 0.88) + mirrored * f * mix(0.78, 1.0, open) + sheen + coat;
+  return col * (1.0 - f * 0.88 * clamp(coatGain, 0.0, 1.0)) + (mirrored * f * mix(0.78, 1.0, open) + sheen + coat) * coatGain;
 }
 // The colour of a smooth car's paint: as made, with a flake in it a fine cell across, not the town's blotches of wear.
 fn factoryPaint(kind: u32, fine: vec3f) -> vec3f {
@@ -659,17 +687,21 @@ fn evalSolid(in: Out) -> vec4f {
   else if (fromSeat && polished && !lining) { rough = max(rough, 0.56); }
   // On smooth car paint, lift shallow stair-step openness (0.78..1.0 along gentle hood/roof slopes) toward 1.0 so
   // individual 2.5 cm treads do not cast dark horizontal AO stripes, while keeping deep wheel wells & grilles shaded.
-  let open = select(in.open, mix(0.38, 1.0, smoothstep(0.0, 0.78, (in.open - 0.38) / 0.62)), soft && polished && !inCabinShell && !lining);
+  var open = select(in.open, mix(0.38, 1.0, smoothstep(0.0, 0.78, (in.open - 0.38) / 0.62)), soft && polished && !inCabinShell && !lining);
+  if (wbKnobs.fx1.y > 0.5) {
+    open = clamp(mix(1.0, open, wbKnobs.paint1.w), 0.0, 1.0);
+    rough = clamp(rough * wbKnobs.paint0.x + wbKnobs.paint0.y, 0.02, 1.0);
+  }
   var coat = select(1.0, 0.0, inCabinShell || lining || cleavedCutSteel);
   // Subtle analytical 1-pixel anti-aliased stamped automotive panel shutlines (hood-to-fender + door seams) so exterior
   // body panels read as real stamped coachwork instead of a monolithic clay shell.
+  let shutFullS = select(vec3f(u.midX, u.midY, u.midZ) * 2.0, u.detailSpan.xyz, u.detailSpan.x > 0.5);
+  let sx = (in.at.x + u.texOffChar.x) / max(shutFullS.x, 1.0);
+  let sy = (in.at.y + u.texOffChar.y) / max(shutFullS.y, 1.0);
+  let sz = abs((in.at.z + u.texOffChar.z) - shutFullS.z * 0.5) / max(shutFullS.z * 0.5, 1.0);
+  let fwX = max(fwidth(sx), 0.0014);
+  let fwZ = max(fwidth(sz), 0.0022);
   if (u.detail >= 64.0 && polished && soft && !inCabinShell && !lining && !cleavedCutSteel && !fromSeat && detailCover < 0.18 && in.wear.x < 0.05) {
-    let fullS = select(vec3f(u.midX, u.midY, u.midZ) * 2.0, u.detailSpan.xyz, u.detailSpan.x > 0.5);
-    let sx = (in.at.x + u.texOffChar.x) / max(fullS.x, 1.0);
-    let sy = (in.at.y + u.texOffChar.y) / max(fullS.y, 1.0);
-    let sz = abs((in.at.z + u.texOffChar.z) - fullS.z * 0.5) / max(fullS.z * 0.5, 1.0);
-    let fwX = max(fwidth(sx), 0.0014);
-    let fwZ = max(fwidth(sz), 0.0022);
     let hoodBand = smoothstep(0.67, 0.70, sx) * (1.0 - smoothstep(0.93, 0.96, sx)) * smoothstep(0.45, 0.52, sy) * smoothstep(0.35, 0.65, in.own.y);
     let hoodSeam = (1.0 - smoothstep(0.0024, 0.0024 + fwZ * 1.15, abs(sz - 0.77))) * hoodBand;
     let sideFace = smoothstep(0.58, 0.82, abs(in.own.z));
@@ -680,9 +712,11 @@ fn evalSolid(in: Out) -> vec4f {
     let rearDoorLine = (1.0 - smoothstep(0.0015, 0.0015 + fwX * 1.15, abs(sx - rearDoorX))) * smoothstep(0.24, 0.28, sy) * (1.0 - smoothstep(0.56, 0.60, sy)) * sideFace;
     let shutline = max(max(hoodSeam, frontDoorLine), max(midDoorLine, rearDoorLine)) * (1.0 - smoothstep(24.0, 58.0, length(in.seen)));
     if (shutline > 0.005) {
-      albedo = mix(albedo, albedo * 0.14 + vec3f(0.004, 0.004, 0.005), shutline * 0.82);
-      rough = mix(rough, 0.82, shutline * 0.75);
-      coat *= 1.0 - shutline * 0.85;
+      let shutGain = select(1.0, wbKnobs.paint1.z, wbKnobs.fx1.y > 0.5);
+      let sEff = clamp(shutline * shutGain, 0.0, 1.0);
+      albedo = mix(albedo, albedo * 0.14 + vec3f(0.004, 0.004, 0.005), clamp(sEff * 0.82, 0.0, 1.0));
+      rough = mix(rough, 0.82, clamp(sEff * 0.75, 0.0, 1.0));
+      coat *= 1.0 - clamp(sEff * 0.85, 0.0, 1.0);
     }
   }
   var brokenLamp = 0.0;
@@ -786,7 +820,7 @@ fn evalSolid(in: Out) -> vec4f {
         coat *= 1.0 - hoodGap;
       }
   }
-  let ch = clamp(u.texOffChar.w, 0.0, 1.0);
+  let ch = clamp(u.texOffChar.w * select(1.0, wbKnobs.fx1.x, wbKnobs.fx1.y > 0.5), 0.0, 1.0);
   if (ch > 0.001) {
     // Variegated heat-blistered automotive wreck surface: deep carbon soot, pale heat-calcined ash-white roof/hood
     // blisters, oxidized rust-orange heat rings around the burned engine bay, and exposed scorched bare steel edges!
@@ -855,8 +889,12 @@ fn evalSolid(in: Out) -> vec4f {
   let studioEnvKeep = 1.0 - envDim * 0.90;
   let inSeatCabin = fromSeat && u.detail < 64.0 && u.cell < 0.2;
   let seatInteriorDim = select(1.0, 0.52, inSeatCabin);
-  direct *= studioEnvKeep * select(1.0, 0.16, inCabinShell || lining) * seatInteriorDim;
-  var col = shade(albedo, n, rd, u.sun, direct, open, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp)) * studioEnvKeep;
+  let sunGain = select(1.0, wbKnobs.lighting0.y, wbKnobs.fx1.y > 0.5);
+  let ambGain = select(1.0, wbKnobs.lighting0.z, wbKnobs.fx1.y > 0.5);
+  direct *= studioEnvKeep * select(1.0, 0.16, inCabinShell || lining) * seatInteriorDim * sunGain;
+  let shadeOpen = select(open, open * ambGain, wbKnobs.fx1.y > 0.5);
+  var col = shade(albedo, n, rd, u.sun, direct, shadeOpen, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp)) * studioEnvKeep;
+  ${probe ? 'var pDiffuse = col; var pClearcoat = vec3f(0.0); var pCoatFactor = 0.0; var pEnv = vec3f(0.0);' : ''}
   // Soft diffused sky light through the front windscreen + subtle leather/alcantara wrap inside the driver cabin
   // (covering both the fine cabin interior piece AND the dark A-pillar/header shell lining seen from the seat!).
   if (inSeatCabin || (fromSeat && (inCabinShell || lining))) {
@@ -895,35 +933,47 @@ fn evalSolid(in: Out) -> vec4f {
         }
       }
     }
+    if (wbKnobs.fx1.y > 0.5) { shine *= wbKnobs.lamps0.x; }
     col += shine;
   }
   // Non-paint detail-atlas features (matte rubber A-pillar seals, frit borders, dark grilles, mirror stalks, lamp rims)
   // have detailCover > 0 over a painted cell and must not receive glossy clearcoat glare, except metallic badges!
   let paintCoat = coat * (1.0 - detailCover * 0.90 * (1.0 - lens) * (1.0 - procBadgeHit * 0.85)) * select(1.0, 0.18, fromSeat);
-  if (polished && !lining && paintCoat > 0.001) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open, nSpread), soft), paintCoat); }
+  if (polished && !lining && paintCoat > 0.001) {
+    let coated = select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open, nSpread), soft);
+    let nextCol = mix(col, coated, paintCoat);
+    ${probe ? 'pClearcoat += max(nextCol - col, vec3f(0.0)); pCoatFactor = paintCoat * select(1.0, wbKnobs.paint0.z, wbKnobs.fx1.y > 0.5); pEnv += max(nextCol - col, vec3f(0.0));' : ''}
+    col = nextCol;
+  }
   // A lamp the picture draws is under a curved glossy clear polycarbonate cover (#262): strong Fresnel reflections of
   // sky and studio LEDs + crisp specular highlight; DRL/brow emission strictly requires electrical power (lampPowered > 0.5)
   // so severed nose clips and smashed corners go immediately dark!
   if (pictured && lens > 0.05 && !lining && !fromSeat && ch <= 0.5 && brokenLamp < 0.95) {
     let facingEye = clamp(dot(-rd, n), 0.0, 1.0);
-    let fres = 0.09 + 0.72 * pow(1.0 - facingEye, 3.0);
+    let lensFresGain = select(1.0, wbKnobs.lamps0.z, wbKnobs.fx1.y > 0.5);
+    let envGain = select(1.0, wbKnobs.lamps0.w, wbKnobs.fx1.y > 0.5);
+    let drlGain = select(1.0, wbKnobs.lamps0.y, wbKnobs.fx1.y > 0.5);
+    let fres = clamp((0.09 + 0.72 * pow(1.0 - facingEye, 3.0)) * lensFresGain, 0.0, 1.0);
     let specAA = 1.0 / (1.0 + nSpread * nSpread * 16.0);
-    col = mix(col, streetEnv(reflect(rd, n), open, 0.025) * studioEnvKeep, fres * lens * (1.0 - brokenLamp));
-    col += vec3f(pow(max(dot(n, normalize(u.sun - rd)), 0.0), 220.0) * direct * 2.1 * specAA * lens * (1.0 - brokenLamp));
+    let lensEnv = streetEnv(reflect(rd, n), open, 0.025) * studioEnvKeep * envGain;
+    col = mix(col, lensEnv, fres * lens * (1.0 - brokenLamp));
+    let lensSpec = vec3f(pow(max(dot(n, normalize(u.sun - rd)), 0.0), 220.0) * direct * 2.1 * specAA * lens * (1.0 - brokenLamp) * lensFresGain);
+    col += lensSpec;
+    ${probe ? 'pEnv += lensEnv * (fres * lens * (1.0 - brokenLamp)) + lensSpec; pClearcoat += lensSpec;' : ''}
     let powerOn = smoothstep(0.10, 0.60, lampPowered) * (1.0 - brokenLamp);
     let hi = max(albedo.r, max(albedo.g, albedo.b));
     let neutral = 1.0 - smoothstep(0.12, 0.3, (hi - min(albedo.r, min(albedo.g, albedo.b))) / max(hi, 0.001));
     let studioDark = smoothstep(0.35, 0.80, envDim);
-    let drlBoost = mix(0.38, 1.40, studioDark);
+    let drlBoost = mix(0.38, 1.40, studioDark) * drlGain;
     col += albedo * (smoothstep(0.42, 0.72, detailLum) * neutral * lens * drlBoost * powerOn);
     if (studioDark > 0.01 && u.lampHead <= 0.05 && hasLampAxis && powerOn > 0.01) {
       let amberBrow = smoothstep(0.28, 0.60, albedo.r) * smoothstep(1.30, 1.85, albedo.r / max(albedo.g, 0.005)) * smoothstep(2.0, 4.0, albedo.g / max(albedo.b, 0.003));
       if (lf.along > 0.35 && amberBrow > 0.01) {
-        col += vec3f(1.38, 0.36, 0.018) * (amberBrow * lens * studioDark * powerOn);
+        col += vec3f(1.38, 0.36, 0.018) * (amberBrow * lens * studioDark * powerOn * drlGain);
       }
       if (lf.along < -0.35) {
         let redPipe = smoothstep(0.40, 0.85, albedo.r) * smoothstep(2.0, 4.5, albedo.r / max(albedo.g, 0.005));
-        col += vec3f(1.0, 0.025, 0.012) * ((0.18 + 1.15 * redPipe) * lens * studioDark * powerOn);
+        col += vec3f(1.0, 0.025, 0.012) * ((0.18 + 1.15 * redPipe) * lens * studioDark * powerOn * drlGain);
       }
     }
   }
@@ -935,24 +985,39 @@ fn evalSolid(in: Out) -> vec4f {
   if (glazed > 0.0) {
     let pn = litBy(in, rd);
     let glass = looks.material[11];
-    let gMir = paneMirror(rd, pn, true);
-    let glassStudioMir = mix(gMir, mix(0.28, 0.92, pow(1.0 - clamp(dot(-rd, pn), 0.0, 1.0), 3.0)), smoothstep(0.2, 0.8, envDim));
-    let seenIn = albedo * 0.2 * studioEnvKeep + shade(glass.colour, pn, rd, u.sun, direct * studioEnvKeep, open, glass.rough, 0.0) * (0.1 * studioEnvKeep) + streetEnv(reflect(rd, pn), open, 0.045) * gMir * studioEnvKeep + evalTubeGlass(worldP, pn, rd, glassStudioMir);
+    let gReflGain = select(1.0, wbKnobs.glass0.z, wbKnobs.fx1.y > 0.5);
+    let envGain = select(1.0, wbKnobs.lamps0.w, wbKnobs.fx1.y > 0.5);
+    let gMir = clamp(paneMirror(rd, pn, true) * gReflGain, 0.0, 1.0);
+    let glassStudioMir = clamp(mix(gMir, mix(0.28, 0.92, pow(1.0 - clamp(dot(-rd, pn), 0.0, 1.0), 3.0)) * gReflGain, smoothstep(0.2, 0.8, envDim)), 0.0, 1.0);
+    let gEnv = streetEnv(reflect(rd, pn), open, 0.045) * gMir * studioEnvKeep * envGain + evalTubeGlass(worldP, pn, rd, glassStudioMir);
+    let seenIn = albedo * 0.2 * studioEnvKeep + shade(glass.colour, pn, rd, u.sun, direct * studioEnvKeep, shadeOpen, glass.rough, 0.0) * (0.1 * studioEnvKeep) + gEnv;
     col = mix(col, seenIn, glazed);
+    ${probe ? 'pEnv = mix(pEnv, gEnv, glazed);' : ''}
   }
   if (g.weather.z > 0.0 && envDim < 0.95) {
     let townPool = pieceTownLamps(worldP, n);
-    if (townPool > 0.0) { col += albedo * vec3f(1.0, 0.78, 0.48) * townPool * g.weather.z * 1.5 * (1.0 - envDim); }
+    if (townPool > 0.0) {
+      let townAdd = albedo * vec3f(1.0, 0.78, 0.48) * townPool * g.weather.z * 1.5 * (1.0 - envDim);
+      col += townAdd;
+      ${probe ? 'pDiffuse += townAdd;' : ''}
+    }
   }
   if (localLights.info.x > 0u) {
     let charDamp = select(1.0, 1.0 - ch * 0.12, ch > 0.25);
-    col += evalLocalLights(worldP, n, rd, albedo, rough, select(0.0, paintCoat, polished), 0.0) * charDamp;
+    let ptGain = select(1.0, wbKnobs.lighting1.x, wbKnobs.fx1.y > 0.5);
+    let localAdd = evalLocalLights(worldP, n, rd, albedo, rough, select(0.0, paintCoat, polished), 0.0) * (charDamp * ptGain);
+    col += localAdd;
+    ${probe ? 'pDiffuse += localAdd;' : ''}
   }
   if (tubeLights.header.x > 0.5 && !lining && !inCabinShell && !inSeatCabin) {
-    let tubeCoat = select(0.0, paintCoat, polished) + select(0.0, lens * 0.92 * (1.0 - brokenLamp), pictured && lens > 0.05 && !fromSeat);
-    let tubeMet = select(0.0, 0.78, (stuff == 12u || stuff == 13u) && lens <= 0.05);
+    let coatGain = select(1.0, wbKnobs.paint0.z, wbKnobs.fx1.y > 0.5);
+    let metGain = select(1.0, wbKnobs.paint1.x, wbKnobs.fx1.y > 0.5);
+    let tubeCoat = (select(0.0, paintCoat, polished) + select(0.0, lens * 0.92 * (1.0 - brokenLamp), pictured && lens > 0.05 && !fromSeat)) * coatGain;
+    let tubeMet = clamp(select(0.0, 0.78, (stuff == 12u || stuff == 13u) && lens <= 0.05) * metGain, 0.0, 1.0);
     let tubeRough = select(rough, 0.14, pictured && lens > 0.05);
-    col += evalTubeLights(worldP, n, rd, albedo, tubeRough, tubeMet, clamp(tubeCoat, 0.0, 1.0), nSpread);
+    let tubeAdd = evalTubeLights(worldP, n, rd, albedo, tubeRough, tubeMet, clamp(tubeCoat, 0.0, 2.5), nSpread);
+    col += tubeAdd;
+    ${probe ? 'pEnv += tubeAdd; pClearcoat += tubeAdd * clamp(tubeCoat, 0.0, 1.0); pCoatFactor = max(pCoatFactor, clamp(tubeCoat, 0.0, 2.5));' : ''}
   }
   // True Class-A automotive Zebra surfacing dome (zebra-tunnel preset): crisp high-contrast contour bands over paint & lenses!
   if (zebraMode > 0.01 && !lining && !inCabinShell && (polished || (pictured && lens > 0.05))) {
@@ -964,10 +1029,25 @@ fn evalSolid(in: Out) -> vec4f {
   if ((u.ghost & 1) != 0) {
     // Every other pixel, in a grain that drifts upward, and paler: the world shows through.
     let p = vec2u(in.pos.xy);
-    if (((p.x + p.y + u32(in.at.y * u.cell * 4.0)) & 1u) == 0u) { discard; }
+    ${probe ? '' : 'if (((p.x + p.y + u32(in.at.y * u.cell * 4.0)) & 1u) == 0u) { discard; }'}
     return vec4f(mix(lin, vec3f(0.85, 1.15, 1.45), 0.45) * behindPane(in), 1.0);
   }
-  return vec4f(lin * behindPane(in), 1.0);
+  let finalHdr = lin * behindPane(in);
+  ${probe ? `let pSlot = findProbeSlot(in.pos.xy);
+  if (pSlot >= 0) {
+    let zBuf = textureLoad(probeDepthTex, vec2i(in.pos.xy), 0);
+    if (abs(in.pos.z - zBuf) <= 2e-4) {
+      let ps = u32(pSlot);
+      probeOut[ps].albedoRough = vec4f(albedo, rough);
+      probeOut[ps].diffuseSource = vec4f(pDiffuse, 3.0);
+      probeOut[ps].clearcoat = vec4f(pClearcoat, pCoatFactor);
+      probeOut[ps].envContact = vec4f(pEnv, 1.0);
+      probeOut[ps].transOpacity = vec4f(0.0, 0.0, 0.0, 1.0);
+      probeOut[ps].hdrVoid = vec4f(finalHdr, 0.0);
+      probeOut[ps].info = vec4f(1.0, f32(in.kind), in.pos.z, 0.0);
+    }
+  }` : ''}
+  return vec4f(finalHdr, 1.0);
 }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
   return evalSolid(in);
@@ -1191,7 +1271,15 @@ fn evalTint(in: Out, front: bool) -> vec4f {
     let c = looks.palette[ci].rgb;
     dim = mix(0.05, 1.0, pow(clamp(pow(max(max(c.r, c.g), c.b), 1.0 / 2.2) / 0.86, 0.0, 1.0), 1.5));
   }
-  return vec4f(glassTint(in.kind, u.cell + 0.5) * min(vec3f(dim), carGlass()) * 0.94 * (1.0 - mirrored) * through * (1.0 - band), 1.0);
+  var tintCol = glassTint(in.kind, u.cell + 0.5) * min(vec3f(dim), carGlass()) * 0.94 * (1.0 - mirrored) * through * (1.0 - band);
+  if (wbKnobs.fx1.y > 0.5) {
+    tintCol = clamp(tintCol * wbKnobs.glass0.x * wbKnobs.glass0.w, vec3f(0.0), vec3f(1.0));
+    if (wbKnobs.glass0.y >= 0.0) {
+      let transMag = 1.0 - clamp(wbKnobs.glass0.y, 0.0, 1.0);
+      tintCol = glassTint(in.kind, u.cell + 0.5) * (transMag * through * (1.0 - band));
+    }
+  }
+  return vec4f(tintCol, 1.0);
 }
 @fragment fn fs_tint(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   return evalTint(in, front);
@@ -1236,9 +1324,12 @@ fn evalGlint(in: Out, front: bool) -> vec4f {
   let envDim = min(tubeLights.header.w, 1.0);
   let zebraMode = smoothstep(1.2, 1.8, tubeLights.header.w);
   let envKeep = 1.0 - envDim * 0.94;
-  let sky = select(mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(clamp(back.y, 0.0, 1.0), g.skyZenith.a)) * envKeep, streetEnv(back, in.open, 0.045) * envKeep, soft);
+  let envGain = select(1.0, wbKnobs.lamps0.w, wbKnobs.fx1.y > 0.5);
+  let gReflGain = select(1.0, wbKnobs.glass0.z, wbKnobs.fx1.y > 0.5);
+  let sky = select(mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(clamp(back.y, 0.0, 1.0), g.skyZenith.a)) * envKeep, streetEnv(back, in.open, 0.045) * envKeep, soft) * envGain;
   var direct = max(dot(n, u.sun), 0.0);
   if (direct > 0.0) { let sunny = sunlit(in.seen + u.eye, in.facing, 0u); if (sunny >= 0.0) { direct *= sunny; } }
+  if (wbKnobs.fx1.y > 0.5) { direct *= wbKnobs.lighting0.y; }
   // Its own faint film, and the sun's glint off it.
   let own = shade(m.colour, n, rd, u.sun, direct * envKeep, in.open, m.rough, 0.0) * envKeep;
   // Crisp laminated frosted glass fracture glints on exterior impacts, staying strictly below bloom inside cabin.
@@ -1248,8 +1339,8 @@ fn evalGlint(in: Out, front: bool) -> vec4f {
   let transmitted = vec3f(0.70, 0.80, 0.90) * max(g.lightSun.a, 0.48);
   let crackLight = select(min(max(litCrack, transmitted), vec3f(0.64)), min(max(litCrack, transmitted), vec3f(1.18)), in.hasSmooth != 0u);
   // (From the seat it mirrors nothing: see fs_tint.)
-  let mir = paneMirror(rd, n, soft);
-  let glassStudioMir = mix(mir, mix(0.28, 0.94, pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 3.0)), smoothstep(0.2, 0.8, envDim));
+  let mir = clamp(paneMirror(rd, n, soft) * gReflGain, 0.0, 1.0);
+  let glassStudioMir = clamp(mix(mir, mix(0.28, 0.94, pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 3.0)) * gReflGain, smoothstep(0.2, 0.8, envDim)), 0.0, 1.0);
   var tubeGlass = evalTubeGlass(in.seen + u.eye, n, rd, glassStudioMir);
   if (zebraMode > 0.01) {
     tubeGlass = mix(tubeGlass, evalZebraDome(back, 0.05) * 0.85, zebraMode);
@@ -1263,7 +1354,33 @@ fn evalGlint(in: Out, front: bool) -> vec4f {
 @fragment fn fs_glint_vel(in: Out, @builtin(front_facing) front: bool) -> PieceVelOut {
   return PieceVelOut(evalGlint(in, front), vec2f(0.0));
 }
-`
+${probe ? `fn evalProbeGlass(in: Out, front: bool) -> vec4f {
+  let tint = evalTint(in, front).rgb;
+  let glint = evalGlint(in, front).rgb;
+  let pSlot = findProbeSlot(in.pos.xy);
+  if (pSlot >= 0) {
+    let zBuf = textureLoad(probeDepthTex, vec2i(in.pos.xy), 0);
+    if (abs(in.pos.z - zBuf) <= 2e-4) {
+      let ps = u32(pSlot);
+      let m = looks.material[11];
+      let prevHdr = probeOut[ps].hdrVoid.xyz;
+      let opacity = clamp(1.0 - max(tint.r, max(tint.g, tint.b)), 0.0, 1.0);
+      probeOut[ps].albedoRough = vec4f(m.colour, m.rough);
+      probeOut[ps].diffuseSource = vec4f(probeOut[ps].diffuseSource.xyz * tint, 4.0);
+      probeOut[ps].clearcoat = vec4f(glint, m.mirror);
+      probeOut[ps].envContact = vec4f(glint, probeOut[ps].envContact.w);
+      probeOut[ps].transOpacity = vec4f(tint, opacity);
+      probeOut[ps].hdrVoid = vec4f(prevHdr * tint + glint, 0.0);
+      probeOut[ps].info = vec4f(1.0, f32(in.kind), in.pos.z, 0.0);
+    }
+  }
+  return vec4f(0.0);
+}
+@fragment fn fs_probe_glass(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  return evalProbeGlass(in, front);
+}
+` : ''}`
+const CODE = pieceCode(false)
 
 /** One body as the GPU holds it. */
 /**
@@ -1352,6 +1469,10 @@ export interface Pieces {
   record(pass: GPURenderPassEncoder): void
   /** Records the prepared glass into the same pass, after everything solid that may be seen through it (people, signs, crumbs): its nearest pane's depth is written. */
   recordGlass(pass: GPURenderPassEncoder): void
+  /** Workbench-only lazy shader probe for solid piece faces matching `depthView`. */
+  probeSolid(pass: GPURenderPassEncoder, queryBuf: GPUBuffer, outBuf: GPUBuffer, depthView: GPUTextureView): void
+  /** Workbench-only lazy shader probe for nearest glass panes matching `depthView`. */
+  probeGlass(pass: GPURenderPassEncoder, queryBuf: GPUBuffer, outBuf: GPUBuffer, depthView: GPUTextureView): void
   /** mirrors: false is the M key's mirrors off, under which glass is seen through, tinted, mirroring nothing. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, sun: readonly [number, number, number], timing?: GPURenderPassTimestampWrites, mirrors?: boolean, sharedPass?: GPURenderPassEncoder): void
   /** Uploads all active piece bounds and dispatches GPU compute 6-plane frustum culling via `createIndirectCuller` (returns staged instance count). */
@@ -1652,7 +1773,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const detailHeld: { key: string; image: ImageBitmap }[] = []
   let detailTexture = device.createTexture({ label: 'pieces detail', size: [1, 1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
   const detailView = () => detailTexture.createView({ dimension: '2d-array' })
-  const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
+  const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shared] })
   const drawn = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true) => device.createRenderPipelineAsync({
     label: `pieces ${entryPoint}`, layout,
@@ -1684,8 +1805,44 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   ])
   let lit: { panes: GPUTextureView; group: GPUBindGroup } | null = null
   const litFor = (panes: GPUTextureView) => {
-    if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: shared, entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }, { binding: 4, resource: { buffer: march.tubeLights.buffer } }] }) }
+    if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: shared, entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }, { binding: 4, resource: { buffer: march.tubeLights.buffer } }, { binding: 5, resource: { buffer: march.knobs.buffer } }] }) }
     return lit.group
+  }
+
+  // Lazily initialized workbench shader probe pipelines (zero compile cost outside `workbench.pick`).
+  let probeBgl2: GPUBindGroupLayout | null = null
+  let probeSolidPipe: GPURenderPipeline | null = null
+  let probeGlassPipe: GPURenderPipeline | null = null
+  const ensureProbePipelines = () => {
+    if (probeSolidPipe) return
+    const pMod = device.createShaderModule({ label: 'pieces-probe', code: pieceCode(true) })
+    probeBgl2 = device.createBindGroupLayout({
+      label: 'pieces-probe-bgl2',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'storage' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      ],
+    })
+    const pLayout = device.createPipelineLayout({ bindGroupLayouts: [own, shared, probeBgl2] })
+    const vState: GPUVertexState = {
+      module: pMod,
+      entryPoint: 'vs',
+      buffers: [{ arrayStride: 24, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }, { shaderLocation: 1, offset: 4, format: 'uint32' }, { shaderLocation: 2, offset: 8, format: 'uint32x4' }] }],
+    }
+    const makeProbe = (entryPoint: string, glass: boolean) => device.createRenderPipeline({
+      label: `pieces-probe-${entryPoint}`,
+      layout: pLayout,
+      vertex: vState,
+      fragment: {
+        module: pMod,
+        entryPoint,
+        targets: [{ format, writeMask: 0 }],
+      },
+      primitive: { topology: 'triangle-strip', cullMode: glass ? 'none' : 'back' },
+    })
+    probeSolidPipe = makeProbe('fs', false)
+    probeGlassPipe = makeProbe('fs_probe_glass', true)
   }
 
   const deferDestroy = (buf: GPUBuffer) => {
@@ -2354,6 +2511,61 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             pass.draw(4, faces.glass, 0, faces.first + faces.count - faces.glass)
           }
         }
+      }
+    },
+    probeSolid(pass, queryBuf, outBuf, depthView) {
+      if (!visibleCount || !preparedPanes) return
+      ensureProbePipelines()
+      if (!probeBgl2 || !probeSolidPipe) return
+      const bg2 = device.createBindGroup({
+        layout: probeBgl2,
+        entries: [
+          { binding: 0, resource: { buffer: queryBuf } },
+          { binding: 1, resource: { buffer: outBuf } },
+          { binding: 2, resource: depthView },
+        ],
+      })
+      pass.setPipeline(probeSolidPipe)
+      pass.setBindGroup(1, litFor(preparedPanes))
+      pass.setBindGroup(2, bg2)
+      let boundVbo: GPUBuffer | null = null
+      for (let i = 0; i < visibleCount; i++) {
+        const faces = visibleFaces[i], solid = faces.count - faces.glass
+        if (solid > 0) {
+          pass.setBindGroup(0, ownBind, [visibleOffsets[i]])
+          if (faces.faces !== boundVbo) {
+            pass.setVertexBuffer(0, faces.faces)
+            boundVbo = faces.faces
+          }
+          pass.draw(4, solid, 0, faces.first)
+        }
+      }
+    },
+    probeGlass(pass, queryBuf, outBuf, depthView) {
+      if (!visibleCount || !preparedPanes || !preparedGlass) return
+      ensureProbePipelines()
+      if (!probeBgl2 || !probeGlassPipe) return
+      const bg2 = device.createBindGroup({
+        layout: probeBgl2,
+        entries: [
+          { binding: 0, resource: { buffer: queryBuf } },
+          { binding: 1, resource: { buffer: outBuf } },
+          { binding: 2, resource: depthView },
+        ],
+      })
+      pass.setPipeline(probeGlassPipe)
+      pass.setBindGroup(1, litFor(preparedPanes))
+      pass.setBindGroup(2, bg2)
+      let boundVbo: GPUBuffer | null = null
+      for (let i = 0; i < visibleCount; i++) {
+        const faces = visibleFaces[i]
+        if (!faces.glass) continue
+        pass.setBindGroup(0, ownBind, [visibleOffsets[i]])
+        if (faces.faces !== boundVbo) {
+          pass.setVertexBuffer(0, faces.faces)
+          boundVbo = faces.faces
+        }
+        pass.draw(4, faces.glass, 0, faces.first + faces.count - faces.glass)
       }
     },
     draw(encoder, to, view, sun, timing, mirrors = true, sharedPass) {

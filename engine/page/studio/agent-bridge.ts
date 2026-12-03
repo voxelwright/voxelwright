@@ -477,8 +477,8 @@ export function createAgentBridge(opts: {
         }
       } catch { /* optional */ }
     }
-    const assetPick = engine.workbench?.pick(u, v)
-    return { ...base, farBuildingId, farFace, ...(assetPick?.hit ? { assetPick } : {}) }
+    const assetPick = engine.workbench ? await engine.workbench.pick(u, v) : undefined
+    return { ...base, farBuildingId, farFace, ...(assetPick && 'hit' in assetPick && assetPick.hit ? { assetPick } : {}) }
   }
 
   const buildStatus = () => {

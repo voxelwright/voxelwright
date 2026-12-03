@@ -1142,6 +1142,7 @@ type GlowDraw = (
 export type GlowPass = GlowDraw & {
   warmFx(): Promise<boolean>
   warmLook(): Promise<boolean>
+  setExposureScale(scale: number): void
   destroy(): void
 }
 
@@ -1609,6 +1610,11 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     }
   }
 
+  let exposureScale = 1.0
+  const setExposureScale = (scale: number) => {
+    exposureScale = Number.isFinite(scale) ? Math.max(0.05, Math.min(8.0, scale)) : 1.0
+  }
+
   const draw: GlowDraw = (
     encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1],
     drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null,
@@ -1772,7 +1778,8 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const qActive: readonly [number, number] = [qW, qH]
 
     const dayCurve = Math.pow(Math.max(0, 1 - night), 1.8)
-    const exposure = TONEMAP_ACES ? 0.43 : NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve
+    const baseExposure = TONEMAP_ACES ? 0.43 : NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve
+    const exposure = exposureScale === 1.0 ? baseExposure : baseExposure * exposureScale
     const nightBloom = Math.min(1, night * 1.45)
     const bloomGain = 0.42 + nightBloom * 1.45
 
@@ -1913,5 +1920,5 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     }
   }
 
-  return Object.assign(draw, { warmFx, warmLook, destroy })
+  return Object.assign(draw, { warmFx, warmLook, setExposureScale, destroy })
 }

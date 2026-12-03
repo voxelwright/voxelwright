@@ -10,8 +10,8 @@ import type { OverlayTemporal, View } from './march.ts'
 const NEAR = 1.0
 const FAR = 100000.0
 const VELOCITY_FORMAT: GPUTextureFormat = 'rg16float'
-/** Uniform layout: eye/tanHalf + right/aspect + up/floorY + forward/floorGloss + stageXZ/fadeR/dark + screen/reflUvScale + anchorXZ/jitter = 112 bytes. */
-const UNIFORM_BYTES = 112
+/** Uniform layout: eye/tanHalf + right/aspect + up/floorY + forward/floorGloss + stageXZ/fadeR/dark + screen/reflUvScale + anchorXZ/jitter + knobs = 128 bytes. */
+const UNIFORM_BYTES = 128
 
 const REFL_COMPOSITE_WGSL = /* wgsl */ `
 const NEAR = ${NEAR.toFixed(1)};
@@ -25,6 +25,7 @@ struct U {
   stageXZ: vec2f, fadeR: f32, darkBackdrop: f32,
   screenSize: vec2f, reflUvScale: vec2f,
   anchorXZ: vec2f, jitter: vec2f,
+  knobs: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -94,8 +95,8 @@ fn noise2(p: vec2f) -> f32 {
   // Subtle micro-ripple + tight coherent vertical wet-concrete streak blur (never doubles/ghosts wheel silhouettes!).
   let ripX = ((m1 - 0.5) * 0.0011 + (m2 - 0.5) * 0.0007) * (0.35 + 0.65 * mottle);
   let ripY = ((m2 - 0.5) * 0.0014 + (m0 - 0.5) * 0.0010) * (0.35 + 0.65 * mottle);
-  let blurY = (0.0012 + mottle * 0.0036) * (0.75 + 0.25 * u.floorGloss);
-  let blurX = (0.0006 + mottle * 0.0014);
+  let blurY = (0.0012 + mottle * 0.0036) * (0.75 + 0.25 * u.floorGloss) * u.knobs.y;
+  let blurX = (0.0006 + mottle * 0.0014) * u.knobs.y;
 
   let uvC = clamp(baseUv + vec2f(ripX, ripY), vec2f(0.002), vec2f(0.998));
   let uvU1 = clamp(baseUv + vec2f(ripX - blurX * 0.35, ripY + blurY * 0.55), vec2f(0.002), vec2f(0.998));
@@ -116,7 +117,7 @@ fn noise2(p: vec2f) -> f32 {
   let fres = 0.22 + 0.70 * pow(1.0 - ndv, 2.8);
   // Silky damp concrete studio floor with smooth subtle dry/wet gloss modulation (matching NFS Heat Ref A/C).
   let wetPatch = mix(0.88, 0.26, smoothstep(0.18, 0.80, mottle));
-  let wetStrength = u.floorGloss * wetPatch * fres * radFade * mix(0.55, 0.92, u.darkBackdrop);
+  let wetStrength = u.floorGloss * wetPatch * fres * radFade * mix(0.55, 0.92, u.darkBackdrop) * u.knobs.x;
   return vec4f(min(col * wetStrength, vec3f(16.0)), 0.0);
 }
 `
@@ -135,6 +136,8 @@ export interface PodiumReflection {
     floorGloss: number,
     darkBackdrop: number,
     temporal?: OverlayTemporal,
+    reflGain?: number,
+    reflBlur?: number,
   ): boolean
   /** Records the additive wet-floor reflection quad into the active `overlay-tbdr` pass. */
   recordComposite(pass: GPURenderPassEncoder): void
@@ -229,7 +232,7 @@ export function createPodiumReflection(gpu: Gpu, sceneFormat: GPUTextureFormat):
       }
       return target
     },
-    prepareComposite(size, view, stageCenter, fadeRadius, floorGloss, darkBackdrop, temporal) {
+    prepareComposite(size, view, stageCenter, fadeRadius, floorGloss, darkBackdrop, temporal, reflGain = 1.0, reflBlur = 1.0) {
       if (!target || floorGloss <= 0.15) return false
       ensurePipelines()
       if (!pipeColor || !uBuf || !bgl || !sampler) return false
@@ -253,6 +256,7 @@ export function createPodiumReflection(gpu: Gpu, sceneFormat: GPUTextureFormat):
       uData[16] = stageCenter[0] - ax; uData[17] = stageCenter[2] - az; uData[18] = fadeRadius; uData[19] = darkBackdrop
       uData[20] = size[0]; uData[21] = size[1]; uData[22] = target.uvScale[0]; uData[23] = target.uvScale[1]
       uData[24] = ax; uData[25] = az; uData[26] = temporal?.ndcJitter[0] ?? 0; uData[27] = temporal?.ndcJitter[1] ?? 0
+      uData[28] = reflGain; uData[29] = reflBlur; uData[30] = 0; uData[31] = 0
       device.queue.writeBuffer(uBuf, 0, uData)
       preparedVel = Boolean(temporal?.writeVelocity)
       return true

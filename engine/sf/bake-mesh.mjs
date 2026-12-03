@@ -75,6 +75,38 @@ export const RULE_NAMES = [
 ]
 const RULE_ID = Object.fromEntries(RULE_NAMES.map((n, i) => [n, i]))
 
+/** Per-voxel last tagger rule names (low 6 bits of `voxelRule`, 0..63; bit 6 = glass-corner-fair, bit 7 = cabin-interior-fair). */
+export const VOXEL_RULE_NAMES = [
+  'air',
+  'initial-paint',
+  'behind-mirror-trim',
+  'low-weight-paint',
+  'trim-guard',
+  'detail-mask-glass',
+  'lamp-lens',
+  'detail-mask-trim',
+  'detail-mask-paint',
+  'wheel-arch-lining',
+  'underbody-lining',
+  'skid-plate-trim',
+  'wheel-well-recess',
+  'wheel-well-cut-border',
+  'wheel-well-drum',
+  'hollow-shell',
+  'glass-backing-clear',
+  'glass-leak-seal',
+  'cowl-firewall',
+  'glass-tint-band',
+  'fill-pockets',
+  'cabin-shell',
+  'cabin-cowl-lining',
+  'chassis-fill',
+  'mode-a-sheet',
+]
+export const VOXEL_RULE_ID = Object.fromEntries(VOXEL_RULE_NAMES.map((n, i) => [n, i]))
+export const VOXEL_FAIR_GLASS_BIT = 64
+export const VOXEL_FAIR_CABIN_BIT = 128
+
 const T = 4
 const SLOTS = {
   right: [0, 0, 1024, 320],
@@ -3398,6 +3430,7 @@ function buildDetailFromGlbViews({ kinds, size, views, hasMR, panoramicRoof = tr
   return {
     kinds: rebased.kinds,
     counts: rebased.counts,
+    voxelRule: rebased.voxelRule,
     wells,
     paintKind,
     paintRgb,
@@ -3427,7 +3460,8 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
   // Initialize every solid voxel to `paintKind` (never leaving `bake.rs`'s light-grey placeholder `1420` on
   // downward-facing mirror undersides, A-pillar overhangs, or headlight rims where 5-view weights sum near zero).
   const out = new Uint16Array(kinds.length)
-  for (let i = 0; i < kinds.length; i++) if (kinds[i]) out[i] = paintKind
+  const voxelRule = new Uint8Array(kinds.length)
+  for (let i = 0; i < kinds.length; i++) if (kinds[i]) { out[i] = paintKind; voxelRule[i] = VOXEL_RULE_ID['initial-paint'] }
   const GLASS_KIND = MAT_GLASS | (14 << 8)
   const TRIM_KIND = MAT_PLASTER | (14 << 8)
   const LINING_KIND = MAT_ROOFING | (14 << 8)
@@ -3525,8 +3559,8 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
   // and front/rear bumper fascias) as `paintKind` so `pieces.ts` projects the 6.25 mm anti-aliased detail atlas
   // smoothly over continuous painted shells with zero coarse 2.5 cm black notches (#262).
   for (const [i, s] of symShares) {
-    if (behindMirror[i]) { out[i] = TRIM_KIND; counts.trim++; continue }
-    if (s[4] < 0.35) { out[i] = paintKind; counts.paint++; continue }
+    if (behindMirror[i]) { out[i] = TRIM_KIND; voxelRule[i] = VOXEL_RULE_ID['behind-mirror-trim']; counts.trim++; continue }
+    if (s[4] < 0.35) { out[i] = paintKind; voxelRule[i] = VOXEL_RULE_ID['low-weight-paint']; counts.paint++; continue }
     const x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d))
     const inWingMirrorOuter = (z >= d - 12 || z <= 11) && y >= h * 0.44 && x >= w * 0.46 && x <= w * 0.78
     const inTopRoofRail = y >= h - 7 && x >= w * 0.14 && x <= w * 0.68 && Math.abs(z - d * 0.5) >= d * 0.18
@@ -3535,23 +3569,28 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
     const inUpperGreenhouseTrim = y >= h * 0.46 && s[1] < 0.88 * s[4]
     if (inWingMirrorOuter || inTopRoofRail || inFrontBumperFascia || inRearSpoilerCorner || inUpperGreenhouseTrim) {
       out[i] = paintKind
+      voxelRule[i] = VOXEL_RULE_ID['trim-guard']
       counts.paint++
     } else if (s[5] >= 0.96 && s[1] >= 0.90 * s[4]) {
       out[i] = GLASS_KIND
+      voxelRule[i] = VOXEL_RULE_ID['detail-mask-glass']
       counts.glass++
     } else if (
       (s[2] >= 0.98 * s[4] && s[0] === 0 && !hasPaintNbr(x, y, z)) ||
       (s[2] >= 0.40 * s[4] && x < w * 0.48 && y >= h * 0.65 && Math.abs(z - d * 0.5) < d * 0.14)
     ) {
       out[i] = x >= w * 0.5 ? HEAD_LAMP : TAIL_LAMP
+      voxelRule[i] = VOXEL_RULE_ID['lamp-lens']
       counts.lamp++
     } else if (
       s[0] === 0 && s[1] === 0 && s[3] >= 0.99 * s[4] && !hasPaintNbr(x, y, z) && y < h * 0.46
     ) {
       out[i] = TRIM_KIND
+      voxelRule[i] = VOXEL_RULE_ID['detail-mask-trim']
       counts.trim++
     } else {
       out[i] = paintKind
+      voxelRule[i] = VOXEL_RULE_ID['detail-mask-paint']
       counts.paint++
     }
   }
@@ -3575,6 +3614,7 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
     const inUpperFenderLip = y >= 14 && (z <= 5 || z >= d - 6)
     if (!inUpperFenderLip && wheelHits(x, y) >= 2 * T * T - 2) {
       out[i] = LINING_KIND
+      voxelRule[i] = VOXEL_RULE_ID['wheel-arch-lining']
       counts.arch++
     }
   }
@@ -3587,6 +3627,7 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
         if (outside(x, y - 1, z) && !outside(x, y, z - 1) && !outside(x, y, z + 1)) {
           const onSkidPlate = (x >= w * 0.86 || x <= w * 0.12) && Math.abs(z - d * 0.5) <= d * 0.28
           out[i] = onSkidPlate ? TRIM_KIND : LINING_KIND
+          voxelRule[i] = onSkidPlate ? VOXEL_RULE_ID['skid-plate-trim'] : VOXEL_RULE_ID['underbody-lining']
         }
       }
     }
@@ -3615,6 +3656,7 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
               const i = (y * d + z) * w + x
               if (out[i] && out[i] !== GLASS_KIND && (out[i] & 15) !== MAT_LAMP) {
                 out[i] = LINING_KIND
+                voxelRule[i] = VOXEL_RULE_ID['wheel-well-recess']
               }
             }
           }
@@ -3629,15 +3671,15 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
       }
     }
   }
-  for (const i of cut) out[i] = 0
+  for (const i of cut) { out[i] = 0; voxelRule[i] = VOXEL_RULE_ID['air'] }
   for (const i of cut) {
     const x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d))
     for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) for (let a = -1; a <= 1; a++) {
       const px = x + a, py = y + b, pz = z + c
       if (px < 0 || py < 0 || pz < 0 || px >= w || py >= h || pz >= d) continue
       const j = (py * d + pz) * w + px
-      if (out[j] && !shares.has(j) && out[j] !== GLASS_KIND && (out[j] & 15) !== MAT_LAMP) out[j] = LINING_KIND
-      else if (!out[j] && !cut.has(j) && Math.abs(a) + Math.abs(b) + Math.abs(c) === 1 && !outside(px, py, pz)) out[j] = LINING_KIND
+      if (out[j] && !shares.has(j) && out[j] !== GLASS_KIND && (out[j] & 15) !== MAT_LAMP) { out[j] = LINING_KIND; voxelRule[j] = VOXEL_RULE_ID['wheel-well-cut-border'] }
+      else if (!out[j] && !cut.has(j) && Math.abs(a) + Math.abs(b) + Math.abs(c) === 1 && !outside(px, py, pz)) { out[j] = LINING_KIND; voxelRule[j] = VOXEL_RULE_ID['wheel-well-cut-border'] }
     }
   }
   // Seal a solid 2-cell-thick dark inner wheelhouse liner drum around & behind each wheel well inside the car's
@@ -3663,6 +3705,7 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
             const i = (y * d + z) * w + x
             if (!out[i] && !cut.has(i) && !outside(x, y, z)) {
               out[i] = LINING_KIND
+              voxelRule[i] = VOXEL_RULE_ID['wheel-well-drum']
             }
           }
         }
@@ -3670,7 +3713,7 @@ function rebaseBakedCells(kinds, [w, h, d], classes, paintKind) {
     }
   }
   counts.well = cut.size
-  return { kinds: out, counts }
+  return { kinds: out, counts, voxelRule }
 }
 
 // ── Runs & roles encoding (matching sf/cars.mjs) ──
@@ -4083,7 +4126,7 @@ export function bakeGlbGeometryStage(opts) {
   }
 }
 
-/** Writes compact `<basePath>.prov.json` + `<basePath>.prov.bin` provenance sidecar (10 bytes/texel). */
+/** Writes compact `<basePath>.prov.json` + `<basePath>.prov.bin` provenance sidecar (10 bytes/texel + 1 byte/voxel). */
 export function writeProvenance(basePath, prov) {
   const stem = resolve(basePath).replace(/\.(json|prov\.json|prov\.bin)$/, '')
   const viewMeta = {}
@@ -4101,8 +4144,15 @@ export function writeProvenance(basePath, prov) {
     viewMeta[name] = { W: v.W, H: v.H, offset, len: n }
     offset += n * 10
   }
+  let voxelRulesMeta = null
+  if (prov.voxelRule && prov.voxelRule.length > 0) {
+    const nVox = prov.voxelRule.length
+    chunks.push(Buffer.from(prov.voxelRule.buffer, prov.voxelRule.byteOffset, nVox))
+    voxelRulesMeta = { offset, len: nVox, size: prov.size }
+    offset += nVox
+  }
   const meta = {
-    version: 1,
+    version: voxelRulesMeta ? 2 : 1,
     id: prov.id,
     size: prov.size,
     per: prov.per ?? 4,
@@ -4111,6 +4161,8 @@ export function writeProvenance(basePath, prov) {
     paintRough: prov.paintRough,
     paintMetal: prov.paintMetal,
     ruleNames: prov.ruleNames ?? RULE_NAMES,
+    voxelRuleNames: prov.voxelRuleNames ?? VOXEL_RULE_NAMES,
+    ...(voxelRulesMeta ? { voxelRules: voxelRulesMeta } : {}),
     views: viewMeta,
   }
   writeAtomic(`${stem}.prov.json`, JSON.stringify(meta, null, 1))
@@ -4118,7 +4170,7 @@ export function writeProvenance(basePath, prov) {
   return { jsonPath: `${stem}.prov.json`, binPath: `${stem}.prov.bin` }
 }
 
-/** Reads `<basePath>.prov.json` + `<basePath>.prov.bin` into typed per-view views. */
+/** Reads `<basePath>.prov.json` + `<basePath>.prov.bin` into typed per-view and per-voxel views. */
 export function readProvenance(basePath) {
   const stem = resolve(basePath).replace(/\.(json|prov\.json|prov\.bin)$/, '')
   const jsonPath = `${stem}.prov.json`
@@ -4136,7 +4188,12 @@ export function readProvenance(basePath) {
     const ruleId = Uint8Array.from(bin.subarray(at, at + n))
     views[name] = { W: info.W, H: info.H, rgba, mr, cls, ruleId }
   }
-  return { ...meta, views }
+  let voxelRule = null
+  if (meta.voxelRules && meta.voxelRules.len > 0) {
+    const vr = meta.voxelRules
+    voxelRule = Uint8Array.from(bin.subarray(vr.offset, vr.offset + vr.len))
+  }
+  return { ...meta, views, ...(voxelRule ? { voxelRule } : {}) }
 }
 
 // ── Main GLB-to-library-car pipeline ──
@@ -4204,6 +4261,16 @@ export function bakeGlbToCar(opts) {
   let viewStats = null
   let builtProvenance = null
   let builtClassified = null
+  let voxelRule = new Uint8Array(w * h * d)
+  const markVoxelDiff = (prevKinds, nextKinds, ruleName) => {
+    const rid = VOXEL_RULE_ID[ruleName] ?? 0
+    for (let i = 0; i < nextKinds.length; i++) {
+      if (nextKinds[i] !== prevKinds[i]) {
+        const fairBits = voxelRule[i] & (VOXEL_FAIR_GLASS_BIT | VOXEL_FAIR_CABIN_BIT)
+        voxelRule[i] = nextKinds[i] ? (rid | fairBits) : 0
+      }
+    }
+  }
 
   const useModeA = extSheetReady && (preferSheet || !stage1.hasBaseTex)
   if (useModeA) {
@@ -4346,6 +4413,7 @@ export function bakeGlbToCar(opts) {
       semanticMasks: semanticMasks ?? (maskDir || null),
     })
     outsideKinds = built.kinds
+    if (built.voxelRule) voxelRule = built.voxelRule
     wells = built.wells
     paintKind = built.paintKind
     detailStats = built.counts
@@ -4353,7 +4421,7 @@ export function bakeGlbToCar(opts) {
     builtClassified = built.views
     if (wantProvenance || exportMasksDir) {
       builtProvenance = {
-        version: 1,
+        version: 2,
         id,
         size: baked.size,
         per,
@@ -4362,6 +4430,8 @@ export function bakeGlbToCar(opts) {
         paintRough: built.paintRough,
         paintMetal: built.paintMetal,
         ruleNames: RULE_NAMES,
+        voxelRuleNames: VOXEL_RULE_NAMES,
+        voxelRule,
         views: built.views,
       }
     }
@@ -4370,8 +4440,21 @@ export function bakeGlbToCar(opts) {
     // drop them passed the wrong arguments to page/wheels.ts filterCarvedSurface and dropped nothing.)
     // Hollow shell behind 2-cell skin, clear opaque backing behind sloped glass, and seal any micro-pockets.
     const hollow = hollowShell(outsideKinds, baked.size)
-    outsideKinds = clearGlassBacking(hollow.kinds, baked.size, (k) => k === paintKind)
+    markVoxelDiff(outsideKinds, hollow.kinds, 'hollow-shell')
+    outsideKinds = hollow.kinds
+    const cleared = clearGlassBacking(outsideKinds, baked.size, (k) => k === paintKind)
+    for (let i = 0; i < cleared.length; i++) {
+      if (cleared[i] !== outsideKinds[i]) {
+        const fairBits = voxelRule[i] & (VOXEL_FAIR_GLASS_BIT | VOXEL_FAIR_CABIN_BIT)
+        if (!cleared[i]) voxelRule[i] = 0
+        else if ((cleared[i] & 15) === MAT_GLASS) voxelRule[i] = ((outsideKinds[i] & 15) === MAT_GLASS ? VOXEL_RULE_ID['glass-tint-band'] : VOXEL_RULE_ID['glass-leak-seal']) | fairBits
+        else if ((cleared[i] & 15) === MAT_ROOFING) voxelRule[i] = VOXEL_RULE_ID['cowl-firewall'] | fairBits
+        else voxelRule[i] = VOXEL_RULE_ID['glass-backing-clear'] | fairBits
+      }
+    }
+    outsideKinds = cleared
     const pockets = fillPockets(outsideKinds, baked.size)
+    markVoxelDiff(outsideKinds, pockets.kinds, 'fill-pockets')
     outsideKinds = pockets.kinds
     // Re-tag strictly interior cabin-facing shell cells (A-pillars, roof header/rails) to dark matte lining and
     // give their unsmoothed corners smooth normals + vertex offsets so driver seat views never see chunky cubes.
@@ -4404,7 +4487,10 @@ export function bakeGlbToCar(opts) {
       for (let y = Math.floor(h * 0.38); y < h; y++) for (let z = 0; z < d; z++) for (let x = Math.floor(w * 0.16); x <= Math.ceil(w * 0.78); x++) {
         const i = y * strideY + z * w + x, k = outsideKinds[i]
         if (!k || (k & 15) === MAT_GLASS || (k & 15) === MAT_LAMP) continue
-        if (!hasExtAir26(x, y, z) && touchesIntAir6(x, y, z)) outsideKinds[i] = LINING_KIND
+        if (!hasExtAir26(x, y, z) && touchesIntAir6(x, y, z)) {
+          outsideKinds[i] = LINING_KIND
+          voxelRule[i] = VOXEL_RULE_ID['cabin-shell'] | (voxelRule[i] & (VOXEL_FAIR_GLASS_BIT | VOXEL_FAIR_CABIN_BIT))
+        }
       }
       // Line strictly interior cowl cells right below the lowest windscreen glass cells so zero hood paint bleeds above the dash.
       for (let z = 1; z < d - 1; z++) {
@@ -4419,7 +4505,10 @@ export function bakeGlbToCar(opts) {
             const yy = minGy + dy, xx = minGx + dx
             if (yy < 0 || xx < 0 || yy >= h || xx >= w) continue
             const i = yy * strideY + z * w + xx, k = outsideKinds[i]
-            if (k && (k & 15) !== MAT_GLASS && (k & 15) !== MAT_LAMP && !hasExtAir26(xx, yy, z)) outsideKinds[i] = LINING_KIND
+            if (k && (k & 15) !== MAT_GLASS && (k & 15) !== MAT_LAMP && !hasExtAir26(xx, yy, z)) {
+              outsideKinds[i] = LINING_KIND
+              voxelRule[i] = VOXEL_RULE_ID['cabin-cowl-lining'] | (voxelRule[i] & (VOXEL_FAIR_GLASS_BIT | VOXEL_FAIR_CABIN_BIT))
+            }
           }
         }
       }
@@ -4783,6 +4872,21 @@ export function bakeGlbToCar(opts) {
       for (let i = 0; i < nAll; i++) {
         surfMap.set(allKeys[i], packWord(cNx[i], cNy[i], cNz[i], cMv[i], cOpen[i]))
       }
+      // Tag voxels adjacent to glass-corner-fair corners for Pixel-to-Cause provenance.
+      for (let k = 0; k < glassCornerSet.length; k++) {
+        const [, cx, cy, cz] = glassCornerSet[k]
+        for (let dy = -1; dy <= 0; dy++) {
+          const yy = cy + dy; if (yy < 0 || yy >= h) continue
+          for (let dz = -1; dz <= 0; dz++) {
+            const zz = cz + dz; if (zz < 0 || zz >= d) continue
+            for (let dx = -1; dx <= 0; dx++) {
+              const xx = cx + dx; if (xx < 0 || xx >= w) continue
+              const vi = (yy * d + zz) * w + xx
+              if (outsideKinds[vi]) voxelRule[vi] |= VOXEL_FAIR_GLASS_BIT
+            }
+          }
+        }
+      }
       // Smooth interior greenhouse cabin corners (inner A-pillars & roof headliner facing hollowed cabin air)
       // so first-person driver seat views see sleek straight diagonal A-pillars instead of jagged 2.5 cm stairs!
       const intKeys = []
@@ -4866,6 +4970,18 @@ export function bakeGlbToCar(opts) {
         }
         for (let i = 0; i < nInt; i++) {
           surfMap.set(intKeys[i], packWord(iNx[i], iNy[i], iNz[i], iMv[i], 22))
+          const cx = intCoords[i][0], cy = intCoords[i][1], cz = intCoords[i][2]
+          for (let dy = -1; dy <= 0; dy++) {
+            const yy = cy + dy; if (yy < 0 || yy >= h) continue
+            for (let dz = -1; dz <= 0; dz++) {
+              const zz = cz + dz; if (zz < 0 || zz >= d) continue
+              for (let dx = -1; dx <= 0; dx++) {
+                const xx = cx + dx; if (xx < 0 || xx >= w) continue
+                const vi = (yy * d + zz) * w + xx
+                if (outsideKinds[vi]) voxelRule[vi] |= VOXEL_FAIR_CABIN_BIT
+              }
+            }
+          }
         }
       }
       const keys = [...surfMap.keys()].sort((a, b) => a - b)
@@ -4903,7 +5019,9 @@ export function bakeGlbToCar(opts) {
     cabin: { seats, eye, per, low: [0, 0, 0] },
     avoidKind: paintKind,
   })
+  markVoxelDiff(outsideKinds, mech.kinds, 'chassis-fill')
   outsideKinds = mech.kinds
+  if (builtProvenance) builtProvenance.voxelRule = voxelRule
 
   // Build 4-foot vehicle motor with detected wheel hubs and archetype handling.
   const rearW = wells[0], frontW = wells[1]
@@ -5127,7 +5245,7 @@ if (isMain) {
     ...(arg('cache') ? { cacheDir: resolve(arg('cache')) } : {}),
     ...(arg('masks') ? { maskDir: resolve(arg('masks')) } : {}),
     ...(arg('export-masks') ? { exportMasksDir: resolve(arg('export-masks')) } : {}),
-    provenance: flag('provenance'),
+    provenance: !flag('no-provenance'),
   })
   const entry = writeBakedCar(outAbs, id, record)
   if (provenance) writeProvenance(join(outAbs, id), provenance)

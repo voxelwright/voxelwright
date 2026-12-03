@@ -12,6 +12,8 @@ import { MARKS } from './marks.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
+import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
+import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 import { CLUSTER_GOBO_WGSL, clusterGoboBindings } from './lights-cluster.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './dynamic-shadows.ts'
 import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
@@ -53,7 +55,7 @@ export interface ShadeCodeDeps {
  * Keeps `litPrimary`, `litPane`, and `litReflect` separated so Metal never duplicates the 200-line primary
  * shading + localLights + worldClear body across reflection/pane loops, preventing the >60 s compile cliff.
  */
-export function shadeCode(world: World, deps: ShadeCodeDeps, useF16: boolean): string {
+export function shadeCode(world: World, deps: ShadeCodeDeps, useF16: boolean, probe = false): string {
   const fine = fineCellWgsl(deps.TRIES)
   const marchedShade = `var hit = shadeMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
     world.options.bricks && !deps.INLOOP ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
@@ -110,6 +112,8 @@ ${LOCAL_LIGHTS_STRUCT}
 @group(0) @binding(7) var<uniform> localLights: LocalLights;
 ${TUBE_LIGHTS_STRUCT}
 @group(0) @binding(8) var<uniform> tubeLights: TubeLights;
+${WORKBENCH_KNOBS_STRUCT}
+@group(0) @binding(9) var<uniform> wbKnobs: WorkbenchKnobs;
 ${TUBE_LIGHTS_EVAL_WGSL}
 @group(1) @binding(0) var vis0Tex: texture_2d<u32>;
 @group(1) @binding(1) var vis1Tex: texture_2d<f32>;
@@ -119,6 +123,16 @@ ${TUBE_LIGHTS_EVAL_WGSL}
 @group(1) @binding(5) var restirTex: texture_2d<f32>;
 @group(1) @binding(6) var halfGeomTex: texture_2d<f32>;
 @group(1) @binding(7) var reflTex: texture_2d<f32>;
+${probe ? `${SHADER_PROBE_STRUCTS_WGSL}
+@group(1) @binding(8) var<uniform> probeQuery: ProbeQuery;
+@group(1) @binding(9) var probeWorldTex: texture_storage_2d<rgba32float, write>;
+${SHADER_PROBE_FIND_WGSL}
+var<private> probeDiffuse: vec3f = vec3f(0.0);
+var<private> probeClearcoat: vec3f = vec3f(0.0);
+var<private> probeCoatFactor: f32 = 0.0;
+var<private> probeEnv: vec3f = vec3f(0.0);
+var<private> probeRoughVal: f32 = 0.5;
+` : ''}
 ${CLUSTER_LIGHTS_WGSL}
 ${clusterLightsBindings(2, 0)}
 ${CLUSTER_GOBO_WGSL.replace(/\bmeta\b/g, 'goboMeta')}
@@ -788,7 +802,8 @@ fn evalNeonVWall(ro: vec3f, rd: vec3f, maxT: f32) -> vec4f {
   let vRight = smoothstep(28.0, 38.0, wp.z - wp.y * 0.24) * smoothstep(0.0, 3.0, wp.y);
   let panelGlow = clamp(vInner * 0.72 + vRight * 0.72, 0.0, 0.94);
   if (panelGlow <= 0.002) { return vec4f(0.0); }
-  let col = vec3f(1.58, 0.22, 0.62) * (panelGlow * (0.48 + 0.52 * smoothstep(0.0, 38.0, wp.y)));
+  let neonGain = select(1.0, wbKnobs.lighting1.w, wbKnobs.fx1.y > 0.5);
+  let col = vec3f(1.58, 0.22, 0.62) * (panelGlow * (0.48 + 0.52 * smoothstep(0.0, 38.0, wp.y)) * neonGain);
   return vec4f(col, 1.0);
 }
 
@@ -1348,8 +1363,17 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ambientAo = mix(ambientAo, mix(vec3f(1.0), ambientAo, 0.76), giMix);
     }
   }
-  ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
+  var effDirect = direct;
+  var effAmbientAo = ambientAo;
+  var effSpecAo = specAo;
+  if (wbKnobs.fx1.y > 0.5) {
+    effDirect = direct * wbKnobs.lighting0.y;
+    effAmbientAo = mix(vec3f(1.0), ambientAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
+    effSpecAo = mix(1.0, specAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
+  }
+  ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
   giOverride = vec4f(0.0);
+  ${probe ? 'probeDiffuse = vec3f(col); probeClearcoat = vec3f(0.0); probeCoatFactor = 0.0; probeEnv = vec3f(0.0); probeRoughVal = surfRough;' : ''}
   if (USE_WATER_CAUSTICS && stuff != 5u && stuff != 15u && (g.flags & (4u | 8u | 16u | 32u)) == 0u) {
     let causticsIrr = evalWaterCaustics(p, n, sunVisOut, hit.t, max(hit.t, 1.0) * g.pixel);
     ${useF16 ? 'col += vec3<f16>(min(albedo * causticsIrr, vec3f(60000.0)));' : 'col += albedo * causticsIrr;'}
@@ -1504,10 +1528,12 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let deckTone = mix(vec3f(0.25, 0.26, 0.28), vec3f(0.32, 0.33, 0.35), g0 * 0.7 + grain * 0.3);
     let outerTone = mix(vec3f(0.19, 0.20, 0.22), vec3f(0.26, 0.27, 0.29), g0 * 0.7 + grain * 0.3);
     let archAlbedo = mix(outerTone, deckTone, innerDeck);
-    let litDeck = shadePbrAo(archAlbedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, mix(0.66, 0.48, innerDeck), 0.0, 0.0);
+    let litDeck = shadePbrAo(archAlbedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, mix(0.66, 0.48, innerDeck), 0.0, 0.0);
     ${useF16 ? 'col = vec3<f16>(min(max(litDeck, vec3f(0.0)), vec3f(60000.0)));' : 'col = litDeck;'}
+    ${probe ? 'probeDiffuse = litDeck; probeRoughVal = mix(0.66, 0.48, innerDeck);' : ''}
   }
   if (NIGHT && stuff != 5u) {
+    let ptGain = select(1.0, wbKnobs.lighting1.x, wbKnobs.fx1.y > 0.5);
     if (USE_RESTIR && !bwSmooth) {
       if (shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0) {
         let rs = sampleHalfBilateral(restirTex, px, n, linZPrimary, v0Center);
@@ -1517,20 +1543,23 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         let specTint = select(vec3f(1.0), min(diffIrr / max(dLuma, 1e-4), vec3f(3.0)), dLuma > 1e-4);
         let rawSum = albedo * diffIrr + specTint * specLum;
         let peak = max(rawSum.r, max(rawSum.g, rawSum.b));
-        let localAdd = rawSum / (1.0 + max(peak - 0.12, 0.0) * 1.55);
+        let localAdd = (rawSum / (1.0 + max(peak - 0.12, 0.0) * 1.55)) * ptGain;
         ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
+        ${probe ? 'probeDiffuse += localAdd;' : ''}
       }
     } else if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && hit.t < 4000.0) {
         let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
         let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZ);
+        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZ) * ptGain;
         ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
+        ${probe ? 'probeDiffuse += localAdd;' : ''}
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && hit.t < 1600.0) {
       let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
-      let localAdd = evalLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t);
+      let localAdd = evalLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t) * ptGain;
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
+      ${probe ? 'probeDiffuse += localAdd;' : ''}
     }
   }
   if (studioDark > 0.001 || studioGloss > 0.001 || tubeLights.header.x > 0.5) {
@@ -1563,8 +1592,11 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let epTone = mix(vec3f(0.012, 0.013, 0.016), vec3f(0.040, 0.043, 0.050), m2 * 0.65 + m1 * 0.35);
       let baseFloor = select(albedo, vec3f(0.11, 0.115, 0.13), studioDark > 0.5);
       tubeAlbedo = mix(baseFloor, baseFloor * epTone, studioDark * 0.96);
-      tubeRough = mix(surfRough, mix(0.045, 0.42, mottle), studioGloss);
+      let rFloorMin = select(0.045, wbKnobs.floorVoid.x, wbKnobs.floorVoid.x >= 0.0);
+      let rFloorMax = select(0.42, wbKnobs.floorVoid.y, wbKnobs.floorVoid.y >= 0.0);
+      tubeRough = mix(surfRough, mix(rFloorMin, rFloorMax, mottle), studioGloss);
       tubeCoat = studioGloss * mix(0.88, 0.16, mottle);
+      ${probe ? 'probeRoughVal = tubeRough; probeCoatFactor = tubeCoat;' : ''}
       tubeMet = select(max(surfMet, select(0.0, 0.25, stuff == 12u)), 0.0, studioDark > 0.5);
       let bx = ((m1 - 0.5) * 0.012 + (m2 - 0.5) * 0.014) * studioGloss;
       let bz = ((m2 - 0.5) * 0.012 + (m0 - 0.5) * 0.010) * studioGloss;
@@ -1581,6 +1613,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         }
       }
       ${useF16 ? 'col += vec3<f16>(min(max(tubeAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += tubeAdd;'}
+      ${probe ? 'probeEnv += tubeAdd; probeClearcoat += tubeAdd * tubeCoat;' : ''}
     }
   }
   return PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo, surfMet);
@@ -1752,7 +1785,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   return clamp(FAR / (FAR - NEAR) * (1.0 - NEAR / max(t * dot(rd, g.forward), NEAR)), 0.0, 1.0);
 }
 
-@fragment fn fs(@builtin(position) at: vec4f) -> Drawn {
+@fragment fn fs(@builtin(position) at: vec4f) -> ${probe ? '@location(0) vec4f' : 'Drawn'} {
+  ${probe ? 'let probeSlot = findProbeSlot(at.xy); if (probeSlot < 0) { discard; }' : ''}
   let px = vec2i(at.xy);
   let jitUV = (at.xy + shadeExtra.jitter.xy) / g.res;
   let uv = jitUV * 2.0 - 1.0;
@@ -1780,7 +1814,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     var v = 0u;
     if (hit.t >= 0.0) { v = (u32(clamp(hit.t, 0.0, 131071.0) * 8.0) & 0xfffffu) | ((hit.kind & 15u) << 20u) | (((hit.kind >> 8u) & 255u) << 24u); }
     let d = depthOf(hit.t, rd);
-    return Drawn(vec4f(f32(v & 255u), f32((v >> 8u) & 255u), f32((v >> 16u) & 255u), f32(v >> 24u)) / 255.0, vec2f(0.0), vec4f(0.0), vec4f(0.0), d);
+    return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(f32(v & 255u), f32((v >> 8u) & 255u), f32((v >> 16u) & 255u), f32(v >> 24u)) / 255.0, vec2f(0.0), vec4f(0.0), vec4f(0.0), d)'};
   }
 
   if (UNDERWATER && (g.flags & 128u) != 0u) {
@@ -1797,24 +1831,34 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let deepAux = vec4f(1.0, 1.0, 1.0, 0.65);
     if ((g.flags & 4u) != 0u) {
       let h = f32(work) / 128.0;
-      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, deepAux, vec4f(0.0), d);
+      return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, deepAux, vec4f(0.0), d)'};
     }
-    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, deepAux, vec4f(0.0), d); }
-    return Drawn(vec4f(max(dp.col, vec3f(0.0)), 1.0), vel, deepAux, vec4f(0.0), d);
+    if ((g.flags & 8u) != 0u) { return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, deepAux, vec4f(0.0), d)'}; }
+    return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(max(dp.col, vec3f(0.0)), 1.0), vel, deepAux, vec4f(0.0), d)'};
   }
 
   // Fast pure-sky early exit (zero material/lighting/reflection work).
   if (!hasPane && hit.t < 0.0) {
     var col = sky(rd, select(1.0, 0.0, shadeExtra.atmoInfo.y > 0.5));
     if (FOGGY) { col = inFog(col, rd, 1e7); }
-    let vel = motionVector(rd, -1.0, jitUV);
+    ${probe ? `let ps = u32(probeSlot);
+    let skyCol = max(col, vec3f(0.0));
+    let pRow = i32(ps);
+    textureStore(probeWorldTex, vec2i(0, pRow), vec4f(skyCol, 1.0));
+    textureStore(probeWorldTex, vec2i(1, pRow), vec4f(0.0, 0.0, 0.0, 2.0));
+    textureStore(probeWorldTex, vec2i(2, pRow), vec4f(0.0));
+    textureStore(probeWorldTex, vec2i(3, pRow), vec4f(skyCol, 1.0));
+    textureStore(probeWorldTex, vec2i(4, pRow), vec4f(0.0, 0.0, 0.0, 1.0));
+    textureStore(probeWorldTex, vec2i(5, pRow), vec4f(skyCol, tubeLights.header.y));
+    textureStore(probeWorldTex, vec2i(6, pRow), vec4f(1.0, 0.0, 0.0, 0.0));
+    return vec4f(0.0);` : `let vel = motionVector(rd, -1.0, jitUV);
     let skyAux = vec4f(1.0, 1.0, 1.0, 0.0);
     if ((g.flags & 4u) != 0u) {
       let h = f32(work) / 128.0;
       return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, skyAux, vec4f(0.0), 1.0);
     }
     if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, skyAux, vec4f(0.0), 1.0); }
-    return Drawn(vec4f(max(col, vec3f(0.0)), 1.0), vel, skyAux, vec4f(0.0), 1.0);
+    return Drawn(vec4f(max(col, vec3f(0.0)), 1.0), vel, skyAux, vec4f(0.0), 1.0);`}
   }
 
   let airColour = hazeColour(rd);
@@ -1832,6 +1876,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   roomLit = 1.0;
   skyLit = 1.0;
 
+  var probeAlbedoOut = vec3f(0.0);
+  var probeVoidOut = 0.0;
+  var probeTransOut = vec4f(0.0, 0.0, 0.0, 1.0);
   // Optional front glass pane looked through (discovered in Pass 1 when MIRRORS is active).
   var shadeBehind = true;
   if (hasPane) {
@@ -1906,6 +1953,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0);
+      probeAlbedoOut = lp.albedo;
       var own = lp.col;
       outAlpha = min(outAlpha, lp.alpha);
       var n = lp.n;
@@ -1997,8 +2045,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         }
         if (glass) {
           add += seen * mirror;
+          ${probe ? 'probeEnv += seen * mirror;' : ''}
         } else if (isWater || wp.localWet > 0.01) {
           add = mix(own, seen, mirror);
+          ${probe ? 'probeEnv += seen * mirror;' : ''}
         } else if (isRoughSpec) {
           let rF0 = mix(vec3f(0.04), lp.albedo, lp.metallic);
           let omV = 1.0 - max(dot(-rd, n), 0.0);
@@ -2007,8 +2057,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let roughFade = smoothstep(2.0, 4.0, across) * (1.0 - smoothstep(1800.0, 2400.0, hit.t));
           let rWeight = clamp((1.0 - effRough * 0.72) * roughFade, 0.0, 0.85);
           add = mix(own, own * (vec3f(1.0) - rFres * 0.55) + seen * rFres, rWeight);
+          ${probe ? 'probeEnv += seen * rFres * rWeight;' : ''}
         } else {
           add = mix(own, seen, mirror);
+          ${probe ? 'probeEnv += seen * mirror;' : ''}
         }
         if (isWater) {
           let flat = reflect(rd, vec3f(0.0, 1.0, 0.0));
@@ -2026,6 +2078,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         let through2 = glassTint(hit.kind, 1.5) * 0.94 * (1.0 - mirror) * (1.0 - lamp);
         let room2 = (g.lightFill.rgb * 0.3 + g.lightSun.rgb * g.lightSun.a * 0.12) * 0.35 * INDOORS;
         add += through2 * select(room2, skyBasePhys(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * 0.7, hasPane);
+        probeTransOut = vec4f(through2, clamp(1.0 - max(through2.r, max(through2.g, through2.b)), 0.0, 1.0));
       }
       if (hasPane) {
         add = mix(add, airColour, 1.0 - (1.0 - haze(rd, hit.t)) / max(1.0 - haze(rd, first), 0.0001));
@@ -2063,8 +2116,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let pFirst = g.eye + rd * first;
       let dStage = length((pFirst - tubeLights.stage.xyz).xz);
       let rOut = max(tubeLights.stage.w, 80.0);
-      let v0f = smoothstep(rOut * 0.18, rOut * 0.72, dStage);
+      let vfStart = select(0.18, wbKnobs.floorVoid.z, wbKnobs.floorVoid.z >= 0.0);
+      let vfEnd = select(0.72, wbKnobs.floorVoid.w, wbKnobs.floorVoid.w >= 0.0);
+      let v0f = smoothstep(rOut * vfStart, rOut * max(vfEnd, vfStart + 0.01), dStage);
       let voidFade = (v0f * (1.45 - 0.45 * v0f)) * studioDarkFs;
+      probeVoidOut = voidFade;
       let voidCol = vec3f(0.0002, 0.0003, 0.0005);
       let atmoScale = 1.0 - studioDarkFs;
       if (atmoScale > 0.001) {
@@ -2094,7 +2150,17 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     }
   }
   if (FOGGY && studioDarkFs < 0.99) { col = mix(col, inFog(col, rd, select(1e7, first, first >= 0.0)), 1.0 - studioDarkFs); }
-  let depth = depthOf(visT, rd);
+  ${probe ? `let ps = u32(probeSlot);
+  let hdrOut = max(col, vec3f(0.0));
+  let pRow = i32(ps);
+  textureStore(probeWorldTex, vec2i(0, pRow), vec4f(probeAlbedoOut, probeRoughVal));
+  textureStore(probeWorldTex, vec2i(1, pRow), vec4f(probeDiffuse, select(2.0, 1.0, hitValid)));
+  textureStore(probeWorldTex, vec2i(2, pRow), vec4f(probeClearcoat, probeCoatFactor));
+  textureStore(probeWorldTex, vec2i(3, pRow), vec4f(probeEnv, 1.0));
+  textureStore(probeWorldTex, vec2i(4, pRow), probeTransOut);
+  textureStore(probeWorldTex, vec2i(5, pRow), vec4f(hdrOut, probeVoidOut));
+  textureStore(probeWorldTex, vec2i(6, pRow), vec4f(1.0, f32(hit.kind), 0.0, 0.0));
+  return vec4f(0.0);` : `let depth = depthOf(visT, rd);
   let velT = select(visT, reflVirtT, useReflVel);
   let vel = motionVector(rd, velT, jitUV);
   let surfAux = vec4f(demodAlbedo, clamp(reactive, 0.0, 0.90));
@@ -2109,7 +2175,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   if (hitValid && (g.flags & (4u | 8u | 16u)) == 0u) {
     col = hoverHighlight(col, v0, shadeExtra.hover);
   }
-  return Drawn(vec4f(max(col, vec3f(0.0)), outAlpha), vel, surfAux, seenThrough, depth);
+  return Drawn(vec4f(max(col, vec3f(0.0)), outAlpha), vel, surfAux, seenThrough, depth);`}
 }
 `
 }

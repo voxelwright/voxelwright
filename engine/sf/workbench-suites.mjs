@@ -1,0 +1,112 @@
+// Built-in canonical Richter K3 17-shot Asset Workbench suites (#584).
+// Matches exact presets, scenarios, and lighting names in `engine/page/workbench-vehicle.ts`
+// and `engine/page/workbench-lights.ts`.
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+export const DEFAULT_RICHTER_GLB = join(
+  homedir(),
+  '.village',
+  'engine',
+  'asset-bench',
+  '2026-11-28-kill-test',
+  'fal-out',
+  'bmw-views2-colour.glb',
+)
+
+export const RICHTER_PODIUM_SHOTS = [
+  { name: 'podium-white-3q', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'three-quarter' },
+  { name: 'podium-white-front', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'front' },
+  { name: 'podium-white-rear', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'rear' },
+  { name: 'podium-white-side', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'side' },
+  { name: 'podium-neon-rear', env: 'podium', light: 'nfs-neon', scenario: 'pristine', preset: 'close-rear' },
+  { name: 'podium-headlight', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'close-front' },
+  { name: 'podium-badge-front', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'close-badge-front' },
+  { name: 'podium-badge-rear', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'close-badge-rear' },
+  { name: 'podium-wheel', env: 'podium', light: 'nfs-white', scenario: 'pristine', preset: 'close-wheel' },
+]
+
+export const RICHTER_CITY_SHOTS = [
+  { name: 'city-day-3q', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'pristine', preset: 'three-quarter' },
+  { name: 'city-night-front', env: 'city', scenario: 'night-front', preset: 'night-front' },
+  { name: 'city-night-braking', env: 'city', scenario: 'night-braking', preset: 'night-braking' },
+  { name: 'driver-seat', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'driver-seat', preset: 'seat' },
+]
+
+export const RICHTER_TRACKB_SHOTS = [
+  { name: 'trackb-crashed-fl', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'crashed-fl', preset: 'close-front-left' },
+  { name: 'trackb-sliced-engine', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'sliced-engine', preset: 'engine-bay' },
+  { name: 'trackb-wreck-front', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'wreck', preset: 'wreck-front' },
+  { name: 'trackb-wreck-rear', env: 'city', light: 'sunlight', hour: 12.5, scenario: 'wreck', preset: 'wreck-rear' },
+]
+
+export const WORKBENCH_SUITES = {
+  'richter-podium': RICHTER_PODIUM_SHOTS,
+  'richter-city': RICHTER_CITY_SHOTS,
+  'richter-trackb': RICHTER_TRACKB_SHOTS,
+  'richter-all': [...RICHTER_PODIUM_SHOTS, ...RICHTER_CITY_SHOTS, ...RICHTER_TRACKB_SHOTS],
+}
+
+export const RICHTER_SHOTS_BY_NAME = Object.fromEntries(
+  WORKBENCH_SUITES['richter-all'].map((s) => [s.name, s]),
+)
+
+export function resolveWorkbenchShot(name) {
+  const shot = RICHTER_SHOTS_BY_NAME[String(name)]
+  if (!shot) {
+    throw new Error(`Unknown canonical shot "${name}". Available: ${Object.keys(RICHTER_SHOTS_BY_NAME).join(', ')}`)
+  }
+  return { ...shot }
+}
+
+/**
+ * Resolves a named built-in suite (`richter-podium`, `richter-city`, `richter-trackb`, `richter-all`)
+ * or a JSON spec file (`{ assetId?, glb?, shots: [...] }` or array of shot definitions),
+ * optionally filtered by a comma-separated shot name list.
+ */
+export function resolveWorkbenchSuite(suiteOrPath, shotFilter = null) {
+  let suiteName = String(suiteOrPath ?? 'richter-all').trim()
+  let shots = null
+  let assetId = 'suv'
+  let glb = DEFAULT_RICHTER_GLB
+
+  if (Object.prototype.hasOwnProperty.call(WORKBENCH_SUITES, suiteName)) {
+    shots = WORKBENCH_SUITES[suiteName].map((s) => ({ ...s }))
+  } else {
+    const abs = resolve(suiteName)
+    if (!existsSync(abs)) {
+      throw new Error(`Unknown workbench suite or missing spec file "${suiteName}". Built-in suites: ${Object.keys(WORKBENCH_SUITES).join(', ')}`)
+    }
+    const raw = JSON.parse(readFileSync(abs, 'utf8'))
+    if (Array.isArray(raw)) {
+      shots = raw.map((s, idx) => ({ name: s.name ?? `shot-${idx + 1}`, ...s }))
+    } else if (raw && typeof raw === 'object' && Array.isArray(raw.shots)) {
+      shots = raw.shots.map((s, idx) => ({ name: s.name ?? `shot-${idx + 1}`, ...s }))
+      if (typeof raw.assetId === 'string' && raw.assetId) assetId = raw.assetId
+      if (typeof raw.glb === 'string' && raw.glb) glb = resolve(raw.glb)
+      if (typeof raw.name === 'string' && raw.name) suiteName = raw.name
+    } else {
+      throw new Error(`Invalid workbench suite spec in ${abs}: expected JSON array or { shots: [...] }`)
+    }
+  }
+
+  if (shotFilter) {
+    const wanted = new Set(
+      (Array.isArray(shotFilter) ? shotFilter : String(shotFilter).split(','))
+        .map((s) => s.trim())
+        .filter(Boolean),
+    )
+    const byName = new Map(shots.map((s) => [s.name, s]))
+    const missing = [...wanted].filter((name) => !byName.has(name))
+    if (missing.length) {
+      throw new Error(`Shot(s) not found in suite "${suiteName}": ${missing.join(', ')}. Available: ${shots.map((s) => s.name).join(', ')}`)
+    }
+    shots = [...wanted].map((name) => byName.get(name))
+  }
+
+  if (!shots.length) {
+    throw new Error(`Suite "${suiteName}" resolved to 0 shots`)
+  }
+  return { suite: suiteName, assetId, glb, shots }
+}

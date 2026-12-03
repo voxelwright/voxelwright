@@ -39,7 +39,7 @@ import { bakeGlbToCar, WHEEL_PRESETS, writeProvenance } from './bake-mesh.mjs'
 const hereDir = dirname(fileURLToPath(import.meta.url))
 const root = dirname(hereDir)
 
-const CARS_BOOL_FLAGS = new Set(['no-cache', 'no-badges', 'provenance', 'primary-only'])
+const CARS_BOOL_FLAGS = new Set(['no-cache', 'no-badges', 'provenance', 'no-provenance', 'primary-only'])
 
 export function parseCarsArgs(argv = process.argv.slice(2)) {
   const args = [...argv]
@@ -70,7 +70,7 @@ export function parseCarsArgs(argv = process.argv.slice(2)) {
     cacheDir: flag('cache', join(homedir(), '.village', 'engine', 'bake-cache')),
     masksRoot: flag('masks', ''),
     exportMasksRoot: flag('export-masks', ''),
-    wantProvenance: hasFlag('provenance'),
+    wantProvenance: !hasFlag('no-provenance'),
     noBadges: hasFlag('no-badges'),
     primaryOnly: hasFlag('primary-only'),
   }

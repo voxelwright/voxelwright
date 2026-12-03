@@ -140,8 +140,8 @@ const isInsideDir = (rootDir, targetPath, allowEqual = false) => {
 }
 
 const WORKBENCH_VEHICLE_PRESETS = {
-  suv: { long: 47, fitTall: 0.357, fitWide: 0.4013, cabin: 'suv', bilateralIters: 4, panoramicRoof: true, tail: 'band' },
-  saloon: { long: 47, fitTall: 0.305, fitWide: 0.391, cabin: 'saloon', bilateralIters: 4, panoramicRoof: true, tail: 'band' },
+  suv: { long: 184, fitTall: 0.357, fitWide: 0.4013, cabin: 'suv', bilateralIters: 5, panoramicRoof: false, tail: 'loop', colours: ['white', 'black', 'green', 'beige', 'navy'] },
+  saloon: { long: 184, fitTall: 0.307, fitWide: 0.3945, cabin: 'saloon', bilateralIters: 3, panoramicRoof: true, colours: ['white', 'black', 'red', 'navy', 'silver'] },
 }
 
 async function runWorkbenchBake(body) {

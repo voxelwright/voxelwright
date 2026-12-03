@@ -78,6 +78,7 @@ export interface TubeLights {
   readonly fadeRadius: number
   readonly active: boolean
   setConfig(cfg: TubeLightsConfig): void
+  setKnobOverrides(tubeIntensity: number, floorGloss: number): void
   clear(): void
   upload(anchorX: number, anchorY: number, anchorZ: number): void
   prepare(size: readonly [number, number], view: TubeView, temporal?: TubeTemporal): boolean
@@ -410,6 +411,8 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
   let darkBackdrop = 0
   let floorGloss = 0
   let envDim = 0
+  let intensityScale = 1.0
+  let floorGlossOverride = -1.0
   let stageCenter: [number, number, number] = [0, 256, 0]
   let fadeRadius = 240
   let dirty = false
@@ -475,7 +478,8 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
   }
 
   const upload = (anchorX: number, anchorY: number, anchorZ: number) => {
-    const active = activeCount > 0 || darkBackdrop > 0.001 || floorGloss > 0.001 || envDim > 0.001
+    const effFloorGloss = floorGlossOverride >= 0 ? floorGlossOverride : floorGloss
+    const active = activeCount > 0 || darkBackdrop > 0.001 || effFloorGloss > 0.001 || envDim > 0.001
     if (!dirty && (!active || (anchorX === lastAx && anchorY === lastAy && anchorZ === lastAz))) return
     dirty = false
     lastAx = anchorX
@@ -484,7 +488,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
     data.fill(0)
     data[0] = activeCount
     data[1] = darkBackdrop
-    data[2] = floorGloss
+    data[2] = effFloorGloss
     data[3] = envDim
     data[4] = stageCenter[0] - anchorX
     data[5] = stageCenter[1] - anchorY
@@ -502,7 +506,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
       data[dst + 4] = t.b[0] - anchorX
       data[dst + 5] = t.b[1] - anchorY
       data[dst + 6] = t.b[2] - anchorZ
-      data[dst + 7] = t.intensity
+      data[dst + 7] = intensityScale === 1.0 ? t.intensity : t.intensity * intensityScale
       data[dst + 8] = t.color[0]
       data[dst + 9] = t.color[1]
       data[dst + 10] = t.color[2]
@@ -518,11 +522,20 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
     get buffer() { return buffer },
     get count() { return activeCount },
     get darkBackdrop() { return darkBackdrop },
-    get floorGloss() { return floorGloss },
+    get floorGloss() { return floorGlossOverride >= 0 ? floorGlossOverride : floorGloss },
     get envDim() { return envDim },
     get stageCenter() { return stageCenter },
     get fadeRadius() { return fadeRadius },
-    get active() { return activeCount > 0 || darkBackdrop > 0.001 || floorGloss > 0.001 || envDim > 0.001 },
+    get active() { return activeCount > 0 || darkBackdrop > 0.001 || (floorGlossOverride >= 0 ? floorGlossOverride : floorGloss) > 0.001 || envDim > 0.001 },
+    setKnobOverrides(tubeIntensity: number, glossOverride: number) {
+      const nextInt = Number.isFinite(tubeIntensity) ? Math.max(0, tubeIntensity) : 1.0
+      const nextGloss = Number.isFinite(glossOverride) ? (glossOverride >= 0 ? Math.max(0, Math.min(1, glossOverride)) : -1.0) : -1.0
+      if (nextInt !== intensityScale || nextGloss !== floorGlossOverride) {
+        intensityScale = nextInt
+        floorGlossOverride = nextGloss
+        dirty = true
+      }
+    },
     setConfig(cfg: TubeLightsConfig) {
       tubes = cfg.tubes.slice(0, MAX_TUBE_LIGHTS).map((t) => ({
         id: t.id,

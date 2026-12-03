@@ -119,6 +119,7 @@ import { createDeliveryEngine, type DeliveryController } from './delivery.ts'
 import { createDoorSmashApp } from './delivery-ui.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
+import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
 
 const query = new URLSearchParams(location.search)
 const numbers = (name: string, fallback: number[]) => query.get(name)?.split(',').map(Number) ?? fallback
@@ -1375,6 +1376,20 @@ async function main() {
   }
   let portalLights: ((sink: LocalLightSink) => void) | null = null
   let workbenchLights: ((sink: LocalLightSink) => void) | null = null
+  let shaderProbeGpu: ShaderProbeGpu | null = null
+  let probeSrgbCanvas: OffscreenCanvas | null = null
+  let pendingShaderProbe: {
+    uvs: readonly (readonly [number, number])[]
+    resolve: (v: ShaderProbeBreakdown[]) => void
+    reject: (e: unknown) => void
+  } | null = null
+  const applyKnobsToSubsystems = () => {
+    const kv = march.knobs.values
+    march.tubeLights.setKnobOverrides(kv.tubeIntensity, kv.floorGloss)
+    smoke.smokeGain = kv.smokeGain
+    smoke.flameGain = kv.flameGain
+    blit.setExposureScale(kv.exposure)
+  }
   const updateLocalLights = (v: View) => {
     if (pose.y > SPACE || off.has('lights')) { march.localLights.clear(); return }
     const ancX = Math.floor(v.eye[0] / SIDE) * SIDE
@@ -1595,7 +1610,18 @@ async function main() {
       prevAspect: prevOverlayAspect,
       writeVelocity: taaActive,
     }
+    let activeProbe: {
+      uvs: readonly (readonly [number, number])[]
+      scissor: [number, number, number, number]
+      resolve: (v: ShaderProbeBreakdown[]) => void
+      reject: (e: unknown) => void
+    } | null = null
     if (pose.y > SPACE) {
+      if (pendingShaderProbe) {
+        const dropped = pendingShaderProbe
+        pendingShaderProbe = null
+        dropped.resolve([])
+      }
       march.localLights.clear()
       lastClusterActive = false; lastDynShadowActive = false; lastSkyLutActive = false; lastVolCloudsActive = false; lastFroxelFogActive = false
       lastGiActive = false; lastRestirActive = false
@@ -1605,6 +1631,21 @@ async function main() {
       planet.draw(encoder, to, v, pose.y / 1000, [(pose.x - 70) / 1000, (pose.z - 407) / 1000], march.sun.s, march.day, (now - started) / 1000, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined)
     } else {
       const seconds = (now - started) / 1000
+      if (pendingShaderProbe && !lost) {
+        const req = pendingShaderProbe
+        pendingShaderProbe = null
+        try {
+          shaderProbeGpu ??= createShaderProbeGpu(device)
+          const pxCoords: [number, number][] = req.uvs.map(([u, vv]) => [
+            Math.max(0, Math.min(to.size[0] - 1, Math.floor(Math.max(0, Math.min(1, u)) * to.size[0]))),
+            Math.max(0, Math.min(to.size[1] - 1, Math.floor(Math.max(0, Math.min(1, vv)) * to.size[1]))),
+          ])
+          const scissor = shaderProbeGpu.prepare(pxCoords, to.size)
+          activeProbe = { uvs: req.uvs, scissor, resolve: req.resolve, reject: req.reject }
+        } catch (err) {
+          req.reject(err)
+        }
+      }
       const aspect = to.size[0] / Math.max(1, to.size[1])
       const isDebugOrPlain = (flags & (PICK | COUNT | HEAT | PLAIN)) !== 0 || march.under
       const fogLvl = Math.max(march.fog, marine.strength)
@@ -1855,6 +1896,10 @@ async function main() {
         restirNeedsReset = false
         restirFrame++
       }
+      if (activeProbe && shaderProbeGpu) {
+        march.probeShade(encoder, to, shaderProbeGpu.queryBuffer, shaderProbeGpu.worldTexView, activeProbe.scissor)
+        shaderProbeGpu.copyWorldToOut(encoder)
+      }
       windowed = portalDraw?.(encoder, to, v, seconds, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined) === true
       const studioDarkBackdrop = march.tubeLights.darkBackdrop > 0.01
       if (!march.under) {
@@ -1926,6 +1971,8 @@ async function main() {
               march.tubeLights.floorGloss,
               march.tubeLights.darkBackdrop,
               overlayTemporal,
+              march.knobs.values.podiumReflGain,
+              march.knobs.values.podiumReflBlur,
             )
           }
           // Restore main camera's anchor-relative tube lights before the main encoder submits.
@@ -1935,7 +1982,7 @@ async function main() {
       // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
       // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) (plus velocityView when TSR is active).
       const shadeLight = Math.max(march.day, march.tubeLights.active ? 0.94 : 0.52)
-      const drawShade = !indoors && !off.has('under') && (alive.things.length > 0 || alive.chunks().length > 0) && shade.prepare(to, v, shades(), groundUnder, shadeLight, march.sun.s, overlayTemporal)
+      const drawShade = !indoors && !off.has('under') && (alive.things.length > 0 || alive.chunks().length > 0) && shade.prepare(to, v, shades(), groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain)
       const drawTracks = !indoors && !off.has('under') && roadTracks.prepare(to, v, groundUnder, overlayTemporal)
       const drawWheels = !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal)
       const drawPieces = !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal)
@@ -1988,6 +2035,22 @@ async function main() {
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (drawPieces) falling.recordGlass(pass)
         pass.end()
+        // On-demand scissored workbench shader probe pass reading final `to.depth` explicitly so occluded interior faces
+        // can never overwrite frontmost visible surface samples regardless of driver early-Z behavior (#584).
+        if (activeProbe && shaderProbeGpu && (drawShade || drawPieces)) {
+          const probePass = encoder.beginRenderPass({
+            label: 'workbench-shader-probe',
+            colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+          })
+          probePass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+          probePass.setScissorRect(activeProbe.scissor[0], activeProbe.scissor[1], activeProbe.scissor[2], activeProbe.scissor[3])
+          if (drawShade) shade.probe(probePass, shaderProbeGpu.queryBuffer, shaderProbeGpu.outBuffer, to.depth)
+          if (drawPieces) {
+            falling.probeSolid(probePass, shaderProbeGpu.queryBuffer, shaderProbeGpu.outBuffer, to.depth)
+            falling.probeGlass(probePass, shaderProbeGpu.queryBuffer, shaderProbeGpu.outBuffer, to.depth)
+          }
+          probePass.end()
+        }
       }
       if (!indoors && !off.has('pieces') && !off.has('carplay')) {
         carplay?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, taaActive ? march.velocityView : null, overlayTemporal)
@@ -2077,6 +2140,10 @@ async function main() {
       // What the engine's plugins draw (plugins.ts `passes`): after the world and whoever is in it, before the wand's marker.
       if (!podiumActive) pluginDraws.draw(encoder, to, v, seconds)
       staff.draw(encoder, to, v, seconds)
+      if (activeProbe && shaderProbeGpu) {
+        shaderProbeGpu.captureHdr(encoder, to.color)
+        shaderProbeGpu.copyForReadback(encoder)
+      }
     }
     // The Cleave's seam and point and time's motes, over everything; then what they do to the whole picture (glow.ts).
     const fxNow = drawSpells(encoder, to, v, (now - started) / 1000)
@@ -2143,6 +2210,28 @@ async function main() {
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
+    if (activeProbe && shaderProbeGpu) {
+      const doneProbe = activeProbe
+      const srgbSamples: [number, number, number][] = []
+      try {
+        const cw = Math.max(1, canvas.width), ch = Math.max(1, canvas.height)
+        if (!probeSrgbCanvas || probeSrgbCanvas.width !== cw || probeSrgbCanvas.height !== ch) {
+          probeSrgbCanvas = new OffscreenCanvas(cw, ch)
+        }
+        const ctx2d = probeSrgbCanvas.getContext('2d', { willReadFrequently: true })
+        if (ctx2d) {
+          ctx2d.drawImage(canvas, 0, 0)
+          for (let i = 0; i < doneProbe.uvs.length; i++) {
+            const [u, vv] = doneProbe.uvs[i]
+            const sx = Math.max(0, Math.min(cw - 1, Math.floor(Math.max(0, Math.min(1, u)) * cw)))
+            const sy = Math.max(0, Math.min(ch - 1, Math.floor(Math.max(0, Math.min(1, vv)) * ch)))
+            const px = ctx2d.getImageData(sx, sy, 1, 1).data
+            srgbSamples.push([px[0], px[1], px[2]])
+          }
+        }
+      } catch { /* fallback zeros if canvas readback unavailable */ }
+      void shaderProbeGpu.readback(doneProbe.uvs.length, srgbSamples).then(doneProbe.resolve, doneProbe.reject)
+    }
     if (pose.y <= SPACE && !indoors) pillars?.afterSubmit(now, v, flags, (now - started) / 1000)
     const presentMs = texMs + (performance.now() - subBegan)
     laps.present = presentMs
@@ -5201,6 +5290,13 @@ async function main() {
         setFov: (v) => { fov = Math.max(20, Math.min(120, v)) },
         getFov: () => fov,
         tubeLights: march.tubeLights,
+        knobs: march.knobs,
+        onKnobsChange: () => { applyKnobsToSubsystems(); resetTaa() },
+        probePixels: (uvs) => new Promise<ShaderProbeBreakdown[]>((resolveProbe, rejectProbe) => {
+          if (lost) { rejectProbe(new Error('WebGPU device lost')); return }
+          if (pendingShaderProbe) pendingShaderProbe.reject(new Error('superseded by newer shader probe'))
+          pendingShaderProbe = { uvs, resolve: resolveProbe, reject: rejectProbe }
+        }),
         setWorkbenchLights: (fn) => { workbenchLights = fn },
         setEnvironment: setWorkbenchEnvironment,
         getEnvironment: () => (podiumActive ? 'podium' : 'city'),

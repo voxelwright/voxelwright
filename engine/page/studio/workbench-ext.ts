@@ -320,7 +320,9 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           pickBtn.onclick = () => {
             const wb = ctx.engine.workbench
             if (!wb) return
-            statusOut.textContent = JSON.stringify(wb.pick(0.5, 0.5), null, 2)
+            void wb.pick(0.5, 0.5).then((res) => {
+              statusOut.textContent = JSON.stringify(res, null, 2)
+            })
           }
           const refreshBtn = el('button', 'st-btn sm', 'Refresh')
           refreshBtn.onclick = render
@@ -530,20 +532,66 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
       },
       {
         name: 'pick',
-        description: 'Pixel-to-Source 3D DDA pick at normalized screen coordinates (u, v in 0..1) returning voxel cell, smooth normal, detail atlas texel, and bake rule provenance.',
+        description: 'Pixel-to-Source 3D DDA pick + exact GPU shader breakdown at (u, v) or over a box [u0, v0, u1, v1] with grid sampling.',
         access: 'observe',
         schema: {
           type: 'object',
           properties: {
             u: { type: 'number', minimum: 0, maximum: 1 },
             v: { type: 'number', minimum: 0, maximum: 1 },
+            box: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4 },
+            grid: { type: 'number', minimum: 1, maximum: 8 },
           },
           additionalProperties: false,
         },
-        run: (ctx, args) => getWb(ctx).pick(
-          typeof args.u === 'number' ? args.u : 0.5,
-          typeof args.v === 'number' ? args.v : 0.5,
-        ),
+        run: (ctx, args) => {
+          const wb = getWb(ctx)
+          if (Array.isArray(args.box) && args.box.length === 4) {
+            return wb.pick({
+              box: args.box.map(Number) as [number, number, number, number],
+              ...(typeof args.grid === 'number' ? { grid: args.grid } : {}),
+            })
+          }
+          return wb.pick(
+            typeof args.u === 'number' ? args.u : 0.5,
+            typeof args.v === 'number' ? args.v : 0.5,
+          )
+        },
+      },
+      {
+        name: 'knobs',
+        description: 'Hot-swap live workbench shader uniform overrides (`patch`, `get`, `reset`) with zero reload and zero shader recompile.',
+        access: 'act',
+        schema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['get', 'patch', 'reset'] },
+            reset: { type: 'boolean' },
+            patch: { type: 'object' },
+          },
+          additionalProperties: true,
+        },
+        run: async (ctx, args) => {
+          const wb = getWb(ctx)
+          if (args.action === 'reset' || args.reset === true) {
+            return { ok: true, action: 'reset', knobs: await wb.resetKnobs() }
+          }
+          if (args.action === 'get') {
+            return { ok: true, action: 'get', knobs: wb.getKnobs() }
+          }
+          const rawPatch: Record<string, unknown> = {}
+          if (args.patch && typeof args.patch === 'object') {
+            Object.assign(rawPatch, args.patch as Record<string, unknown>)
+          }
+          for (const [k, val] of Object.entries(args)) {
+            if (k === 'action' || k === 'reset' || k === 'patch') continue
+            rawPatch[k] = val
+          }
+          if (Object.keys(rawPatch).length === 0) {
+            return { ok: true, action: 'get', knobs: wb.getKnobs() }
+          }
+          return { ok: true, action: 'patch', knobs: await wb.patchKnobs(rawPatch) }
+        },
       },
       {
         name: 'status',

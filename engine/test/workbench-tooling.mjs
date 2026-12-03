@@ -17,6 +17,13 @@ import {
   parseCarsArgs,
 } from '../sf/cars.mjs'
 import {
+  readProvenance,
+  VOXEL_RULE_ID,
+  VOXEL_RULE_NAMES,
+  writeProvenance,
+} from '../sf/bake-mesh.mjs'
+import { readPng } from '../sf/detail.mjs'
+import {
   assertCleanTrimSeams,
   auditBakedCarSeams,
   checkTrimAndLiningSeams,
@@ -25,7 +32,43 @@ import {
   MAT_STEEL,
   TRIM_KIND,
 } from '../sf/trim-guard.mjs'
-import { buildReloadUrl, formatUsage, parseWorkbenchArgs } from '../sf/workbench.mjs'
+import {
+  assertZeroSessionErrors,
+  buildReloadUrl,
+  compareAndBuildDiffPng,
+  cropRgbaImage,
+  DEFAULT_ASSETS_DIR,
+  DEFAULT_LOG,
+  DEFAULT_RENDERS_DIR,
+  DEFAULT_STATE,
+  formatUsage,
+  parseCropRect,
+  parseWorkbenchArgs,
+  WORKBENCH_ROOT,
+  WORKTREE_ROOT,
+} from '../sf/workbench.mjs'
+import {
+  resolveWorkbenchShot,
+  resolveWorkbenchSuite,
+  WORKBENCH_SUITES,
+} from '../sf/workbench-suites.mjs'
+import {
+  applyWorkbenchKnobsPatch,
+  defaultWorkbenchKnobs,
+  isWorkbenchKnobsNeutral,
+  packWorkbenchKnobs,
+  WORKBENCH_KNOB_KEYS,
+  WORKBENCH_KNOBS_BYTES,
+  WORKBENCH_KNOBS_FLOATS,
+} from '../page/workbench-knobs.ts'
+import {
+  SHADER_PROBE_SAMPLE_FLOATS,
+  unpackShaderProbeSample,
+} from '../page/shader-probe.ts'
+import {
+  buildBoxSampleGrid,
+  summarizeBoxPick,
+} from '../page/workbench.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const engineRoot = resolve(here, '..')
@@ -242,7 +285,11 @@ try {
     const parsedLeadingFlag = parseCarsArgs(['--primary-only', '--cars=suv', '/tmp/out-dir'])
     assert.equal(parsedLeadingFlag.out, '/tmp/out-dir', '--primary-only before outDir does not swallow positional')
     assert.equal(parsedLeadingFlag.primaryOnly, true)
+    assert.equal(parsedLeadingFlag.wantProvenance, true, 'cars.mjs emits provenance by default')
     assert.deepEqual([...parsedLeadingFlag.wantedCars], ['suv'])
+
+    const parsedNoProv = parseCarsArgs(['/tmp/out-dir', '--no-provenance'])
+    assert.equal(parsedNoProv.wantProvenance, false, '--no-provenance disables provenance emission')
 
     const existingCabinLook = {
       size: [60, 44, 48],
@@ -408,6 +455,302 @@ try {
     assert.equal(dirtyAudit.ok, false, 'auditBakedCarSeams catches arch-lip LINING_KIND leak in RLE car record')
     assert.equal(dirtyAudit.counts.liningOnPaintedSeam, 1)
     console.log('  ok   trim-guard.mjs catches LINING_KIND/TRIM_KIND seam & atlas leakage and passes clean shells')
+  }
+
+  // ── 4. Worktree-scoped workbench paths (never os.tmpdir()) ──
+  {
+    const expectedRoot = join(WORKTREE_ROOT, '.voxelwright', 'workbench')
+    assert.equal(WORKBENCH_ROOT, expectedRoot, 'WORKBENCH_ROOT lives under <worktree>/.voxelwright/workbench')
+    assert.equal(DEFAULT_STATE, join(expectedRoot, 'daemon.json'), 'DEFAULT_STATE is worktree-scoped')
+    assert.equal(DEFAULT_LOG, join(expectedRoot, 'daemon.log'), 'DEFAULT_LOG is worktree-scoped')
+    assert.equal(DEFAULT_ASSETS_DIR, join(expectedRoot, 'assets'), 'DEFAULT_ASSETS_DIR is worktree-scoped')
+    assert.equal(DEFAULT_RENDERS_DIR, join(expectedRoot, 'renders'), 'DEFAULT_RENDERS_DIR is worktree-scoped')
+    const sysTmp = resolve(tmpdir())
+    for (const p of [WORKBENCH_ROOT, DEFAULT_STATE, DEFAULT_LOG, DEFAULT_ASSETS_DIR, DEFAULT_RENDERS_DIR]) {
+      assert.equal(p.startsWith(sysTmp), false, `${p} must never live under os.tmpdir()`)
+      assert.equal(p.startsWith(WORKTREE_ROOT), true, `${p} must stay inside worktree`)
+    }
+    const defaultArgs = parseWorkbenchArgs(['check'])
+    assert.equal(defaultArgs.statePath, DEFAULT_STATE, 'default --state resolves to worktree daemon.json')
+    console.log('  ok   worktree-scoped workbench paths under <worktree>/.voxelwright/workbench/')
+  }
+
+  // ── 5. WorkbenchKnobs neutrality, 160-byte packing, clamping, and strict validation ──
+  {
+    const def = defaultWorkbenchKnobs()
+    assert.equal(WORKBENCH_KNOB_KEYS.length, 33, '33 live workbench knobs registered')
+    assert.equal(WORKBENCH_KNOBS_FLOATS, 40, '10 vec4f = 40 floats')
+    assert.equal(WORKBENCH_KNOBS_BYTES, 160, '160 bytes (16-byte WGSL uniform aligned)')
+    assert.equal(isWorkbenchKnobsNeutral(def), true, 'defaultWorkbenchKnobs is neutral')
+
+    const packedDefault = packWorkbenchKnobs(def)
+    assert.equal(packedDefault.byteLength, 160, 'packed uniform buffer is 160 bytes')
+    assert.equal(packedDefault[33], 0.0, 'fx1.y active flag is 0 when neutral (bit-identical rendering)')
+    assert.equal(packedDefault[0], 1.0, 'default exposure scale is 1.0')
+    assert.equal(packedDefault[8], -1.0, 'default floorRoughMin sentinel is -1.0')
+    assert.equal(packedDefault[15], -1.0, 'default clearcoatRough sentinel is -1.0')
+    assert.equal(packedDefault[21], -1.0, 'default glassOpacity sentinel is -1.0')
+
+    const patched = applyWorkbenchKnobsPatch(def, {
+      exposure: 1.35,
+      clearcoatStrength: 1.8,
+      glassOpacity: 0.45,
+      paintRoughBias: 99, // clamps to max 1.0
+    })
+    assert.equal(isWorkbenchKnobsNeutral(patched), false, 'patched knobs mark active')
+    assert.equal(patched.exposure, 1.35)
+    assert.equal(patched.clearcoatStrength, 1.8)
+    assert.equal(patched.glassOpacity, 0.45)
+    assert.equal(patched.paintRoughBias, 1.0, 'out-of-range knob clamps to spec max')
+    const packedPatched = packWorkbenchKnobs(patched)
+    assert.equal(packedPatched[33], 1.0, 'fx1.y active flag is 1 when non-neutral')
+    assert.ok(Math.abs(packedPatched[0] - 1.35) < 1e-5)
+    assert.ok(Math.abs(packedPatched[21] - 0.45) < 1e-5)
+
+    // Passing null resets individual knobs back to default.
+    const reverted = applyWorkbenchKnobsPatch(patched, {
+      exposure: null,
+      clearcoatStrength: null,
+      glassOpacity: null,
+      paintRoughBias: null,
+    })
+    assert.equal(isWorkbenchKnobsNeutral(reverted), true, 'null patches restore neutral defaults')
+    assert.equal(packWorkbenchKnobs(reverted)[33], 0.0, 'active flag returns to 0 after null reset')
+
+    assert.throws(() => applyWorkbenchKnobsPatch(def, { bogusKnob: 1.0 }), /Unknown workbench knob/)
+    assert.throws(() => applyWorkbenchKnobsPatch(def, { exposure: Number.NaN }), /must be a finite number/)
+    console.log('  ok   WorkbenchKnobs neutrality, 160-byte packing, clamping, null reset, and validation')
+  }
+
+  // ── 6. Diff-crop parsing, cropping, and 3-panel before|after|4x-diff PNG generation ──
+  {
+    const normRect = parseCropRect('0.25,0.5,0.75,1.0', 200, 100)
+    assert.deepEqual(normRect, { x: 50, y: 50, w: 100, h: 50 }, 'normalized crop rect maps to exact pixels')
+    const pxRect = parseCropRect('px:10,20,30,40', 200, 100)
+    assert.deepEqual(pxRect, { x: 10, y: 20, w: 30, h: 40 }, 'pixel crop rect maps directly')
+    const clampedPx = parseCropRect('px:180,80,50,50', 200, 100)
+    assert.deepEqual(clampedPx, { x: 180, y: 80, w: 20, h: 20 }, 'pixel crop rect clamps to image bounds')
+    assert.deepEqual(parseCropRect('0.8,0.6,0.4,0.2', 100, 100), { x: 40, y: 20, w: 40, h: 40 }, 'swapped normalized coords sort cleanly')
+    assert.throws(() => parseCropRect('px:10,20', 100, 100), /Invalid pixel crop/)
+    assert.throws(() => parseCropRect('bad', 100, 100), /Invalid normalized crop/)
+
+    const w = 16, h = 12
+    const beforeData = new Uint8Array(w * h * 4)
+    for (let i = 0; i < w * h; i++) {
+      beforeData[i * 4 + 0] = 40
+      beforeData[i * 4 + 1] = 80
+      beforeData[i * 4 + 2] = 120
+      beforeData[i * 4 + 3] = 255
+    }
+    const cropped = cropRgbaImage({ width: w, height: h, data: beforeData }, { x: 4, y: 2, w: 8, h: 6 })
+    assert.equal(cropped.width, 8)
+    assert.equal(cropped.height, 6)
+    assert.equal(cropped.data.length, 8 * 6 * 4)
+    assert.deepEqual([...cropped.data.subarray(0, 4)], [40, 80, 120, 255])
+
+    // Identical images -> mae=0, rmse=0, changedPixels=0, diffPng=null.
+    const sameDiff = compareAndBuildDiffPng(cropped, { width: 8, height: 6, data: Uint8Array.from(cropped.data) })
+    assert.equal(sameDiff.mae, 0)
+    assert.equal(sameDiff.rmse, 0)
+    assert.equal(sameDiff.changedPixels, 0)
+    assert.equal(sameDiff.changedBbox, null)
+    assert.equal(sameDiff.diffPng, null, 'identical images emit no diff PNG')
+
+    // Mutate a 2x2 block at (3,2)-(4,3) by +30 on R channel.
+    const afterData = Uint8Array.from(cropped.data)
+    for (let y = 2; y <= 3; y++) {
+      for (let x = 3; x <= 4; x++) {
+        afterData[(y * 8 + x) * 4 + 0] += 30
+      }
+    }
+    const diffRes = compareAndBuildDiffPng(cropped, { width: 8, height: 6, data: afterData })
+    assert.ok(diffRes.mae > 0, 'differing images yield MAE > 0')
+    assert.ok(diffRes.rmse > 0, 'differing images yield RMSE > 0')
+    assert.equal(diffRes.changedPixels, 4, 'detects exact 4 changed pixels')
+    assert.deepEqual(diffRes.changedBbox, [3, 2, 4, 3], 'detects exact changed bounding box')
+    assert.ok(diffRes.diffPng instanceof Buffer && diffRes.diffPng.length > 0, 'emits 3-panel diff PNG')
+    const decodedDiff = readPng(diffRes.diffPng)
+    assert.equal(decodedDiff.width, 8 * 3 + 4, '3-panel diff PNG width = w*3 + 2*gap(2)')
+    assert.equal(decodedDiff.height, 6, '3-panel diff PNG preserves height')
+    // Verify 4x amplified red channel in panel 3 at (x=3, y=2): 30 * 4 = 120.
+    const p3x = (8 + 2) * 2 + 3
+    const p3i = (2 * decodedDiff.width + p3x) * 4
+    assert.equal(decodedDiff.data[p3i], 120, 'panel 3 amplifies RGB diff by 4x')
+    assert.equal(decodedDiff.data[p3i + 1], 0)
+    assert.equal(decodedDiff.data[p3i + 2], 0)
+    console.log('  ok   crop parsing, RGBA cropping, diff metrics, and 3-panel 4x-diff PNG generation')
+  }
+
+  // ── 7. Box/pixel pick schema, shader probe unpack, and v2 voxelRule provenance round-trip ──
+  {
+    const grid = buildBoxSampleGrid([0.2, 0.3, 0.6, 0.7], 3)
+    assert.deepEqual(grid.box, [0.2, 0.3, 0.6, 0.7])
+    assert.equal(grid.grid, 3)
+    assert.equal(grid.uvs.length, 9, '3x3 box grid produces 9 UV coordinates')
+    assert.deepEqual(grid.uvs[0], [0.2, 0.3])
+    assert.deepEqual(grid.uvs[4], [0.4, 0.5])
+    assert.deepEqual(grid.uvs[8], [0.6, 0.7])
+
+    // Unpack a synthetic ProbeSample (32 floats) matching WGSL ProbeSample layout.
+    const rawFloats = new Float32Array(SHADER_PROBE_SAMPLE_FLOATS * 2)
+    const o = SHADER_PROBE_SAMPLE_FLOATS // slot 1
+    rawFloats[o + 0] = 0.8; rawFloats[o + 1] = 0.1; rawFloats[o + 2] = 0.05; rawFloats[o + 3] = 0.22 // albedo, roughness
+    rawFloats[o + 4] = 0.4; rawFloats[o + 5] = 0.05; rawFloats[o + 6] = 0.02; rawFloats[o + 7] = 3.0 // diffuse, source='piece-solid'
+    rawFloats[o + 8] = 0.3; rawFloats[o + 9] = 0.3; rawFloats[o + 10] = 0.3; rawFloats[o + 11] = 0.75 // clearcoat rgb + factor
+    rawFloats[o + 12] = 0.15; rawFloats[o + 13] = 0.18; rawFloats[o + 14] = 0.22; rawFloats[o + 15] = 0.85 // env + contactShadow
+    rawFloats[o + 16] = 0.0; rawFloats[o + 17] = 0.0; rawFloats[o + 18] = 0.0; rawFloats[o + 19] = 1.0 // transmission + opacity
+    rawFloats[o + 20] = 1.45; rawFloats[o + 21] = 0.6; rawFloats[o + 22] = 0.5; rawFloats[o + 23] = 0.0 // preTonemapHdr + voidFade
+    const s1 = unpackShaderProbeSample(rawFloats, 1, [242, 180, 165])
+    assert.equal(s1.source, 'piece-solid')
+    assert.deepEqual(s1.albedo, [0.8, 0.1, 0.05])
+    assert.equal(s1.roughness, 0.22)
+    assert.equal(s1.clearcoat.factor, 0.75)
+    assert.equal(s1.contactShadow, 0.85)
+    assert.equal(s1.transmission.opacity, 1)
+    assert.equal(s1.voidFade, 0)
+    assert.deepEqual(s1.preTonemapHdr, [1.45, 0.6, 0.5])
+    assert.deepEqual(s1.postTonemapSrgb, [242, 180, 165])
+    assert.equal(s1.hdrClipped, true, 'HDR > 1.0 marks hdrClipped=true')
+
+    const s0 = unpackShaderProbeSample(new Float32Array(SHADER_PROBE_SAMPLE_FLOATS), 0, [10, 12, 14])
+    assert.equal(s0.hdrClipped, false)
+
+    const summary = summarizeBoxPick([
+      { hit: true, role: 'paint', voxelRule: 'detail-mask', provenance: { rawRgb: [200, 200, 200], rawAlpha: 255, metal: 0, rough: 50, classified: 'PAINT', ruleId: 1, rule: 'paint-body', neighbors3x3: [] }, shader: s1 },
+      { hit: true, role: 'paint', voxelRule: 'detail-mask', provenance: { rawRgb: [200, 200, 200], rawAlpha: 255, metal: 0, rough: 50, classified: 'PAINT', ruleId: 1, rule: 'paint-body', neighbors3x3: [] }, shader: s1 },
+      { hit: true, role: 'glass', voxelRule: 'glass-shell', provenance: { rawRgb: [20, 20, 20], rawAlpha: 255, metal: 0, rough: 10, classified: 'GLASS', ruleId: 2, rule: 'glass-cut', neighbors3x3: [] }, shader: { ...s0, source: 'piece-glass', roughness: 0.04, preTonemapHdr: [0.3, 0.3, 0.3], hdrClipped: false } },
+    ])
+    assert.equal(summary.dominantMaterial, 'paint')
+    assert.equal(summary.dominantVoxelRule, 'detail-mask')
+    assert.equal(summary.dominantAtlasRule, 'paint-body')
+    assert.equal(summary.dominantShaderSource, 'piece-solid')
+    assert.ok(Math.abs(summary.hdrClippingFraction - 0.6667) < 1e-3, '2 of 3 samples HDR-clipped')
+    assert.equal(summary.channels.roughness.min, 0.04)
+    assert.equal(summary.channels.roughness.median, 0.22)
+    assert.equal(summary.channels.roughness.max, 0.22)
+
+    // Provenance v2 round-trip with per-voxel tagger rule + fairing bits.
+    const provStem = join(tmp, 'test-prov-v2')
+    const voxelRule = new Uint8Array(2 * 2 * 2)
+    voxelRule[0] = VOXEL_RULE_ID['trim-guard']
+    voxelRule[1] = VOXEL_RULE_ID['detail-mask-glass'] | 64 // + glass-corner-fair bit
+    voxelRule[2] = VOXEL_RULE_ID['cabin-shell'] | 128 // + cabin-interior-fair bit
+    voxelRule[3] = VOXEL_RULE_ID['chassis-fill']
+    writeProvenance(provStem, {
+      id: 'suv',
+      size: [2, 2, 2],
+      per: 4,
+      hasMR: true,
+      ruleNames: ['none', 'paint-body'],
+      voxelRuleNames: VOXEL_RULE_NAMES,
+      voxelRule,
+      views: {
+        front: {
+          W: 2,
+          H: 2,
+          rgba: new Uint8Array(16).fill(128),
+          mr: new Uint8Array(16).fill(64),
+          cls: new Uint8Array([1, 2, 3, 4]),
+          ruleId: new Uint8Array([0, 1, 1, 0]),
+        },
+      },
+    })
+    const loadedProv = readProvenance(provStem)
+    assert.ok(loadedProv, 'readProvenance loads v2 sidecar')
+    assert.equal(loadedProv.version, 2, 'sidecar version is 2 when voxelRule is present')
+    assert.deepEqual([...loadedProv.voxelRule], [...voxelRule], 'per-voxel rule array survives round-trip')
+    assert.equal(loadedProv.voxelRuleNames[loadedProv.voxelRule[0] & 63], 'trim-guard')
+    assert.equal(loadedProv.voxelRuleNames[loadedProv.voxelRule[1] & 63], 'detail-mask-glass')
+    assert.equal((loadedProv.voxelRule[1] & 64) !== 0, true, 'glass-corner-fair flag preserved')
+    assert.equal(loadedProv.voxelRuleNames[loadedProv.voxelRule[2] & 63], 'cabin-shell')
+    assert.equal((loadedProv.voxelRule[2] & 128) !== 0, true, 'cabin-interior-fair flag preserved')
+    assert.equal(loadedProv.voxelRuleNames[loadedProv.voxelRule[3] & 63], 'chassis-fill')
+    console.log('  ok   box/pixel pick schema, shader probe unpack, and v2 voxelRule provenance round-trip')
+  }
+
+  // ── 8. Canonical Richter K3 17-shot suite resolution & JSON spec loading ──
+  {
+    assert.equal(WORKBENCH_SUITES['richter-podium'].length, 9, 'richter-podium has 9 shots')
+    assert.equal(WORKBENCH_SUITES['richter-city'].length, 4, 'richter-city has 4 shots')
+    assert.equal(WORKBENCH_SUITES['richter-trackb'].length, 4, 'richter-trackb has 4 shots')
+    assert.equal(WORKBENCH_SUITES['richter-all'].length, 17, 'richter-all has 17 shots')
+
+    const subset = resolveWorkbenchSuite('richter-all', 'podium-white-3q,trackb-crashed-fl')
+    assert.deepEqual(subset.shots.map((s) => s.name), ['podium-white-3q', 'trackb-crashed-fl'])
+    assert.equal(subset.shots[0].env, 'podium')
+    assert.equal(subset.shots[1].scenario, 'crashed-fl')
+
+    const singleShot = resolveWorkbenchShot('podium-badge-rear')
+    assert.equal(singleShot.preset, 'close-badge-rear')
+
+    const specPath = join(tmp, 'custom-suite.json')
+    writeFileSync(specPath, JSON.stringify({
+      name: 'custom-mini',
+      assetId: 'suv',
+      shots: [{ name: 's1', env: 'podium', light: 'nfs-white', preset: 'front' }],
+    }))
+    const fromSpec = resolveWorkbenchSuite(specPath)
+    assert.equal(fromSpec.suite, 'custom-mini')
+    assert.equal(fromSpec.shots.length, 1)
+
+    assert.throws(() => resolveWorkbenchSuite('no-such-suite'), /Unknown workbench suite/)
+    assert.throws(() => resolveWorkbenchSuite('richter-all', 'no-such-shot'), /not found in suite/)
+    assert.throws(() => resolveWorkbenchShot('no-such-shot'), /Unknown canonical shot/)
+    console.log('  ok   canonical Richter K3 17-shot suites and spec file resolution')
+  }
+
+  // ── 9. Loud failure on any HTTP/console/page/WebGPU error ──
+  {
+    const cleanCheck = assertZeroSessionErrors({
+      passed: true,
+      failures: [],
+      diagnostics: { consoleErrors: 0, pageErrors: 0, httpErrors: 0, recent: { consoleErrors: [], pageErrors: [], httpErrors: [] } },
+      status: { gpuFaults: [], anomalies: { criticalCount: 0 } },
+    }, 'clean-shot')
+    assert.equal(cleanCheck.ok, true)
+    assert.equal(cleanCheck.httpErrors, 0)
+
+    assert.throws(
+      () => assertZeroSessionErrors({
+        passed: false,
+        failures: ['1 failed request(s): 404 http://127.0.0.1/missing.json'],
+        diagnostics: {
+          consoleErrors: 0,
+          pageErrors: 0,
+          httpErrors: 1,
+          recent: { consoleErrors: [], pageErrors: [], httpErrors: [{ status: 404, url: 'http://127.0.0.1/missing.json' }] },
+        },
+      }, 'shot-404'),
+      /Workbench error check failed \(shot-404\).*404/,
+      'HTTP 404 fails loudly with diagnostics',
+    )
+
+    assert.throws(
+      () => assertZeroSessionErrors({
+        passed: true, // even if caller missed passed=false, nonzero diagnostics must fail loudly
+        failures: [],
+        diagnostics: {
+          consoleErrors: 1,
+          pageErrors: 0,
+          httpErrors: 0,
+          recent: { consoleErrors: [{ text: 'WebGPU validation error' }], pageErrors: [], httpErrors: [] },
+        },
+      }, 'shot-console'),
+      /consoleErrors=1.*WebGPU validation error/,
+      'console errors fail loudly even when passed flag is omitted',
+    )
+
+    assert.throws(
+      () => assertZeroSessionErrors({
+        passed: false,
+        failures: ['2 GPU validation/device fault(s)'],
+        diagnostics: { consoleErrors: 0, pageErrors: 0, httpErrors: 0 },
+        status: { gpuFaults: [{ message: 'binding mismatch' }] },
+      }, 'shot-gpu'),
+      /GPU validation\/device fault/,
+      'WebGPU faults fail loudly',
+    )
+    console.log('  ok   assertZeroSessionErrors passes clean sessions and fails loudly on HTTP/console/page/WebGPU errors')
   }
 
   console.log('workbench-tooling: ok')

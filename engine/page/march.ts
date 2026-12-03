@@ -16,6 +16,7 @@ import { SIDE, type World } from './world.ts'
 import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
 import { createTubeLights, type TubeLights } from './tube-lights.ts'
+import { createWorkbenchKnobs, type WorkbenchKnobsGpu } from './workbench-knobs.ts'
 import { beamCode, halfGbufCode, patchVelocityCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
 import { shadeCode, type ShadeCodeDeps } from './march-shade.ts'
 import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme, type DofSettings, type GlowLookInput, type LookThemeId } from './looks.ts'
@@ -1142,6 +1143,10 @@ export interface Marcher {
   readonly localLights: LocalLights
   /** Analytical linear LED tube lights and darkroom studio backdrop shared across march, pieces, and wheels (#630). */
   readonly tubeLights: TubeLights
+  /** Live hot-swappable Asset Workbench uniform override block (#584). */
+  readonly knobs: WorkbenchKnobsGpu
+  /** Workbench-only lazy Pass-2 shader probe capturing exact world/podium/sky shading terms for 1..64 pixels. */
+  probeShade(encoder: GPUCommandEncoder, to: Target, queryBuf: GPUBuffer, worldTexView: GPUTextureView, scissor: readonly [number, number, number, number]): void
   /** Glass pane transmittance & distance target for downstream passes. */
   panes(size: readonly [number, number]): GPUTextureView
   /** Analytic screen-space motion vectors (rg16float: prevUV - curUV, active sub-rect to.size inside allocSize). */
@@ -1493,6 +1498,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 6, visibility: F, buffer: { type: 'read-only-storage' } },
       { binding: 7, visibility: F, buffer: {} },
       { binding: 8, visibility: F, buffer: {} },
+      { binding: 9, visibility: F, buffer: {} },
     ],
   })
   const shadeLayout1 = device.createBindGroupLayout({
@@ -1902,6 +1908,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let lastDrawnShade: {
     pipeline: GPURenderPipeline
     mirrors: boolean
+    foggy: boolean
+    night: boolean
+    isUnder: boolean
+    occ: boolean
+    useGtao: boolean
     useCluster: boolean
     useClusterGobo: boolean
     useGi: boolean
@@ -1910,6 +1921,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     useCaustics: boolean
     format: GPUTextureFormat
   } | null = null
+  let probeShadeMod: GPUShaderModule | null = null
+  let probeShadeLayout1: GPUBindGroupLayout | null = null
+  let probeShadeLayout: GPUPipelineLayout | null = null
+  const probeShadePipelines = new Map<string, GPURenderPipeline>()
   let mirrorsStarted = !deferMirrors
   let mirrorsReady = !deferMirrors
 
@@ -2486,6 +2501,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
   const tubeLights = createTubeLights(device, format)
+  const knobs = createWorkbenchKnobs(device)
 
   // Lightweight fallback bindings for @group(2) (clustered lights) and @group(3) (dynamic shadows + sky LUTs)
   // so standalone marchers (portal / ?flag=0) validate cleanly with zero per-frame allocations.
@@ -2656,6 +2672,7 @@ fn clayNormal(p: vec3f) -> vec3f {
       { binding: 6, resource: { buffer: marksBuffer } },
       { binding: 7, resource: { buffer: localLights.buffer } },
       { binding: 8, resource: { buffer: tubeLights.buffer } },
+      { binding: 9, resource: { buffer: knobs.buffer } },
     ],
   })
   const makeSunBind0 = () => device.createBindGroup({
@@ -3275,6 +3292,91 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get globals() { return globals },
     get localLights() { return localLights },
     get tubeLights() { return tubeLights },
+    get knobs() { return knobs },
+    probeShade(encoder, to, queryBuf, worldTexView, scissor) {
+      if (!vis0View || !vis1View || !lastDrawnShade) return
+      if (!probeShadeMod) {
+        const probeSrc = shadeCode(world, shadeDepsFor(canF16), canF16, true)
+        probeShadeMod = device.createShaderModule({ label: 'march-shade-probe', code: probeSrc })
+        probeShadeLayout1 = device.createBindGroupLayout({
+          label: 'march-shade-probe-bgl1',
+          entries: [
+            { binding: 0, visibility: F, texture: { sampleType: 'uint' } },
+            { binding: 1, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 2, visibility: F, buffer: {} },
+            { binding: 3, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 4, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 5, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 6, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 7, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+            { binding: 8, visibility: F, buffer: { type: 'uniform' } },
+            { binding: 9, visibility: F, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+          ],
+        })
+        probeShadeLayout = device.createPipelineLayout({ bindGroupLayouts: [shadeLayout0, probeShadeLayout1, shadeLayout2, shadeLayout3] })
+      }
+      if (!probeShadeMod || !probeShadeLayout1 || !probeShadeLayout) return
+      const s = lastDrawnShade
+      const key = shadeKeyOf(s.mirrors, s.foggy, s.night, s.isUnder, s.occ, s.format, false, s.useGtao, s.useCluster, s.useGi, s.useRestir, s.useSplitRefl, s.useClusterGobo, s.useCaustics)
+      let pipe = probeShadePipelines.get(key)
+      if (!pipe) {
+        pipe = device.createRenderPipeline({
+          label: 'march-shade-probe-pipe',
+          layout: probeShadeLayout,
+          vertex: { module: probeShadeMod, entryPoint: 'vs' },
+          fragment: {
+            module: probeShadeMod,
+            entryPoint: 'fs',
+            constants: {
+              MIRRORS: s.mirrors && !s.isUnder ? 1 : 0,
+              SPLIT_REFL: s.mirrors && s.useSplitRefl && !s.isUnder ? 1 : 0,
+              FOGGY: s.foggy ? 1 : 0,
+              NIGHT: s.night ? 1 : 0,
+              UNDERWATER: s.isUnder ? 1 : 0,
+              LOCAL_OCCLUDE: s.occ ? 1 : 0,
+              USE_GTAO: s.useGtao && !s.isUnder ? 1 : 0,
+              USE_CLUSTER_LIGHTS: s.useCluster && s.night && !s.isUnder ? 1 : 0,
+              USE_CLUSTER_GOBO: s.useCluster && s.useClusterGobo && s.night && !s.isUnder ? 1 : 0,
+              USE_GI: s.useGi && !s.isUnder ? 1 : 0,
+              USE_RESTIR: s.useRestir && s.night && !s.isUnder ? 1 : 0,
+              USE_WATER_CAUSTICS: s.useCaustics && !s.isUnder ? 1 : 0,
+              AUTOTILE: AUTOTILE_ON ? 1 : 0,
+            },
+            targets: [{ format: s.format, writeMask: 0 }],
+          },
+        })
+        probeShadePipelines.set(key, pipe)
+      }
+      const reflView = s.useSplitRefl && reflHistView ? reflHistView[reflPing] : zeroHalfView
+      const probeBg1 = device.createBindGroup({
+        layout: probeShadeLayout1,
+        entries: [
+          { binding: 0, resource: vis0View },
+          { binding: 1, resource: vis1View },
+          { binding: 2, resource: { buffer: shadeExtra } },
+          { binding: 3, resource: gtaoPass?.view ?? gtaoFallbackView },
+          { binding: 4, resource: boundGiView },
+          { binding: 5, resource: boundRestirView },
+          { binding: 6, resource: halfGeomView ?? zeroHalfView },
+          { binding: 7, resource: reflView },
+          { binding: 8, resource: { buffer: queryBuf } },
+          { binding: 9, resource: worldTexView },
+        ],
+      })
+      const pass = encoder.beginRenderPass({
+        label: 'march-shade-probe',
+        colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+      })
+      pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+      pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3])
+      pass.setPipeline(pipe)
+      pass.setBindGroup(0, shadeBind0)
+      pass.setBindGroup(1, probeBg1)
+      pass.setBindGroup(2, resolveShadeBind2())
+      pass.setBindGroup(3, shadeBind3)
+      pass.draw(3)
+      pass.end()
+    },
     panes: panesView,
     get velocityView() { return lastAux.velocityView },
     velocityFor(size) { return lastAux.velocity.width === size[0] && lastAux.velocity.height === size[1] ? lastAux.velocityView : null },
@@ -4032,7 +4134,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               })
             }
           }
-          lastDrawnShade = { pipeline: activeShade, mirrors, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, format: targetFormat }
+          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, format: targetFormat }
         }
       }
 

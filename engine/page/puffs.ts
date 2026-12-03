@@ -102,7 +102,7 @@ struct U {
   up: vec3f, resX: f32,
   forward: vec3f, resY: f32,
   sun: vec3f, day: f32,
-  hasWorld: u32, pad0: u32, pad1: u32, pad2: u32,
+  hasWorld: u32, smokeGain: f32, flameGain: f32, pad2: u32,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
@@ -266,7 +266,7 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
     let coreCol = vec3f(6.4, 3.6, 0.95);
     let colour = mix(mix(tipCol, midCol, smoothstep(0.14, 0.54, temp)), coreCol, smoothstep(0.56, 0.94, temp));
     let flameFade = saturate((sceneLinearZ - fragLinearZ) / max(in.radius * 0.45, 0.5));
-    return vec4f(colour * (fireDensity * flameFade), clamp(lickMask * 0.68 + ember * 0.35, 0.0, 0.84) * flameFade);
+    return vec4f(colour * (fireDensity * flameFade * u.flameGain), clamp((lickMask * 0.68 + ember * 0.35) * u.flameGain, 0.0, 0.84) * flameFade);
   }
   // A puff is a sculpted curling billow lit with warm sunlight on its sunward folds, world sun-map
   // shadow reception, cool sky fill in shadowed undersides, and nearby local fire/lamp lights.
@@ -294,7 +294,7 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   // The smoke a blast leaves comes late (more.w): it shows as the ball of fire goes out, not in front of it.
   let fade = smoothstep(in.more.w, in.more.w + 0.06, age) * (1.0 - smoothstep(0.55, 1.0, age));
   // While it burns it is fire and not smoke: its smoke shows as it cools.
-  let cover = in.colour.a * body * fade * (1.0 - 0.92 * smoothstep(0.05, 0.6, heat)) * softFade;
+  let cover = clamp(in.colour.a * body * fade * (1.0 - 0.92 * smoothstep(0.05, 0.6, heat)) * softFade * u.smokeGain, 0.0, 1.0);
   // Directional billow self-shadowing: sample slightly toward the sun in screen space so each lobe
   // has a bright sunlit crest and a cool shadowed underside matching the world's daylight.
   let round = vec3f(in.uv.x, in.uv.y, sphereZ);
@@ -359,7 +359,7 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let fireOpac = hasBody * in.colour.a * body * fade * softFade * 0.72 * smoothstep(0.08, 0.50, heat);
   let outAlpha = clamp(cover + fireOpac, 0.0, 0.88);
   let emitGain = mix(0.95 + pureJet * 0.85, 0.52, hasBody);
-  let glow = flame * smoothstep(0.0, 0.22, heat) * (0.35 + billow * 1.15) * body * fade * emitGain * softFade;
+  let glow = flame * smoothstep(0.0, 0.22, heat) * (0.35 + billow * 1.15) * body * fade * emitGain * softFade * u.flameGain;
   return vec4f(smoke * cover + glow, outAlpha);
 }
 `
@@ -399,6 +399,9 @@ export interface Puffs {
   readonly billows: Billows
   /** Enables or disables solid explosion billows & 3D flame tongues (defaults to true unless `?billows=0`). */
   billowsEnabled: boolean
+  /** Live workbench gain multipliers (default 1.0 = neutral). */
+  smokeGain: number
+  flameGain: number
   /** Sets absolute simulation clock in seconds for Time Rewind (`age = clock - born`), rewinding both billows and puffs. */
   setClock(t: number): void
   /** Drops blasts, flame sites and puffs born after `t` seconds (called when Time Rewind lets go). */
@@ -424,6 +427,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     createBillows(device, format),
   ])
   let billowsEnabled = new URLSearchParams(globalThis.location?.search ?? '').get('billows') !== '0'
+  let smokeGain = 1.0
+  let flameGain = 1.0
   const both = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
   const ownLayout = device.createBindGroupLayout({
     entries: [
@@ -638,6 +643,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     get billows() { return billowsInst },
     get billowsEnabled() { return billowsEnabled },
     set billowsEnabled(on: boolean) { billowsEnabled = on },
+    get smokeGain() { return smokeGain },
+    set smokeGain(v: number) { smokeGain = Number.isFinite(v) ? Math.max(0, v) : 1.0 },
+    get flameGain() { return flameGain },
+    set flameGain(v: number) { flameGain = Number.isFinite(v) ? Math.max(0, v) : 1.0 },
     get clock() { return billowsInst.clock },
     setClock(t) {
       if (!Number.isFinite(t)) return
@@ -1183,7 +1192,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         view.forward[0], view.forward[1], view.forward[2], to.size[1],
         sun[0] / sunLength, sun[1] / sunLength, sun[2] / sunLength, day,
       ], 0)
-      uU32[20] = hasWorld; uU32[21] = 0; uU32[22] = 0; uU32[23] = 0
+      uU32[20] = hasWorld; uF32[21] = smokeGain; uF32[22] = flameGain; uU32[23] = 0
       device.queue.writeBuffer(uniforms, 0, uBlock)
       // No depthStencilAttachment: to.depth is bound as texture_depth_2d for soft-particle fade.
       const pass = encoder.beginRenderPass({
