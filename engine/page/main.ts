@@ -539,6 +539,7 @@ async function main() {
   let firstPictured = () => {}, nearPictured = () => {}
   const firstPicture = new Promise<void>((r) => { firstPictured = r })
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
+  const vehicleAcoustics = query.get('acoustics') === '1'
   const soundEnabled = query.get('sound') !== '0'
   let ears: ReturnType<typeof rawHearing> | null = null
   let pillars: PillarsLoop | null = null
@@ -552,13 +553,14 @@ async function main() {
   const startSound = (): Promise<ReturnType<typeof hearing> | null> => {
     if (!soundEnabled) return Promise.resolve(null)
     if (soundPromise) return soundPromise
-    soundPromise = sound().then((voice) => {
-      ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, cabinSeal: () => {
+    soundPromise = sound({ vehicleAcoustics }).then((voice) => {
+      const cabinSeal = () => {
         const car = alive.riding
         if (!alive.inside || !car?.cabin?.enclosed) return 0
         const glass = alive.damage(car)?.glassCrack
         return glass ? 1 - Math.max(...glass) : 1
-      }, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query })
+      }
+      ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, cabinSeal, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query })
       ears.radio.onOpenPicker((tab) => openRadioPicker(tab))
       ears.radio.subscribe((st) => {
         first?.syncRadio(st)
@@ -2728,7 +2730,7 @@ async function main() {
     ridden: (on) => { if (on) { wasAfoot = me.on; if (wasAfoot) me.walk(false) } else if (wasAfoot) { wasAfoot = false; me.walk(true) } },
     dropped: (id) => moving.delete(id),
     // (The seat view is off unless asked for, #255: see living.ts `seat`.)
-    seat: query.get('seat') === '1',
+    seat: (query.get('seat') ?? (vehicleAcoustics ? '1' : '0')) === '1',
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { driveFov = fovAdd; driveRoll = rollAdd; driveEnergy = energy; driveDrift = driftBlur },
     rate: () => tempo.rate * spellRate,
     fx: {

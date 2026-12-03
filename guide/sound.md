@@ -429,10 +429,10 @@ The [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.age
 
 ## Vehicle acoustics prototype
 
-Add `acoustics=1` to the realm URL and reload. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Remove the flag and reload for the original mix. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
+Add `acoustics=1` to the realm URL and reload. In landscape, press V while driving to switch views. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Replace the flag with `seat=1` and reload for the original mix with the same seat camera. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
 
 Five rays read the edited 10 cm world around the driven vehicle each frame. The four horizontal rays reach 12.5 m and the roof ray reaches 6.5 m. Up to four voxel faces return directional echoes whose pitch follows the changing mirror-to-ear distance. Glass, concrete, steel and rock return brighter echoes than brick or plaster. Opposing lateral walls within 10 m and a roof feed the echoes back into a tunnel tail.
 
 Inside an enclosed cockpit, eight nonzero stereo impulse-response taps model arrivals from 1.3 to 41 ms. A damped feedback line extends the decay to a nominal 80 ms RT60. The synthetic response uses a measured cabin decay as its target. Tap placement is approximate. Each window's damage reduces the seal, with full damage opening it. The game currently has no separately operable car window or door. [Kaplanis, figure 7](https://vbn.aau.dk/ws/files/549544266/PHD_Neofytos_Kaplanis_E_pdf.pdf#page=45)
 
-Run `node engine/test/acoustics.mjs` after building the core to check tunnel geometry, Doppler, transition sample steps and CPU on the current machine. The fixed vehicle buffers occupy about 105.2 KiB, including two mix blocks and control data. Browser overhead and whole-tab iPhone memory require a device measurement.
+Run `node engine/test/acoustics.mjs` after building the core to check tunnel geometry, Doppler, transition sample steps and CPU on the current machine. The fixed vehicle buffers occupy about 75.4 KiB at 48 kHz (at most 105.3 KiB at higher rates), including two mix blocks and control data. Browser overhead and whole-tab iPhone memory require a device measurement.

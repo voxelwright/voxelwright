@@ -90,6 +90,7 @@ export interface Sound {
 }
 
 export interface SoundOpts {
+  vehicleAcoustics?: boolean
   /** Override URL for `ai/manifest.json` (used by tests). */
   aiManifestUrl?: string
   /** Initial playback mode ('ai' uses Google AI assets when present; 'synth' forces procedural AudioWorklet). */
@@ -104,7 +105,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   if (session) try { session.type = 'playback' } catch { /* an older Safari: the switch decides */ }
   const context = new AudioContext({ latencyHint: 'interactive' })
   await context.audioWorklet.addModule(new URL('./dsp.ts', import.meta.url))
-  const vehicle = new URLSearchParams(location.search).get('acoustics') === '1'
+  const vehicle = opts.vehicleAcoustics === true
   const node = new AudioWorkletNode(context, 'village-voice', { processorOptions: { vehicle }, numberOfInputs: vehicle ? 1 : 0, numberOfOutputs: 1, outputChannelCount: [2] })
   const ai = createAiAudio(context, { vehicleInput: vehicle ? node : undefined, manifestUrl: opts.aiManifestUrl, initialMode: opts.aiMode })
   // Merge AudioWorklet synth and Google AI sample/music buses into one master ceiling stage (-1 dBFS) -> out -> destination.
@@ -119,7 +120,19 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   limiter.connect(out)
   out.connect(context.destination)
   let told: Told | null = null
-  node.port.onmessage = (e: MessageEvent<Told | 'stats-ready'>) => {
+  // Bound the control queue to one in-flight update and the latest frame.
+  let vehicleBusy = false, latestVehicle: Float32Array | null = null, latestDt = 0
+  const sendVehicle = (packet: Float32Array, dt: number) => {
+    if (vehicleBusy) { latestVehicle = packet; latestDt = dt; return }
+    vehicleBusy = true
+    node.port.postMessage({ vehicle: packet, dt })
+  }
+  node.port.onmessage = (e: MessageEvent<Told | 'stats-ready' | 'vehicle-ready'>) => {
+    if (e.data === 'vehicle-ready') {
+      vehicleBusy = false
+      if (latestVehicle) { sendVehicle(latestVehicle, latestDt); latestVehicle = null }
+      return
+    }
     if (e.data === 'stats-ready') node.port.postMessage('stats')
     else told = e.data
   }
@@ -246,7 +259,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       probe = next
       clearPathCache()
     },
-    vehicleAcoustics(packet, dt) { node.port.postMessage({ vehicle: packet, dt }) },
+    vehicleAcoustics: vehicle ? sendVehicle : undefined,
     acoustics(room) {
       const raw = room instanceof Float32Array ? room : room.raw
       if (raw.length >= 1 && Number.isFinite(raw[0])) roomEnclosure = Math.max(0, Math.min(1, raw[0]))

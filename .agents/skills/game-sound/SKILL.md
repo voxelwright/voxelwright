@@ -65,6 +65,8 @@ output, not by the source.
 7. **Feedback is fast, except where the page waits for the GPU.** A hammer blow by the page's button is heard
    125 to 290 ms later on a busy machine; all of that is the page asking the GPU what is ahead, and it is too long. A note itself leaves 3 ms (the ceiling's look-ahead) after it is asked.
 
+The opt-in vehicle acoustics path (`?acoustics=1`) feeds driven beds and exhaust pops into a stereo cabin FIR and moving wall delays before the world bus. Both sampled and synthesized vehicles use it. See the vehicle prototype section of `guide/sound.md` and the Wasm/render checks in `engine/test/acoustics.mjs`.
+
 ## The pieces
 
 - `patch.ts`: the form (`patch()`, `sounds()`, `compile()`). Keys: `how` (struck, plucked, blown, rubbed),

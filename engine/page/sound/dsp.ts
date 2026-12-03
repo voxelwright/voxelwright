@@ -49,8 +49,9 @@ const MV = 64, MM = 12, SV = 16, TV = 16, AV = 24, GV = 40, PENDING = 4096
 // shifts pitch by 1 - d(path length)/dt / 343, including listener motion.
 export class VehicleAcoustics {
   private history = new Float32Array(16384)
-  private cabin = new Float32Array(8192)
-  private tail = new Float32Array(2048)
+  private cabin: Float32Array
+  private cabinMask: number
+  private tail: Float32Array
   private taps: Int32Array
   private tailLength: number
   private feedback: number
@@ -71,6 +72,9 @@ export class VehicleAcoustics {
     // 1,968 samples at 48 kHz. Tail loop has an 80 ms low-frequency RT60.
     this.taps = Int32Array.from([1.3, 3.8, 8.2, 31, 2.1, 5.2, 10.7, 41], ms => Math.min(8191, Math.round(rate * ms / 1000)))
     this.tailLength = Math.min(2048, Math.round(rate * 0.0113))
+    this.cabin = new Float32Array(2 ** Math.ceil(Math.log2(this.taps[7] + 1)))
+    this.cabinMask = this.cabin.length - 1
+    this.tail = new Float32Array(this.tailLength)
     this.feedback = 0.001 ** (this.tailLength / (rate * 0.08))
   }
 
@@ -102,9 +106,9 @@ export class VehicleAcoustics {
       const pos = this.pos, mono = (l[i] + r[i]) * 0.5
       this.seal += s * (this.target[0] - this.seal)
       this.tunnel += s * (this.target[1] - this.tunnel)
-      c[pos & 8191] = mono
-      const left = 0.23 * c[(pos - t[0]) & 8191] - 0.16 * c[(pos - t[1]) & 8191] + 0.09 * c[(pos - t[2]) & 8191] + 0.04 * c[(pos - t[3]) & 8191]
-      const right = 0.22 * c[(pos - t[4]) & 8191] - 0.15 * c[(pos - t[5]) & 8191] + 0.1 * c[(pos - t[6]) & 8191] + 0.03 * c[(pos - t[7]) & 8191]
+      c[pos & this.cabinMask] = mono
+      const left = 0.23 * c[(pos - t[0]) & this.cabinMask] - 0.16 * c[(pos - t[1]) & this.cabinMask] + 0.09 * c[(pos - t[2]) & this.cabinMask] + 0.04 * c[(pos - t[3]) & this.cabinMask]
+      const right = 0.22 * c[(pos - t[4]) & this.cabinMask] - 0.15 * c[(pos - t[5]) & this.cabinMask] + 0.1 * c[(pos - t[6]) & this.cabinMask] + 0.03 * c[(pos - t[7]) & this.cabinMask]
       this.tailLow += 0.35 * (this.tail[this.tailPos] - this.tailLow)
       this.tail[this.tailPos] = (left + right) * 0.5 + this.tailLow * this.feedback
       if (++this.tailPos >= this.tailLength) this.tailPos = 0
@@ -1121,7 +1125,10 @@ if (typeof AudioWorkletProcessor !== 'undefined') {
           this.synth.stats.peak = 0; this.synth.stats.held = 1
           return
         }
-        if (m.vehicle) this.synth.vehicle?.update(m.vehicle, m.dt)
+        if (m.vehicle) {
+          this.synth.vehicle?.update(m.vehicle, m.dt)
+          this.port.postMessage('vehicle-ready')
+        }
         if (m.define) this.synth.define(m.define[0], m.define[1])
         if (m.notes) this.synth.notes(m.notes)
         if (m.set) for (let i = 0; i + 1 < m.set.length; i += 2) this.synth.set(m.set[i], m.set[i + 1])
