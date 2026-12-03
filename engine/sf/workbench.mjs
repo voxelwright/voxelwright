@@ -6,6 +6,7 @@
 //
 // Commands:
 //   node sf/workbench.mjs serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached] [--state <file>]
+//   node sf/workbench.mjs reload [--wait] [--restore] [--timeout <ms>] [--state <file>]
 //   node sf/workbench.mjs bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--no-cache] [--no-provenance] [--target-len <cells>] [--paint <hex>] [--style <style>] [--swap]
 //   node sf/workbench.mjs load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>] [--provenance <url>]
 //   node sf/workbench.mjs shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--hour <h>] [--scenario <name>] [--variant <v>] [--at x,y,z] [--look yaw,pitch] [--fov <deg>]
@@ -22,33 +23,37 @@ import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const engineRoot = resolve(here, '..')
-const DEFAULT_STATE = join(tmpdir(), 'vw-workbench-daemon.json')
+export const DEFAULT_STATE = join(tmpdir(), 'vw-workbench-daemon.json')
 
-const args = process.argv.slice(2)
-const flag = (name, fallback = undefined) => {
-  const eq = args.find((a) => a.startsWith(`--${name}=`))
-  if (eq) return eq.slice(name.length + 3)
-  const i = args.indexOf(`--${name}`)
-  return i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--') ? args[i + 1] : fallback
-}
-const hasFlag = (name) => args.includes(`--${name}`)
-const statePath = resolve(flag('state', DEFAULT_STATE))
+const BOOL_FLAGS = new Set(['detached', 'swap', 'no-cache', 'no-provenance', 'unlocked', 'help', 'wait', 'restore'])
 
-const positionals = []
-for (let i = 0; i < args.length; i++) {
-  const a = args[i]
-  if (a.startsWith('--')) {
-    if (!a.includes('=') && args[i + 1] !== undefined && !args[i + 1].startsWith('--') && !['detached', 'swap', 'no-cache', 'no-provenance', 'unlocked', 'help'].includes(a.slice(2))) i++
-    continue
+export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
+  const args = [...argv]
+  const flag = (name, fallback = undefined) => {
+    const eq = args.find((a) => a.startsWith(`--${name}=`))
+    if (eq) return eq.slice(name.length + 3)
+    const i = args.indexOf(`--${name}`)
+    return i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--') ? args[i + 1] : fallback
   }
-  positionals.push(a)
+  const hasFlag = (name) => args.includes(`--${name}`)
+  const statePath = resolve(flag('state', DEFAULT_STATE))
+  const positionals = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a.startsWith('--')) {
+      if (!a.includes('=') && args[i + 1] !== undefined && !args[i + 1].startsWith('--') && !BOOL_FLAGS.has(a.slice(2))) i++
+      continue
+    }
+    positionals.push(a)
+  }
+  return { args, cmd: positionals[0], positionals, flag, hasFlag, statePath }
 }
 
-const cmd = positionals[0]
-if (!cmd || hasFlag('help')) {
-  console.log([
+export function formatUsage() {
+  return [
     'Usage: node sf/workbench.mjs <command> [args]',
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached]',
+    '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--no-cache] [--swap]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
     '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>]',
@@ -57,11 +62,33 @@ if (!cmd || hasFlag('help')) {
     '  pick [u] [v]',
     '  state <action> [jsonParams]',
     '  mask <maskDir> <view> <op> --class <cls> [--rect x,y,w,h] [--circle cx,cy,r] [--points x,y;...] [--start x,y] [--swap --glb <glb> --id <id>]',
+    '  inspect <car.json> [--atlas-out <dir>] [--bg r,g,b]',
     '  batch <spec.json>',
     '  stop',
-  ].join('\n'))
-  process.exit(cmd ? 0 : 1)
+  ].join('\n')
 }
+
+export function buildReloadUrl(currentHref, st, nonce = Date.now()) {
+  const fallback = `${st.serverUrl}/city?seat=1&scale=1&studio=1&headless=1&fly=0&stage=workbench&people=0&fire=0&hour=12.5`
+  let url
+  try {
+    url = typeof currentHref === 'string' && /^https?:\/\//.test(currentHref) ? new URL(currentHref) : new URL(fallback)
+  } catch {
+    url = new URL(fallback)
+  }
+  url.searchParams.set('studio', '1')
+  url.searchParams.set('headless', '1')
+  url.searchParams.set('stage', 'workbench')
+  url.searchParams.set('_r', String(nonce))
+  url.hash = new URLSearchParams({
+    studio: st.studioUrl,
+    secret: st.secret,
+    session: st.sessionId,
+  }).toString()
+  return url.toString()
+}
+
+let { args, cmd, positionals, flag, hasFlag, statePath } = parseWorkbenchArgs()
 
 function readDaemonState() {
   if (!existsSync(statePath)) throw new Error(`Workbench daemon not running (missing ${statePath}). Start with: node sf/workbench.mjs serve --detached`)
@@ -223,7 +250,7 @@ async function cmdServe() {
   const session = await bridge.hub.spawnHeadless({
     agentId: 'workbench-cli',
     realm: 'workbench',
-    url: `${srv.url}/city`,
+    url: `${srv.url}/city?seat=1&scale=1`,
     device: 'desktop',
     viewport,
     timeoutMs: 60_000,
@@ -327,14 +354,117 @@ async function cmdLoad(opts = {}) {
   const target = opts.file ?? opts.url ?? positionals[1]
   if (!target) throw new Error('load requires <fileOrUrl>')
   const staged = stageLocalAsset(st, target)
+  const type = opts.type ?? flag('type')
+  const id = opts.id ?? flag('id')
+  const variant = opts.variant ?? flag('variant')
+  const provenanceUrl = opts.provenanceUrl ?? flag('provenance') ?? staged.provenanceUrl
   const out = await invokeTool(st, 'game_ext_workbench_load', {
     url: staged.assetUrl,
-    ...(opts.provenanceUrl ?? flag('provenance') ?? staged.provenanceUrl ? { provenanceUrl: opts.provenanceUrl ?? flag('provenance') ?? staged.provenanceUrl } : {}),
-    ...(opts.type ?? flag('type') ? { type: opts.type ?? flag('type') } : {}),
-    ...(opts.id ?? flag('id') ? { id: opts.id ?? flag('id') } : {}),
-    ...(opts.variant ?? flag('variant') ? { variant: opts.variant ?? flag('variant') } : {}),
+    ...(provenanceUrl ? { provenanceUrl } : {}),
+    ...(type ? { type } : {}),
+    ...(id ? { id } : {}),
+    ...(variant !== undefined ? { variant } : {}),
     hotSwap: opts.hotSwap !== false,
   })
+  try {
+    writeFileSync(statePath, JSON.stringify({
+      ...st,
+      lastLoad: {
+        file: target,
+        ...(type ? { type } : {}),
+        ...(id ? { id } : {}),
+        ...(variant !== undefined ? { variant } : {}),
+        ...(opts.provenanceUrl ?? flag('provenance') ? { provenanceUrl: opts.provenanceUrl ?? flag('provenance') } : {}),
+      },
+    }, null, 2), { mode: 0o600 })
+  } catch { /* ignore state persistence failures */ }
+  console.log(JSON.stringify(out, null, 2))
+  return out
+}
+
+async function cmdReload(opts = {}) {
+  const st = readDaemonState()
+  const t0 = performance.now()
+  const timeoutMs = Math.max(5_000, Number(opts.timeoutMs ?? flag('timeout', '45000')))
+  const waitSettled = Boolean(opts.wait ?? hasFlag('wait'))
+  const restore = Boolean(opts.restore ?? hasFlag('restore'))
+
+  let prevStatus = null
+  try { prevStatus = await invokeTool(st, 'game_ext_workbench_status', {}) } catch { /* page may be recovering */ }
+
+  let currentHref = ''
+  try {
+    const hrefRes = await invokeOp(st, 'eval', { expression: 'location.href', awaitPromise: false }, 'observe')
+    if (typeof hrefRes?.value === 'string') currentHref = hrefRes.value
+  } catch { /* fallback to serverUrl */ }
+
+  const nextUrl = buildReloadUrl(currentHref, st, Date.now())
+  const epoch = `reload_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  await invokeOp(st, 'eval', {
+    expression: `(() => { globalThis.__vwWorkbenchReloadEpoch = ${JSON.stringify(epoch)}; setTimeout(() => { location.replace(${JSON.stringify(nextUrl)}); }, 10); return true; })()`,
+    awaitPromise: false,
+  }, 'act')
+
+  const deadline = Date.now() + timeoutMs
+  await new Promise((r) => setTimeout(r, 120))
+  let status = null
+  while (Date.now() < deadline) {
+    try {
+      const probe = await invokeOp(st, 'eval', {
+        expression: '({ epoch: globalThis.__vwWorkbenchReloadEpoch ?? null, ready: Boolean(globalThis.__workbench || globalThis.engine?.workbench), readyState: document.readyState })',
+        awaitPromise: false,
+      }, 'observe')
+      const val = probe?.value
+      if (val && val.epoch !== epoch && val.ready) {
+        status = await invokeTool(st, 'game_ext_workbench_status', {})
+        if (status) break
+      }
+    } catch { /* navigating or reconnecting WebSocket */ }
+    await new Promise((r) => setTimeout(r, 120))
+  }
+  if (!status) {
+    throw new Error(`Timed out after ${timeoutMs} ms waiting for workbench page reload (session ${st.sessionId})`)
+  }
+
+  if (waitSettled) {
+    await invokeOp(st, 'waitFor', { settled: true, timeoutMs: Math.max(2_000, deadline - Date.now()) }, 'observe').catch(() => null)
+  }
+
+  let restored = false
+  if (restore) {
+    if (prevStatus?.environment && prevStatus.environment !== status.environment) {
+      await invokeTool(st, 'game_ext_workbench_env', { environment: prevStatus.environment }).catch(() => null)
+    }
+    if (prevStatus?.lighting?.preset) {
+      await invokeTool(st, 'game_ext_workbench_lighting', { preset: prevStatus.lighting.preset }).catch(() => null)
+    }
+    if (st.lastLoad?.file) {
+      const staged = stageLocalAsset(st, st.lastLoad.file)
+      const loadArgs = {
+        url: staged.assetUrl,
+        ...(st.lastLoad.provenanceUrl ?? staged.provenanceUrl ? { provenanceUrl: st.lastLoad.provenanceUrl ?? staged.provenanceUrl } : {}),
+        ...(st.lastLoad.type ? { type: st.lastLoad.type } : {}),
+        ...(st.lastLoad.id ? { id: st.lastLoad.id } : {}),
+        ...(prevStatus?.asset?.variant !== undefined ? { variant: prevStatus.asset.variant } : st.lastLoad.variant !== undefined ? { variant: st.lastLoad.variant } : {}),
+        hotSwap: false,
+      }
+      await invokeTool(st, 'game_ext_workbench_load', loadArgs)
+      status = await invokeTool(st, 'game_ext_workbench_status', {})
+      restored = true
+    }
+  }
+
+  const out = {
+    ok: true,
+    reloadedMs: Math.round(performance.now() - t0),
+    sessionId: st.sessionId,
+    waited: waitSettled,
+    restored,
+    previousAsset: prevStatus?.asset?.id ?? null,
+    asset: status?.asset?.id ?? null,
+    environment: status?.environment ?? null,
+    debugView: status?.debugView ?? null,
+  }
   console.log(JSON.stringify(out, null, 2))
   return out
 }
@@ -362,7 +492,14 @@ async function cmdShot(opts = {}) {
       ...(hour !== undefined ? { hour: Number(hour) } : {}),
     })
   }
-  const preset = opts.preset ?? flag('preset')
+  const SCENARIO_DEFAULT_PRESET = {
+    'night-front': 'night-front',
+    'night-braking': 'night-braking',
+    'sliced-engine': 'engine-bay',
+    'crashed-fl': 'close-front',
+    wreck: 'three-quarter',
+  }
+  const preset = opts.preset ?? flag('preset') ?? (scenario && !opts.at && !flag('at') && !opts.look && !flag('look') ? SCENARIO_DEFAULT_PRESET[scenario] : undefined)
   const atRaw = opts.at ?? flag('at')
   const lookRaw = opts.look ?? flag('look')
   const fov = opts.fov ?? flag('fov')
@@ -488,6 +625,7 @@ async function cmdBatch() {
   if (!Array.isArray(steps)) throw new Error('batch spec must be a JSON array')
   for (const step of steps) {
     switch (step.op) {
+      case 'reload': await cmdReload(step); break
       case 'bake': await cmdBake(step); break
       case 'load': await cmdLoad(step); break
       case 'shot': await cmdShot(step); break
@@ -504,7 +642,7 @@ async function cmdBatch() {
         await invokeTool(st, 'game_ext_workbench_camera', step)
         break
       }
-      case 'lighting': {
+      case 'lighting': case 'light': {
         const st = readDaemonState()
         const { op: _op, ...patch } = step
         await invokeTool(st, 'game_ext_workbench_lighting', patch)
@@ -521,18 +659,66 @@ async function cmdBatch() {
   }
 }
 
-switch (cmd) {
-  case 'serve': await cmdServe(); break
-  case 'stop': await cmdStop(); break
-  case 'bake': await cmdBake(); break
-  case 'load': await cmdLoad(); break
-  case 'shot': await cmdShot(); break
-  case 'light': await cmdLight(); break
-  case 'env': await cmdEnv(); break
-  case 'pick': await cmdPick(); break
-  case 'state': await cmdState(); break
-  case 'mask': await cmdMask(); break
-  case 'batch': await cmdBatch(); break
-  default:
-    throw new Error(`unknown command "${cmd}". Run with --help for usage.`)
+async function cmdInspect() {
+  const carPath = resolve(positionals[1] ?? '')
+  if (!carPath || !existsSync(carPath)) throw new Error('inspect requires an existing <car.json>')
+  const { readPng, writePng, DETAIL_SIZE } = await import(join(here, 'detail.mjs'))
+  const { decodeSurface } = await import(join(engineRoot, 'page', 'fine.ts'))
+  const car = JSON.parse(readFileSync(carPath, 'utf8'))
+  const look = car.looks?.[0]
+  if (!look) throw new Error(`${carPath} has no looks[0]`)
+  const [w, h, d] = look.size
+  const surf = look.surface ? decodeSurface(look.surface) : new Uint32Array(0)
+  const outDir = flag('atlas-out')
+  const bg = (flag('bg', '195,180,150')).split(',').map(Number)
+  const written = []
+  if (outDir && car.detail?.png) {
+    mkdirSync(resolve(outDir), { recursive: true })
+    const png = readPng(Buffer.from(car.detail.png, 'base64'))
+    const slots = { right: [0, 0, w * 4, h * 4], left: [0, 328, w * 4, h * 4], top: [0, 656, w * 4, d * 4], front: [1032, 0, d * 4, h * 4], rear: [1032, 328, d * 4, h * 4] }
+    for (const [name, [sx, sy, sw, sh]] of Object.entries(slots)) {
+      const out = new Uint8Array(sw * sh * 4)
+      for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+        const so = ((sy + (sh - 1 - y)) * DETAIL_SIZE[0] + sx + x) * 4
+        const doff = (y * sw + x) * 4
+        const a = png.data[so + 3] / 255
+        out[doff] = Math.round(png.data[so] * a + bg[0] * (1 - a))
+        out[doff + 1] = Math.round(png.data[so + 1] * a + bg[1] * (1 - a))
+        out[doff + 2] = Math.round(png.data[so + 2] * a + bg[2] * (1 - a))
+        out[doff + 3] = 255
+      }
+      const p = join(resolve(outDir), `atlas-${name}.png`)
+      writeFileSync(p, writePng(sw, sh, out))
+      written.push(p)
+    }
+  }
+  console.log(JSON.stringify({ ok: true, id: car.id ?? basename(carPath, '.json'), size: [w, h, d], paletteCount: look.palette?.length ?? 0, surfaceCorners: surf.length >>> 1, variants: (car.variants ?? []).map((v) => v.name), written }, null, 2))
+}
+
+async function main() {
+  if (!cmd || hasFlag('help')) {
+    console.log(formatUsage())
+    process.exit(hasFlag('help') ? 0 : 1)
+  }
+  switch (cmd) {
+    case 'serve': await cmdServe(); break
+    case 'stop': await cmdStop(); break
+    case 'reload': await cmdReload(); break
+    case 'bake': await cmdBake(); break
+    case 'load': await cmdLoad(); break
+    case 'shot': await cmdShot(); break
+    case 'light': await cmdLight(); break
+    case 'env': await cmdEnv(); break
+    case 'pick': await cmdPick(); break
+    case 'state': await cmdState(); break
+    case 'mask': await cmdMask(); break
+    case 'inspect': await cmdInspect(); break
+    case 'batch': await cmdBatch(); break
+    default:
+      throw new Error(`unknown command "${cmd}". Run with --help for usage.`)
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main()
 }

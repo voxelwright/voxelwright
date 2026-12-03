@@ -281,7 +281,7 @@ export function deformPointCpu(
     push(-upX, -upY, -upZ, drop * support * support * seam * top,
       radial * x + edge * bx + curl * dx + height * upX, radial * y + edge * by + curl * dy + height * upY, radial * z + edge * bz + curl * dz + height * upZ)
 
-    // Longitudinal crumple zones (#584): upward hood V-buckling along a transverse crest above the midline,
+    // Longitudinal crumple zones (#584): upward hood V-buckling along a transverse crest above the tuck,
     // and lower bumper apron corner-drop below the midline, strictly within the existing survival envelope.
     if (sideWeight < 0.35) {
       x = (px - d.center[0]) * inv; y = (py - d.center[1]) * inv; z = (pz - d.center[2]) * inv
@@ -290,16 +290,16 @@ export function deformPointCpu(
         const vUp = upX * x + upY * y + upZ * z
         const longW = 1 - sideWeight
         const s3sq = support * support
-        if (vUp > 0.04) {
-          const vh = clamp((vUp - 0.04) / 0.26)
+        if (vUp > 0.14) {
+          const vh = clamp((vUp - 0.14) / 0.24)
           const upper = vh * vh * (3 - 2 * vh)
           const vDir = dx * x + dy * y + dz * z
           const vSide = dz * x - dx * z
           const crest = vDir - 0.28 - 0.18 * vSide * vSide
           const bt = clamp(Math.abs(crest) / 0.58)
           const ridge = 1 - bt * bt * (3 - 2 * bt)
-          const amp = 0.44 * depth * longW
-          const dUpper = 6 * vh * (1 - vh) / 0.26
+          const amp = 0.26 * depth * longW
+          const dUpper = 6 * vh * (1 - vh) / 0.24
           const dRidge = -6 * bt * (1 - bt) * Math.sign(crest) / 0.58
           const cDir = upper * dRidge
           const cSide = -0.36 * vSide * cDir
@@ -310,10 +310,10 @@ export function deformPointCpu(
             scale * (rTerm * x + uTerm * upX + s3sq * (cDir * dx + cSide * dz)),
             scale * (rTerm * y + uTerm * upY + s3sq * (cDir * dy)),
             scale * (rTerm * z + uTerm * upZ + s3sq * (cDir * dz - cSide * dx)))
-        } else if (vUp < -0.15) {
-          const bl = clamp((-vUp - 0.15) / 0.35)
+        } else if (vUp < -0.18) {
+          const bl = clamp((-vUp - 0.18) / 0.35)
           const lower = bl * bl * (3 - 2 * bl)
-          const amp = 0.32 * depth * longW
+          const amp = 0.24 * depth * longW
           const dLower = -6 * bl * (1 - bl) / 0.35
           const scale = amp * inv
           const rTerm = -4 * support * lower
@@ -426,7 +426,7 @@ fn deformPoint(p: vec3f, n: vec3f, def: Deform, frontZ: bool) -> DeformResult {
       result.norm += gradDrop * (dot(up, result.norm) / (1.0 - dot(up, gradDrop)));
       result.pos -= up * (drop * support2 * support2 * seam * top);
 
-      // Longitudinal crumple zones (#584): upward hood V-buckling above midline & lower bumper corner-drop below.
+      // Longitudinal crumple zones (#584): upward hood V-buckling above the tuck & lower bumper corner-drop below.
       if (sideWeight < 0.35) {
         let w = (result.pos - zone.xyz) / zone.w;
         let support3 = 1.0 - dot(w, w);
@@ -434,24 +434,24 @@ fn deformPoint(p: vec3f, n: vec3f, def: Deform, frontZ: bool) -> DeformResult {
           let vUp = dot(w, up);
           let longW = 1.0 - sideWeight;
           let s3sq = support3 * support3;
-          if (vUp > 0.04) {
-            let vh = clamp((vUp - 0.04) / 0.26, 0.0, 1.0);
+          if (vUp > 0.14) {
+            let vh = clamp((vUp - 0.14) / 0.24, 0.0, 1.0);
             let upper = vh * vh * (3.0 - 2.0 * vh);
             let vDir = dot(w, dir);
             let vSide = dot(w, side);
             let crest = vDir - 0.28 - 0.18 * vSide * vSide;
             let bt = clamp(abs(crest) / 0.58, 0.0, 1.0);
             let ridge = 1.0 - bt * bt * (3.0 - 2.0 * bt);
-            let amp = 0.44 * depth * longW;
-            let dUpper = 6.0 * vh * (1.0 - vh) / 0.26;
+            let amp = 0.26 * depth * longW;
+            let dUpper = 6.0 * vh * (1.0 - vh) / 0.24;
             let dRidge = -6.0 * bt * (1.0 - bt) * sign(crest) / 0.58;
             let gradBuckle = (amp / zone.w) * (-4.0 * support3 * upper * ridge * w + s3sq * (dUpper * ridge * up + upper * dRidge * (dir - 0.36 * vSide * side)));
             result.norm -= gradBuckle * (dot(up, result.norm) / (1.0 + dot(up, gradBuckle)));
             result.pos += up * (amp * s3sq * upper * ridge);
-          } else if (vUp < -0.15) {
-            let bl = clamp((-vUp - 0.15) / 0.35, 0.0, 1.0);
+          } else if (vUp < -0.18) {
+            let bl = clamp((-vUp - 0.18) / 0.35, 0.0, 1.0);
             let lower = bl * bl * (3.0 - 2.0 * bl);
-            let amp = 0.32 * depth * longW;
+            let amp = 0.24 * depth * longW;
             let dLower = -6.0 * bl * (1.0 - bl) / 0.35;
             let gradSag = (amp / zone.w) * (-4.0 * support3 * lower * w + s3sq * dLower * up);
             result.norm += gradSag * (dot(up, result.norm) / (1.0 - dot(up, gradSag)));
@@ -483,14 +483,19 @@ fn deformPaintSeen(albedo: vec3f, scuff: f32, crease: f32, p: vec3f, detail: f32
   let path = 0.11*x - 0.10*x*x + 0.25*(flake - 0.5);
   let edge = abs(p.y - path) - tip * (0.13 + 0.26*(1.0 - smoothstep(-0.65,0.66,x)) + 0.32*(flake - 0.5));
   let scar = tip * (1.0 - smoothstep(-0.06,0.06,edge + 0.15*(grain-0.5)));
-  let rubbed = smoothstep(0.12,0.52,scuff) * scar * detail;
-  let steel = smoothstep(0.58,0.80,grain) * smoothstep(0.30,0.73,scuff);
-  let primer = mix(vec3f(0.18,0.15,0.13), albedo, 0.16);
-  let colour = mix(albedo, mix(primer,vec3f(0.32,0.30,0.27),steel), rubbed);
-  // A crushed coat crazes on both flanks. Primer and bare chips lose the coat entirely.
-  let crazed = smoothstep(0.12, 0.70, scuff) * (0.55 + 0.45 * crease);
-  let rough = min(0.91, scuff * 0.02 + crazed * 0.50 + rubbed * 0.66);
-  return DeformPaint(colour, rough, (1.0 - crazed * 0.86) * (1.0 - rubbed * 0.98));
+  let rubbed = smoothstep(0.10, 0.46, scuff) * scar * detail;
+  // Crisp sheet-metal buckle fold contrast: inside the contact strip expose dark primer & scraped bare steel;
+  // across the wider fold crease craze roughness and strip factory clearcoat without staining paint outside contact.
+  let foldCrease = smoothstep(0.32, 0.84, crease) * detail;
+  let scratchLine = smoothstep(0.54, 0.82, deformNoise(p * vec3f(7.5, 1.8, 7.5) + vec3f(2.1, 0.4, 5.8))) * foldCrease;
+  let steel = max(smoothstep(0.52, 0.76, grain) * smoothstep(0.24, 0.66, scuff), scratchLine * 0.92);
+  let primer = mix(vec3f(0.14, 0.13, 0.12), albedo, 0.14);
+  let bareSteel = vec3f(0.46, 0.48, 0.52);
+  let colour = mix(albedo, mix(primer, bareSteel, steel), rubbed);
+  // A crushed coat crazes on both flanks; bare-steel scratches stay subtly metallic while primer/creases turn matte.
+  let crazed = smoothstep(0.10, 0.65, scuff) * (0.50 + 0.50 * crease);
+  let rough = min(0.92, scuff * 0.02 + crazed * 0.54 + rubbed * 0.62 - scratchLine * rubbed * 0.24);
+  return DeformPaint(colour, max(0.0, rough), (1.0 - crazed * 0.88) * (1.0 - rubbed * 0.98) * (1.0 - foldCrease * 0.55));
 }
 // p is window-local, relative to the impact center, in the same fine cells as scuff.
 fn deformGlass(crack: f32, scuff: f32, p: vec3f) -> f32 {

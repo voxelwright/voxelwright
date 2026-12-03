@@ -74,6 +74,8 @@ export interface TubeLights {
   readonly darkBackdrop: number
   readonly floorGloss: number
   readonly envDim: number
+  readonly stageCenter: readonly [number, number, number]
+  readonly fadeRadius: number
   readonly active: boolean
   setConfig(cfg: TubeLightsConfig): void
   clear(): void
@@ -121,13 +123,19 @@ fn evalTubeLights(
   let omV2 = omV * omV;
   let omV5 = omV2 * omV2 * omV;
   let baseFres = baseF0 + (vec3f(1.0) - baseF0) * omV5;
-  let coatFres = 0.06 + 0.70 * omV5;
-  let alphaBase = clamp(rough * rough + nSpread * 0.25, 0.014, 0.96);
-  let alphaCoat = clamp(0.011 + nSpread * 0.22, 0.009, 0.22);
+  // Wet-lacquer automotive clearcoat Fresnel: realistic dielectric F0 ~0.055 so obsidian black stays pitch-deep
+  // while angled surfaces reflect razor-sharp, high-contrast mirror LED tube ribbons (matching NFS Heat Refs A & C).
+  let coatFres = 0.055 + 0.945 * pow(omV, 4.2);
+  let alphaBase = clamp(rough * rough + nSpread * 0.20, 0.014, 0.96);
+  let alphaCoat = clamp(0.011 + nSpread * 0.048, 0.010, 0.044);
+  let alphaCoatHalo = clamp(0.036 + nSpread * 0.10, 0.032, 0.11);
   let aBase2 = alphaBase * alphaBase;
   let aCoat2 = alphaCoat * alphaCoat;
+  let aHalo2 = alphaCoatHalo * alphaCoatHalo;
   let diffTint = albedo * (1.0 - metallic * 0.85);
   var sum = vec3f(0.0);
+  var bounceCol = vec3f(0.0);
+  var bounceW = 0.0;
   for (var i = 0u; i < nTubes; i++) {
     let tl = tubeLights.tubes[i];
     if (tl.col.w <= 0.0 || tl.b.w <= 0.0) { continue; }
@@ -135,11 +143,13 @@ fn evalTubeLights(
     let b = tl.b.xyz;
     let radius = max(tl.a.w, 0.18);
     let col = tl.col.xyz * tl.b.w;
+    bounceCol += tl.col.xyz * min(tl.b.w, 4.0);
+    bounceW += min(tl.b.w, 4.0);
     let ld = b - a;
     let ld2 = max(dot(ld, ld), 1e-4);
     let segLen = sqrt(ld2);
 
-    // 3-tap diffuse integration along the tube segment for smooth wrap-around studio fill.
+    // 3-tap crisp directional diffuse integration along the tube segment (preserves dramatic studio shadow valleys!).
     var diffSum = 0.0;
     for (var k = 0u; k < 3u; k++) {
       let u = 0.16 + f32(k) * 0.34;
@@ -147,10 +157,10 @@ fn evalTubeLights(
       let d2 = dot(lv, lv) + radius * radius;
       let invD = inverseSqrt(d2);
       let ndl = max(dot(n, lv * invD), 0.0);
-      diffSum += ndl / (1.0 + d2 * 0.00052);
+      diffSum += ndl / (1.0 + d2 * 0.00058);
     }
-    let lenFactor = min(segLen * 0.042, 2.3);
-    sum += diffTint * col * (diffSum * 0.042 * lenFactor);
+    let lenFactor = min(segLen * 0.048, 2.4);
+    sum += diffTint * col * (diffSum * 0.068 * lenFactor);
 
     // Karis (UE4) representative point on segment AB closest to reflected ray rVec, then snapped by tube radius.
     let l0 = a - p;
@@ -165,27 +175,44 @@ fn evalTubeLights(
     let rep = closest + toRay * clamp(radius / max(cLen, 1e-4), 0.0, 1.0);
     let repDist = max(length(rep), radius);
     let lv = rep / repDist;
-    let horizon = smoothstep(-0.08, 0.10, dot(n, lv)) * smoothstep(-0.05, 0.18, dot(rVec, lv));
+    let horizon = smoothstep(-0.04, 0.08, dot(n, lv)) * smoothstep(-0.02, 0.14, dot(rVec, lv));
     if (horizon <= 0.0) { continue; }
     let hv = normalize(lv - rd);
     let ndh = max(dot(n, hv), 0.0);
     let sin2 = max(1.0 - ndh * ndh, 0.0);
-    let angR = clamp(radius / repDist, 0.003, 0.45);
-    let distFade = 1.0 / (1.0 + repDist * repDist * 0.000045);
+    let angR = clamp(radius / repDist, 0.004, 0.42);
+    let distFade = 1.0 / (1.0 + repDist * repDist * 0.000040);
 
-    // Base material reflection (floor epoxy, metallic rims, satin panels, rough trim).
+    // Base material reflection (floor wet concrete, metallic rims, satin panels, rough trim).
     let dBase = aBase2 * ndh * ndh + sin2;
     let lobeBase = (aBase2 * aBase2) / max(dBase * dBase, 1e-8);
     let fillBase = clamp(angR / (angR + alphaBase * 0.55), 0.035, 1.0);
-    sum += col * baseFres * (lobeBase * fillBase * horizon * distFade * tl.col.w);
+    let baseSpecMask = mix(1.0, 0.16, clearcoat);
+    sum += col * baseFres * (lobeBase * fillBase * horizon * distFade * 1.15 * baseSpecMask * tl.col.w);
 
-    // Dedicated razor-sharp clearcoat ribbon layer (paint clearcoat & polycarbonate lenses).
+    // Dedicated razor-sharp wet-lacquer clearcoat ribbon layer (tight mirror highlight, minimal milky bloom).
     if (clearcoat > 0.01) {
+      let albedoLum = dot(albedo, vec3f(0.3, 0.6, 0.1));
+      let whiteTame = 1.0 - smoothstep(0.45, 0.90, albedoLum) * 0.36;
       let dCoat = aCoat2 * ndh * ndh + sin2;
       let lobeCoat = (aCoat2 * aCoat2) / max(dCoat * dCoat, 1e-8);
-      let fillCoat = clamp(angR / (angR + alphaCoat * 0.45), 0.10, 1.0);
-      sum += col * (coatFres * clearcoat * lobeCoat * fillCoat * horizon * distFade * 1.15 * tl.col.w);
+      let fillCoat = clamp(angR / (angR + alphaCoat * 0.28), 0.16, 1.0);
+      let dHalo = aHalo2 * ndh * ndh + sin2;
+      let lobeHalo = (aHalo2 * aHalo2) / max(dHalo * dHalo, 1e-8);
+      let fillHalo = clamp(angR / (angR + alphaCoatHalo * 0.50), 0.05, 1.0);
+      let coatEnergy = (lobeCoat * fillCoat * 3.8 + lobeHalo * fillHalo * 0.10) * whiteTame;
+      sum += col * (coatFres * clearcoat * coatEnergy * horizon * distFade * tl.col.w);
     }
+  }
+  // Balanced studio softbox bounce: lifts white/light paint to luminous showroom exposure while keeping obsidian black
+  // deep and sculptural with subtle body-contour Fresnel highlights (never flat grey primer OR RGB(0,0,0) void!).
+  if (bounceW > 0.01 && tubeLights.header.y > 0.2) {
+    let avgTint = bounceCol / bounceW;
+    let hemi = 0.26 + 0.74 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+    let albedoLum = dot(diffTint, vec3f(0.3, 0.6, 0.1));
+    let softboxDiff = mix(0.032, 0.105, smoothstep(0.04, 0.55, albedoLum));
+    let rimEdge = (0.012 + 0.075 * pow(1.0 - ndv, 3.2)) * clearcoat;
+    sum += (diffTint * softboxDiff * hemi + avgTint * rimEdge) * avgTint * tubeLights.header.y;
   }
   return sum;
 }
@@ -194,15 +221,21 @@ fn evalTubeGlass(p: vec3f, n: vec3f, rd: vec3f, mirror: f32) -> vec3f {
   let nTubes = u32(tubeLights.header.x + 0.5);
   if (nTubes == 0u || mirror <= 0.001) { return vec3f(0.0); }
   let rVec = reflect(rd, n);
-  let alpha = 0.0095;
+  let alpha = 0.013;
   let a2 = alpha * alpha;
+  let alphaSoft = 0.042;
+  let as2 = alphaSoft * alphaSoft;
   var sum = vec3f(0.0);
+  var avgTint = vec3f(0.0);
+  var avgW = 0.0;
   for (var i = 0u; i < nTubes; i++) {
     let tl = tubeLights.tubes[i];
     if (tl.col.w <= 0.0 || tl.b.w <= 0.0) { continue; }
     let a = tl.a.xyz;
     let b = tl.b.xyz;
-    let radius = max(tl.a.w, 0.18);
+    let radius = max(tl.a.w, 0.20);
+    avgTint += tl.col.xyz * min(tl.b.w, 4.0);
+    avgW += min(tl.b.w, 4.0);
     let ld = b - a;
     let ld2 = max(dot(ld, ld), 1e-4);
     let l0 = a - p;
@@ -217,19 +250,34 @@ fn evalTubeGlass(p: vec3f, n: vec3f, rd: vec3f, mirror: f32) -> vec3f {
     let rep = closest + toRay * clamp(radius / max(cLen, 1e-4), 0.0, 1.0);
     let repDist = max(length(rep), radius);
     let lv = rep / repDist;
-    let horizon = smoothstep(-0.08, 0.10, dot(n, lv)) * smoothstep(-0.05, 0.18, dot(rVec, lv));
+    let horizon = smoothstep(-0.02, 0.08, dot(n, lv)) * smoothstep(0.0, 0.14, dot(rVec, lv));
     if (horizon <= 0.0) { continue; }
     let hv = normalize(lv - rd);
     let ndh = max(dot(n, hv), 0.0);
     let sin2 = max(1.0 - ndh * ndh, 0.0);
     let dGlass = a2 * ndh * ndh + sin2;
     let lobe = (a2 * a2) / max(dGlass * dGlass, 1e-8);
-    let angR = clamp(radius / repDist, 0.003, 0.45);
-    let fill = clamp(angR / (angR + alpha * 0.40), 0.15, 1.0);
-    let distFade = 1.0 / (1.0 + repDist * repDist * 0.00004);
-    sum += tl.col.xyz * (tl.b.w * mirror * lobe * fill * horizon * distFade * 1.35 * tl.col.w);
+    let dSoft = as2 * ndh * ndh + sin2;
+    let lobeSoft = (as2 * as2) / max(dSoft * dSoft, 1e-8);
+    let angR = clamp(radius / repDist, 0.004, 0.42);
+    let fill = clamp(angR / (angR + alpha * 0.34), 0.14, 1.0);
+    let distFade = 1.0 / (1.0 + repDist * repDist * 0.000038);
+    sum += tl.col.xyz * (tl.b.w * mirror * (lobe * fill * 1.65 + lobeSoft * 0.06) * horizon * distFade * tl.col.w);
+  }
+  if (avgW > 0.01 && tubeLights.header.y > 0.2) {
+    let skySheen = (avgTint / avgW) * (0.014 + 0.036 * clamp(rVec.y * 0.5 + 0.5, 0.0, 1.0)) * mirror * tubeLights.header.y;
+    sum += skySheen;
   }
   return sum;
+}
+
+// Analytical Class-A automotive Zebra surfacing dome (active when tubeLights.header.w > 1.2 in zebra-tunnel preset).
+fn evalZebraDome(rVec: vec3f, nSpread: f32) -> vec3f {
+  let phi = atan2(rVec.y, rVec.z);
+  let phase = phi * 14.0 + rVec.x * 1.6;
+  let edge = clamp(0.08 + nSpread * 1.8, 0.06, 0.48);
+  let band = smoothstep(-edge, edge, sin(phase));
+  return mix(vec3f(0.014, 0.016, 0.020), vec3f(1.38, 1.42, 1.48), band);
 }
 `
 
@@ -283,7 +331,11 @@ struct Out {
   let theta = (f32(ring) / f32(SEGMENTS)) * TWO_PI;
   let radial = uBasis * cos(theta) + vBasis * sin(theta);
   let vCoord = f32(endBit);
-  let worldPos = mix(a, b, vCoord) + radial * radius;
+  // Close open tube mouths at both ends by tapering extreme end vertices cleanly into dark anodized end-caps!
+  let extA = a - dir * (radius * 0.72);
+  let extB = b + dir * (radius * 0.72);
+  let endShrink = select(1.0, 0.58, vCoord < 0.01 || vCoord > 0.99);
+  let worldPos = mix(extA, extB, vCoord) + radial * (radius * endShrink);
   let rel = worldPos - cam.eye;
   let d = dot(rel, cam.forward);
   let clip = vec4f(
@@ -298,14 +350,15 @@ struct Out {
   out.col = tl.col.xyz * tl.b.w;
   out.surfN = radial;
   out.seen = rel;
-  out.along = vec2f(vCoord, min(1.5 / segLen, 0.09));
+  out.along = vec2f(vCoord, min(0.95 / segLen, 0.036));
   return out;
 }
 
 fn shadeTube(in: Out) -> vec4f {
   let v = in.along.x;
   let cap = in.along.y;
-  let litMask = smoothstep(cap * 0.85, cap * 1.15, v) * smoothstep(cap * 0.85, cap * 1.15, 1.0 - v);
+  let litMask = smoothstep(cap * 0.85, cap * 1.06, v) * smoothstep(cap * 0.85, cap * 1.06, 1.0 - v);
+  let collarBand = smoothstep(cap * 0.55, cap * 0.82, min(v, 1.0 - v)) * (1.0 - litMask);
   let viewDir = normalize(-in.seen);
   let rim = clamp(abs(dot(normalize(in.surfN), viewDir)), 0.0, 1.0);
   // Bright white-hot cylindrical diffuser core with saturated colored outer edge (matching real studio LED tubes).
@@ -313,8 +366,8 @@ fn shadeTube(in: Out) -> vec4f {
   let peak = max(in.col.r, max(in.col.g, in.col.b));
   let hue = in.col / max(peak, 1e-4);
   let tubeCol = mix(hue, vec3f(1.0), 0.34 * rim * rim) * (peak * core);
-  // Dark matte-anodized aluminum end-caps / corner connectors with faint specular rim.
-  let capCol = vec3f(0.022, 0.024, 0.028) + vec3f(0.075, 0.082, 0.095) * pow(1.0 - rim, 3.0) + in.col * 0.018;
+  // Sleek dark anodized black aluminum joint collars (never pale floating grey caps).
+  let capCol = vec3f(0.008, 0.009, 0.011) + vec3f(0.038, 0.042, 0.048) * (pow(1.0 - rim, 2.8) + collarBand * 0.45) + in.col * (0.008 + 0.028 * collarBand);
   return vec4f(mix(capCol, tubeCol, litMask), 1.0);
 }
 
@@ -467,6 +520,8 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
     get darkBackdrop() { return darkBackdrop },
     get floorGloss() { return floorGloss },
     get envDim() { return envDim },
+    get stageCenter() { return stageCenter },
+    get fadeRadius() { return fadeRadius },
     get active() { return activeCount > 0 || darkBackdrop > 0.001 || floorGloss > 0.001 || envDim > 0.001 },
     setConfig(cfg: TubeLightsConfig) {
       tubes = cfg.tubes.slice(0, MAX_TUBE_LIGHTS).map((t) => ({
@@ -483,7 +538,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
       activeCount = tubes.reduce((n, t) => n + (t.enabled && t.intensity > 0 ? 1 : 0), 0)
       darkBackdrop = Math.max(0, Math.min(1, cfg.darkBackdrop))
       floorGloss = Math.max(0, Math.min(1, cfg.floorGloss))
-      envDim = Math.max(0, Math.min(1, cfg.envDim))
+      envDim = Math.max(0, Math.min(2, cfg.envDim))
       stageCenter = [cfg.stageCenter[0], cfg.stageCenter[1], cfg.stageCenter[2]]
       fadeRadius = Math.max(40, cfg.fadeRadius ?? 240)
       dirty = true

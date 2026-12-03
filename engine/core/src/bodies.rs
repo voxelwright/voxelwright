@@ -8496,10 +8496,12 @@ impl Bodies {
         let focus = Some(self.origin.cell(whole.pos));
         let mut made_here: Vec<u32> = Vec::new();
 
-        // Pick 3–4 breakaway panels deterministically, always prioritizing hood (2), one side door (4 or 5),
-        // and one bumper (0 or 1), then optional 4th panel — skipping any panel already detached before the fatal hit.
+        // Pick 3–4 breakaway panels deterministically from [hood, frontBumper, rearBumper, doorL, doorR],
+        // always prioritizing hood (2), one side door (4 or 5), and one bumper (0 or 1), while keeping
+        // total detached panels (already_detached + newly ejected) <= 5.
         let seed_base = whole.id ^ 0x5041_4E4C;
-        let want_panels = (3 + (hash3(whole.born[0], whole.born[1], whole.born[2], seed_base) as usize % 2)).min(4);
+        let max_new = 5usize.saturating_sub(already_detached.count_ones() as usize);
+        let want_panels = (3 + (hash3(whole.born[0], whole.born[1], whole.born[2], seed_base) as usize % 2)).min(4).min(max_new);
         let door_a = if (hash3(whole.born[0] + 3, whole.born[1], whole.born[2], seed_base) & 1) == 0 { 4 } else { 5 };
         let door_b = door_a ^ 1;
         let bump_a = if (hash3(whole.born[0] + 7, whole.born[1], whole.born[2], seed_base.wrapping_add(1)) & 1) == 0 { 0 } else { 1 };
@@ -8521,7 +8523,7 @@ impl Bodies {
         } else {
             try_push(bump_b, &mut ejected_panels);
         }
-        for &p in &[bump_b, door_b, 3usize, 0, 1, 4, 5] {
+        for &p in &[bump_b, door_b, 0usize, 1, 4, 5] {
             try_push(p, &mut ejected_panels);
         }
         let mut all_detached_panels = already_detached;
@@ -8822,16 +8824,17 @@ impl Bodies {
             let out_horiz = [own[0], 0.0, own[2]];
             let out_dir = if dot(out_horiz, out_horiz) > 1e-4 { unit(out_horiz) } else if dot(own, own) > 1e-4 { unit(own) } else { [0.0, 1.0, 0.0] };
             let salt = 40 + (pi as u32) * 7;
-            // Deliberate outward + upward explosion impulse on each ejected breakaway panel.
-            let eject_out = 42.0 + h_signed(salt).abs() * 18.0;
-            let eject_up = 32.0 + h_signed(salt + 1).abs() * 12.0;
+            // Deliberate outward + upward explosion impulse on each ejected breakaway panel,
+            // tuned so ejected hoods/bumpers/doors scatter 2-4m and settle flat on asphalt cleanly.
+            let eject_out = 24.0 + h_signed(salt).abs() * 12.0;
+            let eject_up = 16.0 + h_signed(salt + 1).abs() * 8.0;
             panel.vel = add(whole.speed_at(own), add(scale(out_dir, eject_out), [0.0, eject_up, 0.0]));
             let tumble_axis = unit(cross(out_dir, [0.0, 1.0, 0.0]));
             panel.spin = add(
                 whole.spin,
                 add(
-                    scale(tumble_axis, 5.5 + h_signed(salt + 2).abs() * 4.5),
-                    [h_signed(salt + 3) * 2.0, h_signed(salt + 4) * 3.0, h_signed(salt + 5) * 2.0],
+                    scale(tumble_axis, 4.0 + h_signed(salt + 2).abs() * 3.0),
+                    [h_signed(salt + 3) * 1.5, h_signed(salt + 4) * 2.2, h_signed(salt + 5) * 1.5],
                 ),
             );
             panel.broken = whole.broken + 1;
@@ -8847,7 +8850,7 @@ impl Bodies {
                 &panel,
                 parent_id,
                 SKIN_CUT_BREAKAWAY_PANEL,
-                [panel_idx as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [panel_idx as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             ) {
                 self.record(SKIN_CLIP, &words);
             }

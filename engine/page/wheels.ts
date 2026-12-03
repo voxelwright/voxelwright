@@ -16,7 +16,7 @@ const VERT_FLOATS = 15 // pos(3), normal(3), color(3), meta(4: spins, glowWeight
 const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), prevCenterValid(4), prevAxPad(4), prevAyPad(4), prevAzPad(4)
 
 /** What a face of the wheel is finished as, which the fragment shader draws its fine detail from (finish.x). */
-const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4
+const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4, CAP_KIND = 5
 
 const CODE = /* wgsl */ `
 struct U {
@@ -171,13 +171,82 @@ fn evalFs(in: Out) -> vec4f {
     }
     albedo *= 1.0 + 0.75 * raised;
   } else if (kind == ${MACHINED}u) {
-    // Machined or painted alloy: faint rings from the lathe, finer than a pixel at a distance.
+    // Diamond-cut machined alloy: crisp radial lathe sheen on outer spoke faces with subtle dark chamfer contrast.
     let k = hash2(vec2f(floor(r * 420.0), 3.0));
-    albedo *= 1.0 + (k - 0.5) * 0.10 * (1.0 - smoothstep(0.004, 0.02, px));
+    let fine = 1.0 - smoothstep(0.004, 0.025, px);
+    let lathe = (k - 0.5) * 0.12 + 0.06 * sin(r * 260.0);
+    let diamondFace = smoothstep(0.35, 0.43, p.z);
+    let aniso = 0.90 + 0.20 * abs(cos(ang * 2.0 + 0.55));
+    albedo *= (1.0 + lathe * fine) * mix(0.84, 1.16 * aniso, diamondFace);
+    metal = mix(metal, 0.92, diamondFace * 0.65);
+    rough = mix(rough, 0.18, diamondFace * 0.55);
   } else if (kind == ${ROTOR}u) {
-    // Brake disc: bands of polish where the pads run, and a darker hat.
-    let k = hash2(vec2f(floor(r * 260.0), 9.0));
-    albedo *= 0.82 + 0.3 * k * (1.0 - smoothstep(0.004, 0.02, px));
+    // Performance ventilated brake disc: machined concentric pad-wear grooves, angled cooling slots, and cross-drilled holes.
+    let fine = 1.0 - smoothstep(0.004, 0.032, px);
+    let band = smoothstep(0.27, 0.31, r) * (1.0 - smoothstep(0.51, 0.55, r));
+    let k = hash2(vec2f(floor(r * 340.0), 9.0));
+    let groove = 0.84 + 0.16 * sin(r * 290.0) + (k - 0.5) * 0.22;
+    let slotPhase = fract(ang / TAU * 8.0 - r * 1.6);
+    let slotDist = abs(slotPhase - 0.5);
+    let slotMask = (1.0 - smoothstep(0.012, 0.026, slotDist)) * band * fine;
+    let holeRing = smoothstep(0.32, 0.34, r) * (1.0 - smoothstep(0.49, 0.51, r));
+    let holeAng = fract(ang / TAU * 16.0 + floor((r - 0.30) * 26.0) * 0.25) - 0.5;
+    let holeRad = fract((r - 0.30) * 24.0) - 0.5;
+    let holeD = length(vec2f(holeAng * 1.25, holeRad));
+    let drillMask = (1.0 - smoothstep(0.14, 0.24, holeD)) * holeRing * fine;
+    let vent = max(slotMask * 0.82, drillMask * 0.86);
+    let brushAniso = 0.86 + 0.24 * abs(sin(ang * 2.0 + 0.4));
+    albedo *= mix(groove * brushAniso, 0.14, vent);
+    metal = mix(0.88, 0.15, vent);
+    rough = mix(0.30, 0.90, vent);
+  } else if (kind == ${CAP_KIND}u && albedo.r > albedo.b * 2.0) {
+    // Procedural infinite-resolution Ref-1 Richter metallic wheel center cap: outer chrome ring, brushed dark gunmetal
+    // field, inner chrome ring, sweeping right-side anodized cobalt crescent, and centered radial-brushed crimson jewel!
+    let capRadius = max(in.finish.y, 0.05);
+    let cp = p.xy / capRadius;
+    let cr = length(cp);
+    let aa = max(px / capRadius * 1.4, 0.015);
+    let capAng = atan2(cp.y, cp.x);
+    let radAniso = 0.72 + 0.28 * abs(sin(capAng * 2.0 + 0.65));
+    // Brushed gunmetal dark-alloy base with subtle diagonal metallic sheen
+    let sheen = 0.5 + 0.5 * clamp((cp.x + cp.y) * 0.85, -1.0, 1.0);
+    var capCol = mix(vec3f(0.024, 0.028, 0.038), vec3f(0.080, 0.092, 0.114), sheen * radAniso);
+    // Sweeping right-side cobalt crescent (x > -0.18, wide open dark-metal gap on -x left!)
+    let outerArc = 1.0 - smoothstep(0.73 - aa, 0.73 + aa, cr);
+    let innerCut = smoothstep(0.61 - aa, 0.61 + aa, length(cp - vec2f(-0.155, 0.0)));
+    let rightSide = smoothstep(-0.32, -0.10, cp.x);
+    let crescent = outerArc * innerCut * rightSide;
+    let blueCol = mix(vec3f(0.055, 0.22, 0.78), vec3f(0.22, 0.58, 1.00), sheen * 0.7 + radAniso * 0.3);
+    capCol = mix(capCol, blueCol, crescent);
+    // Centered metallic crimson disc with dark hairline rim
+    let redRim = 1.0 - smoothstep(0.36 - aa, 0.36 + aa, cr);
+    let redCore = 1.0 - smoothstep(0.32 - aa, 0.32 + aa, cr);
+    let redCol = mix(vec3f(0.38, 0.020, 0.018), vec3f(0.98, 0.080, 0.060), (0.45 + 0.55 * radAniso) * (0.55 + 0.45 * sheen));
+    capCol = mix(capCol, vec3f(0.008, 0.009, 0.012), redRim);
+    capCol = mix(capCol, redCol, redCore);
+    // Double concentric brushed-chrome bezel rings (outer 0.88..0.97, inner 0.78..0.84)
+    let ringOut = (1.0 - smoothstep(0.97 - aa, 0.97 + aa, cr)) * smoothstep(0.87 - aa, 0.87 + aa, cr);
+    let ringIn = (1.0 - smoothstep(0.83 - aa, 0.83 + aa, cr)) * smoothstep(0.76 - aa, 0.76 + aa, cr);
+    let chromeCol = mix(vec3f(0.54, 0.58, 0.65), vec3f(1.00, 1.00, 1.00), sheen * 0.65 + radAniso * 0.35);
+    let rings = max(ringOut, ringIn * 0.92);
+    capCol = mix(capCol, chromeCol, rings);
+    albedo = capCol;
+    metal = mix(0.66, 0.94, rings);
+    rough = mix(0.22, 0.11, rings);
+  }
+
+  // Negative in.fx.x sentinel (-1.0) marks an exploded charred wreck wheel: deeply burnt soot matte alloy/rubber on ALL 4 corners!
+  let charred = in.fx.x < -0.5;
+  if (charred) {
+    let luma = dot(albedo, vec3f(0.299, 0.587, 0.114));
+    let ashSpeck = smoothstep(0.35, 0.72, fract(sin(dot(in.local.xy * 19.3, vec2f(12.9898, 78.233))) * 43758.5453));
+    albedo = mix(
+      vec3f(luma * 0.032 + 0.005, luma * 0.029 + 0.005, luma * 0.026 + 0.004),
+      vec3f(0.068, 0.052, 0.044),
+      ashSpeck * 0.24 * (1.0 - smoothstep(0.62, 0.78, length(in.local.xy))),
+    );
+    metal = 0.0;
+    rough = 0.98;
   }
 
   // Light: the sun and the sky on the colour, and on the coat or metal a reflection of both (Schlick, Blinn).
@@ -188,7 +257,7 @@ fn evalFs(in: Out) -> vec4f {
   // (At night as much light as the street gives the body, so the wheels do not fall into holes beside it.)
   let skyAmb = mix(vec3f(0.10, 0.095, 0.09), vec3f(0.30, 0.38, 0.50), above) * mix(0.35, 1.0, u.day) * mix(0.4, 1.0, in.arch);
   let f0 = mix(vec3f(0.04), albedo, metal);
-  let fres = f0 + (vec3f(1.0) - f0) * pow(1.0 - nv, 5.0);
+  let fres = (f0 + (vec3f(1.0) - f0) * pow(1.0 - nv, 5.0)) * select(1.0, 0.12, charred);
   let a2 = max(rough * rough * rough * rough, 0.0006);
   let shininess = 2.0 / a2 - 2.0;
   let h = normalize(u.sun + v);
@@ -196,7 +265,7 @@ fn evalFs(in: Out) -> vec4f {
   let spec = min(pow(max(dot(n, h), 0.0), shininess) * (shininess + 8.0) / 25.13, 4.0) * ndl;
   let refl = reflect(rd, n);
   let blurred = normalize(mix(refl, n, rough * rough));
-  let envKeep = 1.0 - tubeLights.header.w * 0.90;
+  let envKeep = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
   let env = wheelEnv(blurred) * mix(1.0, 0.55, rough) * mix(0.3, 1.0, in.arch) * envKeep;
   var col = (albedo * (1.0 - metal) * (ndl * sunCol + skyAmb) + fres * (spec * sunCol)) * envKeep + fres * env;
 
@@ -213,7 +282,12 @@ fn evalFs(in: Out) -> vec4f {
     col += evalLocalLights(in.seen + u.eye, n, rd, albedo, rough, metal * 0.65, 0.0);
   }
   if (tubeLights.header.x > 0.5) {
-    col += evalTubeLights(in.seen + u.eye, n, rd, albedo, rough, metal, metal * 0.35, 0.0);
+    col += evalTubeLights(in.seen + u.eye, n, rd, albedo, rough, metal, metal * 0.45, 0.0);
+    // Subtle alloy/tire studio rim visibility lift in darkroom presets so spokes & center caps stay sculptural.
+    if (tubeLights.header.y > 0.2 && in.fx.x >= 0.0) {
+      let studioLift = mix(0.035, 0.12, metal) * mix(0.45, 1.0, in.arch) * tubeLights.header.y;
+      col += albedo * studioLift;
+    }
   }
 
   return vec4f(max(col, vec3f(0.0)), 1.0);
@@ -298,6 +372,8 @@ export interface WheelVehicle {
   decel?: number
   /** Bitmask (`0..15`) of detached wheels (`1 << footIndex`); omitted or 0 keeps all wheels rendered. */
   detachedWheels?: number
+  /** Exploded charred wreck hulk (`cutKind === 4`): squash/deflate tires, slump ride height, splay blown camber, matte soot char (#584). */
+  wrecked?: boolean
   /** The vehicle the player rides: its wheels are drawn before any other's. */
   ridden?: boolean
 }
@@ -508,8 +584,8 @@ function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
   const M_DUST: Meta = [0, 0, 0.25, 0.78]
   const M_ROTOR: Meta = [1, 1, 0.85, 0.42]
   const M_HAT: Meta = [1, 0.6, 0.4, 0.6]
-  const M_CALIPER: Meta = [0, 0.14, 0.2, 0.4]
-  const M_CAP: Meta = [1, 0, 0.55, 0.3]
+  const M_CALIPER: Meta = [0, 0.14, 0.56, 0.18]
+  const M_CAP: Meta = [1, 0, 0.62, 0.22]
 
   // How much of the wheel the rim is (0.64 a tall tyre; 0.72 a low one): the bead seat's radius.
   const R = look.size ?? 0.64
@@ -573,21 +649,25 @@ function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
     { r: 0.22 * R, z: -0.30, col: HAT },
   ], 20, M_HAT, PLAIN)
 
-  // 4. Caliper astride the disc's upper rear edge (wraps front & back of rotor, does not spin).
-  const cA = 2.3, cB = 3.2
+  // 4. Sculpted multi-piston brake caliper astride the disc's upper rear edge (chamfered metallic housing, does not spin).
+  const cA = 2.34, cB = 3.16
   const caliper: Ring[] = [
-    { r: 0.6 * R, z: -0.04, col: scale(CALIPER, 0.45) },
-    { r: 0.6 * R, z: 0.27, col: CALIPER },
-    { r: 0.625 * R, z: 0.305, col: CALIPER },
-    { r: 0.82 * R, z: 0.305, col: CALIPER },
-    { r: 0.85 * R, z: 0.27, col: CALIPER },
-    { r: 0.85 * R, z: -0.04, col: scale(CALIPER, 0.45) },
+    { r: 0.59 * R, z: -0.04, col: scale(CALIPER, 0.34) },
+    { r: 0.59 * R, z: 0.25, col: scale(CALIPER, 0.68) },
+    { r: 0.615 * R, z: 0.305, col: scale(CALIPER, 0.92) },
+    { r: 0.67 * R, z: 0.312, col: scale(CALIPER, 1.12) },
+    { r: 0.72 * R, z: 0.295, col: scale(CALIPER, 0.62) },
+    { r: 0.76 * R, z: 0.312, col: scale(CALIPER, 1.12) },
+    { r: 0.825 * R, z: 0.305, col: scale(CALIPER, 0.88) },
+    { r: 0.855 * R, z: 0.255, col: scale(CALIPER, 0.62) },
+    { r: 0.855 * R, z: -0.04, col: scale(CALIPER, 0.34) },
   ].reverse()
-  lathe(m, caliper, 10, M_CALIPER, PLAIN, cA, cB)
+  lathe(m, caliper, 14, M_CALIPER, PLAIN, cA, cB)
+  const calEnd = scale(CALIPER, 0.72)
   for (const [ang, sign] of [[cA, -1], [cB, 1]] as const) {
     const n: V3 = [-Math.sin(ang) * sign, Math.cos(ang) * sign, 0]
     const at = (k: Ring): V3 => [k.r * Math.cos(ang), k.r * Math.sin(ang), k.z]
-    for (let k = 1; k + 1 < caliper.length; k++) m.tri(at(caliper[0]), n, at(caliper[k]), n, at(caliper[k + 1]), n, [CALIPER, CALIPER, CALIPER], M_CALIPER, PLAIN)
+    for (let k = 1; k + 1 < caliper.length; k++) m.tri(at(caliper[0]), n, at(caliper[k]), n, at(caliper[k + 1]), n, [calEnd, calEnd, calEnd], M_CALIPER, PLAIN)
   }
 
   // 5. Spokes, dished out towards the lip, wider at the rim than at the hub; a paired look is a V of two arms.
@@ -627,11 +707,11 @@ function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
     { r: capR + 0.002, z: 0.432, col: scale(ALLOY, 0.5) },
   ], 24, M_ALLOY, MACHINED)
   lathe(m, [
-    { r: capR, z: 0.433, col: LIP },
-    { r: capR * 0.94, z: 0.447, col: CAP },
-    { r: capR * 0.5, z: 0.454, col: CAP },
-    { r: 0, z: 0.456, col: CAP },
-  ], 24, M_CAP, PLAIN)
+    { r: capR, z: 0.433, col: LIP, along: capR },
+    { r: capR * 0.94, z: 0.447, col: CAP, along: capR },
+    { r: capR * 0.5, z: 0.454, col: CAP, along: capR },
+    { r: 0, z: 0.456, col: CAP, along: capR },
+  ], 24, M_CAP, CAP_KIND)
   const lugR = (look.paired ? 0.19 : 0.235) * R, nut = look.paired ? 0.026 : 0.03
   for (let k = 0; k < 5; k++) {
     const a = (k / 5) * TAU + Math.PI / SPOKES
@@ -1324,22 +1404,22 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             const latAft = dAft[latAxis] * outLocalLat
             const latFwdTop = dFwdTop[latAxis] * outLocalLat
             const latAftTop = dAftTop[latAxis] * outLocalLat
-            // Track the crushed fender/arch inward (including leading & trailing arch edges) so a crushed corner never leaves a wheel standing outside its fender.
+            // Track the crushed fender/arch inward without swallowing the wheel deep inside the engine bay (keeps bent wheel planted & visible!).
             const rawLat = Math.min(latHub, latOut, latTop, latFwd, latAft, latFwdTop, latAftTop)
-            const latShift = Math.max(-width * 1.25, Math.min(width * 0.25, rawLat))
+            const latShift = Math.max(-width * 0.34, Math.min(width * 0.20, rawLat * 0.65))
             let longShiftRaw = dHub[longAxis]
             for (const d of [dOut, dTop, dFwd, dAft, dFwdTop, dAftTop]) {
               if (Math.abs(d[longAxis]) > Math.abs(longShiftRaw)) longShiftRaw = d[longAxis]
             }
-            const longShift = Math.max(-radius * 0.75, Math.min(radius * 0.75, longShiftRaw * 0.85))
-            const vertShift = Math.max(-0.3, Math.min(0.45, dHub[1]))
+            const longShift = Math.max(-radius * 0.28, Math.min(radius * 0.28, longShiftRaw * 0.55))
+            const vertShift = Math.max(-0.25, Math.min(0.35, dHub[1]))
             bendX = alongX ? longShift : latShift * outLocalLat
             bendY = vertShift
             bendZ = alongX ? latShift * outLocalLat : longShift
             // Bent control arm camber (top tilts inward when pushed in) + vertical dent gradient, and impact toe-in/out.
-            const rawCamber = ((latBot - Math.min(latTop, latFwdTop, latAftTop)) / Math.max(1, radius * 1.4)) * 0.85 + Math.max(0, -latShift) * 0.14
-            camber = Math.max(-0.38, Math.min(0.38, rawCamber))
-            toe = Math.max(-0.38, Math.min(0.38, (((latFwd - latAft) * sideSign) / Math.max(1, radius * 1.4)) * 1.1))
+            const rawCamber = ((latBot - Math.min(latTop, latFwdTop, latAftTop)) / Math.max(1, radius * 1.4)) * 0.70 + Math.max(0, -latShift) * 0.12
+            camber = Math.max(-0.24, Math.min(0.24, rawCamber))
+            toe = Math.max(-0.26, Math.min(0.26, (((latFwd - latAft) * sideSign) / Math.max(1, radius * 1.4)) * 0.85))
             ws.offset[0] = bendX; ws.offset[1] = bendY; ws.offset[2] = bendZ
             ws.camber = camber; ws.toe = toe
             ws.tilt = Math.hypot(camber, toe)
@@ -1354,17 +1434,22 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           const restOff = turned(v.rot, [hx + bendX - offX, restHubY + bendY - offY, hz + bendZ - offZ])
           const restW: [number, number, number] = [v.pos[0] + restOff[0], v.pos[1] + restOff[1], v.pos[2] + restOff[2]]
 
-          // Independent per-wheel suspension compression sampled from groundUnder relative to hub height.
+          // Independent per-wheel suspension compression sampled across the full tyre contact patch (center + front/back
+          // footprint) so tires rest flush atop stepped hillside SF streets without clipping into uphill treads!
           const rayY = restW[1] + Math.max(2.5, radius * 0.9)
-          const groundY = groundUnder(restW[0], rayY, restW[2])
-          const minDroop = -Math.min(1.8, foot.reach * 0.28)
-          const rawDelta = (groundY + radius - 0.14 - restW[1]) / Math.max(0.35, bodyUp[1])
+          const footSpan = Math.min(2.4, radius * 0.55)
+          const gC = groundUnder(restW[0], rayY, restW[2])
+          const gF = groundUnder(restW[0] + bodyFwd[0] * footSpan, rayY, restW[2] + bodyFwd[2] * footSpan)
+          const gB = groundUnder(restW[0] - bodyFwd[0] * footSpan, rayY, restW[2] - bodyFwd[2] * footSpan)
+          const groundY = Math.max(gC, Math.min(gC + 0.45, Math.max(gF, gB)))
+          const minDroop = -Math.min(4.8, Math.max(4.2, foot.reach * 0.82))
+          const rawDelta = (groundY + radius + 0.04 - restW[1]) / Math.max(0.35, bodyUp[1])
           const clampedDelta = Math.max(minDroop, Math.min(maxBump, rawDelta))
           if (!ws.init) {
             ws.susp = clampedDelta
             ws.init = true
           } else if (calm) {
-            ws.susp += (Math.max(-0.85, Math.min(0.45, clampedDelta)) - ws.susp) * Math.min(1, clampedDt * 6)
+            ws.susp += (Math.max(-4.5, Math.min(0.45, clampedDelta)) - ws.susp) * Math.min(1, clampedDt * 8)
           } else {
             const dampRate = clampedDelta > ws.susp ? 24 : 14
             ws.susp += (clampedDelta - ws.susp) * Math.min(1, clampedDt * dampRate)
@@ -1403,40 +1488,61 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             ws.heat = Math.max(0, ws.heat - coolRate * clampedDt)
           }
 
-          // Wheel steering yaw (front steerable wheels only) + impact toe/camber tilt (#61).
-          const wheelSteer = (foot.steers ? targetSteer : 0) + toe
+          // Wheel steering yaw (front steerable wheels only) + impact toe/camber tilt (#61) + exploded wreck slump/deflation (#584).
+          const isWrecked = !!v.wrecked
+          let wreckCamber = 0
+          let wreckToe = 0
+          const axScale = isWrecked ? 1.12 : 1.0
+          const ayScale = isWrecked ? 0.58 : 1.0
+          const effR = radius * ayScale
+          if (isWrecked) {
+            const camPattern = [0.11, -0.12, -0.09, 0.10]
+            const toePattern = [0.12, -0.09, -0.04, 0.05]
+            wreckCamber = camPattern[i & 3] ?? 0.09
+            wreckToe = toePattern[i & 3] ?? 0
+            // Drop every deflated melted tire cleanly onto groundY so tilted rear corners never hover empty above asphalt!
+            const wreckSusp = (groundY + effR + 0.08 - restW[1]) / Math.max(0.35, bodyUp[1])
+            ws.susp = Math.max(-1.55, Math.min(maxBump * 0.92, wreckSusp))
+          }
+          const wheelSteer = (foot.steers ? targetSteer : 0) + toe + wreckToe
           ws.steer = wheelSteer
           const cs = Math.cos(wheelSteer), sn = Math.sin(wheelSteer)
           const ax: [number, number, number] = [
-            bodyFwd[0] * cs + bodyRight[0] * sn,
-            bodyFwd[1] * cs + bodyRight[1] * sn,
-            bodyFwd[2] * cs + bodyRight[2] * sn,
+            (bodyFwd[0] * cs + bodyRight[0] * sn) * axScale,
+            (bodyFwd[1] * cs + bodyRight[1] * sn) * axScale,
+            (bodyFwd[2] * cs + bodyRight[2] * sn) * axScale,
           ]
           const srX = bodyRight[0] * cs - bodyFwd[0] * sn
           const srY = bodyRight[1] * cs - bodyFwd[1] * sn
           const srZ = bodyRight[2] * cs - bodyFwd[2] * sn
           const az0: [number, number, number] = [srX * sideSign, srY * sideSign, srZ * sideSign]
-          const cc = Math.cos(camber), sc = Math.sin(camber)
+          const totalCamber = camber + wreckCamber
+          const cc = Math.cos(totalCamber), sc = Math.sin(totalCamber)
           const ay: [number, number, number] = [
-            bodyUp[0] * cc - az0[0] * sc,
-            bodyUp[1] * cc - az0[1] * sc,
-            bodyUp[2] * cc - az0[2] * sc,
+            (bodyUp[0] * cc - az0[0] * sc) * ayScale,
+            (bodyUp[1] * cc - az0[1] * sc) * ayScale,
+            (bodyUp[2] * cc - az0[2] * sc) * ayScale,
           ]
           const az: [number, number, number] = [
             az0[0] * cc + bodyUp[0] * sc,
             az0[1] * cc + bodyUp[1] * sc,
             az0[2] * cc + bodyUp[2] * sc,
           ]
+          const dropOff = 0
 
           active.push({
-            world: [restW[0] + bodyUp[0] * ws.susp, restW[1] + bodyUp[1] * ws.susp, restW[2] + bodyUp[2] * ws.susp],
+            world: [
+              restW[0] + bodyUp[0] * (ws.susp + dropOff),
+              restW[1] + bodyUp[1] * (ws.susp + dropOff),
+              restW[2] + bodyUp[2] * (ws.susp + dropOff),
+            ],
             radius,
             width,
             ax,
             ay,
             az,
             roll: ws.roll,
-            heat: ws.heat,
+            heat: isWrecked ? -1.0 : ws.heat,
             mesh: meshOf(v.look),
             state: ws,
           })

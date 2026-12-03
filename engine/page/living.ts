@@ -270,6 +270,7 @@ export interface Living {
     parentId: number
     cutKind: number
     charred: number
+    per: number
     size: [number, number, number]
     texOffset: [number, number, number]
     piece: Piece
@@ -1667,6 +1668,7 @@ export function living(o: {
         parentId: c.parentId,
         cutKind: c.cutKind,
         charred: c.charred,
+        per: c.per,
         size: [...c.size] as [number, number, number],
         texOffset: [...c.texOffset] as [number, number, number],
         piece: c.piece,
@@ -1883,7 +1885,26 @@ export function living(o: {
             curSurface = stripped.surface
           }
           const noGlass = stripAllGlass(curKinds, orig.size, curSurface)
-          curKinds = noGlass.kinds
+          // Shear off fragile plastic exterior wing mirrors & roof shark-fin antenna on fatal burned hulks (#584).
+          const hulkKinds = Uint16Array.from(noGlass.kinds)
+          const [hw, hh, hd] = orig.size
+          const isFrontX = orig.front < 2
+          const spanW = isFrontX ? hd : hw
+          for (let y = Math.floor(hh * 0.44); y < hh; y++) {
+            const isFinY = y >= Math.floor(hh * 0.90)
+            const isMirrorY = y >= Math.floor(hh * 0.48) && y <= Math.ceil(hh * 0.72)
+            if (!isFinY && !isMirrorY) continue
+            for (let z = 0; z < hd; z++) {
+              for (let x = 0; x < hw; x++) {
+                const across = isFrontX ? z : x
+                const distMid = Math.abs(across - spanW * 0.5)
+                if ((isFinY && distMid <= spanW * 0.08) || (isMirrorY && distMid >= spanW * 0.405)) {
+                  hulkKinds[(y * hd + z) * hw + x] = 0
+                }
+              }
+            }
+          }
+          curKinds = hulkKinds
           curSurface = noGlass.surface
         }
         const maskOffset: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
@@ -1912,7 +1933,14 @@ export function living(o: {
           })
           res = { ...res, kinds: shell.kinds, surface: shell.surface }
         }
-        if (res.kinds.length === 0 || filledOf(res.kinds) === 0) continue
+        if (res.kinds.length === 0 || filledOf(res.kinds) === 0) {
+          // A severed coarse-only nub (e.g. coarse tyre-pad footprint where fine wheel wells are carved out) has no
+          // fine skin to display; vanish the orphan coarse body so raw charcoal blocks never drop beside smooth tires!
+          o.send({ vanish: clip.childId })
+          const rawBody = o.piece(clip.childId)
+          if (rawBody) rawBody.cell = 0
+          continue
+        }
         const piece = o.look(res.kinds, res.size, { smooth: true, surface: res.surface })
         piece.born.com = [0, 0, 0]
         piece.cell = 0
@@ -1922,11 +1950,57 @@ export function living(o: {
         piece.croppedDetail = false
         piece.lamps = [0, 0, 0, orig.front + 1]
         const isHulk = clip.cutKind === 4
-        const isExplodedPanel = clip.cutKind === 5 && brokeSet.has(clip.parentId)
-        const charred = isHulk ? 0.92 : isExplodedPanel ? 0.76 : 0
+        const isExplodedPanel = clip.cutKind === 5 && (brokeSet.has(clip.parentId) || clip.params[2] >= 0.5 || !things.some((t) => t.id === clip.parentId && t.alive))
+        const charred = isHulk ? 0.94 : isExplodedPanel ? 0.90 : 0
         piece.charred = charred
+        // Detached chunks (`cutKind !== 0`, including severed front nose cones, breakaway panels, and burned hulks)
+        // lose electrical power immediately (`lampMask = [0,0,0,0]`) so severed headlights never stay lit!
         piece.lampMask = [0, 0, 0, 0]
-        if (isHulk && parentThing) piece.deform = cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset)
+        if (isHulk) {
+          // Clone any prior crash dents AND add authentic blast roof/pillar buckling dents so fatal wrecks visibly
+          // collapse their greenhouse & quarter panels instead of remaining a rigid undeformed box (#584).
+          const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset) : undefined
+          const [rw, rh, rd] = res.size
+          const blastDents = [
+            {
+              center: new Float64Array([rw * 0.56, rh * 0.94, rd * 0.36]),
+              radius: Math.max(12, rw * 0.24),
+              dir: new Float64Array([0.12, -0.96, 0.24]),
+              depth: Math.max(4.5, rh * 0.14),
+            },
+            {
+              center: new Float64Array([rw * 0.28, rh * 0.90, rd * 0.68]),
+              radius: Math.max(10, rw * 0.21),
+              dir: new Float64Array([-0.14, -0.92, -0.34]),
+              depth: Math.max(4.0, rh * 0.12),
+            },
+          ]
+          if (baseDef) {
+            const combined = [...baseDef.dents.slice(0, 4), ...blastDents]
+            piece.deform = {
+              ...baseDef,
+              dents: combined,
+              dentCount: combined.length,
+              revision: baseDef.revision + 1,
+              cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
+              maxCrushCells: Math.max(baseDef.maxCrushCells, rh * 0.22),
+            }
+          } else {
+            piece.deform = {
+              dents: blastDents,
+              dentCount: blastDents.length,
+              revision: 1,
+              front: orig.front,
+              health: 0,
+              hoodDamage: 1,
+              glassCrack: new Float64Array([1, 1, 1, 1]),
+              cornerDamage: new Float32Array([1, 1, 1, 1]),
+              scuff: 1,
+              cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
+              maxCrushCells: Math.max(6, rh * 0.22),
+            }
+          }
+        }
         let cabinPiece: Piece | undefined
         let cabinPer: number | undefined
         let cabinOriginInOrig: [number, number, number] | undefined
@@ -1940,7 +2014,7 @@ export function living(o: {
           cabinPiece.born.com = [0, 0, 0]
           cabinPiece.cell = 0
           cabinPiece.lamps = [0, 0, 0, orig.front + 1]
-          cabinPiece.charred = 0.78
+          cabinPiece.charred = 0.98
           cabinPiece.lampMask = [0, 0, 0, 0]
           if (parentThing) cabinPiece.deform = cloneDeform(dents.get(dentId(parentThing, 1)), [0, 0, 0])
           cabinPer = orig.inside.per
@@ -2065,40 +2139,52 @@ export function living(o: {
     },
     repair: repairCar,
     lights(sink) {
-      if (!riding || !riding.alive || (riding.controls ?? 'drive') !== 'drive') return
-      const at = where(riding)
-      if (!at) return
-      const deform = dents.get(dentId(riding, 0))
-      const dmg = deform?.hoodDamage ?? 0
-      const mask = computeLampMask(deform, lampClock, riding.id)
-      const headMul = Math.max(0.45, 1 - dmg * 0.45)
-      const head = lampState[2] * headMul
-      const brake = lampState[0]
-      const rev = lampState[1]
-      const boost = telemetryNow?.boosting ? 1 : 0
-      if (head <= 0.01 && brake <= 0.04 && rev <= 0.05 && boost <= 0.05) return
-      const fwd = turned(at.rot, FRONTS[riding.motor.front])
-      const up = turned(at.rot, [0, 1, 0])
-      const rx = fwd[1] * up[2] - fwd[2] * up[1]
-      const ry = fwd[2] * up[0] - fwd[0] * up[2]
-      const rz = fwd[0] * up[1] - fwd[1] * up[0]
-      const rl = Math.hypot(rx, ry, rz) || 1
-      const halfLen = (riding.motor.front < 2 ? riding.size[0] : riding.size[2]) * 0.5
-      const halfWide = (riding.motor.front < 2 ? riding.size[2] : riding.size[0]) * 0.5
-      const halfH = riding.size[1] * 0.5
-      const boxFloor = placeOf(riding, [riding.size[0] * 0.5, 0, riding.size[2] * 0.5])
-      const bx = boxFloor ? boxFloor[0] : at.at[0] - up[0] * halfH
-      const by = boxFloor ? boxFloor[1] : at.at[1] - up[1] * halfH
-      const bz = boxFloor ? boxFloor[2] : at.at[2] - up[2] * halfH
-      sink.addVehicle(
-        bx, by, bz,
-        fwd[0], fwd[1], fwd[2],
-        rx / rl, ry / rl, rz / rl,
-        up[0], up[1], up[2],
-        halfLen, halfWide, riding.size[1],
-        head, brake, rev, 0, boost, true,
-        mask,
-      )
+      const emitFor = (car: Thing, head: number, brake: number, rev: number, boost: number, isPlayer: boolean) => {
+        if (head <= 0.01 && brake <= 0.04 && rev <= 0.05 && boost <= 0.05) return
+        const at = where(car)
+        if (!at) return
+        const deform = dents.get(dentId(car, 0))
+        const dmg = deform?.hoodDamage ?? 0
+        const mask = computeLampMask(deform, lampClock, car.id)
+        const headMul = Math.max(0.45, 1 - dmg * 0.45)
+        const effHead = head * headMul
+        if (effHead <= 0.01 && brake <= 0.04 && rev <= 0.05 && boost <= 0.05) return
+        const fwd = turned(at.rot, FRONTS[car.motor.front])
+        const up = turned(at.rot, [0, 1, 0])
+        const rx = fwd[1] * up[2] - fwd[2] * up[1]
+        const ry = fwd[2] * up[0] - fwd[0] * up[2]
+        const rz = fwd[0] * up[1] - fwd[1] * up[0]
+        const rl = Math.hypot(rx, ry, rz) || 1
+        const halfLen = (car.motor.front < 2 ? car.size[0] : car.size[2]) * 0.5
+        const halfWide = (car.motor.front < 2 ? car.size[2] : car.size[0]) * 0.5
+        const halfH = car.size[1] * 0.5
+        const boxFloor = placeOf(car, [car.size[0] * 0.5, 0, car.size[2] * 0.5])
+        const bx = boxFloor ? boxFloor[0] : at.at[0] - up[0] * halfH
+        const by = boxFloor ? boxFloor[1] : at.at[1] - up[1] * halfH
+        const bz = boxFloor ? boxFloor[2] : at.at[2] - up[2] * halfH
+        sink.addVehicle(
+          bx, by, bz,
+          fwd[0], fwd[1], fwd[2],
+          rx / rl, ry / rl, rz / rl,
+          up[0], up[1], up[2],
+          halfLen, halfWide, car.size[1],
+          effHead, brake, rev, 0, boost, isPlayer,
+          mask,
+        )
+      }
+      if (riding && riding.alive && (riding.controls ?? 'drive') === 'drive') {
+        emitFor(riding, lampState[2], lampState[0], lampState[1], telemetryNow?.boosting ? 1 : 0, true)
+      }
+      // Also project real headlight cones & brake-light road glow for unmounted vehicles whose piece lamps are explicitly lit (e.g. workbench night scenarios).
+      for (const car of things) {
+        if (car === riding || !car.alive || (car.controls ?? 'drive') !== 'drive') continue
+        const p = looks.get(car)?.[0]?.piece ?? o.piece(car.id)
+        const lamps = p?.lamps
+        if (!lamps) continue
+        if (lamps[2] > 0.05 || lamps[0] > 0.05 || lamps[1] > 0.05) {
+          emitFor(car, lamps[2], lamps[0], lamps[1], 0, true)
+        }
+      }
     },
     frame(dt) {
       follow()
@@ -2129,7 +2215,19 @@ export function living(o: {
           }
           if (level < 0.25 || !source) continue
           const f = FRONTS[thing.motor.front], half = (thing.motor.front < 2 ? thing.size[0] : thing.size[2]) * 0.5
-          const at = placeOf(thing, [thing.size[0] / 2 + f[0] * half * 0.78, thing.size[1] * 0.54, thing.size[2] / 2 + f[2] * half * 0.78])
+          const lat = [-f[2], 0, f[0]]
+          const halfW = (thing.motor.front < 2 ? thing.size[2] : thing.size[0]) * 0.5
+          const cd = source.deform?.cornerDamage
+          const sideBias = cd && (cd[0] > 0.1 || cd[1] > 0.1) ? (cd[1] - cd[0]) / Math.max(cd[0] + cd[1], 0.1) : 0
+          // Emit radiator steam right from the crushed front corner / popped hood-fender lip (not through intact center hood!).
+          const ventFrac = level < 0.52 ? 0.88 : 0.82
+          const ventY = level < 0.52 ? 0.40 : 0.52
+          const latOff = level < 0.52 ? sideBias * halfW * 0.46 : 0
+          const at = placeOf(thing, [
+            thing.size[0] / 2 + f[0] * half * ventFrac + lat[0] * latOff,
+            thing.size[1] * ventY,
+            thing.size[2] / 2 + f[2] * half * ventFrac + lat[2] * latOff,
+          ])
           if (at && Math.hypot(at[0] - o.pose.x * M, at[1] - o.pose.y * M, at[2] - o.pose.z * M) < ENGINE_SEEN) o.fx.engine(at, level, reducedMotion.matches ? dt * 0.4 : dt, source)
         }
         // Stationary / tumbling charred wreck hulks emit Stage-3 fire & thick soot that gradually settle to dark smoke.

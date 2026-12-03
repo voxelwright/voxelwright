@@ -99,6 +99,7 @@ const FRONTS: readonly (readonly [number, number, number])[] = [
 const SALOON_PIXELS: readonly [number, number] = [1024, 600]
 const SUV_PIXELS: readonly [number, number] = [1024, 480]
 const CLUSTER_PIXELS: readonly [number, number] = [512, 220]
+const HUB_BADGE_PIXELS: readonly [number, number] = [192, 192]
 
 /**
  * Identifies whether a driven vehicle has a `cabin.mjs` CarPlay-capable dashboard screen (`saloon` or `suv`).
@@ -230,8 +231,9 @@ export function computeCarPlayScreenLocal(
   }
 }
 
-/** Computes the digital instrument cluster quad inside the Richter K3 binnacle behind the steering wheel (#262). */
-function computeRichterClusterLocal(
+/** Computes the digital instrument cluster quad behind the steering wheel for Richter K3 and Marconi 3 (#262). */
+function computeClusterLocal(
+  profile: CarPlayProfile,
   opts: {
     eye: readonly [number, number, number]
     outside: { low: readonly [number, number, number]; size: readonly [number, number, number]; per: number; cells?: Uint16Array | string }
@@ -269,15 +271,15 @@ function computeRichterClusterLocal(
   }
   const leanRad = (10 * Math.PI) / 180
   const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
-  const cxM = xf + 0.034
-  const cyM = top0 - 0.072
+  const cxM = profile === 'saloon' ? xf - 0.008 : xf - 0.006
+  const cyM = profile === 'saloon' ? top0 - 0.068 : top0 - 0.035
   const czM = ez
-  const halfWM = 0.132 // 26.4 cm wide (fits cleanly inside the +-15 cm inner binnacle opening)
-  const halfHM = 0.052 // 10.4 cm tall (fits cleanly under crown .. top0 - 0.15)
+  const halfWM = profile === 'saloon' ? 0.122 : 0.132
+  const halfHM = profile === 'saloon' ? 0.044 : 0.046
   const f = FRONTS[(opts.front ?? 0) & 3] ?? FRONTS[0]
   const r: readonly [number, number, number] = [-f[2], 0, f[0]]
   return {
-    profile: 'suv',
+    profile,
     center: [cxM * M, cyM * M, czM * M],
     hu: [r[0] * halfWM * M, 0, r[2] * halfWM * M],
     hv: [f[0] * sinL * halfHM * M, cosL * halfHM * M, f[2] * sinL * halfHM * M],
@@ -286,6 +288,110 @@ function computeRichterClusterLocal(
     heightM: halfHM * 2,
     pixels: CLUSTER_PIXELS,
   }
+}
+
+/** Computes the circular steering-wheel hub roundel quad flush on the Richter K3 airbag pad (`cabin.mjs`). */
+function computeHubBadgeLocal(
+  profile: CarPlayProfile,
+  opts: { eye: readonly [number, number, number]; front?: number },
+): CarPlayScreenSpec | undefined {
+  if (profile !== 'suv') return undefined
+  const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
+  const leanRad = (22 * Math.PI) / 180
+  const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
+  const wx = ex + 0.46, wy = ey - 0.272
+  const offA = 0.029 // 3 mm proud of cabin.mjs hub front face (`a = 0.026 m`)
+  const cxM = wx - cosL * offA
+  const cyM = wy + sinL * offA
+  const czM = ez
+  const radM = 0.028 // 5.6 cm diameter steering-wheel metallic roundel
+  const f = FRONTS[(opts.front ?? 0) & 3] ?? FRONTS[0]
+  const r: readonly [number, number, number] = [-f[2], 0, f[0]]
+  return {
+    profile,
+    center: [cxM * M, cyM * M, czM * M],
+    hu: [r[0] * radM * M, 0, r[2] * radM * M],
+    hv: [f[0] * sinL * radM * M, cosL * radM * M, f[2] * sinL * radM * M],
+    normal: [-f[0] * cosL, sinL, -f[2] * cosL],
+    widthM: radM * 2,
+    heightM: radM * 2,
+    pixels: HUB_BADGE_PIXELS,
+  }
+}
+
+/** Paints the crisp circular Ref-1 Richter metallic roundel onto a transparent canvas for the steering-wheel hub. */
+function paintRichterHubBadge(
+  ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+  w: number,
+  h: number,
+): void {
+  ctx.save()
+  ctx.clearRect(0, 0, w, h)
+  const cx = w * 0.5, cy = h * 0.5, R = Math.min(w, h) * 0.48
+  ctx.beginPath()
+  ctx.arc(cx, cy, R, 0, Math.PI * 2)
+  ctx.clip()
+
+  const bg = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R)
+  bg.addColorStop(0, '#323844')
+  bg.addColorStop(0.45, '#191d24')
+  bg.addColorStop(0.72, '#2a303b')
+  bg.addColorStop(1, '#14171d')
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, w, h)
+
+  const ringGrad = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R)
+  ringGrad.addColorStop(0, '#eef2f6')
+  ringGrad.addColorStop(0.28, '#8d96a3')
+  ringGrad.addColorStop(0.55, '#f4f7fb')
+  ringGrad.addColorStop(0.82, '#7d8694')
+  ringGrad.addColorStop(1, '#e2e8f0')
+
+  ctx.strokeStyle = '#0d1015'
+  ctx.lineWidth = R * 0.04
+  ctx.beginPath(); ctx.arc(cx, cy, R * 0.98, 0, Math.PI * 2); ctx.stroke()
+
+  ctx.strokeStyle = ringGrad
+  ctx.lineWidth = R * 0.055
+  ctx.beginPath(); ctx.arc(cx, cy, R * 0.945, 0, Math.PI * 2); ctx.stroke()
+
+  ctx.lineWidth = R * 0.036
+  ctx.beginPath(); ctx.arc(cx, cy, R * 0.84, 0, Math.PI * 2); ctx.stroke()
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.arc(cx, cy, R * 0.725, -Math.PI * 0.76, Math.PI * 0.76, false)
+  ctx.arc(cx - R * 0.155, cy, R * 0.618, Math.PI * 0.68, -Math.PI * 0.68, true)
+  ctx.closePath()
+  const blueGrad = ctx.createLinearGradient(cx - R * 0.4, cy - R * 0.6, cx + R * 0.7, cy + R * 0.5)
+  blueGrad.addColorStop(0, '#1e429f')
+  blueGrad.addColorStop(0.45, '#3b82f6')
+  blueGrad.addColorStop(0.75, '#1d4ed8')
+  blueGrad.addColorStop(1, '#60a5fa')
+  ctx.fillStyle = blueGrad
+  ctx.fill()
+  ctx.strokeStyle = 'rgba(8, 12, 20, 0.75)'
+  ctx.lineWidth = R * 0.018
+  ctx.stroke()
+  ctx.restore()
+
+  ctx.beginPath()
+  ctx.arc(cx, cy, R * 0.328, 0, Math.PI * 2)
+  ctx.fillStyle = '#0b0c10'
+  ctx.fill()
+
+  const redGrad = ctx.createLinearGradient(cx - R * 0.31, cy - R * 0.31, cx + R * 0.31, cy + R * 0.31)
+  redGrad.addColorStop(0, '#991b1b')
+  redGrad.addColorStop(0.32, '#ef4444')
+  redGrad.addColorStop(0.50, '#7f1d1d')
+  redGrad.addColorStop(0.72, '#dc2626')
+  redGrad.addColorStop(1, '#991b1b')
+  ctx.beginPath()
+  ctx.arc(cx, cy, R * 0.31, 0, Math.PI * 2)
+  ctx.fillStyle = redGrad
+  ctx.fill()
+
+  ctx.restore()
 }
 
 /** Paints crisp BMW-style digital instrument gauges for the Richter K3 cockpit cluster (#262). */
@@ -350,27 +456,29 @@ function paintRichterCluster(
 
   const speedFrac = clamp01(state.kmh / 200)
   drawDial(w * 0.23, speedFrac, String(Math.round(state.kmh)), 'KM/H', '#38bdf8', true)
-  const rpmNum = (1 + state.rpm * 6.5).toFixed(1)
-  drawDial(w * 0.77, state.rpm, state.isEv ? `${Math.round(state.rpm * 100)}%` : rpmNum, state.isEv ? 'PWR' : 'x1000', state.rpm > 0.78 ? '#f43f5e' : '#f59e0b', true)
+  const parked = state.gearLabel === 'P' || state.gearLabel === 'N'
+  const tachFrac = parked ? (state.isEv ? 0 : 0.09) : clamp01(state.rpm)
+  const rpmNum = parked ? '0.8' : (0.8 + tachFrac * 6.7).toFixed(1)
+  drawDial(w * 0.77, tachFrac, state.isEv ? `${Math.round(tachFrac * 100)}%` : rpmNum, state.isEv ? 'PWR' : 'x1000', tachFrac > 0.78 ? '#f43f5e' : (state.isEv ? '#22d3ee' : '#f59e0b'), true)
 
-  // Center gear + heading badge between twin dials
+  // Center gear + heading badge between twin dials (lifted cleanly above the steering-wheel hub!).
   const midX = w * 0.5
   const gc = gearColors(state.gearLabel)
   ctx.fillStyle = gc.bg
-  roundRectPath(ctx, midX - 24, h * 0.20, 48, 36, 9)
+  roundRectPath(ctx, midX - 24, h * 0.13, 48, 34, 9)
   ctx.fill()
   ctx.fillStyle = gc.fg
-  ctx.font = `800 24px ${FONT_UI}`
+  ctx.font = `800 23px ${FONT_UI}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillText(state.gearLabel, midX, h * 0.20 + 18.5)
+  ctx.fillText(state.gearLabel, midX, h * 0.13 + 17.5)
 
   ctx.fillStyle = '#cbd5e1'
-  ctx.font = `700 18px ${FONT_UI}`
-  ctx.fillText(compassOf(state.headingDeg), midX, h * 0.58)
-  ctx.fillStyle = '#38bdf8'
+  ctx.font = `700 17px ${FONT_UI}`
+  ctx.fillText(compassOf(state.headingDeg), midX, h * 0.44)
+  ctx.fillStyle = state.isEv ? '#22d3ee' : '#38bdf8'
   ctx.font = `700 15px ${FONT_UI}`
-  ctx.fillText('AWD · AUTO', midX, h * 0.78)
+  ctx.fillText(state.isEv ? '94% · 412 KM' : 'AWD · AUTO', midX, h * 0.61)
 
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)'
   ctx.lineWidth = 2
@@ -1107,14 +1215,18 @@ export function carPlayCameraView(kind: 'dashcam' | 'backup', vehicle: Pick<Thin
 export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   const scr: Screens = await screensOf(opts.device, opts.format)
   const style = { ground: '#0a0d14', ink: '#f8fafc', glows: true, glow: 0.35, dim: 0.92 }
+  const hubStyle = { ground: 'transparent', ink: '#ffffff', glows: false, least: 0.34 }
   const saloonScreen: Screen = scr.add({ pixels: [SALOON_PIXELS[0], SALOON_PIXELS[1]], both: false, style })
   const suvScreen: Screen = scr.add({ pixels: [SUV_PIXELS[0], SUV_PIXELS[1]], both: false, style })
   const clusterScreen: Screen = scr.add({ pixels: [CLUSTER_PIXELS[0], CLUSTER_PIXELS[1]], both: false, style })
+  const hubBadgeScreen: Screen = scr.add({ pixels: [HUB_BADGE_PIXELS[0], HUB_BADGE_PIXELS[1]], both: false, style: hubStyle })
   saloonScreen.hidden = true
   suvScreen.hidden = true
   clusterScreen.hidden = true
+  hubBadgeScreen.hidden = true
+  let hubBadgePainted = false
 
-  const specCache = new WeakMap<Thing, { eyeKey: string; spec: CarPlayScreenSpec; clusterSpec?: CarPlayScreenSpec }>()
+  const specCache = new WeakMap<Thing, { eyeKey: string; spec: CarPlayScreenSpec; clusterSpec?: CarPlayScreenSpec; hubBadgeSpec?: CarPlayScreenSpec }>()
   const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false }
 
   // Pre-allocated scratch vectors for zero-GC per-frame 3D transform updates.
@@ -1124,6 +1236,9 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   const clAt: [number, number, number] = [0, 0, 0]
   const clHu: [number, number, number] = [1, 0, 0]
   const clHv: [number, number, number] = [0, 1, 0]
+  const hbAt: [number, number, number] = [0, 0, 0]
+  const hbHu: [number, number, number] = [1, 0, 0]
+  const hbHv: [number, number, number] = [0, 1, 0]
 
   let active = false
   let visible = false
@@ -1140,7 +1255,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   let reversing = false
   const displayCamera = (): 'backup' | 'dashcam' | null => reversing ? 'backup' : dashcamEnabled ? 'dashcam' : null
 
-  const resolveSpecs = (thing: Thing, parts: ReturnType<Living['look']>['parts']): { spec: CarPlayScreenSpec; clusterSpec?: CarPlayScreenSpec } | null => {
+  const resolveSpecs = (thing: Thing, parts: ReturnType<Living['look']>['parts']): { spec: CarPlayScreenSpec; clusterSpec?: CarPlayScreenSpec; hubBadgeSpec?: CarPlayScreenSpec } | null => {
     const profile = detectCarPlayProfile(thing, parts)
     if (!profile) return null
     const eye = thing.eye ?? (thing.seats?.[0] ? [thing.seats[0][0], thing.seats[0][1] + 12, thing.seats[0][2]] as [number, number, number] : [thing.size[0] / 2, thing.size[1] * 0.72, thing.size[2] / 2] as [number, number, number])
@@ -1151,8 +1266,9 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     const rawCells = thing.fine?.[0]?.cells
     const outside = { low: p0.low, size: p0.size, per: p0.per, ...(rawCells instanceof Uint16Array ? { cells: rawCells } : {}) }
     const spec = computeCarPlayScreenLocal(profile, { eye, outside, front: thing.motor.front })
-    const clusterSpec = profile === 'suv' ? computeRichterClusterLocal({ eye, outside, front: thing.motor.front }) : undefined
-    const next = { eyeKey, spec, clusterSpec }
+    const clusterSpec = computeClusterLocal(profile, { eye, outside, front: thing.motor.front })
+    const hubBadgeSpec = computeHubBadgeLocal(profile, { eye, front: thing.motor.front })
+    const next = { eyeKey, spec, clusterSpec, hubBadgeSpec }
     specCache.set(thing, next)
     return next
   }
@@ -1202,6 +1318,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         saloonScreen.hidden = true
         suvScreen.hidden = true
         clusterScreen.hidden = true
+        hubBadgeScreen.hidden = true
         syncDock(false, mm)
         return
       }
@@ -1216,10 +1333,11 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         saloonScreen.hidden = true
         suvScreen.hidden = true
         clusterScreen.hidden = true
+        hubBadgeScreen.hidden = true
         syncDock(false, mm)
         return
       }
-      const { spec, clusterSpec } = resolved
+      const { spec, clusterSpec, hubBadgeSpec } = resolved
 
       const p0 = look.parts[0]
       transformCarPlayScreenWorld(spec, p0, curAt, curHu, curHv)
@@ -1257,6 +1375,18 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         clusterScreen.at[0] = clAt[0]; clusterScreen.at[1] = clAt[1]; clusterScreen.at[2] = clAt[2]
         clusterScreen.hu[0] = clHu[0]; clusterScreen.hu[1] = clHu[1]; clusterScreen.hu[2] = clHu[2]
         clusterScreen.hv[0] = clHv[0]; clusterScreen.hv[1] = clHv[1]; clusterScreen.hv[2] = clHv[2]
+      }
+      const showHubBadge = Boolean(visible && inside && hubBadgeSpec)
+      hubBadgeScreen.hidden = !showHubBadge
+      if (showHubBadge && hubBadgeSpec) {
+        transformCarPlayScreenWorld(hubBadgeSpec, p0, hbAt, hbHu, hbHv)
+        hubBadgeScreen.at[0] = hbAt[0]; hubBadgeScreen.at[1] = hbAt[1]; hubBadgeScreen.at[2] = hbAt[2]
+        hubBadgeScreen.hu[0] = hbHu[0]; hubBadgeScreen.hu[1] = hbHu[1]; hubBadgeScreen.hu[2] = hbHu[2]
+        hubBadgeScreen.hv[0] = hbHv[0]; hubBadgeScreen.hv[1] = hbHv[1]; hubBadgeScreen.hv[2] = hbHv[2]
+        if (!hubBadgePainted) {
+          hubBadgeScreen.paint((pen, pw, ph) => paintRichterHubBadge(pen, pw, ph))
+          hubBadgePainted = true
+        }
       }
 
       if (!visible) return
@@ -1328,6 +1458,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       saloonScreen.destroy()
       suvScreen.destroy()
       clusterScreen.destroy()
+      hubBadgeScreen.destroy()
       active = false
       visible = false
       cameraScreen = null

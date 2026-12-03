@@ -118,6 +118,7 @@ import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
 import { createDeliveryEngine, type DeliveryController } from './delivery.ts'
 import { createDoorSmashApp } from './delivery-ui.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
+import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 
 const query = new URLSearchParams(location.search)
 const numbers = (name: string, fallback: number[]) => query.get(name)?.split(',').map(Number) ?? fallback
@@ -502,6 +503,8 @@ async function main() {
   ])
   restirPass = initRestir
   if (restirPass) march.setExternalPasses({ restir: restirPass })
+  // Lazy planar wet-floor reflection pass for glossy Studio Podium mode (#630): zero allocations outside podium.
+  const podiumRefl: PodiumReflection = createPodiumReflection(gpu, gpu.sceneFormat)
   // Small Magic (#226) and the live tools (#166): made off the first frame (`spellsReady`), null until they are there.
   let cleave: Cleave | null = null, rewind: Rewind | null = null, grass: Grass | null = null, rubble: AvbdRubble | null = null, combat: CombatTools | null = null
   /** The eye was moved by a jump, not gone there (an arrival, a trip on the map, a place the world gives, an interior's
@@ -1149,8 +1152,8 @@ async function main() {
     if (!landing || !seen.near || (first && !first.engaged && (!way || way.state === 'idle' || way.state === 'picking') && !!arrive && atArrival())) return
     landing = false
     farModel.left()
-    if (streetLife) streetLife.enabled = true
-    if (neighborhood) neighborhood.enabled = true
+    if (streetLife && !podiumActive) streetLife.enabled = true
+    if (neighborhood && !podiumActive) neighborhood.enabled = true
   }
   // An eye that turned, or a window screen that is up (an egg playing, eggs.ts), stirs it as a hand does.
   let looked = ''
@@ -1380,7 +1383,7 @@ async function main() {
     march.localLights.beginFrame(v, ancX, ancY, ancZ, preset, march.lights, march.rain)
     if (interiorSys?.active) {
       // Indoors at y = 420 m: only interior room lights (ceiling lamps, pizza oven glow) affect the room.
-      deliveryCtrl?.lights(march.localLights, (performance.now() - started) / 1000)
+      if (!podiumActive) deliveryCtrl?.lights(march.localLights, (performance.now() - started) / 1000)
       march.localLights.finishFrame()
       return
     }
@@ -1390,9 +1393,34 @@ async function main() {
     smoke.lights(march.localLights)
     portalLights?.(march.localLights)
     workbenchLights?.(march.localLights)
-    deliveryCtrl?.lights(march.localLights, (performance.now() - started) / 1000)
+    if (!podiumActive) deliveryCtrl?.lights(march.localLights, (performance.now() - started) / 1000)
     emitPlacedLamps(march.localLights)
     emitTunnelLights(march.localLights, v)
+    // Localized flickering amber-orange firelight tightly centered in the burning wreck's front engine bay (#584):
+    // scaled cleanly by daylight & tight 2.8m falloff so flames light the charred hood/engine without washing rear tires,
+    // gutted cargo interiors, or window rims bright orange in noon sunlight!
+    {
+      const tSec = (performance.now() - started) * 0.001
+      const flicker = 0.84 + 0.16 * Math.sin(tSec * 19.3) * Math.cos(tSec * 11.7)
+      const dayMul = 0.58 + 0.42 * march.lights
+      for (const ch of alive.chunks()) {
+        if (ch.cutKind !== 4) continue
+        const p = moving.get(ch.id)
+        if (!p) continue
+        const axis = (ch.hulkWheels?.motor.front ?? 0) & 3
+        const fLocal: [number, number, number] = axis === 0 ? [1, 0, 0] : axis === 1 ? [-1, 0, 0] : axis === 2 ? [0, 0, 1] : [0, 0, -1]
+        const [qx, qy, qz, qw] = p.rot
+        const tx = 2 * (qy * fLocal[2] - qz * fLocal[1])
+        const ty = 2 * (qz * fLocal[0] - qx * fLocal[2])
+        const tz = 2 * (qx * fLocal[1] - qy * fLocal[0])
+        const fwdX = fLocal[0] + qw * tx + (qy * tz - qz * ty)
+        const fwdY = fLocal[1] + qw * ty + (qz * tx - qx * tz)
+        const fwdZ = fLocal[2] + qw * tz + (qx * ty - qy * tx)
+        const fx = p.pos[0] + fwdX * 15, fy = p.pos[1] + fwdY * 15 + 4.8, fz = p.pos[2] + fwdZ * 15
+        const pwr = dayMul * flicker
+        march.localLights.addPoint(fx, fy, fz, 9.2 * pwr, 2.85 * pwr, 0.34 * pwr, 38, 11, 0.96, 130, LIGHT_EXTRA)
+      }
+    }
     if (BAY_ON && march.lights > 0.02) {
       const useClust = clusterLightsEnabled && march.localLights.clustered !== null && !off.has('clusterLights')
       const lampRadius = useClust
@@ -1464,7 +1492,7 @@ async function main() {
     if (!resetInProgress && !interiorSys?.frame(dt) && !alive.frame(dt) && !me.frame(dt)) walk(dt)
     stuntHud.frame(dt)
     phoneOs?.frame(dt)
-    deliveryCtrl?.frame(dt, (now - started) / 1000)
+    if (!podiumActive) deliveryCtrl?.frame(dt, (now - started) / 1000)
     shot?.after(dt)
     const budget = rate ? Math.max(1000 / rate, screenMs) : fastestMs
     if (!discontinuity) steer(budget, gap, resting)
@@ -1862,15 +1890,58 @@ async function main() {
         grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
       if (!indoors && !off.has('carplay')) carplay?.frame(now, seconds, v.eye)
+      // Real-time planar wet-floor Studio Podium reflection (#630): render reflected vehicle (pieces + wheels) into a
+      // half-res HDR target with an exact det=+1 Y-mirrored camera BEFORE main overlay prepare(), then composite onto
+      // the wet concrete floor inside overlay-tbdr so the real car occludes its reflection cleanly.
+      let drawPodiumRefl = false
+      if (podiumActive && !indoors && !off.has('pieces') && march.tubeLights.floorGloss > 0.2 && (falling.count > 0 || carWheels.count > 0)) {
+        const floorY = march.tubeLights.stageCenter[1]
+        if (v.eye[1] > floorY + 0.5) {
+          const reflView = podiumRefl.mirrorView(v, floorY)
+          const reflTarget = podiumRefl.acquireTarget(to.size)
+          const rAx = Math.floor(reflView.eye[0] / 64) * 64
+          const rAy = Math.floor(reflView.eye[1] / 64) * 64
+          const rAz = Math.floor(reflView.eye[2] / 64) * 64
+          march.tubeLights.upload(rAx, rAy, rAz)
+          const rw = !off.has('wheels') && carWheels.prepare(reflTarget, reflView)
+          const rp = falling.prepare(reflTarget, reflView, march.sun.s, (flags & MIRRORS) !== 0)
+          if (rw || rp) {
+            const reflEnc = device.createCommandEncoder({ label: 'podium-refl' })
+            const rpass = reflEnc.beginRenderPass({
+              label: 'podium-refl-scene',
+              colorAttachments: [{ view: reflTarget.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+              depthStencilAttachment: { view: reflTarget.depth, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' },
+            })
+            rpass.setViewport(0, 0, reflTarget.size[0], reflTarget.size[1], 0, 1)
+            rpass.setScissorRect(0, 0, reflTarget.size[0], reflTarget.size[1])
+            if (rw) carWheels.record(rpass)
+            if (rp) { falling.record(rpass); falling.recordGlass(rpass) }
+            rpass.end()
+            device.queue.submit([reflEnc.finish()])
+            drawPodiumRefl = podiumRefl.prepareComposite(
+              to.size,
+              v,
+              march.tubeLights.stageCenter,
+              march.tubeLights.fadeRadius,
+              march.tubeLights.floorGloss,
+              march.tubeLights.darkBackdrop,
+              overlayTemporal,
+            )
+          }
+          // Restore main camera's anchor-relative tube lights before the main encoder submits.
+          march.tubeLights.upload(Math.floor(v.eye[0] / 64) * 64, Math.floor(v.eye[1] / 64) * 64, Math.floor(v.eye[2] / 64) * 64)
+        }
+      }
       // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
       // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) (plus velocityView when TSR is active).
-      const drawShade = !indoors && !off.has('under') && alive.things.length > 0 && shade.prepare(to, v, shades(), groundUnder, march.day, march.sun.s, overlayTemporal)
+      const shadeLight = Math.max(march.day, march.tubeLights.active ? 0.94 : 0.52)
+      const drawShade = !indoors && !off.has('under') && (alive.things.length > 0 || alive.chunks().length > 0) && shade.prepare(to, v, shades(), groundUnder, shadeLight, march.sun.s, overlayTemporal)
       const drawTracks = !indoors && !off.has('under') && roadTracks.prepare(to, v, groundUnder, overlayTemporal)
       const drawWheels = !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal)
       const drawPieces = !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal)
-      const drawSigns = !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
-      const drawWalkInSigns = !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
-      const drawInteriorSigns = !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
+      const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
+      const drawWalkInSigns = !podiumActive && !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
+      const drawInteriorSigns = !podiumActive && !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       let drawCrumbs = false
       if (!indoors && !off.has('crumbs')) {
         // (crumbs and sparks bounce off what the picture shows, #166)
@@ -1880,9 +1951,9 @@ async function main() {
         drawCrumbs = debris.ready
       }
       const drawTubes = !indoors && march.tubeLights.prepare(to.size, v, overlayTemporal)
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0)
       overlayPasses.passes = overlayMask ? 1 : 0
       if (overlayMask) {
         if (indoors) {
@@ -1903,6 +1974,7 @@ async function main() {
         })
         pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
         pass.setScissorRect(0, 0, to.size[0], to.size[1])
+        if (drawPodiumRefl) podiumRefl.recordComposite(pass)
         if (drawShade) shade.record(pass)
         if (drawTracks) roadTracks.record(pass)
         if (drawWheels) carWheels.record(pass)
@@ -2003,7 +2075,7 @@ async function main() {
       }
 
       // What the engine's plugins draw (plugins.ts `passes`): after the world and whoever is in it, before the wand's marker.
-      pluginDraws.draw(encoder, to, v, seconds)
+      if (!podiumActive) pluginDraws.draw(encoder, to, v, seconds)
       staff.draw(encoder, to, v, seconds)
     }
     // The Cleave's seam and point and time's motes, over everything; then what they do to the whole picture (glow.ts).
@@ -2811,14 +2883,51 @@ async function main() {
     },
   })
   const stuntHud = stunts({ alive, hud: over, sound: () => ears?.voice ?? null })
-  /** Where under each living thing the ground is darkened (under.ts): its footprint, turned as it is, and how far it is off the ground. */
-  const shades = () => alive.things.flatMap((t) => {
-    const w = alive.where(t)
-    if (!w) return []
-    // Its turn about y: where its own x points (the turn's first column).
-    const top = groundUnder(w.at[0], w.at[1], w.at[2]), q = w.rot
-    return [{ at: w.at, yaw: Math.atan2(-2 * (q[0] * q[2] - q[1] * q[3]), 1 - 2 * (q[1] * q[1] + q[2] * q[2])), half: [t.size[0] / 2, t.size[2] / 2] as const, high: t.size[1], lift: Math.max(0, w.at[1] - t.size[1] / 2 - top) }]
-  })
+  /** Where under each living thing & destroyed vehicle chunk the ground is darkened (under.ts): footprint contact shadow + blast scorch stain under charred wrecks (#584). */
+  const shades = () => {
+    const out: { at: readonly [number, number, number]; yaw: number; half: readonly [number, number]; high: number; lift: number; scorch?: number }[] = []
+    for (const t of alive.things) {
+      const w = alive.where(t)
+      if (!w) continue
+      const top = groundUnder(w.at[0], w.at[1], w.at[2]), q = w.rot
+      out.push({ at: w.at, yaw: Math.atan2(-2 * (q[0] * q[2] - q[1] * q[3]), 1 - 2 * (q[1] * q[1] + q[2] * q[2])), half: [t.size[0] / 2, t.size[2] / 2] as const, high: t.size[1], lift: Math.max(0, w.at[1] - t.size[1] / 2 - top) })
+    }
+    for (const ch of alive.chunks()) {
+      const p = ch.piece
+      if (!p?.pos) continue
+      const q = p.rot
+      const invPer = 1 / Math.max(1, ch.per)
+      const hx = (ch.size[0] * invPer) * 0.5, hy = (ch.size[1] * invPer) * 0.5, hz = (ch.size[2] * invPer) * 0.5
+      // Transform local box center [hx, hy, hz] by piece quaternion to world coordinates.
+      const [qx, qy, qz, qw] = q
+      const tx = 2 * (qy * hz - qz * hy), ty = 2 * (qz * hx - qx * hz), tz = 2 * (qx * hy - qy * hx)
+      const cx = p.pos[0] + hx + qw * tx + (qy * tz - qz * ty)
+      const cy = p.pos[1] + hy + qw * ty + (qz * tx - qx * tz)
+      const cz = p.pos[2] + hz + qw * tz + (qx * ty - qy * tx)
+      // World-space horizontal extent of the rotated chunk OBB so flipped hoods/doors cast an accurate footprint.
+      const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qz * qw), r02 = 2 * (qx * qz + qy * qw)
+      const r10 = 2 * (qx * qy + qz * qw), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz - qx * qw)
+      const r20 = 2 * (qx * qz - qy * qw), r21 = 2 * (qy * qz + qx * qw), r22 = 1 - 2 * (qx * qx + qy * qy)
+      const halfY = Math.abs(r10) * hx + Math.abs(r11) * hy + Math.abs(r12) * hz
+      const top = groundUnder(cx, cy + 4, cz)
+      const lift = Math.max(0, cy - halfY - top)
+      const yaw = Math.atan2(-r20, r00)
+      const isHulk = ch.cutKind === 4
+      const flatHalfX = Math.max(2.5, Math.abs(r00) * hx + Math.abs(r01) * hy + Math.abs(r02) * hz)
+      const flatHalfZ = Math.max(2.5, Math.abs(r20) * hx + Math.abs(r21) * hy + Math.abs(r22) * hz)
+      if (isHulk) {
+        // Deep radial soot & blast-scorch stain beneath an exploded charred wreck hulk (#584).
+        out.push({ at: [cx, cy, cz], yaw, half: [hx * 1.42, hz * 1.42] as const, high: halfY * 2, lift, scorch: 0.92 })
+        out.push({ at: [cx, cy, cz], yaw, half: [hx, hz] as const, high: halfY * 2, lift })
+      } else if (ch.cutKind === 2) {
+        out.push({ at: [cx, cy, cz], yaw, half: [hx, hz] as const, high: halfY * 2, lift })
+      } else {
+        // Detached breakaway panel (hood, door, bumper): use world-axis horizontal footprint when rolled/flipped.
+        out.push({ at: [cx, cy, cz], yaw: 0, half: [flatHalfX * 0.92, flatHalfZ * 0.92] as const, high: Math.max(3, halfY * 2), lift })
+      }
+    }
+    return out
+  }
   /** Active drivable wheeled vehicles fed to the 3D wheel pass (wheels.ts). */
   const wheelVehicles = (): WheelVehicle[] => {
     const out: WheelVehicle[] = []
@@ -2869,6 +2978,7 @@ async function main() {
         look: { ...(hw.motor.wheels ?? {}), ...burntLook },
         hasFine: true,
         profile: hw.wheelProfile,
+        wrecked: true,
         steerInput: 0,
         fwdSpeed: 0,
       })
@@ -4389,8 +4499,8 @@ async function main() {
       },
     })
     streetLife = life
-    if (landing && first && !first.engaged) life.enabled = false
-    if (query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
+    if ((landing && first && !first.engaged) || podiumActive) life.enabled = false
+    if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, soloSimTime), true))
   }
   if (BAY_ON && !far && query.get('neighborhood') !== '0') {
     // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
@@ -4401,8 +4511,8 @@ async function main() {
       loadPayload: ensurePlacesPayload,
     })).then((n) => {
       neighborhood = n
-      if (landing && first && !first.engaged) n.enabled = false
-      if (query.get('people') !== '0') folk.from.push(observeNpcFolk(n.folk, true))
+      if ((landing && first && !first.engaged) || podiumActive) n.enabled = false
+      if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(n.folk, true))
     }).catch((e: unknown) => { console.warn(`no neighborhood places: ${e instanceof Error ? e.message : String(e)}`) })
   }
   // The realm's billboards and the banner its plane tows (#450, boards.ts): where each stands is the realm's record
@@ -5032,6 +5142,11 @@ async function main() {
         const wantPodium = env === 'podium'
         if (wantPodium === podiumActive) return
         podiumActive = wantPodium
+        if (streetLife) {
+          streetLife.enabled = !podiumActive
+          if (podiumActive) streetLife.reset()
+        }
+        if (neighborhood) neighborhood.enabled = !podiumActive
         inner.world_podium?.(wantPodium ? 1 : 0)
         march.maps = wantPodium ? false : query.get('maps') !== '0'
         world.setPodium(wantPodium)
@@ -5043,18 +5158,26 @@ async function main() {
           pose.yaw = (-131 * Math.PI) / 180
           pose.pitch = (-8.5 * Math.PI) / 180
         } else {
-          pose.x = 83.5
-          pose.y = Math.max(-2, core.ground_at(760, 4074) / M) + 2.4
-          pose.z = 412.9
+          if (STREAM) {
+            await underfoot(inner, 740, 4060)
+            await nearMain(inner, 740, 4060)
+          }
+          pose.x = 81.5
+          pose.y = Math.max(-2, core.ground_at(740, 4060) / M) + 2.4
+          pose.z = 411.5
           pose.yaw = (-53.75 * Math.PI) / 180
           pose.pitch = (-8.56 * Math.PI) / 180
         }
         world.update([pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE])
         resetTaa()
-        const waitEnd = performance.now() + 2500
-        while (performance.now() < waitEnd && world.stats.wholeLevels < 1) {
+        await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+        const needLevels = wantPodium ? 1 : 2
+        const waitEnd = performance.now() + (wantPodium ? 2500 : 6500)
+        while (performance.now() < waitEnd && (world.stats.wholeLevels < needLevels || world.stats.stale > 0 || world.stats.flying > 0)) {
           await new Promise<void>((r) => requestAnimationFrame(() => r()))
         }
+        resetTaa()
+        await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
       }
       const workbench = wb.createAssetWorkbench({
         pieces: falling,
@@ -5081,6 +5204,25 @@ async function main() {
         setWorkbenchLights: (fn) => { workbenchLights = fn },
         setEnvironment: setWorkbenchEnvironment,
         getEnvironment: () => (podiumActive ? 'podium' : 'city'),
+        clearStage: async () => {
+          const hasDirt = alive.chunks().length > 0 || bodies > 0 || burning > 0 || moving.size > 0 || world.done().length > 0
+          if (!hasDirt) return
+          for (const t of [...alive.things]) alive.vanish(t)
+          for (const piece of moving.values()) piece.destroy()
+          for (const l of lying) l.piece.destroy()
+          moving.clear(); lying = []; clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0
+          roadTracks.clear(); carWheels.clear(); cleave?.clear(); rubble?.clear(); smoke.clear(); debris.clear(); lastBlast = null
+          bodies = 0; burning = 0; running = false; flames = new Float32Array(0)
+          if (moverWorker) moverWorker.postMessage({ forget: true })
+          for (const e of world.swap([])) spoiled.push({ box: e.box })
+          core.world_forget()
+          inner.world_podium?.(podiumActive ? 1 : 0)
+          world.setPodium(podiumActive)
+          if (moverWorker) moverWorker.postMessage({ podium: podiumActive })
+          world.update([pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE])
+          resetTaa()
+          await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+        },
         resetTaa,
         smoothen,
       })

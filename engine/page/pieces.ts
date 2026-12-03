@@ -198,23 +198,27 @@ fn unfold(word: u32) -> vec3f {
   out.wear = vec2f(bent.scuff, bent.crease);
   return out;
 }
-// Whether a face is lit smooth: it has smooth words, and its smooth normal looks at the eye. One that looks away is a
-// face seen from behind its curve: the outside of a pillar or of the windscreen's stair seen through the glass from the
-// seat, which lit smooth mirrored the sky and glowed; or the very rim of a curve. Those are drawn as they always were.
+// Whether a face is lit smooth: it has smooth words, and its smooth normal looks at the eye. On smooth exterior
+// shells, keep smooth shading active down to grazing angles so curved horizontal bevel treads never snap back to raw
+// square axis normals (+Y bright-sky sawtooth triangles).
 fn smoothSeen(in: Out, rd: vec3f) -> bool {
   if (in.hasSmooth == 0u) { return false; }
   if (u.cell < 1.0 && eyeInsidePiece() && (in.inner != 0u || (in.kind & 15u) == 14u)) { return true; }
   if (u.cell < 1.0 && in.inner == 0u && (in.kind & 128u) != 0u && eyeInsidePiece()) { return dot(in.lit, -rd) > -0.22; }
+  if (u.cell < 1.0 && in.inner == 0u) { return dot(in.lit, -rd) > -0.35; }
   return dot(in.lit, -rd) > 0.0;
 }
-// The normal a smooth face is lit by: its smooth one, eased to its square one only as it turns all but edge-on to
-// the eye. Eased in from 17 degrees off grazing, as it once was, a stair's treads and risers were lit as themselves
-// wherever the surface was seen low: glass mirrored bands of sky across a fastback's rear window (#155), and a
-// roof seen from the chase camera was speckled dark red where each riser, tipped toward the eye, mirrored the street (#255).
+// The normal a smooth face is lit by: on smooth exterior faces, gently bend grazing normals slightly toward the eye
+// instead of snapping back to raw square in.facing (eliminating bright-sky sawtooth fangs along curved horizontal
+// bumper, tailgate, and lamp creases, #262).
 fn litBy(in: Out, rd: vec3f) -> vec3f {
   let nRaw = normalize(in.lit);
   let flipCab = eyeInsidePiece() && (in.inner != 0u || (in.kind & 15u) == 14u) && dot(nRaw, -rd) < 0.0;
   let n = select(nRaw, -nRaw, flipCab);
+  if (u.cell < 1.0 && in.inner == 0u && !eyeInsidePiece()) {
+    let nd = dot(n, -rd);
+    return select(n, normalize(n - rd * (0.08 - nd)), nd < 0.08);
+  }
   let w = select(smoothstep(0.0, 0.06, dot(n, -rd)), max(0.75, smoothstep(-0.22, 0.06, dot(n, -rd))), u.cell < 1.0 && ((in.inner != 0u) || ((in.kind & 15u) == 14u) || ((in.kind & 128u) != 0u)) && eyeInsidePiece());
   return normalize(mix(in.facing, n, w));
 }
@@ -240,35 +244,38 @@ fn carPaint(col: vec3f, n: vec3f, rd: vec3f, direct: f32) -> vec3f {
 // horizon, dark asphalt beneath. Only this body's own faces are asked, as above.
 fn streetEnv(back: vec3f, open: f32, edge: f32) -> vec3f {
   let up = clamp(back.y, 0.0, 1.0);
-  // (The sky's blue a third of the way to grey: at full strength a red bonnet mirrored purple and a dark one royal blue.)
-  var sky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(up, g.skyZenith.a));
-  sky = mix(sky, vec3f(dot(sky, vec3f(0.2126, 0.7152, 0.0722))), 0.35);
-  sky += g.skyHorizon.rgb * 0.28 * smoothstep(0.0, max(0.03, edge), back.y) * (1.0 - smoothstep(0.05, 0.24, back.y));
-  let near = g.skyHorizon.rgb * vec3f(0.42, 0.37, 0.31);
-  let road = g.skyHorizon.rgb * vec3f(0.07, 0.068, 0.066);
-  let ground = mix(road, near, smoothstep(-0.2, 0.0, back.y)) * mix(0.65, 1.0, open);
-  return mix(ground, sky, smoothstep(-edge, edge, back.y)) * (1.0 - tubeLights.header.w * 0.94);
+  // Crisp high-contrast automotive sky-to-asphalt reflection environment with gentle sky-cloud luminance variation
+  // so upward-facing sunlit hoods & roofs read unmistakably as glossy lacquered metal rather than flat matte clay.
+  let cloudVar = 0.90 + 0.22 * sin(back.x * 3.4 + back.z * 2.3) * cos(back.z * 2.7 - back.x * 1.9) * smoothstep(0.06, 0.55, up);
+  var sky = mix(g.skyHorizon.rgb * 1.22, g.skyZenith.rgb * 1.15, pow(up, g.skyZenith.a)) * mix(1.0, cloudVar, g.day);
+  sky = mix(sky, vec3f(dot(sky, vec3f(0.2126, 0.7152, 0.0722))), 0.22);
+  sky += g.skyHorizon.rgb * 0.48 * smoothstep(0.0, max(0.022, edge), back.y) * (1.0 - smoothstep(0.04, 0.22, back.y));
+  let near = g.skyHorizon.rgb * vec3f(0.26, 0.23, 0.20);
+  let road = g.skyHorizon.rgb * vec3f(0.028, 0.027, 0.029);
+  let ground = mix(road, near, smoothstep(-0.16, 0.0, back.y)) * mix(0.62, 1.0, open);
+  return mix(ground, sky, smoothstep(-edge, edge, back.y)) * (1.0 - min(tubeLights.header.w, 1.0) * 0.94);
 }
-// Soft horizon transition (matching fs_glint #155) so subtle 1-2 degree voxel-step normal ripples across fender
-// shoulders and doors flow cleanly instead of snapping sharply between bright sky and dark asphalt.
-fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.055); }
-// A smooth car's paint: the clear coat mirrors as Schlick says, the colour under it has a metal's sheen, and the sun is
-// a hard small spot in the coat. At a glance the coat mirrors no more than about a third (#255): the chase camera sees the
-// roof nearly along it, where Schlick's whole mirror of a blue sky turned a red roof lilac; and what it mirrors there is
-// the sky's light more than its blue, so the paint under it keeps its own colour, as a red car's roof does in a photograph.
+// Crisp horizon transition so curved fenders and doors catch an unmistakable liquid clearcoat horizon reflection line.
+fn street(back: vec3f, open: f32) -> vec3f { return streetEnv(back, open, 0.026); }
+// A smooth car's paint: glossy dielectric clearcoat over metallic basecoat with vivid sky/ground reflection contrast
+// and tight specular sun highlights so daylight vehicles read as wet automotive lacquer rather than matte clay.
 fn clearCoat(col: vec3f, albedo: vec3f, n: vec3f, rd: vec3f, direct: f32, open: f32, nSpread: f32) -> vec3f {
-  let f = 0.04 + 0.35 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 5.0);
+  let ndv = clamp(dot(-rd, n), 0.0, 1.0);
+  let f = 0.115 + 0.66 * pow(1.0 - ndv, 3.0);
   let back = reflect(rd, n);
   let env = street(back, open);
-  let mirrored = mix(env, vec3f(dot(env, vec3f(0.2126, 0.7152, 0.0722))), 0.8);
+  let luma = vec3f(dot(env, vec3f(0.2126, 0.7152, 0.0722)));
+  let horizonBand = smoothstep(-0.04, 0.03, back.y) * (1.0 - smoothstep(0.05, 0.26, back.y)) * g.day * open;
+  let mirrored = mix(env, luma, 0.24) + g.lightFill.rgb * (horizonBand * 0.58);
   let toSun = max(dot(back, u.sun), 0.0);
-  let sunScale = g.lightSun.rgb * mix(0.25, 1.25, g.day);
+  let sunScale = g.lightSun.rgb * mix(0.25, 1.50, g.day);
   // Specular anti-aliasing on high-curvature edges (A-pillars, mirror rims, fender creases) so sharp clearcoat
   // sun glints stay glossy on broad panels without aliasing into harsh white stair-step sparkles.
-  let specAA = 1.0 / (1.0 + nSpread * nSpread * 16.0);
-  let sheen = sunScale * (pow(toSun, 22.0) * direct * 0.35 * mix(vec3f(1.0), albedo, 0.55) * (0.35 + 0.65 * specAA));
-  let coat = sunScale * (pow(toSun, 150.0) * direct * 1.8 * specAA);
-  return col * (1.0 - f) + mirrored * f * mix(0.7, 1.0, open) + sheen + coat;
+  let specAA = 1.0 / (1.0 + nSpread * nSpread * 14.0);
+  let sheen = sunScale * (pow(toSun, 26.0) * direct * 0.56 * mix(vec3f(1.0), albedo, 0.42) * (0.40 + 0.60 * specAA));
+  let coat = sunScale * (pow(toSun, 190.0) * direct * 3.4 * specAA);
+  // Darken basecoat slightly under strong clearcoat Fresnel to preserve rich automotive color depth under sky bounce.
+  return col * (1.0 - f * 0.88) + mirrored * f * mix(0.78, 1.0, open) + sheen + coat;
 }
 // The colour of a smooth car's paint: as made, with a flake in it a fine cell across, not the town's blotches of wear.
 fn factoryPaint(kind: u32, fine: vec3f) -> vec3f {
@@ -321,18 +328,18 @@ fn vehicleLamp(in: Out, albedo: vec3f, lf: LampFrame, cornerMask: f32) -> vec3f 
   // Autonomous sensor status cyan/mint LEDs stay crisply lit regardless of headlight mode.
   let cyan = albedo.b > albedo.r * 1.4 && albedo.g > albedo.r * 1.3;
   if (cyan) { return albedo * (1.45 + min(head, 1.0) * 0.6); }
-  // Front lamps: rich signal-orange amber hazard blinkers + warm intense white headlights (crisper & hotter on high beam > 1.0).
+  // Front lamps: rich golden-amber Ref-6 top brow + signal-orange hazard blinkers + crisp non-blown-out white DRLs/projectors.
   if (along > 0.35 && faceFwd > -0.5) {
-    let amber = albedo.r > albedo.g * 1.4 && albedo.g > albedo.b * 2.2;
+    let amber = albedo.r > albedo.g * 1.38 && albedo.g > albedo.b * 2.0;
     if (amber) {
-      let amp = max(min(head, 0.7), hazard * 4.5);
+      let amp = max(min(head, 0.92), hazard * 4.5);
       if (amp <= 0.01) { return vec3f(0.0); }
-      return vec3f(1.3, 0.10, 0.002) * amp;
+      return vec3f(2.4, 0.72, 0.04) * amp;
     }
     if (head <= 0.01) { return vec3f(0.0); }
     let hi = clamp(head - 1.0, 0.0, 1.0);
-    let tint = mix(vec3f(1.0, 0.88, 0.66), vec3f(1.0, 0.97, 0.90), hi);
-    return tint * (min(head, 1.0) * 5.6 + hi * 8.5);
+    let tint = mix(vec3f(0.96, 0.97, 1.02), vec3f(1.0, 0.99, 0.96), hi);
+    return tint * (min(head, 1.0) * 2.65 + hi * 4.5);
   }
   // Rear lamps: dedicated white reverse lenses, deep orange-amber hazard blinkers, inner reverse zone on red clusters when reversing, steady crimson tails, blazing crimson brakes.
   if (along < -0.35 && faceFwd < 0.5) {
@@ -424,6 +431,89 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   let dt = detailAt(in.tex, in.own, dx, dy);
   return dt.band * smoothstep(0.5, 0.9, dt.pane) * dt.colour.a;
 }
+struct ProcBadge { hit: f32, albedo: vec3f, rough: f32 }
+fn evalRichterRoundel(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> ProcBadge {
+  let code = u32(u.detail);
+  let layer = i32(code >> 6u) - 1;
+  let per = f32(code & 63u);
+  let p = tex * per;
+  let n = normalize(own);
+  let isFront = n.x > 0.12;
+  let isRear = n.x < -0.20;
+  if (!isFront && !isRear) { return ProcBadge(0.0, vec3f(0.0), 0.25); }
+  let slotX = select(1036, 1032, isFront);
+  let m0 = textureLoad(detailTex, vec2i(slotX, 1038), layer, 0) * 255.0;
+  if (m0.r < 0.5) { return ProcBadge(0.0, vec3f(0.0), 0.25); }
+  let rad = max(m0.g * select(0.132, 0.162, isFront), 2.0);
+  let m1 = textureLoad(detailTex, vec2i(slotX + 1, 1038), layer, 0) * 255.0;
+  let m2 = textureLoad(detailTex, vec2i(slotX + 2, 1038), layer, 0) * 255.0;
+  let m3 = textureLoad(detailTex, vec2i(slotX + 3, 1038), layer, 0) * 255.0;
+  let bN2 = normalize(vec2f(m0.b / 255.0 * 2.0 - 1.0, m1.r / 255.0 * 2.0 - 1.0));
+  let bN = vec3f(bN2.x, bN2.y, 0.0);
+  if (dot(n, bN) < 0.22) { return ProcBadge(0.0, vec3f(0.0), 0.25); }
+  let center = vec3f(round(m1.g) * 256.0 + round(m1.b), round(m2.r) * 256.0 + round(m2.g), round(m2.b) * 256.0 + round(m3.r));
+  let d = p - center;
+  if (abs(dot(d, bN)) > rad * 1.45) { return ProcBadge(0.0, vec3f(0.0), 0.25); }
+  // Tangent plane basis: viewer looking at front sees -z on right, rear sees +z on right; v runs upward along hood/tailgate!
+  let uAxis = vec3f(0.0, 0.0, select(1.0, -1.0, isFront));
+  let vAxis = select(vec3f(bN2.y, -bN2.x, 0.0), vec3f(-bN2.y, bN2.x, 0.0), isFront);
+  let cp = vec2f(dot(d, uAxis), dot(d, vAxis)) / rad;
+  let cr = length(cp);
+  let dpx = max(length(dx * per), length(dy * per)) / rad;
+  let aa = clamp(dpx * 1.25, 0.010, 0.12);
+  let outerMask = 1.0 - smoothstep(0.985 - aa, 0.985 + aa, cr);
+  if (outerMask <= 0.001) { return ProcBadge(0.0, vec3f(0.0), 0.25); }
+  // Ref-1 Richter CNC metallic roundel: tight dark anodized outer groove, razor-sharp double concentric brushed-silver
+  // rings, dark gunmetal satin field, luminous anodized cobalt crescent, and radial-brushed metallic crimson cone!
+  let ang = atan2(cp.y, cp.x);
+  let sheen = 0.5 + 0.5 * clamp((cp.x * 0.72 + cp.y * 0.92), -1.0, 1.0);
+  let radialAniso = 0.62 + 0.38 * pow(abs(sin(ang * 2.0 + 0.62)), 1.6);
+  let brush = 0.94 + 0.06 * sin(cr * 68.0);
+  var col = mix(vec3f(0.024, 0.030, 0.040), vec3f(0.088, 0.102, 0.128), sheen * radialAniso) * brush;
+  let outerArc = 1.0 - smoothstep(0.73 - aa, 0.73 + aa, cr);
+  let innerCut = smoothstep(0.60 - aa, 0.60 + aa, length(cp - vec2f(-0.155, 0.0)));
+  let rightSide = smoothstep(-0.34, -0.08, cp.x);
+  let crescent = outerArc * innerCut * rightSide;
+  let blueCol = mix(vec3f(0.06, 0.28, 0.86), vec3f(0.28, 0.64, 1.00), sheen * 0.62 + radialAniso * 0.38);
+  col = mix(col, blueCol, crescent);
+  let redRim = 1.0 - smoothstep(0.365 - aa, 0.365 + aa, cr);
+  let redCore = 1.0 - smoothstep(0.32 - aa, 0.32 + aa, cr);
+  let coneHighlight = pow(abs(sin(ang * 2.0 + 0.58)), 2.2);
+  let redSheen = (0.36 + 0.64 * coneHighlight) * (0.68 + 0.32 * sheen);
+  let redCol = mix(vec3f(0.36, 0.018, 0.016), vec3f(1.00, 0.11, 0.075), redSheen);
+  col = mix(col, vec3f(0.008, 0.009, 0.012), redRim);
+  col = mix(col, redCol, redCore);
+  let ringOut = (1.0 - smoothstep(0.945 - aa, 0.945 + aa, cr)) * smoothstep(0.865 - aa, 0.865 + aa, cr);
+  let ringIn = (1.0 - smoothstep(0.82 - aa, 0.82 + aa, cr)) * smoothstep(0.755 - aa, 0.755 + aa, cr);
+  let chromeCol = mix(vec3f(0.58, 0.62, 0.68), vec3f(1.00, 1.00, 1.00), sheen * 0.60 + radialAniso * 0.40);
+  let rings = max(ringOut, ringIn * 0.96);
+  col = mix(col, chromeCol, rings);
+  let darkEdge = smoothstep(0.938 - aa, 0.972 + aa, cr);
+  col = mix(col, vec3f(0.012, 0.014, 0.018), darkEdge * 0.92);
+  return ProcBadge(outerMask, col, mix(0.13, 0.06, rings));
+}
+fn evalFrontProjectorGlow(tex: vec3f, own: vec3f) -> f32 {
+  let code = u32(u.detail);
+  let layer = i32(code >> 6u) - 1;
+  let per = f32(code & 63u);
+  let n = normalize(own);
+  if (n.x < 0.25) { return 0.0; }
+  let m0 = textureLoad(detailTex, vec2i(1040, 1038), layer, 0) * 255.0;
+  if (m0.r < 0.5) { return 0.0; }
+  let m1 = textureLoad(detailTex, vec2i(1041, 1038), layer, 0) * 255.0;
+  let m2 = textureLoad(detailTex, vec2i(1042, 1038), layer, 0) * 255.0;
+  let p = tex * per;
+  let halfW = m0.g;
+  let rx = max(m0.b * 0.25, 1.5);
+  let ry = max(m1.r * 0.25, 1.5);
+  let du = abs(p.z - halfW);
+  let d1 = length(vec2f((du - m1.g) / rx, (p.y - m1.b) / ry));
+  let d2 = length(vec2f((du - m2.r) / rx, (p.y - m2.g) / ry));
+  let d = min(d1, d2);
+  let core = 1.0 - smoothstep(0.32, 0.95, d);
+  let halo = 1.0 - smoothstep(0.75, 1.48, d);
+  return core * 0.85 + halo * 0.30;
+}
 fn materialFalseColour(stuff: u32) -> vec3f {
   switch (stuff) {
     case 1u: { return vec3f(0.28, 0.70, 0.24); }
@@ -478,15 +568,28 @@ fn evalSolid(in: Out) -> vec4f {
   var albedo: vec3f;
   if (polished && soft) { albedo = factoryPaint(in.kind, in.at - in.n * 0.5); }
   else { albedo = paint(in.kind, vec3i(floor(inside)) + u.cells, in.n, 1.0, fract(inside), 1.0 / (max(length(in.seen), 1.0) * u.tanHalf * 0.0022)); }
-  // Paint is on a car's outside. A face of a painted cell with no smooth words, on a thing that has them, looks into
-  // its cabin: the inside of its skin, which is its lining and dark. (Painted, the far pillar showed through the
-  // windows as a second car within the first.) So whether its smooth faces are drawn smooth or not.
-  let lining = polished && in.inner != 0u;
-  if (lining) { albedo = vec3f(0.012, 0.012, 0.014); }
+  // Paint is on a car's outside. A face of a painted cell (or any upper-greenhouse pillar/trim cell above the engine
+  // bay) with no smooth words looks into the cabin: the inside of its skin, which is its dark matte lining (#262).
+  // On cleaved/cropped chunks (detailSpan.x > 0.5), outward-facing exterior hood/fender faces whose smooth corner word
+  // was stripped by filterCarvedSurface keep their body paint, while sheared cut cross-section edges read as raw bare
+  // galvanized sheet steel instead of harsh 1-voxel black outline borders!
+  let fullX = in.at.x + u.texOffChar.x;
+  let cleavedExteriorPaint = u.detailSpan.x > 0.5 && polished && (
+    in.n.y > 0.5 ||
+    (fullX > u.detailSpan.x * 0.58 && abs(in.n.z) > 0.5) ||
+    (fullX > u.detailSpan.x * 0.86 && in.n.x > 0.5)
+  );
+  let inGreenhouse = u.detail >= 64.0 && in.at.y > u.midY * 1.05 && (u.detailSpan.x < 0.5 || fullX < u.detailSpan.x * 0.72);
+  let cleavedCutSteel = u.detailSpan.x > 0.5 && in.inner != 0u && polished && !cleavedExteriorPaint && !inGreenhouse && fullX > u.detailSpan.x * 0.44;
+  let lining = in.inner != 0u && !cleavedExteriorPaint && !cleavedCutSteel && (polished || (inGreenhouse && stuff != 15u));
+  if (lining) { albedo = vec3f(0.010, 0.011, 0.013); }
+  else if (cleavedCutSteel) { albedo = vec3f(0.30, 0.32, 0.35); }
   // Its detail over its cells' own colour, and how far the picture has a lamp here.
   var lens = 0.0;
   var glazed = 0.0;
   var detailCover = 0.0;
+  var procBadgeHit = 0.0;
+  var procBadgeRough = 0.20;
   let pictured = u.detail >= 64.0 && in.hasSmooth != 0u && !lining && stuff != 14u;
   if (pictured) {
     let dt = detailAt(in.tex, in.own, texDx, texDy);
@@ -494,6 +597,13 @@ fn evalSolid(in: Out) -> vec4f {
     detailCover = dt.colour.a;
     lens = smoothstep(0.25, 0.6, dt.lamp) * dt.colour.a;
     glazed = smoothstep(0.25, 0.6, dt.pane) * dt.colour.a;
+    let pb = evalRichterRoundel(in.tex, in.own, texDx, texDy);
+    if (pb.hit > 0.001) {
+      albedo = mix(albedo, pb.albedo, pb.hit);
+      detailCover = max(detailCover, pb.hit);
+      procBadgeHit = pb.hit;
+      procBadgeRough = pb.rough;
+    }
   }
   let lamp = stuff == 15u || lens > 0.5;
   let n = select(in.facing, litBy(in, rd), soft);
@@ -509,6 +619,7 @@ fn evalSolid(in: Out) -> vec4f {
   if (pictured && polished) {
     rough = mix(rough, mix(0.78, 0.42, chrome), detailCover * (1.0 - glazed) * (1.0 - lens));
     rough = mix(rough, 0.18, lens);
+    rough = mix(rough, procBadgeRough, procBadgeHit);
   }
   // Geometric specular anti-aliasing: broaden microfacet roughness across high-curvature smooth edges so GGX
   // specular stays silky on curved A-pillars, mirror housings, lens borders, and fender ridges instead of sparkling white.
@@ -517,12 +628,63 @@ fn evalSolid(in: Out) -> vec4f {
   // so dark hoods read as calm painted metal rather than a blinding silver foil strip along the windshield base,
   // and keep cabin lining strictly matte.
   let fromSeat = u.cell < 1.0 && eyeInsidePiece();
-  if (fromSeat && (lining || stuff == 14u)) { rough = max(rough, 0.88); }
+  // Interior-facing backsides of a car's outer shell (A/B/C-pillar inner walls, roof headliner, cowl back) seen
+  // either from the driver's seat or through the windshields are dark matte cabin trim, never exterior car paint (#262).
+  // Strictly exclude protruding exterior wing mirrors (abs(z - midZ) >= midZ * 0.78) and exterior roof rails (y >= midY * 1.78)
+  // so downward/inward faces on mirror undersides and roof rails never turn into black checkerboard patches!
+  let onWingMirror = abs(in.at.z - u.midZ) > u.midZ * 0.78 && in.at.y < u.midY * 1.38 && in.at.x > u.midX * 1.00 && in.at.x < u.midX * 1.36;
+  let insideCabinBounds = !onWingMirror && abs(in.at.z - u.midZ) < u.midZ * 0.88 && in.at.y < u.midY * 1.84;
+  let fromCenter = normalize(in.at - vec3f(u.midX, u.midY, u.midZ) + vec3f(1e-4));
+  // Outside the car (!fromSeat), never overwrite smooth exterior B/C-pillar, mirror-stalk, or door-handle faces
+  // (in.inner == 0u) with pitch-black cabin headliner — only genuinely inward interior back-faces qualify!
+  let smoothInward = in.hasSmooth != 0u && dot(normalize(in.own), fromCenter) < select(-0.38, 0.14, fromSeat);
+  let greenhouseBack = in.at.y > u.midY * 1.08 && in.at.x > u.midX * 0.24 && in.at.x < u.midX * 1.50 && dot(in.n, fromCenter) < select(-0.42, -0.12, fromSeat);
+  let inGreenhouseInner = in.inner != 0u && in.at.y > u.midY * 1.08 && in.at.x < u.midX * 1.50;
+  let inCabinShell = !cleavedCutSteel && u.detail >= 64.0 && insideCabinBounds && in.at.y > u.midY * 0.88 && in.at.x > u.midX * 0.22 && in.at.x < u.midX * 1.54 && (
+    (fromSeat && in.n.y < -0.5) ||
+    (fromSeat && abs(in.n.z) > 0.5 && in.n.z * (in.at.z - u.midZ) < 0.0) ||
+    smoothInward ||
+    greenhouseBack ||
+    inGreenhouseInner ||
+    (fromSeat && (in.inner != 0u || in.hasSmooth == 0u || in.n.x < -0.5))
+  );
+  if (inCabinShell || lining) {
+    albedo = vec3f(0.020, 0.022, 0.026);
+    rough = 0.92;
+    glazed = 0.0;
+    lens = 0.0;
+  } else if (cleavedCutSteel) {
+    rough = 0.36;
+  } else if (fromSeat && stuff == 14u) { rough = max(rough, 0.88); }
   else if (fromSeat && polished && !lining) { rough = max(rough, 0.56); }
   // On smooth car paint, lift shallow stair-step openness (0.78..1.0 along gentle hood/roof slopes) toward 1.0 so
   // individual 2.5 cm treads do not cast dark horizontal AO stripes, while keeping deep wheel wells & grilles shaded.
-  let open = select(in.open, mix(0.38, 1.0, smoothstep(0.0, 0.78, (in.open - 0.38) / 0.62)), soft && polished);
-  var coat = 1.0;
+  let open = select(in.open, mix(0.38, 1.0, smoothstep(0.0, 0.78, (in.open - 0.38) / 0.62)), soft && polished && !inCabinShell && !lining);
+  var coat = select(1.0, 0.0, inCabinShell || lining || cleavedCutSteel);
+  // Subtle analytical 1-pixel anti-aliased stamped automotive panel shutlines (hood-to-fender + door seams) so exterior
+  // body panels read as real stamped coachwork instead of a monolithic clay shell.
+  if (u.detail >= 64.0 && polished && soft && !inCabinShell && !lining && !cleavedCutSteel && !fromSeat && detailCover < 0.18 && in.wear.x < 0.05) {
+    let fullS = select(vec3f(u.midX, u.midY, u.midZ) * 2.0, u.detailSpan.xyz, u.detailSpan.x > 0.5);
+    let sx = (in.at.x + u.texOffChar.x) / max(fullS.x, 1.0);
+    let sy = (in.at.y + u.texOffChar.y) / max(fullS.y, 1.0);
+    let sz = abs((in.at.z + u.texOffChar.z) - fullS.z * 0.5) / max(fullS.z * 0.5, 1.0);
+    let fwX = max(fwidth(sx), 0.0014);
+    let fwZ = max(fwidth(sz), 0.0022);
+    let hoodBand = smoothstep(0.67, 0.70, sx) * (1.0 - smoothstep(0.93, 0.96, sx)) * smoothstep(0.45, 0.52, sy) * smoothstep(0.35, 0.65, in.own.y);
+    let hoodSeam = (1.0 - smoothstep(0.0024, 0.0024 + fwZ * 1.15, abs(sz - 0.77))) * hoodBand;
+    let sideFace = smoothstep(0.58, 0.82, abs(in.own.z));
+    let doorY = smoothstep(0.15, 0.19, sy) * (1.0 - smoothstep(0.56, 0.60, sy));
+    let frontDoorLine = (1.0 - smoothstep(0.0015, 0.0015 + fwX * 1.15, abs(sx - 0.655))) * doorY * sideFace;
+    let midDoorLine = (1.0 - smoothstep(0.0015, 0.0015 + fwX * 1.15, abs(sx - 0.425))) * doorY * sideFace;
+    let rearDoorX = 0.245 + 0.035 * smoothstep(0.24, 0.52, sy);
+    let rearDoorLine = (1.0 - smoothstep(0.0015, 0.0015 + fwX * 1.15, abs(sx - rearDoorX))) * smoothstep(0.24, 0.28, sy) * (1.0 - smoothstep(0.56, 0.60, sy)) * sideFace;
+    let shutline = max(max(hoodSeam, frontDoorLine), max(midDoorLine, rearDoorLine)) * (1.0 - smoothstep(24.0, 58.0, length(in.seen)));
+    if (shutline > 0.005) {
+      albedo = mix(albedo, albedo * 0.14 + vec3f(0.004, 0.004, 0.005), shutline * 0.82);
+      rough = mix(rough, 0.82, shutline * 0.75);
+      coat *= 1.0 - shutline * 0.85;
+    }
+  }
   var brokenLamp = 0.0;
   let hasLampAxis = u.lampAxis != 0.0;
   var lf = LampFrame(0.0, 0.0, 0.0, false);
@@ -531,16 +693,27 @@ fn evalSolid(in: Out) -> vec4f {
     lf = vehicleLampFrame(in);
     cornerMask = cornerMaskOf(lf);
   }
+  let lampPowered = select(1.0, cornerMask, hasLampAxis);
   if (lamp) {
     if (in.hasSmooth != 0u && in.wear.x > 0.001) {
       brokenLamp = deformLamp(in.wear.x);
     }
-    if (hasLampAxis) {
+    // Only shatter the housing when the vehicle itself suffered impact damage (not on a cleanly cleaved unpowered nose clip!).
+    if (hasLampAxis && (u.detailSpan.x < 0.5 || in.wear.x > 0.04)) {
       brokenLamp = max(brokenLamp, smoothstep(0.15, 0.02, cornerMask));
     }
     if (brokenLamp > 0.001) {
-      albedo = mix(albedo, vec3f(0.026, 0.029, 0.034), brokenLamp);
-      rough = mix(rough, 0.68, brokenLamp);
+      // Clean recessed shattered automotive headlight housing: deep black optical cavity + bold angled glass/chrome shards.
+      let crackA = abs(fract(in.tex.z * 0.30 + in.tex.y * 0.44) - 0.5);
+      let crackB = abs(fract(in.tex.z * 0.42 - in.tex.y * 0.28 + 0.35) - 0.5);
+      let shardEdge = 1.0 - smoothstep(0.008, 0.024, min(crackA, crackB));
+      let cavityBand = smoothstep(0.28, 0.78, deformNoise(in.tex * 0.32));
+      let chromeShard = smoothstep(0.68, 0.84, deformNoise(in.tex * 0.26 + vec3f(1.4, 2.8, 0.6))) * smoothstep(0.35, 0.65, cavityBand);
+      let deadCavity = mix(vec3f(0.004, 0.005, 0.008), vec3f(0.018, 0.021, 0.028), cavityBand);
+      let brokenRefl = mix(deadCavity, vec3f(0.56, 0.60, 0.68), chromeShard * 0.82);
+      let shardCol = mix(brokenRefl, vec3f(0.78, 0.84, 0.92), shardEdge * 0.62);
+      albedo = mix(albedo, shardCol, brokenLamp);
+      rough = mix(rough, mix(0.55, 0.10, max(shardEdge, chromeShard)), brokenLamp);
     }
   } else if (in.hasSmooth != 0u && in.wear.x > 0.001 && polished) {
       // Only the closest contact leaves a transfer mark. The strike direction and
@@ -593,15 +766,45 @@ fn evalSolid(in: Out) -> vec4f {
         rough = mix(rough, 0.94, seam);
         coat *= (1.0 - lipBand * 0.82) * (1.0 - seam);
       }
+      // On a hard frontal/corner crash, add a crisp dark popped hood-lip gap & chipped bare-steel crease strictly
+      // inside the impact scar (in.wear.y > 0.08 keeps test/deform.mjs outsideContact == 0!) so crushed noses read unmistakably.
+      let frontCrash = (1.0 - sideHit) * smoothstep(0.11, 0.18, depthRatio) * smoothstep(0.16, 0.42, in.wear.y) * detail;
+      if (frontCrash > 0.01) {
+        let scrapeNoise = deformNoise(vec3f(across * 2.2, rel.y * 5.0, inward * 2.4));
+        let ridgeChip = smoothstep(0.54, 0.78, scrapeNoise) * smoothstep(0.22, 0.52, in.wear.x) * frontCrash;
+        let bareSteel = mix(vec3f(0.16, 0.17, 0.19), vec3f(0.52, 0.54, 0.58), smoothstep(0.64, 0.84, scrapeNoise));
+        albedo = mix(albedo, bareSteel, ridgeChip * 0.78);
+        rough = mix(rough, 0.38, ridgeChip * 0.65);
+        coat *= 1.0 - ridgeChip * 0.80;
+        // Dark popped front hood-lip crease line across the buckled impact front
+        let hoodSeamY = 0.08 * sin(across * 1.4) + 0.04 * (scrapeNoise - 0.5);
+        let hDist = abs(materialAt.y - hoodSeamY);
+        let aaH = max(length(in.seen) * u.tanHalf * 0.0032, 0.012);
+        let hoodGap = (1.0 - smoothstep(0.048 - aaH, 0.048 + aaH, hDist)) * smoothstep(0.24, 0.55, in.wear.y) * frontCrash;
+        albedo = mix(albedo, vec3f(0.014, 0.015, 0.018), hoodGap * 0.92);
+        rough = mix(rough, 0.94, hoodGap);
+        coat *= 1.0 - hoodGap;
+      }
   }
   let ch = clamp(u.texOffChar.w, 0.0, 1.0);
   if (ch > 0.001) {
-    let sootNoise = deformNoise(in.tex * 0.19) * 0.55 + deformNoise(in.tex * 0.53 + vec3f(7.1, 3.4, 9.2)) * 0.45;
-    let scorchMask = clamp(ch * (0.90 + 0.20 * sootNoise), 0.0, 1.0);
-    let scorchCol = mix(vec3f(0.012, 0.011, 0.013), vec3f(0.040, 0.035, 0.033), sootNoise);
+    // Variegated heat-blistered automotive wreck surface: deep carbon soot, pale heat-calcined ash-white roof/hood
+    // blisters, oxidized rust-orange heat rings around the burned engine bay, and exposed scorched bare steel edges!
+    let macroN = deformNoise(in.tex * 0.075);
+    let midN = deformNoise(in.tex * 0.21 + vec3f(4.3, 1.7, 6.2));
+    let fineN = deformNoise(in.tex * 0.58 + vec3f(11.1, 7.4, 3.9));
+    let sootN = macroN * 0.50 + midN * 0.35 + fineN * 0.15;
+    let ashPatch = smoothstep(0.58, 0.80, macroN * 0.65 + midN * 0.35) * smoothstep(0.25, 0.72, max(n.y, 0.0) * 0.75 + 0.25);
+    let rustPatch = smoothstep(0.58, 0.82, deformNoise(in.tex * 0.14 + vec3f(19.2, 5.1, 2.8))) * (1.0 - ashPatch * 0.8);
+    let bareEdge = smoothstep(0.68, 0.86, fineN * 0.6 + midN * 0.4) * select(0.25, 0.85, polished);
+    var scorchCol = mix(vec3f(0.008, 0.008, 0.010), vec3f(0.030, 0.029, 0.028), sootN);
+    scorchCol = mix(scorchCol, vec3f(0.090, 0.028, 0.010), rustPatch * 0.30);
+    scorchCol = mix(scorchCol, vec3f(0.155, 0.150, 0.145), ashPatch * 0.64);
+    scorchCol = mix(scorchCol, vec3f(0.125, 0.130, 0.140), bareEdge * 0.48);
+    let scorchMask = clamp(ch * (0.90 + 0.14 * sootN), 0.0, 1.0);
     albedo = mix(albedo, vec3f(dot(albedo, vec3f(0.3, 0.6, 0.1))), clamp(ch * 1.15, 0.0, 1.0));
-    albedo = mix(albedo, scorchCol, scorchMask * mix(0.72, 0.96, select(0.0, 1.0, polished)));
-    rough = mix(rough, 0.96, ch);
+    albedo = mix(albedo, scorchCol, scorchMask * mix(0.95, 0.98, select(0.0, 1.0, polished)));
+    rough = mix(rough, mix(0.94, 0.44, bareEdge * 0.75), ch);
     coat *= (1.0 - ch);
     glazed *= clamp(1.0 - ch * 3.0, 0.0, 1.0);
     brokenLamp = max(brokenLamp, ch);
@@ -647,65 +850,115 @@ fn evalSolid(in: Out) -> vec4f {
     if (sunny >= 0.0) { direct *= sunny; }
   }
   let dynLamp = lamp && hasLampAxis;
-  let studioEnvKeep = 1.0 - tubeLights.header.w * 0.90;
-  direct *= studioEnvKeep;
+  let envDim = min(tubeLights.header.w, 1.0);
+  let zebraMode = smoothstep(1.2, 1.8, tubeLights.header.w);
+  let studioEnvKeep = 1.0 - envDim * 0.90;
+  let inSeatCabin = fromSeat && u.detail < 64.0 && u.cell < 0.2;
+  let seatInteriorDim = select(1.0, 0.52, inSeatCabin);
+  direct *= studioEnvKeep * select(1.0, 0.16, inCabinShell || lining) * seatInteriorDim;
   var col = shade(albedo, n, rd, u.sun, direct, open, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp)) * studioEnvKeep;
+  // Soft diffused sky light through the front windscreen + subtle leather/alcantara wrap inside the driver cabin
+  // (covering both the fine cabin interior piece AND the dark A-pillar/header shell lining seen from the seat!).
+  if (inSeatCabin || (fromSeat && (inCabinShell || lining))) {
+    let skyDay = mix(0.22, 1.0, g.day) * studioEnvKeep;
+    let windWrap = max(dot(n, normalize(vec3f(0.35, 0.85, -0.15))) * 0.5 + 0.5, 0.0);
+    let rimView = pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 2.4);
+    if (inSeatCabin) {
+      let leatherSheen = vec3f(0.11, 0.12, 0.14) * (0.35 + 0.65 * windWrap) * rimView * skyDay;
+      col += albedo * vec3f(0.46, 0.50, 0.56) * (0.38 + 0.62 * windWrap) * skyDay + leatherSheen;
+    } else {
+      // Lift dark A-pillar & windshield header lining from crushed #000 to soft matte anthracite headliner fabric.
+      let linerBase = max(albedo, vec3f(0.045, 0.048, 0.054));
+      col += linerBase * vec3f(0.42, 0.46, 0.52) * (0.45 + 0.55 * windWrap) * skyDay;
+    }
+  }
   // A lamp the picture draws shines as the picture has it: a tail lamp where it is red, brightest where it is.
-  // (A red one at a fifth of the strength a lamp of cells has, and two fifths when braking: the whole of a lens
-  // shines here and not a few cells of it, and at full strength the picture's tone took a braking car's lamps to
-  // white, as its reversing lamps are.)
+  // Preserve distinct Ref-6 amber brow + twin projector/DRL hotspots at night and crisp crimson BMW L-blade tails.
   if (dynLamp) {
     var shine = vehicleLamp(in, albedo, lf, cornerMask) * (1.0 - brokenLamp);
     if (pictured) {
       let lampVis = max(lens, select(0.0, 0.85, stuff == 15u));
       let headLampVis = smoothstep(0.32, 0.82, lampVis);
       let lum = dot(albedo, vec3f(0.3, 0.6, 0.1));
-      let headMod = headLampVis * mix(0.32, 1.0, smoothstep(0.012, 0.16, lum));
-      let rearMod = lampVis * smoothstep(0.02, 0.22, lum) * select(1.0, select(0.20, 0.30, shine.r > 5.0), shine.g < shine.r * 0.2);
+      let isAmberBrow = albedo.r > albedo.g * 1.38 && albedo.g > albedo.b * 2.0;
+      let headMod = headLampVis * select(mix(0.08, 1.0, smoothstep(0.04, 0.28, lum)), 1.0, isAmberBrow);
+      let redPipe = smoothstep(0.56, 0.90, albedo.r);
+      let isRedRear = shine.g < shine.r * 0.2;
+      let redScale = mix(0.032, select(0.20, 0.34, shine.r > 5.0), redPipe);
+      let rearMod = lampVis * smoothstep(0.02, 0.18, lum) * select(1.0, redScale, isRedRear);
       shine *= select(rearMod, headMod, lf.along >= 0.0);
+      // Ignite BOTH dual circular optical projector lenses inside Ref-6 headlights cleanly without blooming away the U-DRLs & amber brow!
+      if (lf.along > 0.35 && u.lampHead > 0.05) {
+        let proj = evalFrontProjectorGlow(in.tex, in.own) * headLampVis * lampPowered * (1.0 - brokenLamp);
+        if (proj > 0.001) {
+          shine = max(shine, vec3f(0.94, 0.97, 1.08) * (proj * (3.3 + 2.0 * min(u.lampHead, 1.6))));
+        }
+      }
     }
     col += shine;
   }
   // Non-paint detail-atlas features (matte rubber A-pillar seals, frit borders, dark grilles, mirror stalks, lamp rims)
-  // have detailCover > 0 over a painted cell and must not receive glossy clearcoat glare.
-  let paintCoat = coat * (1.0 - detailCover * 0.90 * (1.0 - lens)) * select(1.0, 0.18, fromSeat);
+  // have detailCover > 0 over a painted cell and must not receive glossy clearcoat glare, except metallic badges!
+  let paintCoat = coat * (1.0 - detailCover * 0.90 * (1.0 - lens) * (1.0 - procBadgeHit * 0.85)) * select(1.0, 0.18, fromSeat);
   if (polished && !lining && paintCoat > 0.001) { col = mix(col, select(carPaint(col, in.facing, rd, direct), clearCoat(col, albedo, n, rd, direct, open, nSpread), soft), paintCoat); }
-  // A lamp the picture draws is under a clear polycarbonate cover (#262): it mirrors the street as glass does, strongly
-  // at a glance, and takes the sun as a tight hot spot; by day a headlamp's cool white light guides glow a little (not
-  // so much as to bloom), its dark reflector housing staying dark.
+  // A lamp the picture draws is under a curved glossy clear polycarbonate cover (#262): strong Fresnel reflections of
+  // sky and studio LEDs + crisp specular highlight; DRL/brow emission strictly requires electrical power (lampPowered > 0.5)
+  // so severed nose clips and smashed corners go immediately dark!
   if (pictured && lens > 0.05 && !lining && !fromSeat && ch <= 0.5 && brokenLamp < 0.95) {
     let facingEye = clamp(dot(-rd, n), 0.0, 1.0);
-    let fres = 0.06 + 0.56 * pow(1.0 - facingEye, 4.0);
+    let fres = 0.09 + 0.72 * pow(1.0 - facingEye, 3.0);
     let specAA = 1.0 / (1.0 + nSpread * nSpread * 16.0);
-    col = mix(col, streetEnv(reflect(rd, n), open, 0.03), fres * lens * (1.0 - brokenLamp));
-    col += vec3f(pow(max(dot(n, normalize(u.sun - rd)), 0.0), 180.0) * direct * 1.6 * specAA * lens * (1.0 - brokenLamp));
+    col = mix(col, streetEnv(reflect(rd, n), open, 0.025) * studioEnvKeep, fres * lens * (1.0 - brokenLamp));
+    col += vec3f(pow(max(dot(n, normalize(u.sun - rd)), 0.0), 220.0) * direct * 2.1 * specAA * lens * (1.0 - brokenLamp));
+    let powerOn = smoothstep(0.10, 0.60, lampPowered) * (1.0 - brokenLamp);
     let hi = max(albedo.r, max(albedo.g, albedo.b));
     let neutral = 1.0 - smoothstep(0.12, 0.3, (hi - min(albedo.r, min(albedo.g, albedo.b))) / max(hi, 0.001));
-    col += albedo * (smoothstep(0.42, 0.72, detailLum) * neutral * lens * 0.35 * (1.0 - brokenLamp));
+    let studioDark = smoothstep(0.35, 0.80, envDim);
+    let drlBoost = mix(0.38, 1.40, studioDark);
+    col += albedo * (smoothstep(0.42, 0.72, detailLum) * neutral * lens * drlBoost * powerOn);
+    if (studioDark > 0.01 && u.lampHead <= 0.05 && hasLampAxis && powerOn > 0.01) {
+      let amberBrow = smoothstep(0.28, 0.60, albedo.r) * smoothstep(1.30, 1.85, albedo.r / max(albedo.g, 0.005)) * smoothstep(2.0, 4.0, albedo.g / max(albedo.b, 0.003));
+      if (lf.along > 0.35 && amberBrow > 0.01) {
+        col += vec3f(1.38, 0.36, 0.018) * (amberBrow * lens * studioDark * powerOn);
+      }
+      if (lf.along < -0.35) {
+        let redPipe = smoothstep(0.40, 0.85, albedo.r) * smoothstep(2.0, 4.5, albedo.r / max(albedo.g, 0.005));
+        col += vec3f(1.0, 0.025, 0.012) * ((0.18 + 1.15 * redPipe) * lens * studioDark * powerOn);
+      }
+    }
   }
-  // Subtle night rear license-plate lamp illumination so CA plate stays readable in dark shots.
-  if (pictured && u.lampHead > 0.05 && hasLampAxis && lf.along < -0.75 && lf.across < 0.28 && lf.faceFwd < -0.5 && detailCover > 0.5 && detailLum > 0.45 && ch <= 0.5) {
-    col += albedo * (0.45 * min(u.lampHead, 1.0));
+  // Subtle night rear license-plate lamp illumination so CA plate stays readable without glowing like a backlit screen.
+  if (pictured && u.lampHead > 0.05 && hasLampAxis && lf.along < -0.68 && lf.across < 0.30 && lf.faceFwd < -0.45 && detailCover > 0.45 && detailLum > 0.28 && ch <= 0.5) {
+    col += albedo * (0.18 * min(u.lampHead, 1.0));
   }
   // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
   if (glazed > 0.0) {
     let pn = litBy(in, rd);
     let glass = looks.material[11];
     let gMir = paneMirror(rd, pn, true);
-    let seenIn = albedo * 0.2 * studioEnvKeep + shade(glass.colour, pn, rd, u.sun, direct * studioEnvKeep, open, glass.rough, 0.0) * (0.1 * studioEnvKeep) + streetEnv(reflect(rd, pn), open, 0.045) * gMir + evalTubeGlass(worldP, pn, rd, gMir);
+    let glassStudioMir = mix(gMir, mix(0.28, 0.92, pow(1.0 - clamp(dot(-rd, pn), 0.0, 1.0), 3.0)), smoothstep(0.2, 0.8, envDim));
+    let seenIn = albedo * 0.2 * studioEnvKeep + shade(glass.colour, pn, rd, u.sun, direct * studioEnvKeep, open, glass.rough, 0.0) * (0.1 * studioEnvKeep) + streetEnv(reflect(rd, pn), open, 0.045) * gMir * studioEnvKeep + evalTubeGlass(worldP, pn, rd, glassStudioMir);
     col = mix(col, seenIn, glazed);
   }
-  if (g.weather.z > 0.0 && tubeLights.header.w < 0.95) {
+  if (g.weather.z > 0.0 && envDim < 0.95) {
     let townPool = pieceTownLamps(worldP, n);
-    if (townPool > 0.0) { col += albedo * vec3f(1.0, 0.78, 0.48) * townPool * g.weather.z * 1.5 * (1.0 - tubeLights.header.w); }
+    if (townPool > 0.0) { col += albedo * vec3f(1.0, 0.78, 0.48) * townPool * g.weather.z * 1.5 * (1.0 - envDim); }
   }
-  if (localLights.info.x > 0u && !dynLamp) {
-    col += evalLocalLights(worldP, n, rd, albedo, rough, select(0.0, paintCoat, polished), 0.0);
+  if (localLights.info.x > 0u) {
+    let charDamp = select(1.0, 1.0 - ch * 0.12, ch > 0.25);
+    col += evalLocalLights(worldP, n, rd, albedo, rough, select(0.0, paintCoat, polished), 0.0) * charDamp;
   }
-  if (tubeLights.header.x > 0.5 && !dynLamp) {
-    let tubeCoat = select(0.0, paintCoat, polished && !lining) + select(0.0, lens * 0.85 * (1.0 - brokenLamp), pictured && lens > 0.05 && !lining && !fromSeat);
-    let tubeMet = select(0.0, 0.78, stuff == 12u || stuff == 13u);
-    col += evalTubeLights(worldP, n, rd, albedo, rough, tubeMet, clamp(tubeCoat, 0.0, 1.0), nSpread);
+  if (tubeLights.header.x > 0.5 && !lining && !inCabinShell && !inSeatCabin) {
+    let tubeCoat = select(0.0, paintCoat, polished) + select(0.0, lens * 0.92 * (1.0 - brokenLamp), pictured && lens > 0.05 && !fromSeat);
+    let tubeMet = select(0.0, 0.78, (stuff == 12u || stuff == 13u) && lens <= 0.05);
+    let tubeRough = select(rough, 0.14, pictured && lens > 0.05);
+    col += evalTubeLights(worldP, n, rd, albedo, tubeRough, tubeMet, clamp(tubeCoat, 0.0, 1.0), nSpread);
+  }
+  // True Class-A automotive Zebra surfacing dome (zebra-tunnel preset): crisp high-contrast contour bands over paint & lenses!
+  if (zebraMode > 0.01 && !lining && !inCabinShell && (polished || (pictured && lens > 0.05))) {
+    let zBand = evalZebraDome(reflect(rd, n), nSpread);
+    let zWeight = zebraMode * select(0.86, 0.94, paintCoat > 0.5);
+    col = mix(col, zBand, zWeight * (1.0 - detailCover * 0.65 * (1.0 - lens)));
   }
   let lin = max(col, vec3f(0.0));
   if ((u.ghost & 1) != 0) {
@@ -736,11 +989,22 @@ fn evalSolid(in: Out) -> vec4f {
 // Whether a smooth face lies folded over its skin: the way it lies (its winding, as drawn) the other way from the way
 // its smooth normal looks.
 fn folded(in: Out, front: bool) -> bool { return in.hasSmooth != 0u && front != (dot(in.lit, in.seen) < 0.0); }
+// On smooth exterior glass seen from outside, test the smooth normal facing the camera (instead of raw voxel-stair
+// face winding), so curved windshield ±Z risers and sloped rear-window +Y treads stay 100% watertight with
+// zero vertical/horizontal sky holes while fs_near + less-equal guarantees every pixel tints exactly once (#262).
+fn glassCulled(in: Out, front: bool) -> bool {
+  if (in.hasSmooth == 0u) { return false; }
+  if (!eyeInsidePiece()) { return in.inner != 0u || dot(in.lit, in.seen) >= 0.0; }
+  return folded(in, front);
+}
 fn pane(in: Out) -> bool {
   if ((in.kind & 15u) != 11u) { return false; }
   let towards = dot(in.facing, in.seen) < 0.0;
   if (u.cell >= 1.0) { return towards; }
-  if (eyeInsidePiece()) { return (u.smoothOn == 0.0 || in.inner != 0u) && towards; }
+  if (eyeInsidePiece()) {
+    if (u.smoothOn > 0.0) { return in.hasSmooth != 0u; }
+    return (u.smoothOn == 0.0 || in.inner != 0u) && towards;
+  }
   // On a smooth fine piece seen from outside, only smooth outer skin faces are panes (never raw inner stair back-faces).
   if (u.smoothOn > 0.0) { return in.hasSmooth != 0u; }
   return (u.smoothOn == 0.0 || in.inner == 0u) && towards && dot(in.n, in.at - vec3f(u.midX, u.midY, u.midZ)) > 0.0;
@@ -752,11 +1016,11 @@ fn pane(in: Out) -> bool {
 // piece: a pane's depth in front of the world tells the TAA (march patchVelocity) a moving thing is there, which keeps
 // no history, and from the seat the whole street through the windscreen shimmered.
 @fragment fn fs_near(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  if (!pane(in) || folded(in, front) || eyeInsidePiece()) { discard; }
+  if (!pane(in) || glassCulled(in, front) || eyeInsidePiece()) { discard; }
   return vec4f(0.0);
 }
 @fragment fn fs_near_vel(in: Out, @builtin(front_facing) front: bool) -> PieceVelOut {
-  if (!pane(in) || folded(in, front) || eyeInsidePiece()) { discard; }
+  if (!pane(in) || glassCulled(in, front) || eyeInsidePiece()) { discard; }
   return PieceVelOut(vec4f(0.0), pieceVel(in));
 }
 // How much a pane mirrors. In cells finer than the world's a sloping pane is a stair of small faces, half of them seen
@@ -765,7 +1029,7 @@ fn pane(in: Out) -> bool {
 // A smooth pane (#38) has no stair: it mirrors as glass does, but for at most a little over half at a glance (its
 // corners still turn cell by cell, and every turn of a mirror at a glance was a bright fleck).
 fn paneMirror(rd: vec3f, n: vec3f, soft: bool) -> f32 {
-  if (soft) { return min(glassMirror(rd, n), 0.55 * looks.material[11].mirror); }
+  if (soft) { return min(glassMirror(rd, n), 0.72 * looks.material[11].mirror); }
   if (u.cell >= 1.0) { return glassMirror(rd, n); }
   let facing = min(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 0.4);
   return looks.material[11].mirror * (0.08 + 0.92 * pow(facing, 5.0));
@@ -834,10 +1098,11 @@ fn paneCrack(in: Out) -> vec2f {
     let rayReach = maxReach * (0.58 + 0.42 * deformHash(vec3f(sector, 2.0 + f32(w), 5.0)));
     let amount = clamp(crack * 1.40, 0.30, 1.0) * (1.0 - smoothstep(rayReach * 0.38, rayReach, dist));
     if (amount <= 0.005) { continue; }
-    // 1. Compact crushed laminated impact bullseye core (smaller inside cabin -> no lens-flare starburst).
+    // 1. Compact crushed laminated impact bullseye core (bolder outside, smaller inside cabin -> no lens-flare starburst).
     let bullNoise = (deformHash(vec3f(sector, 9.0, 3.0 + f32(w))) - 0.5) * 0.9;
-    let bullRadius = (1.3 + 1.8 * crack) * select(0.75, 1.0, in.hasSmooth != 0u);
-    let bullseye = (1.0 - smoothstep(bullRadius * 0.42, bullRadius + px * 1.2, dist + bullNoise)) * clamp(crack * 1.45, 0.38, 0.88);
+    let insideEye = eyeInsidePiece();
+    let bullRadius = (select(1.85, 1.3, insideEye) + select(2.35, 1.8, insideEye) * crack) * select(0.75, 1.0, in.hasSmooth != 0u);
+    let bullseye = (1.0 - smoothstep(bullRadius * 0.40, bullRadius + px * 1.2, dist + bullNoise)) * clamp(crack * select(1.65, 1.45, insideEye), 0.42, 0.95);
     // 2. Piecewise-straight jagged radial fracture rays tapering finely so nearby cars stay legible.
     let seg = floor(dist / 4.2);
     let segF = fract(dist / 4.2);
@@ -847,27 +1112,27 @@ fn paneCrack(in: Out) -> vec2f {
     let localA = fract(uAngle / sectorSpan + jag) - 0.5;
     let rayDist = abs(localA) * max(dist, 1.5) * sectorSpan;
     let fineScale = select(0.78, 1.0, in.hasSmooth != 0u);
-    let insideEye = eyeInsidePiece();
-    let extBold = select(1.35, 1.0, insideEye);
-    let rayWidth = mix(0.15 * extBold, 0.025 * extBold, clamp(dist / rayReach, 0.0, 1.0)) * fineScale;
-    let rayVis = max(rayWidth / (rayWidth + px * 0.24), select(0.54, 0.36, insideEye));
-    let rays = (1.0 - smoothstep(rayWidth, rayWidth + px * 0.90, rayDist)) * rayVis * clamp(amount * 1.45, 0.0, 0.96);
+    let extBold = select(1.18, 0.72, insideEye);
+    let rayWidth = mix(0.11 * extBold, 0.022 * extBold, clamp(dist / rayReach, 0.0, 1.0)) * fineScale;
+    let rayVis = max(rayWidth / (rayWidth + px * 0.24), select(0.52, 0.30, insideEye));
+    let rays = (1.0 - smoothstep(rayWidth, rayWidth + px * 0.85, rayDist)) * rayVis * clamp(amount * 1.35, 0.0, 0.94);
     // 3. Straight-chord staggered cobweb cross-cracks between adjacent radial rays.
     let chordDist = dist * cos(localA * sectorSpan);
     let ringOffset = deformHash(vec3f(sector, 6.0, 1.0 + f32(w))) * 2.8;
     let ringSpace = 3.5 + 0.14 * dist;
     let ringDist = abs(fract((chordDist + ringOffset) / ringSpace) - 0.5) * ringSpace;
-    let ringWidth = 0.060 * extBold * fineScale;
+    let ringWidth = 0.045 * extBold * fineScale;
     let ringEnv = smoothstep(bullRadius * 0.7, bullRadius * 1.5, dist) * (1.0 - smoothstep(rayReach * 0.35, rayReach * 0.84, dist));
-    let ringVis = max(ringWidth / (ringWidth + px * 0.28), select(0.48, 0.34, insideEye));
-    let rings = (1.0 - smoothstep(ringWidth, ringWidth + px * 0.95, ringDist)) * ringVis * ringEnv * clamp(amount * 1.38, 0.0, 0.92);
-    // 4. Fine Voronoi shatter mosaic concentrated tightly near the impact core.
-    let netMask = 1.0 - smoothstep(bullRadius * 1.1, bullRadius * 3.6, dist);
+    let ringVis = max(ringWidth / (ringWidth + px * 0.32), select(0.38, 0.28, insideEye));
+    let rings = (1.0 - smoothstep(ringWidth, ringWidth + px * 0.88, ringDist)) * ringVis * ringEnv * clamp(amount * 1.20, 0.0, 0.84);
+    // 4. Fine Voronoi shatter mosaic + milky laminated PVB crush haze concentrated tightly near the impact core.
+    let netMask = 1.0 - smoothstep(bullRadius * 1.1, bullRadius * 3.8, dist);
     var net = vec2f(0.0);
-    if (netMask > 0.01) { net = crackNet(across * 1.20, px); }
-    let mosaic = net.x * netMask * clamp(crack * 1.35, 0.0, 0.84);
+    if (netMask > 0.01) { net = crackNet(across * 1.25, px); }
+    let mosaic = net.x * netMask * clamp(crack * 1.38, 0.0, 0.88);
+    let milkyHaze = (1.0 - smoothstep(bullRadius * 0.20, bullRadius * 2.35, dist + bullNoise * 0.6)) * select(0.46, 0.16, insideEye) * clamp(crack * 1.25, 0.0, 1.0);
     var total = max(max(bullseye, rays), max(rings, mosaic));
-    total = max(total, bullseye * 0.65 + netMask * crack * 0.10);
+    total = max(total, bullseye * 0.72 + milkyHaze + netMask * crack * 0.14);
     if (total > bestTotal) {
       bestTotal = total;
       bestTilt = net.y * netMask * clamp(crack * 1.2, 0.0, 1.0);
@@ -888,15 +1153,19 @@ fn paneCrack(in: Out) -> vec2f {
 // house front's panes stay as they were.
 fn carGlass() -> vec3f {
   if (u.lampAxis == 0.0 || u.cell >= 1.0) { return vec3f(1.0); }
-  return select(vec3f(0.34, 0.38, 0.37), vec3f(0.82, 0.86, 0.85), eyeInsidePiece());
+  // Smoked factory automotive privacy glass seen from outside: deep glossy tint showing subtle interior silhouette
+  // without harsh bright-sky cutouts, while keeping first-person driver visibility crystal-clear from the seat (#255, #262).
+  return select(vec3f(0.042, 0.052, 0.056), vec3f(0.82, 0.86, 0.85), eyeInsidePiece());
 }
 fn evalTint(in: Out, front: bool) -> vec4f {
-  let band = paneBand(in, dpdx(in.tex), dpdy(in.tex));
+  let band = select(paneBand(in, dpdx(in.tex), dpdy(in.tex)), 0.0, eyeInsidePiece());
   if (!pane(in)) { discard; }
   // A smooth pane is one skin, and tints once: where a step of its stair is drawn shut, the sliver left of its riser
   // looks the other way from the skin round it and lies over it, and tinted too it was a dot at every step of a
-  // window. A face is drawn where the way it lies agrees with the way its skin looks: toward the eye, or away.
-  if (folded(in, front)) { discard; }
+  // window. Also discard raw unsmoothed inner-wall voxel faces of glass when viewed from outside the car so curved
+  // side windows never draw vertical stair-step stripes behind the front windshield.
+  if (in.inner != 0u && !eyeInsidePiece()) { discard; }
+  if (glassCulled(in, front)) { discard; }
   let dbg = (u32(u.ghost) >> 1u) & 7u;
   if (dbg != 0u) {
     return vec4f(0.14, 0.14, 0.16, 1.0);
@@ -933,8 +1202,9 @@ fn evalTint(in: Out, front: bool) -> vec4f {
 fn evalGlint(in: Out, front: bool) -> vec4f {
   if (!pane(in)) { discard; }
   // (A smooth pane seen from behind lets the light through, and mirrors nothing to this side; nor does a sliver of
-  // it that looks the other way from its skin.)
-  if (in.hasSmooth != 0u && (!front || folded(in, front))) { discard; }
+  // it that looks the other way from its skin, nor raw unsmoothed inner glass treads seen through the windshield.)
+  if (in.inner != 0u && !eyeInsidePiece()) { discard; }
+  if (glassCulled(in, front)) { discard; }
   let rd = normalize(in.seen);
   let m = looks.material[11];
   let soft = smoothSeen(in, rd);
@@ -963,21 +1233,27 @@ fn evalGlint(in: Out, front: bool) -> vec4f {
   // world); a smooth pane, the street below the horizon too, with a softer horizon edge so grazing curved windshields
   // don't strobe across adjacent voxel steps (#155).
   let back = reflect(rd, n);
-  let envKeep = 1.0 - tubeLights.header.w * 0.94;
-  let sky = select(mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(clamp(back.y, 0.0, 1.0), g.skyZenith.a)) * envKeep, streetEnv(back, in.open, 0.045), soft);
+  let envDim = min(tubeLights.header.w, 1.0);
+  let zebraMode = smoothstep(1.2, 1.8, tubeLights.header.w);
+  let envKeep = 1.0 - envDim * 0.94;
+  let sky = select(mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(clamp(back.y, 0.0, 1.0), g.skyZenith.a)) * envKeep, streetEnv(back, in.open, 0.045) * envKeep, soft);
   var direct = max(dot(n, u.sun), 0.0);
   if (direct > 0.0) { let sunny = sunlit(in.seen + u.eye, in.facing, 0u); if (sunny >= 0.0) { direct *= sunny; } }
   // Its own faint film, and the sun's glint off it.
   let own = shade(m.colour, n, rd, u.sun, direct * envKeep, in.open, m.rough, 0.0) * envKeep;
-  // Crisp white-silver internal reflection along laminated fracture planes; interior faces are
-  // strictly capped below glow.ts's bloom threshold so cracks never bloom into a lens-flare starburst.
-  let crackStrength = select(0.95, 0.35, cracked > 0.0 && eyeInsidePiece());
-  let litCrack = shade(vec3f(0.60, 0.68, 0.78), n, rd, u.sun, max(direct, 0.38), max(in.open, 0.80), 0.34, 0.0);
-  let transmitted = vec3f(0.74, 0.82, 0.90) * max(g.lightSun.a, 0.50);
-  let crackLight = select(min(max(litCrack, transmitted), vec3f(0.78)), min(max(litCrack, transmitted), vec3f(1.08)), in.hasSmooth != 0u);
+  // Crisp laminated frosted glass fracture glints on exterior impacts, staying strictly below bloom inside cabin.
+  let crackFres = 0.45 + 0.55 * pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 1.6);
+  let crackStrength = select(0.92 * crackFres, 0.28, cracked > 0.0 && eyeInsidePiece());
+  let litCrack = shade(vec3f(0.62, 0.72, 0.82), n, rd, u.sun, max(direct, 0.42), max(in.open, 0.82), 0.20, 0.0);
+  let transmitted = vec3f(0.70, 0.80, 0.90) * max(g.lightSun.a, 0.48);
+  let crackLight = select(min(max(litCrack, transmitted), vec3f(0.64)), min(max(litCrack, transmitted), vec3f(1.18)), in.hasSmooth != 0u);
   // (From the seat it mirrors nothing: see fs_tint.)
   let mir = paneMirror(rd, n, soft);
-  let tubeGlass = evalTubeGlass(in.seen + u.eye, n, rd, mir);
+  let glassStudioMir = mix(mir, mix(0.28, 0.94, pow(1.0 - clamp(dot(-rd, n), 0.0, 1.0), 3.0)), smoothstep(0.2, 0.8, envDim));
+  var tubeGlass = evalTubeGlass(in.seen + u.eye, n, rd, glassStudioMir);
+  if (zebraMode > 0.01) {
+    tubeGlass = mix(tubeGlass, evalZebraDome(back, 0.05) * 0.85, zebraMode);
+  }
   let add = (own * 0.1 + sky * mir + tubeGlass) * select(1.0, 0.0, u.cell < 1.0 && eyeInsidePiece()) + crackLight * cracked * crackStrength;
   return vec4f(max(add, vec3f(0.0)), 0.0);
 }

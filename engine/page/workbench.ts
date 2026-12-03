@@ -202,6 +202,7 @@ export interface AssetWorkbenchHost {
   setWorkbenchLights?(fn: ((sink: LocalLightSink) => void) | null): void
   setEnvironment?(env: 'podium' | 'city'): Promise<void> | void
   getEnvironment?(): 'podium' | 'city'
+  clearStage?(): Promise<void> | void
   resetTaa?(): void
   smoothen?(kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs?: number, surface?: Uint32Array): void
 }
@@ -732,9 +733,9 @@ export function defaultStageAnchor(host: AssetWorkbenchHost, spec: Pick<AssetLoa
     const y = host.groundAt ? host.groundAt(0, 0) : 255
     return [0, y, 0]
   }
-  const nearPad = Math.hypot(host.pose.x * 10 - 760, host.pose.z * 10 - 4074) < 500
-  const x = nearPad ? 760 : Math.round(host.pose.x * 10)
-  const z = nearPad ? 4074 : Math.round(host.pose.z * 10)
+  const nearPad = Math.hypot(host.pose.x * 10 - 740, host.pose.z * 10 - 4060) < 500
+  const x = nearPad ? 740 : Math.round(host.pose.x * 10)
+  const z = nearPad ? 4060 : Math.round(host.pose.z * 10)
   const y = host.groundAt ? host.groundAt(x, z) : Math.round(host.pose.y * 10)
   return [x, y, z]
 }
@@ -1001,13 +1002,19 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       return [gx, gy, gz]
     }
     if (host.getEnvironment?.() === 'podium') return [0, (host.groundAt ? host.groundAt(0, 0) : 255) + 1, 0]
-    return [760, (host.groundAt ? host.groundAt(760, 4074) : 120) + 1, 4074]
+    return [740, (host.groundAt ? host.groundAt(740, 4060) : 120) + 1, 4060]
   }
 
   const syncLightingRig = () => {
     const center = stageFloorCenter()
     const spanM = active ? Math.max(...active.boundsM) : 4.6
-    host.tubeLights?.setConfig(buildWorldTubeConfig(lighting, center, spanM))
+    // In city mode without darkroom tubes, disable the outdoor podium concrete plinth override (`floorGloss: 0`)
+    // so real city asphalt, lane lines, streetlamps, and car headlight/brake-light cones render untouched (#262).
+    const isCity = host.getEnvironment?.() === 'city'
+    const effective = isCity && lighting.darkBackdrop <= 0.001 && !lighting.tubes.some((t) => t.enabled)
+      ? { ...lighting, floorGloss: 0 }
+      : lighting
+    host.tubeLights?.setConfig(buildWorldTubeConfig(effective, center, spanM))
     if (lighting.points.some((p) => p.enabled && p.intensity > 0)) {
       host.setWorkbenchLights?.((sink) => emitStudioPoints(lighting, center, spanM, sink))
     } else {
@@ -1058,6 +1065,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     },
     async load(spec) {
       await workbench.unload()
+      await host.clearStage?.()
       const resolved = await inferType(spec)
       const adapter = adapters.get(resolved.type)
       if (!adapter) throw new Error(`no workbench adapter registered for "${resolved.type}"`)
@@ -1072,7 +1080,12 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       const savedFov = host.getFov?.()
       const savedDebug = host.pieces.debugView
       const nextSpec: AssetLoadSpec = {
-        ...(lastSpec ? { type: lastSpec.type, at: active?.origin, yaw: active?.yaw } : {}),
+        ...(lastSpec ? {
+          type: lastSpec.type,
+          ...(lastSpec.at ? { at: lastSpec.at } : {}),
+          yaw: active?.yaw ?? lastSpec.yaw,
+          ...(active?.variants?.length ? { variant: active.variants[active.variant] ?? active.variant } : lastSpec.variant !== undefined ? { variant: lastSpec.variant } : {}),
+        } : {}),
         ...spec,
       }
       await workbench.load(nextSpec)
@@ -1271,7 +1284,11 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     async setEnvironment(env) {
       const targetEnv = env === 'city' ? 'city' : 'podium'
       await host.setEnvironment?.(targetEnv)
-      await nextFrames(2)
+      if (targetEnv === 'city' && (lighting.darkBackdrop > 0.5 || lighting.tubes.length > 0 || lighting.points.length > 0)) {
+        lighting = buildPresetState('sunlight')
+        applyLightingToHost(12.5)
+      }
+      await nextFrames(targetEnv === 'city' ? 8 : 2)
       if (active && lastSpec) {
         const reloadSpec: AssetLoadSpec = { ...lastSpec }
         delete reloadSpec.at

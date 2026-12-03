@@ -217,7 +217,14 @@ fn cloud(p: vec2f, seed: u32) -> f32 {
   return mix(mix(lump(c, seed), lump(c + vec2i(1, 0), seed), e.x), mix(lump(c + vec2i(0, 1), seed), lump(c + vec2i(1, 1), seed), e.x), e.y);
 }
 fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
-  return cloud(uv * 2.2 + drift, seed) * 0.62 + cloud(uv * 4.8 + drift * 1.7, seed + 7u) * 0.38;
+  let p1 = uv * 2.1 + drift;
+  let w0 = cloud(p1, seed);
+  let w1 = cloud(p1 + vec2f(5.2, 1.3), seed + 3u);
+  let warp = vec2f(w0 - 0.5, w1 - 0.5) * 0.58;
+  let p2 = (uv + warp) * 3.9 + drift * 1.55;
+  let rot = vec2f(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8);
+  let p3 = rot * 7.8 + warp * 1.9 - drift * 1.2;
+  return w0 * 0.46 + cloud(p2, seed + 7u) * 0.35 + cloud(p3, seed + 19u) * 0.19;
 }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
   // Manual scene depth comparison + soft-particle fade (reads to.depth without depth-attachment conflict).
@@ -233,21 +240,33 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let seed = u32(in.more.y);
   if (in.more.w < 0.0) {
     if (fragLinearZ >= sceneLinearZ) { discard; }
+    // Turbulent multi-octave FBM rising engine fire (replaces smooth sine-wave teardrops, #584):
+    // domain-warped flickering flame tongues with ragged tips, blackbody gold->orange->crimson gradient & rising embers.
     let height = in.uv.y * 0.5 + 0.5;
     let phase = -in.more.w;
-    let sway = height * (0.17 * sin(phase + height * 6.0) + 0.09 * sin(2.1 * phase - height * 4.0));
-    let foot = 0.20 + 0.80 * smoothstep(0.0, 0.22, height);
-    let width = foot * pow(1.0 - height, 0.68) * (0.67 + 0.11 * sin(phase * 1.4 + height * 9.0));
-    let edge = abs(in.uv.x - sway) / max(width, 0.005);
-    let main = (1.0 - smoothstep(0.42, 1.0, edge)) * (1.0 - smoothstep(0.85, 1.0, height));
-    let forkHeight = 0.68 + 0.09 * sin(phase * 0.76);
-    let forkWidth = foot * 0.35 * max(0.0, 1.0 - height / forkHeight);
-    let forkEdge = abs(in.uv.x + foot * (0.34 + 0.13 * sin(phase - height * 8.0))) / max(0.005, forkWidth);
-    let tongue = max(main, (1.0 - smoothstep(0.3, 1.0, forkEdge)) * (1.0 - smoothstep(forkHeight - 0.16, forkHeight, height)));
-    let core = (1.0 - smoothstep(0.04, 0.64, edge)) * (1.0 - smoothstep(0.12, 0.68, height));
-    let colour = mix(vec3f(2.6, 0.22, 0.012), vec3f(5.5, 2.4, 0.32), core);
+    let scroll = vec2f(f32(seed & 31u) * 0.37, -phase * 0.92);
+    let n1 = billowAt(vec2f(in.uv.x * 1.45, height * 1.65), scroll, seed);
+    let n2 = billowAt(vec2f(in.uv.x * 2.85 + (n1 - 0.5) * 0.85, height * 3.10), scroll * 1.45 + vec2f(4.3, 1.9), seed + 13u);
+    let turb = n1 * 0.62 + n2 * 0.38;
+    let sway = (turb - 0.5) * (0.28 + 0.58 * height) + 0.09 * sin(phase * 1.3 + height * 5.0) * height;
+    let baseCone = mix(0.82, 0.14, pow(height, 0.78)) * smoothstep(0.0, 0.12, height);
+    let radial = abs(in.uv.x - sway) / max(baseCone, 0.04);
+    let lickMask = (1.0 - smoothstep(0.18, 1.05, radial + (0.52 - turb) * 0.92)) * (1.0 - smoothstep(0.62, 1.0, height + (0.48 - n2) * 0.45));
+    // Rising incandescent ember sparks drifting above the turbulent flame tips
+    let emberUv = vec2f(in.uv.x * 7.5, height * 8.5 - phase * 2.4);
+    let eCell = vec2i(floor(emberUv));
+    let eFrac = fract(emberUv) - 0.5;
+    let eRand = lump(eCell, seed + 41u);
+    let ember = select(0.0, (1.0 - smoothstep(0.04, 0.24, length(eFrac))) * smoothstep(0.25, 0.65, height) * (1.0 - smoothstep(0.75, 1.0, height)), eRand > 0.945 && abs(in.uv.x) < 0.72);
+    let fireDensity = max(lickMask, ember);
+    if (fireDensity <= 0.008) { discard; }
+    let temp = clamp(lickMask * (1.28 - height * 0.88) + (n2 - 0.38) * 0.45 + ember * 0.85, 0.0, 1.0);
+    let tipCol = vec3f(1.55, 0.075, 0.004);
+    let midCol = vec3f(3.85, 0.88, 0.045);
+    let coreCol = vec3f(6.4, 3.6, 0.95);
+    let colour = mix(mix(tipCol, midCol, smoothstep(0.14, 0.54, temp)), coreCol, smoothstep(0.56, 0.94, temp));
     let flameFade = saturate((sceneLinearZ - fragLinearZ) / max(in.radius * 0.45, 0.5));
-    return vec4f(colour * (tongue * flameFade), tongue * 0.44 * flameFade);
+    return vec4f(colour * (fireDensity * flameFade), clamp(lickMask * 0.68 + ember * 0.35, 0.0, 0.84) * flameFade);
   }
   // A puff is a sculpted curling billow lit with warm sunlight on its sunward folds, world sun-map
   // shadow reception, cool sky fill in shadowed undersides, and nearby local fire/lamp lights.
@@ -264,7 +283,7 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   if (frontZ >= sceneLinearZ) { discard; }
   let drift = vec2f(f32(seed & 15u), age * 2.4 + f32((seed >> 4u) & 15u));
   let billow = billowAt(in.uv, drift, seed);
-  let body = (1.0 - smoothstep(0.42, 0.96, r + (billow - 0.5) * 0.82)) * (1.0 - r * r * r);
+  let body = (1.0 - smoothstep(0.24, 0.88, r + (billow - 0.5) * 1.12)) * pow(max(1.0 - r, 0.0), 1.22);
   if (body <= 0.004) { discard; }
   // Soft-particle depth fade proportional to puff radius eliminates hard wall/sidewalk billboard cuts
   // while capping back fadeDist so huge lingering clouds stay visible near walls.
@@ -308,12 +327,14 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let sunTint = sunRadiance * (sunFace * 0.85 + rim * 0.28) * worldSun;
   var smoke = baseCol * (shadowTint + sunTint);
   // Warm local light reception on smoke from nearby fires, blasts, street lamps, and car headlights.
+  // Keep daytime dark oil soot reading as authentic charcoal-black smoke rather than glowing orange-peach fog.
   if (u.hasWorld != 0u) {
-    let localAlbedo = mix(baseCol, vec3f(0.26), 0.34);
+    let localAlbedo = mix(baseCol, vec3f(0.14), 0.14);
+    let nightSmokeScale = mix(0.28, 1.0, smoothstep(0.15, 0.75, 1.0 - u.day));
     if (localLights.info.x > 0u) {
       let localDiff = evalLocalLights(worldP, worldN, rd, localAlbedo, 0.95, 0.0, 0.0);
-      let localRim = evalSmokeScatter(worldP, worldN, rd, round.z, body) * mix(localAlbedo, vec3f(0.45), 0.35);
-      smoke += (localDiff + localRim) * (1.0 - smoothstep(0.25, 0.85, heat));
+      let localRim = evalSmokeScatter(worldP, worldN, rd, round.z, body) * mix(localAlbedo, vec3f(0.28), 0.22);
+      smoke += (localDiff + localRim) * nightSmokeScale * (1.0 - smoothstep(0.25, 0.85, heat));
     }
     if (g.weather.z > 0.0) {
       let townPool = puffTownLamps(worldP, worldN);
@@ -701,17 +722,20 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
       if (!nc) return
       const flicker = 0.88 + 0.16 * Math.sin(flamePhase * 1.7)
-      const dayScale = 0.55 + 0.45 * Math.min(1, sink.dark * 1.4)
+      const dayScale = 0.54 + 0.46 * Math.min(1, sink.dark * 1.4)
       for (let c = 0; c < nc; c++) {
         const inv = 1 / fireW[c]
         const h = fireHeat[c]
         const s = fireSize[c]
-        const power = Math.min(5.5, (1.4 + h * 3.4) * Math.min(1.6, 0.7 + s * 0.08)) * flicker * dayScale
-        const range = Math.min(280, Math.max(95, 75 + s * 10))
+        // Keep localized car engine fires warm right inside the bay/bumper instead of flooding daytime asphalt/cabins orange.
+        const sizeScale = s < 5.5 ? Math.min(0.75, 0.28 + s * 0.10) : Math.min(1.55, 0.70 + s * 0.08)
+        const power = Math.min(5.2, (1.0 + h * 2.6) * sizeScale) * flicker * dayScale
+        const range = s < 5.5 ? Math.min(72, Math.max(32, 26 + s * 8)) : Math.min(260, Math.max(95, 75 + s * 10))
+        const dHalf = s < 5.5 ? 7.5 : range * 0.28
         sink.addPoint(
-          fireX[c] * inv, fireY[c] * inv + 1.5, fireZ[c] * inv,
-          1.0 * power, (0.36 + 0.34 * h) * power, (0.06 + 0.22 * h * h) * power,
-          range, range * 0.32, 1.15, 110 + h * 60, LIGHT_EXTRA,
+          fireX[c] * inv, fireY[c] * inv + 1.4, fireZ[c] * inv,
+          1.0 * power, (0.36 + 0.32 * h) * power, (0.06 + 0.20 * h * h) * power,
+          range, dHalf, 1.05, 110 + h * 60, LIGHT_EXTRA,
         )
       }
     },
@@ -747,8 +771,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       // and more. It is heavy in the air (the wind moves it a metre in ten seconds): lighter, it had left the
       // street it was made in before anyone looked. Two a blast, however big: they are wide, and wide things drawn over one another cost.
       if (r >= 12) for (let k = 2; k > 0; k--) {
-        const pale = rnd(0.5, 0.62)
-        puff(at, r * 1.2, rnd(4, 14), rnd(4, 10), { size: r * rnd(3, 4.4), grow: r * 0.12, life: rnd(70, 110), heat: 0, cool: 0, rise: 4, drag: 6, colour: [pale, pale * 0.97, pale * 0.92], cover: 0.3 })
+        const pale = rnd(0.36, 0.48)
+        puff(at, r * 1.2, rnd(4, 14), rnd(4, 10), { size: r * rnd(2.2, 3.0), grow: r * 0.12, life: rnd(70, 110), heat: 0, cool: 0, rise: 4, drag: 6, colour: [pale * 0.96, pale * 0.97, pale], cover: 0.16 })
       }
       feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true)
       billowsInst.spawnBlast(at, r)
@@ -893,18 +917,18 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       const hasOut = out !== undefined && (ox !== 0 || oz !== 0)
       const forward = (speed: number): readonly [number, number, number] => [ox * speed, 0, oz * speed]
 
-      // Stage 1 (0.25 <= level < 0.52): wispy translucent white radiator steam curling steeply upward from the buckled hood/cowl seam.
+      // Stage 1 (0.25 <= level < 0.52): bright sunlit white radiator steam curling steeply upward from the buckled hood/cowl seam.
       if (level < 0.52) {
         const frac = Math.max(0, Math.min(1, (level - 0.25) / 0.27))
         const origin: readonly [number, number, number] = hasOut
           ? [at[0] + ox * 0.70 + (Math.random() - 0.5) * 0.85, at[1] + 0.95, at[2] + oz * 0.70 + (Math.random() - 0.5) * 0.85]
           : at
-        if (Math.random() < wdt * (22 + 12 * frac)) {
-          puff(origin, 0.55, rnd(1.8, 3.8), rnd(8, 13), {
-            size: rnd(0.78, 1.22), grow: rnd(1.8, 2.8), life: rnd(1.2, 1.7),
-            heat: 0, cool: 0, rise: 15 + 4 * frac, drag: 1.65,
-            colour: [0.95, 0.97, 1.0],
-            cover: 0.40 + 0.14 * frac, late: 0.08, wind: 0.32, drift: forward(rnd(0.25, 0.70)),
+        if (Math.random() < wdt * (32 + 16 * frac)) {
+          puff(origin, 0.52, rnd(1.6, 3.4), rnd(10, 15), {
+            size: rnd(0.95, 1.55), grow: rnd(2.2, 3.2), life: rnd(1.35, 1.9),
+            heat: 0, cool: 0, rise: 17 + 4 * frac, drag: 1.55,
+            colour: [0.99, 0.995, 1.0],
+            cover: 0.64 + 0.18 * frac, late: 0.08, wind: 0.26, drift: forward(rnd(0.25, 0.60)),
           })
         }
         return
@@ -937,37 +961,48 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         return
       }
 
-      // Stage 3 (level >= 0.78): roaring multi-tongue engine-bay fire + broad wind-curled billowy dark soot plume + firelight.
-      // Works both for moving/oriented vehicles (`out` given) and stationary charred hulks (`out` omitted).
+      // Stage 3 (level >= 0.78): roaring multi-tongue engine-bay fire + volumetric sunlit billowing dark-charcoal smoke plume
+      // with warm fire-underlit orange-amber smoke billows directly above the flames (never flat pure-black ink!).
       const s3 = Math.max(0, Math.min(1, (level - 0.78) / 0.22))
       const rx = hasOut ? -oz : 0.85, rz = hasOut ? ox : 0.45
-      const smokeAt: readonly [number, number, number] = [at[0] + ox * 1.65 + (Math.random() - 0.5) * 2.2, at[1] + 1.45, at[2] + oz * 1.65 + (Math.random() - 0.5) * 2.2]
-      if (Math.random() < wdt * 8) {
-        const wisp = rnd(0.16, 0.28)
-        puff(smokeAt, 1.3, rnd(3.0, 6.2), rnd(7, 13), {
-          size: rnd(1.3, 2.0), grow: rnd(2.8, 4.0), life: rnd(1.5, 2.2),
-          heat: 0, cool: 0, rise: 12, drag: 1.45,
-          colour: [wisp * 1.04, wisp * 0.98, wisp * 0.94],
-          cover: 0.24, late: 0.02, wind: 0.85, drift: forward(rnd(3.0, 4.8)),
+      const smokeAt: readonly [number, number, number] = [at[0] + ox * 0.45 + (Math.random() - 0.5) * 1.2, at[1] + 2.2, at[2] + oz * 0.45 + (Math.random() - 0.5) * 1.2]
+      if (Math.random() < wdt * 12) {
+        const wisp = rnd(0.20, 0.32)
+        puff(smokeAt, 0.95, rnd(1.5, 3.4), rnd(11, 16), {
+          size: rnd(1.6, 2.5), grow: rnd(3.0, 4.4), life: rnd(2.2, 3.2),
+          heat: 0, cool: 0, rise: 15.0, drag: 1.5,
+          colour: [wisp * 1.03, wisp * 1.00, wisp * 0.98],
+          cover: 0.26, late: 0.02, wind: 0.42, drift: forward(rnd(0.6, 1.6)),
         })
       }
-      if (Math.random() < wdt * (12 + 10 * s3)) {
-        const emberAt: readonly [number, number, number] = [at[0] + ox * 0.5 + (Math.random() - 0.5) * 1.6, at[1] + 0.65, at[2] + oz * 0.5 + (Math.random() - 0.5) * 1.6]
-        puff(emberAt, 0.45, rnd(1.0, 2.6), rnd(10, 18), {
-          size: rnd(0.55, 0.95), grow: rnd(0.5, 1.1), life: rnd(0.28, 0.50),
-          heat: 0.72 + 0.22 * s3, cool: 1.7, rise: 24, drag: 1.9,
-          colour: [0.12, 0.08, 0.05], cover: 0.10, late: 0.0, wind: 0.35, drift: forward(rnd(1.0, 2.2)),
+      if (Math.random() < wdt * (16 + 10 * s3)) {
+        // Warm fire-underlit smoke billow right above the flame tips so engine fire illuminates the rising plume.
+        const warmBase = rnd(0.22, 0.30)
+        const glowAt: readonly [number, number, number] = [at[0] + ox * 0.25 + (Math.random() - 0.5) * 1.4, at[1] + 1.45, at[2] + oz * 0.25 + (Math.random() - 0.5) * 1.4]
+        puff(glowAt, 0.65, rnd(1.2, 2.8), rnd(10, 16), {
+          size: rnd(1.4, 2.2), grow: rnd(2.4, 3.6), life: rnd(1.1, 1.8),
+          heat: 0.30 + 0.12 * s3, cool: 0.88, rise: 14.5, drag: 1.6,
+          colour: [warmBase * 1.08, warmBase * 0.96, warmBase * 0.90],
+          cover: 0.24, late: 0.0, wind: 0.36, drift: forward(rnd(0.5, 1.3)),
         })
       }
-      smokeAcc = Math.min(smokeAcc + wdt, 0.26)
-      while (smokeAcc >= 0.072) {
-        smokeAcc -= 0.072
-        const soot = rnd(0.11, 0.22)
-        puff([at[0] + ox * 1.8 + (Math.random() - 0.5) * 2.6, at[1] + 1.5, at[2] + oz * 1.8 + (Math.random() - 0.5) * 2.6], 1.6, rnd(3.5, 7.5), rnd(8, 15), {
-          size: rnd(1.9, 3.0), grow: rnd(3.8, 5.6), life: rnd(2.0, 3.2),
-          heat: 0, cool: 0, rise: 13, drag: 1.45,
-          colour: [soot, soot * 0.98, soot * 1.01],
-          cover: 0.36 + 0.12 * s3, late: 0.0, wind: 0.85, drift: forward(rnd(3.0, 5.0)),
+      if (Math.random() < wdt * (18 + 14 * s3)) {
+        const emberAt: readonly [number, number, number] = [at[0] + ox * 0.35 + (Math.random() - 0.5) * 1.6, at[1] + 0.85, at[2] + oz * 0.35 + (Math.random() - 0.5) * 1.6]
+        puff(emberAt, 0.55, rnd(1.2, 3.0), rnd(12, 22), {
+          size: rnd(0.55, 0.95), grow: rnd(0.4, 0.9), life: rnd(0.36, 0.65),
+          heat: 0.82 + 0.18 * s3, cool: 1.4, rise: 26, drag: 1.8,
+          colour: [0.16, 0.10, 0.06], cover: 0.12, late: 0.0, wind: 0.28, drift: forward(rnd(0.4, 1.0)),
+        })
+      }
+      smokeAcc = Math.min(smokeAcc + wdt, 0.28)
+      while (smokeAcc >= 0.055) {
+        smokeAcc -= 0.055
+        const soot = rnd(0.16, 0.28)
+        puff([at[0] + ox * 0.45 + (Math.random() - 0.5) * 1.5, at[1] + 2.5, at[2] + oz * 0.45 + (Math.random() - 0.5) * 1.5], 1.15, rnd(1.8, 3.8), rnd(11, 17), {
+          size: rnd(1.8, 2.7), grow: rnd(3.6, 5.4), life: rnd(2.4, 3.5),
+          heat: 0, cool: 0, rise: 15.5, drag: 1.45,
+          colour: [soot * 1.04, soot * 1.00, soot * 0.98],
+          cover: 0.30 + 0.08 * s3, late: 0.0, wind: 0.44, drift: forward(rnd(0.7, 1.6)),
         })
       }
       // Redraw 5 asymmetrically positioned, varied-scale flame tongues rooted low in the open engine bay

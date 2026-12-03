@@ -131,27 +131,31 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
         floorGloss: 0.94,
         envDim: 1,
         tubes: [
-          // Large crisp overhead rectangular light loop (y = 29 = 2.9 m, frames top of hero shot like NFS Heat Images 1 & 3)
-          t('ov-left', 'Overhead Left', 'overhead', [-32, 29, -22], [32, 29, -22], white, 3.3, 0.44),
-          t('ov-right', 'Overhead Right', 'overhead', [-32, 29, 22], [32, 29, 22], white, 3.3, 0.44),
-          t('ov-front', 'Overhead Front', 'overhead', [32, 29, -22], [32, 29, 22], white, 3.2, 0.44),
-          t('ov-rear', 'Overhead Rear', 'overhead', [-32, 29, -22], [-32, 29, 22], white, 3.2, 0.44),
-          // Clean joined geometric trapezoidal arch on -Z flank (exact NFS Heat Image 1 & 3 framing behind the car)
-          t('arch-l-rise', 'Left Arch Upright', 'arches', [-36, 0.8, -26], [-24, 24, -24], white, 3.5, 0.30),
-          t('arch-l-beam', 'Left Arch Top Beam', 'arches', [-24, 24, -24], [24, 17, -26], white, 3.6, 0.30),
-          t('arch-l-drop', 'Left Arch Front Leg', 'arches', [24, 17, -26], [33, 0.8, -25], white, 3.4, 0.30),
-          // Joined rear angled portal behind -X (cleanly frames rear without crossing other bars)
-          t('arch-r-rise', 'Rear Arch Upright', 'arches', [-36, 0.8, 22], [-32, 22, 14], white, 3.5, 0.30),
-          t('arch-r-beam', 'Rear Arch Beam', 'arches', [-32, 22, 14], [-36, 14, -22], white, 3.5, 0.30),
-          // High side accent rail on +Z flank (high & back so hero 3/4 view is 100% unobstructed)
-          t('arch-f-beam', 'Right Upper Rail', 'arches', [-28, 22, 28], [26, 26, 26], white, 3.2, 0.30),
-          // Sleek low floor perimeter LED bars with anodized end-caps (mirror dramatically across glossy dark epoxy floor)
-          t('fl-front', 'Floor Front Bar', 'floor', [12, 0.55, -24], [36, 0.55, -14], crispWhite, 3.2, 0.28),
-          t('fl-side', 'Floor Side Bar', 'floor', [-28, 0.55, 23], [8, 0.55, 28], crispWhite, 3.2, 0.28),
-          t('fl-rear', 'Floor Rear Bar', 'floor', [-36, 0.55, -8], [-22, 0.55, -25], crispWhite, 3.0, 0.28),
+          // Large crisp overhead rectangular light loop (y = 29 = 2.9 m, frames top of hero shot like NFS Heat Refs A & C)
+          t('ov-left', 'Overhead Left', 'overhead', [-32, 29, -22], [32, 29, -22], white, 3.8, 0.42),
+          t('ov-right', 'Overhead Right', 'overhead', [-32, 29, 22], [32, 29, 22], white, 3.8, 0.42),
+          t('ov-front', 'Overhead Front', 'overhead', [32, 29, -22], [32, 29, 22], white, 3.6, 0.42),
+          t('ov-rear', 'Overhead Rear', 'overhead', [-32, 29, -22], [-32, 29, 22], white, 3.6, 0.42),
+          // Angled mid-height side reflection ribs placed behind the 3/4 camera (+z = 52..56) so crisp diagonal white LED
+          // ribbons slice across the glossy side doors & fenders (Ref A) without ever crossing in front of the vehicle!
+          t('side-refl-r1', 'Side Rib Right Lower', 'arches', [-22, 19, 54], [24, 9, 52], crispWhite, 4.4, 0.34),
+          t('side-refl-r2', 'Side Rib Right Upper', 'arches', [-24, 28, 56], [26, 20, 54], white, 4.0, 0.34),
+          // Grounded geometric trapezoidal arch on -Z flank (base ends flush on floor y = 0.0)
+          t('arch-l-rise', 'Left Arch Upright', 'arches', [-36, 0.0, -26], [-24, 24, -24], white, 3.8, 0.30),
+          t('arch-l-beam', 'Left Arch Top Beam', 'arches', [-24, 24, -24], [24, 17, -26], white, 3.9, 0.30),
+          t('arch-l-drop', 'Left Arch Front Leg', 'arches', [24, 17, -26], [33, 0.0, -25], white, 3.7, 0.30),
+          // Grounded rear angled portal behind -X (cleanly frames rear without floating loose ends)
+          t('arch-r-rise', 'Rear Arch Upright', 'arches', [-36, 0.0, 22], [-32, 22, 14], white, 3.6, 0.30),
+          t('arch-r-beam', 'Rear Arch Beam', 'arches', [-32, 22, 14], [-36, 14, -22], white, 3.6, 0.30),
+          t('arch-r-drop', 'Rear Arch Far Leg', 'arches', [-36, 14, -22], [-36, 0.0, -24], white, 3.5, 0.30),
+          // Sleek low floor perimeter LED bars resting flush on the concrete floor
+          t('fl-front', 'Floor Front Bar', 'floor', [12, 0.35, -24], [36, 0.35, -14], crispWhite, 3.6, 0.28),
+          t('fl-side', 'Floor Side Bar', 'floor', [-28, 0.35, 23], [8, 0.35, 28], crispWhite, 3.6, 0.28),
+          t('fl-rear', 'Floor Rear Bar', 'floor', [-36, 0.35, -8], [-22, 0.35, -25], crispWhite, 3.4, 0.28),
         ],
         points: [
-          { id: 'pt-key-fill', label: 'Soft Studio Fill', pos: [14, 24, 16], color: [0.92, 0.96, 1.0], intensity: 0.38, range: 62, enabled: true },
+          { id: 'pt-key-fill', label: 'Soft Studio Key', pos: [18, 26, 20], color: [0.95, 0.97, 1.0], intensity: 0.32, range: 68, enabled: true },
+          { id: 'pt-rim-fill', label: 'Soft Rear Rim', pos: [-20, 22, -14], color: [0.92, 0.96, 1.0], intensity: 0.18, range: 64, enabled: true },
         ],
       }
 
@@ -168,28 +172,31 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
         floorGloss: 0.96,
         envDim: 1,
         tubes: [
-          // Monumental double-rail neon magenta V-chevrons on -Z & +Z backdrops (NFS Heat Image 2 Aston Martin homage)
-          t('chev-b1-l', 'Back Chevron 1L', 'chevron', [-12, 0.8, -28], [-38, 38, -25], magenta, 4.4, 0.40),
-          t('chev-b1-r', 'Back Chevron 1R', 'chevron', [-12, 0.8, -28], [16, 38, -29], magenta, 4.4, 0.40),
-          t('chev-b2-l', 'Back Chevron 2L', 'chevron', [-4, 0.8, -30], [-30, 38, -27], magenta, 4.0, 0.36),
-          t('chev-b2-r', 'Back Chevron 2R', 'chevron', [-4, 0.8, -30], [24, 38, -31], magenta, 4.0, 0.36),
-          // Front wall twin V-chevron (+X wall: looms directly behind the car in rear-3/4 shots like Image 2!)
-          t('chev-f1-l', 'Front Chevron 1L', 'chevron', [36, 0.8, -4], [34, 38, -30], magenta, 4.4, 0.40),
-          t('chev-f1-r', 'Front Chevron 1R', 'chevron', [36, 0.8, -4], [34, 38, 26], magenta, 4.4, 0.40),
-          t('chev-f2-l', 'Front Chevron 2L', 'chevron', [38, 0.8, 4], [36, 38, -22], magenta, 4.0, 0.36),
-          t('chev-f2-r', 'Front Chevron 2R', 'chevron', [38, 0.8, 4], [36, 38, 34], magenta, 4.0, 0.36),
-          // Rear V-chevron (-X wall: looms behind the car in front-3/4 shots!)
-          t('chev-r1-l', 'Rear Chevron L', 'chevron', [-36, 0.8, 0], [-34, 38, -28], magenta, 4.2, 0.38),
-          t('chev-r1-r', 'Rear Chevron R', 'chevron', [-36, 0.8, 0], [-34, 38, 28], magenta, 4.2, 0.38),
-          // Low horizontal neon base rails (reflect dramatically across the glossy floor)
-          t('neon-fl-l', 'Floor Rail Left', 'floor', [-34, 0.9, -27], [34, 0.9, -27], magenta, 3.6, 0.34),
-          t('neon-fl-r', 'Floor Rail Right', 'floor', [-34, 0.9, 27], [34, 0.9, 27], magenta, 3.6, 0.34),
-          // Overhead pink-white twin ribbon strips for razor-sharp roof, rear glass & hood reflection lines
-          t('neon-ov-1', 'Overhead Ribbon 1', 'overhead', [-28, 30, -10], [28, 30, -10], hotPink, 3.4, 0.36),
-          t('neon-ov-2', 'Overhead Ribbon 2', 'overhead', [-28, 30, 10], [28, 30, 10], hotPink, 3.4, 0.36),
+          // Clean monumental double-rail magenta V-chevrons grounded on the floor towering past frame top (NFS Heat Ref B).
+          // Inner & outer V-rails meet cleanly at floor apex (y = 0.0) and extend past y = 78 so zero ends dangle in frame!
+          t('chev-f1-l', 'Front Chevron 1L', 'chevron', [36, 0.0, -3], [36, 78, -56], magenta, 3.8, 0.38),
+          t('chev-f1-r', 'Front Chevron 1R', 'chevron', [36, 0.0, -3], [36, 78, 50], magenta, 3.8, 0.38),
+          t('chev-f2-l', 'Front Chevron 2L', 'chevron', [37.5, 0.0, 5], [37.5, 78, -48], magenta, 3.4, 0.34),
+          t('chev-f2-r', 'Front Chevron 2R', 'chevron', [37.5, 0.0, 5], [37.5, 78, 58], magenta, 3.4, 0.34),
+          // Matching nested V-chevron on the -Z side wall towering past frame top (zero dangling mid-air ends)
+          t('chev-b1-l', 'Side Chevron 1L', 'chevron', [-8, 0.0, -30], [-64, 78, -30], magenta, 3.5, 0.36),
+          t('chev-b1-r', 'Side Chevron 1R', 'chevron', [-8, 0.0, -30], [48, 78, -30], magenta, 3.5, 0.36),
+          t('chev-b2-l', 'Side Chevron 2L', 'chevron', [0, 0.0, -32], [-56, 78, -32], magenta, 3.2, 0.32),
+          t('chev-b2-r', 'Side Chevron 2R', 'chevron', [0, 0.0, -32], [56, 78, -32], magenta, 3.2, 0.32),
+          // Low horizontal neon base rails flush along floor edges
+          t('neon-fl-l', 'Floor Rail Left', 'floor', [-36, 0.35, -28], [36, 0.35, -28], magenta, 3.2, 0.32),
+          t('neon-fl-r', 'Floor Rail Right', 'floor', [-36, 0.35, 28], [36, 0.35, 28], magenta, 3.2, 0.32),
+          // Clean twin overhead ceiling ribbons for crisp specular reflection bands down roof & rear glass
+          t('neon-ov-1', 'Overhead Ribbon 1', 'overhead', [-30, 29, -8], [30, 29, -8], hotPink, 3.6, 0.32),
+          t('neon-ov-2', 'Overhead Ribbon 2', 'overhead', [-30, 29, 8], [30, 29, 8], hotPink, 3.6, 0.32),
+          // Rich off-camera rear softbox magenta fill bars behind the rear camera (-x = -66) so the rear hatch & fenders
+          // glow with vivid NFS Heat Ref B magenta paint sheen instead of dark brown!
+          t('neon-rear-fill', 'Rear Bounce Fill', 'overhead', [-66, 22, -32], [-66, 22, 32], hotPink, 5.8, 0.55),
+          t('neon-rear-low', 'Rear Lower Key', 'overhead', [-66, 10, -24], [-66, 10, 24], magenta, 4.8, 0.50),
         ],
         points: [
-          { id: 'pt-neon-wash', label: 'Magenta Rim Fill', pos: [-14, 22, -16], color: [1.0, 0.12, 0.48], intensity: 0.55, range: 64, enabled: true },
+          { id: 'pt-neon-wash', label: 'Magenta Rear Fill L', pos: [-34, 15, -18], color: [1.0, 0.10, 0.50], intensity: 0.95, range: 72, enabled: true },
+          { id: 'pt-neon-wash-r', label: 'Magenta Rear Fill R', pos: [-34, 15, 18], color: [1.0, 0.14, 0.54], intensity: 0.95, range: 72, enabled: true },
         ],
       }
 
@@ -245,7 +252,7 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
         fog: 0,
         darkBackdrop: 1,
         floorGloss: 0.78,
-        envDim: 1,
+        envDim: 2.0,
         tubes,
         points: [],
       }
@@ -322,6 +329,8 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
           { id: 'pt-cool-rim', label: 'Cool Rim Light', pos: [-26, 20, 22], color: [0.35, 0.76, 1.0], intensity: 0.8, range: 60, enabled: true },
         ],
       }
+    default:
+      throw new Error(`Unknown studio lighting preset "${String(id)}". Valid presets: ${STUDIO_LIGHT_PRESETS.map((p) => p.id).join(', ')}`)
   }
 }
 

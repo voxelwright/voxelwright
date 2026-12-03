@@ -194,7 +194,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
     const anchor = defaultStageAnchor(host, spec)
     const low: [number, number, number] = [
       Math.round(anchor[0] - doc.size[0] / 2),
-      spec.at ? anchor[1] : Math.max(-20, anchor[1]) + 3,
+      spec.at ? anchor[1] : Math.max(-20, anchor[1]) + 1,
       Math.round(anchor[2] - doc.size[2] / 2),
     ]
 
@@ -203,7 +203,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
     const thing = await alive.spawn(making)
     if (!thing.alive || thing.id === 0) throw new Error(`failed to spawn vehicle "${doc.name || spec.id || 'vehicle'}"`)
 
-    // Wait until its fine exterior shell wears cleanly and receives its non-zero piece.cell
+    // Wait until its fine exterior shell wears cleanly, has smooth words uploaded, and suspension settles onto the floor.
     let primaryPiece: Piece | null = null
     let cabinPiece: Piece | null = null
     const deadline = performance.now() + 2500
@@ -218,6 +218,19 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         break
       }
       await sleep(30)
+    }
+    // Let gravity + wheel suspension settle so the very first shot after `load` has all 4 tires planted flush on the floor.
+    let lastY = alive.where(thing)?.at[1] ?? NaN
+    let stable = 0
+    for (let f = 0; f < 24; f++) {
+      await nextFrames(1)
+      const curY = alive.where(thing)?.at[1] ?? NaN
+      if (Number.isFinite(curY) && Number.isFinite(lastY) && Math.abs(curY - lastY) < 0.025) {
+        if (++stable >= 3) break
+      } else {
+        stable = 0
+      }
+      lastY = curY
     }
     return { thing, primaryPiece, cabinPiece, primarySurface, primaryKinds }
   }
@@ -273,6 +286,8 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       const getCenter = (): [number, number, number] => {
         const w = alive.where(st.thing)
         if (w) return [w.at[0], w.at[1], w.at[2]]
+        const hulk = alive.chunks().find((c) => c.parentId === st.thing.id && c.cutKind === 4)
+        if (hulk) return [hulk.piece.pos[0], hulk.piece.pos[1], hulk.piece.pos[2]]
         return [
           doc.size[0] / 2 + (spec.at?.[0] ?? Math.round(host.pose.x * 10)),
           (spec.at?.[1] ?? Math.round(host.pose.y * 10)),
@@ -385,7 +400,21 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
   const presets: AssetWorkbenchAdapter['presets'] = (handle) => {
       const st = (handle as LoadedAssetHandle & { __state: VehicleInternalState }).__state
       const w = alive.where(st.thing)
-      const fwd = w?.front ?? FRONTS[(st.doc.motor.front ?? 0) & 3]
+      const baseFwd = FRONTS[(st.doc.motor.front ?? 0) & 3]
+      let fwd: readonly [number, number, number] = w?.front ?? baseFwd
+      if (!w) {
+        const hulk = alive.chunks().find((c) => c.parentId === st.thing.id && c.cutKind === 4)
+        if (hulk) {
+          const [qx, qy, qz, qw] = hulk.piece.rot
+          const tx = 2 * (qy * baseFwd[2] - qz * baseFwd[1])
+          const ty = 2 * (qz * baseFwd[0] - qx * baseFwd[2])
+          const tz = 2 * (qx * baseFwd[1] - qy * baseFwd[0])
+          const fx = baseFwd[0] + qw * tx + (qy * tz - qz * ty)
+          const fz = baseFwd[2] + qw * tz + (qx * ty - qy * tx)
+          const fl = Math.hypot(fx, fz) || 1
+          fwd = [fx / fl, 0, fz / fl]
+        }
+      }
       const axis = (st.doc.motor.front ?? 0) & 3
       const len = axis < 2 ? st.doc.size[0] : st.doc.size[2]
       const wide = axis < 2 ? st.doc.size[2] : st.doc.size[0]
@@ -401,15 +430,18 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         { name: 'top', offset: off(0, tall + d * 1.25, 2), lookOffset: [0, 0, 0], fov: 54 },
         { name: 'close', offset: off(d * 0.78, tall * 0.25 + 2.5, d * 0.62), lookOffset: [0, -0.4, 0], fov: 42 },
         { name: 'close-front', offset: off(len * 0.5 + 22, 1.5, wide * 0.35 + 14), lookOffset: off(len * 0.25, -0.8, 0), fov: 42 },
+        { name: 'close-front-left', offset: off(len * 0.5 + 21, 2.2, -(wide * 0.38 + 15)), lookOffset: off(len * 0.22, -0.8, -2.5), fov: 42 },
         { name: 'close-rear', offset: off(-(len * 0.5 + 24), 1.6, -(wide * 0.42 + 15)), lookOffset: off(-len * 0.12, -0.5, 0), fov: 44 },
         { name: 'close-side', offset: off(4, 1, wide * 0.5 + 24), lookOffset: [0, -1, 0], fov: 42 },
         { name: 'close-badge-front', offset: off(len * 0.5 + 12, 0.5, 0), lookOffset: off(len * 0.42, -0.5, 0), fov: 35 },
         { name: 'close-badge-rear', offset: off(-(len * 0.5 + 12), 1.5, 0), lookOffset: off(-len * 0.42, -0.5, 0), fov: 35 },
         { name: 'close-wheel', offset: off(len * 0.32, -1.5, wide * 0.5 + 16), lookOffset: off(len * 0.3, -4, wide * 0.38), fov: 38 },
-        { name: 'engine-bay', offset: off(len * 0.34, tall * 0.45 + 10, wide * 0.5 + 20), lookOffset: off(len * 0.22, -1, 0), fov: 44 },
+        { name: 'engine-bay', offset: off(len * 0.88, tall * 0.44 + 7.5, wide * 0.5 + 15), lookOffset: off(len * 0.24, -1.0, 0), fov: 42 },
+        { name: 'wreck-front', offset: off(len * 0.5 + 36, tall * 0.62 + 9, -(wide * 0.5 + 30)), lookOffset: off(len * 0.22, -1.5, 0), fov: 48 },
+        { name: 'wreck-rear', offset: off(-(len * 0.5 + 34), tall * 0.65 + 9, wide * 0.5 + 26), lookOffset: off(-len * 0.05, -1.5, 0), fov: 48 },
         { name: 'seat', offset: [0, 0, 0], lookOffset: [0, 0, 0], seat: true },
-        { name: 'night-front', offset: off(len * 0.5 + 34, 4, 14), lookOffset: off(len * 0.25, -1, 0), fov: 52, hour: 22.5 },
-        { name: 'night-braking', offset: off(-(len * 0.5 + 34), 4, -14), lookOffset: off(-len * 0.25, -1, 0), fov: 52, hour: 22.5 },
+        { name: 'night-front', offset: off(len * 0.5 + 38, 10.5, -20), lookOffset: off(len * 0.35, -4.0, 0), fov: 50, hour: 22.5 },
+        { name: 'night-braking', offset: off(-(len * 0.5 + 38), 10.5, -16), lookOffset: off(-len * 0.35, -4.0, 0), fov: 50, hour: 22.5 },
       ]
   }
 
@@ -425,9 +457,10 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         const axis = (st.doc.motor.front ?? 0) & 3
         const halfL = (axis < 2 ? st.doc.size[0] : st.doc.size[2]) * 0.44
         const halfW = (axis < 2 ? st.doc.size[2] : st.doc.size[0]) * 0.42
-        const along = corner.startsWith('r') ? -halfL : halfL
-        const side = corner.endsWith('r') ? halfW : corner.endsWith('l') ? -halfW : 0
-        const [ox, oy, oz] = orientOffset(w.front, along, -1, side)
+        const along = corner.startsWith('r') ? -halfL : corner.includes('hood') ? halfL * 0.84 : halfL
+        const side = corner.endsWith('r') ? halfW : corner.endsWith('l') ? -halfW : corner.includes('fl') ? -halfW * 0.65 : corner.includes('fr') ? halfW * 0.65 : 0
+        const upOff = Number(params.up ?? (corner.includes('hood') ? 2.2 : -1))
+        const [ox, oy, oz] = orientOffset(w.front, along, upOff, side)
         const hitAt: [number, number, number] = [w.at[0] + ox, w.at[1] + oy, w.at[2] + oz]
         const nLen = Math.hypot(ox, oy, oz) || 1
         const worldNormal: [number, number, number] = [ox / nLen, 0, oz / nLen]
@@ -457,7 +490,10 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         const inside = params.inside !== false
         if (!st.thing.alive) return { ok: false, reason: 'vehicle not alive' }
         if (inside) {
-          if (alive.riding !== st.thing) alive.mount(st.thing)
+          if (alive.riding !== st.thing) {
+            alive.mount(st.thing)
+            await nextFrames(2)
+          }
           alive.view(true)
         } else {
           alive.view(false)
@@ -473,28 +509,28 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         if (!w || !st.thing.alive) return { ok: false, reason: 'vehicle not alive' }
         const axis = (st.doc.motor.front ?? 0) & 3
         const len = axis < 2 ? st.doc.size[0] : st.doc.size[2]
-        const xFrac = Number(params.xFrac ?? 0.28)
+        const xFrac = Number(params.xFrac ?? 0.33)
         const cutOffset = orientOffset(w.front, len * xFrac, 0, 0)
         const right = orientOffset(w.front, 0, 0, 1)
         const eye: [number, number, number] = [
-          w.at[0] + cutOffset[0] - right[0] * 30,
-          w.at[1],
-          w.at[2] + cutOffset[2] - right[2] * 30,
+          w.at[0] + cutOffset[0] - right[0] * 16,
+          w.at[1] + 1.8,
+          w.at[2] + cutOffset[2] - right[2] * 16,
         ]
         send({
           cleave: {
             eye,
             normal: [w.front[0], 0, w.front[2]],
-            e1: right,
+            e1: [right[0], 0.05, right[2]],
             e2: [0, 1, 0],
-            theta: Math.PI * 0.45,
-            reach: 80,
-            slide: [w.front[0] * 14, 4, w.front[2] * 14],
+            theta: 0.58,
+            reach: 42,
+            slide: [w.front[0] * 14, 3, w.front[2] * 14],
           },
         })
         wake?.()
-        await sleep(220)
-        await nextFrames(3)
+        await sleep(1050)
+        await nextFrames(4)
         return { ok: true, carved: alive.carved(st.thing), chunks: alive.chunks().length }
       },
 
@@ -531,14 +567,16 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         const st = (handle as LoadedAssetHandle & { __state: VehicleInternalState }).__state
         const w = alive.where(st.thing)
         if (!w) return { ok: false, reason: 'vehicle position unknown' }
+        // Detonate centered high above the front hood so downward blast impulse slams the charred hulk level and upright
+        // onto all 4 melted tires with flames pouring out of the gutted engine bay instead of tilting it onto one side.
         send({
-          blast: [w.at[0], w.at[1] - 1, w.at[2]],
-          radius: 14,
+          blast: [w.at[0] + w.front[0] * 10, w.at[1] + 8.5, w.at[2] + w.front[2] * 10],
+          radius: 10.5,
           spark: true,
         })
         wake?.()
-        await sleep(260)
-        await nextFrames(3)
+        await sleep(2800)
+        await nextFrames(4)
         return { ok: true, alive: st.thing.alive, chunks: alive.chunks().length }
       },
 
@@ -554,10 +592,26 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           if (st.primaryPiece) st.primaryPiece.lamps = st.lamps
           if (st.cabinPiece) st.cabinPiece.lamps = st.lamps
           for (const ch of alive.chunks()) send({ vanish: ch.id })
-          await nextFrames(4)
+          // Wait for the physics worker to process the +3-cell repair lift and let gravity + suspension settle flush on the pavement!
+          await sleep(160)
+          let lastY = alive.where(st.thing)?.at[1] ?? NaN
+          let stable = 0
+          for (let f = 0; f < 30; f++) {
+            await nextFrames(1)
+            const curY = alive.where(st.thing)?.at[1] ?? NaN
+            if (Number.isFinite(curY) && Number.isFinite(lastY) && Math.abs(curY - lastY) < 0.025) {
+              if (++stable >= 4) break
+            } else {
+              stable = 0
+            }
+            lastY = curY
+          }
+          await nextFrames(3)
           return { ok: true, method: 'in-place', alive: st.thing.alive }
         }
-        // Respawn cleanly when cleaved/shattered into a non-living wreck
+        // Respawn cleanly when cleaved/shattered into a non-living wreck — clear all leftover chunks/craters first!
+        for (const ch of alive.chunks()) send({ vanish: ch.id })
+        await host.clearStage?.()
         if (st.primarySurface) releaseBuffer(st.primarySurface.buffer)
         const resp = await spawnDoc(st.doc, st.spec, st.variant, st.detailId, host, st.thing)
         st.thing = resp.thing
@@ -582,12 +636,18 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           case 'crashed-fl':
             await actions.repair(handle, {}, host)
             host.setHour?.(12.5)
-            await actions.setDamage(handle, { corner: 'fl', speed: 82, count: 2 }, host)
+            // Calibrated FL corner + hood-lip impact: deep visible fender/hood V-buckle, shattered dead FL headlight,
+            // visibly bent planted FL wheel, bold frosted spiderweb windshield bullseye (glassCrack ~0.62 < 0.72),
+            // and Stage-1 crisp white radiator steam (hoodDamage ~0.42), with extra settle time so shards rest cleanly on road.
+            await actions.setDamage(handle, { corner: 'fl', speed: 96, push: 8200, count: 1 }, host)
+            await actions.setDamage(handle, { corner: 'fl-hood', speed: 86, push: 5800, up: 2.0, count: 1 }, host)
+            await sleep(1450)
+            await nextFrames(4)
             return { scenario, ok: true }
           case 'sliced-engine':
             await actions.repair(handle, {}, host)
             host.setHour?.(12.5)
-            await actions.cleave(handle, { xFrac: 0.25 }, host)
+            await actions.cleave(handle, { xFrac: 0.33 }, host)
             return { scenario, ok: true }
           case 'wreck':
             await actions.repair(handle, {}, host)
@@ -602,7 +662,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           case 'night-front':
             await actions.repair(handle, {}, host)
             host.setHour?.(22.5)
-            await actions.setLamps(handle, { brake: 0, head: 1.4, reverse: 0 }, host)
+            await actions.setLamps(handle, { brake: 0, head: 1.0, reverse: 0 }, host)
             return { scenario, ok: true }
           case 'driver-seat':
             await actions.repair(handle, {}, host)

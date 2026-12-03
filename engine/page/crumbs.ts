@@ -959,6 +959,9 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       if (kind === STEAM) { this.steam?.(at, amount); return }
       if (material === 10 || material === 13) {
         this.burst(at, 1.3, Math.min(28, amount), colour, 0.24, 2.5, 0.38, 'splinter')
+      } else if (material === 12 || material === 14) {
+        // Metallic sheet-metal / automotive trim chips: fine dark/metallic shrapnel flakes instead of giant 8 cm square confetti!
+        this.burst(at, 1.1, Math.min(12, Math.max(2, Math.round(amount * 0.35))), colour, 0.18, 0.85, 0.45, 'splinter')
       } else {
         this.burst(at, 2, Math.min(72, amount * 3), colour, 0.8)
       }

@@ -496,15 +496,16 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const b = clCandF32[o + 8] * scale
       const cosOuter = clCandF32[o + 11]
       const kind = clCandKind[ci] as ClusterLightKind
+      const shadowTag = clCandF32[o + 14] === 0 ? -1 : clCandF32[o + 14]
       const idx = cosOuter < -1.5
         ? clustered.addPoint(
             clCandF32[o + 0], clCandF32[o + 1], clCandF32[o + 2],
-            r, g, b, clCandF32[o + 9], dHalf, clCandF32[o + 14], kind, clCandF32[o + 13],
+            r, g, b, clCandF32[o + 9], dHalf, shadowTag, kind, clCandF32[o + 13],
           )
         : clustered.addSpot(
             clCandF32[o + 0], clCandF32[o + 1], clCandF32[o + 2],
             clCandF32[o + 3], clCandF32[o + 4], clCandF32[o + 5],
-            r, g, b, clCandF32[o + 9], cosOuter, clCandF32[o + 12], dHalf, clCandF32[o + 14], kind, clCandF32[o + 13],
+            r, g, b, clCandF32[o + 9], cosOuter, clCandF32[o + 12], dHalf, shadowTag, kind, clCandF32[o + 13],
           )
       if (idx >= 0) staged++
     }
@@ -739,23 +740,25 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const rr = maskAt(3)
 
       // 1. Headlights (low beam & high beam).
+      // Use shadow = 0.0 on car headlights so low-mounted lamps (~0.75 m) glide smoothly across SF's 10 cm sloped
+      // street voxel steps instead of slicing the light pool off at 2 m with a jagged staircase shadow (#262).
       if (head > 0.02 && (fl > 0.02 || fr > 0.02)) {
         const hi = Math.max(0, Math.min(1, head - 1.0))
         const low = Math.min(head, 1.0)
-        const range = hi > 0.2 ? 480 : 300
-        const dHalf = hi > 0.2 ? 96 : 68
-        const pitchDown = hi > 0.2 ? 0.075 : 0.145
+        const range = hi > 0.2 ? 540 : 380
+        const dHalf = hi > 0.2 ? 115 : 82
+        const pitchDown = hi > 0.2 ? 0.085 : 0.195
         const d0x = fx - ux * pitchDown, d0y = fy - uy * pitchDown, d0z = fz - uz * pitchDown
         const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
         const dx = d0x * inv0, dy = d0y * inv0, dz = d0z * inv0
-        const fwdOff = halfLen + 1.4
+        const fwdOff = Math.max(0, halfLen - 2.0)
         const useTwin = frameQuality === 'high' && (player || dist < frameTier.twinReach)
-        const power = (low * 4.8 + hi * 3.8) * (useTwin ? 0.56 : 1.0)
+        const power = (low * 6.4 + hi * 4.2) * (useTwin ? 0.56 : 1.0)
         const cr = 1.0 * power
-        const cg = (0.92 + 0.05 * hi) * power
-        const cb = (0.76 + 0.15 * hi) * power
-        const cosOuter = hi > 0.2 ? 0.50 : 0.46
-        const cosInner = hi > 0.2 ? 0.93 : 0.90
+        const cg = (0.93 + 0.05 * hi) * power
+        const cb = (0.82 + 0.14 * hi) * power
+        const cosOuter = hi > 0.2 ? 0.34 : 0.42
+        const cosInner = hi > 0.2 ? 0.88 : 0.84
         const spec = hi > 0.2 ? 1.45 : 1.15
         const basePx = bx + fx * fwdOff + ux * lampY
         const basePy = by + fy * fwdOff + uy * lampY
@@ -775,7 +778,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               basePx + rx * (latOff * side), basePy + ry * (latOff * side), basePz + rz * (latOff * side),
               sx * invS, sy * invS, sz * invS,
               cr * corner, cg * corner, cb * corner, range, dHalf, cosOuter, cosInner,
-              1.0, 1.0, spec, sc, LIGHT_CAR,
+              1.0, 0.0, spec, sc, LIGHT_CAR,
             )
           }
         } else {
@@ -787,7 +790,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               inUniform, inCluster,
               basePx + rx * shift, basePy + ry * shift, basePz + rz * shift, dx, dy, dz,
               cr * beamScale, cg * beamScale, cb * beamScale, range, dHalf, cosOuter, cosInner,
-              1.0, 1.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR,
+              1.0, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR,
             )
           }
         }
@@ -803,19 +806,19 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const braking = stop > 0.05
         const nightFade = Math.min(1, frameDark * 1.4)
         const brakeDayScale = 0.15 + 0.85 * nightFade
-        const power = Math.max(tail * 1.35, stop * 2.35 * brakeDayScale) * tailMask
+        const power = Math.max(tail * 1.15, stop * 2.85 * brakeDayScale) * tailMask
         if (power > 0.12) {
-          const backOff = halfLen + 1.4
-          const d0x = -fx - ux * 0.20, d0y = -fy - uy * 0.20, d0z = -fz - uz * 0.20
+          const backOff = halfLen + 1.2
+          const d0x = -fx - ux * 0.30, d0y = -fy - uy * 0.30, d0z = -fz - uz * 0.30
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
-          const brakeRange = braking ? Math.round(52 + 54 * nightFade) : 88
-          const brakeHalf = braking ? Math.round(14 + 14 * nightFade) : 24
+          const brakeRange = braking ? Math.round(32 + 24 * nightFade) : 54
+          const brakeHalf = braking ? Math.round(8 + 6 * nightFade) : 14
           pushEmit(
             tailUniform, tailCluster,
             bx - fx * backOff + ux * tailY, by - fy * backOff + uy * tailY, bz - fz * backOff + uz * tailY,
             d0x * inv0, d0y * inv0, d0z * inv0,
-            1.0 * power, (braking ? 0.045 : 0.035) * power, 0.012 * power,
-            brakeRange, brakeHalf, 0.24, 0.76,
+            1.0 * power, (braking ? 0.042 : 0.032) * power, 0.012 * power,
+            brakeRange, brakeHalf, 0.44, 0.82,
             0.0, 0.0, braking ? 1.35 : 1.05, baseScore * (braking ? 1.15 : 0.85), LIGHT_CAR,
           )
         }

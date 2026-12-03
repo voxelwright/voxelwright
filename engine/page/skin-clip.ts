@@ -177,12 +177,10 @@ export function clipFineSkin(opts: ClipFineSkinOptions): ClipFineSkinResult {
     if (finite(px + py + pz + nx + ny + nz) && nLen > 1e-8) {
       const invN = 1 / nLen
       const ux = nx * invN, uy = ny * invN, uz = nz * invN
-      if (cutParams.length >= 7) {
-        const half = cutParams[6]
-        if (finite(half) && half > 0) {
-          activeCut = CUT_PLANE
-          p0 = px; p1 = py; p2 = pz; p3 = ux; p4 = uy; p5 = uz; p6 = half
-        }
+      const half = cutParams.length >= 7 && finite(cutParams[6]) ? cutParams[6] : 0
+      if (half > 0) {
+        activeCut = CUT_PLANE
+        p0 = px; p1 = py; p2 = pz; p3 = ux; p4 = uy; p5 = uz; p6 = half
       } else {
         activeCut = CUT_PLANE
         planeHalfSpace = true
@@ -199,6 +197,50 @@ export function clipFineSkin(opts: ClipFineSkinOptions): ClipFineSkinResult {
       invAb2 = ab2 > 1e-12 ? 1 / ab2 : 0
       p0 = ax; p1 = ay; p2 = az; p3 = abx; p4 = aby; p5 = abz; p6 = r * r
     }
+  }
+
+  const maskHas = (ax: number, ay: number, az: number): boolean => {
+    if (ax < 0 || ax >= mw || ay < 0 || ay >= mh || az < 0 || az >= md) return false
+    const bit = (ay * md + az) * mw + ax
+    const word = bit >>> 5
+    return word < maskBits.length && ((maskBits[word] & (1 << (bit & 31))) !== 0)
+  }
+
+  // For CUT_PLANE splits, coarse 10 cm cells whose center fell inside the kerf slab (`|coarseSigned| <= half`) OR
+  // thin sloped exterior fine-skin cells extending 1 coarse cell beyond the coarse proxy (e.g. sloped front hood
+  // corners above headlights) were absent from `maskBits` even though their 2.5 cm sub-voxels lie cleanly outside the
+  // kerf on this island's side of the plane. Recover those boundary/skin 2.5 cm voxels so cleaves cut smoothly with
+  // zero coarse-grid perforation holes (#584).
+  const recoverPlaneCell = (mx: number, my: number, mz: number, fineSigned: number): boolean => {
+    if (planeHalfSpace) {
+      if (fineSigned < 0) return false
+    } else {
+      if (Math.abs(fineSigned) <= p6) return false
+    }
+    const sgn = fineSigned >= 0 ? 1 : -1
+    const sameSideKept = (nx: number, ny: number, nz: number): boolean => {
+      if (!maskHas(nx, ny, nz)) return false
+      const nSigned = (nx + ox + 0.5 - p0) * p3 + (ny + oy + 0.5 - p1) * p4 + (nz + oz + 0.5 - p2) * p5
+      return planeHalfSpace ? nSigned >= 0 : nSigned * sgn > p6 * 0.5
+    }
+    if (
+      sameSideKept(mx + 1, my, mz) || sameSideKept(mx - 1, my, mz) ||
+      sameSideKept(mx, my + 1, mz) || sameSideKept(mx, my - 1, mz) ||
+      sameSideKept(mx, my, mz + 1) || sameSideKept(mx, my, mz - 1) ||
+      sameSideKept(mx + Math.round(sgn * p3), my + Math.round(sgn * p4), mz + Math.round(sgn * p5))
+    ) {
+      return true
+    }
+    // Check diagonal 26-neighbors strictly for thin sloped exterior skins on the kept side of the cut plane.
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0 && dz === 0) continue
+          if (sameSideKept(mx + dx, my + dy, mz + dz)) return true
+        }
+      }
+    }
+    return false
   }
 
   let fx0 = w, fy0 = h, fz0 = d
@@ -222,23 +264,25 @@ export function clipFineSkin(opts: ClipFineSkinOptions): ClipFineSkinResult {
         if (k === 0) continue
 
         const cx = (x + 0.5) * invPer
+        const mx = Math.floor(cx - ox)
         let keep = false
-        if (yzOk) {
-          const mx = Math.floor(cx - ox)
-          if (mx >= 0 && mx < mw) {
-            const bit = maskRow + mx
-            const word = bit >>> 5
-            keep = word < maskBits.length && ((maskBits[word] & (1 << (bit & 31))) !== 0)
-          }
+        if (yzOk && mx >= 0 && mx < mw) {
+          const bit = maskRow + mx
+          const word = bit >>> 5
+          keep = word < maskBits.length && ((maskBits[word] & (1 << (bit & 31))) !== 0)
         }
 
-        if (keep && activeCut !== CUT_NONE) {
+        if (activeCut === CUT_PLANE) {
+          const signed = (cx - p0) * p3 + (cy - p1) * p4 + (cz - p2) * p5
+          if (keep) {
+            if (planeHalfSpace ? signed < 0 : Math.abs(signed) <= p6) keep = false
+          } else if (recoverPlaneCell(mx, my, mz, signed)) {
+            keep = true
+          }
+        } else if (keep && activeCut !== CUT_NONE) {
           if (activeCut === CUT_SPHERE) {
             const dx = cx - p0, dy = cy - p1, dz = cz - p2
             if (dx * dx + dy * dy + dz * dz <= p3) keep = false
-          } else if (activeCut === CUT_PLANE) {
-            const signed = (cx - p0) * p3 + (cy - p1) * p4 + (cz - p2) * p5
-            if (planeHalfSpace ? signed < 0 : Math.abs(signed) <= p6) keep = false
           } else if (activeCut === CUT_CAPSULE) {
             const apx = cx - p0, apy = cy - p1, apz = cz - p2
             const rawT = (apx * p3 + apy * p4 + apz * p5) * invAb2
@@ -970,9 +1014,175 @@ export function keepExteriorPanelShell(
       }
     }
   }
-  if (keptCount === 0 || removedCount === 0) return copyOut()
+  if (keptCount === 0) return copyOut()
 
-  const outSurface = surface === undefined ? undefined : filterCarvedSurface(surface, size, carvedMask)
+  // Seal single-voxel diagonal gaps on curved hoods/fenders/doors by adding a solid 1-voxel inner sheetmetal
+  // backing strictly into shut interior air (`!extAir`) directly 6-adjacent to kept outer shell cells (#584).
+  let backedAdded = 0
+  if (opts?.backingKind) {
+    const bk = opts.backingKind
+    const baseSnapshot = outKinds.slice()
+    for (let y = 0; y < h; y++) {
+      const ry = y + oy
+      if (ry < 0 || ry >= rh) continue
+      const yOff = y * strideY
+      const rYOff = ry * rStrideY
+      for (let z = 0; z < d; z++) {
+        const rz = z + oz
+        if (rz < 0 || rz >= rd) continue
+        const row = yOff + z * w
+        const rRow = rYOff + rz * rw
+        for (let x = 0; x < w; x++) {
+          const i = row + x
+          if (baseSnapshot[i] !== 0) continue
+          const rx = x + ox
+          if (rx < 0 || rx >= rw || extAir[rRow + rx]) continue
+          const adj =
+            (x > 0 && baseSnapshot[i - 1] !== 0 && (baseSnapshot[i - 1] & 15) !== MAT_GLASS) ||
+            (x + 1 < w && baseSnapshot[i + 1] !== 0 && (baseSnapshot[i + 1] & 15) !== MAT_GLASS) ||
+            (z > 0 && baseSnapshot[i - w] !== 0 && (baseSnapshot[i - w] & 15) !== MAT_GLASS) ||
+            (z + 1 < d && baseSnapshot[i + w] !== 0 && (baseSnapshot[i + w] & 15) !== MAT_GLASS) ||
+            (y > 0 && baseSnapshot[i - strideY] !== 0 && (baseSnapshot[i - strideY] & 15) !== MAT_GLASS) ||
+            (y + 1 < h && baseSnapshot[i + strideY] !== 0 && (baseSnapshot[i + strideY] & 15) !== MAT_GLASS)
+          if (adj) {
+            outKinds[i] = bk
+            backedAdded++
+          }
+        }
+      }
+    }
+  }
+  // Close Swiss-cheese pinholes & thin-sheet diagonal gaps via 2-pass thin-axis 2D morphological closing,
+  // prune dangling 1-voxel edge whiskers, and keep ONLY the largest 6-connected exterior shell component so
+  // ejected breakaway hoods/doors/bumpers read as solid stamped sheet-metal panels (#584).
+  {
+    const fillKind = opts?.backingKind ?? (MAT_ROOFING | (14 << 8))
+    // 1. 4-pass morphological closing + enclosed interior-hole fill (up to 6-cell span across sheet plane):
+    //    completely closes coarse-proxy square perforations on detached hoods, doors, and bumpers!
+    for (let pass = 0; pass < 4; pass++) {
+      const pinSnap = outKinds.slice()
+      for (let y = 1; y < h - 1; y++) {
+        const yOff = y * strideY
+        for (let z = 1; z < d - 1; z++) {
+          const row = yOff + z * w
+          for (let x = 1; x < w - 1; x++) {
+            const i = row + x
+            if (pinSnap[i] !== 0) continue
+            const xm = pinSnap[i - 1] !== 0 ? 1 : 0, xp = pinSnap[i + 1] !== 0 ? 1 : 0
+            const zm = pinSnap[i - w] !== 0 ? 1 : 0, zp = pinSnap[i + w] !== 0 ? 1 : 0
+            const ym = pinSnap[i - strideY] !== 0 ? 1 : 0, yp = pinSnap[i + strideY] !== 0 ? 1 : 0
+            const c = xm + xp + zm + zp + ym + yp
+            const bridgedAxes = (xm && xp ? 1 : 0) + (zm && zp ? 1 : 0) + (ym && yp ? 1 : 0)
+            // Also check 2-to-5-cell span enclosure along the two broad panel axes so coarse 4x4 panel holes heal solid.
+            let enclosed2d = false
+            if (c >= 2 && bridgedAxes < 2) {
+              const hasRay = (dx: number, dy: number, dz: number): boolean => {
+                for (let s = 1; s <= 6; s++) {
+                  const nx = x + dx * s, ny = y + dy * s, nz = z + dz * s
+                  if (nx < 0 || ny < 0 || nz < 0 || nx >= w || ny >= h || nz >= d) return false
+                  if (pinSnap[ny * strideY + nz * w + nx] !== 0) return true
+                }
+                return false
+              }
+              const spanX = hasRay(-1, 0, 0) && hasRay(1, 0, 0)
+              const spanY = hasRay(0, -1, 0) && hasRay(0, 1, 0)
+              const spanZ = hasRay(0, 0, -1) && hasRay(0, 0, 1)
+              enclosed2d = (spanX && spanZ) || (spanX && spanY) || (spanY && spanZ)
+            }
+            if (c >= 4 || (bridgedAxes >= 1 && c >= 3) || enclosed2d) {
+              const sample =
+                (xm ? pinSnap[i - 1] : 0) || (xp ? pinSnap[i + 1] : 0) ||
+                (ym ? pinSnap[i - strideY] : 0) || (yp ? pinSnap[i + strideY] : 0) ||
+                (zm ? pinSnap[i - w] : 0) || (zp ? pinSnap[i + w] : 0)
+              outKinds[i] = sample && (sample & 15) !== MAT_GLASS ? sample : fillKind
+              backedAdded++
+            }
+          }
+        }
+      }
+    }
+    // 1b. Prune frayed 1-voxel dangling whiskers/spikes (<= 1 solid 6-neighbor) along broken panel edges.
+    const whiskSnap = outKinds.slice()
+    for (let y = 0; y < h; y++) {
+      const yOff = y * strideY
+      for (let z = 0; z < d; z++) {
+        const row = yOff + z * w
+        for (let x = 0; x < w; x++) {
+          const i = row + x
+          if (whiskSnap[i] === 0) continue
+          const c =
+            (x > 0 && whiskSnap[i - 1] !== 0 ? 1 : 0) + (x + 1 < w && whiskSnap[i + 1] !== 0 ? 1 : 0) +
+            (z > 0 && whiskSnap[i - w] !== 0 ? 1 : 0) + (z + 1 < d && whiskSnap[i + w] !== 0 ? 1 : 0) +
+            (y > 0 && whiskSnap[i - strideY] !== 0 ? 1 : 0) + (y + 1 < h && whiskSnap[i + strideY] !== 0 ? 1 : 0)
+          if (c <= 1) {
+            outKinds[i] = 0
+            carvedMask[i] = 1
+            removedCount++
+          }
+        }
+      }
+    }
+    // 2. Keep ONLY the largest 6-connected solid component (drops floating slivers/fragments)
+    const compId = new Int32Array(total)
+    const bfsQ = new Int32Array(total)
+    let bestComp = 0, bestSize = 0, curComp = 0
+    for (let i = 0; i < total; i++) {
+      if (outKinds[i] === 0 || compId[i] !== 0) continue
+      curComp++
+      let qh = 0, qt = 0
+      compId[i] = curComp
+      bfsQ[qt++] = i
+      while (qh < qt) {
+        const cur = bfsQ[qh++]
+        const cx = cur % w, rem = (cur - cx) / w, cz = rem % d, cy = (rem - cz) / d
+        if (cx > 0 && outKinds[cur - 1] !== 0 && compId[cur - 1] === 0) { compId[cur - 1] = curComp; bfsQ[qt++] = cur - 1 }
+        if (cx + 1 < w && outKinds[cur + 1] !== 0 && compId[cur + 1] === 0) { compId[cur + 1] = curComp; bfsQ[qt++] = cur + 1 }
+        if (cz > 0 && outKinds[cur - w] !== 0 && compId[cur - w] === 0) { compId[cur - w] = curComp; bfsQ[qt++] = cur - w }
+        if (cz + 1 < d && outKinds[cur + w] !== 0 && compId[cur + w] === 0) { compId[cur + w] = curComp; bfsQ[qt++] = cur + w }
+        if (cy > 0 && outKinds[cur - strideY] !== 0 && compId[cur - strideY] === 0) { compId[cur - strideY] = curComp; bfsQ[qt++] = cur - strideY }
+        if (cy + 1 < h && outKinds[cur + strideY] !== 0 && compId[cur + strideY] === 0) { compId[cur + strideY] = curComp; bfsQ[qt++] = cur + strideY }
+      }
+      if (qt > bestSize) { bestSize = qt; bestComp = curComp }
+    }
+    if (bestComp > 0 && bestSize >= 24) {
+      for (let i = 0; i < total; i++) {
+        if (outKinds[i] !== 0 && compId[i] !== bestComp) {
+          outKinds[i] = 0
+          carvedMask[i] = 1
+          removedCount++
+        }
+      }
+    }
+    // 3. Prune 1-voxel dangling whiskers/spikes (<= 1 6-neighbor, 2 passes)
+    for (let pass = 0; pass < 2; pass++) {
+      const snapW = outKinds.slice()
+      for (let y = 0; y < h; y++) {
+        const yOff = y * strideY
+        for (let z = 0; z < d; z++) {
+          const row = yOff + z * w
+          for (let x = 0; x < w; x++) {
+            const i = row + x
+            if (snapW[i] === 0) continue
+            let n6 = 0
+            if (x > 0 && snapW[i - 1] !== 0) n6++
+            if (x + 1 < w && snapW[i + 1] !== 0) n6++
+            if (z > 0 && snapW[i - w] !== 0) n6++
+            if (z + 1 < d && snapW[i + w] !== 0) n6++
+            if (y > 0 && snapW[i - strideY] !== 0) n6++
+            if (y + 1 < h && snapW[i + strideY] !== 0) n6++
+            if (n6 <= 1) {
+              outKinds[i] = 0
+              carvedMask[i] = 1
+              removedCount++
+            }
+          }
+        }
+      }
+    }
+  }
+  if (removedCount === 0 && backedAdded === 0) return copyOut()
+
+  const outSurface = surface === undefined ? undefined : removedCount > 0 ? filterCarvedSurface(surface, size, carvedMask) : surface.slice()
   return {
     kinds: outKinds,
     ...(outSurface !== undefined ? { surface: outSurface } : {}),

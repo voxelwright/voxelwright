@@ -205,6 +205,24 @@ function position(p, s) {
     const top = smooth((project(v, up) + 0.45)/0.72)
     const drop = 0.42 * d.depth * Math.max(0, 1-project(v,v))**2 * seam * top
     for (let i = 0; i < 3; i++) q[i] -= up[i]*drop
+    if (up[1] > 0 && lateral * lateral < 0.35) {
+      v = relative()
+      const s3 = Math.max(0, 1 - project(v, v))
+      if (s3 > 0) {
+        const vUp = project(v, up), longW = 1 - lateral * lateral
+        if (vUp > 0.14) {
+          const upper = smooth((vUp - 0.14) / 0.24)
+          const vDir = project(v, d.dir), vSide = project(v, side)
+          const ridge3 = 1 - smooth(Math.abs(vDir - 0.28 - 0.18 * vSide * vSide) / 0.58)
+          const lift = 0.26 * d.depth * longW * s3 * s3 * upper * ridge3
+          for (let i = 0; i < 3; i++) q[i] += up[i] * lift
+        } else if (vUp < -0.18) {
+          const lower = smooth((-vUp - 0.18) / 0.35)
+          const sag = 0.24 * d.depth * longW * s3 * s3 * lower
+          for (let i = 0; i < 3; i++) q[i] -= up[i] * sag
+        }
+      }
+    }
 
   }
   return q

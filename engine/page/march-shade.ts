@@ -771,6 +771,27 @@ fn skyBasePhys(rd: vec3f) -> vec3f {
   return mix(analytic, phys, lutBlend);
 }
 
+// Analytical backlit translucent magenta V-wall cyclorama standing on the podium floor in nfs-neon (NFS Heat Ref B).
+// Evaluates cleanly BOTH above and below the horizon so the wall reaches y = 0.0 seamlessly with zero mid-air cutoff!
+fn evalNeonVWall(ro: vec3f, rd: vec3f, maxT: f32) -> vec4f {
+  if (tubeLights.header.y <= 0.5 || tubeLights.header.x < 8.0) { return vec4f(0.0); }
+  if (tubeLights.tubes[0].col.r <= 0.85 || tubeLights.tubes[0].col.b <= 0.30 || tubeLights.tubes[0].col.g >= 0.25) { return vec4f(0.0); }
+  if (rd.x <= 0.05) { return vec4f(0.0); }
+  let sc = tubeLights.stage.xyz;
+  let tWall = (sc.x + 38.0 - ro.x) / rd.x;
+  if (tWall <= 0.0 || tWall >= maxT) { return vec4f(0.0); }
+  let wp = ro + rd * tWall - sc;
+  if (wp.y < 0.0 || wp.y > 76.0) { return vec4f(0.0); }
+  // Inner backlit V-portal + right outer backlit translucent cyclorama panel, both grounded cleanly at wp.y = 0.0!
+  let vCenter = abs(wp.z - 1.0) - wp.y * 0.69;
+  let vInner = smoothstep(2.0, -3.0, vCenter) * smoothstep(0.0, 5.0, wp.y);
+  let vRight = smoothstep(28.0, 38.0, wp.z - wp.y * 0.24) * smoothstep(0.0, 3.0, wp.y);
+  let panelGlow = clamp(vInner * 0.72 + vRight * 0.72, 0.0, 0.94);
+  if (panelGlow <= 0.002) { return vec4f(0.0); }
+  let col = vec3f(1.58, 0.22, 0.62) * (panelGlow * (0.48 + 0.52 * smoothstep(0.0, 38.0, wp.y)));
+  return vec4f(col, 1.0);
+}
+
 fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
   ${useF16 ? 'var col = vec3<f16>(min(max(skyBasePhys(rd), vec3f(0.0)), vec3f(60000.0)));' : 'var col = skyBasePhys(rd);'}
   let toward = max(dot(rd, g.sun), 0.0);
@@ -821,7 +842,10 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
   }
   let studioDark = tubeLights.header.y;
   if (studioDark > 0.001) {
-    return mix(vec3f(col), vec3f(0.0007, 0.0009, 0.0013), studioDark);
+    var darkSky = vec3f(0.0002, 0.0003, 0.0005);
+    let vw = evalNeonVWall(g.eye, rd, 1e9);
+    darkSky += vw.rgb;
+    return mix(vec3f(col), darkSky, studioDark);
   }
   return vec3f(col);
 }
@@ -1467,6 +1491,22 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     nightAdd += landmarkLamp(p) * clamp(dark * 3.0, 0.0, 1.0);
     ${useF16 ? 'col += vec3<f16>(min(max(nightAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += nightAdd;'}
   }
+  let studioDark = tubeLights.header.y;
+  let studioGloss = tubeLights.header.z;
+  if (studioDark <= 0.001 && studioGloss > 0.04 && studioGloss < 0.45 && n.y > 0.5) {
+    // Sleek outdoor architectural poured-concrete turntable plinth (replaces sterile 1m debug-grid tiles on sunlight/golden-hour/overcast podium!).
+    // Applied BEFORE NIGHT/localLights so car headlights & brake lights still illuminate the plinth cleanly at twilight/night (#262, #630).
+    let wxz = p.xz + shadeExtra.anchorInfo.xz;
+    let dStage = length((p - tubeLights.stage.xyz).xz);
+    let g0 = noise2(wxz * 0.08) * 0.55 + noise2(wxz * 0.35 + vec2f(13.7, 7.2)) * 0.45;
+    let grain = noise2(wxz * 1.45 + vec2f(51.3, 29.1));
+    let innerDeck = 1.0 - smoothstep(46.0, 96.0, dStage);
+    let deckTone = mix(vec3f(0.25, 0.26, 0.28), vec3f(0.32, 0.33, 0.35), g0 * 0.7 + grain * 0.3);
+    let outerTone = mix(vec3f(0.19, 0.20, 0.22), vec3f(0.26, 0.27, 0.29), g0 * 0.7 + grain * 0.3);
+    let archAlbedo = mix(outerTone, deckTone, innerDeck);
+    let litDeck = shadePbrAo(archAlbedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, mix(0.66, 0.48, innerDeck), 0.0, 0.0);
+    ${useF16 ? 'col = vec3<f16>(min(max(litDeck, vec3f(0.0)), vec3f(60000.0)));' : 'col = litDeck;'}
+  }
   if (NIGHT && stuff != 5u) {
     if (USE_RESTIR && !bwSmooth) {
       if (shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0) {
@@ -1493,11 +1533,19 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
     }
   }
-  let studioDark = tubeLights.header.y;
-  let studioGloss = tubeLights.header.z;
   if (studioDark > 0.001 || studioGloss > 0.001 || tubeLights.header.x > 0.5) {
     if (studioDark > 0.001) {
-      ${useF16 ? 'col *= f16(1.0 - studioDark * 0.92);' : 'col *= (1.0 - studioDark * 0.92);'}
+      // In darkroom studio presets, suppress world ambient & 1m floor tick marks cleanly so wet concrete reflects ONLY the studio tubes.
+      let floorDarkKeep = select(1.0 - studioDark * 0.92, 1.0 - studioDark * 0.992, n.y > 0.5);
+      ${useF16 ? 'col *= f16(floorDarkKeep);' : 'col *= floorDarkKeep;'}
+    }
+    if (studioDark > 0.5 && n.y > 0.5) {
+      // If the camera ray hits the physical backlit nfs-neon V-wall BEFORE the floor behind it, draw the glowing
+      // cyclorama wall cleanly all the way down to y = 0.0 with zero mid-air horizon cutoff (NFS Heat Ref B)!
+      let wallHit = evalNeonVWall(g.eye, rd, hit.t);
+      if (wallHit.a > 0.5) {
+        return PrimaryLit(wallHit.rgb, vec3f(-1.0, 0.0, 0.0), 0.9, outAlpha, wallHit.rgb, 0.0);
+      }
     }
     var tubeN = n;
     var tubeAlbedo = albedo;
@@ -1506,20 +1554,32 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     var tubeCoat = 0.0;
     if (studioGloss > 0.001 && n.y > 0.5) {
       let wxz = p.xz + shadeExtra.anchorInfo.xz;
-      let m0 = noise2(wxz * 0.065);
-      let m1 = noise2(wxz * 0.21 + vec2f(17.3, 9.1));
-      let m2 = noise2(wxz * 0.62 + vec2f(41.7, 23.4));
-      let mottle = clamp(m0 * 0.52 + m1 * 0.32 + m2 * 0.16, 0.0, 1.0);
-      let epTone = mix(vec3f(0.035, 0.038, 0.044), vec3f(0.095, 0.10, 0.115), mottle);
-      let epAlbedo = mix(albedo, albedo * epTone, studioDark * 0.96);
-      tubeAlbedo = select(epAlbedo, mix(albedo, albedo * 0.20, studioDark * 0.88), stuff == 12u);
-      tubeRough = mix(surfRough, mix(0.065, 0.25, mottle), studioGloss);
-      tubeCoat = studioGloss * mix(0.82, 0.26, mottle);
-      tubeMet = max(surfMet, select(0.0, 0.35, stuff == 12u));
-      tubeN = normalize(vec3f((m1 - 0.5) * 0.011 * studioGloss, 1.0, (m2 - 0.5) * 0.011 * studioGloss));
+      let m0 = noise2(wxz * 0.032);
+      let m1 = noise2(wxz * 0.095 + vec2f(17.3, 9.1));
+      let m2 = noise2(wxz * 0.32 + vec2f(41.7, 23.4));
+      let puddle = smoothstep(0.26, 0.74, m0 * 0.62 + m1 * 0.38);
+      let mottle = clamp(puddle * 0.74 + m2 * 0.26, 0.0, 1.0);
+      // Damp troweled dark concrete matching NFS Heat Refs A & B: organic wet streaks alternating with satin damp concrete.
+      let epTone = mix(vec3f(0.012, 0.013, 0.016), vec3f(0.040, 0.043, 0.050), m2 * 0.65 + m1 * 0.35);
+      let baseFloor = select(albedo, vec3f(0.11, 0.115, 0.13), studioDark > 0.5);
+      tubeAlbedo = mix(baseFloor, baseFloor * epTone, studioDark * 0.96);
+      tubeRough = mix(surfRough, mix(0.045, 0.42, mottle), studioGloss);
+      tubeCoat = studioGloss * mix(0.88, 0.16, mottle);
+      tubeMet = select(max(surfMet, select(0.0, 0.25, stuff == 12u)), 0.0, studioDark > 0.5);
+      let bx = ((m1 - 0.5) * 0.012 + (m2 - 0.5) * 0.014) * studioGloss;
+      let bz = ((m2 - 0.5) * 0.012 + (m0 - 0.5) * 0.010) * studioGloss;
+      tubeN = normalize(vec3f(bx, 1.0, bz));
     }
     if (tubeLights.header.x > 0.5) {
-      let tubeAdd = evalTubeLights(p, tubeN, rd, tubeAlbedo, tubeRough, tubeMet, tubeCoat, 0.0);
+      var tubeAdd = evalTubeLights(p, tubeN, rd, tubeAlbedo, tubeRough, tubeMet, tubeCoat, 0.0);
+      if (studioDark > 0.5 && n.y > 0.5) {
+        // Reflect the backlit nfs-neon V-wall softly across the wet concrete floor in front of it!
+        let rWall = evalNeonVWall(p, reflect(rd, tubeN), 1e9);
+        if (rWall.a > 0.5) {
+          let fresFloor = 0.16 + 0.68 * pow(1.0 - clamp(-rd.y, 0.0, 1.0), 3.0);
+          tubeAdd += rWall.rgb * (fresFloor * tubeCoat * 0.42);
+        }
+      }
       ${useF16 ? 'col += vec3<f16>(min(max(tubeAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += tubeAdd;'}
     }
   }
@@ -1857,7 +1917,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
       var wp = WetPuddle(0.0, 0.0, n);
       var effRough = lp.rough;
-      let isRoughSpec = !glass && !isWater && (polished || (stuff == 12u && hit.t < 2400.0)) && across >= 2.0;
+      let onPodiumFloor = !glass && !isWater && hit.n.y > 0.5 && (tubeLights.header.y > 0.001 || (tubeLights.header.z > 0.04 && tubeLights.header.z < 0.45));
+      let isRoughSpec = !glass && !isWater && !onPodiumFloor && (polished || (stuff == 12u && hit.t < 2400.0)) && across >= 2.0;
       if (glass) {
         let fine = hit.cell * i32(1u << hit.level);
         let lot = inBlock(fine);
@@ -1872,7 +1933,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         effRough = 0.045;
         ask = across >= 2.0 && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
       } else {
-        if (polished) { mirror = max(mirror, 0.62); }
+        if (onPodiumFloor) { mirror = 0.0; }
+        else if (polished) { mirror = max(mirror, 0.62); }
         if (!isWater && g.weather.y > 0.01 && hit.n.y > 0.5) {
           wp = evalWetPuddle(p, n, stuff, hit.level, across);
           if (wp.localWet > 0.01) {
@@ -1984,8 +2046,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         reactive = max(reactive, clamp(mirror * 0.50 + wp.puddle * 0.22, 0.0, 0.65));
       }
 
-      let isMetal = stuff == 12u && (((hit.kind & 128u) != 0u) || ((hit.kind >> 8u) & 255u) == 0u);
-      if (!hasPane && !glass && !isWater && !isMetal && stuff != 15u && lamp < 0.05 && mirror < 0.22) {
+      let isMetal = !onPodiumFloor && stuff == 12u && (((hit.kind & 128u) != 0u) || ((hit.kind >> 8u) & 255u) == 0u);
+      if (!onPodiumFloor && !hasPane && !glass && !isWater && !isMetal && stuff != 15u && lamp < 0.05 && mirror < 0.22) {
         var atmT = haze(rd, first);
         if (FOGGY) { atmT = clamp(atmT + fogged(rd, first).x, 0.0, 1.0); }
         let distFade = 1.0 - smoothstep(8000.0, 16000.0, first);
@@ -2001,13 +2063,20 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let pFirst = g.eye + rd * first;
       let dStage = length((pFirst - tubeLights.stage.xyz).xz);
       let rOut = max(tubeLights.stage.w, 80.0);
-      let voidFade = smoothstep(rOut * 0.36, rOut, dStage) * studioDarkFs;
-      let voidCol = vec3f(0.0007, 0.0009, 0.0013);
+      let v0f = smoothstep(rOut * 0.18, rOut * 0.72, dStage);
+      let voidFade = (v0f * (1.45 - 0.45 * v0f)) * studioDarkFs;
+      let voidCol = vec3f(0.0002, 0.0003, 0.0005);
       let atmoScale = 1.0 - studioDarkFs;
       if (atmoScale > 0.001) {
         col = mix(col, airColour, haze(rd, first) * atmoScale);
       }
       col = mix(col, voidCol, voidFade);
+      // Composite physical backlit nfs-neon V-wall cyclorama AFTER voidFade so it stands seamlessly on the podium floor
+      // all the way down to y = 0.0 with zero horizontal horizon cutoff (NFS Heat Ref B)!
+      let wallHitFs = evalNeonVWall(g.eye, rd, first);
+      if (wallHitFs.a > 0.5) {
+        col = wallHitFs.rgb;
+      }
     } else {
       let hazed = mix(col, airColour, haze(rd, first));
       let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
