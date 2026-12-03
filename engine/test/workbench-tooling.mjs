@@ -22,7 +22,7 @@ import {
   VOXEL_RULE_NAMES,
   writeProvenance,
 } from '../sf/bake-mesh.mjs'
-import { readPng } from '../sf/detail.mjs'
+import { readPng, writePng } from '../sf/detail.mjs'
 import {
   assertCleanTrimSeams,
   auditBakedCarSeams,
@@ -33,9 +33,11 @@ import {
   TRIM_KIND,
 } from '../sf/trim-guard.mjs'
 import {
+  assertNonBlankFrame,
   assertZeroSessionErrors,
   buildReloadUrl,
   compareAndBuildDiffPng,
+  computeImageLumaStats,
   cropRgbaImage,
   DEFAULT_ASSETS_DIR,
   DEFAULT_LOG,
@@ -751,6 +753,70 @@ try {
       'WebGPU faults fail loudly',
     )
     console.log('  ok   assertZeroSessionErrors passes clean sessions and fails loudly on HTTP/console/page/WebGPU errors')
+  }
+
+  // ── 10. Loud blank/degenerate frame guard (`assertNonBlankFrame` / `computeImageLumaStats`) ──
+  {
+    const w = 16, h = 12
+    const solid1Data = new Uint8Array(w * h * 4)
+    for (let i = 0; i < w * h; i++) {
+      solid1Data[i * 4 + 0] = 1
+      solid1Data[i * 4 + 1] = 1
+      solid1Data[i * 4 + 2] = 1
+      solid1Data[i * 4 + 3] = 255
+    }
+    const solid1Png = writePng(w, h, solid1Data)
+    const solid1Stats = computeImageLumaStats(solid1Png)
+    assert.deepEqual(solid1Stats, { min: 1, max: 1, mean: 1, pctAbove5: 0 }, 'solid (1,1,1) PNG luma stats match exact values')
+
+    assert.throws(
+      () => assertNonBlankFrame(solid1Png, { shotName: 'trackb-crashed-fl' }),
+      /Workbench blank-frame guard failed for "trackb-crashed-fl".*min=1, max=1, mean=1, pctAbove5=0%/,
+      'blank-frame guard rejects solid (1,1,1) PNG loudly with shot name and stats',
+    )
+
+    // Explicit allowBlank override permits intentional blank frames and still returns stats.
+    const allowedStats = assertNonBlankFrame(solid1Png, { shotName: 'intentional-black', allowBlank: true })
+    assert.deepEqual(allowedStats, { min: 1, max: 1, mean: 1, pctAbove5: 0 })
+
+    // Flat mid-grey degenerate image (max - min <= 2) is also rejected.
+    const flatGreyData = new Uint8Array(w * h * 4)
+    for (let i = 0; i < w * h; i++) {
+      flatGreyData[i * 4 + 0] = 128
+      flatGreyData[i * 4 + 1] = 128
+      flatGreyData[i * 4 + 2] = 128
+      flatGreyData[i * 4 + 3] = 255
+    }
+    assert.throws(
+      () => assertNonBlankFrame(writePng(w, h, flatGreyData), { shotName: 'flat-grey' }),
+      /Workbench blank-frame guard failed for "flat-grey".*flat\/degenerate frame/,
+      'blank-frame guard rejects flat constant-color degenerate PNG',
+    )
+
+    // Real non-blank gradient image passes cleanly and returns accurate luma stats.
+    const realData = new Uint8Array(w * h * 4)
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4
+        const v = Math.round((x / (w - 1)) * 220)
+        realData[o + 0] = v
+        realData[o + 1] = Math.min(255, v + 10)
+        realData[o + 2] = Math.min(255, v + 20)
+        realData[o + 3] = 255
+      }
+    }
+    const realPng = writePng(w, h, realData)
+    const realStats = assertNonBlankFrame(realPng, { shotName: 'city-day-3q' })
+    assert.ok(realStats.min >= 0 && realStats.min < 15, 'non-blank image min luma near dark end')
+    assert.ok(realStats.max > 200, 'non-blank image max luma > 200')
+    assert.ok(realStats.mean > 80 && realStats.mean < 160, 'non-blank image mean luma in expected range')
+    assert.ok(realStats.pctAbove5 > 80, 'non-blank image has >80% pixels above luma 5')
+
+    // CLI parser handles --allow-blank as boolean without swallowing positional arguments.
+    const parsedAllowBlank = parseWorkbenchArgs(['--allow-blank', 'run', 'richter-all'])
+    assert.equal(parsedAllowBlank.cmd, 'run')
+    assert.equal(parsedAllowBlank.hasFlag('allow-blank'), true)
+    console.log('  ok   assertNonBlankFrame rejects solid (1,1,1) / flat frames and accepts real images')
   }
 
   console.log('workbench-tooling: ok')

@@ -5238,6 +5238,7 @@ async function main() {
         if (neighborhood) neighborhood.enabled = !podiumActive
         inner.world_podium?.(wantPodium ? 1 : 0)
         march.maps = wantPodium ? false : query.get('maps') !== '0'
+        march.sun.spoilAll()
         world.setPodium(wantPodium)
         if (moverWorker) moverWorker.postMessage({ podium: wantPodium })
         if (wantPodium) {
@@ -5250,6 +5251,7 @@ async function main() {
           if (STREAM) {
             await underfoot(inner, 740, 4060)
             await nearMain(inner, 740, 4060)
+            if (moverWorker) moverWorker.postMessage({ bay: [740, 4060] })
           }
           pose.x = 81.5
           pose.y = Math.max(-2, core.ground_at(740, 4060) / M) + 2.4
@@ -5257,12 +5259,20 @@ async function main() {
           pose.yaw = (-53.75 * Math.PI) / 180
           pose.pitch = (-8.56 * Math.PI) / 180
         }
+        grassNeedsRefresh = true
         world.update([pose.x * M * FINE, pose.y * M * FINE, pose.z * M * FINE])
         resetTaa()
+        skyLut?.invalidate()
         await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
-        const needLevels = wantPodium ? 1 : 2
-        const waitEnd = performance.now() + (wantPodium ? 2500 : 6500)
-        while (performance.now() < waitEnd && (world.stats.wholeLevels < needLevels || world.stats.stale > 0 || world.stats.flying > 0)) {
+        const checkLevels = wantPodium
+          ? world.levels.slice(0, Math.min(3, world.levels.length))
+          : nearLevels
+        const levelsReady = () =>
+          world.stats.stale === 0 &&
+          world.stats.made > 0 &&
+          checkLevels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2))
+        const waitEnd = performance.now() + (wantPodium ? 6000 : 15_000)
+        while (performance.now() < waitEnd && !levelsReady()) {
           await new Promise<void>((r) => requestAnimationFrame(() => r()))
         }
         resetTaa()

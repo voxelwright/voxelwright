@@ -51,6 +51,7 @@ const BOOL_FLAGS = new Set([
   'no-reload',
   'static',
   'primary-only',
+  'allow-blank',
 ])
 
 export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
@@ -78,13 +79,13 @@ export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
 export function formatUsage() {
   return [
     'Usage: node engine/sf/workbench.mjs <command> [args]',
-    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--knobs <json|@file>] [--no-reload]',
+    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--knobs <json|@file>] [--no-reload] [--allow-blank]',
     '  check [--static] [--no-reload] [--state <file>]',
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--no-cache] [--no-provenance] [--swap]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--baseline <dir|png>]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--baseline <dir|png>] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -259,6 +260,63 @@ export function latestPageSourceMtimeMs(pageDir = join(ENGINE_ROOT, 'page')) {
   }
   walk(pageDir)
   return Math.floor(newest)
+}
+
+/** Computes Rec. 709 pixel luma stats (`min`, `max`, `mean`, `pctAbove5`) for a decoded RGBA image or PNG buffer. */
+export function computeImageLumaStats(imgOrPng) {
+  const img = Buffer.isBuffer(imgOrPng) || imgOrPng instanceof Uint8Array
+    ? readPng(imgOrPng)
+    : imgOrPng
+  if (!img || !img.data || !(img.width > 0) || !(img.height > 0)) {
+    throw new Error('computeImageLumaStats requires a non-empty decoded RGBA image or PNG buffer')
+  }
+  const total = img.width * img.height
+  let min = 255
+  let max = 0
+  let sum = 0
+  let above5 = 0
+  const data = img.data
+  for (let i = 0; i < total; i++) {
+    const o = i * 4
+    const l = 0.2126 * data[o] + 0.7152 * data[o + 1] + 0.0722 * data[o + 2]
+    if (l < min) min = l
+    if (l > max) max = l
+    sum += l
+    if (l > 5) above5++
+  }
+  return {
+    min: Number(min.toFixed(2)),
+    max: Number(max.toFixed(2)),
+    mean: Number((sum / total).toFixed(2)),
+    pctAbove5: Number(((above5 / total) * 100).toFixed(2)),
+  }
+}
+
+/**
+ * Guards every captured workbench PNG against blank or degenerate flat frames (`max <= 4` or `max - min <= 2`).
+ * Throws loudly with shot name and pixel luma stats unless `allowBlank` is explicitly true.
+ */
+export function assertNonBlankFrame(imgOrPng, { shotName = 'shot', allowBlank = false } = {}) {
+  const luma = computeImageLumaStats(imgOrPng)
+  if (!allowBlank && (luma.max <= 4 || luma.max - luma.min <= 2)) {
+    const reason = luma.max <= 4
+      ? `max luma ${luma.max} <= 4 (blank/black frame)`
+      : `luma range ${(luma.max - luma.min).toFixed(2)} <= 2 (flat/degenerate frame)`
+    const payload = {
+      ok: false,
+      shot: shotName,
+      reason,
+      luma,
+    }
+    const err = new Error(
+      `Workbench blank-frame guard failed for "${shotName}": ${reason} `
+      + `(min=${luma.min}, max=${luma.max}, mean=${luma.mean}, pctAbove5=${luma.pctAbove5}%)`,
+    )
+    err.luma = luma
+    err.payload = payload
+    throw err
+  }
+  return luma
 }
 
 /** Validates a `game-hub` `assert` response and throws loudly with full JSON diagnostics on any browser/HTTP/WebGPU error. */
@@ -850,11 +908,10 @@ async function cmdShot(opts = {}) {
   let outSize = [frame.width, frame.height]
   const cropSpec = opts.crop ?? flag('crop')
   let cropRect = null
-  let afterDecoded = null
+  let afterDecoded = readPng(pngBuf)
   if (cropSpec) {
-    const fullImg = readPng(pngBuf)
-    cropRect = parseCropRect(cropSpec, fullImg.width, fullImg.height)
-    afterDecoded = cropRgbaImage(fullImg, cropRect)
+    cropRect = parseCropRect(cropSpec, afterDecoded.width, afterDecoded.height)
+    afterDecoded = cropRgbaImage(afterDecoded, cropRect)
     pngBuf = writePng(afterDecoded.width, afterDecoded.height, afterDecoded.data)
     outSize = [afterDecoded.width, afterDecoded.height]
   }
@@ -862,13 +919,17 @@ async function cmdShot(opts = {}) {
   mkdirSync(dirname(outFile), { recursive: true })
   writeFileSync(outFile, pngBuf)
 
+  const shotName = opts.shotName ?? opts.name ?? basename(outFile, extname(outFile))
+  const allowBlank = Boolean(opts.allowBlank ?? hasFlag('allow-blank'))
+  const luma = assertNonBlankFrame(afterDecoded, { shotName, allowBlank })
+
   const baselineArg = opts.baseline ?? flag('baseline')
   let diffInfo = null
   if (baselineArg) {
     const basePngPath = resolveBaselinePng(baselineArg, basename(outFile))
     if (basePngPath) {
       let baseImg = readPng(readFileSync(basePngPath))
-      const afterImg = afterDecoded ?? readPng(pngBuf)
+      const afterImg = afterDecoded
       if (cropRect && baseImg.width === frame.width && baseImg.height === frame.height) {
         baseImg = cropRgbaImage(baseImg, cropRect)
       }
@@ -897,6 +958,7 @@ async function cmdShot(opts = {}) {
     out: outFile,
     mode: frame.mode,
     size: outSize,
+    luma,
     ...(cropRect ? { crop: cropRect } : {}),
     ...(diffInfo ? { diff: diffInfo } : {}),
     ms,
@@ -1106,6 +1168,14 @@ async function cmdRun() {
     })
   }
 
+  const allowBlankRun = hasFlag('allow-blank')
+  let activeEnv = (await invokeTool(st, 'game_ext_workbench_status', {}))?.environment ?? 'podium'
+  const firstEnv = resolved.shots[0]?.env
+  if (firstEnv && firstEnv !== activeEnv) {
+    await invokeTool(st, 'game_ext_workbench_env', { environment: firstEnv })
+    activeEnv = firstEnv
+  }
+
   await cmdLoad({ st, file: assetPath, id: resolved.assetId, hotSwap: false, quiet: true })
 
   if (knobsArg) {
@@ -1114,7 +1184,6 @@ async function cmdRun() {
 
   mkdirSync(outDir, { recursive: true })
   const rendered = []
-  let activeEnv = (await invokeTool(st, 'game_ext_workbench_status', {}))?.environment ?? 'podium'
   for (const shot of resolved.shots) {
     const outFile = join(outDir, `${shot.name}.png`)
     if (shot.env && shot.env !== activeEnv) {
@@ -1124,6 +1193,8 @@ async function cmdRun() {
     const info = await cmdShot({
       st,
       out: outFile,
+      shotName: shot.name,
+      allowBlank: shot.allowBlank ?? allowBlankRun,
       env: shot.env,
       light: shot.light,
       hour: shot.hour,

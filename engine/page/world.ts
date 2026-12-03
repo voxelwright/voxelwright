@@ -640,8 +640,10 @@ export class World {
   }
 
   /**
-   * Switches all sector-making workers into or out of pure Studio Podium mode (#630), marking loaded sectors stale
-   * so they rebuild cleanly against the podium floor or city terrain without leaving stale geometry behind.
+   * Switches all sector-making workers into or out of pure Studio Podium mode (#630),
+   * releasing all resident sectors and flushing empty top pointers to the GPU so stale
+   * podium subsurface (`y <= 255`) or stale city terrain can never occlude the new stage
+   * or starve near levels via `STALE` replan priority.
    */
   setPodium(on: boolean) {
     const want = !!on
@@ -651,16 +653,22 @@ export class World {
     this.holdOff.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
+    this.again.length = 0
+    this.tries.clear()
+    this.asks.length = 0
     for (const w of this.workers) w.worker.postMessage({ podium: want })
     for (const level of this.levels) {
-      let changed = false
       for (let slot = 0; slot < level.state.length; slot++) {
-        if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
-        else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; level.asked[slot] = 0; changed = true }
-        else if (level.state[slot] === STALE_FLYING) { level.state[slot] = STALE; level.asked[slot] = 0; changed = true }
+        this.release(level, slot)
+        level.asked[slot] = 0
       }
-      if (changed) level.statsDirty = true
+      level.origin = [NaN, NaN, NaN]
+      level.whole = { low: [0, 0, 0], high: [0, 0, 0] }
+      level.isWhole = false
+      level.dirty = true
+      level.statsDirty = true
     }
+    this.flush()
     this.plan = true
   }
 
@@ -1712,6 +1720,10 @@ export class World {
   /** The biggest box round the middle of a level in which every sector is made: from the middle sector, a face at a time, while the layer it would take in is all made. */
   private grow(level: Level) {
     const g = level.grid, o = level.origin
+    if (Number.isNaN(o[0]) || Number.isNaN(o[1]) || Number.isNaN(o[2])) {
+      level.whole = { low: [0, 0, 0], high: [0, 0, 0] }
+      return
+    }
     const made = (sx: number, sy: number, sz: number) => level.state[level.slot(sx, sy, sz)] >= READY
     const low: [number, number, number] = [o[0] + (g[0] >> 1), o[1] + (g[1] >> 1), o[2] + (g[2] >> 1)]
     const high: [number, number, number] = [low[0], low[1], low[2]]

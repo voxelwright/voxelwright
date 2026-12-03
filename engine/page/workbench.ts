@@ -1526,12 +1526,15 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     },
     async setEnvironment(env) {
       const targetEnv = env === 'city' ? 'city' : 'podium'
-      await host.setEnvironment?.(targetEnv)
-      if (targetEnv === 'city' && (lighting.darkBackdrop > 0.5 || lighting.tubes.length > 0 || lighting.points.length > 0)) {
+      if (targetEnv === 'city' && (lighting.darkBackdrop > 0.001 || lighting.envDim > 0.001 || lighting.tubes.length > 0 || lighting.points.length > 0)) {
         lighting = buildPresetState('sunlight')
         applyLightingToHost(12.5)
       }
-      await nextFrames(targetEnv === 'city' ? 8 : 2)
+      await host.setEnvironment?.(targetEnv)
+      if (targetEnv === 'city') {
+        syncLightingRig()
+      }
+      await nextFrames(targetEnv === 'city' ? 6 : 2)
       if (active && lastSpec) {
         const reloadSpec: AssetLoadSpec = { ...lastSpec }
         delete reloadSpec.at
