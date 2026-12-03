@@ -2814,6 +2814,38 @@ async function main() {
         ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),
       })
     }
+    // Charred wreck hulks (`cutKind === 4`) keep dark scorched wheels seated cleanly in their wheel wells (#584).
+    const burntLook = {
+      rim: [0.09, 0.085, 0.08] as [number, number, number],
+      caliper: [0.06, 0.055, 0.05] as [number, number, number],
+      cap: [0.03, 0.03, 0.03] as [number, number, number],
+    }
+    for (const ch of alive.chunks()) {
+      if (ch.cutKind !== 4 || !ch.hulkWheels) continue
+      const hw = ch.hulkWheels
+      if (!rollsOnCarWheels(hw.motor, 'drive')) continue
+      const piece = moving.get(ch.id)
+      if (!piece) continue
+      out.push({
+        id: ch.id,
+        pos: piece.pos,
+        rot: piece.rot,
+        size: hw.size,
+        low: hw.low,
+        bornLow: hw.bornLow,
+        bornCom: piece.born.com,
+        front: hw.motor.front,
+        steerLimit: hw.motor.steer,
+        topSpeed: hw.motor.top,
+        detachedWheels: 0,
+        feet: hw.motor.feet,
+        look: { ...(hw.motor.wheels ?? {}), ...burntLook },
+        hasFine: true,
+        profile: hw.wheelProfile,
+        steerInput: 0,
+        fwdSpeed: 0,
+      })
+    }
     return out
   }
   /** The top of what is under a place, looked for down from `y` (cells): a kerb, a roof, a bridge as well as the ground. */

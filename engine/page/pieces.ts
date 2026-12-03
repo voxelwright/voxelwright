@@ -197,14 +197,19 @@ fn unfold(word: u32) -> vec3f {
 // Whether a face is lit smooth: it has smooth words, and its smooth normal looks at the eye. One that looks away is a
 // face seen from behind its curve: the outside of a pillar or of the windscreen's stair seen through the glass from the
 // seat, which lit smooth mirrored the sky and glowed; or the very rim of a curve. Those are drawn as they always were.
-fn smoothSeen(in: Out, rd: vec3f) -> bool { return in.hasSmooth != 0u && dot(in.lit, -rd) > 0.0; }
+fn smoothSeen(in: Out, rd: vec3f) -> bool {
+  if (in.hasSmooth == 0u) { return false; }
+  if (u.cell < 1.0 && in.inner == 0u && (in.kind & 128u) != 0u && eyeInsidePiece()) { return dot(in.lit, -rd) > -0.22; }
+  return dot(in.lit, -rd) > 0.0;
+}
 // The normal a smooth face is lit by: its smooth one, eased to its square one only as it turns all but edge-on to
 // the eye. Eased in from 17 degrees off grazing, as it once was, a stair's treads and risers were lit as themselves
 // wherever the surface was seen low: glass mirrored bands of sky across a fastback's rear window (#155), and a
 // roof seen from the chase camera was speckled dark red where each riser, tipped toward the eye, mirrored the street (#255).
 fn litBy(in: Out, rd: vec3f) -> vec3f {
   let n = normalize(in.lit);
-  return normalize(mix(in.facing, n, smoothstep(0.0, 0.06, dot(n, -rd))));
+  let w = select(smoothstep(0.0, 0.06, dot(n, -rd)), max(0.75, smoothstep(-0.22, 0.06, dot(n, -rd))), u.cell < 1.0 && in.inner == 0u && (in.kind & 128u) != 0u && eyeInsidePiece());
+  return normalize(mix(in.facing, n, w));
 }
 ${PAINT}
 // A vehicle's paint (#450: the library's paint role, marked polished by street.ts; kinds.rs POLISHED): a clear coat
@@ -467,7 +472,7 @@ fn evalSolid(in: Out) -> vec4f {
   let detailLum = dot(albedo, vec3f(0.3, 0.6, 0.1));
   let chrome = smoothstep(0.22, 0.45, detailLum) * (1.0 - smoothstep(0.12, 0.3, (max(albedo.r, max(albedo.g, albedo.b)) - min(albedo.r, min(albedo.g, albedo.b))) / max(max(albedo.r, max(albedo.g, albedo.b)), 0.001)));
   if (pictured && polished) {
-    rough = mix(rough, mix(0.78, 0.32, chrome), detailCover * (1.0 - glazed) * (1.0 - lens));
+    rough = mix(rough, mix(0.78, 0.42, chrome), detailCover * (1.0 - glazed) * (1.0 - lens));
     rough = mix(rough, 0.1, lens);
   }
   // Geometric specular anti-aliasing: broaden microfacet roughness across high-curvature smooth edges so GGX
@@ -555,12 +560,12 @@ fn evalSolid(in: Out) -> vec4f {
   let ch = clamp(u.texOffChar.w, 0.0, 1.0);
   if (ch > 0.001) {
     let sootNoise = deformNoise(in.tex * 0.19) * 0.55 + deformNoise(in.tex * 0.53 + vec3f(7.1, 3.4, 9.2)) * 0.45;
-    let scorchMask = clamp(ch * (0.68 + 0.45 * sootNoise), 0.0, 1.0);
-    let scorchCol = mix(vec3f(0.014, 0.013, 0.015), vec3f(0.052, 0.045, 0.042), sootNoise);
-    albedo = mix(albedo, scorchCol, scorchMask * mix(0.82, 0.96, select(0.0, 1.0, polished)));
-    rough = mix(rough, 0.95, ch);
+    let scorchMask = clamp(ch * (0.90 + 0.20 * sootNoise), 0.0, 1.0);
+    let scorchCol = mix(vec3f(0.012, 0.011, 0.013), vec3f(0.040, 0.035, 0.033), sootNoise);
+    albedo = mix(albedo, scorchCol, scorchMask * mix(0.90, 0.98, select(0.0, 1.0, polished)));
+    rough = mix(rough, 0.96, ch);
     coat *= (1.0 - ch);
-    glazed *= (1.0 - ch);
+    glazed *= clamp(1.0 - ch * 3.0, 0.0, 1.0);
     brokenLamp = max(brokenLamp, ch);
   }
   let worldP = in.seen + u.eye;
@@ -579,7 +584,13 @@ fn evalSolid(in: Out) -> vec4f {
   // white, as its reversing lamps are.)
   if (dynLamp) {
     var shine = vehicleLamp(in, albedo, lf, cornerMask) * (1.0 - brokenLamp);
-    if (pictured) { shine *= lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))) * select(1.0, select(0.22, 0.42, shine.r > 5.0), shine.g < shine.r * 0.2); }
+    if (pictured) {
+      let lampVis = max(lens, select(0.0, 0.85, stuff == 15u));
+      let lum = dot(albedo, vec3f(0.3, 0.6, 0.1));
+      let headMod = mix(0.32, 1.0, smoothstep(0.012, 0.16, lum));
+      let rearMod = smoothstep(0.02, 0.22, lum) * select(1.0, select(0.20, 0.30, shine.r > 5.0), shine.g < shine.r * 0.2);
+      shine *= lampVis * select(rearMod, headMod, lf.along >= 0.0);
+    }
     col += shine;
   }
   // Non-paint detail-atlas features (matte rubber A-pillar seals, frit borders, dark grilles, mirror stalks, lamp rims)
@@ -596,7 +607,7 @@ fn evalSolid(in: Out) -> vec4f {
     col += vec3f(pow(max(dot(n, normalize(u.sun - rd)), 0.0), 180.0) * direct * 5.0 * lens * (1.0 - brokenLamp));
     let hi = max(albedo.r, max(albedo.g, albedo.b));
     let neutral = 1.0 - smoothstep(0.12, 0.3, (hi - min(albedo.r, min(albedo.g, albedo.b))) / max(hi, 0.001));
-    col += albedo * (smoothstep(0.28, 0.55, detailLum) * neutral * lens * 0.9 * (1.0 - brokenLamp));
+    col += albedo * (smoothstep(0.42, 0.72, detailLum) * neutral * lens * 0.35 * (1.0 - brokenLamp));
   }
   // A pane the picture draws on a cell that is not glass: dark, and mirroring the street as the glass beside it does.
   if (glazed > 0.0) {
@@ -752,18 +763,20 @@ fn paneCrack(in: Out) -> vec2f {
     let localA = fract(uAngle / sectorSpan + jag) - 0.5;
     let rayDist = abs(localA) * max(dist, 1.5) * sectorSpan;
     let fineScale = select(0.78, 1.0, in.hasSmooth != 0u);
-    let rayWidth = mix(0.15, 0.025, clamp(dist / rayReach, 0.0, 1.0)) * fineScale;
-    let rayVis = max(rayWidth / (rayWidth + px * 0.28), 0.36);
-    let rays = (1.0 - smoothstep(rayWidth, rayWidth + px * 0.90, rayDist)) * rayVis * clamp(amount * 1.40, 0.0, 0.92);
+    let insideEye = eyeInsidePiece();
+    let extBold = select(1.35, 1.0, insideEye);
+    let rayWidth = mix(0.15 * extBold, 0.025 * extBold, clamp(dist / rayReach, 0.0, 1.0)) * fineScale;
+    let rayVis = max(rayWidth / (rayWidth + px * 0.24), select(0.54, 0.36, insideEye));
+    let rays = (1.0 - smoothstep(rayWidth, rayWidth + px * 0.90, rayDist)) * rayVis * clamp(amount * 1.45, 0.0, 0.96);
     // 3. Straight-chord staggered cobweb cross-cracks between adjacent radial rays.
     let chordDist = dist * cos(localA * sectorSpan);
     let ringOffset = deformHash(vec3f(sector, 6.0, 1.0 + f32(w))) * 2.8;
     let ringSpace = 3.5 + 0.14 * dist;
     let ringDist = abs(fract((chordDist + ringOffset) / ringSpace) - 0.5) * ringSpace;
-    let ringWidth = 0.060 * fineScale;
+    let ringWidth = 0.060 * extBold * fineScale;
     let ringEnv = smoothstep(bullRadius * 0.7, bullRadius * 1.5, dist) * (1.0 - smoothstep(rayReach * 0.35, rayReach * 0.84, dist));
-    let ringVis = max(ringWidth / (ringWidth + px * 0.34), 0.34);
-    let rings = (1.0 - smoothstep(ringWidth, ringWidth + px * 0.95, ringDist)) * ringVis * ringEnv * clamp(amount * 1.30, 0.0, 0.84);
+    let ringVis = max(ringWidth / (ringWidth + px * 0.28), select(0.48, 0.34, insideEye));
+    let rings = (1.0 - smoothstep(ringWidth, ringWidth + px * 0.95, ringDist)) * ringVis * ringEnv * clamp(amount * 1.38, 0.0, 0.92);
     // 4. Fine Voronoi shatter mosaic concentrated tightly near the impact core.
     let netMask = 1.0 - smoothstep(bullRadius * 1.1, bullRadius * 3.6, dist);
     var net = vec2f(0.0);
@@ -857,10 +870,10 @@ fn evalGlint(in: Out, front: bool) -> vec4f {
   let own = shade(m.colour, n, rd, u.sun, direct, in.open, m.rough, 0.0);
   // Crisp white-silver internal reflection along laminated fracture planes; interior faces are
   // strictly capped below glow.ts's bloom threshold so cracks never bloom into a lens-flare starburst.
-  let crackStrength = select(0.85, 0.38, cracked > 0.0 && eyeInsidePiece());
-  let litCrack = shade(vec3f(0.60, 0.64, 0.68), n, rd, u.sun, max(direct, 0.34), max(in.open, 0.74), 0.38, 0.0);
-  let transmitted = vec3f(0.68, 0.72, 0.76) * max(g.lightSun.a, 0.32);
-  let crackLight = select(min(max(litCrack, transmitted), vec3f(0.76)), min(litCrack, vec3f(1.25)), in.hasSmooth != 0u);
+  let crackStrength = select(0.95, 0.35, cracked > 0.0 && eyeInsidePiece());
+  let litCrack = shade(vec3f(0.60, 0.68, 0.78), n, rd, u.sun, max(direct, 0.38), max(in.open, 0.80), 0.34, 0.0);
+  let transmitted = vec3f(0.74, 0.82, 0.90) * max(g.lightSun.a, 0.50);
+  let crackLight = select(min(max(litCrack, transmitted), vec3f(0.78)), min(max(litCrack, transmitted), vec3f(1.08)), in.hasSmooth != 0u);
   // (From the seat it mirrors nothing: see fs_tint.)
   let add = (own * 0.1 + sky * paneMirror(rd, n, soft)) * select(1.0, 0.0, u.cell < 1.0 && eyeInsidePiece()) + crackLight * cracked * crackStrength;
   return vec4f(max(add, vec3f(0.0)), 0.0);

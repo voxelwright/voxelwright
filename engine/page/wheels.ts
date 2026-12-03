@@ -489,6 +489,7 @@ function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
   const HAT: V3 = [0.07, 0.07, 0.075]
   const CALIPER: V3 = look.caliper ? lin(look.caliper) : [0.55, 0.045, 0.035]
   const BACK: V3 = [0.012, 0.012, 0.014]
+  const DUST_SHIELD: V3 = [0.024, 0.025, 0.028]
 
   // Per vertex: [spins, glowWeight, metallic, rough].
   const M_RUBBER: Meta = [1, 0, 0, 0.62]
@@ -496,6 +497,7 @@ function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
   const M_ALLOY: Meta = [1, 0, 0.78, 0.36]
   const M_LIP: Meta = [1, 0, 0.92, 0.26]
   const M_BARREL: Meta = [1, 0.28, 0.6, 0.5]
+  const M_DUST: Meta = [0, 0, 0.25, 0.78]
   const M_ROTOR: Meta = [1, 1, 0.85, 0.42]
   const M_HAT: Meta = [1, 0.6, 0.4, 0.6]
   const M_CALIPER: Meta = [0, 0.14, 0.2, 0.4]
@@ -538,27 +540,40 @@ function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
     { r: R - 0.054, z: 0.44, col: BARREL },
     { r: R - 0.065, z: -0.3, col: scale(BARREL, 0.3) },
   ], SEG, M_BARREL, PLAIN)
-  lathe(m, [{ r: R - 0.065, z: -0.3, col: BACK }, { r: 0, z: -0.3, col: BACK }], 16, M_BARREL, PLAIN)
-  lathe(m, [{ r: R + 0.006, z: -0.425, col: BACK }, { r: R - 0.065, z: -0.3, col: BACK }], 16, M_RUBBER, PLAIN)
+  // Inward-facing (-z) dark matte brake dust shield + inner rim flange (prevents flat beige specular disc on exposed wheels).
+  lathe(m, [
+    { r: 0.22 * R, z: -0.3, col: DUST_SHIELD },
+    { r: R - 0.065, z: -0.3, col: DUST_SHIELD },
+    { r: R + 0.006, z: -0.425, col: BACK },
+  ], 24, M_DUST, PLAIN)
 
-  // 3. Brake disc behind the spokes, its hat standing proud in the middle (glows orange-red under hard braking).
+  // 3. Brake disc behind the spokes, inner rotor face, central spindle/CV axle stub & hub hat.
   const disc = 0.8 * R
   lathe(m, [
-    { r: disc, z: 0.1, col: scale(DISC, 0.7) },
+    { r: disc, z: -0.02, col: scale(DISC, 0.75) },
     { r: disc, z: 0.19, col: DISC },
     { r: 0.42 * R, z: 0.19, col: DISC },
   ], 40, M_ROTOR, ROTOR)
+  lathe(m, [
+    { r: 0.42 * R, z: -0.02, col: DISC },
+    { r: disc, z: -0.02, col: DISC },
+  ], 40, M_ROTOR, ROTOR)
   lathe(m, [{ r: 0.42 * R, z: 0.19, col: HAT }, { r: 0.38 * R, z: 0.25, col: HAT }, { r: 0.2 * R, z: 0.25, col: HAT }], 24, M_HAT, PLAIN)
+  lathe(m, [
+    { r: 0, z: -0.42, col: HAT },
+    { r: 0.15 * R, z: -0.42, col: HAT },
+    { r: 0.22 * R, z: -0.30, col: HAT },
+  ], 20, M_HAT, PLAIN)
 
-  // 4. Caliper astride the disc's upper rear edge: a rounded block on an arc, which does not turn (spins = 0).
+  // 4. Caliper astride the disc's upper rear edge (wraps front & back of rotor, does not spin).
   const cA = 2.3, cB = 3.2
   const caliper: Ring[] = [
-    { r: 0.6 * R, z: 0.14, col: scale(CALIPER, 0.5) },
+    { r: 0.6 * R, z: -0.04, col: scale(CALIPER, 0.45) },
     { r: 0.6 * R, z: 0.27, col: CALIPER },
     { r: 0.625 * R, z: 0.305, col: CALIPER },
     { r: 0.82 * R, z: 0.305, col: CALIPER },
     { r: 0.85 * R, z: 0.27, col: CALIPER },
-    { r: 0.85 * R, z: 0.14, col: scale(CALIPER, 0.5) },
+    { r: 0.85 * R, z: -0.04, col: scale(CALIPER, 0.45) },
   ].reverse()
   lathe(m, caliper, 10, M_CALIPER, PLAIN, cA, cB)
   for (const [ang, sign] of [[cA, -1], [cB, 1]] as const) {

@@ -75,15 +75,17 @@ try {
     await page.waitForFunction(() => { const e = globalThis.engine, t = e.alive.things.find((t) => t.alive); return t && e.alive.where(t) && e.bodies === 0 }, null, { timeout: 20_000 })
     await page.waitForTimeout(1200); await still(page).catch(() => {})
     // Views round it: the angle from its front (degrees, towards its left), how far from its middle and how high (metres).
-    for (const [view, angle, far, high, fov] of [['front', -40, 6.2, 1.55, 50], ['rear', 142, 6.2, 1.55, 50], ['side', 90, 6.5, 1.1, 50], ['close', -28, 3.6, 1.75, 50], ['close-rear', 150, 3.6, 1.75, 50]]) {
-      await page.evaluate(({ angle, far, high, fov }) => {
+    for (const [view, angle, far, high, fov] of [['front', -40, 6.2, 1.55, 50], ['rear', 142, 6.2, 1.55, 50], ['side', 90, 6.5, 1.1, 50], ['close', -28, 3.8, 1.70, 50], ['close-rear', 164, 4.1, 1.55, 50]]) {
+      await page.evaluate(({ view, angle, far, high, fov }) => {
         const e = globalThis.engine, t = e.alive.things.find((t) => t.alive), w = e.alive.where(t)
-        const a = (angle * Math.PI) / 180, f = w.front, l = [f[2], 0, -f[0]], c = [w.at[0] / 10, w.at[1] / 10, w.at[2] / 10]
+        const a = (angle * Math.PI) / 180, f = w.front, l = [f[2], 0, -f[0]]
+        const shiftFwd = view === 'close-rear' ? -0.45 : view === 'close' ? 0.35 : 0
+        const c = [w.at[0] / 10 + f[0] * shiftFwd, w.at[1] / 10, w.at[2] / 10 + f[2] * shiftFwd]
         const ex = c[0] + (f[0] * Math.cos(a) + l[0] * Math.sin(a)) * far, ez = c[2] + (f[2] * Math.cos(a) + l[2] * Math.sin(a)) * far
         const ey = e.ground(c[0], c[2]) + high
         Object.assign(e.pose, { x: ex, y: ey, z: ez, yaw: Math.atan2(c[0] - ex, -(c[2] - ez)), pitch: -Math.atan2(ey - c[1] - 0.1, far) })
         e.fov = fov
-      }, { angle, far, high, fov })
+      }, { view, angle, far, high, fov })
       await page.waitForTimeout(400); await still(page).catch(() => {})
       await shot(`${id}-${view}`)
     }

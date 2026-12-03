@@ -73,8 +73,8 @@ try {
   check(detectCarPlayProfile({ name: 'grey saloon', controls: 'fly', size: [47, 14, 21] }, cabinParts) === null, 'detectCarPlayProfile skips non-drive control schemes')
 
   for (const [profile, eye, outSpec, expW, expH, expLeanDeg, expPix] of [
-    ['saloon', [25.025, 9.8, 6.375], { low: [0, -1, 0], size: [188, 60, 84], per: 4 }, 0.352, 0.202, 12, [512, 300]],
-    ['suv', [25.025, 10.994, 6.461], { low: [0, -2, 0], size: [188, 71, 87], per: 4 }, 0.276, 0.106, 14, [512, 200]],
+    ['saloon', [25.025, 9.8, 6.375], { low: [0, -1, 0], size: [188, 60, 84], per: 4 }, 0.352, 0.202, 12, [1024, 600]],
+    ['suv', [25.025, 10.994, 6.461], { low: [0, -2, 0], size: [188, 71, 87], per: 4 }, 0.276, 0.136, 14, [1024, 480]],
   ]) {
     const spec = computeCarPlayScreenLocal(profile, { eye, outside: outSpec, front: 0 })
     const rawN = cross(spec.hu, spec.hv)
@@ -128,6 +128,7 @@ try {
         const e = globalThis.engine
         e.alive.mount(e.alive.things.find((t) => t.alive))
       })
+      await still(page)
       await page.waitForTimeout(350)
     }
 
@@ -154,6 +155,14 @@ try {
 
     // Measure pixel difference in the dashboard screen region (CarPlay ON vs OFF) to prove it renders visibly in WebGPU.
     const measureScreenDiff = async (shotPath) => {
+      // Suspend temporal passes (TAA Halton jitter, GI, ReSTIR) only across the A/B toggle so
+      // skyline edges across the clear windshield don't shift between frames (#621).
+      await page.evaluate(async () => {
+        const off = globalThis.engine.off
+        off.add('taa'); off.add('gi'); off.add('restir')
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      })
+      await page.waitForTimeout(80)
       const withCp = await shotBuffer(page)
       if (shotPath) writeFileSync(shotPath, withCp)
       await page.evaluate(async () => {
@@ -163,7 +172,8 @@ try {
       await page.waitForTimeout(120)
       const withoutCp = await shotBuffer(page)
       await page.evaluate(async () => {
-        globalThis.engine.off.delete('carplay')
+        const off = globalThis.engine.off
+        off.delete('carplay'); off.delete('taa'); off.delete('gi'); off.delete('restir')
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
       })
       return page.evaluate(async ([aB64, bB64]) => {

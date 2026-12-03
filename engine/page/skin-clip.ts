@@ -799,6 +799,116 @@ export function stripAllGlass(
 }
 
 /**
+ * Strips any interior mechanical core voxels (`depth > maxDepth` from exterior `outsideAir`) from an ejected
+ * breakaway panel (`cutKind = 5`) so detached hoods/doors stay clean stamped outer sheet metal instead of carrying
+ * engine bay / radiator / exhaust blocks, while remapping its baked `surface`.
+ */
+export function keepExteriorPanelShell(
+  kinds: Uint16Array,
+  size: SkinVec3,
+  surface: Uint32Array | undefined,
+  opts?: {
+    readonly origKinds?: Uint16Array
+    readonly origSize?: SkinVec3
+    readonly texOffset?: SkinVec3
+    readonly maxDepth?: number
+  },
+): StripSkinResult {
+  const [w, h, d] = size
+  const total = w * h * d
+  const maxDepth = Math.max(1, opts?.maxDepth ?? 2)
+  const copyOut = (): StripSkinResult => ({
+    kinds: kinds.slice(),
+    ...(surface !== undefined ? { surface: surface.slice() } : {}),
+    removedCount: 0,
+  })
+  if (w <= 0 || h <= 0 || d <= 0 || kinds.length < total) return copyOut()
+
+  const refKinds = opts?.origKinds && opts?.origSize ? opts.origKinds : kinds
+  const refSize = opts?.origKinds && opts?.origSize ? opts.origSize : size
+  const [rw, rh, rd] = refSize
+  const [ox, oy, oz] = opts?.origKinds && opts?.texOffset ? opts.texOffset : [0, 0, 0]
+  if (rw <= 0 || rh <= 0 || rd <= 0 || refKinds.length < rw * rh * rd) return copyOut()
+
+  const rTotal = rw * rh * rd
+  const rStrideY = rw * rd
+  const extAir = outsideAir(refKinds, refSize)
+  const depth = new Uint8Array(rTotal)
+  const q = new Int32Array(rTotal)
+  let head = 0, tail = 0
+
+  for (let y = 0; y < rh; y++) {
+    const yOff = y * rStrideY
+    for (let z = 0; z < rd; z++) {
+      const row = yOff + z * rw
+      for (let x = 0; x < rw; x++) {
+        const i = row + x
+        if (!refKinds[i]) continue
+        if (
+          x === 0 || x === rw - 1 || y === 0 || y === rh - 1 || z === 0 || z === rd - 1 ||
+          extAir[i - 1] || extAir[i + 1] ||
+          extAir[i - rw] || extAir[i + rw] ||
+          extAir[i - rStrideY] || extAir[i + rStrideY]
+        ) {
+          depth[i] = 1
+          q[tail++] = i
+        }
+      }
+    }
+  }
+  while (head < tail) {
+    const i = q[head++]
+    const dCur = depth[i]
+    if (dCur >= maxDepth) continue
+    const x = i % rw, rem = (i - x) / rw, z = rem % rd, y = (rem - z) / rd
+    for (const [nx, ny, nz] of [[x - 1, y, z], [x + 1, y, z], [x, y - 1, z], [x, y + 1, z], [x, y, z - 1], [x, y, z + 1]]) {
+      if (nx < 0 || ny < 0 || nz < 0 || nx >= rw || ny >= rh || nz >= rd) continue
+      const j = ny * rStrideY + nz * rw + nx
+      if (refKinds[j] && depth[j] === 0) {
+        depth[j] = dCur + 1
+        q[tail++] = j
+      }
+    }
+  }
+
+  const outKinds = kinds.slice()
+  const carvedMask = new Uint8Array(total)
+  let removedCount = 0
+  let keptCount = 0
+  const strideY = w * d
+  for (let y = 0; y < h; y++) {
+    const ry = y + oy
+    for (let z = 0; z < d; z++) {
+      const rz = z + oz
+      for (let x = 0; x < w; x++) {
+        const i = y * strideY + z * w + x
+        if (!kinds[i]) continue
+        const rx = x + ox
+        const rdVal =
+          rx >= 0 && ry >= 0 && rz >= 0 && rx < rw && ry < rh && rz < rd
+            ? depth[ry * rStrideY + rz * rw + rx]
+            : 1
+        if (rdVal >= 1 && rdVal <= maxDepth) {
+          keptCount++
+        } else {
+          outKinds[i] = 0
+          carvedMask[i] = 1
+          removedCount++
+        }
+      }
+    }
+  }
+  if (keptCount === 0 || removedCount === 0) return copyOut()
+
+  const outSurface = surface === undefined ? undefined : filterCarvedSurface(surface, size, carvedMask)
+  return {
+    kinds: outKinds,
+    ...(outSurface !== undefined ? { surface: outSurface } : {}),
+    removedCount,
+  }
+}
+
+/**
  * Normalized `[s0, s1, y0, y1, w0, w1]` panel fractions matching Rust `PANEL_ZONES` (#584):
  * `0=frontBumper, 1=rearBumper, 2=hood, 3=trunk, 4=doorL, 5=doorR`.
  */

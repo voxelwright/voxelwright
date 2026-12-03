@@ -38,7 +38,7 @@ export const CABINS = {
   saloon: {
     seat: k(grey(2)), bolster: k(grey(3)), seam: k(grey(5)), base: k(grey(13)),
     dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(8)), slot: k(grey(14)), lower: k(grey(13)),
-    card: k(grey(12)), cap: k(grey(13)), insert: k(grey(3)), armrest: k(grey(3)), floor: k(grey(13)),
+    card: k(grey(12)), cap: k(grey(13)), insert: k(grey(11)), armrest: k(grey(12)), floor: k(grey(13)),
     rim: k(grey(14)), spoke: k(grey(13)), hub: k(grey(13)), accent: k(grey(6)),
     screen: 'marconi', spokes: 'two', headrest: 'one-piece',
   },
@@ -63,7 +63,7 @@ function foldNormal(x, y, z) {
   return Math.round((u * 0.5 + 0.5) * 1022) | (Math.round((v * 0.5 + 0.5) * 1022) << 10)
 }
 
-function packWord(nx, ny, nz, mvCells, open5 = 26) {
+export function packWord(nx, ny, nz, mvCells, open5 = 26) {
   const l = Math.hypot(nx, ny, nz) || 1
   const q = Math.max(0, Math.min(63, Math.round(clamp(mvCells, -1.45, 1.45) / (3 / 64)) + 32))
   return (foldNormal(nx / l, ny / l, nz / l) | (q << 20) | ((open5 & 31) << 26) | 0x80000000) >>> 0
@@ -192,13 +192,12 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
     return 0
   }
 
-  // The Marconi's screen: standing proud of the dash in the middle on its foot, leaning back 12 degrees, 38 by 23 cm,
-  // dark-mode EV UI (left driver card with crisp speed header and road lane; right SF map with bay edge, park block,
-  // and cyan route path; bottom dock bar) framed by a thin black bezel.
+  // The Marconi's screen: standing proud of the dash shifted 5 cm right of center on its foot, leaning back 12 degrees,
+  // 38 by 23 cm, dark-mode EV UI framed by a thin black bezel (matching page/carplay.ts & clear of +12 deg driver rays).
   const sl = (12 * Math.PI) / 180, sn = [-Math.cos(sl), Math.sin(sl)], su = [Math.sin(sl), Math.cos(sl)]
-  const sx0 = xf - 0.02, sh = 0.115, sw = 0.19, sy0 = top0 - 0.015 + sh * Math.cos(sl)
+  const sx0 = xf - 0.02, sh = 0.115, sw = 0.19, sy0 = top0 - 0.015 + sh * Math.cos(sl), sz0 = middle + 0.05
   function marconiScreen(X, Y, Z) {
-    const vx = X - sx0, vy = Y - sy0, vz = Z - middle
+    const vx = X - sx0, vy = Y - sy0, vz = Z - sz0
     const a = vx * sn[0] + vy * sn[1], c = vx * su[0] + vy * su[1]
     // Its foot: a block under its middle, back into the dash.
     if (Math.abs(vz) < 0.05 && c < -sh + 0.02 && c > -sh - 0.06 && a < 0.0 && a > -0.07) return BEZEL
@@ -206,27 +205,12 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
     // Rounded corners.
     const cr = 0.02, qz = Math.abs(vz) - (sw - cr), qc = Math.abs(c) - (sh - cr)
     if (qz > 0 && qc > 0 && qz * qz + qc * qc > cr * cr) return 0
-    if (Math.abs(vz) > sw - 0.014 || Math.abs(c) > sh - 0.014) return BEZEL
-    if (c < -sh + 0.036) return SCREEN_DARK
-    // Left driver status panel (~32% width): speed header + lane bars + dark card.
-    if (vz < -sw * 0.32) {
-      if (c > sh - 0.048 && vz > -sw * 0.86 && vz < -sw * 0.42) return SCREEN_LIGHT
-      if (c > -sh + 0.052 && c < sh - 0.068 && Math.abs(vz + sw * 0.64) < 0.022) return DIAL
-      return SCREEN_PANEL
-    }
-    // Right navigation map (~68% width): clean dark SF bay + park + cyan navigation route.
-    if (vz > sw * 0.48 && c > 0.015) return SCREEN_WATER
-    if (vz > -sw * 0.14 && vz < sw * 0.18 && c > 0.02 && c < 0.075) return SCREEN_PARK
-    // Crisp cyan-blue navigation route curving up the map.
-    const routeZ = 0.018 + (c + 0.04) * 0.35
-    if (c > -0.055 && c < 0.075 && Math.abs(vz - routeZ) < 0.014) return SCREEN_ROUTE
-    if (Math.abs(c + 0.015) < 0.012 && vz > -sw * 0.25 && vz < sw * 0.42) return SCREEN_ROAD
-    return SCREEN_FACE
+    return Math.abs(vz) > sw - 0.014 || Math.abs(c) > sh - 0.014 ? BEZEL : SCREEN_DARK
   }
 
-  // The Richter's: a binnacle hooded over two dials behind the wheel, and a dark widescreen display standing on the dash.
+  // The Richter's: a binnacle hooded over two dials behind the wheel, and a crisp widescreen display (30 x 16 cm) on the dash.
   const dl = (14 * Math.PI) / 180, dn = [-Math.cos(dl), Math.sin(dl)], du = [Math.sin(dl), Math.cos(dl)]
-  const dx0 = xf + 0.05, dh = 0.065, dw = 0.15, dy0 = top0 + 0.012 + dh * Math.cos(dl)
+  const dx0 = xf + 0.05, dh = 0.080, dw = 0.15, dy0 = top0 + 0.012 + dh * Math.cos(dl)
   function richterScreens(X, Y, Z) {
     // The display.
     {
@@ -384,15 +368,31 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
   }
   const screenSdf = (X, Y, Z) => {
     const isM = C.screen === 'marconi'
-    const ox0 = isM ? sx0 : dx0, oy0 = isM ? sy0 : dy0, sW = isM ? sw : dw, sH = isM ? sh : dh
+    const ox0 = isM ? sx0 : dx0, oy0 = isM ? sy0 : dy0, oz0 = isM ? sz0 : middle, sW = isM ? sw : dw, sH = isM ? sh : dh
     const cr = isM ? 0.02 : 0.006, a0 = isM ? -0.022 : -0.025, a1 = isM ? 0.012 : 0.01
     const nn = isM ? sn : dn, uu = isM ? su : du
-    const vx = X - ox0, vy = Y - oy0, vz = Z - middle
+    const vx = X - ox0, vy = Y - oy0, vz = Z - oz0
     const a = vx * nn[0] + vy * nn[1], c = vx * uu[0] + vy * uu[1]
     const qz = Math.abs(vz) - (sW - cr), qc = Math.abs(c) - (sH - cr)
     const d2d = Math.hypot(Math.max(qz, 0), Math.max(qc, 0)) + Math.min(Math.max(qz, qc), 0) - cr
     const da = Math.abs(a - (a0 + a1) * 0.5) - (a1 - a0) * 0.5
     return Math.hypot(Math.max(d2d, 0), Math.max(da, 0)) + Math.min(Math.max(d2d, da), 0)
+  }
+  const dashSdf = (X, Y, Z) => {
+    const t = dashTop(X), under = ey - 0.45
+    const r = 0.05
+    if (X >= xf && X < xf + r && Y > t - r && Y <= t + 0.06) {
+      return Math.hypot(xf + r - X, Y - (t - r)) - r
+    }
+    const dx = xf - X
+    const dy = Math.max(Y - t, under - Y)
+    return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0)
+  }
+  const binnacleSdf = (X, Y, Z) => {
+    const bz = Z - ez, half = 0.17
+    const frac = Math.min(1, Math.abs(bz) / half)
+    const crown = Math.min(top0 + 0.065 - 0.05 * frac * frac, sight(X) - 0.03)
+    return boxSdf(Math.max(xf - 0.07 - X, X - (xf + 0.20)), Math.max(top0 - 0.17 - Y, Y - crown), Math.abs(bz) - half)
   }
   const surfaceOf = (kinds) => {
     const cw = w + 1, cd = d + 1, cellM = 0.1 / per, maxD = 1.55 * cellM, eps = 0.0004
@@ -430,9 +430,13 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
         }
       }
     }
+    bakeBox(xf - 0.04, xf + 0.42, ey - 0.48, top0 + 0.08, middle - 0.90, middle + 0.90, dashSdf, 24)
+    if (C.screen === 'richter') {
+      bakeBox(xf - 0.10, xf + 0.22, top0 - 0.18, top0 + 0.08, ez - 0.20, ez + 0.20, binnacleSdf, 24)
+    }
     bakeBox(wx - 0.14, wx + 0.14, wy - R - 0.04, wy + R + 0.04, ez - R - 0.04, ez + R + 0.04, wheelSdf, 26)
     if (C.screen === 'marconi') {
-      bakeBox(sx0 - 0.06, sx0 + 0.06, sy0 - sh - 0.02, sy0 + sh + 0.03, middle - sw - 0.02, middle + sw + 0.02, screenSdf, 28)
+      bakeBox(sx0 - 0.06, sx0 + 0.06, sy0 - sh - 0.02, sy0 + sh + 0.03, sz0 - sw - 0.02, sz0 + sw + 0.02, screenSdf, 28)
     } else {
       bakeBox(dx0 - 0.05, dx0 + 0.05, dy0 - dh - 0.01, dy0 + dh + 0.03, middle - dw - 0.02, middle + dw + 0.02, screenSdf, 28)
     }

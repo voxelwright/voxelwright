@@ -8741,11 +8741,12 @@ impl Bodies {
             );
             panel.pos = add(whole.pos, own);
             panel.rot = whole.rot;
-            let out_dir = if dot(own, own) > 1e-4 { unit(own) } else { [0.0, 1.0, 0.0] };
+            let out_horiz = [own[0], 0.0, own[2]];
+            let out_dir = if dot(out_horiz, out_horiz) > 1e-4 { unit(out_horiz) } else if dot(own, own) > 1e-4 { unit(own) } else { [0.0, 1.0, 0.0] };
             let salt = 40 + (pi as u32) * 7;
             // Deliberate outward + upward explosion impulse on each ejected breakaway panel.
-            let eject_out = 26.0 + h_signed(salt).abs() * 16.0;
-            let eject_up = 24.0 + h_signed(salt + 1).abs() * 14.0;
+            let eject_out = 42.0 + h_signed(salt).abs() * 18.0;
+            let eject_up = 32.0 + h_signed(salt + 1).abs() * 12.0;
             panel.vel = add(whole.speed_at(own), add(scale(out_dir, eject_out), [0.0, eject_up, 0.0]));
             let tumble_axis = unit(cross(out_dir, [0.0, 1.0, 0.0]));
             panel.spin = add(
@@ -9707,9 +9708,10 @@ impl Bodies {
             }
             tried_pair[at] = true;
             let (a, b) = (&self.list[i], &self.list[j]);
-            // A detached panel/lump copied from a vehicle's own skin must not self-collide with its parent (#584).
-            if (b.lump && b.skin_parent != 0 && b.skin_parent == a.id)
-                || (a.lump && a.skin_parent != 0 && a.skin_parent == b.id)
+            // A detached panel/lump copied from a vehicle's own skin must not self-collide with its parent
+            // or sibling hulk/chunks sharing the same root `skin_parent` (#584).
+            if (b.lump && b.skin_parent != 0 && (b.skin_parent == a.id || b.skin_parent == a.skin_parent))
+                || (a.lump && a.skin_parent != 0 && (a.skin_parent == b.id || a.skin_parent == b.skin_parent))
             {
                 continue;
             }
@@ -20160,17 +20162,34 @@ mod tests {
             assert_eq!(bit != 0, cell_k != 0, "hulk SKIN_CLIP mask mismatch at {ci}");
         }
 
+        let hulk_id = hulk_clip.0;
         let mut seen_panels = 0u8;
+        let mut panel_ids: Vec<u32> = Vec::with_capacity(panels.len());
         for p_clip in panels {
             assert_eq!(p_clip.1, id, "ejected panel parent_id must be vehicle id");
             let p_idx = p_clip.5[0].round() as u8;
             assert_ne!(p_idx, 0, "already-detached panel 0 (frontBumper) must be skipped");
             assert_eq!(seen_panels & (1 << p_idx), 0, "ejected panels must be distinct");
             seen_panels |= 1 << p_idx;
+            panel_ids.push(p_clip.0);
             let p_body = bodies.list.iter().find(|b| b.id == p_clip.0).expect("panel body exists");
             assert!(p_body.persist_sleep && !p_body.passing, "ejected panel must persist_sleep in place without passing/vanishing");
             assert!(p_body.vel[1] > 15.0, "ejected panel must have upward blast impulse (vy={})", p_body.vel[1]);
         }
+        // Ejected panels must not self-collide/trap inside the sibling hulk; after settling they scatter >= 15 cells clear.
+        for _ in 0..90 {
+            bodies.advance(1.0 / 60.0);
+        }
+        let hulk_end = bodies.list.iter().find(|b| b.id == hulk_id).expect("hulk persists after settle").pos;
+        let max_sep = panel_ids
+            .iter()
+            .filter_map(|&pid| bodies.list.iter().find(|b| b.id == pid))
+            .map(|pb| ((pb.pos[0] - hulk_end[0]).powi(2) + (pb.pos[2] - hulk_end[2]).powi(2)).sqrt())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_sep >= 15.0,
+            "at least one ejected breakaway panel must scatter >= 15 cells clear of hulk (max_sep={max_sep:.2})"
+        );
     }
 
     #[test]

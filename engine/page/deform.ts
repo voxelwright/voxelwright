@@ -290,16 +290,16 @@ export function deformPointCpu(
         const vUp = upX * x + upY * y + upZ * z
         const longW = 1 - sideWeight
         const s3sq = support * support
-        if (vUp > 0.12) {
-          const vh = clamp((vUp - 0.12) / 0.38)
+        if (vUp > 0.08) {
+          const vh = clamp((vUp - 0.08) / 0.30)
           const upper = vh * vh * (3 - 2 * vh)
           const vDir = dx * x + dy * y + dz * z
           const vSide = dz * x - dx * z
           const crest = vDir - 0.36 - 0.22 * vSide * vSide
           const bt = clamp(Math.abs(crest) / 0.58)
           const ridge = 1 - bt * bt * (3 - 2 * bt)
-          const amp = 0.24 * depth * longW
-          const dUpper = 6 * vh * (1 - vh) / 0.38
+          const amp = 0.26 * depth * longW
+          const dUpper = 6 * vh * (1 - vh) / 0.30
           const dRidge = -6 * bt * (1 - bt) * Math.sign(crest) / 0.58
           const cDir = upper * dRidge
           const cSide = -0.44 * vSide * cDir
@@ -434,16 +434,16 @@ fn deformPoint(p: vec3f, n: vec3f, def: Deform, frontZ: bool) -> DeformResult {
           let vUp = dot(w, up);
           let longW = 1.0 - sideWeight;
           let s3sq = support3 * support3;
-          if (vUp > 0.12) {
-            let vh = clamp((vUp - 0.12) / 0.38, 0.0, 1.0);
+          if (vUp > 0.08) {
+            let vh = clamp((vUp - 0.08) / 0.30, 0.0, 1.0);
             let upper = vh * vh * (3.0 - 2.0 * vh);
             let vDir = dot(w, dir);
             let vSide = dot(w, side);
             let crest = vDir - 0.36 - 0.22 * vSide * vSide;
             let bt = clamp(abs(crest) / 0.58, 0.0, 1.0);
             let ridge = 1.0 - bt * bt * (3.0 - 2.0 * bt);
-            let amp = 0.24 * depth * longW;
-            let dUpper = 6.0 * vh * (1.0 - vh) / 0.38;
+            let amp = 0.26 * depth * longW;
+            let dUpper = 6.0 * vh * (1.0 - vh) / 0.30;
             let dRidge = -6.0 * bt * (1.0 - bt) * sign(crest) / 0.58;
             let gradBuckle = (amp / zone.w) * (-4.0 * support3 * upper * ridge * w + s3sq * (dUpper * ridge * up + upper * dRidge * (dir - 0.44 * vSide * side)));
             result.norm -= gradBuckle * (dot(up, result.norm) / (1.0 + dot(up, gradBuckle)));

@@ -27,6 +27,7 @@ import {
   CUT_SPHERE,
   panelCoarseBox,
   clipFineSkin,
+  keepExteriorPanelShell,
   stripAllGlass,
   stripPanelFromSkin,
   stripWindowGlass,
@@ -264,7 +265,16 @@ export interface Living {
   /** Appends the active driven vehicle's dynamic lights (headlights, taillights, brake, reverse, boost) for unified scene lighting. */
   lights(sink: LocalLightSink): void
   /** Active fine-skinned vehicle debris chunks, breakaway panels, and charred wreck hulks tracked for destruction (#584). */
-  chunks(): { id: number; parentId: number; cutKind: number; charred: number; size: [number, number, number]; texOffset: [number, number, number]; piece: Piece }[]
+  chunks(): {
+    id: number
+    parentId: number
+    cutKind: number
+    charred: number
+    size: [number, number, number]
+    texOffset: [number, number, number]
+    piece: Piece
+    hulkWheels?: { size: [number, number, number]; low: [number, number, number]; bornLow: [number, number, number]; motor: Motor; wheelProfile?: WheelProfile }
+  }[]
 }
 
 const FRONTS = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const
@@ -819,6 +829,7 @@ export function living(o: {
     surfaceRef?: Uint32Array
     carveWheels: boolean
     motor: Motor
+    wheelProfile?: WheelProfile
     thingLow: [number, number, number]
     coarseSize: [number, number, number]
     front: VehicleFront
@@ -1117,6 +1128,7 @@ export function living(o: {
           ...(decodedRawSurface ? { surfaceB64: f.surface as string } : rawSurface ? { surfaceRef: rawSurface } : {}),
           carveWheels,
           motor: thing.motor,
+          wheelProfile: carved?.profile ?? thing.wheelProfile,
           thingLow: [thing.low[0], thing.low[1], thing.low[2]],
           coarseSize: [thing.size[0], thing.size[1], thing.size[2]],
           front: (thing.motor.front & 3) as VehicleFront,
@@ -1608,15 +1620,28 @@ export function living(o: {
       maybePruneOrigSkin(thing.id)
     },
     place(thing, at, rot) { if (o.world) return; o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } }); o.wake() },
-    chunks: () => [...chunkSkins.entries()].map(([id, c]) => ({
-      id,
-      parentId: c.parentId,
-      cutKind: c.cutKind,
-      charred: c.charred,
-      size: [...c.size] as [number, number, number],
-      texOffset: [...c.texOffset] as [number, number, number],
-      piece: c.piece,
-    })),
+    chunks: () => [...chunkSkins.entries()].map(([id, c]) => {
+      const orig = c.cutKind === 4 ? origSkins.get(c.parentId) : undefined
+      const ob = orig ? (origBorns.get(c.parentId) ?? orig.thingLow) : undefined
+      return {
+        id,
+        parentId: c.parentId,
+        cutKind: c.cutKind,
+        charred: c.charred,
+        size: [...c.size] as [number, number, number],
+        texOffset: [...c.texOffset] as [number, number, number],
+        piece: c.piece,
+        ...(orig && ob ? {
+          hulkWheels: {
+            size: orig.coarseSize,
+            low: orig.thingLow,
+            bornLow: [ob[0] + c.off[0], ob[1] + c.off[1], ob[2] + c.off[2]] as [number, number, number],
+            motor: orig.motor,
+            wheelProfile: orig.wheelProfile,
+          },
+        } : {}),
+      }
+    }),
     forget() {
       carvedBodies.clear()
       for (const c of chunkSkins.values()) c.piece.destroy()
@@ -1838,7 +1863,13 @@ export function living(o: {
         })
         if (clip.cutKind === 5 && res.kinds.length > 0) {
           const noGlass = stripAllGlass(res.kinds, res.size, res.surface)
-          res = { ...res, kinds: noGlass.kinds, surface: noGlass.surface }
+          const shell = keepExteriorPanelShell(noGlass.kinds, res.size, noGlass.surface, {
+            origKinds: orig.kinds,
+            origSize: orig.size,
+            texOffset: res.texOffset,
+            maxDepth: 2,
+          })
+          res = { ...res, kinds: shell.kinds, surface: shell.surface }
         }
         if (res.kinds.length === 0 || filledOf(res.kinds) === 0) continue
         const piece = o.look(res.kinds, res.size, { smooth: true, surface: res.surface })
@@ -1851,7 +1882,7 @@ export function living(o: {
         piece.lamps = [0, 0, 0, orig.front + 1]
         const isHulk = clip.cutKind === 4
         const isExplodedPanel = clip.cutKind === 5 && brokeSet.has(clip.parentId)
-        const charred = isHulk ? 0.92 : isExplodedPanel ? 0.45 : 0
+        const charred = isHulk ? 0.92 : isExplodedPanel ? 0.78 : 0
         piece.charred = charred
         piece.lampMask = [0, 0, 0, 0]
         if (isHulk && parentThing) piece.deform = cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset)
@@ -1875,7 +1906,7 @@ export function living(o: {
           smolderingWrecks.set(clip.childId, {
             age: 0,
             maxAge: 28,
-            hoodFromCom: [f[0] * half * 0.62, orig.coarseSize[1] * 0.30, f[2] * half * 0.62],
+            hoodFromCom: [f[0] * half * 0.68, orig.coarseSize[1] * 0.16, f[2] * half * 0.68],
           })
         }
       }
@@ -2032,7 +2063,7 @@ export function living(o: {
           }
           if (level < 0.25 || !source) continue
           const f = FRONTS[thing.motor.front], half = (thing.motor.front < 2 ? thing.size[0] : thing.size[2]) * 0.5
-          const at = placeOf(thing, [thing.size[0] / 2 + f[0] * half * 0.62, thing.size[1] * 0.8, thing.size[2] / 2 + f[2] * half * 0.62])
+          const at = placeOf(thing, [thing.size[0] / 2 + f[0] * half * 0.78, thing.size[1] * 0.54, thing.size[2] / 2 + f[2] * half * 0.78])
           if (at && Math.hypot(at[0] - o.pose.x * M, at[1] - o.pose.y * M, at[2] - o.pose.z * M) < ENGINE_SEEN) o.fx.engine(at, level, reducedMotion.matches ? dt * 0.4 : dt, source)
         }
         // Stationary / tumbling charred wreck hulks emit Stage-3 fire & thick soot that gradually settle to dark smoke.

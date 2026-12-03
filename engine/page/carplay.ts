@@ -96,8 +96,8 @@ const FRONTS: readonly (readonly [number, number, number])[] = [
   [0, 0, -1],
 ]
 
-const SALOON_PIXELS: readonly [number, number] = [512, 300]
-const SUV_PIXELS: readonly [number, number] = [512, 200]
+const SALOON_PIXELS: readonly [number, number] = [1024, 600]
+const SUV_PIXELS: readonly [number, number] = [1024, 480]
 
 /**
  * Identifies whether a driven vehicle has a `cabin.mjs` CarPlay-capable dashboard screen (`saloon` or `suv`).
@@ -177,32 +177,32 @@ export function computeCarPlayScreenLocal(
   let pixels: readonly [number, number]
 
   if (profile === 'saloon') {
-    // Marconi 3: 12 deg lean, bezel front a = +0.012 m, screen proud at a = +0.0145 m.
+    // Marconi 3: 12 deg lean, bezel front a = +0.012 m, screen proud at a = +0.022 m, +0.05 m right of centerline.
     leanRad = (12 * Math.PI) / 180
     const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
     const sx0 = xf - 0.02
     const sh = 0.115, sw = 0.19
     const sy0 = top0 - 0.015 + sh * cosL
-    const proud = 0.0145
+    const proud = 0.022
     cxM = sx0 - cosL * proud
     cyM = sy0 + sinL * proud
-    czM = middle
+    czM = middle + 0.05
     halfWM = sw - 0.014 // 0.176 m -> 0.352 m wide
     halfHM = sh - 0.014 // 0.101 m -> 0.202 m tall
     pixels = SALOON_PIXELS
   } else {
-    // Richter K3: 14 deg lean, bezel front a = +0.010 m, screen proud at a = +0.0125 m.
+    // Richter K3: 14 deg lean, bezel front a = +0.010 m, screen proud at a = +0.018 m (30 x 16 cm bezel).
     leanRad = (14 * Math.PI) / 180
     const cosL = Math.cos(leanRad), sinL = Math.sin(leanRad)
     const dx0 = xf + 0.05
-    const dh = 0.065, dw = 0.15
+    const dh = 0.080, dw = 0.15
     const dy0 = top0 + 0.012 + dh * cosL
-    const proud = 0.0125
+    const proud = 0.018
     cxM = dx0 - cosL * proud
     cyM = dy0 + sinL * proud
     czM = middle
     halfWM = dw - 0.012 // 0.138 m -> 0.276 m wide
-    halfHM = dh - 0.012 // 0.053 m -> 0.106 m tall
+    halfHM = dh - 0.012 // 0.068 m -> 0.136 m tall
     pixels = SUV_PIXELS
   }
 
@@ -437,7 +437,7 @@ function drawLiveMapCard(
   // Top turn-by-turn Apple CarPlay emerald green banner when navigating to a GPS destination.
   if (state.destination && state.remainingM !== null) {
     const pad = 6
-    const bh = compact ? 42 : 48
+    const bh = compact ? 48 : 54
     const bx = mx + pad, by = my + pad, bw = mw - pad * 2
     const grad = ctx.createLinearGradient(bx, by, bx, by + bh)
     grad.addColorStop(0, '#16a34a')
@@ -445,21 +445,21 @@ function drawLiveMapCard(
     ctx.fillStyle = grad
     roundRectPath(ctx, bx, by, bw, bh, 9)
     ctx.fill()
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)'
-    ctx.lineWidth = 1
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)'
+    ctx.lineWidth = 1.2
     ctx.stroke()
 
     // Crisp white directional arrow glyph on left.
-    const ax = bx + (compact ? 18 : 20), ay = by + bh * 0.5
+    const ax = bx + (compact ? 19 : 21), ay = by + bh * 0.5
     ctx.fillStyle = '#ffffff'
     ctx.beginPath()
-    ctx.moveTo(ax, ay - 9)
-    ctx.lineTo(ax + 7, ay - 1)
-    ctx.lineTo(ax + 2.5, ay - 1)
-    ctx.lineTo(ax + 2.5, ay + 9)
-    ctx.lineTo(ax - 2.5, ay + 9)
-    ctx.lineTo(ax - 2.5, ay - 1)
-    ctx.lineTo(ax - 7, ay - 1)
+    ctx.moveTo(ax, ay - 10)
+    ctx.lineTo(ax + 8, ay - 1)
+    ctx.lineTo(ax + 3, ay - 1)
+    ctx.lineTo(ax + 3, ay + 10)
+    ctx.lineTo(ax - 3, ay + 10)
+    ctx.lineTo(ax - 3, ay - 1)
+    ctx.lineTo(ax - 8, ay - 1)
     ctx.closePath()
     ctx.fill()
 
@@ -469,47 +469,48 @@ function drawLiveMapCard(
     const etaStr = state.remainingM < 90 ? 'NOW' : `${etaMin}m`
 
     // ETA pill on right edge of banner.
-    ctx.font = `700 ${compact ? 11 : 11}px ${FONT_UI}`
-    const etaW = Math.max(32, ctx.measureText(etaStr).width + 12)
-    const ex = bx + bw - etaW - 6, ey = by + (bh - 22) * 0.5
-    ctx.fillStyle = 'rgba(4, 24, 12, 0.38)'
-    roundRectPath(ctx, ex, ey, etaW, 22, 6)
+    ctx.font = `800 17px ${FONT_UI}`
+    const etaW = Math.max(46, ctx.measureText(etaStr).width + 16)
+    const ex = bx + bw - etaW - 6, ey = by + (bh - 30) * 0.5
+    ctx.fillStyle = 'rgba(4, 24, 12, 0.45)'
+    roundRectPath(ctx, ex, ey, etaW, 30, 7)
     ctx.fill()
     ctx.fillStyle = '#dcfce7'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText(etaStr, ex + etaW * 0.5, ey + 11.5)
+    ctx.fillText(etaStr, ex + etaW * 0.5, ey + 15.5)
 
     // Distance & street/destination name.
-    const tx = bx + (compact ? 34 : 38)
+    const tx = bx + (compact ? 36 : 40)
     const maxTextW = Math.max(40, ex - tx - 8)
     ctx.textAlign = 'left'
     ctx.textBaseline = 'alphabetic'
     ctx.fillStyle = '#ffffff'
-    ctx.font = `800 ${compact ? 16 : 16.5}px ${FONT_UI}`
-    ctx.fillText(fitText(ctx, distStr, maxTextW), tx, by + (compact ? 19 : 22))
+    ctx.font = `800 22px ${FONT_UI}`
+    ctx.fillText(fitText(ctx, distStr, maxTextW), tx, by + (compact ? 23 : 25))
 
     ctx.fillStyle = '#f0fdf4'
-    ctx.font = `600 ${compact ? 11.5 : 11.5}px ${FONT_UI}`
+    ctx.font = `700 17px ${FONT_UI}`
     const label = state.nextStreet || state.destination.name
-    ctx.fillText(fitText(ctx, label, maxTextW), tx, by + (compact ? 35 : 39))
+    ctx.fillText(fitText(ctx, label, maxTextW), tx, by + (compact ? 43 : 46))
   } else {
-    // Clean bottom-left heading + neighborhood glass pill when cruising without a route.
-    const pillText = `${compassOf(state.headingDeg)} · ${state.district || 'San Francisco'}`
-    ctx.font = `600 ${compact ? 10 : 11}px ${FONT_UI}`
-    const pw = Math.min(mw - 14, ctx.measureText(pillText).width + 18)
-    const ph = compact ? 20 : 22
+    // Bold high-contrast bottom-left heading + neighborhood glass pill when cruising without a route.
+    const distName = state.district && state.district.length <= 10 ? state.district : 'SF Bay'
+    const pillText = `${compassOf(state.headingDeg)} · ${distName}`
+    ctx.font = `800 20px ${FONT_UI}`
+    const pw = Math.min(mw - 14, ctx.measureText(pillText).width + 24)
+    const ph = 36
     const px = mx + 7, py = my + mh - ph - 7
-    ctx.fillStyle = 'rgba(9, 13, 20, 0.78)'
-    roundRectPath(ctx, px, py, pw, ph, 7)
+    ctx.fillStyle = 'rgba(9, 13, 20, 0.88)'
+    roundRectPath(ctx, px, py, pw, ph, 9)
     ctx.fill()
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
-    ctx.lineWidth = 1
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)'
+    ctx.lineWidth = 1.4
     ctx.stroke()
-    ctx.fillStyle = '#f1f5f9'
+    ctx.fillStyle = '#f8fafc'
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
-    ctx.fillText(fitText(ctx, pillText, pw - 14), px + 8, py + ph * 0.5 + 0.5)
+    ctx.fillText(fitText(ctx, pillText, pw - 18), px + 11, py + ph * 0.5 + 0.5)
   }
 
   ctx.restore()
@@ -572,7 +573,10 @@ export function paintCarPlay(
   h: number,
   state: CarPlayPaintState,
 ): { mapBlitted: boolean } {
-  const outerR = state.profile === 'saloon' ? 16 : 12
+  const lw = 512
+  const lh = state.profile === 'saloon' ? 300 : 240
+  const sx = w / lw, sy = h / lh
+  const outerR = (state.profile === 'saloon' ? 16 : 12) * Math.min(sx, sy)
   const media = radioDisplayOf(state.radio)
 
   ctx.save()
@@ -580,139 +584,128 @@ export function paintCarPlay(
   roundRectPath(ctx, 0, 0, w, h, outerR)
   ctx.clip()
 
+  ctx.save()
+  ctx.scale(sx, sy)
+
   // Deep obsidian dark-glass chassis with subtle station-accent glow top-right.
   ctx.fillStyle = '#090d14'
-  ctx.fillRect(0, 0, w, h)
-  const glow = ctx.createRadialGradient(w * 0.86, h * 0.14, 12, w * 0.86, h * 0.14, w * 0.55)
-  glow.addColorStop(0, media.active ? `${media.accent}26` : 'rgba(56, 189, 248, 0.08)')
+  ctx.fillRect(0, 0, lw, lh)
+  const glow = ctx.createRadialGradient(lw * 0.86, lh * 0.14, 12, lw * 0.86, lh * 0.14, lw * 0.55)
+  glow.addColorStop(0, media.active ? `${media.accent}28` : 'rgba(56, 189, 248, 0.08)')
   glow.addColorStop(1, 'rgba(9, 13, 20, 0)')
   ctx.fillStyle = glow
-  ctx.fillRect(0, 0, w, h)
+  ctx.fillRect(0, 0, lw, lh)
 
   let mapBlitted = false
 
   if (state.profile === 'saloon') {
-    // ── SALOON LAYOUT (512 × 300): Left CarPlay Dock + Split-Screen Live Map + Radio & Status Stack ──
-    const dockX = 6, dockY = 6, dockW = 68, dockH = h - 12
+    // ── SALOON LAYOUT (logical 512 × 300 @ 1024×600): Left CarPlay Dock + Split-Screen Live Map + Radio & Status ──
+    const dockX = 6, dockY = 6, dockW = 82, dockH = lh - 12
     ctx.fillStyle = '#111827'
     roundRectPath(ctx, dockX, dockY, dockW, dockH, 12)
     ctx.fill()
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)'
-    ctx.lineWidth = 1
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)'
+    ctx.lineWidth = 1.2
     ctx.stroke()
 
     const dcx = dockX + dockW * 0.5
 
-    // Clock & signal bars at top of dock.
-    ctx.fillStyle = '#f8fafc'
-    ctx.font = `700 16px ${FONT_UI}`
+    // Crisp clock at top of dock (no micro 4 px bars that smear on angled projections).
+    ctx.fillStyle = '#ffffff'
+    ctx.font = `800 22px ${FONT_UI}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText(formatClock(state.hour), dcx, 26)
-    drawSignalBars(ctx, dcx - 8.5, 38)
+    ctx.fillText(formatClock(state.hour), dcx, 28)
 
     // Divider line.
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)'
-    ctx.fillRect(dockX + 12, 58, dockW - 24, 1)
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)'
+    ctx.fillRect(dockX + 12, 48, dockW - 24, 1.4)
 
     // Bold live speed readout + unit + gear pill.
-    ctx.fillStyle = '#f8fafc'
-    ctx.font = `800 28px ${FONT_UI}`
-    ctx.fillText(String(Math.max(0, Math.round(state.kmh))), dcx, 88)
-    ctx.fillStyle = '#cbd5e1'
-    ctx.font = `700 10.5px ${FONT_UI}`
+    ctx.fillStyle = '#ffffff'
+    ctx.font = `800 38px ${FONT_UI}`
+    ctx.fillText(String(Math.max(0, Math.round(state.kmh))), dcx, 78)
+    ctx.fillStyle = '#e2e8f0'
+    ctx.font = `800 17px ${FONT_UI}`
     ctx.fillText('KM/H', dcx, 108)
 
     const gc = gearColors(state.gearLabel)
     ctx.fillStyle = gc.bg
-    roundRectPath(ctx, dcx - 20, 120, 40, 24, 8)
+    roundRectPath(ctx, dcx - 24, 123, 48, 30, 8)
     ctx.fill()
     ctx.fillStyle = gc.fg
-    ctx.font = `800 13px ${FONT_UI}`
-    ctx.fillText(state.gearLabel, dcx, 132.5)
+    ctx.font = `800 22px ${FONT_UI}`
+    ctx.fillText(state.gearLabel, dcx, 139)
 
     // Divider line.
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)'
-    ctx.fillRect(dockX + 12, 156, dockW - 24, 1)
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)'
+    ctx.fillRect(dockX + 12, 163, dockW - 24, 1.4)
 
     // Minimal CarPlay App Icons: Nav Pin, Radio Wave, Home Grid.
-    // 1. Navigation icon tile
     ctx.fillStyle = '#16a34a'
-    roundRectPath(ctx, dcx - 16, 170, 32, 32, 8)
+    roundRectPath(ctx, dcx - 17, 174, 34, 34, 8)
     ctx.fill()
     ctx.fillStyle = '#ffffff'
     ctx.beginPath()
-    ctx.moveTo(dcx, 177)
-    ctx.lineTo(dcx + 7.5, 194)
-    ctx.lineTo(dcx, 190.5)
-    ctx.lineTo(dcx - 7.5, 194)
+    ctx.moveTo(dcx, 181)
+    ctx.lineTo(dcx + 8, 199)
+    ctx.lineTo(dcx, 195)
+    ctx.lineTo(dcx - 8, 199)
     ctx.closePath()
     ctx.fill()
 
-    // 2. Radio / Media icon tile
     ctx.fillStyle = media.active ? media.accent : '#334155'
-    roundRectPath(ctx, dcx - 16, 212, 32, 32, 8)
+    roundRectPath(ctx, dcx - 17, 215, 34, 34, 8)
     ctx.fill()
     ctx.strokeStyle = '#ffffff'
-    ctx.lineWidth = 2.2
+    ctx.lineWidth = 2.4
     ctx.lineCap = 'round'
     ctx.beginPath()
-    ctx.arc(dcx, 228, 3, 0, Math.PI * 2)
+    ctx.arc(dcx, 232, 3.2, 0, Math.PI * 2)
     ctx.stroke()
     ctx.beginPath()
-    ctx.arc(dcx, 228, 7.5, -Math.PI * 0.75, -Math.PI * 0.25)
+    ctx.arc(dcx, 232, 8.2, -Math.PI * 0.75, -Math.PI * 0.25)
     ctx.stroke()
     ctx.beginPath()
-    ctx.arc(dcx, 228, 7.5, Math.PI * 0.25, Math.PI * 0.75)
+    ctx.arc(dcx, 232, 8.2, Math.PI * 0.25, Math.PI * 0.75)
     ctx.stroke()
 
-    // 3. CarPlay home grid dot cluster (2×4 subtle rounded squares).
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.76)'
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.85)'
     for (let r = 0; r < 2; r++) {
       for (let c = 0; c < 4; c++) {
-        roundRectPath(ctx, dcx - 13 + c * 7.2, 262 + r * 7.2, 4.8, 4.8, 1.5)
+        roundRectPath(ctx, dcx - 14 + c * 7.8, 261 + r * 7.8, 5.2, 5.2, 1.5)
         ctx.fill()
       }
     }
 
-    // ── Primary Split-Screen Live Map Card (~58% of main area) ──
-    mapBlitted = drawLiveMapCard(ctx, 80, 6, 248, h - 12, 12, state, false)
+    // ── Primary Split-Screen Live Map Card ──
+    mapBlitted = drawLiveMapCard(ctx, 94, 6, 224, lh - 12, 12, state, false)
 
-    // ── Right Split-Screen Radio Now-Playing Card (~40% of main area) ──
-    const rx = 336, ry = 6, rw = w - rx - 6, rh = 212
+    // ── Right Split-Screen Radio Now-Playing Card ──
+    const rx = 324, ry = 6, rw = lw - rx - 6, rh = 212
     const rGrad = ctx.createLinearGradient(rx, ry, rx, ry + rh)
     rGrad.addColorStop(0, '#161e2e')
     rGrad.addColorStop(1, '#0e1420')
     ctx.fillStyle = rGrad
     roundRectPath(ctx, rx, ry, rw, rh, 12)
     ctx.fill()
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)'
-    ctx.lineWidth = 1
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+    ctx.lineWidth = 1.2
     ctx.stroke()
 
-    // Provider / frequency badge (top-left) + status pill (top-right).
     ctx.fillStyle = media.accent
     ctx.beginPath()
-    ctx.arc(rx + 14, ry + 18, 4, 0, Math.PI * 2)
+    ctx.arc(rx + 16, ry + 20, 5.5, 0, Math.PI * 2)
     ctx.fill()
 
-    ctx.fillStyle = '#e2e8f0'
-    ctx.font = `700 10px ${FONT_UI}`
+    ctx.fillStyle = '#f8fafc'
+    ctx.font = `800 18px ${FONT_UI}`
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
-    ctx.fillText(fitText(ctx, media.badge, 84), rx + 23, ry + 18.5)
+    const shortBadge = media.badge.replace('FM RADIO', 'FM').replace('AI RADIO', 'RADIO')
+    ctx.fillText(fitText(ctx, shortBadge, rw - 38), rx + 27, ry + 21)
 
-    const statusLabel = media.playing ? 'PLAYING' : media.active ? 'PAUSED' : 'OFF'
-    ctx.fillStyle = media.playing ? 'rgba(34, 197, 94, 0.18)' : 'rgba(148, 163, 184, 0.16)'
-    roundRectPath(ctx, rx + rw - 58, ry + 9, 48, 18, 6)
-    ctx.fill()
-    ctx.fillStyle = media.playing ? '#86efac' : '#cbd5e1'
-    ctx.font = `700 8.5px ${FONT_UI}`
-    ctx.textAlign = 'center'
-    ctx.fillText(statusLabel, rx + rw - 34, ry + 18.5)
-
-    // Station / album artwork swatch with live glowing equalizer bars.
-    const ax = rx + 12, ay = ry + 36, aw = rw - 24, ah = 74
+    const ax = rx + 12, ay = ry + 40, aw = rw - 24, ah = 58
     const artGrad = ctx.createLinearGradient(ax, ay, ax + aw, ay + ah)
     artGrad.addColorStop(0, media.accent)
     artGrad.addColorStop(1, '#1e293b')
@@ -722,22 +715,179 @@ export function paintCarPlay(
     ctx.fillStyle = 'rgba(9, 13, 20, 0.28)'
     roundRectPath(ctx, ax, ay, aw, ah, 10)
     ctx.fill()
-    drawEqualizer(ctx, ax + 24, ay + 16, aw - 48, ah - 32, 7, media.playing, state.time, state.reducedMotion)
+    drawEqualizer(ctx, ax + 20, ay + 12, aw - 40, ah - 24, 6, media.playing, state.time, state.reducedMotion)
 
-    // Track title & artist / station subtitle.
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'alphabetic'
+    ctx.fillStyle = '#ffffff'
+    ctx.font = `800 24px ${FONT_UI}`
+    ctx.fillText(fitText(ctx, media.title, rw - 24), rx + 12, ry + 128)
+
+    ctx.fillStyle = '#cbd5e1'
+    ctx.font = `700 18px ${FONT_UI}`
+    const shortSub = media.subtitle.replace('Press N to tune FM', 'Press N · FM')
+    ctx.fillText(fitText(ctx, shortSub, rw - 24), rx + 12, ry + 153)
+
+    const cy = ry + 184, cx = rx + rw * 0.5
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)'
+    ctx.beginPath(); ctx.arc(cx, cy, 15, 0, Math.PI * 2); ctx.fill()
+    ctx.fillStyle = '#090d14'
+    if (media.playing) {
+      ctx.fillRect(cx - 4.5, cy - 6, 3.2, 12)
+      ctx.fillRect(cx + 1.4, cy - 6, 3.2, 12)
+    } else {
+      ctx.beginPath()
+      ctx.moveTo(cx - 4, cy - 6.5)
+      ctx.lineTo(cx + 6.5, cy)
+      ctx.lineTo(cx - 4, cy + 6.5)
+      ctx.closePath()
+      ctx.fill()
+    }
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.90)'
+    ctx.beginPath()
+    ctx.moveTo(cx - 42, cy); ctx.lineTo(cx - 31, cy - 6); ctx.lineTo(cx - 31, cy + 6); ctx.closePath(); ctx.fill()
+    ctx.fillRect(cx - 45, cy - 6, 2.5, 12)
+    ctx.beginPath()
+    ctx.moveTo(cx + 42, cy); ctx.lineTo(cx + 31, cy - 6); ctx.lineTo(cx + 31, cy + 6); ctx.closePath(); ctx.fill()
+    ctx.fillRect(cx + 42.5, cy - 6, 2.5, 12)
+
+    // ── Bottom-Right Driving / Route Quick Card ──
+    const qy = ry + rh + 6, qh = lh - qy - 6
+    ctx.fillStyle = '#111827'
+    roundRectPath(ctx, rx, qy, rw, qh, 12)
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)'
+    ctx.lineWidth = 1.2
+    ctx.stroke()
+
+    if (state.destination && state.remainingM !== null && state.totalM && state.totalM > 0) {
+      const pct = Math.max(0, Math.min(1, 1 - state.remainingM / state.totalM))
+      ctx.fillStyle = '#cbd5e1'
+      ctx.font = `800 17px ${FONT_UI}`
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'alphabetic'
+      ctx.fillText('ROUTE', rx + 12, qy + 22)
+      ctx.fillStyle = '#ffffff'
+      ctx.font = `800 19px ${FONT_UI}`
+      ctx.fillText(fitText(ctx, state.destination.name, rw - 24), rx + 12, qy + 44)
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.16)'
+      roundRectPath(ctx, rx + 12, qy + 53, rw - 24, 10, 5)
+      ctx.fill()
+      ctx.fillStyle = '#22c55e'
+      roundRectPath(ctx, rx + 12, qy + 53, Math.max(10, (rw - 24) * pct), 10, 5)
+      ctx.fill()
+    } else {
+      const modeTag = state.drifting ? 'DRIFT' : state.boosting ? 'BOOST' : state.surface === 'wet' ? 'WET' : state.isEv ? 'EV' : 'SPORT'
+      const tagCol = state.drifting ? '#f43f5e' : state.boosting ? '#f59e0b' : state.surface === 'wet' ? '#38bdf8' : '#22c55e'
+      ctx.fillStyle = '#f1f5f9'
+      ctx.font = `800 18px ${FONT_UI}`
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'alphabetic'
+      ctx.fillText(state.isEv ? 'POWER' : 'RPM', rx + 12, qy + 25)
+
+      ctx.fillStyle = tagCol
+      ctx.font = `800 18px ${FONT_UI}`
+      ctx.textAlign = 'right'
+      ctx.fillText(modeTag, rx + rw - 12, qy + 25)
+
+      const segs = 9, segGap = 4
+      const barW = rw - 24, segW = (barW - segGap * (segs - 1)) / segs
+      const lit = Math.max(1, Math.min(segs, Math.round(state.rpm * segs)))
+      for (let i = 0; i < segs; i++) {
+        ctx.fillStyle = i < lit ? (i >= 7 ? '#ef4444' : i >= 5 ? '#f59e0b' : '#38bdf8') : 'rgba(255, 255, 255, 0.16)'
+        roundRectPath(ctx, rx + 12 + i * (segW + segGap), qy + 37, segW, 18, 4)
+        ctx.fill()
+      }
+    }
+  } else {
+    // ── SUV WIDESCREEN LAYOUT (logical 512 × 240 @ 1024×480): Bold Split (Live Map | Telemetry + Radio) ──
+    mapBlitted = drawLiveMapCard(ctx, 6, 6, 286, lh - 12, 11, state, true)
+
+    const rx = 298, rw = lw - rx - 6
+
+    // Top telemetry strip: Speed + Gear Pill + Bold SF Clock (no tiny signal bar clutter).
+    ctx.fillStyle = '#111827'
+    roundRectPath(ctx, rx, 6, rw, 68, 11)
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+    ctx.lineWidth = 1.2
+    ctx.stroke()
+
+    ctx.fillStyle = '#ffffff'
+    ctx.font = `800 36px ${FONT_UI}`
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    const spdStr = String(Math.max(0, Math.round(state.kmh)))
+    ctx.fillText(spdStr, rx + 10, 39)
+    const spdW = ctx.measureText(spdStr).width
+    ctx.fillStyle = '#e2e8f0'
+    ctx.font = `800 18px ${FONT_UI}`
+    ctx.fillText('KM/H', rx + 14 + spdW, 43)
+
+    const gc = gearColors(state.gearLabel)
+    const gx = rx + rw - 110
+    ctx.fillStyle = gc.bg
+    roundRectPath(ctx, gx, 22, 38, 34, 8)
+    ctx.fill()
+    ctx.fillStyle = gc.fg
+    ctx.font = `800 24px ${FONT_UI}`
+    ctx.textAlign = 'center'
+    ctx.fillText(state.gearLabel, gx + 19, 40)
+
+    ctx.fillStyle = '#ffffff'
+    ctx.font = `800 24px ${FONT_UI}`
+    ctx.textAlign = 'right'
+    ctx.fillText(formatClock(state.hour), rx + rw - 8, 40)
+
+    // Bottom Now-Playing Radio Card (clean bold hierarchy legible at ~210px screen width).
+    const ry = 80, rh = lh - ry - 6
+    const rGrad = ctx.createLinearGradient(rx, ry, rx, ry + rh)
+    rGrad.addColorStop(0, '#161e2e')
+    rGrad.addColorStop(1, '#0e1420')
+    ctx.fillStyle = rGrad
+    roundRectPath(ctx, rx, ry, rw, rh, 11)
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+    ctx.lineWidth = 1.2
+    ctx.stroke()
+
+    const ax = rx + 10, ay = ry + 14, aSize = 46
+    const artGrad = ctx.createLinearGradient(ax, ay, ax + aSize, ay + aSize)
+    artGrad.addColorStop(0, media.accent)
+    artGrad.addColorStop(1, '#1e293b')
+    ctx.fillStyle = artGrad
+    roundRectPath(ctx, ax, ay, aSize, aSize, 9)
+    ctx.fill()
+    ctx.fillStyle = 'rgba(9, 13, 20, 0.28)'
+    roundRectPath(ctx, ax, ay, aSize, aSize, 9)
+    ctx.fill()
+    drawEqualizer(ctx, ax + 7, ay + 9, aSize - 14, aSize - 18, 4, media.playing, state.time, state.reducedMotion)
+
+    const tx = ax + aSize + 10
+    const maxW = rx + rw - tx - 10
+    ctx.fillStyle = media.accent
+    ctx.beginPath()
+    ctx.arc(tx + 5, ry + 26, 5, 0, Math.PI * 2)
+    ctx.fill()
+
     ctx.textAlign = 'left'
     ctx.textBaseline = 'alphabetic'
     ctx.fillStyle = '#f8fafc'
-    ctx.font = `700 14px ${FONT_UI}`
-    ctx.fillText(fitText(ctx, media.title, rw - 24), rx + 12, ry + 132)
+    ctx.font = `800 19px ${FONT_UI}`
+    const shortBadge = media.badge.replace('FM RADIO', 'FM').replace('AI RADIO', 'RADIO')
+    ctx.fillText(fitText(ctx, shortBadge, maxW - 16), tx + 15, ry + 32)
 
-    ctx.fillStyle = '#94a3b8'
-    ctx.font = `500 11px ${FONT_UI}`
-    ctx.fillText(fitText(ctx, media.subtitle, rw - 24), rx + 12, ry + 149)
+    ctx.fillStyle = '#ffffff'
+    ctx.font = `800 25px ${FONT_UI}`
+    ctx.fillText(fitText(ctx, media.title, rw - 20), rx + 10, ry + 86)
 
-    // Playback transport glyphs (prev, play/pause circle, next) + key hint.
-    const cy = ry + 176, cx = rx + rw * 0.5
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.94)'
+    ctx.fillStyle = '#cbd5e1'
+    ctx.font = `700 18px ${FONT_UI}`
+    const shortSub = media.subtitle.replace('Press N to tune FM', 'Press N · FM')
+    ctx.fillText(fitText(ctx, shortSub, rw - 20), rx + 10, ry + 111)
+
+    const cy = ry + 135, cx = rx + rw * 0.5
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)'
     ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.fill()
     ctx.fillStyle = '#090d14'
     if (media.playing) {
@@ -745,200 +895,21 @@ export function paintCarPlay(
       ctx.fillRect(cx + 1.2, cy - 5, 2.8, 10)
     } else {
       ctx.beginPath()
-      ctx.moveTo(cx - 3.5, cy - 5.5)
-      ctx.lineTo(cx + 5.5, cy)
-      ctx.lineTo(cx - 3.5, cy + 5.5)
-      ctx.closePath()
-      ctx.fill()
+      ctx.moveTo(cx - 3.5, cy - 5.5); ctx.lineTo(cx + 5.5, cy); ctx.lineTo(cx - 3.5, cy + 5.5); ctx.closePath(); ctx.fill()
     }
-    // Prev / Next chevrons
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.78)'
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.90)'
     ctx.beginPath()
-    ctx.moveTo(cx - 36, cy); ctx.lineTo(cx - 27, cy - 5); ctx.lineTo(cx - 27, cy + 5); ctx.closePath(); ctx.fill()
-    ctx.fillRect(cx - 38.5, cy - 5, 2, 10)
+    ctx.moveTo(cx - 38, cy); ctx.lineTo(cx - 28, cy - 5.5); ctx.lineTo(cx - 28, cy + 5.5); ctx.closePath(); ctx.fill()
     ctx.beginPath()
-    ctx.moveTo(cx + 36, cy); ctx.lineTo(cx + 27, cy - 5); ctx.lineTo(cx + 27, cy + 5); ctx.closePath(); ctx.fill()
-    ctx.fillRect(cx + 36.5, cy - 5, 2, 10)
-
-    ctx.fillStyle = '#cbd5e1'
-    ctx.font = `600 10px ${FONT_UI}`
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText('[N] Tune · [, / .] Skip', cx, ry + 201)
-
-    // ── Bottom-Right Driving / Route Quick Card ──
-    const qy = ry + rh + 8, qh = h - qy - 6
-    ctx.fillStyle = '#111827'
-    roundRectPath(ctx, rx, qy, rw, qh, 12)
-    ctx.fill()
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)'
-    ctx.lineWidth = 1
-    ctx.stroke()
-
-    if (state.destination && state.remainingM !== null && state.totalM && state.totalM > 0) {
-      const pct = Math.max(0, Math.min(1, 1 - state.remainingM / state.totalM))
-      ctx.fillStyle = '#cbd5e1'
-      ctx.font = `700 9.5px ${FONT_UI}`
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'alphabetic'
-      ctx.fillText('ROUTE PROGRESS', rx + 12, qy + 18)
-      ctx.fillStyle = '#f8fafc'
-      ctx.font = `700 13px ${FONT_UI}`
-      ctx.fillText(fitText(ctx, state.destination.name, rw - 24), rx + 12, qy + 36)
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.14)'
-      roundRectPath(ctx, rx + 12, qy + 47, rw - 24, 7, 3.5)
-      ctx.fill()
-      ctx.fillStyle = '#22c55e'
-      roundRectPath(ctx, rx + 12, qy + 47, Math.max(8, (rw - 24) * pct), 7, 3.5)
-      ctx.fill()
-    } else {
-      const modeTag = state.drifting ? 'DRIFT' : state.boosting ? 'BOOST' : state.surface === 'wet' ? 'WET' : state.isEv ? 'EV DRIVE' : 'SPORT'
-      const tagCol = state.drifting ? '#f43f5e' : state.boosting ? '#f59e0b' : state.surface === 'wet' ? '#38bdf8' : '#22c55e'
-      ctx.fillStyle = '#cbd5e1'
-      ctx.font = `700 9.5px ${FONT_UI}`
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'alphabetic'
-      ctx.fillText(state.isEv ? 'POWER' : 'RPM', rx + 12, qy + 18)
-
-      ctx.fillStyle = tagCol
-      ctx.font = `800 10px ${FONT_UI}`
-      ctx.textAlign = 'right'
-      ctx.fillText(modeTag, rx + rw - 12, qy + 18)
-
-      // 10-segment power/RPM meter bar
-      const segs = 10, segGap = 3
-      const barW = rw - 24, segW = (barW - segGap * (segs - 1)) / segs
-      const lit = Math.max(1, Math.min(segs, Math.round(state.rpm * segs)))
-      for (let i = 0; i < segs; i++) {
-        ctx.fillStyle = i < lit ? (i >= 8 ? '#ef4444' : i >= 6 ? '#f59e0b' : '#38bdf8') : 'rgba(255, 255, 255, 0.12)'
-        roundRectPath(ctx, rx + 12 + i * (segW + segGap), qy + 27, segW, 11, 3)
-        ctx.fill()
-      }
-      ctx.fillStyle = '#cbd5e1'
-      ctx.font = `600 10px ${FONT_UI}`
-      ctx.textAlign = 'left'
-      ctx.fillText('[M] Full Map · [V] Cam', rx + 12, qy + 56)
-    }
-  } else {
-    // ── SUV WIDESCREEN LAYOUT (512 × 200): Tight 2-column split (60% Live Map | 40% Telemetry + Radio) ──
-    mapBlitted = drawLiveMapCard(ctx, 6, 6, 302, h - 12, 10, state, true)
-
-    const rx = 314, rw = w - rx - 6
-
-    // Top telemetry strip: Speed + Gear Pill + Live SF Clock + Signal Bars.
-    ctx.fillStyle = '#111827'
-    roundRectPath(ctx, rx, 6, rw, 54, 10)
-    ctx.fill()
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.11)'
-    ctx.lineWidth = 1
-    ctx.stroke()
-
-    ctx.fillStyle = '#f8fafc'
-    ctx.font = `800 28px ${FONT_UI}`
-    ctx.textAlign = 'left'
-    ctx.textBaseline = 'middle'
-    const spdStr = String(Math.max(0, Math.round(state.kmh)))
-    ctx.fillText(spdStr, rx + 10, 31)
-    const spdW = ctx.measureText(spdStr).width
-    ctx.fillStyle = '#cbd5e1'
-    ctx.font = `700 10px ${FONT_UI}`
-    ctx.fillText('KM/H', rx + 13 + spdW, 37)
-
-    const gc = gearColors(state.gearLabel)
-    const gx = rx + rw - 88
-    ctx.fillStyle = gc.bg
-    roundRectPath(ctx, gx, 19, 32, 26, 7)
-    ctx.fill()
-    ctx.fillStyle = gc.fg
-    ctx.font = `800 13.5px ${FONT_UI}`
-    ctx.textAlign = 'center'
-    ctx.fillText(state.gearLabel, gx + 16, 32.5)
-
-    ctx.fillStyle = '#f8fafc'
-    ctx.font = `700 13.5px ${FONT_UI}`
-    ctx.textAlign = 'right'
-    ctx.fillText(formatClock(state.hour), rx + rw - 10, 25)
-    drawSignalBars(ctx, rx + rw - 28, 37)
-
-    // Bottom Now-Playing Radio Card.
-    const ry = 66, rh = h - ry - 6
-    const rGrad = ctx.createLinearGradient(rx, ry, rx, ry + rh)
-    rGrad.addColorStop(0, '#161e2e')
-    rGrad.addColorStop(1, '#0e1420')
-    ctx.fillStyle = rGrad
-    roundRectPath(ctx, rx, ry, rw, rh, 10)
-    ctx.fill()
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.11)'
-    ctx.lineWidth = 1
-    ctx.stroke()
-
-    // Compact artwork swatch + 5-bar equalizer on left.
-    const ax = rx + 10, ay = ry + 12, aSize = 56
-    const artGrad = ctx.createLinearGradient(ax, ay, ax + aSize, ay + aSize)
-    artGrad.addColorStop(0, media.accent)
-    artGrad.addColorStop(1, '#1e293b')
-    ctx.fillStyle = artGrad
-    roundRectPath(ctx, ax, ay, aSize, aSize, 8)
-    ctx.fill()
-    ctx.fillStyle = 'rgba(9, 13, 20, 0.28)'
-    roundRectPath(ctx, ax, ay, aSize, aSize, 8)
-    ctx.fill()
-    drawEqualizer(ctx, ax + 10, ay + 12, aSize - 20, aSize - 24, 5, media.playing, state.time, state.reducedMotion)
-
-    // Station badge + Title + Artist to the right of artwork.
-    const tx = ax + aSize + 10
-    const maxW = rx + rw - tx - 10
-    ctx.fillStyle = media.accent
-    ctx.beginPath()
-    ctx.arc(tx + 4, ry + 20, 4, 0, Math.PI * 2)
-    ctx.fill()
-
-    ctx.textAlign = 'left'
-    ctx.textBaseline = 'alphabetic'
-    ctx.fillStyle = '#e2e8f0'
-    ctx.font = `700 11px ${FONT_UI}`
-    ctx.fillText(fitText(ctx, media.badge, maxW - 12), tx + 12, ry + 24)
-
-    ctx.fillStyle = '#ffffff'
-    ctx.font = `700 15px ${FONT_UI}`
-    ctx.fillText(fitText(ctx, media.title, maxW), tx, ry + 45)
-
-    ctx.fillStyle = '#cbd5e1'
-    ctx.font = `500 12px ${FONT_UI}`
-    ctx.fillText(fitText(ctx, media.subtitle, maxW), tx, ry + 63)
-
-    // Bottom compact transport bar + tune hint.
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.10)'
-    ctx.fillRect(rx + 10, ry + 78, rw - 20, 1)
-
-    const cy = ry + 102, cx = rx + 42
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.94)'
-    ctx.beginPath(); ctx.arc(cx, cy, 11.5, 0, Math.PI * 2); ctx.fill()
-    ctx.fillStyle = '#090d14'
-    if (media.playing) {
-      ctx.fillRect(cx - 3.5, cy - 4.5, 2.5, 9)
-      ctx.fillRect(cx + 1, cy - 4.5, 2.5, 9)
-    } else {
-      ctx.beginPath()
-      ctx.moveTo(cx - 3, cy - 4.5); ctx.lineTo(cx + 4.5, cy); ctx.lineTo(cx - 3, cy + 4.5); ctx.closePath(); ctx.fill()
-    }
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.84)'
-    ctx.beginPath()
-    ctx.moveTo(cx - 26, cy); ctx.lineTo(cx - 19, cy - 4.5); ctx.lineTo(cx - 19, cy + 4.5); ctx.closePath(); ctx.fill()
-    ctx.beginPath()
-    ctx.moveTo(cx + 26, cy); ctx.lineTo(cx + 19, cy - 4.5); ctx.lineTo(cx + 19, cy + 4.5); ctx.closePath(); ctx.fill()
-
-    ctx.fillStyle = '#cbd5e1'
-    ctx.font = `600 11px ${FONT_UI}`
-    ctx.textAlign = 'right'
-    ctx.textBaseline = 'middle'
-    ctx.fillText('[N] Tune · [M] Map', rx + rw - 10, cy + 0.5)
+    ctx.moveTo(cx + 38, cy); ctx.lineTo(cx + 28, cy - 5.5); ctx.lineTo(cx + 28, cy + 5.5); ctx.closePath(); ctx.fill()
   }
 
+  ctx.restore()
+
   // Subtle outer hairline bezel rim.
-  roundRectPath(ctx, 0.75, 0.75, w - 1.5, h - 1.5, outerR)
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
-  ctx.lineWidth = 1.5
+  roundRectPath(ctx, 1, 1, w - 2, h - 2, outerR)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)'
+  ctx.lineWidth = 2
   ctx.stroke()
 
   ctx.restore()
