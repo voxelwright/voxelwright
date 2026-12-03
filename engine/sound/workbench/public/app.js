@@ -8,10 +8,17 @@
 
 import { adopt, release, refresh, toast as vxToast } from '/kit/src/index.js'
 
-import { showCueMap } from './cue-map.js'
+import { replacementPicker, clipUrl, packName, nameOf } from './recordings.js'
 
-const inCueMap = new URLSearchParams(location.search).get('view') === 'cue-map'
-const cueMapHref = id => '/?' + new URLSearchParams({ view: 'cue-map', ...(id ? { cue: id } : {}) })
+const initialCue = new URLSearchParams(location.search).get('cue')
+const legacyMap = new URLSearchParams(location.search).get('view') === 'cue-map'
+if (legacyMap) {
+  const url = new URL(location.href)
+  url.searchParams.delete('view')
+  history.replaceState(null, '', url)
+}
+const openGroups = new Set()
+const isEffect = item => item?.kind === 'sfx' || item?.kind === 'bed'
 const ACCENT_SWATCHES = ['#ff4fa0', '#ffae34', '#35d0ba', '#6c7bff', '#34d399', '#f87171', '#c084fc', '#38bdf8']
 
 const MODEL_OPTIONS = [
@@ -24,7 +31,7 @@ const KEY_HINT = 'Space plays · ↑ ↓ move · R regenerates · ⌘S saves the
 const LISTEN_HINT = 'Public listening · Space plays · ↑ ↓ move'
 
 const state = {
-  tab: 'sfx', // 'sfx' | 'bed' | 'music' | 'radio'
+  tab: initialCue?.startsWith('beds/') ? 'bed' : 'sfx', // 'sfx' | 'bed' | 'music' | 'radio'
   status: null,
   eventsConnected: false,
   items: [],
@@ -34,10 +41,10 @@ const state = {
   category: 'all',
   providerFilter: 'all',
   onlyDrafts: false,
-  selectedId: null,
+  selectedId: initialCue,
   selectedDetail: null,
   selectedStationId: null,
-  inspectorTab: 'ai', // 'ai' | 'upload' | 'url'
+  inspectorTab: 'recordings', // 'ai' | 'upload' | 'url'
   selectedVarIndex: 0,
   selectedDraftId: null,
   selectedDraftVarIndex: 0,
@@ -204,11 +211,12 @@ function fmtBytes(bytes) {
 
 function providerOf(item) {
   const src = String(item.source || item.provider || '').toLowerCase()
-  if (src.includes('fal') || item.provider === 'fal') return ['fal', 'fal.ai']
-  if (src.includes('lyria') || item.provider === 'gemini') return ['gemini', 'Lyria']
-  if (src.includes('url') || item.provider === 'url') return ['url', 'Link']
-  if (src.includes('upload') || item.provider === 'upload' || src.includes('flow')) return ['upload', 'Upload']
-  return ['other', item.provider || 'audio']
+  if (item.gameCue?.from.length || /^(nox|sonniss)(\+|$)/.test(src)) return ['recording', src.split('+').map(packName).join(' + ')]
+  if (src.includes('fal') || src.includes('elevenlabs')) return ['fal', item.gameCue ? 'Generated · fal.ai' : 'fal.ai']
+  if (src.includes('lyria') || src === 'gemini') return ['gemini', 'Lyria']
+  if (src.includes('url')) return ['url', 'Link']
+  if (src.includes('upload') || src.includes('flow')) return ['upload', 'Upload']
+  return ['other', item.source || 'Audio']
 }
 const providerTag = (item) => {
   const [k, label] = providerOf(item)
@@ -284,7 +292,6 @@ function stopAudio() {
 /** What follows a start or a stop: the transport, the rows' play marks and the waveforms. */
 function playStateChanged() {
   updatePlayerBar()
-  if (inCueMap) return
   renderListOnly()
   syncDetailPlayKeys()
   redrawWaveforms()
@@ -333,7 +340,7 @@ pb.toggle.addEventListener('click', () => {
     state.isPlaying = true
     void state.audio.play()
     playStateChanged()
-  } else if (!inCueMap) playSelectedPrimary()
+  } else playSelectedPrimary()
 })
 pb.loop.addEventListener('vx-change', () => { state.audio.loop = loopOn() })
 pb.vol.addEventListener('input', () => {
@@ -479,7 +486,19 @@ function syncDetailPlayKeys() {
 async function loadLibrary({ keepSelection = true } = {}) {
   const data = await api('/api/library')
   state.status = data.status
-  state.items = data.items
+  const templates = new Map(data.items.map(item => [item.id, item]))
+  state.gameCues = data.gameCues || []
+  state.items = data.gameCues ? [
+    ...data.gameCues.map(c => {
+      const template = templates.get(c.id)
+      return { drafts: [], draftCount: 0, ...template, ...c, gameCue:c, hasTemplate:Boolean(template),
+        cue:c.id.split('/')[1], kind:c.id.startsWith('beds/') ? 'bed' : 'sfx', exists:c.files.length > 0,
+        loop:c.id.startsWith('beds/') || Boolean(template?.loop) }
+    }),
+    ...data.items.filter(item => !isEffect(item)),
+  ] : data.items
+  state.status.counts.sfx = state.items.filter(i => i.kind === 'sfx').length
+  state.status.counts.beds = state.items.filter(i => i.kind === 'bed').length
   state.stations = data.stations
   state.drafts = data.drafts
   state.cacheBust = Date.now()
@@ -494,7 +513,7 @@ async function loadLibrary({ keepSelection = true } = {}) {
       state.selectedDetail = null
     }
   } else if (!keepSelection || !state.items.some((i) => i.id === state.selectedId)) {
-    state.selectedId = filteredItems()[0]?.id ?? null
+    state.selectedId = (filteredItems().find(i => i.id === 'sfx/world_step') || filteredItems()[0])?.id ?? null
   }
 
   renderSidebar()
@@ -504,9 +523,31 @@ async function loadLibrary({ keepSelection = true } = {}) {
 }
 
 async function loadItemDetail(id) {
+  if (id !== state.selectedId && isEffect(state.items.find(i => i.id === id))) state.inspectorTab = 'recordings'
   state.selectedId = id
+  const row = state.items.find(i => i.id === id)
+  if (row?.gameCue) {
+    openGroups.add(row.category)
+    const url = new URL(location.href)
+    url.searchParams.set('cue', id)
+    history.replaceState(null, '', url)
+  }
   try {
-    const detail = await api(`/api/item?id=${encodeURIComponent(id)}`)
+    const overlayOnly = row?.gameCue && row.files.every(file => file.startsWith('recorded/'))
+    const detail = row?.gameCue && !row.hasTemplate
+      ? { ...row, fileDetails: [] }
+      : await api(`/api/item?id=${encodeURIComponent(id)}${overlayOnly ? '&waveform=0' : ''}`)
+    if (row?.gameCue) {
+      const savedFiles = detail.fileDetails
+      const drafts = detail.drafts
+      Object.assign(detail, row, {drafts})
+      detail.fileDetails = await Promise.all(row.files.map(async file => {
+        const bundled = savedFiles.find(f => f.file === file)
+        if (bundled) return bundled
+        const analysis = canEdit() ? await api('/api/packs/analysis?' + new URLSearchParams({id, file})) : {}
+        return { ...analysis, file, url:clipUrl(file) }
+      }))
+    }
     if (state.selectedId !== id) return // a newer pick won
     state.selectedDetail = detail
     state.selectedVarIndex = Math.min(state.selectedVarIndex, Math.max(0, detail.fileDetails.length - 1))
@@ -516,6 +557,7 @@ async function loadItemDetail(id) {
     }
     renderListOnly()
     renderItemDetail()
+    if (row?.gameCue) document.querySelector('.item-row.selected')?.scrollIntoView({block:'nearest'})
   } catch (err) {
     toast(`Failed to load ${id}: ${err.message}`, 'err')
   }
@@ -555,7 +597,7 @@ function updateTopBar() {
     refresh(saveAll)
   }
 
-  const showProviders = editable
+  const showProviders = editable && !['sfx','bed'].includes(state.tab)
   $('#pill-fal').hidden = !showProviders
   $('#pill-gemini').hidden = !showProviders
   if (mcpBtn.hidden) {
@@ -595,12 +637,14 @@ function filteredItems() {
     if (i.kind !== state.tab) return false
     if (state.onlyDrafts && i.draftCount === 0) return false
     if (state.category !== 'all' && i.category !== state.category) return false
-    if (state.providerFilter !== 'all') {
+    if (isEffect(i) && state.providerFilter !== 'all') {
+      if (state.providerFilter === 'pack' ? !i.gameCue?.from.length : !String(i.source).toLowerCase().includes(state.providerFilter)) return false
+    } else if (state.providerFilter !== 'all') {
       if (state.providerFilter === 'custom') {
         if (!['upload', 'url'].includes(i.provider)) return false
       } else if (i.provider !== state.providerFilter) return false
     }
-    if (q && !`${i.id} ${i.cue} ${i.title} ${i.category} ${i.prompt} ${i.source}`.toLowerCase().includes(q)) return false
+    if (q && !`${i.id} ${i.cue} ${i.title} ${i.category} ${isEffect(i) ? i.gameCue?.from.join(' ') || '' : i.prompt} ${i.source}`.toLowerCase().includes(q)) return false
     return true
   })
 }
@@ -613,7 +657,7 @@ function playSelectedPrimary() {
     return
   }
   const first = filteredItems()[0]
-  if (first?.files?.[0]) playAudioUrl(`/audio/${first.files[0]}`, { key: first.id, label: first.title, sub: first.id, loop: first.loop })
+  if (first?.files?.[0]) playAudioUrl(clipUrl(first.files[0]), { key: first.id, label: first.title, sub: first.id, loop: first.loop })
 }
 
 // ── Sidebar ─────────────────────────────────────────────────────────────────
@@ -630,7 +674,15 @@ function renderSidebar() {
 
 function renderLibraryHead() {
   const allOfKind = state.items.filter((i) => i.kind === state.tab)
-  const categories = ['all', ...new Set(allOfKind.map((i) => i.category))]
+  const categories = ['all', ...[...new Set(allOfKind.map((i) => i.category))].sort()]
+  function applyFilter() {
+    renderListOnly()
+    const rows = filteredItems()
+    if (!rows.some(i => i.id === state.selectedId)) {
+      if (rows.length) void loadItemDetail(rows[0].id)
+      else { state.selectedId = null; state.selectedDetail = null; renderDetailEmpty() }
+    }
+  }
   if (!categories.includes(state.category)) state.category = 'all'
   const unsaved = allOfKind.filter((i) => i.draftCount > 0).length
 
@@ -648,17 +700,21 @@ function renderLibraryHead() {
   })
   const cat = el('select', {
     id: 'f-category',
-    onChange: (e) => { state.category = e.target.value; renderListOnly() },
+    onChange: (e) => { state.category = e.target.value; applyFilter() },
   }, ...categories.map((c) => el('option', { value: c, selected: state.category === c }, c === 'all' ? 'All categories' : c)))
   const prov = el('select', {
     id: 'f-provider',
-    onChange: (e) => { state.providerFilter = e.target.value; renderListOnly() },
+    onChange: (e) => { state.providerFilter = e.target.value; applyFilter() },
   },
     el('option', { value: 'all', selected: state.providerFilter === 'all' }, 'Any source'),
     el('option', { value: 'fal', selected: state.providerFilter === 'fal' }, 'fal.ai'),
     el('option', { value: 'gemini', selected: state.providerFilter === 'gemini' }, 'Lyria 3'),
     el('option', { value: 'custom', selected: state.providerFilter === 'custom' }, 'Uploaded'),
   )
+  if (['sfx','bed'].includes(state.tab)) {
+    prov.replaceChildren(...[['all','All sources'],['pack','Pack recordings'],['nox','Nox'],['sonniss','Sonniss'],['fal','Generated · fal.ai'],['upload','Uploaded'],['url','Imported link']].map(([value,label]) =>
+      el('option',{value,selected:state.providerFilter === value},label)))
+  }
   const editable = canEdit()
   const unsavedKey = el('button', {
     class: 'vx-toggle-button unsaved-key',
@@ -674,7 +730,9 @@ function renderLibraryHead() {
   })
 
   mount($('#sidebar-head'),
-    editable && ['sfx', 'bed'].includes(state.tab) ? el('a', { class: 'cm-launch', href: cueMapHref() }, 'Game cue map', el('span', {}, 'Browse & swap recordings →')) : null,
+    ['sfx','bed'].includes(state.tab) ? el('div',{class:'mix-count'}, el('strong',{},'In game'), el('span',{},
+      allOfKind.filter(i => i.gameCue?.from.length).length + ' recorded · ' +
+      allOfKind.filter(i => providerOf(i)[0] === 'fal').length + ' generated')) : null,
     el('div', { class: 'search-row' }, well(search, { cls: 'search-well' }), unsavedKey),
     el('div', { class: 'filter-row' },
       el('span', { class: 'vx-select' }, cat),
@@ -689,13 +747,30 @@ function renderListOnly() {
   const body = $('#sidebar-body')
   if (state.tab === 'radio') return renderStationList(body)
   const items = filteredItems()
+  const grouped = ['sfx','bed'].includes(state.tab)
+  if (grouped) items.sort((a,b) => a.category.localeCompare(b.category) || a.title.localeCompare(b.title))
+  let group = ''
+  let groupBody
   const list = el('div', { class: 'item-list', id: 'item-list', role: 'list' })
   if (!items.length) list.append(el('div', { class: 'list-empty' }, 'No sounds match these filters.'))
   for (const item of items) {
-    const firstFile = item.files?.[0] ? `/audio/${item.files[0]}` : null
+    if (grouped && group !== item.category) {
+      group = item.category
+      const name = group
+      const groupItems = items.filter(i => i.category === name)
+      const opened = Boolean(state.search || state.category !== 'all' || state.providerFilter !== 'all' || openGroups.has(name))
+      groupBody = el('details',{class:'cue-group',open:opened,onToggle:e => {
+        if (!e.target.isConnected || state.search || state.category !== 'all' || state.providerFilter !== 'all') return
+        if (e.target.open) openGroups.add(name)
+        else openGroups.delete(name)
+      }}, el('summary',{}, name, el('span',{},String(groupItems.length))))
+      list.append(groupBody)
+    }
+    const firstFile = item.files?.[0] ? clipUrl(item.files[0]) : null
     const playing = state.isPlaying && (state.playingKey === item.id || (firstFile && state.playingUrl === firstFile))
     const selected = state.selectedId === item.id
-    list.append(el('div', {
+    const parent = grouped ? groupBody : list
+    parent.append(el('div', {
       class: `item-row${selected ? ' selected' : ''}${playing ? ' playing' : ''}`,
       role: 'listitem',
       dataset: { id: item.id },
@@ -770,12 +845,12 @@ function renderItemDetail() {
         el('span', { class: 'mono' }, item.id),
         el('span', { class: 'tag' }, item.category),
         providerTag(item),
-        item.model ? el('span', { class: 'mono quiet' }, item.model) : null,
+        !item.gameCue && item.model ? el('span', { class: 'mono quiet' }, item.model) : null,
         item.bpm ? el('span', { class: 'tag' }, `${item.bpm} BPM`) : null,
         item.loop ? el('span', { class: 'tag' }, 'Loop') : null,
       ),
     ),
-    el('div', { class: 'inspector-actions' },
+    !item.gameCue && el('div', { class: 'inspector-actions' },
       key('Regenerate', {
         kind: 'main',
         busyOff: editable && Boolean(item.prompt),
@@ -804,7 +879,7 @@ function renderItemDetail() {
   const saved = currentFile
     ? waveScope({
         fileDetail: currentFile,
-        title: 'A · Saved',
+        title: item.gameCue ? 'Playing in game' : 'A · Saved',
         label: `${item.title} (Saved${item.fileDetails.length > 1 ? ` #${state.selectedVarIndex + 1}` : ''})`,
         sub: `${item.id} · ${item.source}`,
         tone: 'saved',
@@ -873,7 +948,7 @@ function renderItemDetail() {
               })
             : null,
           key('Discard', { kind: 'danger', busyOff: true, disabled: state.busy, onClick: () => void runDiscardDraft(activeDraft.draftId) }),
-          key('Save to game', { kind: 'main', busyOff: true, disabled: state.busy, title: 'Save this draft (⌘S)', onClick: () => void runSaveDraft(activeDraft.draftId) }),
+          key(item.gameCue?.files.some(f => f.startsWith('recorded/')) ? 'Save to bundled bank' : 'Save to game', { kind: 'main', busyOff: true, disabled: state.busy, title: 'Save this draft (⌘S)', onClick: () => void runSaveDraft(activeDraft.draftId) }),
         ),
       ),
       activeDraft.config?.prompt ? el('p', { class: 'draft-prompt' }, el('b', {}, 'Draft prompt '), activeDraft.config.prompt) : null,
@@ -881,21 +956,43 @@ function renderItemDetail() {
   }
 
   const deck = el('section', { class: `audition${draft ? ' has-draft' : ''}`, 'aria-label': 'Audition' }, saved, draft)
-  if (item.sourceUrl || item.originalFilename) {
+  if (!item.gameCue?.from.length && (item.sourceUrl || item.originalFilename)) {
     deck.append(el('p', { class: 'source-note mono' }, item.sourceUrl ? `Source URL: ${item.sourceUrl}` : `Uploaded file: ${item.originalFilename}`))
   }
 
-  const workTabs = tabs('Change this sound', [['ai', 'AI prompt'], ['upload', 'Upload file'], ['url', 'Import link']], state.inspectorTab, (v) => {
-    state.inspectorTab = v
-    renderItemDetail()
-  })
-  const panel = el('section', { class: 'panel workshop', 'aria-label': 'Change this sound' },
-    el('div', { class: 'panel-head' }, workTabs),
-    state.inspectorTab === 'ai' ? buildAiRegenForm(item) : state.inspectorTab === 'upload' ? buildUploadForm(item) : buildUrlImportForm(item),
-  )
-  const cueLink = editable && ['sfx', 'bed'].includes(item.kind)
-    ? el('a', { class: 'cm-launch', href: cueMapHref(item.id) }, 'Inspect game assignment', el('span', {}, 'Swap recording →')) : null
-  mount($('#detail'), head, cueLink, deck, el('div', { class: 'vx-groove', role: 'separator' }), panel)
+  const choices = [['ai','AI prompt'], ['upload','Upload'], ['url','Link']]
+  if (item.gameCue) {
+    if (!item.hasTemplate) choices.length = 0
+    if (editable) choices.unshift(['recordings','Packs'])
+    if (item.gameCue.from.length) {
+      deck.append(el('details',{class:'cm-sources'},el('summary',{},'Current recordings · ' + item.gameCue.from.length),
+        el('ul',{}, ...item.gameCue.from.map(id => el('li',{},packName(id.split(':')[0]) + ' · ' + nameOf(id))))))
+    }
+  }
+  const active = choices.some(([id]) => id === state.inspectorTab) ? state.inspectorTab : choices[0]?.[0]
+  const workTabs = tabs('Change this sound', choices, active, v => { state.inspectorTab = v; renderItemDetail() })
+  let content
+  if (active === 'recordings') {
+    content = replacementPicker({el, api, cue:item.gameCue, cues:state.gameCues, monitor:packMonitor,
+      saved: async action => {
+        await loadLibrary()
+        toast(action === 'restore' ? 'Original recording restored' : 'Recording assigned. Reload the game to hear it.', 'ok')
+      },
+      openCue: id => { const target = state.items.find(i => i.id === id); if (target) {
+        if (target.kind !== state.tab) switchTab(target.kind)
+        setMobileView('detail'); void loadItemDetail(id)
+      } },
+    })
+  } else if (active) {
+    content = active === 'ai' ? buildAiRegenForm(item) : active === 'upload' ? buildUploadForm(item) : buildUrlImportForm(item)
+  }
+  const panel = active && el('section',{class:'panel workshop','aria-label':'Change this sound'},
+    el('div',{class:'panel-head'},workTabs),
+    item.gameCue?.files.some(f => f.startsWith('recorded/')) && active !== 'recordings'
+      ? el('p',{class:'cm-footnote'},'These tools edit the bundled bank. The local game currently plays a pack override.') : null,
+    content)
+  mount($('#detail'), head, deck, panel)
+
 }
 
 function costText(v) {
@@ -1672,6 +1769,11 @@ async function runDiscardDraft(draftId) {
 // ── Mode keys, drafts, MCP dialog, keyboard and live sync ───────────────────
 
 function switchTab(tab) {
+  const url = new URL(location.href)
+  url.searchParams.delete('cue')
+  history.replaceState(null, '', url)
+  state.providerFilter = 'all'
+  state.inspectorTab = ['sfx','bed'].includes(tab) ? 'recordings' : 'ai'
   state.tab = tab
   state.category = 'all'
   state.onlyDrafts = false
@@ -1751,7 +1853,6 @@ const isTypingTarget = (node) => Boolean(node?.closest?.('input, textarea, selec
 const isControl = (node) => Boolean(node?.closest?.('button, [role="tab"], [role="radio"], [role="button"], a[href], dialog'))
 
 document.addEventListener('keydown', (e) => {
-  if (inCueMap) return
   const focus = document.activeElement
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     if (!canEdit()) return
@@ -1770,15 +1871,15 @@ document.addEventListener('keydown', (e) => {
     else playSelectedPrimary()
   } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     if (state.tab === 'radio' || isControl(focus)) return
-    const list = filteredItems()
+    const list = [...document.querySelectorAll('#item-list .item-row')].filter(row => row.offsetHeight && !row.closest('details:not([open])'))
     if (!list.length) return
     e.preventDefault()
-    const idx = list.findIndex((i) => i.id === state.selectedId)
+    const idx = list.findIndex(row => row.dataset.id === state.selectedId)
     const nextIdx = e.key === 'ArrowDown' ? Math.min(list.length - 1, idx + 1) : Math.max(0, idx - 1)
-    void loadItemDetail(list[nextIdx].id).then(() => {
-      $(`#item-list [data-id="${CSS.escape(list[nextIdx].id)}"]`)?.scrollIntoView({ block: 'nearest' })
+    void loadItemDetail(list[nextIdx].dataset.id).then(() => {
+      $(`#item-list [data-id="${CSS.escape(list[nextIdx].dataset.id)}"]`)?.scrollIntoView({ block: 'nearest' })
     })
-  } else if (e.key.toLowerCase() === 'r' && canEdit() && state.selectedDetail && !state.busy) {
+  } else if (e.key.toLowerCase() === 'r' && (!state.selectedDetail?.gameCue || state.inspectorTab === 'ai') && canEdit() && state.selectedDetail && !state.busy) {
     e.preventDefault()
     void runRegenerate(state.selectedDetail.id, {})
   }
@@ -1803,31 +1904,23 @@ function connectEvents() {
   }
 }
 
-if (inCueMap) {
-  const transport = $('#transport')
-  adopt(transport)
-  pb.sub.textContent = 'Space plays or stops the monitor'
-  void showCueMap(el, api, {
-    transport, player: state.audio,
-    play(url, title, loop) {
-      setLoop(loop)
-      playAudioUrl(url, { label: title, loop, sub: 'Space plays or stops the monitor' })
-    },
-    stop() {
-      state.playingUrl = null
-      state.playingLabel = ''
-      state.playingSub = 'Space plays or stops the monitor'
-      stopAudio()
-    },
-    waveform(canvas, info) {
-      waveformRegistry.set(canvas, info)
-      redrawWaveforms()
-    },
-  })
-} else {
-  adopt($('#deck'))
-  adopt($('#transport'))
-  adopt($('#workspace > .split'))
-  adopt($('#mcp-dialog'))
-  void loadLibrary({ keepSelection: false })
+let previewBlob
+const packMonitor = {
+  player:state.audio,
+  play(url, title, loop = false) {
+    if (previewBlob && previewBlob !== url) URL.revokeObjectURL(previewBlob)
+    previewBlob = url.startsWith('blob:') ? url : null
+    setLoop(loop)
+    playAudioUrl(url, { label:title, loop, sub:'Recording audition' })
+  },
+  waveform(canvas, info) {
+    waveformRegistry.set(canvas, info)
+    redrawWaveforms()
+  },
 }
+adopt($('#deck'))
+adopt($('#transport'))
+adopt($('#workspace > .split'))
+adopt($('#mcp-dialog'))
+if (initialCue) setMobileView('detail')
+void loadLibrary({ keepSelection: Boolean(initialCue) }).catch(err => toast(err.message,'err'))

@@ -12,6 +12,7 @@ import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { audioSecurityHeaders } from './audio-worker.mjs'
+import { PackAssignments } from '../engine/sound/workbench/packs.mjs'
 import { AudioLibraryService } from '../engine/sound/workbench/library.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -118,6 +119,7 @@ if (existsSync(audioPackDir)) {
 // 5. Export sanitized static catalog snapshot for edge fallback if the VPS origin is unreachable.
 const lib = new AudioLibraryService({ outDir: audioPackDir })
 const snapshot = lib.exportPublicSnapshot({ includeWaveforms })
+snapshot.gameCues = new PackAssignments({ outDir: audioPackDir }).cues(true)
 writeFileSync(join(out, '_static', 'catalog.json'), JSON.stringify(snapshot))
 
 // 6. Write `_headers` with strict CSP + security headers and immutable caching for hashed assets.

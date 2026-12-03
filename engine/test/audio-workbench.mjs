@@ -172,6 +172,16 @@ try {
     check(delCustom.deleted && !lib.listRadioStations().some((s) => s.id === 'mission_lofi'), 'deleteRadioStation removes custom station cleanly')
   }
 
+  // The Effects and Beds tabs show installed assignments. Give the UI real files for a few
+  // different activities, including an active cue outside the generator's template catalog.
+  const bank = lib.loadFullManifest()
+  const recordingId = 'nox:fixture/Wood.wav'
+  for (const cue of ['hit_wood','world_step','world_step_wood','world_land','combat_tennis_net']) {
+    bank.sfx[cue] = {files:bank.sfx.hit_brick.files, duration:1, source:'nox', from:[recordingId]}
+  }
+  bank.beds.rain = {file:'music/town.mp3', duration:4, loop:true, source:'nox', from:[recordingId]}
+  lib.saveFullManifest(bank)
+
   console.log('2. Audio Workbench HTTP Server + Streamable HTTP MCP (`POST /mcp`)')
   wbServer = await createAudioWorkbenchServer({
     port: 0,
@@ -331,7 +341,16 @@ try {
       await page.goto(wbServer.url, { waitUntil: 'networkidle' })
       await page.waitForSelector('.item-row', { timeout: 10_000 })
       const sfxRows = await page.locator('.item-row').count()
-      check(sfxRows === 101, `SFX tab renders all ${sfxRows} cues in sidebar`)
+      const active = await fetch(wbServer.url + '/api/packs/cues').then(r => r.json())
+      check(sfxRows === active.filter(c => c.id.startsWith('sfx/')).length && await page.locator('.cue-group').count() >= 3,
+        'Effects lists the active manifest grouped by gameplay activity')
+      check((await page.locator('[data-id="sfx/world_step_wood"] .row-tags').textContent()).includes('Nox'), 'pack source takes precedence over the generation provider')
+      await page.waitForSelector('.cm-result')
+      check((await page.locator('.cm-result').first().innerText()).includes('Footsteps'), 'a footstep opens with relevant recording suggestions')
+      await page.goto(wbServer.url + '/?view=cue-map&cue=sfx%2Fcombat_tennis_net')
+      await page.waitForSelector('.cm-result')
+      check((await page.locator('.cm-result').first().innerText()).match(/cloth|pats/i) && await page.locator('.mode-bank').count() === 1,
+        'old cue links open the same Effects inspector with semantic foley alternatives')
 
       // Search & open a cue inspector.
       await page.fill('.search-input', 'horn')
@@ -340,6 +359,7 @@ try {
       check(filteredRows >= 1 && filteredRows < 10, `search filter narrows list cleanly (${filteredRows} match)`)
       await page.locator('.item-row').first().click()
       await page.waitForSelector('.inspector-head[data-item-id="sfx/world_car_horn"]', { timeout: 5000 })
+      await page.click('.sub-tab[data-value="ai"]')
       const promptText = await page.inputValue('#f-prompt')
       check(promptText.includes('San Francisco horn'), 'inspector loads persisted prompt and generation settings')
 
@@ -356,11 +376,12 @@ try {
           return { canvases: document.querySelectorAll('canvas').length, lives: getStage()?.lives.size ?? 0 }
         })
       }
-      const rows = page.locator('.item-row')
+      await page.fill('.search-input','sfx/')
+      const rows = page.locator('.item-row:visible')
       await rows.nth(0).click()
       const before = await partsAfter()
       for (let i = 1; i <= 20; i++) {
-        await rows.nth(i % 6).click()
+        await rows.nth(i % await rows.count()).click()
         await page.waitForTimeout(60)
       }
       await rows.nth(0).click()
@@ -441,14 +462,15 @@ try {
         // the MCP dialog builds its code recesses once and keeps them for the next opening
         const canvases = () => p.evaluate(() => document.querySelectorAll('canvas:not(dialog canvas)').length)
         await look('Effects list')
-        await p.locator('.item-row').nth(2).click()
-        const effects = await look('Effects AI prompt')
+        await p.locator('.item-row:visible').first().click()
+        const effects = await look('Effects recordings')
+        await p.click('.sub-tab[data-value="ai"]')
         const cv0 = await canvases()
         for (const t of ['upload', 'url', 'ai']) { await p.click(`.sub-tab[data-value="${t}"]`); await look(`Effects ${t}`) }
         await back()
         for (const kind of ['bed', 'music']) {
           await p.click(`.mode-tab[data-tab="${kind}"]`)
-          await p.locator('.item-row').first().click()
+          await p.locator('.item-row:visible').first().click()
           await look(kind)
           await back()
         }
@@ -460,7 +482,8 @@ try {
         await p.click('#btn-mcp-info'); await look('MCP'); await p.click('#mcp-close')
         await back()
         await p.click('.mode-tab[data-tab="sfx"]')
-        await p.locator('.item-row').nth(2).click()
+        await p.fill('.search-input','sfx/world_step')
+        await p.locator('.item-row:visible').first().click()
         await p.click('.sub-tab[data-value="ai"]')
         await p.waitForTimeout(250)
         const cv1 = await canvases()

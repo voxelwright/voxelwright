@@ -10,7 +10,10 @@ import { clipPath, readRecordingManifest, withRecordings } from '../packs/overla
 import { PACK_ROOT } from '../packs/audio.mjs'
 import { categorizeCue, humanizeCue } from './library.mjs'
 
+import { recordingRanker } from './suggestions.mjs'
+
 const catalog = JSON.parse(readFileSync(new URL('../packs/catalog.json', import.meta.url)))
+const rank = recordingRanker(catalog.entries)
 const sources = new Map(catalog.entries.map(e => [e.id, e]))
 const renderScript = fileURLToPath(new URL('./pack-render.mjs', import.meta.url))
 const exec = promisify(execFile)
@@ -47,6 +50,25 @@ function usage(cue) {
   return humanizeCue(cue)
 }
 
+function category(kind, cue) {
+  if (kind === 'beds') {
+    if (/^(engine|road|tire|turbo|ev_|waymo_|scooter_)/.test(cue)) return 'Vehicle loops'
+    return cue.startsWith('amb_') ? 'Places and crowds' : 'Nature and weather'
+  }
+  if (cue.startsWith('world_step')) return 'Footsteps'
+  if (/^world_(land|jump|chute|voice_)/.test(cue)) return 'Jumping and landing'
+  if (/^world_(splash|swim)/.test(cue)) return 'Swimming and water'
+  if (/^world_(pass_|car_|ev_|waymo_|scooter_|body_bump)/.test(cue)) return 'Vehicles and traffic'
+  if (/^world_(npc_|bells|thunder|firework)/.test(cue)) return 'People and environment'
+  if (/^world_(steam_|electric_|cable_|stress_)/.test(cue)) return 'Environmental hazards'
+  if (cue.startsWith('ui_')) return 'Interface'
+  if (cue.startsWith('delivery_')) return 'Deliveries'
+  if (cue.startsWith('stunt_')) return 'Stunts'
+  if (/^world_(cleave_|rewind|teleport)/.test(cue)) return 'Spells and travel'
+  if (cue.startsWith('world_')) return 'Tools and interactions'
+  return categorizeCue('sfx', cue)
+}
+
 export class PackAssignments {
   constructor({ outDir, overlayDir, packRoot = PACK_ROOT }) {
     Object.assign(this, { outDir, overlayDir, packRoot })
@@ -67,13 +89,21 @@ export class PackAssignments {
     return { game: withRecordings(withRecordings(base, built), edits), edits }
   }
 
-  cues() {
-    const { game, edits } = this.state()
+  cues(bundledOnly = false) {
+    const { game, edits } = bundledOnly
+      ? { game: readRecordingManifest(this.outDir, 'manifest.json'), edits: {sfx:{}, beds:{}} }
+      : this.state()
     return ['sfx', 'beds'].flatMap(kind => Object.entries(game[kind]).map(([cue, entry]) => ({
-      id: kind + '/' + cue, title: usage(cue), category: cue.startsWith('ui_') ? 'Interface' : categorizeCue(kind === 'beds' ? 'bed' : 'sfx', cue),
+      id: kind + '/' + cue, title: usage(cue), category: category(kind, cue),
       source: entry.source, from: entry.from || [], files: entry.files || [entry.file], duration: entry.duration,
       cut: entry.cut ?? null, edited: Object.hasOwn(edits[kind], cue), revision: hash(JSON.stringify(entry)),
     })))
+  }
+
+  suggestions(id) {
+    const cue = this.cues().find(c => c.id === id)
+    if (!cue) fail(404, 'Unknown game cue.')
+    return rank(id, cue.title)
   }
 
   target(id, revision) {
@@ -81,7 +111,7 @@ export class PackAssignments {
     if (!['sfx','beds'].includes(kind) || !/^[a-z0-9_]+$/.test(cue) || id !== kind + '/' + cue) fail(400, 'Invalid cue.')
     const { game, edits } = this.state()
     if (!Object.hasOwn(game[kind], cue)) fail(404, 'Unknown game cue.')
-    if (revision !== hash(JSON.stringify(game[kind][cue]))) fail(409, 'This assignment changed. Refresh the cue map before saving.')
+    if (revision !== hash(JSON.stringify(game[kind][cue]))) fail(409, 'This assignment changed. Refresh the workbench before saving.')
     return { kind, cue, edits }
   }
 

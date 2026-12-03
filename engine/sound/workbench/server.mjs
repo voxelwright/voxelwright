@@ -358,7 +358,7 @@ export async function createAudioWorkbenchServer({
           }
           return sendText(res, 200, html, MIME['.html'])
         }
-        if (readable && (path === '/app.js' || path === '/cue-map.js' || path === '/styles.css')) {
+        if (readable && (path === '/app.js' || path === '/recordings.js' || path === '/styles.css')) {
           const filePath = join(publicDir, path.slice(1))
           if (!existsSync(filePath)) return sendText(res, 404, 'Not found')
           if (method === 'HEAD') {
@@ -376,6 +376,14 @@ export async function createAudioWorkbenchServer({
       if (path.startsWith('/api/packs/')) {
         if (!requireOwner()) return
         if (readable && path === '/api/packs/catalog') return sendJson(res, 200, packEntries)
+        if (readable && path === '/api/packs/suggestions') return sendJson(res, 200, assignments.suggestions(url.searchParams.get('id')))
+        if (readable && path === '/api/packs/analysis') {
+          const file = url.searchParams.get('file')
+          const cue = assignments.cues().find(c => c.id === url.searchParams.get('id'))
+          if (!cue?.files.includes(file)) return sendJson(res, 404, {error:'Unknown cue recording'})
+          const abs = file.startsWith('recorded/') ? assignments.clip(file) : join(library.outDir, file)
+          return sendJson(res, 200, analyzeAudioFile(abs) || {})
+        }
         if (readable && path === '/api/packs/cues') return sendJson(res, 200, assignments.cues())
         if (readable && path === '/api/packs/waveform') {
           const { path: file } = assignments.source(url.searchParams.get('id'))
@@ -467,6 +475,7 @@ export async function createAudioWorkbenchServer({
         const drafts = auth.canEdit ? library.loadDrafts() : []
         return sendJson(res, 200, {
           status: buildStatusPayload(auth),
+          gameCues: assignments.cues(!auth.canEdit),
           items,
           stations,
           drafts,

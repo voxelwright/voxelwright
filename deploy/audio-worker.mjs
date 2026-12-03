@@ -407,6 +407,7 @@ async function serveStaticFallback(request, env, url, owner) {
     return jsonResponse({
       status: { ...snap.status, auth },
       items,
+      gameCues: snap.gameCues,
       stations: snap.stations || [],
       drafts: [],
     })
