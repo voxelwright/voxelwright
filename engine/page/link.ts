@@ -4,6 +4,8 @@
 // echoes of what anyone asked, at the moment it was done, and the core's words for what came of
 // it. Nothing here is decided by the page.
 import type { Answer, Ask } from './mover.ts'
+import { readDirectorCommand, type DirectorCommand } from './connect.ts'
+import { readMiniGameRule, type MiniGameRule } from './realms.ts'
 import type { Thing } from './things.ts'
 import { WORLD } from './bay.ts'
 import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PLUGGED, SAID, SHOWN, STATE } from './frames.ts'
@@ -45,8 +47,48 @@ export interface Shown { rule: string; id: string; line: string; meters: { label
 export type Plugged = { list: { name: string; v: string }[] } | { plugin: string; state: unknown } | { plugin: string; once: unknown } | { plugin: string; gone: true } | { core: string }
 /** Something a world made ready has said: an ask as it was done, the core's words, or where someone there is. */
 export interface Held { echo?: Echo; words?: Uint32Array<ArrayBuffer>; here?: Someone }
+export const PILLAR = 15
+type ExtractionAsk =
+  | { op: 'start'; blocks: string[]; exitBlock: string; objectives: string[]; durationMs?: number; sandbox?: boolean }
+  | { op: 'stop' }
+  | { op: 'event'; collected?: string; extract?: boolean }
+type PillarAsk = { director?: DirectorCommand; extraction?: ExtractionAsk; minigame?: { rules: MiniGameRule[] } }
+type Bulletin = { eventId: string; district: string; origin: string; hops: number; headline: string; cue: string }
+type ExtractionState = { phase: string; deadline: number | null; remaining: string[] }
+type MiniUpdate = { owner: string; rules?: MiniGameRule[]; effects: import('../rules/run.mjs').MiniGameEffect[] }
+type PillarMessage = { bulletin: Bulletin } | { extraction: ExtractionState } | { minigame: MiniUpdate } | { director: DirectorCommand }
+
+/** Canonicalize the bounded command before it crosses the worker boundary. */
+export function readPillarAsk(body: Record<string, unknown>): PillarAsk {
+  const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+  const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 64
+  const ids = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.length <= 64 && v.every(id)
+  if ('director' in body) {
+    const director = readDirectorCommand(body.director)
+    if (director) return { director }
+  } else if (object(body.minigame)) {
+    const { rules } = body.minigame
+    if (Array.isArray(rules) && rules.length <= 64) return { minigame: { rules: rules.map(readMiniGameRule) } }
+  } else if (object(body.extraction)) {
+    const { op, blocks, exitBlock, objectives, durationMs = 60000, sandbox = false, collected, extract = false } = body.extraction
+    if (op === 'stop') return { extraction: { op } }
+    if (op === 'event' && (collected === undefined || id(collected)) && typeof extract === 'boolean')
+      return { extraction: { op, collected, extract } }
+    if (op === 'start' && ids(blocks) && blocks.every(b => /^-?\d+,-?\d+$/.test(b)) && id(exitBlock) && blocks.includes(exitBlock) && ids(objectives) &&
+        typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0 && durationMs <= 86400000 && typeof sandbox === 'boolean')
+      return { extraction: { op, blocks, exitBlock, objectives, durationMs, sandbox } }
+  }
+  throw new Error('Invalid world activity command')
+}
 export interface Link {
-  postMessage(ask: Ask & { box?: readonly number[] }): void
+  onbulletin?: (item: Bulletin) => void
+  onextraction?: (state: ExtractionState) => void
+  onminigame?: (update: MiniUpdate) => void
+  ondirector?: (command: DirectorCommand) => void
+  director(command: DirectorCommand): Promise<boolean>
+  extraction(command: ExtractionAsk): Promise<boolean>
+  minigame(rules: MiniGameRule[]): Promise<boolean>
+  postMessage(ask: Ask & PillarAsk & { box?: readonly number[] }): void
   onmessage: ((e: { data: Answer }) => void) | null
   onerror: ((e: { message: string }) => void) | null
   /** An ask of anyone's, as the world does it. `live` is false for what was done before this page joined. */
@@ -141,6 +183,8 @@ export function link(base = '/world', via: Via | null = null): Link {
   // Through a door every request goes over its channels; a page the world's own server served asks it straight.
   const fetch = via ? via.fetch : globalThis.fetch.bind(globalThis)
   let live = false
+  let extractionState: ExtractionState | undefined
+  let extractionListener: Link['onextraction']
   /** What is offered, as last said, and who hears it. */
   let offers: Offer[] = [], hears: ((offers: Offer[]) => void) | null = null
   let shown: Shown[] = [], sees: ((shown: Shown[]) => void) | null = null
@@ -160,6 +204,11 @@ export function link(base = '/world', via: Via | null = null): Link {
   const self: Link = {
     me: via ? via.you : mine(),
     fetch,
+    get onextraction() { return extractionListener },
+    set onextraction(listener) {
+      extractionListener = listener
+      if (extractionState) listener?.(extractionState)
+    },
     onmessage: null, onerror: null, onecho: null, onhere: null, onsaid: null, onliving: null, onbodies: null, onblow: null, onrealm: null,
     get base() { return base },
     ready: () => Promise.reject(new Error('not yet')), go: () => false, held: () => [], onheld: null, release: () => {},
@@ -196,7 +245,13 @@ export function link(base = '/world', via: Via | null = null): Link {
     },
     clock: () => (Date.now() + behind) / 1000,
     get live() { return live },
+    director: director => self.ask({ director }),
+    extraction: extraction => self.ask({ extraction }),
+    minigame: rules => self.ask({ minigame: { rules } }),
     postMessage(ask) {
+      if (ask.director) { void self.director(ask.director); return }
+      if (ask.extraction) { void self.extraction(ask.extraction); return }
+      if (ask.minigame) { void self.minigame(ask.minigame.rules); return }
       // The world has its own clock: a page never asks it for time.
       if (!ask.blast && !ask.ignite && !ask.ball && !ask.edit) return
       const body = { by: self.me, blast: ask.blast, radius: ask.radius, spark: ask.spark, ignite: ask.ignite, ball: ask.ball, edit: ask.edit && Array.from(ask.edit), release: ask.release }
@@ -209,6 +264,13 @@ export function link(base = '/world', via: Via | null = null): Link {
   /** A frame of the world this page is in, said to the page. */
   const say = (kind: number, data: unknown) => {
     if (kind === NOW) { live = true; if (data) behind = (data as number) - Date.now(); self.onrealm?.(realm) }
+    else if (kind === PILLAR) {
+      const m = data as PillarMessage
+      if ('bulletin' in m) self.onbulletin?.(m.bulletin)
+      else if ('extraction' in m) { extractionState = m.extraction; self.onextraction?.(extractionState) }
+      else if ('minigame' in m) self.onminigame?.(m.minigame)
+      else { const command = readDirectorCommand(m.director); if (command) self.ondirector?.(command) }
+    }
     else if (kind === SAID) self.onsaid?.(data as Parameters<NonNullable<Link['onsaid']>>[0])
     else if (kind === ECHO) {
       const echo = data as Echo
@@ -264,6 +326,11 @@ export function link(base = '/world', via: Via | null = null): Link {
           if (via && kind === PLUGGED) continue
           if (!l.held) { say(kind, data); continue }
           // Held for a page that is elsewhere: where things were a moment ago is of no use later, the rest is.
+          if (kind === PILLAR) {
+            if (!('extraction' in (data as PillarMessage))) continue
+            const previous = l.held.findIndex(h => h.kind === PILLAR)
+            if (previous >= 0) l.held.splice(previous, 1)
+          }
           if (kind === PLUGGED && ('once' in (data as Plugged) || 'core' in (data as Plugged))) continue
           if (kind === STATE || kind === HERE) { if (l.whole) { const last = l.held.findLastIndex((h) => h.kind === kind && (kind === STATE || (h.data as Someone).by === (data as Someone).by)); if (last >= 0) l.held.splice(last, 1) } else continue }
           if (kind === ECHO && (data as Echo).realm) l.realm = changed(l.realm, (data as Echo).realm!)
@@ -302,6 +369,8 @@ export function link(base = '/world', via: Via | null = null): Link {
     // What lives and who is there, of the world left behind, are gone from this page: said as the world says it.
     for (const thing of alive) self.onliving?.({ thing, body: 0 })
     alive.clear()
+    extractionState = undefined
+    self.onextraction?.({ phase: 'stopped', remaining: [], deadline: null })
     between()
     for (const who of there.values()) self.onhere?.({ ...who, gone: true })
     there.clear()

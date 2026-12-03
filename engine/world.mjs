@@ -36,8 +36,9 @@ import { built } from './rules/built.mjs'
 import { hands } from './rules/hands.mjs'
 import { boxOf, holding } from './rules/holding.mjs'
 import { thinking } from './mind/think.mjs'
-import { rules as ruling } from './rules/run.mjs'
-import { createLivingCity } from './rules/living-city.mjs'
+import { readDirectorCommand } from './page/connect.ts'
+import { miniGameCommands, miniGameRun, rules as ruling } from './rules/run.mjs'
+import { createExtraction, createLivingCity } from './rules/living-city.mjs'
 import { STIMULUS_KINDS } from './rules/stimulus.mjs'
 import { inferAffordances } from './make/affordances.mjs'
 import { directorCityBrief } from './make/director.mjs'
@@ -759,6 +760,7 @@ const ruleSmartObjects = new Map()
 function ensureLivingCity() {
   if (livingCity) return livingCity
   livingCity = createLivingCity({
+    onBulletin: bulletin => parentPort.postMessage({ bulletin }),
     kind: (x, y, z) => core.world_kind(x, y, z),
     now: () => Date.now(),
     districtOf: () => (realmIs?.name ? String(realmIs.name) : 'downtown'),
@@ -845,6 +847,82 @@ function removeMadeThingFromCity(id) {
   if (!livingCity) return
   livingCity.unregisterMadeThing(id)
   invalidateCity()
+}
+
+let extraction = null
+let extractionPhase = 'stopped'
+const games = new Map()
+
+function installGame(owner, rules) {
+  let count = rules.length
+  for (const [key, game] of games) if (key !== owner) count += game.rules.length
+  if (count > 64) throw new Error('This world already has its limit of mini-game rules')
+  if (rules.length) games.set(owner, { rules, run: miniGameRun(rules), since: simNow() })
+  else games.delete(owner)
+  parentPort.postMessage({ minigame: { owner, rules, effects: [] } })
+}
+
+function advanceExtraction(event = {}) {
+  const state = extraction.advance({ ...event, now: simNow() })
+  if (state.phase !== extractionPhase || event.collected !== undefined) {
+    extractionPhase = state.phase
+    parentPort.postMessage({ extraction: state })
+  }
+}
+
+function extractionAsk(by, command) {
+  if (command.op === 'start') {
+    extraction = createExtraction(command)
+    extractionPhase = 'preparing'
+    parentPort.postMessage({ extraction: extraction.snapshot() })
+  } else if (command.op === 'stop') {
+    extraction = null
+    extractionPhase = 'stopped'
+    parentPort.postMessage({ extraction: { phase: 'stopped', deadline: null, remaining: [] } })
+  } else {
+    const player = folk.get(by)
+    if (!extraction || !player || player.gone) return 'Join the world and start an extraction first'
+    if (command.collected && grasp.of(by)?.thing !== command.collected) return 'Pick up the objective first'
+    // A block is a 100-metre square, named "column,row" in world coordinates.
+    const block = [player.at[0], player.at[2]].map(n => Math.floor(n / 1000)).join(',')
+    advanceExtraction({ block, collected: command.collected, extract: command.extract })
+  }
+}
+
+function tickGames(sim) {
+  if (extraction && (extractionPhase === 'active' || extractionPhase === 'ready')) advanceExtraction()
+  if (!games.size) return
+  const vehicles = []
+  for (const [id, a] of alive) {
+    const pose = a.pose ?? a.born
+    if (!pose || !a.controls?.motor) continue
+    const [x, y, z] = pose.at
+    const feet = y - a.size[1] / 2
+    if (feet > core.feet_at(Math.round(x), Math.round(z)) + 2) continue
+    vehicles.push({ id, x: x / 10, y: feet / 10, z: z / 10 })
+  }
+  for (const [owner, game] of games) {
+    const effects = game.run.tick((sim - game.since) / 1000, vehicles)
+    game.since = sim
+    if (effects.length) parentPort.postMessage({ minigame: { owner, effects } })
+  }
+}
+
+// Rasterize a four-metre wedge in horizontal runs at the requested heading.
+function directorRamp(by, command) {
+  const x = Math.round(command.x * 10), z = Math.round(command.z * 10)
+  const y = core.feet_at(x, z), sin = Math.sin(command.yaw), cos = Math.cos(command.yaw)
+  const rows = []
+  for (let dz = -24; dz <= 24; dz++) for (let h = 0; h < 10; h++) {
+    let start = null
+    for (let dx = -24; dx <= 25; dx++) {
+      const along = dx * sin - dz * cos + 20
+      const inside = dx <= 24 && along >= h * 4 && along < 40 && Math.abs(dx * cos + dz * sin) < 10
+      if (inside && start === null) start = x + dx
+      if (!inside && start !== null) { rows.push(start, x + dx, y + h, z + dz, 8); start = null }
+    }
+  }
+  handle({ ask: { by, edit: [1, rows.length / 5, ...rows], box: [x-24,y,z-24,x+25,y+10,z+25], release: [x,y,z] } })
 }
 
 function stepLivingCity(now) {
@@ -966,6 +1044,7 @@ setInterval(() => {
   const now = Date.now(), sim = simNow()
   const stepDt = Math.min(1, Math.max(0, (sim - actorLastSim) / 1000))
   actorLastSim = sim
+  tickGames(sim)
   ticks++
   rests(now)
   if (ticks % 3 === 0) stepLivingCity(now)
@@ -1117,6 +1196,7 @@ const happen = (event, e, only) => ruled.happen(event, e, only)
 /** A rule is taken out, and its actors go with it. `rests`: the rule itself stays, with what it keeps, and only what it put into the world goes. */
 function drop(id, rests = false) {
   if (!rests) ruled.drop(id)
+  if (games.has('rule/' + id)) installGame('rule/' + id, [])
   hand.dropped(id)
   plug.dropped(id)
   getting.dropped(id)
@@ -1140,7 +1220,11 @@ function drop(id, rests = false) {
  * something new to do, add an entry here (from a file of its own, if it is more than a few lines) and a line to
  * the guide in serve.mjs: a rule is told the names with every call, so nothing in the interpreter changes.
  */
-const does = new Map()
+const does = miniGameCommands((id, rule) => {
+  const owner = 'rule/' + id
+  const previous = games.get(owner)?.rules ?? []
+  installGame(owner, [...previous.filter(r => r.kind !== rule.kind), rule])
+})
 /** What the rule whose answer is being done now was answering: the name of what it heard, or '' when nothing of a rule's is being done. */
 let during = '', duringMeta = null
 /**
@@ -1596,6 +1680,19 @@ function handle(said) {
   // A thing picked up or put down: the ask is made whole here (its edit, what the hand carries), or said why not.
   // A hand that is full puts down what it holds, at its owner's feet, before it takes another: nobody is told no.
   // Someone throws what they hold, themselves: nothing of the ask is kept (the thing's going is, when it leaves the hand).
+  if (ask.director) {
+    const director = readDirectorCommand(ask.director)
+    if (!director) return parentPort.postMessage({ id, error: 'Invalid director command' })
+    if (director.kind === 'spawn-ramp') directorRamp(ask.by, director)
+    parentPort.postMessage({ director })
+    return parentPort.postMessage({ id, done: true })
+  }
+  if (ask.extraction) return parentPort.postMessage({ id, error: extractionAsk(ask.by, ask.extraction) })
+  if (ask.minigame) {
+    try { installGame('page/' + ask.by, ask.minigame.rules) }
+    catch (e) { return parentPort.postMessage({ id, error: e.message }) }
+    return parentPort.postMessage({ id, done: true })
+  }
   if (ask.throw !== undefined) { const why = blow.toss(ask.by, ask.to); if (why) parentPort.postMessage({ refused: { by: ask.by, why } }); return }
   if (ask.hold !== undefined && grasp.of(ask.by)) {
     const why = lay({ by: ask.by, put: true })
@@ -1736,6 +1833,7 @@ function boxesOf(said) {
   if (asks) { if (asks.op === 'join') round(joinAt(asks), BODY_REACH, 1); else round(folk.get(asks.by)?.at, BODY_REACH) }
   if (ask) {
     for (const v of [ask.blast, ask.ignite, ask.ball?.from, ask.release, ask.at, ask.thing?.at]) round(v, ASK_REACH)
+    if (ask.director?.kind === 'spawn-ramp') round([ask.director.x * 10, 0, ask.director.z * 10], ASK_REACH)
     if (ask.box) out.push([ask.box[0] - 96, ask.box[2] - 96, ask.box[3] + 96, ask.box[5] + 96])
     if (rows) round([rows[0], 0, rows[3]], ASK_REACH)
     // What is put down or thrown from a hand has no place but its holder's.

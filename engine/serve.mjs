@@ -22,6 +22,7 @@
 // pages it serves are told the release before anything else and take the same tiles from it (`/release/`).
 //
 // It listens on this machine only. A phone reaches it through `tailscale serve`.
+import { PILLAR, readPillarAsk } from './page/link.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
@@ -599,6 +600,10 @@ function compacted(log) {
 function allowed(body) {
   if (!body || typeof body !== 'object') return 'an ask is an object'
   const by = typeof body.by === 'string' ? body.by.slice(0, 24) : ''
+  if ('director' in body || 'extraction' in body || 'minigame' in body) {
+    if (!by) return 'a world activity needs a sender'
+    try { return { by, ...readPillarAsk(body) } } catch (e) { return e.message }
+  }
   if (body.blast) return place(body.blast) && whole(body.radius) && body.radius >= 1 && body.radius <= RADIUS_MOST ? { by, blast: body.blast, radius: body.radius, spark: !!body.spark } : `a blast is at a place and at most ${RADIUS_MOST} cells in radius`
   // A thing picked up, or what is held put down (rules/holding.mjs): the world's process makes the ask whole.
   if (body.throw !== undefined) return by && Array.isArray(body.to) && body.to.length === 3 && body.to.every((v) => Number.isFinite(v) && Math.abs(v) <= 1e6) && body.to.some((v) => v !== 0) ? { by, throw: true, to: body.to } : 'what is held is thrown with "throw": true and "to": [dx, dy, dz], the way it goes'
@@ -852,6 +857,7 @@ function open(of) {
   const living = new Map()
   const readers = new Set()
   /** What the rules offer people to do, as last said: a frame for whoever joins. */
+  let extractionFrame = null
   let offered = null, showing = null, bodied = null
   const keep = (kind, payload) => { const f = frame(kind, log.length, payload); log.push(f); logBytes += f.length; appendFileSync(worldFile, f); for (const r of readers) r.write(f) }
   /** Takes out of the world's file, and of what a page that joins is sent, what heals have made worthless. Pages here already have done it all. */
@@ -882,6 +888,15 @@ function open(of) {
     if (m.compact) { try { compact() } catch (e) { console.error(`the world's file was not compacted: ${e.stack ?? e}`) } return }
     // An actor was asked to think (#264): handed to whoever voices this world. This server runs no model.
     if (m.think) return minds.think(m.think)
+    if (m.bulletin || m.extraction || m.minigame || m.director) {
+      const update = frame(PILLAR, 0, Buffer.from(JSON.stringify(m)))
+      if (m.extraction) extractionFrame = update
+      for (const reader of readers) {
+        if (reader.writableLength >= 1 << 20) reader.destroy()
+        else reader.write(update)
+      }
+      return
+    }
     if (m.echo) {
       const parts = m.echo.thing?.controls?.fine
       if (Array.isArray(parts)) for (const part of parts) forgetStage(part?.kept, true)
@@ -1154,6 +1169,7 @@ function open(of) {
       if (ground && !realm.arrive) res.write(frame(ECHO, log.length, Buffer.from(JSON.stringify({ by: 'the world', realm: { arrive: groundWord().arrive } }))))
       res.write(frame(NOW, log.length, Buffer.from(Float64Array.of(Date.now()).buffer)))
       for (const [thing, body] of living) res.write(frame(LIVING, 0, Buffer.from(JSON.stringify({ thing, body }))))
+      if (extractionFrame) res.write(extractionFrame)
       if (offered) res.write(offered)
       if (showing) res.write(showing)
       if (bodied) res.write(bodied)
@@ -1187,6 +1203,13 @@ function open(of) {
       // A stranger's, said so by the door (`stranger`, above): never kept or told.
       const as = body.as && typeof body.as === 'object' ? { own: true, things: Number(body.as.things) || 0, cells: Number(body.as.cells) || 0, at: body.as.at ?? null, reach: Number(body.as.reach) || 0 } : null
 
+      if (ask.director || ask.extraction || ask.minigame) {
+        if (as && ask.extraction?.op !== 'event') return send(res, 403, 'starting or directing a world activity requires a host session')
+        const id = questions++
+        const result = await new Promise(resolve => { waiting.set(id, resolve); thread.postMessage({ ask, id }) })
+        if (result.error) return send(res, result.status ?? 409, result.error)
+        return send(res, 200, '{"done":true}', TYPES['.json'])
+      }
       // A thing made in place of another (`gone` with its cells): checked whole here, before anything is done, and then
       // the other is taken out and this one laid, one after the other with nothing between: both, or neither (#245).
       let replaced = null
