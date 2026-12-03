@@ -248,6 +248,8 @@ const STYLE = /* css */ `
 @media (pointer: coarse) {
   html:not([data-hud]).driving [data-panel="living"] { position: fixed; inset: 0; display: block; max-height: none; pointer-events: none; }
   html:not([data-hud]).driving [data-panel="living"] .drive-util { position: absolute; top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); display: flex; gap: 8px; pointer-events: auto; }
+  /* (Five keys with Glow, #632: sized to their words, they fit a 390 px phone; at 84 px each the first fell off its left edge.) */
+  html:not([data-hud]).driving [data-panel="living"] .drive-util button { min-width: 0; padding-inline: 10px; }
 }
 /* The wheel: a recess the thumb turns, and the cap on its rim where the wheel's top is. */
 [data-panel="living"] .dt-cluster .dt-wheel { border-radius: 50%; opacity: var(--dt-alpha, 0.94); }
@@ -700,7 +702,7 @@ ${seg('size', 'Key size', [['0.85', 'Small'], ['1', 'Medium'], ['1.2', 'Large']]
       if (ytNow !== ytBelow) { ytBelow = ytNow; relay() }
       // Nothing under the thumbs while something is over the keys, or the page is away: auto gas stops too, until touched again.
       const over = document.hidden || !!sheet?.open || !cluster.isConnected || html.matches('.map-open, .drawer, .choosing')
-        || !!document.querySelector('#ask.open, #radio-picker[open], #realm.open') || !cluster.checkVisibility()
+        || !!document.querySelector('#ask.open, #radio-picker[open], #glow-picker[open], #realm.open') || !cluster.checkVisibility()
       if (over) { if (held.size || autoGo) { releaseAll(); autoGo = false } return zero }
       const steer = steerNow()
       let turn = 0

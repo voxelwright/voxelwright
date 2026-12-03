@@ -431,6 +431,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
         if (eRight) fireKey('KeyF')
         // Hover/special roll (X/Square -> KeyQ)
         if (eX) fireKey('KeyQ')
+        // Driving, X/Square opens the car glow menu (#632; Q does nothing in a car). `CarGlow` is no key: only living.ts reads it.
+        if (eX) fireKey('CarGlow')
       } else {
         // On-foot jump / canopy (A/Cross -> Space)
         if (eA) fireKey('Space')

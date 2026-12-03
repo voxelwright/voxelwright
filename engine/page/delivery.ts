@@ -248,6 +248,8 @@ export interface DeliveryEngineOptions {
   phone: PhoneOS
   interiors: InteriorSystem
   walkIn?: WalkInManager
+  /** Whether the player's own underglow (car-glow-ui.ts, #632) lights the car being ridden: the kit's pool under it is then left out, its LED bars, beacon and hazards kept. */
+  ownUnderglow?: () => boolean
   map: () => MapSystem | null
   street: () => Street | null
   places: () => PlacesPayload | null
@@ -2409,6 +2411,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         profile.upgrades[profile.activeVehicle],
         doubleParked && opts.alive.riding !== activeVehicleThing,
         seconds,
+        opts.alive.riding === activeVehicleThing && !!opts.ownUnderglow?.(),
       )
     }
     // Soft emerald light pools at active customer drop-off beacons

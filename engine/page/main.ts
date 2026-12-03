@@ -38,6 +38,7 @@ import { createRestirDI, type RestirDIPass } from './restir.ts'
 import { fill } from '../probe/fill.ts'
 import { COUNT, DEFAULT_SKY_EXPOSURE, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Moon, type OverlayTemporal, type View } from './march.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
+import { createCarGlow } from './car-glow-ui.ts'
 import type { Heavens } from './almanac.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
 import { crumbs } from './crumbs.ts'
@@ -1370,6 +1371,7 @@ async function main() {
       return
     }
     alive.lights(march.localLights)
+    carGlow.lights(march.localLights)
     streetLife?.lights(march.localLights)
     falling.emitLights(march.localLights)
     smoke.lights(march.localLights)
@@ -1447,6 +1449,7 @@ async function main() {
     drawAhead(now)
     if (!resetInProgress && !interiorSys?.frame(dt) && !alive.frame(dt) && !me.frame(dt)) walk(dt)
     stuntHud.frame(dt)
+    carGlow.frame(dt)
     phoneOs?.frame(dt)
     deliveryCtrl?.frame(dt, (now - started) / 1000)
     shot?.after(dt)
@@ -2687,6 +2690,7 @@ async function main() {
   }))
   setFineCarLoader(bakeFineCar)
   void firstPicture.then(() => { setTimeout(() => void bakeFineCar().catch(() => {}), 250) })
+  let openCarGlow: (() => void) | null = null
   const alive = living({
     body: () => { const f = me.feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === me.id,
@@ -2724,6 +2728,7 @@ async function main() {
     dropped: (id) => moving.delete(id),
     // (The seat view is off unless asked for, #255: see living.ts `seat`.)
     seat: query.get('seat') === '1',
+    glow: () => openCarGlow?.(),
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { driveFov = fovAdd; driveRoll = rollAdd; driveEnergy = energy; driveDrift = driftBlur },
     rate: () => tempo.rate * spellRate,
     fx: {
@@ -2753,6 +2758,9 @@ async function main() {
     },
   })
   const stuntHud = stunts({ alive, hud: over, sound: () => ears?.voice ?? null })
+  // The player's underglow and its drift and boost marks (#632): U while driving opens its menu.
+  const carGlow = createCarGlow({ alive, input: controls, panel: (name) => over.panel(name), view, size: () => laid, rate: () => tempo.rate * spellRate })
+  openCarGlow = () => carGlow.toggle()
   /** Where under each living thing the ground is darkened (under.ts): its footprint, turned as it is, and how far it is off the ground. */
   const shades = () => alive.things.flatMap((t) => {
     const w = alive.where(t)
@@ -4479,7 +4487,7 @@ async function main() {
     if (afoot) me.walk(false)
     // The cables and the stunt run held bodies of the lost mover (#412): let go, as reset does. The new mover holds no
     // joints, so there is none to remove from it.
-    combat?.clear(); stuntHud.reset()
+    combat?.clear(); stuntHud.reset(); carGlow.reset()
     ragdolls.clear(); limp.clear(); wheelsOff.clear(); hangOwed = 0; moverHanging = 0; asleepUnsupported = null
     for (const done of ragdollMade.splice(0)) done(0)
     for (const done of cleftWaiters.splice(0)) done()
@@ -4702,6 +4710,18 @@ async function main() {
     }
     if (ears) syncRadioTriggers(ears.radio.state)
   }
+  // While driving on a desk, a slim Glow key stands beside Radio (#632): what U does is on the screen, not only in the
+  // folded Controls card. By touch the Glow key is on the driving rail instead (living.ts).
+  {
+    const glowTrig = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button rt-trig gt-trig' })
+    glowTrig.setAttribute('aria-haspopup', 'dialog')
+    glowTrig.setAttribute('aria-label', 'Car glow (U)')
+    glowTrig.title = 'Car glow: underglow, colour, drift and boost marks (U)'
+    glowTrig.innerHTML = '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12.5l1.4-3.4A1.6 1.6 0 0 1 6.4 8h7.2a1.6 1.6 0 0 1 1.5 1.1l1.4 3.4v1.5h-13z"/><path d="M6.5 8l1-2.2h5L13.5 8"/><path d="M4 16.5h12" opacity="0.7"/><path d="M6.5 18.3h7" opacity="0.4"/></svg><span class="rt-trig-lbl">Glow</span><span class="rt-trig-kbd">U</span>'
+    glowTrig.addEventListener('pointerdown', (e) => e.stopPropagation())
+    glowTrig.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); carGlow.toggle() })
+    over.panel('radio-trigger').prepend(glowTrig)
+  }
   // Client-side RDR2/GTA 6 social interaction & living-city status HUD (#164): auto-hidden at rest.
   social = createSocial({
     hud: over,
@@ -4797,6 +4817,7 @@ async function main() {
     phone: phoneOs,
     interiors: interiorSys,
     walkIn: walkInSys ?? undefined,
+    ownUnderglow: () => carGlow.lit,
     map: () => mapSys,
     street: () => streetLife,
     places: () => cachedPlaces,
@@ -4831,7 +4852,7 @@ async function main() {
       return true
     })
   }
-  resetting.add(() => { stuntHud.reset(); carSummon.clear(); if (interiorSys?.active) interiorSys.exit(); walkInSys?.reset(); pillarsResetHook?.(); telemetry?.edit({ op: 'reset' }) })
+  resetting.add(() => { stuntHud.reset(); carGlow.reset(); carSummon.clear(); if (interiorSys?.active) interiorSys.exit(); walkInSys?.reset(); pillarsResetHook?.(); telemetry?.edit({ op: 'reset' }) })
   // Black-box gameplay flight recorder & passive anomaly watchers + F8 / /bug feedback UI (#64).
   telemetry = createRecorder({
     build: 'city-4',
@@ -4915,7 +4936,7 @@ async function main() {
   })
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
-  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, tunnelY: (x: number, z: number) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at); else if (e.op === 'reset') void reset() } })
+  Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, carGlow, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, tunnelY: (x: number, z: number) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at); else if (e.op === 'reset') void reset() } })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'carplay', { get: () => carplay?.state ?? null, enumerable: true })
   const scenariosApi = createScenarios((globalThis as unknown as { engine: ScenarioEngine }).engine)
   Object.assign((globalThis as unknown as { engine: object }).engine, { scenarios: scenariosApi })

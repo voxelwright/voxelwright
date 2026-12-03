@@ -627,11 +627,13 @@ export function emitDeliveryVehicleLights(
   up: VehicleUpgrades,
   doubleParked: boolean,
   seconds: number,
+  /** The player's own underglow (car-glow.ts, #632) lights the ground under this vehicle: one pool, not two. */
+  ownUnderglow = false,
 ): void {
   if (!thing || !thing.alive || !where) return
   const lit = getLightingDef(up.lighting)
   const [ax, ay, az] = where.at
-  if (lit.underglowRgb) {
+  if (lit.underglowRgb && !ownUnderglow) {
     const [r, g, b] = lit.underglowRgb
     const boost = 0.75 + sink.dark * 0.95
     sink.addPoint(ax, ay - thing.size[1] * 0.32, az, r * 2.4 * boost, g * 2.4 * boost, b * 2.4 * boost, 58, 22, 1.35, 94, LIGHT_CAR)

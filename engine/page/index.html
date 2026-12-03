@@ -251,6 +251,9 @@
   [data-panel="radio-trigger"] .rt-trig-kbd { padding: 2px 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.12); color: rgba(240, 244, 250, 0.76); font: 600 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
   [data-panel="radio-trigger"] .rt-trig-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--radio-accent, #ff4fa0); box-shadow: 0 0 8px var(--radio-accent, #ff4fa0); flex: none; }
   [data-panel="radio-trigger"] .rt-trig-dot[hidden] { display: none; }
+  /* The Glow key (#632) beside Radio, only while driving on a desk. */
+  [data-panel="radio-trigger"] { gap: 8px; }
+  html:not(.driving) [data-panel="radio-trigger"] .gt-trig, html:has(#glow-picker[open]) [data-panel="radio-trigger"] .gt-trig { display: none; }
   @media (pointer: coarse) {
     [data-panel="radio-trigger"] { top: calc(env(safe-area-inset-top, 0px) + 14px); right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 56px); }
     html:has([data-panel="phone-trigger"]) [data-panel="radio-trigger"] { right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 112px); }
