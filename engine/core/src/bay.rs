@@ -2456,49 +2456,45 @@ fn repair_building_roofs(p: &mut Pack) {
             } else {
                 (tz, -tx)
             };
-            let mut samples = Vec::new();
-            for &t in &[0.15f32, 0.32, 0.50, 0.68, 0.85] {
-                let sx = (a[0] as f32 + dx * t + inward.0 * 6.0) as i32;
-                let sz = (a[1] as f32 + dz * t + inward.1 * 6.0) as i32;
-                if let Some(top_v) = p.top(sx, sz) {
-                    if top_v >= b_base + 28 {
-                        samples.push(top_v);
-                    }
+            let mut shallow = Vec::new();
+            let mut deep = Vec::new();
+            for t in [0.15f32, 0.32, 0.50, 0.68, 0.85] {
+                let sample = |depth, within_footprint| {
+                    let x = (a[0] as f32 + dx * t + inward.0 * depth) as i32;
+                    let z = (a[1] as f32 + dz * t + inward.1 * depth) as i32;
+                    if within_footprint && !p.point_inside(&p.buildings[bi], x, z) { return None; }
+                    p.top(x, z).filter(|&height| height >= b_base + 28)
+                };
+                let lip = sample(6.0, false);
+                let inner = sample(12.0, !has_valid);
+                if has_valid {
+                    // An existing eave is lowered only if both depths support the lower roof.
+                    deep.extend(lip.max(inner));
+                } else {
+                    shallow.extend(lip);
+                    deep.extend(inner);
                 }
             }
-            if has_valid {
-                let mut ev = (a[2] >> 8) as i16 as i32;
-                // Check both 0.6 m and 1.2 m inward before lowering a valid baked eave so a shallow front bay/porch
-                // ledge (0.6 m deep) never collapses a genuine two-storey street wall.
-                let mut deep_samples = Vec::new();
-                for &t in &[0.15f32, 0.32, 0.50, 0.68, 0.85] {
-                    let s1 = p.top((a[0] as f32 + dx * t + inward.0 * 6.0) as i32, (a[1] as f32 + dz * t + inward.1 * 6.0) as i32)
-                        .filter(|&v| v >= b_base + 28);
-                    let s2 = p.top((a[0] as f32 + dx * t + inward.0 * 12.0) as i32, (a[1] as f32 + dz * t + inward.1 * 12.0) as i32)
-                        .filter(|&v| v >= b_base + 28);
-                    if let Some(best) = s1.into_iter().chain(s2).max() {
-                        deep_samples.push(best);
-                    }
-                }
-                if deep_samples.len() >= 3 {
-                    deep_samples.sort_unstable();
-                    let med_eave = deep_samples[deep_samples.len() / 2];
-                    // Clamp stale baked eaves that sit > 0.6 m taller than the actual repaired roof behind the edge.
-                    if ev > med_eave + 6 {
-                        ev = med_eave;
-                        p.verts[b_first + ei][2] = (a[2] & !0xff_ff00) | 128 | ((ev & 0xffff) << 8);
-                    }
-                }
-                if best_street.is_none_or(|(bl, _)| long > bl) {
-                    best_street = Some((long, ev));
-                }
-            } else if samples.len() >= 3 {
+            let median = |samples: &mut [i32]| {
                 samples.sort_unstable();
-                let med_eave = samples[samples.len() / 2];
-                p.verts[b_first + ei][2] = (a[2] & !0xff_ff00) | 128 | ((med_eave & 0xffff) << 8);
-                if best_street.is_none_or(|(bl, _)| long > bl) {
-                    best_street = Some((long, med_eave));
+                (samples.len() >= 3).then(|| samples[samples.len() / 2])
+            };
+            let inner = median(&mut deep);
+            let eave = if has_valid {
+                let baked = (a[2] >> 8) as i16 as i32;
+                inner.filter(|height| baked > height + 6).unwrap_or(baked)
+            } else {
+                // A storey-height jump behind a shallow lip points to a canopy below the upper facade.
+                match (median(&mut shallow), inner) {
+                    (Some(lip), Some(roof)) if roof >= lip + 20 => roof,
+                    (Some(lip), _) => lip,
+                    (None, Some(roof)) => roof,
+                    (None, None) => continue,
                 }
+            };
+            p.verts[b_first + ei][2] = (a[2] & !0xff_ff00) | 128 | ((eave & 0xffff) << 8);
+            if best_street.is_none_or(|(bl, _)| long > bl) {
+                best_street = Some((long, eave));
             }
         }
         p.buildings[bi].eave_med = best_street.map_or(roof_lo as i32, |(_, ev)| ev);
@@ -2506,6 +2502,43 @@ fn repair_building_roofs(p: &mut Pack) {
 }
 
 impl Pack {
+    /// Computes `(roof, wall_top, pitched)` near a building's perimeter edge.
+    /// Smoothly blends an eave into a flat or pitched roof over `far = 5..15`, but never smears a sheer
+    /// `> 2.0 m` vertical setback or awning step into an 80-degree diagonal staircase ramp.
+    #[inline]
+    fn edge_roof(&self, b: &Building, probe: &Probe, x: i32, z: i32, raster: i32) -> (i32, i32, bool) {
+        let blend_eave = |eave: i32, cornice: bool| -> (i32, i32, bool) {
+            let diff = raster - eave;
+            if diff > 20 {
+                // Sheer vertical setback (> 2.0 m higher behind a lower podium/bay): keep a crisp vertical step.
+                return (if probe.far < 5.0 { eave } else { raster }, eave, false);
+            }
+            if diff < -20 {
+                // Shallow perimeter awning/dropout sliver behind a full-height eave: hold the eave across the 1.0 m
+                // lip so it never carves a trench, and snap cleanly if a genuine lower terrace continues past 1.0 m.
+                return (if probe.far < 10.0 { eave } else { raster }, eave, false);
+            }
+            let blend = ((probe.far - 5.0) / 10.0).clamp(0.0, 1.0);
+            let blended = (eave as f32 + diff as f32 * blend).round() as i32;
+            let pitched = diff > 6;
+            let r = if cornice && !pitched { blended.min(eave + 3) } else { blended };
+            (r, eave, pitched)
+        };
+        if probe.looks & 128 != 0 && probe.far < 15.0 {
+            let eave = (probe.looks >> 8) as i16 as i32;
+            blend_eave(eave, probe.looks >> 24 & 2 != 0)
+        } else if probe.looks >> 24 & 2 != 0 && probe.far < 15.0 {
+            let (far, cx, cz) = (probe.far.max(0.01), x as f32 + 0.5, z as f32 + 0.5);
+            match self.eave_near(probe.on, [(cx - probe.on[0]) / far, (cz - probe.on[1]) / far]) {
+                Some(eave) => blend_eave(eave, true),
+                None => (raster, b.eave_med, false),
+            }
+        } else {
+            let eave = if probe.looks & 128 != 0 { (probe.looks >> 8) as i16 as i32 } else { b.eave_med };
+            (raster, eave, false)
+        }
+    }
+
     /// Roof height at an interior building cell, falling back to the nearest valid adjacent interior sample when a
     /// narrow perimeter cell's `tstep` grid center sits just outside the polygon (`NONE`), before synthetic `2 * storey`.
     #[inline]
@@ -3863,35 +3896,10 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
         Some((bi, probe)) if probe.inside => {
             let b = &p.buildings[bi];
             let raster = p.roof_raster(b, x, z);
-            let mut pitched = false;
-            let (roof, wall_top) = if probe.looks & 128 != 0 && probe.far < 15.0 {
-                let eave = (probe.looks >> 8) as i16 as i32;
-                let blend = ((probe.far - 5.0) / 10.0).clamp(0.0, 1.0);
-                let blended = (eave as f32 + (raster - eave) as f32 * blend).round() as i32;
-                pitched = raster > eave + 6;
-                let r = if probe.looks >> 24 & 2 != 0 && !pitched { blended.min(eave + 3) } else { blended };
-                (r, eave)
-            } else if probe.looks >> 24 & 2 != 0 && probe.far < 15.0 {
-                let (far, cx, cz) = (probe.far.max(0.01), x as f32 + 0.5, z as f32 + 0.5);
-                match p.eave_near(probe.on, [(cx - probe.on[0]) / far, (cz - probe.on[1]) / far]) {
-                    Some(eave) => {
-                        // Blend from the smoothed eave at the wall face (`far <= 5`) into the roof raster over
-                        // `far = 5..15`, matching surveyed eaves so perimeter lidar dropouts never carve mid-wall
-                        // notches with floating white cornice/roofing strips (#129).
-                        let blend = ((probe.far - 5.0) / 10.0).clamp(0.0, 1.0);
-                        let blended = (eave as f32 + (raster - eave) as f32 * blend).round() as i32;
-                        pitched = raster > eave + 6;
-                        (if pitched { blended } else { blended.min(eave + 3) }, eave)
-                    }
-                    None => (raster, b.eave_med),
-                }
-            } else {
-                let eave = if probe.looks & 128 != 0 { (probe.looks >> 8) as i16 as i32 } else { b.eave_med };
-                (raster, eave)
-            };
+            let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
             let roof = roof.max(g + 22);
             let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
-            if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 {
+            if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
                 let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
                 let far = probe.far.max(0.01);
                 let (ox, oz) = ((probe.on[0] - cx) / far, (probe.on[1] - cz) / far);
@@ -4059,9 +4067,10 @@ fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
     }
     match p.building_idx(x, z) {
         None => Some(false),
-        Some((bi, _)) => {
+        Some((bi, probe)) => {
             let b = &p.buildings[bi];
-            if y > g + 26 && y > b.eave_med + 16 && y > p.roof_raster(b, x, z) + 8 {
+            let edge_eave = if probe.looks & 128 != 0 { (probe.looks >> 8) as i16 as i32 } else { b.eave_med };
+            if y > g + 26 && y > b.eave_med + 16 && y > edge_eave + 8 && y > p.roof_raster(b, x, z) + 8 {
                 Some(false)
             } else {
                 None
@@ -4423,38 +4432,13 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
             // Glass and the vertical wall can be the highest lidar return at its edge.
             // Give a surveyed plane one eave; blend into the roof over the next metre.
             // On pitched gables where lidar rises > 0.6 m above the eave, keep the gable slope intact instead of
-            // decapitating it flat at `eave + 3` (#60).
-            let mut pitched = false;
-            let (roof, wall_top) = if probe.looks & 128 != 0 && probe.far < 15.0 {
-                let eave = (probe.looks >> 8) as i16 as i32;
-                let blend = ((probe.far - 5.0) / 10.0).clamp(0.0, 1.0);
-                let blended = (eave as f32 + (raster - eave) as f32 * blend).round() as i32;
-                pitched = raster > eave + 6;
-                let r = if probe.looks >> 24 & 2 != 0 && !pitched { blended.min(eave + 3) } else { blended };
-                (r, eave)
-            } else if probe.looks >> 24 & 2 != 0 && probe.far < 15.0 {
-                let (far, cx, cz) = (probe.far.max(0.01), x as f32 + 0.5, z as f32 + 0.5);
-                match p.eave_near(probe.on, [(cx - probe.on[0]) / far, (cz - probe.on[1]) / far]) {
-                    Some(eave) => {
-                        // Blend from the smoothed eave at the wall face (`far <= 5`) into the roof raster over
-                        // `far = 5..15`, matching surveyed eaves so perimeter lidar dropouts never carve mid-wall
-                        // notches with floating white cornice/roofing strips (#129).
-                        let blend = ((probe.far - 5.0) / 10.0).clamp(0.0, 1.0);
-                        let blended = (eave as f32 + (raster - eave) as f32 * blend).round() as i32;
-                        pitched = raster > eave + 6;
-                        (if pitched { blended } else { blended.min(eave + 3) }, eave)
-                    }
-                    None => (raster, b.eave_med),
-                }
-            } else {
-                let eave = if probe.looks & 128 != 0 { (probe.looks >> 8) as i16 as i32 } else { b.eave_med };
-                (raster, eave)
-            };
+            // decapitating it flat at `eave + 3` (#60), while never smearing > 2.0 m vertical setbacks into ramps.
+            let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
             let roof = roof.max(g + 22);
             // Exposed stepped-back upper walls (e.g. a genuine 2nd storey rising behind a lower 1-storey wing) sit past
             // `probe.far >= 3*size`; probe 3 depths so recessed glass gets real dark interior backing instead of stucco (#60).
             let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
-            if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 {
+            if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
                 let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
                 let far = probe.far.max(0.01);
                 let (ox, oz) = ((probe.on[0] - cx) / far, (probe.on[1] - cz) / far);
@@ -5998,26 +5982,7 @@ fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
             skybridge_bi = Some(bi);
         } else if tower_base(b, &probe, 16, 1) != Some(0) {
             let raster = p.roof_raster(b, x, z);
-            let roof = if probe.looks & 128 != 0 && probe.far < 15.0 {
-                let eave = (probe.looks >> 8) as i16 as i32;
-                let blend = ((probe.far - 5.0) / 10.0).clamp(0.0, 1.0);
-                let blended = (eave as f32 + (raster - eave) as f32 * blend).round() as i32;
-                let pitched = raster > eave + 6;
-                if probe.looks >> 24 & 2 != 0 && !pitched { blended.min(eave + 3) } else { blended }
-            } else if probe.looks >> 24 & 2 != 0 && probe.far < 15.0 {
-                let (far, cx, cz) = (probe.far.max(0.01), x as f32 + 0.5, z as f32 + 0.5);
-                match p.eave_near(probe.on, [(cx - probe.on[0]) / far, (cz - probe.on[1]) / far]) {
-                    Some(eave) => {
-                        let blend = ((probe.far - 5.0) / 10.0).clamp(0.0, 1.0);
-                        let blended = (eave as f32 + (raster - eave) as f32 * blend).round() as i32;
-                        let pitched = raster > eave + 6;
-                        if pitched { blended } else { blended.min(eave + 3) }
-                    }
-                    None => raster,
-                }
-            } else {
-                raster
-            };
+            let (roof, _, _) = p.edge_roof(b, &probe, x, z, raster);
             return (roof.max(g + 22) + 1, false);
         }
     }
@@ -9309,6 +9274,198 @@ mod tests {
             make(&mut s);
             assert_eq!(s.refused, 0, "tunnel sector ({sx},{sy},{sz}) must not exceed FINE_BLOCKS or TREE_WORDS");
         }
+        clear();
+    }
+
+    #[test]
+    fn diagonal_awning_shelf_and_sheer_setback_never_smear_into_striped_ramp() {
+        // Reproduces 480 Columbus Ave (tile 208_265.bay, bldg 48 edge 1102):
+        // 1. A 42-degree diagonal street-facing edge with no surveyed eave bit (128), a shallow 0.8 m awning/canopy
+        //    shelf (top=313) inside the footprint, a 3-storey roof (top=380) right behind it (d >= 0.9 m), and a
+        //    longer 1-storey side apron so `eave_med` stays low (~313).
+        // 2. A diagonal street edge with a deeper 1.3 m 1-storey podium (top=316, d < 13) stepping sheer to 386 at
+        //    d = 13..14 (inside `far < 15.0`).
+        // 3. A pitched roof (154 at d=6 -> 160 at d=12) whose eave must remain 154.
+        let build_diag_pack = |shelf_depth: f32, shelf_h: i16, main_h: i16| -> Vec<u8> {
+            let (gw, gstep, tw, tstep) = (41i32, 10i32, 80i32, 5i32);
+            // Diagonal SW edge 0: (200, 200) -> (127, 135), length ~97.7, inward normal NE = (+0.665, -0.747).
+            // West corner return edge 1: (127, 135) -> (127, 103), baked 1-storey eave 311.
+            // Longer NW edge 2: (127, 103) -> (340, 68), length ~216, has low 1-storey apron so eave_med ~ shelf_h.
+            let verts: &[[i32; 3]] = &[
+                [200, 200, 3 | (16 << 24)],
+                [127, 135, 3 | 128 | (311 << 8)],
+                [127, 103, 3],
+                [340, 68, 1],
+                [340, 260, 1 | 4],
+            ];
+            let mut bytes = Vec::new();
+            for w in [0x3159_4142i32, 0, 0, 400, gstep, gw, 0, 0, tstep, tw, 0, 0, 1, verts.len() as i32, 0, 0] {
+                bytes.extend(w.to_le_bytes());
+            }
+            for _ in 0..(gw * gw) {
+                bytes.extend(265i16.to_le_bytes());
+            }
+            let (ax, az) = (200.0f32, 200.0f32);
+            let (dx, dz) = (127.0f32 - ax, 135.0f32 - az);
+            let len = dx.hypot(dz);
+            let (inx, inz) = (-dz / len, dx / len);
+            // NW edge (127,103)->(340,68) inward normal SE
+            let (n2x, n2z) = (-(68.0f32 - 103.0), 340.0f32 - 127.0);
+            let n2l = n2x.hypot(n2z);
+            let (in2x, in2z) = (n2x / n2l, n2z / n2l);
+            // SE edge (340,260)->(200,200) inward normal NE
+            let (n4x, n4z) = (-(200.0f32 - 260.0), 200.0f32 - 340.0);
+            let n4l = n4x.hypot(n4z);
+            let (in4x, in4z) = (n4x / n4l, n4z / n4l);
+            let mut cls_vec = Vec::with_capacity((tw * tw) as usize);
+            for r in 0..tw {
+                let z = (r * tstep + 2) as f32 + 0.5;
+                for c in 0..tw {
+                    let x = (c * tstep + 2) as f32 + 0.5;
+                    let d0 = (x - ax) * inx + (z - az) * inz;
+                    let d2 = (x - 127.0) * in2x + (z - 103.0) * in2z;
+                    let d4 = (x - 340.0) * in4x + (z - 260.0) * in4z;
+                    let inside_poly = d0 >= 0.0 && x >= 127.0 && d2 >= 0.0 && x <= 340.0 && d4 >= 0.0;
+                    let h = if !inside_poly {
+                        NONE
+                    } else if d0 < shelf_depth || d2 < 18.0 || x < 143.0 {
+                        shelf_h
+                    } else {
+                        main_h
+                    };
+                    bytes.extend(h.to_le_bytes());
+                    cls_vec.push(if inside_poly { BUILT | PAVEMENT } else { PAVEMENT });
+                }
+            }
+            bytes.extend(&cls_vec);
+            bytes.extend(vec![grey(9); (tw * tw) as usize]);
+            let wall = kind(PLASTER, colour(3, 1)) as u32;
+            let trim = kind(PLASTER, WHITE) as u32;
+            let style = 35u32 | (42u32 << 8) | (1u32 << 16);
+            for w in [0i32, verts.len() as i32, wall as i32, trim as i32, style as i32, 265] {
+                bytes.extend(w.to_le_bytes());
+            }
+            for v in verts {
+                for c in v {
+                    bytes.extend(c.to_le_bytes());
+                }
+            }
+            bytes
+        };
+
+        // Part 1: Shallow 0.8 m awning shelf (313) in front of 3-storey roof (380).
+        let bytes1 = build_diag_pack(8.5, 313, 380);
+        clear();
+        let dst1 = room(bytes1.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes1.as_ptr(), dst1, bytes1.len()) };
+        assert_eq!(load(), 1);
+        let eave0 = PACKS.with_borrow(|p| (p[0].verts[0][2] >> 8) as i16 as i32);
+        assert!(eave0 >= 376, "Pass C collapsed diagonal edge eave to shallow awning shelf: {eave0}");
+
+        let (ax, az) = (200.0f32, 200.0f32);
+        let (dx, dz) = (127.0f32 - ax, 135.0f32 - az);
+        let len = dx.hypot(dz);
+        let (tx, tz) = (dx / len, dz / len);
+        let (inx, inz) = (-dz / len, dx / len);
+        let mut roofing_on_facade = 0usize;
+        let mut solid_upper = 0usize;
+        for s in (25..=70).step_by(5) {
+            for d in 1..=12 {
+                let x = (ax + tx * s as f32 + inx * d as f32).floor() as i32;
+                let z = (az + tz * s as f32 + inz * d as f32).floor() as i32;
+                for y in 320..=374 {
+                    let k = kind_single(x, y, z);
+                    if material(k) == ROOFING {
+                        roofing_on_facade += 1;
+                    }
+                    if d >= 5 && d <= 8 && y == 350 {
+                        assert_ne!(k, 0, "phantom hollow or air cutout inside wall at s={s} d={d} y={y}");
+                    }
+                }
+                if d == 2 && kind_single(x, 368, z) != 0 {
+                    solid_upper += 1;
+                }
+            }
+        }
+        assert_eq!(roofing_on_facade, 0, "diagonal facade emitted {roofing_on_facade} ROOFING ramp voxels");
+        assert!(solid_upper >= 8, "3rd-floor facade missing/collapsed at d=2 (only {solid_upper}/10 solid)");
+        // Verify sector builder (`make`) agrees with `kind_single` along the repaired facade.
+        let mut sc = Scratch::new();
+        let px = (ax + tx * 50.0 + inx * 2.0).floor() as i32;
+        let pz = (az + tz * 50.0 + inz * 2.0).floor() as i32;
+        sc.start(px.div_euclid(SIDE as i32), 350i32.div_euclid(SIDE as i32), pz.div_euclid(SIDE as i32), 0);
+        make(&mut sc);
+        let lx = px.rem_euclid(SIDE as i32) as usize;
+        let ly = 350i32.rem_euclid(SIDE as i32) as usize;
+        let lz = pz.rem_euclid(SIDE as i32) as usize;
+        let sec_k = sc.cells[at(lx, ly, lz)];
+        assert_eq!(sec_k, kind_single(px, 350, pz), "sector build must match kind_single on repaired facade");
+        assert_ne!(sec_k, 0, "sector build must keep repaired 3rd-floor facade solid");
+
+        // Part 2: Deeper 1.3 m 1-storey podium (316) stepping sheer to 386 inside far < 15.0.
+        let bytes2 = build_diag_pack(13.0, 316, 386);
+        clear();
+        let at2 = room(bytes2.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes2.as_ptr(), at2, bytes2.len()) };
+        assert_eq!(load(), 1);
+        let mut ramp_roofing = 0usize;
+        let mut checked_upper_in_blend = 0usize;
+        for s in (25..=65).step_by(5) {
+            for d in 10..=14 {
+                let x = (ax + tx * s as f32 + inx * d as f32).floor() as i32;
+                let z = (az + tz * s as f32 + inz * d as f32).floor() as i32;
+                let is_upper = PACKS.with_borrow(|p| p[0].top(x, z) == Some(386));
+                if is_upper {
+                    checked_upper_in_blend += 1;
+                    assert!(
+                        footing(x, z).0 >= 385,
+                        "sheer setback at s={s} d={d} smeared down to {}",
+                        footing(x, z).0
+                    );
+                }
+                for y in 325..=380 {
+                    if material(kind_single(x, y, z)) == ROOFING {
+                        ramp_roofing += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked_upper_in_blend >= 5, "expected upper-wall columns inside far < 15.0, got {checked_upper_in_blend}");
+        assert_eq!(ramp_roofing, 0, "sheer 1.3 m setback smeared {ramp_roofing} ROOFING ramp voxels on upper wall");
+
+        // Part 3: Normal pitched roof (154 at d=6 -> 160 at d=12, +6 < 20) keeps eave at 154.
+        let mut bytes3 = Vec::new();
+        let (gw, tw) = (33i32, 64i32);
+        for w in [0x3159_4142i32, 0, 0, 320, 10, gw, 0, 0, 5, tw, 0, 0, 1, 4, 0, 0] {
+            bytes3.extend(w.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes3.extend(100i16.to_le_bytes()); }
+        for r in 0..tw {
+            for c in 0..tw {
+                let x = c * 5 + 2;
+                let h = if (60..180).contains(&x) && (60..140).contains(&(r * 5 + 2)) {
+                    (154 + ((x - 60).max(0) / 2).min(24)) as i16
+                } else {
+                    NONE
+                };
+                bytes3.extend(h.to_le_bytes());
+            }
+        }
+        bytes3.extend(vec![BUILT | PAVEMENT; (tw * tw) as usize]);
+        bytes3.extend(vec![grey(9); (tw * tw) as usize]);
+        let style = 32u32 | (28u32 << 8) | (1u32 << 16);
+        for w in [0i32, 4, kind(PLASTER, colour(3, 1)) as i32, kind(PLASTER, WHITE) as i32, style as i32, 100] {
+            bytes3.extend(w.to_le_bytes());
+        }
+        for [x, z, l] in [[60i32, 140, 3], [60, 60, 1], [180, 60, 1], [180, 140, 4 | 1]] {
+            for v in [x, z, l] { bytes3.extend(v.to_le_bytes()); }
+        }
+        clear();
+        let at3 = room(bytes3.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes3.as_ptr(), at3, bytes3.len()) };
+        assert_eq!(load(), 1);
+        let pitched_eave = PACKS.with_borrow(|p| (p[0].verts[0][2] >> 8) as i16 as i32);
+        assert!(pitched_eave <= 158, "pitched roof eave was wrongly promoted to {pitched_eave}");
         clear();
     }
 }
