@@ -7,6 +7,8 @@
 export const SMOKE_GRID_SIZE = 32
 /** Finest world cells (10 cm each) spanned by one smoke cell (8 cells = 0.8 m; 32 cells = 25.6 m). */
 export const SMOKE_CELL_SIZE = 8
+/** Maximum simultaneous thermal updraft buoyancy columns tracked by `SmokeGrid`. */
+export const MAX_THERMAL_UPDRAFTS = 24
 
 const N = SMOKE_GRID_SIZE
 const NN = N * N
@@ -20,14 +22,89 @@ const MAX_VEL = 14.0
 /** Pressure projection Gauss-Seidel SOR iterations (warm-started across steps) and relaxation factor. */
 const PRESSURE_ITERS = 3
 const SOR_OMEGA = 1.5
-/** Exponential decay rates (1/s) for smoke density, temperature and momentum. */
+/** Exponential decay rates (1/s) for smoke density, temperature, steam ratio and momentum. */
 const DENSITY_DECAY = 0.06
 const TEMP_DECAY = 0.32
+const STEAM_DECAY = 0.22
 const VEL_DAMP = 0.35
 /** Minimum visible density returned by `samplePuffs`. */
 const MIN_VISIBLE_DENSITY = 0.02
 
+export type UpdraftKind = 'fire' | 'steam' | 'vent'
+
+export interface ThermalUpdraftInput {
+  /** Optional stable id to refresh an existing thermal column in place. */
+  id?: number
+  /** Base world coordinates in finest cells (1 cell = 10 cm). */
+  x: number
+  y: number
+  z: number
+  /** Column radius in world cells (default `24` = 2.4 m). */
+  radius: number
+  /** Vertical reach of the buoyancy column in world cells (default `96` = 9.6 m). */
+  height: number
+  /** Upward buoyancy acceleration in world cells/s^2 (default `120`). */
+  strength: number
+  /** Heat injected near the column base (default `3.2` for fire, `1.2` for steam, `1.8` for vent). */
+  temperature?: number
+  /** Plume archetype controlling thermal lift, swirl, and steam fraction. */
+  kind?: UpdraftKind
+  /** Lifetime in seconds before the column dissipates (default `6.0` fire, `2.8` steam, `8.0` vent). */
+  ttl?: number
+  /** Helical vorticity swirl velocity in world cells/s (default `24`). */
+  swirl?: number
+  /** Smoke/steam density injected per second near the base (default `1.2` fire, `3.0` steam, `0.6` vent). */
+  densityRate?: number
+}
+
+export interface ThermalUpdraftState {
+  readonly id: number
+  readonly kind: UpdraftKind
+  readonly x: number
+  readonly y: number
+  readonly z: number
+  readonly radius: number
+  readonly height: number
+  readonly strength: number
+  readonly temperature: number
+  readonly swirl: number
+  readonly densityRate: number
+  readonly age: number
+  readonly ttl: number
+  readonly weight: number
+}
+
+export interface UpdraftSample {
+  /** Combined upward + swirling velocity in finest world cells/s. */
+  vx: number
+  vy: number
+  vz: number
+  /** Local thermal temperature. */
+  temp: number
+  /** Local steam fraction in `[0, 1]` (high for extinguishing steam bursts). */
+  steam: number
+  /** Peak tangential swirl speed in world cells/s. */
+  swirl: number
+  /** Dominant thermal column archetype affecting this point, or null. */
+  kind: UpdraftKind | null
+}
+
 export type SolidSampler = (wx: number, wy: number, wz: number) => boolean
+
+/**
+ * Bulk 3D solidity sampler filling `out[ix + nx * (iz + nz * iy)]` with `0` (air) or `1` (solid)
+ * at `(ox + ix * step, oy + iy * step, oz + iz * step)` in one batched Wasm call.
+ */
+export type SolidBoxSampler = (
+  ox: number,
+  oy: number,
+  oz: number,
+  step: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  out: Uint8Array,
+) => void
 
 export interface SmokePuffSample {
   x: number
@@ -39,6 +116,8 @@ export interface SmokePuffSample {
   vy: number
   vz: number
   size: number
+  /** Steam fraction in `[0, 1]` (non-zero for extinguishing steam bursts). */
+  steam?: number
 }
 
 export interface SmokeBounds {
@@ -56,6 +135,8 @@ export class SmokeGrid {
 
   density: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   temp: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
+  /** Per-cell steam fraction in `[0, 1]` (distinguishes white extinguishing steam plumes from dark fire smoke). */
+  steam: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   // Staggered MAC face velocities (grid cells/s):
   // vx[i] lies on the -x face of cell i (between x-1 and x),
   // vy[i] lies on the -y face of cell i (between y-1 and y),
@@ -67,14 +148,34 @@ export class SmokeGrid {
 
   private densityNext: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private tempNext: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
+  private steamNext: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private vxNext: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private vyNext: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private vzNext: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private solidNext: Uint8Array<ArrayBuffer> = new Uint8Array(TOTAL)
+  private solidScratch: Uint8Array<ArrayBuffer> = new Uint8Array(TOTAL)
   private div: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private pressure: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private invOpen: Float32Array<ArrayBuffer> = new Float32Array(TOTAL)
   private sampleIdx: Int32Array<ArrayBuffer> = new Int32Array(TOTAL)
+  private hasSteam = false
+  private nextUpdraftId = 1
+  private updrafts: {
+    active: boolean
+    id: number
+    kind: UpdraftKind
+    x: number; y: number; z: number
+    radius: number; height: number
+    strength: number; temperature: number
+    swirl: number; densityRate: number
+    age: number; ttl: number
+  }[] = Array.from({ length: MAX_THERMAL_UPDRAFTS }, () => ({
+    active: false, id: 0, kind: 'fire' as UpdraftKind,
+    x: 0, y: 0, z: 0, radius: 24, height: 96,
+    strength: 120, temperature: 3.2, swirl: 24, densityRate: 1.2,
+    age: 0, ttl: 6,
+  }))
+  private _updraftCount = 0
 
   // Two root words, then two words per brick. Both levels use X, Z, Y bit order.
   // Each leaf covers 2x2x2 smoke cells.
@@ -179,13 +280,19 @@ export class SmokeGrid {
 
   get isInitialized(): boolean { return this.initialized }
   get activeCount(): number { return this._activeCount }
+  get updraftCount(): number { return this._updraftCount }
 
-  /** Resets all smoke, temperature, velocity and pressure (keeps obstacle map). */
+  /** Resets all smoke, temperature, steam, updrafts, velocity and pressure (keeps obstacle map). */
   clear(): void {
     this.maskDirty = false
     this.occupancy.fill(0)
     this.density.fill(0)
     this.temp.fill(0)
+    if (this.hasSteam) {
+      this.steam.fill(0)
+      this.hasSteam = false
+    }
+    this.clearUpdrafts()
     this.vx.fill(0)
     this.vy.fill(0)
     this.vz.fill(0)
@@ -195,6 +302,232 @@ export class SmokeGrid {
     this.actMinX = N; this.actMaxX = -1
     this.actMinY = N; this.actMaxY = -1
     this.actMinZ = N; this.actMaxZ = -1
+  }
+
+  /** Registers or refreshes a thermal updraft buoyancy column (fire plume, extinguishing steam burst, or vent). */
+  addUpdraft(input: ThermalUpdraftInput): number {
+    const kind: UpdraftKind = input.kind ?? 'fire'
+    let slot = -1
+    if (input.id !== undefined) {
+      for (let i = 0; i < MAX_THERMAL_UPDRAFTS; i++) {
+        if (this.updrafts[i].active && this.updrafts[i].id === input.id) {
+          slot = i
+          break
+        }
+      }
+    }
+    if (slot < 0) {
+      let oldestSlot = 0
+      let oldestFrac = -1
+      for (let i = 0; i < MAX_THERMAL_UPDRAFTS; i++) {
+        const u = this.updrafts[i]
+        if (!u.active) {
+          slot = i
+          break
+        }
+        const frac = u.age / Math.max(u.ttl, 1e-3)
+        if (frac > oldestFrac) {
+          oldestFrac = frac
+          oldestSlot = i
+        }
+      }
+      if (slot < 0) slot = oldestSlot
+      else this._updraftCount++
+    }
+    const u = this.updrafts[slot]
+    const id = input.id ?? this.nextUpdraftId++
+    u.active = true
+    u.id = id
+    u.kind = kind
+    u.x = input.x
+    u.y = input.y
+    u.z = input.z
+    u.radius = Math.max(SMOKE_CELL_SIZE, input.radius)
+    u.height = Math.max(SMOKE_CELL_SIZE * 2, input.height)
+    u.strength = Math.max(0, input.strength)
+    u.temperature = input.temperature ?? (kind === 'fire' ? 3.2 : kind === 'steam' ? 1.2 : 1.8)
+    u.swirl = input.swirl ?? (kind === 'steam' ? 30 : 24)
+    u.densityRate = Math.max(0, input.densityRate ?? (kind === 'steam' ? 3.0 : kind === 'fire' ? 1.2 : 0.6))
+    u.age = 0
+    u.ttl = Math.max(0.1, input.ttl ?? (kind === 'steam' ? 2.8 : kind === 'fire' ? 6.0 : 8.0))
+    this.active = true
+    return id
+  }
+
+  /** Removes one thermal updraft column by id. */
+  removeUpdraft(id: number): boolean {
+    for (let i = 0; i < MAX_THERMAL_UPDRAFTS; i++) {
+      if (this.updrafts[i].active && this.updrafts[i].id === id) {
+        this.updrafts[i].active = false
+        this._updraftCount = Math.max(0, this._updraftCount - 1)
+        return true
+      }
+    }
+    return false
+  }
+
+  /** Clears all active thermal updraft columns. */
+  clearUpdrafts(): void {
+    for (let i = 0; i < MAX_THERMAL_UPDRAFTS; i++) this.updrafts[i].active = false
+    this._updraftCount = 0
+  }
+
+  /** Returns snapshots of currently active thermal updraft columns. */
+  getUpdrafts(): ThermalUpdraftState[] {
+    const out: ThermalUpdraftState[] = []
+    for (let i = 0; i < MAX_THERMAL_UPDRAFTS; i++) {
+      const u = this.updrafts[i]
+      if (!u.active) continue
+      const f = Math.max(0, Math.min(1, u.age / u.ttl))
+      out.push({
+        id: u.id,
+        kind: u.kind,
+        x: u.x, y: u.y, z: u.z,
+        radius: u.radius, height: u.height,
+        strength: u.strength, temperature: u.temperature,
+        swirl: u.swirl, densityRate: u.densityRate,
+        age: u.age, ttl: u.ttl,
+        weight: 1 - f * f,
+      })
+    }
+    return out
+  }
+
+  /**
+   * Triggers an extinguishing steam burst at `(wx, wy, wz)` (finest world cells):
+   * cools nearby fire cells, injects dense white steam with upward lift, and spawns
+   * a buoyant `'steam'` thermal updraft column.
+   */
+  triggerSteamBurst(wx: number, wy: number, wz: number, intensity = 1.0, radius = 24): number {
+    const scale = Math.max(0.1, Math.min(3.0, intensity))
+    const r = Math.max(SMOKE_CELL_SIZE, radius)
+    const rGrid = Math.ceil(r / SMOKE_CELL_SIZE)
+    const cx = Math.floor((wx - this.originX) / SMOKE_CELL_SIZE)
+    const cy = Math.floor((wy - this.originY) / SMOKE_CELL_SIZE)
+    const cz = Math.floor((wz - this.originZ) / SMOKE_CELL_SIZE)
+    const x0 = Math.max(1, cx - rGrid), x1 = Math.min(N - 2, cx + rGrid)
+    const y0 = Math.max(1, cy - 1), y1 = Math.min(N - 2, cy + rGrid + 1)
+    const z0 = Math.max(1, cz - rGrid), z1 = Math.min(N - 2, cz + rGrid)
+    const rSq = r * r
+    const solid = this.solid
+    for (let y = y0; y <= y1; y++) {
+      const cellY = this.originY + (y + 0.5) * SMOKE_CELL_SIZE
+      const dy = cellY - wy
+      const yOff = y << 10
+      for (let z = z0; z <= z1; z++) {
+        const cellZ = this.originZ + (z + 0.5) * SMOKE_CELL_SIZE
+        const dz = cellZ - wz
+        const row = yOff + (z << 5)
+        for (let x = x0; x <= x1; x++) {
+          const idx = row + x
+          if (solid[idx]) continue
+          const cellX = this.originX + (x + 0.5) * SMOKE_CELL_SIZE
+          const dx = cellX - wx
+          const dSq = dx * dx + dy * dy + dz * dz
+          if (dSq > rSq) continue
+          const falloff = 1 - Math.sqrt(dSq) / r
+          const w = falloff * falloff
+          // Quench hot fire temperature into dense, warm-buoyant extinguishing steam.
+          const oldT = this.temp[idx]
+          const steamGain = (1.65 * scale + oldT * 0.45) * w
+          const nextD = Math.min(4.0, this.density[idx] + steamGain)
+          if (nextD > 0.005 && this.density[idx] <= 0.005) this._activeCount++
+          this.density[idx] = nextD
+          this.temp[idx] = Math.min(2.2, oldT * 0.25 + 1.15 * scale * w)
+          this.steam[idx] = Math.min(1.0, Math.max(this.steam[idx], 0.92 * falloff + 0.08))
+          this.hasSteam = true
+          if (nextD >= MIN_VISIBLE_DENSITY) this.markOccupied(x, y, z)
+          if (x < this.actMinX) this.actMinX = x; if (x > this.actMaxX) this.actMaxX = x
+          if (y < this.actMinY) this.actMinY = y; if (y > this.actMaxY) this.actMaxY = y
+          if (z < this.actMinZ) this.actMinZ = z; if (z > this.actMaxZ) this.actMaxZ = z
+          const upKick = (5.5 * scale) * w
+          if (!solid[idx - NN]) this.vy[idx] = Math.min(MAX_VEL, this.vy[idx] + upKick * 0.5)
+          if (y < N - 1 && !solid[idx + NN]) this.vy[idx + NN] = Math.min(MAX_VEL, this.vy[idx + NN] + upKick)
+          this.active = true
+        }
+      }
+    }
+    return this.addUpdraft({
+      kind: 'steam',
+      x: wx, y: wy, z: wz,
+      radius: r,
+      height: Math.max(72, r * 3.5),
+      strength: 155 * scale,
+      temperature: 1.35 * scale,
+      swirl: 32 * scale,
+      densityRate: 2.6 * scale,
+      ttl: 2.4 + 0.6 * scale,
+    })
+  }
+
+  /**
+   * Queries combined buoyant updraft velocity (world cells/s), temperature, and steam fraction
+   * at a world-cell coordinate `(wx, wy, wz)` for lifting embers, sparks, and rising plumes.
+   */
+  updraftAt(wx: number, wy: number, wz: number): UpdraftSample {
+    let vx = 0, vy = 0, vz = 0
+    let temp = 0, steam = 0, swirl = 0
+    let kind: UpdraftKind | null = null
+    let bestWeight = 0
+
+    // Sample Eulerian MAC velocity & scalar fields if inside the 32^3 grid.
+    const idx = this.cellIndex(wx, wy, wz)
+    if (idx >= 0 && !this.solid[idx]) {
+      const x = idx & 31, z = (idx >> 5) & 31, y = idx >> 10
+      const uc = x < N - 1 ? 0.5 * (this.vx[idx] + this.vx[idx + 1]) : this.vx[idx]
+      const vc = y < N - 1 ? 0.5 * (this.vy[idx] + this.vy[idx + NN]) : this.vy[idx]
+      const wc = z < N - 1 ? 0.5 * (this.vz[idx] + this.vz[idx + N]) : this.vz[idx]
+      vx += uc * SMOKE_CELL_SIZE
+      vy += vc * SMOKE_CELL_SIZE
+      vz += wc * SMOKE_CELL_SIZE
+      temp = this.temp[idx]
+      steam = this.hasSteam ? this.steam[idx] : 0
+    }
+
+    // Add analytical thermal column lift + helical vortex swirl (works seamlessly across & beyond grid edges).
+    if (this._updraftCount > 0) {
+      for (let i = 0; i < MAX_THERMAL_UPDRAFTS; i++) {
+        const u = this.updrafts[i]
+        if (!u.active) continue
+        const dy = wy - u.y
+        if (dy < -SMOKE_CELL_SIZE || dy > u.height) continue
+        const dx = wx - u.x
+        const dz = wz - u.z
+        const rHoriz = Math.hypot(dx, dz)
+        // Column widens gently with altitude (plume entrainment cone).
+        const hFrac = Math.max(0, Math.min(1, dy / u.height))
+        const localR = u.radius * (1 + 0.55 * hFrac)
+        if (rHoriz >= localR) continue
+        const rNorm = rHoriz / localR
+        const radW = (1 - rNorm * rNorm) * (1 - rNorm * rNorm)
+        const vertW = (1 - hFrac) * (0.3 + 0.7 * Math.min(1, hFrac * 4.0))
+        const lifeFrac = Math.max(0, Math.min(1, u.age / u.ttl))
+        const lifeW = 1 - lifeFrac * lifeFrac
+        const w = radW * vertW * lifeW
+        if (w <= 1e-4) continue
+
+        // Convert buoyancy strength into characteristic terminal column lift velocity (cells/s).
+        vy += u.strength * 0.55 * w
+        if (rHoriz > 1e-3) {
+          const invR = 1 / rHoriz
+          const rx = dx * invR, rz = dz * invR
+          // Helical tangential swirl + weak inward base entrainment / upper divergence.
+          const swirlVel = u.swirl * w * (0.35 + 0.65 * rNorm)
+          const radialPull = (0.35 - 0.65 * hFrac) * u.swirl * 0.35 * w
+          vx += (-rz * swirlVel) - rx * radialPull
+          vz += (rx * swirlVel) - rz * radialPull
+          if (swirlVel > swirl) swirl = swirlVel
+        }
+        temp = Math.max(temp, u.temperature * w)
+        if (u.kind === 'steam') steam = Math.max(steam, Math.min(1, w * 1.4))
+        if (w > bestWeight) {
+          bestWeight = w
+          kind = u.kind
+        }
+      }
+    }
+
+    return { vx, vy, vz, temp, steam, swirl, kind }
   }
 
   /** Converts a finest world-cell coordinate to a flat grid index, or -1 if outside. */
@@ -224,37 +557,104 @@ export class SmokeGrid {
     if (v) {
       this.density[idx] = 0
       this.temp[idx] = 0
+      if (this.hasSteam) this.steam[idx] = 0
       this.pressure[idx] = 0
       this.zeroSolidFaces()
     }
     this.rebuildInvOpen()
   }
 
+  private fillSolidSlab(
+    boxSampler: SolidBoxSampler,
+    dst: Uint8Array,
+    ox: number,
+    oy: number,
+    oz: number,
+    x0: number,
+    x1: number,
+    y0: number,
+    y1: number,
+    z0: number,
+    z1: number,
+    clearOccupied: boolean,
+  ): void {
+    const nx = x1 - x0 + 1
+    const ny = y1 - y0 + 1
+    const nz = z1 - z0 + 1
+    if (nx <= 0 || ny <= 0 || nz <= 0) return
+    const total = nx * ny * nz
+    const scratch = this.solidScratch.subarray(0, total)
+    const wx0 = Math.floor(ox + (x0 + 0.5) * SMOKE_CELL_SIZE)
+    const wy0 = Math.floor(oy + (y0 + 0.5) * SMOKE_CELL_SIZE)
+    const wz0 = Math.floor(oz + (z0 + 0.5) * SMOKE_CELL_SIZE)
+    boxSampler(wx0, wy0, wz0, SMOKE_CELL_SIZE, nx, ny, nz, scratch)
+    const plane = nx * nz
+    if (clearOccupied) {
+      for (let iy = 0; iy < ny; iy++) {
+        const dstY = (y0 + iy) << 10
+        const srcY = iy * plane
+        for (let iz = 0; iz < nz; iz++) {
+          const dstRow = dstY + ((z0 + iz) << 5) + x0
+          const srcRow = srcY + iz * nx
+          for (let ix = 0; ix < nx; ix++) {
+            const s = scratch[srcRow + ix] ? 1 : 0
+            const idx = dstRow + ix
+            dst[idx] = s
+            if (s) {
+              this.density[idx] = 0
+              this.temp[idx] = 0
+              this.pressure[idx] = 0
+            }
+          }
+        }
+      }
+    } else if (nx === N && nz === N) {
+      dst.set(scratch, y0 << 10)
+    } else {
+      for (let iy = 0; iy < ny; iy++) {
+        const dstY = (y0 + iy) << 10
+        const srcY = iy * plane
+        for (let iz = 0; iz < nz; iz++) {
+          const dstRow = dstY + ((z0 + iz) << 5) + x0
+          const srcRow = srcY + iz * nx
+          for (let ix = 0; ix < nx; ix++) {
+            dst[dstRow + ix] = scratch[srcRow + ix] ? 1 : 0
+          }
+        }
+      }
+    }
+  }
+
   /** Resamples obstacle solidity for the whole grid or a world-cell bounding box (e.g. after a blast opens a wall). */
-  refreshSolids(isSolid: SolidSampler, bounds?: SmokeBounds): void {
-    this.maskDirty = true
+  refreshSolids(isSolid: SolidSampler, bounds?: SmokeBounds, boxSampler?: SolidBoxSampler): void {
     const x0 = bounds ? Math.max(0, Math.floor((bounds.minX - this.originX) / SMOKE_CELL_SIZE)) : 0
     const x1 = bounds ? Math.min(N - 1, Math.floor((bounds.maxX - this.originX) / SMOKE_CELL_SIZE)) : N - 1
     const y0 = bounds ? Math.max(0, Math.floor((bounds.minY - this.originY) / SMOKE_CELL_SIZE)) : 0
     const y1 = bounds ? Math.min(N - 1, Math.floor((bounds.maxY - this.originY) / SMOKE_CELL_SIZE)) : N - 1
     const z0 = bounds ? Math.max(0, Math.floor((bounds.minZ - this.originZ) / SMOKE_CELL_SIZE)) : 0
     const z1 = bounds ? Math.min(N - 1, Math.floor((bounds.maxZ - this.originZ) / SMOKE_CELL_SIZE)) : N - 1
+    if (x0 > x1 || y0 > y1 || z0 > z1) return
+    this.maskDirty = true
     const solid = this.solid
     const ox = this.originX, oy = this.originY, oz = this.originZ
-    for (let y = y0; y <= y1; y++) {
-      const wy = oy + (y + 0.5) * SMOKE_CELL_SIZE
-      const yOff = y << 10
-      for (let z = z0; z <= z1; z++) {
-        const wz = oz + (z + 0.5) * SMOKE_CELL_SIZE
-        const row = yOff + (z << 5)
-        for (let x = x0; x <= x1; x++) {
-          const idx = row + x
-          const s = isSolid(ox + (x + 0.5) * SMOKE_CELL_SIZE, wy, wz) ? 1 : 0
-          solid[idx] = s
-          if (s) {
-            this.density[idx] = 0
-            this.temp[idx] = 0
-            this.pressure[idx] = 0
+    if (boxSampler) {
+      this.fillSolidSlab(boxSampler, solid, ox, oy, oz, x0, x1, y0, y1, z0, z1, true)
+    } else {
+      for (let y = y0; y <= y1; y++) {
+        const wy = oy + (y + 0.5) * SMOKE_CELL_SIZE
+        const yOff = y << 10
+        for (let z = z0; z <= z1; z++) {
+          const wz = oz + (z + 0.5) * SMOKE_CELL_SIZE
+          const row = yOff + (z << 5)
+          for (let x = x0; x <= x1; x++) {
+            const idx = row + x
+            const s = isSolid(ox + (x + 0.5) * SMOKE_CELL_SIZE, wy, wz) ? 1 : 0
+            solid[idx] = s
+            if (s) {
+              this.density[idx] = 0
+              this.temp[idx] = 0
+              this.pressure[idx] = 0
+            }
           }
         }
       }
@@ -265,9 +665,9 @@ export class SmokeGrid {
 
   /**
    * Recenters the grid around `(worldX, worldY, worldZ)` snapped to an 8-cell boundary.
-   * Overlapping smoke cells are preserved in place; only newly entered cells query `isSolid`.
+   * Overlapping smoke cells are preserved in place; only newly entered cells query `isSolid` (or `boxSampler`).
    */
-  recenter(worldX: number, worldY: number, worldZ: number, isSolid: SolidSampler): void {
+  recenter(worldX: number, worldY: number, worldZ: number, isSolid: SolidSampler, boxSampler?: SolidBoxSampler): void {
     const newOx = Math.floor((worldX - HALF_SPAN) / SMOKE_CELL_SIZE) * SMOKE_CELL_SIZE
     const newOy = Math.floor((worldY - HALF_SPAN) / SMOKE_CELL_SIZE) * SMOKE_CELL_SIZE
     const newOz = Math.floor((worldZ - HALF_SPAN) / SMOKE_CELL_SIZE) * SMOKE_CELL_SIZE
@@ -278,7 +678,7 @@ export class SmokeGrid {
       this.originZ = newOz
       this.initialized = true
       this.clear()
-      this.refreshSolids(isSolid)
+      this.refreshSolids(isSolid, undefined, boxSampler)
       return
     }
 
@@ -293,58 +693,124 @@ export class SmokeGrid {
 
     if (Math.abs(dx) >= N || Math.abs(dy) >= N || Math.abs(dz) >= N) {
       this.clear()
-      this.refreshSolids(isSolid)
+      this.refreshSolids(isSolid, undefined, boxSampler)
       return
     }
 
     this.maskDirty = true
-    const dSrc = this.density, tSrc = this.temp
+    const dSrc = this.density, tSrc = this.temp, stSrc = this.steam
     const vxSrc = this.vx, vySrc = this.vy, vzSrc = this.vz
     const sSrc = this.solid
-    const dDst = this.densityNext, tDst = this.tempNext
+    const dDst = this.densityNext, tDst = this.tempNext, stDst = this.steamNext
     const vxDst = this.vxNext, vyDst = this.vyNext, vzDst = this.vzNext
     const sDst = this.solidNext
+    const copySteam = this.hasSteam
+    let anySteam = false
 
     let activeCount = 0
     let minX = N, maxX = -1, minY = N, maxY = -1, minZ = N, maxZ = -1
-    for (let y = 0; y < N; y++) {
-      const oy = y + dy
-      const wy = newOy + (y + 0.5) * SMOKE_CELL_SIZE
-      const dstY = y << 10
-      const yIn = oy >= 0 && oy < N
-      const srcY = oy << 10
-      for (let z = 0; z < N; z++) {
-        const oz = z + dz
-        const wz = newOz + (z + 0.5) * SMOKE_CELL_SIZE
-        const dstRow = dstY + (z << 5)
-        const yzIn = yIn && oz >= 0 && oz < N
-        const srcRow = srcY + (oz << 5)
-        for (let x = 0; x < N; x++) {
-          const dst = dstRow + x
-          const ox = x + dx
-          if (yzIn && ox >= 0 && ox < N) {
-            const src = srcRow + ox
-            const d = dSrc[src]
-            const t = tSrc[src]
-            dDst[dst] = d
-            tDst[dst] = t
-            vxDst[dst] = vxSrc[src]
-            vyDst[dst] = vySrc[src]
-            vzDst[dst] = vzSrc[src]
-            sDst[dst] = sSrc[src]
-            if (d > 0.005) activeCount++
-            if (d > 1e-4 || t > 1e-4) {
-              if (x < minX) minX = x; if (x > maxX) maxX = x
-              if (y < minY) minY = y; if (y > maxY) maxY = y
-              if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+    if (boxSampler) {
+      for (let y = 0; y < N; y++) {
+        const oy = y + dy
+        const dstY = y << 10
+        const yIn = oy >= 0 && oy < N
+        const srcY = oy << 10
+        for (let z = 0; z < N; z++) {
+          const oz = z + dz
+          const dstRow = dstY + (z << 5)
+          const yzIn = yIn && oz >= 0 && oz < N
+          const srcRow = srcY + (oz << 5)
+          for (let x = 0; x < N; x++) {
+            const dst = dstRow + x
+            const ox = x + dx
+            if (yzIn && ox >= 0 && ox < N) {
+              const src = srcRow + ox
+              const d = dSrc[src]
+              const t = tSrc[src]
+              dDst[dst] = d
+              tDst[dst] = t
+              if (copySteam) {
+                const sv = stSrc[src]
+                stDst[dst] = sv
+                if (sv > 1e-4) anySteam = true
+              }
+              vxDst[dst] = vxSrc[src]
+              vyDst[dst] = vySrc[src]
+              vzDst[dst] = vzSrc[src]
+              sDst[dst] = sSrc[src]
+              if (d > 0.005) activeCount++
+              if (d > 1e-4 || t > 1e-4) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+              }
+            } else {
+              dDst[dst] = 0
+              tDst[dst] = 0
+              if (copySteam) stDst[dst] = 0
+              vxDst[dst] = 0
+              vyDst[dst] = 0
+              vzDst[dst] = 0
+              sDst[dst] = 0
             }
-          } else {
-            dDst[dst] = 0
-            tDst[dst] = 0
-            vxDst[dst] = 0
-            vyDst[dst] = 0
-            vzDst[dst] = 0
-            sDst[dst] = isSolid(newOx + (x + 0.5) * SMOKE_CELL_SIZE, wy, wz) ? 1 : 0
+          }
+        }
+      }
+      // Sample only the newly entered cells in at most 3 disjoint slabs.
+      const yOv0 = Math.max(0, -dy), yOv1 = Math.min(N - 1, N - 1 - dy)
+      const zOv0 = Math.max(0, -dz), zOv1 = Math.min(N - 1, N - 1 - dz)
+      if (dy > 0) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, 0, N - 1, N - dy, N - 1, 0, N - 1, false)
+      else if (dy < 0) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, 0, N - 1, 0, -dy - 1, 0, N - 1, false)
+      if (dz > 0 && yOv0 <= yOv1) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, 0, N - 1, yOv0, yOv1, N - dz, N - 1, false)
+      else if (dz < 0 && yOv0 <= yOv1) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, 0, N - 1, yOv0, yOv1, 0, -dz - 1, false)
+      if (dx > 0 && yOv0 <= yOv1 && zOv0 <= zOv1) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, N - dx, N - 1, yOv0, yOv1, zOv0, zOv1, false)
+      else if (dx < 0 && yOv0 <= yOv1 && zOv0 <= zOv1) this.fillSolidSlab(boxSampler, sDst, newOx, newOy, newOz, 0, -dx - 1, yOv0, yOv1, zOv0, zOv1, false)
+    } else {
+      for (let y = 0; y < N; y++) {
+        const oy = y + dy
+        const wy = newOy + (y + 0.5) * SMOKE_CELL_SIZE
+        const dstY = y << 10
+        const yIn = oy >= 0 && oy < N
+        const srcY = oy << 10
+        for (let z = 0; z < N; z++) {
+          const oz = z + dz
+          const wz = newOz + (z + 0.5) * SMOKE_CELL_SIZE
+          const dstRow = dstY + (z << 5)
+          const yzIn = yIn && oz >= 0 && oz < N
+          const srcRow = srcY + (oz << 5)
+          for (let x = 0; x < N; x++) {
+            const dst = dstRow + x
+            const ox = x + dx
+            if (yzIn && ox >= 0 && ox < N) {
+              const src = srcRow + ox
+              const d = dSrc[src]
+              const t = tSrc[src]
+              dDst[dst] = d
+              tDst[dst] = t
+              if (copySteam) {
+                const sv = stSrc[src]
+                stDst[dst] = sv
+                if (sv > 1e-4) anySteam = true
+              }
+              vxDst[dst] = vxSrc[src]
+              vyDst[dst] = vySrc[src]
+              vzDst[dst] = vzSrc[src]
+              sDst[dst] = sSrc[src]
+              if (d > 0.005) activeCount++
+              if (d > 1e-4 || t > 1e-4) {
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+              }
+            } else {
+              dDst[dst] = 0
+              tDst[dst] = 0
+              if (copySteam) stDst[dst] = 0
+              vxDst[dst] = 0
+              vyDst[dst] = 0
+              vzDst[dst] = 0
+              sDst[dst] = isSolid(newOx + (x + 0.5) * SMOKE_CELL_SIZE, wy, wz) ? 1 : 0
+            }
           }
         }
       }
@@ -352,6 +818,10 @@ export class SmokeGrid {
 
     this.density = dDst; this.densityNext = dSrc
     this.temp = tDst; this.tempNext = tSrc
+    if (copySteam) {
+      this.steam = stDst; this.steamNext = stSrc
+      this.hasSteam = anySteam
+    }
     this.vx = vxDst; this.vxNext = vxSrc
     this.vy = vyDst; this.vyNext = vySrc
     this.vz = vzDst; this.vzNext = vzSrc
@@ -398,9 +868,9 @@ export class SmokeGrid {
     this.active = true
   }
 
-  /** Advances the 32^3 MAC grid by `dt` seconds with buoyancy, incompressible wall/ceiling deflection, semi-Lagrangian advection and dissipation. */
+  /** Advances the 32^3 MAC grid by `dt` seconds with thermal updraft columns, buoyancy, incompressible wall/ceiling deflection, semi-Lagrangian advection and dissipation. */
   step(dt: number, windX = 0, windZ = 0): void {
-    if (!this.active || dt <= 0 || this.actMaxX < this.actMinX) return
+    if (dt <= 0) return
     const h = Math.min(dt, 0.1)
     const solid = this.solid
     const density = this.density
@@ -411,6 +881,111 @@ export class SmokeGrid {
     const div = this.div
     const pressure = this.pressure
     const invOpen = this.invOpen
+
+    // 0. Advance thermal updraft buoyancy columns & inject vertical lift, helical swirl, and steam/heat into open cells.
+    if (this._updraftCount > 0) {
+      let alive = 0
+      const ox = this.originX, oy = this.originY, oz = this.originZ
+      for (let ui = 0; ui < MAX_THERMAL_UPDRAFTS; ui++) {
+        const u = this.updrafts[ui]
+        if (!u.active) continue
+        u.age += h
+        if (u.age >= u.ttl) {
+          u.active = false
+          continue
+        }
+        alive++
+        const lifeFrac = u.age / u.ttl
+        const lifeW = 1 - lifeFrac * lifeFrac
+        const maxR = u.radius * 1.55
+        const ux0 = Math.max(1, Math.floor((u.x - maxR - ox) / SMOKE_CELL_SIZE))
+        const ux1 = Math.min(N - 2, Math.floor((u.x + maxR - ox) / SMOKE_CELL_SIZE))
+        const uy0 = Math.max(1, Math.floor((u.y - oy) / SMOKE_CELL_SIZE))
+        const uy1 = Math.min(N - 2, Math.floor((u.y + u.height - oy) / SMOKE_CELL_SIZE))
+        const uz0 = Math.max(1, Math.floor((u.z - maxR - oz) / SMOKE_CELL_SIZE))
+        const uz1 = Math.min(N - 2, Math.floor((u.z + maxR - oz) / SMOKE_CELL_SIZE))
+        if (ux0 > ux1 || uy0 > uy1 || uz0 > uz1) continue
+
+        const liftAccGrid = (u.strength / SMOKE_CELL_SIZE) * h * lifeW
+        const swirlGrid = (u.swirl / SMOKE_CELL_SIZE) * Math.min(1, h * 3.0) * lifeW
+        const densStep = u.densityRate * h * lifeW
+        const isSteam = u.kind === 'steam'
+
+        // Scan column vertical rays per (x, z) so solid ceilings strictly block updraft injection above them.
+        for (let z = uz0; z <= uz1; z++) {
+          const wz = oz + (z + 0.5) * SMOKE_CELL_SIZE
+          const dz = wz - u.z
+          const zOff = z << 5
+          for (let x = ux0; x <= ux1; x++) {
+            const wx = ox + (x + 0.5) * SMOKE_CELL_SIZE
+            const dx = wx - u.x
+            const rHoriz = Math.hypot(dx, dz)
+            if (rHoriz >= maxR) continue
+            const invR = rHoriz > 1e-3 ? 1 / rHoriz : 0
+            const rx = dx * invR
+            const rz = dz * invR
+            let blocked = false
+            for (let y = uy0; y <= uy1; y++) {
+              const i = (y << 10) + zOff + x
+              if (solid[i]) {
+                blocked = true
+                break
+              }
+              if (blocked) break
+              const wy = oy + (y + 0.5) * SMOKE_CELL_SIZE
+              const dy = wy - u.y
+              if (dy < -SMOKE_CELL_SIZE * 0.5 || dy > u.height) continue
+              const hFrac = Math.max(0, Math.min(1, dy / u.height))
+              const localR = u.radius * (1 + 0.55 * hFrac)
+              if (rHoriz >= localR) continue
+              const rNorm = rHoriz / localR
+              const radW = (1 - rNorm * rNorm) * (1 - rNorm * rNorm)
+              const vertW = (1 - hFrac) * (0.3 + 0.7 * Math.min(1, hFrac * 4.0))
+              const w = radW * vertW
+              if (w <= 1e-4) continue
+
+              // Upward buoyant acceleration on open MAC y-faces.
+              const dv = liftAccGrid * w
+              if (!solid[i - NN]) vy[i] = Math.min(MAX_VEL, vy[i] + dv * 0.5)
+              if (y < N - 1 && !solid[i + NN]) vy[i + NN] = Math.min(MAX_VEL, vy[i + NN] + dv)
+
+              // Helical vorticity swirl + inward base entrainment on open horizontal faces.
+              if (rHoriz > 1e-3 && swirlGrid > 0) {
+                const sMag = swirlGrid * w * (0.35 + 0.65 * rNorm)
+                const pull = (0.35 - 0.65 * hFrac) * swirlGrid * 0.35 * w
+                const dux = (-rz * sMag) - rx * pull
+                const duz = (rx * sMag) - rz * pull
+                if (!solid[i - 1]) vx[i] = Math.max(-MAX_VEL, Math.min(MAX_VEL, vx[i] + dux * 0.5))
+                if (x < N - 1 && !solid[i + 1]) vx[i + 1] = Math.max(-MAX_VEL, Math.min(MAX_VEL, vx[i + 1] + dux * 0.5))
+                if (!solid[i - N]) vz[i] = Math.max(-MAX_VEL, Math.min(MAX_VEL, vz[i] + duz * 0.5))
+                if (z < N - 1 && !solid[i + N]) vz[i + N] = Math.max(-MAX_VEL, Math.min(MAX_VEL, vz[i + N] + duz * 0.5))
+              }
+
+              // Base-concentrated heat & plume density injection.
+              const baseW = radW * Math.max(0, 1 - hFrac * 2.5)
+              if (baseW > 0.01) {
+                if (densStep > 0) {
+                  density[i] = Math.min(4.0, density[i] + densStep * baseW)
+                }
+                temp[i] = Math.min(6.0, Math.max(temp[i], u.temperature * baseW * lifeW))
+                if (isSteam) {
+                  this.steam[i] = Math.min(1.0, Math.max(this.steam[i], Math.min(1.0, baseW * 1.4)))
+                  this.hasSteam = true
+                }
+              }
+
+              if (x < this.actMinX) this.actMinX = x; if (x > this.actMaxX) this.actMaxX = x
+              if (y < this.actMinY) this.actMinY = y; if (y > this.actMaxY) this.actMaxY = y
+              if (z < this.actMinZ) this.actMinZ = z; if (z > this.actMaxZ) this.actMaxZ = z
+              this.active = true
+            }
+          }
+        }
+      }
+      this._updraftCount = alive
+    }
+
+    if (!this.active || this.actMaxX < this.actMinX) return
 
     // Active simulation sub-volume expanded by a 2-cell halo for buoyancy, advection & pressure propagation.
     const x0 = Math.max(1, this.actMinX - 2)
@@ -519,18 +1094,24 @@ export class SmokeGrid {
       }
     }
 
-    // 5. Wall-safe semi-Lagrangian advection of density and temperature + passive dissipation.
+    // 5. Wall-safe semi-Lagrangian advection of density, temperature (and steam when active) + passive dissipation.
     //    Momentum stays in MAC faces (driven by buoyancy + pressure projection + viscous damping),
     //    avoiding 3x redundant velocity trilinear interpolations and cutting numerical dissipation.
     const dDst = this.densityNext
     const tDst = this.tempNext
+    const stSrc = this.steam
+    const stDst = this.steamNext
+    const advectSteam = this.hasSteam
+    let anySteam = false
     this.occupancy.fill(0)
     this.maskDirty = false
     dDst.fill(0)
     tDst.fill(0)
+    if (advectSteam) stDst.fill(0)
 
     const dDecay = Math.exp(-DENSITY_DECAY * h)
     const tDecay = Math.exp(-TEMP_DECAY * h)
+    const stDecay = Math.exp(-STEAM_DECAY * h)
     const maxStep = 0.95
     let activeCount = 0
     let minX = N, maxX = -1, minY = N, maxY = -1, minZ = N, maxZ = -1
@@ -564,6 +1145,10 @@ export class SmokeGrid {
               if (x < minX) minX = x; if (x > maxX) maxX = x
               if (y < minY) minY = y; if (y > maxY) maxY = y
               if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+            }
+            if (advectSteam) {
+              const sv = stSrc[i] * stDecay
+              if (sv > 1e-4) { stDst[i] = sv; anySteam = true }
             }
             continue
           }
@@ -632,17 +1217,28 @@ export class SmokeGrid {
             if (y < minY) minY = y; if (y > maxY) maxY = y
             if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
           }
+          if (advectSteam) {
+            const sv = (
+              stSrc[c000] * w000 + stSrc[c100] * w100 + stSrc[c001] * w001 + stSrc[c101] * w101 +
+              stSrc[c010] * w010 + stSrc[c110] * w110 + stSrc[c011] * w011 + stSrc[c111] * w111
+            ) * stDecay
+            if (sv > 1e-4) { stDst[i] = sv; anySteam = true }
+          }
         }
       }
     }
 
     this.density = dDst; this.densityNext = density
     this.temp = tDst; this.tempNext = temp
+    if (advectSteam) {
+      this.steam = stDst; this.steamNext = stSrc
+      this.hasSteam = anySteam
+    }
     this._activeCount = activeCount
     this.actMinX = minX; this.actMaxX = maxX
     this.actMinY = minY; this.actMaxY = maxY
     this.actMinZ = minZ; this.actMaxZ = maxZ
-    this.active = maxX >= minX
+    this.active = maxX >= minX || this._updraftCount > 0
   }
 
   /** Extracts up to `maxOut` densest visible smoke cells in finest world-cell coordinates for `puffs.ts`. */
@@ -671,6 +1267,7 @@ export class SmokeGrid {
     const out: SmokePuffSample[] = new Array(found)
     const ox = this.originX, oy = this.originY, oz = this.originZ
     const temp = this.temp, vx = this.vx, vy = this.vy, vz = this.vz
+    const steam = this.hasSteam ? this.steam : null
     for (let k = 0; k < found; k++) {
       const idx = slice[k]
       const x = idx & 31
@@ -690,6 +1287,7 @@ export class SmokeGrid {
         vy: vc * SMOKE_CELL_SIZE,
         vz: wc * SMOKE_CELL_SIZE,
         size: SMOKE_CELL_SIZE * (0.72 + 0.36 * Math.min(1, d)),
+        ...(steam ? { steam: steam[idx] } : {}),
       }
     }
     return out

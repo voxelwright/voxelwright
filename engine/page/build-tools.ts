@@ -248,6 +248,29 @@ export function captureBefore(sample: Sample, after: ArrayLike<number>): Int32Ar
   return runsOf(cells)
 }
 
+/** Keeps only cells from `before` whose current `sample(x, y, z)` still matches what `after` wrote (both sorted y, z, x). */
+function filterMatchingRuns(before: Int32Array, after: Int32Array, sample: Sample): Int32Array {
+  const cells: number[] = []
+  let ai = 0
+  for (let bi = 0; bi < before.length; bi += 5) {
+    const bx0 = before[bi], bx1 = before[bi + 1], by = before[bi + 2], bz = before[bi + 3], bKind = before[bi + 4]
+    for (let x = bx0; x < bx1; x++) {
+      while (
+        ai < after.length
+        && (after[ai + 2] < by
+          || (after[ai + 2] === by && after[ai + 3] < bz)
+          || (after[ai + 2] === by && after[ai + 3] === bz && after[ai + 1] <= x))
+      ) {
+        ai += 5
+      }
+      if (ai < after.length && after[ai + 2] === by && after[ai + 3] === bz && x >= after[ai] && x < after[ai + 1]) {
+        if (sample(x, by, bz) === after[ai + 4]) cells.push(x, by, bz, bKind)
+      }
+    }
+  }
+  return runsOf(cells)
+}
+
 interface Step { mark: number; label: string; before: Int32Array; after: Int32Array }
 
 /**
@@ -294,12 +317,18 @@ export class EditUndoStack {
     return rows(after, boxOf(after))
   }
 
-  /** The edit that takes the newest step back, or null when there is none. */
-  undo(): Edit | null {
+  /**
+   * The edit that takes the newest step back, or null when there is none.
+   * When `sample` is given, only cells that still hold what this step wrote (`after`) are restored, so later edits
+   * (blasts, another player's build) are never clobbered.
+   */
+  undo(sample?: Sample): Edit | null {
     const s = this.done.pop()
     if (!s) return null
     this.undone.push(s)
-    return rows(s.before, boxOf(s.before))
+    if (!sample) return rows(s.before, boxOf(s.before))
+    const guarded = filterMatchingRuns(s.before, s.after, sample)
+    return rows(guarded, boxOf(guarded))
   }
 
   /** The edit that gives the last step taken back again, or null. */
@@ -380,13 +409,15 @@ function axisOf(n: Vec3): [number, number] {
  * With `into` (carving) each goes into the face by the shape's depth (or height, on a floor) instead.
  */
 export function snapPlacement(hitPoint: Vec3, hitNormal: Vec3, shapeBounds: Vec3, snap: SnapState): Placement {
-  const len = Math.hypot(hitNormal[0], hitNormal[1], hitNormal[2]) || 1
-  const n = hitNormal.map((v) => v / len) as unknown as Vec3
+  const rawLen = Math.hypot(hitNormal[0], hitNormal[1], hitNormal[2])
+  const n: Vec3 = rawLen > 1e-6 ? [hitNormal[0] / rawLen, hitNormal[1] / rawLen, hitNormal[2] / rawLen] : [0, 1, 0]
   const [W, H, D] = shapeBounds
   if (snap.mode === 'local') {
     if (Math.abs(n[1]) < 0.7) {
       // A wall: the shape's deep way out of it, its back on it.
-      const h = Math.hypot(n[0], n[2]), fx = n[0] / h, fz = n[2] / h
+      const h = Math.hypot(n[0], n[2])
+      const fx = h > 1e-6 ? n[0] / h : 0
+      const fz = h > 1e-6 ? n[2] / h : 1
       const yaw = wrap(Math.round(Math.atan2(fx, fz) * DEG * 1e6) / 1e6)
       const out = snap.into ? -D / 2 : D / 2
       const origin: Vec3 = [hitPoint[0] + fx * out, Math.round(hitPoint[1]), hitPoint[2] + fz * out]
@@ -409,23 +440,84 @@ export function snapPlacement(hitPoint: Vec3, hitNormal: Vec3, shapeBounds: Vec3
   const yaw = wrap(free ? snapAngle(snap.yaw, snap.angleStep) : snapAngle(snap.yaw, 90))
   const pitch = free ? snapAngle(snap.pitch, snap.angleStep) : 0, roll = free ? snapAngle(snap.roll, snap.angleStep) : 0
   const step = free ? 1 : Math.max(1, Math.round(snap.step))
-  // How far the shape reaches each way of the world, as turned: a quarter turn swaps across and deep.
-  const quarter = Math.round(yaw / 90) % 2 === 1
-  const ext = [quarter ? D : W, H, quarter ? W : D]
+  const basis = basisOf(yaw, pitch, roll)
+  // World-axis extents of the oriented shape relative to its foot-center origin: exact for quarter turns and any yaw/pitch/roll.
+  const minExt = [Infinity, Infinity, Infinity]
+  const maxExt = [-Infinity, -Infinity, -Infinity]
+  for (let i = 0; i < 8; i++) {
+    const a = (i & 1 ? W : 0) - W / 2
+    const b = i & 2 ? H : 0
+    const c = (i & 4 ? D : 0) - D / 2
+    for (let k = 0; k < 3; k++) {
+      const p = basis.right[k] * a + basis.up[k] * b + basis.forward[k] * c
+      if (p < minExt[k]) minExt[k] = p
+      if (p > maxExt[k]) maxExt[k] = p
+    }
+  }
   const [axis, sign] = axisOf(n)
   const origin = [0, 0, 0]
   for (let k = 0; k < 3; k++) {
     const face = Math.round(hitPoint[k])
     if (k === axis) {
-      // On the face: a floor holds its foot, a ceiling its top, a wall its back; carving, the other side of the face.
+      // On the face: a floor holds its lowest corner, a ceiling its highest, a wall its nearest corner; carving flips the side.
       const s = snap.into ? -sign : sign
-      origin[k] = k === 1 ? (s > 0 ? face : face - H) : face + (s * ext[k]) / 2
+      origin[k] = s > 0 ? face - minExt[k] : face - maxExt[k]
+    } else if (free) {
+      origin[k] = Math.round(hitPoint[k])
     } else if (k === 1) {
-      origin[k] = Math.floor(hitPoint[1] / step) * step
+      origin[k] = Math.floor(hitPoint[1] / step) * step - minExt[1]
     } else {
-      // The middle of the foot, put so its low corner is on the grid.
-      origin[k] = Math.round((hitPoint[k] - ext[k] / 2) / step) * step + ext[k] / 2
+      // Align the shape's low corner along this axis onto the grid.
+      origin[k] = Math.round((hitPoint[k] + minExt[k]) / step) * step - minExt[k]
     }
   }
-  return { origin: origin as unknown as Vec3, yaw, pitch, roll, basis: basisOf(yaw, pitch, roll) }
+  return { origin: origin as unknown as Vec3, yaw, pitch, roll, basis }
+}
+
+export const PAINT_MATERIALS = ['ice', 'rubber', 'brick', 'glass', 'concrete', 'wood', 'metal'] as const
+export type PaintMaterial = typeof PAINT_MATERIALS[number]
+export type CreationGun = { mode: 'scale'; targetScale: number } | { mode: 'material'; material: PaintMaterial }
+
+/** Multipliers relative to the object's original dimensions and physical properties. dt is in seconds. */
+export function scaleGun(current: number, target: number, dt: number) {
+  if (![current, target, dt].every(Number.isFinite)) throw new RangeError('Scale and time must be finite')
+  const clamp = (s: number) => Math.max(0.15, Math.min(6, s))
+  const scale = clamp(current) + (clamp(target) - clamp(current)) * -Math.expm1(-12 * Math.max(0, dt))
+  return { scale, mass: scale ** 3, inertia: scale ** 5, audioPitch: 1 / scale }
+}
+
+// Ice and rubber carry their surface identity separately from the engine's sixteen base materials.
+const paintKinds: Record<PaintMaterial, number> = {
+  ice: (136 << 8) | 128 | 11, rubber: (14 << 8) | 6, brick: 8, glass: 11, concrete: 7, wood: 10, metal: 12,
+}
+
+/** Four-connected exposed faces of the same kind within a brush radius in finest cells. */
+export function materialPaint(sample: Sample, hit: import('./wand.ts').VisHit, material: PaintMaterial, radius: number) {
+  if (hit.level !== 0) throw new RangeError('Paint needs a finest-level surface hit')
+  if (!Number.isInteger(radius) || radius < 0 || radius > 128) throw new RangeError('Paint radius must be 0..128 cells')
+  const axis = Math.floor((hit.faceIdx - 1) / 2)
+  if (axis < 0 || axis > 2) throw new RangeError('Paint needs a cardinal face')
+  const sign = hit.faceIdx % 2 ? 1 : -1
+  const u = (axis + 1) % 3, v = (axis + 2) % 3
+  const width = 2 * radius + 1, seen = new Uint8Array(width * width)
+  const queue = [radius * width + radius], cells: number[] = []
+  seen[queue[0]] = 1
+  for (let i = 0; i < queue.length; i++) {
+    const index = queue[i], a = index % width - radius, b = Math.floor(index / width) - radius
+    const p: [number, number, number] = [...hit.cell]
+    p[u] += a
+    p[v] += b
+    if (sample(...p) !== hit.kind) continue
+    p[axis] += sign
+    if (sample(...p) !== 0) continue
+    p[axis] -= sign
+    cells.push(...p, paintKinds[material])
+    for (const [du, dv] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if ((a + du) ** 2 + (b + dv) ** 2 > radius ** 2) continue
+      const next = index + du + dv * width
+      if (!seen[next]) { seen[next] = 1; queue.push(next) }
+    }
+  }
+  const runs = runsOf(cells)
+  return { material, runs, edit: rows(runs, boxOf(runs)) }
 }

@@ -17,7 +17,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { MIRRORS } from '../page/march.ts'
-import { arg, start, still } from './kit.mjs'
+import { arg, shotBuffer, start, still } from './kit.mjs'
 
 /** Most blobs a 10,000 pixels, and how bright the cabin may be through the glass: fe899a7f had 13 on the roof, 17.7 on
  * the glass and 0.145 through it; the fix, 4.8, 7.9 and 0.054. */
@@ -36,7 +36,7 @@ try {
   await page.waitForTimeout(2500)
   await still(page, { sun: true }).catch(() => {})
   await page.waitForTimeout(1500)
-  const shot = async (name) => { await page.waitForTimeout(700); const png = await page.screenshot(); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
+  const shot = async (name) => { await page.waitForTimeout(700); const png = await shotBuffer(page); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
   const car = await shot('car')
   await page.evaluate(() => globalThis.engine.off.add('pieces'))
   const bare = await shot('bare')

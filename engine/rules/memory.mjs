@@ -166,6 +166,7 @@ function lruGet(map, key) {
  * Localized NPC memory, district reputation, and proximity gossip store.
  */
 export function createMemory({
+  journalStorage = null,
   maxActors = ACTORS_MOST,
   maxSubjects = SUBJECTS_MOST,
   maxWitnessed = WITNESSED_MOST,
@@ -181,6 +182,19 @@ export function createMemory({
   /** "a|b" -> lastGossipAt */
   const pairCooldowns = new Map()
   let nextEventId = 1
+
+  // The host scopes this Storage-compatible adapter to the current world.
+  const journalKey = (owner) => `voxelwright.co-player.v1.${encodeURIComponent(owner)}`
+  const journals = new Map()
+  function journal(owner) {
+    if (!journals.has(owner)) {
+      const raw = journalStorage?.getItem(journalKey(owner))
+      const rows = raw ? JSON.parse(raw) : []
+      if (!Array.isArray(rows)) throw new Error('invalid co-player journal')
+      lruSet(journals, owner, rows.slice(-32), maxActors)
+    }
+    return journals.get(owner)
+  }
 
   const ensureActor = (actorId) => {
     const id = text(String(actorId ?? ''), 48)
@@ -225,6 +239,21 @@ export function createMemory({
   }
 
   const store = {
+    sharedHistory(owner) {
+      return journal(owner).map(row => ({ ...row }))
+    },
+
+    rememberShared(owner, { id, kind, label, district }) {
+      if (!owner || !id || !['stunt', 'creation'].includes(kind)) return false
+      const row = { id: text(String(id), 80), kind, label: text(label, 100), district: text(district, 48) }
+      const history = journal(owner)
+      if (history.some(entry => entry.id === row.id)) return false
+      const rows = [...history.slice(-31), row]
+      journalStorage?.setItem(journalKey(owner), JSON.stringify(rows))
+      journals.set(owner, rows)
+      return true
+    },
+
     /** Record or update an NPC's attitude/trust memory of a subject. */
     remember(actorId, subjectId, { trustDelta = 0, tag = null, descriptor = null, now = 0, bumpFamiliarity = true } = {}) {
       const actor = ensureActor(actorId)
@@ -285,6 +314,7 @@ export function createMemory({
       salience = null,
       hops = 0,
       source = 'firsthand',
+      eyewitness = source === 'firsthand' && hops === 0,
     } = {}) {
       const actor = ensureActor(actorId)
       if (!actor) return null
@@ -293,13 +323,15 @@ export function createMemory({
       const existing = actor.witnessed.find((e) => e.id === evId)
       if (existing) {
         if (hops < existing.hops) {
+          existing.source = text(String(source), 32)
+          existing.eyewitness = eyewitness
           existing.hops = hops
           existing.salience = Math.max(existing.salience, salience ?? clamp(severity * 0.35, 0.2, 1))
         }
         return { ...existing }
       }
       const ev = {
-        id: evId,
+        id: evId, eyewitness,
         t,
         kind: text(String(kind), 32) || 'incident',
         severity: clamp(Number(severity) || 1, 1, 5),
@@ -388,6 +420,9 @@ export function createMemory({
      */
     propagateGossip(actorList, now = 0, maxDist = GOSSIP_DEFAULT_DIST) {
       const transfers = []
+      if (pairCooldowns.size > 0) {
+        for (const [k, last] of pairCooldowns) if (now - last >= gossipCooldown) pairCooldowns.delete(k)
+      }
       if (!Array.isArray(actorList) || actorList.length < 2) return transfers
       const eligible = actorList.filter((a) => a && a.id && Array.isArray(a.pos) && GOSSIP_STATES.has(a.state ?? 'calm'))
       for (let i = 0; i < eligible.length; i++) {
@@ -427,6 +462,9 @@ export function createMemory({
                 kind: 'event',
                 eventId: ev.id,
                 eventKind: ev.kind,
+                eyewitness: ev.eyewitness,
+                origin: ev.district,
+                district: listener.district || ev.district,
                 hops: nextHops,
                 salience: decayedSalience,
               })

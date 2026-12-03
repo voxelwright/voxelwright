@@ -4,7 +4,7 @@
 // motor does the rest. A thing's motor and its control scheme are data, so a model can write
 // them with the thing; nothing here is run.
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
-import { BUDGET } from './bay.ts'
+import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
 import { VehicleDeformation, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
@@ -14,12 +14,14 @@ import type { Input } from './input.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Answer, Ask } from './mover.ts'
 import type { Piece } from './pieces.ts'
-import type { Placed, Struck, Told } from './told.ts'
+import type { Born, Placed, Struck, Told } from './told.ts'
 import type { Link } from './link.ts'
 import type { Things } from './things.ts'
-import { carveWheelWells, type WheelProfile } from './wheels.ts'
+import { decodeSurface } from './fine.ts'
+import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
 import { sculptCoupe } from './car-sculpt.ts'
 import { POLISHED } from './spells.ts'
+import { releaseBuffer } from './wasm.ts'
 
 /** A foot: where its ray starts (cells from the thing's own low corner), how far down it reaches, whether it steers and drives. */
 export interface Foot { at: [number, number, number]; reach: number; steers?: boolean; drives?: boolean }
@@ -30,9 +32,20 @@ export interface Foot { at: [number, number, number]; reach: number; steers?: bo
  * how fast it climbs; `upright` how firmly it is kept upright (0: left to roll); `turns` how fast it turns when it
  * is; `jump` the speed a jump gives; `tough` the loss of speed in one step that breaks it.
  */
-export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[] }
-/** The motor's numbers in the order the core reads them. */
-export const numbers = (m: Motor) => Float32Array.from([m.front, m.grip, m.power, m.top, m.steer, m.hover, m.lift, m.upright, m.turns, m.jump, m.tough, ...m.feet.flatMap((f) => [...f.at, f.reach, f.steers ? 1 : 0, f.drives ? 1 : 0])])
+export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[]; /** Optional explicit handling traits (`0..1`), decoupled from `top` and wheelbase (#307). */ sport?: number; heavy?: number; wheels?: WheelLook }
+/**
+ * How a thing's drawn wheels look (page/wheels.ts), where its own were carved out of its look to turn: how many spokes,
+ * whether in pairs (a Y) and how far round their outer half sweeps (radians: a turbine's curved blades), how wide a spoke is at the rim (either side
+ * of its middle, of the wheel's radius: a swept one is a blade, narrow at the hub), their colour and the brake caliper's (sRGB, 0 to 1), the hub cap's, and how much of the
+ * wheel the rim is (0.64 a tall tyre; 0.72 a low one). Left out, the stock five silver spokes and red calipers.
+ */
+export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; wide?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number }
+/** The motor's numbers in the order the core reads them (with optional trailing `[sport, heavy]` traits). */
+export const numbers = (m: Motor) => Float32Array.from([
+  m.front, m.grip, m.power, m.top, m.steer, m.hover, m.lift, m.upright, m.turns, m.jump, m.tough,
+  ...m.feet.flatMap((f) => [...f.at, f.reach, f.steers ? 1 : 0, f.drives ? 1 : 0]),
+  ...(m.sport !== undefined || m.heavy !== undefined ? [m.sport ?? 0, m.heavy ?? 0] : []),
+])
 
 /** One line of a control scheme: the keys, how they are shown, what they are said to do, and what they tell the thing. */
 export interface Binding { keys: string[]; shown: string; does: string; go?: number; turn?: number; rise?: number; once?: 'roll' | 'jump' | 'leave' }
@@ -60,6 +73,7 @@ export interface Controls {
   scheme: keyof typeof SCHEMES; motor: Motor
   /** Where its riders sit, each where their feet are, in its own cells from its low corner; and its size in cells, to place them by. */ seats?: [number, number, number][]; size?: [number, number, number]
   /** The driver's eye, in its own cells from its low corner: where the eye is when V puts it in the seat. */ eye?: [number, number, number]
+  /** Where its riders sit, and the eye, when it is drawn as its own cells, cut (#332): its look may be taller than its body. */ bare?: Bare
   /** Its look in finer cells: each part as a `Fine` is, but its cells are kept by the server, under `kept` (`GET /world/fine/<kept>`, the sha256 of the 16-bit kinds). */ fine?: FineKept[]
   rest?: { at: [number, number, number]; rot: [number, number, number, number] }
   /** Written by the world the first time anyone gets on it or drives it, a rider or a rule (#245): kept in its record, so a better version of it never takes its place (make.mjs `asPut`). */ driven?: true
@@ -70,7 +84,7 @@ export interface Controls {
  * the body's own cells from the body's low corner (it may be fractional); `cells` are kinds laid
  * `cells[(y * d + z) * w + x]`, as base64 of the 16-bit kinds when a string.
  */
-export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array }
+export interface Fine { size: [number, number, number]; per: number; low: [number, number, number]; cells: string | Uint16Array; /** Its detail atlas (pieces.ts `Pieces.detail`'s answer), on its outside look. */ detail?: number; /** Baked true-surface corner words (`encodeSurface` base64 or flat `[corner_idx, word]` pairs, #262). */ surface?: string | Uint32Array }
 /** A part of a look as a shared world's record says it: its cells are fetched by `kept`, so a record of a car stays small. */
 export interface FineKept { size: [number, number, number]; per: number; low: [number, number, number]; kept: string }
 /** A look's cells as kinds, or null if they are not as many as its size says. */
@@ -112,12 +126,14 @@ export function controlsOf(value: unknown): Controls | null {
     if (!f || !finite(f.at, 3) || !real(f.reach)) return null
     feet.push({ at: [f.at[0], f.at[1], f.at[2]], reach: f.reach, steers: f.steers === true, drives: f.drives === true })
   }
-  const motor = { ...Object.fromEntries(plain.map((k) => [k, m[k]])), feet } as unknown as Motor
+  const traits = { ...(real(m.sport) ? { sport: m.sport } : {}), ...(real(m.heavy) ? { heavy: m.heavy } : {}) }
+  const motor = { ...Object.fromEntries(plain.map((k) => [k, m[k]])), ...traits, feet } as unknown as Motor
   const rest = c.rest && finite(c.rest.at, 3) && finite(c.rest.rot, 4) ? { at: [...c.rest.at] as [number, number, number], rot: [...c.rest.rot] as [number, number, number, number] } : undefined
   const seats = Array.isArray(c.seats) && c.seats.length <= 8 && c.seats.every((s) => finite(s, 3)) && finite(c.size, 3) ? { seats: c.seats.map((s) => [s[0], s[1], s[2]] as [number, number, number]), size: [...c.size!] as [number, number, number] } : {}
   const fine = Array.isArray(c.fine) && c.fine.length <= FINE_PARTS && c.fine.every((f) => f && fineShape(f) && typeof f.kept === 'string' && KEPT.test(f.kept)) && fineWithin(c.fine) ? { fine: c.fine.map((f) => ({ size: [...f.size] as [number, number, number], per: f.per, low: [...f.low] as [number, number, number], kept: f.kept })) } : {}
   const eye = finite(c.eye, 3) ? { eye: [...c.eye] as [number, number, number] } : {}
-  return { scheme: c.scheme, motor, ...seats, ...eye, ...fine, ...(rest ? { rest } : {}), ...(c.driven === true ? { driven: true as const } : {}) }
+  const b = c.bare, bare = b && Array.isArray(b.seats) && b.seats.length <= 8 && b.seats.every((s) => finite(s, 3)) && (b.eye === undefined || finite(b.eye, 3)) ? { bare: { seats: b.seats.map((s) => [s[0], s[1], s[2]] as [number, number, number]), ...(b.eye ? { eye: [b.eye[0], b.eye[1], b.eye[2]] as [number, number, number] } : {}) } } : {}
+  return { scheme: c.scheme, motor, ...seats, ...eye, ...bare, ...fine, ...(rest ? { rest } : {}), ...(c.driven === true ? { driven: true as const } : {}) }
 }
 
 /**
@@ -138,17 +154,20 @@ export function powertrainOf(thing: { name?: string; powertrain?: Powertrain } |
   if (thing?.powertrain) return thing.powertrain
   const n = (thing?.name ?? '').toLowerCase()
   if (/\b(e-?scooter|scooter|voltzip|kick ?scooter|lime|spin|bird)\b/.test(n)) return 'scooter'
-  if (/\b(paymo|waymo|robotaxi|ojai|electric|ev|pious|prius|hybrid|tesla|rivian|lucid|cybertruck|taycan|bolt|leaf|zoox|cruise)\b/.test(n)) return 'electric'
+  if (/\b(paymo|waymo|robotaxi|ojai|electric|ev|pious|prius|hybrid|marconi|rivian|lucid|taycan|bolt|leaf|zoox|cruise)\b/.test(n)) return 'electric'
   return 'combustion'
 }
 
 /** A thing to bring to life: its cells (one kind each, laid out x, then z, then y), size and low corner in the world's cells, how it moves and how it is driven. */
+/** Where a thing's riders sit and the driver's eye is, in its own cells from its low corner. */
+export interface Bare { seats: [number, number, number][]; eye?: [number, number, number] }
 export interface Making {
   name: string; cells: Int32Array; size: [number, number, number]; low: [number, number, number]; motor: Motor; controls?: keyof typeof SCHEMES; take?: boolean
   /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain
   /** Its look in finer cells, drawn riding on the body in place of the body's own cells (until it breaks). */ fine?: Fine[]
   /** Off-thread sculpted look that swaps in over the coarse stand-in body as soon as the worker finishes (#255). */ finePending?: Promise<Fine[]>
   /** Where its riders sit, and the driver's eye, in its own cells from its low corner (as `Controls` has them). */ seats?: [number, number, number][]; eye?: [number, number, number]
+  /** The same when it is drawn as its own cells, cut (#332), if not where its look has them. */ bare?: Bare
   /** True only for ambient street traffic or parked cars woken by street.ts (eligible for tier vehicle caps); kept, summoned, and owned vehicles omit this and are never auto-retired (#255). */ ambient?: boolean
 }
 /** What a thing was asked to do and was measured doing (its record's `facts`, make/alive.mjs): names of numbers. */
@@ -160,7 +179,21 @@ export function factsLine(value: unknown): string {
   const top = pick('top_kmh'), sprint = pick('zero_to_100_s')
   return [top !== undefined ? `${Math.round(top)} km/h` : '', sprint !== undefined ? `0 to 100 in ${sprint.toFixed(1)} s` : ''].filter(Boolean).join(', ')
 }
-export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
+/** Measured interior cabin envelope around a driver's seat (in vehicle local 10 cm body cells) so a seated rider stays strictly inside the roof, floorpan, and doors. */
+export interface CabinFit {
+  /** Local seat floor anchor [x, y, z] where the seated figure's feet root sits. */
+  seat: [number, number, number]
+  /** True when the vehicle has a roof overhead at the driver's seat (cars, SUVs, vans, trucks); false for open vehicles (karts, scooters, mopeds, brooms, rafts). */
+  enclosed: boolean
+  /** Top surface of the cabin floorpan in local cells. */
+  floorY: number
+  /** Lowest interior roof/glass lining above the head zone in local cells. */
+  ceilY: number
+  /** Clear lateral half-width from the seat center to the nearest door/glass wall in local cells. */
+  halfW: number
+}
+
+export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
 
 export interface Living {
   /** Brings a thing to life. Resolves when the solver has made it; its id is 0 if it could not. */
@@ -177,8 +210,8 @@ export interface Living {
   view(inside: boolean): void
   /** A living thing's look as drawn now, for a check: how big a cell of its own body is drawn (0: not drawn; null: no body), and each part of its fine look, where its low corner is (the world's cells), its turn and how big a cell of it is drawn. */
   look(thing: Thing): { body: number | null; parts: { pos: [number, number, number]; rot: [number, number, number, number]; cell: number; size: [number, number, number]; low: [number, number, number]; per: number; cracks: (readonly [number, number, number] | null)[] | null }[] }
-  /** Where whoever rides from this page sits now, which way they face (world yaw & local seat yaw; 0 is north), and the vehicle's full 3D orientation quaternion (`frame`) so seated riders rotate with pitch/roll/flips. Null when nobody rides. */
-  readonly rider: { at: [number, number, number]; yaw: number; localYaw: number; frame: [number, number, number, number] } | null
+  /** Where whoever rides from this page sits now, which way they face (world yaw & local seat yaw; 0 is north), the vehicle's full 3D orientation quaternion (`frame`), and cabin-fit metadata for enclosed vehicles so the rider stays strictly inside the roof, floorpan, and doors. Null when nobody rides. */
+  readonly rider: { at: [number, number, number]; yaw: number; localYaw: number; frame: [number, number, number, number]; enclosed: boolean; cabinHeight?: number; cabinHalfW?: number } | null
   /** Lets go of every living thing, as the solver does when it forgets the world (mover.ts `forget`): whoever rides is set down, looks are put away, and a spawn still waiting is answered as not made. */
   forget(): void
   /** Tells a thing what to do as its rider would, for a check or a script: held for a second unless said again. */
@@ -187,6 +220,8 @@ export interface Living {
   place(thing: Thing, at: readonly [number, number, number], rot: readonly [number, number, number, number]): void
   /** Takes a thing out of the world at once, leaving nothing (a parked car that is drawn again where it stood, #450). On this page's own solver only. */
   vanish(thing: Thing): void
+  /** Whether a thing was cut and lives on (#332), as the core said on its last birth: drawn as its own cells, never its look. */
+  carved(thing: Thing): boolean
   /** So much speed given to a thing at once (cells a second): thrown by a blast it was not alive for. On this page's own solver only. */
   kick(thing: Thing, speed: readonly [number, number, number]): void
   readonly things: Thing[]
@@ -207,12 +242,12 @@ export interface Living {
   damage(thing: Thing): DeformState | null
   /** Applies an impact directly to a vehicle's look (#61), or queues it until its look arrives: used when crashing into street cars. */
   hit(thing: Thing, worldHit: readonly [number, number, number], worldNormal: readonly [number, number, number], speed: number, push?: number): void
-  /** Makes a vehicle's look as it was made: no dents, scuffs or cracks, and its engine quiet. */
+  /** Restores the look and, on this page's solver, repairs its hull and wheels lost in crashes. */
   repair(thing: Thing): void
   /** Live wheel-animation inputs while driving a wheeled vehicle, or null (wheels.ts). */
   /** How a car is driven by touch (drive-touch.ts): its scheme, its settings and the Controls sheet. */
   readonly touch: DriveTouch
-  readonly wheelDrive: { id: number; steer: number; throttle: number; brake: number; handbrake: boolean; fwdSpeed: number; latSpeed: number; slip: number; drifting: boolean; burnout: number; decel: number } | null
+  readonly wheelDrive: { id: number; steer: number; throttle: number; brake: number; handbrake: boolean; fwdSpeed: number; latSpeed: number; slip: number; drifting: boolean; burnout: number; pinned: boolean; decel: number } | null
   /** Appends the active driven vehicle's dynamic lights (headlights, taillights, brake, reverse, boost) for unified scene lighting. */
   lights(sink: LocalLightSink): void
 }
@@ -280,6 +315,150 @@ export function clearEye(eye: readonly number[], front: number, parts: readonly 
   return null
 }
 
+/**
+ * Measures the interior cabin envelope around the driver's seat from the vehicle's look (or coarse body cells)
+ * so a seated figure sits on the real cabin floorpan, stays strictly under the roof/glass headliner, and stays
+ * inboard of the side door/glass. Open vehicles with no roof overhead return `enclosed: false`.
+ */
+export function fitCabin(
+  size: readonly [number, number, number],
+  front: number,
+  seats: readonly (readonly [number, number, number])[] | undefined,
+  eye: readonly [number, number, number] | undefined,
+  parts: readonly { kinds: ArrayLike<number>; size: readonly number[]; per: number; low: readonly number[] }[],
+): CabinFit {
+  const f = FRONTS[front] ?? FRONTS[0], r = [-f[2], 0, f[0]]
+  const fallbackSeat: [number, number, number] = seats?.[0]
+    ? [seats[0][0], seats[0][1], seats[0][2]]
+    : [size[0] / 2, 1, size[2] / 2]
+  if (!parts.length) return { seat: fallbackSeat, enclosed: false, floorY: fallbackSeat[1], ceilY: size[1], halfW: 4 }
+
+  // Prefer the exterior shell part (parts[0]) for measuring roof, floorpan and doors so interior sub-parts do not skew bounds.
+  const shell = parts[0]
+  const lowY = shell.low[1], maxY = shell.low[1] + shell.size[1] / shell.per
+  const kindAt = (px: number, py: number, pz: number) => {
+    const x = Math.floor((px - shell.low[0]) * shell.per)
+    const y = Math.floor((py - shell.low[1]) * shell.per)
+    const z = Math.floor((pz - shell.low[2]) * shell.per)
+    if (x < 0 || y < 0 || z < 0 || x >= shell.size[0] || y >= shell.size[1] || z >= shell.size[2]) return 0
+    return shell.kinds[x + shell.size[0] * (z + shell.size[2] * y)]
+  }
+
+  let headX = eye ? eye[0] : fallbackSeat[0]
+  let headZ = eye ? eye[2] : fallbackSeat[2]
+  const probeEyeY = eye ? Math.min(eye[1], maxY - 1) : Math.min(Math.max(fallbackSeat[1] + 7, size[1] * 0.62), maxY - 1.5)
+
+  // 1. Check whether there is a roof/glass canopy directly over the driver's head footprint.
+  const probeRoof = (hx: number, hz: number) => {
+    let hits = 0, centerHit = false, minCeil = Infinity
+    for (const da of [-1.0, 0, 0.8]) for (const dl of [-0.9, 0, 0.9]) {
+      const px = hx + f[0] * da + r[0] * dl, pz = hz + f[2] * da + r[2] * dl
+      for (let y = probeEyeY + 0.25; y <= maxY + 0.05; y += 0.25) {
+        if (kindAt(px, y, pz)) {
+          hits++
+          if (da === 0 && dl === 0) centerHit = true
+          if (y < minCeil) minCeil = y
+          break
+        }
+      }
+    }
+    return { enclosed: centerHit && hits >= 5 && Number.isFinite(minCeil), ceilY: minCeil }
+  }
+  let roof = probeRoof(headX, headZ)
+  if (!roof.enclosed) return { seat: fallbackSeat, enclosed: false, floorY: fallbackSeat[1], ceilY: maxY, halfW: 4 }
+
+  // 2. Find the cabin floorpan top by scanning upward from the underbody in the footwell ahead of the seat cushion.
+  let floorY = Infinity, botSolid = Infinity
+  for (const ahead of [3.0, 4.0, 1.8]) {
+    const px = headX + f[0] * ahead, pz = headZ + f[2] * ahead
+    let sawSolid = false, airRun = 0, airStart = 0
+    for (let y = lowY; y <= Math.min(probeEyeY - 1.5, maxY); y += 0.25) {
+      const k = kindAt(px, y, pz)
+      if (k) {
+        if (!sawSolid && y < botSolid) botSolid = y
+        sawSolid = true
+        airRun = 0
+      } else if (sawSolid) {
+        if (airRun === 0) airStart = y
+        airRun += 0.25
+        if (airRun >= 2.25) {
+          if (airStart < floorY) floorY = airStart
+          break
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(botSolid)) botSolid = lowY + 1.2
+  if (!Number.isFinite(floorY)) floorY = Math.max(botSolid + 0.6, fallbackSeat[1] > 1 ? fallbackSeat[1] : lowY + 2.2)
+  floorY = Math.max(botSolid + 0.5, Math.min(floorY, roof.ceilY - 7.0))
+
+  // 3. Measure lateral clearance to the nearer side door/glass at shoulder height and nudge gently inboard if tight.
+  const midX = shell.low[0] + (shell.size[0] / shell.per) * 0.5
+  const midZ = shell.low[2] + (shell.size[2] / shell.per) * 0.5
+  const lat = (headX - midX) * r[0] + (headZ - midZ) * r[2]
+  const outDir = lat < 0 ? -1 : 1
+  let doorDist = 4.2
+  for (const sy of [roof.ceilY - 4.2, roof.ceilY - 3.1, roof.ceilY - 2.1]) {
+    if (sy <= floorY + 1) continue
+    for (const da of [-0.6, 0, 0.6]) {
+      for (let dist = 0.5; dist <= 6.5; dist += 0.25) {
+        const px = headX + f[0] * da + r[0] * (outDir * dist)
+        const pz = headZ + f[2] * da + r[2] * (outDir * dist)
+        if (kindAt(px, sy, pz)) {
+          if (dist < doorDist) doorDist = dist
+          break
+        }
+      }
+    }
+  }
+  if (doorDist < 3.1) {
+    const nudge = Math.min(1.4, 3.1 - doorDist, Math.max(0, Math.abs(lat) - 2.0))
+    if (nudge > 0.05) {
+      headX -= r[0] * outDir * nudge
+      headZ -= r[2] * outDir * nudge
+      doorDist += nudge
+      const nudgedRoof = probeRoof(headX, headZ)
+      if (nudgedRoof.enclosed) roof = nudgedRoof
+    }
+  }
+
+  // Place hip root slightly forward of headX so the reclined torso (~0.20 rad) centers the head right under the roof peak.
+  const seatY = +(floorY + 0.15).toFixed(2)
+  const seat: [number, number, number] = [+(headX + f[0] * 0.85).toFixed(2), seatY, +(headZ + f[2] * 0.85).toFixed(2)]
+  return { seat, enclosed: true, floorY: seatY, ceilY: +roof.ceilY.toFixed(2), halfW: +Math.max(2.2, Math.min(4.2, doorDist)).toFixed(2) }
+}
+
+/** A driven car between leaving the ground and landing: in the air, and its fastest fall meanwhile (cells a second, below 0). */
+export interface Air { up: boolean; fall: number }
+/**
+ * One frame of a landing (#333), from how many wheels touch and its speed up (cells a second). It is in the air from
+ * when no wheel touches until two do, however many frames the wheels between take (a nose-first or tilted landing
+ * goes 0, 1, 2, 4); the fall it lands with is its fastest downward speed meanwhile, not what is left of it by then.
+ * The fall on the frame it lands, else 0.
+ */
+export function landed(air: Air, wheels: number, up: number): number {
+  if (wheels === 0) air.up = true
+  if (!air.up) return 0
+  air.fall = Math.min(air.fall, up)
+  if (wheels < 2) return 0
+  const fall = air.fall
+  air.up = false
+  air.fall = 0
+  return fall
+}
+
+/**
+ * What a car rolls on, as the core reads it for grip (core living.rs `surface_factor`, #333): the top of the
+ * column under its middle, unless its body is more than a metre over the ground (a bridge, a roof), which is
+ * built; earth, grass, sand and leaves are loose, water is wet, and any rain at all wets the road.
+ */
+export function rollingOn(top: number, elevated: boolean, rain: number): { surface: 'paved' | 'wet' | 'offroad'; rough: number } {
+  const mat = elevated ? 0 : top & 15
+  if (mat === 1 || mat === 3 || mat === 4 || mat === 13) return { surface: 'offroad', rough: 0.9 }
+  if (mat === 5) return { surface: 'wet', rough: 0.5 }
+  return rain > 0 ? { surface: 'wet', rough: 0.32 } : { surface: 'paved', rough: 0.05 }
+}
+
 /** Radius (world cells, 25 m) within which an ambient vehicle is considered near the player and never auto-retired (#255). */
 export const AMBIENT_PROTECT_CELLS = 250
 
@@ -331,7 +510,7 @@ export function living(o: {
   /** The eye: metres, and which way it looks; `tilt` turns its whole frame (main.ts `view`), as it does in the seat. */
   pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] }
   /** Draws a block of finer cells as a piece (pieces.ts), for a thing's fine look: placed each frame where the body is. */
-  look?: (kinds: Uint16Array, size: [number, number, number], opts?: { smooth?: boolean; fallback?: Uint16Array }) => Piece
+  look?: (kinds: Uint16Array, size: [number, number, number], opts?: { smooth?: boolean; fallback?: Uint16Array; surface?: Uint32Array }) => Piece
   /** How high the ground is at a place (metres). */
   ground(x: number, z: number): number
   /** Where the person's own body is when they are on foot (cells, at the height of their chest), or null: what is near is near that. */
@@ -355,13 +534,14 @@ export function living(o: {
   seat?: boolean
   /** Dynamic camera lens effects while driving: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed lateral drift blur (-1..1). */
   lens?: (fovAdd: number, rollAdd: number, energy: number, driftBlur?: number) => void
-  /** Driving visual FX: tire smoke, exhaust pops, persistent skidmarks, ground light pools, sparks, and weather/surface reads. */
+  /** Current world time scale (default 1); tyre smoke and boost exhaust spawn on it, so slow motion and a frozen world do not emit at wall-clock speed (#414). Engine smoke is put on world time by puffs.ts. */
+  rate?: () => number
+  /** Driving visual FX: tire smoke, exhaust pops, persistent skidmarks, sparks, and weather/surface reads. */
   fx?: {
     smoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number]): void
     exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
     track(wheel: number, at: readonly [number, number, number], strength: number, colour?: readonly [number, number, number]): void
     lift(wheel?: number): void
-    light(at: readonly [number, number, number], dir: readonly [number, number], size: readonly [number, number], colour: readonly [number, number, number], alpha: number): void
     sparks(at: readonly [number, number, number], strength: number): void
     /** A hard crash (#37): dust, chips of the paint it was struck on (`kind`), and shards of glass if a window cracked. */
     crash?(at: readonly [number, number, number], strength: number, kind: number, glass: boolean): void
@@ -392,8 +572,9 @@ export function living(o: {
     pose: o.pose, ground: o.ground, stands,
     lens: o.lens ? (fovAdd, rollAdd, energy, driftBlur = 0) => o.lens!(fovAdd + boostFovPunch, inside ? seatRoll : rollAdd, Math.min(1, energy + boostEnergyPunch), driftBlur) : undefined,
   })
-  let prevAt: [number, number, number] | null = null, velSm: [number, number, number] = [0, 0, 0], prevFwd = 0, prevOn = 4
-  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, exhaustFlash = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  let prevAt: [number, number, number] | null = null, velSm: [number, number, number] = [0, 0, 0], prevFwd = 0
+  const air: Air = { up: false, fall: 0 }
+  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
   let lightMode: 'auto' | 'off' | 'low' | 'high' = 'auto'
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
   let telemetryNow: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null = null
@@ -455,8 +636,8 @@ export function living(o: {
     boostFovPunch = 0; boostEnergyPunch = 0
     clearTimeout(camToastTimer)
     dhCam.hidden = true
-    prevAt = null; velSm = [0, 0, 0]; prevFwd = 0; prevOn = 4
-    gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; exhaustFlash = 0; wasThrottle = 0; wasDrifting = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
+    prevAt = null; velSm = [0, 0, 0]; prevFwd = 0; air.up = false; air.fall = 0
+    gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; wasThrottle = 0; wasDrifting = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
     lightMode = 'auto'; lampState[0] = lampState[1] = lampState[2] = lampState[3] = 0
     telemetryNow = null
     wheelDriveNow = null
@@ -516,8 +697,8 @@ export function living(o: {
     if (!thing) return false
     if (pendingDents.has(thing)) return true
     const worn = looks.get(thing)
-    if (!worn) return false
-    for (let i = 0; i < worn.length; i++) {
+    if (!o.world && thing.state?.needsRepair) return true
+    for (let i = 0; i < (worn?.length ?? 1); i++) {
       const d = dents.get(dentId(thing, i))
       if (d && (d.dentCount > 0 || d.scuff > 0.05 || d.hoodDamage > 0.05 || d.glassCrack.some((c) => c > 0.05))) return true
     }
@@ -578,7 +759,7 @@ export function living(o: {
   // Beside a thing, E gets on it: a mode that is there only while the cue is, and takes that one key.
   let beside: (() => void) | null = null
   const reach = (on: boolean) => {
-    if (on && !beside) beside = o.input.push({ name: 'beside', key: (code) => { if (code !== 'KeyE' || !near || riding) return false; mount(near); return true } })
+    if (on && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (code !== 'KeyE' || !near || riding) return false; mount(near); return true } })
     else if (!on && beside) { beside(); beside = null }
   }
   const where: Living['where'] = (thing) => {
@@ -601,6 +782,7 @@ export function living(o: {
   interface Worn { piece: Piece; kinds: Uint16Array; size: [number, number, number]; low: [number, number, number]; per: number; glass: Int16Array }
   /** Where a look's glass cells are (kind 11), three numbers a cell. Cached per array so waking cars skip rescanning millions of cells. */
   const EMPTY_GLASS = new Int16Array(0)
+  const EMPTY_FINE_CELLS = new Uint16Array(0)
   const glassCache = new WeakMap<Uint16Array, Int16Array>()
   const filledCache = new WeakMap<Uint16Array, number>()
   const carvedCache = new WeakMap<Uint16Array, ReturnType<typeof carveWheelWells>>()
@@ -625,54 +807,118 @@ export function living(o: {
   const dents = new VehicleDeformation()
   const dentId = (thing: Thing, part: number) => thing.id * FINE_PARTS + part
   const looks = new Map<Thing, Worn[]>()
+  /**
+   * The bodies the core has said are cut and living on (#332), by id: on each birth of a body (`Born.carved`), the
+   * latest of an id deciding, whether or not this page has a thing for it yet (a page that joins hears the world's
+   * births before it is told which body is which thing). The one owner of "this car is carved" on a page: its look,
+   * its look's parts and wheels, its dents and Repair, its lamps and seats, and the street's parked cars ask it.
+   */
+  const carvedBodies = new Map<number, Born['low']>()
+  const isCarved = (thing: Thing) => carvedBodies.has(thing.id)
+  /** The lamps each thing was last given (`setLamps`), for a piece made again under it. */
+  const lampsOf = new WeakMap<Thing, [number, number, number, number] | undefined>()
   /** Impacts on a drivable car before its fine look arrives (#61): replayed as soon as `wear` finishes. */
   const pendingDents = new Map<Thing, { at: readonly [number, number, number]; normal?: readonly [number, number, number]; speed: number; push: number; pose?: Placed }[]>()
-  const repairCar = (thing: Thing) => {
+  const repairLook = (thing: Thing) => {
     pendingDents.delete(thing)
-    looks.get(thing)?.forEach((w, i) => { dents.repairVehicle(dentId(thing, i)); w.piece.cracks = undefined })
+    dents.repairVehicle(dentId(thing, 0))
+    looks.get(thing)?.forEach((w, i) => { if (i > 0) dents.repairVehicle(dentId(thing, i)); w.piece.cracks = undefined })
     if (thing === riding) syncRepairBtn()
   }
-  const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number] }[]) => {
-    if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || !parts.length) return
+  const repairCar = (thing: Thing) => {
+    if (!thing.alive) return
+    const { feet, steer, upright } = thing.motor
+    if (!o.world && feet.length > 0 && !(steer === 0 && upright > 0)) {
+      o.send({ repair: thing.id })
+      o.wake()
+    } else {
+      repairLook(thing)
+    }
+  }
+  const wear = (thing: Thing, parts: { kinds: Uint16Array; size: [number, number, number]; per: number; low: [number, number, number]; detail?: number; surface?: string | Uint32Array }[]) => {
+    if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing) || !parts.length) return
     // Within what a look may be, counted before any of it is made into faces: its sizes, and how many of its cells are filled.
     let filled = 0
     for (const f of parts) filled += filledOf(f.kinds)
     if (!fineWithin(parts) || filled > FINE_FILLED) { console.warn(`a look of ${parts.length} parts with ${filled} filled cells is more than a look may be: the thing is drawn as its own cells`); return }
-    const carveWheels = (thing.controls ?? 'drive') === 'drive' && thing.motor.feet.length >= 2 && !(thing.motor.steer === 0 && thing.motor.upright > 0)
+    const carveWheels = rollsOnCarWheels(thing.motor, thing.controls)
     looks.set(thing, parts.map((f, i) => {
-      // High-resolution interior cabin parts (i > 0 && per > 4, e.g. 3.6M-cell 1.25cm seats/dash) need neither wheel-well carving nor smooth shading.
+      // High-resolution interior cabin parts (i > 0 && per > 4, the kept cars' 1.25 cm seats and dash) need no wheel-well
+      // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
-      let carved = carveWheels && !interior ? carvedCache.get(f.kinds) : null
-      if (carveWheels && !interior && carved === undefined) {
-        carved = carveWheelWells(f.kinds, f.size, f.per, f.low, thing.motor, thing.size)
-        carvedCache.set(f.kinds, carved)
-      }
+      const decodedRawSurface = typeof f.surface === 'string'
+      const rawSurface = f.surface ? (decodedRawSurface ? decodeSurface(f.surface as string) : f.surface as Uint32Array) : undefined
+      let carved = carveWheels && !interior ? carveWheelWells(f.kinds, f.size, f.per, f.low, thing.motor, thing.size, rawSurface) : null
       if (carved && !thing.wheelProfile) thing.wheelProfile = carved.profile
       const kinds = carved ? carved.kinds : f.kinds
-      const piece = o.look!(kinds, f.size, { smooth: !interior, fallback: carved ? f.kinds : undefined })
+      const surface = carved ? carved.surface : rawSurface
+      let piece: Piece
+      try {
+        piece = o.look!(kinds, f.size, { smooth: true, fallback: carved ? f.kinds : undefined, surface })
+      } finally {
+        if (decodedRawSurface && rawSurface) releaseBuffer(rawSurface.buffer)
+        if (carved?.surface) releaseBuffer(carved.surface.buffer)
+      }
       // Placed by its low corner, so that a part is where `low` says however it is turned.
       piece.born.com = [0, 0, 0]
       piece.cell = 0
       // Keep unmounted/woken parked vehicle lamps explicitly off (lampAxis = front + 1) so pieces.ts never lights them as generic lamps.
       if ((thing.controls ?? 'drive') === 'drive') piece.lamps = [0, 0, 0, thing.motor.front + 1]
+      // Its detail atlas: four of its texels to a cell of 2.5 cm, so sixteen over this look's cells to the 10 cm.
+      if (f.detail && !interior) piece.detail = f.detail + Math.round(16 / f.per)
       return { piece, kinds, size: f.size, low: f.low, per: f.per, glass: interior ? EMPTY_GLASS : glassOf(kinds, f.size) }
     }))
-    // The eye where it sees out (#74): once, as its look is worn, and kept on it for the seat, its dents and its card.
+    // The eye where it sees out (#74) and the cabin envelope where the rider sits: measured once as its look is worn.
     const eye = clearEye(eyeOf(thing), thing.motor.front, parts)
     if (eye) thing.eye = eye
+    thing.cabin = fitCabin(thing.size, thing.motor.front, thing.seats, thing.eye ?? eyeOf(thing), parts)
     const queued = pendingDents.get(thing)
     if (queued) {
       pendingDents.delete(thing)
       for (const q of queued) applyDent(thing, q.at, q.normal, q.speed, q.push, q.pose)
     }
+    // On phones, solo ambient cars keep carved skins on `looks`/`piece.skin` and only need box metadata on
+    // `thing.fine`, so drop the duplicate uncarved `Uint16Array` reference right after `wear()` (#544).
+    if (!o.world && DEVICE === 'phone' && thing.ambient && thing.fine?.length) {
+      thing.fine = thing.fine.map((f) => ({
+        size: f.size,
+        per: f.per,
+        low: f.low,
+        cells: EMPTY_FINE_CELLS,
+        ...(f.detail !== undefined ? { detail: f.detail } : {}),
+      }))
+    }
   }
-  const unwear = (thing: Thing) => {
+  const unwear = (thing: Thing, keepPrimaryDent = false) => {
     pendingDents.delete(thing)
+    clearVehicleSteer(thing.id)
     // Its dents go with its look: a body's id may be given to another thing later.
-    looks.get(thing)?.forEach((w, i) => { w.piece.destroy(); dents.clearVehicle(dentId(thing, i)) })
+    looks.get(thing)?.forEach((w, i) => {
+      w.piece.destroy()
+      if (i > 0) dents.clearVehicle(dentId(thing, i))
+    })
+    if (!keepPrimaryDent) dents.clearVehicle(dentId(thing, 0))
     looks.delete(thing)
     thing.fine = undefined
     thing.finePending = undefined
+  }
+  /**
+   * A thing cut, living on (#332): its fine look is of the whole of it and nothing here can cut it as the core cut
+   * the cells (the page is told faces, not cells), so it is let go for good and its own cells, as cut, are drawn. Its
+   * wheels are drawn on its feet as on any coarse body, and its riders sit where its own cells have room for them
+   * (`bare`). Dents from the main fine part carry over to the coarse grid's corner.
+   */
+  const cut = (thing: Thing) => {
+    unwear(thing, true)
+    thing.kept = undefined
+    thing.cabin = undefined
+    thing.wheelProfile = undefined
+    if (thing.bare) {
+      thing.seats = thing.bare.seats
+      thing.eye = thing.bare.eye
+      thing.seat = thing.seats[0] ? [thing.seats[0][0] - thing.size[0] / 2, thing.seats[0][1] - thing.size[1] / 2, thing.seats[0][2] - thing.size[2] / 2] : undefined
+    }
+    if (thing === riding) syncRepairBtn()
   }
   /** Where a part of a thing's look is when its body is at `pos` turned `rot` (as `follow` places it). */
   const partAt = (thing: Thing, body: Piece, w: Worn, pos: readonly number[], rot: readonly number[]): [number, number, number] => {
@@ -689,7 +935,7 @@ export function living(o: {
     if (!worn || !body) {
       if (!worn && (thing.fine?.length || thing.kept?.length || thing.finePending)) {
         const list = pendingDents.get(thing) ?? []
-        const snap: Placed | undefined = pose ?? (body ? { id: thing.id, pos: [...body.pos] as [number, number, number], rot: [...body.rot] as [number, number, number, number] } : undefined)
+        const snap: Placed | undefined = pose ? { id: pose.id, pos: [pose.pos[0], pose.pos[1], pose.pos[2]], rot: [pose.rot[0], pose.rot[1], pose.rot[2], pose.rot[3]] } : (body ? { id: thing.id, pos: [...body.pos] as [number, number, number], rot: [...body.rot] as [number, number, number, number] } : undefined)
         if (list.length < 6) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose: snap }); pendingDents.set(thing, list) }
         if (thing === riding) syncRepairBtn()
       }
@@ -742,6 +988,7 @@ export function living(o: {
   const dent = (thing: Thing, s: Struck, pose: Placed | undefined) => applyDent(thing, s.at, undefined, s.speed, s.push, pose)
   const setLamps = (thing: Thing | null, lamps?: [number, number, number, number]) => {
     if (!thing) return
+    lampsOf.set(thing, lamps)
     const body = o.piece(thing.id)
     if (body) body.lamps = lamps
     for (const w of looks.get(thing) ?? []) w.piece.lamps = lamps
@@ -755,6 +1002,18 @@ export function living(o: {
     else lightMode = 'low'
   }
   const follow = () => {
+    // A cut thing is drawn as its own piece, made again on each of its births (main.ts, after `heard`; for a page that
+    // joins, before the thing is): it is given the lamps the thing has, or theirs off, never left to be lit as any
+    // lamp is (#332).
+    for (const thing of things) {
+      if (!isCarved(thing)) continue
+      const body = o.piece(thing.id)
+      const want = lampsOf.has(thing) ? lampsOf.get(thing) : (thing.controls ?? 'drive') === 'drive' ? [0, 0, 0, thing.motor.front + 1] as [number, number, number, number] : undefined
+      if (body) {
+        if (body.lamps !== want) body.lamps = want
+        body.deform = dents.get(dentId(thing, 0))
+      }
+    }
     const ex = o.pose.x * M, ey = o.pose.y * M, ez = o.pose.z * M
     for (const [thing, worn] of looks) {
       const body = o.piece(thing.id)
@@ -848,14 +1107,27 @@ export function living(o: {
   }
   // In a shared world a thing lives when the world says which body it is: what it is comes from its record.
   const hoped = new Map<string, (thing: Thing) => void>()
+  const tellWrecked = (thing: Thing) => {
+    o.hud.notice(thing.name ? `Your ${thing.name} is wrecked` : 'Vehicle wrecked', 4000)
+  }
   if (o.world) o.world.onliving = ({ thing: ref, body }) => {
     const was = things.findIndex((t) => t.ref === ref)
-    if (was >= 0) { const old = things[was]; old.alive = false; things.splice(was, 1); unwear(old); if (riding === old) mount(null) }
+    if (was >= 0) {
+      const old = things[was]
+      old.alive = false
+      things.splice(was, 1)
+      unwear(old)
+      if (riding === old) {
+        mount(null)
+        if (!body) tellWrecked(old)
+      }
+    }
     const record = o.made?.().all.get(ref), controls = controlsOf(record?.controls)
     if (!body || !record || !controls) return
-    const b = record.box, thing: Thing = { id: body, ref, alive: true, name: record.name, cells: new Int32Array(0), size: [b[3] - b[0], b[4] - b[1], b[5] - b[2]], low: [b[0], b[1], b[2]], motor: controls.motor, controls: controls.scheme, seats: controls.seats, eye: controls.eye, kept: controls.fine, facts: factsLine(record.facts) || undefined, seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined }
+    const b = record.box, thing: Thing = { id: body, ref, alive: true, name: record.name, cells: new Int32Array(0), size: [b[3] - b[0], b[4] - b[1], b[5] - b[2]], low: [b[0], b[1], b[2]], motor: controls.motor, controls: controls.scheme, seats: controls.seats, eye: controls.eye, bare: controls.bare, kept: controls.fine, facts: factsLine(record.facts) || undefined, seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined }
     things.push(thing)
-    const kept = controls.fine
+    if (isCarved(thing)) cut(thing)
+    const kept = thing.kept
     if (kept?.length && o.look) void Promise.all(kept.map(fetchKinds)).then((all) => wear(thing, kept.flatMap((f, i) => { const kinds = all[i]; return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })))
     hoped.get(ref)?.(thing)
     hoped.delete(ref)
@@ -873,12 +1145,32 @@ export function living(o: {
     }
     return out
   }
+  /**
+   * Where whoever gets off a thing stands, as the eye (metres): beside its right side and then its left, past half its
+   * width across its front (#333), at their own height over the road it stands on, whatever the driving camera was
+   * doing; on top of it if both sides are walled.
+   */
+  const offAt = (thing: Thing, at: { at: readonly number[]; front: readonly number[] }): [number, number, number] => {
+    const across = ((thing.motor.front & 3) < 2 ? thing.size[2] : thing.size[0]) / M / 2 + 1.2
+    const standing = (x: number, z: number) => {
+      const g = o.ground(x, z)
+      return g > at.at[1] / M + 3.0 ? at.at[1] / M + 1.0 : Math.max(g + 1.7, at.at[1] / M + 1.0)
+    }
+    for (const side of [1, -1]) {
+      const x = at.at[0] / M - at.front[2] * across * side, z = at.at[2] / M + at.front[0] * across * side, y = standing(x, z)
+      // Clear from the eye down to the knees (a body is 1.4 m tall, its eye 1.65 m over its feet).
+      let clear = true
+      for (let dy = 0; dy <= 1.2 && clear; dy += 0.3) clear = !stands(x * M, (y - dy) * M, z * M)
+      if (clear) return [x, y, z]
+    }
+    return [at.at[0] / M, (at.at[1] + thing.size[1]) / M + 1.7, at.at[2] / M]
+  }
   const mount = (thing: Thing | null) => {
     if (riding && riding !== thing) {
       // Set down beside it, a little above the ground.
       tell(riding, 0, 0, 0)
       const at = where(riding)
-      if (at) { o.pose.x = at.at[0] / M - at.front[2] * (riding.size[2] / M / 2 + 1.2); o.pose.z = at.at[2] / M + at.front[0] * (riding.size[2] / M / 2 + 1.2); o.pose.y = Math.max(o.pose.y, o.ground(o.pose.x, o.pose.z) + 1.7) }
+      if (at) { const off = offAt(riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
     }
     const was = riding
     if (was && was !== thing) setLamps(was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined)
@@ -889,7 +1181,18 @@ export function living(o: {
     // The world is told who rides what, and a body on foot is taken up or set down.
     if (was !== riding) {
       if (was?.ref) o.world?.ride(was.ref, false)
-      if (riding?.ref) o.world?.ride(riding.ref, true)
+      // In a shared world the world says whether there is a seat (#410: two pages rode one kart). Got on at once as ever, and
+      // set down again, told why, if the world says no: someone else has it, or it is gone, or the world has stopped.
+      // (Alone, with no world to ask, nothing is asked and nothing is undone.)
+      if (riding?.ref && o.world) {
+        const asked = riding
+        void Promise.resolve(o.world.ride(riding.ref, true)).then((said) => {
+          if ((said !== 'full' && said !== 'gone' && said !== 'down') || riding !== asked) return
+          mount(null)
+          const name = asked.name || 'that'
+          o.hud.notice(said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
+        })
+      }
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
       if (!riding) { leave?.(); leave = null; if (was && (was.controls ?? 'drive') === 'drive') { o.audio?.radio?.('exit'); o.audio?.event('exit', 0.65, powertrainOf(was)) } }
       else if (was && (was.controls ?? 'drive') === 'drive' && (riding.controls ?? 'drive') !== 'drive') o.audio?.radio?.('exit')
@@ -929,6 +1232,7 @@ export function living(o: {
 
   return {
     things, struck, where, mount, view,
+    carved: isCarved,
     corners: (thing) => {
       const all: [number, number, number][] = []
       for (let i = 0; i < 8; i++) { const p = placeOf(thing, [i & 1 ? thing.size[0] : 0, i & 2 ? thing.size[1] : 0, i & 4 ? thing.size[2] : 0]); if (!p) return null; all.push(p) }
@@ -944,13 +1248,22 @@ export function living(o: {
     get rider() {
       const at = riding && where(riding)
       if (!riding || !at) return null
-      const off = turned(at.rot, riding.seat ?? [0, -3, 0])
+      // On the seat where the body is now (its middle of mass is where the core found it, not the box's middle, #333).
+      const cabin = riding.cabin
+      const localSeat: readonly [number, number, number] = cabin
+        ? cabin.seat
+        : riding.seats?.[0] ?? [riding.size[0] / 2, Math.max(0, riding.size[1] / 2 - 3), riding.size[2] / 2]
+      const placed = placeOf(riding, localSeat)
+      const fallbackOff = placed ? null : turned(at.rot, riding.seat ?? [0, -3, 0])
+      const worldAt: [number, number, number] = placed ?? [at.at[0] + fallbackOff![0], at.at[1] + fallbackOff![1], at.at[2] + fallbackOff![2]]
       const lf = FRONTS[riding.motor.front] ?? FRONTS[0]
       return {
-        at: [at.at[0] + off[0], at.at[1] + off[1], at.at[2] + off[2]] as [number, number, number],
+        at: worldAt,
         yaw: Math.atan2(at.front[0], -at.front[2]),
         localYaw: Math.atan2(lf[0], -lf[2]),
         frame: [...at.rot] as [number, number, number, number],
+        enclosed: cabin?.enclosed ?? false,
+        ...(cabin?.enclosed ? { cabinHeight: +(cabin.ceilY - cabin.floorY).toFixed(2), cabinHalfW: cabin.halfW } : {}),
       }
     },
     get near() { return near },
@@ -976,7 +1289,7 @@ export function living(o: {
         ).then((kept) => {
           if (!hoped.has(ref)) return
           const fine = kept.filter((f): f is FineKept => f !== null)
-          const controls: Controls = { scheme: making.controls ?? 'drive', motor: making.motor, ...(making.seats ? { seats: making.seats, size: making.size } : {}), ...(making.eye ? { eye: making.eye } : {}), ...(fine.length ? { fine } : {}) }
+          const controls: Controls = { scheme: making.controls ?? 'drive', motor: making.motor, ...(making.seats ? { seats: making.seats, size: making.size } : {}), ...(making.eye ? { eye: making.eye } : {}), ...(making.bare ? { bare: making.bare } : {}), ...(fine.length ? { fine } : {}) }
           void world.ask({ edit: [1, r.length / 5, ...r], release: [making.low[0] - 2, making.low[1] + 1, making.low[2]], thing: { id: ref, name: making.name, wish: '', at: [making.low[0] + (making.size[0] >> 1), making.low[1], making.low[2] + (making.size[2] >> 1)], size: making.size, facing: 'east', controls } }).then((taken) => { if (!taken) none() }, () => none())
         }, () => none())
         return
@@ -1001,13 +1314,31 @@ export function living(o: {
     },
     place(thing, at, rot) { if (o.world) return; o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } }); o.wake() },
     forget() {
+      carvedBodies.clear()
       if (riding) mount(null)
       for (const thing of things) { thing.alive = false; unwear(thing) }
       things.length = 0; struck.length = 0; near = null; cue?.remove(); cue = null
       for (const w of waiting.splice(0)) w.done({ ...w.making, id: 0, alive: false })
     },
     heard(answer, told) {
-      if (answer.spawned !== undefined) {
+      // A thing cut and living on is born again under its own id, told as carved (#332): drawn on, its fine look hid
+      // the cut, and what was cut off fell beside a whole car (`cut`). Whoever rides it rides on. What the core says of
+      // each birth is kept by id even with no thing for it yet: a page that joins hears the births first. (Before a thing
+      // made in this answer is: its own birth, not carved, says so of an id a body before it had.)
+      for (const born of told.born) {
+        if (!born.carved) { carvedBodies.delete(born.id); continue }
+        const thing = things.find((t) => t.id === born.id), previous = carvedBodies.get(born.id)
+        carvedBodies.set(born.id, born.low)
+        if (!thing) continue
+        const part = looks.get(thing)?.[0]
+        if (previous || part) {
+          const offset: [number, number, number] = [0, 0, 0]
+          for (let a = 0; a < 3; a++) offset[a] = (previous?.[a] ?? (thing.low[a] + (part?.low[a] ?? 0))) - born.low[a]
+          dents.reframeVehicle(dentId(thing, 0), part ? 1 / part.per : 1, offset)
+        }
+        if (!previous) cut(thing)
+      }
+      if (answer.spawned !== undefined && !told.figures.length) {
         const next = waiting.shift()
         if (next) {
           const m = next.making, thing: Thing = { ...m, id: answer.spawned, alive: answer.spawned > 0, seat: m.seats?.[0] ? [m.seats[0][0] - m.size[0] / 2, m.seats[0][1] - m.size[1] / 2, m.seats[0][2] - m.size[2] / 2] : undefined }
@@ -1033,34 +1364,53 @@ export function living(o: {
               o.dropped?.(victim.id)
             }
             things.push(thing)
-            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })
+            const parts = (m.fine ?? []).flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface }] : [] })
             if (parts.length) wear(thing, parts)
             else if (m.finePending) {
               void m.finePending.then((fine) => {
                 if (!thing.alive || !things.includes(thing)) return
                 thing.finePending = undefined
-                if (!fine?.length) { pendingDents.delete(thing); return }
+                if (!fine?.length || isCarved(thing)) { pendingDents.delete(thing); return }
                 thing.fine = fine
-                wear(thing, fine.flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] }))
+                wear(thing, fine.flatMap((f) => { const kinds = kindsOf(f); return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface }] : [] }))
               }, () => {
                 thing.finePending = undefined
                 pendingDents.delete(thing)
               })
+            } else if (m.cells.length) {
+              thing.cabin = fitCabin(m.size, m.motor.front, m.seats, m.eye, [{ kinds: m.cells, size: m.size, per: 1, low: [0, 0, 0] }])
             }
           }
           next.done(thing)
         }
       }
       for (const id of told.broke) {
+        carvedBodies.delete(id)
         const thing = things.find((t) => t.id === id)
         if (!thing) continue
-        // Broken: it lives no more, and whoever rode it is on their own feet where it broke.
+        // Broken: it lives no more, and whoever rode it is on their own feet where it broke — tell them why (#364).
         thing.alive = false
         things.splice(things.indexOf(thing), 1)
         unwear(thing)
-        if (riding === thing) mount(null)
+        if (riding === thing) {
+          mount(null)
+          tellWrecked(thing)
+        }
       }
-      for (const state of told.live) { const thing = things.find((t) => t.id === state.id); if (thing) thing.state = state }
+      for (const state of told.live) {
+        const thing = things.find((t) => t.id === state.id)
+        if (thing) {
+          const repairChanged = thing.state?.needsRepair !== state.needsRepair
+          thing.state = state
+          if (thing === riding && repairChanged) syncRepairBtn()
+          // A rolling vehicle's LIVE frame is [steer_rad, 0, 0, 1] (#333); anything else is a real turn (a body
+          // given its own down), whose x is not a steering angle.
+          const f = state.frame
+          if (thing.motor.feet.length > 0 && !(thing.motor.steer === 0 && thing.motor.upright > 0) && f[1] === 0 && f[2] === 0 && f[3] === 1) {
+            setVehicleSteer(state.id, f[0])
+          }
+        }
+      }
       // The hardest blow each vehicle wearing a look took in this answer (#37): the core tells a pair's meeting each
       // step, and one crash is several of them.
       let hardest: Map<Thing, Struck> | null = null
@@ -1093,6 +1443,10 @@ export function living(o: {
           if (thing !== riding) o.fx?.sparks(s.at, hit)
           o.fx?.crash?.(s.at, hit, s.a === thing.id ? s.kindA : s.kindB, Math.max(...(dents.get(dentId(thing, 0))?.glassCrack ?? [0])) > cracked + 0.05)
         }
+      }
+      if (answer.repaired !== undefined) {
+        const thing = things.find((t) => t.id === answer.repaired)
+        if (thing) repairLook(thing)
       }
     },
     damage: (thing) => dents.get(dentId(thing, 0)) ?? null,
@@ -1138,8 +1492,11 @@ export function living(o: {
     },
     frame(dt) {
       follow()
+      const rawRate = o.rate ? o.rate() : 1
+      const worldRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0
+      const worldDt = dt * worldRate
       // A struck engine steams, then smokes, then burns (#37), under the bonnet at its front: only near the eye, and
-      // gentler where motion is to be reduced.
+      // gentler where motion is to be reduced. It is given the page's dt: puffs.ts `engine` puts it on world time (#452).
       if (o.fx?.engine) for (const [thing, worn] of looks) {
         let level = 0, source: Piece | undefined
         for (const { piece } of worn) {
@@ -1198,18 +1555,20 @@ export function living(o: {
       const boostAsk = isDrive && (o.input.held('ShiftLeft') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5)
       const rainWet = isDrive && o.fx ? Math.max(0, Math.min(1, o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
-      const now = `${Math.round(axes.go * 1000)},${Math.round(axes.turn * 1000)},${Math.round(axes.rise * 1000)},${boostAsk ? 1 : 0},${Math.round(rainWet * 10)}`
+      // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so
+      // `tell` no longer duplicates wetness per rider.
+      const now = `${Math.round(axes.go * 1000)},${Math.round(axes.turn * 1000)},${Math.round(axes.rise * 1000)},${boostAsk ? 1 : 0}`
       since += dt
       if (now !== said || asked || (since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
-        tell(riding, axes.go, axes.turn, axes.rise, asked, isDrive ? boostAsk : undefined, isDrive ? rainWet : undefined)
+        tell(riding, axes.go, axes.turn, axes.rise, asked, isDrive ? boostAsk : undefined)
         said = now
         since = 0
       }
       // The head still turns, round the thing.
       const [right, up] = o.input.turn()
       const at = where(riding)
-      // Driving telemetry, 6-speed gearbox, procedural engine/tire/road audio, and tire smoke / skidmarks / light pools.
-      let longAcc = 0, latSpeed = 0, fwdSpeed = 0, horizSpeed = 0, slipAmt = 0, drifting = false, onWheels = riding.motor.feet.length, rough = 0
+      // Driving telemetry, 6-speed gearbox, procedural engine/tire/road audio, and tire smoke / skidmarks.
+      let longAcc = 0, latSpeed = 0, fwdSpeed = 0, horizSpeed = 0, slipAmt = 0, drifting = false, onWheels = riding.motor.feet.length, rough = 0, tyreSmoke = 0
       let boostFuel = 1, boosting = false, launching = false, burnoutCharge = 0
       if (isDrive && at && dt > 0) {
         const pt = powertrainOf(riding)
@@ -1238,8 +1597,9 @@ export function living(o: {
         launching = riding.state ? riding.state.launching : false
         burnoutCharge = riding.state ? riding.state.burnout : 0
         // Suspension landing thump, camera punch & bottom-out scrape sparks after cresting an SF hill.
-        if (prevOn === 0 && onWheels >= 2 && velSm[1] < -20) {
-          const drop = Math.min(1, (-velSm[1] - 18) / 70)
+        const fall = landed(air, onWheels, velSm[1])
+        if (fall < -20) {
+          const drop = Math.min(1, (-fall - 18) / 70)
           o.audio?.event('thump', 0.4 + drop * 0.6, pt)
           o.input.pulse?.('land', 0.4 + drop * 0.6)
           cam.shake(0.01 + drop * 0.024)
@@ -1248,21 +1608,28 @@ export function living(o: {
             o.fx?.sparks([at.at[0], at.at[1] - riding.size[1] * 0.45, at.at[2]], 0.35 + drop * 0.55)
           }
         }
-        prevOn = onWheels
         const handbraking = axes.rise > 0.1
         const braking = (axes.go < -0.1 && fwdSpeed > 8) || (axes.go > 0.1 && fwdSpeed < -8)
         const slipAngle = horizSpeed > 18 ? Math.abs(Math.atan2(latSpeed, Math.abs(fwdSpeed) + 8)) : 0
         drifting = grounded && horizSpeed > 26 && (slipAngle > 0.17 || (handbraking && Math.abs(axes.turn) > 0.15 && horizSpeed > 28))
         const burnout = grounded && ((handbraking && axes.go > 0.5 && horizSpeed < 38) || burnoutCharge > 0.05) ? Math.min(1, 0.75 + burnoutCharge * 0.25) : 0
+        // The core pins the steering wheels only while it is in a burnout itself (living.rs `in_burnout`): slow, throttle
+        // and handbrake both past half. The page's `burnout` look lasts longer (charge decay, up to 38 cells/s), so the
+        // front-wheel lock follows the core's own test, not the look (#349 review).
+        const pinned = grounded && axes.rise > 0.5 && axes.go > 0.5 && Math.abs(fwdSpeed) < 18
         const launchSlip = grounded && launching ? 0.58 : 0
         const lockup = grounded && braking && Math.abs(fwdSpeed) > 35 && Math.abs(axes.go) > 0.6 ? 0.45 : 0
-        slipAmt = grounded ? Math.max(0, Math.min(1, Math.max(burnout, launchSlip, lockup, (slipAngle - 0.12) * 1.9 + (handbraking && horizSpeed > 24 ? 0.42 : 0)))) : 0
+        const slideSlip = (slipAngle - 0.12) * 1.9
+        const slipRolling = Math.max(launchSlip, lockup, slideSlip + (handbraking && horizSpeed > 24 ? 0.42 : 0))
+        slipAmt = grounded ? Math.max(0, Math.min(1, Math.max(burnout, slipRolling))) : 0
+        // The burnout look belongs to the driven rear wheels; front (steering) wheels show only their own slip.
+        // The handbrake acts on the rear axle only, so its slip is not the front wheels' either.
+        const slipFront = grounded ? Math.max(0, Math.min(1, Math.max(launchSlip, lockup, slideSlip))) : 0
         // 6-speed gearbox + rev limiter for combustion vehicles; smooth single-speed direct-drive curve for EVs & e-scooters.
         const top = Math.max(120, riding.motor.top)
         const RATIOS = [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06]
         shiftCool = Math.max(0, shiftCool - dt)
         popCool = Math.max(0, popCool - dt)
-        exhaustFlash = Math.max(0, exhaustFlash - dt * 5.6)
         const exhaustDir = [-at.front[0], 0.05, -at.front[2]] as const
         // Place exhaust tips cleanly at the rear bumper diffuser (combustion vehicles only — EVs & e-scooters have zero tailpipes).
         const fAxis = riding.motor.front
@@ -1290,9 +1657,8 @@ export function living(o: {
           }
         }
         const fireExhaust = (pop: boolean, boost: boolean) => {
-          if (!isCombustion) return
+          if (!isCombustion || worldRate <= 0) return
           for (const tip of rearTips) o.fx?.exhaust(tip, exhaustDir, pop, boost)
-          if (pop) exhaustFlash = 1
         }
         if (boosting && !wasBoosting) {
           o.audio?.event('pop', 0.85, pt)
@@ -1303,7 +1669,7 @@ export function living(o: {
           fireExhaust(true, false)
         }
         if (boosting) {
-          boostAcc += dt * 30
+          boostAcc += worldDt * 30
           if (boostAcc >= 1) {
             boostAcc -= Math.floor(boostAcc)
             fireExhaust(false, true)
@@ -1374,12 +1740,14 @@ export function living(o: {
         wasThrottle = axes.go
         wasDrifting = drifting
         const kmh = Math.abs(fwdSpeed) * 0.36
-        const mat = o.fx ? o.fx.surface(Math.round(at.at[0]), Math.round(at.at[2])) : 6
-        // Materials 1..4 are earth, rock, grass, sand (earth/grass/sand off-road); 6..12 are asphalt, concrete, brick, etc. (paved).
-        const offroad = mat === 1 || mat === 3 || mat === 4 || mat === 13
+        // The column under its middle and how high its body is over the ground there, as the core reads them.
+        const sx = Math.floor(at.at[0]), sz = Math.floor(at.at[2]), body = o.piece(riding.id)
+        const elevated = !!body && at.at[1] - body.born.com[1] > o.ground(sx / M, sz / M) * M + 10
+        const on = rollingOn(o.fx ? o.fx.surface(sx, sz) : 6, elevated, rainWet)
+        const offroad = on.surface === 'offroad'
         const paved = !offroad
-        const wet = rainWet > 0.2
-        rough = grounded ? (paved ? (wet ? 0.32 : 0.05) : 0.9) : 0
+        const wet = on.surface === 'wet'
+        rough = grounded ? on.rough : 0
         const tone = Math.max(0, Math.min(1, (top - 180) / 360))
         const regenLoad = !isCombustion && braking ? 0.42 : 0
         const load = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1 + regenLoad) + (drifting || boosting ? 0.25 : 0)))
@@ -1392,7 +1760,7 @@ export function living(o: {
         boostEnergyPunch += (motion * (boosting ? 0.35 : 0) - boostEnergyPunch) * Math.min(1, dt * 5.5)
         updateDriveHud(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge)
         telemetryNow = { kmh, gear, rpm, slip: slipAmt, drifting, cam: cam.mode, fovAdd: cam.fovAdd + boostFovPunch, boost: boostFuel, boosting, burnout: burnoutCharge, surface: offroad ? 'offroad' : wet ? 'wet' : 'paved' }
-        wheelDriveNow = { id: riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, decel: Math.max(0, -longAcc) }
+        wheelDriveNow = { id: riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc) }
         // Sync dynamic vehicle lamp emissives (brake, reverse, headlights) on the vehicle body & fine look pieces.
         const dark = o.fx ? Math.max(0, Math.min(1, 1 - o.fx.day() * 1.15)) : 0
         const headLevel = headlightLevel(dark)
@@ -1401,22 +1769,27 @@ export function living(o: {
         const lampRev = gear === -1 ? 1 : 0
         lampState[0] = lampBrake; lampState[1] = lampRev; lampState[2] = headLevel; lampState[3] = riding.motor.front + 1
         setLamps(riding, lampState)
-        // Tire smoke, skidmarks, and road light pools (brake/tail glow, exhaust flame flash, nitrous splash, reverse pool, and headlights).
+        // Tire smoke and skidmarks (spawning on world time, #414).
         if (o.fx) {
           const rearFeet = riding.motor.feet.filter((f) => f.drives || !f.steers)
           const wheels = rearFeet.length ? rearFeet : riding.motor.feet
-          smokeAcc += dt * (18 + slipAmt * 38)
-          const emitSmoke = smokeAcc >= 1
+          smokeAcc += worldDt * (18 + slipAmt * 38)
+          const emitSmoke = worldRate > 0 && smokeAcc >= 1
           if (emitSmoke) smokeAcc -= Math.floor(smokeAcc)
           const smokeCol: readonly [number, number, number] = wet ? [0.76, 0.83, 0.90] : paved ? [0.86, 0.87, 0.90] : [0.64, 0.52, 0.36]
           const trackCol: readonly [number, number, number] = paved ? (wet ? [0.025, 0.035, 0.05] : [0.03, 0.03, 0.035]) : [0.16, 0.11, 0.07]
           for (let i = 0; i < wheels.length; i++) {
             const f = wheels[i], p = placeOf(riding, [f.at[0], f.at[1] - f.reach * 0.72, f.at[2]])
             if (!p || !grounded) { o.fx.lift(i); continue }
-            const markStrength = slipAmt > 0.14 ? Math.min(1, slipAmt * 1.12) : 0
+            // While the core holds a burnout it locks the steering (front) wheels and spins only the rear ones (#333);
+            // as the burnout look fades (charge decay, partial handbrake) the fronts keep only their own slip.
+            const wheelSlip = !f.steers ? slipAmt : pinned ? 0 : slipFront
+            const markStrength = wheelSlip > 0.14 ? Math.min(1, wheelSlip * 1.12) : 0
             if (markStrength > 0) o.fx.track(i, p, markStrength, trackCol)
             else o.fx.lift(i)
-            const puffLevel = Math.max(slipAmt, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
+            const puffLevel = Math.max(wheelSlip, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
+            // The chase eye rises over the cloud a slide lays (#333): the slip that smokes, not spray or dust at speed.
+            if (!f.steers && wheelSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, wheelSlip)
             if (emitSmoke && puffLevel > 0.13) o.fx.smoke(p, [-velSm[0] * 0.16, 4.2 + puffLevel * 9, -velSm[2] * 0.16], puffLevel, smokeCol)
           }
         }
@@ -1473,7 +1846,8 @@ export function living(o: {
           frontAxis: riding.motor.front, topSpeed: Math.max(120, riding.motor.top),
           place: (local) => placeOf(riding!, local),
           vel: velSm, fwdSpeed, latSpeed, horizSpeed, longAcc: longAcc + (boosting ? 75 : launching ? 45 : 0), steer: axes.turn, drifting,
-          feet: onWheels, turn: [right, up], lookBack: o.input.held('KeyX') || !!gp?.lookBack, reducedMotion: reducedMotion.matches,
+          feet: onWheels, touches: riding.state ? riding.state.touches : 0, turn: [right, up], lookBack: o.input.held('KeyX') || !!gp?.lookBack, reducedMotion: reducedMotion.matches,
+          smoke: tyreSmoke,
         })
         if (telemetryNow) telemetryNow.fovAdd = cam.fovAdd + boostFovPunch
         return true
@@ -1493,7 +1867,9 @@ export function living(o: {
         // Not through a wall (#367), as the eye on foot (person.ts `clearWay`): from over the thing's middle out to where
         // the eye would ride, as far as the way is clear; in at once, out again slowly. Driven beside house fronts the
         // eye was inside them for 70 frames of 166, and a frame drawn from inside a wall took 50 ms.
-        const head = [at.at[0], at.at[1] + riding.size[1] / 2 + 6, at.at[2]], wantY = Math.max(at.at[1] + (high - look[1] * back) * M, o.ground(at.at[0] / M - look[0] * back, at.at[2] / M - look[2] * back) * M + 4)
+        const head = [at.at[0], at.at[1] + riding.size[1] / 2 + 6, at.at[2]]
+        const surfG = o.ground(at.at[0] / M - look[0] * back, at.at[2] / M - look[2] * back) * M
+        const wantY = Math.max(at.at[1] + (high - look[1] * back) * M, surfG > at.at[1] + 25 ? -1e9 : surfG + 4)
         const off = [-look[0] * back * M, wantY - head[1], -look[2] * back * M], free = clearWay(stands, head, off)
         // Where the thing will be in a third of a second, by how it moved since the last frame.
         const going = was && dt > 0 ? [(head[0] - was[0]) / dt * AHEAD, (head[2] - was[2]) / dt * AHEAD] : [0, 0], far = Math.hypot(going[0], going[1])
@@ -1590,8 +1966,11 @@ export function car(low: [number, number, number]): Making {
   // with the driver leant back (moves.ts `drive`) the tallest head is under the roof's liner (test/driver-headroom.mjs).
   const seats: [number, number, number][] = [[19.5, -2.2, 5.5], [19.5, -2.2, 12.5]]
   const eye: [number, number, number] = [19, 10, 5.5]
+  // Cut, it is drawn as `carBody`'s own cells, 3 cells lower than its look (1.0 m to 1.3 m): its riders and the eye
+  // go down with it, the eye under its roof, looking out through its glass (#332).
+  const bare: Bare = { seats: seats.map(([x, y, z]) => [x, y - 3, z]), eye: [eye[0], eye[1] - 3, eye[2]] }
   if (cachedFineCar) {
-    return { ...body, name: 'car', fine: [{ size: cachedFineCar.size, per: 4, low: [0, 0, 0], cells: cachedFineCar.cells }], seats, eye }
+    return { ...body, name: 'car', fine: [{ size: cachedFineCar.size, per: 4, low: [0, 0, 0], cells: cachedFineCar.cells }], seats, eye, bare }
   }
   if (fineCarLoader) {
     if (!fineCarPending) {
@@ -1614,9 +1993,9 @@ export function car(low: [number, number, number]): Making {
         return sculptFineCarSync()
       })
     }
-    return { ...body, name: 'car', finePending: fineCarPending, seats, eye }
+    return { ...body, name: 'car', finePending: fineCarPending, seats, eye, bare }
   }
-  return { ...body, name: 'car', fine: sculptFineCarSync(), seats, eye }
+  return { ...body, name: 'car', fine: sculptFineCarSync(), seats, eye, bare }
 }
 
 /** Alias kept for callers and `?living=finecar` (#61: every car wears a fine look). */

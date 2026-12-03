@@ -206,13 +206,20 @@ export async function kept(entry) {
   return attachAffordances(thing, { rawAffordances: how === 'parts' ? extractRawAffordances(text) : null })
 }
 
+/** Sentinel error thrown inside `settle` when a caller's `AbortSignal` fires before placement completes. */
+const abortError = () => Object.assign(new Error('let go'), { name: 'AbortError', aborted: true })
+/** Whether a model error or signal indicates an explicit user abort (never fall back to an earlier `best`; ordinary errors including non-abort `'let go'` provider failures still fall back). */
+const isAbort = (e, signal) => Boolean(signal?.aborted || e?.aborted || e?.name === 'AbortError')
+
 /**
  * Stands a thing at a place and takes out of it whatever would fall there by the core's own rule, until what is
  * left stands. Resolves to { origin, rows, moved, share, fell }: `share` is how much of it is left (0 to 1), `fell`
  * names the parts that lost cells. Throws an error with `place` if no place near will take it.
  */
-async function settle(world, core, thing, found, facing, clear, lap = () => {}) {
+async function settle(world, core, thing, found, facing, clear, lap = () => {}, signal = null) {
+  if (signal?.aborted) throw abortError()
   const placed = await sited(world, thing, found, facing, clear)
+  if (signal?.aborted) throw abortError()
   lap('site')
   const count = (rows) => rows.reduce((n, r) => n + r[1] - r[0], 0), whole = count(placed.rows), parts = new Map(), all = placed.rows
   let rows = placed.rows
@@ -221,21 +228,29 @@ async function settle(world, core, thing, found, facing, clear, lap = () => {}) 
   // A kept thing that stood whole when it was made (`proved.stands`, make/library.mjs) stands on level ground: it is not asked
   // again. On any other ground, or a thing nobody has seen stand, the core is asked.
   for (let round = 0; round < 16 && rows.length && !(thing.stands && placed.flat) && !thing.living; round++) {
+    if (signal?.aborted) throw abortError()
     const fell = await stands(core, rows)
+    if (signal?.aborted) throw abortError()
     if (!fell.length) break
     const ys = fell.map((i) => rows[i][2]), top = Math.max(...ys), from = top - Math.floor((top - Math.min(...ys)) / 3)
     const gone = new Set(fell.filter((i) => rows[i][2] >= from))
     for (const i of gone) parts.set(rows.from[i], (parts.get(rows.from[i]) ?? 0) + rows[i][1] - rows[i][0])
     rows = Object.assign(rows.filter((_, i) => !gone.has(i)), { from: rows.from.filter((_, i) => !gone.has(i)) })
-    if (round === 15 && (await stands(core, rows)).length) rows = Object.assign([], { from: [] })
+    if (round === 15) {
+      if (signal?.aborted) throw abortError()
+      if ((await stands(core, rows)).length) rows = Object.assign([], { from: [] })
+      if (signal?.aborted) throw abortError()
+    }
   }
   lap('stand')
+  if (signal?.aborted) throw abortError()
   // A thing of finer cells is sent as those, where its stand-in stands (make/fine.mjs). Unless it would make a
   // crowd of them (#367's bound: fine cells in view are paid for in picture size, and that must not add up): where
   // a thing of finer cells bigger than a hand's already stands within 20 m, this one goes in as its stand-in,
   // in the world's own cells. What is for a hand (under a metre) is always fine.
   const big = (size) => Math.max(...size) > HAND_MOST
   const crowd = thing.fine && big(thing.size) ? (await world.things().catch(() => [])).filter((t) => t.grain && !t.held && big(t.size) && Math.hypot(t.at[0] - placed.origin[0], t.at[2] - placed.origin[2]) <= NEAR).length : 0
+  if (signal?.aborted) throw abortError()
   const fine = thing.fine && crowd < FINE_NEAR_MOST ? { grain: thing.fine.grain, rows: fineRows(thing.fine, placed.origin, facing) } : undefined
   // A sector of the world (6.4 m a side) takes rows of finer cells that reach at most so many of its cells, whole or
   // not at all (the core's scratch.rs `FINE_BLOCKS`): a thing that would be refused there is not sent.
@@ -256,7 +271,8 @@ async function settle(world, core, thing, found, facing, clear, lap = () => {}) 
  * Sends a thing that stands at its place, written down before and after. `clear`: the cells of its box are emptied
  * first. `replaces`: the id of a thing it is sent in place of, taken out on the same ask (serve.mjs: both or neither).
  */
-async function deliver({ out, thing, placed, world, by, journal, wish, facing, clear, replaces, say, lap = () => {} }) {
+async function deliver({ out, thing, placed, world, by, journal, wish, facing, clear, replaces, say, lap = () => {}, signal = null }) {
+  if (signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
   // What goes: the rows it stands as, or for a thing of finer cells those (and then only if all of its stand-in stands: it is sent whole).
   const fine = placed.fine
   Object.assign(out, { name: thing.name, size: thing.size, parts: thing.parts, cells: thing.fine?.filled ?? thing.filled, crumbs: thing.crumbs, rows: (fine?.rows ?? placed.rows).length, grain: fine?.grain, coarse: placed.coarse || undefined, origin: placed.origin, moved: placed.moved, ...(thing.affordances?.length ? { affordances: thing.affordances } : {}) })
@@ -270,13 +286,19 @@ async function deliver({ out, thing, placed, world, by, journal, wish, facing, c
   if (t) {
     let fine
     try { fine = t.look.length ? await world.keepLook(t.look) : [] } catch (e) { return { ...out, state: 'refused', why: e.message } }
+    if (signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
     lap('look kept')
     record = { ...record, controls: { ...t.controls, ...(fine.length ? { fine } : {}) }, ...(thing.living.living.facts ? { facts: thing.living.living.facts } : {}) }
     out.size = t.body.size
   }
+  if (signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
   say('sending it', { stage: 'sending', id, name: thing.name, at: placed.origin, size: t ? t.body.size : thing.size, facing })
   if (clear) await world.empty(emptied(placed.rows), by)
   await journal.note({ id, state: 'sending', world: world.address, by, wish, name: thing.name, model: out.model, facing, origin: placed.origin, rows: fine?.rows ?? placed.rows, grain: fine?.grain, stood: fine ? placed.rows : undefined, living: t ? true : undefined })
+  if (!clear && signal?.aborted) {
+    await journal.note({ id, state: 'refused', why: 'let go' })
+    return { ...out, state: 'refused', why: 'let go' }
+  }
   lap('written down')
   // Its record goes on the same ask as its cells (#243): the world has neither without the other, and never two of one id.
   const sent = await world.send(placed.rows, by, { fine, settle: fine ? 4000 : 1500, replaces, thing: { id, name: thing.name, wish, at: placed.origin, size: t ? t.body.size : thing.size, facing, ...record } })
@@ -362,12 +384,14 @@ async function enlivened(thing, say) {
  * under it, what is in the way and what the world says when it is laid are checked every time.
  * Resolves with `times`: [stage, ms] for each stage, and for a program or cells `toCells()`: the thing as cells, to keep.
  */
-export async function make({ wish = '', picture, page, world, where, fill, grow = 'cap', facing, by = 'maker', journal = NOWHERE, model = async () => { throw new Error('no model is connected') }, how = 'parts', proved = {}, instead, tries = TRIES, dry = false, qa = null, core = CORE, say = () => {} }) {
+export async function make({ wish = '', picture, page, world, where, fill, grow = 'cap', facing, by = 'maker', journal = NOWHERE, model = async () => { throw new Error('no model is connected') }, how = 'parts', proved = {}, instead, tries = TRIES, dry = false, qa = null, core = CORE, say = () => {}, signal = null }) {
   const lap = lapper()
   wish = String(wish).trim().slice(0, 400)
   if (!wish && !picture && !page) return { state: 'refused', why: 'say what to make' }
+  if (signal?.aborted) return { wish, facing, tries: 0, ms: 0, cost: 0, times: lap.times, state: 'refused', why: 'let go' }
   // In place of a thing that stands (`instead`), it goes where that one stands: on the cell under its lowest.
   const found = instead?.id ? { spot: [instead.at[0], instead.at[1] - 1, instead.at[2]], eye: null, wall: false } : await ground(world, where)
+  if (signal?.aborted) return { wish, facing, tries: 0, ms: 0, cost: 0, times: lap.times, state: 'refused', why: 'let go' }
   if (found.why) return { state: 'refused', why: found.why }
   const { spot, eye } = found
   facing ??= eye ? towards(spot, eye) : 'south'
@@ -393,10 +417,16 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
   /** The best of what the replies gave so far: the thing, where it stands, and how much of what was described is left. */
   let prompt = first, best = null, why = ''
   for (; out.tries < tries;) {
+    if (signal?.aborted) { if (out.swapped && best) break; return { ...out, state: 'refused', why: 'let go' } }
     out.tries++
     say(`asking the model${out.tries > 1 ? ' again' : ''}`, { stage: 'asking', try: out.tries })
     let got
-    try { got = await model({ system, prompt, pictures }) } catch (e) { if (best) break; return { ...out, state: 'refused', why: e.message } }
+    try { got = await model({ system, prompt, pictures, ...(signal ? { signal } : {}) }) } catch (e) {
+      if (isAbort(e, signal)) { if (out.swapped && best) break; return { ...out, state: 'refused', why: 'let go' } }
+      if (best) break
+      return { ...out, state: 'refused', why: e?.message ?? String(e) }
+    }
+    if (signal?.aborted) { if (out.swapped && best) break; return { ...out, state: 'refused', why: 'let go' } }
     lap('reply')
     out.ms += got.ms; out.cost += got.cost ?? 0; out.model = got.model; out.reply = got.text
     why = ''
@@ -405,6 +435,7 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
         await enlivened(how === 'parts' ? scaled(read(got.text, { lenient: true, most }), times) : await built(got.text, how, proved.joined), say),
         { rawAffordances: how === 'parts' ? extractRawAffordances(got.text) : null, wish, scale: times }
       )
+      if (signal?.aborted) { if (out.swapped && best) break; return { ...out, state: 'refused', why: 'let go' } }
       if (proved.stands) thing.stands = true
       // (What is made only to be kept, below, is kept as cells too.)
       if (thing.made) { const m = thing.made; out.toCells = () => written(m, m.extra) }
@@ -414,24 +445,29 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
       // keeping only and stood nowhere.
       if (instead && !out.swapped) {
         if (!instead.id || !(await asPut(world, instead))) return { ...out, state: 'kept', name: thing.name, size: thing.size }
+        if (signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
         const gone = await undo({ world, id: instead.id, by, journal })
         if (gone.state !== 'undone') return { ...out, state: 'kept', name: thing.name, size: thing.size, why: gone.why }
         out.swapped = true
       }
       // Its size is known from here, a second or two before it is placed and sent: what covers the wait closes round it.
       say('it has a shape', { stage: 'shaped', name: thing.name, size: thing.size, facing })
+      const liveSignal = out.swapped ? null : signal
       let placed = null
-      try { placed = await settle(world, core, thing, found, facing, false, lap) } catch (e) {
+      try { placed = await settle(world, core, thing, found, facing, false, lap, liveSignal) } catch (e) {
+        if (!out.swapped && (signal?.aborted || e?.aborted || e?.name === 'AbortError')) return { ...out, state: 'refused', why: 'let go' }
         if (!e.place) throw e
         // It is made, and no place near will take it: it is held for the asker to say where, not thrown away.
         if (!best) best = { thing, placed: null, share: thing.kept, blocked: e.message, reply: got.text }
         break
       }
+      if (!out.swapped && signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
       const share = thing.kept * placed.share
       if (placed.rows.length && (!best || share > best.share)) best = { thing, placed, share, reply: got.text }
       if (!placed.rows.length) why = 'none of it would stand: nothing of it that reaches the ground carries the rest'
       else if (share < ENOUGH) why = [...thing.left.slice(0, 6), placed.fell.length ? `these would come loose and fall: ${placed.fell.join('; ')}. A join carries only so much: let wood or steel that reaches the ground carry what hangs or reaches out, make what carries thicker, and keep the weight over the feet` : ''].filter(Boolean).join('. ')
     } catch (e) {
+      if (!out.swapped && (signal?.aborted || e?.aborted || e?.name === 'AbortError')) return { ...out, state: 'refused', why: 'let go' }
       if (!refused(e) && !runner?.refused(e) && !unread(e) && !e.form) throw e
       why = e.message
     }
@@ -440,6 +476,7 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
     out.refusals = [...(out.refusals ?? []), why]
     if (out.tries < tries) prompt = program ? again(first, got.text.slice(0, 80_000), why).replace('in the same form', 'as a program') : again(first, got.text.slice(0, 20_000), why)
   }
+  if (!out.swapped && signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
   if (!best) return { ...out, state: 'refused', why }
   const { thing, placed } = best
   // The reply the thing was made from (the best of them), for whoever keeps a library of what was made; and, for a
@@ -451,7 +488,7 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
   if (!placed) return { ...out, state: 'held', why: best.blocked, name: thing.name, size: thing.size, hold: { thing, facing, wish, model: out.model } }
   if (qa) out.qa = probePlacement(placed.rows, qa.worldSampler, qa)
   if (dry) { Object.assign(out, { name: thing.name, size: thing.size, parts: thing.parts, cells: thing.fine?.filled ?? thing.filled, crumbs: thing.crumbs, rows: (placed.fine?.rows ?? placed.rows).length, grain: placed.fine?.grain, origin: placed.origin, moved: placed.moved, ...(thing.affordances?.length ? { affordances: thing.affordances } : {}) }); return { ...out, state: 'dry', made: placed.rows, fine: placed.fine } }
-  return deliver({ out, thing, placed, world, by, journal, wish, facing, say, lap })
+  return deliver({ out, thing, placed, world, by, journal, wish, facing, say, lap, signal: out.swapped ? null : signal })
 }
 
 /**
@@ -459,20 +496,27 @@ export async function make({ wish = '', picture, page, world, where, fill, grow 
  * place, with whatever is in its box emptied first: what stood there is gone, and what stood on that falls.
  * Resolves as `make` does; `held` again if that place will not take it either.
  */
-export async function put({ hold, world, where, clear = false, qa = null, by = 'maker', journal = NOWHERE, core = CORE, say = () => {} }) {
+export async function put({ hold, world, where, clear = false, qa = null, by = 'maker', journal = NOWHERE, core = CORE, say = () => {}, signal = null }) {
   const { thing, wish } = hold
+  if (signal?.aborted) return { wish, facing: hold.facing, tries: 0, ms: 0, cost: 0, model: hold.model, state: 'refused', why: 'let go' }
   // To clear a place is to mean that place: what is looked at, whatever it is.
   const found = clear && where.from ? await world.look(where.from, where.toward).then((m) => (m.at ? { spot: m.at, eye: where.from, wall: false } : ground(world, where))) : await ground(world, where)
+  if (signal?.aborted) return { wish, facing: hold.facing, tries: 0, ms: 0, cost: 0, model: hold.model, state: 'refused', why: 'let go' }
   if (found.why) return { state: 'held', why: found.why, name: thing.name, size: thing.size, hold }
   const facing = found.eye ? towards(found.spot, found.eye) : hold.facing
   const out = { wish, facing, tries: 0, ms: 0, cost: 0, model: hold.model }
   say('a place was found', { stage: 'place', at: found.spot, facing })
   say('it has a shape', { stage: 'shaped', name: thing.name, size: thing.size, facing })
   let placed
-  try { placed = await settle(world, core, thing, found, facing, clear) } catch (e) { if (!e.place && !e.form) throw e; return { ...out, state: 'held', why: e.message, name: thing.name, size: thing.size, hold } }
+  try { placed = await settle(world, core, thing, found, facing, clear, () => {}, signal) } catch (e) {
+    if (signal?.aborted || e?.aborted || e?.name === 'AbortError') return { ...out, state: 'refused', why: 'let go' }
+    if (!e.place && !e.form) throw e
+    return { ...out, state: 'held', why: e.message, name: thing.name, size: thing.size, hold }
+  }
+  if (signal?.aborted) return { ...out, state: 'refused', why: 'let go' }
   if (!placed.rows.length) return { ...out, state: 'held', why: 'it would not stand there', name: thing.name, size: thing.size, hold }
   if (qa) out.qa = probePlacement(placed.rows, qa.worldSampler, qa)
-  return deliver({ out, thing, placed, world, by, journal, wish, facing, clear, say })
+  return deliver({ out, thing, placed, world, by, journal, wish, facing, clear, say, signal })
 }
 
 /**

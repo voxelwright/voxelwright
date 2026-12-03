@@ -458,7 +458,7 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
     pois.push(poi)
   }
 
-  // 1. Curated landmarks, hospitals, parks & neighborhoods from `map.bin`
+  // 1. Landmarks, hospitals, parks & neighborhoods from `map.bin`. Shops are indexed from places.json below.
   if (map) {
     for (let i = 0; i < map.places.length; i++) {
       const p = map.places[i]

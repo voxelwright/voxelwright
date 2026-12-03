@@ -141,7 +141,7 @@ async function runVallejoStreet({ square, rain = 0.85 }, fn) {
   const suv = createMockCarModel('suv', 'car', 46, 19, 17)
   const van = createMockCarModel('van', 'van', 50, 19, 20)
 
-  globalThis.Worker = class { postMessage() {} terminate() {} }
+  globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
   globalThis.matchMedia = () => ({ matches: false })
   globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
   globalThis.fetch = async (url) => {
@@ -267,7 +267,9 @@ for (const rain of [0.85, 0]) {
     const stuckEvents = []
     const seenOnDead = new Set()
     const seenOnRev = new Set()
+    const prevHeading = new Map()
     let maxStuck = 0
+    let maxTurnStep = 0
     let worstOverlap = Infinity
     for (let tick = 0; tick < 1200; tick++) { // 60 s
       step(0.05)
@@ -278,6 +280,15 @@ for (const rain of [0.85, 0]) {
           if (a.stuck > maxStuck) maxStuck = a.stuck
         }
         if (a.road === REVERSE_ROAD) seenOnRev.add(a.id)
+        if (a.road === DEAD_END_ROAD || a.road === REVERSE_ROAD) {
+          const ph = prevHeading.get(a.id)
+          if (ph !== undefined) {
+            let dh = Math.abs(a.heading - ph)
+            if (dh > Math.PI) dh = Math.PI * 2 - dh
+            if (dh > maxTurnStep) maxTurnStep = dh
+          }
+          prevHeading.set(a.id, a.heading)
+        }
       }
       for (let i = 0; i < snap.length; i++) {
         for (let j = i + 1; j < snap.length; j++) {
@@ -292,23 +303,23 @@ for (const rain of [0.85, 0]) {
     }
     const sample = stuckEvents[0]
     check(
-      seenOnDead.size >= 3 && seenOnRev.size >= 3 && stuckEvents.length === 0 && worstOverlap > -2,
-      `rain=${rain}: cars on ${DEAD_END_ROAD} turn around onto ${REVERSE_ROAD} with 0 vehicle_stuck & 0 overlaps (entered=${seenOnDead.size}, reversed=${seenOnRev.size}, maxStuck=${maxStuck.toFixed(1)}s, stuckAnoms=${stuckEvents.length}, worstGap=${Number.isFinite(worstOverlap) ? worstOverlap.toFixed(1) : 'n/a'}${sample ? `, first=s=${sample.s} wait=${sample.wait} stuck=${sample.stuck}s arch=${sample.arch}` : ''})`,
+      seenOnDead.size >= 3 && seenOnRev.size >= 3 && stuckEvents.length === 0 && worstOverlap > -2 && maxTurnStep < 0.35,
+      `rain=${rain}: cars on ${DEAD_END_ROAD} turn around smoothly onto ${REVERSE_ROAD} with 0 vehicle_stuck, 0 overlaps & no 180deg snap (entered=${seenOnDead.size}, reversed=${seenOnRev.size}, maxStuck=${maxStuck.toFixed(1)}s, maxTurnStep=${maxTurnStep.toFixed(2)}rad, stuckAnoms=${stuckEvents.length}, worstGap=${Number.isFinite(worstOverlap) ? worstOverlap.toFixed(1) : 'n/a'}${sample ? `, first=s=${sample.s} wait=${sample.wait} stuck=${sample.stuck}s arch=${sample.arch}` : ''})`,
     )
   })
 }
 
 // ── 3. Dead-end road WITHOUT reverse road (unloaded adjacent square / one-way stub) in rain ──
-console.log('3. Dead-end road without reverse road in rain (rain=0.85, visible)')
+console.log('3. Dead-end road without reverse road in rain (rain=0.85, visible -> unseen)')
 {
   const sq = buildForcedDeadEndSquare({ includeReverse: false })
-  await runVallejoStreet({ square: sq, rain: 0.85 }, async ({ st, step }) => {
+  await runVallejoStreet({ square: sq, rain: 0.85 }, async ({ st, view, step }) => {
     const stuckEvents = []
     const seenOnDead = new Set()
-    let clearedCount = 0
+    let poppedWhileVisible = 0
     let prevOnDead = new Set()
     let maxStuck = 0
-    for (let tick = 0; tick < 1000; tick++) { // 50 s
+    for (let tick = 0; tick < 600; tick++) { // 30 s visible
       step(0.05)
       const snap = st.snapshot(517400, 664250, 2500).filter((c) => c.kind === 'traffic')
       const curOnDead = new Set()
@@ -319,16 +330,24 @@ console.log('3. Dead-end road without reverse road in rain (rain=0.85, visible)'
           if (a.stuck > maxStuck) maxStuck = a.stuck
         }
       }
-      for (const id of prevOnDead) if (!curOnDead.has(id)) clearedCount++
+      for (const id of prevOnDead) if (!curOnDead.has(id)) poppedWhileVisible++
       prevOnDead = curOnDead
       for (const a of findStuckAnomalies(snap)) {
         stuckEvents.push({ tick, id: a.id, road: a.road, s: a.s, stuck: a.stuck, wait: a.wait, arch: a.archetype })
       }
     }
+    const visibleCountBeforeLookAway = prevOnDead.size
+    // Turn camera away (`unseen` = true): retiring cars on the stub must vanish immediately (#379).
+    view.forward = [-view.forward[0], 0, -view.forward[2]]
+    view.right = [-view.right[0], 0, -view.right[2]]
+    step(0.05)
+    step(0.05)
+    const afterLookAway = st.snapshot(517400, 664250, 2500).filter((c) => c.kind === 'traffic' && c.road === DEAD_END_ROAD)
+    const clearedUnseen = visibleCountBeforeLookAway - afterLookAway.length
     const sample = stuckEvents[0]
     check(
-      seenOnDead.size >= 2 && clearedCount >= 2 && stuckEvents.length === 0,
-      `no-reverse dead end clears cleanly with 0 vehicle_stuck (entered=${seenOnDead.size}, cleared=${clearedCount}, maxStuck=${maxStuck.toFixed(1)}s, stuckAnoms=${stuckEvents.length}${sample ? `, first=s=${sample.s} wait=${sample.wait} stuck=${sample.stuck}s arch=${sample.arch}` : ''})`,
+      seenOnDead.size >= 1 && poppedWhileVisible === 0 && clearedUnseen >= 1 && stuckEvents.length === 0,
+      `no-reverse dead end never pops out while visible, raises 0 vehicle_stuck & clears once unseen (entered=${seenOnDead.size}, poppedVisible=${poppedWhileVisible}, clearedUnseen=${clearedUnseen}/${visibleCountBeforeLookAway}, maxStuck=${maxStuck.toFixed(1)}s, stuckAnoms=${stuckEvents.length}${sample ? `, first=s=${sample.s} wait=${sample.wait} stuck=${sample.stuck}s arch=${sample.arch}` : ''})`,
     )
   })
 }

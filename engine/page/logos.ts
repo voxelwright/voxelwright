@@ -2,7 +2,7 @@
 // head office, the mark or the wordmark alone, cut out, with no plate behind it. (A mark in its rounded square is an
 // app's icon, and on a tower it read as one pasted there.) The glyph outlines are the ones Simple Icons publishes
 // (CC0); the marks themselves are their owners' trademarks, shown here only as the sign of a link to the owner's own
-// page on that network.
+// page on that network (GitHub's: to this project's repository there, #305).
 type Pen = OffscreenCanvasRenderingContext2D
 export interface Mark {
   /** What a person would call it. */
@@ -35,6 +35,15 @@ const IN = 'M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-
 const GLITCH = 'M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714Z'
 const GLITCH_FACE = 'M6.857 1.714h13.714v9.429l-3.428 3.428h-3.429l-3 3v-3H6.857z'
 const GLITCH_OUTER = 'M6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0z'
+const OCTOCAT = 'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12'
+/** Its disc is 0.297 lower than Simple Icons' square's middle: drawn that much higher, it is the square's whole height. */
+const OCTOCAT_DROP = 0.297
+/** The cat's face drawn white under the disc: the cat is the disc's cut-out, open at its foot, and the tower would show through it. */
+const octocat = (pen: Pen, ink: string) => {
+  pen.translate(0, -OCTOCAT_DROP)
+  pen.fillStyle = '#ffffff'; pen.beginPath(); pen.arc(12, 12.297, 11.6, 0, 2 * Math.PI); pen.fill()
+  pen.fillStyle = ink; pen.fill(new Path2D(OCTOCAT))
+}
 
 export const MARKS: Record<string, Mark> = {
   // Its mark alone, as halo-lit letters are made: a near-black face with light round its edge, so that it reads on a
@@ -54,8 +63,10 @@ export const MARKS: Record<string, Mark> = {
       pen.restore()
     },
     // (The hairline of light inside its broad stroke, as its halo lights it; under 28 px that is under a pixel, and
-    // the stroke is solid. Its halo is a pixel round it.)
-    pixels: { square: (w, h) => [(w - h * 0.9) / 2, (h - h * 0.9) / 2, h * 0.9], across: [0, 24], up: [1.153, 22.846], finer: 22, halo: '#ffffff', paint: (pen, fine) => { pen.fillStyle = '#0d0d0d'; pen.fill(new Path2D(X_SOLID)); if (fine) { pen.fillStyle = '#ffffff'; pen.fill(new Path2D(X_HAIRLINE)) } } },
+    // the stroke is solid with slight optical weight compensation so the thin diagonal arm stays >= 2 px wide at 10-18 px.
+    // Its halo is a pixel round it; `art` already reserves that 1 px margin via `clear = 1`, so cap `side` at
+    // `min(h, (h + 2) * 0.9)` to match `draw`'s 0.9 box without double-shrinking small sizes.)
+    pixels: { square: (w, h) => { const side = Math.min(h, (h + 2) * 0.9); return [(w - side) / 2, (h - side) / 2, side] }, across: [0, 24], up: [1.153, 22.846], finer: 22, halo: '#ffffff', paint: (pen, fine) => { const p = new Path2D(X_SOLID); pen.fillStyle = '#0d0d0d'; pen.fill(p); if (fine) { pen.fillStyle = '#ffffff'; pen.fill(new Path2D(X_HAIRLINE)) } else { pen.strokeStyle = '#0d0d0d'; pen.lineJoin = 'round'; pen.lineWidth = 1.2; pen.stroke(p) } } },
   },
   // Its mark: the white "in" in its blue square, as the top of its offices carries it. (Its wordmark was tried, #450:
   // "Linked" beside the square is 3.7 times as wide as it is tall, so tall enough to be read from the park it was
@@ -97,6 +108,27 @@ export const MARKS: Record<string, Mark> = {
       paint: (pen) => { pen.fillStyle = '#9146ff'; pen.fill(new Path2D(GLITCH_OUTER)); pen.fillStyle = '#ffffff'; pen.fill(new Path2D(GLITCH_FACE)); pen.fillStyle = '#9146ff'; pen.fillRect(11.571, 4.714, 1.715, 5.143); pen.fillRect(16.286, 4.714, 1.714, 5.143) },
     },
   },
+  // Its mark: the cat in its black disc, the face white under it (`octocat`). As the X, a ring of light round the
+  // disc gives it an edge on the night sky and on a dark tower.
+  github: {
+    name: 'GitHub', wide: 1,
+    draw: (pen, w, h) => {
+      const side = h * 0.9
+      pen.save()
+      pen.translate((w - side) / 2, (h - side) / 2)
+      pen.scale(side / 24, side / 24)
+      pen.fillStyle = '#ffffff'; pen.beginPath(); pen.arc(12, 12, 13.1, 0, 2 * Math.PI); pen.fill()
+      octocat(pen, '#181717')
+      pen.restore()
+    },
+    // (Its stems: its head's sides, its ears' outer edges, its neck's; its ears' tips, their foot, its chin. Its tail is
+    // left out, the disc whole there: thinner than any other part, as pixel art it broke into stripes up to 48 px. Its halo is a pixel round it.)
+    pixels: {
+      square: (w, h) => [(w - h * 0.9) / 2, (h - h * 0.9) / 2, h * 0.9],
+      across: [0, 4.344, 5.684, 9, 15, 18.269, 19.619, 24], up: [0, 4.977, 6.207, 17.303, 24], halo: '#ffffff',
+      paint: (pen) => { octocat(pen, '#181717'); pen.fill(new Path2D('M3 16.6h2l1.5.3 2.4 1.05V21.3H3z')) },
+    },
+  },
 }
 
 /** How finely a glyph is drawn to be read as pixel art: pixels a unit of its square of 24. */
@@ -131,11 +163,11 @@ export function art(pen: Pen, mark: Mark, w: number, h: number): void {
   // keeps it within 0.75 px of where it is (a stem 1.8 px wide is 2, not 1 as rounding each edge alone may make it),
   // else the nearest; at least a pixel past the one before it, and none past the picture's own edge (`most`): a mark
   // too small for a pixel each (Twitch under 7 px, LinkedIn under 9) runs out of room at its far side.
-  const snap = (keys: number[], at: number, unit: number, most: number) => {
+  const snap = (keys: number[], at: number, unit: number, least: number, most: number) => {
     const to: number[] = []
     keys.forEach((k, i) => {
       const where = at + k * unit, kept = i ? to[i - 1] + Math.round((k - keys[i - 1]) * unit) : Math.round(where)
-      to.push(Math.max(Math.abs(kept - where) <= 0.75 ? kept : Math.round(where), i ? to[i - 1] + 1 : -Infinity))
+      to.push(Math.max(Math.abs(kept - where) <= 0.75 ? kept : Math.round(where), i ? to[i - 1] + 1 : least))
     })
     for (let i = to.length - 1; i >= 0; i--) to[i] = Math.min(to[i], i === to.length - 1 ? most : to[i + 1] - 1)
     return to
@@ -146,7 +178,7 @@ export function art(pen: Pen, mark: Mark, w: number, h: number): void {
     for (let i = 1; i < to.length; i++) if (p < to[i]) return keys[i - 1] + ((p - to[i - 1]) / Math.max(1, to[i] - to[i - 1])) * (keys[i] - keys[i - 1])
     return keys[keys.length - 1] + (p - to[to.length - 1]) / unit
   }
-  const { across, up } = mark.pixels, ax = snap(across, x0, unit * squeeze, w - clear), ay = snap(up, y0, unit, h - clear)
+  const { across, up } = mark.pixels, ax = snap(across, x0, unit * squeeze, clear, w - clear), ay = snap(up, y0, unit, clear, h - clear)
   const flat = glyphOf(mark, side)
   const picture = pen.createImageData(w, h), d = picture.data, us = Array.from({ length: w }, (_, i) => Math.floor(back(i + 0.5, across, ax, unit * squeeze) * FINE))
   for (let j = 0; j < h; j++) {
@@ -194,4 +226,4 @@ export function sign(pen: Pen, mark: Mark, w: number, h: number, legs = 0, seen?
   pen.save(); pen.imageSmoothingEnabled = false; pen.drawImage(small, 0, 0, w, h); pen.restore()
 }
 /** How many pixels tall a mark is seen at, at most, to be drawn as pixel art (`art`). */
-const ART = 64
+export const ART = 64

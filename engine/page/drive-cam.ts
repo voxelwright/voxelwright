@@ -53,14 +53,18 @@ export interface DriveCamInput {
   longAcc: number
   steer: number
   drifting: boolean
-  /** Number of wheels currently grounded (0 = airborne). */
+  /** Number of wheels currently grounded (0 = no wheels on road). */
   feet: number
+  /** Number of hull contacts reported in the last physics step (0 when genuinely airborne, #333). */
+  touches?: number
   /** Mouse/touch look delta [right, up] radians. */
   turn: readonly [number, number]
   /** Whether Look-Back (KeyX) is currently held. */
   lookBack: boolean
   /** Whether prefers-reduced-motion: reduce is active. */
   reducedMotion: boolean
+  /** How hard the rear tyres are smoking this frame (0..1; 0 when omitted), #333. */
+  smoke?: number
 }
 
 export interface DriveCam {
@@ -86,18 +90,28 @@ const FRONTS = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const
 const RIGHTS = [[0, 0, 1], [0, 0, -1], [-1, 0, 0], [1, 0, 0]] as const
 /** Exponential time constant for smooth mode switches (~0.25s to 95%). */
 const MODE_TAU = 0.082
+/** How long a mounted eye takes to glide from the hood to the bumper or back (seconds). */
+const MOUNT_GLIDE = 0.35
 /** The widest screen (width over height) the chase cameras are framed for; wider ones bring the chase in. */
 const WIDE_ASPECT = 16 / 9
 /** Horizontal inner near-plane clearance and outer shoulder half-widths (cells) for multi-ray anti-clipping. */
 const INNER_SHOULDER = 3.2
 const SHOULDER = 5.5
+/** How far (radians) the chase eyes swing up their back arc, pitching down to keep the car framed, while the rear tyres
+ * smoke hard (#333): the cloud a slide leaves lies on the road behind the car, where a chase eye rides. */
+const SMOKE_RISE = 0.3
+/** How fast the rise comes and goes, as a critically damped spring's rate (1/s): in, about 95 % in 0.4 s (0.7 s with
+ * reduced motion), from rest and back to rest; out, over about as long as a tyre puff lives (up to 2.25 s), so the eye
+ * does not sink back into a cloud still standing. */
+const SMOKE_IN = 12, SMOKE_IN_CALM = 7, SMOKE_OUT = 3
 /** Cinema shot kinds cycled dynamically. */
 type CinemaKind = 'hero' | 'fender' | 'flyby' | 'heli'
 const CINEMA_ORDER: readonly CinemaKind[] = ['hero', 'fender', 'flyby', 'heli']
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 const smoothstep01 = (v: number, lo: number, hi: number) => { const t = clamp((v - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t) }
-const wrap = (a: number) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a }
+/** Wraps an angle in radians to [-π, π] in O(1); returns 0 for non-finite inputs so NaN/±Infinity never hang or poison yaw. */
+export const wrap = (a: number): number => (Number.isFinite(a) ? a - 2 * Math.PI * Math.round(a / (2 * Math.PI)) : 0)
 const turned = (q: readonly number[], v: readonly number[]): [number, number, number] => {
   const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0])
   return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)]
@@ -120,14 +134,23 @@ function localPoint(box: readonly [number, number, number, number, number, numbe
 export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let mode: DriveCamMode = 'close'
   let chaseYaw = 0, orbitYaw = 0, orbitPitch = 0, lookIdle = 99
-  let camFov = 0, camRoll = 0, camPull = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0
+  let camFov = 0, camRoll = 0, camPull = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0, camSmoke = 0, camSmokeVel = 0
   let prevFinalYaw: number | null = null
   let shakeAmp = 0, shakeT = 0, roadBuzzT = 0
   // Multi-ray anti-clipping state.
   let room = 1, wasHead: [number, number, number] | null = null
   // Smooth mode-switch blended parameters (metres & radians).
   let blendReady = false
-  let curFwdOff = -6.45, curUpOff = 1.70, curPitch = -0.105, curFovBias = 0, curMountMix = 0
+  let curFwdOff = -6.45, curUpOff = 1.70, curPitch = -0.105, curDownPitch = 0, curFovBias = 0, curMountMix = 0
+  // Where on the car a mounted eye (hood, bumper) sits, as `localPoint` fractions (forward, up), and its glide from
+  // one to the other (#333): out past the nose and then down to the bumper, up and then back to the hood, never
+  // through the bonnet as a straight line from one to the other went.
+  let mountFrom: [number, number] = [0.22, 0.74], mountTo: [number, number] = [0.22, 0.74], mountGlide = 1, mountedBack = false
+  const mountAt = (): [number, number] => {
+    const lead = smoothstep01(mountGlide, 0, 0.6), follow = smoothstep01(mountGlide, 0.5, 1), down = mountTo[1] < mountFrom[1]
+    const f = down ? lead : follow, u = down ? follow : lead
+    return [mountFrom[0] + (mountTo[0] - mountFrom[0]) * f, mountFrom[1] + (mountTo[1] - mountFrom[1]) * u]
+  }
   // Instant look-back (X) state: 1 while held, decays smoothly to 0 on release.
   let lookBackBlend = 0
   // SF hill stunt air-cam state.
@@ -167,15 +190,14 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const outerR = clearWay(deps.stands, head, [off[0] + orx, off[1], off[2] + orz])
       outerFree = Math.min(outerL, outerR)
     }
-    // Immediate clamp for center, overhead, and inner frustum rays (zero clip frames); outer shoulder eases cleanly.
-    if (hardFree < room) room = hardFree
-    else if (outerFree < room) room += (outerFree - room) * (1 - Math.exp(-dt * 24))
-    const free = Math.min(hardFree, outerFree)
+    // The center, overhead and inner frustum rays bring the eye in at once (zero clip frames); the outer shoulders,
+    // like what will be in the way a third of a second on, bring it in over that time (#333: they were eased and then
+    // clamped to in the same frame, a 0.86 m snap). The look ahead holds to 300 cells (100 km/h), past which it was off.
     const going = wasHead && dt > 0 ? [(head[0] - wasHead[0]) / dt * AHEAD, (head[2] - wasHead[2]) / dt * AHEAD] : [0, 0]
     const far = Math.hypot(going[0], going[1])
     wasHead = [head[0], head[1], head[2]]
-    const ahead = far > 0.5 && far < 60 ? clearWay(deps.stands, [head[0] + going[0], head[1], head[2] + going[1]], off) : 1
-    room = Math.min(hardFree, roomAfter(room, free, ahead, dt))
+    const ahead = far > 0.5 && far < 300 ? clearWay(deps.stands, [head[0] + going[0], head[1], head[2] + going[1]], off) : 1
+    room = roomAfter(room, hardFree, Math.min(outerFree, ahead), dt)
     return room
   }
 
@@ -237,6 +259,12 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     const fx = ctx.front[0], fz = ctx.front[2]
     const rx = -fz, rz = fx
     const tall = ctx.visualBox[4] - ctx.visualBox[1]
+    // Underground (e.g. Broadway Tunnel beneath Russian Hill): surface `deps.ground` sits tens of metres above the car;
+    // ignore the surface floor clamp so tunnel ceiling/wall collision (`clearMulti`) keeps the lens inside the bore (#352).
+    const floorMin = (x: number, z: number, pad: number) => {
+      const g = deps.ground(x / M, z / M) * M
+      return g > ctx.at[1] + 25 ? -1e9 : g + pad
+    }
     const target: [number, number, number] = [ctx.at[0] + fx * len * 0.08, ctx.at[1] + tall * 0.28, ctx.at[2] + fz * len * 0.08]
 
     if (kind === 'fender') {
@@ -245,8 +273,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const sideDist = (wide * 0.85 + 13) * side
       const x = ctx.at[0] + fx * fwdDist + rx * sideDist
       const z = ctx.at[2] + fz * fwdDist + rz * sideDist
-      const g = deps.ground(x / M, z / M) * M
-      const y = Math.max(ctx.at[1] - tall * 0.06 + 4.5, g + 4.5)
+      const y = Math.max(ctx.at[1] - tall * 0.06 + 4.5, floorMin(x, z, 4.5))
       return { pos: [x, y, z], target: [ctx.at[0] - fx * len * 0.08, ctx.at[1] + tall * 0.24, ctx.at[2] - fz * len * 0.08], fovBias: 2, roll: -0.024 * side }
     }
 
@@ -263,22 +290,23 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const curb = (wide * 0.7 + 34) * side
       const x = ctx.at[0] + vx * lead + vrx * curb
       const z = ctx.at[2] + vz * lead + vrz * curb
-      const g = deps.ground(x / M, z / M) * M
-      const y = Math.max(ctx.at[1] + 8, g + 14)
+      const y = Math.max(ctx.at[1] + 8, floorMin(x, z, 14))
       return { pos: [x, y, z], target, fovBias: -4, roll: 0 }
     }
 
     if (kind === 'heli') {
-      // Sweeping helicopter chase: elevated aerial orbit framing car + SF hills/skyline.
-      const angle = side * (0.42 + (sweep - 0.5) * 0.58)
-      const dist = 165 + len * 1.15
-      const backX = -fx * Math.cos(angle) + rx * Math.sin(angle)
-      const backZ = -fz * Math.cos(angle) + rz * Math.sin(angle)
-      const x = ctx.at[0] + backX * dist
-      const z = ctx.at[2] + backZ * dist
-      const g = deps.ground(x / M, z / M) * M
-      const y = Math.max(ctx.at[1] + 95 + Math.sin(sweep * Math.PI) * 20, g + 65)
-      return { pos: [x, y, z], target: [ctx.at[0] + fx * len * 0.35, ctx.at[1] + tall * 0.2, ctx.at[2] + fz * len * 0.35], fovBias: -6, roll: 0.015 * side }
+      // Sweeping helicopter chase: elevated aerial orbit framing car + SF hills/skyline (stayed low if underground).
+      const underground = deps.ground(ctx.at[0] / M, ctx.at[2] / M) * M > ctx.at[1] + 25
+      if (!underground) {
+        const angle = side * (0.42 + (sweep - 0.5) * 0.58)
+        const dist = 165 + len * 1.15
+        const backX = -fx * Math.cos(angle) + rx * Math.sin(angle)
+        const backZ = -fz * Math.cos(angle) + rz * Math.sin(angle)
+        const x = ctx.at[0] + backX * dist
+        const z = ctx.at[2] + backZ * dist
+        const y = Math.max(ctx.at[1] + 95 + Math.sin(sweep * Math.PI) * 20, floorMin(x, z, 65))
+        return { pos: [x, y, z], target: [ctx.at[0] + fx * len * 0.35, ctx.at[1] + tall * 0.2, ctx.at[2] + fz * len * 0.35], fovBias: -6, roll: 0.015 * side }
+      }
     }
 
     // 'hero': Low, tight rear-quarter sweeping chase framing exhaust, flank, and SF skyline ahead.
@@ -288,8 +316,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     const backZ = -fz * Math.cos(angle) + rz * Math.sin(angle)
     const x = ctx.at[0] + backX * dist
     const z = ctx.at[2] + backZ * dist
-    const g = deps.ground(x / M, z / M) * M
-    const y = Math.max(ctx.at[1] + tall * 0.36 + 3.2, g + 4.8)
+    const y = Math.max(ctx.at[1] + tall * 0.36 + 3.2, floorMin(x, z, 4.8))
     return { pos: [x, y, z], target: [ctx.at[0] + fx * len * 0.22, ctx.at[1] + tall * 0.32, ctx.at[2] + fz * len * 0.22], fovBias: 0, roll: 0.022 * side }
   }
 
@@ -328,7 +355,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       else if (prev === 'cinema') leaveCinema()
     },
     reset() {
-      camFov = 0; camRoll = 0; camPull = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0
+      camFov = 0; camRoll = 0; camPull = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
       shakeAmp = 0; shakeT = 0; roadBuzzT = 0
       room = 1; wasHead = null
@@ -336,6 +363,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       airTime = 0; airBlend = 0
       cineAge = 0; cineOccluded = 0; cineFlyAnchor = null; cineTransition = 0; cineFromPos = null
       exitTransition = 0; exitFromPos = null; wasCineLookBack = false
+      curDownPitch = 0
       blendReady = false
     },
     sync(facing, orbitOffset = 0, snapBlend = true) {
@@ -366,7 +394,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       deps.lens?.(camFov, 0, camEnergy, 0)
     },
     frame(ctx) {
-      const { dt, at, rot, front, size, visualBox, frontAxis, topSpeed, vel, fwdSpeed, latSpeed, horizSpeed, longAcc, steer, drifting, feet, turn, lookBack, reducedMotion } = ctx
+      const { dt, at, rot, front, size, visualBox, frontAxis, topSpeed, vel, fwdSpeed, latSpeed, horizSpeed, longAcc, steer, drifting, feet, touches = 0, turn, lookBack, reducedMotion, smoke = 0 } = ctx
       const motion = reducedMotion ? 0 : 1
       const carYaw = Math.atan2(front[0], -front[2])
       const len = Math.max(...size)
@@ -398,12 +426,15 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       if (lookBack) {
         lookBackBlend = 1
       } else if (lookBackBlend > 0) {
-        lookBackBlend = reducedMotion ? 0 : lookBackBlend * Math.exp(-dt * 12)
+        // A mounted eye cuts back as it cut round (#333): it looks out of the rear and then the front of the car, and a
+        // sweep between them turned it to the boot and then moved it the car's length.
+        lookBackBlend = reducedMotion || curMountMix > 0.5 ? 0 : lookBackBlend * Math.exp(-dt * 12)
         if (lookBackBlend < 0.002) lookBackBlend = 0
       }
 
-      // SF Hill Stunt Air-Cam: airborne (feet === 0) for > 0.35s at speed.
-      const airborne = feet === 0 && horizSpeed > 35
+      // SF Hill Stunt Air-Cam: genuinely airborne (no wheels on ground and no hull touches, #333) for > 0.35s at speed.
+      const inAir = feet === 0 && touches === 0
+      const airborne = inAir && horizSpeed > 35
       if (airborne) airTime += dt
       else airTime = 0
       const wantAir = airTime > 0.35 ? Math.min(1, (airTime - 0.35) / 0.45) * Math.min(1, horizSpeed / 90) : 0
@@ -442,12 +473,67 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         shakeRoll += Math.cos(roadBuzzT * 1.91) * buzz * 0.8
       }
 
-      // Dynamic elastic pull-back under hard accel/boost, subtle lean-in on braking, hill pitch tracking, and drift shoulder swing.
+      // Dynamic elastic pull-back under hard accel/boost, subtle lean-in on braking, hill/descent pitch tracking, and drift shoulder swing.
       const speedPull = Math.max(0, speedFrac - 0.35) * 0.52
       const targetPull = motion * clamp(longAcc * 0.0046 + speedPull + (drifting ? 0.36 : 0), -0.38, 0.92)
       camPull += (targetPull - camPull) * Math.min(1, dt * 4.8)
-      const targetHill = clamp(front3d[1] * 0.65, -0.18, 0.18)
-      camHill += (targetHill - camHill) * Math.min(1, dt * 5.0)
+
+      // Track downhill slope, downward travel velocity, and terrain drop ahead along the camera's view direction
+      // so the chase camera elevates and pitches down to keep the road ahead visible over the car's roofline.
+      // A mounted eye (hood, bumper) is the car's: it turns as the car turns, eased only while the mode changes (#333).
+      const carYawMix = Math.max(lookBackBlend, curMountMix)
+      const baseYaw = wrap(chaseYaw + wrap(carYaw - chaseYaw) * carYawMix)
+      const lookBackYaw = Math.PI * lookBackBlend
+      const viewYaw = wrap(baseYaw + lookBackYaw)
+      const lookDirX = Math.sin(viewYaw), lookDirZ = -Math.cos(viewYaw)
+      const viewCarPitch = carPitch * (1 - 2 * lookBackBlend)
+      let velPitch = 0
+      const movingWithView = inAir || (lookBackBlend > 0.5 ? fwdSpeed < 5 : fwdSpeed > -5)
+      if (movingWithView && vel[1] < -4) {
+        const downGate = smoothstep01(-vel[1], 4, 18)
+        velPitch = Math.atan2(vel[1], Math.max(horizSpeed, 35)) * downGate
+      }
+      let roadDown = 0
+      const carX = at[0] / M, carZ = at[2] / M
+      const carGroundY = deps.ground(carX, carZ)
+      const carBottomY = (at[1] - size[1] * 0.5) / M
+      const aboveGround = carBottomY - carGroundY
+      const nearTerrain = !inAir ? Math.abs(aboveGround) < 2.5 : (aboveGround > -1 && aboveGround < 14)
+      if (nearTerrain) {
+        const d1 = 10
+        const speedMps = Math.max(0, (lookBackBlend > 0.5 ? -fwdSpeed : fwdSpeed) / M)
+        const d2 = clamp(16 + speedMps * 0.45, 16, 30)
+        const g1 = deps.ground(carX + lookDirX * d1, carZ + lookDirZ * d1)
+        const g2 = deps.ground(carX + lookDirX * d2, carZ + lookDirZ * d2)
+        const airRefMix = inAir ? smoothstep01(-vel[1], -10, 15) : 0
+        const refY = carGroundY + Math.max(0, aboveGround) * airRefMix
+        const s1 = Math.atan2(g1 - refY, d1)
+        const s2 = Math.atan2(g2 - refY, d2)
+        // Only anticipate a further drop once the immediate road ahead is no longer climbing steeply uphill.
+        const farWeight = 1 - smoothstep01(s1, 0.02, 0.14)
+        roadDown = Math.min(0, s1, s2 * farWeight)
+      }
+      const downTarget = Math.min(0, viewCarPitch, velPitch, roadDown)
+      const targetHill = downTarget < 0
+        ? Math.max(-0.62, downTarget)
+        : clamp(Math.max(0, viewCarPitch) * 0.65, 0, 0.18)
+      const hillRate = targetHill < camHill ? 7.5 : 4.5
+      if (!blendReady) camHill = targetHill
+      else camHill += (targetHill - camHill) * Math.min(1, dt * hillRate)
+      // Over the tyre smoke (#333): a slide or a J-turn lays its cloud on the road behind the car, and the chase eye rides
+      // in it (in a J-turn the car drives back through it). The eye swings up its back arc as the downhill eye does,
+      // pitched down so the car keeps its place in the frame, and over the cloud the car is seen through its thin top.
+      // It eases in over about 0.4 s and out over about a puff's life; it is the car being seen, not a motion effect,
+      // so reduced motion keeps it (eased in more slowly).
+      const wantSmoke = clamp(Number.isFinite(smoke) ? smoke : 0, 0, 1)
+      if (wantSmoke > 0 || camSmoke > 0) {
+        // The exact step of a critically damped spring, so the eye sets off and arrives without a jerk at any frame rate.
+        const w = wantSmoke >= camSmoke ? (reducedMotion ? SMOKE_IN_CALM : SMOKE_IN) : SMOKE_OUT
+        const off = camSmoke - wantSmoke, push = camSmokeVel + w * off, decay = Math.exp(-w * dt)
+        camSmoke = clamp(wantSmoke + (off + push * dt) * decay, 0, 1)
+        camSmokeVel = (camSmokeVel - w * push * dt) * decay
+        if (wantSmoke === 0 && camSmoke < 0.001) { camSmoke = 0; camSmokeVel = 0 }
+      }
       // Lateral rear-quarter offset during hard drifts & cornering so the car's flank & turn ahead frame dramatically.
       const driftSlide = clamp(-latSpeed / 75, -1, 1)
       const wantSide = motion * (mode === 'far' ? 0.85 : 0.68) * (drifting ? clamp(driftSlide * 1.15 - steer * 0.25, -1, 1) : clamp(driftSlide * 0.35, -0.35, 0.35)) * (1 - lookBackBlend)
@@ -504,6 +590,10 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
           pos = [pos[0] + (cineFromPos[0] - pos[0]) * w, pos[1] + (cineFromPos[1] - pos[1]) * w, pos[2] + (cineFromPos[2] - pos[2]) * w]
           yaw = wrap(yaw + wrap(cineFromYaw - yaw) * w)
           pitch = pitch + (cineFromPitch - pitch) * w
+          // The way from where it was to the shot can pass through a wall the shot itself is clear of (#333).
+          const blendOff = [pos[0] - carHead[0], pos[1] - carHead[1], pos[2] - carHead[2]] as const
+          const blendClear = clearWay(deps.stands, carHead, blendOff)
+          if (blendClear < 0.98) pos = [carHead[0] + blendOff[0] * blendClear, carHead[1] + blendOff[1] * blendClear, carHead[2] + blendOff[2] * blendClear]
         } else {
           cineTransition = 0
         }
@@ -541,19 +631,24 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const closeHigh = roofAboveComM + (tallScreen ? 1.12 : 0.90)
       const farHigh = roofAboveComM + (tallScreen ? 1.28 : 1.08)
 
-      // Air-cam framing adjustments for chase cameras: widen back, tilt slightly lower/wider over SF skyline.
+      // Air-cam framing adjustments for chase cameras: widen back, tilt slightly lower/wider over SF skyline
+      // while rising, and fade out the skyward tilt/drop while moving downward so the landing road stays clear.
       const airScale = (mode === 'close' || mode === 'far' || mode === 'cinema') ? airBlend * (1 - lookBackBlend) : 0
+      const airSky = airScale * smoothstep01(vel[1], -25, 20) * (1 - smoothstep01(-camHill, 0.04, 0.16))
       const airBack = airScale * 2.4
-      const airDrop = airScale * 0.45 * (motion ? 1 : 0.4)
-      const airPitch = airScale * 0.09
+      const airDrop = airSky * 0.45 * (motion ? 1 : 0.4)
+      const airPitch = airSky * 0.09
       const airFov = airScale * 5.5
 
       // Target mode parameters in car-relative metres: fwdOff < 0 behind car, fwdOff > 0 forward of car center.
       let targetFwdOff: number, targetUpOff: number, targetBasePitch: number, targetFovBias: number, targetMountMix: number
+      // Over smoke on a downhill the eye is already up its arc: only what the hill leaves is added, not both.
+      const smokeRise = mode === 'close' || mode === 'far' || mode === 'seat' ? Math.max(0, SMOKE_RISE * camSmoke - Math.max(0, -camHill)) : 0
+      const targetDownPitch = mode === 'hood' || mode === 'bumper' ? 0 : Math.max(0, -camHill) + smokeRise
       if (mode === 'far') {
         targetFwdOff = -(farBack + camPull + airBack)
         targetUpOff = farHigh - airDrop
-        targetBasePitch = (tallScreen ? -0.165 : -0.115) + camHill + airPitch
+        targetBasePitch = (tallScreen ? -0.165 : -0.115) + camHill + airPitch - smokeRise
         targetFovBias = 4.0 + airFov
         targetMountMix = 0
       } else if (mode === 'hood') {
@@ -572,7 +667,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         // 'close' (and cinema look-back fallback, and a seat that cannot be placed)
         targetFwdOff = -(closeBack + camPull + airBack)
         targetUpOff = closeHigh - airDrop
-        targetBasePitch = (tallScreen ? -0.145 : -0.105) + camHill + airPitch
+        targetBasePitch = (tallScreen ? -0.145 : -0.105) + camHill + airPitch - smokeRise
         targetFovBias = airFov
         targetMountMix = 0
       }
@@ -583,8 +678,10 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       curFwdOff += (targetFwdOff - curFwdOff) * blendK
       curUpOff += (targetUpOff - curUpOff) * blendK
       curPitch += (targetBasePitch - curPitch) * blendK
+      curDownPitch += (targetDownPitch - curDownPitch) * blendK
       curFovBias += (targetFovBias - curFovBias) * blendK
       curMountMix += (targetMountMix - curMountMix) * blendK
+      if (Math.abs(targetMountMix - curMountMix) < 1e-3) curMountMix = targetMountMix
 
       // Dynamic speed FOV, corner roll, radial speed-energy, and rotational/lateral drift blur.
       const speedFovBoost = mode === 'bumper' ? 1.25 : mode === 'hood' ? 1.12 : 1
@@ -610,8 +707,6 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Compute final yaw & pitch, applying instant 180-deg Look-Back (X) and smooth return.
       const orbitClamped = curMountMix > 0.5 ? clamp(orbitYaw, -1.15, 1.15) : orbitYaw
       const orbitPitchClamped = curMountMix > 0.5 ? clamp(orbitPitch, -0.22, 0.35) : orbitPitch
-      const baseYaw = wrap(chaseYaw + wrap(carYaw - chaseYaw) * lookBackBlend)
-      const lookBackYaw = Math.PI * lookBackBlend
       let finalYaw = wrap(baseYaw + orbitClamped * (1 - lookBackBlend) + lookBackYaw + shakeYaw)
       let finalPitch = clamp(curPitch + orbitPitchClamped * (1 - lookBackBlend) + shakePitch, -1.2, 0.85)
 
@@ -631,8 +726,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       deps.pose.pitch = finalPitch
       deps.lens?.(camFov, camRoll + shakeRoll, camEnergy, camDriftBlur)
 
-      // Compute chase camera position (when behind the car): direct eye height above car center with
-      // no -look[1]*backM pitch compounding; only user free-look orbitPitch pivots vertically.
+      // Compute chase camera position (when behind the car): direct eye height above car center on flat/uphill
+      // roads (no base-pitch compounding), pivoting up along the back arc for user orbitPitch and downhill slopes.
       const cp = Math.cos(finalPitch)
       const look = [Math.sin(finalYaw) * cp, Math.sin(finalPitch), -Math.cos(finalYaw) * cp] as const
       const sideX = Math.cos(finalYaw), sideZ = Math.sin(finalYaw)
@@ -641,14 +736,17 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const roofClear = Math.abs(curFwdOff) < halfLenM * 1.15 && curMountMix > 0.02 && curMountMix < 0.98
         ? Math.sin(clamp((curFwdOff + halfLenM * 1.15) / (halfLenM * 2.3), 0, 1) * Math.PI) * ((visTall * 0.72) / M)
         : 0
-      const orbitVertM = -Math.sin(orbitPitchClamped * (1 - lookBackBlend)) * backM
+      const pivotPitch = clamp(orbitPitchClamped * (1 - lookBackBlend) - curDownPitch, -0.95, 0.65)
+      const pivotVertM = -Math.sin(pivotPitch) * backM
       const chaseSideM = camSideOff * (1 - curMountMix)
       const headPos: [number, number, number] = [at[0], at[1] + size[1] / 2 + 5, at[2]]
       const eyeWantX = at[0] - look[0] * backM * M + sideX * chaseSideM * M
       const eyeWantZ = at[2] - look[2] * backM * M + sideZ * chaseSideM * M
+      const chaseSurf = deps.ground(eyeWantX / M, eyeWantZ / M) * M
+      const chaseFloor = chaseSurf > at[1] + 25 ? -1e9 : chaseSurf + 4.5
       const chaseWantY = Math.max(
-        at[1] + (curUpOff + roofClear + orbitVertM) * M,
-        deps.ground(eyeWantX / M, eyeWantZ / M) * M + 4.5,
+        at[1] + (curUpOff + roofClear + pivotVertM) * M,
+        chaseFloor,
       )
       const chaseOff: [number, number, number] = [eyeWantX - headPos[0], chaseWantY - headPos[1], eyeWantZ - headPos[2]]
       const chaseRoom = curMountMix < 0.99 ? clearMulti(headPos, chaseOff, dt) : 1
@@ -661,13 +759,19 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Compute exact car-mounted 3D position for hood / bumper (and their clean rear-facing look-back anchors).
       let finalPos = chasePos
       if (curMountMix > 0.005) {
-        const isHood = mode === 'hood'
-        const fwdF = lookBackBlend > 0.5 ? (isHood ? -0.34 : -0.55) : (isHood ? 0.22 : 0.55)
-        const upF = lookBackBlend > 0.5 ? (isHood ? 0.88 : 0.40) : (isHood ? 0.74 : 0.30)
-        const local = localPoint(visualBox, frontAxis, fwdF, upF, 0)
+        const isHood = mode === 'hood', back = lookBackBlend > 0.5
+        const fwdF = back ? (isHood ? -0.34 : -0.55) : (isHood ? 0.22 : 0.55)
+        const upF = back ? (isHood ? 0.88 : 0.40) : (isHood ? 0.74 : 0.30)
+        // Hood to bumper glides down the nose with the mode blend; looking back or coming from a chase it is set at once.
+        if (back !== mountedBack || curMountMix < 0.995) { mountFrom = [fwdF, upF]; mountTo = [fwdF, upF]; mountGlide = 1; mountedBack = back }
+        else if (fwdF !== mountTo[0] || upF !== mountTo[1]) { mountFrom = mountAt(); mountTo = [fwdF, upF]; mountGlide = 0 }
+        mountGlide = reducedMotion ? 1 : Math.min(1, mountGlide + dt / MOUNT_GLIDE)
+        const [mountFwd, mountUp] = mountAt()
+        const local = localPoint(visualBox, frontAxis, mountFwd, mountUp, 0)
         const mounted = ctx.place(local)
         if (mounted) {
-          const minGround = deps.ground(mounted[0] / M, mounted[2] / M) * M + 3.2
+          const mountSurf = deps.ground(mounted[0] / M, mounted[2] / M) * M
+          const minGround = mountSurf > at[1] + 25 ? -1e9 : mountSurf + 3.2
           const mx = mounted[0], my = Math.max(mounted[1], minGround), mz = mounted[2]
           if (curMountMix >= 0.995) {
             finalPos = [mx, my, mz]

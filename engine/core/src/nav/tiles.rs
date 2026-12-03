@@ -19,7 +19,7 @@ pub type NavSet<K> = HashSet<K, BuildHasherDefault<Mix>>;
 /// Maximum contiguous border columns merged into a single cross-tile portal (8 * 40 cm = 3.2 m).
 const MAX_PORTAL_WIDTH: usize = 8;
 /// Soft cap on cached nav tiles (512 tiles = ~21,000 m² of detailed 40 cm navmesh around the player).
-const MAX_CACHED_TILES: usize = 512;
+pub const MAX_CACHED_TILES: usize = 512;
 /// Maximum dirty box extent in tiles along one axis before restricting invalidation to cached tiles.
 const MAX_DIRTY_SPAN: i32 = 48;
 /// Maximum vertical height above a cached tile's highest walkable span where an edit can still affect navigation.
@@ -271,6 +271,8 @@ pub struct TileCache {
     dirty_set: NavSet<TileKey>,
     /// Recorded edit `(min_y, max_y)` bounds per tile so vertical scans always include deep craters & skybridges.
     edit_y_bounds: NavMap<TileKey, (i32, i32)>,
+    /// Up to two pinned tiles (e.g., start & goal during `find_path`) immune to cache eviction.
+    pinned: [Option<TileKey>; 2],
     generation: u32,
 }
 
@@ -287,6 +289,7 @@ impl TileCache {
             dirty_queue: Vec::new(),
             dirty_set: NavSet::default(),
             edit_y_bounds: NavMap::default(),
+            pinned: [None; 2],
             generation: 0,
         }
     }
@@ -296,12 +299,30 @@ impl TileCache {
         self.dirty_queue.clear();
         self.dirty_set.clear();
         self.edit_y_bounds.clear();
+        self.pinned = [None; 2];
         self.generation = 0;
+    }
+
+    /// Pins up to two tiles so `evict_furthest` never evicts them.
+    #[inline]
+    pub fn set_pinned(&mut self, pinned: [Option<TileKey>; 2]) {
+        self.pinned = pinned;
+    }
+
+    /// Clears any pinned tiles.
+    #[inline]
+    pub fn clear_pinned(&mut self) {
+        self.pinned = [None; 2];
+    }
+
+    #[inline]
+    fn is_pinned(&self, key: TileKey) -> bool {
+        self.pinned[0] == Some(key) || self.pinned[1] == Some(key)
     }
 
     #[inline]
     pub fn dirty_count(&self) -> usize {
-        self.dirty_queue.len()
+        self.dirty_set.len()
     }
 
     #[inline]
@@ -585,6 +606,7 @@ impl TileCache {
         let mut entries: Vec<(TileKey, i64)> = self
             .tiles
             .keys()
+            .filter(|&&key| !self.is_pinned(key))
             .map(|&(tx, tz)| {
                 let dx = (tx - keep_tx) as i64;
                 let dz = (tz - keep_tz) as i64;
@@ -595,6 +617,7 @@ impl TileCache {
         let drop_n = self.tiles.len().saturating_sub(target);
         for &(key, _) in entries.iter().take(drop_n) {
             self.tiles.remove(&key);
+            self.dirty_set.remove(&key);
             for dir in 0..4u8 {
                 let (dx, dz) = DIR_OFFSETS[dir as usize];
                 let nkey = (key.0 + dx, key.1 + dz);
@@ -605,6 +628,9 @@ impl TileCache {
                     n.abstract_dirty = true;
                 }
             }
+        }
+        if !self.dirty_queue.is_empty() {
+            self.dirty_queue.retain(|k| self.dirty_set.contains(k));
         }
     }
 }

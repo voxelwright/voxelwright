@@ -33,7 +33,7 @@ Scope: `engine/sound/ai-catalog.mjs`, `engine/sound/generate-ai-audio.mjs`, `eng
 - Auth lookup order in `engine/sound/generate-ai-audio.mjs` (never prints or persists keys in the repo):
   1. `--key-file <path>` (for T3 `request_secret` one-use file delivery)
   2. `GEMINI_API_KEY` or `GOOGLE_API_KEY` environment variable
-  3. macOS login Keychain service `village-gemini` (`security find-generic-password -s village-gemini -w`)
+  3. OS keyring service `village-gemini`: macOS login Keychain (`security find-generic-password -s village-gemini -w`) or, on Linux, Secret Service / GNOME Keyring (`secret-tool lookup service village-gemini`; store with `secret-tool store --label=village-gemini service village-gemini`)
 
 ## Architecture in Voxelwright
 

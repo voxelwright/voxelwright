@@ -152,7 +152,7 @@ export class SunMaps {
    * used as it is until then: a shadow a few frames late is not seen, and a street that burns is edited ten times a
    * second, which with its tiles thrown away had the shader tracing every shadow there (three times the march).
    */
-  spoil(e: Edit) {
+  spoil(e: Pick<Edit, 'box'>) {
     // The ball round the edit's box: every line to the sun through it.
     const b = e.box, at: V3 = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2], r = Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) / 2
     const u = dot(at, this.u), v = dot(at, this.v)

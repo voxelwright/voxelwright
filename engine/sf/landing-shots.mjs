@@ -72,7 +72,7 @@ try {
         await page.screenshot({ path: join(out, 'explore-1280x720.png') })
         // A logo close by at night, and by day.
         await page.evaluate(() => { globalThis.engine.hour = 21.5 })
-        for (const id of ['linkedin', 'twitch', 'x']) {
+        for (const id of ['linkedin', 'twitch', 'x', 'github']) {
           await page.evaluate((id) => globalThis.engine.boards.fly(id), id)
           await page.waitForTimeout(7000)
           await page.screenshot({ path: join(out, `logo-night-${id}.png`) })

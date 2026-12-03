@@ -119,16 +119,30 @@ pub extern "C" fn water_sdf_room() -> *mut i8 {
     ROOM.with_borrow_mut(|r| r.brick.as_mut_ptr())
 }
 
-fn build(b: [i32; 3], lod: u32, out: *mut i8) -> u32 {
+/// # Safety
+/// `out` must be null, equal to `water_sdf_room()`, or point to `BRICK_BYTES` (512) writable `i8` bytes
+/// in this instance's memory that do not overlap `water_sdf_room()`.
+unsafe fn build(b: [i32; 3], lod: u32, out: *mut i8) -> u32 {
     if lod >= SDF_LODS {
         return 0;
     }
     INSTANCE.with_borrow_mut(|i| {
         ROOM.with_borrow_mut(|r| {
+            let needs_copy = !out.is_null() && out != r.brick.as_mut_ptr();
+            if needs_copy {
+                let src = r.brick.as_ptr() as usize;
+                let dst = out as usize;
+                let (Some(src_end), Some(dst_end)) = (src.checked_add(BRICK_BYTES), dst.checked_add(BRICK_BYTES)) else {
+                    return 0;
+                };
+                if dst < src_end && src < dst_end {
+                    return 0;
+                }
+            }
             let held = moving(i).water.sdf_brick(b, lod, &mut r.brick);
-            if !out.is_null() && out != r.brick.as_mut_ptr() {
-                // SAFETY: the caller gives the address of 512 bytes of this instance's memory, as it does for every
-                // other buffer it hands over; it is not the room just written (checked above), so they do not overlap.
+            if needs_copy {
+                // SAFETY: the caller promises `BRICK_BYTES` writable `i8` bytes at `out`; the range check above
+                // verified that `[out, out + BRICK_BYTES)` does not overlap `r.brick`.
                 unsafe { std::ptr::copy_nonoverlapping(r.brick.as_ptr(), out, BRICK_BYTES) };
             }
             held
@@ -139,14 +153,69 @@ fn build(b: [i32; 3], lod: u32, out: *mut i8) -> u32 {
 /// Makes the finest brick at (bx, by, bz): 8 x 8 x 8 signed bytes (6 x 6 x 6 of its own and a voxel all round),
 /// x fastest, then y, then z, written at `out_ptr` (or at `water_sdf_room` when that is 0). What it holds:
 /// 0 nothing, 1 only water, 2 only air near water, 3 a surface.
+///
+/// # Safety
+/// `out_ptr` is null, `water_sdf_room()`, or points at `BRICK_BYTES` (512) writable `i8` bytes in this instance's
+/// memory that do not overlap `water_sdf_room()`.
 #[unsafe(no_mangle)]
-pub extern "C" fn water_sdf_build_brick(bx: i32, by: i32, bz: i32, out_ptr: *mut i8) -> u32 {
-    build([bx, by, bz], 0, out_ptr)
+pub unsafe extern "C" fn water_sdf_build_brick(bx: i32, by: i32, bz: i32, out_ptr: *mut i8) -> u32 {
+    // SAFETY: caller upholds the `out_ptr` contract documented above.
+    unsafe { build([bx, by, bz], 0, out_ptr) }
 }
 
 /// As `water_sdf_build_brick`, of a brick whose voxels are twice as wide for each step of `lod` (0 to 2), counted in
 /// bricks of that size.
+///
+/// # Safety
+/// `out_ptr` is null, `water_sdf_room()`, or points at `BRICK_BYTES` (512) writable `i8` bytes in this instance's
+/// memory that do not overlap `water_sdf_room()`.
 #[unsafe(no_mangle)]
-pub extern "C" fn water_sdf_build_brick_lod(bx: i32, by: i32, bz: i32, lod: u32, out_ptr: *mut i8) -> u32 {
-    build([bx, by, bz], lod, out_ptr)
+pub unsafe extern "C" fn water_sdf_build_brick_lod(bx: i32, by: i32, bz: i32, lod: u32, out_ptr: *mut i8) -> u32 {
+    // SAFETY: caller upholds the `out_ptr` contract documented above.
+    unsafe { build([bx, by, bz], lod, out_ptr) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn water_sdf_build_brick_rejects_partial_overlap_and_allows_room_or_disjoint() {
+        crate::world_forget();
+        water_sdf_cover(1);
+        let (x, z) = (60, 1820);
+        let gy = crate::ground_at(x, z);
+        assert_eq!(water_pour(x, gy + 1, z, 20.0, 0), 1);
+        let count = water_sdf_brick_count();
+        assert!(count > 0, "poured water must produce at least one SDF brick");
+        let [bx, by, bz] = unsafe { *water_sdf_bricks_ptr() };
+
+        let room = water_sdf_room();
+        let held_room = unsafe { water_sdf_build_brick(bx, by, bz, room) };
+        assert_ne!(held_room, 0, "building into water_sdf_room() must succeed");
+        let expected = unsafe { std::slice::from_raw_parts(room, BRICK_BYTES) }.to_vec();
+
+        // Null writes in place to water_sdf_room().
+        let held_null = unsafe { water_sdf_build_brick(bx, by, bz, std::ptr::null_mut()) };
+        assert_eq!(held_null, held_room);
+        assert_eq!(unsafe { std::slice::from_raw_parts(room, BRICK_BYTES) }, expected.as_slice());
+
+        // Disjoint output buffer receives a copy of the brick.
+        let mut out = [0i8; BRICK_BYTES];
+        let held_copy = unsafe { water_sdf_build_brick(bx, by, bz, out.as_mut_ptr()) };
+        assert_eq!(held_copy, held_room);
+        assert_eq!(out.as_slice(), expected.as_slice());
+
+        // Partially overlapping pointers (both above and below `room`) must be rejected with 0 without corrupting `room`.
+        let overlap_hi = unsafe { water_sdf_build_brick(bx, by, bz, room.add(16)) };
+        assert_eq!(overlap_hi, 0, "out_ptr overlapping tail of room must return 0");
+        let overlap_lo = unsafe { water_sdf_build_brick_lod(bx, by, bz, 0, room.wrapping_sub(16)) };
+        assert_eq!(overlap_lo, 0, "out_ptr overlapping head of room must return 0");
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(room, BRICK_BYTES) },
+            expected.as_slice(),
+            "rejected overlapping calls must leave room untouched"
+        );
+        crate::world_forget();
+    }
 }

@@ -157,7 +157,15 @@ try {
     await page.evaluate(() => { globalThis.engine.street.enabled = false })
     await page.waitForTimeout(1500)
     const off = await take()
-    await page.evaluate(() => { globalThis.engine.street.enabled = true })
+    await page.evaluate((spotName) => {
+      const e = globalThis.engine
+      // On the pinned F tracks, an outbound streetcar approaches Pier 7 at this service clock.
+      if (spotName === 'embarcadero') {
+        const now = e.folkClock.now, start = now()
+        e.folkClock.now = () => 600 + (now() - start)
+      }
+      e.street.enabled = true
+    }, spot.name)
     await page.waitForTimeout(2500)
     const on = await take()
     await page.screenshot({ path: join(shots, `${spot.name}.png`) })
@@ -180,7 +188,7 @@ try {
     console.log(`    cars waiting on: ${JSON.stringify(r.waits)}; parked in a lane ${r.parkedInLaneNow}; signal heads in view ${r.headsShown} (${JSON.stringify(r.headsLit)}); eye ${r.view.back} m back, ${r.view.side} m aside, ${r.view.solidAhead} solid cells ahead`)
     console.log(`    on  p50 ${r.frames.on.p50} p99 ${r.frames.on.p99} ms, march only ${r.frames.on.gpuMs} ms at scale ${r.frames.on.scale}, page CPU ${r.frames.on.cpuMs} ms (street ${r.frames.on.streetCpuMs}, figures ${r.frames.on.figuresMs})`)
     console.log(`    off p50 ${r.frames.off.p50} p99 ${r.frames.off.p99} ms, march only ${r.frames.off.gpuMs} ms at scale ${r.frames.off.scale}, page CPU ${r.frames.off.cpuMs} ms`)
-    if (spot.cable) await page.evaluate(() => { const e = globalThis.engine; e.folkClock.now = () => Date.now() / 1000 })
+    if (spot.cable || spot.name === 'embarcadero') await page.evaluate(() => { const e = globalThis.engine; e.folkClock.now = () => Date.now() / 1000 })
   }
   // ── Budgets: what street life may cost, by place (on this M1 Pro, 1280 x 720) ──
   const BUDGET = { peopleSeen: 80, vehiclesSeen: 40, streetCpuMs: 2.5, figuresCpuMs: 2.5, cpuAddedMs: 3, faces: 3_000_000, lifeBrotliPerSquareKB: 100, carBrotliKB: 250 }
@@ -328,6 +336,9 @@ try {
     await page.evaluate(({ mid, eye }) => { const e = globalThis.engine, ex = eye[0] / 10, ez = eye[1] / 10, cx = mid[0] / 10, cz = mid[1] / 10; Object.assign(e.pose, { x: ex, z: ez, y: e.ground(ex, ez) + 5, yaw: Math.atan2(cx - ex, -(cz - ez)), pitch: -0.2 }); e.fov = 72 }, plan)
     await page.waitForTimeout(3000); await settle(); await page.waitForTimeout(3000)
     await page.screenshot({ path: join(shots, 'lineup.png') })
+    // The kept cars' detail atlases (#257): those the library carries are held and drawn in the street's own looks.
+    results.pictured = await page.evaluate(() => globalThis.engine.street.pictured)
+    check(results.pictured.carry.length === results.pictured.held.length, `the street draws its kept cars with their detail atlases: ${results.pictured.held.join(', ') || 'none'} of ${results.pictured.carry.join(', ') || 'none in this library'}`)
     await page.evaluate(() => { const e = globalThis.engine; e.street.lineup(null); e.fov = 70 })
     check(results.lineup.length >= 9, `the line-up: ${results.lineup.join(', ')}`)
   }

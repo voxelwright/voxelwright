@@ -110,6 +110,14 @@ export interface MapSystem {
   readonly searchState: { open: boolean; query: string; categoryId: string | null; count: number; total: number; clusters: number; pois: number }
   /** Current parsed map data (null until MAP1 has loaded). */
   readonly data: MapData | null
+  /** Live 3D WebGPU minimap canvas (for in-car CarPlay dashboard blitting). */
+  readonly canvas: HTMLCanvasElement
+  /** Live 2D minimap overlay canvas (player chevron, North compass, destination pins). */
+  readonly overlayCanvas: HTMLCanvasElement
+  /** True when the corner `#minimap` widget is docked onto the vehicle's 3D CarPlay screen. */
+  readonly carPlayDocked: boolean
+  /** Hides the corner `#minimap` DOM container while keeping its live canvases rendering every frame for CarPlay. */
+  setCarPlayDocked(docked: boolean): void
   /** Current fullscreen map camera state (for seamless Map-to-Reality dives). */
   camera(): MapCameraSnapshot
   /** Drives `#world-map` directly during an optical 3D Map-to-Reality dive (pass `null` to end). */
@@ -157,10 +165,11 @@ const STYLE = /* css */ `
 #minimap[hidden] { display: none !important; }
 html.first #minimap { display: none !important; }
 html.map-open #minimap { opacity: 0; pointer-events: none; }
+#minimap.carplay-docked { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: none !important; }
 /* The tool bar (index.html #tools, 13 tools since #226) runs under the minimap's corner on a laptop screen: lift the minimap only when #tools is actually visible (not hidden by realm-ui / play-hud). */
 @media (pointer: fine) {
-  html:not([data-hud]):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
+  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not(:empty):not([style*="display: none"]):not([style*="display:none"])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
 }
 
 #minimap .mm-clip {
@@ -217,7 +226,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 @media (pointer: coarse) {
   #minimap .mm-key { display: none; }
   html.drawer #minimap,
-  html:has(#realm.choosing, #realm .egg-line:not([hidden]), #ask.open, #choice:not([hidden])) #minimap {
+  html:has(#realm.choosing, #realm .egg-line:not([hidden]), #ask.open, #choice:not([hidden]), #ai-line:not([hidden])) #minimap {
     opacity: 0 !important;
     visibility: hidden !important;
     pointer-events: none !important;
@@ -768,14 +777,73 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map .wm-visit:hover { background: #ff4496; }
 #world-map .wm-visit[hidden] { display: none; }
-#world-map.entry-pick .wm-clear { display: none; }
-#world-map.entry-pick .wm-visit {
-  height: 32px;
-  padding: 0 15px;
+#world-map .wm-entry-hint { display: none; }
+#world-map.entry-pick .wm-route-card:not([hidden]) {
+  display: grid;
+  gap: 10px;
+  flex: none;
+  padding: 14px;
+  border-radius: 17px;
+  background: rgba(14, 16, 24, 0.94);
+}
+#world-map.entry-pick .wm-route-dot,
+#world-map.entry-pick .wm-clear,
+#world-map.entry-pick .wm-hint,
+#world-map.entry-pick.search-open .wm-dock { display: none; }
+#world-map.entry-pick .wm-route-name {
+  font-size: 23px;
+  line-height: 1.15;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#world-map.entry-pick .wm-route-meta {
+  margin-top: 4px;
+  color: #cbd5e2;
   font-size: 13px;
+}
+#world-map.entry-pick .wm-route-meta:empty { display: none; }
+#world-map.entry-pick .wm-visit {
+  min-height: 48px;
+  height: auto;
+  border-radius: 10px;
+  padding: 8px 15px;
+  background: #be115d;
+  font-size: 18px;
   font-weight: 700;
-  letter-spacing: 0.015em;
-  box-shadow: 0 3px 14px rgba(255, 42, 133, 0.45);
+  line-height: 1.2;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 14px rgba(255, 42, 133, 0.3);
+}
+#world-map.entry-pick .wm-visit:hover { background: #cc1466; }
+#world-map.entry-pick .wm-visit:active { background: #a90e50; }
+#world-map.entry-pick .wm-visit:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#world-map.entry-pick .wm-entry-hint {
+  display: block;
+  margin: 0;
+  color: #cbd5e2;
+  font-size: 13px;
+  text-align: center;
+}
+#world-map.entry-pick :is(.wm-places, .wm-cat-strip) {
+  padding-inline-end: 18px;
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+}
+@media (min-width: 681px) and (min-height: 481px) and (pointer: fine) {
+  #world-map.entry-pick .wm-route-card {
+    position: fixed;
+    top: calc(50% + 20px);
+    left: 50%;
+    transform: translateX(-50%);
+    box-sizing: border-box;
+    width: 320px;
+  }
+}
+@media (681px <= width <= 1080px) and (min-height: 481px) and (pointer: fine) {
+  #world-map.entry-pick.search-open .wm-route-card {
+    left: auto;
+    right: 16px;
+    transform: none;
+    width: min(320px, calc(100vw - 404px));
+  }
 }
 #world-map .wm-loading {
   position: absolute;
@@ -942,14 +1010,14 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   #world-map .wm-search { padding: 8px; border-radius: 17px; }
   #world-map .wm-search-body { max-height: calc(100vh - 150px); }
   #world-map .wm-hover-pill { display: none; }
-  #world-map.search-open .wm-dock { opacity: 0; pointer-events: none; }
+  #world-map.search-open .wm-dock { display: none; }
   #world-map.search-open .wm-search-here {
     left: calc(min(304px, 44vw) + (100vw - min(304px, 44vw)) * 0.5);
     bottom: max(14px, calc(env(safe-area-inset-bottom) + 8px));
   }
 }
 /* Narrow viewports (portrait phone): top toolbar, compact search bar below it when idle, and Apple Maps frosted bottom sheet when open! */
-@media (max-width: 680px) {
+@media (max-width: 680px) and (min-height: 461px), (max-width: 559px) {
   #world-map .wm-tools {
     left: max(12px, env(safe-area-inset-left));
     right: max(12px, env(safe-area-inset-right));
@@ -964,7 +1032,8 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
     max-height: none;
   }
   #world-map .wm-hover-pill { display: none; }
-  #world-map.search-open .wm-dock { opacity: 0; pointer-events: none; }
+  #world-map.search-open .wm-dock { display: none; }
+  #world-map.entry-pick:not(.search-open) .wm-cat-strip { display: none; }
   #world-map.search-open .wm-search {
     position: fixed;
     left: max(8px, env(safe-area-inset-left));
@@ -1226,6 +1295,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           <div class="wm-route-meta"></div>
         </div>
         <button class="wm-visit" type="button" title="Fast travel to destination">Visit</button>
+        <p class="wm-entry-hint">Pick another spot on the map or search.</p>
         <button class="wm-clear" type="button" title="Clear GPS route (Backspace)" aria-label="Clear GPS route">&times;</button>
       </div>
       <div class="wm-stops" hidden></div>
@@ -1256,6 +1326,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const wmOv = wmRoot.querySelector<HTMLCanvasElement>('.wm-ov')!
   const wmLoading = wmRoot.querySelector<HTMLElement>('.wm-loading')!
   const wmCtx = wmOv.getContext('2d')!
+  const wmHead = wmRoot.querySelector<HTMLElement>('.wm-head')!
   const wmSearchCard = wmRoot.querySelector<HTMLElement>('.wm-search')!
   const wmSearchGrab = wmRoot.querySelector<HTMLButtonElement>('.wm-search-grab')!
   const wmSearchInput = wmRoot.querySelector<HTMLInputElement>('.wm-search-input')!
@@ -1292,10 +1363,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let categoryPillsDirty = true
   const getSearchIndex = (): SearchIndex => (searchIndex ??= buildSearchIndex(map, placesPayload))
   let streetLabels: StreetLabel[] = []
+  let featuredPlaces: MapPlace[] = []
   let engagedOnce = false
   let isOpen = false
   let entrySession: EntryPickOptions | null = null
   let entryTarget: EntryPickTarget | null = null
+  let entryOpener: HTMLElement | null = null
   let diveState: MapDiveState | null = null
   let diveDrawn = false
   let openedAt = 0
@@ -1324,12 +1397,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let recents: SearchRecent[] = loadRecents()
 
   const updateHint = () => {
-    if (entrySession) {
-      wmHintEl.textContent = coarse.matches
-        ? 'Search or tap anywhere to pick your start · Drag to pan'
-        : 'Search (/) or click anywhere to pick start · Drag to pan · Scroll to zoom · Enter to start'
-      return
-    }
     wmHintEl.textContent = coarse.matches
       ? 'Search or tap anywhere to set GPS route · Drag to pan'
       : 'Search (/) or click anywhere to route · Drag to pan · Scroll to zoom · M to close'
@@ -1428,10 +1495,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const syncRouteCard = () => {
     if (entrySession && entryTarget) {
       wmRouteName.textContent = entryTarget.name
-      wmRouteMeta.textContent = entryTarget.subtitle ?? 'Selected start · click anywhere to change'
-      wmVisitBtn.textContent = 'Start'
-      wmVisitBtn.title = 'Start exploring here (Enter)'
-      wmVisitBtn.setAttribute('aria-label', `Start exploring at ${entryTarget.name}`)
+      wmRouteMeta.textContent = entryTarget.subtitle ?? ''
+      wmVisitBtn.textContent = 'Play here'
+      wmVisitBtn.title = 'Play here (Enter)'
+      wmVisitBtn.setAttribute('aria-label', `Play here, ${entryTarget.name}`)
       wmVisitBtn.hidden = false
       wmRouteCard.hidden = false
       for (const b of wmPlacesEl.querySelectorAll<HTMLButtonElement>('.wm-chip')) {
@@ -1484,13 +1551,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       items.push({ name: init.name, x: init.x, z: init.z, subtitle: init.subtitle, yaw: init.yaw })
       seen.add(init.name)
     }
-    if (map) {
-      const featured = map.places.filter((p) => p.kind === 'landmark' || p.kind === 'park')
-      for (const p of featured) {
-        if (seen.has(p.name)) continue
-        seen.add(p.name)
-        items.push({ name: p.name, x: p.x, z: p.z })
-      }
+    for (const p of featuredPlaces) {
+      if (seen.has(p.name)) continue
+      seen.add(p.name)
+      items.push({ name: p.name, x: p.x, z: p.z })
     }
     for (const p of items) {
       const btn = document.createElement('button')
@@ -1681,9 +1745,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     isOpen = false
     entrySession = null
     entryTarget = null
+    entryOpener = null
     wmHeld.clear()
     closeSearch(true)
     wmRoot.classList.remove('open', 'entry-pick')
+    wmRoot.setAttribute('aria-label', 'City map and GPS navigation')
+    wmHoverPill.after(wmRouteCard)
     html.classList.remove('map-open')
     wmLoading.hidden = true
     wmCloseBtn.innerHTML = 'Close <kbd>M</kbd>'
@@ -1709,8 +1776,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const cancelEntry = () => {
     if (!entrySession) return
     const session = entrySession
+    const opener = entryOpener
     teardownEntryDom()
     session.onCancel()
+    opener?.focus({ preventScroll: true })
   }
 
   const closeEntry = () => {
@@ -1726,12 +1795,15 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     wmRoot.style.removeProperty('opacity')
     entrySession = options
     entryTarget = { ...options.initial }
+    entryOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     isOpen = true
     openedAt = performance.now()
     pinDropAt = time
     document.exitPointerLock?.()
     html.classList.add('map-open')
     wmRoot.classList.add('entry-pick')
+    wmRoot.setAttribute('aria-label', 'Choose where to start')
+    wmHead.prepend(wmRouteCard)
     wmRoot.hidden = false
     wmLoading.hidden = !!map
     wmHoverPill.hidden = true
@@ -1772,7 +1844,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         }
         if ((code === 'Enter' || code === 'NumpadEnter') && !e.repeat) {
           e.preventDefault()
-          confirmEntryStart()
+          if (!searchOpen && !searchCommitted) confirmEntryStart()
           return true
         }
         if (code === 'Equal' || code === 'NumpadAdd') { wmCam.tSpan *= 0.78; clampTargetToMap(); return true }
@@ -1788,6 +1860,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       wheel() { return true },
       use() { return true },
     })
+    wmVisitBtn.focus({ preventScroll: true })
   }
 
   const toggle = (next?: boolean) => {
@@ -1904,6 +1977,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   wmZoomIn.addEventListener('click', () => { wmCam.tSpan *= 0.72; clampTargetToMap() })
   wmZoomOut.addEventListener('click', () => { wmCam.tSpan *= 1.38; clampTargetToMap() })
   wmCenterBtn.addEventListener('click', () => centerOnPlayer())
+  wmVisitBtn.addEventListener('keydown', (e) => {
+    if (entrySession && e.repeat && e.key === 'Enter') e.preventDefault()
+  })
   wmVisitBtn.addEventListener('click', () => {
     if (entrySession) {
       confirmEntryStart()
@@ -2025,6 +2101,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       wmRoot.classList.remove('search-tall')
       renderSearchList()
     }
+    if (entrySession) wmVisitBtn.focus({ preventScroll: true })
   }
 
   const rebuildCategoryPills = () => {
@@ -2417,6 +2494,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }
 
   const closeSearch = (clearResults = true) => {
+    const restorePlayFocus = isOpen && entrySession && wmSearchCard.contains(document.activeElement)
     searchOpen = false
     wmRoot.classList.remove('search-tall')
     wmSearchInput.blur()
@@ -2438,6 +2516,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       activeRowIndex = -1
     }
     syncSearchUi()
+    if (restorePlayFocus) wmVisitBtn.focus({ preventScroll: true })
   }
 
   const focusSearch = () => {
@@ -2760,7 +2839,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         wmStage.style.cursor = 'pointer'
         hoveredText = hitCl.kind === 'cluster'
           ? `${hitCl.lead.poi.name} +${hitCl.count - 1} more · Click to zoom in`
-          : `${hitCl.lead.poi.name} · ${hitCl.lead.poi.categoryLabel} · Click to route`
+          : `${hitCl.lead.poi.name} · ${hitCl.lead.poi.categoryLabel}`
       } else {
         hoveredSearchPoiId = null
         let hit: MapPlace | null = null, best = 24
@@ -2771,14 +2850,14 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         hoveredPlace = hit
         wmStage.style.cursor = hit ? 'pointer' : ''
         if (hit) {
-          hoveredText = entrySession ? `${hit.name} · Click to start here` : `${hit.name} · Click to route`
+          hoveredText = entrySession ? hit.name : `${hit.name} · Click to route`
         } else {
           const g = unprojectToGround(buildWmCamera(), px, py, r.width, r.height)
           if (g && g[0] >= map.x0 && g[0] <= map.x0 + map.spanX && g[1] >= map.z0 && g[1] <= map.z0 + map.spanZ) {
             const snap = snapToRoad(map, g[0], g[1], 90)
             hoveredText = snap?.street
-              ? `${snap.street} · ${entrySession ? 'Click to start here' : 'Click to set waypoint'}`
-              : describeSpot(map, g[0], g[1])
+              ? (entrySession ? snap.street : `${snap.street} · Click to set waypoint`)
+              : (entrySession ? '' : describeSpot(map, g[0], g[1]))
           } else {
             hoveredText = ''
           }
@@ -2829,8 +2908,17 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }, { passive: false })
 
   // ── 2D Overlay Drawing: GTA VI Minimap ──
+  let carPlayDocked = false
+  const setCarPlayDocked = (docked: boolean) => {
+    const next = !!docked
+    if (carPlayDocked === next) return
+    carPlayDocked = next
+    mmRoot.classList.toggle('carplay-docked', next)
+    html.classList.toggle('carplay-docked', next)
+  }
   const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number) => {
-    const cssW = mmRoot.clientWidth, cssH = mmRoot.clientHeight
+    const cssW = mmRoot.clientWidth || (carPlayDocked ? 244 : 0)
+    const cssH = mmRoot.clientHeight || (carPlayDocked ? 150 : 0)
     if (cssW < 10 || cssH < 10) return
     const pad = cssW < 134 ? 6 : 8
     const ovW = cssW + pad * 2, ovH = cssH + pad * 2
@@ -2839,15 +2927,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (mmOv.width !== pw || mmOv.height !== ph) { mmOv.width = pw; mmOv.height = ph }
 
     const ctx = mmCtx
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, mmOv.width, mmOv.height)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.clearRect(0, 0, ovW, ovH)
 
     const radius = cssW < 160 ? 12 : 14
     const pProj = projectMapPoint(vp, cam.playerX, 0.8, cam.playerZ, cssW, cssH)
     const px = pProj ? clamp(pProj[0], 18, cssW - 18) : cssW * 0.5
     const py = pProj ? clamp(pProj[1], 18, cssH - 18) : cssH * 0.74
 
-    const navPill = destination && route ? (() => {
+    const navPill = !carPlayDocked && destination && route ? (() => {
       const rem = progress ? progress.remainingM : route.totalM
       const distStr = formatDistance(rem)
       const sub = cssW >= 180 ? (destination.name.length > 22 ? `${destination.name.slice(0, 21)}…` : destination.name) : ''
@@ -3208,22 +3297,21 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     }
     ctx.restore()
 
-    // 3. Clickable Landmark, Park & Hospital pins (dimmed slightly when an active category/POI search is plotting pins!)
+    // 3. Featured landmark and park pins. Search results take priority while a filter is active.
     projectedPlaces.length = 0
     ctx.save()
     ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
     ctx.textAlign = 'left'
     ctx.textBaseline = 'middle'
-    for (const p of map.places) {
-      if (p.kind === 'hood') continue
+    for (const p of featuredPlaces) {
       const elev = cam.extrude > 0.3 ? 18 : 2
       const pr = projectMapPoint(vp, p.x, elev, p.z, cssW, cssH)
       if (!pr || pr[0] < 14 || pr[0] > cssW - 14 || pr[1] < 60 || pr[1] > cssH - 76) continue
-      projectedPlaces.push({ place: p, x: pr[0], y: pr[1] })
       const activePin = entrySession ? entryTarget : destination
       const isDest = activePin?.name === p.name
       const isHover = hoveredPlace === p
       if (hasSearchPins && !isDest && !isHover) continue
+      projectedPlaces.push({ place: p, x: pr[0], y: pr[1] })
       const tw = ctx.measureText(p.name).width
       const pillW = tw + 22, pillH = 22
       const bx = pr[0] - 8, by = pr[1] - pillH * 0.5
@@ -3231,7 +3319,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       // Dot marker
       ctx.beginPath()
       ctx.arc(pr[0], pr[1], isHover || isDest ? 5.2 : 4, 0, Math.PI * 2)
-      ctx.fillStyle = isDest ? '#ff2a85' : p.kind === 'park' ? '#49c683' : p.kind === 'hospital' ? '#e64757' : '#f7b955'
+      ctx.fillStyle = isDest ? '#ff2a85' : p.kind === 'park' ? '#49c683' : '#f7b955'
       ctx.fill()
       ctx.lineWidth = 1.6
       ctx.strokeStyle = '#0e141c'
@@ -3574,8 +3662,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (mmOv.width !== pw || mmOv.height !== ph) { mmOv.width = pw; mmOv.height = ph }
 
     const ctx = mmCtx
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, mmOv.width, mmOv.height)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.clearRect(0, 0, ovW, ovH)
 
     // Clip to the rounded minimap interior window so we render a crisp GTA 6 store radar cleanly over mmGpu!
     ctx.save()
@@ -3798,10 +3887,15 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       return
     }
 
-    // 3. GTA VI 3D Minimap HUD Mode (only renders when actually visible!)
-    if (mmRoot.clientWidth < 10 || mmRoot.clientHeight < 10) return
-    const cs = getComputedStyle(mmRoot)
-    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.02) return
+    // 3. GTA VI 3D Minimap HUD Mode (renders when visible, OR offscreen while docked into 3D CarPlay!)
+    const docked = carPlayDocked && !isOpen
+    const cssW = mmRoot.clientWidth || (docked ? 244 : 0)
+    const cssH = mmRoot.clientHeight || (docked ? 150 : 0)
+    if (cssW < 10 || cssH < 10) return
+    if (!docked) {
+      const cs = getComputedStyle(mmRoot)
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.02) return
+    }
 
     if (!mmYawInit) { mmYaw = p.yaw; mmYawInit = true }
     else mmYaw = wrapAngle(mmYaw + wrapAngle(p.yaw - mmYaw) * (1 - Math.exp(-dt * (p.driving ? 8.5 : 10))))
@@ -3846,8 +3940,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
     const fwdX = Math.sin(mmYaw), fwdZ = -Math.cos(mmYaw)
     const dpr = Math.min(2, devicePixelRatio || 1)
-    const w = Math.round(mmRoot.clientWidth * dpr)
-    const h = Math.round(mmRoot.clientHeight * dpr)
+    const w = Math.round(cssW * dpr)
+    const h = Math.round(cssH * dpr)
     const mmCam: MapCamera = {
       cx: p.x + fwdX * mmLookAhead,
       cz: p.z + fwdZ * mmLookAhead,
@@ -3908,6 +4002,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     },
     get ready() { return !!map },
     get data() { return map },
+    get canvas() { return mmGpu },
+    get overlayCanvas() { return mmOv },
+    get carPlayDocked() { return carPlayDocked },
+    setCarPlayDocked,
     get mode() { return viewMode },
     get destination() { return destination ? { ...destination } : null },
     get waypoints() { return waypoints.map((s) => ({ ...s })) },
@@ -3960,6 +4058,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     },
     setMapData(next: MapData) {
       map = next
+      featuredPlaces = next.places.filter((p) => p.featured)
       streetLabels = buildStreetLabels(next)
       searchIndex = null
       categoryPillsDirty = true

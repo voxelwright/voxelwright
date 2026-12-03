@@ -52,9 +52,10 @@ globalThis.document = {
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 
 const { BUDGET, BUDGETS, DEVICE, TIER } = await import('../page/bay.ts')
+const { sharedLent } = await import('../page/lent.ts')
 const { SET, BUS } = await import('../page/sound/dsp.ts')
 const { createAiAudio } = await import('../page/sound/ai.ts')
-const { farBandReserve, planFarFetches } = await import('../page/far.ts')
+const { farBandReserve, planFarFetches, planVisibleFinerReclaim } = await import('../page/far.ts')
 const { car, living } = await import('../page/living.ts')
 const { TRAFFIC_DRAWN, TRAFFIC_DRIVEN, farSquaresToEvict, overlapsLiveVehicle, slotKey, street } = await import('../page/street.ts')
 
@@ -308,7 +309,7 @@ console.log('\n2. B4 & N5: Vehicle cap counts and retires only ambient traffic (
     ground: () => 0,
   })
 
-  const emptyTold = { born: [], moves: [], gone: [], broke: [], live: [], struck: [], dust: [], bursts: [], poses: [] }
+  const emptyTold = { born: [], moves: [], gone: [], broke: [], live: [], struck: [], dust: [], bursts: [], poses: [], figures: [] }
   const spawnOne = async (name, at, opts = {}) => {
     const base = car([Math.round(at[0]), Math.round(at[1]), Math.round(at[2])])
     const p = alive.spawn({ ...base, name, ...opts })
@@ -425,7 +426,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
     looks: [{ size: [16, 16, 16], per: 4, low: [0, 0, 0], palette: [0, 12], runs: oneCellRuns }],
     variants: [{ name: 'blue', body: [0, 12], looks: [[0, 12]] }],
   }
-  const sqA = { walk: [], roads: [], park: [ax1, az1, 0, 1, ax2, az2, 0, 1], rail: [], heads: [] }
+  const sqA = { walk: [], roads: [[9001, 1, 2, 1, 0x30, [], 0, 5200, 5400, 5800, 5400]], park: [ax1, az1, 0, 1, ax2, az2, 0, 1], rail: [], heads: [] }
   const sqB = { walk: [], roads: [], park: [bx1, bz1, 0, 1], rail: [], heads: [] }
   const lifeIndex = { life: { '500_4249': { path: '500_4249.json' }, '502_4249': { path: '502_4249.json' } } }
   const carsIndex = { cars: [{ id: 'sedan', kind: 'car' }] }
@@ -488,6 +489,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
         thingPos.delete(t.id)
         if (ridingThing === t) ridingThing = null
       },
+      carved: () => false,
       hit() {},
       struck: [],
     }
@@ -517,6 +519,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
     const eyeRef = [ax1, 20, az1]
     const feetRef = [ax1, 0, az1]
     const makeView = (e) => ({ eye: e, forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.6, aspect: 1 })
+    const shocks = []
     const st = street({
       life: new URL('http://local.test/life/'),
       cars: new URL('http://local.test/cars/'),
@@ -524,7 +527,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
       hour: () => 12,
       rain: () => 0,
       clock: () => 0,
-      shocks: [],
+      shocks,
       bodies: () => [],
       feet: () => feetRef,
       pieces,
@@ -562,13 +565,27 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
       const keptCar = await fakeAlive.spawn({ name: 'kept saloon', size: [44, 16, 20], low: [ax2 - 22, 0, az2 - 10], motor: testCarModel.motor, cells: new Int32Array(0) })
       thingPos.set(keptCar.id, [ax2, 0, az2])
 
+      // Blast the road in sqA so blockedRoads and craters are populated, then verify evictFarSquares clears both (#379).
+      shocks.push({ at: [5500, 0, 5400], radius: 30, time: 0 })
+      for (let i = 0; i < 36; i++) st.frame(0.05, makeView(eyeRef))
+      const beforeEvictCnt = st.count(makeView(eyeRef))
+      check(
+        beforeEvictCnt.blockedRoads >= 1 && beforeEvictCnt.craters >= 1,
+        `N-S2 setup: blast on sqA road registers blockedRoads & craters (blocked=${beforeEvictCnt.blockedRoads}, craters=${beforeEvictCnt.craters})`,
+      )
+
       // Move 2 km east to sqB: triggers real evictFarSquares of sqA (`500_4249`)!
       thingPos.set(car1Living.id, [bx1, 0, bz1])
       eyeRef[0] = bx1; eyeRef[2] = bz1
       feetRef[0] = bx1; feetRef[2] = bz1
       await tick(12, 12)
+      const afterEvictCnt = st.count(makeView(eyeRef))
       check(st.debug.heldSquares.includes('502_4249') && !st.debug.heldSquares.includes('500_4249'),
         `N-S2 real eviction: driving 2 km east evicted sqA and loaded sqB (held=${JSON.stringify(st.debug.heldSquares)})`)
+      check(
+        afterEvictCnt.blockedRoads === 0 && afterEvictCnt.craters === 0,
+        `N-S2 eviction cleanup (#379): evicting sqA cleared its blockedRoads & craters (blocked=${afterEvictCnt.blockedRoads}, craters=${afterEvictCnt.craters})`,
+      )
 
       // Now dismount car1 at sqB and drive/move 2 km BACK to sqA (ax1, az1)!
       fakeAlive.mount(null)
@@ -616,6 +633,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
         place(t, at) { n3Pos.set(t.id, [...at]) },
         kick() {},
         vanish(t) { t.alive = false; const i = n3Things.indexOf(t); if (i >= 0) n3Things.splice(i, 1); n3Pos.delete(t.id) },
+        carved: () => false,
         hit() {},
         struck: [],
       }
@@ -675,6 +693,77 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
       check(leakedCount === 0 && n3Things.length === 0, `N-S3: evicted in-flight wake did NOT leak a stray living body (afterResolve=${leakedCount}, afterTick=${n3Things.length})`)
       check(bAfter.length === 1 && n3Pieces.size === 1 && (st3.debug.orphanedDrawn ?? 0) === 0,
         `N-S3: evicted in-flight wake left NO ghost car and did NOT clobber sqB's parked slot (bParked=${bAfter.length}, pieces=${n3Pieces.size}, orphanedDrawn=${st3.debug.orphanedDrawn ?? 0})`)
+    }
+
+    // N-S4 (#332): a parked car woken and cut where it stands is let go of its slot: put back to sleep in it, the slot
+    // drew the whole car there again over the cut one.
+    {
+      const n4Pieces = new Set()
+      const n4Things = []
+      const n4Pos = new Map()
+      const n4Carved = new Set()
+      let n4NextId = 700
+      const n4Alive = {
+        things: n4Things,
+        get riding() { return null },
+        mount() {},
+        where(t) { const p = n4Pos.get(t.id); return p ? { at: [...p], rot: [0, 0, 0, 1], front: [1, 0, 0] } : null },
+        spawn(m) {
+          const id = n4NextId++
+          const t = { ...m, id, alive: true }
+          n4Things.push(t)
+          n4Pos.set(id, [m.low[0] + m.size[0] / 2, m.low[1], m.low[2] + m.size[2] / 2])
+          return Promise.resolve(t)
+        },
+        place(t, at) { n4Pos.set(t.id, [...at]) },
+        kick() {},
+        vanish(t) { t.alive = false; const i = n4Things.indexOf(t); if (i >= 0) n4Things.splice(i, 1); n4Pos.delete(t.id) },
+        carved: (t) => n4Carved.has(t.id),
+        hit() {},
+        struck: [],
+      }
+      const n4Eye = [ax1, 20, az1], n4Feet = [ax1, 0, az1]
+      const st5 = street({
+        life: new URL('http://local.test/life/'),
+        cars: new URL('http://local.test/cars/'),
+        land,
+        hour: () => 12,
+        rain: () => 0,
+        clock: () => 0,
+        shocks: [],
+        bodies: () => [],
+        feet: () => n4Feet,
+        pieces: {
+          add(born) {
+            const p = { born: born ?? { com: [0, 0, 0] }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() { n4Pieces.delete(p) } }
+            n4Pieces.add(p)
+            return p
+          },
+        },
+        alive: n4Alive,
+        hud: { card() {}, cue() { return { remove() {} } }, note() {}, notice() {}, panel: () => makeEl() },
+        input: { held: () => false, push: () => () => {} },
+        robotaxis: Promise.resolve([]),
+        facePool,
+      })
+      const tick5 = async (n = 8, ms = 10) => {
+        for (let i = 0; i < n; i++) {
+          st5.frame(0.05, makeView(n4Eye))
+          await new Promise((r) => setTimeout(r, ms))
+        }
+      }
+      st5.warmAt(ax1, az1)
+      await tick5(12, 12)
+      const woke = n4Things.find((t) => { const w = n4Alive.where(t); return w && Math.hypot(w.at[0] - ax1, w.at[2] - az1) < 30 })
+      check(!!woke, 'N-S4 setup: the parked car beside the feet woke')
+      if (woke) {
+        // Cut where it stands, then walked away from: not moved, it would be put back to sleep in its slot.
+        n4Carved.add(woke.id)
+        n4Feet[0] = ax1 + 300; n4Eye[0] = ax1 + 300
+        await tick5(8, 12)
+        const slotDrawn = st5.cars(ax1, az1, 30).filter((c) => c.kind === 'parked')
+        check(slotDrawn.length === 0, `N-S4: the cut car's slot is let go and draws no whole car over it (parked at its slot: ${slotDrawn.length}, its body alive: ${woke.alive})`)
+      }
     }
 
     // S4 (#255): On phones, moving traffic stays inside nearMain's ±200 m L1 ground window, and any vehicle crossing
@@ -744,6 +833,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
             place() {},
             kick() {},
             vanish() {},
+            carved: () => false,
             hit() {},
             struck: [],
           },
@@ -870,6 +960,349 @@ console.log('\n7. S1 & S2: Far model finer-band estimate parity and unseen band-
   }
   check(reDrops === 0 && simHeld <= budget,
     `S2: unseen band-0 never re-triggers the 1.15x trim loop after trimming (refetches=${refetches}, reDrops=${reDrops}, simHeld=${Math.round(simHeld)}/${budget})`)
+
+  // S3 (#431): Returning to a viewpoint on a phone where unseen/stale bands from the previous area sit below BUDGET
+  // must reclaim unseen/stale bands so visible finer bands are admitted instead of being starved indefinitely.
+  const visFiner = { band: 1, seen: 0.35, bytes: 100_000 * 20, id: 'vis1' }
+  const visEst = farBandReserve(1, visFiner.bytes) // 300_000 faces
+  const heldReturn = budget - 100_000 // 1_400_000 (below BUDGET, so over-budget trim never runs)
+  const evictPool = [
+    { tier: 2, band: 0, dist: 9000, used: 90, faces: 180_000, id: 'unseen0-far' },
+    { tier: 1, band: 2, dist: 4000, used: 95, faces: 140_000, id: 'unseen2' },
+    { tier: 0, band: 1, dist: 3000, used: 10, faces: 90_000, id: 'stale1' },
+  ]
+  const reclaimed = planVisibleFinerReclaim([visFiner], evictPool, heldReturn, 0, 0, budget)
+  const freedFaces = reclaimed.reduce((sum, e) => sum + e.faces, 0)
+  const afterHeld = heldReturn - freedFaces
+  const s3Plan = planFarFetches([visFiner], afterHeld, 0, 0, budget, false, false, visEst)
+  check(
+    reclaimed.map((e) => e.id).join(',') === 'stale1,unseen2' &&
+      s3Plan.admit.length === 1 &&
+      s3Plan.admit[0].id === 'vis1' &&
+      s3Plan.whole === false,
+    `S3: returning under BUDGET reclaims stale then unseen finer bands (${reclaimed.map((e) => e.id).join(',')}) and admits visible finer band (whole=${s3Plan.whole})`,
+  )
+
+  // S3 converse: if evictable unseen bands cannot cover the deficit, evict nothing (no pointless churn).
+  const tooSmall = [{ tier: 1, band: 1, dist: 5000, used: 50, faces: 100_000, id: 'tiny-unseen' }]
+  const noReclaim = planVisibleFinerReclaim([visFiner], tooSmall, heldReturn, 0, 0, budget)
+  check(noReclaim.length === 0, `S3: insufficient evictable headroom drops nothing (${noReclaim.length})`)
+
+  // S3 + S1 parity: when all held faces are currently visible (evictable=[]), nothing is dropped and whole=true.
+  const noEvict = planVisibleFinerReclaim([visFiner], [], heldReturn, 0, 0, budget)
+  const s3Blocked = planFarFetches([visFiner], heldReturn, 0, 0, budget, false, false, visEst)
+  check(noEvict.length === 0 && s3Blocked.admit.length === 0 && s3Blocked.whole === true,
+    `S3: all-visible held set preserves S1 (evicted=${noEvict.length}, whole=${s3Blocked.whole})`)
+
+  // S3 edge cases: concurrency saturated (comingCount >= maxComing) still reclaims for 1 visible finer band so
+  // `canFitFiner` stays true; visible band-0 consumes a slot + 1x reserve ahead of finer bands; tier 2 evicts
+  // furthest unseen coarse tiles when tiers 0 & 1 are absent.
+  const satReclaim = planVisibleFinerReclaim([visFiner], evictPool, heldReturn, 0, 6, budget)
+  check(satReclaim.map((e) => e.id).join(',') === 'stale1,unseen2',
+    `S3: saturated concurrency (comingCount=6) still reclaims for top visible finer band (${satReclaim.map((e) => e.id).join(',')})`)
+
+  const visBase = { band: 0, seen: 0.4, bytes: 100_000 * 20, id: 'vis0' }
+  const tier2Pool = [
+    { tier: 2, band: 0, dist: 5000, used: 80, faces: 180_000, id: 'u-near' },
+    { tier: 2, band: 0, dist: 11000, used: 90, faces: 200_000, id: 'u-far' },
+  ]
+  const basePlusFiner = planVisibleFinerReclaim([visBase, visFiner], tier2Pool, heldReturn, 0, 0, budget)
+  check(basePlusFiner.map((e) => e.id).join(',') === 'u-far,u-near',
+    `S3: visible band-0 accounts for 1x reserve ahead of finer band and evicts furthest tier-2 coarse first (${basePlusFiner.map((e) => e.id).join(',')})`)
+
+  // #544 Gap #1a: Unseen prefetch hysteresis (`unseenBudget = 0.72 * budget`) prevents the
+  // `planVisibleFinerReclaim` (3x reserve) <-> `planFarFetches` (1x actual completion) oscillation loop.
+  let oscHeld = budget - 150_000 // 1_350_000
+  const oscUnseen = { band: 0, seen: 0, bytes: 200_000 * 20, id: 'u-osc' }
+  const oscVisFiner = { band: 1, seen: 0.3, bytes: 100_000 * 20, id: 'v-osc' }
+  const oscReclaim = planVisibleFinerReclaim(
+    [oscVisFiner],
+    [{ tier: 2, band: 0, dist: 6000, used: 90, faces: 200_000, id: 'u-osc' }],
+    oscHeld,
+    0,
+    0,
+    budget,
+  )
+  oscHeld -= oscReclaim.reduce((s, e) => s + e.faces, 0) // 1_150_000
+  // Visible finer band finishes at 1x actual size (+100_000 -> 1_250_000 < 1_500_000).
+  oscHeld += oscVisFiner.bytes / 20
+  const phoneUnseenCap = Math.floor(budget * 0.72)
+  const oscNext = planFarFetches([oscUnseen], oscHeld, 0, 0, budget, false, false, Infinity, 6, phoneUnseenCap)
+  check(
+    oscReclaim.length === 1 && oscNext.admit.length === 0,
+    `#544 far hysteresis: evicted unseen band-0 is NOT re-fetched into the [72%..100%] visible-finer headroom zone (reclaimed=${oscReclaim.length}, reAdmitted=${oscNext.admit.length}, held=${oscHeld}/${budget})`,
+  )
+}
+
+// ── #544 Gap #2: street.ts heavyCap self-eviction & lent streetfaces worker settle termination ──────────────────────
+console.log('\n8. #544 Gap #2: street.ts heavyCap prevents self-eviction loop and lets streetfaces worker terminate at settle')
+{
+  const oneCellRuns = Buffer.from([64, 1]).toString('base64')
+  const variants = Array.from({ length: 18 }, (_, i) => ({
+    name: `paint${i}`,
+    body: [0, 12],
+    looks: [[0, 12], [0, 12]],
+  }))
+  const twoLodModel = {
+    name: 'Test Heavy Sedan',
+    kind: 'car',
+    size: [4, 4, 4],
+    body: { palette: [0, 12], runs: oneCellRuns },
+    motor: { front: 0, grip: 1, power: 1, top: 300, steer: 0.6, hover: 0, lift: 0, upright: 1, turns: 1, jump: 0, tough: 100, feet: [] },
+    controls: 'drive',
+    looks: [
+      { size: [4, 4, 4], per: 1, low: [0, 0, 0], palette: [0, 12], runs: oneCellRuns },
+      { size: [8, 8, 8], per: 2, low: [0, 0, 0], palette: [0, 12], runs: oneCellRuns },
+    ],
+    variants,
+  }
+  const ex0 = 500_000 + 2000
+  const ez0 = 500_000 + 2000
+  // 36 parked cars right in front of the stationary camera (d = 100..420 cells < 450 medDist) across 2 models x 18 paints,
+  // guaranteeing >16 distinct heavy (model, paint, lod=1) keys simultaneously visible (> phone heavyCap=12).
+  const parkSlots = []
+  for (let i = 0; i < 36; i++) {
+    parkSlots.push(ex0 + 90 + (i % 6) * 52, ez0 - 130 + Math.floor(i / 6) * 52, 0, 1)
+  }
+  const sqDense = { walk: [], roads: [[9101, 1, 2, 1, 0x30, [], 0, ex0 - 200, ez0 - 200, ex0 + 600, ez0 - 200]], park: parkSlots, rail: [], heads: [] }
+  const origFetch8 = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const s = String(url)
+    if (s.endsWith('/life/index.json')) return { ok: true, json: async () => ({ life: { '550_4200': { path: '550_4200.json' } } }) }
+    if (s.endsWith('/life/550_4200.json')) return { ok: true, json: async () => sqDense }
+    if (s.endsWith('/cars/index.json')) return { ok: true, json: async () => ({ cars: [{ id: 'hsedan', kind: 'car' }, { id: 'hsuv', kind: 'car' }] }) }
+    if (s.endsWith('/cars/hsedan.json') || s.endsWith('/cars/hsuv.json')) return { ok: true, json: async () => twoLodModel }
+    return { ok: false }
+  }
+  let liveWorkers = 0
+  let terminatedWorkers = 0
+  const keyHits = new Map()
+  let totalAsks = 0
+  const heavyFacesBuf = new Uint32Array(25_000 * 2) // 200 KB
+  const heavySmoothBuf = new Uint32Array(25_000 * 4) // 400 KB -> 600 KB total (>= 262 KB heavy threshold)
+  const lightFacesBuf = new Uint32Array(64 * 2)
+  const lightSmoothBuf = new Uint32Array(64 * 4)
+  const pool8 = sharedLent(() => {
+    liveWorkers++
+    const w = {
+      onmessage: null,
+      onerror: null,
+      onmessageerror: null,
+      postMessage(msg) {
+        totalAsks++
+        keyHits.set(msg.key, (keyHits.get(msg.key) ?? 0) + 1)
+        const isHeavyLod = typeof msg.key === 'string' && msg.key.endsWith('/1')
+        const faces = isHeavyLod ? heavyFacesBuf.slice() : lightFacesBuf.slice()
+        const smooth = isHeavyLod ? heavySmoothBuf.slice() : lightSmoothBuf.slice()
+        setTimeout(() => {
+          if (w._dead) return
+          w.onmessage?.({ data: { key: msg.key, faces, smooth, filled: 64 } })
+        }, 2)
+      },
+      terminate() {
+        if (!w._dead) {
+          w._dead = true
+          liveWorkers--
+          terminatedWorkers++
+        }
+      },
+      _dead: false,
+    }
+    return w
+  }, 80)
+
+  try {
+    const pieces8 = new Set()
+    const st8 = street({
+      life: new URL('http://local.test/life/'),
+      cars: new URL('http://local.test/cars/'),
+      land: { ground_at: () => 10, feet_at: () => 10, world_kind: () => 0 },
+      hour: () => 12,
+      rain: () => 0,
+      clock: () => 0,
+      shocks: [],
+      bodies: () => [],
+      feet: () => null,
+      pieces: {
+        add(born) {
+          const p = { born: born ?? { com: [0, 0, 0] }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() { pieces8.delete(p) } }
+          pieces8.add(p)
+          return p
+        },
+      },
+      alive: {
+        things: [],
+        get riding() { return null },
+        mount() {},
+        where: () => null,
+        spawn: async () => ({ id: 999, alive: true }),
+        place() {},
+        kick() {},
+        vanish() {},
+        carved: () => false,
+        hit() {},
+        struck: [],
+      },
+      hud: { card() {}, cue() { return { remove() {} } }, note() {}, notice() {}, panel: () => makeEl() },
+      input: { held: () => false, push: () => () => {} },
+      robotaxis: Promise.resolve([]),
+      facePool: pool8,
+    })
+    const eye8 = [ex0, 30, ez0]
+    const view8 = { eye: eye8, forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    st8.warmAt(ex0, ez0)
+    // Run 45 frames while stationary (mirrors settle): heavyCap=12 saturates with >12 distinct paints visible.
+    for (let f = 0; f < 45; f++) {
+      st8.frame(0.05, view8)
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    // Let the 80 ms lent idle timer fire while continuing to draw stationary frames.
+    for (let f = 0; f < 10; f++) {
+      st8.frame(0.05, view8)
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    const maxKeyRepeats = Math.max(0, ...keyHits.values())
+    check(
+      maxKeyRepeats <= 2 && totalAsks <= 60,
+      `#544 streetfaces thrash guard: >12 visible heavy paints never enter a self-eviction re-ask loop (maxRepeats=${maxKeyRepeats}, totalAsks=${totalAsks}, drawn=${st8.debug.drawn})`,
+    )
+    check(
+      st8.debug.asking === 0 && liveWorkers === 0 && terminatedWorkers >= 1,
+      `#544 streetfaces settle: lent worker idles out and terminates cleanly at settle (asking=${st8.debug.asking}, liveWorkers=${liveWorkers}, terminated=${terminatedWorkers})`,
+    )
+    check(
+      st8.debug.drawn >= 24,
+      `#544 streetfaces fallback: excess cars past heavyCap still render via coarse light LOD (drawn=${st8.debug.drawn}/36)`,
+    )
+  } finally {
+    globalThis.fetch = origFetch8
+  }
+}
+
+// ── 9. #544 jsPageBacking: VXPK eviction releases ArrayBuffer safely + wheel-well bitset parity ───────────────────────
+console.log('\n9. #544 jsPageBacking: VXPK pack eviction detaches backing buffers and wheel carving uses 1-bit mask')
+{
+  const { isPackCached, readPackedBytes, readPackedJson, setPackBudget } = await import('../page/pack.ts')
+  const { filterCarvedSurface } = await import('../page/wheels.ts')
+  const { outsideAir } = await import('../page/car-sculpt.ts')
+
+  const buildVxpk = (entries) => {
+    const enc = new TextEncoder()
+    const dir = {}
+    let off = 0
+    const chunks = []
+    for (const [name, data] of Object.entries(entries)) {
+      const bytes = typeof data === 'string' ? enc.encode(data) : data
+      dir[name] = [off, bytes.byteLength]
+      off += bytes.byteLength
+      chunks.push(bytes)
+    }
+    const head = enc.encode(JSON.stringify(dir))
+    const total = 8 + head.byteLength + off
+    const buf = new ArrayBuffer(total)
+    const u8 = new Uint8Array(buf)
+    u8.set([0x56, 0x58, 0x50, 0x4b], 0)
+    new DataView(buf).setUint32(4, head.byteLength, true)
+    u8.set(head, 8)
+    let pos = 8 + head.byteLength
+    for (const c of chunks) { u8.set(c, pos); pos += c.byteLength }
+    return buf
+  }
+
+  const origFetch9 = globalThis.fetch
+  const buffersByUrl = new Map()
+  // Large JSON member (> 32 KB) so `readPackedJson` hits `await scheduleParse()` while another pack evicts it.
+  const bigJson = JSON.stringify({ items: Array.from({ length: 1200 }, (_, i) => ({ id: i, tag: 'street-pad-value-0123456789' })) })
+  try {
+    setPackBudget(1, 1 << 20)
+    globalThis.fetch = async (url) => {
+      const key = String(url)
+      const buf = key.includes('packA')
+        ? buildVxpk({ 'a.json': bigJson, 'a.bin': new Uint8Array([1, 2, 3, 4]) })
+        : buildVxpk({ 'b.bin': new Uint8Array([5, 6, 7, 8]) })
+      buffersByUrl.set(key, buf)
+      return { ok: true, arrayBuffer: async () => buf }
+    }
+    // Start reading big JSON from packA (awaits scheduleParse), then immediately fetch packB to evict packA mid-read.
+    const pJson = readPackedJson('http://local.test/packA.pack', 'a.json')
+    const pBin = readPackedBytes('http://local.test/packB.pack', 'b.bin')
+    const [parsed, binB] = await Promise.all([pJson, pBin])
+    const bufA = buffersByUrl.get('http://local.test/packA.pack')
+    const bufB = buffersByUrl.get('http://local.test/packB.pack')
+    check(
+      parsed?.items?.length === 1200 && binB?.length === 4,
+      `#544 pack reader safety: evicted packA still completes in-flight scheduleParse JSON decode cleanly (items=${parsed?.items?.length})`,
+    )
+    check(
+      bufA && bufA.byteLength === 0,
+      `#544 pack eviction release: evicted packA ArrayBuffer detached immediately once readers finish (byteLength=${bufA?.byteLength})`,
+    )
+    check(
+      isPackCached('http://local.test/packB.pack') && !isPackCached('http://local.test/packA.pack') && bufB && bufB.byteLength > 0,
+      `#544 pack cache status: isPackCached reports live packB (byteLength=${bufB?.byteLength}) and excludes evicted packA`,
+    )
+  } finally {
+    globalThis.fetch = origFetch9
+    setPackBudget(BUDGET.packCache, BUDGET.packBytes)
+  }
+
+  // Verify packed 1-bit carvedMask produces identical results to legacy byte mask in filterCarvedSurface.
+  const dims = [6, 4, 5]
+  const totalCells = dims[0] * dims[1] * dims[2]
+  const byteMask = new Uint8Array(totalCells)
+  const bitMask = new Uint8Array((totalCells + 7) >> 3)
+  for (const idx of [0, 7, 13, 42, 95, totalCells - 1]) {
+    byteMask[idx] = 1
+    bitMask[idx >> 3] |= 1 << (idx & 7)
+  }
+  const cw = dims[0] + 1, cd = dims[2] + 1
+  const surfPairs = []
+  for (let cy = 0; cy <= dims[1]; cy++) {
+    for (let cz = 0; cz <= dims[2]; cz++) {
+      for (let cx = 0; cx <= dims[0]; cx++) {
+        surfPairs.push((cy * cd + cz) * cw + cx, (cx + cy * 13 + cz * 7) >>> 0)
+      }
+    }
+  }
+  const surf = new Uint32Array(surfPairs)
+  const outByte = filterCarvedSurface(surf, dims, byteMask)
+  const outBit = filterCarvedSurface(surf, dims, bitMask)
+  const sameSurf = outByte.length === outBit.length && outByte.every((v, i) => v === outBit[i])
+  check(
+    sameSurf && outBit.length > 0 && outBit.length < surf.length,
+    `#544 wheels bitset mask: packed 1-bit carvedMask matches byte mask identically (${outBit.length / 2}/${surf.length / 2} corners kept)`,
+  )
+  // Verify outsideAir flood-fill remains accurate after releasing its BFS queue buffer.
+  const box = new Uint16Array(5 * 5 * 5)
+  for (let y = 1; y <= 3; y++) for (let z = 1; z <= 3; z++) for (let x = 1; x <= 3; x++) {
+    if (x === 2 && y === 2 && z === 2) continue
+    box[x + 5 * (z + 5 * y)] = 12
+  }
+  const outAir = outsideAir(box, [5, 5, 5])
+  check(
+    outAir[0] === 1 && outAir[2 + 5 * (2 + 5 * 2)] === 0,
+    `#544 outsideAir queue release: sealed hollow interior remains 0 while exterior air is 1`,
+  )
+
+  // Verify sortFarWants defines a strict weak ordering across mixed seen/unseen, band-0/band-1+, hot/cold packs
+  // (permutations of the desktop/tablet unseen cycle case must sort to the exact same order).
+  const { sortFarWants } = await import('../page/far.ts')
+  const cycleItems = [
+    { id: 'A', seen: 0, band: 0, packUrl: 'far0-0_0.pack', packHot: 1, d: 5000 },
+    { id: 'B', seen: 0, band: 1, packUrl: null, packHot: 0, d: 2000 },
+    { id: 'C', seen: 0, band: 0, packUrl: 'far0-1_0.pack', packHot: 0, d: 1000 },
+    { id: 'D', seen: 0, band: 0, packUrl: 'far0-0_0.pack', packHot: 1, d: 9000 },
+    { id: 'E', seen: 0, band: 0, packUrl: null, packHot: 0, d: 500 },
+    { id: 'F', seen: 400, band: 0, packUrl: 'far0-1_0.pack', packHot: 0, d: 3000 },
+    { id: 'G', seen: 100, band: 0, packUrl: 'far0-0_0.pack', packHot: 1, d: 4000 },
+  ]
+  const expectedOrder = sortFarWants([...cycleItems]).map((x) => x.id).join(',')
+  const reversedOrder = sortFarWants([...cycleItems].reverse()).map((x) => x.id).join(',')
+  const rotatedOrder = sortFarWants([...cycleItems.slice(3), ...cycleItems.slice(0, 3)]).map((x) => x.id).join(',')
+  check(
+    expectedOrder === 'G,F,A,D,E,C,B' && reversedOrder === expectedOrder && rotatedOrder === expectedOrder,
+    `#544 sortFarWants strict weak ordering: permutation-invariant pack batching (${expectedOrder})`,
+  )
 }
 
 if (failures.length) {

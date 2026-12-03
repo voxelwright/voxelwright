@@ -1,0 +1,242 @@
+// The Make bar, notices and questions of page/hud.ts under real events in headless Chrome (#384, #386, #387), with no GPU
+// and no world: the page's own styles (page/index.html's) over the real module.
+//   - what was typed into the Make bar (and its picture or link) stays when it is put away, and goes only once sent;
+//   - starters that arrive while the bar is open are shown;
+//   - notices are announced, and do not go by while the pointer rests on them;
+//   - a question is a dialog a pad can steer, and takes the focus only when a press of the player's asked it;
+//   - by touch, the open bar's keys and a question's answers are 44 px.
+//
+//   node test/hud-ui.mjs
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { chromium } from 'playwright'
+import { here, serve } from './kit.mjs'
+
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+const page = readFileSync(join(here, 'page', 'index.html'), 'utf8')
+const styles = [...page.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n')
+const HARNESS = `<!doctype html>
+<html data-hud><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>${styles}</style></head>
+<body>
+<canvas id="c" style="position:fixed;inset:0;width:100vw;height:100vh"></canvas>
+<div id="hud">Starting</div>
+<div id="tools"></div>
+<button id="opener" type="button">Opener</button>
+<script type="module">
+  // A standard pad the page reads as the browser would give it.
+  const pad = window.__pad = { index: 0, id: 'harness pad', connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }
+  Object.defineProperty(navigator, 'getGamepads', { value: () => [pad], configurable: true })
+  import { input } from '/page/input.ts'
+  import { hud } from '/page/hud.ts'
+  const controls = input(document.getElementById('c'))
+  const padEv = new Event('gamepadconnected'); Object.defineProperty(padEv, 'gamepad', { value: pad }); dispatchEvent(padEv)
+  controls.push({ name: 'moving', key: (code) => { if (code === 'Space') { window.__log.jumps++; return true } return false } })
+  const over = hud(controls)
+  const log = window.__log = { asked: [], answers: [], jumps: 0 }
+  over.line.onask = (a) => { log.asked.push(a.wish ?? '') }
+  window.__over = over
+  window.__controls = controls
+  // A question asked by a key press of the player's (Backspace, as main.ts's reset asks).
+  addEventListener('keydown', (e) => { if (e.code === 'KeyQ' && !e.repeat) void over.choose('Put the world back?', ['Keep playing', 'Reset the world']).then((i) => log.answers.push(i)) })
+  window.__ready = true
+</script></body></html>`
+
+const server = await serve()
+const browser = await chromium.launch({ headless: true })
+const open = async (options) => {
+  const ctx = await browser.newContext(options)
+  const p = await ctx.newPage()
+  p.on('pageerror', (e) => errors.push(String(e)))
+  await p.route('**/__hud-harness__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HARNESS }))
+  await p.goto(`${server.url}/__hud-harness__`)
+  await p.waitForFunction(() => window.__ready === true)
+  return p
+}
+const errors = []
+try {
+  const p = await open({ viewport: { width: 1280, height: 720 } })
+  const log = () => p.evaluate(() => ({ ...window.__log }))
+
+  // (A press's activation lasts a few seconds, and loading the page counts as one: a question that comes by itself is
+  // one asked after it has run out.)
+  // ── A question that came by itself takes no focus (a Space meant for a jump is not an answer), and is a pad's dialog ──
+  // (Asked from a timer once the activation of loading, and of `evaluate` itself, has run out.)
+  await p.evaluate(() => { setTimeout(() => { window.__quiet = window.__over.choose('Your thing is ready, and something is in the way.', ['Clear it', 'Let it go']) }, 5500) })
+  await p.waitForFunction(() => !!window.__quiet, null, { timeout: 10_000 })
+  const quiet = await p.evaluate(async () => {
+    const answer = window.__quiet
+    await new Promise((r) => setTimeout(r, 50))
+    const c = document.getElementById('choice')
+    return { role: c.getAttribute('role'), pad: 'padAsk' in c.dataset && !('padMenu' in c.dataset), label: document.getElementById(c.getAttribute('aria-labelledby') ?? '')?.textContent, focus: document.activeElement?.tagName, answer: (await Promise.race([answer, new Promise((r) => setTimeout(() => r('open'), 30))])) }
+  })
+  check(quiet.role === 'alertdialog' && quiet.pad && /in the way/.test(quiet.label ?? '') && quiet.focus === 'BODY', `a question that came by itself: a dialog named by its words that waits for the pad's Menu (${quiet.role}, waiting ${quiet.pad}), and the focus stays where it was (${quiet.focus})`)
+  // A pad: A and B stay play's (no answer unseen), Menu takes the question up, A answers it.
+  const tap = (i) => p.evaluate((b) => { window.__pad.buttons[b] = { pressed: true, value: 1 }; window.__controls.poll(0.016); window.__pad.buttons[b] = { pressed: false, value: 0 }; window.__controls.poll(0.016) }, i)
+  await tap(0); await tap(1)
+  const padPlay = await p.evaluate(async () => ({ open: !document.getElementById('choice').hidden, jumps: window.__log.jumps, settled: await Promise.race([window.__quiet.then(() => true), new Promise((r) => setTimeout(() => r(false), 30))]) }))
+  check(padPlay.open && !padPlay.settled && padPlay.jumps === 1, `with it up, a pad's A still jumps (${padPlay.jumps}) and B answers nothing (still open ${padPlay.open})`)
+  await tap(9)
+  const taken = await p.evaluate(() => [document.activeElement?.textContent ?? '', 'padMenu' in document.getElementById('choice').dataset])
+  await tap(0)
+  const padAnswer = await p.evaluate(() => Promise.race([window.__quiet, new Promise((r) => setTimeout(() => r('open'), 200))]))
+  check(/Clear it/.test(taken[0]) && taken[1] && padAnswer === 0, `the pad's Menu takes it up (focus "${taken[0]}"), and A answers it (${padAnswer})`)
+  const cleared = await p.evaluate(() => document.getElementById('choice').hidden && !('padMenu' in document.getElementById('choice').dataset) && !('padAsk' in document.getElementById('choice').dataset))
+  check(cleared, `answered, it goes, and is no pad's menu any more (${cleared})`)
+
+  // ── A question the player's key asked: its first answer has the focus, Enter takes it ──
+  await p.keyboard.press('KeyQ')
+  await p.waitForTimeout(50)
+  const focused = await p.evaluate(() => document.activeElement?.closest('#choice') ? document.activeElement.textContent : null)
+  await p.keyboard.press('Enter')
+  await p.waitForTimeout(50)
+  let l = await log()
+  check(/Keep playing/.test(focused ?? '') && l.answers.at(-1) === 0, `a question a key asked: its first answer has the focus (${focused}), and Enter answers it (${l.answers.at(-1)})`)
+
+  // ── The Make bar keeps what was typed when it is put away (#384) ──
+  await p.keyboard.press('Enter')
+  await p.keyboard.type('a red telephone box')
+  await p.keyboard.press('Escape')
+  const closed = await p.evaluate(() => !document.getElementById('ask').classList.contains('open'))
+  await p.keyboard.press('Enter')
+  let value = await p.evaluate(() => document.getElementById('line').value)
+  check(closed && value === 'a red telephone box', `put away by Escape and opened again, the bar still holds what was typed ("${value}")`)
+  await p.mouse.click(640, 200)
+  await p.waitForTimeout(50)
+  await p.keyboard.press('Enter')
+  value = await p.evaluate(() => document.getElementById('line').value)
+  check(value === 'a red telephone box', `put away by a press off it, too ("${value}")`)
+  await p.keyboard.press('Enter')
+  await p.waitForTimeout(50)
+  l = await log()
+  await p.keyboard.press('Enter')
+  value = await p.evaluate(() => document.getElementById('line').value)
+  check(l.asked.at(-1) === 'a red telephone box' && value === '', `sent, it is asked for ("${l.asked.at(-1)}") and the next bar starts empty ("${value}")`)
+  await p.keyboard.press('Escape')
+
+  // ── Enter submitting the Make bar when `onask` opens a question in the same microtask must NOT auto-click option 0 (#431) ──
+  await p.evaluate(() => {
+    const prev = window.__over.line.onask
+    window.__prevOnask = prev
+    window.__syncChoice = null
+    window.__over.line.onask = (a) => {
+      prev?.(a)
+      window.__syncChoice = Promise.resolve().then(() => window.__over.choose('Connect your own AI?', ['Connect your AI', 'Not now']))
+    }
+  })
+  await p.keyboard.press('Enter')
+  await p.keyboard.type('a brass lantern')
+  await p.keyboard.press('Enter')
+  await p.waitForTimeout(80)
+  const syncOffer = await p.evaluate(async () => ({
+    open: !document.getElementById('choice').hidden,
+    focused: document.activeElement?.closest('#choice') ? document.activeElement.textContent : null,
+    settled: await Promise.race([window.__syncChoice.then((v) => v), new Promise((r) => setTimeout(() => r('open'), 40))]),
+  }))
+  check(syncOffer.open && syncOffer.settled === 'open' && /Connect your AI/.test(syncOffer.focused ?? ''), `Enter submitting the Make bar into a microtask question leaves it open without auto-clicking option 0 (${JSON.stringify(syncOffer)})`)
+  await p.keyboard.press('Digit2')
+  const syncPicked = await p.evaluate(() => Promise.race([window.__syncChoice, new Promise((r) => setTimeout(() => r('timeout'), 1000))]))
+  check(syncPicked === 1, `Digit2 then declines the microtask question cleanly (${syncPicked})`)
+  await p.evaluate(() => { window.__over.line.onask = window.__prevOnask })
+
+  // ── Starters that come while the bar is open are shown (#386) ──
+  await p.keyboard.press('Enter')
+  await p.evaluate(() => { window.__over.line.starters = ['a fountain', 'a park bench'] })
+  const starters = await p.evaluate(() => [...document.querySelectorAll('#starters:not([hidden]) button')].map((b) => b.textContent))
+  check(starters.length === 2, `starters that arrive with the bar open are drawn (${starters.join(', ') || 'none'})`)
+  await p.keyboard.press('Escape')
+
+  // ── Notices are announced, and stay while the pointer rests on them (#384) ──
+  const live = await p.evaluate(() => [document.getElementById('notices').getAttribute('role'), document.getElementById('notices').getAttribute('aria-live')])
+  check(live[0] === 'status' && live[1] === 'polite', `notices are a polite status (${live.join(', ')})`)
+  await p.evaluate(() => window.__over.notice('The helper is not answering', 600))
+  const box = await p.evaluate(() => { const r = document.querySelector('#notices p').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })
+  await p.mouse.move(box.x, box.y)
+  await p.waitForTimeout(1000)
+  const stayed = await p.evaluate(() => document.querySelectorAll('#notices p').length)
+  await p.mouse.move(5, 700)
+  await p.waitForTimeout(1000)
+  const gone = await p.evaluate(() => document.querySelectorAll('#notices p').length)
+  check(stayed === 1 && gone === 0, `a 0.6 s notice under the pointer is still there after 1 s (${stayed}), and goes once the pointer leaves (${gone})`)
+  await p.close()
+
+  // ── By touch the open bar's keys, a picture's × and a question's answers are 44 px (#387) ──
+  const phone = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const sizes = await phone.evaluate(async () => {
+    window.__over.line.show()
+    await window.__over.line.give('https://example.com/a-bench')
+    void window.__over.choose('Put the world back?', ['Keep playing', 'Reset the world'])
+    await new Promise((r) => setTimeout(r, 50))
+    const h = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length).map((e) => Math.round(Math.min(e.getBoundingClientRect().height, e.getBoundingClientRect().width)))
+    const line = document.getElementById('line').getBoundingClientRect().width
+    return { row: h('#ask.open #ask-row button'), given: h('#given button'), choice: h('#choice button'), line: Math.round(line), chip: Math.round(document.querySelector('#given span').getBoundingClientRect().height) }
+  })
+  const all = [...sizes.row, ...sizes.given, ...sizes.choice]
+  check(sizes.chip <= 48, `a link's chip stays one key tall (${sizes.chip} px)`)
+  check(sizes.line >= 300, `and the line keeps the width of the bar for the words (${sizes.line} px of 390)`)
+  check(sizes.row.length >= 2 && sizes.given.length === 1 && sizes.choice.length === 2 && all.every((n) => n >= 44), `by touch every key is 44 px or more: bar ${sizes.row.join(' ')}, link × ${sizes.given.join(' ')}, answers ${sizes.choice.join(' ')}`)
+  await phone.close()
+  // ── The loader (loading.html, #385): stalled, it says it is still going and offers Reload; its fail card keeps still ──
+  const loader = readFileSync(join(here, 'page', 'loading.html'), 'utf8').replaceAll('{{name}}', 'San Francisco')
+  const lctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, reducedMotion: 'reduce' })
+  const lp = await lctx.newPage()
+  lp.on('pageerror', (e) => errors.push(String(e)))
+  await lp.route('**/__loader__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8"></head><body>${loader}</body></html>` }))
+  await lp.goto(`${server.url}/__loader__?stall=1200`)
+  const quietAtFirst = await lp.evaluate(() => document.querySelector('#loading .slow')?.hidden)
+  await lp.waitForTimeout(2600)
+  const stalled = await lp.evaluate(() => { const s = document.querySelector('#loading .slow'); return { hidden: s?.hidden, text: s?.textContent ?? '', reload: !!s?.querySelector('button'), font: getComputedStyle(s.querySelector('span')).fontFamily } })
+  check(/system-ui/.test(stalled.font), `the stalled loader's words are in the loader's own type, not the browser's serif (${stalled.font.slice(0, 40)})`)
+  await lp.evaluate(() => globalThis.villageLoading.progress(0.5))
+  const moving = await lp.evaluate(() => document.querySelector('#loading .slow')?.hidden)
+  check(quietAtFirst === true && stalled.hidden === false && stalled.reload && /Still going/.test(stalled.text) && moving === true, `a loader with no progress for a while says so and offers Reload ("${stalled.text}"), and goes quiet again once it moves (${moving})`)
+  const anim = await lp.evaluate(() => { const c = document.createElement('dialog'); c.className = 'vw-fail'; document.body.append(c); c.showModal(); return getComputedStyle(c).animationName })
+  check(anim === 'none', `with reduced motion the fail card does not slide in (animation ${anim})`)
+  await lctx.close()
+  // ── Small overlays (#383, #384): Credits has a Close key; the phone put away by ↓ gives the mouse look back ──
+  const op = await open({ viewport: { width: 1280, height: 720 } })
+  const overlays = await op.evaluate(async () => {
+    const { firstView } = await import('/page/first.ts')
+    const { createPhone } = await import('/page/phone.ts')
+    firstView(true)
+    const pop = document.getElementById('first-credits')
+    pop.showPopover()
+    const close = pop.querySelector('button.credits-close')
+    close?.click()
+    const credits = { close: !!close, label: close?.textContent ?? '', open: pop.matches(':popover-open') }
+    // A picture that held the pointer as the phone opened (headless Chrome grants no lock: it is said to be held).
+    const canvas = document.getElementById('c')
+    let locked = true, asked = 0
+    Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => (locked ? canvas : null) })
+    document.exitPointerLock = () => { locked = false }
+    canvas.requestPointerLock = () => { asked++; locked = true; return Promise.resolve() }
+    createPhone({ hud: window.__over, input: window.__controls, hour: () => 12, engaged: () => true, driving: () => false, blocked: () => false })
+    const key = (code) => dispatchEvent(new KeyboardEvent('keydown', { code, key: code, bubbles: true }))
+    key('ArrowUp'); const opened = document.documentElement.classList.contains('phone-open') && !locked
+    key('ArrowDown'); const byDown = { closed: !document.documentElement.classList.contains('phone-open'), asked }
+    key('ArrowUp'); key('Escape'); const byEscape = asked - byDown.asked
+    return { credits, opened, byDown, byEscape }
+  })
+  check(overlays.credits.close && !overlays.credits.open, `Credits has a ${overlays.credits.label || 'missing'} key, and it puts them away (open ${overlays.credits.open})`)
+  check(overlays.opened && overlays.byDown.closed && overlays.byDown.asked === 1 && overlays.byEscape === 0, `the phone opened lets the pointer go; put away by ↓ the picture asks for it back (${overlays.byDown.asked}), by Escape it does not (${overlays.byEscape}: a browser refuses it then)`)
+  await op.close()
+
+  // On a phone the stalled loader's card keeps its margin on the right too.
+  const lphone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })).newPage()
+  await lphone.route('**/__loader__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>${loader}</body></html>` }))
+  await lphone.goto(`${server.url}/__loader__?stall=500`)
+  await lphone.waitForTimeout(1800)
+  const right = await lphone.evaluate(() => Math.round(innerWidth - document.querySelector('#loading .card').getBoundingClientRect().right))
+  check(right >= 16, `on a phone the stalled loader's card ends ${right} px from the right edge (16 or more)`)
+  await lphone.context().close()
+
+  check(errors.length === 0, `no page errors (${errors.join('; ')})`)
+} finally {
+  await browser.close()
+  server.stop()
+}
+
+if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
+console.log('hud-ui: ok')

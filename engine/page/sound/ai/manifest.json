@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T15:54:10.292Z",
+  "generatedAt": "2026-12-03T07:00:34.504Z",
   "music": {
     "town": {
       "file": "music/town.mp3",
@@ -60,29 +60,288 @@
     }
   },
   "radio": {
-    "fillmore": {
-      "file": "radio/fillmore.mp3",
-      "duration": 169.91,
-      "bpm": 108,
-      "loop": true,
+    "baydrive": {
+      "file": "radio/baydrive.mp3",
+      "duration": 158.91,
+      "bpm": 116,
+      "loop": false,
       "source": "lyria-3-pro-preview",
-      "sha256": "de5ed5a141ff7c14"
+      "sha256": "86fe84ed1df8181c",
+      "tracks": [
+        {
+          "id": "baydrive",
+          "title": "Bay Drive FM Theme",
+          "artist": "Google AI (Lyria 3)",
+          "file": "radio/baydrive.mp3",
+          "duration": 158.91,
+          "bpm": 116,
+          "loop": true,
+          "source": "lyria-3-pro-preview",
+          "sha256": "86fe84ed1df8181c"
+        },
+        {
+          "id": "fog_over_embarcadero",
+          "title": "Fog Over Embarcadero",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/baydrive/fog_over_embarcadero.mp3",
+          "duration": 170.99,
+          "bpm": 112,
+          "loop": false,
+          "source": "upload",
+          "sha256": "6d13ecc7aef73115"
+        },
+        {
+          "id": "neon_lombard",
+          "title": "Neon Lombard",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/baydrive/neon_lombard.mp3",
+          "duration": 178.76,
+          "bpm": 120,
+          "loop": false,
+          "source": "upload",
+          "sha256": "436d197cb01d3ff3"
+        },
+        {
+          "id": "sunset_tunnel",
+          "title": "Sunset Tunnel",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/baydrive/sunset_tunnel.mp3",
+          "duration": 179.39,
+          "bpm": 118,
+          "loop": false,
+          "source": "upload",
+          "sha256": "3cc58e52df10f624"
+        },
+        {
+          "id": "midnight_muni",
+          "title": "Midnight Muni",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/baydrive/midnight_muni.mp3",
+          "duration": 176.03,
+          "bpm": 100,
+          "loop": false,
+          "source": "upload",
+          "sha256": "770ad7ca5db3c05e"
+        },
+        {
+          "id": "golden_gate_overdrive",
+          "title": "Golden Gate Overdrive",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/baydrive/golden_gate_overdrive.mp3",
+          "duration": 172.14,
+          "bpm": 124,
+          "loop": false,
+          "source": "upload",
+          "sha256": "06e9a8ac419af2fe"
+        },
+        {
+          "id": "afterburn_on_army",
+          "title": "Afterburn on Army",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/afterburn_on_army.mp3",
+          "duration": 117.86,
+          "bpm": 132,
+          "loop": false,
+          "source": "original",
+          "sha256": "ef0b826cc2d63f4e"
+        },
+        {
+          "id": "saltwater_vhs",
+          "title": "Saltwater VHS",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/saltwater_vhs.mp3",
+          "duration": 125.94,
+          "bpm": 108,
+          "loop": false,
+          "source": "original",
+          "sha256": "54d94958d1a03bf9"
+        },
+        {
+          "id": "sutro_afterimage",
+          "title": "Sutro Afterimage",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/sutro_afterimage.mp3",
+          "duration": 125.37,
+          "bpm": 124,
+          "loop": false,
+          "source": "original",
+          "sha256": "45200fe6e0356f48"
+        },
+        {
+          "id": "pacific_in_reverse",
+          "title": "Pacific in Reverse",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/pacific_in_reverse.mp3",
+          "duration": 119.39,
+          "bpm": 114,
+          "loop": false,
+          "source": "original",
+          "sha256": "5419bf3a7b98f7ee"
+        },
+        {
+          "id": "last_exit_daybreak",
+          "title": "Last Exit Daybreak",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/last_exit_daybreak.mp3",
+          "duration": 124.93,
+          "bpm": 140,
+          "loop": false,
+          "source": "original",
+          "sha256": "ace9bd300e2ae290"
+        }
+      ]
     },
     "twinpeaks": {
       "file": "radio/twinpeaks.mp3",
       "duration": 162.51,
       "bpm": 86,
-      "loop": true,
+      "loop": false,
       "source": "lyria-3-pro-preview",
-      "sha256": "3ebf6a531c0e043c"
+      "sha256": "3ebf6a531c0e043c",
+      "tracks": [
+        {
+          "id": "twinpeaks",
+          "title": "Twin Peaks Chill Theme",
+          "artist": "Google AI (Lyria 3)",
+          "file": "radio/twinpeaks.mp3",
+          "duration": 162.51,
+          "bpm": 86,
+          "loop": true,
+          "source": "lyria-3-pro-preview",
+          "sha256": "3ebf6a531c0e043c"
+        },
+        {
+          "id": "dolores_park_afternoon",
+          "title": "Dolores Park Afternoon",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/twinpeaks/dolores_park_afternoon.mp3",
+          "duration": 180.2,
+          "bpm": 82,
+          "loop": false,
+          "source": "upload",
+          "sha256": "c23fdfb86ca867e7"
+        },
+        {
+          "id": "foghorn_lullaby",
+          "title": "Foghorn Lullaby",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/twinpeaks/foghorn_lullaby.mp3",
+          "duration": 150.54,
+          "bpm": 76,
+          "loop": false,
+          "source": "upload",
+          "sha256": "4a838e50aedb516b"
+        },
+        {
+          "id": "corona_heights",
+          "title": "Corona Heights",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/twinpeaks/corona_heights.mp3",
+          "duration": 177.19,
+          "bpm": 88,
+          "loop": false,
+          "source": "upload",
+          "sha256": "b4836587a9a55cbb"
+        },
+        {
+          "id": "late_bus_home",
+          "title": "Late Bus Home",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/twinpeaks/late_bus_home.mp3",
+          "duration": 159.9,
+          "bpm": 84,
+          "loop": false,
+          "source": "upload",
+          "sha256": "668a207376f06d75"
+        },
+        {
+          "id": "inner_sunset_tea",
+          "title": "Inner Sunset Tea",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/twinpeaks/inner_sunset_tea.mp3",
+          "duration": 179.45,
+          "bpm": 90,
+          "loop": false,
+          "source": "upload",
+          "sha256": "e162b1d89cf93402"
+        }
+      ]
     },
-    "baydrive": {
-      "file": "radio/baydrive.mp3",
-      "duration": 158.91,
-      "bpm": 116,
-      "loop": true,
+    "fillmore": {
+      "file": "radio/fillmore.mp3",
+      "duration": 169.91,
+      "bpm": 108,
+      "loop": false,
       "source": "lyria-3-pro-preview",
-      "sha256": "86fe84ed1df8181c"
+      "sha256": "de5ed5a141ff7c14",
+      "tracks": [
+        {
+          "id": "fillmore",
+          "title": "Fillmore Funk Theme",
+          "artist": "Google AI (Lyria 3)",
+          "file": "radio/fillmore.mp3",
+          "duration": 169.91,
+          "bpm": 108,
+          "loop": true,
+          "source": "lyria-3-pro-preview",
+          "sha256": "de5ed5a141ff7c14"
+        },
+        {
+          "id": "haight_street_strut",
+          "title": "Haight Street Strut",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/fillmore/haight_street_strut.mp3",
+          "duration": 176.83,
+          "bpm": 104,
+          "loop": false,
+          "source": "upload",
+          "sha256": "515f15f0c7a3f363"
+        },
+        {
+          "id": "cable_car_breakdown",
+          "title": "Cable Car Breakdown",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/fillmore/cable_car_breakdown.mp3",
+          "duration": 169.24,
+          "bpm": 112,
+          "loop": false,
+          "source": "upload",
+          "sha256": "73b440a716241639"
+        },
+        {
+          "id": "mission_low_rider",
+          "title": "Mission Low Rider",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/fillmore/mission_low_rider.mp3",
+          "duration": 163.65,
+          "bpm": 94,
+          "loop": false,
+          "source": "upload",
+          "sha256": "6092a5a9ca21b031"
+        },
+        {
+          "id": "jazz_at_the_fillmore",
+          "title": "Jazz at the Fillmore",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/fillmore/jazz_at_the_fillmore.mp3",
+          "duration": 176.07,
+          "bpm": 110,
+          "loop": false,
+          "source": "upload",
+          "sha256": "789fdace2bba8b69"
+        },
+        {
+          "id": "bay_bridge_boogie",
+          "title": "Bay Bridge Boogie",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/fillmore/bay_bridge_boogie.mp3",
+          "duration": 160.63,
+          "bpm": 116,
+          "loop": false,
+          "source": "upload",
+          "sha256": "78f66efe975044ba"
+        }
+      ]
     }
   },
   "beds": {
@@ -953,5 +1212,293 @@
       "duration": 0.351,
       "source": "fal-ai/elevenlabs/sound-effects/v3"
     }
-  }
+  },
+  "stations": [
+    {
+      "id": "baydrive",
+      "name": "Bay Drive FM",
+      "freq": "104.7",
+      "accent": "#ff4fa0",
+      "subtitle": "SF Night Synth · Outrun",
+      "bpm": 116,
+      "builtin": true,
+      "tracks": [
+        {
+          "id": "baydrive",
+          "title": "Bay Drive FM Theme",
+          "artist": "Google AI (Lyria 3)",
+          "file": "radio/baydrive.mp3",
+          "duration": 158.91,
+          "bpm": 116,
+          "loop": true,
+          "source": "lyria-3-pro-preview",
+          "sha256": "86fe84ed1df8181c"
+        },
+        {
+          "id": "fog_over_embarcadero",
+          "title": "Fog Over Embarcadero",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/baydrive/fog_over_embarcadero.mp3",
+          "duration": 170.99,
+          "bpm": 112,
+          "loop": false,
+          "source": "upload",
+          "sha256": "6d13ecc7aef73115"
+        },
+        {
+          "id": "neon_lombard",
+          "title": "Neon Lombard",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/baydrive/neon_lombard.mp3",
+          "duration": 178.76,
+          "bpm": 120,
+          "loop": false,
+          "source": "upload",
+          "sha256": "436d197cb01d3ff3"
+        },
+        {
+          "id": "sunset_tunnel",
+          "title": "Sunset Tunnel",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/baydrive/sunset_tunnel.mp3",
+          "duration": 179.39,
+          "bpm": 118,
+          "loop": false,
+          "source": "upload",
+          "sha256": "3cc58e52df10f624"
+        },
+        {
+          "id": "midnight_muni",
+          "title": "Midnight Muni",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/baydrive/midnight_muni.mp3",
+          "duration": 176.03,
+          "bpm": 100,
+          "loop": false,
+          "source": "upload",
+          "sha256": "770ad7ca5db3c05e"
+        },
+        {
+          "id": "golden_gate_overdrive",
+          "title": "Golden Gate Overdrive",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/baydrive/golden_gate_overdrive.mp3",
+          "duration": 172.14,
+          "bpm": 124,
+          "loop": false,
+          "source": "upload",
+          "sha256": "06e9a8ac419af2fe"
+        },
+        {
+          "id": "afterburn_on_army",
+          "title": "Afterburn on Army",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/afterburn_on_army.mp3",
+          "duration": 117.86,
+          "bpm": 132,
+          "loop": false,
+          "source": "original",
+          "sha256": "ef0b826cc2d63f4e"
+        },
+        {
+          "id": "saltwater_vhs",
+          "title": "Saltwater VHS",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/saltwater_vhs.mp3",
+          "duration": 125.94,
+          "bpm": 108,
+          "loop": false,
+          "source": "original",
+          "sha256": "54d94958d1a03bf9"
+        },
+        {
+          "id": "sutro_afterimage",
+          "title": "Sutro Afterimage",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/sutro_afterimage.mp3",
+          "duration": 125.37,
+          "bpm": 124,
+          "loop": false,
+          "source": "original",
+          "sha256": "45200fe6e0356f48"
+        },
+        {
+          "id": "pacific_in_reverse",
+          "title": "Pacific in Reverse",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/pacific_in_reverse.mp3",
+          "duration": 119.39,
+          "bpm": 114,
+          "loop": false,
+          "source": "original",
+          "sha256": "5419bf3a7b98f7ee"
+        },
+        {
+          "id": "last_exit_daybreak",
+          "title": "Last Exit Daybreak",
+          "artist": "Voxelwright",
+          "file": "radio/baydrive/last_exit_daybreak.mp3",
+          "duration": 124.93,
+          "bpm": 140,
+          "loop": false,
+          "source": "original",
+          "sha256": "ace9bd300e2ae290"
+        }
+      ]
+    },
+    {
+      "id": "twinpeaks",
+      "name": "Twin Peaks Chill",
+      "freq": "91.3",
+      "accent": "#ffae34",
+      "subtitle": "Sunset Coast Lo-Fi · Warm Rhodes",
+      "bpm": 86,
+      "builtin": true,
+      "tracks": [
+        {
+          "id": "twinpeaks",
+          "title": "Twin Peaks Chill Theme",
+          "artist": "Google AI (Lyria 3)",
+          "file": "radio/twinpeaks.mp3",
+          "duration": 162.51,
+          "bpm": 86,
+          "loop": true,
+          "source": "lyria-3-pro-preview",
+          "sha256": "3ebf6a531c0e043c"
+        },
+        {
+          "id": "dolores_park_afternoon",
+          "title": "Dolores Park Afternoon",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/twinpeaks/dolores_park_afternoon.mp3",
+          "duration": 180.2,
+          "bpm": 82,
+          "loop": false,
+          "source": "upload",
+          "sha256": "c23fdfb86ca867e7"
+        },
+        {
+          "id": "foghorn_lullaby",
+          "title": "Foghorn Lullaby",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/twinpeaks/foghorn_lullaby.mp3",
+          "duration": 150.54,
+          "bpm": 76,
+          "loop": false,
+          "source": "upload",
+          "sha256": "4a838e50aedb516b"
+        },
+        {
+          "id": "corona_heights",
+          "title": "Corona Heights",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/twinpeaks/corona_heights.mp3",
+          "duration": 177.19,
+          "bpm": 88,
+          "loop": false,
+          "source": "upload",
+          "sha256": "b4836587a9a55cbb"
+        },
+        {
+          "id": "late_bus_home",
+          "title": "Late Bus Home",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/twinpeaks/late_bus_home.mp3",
+          "duration": 159.9,
+          "bpm": 84,
+          "loop": false,
+          "source": "upload",
+          "sha256": "668a207376f06d75"
+        },
+        {
+          "id": "inner_sunset_tea",
+          "title": "Inner Sunset Tea",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/twinpeaks/inner_sunset_tea.mp3",
+          "duration": 179.45,
+          "bpm": 90,
+          "loop": false,
+          "source": "upload",
+          "sha256": "e162b1d89cf93402"
+        }
+      ]
+    },
+    {
+      "id": "fillmore",
+      "name": "Fillmore Funk",
+      "freq": "98.5",
+      "accent": "#35d0ba",
+      "subtitle": "Classic SF Funk & Soul",
+      "bpm": 108,
+      "builtin": true,
+      "tracks": [
+        {
+          "id": "fillmore",
+          "title": "Fillmore Funk Theme",
+          "artist": "Google AI (Lyria 3)",
+          "file": "radio/fillmore.mp3",
+          "duration": 169.91,
+          "bpm": 108,
+          "loop": true,
+          "source": "lyria-3-pro-preview",
+          "sha256": "de5ed5a141ff7c14"
+        },
+        {
+          "id": "haight_street_strut",
+          "title": "Haight Street Strut",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/fillmore/haight_street_strut.mp3",
+          "duration": 176.83,
+          "bpm": 104,
+          "loop": false,
+          "source": "upload",
+          "sha256": "515f15f0c7a3f363"
+        },
+        {
+          "id": "cable_car_breakdown",
+          "title": "Cable Car Breakdown",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/fillmore/cable_car_breakdown.mp3",
+          "duration": 169.24,
+          "bpm": 112,
+          "loop": false,
+          "source": "upload",
+          "sha256": "73b440a716241639"
+        },
+        {
+          "id": "mission_low_rider",
+          "title": "Mission Low Rider",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/fillmore/mission_low_rider.mp3",
+          "duration": 163.65,
+          "bpm": 94,
+          "loop": false,
+          "source": "upload",
+          "sha256": "6092a5a9ca21b031"
+        },
+        {
+          "id": "jazz_at_the_fillmore",
+          "title": "Jazz at the Fillmore",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/fillmore/jazz_at_the_fillmore.mp3",
+          "duration": 176.07,
+          "bpm": 110,
+          "loop": false,
+          "source": "upload",
+          "sha256": "789fdace2bba8b69"
+        },
+        {
+          "id": "bay_bridge_boogie",
+          "title": "Bay Bridge Boogie",
+          "artist": "Google Flow Music (Lyria 3.5)",
+          "file": "radio/fillmore/bay_bridge_boogie.mp3",
+          "duration": 160.63,
+          "bpm": 116,
+          "loop": false,
+          "source": "upload",
+          "sha256": "78f66efe975044ba"
+        }
+      ]
+    }
+  ]
 }

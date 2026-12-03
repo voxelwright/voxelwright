@@ -11,10 +11,11 @@
 //!
 //! Lengths are in the finest cells (10 cm), times in seconds. Told to the page as heights (FLOW, bodies.rs).
 
-use crate::bodies::{Bodies, FLOW, Ground};
+use crate::bodies::{Bodies, FLOW, Ground, Map};
 use crate::city;
 use crate::kinds::{material, weighs};
 use crate::tree::Kind;
+use std::collections::VecDeque;
 
 /// Cells a column is wide.
 pub const COL: i32 = 2;
@@ -22,6 +23,8 @@ pub const COL: i32 = 2;
 pub const N: usize = 384;
 /// One step of the flow, seconds.
 const TICK: f32 = 1.0 / 60.0;
+/// The most ticks one call steps: the shared step cap of `Bodies::advance` (a tenth of a second) in ticks (#334).
+const MOST_TICKS: usize = 6;
 const G: f32 = 98.0;
 /// Seawater density relative to fresh water (`kinds::weighs` uses fresh water = 1.0):
 /// wood (0.6), leaves (0.15) and grass (1.0) float; earth/masonry/steel (1.6..7.8) sink unless supported by enclosed hull air.
@@ -44,13 +47,52 @@ const BUOYANCY_MAX_SAMPLES: usize = 512;
 pub struct BuoyancyResult {
     pub force: [f32; 3],
     pub torque: [f32; 3],
+    /// Pure spin-opposing rotational drag portion of `torque`, applied implicitly against real body inertia.
+    pub rot_drag_torque: [f32; 3],
     pub submerged_cells: usize,
     pub submerged_ratio: f32,
     pub water_contact_pos: [f32; 3],
 }
 
 #[inline]
+fn m3_mul_v(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [v_dot(m[0], v), v_dot(m[1], v), v_dot(m[2], v)]
+}
+
+#[inline]
+fn invert_sym_3x3(m: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let a = m[0][0];
+    let b = m[0][1];
+    let c = m[0][2];
+    let d = m[1][1];
+    let e = m[1][2];
+    let f = m[2][2];
+    let c00 = d * f - e * e;
+    let c01 = -(b * f - c * e);
+    let c02 = b * e - c * d;
+    let c11 = a * f - c * c;
+    let c12 = -(a * e - b * c);
+    let c22 = a * d - b * b;
+    let det = a * c00 + b * c01 + c * c02;
+    if det > 1e-12 && det.is_finite() {
+        let inv = 1.0 / det;
+        [
+            [c00 * inv, c01 * inv, c02 * inv],
+            [c01 * inv, c11 * inv, c12 * inv],
+            [c02 * inv, c12 * inv, c22 * inv],
+        ]
+    } else {
+        [
+            [if a > 1e-8 { 1.0 / a } else { 0.0 }, 0.0, 0.0],
+            [0.0, if d > 1e-8 { 1.0 / d } else { 0.0 }, 0.0],
+            [0.0, 0.0, if f > 1e-8 { 1.0 / f } else { 0.0 }],
+        ]
+    }
+}
+
+#[inline]
 fn v_add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+#[cfg(test)]
 #[inline]
 fn v_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
 #[inline]
@@ -70,7 +112,7 @@ fn q_turn(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 #[inline]
 fn rot_basis(rot: [f32; 4]) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let len2 = rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3];
-    let q = if len2 > 1e-12 {
+    let q = if len2 > 1e-12 && len2.is_finite() {
         let inv = 1.0 / len2.sqrt();
         [rot[0] * inv, rot[1] * inv, rot[2] * inv, rot[3] * inv]
     } else {
@@ -172,11 +214,16 @@ pub struct WaterLayer {
     soaks: f32,
     /// What it gave and took this step, cells of depth.
     stirred: f32,
+    /// Net depth gained from flow/pouring this tick, cells of depth (for waking sleepers, #477).
+    gained: f32,
+    /// Generation of the most recent `mark_gained_layer` for this layer (`Water::wake_gen`), so merged `DirtyBox`es
+    /// never falsely wake sleepers in untouched columns (#477).
+    gained_gen: u32,
     listed: bool,
 }
 
 impl WaterLayer {
-    const DRY: WaterLayer = WaterLayer { bottom: 0.0, height: 0.0, ceiling: f32::INFINITY, fluid: FRESH, displacement: 0.0, flow: [0.0; 4], link: [0; 4], clear: f32::INFINITY, under: 0.0, soaks: SOAKS, stirred: 0.0, listed: false };
+    const DRY: WaterLayer = WaterLayer { bottom: 0.0, height: 0.0, ceiling: f32::INFINITY, fluid: FRESH, displacement: 0.0, flow: [0.0; 4], link: [0; 4], clear: f32::INFINITY, under: 0.0, soaks: SOAKS, stirred: 0.0, gained: 0.0, gained_gen: 0, listed: false };
 
     /// Where its top is seen: never through its ceiling.
     #[inline]
@@ -250,6 +297,42 @@ impl DirtyBox {
     }
 }
 
+/// Live electrical source (snapped overhead trolley cable / power line) capable of energizing floodwater (#601).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveWireSource {
+    pub id: u32,
+    /// World-space coordinates of the live energized wire tip (cells).
+    pub pos: [f32; 3],
+    /// Nominal voltage (e.g. `600.0` V for Muni trolley wire).
+    pub voltage: f32,
+    /// Direct dry-air arc hazard radius (cells).
+    pub radius: f32,
+    pub active: bool,
+}
+
+/// Electrical arc / vehicle-stall hazard event emitted when live wires or conductive water strike a target (#601).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ElectricArcEvent {
+    pub source_id: u32,
+    /// World-space position of the electrical arc (cells).
+    pub pos: [f32; 3],
+    /// Normalized electrical hazard intensity (`0.0..=1.0`).
+    pub intensity: f32,
+    /// True if conducted through shallow water or seawater rather than direct air contact.
+    pub water_conducted: bool,
+    /// Affected rigid/vehicle body id (`0` if ambient surface spark).
+    pub target_body_id: u32,
+}
+
+/// Dynamic rigid-body / rubble-dam obstruction box in world cell coordinates that diverts shallow floodwater (#601).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DamObstruction {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    /// Flow permeability in `0.02..=1.0` (`0.05` = dense masonry slab dam, `0.30` = loose rubble pile).
+    pub permeability: f32,
+}
+
 struct Tank {
     /// The middle of its floor, inside.
     at: [i32; 3],
@@ -280,6 +363,11 @@ pub struct Water {
     /// Where water changed since `clear_dirty`, and a count that moves whenever any did.
     dirty: Vec<DirtyBox>,
     last_dirty: usize,
+    /// Where water arrived or rose since the last `take_gained` call (for waking sleepers, #477).
+    gained: Vec<DirtyBox>,
+    last_gained: usize,
+    /// Generation stamped onto each `WaterLayer::gained_gen` since the last `take_gained` drain (#477).
+    wake_gen: u32,
     version: u32,
     /// The bricks of the distance field that hold a surface, as of `bricks_at` (sdf_bricks).
     bricks: Vec<[i32; 3]>,
@@ -292,6 +380,15 @@ pub struct Water {
     pub sunk: f32,
     pub soaked: f32,
     pub steps: u32,
+    /// Live electrical sources (snapped overhead trolley/power cables) energizing connected water (#601).
+    live_wires: Vec<LiveWireSource>,
+    next_wire_id: u32,
+    /// Deterministic electrical charge (`0..=1`) per wet layer key `(col << 2 | layer_k)` (#601).
+    charged_layers: Map<u32, f32>,
+    /// Bounded drainable buffer of electrical arc events (#601).
+    electric_arcs: Vec<ElectricArcEvent>,
+    /// Dynamic rubble/body dam obstructions keyed by column index -> `(dam_bottom, dam_top, permeability)` (#601).
+    dam_obstructions: Map<usize, (f32, f32, f32)>,
     /// What `flow` has cost, in all and at worst, ms: for the test.
     #[cfg(test)]
     pub spent: (f32, f32),
@@ -470,6 +567,17 @@ impl Water {
         }
     }
 
+    /// Test helper: seeds one column and marks it as having gained water in the current `wake_gen` epoch.
+    #[cfg(test)]
+    pub(crate) fn seed_gained_column(&mut self, x: i32, z: i32, floor: f32, depth: f32, flow_vel: [f32; 2]) {
+        self.seed_column(x, z, floor, depth, flow_vel);
+        if depth > 0.0 {
+            if let Some(idx) = self.column_at(x as f32 + 0.5, z as f32 + 0.5) {
+                self.mark_gained_layer(idx, 0, floor, floor + depth);
+            }
+        }
+    }
+
     /// Computes per-submerged-cell buoyancy force, center-of-buoyancy righting torque, flow-current push,
     /// and quadratic linear/angular water drag for a rigid body against both `sea_level` and shallow water.
     ///
@@ -535,14 +643,25 @@ impl Water {
             zs[k] = (iz, (k as f32 + 0.5) * step[2] - com[2]);
         }
 
+        let self_xx = (step[1] * step[1] + step[2] * step[2]) / 12.0;
+        let self_yy = (step[0] * step[0] + step[2] * step[2]) / 12.0;
+        let self_zz = (step[0] * step[0] + step[1] * step[1]) / 12.0;
         let mut total_solid_w = 0.0f32;
         let mut total_mass_w = 0.0f32;
-        let mut r2_sum_w = 0.0f32;
+        let mut i_xx = 0.0f32;
+        let mut i_yy = 0.0f32;
+        let mut i_zz = 0.0f32;
+        let mut i_xy = 0.0f32;
+        let mut i_xz = 0.0f32;
+        let mut i_yz = 0.0f32;
         let mut sub_vol_w = 0.0f32;
         let mut buoy_force_y = 0.0f32;
         let mut buoy_torque = [0.0f32; 3];
         let mut drag_force_raw = [0.0f32; 3];
-        let mut drag_torque_raw = [0.0f32; 3];
+        let mut drag_torque_lin_raw = [0.0f32; 3];
+        let mut drag_torque_rot_raw = [0.0f32; 3];
+        // Where the water meets the body, summed from the body's middle: summed as places of the world, a sum of
+        // San Francisco's cells (half a million each) held a cell or two less than it should, and the hull leaned.
         let mut contact_sum = [0.0f32; 3];
         let mut v_rel_sum = [0.0f32; 3];
 
@@ -558,9 +677,15 @@ impl Water {
                         continue;
                     }
                     let r_world = v_add(ryz_vec, v_scale(ex, lx));
+                    let cell_m = weighs(material(kind)) * cell_weight;
                     total_solid_w += cell_weight;
-                    total_mass_w += weighs(material(kind)) * cell_weight;
-                    r2_sum_w += v_dot(r_world, r_world) * cell_weight;
+                    total_mass_w += cell_m;
+                    i_xx += cell_m * (ly * ly + lz * lz + self_xx);
+                    i_yy += cell_m * (lx * lx + lz * lz + self_yy);
+                    i_zz += cell_m * (lx * lx + ly * ly + self_zz);
+                    i_xy -= cell_m * lx * ly;
+                    i_xz -= cell_m * lx * lz;
+                    i_yz -= cell_m * ly * lz;
 
                     let wx = pos[0] + r_world[0];
                     let wy = pos[1] + r_world[1];
@@ -597,7 +722,7 @@ impl Water {
 
                     let v_eff = sub * cell_weight;
                     sub_vol_w += v_eff;
-                    contact_sum = v_add(contact_sum, v_scale([wx, wy, wz], v_eff));
+                    contact_sum = v_add(contact_sum, v_scale(r_world, v_eff));
 
                     // Displaced water buoyancy force and torque about center of mass.
                     let f_buoy_y = RHO_WATER * G * v_eff;
@@ -606,15 +731,17 @@ impl Water {
                     buoy_torque[0] -= r_world[2] * f_buoy_y;
                     buoy_torque[2] += r_world[0] * f_buoy_y;
 
-                    // Local point velocity relative to water current.
-                    let v_cell = v_add(vel, v_cross(spin, r_world));
-                    let v_rel = [v_cell[0] - flow[0], v_cell[1], v_cell[2] - flow[1]];
+                    // Local point velocity relative to water current, split into linear and rotational parts
+                    // so spin-opposing drag is strictly dissipative and never overshoots low-inertia axes.
+                    let v_lin = [vel[0] - flow[0], vel[1], vel[2] - flow[1]];
+                    let v_rot = v_cross(spin, r_world);
+                    let v_rel = v_add(v_lin, v_rot);
                     v_rel_sum = v_add(v_rel_sum, v_scale(v_rel, v_eff));
                     let v_mag = v_dot(v_rel, v_rel).sqrt();
                     let drag_coeff = v_eff * RHO_WATER * (0.5 * DRAG_QUAD * v_mag + DRAG_LIN);
-                    let f_drag = v_scale(v_rel, -drag_coeff);
-                    drag_force_raw = v_add(drag_force_raw, f_drag);
-                    drag_torque_raw = v_add(drag_torque_raw, v_cross(r_world, f_drag));
+                    drag_force_raw = v_add(drag_force_raw, v_scale(v_rel, -drag_coeff));
+                    drag_torque_lin_raw = v_add(drag_torque_lin_raw, v_cross(r_world, v_scale(v_lin, -drag_coeff)));
+                    drag_torque_rot_raw = v_add(drag_torque_rot_raw, v_cross(r_world, v_scale(v_rot, -drag_coeff)));
                 }
             }
         }
@@ -624,7 +751,8 @@ impl Water {
         }
 
         let submerged_ratio = (sub_vol_w / total_solid_w).clamp(0.0, 1.0);
-        let water_contact_pos = v_scale(contact_sum, 1.0 / sub_vol_w);
+        let r_cb = v_scale(contact_sum, 1.0 / sub_vol_w);
+        let water_contact_pos = v_add(pos, r_cb);
         let total_mass = total_mass_w.max(0.1);
         let l_char = total_solid_w.cbrt().max(1.0);
         let area_per_cell = 1.0 / l_char;
@@ -636,7 +764,6 @@ impl Water {
             if air_retention > 0.0 {
                 let air_buoy_y = RHO_WATER * G * (enclosed_hull_air_cells as f32) * submerged_ratio * air_retention;
                 buoy_force_y += air_buoy_y;
-                let r_cb = v_sub(water_contact_pos, pos);
                 buoy_torque[0] -= r_cb[2] * air_buoy_y;
                 buoy_torque[2] += r_cb[0] * air_buoy_y;
             }
@@ -652,24 +779,46 @@ impl Water {
             drag_force = v_scale(drag_force, max_drag / drag_mag);
         }
 
-        // Rotational water drag from per-cell drag plus explicit angular damping proportional to submerged_ratio.
-        let i_est = (total_mass * (r2_sum_w / total_solid_w + 1.0 / 6.0)).max(total_mass * 0.25);
+        // Rotational water drag projected through the body's real local inertia tensor (never an isotropic
+        // scalar, which exceeds I_min by 10x-128x on slender beams and causes spin runaway, #334).
+        let i_floor = total_mass * (1.0 / 6.0);
+        let i_local = [
+            [i_xx.max(i_floor), i_xy, i_xz],
+            [i_xy, i_yy.max(i_floor), i_yz],
+            [i_xz, i_yz, i_zz.max(i_floor)],
+        ];
+        let inv_i_local = invert_sym_3x3(&i_local);
+        let to_local = |v: [f32; 3]| [v_dot(ex, v), v_dot(ey, v), v_dot(ez, v)];
+        let to_world = |v: [f32; 3]| v_add(v_add(v_scale(ex, v[0]), v_scale(ey, v[1])), v_scale(ez, v[2]));
+
+        let mut drag_torque_lin = v_scale(drag_torque_lin_raw, area_per_cell);
+        let alpha_lin = m3_mul_v(&inv_i_local, to_local(drag_torque_lin));
+        let alpha_lin_mag = v_dot(alpha_lin, alpha_lin).sqrt();
+        let max_alpha_lin = MAX_ANG_DAMP_RATE * (v_rel_mag / l_char).max(1e-3);
+        if alpha_lin_mag > max_alpha_lin && alpha_lin_mag > 1e-6 {
+            drag_torque_lin = v_scale(drag_torque_lin, max_alpha_lin / alpha_lin_mag);
+        }
+
         let spin_mag = v_dot(spin, spin).sqrt();
-        let mut drag_torque = v_scale(drag_torque_raw, area_per_cell);
+        let mut drag_torque_rot = v_scale(drag_torque_rot_raw, area_per_cell);
         if spin_mag > 1e-6 {
             let ang_rate = (submerged_ratio * (ANG_DAMP_LIN + ANG_DAMP_QUAD * spin_mag * l_char)).min(MAX_ANG_DAMP_RATE);
-            drag_torque = v_add(drag_torque, v_scale(spin, -ang_rate * i_est));
-            let dtq_mag = v_dot(drag_torque, drag_torque).sqrt();
-            let max_ang = MAX_ANG_DAMP_RATE * i_est * spin_mag;
-            if dtq_mag > max_ang && dtq_mag > 1e-6 {
-                drag_torque = v_scale(drag_torque, max_ang / dtq_mag);
+            let spin_loc = to_local(spin);
+            let ang_mom_world = to_world(m3_mul_v(&i_local, spin_loc));
+            drag_torque_rot = v_add(drag_torque_rot, v_scale(ang_mom_world, -ang_rate));
+            let alpha_rot = m3_mul_v(&inv_i_local, to_local(drag_torque_rot));
+            let alpha_rot_mag = v_dot(alpha_rot, alpha_rot).sqrt();
+            let max_alpha_rot = MAX_ANG_DAMP_RATE * spin_mag;
+            if alpha_rot_mag > max_alpha_rot && alpha_rot_mag > 1e-6 {
+                drag_torque_rot = v_scale(drag_torque_rot, max_alpha_rot / alpha_rot_mag);
             }
         }
 
         let submerged_cells = (sub_vol_w.round() as usize).clamp(1, total_solid_w.round().max(1.0) as usize);
         BuoyancyResult {
             force: [drag_force[0], buoy_force_y + drag_force[1], drag_force[2]],
-            torque: v_add(buoy_torque, drag_torque),
+            torque: v_add(v_add(buoy_torque, drag_torque_lin), drag_torque_rot),
+            rot_drag_torque: drag_torque_rot,
             submerged_cells,
             submerged_ratio,
             water_contact_pos,
@@ -781,50 +930,123 @@ impl Water {
     /// Notes that water changed in a box of the world.
     fn mark(&mut self, b: DirtyBox) {
         self.version = self.version.wrapping_add(1);
-        if self.dirty.get(self.last_dirty).is_some_and(|d| b.within(d)) {
-            return;
-        }
-        let Some(i) = self.dirty.iter().position(|d| b.near(d)) else {
-            self.dirty.push(b);
-            if self.dirty.len() > DIRTY_CAP {
-                // Too many to keep apart: the two whose joining adds least are one.
-                let (mut best, mut pair) = (f64::INFINITY, (0, 1));
-                for i in 0..self.dirty.len() {
-                    for j in i + 1..self.dirty.len() {
-                        let cost = self.dirty[i].joined(&self.dirty[j]).volume() - self.dirty[i].volume() - self.dirty[j].volume();
-                        if cost < best {
-                            (best, pair) = (cost, (i, j));
-                        }
-                    }
-                }
-                let other = self.dirty.swap_remove(pair.1);
-                self.dirty[pair.0] = self.dirty[pair.0].joined(&other);
-            }
-            self.last_dirty = self.dirty.len() - 1;
-            return;
-        };
-        if b.within(&self.dirty[i]) {
-            self.last_dirty = i;
-            return;
-        }
-        // Grown, it may reach others: they are one with it.
-        let mut all = self.dirty.swap_remove(i).joined(&b);
-        let mut k = 0;
-        while k < self.dirty.len() {
-            if all.near(&self.dirty[k]) {
-                all = all.joined(&self.dirty.swap_remove(k));
-                k = 0;
-            } else {
-                k += 1;
-            }
-        }
-        self.dirty.push(all);
-        self.last_dirty = self.dirty.len() - 1;
+        mark_box(&mut self.dirty, &mut self.last_dirty, b);
     }
 
     fn mark_layer(&mut self, c: usize, bottom: f32, top: f32) {
+        self.mark(self.layer_box(c, bottom, top));
+    }
+
+    fn mark_gained_layer(&mut self, c: usize, k: usize, bottom: f32, top: f32) {
+        let epoch = self.wake_gen.max(1);
+        self.wake_gen = epoch;
+        let s = self.slot[c] as usize - 1;
+        self.cols[s].layers[k].gained_gen = epoch;
+        let b = self.layer_box(c, bottom, top);
+        mark_box(&mut self.gained, &mut self.last_gained, b);
+    }
+
+    #[inline]
+    fn layer_box(&self, c: usize, bottom: f32, top: f32) -> DirtyBox {
         let (x, z) = (self.low[0] + (c % N) as i32 * COL, self.low[1] + (c / N) as i32 * COL);
-        self.mark(DirtyBox { min: [x, bottom.floor() as i32, z], max: [x + COL, top.max(bottom).ceil() as i32 + 1, z + COL] });
+        DirtyBox { min: [x, bottom.floor() as i32, z], max: [x + COL, top.max(bottom).ceil() as i32 + 1, z + COL] }
+    }
+
+    /// Drains the merged boxes where water arrived or rose since the last call into a stack array (no allocation),
+    /// returning `(boxes, count, epoch)` where `epoch` is the `WaterLayer::gained_gen` generation just drained (#477).
+    pub(crate) fn take_gained(&mut self) -> ([DirtyBox; DIRTY_CAP], usize, u32) {
+        let mut out = [DirtyBox { min: [0; 3], max: [0; 3] }; DIRTY_CAP];
+        let n = self.gained.len().min(DIRTY_CAP);
+        out[..n].copy_from_slice(&self.gained[..n]);
+        self.gained.clear();
+        self.last_gained = 0;
+        let mut epoch = self.wake_gen.max(1);
+        let next = epoch.wrapping_add(1);
+        if next == 0 {
+            // Remap current-step gains to epoch 1 (clearing older epochs) and advance wake_gen to 2 so
+            // gained_in_aabb(..., 1) matches this step's gains without leaking into the following step (#477).
+            for col in &mut self.cols {
+                for l in &mut col.layers[..col.n as usize] {
+                    l.gained_gen = if l.gained_gen == epoch { 1 } else { 0 };
+                }
+            }
+            epoch = 1;
+            self.wake_gen = 2;
+        } else {
+            self.wake_gen = next;
+        }
+        (out, n, epoch)
+    }
+
+    /// Whether any column inside the XZ overlap of `[lo, hi]` and `d` has a wet layer that gained water in
+    /// generation `epoch` and vertically intersects `(lo[1], hi[1])` (#477). Visits every column in the overlap
+    /// (bounded by the body's own footprint) so large bodies never skip odd columns inside a wide merged `DirtyBox`.
+    pub(crate) fn gained_in_aabb(&self, lo: [f32; 3], hi: [f32; 3], d: &DirtyBox, epoch: u32) -> bool {
+        if self.slot.is_empty() {
+            return false;
+        }
+        let x0 = (lo[0].floor() as i32).max(d.min[0]);
+        let x1 = (hi[0].ceil() as i32).min(d.max[0]);
+        let z0 = (lo[2].floor() as i32).max(d.min[2]);
+        let z1 = (hi[2].ceil() as i32).min(d.max[2]);
+        if x0 >= x1 || z0 >= z1 {
+            return false;
+        }
+        let cx0 = ((x0 - self.low[0]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cx1 = (((x1 - 1) - self.low[0]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        let cz0 = ((z0 - self.low[1]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cz1 = (((z1 - 1) - self.low[1]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        if cx0 >= cx1 || cz0 >= cz1 {
+            return false;
+        }
+        for cz in cz0..cz1 {
+            let row = N * cz;
+            for cx in cx0..cx1 {
+                if let Some(col) = self.col(cx + row) {
+                    if col.known().iter().any(|l| l.gained_gen == epoch && l.height > FILM && lo[1] < l.top() && hi[1] > l.bottom) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether any wet shallow-water layer intersects the world-space AABB `[lo, hi]`.
+    pub(crate) fn wet_in_aabb(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        if self.slot.is_empty() || self.wet.is_empty() {
+            return false;
+        }
+        let x0 = lo[0].floor() as i32;
+        let x1 = hi[0].ceil() as i32;
+        let z0 = lo[2].floor() as i32;
+        let z1 = hi[2].ceil() as i32;
+        if x0 >= x1 || z0 >= z1 {
+            return false;
+        }
+        let cx0 = ((x0 - self.low[0]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cx1 = (((x1 - 1) - self.low[0]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        let cz0 = ((z0 - self.low[1]).div_euclid(COL)).clamp(0, N as i32) as usize;
+        let cz1 = (((z1 - 1) - self.low[1]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+        if cx0 >= cx1 || cz0 >= cz1 {
+            return false;
+        }
+        let step_x = ((cx1 - cx0) / 8).max(1);
+        let step_z = ((cz1 - cz0) / 8).max(1);
+        let mut cz = cz0;
+        while cz < cz1 {
+            let mut cx = cx0;
+            while cx < cx1 {
+                if let Some(col) = self.col(cx + N * cz) {
+                    if col.known().iter().any(|l| l.height > FILM && lo[1] < l.top() && hi[1] > l.bottom) {
+                        return true;
+                    }
+                }
+                cx += step_x;
+            }
+            cz += step_z;
+        }
+        false
     }
 
     /// Where water changed since `clear_dirty`: a few boxes round the pockets that moved, none while it lies still.
@@ -949,12 +1171,15 @@ impl Water {
                 }
                 to.height += l.height;
                 to.displacement += l.displacement;
-                let (bottom, top) = (to.bottom.min(l.bottom), to.top().max(l.top()));
+                let (bottom, top, wet_now) = (to.bottom.min(l.bottom), to.top().max(l.top()), to.height > FILM);
                 if !to.listed {
                     to.listed = true;
                     self.wet.push((c as u32) << 2 | k as u32);
                 }
                 self.mark_layer(c, bottom, top);
+                if wet_now {
+                    self.mark_gained_layer(c, k, bottom, top);
+                }
             }
         }
         self.redo = redo;
@@ -999,9 +1224,14 @@ impl Water {
         let deep = cells / (COL * COL) as f32;
         l.height += deep;
         l.stirred += deep;
+        l.gained += deep;
+        let (bottom, top, wet_now) = (l.bottom, l.top(), l.height > FILM);
         if !l.listed {
             l.listed = true;
             self.wet.push((c as u32) << 2 | k as u32);
+        }
+        if wet_now {
+            self.mark_gained_layer(c, k, bottom, top);
         }
     }
 
@@ -1041,6 +1271,423 @@ impl Water {
         l.displacement = (l.displacement + cells / (COL * COL) as f32).clamp(0.0, 8.0);
         (self.awake, self.still) = (true, 0.0);
         true
+    }
+
+    /// Evaporates up to `cells` of shallow water from the wet layer touching world `(x, y, z)` (e.g. fire steam coupling).
+    /// Returns the actual cell volume evaporated (`>= 0.0`).
+    pub fn evaporate_at(&mut self, x: f32, y: f32, z: f32, cells: f32) -> f32 {
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() || !cells.is_finite() || cells <= 0.0 {
+            return 0.0;
+        }
+        let Some(idx) = self.column_at(x, z) else {
+            return 0.0;
+        };
+        let s = self.slot[idx] as usize;
+        if s == 0 {
+            return 0.0;
+        }
+        let col = &mut self.cols[s - 1];
+        let mut best: Option<usize> = None;
+        for k in 0..col.n as usize {
+            let l = &col.layers[k];
+            if l.height > 0.0
+                && l.bottom <= y + 1.5
+                && l.top() >= y - 1.5
+                && best.is_none_or(|b| l.bottom > col.layers[b].bottom)
+            {
+                best = Some(k);
+            }
+        }
+        let Some(k) = best else {
+            return 0.0;
+        };
+        let col_area = (COL * COL) as f32;
+        let l = &mut col.layers[k];
+        let want_depth = cells / col_area;
+        let removed_depth = want_depth.min(l.height);
+        if removed_depth <= 0.0 {
+            return 0.0;
+        }
+        l.height = (l.height - removed_depth).max(0.0);
+        l.stirred += removed_depth;
+        let (bottom, top) = (l.bottom, l.top().max(l.bottom + removed_depth));
+        self.soaked += removed_depth * col_area;
+        self.mark_layer(idx, bottom, top);
+        (self.awake, self.still) = (true, 0.0);
+        removed_depth * col_area
+    }
+
+    // ── Conductive Water & Live Wire Electrical Hazards (#601) ───────────────
+
+    /// Registers a live electrical source (e.g. a snapped trolley wire) at world `pos`. Returns its non-zero id.
+    pub fn add_live_wire(&mut self, pos: [f32; 3], voltage: f32, radius: f32) -> u32 {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return 0;
+        }
+        let id = self.next_wire_id.wrapping_add(1).max(1);
+        self.next_wire_id = id;
+        self.live_wires.push(LiveWireSource {
+            id,
+            pos,
+            voltage: if voltage.is_finite() && voltage > 0.0 { voltage } else { 600.0 },
+            radius: if radius.is_finite() && radius > 0.5 { radius.min(24.0) } else { 4.0 },
+            active: true,
+        });
+        id
+    }
+
+    /// Updates a live wire's world position and active state (for swinging snapped cable ends).
+    pub fn update_live_wire(&mut self, id: u32, pos: [f32; 3], active: bool) -> bool {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        if let Some(w) = self.live_wires.iter_mut().find(|w| w.id == id) {
+            w.pos = pos;
+            w.active = active;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn remove_live_wire(&mut self, id: u32) -> bool {
+        if let Some(i) = self.live_wires.iter().position(|w| w.id == id) {
+            self.live_wires.remove(i);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn live_wires(&self) -> &[LiveWireSource] {
+        &self.live_wires
+    }
+
+    pub fn energized_layers(&self) -> usize {
+        self.charged_layers.len()
+    }
+
+    pub fn record_electric_arc(&mut self, ev: ElectricArcEvent) {
+        if self.electric_arcs.len() < 128 {
+            self.electric_arcs.push(ev);
+        }
+    }
+
+    pub fn drain_electric_arcs(&mut self) -> Vec<ElectricArcEvent> {
+        std::mem::take(&mut self.electric_arcs)
+    }
+
+    /// Deterministic BFS conduction of live wire electrical hazards across connected wet shallow-water columns.
+    /// Seawater (`SEA`) conducts ~1.67x further than fresh water (`FRESH`).
+    pub fn propagate_electricity(&mut self, sea_level: Option<f32>) {
+        self.charged_layers.clear();
+        if self.live_wires.is_empty() || self.slot.is_empty() || self.wet.is_empty() {
+            return;
+        }
+        let mut queue: VecDeque<(u32, f32)> = VecDeque::new();
+        let mut wires: Vec<LiveWireSource> = self.live_wires.iter().copied().filter(|w| w.active).collect();
+        wires.sort_unstable_by_key(|w| w.id);
+
+        for w in &wires {
+            let v_scale = (w.voltage / 600.0).clamp(0.35, 1.5).min(1.0);
+            if let Some(col_idx) = self.column_at(w.pos[0], w.pos[2]) {
+                let mut hits = [(0u32, 0.0f32); 4];
+                let mut n_hits = 0usize;
+                if let Some(col) = self.col(col_idx) {
+                    for (k, l) in col.known().iter().enumerate() {
+                        if l.height > FILM && w.pos[1] - w.radius <= l.top() && w.pos[1] + w.radius >= l.bottom && n_hits < 4 {
+                            hits[n_hits] = (((col_idx as u32) << 2) | (k as u32), v_scale);
+                            n_hits += 1;
+                        }
+                    }
+                }
+                for &(key, charge) in &hits[..n_hits] {
+                    let entry = self.charged_layers.entry(key).or_insert(0.0);
+                    if charge > *entry {
+                        *entry = charge;
+                        queue.push_back((key, charge));
+                    }
+                }
+            }
+            // If a wire hits seawater and shallow water connects to sea level nearby, seed coastal wet layers.
+            if let Some(sea) = sea_level {
+                if w.pos[1] - w.radius <= sea {
+                    for &e in &self.wet {
+                        let c = (e >> 2) as usize;
+                        let l = self.layer(e);
+                        if l.bottom <= sea + 1.0 && l.top() >= sea - 1.0 {
+                            let wx = self.low[0] as f32 + (c % N) as f32 * COL as f32 + 1.0;
+                            let wz = self.low[1] as f32 + (c / N) as f32 * COL as f32 + 1.0;
+                            let dx = wx - w.pos[0];
+                            let dz = wz - w.pos[2];
+                            let dist = (dx * dx + dz * dz).sqrt();
+                            if dist < 40.0 {
+                                let charge = ((1.0 - dist / 40.0) * v_scale).clamp(0.0, 1.0);
+                                if charge > 0.08 {
+                                    let entry = self.charged_layers.entry(e).or_insert(0.0);
+                                    if charge > *entry {
+                                        *entry = charge;
+                                        queue.push_back((e, charge));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        while let Some((e, charge)) = queue.pop_front() {
+            if charge <= 0.08 {
+                continue;
+            }
+            // Skip stale lower-charge queue entries when a stronger path already reached this layer.
+            if self.charged_layers.get(&e).copied().unwrap_or(0.0) > charge + 1e-5 {
+                continue;
+            }
+            let (i, k) = ((e >> 2) as usize, (e & 3) as usize);
+            let Some(src_col) = self.col(i) else { continue };
+            let src = src_col.layers[k];
+            let decay = if src.fluid == SEA { 0.045 } else { 0.075 };
+            let next_charge = charge - decay;
+            if next_charge <= 0.08 {
+                continue;
+            }
+            let (cx, cz) = (i % N, i / N);
+            let neighbors = [
+                if cx + 1 < N { Some(i + 1) } else { None },
+                if cx > 0 { Some(i - 1) } else { None },
+                if cz + 1 < N { Some(i + N) } else { None },
+                if cz > 0 { Some(i - N) } else { None },
+            ];
+            for nb_opt in neighbors {
+                let Some(j) = nb_opt else { continue };
+                let mut nb_keys = [0u32; 4];
+                let mut n_nb = 0usize;
+                if let Some(nb_col) = self.col(j) {
+                    for (nk, nl) in nb_col.known().iter().enumerate() {
+                        if nl.height <= FILM {
+                            continue;
+                        }
+                        // Adjacent water layers conduct when their vertical pools touch or cascade across a step.
+                        if nl.bottom <= src.top() + 2.0 && nl.top() >= src.bottom - 2.0 && n_nb < 4 {
+                            nb_keys[n_nb] = ((j as u32) << 2) | (nk as u32);
+                            n_nb += 1;
+                        }
+                    }
+                }
+                for &nb_key in &nb_keys[..n_nb] {
+                    let prev = self.charged_layers.get(&nb_key).copied().unwrap_or(0.0);
+                    if next_charge > prev + 1e-4 {
+                        self.charged_layers.insert(nb_key, next_charge);
+                        queue.push_back((nb_key, next_charge));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Samples electrical hazard intensity (`0.0..=1.0`, `> 0.15` stalls nearby vehicles) at world `(x, y, z)`.
+    /// Returns `(intensity, water_conducted, source_id)`.
+    pub fn electricity_sample(&self, x: f32, y: f32, z: f32, sea_level: Option<f32>) -> (f32, bool, u32) {
+        if self.live_wires.is_empty() || !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            return (0.0, false, 0);
+        }
+        let mut best = 0.0f32;
+        let mut water_conducted = false;
+        let mut src_id = 0u32;
+
+        // 1. Direct dry-air arc radius around active live wires.
+        for w in &self.live_wires {
+            if !w.active {
+                continue;
+            }
+            let dx = x - w.pos[0];
+            let dy = y - w.pos[1];
+            let dz = z - w.pos[2];
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            if dist < w.radius {
+                let c = ((1.0 - dist / w.radius) * (w.voltage / 600.0).clamp(0.35, 1.5)).clamp(0.0, 1.0);
+                if c > best {
+                    best = c;
+                    water_conducted = false;
+                    src_id = w.id;
+                }
+            }
+            // Sea-plane conduction when both wire and target touch the global sea plane.
+            if let Some(sea) = sea_level {
+                if w.pos[1] - w.radius <= sea && y <= sea + 2.5 {
+                    let hdist = (dx * dx + dz * dz).sqrt();
+                    const SEA_REACH: f32 = 44.0;
+                    if hdist < SEA_REACH {
+                        let c = ((1.0 - hdist / SEA_REACH) * (w.voltage / 600.0).clamp(0.35, 1.5)).clamp(0.0, 1.0);
+                        if c > best {
+                            best = c;
+                            water_conducted = true;
+                            src_id = w.id;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Conducted shallow-water pool charge.
+        if !self.charged_layers.is_empty() {
+            if let Some(idx) = self.column_at(x, z) {
+                if let Some(col) = self.col(idx) {
+                    for (k, l) in col.known().iter().enumerate() {
+                        if l.height > FILM && y - 2.0 <= l.top() && y + 1.5 >= l.bottom {
+                            let key = ((idx as u32) << 2) | (k as u32);
+                            if let Some(&charge) = self.charged_layers.get(&key) {
+                                if charge > best {
+                                    best = charge;
+                                    water_conducted = true;
+                                    src_id = self.live_wires.iter().find(|w| w.active).map_or(0, |w| w.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (best, water_conducted, src_id)
+    }
+
+    /// Convenience wrapper returning electrical hazard intensity (`0.0..=1.0`) at world `(x, y, z)`.
+    #[inline]
+    pub fn electricity_at(&self, x: f32, y: f32, z: f32, sea_level: Option<f32>) -> f32 {
+        self.electricity_sample(x, y, z, sea_level).0
+    }
+
+    // ── Dynamic Rubble Dams Diverting Flood Flow (#601) ──────────────────────
+
+    /// Replaces active dynamic rigid-body / rubble dam obstructions in the shallow-water window.
+    /// Wakes water whenever obstructions change in wet columns so backed-up pools divert or surge immediately.
+    pub fn set_dynamic_dams(&mut self, dams: &[DamObstruction]) {
+        if self.slot.is_empty() {
+            self.dam_obstructions.clear();
+            return;
+        }
+        let mut next: Map<usize, (f32, f32, f32)> = Map::default();
+        for d in dams {
+            if !d.min.iter().all(|v| v.is_finite()) || !d.max.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            if d.min[0] >= d.max[0] || d.min[1] >= d.max[1] || d.min[2] >= d.max[2] {
+                continue;
+            }
+            let perm = if d.permeability.is_finite() { d.permeability.clamp(0.02, 1.0) } else { 0.1 };
+            let x0 = d.min[0].floor() as i32;
+            let x1 = d.max[0].ceil() as i32;
+            let z0 = d.min[2].floor() as i32;
+            let z1 = d.max[2].ceil() as i32;
+            let cx0 = ((x0 - self.low[0]).div_euclid(COL)).clamp(0, N as i32) as usize;
+            let cx1 = (((x1 - 1) - self.low[0]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+            let cz0 = ((z0 - self.low[1]).div_euclid(COL)).clamp(0, N as i32) as usize;
+            let cz1 = (((z1 - 1) - self.low[1]).div_euclid(COL) + 1).clamp(0, N as i32) as usize;
+            if cx0 >= cx1 || cz0 >= cz1 {
+                continue;
+            }
+            for cz in cz0..cz1 {
+                let row = cz * N;
+                for cx in cx0..cx1 {
+                    let c = cx + row;
+                    match next.get_mut(&c) {
+                        Some(cur) => {
+                            cur.0 = cur.0.min(d.min[1]);
+                            cur.1 = cur.1.max(d.max[1]);
+                            cur.2 = cur.2.min(perm);
+                        }
+                        None => {
+                            next.insert(c, (d.min[1], d.max[1], perm));
+                        }
+                    }
+                }
+            }
+        }
+        let mut wet_changed = false;
+        if !self.wet.is_empty() {
+            for (&c, &(n_bot, n_top, n_perm)) in &next {
+                let changed = match self.dam_obstructions.get(&c) {
+                    Some(&(o_bot, o_top, o_perm)) => {
+                        (n_bot - o_bot).abs() > 0.25
+                            || (n_top - o_top).abs() > 0.25
+                            || (n_perm - o_perm).abs() > 0.05
+                    }
+                    None => true,
+                };
+                if changed
+                    && self.col(c).is_some_and(|col| {
+                        col.known().iter().any(|l| l.listed && n_top > l.bottom + 0.2 && n_bot < l.top() + 0.5)
+                    })
+                {
+                    wet_changed = true;
+                    break;
+                }
+            }
+            if !wet_changed {
+                for (&c, &(o_bot, o_top, _)) in &self.dam_obstructions {
+                    if !next.contains_key(&c)
+                        && self.col(c).is_some_and(|col| {
+                            col.known().iter().any(|l| l.listed && o_top > l.bottom + 0.2 && o_bot < l.top() + 0.5)
+                        })
+                    {
+                        wet_changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        self.dam_obstructions = next;
+        if wet_changed {
+            self.awake = true;
+            self.still = 0.0;
+        }
+    }
+
+    pub fn clear_dynamic_dams(&mut self) {
+        if self.dam_obstructions.is_empty() {
+            return;
+        }
+        let mut wet_changed = false;
+        if !self.wet.is_empty() {
+            for (&c, &(o_bot, o_top, _)) in &self.dam_obstructions {
+                if self.col(c).is_some_and(|col| {
+                    col.known().iter().any(|l| l.listed && o_top > l.bottom + 0.2 && o_bot < l.top() + 0.5)
+                }) {
+                    wet_changed = true;
+                    break;
+                }
+            }
+        }
+        self.dam_obstructions.clear();
+        if wet_changed {
+            self.awake = true;
+            self.still = 0.0;
+        }
+    }
+
+    pub fn dam_count(&self) -> usize {
+        self.dam_obstructions.len()
+    }
+
+    /// Pipe conductance factor in `(0, 1]` between column `i` and neighbor `j` when dynamic rubble dams overlap.
+    #[inline]
+    fn dam_conductance(&self, col_i: usize, col_j: usize, bottom: f32, head: f32, height: f32) -> f32 {
+        if self.dam_obstructions.is_empty() {
+            return 1.0;
+        }
+        let mut factor = 1.0f32;
+        for c in [col_i, col_j] {
+            if let Some(&(dbot, dtop, perm)) = self.dam_obstructions.get(&c) {
+                if dtop > bottom + 0.2 && dbot < head + 0.5 {
+                    let overtop = ((head - dtop) / height.max(0.1)).clamp(0.0, 1.0);
+                    let f = perm + (1.0 - perm) * overtop;
+                    factor = factor.min(f);
+                }
+            }
+        }
+        factor
     }
 
     fn step(&mut self, ground: &mut Ground, dt: f32) {
@@ -1085,11 +1732,16 @@ impl Water {
             // Thin water drags on what it runs over.
             let drag = 1.0 / (1.0 + dt * 2.5 / l.height.max(0.25));
             let probe = h.min(l.ceiling - 1.0).max(l.bottom) as i32;
+            let has_dams = !self.dam_obstructions.is_empty();
             let (mut out, mut link) = ([0.0f32; 4], [0u8; 4]);
             for (d, j) in [i + 1, i - 1, i + N, i - N].into_iter().enumerate() {
                 let (sj, kj) = self.layer_for(ground, j, probe);
                 let fall = h - self.cols[sj].layers[kj].head();
-                out[d] = (l.flow[d] * drag + dt * G * COL as f32 * fall).max(0.0);
+                let mut f_out = (l.flow[d] * drag + dt * G * COL as f32 * fall).max(0.0);
+                if has_dams && f_out > 0.0 {
+                    f_out *= self.dam_conductance(i, j, l.bottom, h, l.height);
+                }
+                out[d] = f_out;
                 link[d] = kj as u8;
             }
             let (all, have) = (out.iter().sum::<f32>() * dt, l.height * (COL * COL) as f32);
@@ -1118,6 +1770,7 @@ impl Water {
                 }
                 to.height += v;
                 to.stirred += v;
+                to.gained += v;
                 if !to.listed {
                     to.listed = true;
                     self.wet.push((j as u32) << 2 | link[d] as u32);
@@ -1128,6 +1781,7 @@ impl Water {
                 let l = &mut self.cols[s].layers[k];
                 l.height -= gone;
                 l.stirred += gone;
+                l.gained -= gone;
             }
         }
         // It soaks into what it lies on, as fast as that takes it, and a film of it is gone.
@@ -1149,7 +1803,8 @@ impl Water {
                 }
             }
             let stirred = std::mem::take(&mut l.stirred) > STIRRED;
-            let (bottom, top) = (l.bottom, l.top());
+            let gained = std::mem::take(&mut l.gained);
+            let (bottom, top, h_now) = (l.bottom, l.top(), l.height);
             let gone = l.height < FILM && l.flow.iter().all(|&f| f < 0.5);
             if gone {
                 soaked += l.height;
@@ -1160,6 +1815,9 @@ impl Water {
             }
             if stirred || gone {
                 self.mark_layer(c, bottom, top);
+            }
+            if !gone && h_now > FILM && (gained > STIRRED || (gained > 0.0 && h_now - gained <= FILM)) {
+                self.mark_gained_layer(c, (e & 3) as usize, bottom, top);
             }
         }
         self.wet.truncate(kept);
@@ -1385,14 +2043,53 @@ impl Bodies {
             water.changed(&mut self.ground, lo, hi);
             self.water = water;
         }
-        if !self.water.awake {
+        // Update massive grounded non-buoyant rubble & vehicle dams obstructing the shallow-water window (#601).
+        // Buoyant wood and small crates let floodwater pass beneath/around them so they float or submerge naturally.
+        if !self.water.slot.is_empty() && !self.list.is_empty() {
+            let o = self.origin;
+            let mut dams: Vec<DamObstruction> = Vec::new();
+            for b in &self.list {
+                if b.passing
+                    || b.lump
+                    || b.count < 256
+                    || weighs(b.stuff) < 1.5
+                    || b.live.as_ref().is_some_and(|l| l.ghost || l.figure)
+                {
+                    continue;
+                }
+                let speed2 = b.vel[0] * b.vel[0] + b.vel[1] * b.vel[1] + b.vel[2] * b.vel[2];
+                if !b.asleep && (b.apart > 0.25 || speed2 > 25.0) {
+                    continue;
+                }
+                let aabb = b.aabb();
+                let lo = o.told(aabb.min);
+                let hi = o.told(aabb.max);
+                let perm = if b.count < 512 { 0.16 } else { 0.05 };
+                dams.push(DamObstruction { min: lo, max: hi, permeability: perm });
+            }
+            self.water.set_dynamic_dams(&dams);
+        } else if self.water.dam_count() > 0 {
+            self.water.clear_dynamic_dams();
+        }
+        if !self.water.awake || !dt.is_finite() || dt <= 0.0 {
+            if !self.water.live_wires.is_empty() {
+                self.water.propagate_electricity(self.sea_level);
+            }
             return;
         }
         let mut water = std::mem::take(&mut self.water);
-        water.owed = (water.owed + dt).min(TICK * 3.0);
-        while water.owed >= TICK {
+        // `dt` is the call's share of the one step cap (`Bodies::advance`, at most a tenth of a second), so water flows
+        // at the pace of everything else. A call steps at most `MOST_TICKS`, a tenth of a second of them, and carries
+        // what is left over to the next call (#334).
+        water.owed = (water.owed + dt).min(TICK * (MOST_TICKS + 1) as f32);
+        let mut ticks = 0usize;
+        while water.owed >= TICK && ticks < MOST_TICKS {
             water.owed -= TICK;
             water.step(&mut self.ground, TICK);
+            ticks += 1;
+        }
+        if !water.live_wires.is_empty() {
+            water.propagate_electricity(self.sea_level);
         }
         water.untold += dt;
         // Still for three seconds with nothing left to come out: it sleeps where it lies until the world changes.
@@ -1405,8 +2102,55 @@ impl Bodies {
             let words = water.tell();
             self.record(FLOW, &words);
         }
+        let (gained, gained_n, gained_gen) = water.take_gained();
         self.water = water;
+        if gained_n > 0 {
+            self.wake_in_water(&gained[..gained_n], gained_gen);
+        }
     }
+}
+
+/// Inserts `b` into a bounded list of merged dirty boxes (`DIRTY_CAP`).
+fn mark_box(boxes: &mut Vec<DirtyBox>, last: &mut usize, b: DirtyBox) {
+    if boxes.get(*last).is_some_and(|d| b.within(d)) {
+        return;
+    }
+    let Some(i) = boxes.iter().position(|d| b.near(d)) else {
+        boxes.push(b);
+        if boxes.len() > DIRTY_CAP {
+            // Too many to keep apart: the two whose joining adds least are one.
+            let (mut best, mut pair) = (f64::INFINITY, (0, 1));
+            for i in 0..boxes.len() {
+                for j in i + 1..boxes.len() {
+                    let cost = boxes[i].joined(&boxes[j]).volume() - boxes[i].volume() - boxes[j].volume();
+                    if cost < best {
+                        (best, pair) = (cost, (i, j));
+                    }
+                }
+            }
+            let other = boxes.swap_remove(pair.1);
+            boxes[pair.0] = boxes[pair.0].joined(&other);
+        }
+        *last = boxes.len() - 1;
+        return;
+    };
+    if b.within(&boxes[i]) {
+        *last = i;
+        return;
+    }
+    // Grown, it may reach others: they are one with it.
+    let mut all = boxes.swap_remove(i).joined(&b);
+    let mut k = 0;
+    while k < boxes.len() {
+        if all.near(&boxes[k]) {
+            all = all.joined(&boxes.swap_remove(k));
+            k = 0;
+        } else {
+            k += 1;
+        }
+    }
+    boxes.push(all);
+    *last = boxes.len() - 1;
 }
 
 #[cfg(test)]
@@ -1564,6 +2308,80 @@ mod tests {
         let inverted = water.compute_buoyancy([0.0, -10.0, 0.0], [0.0, 0.0, 1.0, 0.0], com, size, &cells, [0.0; 3], [0.0; 3], sea, hull_air);
         assert!(upright.force[1] > mass * G, "upright hollow hull should float (F={:.0} vs W={:.0})", upright.force[1], mass * G);
         assert!(inverted.force[1] < mass * G, "inverted hull floods and sinks (F={:.0} vs W={:.0})", inverted.force[1], mass * G);
+    }
+
+    /// A level wooden hull, hollow and the same on every side, floats level in the Bay as it does by the world's first
+    /// cell (#321): its centre of buoyancy is summed from the body, not from the world's first cell, where an `f32` of
+    /// San Francisco's cells holds a sixteenth of a cell and a sum of thousands of them is out by a cell or more.
+    #[test]
+    fn a_level_hull_floats_level_in_the_bay_as_by_the_first_cell() {
+        use crate::kinds::{OWN, WOOD, kind};
+        let water = Water::default();
+        let size = [48usize, 16, 22];
+        // Walls four cells thick, so that the samples a body this size is read by (`stride_counts`) meet them.
+        let wall = |v: usize, n: usize| v < 4 || v >= n - 4;
+        let mut cells = vec![0 as Kind; size[0] * size[1] * size[2]];
+        let mut solid = 0usize;
+        for y in 0..size[1] {
+            for z in 0..size[2] {
+                for x in 0..size[0] {
+                    if wall(x, size[0]) || wall(y, size[1]) || wall(z, size[2]) {
+                        cells[x + size[0] * (z + size[2] * y)] = kind(WOOD, OWN);
+                        solid += 1;
+                    }
+                }
+            }
+        }
+        // As bodies.rs counts a hull's air: a third of what is hollow, at most twice its cells.
+        let air = ((size[0] * size[1] * size[2] - solid) / 3).min(solid * 2);
+        let com = [size[0] as f32 * 0.5, size[1] as f32 * 0.5, size[2] as f32 * 0.5];
+        let mass = solid as f32 * weighs(WOOD);
+        let inertia = [
+            mass * (size[1] * size[1] + size[2] * size[2]) as f32 / 12.0,
+            mass * (size[0] * size[0] + size[2] * size[2]) as f32 / 12.0,
+            mass * (size[0] * size[0] + size[1] * size[1]) as f32 / 12.0,
+        ];
+        // Let go level at the sea's top, and stepped as bodies.rs steps it, for four seconds: how far it leans, and
+        // the turn the water first puts on it.
+        let float = |x: f32, z: f32| {
+            let sea = 5008.0f32;
+            let (mut y, mut vy, mut rot, mut spin) = (5000.0f32, 0.0f32, [0.0f32, 0.0, 0.0, 1.0], [0.0f32; 3]);
+            let first = water.compute_buoyancy([x, y, z], rot, com, size, &cells, [0.0; 3], spin, Some(sea), air);
+            let h = 1.0 / 120.0;
+            for _ in 0..480 {
+                let b = water.compute_buoyancy([x, y, z], rot, com, size, &cells, [0.0, vy, 0.0], spin, Some(sea), air);
+                vy += (b.force[1] / mass - G) * h;
+                y += vy * h;
+                spin = v_scale(spin, 1.0 - 0.4 * h);
+                spin = [spin[0] + b.torque[0] / inertia[0] * h, spin[1] + b.torque[1] / inertia[1] * h, spin[2] + b.torque[2] / inertia[2] * h];
+                let w = [spin[0] * h * 0.5, spin[1] * h * 0.5, spin[2] * h * 0.5];
+                let q = rot;
+                rot = [
+                    q[0] + w[0] * q[3] + w[1] * q[2] - w[2] * q[1],
+                    q[1] - w[0] * q[2] + w[1] * q[3] + w[2] * q[0],
+                    q[2] + w[0] * q[1] - w[1] * q[0] + w[2] * q[3],
+                    q[3] - w[0] * q[0] - w[1] * q[1] - w[2] * q[2],
+                ];
+                let n = rot.iter().map(|v| v * v).sum::<f32>().sqrt();
+                rot = rot.map(|v| v / n);
+            }
+            let up = rot_basis(rot).1;
+            assert!(first.submerged_cells > 0 && y > 4990.0, "it floats: {} cells under, its middle at {y}", first.submerged_cells);
+            (up[1].clamp(-1.0, 1.0).acos().to_degrees(), first.torque, v_sub(first.water_contact_pos, [x, 5000.0, z]))
+        };
+        let (here, there) = (float(10.0, 10.0), float(516_466.0, 664_022.0));
+        if std::env::var("WATCH").is_ok() {
+            eprintln!("by the first cell: leans {:.3}°, turned {:?}, buoyed at {:?}", here.0, here.1, here.2);
+            eprintln!("in the Bay:        leans {:.3}°, turned {:?}, buoyed at {:?}", there.0, there.1, there.2);
+        }
+        assert!(here.0 < 0.05, "by the first cell it leans {:.3}°", here.0);
+        assert!(there.0 < 0.05, "in the Bay it leans {:.3}°, and {:.3}° by the first cell", there.0, here.0);
+        // Its weight on the water is some thousands of units; what is left over from the sums is a few, as it is here.
+        let worst = here.1.iter().map(|v| v.abs()).fold(0.0f32, f32::max).max(100.0);
+        for a in 0..3 {
+            assert!((there.1[a] - here.1[a]).abs() < worst, "the water turns it {:?} in the Bay and {:?} by the first cell", there.1, here.1);
+            assert!((there.2[a] - here.2[a]).abs() < 0.01, "it is buoyed at {:?} from itself in the Bay and {:?} by the first cell", there.2, here.2);
+        }
     }
 
     #[test]
@@ -1908,5 +2726,145 @@ mod tests {
         // Far from any water a brick is nothing.
         assert_eq!(w.sdf_brick([b[0], b[1] + 9, b[2]], 0, &mut next), 0);
         assert!(next.iter().all(|&v| v == 127));
+    }
+
+    /// Fix 5 (#477 round-2): `take_gained` wraparound at `wake_gen == u32::MAX` remaps current-step gains to epoch 1
+    /// and advances `wake_gen` to 2 so the wrap step keeps its wakes without leaking into the next step.
+    #[test]
+    fn take_gained_wraparound_preserves_current_step_wakes_and_advances_epoch() {
+        use crate::kinds::CONCRETE;
+        let at = sky();
+        let mut bodies = Bodies::new();
+        basin(&mut bodies, at, 12, 12, 6, CONCRETE);
+        // Seed an older pour on one side so we also verify stale generations are cleared to 0 on wrap.
+        assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + 2, at[1] + 1, at[2] + 2, 20.0, FRESH));
+        let _ = bodies.water.take_gained();
+
+        bodies.water.wake_gen = u32::MAX;
+        assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + 8, at[1] + 1, at[2] + 8, 20.0, FRESH));
+        let (boxes, n, epoch) = bodies.water.take_gained();
+        assert_eq!(n, 1, "wrap step drained the poured DirtyBox");
+        assert_eq!(epoch, 1, "wrap step remaps current-step epoch to 1");
+        assert_eq!(bodies.water.wake_gen, 2, "next generation advances to 2");
+
+        let poured_lo = [(at[0] + 6) as f32, at[1] as f32, (at[2] + 6) as f32];
+        let poured_hi = [(at[0] + 10) as f32, (at[1] + 4) as f32, (at[2] + 10) as f32];
+        assert!(
+            bodies.water.gained_in_aabb(poured_lo, poured_hi, &boxes[0], epoch),
+            "gained_in_aabb must match the wrap-step pour"
+        );
+        let stale_lo = [(at[0] + 1) as f32, at[1] as f32, (at[2] + 1) as f32];
+        let stale_hi = [(at[0] + 4) as f32, (at[1] + 4) as f32, (at[2] + 4) as f32];
+        let wide = DirtyBox { min: [at[0], at[1], at[2]], max: [at[0] + 12, at[1] + 6, at[2] + 12] };
+        assert!(
+            !bodies.water.gained_in_aabb(stale_lo, stale_hi, &wide, epoch),
+            "older epochs must be cleared and not match on wrap"
+        );
+
+        // Following step: a pour elsewhere uses epoch 2 and does not falsely match the wrap-step cell.
+        assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + 2, at[1] + 1, at[2] + 2, 20.0, FRESH));
+        let (_, n2, epoch2) = bodies.water.take_gained();
+        assert_eq!((n2, epoch2), (1, 2));
+        assert!(
+            !bodies.water.gained_in_aabb(poured_lo, poured_hi, &wide, epoch2),
+            "wrap-step gains must not leak into the following epoch"
+        );
+    }
+
+    /// Fix 6 (#477 round-2): `gained_in_aabb` visits every column inside the overlap so a 40-cell raft under a wide
+    /// merged `DirtyBox` does not miss a ground pour on an odd column.
+    #[test]
+    fn gained_in_aabb_checks_odd_columns_under_large_body_in_wide_dirty_box() {
+        use crate::kinds::CONCRETE;
+        let at = sky();
+        let mut bodies = Bodies::new();
+        basin(&mut bodies, at, 48, 48, 6, CONCRETE);
+        // Align raft AABB so its overlap spans 20 columns (40 cells) in X and Z, then pour strictly in odd column +1.
+        let raft_lo = [(at[0] + 4) as f32, at[1] as f32, (at[2] + 4) as f32];
+        let raft_hi = [(at[0] + 44) as f32, (at[1] + 4) as f32, (at[2] + 44) as f32];
+        let odd_x = at[0] + 4 + COL;
+        let odd_z = at[2] + 4 + COL;
+        assert!(bodies.water.pour_at(&mut bodies.ground, odd_x, at[1] + 1, odd_z, 20.0, FRESH));
+        let (_, n, epoch) = bodies.water.take_gained();
+        assert_eq!(n, 1);
+        let wide_box = DirtyBox {
+            min: [at[0], at[1] - 1, at[2]],
+            max: [at[0] + 48, at[1] + 6, at[2] + 48],
+        };
+        assert!(
+            bodies.water.gained_in_aabb(raft_lo, raft_hi, &wide_box, epoch),
+            "40-cell raft must detect ground pour on odd column inside wide merged DirtyBox"
+        );
+    }
+
+    #[test]
+    fn water_conducts_live_wire_electricity_evaporates_and_diverts_around_rubble_dam() {
+        use crate::kinds::CONCRETE;
+        let at = sky();
+        let mut bodies = Bodies::new();
+        basin(&mut bodies, at, 44, 24, 8, CONCRETE);
+
+        // 1. Fill a flooded street channel along X and energize one end with a snapped live trolley wire.
+        for dx in (4..36).step_by(2) {
+            assert!(bodies.water.pour_at(&mut bodies.ground, at[0] + dx, at[1] + 2, at[2] + 12, 16.0, FRESH));
+        }
+        for _ in 0..20 {
+            bodies.flow(1.0 / 60.0);
+        }
+        let wire_id = bodies.water.add_live_wire([(at[0] + 6) as f32, (at[1] + 2) as f32, (at[2] + 12) as f32], 600.0, 4.0);
+        assert!(wire_id > 0);
+        bodies.water.propagate_electricity(None);
+        assert!(bodies.water.energized_layers() > 5, "connected flood channel must conduct electricity");
+
+        // Mid-channel flooded cell 12 cells away from the wire must be energized through water.
+        let (mid_charge, via_water, _) = bodies.water.electricity_sample(
+            (at[0] + 18) as f32,
+            (at[1] + 2) as f32,
+            (at[2] + 12) as f32,
+            None,
+        );
+        assert!(mid_charge > 0.25 && via_water, "flooded cell must conduct electrical hazard (charge={mid_charge})");
+
+        // Dry point far away outside the basin must read 0.
+        assert_eq!(bodies.water.electricity_at((at[0] + 80) as f32, (at[1] + 2) as f32, (at[2] + 80) as f32, None), 0.0);
+
+        // 2. Evaporation removes shallow water cleanly when fire is quenched.
+        let (before_vol, _) = bodies.water.held();
+        let evap = bodies.water.evaporate_at((at[0] + 18) as f32, (at[1] + 2) as f32, (at[2] + 12) as f32, 4.0);
+        let (after_vol, _) = bodies.water.held();
+        assert!(evap > 0.5 && after_vol < before_vol, "evaporate_at must reduce held water volume");
+
+        // 3. Rubble dam blocks direct downstream flow and diverts water around its flanks.
+        let mut dam_bodies = Bodies::new();
+        let d_at = [at[0] + 200, at[1], at[2]];
+        basin(&mut dam_bodies, d_at, 36, 28, 8, CONCRETE);
+        // Pour a flood head on the left (x = d_at[0] + 2..10, z = d_at[2] + 10..18).
+        for dx in (2..10).step_by(2) {
+            for dz in (10..18).step_by(2) {
+                dam_bodies.water.pour_at(&mut dam_bodies.ground, d_at[0] + dx, d_at[1] + 2, d_at[2] + dz, 40.0, FRESH);
+            }
+        }
+        // Place a dense masonry rubble dam resting on the floor across the middle (x = 12..16, z = 10..18)
+        // leaving flanks open (z < 10 and z > 18).
+        let dam = DamObstruction {
+            min: [(d_at[0] + 12) as f32, d_at[1] as f32, (d_at[2] + 10) as f32],
+            max: [(d_at[0] + 16) as f32, (d_at[1] + 7) as f32, (d_at[2] + 18) as f32],
+            permeability: 0.03,
+        };
+        dam_bodies.water.set_dynamic_dams(&[dam]);
+        for _ in 0..90 {
+            dam_bodies.water.step(&mut dam_bodies.ground, 1.0 / 60.0);
+        }
+        let upstream = dam_bodies.water.depth_at((d_at[0] + 10) as f32, (d_at[2] + 14) as f32);
+        let behind_dam = dam_bodies.water.depth_at((d_at[0] + 18) as f32, (d_at[2] + 14) as f32);
+        let flank = dam_bodies.water.depth_at((d_at[0] + 14) as f32, (d_at[2] + 6) as f32);
+        assert!(
+            upstream > behind_dam * 1.5,
+            "rubble dam must hold water upstream vs directly behind it: upstream={upstream:.3}, behind={behind_dam:.3}"
+        );
+        assert!(
+            flank > 0.05,
+            "rubble dam must divert floodwater around its open flank: flank={flank:.3}"
+        );
     }
 }

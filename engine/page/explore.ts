@@ -71,6 +71,8 @@ export interface Needs {
   home(): { at: readonly number[]; yaw: number; pitch: number; fov: number }
   /** Off whatever the visitor rides, on their feet beside it. */
   alight(): void
+  /** The eye is put somewhere else at once, not gone there: whatever the Cleave had under way is over (main.ts, #332). */
+  jumped(): void
 }
 
 export interface Explore {
@@ -141,6 +143,8 @@ const mix = (a: readonly number[], b: readonly number[], t: number): V3 => [a[0]
 
 export function explore(o: Needs): Explore {
   const { board, boards, pose } = o, still = matchMedia('(prefers-reduced-motion: reduce)')
+  /** Puts the eye somewhere else: every move of it here but a turn of the head is made here, and told (`jumped`). */
+  const jump = (...to: Partial<typeof pose>[]) => { o.jumped(); Object.assign(pose, ...to) }
   const style = document.createElement('style')
   style.textContent = STYLE
   const hint = Object.assign(document.createElement('p'), { id: 'explore-hint' })
@@ -203,14 +207,25 @@ export function explore(o: Needs): Explore {
   // (A click on the board never comes this far: boards.ts takes it first.)
   o.canvas.addEventListener('click', elsewhere)
   addEventListener('blur', elsewhere)
+  const updateHint = () => {
+    const keys = (document.activeElement as HTMLElement | null)?.dataset?.board === board.id
+    const dev = o.input.device
+    hint.classList.toggle('keys', keys || dev === 'pad' || dev === 'keys')
+    hint.innerHTML = dev === 'pad'
+      ? 'Press A again to explore <i>· B to stay</i>'
+      : keys || dev === 'keys'
+        ? 'Press Enter again to explore <i>· Esc to stay</i>'
+        : (dev ?? (pointer === 'mouse' ? 'mouse' : 'touch')) === 'touch'
+          ? 'Tap again to explore'
+          : 'Click again to explore <i>· Esc to stay</i>'
+  }
+  o.input.onDevice?.(() => { if (state === 'armed') { updateHint(); place() } })
   const arm = () => {
     if (state !== 'idle') return
     state = 'armed'
     times.armed = performance.now()
     rest ??= { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch, fov: o.fov() }
-    const keys = (document.activeElement as HTMLElement | null)?.dataset?.board === board.id
-    hint.classList.toggle('keys', keys)
-    hint.innerHTML = keys ? 'Press Enter again to explore <i>· Esc to stay</i>' : pointer === 'mouse' ? 'Click again to explore <i>· Esc to stay</i>' : 'Tap again to explore'
+    updateHint()
     place()
     hint.classList.add('on')
     void fetchRoof()
@@ -302,7 +317,7 @@ export function explore(o: Needs): Explore {
       if (bodied || !times.loaded) return
       bodied = true
       foot = feetAt()
-      Object.assign(pose, { x: stand.x / M, y: (foot + EYES + 2) / M, z: stand.z / M, yaw: stand.yaw, pitch: DOWN })
+      jump({ x: stand.x / M, y: (foot + EYES + 2) / M, z: stand.z / M, yaw: stand.yaw, pitch: DOWN })
       o.me.view = 'behind'
       // (Stood off, so that the body is seen whole and the sign beside it: in to its own place once it walks.)
       o.me.standOff = STAND_OFF
@@ -318,7 +333,7 @@ export function explore(o: Needs): Explore {
     const p1: V3 = [from.at[0] + ahead[0] * long * 0.3, from.at[1] + ahead[1] * long * 0.3 + long * 0.035, from.at[2] + ahead[2] * long * 0.3]
     const p2: V3 = [p3.at[0] - along[0] * long * 0.12, p3.at[1] + long * 0.02, p3.at[2] - along[2] * long * 0.12]
     const bezier = (t: number): V3 => { const u = 1 - t; return [0, 1, 2].map((k) => u * u * u * from.at[k] + 3 * u * u * t * p1[k] + 3 * u * t * t * p2[k] + t * t * t * p3.at[k]) as V3 }
-    const set = (at: readonly number[], yaw: number, pitch: number) => Object.assign(pose, { x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch })
+    const set = (at: readonly number[], yaw: number, pitch: number) => jump({ x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch })
     const end = () => {
       if (ended) return
       ended = true
@@ -328,7 +343,7 @@ export function explore(o: Needs): Explore {
       const eye = { ...pose }
       body()
       // (With no body the eye stays where the flight left it, behind where the body would stand.)
-      Object.assign(pose, bodied ? {} : eye, { yaw: stand.yaw, pitch: DOWN })
+      jump(bodied ? {} : eye, { yaw: stand.yaw, pitch: DOWN })
       o.setFov(open)
       boards.light(board.id, 0)
       times.settled = performance.now()
@@ -390,7 +405,7 @@ export function explore(o: Needs): Explore {
           return
         }
         // (The body, if the roof had not come when the round began.)
-        if (!bodied && times.loaded) { const eye = { ...pose }; body(); Object.assign(pose, eye) }
+        if (!bodied && times.loaded) { const eye = { ...pose }; body(); jump(eye) }
         feet()
         if (phase === 'round') {
           // Round, coming in: for the least of it, and on until the roof is all made (or it has been waited for long enough).
@@ -433,7 +448,7 @@ export function explore(o: Needs): Explore {
       // The controls go at once, and a click is a click again (no pointer is taken): the first view's.
       o.first.back()
       if (document.pointerLockElement) document.exitPointerLock()
-      const set = (at: readonly number[], yaw: number, pitch: number) => Object.assign(pose, { x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch })
+      const set = (at: readonly number[], yaw: number, pitch: number) => jump({ x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch })
       // Up and out: behind the body as it faces, where the round came down from, high over it and looking at it.
       const f = o.me.feet, foot = f ? f.at[1] : from.at[1] - EYES, body = f ? f.at : from.at
       // (From the eye's own place behind it; in its head, or flying with no body, straight back from the look.)
@@ -459,7 +474,7 @@ export function explore(o: Needs): Explore {
         o.me.standOff = 0
         // (Framed for how the phone is held now: it may have been turned on the way.)
         const now = o.home()
-        set(to, now.yaw, now.pitch)
+        set([now.at[0] * M, now.at[1] * M, now.at[2] * M], now.yaw, now.pitch)
         o.setFov(now.fov)
         lit = 0; lean = 0; rest = null
         boards.light(board.id, 0)
@@ -547,7 +562,18 @@ export function explore(o: Needs): Explore {
     // and it is put away); the key that rises is the one that jumps and opens the canopy, and says so.
     const up = ui.root.querySelector<HTMLButtonElement>('.act .up'), down = ui.root.querySelector<HTMLButtonElement>('.act .down')
     const walks = Object.assign(document.createElement('button'), { className: 'vx-button walks', type: 'button', textContent: 'Fly' })
-    walks.addEventListener('click', () => o.me.walk(!o.me.on))
+    let walksSkipClickUntil = 0
+    walks.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return
+      e.preventDefault()
+      e.stopPropagation()
+      walksSkipClickUntil = performance.now() + 450
+      o.me.walk(!o.me.on)
+    })
+    walks.addEventListener('click', (e) => {
+      if (performance.now() < walksSkipClickUntil) { walksSkipClickUntil = 0; e.preventDefault(); return }
+      o.me.walk(!o.me.on)
+    })
     up?.before(walks)
     // (On its feet that key is Space as a key pressed is, not only held: the body's own mode jumps and opens the canopy by it.)
     up?.addEventListener('pointerdown', () => { if (o.me.on) dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' })) })

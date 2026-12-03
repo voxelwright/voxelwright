@@ -5,7 +5,8 @@
 // A press takes the point out: the world all but stops, the view is held and opens wide, dark at its edges, and the
 // point (a glint of light) is free to be carried anywhere over it. Pressed again and held, it draws: a seam of gold
 // light is opened from where the point is to where it is carried. Let go, and the cut is the flat sheet through the
-// eye and both ends of the seam: what was drawn across on the screen is exactly what is cut.
+// eye and both ends of the seam: what was drawn across on the screen is what is cut, through and through, in that sheet
+// (the core decides which things the stroke meant, bodies.rs `cleave_targets`).
 //
 // The instant is the spell. The circle is written round the view; the seam flares and is written over with runes;
 // the day goes to indigo and gold, and light spills from the line; then the dark, in which the picture itself is
@@ -63,8 +64,6 @@ export interface CleaveStep {
   fovDelta: number
   /** How the eye is turned by the blows (pitch, yaw, roll; radians), moved to a new place 30 times a second. */
   jolt: readonly [number, number, number]
-  /** How hard the ground shakes under the eye as the blast of air arrives, for whoever shakes the view. */
-  shake: number
   phase: CleavePhase
   /** Aimed or being drawn: the view is to be held still (the look moves the point, through `steer`). */
   locked: boolean
@@ -278,7 +277,7 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
   const d0: V3 = [0, 0, -1], d1: V3 = [0, 0, -1], eye: V3 = [0, 0, 0], n: V3 = [0, 1, 0], e1: V3 = [0, 0, -1], e2: V3 = [1, 0, 0]
   const tmp: V3 = [0, 0, 0], tmp2: V3 = [0, 0, 0], side: V3 = [0, 0, 0], cur: V3 = [0, 0, -1]
   let phase: CleavePhase = 'idle', t = 0, theta = 0, seam = 0, cutDone = false, seed = 0, since = -1, realT = 0
-  let aimT = 0, focusK = 0, punch = 0, focus = 0, landed = false
+  let aimT = 0, focusK = 0, punch = 0, focus = 0, landed = false, ringsDone = true
   // While it is aimed the view holds still and the point moves over it: where it is, as turns from the middle of the
   // view (right, up), and the view's own frame when it was taken out.
   const brush = { x: 0, y: 0 }, held = { f: [0, 0, -1] as V3, r: [1, 0, 0] as V3, u: [0, 1, 0] as V3 }
@@ -289,7 +288,7 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
   const post = { mode: 0, beat: 0, frame: 0, circle: 0, written: 0, split: 0 }
   const ring = { age: -1, at: [0, 0, 0] as V3, normal: [0, 1, 0] as V3, mid: [0, 0, -1] as V3, size: 30 * M, burst: false, reached: false }
   const seamAt = { glow: 0, width: SEAM_W, eye: [0, 0, 0] as V3, normal: [0, 1, 0] as V3, e1: [0, 0, -1] as V3, e2: [1, 0, 0] as V3, theta: 0 }
-  let haze = 0, quake = 0, gasp = 0, shakeT = 0
+  let haze = 0, gasp = 0, shakeT = 0
   // The rings are a blast of air as well, going out from the middle of the cut over the ground: fast at first, then rolling on.
   const wind = { on: false, r: 0, age: 0, eye: false }
   // The eye is struck: kicks, each a jolt that dies away, shaken at the reel's 30 a second.
@@ -365,13 +364,18 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
     return true
   }
   const draws = () => {
-    // pressed again, it draws, from wherever the point is
+    // pressed again, it draws, from wherever the point is (and from where the eye is now: a flick may be let go
+    // before the next frame)
+    if (cam) copy(eye, cam.eye as V3)
     phase = 'draw'; brushDir(d0); copy(d1, d0); theta = 0; path.length = 0; path.push([d0[0], d0[1], d0[2]])
     seed = Math.random() * 100
     cue('draw', 0)
   }
   const letGo = () => {
-    if (sheet() && Math.abs(theta) >= SHORTEST) { path.push([d1[0], d1[1], d1[2]]); phase = 'strike'; t = 0; cutDone = false; landed = false; cue('strike', Math.min(1, Math.abs(theta) / 0.8)) }
+    // (to where the point is now: it may have been carried since the last frame)
+    if (cam) copy(eye, cam.eye as V3)
+    brushDir(d1)
+    if (sheet() && Math.abs(theta) >= SHORTEST) { path.push([d1[0], d1[1], d1[2]]); phase = 'strike'; t = 0; cutDone = false; landed = false; ringsDone = false; cue('strike', Math.min(1, Math.abs(theta) / 0.8)) }
     // (too short a stroke is nothing: the point is still out)
     else { phase = 'aim'; theta = 0; path.length = 0; cue('cancel') }
   }
@@ -401,12 +405,21 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       return true
     },
     cancel() { if (phase === 'draw' || phase === 'aim') { phase = 'idle'; path.length = 0; cue('cancel') } },
-    clear() { api.cancel(); seam = 0; ring.age = -1; haze = 0; wind.on = false; quake = 0; gasp = 0; kicks.length = 0; since = -1; punch = 0 },
+    // (a reset or a teleport, told by main.ts where it moves the eye by a jump (`jumpEye`), in any phase: whatever was
+    // under way, the strike too, is over, and the picture is plain again. Not guessed from how far the eye went: flying
+    // at speed goes as far, and lost the cut, #332)
+    clear() {
+      api.cancel()
+      phase = 'idle'; t = 0; theta = 0; path.length = 0; cutDone = true; landed = false; ringsDone = true
+      seam = 0; ring.age = -1; haze = 0; wind.on = false; gasp = 0; kicks.length = 0; since = -1; punch = 0
+      aimT = 0; focus = 0; focusK = 0; seamAt.glow = 0; shown.ribbon = false; shown.glint = false
+      post.mode = 0; post.beat = 0; post.frame = 0; post.circle = 0; post.written = 0; post.split = 0
+    },
     strike(eyeAt, from, to) {
       copy(eye, eyeAt); unit(copy(d0, from)); unit(copy(d1, to)); path.length = 0; path.push([d0[0], d0[1], d0[2]], [d1[0], d1[1], d1[2]])
       if (!sheet()) return
       seed = Math.random() * 100
-      phase = 'strike'; t = 0; cutDone = false; landed = false
+      phase = 'strike'; t = 0; cutDone = false; landed = false; ringsDone = false
       cue('strike', Math.min(1, Math.abs(theta) / 0.8))
     },
     mode() {
@@ -433,14 +446,13 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       post.mode = 0; post.beat = 0; post.circle = 0; post.split = 0; post.written = 0
       if (since >= 0) { since += dt; if (since > HANG + BACK + 0.5) since = -1 }
       if (ring.age >= 0) { ring.age += dt; if (ring.age > RINGS) ring.age = -1 }
-      // (the blast of air: when its front reaches the eye, a great blow, and the ground goes on shaking under it; harder the nearer the cut)
+      // (the blast of air: when its front reaches the eye, a great blow; harder the nearer the cut)
       if (wind.on) {
         wind.age += dt; wind.r += (45 + 330 * Math.exp(-wind.age * 3.2)) * M * dt
         const from = cam ? Math.hypot(cam.eye[0] - ring.at[0], cam.eye[2] - ring.at[2]) : 0
-        if (!wind.eye && wind.r >= from) { wind.eye = true; const near = clamp(1.3 - from / M / 110, 0.4, 1); kick(4.2 * near); quake = 2.4 * near; gasp = 1 }
+        if (!wind.eye && wind.r >= from) { wind.eye = true; const near = clamp(1.3 - from / M / 110, 0.4, 1); kick(4.2 * near); gasp = 1 }
         if (wind.r > WIND_FAR) wind.on = false
       }
-      quake *= Math.exp(-dt * 1.7); if (quake < 0.004) quake = 0
       gasp *= Math.exp(-dt * 5); if (gasp < 0.004) gasp = 0
       haze = Math.max(0, haze - dt * 0.7)
       // (the blows: each dies away fast; the eye is moved to new places 30 times a second, not smoothly)
@@ -488,7 +500,8 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
         else if (ft < T.back) { post.mode = 4; post.beat = fb === 10 ? 0.35 : 0.72; post.split = fb === 10 ? 0.6 : 0.25 }
         if (ft >= T.duo && !cutDone) { executeCut = cut(); options.onCut?.(executeCut) }
         if (ft >= T.dark && landed) { landed = false; cue('hit', clamp(stats.much, 0, 1)) }
-        if (ft >= T.rings && ring.age < 0 && cutDone && t < T.rings + F * 2) { ring.age = 0; ring.reached = false; ring.burst = false; kick(1) }
+        // (once a strike, however long the frame that reaches them: a hitch must not skip them)
+        if (ft >= T.rings && cutDone && !ringsDone) { ringsDone = true; ring.age = 0; ring.reached = false; ring.burst = false; kick(1) }
         if (t > T.still + 0.4) phase = 'idle'
       }
       // How fast the world goes: all but stopped while it is aimed; stopped until the first blink of light; from
@@ -499,7 +512,7 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       else if (phase === 'strike' && t < T.still) timeScale = 0.3
       else if (since >= 0 && since < HANG + BACK) timeScale = AFTER + (1 - AFTER) * (Math.max(0, since - HANG) / BACK) ** 2
       return {
-        timeScale, fovDelta: WIDE * focusK - PUNCH * punch + 9 * gasp, jolt, shake: quake, phase, locked: phase === 'aim' || phase === 'draw',
+        timeScale, fovDelta: WIDE * focusK - PUNCH * punch + 9 * gasp, jolt, phase, locked: phase === 'aim' || phase === 'draw',
         charge: phase === 'draw' ? Math.min(1, Math.abs(theta) / 0.8) : phase === 'aim' ? 0.06 : 0, hanging: since >= 0, executeCut,
       }
     },

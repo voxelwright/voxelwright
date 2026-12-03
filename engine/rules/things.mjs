@@ -59,6 +59,9 @@ const turned = (q, v) => {
 }
 const axis = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0)
 
+/** The world-wide id of a living thing a rule brought: `${rule}-${id}`, cut to 40 characters. */
+export const thingId = (rule, id) => `${rule}-${id}`.slice(0, 40)
+
 /**
  * @param alive  the living things by their record's id: {body, controls, name, pose: {at, rot}, speed, awake, ridden}
  * @param folk   everyone with a body: {by, rule?, at}
@@ -73,12 +76,13 @@ const axis = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(-1, 
  * @param hear   one rule hears something: (rule id, event, e)
  * @param retune gives a living thing a motor of these numbers: (thing, motor)
  */
-export function things({ alive, folk, drive, tell, happen, stand, changed, bring, take, place, hear, retune }) {
+export function things({ alive, folk, drive, tell, happen, stand, changed, bring, take, place, hear, retune, clock, rate }) {
+  const simTime = (now) => (typeof clock === 'function' ? clock() : now)
   /** By thing: the numbers its rule set on it for good, and those set for a while with when they end. */
   const tuned = new Map()
   /** A thing's motor as it now is: as it was made, then what was set for good, then each change for a while. */
   const motorOf = (id) => { const a = alive.get(id), t = tuned.get(id); return a && { ...a.controls.motor, ...(t?.set ?? {}), ...Object.assign({}, ...(t?.timed ?? []).map((c) => c.keys)) } }
-  const tune = (id) => { const a = alive.get(id); if (a) retune(a, motorOf(id)) }
+  const tune = (id) => { const a = alive.get(id); if (a && a.body) retune(a, motorOf(id)) }
   /** By thing on wheels: where it last went freely (a short trail), and where and since when it has made no way though asked to go. */
   const going = new Map()
   /** By thing: the rule that holds it still, and where. */
@@ -102,8 +106,14 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
   }
   /** By thing: the rule that brought it into the world. */
   const made = new Map()
-  /** A living thing by the id a rule gives: the world's own, or the rule's own word for one it made. */
-  const find = (rule, id) => (typeof id === 'string' ? alive.get(id) ? id : alive.has(`${rule}-${id}`) ? `${rule}-${id}` : null : null)
+  /** Things currently waiting for async bring (released worlds) before entering `alive`. */
+  const pending = new Map()
+  /** A living thing by the id a rule gives: the rule's own word for one it made (sliced to 40 chars), or the world's own. */
+  const find = (rule, id) => {
+    if (typeof id !== 'string') return null
+    const own = thingId(rule, id)
+    return alive.has(own) ? own : alive.has(id) ? id : null
+  }
   /** By person (the name the world knows them by): the thing they ride, and the rule that put them there, if one did. */
   const seats = new Map()
   const idOf = (p, rule) => (p.rule === rule ? p.short : p.by)
@@ -118,18 +128,28 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
         if (p.move?.seat) p.move = undefined
         if (a?.pose && (p.rule || p.seat)) { const x = a.pose.at[0] + 14, z = a.pose.at[2]; p.at = [x, stand(Math.round(x), Math.round(z)) ?? a.pose.at[1], z] }
         tell(p)
-        happen('ride', { by: p.by, name: p.name, thing: was.thing, on: false })
       }
+      happen('ride', { by, name: p?.name ?? was.name ?? by, thing: was.thing, on: false })
     }
     if (thing && p && alive.has(thing) && seats.get(by)?.thing !== thing) {
-      seats.set(by, { thing, rule, n: free(thing) })
+      seats.set(by, { thing, rule, n: free(thing), name: p.name })
       p.riding = thing
+      p.follow = undefined; p.goal = null; p.path = undefined
       happen('ride', { by: p.by, name: p.name, thing, on: true })
     }
   }
   /** The first seat of a thing that nobody is in, and whether there is one. */
   const free = (thing) => { const taken = new Set([...seats.values()].filter((s) => s.thing === thing).map((s) => s.n)); let n = 0; while (taken.has(n)) n++; return n }
   const room = (thing) => free(thing) < (alive.get(thing)?.controls.seats?.length ?? 1)
+  /** Whether another non-rule person (a page or agent seat) is already driving `thing`: pages have no passenger seat. */
+  const drivenByOther = (thing, by) => {
+    for (const [who, s] of seats) {
+      if (who === by || s.thing !== thing) continue
+      const p = folk.get(who)
+      if (p && !p.rule) return true
+    }
+    return false
+  }
   /** Who is on a thing, as a rule is told them. */
   const riders = (thing, rule) => [...seats].filter(([, s]) => s.thing === thing).map(([by]) => folk.get(by)).filter(Boolean).map((p) => idOf(p, rule))
   /** By thing: the rule that drives it and what it asked. */
@@ -180,6 +200,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     },
     /** Four times a second: what each rule asked of its things is said to the core again, as a rider's hands would. */
     step(now) {
+      const sim = simTime(now)
       let any = false
       for (const [id, h] of held) {
         const a = alive.get(id)
@@ -194,7 +215,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
             c.n++
             if (c.n >= c.points.length) {
               if (c.loop) c.n = 0
-              else { h.course = undefined; h.go = 0; h.turn = 0; drive(a, 0, 0, 0, false); hear(h.rule, 'arrived', { thing: id, ...(made.get(id) === h.rule ? { own: id.slice(h.rule.length + 1) } : {}), at: a.pose.at.map(Math.round) }); any = true; continue }
+              else { h.course = undefined; h.go = 0; h.turn = 0; h.lastGo = 0; drive(a, 0, 0, 0, false); hear(h.rule, 'arrived', { thing: id, ...(made.get(id) === h.rule ? { own: id.slice(h.rule.length + 1) } : {}), at: a.pose.at.map(Math.round) }); any = true; continue }
             }
             to = c.points[c.n]; dx = to[0] - a.pose.at[0]; dz = to[1] - a.pose.at[2]
           }
@@ -209,7 +230,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
           // What is in its way ahead: a living thing is gone round on the side with more room, and not run into from behind; a person on foot is stopped for.
           let nearest = Infinity
           for (const [other, b] of alive) {
-            if (b === a || !b.pose) continue
+            if (b === a || !b.pose || Math.abs(b.pose.at[1] - a.pose.at[1]) > 30) continue
             const rx = b.pose.at[0] - a.pose.at[0], rz = b.pose.at[2] - a.pose.at[2], on = rx * ahead[0] + rz * ahead[1], off = rx * right[0] + rz * right[1]
             // It looks further the faster it goes: a kart at its top speed is on what is 9 m ahead in two thirds of a second.
             const reach = AHEAD + speed * 1.2, closing = speed - Math.max(0, b.speed ?? 0)
@@ -225,13 +246,14 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
             if (Math.abs(off) < 12 && on < 26) go = Math.min(go, 0)
           }
           for (const p of folk.values()) {
-            if (p.riding || p.rule === '~') continue
+            if (p.riding || p.rule === '~' || Math.abs(p.at[1] - a.pose.at[1]) > 25) continue
             const rx = p.at[0] - a.pose.at[0], rz = p.at[2] - a.pose.at[2], on = rx * ahead[0] + rz * ahead[1], off = rx * right[0] + rz * right[1]
             if (on > 4 && on < 20 + speed * 0.6 && Math.abs(off) < 10) go = speed > 15 ? -1 : 0
           }
           // Asked to go and making no way (against a kerb, a parked car, another kart): it backs out for a second, turned the other way, and tries again.
-          if (go > 0.1 && speed < 4) { c.still = (c.still ?? now); if (now - c.still > 900) { c.back = now + 1100; c.still = undefined } } else c.still = undefined
-          if (c.back > now) { go = -0.8; turn = -turn } else c.back = undefined
+          if (go > 0.1 && speed < 4) { c.still = (c.still ?? sim); if (sim - c.still > 900) { c.back = sim + 1100; c.still = undefined } } else c.still = undefined
+          if (c.back > sim) { go = -0.8; turn = -turn } else c.back = undefined
+          h.lastGo = go
           drive(a, go, turn, 0, false)
           any = true
           continue
@@ -261,6 +283,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     },
     /** Ten times a second: what is held still stands where it was held, and whatever went over a line since the last look is told to the line's rule. */
     watch(now) {
+      const sim = simTime(now), paused = rate?.() === 0
       for (const [id, s] of stilled) {
         const a = alive.get(id)
         if (!a) { stilled.delete(id); continue }
@@ -270,22 +293,25 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
         if (Math.hypot(a.pose.at[0] - s.at[0], a.pose.at[2] - s.at[2]) > 0.3) place(a, [s.at[0], a.pose.at[1], s.at[2]], s.rot)
       }
       // Nothing on wheels stays wedged: asked to go and making no way, it is set back where it last went freely.
-      for (const [id, a] of alive) {
+      if (!paused) for (const [id, a] of alive) {
         if (!a.pose || !a.controls.motor.feet.length || stilled.has(id)) { going.delete(id); continue }
-        const g = going.get(id) ?? going.set(id, { trail: [], at: null, since: now }).get(id), h = held.get(id)
-        const asked = now - (a.ridden ?? -Infinity) < 700 ? a.asked ?? 0 : h && !h.course ? h.go : 0, up = turned(a.pose.rot, [0, 1, 0])[1]
-        if (Math.abs(a.speed ?? 0) > FREELY && up > 0.8) { g.trail.push({ at: [...a.pose.at], rot: [...a.pose.rot], t: now }); while (g.trail.length > 1 && now - g.trail[1].t > 900) g.trail.shift() }
-        if (Math.abs(asked) < 0.3 || !g.at || Math.hypot(a.pose.at[0] - g.at[0], a.pose.at[2] - g.at[2]) > NO_WAY) { g.at = [...a.pose.at]; g.since = now; continue }
-        if (now - g.since < WEDGED) continue
+        const g = going.get(id) ?? going.set(id, { trail: [], at: null, since: sim }).get(id), h = held.get(id)
+        const up = turned(a.pose.rot, [0, 1, 0])[1]
+        const asked = now - (a.ridden ?? -Infinity) < 700 ? a.asked ?? 0 : h ? (h.course ? (up <= 0.5 ? 1 : h.lastGo ?? 0) : h.go) : 0
+        if (Math.abs(a.speed ?? 0) > FREELY && up > 0.8) { g.trail.push({ at: [...a.pose.at], rot: [...a.pose.rot], t: sim }); while (g.trail.length > 1 && sim - g.trail[1].t > 900) g.trail.shift() }
+        if (Math.abs(asked) < 0.3 || !g.at || Math.hypot(a.pose.at[0] - g.at[0], a.pose.at[2] - g.at[2]) > NO_WAY) { g.at = [...a.pose.at]; g.since = sim; continue }
+        if (sim - g.since < WEDGED) continue
         // Back where it was going freely the best part of a second before, lifted a little, level, facing as it faced; with nowhere remembered, lifted where it is and levelled.
-        const back = g.trail[0], f = turned((back ?? a.pose).rot, FRONTS[a.controls.motor.front] ?? FRONTS[0]), half = Math.atan2(-f[2], f[0]) / 2
+        const base = FRONTS[a.controls.motor.front] ?? FRONTS[0]
+        const back = g.trail[0], f = turned((back ?? a.pose).rot, base)
+        const half = (Math.atan2(-f[2], f[0]) - Math.atan2(-base[2], base[0])) / 2
         place(a, back ? [back.at[0], back.at[1] + 3, back.at[2]] : [a.pose.at[0], a.pose.at[1] + 6, a.pose.at[2]], [0, Math.sin(half), 0, Math.cos(half)])
-        g.at = null; g.since = now; g.trail = back ? [back] : []
+        g.at = null; g.since = sim; g.trail = back ? [back] : []
       }
       // A change for a while that has run out: the thing's numbers go back.
       for (const [id, t] of tuned) {
-        if (!alive.has(id)) { tuned.delete(id); continue }
-        const still = t.timed.filter((c) => c.until > now)
+        if (!alive.has(id) && !pending.has(id)) { tuned.delete(id); continue }
+        const still = t.timed.filter((c) => c.until > sim)
         if (still.length !== t.timed.length) { t.timed = still; tune(id) }
       }
       if (!lines.size) { if (was.size) was.clear(); return }
@@ -314,10 +340,10 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     /** `world.thing(id, {like, at, yaw, colour})`: brings one of the kept living things into the world; like: null takes it away. */
     thing(rule, w, now, wrong) {
       if (typeof w.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,15}$/.test(w.id)) return wrong('a thing a rule brings has an id of its own: lower-case letters, digits and dashes, up to 16')
-      const id = `${rule.id}-${w.id}`.slice(0, 40)
-      if (w.like === null) { if (made.get(id) === rule.id) { made.delete(id); held.delete(id); tuned.delete(id); stilled.delete(id); take(id) } return }
+      const id = thingId(rule.id, w.id)
+      if (w.like === null) { if (made.get(id) === rule.id) { made.delete(id); pending.delete(id); held.delete(id); tuned.delete(id); stilled.delete(id); take(id) } return }
       // One it brought, given numbers: how much it takes and how it goes; null puts a number back as it was made.
-      if (made.get(id) === rule.id && alive.has(id) && w.like === undefined) {
+      if (made.get(id) === rule.id && (alive.has(id) || pending.has(id)) && w.like === undefined) {
         const keys = {}, back = []
         for (const [key, [least, most]] of Object.entries(TUNE)) {
           if (w[key] === undefined) continue
@@ -329,10 +355,10 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
         if (w.for !== undefined && !(typeof w.for === 'number' && w.for > 0 && w.for <= FOR_MOST)) return wrong(`how long a change is for is seconds, up to ${FOR_MOST}`)
         const t = tuned.get(id) ?? tuned.set(id, { set: {}, timed: [] }).get(id)
         for (const key of back) { delete t.set[key]; for (const c of t.timed) delete c.keys[key] }
-        if (w.for !== undefined) { if (t.timed.length >= 8) t.timed.shift(); t.timed.push({ keys, until: now + w.for * 1000 }) } else Object.assign(t.set, keys)
+        if (w.for !== undefined) { if (t.timed.length >= 8) t.timed.shift(); t.timed.push({ keys, until: simTime(now) + w.for * 1000 }) } else Object.assign(t.set, keys)
         return tune(id)
       }
-      if (made.has(id) && !alive.has(id)) made.delete(id)
+      if (made.has(id) && !alive.has(id) && !pending.has(id)) made.delete(id)
       if (made.has(id) || alive.has(id)) return wrong(`"${w.id}" is in the world already: take it away first (like: null), or drive it where it is to be`)
       if (typeof w.like !== 'string' || !Object.hasOwn(KEPT, w.like)) return wrong(`what a rule can bring is like one of: ${Object.keys(KEPT).join(', ')}`)
       if (!Array.isArray(w.at) || w.at.length < 2 || w.at.length > 3 || !w.at.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)) return wrong('where it is set down is at: [x, z]')
@@ -343,9 +369,40 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
       const kept = KEPT[w.like](Number.isInteger(w.colour) ? w.colour : colour)
       const x = Math.round(w.at[0]), z = Math.round(w.at[w.at.length - 1]), y = stand(x, z)
       if (y === null) return wrong('there is nowhere to stand it at that place')
-      if (!bring({ id, rule: rule.id, thing: kept, low: [x - (kept.size[0] >> 1), y + 1, z - (kept.size[2] >> 1)], yaw: w.yaw })) return wrong('it could not be brought to life there')
       made.set(id, rule.id)
+      const token = {}
+      pending.set(id, token)
+      let syncResult = null, settled = false
+      const finish = (ok, why) => {
+        if (settled) return
+        settled = true
+        const isAsync = syncResult === 'async'
+        if (syncResult === null) syncResult = { ok, why }
+        if (pending.get(id) !== token) {
+          if (ok && !pending.has(id) && made.get(id) !== rule.id) take(id)
+          return
+        }
+        pending.delete(id)
+        if (!ok) {
+          if (made.get(id) === rule.id) { made.delete(id); held.delete(id); tuned.delete(id); stilled.delete(id) }
+          if (isAsync) {
+            const msg = why || 'it could not be brought to life there'
+            rule.error = msg
+            hear(rule.id, 'refused', { what: [{ do: 'thing', id: w.id, why: msg }] })
+          }
+          return
+        }
+        if (made.get(id) !== rule.id) { take(id); return }
+        if (tuned.has(id)) tune(id)
+      }
+      const res = bring({ id, rule: rule.id, thing: kept, low: [x - (kept.size[0] >> 1), y + 1, z - (kept.size[2] >> 1)], yaw: w.yaw, done: finish })
+      if (res === true) finish(true)
+      else if (res === false) finish(false)
+      else if (syncResult === null) syncResult = 'async'
+      if (syncResult && syncResult !== 'async' && !syncResult.ok) return wrong(syncResult.why || 'it could not be brought to life there')
     },
+    /** Re-applies any rule tuning onto a living thing after wake or core swap. */
+    tune(id) { if (tuned.has(id)) tune(id) },
     /** `world.seat(who, {on: thing})`: puts someone on a living thing (an actor of this rule, or someone at a page); on: null gets them off. */
     seat(rule, w, now, wrong) {
       const p = typeof w.id === 'string' ? folk.get(`${rule.id}/${w.id}`) ?? folk.get(w.id) : null
@@ -357,8 +414,21 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
       ride(p.by, on, rule.id, now)
       if (!p.rule) changed()
     },
-    /** A page says it has got on a thing, or off. */
-    rides(by, thing, on, now) { if (!on) { if (seats.get(by)?.thing === thing) { ride(by, null, undefined, now); changed() } } else ride(by, thing, undefined, now) },
+    /** Restores a kept actor's seat on restart, if the living thing still exists and has room. */
+    restoreSeat(by, thing, rule, now) {
+      if (!thing || !alive.has(thing) || !folk.has(by)) return false
+      if (seats.get(by)?.thing !== thing && !room(thing)) return false
+      ride(by, thing, rule, now)
+      return true
+    },
+    /** A page says it has got on a thing, or off. Returns why not, or ''. */
+    rides(by, thing, on, now) {
+      if (!on) { if (seats.get(by)?.thing === thing) { ride(by, null, undefined, now); changed() } return '' }
+      if (!alive.has(thing)) return 'no living thing of that id is in the world'
+      if (seats.get(by)?.thing !== thing && (!room(thing) || drivenByOther(thing, by))) return 'there is no seat left on that'
+      ride(by, thing, undefined, now)
+      return ''
+    },
     /** What someone rides, if they ride. */
     seatOf: (by) => seats.get(by)?.thing ?? null,
     /** Who a rule has seated on what, by person: for the pages of those at a page, which get them on. */
@@ -367,14 +437,21 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     carry(now) {
       for (const [by, s] of seats) {
         const p = folk.get(by), a = alive.get(s.thing)
-        if (!p || !a) { seats.delete(by); if (p) { p.riding = undefined; if (p.move?.seat) p.move = undefined; tell(p); happen('ride', { by: p.by, name: p.name, thing: s.thing, on: false }) } if (p && !p.rule && s.rule) changed(); continue }
+        if (!p || !a) {
+          seats.delete(by)
+          if (p) { p.riding = undefined; if (p.move?.seat) p.move = undefined; tell(p) }
+          happen('ride', { by, name: p?.name ?? s.name ?? by, thing: s.thing, on: false })
+          if (s.rule && (!p || !p.rule)) changed()
+          continue
+        }
         if (!a.pose) continue
         const f = turned(a.pose.rot, FRONTS[a.controls.motor.front] ?? FRONTS[0])
         // Their own seat, if the thing says where its seats are (from its low corner, in its own cells: its middle is taken for where its weight is); else its middle.
         const c = a.controls, seat = c.seats?.[s.n], off = seat && c.size ? turned(a.pose.rot, [seat[0] - c.size[0] / 2, seat[1] - c.size[1] / 2, seat[2] - c.size[2] / 2]) : [0, -3, 0]
         const at = [a.pose.at[0] + off[0], a.pose.at[1] + off[1], a.pose.at[2] + off[2]], yaw = Math.atan2(f[0], -f[2])
         const moved = Math.hypot(at[0] - p.at[0], at[1] - p.at[1], at[2] - p.at[2]) > 0.05 || Math.abs(yaw - p.yaw) > 0.01
-        if (!p.move?.seat) p.move = { n: (p.move?.n ?? 0) + 1, since: now, name: 'sit', long: 0.5, stays: true, seat: true }
+        const enclosedCar = c.scheme === 'drive' && (c.size?.[1] ?? 0) >= 11
+        if (!p.move?.seat) p.move = { n: (p.move?.n ?? 0) + 1, since: now, name: enclosedCar ? 'drive' : 'sit', long: 0.5, stays: true, seat: true }
         else if (!moved) continue
         p.at = at; p.yaw = yaw; p.goal = null
         tell(p)
@@ -383,7 +460,7 @@ export function things({ alive, folk, drive, tell, happen, stand, changed, bring
     /** A rule is taken out: what it drove is let go, and whoever it seated at a page gets off. */
     dropped(rule) {
       for (const [id, h] of held) if (h.rule === rule) { held.delete(id); const a = alive.get(id); if (a) drive(a, 0, 0, 0, false) }
-      for (const [id, r] of [...made]) if (r === rule) { made.delete(id); tuned.delete(id); take(id) }
+      for (const [id, r] of [...made]) if (r === rule) { made.delete(id); pending.delete(id); tuned.delete(id); take(id) }
       for (const [id, s] of [...stilled]) if (s.rule === rule) stilled.delete(id)
       for (const [key, l] of [...lines]) if (l.rule === rule) lines.delete(key)
       let any = false

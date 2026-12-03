@@ -3,6 +3,7 @@
 // `/studio/ws/game`, executes every native MCP Game-Use command directly against `globalThis.engine`
 // & `engine.recorder`, detects live human input for instant `SessionControl` takeover, and maintains
 // an optional rolling WebM video ring buffer for `F10` ("What Just Happened?") & `game_record_*`.
+import type { BufferFrame } from '../buffer-qa.ts'
 import type { PickInfo, VehicleSnap } from '../recorder.ts'
 import type { StudioExtensionRegistry } from './ext.ts'
 import type { GameBookmark, StudioControlState, StudioCtx, StudioEngineHandle } from './types.ts'
@@ -10,6 +11,70 @@ import type { GameBookmark, StudioControlState, StudioCtx, StudioEngineHandle } 
 const HEAT_FLAG = 4 // march.ts HEAT bit
 const SHADOWS_FLAG = 1
 const MIRRORS_FLAG = 2
+const MAX_BRIDGE_FRAME_BYTES = 16 << 20 // engine/studio/ws-server.mjs
+
+function serializeBufferFrame({ width, height, samples, vis0 }: BufferFrame) {
+  return {
+    width,
+    height,
+    samples: Array.from(samples),
+    ...(vis0 ? { vis0: { kind: vis0.kind, values: Array.from(vis0.values) } } : {}),
+  }
+}
+
+/**
+ * True when world streaming AND blast replies have both settled (`test/kit.mjs` `still()`):
+ * `world.stats.wanted === 0 && stale === 0 && ready > 0 && !engine.settling` (#391).
+ */
+export function isWorldSettled(engine: {
+  settling?: boolean
+  world?: { stats?: { wanted?: number; stale?: number; ready?: number } }
+}): boolean {
+  if (engine.settling) return false
+  const s = engine.world?.stats
+  if (!s) return true
+  return s.wanted === 0 && s.stale === 0 && (s.ready ?? 0) > 0
+}
+
+/** Applies a weather preset through `weather.ts` `sky.set(w)` (falling back to `setWeather` if present). Returns whether applied (#391). */
+export function applyWeather(
+  engine: { realmControls?: { sky?: { set?(w: string): void; setWeather?(w: string): void } } },
+  weather: string,
+): boolean {
+  const sky = engine.realmControls?.sky
+  if (sky && typeof sky.set === 'function') {
+    sky.set(weather)
+    return true
+  }
+  if (sky && typeof sky.setWeather === 'function') {
+    sky.setWeather(weather)
+    return true
+  }
+  return false
+}
+
+/** Applies a Studio `ignite` or `place` world edit and records it on `engine.recorder` so traces/replays see it (#391, #435). */
+export function applyWorldEdit(
+  engine: {
+    replayEdit?: (edit: { op: 'ignite' | 'place'; at?: [number, number, number]; radius?: number; kind?: number }) => void
+    recorder?: { edit?: (edit: { op: 'ignite' | 'place'; at?: [number, number, number]; radius?: number; kind?: number }) => void }
+  },
+  opName: 'ignite' | 'place',
+  params: { at?: unknown; radius?: unknown; kind?: unknown },
+): { op: 'ignite' | 'place'; at: [number, number, number]; radius?: number; kind?: number } {
+  const at = Array.isArray(params.at) && params.at.length === 3 ? params.at.map(Number) as [number, number, number] : null
+  if (!at) throw new Error(`game_world op "${opName}" requires at: [x, y, z] in world cells`)
+  if (typeof engine.replayEdit !== 'function') throw new Error(`engine.replayEdit is unavailable for ${opName} at a specific cell`)
+  const edit: { op: 'ignite' | 'place'; at: [number, number, number]; radius?: number; kind?: number } = {
+    op: opName,
+    at,
+    ...(typeof params.radius === 'number' ? { radius: params.radius } : {}),
+    ...(opName === 'place' && typeof params.kind === 'number' ? { kind: params.kind } : {}),
+  }
+  engine.replayEdit(edit)
+  engine.recorder?.edit?.(edit)
+  return edit
+}
 
 /** CSP-safe property path reader for live tabs (no eval / new Function required). */
 function readEngineExpr(engine: StudioEngineHandle, raw: string): unknown {
@@ -335,6 +400,7 @@ export function createAgentBridge(opts: {
   }
 
   const teleportToBookmark = (b: GameBookmark) => {
+    engine.recorder?.noteTeleport?.({ reason: 'teleport' })
     if (engine.alive?.riding) engine.alive.mount(null)
     if (b.mode === 'flying' && engine.me?.on) engine.me.walk(false)
     engine.pose.x = b.at[0]
@@ -345,7 +411,7 @@ export function createAgentBridge(opts: {
     if (b.hour !== undefined) engine.hour = b.hour
     if (typeof b.rain === 'number') engine.rain = b.rain
     if (typeof b.fog === 'number') engine.fog = b.fog
-    if (b.weather && engine.realmControls?.sky?.setWeather) engine.realmControls.sky.setWeather(b.weather)
+    if (b.weather) applyWeather(engine, b.weather)
     if (typeof b.flags === 'number') engine.flags = b.flags
   }
 
@@ -358,12 +424,15 @@ export function createAgentBridge(opts: {
     }
     if (mode === 'heat') {
       const prev = engine.flags
+      const wasPaused = engine.resting
       engine.flags = prev | HEAT_FLAG
+      if (wasPaused) engine.pause(false)
       try {
         const shot = await grabCanvasPng(canvas)
         return { ...shot, mode }
       } finally {
         engine.flags = prev
+        if (wasPaused) engine.pause(true)
       }
     }
     const shot = await grabCanvasPng(canvas)
@@ -420,7 +489,9 @@ export function createAgentBridge(opts: {
       scale: engine.scale,
       flags: engine.flags,
       settling: engine.settling,
+      settled: isWorldSettled(engine),
       paused: engine.resting,
+      coreReverted: Boolean(engine.coreReverted || engine.world?.coreReverted),
       perf: {
         frameMs: Number((engine.frameMs ?? 0).toFixed(2)),
         gpuMs: Number((engine.gpuMs ?? 0).toFixed(2)),
@@ -494,6 +565,21 @@ export function createAgentBridge(opts: {
           bookmark: captureBookmark(),
           imageBase64: shot.dataUrl,
           imageMimeType: 'image/png',
+        }
+      }
+
+      case 'bufferCapture': {
+        if (!engine.captureBuffers) {
+          return { available: false, reason: 'The renderer has no buffer capture hook.' }
+        }
+        const capture = await engine.captureBuffers()
+        if (!capture) return { available: false, reason: 'The renderer has no frame available to capture.' }
+        return {
+          available: true,
+          capture: {
+            ...serializeBufferFrame(capture),
+            ...(capture.previous ? { previous: serializeBufferFrame(capture.previous) } : {}),
+          },
         }
       }
 
@@ -651,8 +737,9 @@ export function createAgentBridge(opts: {
         if (params.hour !== undefined) engine.hour = params.hour === null ? null : Number(params.hour)
         if (typeof params.rain === 'number') engine.rain = params.rain
         if (typeof params.fog === 'number') engine.fog = params.fog
-        if (typeof params.weather === 'string' && engine.realmControls?.sky?.setWeather) {
-          engine.realmControls.sky.setWeather(params.weather)
+        let weatherApplied: boolean | undefined
+        if (typeof params.weather === 'string') {
+          weatherApplied = applyWeather(engine, params.weather)
         }
         if (typeof params.graphics === 'string' && engine.graphics) engine.graphics.preset = params.graphics
         if (typeof params.scale === 'number') engine.scale = params.scale
@@ -660,13 +747,20 @@ export function createAgentBridge(opts: {
         const at = Array.isArray(params.at) && params.at.length === 3 ? params.at.map(Number) as [number, number, number] : null
         if (opName === 'reset') await engine.reset()
         else if (opName === 'blast') engine.blast(typeof params.radius === 'number' ? params.radius : undefined)
-        else if (opName === 'strike' && at) engine.strike(at, typeof params.radius === 'number' ? params.radius : undefined)
-        else if (opName === 'ignite' && at) engine.ignite(at, typeof params.radius === 'number' ? params.radius : undefined)
-        else if (opName === 'place' && at) engine.place(at, typeof params.radius === 'number' ? params.radius : undefined, typeof params.kind === 'number' ? params.kind : undefined)
-        else if (opName === 'cut' && at) engine.cut(at, typeof params.radius === 'number' ? params.radius : undefined)
-        else if (opName === 'set' && at) engine.set(at, Number(params.radius ?? 5), Number(params.kind ?? 8))
+        else if (opName === 'strike') {
+          if (!at) throw new Error('game_world op "strike" requires at: [x, y, z] in world cells')
+          engine.strike(at, typeof params.radius === 'number' ? params.radius : undefined)
+        } else if (opName === 'ignite' || opName === 'place') {
+          applyWorldEdit(engine, opName, params)
+        } else if (opName === 'cut') {
+          if (!at) throw new Error('game_world op "cut" requires at: [x, y, z] in world cells')
+          engine.cut(at, typeof params.radius === 'number' ? params.radius : undefined)
+        } else if (opName === 'set') {
+          if (!at) throw new Error('game_world op "set" requires at: [x, y, z] in world cells')
+          engine.set(at, Number(params.radius ?? 5), Number(params.kind ?? 8))
+        }
         await nextAnimationFrame()
-        return { ok: true, bookmark: captureBookmark() }
+        return { ok: true, ...(weatherApplied !== undefined ? { weatherApplied } : {}), bookmark: captureBookmark() }
       }
 
       case 'debug': {
@@ -676,16 +770,20 @@ export function createAgentBridge(opts: {
         if (typeof params.mirrors === 'boolean') engine.flags = params.mirrors ? (engine.flags | MIRRORS_FLAG) : (engine.flags & ~MIRRORS_FLAG)
         if (typeof params.heat === 'boolean') engine.flags = params.heat ? (engine.flags | HEAT_FLAG) : (engine.flags & ~HEAT_FLAG)
         if (typeof params.stepFrames === 'number') {
+          const wasPaused = engine.resting
           const n = Math.max(1, Math.min(120, Math.round(params.stepFrames)))
           engine.pause(false)
           for (let i = 0; i < n; i++) await nextAnimationFrame()
-          engine.pause(true)
+          engine.pause(wasPaused)
         }
         let recoreMs: number | null = null
+        let moverRecored: boolean | undefined
         if (typeof params.recoreUrl === 'string' && typeof engine.recore === 'function') {
           recoreMs = await engine.recore(params.recoreUrl)
+          moverRecored = false
         }
-        return { ok: true, paused: engine.resting, flags: engine.flags, recoreMs }
+        const coreReverted = Boolean(engine.coreReverted || engine.world?.coreReverted)
+        return { ok: true, paused: engine.resting, flags: engine.flags, recoreMs, coreReverted, ...(moverRecored !== undefined ? { moverRecored } : {}) }
       }
 
       case 'perf': {
@@ -709,7 +807,7 @@ export function createAgentBridge(opts: {
       case 'flightRecorder': {
         const trace = await engine.recorder?.snapshot?.({ reason: 'mcp-read', pick: false })
         if (!trace) return { available: false }
-        const maxKf = Math.max(1, Math.min(200, Number(params.maxKeyframes ?? 30)))
+        const maxKf = Math.max(1, Math.min(200, Number(params.maxKeyframes ?? 150)))
         return {
           available: true,
           sessionId: trace.sessionId,
@@ -726,14 +824,17 @@ export function createAgentBridge(opts: {
         const timeoutMs = Math.max(100, Math.min(60_000, Number(params.timeoutMs ?? 15_000)))
         const deadline = performance.now() + timeoutMs
         while (performance.now() < deadline) {
+          if (params.stopOnCoreReverted === true && (engine.coreReverted || engine.world?.coreReverted)) {
+            return { ok: true, coreReverted: true, status: buildStatus() }
+          }
           let matched = true
-          if (params.settled === true && engine.settling) matched = false
+          if (params.settled === true && !isWorldSettled(engine)) matched = false
           if (typeof params.mode === 'string' && getMode() !== params.mode) matched = false
           if (typeof params.minFps === 'number' && (engine.frameMs <= 0 || 1000 / engine.frameMs < params.minFps)) matched = false
           if (matched && typeof params.expression === 'string') {
             if (!readEngineExpr(engine, params.expression)) matched = false
           }
-          if (matched) return { ok: true, status: buildStatus() }
+          if (matched) return { ok: true, coreReverted: Boolean(engine.coreReverted || engine.world?.coreReverted), status: buildStatus() }
           await sleep(100)
         }
         throw new Error(`game_wait_for timed out after ${timeoutMs} ms`)
@@ -784,7 +885,10 @@ export function createAgentBridge(opts: {
         if (typeof params.maxFrameMs === 'number' && engine.frameMs > params.maxFrameMs) {
           failures.push(`frameMs ${engine.frameMs.toFixed(1)} exceeded ${params.maxFrameMs}`)
         }
-        if (params.settled === true && engine.settling) failures.push('World sectors are still settling')
+        if (params.settled === true && !isWorldSettled(engine)) {
+          const s = engine.world?.stats
+          failures.push(`World is not settled (settling=${Boolean(engine.settling)}, wanted=${s?.wanted ?? '?'}, stale=${s?.stale ?? '?'}, ready=${s?.ready ?? '?'})`)
+        }
         let hud: unknown = undefined
         if (params.hudClearOfBody === true) {
           const measureHud = () => {
@@ -895,7 +999,14 @@ export function createAgentBridge(opts: {
       }
       if (msg.type === 'command' && msg.id !== undefined && typeof msg.op === 'string') {
         void executeOp(msg.op, (msg.params as Record<string, unknown>) ?? {})
-          .then((result) => sock.send(JSON.stringify({ type: 'response', id: msg.id, ok: true, result })))
+          .then((result) => {
+            const response = JSON.stringify({ type: 'response', id: msg.id, ok: true, result })
+            // Buffer capture replies contain ASCII only. Keep oversized captures from closing the game socket.
+            if (msg.op === 'bufferCapture' && response.length > MAX_BRIDGE_FRAME_BYTES) {
+              throw new Error('Buffer QA capture exceeds the Studio bridge limit. Try a lower render resolution.')
+            }
+            sock.send(response)
+          })
           .catch((err) => sock.send(JSON.stringify({ type: 'response', id: msg.id, ok: false, error: err instanceof Error ? err.message : String(err) })))
       }
     })

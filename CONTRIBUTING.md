@@ -14,7 +14,7 @@ Run each command from the repository root.
 
 | Part | Command | What it runs |
 | --- | --- | --- |
-| Engine | `cd engine && npm ci && npm run core && npm run check` | The core's `cargo test`, `tsc`, then the page checks in the installed Chrome. `npm --prefix engine run check -- --changed` runs only the checks that cover the branch. |
+| Engine | `cd engine && npm ci && npm run core && npm run check` | The core's `cargo test`, `tsc`, then the page checks in the installed Chrome. On Linux run `npx playwright install chromium` once in `engine/`, and install `uv` for `test/judged.mjs` and `make/drawn.mjs`. `npm --prefix engine run check -- --changed` runs only the checks that cover the branch. |
 | SF realm | `cd engine && npm run sf` | Builds the realm from the pinned release, then checks its look, controls and loader. Needs the city data under `~/.village`: run `node deploy/data.mjs fetch` once. |
 | Lobbies | `cd engine && npm run lobby` | Every check of joining someone else's server, on ports of its own. Needs the same city data. |
 | City bake | `~/.village/engine/bay/venv/bin/python -m unittest discover -s engine/bay -p 'test_*.py'` | The `test_*.py` files, with the Bay venv's Python, which has shapely and the other bake libraries. |
@@ -33,7 +33,7 @@ npm run check -- --ci --webgl --timeout 240
 
 Run it from the repository root and put its result line in the pull request.
 
-- **What it runs.** The checks in `scripts/checks.mjs` that are not marked local-only: the four documentation checks (`docs`, `docs-mentions`, `docs-coverage`, `docs-site`) and 13 checks of the paused Village home and host. The street's checks and most of the home's browser checks are local-only and run without `--ci`. `npm run check -- --list` shows which is which.
+- **What it runs.** The checks in `scripts/checks.mjs` that are not marked local-only: the skills check (`skills`), the four documentation checks (`docs`, `docs-mentions`, `docs-coverage`, `docs-site`), the machine-hygiene and Antigravity MCP tests (`hygiene`, `antigravity-mcp`), and 13 checks of the paused Village home and host. The street's checks and most of the home's browser checks are local-only and run without `--ci`. `npm run check -- --list` shows which is which.
 - **What it does not run.** None of the engine's, the kit's, the master's, the site's or the deploy's own tests. Run those for the part you changed.
 - **What GitHub runs.** On pull requests and pushes to main (`check.yml`): the same gate, the deploy and site tests, the core's `cargo test` on Rust 1.96 and the engine's `tsc --noEmit`, with no GPU, no city data and no Playwright browser. The master's format, lint and tests on pull requests and pushes that touch `master/` (`master.yml`). The site and deploy tests again before each deploy from main (`deploy.yml`).
 
@@ -57,4 +57,4 @@ Outside contributions require an accepted [individual contributor agreement](CLA
 CLA-signed: <your full legal name>
 ```
 
-AI-written contributions are welcome. The human submitting the work accepts the agreement and must have the rights it grants. The owner's agents may merge their own changes once the required checks and review pass.
+AI-written contributions are welcome. The human submitting the work accepts the agreement and must have the rights it grants. The owner's agents may merge their own changes once the required checks pass (reviews are a tool, not a gate; see [AGENTS.md](AGENTS.md)).

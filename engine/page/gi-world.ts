@@ -1,18 +1,61 @@
-// Live 64-tree GPU Voxelizer for Voxelwright's 3-cascade toroidal clipmap GI (#165).
+// Live 64-tree GPU Voxelizer for Voxelwright's 3-cascade toroidal clipmap GI (#165, #601).
 //
 // Samples the active 64-tree (`Globals`, `pool`, `top`, `looks`, `sunMap`) directly on the GPU
 // into three persistent 64x32x64 3D texture pairs (`albedoOpacity: rgba8unorm`, `emissiveSun: rgba16float`)
-// aligned 1:1 with `gi.ts`'s 3 cascades (`[8, 32, 128]` cells = octree levels `[3, 5, 7]`).
+// aligned 1:1 with `gi.ts`'s 3 cascades (`[8, 32, 128]` cells = octree levels `[3, 5, 7]`),
+// while injecting dynamic city-scale emissive radiance (storefront neon, skyscraper YouTube/video
+// quadrant area lights, vehicle headlight beams, explosions/blasts, and active world flames).
 // Zero per-frame allocations; supports incremental Z-slice amortization in steady state and full-volume
 // refresh on camera anchor shifts or world edits/blasts.
 import { shader } from '../probe/gpu.ts'
 import { GI_CASCADE_COUNT, GI_DEFAULT_CASCADE_SIZE, GI_DEFAULT_VOXEL_CELLS, type Vec3, type VoxelGridSource } from './gi.ts'
 import { treeCommonWgsl } from './march-trace.ts'
 import type { World } from './world.ts'
+import {
+  projectSkylineQuadrantLights,
+  type SkylineAreaLight,
+  type SkylineQuadrantRadiance,
+  type SkylineScreenPlacement,
+} from './youtube-skyline.ts'
 
 const MAX_FLAMES = 32
-// 5 header vec4s + 32 flame vec4s = 37 * 16 = 592 bytes.
-const VOX_PARAMS_BYTES = (5 + MAX_FLAMES) * 16
+/** Maximum dynamic city-scale emissive GI emitters (neon, skyline video quadrants, headlights, blasts). */
+export const MAX_GI_EMITTERS = 128
+/** Dynamic GI emitter categories. */
+export const GI_EMITTER_NEON = 0
+export const GI_EMITTER_VIDEO = 1
+export const GI_EMITTER_HEADLIGHT = 2
+export const GI_EMITTER_BLAST = 3
+export type GiEmitterKind =
+  | typeof GI_EMITTER_NEON
+  | typeof GI_EMITTER_VIDEO
+  | typeof GI_EMITTER_HEADLIGHT
+  | typeof GI_EMITTER_BLAST
+
+const GI_EMITTER_FLOATS = 16 // 4 x vec4f = 64 bytes
+const GI_EMITTER_BYTES = GI_EMITTER_FLOATS * 4
+// 6 header vec4s + 32 flame vec4s = 38 * 16 = 608 bytes.
+const VOX_PARAMS_BYTES = (6 + MAX_FLAMES) * 16
+
+export interface GiEmissiveInput {
+  /** World position in Voxelwright cells (anchor subtracted in f64 during `voxelize()`). */
+  readonly pos: Vec3
+  /** Linear HDR radiance RGB. */
+  readonly color: Vec3
+  /** Influence radius in world cells. */
+  readonly radius: number
+  readonly kind: GiEmitterKind
+  /** Optional unit forward/outward direction for video facade washes, headlights, or directional neon. */
+  readonly dir?: Vec3
+  /** Outer cone cosine (`<= -1.5` for omnidirectional emitters). */
+  readonly cosOuter?: number
+  /** Inner cone cosine. */
+  readonly cosInner?: number
+  /** Solid-surface bounce multiplier (default `1.0`). */
+  readonly bounceBoost?: number
+  /** Volumetric air-voxel deposit opacity `[0..1]` near emitter core (default varies by kind). */
+  readonly airDeposit?: number
+}
 
 export interface WorldVoxelizerDeps {
   readonly GLOBALS: string
@@ -32,6 +75,14 @@ export interface WorldVoxelizerInput {
   readonly day: number
   /** Optional flat `[x, y, z, ...]` active fire positions in world cells. */
   readonly flames?: Float32Array
+  /** Optional declarative list of dynamic neon/video/headlight/blast GI emitters for this frame. */
+  readonly emitters?: readonly GiEmissiveInput[]
+  /** Optional live skyscraper YouTube/video quadrant radiance feed projected into GI cascades. */
+  readonly skylineRadiance?: {
+    readonly radiance: SkylineQuadrantRadiance
+    readonly placement: SkylineScreenPlacement
+    readonly gain?: number
+  }
   /** Incremental Z-slice amortization stride (`1` = full refresh, `2`/`4` = steady-state amortized). */
   readonly amortizeStride?: number
   /** Force full refresh of all slices (e.g. after a blast, edit, or hour jump). */
@@ -43,6 +94,40 @@ export interface WorldVoxelizerInput {
 export interface WorldVoxelizer {
   /** Dispatches 3 compute passes (`64x32x64` each) and returns the 3 aligned `VoxelGridSource` records. */
   voxelize(encoder: GPUCommandEncoder, input: WorldVoxelizerInput): readonly [VoxelGridSource, VoxelGridSource, VoxelGridSource]
+  /** Clears staged zero-GC dynamic GI emitters for the current frame. */
+  clearEmitters(): void
+  /** Stages a storefront neon or glowing sign emitter (world cells, linear HDR RGB). Returns slot index or -1. */
+  addNeon(
+    px: number, py: number, pz: number,
+    r: number, g: number, b: number,
+    radius: number,
+    nx?: number, ny?: number, nz?: number,
+    bounceBoost?: number,
+  ): number
+  /** Stages a directional vehicle headlight / searchlight cone emitter for bounced GI illumination. */
+  addHeadlight(
+    px: number, py: number, pz: number,
+    dx: number, dy: number, dz: number,
+    r: number, g: number, b: number,
+    radius: number,
+    cosOuter?: number,
+    cosInner?: number,
+  ): number
+  /** Stages a high-energy explosion / blast flash emitter into GI cascades (forces fresh Cascade 0). */
+  addBlast(
+    px: number, py: number, pz: number,
+    r: number, g: number, b: number,
+    radius: number,
+    intensity?: number,
+  ): number
+  /** Projects 2x2 skyscraper video quadrant radiance into 4 directional facade GI emitters (zero-GC). */
+  addSkylineQuadrants(
+    radiance: SkylineQuadrantRadiance,
+    placement: SkylineScreenPlacement,
+    gain?: number,
+  ): number
+  /** Number of dynamic GI emitters staged for the current frame. */
+  readonly emitterCount: number
   /** Rebinds `@group(0)` after `world.trade()` swaps `poolBuffer` / `topBuffer`. */
   rebind(): void
   /** Forces full re-voxelization on the next frame (e.g. on reset/realm swap). */
@@ -64,6 +149,17 @@ ${deps.GLOBALS}
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: vec4f, cover: array<vec4u, 32>, wedge: vec4f, bear: vec4f, keep0: vec4f, keep1: vec4f, letters: array<vec4f, ${2 + 2 * deps.LIT_LETTERS}>, edits: array<vec4f, ${2 * deps.EDITS}> }
 
+struct GiEmitter {
+  // xyz: anchor-relative world position (cells), w: influence radius (cells)
+  posRadius: vec4f,
+  // rgb: linear HDR radiance, w: cosOuter (< -1.5 for omnidirectional)
+  colorOuter: vec4f,
+  // xyz: unit forward/facade normal direction, w: cosInner
+  dirInner: vec4f,
+  // x: emitterKind (0=neon, 1=video, 2=headlight, 3=blast), y: bounceBoost, z: airDeposit, w: falloffPow
+  params: vec4f,
+}
+
 struct VoxParams {
   // xyz: snapped world-voxel origin for this cascade, w: casVoxel (cells, power of 2: 8, 32, 128)
   originVox: vec4i,
@@ -75,6 +171,8 @@ struct VoxParams {
   misc: vec4f,
   // xyz: previous snapped originVox, w: flags (bit0=prevValid, bit1=forceFull)
   prevOriginFlags: vec4i,
+  // x: dynamic emitterCount (0..128), y: emitterFlags (bit0=video, bit1=blast), z: pad, w: pad
+  emitterInfo: vec4u,
   // xyz: anchor-relative flame position (cells), w: influence radius (cells)
   flames: array<vec4f, ${MAX_FLAMES}>,
 }
@@ -88,6 +186,7 @@ struct VoxParams {
 @group(1) @binding(0) var<uniform> vp: VoxParams;
 @group(1) @binding(1) var outAlbedoOpacity: texture_storage_3d<rgba8unorm, write>;
 @group(1) @binding(2) var outEmissiveSun: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(3) var<storage, read> giEmitters: array<GiEmitter>;
 
 ${treeCommonWgsl(world)}
 ${deps.sunlitText(false)}
@@ -99,9 +198,25 @@ fn voxHash3i(c: vec3i, seed: u32) -> f32 {
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 
+struct VoxWindowGlow { power: f32, tint: vec3f }
 fn voxLitWindow(fine: vec3i) -> f32 {
   let w = voxHash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
+}
+fn voxWindowGlow(ci: u32, fine: vec3i) -> VoxWindowGlow {
+  if (ci >= 248u) {
+    if (ci == 248u) { return VoxWindowGlow(0.0, vec3f(0.0)); }
+    if (ci == 249u) { return VoxWindowGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
+    if (ci == 250u) { return VoxWindowGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
+    if (ci == 251u) { return VoxWindowGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
+    if (ci == 252u) { return VoxWindowGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
+    if (ci == 253u) { return VoxWindowGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
+    if (ci == 254u) { return VoxWindowGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
+    return VoxWindowGlow(1.00, vec3f(1.0, 0.84, 0.58));
+  }
+  let win = max(voxLitWindow(fine), select(0.0, 0.8, ci == 146u));
+  let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(win * 91.0)));
+  return VoxWindowGlow(win, warm);
 }
 
 fn isAirKind(k: u32) -> bool {
@@ -226,15 +341,14 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
             if (st == 0u) { continue; }
             let sci = (sk >> 8u) & 255u;
             let sm = looks.material[st];
-            let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u);
+            let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u && !(st == 11u && sci >= 248u));
             if (st == 11u) {
               if (dark > 0.08) {
                 let sfine = (w * 8) + vec3i(sx * 4 + 2, sy * 4 + 2, sz * 4 + 2);
-                let win = max(voxLitWindow(sfine), select(0.0, 0.8, sci == 146u));
-                if (win > 0.05) {
-                  let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(win * 91.0)));
-                  glassWin = max(glassWin, win);
-                  glassWarm = warm;
+                let vwg = voxWindowGlow(sci, sfine);
+                if (vwg.power > 0.05) {
+                  glassWin = max(glassWin, vwg.power);
+                  glassWarm = vwg.tint;
                 }
               }
             } else {
@@ -244,13 +358,12 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
               if (st == 15u) {
                 solidN += 1u;
                 albSum += sAlb;
-                if (dark > 0.02) {
-                  if (sci != 46u) {
-                    let sat = max(sAlb + (sAlb - vec3f(dot(sAlb, vec3f(0.333)))) * 3.0, vec3f(0.0));
-                    emSum += sat * (2.6 * dark);
-                  } else {
-                    emSum += vec3f(1.0, 0.85, 0.60) * (4.2 * dark);
-                  }
+                if (sci != 46u) {
+                  let neonGain = max(dark * 3.1, 0.22);
+                  let sat = max(sAlb + (sAlb - vec3f(dot(sAlb, vec3f(0.333)))) * 3.2, vec3f(0.0));
+                  emSum += sat * neonGain;
+                } else if (dark > 0.02) {
+                  emSum += vec3f(1.0, 0.85, 0.60) * (4.2 * dark);
                 }
               } else if (st == 5u) {
                 solidN += 1u;
@@ -280,27 +393,25 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   if (!handledSub && stuff != 0u) {
     let ci = (kind >> 8u) & 255u;
     let m = looks.material[stuff];
-    albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u);
+    albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u && !(stuff == 11u && ci >= 248u));
     if (stuff == 11u) {
       // Glass: transparent in daytime so sunlit windows pass daylight indoors; warm emissive on lit panes at night.
       if (dark > 0.08) {
         let fine = w * casVoxel;
-        let win = max(voxLitWindow(fine), select(0.0, 0.8, ci == 146u));
-        if (win > 0.05) {
-          let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(win * 91.0)));
+        let vwg = voxWindowGlow(ci, fine);
+        if (vwg.power > 0.05) {
           opacity = 0.9;
-          emissive = warm * (win * dark * 1.35);
+          emissive = vwg.tint * (vwg.power * dark * 1.35);
         }
       }
     } else if (stuff == 15u) {
       opacity = 1.0;
-      if (dark > 0.02) {
-        if (ci != 46u) {
-          let sat = max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 3.0, vec3f(0.0));
-          emissive = sat * (2.6 * dark);
-        } else {
-          emissive = vec3f(1.0, 0.85, 0.60) * (4.2 * dark);
-        }
+      if (ci != 46u) {
+        let neonGain = max(dark * 3.1, 0.22);
+        let sat = max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 3.2, vec3f(0.0));
+        emissive = sat * neonGain;
+      } else if (dark > 0.02) {
+        emissive = vec3f(1.0, 0.85, 0.60) * (4.2 * dark);
       }
     } else if (stuff == 5u) {
       opacity = 1.0;
@@ -329,15 +440,102 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
+  // Inject dynamic city-scale emissives: storefront neon, skyline YouTube/video quadrant area lights,
+  // vehicle headlight bounce cones, and explosion/blast HDR flashes across all 3 GI cascades (#601).
+  let emitterCount = min(vp.emitterInfo.x, ${MAX_GI_EMITTERS}u);
+  if (emitterCount > 0u) {
+    let solidBounceAlb = max(albedo, vec3f(0.10));
+    for (var ei = 0u; ei < emitterCount; ei++) {
+      let em = giEmitters[ei];
+      let diff = pRel - em.posRadius.xyz;
+      let radius = max(em.posRadius.w, 1.0);
+      let reach = radius + casVoxelF * 0.75;
+      let d2 = dot(diff, diff);
+      if (d2 >= reach * reach) { continue; }
+
+      let dist = sqrt(d2);
+      let uDist = clamp(1.0 - dist / reach, 0.0, 1.0);
+      let falloffPow = max(em.params.w, 1.0);
+      let distAtt = select(uDist * uDist, pow(uDist, falloffPow), abs(falloffPow - 2.0) > 0.05);
+
+      var dirAtt = 1.0;
+      let cosOuter = em.colorOuter.w;
+      if (cosOuter > -1.5 && d2 > 1e-3) {
+        let toVox = diff / dist;
+        let cosA = dot(toVox, em.dirInner.xyz);
+        if (cosA <= cosOuter) { continue; }
+        let span = max(em.dirInner.w - cosOuter, 1e-3);
+        let uCone = clamp((cosA - cosOuter) / span, 0.0, 1.0);
+        let cone = uCone * uCone * (3.0 - 2.0 * uCone);
+        // Dual-lobe automotive cone for headlights (kind == 2); smooth cosine wash for video/neon.
+        let isHeadlight = abs(em.params.x - 2.0) < 0.5;
+        dirAtt = select(cone, cone * (0.40 + 0.60 * cone * cone), isHeadlight);
+      }
+
+      let emRad = em.colorOuter.rgb * (distAtt * dirAtt);
+      if (opacity >= 0.5) {
+        emissive += solidBounceAlb * emRad * em.params.y;
+      } else if (em.params.z > 0.01) {
+        let coreR = max(casVoxelF * 1.15, radius * 0.24);
+        if (dist < coreR) {
+          let coreFall = clamp(1.0 - dist / coreR, 0.0, 1.0);
+          emissive += emRad * (em.params.z * (0.35 + 0.65 * coreFall));
+          opacity = max(opacity, clamp(em.params.z * coreFall, 0.0, 0.85));
+          albedo = vec3f(0.0);
+        }
+      }
+    }
+  }
+
   if (opacity > 0.5 && day > 0.01 && g.sunMaps != 0u) {
     // Evaluate sun visibility on exposed sunward voxel faces (pushed just outside the surface along the
     // face normal) instead of from the voxel center pRel, eliminating self-shadowing on Cascade 0/1/2
     // floors, rubble, sidewalks, and grazing vertical walls while keeping sealed interiors at 0.0.
+    // For Cascade 0, the 2x2x2 L=1 sub-grid skips the bottom L=1 slice (+0..+1 cells) of an air
+    // neighbor, so a flat ground/floor ending at +8..+9 cells inside w + dir leaves w + dir air
+    // while pMin + 8.16 falls underground; check that boundary slice and step past it when solid.
     let sunL = select(min(usedL, select(5u, 3u, casVoxel <= 32)), 1u, casVoxel == 8);
     let halfOff = casVoxelF * 0.52;
     var visSum = 0.0;
     var visW = 0.0;
     var anyExposed = false;
+
+    let ay = abs(g.sun.y);
+    var expY = false;
+    var syDir = 1;
+    if (ay > 0.02) {
+      syDir = select(-1, 1, g.sun.y > 0.0);
+      let wNy = w + vec3i(0, syDir, 0);
+      expY = select(isAirKind(sampleWorldKind(wNy, casVoxel, targetL).x), isCascade0Air(wNy), handledSub);
+      if (expY) {
+        anyExposed = true;
+        let nY = vec3f(0.0, f32(syDir), 0.0);
+        var fPy = pRel + nY * halfOff;
+        if (handledSub && (hasLoY || hasHiY)) {
+          let loY = select(4.0, 0.0, hasLoY);
+          var hiY = select(6.0, 8.0, hasHiY);
+          if (syDir > 0 && hasHiY) {
+            let lv1 = g.level[1u];
+            let cBase1 = (w * 4) - lv1.cells;
+            if (cBase1.y + 4 >= 0 && cBase1.y + 4 < i32(lv1.boxSize.y)) {
+              var lipN = 0u;
+              for (var sz = 0; sz < 2; sz++) {
+                for (var sx = 0; sx < 2; sx++) {
+                  if (!isAirKind(kindAt(cBase1 + vec3i(sx * 2 + 1, 4, sz * 2 + 1), 1u))) { lipN += 1u; }
+                }
+              }
+              if (lipN >= 2u) { hiY = 10.0; }
+            }
+          }
+          fPy.y = select(pMin.y + loY - 0.16, pMin.y + hiY + 0.16, syDir > 0);
+        }
+        let vy = sunlit(fPy, nY, sunL);
+        if (vy >= 0.0) {
+          visSum += clamp(vy, 0.0, 1.0) * ay;
+          visW += ay;
+        }
+      }
+    }
 
     let ax = abs(g.sun.x);
     if (ax > 0.02) {
@@ -350,35 +548,29 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
         var fPx = pRel + nX * halfOff;
         if (handledSub && (hasLoX || hasHiX)) {
           let loX = select(4.0, 0.0, hasLoX);
-          let hiX = select(6.0, 8.0, hasHiX);
+          var hiX = select(6.0, 8.0, hasHiX);
+          if (sxDir > 0 && hasHiX) {
+            let lv1 = g.level[1u];
+            let cBase1 = (w * 4) - lv1.cells;
+            if (cBase1.x + 4 >= 0 && cBase1.x + 4 < i32(lv1.boxSize.x)) {
+              var lipN = 0u;
+              for (var sz = 0; sz < 2; sz++) {
+                for (var sy = 0; sy < 2; sy++) {
+                  if (!isAirKind(kindAt(cBase1 + vec3i(4, sy * 2 + 1, sz * 2 + 1), 1u))) { lipN += 1u; }
+                }
+              }
+              if (lipN >= 2u) { hiX = 10.0; }
+            }
+          }
           fPx.x = select(pMin.x + loX - 0.16, pMin.x + hiX + 0.16, sxDir > 0);
+          if (expY && syDir > 0) {
+            fPx.y = pMin.y + select(5.0, 7.5, hasHiY);
+          }
         }
         let vx = sunlit(fPx, nX, sunL);
         if (vx >= 0.0) {
           visSum += clamp(vx, 0.0, 1.0) * ax;
           visW += ax;
-        }
-      }
-    }
-
-    let ay = abs(g.sun.y);
-    if (ay > 0.02) {
-      let syDir = select(-1, 1, g.sun.y > 0.0);
-      let wNy = w + vec3i(0, syDir, 0);
-      let expY = select(isAirKind(sampleWorldKind(wNy, casVoxel, targetL).x), isCascade0Air(wNy), handledSub);
-      if (expY) {
-        anyExposed = true;
-        let nY = vec3f(0.0, f32(syDir), 0.0);
-        var fPy = pRel + nY * halfOff;
-        if (handledSub && (hasLoY || hasHiY)) {
-          let loY = select(4.0, 0.0, hasLoY);
-          let hiY = select(6.0, 8.0, hasHiY);
-          fPy.y = select(pMin.y + loY - 0.16, pMin.y + hiY + 0.16, syDir > 0);
-        }
-        let vy = sunlit(fPy, nY, sunL);
-        if (vy >= 0.0) {
-          visSum += clamp(vy, 0.0, 1.0) * ay;
-          visW += ay;
         }
       }
     }
@@ -394,8 +586,24 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
         var fPz = pRel + nZ * halfOff;
         if (handledSub && (hasLoZ || hasHiZ)) {
           let loZ = select(4.0, 0.0, hasLoZ);
-          let hiZ = select(6.0, 8.0, hasHiZ);
+          var hiZ = select(6.0, 8.0, hasHiZ);
+          if (szDir > 0 && hasHiZ) {
+            let lv1 = g.level[1u];
+            let cBase1 = (w * 4) - lv1.cells;
+            if (cBase1.z + 4 >= 0 && cBase1.z + 4 < i32(lv1.boxSize.z)) {
+              var lipN = 0u;
+              for (var sy = 0; sy < 2; sy++) {
+                for (var sx = 0; sx < 2; sx++) {
+                  if (!isAirKind(kindAt(cBase1 + vec3i(sx * 2 + 1, sy * 2 + 1, 4), 1u))) { lipN += 1u; }
+                }
+              }
+              if (lipN >= 2u) { hiZ = 10.0; }
+            }
+          }
           fPz.z = select(pMin.z + loZ - 0.16, pMin.z + hiZ + 0.16, szDir > 0);
+          if (expY && syDir > 0) {
+            fPz.y = pMin.y + select(5.0, 7.5, hasHiY);
+          }
         }
         let vz = sunlit(fPz, nZ, sunL);
         if (vz >= 0.0) {
@@ -458,12 +666,19 @@ export async function createWorldVoxelizer(
       { binding: 0, visibility: C, buffer: { type: 'uniform' } },
       { binding: 1, visibility: C, storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '3d' } },
       { binding: 2, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '3d' } },
+      { binding: 3, visibility: C, buffer: { type: 'read-only-storage' } },
     ],
   })
   const pipeline = await device.createComputePipelineAsync({
     label: 'gi-world-voxelize',
     layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, layout1] }),
     compute: { module: mod, entryPoint: 'cs_voxelize_world' },
+  })
+
+  const emittersBuffer = device.createBuffer({
+    label: 'gi-vox-emitters',
+    size: MAX_GI_EMITTERS * GI_EMITTER_BYTES,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   })
 
   const makeBind0 = () => device.createBindGroup({
@@ -526,6 +741,7 @@ export async function createWorldVoxelizer(
         { binding: 0, resource: { buffer: ubo } },
         { binding: 1, resource: aView },
         { binding: 2, resource: eView },
+        { binding: 3, resource: { buffer: emittersBuffer } },
       ],
     }))
   }
@@ -547,6 +763,83 @@ export async function createWorldVoxelizer(
   const paramsU32 = new Uint32Array(paramsRaw)
   const paramsF32 = new Float32Array(paramsRaw)
 
+  // Zero-GC staged dynamic emitters (world positions stored in f64 for exact anchor subtraction at SF coords).
+  const stagedPosF64 = new Float64Array(MAX_GI_EMITTERS * 3)
+  const emittersRaw = new ArrayBuffer(MAX_GI_EMITTERS * GI_EMITTER_BYTES)
+  const emittersF32 = new Float32Array(emittersRaw)
+  const skylineScratch: SkylineAreaLight[] = []
+  let stagedEmitters = 0
+  let stagedHasVideo = false
+  let stagedHasBlast = false
+  let prevEmitterCount = 0
+
+  const stageEmitter = (
+    px: number, py: number, pz: number,
+    r: number, g: number, b: number,
+    radius: number,
+    kind: GiEmitterKind,
+    dx: number, dy: number, dz: number,
+    cosOuter: number,
+    cosInner: number,
+    bounceBoost: number,
+    airDeposit: number,
+    falloffPow: number,
+  ): number => {
+    if (stagedEmitters >= MAX_GI_EMITTERS || !(radius > 0)) return -1
+    const idx = stagedEmitters++
+    const p3 = idx * 3
+    stagedPosF64[p3] = px
+    stagedPosF64[p3 + 1] = py
+    stagedPosF64[p3 + 2] = pz
+
+    const invD = 1 / (Math.hypot(dx, dy, dz) || 1)
+    const o = idx * GI_EMITTER_FLOATS
+    // xyz positions are patched against `input.anchor` in f64 inside `voxelize()`.
+    emittersF32[o + 3] = radius
+    emittersF32[o + 4] = Math.max(0, r)
+    emittersF32[o + 5] = Math.max(0, g)
+    emittersF32[o + 6] = Math.max(0, b)
+    emittersF32[o + 7] = cosOuter
+    emittersF32[o + 8] = dx * invD
+    emittersF32[o + 9] = dy * invD
+    emittersF32[o + 10] = dz * invD
+    emittersF32[o + 11] = cosInner
+    emittersF32[o + 12] = kind
+    emittersF32[o + 13] = bounceBoost
+    emittersF32[o + 14] = airDeposit
+    emittersF32[o + 15] = falloffPow
+
+    if (kind === GI_EMITTER_VIDEO) stagedHasVideo = true
+    if (kind === GI_EMITTER_BLAST) stagedHasBlast = true
+    return idx
+  }
+
+  const addSkylineQuadrants = (
+    radiance: SkylineQuadrantRadiance,
+    placement: SkylineScreenPlacement,
+    gain = 1.0,
+  ): number => {
+    const n = projectSkylineQuadrantLights(radiance, placement, gain, skylineScratch)
+    let added = 0
+    for (let i = 0; i < n; i++) {
+      const q = skylineScratch[i]
+      const slot = stageEmitter(
+        q.px, q.py, q.pz,
+        q.r * 2.2, q.g * 2.2, q.b * 2.2,
+        q.radius,
+        GI_EMITTER_VIDEO,
+        q.dx, q.dy, q.dz,
+        q.cosOuter,
+        q.cosInner,
+        1.15,
+        0.55,
+        1.6,
+      )
+      if (slot >= 0) added++
+    }
+    return added
+  }
+
   const prevOrigins: [[number, number, number], [number, number, number], [number, number, number]] = [
     [0, 0, 0],
     [0, 0, 0],
@@ -561,20 +854,130 @@ export async function createWorldVoxelizer(
   const gz = (dimZ + 3) >> 2
 
   return {
+    get emitterCount() { return stagedEmitters },
+
+    clearEmitters() {
+      stagedEmitters = 0
+      stagedHasVideo = false
+      stagedHasBlast = false
+    },
+
+    addNeon(px, py, pz, r, g, b, radius, nx = 0, ny = 0, nz = 0, bounceBoost = 1.0) {
+      const hasDir = Math.hypot(nx, ny, nz) > 1e-4
+      return stageEmitter(
+        px, py, pz,
+        r, g, b,
+        radius,
+        GI_EMITTER_NEON,
+        hasDir ? nx : 0, hasDir ? ny : 1, hasDir ? nz : 0,
+        hasDir ? -0.2 : -2.0,
+        hasDir ? 0.55 : -1.0,
+        bounceBoost,
+        0.65,
+        2.0,
+      )
+    },
+
+    addHeadlight(px, py, pz, dx, dy, dz, r, g, b, radius, cosOuter = 0.62, cosInner = 0.92) {
+      return stageEmitter(
+        px, py, pz,
+        r, g, b,
+        radius,
+        GI_EMITTER_HEADLIGHT,
+        dx, dy, dz,
+        Math.max(-1.0, Math.min(0.999, cosOuter)),
+        Math.max(cosOuter + 1e-3, Math.min(1.0, cosInner)),
+        1.05,
+        0.0,
+        1.8,
+      )
+    },
+
+    addBlast(px, py, pz, r, g, b, radius, intensity = 1.0) {
+      const scale = Math.max(0, intensity)
+      return stageEmitter(
+        px, py, pz,
+        r * scale, g * scale, b * scale,
+        radius,
+        GI_EMITTER_BLAST,
+        0, 1, 0,
+        -2.0,
+        -1.0,
+        1.35,
+        0.85,
+        1.75,
+      )
+    },
+
+    addSkylineQuadrants,
+
     voxelize(encoder, input) {
       if (destroyed) throw new Error('WorldVoxelizer was destroyed')
       const [cx, cy, cz] = input.cameraPosCells
       const [ax, ay, az] = input.anchor
       const stride = Math.max(1, Math.min(8, Math.round(input.amortizeStride ?? 1)))
-      const forceFull = !prevValid || !!input.forceFull
+
+      // Append any declarative input emitters + live skyline video radiance for this frame.
+      const savedBase = stagedEmitters
+      const savedVideo = stagedHasVideo
+      const savedBlast = stagedHasBlast
+      if (input.emitters && input.emitters.length > 0) {
+        for (let i = 0; i < input.emitters.length; i++) {
+          const em = input.emitters[i]
+          const hasDir = em.dir !== undefined
+          const defaultAir = em.kind === GI_EMITTER_BLAST ? 0.85 : em.kind === GI_EMITTER_HEADLIGHT ? 0.0 : 0.60
+          stageEmitter(
+            em.pos[0], em.pos[1], em.pos[2],
+            em.color[0], em.color[1], em.color[2],
+            em.radius,
+            em.kind,
+            hasDir ? em.dir[0] : 0, hasDir ? em.dir[1] : 1, hasDir ? em.dir[2] : 0,
+            em.cosOuter ?? (hasDir ? -0.15 : -2.0),
+            em.cosInner ?? (hasDir ? 0.6 : -1.0),
+            em.bounceBoost ?? 1.0,
+            em.airDeposit ?? defaultAir,
+            em.kind === GI_EMITTER_VIDEO ? 1.6 : 2.0,
+          )
+        }
+      }
+      if (input.skylineRadiance) {
+        addSkylineQuadrants(
+          input.skylineRadiance.radiance,
+          input.skylineRadiance.placement,
+          input.skylineRadiance.gain ?? 1.0,
+        )
+      }
+
+      const activeEmitters = stagedEmitters
+      const emitterFlags = (stagedHasVideo ? 1 : 0) | (stagedHasBlast ? 2 : 0)
+      if (activeEmitters > 0) {
+        for (let i = 0; i < activeEmitters; i++) {
+          const p3 = i * 3
+          const o = i * GI_EMITTER_FLOATS
+          emittersF32[o + 0] = stagedPosF64[p3] - ax
+          emittersF32[o + 1] = stagedPosF64[p3 + 1] - ay
+          emittersF32[o + 2] = stagedPosF64[p3 + 2] - az
+        }
+        device.queue.writeBuffer(emittersBuffer, 0, emittersRaw, 0, activeEmitters * GI_EMITTER_BYTES)
+      }
+
+      // Restore base count if declarative inputs were transiently appended.
+      stagedEmitters = savedBase
+      stagedHasVideo = savedVideo
+      stagedHasBlast = savedBlast
+
+      const emitterToggled = (activeEmitters === 0) !== (prevEmitterCount === 0)
+      prevEmitterCount = activeEmitters
+      const forceFull = !prevValid || !!input.forceFull || stagedHasBlast || (emitterFlags & 2) !== 0 || emitterToggled
 
       // Pack up to MAX_FLAMES active world flames once (anchor-relative cells).
+      // Flames start at u32/f32 word offset 24 (6 header vec4s).
       let flameCount = 0
       const fl = input.flames
       if (fl && fl.length >= 3) {
         const total = Math.min(MAX_FLAMES, Math.floor(fl.length / 3))
         for (let i = 0; i < total; i++) {
-          const base = 20 + i * 4
+          const base = 24 + i * 4
           paramsF32[base] = fl[i * 3] - ax
           paramsF32[base + 1] = fl[i * 3 + 1] - ay
           paramsF32[base + 2] = fl[i * 3 + 2] - az
@@ -617,6 +1020,11 @@ export async function createWorldVoxelizer(
         paramsI32[18] = prevOrigins[c][2]
         paramsI32[19] = (prevValid ? 1 : 0) | (forceFull ? 2 : 0)
 
+        paramsU32[20] = activeEmitters
+        paramsU32[21] = emitterFlags
+        paramsU32[22] = 0
+        paramsU32[23] = 0
+
         device.queue.writeBuffer(voxUbos[c], 0, paramsRaw)
 
         const ts = c === 0 && input.beginTimestamp ? input.beginTimestamp : undefined
@@ -643,10 +1051,15 @@ export async function createWorldVoxelizer(
     },
     reset() {
       prevValid = false
+      stagedEmitters = 0
+      stagedHasVideo = false
+      stagedHasBlast = false
+      prevEmitterCount = 0
     },
     destroy() {
       if (destroyed) return
       destroyed = true
+      emittersBuffer.destroy()
       for (let c = 0; c < GI_CASCADE_COUNT; c++) {
         albedoTex[c].destroy()
         emissiveTex[c].destroy()

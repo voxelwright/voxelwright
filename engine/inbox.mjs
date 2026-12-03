@@ -87,10 +87,12 @@ export async function saveFeedback(inboxDir, body, meta = {}) {
     await writeFile(join(dir, screenshotFile), shot.bytes)
   }
 
+  const tags = cleanTags(body.tags ?? body.meta?.tags)
   const stored = {
     ...body,
     id,
     receivedAt,
+    ...(tags.length ? { tags } : {}),
     feedback: {
       ...(body.feedback && typeof body.feedback === 'object' ? body.feedback : {}),
       message,
@@ -125,6 +127,17 @@ export async function saveFeedback(inboxDir, body, meta = {}) {
   return { id, path: jsonPath, screenshotPath: screenshotFile ? join(dir, screenshotFile) : null, indexEntry }
 }
 
+/** Normalizes an optional list of session tags (e.g. `['fault-injection']`). */
+const cleanTags = (raw) => {
+  if (!Array.isArray(raw)) return []
+  const out = []
+  for (const t of raw) {
+    const c = cleanText(t, 64)
+    if (c && !out.includes(c)) out.push(c)
+  }
+  return out
+}
+
 /** Saves one play session black-box trace under `<inboxDir>/sessions/`. */
 export async function saveSession(inboxDir, body, meta = {}) {
   const dir = join(inboxDir, 'sessions')
@@ -132,35 +145,60 @@ export async function saveSession(inboxDir, body, meta = {}) {
   const id = stampId('sess')
   const receivedAt = new Date().toISOString()
 
+  const rawAnomalies = Array.isArray(body.anomalies) ? body.anomalies : []
+  const storedAnomalies = []
+  let shotIndex = 0
+  for (const a of rawAnomalies) {
+    if (!a || typeof a !== 'object') continue
+    const shot = decodeScreenshot(a.screenshot)
+    if (shot) {
+      const safeAid = cleanText(a.id, 32).replace(/[^a-zA-Z0-9_-]/g, '') || `a${++shotIndex}`
+      const screenshotFile = `${id}-${safeAid}${shot.ext}`
+      await writeFile(join(dir, screenshotFile), shot.bytes)
+      const copy = { ...a, screenshotFile }
+      delete copy.screenshot
+      storedAnomalies.push(copy)
+    } else if ('screenshot' in a) {
+      const copy = { ...a }
+      delete copy.screenshot
+      storedAnomalies.push(copy)
+    } else {
+      storedAnomalies.push(a)
+    }
+  }
+
+  const tags = cleanTags(body.tags ?? body.meta?.tags)
   const stored = {
     ...body,
     id,
     receivedAt,
+    ...(tags.length ? { tags } : {}),
+    anomalies: storedAnomalies,
     ...(meta.userAgent ? { serverMeta: { userAgent: cleanText(meta.userAgent, 200) } } : {}),
   }
   const jsonPath = join(dir, `${id}.json`)
   await writeFile(jsonPath, JSON.stringify(stored, null, 2))
 
-  const anomalies = Array.isArray(body.anomalies) ? body.anomalies : []
-  const crash = extractUncleanExit(body)
+  const crash = extractUncleanExit(stored)
   const indexEntry = {
     id,
     kind: 'session',
     receivedAt,
     sessionId: cleanText(body.sessionId, 64),
     reason: cleanText(body.reason, 40) || 'session',
+    ...(tags.length ? { tags } : {}),
     file: join('sessions', `${id}.json`),
     durationS: Number(body?.summary?.durationS ?? 0),
     frames: Number(body?.summary?.frames ?? 0),
     fpsP50: Number(body?.summary?.fpsP50 ?? 0),
-    anomalies: anomalies.length,
+    anomalies: storedAnomalies.length,
     critical: Number(body?.summary?.criticalCount ?? 0),
     high: Number(body?.summary?.highCount ?? 0),
     uncleanExit: Boolean(crash),
     ...(crash ? { crash } : {}),
   }
   await appendFile(join(dir, 'index.jsonl'), JSON.stringify(indexEntry) + '\n')
-  return { id, path: jsonPath, anomalies: anomalies.length, indexEntry }
+  return { id, path: jsonPath, anomalies: storedAnomalies.length, indexEntry }
 }
 
 /** Reads recent feedback and session index entries from `<inboxDir>`, surfacing `unclean_exit` crashes separately too. */
@@ -180,10 +218,18 @@ export function listInbox(inboxDir, { limit = 50 } = {}) {
   }
   const feedback = readIdx('feedback').reverse().slice(0, limit)
   const sessions = readIdx('sessions').reverse().slice(0, limit)
-  const crashes = [...sessions, ...feedback]
-    .filter((e) => e.uncleanExit || e.reason === 'unclean_exit')
-    .sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : -1))
-    .slice(0, limit)
+  // Deduplicate unclean_exit crashes by previousSessionId so multi-flush sessions & feedback reports count once (#395).
+  const seenCrashes = new Set()
+  const crashes = []
+  for (const e of [...sessions, ...feedback]
+    .filter((x) => x.uncleanExit || x.reason === 'unclean_exit')
+    .sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : -1))) {
+    const key = e.crash?.previousSessionId ? `prev:${e.crash.previousSessionId}` : `id:${e.id}`
+    if (seenCrashes.has(key)) continue
+    seenCrashes.add(key)
+    crashes.push(e)
+    if (crashes.length >= limit) break
+  }
   return { inbox: inboxDir, feedback, sessions, crashes }
 }
 

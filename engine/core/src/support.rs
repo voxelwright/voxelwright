@@ -9,7 +9,7 @@
 //! falls straight down, in whole cells, until something is under it. This is the rule for what
 //! stands, in whole numbers, the same on every machine.
 
-use crate::kinds::{ASPHALT, EARTH, GLASS, GRASS, LAMP, LEAVES, ROCK, SAND, STEEL, WATER, bears, join_carries, leans, material, rubble, spans, weighs};
+use crate::kinds::{ASPHALT, BRICK, CONCRETE, EARTH, GLASS, GRASS, LAMP, LEAVES, PLASTER, ROCK, ROOFING, SAND, STEEL, WATER, WOOD, bears, carries, join_carries, leans, material, rubble, spans, weighs};
 use crate::scratch::{Run, Scratch};
 use crate::tree::{Kind, SIDE, at};
 use crate::{Edit, fill};
@@ -53,14 +53,18 @@ impl Region {
         region
     }
 
-    /// Each sector the box reaches, in turn.
+    /// Each sector the box reaches, in column-major `(sz, sx)` outer, `sy` inner order so
+    /// vertical layers of one column reuse `bay::SECTOR_COLS`.
     pub fn sectors(&mut self, mut each: impl FnMut(i32, i32, i32, &mut Region)) {
         let side = SIDE as i32;
         let (low, size) = (self.low, self.size);
+        if size[0] == 0 || size[1] == 0 || size[2] == 0 {
+            return;
+        }
         let high = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
-        for sy in low[1].div_euclid(side)..=(high[1] - 1).div_euclid(side) {
-            for sz in low[2].div_euclid(side)..=(high[2] - 1).div_euclid(side) {
-                for sx in low[0].div_euclid(side)..=(high[0] - 1).div_euclid(side) {
+        for sz in low[2].div_euclid(side)..=(high[2] - 1).div_euclid(side) {
+            for sx in low[0].div_euclid(side)..=(high[0] - 1).div_euclid(side) {
+                for sy in low[1].div_euclid(side)..=(high[1] - 1).div_euclid(side) {
                     each(sx, sy, sz, self);
                 }
             }
@@ -154,6 +158,7 @@ struct SupportScratch {
     feet: Vec<([usize; 2], [usize; 2])>,
     anchors: Vec<u32>,
     sub_out: Vec<u8>,
+    region_cells: Vec<Kind>,
 }
 
 impl SupportScratch {
@@ -181,12 +186,140 @@ impl SupportScratch {
             feet: Vec::new(),
             anchors: Vec::new(),
             sub_out: Vec::new(),
+            region_cells: Vec::new(),
         }
+    }
+}
+
+/// Cap capacities returned to `SUPPORT_SCRATCH` so normal desktop/tablet jobs reuse exact buffers
+/// with zero `dlmalloc` churn while giant bursts still release excess memory (#541).
+const SCRATCH_REGION_CAP: usize = 1_500_000;
+const SCRATCH_U8_CAP: usize = 1_500_000;
+const SCRATCH_U32_CAP: usize = 600_000;
+const SCRATCH_BITS_CAP: usize = 65_536;
+
+#[inline]
+fn take_zeroed<T: Copy>(src: &mut Vec<T>, len: usize, zero: T) -> Vec<T> {
+    let mut v = std::mem::take(src);
+    v.clear();
+    if v.capacity() < len {
+        // Drop before growing so peak WASM memory never holds old + 2x capacity simultaneously.
+        v = Vec::new();
+    }
+    v.resize(len, zero);
+    v
+}
+
+#[inline]
+fn return_buf<T>(dst: &mut Vec<T>, mut v: Vec<T>, max_cap: usize) {
+    v.clear();
+    if v.capacity() == 0 {
+        return;
+    }
+    if v.capacity() > max_cap {
+        v.shrink_to(max_cap);
+    }
+    if v.capacity() > dst.capacity() {
+        *dst = v;
+    }
+}
+
+#[inline]
+fn take_waiting(src: &mut Vec<std::collections::VecDeque<u32>>) -> Vec<std::collections::VecDeque<u32>> {
+    let mut w = std::mem::take(src);
+    if w.len() < 256 {
+        w.resize_with(256, std::collections::VecDeque::new);
+    } else {
+        for q in &mut w {
+            q.clear();
+        }
+    }
+    w
+}
+
+#[inline]
+fn return_waiting(dst: &mut Vec<std::collections::VecDeque<u32>>, mut w: Vec<std::collections::VecDeque<u32>>) {
+    if w.len() != 256 {
+        return;
+    }
+    let mut w_cap = 0usize;
+    for q in &mut w {
+        q.clear();
+        if q.capacity() > 4096 {
+            q.shrink_to(1024);
+        }
+        w_cap += q.capacity();
+    }
+    let d_cap: usize = dst.iter().map(|q| q.capacity()).sum();
+    if dst.len() < 256 || w_cap > d_cap {
+        *dst = w;
+    }
+}
+
+#[inline]
+fn return_buf_if<T>(pool: bool, dst: &mut Vec<T>, v: Vec<T>, max_cap: usize) {
+    if pool {
+        return_buf(dst, v, max_cap);
+    }
+}
+
+#[inline]
+fn return_waiting_if(
+    pool: bool,
+    dst: &mut Vec<std::collections::VecDeque<u32>>,
+    w: Vec<std::collections::VecDeque<u32>>,
+) {
+    if pool {
+        return_waiting(dst, w);
     }
 }
 
 thread_local! {
     static SUPPORT_SCRATCH: std::cell::RefCell<SupportScratch> = std::cell::RefCell::new(SupportScratch::new());
+}
+
+/// Releases retained `SUPPORT_SCRATCH` heap buffers back to `dlmalloc` on `Tier::Phone` so multi-MB collapse
+/// scratch buffers never stay parked alongside `PACKS`, `Ground::kept`, and `SupportJob` (#544).
+pub fn trim_phone_scratch() {
+    if scratch_mem_bytes() <= 8192 {
+        return;
+    }
+    let _ = SUPPORT_SCRATCH.try_with(|cell| {
+        if let Ok(mut s) = cell.try_borrow_mut() {
+            *s = SupportScratch::new();
+        }
+    });
+}
+
+/// Approximate heap footprint of the thread-local `SUPPORT_SCRATCH` buffers in bytes (#541).
+pub fn scratch_mem_bytes() -> usize {
+    SUPPORT_SCRATCH.with_borrow(|s| {
+        s.cost_enc.capacity()
+            + s.join.capacity()
+            + s.load.capacity() * 4
+            + s.torn.capacity()
+            + (s.solid_bits.capacity()
+                + s.ground_bits.capacity()
+                + s.built_bits.capacity()
+                + s.non_vert_built_bits.capacity()
+                + s.non_ground_bits.capacity()
+                + s.loose_bits.capacity()
+                + s.standing_bits.capacity()
+                + s.edge_bits.capacity()
+                + s.seen_bits.capacity()
+                + s.vert_prev.capacity())
+                * 8
+            + s.order.capacity() * 4
+            + s.waiting.capacity() * std::mem::size_of::<std::collections::VecDeque<u32>>()
+            + s.waiting.iter().map(|q| q.capacity() * 4).sum::<usize>()
+            + s.stack.capacity() * 4
+            + s.cells.capacity() * 4
+            + s.levels.capacity() * std::mem::size_of::<(f64, f64, f64, [usize; 2], [usize; 2], f64)>()
+            + s.feet.capacity() * std::mem::size_of::<([usize; 2], [usize; 2])>()
+            + s.anchors.capacity() * 4
+            + s.sub_out.capacity()
+            + s.region_cells.capacity() * std::mem::size_of::<Kind>()
+    })
 }
 
 /// Minimum `bears(material)` across all materials in `kinds.rs` (`GLASS => 3_000`).
@@ -792,8 +925,10 @@ pub fn loose(r: &Region) -> Vec<bool> {
         let words_x = nx.div_ceil(64);
         let layer_words = words_x * nz;
         let mut out = vec![false; r.cells.len()];
+        let mut full = false;
         SUPPORT_SCRATCH.with_borrow_mut(|s| {
             let (active_ny, any_loose) = loose_bits_pruned(r, s);
+            full = active_ny == FULL;
             if any_loose {
                 let loose_bits = &s.loose_bits[..active_ny * layer_words];
                 for y in 0..active_ny {
@@ -814,7 +949,9 @@ pub fn loose(r: &Region) -> Vec<bool> {
                 }
             }
         });
-        return out;
+        if !full {
+            return out;
+        }
     }
     loose_inner(r, None, false).0
 }
@@ -827,6 +964,9 @@ pub fn loose(r: &Region) -> Vec<bool> {
 /// column bearing check on any vertical `V` column that receives overhanging load.
 /// Writes the resulting bit-packed loose mask into `s.loose_bits[..active_ny * layer_words]`.
 /// Returns `(active_ny, any_loose)`.
+/// What `loose_bits_pruned` answers when the region is to be asked of the full solver (`loose_inner`) instead.
+const FULL: usize = usize::MAX;
+
 fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
     let [nx, ny, nz] = r.size;
     let layer = nx * nz;
@@ -931,8 +1071,14 @@ fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
     }
 
     // Fast-path 1: nothing built, or every built cell stands vertically on ground within `MIN_BEARS`.
-    if !any_built || (all_vert_supported && active_ny <= MIN_BEARS) || nv_count == 0 {
+    if !any_built || (all_vert_supported && active_ny <= MIN_BEARS) {
         return (active_ny, false);
+    }
+    // A region taller than the least any stuff bears: the pruned path bears only the columns its leaning cells load,
+    // so a column that crushes itself under its own weight is the full solver's to ask. (Answered here as held, a
+    // 320 m glass column stood, with or without a brick beside it, #332.) Every region of a city box is far lower.
+    if nv_count == 0 || active_ny > MIN_BEARS {
+        return (FULL, false);
     }
 
     let sx0 = nx0.saturating_sub(1);
@@ -950,8 +1096,12 @@ fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
     #[inline]
     fn grow_zeroed<T: Copy>(v: &mut Vec<T>, len: usize, zero: T) {
         if v.len() < len {
-            *v = Vec::new();
-            *v = vec![zero; len];
+            if v.capacity() >= len {
+                v.resize(len, zero);
+            } else {
+                *v = Vec::new();
+                *v = vec![zero; len];
+            }
         }
     }
     grow_zeroed(&mut s.cost_enc, sub_n, 0);
@@ -966,6 +1116,9 @@ fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
     let order = &mut s.order;
     let anchors = &mut s.anchors;
     let waiting = &mut s.waiting;
+    if waiting.len() < 256 {
+        waiting.resize_with(256, std::collections::VecDeque::new);
+    }
     order.clear();
     anchors.clear();
     for q in waiting.iter_mut() {
@@ -1319,7 +1472,8 @@ impl Blocks {
                     if region.cells[b] == 0 || rank(k) > rank(region.cells[b]) {
                         region.cells[b] = k;
                     }
-                    count[b] += !is_ground(k) as u8;
+                    // Held at 255: a block 7 or more cells across has more cells than a `u8` counts (#332).
+                    count[b] = count[b].saturating_add(!is_ground(k) as u8);
                 }
             }
         }
@@ -1441,10 +1595,14 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
         #[inline]
         fn grow_zeroed<T: Copy>(v: &mut Vec<T>, len: usize, zero: T) {
             if v.len() < len {
-                // Entries are zeroed between calls; drop old buffer first so WASM linear memory
-                // never holds old + 2x doubled capacity simultaneously on large blasts.
-                *v = Vec::new();
-                *v = vec![zero; len];
+                if v.capacity() >= len {
+                    v.resize(len, zero);
+                } else {
+                    // Entries are zeroed between calls; drop old buffer first so WASM linear memory
+                    // never holds old + 2x doubled capacity simultaneously on large blasts.
+                    *v = Vec::new();
+                    *v = vec![zero; len];
+                }
             }
         }
         grow_zeroed(&mut s.cost_enc, active_n, 0);
@@ -1460,6 +1618,9 @@ fn loose_inner(r: &Region, blocks: Option<(&[u8], usize)>, need_meta: bool) -> (
         let torn = &mut s.torn;
         let order = &mut s.order;
         let waiting = &mut s.waiting;
+        if waiting.len() < 256 {
+            waiting.resize_with(256, std::collections::VecDeque::new);
+        }
 
         let mut full_join = if need_meta { vec![NONE; n] } else { Vec::new() };
         let mut full_cost = if need_meta { vec![UNREACHED; n] } else { Vec::new() };
@@ -1925,6 +2086,232 @@ fn build_standing_and_edge_bits(
     (any_edge_seed, any_interior_standing)
 }
 
+/// After `topple` marks all component cells with `cy >= from` loose and clears their `standing_bits`,
+/// re-checks ground reachability among the component's remaining cells below `from` (`cy < from`)
+/// for the `Vec<bool>` `is_loose` path (`topple_and_adrift_sync`). Any cell below `from` that was
+/// only supported up-and-over the hinge (e.g. a hanging hook or arch tip) is marked loose too (#332).
+#[allow(clippy::too_many_arguments)]
+fn detach_unreached_below_hinge_bool(
+    r: &Region,
+    active_ny: usize,
+    words_x: usize,
+    layer_words: usize,
+    from: usize,
+    cells: &[u32],
+    pack: bool,
+    standing_bits: &mut [u64],
+    is_loose: &mut [bool],
+    stack: &mut Vec<u32>,
+) {
+    if from == 0 {
+        return;
+    }
+    let [nx, _, nz] = r.size;
+    let layer = nx * nz;
+    let min_idx = from * layer;
+    let rcells = &r.cells;
+
+    let mut below_count = 0usize;
+    for &i in cells {
+        let iu = i as usize;
+        if iu < min_idx {
+            is_loose[iu] = true;
+            below_count += 1;
+        }
+    }
+    if below_count == 0 {
+        return;
+    }
+
+    stack.clear();
+    let is_g = |is_loose: &[bool], j: usize| -> bool { is_ground(rcells[j]) && !is_loose[j] };
+    for &i in cells {
+        let iu = i as usize;
+        if iu >= min_idx {
+            continue;
+        }
+        let (cx, cy, cz) = r.place(iu);
+        let k = rcells[iu];
+        let mut anchored = cy == 0 || is_g(is_loose, iu - layer);
+        if !anchored && !rubble(k) && material(k) != LEAVES {
+            anchored = (cx > 0 && is_g(is_loose, iu - 1))
+                || (cx + 1 < nx && is_g(is_loose, iu + 1))
+                || (cz > 0 && is_g(is_loose, iu - nx))
+                || (cz + 1 < nz && is_g(is_loose, iu + nx))
+                || (cy + 1 < active_ny && is_g(is_loose, iu + layer));
+        }
+        if anchored {
+            is_loose[iu] = false;
+            stack.push(if pack { pack_xyz(cx, cy, cz) } else { iu as u32 });
+        }
+    }
+
+    while let Some(raw) = stack.pop() {
+        let (x, cy, cz, i) = if pack {
+            let (x, cy, cz) = unpack_xyz(raw);
+            (x, cy, cz, x + nx * (cz + nz * cy))
+        } else {
+            let i = raw as usize;
+            let (x, cy, cz) = r.place(i);
+            (x, cy, cz, i)
+        };
+        let src = rcells[i];
+        let src_rubble = rubble(src);
+        let src_leaves = material(src) == LEAVES;
+        let mut try_step = |nx_c: usize, ny_c: usize, nz_c: usize, j: usize, rests: bool| {
+            if !is_loose[j] {
+                return;
+            }
+            let jw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+            if (standing_bits[jw] & (1u64 << (nx_c & 63))) == 0 {
+                return;
+            }
+            if !rests {
+                let dst = rcells[j];
+                if src_rubble || rubble(dst) || (material(dst) == LEAVES) != src_leaves {
+                    return;
+                }
+            }
+            is_loose[j] = false;
+            stack.push(if pack { pack_xyz(nx_c, ny_c, nz_c) } else { j as u32 });
+        };
+        if cy + 1 < from { try_step(x, cy + 1, cz, i + layer, true); }
+        if x > 0 { try_step(x - 1, cy, cz, i - 1, false); }
+        if x + 1 < nx { try_step(x + 1, cy, cz, i + 1, false); }
+        if cz > 0 { try_step(x, cy, cz - 1, i - nx, false); }
+        if cz + 1 < nz { try_step(x, cy, cz + 1, i + nx, false); }
+        if cy > 0 { try_step(x, cy - 1, cz, i - layer, false); }
+    }
+
+    for &i in cells {
+        let iu = i as usize;
+        if iu < min_idx && is_loose[iu] {
+            let (cx, cy, cz) = r.place(iu);
+            let cw = cy * layer_words + cz * words_x + (cx >> 6);
+            standing_bits[cw] &= !(1u64 << (cx & 63));
+        }
+    }
+}
+
+/// Bit-packed twin of [`detach_unreached_below_hinge_bool`] for `release_bits_fast` and `SupportJob`.
+/// Returns work units spent so `SupportJob` can charge its slice budget.
+#[allow(clippy::too_many_arguments)]
+fn detach_unreached_below_hinge_bits(
+    r: &Region,
+    active_ny: usize,
+    words_x: usize,
+    layer_words: usize,
+    from: usize,
+    cells: &[u32],
+    cells_packed: bool,
+    pack: bool,
+    standing_bits: &mut [u64],
+    loose_bits: &mut [u64],
+    stack: &mut Vec<u32>,
+) -> usize {
+    if from == 0 {
+        return 0;
+    }
+    let [nx, _, nz] = r.size;
+    let layer = nx * nz;
+    let rcells = &r.cells;
+
+    let mut below_count = 0usize;
+    for &raw in cells {
+        let (cx, cy, cz) = if cells_packed { unpack_xyz(raw) } else { r.place(raw as usize) };
+        if cy < from {
+            let cw = cy * layer_words + cz * words_x + (cx >> 6);
+            loose_bits[cw] |= 1u64 << (cx & 63);
+            below_count += 1;
+        }
+    }
+    if below_count == 0 {
+        return 0;
+    }
+
+    stack.clear();
+    let is_g = |loose_bits: &[u64], x: usize, y: usize, z: usize, j: usize| -> bool {
+        is_ground(rcells[j])
+            && (loose_bits[y * layer_words + z * words_x + (x >> 6)] & (1u64 << (x & 63))) == 0
+    };
+    for &raw in cells {
+        let (cx, cy, cz, ci) = if cells_packed {
+            let (cx, cy, cz) = unpack_xyz(raw);
+            (cx, cy, cz, cx + nx * (cz + nz * cy))
+        } else {
+            let ci = raw as usize;
+            let (cx, cy, cz) = r.place(ci);
+            (cx, cy, cz, ci)
+        };
+        if cy >= from {
+            continue;
+        }
+        let k = rcells[ci];
+        let mut anchored = cy == 0 || is_g(loose_bits, cx, cy - 1, cz, ci - layer);
+        if !anchored && !rubble(k) && material(k) != LEAVES {
+            anchored = (cx > 0 && is_g(loose_bits, cx - 1, cy, cz, ci - 1))
+                || (cx + 1 < nx && is_g(loose_bits, cx + 1, cy, cz, ci + 1))
+                || (cz > 0 && is_g(loose_bits, cx, cy, cz - 1, ci - nx))
+                || (cz + 1 < nz && is_g(loose_bits, cx, cy, cz + 1, ci + nx))
+                || (cy + 1 < active_ny && is_g(loose_bits, cx, cy + 1, cz, ci + layer));
+        }
+        if anchored {
+            let cw = cy * layer_words + cz * words_x + (cx >> 6);
+            loose_bits[cw] &= !(1u64 << (cx & 63));
+            stack.push(if pack { pack_xyz(cx, cy, cz) } else { ci as u32 });
+        }
+    }
+
+    let mut visited = 0usize;
+    while let Some(raw) = stack.pop() {
+        visited += 1;
+        let (x, cy, cz, i) = if pack {
+            let (x, cy, cz) = unpack_xyz(raw);
+            (x, cy, cz, x + nx * (cz + nz * cy))
+        } else {
+            let i = raw as usize;
+            let (x, cy, cz) = r.place(i);
+            (x, cy, cz, i)
+        };
+        let src = rcells[i];
+        let src_rubble = rubble(src);
+        let src_leaves = material(src) == LEAVES;
+        let mut try_step = |nx_c: usize, ny_c: usize, nz_c: usize, j: usize, rests: bool| {
+            let jw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+            let jbit = 1u64 << (nx_c & 63);
+            if (standing_bits[jw] & jbit) == 0 || (loose_bits[jw] & jbit) == 0 {
+                return;
+            }
+            if !rests {
+                let dst = rcells[j];
+                if src_rubble || rubble(dst) || (material(dst) == LEAVES) != src_leaves {
+                    return;
+                }
+            }
+            loose_bits[jw] &= !jbit;
+            stack.push(if pack { pack_xyz(nx_c, ny_c, nz_c) } else { j as u32 });
+        };
+        if cy + 1 < from { try_step(x, cy + 1, cz, i + layer, true); }
+        if x > 0 { try_step(x - 1, cy, cz, i - 1, false); }
+        if x + 1 < nx { try_step(x + 1, cy, cz, i + 1, false); }
+        if cz > 0 { try_step(x, cy, cz - 1, i - nx, false); }
+        if cz + 1 < nz { try_step(x, cy, cz + 1, i + nx, false); }
+        if cy > 0 { try_step(x, cy - 1, cz, i - layer, false); }
+    }
+
+    for &raw in cells {
+        let (cx, cy, cz) = if cells_packed { unpack_xyz(raw) } else { r.place(raw as usize) };
+        if cy < from {
+            let cw = cy * layer_words + cz * words_x + (cx >> 6);
+            let cbit = 1u64 << (cx & 63);
+            if (loose_bits[cw] & cbit) != 0 {
+                standing_bits[cw] &= !cbit;
+            }
+        }
+    }
+    below_count + visited
+}
+
 /// Runs `topple` and optionally `adrift` sharing a single bit-parallel box-edge pruning pass.
 fn topple_and_adrift_sync(r: &Region, shove: Option<([i32; 3], i32)>, is_loose: &mut [bool]) {
     let [nx, ny, nz] = r.size;
@@ -2053,6 +2440,18 @@ fn topple_and_adrift_sync(r: &Region, shove: Option<([i32; 3], i32)>, is_loose: 
                                     standing_bits[cw] &= !(1u64 << (cx & 63));
                                 }
                             }
+                            detach_unreached_below_hinge_bool(
+                                r,
+                                active_ny,
+                                words_x,
+                                layer_words,
+                                from,
+                                cells,
+                                pack,
+                                standing_bits,
+                                is_loose,
+                                stack,
+                            );
                         }
                     }
                 }
@@ -2164,9 +2563,11 @@ fn release_bits_fast(r: &mut Region, shove: Option<([i32; 3], i32)>) -> (Vec<Loo
     let words_x = nx.div_ceil(64);
     let layer_words = words_x * nz;
 
+    let mut full = false;
     let pieces: Vec<Vec<u32>> = SUPPORT_SCRATCH.with_borrow_mut(|s| {
         let (active_ny, mut any_loose) = loose_bits_pruned(r, s);
-        if active_ny == 0 {
+        full = active_ny == FULL;
+        if active_ny == 0 || full {
             return Vec::new();
         }
         let total_words = layer_words * active_ny;
@@ -2312,6 +2713,19 @@ fn release_bits_fast(r: &mut Region, shove: Option<([i32; 3], i32)>) -> (Vec<Loo
                                         any_loose = true;
                                     }
                                 }
+                                detach_unreached_below_hinge_bits(
+                                    r,
+                                    active_ny,
+                                    words_x,
+                                    layer_words,
+                                    from,
+                                    cells,
+                                    true,
+                                    true,
+                                    standing_bits,
+                                    loose_bits,
+                                    stack,
+                                );
                             }
                         }
                     }
@@ -2436,6 +2850,11 @@ fn release_bits_fast(r: &mut Region, shove: Option<([i32; 3], i32)>) -> (Vec<Loo
         }
         out_pieces
     });
+    if full {
+        let mut is_loose = loose_inner(r, None, false).0;
+        topple_and_adrift_sync(r, shove, &mut is_loose);
+        return taken(r, &is_loose);
+    }
 
     let (mut out, mut dust) = (Vec::new(), Vec::new());
     for mut cells in pieces {
@@ -2488,7 +2907,9 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
     let mut join = vec![NONE; active_n];
     let mut load = vec![0u32; active_n];
     let mut order: Vec<u32> = Vec::with_capacity(active_n / 4);
-    const MAX_TALL_COST: usize = 64;
+    // Every material must reach as far as it spans (steel 150): at 64 the coarse steps of 8 stopped at 56, so a
+    // concrete or steel floor more than 5.6 m from what carries it fell at the first blast anywhere near (#332).
+    const MAX_TALL_COST: usize = spans(STEEL) as usize + 1;
     let mut waiting: Vec<Vec<u32>> = vec![Vec::new(); MAX_TALL_COST];
 
     // Seed ground & outer side borders (y == 0, x == 0/nx-1, z == 0/nz-1, plus vertical ground columns).
@@ -2564,17 +2985,26 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
     }
 
     // Weight of one 8x8x8 block (stored as count_u8 * 8 so 0..=64 maps to 0..=512 cells) + overburden above top layer.
+    // Ground blocks carry `count == 0` because `Blocks` counts only built cells; they bear on their full `by * by` face (#332).
     let block_cells = |i: usize| -> u32 { ((blocks.count[i] as u32) * (by as u32)).max(1) };
-    let block_face = |i: usize| -> u32 { (blocks.count[i] as u32).max(1) };
+    let block_face = |i: usize| -> u32 {
+        if is_ground(cells[i]) { (by * by) as u32 } else { (blocks.count[i] as u32).max(1) }
+    };
     let top_layer_start = if ny > 0 { (ny - 1) * layer } else { 0 };
     for &i in order.iter().rev() {
         let i = i as usize;
         let mut w = block_cells(i);
-        if i >= top_layer_start && i < ny * layer {
-            let col = i - top_layer_start;
-            if col < overburden.len() {
-                w = w.saturating_add(overburden[col]);
-            }
+        // The weight standing above the box comes down on the column's highest block in the top two layers, as
+        // `tall_far_step` measured it: a top layer left empty by a taper or a setback must not drop it (#332).
+        let top_col = if i >= top_layer_start && i < ny * layer {
+            Some(i - top_layer_start)
+        } else if ny >= 2 && i >= top_layer_start - layer && i < top_layer_start && r.cells[i + layer] == 0 {
+            Some(i + layer - top_layer_start)
+        } else {
+            None
+        };
+        if let Some(col) = top_col.filter(|&col| col < overburden.len()) {
+            w = w.saturating_add(overburden[col]);
         }
         load[i] = load[i].saturating_add(w);
         let how = join[i] & 127;
@@ -2596,8 +3026,8 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
         let over = if how == RESTS {
             let cap = if rubble(cells[h]) && !rubble(cells[i]) {
                 32u32.saturating_mul(block_face(h))
-            } else if mat_h == STEEL {
-                bears(STEEL).saturating_mul(block_face(h))
+            } else if mat_h == STEEL || (ground[h] && is_ground(cells[h])) {
+                bears(mat_h).saturating_mul(block_face(h))
             } else {
                 // Tall masonry/concrete skyscraper columns carry ~2.4x their own 250 m static overburden,
                 // so punching moderate facade holes holds while destroying ~65-75%+ of the base buckles the tower.
@@ -2677,7 +3107,6 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
             let mut touches_box_edge = false;
             while let Some(col) = q2d.pop() {
                 tower_cols.push(col);
-                tested_cols[col] = true;
                 let cx = col % nx;
                 let cz = col / nx;
                 if cx == 0 || cx + 1 == nx || cz == 0 || cz + 1 == nz {
@@ -2765,6 +3194,11 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
                 }
                 // Shear when < 35% of the tower's load-bearing cross-section remains intact at `cut_by`.
                 if tower_area >= 20 * 64 && min_support != u64::MAX && min_support * 100 < tower_area * 35 {
+                    // Only a tower that shears is done with: one that held at this scar's floors is asked again at
+                    // a later scar's, which may be floors away (#332).
+                    for &col in &tower_cols {
+                        tested_cols[col] = true;
+                    }
                     // Mark this tower from `cut_by` up via 3D flood-fill within `by >= cut_by` (keeping neighbors untouched).
                     let mut fstack: Vec<u32> = Vec::with_capacity(tower_cols.len() * (active_ny - cut_by));
                     for &col in &tower_cols {
@@ -3221,10 +3655,12 @@ pub fn adrift(r: &Region, at: [i32; 3], radius: i32, is_loose: &mut [bool]) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SupportPhase {
+    Gather,
     SeedPack,
     SeedFrontier,
     Propagate,
     LoadAccum,
+    ColumnBearing,
     LoadTear,
     MarkUnreached,
     ToppleEdgeFill,
@@ -3236,20 +3672,43 @@ enum SupportPhase {
 
 /// Incremental, time-sliced support solver producing bit-exact results identical to [`release`].
 ///
-/// Advances through `Seed` -> `Propagate` -> `LoadAndTear` -> `ToppleAndAdrift` -> `ExtractPieces`
-/// -> `Done` in bounded work budgets via [`SupportJob::step`].
+/// Optionally gathers sectors lazily via [`SupportJob::new_deferred`] + [`SupportJob::gather_step`],
+/// then advances through `SeedPack` -> `SeedFrontier` -> `Propagate` -> `LoadAccum` -> `ColumnBearing`
+/// -> `LoadTear` -> `MarkUnreached` -> `ToppleEdgeFill` -> `ToppleScan` -> `AdriftScan` -> `ExtractPieces`
+/// -> `Done` in bounded work budgets via [`SupportJob::step`]. Uses `loose_bits_pruned`'s active
+/// non-vertical bounding box and frees phase buffers early to avoid 50+ MB Wasm spikes (#259, #332).
 pub struct SupportJob {
     region: Region,
     shove: Option<([i32; 3], i32)>,
+    max_bodies: usize,
+    edits_gen_at: u64,
+    gather_fill_gen: u64,
     active_ny: usize,
     active_n: usize,
     words_x: usize,
     layer_words: usize,
     total_words: usize,
     pack: bool,
+    pruned: bool,
     phase: SupportPhase,
 
-    solid_bits: Vec<u64>,
+    // Deferred sector-gathering cursor (column-major: sz outer, sx mid, sy inner).
+    gather_sx0: i32,
+    gather_sx1: i32,
+    gather_sy0: i32,
+    gather_sy1: i32,
+    gather_sz0: i32,
+    gather_sz1: i32,
+    gather_sx: i32,
+    gather_sy: i32,
+    gather_sz: i32,
+    gather_done: usize,
+    gather_total: usize,
+    // Sectors queued for re-gather when a fill/regrow mutation overlaps an active multi-slice Gather (#259).
+    repair_sectors: Vec<[i32; 3]>,
+    repair_idx: usize,
+    repair_rounds: u8,
+
     ground_bits: Vec<u64>,
     built_bits: Vec<u64>,
     non_vert_built_bits: Vec<u64>,
@@ -3260,11 +3719,33 @@ pub struct SupportJob {
     seen_bits: Vec<u64>,
     vert_prev: Vec<u64>,
 
+    // Pruned active non-vertical bounding box (`nx0..nx1`, etc.) and 1-cell padded sub-box (`sx0..sx1`).
+    nv_count: usize,
+    nx0: usize,
+    nx1: usize,
+    ny0: usize,
+    ny1: usize,
+    nz0: usize,
+    nz1: usize,
+    sx0: usize,
+    sx1: usize,
+    sy0: usize,
+    sy1: usize,
+    sz0: usize,
+    sz1: usize,
+    snx: usize,
+    sny: usize,
+    snz: usize,
+    slayer: usize,
+
     cost_enc: Vec<u8>,
     join: Vec<u8>,
     load: Vec<u32>,
+    sub_out: Vec<u8>,
     order: Vec<u32>,
-    waiting: Vec<Vec<u32>>,
+    anchors: Vec<u32>,
+    loaded_cols: Vec<u32>,
+    waiting: Vec<std::collections::VecDeque<u32>>,
 
     seed_y: usize,
     seed_z: usize,
@@ -3272,18 +3753,23 @@ pub struct SupportJob {
     all_vert_supported: bool,
     built_count: usize,
 
+    frontier_pass: u8,
     frontier_word: usize,
+    frontier_steps_done: usize,
+    frontier_steps_total: usize,
     frontier_y: usize,
     frontier_z: usize,
     frontier_wx: usize,
     frontier_count: usize,
 
     cur_cost: usize,
-    cur_k: usize,
     load_idx: usize,
+    col_idx: usize,
     tear_idx: usize,
 
     mark_word: usize,
+    mark_steps_done: usize,
+    mark_steps_total: usize,
     mark_y: usize,
     mark_z: usize,
     mark_wx: usize,
@@ -3317,60 +3803,93 @@ pub struct SupportJob {
 
     pieces: Vec<Loose>,
     dust: Vec<Run>,
+    phone: bool,
 }
 
 impl SupportJob {
-    /// Creates a new incremental support job for `region` with optional blast `shove` `(centre, radius)`.
-    pub fn new(region: Region, shove: Option<([i32; 3], i32)>) -> Self {
-        let [nx, ny, nz] = region.size;
-        let layer = nx * nz;
-        let active_ny = active_layers(&region);
-        let active_n = active_ny * layer;
-        let words_x = nx.div_ceil(64);
-        let layer_words = words_x * nz;
-        let total_words = layer_words * active_ny;
-        let pack = nx <= 1024 && ny <= 4096 && nz <= 1024;
-        let phase = if active_n == 0 { SupportPhase::Done } else { SupportPhase::SeedPack };
+    fn empty_with(region: Region, shove: Option<([i32; 3], i32)>, max_bodies: usize, edits_gen_at: u64) -> Self {
         SupportJob {
             region,
             shove,
-            active_ny,
-            active_n,
-            words_x,
-            layer_words,
-            total_words,
-            pack,
-            phase,
-            solid_bits: vec![0u64; total_words],
-            ground_bits: vec![0u64; total_words],
-            built_bits: vec![0u64; total_words],
-            non_vert_built_bits: vec![0u64; total_words],
-            non_ground_bits: vec![0u64; total_words],
-            loose_bits: vec![0u64; total_words],
+            max_bodies,
+            edits_gen_at,
+            gather_fill_gen: edits_gen_at,
+            active_ny: 0,
+            active_n: 0,
+            words_x: 0,
+            layer_words: 0,
+            total_words: 0,
+            pack: false,
+            pruned: false,
+            phase: SupportPhase::Done,
+            gather_sx0: 0,
+            gather_sx1: -1,
+            gather_sy0: 0,
+            gather_sy1: -1,
+            gather_sz0: 0,
+            gather_sz1: -1,
+            gather_sx: 0,
+            gather_sy: 0,
+            gather_sz: 0,
+            gather_done: 0,
+            gather_total: 0,
+            repair_sectors: Vec::new(),
+            repair_idx: 0,
+            repair_rounds: 0,
+            ground_bits: Vec::new(),
+            built_bits: Vec::new(),
+            non_vert_built_bits: Vec::new(),
+            non_ground_bits: Vec::new(),
+            loose_bits: Vec::new(),
             standing_bits: Vec::new(),
             edge_bits: Vec::new(),
             seen_bits: Vec::new(),
-            vert_prev: vec![0u64; layer_words],
+            vert_prev: Vec::new(),
+            nv_count: 0,
+            nx0: 0,
+            nx1: 0,
+            ny0: 0,
+            ny1: 0,
+            nz0: 0,
+            nz1: 0,
+            sx0: 0,
+            sx1: 0,
+            sy0: 0,
+            sy1: 0,
+            sz0: 0,
+            sz1: 0,
+            snx: 0,
+            sny: 0,
+            snz: 0,
+            slayer: 0,
             cost_enc: Vec::new(),
             join: Vec::new(),
             load: Vec::new(),
+            sub_out: Vec::new(),
             order: Vec::new(),
-            waiting: if active_n == 0 { Vec::new() } else { vec![Vec::new(); 256] },
+            anchors: Vec::new(),
+            loaded_cols: Vec::new(),
+            waiting: Vec::new(),
             seed_y: 0,
             seed_z: 0,
             any_built: false,
             all_vert_supported: true,
             built_count: 0,
+            frontier_pass: 0,
             frontier_word: 0,
+            frontier_steps_done: 0,
+            frontier_steps_total: 0,
             frontier_y: 0,
             frontier_z: 0,
             frontier_wx: 0,
             frontier_count: 0,
             cur_cost: 0,
-            cur_k: 0,
             load_idx: 0,
+            col_idx: 0,
             tear_idx: 0,
             mark_word: 0,
+            mark_steps_done: 0,
+            mark_steps_total: 0,
             mark_y: 0,
             mark_z: 0,
             mark_wx: 0,
@@ -3401,7 +3920,377 @@ impl SupportJob {
             adrift_near: i64::MAX,
             pieces: Vec::new(),
             dust: Vec::new(),
+            phone: false,
         }
+    }
+
+    #[inline]
+    pub(crate) fn set_phone(&mut self, phone: bool) {
+        self.phone = phone;
+    }
+
+    /// Creates a new incremental support job for an already-gathered `region` with optional blast `shove` `(centre, radius)`.
+    pub fn new(region: Region, shove: Option<([i32; 3], i32)>) -> Self {
+        let mut job = Self::empty_with(region, shove, usize::MAX, 0);
+        job.init_after_gather();
+        job
+    }
+
+    /// Creates a deferred incremental support job covering `[low, low + size)` without allocating
+    /// the `Region` or bitsets until [`SupportJob::gather_step`] begins at the head of the queue (#259).
+    pub(crate) fn new_deferred(
+        low: [i32; 3],
+        size: [usize; 3],
+        shove: Option<([i32; 3], i32)>,
+        max_bodies: usize,
+        edits_gen_at: u64,
+    ) -> Self {
+        let region = Region { low, size, cells: Vec::new() };
+        let mut job = Self::empty_with(region, shove, max_bodies, edits_gen_at);
+        if size[0] == 0 || size[1] == 0 || size[2] == 0 {
+            job.phase = SupportPhase::Done;
+            return job;
+        }
+        let s = SIDE as i32;
+        let high = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        job.gather_sx0 = low[0].div_euclid(s);
+        job.gather_sx1 = (high[0] - 1).div_euclid(s);
+        job.gather_sy0 = low[1].div_euclid(s);
+        job.gather_sy1 = (high[1] - 1).div_euclid(s);
+        job.gather_sz0 = low[2].div_euclid(s);
+        job.gather_sz1 = (high[2] - 1).div_euclid(s);
+        job.gather_sx = job.gather_sx0;
+        job.gather_sy = job.gather_sy0;
+        job.gather_sz = job.gather_sz0;
+        job.gather_total = (job.gather_sx1 - job.gather_sx0 + 1) as usize
+            * (job.gather_sy1 - job.gather_sy0 + 1) as usize
+            * (job.gather_sz1 - job.gather_sz0 + 1) as usize;
+        job.phase = if job.gather_total == 0 { SupportPhase::Done } else { SupportPhase::Gather };
+        job
+    }
+
+    #[cfg(test)]
+    pub(crate) fn phase_name(&self) -> &'static str {
+        match self.phase {
+            SupportPhase::Gather => "Gather",
+            SupportPhase::SeedPack => "SeedPack",
+            SupportPhase::SeedFrontier => "SeedFrontier",
+            SupportPhase::Propagate => "Propagate",
+            SupportPhase::LoadAccum => "LoadAccum",
+            SupportPhase::ColumnBearing => "ColumnBearing",
+            SupportPhase::LoadTear => "LoadTear",
+            SupportPhase::MarkUnreached => "MarkUnreached",
+            SupportPhase::ToppleEdgeFill => "ToppleEdgeFill",
+            SupportPhase::ToppleScan => "ToppleScan",
+            SupportPhase::AdriftScan => "AdriftScan",
+            SupportPhase::ExtractPieces => "ExtractPieces",
+            SupportPhase::Done => "Done",
+        }
+    }
+
+    #[inline]
+    pub(crate) fn needs_gather(&self) -> bool {
+        self.phase == SupportPhase::Gather
+    }
+
+    #[inline]
+    pub(crate) fn is_unstarted(&self) -> bool {
+        self.phase == SupportPhase::Gather && self.gather_done == 0
+    }
+
+    #[inline]
+    pub(crate) fn low(&self) -> [i32; 3] {
+        self.region.low
+    }
+
+    #[inline]
+    pub(crate) fn size(&self) -> [usize; 3] {
+        self.region.size
+    }
+
+    #[inline]
+    pub(crate) fn shove(&self) -> Option<([i32; 3], i32)> {
+        self.shove
+    }
+
+    /// Approximate heap footprint of this incremental support job in bytes (#541).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.region.cells.capacity() * std::mem::size_of::<Kind>()
+            + self.repair_sectors.capacity() * 12
+            + (self.ground_bits.capacity()
+                + self.built_bits.capacity()
+                + self.non_vert_built_bits.capacity()
+                + self.non_ground_bits.capacity()
+                + self.loose_bits.capacity()
+                + self.standing_bits.capacity()
+                + self.edge_bits.capacity()
+                + self.seen_bits.capacity()
+                + self.vert_prev.capacity())
+                * 8
+            + self.cost_enc.capacity()
+            + self.join.capacity()
+            + self.load.capacity() * 4
+            + self.sub_out.capacity()
+            + (self.order.capacity() + self.anchors.capacity() + self.loaded_cols.capacity() + self.stack.capacity() + self.comp_cells.capacity()) * 4
+            + self.waiting.capacity() * std::mem::size_of::<std::collections::VecDeque<u32>>()
+            + self.waiting.iter().map(|q| q.capacity() * 4).sum::<usize>()
+            + self.pieces.capacity() * std::mem::size_of::<Loose>()
+            + self.pieces.iter().map(|p| p.runs.capacity() * std::mem::size_of::<Run>()).sum::<usize>()
+            + self.dust.capacity() * std::mem::size_of::<Run>()
+    }
+
+    /// Merges an overlapping incoming release box into this job if it has not yet started gathering
+    /// (`is_unstarted`) and the union fits within `max_dims`. Returns `true` when merged (#259).
+    pub(crate) fn try_merge_unstarted(
+        &mut self,
+        low: [i32; 3],
+        size: [usize; 3],
+        shove: Option<([i32; 3], i32)>,
+        max_bodies: usize,
+        edits_gen_at: u64,
+        max_dims: [usize; 3],
+    ) -> bool {
+        if !self.is_unstarted() || size[0] == 0 || size[1] == 0 || size[2] == 0 {
+            return false;
+        }
+        let a0 = self.region.low;
+        let a1 = [
+            a0[0] + self.region.size[0] as i32,
+            a0[1] + self.region.size[1] as i32,
+            a0[2] + self.region.size[2] as i32,
+        ];
+        let b0 = low;
+        let b1 = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        if a0[0] >= b1[0] || b0[0] >= a1[0] || a0[1] >= b1[1] || b0[1] >= a1[1] || a0[2] >= b1[2] || b0[2] >= a1[2] {
+            return false;
+        }
+        let u0 = [a0[0].min(b0[0]), a0[1].min(b0[1]), a0[2].min(b0[2])];
+        let u1 = [a1[0].max(b1[0]), a1[1].max(b1[1]), a1[2].max(b1[2])];
+        let usize_box = [(u1[0] - u0[0]) as usize, (u1[1] - u0[1]) as usize, (u1[2] - u0[2]) as usize];
+        if usize_box[0] > max_dims[0] || usize_box[1] > max_dims[1] || usize_box[2] > max_dims[2] {
+            return false;
+        }
+        // Only merge when the union genuinely saves volume (at least half of the smaller box lies inside the
+        // overlap), so corner-grazing boxes never bloat a 112x144x112 box into a 192x224x192 box of cold sectors.
+        let a_vol = self.region.size[0].saturating_mul(self.region.size[1]).saturating_mul(self.region.size[2]);
+        let b_vol = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
+        let u_vol = usize_box[0].saturating_mul(usize_box[1]).saturating_mul(usize_box[2]);
+        if u_vol > a_vol.max(b_vol).saturating_add(a_vol.min(b_vol) / 2) {
+            return false;
+        }
+        // Preserve the stronger/wider blast shove (by radius) and the larger body budget so a small
+        // fragmenting crush never downgrades a full rigid-body rocket blast (#259).
+        let merged_shove = match (self.shove, shove) {
+            (Some(a), Some(b)) => Some(if b.1 > a.1 { b } else { a }),
+            (a, b) => a.or(b),
+        };
+        let merged_max = self.max_bodies.max(max_bodies);
+        let was_phone = self.phone;
+        *self = Self::new_deferred(u0, usize_box, merged_shove, merged_max, edits_gen_at);
+        self.phone = was_phone;
+        true
+    }
+
+    #[inline]
+    pub(crate) fn max_bodies(&self) -> usize {
+        self.max_bodies
+    }
+
+    #[inline]
+    pub(crate) fn edits_gen_at(&self) -> u64 {
+        self.edits_gen_at
+    }
+
+    #[inline]
+    pub(crate) fn gather_fill_gen(&self) -> u64 {
+        self.gather_fill_gen
+    }
+
+    #[inline]
+    pub(crate) fn can_start_repair(&self) -> bool {
+        self.phase == SupportPhase::Gather
+            && self.gather_done >= self.gather_total
+            && self.repair_idx >= self.repair_sectors.len()
+            && self.repair_rounds < 2
+    }
+
+    #[inline]
+    pub(crate) fn has_repairs(&self) -> bool {
+        self.repair_idx < self.repair_sectors.len()
+    }
+
+    pub(crate) fn set_repair_sectors(&mut self, sectors: Vec<[i32; 3]>, fill_gen: u64) {
+        self.gather_fill_gen = fill_gen;
+        if sectors.is_empty() {
+            self.repair_sectors.clear();
+            self.repair_idx = 0;
+        } else {
+            self.repair_sectors = sectors;
+            self.repair_idx = 0;
+            self.repair_rounds = self.repair_rounds.saturating_add(1);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_gather_ready_to_finish(&self) -> bool {
+        self.phase == SupportPhase::Gather
+            && self.gather_done >= self.gather_total
+            && self.repair_idx >= self.repair_sectors.len()
+    }
+
+    pub(crate) fn finish_gather(&mut self) {
+        if self.phase != SupportPhase::Gather {
+            return;
+        }
+        self.repair_sectors = Vec::new();
+        self.repair_idx = 0;
+        self.init_after_gather();
+    }
+
+    #[inline]
+    pub(crate) fn sector_box(&self) -> ([i32; 3], [i32; 3]) {
+        ([self.gather_sx0, self.gather_sy0, self.gather_sz0], [self.gather_sx1, self.gather_sy1, self.gather_sz1])
+    }
+
+    /// Runs one budgeted pass of sector gathering (main column-major pass, plus any queued seam-repair
+    /// sectors) into `self.region`, without calling `init_after_gather()` so the caller can inspect
+    /// `Ground::recent_mutations` for overlapping fills before transitioning `Gather -> SeedPack` (#259).
+    ///
+    /// `fill_sector(sx, sy, sz, regather, region)` returns `true` when it performed a cold `fill_of` and
+    /// `false` on warm `kept` hits or unedited sky/earth fast-skips. Returns `(pass_complete, cold_used,
+    /// fast_used, did_cold_work)`.
+    pub(crate) fn gather_pass(
+        &mut self,
+        cold_budget: usize,
+        fast_budget: usize,
+        finish_column: bool,
+        edit_gen: u64,
+        mut fill_sector: impl FnMut(i32, i32, i32, bool, &mut Region) -> bool,
+    ) -> (bool, usize, usize, bool) {
+        if self.phase != SupportPhase::Gather {
+            return (true, 0, 0, false);
+        }
+        if self.gather_done == 0 {
+            let [nx, ny, nz] = self.region.size;
+            let need = nx * ny * nz;
+            self.region.cells = SUPPORT_SCRATCH.with_borrow_mut(|s| take_zeroed(&mut s.region_cells, need, 0));
+            self.edits_gen_at = edit_gen;
+            self.gather_fill_gen = edit_gen;
+        }
+        let cold_cap = cold_budget.max(1);
+        let fast_cap = fast_budget.max(1);
+        let mut cold_used = 0usize;
+        let mut fast_used = 0usize;
+        let mut col_was_cold = false;
+        while self.gather_done < self.gather_total {
+            let (sx, sy, sz) = (self.gather_sx, self.gather_sy, self.gather_sz);
+            let is_cold = fill_sector(sx, sy, sz, false, &mut self.region);
+            self.gather_done += 1;
+            let mut col_done = false;
+            self.gather_sy += 1;
+            if self.gather_sy > self.gather_sy1 {
+                self.gather_sy = self.gather_sy0;
+                col_done = true;
+                self.gather_sx += 1;
+                if self.gather_sx > self.gather_sx1 {
+                    self.gather_sx = self.gather_sx0;
+                    self.gather_sz += 1;
+                }
+            }
+            if is_cold {
+                if finish_column {
+                    col_was_cold = true;
+                    if col_done {
+                        cold_used += 1;
+                        col_was_cold = false;
+                        if cold_used >= cold_cap {
+                            break;
+                        }
+                    }
+                } else {
+                    cold_used += 1;
+                    if cold_used >= cold_cap {
+                        break;
+                    }
+                }
+            } else {
+                fast_used += 1;
+                if finish_column && col_done && col_was_cold {
+                    cold_used += 1;
+                    col_was_cold = false;
+                    if cold_used >= cold_cap {
+                        break;
+                    }
+                }
+                if !col_was_cold && fast_used >= fast_cap {
+                    break;
+                }
+            }
+        }
+        while self.gather_done >= self.gather_total
+            && self.repair_idx < self.repair_sectors.len()
+            && cold_used < cold_cap
+            && !col_was_cold
+            && fast_used < fast_cap
+        {
+            let [sx, sy, sz] = self.repair_sectors[self.repair_idx];
+            let is_cold = fill_sector(sx, sy, sz, true, &mut self.region);
+            self.repair_idx += 1;
+            if is_cold {
+                cold_used += 1;
+            } else {
+                fast_used += 1;
+            }
+        }
+        let pass_complete = self.gather_done >= self.gather_total && self.repair_idx >= self.repair_sectors.len();
+        (pass_complete, cold_used, fast_used, cold_used > 0 || col_was_cold)
+    }
+
+    fn init_after_gather(&mut self) {
+        let [nx, ny, nz] = self.region.size;
+        let layer = nx * nz;
+        let active_ny = active_layers(&self.region);
+        let active_n = active_ny * layer;
+        let words_x = nx.div_ceil(64);
+        let layer_words = words_x * nz;
+        let total_words = layer_words * active_ny;
+        self.active_ny = active_ny;
+        self.active_n = active_n;
+        self.words_x = words_x;
+        self.layer_words = layer_words;
+        self.total_words = total_words;
+        self.pack = nx <= 1024 && ny <= 4096 && nz <= 1024;
+        self.pruned = false;
+        if active_n == 0 {
+            self.phase = SupportPhase::Done;
+            return;
+        }
+        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            self.ground_bits = take_zeroed(&mut s.ground_bits, total_words, 0);
+            self.built_bits = take_zeroed(&mut s.built_bits, total_words, 0);
+            self.non_vert_built_bits = take_zeroed(&mut s.non_vert_built_bits, total_words, 0);
+            self.non_ground_bits = take_zeroed(&mut s.non_ground_bits, total_words, 0);
+            self.loose_bits = take_zeroed(&mut s.loose_bits, total_words, 0);
+            self.vert_prev = take_zeroed(&mut s.vert_prev, layer_words, 0);
+        });
+        self.nv_count = 0;
+        self.nx0 = nx;
+        self.nx1 = 0;
+        self.ny0 = active_ny;
+        self.ny1 = 0;
+        self.nz0 = nz;
+        self.nz1 = 0;
+        self.seed_y = 0;
+        self.seed_z = 0;
+        self.any_built = false;
+        self.all_vert_supported = true;
+        self.built_count = 0;
+        self.phase = SupportPhase::SeedPack;
+    }
+
+    #[inline]
+    fn to_sub(&self, x: usize, y: usize, z: usize) -> usize {
+        (x - self.sx0) + self.snx * ((z - self.sz0) + self.snz * (y - self.sy0))
     }
 
     #[inline]
@@ -3418,9 +4307,75 @@ impl SupportJob {
         }
     }
 
+    fn release_solver_buffers(&mut self) {
+        if !self.phone {
+            let _ = SUPPORT_SCRATCH.try_with(|cell| {
+                if let Ok(mut s) = cell.try_borrow_mut() {
+                    return_buf(&mut s.vert_prev, std::mem::take(&mut self.vert_prev), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.ground_bits, std::mem::take(&mut self.ground_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.built_bits, std::mem::take(&mut self.built_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.non_vert_built_bits, std::mem::take(&mut self.non_vert_built_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.cost_enc, std::mem::take(&mut self.cost_enc), SCRATCH_U8_CAP);
+                    return_buf(&mut s.join, std::mem::take(&mut self.join), SCRATCH_U8_CAP);
+                    return_buf(&mut s.load, std::mem::take(&mut self.load), SCRATCH_U32_CAP);
+                    return_buf(&mut s.sub_out, std::mem::take(&mut self.sub_out), SCRATCH_U8_CAP);
+                    return_buf(&mut s.order, std::mem::take(&mut self.order), SCRATCH_U32_CAP);
+                    return_buf(&mut s.anchors, std::mem::take(&mut self.anchors), SCRATCH_U32_CAP);
+                    return_waiting(&mut s.waiting, std::mem::take(&mut self.waiting));
+                }
+            });
+        }
+        self.vert_prev = Vec::new();
+        self.ground_bits = Vec::new();
+        self.built_bits = Vec::new();
+        self.non_vert_built_bits = Vec::new();
+        self.cost_enc = Vec::new();
+        self.join = Vec::new();
+        self.load = Vec::new();
+        self.sub_out = Vec::new();
+        self.order = Vec::new();
+        self.anchors = Vec::new();
+        self.loaded_cols = Vec::new();
+        self.waiting = Vec::new();
+    }
+
+    fn return_all_buffers_to_pool(&mut self) {
+        self.release_solver_buffers();
+        if !self.phone {
+            let _ = SUPPORT_SCRATCH.try_with(|cell| {
+                if let Ok(mut s) = cell.try_borrow_mut() {
+                    return_buf(&mut s.region_cells, std::mem::take(&mut self.region.cells), SCRATCH_REGION_CAP);
+                    return_buf(&mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.standing_bits, std::mem::take(&mut self.standing_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.edge_bits, std::mem::take(&mut self.edge_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.seen_bits, std::mem::take(&mut self.seen_bits), SCRATCH_BITS_CAP);
+                    return_buf(&mut s.stack, std::mem::take(&mut self.stack), SCRATCH_U32_CAP);
+                    return_buf(&mut s.cells, std::mem::take(&mut self.comp_cells), SCRATCH_U32_CAP);
+                    return_buf(&mut s.levels, std::mem::take(&mut self.levels), 1024);
+                    return_buf(&mut s.feet, std::mem::take(&mut self.feet), 4096);
+                }
+            });
+        } else {
+            self.region.cells = Vec::new();
+            self.non_ground_bits = Vec::new();
+            self.loose_bits = Vec::new();
+            self.standing_bits = Vec::new();
+            self.edge_bits = Vec::new();
+            self.seen_bits = Vec::new();
+            self.stack = Vec::new();
+            self.comp_cells = Vec::new();
+            self.levels = Vec::new();
+            self.feet = Vec::new();
+        }
+    }
+
     fn prepare_topple_edge_fill(&mut self) {
-        self.standing_bits.resize(self.total_words, 0);
-        self.edge_bits.resize(self.total_words, 0);
+        self.release_solver_buffers();
+        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            self.standing_bits = take_zeroed(&mut s.standing_bits, self.total_words, 0);
+            self.edge_bits = take_zeroed(&mut s.edge_bits, self.total_words, 0);
+        });
         self.edge_init_word = 0;
         self.edge_init_y = 0;
         self.edge_init_z = 0;
@@ -3433,11 +4388,27 @@ impl SupportJob {
     }
 
     fn prepare_topple_scan(&mut self) {
-        if self.seen_bits.len() < self.total_words {
-            self.seen_bits.resize(self.total_words, 0);
-        } else {
-            self.seen_bits[..self.total_words].fill(0);
-        }
+        let pool = !self.phone;
+        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            return_buf_if(pool, &mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
+            if self.seen_bits.len() < self.total_words {
+                self.seen_bits = take_zeroed(&mut s.seen_bits, self.total_words, 0);
+            } else {
+                self.seen_bits[..self.total_words].fill(0);
+            }
+            if self.stack.capacity() == 0 {
+                self.stack = std::mem::take(&mut s.stack);
+            }
+            if self.comp_cells.capacity() == 0 {
+                self.comp_cells = std::mem::take(&mut s.cells);
+            }
+            if self.levels.capacity() == 0 {
+                self.levels = std::mem::take(&mut s.levels);
+            }
+            if self.feet.capacity() == 0 {
+                self.feet = std::mem::take(&mut s.feet);
+            }
+        });
         self.scan_word = 0;
         self.scan_y = 0;
         self.scan_z = 0;
@@ -3446,18 +4417,41 @@ impl SupportJob {
         self.any_freestanding = false;
         self.stack.clear();
         self.comp_cells.clear();
+        self.levels.clear();
+        self.feet.clear();
         self.phase = SupportPhase::ToppleScan;
     }
 
     fn prepare_extract_pieces(&mut self) {
+        let pool = !self.phone;
+        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            return_buf_if(pool, &mut s.standing_bits, std::mem::take(&mut self.standing_bits), SCRATCH_BITS_CAP);
+            return_buf_if(pool, &mut s.edge_bits, std::mem::take(&mut self.edge_bits), SCRATCH_BITS_CAP);
+            return_buf_if(pool, &mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
+            return_buf_if(pool, &mut s.levels, std::mem::take(&mut self.levels), 1024);
+            return_buf_if(pool, &mut s.feet, std::mem::take(&mut self.feet), 4096);
+            if !self.any_loose {
+                return_buf_if(pool, &mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
+                return_buf_if(pool, &mut s.seen_bits, std::mem::take(&mut self.seen_bits), SCRATCH_BITS_CAP);
+                return_buf_if(pool, &mut s.stack, std::mem::take(&mut self.stack), SCRATCH_U32_CAP);
+                return_buf_if(pool, &mut s.cells, std::mem::take(&mut self.comp_cells), SCRATCH_U32_CAP);
+            } else {
+                if self.seen_bits.len() < self.total_words {
+                    self.seen_bits = take_zeroed(&mut s.seen_bits, self.total_words, 0);
+                } else {
+                    self.seen_bits[..self.total_words].fill(0);
+                }
+                if self.stack.capacity() == 0 {
+                    self.stack = std::mem::take(&mut s.stack);
+                }
+                if self.comp_cells.capacity() == 0 {
+                    self.comp_cells = std::mem::take(&mut s.cells);
+                }
+            }
+        });
         if !self.any_loose {
             self.phase = SupportPhase::Done;
             return;
-        }
-        if self.seen_bits.len() < self.total_words {
-            self.seen_bits.resize(self.total_words, 0);
-        } else {
-            self.seen_bits[..self.total_words].fill(0);
         }
         self.scan_word = 0;
         self.scan_y = 0;
@@ -3474,6 +4468,9 @@ impl SupportJob {
         if self.phase == SupportPhase::Done {
             return true;
         }
+        if self.phase == SupportPhase::Gather {
+            return false;
+        }
         let mut remaining = budget_ops.max(1);
         let [nx, ny, nz] = self.region.size;
         let layer = nx * nz;
@@ -3484,8 +4481,12 @@ impl SupportJob {
 
         while remaining > 0 && self.phase != SupportPhase::Done {
             match self.phase {
+                SupportPhase::Gather => break,
                 SupportPhase::SeedPack => {
-                    let row_cost = nx.div_ceil(8).max(1);
+                    let row_cost = nx.div_ceil(16).max(1);
+                    let mut solid_stack = [0u64; 16];
+                    let mut solid_heap: Vec<u64> = if words_x > 16 { vec![0u64; words_x] } else { Vec::new() };
+                    let solid_row: &mut [u64] = if words_x <= 16 { &mut solid_stack[..words_x] } else { &mut solid_heap[..words_x] };
                     while self.seed_y < active_ny && remaining > 0 {
                         let y = self.seed_y;
                         let z = self.seed_z;
@@ -3501,7 +4502,7 @@ impl SupportJob {
                                 true,
                                 None,
                                 &mut self.vert_prev[rw..rw + words_x],
-                                &mut self.solid_bits[w_off..w_off + words_x],
+                                solid_row,
                                 &mut self.ground_bits[w_off..w_off + words_x],
                                 &mut self.built_bits[w_off..w_off + words_x],
                                 &mut self.non_vert_built_bits[w_off..w_off + words_x],
@@ -3516,7 +4517,7 @@ impl SupportJob {
                                 yz_edge,
                                 Some(prev_row_g),
                                 &mut self.vert_prev[rw..rw + words_x],
-                                &mut self.solid_bits[w_off..w_off + words_x],
+                                solid_row,
                                 &mut cur_g[rw..rw + words_x],
                                 &mut self.built_bits[w_off..w_off + words_x],
                                 &mut self.non_vert_built_bits[w_off..w_off + words_x],
@@ -3526,6 +4527,22 @@ impl SupportJob {
                         self.any_built |= ab;
                         self.all_vert_supported &= av;
                         self.built_count += bc;
+                        if y > 0 && !av {
+                            for wx in 0..words_x {
+                                let nv = self.non_vert_built_bits[w_off + wx];
+                                if nv != 0 {
+                                    self.nv_count += nv.count_ones() as usize;
+                                    self.ny0 = self.ny0.min(y);
+                                    self.ny1 = self.ny1.max(y + 1);
+                                    self.nz0 = self.nz0.min(z);
+                                    self.nz1 = self.nz1.max(z + 1);
+                                    let lo_x = (wx << 6) + nv.trailing_zeros() as usize;
+                                    let hi_x = (wx << 6) + 64 - nv.leading_zeros() as usize;
+                                    self.nx0 = self.nx0.min(lo_x);
+                                    self.nx1 = self.nx1.max(hi_x);
+                                }
+                            }
+                        }
                         remaining = remaining.saturating_sub(row_cost);
                         self.seed_z += 1;
                         if self.seed_z == nz {
@@ -3534,13 +4551,61 @@ impl SupportJob {
                         }
                     }
                     if self.seed_y == active_ny {
+                        let pool = !self.phone;
+                        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                            return_buf_if(pool, &mut s.vert_prev, std::mem::take(&mut self.vert_prev), SCRATCH_BITS_CAP);
+                        });
                         if !self.any_built {
+                            self.release_solver_buffers();
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf_if(pool, &mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
+                                return_buf_if(pool, &mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
+                            });
                             self.phase = SupportPhase::Done;
                         } else if self.all_vert_supported && active_ny <= MIN_BEARS {
                             self.prepare_topple_edge_fill();
+                        } else if pack && self.nv_count > 0 && active_ny <= MIN_BEARS {
+                            // Pruned active bounding-box path matching `loose_bits_pruned` bit-for-bit (#332).
+                            self.pruned = true;
+                            self.sx0 = self.nx0.saturating_sub(1);
+                            self.sx1 = (self.nx1 + 1).min(nx);
+                            self.sy0 = self.ny0.saturating_sub(1);
+                            self.sy1 = (self.ny1 + 1).min(active_ny);
+                            self.sz0 = self.nz0.saturating_sub(1);
+                            self.sz1 = (self.nz1 + 1).min(nz);
+                            self.snx = self.sx1 - self.sx0;
+                            self.sny = self.sy1 - self.sy0;
+                            self.snz = self.sz1 - self.sz0;
+                            self.slayer = self.snx * self.snz;
+                            let sub_n = self.slayer * self.sny;
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                self.cost_enc = take_zeroed(&mut s.cost_enc, sub_n, 0);
+                                self.join = take_zeroed(&mut s.join, sub_n, NONE);
+                                self.waiting = take_waiting(&mut s.waiting);
+                                self.anchors = std::mem::take(&mut s.anchors);
+                                self.anchors.clear();
+                                self.order = std::mem::take(&mut s.order);
+                                self.order.clear();
+                            });
+                            let wx_lo = self.sx0 >> 6;
+                            let wx_hi = (self.sx1 - 1) >> 6;
+                            self.frontier_pass = 0;
+                            self.frontier_y = self.sy0;
+                            self.frontier_z = self.sz0;
+                            self.frontier_wx = wx_lo;
+                            self.frontier_steps_done = 0;
+                            self.frontier_steps_total = 2 * self.sny * self.snz * (wx_hi - wx_lo + 1);
+                            self.phase = SupportPhase::SeedFrontier;
                         } else {
-                            self.cost_enc.resize(self.active_n, 0);
-                            self.join.resize(self.active_n, NONE);
+                            // Full-region fallback (only for regions > 300 m tall or > 1024 wide).
+                            self.pruned = false;
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                self.cost_enc = take_zeroed(&mut s.cost_enc, self.active_n, 0);
+                                self.join = take_zeroed(&mut s.join, self.active_n, NONE);
+                                self.waiting = take_waiting(&mut s.waiting);
+                                self.order = std::mem::take(&mut s.order);
+                                self.order.clear();
+                            });
                             self.frontier_word = 0;
                             self.frontier_y = 0;
                             self.frontier_z = 0;
@@ -3551,211 +4616,615 @@ impl SupportJob {
                     }
                 }
                 SupportPhase::SeedFrontier => {
-                    while self.frontier_word < self.total_words && remaining > 0 {
-                        let idx = self.frontier_word;
-                        let y = self.frontier_y;
-                        let z = self.frontier_z;
-                        let wx = self.frontier_wx;
-                        let mut seeds = frontier_seed_mask(
-                            &self.ground_bits,
-                            &self.built_bits,
-                            active_ny,
-                            nz,
-                            words_x,
-                            layer_words,
-                            y,
-                            z,
-                            wx,
-                            idx,
-                        );
-                        remaining = remaining.saturating_sub(1);
-                        if seeds != 0 {
-                            let row = y * layer + z * nx;
-                            let x_base = wx << 6;
-                            while seeds != 0 {
-                                let bit = seeds.trailing_zeros() as usize;
-                                seeds &= seeds - 1;
-                                let x = x_base + bit;
-                                let i = row + x;
-                                self.cost_enc[i] = 1; // cost 0
-                                self.join[i] = GROUND;
-                                self.waiting[0].push(if pack { pack_xyz(x, y, z) } else { i as u32 });
-                                self.frontier_count += 1;
-                                remaining = remaining.saturating_sub(1);
+                    if self.pruned {
+                        let wx_lo = self.sx0 >> 6;
+                        let wx_hi = (self.sx1 - 1) >> 6;
+                        let (sx0, sx1, sy0, sy1, sz0, sz1) = (self.sx0, self.sx1, self.sy0, self.sy1, self.sz0, self.sz1);
+                        let (nx0, nx1, ny0, nz0, nz1) = (self.nx0, self.nx1, self.ny0, self.nz0, self.nz1);
+                        let (snx, snz) = (self.snx, self.snz);
+                        while self.frontier_pass < 2 && remaining > 0 {
+                            let pass = self.frontier_pass;
+                            let y = self.frontier_y;
+                            let z = self.frontier_z;
+                            let wx = self.frontier_wx;
+                            let idx = y * layer_words + z * words_x + wx;
+                            remaining = remaining.saturating_sub(1);
+                            let vg = if pass == 0 {
+                                self.ground_bits[idx]
+                            } else {
+                                self.built_bits[idx] & !self.non_vert_built_bits[idx]
+                            };
+                            if vg != 0 {
+                                let nv = self.non_vert_built_bits[idx];
+                                let nv_prev = if wx > 0 { self.non_vert_built_bits[idx - 1] } else { 0 };
+                                let nv_next = if wx + 1 < words_x { self.non_vert_built_bits[idx + 1] } else { 0 };
+                                let mut adj = ((nv << 1) | (nv_prev >> 63)) | ((nv >> 1) | (nv_next << 63));
+                                if y > 0 {
+                                    adj |= self.non_vert_built_bits[idx - layer_words];
+                                }
+                                if z > 0 {
+                                    adj |= self.non_vert_built_bits[idx - words_x];
+                                }
+                                if z + 1 < nz {
+                                    adj |= self.non_vert_built_bits[idx + words_x];
+                                }
+                                let mut seeds = vg & adj;
+                                if seeds != 0 {
+                                    let x_base = wx << 6;
+                                    if x_base < sx0 {
+                                        seeds &= !((1u64 << (sx0 - x_base)) - 1);
+                                    }
+                                    if x_base + 64 > sx1 {
+                                        let keep = sx1 - x_base;
+                                        if keep < 64 {
+                                            seeds &= (1u64 << keep) - 1;
+                                        }
+                                    }
+                                    let row = y * layer + z * nx;
+                                    while seeds != 0 {
+                                        let bit = seeds.trailing_zeros() as usize;
+                                        seeds &= seeds - 1;
+                                        let x = x_base + bit;
+                                        let fi = row + x;
+                                        let si = (x - sx0) + snx * ((z - sz0) + snz * (y - sy0));
+                                        self.cost_enc[si] = 1; // cost 0
+                                        self.join[si] = GROUND | 128;
+                                        self.anchors.push(pack_xyz(x, y, z));
+                                        remaining = remaining.saturating_sub(2);
+
+                                        let src_kind = self.region.cells[fi];
+                                        if rubble(src_kind) {
+                                            continue;
+                                        }
+                                        let src_leaves = material(src_kind) == LEAVES;
+                                        let cells = &self.region.cells;
+                                        let non_vert_built_bits = &self.non_vert_built_bits;
+                                        let cost_enc = &mut self.cost_enc;
+                                        let join = &mut self.join;
+                                        let waiting = &mut self.waiting;
+                                        let mut seed_n = |nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8| {
+                                            let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                                            if (non_vert_built_bits[bw] & (1u64 << (nx_c & 63))) == 0 {
+                                                return;
+                                            }
+                                            let fj = nx_c + nx * (nz_c + nz * ny_c);
+                                            let kind = cells[fj];
+                                            if rubble(kind) || (material(kind) == LEAVES) != src_leaves {
+                                                return;
+                                            }
+                                            if more > spans(material(kind)) as usize {
+                                                return;
+                                            }
+                                            let sj = (nx_c - sx0) + snx * ((nz_c - sz0) + snz * (ny_c - sy0));
+                                            if more >= cost_enc[sj].wrapping_sub(1) as usize {
+                                                return;
+                                            }
+                                            cost_enc[sj] = (more + 1) as u8;
+                                            join[sj] = how;
+                                            waiting[more].push_back(pack_xyz(nx_c, ny_c, nz_c));
+                                        };
+                                        if x > nx0 { seed_n(x - 1, y, z, 1, LEANS + 1) }
+                                        if x + 1 < nx1 { seed_n(x + 1, y, z, 1, LEANS) }
+                                        if z > nz0 { seed_n(x, y, z - 1, 1, LEANS + 3) }
+                                        if z + 1 < nz1 { seed_n(x, y, z + 1, 1, LEANS + 2) }
+                                        if y > ny0 { seed_n(x, y - 1, z, 2, HANGS) }
+                                    }
+                                }
+                            }
+                            self.frontier_steps_done += 1;
+                            self.frontier_wx += 1;
+                            if self.frontier_wx > wx_hi {
+                                self.frontier_wx = wx_lo;
+                                self.frontier_z += 1;
+                                if self.frontier_z == sz1 {
+                                    self.frontier_z = sz0;
+                                    self.frontier_y += 1;
+                                    if self.frontier_y == sy1 {
+                                        self.frontier_y = sy0;
+                                        self.frontier_pass += 1;
+                                    }
+                                }
                             }
                         }
-                        Self::advance_word_cursor(&mut self.frontier_word, &mut self.frontier_y, &mut self.frontier_z, &mut self.frontier_wx, words_x, nz);
-                    }
-                    if self.frontier_word == self.total_words {
-                        if self.waiting[0].is_empty() {
-                            self.mark_word = 0;
-                            self.mark_y = 0;
-                            self.mark_z = 0;
-                            self.mark_wx = 0;
-                            self.phase = SupportPhase::MarkUnreached;
-                        } else {
-                            self.cur_cost = 0;
-                            self.cur_k = 0;
-                            self.phase = SupportPhase::Propagate;
+                        if self.frontier_pass == 2 {
+                            let pool = !self.phone;
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf_if(pool, &mut s.ground_bits, std::mem::take(&mut self.ground_bits), SCRATCH_BITS_CAP);
+                            });
+                            if self.anchors.is_empty() {
+                                self.loose_bits.copy_from_slice(&self.non_vert_built_bits);
+                                self.any_loose = true;
+                                self.prepare_topple_edge_fill();
+                            } else {
+                                if self.order.capacity() < self.nv_count {
+                                    self.order.reserve(self.nv_count - self.order.len());
+                                }
+                                self.cur_cost = 1;
+                                self.phase = SupportPhase::Propagate;
+                            }
+                        }
+                    } else {
+                        while self.frontier_word < self.total_words && remaining > 0 {
+                            let idx = self.frontier_word;
+                            let y = self.frontier_y;
+                            let z = self.frontier_z;
+                            let wx = self.frontier_wx;
+                            let mut seeds = frontier_seed_mask(
+                                &self.ground_bits,
+                                &self.built_bits,
+                                active_ny,
+                                nz,
+                                words_x,
+                                layer_words,
+                                y,
+                                z,
+                                wx,
+                                idx,
+                            );
+                            remaining = remaining.saturating_sub(1);
+                            if seeds != 0 {
+                                let row = y * layer + z * nx;
+                                let x_base = wx << 6;
+                                while seeds != 0 {
+                                    let bit = seeds.trailing_zeros() as usize;
+                                    seeds &= seeds - 1;
+                                    let x = x_base + bit;
+                                    let i = row + x;
+                                    self.cost_enc[i] = 1; // cost 0
+                                    self.join[i] = GROUND;
+                                    self.waiting[0].push_back(if pack { pack_xyz(x, y, z) } else { i as u32 });
+                                    self.frontier_count += 1;
+                                    remaining = remaining.saturating_sub(1);
+                                }
+                            }
+                            Self::advance_word_cursor(&mut self.frontier_word, &mut self.frontier_y, &mut self.frontier_z, &mut self.frontier_wx, words_x, nz);
+                        }
+                        if self.frontier_word == self.total_words {
+                            let pool = !self.phone;
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf_if(pool, &mut s.ground_bits, std::mem::take(&mut self.ground_bits), SCRATCH_BITS_CAP);
+                            });
+                            if self.waiting[0].is_empty() {
+                                self.mark_word = 0;
+                                self.mark_y = 0;
+                                self.mark_z = 0;
+                                self.mark_wx = 0;
+                                self.phase = SupportPhase::MarkUnreached;
+                            } else {
+                                let max_order = (self.built_count + self.waiting[0].len()).min(self.active_n);
+                                if self.order.capacity() < max_order {
+                                    self.order.reserve(max_order - self.order.len());
+                                }
+                                self.cur_cost = 0;
+                                self.phase = SupportPhase::Propagate;
+                            }
                         }
                     }
                 }
                 SupportPhase::Propagate => {
-                    while self.cur_cost < 255 && remaining > 0 {
-                        if self.cur_k >= self.waiting[self.cur_cost].len() {
-                            self.waiting[self.cur_cost].clear();
-                            self.cur_cost += 1;
-                            self.cur_k = 0;
-                            continue;
-                        }
-                        let c = self.cur_cost;
-                        let c_enc = (c + 1) as u8;
-                        let raw = self.waiting[c][self.cur_k];
-                        self.cur_k += 1;
-                        remaining = remaining.saturating_sub(3);
-
-                        let (x, y, z, i) = if pack {
+                    if self.pruned {
+                        let (sx0, sy0, sz0, snx, snz) = (self.sx0, self.sy0, self.sz0, self.snx, self.snz);
+                        let (nx0, nx1, ny0, ny1, nz0, nz1) = (self.nx0, self.nx1, self.ny0, self.ny1, self.nz0, self.nz1);
+                        while self.cur_cost < 255 && remaining > 0 {
+                            let c = self.cur_cost;
+                            let Some(raw) = self.waiting[c].pop_front() else {
+                                self.waiting[c] = std::collections::VecDeque::new();
+                                self.cur_cost += 1;
+                                continue;
+                            };
+                            let c_enc = (c + 1) as u8;
+                            remaining = remaining.saturating_sub(3);
                             let (x, y, z) = unpack_xyz(raw);
-                            (x, y, z, x + nx * (z + nz * y))
-                        } else {
-                            let i = raw as usize;
-                            let (x, y, z) = self.region.place(i);
-                            (x, y, z, i)
-                        };
-                        if self.cost_enc[i] != c_enc {
-                            continue;
+                            let si = (x - sx0) + snx * ((z - sz0) + snz * (y - sy0));
+                            if self.cost_enc[si] != c_enc || self.join[si] & 128 != 0 {
+                                continue;
+                            }
+                            self.join[si] |= 128;
+                            self.order.push(raw);
+                            let fi = x + nx * (z + nz * y);
+                            let src_kind = self.region.cells[fi];
+                            let src_rubble = rubble(src_kind);
+                            let src_leaves = material(src_kind) == LEAVES;
+                            let cells = &self.region.cells;
+                            let non_vert_built_bits = &self.non_vert_built_bits;
+                            let cost_enc = &mut self.cost_enc;
+                            let join = &mut self.join;
+                            let waiting = &mut self.waiting;
+                            let mut reach = |nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8| {
+                                let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                                if (non_vert_built_bits[bw] & (1u64 << (nx_c & 63))) == 0 {
+                                    return;
+                                }
+                                let fj = nx_c + nx * (nz_c + nz * ny_c);
+                                let kind = cells[fj];
+                                let to = c + more;
+                                let sj = (nx_c - sx0) + snx * ((nz_c - sz0) + snz * (ny_c - sy0));
+                                if to >= cost_enc[sj].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
+                                    return;
+                                }
+                                if more != 0 && (rubble(kind) || src_rubble) {
+                                    return;
+                                }
+                                if more != 0 && (material(kind) == LEAVES) != src_leaves {
+                                    return;
+                                }
+                                cost_enc[sj] = (to + 1) as u8;
+                                join[sj] = how;
+                                waiting[to].push_back(pack_xyz(nx_c, ny_c, nz_c));
+                            };
+                            if y + 1 < ny1 { reach(x, y + 1, z, 0, RESTS) }
+                            if x > nx0 { reach(x - 1, y, z, 1, LEANS + 1) }
+                            if x + 1 < nx1 { reach(x + 1, y, z, 1, LEANS) }
+                            if z > nz0 { reach(x, y, z - 1, 1, LEANS + 3) }
+                            if z + 1 < nz1 { reach(x, y, z + 1, 1, LEANS + 2) }
+                            if y > ny0 { reach(x, y - 1, z, 2, HANGS) }
                         }
-                        if self.join[i] & 128 != 0 {
-                            continue;
+                        if self.cur_cost == 255 {
+                            let sub_n = self.slayer * self.sny;
+                            let pool = !self.phone;
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_waiting_if(pool, &mut s.waiting, std::mem::take(&mut self.waiting));
+                                self.load = take_zeroed(&mut s.load, sub_n, 0);
+                            });
+                            self.load_idx = self.order.len();
+                            self.phase = SupportPhase::LoadAccum;
                         }
-                        self.join[i] |= 128;
-                        self.order.push(i as u32);
-                        let src_kind = self.region.cells[i];
-                        let src_rubble = rubble(src_kind);
-                        let src_leaves = material(src_kind) == LEAVES;
-                        let cells = &self.region.cells;
-                        let built_bits = &self.built_bits;
-                        let non_vert_built_bits = &self.non_vert_built_bits;
-                        let cost_enc = &mut self.cost_enc;
-                        let join = &mut self.join;
-                        let waiting = &mut self.waiting;
-                        let mut reach = |j: usize, nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8| {
-                            let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
-                            let mask_bits = if more != 0 { non_vert_built_bits } else { built_bits };
-                            if (mask_bits[bw] & (1u64 << (nx_c & 63))) == 0 {
-                                return;
+                    } else {
+                        while self.cur_cost < 255 && remaining > 0 {
+                            let c = self.cur_cost;
+                            let Some(raw) = self.waiting[c].pop_front() else {
+                                self.waiting[c] = std::collections::VecDeque::new();
+                                self.cur_cost += 1;
+                                continue;
+                            };
+                            let c_enc = (c + 1) as u8;
+                            remaining = remaining.saturating_sub(3);
+
+                            let (x, y, z, i) = if pack {
+                                let (x, y, z) = unpack_xyz(raw);
+                                (x, y, z, x + nx * (z + nz * y))
+                            } else {
+                                let i = raw as usize;
+                                let (x, y, z) = self.region.place(i);
+                                (x, y, z, i)
+                            };
+                            if self.cost_enc[i] != c_enc || self.join[i] & 128 != 0 {
+                                continue;
                             }
-                            let kind = cells[j];
-                            let to = c + more;
-                            if to >= cost_enc[j].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
-                                return;
-                            }
-                            if more != 0 && (rubble(kind) || src_rubble) {
-                                return;
-                            }
-                            if more != 0 && (material(kind) == LEAVES) != src_leaves {
-                                return;
-                            }
-                            cost_enc[j] = (to + 1) as u8;
-                            join[j] = how;
-                            let entry = if pack { pack_xyz(nx_c, ny_c, nz_c) } else { j as u32 };
-                            waiting[to].push(entry);
-                        };
-                        if y + 1 < active_ny { reach(i + layer, x, y + 1, z, 0, RESTS) }
-                        if x > 0 { reach(i - 1, x - 1, y, z, 1, LEANS + 1) }
-                        if x + 1 < nx { reach(i + 1, x + 1, y, z, 1, LEANS) }
-                        if z > 0 { reach(i - nx, x, y, z - 1, 1, LEANS + 3) }
-                        if z + 1 < nz { reach(i + nx, x, y, z + 1, 1, LEANS + 2) }
-                        if y > 0 { reach(i - layer, x, y - 1, z, 2, HANGS) }
-                    }
-                    if self.cur_cost == 255 {
-                        self.load.resize(self.active_n, 0);
-                        self.load_idx = self.order.len();
-                        self.phase = SupportPhase::LoadAccum;
+                            self.join[i] |= 128;
+                            self.order.push(i as u32);
+                            let src_kind = self.region.cells[i];
+                            let src_rubble = rubble(src_kind);
+                            let src_leaves = material(src_kind) == LEAVES;
+                            let cells = &self.region.cells;
+                            let built_bits = &self.built_bits;
+                            let non_vert_built_bits = &self.non_vert_built_bits;
+                            let cost_enc = &mut self.cost_enc;
+                            let join = &mut self.join;
+                            let waiting = &mut self.waiting;
+                            let mut reach = |j: usize, nx_c: usize, ny_c: usize, nz_c: usize, more: usize, how: u8| {
+                                let bw = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                                let mask_bits = if more != 0 { non_vert_built_bits } else { built_bits };
+                                if (mask_bits[bw] & (1u64 << (nx_c & 63))) == 0 {
+                                    return;
+                                }
+                                let kind = cells[j];
+                                let to = c + more;
+                                if to >= cost_enc[j].wrapping_sub(1) as usize || to > spans(material(kind)) as usize {
+                                    return;
+                                }
+                                if more != 0 && (rubble(kind) || src_rubble) {
+                                    return;
+                                }
+                                if more != 0 && (material(kind) == LEAVES) != src_leaves {
+                                    return;
+                                }
+                                cost_enc[j] = (to + 1) as u8;
+                                join[j] = how;
+                                let entry = if pack { pack_xyz(nx_c, ny_c, nz_c) } else { j as u32 };
+                                waiting[to].push_back(entry);
+                            };
+                            if y + 1 < active_ny { reach(i + layer, x, y + 1, z, 0, RESTS) }
+                            if x > 0 { reach(i - 1, x - 1, y, z, 1, LEANS + 1) }
+                            if x + 1 < nx { reach(i + 1, x + 1, y, z, 1, LEANS) }
+                            if z > 0 { reach(i - nx, x, y, z - 1, 1, LEANS + 3) }
+                            if z + 1 < nz { reach(i + nx, x, y, z + 1, 1, LEANS + 2) }
+                            if y > 0 { reach(i - layer, x, y - 1, z, 2, HANGS) }
+                        }
+                        if self.cur_cost == 255 {
+                            let pool = !self.phone;
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_waiting_if(pool, &mut s.waiting, std::mem::take(&mut self.waiting));
+                                self.load = take_zeroed(&mut s.load, self.active_n, 0);
+                            });
+                            self.load_idx = self.order.len();
+                            self.phase = SupportPhase::LoadAccum;
+                        }
                     }
                 }
                 SupportPhase::LoadAccum => {
-                    while self.load_idx > 0 && remaining > 0 {
-                        self.load_idx -= 1;
-                        remaining -= 1;
-                        let i = self.order[self.load_idx] as usize;
-                        self.load[i] += 1;
-                        let how = self.join[i] & 127;
-                        if how != GROUND {
-                            let h = holder_of(i, how, nx, layer);
-                            self.load[h] += self.load[i];
+                    if self.pruned {
+                        let (snx, slayer) = (self.snx, self.slayer);
+                        while self.load_idx > 0 && remaining > 0 {
+                            self.load_idx -= 1;
+                            remaining -= 1;
+                            let raw = self.order[self.load_idx];
+                            let (x, y, z) = unpack_xyz(raw);
+                            let si = self.to_sub(x, y, z);
+                            self.load[si] += 1;
+                            let how = self.join[si] & 127;
+                            let sh = holder_of(si, how, snx, slayer);
+                            self.load[sh] += self.load[si];
+                        }
+                        if self.load_idx == 0 {
+                            let sub_n = self.slayer * self.sny;
+                            self.sub_out = SUPPORT_SCRATCH.with_borrow_mut(|s| take_zeroed(&mut s.sub_out, sub_n, 0));
+                            self.loaded_cols.clear();
+                            for &raw in &self.anchors {
+                                let (x, y, z) = unpack_xyz(raw);
+                                let si = self.to_sub(x, y, z);
+                                if self.load[si] > 0 {
+                                    let bw = y * layer_words + z * words_x + (x >> 6);
+                                    if (self.built_bits[bw] & (1u64 << (x & 63))) != 0 {
+                                        self.loaded_cols.push((x as u32) | ((z as u32) << 16));
+                                    }
+                                }
+                            }
+                            let pool = !self.phone;
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf_if(pool, &mut s.anchors, std::mem::take(&mut self.anchors), SCRATCH_U32_CAP);
+                            });
+                            if self.loaded_cols.is_empty() {
+                                SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                    return_buf_if(pool, &mut s.built_bits, std::mem::take(&mut self.built_bits), SCRATCH_BITS_CAP);
+                                });
+                                self.tear_idx = 0;
+                                self.phase = SupportPhase::LoadTear;
+                            } else {
+                                self.loaded_cols.sort_unstable();
+                                self.loaded_cols.dedup();
+                                self.col_idx = 0;
+                                self.phase = SupportPhase::ColumnBearing;
+                            }
+                        }
+                    } else {
+                        while self.load_idx > 0 && remaining > 0 {
+                            self.load_idx -= 1;
+                            remaining -= 1;
+                            let i = self.order[self.load_idx] as usize;
+                            self.load[i] += 1;
+                            let how = self.join[i] & 127;
+                            if how != GROUND {
+                                let h = holder_of(i, how, nx, layer);
+                                self.load[h] += self.load[i];
+                            }
+                        }
+                        if self.load_idx == 0 {
+                            self.tear_idx = 0;
+                            self.phase = SupportPhase::LoadTear;
                         }
                     }
-                    if self.load_idx == 0 {
+                }
+                SupportPhase::ColumnBearing => {
+                    let col_cost = (active_ny / 4).max(1);
+                    let (sx0, sx1, sy0, sy1, sz0, sz1) = (self.sx0, self.sx1, self.sy0, self.sy1, self.sz0, self.sz1);
+                    while self.col_idx < self.loaded_cols.len() && remaining > 0 {
+                        let col = self.loaded_cols[self.col_idx];
+                        self.col_idx += 1;
+                        remaining = remaining.saturating_sub(col_cost);
+                        let x = (col & 0xFFFF) as usize;
+                        let z = (col >> 16) as usize;
+                        let wx = x >> 6;
+                        let bit = 1u64 << (x & 63);
+                        let mut in_v = false;
+                        let mut run_top = 0usize;
+                        let mut running_load = 0u32;
+                        let mut tear_y: Option<usize> = None;
+                        for y in (0..active_ny).rev() {
+                            let bw = y * layer_words + z * words_x + wx;
+                            let is_v = ((self.built_bits[bw] & !self.non_vert_built_bits[bw]) & bit) != 0;
+                            if is_v {
+                                if !in_v {
+                                    in_v = true;
+                                    run_top = y;
+                                    running_load = 0;
+                                    tear_y = None;
+                                }
+                                running_load += 1;
+                                if x >= sx0 && x < sx1 && y >= sy0 && y < sy1 && z >= sz0 && z < sz1 {
+                                    let si = self.to_sub(x, y, z);
+                                    if self.join[si] == (GROUND | 128) {
+                                        running_load += self.load[si];
+                                    }
+                                }
+                                let fi = x + nx * (z + nz * y);
+                                let below = self.region.cells[fi - layer];
+                                if running_load > bears(material(below)) {
+                                    tear_y = Some(y);
+                                }
+                            } else if in_v {
+                                if let Some(ty) = tear_y {
+                                    self.any_loose = true;
+                                    for cy in ty..=run_top {
+                                        self.loose_bits[cy * layer_words + z * words_x + wx] |= bit;
+                                        if x >= sx0 && x < sx1 && cy >= sy0 && cy < sy1 && z >= sz0 && z < sz1 {
+                                            let si = self.to_sub(x, cy, z);
+                                            if self.join[si] == (GROUND | 128) {
+                                                self.sub_out[si] = 1;
+                                            }
+                                        }
+                                    }
+                                }
+                                in_v = false;
+                            }
+                        }
+                    }
+                    if self.col_idx == self.loaded_cols.len() {
+                        self.loaded_cols = Vec::new();
+                        let pool = !self.phone;
+                        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                            return_buf_if(pool, &mut s.built_bits, std::mem::take(&mut self.built_bits), SCRATCH_BITS_CAP);
+                        });
                         self.tear_idx = 0;
                         self.phase = SupportPhase::LoadTear;
                     }
                 }
                 SupportPhase::LoadTear => {
-                    while self.tear_idx < self.order.len() && remaining > 0 {
-                        let i = self.order[self.tear_idx] as usize;
-                        self.tear_idx += 1;
-                        remaining -= 1;
-                        let how = self.join[i] & 127;
-                        if how == GROUND {
-                            continue;
+                    if self.pruned {
+                        let (snx, slayer) = (self.snx, self.slayer);
+                        while self.tear_idx < self.order.len() && remaining > 0 {
+                            let raw = self.order[self.tear_idx];
+                            self.tear_idx += 1;
+                            remaining -= 1;
+                            let (x, y, z) = unpack_xyz(raw);
+                            let si = self.to_sub(x, y, z);
+                            let fi = x + nx * (z + nz * y);
+                            let how = self.join[si] & 127;
+                            let sh = holder_of(si, how, snx, slayer);
+                            let fh = holder_of(fi, how, nx, layer);
+                            let over = if how == RESTS {
+                                self.load[si] > bears(material(self.region.cells[fh]))
+                            } else {
+                                self.load[si] > join_carries(material(self.region.cells[fi]), material(self.region.cells[fh]))
+                            };
+                            if self.sub_out[sh] != 0 || over {
+                                self.sub_out[si] = 1;
+                                self.loose_bits[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
+                                self.any_loose = true;
+                            }
                         }
-                        let h = holder_of(i, how, nx, layer);
-                        let over = if how == RESTS {
-                            self.load[i] > bears(material(self.region.cells[h]))
-                        } else {
-                            self.load[i] > join_carries(material(self.region.cells[i]), material(self.region.cells[h]))
-                        };
-                        let h_loose = if !over && self.any_loose {
-                            let (hx, hy, hz) = self.region.place(h);
-                            (self.loose_bits[hy * layer_words + hz * words_x + (hx >> 6)] & (1u64 << (hx & 63))) != 0
-                        } else {
-                            false
-                        };
-                        if over || h_loose {
-                            let (ix, iy, iz) = self.region.place(i);
-                            self.loose_bits[iy * layer_words + iz * words_x + (ix >> 6)] |= 1u64 << (ix & 63);
-                            self.any_loose = true;
+                        if self.tear_idx == self.order.len() {
+                            let pool = !self.phone;
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf_if(pool, &mut s.join, std::mem::take(&mut self.join), SCRATCH_U8_CAP);
+                                return_buf_if(pool, &mut s.load, std::mem::take(&mut self.load), SCRATCH_U32_CAP);
+                                return_buf_if(pool, &mut s.sub_out, std::mem::take(&mut self.sub_out), SCRATCH_U8_CAP);
+                                return_buf_if(pool, &mut s.order, std::mem::take(&mut self.order), SCRATCH_U32_CAP);
+                            });
+                            let nwx_lo = self.nx0 >> 6;
+                            let nwx_hi = (self.nx1 - 1) >> 6;
+                            self.mark_y = self.ny0;
+                            self.mark_z = self.nz0;
+                            self.mark_wx = nwx_lo;
+                            self.mark_steps_done = 0;
+                            self.mark_steps_total = (self.ny1 - self.ny0) * (self.nz1 - self.nz0) * (nwx_hi - nwx_lo + 1);
+                            self.phase = SupportPhase::MarkUnreached;
                         }
-                    }
-                    if self.tear_idx == self.order.len() {
-                        self.mark_word = 0;
-                        self.mark_y = 0;
-                        self.mark_z = 0;
-                        self.mark_wx = 0;
-                        self.phase = SupportPhase::MarkUnreached;
+                    } else {
+                        while self.tear_idx < self.order.len() && remaining > 0 {
+                            let i = self.order[self.tear_idx] as usize;
+                            self.tear_idx += 1;
+                            remaining -= 1;
+                            let how = self.join[i] & 127;
+                            if how == GROUND {
+                                continue;
+                            }
+                            let h = holder_of(i, how, nx, layer);
+                            let over = if how == RESTS {
+                                self.load[i] > bears(material(self.region.cells[h]))
+                            } else {
+                                self.load[i] > join_carries(material(self.region.cells[i]), material(self.region.cells[h]))
+                            };
+                            let h_loose = if !over && self.any_loose {
+                                let (hx, hy, hz) = self.region.place(h);
+                                (self.loose_bits[hy * layer_words + hz * words_x + (hx >> 6)] & (1u64 << (hx & 63))) != 0
+                            } else {
+                                false
+                            };
+                            if over || h_loose {
+                                let (ix, iy, iz) = self.region.place(i);
+                                self.loose_bits[iy * layer_words + iz * words_x + (ix >> 6)] |= 1u64 << (ix & 63);
+                                self.any_loose = true;
+                            }
+                        }
+                        if self.tear_idx == self.order.len() {
+                            let pool = !self.phone;
+                            SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                return_buf_if(pool, &mut s.join, std::mem::take(&mut self.join), SCRATCH_U8_CAP);
+                                return_buf_if(pool, &mut s.load, std::mem::take(&mut self.load), SCRATCH_U32_CAP);
+                                return_buf_if(pool, &mut s.order, std::mem::take(&mut self.order), SCRATCH_U32_CAP);
+                            });
+                            self.mark_word = 0;
+                            self.mark_y = 0;
+                            self.mark_z = 0;
+                            self.mark_wx = 0;
+                            self.phase = SupportPhase::MarkUnreached;
+                        }
                     }
                 }
                 SupportPhase::MarkUnreached => {
-                    while self.mark_word < self.total_words && remaining > 0 {
-                        let w = self.mark_word;
-                        let mut b = self.built_bits[w];
-                        remaining = remaining.saturating_sub(1);
-                        if b != 0 {
-                            if self.cost_enc.is_empty() {
-                                self.loose_bits[w] |= b;
-                                self.any_loose = true;
-                            } else {
-                                let base = self.mark_y * layer + self.mark_z * nx + (self.mark_wx << 6);
-                                let mut unreached = 0u64;
+                    if self.pruned {
+                        let nwx_lo = self.nx0 >> 6;
+                        let nwx_hi = (self.nx1 - 1) >> 6;
+                        while self.mark_y < self.ny1 && remaining > 0 {
+                            let y = self.mark_y;
+                            let z = self.mark_z;
+                            let wx = self.mark_wx;
+                            let idx = y * layer_words + z * words_x + wx;
+                            let mut b = self.non_vert_built_bits[idx];
+                            remaining = remaining.saturating_sub(1);
+                            if b != 0 {
+                                let x_base = wx << 6;
+                                let mut add_mask = 0u64;
                                 while b != 0 {
                                     let bit = b.trailing_zeros() as usize;
                                     b &= b - 1;
-                                    if self.cost_enc[base + bit] == 0 {
-                                        unreached |= 1u64 << bit;
+                                    let x = x_base + bit;
+                                    if self.cost_enc[self.to_sub(x, y, z)] == 0 {
+                                        add_mask |= 1u64 << bit;
                                     }
                                     remaining = remaining.saturating_sub(1);
                                 }
-                                if unreached != 0 {
-                                    self.loose_bits[w] |= unreached;
+                                if add_mask != 0 {
+                                    self.loose_bits[idx] |= add_mask;
                                     self.any_loose = true;
                                 }
                             }
+                            self.mark_steps_done += 1;
+                            self.mark_wx += 1;
+                            if self.mark_wx > nwx_hi {
+                                self.mark_wx = nwx_lo;
+                                self.mark_z += 1;
+                                if self.mark_z == self.nz1 {
+                                    self.mark_z = self.nz0;
+                                    self.mark_y += 1;
+                                }
+                            }
                         }
-                        Self::advance_word_cursor(&mut self.mark_word, &mut self.mark_y, &mut self.mark_z, &mut self.mark_wx, words_x, nz);
-                    }
-                    if self.mark_word == self.total_words {
-                        self.prepare_topple_edge_fill();
+                        if self.mark_y == self.ny1 {
+                            self.prepare_topple_edge_fill();
+                        }
+                    } else {
+                        while self.mark_word < self.total_words && remaining > 0 {
+                            let w = self.mark_word;
+                            let mut b = self.built_bits[w];
+                            remaining = remaining.saturating_sub(1);
+                            if b != 0 {
+                                if self.cost_enc.is_empty() {
+                                    self.loose_bits[w] |= b;
+                                    self.any_loose = true;
+                                } else {
+                                    let base = self.mark_y * layer + self.mark_z * nx + (self.mark_wx << 6);
+                                    let mut unreached = 0u64;
+                                    while b != 0 {
+                                        let bit = b.trailing_zeros() as usize;
+                                        b &= b - 1;
+                                        if self.cost_enc[base + bit] == 0 {
+                                            unreached |= 1u64 << bit;
+                                        }
+                                        remaining = remaining.saturating_sub(1);
+                                    }
+                                    if unreached != 0 {
+                                        self.loose_bits[w] |= unreached;
+                                        self.any_loose = true;
+                                    }
+                                }
+                            }
+                            Self::advance_word_cursor(&mut self.mark_word, &mut self.mark_y, &mut self.mark_z, &mut self.mark_wx, words_x, nz);
+                        }
+                        if self.mark_word == self.total_words {
+                            self.prepare_topple_edge_fill();
+                        }
                     }
                 }
                 SupportPhase::ToppleEdgeFill => {
@@ -3788,7 +5257,7 @@ impl SupportJob {
                             }
                         }
                     } else {
-                        let layer_cost = layer_words.max(1);
+                        let layer_cost = (layer_words / 4).max(1);
                         while remaining > 0 && self.phase == SupportPhase::ToppleEdgeFill {
                             if self.edge_fill_forward {
                                 self.edge_fill_changed |= bit_reach_layer_raw(&self.standing_bits, &mut self.edge_bits, active_ny, nz, words_x, self.edge_fill_y, true);
@@ -3930,6 +5399,20 @@ impl SupportJob {
                                         self.any_loose = true;
                                     }
                                 }
+                                let ops = detach_unreached_below_hinge_bits(
+                                    &self.region,
+                                    active_ny,
+                                    words_x,
+                                    layer_words,
+                                    from,
+                                    &self.comp_cells,
+                                    false,
+                                    pack,
+                                    &mut self.standing_bits,
+                                    &mut self.loose_bits,
+                                    &mut self.stack,
+                                );
+                                remaining = remaining.saturating_sub(ops);
                             }
                             self.in_component = false;
                         }
@@ -4021,6 +5504,13 @@ impl SupportJob {
                     while remaining > 0 {
                         if !self.in_component {
                             if self.scan_word >= self.total_words {
+                                let pool = !self.phone;
+                                SUPPORT_SCRATCH.with_borrow_mut(|s| {
+                                    return_buf_if(pool, &mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
+                                    return_buf_if(pool, &mut s.seen_bits, std::mem::take(&mut self.seen_bits), SCRATCH_BITS_CAP);
+                                    return_buf_if(pool, &mut s.stack, std::mem::take(&mut self.stack), SCRATCH_U32_CAP);
+                                    return_buf_if(pool, &mut s.cells, std::mem::take(&mut self.comp_cells), SCRATCH_U32_CAP);
+                                });
                                 self.phase = SupportPhase::Done;
                                 break;
                             }
@@ -4104,48 +5594,234 @@ impl SupportJob {
 
     /// Monotonic progress estimate in `0.0..=1.0`.
     pub fn progress(&self) -> f32 {
+        if self.phase == SupportPhase::Done {
+            return 1.0;
+        }
+        if self.phase == SupportPhase::Gather {
+            return 0.20 * (self.gather_done as f32 / self.gather_total.max(1) as f32).clamp(0.0, 1.0);
+        }
         let total_words = self.total_words.max(1) as f32;
-        match self.phase {
+        let p = match self.phase {
+            SupportPhase::Gather | SupportPhase::Done => unreachable!(),
             SupportPhase::SeedPack => {
                 let total_rows = (self.active_ny * self.region.size[2]).max(1) as f32;
                 let done_rows = (self.seed_y * self.region.size[2] + self.seed_z) as f32;
                 0.20 * (done_rows / total_rows).clamp(0.0, 1.0)
             }
-            SupportPhase::SeedFrontier => 0.20 + 0.05 * (self.frontier_word as f32 / total_words).clamp(0.0, 1.0),
+            SupportPhase::SeedFrontier => {
+                let frac = if self.pruned {
+                    self.frontier_steps_done as f32 / self.frontier_steps_total.max(1) as f32
+                } else {
+                    self.frontier_word as f32 / total_words
+                };
+                0.20 + 0.05 * frac.clamp(0.0, 1.0)
+            }
             SupportPhase::Propagate => {
-                let denom = (self.built_count + self.frontier_count).max(1) as f32;
-                0.25 + 0.35 * (self.order.len() as f32 / denom).clamp(0.0, 1.0)
+                let denom = if self.pruned { self.nv_count } else { self.built_count + self.frontier_count }.max(1) as f32;
+                0.25 + 0.30 * (self.order.len() as f32 / denom).clamp(0.0, 1.0)
             }
             SupportPhase::LoadAccum => {
                 let denom = self.order.len().max(1) as f32;
-                0.60 + 0.10 * ((self.order.len() - self.load_idx) as f32 / denom).clamp(0.0, 1.0)
+                0.55 + 0.10 * ((self.order.len() - self.load_idx) as f32 / denom).clamp(0.0, 1.0)
+            }
+            SupportPhase::ColumnBearing => {
+                let denom = self.loaded_cols.len().max(1) as f32;
+                0.65 + 0.05 * (self.col_idx as f32 / denom).clamp(0.0, 1.0)
             }
             SupportPhase::LoadTear => {
                 let denom = self.order.len().max(1) as f32;
-                0.70 + 0.10 * (self.tear_idx as f32 / denom).clamp(0.0, 1.0)
+                0.70 + 0.08 * (self.tear_idx as f32 / denom).clamp(0.0, 1.0)
             }
-            SupportPhase::MarkUnreached => 0.80 + 0.04 * (self.mark_word as f32 / total_words).clamp(0.0, 1.0),
+            SupportPhase::MarkUnreached => {
+                let frac = if self.pruned {
+                    self.mark_steps_done as f32 / self.mark_steps_total.max(1) as f32
+                } else {
+                    self.mark_word as f32 / total_words
+                };
+                0.78 + 0.04 * frac.clamp(0.0, 1.0)
+            }
             SupportPhase::ToppleEdgeFill => {
                 if !self.edge_init_done {
-                    0.84 + 0.02 * (self.edge_init_word as f32 / total_words).clamp(0.0, 1.0)
+                    0.82 + 0.02 * (self.edge_init_word as f32 / total_words).clamp(0.0, 1.0)
                 } else {
                     let passes = self.edge_fill_layers_done as f32 / (self.active_ny.max(1) as f32 * 2.0);
-                    0.86 + 0.02 * (1.0 - 1.0 / (1.0 + passes))
+                    0.84 + 0.03 * (1.0 - 1.0 / (1.0 + passes))
                 }
             }
-            SupportPhase::ToppleScan => 0.88 + 0.04 * (self.scan_word as f32 / total_words).clamp(0.0, 1.0),
+            SupportPhase::ToppleScan => 0.87 + 0.05 * (self.scan_word as f32 / total_words).clamp(0.0, 1.0),
             SupportPhase::AdriftScan => 0.92 + 0.03 * (self.scan_word as f32 / total_words).clamp(0.0, 1.0),
             SupportPhase::ExtractPieces => 0.95 + 0.05 * (self.scan_word as f32 / total_words).clamp(0.0, 1.0),
-            SupportPhase::Done => 1.0,
-        }
+        };
+        if self.gather_total > 0 { 0.20 + 0.80 * p } else { p }
     }
 
     /// Consumes the job (completing any remaining work if called early) and returns the updated
     /// region, detached pieces, and dust runs.
     pub fn finish(mut self) -> (Region, Vec<Loose>, Vec<Run>) {
-        while !self.step(usize::MAX / 2) {}
-        (self.region, self.pieces, self.dust)
+        debug_assert!(self.phase != SupportPhase::Gather, "SupportJob::finish called before Gather completed");
+        while self.phase != SupportPhase::Gather && !self.step(usize::MAX / 2) {}
+        let region = Region {
+            low: self.region.low,
+            size: self.region.size,
+            cells: std::mem::take(&mut self.region.cells),
+        };
+        let pieces = std::mem::take(&mut self.pieces);
+        let dust = std::mem::take(&mut self.dust);
+        (region, pieces, dust)
     }
+
+    /// Consumes a completed job, returning its multi-megabyte `Region` to `SUPPORT_SCRATCH` before returning `(pieces, dust)`.
+    pub(crate) fn finish_pieces(mut self) -> (Vec<Loose>, Vec<Run>) {
+        debug_assert!(self.phase == SupportPhase::Done, "SupportJob::finish_pieces called before Done");
+        self.return_all_buffers_to_pool();
+        let pieces = std::mem::take(&mut self.pieces);
+        let dust = std::mem::take(&mut self.dust);
+        (pieces, dust)
+    }
+}
+
+impl Drop for SupportJob {
+    fn drop(&mut self) {
+        self.return_all_buffers_to_pool();
+    }
+}
+
+/// Revalidates detached pieces and dust from an incremental [`SupportJob`] against the live world
+/// (`live_kind(x, y, z, snap_kind) -> Kind`, returning `0` if cleared or the cell's current non-zero kind
+/// if still solid). Cells already cleared by an overlapping blast are dropped (preventing phantom bodies);
+/// solid cells whose kind changed mid-job (e.g. fire charring wood -> char) stay detached with their live
+/// kind instead of being left floating; pieces partially eaten by a later edit are split into 6-connected
+/// surviving components, with `< 4`-cell remnants downgraded to dust (#259, #332).
+pub(crate) fn revalidate_loose(
+    pieces: Vec<Loose>,
+    dust: Vec<Run>,
+    mut live_kind: impl FnMut(i32, i32, i32, Kind) -> Kind,
+) -> (Vec<Loose>, Vec<Run>) {
+    let mut out_dust: Vec<Run> = Vec::with_capacity(dust.len());
+    for r in dust {
+        let mut cur_k: Kind = 0;
+        let mut cur_s = r.x0;
+        for x in r.x0..r.x1 {
+            let lk = live_kind(x, r.y, r.z, r.kind);
+            if lk != cur_k {
+                if cur_k != 0 {
+                    out_dust.push(Run { x0: cur_s, x1: x, y: r.y, z: r.z, kind: cur_k });
+                }
+                cur_k = lk;
+                cur_s = x;
+            }
+        }
+        if cur_k != 0 {
+            out_dust.push(Run { x0: cur_s, x1: r.x1, y: r.y, z: r.z, kind: cur_k });
+        }
+    }
+
+    let mut out_pieces: Vec<Loose> = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        let mut surv_runs: Vec<Run> = Vec::with_capacity(p.runs.len());
+        let mut surv_cells = 0usize;
+        let mut kind_changed = false;
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for r in &p.runs {
+            let mut cur_k: Kind = 0;
+            let mut cur_s = r.x0;
+            for x in r.x0..r.x1 {
+                let lk = live_kind(x, r.y, r.z, r.kind);
+                if lk != 0 {
+                    surv_cells += 1;
+                    if lk != r.kind {
+                        kind_changed = true;
+                    }
+                }
+                if lk != cur_k {
+                    if cur_k != 0 {
+                        lo = [lo[0].min(cur_s), lo[1].min(r.y), lo[2].min(r.z)];
+                        hi = [hi[0].max(x), hi[1].max(r.y + 1), hi[2].max(r.z + 1)];
+                        surv_runs.push(Run { x0: cur_s, x1: x, y: r.y, z: r.z, kind: cur_k });
+                    }
+                    cur_k = lk;
+                    cur_s = x;
+                }
+            }
+            if cur_k != 0 {
+                lo = [lo[0].min(cur_s), lo[1].min(r.y), lo[2].min(r.z)];
+                hi = [hi[0].max(r.x1), hi[1].max(r.y + 1), hi[2].max(r.z + 1)];
+                surv_runs.push(Run { x0: cur_s, x1: r.x1, y: r.y, z: r.z, kind: cur_k });
+            }
+        }
+        if surv_cells == 0 {
+            continue;
+        }
+        if surv_cells == p.cells {
+            if !kind_changed {
+                out_pieces.push(p);
+            } else {
+                out_pieces.push(Loose { runs: surv_runs, cells: p.cells, low: p.low, high: p.high });
+            }
+            continue;
+        }
+        if surv_cells < 4 {
+            out_dust.extend(surv_runs);
+            continue;
+        }
+        // Piece lost cells to an overlapping edit: split into 6-connected components so a blast through
+        // the middle cannot leave two disconnected halves welded across air.
+        let size = [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize];
+        let [nx, ny, nz] = size;
+        let layer = nx * nz;
+        let mut grid = grid_of(&surv_runs, lo, size);
+        let mut stack: Vec<usize> = Vec::new();
+        let mut comp: Vec<(usize, Kind)> = Vec::new();
+        for start in 0..grid.len() {
+            let k0 = grid[start];
+            if k0 == 0 {
+                continue;
+            }
+            comp.clear();
+            grid[start] = 0;
+            comp.push((start, k0));
+            stack.push(start);
+            while let Some(i) = stack.pop() {
+                let x = i % nx;
+                let y = i / layer;
+                let z = (i % layer) / nx;
+                let mut visit = |j: usize| {
+                    let kj = grid[j];
+                    if kj != 0 {
+                        grid[j] = 0;
+                        comp.push((j, kj));
+                        stack.push(j);
+                    }
+                };
+                if x > 0 { visit(i - 1); }
+                if x + 1 < nx { visit(i + 1); }
+                if z > 0 { visit(i - nx); }
+                if z + 1 < nz { visit(i + nx); }
+                if y > 0 { visit(i - layer); }
+                if y + 1 < ny { visit(i + layer); }
+            }
+            comp.sort_unstable_by_key(|&(i, _)| i);
+            let mut runs: Vec<Run> = Vec::new();
+            let (mut clo, mut chi) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for &(i, k) in &comp {
+                let wx = lo[0] + (i % nx) as i32;
+                let wy = lo[1] + (i / layer) as i32;
+                let wz = lo[2] + ((i % layer) / nx) as i32;
+                clo = [clo[0].min(wx), clo[1].min(wy), clo[2].min(wz)];
+                chi = [chi[0].max(wx + 1), chi[1].max(wy + 1), chi[2].max(wz + 1)];
+                match runs.last_mut() {
+                    Some(last) if last.y == wy && last.z == wz && last.x1 == wx && last.kind == k => last.x1 += 1,
+                    _ => runs.push(Run { x0: wx, x1: wx + 1, y: wy, z: wz, kind: k }),
+                }
+            }
+            if comp.len() < 4 {
+                out_dust.extend(runs);
+            } else {
+                out_pieces.push(Loose { runs, cells: comp.len(), low: clo, high: chi });
+            }
+        }
+    }
+    (out_pieces, out_dust)
 }
 
 /// Lets everything in a region that is not held fall until it is. At most `rounds` times over: what lands may
@@ -4311,6 +5987,766 @@ pub fn faces_of(grid: &[Kind], size: [usize; 3]) -> Vec<u32> {
         }
     }
     out
+}
+
+// ── Structural Stress Propagation, Ductile Yield vs Brittle Shear & Pancaking (#601) ───────
+
+/// High-level structural class for material-weighted stress, yield bending, and shear failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructuralMaterialClass {
+    Steel,
+    Concrete,
+    Brick,
+    Wood,
+    Other,
+}
+
+/// Structural failure regime classified for a loaded cell or joint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StructuralFailureMode {
+    #[default]
+    Intact,
+    /// Loaded past audible creak threshold but still structurally holding.
+    Creaking,
+    /// Ductile material (steel/wood) past its yield point: bends plastically rather than snapping immediately.
+    PlasticYield,
+    /// Brittle material (masonry/concrete/glass) overloaded in shear or cantilever tension: fractures cleanly.
+    BrittleShear,
+    /// Vertical bearing capacity exceeded: crushes / pancakes downward.
+    CompressionCrush,
+}
+
+/// Material structural capacities in Voxelwright units (1 cell = 10 cm, mass in kg, moment in kg·cells).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StructuralProps {
+    pub class: StructuralMaterialClass,
+    pub density_kg: f32,
+    /// Vertical compressive bearing limit per cell (kg).
+    pub compressive_capacity_kg: f32,
+    /// Transverse shear load limit per cell join (kg).
+    pub shear_capacity_kg: f32,
+    /// Cantilever bending moment limit per cell join (kg·cells).
+    pub cantilever_moment_capacity: f32,
+    /// Ductility in `0.0..=1.0` (`>= 0.25` yields plastically before rupture; `< 0.25` fails by brittle shear).
+    pub ductility: f32,
+    /// Normalized stress ratio (`0..1`) where ductile plastic yield begins.
+    pub yield_ratio: f32,
+    /// Normalized stress ratio (`0..1`) above which stress-creak events emit.
+    pub creak_threshold: f32,
+}
+
+/// Returns structural stress and ductility properties for a `kinds.rs` material id.
+pub fn structural_props(mat: u8) -> StructuralProps {
+    let density_kg = weighs(mat).max(0.05);
+    match mat {
+        STEEL => StructuralProps {
+            class: StructuralMaterialClass::Steel,
+            density_kg,
+            compressive_capacity_kg: 240_000.0,
+            shear_capacity_kg: 18_000.0,
+            cantilever_moment_capacity: 14_000.0,
+            ductility: 0.85,
+            yield_ratio: 0.60,
+            creak_threshold: 0.50,
+        },
+        CONCRETE | ROCK => StructuralProps {
+            class: StructuralMaterialClass::Concrete,
+            density_kg,
+            compressive_capacity_kg: 48_000.0,
+            shear_capacity_kg: 1_100.0,
+            cantilever_moment_capacity: 2_400.0,
+            ductility: 0.05,
+            yield_ratio: 0.96,
+            creak_threshold: 0.65,
+        },
+        BRICK | PLASTER => StructuralProps {
+            class: StructuralMaterialClass::Brick,
+            density_kg,
+            compressive_capacity_kg: 8_000.0,
+            shear_capacity_kg: 220.0,
+            cantilever_moment_capacity: 420.0,
+            ductility: 0.0,
+            yield_ratio: 0.98,
+            creak_threshold: 0.62,
+        },
+        WOOD | ROOFING => StructuralProps {
+            class: StructuralMaterialClass::Wood,
+            density_kg,
+            compressive_capacity_kg: 6_000.0,
+            shear_capacity_kg: 260.0,
+            cantilever_moment_capacity: 750.0,
+            ductility: 0.32,
+            yield_ratio: 0.72,
+            creak_threshold: 0.45,
+        },
+        GLASS => StructuralProps {
+            class: StructuralMaterialClass::Other,
+            density_kg,
+            compressive_capacity_kg: 2_400.0,
+            shear_capacity_kg: 90.0,
+            cantilever_moment_capacity: 140.0,
+            ductility: 0.0,
+            yield_ratio: 0.99,
+            creak_threshold: 0.70,
+        },
+        _ => {
+            let cap = (bears(mat).min(1_000_000) as f32) * density_kg * 0.5;
+            let carry = (carries(mat).min(100_000) as f32) * density_kg * 0.5;
+            StructuralProps {
+                class: StructuralMaterialClass::Other,
+                density_kg,
+                compressive_capacity_kg: cap.max(500.0),
+                shear_capacity_kg: carry.max(80.0),
+                cantilever_moment_capacity: (carry * 2.0).max(160.0),
+                ductility: 0.05,
+                yield_ratio: 0.95,
+                creak_threshold: 0.68,
+            }
+        }
+    }
+}
+
+/// Audible / visual structural stress-creak or imminent-failure event at a world cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StressCreakEvent {
+    /// World cell coordinates `[x, y, z]`.
+    pub pos: [i32; 3],
+    /// `kinds.rs` material id of the stressed cell.
+    pub material: u8,
+    /// Normalized stress ratio (`>= creak_threshold`; `>= 1.0` indicates failure).
+    pub stress: f32,
+    /// Horizontal/hanging overhang reach from nearest vertical support, in cells.
+    pub cantilever_cells: u16,
+    /// Classified failure regime (`Creaking`, `PlasticYield`, `BrittleShear`, `CompressionCrush`).
+    pub failure_mode: StructuralFailureMode,
+    /// Unit bending axis (`cantilever_dir x down`) for ductile steel plastic hinge orientation.
+    pub bend_axis: [f32; 3],
+}
+
+/// Per-cell material-weighted vertical load, cantilever bending moment, and failure classification.
+#[derive(Debug, Clone)]
+pub struct StressField {
+    pub low: [i32; 3],
+    pub size: [usize; 3],
+    /// Normalized stress ratio per cell (`0.0` for air/ground; `>= 1.0` overloaded).
+    pub stress: Vec<f32>,
+    /// Material-weighted downward vertical/carried mass through each cell (kg).
+    pub vertical_load_kg: Vec<f32>,
+    /// Accumulated cantilever bending moment carried through each cell (kg·cells).
+    pub cantilever_moment: Vec<f32>,
+    /// Per-cell failure mode classification.
+    pub failure_modes: Vec<StructuralFailureMode>,
+    /// Spatially clustered, deterministically sorted stress-creak & imminent-failure events.
+    pub creaks: Vec<StressCreakEvent>,
+    /// Peak normalized stress across the entire region.
+    pub max_stress: f32,
+}
+
+impl StressField {
+    #[inline]
+    pub fn at(&self, x: usize, y: usize, z: usize) -> usize {
+        x + self.size[0] * (z + self.size[2] * y)
+    }
+
+    /// Reads the normalized stress at a world cell, or `0.0` if outside this region.
+    pub fn stress_at_world(&self, cell: [i32; 3]) -> f32 {
+        let rx = cell[0] - self.low[0];
+        let ry = cell[1] - self.low[1];
+        let rz = cell[2] - self.low[2];
+        if rx < 0 || ry < 0 || rz < 0 {
+            return 0.0;
+        }
+        let (x, y, z) = (rx as usize, ry as usize, rz as usize);
+        if x >= self.size[0] || y >= self.size[1] || z >= self.size[2] {
+            return 0.0;
+        }
+        self.stress[self.at(x, y, z)]
+    }
+
+    /// Returns all clustered events currently undergoing ductile plastic yield bending.
+    pub fn yield_sites(&self) -> Vec<StressCreakEvent> {
+        self.creaks
+            .iter()
+            .copied()
+            .filter(|e| e.failure_mode == StructuralFailureMode::PlasticYield)
+            .collect()
+    }
+
+    /// Returns all clustered events failing by brittle masonry shear.
+    pub fn shear_sites(&self) -> Vec<StressCreakEvent> {
+        self.creaks
+            .iter()
+            .copied()
+            .filter(|e| e.failure_mode == StructuralFailureMode::BrittleShear)
+            .collect()
+    }
+
+    /// Returns true if any cell in the field reached or exceeded `threshold`.
+    #[inline]
+    pub fn is_overstressed(&self, threshold: f32) -> bool {
+        threshold.is_finite() && self.max_stress >= threshold
+    }
+}
+
+/// Evaluates deterministic material-weighted vertical load, cantilever bending moment,
+/// ductile steel yield vs brittle masonry shear classification, and clustered stress-creak events.
+///
+/// Uses pure arithmetic (no `libm` transcendentals inside the 3D grid loop) and deterministic
+/// traversal order so identical voxel regions always yield identical stress fields and events.
+pub fn analyze_stress(r: &Region) -> StressField {
+    let [nx, ny, nz] = r.size;
+    let layer = nx.saturating_mul(nz);
+    let n = layer.saturating_mul(ny);
+    if n == 0 || r.cells.len() < n {
+        return StressField {
+            low: r.low,
+            size: r.size,
+            stress: Vec::new(),
+            vertical_load_kg: Vec::new(),
+            cantilever_moment: Vec::new(),
+            failure_modes: Vec::new(),
+            creaks: Vec::new(),
+            max_stress: 0.0,
+        };
+    }
+
+    let mut cost = vec![UNREACHED; n];
+    let mut join = vec![NONE; n];
+    let mut waiting: Vec<std::collections::VecDeque<usize>> = (0..256)
+        .map(|_| std::collections::VecDeque::new())
+        .collect();
+
+    // Seed grounded cells (bottom face, box borders, and natural ground materials) at cost 0.
+    for y in 0..ny {
+        let y_off = y * layer;
+        for z in 0..nz {
+            let row = y_off + z * nx;
+            for x in 0..nx {
+                let i = row + x;
+                let k = r.cells[i];
+                if k == 0 {
+                    continue;
+                }
+                let on_edge = y == 0;
+                if on_edge || is_ground(k) {
+                    cost[i] = 0;
+                    join[i] = GROUND;
+                    waiting[0].push_back(i);
+                }
+            }
+        }
+    }
+
+    // Multi-bucket Dijkstra identical to `support::loose`: vertical rest = +0, sideways = +1, hanging = +2.
+    let mut order: Vec<usize> = Vec::with_capacity(n / 4 + 16);
+    for c in 0..255usize {
+        while let Some(i) = waiting[c].pop_front() {
+            if cost[i] as usize != c || (join[i] & 128) != 0 {
+                continue;
+            }
+            join[i] |= 128;
+            order.push(i);
+            let src_k = r.cells[i];
+            let src_rubble = rubble(src_k);
+            let src_leaves = material(src_k) == LEAVES;
+            let x = i % nx;
+            let y = i / layer;
+            let z = (i % layer) / nx;
+
+            let mut try_nb = |j: usize, more: usize, how: u8, w: &mut [std::collections::VecDeque<usize>]| {
+                let nk = r.cells[j];
+                if nk == 0 || is_ground(nk) {
+                    return;
+                }
+                if more != 0 && (src_rubble || rubble(nk)) {
+                    return;
+                }
+                if more != 0 && (material(nk) == LEAVES) != src_leaves {
+                    return;
+                }
+                let to = c + more;
+                if to >= cost[j] as usize || to > spans(material(nk)) as usize {
+                    return;
+                }
+                cost[j] = to as u8;
+                join[j] = how;
+                w[to].push_back(j);
+            };
+
+            if y + 1 < ny {
+                try_nb(i + layer, 0, RESTS, &mut waiting);
+            }
+            if x > 0 {
+                try_nb(i - 1, 1, LEANS + 1, &mut waiting);
+            }
+            if x + 1 < nx {
+                try_nb(i + 1, 1, LEANS, &mut waiting);
+            }
+            if z > 0 {
+                try_nb(i - nx, 1, LEANS + 3, &mut waiting);
+            }
+            if z + 1 < nz {
+                try_nb(i + nx, 1, LEANS + 2, &mut waiting);
+            }
+            if y > 0 {
+                try_nb(i - layer, 2, HANGS, &mut waiting);
+            }
+        }
+    }
+
+    // Material-weighted back-propagation of vertical load (kg) and cantilever bending moment (kg·cells).
+    let mut vertical_load_kg = vec![0.0f32; n];
+    let mut cantilever_moment = vec![0.0f32; n];
+    // Signed horizontal cantilever moment vector `(mx, mz)` for bending hinge axis calculation.
+    let mut moment_x = vec![0.0f32; n];
+    let mut moment_z = vec![0.0f32; n];
+    let mut props_table = [structural_props(0); crate::kinds::MATERIALS as usize];
+    for m in 0..crate::kinds::MATERIALS {
+        props_table[m as usize] = structural_props(m);
+    }
+
+    for &i in order.iter().rev() {
+        let k = r.cells[i];
+        if k == 0 || is_ground(k) {
+            continue;
+        }
+        let mat = material(k);
+        let p = props_table[mat as usize];
+        vertical_load_kg[i] += p.density_kg;
+        let how = join[i] & 127;
+        if how == GROUND || how == NONE {
+            continue;
+        }
+        let h = holder_of(i, how, nx, layer);
+        let carried_m = vertical_load_kg[i];
+        vertical_load_kg[h] += carried_m;
+        match how {
+            // LEANS (3): child is at +x from holder (`h = i - 1`), lever arm = +X.
+            3 => {
+                cantilever_moment[h] += cantilever_moment[i] + carried_m;
+                moment_x[h] += moment_x[i] + carried_m;
+                moment_z[h] += moment_z[i];
+            }
+            // LEANS+1 (4): child is at -x from holder (`h = i + 1`), lever arm = -X.
+            4 => {
+                cantilever_moment[h] += cantilever_moment[i] + carried_m;
+                moment_x[h] += moment_x[i] - carried_m;
+                moment_z[h] += moment_z[i];
+            }
+            // LEANS+2 (5): child is at +z from holder (`h = i - nx`), lever arm = +Z.
+            5 => {
+                cantilever_moment[h] += cantilever_moment[i] + carried_m;
+                moment_x[h] += moment_x[i];
+                moment_z[h] += moment_z[i] + carried_m;
+            }
+            // LEANS+3 (6): child is at -z from holder (`h = i + nx`), lever arm = -Z.
+            6 => {
+                cantilever_moment[h] += cantilever_moment[i] + carried_m;
+                moment_x[h] += moment_x[i];
+                moment_z[h] += moment_z[i] - carried_m;
+            }
+            // HANGS (7): hanging tension carries a 1.5x tensile/bending penalty into the beam above.
+            HANGS => {
+                cantilever_moment[h] += cantilever_moment[i] + carried_m * 1.5;
+                moment_x[h] += moment_x[i];
+                moment_z[h] += moment_z[i];
+            }
+            // RESTS (2): vertical transfer passes accumulated cantilever moment into supporting column.
+            _ => {
+                cantilever_moment[h] += cantilever_moment[i] * 0.5;
+                moment_x[h] += moment_x[i] * 0.5;
+                moment_z[h] += moment_z[i] * 0.5;
+            }
+        }
+    }
+
+    let mut stress = vec![0.0f32; n];
+    let mut failure_modes = vec![StructuralFailureMode::Intact; n];
+    let mut max_stress = 0.0f32;
+    // Cluster creak events into 4x4x4 cell buckets (deterministic BTreeMap) so a stressed beam emits
+    // localized peak creaks rather than thousands of per-cell duplicates.
+    let mut buckets: std::collections::BTreeMap<[i32; 3], StressCreakEvent> = std::collections::BTreeMap::new();
+
+    for i in 0..n {
+        let k = r.cells[i];
+        if k == 0 || is_ground(k) {
+            continue;
+        }
+        let mat = material(k);
+        let p = props_table[mat as usize];
+        let how = join[i] & 127;
+        let v_load = vertical_load_kg[i];
+        let m_load = cantilever_moment[i];
+
+        // Unreached (floating / detached) cells have full shear/rupture stress.
+        let (s_val, mode) = if cost[i] == UNREACHED {
+            let mode = if p.ductility >= 0.25 {
+                StructuralFailureMode::PlasticYield
+            } else {
+                StructuralFailureMode::BrittleShear
+            };
+            (1.5, mode)
+        } else {
+            let comp_ratio = v_load / p.compressive_capacity_kg.max(1.0);
+            let is_lateral_join = matches!(how, 3..=6 | HANGS);
+            let shear_ratio = if is_lateral_join {
+                // Join shear strength is the stronger of the two joined materials' shear capacity.
+                let h = holder_of(i, how, nx, layer);
+                let h_mat = material(r.cells[h]);
+                let shear_cap = p.shear_capacity_kg.max(props_table[h_mat as usize].shear_capacity_kg);
+                v_load / shear_cap.max(1.0)
+            } else {
+                0.0
+            };
+            let bend_ratio = m_load / p.cantilever_moment_capacity.max(1.0);
+            let lateral_ratio = shear_ratio.max(bend_ratio);
+            let total = comp_ratio.max(lateral_ratio);
+
+            let mode = if comp_ratio >= 1.0 && comp_ratio >= lateral_ratio {
+                StructuralFailureMode::CompressionCrush
+            } else if p.ductility >= 0.25 && lateral_ratio >= p.yield_ratio {
+                StructuralFailureMode::PlasticYield
+            } else if p.ductility < 0.25 && lateral_ratio >= 1.0 {
+                StructuralFailureMode::BrittleShear
+            } else if total >= p.creak_threshold {
+                StructuralFailureMode::Creaking
+            } else {
+                StructuralFailureMode::Intact
+            };
+            (total, mode)
+        };
+
+        stress[i] = s_val;
+        failure_modes[i] = mode;
+        if s_val > max_stress {
+            max_stress = s_val;
+        }
+
+        if mode != StructuralFailureMode::Intact {
+            let x = i % nx;
+            let y = i / layer;
+            let z = (i % layer) / nx;
+            let wpos = [r.low[0] + x as i32, r.low[1] + y as i32, r.low[2] + z as i32];
+            let mx = moment_x[i];
+            let mz = moment_z[i];
+            let mlen = (mx * mx + mz * mz).sqrt();
+            // Bend axis = normalize(cantilever_dir x [0, -1, 0]) = [-mz, 0, mx] / |m|
+            let bend_axis = if mlen > 1e-5 {
+                [-mz / mlen, 0.0, mx / mlen]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            let ev = StressCreakEvent {
+                pos: wpos,
+                material: mat,
+                stress: s_val,
+                cantilever_cells: if cost[i] == UNREACHED { 0 } else { cost[i] as u16 },
+                failure_mode: mode,
+                bend_axis,
+            };
+            let bkey = [wpos[0] >> 2, wpos[1] >> 2, wpos[2] >> 2];
+            match buckets.get_mut(&bkey) {
+                Some(prev) => {
+                    if ev.stress > prev.stress {
+                        *prev = ev;
+                    }
+                }
+                None => {
+                    buckets.insert(bkey, ev);
+                }
+            }
+        }
+    }
+
+    let mut creaks: Vec<StressCreakEvent> = buckets.into_values().collect();
+    creaks.sort_unstable_by(|a, b| {
+        b.stress
+            .total_cmp(&a.stress)
+            .then_with(|| (a.pos[1], a.pos[2], a.pos[0]).cmp(&(b.pos[1], b.pos[2], b.pos[0])))
+    });
+    if creaks.len() > 256 {
+        creaks.truncate(256);
+    }
+
+    StressField {
+        low: r.low,
+        size: r.size,
+        stress,
+        vertical_load_kg,
+        cantilever_moment,
+        failure_modes,
+        creaks,
+        max_stress,
+    }
+}
+
+/// One collapsed floor level recorded during upper-floor impact pancaking propagation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PancakeStage {
+    /// World Y coordinate of the crushed storey floor.
+    pub floor_y: i32,
+    /// Number of slab cells sheared/punched through at this level.
+    pub crushed_cells: usize,
+    /// Mass (kg) detached from this storey and added to the falling pancake column.
+    pub detached_mass_kg: f32,
+    /// Remaining downward kinetic energy (`kg·cells²/s²`) after crushing through this floor.
+    pub remaining_energy: f32,
+}
+
+/// Outcome of propagating a heavy upper-floor impact downward through lower storeys in a [`Region`].
+#[derive(Default)]
+pub struct PancakeResult {
+    pub stages: Vec<PancakeStage>,
+    pub total_crushed_cells: usize,
+    pub accumulated_mass_kg: f32,
+    pub released_pieces: Vec<Loose>,
+    pub dust_runs: Vec<Run>,
+    pub creaks: Vec<StressCreakEvent>,
+}
+
+/// Evaluates progressive upper-floor pancaking when a heavy detached chunk (`impact_mass_kg` moving
+/// downward at `impact_speed` cells/s) strikes a floor slab inside `r` at world cell `impact_cell`.
+///
+/// Punches through compromised floor slabs storey-by-storey as long as cumulative falling kinetic energy
+/// exceeds each slab's material shear/compressive fracture energy, detaching newly unsupported floors
+/// via [`release`] and stopping cleanly at natural ground/bedrock or energy exhaustion.
+pub fn evaluate_pancake_crush(
+    r: &mut Region,
+    impact_cell: [i32; 3],
+    impact_mass_kg: f32,
+    impact_speed: f32,
+    impact_radius: i32,
+) -> PancakeResult {
+    let mut out = PancakeResult::default();
+    if !impact_mass_kg.is_finite()
+        || !impact_speed.is_finite()
+        || impact_mass_kg <= 0.0
+        || impact_speed <= 0.0
+        || impact_radius <= 0
+    {
+        return out;
+    }
+    let [nx, ny, nz] = r.size;
+    if nx == 0 || ny == 0 || nz == 0 || r.cells.len() < nx * ny * nz {
+        return out;
+    }
+    let cx = impact_cell[0] - r.low[0];
+    let cy = impact_cell[1] - r.low[1];
+    let cz = impact_cell[2] - r.low[2];
+    if cx < 0 || cy < 0 || cz < 0 || cx >= nx as i32 || cy >= ny as i32 || cz >= nz as i32 {
+        return out;
+    }
+
+    const G_CELLS: f32 = 98.0;
+    let rad = impact_radius.clamp(1, 12);
+    let r2 = rad * rad;
+    let mut falling_mass = impact_mass_kg;
+    let mut speed = impact_speed;
+    let mut energy = 0.5 * falling_mass * speed * speed;
+    let mut y = cy;
+    let mut dropped_air = 0i32;
+
+    while y >= 0 && energy > 0.0 {
+        // Count built non-ground cells in the punch footprint at layer `y`, and check for bedrock/ground.
+        let mut built_cells: Vec<(usize, usize, u8)> = Vec::new();
+        let mut hit_bedrock = false;
+        let x0 = (cx - rad).max(0) as usize;
+        let x1 = (cx + rad + 1).min(nx as i32) as usize;
+        let z0 = (cz - rad).max(0) as usize;
+        let z1 = (cz + rad + 1).min(nz as i32) as usize;
+        for lz in z0..z1 {
+            let dz = lz as i32 - cz;
+            for lx in x0..x1 {
+                let dx = lx as i32 - cx;
+                if dx * dx + dz * dz > r2 {
+                    continue;
+                }
+                let k = r.cells[r.at(lx, y as usize, lz)];
+                if k == 0 {
+                    continue;
+                }
+                if is_ground(k) {
+                    hit_bedrock = true;
+                } else {
+                    built_cells.push((lx, lz, material(k)));
+                }
+            }
+        }
+
+        if hit_bedrock {
+            break;
+        }
+        if built_cells.is_empty() {
+            dropped_air += 1;
+            y -= 1;
+            continue;
+        }
+
+        // Convert free-fall drop between storeys into additional kinetic energy before striking this floor.
+        if dropped_air > 0 {
+            let drop_e = falling_mass * G_CELLS * dropped_air as f32;
+            energy += drop_e;
+            speed = (2.0 * energy / falling_mass.max(0.1)).sqrt();
+            dropped_air = 0;
+        }
+
+        // Compute fracture work required to shear through this storey's footprint cells.
+        let mut slab_mass = 0.0f32;
+        let mut fracture_energy = 0.0f32;
+        let mut dominant_mat = BRICK;
+        let mut max_mat_weight = 0.0f32;
+        for &(_, _, mat) in &built_cells {
+            let p = structural_props(mat);
+            slab_mass += p.density_kg;
+            // Energy per punched cell scales with material shear toughness and mass.
+            let cell_work = p.shear_capacity_kg * if p.class == StructuralMaterialClass::Steel { 16.0 } else { 4.5 };
+            fracture_energy += cell_work;
+            if p.density_kg > max_mat_weight {
+                max_mat_weight = p.density_kg;
+                dominant_mat = mat;
+            }
+        }
+
+        let stress_ratio = energy / fracture_energy.max(1.0);
+        if stress_ratio >= 0.5 {
+            out.creaks.push(StressCreakEvent {
+                pos: [r.low[0] + cx, r.low[1] + y, r.low[2] + cz],
+                material: dominant_mat,
+                stress: stress_ratio,
+                cantilever_cells: 0,
+                failure_mode: if energy >= fracture_energy {
+                    StructuralFailureMode::CompressionCrush
+                } else {
+                    StructuralFailureMode::Creaking
+                },
+                bend_axis: [1.0, 0.0, 0.0],
+            });
+        }
+
+        if energy < fracture_energy {
+            break;
+        }
+
+        // Floor slab yields/punches through! Remove punched cells, add detached mass, and lose crushing work.
+        let mut crushed_here = 0usize;
+        for &(lx, lz, _) in &built_cells {
+            let idx = r.at(lx, y as usize, lz);
+            if r.cells[idx] != 0 {
+                r.cells[idx] = 0;
+                crushed_here += 1;
+            }
+        }
+        // Inelastic momentum transfer + fracture work dissipation.
+        let p_down = falling_mass * speed;
+        falling_mass += slab_mass;
+        let v_after = p_down / falling_mass.max(0.1);
+        let e_inelastic = 0.5 * falling_mass * v_after * v_after;
+        energy = (e_inelastic - fracture_energy * 0.45).max(0.0);
+        speed = if energy > 0.0 {
+            (2.0 * energy / falling_mass.max(0.1)).sqrt()
+        } else {
+            0.0
+        };
+
+        out.total_crushed_cells += crushed_here;
+        out.stages.push(PancakeStage {
+            floor_y: r.low[1] + y,
+            crushed_cells: crushed_here,
+            detached_mass_kg: slab_mass,
+            remaining_energy: energy,
+        });
+        y -= 1;
+    }
+
+    if out.total_crushed_cells > 0 {
+        let (pieces, dust) = release(r, Some((impact_cell, rad)));
+        for piece in &pieces {
+            out.accumulated_mass_kg += piece.cells as f32 * 1.9;
+        }
+        out.released_pieces = pieces;
+        out.dust_runs = dust;
+    }
+    out.accumulated_mass_kg += falling_mass;
+    out
+}
+
+/// Decision produced when a heavy upper detached chunk impacts a lower detached chunk vertically.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChunkCrushDecision {
+    /// Whether the lower chunk should crush/shatter under the upper chunk's downward impact.
+    pub should_crush: bool,
+    /// Equivalent knock delta-V boost (`cells/s`) applied to the lower chunk to trigger pancaking shatter.
+    pub knock_boost: f32,
+    /// Severity ratio (`impact_energy / crush_threshold`, `>= 1.0` when crushing).
+    pub severity: f32,
+    /// Failure mode of the lower chunk (`CompressionCrush` / `BrittleShear` / `PlasticYield` / `Intact`).
+    pub failure_mode: StructuralFailureMode,
+}
+
+/// Evaluates whether a heavy falling upper detached chunk (`upper_mass_kg`, downward speed `closing_speed > 0`)
+/// crushes a colliding lower detached chunk (`lower_mass_kg`, `lower_stuff`, `lower_count`).
+pub fn evaluate_chunk_pancake(
+    upper_mass_kg: f32,
+    closing_speed: f32,
+    lower_mass_kg: f32,
+    lower_stuff: u8,
+    lower_count: usize,
+) -> ChunkCrushDecision {
+    if !upper_mass_kg.is_finite()
+        || !closing_speed.is_finite()
+        || !lower_mass_kg.is_finite()
+        || upper_mass_kg <= 0.0
+        || closing_speed <= 0.0
+        || lower_mass_kg <= 0.0
+        || lower_count < 12
+    {
+        return ChunkCrushDecision {
+            should_crush: false,
+            knock_boost: 0.0,
+            severity: 0.0,
+            failure_mode: StructuralFailureMode::Intact,
+        };
+    }
+    let lower_props = structural_props(lower_stuff);
+    // Relative kinetic energy of the upper chunk bearing down on the lower chunk.
+    let impact_energy = 0.5 * upper_mass_kg * closing_speed * closing_speed;
+    // Resistance scales with lower chunk footprint (`count^(2/3)`) and material shear/compressive toughness.
+    let footprint = (lower_count as f32).cbrt().powi(2).max(4.0);
+    let crush_threshold = footprint
+        * lower_props.shear_capacity_kg
+        * if lower_props.class == StructuralMaterialClass::Steel { 14.0 } else { 3.2 };
+    let severity = impact_energy / crush_threshold.max(1.0);
+    let mass_ratio = upper_mass_kg / lower_mass_kg.max(1.0);
+    let should_crush = severity >= 1.0 && closing_speed >= 18.0 && mass_ratio >= 0.35;
+    let failure_mode = if should_crush {
+        if lower_props.ductility >= 0.25 {
+            StructuralFailureMode::PlasticYield
+        } else {
+            StructuralFailureMode::CompressionCrush
+        }
+    } else if severity >= lower_props.creak_threshold {
+        StructuralFailureMode::Creaking
+    } else {
+        StructuralFailureMode::Intact
+    };
+    let knock_boost = if should_crush {
+        // Provide sufficient equivalent delta-V to cleanly trigger `breaks_at(lower_stuff)` shatter on brittle chunks.
+        let base_break = crate::kinds::breaks_at(lower_stuff);
+        if lower_props.class == StructuralMaterialClass::Steel {
+            // Ductile steel resists instant shatter unless hit at extreme energy (> 3x threshold).
+            if severity >= 3.0 { base_break * 1.15 } else { 0.0 }
+        } else {
+            (base_break * (1.05 + 0.25 * (severity - 1.0).min(2.0))).max(closing_speed)
+        }
+    } else {
+        0.0
+    };
+    ChunkCrushDecision {
+        should_crush: should_crush && knock_boost > 0.0,
+        knock_boost,
+        severity,
+        failure_mode,
+    }
 }
 
 #[cfg(test)]
@@ -5029,5 +7465,492 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
             }
         }
         assert_eq!(neighbor_loose, 0, "intact neighboring tower must remain completely untouched");
+    }
+
+    /// A coarse box for `tall_far_loose`, 8 cells a block: full blocks of earth at the two bottom layers (so what
+    /// stands on them bears on a whole face), the rest air.
+    fn tall_box(nx: usize, ny: usize, nz: usize) -> (Region, Vec<u8>) {
+        let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+        let mut count = vec![0u8; nx * ny * nz];
+        let earth = crate::kinds::kind(EARTH, 0);
+        for i in 0..2 * nx * nz {
+            region.cells[i] = earth;
+            count[i] = 64;
+        }
+        (region, count)
+    }
+
+    /// A tower of 6x6 blocks at x, z = 6..12, from y = 2 up, with only every third column left at `legs_at` (12 of
+    /// 36, each beside every column it lost, so what is above leans one block onto a leg).
+    fn sheared_tower(ny: usize, legs_at: std::ops::Range<usize>) -> Blocks {
+        let (nx, nz) = (32usize, 32usize);
+        let (mut region, mut count) = tall_box(nx, ny, nz);
+        let concrete = crate::kinds::kind(CONCRETE, 1);
+        for by in 2..ny {
+            for bz in 6..12 {
+                for bx in 6..12 {
+                    if legs_at.contains(&by) && (bx + bz) % 3 != 0 {
+                        continue;
+                    }
+                    let i = bx + nx * (bz + nz * by);
+                    region.cells[i] = concrete;
+                    count[i] = 64;
+                }
+            }
+        }
+        Blocks { region, count, by: 8 }
+    }
+
+    #[test]
+    fn tall_far_loose_shears_at_a_later_blast_on_another_floor() {
+        // Blown out at floors 13..16 (`by` blocks) down to 12 of its 36 columns, 10 to 13 blocks above an earlier
+        // blast at floor 3 that left the base whole. Nothing stands above the box, so the legs carry the rest and
+        // only the shear check takes it down. The earlier scar's floors held; the later one must still be asked
+        // about its own (#332).
+        let ny = 32;
+        let blocks = sheared_tower(ny, 13..16);
+        let overburden = vec![0u32; 32 * 32];
+        let (nx, nz) = (32usize, 32usize);
+        let tower_above = |loose: &[bool]| {
+            let (mut n, mut of) = (0, 0);
+            for by in 16..ny {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        of += 1;
+                        n += loose[bx + nx * (bz + nz * by)] as usize;
+                    }
+                }
+            }
+            (n, of)
+        };
+        let held = tall_far_loose(&blocks, &overburden, &[([9 * 8, 3 * 8, 9 * 8], 16)]);
+        assert_eq!(tower_above(&held).0, 0, "the blast at floor 3 alone leaves the tower standing");
+        let alone = tall_far_loose(&blocks, &overburden, &[([9 * 8, 14 * 8, 9 * 8], 32)]);
+        let (n, of) = tower_above(&alone);
+        assert_eq!(n, of, "the blast at floor 14 alone shears the tower");
+        let both = tall_far_loose(&blocks, &overburden, &[([9 * 8, 3 * 8, 9 * 8], 16), ([9 * 8, 14 * 8, 9 * 8], 32)]);
+        let (n, of) = tower_above(&both);
+        assert_eq!(n, of, "an earlier blast that held at floor 3 must not keep floor 14 from being asked: {n} of {of} came loose");
+    }
+
+    #[test]
+    fn tall_far_loose_keeps_steel_and_concrete_spans_past_seven_blocks() {
+        // Two posts 18 blocks apart (14.4 m) carry a deck one block deep: its middle lies 9 blocks (cost 72) from
+        // either post. Steel spans 150 and concrete 90, so both decks hold; at a cost cap of 64 they fell (#332).
+        for (stuff, name) in [(STEEL, "steel"), (CONCRETE, "concrete")] {
+            let (nx, ny, nz) = (32usize, 16usize, 16usize);
+            let (mut region, mut count) = tall_box(nx, ny, nz);
+            let k = crate::kinds::kind(stuff, 1);
+            let mut put = |x: usize, y: usize, z: usize| {
+                let i = x + nx * (z + nz * y);
+                region.cells[i] = k;
+                count[i] = 8;
+            };
+            for y in 2..10 {
+                put(6, y, 8);
+                put(24, y, 8);
+            }
+            for x in 6..=24 {
+                put(x, 10, 8);
+            }
+            let blocks = Blocks { region, count, by: 8 };
+            let loose = tall_far_loose(&blocks, &vec![0u32; nx * nz], &[([15 * 8, 10 * 8, 8 * 8], 8)]);
+            let fell: Vec<usize> = (6..=24).filter(|&x| loose[x + nx * (8 + nz * 10)]).collect();
+            assert!(fell.is_empty(), "a {name} deck 9 blocks from its posts must hold, but blocks at x = {fell:?} came loose");
+        }
+    }
+
+    #[test]
+    fn tall_far_loose_takes_overburden_on_a_column_whose_top_layer_is_empty() {
+        // A thin concrete post (8 cells a block) whose top block is one layer under the box's top, which is air
+        // (a setback): the most `tall_far_step` measures above the box, 3,200 cells, must come down on that block
+        // and crush the block it rests on. Only the top layer took it, so the post stood (#332).
+        let (nx, ny, nz) = (16usize, 8usize, 16usize);
+        let (mut region, mut count) = tall_box(nx, ny, nz);
+        let concrete = crate::kinds::kind(CONCRETE, 1);
+        for y in 2..ny - 1 {
+            let i = 8 + nx * (8 + nz * y);
+            region.cells[i] = concrete;
+            count[i] = 8;
+        }
+        let blocks = Blocks { region, count, by: 8 };
+        let mut overburden = vec![0u32; nx * nz];
+        overburden[8 * nx + 8] = 3200 * 64;
+        let loose = tall_far_loose(&blocks, &overburden, &[([8 * 8, 4 * 8, 8 * 8], 8)]);
+        assert!(loose[8 + nx * (8 + nz * (ny - 2))], "the weight above the box must come down on the post's top block");
+    }
+
+    #[test]
+    fn tall_far_loose_small_high_blast_keeps_tower_on_ground_blocks() {
+        // Real ground blocks from `Blocks::of` / `sample_col_coarse8` hold `count == 0` because ground cells are not
+        // built cells. A tall tower standing on earth or asphalt must bear on a full `by * by` ground face, not 1:
+        // otherwise every column over ~11 blocks overloads at y = 2, and any small blast high on the tower marks the
+        // entire tower `struck` and brings it down (#332).
+        for (ground_mat, name) in [(EARTH, "earth"), (ASPHALT, "asphalt")] {
+            let (nx, ny, nz) = (32usize, 28usize, 32usize);
+            let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+            let mut count = vec![0u8; nx * ny * nz];
+            let g_kind = crate::kinds::kind(ground_mat, 0);
+            let concrete = crate::kinds::kind(CONCRETE, 1);
+            // Realistic ground slab at y = 0..2 with count = 0.
+            for i in 0..2 * nx * nz {
+                region.cells[i] = g_kind;
+            }
+            // Intact 6x24x6 concrete tower at x=6..12, z=6..12, y=2..26, with a small 2-block chip high up at y=18..20.
+            for by in 2..26 {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        if (18..20).contains(&by) && bx == 11 && bz == 11 {
+                            continue;
+                        }
+                        let i = bx + nx * (bz + nz * by);
+                        region.cells[i] = concrete;
+                        count[i] = 64;
+                    }
+                }
+            }
+            let blocks = Blocks { region, count, by: 8 };
+            let mut overburden = vec![0u32; nx * nz];
+            for bz in 6..12 {
+                for bx in 6..12 {
+                    overburden[bz * nx + bx] = 800 * 64; // 80 m of tower above the box
+                }
+            }
+            let loose = tall_far_loose(&blocks, &overburden, &[([11 * 8, 18 * 8, 11 * 8], 12)]);
+            let fell = loose.iter().filter(|&&v| v).count();
+            assert_eq!(fell, 0, "a small blast high on a tall tower standing on {name} must not bring it down ({fell} blocks came loose)");
+        }
+    }
+
+    #[test]
+    fn tall_far_loose_shears_a_tower_on_ground_blocks() {
+        // The other side of the ground face (#332): a tower on real ground blocks (`count == 0`) whose legs are blown
+        // out at floors 13..16 down to 12 of its 36 columns must still come down above the cut. A full ground face keeps
+        // the base from reading as overloaded; it must not keep a severed tower standing.
+        for (ground_mat, name) in [(EARTH, "earth"), (ASPHALT, "asphalt")] {
+            let (nx, ny, nz) = (32usize, 32usize, 32usize);
+            let mut region = Region::new([0, 0, 0], [nx, ny, nz]);
+            let mut count = vec![0u8; nx * ny * nz];
+            let g_kind = crate::kinds::kind(ground_mat, 0);
+            let concrete = crate::kinds::kind(CONCRETE, 1);
+            for i in 0..2 * nx * nz {
+                region.cells[i] = g_kind;
+            }
+            for by in 2..ny {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        if (13..16).contains(&by) && (bx + bz) % 3 != 0 {
+                            continue;
+                        }
+                        let i = bx + nx * (bz + nz * by);
+                        region.cells[i] = concrete;
+                        count[i] = 64;
+                    }
+                }
+            }
+            let blocks = Blocks { region, count, by: 8 };
+            let overburden = vec![0u32; nx * nz];
+            let loose = tall_far_loose(&blocks, &overburden, &[([9 * 8, 14 * 8, 9 * 8], 32)]);
+            let (mut n, mut of) = (0, 0);
+            for by in 16..ny {
+                for bz in 6..12 {
+                    for bx in 6..12 {
+                        of += 1;
+                        n += loose[bx + nx * (bz + nz * by)] as usize;
+                    }
+                }
+            }
+            assert_eq!(n, of, "a tower on {name} sheared at floors 13..16 must come down above the cut: {n} of {of} came loose");
+        }
+    }
+
+    #[test]
+    fn a_column_taller_than_glass_bears_is_asked_of_the_full_solver() {
+        // #332: the pruned solver took a region whose every built cell stands straight on the ground as held, however
+        // tall, while `MIN_BEARS` says a glass column over 3000 cells crushes itself.
+        let h = 3200;
+        // (with room over it: what reaches the box's top is left alone)
+        let mut r = Region::new([0, 0, 0], [3, h + 16, 3]);
+        for y in 0..h {
+            let i = r.at(1, y, 1);
+            r.cells[i] = if y < 2 { kind(EARTH, OWN) } else { kind(GLASS, OWN) };
+        }
+        let full = loose_inner(&r, None, false).0;
+        assert!(full.iter().any(|&l| l), "the full solver crushes it");
+        assert_eq!(loose(&r), full, "and the fast one agrees");
+        let (pieces, dust) = release(&mut r, None);
+        assert!(!pieces.is_empty() || !dust.is_empty(), "and what crushed comes loose");
+    }
+
+    #[test]
+    fn a_column_taller_than_glass_bears_crushes_with_a_cell_beside_it() {
+        // #332: one cell not standing straight on the ground kept the region on the pruned path, which bears only the
+        // columns that cell leans on: a brick at the glass column's foot, or off its corner, and the column stood.
+        let h = 3200;
+        for brick in [[3usize, 1, 2], [3, 3, 3], [1, 5, 1]] {
+            let mut r = Region::new([0, 0, 0], [5, h + 16, 5]);
+            for y in 0..h {
+                let i = r.at(2, y, 2);
+                r.cells[i] = if y < 2 { kind(EARTH, OWN) } else { kind(GLASS, OWN) };
+            }
+            let i = r.at(brick[0], brick[1], brick[2]);
+            r.cells[i] = kind(BRICK, OWN);
+            let glass = |r: &Region, l: &[bool]| (0..l.len()).filter(|&i| l[i] && material(r.cells[i]) == GLASS).count();
+            let full = loose_inner(&r, None, false).0;
+            let (full, fast) = (glass(&r, &full), glass(&r, &loose(&r)));
+            assert!(full > 3000, "with a brick at {brick:?} the full solver crushes the column: {full}");
+            assert_eq!(fast, full, "with a brick at {brick:?} the fast one agrees");
+            let (pieces, dust) = release(&mut r, None);
+            let freed = pieces.iter().map(|p| p.cells).sum::<usize>() + dust.iter().map(|d| (d.x1 - d.x0) as usize).sum::<usize>();
+            assert!(freed >= full, "with a brick at {brick:?} what crushed comes loose: {freed} cells");
+        }
+    }
+
+    #[test]
+    fn blocks_of_eight_count_a_full_block_without_wrapping() {
+        // #332: `Blocks::of` counted a block's built cells in a `u8`: 512 cells wrapped (a debug build panicked).
+        let mut r = Region::new([0, 0, 0], [8, 8, 8]);
+        r.cells.iter_mut().for_each(|k| *k = kind(CONCRETE, OWN));
+        let blocks = Blocks::of(&r, 8);
+        assert_eq!(blocks.count, vec![255]);
+    }
+
+    #[test]
+    fn topple_detaches_hanging_hook_tip_below_hinge() {
+        // #332: a freestanding hook with a wide grounded plinth (y=4..10) that balances the lower levels,
+        // a narrow pillar rising at x=20..22, z=20..24, a heavy cantilevered top arm (x=20..52) that
+        // topples at hinge y=10, and a hanging hook tip descending from the arm down to y=6..10 at x=34..36,
+        // z=10..14 over open air. Without below-hinge reachability re-checking, `topple` marks only `cy >= 10`
+        // loose and leaves the tip at y=6..10 floating in mid-air.
+        let mut r = yard();
+        let concrete = kind(CONCRETE, OWN);
+        // Wide L-shaped grounded plinth at y=4..10 spanning x=10..56 and z=8..26 while leaving open air
+        // around and under the hanging tip at (x=34..36, y=4..10, z=10..14), so levels 4..9 stay balanced.
+        block_of(&mut r, (10, 30), (4, 10), (8, 26), concrete);
+        block_of(&mut r, (10, 56), (4, 10), (20, 26), concrete);
+        // Narrow pillar rising from plinth at x=20..22, y=10..18, z=20..24.
+        block_of(&mut r, (20, 22), (10, 18), (20, 24), concrete);
+        // Upper arm bridging forward (-z) along x=20..22 and right (+x) along z=10..14 at y=16..18.
+        block_of(&mut r, (20, 22), (16, 18), (10, 24), concrete);
+        block_of(&mut r, (20, 36), (16, 18), (10, 14), concrete);
+        // Heavy overhanging head at x=36..56, y=16..30, z=10..14 (pulls COM past x=35+1+2=38 at y=10..15).
+        block_of(&mut r, (36, 56), (16, 30), (10, 14), concrete);
+        // Hanging hook tip descending below the hinge (y=6..16) at x=34..36, z=10..14 over open air (y=4..6 is air).
+        block_of(&mut r, (34, 36), (6, 16), (10, 14), concrete);
+
+        // Sanity: before topple, the whole hook is reachable by `loose`.
+        let base_loose = loose(&r);
+        assert!(
+            !base_loose[r.at(35, 7, 12)],
+            "hanging hook tip must initially be reached via the upper arm before topple"
+        );
+
+        // 1. Direct `topple(&r, &mut is_loose)` must detach the tip below the hinge AND keep the grounded plinth.
+        let mut is_loose = base_loose.clone();
+        topple(&r, &mut is_loose);
+        assert!(is_loose[r.at(21, 14, 22)], "upper pillar above hinge must topple");
+        assert!(
+            is_loose[r.at(35, 7, 12)],
+            "hanging hook tip below hinge must not be left floating after topple"
+        );
+        assert!(!is_loose[r.at(12, 6, 22)], "grounded plinth below hinge must remain standing");
+
+        // 2. Fast-path `release` and `SupportJob` must agree bit-for-bit and leave no floating tip cells.
+        let (det, _) = assert_job_matches_release(&r, None, 2048, "topple_hook_tip");
+        assert!(det > 0, "hook must detach");
+        let mut after = clone_region(&r);
+        let (pieces, _) = release(&mut after, None);
+        assert_eq!(after.cells[after.at(35, 7, 12)], 0, "hanging tip cell must be removed from region");
+        assert_ne!(after.cells[after.at(12, 6, 22)], 0, "grounded plinth must stay in region");
+        assert_eq!(pieces.len(), 1, "toppled hook and its hanging tip must detach as one whole body");
+    }
+
+    #[test]
+    fn support_job_pools_scratch_and_coexists_with_far_loose() {
+        let mut r = yard();
+        let concrete = kind(CONCRETE, OWN);
+        block_of(&mut r, (10, 22), (4, 16), (10, 22), concrete);
+        // Carve out the base so the upper section is non-vertical and enters SeedFrontier/Propagate.
+        block_of(&mut r, (10, 20), (4, 8), (10, 22), 0);
+
+        let mut job = SupportJob::new(clone_region(&r), None);
+        // Step just into SeedFrontier / Propagate so `job` holds `SUPPORT_SCRATCH.waiting`.
+        let mut paused_in_solve = false;
+        for _ in 0..200 {
+            if job.step(64) {
+                break;
+            }
+            if matches!(job.phase, SupportPhase::SeedFrontier | SupportPhase::Propagate) {
+                paused_in_solve = true;
+                break;
+            }
+        }
+        assert!(paused_in_solve, "expected SupportJob to pause in SeedFrontier/Propagate");
+
+        // Running `far_loose` while `SupportJob` holds `SUPPORT_SCRATCH.waiting` must not panic.
+        let blocks = Blocks {
+            region: clone_region(&r),
+            count: r.cells.iter().map(|&k| if k != 0 && !is_ground(k) { 64 } else { 0 }).collect(),
+            by: 1,
+        };
+        let _ = far_loose(&blocks, &[([15, 6, 15], 12)]);
+
+        // Finishing the job returns pooled buffers cleanly to SUPPORT_SCRATCH; a second job reuses them.
+        let (_, pieces1, _) = job.finish();
+        let scratch_after_1 = scratch_mem_bytes();
+        assert!(scratch_after_1 > 0, "finished SupportJob must return reusable buffers to SUPPORT_SCRATCH");
+
+        let job2 = SupportJob::new(clone_region(&r), None);
+        let (_, pieces2, _) = job2.finish();
+        assert_eq!(pieces1.len(), pieces2.len());
+        let scratch_after_2 = scratch_mem_bytes();
+        assert!(
+            scratch_after_2 <= scratch_after_1,
+            "second identical SupportJob must reuse pooled scratch without growing ({scratch_after_1} -> {scratch_after_2})"
+        );
+    }
+
+    #[test]
+    fn stress_propagation_distinguishes_material_weight_steel_yield_and_brick_shear() {
+        // 1. Material-weighted vertical & cantilever load: concrete carries ~4x the mass & moment of wood.
+        let make_cantilever = |mat: u8, span: usize, tip_load_h: usize, tip_mat: u8| -> Region {
+            let mut r = Region::new([0, 0, 0], [40, 24, 10]);
+            let g = kind(EARTH, OWN);
+            let beam = kind(mat, OWN);
+            let load = kind(tip_mat, OWN);
+            for z in 0..10 {
+                for x in 0..40 {
+                    let idx = r.at(x, 0, z);
+                    r.cells[idx] = g;
+                }
+            }
+            // Vertical pillar at x = 4, z = 5, y = 1..10.
+            for y in 1..10 {
+                let idx = r.at(4, y, 5);
+                r.cells[idx] = beam;
+            }
+            // Horizontal cantilever arm along +x from x = 5..5+span at y = 9, z = 5.
+            for x in 5..(5 + span) {
+                let idx = r.at(x, 9, 5);
+                r.cells[idx] = beam;
+            }
+            // Tip weight stacked at the far end of the arm.
+            for dy in 1..=tip_load_h {
+                for dz in 4..=6 {
+                    let idx = r.at(4 + span, 9 + dy, dz);
+                    r.cells[idx] = load;
+                }
+            }
+            r
+        };
+
+        let wood_r = make_cantilever(WOOD, 10, 2, WOOD);
+        let conc_r = make_cantilever(CONCRETE, 10, 2, CONCRETE);
+        let wood_sf = analyze_stress(&wood_r);
+        let conc_sf = analyze_stress(&conc_r);
+        let root_idx = wood_r.at(4, 9, 5);
+        assert!(
+            conc_sf.vertical_load_kg[root_idx] > wood_sf.vertical_load_kg[root_idx] * 3.0,
+            "concrete cantilever must carry >3x the material-weighted load of wood: conc={}, wood={}",
+            conc_sf.vertical_load_kg[root_idx],
+            wood_sf.vertical_load_kg[root_idx]
+        );
+        assert!(
+            conc_sf.cantilever_moment[root_idx] > wood_sf.cantilever_moment[root_idx] * 3.0,
+            "concrete cantilever moment must exceed wood moment by >3x"
+        );
+
+        // 2. Ductile steel cantilever under heavy concrete tip load enters PlasticYield + emits stress-creaks.
+        let steel_r = make_cantilever(STEEL, 24, 12, STEEL);
+        let steel_sf = analyze_stress(&steel_r);
+        let steel_yields = steel_sf.yield_sites();
+        assert!(
+            !steel_yields.is_empty(),
+            "heavily loaded steel cantilever must enter PlasticYield (max_stress={:.3})",
+            steel_sf.max_stress
+        );
+        assert!(
+            steel_sf.shear_sites().is_empty(),
+            "ductile steel must yield plastically rather than fail by BrittleShear"
+        );
+        // Bending axis for a +X cantilever under -Y gravity should align with +Z.
+        assert!(
+            steel_yields[0].bend_axis[2].abs() > 0.9,
+            "bend axis for +X cantilever should point along Z, got {:?}",
+            steel_yields[0].bend_axis
+        );
+
+        // 3. Brittle brick cantilever under heavy load fails by BrittleShear (never PlasticYield).
+        let brick_r = make_cantilever(BRICK, 14, 8, BRICK);
+        let brick_sf = analyze_stress(&brick_r);
+        assert!(
+            !brick_sf.shear_sites().is_empty(),
+            "overloaded brick cantilever must fail by BrittleShear (max_stress={:.3})",
+            brick_sf.max_stress
+        );
+        assert!(
+            brick_sf.yield_sites().is_empty(),
+            "brittle brick must not enter ductile PlasticYield"
+        );
+        assert!(!brick_sf.creaks.is_empty(), "overloaded structure must emit StressCreakEvent");
+
+        // 4. Determinism: identical regions produce bit-exact stress fields and creak events.
+        let brick_sf2 = analyze_stress(&brick_r);
+        assert_eq!(brick_sf.stress, brick_sf2.stress);
+        assert_eq!(brick_sf.creaks, brick_sf2.creaks);
+    }
+
+    #[test]
+    fn upper_floor_impact_pancakes_multi_storey_slabs_and_stops_at_bedrock() {
+        // 3-storey brick floor slabs at y = 4, 8, 12 inside a 20x18x20 box on earth bedrock at y = 0..2.
+        let mut r = Region::new([0, 0, 0], [20, 18, 20]);
+        let earth = kind(EARTH, OWN);
+        let brick = kind(BRICK, OWN);
+        for z in 0..20 {
+            for x in 0..20 {
+                for y in 0..2 {
+                    let i = r.at(x, y, z);
+                    r.cells[i] = earth;
+                }
+                // Perimeter columns hold the 3 floor slabs up until punched through.
+                if x == 1 || x == 18 || z == 1 || z == 18 {
+                    for y in 2..=12 {
+                        let i = r.at(x, y, z);
+                        r.cells[i] = brick;
+                    }
+                }
+                for fy in [4usize, 8, 12] {
+                    if x >= 1 && x <= 18 && z >= 1 && z <= 18 {
+                        let i = r.at(x, fy, z);
+                        r.cells[i] = brick;
+                    }
+                }
+            }
+        }
+
+        // Heavy falling upper-floor slab (4000 kg at 85 cells/s) strikes top floor at (10, 12, 10).
+        let res = evaluate_pancake_crush(&mut r, [10, 12, 10], 4_000.0, 85.0, 3);
+        assert!(
+            res.stages.len() >= 2,
+            "heavy upper-floor impact must pancake through at least 2 storeys, got {} stages",
+            res.stages.len()
+        );
+        assert!(res.total_crushed_cells > 20, "pancaking must punch through slab cells");
+        assert!(res.accumulated_mass_kg > 4_000.0, "falling mass must grow with detached floor slabs");
+        assert!(!res.creaks.is_empty(), "pancaking crush must emit creak/crush events");
+        // Bedrock at y = 1 must remain intact.
+        assert_eq!(material(r.cells[r.at(10, 1, 10)]), EARTH, "bedrock must stop pancaking");
+
+        // Guardrails: non-finite / tiny impact produces empty result without panicking.
+        let bad = evaluate_pancake_crush(&mut r, [10, 12, 10], f32::NAN, 80.0, 3);
+        assert!(bad.stages.is_empty());
+
+        // Chunk-on-chunk pancaking: heavy brick slab crushes brittle brick chunk below, while steel resists.
+        let brick_hit = evaluate_chunk_pancake(1_800.0, 65.0, 900.0, BRICK, 240);
+        assert!(brick_hit.should_crush && brick_hit.knock_boost > 0.0);
+        assert_eq!(brick_hit.failure_mode, StructuralFailureMode::CompressionCrush);
+
+        let steel_hit = evaluate_chunk_pancake(1_800.0, 65.0, 1_800.0, STEEL, 240);
+        assert!(!steel_hit.should_crush, "ductile steel chunk must resist moderate brick-crushing impact");
     }
 }

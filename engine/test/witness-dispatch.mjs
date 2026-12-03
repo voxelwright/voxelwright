@@ -8,7 +8,14 @@
 //   - 0 ms deterministic contextual barks & RDR2/GTA 6 Greet/Antagonize social escalation
 //
 //   node engine/test/witness-dispatch.mjs
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createBarkEngine, classifySocialSpeech, districtTone, generateBark } from '../rules/barks.mjs'
+import { door, key } from '../mind/door.mjs'
+import { noted, readNotes } from '../mind/form.mjs'
+import { mind as mindModel } from '../mind/model.mjs'
+import { createSmartObjectRegistry } from '../rules/smart-objects.mjs'
 import { computeSearchWaypoints, createDispatch } from '../rules/dispatch.mjs'
 import {
   WITNESSED_MOST,
@@ -358,6 +365,144 @@ const check = (ok, what) => {
   const dB = descriptorOf({ look: { coat: 'blue' }, vehicle: { model: 'sedan', paint: 'white' } })
   const dC = descriptorOf({ look: { coat: 'blue' }, vehicle: { model: 'hatch', paint: 'black' } })
   check(descriptorsMatch(dA, dB).matched && !descriptorsMatch(dA, dC).matched, 'descriptorsMatch matches identical snapshots and rejects swapped vehicles')
+}
+
+// ── 7. #402 regressions: mind door leave/waiting, form constructor prototype, map pruning ──
+{
+  // #402 item 1: door.mind({ leave: true }) fails asks in `waiting` as well as `out`.
+  const answers = []
+  const d = door({
+    answer: (a) => answers.push(a),
+    send: () => {},
+  })
+  const voiceKey = key()
+  const fakeRes = () => ({ on: () => {} })
+  d.take(new URL(`http://localhost/world/minds?voice=${voiceKey}`), fakeRes())
+  d.think({ n: 1, ask: {} }) // handed out immediately into `out`
+  d.think({ n: 2, ask: {} }) // lands in `waiting` between polls (voice.held is null)
+  d.mind({ voice: voiceKey, leave: true }, fakeRes())
+  d.close()
+  check(
+    answers.some((a) => a.n === 1 && /gone/.test(a.failed)) && answers.some((a) => a.n === 2 && /gone/.test(a.failed)),
+    `door leave fails both in-flight and waiting asks immediately (${JSON.stringify(answers)})`,
+  )
+
+  // #402 item 2: form.mjs keyed() uses null-prototype so `constructor` note does not read Object.prototype.
+  const protoNote = readNotes('nothing structured', { constructor: { ask: 'x', is: 'words' } })
+  const notedPlain = noted({ constructor: { ask: 'x', is: 'words' } }, {})
+  check(!!protoNote.failed && notedPlain.constructor === null, `form.mjs never reads Object.prototype for constructor note (${JSON.stringify({ protoNote, notedPlain })})`)
+
+  // #402 item 3: dispatch.tick prunes finished witnesses, expired evaded BOLOs, and calm units; memory & smart-objects prune cooldowns & MRU.
+  const disp = createDispatch({ witnessTtl: 10, boloTtl: 20 })
+  const desc = descriptorOf({ look: { coat: 'green' } })
+  disp.reportIncident({
+    kind: 'theft', severity: 1, pos: [10, 10], district: 'mission', suspectId: 'p1', descriptor: desc,
+    witnesses: [{ id: 'w1', pos: [12, 12], seesSuspect: true, hasPhone: true }],
+    now: 0,
+  })
+  disp.tick(10) // witness reports -> BOLO active + unit investigating
+  disp.tick(20) // LOS grace -> searching
+  disp.tick(45) // search expires -> evaded + standing_down
+  disp.tick(55) // standing_down -> calm
+  disp.tick(100) // past witnessTtl & boloTtl -> pruned
+  const snap = disp.snapshot()
+  check(snap.witnesses.length === 0 && snap.bolos.length === 0 && snap.units.length === 0, `dispatch.tick prunes finished witnesses, expired BOLOs and calm units (${JSON.stringify({ w: snap.witnesses.length, b: snap.bolos.length, u: snap.units.length })})`)
+
+  const m = createMemory({ gossipCooldown: 5 })
+  m.recordWitnessed('a', { id: 'e1', t: 0, kind: 'blast', severity: 3, salience: 0.9, hops: 0 })
+  m.propagateGossip([{ id: 'a', pos: [0, 0], state: 'calm' }, { id: 'b', pos: [10, 0], state: 'calm' }], 10, 40)
+  const beforePrune = m.stats().cooldowns
+  m.propagateGossip([], 20, 40)
+  check(beforePrune === 1 && m.stats().cooldowns === 0, `memory prunes expired pairCooldowns (before=${beforePrune}, after=${m.stats().cooldowns})`)
+
+  const so = createSmartObjectRegistry({ mruWindowMs: 100 })
+  so.register({ id: 'bench', source: 'city', slots: [{ slotId: 'bench#0', kind: 'sit', pos: [0, 0, 0], capacity: 1 }] })
+  so.recordRecent('npc1', 'bench#0', 10)
+  const penBefore = so.mruPenaltyFor('npc1', so.getSlot('bench#0'), 20)
+  so.sweepExpired(200)
+  // Query back at t=20 (inside the 100ms window): only returns 0 if sweepExpired actually deleted the stale entry from actorMru!
+  const penAfter = so.mruPenaltyFor('npc1', so.getSlot('bench#0'), 20)
+  check(penBefore > 0 && penAfter === 0, `smart-objects sweepExpired actually deletes stale actorMru entry (before=${penBefore.toFixed(2)}, afterAt20=${penAfter})`)
+
+  // #402 item 3: barks.mjs prunes both maxExchanges overflow and stale (> 2 * escalationWindow) exchanges.
+  const barksCap = createBarkEngine({ escalationWindow: 10, maxExchanges: 2 })
+  barksCap.interact({ actorId: 'npc1', subjectId: 'p1', action: 'greet', now: 0 })
+  barksCap.interact({ actorId: 'npc2', subjectId: 'p1', action: 'greet', now: 1 })
+  barksCap.interact({ actorId: 'npc3', subjectId: 'p1', action: 'greet', now: 2 })
+  const afterCap = barksCap.interact({ actorId: 'npc1', subjectId: 'p1', action: 'greet', now: 3 })
+  check(afterCap.step === 1, `barks maxExchanges prunes oldest exchange (step=${afterCap.step})`)
+
+  const barksTtl = createBarkEngine({ escalationWindow: 10 })
+  barksTtl.interact({ actorId: 'npcA', subjectId: 'p1', action: 'greet', now: 0 })
+  barksTtl.interact({ actorId: 'npcB', subjectId: 'p1', action: 'greet', now: 25 }) // > 2 * 10 => prunes npcA
+  // Query back at now=5 (within escalationWindow of 0): only resets to step 1 if npcA was actually deleted at t=25!
+  const afterTtl = barksTtl.interact({ actorId: 'npcA', subjectId: 'p1', action: 'greet', now: 5 })
+  check(afterTtl.step === 1, `barks prunes stale exchanges past 2*escalationWindow (step=${afterTtl.step})`)
+
+  // #402 item 1: mind/door.mjs `watch` interval fails both `out` and `waiting` asks when an active voice goes quiet.
+  {
+    const origSetInterval = globalThis.setInterval
+    const origClearInterval = globalThis.clearInterval
+    const origNow = Date.now
+    let watchCb = null
+    let fakeNow = 1000
+    globalThis.setInterval = (fn) => { watchCb = fn; return { unref() { return this } } }
+    globalThis.clearInterval = () => {}
+    Date.now = () => fakeNow
+    const watchAnswers = []
+    let dWatch = null
+    try {
+      dWatch = door({ answer: (a) => watchAnswers.push(a), send: () => {} })
+      const vk = key()
+      const fakeRes = () => ({ on: () => {} })
+      dWatch.take(new URL(`http://localhost/world/minds?voice=${vk}`), fakeRes())
+      dWatch.think({ n: 10, ask: {} }) // handed out immediately into `out`
+      dWatch.think({ n: 11, ask: {} }) // queued in `waiting` while voice has no held poll
+      fakeNow += 11_000 // > QUIET_MOST (10_000)
+      watchCb?.()
+      check(
+        !dWatch.voiced && watchAnswers.some((a) => a.n === 10 && /gone/.test(a.failed)) && watchAnswers.some((a) => a.n === 11 && /gone/.test(a.failed)),
+        `door watch fails both out and waiting asks when voice goes quiet (${JSON.stringify(watchAnswers)})`,
+      )
+    } finally {
+      dWatch?.close()
+      globalThis.setInterval = origSetInterval
+      globalThis.clearInterval = origClearInterval
+      Date.now = origNow
+    }
+  }
+
+  // #402 item 2: mind/model.mjs default limit is 20_000 ms (matching think.mjs THOUGHT_MOST), not 30_000 ms.
+  {
+    const origSetTimeout = globalThis.setTimeout
+    const binDir = mkdtempSync(join(tmpdir(), 'engine-mind-limit-'))
+    const stubBin = join(binDir, 'hang.sh')
+    writeFileSync(stubBin, '#!/bin/sh\nexec sleep 30\n')
+    chmodSync(stubBin, 0o755)
+    let capturedLimit = null
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms >= 10_000) {
+        capturedLimit = ms
+        return origSetTimeout(fn, 25, ...args)
+      }
+      return origSetTimeout(fn, ms, ...args)
+    }
+    const m = mindModel({ system: 's', binary: stubBin })
+    let errMsg = ''
+    try {
+      await m.reply('hello')
+    } catch (e) {
+      errMsg = e.message
+    } finally {
+      globalThis.setTimeout = origSetTimeout
+      m.close()
+      rmSync(binDir, { recursive: true, force: true })
+    }
+    check(
+      capturedLimit === 20_000 && /took over 20 s/.test(errMsg),
+      `mind/model.mjs default reply limit is 20 s (capturedLimit=${capturedLimit}, err="${errMsg}")`,
+    )
+  }
 }
 
 if (failures.length) {

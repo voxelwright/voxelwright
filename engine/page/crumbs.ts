@@ -5,17 +5,19 @@
 // render via a single `pass.drawIndirect()` inside PR #209's shared TBDR overlay render pass.
 import { depthFor, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
-import type { View } from './march.ts'
+import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 
 /** Maximum concurrent GPU-simulated debris crumbs and sparks (power of 2 for 256 x 64 workgroups). */
 const MOST = 16384
+/** The core's material number for water (`kinds.rs` WATER): its dust is steam (#414). */
+const WATER = 5, WHITE = 1, STEAM = WATER | (WHITE << 8)
 /** Maximum carried cubes (gather.ts) drawn alongside GPU crumbs. */
 const CARRIED_MOST = 4096
 /** Floats per particle in the unified 64-byte GPU storage buffer. */
 const STRIDE_FLOATS = 16
 const STRIDE_BYTES = STRIDE_FLOATS * 4
-/** Compute uniform buffer size in bytes (72 words = 288 bytes). */
-const PARAMS_BYTES = 288
+/** Compute uniform buffer size in bytes (76 words = 304 bytes). */
+const PARAMS_BYTES = 304
 /** Indirect draw argument struct size in bytes (`[vertexCount, instanceCount, firstVertex, firstInstance]`). */
 const DRAW_INDIRECT_BYTES = 16
 /** Local heightfield grid sampled for GPU floor bounce fallback (16 x 16 = 256 samples). */
@@ -34,6 +36,9 @@ const FLAG_EMISSIVE = 1
 const FLAG_DEPTH_COLLIDE = 2
 const FLAG_STREAK = 4
 
+/** What a particle's `ground` holds when nothing said how high the land was where it was thrown. */
+const NO_GROUND = -1e9
+
 function hasDeviceSubgroups(device: GPUDevice): boolean {
   return (device.features as ReadonlySet<string>).has('subgroups')
 }
@@ -45,7 +50,7 @@ struct Particle {
   vel: vec3f,     // cells/s
   life: f32,      // remaining seconds (<= 0 dead)
   baseEdge: f32,  // unshrunk edge
-  rot: f32,       // spin scale / initial life
+  ground: f32,    // world height of the ground under where it was thrown (cells), or NO_GROUND
   kind: u32,      // 0 block, 1 shard, 2 splinter, 3 spark, 4 plasma
   flags: u32,     // bit 0 emissive, bit 1 depth-collide, bit 2 velocity-streak
 }
@@ -123,6 +128,8 @@ struct Params {
   viewProj: mat4x4f,
   invViewProj: mat4x4f,
   planes: array<vec4f, 6>,
+  depthSize: vec2f, // the picture's active size in the depth texture (dynamic resolution draws in its top-left corner)
+  pad2: vec2f,
 }
 
 struct DrawIndirectArgs {
@@ -140,13 +147,14 @@ struct DrawIndirectArgs {
 @group(0) @binding(5) var<storage, read_write> drawArgs: DrawIndirectArgs;
 ${sharedDecl}
 
-fn sampleFloor(rx: f32, rz: f32) -> f32 {
+// The patch is round the eye; outside it, a particle lands on the ground where it was thrown (own), not the eye's.
+fn sampleFloor(rx: f32, rz: f32, own: f32) -> f32 {
   let wx = rx + params.anchor.x;
   let wz = rz + params.anchor.z;
   let gx = (wx - params.floorOrigin.x) / params.floorStep;
   let gz = (wz - params.floorOrigin.y) / params.floorStep;
   if (gx < 0.0 || gz < 0.0 || gx >= 15.0 || gz >= 15.0) {
-    return params.defaultFloor - params.anchor.y;
+    return select(params.defaultFloor, own, own > ${(NO_GROUND / 10).toFixed(1)}) - params.anchor.y;
   }
   let x0 = u32(floor(gx));
   let z0 = u32(floor(gz));
@@ -221,10 +229,11 @@ fn cs_step_crumbs(
             if (clip.w > 0.5) {
               let ndc = clip.xyz / clip.w;
               if (abs(ndc.x) <= 0.995 && abs(ndc.y) <= 0.995 && ndc.z > 0.0 && ndc.z < 0.999) {
-                let dims = textureDimensions(depthTex);
-                let fdims = vec2f(dims);
+                // The picture is the active size, not the whole allocation (to.depth is kept at the tier's largest).
+                let alloc = vec2f(textureDimensions(depthTex));
+                let fdims = select(alloc, min(params.depthSize, alloc), all(params.depthSize > vec2f(0.0)));
                 let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-                let maxPx = vec2i(dims) - vec2i(1, 1);
+                let maxPx = vec2i(fdims) - vec2i(1, 1);
                 let px = clamp(vec2i(uv * fdims), vec2i(0, 0), maxPx);
                 let dC = textureLoad(depthTex, px, 0);
                 if (dC > 0.0001 && dC < 0.9995 && ndc.z > dC) {
@@ -260,7 +269,7 @@ fn cs_step_crumbs(
 
           // Heightfield floor fallback (always protects against falling under the terrain).
           let floorPad = 1.0 + pt.baseEdge * select(0.14, 0.5, pt.kind == 0u);
-          let floorY = sampleFloor(nextPos.x, nextPos.z) + floorPad;
+          let floorY = sampleFloor(nextPos.x, nextPos.z, pt.ground) + floorPad;
           if (nextPos.y < floorY) {
             nextPos.y = floorY;
             let bounce = select(0.25, 0.52, isSpark);
@@ -311,7 +320,7 @@ ${compactBlock}
 const RENDER_COMMON_WGSL = /* wgsl */ `
 ${PARTICLE_STRUCT_WGSL}
 
-struct U { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, pad0: f32, forward: vec3f, pad1: f32, sun: vec3f, day: f32 }
+struct U { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, direct: f32, forward: vec3f, pad1: f32, sun: vec3f, day: f32, ndcJitter: vec2f, pad2: vec2f }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 
@@ -381,7 +390,8 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
   }
   let world = at.xyz + p * at.w - u.eye;
   let d = dot(world, u.forward);
-  out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.colour = colour.rgb;
   out.n = n;
   out.seen = world;
@@ -390,21 +400,30 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
   return out;
 }
 
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+fn evalFs(in: Out) -> vec4f {
   if (in.emissive > 0.0) {
-    // Incandescent sparks & molten plasma droplets sit above glow.ts's bloom threshold.
-    let hot = in.colour * in.emissive;
-    let tone = hot / (hot + 0.55) * 1.48;
-    return vec4f(clamp(tone, vec3f(0.0), vec3f(1.0)), 1.0);
+    // Incandescent sparks & molten plasma droplets in linear HDR: about 3 to 5 while hot (emissive 1.1 to 2.2), over the
+    // day bloom threshold (2.35, glow.ts) and under fire (about 9), fading below it as they die.
+    return vec4f(in.colour * in.emissive * 2.4, 1.0);
   }
   let above = 0.5 + 0.5 * in.n.y;
-  var col = in.colour * (vec3f(1.0, 0.94, 0.84) * max(dot(in.n, u.sun), 0.0) * 2.4 * u.day + mix(vec3f(0.1, 0.095, 0.09), vec3f(0.3, 0.38, 0.5), above) * mix(0.06, 1.0, u.day));
+  var col = in.colour * (vec3f(1.0, 0.94, 0.84) * max(dot(in.n, u.sun), 0.0) * 2.4 * u.day * u.direct + mix(vec3f(0.1, 0.095, 0.09), vec3f(0.3, 0.38, 0.5), above) * mix(0.06, 1.0, u.day));
   if (in.glossy > 0.5) {
     let rd = normalize(in.seen);
     let hv = normalize(u.sun - rd);
-    col += vec3f(1.0, 0.96, 0.88) * pow(max(dot(in.n, hv), 0.0), 42.0) * 1.4 * u.day;
+    col += vec3f(1.0, 0.96, 0.88) * pow(max(dot(in.n, hv), 0.0), 42.0) * 1.4 * u.day * u.direct;
   }
   return vec4f(max(col, vec3f(0.0)), 1.0);
+}
+
+struct CrumbVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  return evalFs(in);
+}
+
+@fragment fn fs_vel(in: Out) -> CrumbVelOut {
+  return CrumbVelOut(evalFs(in), vec2f(2.0, 2.0));
 }
 `
 
@@ -447,12 +466,18 @@ export interface Crumbs {
   /** Throws `count` crumbs of one colour (linear red, green, blue) out of a ball at `at` (finest cells, the world's), `radius` cells across. */
   /** `lasts` is how many seconds they are there for (a few, unless said); `fast` how hard they are thrown, 1 as a blast throws. */
   burst(at: readonly [number, number, number], radius: number, count: number, colour: readonly [number, number, number], edge: number, lasts?: number, fast?: number, shard?: boolean | 'splinter'): void
-  /** Small bits released by the core. Wood and foliage break into matte slivers. */
+  /**
+   * Small bits released by the core. Wood and foliage break into matte slivers. Water is no bits at all: the core
+   * tells quenched fire's steam as dust of kind WATER (#414), and it goes to `steam` instead of falling as cubes.
+   */
   dust(at: readonly [number, number, number], kind: number, amount: number, colour: readonly [number, number, number]): void
+  /** Where water's dust goes (`dust`): a rising puff of steam, set by whoever owns the smoke. Unset, it is dropped. */
+  steam: ((at: readonly [number, number, number], amount: number) => void) | null
   /** Throws bright incandescent sparks (metallic parry sparks, ricochet sparks, molten plasma droplets) with GPU depth-bounce physics (#166). */
   spark(at: readonly [number, number, number], count?: number, options?: SparkOptions): void
   /**
-   * Binds (or clears) a scene depth texture for GPU screen-space collision bounce.
+   * Binds (or clears) a scene depth texture for GPU screen-space collision bounce. The picture is read from its
+   * top-left `to.size` (the size `prepare`/`draw` is given), so a texture allocated larger for dynamic resolution works.
    * When `viewProj` / `invViewProj` are omitted, they are built automatically from the frame's `View`.
    */
   setDepthSource(
@@ -462,17 +487,19 @@ export interface Crumbs {
   ): void
   /** Moves them `dt` seconds on. `ground` says how high the land is at a column. */
   step(dt: number, ground: (x: number, z: number) => number): void
+  /** Clears all live debris crumbs and sparks (GPU and CPU buffers), keeping registered `carried` callbacks. */
+  clear(): void
   /** Uploads spawns/uniforms and dispatches the GPU compute integration + frustum-cull compaction pass BEFORE a render pass begins; returns true when crumbs/sparks/carried cubes will draw. */
-  prepare(encoder: GPUCommandEncoder, to: Target, view: View): boolean
+  prepare(encoder: GPUCommandEncoder, to: Target, view: View, temporal?: OverlayTemporal): boolean
   /** Tells the next `draw()` call to run `prepare()` (including any wrappers on `draw`) and skip opening its own render pass so the caller can invoke `record(sharedPass)` inside a merged TBDR pass. */
-  defer(): void
+  defer(temporal?: OverlayTemporal): void
   /** True when the most recent `prepare()` / deferred `draw()` has geometry ready for `record(pass)`. */
   readonly ready: boolean
   /** Records the prepared crumbs, sparks (`drawIndirect`) and carried cubes into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
-  draw(encoder: GPUCommandEncoder, to: Target, view: View): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, temporal?: OverlayTemporal): void
   /** Where the light comes from and how much of the day it is. */
-  light(sun: readonly number[], day: number): void
+  light(sun: readonly number[], day: number, direct?: number): void
   readonly live: number
   /** True when integration and frustum compaction run in the WebGPU compute pipeline (0 ms main-thread particle stepping). */
   readonly gpuCompute: boolean
@@ -565,7 +592,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       : Promise.resolve(null),
   ])
 
-  const [pipelineDirect, pipelineIndirect, computePipeline] = await Promise.all([
+  const [pipelineDirect, pipelineDirectVel, pipelineIndirect, pipelineIndirectVel, computePipeline] = await Promise.all([
     device.createRenderPipelineAsync({
       label: 'crumbs-direct',
       layout: directRenderLayout,
@@ -575,10 +602,26 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     }),
     device.createRenderPipelineAsync({
+      label: 'crumbs-direct-vel',
+      layout: directRenderLayout,
+      vertex: { module: directModule, entryPoint: 'vs' },
+      fragment: { module: directModule, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
       label: 'crumbs-indirect',
       layout: indirectRenderLayout,
       vertex: { module: indirectModule, entryPoint: 'vs' },
       fragment: { module: indirectModule, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'crumbs-indirect-vel',
+      layout: indirectRenderLayout,
+      vertex: { module: indirectModule, entryPoint: 'vs' },
+      fragment: { module: indirectModule, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
     }),
@@ -593,7 +636,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
 
   const useGpu = computePipeline !== null
 
-  const uniforms = device.createBuffer({ label: 'crumbs uniforms', size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const uniforms = device.createBuffer({ label: 'crumbs uniforms', size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const instances = device.createBuffer({
     label: 'crumb instances',
     size: MOST * STRIDE_BYTES,
@@ -620,8 +663,9 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
     usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
   })
   // Reset template: 36 vertices per 3D voxel cube, 0 visible instances initially.
-  device.queue.writeBuffer(indirectResetBuf, 0, new Uint32Array([36, 0, 0, 0]))
-  device.queue.writeBuffer(indirectBuf, 0, new Uint32Array([36, 0, 0, 0]))
+  const indirectResetData = new Uint32Array([36, 0, 0, 0])
+  device.queue.writeBuffer(indirectResetBuf, 0, indirectResetData)
+  device.queue.writeBuffer(indirectBuf, 0, indirectResetData)
 
   const indirectBind = device.createBindGroup({
     label: 'crumbs-indirect-bg',
@@ -689,7 +733,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
   const paramsRaw = new ArrayBuffer(PARAMS_BYTES)
   const paramsF32 = new Float32Array(paramsRaw)
   const paramsU32 = new Uint32Array(paramsRaw)
-  const renderUniformF32 = new Float32Array(new ArrayBuffer(80))
+  const renderUniformF32 = new Float32Array(new ArrayBuffer(96))
   const floorHeights = new Float32Array(FLOOR_N * FLOOR_N)
   let floorOriginX = Infinity, floorOriginZ = Infinity, defaultFloor = 0
 
@@ -713,7 +757,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
   const pendingVx = new Float32Array(MOST), pendingVy = new Float32Array(MOST), pendingVz = new Float32Array(MOST)
   const pendingLife = new Float32Array(MOST), pendingEdge = new Float32Array(MOST), pendingSpin = new Float32Array(MOST)
   const pendingR = new Float32Array(MOST), pendingG = new Float32Array(MOST), pendingB = new Float32Array(MOST)
-  const pendingKind = new Uint8Array(MOST), pendingFlags = new Uint8Array(MOST)
+  const pendingKind = new Uint8Array(MOST), pendingFlags = new Uint8Array(MOST), pendingGround = new Float32Array(MOST)
   let pendingStart = 0
   let pendingCount = 0
 
@@ -739,8 +783,14 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
   let pendingDt = 0
   let lastAnchorX = 0, lastAnchorY = 0, lastAnchorZ = 0, hasAnchor = false
   let lastRefX = 0, lastRefZ = 0, hasRef = false
+  /** The ground `step` was last given: how high the land is where something is thrown. */
+  let groundOf: ((x: number, z: number) => number) | null = null
+  const groundAt = (x: number, z: number) => {
+    const g = groundOf ? groundOf(x, z) : NaN
+    return Number.isFinite(g) ? g : NO_GROUND
+  }
   let next = 0, cpuLive = 0
-  let sun: readonly number[] = [0.52, 0.62, 0.59], sunLength = Math.hypot(sun[0], sun[1], sun[2]), day = 1
+  let sun: readonly number[] = [0.52, 0.62, 0.59], sunLength = Math.hypot(sun[0], sun[1], sun[2]), day = 1, direct = 1
   const carried: Crumbs['carried'] = new Set()
 
   const emitParticle = (
@@ -748,7 +798,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
     vx: number, vy: number, vz: number,
     l: number, sz: number,
     r: number, g: number, b: number,
-    spinVal: number, kind: number, flags: number,
+    spinVal: number, kind: number, flags: number, under: number,
   ) => {
     const i = (next++) & (MOST - 1)
     lastRefX = x; lastRefZ = z; hasRef = true
@@ -767,7 +817,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
     pendingVx[i] = vx; pendingVy[i] = vy; pendingVz[i] = vz
     pendingLife[i] = l; pendingEdge[i] = sz; pendingSpin[i] = spinVal
     pendingR[i] = r; pendingG[i] = g; pendingB[i] = b
-    pendingKind[i] = kind; pendingFlags[i] = flags
+    pendingKind[i] = kind; pendingFlags[i] = flags; pendingGround[i] = under
     const expire = simTime + l
     if (expire > maxExpire) maxExpire = expire
     gpuAliveHint = Math.min(MOST, gpuAliveHint + 1)
@@ -829,7 +879,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
         spawnF32[o + 10] = pendingVz[i]
         spawnF32[o + 11] = pendingLife[i]
         spawnF32[o + 12] = pendingEdge[i]
-        spawnF32[o + 13] = pendingLife[i]
+        spawnF32[o + 13] = pendingGround[i]
         spawnU32[o + 14] = pendingKind[i]
         spawnU32[o + 15] = pendingFlags[i]
       }
@@ -844,18 +894,43 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
   }
 
   let preparedGpu = false, preparedCpu = 0, preparedCarried = 0, deferred = false
+  let deferredTemporal: OverlayTemporal | undefined
+  let preparedWriteVel = false
   const self: Crumbs = {
     carried,
     get ready() { return preparedGpu || preparedCpu > 0 || preparedCarried > 0 },
-    defer() { deferred = true },
+    defer(temporal) { deferred = true; deferredTemporal = temporal },
     get gpuCompute() { return useGpu },
     get capacity() { return MOST },
     get usesSubgroups() { return useGpu && usesSubgroups },
     get indirectBuffer() { return useGpu ? indirectBuf : null },
-    light(from, isDay) { sun = from; sunLength = Math.hypot(sun[0], sun[1], sun[2]) || 1; day = isDay },
+    light(from, isDay, isDirect = 1) { sun = from; sunLength = Math.hypot(sun[0], sun[1], sun[2]) || 1; day = isDay; direct = isDirect },
     get live() {
       if (!useGpu) return cpuLive
       return simTime < maxExpire ? gpuAliveHint : 0
+    },
+    clear() {
+      pendingCount = 0
+      pendingStart = 0
+      next = 0
+      gpuAliveHint = 0
+      maxExpire = simTime
+      pendingDt = 0
+      hasAnchor = false
+      hasRef = false
+      floorOriginX = Infinity
+      floorOriginZ = Infinity
+      preparedGpu = false
+      preparedCpu = 0
+      preparedCarried = 0
+      if (cpuLife) cpuLife.fill(0)
+      cpuLive = 0
+      if (useGpu) {
+        // Zero the GPU particle buffer so later spawns never resurrect pre-reset slots.
+        spawnF32.fill(0)
+        device.queue.writeBuffer(instances, 0, spawnF32)
+        device.queue.writeBuffer(indirectBuf, 0, indirectResetData)
+      }
     },
     setDepthSource(depthTex, viewProj, invViewProj) {
       if (!depthTex) {
@@ -877,8 +952,11 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       customViewProj = viewProj ? Float32Array.from(viewProj) : null
       customInvViewProj = invViewProj ? Float32Array.from(invViewProj) : null
     },
+    steam: null,
     dust(this: Crumbs, at, kind, amount, colour) {
       const material = kind & 15
+      // Only quenched fire's record (kind(WATER, WHITE), fire.rs) is steam; a bullet chipping water or a blasted water prop still splashes.
+      if (kind === STEAM) { this.steam?.(at, amount); return }
       if (material === 10 || material === 13) {
         this.burst(at, 1.3, Math.min(28, amount), colour, 0.24, 2.5, 0.38, 'splinter')
       } else {
@@ -889,6 +967,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       const n = Math.min(Math.max(0, Math.round(count)), 1024)
       const kind = shard === 'splinter' ? KIND_SPLINTER : shard ? KIND_SHARD : KIND_BLOCK
       const flags = FLAG_DEPTH_COLLIDE
+      const under = n > 0 ? groundAt(at[0], at[2]) : NO_GROUND
       for (let k = 0; k < n; k++) {
         // Somewhere in the ball, thrown outwards and up.
         let dx = 0, dy = 0, dz = 0
@@ -904,7 +983,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
           dx * speed, dy * speed + (20 + Math.random() * 30) * fast, dz * speed,
           l, edge,
           colour[0] * shade, colour[1] * shade, colour[2] * shade,
-          spinVal, kind, flags,
+          spinVal, kind, flags, under,
         )
       }
     },
@@ -923,6 +1002,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       const dz0 = hasDir ? dir[2] / dLen : 0
       const kind = plasma ? KIND_PLASMA : KIND_SPARK
       const flags = FLAG_EMISSIVE | FLAG_DEPTH_COLLIDE | FLAG_STREAK
+      const under = count > 0 ? groundAt(at[0], at[2]) : NO_GROUND
 
       for (let k = 0; k < count; k++) {
         let rx = 0, ry = 0, rz = 0
@@ -953,11 +1033,12 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
           lasts * (0.55 + Math.random() * 0.85),
           baseSize * (0.7 + Math.random() * 0.65),
           r, g, b,
-          0, kind, flags,
+          0, kind, flags, under,
         )
       }
     },
     step(dt, ground) {
+      groundOf = ground
       if (useGpu) {
         // Near-0 ms main-thread integration: accumulate dt for the GPU compute pass and keep floor patch warm.
         simTime += dt
@@ -996,7 +1077,8 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
         }
       }
     },
-    prepare(encoder, to, view) {
+    prepare(encoder, to, view, temporal) {
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
       const ax = Math.floor(view.eye[0] / 64) * 64
       const ay = Math.floor(view.eye[1] / 64) * 64
       const az = Math.floor(view.eye[2] / 64) * 64
@@ -1070,6 +1152,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
           anchorCam.up = view.up
           anchorCam.tanHalf = view.tanHalf
           writeFrustumPlanesFromCamera(paramsF32, 48, anchorCam, aspect, NEAR, FAR)
+          paramsF32[72] = to.size[0]; paramsF32[73] = to.size[1]
 
           device.queue.writeBuffer(computeUniforms, 0, paramsRaw)
           pendingDt = 0
@@ -1102,7 +1185,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
           spawnF32[o + 10] = cpuV[i * 3 + 2]
           spawnF32[o + 11] = cpuLife[i]
           spawnF32[o + 12] = cpuEdge[i]
-          spawnF32[o + 13] = cpuLife[i]
+          spawnF32[o + 13] = NO_GROUND
           spawnU32[o + 14] = cpuKind[i]
           spawnU32[o + 15] = cpuFlags[i]
         }
@@ -1131,7 +1214,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       renderUniformF32[8] = view.up[0]
       renderUniformF32[9] = view.up[1]
       renderUniformF32[10] = view.up[2]
-      renderUniformF32[11] = 0
+      renderUniformF32[11] = direct
       renderUniformF32[12] = view.forward[0]
       renderUniformF32[13] = view.forward[1]
       renderUniformF32[14] = view.forward[2]
@@ -1140,30 +1223,38 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat): Promi
       renderUniformF32[17] = sun[1] * invSun
       renderUniformF32[18] = sun[2] * invSun
       renderUniformF32[19] = day
+      renderUniformF32[20] = temporal?.ndcJitter[0] ?? 0
+      renderUniformF32[21] = temporal?.ndcJitter[1] ?? 0
+      renderUniformF32[22] = 0
+      renderUniformF32[23] = 0
       device.queue.writeBuffer(uniforms, 0, renderUniformF32)
       return true
     },
     record(pass) {
       if (!preparedGpu && preparedCpu === 0 && preparedCarried === 0) return
+      const directPipe = preparedWriteVel ? pipelineDirectVel : pipelineDirect
+      const indirectPipe = preparedWriteVel ? pipelineIndirectVel : pipelineIndirect
       if (preparedGpu) {
-        pass.setPipeline(pipelineIndirect)
+        pass.setPipeline(indirectPipe)
         pass.setBindGroup(0, indirectBind)
         pass.drawIndirect(indirectBuf, 0)
       } else if (preparedCpu > 0) {
-        pass.setPipeline(pipelineDirect)
+        pass.setPipeline(directPipe)
         pass.setBindGroup(0, cpuDirectBind)
         pass.draw(36, preparedCpu)
       }
       if (preparedCarried > 0) {
-        pass.setPipeline(pipelineDirect)
+        pass.setPipeline(directPipe)
         pass.setBindGroup(0, carriedDirectBind)
         pass.draw(36, preparedCarried)
       }
     },
-    draw(encoder, to, view) {
+    draw(encoder, to, view, temporal) {
       const skipPass = deferred
+      const t = temporal ?? deferredTemporal
       deferred = false
-      if (!self.prepare(encoder, to, view) || skipPass) return
+      deferredTemporal = undefined
+      if (!self.prepare(encoder, to, view, t) || skipPass) return
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },

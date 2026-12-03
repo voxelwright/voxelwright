@@ -14,6 +14,16 @@ export interface Lent {
   rest(): void
   /** Ends the worker now, whatever it owes. */
   end(): void
+  /**
+   * Ends the worker now and tells everyone who shares it (`SharedLentPeer.onError`), so that what they asked of it is
+   * asked again of the next one (#330). A worker of one caller's own has no one else to tell: that caller resets itself.
+   */
+  fail(reason: string): void
+  /**
+   * How long the worker has said nothing while owed something, ms: since its last answer, or since it was made or
+   * asked again after resting. 0 with no worker. A worker that is slow but answering is never this long quiet.
+   */
+  quiet(): number
   /** Whether there is a worker now. */
   readonly live: boolean
   /** How many workers have been made. */
@@ -22,15 +32,28 @@ export interface Lent {
 
 /** A worker made by `make` when first asked for and ended once `busy()` has been false for `idle` ms after an answer. */
 export function lent(make: () => Worker, busy: () => boolean, idle = LENT_IDLE): Lent {
-  let worker: Worker | null = null, timer: ReturnType<typeof setTimeout> | undefined, made = 0
+  let worker: Worker | null = null, timer: ReturnType<typeof setTimeout> | undefined, made = 0, heard = 0
   const end = () => { clearTimeout(timer); timer = undefined; worker?.terminate(); worker = null }
   return {
-    get() { clearTimeout(timer); timer = undefined; if (!worker) { worker = make(); made++ } return worker },
+    get() {
+      // Asked again after resting (the idle timer was set: nothing was owed), the quiet is counted from now.
+      if (timer !== undefined) heard = performance.now()
+      clearTimeout(timer); timer = undefined
+      if (!worker) {
+        const w = worker = make()
+        made++
+        heard = performance.now()
+        w.addEventListener('message', () => { if (w === worker) heard = performance.now() })
+      }
+      return worker
+    },
     rest() {
       clearTimeout(timer)
       timer = worker && !busy() ? setTimeout(() => { timer = undefined; if (!busy()) end() }, idle) : undefined
     },
     end,
+    fail: end,
+    quiet: () => (worker ? performance.now() - heard : 0),
     get live() { return !!worker },
     get made() { return made },
   }
@@ -53,25 +76,29 @@ export interface SharedLent {
  */
 export function sharedLent(make: () => Worker, idle = LENT_IDLE): SharedLent {
   const peers = new Set<SharedLentPeer>()
-  let worker: Worker | null = null, timer: ReturnType<typeof setTimeout> | undefined, made = 0
+  let worker: Worker | null = null, timer: ReturnType<typeof setTimeout> | undefined, made = 0, heard = 0
   const anyBusy = () => { for (const p of peers) if (p.busy()) return true; return false }
   const end = () => { clearTimeout(timer); timer = undefined; worker?.terminate(); worker = null }
   const rest = () => {
     clearTimeout(timer)
     timer = worker && !anyBusy() ? setTimeout(() => { timer = undefined; if (!anyBusy()) end() }, idle) : undefined
   }
-  const fail = (w: Worker, reason: string) => {
-    if (w !== worker) return
+  // Ending the shared worker without telling its peers leaves what they asked of it owed for ever (#330): their
+  // `busy()` stays true, so the next worker is never let go either.
+  const failAll = (reason: string) => {
     end()
     for (const p of peers) p.onError?.(reason)
   }
+  const fail = (w: Worker, reason: string) => { if (w === worker) failAll(reason) }
   const get = () => {
+    if (timer !== undefined) heard = performance.now()
     clearTimeout(timer); timer = undefined
     if (!worker) {
       const w = make()
       worker = w
       made++
-      w.onmessage = (e) => { if (w !== worker) return; for (const p of peers) p.onMessage(e); rest() }
+      heard = performance.now()
+      w.onmessage = (e) => { if (w !== worker) return; heard = performance.now(); for (const p of peers) p.onMessage(e); rest() }
       w.onerror = (e) => { e.preventDefault?.(); fail(w, `shared worker error: ${e.message || 'unknown'}`) }
       w.onmessageerror = () => fail(w, 'shared worker messageerror')
     }
@@ -84,6 +111,8 @@ export function sharedLent(make: () => Worker, idle = LENT_IDLE): SharedLent {
         get,
         rest,
         end,
+        fail: failAll,
+        quiet: () => (worker ? performance.now() - heard : 0),
         get live() { return !!worker },
         get made() { return made },
       }

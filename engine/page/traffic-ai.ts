@@ -332,7 +332,7 @@ export function isLaneClear(q: LaneClearQuery, obstacles: readonly ObstacleBox[]
   const tz = q.z + rz * q.lateralShift
   const mx = q.x + rx * (q.lateralShift * 0.5)
   const mz = q.z + rz * (q.lateralShift * 0.5)
-  const scanR = Math.max(fwdClear, rearClear) + 260
+  const baseScanR = Math.max(fwdClear, rearClear) + 260
 
   for (let i = 0; i < obstacles.length; i++) {
     const ob = obstacles[i]
@@ -340,6 +340,9 @@ export function isLaneClear(q: LaneClearQuery, obstacles: readonly ObstacleBox[]
     // Vertically separated decks on multi-level viaducts / underpasses (> 2.5 m = 25 cells) never block lane changes (#249).
     if (q.y !== undefined && ob.y !== undefined && Math.abs(q.y - ob.y) > 25) continue
     const dxT = ob.x - tx, dzT = ob.z - tz
+    const scanR = q.opposingLane
+      ? Math.max(baseScanR, fwdClear + 150 + (q.v + Math.max(0, ob.v)) * 6.0 + ob.halfL + ob.halfW + 32)
+      : baseScanR
     if (Math.abs(dxT) > scanR || Math.abs(dzT) > scanR) continue
 
     // 1. Direct OBB clearance at target lane position (zero overlap invariant).
@@ -370,9 +373,9 @@ export function isLaneClear(q: LaneClearQuery, obstacles: readonly ObstacleBox[]
       return false
     }
 
-    // Opposing lane pass: require generous clear sightline against oncoming vehicles.
+    // Opposing lane pass: require a ~6 s closing sightline against oncoming vehicles (#379).
     if (q.opposingLane && dot < -0.5) {
-      const closingNeed = fwdClear + 150 + (q.v + ob.v) * 1.4
+      const closingNeed = fwdClear + 150 + (q.v + ob.v) * 6.0
       if (along > -q.halfL - obAlongHalf - 10 && along < closingNeed + obAlongHalf) return false
     }
 
@@ -425,6 +428,7 @@ export interface TunnelCheckRoad {
   readonly key: string
   readonly flags: number
   readonly tunnel?: boolean
+  readonly excavatedTunnel?: boolean
   readonly layer?: number
   readonly highway?: string
   readonly next: readonly string[]
@@ -443,7 +447,8 @@ export function isClosedTunnelApproach(
 ): boolean {
   // Only apply to one-way roads (two-way streets can turn around cleanly; one-way freeway approaches cannot).
   if ((road.flags & 1) === 0) return false
-  if (road.tunnel || (road.layer ?? 0) < 0) return true
+  const isClosed = (r: TunnelCheckRoad) => !r.excavatedTunnel && (r.tunnel || (r.layer ?? 0) < 0)
+  if (isClosed(road)) return true
   if (!road.next.length) return false
   let sawTunnel = false
   const visited = new Set<string>([road.key])
@@ -455,7 +460,7 @@ export function isClosedTunnelApproach(
       const n = getRoad(nk)
       // Unloaded frontier (e.g. Golden Gate Bridge heading into Marin): NOT a closed tunnel dead-end!
       if (!n) return false
-      if (n.tunnel || (n.layer ?? 0) < 0) {
+      if (isClosed(n)) {
         sawTunnel = true
         continue
       }
@@ -475,6 +480,7 @@ export interface DeadEndCheckRoad {
   readonly next: readonly string[]
   readonly blocked?: boolean
   readonly tunnel?: boolean
+  readonly excavatedTunnel?: boolean
   readonly layer?: number
   readonly open?: boolean | null
 }
@@ -498,7 +504,7 @@ export function isDeadEndApproach(
     const st = state.get(r.key)
     if (st === 1) return true
     if (st === 2) return false
-    if (r.blocked || r.tunnel || (r.layer ?? 0) < 0) {
+    if (r.blocked || (!r.excavatedTunnel && (r.tunnel || (r.layer ?? 0) < 0))) {
       state.set(r.key, 2)
       return false
     }

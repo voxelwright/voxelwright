@@ -49,7 +49,7 @@ export function site(paths, docsJson) {
   const pages = paths.filter(path => /^guide\/[^/]+\.mdx?$/.test(path))
   const listed = navigation(JSON.parse(docsJson))
   const slugs = pages.map(page => page.slice('guide/'.length).replace(/\.mdx?$/, ''))
-  for (const slug of slugs) if (!listed.includes(slug)) errors.push(`guide/${slug}.md is missing from the navigation in guide/docs.json`)
+  for (let i = 0; i < pages.length; i++) if (!listed.includes(slugs[i])) errors.push(`${pages[i]} is missing from the navigation in guide/docs.json`)
   for (const slug of listed) if (!slugs.includes(slug)) errors.push(`guide/docs.json lists ${slug}, which has no page`)
   for (const slug of new Set(listed)) if (listed.indexOf(slug) !== listed.lastIndexOf(slug)) errors.push(`guide/docs.json lists ${slug} twice`)
   return errors

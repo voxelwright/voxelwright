@@ -3,19 +3,21 @@
 // palette to read them with; the answer is its outside faces (fine.ts `faces`), handed back without a copy. Asked with
 // `cells`, the answer is the look's cells themselves instead, for a car brought to life (decoding them on the page's
 // thread cost a frame when someone got in). Asked with `reach`, its faces come with their smooth words too (#38,
-// fine.ts `facesWithSmooth`): an outside look's, not the finer look of a car's inside, which stays as it was made.
+// fine.ts `facesWithSmooth`): an outside look's, and the kept cars' finer look of their cabin (sf/cabin.mjs).
 import { coarser, sculptCoupe, type CoupeSpec } from './car-sculpt.ts'
-import { faces, facesWithSmooth } from './fine.ts'
+import { decodeSurface, faces, facesWithSmooth } from './fine.ts'
 import { loadFineCore, wasmSculptCoupeBundle, wasmUnrunAndFaces } from './fine-core.ts'
 import { buildRobotaxiModel } from './robotaxi.ts'
 import { ROBOTAXI_SERVICES } from './robotaxi-services.ts'
 import { unrun } from './runs.ts'
+import { releaseBuffer } from './wasm.ts'
 
 type AskMsg = {
   key: string | number
   runs?: string
   kinds?: number[]
   raw?: Uint16Array
+  surface?: string | Uint32Array
   size?: [number, number, number]
   cells?: boolean
   reach?: number
@@ -57,10 +59,11 @@ function handle(data: AskMsg) {
   }
 
   const { runs, kinds, size } = data
-  if (!size) return
+  if (!size) { worker.postMessage({ key, error: 'asked with no size' }); return }
   // Zero-copy Wasm decode + face meshing when runs are sent and raw cells aren't requested.
   if (!data.raw && !data.cells && runs !== undefined && kinds) {
-    const fast = wasmUnrunAndFaces(runs, size, kinds, data.reach)
+    const surfaceB64 = typeof data.surface === 'string' ? data.surface : undefined
+    const fast = wasmUnrunAndFaces(runs, size, kinds, data.reach, surfaceB64)
     if (fast) {
       if (fast.smooth) worker.postMessage({ key, faces: fast.faces, smooth: fast.smooth, filled: fast.filled }, [fast.faces.buffer, fast.smooth.buffer])
       else worker.postMessage({ key, faces: fast.faces, filled: fast.filled }, [fast.faces.buffer])
@@ -73,7 +76,8 @@ function handle(data: AskMsg) {
   let filled = 0
   for (let i = 0; i < cells.length; i++) if (cells[i]) filled++
   if (data.reach) {
-    const made = facesWithSmooth(cells, size, data.reach)
+    const surfacePairs = data.surface ? (typeof data.surface === 'string' ? decodeSurface(data.surface) : data.surface) : null
+    const made = facesWithSmooth(cells, size, data.reach, surfacePairs)
     worker.postMessage({ key, faces: made.faces, smooth: made.smooth, filled }, [made.faces.buffer, made.smooth.buffer])
     return
   }
@@ -88,6 +92,9 @@ self.onmessage = (e: MessageEvent<AskMsg>) => {
       handle(data)
     } catch (err) {
       worker.postMessage({ key: data?.key, error: err instanceof Error ? err.message : String(err) })
+    } finally {
+      if (data?.raw) releaseBuffer(data.raw.buffer)
+      if (data?.surface instanceof Uint32Array) releaseBuffer(data.surface.buffer)
     }
   }
   if (coreReady) { run(); return }

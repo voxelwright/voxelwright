@@ -143,10 +143,10 @@ if (useSf) {
       return handleInbox(req, res, url)
     },
   })
-  targetUrl = `${site.url}/sf/index.html?telemetry=1&rest=0&sound=0`
+  targetUrl = `${site.url}/sf/index.html?telemetry=1&rest=0&sound=0&fault-injection=1`
 } else {
   server = await serve('/dev/null', ['--inbox', inboxDir])
-  targetUrl = `${server.url}/city?fly=0&scale=0.6&sound=0`
+  targetUrl = `${server.url}/city?fly=0&scale=0.6&sound=0&fault-injection=1`
 }
 
 const baseUrl = site ? site.url : server.url
@@ -293,9 +293,11 @@ try {
   check(listed.crashes.length >= 1 && formatCrashLine(listed.crashes[0]).includes('[UNCLEAN_EXIT]'), `inbox.mjs lists and formats unclean_exit (${listed.crashes.length} entries)`)
   const extracted = extractUncleanExit(crashBundle)
   check(extracted?.previousSessionId === preCrash.sessionId && extracted?.gpuBytes > 0 && extracted?.wasmBytes > 0, 'inbox.mjs extractUncleanExit extracts GPU/WASM/session fields')
-  const scanned = scanInbox(inboxDir, { since: 'all' })
+  const scannedDefault = scanInbox(inboxDir, { since: 'all' })
+  check(scannedDefault.totals.sessionCount === 0 && scannedDefault.totals.skippedFaultInjectionSessions >= 1, `scan.mjs skips fault-injection crash-blackbox session by default (skipped=${scannedDefault.totals.skippedFaultInjectionSessions})`)
+  const scanned = scanInbox(inboxDir, { since: 'all', includeFaultInjection: true })
   const uncleanCluster = scanned.clusters.find((c) => c.kind === 'unclean_exit')
-  check(!!uncleanCluster && uncleanCluster.severity === 'critical' && scanned.totals.uncleanExitCount >= 1, `scan.mjs clusters unclean_exit as critical (${uncleanCluster?.signature})`)
+  check(!!uncleanCluster && uncleanCluster.severity === 'critical' && scanned.totals.uncleanExitCount >= 1, `scan.mjs clusters unclean_exit as critical when --include-fault-injection is set (${uncleanCluster?.signature})`)
   const brief = uncleanCluster ? briefForCluster(uncleanCluster) : ''
   check(brief.includes('crash breadcrumb:') && brief.includes(preCrash.sessionId), 'scan.mjs briefForCluster includes sanitized crash breadcrumb')
   const replayInfo = readUncleanExit(crashBundle)

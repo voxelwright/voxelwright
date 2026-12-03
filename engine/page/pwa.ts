@@ -334,7 +334,7 @@ export function bindRadioMediaSession(
   }
 
   const sync = (st: RadioState) => {
-    const on = st.driving && (st.active || (st.track !== null && !(st.provider === 'fm' && st.index <= 0)))
+    const on = st.active || (st.track !== null && !(st.provider === 'fm' && st.index <= 0))
     if (!on) {
       if (lastPlayback !== 'none') {
         ms.playbackState = 'none'
@@ -371,23 +371,23 @@ export function bindRadioMediaSession(
   }
 
   setHandler('play', () => {
-    if (radio.state.driving && !radio.state.playing) radio.togglePlay()
+    if (!radio.state.playing) radio.togglePlay()
   })
   setHandler('pause', () => {
-    if (radio.state.driving && radio.state.playing) radio.togglePlay()
+    if (radio.state.playing) radio.togglePlay()
   })
   setHandler('nexttrack', () => {
-    if (!radio.state.driving) return
+    if (!radio.state.active && radio.state.provider === 'fm' && radio.state.index <= 0) return
     if (radio.state.provider === 'fm') radio.cycle(1)
     else void radio.nextTrack()
   })
   setHandler('previoustrack', () => {
-    if (!radio.state.driving) return
+    if (!radio.state.active && radio.state.provider === 'fm' && radio.state.index <= 0) return
     if (radio.state.provider === 'fm') radio.cycle(-1)
     else void radio.prevTrack()
   })
   setHandler('stop', () => {
-    if (radio.state.driving) radio.tune(0)
+    if (radio.state.active || radio.state.playing) radio.tune(0)
   })
 
   const unsub = radio.subscribe(sync)

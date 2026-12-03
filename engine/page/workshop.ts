@@ -135,6 +135,7 @@ export function workshop(over: Hud, asker: Asker): Workshop {
   const show = (to: boolean) => { open = to; if (open) void refresh(); else draw() }
   chip.addEventListener('click', () => show(!open))
   // Asked when the page starts and now and then: a rule written from the bar, or from a terminal, adds to the list.
-  if (asker.known) { void refresh(); setInterval(() => { if (!document.hidden && !reading) void refresh() }, 15_000) }
+  // (Not while the focus is in the list: drawn again under it, a key in focus was taken away from the keyboard. #384)
+  if (asker.known) { void refresh(); setInterval(() => { if (!document.hidden && !reading && !panel.contains(document.activeElement)) void refresh() }, 15_000) }
   return { refresh, show, get open() { return open } }
 }

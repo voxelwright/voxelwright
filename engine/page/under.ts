@@ -5,10 +5,10 @@
 // against the depth of what is marched, darkening what is drawn there. Its shadow cast across the street by a low sun
 // is not this: that is the body's cells in the sun's maps.
 import { shader, type Target } from '../probe/gpu.ts'
-import type { View } from './march.ts'
+import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 
 const CODE = /* wgsl */ `
-struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, pad: f32 }
+struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, pad: f32, ndcJitter: vec2f, pad1: vec2f }
 @group(0) @binding(0) var<uniform> u: U;
 struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) dark: f32 }
 const NEAR = 1.0;
@@ -16,19 +16,27 @@ const FAR = 100000.0;
 // A corner: where it is from the eye (the world's cells), where it is across the quad (-1 to 1), and how dark the middle is.
 @vertex fn vs(@location(0) at: vec3f, @location(1) uv: vec2f, @location(2) dark: f32) -> Out {
   let d = dot(at, u.forward);
+  let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
   var out: Out;
-  out.pos = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = uv;
   out.dark = dark;
   return out;
 }
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+fn evalFs(in: Out) -> vec4f {
   // A rounded box: nearly its footprint, softening to nothing at the quad's edge.
   let q = abs(in.uv);
   let r = pow(pow(q.x, 4.0) + pow(q.y, 4.0), 0.25);
   let a = in.dark * (1.0 - smoothstep(0.45, 1.0, r));
   let linA = 1.0 - pow(1.0 - clamp(a, 0.0, 0.95), 2.0);
   return vec4f(0.0, 0.0, 0.0, linA);
+}
+struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  return evalFs(in);
+}
+@fragment fn fs_vel(in: Out) -> VelOut {
+  return VelOut(evalFs(in), vec2f(0.0));
 }
 `
 
@@ -37,7 +45,7 @@ export interface Shade { at: readonly [number, number, number]; yaw: number; hal
 
 export interface Under {
   /** Prepares vertex and uniform buffers before a render pass begins; returns true when at least one shadow quad will draw. */
-  prepare(to: Target, view: View, shades: readonly Shade[], ground: (x: number, y: number, z: number) => number, light: number, sun: readonly [number, number, number]): boolean
+  prepare(to: Target, view: View, shades: readonly Shade[], ground: (x: number, y: number, z: number) => number, light: number, sun: readonly [number, number, number], temporal?: OverlayTemporal): boolean
   /** Records the prepared shadow quads into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   /** Darkens the ground under each thing; `ground(x, y, z)` is the height of what is under a place (cells), looked for down from `y`; `light` how much of the sky's light there is to keep out (0 to 1). */
@@ -48,21 +56,40 @@ const MOST = 16, FLOATS = 6
 
 export async function under(device: GPUDevice, format: GPUTextureFormat): Promise<Under> {
   const module = await shader(device, 'under', CODE)
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'under', layout: 'auto',
-    vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: FLOATS * 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x2' }, { shaderLocation: 2, offset: 20, format: 'float32' }] }] },
-    // What is there is kept by one less what is drawn: darkened, never lit.
-    fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
-    primitive: { topology: 'triangle-list' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-  })
-  const uniforms = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const bgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
+  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
+  const vertexState: GPUVertexState = {
+    module,
+    entryPoint: 'vs',
+    buffers: [{ arrayStride: FLOATS * 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x2' }, { shaderLocation: 2, offset: 20, format: 'float32' }] }],
+  }
+  const colorTarget: GPUColorTargetState = { format, blend: { color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }
+  const [pipeline, pipelineVel] = await Promise.all([
+    device.createRenderPipelineAsync({
+      label: 'under', layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: { module, entryPoint: 'fs', targets: [colorTarget] },
+      primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'under-vel', layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: { module, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+      primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    }),
+  ])
+  const uniforms = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const corners = device.createBuffer({ size: MOST * 6 * FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }] })
+  const bind = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
   const data = new Float32Array(MOST * 6 * FLOATS)
+  const uData = new Float32Array(16)
   let prepared = 0
+  let preparedWriteVel = false
   const self: Under = {
-    prepare(to, view, shades, ground, light, sun) {
+    prepare(to, view, shades, ground, light, sun, temporal) {
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
       let n = 0
       for (const s of shades) {
         if (n === MOST) break
@@ -83,13 +110,17 @@ export async function under(device: GPUDevice, format: GPUTextureFormat): Promis
       }
       prepared = n
       if (!n) return false
-      device.queue.writeBuffer(uniforms, 0, Float32Array.from([...view.right, view.tanHalf, ...view.up, to.size[0] / to.size[1], ...view.forward, 0]))
+      uData[0] = view.right[0]; uData[1] = view.right[1]; uData[2] = view.right[2]; uData[3] = view.tanHalf
+      uData[4] = view.up[0]; uData[5] = view.up[1]; uData[6] = view.up[2]; uData[7] = to.size[0] / to.size[1]
+      uData[8] = view.forward[0]; uData[9] = view.forward[1]; uData[10] = view.forward[2]; uData[11] = 0
+      uData[12] = temporal?.ndcJitter[0] ?? 0; uData[13] = temporal?.ndcJitter[1] ?? 0; uData[14] = 0; uData[15] = 0
+      device.queue.writeBuffer(uniforms, 0, uData)
       device.queue.writeBuffer(corners, 0, data, 0, n * 6 * FLOATS)
       return true
     },
     record(pass) {
       if (!prepared) return
-      pass.setPipeline(pipeline)
+      pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, bind)
       pass.setVertexBuffer(0, corners)
       pass.draw(prepared * 6)

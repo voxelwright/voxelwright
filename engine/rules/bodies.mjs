@@ -26,8 +26,9 @@ const SLOWEST = 0.05, FASTEST = 4, SPARED_MOST = 64
  * @param kept  whether someone who is not here is kept their place: a page that is loading again (world.mjs `away`)
  */
 export function bodies({ folk, tell, limbs, shown, seated = () => ({}), kept = () => false }) {
-  /** By person: the rule that set them and the numbers it set. */
+  /** By person: Map<ruleId, numbers> so dropping one rule preserves another's powers. */
   const can = new Map()
+  const mergedCan = (byRule) => Object.assign({}, ...byRule.values())
   /** By person: the rule that gave their figure a look or a move. */
   const shaped = new Map()
   /** A figure as its own page is told it: the move whole (its keys with it), for this is said only when it changes. */
@@ -36,7 +37,7 @@ export function bodies({ folk, tell, limbs, shown, seated = () => ({}), kept = (
   const said = () => {
     for (const by of can.keys()) if (!folk.has(by) && !kept(by)) can.delete(by)
     for (const by of shaped.keys()) if (!folk.has(by) && !kept(by)) shaped.delete(by)
-    tell({ bodies: { clock: { rate: clock.rate, spare: clock.spare }, can: Object.fromEntries([...can].map(([by, c]) => [by, c.numbers])), figure: Object.fromEntries([...shaped.keys()].filter((by) => folk.has(by)).map((by) => [by, figure(folk.get(by))])), seat: seated() } })
+    tell({ bodies: { clock: { rate: clock.rate, spare: clock.spare }, can: Object.fromEntries([...can].map(([by, byRule]) => [by, mergedCan(byRule)])), figure: Object.fromEntries([...shaped.keys()].filter((by) => folk.has(by)).map((by) => [by, figure(folk.get(by))])), seat: seated() } })
   }
   return {
     /** Says the bodies' numbers again: something that goes with them has changed (who a rule has seated). */
@@ -49,26 +50,35 @@ export function bodies({ folk, tell, limbs, shown, seated = () => ({}), kept = (
     person(rule, w, now, wrong) {
       const p = typeof w.id === 'string' ? folk.get(w.id) : null
       if (!p || p.rule || p.seat) return wrong('world.person is for someone at a page: an id of world.people whose kind is "page"')
-      const numbers = { ...(can.get(p.by)?.numbers ?? {}) }
+      const byRule = can.get(p.by) ?? new Map()
+      const numbers = { ...(byRule.get(rule.id) ?? {}) }
+      let touchedCan = false
       for (const [key, [least, most]] of Object.entries(CAN)) {
         if (w[key] === undefined) continue
+        touchedCan = true
         if (w[key] === null) { delete numbers[key]; continue }
         if (typeof w[key] !== 'number' || !Number.isFinite(w[key]) || w[key] < least || w[key] > most) return wrong(`a person's ${key} is a number from ${least} to ${most}`)
         numbers[key] = w[key]
       }
       // Which way is down for them: a way in the world's axes (it need not be a unit), or null for the world's own.
-      if (w.down === null) delete numbers.down
+      if (w.down === null) { touchedCan = true; delete numbers.down }
       else if (w.down !== undefined) {
+        touchedCan = true
         if (!Array.isArray(w.down) || w.down.length !== 3 || !w.down.every((v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1000) || !w.down.some((v) => v !== 0)) return wrong("a person's down is a way: [dx, dy, dz] (the world's own is [0, -1, 0]), or null to put it back")
         numbers.down = [...w.down]
       }
       // Whether they cling: their down turns to whatever face they walk onto.
-      if (w.cling === null || w.cling === false) delete numbers.cling
+      if (w.cling === null || w.cling === false) { touchedCan = true; delete numbers.cling }
       else if (w.cling !== undefined) {
+        touchedCan = true
         if (w.cling !== true) return wrong("a person's cling is true or false")
         numbers.cling = true
       }
-      if (Object.keys(numbers).length) can.set(p.by, { rule: rule.id, numbers }); else can.delete(p.by)
+      if (touchedCan) {
+        byRule.delete(rule.id)
+        if (Object.keys(numbers).length) byRule.set(rule.id, numbers)
+        if (byRule.size) can.set(p.by, byRule); else can.delete(p.by)
+      }
       // Their figure: what it looks like and what it does with its limbs, as an actor's (null puts either back).
       if (w.look !== undefined || w.move !== undefined || w.aim !== undefined) {
         limbs(rule, p, w, now, wrong)
@@ -88,7 +98,7 @@ export function bodies({ folk, tell, limbs, shown, seated = () => ({}), kept = (
     /** A rule is taken out: what it set goes back. */
     dropped(id) {
       let changed = false
-      for (const [by, c] of can) if (c.rule === id) { can.delete(by); changed = true }
+      for (const [by, byRule] of can) if (byRule.delete(id)) { if (!byRule.size) can.delete(by); changed = true }
       for (const [by, theirs] of shaped) if (theirs === id) { const p = folk.get(by); if (p) { p.look = undefined; p.move = undefined; shown(p) } shaped.delete(by); changed = true }
       if (clock.rule === id) { clock = { rate: 1, spare: [], rule: null }; changed = true }
       if (changed) said()

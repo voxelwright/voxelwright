@@ -161,6 +161,8 @@ export interface VoxelGITraceInput {
   normalEncoding?: GiNormalEncoding
   /** Override number of à-trous wavelet passes (`0..3`, default from options = `3`). */
   atrousPasses?: number
+  /** Optional surface plane-ID source texture (`march.halfMatView`, reads `.a` channel as 8-bit `visSurfTag`). */
+  surfTag?: GPUTextureView | null
   /** Indirect output multiplier (default `1.0`). */
   indirectScale?: number
   /** Hard temporal history reset on teleport, camera cut, or scene switch. */
@@ -345,7 +347,8 @@ fn combineIndirectGI(albedo: vec3f, indirectLight: vec3f, strength: f32) -> vec3
   return clampedAlb * max(indirectLight, vec3f(0.0)) * max(strength, 0.0);
 }
 
-// Full surface combine helper replacing the legacy ROOM_LIGHT heuristic with voxel-native GI.
+// Full surface combine helper for standalone GI consumers. The live march (march.ts shadePbrAo) replaces
+// ROOM_LIGHT and the outdoor ambient with GI directly, keeping only nightFill + GI_FLOOR as a sealed-room floor.
 fn applyVoxelGI(
   directColor: vec3f,
   albedo: vec3f,
@@ -708,15 +711,19 @@ fn traceClipmapDDA(
       continue;
     }
     let s = voxSizes[curC];
-    let p = ro + rd * t;
-    let pf = p / s;
-    let v = vec3i(floor(pf));
-    let rel = v - orig.xyz;
+    // March relative to the active cascade origin (#397, #407): at San Francisco coordinates
+    // (x ~ 516,000, z ~ 664,000 cells) an absolute f32 is 0.0625 cells apart, so the 0.002 * s
+    // push past a -x/-z face rounded back onto the face and stalled rays until their step budget
+    // ran out. Subtracting orig * s (exact in f32) keeps pC inside [0, dim * s) everywhere.
+    let roC = ro - vec3f(orig.xyz) * s;
+    let pC = roC + rd * t;
+    let rel = vec3i(floor(pC / s));
     // Stay 1 voxel inside the outer toroidal wrap seam before handing off to the coarser cascade.
     if (any(rel < vec3i(1)) || any(rel >= dimI - vec3i(1))) {
       curC += 1u;
       continue;
     }
+    let v = orig.xyz + rel;
 
     let tc = toroidalCoord(v, dimU);
     var skipSize = 1;
@@ -738,11 +745,11 @@ fn traceClipmapDDA(
       }
     }
 
-    // Advance ray to the exit plane of the skipped 1x1x1, 2x2x2, or 4x4x4 block.
+    // Advance ray to the exit plane of the skipped 1x1x1, 2x2x2, or 4x4x4 block in cascade-local cells.
     let mask = ~(skipSize - 1);
-    let blockMin = vec3f(v & vec3i(mask));
-    let exitBoundary = (blockMin + ahead * f32(skipSize)) * s;
-    let rawExit = (exitBoundary - ro) * invRd;
+    let blockMinRel = (v & vec3i(mask)) - orig.xyz;
+    let exitBoundaryC = (vec3f(blockMinRel) + ahead * f32(skipSize)) * s;
+    let rawExit = (exitBoundaryC - roC) * invRd;
     let tExit = select(vec3f(1e20), rawExit, abs(rd) >= vec3f(1e-6));
 
     var tNext = tExit.x;
@@ -856,6 +863,9 @@ fn traceSingleCone(
   return vec4f(cleanRgb(accRgb), skyVis);
 }
 `
+
+/** Shared clipmap DDA + cone trace WGSL used by both inject and screen-space GI trace passes (exported for GPU tests). */
+export const GI_CLIPMAP_DDA_WGSL = `${COMMON_GI_WGSL}\n${CLIPMAP_TRACE_WGSL}`
 
 // ── Pass 1: cs_inject_radiance ───────────────────────────────────────────────
 
@@ -1119,6 +1129,10 @@ fn injectCell(w: vec3i, tc: vec3u, isNewSlab: bool, doGather: bool) {
       }
     } else if (prevValid && !isNewSlab && feedback > 1e-4) {
       let basis = makeBasis(fNorm);
+      // Start gather rays just outside the voxel's own exposed face (0.55 * casVoxel, strictly inside
+      // the verified-air neighbor voxel) instead of its center (1.0 * casVoxel), so room ceilings and
+      // floors do not lose 36 cm of window aperture when gathering bounce light from outdoors.
+      let gatherOrigin = worldCenter + fNorm * (casVoxel * 0.55);
       var skyGather = vec3f(0.0);
       var bounceGather = vec3f(0.0);
       let invCount = 1.0 / f32(gatherCount);
@@ -1131,7 +1145,7 @@ fn injectCell(w: vec3i, tc: vec3u, isNewSlab: bool, doGather: bool) {
         let localDir = vec3f(rad * cos(phi), rad * sin(phi), sqrt(max(0.0, 1.0 - u1)));
         let rayDir = normalize(basis * localDir);
         let hit = traceClipmapDDA(
-          neighborWorld,
+          gatherOrigin,
           rayDir,
           20u,
           dimU,
@@ -1431,6 +1445,8 @@ ${DEMAND_STATE_WGSL}
 @group(0) @binding(1) var<storage, read_write> demandList: array<u32>;
 // 0..2: active per cascade, 3: active, 4: visible, 5: full-update cells, 6: background, 7: wanted.
 @group(0) @binding(2) var<storage, read_write> demandStats: array<u32, 8>;
+// Indirect dispatch arguments (wgX, wgY, wgZ) per cascade (3 * 3 u32 = 36 bytes).
+@group(0) @binding(3) var<storage, read_write> demandIndirect: array<u32, 9>;
 
 @compute @workgroup_size(1)
 fn cs_demand_finalize() {
@@ -1439,6 +1455,9 @@ fn cs_demand_finalize() {
     let n = min(atomicExchange(&demandState[c], 0u), GI_DEMAND_CAP);
     demandList[3u * GI_DEMAND_CAP + c] = n;
     demandStats[c] = n;
+    demandIndirect[c * 3u + 0u] = (n + 63u) / 64u;
+    demandIndirect[c * 3u + 1u] = 1u;
+    demandIndirect[c * 3u + 2u] = 1u;
     total += n;
   }
   atomicStore(&demandState[DS_SLOTS], 0u);
@@ -1649,9 +1668,10 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
   let maxDistV = max(toEyeLen - 0.5, 0.0);
   let voxSizes = array<f32, 3>(params.cascadeVoxels.x, params.cascadeVoxels.y, params.cascadeVoxels.z);
   let dimI = vec3i(dimU);
-  // Start with a tight fine-cascade normal offset (0.52 * vox0 = 42 cm) so mid-field Cascade-1
-  // alcoves do not overshoot 1.7 m out into sunlit streets when already in Cascade-1 air.
-  var startPos = worldPos + n * (vox0 * 0.52);
+  // Start 1 fine cell (0.125 * vox0 = 10 cm) off the surface so floor rays in normal-height rooms
+  // do not jump 42 cm toward the ceiling when already in Cascade-0 air, while still clearing depth
+  // quantization and letting the solid-voxel escape below step out cleanly when inside a solid cell.
+  var startPos = worldPos + n * (vox0 * 0.125);
   var startC = 3u;
   for (var ciC = 0u; ciC < 3u; ciC++) {
     let origC = params.cascadeOrigins[ciC];
@@ -1859,6 +1879,17 @@ struct TemporalParams {
   camProj: vec4f,
   // x: maxHistory, y: minAlpha, z: depthRelThresh (0.05), w: normalDotThresh (0.85)
   svgfCfg: vec4f,
+  // The camera now and last frame's motion, for the depth a surface point is expected to have had (#407):
+  // xyz: forward, w: tanHalf
+  curFwdTan: vec4f,
+  // xyz: right, w: aspect
+  curRightAspect: vec4f,
+  // xyz: up, w: pad
+  curUp: vec4f,
+  // xyz: last frame's forward, w: pad
+  prevFwd: vec4f,
+  // xyz: this frame's eye minus last frame's (cells, worked out in f64), w: pad
+  eyeDelta: vec4f,
 }
 
 @group(0) @binding(0) var rawGiTex: texture_2d<f32>;
@@ -1872,6 +1903,13 @@ struct TemporalParams {
 @group(0) @binding(8) var histMomOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var prevGeomOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var<uniform> params: TemporalParams;
+@group(0) @binding(11) var surfTagIn: texture_2d<f32>;
+@group(0) @binding(12) var prevSurfTagIn: texture_2d<f32>;
+@group(0) @binding(13) var surfTagOut: texture_storage_2d<rgba8unorm, write>;
+
+fn decodeSurfTagNorm(val: f32) -> u32 {
+  return u32(floor(clamp(val, 0.0, 1.0) * 255.0 + 0.5));
+}
 
 fn decodeNorm(raw: vec3f, encoding: f32) -> vec3f {
   let n = select(raw, raw * 2.0 - 1.0, encoding > 0.5);
@@ -1900,15 +1938,19 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
   let curN = decodeNorm(textureLoad(normalTex, px, 0).xyz, normEnc);
   let curZ = linearDepth(curDepth, nearDist, farDist);
   let curZClamped = min(curZ, GI_F16_MAX);
+  let surfTagLim = max(vec2i(textureDimensions(surfTagIn, 0)) - vec2i(1), vec2i(0));
+  let curTag = decodeSurfTagNorm(textureLoad(surfTagIn, min(px, surfTagLim), 0).a);
 
-  // Store current frame geometry for next frame's disocclusion test.
+  // Store current frame geometry and voxel plane tag for next frame's disocclusion test.
   textureStore(prevGeomOut, px, vec4f(curN, curZClamped));
 
   if (curDepth >= 0.99995 || dot(curN, curN) < 0.25) {
     textureStore(histGiOut, px, vec4f(0.0));
     textureStore(histMomOut, px, vec4f(0.0));
+    textureStore(surfTagOut, px, vec4f(0.0));
     return;
   }
+  textureStore(surfTagOut, px, vec4f(f32(curTag) / 255.0, 0.0, 0.0, 1.0));
 
   let curGi = cleanRgb(textureLoad(rawGiTex, px, 0).rgb);
   let curLum = giLuma(curGi);
@@ -1930,6 +1972,10 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
     let velFinite = all(velRaw >= vec2f(-100.0)) && all(velRaw <= vec2f(100.0));
     let vel = select(vec2f(0.0), velRaw, velFinite);
     let prevUV = curUV + vel;
+    let rayStep = params.curFwdTan.xyz
+      + params.curRightAspect.xyz * ((curUV.x * 2.0 - 1.0) * params.curFwdTan.w * params.curRightAspect.w)
+      + params.curUp.xyz * ((1.0 - curUV.y * 2.0) * params.curFwdTan.w);
+    let expectedPrevZ = min(dot(rayStep * curZ + params.eyeDelta.xyz, params.prevFwd.xyz), GI_F16_MAX);
 
     if (all(prevUV >= vec2f(0.0)) && all(prevUV < vec2f(1.0))) {
       let prevSizeF = params.prevRenderInfo.xy;
@@ -1963,8 +2009,14 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
         if (dot(prevN, prevN) < 0.25) {
           continue;
         }
+        let prevTag = decodeSurfTagNorm(textureLoad(prevSurfTagIn, tc, 0).r);
+        if (curTag > 0u && prevTag > 0u && curTag != prevTag) {
+          continue;
+        }
         let nDot = dot(curN, prevN);
-        let relDz = abs(curZClamped - prevZ) / max(curZClamped, 1e-3);
+        // Compare with the depth this point had along last frame's forward, not with its depth now: moving towards
+        // a wall changes every depth, and is not a disocclusion (#407).
+        let relDz = abs(expectedPrevZ - prevZ) / max(expectedPrevZ, 1e-3);
         if (nDot > normalDotThresh && relDz < depthRelThresh) {
           let w = bW[i];
           sumGi += cleanRgb(textureLoad(histGiIn, tc, 0).rgb) * w;
@@ -2006,6 +2058,8 @@ fn cs_svgf_temporal(@builtin(global_invocation_id) gid: vec3u) {
         if (qDepth >= 0.99995) { continue; }
         let qN = decodeNorm(textureLoad(normalTex, q, 0).xyz, normEnc);
         if (dot(qN, qN) < 0.25) { continue; }
+        let qTag = decodeSurfTagNorm(textureLoad(surfTagIn, min(q, surfTagLim), 0).a);
+        if (curTag > 0u && qTag > 0u && curTag != qTag) { continue; }
         let qZ = min(linearDepth(qDepth, nearDist, farDist), GI_F16_MAX);
 
         let wN = pow(max(0.0, dot(curN, qN)), 64.0);
@@ -2050,6 +2104,11 @@ struct AtrousParams {
 @group(0) @binding(1) var geomTex: texture_2d<f32>;
 @group(0) @binding(2) var dstGiOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var<uniform> params: AtrousParams;
+@group(0) @binding(4) var surfTagTex: texture_2d<f32>;
+
+fn readTag(coord: vec2i) -> u32 {
+  return u32(floor(clamp(textureLoad(surfTagTex, coord, 0).r, 0.0, 1.0) * 255.0 + 0.5));
+}
 
 fn fastNormalWeight(nDot: f32, normalPow: f32) -> f32 {
   if (abs(normalPow - 64.0) < 0.01) {
@@ -2063,13 +2122,15 @@ fn fastNormalWeight(nDot: f32, normalPow: f32) -> f32 {
   return pow(nDot, normalPow);
 }
 
-fn samePlaneGradZ(px: vec2i, nP: vec3f, zP: f32, delta: vec2i, maxI: vec2i) -> f32 {
+fn samePlaneGradZ(px: vec2i, nP: vec3f, zP: f32, centerTag: u32, delta: vec2i, maxI: vec2i) -> f32 {
   let qA = clamp(px + delta, vec2i(0), maxI);
   let qB = clamp(px - delta, vec2i(0), maxI);
   let gA = textureLoad(geomTex, qA, 0);
   let gB = textureLoad(geomTex, qB, 0);
-  let okA = gA.w < 64000.0 && dot(nP, gA.xyz) > 0.85;
-  let okB = gB.w < 64000.0 && dot(nP, gB.xyz) > 0.85;
+  let tA = readTag(qA);
+  let tB = readTag(qB);
+  let okA = gA.w < 64000.0 && dot(nP, gA.xyz) > 0.85 && (centerTag == 0u || tA == 0u || centerTag == tA);
+  let okB = gB.w < 64000.0 && dot(nP, gB.xyz) > 0.85 && (centerTag == 0u || tB == 0u || centerTag == tB);
   let dA = abs(gA.w - zP);
   let dB = abs(zP - gB.w);
   if (okA && okB) { return min(dA, dB); }
@@ -2116,10 +2177,12 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
   }
   let varCenter = filtVar / max(filtVarW, 1e-5);
 
+  let centerTag = readTag(px);
+
   // Same-plane depth gradient prevents 90-deg corner neighbors from corrupting floor/wall depth slope.
   let gradZ = vec2f(
-    samePlaneGradZ(px, nP, zP, vec2i(1, 0), maxI),
-    samePlaneGradZ(px, nP, zP, vec2i(0, 1), maxI),
+    samePlaneGradZ(px, nP, zP, centerTag, vec2i(1, 0), maxI),
+    samePlaneGradZ(px, nP, zP, centerTag, vec2i(0, 1), maxI),
   );
 
   let stepSize = i32(params.filtCfg.x);
@@ -2157,7 +2220,11 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
       if (wN < 1e-5) { continue; }
 
       let expectedDz = abs(f32(dx * stepSize)) * gradZ.x + absDyStep;
-      let termZ = abs(zP - zQ) / (sigmaZ * expectedDz + baseZ);
+      var termZ = abs(zP - zQ) / (sigmaZ * expectedDz + baseZ);
+      let qTag = readTag(q);
+      if (centerTag > 0u && qTag > 0u && centerTag != qTag) {
+        termZ = termZ * 4.0 + 3.5;
+      }
 
       let qData = textureLoad(srcGiTex, q, 0);
       let cQ = cleanRgb(qData.rgb);
@@ -2188,7 +2255,7 @@ fn cs_svgf_atrous(@builtin(global_invocation_id) gid: vec3u) {
 const INJECT_UBO_BYTES = 224
 const MIP_UBO_BYTES = 32
 const TRACE_UBO_BYTES = 256
-const TEMPORAL_UBO_BYTES = 64
+const TEMPORAL_UBO_BYTES = 144
 const ATROUS_UBO_BYTES = 48
 const FACE_WORDS_PER_VOXEL = 9
 const MARK_UBO_BYTES = 160
@@ -2318,6 +2385,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
     ],
   })
 
@@ -2364,6 +2432,9 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       { binding: 8, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
       { binding: 9, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
       { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 11, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 12, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 13, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm' } },
     ],
   })
 
@@ -2374,6 +2445,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
     ],
   })
 
@@ -2506,6 +2578,12 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
   const demandList = device.createBuffer({ label: 'gi-demand-list', size: (GI_CASCADE_COUNT * demandCap + 4) * 4, usage: GPUBufferUsage.STORAGE })
   const demandStatsBuf = device.createBuffer({ label: 'gi-demand-stats', size: DEMAND_STATS_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
   const demandStatsRead = device.createBuffer({ label: 'gi-demand-stats-read', size: DEMAND_STATS_WORDS * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  const demandIndirectBuf = device.createBuffer({
+    label: 'gi-demand-indirect',
+    size: 36,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+  })
+  device.queue.writeBuffer(demandIndirectBuf, 0, new Uint32Array([0, 1, 1, 0, 1, 1, 0, 1, 1]))
   const markUbo = device.createBuffer({ label: 'gi-demand-mark-ubo', size: MARK_UBO_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const markRaw = new ArrayBuffer(MARK_UBO_BYTES)
   const markF32 = new Float32Array(markRaw)
@@ -2535,6 +2613,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       { binding: 0, resource: { buffer: demandState } },
       { binding: 1, resource: { buffer: demandList } },
       { binding: 2, resource: { buffer: demandStatsBuf } },
+      { binding: 3, resource: { buffer: demandIndirectBuf } },
     ],
   })
   const clearBind = device.createBindGroup({
@@ -2592,6 +2671,17 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
   const traceF32 = new Float32Array(traceRaw)
   const traceU32 = new Uint32Array(traceRaw)
   const traceI32 = new Int32Array(traceRaw)
+  /** Trace-frame base (cells): a whole multiple of every cascade's toroidal period per axis (#397, #407). */
+  const traceBase = [0, 0, 0]
+  const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a)
+  const tracePeriod: [number, number, number] = [dimX, dimY, dimZ].map((d) =>
+    cascadeVoxelCells.reduce((l, v) => {
+      const vi = Math.round(v)
+      if (!Number.isFinite(v) || Math.abs(v - vi) > 1e-6 || vi <= 0) return 0
+      const p = vi * d
+      return l === 0 ? 0 : (l / gcd(l, p)) * p
+    }, 1),
+  ) as [number, number, number]
 
   const temporalUbo = device.createBuffer({ label: 'gi-temporal-ubo', size: TEMPORAL_UBO_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const temporalRaw = new ArrayBuffer(TEMPORAL_UBO_BYTES)
@@ -2611,6 +2701,11 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
 
   const makeScreenTex = (label: string, w: number, h: number) =>
     device.createTexture({ label, size: [w, h], format: 'rgba16float', usage: SCREEN_TEX_USAGE })
+  const makeTagTex = (label: string, w: number, h: number) =>
+    device.createTexture({ label, size: [w, h], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_DST })
+  const dummySurfTagTex = makeTagTex('gi-dummy-surftag', 1, 1)
+  device.queue.writeTexture({ texture: dummySurfTagTex }, new Uint8Array([0, 0, 0, 0]), { bytesPerRow: 4 }, [1, 1])
+  const dummySurfTagView = dummySurfTagTex.createView()
 
   let rawGiTex = makeScreenTex('gi-raw', capW, capH)
   let rawGiView = rawGiTex.createView()
@@ -2620,6 +2715,8 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
   let histMomView: [GPUTextureView, GPUTextureView] = [histMomTex[0].createView(), histMomTex[1].createView()]
   let prevGeomTex: [GPUTexture, GPUTexture] = [makeScreenTex('gi-geom-0', capW, capH), makeScreenTex('gi-geom-1', capW, capH)]
   let prevGeomView: [GPUTextureView, GPUTextureView] = [prevGeomTex[0].createView(), prevGeomTex[1].createView()]
+  let surfTagHistTex: [GPUTexture, GPUTexture] = [makeTagTex('gi-surftag-0', capW, capH), makeTagTex('gi-surftag-1', capW, capH)]
+  let surfTagHistView: [GPUTextureView, GPUTextureView] = [surfTagHistTex[0].createView(), surfTagHistTex[1].createView()]
   let atrousTex: [GPUTexture, GPUTexture] = [makeScreenTex('gi-atrous-0', capW, capH), makeScreenTex('gi-atrous-1', capW, capH)]
   let atrousView: [GPUTextureView, GPUTextureView] = [atrousTex[0].createView(), atrousTex[1].createView()]
 
@@ -2640,6 +2737,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
   let cachedDepth: GPUTextureView | null = null
   let cachedNormal: GPUTextureView | null = null
   let cachedVelocity: GPUTextureView | null = null
+  let cachedSurfTag: GPUTextureView | null = null
   let traceBinds: [GPUBindGroup, GPUBindGroup] | null = null
   let temporalBinds: [GPUBindGroup, GPUBindGroup] | null = null
   // atrousFirstBinds[histWriteIdx]: reads histGiView[histWriteIdx] + prevGeomView[histWriteIdx] -> writes atrousView[0] (step 1)
@@ -2653,6 +2751,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
     cachedDepth = null
     cachedNormal = null
     cachedVelocity = null
+    cachedSurfTag = null
     traceBinds = null
     temporalBinds = null
     atrousFirstBinds = null
@@ -2691,7 +2790,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
     return slot.binds[readSet]
   }
 
-  const ensureScreenBinds = (depth: GPUTextureView, normal: GPUTextureView, velocity: GPUTextureView) => {
+  const ensureScreenBinds = (depth: GPUTextureView, normal: GPUTextureView, velocity: GPUTextureView, surfTag: GPUTextureView) => {
     if (
       traceBinds &&
       temporalBinds &&
@@ -2700,13 +2799,15 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       atrousStep2Binds &&
       cachedDepth === depth &&
       cachedNormal === normal &&
-      cachedVelocity === velocity
+      cachedVelocity === velocity &&
+      cachedSurfTag === surfTag
     ) {
       return
     }
     cachedDepth = depth
     cachedNormal = normal
     cachedVelocity = velocity
+    cachedSurfTag = surfTag
 
     traceBinds = [0, 1].map((casIdx) =>
       device.createBindGroup({
@@ -2743,6 +2844,9 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
           { binding: 8, resource: histMomView[w] },
           { binding: 9, resource: prevGeomView[w] },
           { binding: 10, resource: { buffer: temporalUbo } },
+          { binding: 11, resource: surfTag },
+          { binding: 12, resource: surfTagHistView[r] },
+          { binding: 13, resource: surfTagHistView[w] },
         ],
       })
     }) as [GPUBindGroup, GPUBindGroup]
@@ -2756,6 +2860,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
           { binding: 1, resource: prevGeomView[histIdx] },
           { binding: 2, resource: atrousView[0] },
           { binding: 3, resource: { buffer: atrousUbos[0] } },
+          { binding: 4, resource: surfTagHistView[histIdx] },
         ],
       }),
     ) as [GPUBindGroup, GPUBindGroup]
@@ -2769,6 +2874,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
           { binding: 1, resource: prevGeomView[histIdx] },
           { binding: 2, resource: atrousView[1] },
           { binding: 3, resource: { buffer: atrousUbos[1] } },
+          { binding: 4, resource: surfTagHistView[histIdx] },
         ],
       }),
     ) as [GPUBindGroup, GPUBindGroup]
@@ -2782,6 +2888,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
           { binding: 1, resource: prevGeomView[histIdx] },
           { binding: 2, resource: atrousView[0] },
           { binding: 3, resource: { buffer: atrousUbos[2] } },
+          { binding: 4, resource: surfTagHistView[histIdx] },
         ],
       }),
     ) as [GPUBindGroup, GPUBindGroup]
@@ -2804,6 +2911,9 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
 
   let histReadIdx: 0 | 1 = 0
   let historyValid = false
+  /** Last traced frame's eye (cells, f64) and forward: SVGF compares depths along that forward (#407). */
+  const prevEye = [0, 0, 0], prevFwd = [0, 0, -1]
+  let prevCamValid = false
   let prevRenderW = 0
   let prevRenderH = 0
   let lastRenderW = 0
@@ -2844,6 +2954,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
     histGiTex[0].destroy(); histGiTex[1].destroy()
     histMomTex[0].destroy(); histMomTex[1].destroy()
     prevGeomTex[0].destroy(); prevGeomTex[1].destroy()
+    surfTagHistTex[0].destroy(); surfTagHistTex[1].destroy()
     atrousTex[0].destroy(); atrousTex[1].destroy()
 
     rawGiTex = makeScreenTex('gi-raw', capW, capH)
@@ -2854,6 +2965,8 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
     histMomView = [histMomTex[0].createView(), histMomTex[1].createView()]
     prevGeomTex = [makeScreenTex('gi-geom-0', capW, capH), makeScreenTex('gi-geom-1', capW, capH)]
     prevGeomView = [prevGeomTex[0].createView(), prevGeomTex[1].createView()]
+    surfTagHistTex = [makeTagTex('gi-surftag-0', capW, capH), makeTagTex('gi-surftag-1', capW, capH)]
+    surfTagHistView = [surfTagHistTex[0].createView(), surfTagHistTex[1].createView()]
     atrousTex = [makeScreenTex('gi-atrous-0', capW, capH), makeScreenTex('gi-atrous-1', capW, capH)]
     atrousView = [atrousTex[0].createView(), atrousTex[1].createView()]
 
@@ -3161,12 +3274,16 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
         finalize.dispatchWorkgroups(1)
         finalize.end()
 
-        // A fixed dispatch per cascade, not dispatchWorkgroupsIndirect: lanes past the count exit at once.
+        // Zero-waste indirect dispatch per cascade: only active workgroups run.
         const work = encoder.beginComputePass({ label: 'gi-inject-worklist' })
         work.setPipeline(worklistPipe)
         for (let c = 0; c < GI_CASCADE_COUNT; c++) {
           work.setBindGroup(0, getInjectBind(c as 0 | 1 | 2, sources[c], readSet))
-          work.dispatchWorkgroups(demandCap / 64)
+          if (typeof work.dispatchWorkgroupsIndirect === 'function') {
+            work.dispatchWorkgroupsIndirect(demandIndirectBuf, c * 12)
+          } else {
+            work.dispatchWorkgroups(demandCap / 64)
+          }
         }
         work.end()
         demandInjects++
@@ -3219,7 +3336,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       const renderH = Math.max(1, Math.min(allocH, Math.round(input.renderSize[1])))
 
       ensureCapacity(renderW, renderH)
-      ensureScreenBinds(input.depth, input.normal, input.velocity)
+      ensureScreenBinds(input.depth, input.normal, input.velocity, input.surfTag ?? dummySurfTagView)
 
       const mode: GiTraceMode = input.mode ?? GI_MODE_STOCHASTIC
       const spp: 1 | 2 = input.spp === 2 ? 2 : 1
@@ -3251,9 +3368,15 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       traceF32[6] = 1 / allocW
       traceF32[7] = 1 / allocH
 
-      traceF32[8] = input.camera.eye[0]
-      traceF32[9] = input.camera.eye[1]
-      traceF32[10] = input.camera.eye[2]
+      // Subtract a base that is a whole number of every cascade's toroidal period in f64 (#397, #407)
+      // so screen-space worldPos reconstruction, solid-voxel escape, VCT, and DDA all stay local
+      // while toroidal addresses remain identical (cascade origins shift by whole wraps).
+      for (let a = 0; a < 3; a++) {
+        traceBase[a] = tracePeriod[a] > 0 ? Math.floor(input.camera.eye[a] / tracePeriod[a]) * tracePeriod[a] : 0
+      }
+      traceF32[8] = input.camera.eye[0] - traceBase[0]
+      traceF32[9] = input.camera.eye[1] - traceBase[1]
+      traceF32[10] = input.camera.eye[2] - traceBase[2]
       traceF32[11] = nearDist
 
       traceF32[12] = input.camera.forward[0]
@@ -3283,9 +3406,9 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
 
       for (let c = 0; c < GI_CASCADE_COUNT; c++) {
         const base = 32 + c * 4
-        traceI32[base] = curOrigins[c][0]
-        traceI32[base + 1] = curOrigins[c][1]
-        traceI32[base + 2] = curOrigins[c][2]
+        traceI32[base] = curOrigins[c][0] - traceBase[0] / cascadeVoxelCells[c]
+        traceI32[base + 1] = curOrigins[c][1] - traceBase[1] / cascadeVoxelCells[c]
+        traceI32[base + 2] = curOrigins[c][2] - traceBase[2] / cascadeVoxelCells[c]
         traceI32[base + 3] = casValid ? 1 : 0
       }
 
@@ -3336,6 +3459,17 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       temporalF32[13] = 0.05
       temporalF32[14] = 0.05
       temporalF32[15] = 0.85
+
+      const cam = input.camera
+      if (!prevCamValid) { prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]; prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2] }
+      temporalF32[16] = cam.forward[0]; temporalF32[17] = cam.forward[1]; temporalF32[18] = cam.forward[2]; temporalF32[19] = cam.tanHalf
+      temporalF32[20] = cam.right[0]; temporalF32[21] = cam.right[1]; temporalF32[22] = cam.right[2]; temporalF32[23] = cam.aspect
+      temporalF32[24] = cam.up[0]; temporalF32[25] = cam.up[1]; temporalF32[26] = cam.up[2]; temporalF32[27] = 0
+      temporalF32[28] = prevFwd[0]; temporalF32[29] = prevFwd[1]; temporalF32[30] = prevFwd[2]; temporalF32[31] = 0
+      temporalF32[32] = cam.eye[0] - prevEye[0]; temporalF32[33] = cam.eye[1] - prevEye[1]; temporalF32[34] = cam.eye[2] - prevEye[2]; temporalF32[35] = 0
+      prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]
+      prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2]
+      prevCamValid = true
 
       device.queue.writeBuffer(temporalUbo, 0, temporalRaw)
 
@@ -3429,6 +3563,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
 
     reset() {
       historyValid = false
+      prevCamValid = false
       casValid = false
       prevRenderW = 0
       prevRenderH = 0
@@ -3466,7 +3601,7 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
         facesBuf[s].destroy()
       }
       for (const b of injectUbos) b.destroy()
-      for (const b of [demandMarks, demandState, demandList, demandStatsBuf, demandStatsRead, markUbo, specularUbo]) b.destroy()
+      for (const b of [demandMarks, demandState, demandList, demandStatsBuf, demandStatsRead, demandIndirectBuf, markUbo, specularUbo]) b.destroy()
       markBind = null
       markDepth = null
       for (const b of mipUbos) b.destroy()
@@ -3477,6 +3612,8 @@ const GI_DEMAND_BACKGROUND: f32 = ${demandBackground.toFixed(6)};
       histGiTex[0].destroy(); histGiTex[1].destroy()
       histMomTex[0].destroy(); histMomTex[1].destroy()
       prevGeomTex[0].destroy(); prevGeomTex[1].destroy()
+      surfTagHistTex[0].destroy(); surfTagHistTex[1].destroy()
+      dummySurfTagTex.destroy()
       atrousTex[0].destroy(); atrousTex[1].destroy()
       invalidateScreenCaches()
       for (const slot of injectCache) {

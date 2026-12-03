@@ -5,6 +5,7 @@
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
+import { releaseBuffer, wasmView } from './wasm.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -68,6 +69,8 @@ let tries = 3, wait = 1000, fetchTimeout = 12_000
 export const setFetchTimeout = (ms: number) => { fetchTimeout = ms }
 /** Told that a core has taken a tile, by where it starts and how wide it is (the world's process has its solver make again what it kept of the cells there). */
 let taken: (core: object, x0: number, z0: number, size: number) => void = () => {}
+/** Registers a callback invoked when a core ingests a streamed Bay tile (`ground`), so callers (e.g. `mover.ts`) can regrow cached cells there (#398). */
+export function setTaken(fn: (core: object, x0: number, z0: number, size: number) => void): void { taken = fn }
 /** Where tiles that did not come are not asked for again until a while has passed (the world's process, `hold`): by `level/key`, until when (Infinity: still on its way after it was given up on). */
 const resting = new Map<string, number>()
 /** How long each tile that did not come rests next time: doubled each time it fails again, up to a minute. */
@@ -206,15 +209,63 @@ export interface Source {
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((v) => v.toString(16).padStart(2, '0')).join('')
 const digest = async (b: ArrayBuffer): Promise<string | null> => (globalThis.crypto?.subtle ? hex(await crypto.subtle.digest('SHA-256', b)) : null)
 
+/**
+ * A fetch and the read of its body under one time limit (#330): `fetchTimed`'s ends when the headers come, and a body
+ * that then stalls held whatever waited on it for good (`share`'s metadata, so a worker never got its tiles' port).
+ */
+async function readTimed<T>(url: string | URL, read: (r: Response) => Promise<T> | T, ms = fetchTimeout): Promise<T> {
+  if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return read(await fetch(url))
+  const ac = new AbortController()
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => { const err = new Error('fetch timeout'); ac.abort(err); reject(err) }, ms)
+    fetch(url, { signal: ac.signal }).then(read).then(
+      (v) => { clearTimeout(timer); resolve(v) },
+      (e) => { clearTimeout(timer); reject(e) },
+    )
+  })
+}
+
+async function readReleasedBytes(url: URL, init?: RequestInit): Promise<ArrayBuffer> {
+  for (let again = 0; ; again++) {
+    const ac = typeof AbortController === 'function' ? new AbortController() : null
+    let timedOut = false
+    let onAbort: (() => void) | null = null
+    const timer = ac && fetchTimeout > 0 && Number.isFinite(fetchTimeout)
+      ? setTimeout(() => { timedOut = true; ac.abort(new Error('release fetch timeout')) }, fetchTimeout)
+      : null
+    let answer: Response | null = null
+    try {
+      const req = get(url, ac ? { ...init, signal: ac.signal } : init)
+      answer = await (ac
+        ? Promise.race([req, new Promise<never>((_, rej) => { onAbort = () => rej(new Error('release fetch timeout')); ac.signal.addEventListener('abort', onAbort, { once: true }) })])
+        : req)
+      if (answer?.ok) {
+        const read = answer.arrayBuffer()
+        return await (ac
+          ? Promise.race([read, new Promise<never>((_, rej) => { if (ac.signal.aborted) rej(new Error('release fetch timeout')); else ac.signal.addEventListener('abort', () => rej(new Error('release fetch timeout')), { once: true }) })])
+          : read)
+      }
+      if (answer && answer.status >= 400 && answer.status < 500 && answer.status !== 408 && answer.status !== 429) {
+        throw new Error(`${url.pathname}: ${answer.status}`)
+      }
+    } catch (e) {
+      if (answer && answer.status >= 400 && answer.status < 500 && answer.status !== 408 && answer.status !== 429) throw e
+      if (again >= tries) throw (timedOut ? new Error(`${url.pathname}: timeout`) : e instanceof Error ? e : new Error(String(e)))
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+      if (ac && onAbort) ac.signal.removeEventListener('abort', onAbort)
+    }
+    if (again >= tries) throw new Error(`${url.pathname}: ${timedOut ? 'timeout' : answer ? answer.status : 'no answer'}`)
+    await pause(wait * 2 ** again)
+  }
+}
+
 async function released(pointer: URL): Promise<Source> {
   // Asked once a page load, past any cache: the pointer is the one file that changes between releases.
-  const p = await get(pointer, { cache: 'no-cache' })
-  if (!p.ok) throw new Error(`${pointer.pathname}: ${p.status}`)
-  const at = (await p.json()) as { version: number; release: string; manifest: string }
+  const pBytes = await readReleasedBytes(pointer, { cache: 'no-cache' })
+  const at = JSON.parse(new TextDecoder().decode(pBytes)) as { version: number; release: string; manifest: string }
   if (at.version !== 1 || !/^[0-9a-f]{64}$/.test(at.release)) throw new Error(`${pointer.pathname} is not a release pointer this page reads`)
-  const where = new URL(at.manifest, pointer), m = await get(where)
-  if (!m.ok) throw new Error(`${where.pathname}: ${m.status}`)
-  const bytes = await m.arrayBuffer(), sum = await digest(bytes)
+  const where = new URL(at.manifest, pointer), bytes = await readReleasedBytes(where), sum = await digest(bytes)
   if (sum !== null && sum !== at.release) throw new Error(`the manifest is not release ${at.release.slice(0, 12)}`)
   if (sum !== null) passed(where.href, bytes)
   const manifest = JSON.parse(new TextDecoder().decode(bytes)) as Manifest
@@ -246,8 +297,7 @@ function records(of: unknown, into = new Map<string, Record>()): Map<string, Rec
   return into
 }
 async function served(): Promise<Source> {
-  const r = await fetch(`${BASE}tiles/index.json`)
-  const i = (r.ok ? await r.json() : { levels: LEVELS, tiles: [[], [], []], squares: [] }) as { levels: Level[]; tiles: [number, number][][]; squares: string[] }
+  const i = await readTimed(`${BASE}tiles/index.json`, (r) => (r.ok ? r.json() : { levels: LEVELS, tiles: [[], [], []], squares: [] })) as { levels: Level[]; tiles: [number, number][][]; squares: string[] }
   const has = i.tiles.map((l) => new Set(BAKED ? l.map(([x, z]) => `${x}_${z}`) : []))
   return {
     levels: i.levels,
@@ -266,8 +316,15 @@ let source: Promise<Source> | null = null
 /** Water keys asked for: in the release's sea list, and past what it lists. */
 let seaKeys = 0, unlisted = 0
 export const water = () => ({ sea: seaKeys, unlisted })
-/** Where the tiles come from, read once: in the page only (a worker is told what it needs by the page). */
-export const where = (): Promise<Source> => (source ??= WORLD?.pointer ? released(new URL(WORLD.pointer, location.href)) : LOCAL?.release ? released(new URL(LOCAL.release, location.href)) : served())
+/** Where the tiles come from, read once: in the page only (a worker is told what it needs by the page). Clears on failure so callers can retry (#330). */
+export const where = (): Promise<Source> => {
+  if (!source) {
+    const p = WORLD?.pointer ? released(new URL(WORLD.pointer, location.href)) : LOCAL?.release ? released(new URL(LOCAL.release, location.href)) : served()
+    source = p
+    p.catch(() => { if (source === p) source = null })
+  }
+  return source
+}
 
 /**
  * How much a device may hold (#450, #81): a phone's tab is killed long before a laptop's, and a tablet's (a touch
@@ -291,13 +348,13 @@ export const DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop
  */
 export const BUDGETS = {
   phone: {
-    keep: [6, 3, 2],
-    pageKeep: [4, 2, 2],
+    keep: [4, 3, 2],
+    pageKeep: [4, 3, 2],
     bytes: 16 << 20,
-    packCache: 6,
-    packBytes: 24 << 20,
+    packCache: 8,
+    packBytes: 16 << 20,
     audioCacheBytes: 16 << 20,
-    pool: 44,
+    pool: 64,
     workers: 1,
     faces: 1_500_000,
     maxRenderScale: 0.75,
@@ -307,6 +364,9 @@ export const BUDGETS = {
     restir: false,
     froxelDims: [80, 48, 32] as readonly [number, number, number],
     taaSharp: false,
+    taaMeta: false,
+    sparseVis: false,
+    splitRefl: false,
     signSlot: [256, 64] as readonly [number, number],
     peopleSignSlots: [2, 8] as readonly [number, number],
     mapBldgMinH: 12,
@@ -318,7 +378,7 @@ export const BUDGETS = {
     maxBodies: 48,
     maxFires: 1_200,
     maxFineKept: 2,
-    maxStreetFaces: 96,
+    maxStreetFaces: 48,
     streetRadius: 4_500,
     maxStreetSquares: 6,
     namesKept: 8,
@@ -340,6 +400,9 @@ export const BUDGETS = {
     restir: true,
     froxelDims: [120, 68, 48] as readonly [number, number, number],
     taaSharp: true,
+    taaMeta: true,
+    sparseVis: true,
+    splitRefl: true,
     signSlot: [512, 128] as readonly [number, number],
     peopleSignSlots: [4, 8] as readonly [number, number],
     mapBldgMinH: 0,
@@ -373,6 +436,9 @@ export const BUDGETS = {
     restir: true,
     froxelDims: [160, 90, 64] as readonly [number, number, number],
     taaSharp: true,
+    taaMeta: true,
+    sparseVis: true,
+    splitRefl: true,
     signSlot: [512, 128] as readonly [number, number],
     peopleSignSlots: [4, 8] as readonly [number, number],
     mapBldgMinH: 0,
@@ -394,9 +460,158 @@ export const BUDGET = BUDGETS[TIER]
 setPackBudget(BUDGET.packCache, BUDGET.packBytes)
 export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
+interface HeldTile {
+  /** In-flight fetch or cold-decompression promise; cleared once settled so cold demotion frees raw bytes. */
+  pending: Promise<ArrayBuffer | null> | null
+  /** Hot uncompressed tile bytes (null while fetching, for water, or while demoted to `packed`). */
+  raw: ArrayBuffer | null
+  /** Cold deflate-raw compressed tile bytes (counted honestly in `heldTotal`). */
+  packed: ArrayBuffer | null
+  /** Bytes currently counted in `heldTotal` (`raw.byteLength` or `packed.byteLength`). */
+  size: number
+  used: number
+  hits: number
+  readers: number
+  evicted: boolean
+  pinned: boolean
+  packing?: boolean
+}
 /** The tiles the page holds for its cores: each fetched once, the last wanted kept up to `HOLD.bytes`. */
-const bytesHeld = new Map<string, { body: Promise<ArrayBuffer | null>; size: number; used: number; hits: number }>()
+const bytesHeld = new Map<string, HeldTile>()
 let heldTotal = 0, heldClock = 0
+let lastAdded: HeldTile | null = null
+let packingLoop: Promise<void> | null = null
+let packDirty = false
+const canPackTiles = () => TIER !== 'phone' && HOLD.bytes > 0
+  && typeof CompressionStream === 'function'
+  && typeof DecompressionStream === 'function'
+  && typeof Blob === 'function'
+const deflateTile = async (raw: ArrayBuffer): Promise<ArrayBuffer> =>
+  new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
+const inflateTile = async (packed: ArrayBuffer): Promise<ArrayBuffer> =>
+  new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()
+const tileScore = (e: HeldTile) => e.used + Math.min(e.hits, 12) * 24
+function tryReleaseTile(e: HeldTile) {
+  if (!e.evicted || e.packing || e.pending) return
+  if (e.packed) {
+    const p = e.packed
+    e.packed = null
+    releaseBuffer(p)
+  }
+  if (e.pinned || e.readers > 0) return
+  if (e.raw) {
+    const buf = e.raw
+    e.raw = null
+    releaseBuffer(buf)
+  }
+}
+function dropHeld(k: string, e: HeldTile) {
+  bytesHeld.delete(k)
+  evictLamps(k)
+  heldTotal -= e.size
+  e.evicted = true
+  tryReleaseTile(e)
+}
+function schedulePack() {
+  packDirty = true
+  if (!packingLoop) {
+    let run: Promise<void> | null = null
+    run = (async () => {
+      // Yield once so `packingLoop = run` is visible before `finally` can run even on a synchronous exit.
+      await Promise.resolve()
+      try {
+        while (packDirty) {
+          packDirty = false
+          await drainPack()
+        }
+      } finally {
+        if (packingLoop === run) packingLoop = null
+      }
+    })()
+    packingLoop = run
+  }
+}
+async function drainPack(): Promise<void> {
+  while (heldTotal > HOLD.bytes) {
+    let victimK: string | null = null, victimE: HeldTile | null = null, bestScore = Infinity
+    for (const [k, e] of bytesHeld) {
+      if (!e.raw || e.pending || e.packing || e.readers > 0 || e === lastAdded) continue
+      const s = tileScore(e)
+      if (s < bestScore) { bestScore = s; victimK = k; victimE = e }
+    }
+    if (!victimK || !victimE) {
+      let coldK: string | null = null, coldE: HeldTile | null = null, coldScore = Infinity
+      for (const [k, e] of bytesHeld) {
+        if (!e.packed || e.pending || e.readers > 0 || e === lastAdded) continue
+        const s = tileScore(e)
+        if (s < coldScore) { coldScore = s; coldK = k; coldE = e }
+      }
+      if (!coldK || !coldE) break
+      dropHeld(coldK, coldE)
+      tally.held = heldTotal
+      continue
+    }
+    const raw = victimE.raw!, usedAt = victimE.used
+    victimE.packing = true
+    let packed: ArrayBuffer | null = null
+    try { packed = await deflateTile(raw) } catch { packed = null }
+    victimE.packing = false
+    if (bytesHeld.get(victimK) !== victimE || victimE.raw !== raw || victimE.pending) {
+      if (packed) releaseBuffer(packed)
+      tryReleaseTile(victimE)
+      continue
+    }
+    if (victimE.used !== usedAt || victimE.readers > 0) {
+      if (packed) releaseBuffer(packed)
+      continue
+    }
+    if (packed && packed.byteLength < raw.byteLength) {
+      victimE.raw = null
+      victimE.packed = packed
+      heldTotal -= victimE.size - packed.byteLength
+      victimE.size = packed.byteLength
+      tally.held = heldTotal
+      if (!victimE.pinned) releaseBuffer(raw)
+    } else {
+      if (packed) releaseBuffer(packed)
+      dropHeld(victimK, victimE)
+      tally.held = heldTotal
+    }
+  }
+}
+function trimHeld(keep: HeldTile) {
+  lastAdded = keep
+  if (heldTotal <= HOLD.bytes) { tally.held = heldTotal; return }
+  if (!canPackTiles()) {
+    for (const [k, e] of [...bytesHeld].sort((a, b) => tileScore(a[1]) - tileScore(b[1]))) {
+      if (heldTotal <= HOLD.bytes) break
+      if (e === keep || !e.size || e.pending || e.packing) continue
+      dropHeld(k, e)
+    }
+    tally.held = heldTotal
+    return
+  }
+  let coldBytes = 0
+  for (const e of bytesHeld.values()) if (e.packed && !e.raw) coldBytes += e.size
+  const maxCold = HOLD.bytes >> 1
+  if (coldBytes > maxCold) {
+    for (const [k, e] of [...bytesHeld].filter(([, e]) => e.packed && !e.raw && !e.pending && !e.packing && e !== keep).sort((a, b) => tileScore(a[1]) - tileScore(b[1]))) {
+      if (coldBytes <= maxCold) break
+      coldBytes -= e.size
+      dropHeld(k, e)
+    }
+  }
+  const burstCap = HOLD.bytes + Math.min(8 << 20, Math.max(HOLD.bytes >> 2, 1 << 20))
+  if (heldTotal > burstCap) {
+    for (const [k, e] of [...bytesHeld].sort((a, b) => tileScore(a[1]) - tileScore(b[1]))) {
+      if (heldTotal <= burstCap) break
+      if (e === keep || !e.size || e.pending || e.packing) continue
+      dropHeld(k, e)
+    }
+  }
+  tally.held = heldTotal
+  if (heldTotal > HOLD.bytes) schedulePack()
+}
 /** Street-lamp head positions `[x, y, z, ...]` (world cells) bucketed into 125 m spatial cells for O(9) lookup. */
 const LAMP_CELL = 1250
 const lampTiles = new Map<string, string[]>()
@@ -477,7 +692,7 @@ export function streetLamps(x: number, z: number, radius: number): readonly numb
   return lampScratch
 }
 /** What the page has done for its tiles, for the checks: requests, failures, retries, timeouts, and how many asks were answered from what it held. */
-export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0 }
+export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, lastError: '' }
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -489,36 +704,103 @@ export async function listed(path: string): Promise<ArrayBuffer | null> {
   return found ? fetchTile(found) : null
 }
 
-/** A tile's bytes, fetched once however many cores want it. Null for water. Throws where a tile that should come does not. */
-export async function tile(level: number, key: string): Promise<ArrayBuffer | null> {
+/**
+ * Internal refcounted tile lookup for `share()` and `ground()`: keeps the cached `ArrayBuffer` alive while
+ * any caller is cloning or ingesting it, and detaches evicted tile buffers immediately once readers finish (#544).
+ */
+async function acquireTile(level: number, key: string, pin = false): Promise<{ body: ArrayBuffer | null; release: () => void }> {
   const source = await where()
   // Publish the in-flight request in the same turn as the lookup, even when several workers arrive together.
   const name = `${level}/${key}`, had = bytesHeld.get(name)
-  if (had) { had.used = ++heldClock; had.hits++; tally.shared++; return had.body }
-  const found = source.find(level, key)
-  if (!found) { tally.water++; return null }
-  const entry = { body: fetchTile(found), size: 0, used: ++heldClock, hits: 1 }
-  bytesHeld.set(name, entry)
-  try {
-    const body = await entry.body
-    if (level === 0 && body) extractLamps(name, body)
-    entry.size = body?.byteLength ?? 0; heldTotal += entry.size; tally.held = heldTotal
-    // Let go of cold outer coarse tiles before hot neighborhood tiles while keeping actively shared inner coarse tiles.
-    if (heldTotal > HOLD.bytes) {
-      const score = (k: string, e: { used: number; hits: number }) => e.used + (k.startsWith('2/') ? Math.min(e.hits, 12) * 32 - 600 : Math.min(e.hits, 8) * 20)
-      for (const [k, e] of [...bytesHeld].sort((a, b) => score(a[0], a[1]) - score(b[0], b[1]))) {
-        if (heldTotal <= HOLD.bytes) break
-        if (e === entry || !e.size) continue
-        bytesHeld.delete(k); evictLamps(k); heldTotal -= e.size
+  const makeRelease = (e: HeldTile) => {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      e.readers--
+      tryReleaseTile(e)
+      if (!e.evicted && e.readers === 0 && heldTotal > HOLD.bytes && canPackTiles()) schedulePack()
+    }
+  }
+  if (had) {
+    had.used = ++heldClock
+    had.hits++
+    if (pin) had.pinned = true
+    had.readers++
+    tally.shared++
+    const release = makeRelease(had)
+    if (had.pending) {
+      try {
+        const body = await had.pending
+        return { body, release }
+      } catch (err) {
+        release()
+        throw err
       }
     }
-    tally.held = heldTotal
-    return body
+    if (had.packed) {
+      const packed = had.packed
+      const inflating = inflateTile(packed).then((body) => {
+        if (bytesHeld.get(name) === had && had.pending === inflating) {
+          had.pending = null
+          had.raw = body
+          had.packed = null
+          releaseBuffer(packed)
+          heldTotal += body.byteLength - had.size
+          had.size = body.byteLength
+          if (level === 0) extractLamps(name, body)
+          trimHeld(had)
+        }
+        return body
+      }, (err) => {
+        if (bytesHeld.get(name) === had && had.pending === inflating) {
+          had.pending = null
+          dropHeld(name, had)
+          tally.held = heldTotal
+        }
+        throw err
+      })
+      had.pending = inflating
+      try {
+        const body = await inflating
+        return { body, release }
+      } catch (err) {
+        release()
+        throw err
+      }
+    }
+    return { body: had.raw, release }
+  }
+  const found = source.find(level, key)
+  if (!found) { tally.water++; return { body: null, release: () => {} } }
+  const req = fetchTile(found)
+  const entry: HeldTile = { pending: req, raw: null, packed: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
+  bytesHeld.set(name, entry)
+  const release = makeRelease(entry)
+  try {
+    const body = await req
+    entry.pending = null
+    entry.raw = body
+    if (level === 0 && body) extractLamps(name, body)
+    entry.size = body?.byteLength ?? 0
+    heldTotal += entry.size
+    trimHeld(entry)
+    return { body, release }
   } catch (e) {
     // Not kept: the next core to want it asks again.
-    bytesHeld.delete(name)
+    entry.pending = null
+    if (bytesHeld.get(name) === entry) bytesHeld.delete(name)
+    entry.evicted = true
+    release()
     throw e
   }
+}
+
+/** A tile's bytes, fetched once however many cores want it. Null for water. Throws where a tile that should come does not. */
+export async function tile(level: number, key: string): Promise<ArrayBuffer | null> {
+  const { body, release } = await acquireTile(level, key, true)
+  release()
+  return body
 }
 async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promise<ArrayBuffer | null> {
   for (let again = 0; ; again++) {
@@ -530,6 +812,7 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
       ? setTimeout(() => { timedOut = true; ac.abort(new Error('tile fetch timeout')) }, fetchTimeout)
       : null
     let answer: Response | null = null
+    let mismatch = ''
     try {
       const req = get(found.url, ac ? { signal: ac.signal } : undefined)
       answer = await (ac
@@ -545,8 +828,13 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
         if (!found.listed && !body.byteLength) return null
         // What the manifest says it is: a host that sends Brotli without saying so, or a file cut short, is caught here.
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
-        const sum = found.sha256 ? await digest(body) : null
-        if (body.byteLength === found.bytes && (!found.sha256 || (sum ?? found.sha256) === found.sha256)) { tally.bytes += body.byteLength; if (sum) passed(found.url, body); return body }
+        if (body.byteLength !== found.bytes) {
+          mismatch = `size mismatch (got ${body.byteLength}, expected ${found.bytes})`
+        } else {
+          const sum = found.sha256 ? await digest(body) : null
+          if (!found.sha256 || (sum ?? found.sha256) === found.sha256) { tally.bytes += body.byteLength; if (sum) passed(found.url, body); return body }
+          mismatch = `sha256 mismatch (got ${String(sum).slice(0, 12)}, expected ${found.sha256.slice(0, 12)})`
+        }
       }
     } catch {
       if (timedOut) tally.timedOut++
@@ -554,7 +842,12 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
       if (timer !== null) clearTimeout(timer)
       if (ac && onAbort) ac.signal.removeEventListener('abort', onAbort)
     }
-    if (again >= tries) { tally.failed++; throw new Error(`${new URL(found.url).pathname}: ${timedOut ? 'timeout' : answer ? answer.status : 'no answer'}`) }
+    if (again >= tries) {
+      const errMsg = `${new URL(found.url).pathname}: ${timedOut ? 'timeout' : mismatch || (answer ? answer.status : 'no answer')}`
+      tally.failed++
+      tally.lastError = errMsg
+      throw new Error(errMsg)
+    }
     tally.retried++
     await pause(wait * 2 ** again)
   }
@@ -603,31 +896,40 @@ async function fromPage(level: number, key: string): Promise<ArrayBuffer | null>
 export function share(worker: Worker): Worker {
   const { port1, port2 } = new MessageChannel()
   const entry = { port: port1, memory: { bytes: 0 }, owed: false, missed: 0 }
+  let ping: ReturnType<typeof setInterval> | null = null
+  let terminated = false
   port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string } | { memory: number } | { pong: number }>) => {
     entry.owed = false; entry.missed = 0
     if ('pong' in m.data) return
     if ('memory' in m.data) { entry.memory.bytes = m.data.memory; return }
     const { id, level, key } = m.data
-    try { const body = await tile(level, key); port1.postMessage({ id, body } satisfies Said) } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
+    try {
+      const { body, release } = await acquireTile(level, key)
+      try { port1.postMessage({ id, body } satisfies Said) } finally { release() }
+    } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
   }
   const give = (levels: Level[], h: Landmark[], sq: ArrayBuffer | null, kb: ArrayBuffer | null, br: ArrayBuffer | null) =>
     worker.postMessage({ tiles: port2, levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br }, [port2])
   // Hand levels, landmarks, marked squares, surveyed kerbs and elevated bridges once from the page so workers never duplicate /bay/ fetches (#82, #228).
+  // Start the 1 Hz ping watchdog only after `port2` is transferred so slow bootstrap or metadata fetches never kill healthy workers (#330).
   void Promise.all([
     STREAM ? where().then((s) => s.levels, () => LEVELS) : Promise.resolve(LEVELS),
     ON ? heroes() : Promise.resolve([]),
     ON && FRAME === '10n4250' ? markedSquares() : Promise.resolve(null),
     ON && FRAME === '10n4250' ? surveyedKerbs() : Promise.resolve(null),
     ON && FRAME === '10n4250' ? surveyedBridges() : Promise.resolve(null),
-  ]).then(([levels, h, sq, kb, br]) => give(levels, h, sq, kb, br))
-  // Silence is counted in pings gone unanswered, a second apart, not in time: a page whose timers slept (a tab in the
-  // background) or whose own thread stalled sends none meanwhile, so it does not take its workers for gone.
-  const ping = setInterval(() => { if (entry.owed) entry.missed++; entry.owed = true; port1.postMessage({ ping: 1 }) }, 1000)
+  ]).then(([levels, h, sq, kb, br]) => {
+    if (terminated) return
+    give(levels, h, sq, kb, br)
+    // Silence is counted in pings gone unanswered, a second apart, not in time: a page whose timers slept (a tab in the
+    // background) or whose own thread stalled sends none meanwhile, so it does not take its workers for gone.
+    ping = setInterval(() => { if (entry.owed) entry.missed++; entry.owed = true; port1.postMessage({ ping: 1 }) }, 1000)
+  })
   sharing.set(worker, entry)
   // Let go of with the worker.
   const end = worker.terminate.bind(worker)
   ending.set(worker, end)
-  worker.terminate = () => { clearInterval(ping); sharing.delete(worker); port1.close(); end() }
+  worker.terminate = () => { terminated = true; if (ping !== null) { clearInterval(ping); ping = null } sharing.delete(worker); port1.close(); end() }
   return worker
 }
 const ending = new WeakMap<Worker, () => void>()
@@ -640,6 +942,7 @@ export const silent = (worker: Worker | null): number => { const e = worker && s
 export async function memory(): Promise<{ page: number; workers: number[]; tiles: number }> {
   for (const s of sharing.values()) s.port.postMessage({ memory: true })
   await pause(150)
+  while (packingLoop) await packingLoop
   return { page: opened.reduce((n, c) => n + c.memory.buffer.byteLength, 0), workers: [...sharing.values()].map((s) => s.memory.bytes), tiles: heldTotal }
 }
 
@@ -660,9 +963,9 @@ export async function prepare<T>(instance: object): Promise<T> {
   // Which squares the road's marks cover (#450, sf/marks.mjs): there the bake's own paint is not drawn. The marks
   // themselves come later, for the march alone (`marks`).
   const [lines, kerbs, bridges] = await Promise.all([markedSquares(), surveyedKerbs(), surveyedBridges()])
-  if (lines) { const at = core.bay_room(lines.byteLength); new Uint8Array(core.memory.buffer, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
-  if (kerbs && core.bay_kerbs) { const at = core.bay_room(kerbs.byteLength); new Uint8Array(core.memory.buffer, at, kerbs.byteLength).set(new Uint8Array(kerbs)); if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read') }
-  if (bridges && core.bay_bridges) { const at = core.bay_room(bridges.byteLength); new Uint8Array(core.memory.buffer, at, bridges.byteLength).set(new Uint8Array(bridges)); if (core.bay_bridges() < 0) throw new Error('bridges this core does not read') }
+  if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
+  if (kerbs && core.bay_kerbs) { const at = core.bay_room(kerbs.byteLength); wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs)); if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read') }
+  if (bridges && core.bay_bridges) { const at = core.bay_room(bridges.byteLength); wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges)); if (core.bay_bridges() < 0) throw new Error('bridges this core does not read') }
   for (const name of SQUARES) await take(core, await whole(`${BASE}${name}.bay`))
   return core as unknown as T
 }
@@ -678,8 +981,8 @@ let landmarks: Promise<Landmark[]> | null = null
 export const heroes = () => (landmarks ??= (
   !ON ? Promise.resolve([])
     : Array.isArray(LOCAL?.bay?.heroes) ? Promise.resolve(LOCAL.bay.heroes as Landmark[])
-      : !owns ? portReady.then(() => toldHeroes ?? fetch(`${BASE}heroes.json`).then((r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => []))
-        : fetch(`${BASE}heroes.json`).then((r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => [])
+      : !owns ? portReady.then(() => toldHeroes ?? readTimed(`${BASE}heroes.json`, (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => []))
+        : readTimed(`${BASE}heroes.json`, (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => [])
 ))
 
 /**
@@ -687,7 +990,7 @@ export const heroes = () => (landmarks ??= (
  * are counted in frame 10n4250), so a world in another frame asks for none. Where it is missing or cannot be had, what
  * the roads look like for it is said, not left to be noticed.
  */
-const markFile = (name: string, without: string) => (ON && FRAME === '10n4250' ? fetch(`${BASE}${name}`).then((r) => {
+const markFile = (name: string, without: string) => (ON && FRAME === '10n4250' ? readTimed(`${BASE}${name}`, (r) => {
   if (r.ok) return r.arrayBuffer()
   console.error(`no road marks (${BASE}${name}: ${r.status}): ${without}`)
   return null
@@ -741,13 +1044,16 @@ const surveyedBridges = () => (bridging ??= (
  */
 export const marks = () => markFile('marks.bin', 'the roads are bare asphalt until they come')
 /** The 3D minimap and road navigation graph (map.bin, sf/map.mjs): fetched lazily once the visitor engages so cold load stays lean. */
-export const mapData = () => markFile('map.bin', 'the 3D minimap and GPS map are unavailable until loaded')
+// Use a fresh cache key so an older map without featured markers cannot shadow the updated map.
+export const mapData = () => markFile('map.bin?featured=1', 'the 3D minimap and GPS map are unavailable until loaded')
 /** Neighborhood storefronts, GTA-style parody brands, and civic plazas (places.json, sf/places.mjs): fetched lazily once after first view. */
 let placesCache: Promise<ArrayBuffer | null> | null = null
 export const placesData = () => (placesCache ??= markFile('places.json', 'neighborhood storefronts and plazas are unavailable until loaded').then((buf) => {
   if (!buf) placesCache = null
   return buf
 }))
+/** Releases the cached raw `places.json` ArrayBuffer once parsed into JS objects so phones do not pin 2.8 MB forever (#544). */
+export const releasePlacesData = () => { placesCache = null }
 
 /** A square held whole (`?bay=a,b`), from the page server. */
 async function whole(url: string): Promise<ArrayBuffer | null> {
@@ -766,7 +1072,7 @@ function take(core: Core, body: ArrayBuffer | null): boolean {
   const bytes = new Uint8Array(body)
   // The core's memory moves when it grows: ask for the room first, then look at the memory.
   const at = core.bay_room(bytes.length)
-  new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes)
+  wasmView(Uint8Array, core.memory, at, bytes.length).set(bytes)
   if (core.bay_load() < 0) throw new Error('a tile this core does not read')
   return true
 }
@@ -774,13 +1080,15 @@ function take(core: Core, body: ArrayBuffer | null): boolean {
 /** Main-thread tile-ingest pacing queue: prevents multiple L0 bay_load() calls from stacking in one animation frame while driving. */
 let mainTakeChain: Promise<void> = Promise.resolve()
 let lastMainTakeAt = -1e9
-function scheduleMainTake(core: Core, body: ArrayBuffer | null, pace: boolean): Promise<boolean> {
-  if (!pace || !body || !body.byteLength) return Promise.resolve(take(core, body))
+function scheduleMainTake(core: Core, body: ArrayBuffer | null, pace: boolean, stillWanted: () => boolean): Promise<boolean> {
+  if (!pace || !body || !body.byteLength) return Promise.resolve(stillWanted() ? take(core, body) : false)
   let out = false
   const next = mainTakeChain.then(async () => {
+    if (!stillWanted()) return
     if (performance.now() - lastMainTakeAt < 10) {
       await new Promise<void>((r) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)))
     }
+    if (!stillWanted()) return
     out = take(core, body)
     lastMainTakeAt = performance.now()
   })
@@ -839,9 +1147,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
           .sort((a, b) => a[1].used - b[1].used)
         for (let over = curCount + neededNew - keep[level]; over > 0 && dropCand.length; over--) {
           const [k, t] = dropCand.shift()!
-          mine.delete(k)
-          if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, gstep) }
-          else void t.came.then((took) => took && (core as Core).bay_drop(t.x0, t.z0, gstep))
+          evict(core, mine, k, t, gstep)
         }
       }
     }
@@ -856,21 +1162,42 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
     // nobody's own makes room, or nothing is asked for.
     if (!t && !own.get(core)?.has(key) && spare(core, mine) >= most && !roomIn(core, mine, stamp)) { why ??= 'full'; continue }
     if (!t) {
-      const body = owns ? tile(level, `${tx}_${tz}`) : fromPage(level, `${tx}_${tz}`)
+      const got = owns ? acquireTile(level, `${tx}_${tz}`) : fromPage(level, `${tx}_${tz}`).then((b) => ({ body: b, release: () => releaseBuffer(b) }))
       const entry: Held = { level, x0: tx * size, z0: tz * size, used: stamp, seen: 0, came: Promise.resolve(false), waiters: 0 }
       // Failed, it is let go of (the next ask tries again), and every ask that waited on it hears so: each column made
       // meanwhile is made again (world.ts `lacking`), not only the one that first asked.
-      entry.came = body.then(async (b) => {
-        const pace = owns && level === 0 && mine!.size > 4
-        const took = await scheduleMainTake(core as Core, b, pace)
-        entry.took = took
-        entry.ready = true; resting.delete(key); restFor.delete(key)
-        if (took) taken(core, entry.x0, entry.z0, size)
-        return took
-      }).catch(() => {
+      let fetchedOk = false
+      entry.came = got.then(async ({ body: b, release }) => {
+        try {
+          fetchedOk = true
+          if (mine!.get(key) !== entry) {
+            if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
+            return false
+          }
+          const pace = owns && level === 0 && mine!.size > 4
+          const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry)
+          if (mine!.get(key) !== entry) {
+            if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
+            if (took && !mine!.has(key)) (core as Core).bay_drop(entry.x0, entry.z0, gstep)
+            return false
+          }
+          entry.took = took
+          entry.ready = true; resting.delete(key); restFor.delete(key)
+          if (took) taken(core, entry.x0, entry.z0, size)
+          return took
+        } finally {
+          // Release refcounted tile buffer (or worker-side cloned buffer) immediately after Wasm ingestion (#544).
+          release()
+        }
+      }).catch((err) => {
         if (mine!.get(key) === entry) mine!.delete(key)
         entry.failed = true
-        if (rest) { const r = Math.min(60_000, restFor.get(key) ?? rest); restFor.set(key, r * 2); resting.set(key, Date.now() + r) }
+        if (fetchedOk) {
+          // Tile fetched cleanly but failed during WASM ingest (`bay_load` / OOM): tally & record so telemetry sees it (#392).
+          tally.failed++
+          tally.lastError = `${key}: ${err instanceof Error ? err.message : String(err)}`
+        }
+        if (rest && !mine!.has(key)) { const r = Math.min(60_000, restFor.get(key) ?? rest); restFor.set(key, r * 2); resting.set(key, Date.now() + r) }
         return false
       })
       mine.set(key, (t = entry))
@@ -886,12 +1213,11 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
   } finally { if (pins) pins.push(...wanted); else unpin(wanted) }
   if (late) for (const { key } of keysOf(x0, z0, x1, z1, level, size)) { const t = mine.get(key); if (t && !t.ready && rest) resting.set(key, Infinity) }
   why ??= wanted.some((t) => t.failed) ? 'failed' : late && wanted.some((t) => !t.ready) ? 'slow' : null
-  // Let go of the longest unwanted of this level, never one wanted since this ask began.
-  const same = [...mine].filter(([, t]) => t.level === level && t.used < stamp).sort((a, b) => a[1].used - b[1].used)
+  // Let go of the longest unwanted of this level, never one wanted since this ask began, waited on, or owned (#330).
+  const same = [...mine].filter(([k, t]) => t.level === level && t.used < stamp && free(core, k, t)).sort((a, b) => a[1].used - b[1].used)
   for (let over = [...mine.values()].filter((t) => t.level === level).length - keep[level]; over > 0 && same.length; over--) {
     const [key, t] = same.shift()!
-    mine.delete(key)
-    void t.came.then((taken) => taken && (core as Core).bay_drop(t.x0, t.z0, gstep))
+    evict(core, mine, key, t, gstep)
   }
   return why
 }
@@ -905,8 +1231,15 @@ const spare = (core: object, mine: Map<string, Held>) => { const keys = own.get(
  * let go, it is dropped from the core as it comes, and no newer ask of the same tile can have taken it meanwhile.
  */
 const free = (core: object, key: string, t: Held) => !t.waiters && !own.get(core)?.has(key)
+/** Evicts a tile from `mine` and drops its WASM pack synchronously if ready, or deferred only if no newer entry reloaded `key` (#330, #398). */
+const evict = (core: object, mine: Map<string, Held>, key: string, t: Held, gstep: number) => {
+  mine.delete(key)
+  if (resting.get(key) === Infinity) resting.delete(key)
+  if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, gstep) }
+  else void t.came.then((took) => { if (took && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, gstep) })
+}
 /** Lets go of a tile: from the core once it has come. */
-const letGo = (core: object, mine: Map<string, Held>, key: string, t: Held) => { mine.delete(key); void t.came.then((took) => took && (core as Core).bay_drop(t.x0, t.z0, (toldLevels[t.level] ?? LEVELS[t.level]).gstep)) }
+const letGo = (core: object, mine: Map<string, Held>, key: string, t: Held) => { evict(core, mine, key, t, (toldLevels[t.level] ?? LEVELS[t.level]).gstep) }
 /** Makes room for one more tile in a core that holds `most` beyond its own: lets go of the least lately wanted that has come, may be let go, and nobody wanted in the last two seconds. */
 function roomIn(core: object, mine: Map<string, Held>, stamp: number): boolean {
   const now = Date.now()
@@ -932,11 +1265,15 @@ export function holds(core: object, x0: number, z0: number, x1: number, z1: numb
 export async function warm(x: number, z: number, reach: number): Promise<void> {
   if (!STREAM) return
   const { size } = (await where()).levels[0], coming: Promise<unknown>[] = []
-  for (let tz = Math.floor((z - reach) / size); tz <= Math.floor((z + reach) / size); tz++) for (let tx = Math.floor((x - reach) / size); tx <= Math.floor((x + reach) / size); tx++) coming.push(tile(0, `${tx}_${tz}`).catch(() => null))
+  for (let tz = Math.floor((z - reach) / size); tz <= Math.floor((z + reach) / size); tz++) for (let tx = Math.floor((x - reach) / size); tx <= Math.floor((x + reach) / size); tx++) coming.push(acquireTile(0, `${tx}_${tz}`).then(({ release }) => release(), () => null))
   await Promise.all(coming)
 }
 /** Has a core hold the finest tiles round someone, for what is asked of the ground underfoot: what the page needs before its first picture. */
-export const underfoot = (core: object, x: number, z: number): Promise<boolean> => need(core, x - 2000, z - 2000, x + 2000, z + 2000, 1)
+export const underfoot = (core: object, x: number, z: number): Promise<boolean> => {
+  // On phones, ±100 m (+9.6 m reach = 219.2 m < 250 m tile) guarantees <= 2x2 = 4 L0 tiles (never 3x3 = 9, #544).
+  const r = TIER === 'phone' ? 1000 : 2000
+  return need(core, x - r, z - r, x + r, z + r, 1)
+}
 /**
  * Lets go of every tile a core has not been made to hold (`need`) within the last `ms`: what the world's process
  * does in place of a count, since it holds what is round everyone in it at once (#526). Says how many it let go.
@@ -971,8 +1308,10 @@ export async function hold(o: { pointer: string; read: typeof get; passed?: (url
   squaring = Promise.resolve(o.squares)
   kerbing = Promise.resolve(o.kerbs ?? null)
   bridging = Promise.resolve(o.bridges ?? null)
-  source = released(new URL(o.pointer))
-  const s = await source
+  const p = released(new URL(o.pointer))
+  source = p
+  p.catch(() => { if (source === p) source = null })
+  const s = await p
   toldLevels = s.levels
   return s
 }
@@ -984,7 +1323,10 @@ export async function lists(): Promise<(x: number, z: number) => boolean> {
 }
 
 /** Has a core that is asked about the world round someone hold it: every cell near, coarser the further out. */
-export const near = (core: object, x: number, z: number, within?: number): Promise<boolean> => Promise.all([need(core, x - 2000, z - 2000, x + 2000, z + 2000, 1, within), need(core, x - 4000, z - 4000, x + 4000, z + 4000, 16, within), need(core, x - 8000, z - 8000, x + 8000, z + 8000, 32, within)]).then((w) => w.every(Boolean))
+export const near = (core: object, x: number, z: number, within?: number): Promise<boolean> =>
+  TIER === 'phone'
+    ? Promise.all([need(core, x - 1000, z - 1000, x + 1000, z + 1000, 1, within), need(core, x - 1000, z - 1000, x + 1000, z + 1000, 16, within)]).then((w) => w.every(Boolean))
+    : Promise.all([need(core, x - 2000, z - 2000, x + 2000, z + 2000, 1, within), need(core, x - 4000, z - 4000, x + 4000, z + 4000, 16, within), need(core, x - 8000, z - 8000, x + 8000, z + 8000, 32, within)]).then((w) => w.every(Boolean))
 
 /** What the page says of a square: its streets by name and its addresses, in cells. */
 export interface Names { square: string; at: [number, number, number]; names: string[]; ways: { name: number; line: [number, number][] }[]; addresses: [number, number, number, string][]; credit: string }
@@ -1003,8 +1345,11 @@ const loadNames = (url: string, square?: string, manifestUrl?: string | null): P
     const packKm = PACKS_ENABLED && manifestUrl ? LOCAL?.packs?.names : undefined
     const packName = packKm && square ? squarePackName('names', square, packKm) : null
     const packUrl = packName && manifestUrl ? new URL(`${LOCAL!.packs!.dir ?? 'packs/'}${packName}`, manifestUrl).href : null
-    p = (packUrl ? readPackedJson<Names>(packUrl, `names/${square}.json`) : Promise.resolve(null))
-      .then((packed) => packed ?? fetch(url).then((r) => (r.ok ? (r.json() as Promise<Names>) : null), () => null))
+    const req = (packUrl ? readPackedJson<Names>(packUrl, `names/${square}.json`) : Promise.resolve(null))
+      // A body that fails to read (cut off, not JSON, too slow) is null too, so the square is asked for again (#330).
+      .then((packed) => packed ?? readTimed(url, (r) => (r.ok ? (r.json() as Promise<Names>) : null)).catch(() => null))
+      .then((res) => { if (!res && namedCache.get(url) === req) namedCache.delete(url); return res })
+    p = req
     namedCache.set(url, p)
   }
   return p

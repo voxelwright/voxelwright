@@ -10,6 +10,8 @@ import { street, trafficObstacleGap, stepDeepensOverlap } from '../page/street.t
 import { createRecorder } from '../page/recorder.ts'
 import { boxes as boxEdit, rows as rowsEdit, stream as streamEdits } from '../page/edits.ts'
 import { read as readTold } from '../page/told.ts'
+import { writeCoreEdits, wasmView } from '../page/wasm.ts'
+import { hearing } from '../page/sound/world.ts'
 import { readFile } from 'node:fs/promises'
 import { createWalkGraph } from '../sf-walks.mjs'
 
@@ -281,14 +283,37 @@ import { createWalkGraph } from '../sf-walks.mjs'
   assert.equal(packed[0], 5, 'streamEdits preserves tag 5 BoxRun stream')
   assert.equal(packed.length, e.words.length + 7, 'streamEdits concatenates tag 5 BoxRun and tag 1 Rows streams')
 
-  // 7b. `tellCore` WASM memory growth safety: `edits_room` must run before reading `core.memory.buffer`.
-  const mainSrc = await readFile(new URL('../page/main.ts', import.meta.url), 'utf8')
-  const tellLine = mainSrc.split('\n').find((l) => l.includes('const tellCore ='))
-  assert.ok(tellLine, 'main.ts defines tellCore')
-  assert.ok(
-    tellLine.indexOf('core.edits_room(') < tellLine.indexOf('core.memory.buffer'),
-    'tellCore must call core.edits_room() BEFORE reading core.memory.buffer to avoid detached ArrayBuffer TypeError on WASM growth',
-  )
+  // 7b. `tellCore` (`writeCoreEdits`) WASM memory growth safety: growing memory inside `edits_room`
+  // detaches the prior `ArrayBuffer`; `writeCoreEdits` must write into the live post-growth buffer.
+  {
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 4 })
+    const beforeBuf = memory.buffer
+    const roomOffset = 65536 + 256 // inside the freshly grown page 1
+    let appliedAfter = null
+    let grewInEditsRoom = false
+    const standInCore = {
+      memory,
+      edits_room(len) {
+        assert.equal(len, 6)
+        memory.grow(1)
+        grewInEditsRoom = true
+        return roomOffset
+      },
+      world_edit(after) {
+        appliedAfter = after
+      },
+    }
+    const words = new Int32Array([1, 1, 10, 20, 30, 40])
+    writeCoreEdits(standInCore, words)
+    assert.equal(grewInEditsRoom, true, 'stand-in edits_room grew WASM linear memory')
+    assert.equal(beforeBuf.byteLength, 0, 'growing WASM memory detached the pre-call ArrayBuffer')
+    assert.equal(appliedAfter, -1, 'writeCoreEdits calls world_edit(-1) after copying edit words')
+    assert.deepEqual(
+      Array.from(new Int32Array(memory.buffer, roomOffset, words.length)),
+      Array.from(words),
+      'writeCoreEdits writes edit words into the live post-growth ArrayBuffer',
+    )
+  }
 
   // 7c. `crumbs.ts` dust/burst caps: huge demolition dust counts never spin millions of Math.random() calls on main thread.
   const crumbsSrc = await readFile(new URL('../page/crumbs.ts', import.meta.url), 'utf8')
@@ -344,4 +369,124 @@ import { createWalkGraph } from '../sf-walks.mjs'
   assert.equal(rec.anomalies.filter((a) => a.kind === 'frame_stall').length, 0, 'timed hold(ms) suppresses frame_stall while active')
 }
 
-console.log('iphone-perf-fixes: PASS (steerScale, clearWay, deadlock tie-breaker, short-stub & lane-width building clearance, corner-sweep overlap, async JPEG capture, walkGraph culling, demolition Edit::Boxes/tellCore/crumbs, recorder hold windows)')
+// ── 9. iPhone driving stutter regressions (real core.wasm Bay no-alloc + acoustics/CarPlay/walk-in pacing) ──
+{
+  // 9a. Real core.wasm in Bay mode with phone budget (`keep_limit = 8`) and 24 walk-in-style `Runs` edits
+  // across 24 distinct 64³ sectors: `world_kind`, `world_solid`, `world_under`, and `acoustics_probe_room`
+  // must never build/thrash 512 KB `Ground::kept` or 172 KB `Sector::Bits` sectors.
+  const wasmBytes = await readFile(new URL('../page/core.wasm', import.meta.url))
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {})
+  const core = instance.exports
+  core.bay_begin()
+  core.world_budget(2, 8, 48, 1200)
+
+  const gw = 65, gstep = 10, tw = 129, tstep = 5
+  const total = 64 + gw * gw * 2 + tw * tw * 4
+  const buf = new ArrayBuffer(total)
+  const dv = new DataView(buf)
+  const u8 = new Uint8Array(buf)
+  dv.setInt32(0, 0x31594142, true)
+  dv.setInt32(16, gstep, true); dv.setInt32(20, gw, true); dv.setInt32(24, 0, true); dv.setInt32(28, 0, true)
+  dv.setInt32(32, tstep, true); dv.setInt32(36, tw, true); dv.setInt32(40, 0, true); dv.setInt32(44, 0, true)
+  let off = 64
+  for (let i = 0; i < gw * gw; i++) dv.setInt16(off + i * 2, 20, true)
+  off += gw * gw * 2
+  for (let i = 0; i < tw * tw; i++) dv.setInt16(off + i * 2, 20, true)
+  off += tw * tw * 2
+  u8.fill(1, off, off + tw * tw); off += tw * tw
+  u8.fill(24, off, off + tw * tw)
+  const ptr = core.bay_room(u8.length)
+  wasmView(Uint8Array, core.memory, ptr, u8.length).set(u8)
+  assert.equal(core.bay_load(), 1, 'synthetic Bay pack loads cleanly')
+
+  const BRICK_OWN = 8 | (1 << 4)
+  for (let s = 0; s < 24; s++) {
+    const sx = (s % 6) * 64 + 8
+    const sz = Math.floor(s / 6) * 64 + 8
+    const runs = []
+    for (let y = 20; y < 30; y++) {
+      for (let z = sz; z < sz + 8; z++) runs.push(sx, sx + 12, y, z, BRICK_OWN)
+    }
+    const words = new Int32Array(2 + runs.length)
+    words[0] = 1 // Edit::Runs
+    words[1] = runs.length / 5
+    words.set(runs, 2)
+    writeCoreEdits(core, words)
+  }
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (let s = 0; s < 24; s++) {
+      const sx = (s % 6) * 64 + 10
+      const sz = Math.floor(s / 6) * 64 + 10
+      assert.equal(core.world_kind(sx, 24, sz), BRICK_OWN, `world_kind matches Runs edit in sector ${s}`)
+      assert.equal(core.world_solid(sx, 24, sz), 1, `world_solid matches Runs edit in sector ${s}`)
+      assert.equal(core.world_under(sx, 35, sz, 20), 30, `world_under matches Runs edit in sector ${s}`)
+    }
+  }
+  core.acoustics_probe_room(74.5, 25.5, 74.5, 0, 32, 320)
+  assert.equal(core.core_mem_stat(5), 0, 'Bay world_kind/solid/under/acoustics must allocate 0 Ground::kept (512 KB) cells')
+  assert.equal(core.core_mem_stat(4), 0, 'Bay world_kind/solid/under/acoustics must allocate 0 Sector::Bits (172 KB) slots')
+
+  // 9b. `sound/world.ts` driving acoustics probe cadence: <= 5 Hz while moving fast, <= 2 Hz stationary.
+  let probeCalls = 0
+  const stubVoice = {
+    on: true,
+    ready: true,
+    set() {},
+    play() {},
+    hear: () => ({ gain: 0, pan: 0 }),
+    listen() {},
+    setAcoustics() {},
+    setMusic() {},
+    context: null,
+  }
+  const stubScene = {
+    ground: () => 20,
+    paving: () => 8,
+    under: () => false,
+    rain: () => 0,
+    flames: () => new Float32Array(0),
+    bodies: () => 0,
+    making: () => false,
+    kind: () => 0,
+    hour: () => 21.5,
+    inside: () => false,
+    acoustics: {
+      probeRoom() {
+        probeCalls++
+        return {
+          enclosure: 0.2,
+          rt60: 0.3,
+          openSky: 0.8,
+          meanDistM: 12,
+          wetGain: 0.1,
+          earlyGain: 0.1,
+          brightness: 0.5,
+          taps: [
+            { delay: 0.01, gain: 0, pan: 0 },
+            { delay: 0.02, gain: 0, pan: 0 },
+            { delay: 0.03, gain: 0, pan: 0 },
+            { delay: 0.04, gain: 0, pan: 0 },
+          ],
+        }
+      },
+      probePath: () => ({ occlusion: 0, lowpassHz: 20000, transmission: 1, diffraction: 0 }),
+      updateListener() {},
+      invalidate() {},
+    },
+  }
+  const ears = hearing(stubVoice, stubScene, { music: false })
+  // Drive at 22 m/s (220 cells/s) for 6 seconds at 60 Hz (360 frames).
+  for (let f = 0; f < 360; f++) {
+    ears.frame([f * (220 / 60), 35, 100], 0, 1 / 60)
+  }
+  assert.ok(probeCalls >= 25 && probeCalls <= 35, `driving acoustics probeRoom must stay capped near 5 Hz (got ${probeCalls} calls in 6 s)`)
+  const beforeStationary = probeCalls
+  for (let f = 0; f < 180; f++) {
+    ears.frame([360 * (220 / 60), 35, 100], 0, 1 / 60)
+  }
+  const stationaryCalls = probeCalls - beforeStationary
+  assert.ok(stationaryCalls >= 4 && stationaryCalls <= 8, `stationary acoustics probeRoom must stay capped near 2 Hz (got ${stationaryCalls} calls in 3 s)`)
+}
+
+console.log('iphone-perf-fixes: PASS (steerScale, clearWay, deadlock tie-breaker, short-stub & lane-width building clearance, corner-sweep overlap, async JPEG capture, walkGraph culling, demolition Edit::Boxes/tellCore/crumbs, recorder hold windows, Bay no-alloc single-cell queries & driving acoustics cadence)')

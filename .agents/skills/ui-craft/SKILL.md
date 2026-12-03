@@ -80,9 +80,13 @@ Consistency, not decoration (17:41-18:10): one label per thing, one radius scale
 consistent fonts and indicators, calmer hierarchy, better body contrast. When
 it came out too grayscale, one plain taste sentence fixed it (23:55-24:04).
 
-## Village rubric (ours, give to reviewers)
+## Village and engine UI rubrics (ours, give to reviewers)
 
-Score 1 to 10 each: warmth and coziness (reads as a home, not an app), material
+**Target bar (AGENTS.md):** cross-model independent scores of **9/10 or better** in every category after full-size defect hunting ("look before you score": any listed visible defect blocks acceptance).
+
+**Engine UI & 3D rubric:** material and voxel craft (controls and objects read as physical voxel builds, not flat overlays), legibility over a moving 3D picture, spatial hierarchy and composition, lighting and depth consistency, responsive layout without overlaps or clipping (desktop and phone safe areas), and motion polish.
+
+**Village home rubric:** score 1 to 10 each: warmth and coziness (reads as a home, not an app), material
 honesty (surfaces look made of something, textures painted in code, not flat
 fills), lighting and depth (fog, bloom, vignette, grain restrained, not
 smeared), hierarchy and legibility of any text, consistency, motion polish, and
@@ -121,8 +125,8 @@ rounds, or the same top complaint survived two rounds.
    At least one should feel too bold.
 3. **Prototype each one cheaply,** behind a flag and in parallel where possible. A
    rough version is enough to show the swing.
-4. **Score them side by side.** Give the same rubric to the same cross-model council
-   (Opus plus GPT-6.1 Sol), and add the current best as a reference.
+4. **Score them side by side.** Give the same rubric to a cross-model council
+   following current `AGENTS.md` routing (e.g. Opus plus Neon), and add the current best as a reference.
 5. **Adopt the winner,** even if it means throwing work away. Then resume polishing
    from the winner.
 6. **Write it down.** Keep a learning log next to the round scores: what moved the

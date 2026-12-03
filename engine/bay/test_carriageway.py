@@ -1,0 +1,119 @@
+"""Regression for #580: car-free Market Street baked as pavement from kerb to kerb.
+
+OSM tags Market Street east of 10th `highway=tertiary` + `motor_vehicle=no`, and the Van Ness and Transbay lanes
+`highway=busway`. The street graph keeps them out of `roads` (no car routes over them), and #417's
+`street_detail.carriageway` demoted every road sample no road reached to pavement: Market Street became pavers under its
+streetcars. Run: `~/.village/engine/bay/venv/bin/python -m unittest test_carriageway` from engine/bay.
+"""
+
+import gzip
+import io
+import json
+import tempfile
+import unittest
+import zipfile
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from pyproj import Transformer
+
+import street_graph
+from street_detail import carriageway
+
+SQUARE = "552.7_4182.5"  # Market Street at 3rd lies in this lidar square
+BACK = Transformer.from_crs(26910, 4326, always_xy=True)
+
+
+def lonlat(e, n):
+    return list(BACK.transform(e, n))
+
+
+def build_graph(ways):
+    """The street graph of SQUARE for these OSM ways ({id: (tags, [(easting, northing)...])})."""
+    nodes, osm = {}, {}
+    for wid, (tags, pts) in ways.items():
+        refs = []
+        for e, n in pts:
+            ref = len(nodes) + 1
+            nodes[str(ref)] = lonlat(e, n)
+            refs.append(ref)
+        osm[wid] = {"tags": tags, "nodes": refs}
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        archive = tmp / "in.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            for layer in ("streets", "curbs"):
+                z.writestr(layer + ".geojson", json.dumps({"type": "FeatureCollection", "features": []}))
+        obs = tmp / "obs.json.gz"
+        with gzip.open(obs, "wt") as f:
+            json.dump({"nodes": nodes, "ways": osm, "relations": []}, f)
+        street_graph.build(SQUARE, archive, obs, tmp / "graph.json")
+        return json.loads((tmp / "graph.json").read_text())
+
+
+# A straight east-west street through the square's middle, 400 m long.
+E0, E1, N = 553000, 553400, 4183000
+MARKET = {"highway": "tertiary", "lanes": "4", "motor_vehicle": "no", "name": "Market Street"}
+
+
+class ClosedToCars(unittest.TestCase):
+    def test_market_street_is_a_closed_carriageway_not_a_road(self):
+        g = build_graph({
+            "1": (MARKET, [(E0, N), (E1, N)]),
+            "2": ({"highway": "busway", "access": "no"}, [(E0, N + 100), (E1, N + 100)]),
+            "3": ({"highway": "service", "access": "private"}, [(E0, N + 200), (E0 + 50, N + 200)]),
+            "4": ({"highway": "residential"}, [(E0, N + 300), (E1, N + 300)]),
+        })
+        self.assertEqual([r["id"].split("/")[0] for r in g["roads"]], ["4", "4"])  # cars still route only on 4
+        self.assertEqual(sorted({c["id"].split("/")[0] for c in g["closed"]}), ["1", "2"])
+        market = next(c for c in g["closed"] if c["id"].startswith("1/"))
+        self.assertEqual(market["lanes"], 4)
+
+
+class FakeSquare:
+    """A 100 m tile of half-metre samples, all ROAD (class 0): one street's asphalt as the bake grew it."""
+
+    def __init__(self, x0, z0):
+        tw = 200
+        self.h = [0] * 16
+        self.h[1], self.h[2], self.h[3] = x0, z0, 1000
+        self.h[9], self.h[10], self.h[11] = tw, x0, z0
+        self.cls = np.zeros((tw, tw), np.uint8)
+
+
+def grey_zip(tw):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name in ("naip.png", "naip-nir.png"):
+            png = io.BytesIO()
+            Image.new("RGB", (tw, tw), (90, 90, 90)).save(png, "PNG")
+            z.writestr(name, png.getvalue())
+        z.writestr("streets.geojson", json.dumps({"type": "FeatureCollection", "features": []}))
+    buf.seek(0)
+    return zipfile.ZipFile(buf)
+
+
+class CarriagewayKept(unittest.TestCase):
+    def test_closed_carriageway_stays_road(self):
+        g = build_graph({"1": (MARKET, [(E0, N), (E1, N)])})
+        # The tile from the street's own coordinates, not from the graph, so a graph without Market fails on demotion.
+        (x0, z), (x1, _) = (street_graph.cells(*lonlat(e, N)) for e in (E0, E1))
+        sq = FakeSquare((x0 + x1) // 2 - 500, z - 500)
+        stats = Counter()
+        carriageway(sq, grey_zip(sq.h[9]), g, stats)
+        # Within its half width (4 lanes: 10.5 m less half a metre) Market Street is road, not pavement.
+        rows = slice(100 - 18, 100 + 18)
+        self.assertTrue(((sq.cls[rows, :] & 7) == 0).all(), f"Market Street demoted: {dict(stats)}")
+
+    def test_graph_without_closed_is_refused(self):
+        g = build_graph({"1": (MARKET, [(E0, N), (E1, N)])})
+        del g["closed"]
+        sq = FakeSquare(E0 - 500000, 0)
+        with self.assertRaises(KeyError):
+            carriageway(sq, grey_zip(sq.h[9]), g, Counter())
+
+
+if __name__ == "__main__":
+    unittest.main()

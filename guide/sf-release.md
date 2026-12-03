@@ -137,7 +137,7 @@ The body follows at byte 64, in this order:
 | --- | --- | --- |
 | ground | `gw²` × `i16` | Ground height, cells |
 | top | `tw²` × `i16` | Height of what stands (a roof, a crown). `-32768` means nothing stands there. |
-| class | `tw²` × `u8` | What the ground is. Low three bits: 0 road, 1 pavement, 2 grass, 5 water, 6 yard. 8: leaves overhead. 16: a building stands here (coarse packs). On a road 32 is paint and 64 a rail; on pavement 32 is a flush crossing and 128 a kerb. |
+| class | `tw²` × `u8` | What the ground is. Low three bits: 0 road, 1 pavement, 2 grass, 5 water, 6 yard. 8: leaves overhead. 16: a building stands here (coarse packs). On a road 32 is paint and 64 a rail; on pavement 32 is a flush crossing, 64 a flight of steps (drawn unramped in level treads of two cells, 20 cm, where steps lie all round and no road within a metre; nothing short grows on it) and 128 a kerb. |
 | tint | `tw²` × `u8` | A palette colour for the top |
 | walls | `tw²` × `u16` | Only with flag bit 0: the wall kind over each sample, in coarse packs |
 | buildings | count × 6 `int32` | First vertex, vertex count, wall kind, trim kind (bits 16 and up carry what photographs showed of the walls, `Evidence` in `bay.rs`), style bits, base height |
@@ -148,7 +148,7 @@ The building's style word packs cells per storey (bits 0 to 7), cells per bay (8
 
 SF staging carries three reviewed residential footprints into the near tiles. At Haight and Ashbury a warm cream wall replaces a pink tint. On Valencia Street a slate blue-grey replaces ochre. One Russian Hill apartment has a smooth wall finish. Each field comes from multiple photographs and a separate street view of the same outline. A colour sets bit 16 of the trim word. A material-only record changes the material nibble. Previously painted buildings and known cladding keep their appearance. The operator can supply another credited survey in the same frame with `release.py --facades FILE`.
 
-On loading a fine tile, the core samples the roof inside each ordinary building's footprint to fill low or missing lidar returns along its edge. It also smooths isolated roof spikes, reconstructs missing street eaves in memory, and blends perimeter lidar dropouts into the neighbouring eave height on corniced facades. Previously pinned BAY1 tiles receive these repairs when loaded by the updated core.
+On loading a fine tile, the core samples the roof inside each ordinary building's footprint to fill low or missing lidar returns along its edge. It also smooths isolated roof spikes, reconstructs missing street eaves in memory (checking 0.6 m and 1.2 m inward so shallow ground-floor awnings or canopies do not pull a taller facade's eave down while preserving pitched roof slopes), and blends perimeter lidar dropouts into the neighbouring eave height without smearing > 2.0 m vertical setbacks into diagonal staircase ramps. Previously pinned BAY1 tiles receive these repairs when loaded by the updated core.
 
 Two trailers may follow the trunks, in this order. Any other trailing bytes make the pack invalid.
 
@@ -206,7 +206,7 @@ A face is five `u32` words, as the vertex shader in `far.ts` reads them:
 | --- | --- | --- |
 | `<out>/bay/marks.bin` | `int32` words: `MARK` (`0x4b52414d`), square count, segment count, each square as x0, z0, x1, z1, each segment as x0, z0, x1, z1, style | `bay.rs` `marks` and `page/marks.ts`: lane lines, crossings and rails |
 | `<out>/bay/marks-squares.bin` | The same with no segments | Every core, before it makes a sector |
-| `<out>/bay/kerbs.bin` | `KERB` (`0x4252454b`), version 1, polyline and vertex counts, quarter-cell int16-delta oriented kerb polylines | `bay.rs` `kerbs` (`bay_kerbs`): straight block edges and smooth rounded corners at 1.25 cm sub-cell precision. Written by `sf/kerbs.mjs`. |
+| `<out>/bay/kerbs.bin` | `KERB` (`0x4252454b`), version 1, polyline and vertex counts, quarter-cell int16-delta oriented kerb polylines | `bay.rs` `kerbs` (`bay_kerbs`): straight block edges and smooth rounded corners at 1.25 cm sub-cell precision. A kerb lays no road on a pavement sample with no road sample within a metre (a paper street's kerbs). Written by `sf/kerbs.mjs`. |
 | `<out>/bay/bridges.bin` | `BRDG` (`0x47445242`), version 1, span count, vertex count, pier count, span records, quarter-cell vertices with asymmetric widths and barrier-suppression flags, and pier records | `bay.rs` / `bridges.rs` (`bay_bridges`, `bay_bridge_y`): elevated highway viaducts, flyover ramps and bridges with smooth decks, lane markings, Jersey barriers, box-girder soffits and concrete piers. Compiled from `sf/bridges-survey.json.br` by `sf/bridges.mjs`. |
 | `<out>/bay/map.bin` | `MAP1` (`0x3150414d`), version 1 or 2 | `parseMap` in `page/nav-data.ts`: the minimap and GPS. Written by `sf/map.mjs`. |
 | `<out>/bay/places.json` | JSON (served Brotli-compressed via `worker.mjs`) | `page/neighborhood.ts`: street-snapped storefronts (with configurable parody brands from `sf/brands.json`) and civic plazas (`sf/plazas.json`). Written by `sf/places.mjs`. |
@@ -234,6 +234,9 @@ Machines without `~/.village` (CI and a fresh clone running `./world`) get the p
 <Steps>
 <Step title="Stage">
 Run `release.py ROOT OUT` on a finished `full_run.py` output, or `release.py --restock` to replace only street life, vehicles, far tiles or the first-view cut (`--landing`) of an existing release. Both print the new digest. The [operator procedure](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md) has the commands.
+</Step>
+<Step title="Check the carriageway and the steps">
+For new tiles, build the candidate (`node engine/sf/build.mjs --from ROOT --fast --out DIR`, which stages it and points DIR at it before any panel) and run `node engine/sf/check-carriageway.mjs --dist DIR` and `node engine/sf/check-steps.mjs --dist DIR`. The first fails where steep asphalt lies off any OSM drivable road (#364) or where Market Street at 3rd is not asphalt (#580), the second where the steps on Greenwich Street stagger across the street (#425).
 </Step>
 <Step title="Promote">
 For new tiles, score the 16 places at street level and at 100 m, then rerun with `--panel RECEIPT`. A restock keeps the tiles, so it skips the panel.

@@ -8,12 +8,15 @@ Voxelwright's own engine: a world of 10 cm cells, drawn in the browser with raw 
 rustup target add wasm32-unknown-unknown   # once
 cd engine
 npm ci
+npx playwright install chromium   # once on Linux, for page checks
 npm run core     # build core/ to page/core.wasm; a clean, committed core/ is copied from a cache instead
 npm run serve    # the page server on http://127.0.0.1:5740
 npm run dev      # page server + native in-game T3 Studio Bridge + MCP (auto-loads Studio on /city)
 npm run audio    # Audio Workbench dev app + voxelwright-audio MCP on http://127.0.0.1:5750
 npm run studio   # standalone Studio Bridge + Game-Use MCP on http://127.0.0.1:5764
 ```
+
+Install `uv` (`https://docs.astral.sh/uv/`) for the sound judge (`test/judged.mjs`) and the drawn-sheet builder (`make/drawn.mjs`).
 
 To play San Francisco, run `./world` from the repository root instead. It builds the core, fetches the pinned city, builds the realm into `engine/dist-sf` and serves it on port 5760 ([quickstart](../guide/quickstart.md)).
 
@@ -90,8 +93,8 @@ The servers and tools at the top level:
 | `plugins.mjs`, `plug.mjs` | Load engine plugins; have a running world pick them up again |
 | `about.mjs` | How a body the world moves finds its way round things |
 | `text.mjs` | The one rule for showing text people or models wrote |
-| `inbox.mjs` | Same-origin `/api/feedback`, `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas screenshots and session traces under `~/.village/engine/inbox` |
-| `scan.mjs` | Scans recent feedback and play sessions in the local inbox, clusters anomalies by root signature and prints prompt-injection-hardened agent briefs (`--brief <id>`) |
+| `inbox.mjs` | Same-origin `/api/feedback`, `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas/anomaly screenshots, session tags and session traces under `~/.village/engine/inbox` |
+| `scan.mjs` | Scans recent feedback and play sessions in the local inbox (skipping `fault-injection`-tagged test sessions unless `--include-fault-injection` is passed), clusters anomalies by root signature and prints prompt-injection-hardened agent briefs (`--brief <id>`) |
 | `replay.mjs` | Replays a saved feedback or session bundle in Chrome with WebGPU, restoring world edits, exact camera pose, foot/driving inputs, traffic PRNG, and `unclean_exit` crash breadcrumbs (`replayKeyframes`, `replayUncleanExit`) |
 | `playtest.mjs` | Automated & AI-scriptable (`--script actions.json`) open-world GTA-style playtester (destroying buildings, stealing/driving/crashing cars, rubble parkour) that flushes telemetry to the inbox |
 | `live.mjs` | Serves main from a checkout of its own after each merge |
@@ -103,25 +106,26 @@ cd engine
 npm run check                     # every check: cargo test, tsc, then each check of the real page in Chrome
 npm run check -- --changed        # only the checks that cover what the branch changed against origin/main
 npm run check -- --changed --list # which checks cover the change, and why, without running them
+npm run check -- --no-draw --ci   # pure-Node checks eligible for GPU-free CI (skips Chrome, uv, and multi-minute checks)
 node test/all.mjs --only falls,blast
 npm run sf                        # the San Francisco realm from static files, its look, phone memory soaks and its loader
 npm run lobby                     # every check of playing in someone else's server
 npm run typecheck
 node test/bench.mjs               # how fast the march is against test/baseline.json
 node test/drive-smooth.mjs --curve    # what going at 0, 60, 120 and 180 km/h costs a frame (--sf <folder> for San Francisco)
-node test/drive-soak.mjs --dist dist-sf --guard       # 10 min plain-driving phone memory soak and MB/km leak guard
-node test/chaos-soak.mjs --dist dist-sf --seeds 3 --minutes 4 --guard  # seeded worst-case chaos soak (--from <scenario>, --minutes 20 for nightly)
-node test/scenarios.mjs --all --dist dist-sf          # 7 pre-seeded downtown SF worst-case scenarios (--run <name> --seed N)
+node test/drive-soak.mjs --dist dist-sf --seed 1 --capture-anomalies   # seeded simulated-time downtown drive soak; files full anomalies to inbox (--guard for budget)
+node test/chaos-soak.mjs --dist dist-sf --seeds 3 --minutes 4 --guard  # seeded worst-case chaos soak (--from <scenario>, --minutes 20 for nightly, files to inbox)
+node test/scenarios.mjs --all --dist dist-sf          # 7 pre-seeded downtown SF worst-case scenarios (--run <name> --seed N, files to inbox)
 node test/replay-session.mjs --all --dist dist-sf --guard              # replay anonymized Report JSON & crash fixtures on phone tier
 node test/paired.mjs --b 'bricks=1'   # what a change costs the march, A and B measured turn about
 node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with given settings
 node test/read.mjs                # the device reports the server kept
 node playtest.mjs --scenarios all # automated GTA-style playtest into the local inbox
-node scan.mjs --since 24h         # cluster recent feedback & session anomalies (add --brief <id>)
+node scan.mjs --since 24h         # cluster recent feedback & session anomalies (--include-fault-injection, --brief <id>)
 node replay.mjs <bundle.json>     # deterministically replay a saved feedback or session bundle
 ```
 
-Iterate with `--changed`, then run everything once on the head you report. `test/changed.mjs` maps files to checks. Every module of the page comes in through `page/main.ts`, so a change there or in the core runs everything.
+Iterate with `--changed`, then run everything once on the head you report. `test/changed.mjs` maps files to checks. Every module of the page comes in through `page/main.ts`, so a change there or in the core runs everything. When `core` (`cargo test --release`) fails solely on wall-clock timing assertions in `--lib`, the runner reruns only those failed timing tests once alone with `--test-threads=1` (pinned to P-cores on hybrid Linux CPUs), then runs `--test '*'` and `--doc`, and notes the flake in its summary; any non-timing or logic failure stays red immediately.
 
 Checks that draw share the machine's one GPU through a renewable lease (`turn` and `quiet` in `test/kit.mjs`, tested by `test/turns.mjs`): holders renew a heartbeat (`ENGINE_TURN_LEASE`, 120 s default) up to a maximum hold (`ENGINE_TURN_MAX`, 3600 s default; long runs like `street` declare a longer `maxMs`). A stale or over-limit turn is reclaimed atomically with a log of who held it, for how long and why, its child test browser is signalled (`ENGINE_TURN_KILL_BROWSER=0` disables), and the old holder fails loudly on its next lock call rather than drawing concurrently. The page checks run two at a time, so the times they print are not for quoting. Use `test/bench.mjs` or `test/paired.mjs` to measure. Page checks drive the real page in the installed Chrome. `test/make.mjs` puts kept replies in a model's place, so it proves the plumbing, not a model.
 

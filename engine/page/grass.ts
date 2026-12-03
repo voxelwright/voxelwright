@@ -14,8 +14,8 @@
 // wildflowers wrapped toroidally around `view.eye.xz` in the WGSL vertex shader, reading sun-map
 // shadows (`SUNLIT`), wind gusts, blast/cleave shockwave flattening rings, player push, burnt-to-ash
 // glowing ember tips, and backlit sun translucency.
-import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { GLOBALS, MAX_LEVELS, SUNLIT, type Marcher, type View } from './march.ts'
+import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 
 export const PATCH_TEXELS = 128
 export const CELLS_PER_TEXEL = 5 // 0.5 m per texel
@@ -31,7 +31,6 @@ export const FLOWER_TALLEST = 4.6 * 0.75 * 1.25
 export const GRASS_COUNT = 24000
 export const FLOWER_COUNT = 3000
 const GRASS_SEGS = 3
-const GLOBALS_BYTES = 144 + MAX_LEVELS * 128 + 192 + 512 + 32
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -99,6 +98,8 @@ struct GrassU {
   pushPos: vec4f,      // posX (anchor-rel), posZ (anchor-rel), radius (cells), strength
   patchInfo: vec4f,    // originRelX (cells), originRelZ (cells), anchorModX (texels), anchorModZ (texels)
   patchTex: vec4f,     // originTx (i32 as f32), originTz (i32 as f32), anchorY (cells), pad
+  ndcJitter: vec2f, prevClock: f32, hasPrevCam: f32,
+  prevViewProj: mat4x4f,
 }
 @group(0) @binding(0) var<uniform> u: GrassU;
 @group(0) @binding(1) var heightTex: texture_2d<f32>;
@@ -206,15 +207,15 @@ struct LeanResult {
   ownSide: vec2f,
 }
 
-fn evalLean(gW: vec2f, wmXZ: vec2f, seed: vec4f, flattened: f32) -> LeanResult {
+fn evalLean(gW: vec2f, wmXZ: vec2f, seed: vec4f, flattened: f32, tClock: f32) -> LeanResult {
   let ang = seed.z * 18.85;
   let face = vec2f(cos(ang), sin(ang));
   let own = vec2f(-face.y, face.x);
 
   // Rolling wind gusts across the meadow.
-  let gustRaw = gNoise2(wmXZ * 0.055 - u.wind.xy * (u.clock * 0.85));
+  let gustRaw = gNoise2(wmXZ * 0.055 - u.wind.xy * (tClock * 0.85));
   let gust = gustRaw * gustRaw;
-  let flutter = sin(u.clock * (2.3 + seed.w * 1.7) + seed.z * 40.0 + wmXZ.x * 0.7);
+  let flutter = sin(tClock * (2.3 + seed.w * 1.7) + seed.z * 40.0 + wmXZ.x * 0.7);
   var lean = face * (0.16 + 0.26 * seed.w) + u.wind.xy * (u.wind.z * (0.24 + 0.95 * gust)) + own * (flutter * 0.06 * u.wind.z);
 
   // Player / entity push bending blades outward.
@@ -253,9 +254,11 @@ fn evalLean(gW: vec2f, wmXZ: vec2f, seed: vec4f, flattened: f32) -> LeanResult {
   return out;
 }
 
+// worldPos is from grass's own corner (512-cell tiles across, 64 up); the march's sun maps are read from the march's
+// corner (g.eye is from there), so the point goes over by way of the eye (#407, #414).
 fn evalSunShadow(worldPos: vec3f) -> f32 {
   if (u.hasWorld > 0.5 && g.levels > 0u) {
-    let sunny = sunlit(worldPos, vec3f(0.0, 1.0, 0.0), 0u);
+    let sunny = sunlit(worldPos - u.eye + g.eye, vec3f(0.0, 1.0, 0.0), 0u);
     if (sunny >= 0.0) { return sunny; }
   }
   return 1.0;
@@ -270,6 +273,18 @@ fn sunLighting(albedo: vec3f, sunVis: f32, skyOpen: f32) -> vec3f {
   }
   return albedo * (sunCol * sunVis + skyCol * (0.38 + 0.62 * skyOpen));
 }
+
+fn grassVel(curClip: vec4f, prevClip: vec4f) -> vec2f {
+  if (u.hasPrevCam < 0.5) { return vec2f(0.0); }
+  if (curClip.w <= 1e-4 || prevClip.w <= 1e-4) { return vec2f(2.0, 2.0); }
+  let curNdc = curClip.xy / curClip.w;
+  let prevNdc = prevClip.xy / prevClip.w;
+  let curUV = vec2f(curNdc.x * 0.5 + 0.5, 0.5 - curNdc.y * 0.5);
+  let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+  return prevUV - curUV;
+}
+
+struct GrassVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 `
 
 const GRASS_BLADE_CODE = /* wgsl */ `
@@ -282,6 +297,8 @@ struct BladeOut {
   @location(2) tipCol: vec3f,
   @location(3) worldPos: vec3f,
   @location(4) gustEmber: vec2f, // gust, emberGlow
+  @location(5) curClip: vec4f,
+  @location(6) prevClip: vec4f,
 }
 
 @vertex fn vs(
@@ -314,10 +331,13 @@ struct BladeOut {
     out.tipCol = vec3f(0.0);
     out.worldPos = vec3f(0.0);
     out.gustEmber = vec2f(0.0);
+    out.curClip = vec4f(0.0);
+    out.prevClip = vec4f(0.0);
     return out;
   }
 
-  let leanInfo = evalLean(gW, wmXZ, seed, flattened);
+  let leanInfo = evalLean(gW, wmXZ, seed, flattened, u.clock);
+  let prevLeanInfo = evalLean(gW, wmXZ, seed, flattened, u.prevClock);
   let gWd = 0.24 * (0.7 + 0.6 * seed.z) * (1.0 + gDist * 0.0045);
   let gT = localPos.y;
 
@@ -326,12 +346,18 @@ struct BladeOut {
   let sideSign = select(-1.0, 1.0, dot(leanInfo.ownSide, sq) >= 0.0);
   let across = normalize(mix(leanInfo.ownSide * sideSign, sq, 0.6));
 
+  let widthDisp = across * (localPos.x * gWd * pow(max(1.0 - gT, 0.0), 0.7));
   var w = vec3f(gW.x, tap.heightY - 0.25, gW.y);
   let leanDisp = leanInfo.lean * (gT * gT * gH);
-  let widthDisp = across * (localPos.x * gWd * pow(max(1.0 - gT, 0.0), 0.7));
   w.x += leanDisp.x + widthDisp.x;
   w.z += leanDisp.y + widthDisp.y;
   w.y += gH * gT * (1.0 - 0.3 * leanInfo.leanLen * leanInfo.leanLen * gT);
+
+  var prevW = vec3f(gW.x, tap.heightY - 0.25, gW.y);
+  let prevLeanDisp = prevLeanInfo.lean * (gT * gT * gH);
+  prevW.x += prevLeanDisp.x + widthDisp.x;
+  prevW.z += prevLeanDisp.y + widthDisp.y;
+  prevW.y += gH * gT * (1.0 - 0.3 * prevLeanInfo.leanLen * prevLeanInfo.leanLen * gT);
 
   let pal = meadowPalette(wmXZ);
   var tip = pal.tip * (0.82 + 0.36 * seed.w);
@@ -348,12 +374,15 @@ struct BladeOut {
 
   let rel = w - u.eye;
   let depthZ = dot(rel, u.forward);
-  out.clipPos = vec4f(
+  let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
     FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
     depthZ
   );
+  out.curClip = clip;
+  out.clipPos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
+  out.prevClip = u.prevViewProj * vec4f(prevW, 1.0);
   out.tHeight = gT;
   out.rootCol = root;
   out.tipCol = tip;
@@ -362,7 +391,7 @@ struct BladeOut {
   return out;
 }
 
-@fragment fn fs(in: BladeOut) -> @location(0) vec4f {
+fn evalFs(in: BladeOut) -> vec4f {
   let gSh = evalSunShadow(in.worldPos);
   let alb = mix(in.rootCol, in.tipCol, smoothstep(0.0, 0.85, in.tHeight));
   let toEye = normalize(u.eye - in.worldPos);
@@ -377,6 +406,14 @@ struct BladeOut {
   col += vec3f(2.6, 0.55, 0.05) * (in.gustEmber.y * in.tHeight * in.tHeight * in.tHeight);
   return vec4f(max(col, vec3f(0.0)), 1.0);
 }
+
+@fragment fn fs(in: BladeOut) -> @location(0) vec4f {
+  return evalFs(in);
+}
+
+@fragment fn fs_vel(in: BladeOut) -> GrassVelOut {
+  return GrassVelOut(evalFs(in), grassVel(in.curClip, in.prevClip));
+}
 `
 
 const FLOWER_STEM_CODE = /* wgsl */ `
@@ -386,6 +423,8 @@ struct StemOut {
   @builtin(position) clipPos: vec4f,
   @location(0) worldPos: vec3f,
   @location(1) tHeight: f32,
+  @location(2) curClip: vec4f,
+  @location(3) prevClip: vec4f,
 }
 
 @vertex fn vs(
@@ -419,10 +458,13 @@ struct StemOut {
     out.clipPos = vec4f(0.0, 0.0, -2.0, 1.0);
     out.worldPos = vec3f(0.0);
     out.tHeight = 0.0;
+    out.curClip = vec4f(0.0);
+    out.prevClip = vec4f(0.0);
     return out;
   }
 
-  let leanInfo = evalLean(gW, wmXZ, seed, tap.mask.a);
+  let leanInfo = evalLean(gW, wmXZ, seed, tap.mask.a, u.clock);
+  let prevLeanInfo = evalLean(gW, wmXZ, seed, tap.mask.a, u.prevClock);
   let toEyeXZ = normalize(u.eye.xz - gW + vec2f(1e-4, 0.0));
   let sq = vec2f(-toEyeXZ.y, toEyeXZ.x);
   let fT = localPos.y;
@@ -432,24 +474,41 @@ struct StemOut {
   w.z += disp.y;
   w.y += fTall * (1.0 - 0.12 * leanInfo.leanLen * leanInfo.leanLen) * fT;
 
+  var prevW = vec3f(gW.x, tap.heightY - 0.15, gW.y);
+  let prevDisp = prevLeanInfo.lean * (0.42 * fTall * fT * fT) + sq * (localPos.x * 0.09);
+  prevW.x += prevDisp.x;
+  prevW.z += prevDisp.y;
+  prevW.y += fTall * (1.0 - 0.12 * prevLeanInfo.leanLen * prevLeanInfo.leanLen) * fT;
+
   let rel = w - u.eye;
   let depthZ = dot(rel, u.forward);
-  out.clipPos = vec4f(
+  let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
     FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
     depthZ
   );
+  out.curClip = clip;
+  out.clipPos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
+  out.prevClip = u.prevViewProj * vec4f(prevW, 1.0);
   out.worldPos = w;
   out.tHeight = fT;
   return out;
 }
 
-@fragment fn fs(in: StemOut) -> @location(0) vec4f {
+fn evalFs(in: StemOut) -> vec4f {
   let gSh = evalSunShadow(in.worldPos);
   let stemAlb = vec3f(0.042, 0.21, 0.055) * (0.55 + 0.5 * in.tHeight);
   let col = sunLighting(stemAlb, gSh * (0.5 + 0.5 * in.tHeight), 0.4 + 0.6 * in.tHeight);
   return vec4f(max(col, vec3f(0.0)), 1.0);
+}
+
+@fragment fn fs(in: StemOut) -> @location(0) vec4f {
+  return evalFs(in);
+}
+
+@fragment fn fs_vel(in: StemOut) -> GrassVelOut {
+  return GrassVelOut(evalFs(in), grassVel(in.curClip, in.prevClip));
 }
 `
 
@@ -462,6 +521,8 @@ struct HeadOut {
   @location(1) @interpolate(flat) kindMeta: vec3f, // petalCount, rotSeed, size
   @location(2) @interpolate(flat) petalCol: vec3f,
   @location(3) worldPos: vec3f,
+  @location(4) curClip: vec4f,
+  @location(5) prevClip: vec4f,
 }
 
 fn petalPalette(k: u32) -> vec3f {
@@ -509,29 +570,42 @@ fn petalPalette(k: u32) -> vec3f {
     out.kindMeta = vec3f(0.0);
     out.petalCol = vec3f(0.0);
     out.worldPos = vec3f(0.0);
+    out.curClip = vec4f(0.0);
+    out.prevClip = vec4f(0.0);
     return out;
   }
 
-  let leanInfo = evalLean(gW, wmXZ, seed, tap.mask.a);
+  let leanInfo = evalLean(gW, wmXZ, seed, tap.mask.a, u.clock);
+  let prevLeanInfo = evalLean(gW, wmXZ, seed, tap.mask.a, u.prevClock);
   var fTop = vec3f(gW.x, tap.heightY, gW.y);
   fTop.x += leanInfo.lean.x * 0.42 * fTall;
   fTop.z += leanInfo.lean.y * 0.42 * fTall;
   fTop.y += fTall * (1.0 - 0.12 * leanInfo.leanLen * leanInfo.leanLen);
+
+  var prevTop = vec3f(gW.x, tap.heightY, gW.y);
+  prevTop.x += prevLeanInfo.lean.x * 0.42 * fTall;
+  prevTop.z += prevLeanInfo.lean.y * 0.42 * fTall;
+  prevTop.y += fTall * (1.0 - 0.12 * prevLeanInfo.leanLen * prevLeanInfo.leanLen);
 
   let baseSize = array<f32, 5>(0.92, 0.68, 0.62, 0.48, 0.78)[fKind];
   let fSize = baseSize * (0.8 + 0.4 * seed.w);
   let petalN = array<f32, 5>(4.0, 8.0, 13.0, 5.0, 1.0)[fKind];
 
   // Camera-facing billboard quad centered on the tip of the flower stem.
-  let w = fTop + (u.right * localPos.x + u.up * localPos.y) * fSize;
+  let offset = (u.right * localPos.x + u.up * localPos.y) * fSize;
+  let w = fTop + offset;
+  let prevW = prevTop + offset;
   let rel = w - u.eye;
   let depthZ = dot(rel, u.forward);
-  out.clipPos = vec4f(
+  let clip = vec4f(
     dot(rel, u.right) / (u.tanHalf * u.aspect),
     dot(rel, u.up) / u.tanHalf,
     FAR_Z / (FAR_Z - NEAR_Z) * (depthZ - NEAR_Z),
     depthZ
   );
+  out.curClip = clip;
+  out.clipPos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
+  out.prevClip = u.prevViewProj * vec4f(prevW, 1.0);
   out.uv = localPos.xy;
   out.kindMeta = vec3f(petalN, seed.z, fSize);
   out.petalCol = petalPalette(fKind) * (0.82 + 0.36 * seed.w);
@@ -539,7 +613,7 @@ fn petalPalette(k: u32) -> vec3f {
   return out;
 }
 
-@fragment fn fs(in: HeadOut) -> @location(0) vec4f {
+fn evalFs(in: HeadOut) -> vec4f {
   let fN = in.kindMeta.x;
   let fRad = length(in.uv);
   let fAng = atan2(in.uv.y, in.uv.x);
@@ -589,6 +663,14 @@ fn petalPalette(k: u32) -> vec3f {
   let col = sunLighting(alb, gSh, 1.0) + alb * sunCol * (0.45 * backLit * gSh);
   return vec4f(max(col, vec3f(0.0)), 1.0);
 }
+
+@fragment fn fs(in: HeadOut) -> @location(0) vec4f {
+  return evalFs(in);
+}
+
+@fragment fn fs_vel(in: HeadOut) -> GrassVelOut {
+  return GrassVelOut(evalFs(in), grassVel(in.curClip, in.prevClip));
+}
 `
 
 export interface GroundSample {
@@ -622,6 +704,8 @@ export interface GrassStats {
   flowerInstances: number
   grassTexels: number
   scorchedTexels: number
+  shockRadius: number
+  shockStrength: number
   updates: number
 }
 
@@ -634,12 +718,14 @@ export interface Grass {
   flatten(pos: readonly [number, number, number], radius: number, amount?: number): void
   /** Sets the expanding blast/cleave shockwave flattening ring (`center` in world cells, `radius` in cells, `strength` 0..2). */
   setShock(center: readonly [number, number, number], radius: number, strength: number): void
+  /** Clears blast/cleave shockwave state and scorch/flatten marks (e.g. on reset or realm leave). */
+  clear(): void
   /** Sets ambient wind direction and strength. */
   setWind(dirX: number, dirZ: number, strength: number): void
   /** Updates sun direction and daylight factor (0 night .. 1 day) for fallback lighting. */
   light(sun: readonly number[], day: number): void
-  /** Draws depth-tested instanced grass blades and wildflowers into `(to.color, to.depth)`. */
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, sunBindGroup?: GPUBindGroup): void
+  /** Draws depth-tested instanced grass blades and wildflowers into `(to.color, to.depth)` (and optional `velocityView`). */
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, sunBindGroup?: GPUBindGroup, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
   /** Bind group layout expected for optional `@group(1)` sun shadow override (`Globals`, `sunMap`). */
   readonly sunBindGroupLayout: GPUBindGroupLayout
   readonly stats: GrassStats
@@ -669,7 +755,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
   })
   const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, sunLayout] })
 
-  const makePipe = (label: string, module: GPUShaderModule) =>
+  const makePipe = (label: string, module: GPUShaderModule, writeVel = false) =>
     device.createRenderPipelineAsync({
       label,
       layout: pipeLayout,
@@ -681,15 +767,22 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
           { arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x4' }] },
         ],
       },
-      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+      fragment: {
+        module,
+        entryPoint: writeVel ? 'fs_vel' : 'fs',
+        targets: writeVel ? [{ format }, { format: VELOCITY_FORMAT }] : [{ format }],
+      },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
     })
 
-  const [bladePipe, stemPipe, headPipe] = await Promise.all([
-    makePipe('grass-blades', bladeMod),
-    makePipe('flower-stems', stemMod),
-    makePipe('flower-heads', headMod),
+  const [bladePipe, bladePipeVel, stemPipe, stemPipeVel, headPipe, headPipeVel] = await Promise.all([
+    makePipe('grass-blades', bladeMod, false),
+    makePipe('grass-blades-vel', bladeMod, true),
+    makePipe('flower-stems', stemMod, false),
+    makePipe('flower-stems-vel', stemMod, true),
+    makePipe('flower-heads', headMod, false),
+    makePipe('flower-heads-vel', headMod, true),
   ])
 
   // Static geometry & seed instance buffers.
@@ -736,9 +829,17 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
   const heightCpu = new Float32Array(new ArrayBuffer(PATCH_TEXELS * PATCH_TEXELS * 4))
   const maskCpu = new Uint8Array(new ArrayBuffer(PATCH_TEXELS * PATCH_TEXELS * 4))
 
-  const uniformBytes = 160 // 10 x vec4f
+  const uniformBytes = 240 // 15 x vec4f
   const uniformBuf = device.createBuffer({ label: 'grass-u', size: uniformBytes, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const uF32 = new Float32Array(new ArrayBuffer(uniformBytes))
+  const prevCamEye: [number, number, number] = [0, 0, 0]
+  const prevCamWrap = {
+    eye: prevCamEye,
+    forward: [0, 0, 1] as readonly [number, number, number],
+    right: [1, 0, 0] as readonly [number, number, number],
+    up: [0, 1, 0] as readonly [number, number, number],
+    tanHalf: 1,
+  }
 
   const ownBind = device.createBindGroup({
     layout: ownLayout,
@@ -790,6 +891,8 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
   let updateCount = 0
 
   let clock = 0
+  let prevClock = 0
+  let hasPrevClock = false
   let windX = 0.86, windZ = 0.50, windStr = 0.55
   let sunDir: [number, number, number] = [0.52, 0.62, 0.59]
   let dayLevel = 1
@@ -882,6 +985,8 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         flowerInstances: FLOWER_COUNT,
         grassTexels,
         scorchedTexels,
+        shockRadius: shockR,
+        shockStrength: shockStr,
         updates: updateCount,
       }
     },
@@ -962,6 +1067,16 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         }
       }
 
+      // Expand blast/cleave shockwave ring outward (~300 cells/s) and decay over ~1 s on the world's clock.
+      if (shockStr > 0 && Number.isFinite(dt) && dt > 0) {
+        shockR += 300 * dt
+        shockStr *= Math.exp(-3.5 * dt)
+        if (shockStr < 0.002) {
+          shockStr = 0
+          shockR = 0
+        }
+      }
+
       // Gently cool glowing embers over time.
       if (scorchedTexels > 0 && dt > 0) {
         emberCoolAcc += dt * 42
@@ -1005,6 +1120,27 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       shockR = Math.max(0, radius)
       shockStr = Math.max(0, strength)
     },
+    clear() {
+      shockX = 0
+      shockZ = 0
+      shockR = 0
+      shockStr = 0
+      pushStr = 0
+      emberCoolAcc = 0
+      hasPrevClock = false
+      if (scorchedTexels > 0 || initialized) {
+        for (let i = 0; i < maskCpu.length; i += 4) {
+          maskCpu[i + 1] = 0
+          maskCpu[i + 2] = 0
+          maskCpu[i + 3] = 0
+        }
+        scorchedTexels = 0
+        if (initialized) {
+          maskDirty = true
+          uploadPatch()
+        }
+      }
+    },
     setWind(dirX, dirZ, strength) {
       const len = Math.hypot(dirX, dirZ) || 1
       windX = dirX / len
@@ -1016,7 +1152,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       sunDir = [sun[0] / len, sun[1] / len, sun[2] / len]
       dayLevel = day
     },
-    draw(encoder, to, view, sunBindGroup) {
+    draw(encoder, to, view, sunBindGroup, velocityView = null, temporal) {
       if (!initialized || grassTexels === 0) return
       uploadPatch()
 
@@ -1029,6 +1165,13 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       const originWorldX = originTx * CELLS_PER_TEXEL
       const originWorldZ = originTz * CELLS_PER_TEXEL
 
+      const jx = temporal?.ndcJitter[0] ?? 0
+      const jy = temporal?.ndcJitter[1] ?? 0
+      const prevView = temporal?.prevView ?? null
+      const hasPrevCam = prevView !== null
+      const pClock = hasPrevClock ? prevClock : clock
+      const writeVel = Boolean(velocityView && temporal?.writeVelocity)
+
       uF32.set([
         view.eye[0] - anchorX, view.eye[1] - anchorY, view.eye[2] - anchorZ, view.tanHalf,
         view.right[0], view.right[1], view.right[2], to.size[0] / to.size[1],
@@ -1040,12 +1183,27 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         pushX - anchorX, pushZ - anchorZ, pushR, pushStr,
         originWorldX - anchorX, originWorldZ - anchorZ, (anchorX / CELLS_PER_TEXEL) % 1024, (anchorZ / CELLS_PER_TEXEL) % 1024,
         originTx, originTz, anchorY, 0,
+        jx, jy, pClock, hasPrevCam ? 1 : 0,
       ], 0)
+      if (hasPrevCam) {
+        prevCamEye[0] = prevView.eye[0] - anchorX
+        prevCamEye[1] = prevView.eye[1] - anchorY
+        prevCamEye[2] = prevView.eye[2] - anchorZ
+        prevCamWrap.forward = prevView.forward
+        prevCamWrap.right = prevView.right
+        prevCamWrap.up = prevView.up
+        prevCamWrap.tanHalf = prevView.tanHalf
+        uF32.set(viewProjection(prevCamWrap, temporal!.prevAspect, NEAR, FAR), 44)
+      } else {
+        uF32.fill(0, 44, 60)
+      }
       device.queue.writeBuffer(uniformBuf, 0, uF32)
 
       const pass = encoder.beginRenderPass({
         label: 'grass-and-wildflowers',
-        colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+        colorAttachments: writeVel
+          ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: velocityView!, loadOp: 'load', storeOp: 'store' }]
+          : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
@@ -1054,27 +1212,29 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       pass.setBindGroup(1, sunGroup)
 
       // 1. Instanced 3-segment tapered grass blades (24,000).
-      pass.setPipeline(bladePipe)
+      pass.setPipeline(writeVel ? bladePipeVel : bladePipe)
       pass.setVertexBuffer(0, bladeVB)
       pass.setVertexBuffer(1, bladeSeeds)
       pass.setIndexBuffer(bladeIB, 'uint16')
       pass.drawIndexed(blade.indices.length, GRASS_COUNT)
 
       // 2. Instanced wildflower stems (3,000).
-      pass.setPipeline(stemPipe)
+      pass.setPipeline(writeVel ? stemPipeVel : stemPipe)
       pass.setVertexBuffer(0, stemVB)
       pass.setVertexBuffer(1, flowerSeeds)
       pass.setIndexBuffer(stemIB, 'uint16')
       pass.drawIndexed(stem.indices.length, FLOWER_COUNT)
 
       // 3. Instanced multi-petal wildflower heads (3,000).
-      pass.setPipeline(headPipe)
+      pass.setPipeline(writeVel ? headPipeVel : headPipe)
       pass.setVertexBuffer(0, quadVB)
       pass.setVertexBuffer(1, flowerSeeds)
       pass.setIndexBuffer(quadIB, 'uint16')
       pass.drawIndexed(quad.indices.length, FLOWER_COUNT)
 
       pass.end()
+      prevClock = clock
+      hasPrevClock = true
     },
     dispose() {
       bladeVB.destroy(); bladeIB.destroy(); bladeSeeds.destroy()

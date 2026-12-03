@@ -30,6 +30,14 @@
   ".agents/skills/game-hud/SKILL.md": {
     "engine/page/realm-ui.ts": "lines:^export function realmControls"
   },
+  ".agents/skills/game-ux/SKILL.md": {
+    "engine/page/gamepad.ts": "lines:^export const (STICK_DEADZONE|TRIGGER_DEADZONE|TOUCH_DEADZONE) =",
+    "engine/page/keys.ts": "lines:^export const (OWN|YIELDED|FREE)",
+    "engine/page/loading.ts": "lines:^export type Stage",
+    "engine/page/ask.ts": "lines:^const QUIET =",
+    "engine/page/maker.ts": "lines:^const UNDO =",
+    "engine/page/index.html": "lines:^<meta name=\"viewport\""
+  },
   ".agents/skills/game-sound/SKILL.md": {
     "engine/page/sound/sound.ts": "lines:^export async function sound|^export interface Sound",
     "engine/page/sound/dsp.ts": "lines:^export const (CEILING|NOTE|SET)|^const MV|^if \\(m\\.(define|notes|set|hush|release|glide|place)",
@@ -82,6 +90,24 @@
     "scripts/mint.mjs": "lines:^const MINT|mint validate",
     "scripts/doc-site.mjs": "lines:errors.push\\(`"
   },
+  ".agents/skills/performance/SKILL.md": {
+    "engine/core/Cargo.toml": "lines:^edition|^crate-type|^opt-level|^lto|^codegen-units|^panic",
+    "engine/core/.cargo/config.toml": "file",
+    "engine/core/build.mjs": "lines:^const REMAPPED|target\\.wasm32-unknown-unknown\\.rustflags|COPYFILE_FICLONE",
+    "engine/core/src/scratch.rs": "lines:^pub const (FINE_BLOCKS|TREE_WORDS):|^const KEPT_BLOCKS:|pub fn start_raw\\(|pub\\(crate\\) struct BlastBounds",
+    "engine/core/src/lib.rs": "lines:^static INSTANCE:|pub extern \"C\" fn (edits_room|merge_rows|core_mem_stat)\\(",
+    "engine/page/main.ts": "lines:^const (SUN_SHARE|REST_MS) =|^const sunMost =|^const clocked =|steerScale\\(steerState",
+    "engine/page/steer.ts": "lines:^export function steerScale|^const marchBudget =|^const late =|^const cpuBound =",
+    "engine/page/bay.ts": "lines:^export function tierOf|^export const BUDGETS =|^export function share\\(",
+    "engine/page/world.ts": "lines:^class Pool|^update\\(eye:|^private (replan|send|tidy|take|flush)\\(",
+    "engine/page/worker.ts": "lines:edits_room\\(|make_sector\\(|postMessage\\(answer",
+    "engine/page/mover.ts": "lines:world_budget|edits_room\\(|bodies_words\\(|postMessage\\(",
+    "engine/page/march.ts": "lines:^const (warmVis|requireVisPipeline|warmShade|requireShadePipeline) =|tend\\(encoder",
+    "engine/probe/gpu.ts": "lines:^export async function (openGpu|pace|passTime)|^export function (attachGpuLedger|offscreen)",
+    "engine/test/bench.mjs": "lines:^const SLOWER =",
+    "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB) =",
+    "engine/serve.mjs": "lines:^const HEADERS ="
+  },
   ".agents/skills/quickjs-sandbox/SKILL.md": {
     "home/package.json": [
       "dependencies.@jitl/quickjs-wasmfile-release-sync",
@@ -91,6 +117,36 @@
   },
   ".agents/skills/raw-webgpu/SKILL.md": {
     "engine/blocks/renderer.ts": "lines:^export async function renderer"
+  },
+  ".agents/skills/rendering/SKILL.md": {
+    "engine/probe/gpu.ts": "lines:^export const (NEAR|DEPTH|GLOWS_OVER)\\b",
+    "engine/page/glow.ts": "lines:^const (DAY_EXPOSURE|NIGHT_EXPOSURE) =|let threshold = mix\\(",
+    "engine/page/taa.ts": "lines:^export const HALTON_COUNT",
+    "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
+    "engine/page/sky-lut.ts": "lines:^(planetRadiusKm|atmosphereRadiusKm|aerialMaxDistanceKm|sunIlluminance):",
+    "engine/page/dynamic-shadows.ts": "lines:^export const DEFAULT_CASCADE_RADII|depthBiasSlopeScale:",
+    "engine/page/gi.ts": "lines:^traceF32\\[(8|9|10)\\] = ",
+    "engine/page/main.ts": "lines:^const PRESETS = |let fov = Number\\(",
+    "engine/page/bay.ts": "lines:^(gi|restir|maxRenderScale|froxelDims): ",
+    "engine/page/lights.ts": "lines:const scale = dHalf > 1 \\? dHalf \\* dHalf : 1",
+    "engine/page/march-shade.ts": "lines:let srcR = max\\(l\\.extra\\.x, 1\\.0\\);|let ripple = vec2f\\(noise2\\(p\\.xz",
+    "engine/page/march.ts": "lines:\\[.#8f959c.,"
+  },
+  ".agents/skills/rigid-bodies/SKILL.md": {
+    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (POINTS|LUMP_POINTS|SMALL|CONTACT_TTL|STEPS|FEW_STEPS|MANY|STILL_SPEED|STILL_SPIN|STILL_FOR|FLAT|EDGE|OLD|MOST|DEBRIS|CRASH_LUMPS|WHOLE|HARD|APART|PART|BREAKS|CHUNK|TALL_BLOCK):|^const (KEPT|FACES|OF_A_FACE|ROUNDS|PILE_ROUNDS|SETTLED):|if found\\.len\\(\\) <= KEPT|let rebounds: Vec<f32>|fn (keep|push_touch|carried)\\(|let loose = |let qx = \\(local_ra\\[0\\] \\* 2\\.0\\)|fn (advance|step|rest|take|shatter|turn_resist|set_budget|debris_small_limit|retire_oldest_debris|keep|contact_feature_key|squared|set_pose)\\(|pub fn new\\(id: u32, cells|for round in 0\\.\\.8|let ease = \\(\\(t\\.depth|let (bounce|rebound) = |b\\.spin = scale\\(b\\.spin, 1\\.0 - 0\\.4|0\\.03 \\} else if vehicles|has_cache && t\\.closing|let s = crate::solver::DEFAULT_WARM_START_SCALE|t\\.pushed > HARD|scale\\(unit\\(r\\), 6\\.0\\)|let parts = \\(whole\\.count / 40\\)|support_jobs\\[0\\]\\.step\\(|Tier::(Phone|Tablet|Desktop) => (32|48|72|240|320|DEBRIS),",
+    "engine/core/src/bodies/sleep.rs": "lines:^const (UP|ON|HUNG_SPEED|HUNG_SPIN|HUNG_FOR|GHOST_MOVED|GHOST_TURNED):|fn (rouse|tally|holds|ties|settle|lets_go|take_out|moved|stir_about_moved|busy_now|ground_came|propagate_wakes|wake_in_aabb|wake_in_water|asleep_unsupported|asleep_unsupported_some|eval_joints|lies)\\(",
+    "engine/core/src/solver.rs": "lines:^//! What the contact solver remembers|pub fn (warm|warm_hits|warm_misses)\\(|^pub const DEFAULT_WARM_START_SCALE:|^pub struct ManifoldCache",
+    "engine/core/src/joints.rs": "lines:pub const (RIGID|CABLE|MOTOR): Self|^(velocity_iters|position_iters|warm_start_factor|pos_slop|max_pos_correction|max_ang_correction): |let a1 = 2\\.0 \\* self\\.zeta|pub fn (solve_velocities|solve_positions)\\(",
+    "engine/core/src/broadphase.rs": "lines:^pub const (HASH_CELL_SIZE|OVERFLOW_SPAN):|^const MAX_CELLS_PER_BODY",
+    "engine/core/src/support.rs": "lines:^const AGAIN|^pub const BLOCK|^pub fn (loose|release)\\(",
+    "engine/core/src/kinds.rs": "lines:fn (weighs_own|spans|carries|bears|breaks_at)\\(|^(STEEL|CONCRETE|WOOD|BRICK|GLASS)( \\| [A-Z]+)* => ",
+    "engine/core/src/bodies/carve.rs": "lines:^fn (rebuild_physics|finalize_carve)\\(",
+    "engine/core/src/ragdoll.rs": "lines:pub const RAGDOLL_STEP:|pub fn step_substep\\(",
+    "engine/core/src/ballistics.rs": "lines:fn (dda_ray_ex|swept_sphere_dda|step_projectile)\\(",
+    "engine/core/src/bodies/living.rs": "lines:^const (ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE):|let j_(rr|offroad|aero|over|eng) = ",
+    "engine/page/avbd-rubble.ts": "lines:^export const MAX_RUBBLE_BODIES|^const AVBD_ITERATIONS|stepF32\\[(2|6|7)\\] = |const clampedDt",
+    "engine/page/main.ts": "lines:rubble\\.step\\(encoder",
+    "engine/world.mjs": "lines:Nobody else decides anything"
   },
   ".agents/skills/rust-wasm-core/SKILL.md": {
     "engine/core/.cargo/config.toml": "file",
@@ -121,6 +177,26 @@
   ".agents/skills/sf-sky/SKILL.md": {
     "engine/page/almanac.ts": "lines:^export const SF|^export function (weatherOf|heavens)"
   },
+  ".agents/skills/simulation-numerics/SKILL.md": {
+    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):|^pub fn advance\\(|^fn step\\(|^self\\.owed = \\(self\\.owed|^let ease = \\(\\(t\\.depth - 0\\.05\\)",
+    "engine/core/src/solver.rs": "lines:^//! What the contact solver remembers|^pub struct ManifoldCache",
+    "engine/core/src/joints.rs": "lines:^pub\\(crate\\) fn quat_integrate\\(|^pub const (RIGID|CABLE|MOTOR): Self|^pub fn coeffs\\(self, h: f32\\)",
+    "engine/core/src/ragdoll.rs": "lines:^pub const RAGDOLL_STEP:|^bone\\.vel = v_clamp_len\\(",
+    "engine/core/src/water.rs": "lines:^const TICK: f32",
+    "engine/core/src/fire.rs": "lines:^pub const TICK: f32",
+    "engine/core/src/beams.rs": "lines:^pub fn cool\\(|^let decay = 1\\.0 / \\(1\\.0 \\+ self\\.cooling_rate",
+    "engine/core/src/hash.rs": "lines:^pub fn (hash|noise)\\(",
+    "engine/core/.cargo/config.toml": "file",
+    "engine/core/Cargo.toml": "lines:^opt-level|^lto|^codegen-units|^panic",
+    "engine/core/src/bay.rs": "lines:^//! The frame:",
+    "engine/page/bay.ts": "lines:^export const FRAME|^export function place\\(",
+    "engine/page/main.ts": "lines:^const AHEAD_MOST =|^const drawAhead =|^const fallOn =|^const dt = Math\\.min\\(0\\.1,",
+    "engine/page/mover.ts": "lines:bodies_advance\\(",
+    "engine/world.mjs": "lines:core\\.bodies_advance\\(askDt\\)|const now = performance\\.now\\(\\), wallDt = Math\\.min\\(0\\.1,|bodies_last_dt",
+    "engine/sf/realm.json": [
+      "arrive.at"
+    ]
+  },
   ".agents/skills/site-craft/SKILL.md": {
     "site/static/site.js": "lines:site-craft|use\\("
   },
@@ -143,9 +219,23 @@
     "AGENTS.md": "lines:^- Look before you score|^reference. A listed defect",
     "engine/kit/tools/physical-specimens.mjs": "lines:^const pageOptions|^async function specimens"
   },
+  ".agents/skills/visual-effects/SKILL.md": {
+    "engine/page/crumbs.ts": "lines:^const (MOST|CARRIED_MOST) =|return vec4f\\(clamp\\(tone, vec3f\\(0\\.0\\), vec3f\\(1\\.0\\)\\), 1\\.0\\);|let gravity = select\\(",
+    "engine/page/puffs.ts": "lines:^const (MOST|GRID_PUFFS_MAX) =|if \\(h < 0\\.16\\) continue",
+    "engine/page/smoke-grid.ts": "lines:^export const SMOKE_(GRID|CELL)_SIZE|^const (PRESSURE_ITERS|SOR_OMEGA)",
+    "engine/page/billows.ts": "lines:^const (MAX_BLASTS|MAX_BLAST_AGE)\\b",
+    "engine/page/steer.ts": "lines:const dt = Math\\.min\\(0\\.1",
+    "engine/page/march-trace.ts": "lines:if \\(finalD < staticD",
+    "engine/page/main.ts": "lines:^const OVERLAY_STAGES = "
+  },
   ".agents/skills/webkit-footprint/SKILL.md": {
     "engine/test/webkit/host.swift": "file",
     "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB)|^const GUARD_MINUTES"
+  },
+  ".agents/skills/vehicle-dynamics/SKILL.md": {
+    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const (STEPS|FEW_STEPS|MANY):",
+    "engine/core/src/bodies/living.rs": "lines:^const (SAG|DAMP|ROAD|STOP|HILL|GRIPS|MAX_FEET|ROLL_RESIST|AERO_DRAG|ENGINE_BRAKE|HOLD_SPEED|HOLD_RELEASE|DEMAND_THROTTLE|DRIVE_OPPOSE_BLEND):|fn (surface_factor|inner|step|rides)\\(|GRASS \\| EARTH \\| SAND",
+    "engine/page/mover.ts": "lines:living_(motor|drive_aux)"
   },
   ".agents/skills/village-home-stack/SKILL.md": {
     "home/package.json": [
@@ -498,6 +588,13 @@
     "engine/core/.cargo/config.toml": "file",
     "engine/page/edits.ts": "lines:^export function (ball|rows|stream|fineRows)"
   },
+  "guide/engine-looks.md": {
+    "engine/page/looks.ts": "lines:^export (const (LOOK_THEME_IDS|LOOK_THEMES|MOTION_TILE_K)|function (getLookTheme|isLookThemeId|loadSavedLookTheme|saveLookTheme|prefersReducedMotion|isMotionBlurActive|isDofActive|isLookCompositeActive|packLookUniforms)|interface (LookThemeSpec|LookBuffers|DofSettings|GlowLookInput))",
+    "engine/page/glow.ts": "lines:^export type GlowPass =|warmLook\\(\\): Promise<boolean>",
+    "engine/page/taa.ts": "lines:^export function halton64Jitter|^export interface FrameInterpInput|interpolateFrame\\(",
+    "engine/page/photo.ts": "lines:^export (const (PHOTO_MIN_SAMPLES|PHOTO_MAX_SAMPLES|PHOTO_DEFAULT_SAMPLES|PHOTO_PRESETS)|async function createPhotoMode|interface (PhotoConfig|PhotoModePass))",
+    "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
+  },
   "guide/engine-page.md": {
     "engine/page/worker.ts": "types:Ask,Answer",
     "engine/page/world.ts": "lines:^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(",
@@ -570,7 +667,7 @@
     "engine/page/spells.ts": "lines:ROWS_MOST =",
     "engine/page/gps.ts": "lines:snapToRoad\\(map, [sd]x|arrived:",
     "engine/page/minimap.ts": "lines:offRouteM >|^const (BASE_SPAN|MAX_DRIVE_ZOOM) =|^targetAhead = |^targetSpeedGlow = |^targetDriftGlow = ",
-    "engine/page/main.ts": "lines:query\\.(get|has)\\('|^own\\.keys\\.set\\(|^controls\\.always\\('|^if \\(!t\\.alive [|][|] t\\.motor\\.feet\\.length < 2",
+    "engine/page/main.ts": "lines:query\\.(get|has)\\('|^own\\.keys\\.set\\(|^controls\\.always\\('|^if \\(!t\\.alive [|][|] !rollsOnCarWheels\\(",
     "engine/page/far.ts": "lines:query\\.get\\('",
     "engine/page/bay.ts": "lines:query\\.(get|has)\\('",
     "engine/page/march.ts": "lines:\\.get\\('(through|panes|tries|walk|fine)'\\)",
@@ -582,7 +679,7 @@
     "engine/core/src/bodies/living.rs": "lines:^let boost_(thrust|top) =|^let (in_burnout|min_fuel|bonus|mult) = |^self\\.launch_timer = 0\\.8;|^self\\.(boost_fuel|burnout_charge) = \\(self\\.(boost_fuel|burnout_charge) [-+] |^if rolls > self\\.top \\* 0\\.45|^if self\\.on >= 2 && self\\.air_time >= |^GRASS [|] EARTH|^WATER => |^1\\.0 - 0\\.22 \\* wet|^self\\.surf_base = if|^\\(\\(self\\.(top|wheelbase) - ",
     "engine/page/summon.ts": "lines:^const MAX_R =|^if \\(opts\\.land\\.feet_at|^if \\(maxG - minG >|^candidates\\.sort|^if \\(w && Math\\.hypot|^front: 0, grip:",
     "engine/page/cockpit.ts": "lines:^const (WIPER_PARK|WIPER_PEAK|RAIN_ON|NIGHT_ON) =|^const (sweepDur|dwell) =",
-    "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export function carveWheelWells",
+    "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export function carveWheelWells|^export const rollsOnCarWheels|^export function wheelsFirst",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^let remembered =|^if \\(raw === |^const TOAST_MS ="
   },
   "guide/hosting.md": {
@@ -724,7 +821,7 @@
     "engine/page/keys.ts": "lines:^Key[WEMB]: ",
     "engine/page/street.ts": "lines:Take the \\$\\{carName",
     "engine/page/connect.ts": "lines:Forget this key",
-    "engine/sf/boards.json": "lines:\"text\": \"EXPLORE\""
+    "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\""
   },
   "guide/render-passes.md": {
     "engine/page/plugins.ts": "types:Pass,Passes",
@@ -890,5 +987,81 @@
     "street/src/agents.ts": "lines:^const KEY_HOURS",
     "street/vite.config.ts": "lines:server: \\{ port",
     "scripts/checks.mjs": "lines:cwd: 'street'"
+  },
+  ".agents/skills/developer-experience/SKILL.md": {
+    "package.json": [
+      "scripts.check",
+      "scripts.dev"
+    ],
+    "engine/package.json": [
+      "scripts.check",
+      "scripts.dev"
+    ],
+    "scripts/check.mjs": "lines:^const status = |is not a pass",
+    "scripts/checks.mjs": "checks",
+    "engine/test/changed.mjs": "lines:^export const (EVERY|RULES)|'words'",
+    ".github/workflows/check.yml": "lines:^- run: ",
+    "engine/world.mjs": "lines:^const wrong = ",
+    "engine/plugins.mjs": "lines:^const (NAME|PLUGINS_MOST)"
+  },
+  ".agents/skills/agentic-development/SKILL.md": {
+    ".claude/hooks/dispatch-log.mjs": "lines:^function effortOf|/effort/i",
+    ".claude/settings.json": [
+      "hooks.PostToolUse"
+    ],
+    "scripts/skills.mjs": "lines:^function parseFrontmatter",
+    "AGENTS.md": "lines:^- Choose each agent's model|^- Reviews are a tool|^- Name states and metrics honestly"
+  },
+  ".agents/skills/debugging/SKILL.md": {
+    "engine/page/recorder.ts": "lines:^export type AnomalyKind =|^\\| '[a-z_]+'$|^const (KEYFRAME_MS|KEYFRAMES_MAX|STALL_MS) =|^export const CRASH_(STORAGE_KEY|HEARTBEAT_MS) =",
+    "engine/core/Cargo.toml": "lines:^panic =",
+    "engine/probe/gpu.ts": "lines:addEventListener\\('uncapturederror'|device\\.lost\\.then",
+    "engine/core/src/bodies.rs": "lines:^pub const (G|STEP):|^const NEAR:",
+    "engine/test/all.mjs": "lines:again, alone",
+    "engine/studio/mcp.mjs": "lines:passive anomaly detectors"
+  },
+  ".agents/skills/npc-ai/SKILL.md": {
+    "engine/core/src/nav/heightfield.rs": "lines:^pub const (TILE_CELLS|NAV_STEP|AGENT_TALL|STEP_MAX|VAULT_MAX|DROP_MAX|CLIMB_MAX):",
+    "engine/core/src/nav/rvo.rs": "lines:^pub const MAX_AGENTS:|^const (MAX_NEIGHBORS|GRID_BUCKETS):",
+    "engine/core/src/nav/astar.rs": "lines:const MAX_(FINE|PORTAL)_EXPANSIONS|^fn string_pull\\(",
+    "engine/rules/sight.mjs": "lines:^export const SIGHT = ",
+    "engine/rules/stimulus.mjs": "lines:^export function createStimulusBus\\(",
+    "engine/rules/statetree.mjs": "lines:inertia = 0\\.12|const rainThreshold = |const rainClear = ",
+    "engine/rules/living-city.mjs": "lines:ready for `world\\.mjs`",
+    "engine/sf-walks.mjs": "lines:^export const (RING[123]_RADIUS|DEFAULT_RING_CAPS) = ",
+    "engine/mind/think.mjs": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
+    "engine/page/street.ts": "lines:^const SLOW = 70|const PED_RVO_RADIUS = |const acc = effGather",
+    "engine/page/main.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far\\)"
+  },
+  ".agents/skills/code-craft/SKILL.md": {
+    "engine/core/Cargo.toml": "lines:^edition = |^crate-type = |^panic = |^opt-level = ",
+    "engine/tsconfig.json": "lines:\"(strict|erasableSyntaxOnly|verbatimModuleSyntax|allowJs|include)\"",
+    "engine/core/src/lib.rs": "lines:static INSTANCE: RefCell<Instance>|pub extern \"C\" fn edits_room\\(|^pub mod |^mod ",
+    "engine/page/mover.ts": "lines:^interface Core \\{|^self\\.onmessage = |^export interface AskFields \\{|^export type Ask = |^let dead = ",
+    "engine/page/main.ts": "lines:const wait = rehireDelay\\(\\+\\+moverLosses\\)|loseMover\\(moverWorker, \\{ cause: 'failed'"
+  },
+  ".agents/skills/game-math/SKILL.md": {
+    "engine/core/src/bay.rs": "lines:^//! The frame: a cell is 10 cm",
+    "engine/core/src/hash.rs": "lines:^//! Numbers that are the same|^pub fn (hash|hash3|unit|pick|noise)\\(|let \\(ux, uz\\) = ",
+    "engine/probe/gpu.ts": "lines:^export const NEAR|^export function (viewProjection|camera|chance)\\(",
+    "engine/page/neighborhood.ts": "lines:^function yawQuat\\(",
+    "engine/core/src/lib.rs": "lines:pub extern \"C\" fn living_walk\\("
+  },
+  ".agents/skills/game-mechanics/SKILL.md": {
+    "engine/rules/things.mjs": "lines:^const (MADE_MOST|LINES_MOST|WEDGED|COURSE_MOST|TUNE)|^  const over = ",
+    "engine/rules/blows.mjs": "lines:^const (BOX|SPEED|OWN_THROW|PUSH_MOST|BLAST_MOST|CARRIED) ",
+    "engine/rules/hands.mjs": "lines:^const (OFFERS_MOST|GIRTH|ARM|SHOWS_MOST) ",
+    "engine/rules/bodies.mjs": "lines:^export const CAN |^const SLOWEST ",
+    "engine/rules/run.mjs": "lines:^export const (RULES_MOST|SOURCE_MOST) |^const (START_MOST|STRIKES|BEAT) ",
+    "engine/core/src/kinds.rs": "lines:fn (weighs_own|breaks_at|burns|bears|leans)\\(",
+    "engine/page/link.ts": "lines:if \\(!ask\\.blast && !ask\\.ignite"
+  },
+  ".agents/skills/game-design/SKILL.md": {
+    "engine/rules/hands.mjs": "lines:Nothing here knows what an action is for",
+    "engine/rules/bodies.mjs": "lines:^export const CAN ",
+    "engine/make/director.mjs": "lines:^export const WISH ",
+    "engine/make/rules.mjs": "lines:^export const FIRST ",
+    "engine/door.mjs": "lines:^const LIMITS = ",
+    "engine/core/src/kinds.rs": "lines:fn (weighs_own|breaks_at|burns)\\("
   }
 }

@@ -16,7 +16,53 @@ const LAMP: u16 = 15;
 const PLASTER: u16 = 9;
 
 const OPEN_REACH: usize = 3;
+const MOST_MOVE: f64 = 1.5;
+const REACH: f64 = 5.0;
+/// How much further a corner may be moved than its neighbour a cell away, and over how many cells that is eased (fine.ts).
+const EASE: f64 = 0.5;
+const EASE_TURNS: usize = 3;
+/// How far round a corner of a small thing its place is measured (fine.ts).
+const SMALL_REACH: usize = 2;
+/// How many times a corner's normal and openness are evened with its neighbours', and how alike theirs must be (fine.ts).
+const EVEN_TURNS: usize = 6;
+const EVEN_WITHIN: f64 = 0.5;
 const LEAST_FACING: f64 = 0.0;
+/// Maximum fine-voxel cell count allowed across FFI entrypoints (16M cells).
+pub const MAX_FINE_CELLS: usize = 16_777_216;
+/// Maximum smooth-normal kernel reach allowed across FFI entrypoints.
+pub const MAX_REACH: usize = 16;
+
+#[inline]
+fn checked_volume(w: usize, h: usize, d: usize) -> Option<usize> {
+    let n = w.checked_mul(h)?.checked_mul(d)?;
+    (n <= MAX_FINE_CELLS).then_some(n)
+}
+
+#[inline]
+fn checked_sculpt_dims(len: f64, height: f64, width: f64, per: f64) -> Option<(usize, usize, usize, usize)> {
+    if !(len.is_finite() && height.is_finite() && width.is_finite() && per.is_finite()
+        && len > 0.0 && height > 0.0 && width > 0.0 && per > 0.0)
+    {
+        return None;
+    }
+    let s_scale = per * 10.0;
+    let wf = (len * s_scale).ceil();
+    let hf = (height * s_scale).ceil();
+    let df = (width * s_scale).ceil();
+    if !(wf.is_finite() && hf.is_finite() && df.is_finite())
+        || wf > MAX_FINE_CELLS as f64
+        || hf > MAX_FINE_CELLS as f64
+        || df > MAX_FINE_CELLS as f64
+    {
+        return None;
+    }
+    let (w, h, d) = (wf as usize, hf as usize, df as usize);
+    if w == 0 || h == 0 || d == 0 {
+        return None;
+    }
+    let n = checked_volume(w, h, d)?;
+    Some((w, h, d, n))
+}
 
 #[inline]
 fn js_round(x: f64) -> f64 {
@@ -97,6 +143,7 @@ pub struct FineBuf {
     pub palette: Vec<Kind>,
     pub faces: Vec<u32>,
     pub smooth: Vec<u32>,
+    pub surface: Vec<u32>,
     pub params: Vec<f64>,
     pub filled: usize,
     // Reusable working arrays for smooth normals & flood fills (`queue` is reused as `slot` after BFS finishes).
@@ -105,7 +152,14 @@ pub struct FineBuf {
     queue: Vec<u32>,
     sum: Vec<i32>,
     shut: Vec<i32>,
-    known: Vec<[f32; 4]>,
+    known: Vec<[f32; 5]>,
+    moves: Vec<f64>,
+    even: Vec<[f32; 4]>,
+    eased: Vec<f64>,
+    places: Vec<u32>,
+    baked_words: Vec<u32>,
+    baked_set: Vec<usize>,
+    baked_flag: Vec<u8>,
     holes: Vec<u32>,
     pub raw_bytes: Vec<u8>,
 }
@@ -273,6 +327,9 @@ fn unrun_raw_into(raw: &[u8], palette: &[Kind], n: usize, cells: &mut Vec<Kind>)
 /// Decodes base64 LEB128 runs in `buf.bytes` with `buf.palette` into `buf.cells[..n]`.
 /// Returns filled cell count on success, or -1 on invalid input.
 pub fn unrun_b64(buf: &mut FineBuf, n: usize) -> i32 {
+    if n > MAX_FINE_CELLS {
+        return -1;
+    }
     let FineBuf { bytes, raw_bytes, palette, cells, filled, .. } = buf;
     if !decode_base64(bytes, raw_bytes) {
         return -1;
@@ -352,9 +409,13 @@ fn count_nonzero(cells: &[Kind]) -> usize {
             let batch = left.min(32768);
             let mut acc = zero;
             for _ in 0..batch {
-                // SAFETY: `ptr` is within `cells` for `batch * 8` elements.
-                let v = unsafe { v128_load(ptr as *const v128) };
-                ptr = unsafe { ptr.add(8) };
+                // SAFETY: `ptr` advances in 8-`u16` (16-byte) steps over `chunks.len()` full chunks within `cells`,
+                // so both the load and `ptr.add(8)` stay within `cells`'s allocation (or one-past-the-end).
+                let v = unsafe {
+                    let loaded = v128_load(ptr as *const v128);
+                    ptr = ptr.add(8);
+                    loaded
+                };
                 let nz = v128_andnot(one, u16x8_eq(v, zero));
                 acc = u16x8_add(acc, nz);
             }
@@ -386,11 +447,13 @@ fn add_i32_slice(dst: &mut [i32], src: &[i32]) {
     #[cfg(target_arch = "wasm32")]
     {
         use core::arch::wasm32::*;
-        let n = dst.len();
+        let n = dst.len().min(src.len());
         let mut i = 0;
         let dptr = dst.as_mut_ptr();
         let sptr = src.as_ptr();
         while i + 4 <= n {
+            // SAFETY: `i + 4 <= n <= dst.len()` and `n <= src.len()`, so both `dptr.add(i)` and `sptr.add(i)`
+            // point to 4 valid `i32` elements (16 bytes); `v128_load`/`v128_store` accept unaligned pointers.
             unsafe {
                 let a = v128_load(dptr.add(i) as *const v128);
                 let b = v128_load(sptr.add(i) as *const v128);
@@ -417,7 +480,7 @@ fn alike(v: u32) -> u32 {
     if v == 0 {
         0
     } else {
-        (((v & 1023) + 4) >> 3) | ((((v >> 10) & 1023) + 4) >> 3) << 7 | ((v >> 24) & 255) << 14
+        (((v & 1023) + 4) >> 3) | ((((v >> 10) & 1023) + 4) >> 3) << 7 | ((v >> 20) & 4095) << 14
     }
 }
 
@@ -434,10 +497,138 @@ fn fold(x: f64, y: f64, z: f64) -> u32 {
     (js_round((u * 0.5 + 0.5) * 1022.0) as u32) | ((js_round((v * 0.5 + 0.5) * 1022.0) as u32) << 10)
 }
 
+#[inline]
+pub(crate) fn fold_oct(x: f64, y: f64, z: f64) -> u32 {
+    fold(x, y, z)
+}
+
+#[inline]
+pub(crate) fn unfold_oct(word: u32) -> [f64; 3] {
+    let fx = ((word & 1023) as f64 / 1022.0) * 2.0 - 1.0;
+    let fy = (((word >> 10) & 1023) as f64 / 1022.0) * 2.0 - 1.0;
+    let mut nx = fx;
+    let mut ny = fy;
+    let nz = 1.0 - fx.abs() - fy.abs();
+    if nz < 0.0 {
+        let t = -nz;
+        nx += if nx >= 0.0 { -t } else { t };
+        ny += if ny >= 0.0 { -t } else { t };
+    }
+    let l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-12);
+    [nx / l, ny / l, nz / l]
+}
+
+#[inline]
+fn write_leb128(mut v: usize, out: &mut Vec<u8>) {
+    loop {
+        let mut b = (v & 127) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 128;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+#[inline]
+fn read_leb128(raw: &[u8], at: &mut usize) -> Option<usize> {
+    let mut v = 0u64;
+    let mut shift = 0u32;
+    loop {
+        if *at >= raw.len() || shift > 28 {
+            return None;
+        }
+        let b = raw[*at];
+        *at += 1;
+        v += ((b & 127) as u64) << shift;
+        if b < 128 {
+            return usize::try_from(v).ok();
+        }
+        shift += 7;
+    }
+}
+
+/// Encodes sorted interleaved `[corner_idx, smooth_word, ...]` pairs into base64 of
+/// `[count: LEB128] + count * ([delta_idx: LEB128][word_u32_le: 4 bytes])`.
+pub fn encode_surface_b64(pairs: &[u32], raw: &mut Vec<u8>, b64: &mut Vec<u8>) {
+    raw.clear();
+    let count = pairs.len() / 2;
+    write_leb128(count, raw);
+    let mut prev = 0u32;
+    for chunk in pairs.chunks_exact(2) {
+        let idx = chunk[0];
+        let word = chunk[1];
+        let delta = idx.saturating_sub(prev);
+        prev = idx;
+        write_leb128(delta as usize, raw);
+        raw.extend_from_slice(&word.to_le_bytes());
+    }
+    encode_base64(raw, b64);
+}
+
+/// Decodes base64 surface stream from `buf.bytes` into `buf.surface` (`[idx, word, ...]`).
+/// Returns the number of corner pairs decoded, or `-1` on invalid input.
+pub fn decode_surface_b64(buf: &mut FineBuf) -> i32 {
+    if !decode_base64(&buf.bytes, &mut buf.raw_bytes) {
+        buf.surface.clear();
+        return -1;
+    }
+    let raw = &buf.raw_bytes;
+    let mut i = 0usize;
+    let Some(count) = read_leb128(raw, &mut i) else {
+        buf.surface.clear();
+        return -1;
+    };
+    if count > MAX_FINE_CELLS {
+        buf.surface.clear();
+        return -1;
+    }
+    buf.surface.clear();
+    buf.surface.reserve(count * 2);
+    let mut prev = 0u32;
+    for _ in 0..count {
+        let Some(delta) = read_leb128(raw, &mut i) else {
+            buf.surface.clear();
+            return -1;
+        };
+        if i + 4 > raw.len() {
+            buf.surface.clear();
+            return -1;
+        }
+        let Some(idx) = prev.checked_add(delta as u32) else {
+            buf.surface.clear();
+            return -1;
+        };
+        prev = idx;
+        let word = u32::from_le_bytes([raw[i], raw[i + 1], raw[i + 2], raw[i + 3]]);
+        i += 4;
+        buf.surface.push(idx);
+        buf.surface.push(word);
+    }
+    count as i32
+}
+
 /// Square outside faces (exact match with `fine.ts` `faces`). Returns number of faces.
 pub fn faces_square(buf: &mut FineBuf, w: usize, h: usize, d: usize) -> usize {
-    let n = w * h * d;
+    if w == 0 || h == 0 || d == 0 {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
+        return 0;
+    }
+    let Some(n) = checked_volume(w, h, d) else {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
+        return 0;
+    };
     if buf.cells.len() < n {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
         return 0;
     }
     let cells = &buf.cells[..n];
@@ -503,9 +694,11 @@ pub fn faces_square(buf: &mut FineBuf, w: usize, h: usize, d: usize) -> usize {
 struct Lookups {
     normal: [Vec<(isize, f64)>; 3],
     open: Vec<(isize, i32)>,
+    shape: Vec<(isize, i32)>,
+    small: Vec<(isize, i32)>,
 }
 
-fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
+fn build_lookups(pw: usize, pd: usize, r: usize, few: usize) -> Lookups {
     let sy = (pw * pd) as isize;
     let w = pw as isize;
     let ri = r as isize;
@@ -553,6 +746,12 @@ fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
     let or = OPEN_REACH as isize;
     let mut open_vec = Vec::new();
     add_corners([-or, -or, -or], [or - 1, or - 1, or - 1], 1.0, &mut open_vec);
+    let sr = ri;
+    let mut shape_vec = Vec::new();
+    add_corners([-sr, -sr, -sr], [sr - 1, sr - 1, sr - 1], 1.0, &mut shape_vec);
+    let fr = few as isize;
+    let mut small_vec = Vec::new();
+    add_corners([-fr, -fr, -fr], [fr - 1, fr - 1, fr - 1], 1.0, &mut small_vec);
 
     let [mut m0, mut m1, mut m2] = normal_vecs;
     m0.retain(|&(_, v)| v.abs() > 1e-12);
@@ -561,17 +760,57 @@ fn build_lookups(pw: usize, pd: usize, r: usize) -> Lookups {
     Lookups {
         normal: [m0, m1, m2],
         open: open_vec.into_iter().filter(|&(_, v)| v != 0.0).map(|(k, v)| (k, v as i32)).collect(),
+        shape: shape_vec.into_iter().filter(|&(_, v)| v != 0.0).map(|(k, v)| (k, v as i32)).collect(),
+        small: small_vec.into_iter().filter(|&(_, v)| v != 0.0).map(|(k, v)| (k, v as i32)).collect(),
     }
 }
 
 /// Outside faces with smooth corner normals and openness (exact match with `fine.ts` `facesWithSmooth`).
 /// Returns number of faces (`buf.faces.len() / 2`; `buf.smooth.len() == 4 * faces`).
 pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach: usize) -> usize {
-    let n = w * h * d;
+    faces_with_smooth_impl(buf, w, h, d, reach, false)
+}
+
+/// Outside faces using baked true-surface corner words in `buf.surface` (`[corner_idx, word, ...]`,
+/// #262), falling back seamlessly to cell-based smooth estimation on any corner not present in
+/// `buf.surface` (such as freshly carved wheel wells or damaged/edited cells).
+pub fn faces_with_smooth_baked(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach: usize) -> usize {
+    faces_with_smooth_impl(buf, w, h, d, reach, !buf.surface.is_empty())
+}
+
+fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach: usize, use_surface: bool) -> usize {
+    if w == 0 || h == 0 || d == 0 {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
+        return 0;
+    }
+    if reach > MAX_REACH {
+        return 0;
+    }
+    let Some(n) = checked_volume(w, h, d) else {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
+        return 0;
+    };
     if buf.cells.len() < n {
+        buf.filled = 0;
+        buf.faces.clear();
+        buf.smooth.clear();
         return 0;
     }
     let reach = if reach == 0 { 5 } else { reach };
+    let pad = reach.max(OPEN_REACH) + 2;
+    let Some(pad2) = pad.checked_mul(2) else {
+        return 0;
+    };
+    let (Some(pw), Some(ph), Some(pd)) = (w.checked_add(pad2), h.checked_add(pad2), d.checked_add(pad2)) else {
+        return 0;
+    };
+    let Some(pn) = checked_volume(pw, ph, pd) else {
+        return 0;
+    };
     buf.filled = count_nonzero(&buf.cells[..n]);
     buf.faces.clear();
     buf.smooth.clear();
@@ -579,11 +818,6 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
         return 0;
     }
 
-    let pad = reach.max(OPEN_REACH) + 2;
-    let pw = w + 2 * pad;
-    let ph = h + 2 * pad;
-    let pd = d + 2 * pad;
-    let pn = pw * ph * pd;
     let sz = pw;
     let sy = pw * pd;
 
@@ -655,7 +889,8 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
         macro_rules! visit {
             ($j:expr) => {
                 let j = $j;
-                // SAFETY: outer frame (value 2) surrounds the padded volume, so BFS stays in bounds.
+                // SAFETY: outer frame (value 2) surrounds the padded volume, so BFS stays within `wall[..pn]`;
+                // each cell transitions `0 -> 4` at most once, so `tail < pn == queue.len()`.
                 unsafe {
                     if *wall.get_unchecked(j) == 0 {
                         *wall.get_unchecked_mut(j) = 4;
@@ -736,12 +971,48 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
 
     // 5. Corner lookup stencils + lazy corner normal/openness cache.
     // Reuse `buf.queue` (dead after BFS step 3) as `slot` to save a full `pn * 4` byte scratch buffer (#255).
-    let way = build_lookups(pw, pd, reach);
+    let few = if reach as f64 >= REACH { SMALL_REACH } else { reach };
+    let way = build_lookups(pw, pd, reach, few);
     let open_size = ((2 * OPEN_REACH).pow(3)) as f64;
+    let shape_size = ((2 * reach).pow(3)) as f64;
+    let small_size = ((2 * few).pow(3)) as f64;
+    let most_move = (MOST_MOVE * reach as f64) / REACH;
     buf.queue.fill(0);
     buf.known.clear();
+    buf.baked_flag.clear();
+    if use_surface {
+        if buf.baked_words.len() < pn {
+            resize_exact_zero(&mut buf.baked_words, pn);
+        }
+        buf.baked_set.clear();
+        let cw = w + 1;
+        let cd = d + 1;
+        let ch = h + 1;
+        for chunk in buf.surface.chunks_exact(2) {
+            let c_idx = chunk[0] as usize;
+            let word = chunk[1];
+            if word == 0 {
+                continue;
+            }
+            let cx = c_idx % cw;
+            let rem = c_idx / cw;
+            let cz = rem % cd;
+            let cy = rem / cd;
+            if cy < ch {
+                let qi = ((cy + pad) * pd + (cz + pad)) * pw + (cx + pad);
+                if qi < pn {
+                    if buf.baked_words[qi] == 0 {
+                        buf.baked_set.push(qi);
+                    }
+                    buf.baked_words[qi] = word;
+                }
+            }
+        }
+    }
     let slot = &mut buf.queue;
     let known = &mut buf.known;
+    let baked_flag = &mut buf.baked_flag;
+    let baked_words = &buf.baked_words;
     let sum_ref = &buf.sum;
     let shut_ref = &buf.shut;
     let wall_ref = &buf.wall;
@@ -752,14 +1023,101 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
     let n1 = &way.normal[1];
     let n2 = &way.normal[2];
     let open_l = &way.open;
+    let shape_l = &way.shape;
+    let small_l = &way.small;
 
-    // 6. Merged face pass with smooth corners.
+    // 6. Merged face pass with smooth corners: once through for every corner an outside face has; their moves
+    //    eased; then the faces, with their words (fine.ts).
     let faces_out = &mut buf.faces;
     let smooth_out = &mut buf.smooth;
+    buf.moves.clear();
+    buf.places.clear();
+    let moves = &mut buf.moves;
+    let even = &mut buf.even;
+    let eased = &mut buf.eased;
+    let places = &mut buf.places;
     let mut here = [0u32; 4];
     let mut first = [0u32; 4];
     let mut last = [0u32; 4];
 
+    for pass in 0..2usize {
+    if pass == 1 {
+        let count = moves.len();
+        // Each corner's normal and openness evened with those a cell from it that look much the same way (fine.ts).
+        even.clear();
+        even.resize(count, [0.0f32; 4]);
+        for _ in 0..EVEN_TURNS {
+            for c in 0..count {
+                let kc = known[c];
+                if use_surface && baked_flag[c] != 0 {
+                    even[c] = [kc[0], kc[1], kc[2], kc[3]];
+                    continue;
+                }
+                let (nx, ny, nz) = (kc[0] as f64, kc[1] as f64, kc[2] as f64);
+                let (mut sx, mut sy2, mut sz2, mut so, mut n) = (nx, ny, nz, kc[3] as f64, 1.0f64);
+                if nx != 0.0 || ny != 0.0 || nz != 0.0 {
+                    let at = places[c] as isize;
+                    for &st in strides.iter() {
+                        for j in [at - st, at + st] {
+                            let sl = slot[j as usize];
+                            if sl == 0 {
+                                continue;
+                            }
+                            let ko = known[(sl - 1) as usize];
+                            let (ox, oy, oz) = (ko[0] as f64, ko[1] as f64, ko[2] as f64);
+                            if nx * ox + ny * oy + nz * oz > EVEN_WITHIN {
+                                sx += ox;
+                                sy2 += oy;
+                                sz2 += oz;
+                                so += ko[3] as f64;
+                                n += 1.0;
+                            }
+                        }
+                    }
+                }
+                let l = (sx * sx + sy2 * sy2 + sz2 * sz2).sqrt();
+                even[c] = if l > 1e-6 { [(sx / l) as f32, (sy2 / l) as f32, (sz2 / l) as f32, (so / n) as f32] } else { [0.0, 0.0, 0.0, (so / n) as f32] };
+            }
+            for c in 0..count {
+                let e = even[c];
+                known[c][0] = e[0];
+                known[c][1] = e[1];
+                known[c][2] = e[2];
+                known[c][3] = e[3];
+            }
+        }
+        for c in 0..count {
+            known[c][3] = js_round(known[c][3] as f64) as f32;
+        }
+        eased.clear();
+        eased.resize(count, 0.0);
+        for _ in 0..EASE_TURNS {
+            for c in 0..count {
+                if use_surface && baked_flag[c] != 0 {
+                    eased[c] = moves[c];
+                    continue;
+                }
+                let mut least = f64::INFINITY;
+                let at = places[c] as isize;
+                for &st in strides.iter() {
+                    for j in [at - st, at + st] {
+                        let sl = slot[j as usize];
+                        if sl != 0 {
+                            least = least.min(moves[(sl - 1) as usize].abs());
+                        }
+                    }
+                }
+                let most = moves[c].abs().min(least + EASE);
+                eased[c] = if moves[c] < 0.0 { -most } else { most };
+            }
+            moves.copy_from_slice(&eased[..count]);
+        }
+        for c in 0..count {
+            known[c][4] = clamp(js_round(moves[c] * 64.0 / 3.0) + 32.0, 0.0, 63.0) as f32;
+        }
+        faces_out.clear();
+        smooth_out.clear();
+    }
     for axis in 0..3usize {
         for side in 0..2usize {
             let step: isize = side as isize * 2 - 1;
@@ -820,14 +1178,33 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                             } else {
                                 for q in 0..4usize {
                                     let qi = (pi + lift + ((q & 1) as isize) * u_stride + ((q >> 1) as isize) * v_stride) as usize;
+                                    if use_surface {
+                                        let bw = baked_words[qi];
+                                        if bw != 0 {
+                                            if slot[qi] == 0 {
+                                                let n = unfold_oct(bw);
+                                                let mv = ((((bw >> 20) & 63) as i32) - 32) as f64 * (3.0 / 64.0);
+                                                let op = ((bw >> 26) & 31) as f32;
+                                                let id = known.len();
+                                                known.push([n[0] as f32, n[1] as f32, n[2] as f32, op, ((bw >> 20) & 63) as f32]);
+                                                moves.push(mv);
+                                                places.push(qi as u32);
+                                                baked_flag.push(1);
+                                                slot[qi] = (id + 1) as u32;
+                                            }
+                                            here[q] = bw;
+                                            continue;
+                                        }
+                                    }
                                     let idx = if slot[qi] != 0 {
                                         (slot[qi] - 1) as usize
                                     } else {
                                         let mut nx = 0.0f64;
                                         let mut ny = 0.0f64;
                                         let mut nz = 0.0f64;
-                                        // SAFETY: `qi` is in `[pad..=pad+h, pad..=pad+d, pad..=pad+w]` and `pad = max(reach, OPEN_REACH) + 2`,
-                                        // while stencil offsets span `[-reach-1..reach-1]` and `[-OPEN_REACH-1..OPEN_REACH-1]`.
+                                        // SAFETY: `qi` is in `[pad..=pad+h, pad..=pad+d, pad..=pad+w]` and
+                                        // `pad = max(reach, OPEN_REACH) + 2`, while stencil offsets span `[-reach-1..reach-1]`
+                                        // (the slope's and the shape's) and `[-OPEN_REACH-1..OPEN_REACH-1]`.
                                         unsafe {
                                             let sp = shut_ptr.add(qi);
                                             for &(at, by) in n0 {
@@ -881,27 +1258,106 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                             nz = 0.0;
                                         }
                                         let mut shut_cnt = 0i32;
+                                        // SAFETY: `qi` is in `[pad..=pad+h, pad..=pad+d, pad..=pad+w]` with `pad >= OPEN_REACH + 2`,
+                                        // while `open_l` offsets span `[-OPEN_REACH - 1..=OPEN_REACH - 1]`, keeping `op_p.offset(at)` in `sum`.
                                         unsafe {
                                             let op_p = sum_ptr.add(qi);
                                             for &(at, sign) in open_l {
                                                 shut_cnt += *op_p.offset(at) * sign;
                                             }
                                         }
-                                        let op = clamp(1.0 - 2.0 * (shut_cnt as f64 / open_size - 0.5), 0.0, 1.0) as f32;
+                                        let op = (clamp(1.0 - 2.0 * (shut_cnt as f64 / open_size - 0.5), 0.0, 1.0) * 31.0) as f32;
+                                        // How far off the surface the corner is, drawn in only as far as the shape behind
+                                        // it is thick (fine.ts `facesWithSmooth`).
+                                        let mut mv = 0.0f64;
+                                        if l > 1e-6 {
+                                            let mut full = 0i32;
+                                            unsafe {
+                                                let sh_p = sum_ptr.add(qi);
+                                                for &(at, sign) in shape_l {
+                                                    full += *sh_p.offset(at) * sign;
+                                                }
+                                            }
+                                            let lean = nx.abs().max(ny.abs()).max(nz.abs());
+                                            mv = (full as f64 / shape_size - 0.5) * 2.0 * reach as f64 * lean;
+                                            let ns = [nx, ny, nz];
+                                            let an = [nx.abs(), ny.abs(), nz.abs()];
+                                            let most0 = if an[0] >= an[1] && an[0] >= an[2] { 0usize } else if an[1] >= an[2] { 1 } else { 2 };
+                                            let (o1, o2) = ((most0 + 1) % 3, (most0 + 2) % 3);
+                                            let least = if an[o1] <= an[o2] { o1 } else { o2 };
+                                            let mid = if least == o1 { o2 } else { o1 };
+                                            let room_in = |inward: bool| -> f64 {
+                                                let room = |j: isize| -> bool {
+                                                    let wv = wall_ref[j as usize];
+                                                    if inward {
+                                                        wv != 2 && wv != 4
+                                                    } else {
+                                                        wv == 4
+                                                    }
+                                                };
+                                                let want = (((nx > 0.0) == inward) as usize) | ((((ny > 0.0) == inward) as usize) << 1) | ((((nz > 0.0) == inward) as usize) << 2);
+                                                let mut into: isize = -1;
+                                                for k in 0..4usize {
+                                                    let c = want ^ ((if k & 1 != 0 { 1 << least } else { 0 }) | (if k & 2 != 0 { 1 << mid } else { 0 }));
+                                                    let j = qi as isize - (c & 1) as isize * strides[0] - ((c >> 1) & 1) as isize * strides[1] - ((c >> 2) & 1) as isize * strides[2];
+                                                    if room(j) {
+                                                        into = j;
+                                                        break;
+                                                    }
+                                                }
+                                                if into < 0 {
+                                                    return 0.0;
+                                                }
+                                                let mut most = most_move;
+                                                for e in 0..3usize {
+                                                    let ne = ns[e];
+                                                    if ne.abs() <= 0.05 {
+                                                        continue;
+                                                    }
+                                                    let on = if (ne > 0.0) == inward { -strides[e] } else { strides[e] };
+                                                    let mut t = 1isize;
+                                                    while t < 7 && room(into + t * on) {
+                                                        t += 1;
+                                                    }
+                                                    most = most.min((0.25 * (t - 1) as f64) / ne.abs());
+                                                }
+                                                most
+                                            };
+                                            // A small thing is asked of a box its own size (fine.ts).
+                                            let within = room_in(true);
+                                            if within < most_move && few < reach {
+                                                let mut part = 0i32;
+                                                unsafe {
+                                                    let sh_p = sum_ptr.add(qi);
+                                                    for &(at, sign) in small_l {
+                                                        part += *sh_p.offset(at) * sign;
+                                                    }
+                                                }
+                                                mv = (part as f64 / small_size - 0.5) * 2.0 * few as f64 * lean;
+                                            }
+                                            mv = if mv < 0.0 { mv.max(-within) } else { mv.min(within).min(room_in(false)) };
+                                        }
                                         let id = known.len();
-                                        known.push([nx as f32, ny as f32, nz as f32, op]);
+                                        known.push([nx as f32, ny as f32, nz as f32, op, 32.0]);
+                                        moves.push(mv);
+                                        places.push(qi as u32);
+                                        if use_surface {
+                                            baked_flag.push(0);
+                                        }
                                         slot[qi] = (id + 1) as u32;
                                         id
                                     };
                                     let kv = known[idx];
                                     let (mut nx, mut ny, mut nz) = (kv[0] as f64, kv[1] as f64, kv[2] as f64);
+                                    let moved = kv[4] as u32;
                                     if nx == 0.0 && ny == 0.0 && nz == 0.0 {
                                         nx = ox;
                                         ny = oy;
                                         nz = oz;
                                     }
+                                    // (A moved corner keeps the normal every face there shares: fine.ts.)
                                     let facing = nx * ox + ny * oy + nz * oz;
-                                    if facing < LEAST_FACING {
+                                    if facing < LEAST_FACING && moved == 32 {
                                         let corr = LEAST_FACING - facing;
                                         nx += ox * corr;
                                         ny += oy * corr;
@@ -911,8 +1367,7 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                                         ny /= l;
                                         nz /= l;
                                     }
-                                    let op_byte = js_round(kv[3] as f64 * 255.0) as u32;
-                                    here[q] = fold(nx, ny, nz) | (op_byte << 20) | (7 << 28) | 0x8000_0000;
+                                    here[q] = fold(nx, ny, nz) | (moved << 20) | ((kv[3] as u32) << 26) | 0x8000_0000;
                                 }
                                 true
                             }
@@ -927,7 +1382,10 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
                             }
                             let a0 = alike(first[0]);
                             let a2 = alike(first[2]);
-                            if alike(first[1]) == a0
+                            // (Only rows of corners that stay where they are: fine.ts `still`.)
+                            if (first[0] >> 20) & 63 == 32
+                                && (first[2] >> 20) & 63 == 32
+                                && alike(first[1]) == a0
                                 && alike(first[3]) == a2
                                 && alike(here[0]) == a0
                                 && alike(here[1]) == a0
@@ -963,7 +1421,15 @@ pub fn faces_with_smooth(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach:
             }
         }
     }
-    faces_out.len() / 2
+    }
+    let out_faces = faces_out.len() / 2;
+    if use_surface {
+        for &qi in &buf.baked_set {
+            buf.baked_words[qi] = 0;
+        }
+        buf.baked_set.clear();
+    }
+    out_faces
 }
 
 // ── Outside air, leak sealing, and shell-preserving coarsening (`car-sculpt.ts`) ──
@@ -1269,14 +1735,28 @@ fn seal_leaks_impl(
 /// Shell-preserving coarsening (`car-sculpt.ts:coarser`). Reads from `buf.cells[..w*h*d]`,
 /// writes coarsened grid to `buf.out_cells`, sets `buf.out_size`, returns packed `cw | (ch<<10) | (cd<<20)`.
 pub fn coarser(buf: &mut FineBuf, w: usize, h: usize, d: usize, by: usize) -> usize {
-    let n = w * h * d;
-    if by == 0 || buf.cells.len() < n {
+    if by == 0 || w == 0 || h == 0 || d == 0 {
         return 0;
     }
+    let Some(n) = checked_volume(w, h, d) else {
+        buf.out_cells.clear();
+        buf.out_size = [0, 0, 0];
+        return 0;
+    };
+    if buf.cells.len() < n {
+        buf.out_cells.clear();
+        buf.out_size = [0, 0, 0];
+        return 0;
+    }
+    let Some(by3) = by.checked_mul(by).and_then(|v| v.checked_mul(by)) else {
+        return 0;
+    };
     let cw = w.div_ceil(by);
     let ch = h.div_ceil(by);
     let cd = d.div_ceil(by);
-    let cn = cw * ch * cd;
+    let Some(cn) = checked_volume(cw, ch, cd) else {
+        return 0;
+    };
     buf.out_size = [cw, ch, cd];
 
     outside_air_u16(&buf.cells[..n], w, h, d, &mut buf.out_air, &mut buf.queue);
@@ -1287,7 +1767,6 @@ pub fn coarser(buf: &mut FineBuf, w: usize, h: usize, d: usize, by: usize) -> us
     buf.out_cells.resize(cn, 0);
     let mut shut = vec![0u8; cn];
     let mut best = vec![0u16; cn];
-    let by3 = by * by * by;
     let mut counts: Vec<(Kind, f64)> = Vec::with_capacity(16);
 
     for y in 0..ch {
@@ -1296,9 +1775,9 @@ pub fn coarser(buf: &mut FineBuf, w: usize, h: usize, d: usize, by: usize) -> us
                 counts.clear();
                 let mut filled = 0usize;
                 let mut inside = 0usize;
-                let y_end = ((y + 1) * by).min(h);
-                let z_end = ((z + 1) * by).min(d);
-                let x_end = ((x + 1) * by).min(w);
+                let y_end = (y + 1).saturating_mul(by).min(h);
+                let z_end = (z + 1).saturating_mul(by).min(d);
+                let x_end = (x + 1).saturating_mul(by).min(w);
                 for yy in y * by..y_end {
                     for zz in z * by..z_end {
                         let row = (yy * d + zz) * w;
@@ -1509,12 +1988,11 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
     let ez = buf.params[11];
     let paint = buf.params[12] as u16;
 
+    let Some((w, h, d, n)) = checked_sculpt_dims(len, height, width, per) else {
+        return 0;
+    };
     let s_scale = per * 10.0;
-    let w = (len * s_scale).ceil() as usize;
-    let h = (height * s_scale).ceil() as usize;
-    let d = (width * s_scale).ceil() as usize;
     let zc = d as f64 / (2.0 * s_scale);
-    let n = w * h * d;
     let hw = width * 0.5 - 0.005;
     let h_roof = height - 0.02;
 
@@ -2110,16 +2588,18 @@ pub fn sculpt_coupe(buf: &mut FineBuf) -> usize {
 
 /// Exact port of `car-sculpt.ts:sculptKart`. Params: `paint` and `per` (default 4).
 pub fn sculpt_kart(buf: &mut FineBuf, paint: u16, per: f64) -> usize {
+    if !per.is_finite() {
+        return 0;
+    }
     let per = if per <= 0.0 { 4.0 } else { per };
     let len = 2.4;
     let height = 0.85;
     let width = 1.4;
+    let Some((w, h, d, n)) = checked_sculpt_dims(len, height, width, per) else {
+        return 0;
+    };
     let s_scale = per * 10.0;
-    let w = (len * s_scale).ceil() as usize;
-    let h = (height * s_scale).ceil() as usize;
-    let d = (width * s_scale).ceil() as usize;
     let zc = d as f64 / (2.0 * s_scale);
-    let n = w * h * d;
     buf.cells.clear();
     buf.cells.resize(n, 0);
     let kinds = &mut buf.cells;
@@ -2365,12 +2845,11 @@ pub fn sculpt_ojai(buf: &mut FineBuf) -> usize {
     let liv_text = buf.params[14] as u16;
     let liv_trim = buf.params[15] as u16;
 
+    let Some((w, h, d, n)) = checked_sculpt_dims(len, height, width, per) else {
+        return 0;
+    };
     let s_scale = per * 10.0;
-    let w = (len * s_scale).ceil() as usize;
-    let h = (height * s_scale).ceil() as usize;
-    let d = (width * s_scale).ceil() as usize;
     let zc = d as f64 / (2.0 * s_scale);
-    let n = w * h * d;
     let hw = (0.98f64).min(width * 0.5 - 0.08);
 
     const UPPER_PTS: [(f64, f64); 16] = [
@@ -2984,11 +3463,12 @@ mod tests {
         for f in 0..smooth_n {
             let a = buf.faces[f * 2];
             let b = buf.faces[f * 2 + 1];
-            if ((b >> 8) & 3) == 1 && ((b >> 10) & 1) == 1 && ((a >> 20) & 1023) == 20 && (a & 1023) <= 10 && (a & 1023) + (b & 255) >= 30 {
+            // (Where neither its slope reaches an edge, 5 cells in, nor the evening of its corners, 6 more: fine.ts.)
+            if ((b >> 8) & 3) == 1 && ((b >> 10) & 1) == 1 && ((a >> 20) & 1023) == 20 && (a & 1023) <= 14 && (a & 1023) + (b & 255) >= 26 {
                 mid_len = b & 255;
             }
         }
-        assert!(mid_len >= 20, "middle flat row merged to {mid_len}");
+        assert!(mid_len >= 12, "middle flat row merged to {mid_len}");
     }
 
     #[test]
@@ -3002,5 +3482,29 @@ mod tests {
         assert!(nf > 30_000, "coupe faces: {nf}");
         let cpacked = coarser(&mut buf, w, h, d, 4);
         assert_eq!((cpacked & 1023, (cpacked >> 10) & 1023, (cpacked >> 20) & 1023), (45, 13, 20));
+    }
+
+    #[test]
+    fn fine_dims_overflow_and_caps_return_zero() {
+        let mut buf = FineBuf::new();
+        buf.cells = vec![12; 64];
+
+        // Overflowing dimensions must return 0 cleanly instead of panicking or wrapping.
+        assert_eq!(faces_square(&mut buf, usize::MAX, 2, 2), 0);
+        assert_eq!(faces_square(&mut buf, 1024, 1024, 1024), 0);
+        assert_eq!(faces_with_smooth(&mut buf, usize::MAX, 2, 2, 5), 0);
+        assert_eq!(faces_with_smooth(&mut buf, 4, 4, 4, usize::MAX), 0);
+        assert_eq!(faces_with_smooth(&mut buf, 4, 4, 4, 17), 0);
+        assert_eq!(coarser(&mut buf, usize::MAX, 2, 2, 2), 0);
+        assert_eq!(coarser(&mut buf, 4, 4, 4, usize::MAX), 0);
+
+        // Sculptors and unrun must reject non-finite or over-cap dimensions cleanly.
+        buf.params = vec![1e6, 1e6, 1e6, 4.0, 0.95, 3.55, 0.34, 0.34, 0.25, 1.95, 0.98, 0.55, 12.0];
+        assert_eq!(sculpt_coupe(&mut buf), 0);
+        assert_eq!(sculpt_kart(&mut buf, 12, f64::NAN), 0);
+        assert_eq!(sculpt_kart(&mut buf, 12, 1e6), 0);
+        buf.params = vec![1e6; 16];
+        assert_eq!(sculpt_ojai(&mut buf), 0);
+        assert_eq!(unrun_b64(&mut buf, 33_554_433), -1);
     }
 }

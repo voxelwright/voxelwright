@@ -961,6 +961,50 @@ struct GbufOut {
     }
     const panGi = await readRgba16f2D(gi.giTexture, TEST_W, TEST_H)
 
+    // Test 3C: moving forward keeps SVGF's history (#407). The depth a surface had last frame is compared with
+    // where that same point lies along last frame's forward, not with its depth now: moving towards a wall changes
+    // every depth, and must not throw history away. Two dollies end at the same camera, one creeping (under 1 % of
+    // the depth a frame) and one driving (about 5 % a frame); temporal reuse alone (no a-trous), compared with a
+    // still camera converged there.
+    const endEye = [32 * VOX, 9.5 * VOX, 33.2 * VOX], endAt = [32 * VOX, 8.9 * VOX, 25 * VOX]
+    const dollyCam = (back) => gpuMod.camera([endEye[0], endEye[1], endEye[2] + back], [endAt[0], endAt[1], endAt[2] + back], 66)
+    const runDolly = async (stepCells, frames) => {
+      gi.reset()
+      for (let i = 0; i < 6; i++) {
+        const enc = device.createCommandEncoder()
+        gi.inject(enc, { cameraPosCells: endEye, source: cornellScene.source, sunDir: [0, 1, 0], sunIrradiance: [0, 0, 0], sky: zeroSky, reset: i === 0 })
+        device.queue.submit([enc.finish()])
+      }
+      let prev = dollyCam(stepCells * frames)
+      for (let f = 0; f <= frames; f++) {
+        const cur = dollyCam(stepCells * (frames - f))
+        const enc = device.createCommandEncoder()
+        renderGBuffer(enc, cornellScene, cur, prev, TEST_W, TEST_H)
+        gi.traceAndDenoise(enc, {
+          depth: depthView, normal: normalView, velocity: velView, renderSize: [TEST_W, TEST_H], allocSize: [MAX_W, MAX_H],
+          camera: { ...cur, aspect: TEST_W / TEST_H }, sunDir: [0, 1, 0], sky: zeroSky, mode: giMod.GI_MODE_STOCHASTIC,
+          spp: 1, atrousPasses: 0, reset: f === 0,
+        })
+        device.queue.submit([enc.finish()])
+        prev = cur
+      }
+      return (await readRgba16f2D(gi.giTexture, TEST_W, TEST_H)).data
+    }
+    const dollyRef = await runDolly(0, 48)
+    const dollyCreep = await runDolly(0.4, 12)
+    const dollyDrive = await runDolly(5, 12)
+    const dollyErr = (img) => {
+      let sq = 0, n = 0
+      for (let i = 0; i < img.length; i += 4) {
+        const r = luma(dollyRef[i], dollyRef[i + 1], dollyRef[i + 2])
+        if (!(r > 1e-4)) continue
+        const d = luma(img[i], img[i + 1], img[i + 2]) - r
+        sq += d * d; n++
+      }
+      return { rmse: Math.sqrt(sq / Math.max(n, 1)), n }
+    }
+    const dollyCreepErr = dollyErr(dollyCreep), dollyDriveErr = dollyErr(dollyDrive)
+
     // Hard reset into a completely dark sealed room: must clear all prior bright history on frame 1!
     const darkResetRoom = buildRoofRoom(false)
     const resetsBefore = gi.stats().resets
@@ -1124,6 +1168,118 @@ fn main() {
       probeVals[4] > 0.1 &&
       Math.abs(probeVals[4] - (0.1 + 0.8 * probeVals[0])) < 1e-3
 
+    // ── Test 3D: SVGF `surfTag` Plane-ID Anti-Bleed & History Rejection ────────
+    // Dark sealed room shares the exact back-wall depth & normal (z=25, +Z) with Cornell Box, so switching from
+    // Cornell Box to the sealed dark room without changing surfTag ghosts bright history on depth/normal alone,
+    // whereas changing surfTag (10 -> 20) must reject 100% of stale history in 1 frame. We also check spatial
+    // à-trous preservation across a vertical split on the Cornell back wall near the red bounce gradient.
+    const makeSurfTagTex = (splitX, leftTag, rightTag) => {
+      const tex = device.createTexture({
+        size: [TEST_W, TEST_H],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      const pxBytes = new Uint8Array(TEST_W * TEST_H * 4)
+      for (let y = 0; y < TEST_H; y++) {
+        for (let x = 0; x < TEST_W; x++) {
+          const i = (y * TEST_W + x) * 4
+          pxBytes[i + 3] = x < splitX ? leftTag : rightTag
+        }
+      }
+      device.queue.writeTexture({ texture: tex }, pxBytes, { bytesPerRow: TEST_W * 4 }, [TEST_W, TEST_H])
+      return { tex, view: tex.createView() }
+    }
+    const tagSame10 = makeSurfTagTex(TEST_W, 10, 10)
+    const tagSame20 = makeSurfTagTex(TEST_W, 20, 20)
+    const xSeamSplit = backMinX + Math.round(bwSpan * 0.08)
+    const tagSeamSplit = makeSurfTagTex(xSeamSplit, 10, 20)
+    const sealedSameWall = buildRoofRoom(false)
+
+    // Warm 4 inject passes so multi-bounce red wall light reaches the back wall before measuring seam contrast.
+    {
+      const enc = device.createCommandEncoder()
+      renderGBuffer(enc, cornellScene, cornellCam, cornellCam, TEST_W, TEST_H)
+      device.queue.submit([enc.finish()])
+    }
+    for (let i = 0; i < 4; i++) {
+      const enc = device.createCommandEncoder()
+      gi.inject(enc, { cameraPosCells: cornellCam.eye, source: cornellScene.source, sunDir: [0, 1, 0], sunIrradiance: [0, 0, 0], sky: zeroSky, reset: i === 0 })
+      device.queue.submit([enc.finish()])
+    }
+    const readRowSeamJump = (img) => {
+      const y0 = backMinY + Math.round((backMaxY - backMinY) * 0.3), y1 = backMaxY - 8
+      let sumDiff = 0, n = 0
+      for (let y = y0; y < y1; y++) {
+        const iL = (y * TEST_W + (xSeamSplit - 1)) * 4
+        const iR = (y * TEST_W + xSeamSplit) * 4
+        const rgL = img[iL] / Math.max(img[iL + 1], 1e-4)
+        const rgR = img[iR] / Math.max(img[iR + 1], 1e-4)
+        sumDiff += Math.abs(rgL - rgR)
+        n++
+      }
+      return n ? sumDiff / n : 0
+    }
+    // Re-run once cleanly without surfTag and with surfTag to compare the exact 1-px R/G step across xSeamSplit.
+    {
+      const enc = device.createCommandEncoder()
+      gi.traceAndDenoise(enc, {
+        depth: depthView, normal: normalView, velocity: velView, renderSize: [TEST_W, TEST_H], allocSize: [MAX_W, MAX_H],
+        camera: { ...cornellCam, aspect: TEST_W / TEST_H }, sunDir: [0, 1, 0], sky: zeroSky,
+        mode: giMod.GI_MODE_STOCHASTIC, spp: 1, atrousPasses: 3, reset: true, surfTag: null,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const seamNoTagGi = await readRgba16f2D(gi.giTexture, TEST_W, TEST_H)
+    {
+      const enc = device.createCommandEncoder()
+      gi.traceAndDenoise(enc, {
+        depth: depthView, normal: normalView, velocity: velView, renderSize: [TEST_W, TEST_H], allocSize: [MAX_W, MAX_H],
+        camera: { ...cornellCam, aspect: TEST_W / TEST_H }, sunDir: [0, 1, 0], sky: zeroSky,
+        mode: giMod.GI_MODE_STOCHASTIC, spp: 1, atrousPasses: 3, reset: true, surfTag: tagSeamSplit.view,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const seamWithTagGi = await readRgba16f2D(gi.giTexture, TEST_W, TEST_H)
+    const seamJumpNoTag = readRowSeamJump(seamNoTagGi.data)
+    const seamJumpWithTag = readRowSeamJump(seamWithTagGi.data)
+
+    // Temporal same-depth same-normal history rejection when surfTag changes (10 -> 20, reset: false).
+    const runTagGhostCheck = async (tag1, tag2) => {
+      for (let f = 0; f < 6; f++) {
+        const enc = device.createCommandEncoder()
+        gi.inject(enc, { cameraPosCells: cornellCam.eye, source: cornellScene.source, sunDir: [0, 1, 0], sunIrradiance: [0, 0, 0], sky: zeroSky, reset: f === 0 })
+        gi.traceAndDenoise(enc, {
+          depth: depthView, normal: normalView, velocity: velView, renderSize: [TEST_W, TEST_H], allocSize: [MAX_W, MAX_H],
+          camera: { ...cornellCam, aspect: TEST_W / TEST_H }, sunDir: [0, 1, 0], sky: zeroSky,
+          mode: giMod.GI_MODE_STOCHASTIC, spp: 1, atrousPasses: 3, reset: f === 0, surfTag: tag1,
+        })
+        device.queue.submit([enc.finish()])
+      }
+      const enc = device.createCommandEncoder()
+      gi.inject(enc, { cameraPosCells: cornellCam.eye, source: sealedSameWall.source, sunDir: [0, 1, 0], sunIrradiance: [0, 0, 0], sky: zeroSky, reset: true })
+      gi.traceAndDenoise(enc, {
+        depth: depthView, normal: normalView, velocity: velView, renderSize: [TEST_W, TEST_H], allocSize: [MAX_W, MAX_H],
+        camera: { ...cornellCam, aspect: TEST_W / TEST_H }, sunDir: [0, 1, 0], sky: zeroSky,
+        mode: giMod.GI_MODE_STOCHASTIC, spp: 1, atrousPasses: 3, reset: false, surfTag: tag2,
+      })
+      device.queue.submit([enc.finish()])
+      const giRead = await readRgba16f2D(gi.giTexture, TEST_W, TEST_H)
+      const wall = regionMeanRgb(
+        giRead.data, cornellNorm.data, TEST_W, TEST_H,
+        backMinX + Math.round(bwSpan * 0.2), backMinY + Math.round((backMaxY - backMinY) * 0.25),
+        backMaxX - Math.round(bwSpan * 0.2), backMaxY - 8,
+        [0, 0, 1],
+      )
+      return { lum: luma(wall.r, wall.g, wall.b), nonFinite: giRead.nonFinite, negatives: giRead.negatives }
+    }
+    const ghostSameTag = await runTagGhostCheck(null, null)
+    const rejectDiffTag = await runTagGhostCheck(tagSame10.view, tagSame20.view)
+
+    sealedSameWall.destroy()
+    tagSame10.tex.destroy()
+    tagSame20.tex.destroy()
+    tagSeamSplit.tex.destroy()
+
     // ── GPU Performance Benchmark via timestamp-query (640x360 & 1280x720) ──
     async function benchmarkResolution(w, h, mode) {
       if (!gpu.canTime) return null
@@ -1256,6 +1412,13 @@ fn main() {
         vertRightRG,
         vertContrast,
         vertTempContrast,
+        dollyCreepErr, dollyDriveErr,
+        seamJumpNoTag,
+        seamJumpWithTag,
+        ghostSameTag,
+        rejectDiffTag,
+        seamNonFinite: seamNoTagGi.nonFinite + seamWithTagGi.nonFinite + ghostSameTag.nonFinite + rejectDiffTag.nonFinite,
+        seamNegatives: seamNoTagGi.negatives + seamWithTagGi.negatives + ghostSameTag.negatives + rejectDiffTag.negatives,
         panNonFinite: panGi.nonFinite,
         panNegatives: panGi.negatives,
         resetMaxLum,
@@ -1330,6 +1493,19 @@ fn main() {
   check(
     t3.panNonFinite === 0 && t3.panNegatives === 0 && t3.resetNonFinite === 0 && t3.resetMaxLum < 0.01 && t3.resetsIncremented,
     `Test 3 (camera motion reprojection & hard reset): pan nonFinite=${t3.panNonFinite}, neg=${t3.panNegatives}, post-reset maxLum=${t3.resetMaxLum.toFixed(5)}, resetsIncremented=${t3.resetsIncremented}`,
+  )
+
+  check(
+    t3.dollyDriveErr.n > 1000 && t3.dollyDriveErr.rmse <= t3.dollyCreepErr.rmse * 1.35,
+    `Test 3C (moving forward keeps SVGF history, #407): RMSE vs a still converged camera ${t3.dollyDriveErr.rmse.toFixed(4)} driving (5 cells a frame) against ${t3.dollyCreepErr.rmse.toFixed(4)} creeping (x${(t3.dollyDriveErr.rmse / Math.max(t3.dollyCreepErr.rmse, 1e-9)).toFixed(2)}, ${t3.dollyDriveErr.n} px)`,
+  )
+  check(
+    t3.seamNonFinite === 0 &&
+      t3.seamNegatives === 0 &&
+      t3.rejectDiffTag.lum < 0.01 &&
+      t3.ghostSameTag.lum > 0.15 &&
+      t3.seamJumpWithTag >= t3.seamJumpNoTag,
+    `Test 3D (SVGF surfTag plane-ID rejection & seam): stale tag10->tag20 lum=${t3.rejectDiffTag.lum.toFixed(5)} (<0.01) vs untagged=${t3.ghostSameTag.lum.toFixed(3)}; 1px R/G step=${t3.seamJumpWithTag.toFixed(4)} vs ${t3.seamJumpNoTag.toFixed(4)}`,
   )
 
   // ── Test 4 Checks ─────────────────────────────────────────────────────────

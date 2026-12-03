@@ -207,12 +207,22 @@ impl VoxelSource for Ground {
         let mut g_min = i32::MAX;
         let mut g_max = i32::MIN;
         // Sample 3×3 points across the 6.4 m tile to bound baseline terrain elevation quickly.
+        // Use terrain ground elevation (`city::ground`), NOT `city::footing` which returns 120-326 m
+        // skyscraper rooftops in Bay packs and would blow up `tile_region` to 10-27 MiB per edited nav tile (#544).
+        let bay_on = crate::bay::on();
         for iz in 0..3 {
             let wz = z0 + iz * 30 + 2;
             for ix in 0..3 {
                 let wx = x0 + ix * 30 + 2;
-                let f = city::footing(wx, wz).0;
-                g_min = g_min.min(f);
+                let g = city::ground(wx, wz) + 1;
+                g_min = g_min.min(g);
+                let mut f = g;
+                if bay_on {
+                    let by = crate::bay::bridge_y(wx, wz, 1);
+                    if by != i32::MIN && by <= g + 180 {
+                        f = f.max(by);
+                    }
+                }
                 g_max = g_max.max(f);
             }
         }
@@ -228,6 +238,8 @@ impl VoxelSource for Ground {
             y_lo = y_lo.min(ey0 - 4).max(g_min - 96).max(-1);
             y_hi = y_hi.max((ey1 + AGENT_TALL + 4).min(walk_hi));
         }
+        // Hard vertical span cap (32 m -> at most 2.5 MiB Region) even across steep cliffs or elevated viaducts (#544).
+        y_hi = y_hi.min(y_lo + 320);
         if y_hi < y_lo + AGENT_TALL + 4 {
             y_hi = y_lo + AGENT_TALL + 4;
         }
@@ -294,6 +306,30 @@ pub fn classify_transition<S: VoxelSource>(
     )
 }
 
+/// Dense vertical barrier probe over every cell from `y_hi + 3` through `y_hi + AGENT_TALL - 1`:
+/// - `y_hi + 11..=y_hi + AGENT_TALL - 1` -> `3` (head/torso wall -> `MOVE_NONE`)
+/// - `y_hi + 7..=y_hi + 10` -> `2` (waist bar -> `MOVE_VAULT`)
+/// - `y_hi + 3..=y_hi + 6` -> `1` (knee bar -> `MOVE_VAULT`)
+#[inline]
+pub(crate) fn probe_barrier_dense(mut is_solid: impl FnMut(i32) -> bool, y_hi: i32) -> u8 {
+    for dy in 11..AGENT_TALL {
+        if is_solid(y_hi + dy) {
+            return 3;
+        }
+    }
+    for dy in 7..=10 {
+        if is_solid(y_hi + dy) {
+            return 2;
+        }
+    }
+    for dy in 3..=6 {
+        if is_solid(y_hi + dy) {
+            return 1;
+        }
+    }
+    0
+}
+
 #[inline]
 fn classify_transition_with(
     mut is_solid: impl FnMut(i32, i32, i32) -> bool,
@@ -305,20 +341,7 @@ fn classify_transition_with(
     span_b: &NavSpan,
 ) -> (u8, u8) {
     classify_transition_barrier(
-        |mx, mz, y_hi| {
-            if is_solid(mx, y_hi + 11, mz)
-                || is_solid(mx, y_hi + 15, mz)
-                || is_solid(mx, y_hi + AGENT_TALL - 1, mz)
-            {
-                3
-            } else if is_solid(mx, y_hi + 7, mz) {
-                2
-            } else if is_solid(mx, y_hi + 3, mz) {
-                1
-            } else {
-                0
-            }
-        },
+        |mx, mz, y_hi| probe_barrier_dense(|wy| is_solid(mx, wy, mz), y_hi),
         wx_a,
         wz_a,
         span_a,
@@ -336,6 +359,35 @@ fn classify_transition_barrier(
     span_a: &NavSpan,
     wx_b: i32,
     wz_b: i32,
+    span_b: &NavSpan,
+) -> (u8, u8) {
+    let step_x = (wx_b - wx_a).signum();
+    let step_z = (wz_b - wz_a).signum();
+    classify_transition_gap(
+        |y_hi| {
+            let mut max_b = 0u8;
+            for s in 1..NAV_STEP {
+                let mx = wx_a + step_x * s;
+                let mz = wz_a + step_z * s;
+                let b = barrier_at(mx, mz, y_hi);
+                if b == 3 {
+                    return 3;
+                }
+                if b > max_b {
+                    max_b = b;
+                }
+            }
+            max_b
+        },
+        span_a,
+        span_b,
+    )
+}
+
+#[inline]
+fn classify_transition_gap(
+    mut gap_barrier: impl FnMut(i32) -> u8,
+    span_a: &NavSpan,
     span_b: &NavSpan,
 ) -> (u8, u8) {
     let dy = span_b.y - span_a.y;
@@ -377,46 +429,23 @@ fn classify_transition_barrier(
     }
 
     // Intermediate thin-wall probe across the 3 fine cells strictly between column centers.
-    // Prevents walking or vaulting through 1-cell glass panes or 2-cell brick/plaster walls.
-    let step_x = (wx_b - wx_a).signum();
-    let step_z = (wz_b - wz_a).signum();
-    let mut high_blocked = false;
-    let mut low_blocked = false;
-    let mut mid_y_top = y_hi;
-    for s in 1..NAV_STEP {
-        let mx = wx_a + step_x * s;
-        let mz = wz_a + step_z * s;
-        match barrier_at(mx, mz, y_hi) {
-            3 => {
-                high_blocked = true;
-                break;
-            }
-            2 => {
-                low_blocked = true;
-                mid_y_top = mid_y_top.max(y_hi + 10);
-            }
-            1 => {
-                low_blocked = true;
-                mid_y_top = mid_y_top.max(y_hi + 6);
-            }
-            _ => {}
-        }
-    }
-    if high_blocked {
+    // Prevents walking or vaulting through 1-cell glass panes, 2-cell walls, or 1-cell horizontal bars.
+    let mid_y_top = match gap_barrier(y_hi) {
+        3 => return (MOVE_NONE, MOVE_NONE),
+        2 => y_hi + 10,
+        1 => y_hi + 6,
+        _ => return (ab, ba),
+    };
+    // Low barrier requires vaulting over it; reject if no vault headroom above both sides.
+    let can_vault_over = ceil_a.min(ceil_b) >= mid_y_top + AGENT_TALL;
+    if !can_vault_over {
         return (MOVE_NONE, MOVE_NONE);
     }
-    if low_blocked {
-        // Low barrier requires vaulting over it; reject if no vault headroom above both sides.
-        let can_vault_over = ceil_a.min(ceil_b) >= mid_y_top + AGENT_TALL;
-        if !can_vault_over {
-            return (MOVE_NONE, MOVE_NONE);
-        }
-        if ab == MOVE_WALK {
-            ab = MOVE_VAULT;
-        }
-        if ba == MOVE_WALK {
-            ba = MOVE_VAULT;
-        }
+    if ab == MOVE_WALK {
+        ab = MOVE_VAULT;
+    }
+    if ba == MOVE_WALK {
+        ba = MOVE_VAULT;
     }
 
     (ab, ba)
@@ -662,39 +691,70 @@ pub fn extract_tile<S: VoxelSource>(
         write_cursor[c] += 1;
     }
 
-    // Build intra-tile directed neighbor edges along +X/-X and +Z/-Z, probing each wall gap once
-    // directly from `region` (or single-column `bay::nav_barrier_column` on unedited Bay tiles).
+    // Build intra-tile directed neighbor edges along +X/-X and +Z/-Z, probing all 3 gap cells
+    // together per vertical layer directly from `region` (or `bay::nav_barrier_column` on Bay).
     let mut temp_edges: Vec<(u16, SpanEdge)> = Vec::with_capacity(spans.len() * 4);
     let mut probe_barrier = |wx: i32, wz: i32, y_hi: i32| -> u8 {
         if used_fast_bay {
             return crate::bay::nav_barrier_column(wx, wz, y_hi);
         }
-        let mut solid = |wy: i32| -> bool {
-            if let Some(ref reg) = region {
-                let lx = wx - x0;
-                let ly = wy - y_lo;
-                let lz = wz - z0;
-                if (0..TILE_CELLS).contains(&lx) && ly >= 0 && (ly as usize) < h && (0..TILE_CELLS).contains(&lz) {
-                    return reg.cells[lx as usize + 64 * (lz as usize + 64 * ly as usize)] != 0;
+        probe_barrier_dense(
+            |wy| {
+                if let Some(ref reg) = region {
+                    let lx = wx - x0;
+                    let ly = wy - y_lo;
+                    let lz = wz - z0;
+                    if (0..TILE_CELLS).contains(&lx)
+                        && ly >= 0
+                        && (ly as usize) < h
+                        && (0..TILE_CELLS).contains(&lz)
+                    {
+                        return reg.cells[lx as usize + 64 * (lz as usize + 64 * ly as usize)] != 0;
+                    }
                 }
-            }
-            src.kind(wx, wy, wz) != 0
-        };
-        if solid(y_hi + 11) || solid(y_hi + 15) || solid(y_hi + AGENT_TALL - 1) {
-            3
-        } else if solid(y_hi + 7) {
-            2
-        } else if solid(y_hi + 3) {
-            1
-        } else {
-            0
+                src.kind(wx, wy, wz) != 0
+            },
+            y_hi,
+        )
+    };
+    let region_gap_barrier = |base_col: usize, stride: usize, y_hi: i32| -> Option<u8> {
+        let reg = region.as_ref()?;
+        let ly_start = y_hi + 3 - y_lo;
+        let ly_end = y_hi + AGENT_TALL - 1 - y_lo;
+        if ly_start < 0 || (ly_end as usize) >= h {
+            return None;
         }
+        let cells = &reg.cells;
+        let s2 = stride * 2;
+        let s3 = stride * 3;
+        for dy in 11..AGENT_TALL {
+            let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
+            if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
+                return Some(3);
+            }
+        }
+        for dy in 7..=10 {
+            let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
+            if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
+                return Some(2);
+            }
+        }
+        for dy in 3..=6 {
+            let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
+            if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
+                return Some(1);
+            }
+        }
+        Some(0)
     };
 
     for cz in 0..TILE_COLS {
         let wz_a = col_center(tz, cz);
+        let lz_a = cz * 4 + 2;
         for cx in 0..TILE_COLS {
             let wx_a = col_center(tx, cx);
+            let lx_a = cx * 4 + 2;
+            let base_col = lx_a + 64 * lz_a;
             let ca = col_index(cx, cz);
             let (sa0, na) = col_spans[ca];
             if na == 0 {
@@ -704,14 +764,32 @@ pub fn extract_tile<S: VoxelSource>(
             if cx + 1 < TILE_COLS {
                 let cb = col_index(cx + 1, cz);
                 let (sb0, nb) = col_spans[cb];
-                let wx_b = col_center(tx, cx + 1);
                 for ia in 0..na as u16 {
                     let a_idx = sa0 + ia;
                     let span_a = spans[a_idx as usize];
                     for ib in 0..nb as u16 {
                         let b_idx = sb0 + ib;
                         let span_b = spans[b_idx as usize];
-                        let (ab, ba) = classify_transition_barrier(&mut probe_barrier, wx_a, wz_a, &span_a, wx_b, wz_a, &span_b);
+                        let (ab, ba) = classify_transition_gap(
+                            |y_hi| {
+                                if let Some(b) = region_gap_barrier(base_col, 1, y_hi) {
+                                    return b;
+                                }
+                                let mut max_b = 0u8;
+                                for s in 1..NAV_STEP {
+                                    let b = probe_barrier(wx_a + s, wz_a, y_hi);
+                                    if b == 3 {
+                                        return 3;
+                                    }
+                                    if b > max_b {
+                                        max_b = b;
+                                    }
+                                }
+                                max_b
+                            },
+                            &span_a,
+                            &span_b,
+                        );
                         if ab != MOVE_NONE {
                             temp_edges.push((a_idx, SpanEdge { to_span: b_idx, dir: DIR_POS_X, move_kind: ab }));
                         }
@@ -725,14 +803,32 @@ pub fn extract_tile<S: VoxelSource>(
             if cz + 1 < TILE_COLS {
                 let cb = col_index(cx, cz + 1);
                 let (sb0, nb) = col_spans[cb];
-                let wz_b = col_center(tz, cz + 1);
                 for ia in 0..na as u16 {
                     let a_idx = sa0 + ia;
                     let span_a = spans[a_idx as usize];
                     for ib in 0..nb as u16 {
                         let b_idx = sb0 + ib;
                         let span_b = spans[b_idx as usize];
-                        let (ab, ba) = classify_transition_barrier(&mut probe_barrier, wx_a, wz_a, &span_a, wx_a, wz_b, &span_b);
+                        let (ab, ba) = classify_transition_gap(
+                            |y_hi| {
+                                if let Some(b) = region_gap_barrier(base_col, 64, y_hi) {
+                                    return b;
+                                }
+                                let mut max_b = 0u8;
+                                for s in 1..NAV_STEP {
+                                    let b = probe_barrier(wx_a, wz_a + s, y_hi);
+                                    if b == 3 {
+                                        return 3;
+                                    }
+                                    if b > max_b {
+                                        max_b = b;
+                                    }
+                                }
+                                max_b
+                            },
+                            &span_a,
+                            &span_b,
+                        );
                         if ab != MOVE_NONE {
                             temp_edges.push((a_idx, SpanEdge { to_span: b_idx, dir: DIR_POS_Z, move_kind: ab }));
                         }

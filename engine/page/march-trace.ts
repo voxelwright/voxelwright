@@ -5,6 +5,7 @@
 // Metal, eliminates 2x2 fragment helper-quad waste on silhouette edges, skips empty sky/air at 1/16th pixel cost,
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
+import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
 
 export interface TraceCodeDeps {
   GLOBALS: string
@@ -53,6 +54,46 @@ fn packPaneMeta(kind: u32, faceIdx: u32, thickCells: f32) -> f32 {
   let kf = (kind >> 4u) & 15u;
   let th = u32(clamp(round(thickCells * 8.0), 0.0, 255.0));
   return f32(ci | (kf << 8u) | ((faceIdx & 7u) << 12u) | (th << 15u));
+}
+`
+
+/** Shared 8-bit voxel plane/face identifier (1..255, 0 = sky/unmarched/overlay) and single-exit coplanarity weight. */
+export const VIS_SURF_TAG_WGSL = /* wgsl */ `
+// Compact 8-bit voxel plane hash (1..255, 0 = sky/unmarched/overlay) from (face, level, planeCoord).
+fn visSurfTag(v0: vec4u, marched: bool) -> u32 {
+  if (!marched || ((v0.w >> 23u) & 1u) == 0u) { return 0u; }
+  let face = (v0.w >> 20u) & 7u;
+  if (face == 0u) { return 0u; }
+  let level = (v0.w >> 16u) & 15u;
+  let cell = bitcast<vec3i>(v0.xyz);
+  let planeCoord = select(select(cell.z, cell.y, face == 3u || face == 4u), cell.x, face == 1u || face == 2u);
+  var h = (u32(planeCoord) * 73856093u) ^ (face * 19349663u) ^ (level * 83492791u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  h = h ^ (h >> 15u);
+  return (h % 255u) + 1u;
+}
+
+fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 {
+  var w = 1.0;
+  let aHit = ((a.w >> 23u) & 1u) != 0u;
+  let bHit = ((b.w >> 23u) & 1u) != 0u;
+  if (aHit && bHit) {
+    let fA = (a.w >> 20u) & 7u;
+    let fB = (b.w >> 20u) & 7u;
+    let lA = (a.w >> 16u) & 15u;
+    let lB = (b.w >> 16u) & 15u;
+    if (fA == fB && lA == lB && fA != 0u) {
+      let cA = bitcast<vec3i>(a.xyz);
+      let cB = bitcast<vec3i>(b.xyz);
+      let pA = select(select(cA.z, cA.y, fA == 3u || fA == 4u), cA.x, fA == 1u || fA == 2u);
+      let pB = select(select(cB.z, cB.y, fA == 3u || fA == 4u), cB.x, fA == 1u || fA == 2u);
+      if (abs(pA - pB) >= 2) { w = 0.02; }
+    } else if (fA != 0u && fB != 0u) {
+      w = 0.0;
+    }
+  }
+  return w;
 }
 `
 
@@ -152,6 +193,31 @@ fn kindAt(c: vec3i, L: u32) -> u32 {
   if (!has(midLo, midHi, bit)) { return 0u; }
   let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, bit);
   if ((pool[leaf + 3u] & UNIFORM) != 0u) { return pool[leaf + 3u] & 0xffffu; }
+  let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
+  let cc = vec3u(c) & vec3u(3u);
+  let cell = cc.x + 4u * cc.z + 16u * cc.y;
+  if (!has(leafLo, leafHi, cell)) { return 0u; }
+  let nth = before(leafLo, leafHi, cell);
+  return (pool[entry + pool[leaf + 2u] + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+}
+fn kindExactAt(c: vec3i, L: u32) -> u32 {
+  let entry = sectorOf(c, L);
+  if (entry == 0u) { return 0u; }
+  if ((entry & UNIFORM) != 0u) { return entry & 0xffffu; }
+  let rootLo = pool[entry]; let rootHi = pool[entry + 1u];
+  let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
+  let rbit = cm.x + 4u * cm.z + 16u * cm.y;
+  if (!has(rootLo, rootHi, rbit)) { return 0u; }
+  let mid = entry + (pool[entry + 2u] & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
+  let mInfo = pool[mid + 3u];
+  if ((mInfo & UNIFORM) != 0u) { return mInfo & 0xffffu; }
+  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+  let midLo = pool[mid]; let midHi = pool[mid + 1u];
+  let mbit = cl.x + 4u * cl.z + 16u * cl.y;
+  if (!has(midLo, midHi, mbit)) { return 0u; }
+  let leaf = entry + (pool[mid + 2u] & 0xfffffu) + 4u * before(midLo, midHi, mbit);
+  let lInfo = pool[leaf + 3u];
+  if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }
   let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
   let cc = vec3u(c) & vec3u(3u);
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
@@ -915,6 +981,20 @@ struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: v
 @group(1) @binding(1) var beamIn: texture_2d<f32>;
 @group(1) @binding(2) var vis0Out: texture_storage_2d<rgba32uint, write>;
 @group(1) @binding(3) var vis1Out: texture_storage_2d<rgba32float, write>;
+struct EdgeArgsRW { wgX: atomic<u32>, wgY: u32, wgZ: u32, count: atomic<u32> }
+struct EdgeArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
+
+@group(1) @binding(4) var vis0CoarseIn: texture_2d<u32>;
+@group(1) @binding(5) var vis1CoarseIn: texture_2d<f32>;
+@group(1) @binding(6) var<storage, read_write> edgeArgsRW: EdgeArgsRW;
+@group(1) @binding(7) var<storage, read_write> edgeListRW: array<u32>;
+@group(1) @binding(8) var<storage, read> edgeArgsRO: EdgeArgsRO;
+@group(1) @binding(9) var<storage, read> edgeListRO: array<u32>;
+
+var<workgroup> shVis0: array<vec4u, 25>;
+var<workgroup> shVis1: array<vec4f, 25>;
+var<workgroup> wgEdgeCount: atomic<u32>;
+var<workgroup> wgBase: u32;
 
 override MIRRORS: bool = true;
 override FAR_MODEL: bool = false;
@@ -950,31 +1030,48 @@ fn paneEnd(rd: vec3f, hit: Hit, leave: f32) -> f32 {
   return out;
 }
 
-@compute @workgroup_size(8, 8)
-fn cs_vis(@builtin(global_invocation_id) gid: vec3u) {
-  let px = tp.onlyRect.xy + gid.xy;
-  if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
-  work = 0u;
+fn visWVal(t: f32, rd: vec3f) -> f32 {
+  if ((g.flags & 12u) != 0u) { return f32(work); }
+  var depthT = t;
+  if (UNDERWATER && (g.flags & 128u) != 0u && depthT < 0.0 && rd.y > 0.0) {
+    depthT = max((g.sea - g.eye.y) / rd.y, 0.0);
+  }
+  if (depthT < 0.0) { return 1.0; }
+  return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(depthT * dot(rd, g.forward), 1.0)), 0.0, 1.0);
+}
+
+fn visRay(px: vec2u) -> vec3f {
   let at = vec2f(px) + vec2f(0.5) + tp.jitter.xy;
   let uv = (at / g.res) * 2.0 - 1.0;
-  var rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
-  rd = select(rd, vec3f(0.00001), abs(rd) < vec3f(0.00001));
+  let rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
+  return select(rd, vec3f(0.00001), abs(rd) < vec3f(0.00001));
+}
+
+fn beamMinAt(px: vec2u) -> f32 {
+  if (tp.beamFull.z == 0u) { return 0.0; }
+  let at = vec2f(px) + vec2f(0.5) + tp.jitter.xy;
+  let bDim = vec2i(tp.beamFull.xy);
+  let f = (at * 0.25) - vec2f(0.5);
+  let b0 = clamp(vec2i(floor(f)), vec2i(0), bDim - vec2i(1));
+  let b1 = min(b0 + vec2i(1), bDim - vec2i(1));
+  let d00 = textureLoad(beamIn, b0, 0).r;
+  let d10 = textureLoad(beamIn, vec2i(b1.x, b0.y), 0).r;
+  let d01 = textureLoad(beamIn, vec2i(b0.x, b1.y), 0).r;
+  let d11 = textureLoad(beamIn, b1, 0).r;
+  return min(min(d00, d10), min(d01, d11));
+}
+
+fn tracePixel(px: vec2u, storeCoord: vec2i) {
+  work = 0u;
+  let rd = visRay(px);
   ${behind ? `let toward = dot(rd, g.starts.xyz);
   let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
   var t0 = begins;
   if (tp.beamFull.z != 0u) {
-    let bDim = vec2i(tp.beamFull.xy);
-    let f = (at * 0.25) - vec2f(0.5);
-    let b0 = clamp(vec2i(floor(f)), vec2i(0), bDim - vec2i(1));
-    let b1 = min(b0 + vec2i(1), bDim - vec2i(1));
-    let d00 = textureLoad(beamIn, b0, 0).r;
-    let d10 = textureLoad(beamIn, vec2i(b1.x, b0.y), 0).r;
-    let d01 = textureLoad(beamIn, vec2i(b0.x, b1.y), 0).r;
-    let d11 = textureLoad(beamIn, b1, 0).r;
-    let bMin = min(min(d00, d10), min(d01, d11));
+    let bMin = beamMinAt(px);
     if (bMin >= 1e29) {
-      textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
-      textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, 0.0));
+      textureStore(vis0Out, storeCoord, vec4u(0u, 0u, 0u, 0u));
+      textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
       return;
     }
     t0 = max(begins, bMin);
@@ -984,8 +1081,8 @@ fn cs_vis(@builtin(global_invocation_id) gid: vec3u) {
     hit.t = -1.0;
   }
   if (hit.t < 0.0) {
-    textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
-    textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, f32(work)));
+    textureStore(vis0Out, storeCoord, vec4u(0u, 0u, 0u, 0u));
+    textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
     return;
   }
   // When MIRRORS is active and the primary ray meets face-on glass at L0..L1, walk past the pane and trace
@@ -1032,14 +1129,215 @@ fn cs_vis(@builtin(global_invocation_id) gid: vec3u) {
       let valid2 = hit2.t >= 0.0;
       let cell2 = select(vec3u(0u), bitcast<vec3u>(hit2.cell), valid2);
       let w2 = packVis0W(select(0u, hit2.kind, valid2), select(0u, hit2.level, valid2), select(0u, packFace(hit2.n), valid2), valid2, true, pane1Level);
-      textureStore(vis0Out, vec2i(px), vec4u(cell2, w2));
-      textureStore(vis1Out, vec2i(px), vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1Face, totalThick), f32(work)));
+      textureStore(vis0Out, storeCoord, vec4u(cell2, w2));
+      textureStore(vis1Out, storeCoord, vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1Face, totalThick), visWVal(hit2.t, rd)));
       return;
     }
   }
   let face = packFace(hit.n);
-  textureStore(vis0Out, vec2i(px), vec4u(bitcast<vec3u>(hit.cell), packVis0W(hit.kind, hit.level, face, true, false, 0u)));
-  textureStore(vis1Out, vec2i(px), vec4f(hit.t, -1.0, 0.0, f32(work)));
+  textureStore(vis0Out, storeCoord, vec4u(bitcast<vec3u>(hit.cell), packVis0W(hit.kind, hit.level, face, true, false, 0u)));
+  textureStore(vis1Out, storeCoord, vec4f(hit.t, -1.0, 0.0, visWVal(hit.t, rd)));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_vis(@builtin(global_invocation_id) gid: vec3u) {
+  let px = tp.onlyRect.xy + gid.xy;
+  if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
+  tracePixel(px, vec2i(px));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_vis_coarse(@builtin(global_invocation_id) gid: vec3u) {
+  let px = tp.onlyRect.xy + gid.xy * 2u;
+  if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
+  tracePixel(px, vec2i(gid.xy));
+}
+
+// Stage 2: Workgroup-cached coarse texel fetch (25 reads / 64 pixels), uniform analytic plane fill,
+// and compacted per-workgroup edge pixel emission (zero early returns before barriers).
+@compute @workgroup_size(8, 8)
+fn cs_vis_flat(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+  @builtin(workgroup_id) wid: vec3u,
+  @builtin(local_invocation_index) lidx: u32,
+) {
+  let lpx = gid.xy;
+  let inBounds = lpx.x < tp.onlyRect.z && lpx.y < tp.onlyRect.w;
+  let cw = (tp.onlyRect.z + 1u) >> 1u;
+  let ch = (tp.onlyRect.w + 1u) >> 1u;
+  if (lidx == 0u) {
+    atomicStore(&wgEdgeCount, 0u);
+  }
+  if (lidx < 25u && cw > 0u && ch > 0u) {
+    let ox = lidx % 5u;
+    let oy = lidx / 5u;
+    let cc = vec2i(min(vec2u(wid.x * 4u + ox, wid.y * 4u + oy), vec2u(cw - 1u, ch - 1u)));
+    shVis0[lidx] = textureLoad(vis0CoarseIn, cc, 0);
+    shVis1[lidx] = textureLoad(vis1CoarseIn, cc, 0);
+  }
+  workgroupBarrier();
+
+  var needEdge = false;
+  if (inBounds) {
+    let px = tp.onlyRect.xy + lpx;
+    let lx = lid.x >> 1u;
+    let ly = lid.y >> 1u;
+    let idx00 = ly * 5u + lx;
+    if ((lpx.x & 1u) == 0u && (lpx.y & 1u) == 0u) {
+      textureStore(vis0Out, vec2i(px), shVis0[idx00]);
+      textureStore(vis1Out, vec2i(px), shVis1[idx00]);
+    } else {
+      let cx = lpx.x >> 1u;
+      let cy = lpx.y >> 1u;
+      var resolved = false;
+      if (cx + 1u < cw && cy + 1u < ch) {
+        let rd = visRay(px);
+        ${behind ? `let toward = dot(rd, g.starts.xyz);
+        let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
+        var bMin = 0.0;
+        if (tp.beamFull.z != 0u) {
+          bMin = beamMinAt(px);
+          if (bMin >= 1e29) {
+            textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
+            textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
+            resolved = true;
+          }
+        }
+        if (!resolved) {
+          let v00 = shVis0[idx00];
+          let v10 = shVis0[idx00 + 1u];
+          let v01 = shVis0[idx00 + 5u];
+          let v11 = shVis0[idx00 + 6u];
+
+          let maskAll = (v00.w & v10.w & v01.w & v11.w);
+          let maskAny = (v00.w | v10.w | v01.w | v11.w);
+          let allHit = ((maskAll >> 23u) & 1u) != 0u;
+          let anyPane = ((maskAny >> 24u) & 1u) != 0u;
+          let anyFine = (maskAny & 64u) != 0u;
+          let f00 = (v00.w >> 20u) & 7u;
+          let f10 = (v10.w >> 20u) & 7u;
+          let f01 = (v01.w >> 20u) & 7u;
+          let f11 = (v11.w >> 20u) & 7u;
+          let l00 = (v00.w >> 16u) & 15u;
+          let l10 = (v10.w >> 16u) & 15u;
+          let l01 = (v01.w >> 16u) & 15u;
+          let l11 = (v11.w >> 16u) & 15u;
+
+          if (allHit && !anyPane && !anyFine && f00 != 0u && f00 == f10 && f00 == f01 && f00 == f11 && l00 == l10 && l00 == l01 && l00 == l11) {
+            let t00 = shVis1[idx00].x;
+            let t10 = shVis1[idx00 + 1u].x;
+            let t01 = shVis1[idx00 + 5u].x;
+            let t11 = shVis1[idx00 + 6u].x;
+            let glassBlocked = MIRRORS && l00 <= 1u && (((v00.w & 15u) == 11u) || ((v10.w & 15u) == 11u) || ((v01.w & 15u) == 11u) || ((v11.w & 15u) == 11u));
+            let axis = (f00 - 1u) >> 1u;
+            let g00 = bitcast<vec3i>(v00.xyz);
+            let g10 = bitcast<vec3i>(v10.xyz);
+            let g01 = bitcast<vec3i>(v01.xyz);
+            let g11 = bitcast<vec3i>(v11.xyz);
+            let p00 = select(select(g00.z, g00.y, axis == 1u), g00.x, axis == 0u);
+            let p10 = select(select(g10.z, g10.y, axis == 1u), g10.x, axis == 0u);
+            let p01 = select(select(g01.z, g01.y, axis == 1u), g01.x, axis == 0u);
+            let p11 = select(select(g11.z, g11.y, axis == 1u), g11.x, axis == 0u);
+
+            if (!glassBlocked && p00 == p10 && p00 == p01 && p00 == p11) {
+              let n = unpackFace(f00);
+              let rdAx = select(select(rd.z, rd.y, axis == 1u), rd.x, axis == 0u);
+              if (dot(rd, n) < -1e-4 && abs(rdAx) > 1e-4) {
+                let lv = g.level[l00];
+                let eyeAx = select(select(g.eye.z, g.eye.y, axis == 1u), g.eye.x, axis == 0u);
+                let bMinAx = select(select(lv.boxMin.z, lv.boxMin.y, axis == 1u), lv.boxMin.x, axis == 0u);
+                let cCellAx = select(select(lv.cells.z, lv.cells.y, axis == 1u), lv.cells.x, axis == 0u);
+                let localPlane = p00 - cCellAx;
+                let planeW = bMinAx + (f32(localPlane) + select(0.0, 1.0, (f00 & 1u) != 0u)) / lv.scale;
+                let tPlane = (planeW - eyeAx) / rdAx;
+                let minT4 = min(min(t00, t10), min(t01, t11));
+                let maxT4 = max(max(t00, t10), max(t01, t11));
+                if (tPlane > begins && tPlane >= minT4 * 0.99 - 0.05 && tPlane <= maxT4 * 1.01 + 0.05) {
+                  let slopeSlack = 4.5 * max(maxT4 - minT4, 0.0);
+                  let coneSlack = max(4.0 / lv.scale, 8.0 * g.pixel * max(g.detail, 1.0) * tPlane);
+                  let width = g.pixel * g.detail * tPlane * lv.scale;
+                  var ok = width <= 3.5 && ((tp.beamFull.z == 0u) || (bMin >= minT4 - slopeSlack - coneSlack));
+                  let pHit = g.eye + rd * tPlane;
+                  if (ok && l00 > 0u) {
+                    let lvPrev = g.level[l00 - 1u];
+                    let qPrev = (pHit - lvPrev.boxMin) * lvPrev.scale;
+                    if (all(qPrev >= vec3f(-1.0)) && all(qPrev < lvPrev.boxSize + vec3f(1.0))) {
+                      ok = false;
+                    }
+                  }
+                  if (ok && FAR_MODEL && looks.far.w > 0.0) {
+                    let pFar = g.eye + rd * (tPlane + 0.25 * (0.002 / lv.scale));
+                    let reach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+                    if (tPlane > reach && farHeld(pFar) && !edited(pFar)) {
+                      ok = false;
+                    }
+                  }
+                  if (ok) {
+                    let qHit = (pHit - lv.boxMin) * lv.scale;
+                    var localCell = vec3i(floor(qHit));
+                    if (axis == 0u) { localCell.x = localPlane; }
+                    else if (axis == 1u) { localCell.y = localPlane; }
+                    else { localCell.z = localPlane; }
+                    let frontCell = localCell + vec3i(n);
+                    let boxI = vec3i(lv.boxSize);
+                    if (all(localCell >= vec3i(0)) && all(localCell < boxI) && all(frontCell >= vec3i(0)) && all(frontCell < boxI)) {
+                      let hitKind = kindExactAt(localCell, l00);
+                      if (hitKind != 0u && (hitKind & 64u) == 0u && !(MIRRORS && (hitKind & 15u) == 11u && l00 <= 1u) && !solidAt(frontCell, l00)) {
+                        work = 1u;
+                        textureStore(vis0Out, vec2i(px), vec4u(bitcast<vec3u>(localCell + lv.cells), packVis0W(hitKind, l00, f00, true, false, 0u)));
+                        textureStore(vis1Out, vec2i(px), vec4f(tPlane, -1.0, 0.0, visWVal(tPlane, rd)));
+                        resolved = true;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!resolved) {
+        needEdge = true;
+      }
+    }
+  }
+
+  var localSlot = 0u;
+  if (needEdge) {
+    localSlot = atomicAdd(&wgEdgeCount, 1u);
+  }
+  workgroupBarrier();
+
+  if (lidx == 0u) {
+    let n = atomicLoad(&wgEdgeCount);
+    if (n > 0u) {
+      let base = atomicAdd(&edgeArgsRW.count, n);
+      wgBase = base;
+      atomicMax(&edgeArgsRW.wgX, (base + n + 63u) >> 6u);
+    } else {
+      wgBase = 0u;
+    }
+  }
+  workgroupBarrier();
+
+  if (needEdge) {
+    let px = tp.onlyRect.xy + lpx;
+    let outIdx = wgBase + localSlot;
+    if (outIdx < arrayLength(&edgeListRW)) {
+      edgeListRW[outIdx] = (px.x & 0xffffu) | ((px.y & 0xffffu) << 16u);
+    }
+  }
+}
+
+// Stage 3: Indirect compacted edge pass — only full warps of silhouette/edge pixels run tracePixel().
+@compute @workgroup_size(64, 1, 1)
+fn cs_vis_edges(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  if (idx >= edgeArgsRO.count) { return; }
+  let packed = edgeListRO[idx];
+  let px = vec2u(packed & 0xffffu, packed >> 16u);
+  tracePixel(px, vec2i(px));
 }
 `
 }
@@ -1055,6 +1353,7 @@ export function visDepthCode(deps: Pick<TraceCodeDeps, 'GLOBALS'>): string {
 ${deps.GLOBALS}
 ${TRACE_PARAMS_WGSL}
 ${VIS_PACK_WGSL}
+${VIS_SURF_TAG_WGSL}
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var<uniform> tp: TraceParams;
@@ -1096,7 +1395,7 @@ struct VisPreOut {
       }
     }
   }
-  return VisPreOut(vec4f(n, 1.0), d);
+  return VisPreOut(vec4f(n, f32(visSurfTag(v0, true)) / 255.0), d);
 }
 `
 }
@@ -1105,12 +1404,14 @@ struct VisPreOut {
  * Generates the shared half-res G-Buffer pass (`vs` + `fs_half_gbuf`) consumed by live Voxel GI
  * and ReSTIR-DI right after Pass 1 (`cs_vis`) and before Pass 2 (`march-shade.ts`).
  * Outputs half-res depth (`depth24plus`), world normal + linearZ (`rgba16float`), analytic motion
- * vectors (`rg16float`, `prevUV - jitUV`), and surface material (`rgba8unorm`: rough, metal, wetSurf, 1).
+ * vectors (`rg16float`, `prevUV - jitUV`), surface material (`rgba8unorm`: rough, metal, wetSurf, surfTag),
+ * and linear surface albedo (`rgba8unorm`: baseAlbedo.rgb, surfTag).
  */
 export function halfGbufCode(deps: Pick<TraceCodeDeps, 'GLOBALS' | 'LIT_LETTERS' | 'EDITS'>): string {
   return /* wgsl */ `
 ${deps.GLOBALS}
 ${VIS_PACK_WGSL}
+${VIS_SURF_TAG_WGSL}
 
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: vec4f, cover: array<vec4u, 32>, wedge: vec4f, bear: vec4f, keep0: vec4f, keep1: vec4f, letters: array<vec4f, ${2 + 2 * deps.LIT_LETTERS}>, edits: array<vec4f, ${2 * deps.EDITS}> }
@@ -1139,6 +1440,7 @@ struct HalfGbufOut {
   @location(0) geom: vec4f,
   @location(1) velocity: vec2f,
   @location(2) material: vec4f,
+  @location(3) albedo: vec4f,
   @builtin(frag_depth) depth: f32,
 }
 
@@ -1153,7 +1455,7 @@ struct HalfGbufOut {
   let fpx = clamp(hpx * 2, vec2i(0), maxFull);
   let v1 = textureLoad(vis1Tex, fpx, 0);
   if (v1.x < 0.0) {
-    return HalfGbufOut(vec4f(0.0), vec2f(0.0), vec4f(0.9, 0.0, 0.0, 0.0), 1.0);
+    return HalfGbufOut(vec4f(0.0), vec2f(0.0), vec4f(0.9, 0.0, 0.0, 0.0), vec4f(1.0, 1.0, 1.0, 0.0), 1.0);
   }
   let jitUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / g.res;
   let uv = jitUV * 2.0 - 1.0;
@@ -1194,7 +1496,11 @@ struct HalfGbufOut {
   let surfRough = select(m.rough, min(m.rough, 0.22), (kind & 128u) != 0u);
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((kind & 128u) != 0u) || ci == 0u));
   let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
-  return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vel, vec4f(surfRough, surfMet, wetSurf, 1.0), d);
+  let surfTagNorm = f32(visSurfTag(v0, true)) / 255.0;
+  var baseAlb = m.colour;
+  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { baseAlb = looks.palette[ci].rgb; }
+  baseAlb = clamp(baseAlb, vec3f(0.04), vec3f(1.0));
+  return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vel, vec4f(surfRough, surfMet, wetSurf, surfTagNorm), vec4f(baseAlb, surfTagNorm), d);
 }
 `
 }
@@ -1497,6 +1803,1087 @@ const FAR = 100000.0;
 
   discard;
   return vec2f(0.0);
+}
+`
+}
+
+/**
+ * Shared WGSL helpers for physically dry rain shadows (vertical 64-tree sky visibility),
+ * world-locked rainwater puddles + animated concentric raindrop ripples on upward horizontal faces (`faceIdx == 3`),
+ * and 2x2 Bayer / R2-rotated GGX microfacet reflection lobe sampling (#601).
+ * Shared between `reflCode` (`march-trace.ts`) and `shadeCode` (`march-shade.ts`) so one rule owns both paths.
+ */
+export const RAIN_PUDDLE_WGSL = /* wgsl */ `
+fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
+  var vis = 1.0;
+  var L = level0;
+  let maxL = min(g.levels, 3u);
+  var yOff = 0.25 / g.level[min(level0, g.levels - 1u)].scale;
+  for (var iter = 0u; iter < 28u; iter++) {
+    if (L >= maxL || yOff >= 320.0) { break; }
+    let lv = g.level[L];
+    let pTest = vec3f(p.x, p.y + yOff, p.z);
+    let q = (pTest - lv.boxMin) * lv.scale;
+    let c = vec3i(floor(q));
+    if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize))) {
+      L += 1u;
+      continue;
+    }
+    let kSec = c >> vec3u(6u);
+    let w = (vec3u(kSec) + lv.wrap) & (GRID - 1u);
+    let base = L * STRIDE;
+    let roofTop = bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y;
+    if (c.y >= roofTop) {
+      L += 1u;
+      continue;
+    }
+    let sup = w >> vec3u(2u);
+    let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
+    let supLo = top[at];
+    let supHi = top[at + 1u];
+    var nextCellY = (kSec.y + 1) * 64;
+    if ((supLo | supHi) == 0u) {
+      let supY = (kSec.y - i32(w.y & 3u) + 4) * 64;
+      nextCellY = max(nextCellY, supY);
+    } else if (has(supLo, supHi, (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) {
+      let entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+      if ((entry & UNIFORM) != 0u) {
+        let st = entry & 15u;
+        if (st != 0u) {
+          if (st == 13u) { vis = min(vis, 0.18); }
+          else { vis = 0.0; break; }
+        }
+      } else {
+        let rootLo = pool[entry];
+        let rootHi = pool[entry + 1u];
+        let rootChild = entry + (pool[entry + 2u] & 0xfffffu);
+        let kMid = c >> vec3u(4u);
+        let cm = vec3u(kMid) & vec3u(3u);
+        let mbit = cm.x + 4u * cm.z + 16u * cm.y;
+        nextCellY = (kMid.y + 1) * 16;
+        if (has(rootLo, rootHi, mbit)) {
+          let mNode = rootChild + 4u * before(rootLo, rootHi, mbit);
+          let mInfo = pool[mNode + 3u];
+          if ((mInfo & UNIFORM) != 0u) {
+            let st = mInfo & 15u;
+            if (st != 0u) {
+              if (st == 13u) { vis = min(vis, 0.18); }
+              else { vis = 0.0; break; }
+            }
+          } else {
+            let midLo = pool[mNode];
+            let midHi = pool[mNode + 1u];
+            let midChild = entry + (pool[mNode + 2u] & 0xfffffu);
+            let kLeaf = c >> vec3u(2u);
+            let cl = vec3u(kLeaf) & vec3u(3u);
+            let lbit = cl.x + 4u * cl.z + 16u * cl.y;
+            nextCellY = (kLeaf.y + 1) * 4;
+            if (has(midLo, midHi, lbit)) {
+              let lNode = midChild + 4u * before(midLo, midHi, lbit);
+              let lInfo = pool[lNode + 3u];
+              if ((lInfo & UNIFORM) != 0u) {
+                let st = lInfo & 15u;
+                if (st != 0u) {
+                  if (st == 13u) { vis = min(vis, 0.18); }
+                  else { vis = 0.0; break; }
+                }
+              } else {
+                let leafLo = pool[lNode];
+                let leafHi = pool[lNode + 1u];
+                let leafKinds = entry + pool[lNode + 2u];
+                let ccx = u32(c.x) & 3u;
+                let ccz = u32(c.z) & 3u;
+                var hitSolid = false;
+                for (var cy = u32(c.y) & 3u; cy < 4u; cy++) {
+                  let cbit = ccx + 4u * ccz + 16u * cy;
+                  if (has(leafLo, leafHi, cbit)) {
+                    let nth = before(leafLo, leafHi, cbit);
+                    let kv = (pool[leafKinds + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
+                    let st = kv & 15u;
+                    if (st == 13u) { vis = min(vis, 0.18); }
+                    else if (st != 0u) { vis = 0.0; hitSolid = true; break; }
+                  }
+                }
+                if (hitSolid) { break; }
+              }
+            }
+          }
+        }
+      }
+    }
+    let jumpOff = (f32(nextCellY) / lv.scale + lv.boxMin.y) - p.y + 0.02 / lv.scale;
+    yOff = max(yOff + 1.0 / lv.scale, jumpOff);
+  }
+  return vis;
+}
+
+// Vertical sky openness with 15 cm inward rain-splash edge feather under overhang lips (fast O(1) exit on open streets).
+fn rainSkyVisibility(p: vec3f, level: u32) -> f32 {
+  let center = verticalSkyColumn(p, level);
+  if (center >= 0.99) { return 1.0; }
+  let stepXZ = 1.6 / g.level[min(level, g.levels - 1u)].scale;
+  let sx = max(verticalSkyColumn(p + vec3f(stepXZ, 0.0, 0.0), level), verticalSkyColumn(p - vec3f(stepXZ, 0.0, 0.0), level));
+  let sz = max(verticalSkyColumn(p + vec3f(0.0, 0.0, stepXZ), level), verticalSkyColumn(p - vec3f(0.0, 0.0, stepXZ), level));
+  return clamp(center * 0.72 + max(sx, sz) * 0.28, 0.0, 1.0);
+}
+
+struct WetPuddle { localWet: f32, puddle: f32, rippleN: vec3f }
+
+// Evaluates physically dry rain shadows, world-locked puddles, and animated concentric raindrop ripples on faceIdx == 3.
+fn evalWetPuddle(p: vec3f, n: vec3f, stuff: u32, level: u32, wide: f32) -> WetPuddle {
+  var res = WetPuddle(0.0, 0.0, n);
+  let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
+  if (g.weather.y > 0.01 && n.y > 0.5 && canWet) {
+    let rainVis = rainSkyVisibility(p, level);
+    let localWet = g.weather.y * rainVis;
+    if (localWet > 0.01) {
+      let pLow = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
+      let pMid = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
+      let pField = pLow * 0.68 + pMid * 0.32;
+      let roadScale = select(0.58, 1.0, stuff == 6u || stuff == 7u);
+      let puddle = smoothstep(0.52 - 0.16 * localWet, 0.64 - 0.12 * localWet, pField) * smoothstep(0.04, 0.26, localWet) * roadScale;
+      var outN = n;
+      let microWet = (vec2f(noise2(p.xz * 0.23 + shadeExtra.patWet.xy), noise2(p.zx * 0.29 + shadeExtra.patWet.zw)) - vec2f(0.5))
+        * (0.024 * localWet * (1.0 - puddle * 0.85));
+      outN = vec3f(outN.x + microWet.x, outN.y, outN.z + microWet.y);
+      if (puddle > 0.04 && localWet > 0.08 && wide > 0.65) {
+        let ripFade = smoothstep(0.65, 2.2, wide) * puddle * localWet;
+        let r0 = p.xz * 0.25 + shadeExtra.patRipple.xy;
+        let ci0 = vec2i(floor(r0)) & vec2i(2047);
+        let cf0 = fract(r0);
+        let h0a = hash2i(ci0);
+        let h0b = hash2i((ci0 + vec2i(137, 293)) & vec2i(2047));
+        let h0c = hash2i((ci0 + vec2i(521, 71)) & vec2i(2047));
+        let age0 = fract(g.time * 1.15 + h0a);
+        let off0 = cf0 - vec2f(0.24 + 0.52 * h0b, 0.24 + 0.52 * h0c);
+        let dist0 = length(off0);
+        let wave0 = sin((dist0 - age0 * 0.42) * 38.0) * exp(-abs(dist0 - age0 * 0.42) * 14.0)
+          * (1.0 - age0) * smoothstep(0.0, 0.08, age0) * smoothstep(0.46, 0.04, dist0);
+
+        let r1 = p.xz * 0.37 + shadeExtra.patRipple.zw;
+        let ci1 = vec2i(floor(r1)) & vec2i(2047);
+        let cf1 = fract(r1);
+        let h1a = hash2i((ci1 + vec2i(409, 613)) & vec2i(2047));
+        let h1b = hash2i((ci1 + vec2i(733, 191)) & vec2i(2047));
+        let h1c = hash2i((ci1 + vec2i(89, 887)) & vec2i(2047));
+        let age1 = fract(g.time * 1.45 + h1a);
+        let off1 = cf1 - vec2f(0.24 + 0.52 * h1b, 0.24 + 0.52 * h1c);
+        let dist1 = length(off1);
+        let wave1 = sin((dist1 - age1 * 0.40) * 42.0) * exp(-abs(dist1 - age1 * 0.40) * 15.0)
+          * (1.0 - age1) * smoothstep(0.0, 0.08, age1) * smoothstep(0.46, 0.04, dist1);
+
+        let ripGrad = (off0 / max(dist0, 1e-4)) * wave0 + (off1 / max(dist1, 1e-4)) * wave1 * 0.75;
+        outN = vec3f(outN.x + ripGrad.x * 0.068 * ripFade, outN.y, outN.z + ripGrad.y * 0.068 * ripFade);
+      }
+      res = WetPuddle(localWet, puddle, normalize(outN));
+    }
+  }
+  return res;
+}
+
+// Spatio-temporal R2 + spatial-hash low-discrepancy GGX microfacet reflection ray sampler.
+fn ggxSampleDir(rd: vec3f, n: vec3f, rough: f32, coord: vec2u, frameIdx: u32) -> vec3f {
+  if (rough < 0.08) { return reflect(rd, n); }
+  var h0 = (coord.x * 374761393u) ^ (coord.y * 668265263u) ^ 0x9e3779b9u;
+  h0 = (h0 ^ (h0 >> 15u)) * 0x2c1b3c6du;
+  let seed0 = f32((h0 ^ (h0 >> 13u)) >> 8u) / 16777216.0;
+  var h1 = (coord.x * 2246822519u) ^ (coord.y * 3266489917u) ^ 0x85ebca6bu;
+  h1 = (h1 ^ (h1 >> 15u)) * 0x297a2d39u;
+  let seed1 = f32((h1 ^ (h1 >> 13u)) >> 8u) / 16777216.0;
+  let fi = f32(frameIdx & 63u);
+  let u1 = fract(seed0 + fi * 0.7548776662) * 0.80;
+  let u2 = fract(seed1 + fi * 0.5698402910);
+  let a = clamp(rough * rough, 0.004, 0.45);
+  let a2 = a * a;
+  let cosT = sqrt(clamp((1.0 - u1) / max(1.0 + (a2 - 1.0) * u1, 1e-4), 0.0, 1.0));
+  let sinT = sqrt(max(1.0 - cosT * cosT, 0.0));
+  let phi = 6.2831853 * u2;
+  let upRef = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+  let tanX = normalize(cross(upRef, n));
+  let tanY = cross(n, tanX);
+  let halfVec = normalize(tanX * (cos(phi) * sinT) + tanY * (sin(phi) * sinT) + n * cosT);
+  var dir = reflect(rd, halfVec);
+  let dn = dot(dir, n);
+  if (dn < 0.04) {
+    dir = normalize(dir + n * (0.04 - dn));
+  }
+  return dir;
+}
+`
+
+export interface ReflCodeDeps {
+  GLOBALS: string
+  LIGHT: string
+  GLASS: string
+  AIR: string
+  NOISE: string
+  LANDMARK_LIGHT: string
+  sunlitText: (marks: boolean) => string
+  PANE_LIGHT: number
+  LIT_LETTERS: number
+  EDITS: number
+  TRIES: number
+  INLOOP: boolean
+}
+
+/**
+ * Generates Pass 1.6 — Compacted Material-Split Reflection Indirect Worklist + 2x2 Bayer Temporal Rough GGX Denoiser (#601).
+ * Three compute entry points sharing one module and explicit bind group layouts (zero extra VRAM when gated off on phones):
+ *   1. `cs_refl_classify`: scans half-res 2x2 tiles in Bayer phase order, skips matte/sky/dry-overhang tiles, and
+ *      atomically compacts reflective/mirror/rough-GGX/wet-puddle tiles into `reflListRW` + `reflArgsRW`.
+ *   2. `cs_refl_trace`: `dispatchWorkgroupsIndirect(reflArgsBuf, 0)` tracing only compacted reflective tiles with
+ *      exact mirror or R2-rotated GGX lobe rays and shading via `litReflect` + Hillaire `skyBasePhys`.
+ *   3. `cs_refl_denoise`: 3x3 `visSurfTag` plane-ID bilateral filter + virtual reflection path (`hit.t + reflT`)
+ *      temporal reprojection with plane-ID validation and variance clamping into ping-pong `reflHistOut` / `reflMetaOut`.
+ */
+export function reflCode(world: World, deps: ReflCodeDeps, useF16: boolean): string {
+  const fine = fineCellWgsl(deps.TRIES)
+  const marchedRefl = `var hit = reflMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
+    world.options.bricks && !deps.INLOOP ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
+  }`
+  return /* wgsl */ `${useF16 ? 'enable f16;\n' : ''}${deps.GLOBALS}
+struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
+struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: vec4f, cover: array<vec4u, 32>, wedge: vec4f, bear: vec4f, keep0: vec4f, keep1: vec4f, letters: array<vec4f, ${2 + 2 * deps.LIT_LETTERS}>, edits: array<vec4f, ${2 * deps.EDITS}> }
+struct ShadeExtra {
+  prevViewProj: mat4x4f,
+  info: vec4f,
+  jitter: vec4f,
+  gtaoInfo: vec4f,
+  atmoInfo: vec4f,
+  skySunDir: vec4f,
+  skyOvercast: vec4f,
+  anchorInfo: vec4f,
+  moonshotInfo: vec4f,
+  patWet: vec4f,
+  patWater0: vec4f,
+  patWater1: vec4f,
+  patGlint: vec4f,
+  patPane: vec4f,
+  patPaneS: vec4f,
+  patDeep0: vec4f,
+  patDeep1: vec4f,
+  patDeep2: vec4f,
+  patDeep3: vec4f,
+  patDeep4: vec4f,
+  patPuddle: vec4f,
+  patRipple: vec4f,
+}
+struct ReflParams {
+  // x=fullW, y=fullH, z=reflW, w=reflH
+  dims: vec4u,
+  // x=frameIdx, y=temporalValid, z=shadowsFlag, w=pad
+  state: vec4u,
+  // xy=prevReflDims, zw=prevFullDims
+  prevDims: vec4f,
+}
+struct ReflArgsRW { wgX: atomic<u32>, wgY: u32, wgZ: u32, count: atomic<u32> }
+struct ReflArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
+
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read> pool: array<u32>;
+@group(0) @binding(2) var<storage, read> top: array<u32>;
+@group(0) @binding(3) var<uniform> looks: Looks;
+@group(0) @binding(4) var sunMap: texture_2d_array<f32>;
+
+@group(1) @binding(0) var<uniform> rp: ReflParams;
+@group(1) @binding(1) var<uniform> shadeExtra: ShadeExtra;
+@group(1) @binding(2) var vis0Tex: texture_2d<u32>;
+@group(1) @binding(3) var vis1Tex: texture_2d<f32>;
+@group(1) @binding(4) var<storage, read_write> reflArgsRW: ReflArgsRW;
+@group(1) @binding(5) var<storage, read_write> reflListRW: array<u32>;
+@group(1) @binding(6) var reflRawOut: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(7) var<storage, read> reflArgsRO: ReflArgsRO;
+@group(1) @binding(8) var<storage, read> reflListRO: array<u32>;
+@group(1) @binding(9) var reflRawIn: texture_2d<f32>;
+@group(1) @binding(10) var reflHistIn: texture_2d<f32>;
+@group(1) @binding(11) var reflMetaIn: texture_2d<f32>;
+@group(1) @binding(12) var reflHistOut: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(13) var reflMetaOut: texture_storage_2d<rgba16float, write>;
+
+${SKY_LUT_WGSL}
+${skyLutBindings(2, 0)}
+
+override NIGHT: bool = false;
+
+var<workgroup> wgReflCount: atomic<u32>;
+var<workgroup> wgReflBase: u32;
+
+${treeCommonWgsl(world)}
+${VIS_PACK_WGSL}
+${VIS_SURF_TAG_WGSL}
+${deps.NOISE}
+${RAIN_PUDDLE_WGSL}
+${deps.GLASS}
+${deps.AIR}
+${deps.LIGHT}
+${deps.LANDMARK_LIGHT}
+${deps.sunlitText(!!world.options.fineSun)}
+
+fn reflHash3i(c: vec3i, seed: u32) -> f32 {
+  var h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u) ^ (seed * 2654435761u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
+}
+fn reflSoft(p: vec2f, seed: u32) -> f32 {
+  let i0 = vec2i(floor(p)) & vec2i(2047);
+  let i1 = (i0 + vec2i(1)) & vec2i(2047);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(reflHash3i(vec3i(i0.x, i0.y, 0), seed), reflHash3i(vec3i(i1.x, i0.y, 0), seed), u.x),
+    mix(reflHash3i(vec3i(i0.x, i1.y, 0), seed), reflHash3i(vec3i(i1.x, i1.y, 0), seed), u.x),
+    u.y,
+  );
+}
+fn reflCloud(p: vec2f) -> f32 {
+  var q = p;
+  var sum = 0.0;
+  var weight = 0.5;
+  for (var o = 0; o < 4; o++) {
+    sum += noise2(q) * weight;
+    q = q * 2.03 + vec2f(17.3, 9.1);
+    weight *= 0.5;
+  }
+  return sum;
+}
+fn reflSkyBasePhys(rd: vec3f) -> vec3f {
+  let analytic = skyBase(rd);
+  let lutBlend = shadeExtra.atmoInfo.x;
+  if (lutBlend <= 0.001) { return analytic; }
+  let physSun = shadeExtra.skySunDir.xyz;
+  let expo = shadeExtra.skySunDir.w;
+  var phys = sampleSkyView(rd, physSun) * expo;
+  if (rd.y < 0.0) {
+    let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;
+    phys = mix(phys, horiz * 0.72, clamp(-rd.y * 6.0, 0.0, 1.0));
+  }
+  phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
+  let dayFade = shadeExtra.skyOvercast.w;
+  let ov = shadeExtra.skyOvercast.x;
+  if (ov > 0.001) {
+    let lum = dot(phys, vec3f(0.2126, 0.7152, 0.0722));
+    let grey = mix(vec3f(0.022, 0.028, 0.044), vec3f(0.50, 0.57, 0.67), dayFade);
+    phys = mix(phys, mix(vec3f(lum), grey, 0.78), ov * 0.90);
+  }
+  let up = clamp(rd.y, 0.0, 1.0);
+  let nightFloor = mix(vec3f(0.020, 0.030, 0.054), vec3f(0.004, 0.007, 0.020), pow(up, 0.55));
+  phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
+  return mix(analytic, phys, lutBlend);
+}
+fn reflSky(rd: vec3f, cloudWeight: f32) -> vec3f {
+  var col = max(reflSkyBasePhys(rd), vec3f(0.0));
+  let toward = max(dot(rd, g.sun), 0.0);
+  if (g.day > 0.0) {
+    let haloScale = mix(1.0, mix(0.26, 0.08, g.low), shadeExtra.atmoInfo.x);
+    let discScale = mix(1.0, mix(0.55, 0.18, g.low), shadeExtra.atmoInfo.x);
+    col += min(g.lightSun.rgb * (pow(toward, 900.0) * g.cloudTintSun.a * discScale + pow(toward, 60.0) * 0.35 * haloScale) * g.day, vec3f(60000.0));
+  }
+  let moonVis = shadeExtra.gtaoInfo.w;
+  if (g.day < 1.0 && g.moon.w >= 0.0 && moonVis > 0.0) {
+    let r = (1.0 + g.air.w) * (1.0 + g.air.w);
+    var disc = smoothstep(1.0 - 0.00025 * r, 1.0 - 0.0002 * r, toward);
+    var halo = pow(toward, 400.0 / r) * 0.06;
+    if (g.moon.w > 0.0) {
+      let across = (rd - g.sun * toward) / (0.02 * (1.0 + g.air.w));
+      let n = across - g.sun * sqrt(max(0.0, 1.0 - dot(across, across)));
+      disc *= mix(0.05, 1.0, smoothstep(-0.04, 0.04, dot(n, g.moon.xyz)));
+      halo *= 0.5 - 0.5 * dot(g.sun, g.moon.xyz);
+    }
+    col += vec3f(0.8, 0.86, 1.0) * (disc * 0.9 + halo) * (1.0 - g.day) * moonVis;
+  }
+  if (cloudWeight > 0.001 && rd.y > 0.015) {
+    let eye = shadeExtra.anchorInfo.xyz + g.eye;
+    let distSky = (15000.0 - eye.y) / rd.y;
+    let at = (eye.xz + rd.xz * distSky) / 9000.0 + vec2f(g.time * 0.004, g.time * 0.0015);
+    let thick = reflCloud(at);
+    let softReflect = shadeExtra.atmoInfo.y > 0.5;
+    let cover = smoothstep(select(0.45, 0.40, softReflect), select(0.64, 0.74, softReflect), thick) * smoothstep(0.015, 0.16, rd.y) * g.air.y;
+    if (cover > 0.0) {
+      var body = mix(vec3f(1.0, 0.98, 0.94), vec3f(0.6, 0.65, 0.76), smoothstep(0.54, 0.78, thick));
+      if (g.low > 0.0 || g.day < 1.0) { body *= mix(g.cloudTint.rgb, g.cloudTintSun.rgb, toward); }
+      let cloudCol = min(body * mix(1.25, 1.85, g.day), vec3f(60000.0));
+      col = mix(col, cloudCol, cover * 0.92 * cloudWeight);
+    }
+  }
+  return col;
+}
+
+const PANE_LIGHT = ${deps.PANE_LIGHT};
+struct ReflWinGlow { power: f32, tint: vec3f }
+fn reflLitWindow(fine: vec3i) -> f32 {
+  let w = reflHash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
+  return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
+}
+fn reflWindowGlow(ci: u32, fine: vec3i) -> ReflWinGlow {
+  var res = ReflWinGlow(0.0, vec3f(0.0));
+  if (ci >= 248u) {
+    if (ci == 249u) { res = ReflWinGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
+    else if (ci == 250u) { res = ReflWinGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
+    else if (ci == 251u) { res = ReflWinGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
+    else if (ci == 252u) { res = ReflWinGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
+    else if (ci == 253u) { res = ReflWinGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
+    else if (ci == 254u) { res = ReflWinGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
+    else if (ci == 255u) { res = ReflWinGlow(1.00, vec3f(1.0, 0.84, 0.58)); }
+  } else {
+    let w = max(reflLitWindow(fine), select(0.0, 0.8, ci == 146u));
+    let warm = mix(vec3f(1.0, 0.66, 0.34), vec3f(0.62, 0.78, 1.0), step(0.93, fract(w * 91.0)));
+    res = ReflWinGlow(w, warm);
+  }
+  return res;
+}
+fn reflInBlock(fine: vec3i) -> vec2f {
+  return vec2f(f32(fine.x - i32(floor(f32(fine.x) / 1280.0)) * 1280), f32(fine.z - i32(floor(f32(fine.z) / 800.0)) * 800));
+}
+fn reflNightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 {
+  let sideways = abs(n.x) > abs(n.z);
+  let u = select(p.x, p.z, sideways) * 0.1;
+  let v = p.y * 0.1;
+  if (ci >= 248u) {
+    return 0.86 + 0.14 * reflSoft(vec2f(u * 0.65 + select(shadeExtra.patPaneS.x, shadeExtra.patPaneS.z, sideways), v * 0.65 + shadeExtra.patPaneS.y), 31u);
+  }
+  let pxM = max(dist, 1.0) * g.pixel * 0.1;
+  let bayPx = 0.75 / max(pxM, 1e-4);
+  let detail = smoothstep(4.0, 12.0, bayPx);
+  let bx = fract(u / 0.75 + select(shadeExtra.patPane.x, shadeExtra.patPane.z, sideways));
+  let by = fract(v / 1.40 + shadeExtra.patPane.y);
+  let ex = clamp(1.2 * pxM / 0.75, 0.015, 0.12);
+  let ey = clamp(1.2 * pxM / 1.40, 0.010, 0.08);
+  let frameX = smoothstep(0.08 - ex, 0.08 + ex, bx) * (1.0 - smoothstep(0.92 - ex, 0.92 + ex, bx));
+  let frameY = smoothstep(0.07 - ey, 0.07 + ey, by) * (1.0 - smoothstep(0.93 - ey, 0.93 + ey, by));
+  let transom = smoothstep(0.025, 0.055 + ey, abs(by - 0.56));
+  let mullions = mix(0.10, 1.0, frameX * frameY * transom);
+  let grad = 0.42 + 0.58 * smoothstep(0.06, 0.94, by);
+  let shadeV = mix(1.0, mix(0.52, 1.0, step(0.58, reflHash3i(fine >> vec3u(4u), 19u))), step(0.54, by));
+  return mix(0.78, mullions * grad * shadeV, detail);
+}
+
+// Lean 64-tree octree march for compacted reflection worklist rays.
+fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
+  var hit: Hit;
+  hit.t = -1.0;
+  let inv = 1.0 / rd;
+  let ahead = max(sign(rd), vec3f(0.0));
+  let toward = vec3i(sign(rd));
+  var t = t0;
+  var n = vec3f(0.0);
+  var L = level0;
+  var have = 0u;
+  var held = vec3i(0);
+  var supAt = 0xffffffffu;
+  var supLo = 0u; var supHi = 0u;
+  var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
+  var midLo = 0u; var midHi = 0u; var midChild = 0u;
+  var leafLo = 0u; var leafHi = 0u; var leafChild = 0u;
+  var lv: Level;
+  var q0 = vec3f(0.0);
+  var k = vec3f(0.0);
+  var eps = 0.0;
+  var leaveAt = 0.0;
+  var last = vec3i(0);
+  var fresh = true;
+  for (var i = 0u; i < most; i++) {
+    if (fresh) {
+      if (L >= g.levels) { break; }
+      lv = g.level[L];
+      q0 = (ro - lv.boxMin) * lv.scale;
+      k = inv / lv.scale;
+      eps = 0.002 / lv.scale;
+      last = vec3i(lv.boxSize) - 1;
+      let a = -q0 * k;
+      let b = (lv.boxSize - q0) * k;
+      let nearT = min(a, b);
+      let farT = max(a, b);
+      let comeAt = max(nearT.x, max(nearT.y, nearT.z));
+      leaveAt = min(farT.x, min(farT.y, farT.z));
+      var roof = lv.roof;
+      if (eyed) { roof = lv.roofs[u32(rd.x > 0.0) + 2u * u32(rd.z > 0.0)]; }
+      if (rd.y > 0.0) { leaveAt = min(leaveAt, (roof - ro.y) * inv.y); }
+      if (rd.y < 0.0 && ro.y > g.sea) { leaveAt = min(leaveAt, (g.sea - ro.y) * inv.y); }
+      have = 0u;
+      supAt = 0xffffffffu;
+      fresh = false;
+      if (comeAt > t || leaveAt <= t) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
+      if (rd.y < 0.0 && ro.y + rd.y * t > roof) { t = min((roof - ro.y) * inv.y, leaveAt) + eps; }
+    }
+    if (t >= leaveAt) { L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
+    let q = q0 + rd * (t * lv.scale);
+    let c = clamp(vec3i(floor(q)), vec3i(0), last);
+    let moved = c ^ held;
+    let apart = u32(moved.x | moved.y | moved.z);
+    if (apart >= 64u) { have = 0u; } else if (apart >= 16u) { have = min(have, 1u); } else if (apart >= 4u) { have = min(have, 2u); }
+    held = c;
+    let width = (wide + spread * t) * lv.scale;
+    var size = 0;
+    var low = c;
+    var kind = 0u;
+    var skip = -1.0;
+    var face = vec3f(0.0);
+    if (have == 0u) {
+      let kSec = c >> vec3u(6u);
+      let w = (vec3u(kSec) + lv.wrap) & (GRID - 1u);
+      let base = L * STRIDE;
+      let sup = w >> vec3u(2u);
+      var roofTop = f32(bitcast<i32>(top[base + BLOCK_ROOFS + sup.x + (GRID.x >> 2u) * sup.z]) - lv.cells.y);
+      var across = 256.0;
+      var corner = vec2f((kSec.xz - vec2i(w.xz & vec2u(3u))) * 64);
+      if (q.y <= roofTop) {
+        roofTop = f32(bitcast<i32>(top[base + ROOFS + w.x + GRID.x * w.z]) - lv.cells.y);
+        across = 64.0;
+        corner = vec2f(kSec.xz * 64);
+      }
+      if (q.y > roofTop) {
+        let o = ((corner + ahead.xz * across) - q0.xz) * k.xz;
+        let leave = min(o.x, o.y);
+        if (q0.y + rd.y * (leave * lv.scale) > roofTop) {
+          n = -sign(rd) * vec3f(f32(o.x <= leave), 0.0, f32(o.y <= leave));
+          t = min(max(leave, t), leaveAt) + eps;
+          continue;
+        }
+        let down = (roofTop - q0.y) * k.y;
+        if (down > t) {
+          n = vec3f(0.0, 1.0, 0.0);
+          t = down + eps;
+          continue;
+        }
+      }
+      let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
+      if (at != supAt) { supAt = at; supLo = top[at]; supHi = top[at + 1u]; }
+      if ((supLo | supHi) == 0u) {
+        size = 256;
+        low = (kSec - vec3i(w & vec3u(3u))) * 64;
+      } else if (!has(supLo, supHi, (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) {
+        size = 64;
+        low = kSec * 64;
+      } else {
+        entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
+        if ((entry & UNIFORM) != 0u) {
+          kind = (entry & 0xffffu) | 0x10000u;
+          size = 64;
+          low = kSec * 64;
+        } else {
+          let info = pool[entry + 3u];
+          let child = pool[entry + 2u];
+          let m = meet(vec3f(kSec * 64 + vec3i((vec3u(info) >> vec3u(16u, 20u, 24u)) & vec3u(15u)) * 4), vec3f(kSec * 64 + vec3i(((vec3u(child) >> vec3u(20u, 24u, 28u)) & vec3u(15u)) + 1u) * 4), q0, k);
+          let enter = max(m.near.x, max(m.near.y, m.near.z));
+          if (m.leave <= max(enter, t)) {
+            size = 64;
+            low = kSec * 64;
+          } else if (width > 64.0) {
+            kind = (info & 0xffffu) | 0x10000u;
+            size = 64;
+            low = kSec * 64;
+          } else {
+            rootLo = pool[entry]; rootHi = pool[entry + 1u]; rootChild = entry + (child & 0xfffffu);
+            have = 1u;
+            if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+          }
+        }
+      }
+    }
+    if (have == 1u && skip < 0.0) {
+      let kMid = c >> vec3u(4u);
+      let cc = vec3u(kMid) & vec3u(3u);
+      let bit = cc.x + 4u * cc.z + 16u * cc.y;
+      if (!has(rootLo, rootHi, bit)) {
+        size = 16;
+        low = kMid * 16;
+      } else {
+        let node = rootChild + 4u * before(rootLo, rootHi, bit);
+        let info = pool[node + 3u];
+        let child = pool[node + 2u];
+        let m = meet(vec3f(kMid * 16 + vec3i((vec3u(info) >> vec3u(16u, 20u, 24u)) & vec3u(15u))), vec3f(kMid * 16 + vec3i(((vec3u(child) >> vec3u(20u, 24u, 28u)) & vec3u(15u)) + 1u)), q0, k);
+        let enter = max(m.near.x, max(m.near.y, m.near.z));
+        if (m.leave <= max(enter, t)) {
+          size = 16;
+          low = kMid * 16;
+        } else if ((info & UNIFORM) != 0u || width > 16.0) {
+          kind = (info & 0xffffu) | 0x10000u;
+          size = 16;
+          low = kMid * 16;
+        } else {
+          midLo = pool[node]; midHi = pool[node + 1u]; midChild = entry + (child & 0xfffffu);
+          have = 2u;
+          if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+        }
+      }
+    }
+    if (have == 2u && skip < 0.0 && size == 0 && kind == 0u) {
+      let kLeaf = c >> vec3u(2u);
+      let cc = vec3u(kLeaf) & vec3u(3u);
+      let bit = cc.x + 4u * cc.z + 16u * cc.y;
+      if (!has(midLo, midHi, bit)) {
+        size = 4;
+        low = kLeaf * 4;
+      } else {
+        let node = midChild + 4u * before(midLo, midHi, bit);
+        let info = pool[node + 3u];
+        let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
+        let enter = max(m.near.x, max(m.near.y, m.near.z));
+        if (m.leave <= max(enter, t)) {
+          size = 4;
+          low = kLeaf * 4;
+        } else if ((info & UNIFORM) != 0u || width > 4.0) {
+          kind = (info & 0xffffu) | 0x10000u;
+          size = 4;
+          low = kLeaf * 4;
+        } else {
+          leafLo = pool[node]; leafHi = pool[node + 1u]; leafChild = entry + pool[node + 2u];
+          have = 3u;
+          if (enter > t) { skip = enter; face = vec3f(m.near >= vec3f(enter)); }
+        }
+      }
+    }
+    if (skip >= 0.0) {
+      n = -sign(rd) * face;
+      t = skip + eps;
+      continue;
+    }
+    var cell = c;
+    if (have == 3u && size == 0 && kind == 0u) {
+      let leaf = c >> vec3u(2u);
+      var side = ((vec3f(cell) + ahead) - q0) * k;
+      let each = abs(k);
+      loop {
+        let cc = vec3u(cell) & vec3u(3u);
+        let bit = cc.x + 4u * cc.z + 16u * cc.y;
+        if (has(leafLo, leafHi, bit)) {
+          let nth = before(leafLo, leafHi, bit);
+          kind = ((pool[leafChild + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu) | 0x10000u;
+          ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
+        }
+        if (side.x <= side.y && side.x <= side.z) {
+          t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
+        } else if (side.y <= side.z) {
+          t = side.y; side.y += each.y; cell.y += toward.y; n = vec3f(0.0, -f32(toward.y), 0.0);
+        } else {
+          t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
+        }
+        if (any((cell >> vec3u(2u)) != leaf)) { break; }
+      }
+      if (kind == 0u) { t += eps; continue; }
+    }
+    if (kind != 0u) {
+      hit.t = t;
+      hit.kind = kind & 0xffffu;
+      hit.n = n;
+      hit.level = L;
+      hit.cell = cell + lv.cells;
+      return hit;
+    }
+    let out = ((vec3f(low) + ahead * f32(size)) - q0) * k;
+    let next = min(out.x, min(out.y, out.z));
+    n = -sign(rd) * vec3f(out <= vec3f(next));
+    t = min(max(next, t), leaveAt) + eps;
+  }
+  hit.level = min(L, g.levels - 1u);
+  hit.left = L >= g.levels;
+  return hit;
+}
+${world.options.bricks ? fine.FINER + (deps.INLOOP ? '' : fine.REFINE.replace('march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed)', 'reflMarch(ro, rd, leave, hit.level, most, wide, spread, rough, eyed)')) : ''}
+fn reflTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
+  ${marchedRefl}
+  if (rd.y >= 0.0 || ro.y <= g.sea) { return hit; }
+  let t = (g.sea - ro.y) / rd.y;
+  if (hit.t >= 0.0 && hit.t <= t) { return hit; }
+  let p = ro + rd * t;
+  var L = g.levels;
+  for (var k = level0; k < g.levels; k++) {
+    let q = (p.xz - g.level[k].boxMin.xz) * g.level[k].scale;
+    if (all(q >= vec2f(0.0)) && all(q < g.level[k].boxSize.xz)) { L = k; break; }
+  }
+  if (L == g.levels || (hit.t < 0.0 && !hit.left)) { return hit; }
+  let lv = g.level[L];
+  hit.t = t;
+  hit.kind = 5u;
+  hit.n = vec3f(0.0, 1.0, 0.0);
+  hit.level = L;
+  hit.cell = vec3i(floor((p - lv.boxMin) * lv.scale - vec3f(0.0, 0.5, 0.0))) + lv.cells;
+  return hit;
+}
+
+fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
+  let stuff = hit.kind & 15u;
+  let m = looks.material[stuff];
+  let p = ro + rd * hit.t;
+  var n = hit.n;
+  if (dot(n, n) < 0.5) { n = -rd; }
+  let ci = (hit.kind >> 8u) & 255u;
+  var albedo = m.colour;
+  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { albedo = looks.palette[ci].rgb; }
+  var direct = max(dot(n, g.sun), 0.0);
+  if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
+    let sunny = sunlit(p, n, hit.level);
+    if (sunny >= 0.0) { direct *= sunny; }
+  }
+  let isSign = stuff == 15u && ci != 46u;
+  let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+  let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
+  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, isSign), surfMet);
+  if (NIGHT && g.weather.z > 0.0) {
+    let dark = g.weather.z;
+    if (isSign) { col += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }
+    if (stuff == 15u && !isSign) { col += vec3f(1.0, 0.85, 0.60) * 10.5 * dark; }
+    let fine = hit.cell * i32(1u << hit.level);
+    let blk = reflInBlock(fine);
+    let lot = (blk.x >= 140.0 && blk.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
+    if (stuff == 11u && lot) {
+      let wg = reflWindowGlow(ci, fine);
+      let paneMod = reflNightPanePattern(p, n, fine, hit.t, ci);
+      col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
+    }
+    let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
+    col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0);
+  }
+  return col;
+}
+
+fn reflRayAt(fpx: vec2u) -> vec3f {
+  let at = vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy;
+  let uv = (at / g.res) * 2.0 - 1.0;
+  let rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
+  return select(rd, vec3f(0.00001), abs(rd) < vec3f(0.00001));
+}
+
+fn bayerSubOffset(idx: u32) -> vec2u {
+  let k = idx & 3u;
+  if (k == 0u) { return vec2u(0u, 0u); }
+  if (k == 1u) { return vec2u(1u, 1u); }
+  if (k == 2u) { return vec2u(1u, 0u); }
+  return vec2u(0u, 1u);
+}
+
+struct ReflClass { hitRefl: bool, isWater: bool, isGlass: bool, isWetTop: bool, isRoughSpec: bool, effRough: f32 }
+
+// Single-exit classifier shared by cs_refl_classify, cs_refl_trace, and cs_refl_denoise.
+fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflClass {
+  var res = ReflClass(false, false, false, false, false, 0.9);
+  let packed = v0.w;
+  let hitValid = ((packed >> 23u) & 1u) != 0u;
+  if (hitValid && v1.x >= 0.0) {
+    let rd = reflRayAt(fpx);
+    let p = g.eye + rd * v1.x;
+    let level = (packed >> 16u) & 15u;
+    let faceIdx = (packed >> 20u) & 7u;
+    let rawStuff = packed & 15u;
+    let seawallWater = rawStuff == 5u && (faceIdx != 3u || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+    let stuff = select(rawStuff, 7u, seawallWater);
+    let scale = g.level[level].scale;
+    let across = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
+    let polished = (packed & 128u) != 0u;
+    let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
+    let isGlass = stuff == 11u;
+    let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
+    let isWetTop = !isGlass && !isWater && g.weather.y > 0.01 && faceIdx == 3u && canWet && across >= 1.2 && v1.x < 3200.0;
+    let isRoughSpec = !isGlass && !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
+    if (isGlass && across >= 2.0) {
+      res = ReflClass(true, false, true, false, false, 0.045);
+    } else if (isWater && v1.x < 6000.0) {
+      res = ReflClass(true, true, false, false, false, 0.06);
+    } else if (isWetTop) {
+      let skyVis = select(1.0, rainSkyVisibility(p, level), checkRainSky);
+      if (skyVis > 0.05) {
+        let localWet = g.weather.y * skyVis;
+        let pField = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy) * 0.68 + noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw) * 0.32;
+        let roadScale = select(0.58, 1.0, stuff == 6u || stuff == 7u);
+        let puddle = smoothstep(0.52 - 0.16 * localWet, 0.64 - 0.12 * localWet, pField) * smoothstep(0.04, 0.26, localWet) * roadScale;
+        let m = looks.material[stuff];
+        let baseR = select(m.rough, min(m.rough, 0.22), polished);
+        let effR = mix(mix(baseR, 0.24, localWet), 0.045, puddle);
+        res = ReflClass(true, false, false, true, isRoughSpec, effR);
+      } else if (isRoughSpec) {
+        let m = looks.material[stuff];
+        let baseR = select(m.rough, min(m.rough, 0.22), polished);
+        res = ReflClass(true, false, false, false, true, baseR);
+      }
+    } else if (isRoughSpec) {
+      let m = looks.material[stuff];
+      let baseR = select(m.rough, min(m.rough, 0.22), polished);
+      res = ReflClass(true, false, false, false, true, baseR);
+    }
+  }
+  return res;
+}
+
+// Stage 1: Half-res 2x2 Bayer reflection classifier + workgroup atomic compaction into indirect worklist.
+@compute @workgroup_size(8, 8, 1)
+fn cs_refl_classify(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(local_invocation_index) lidx: u32,
+) {
+  let hpx = gid.xy;
+  let inBounds = hpx.x < rp.dims.z && hpx.y < rp.dims.w;
+  if (lidx == 0u) {
+    atomicStore(&wgReflCount, 0u);
+  }
+  workgroupBarrier();
+
+  var picked = false;
+  var pickedSub = 0u;
+  if (inBounds) {
+    let bayerStart = rp.state.x & 3u;
+    let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
+    for (var s = 0u; s < 4u; s++) {
+      let sub = (bayerStart + s) & 3u;
+      let fpx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
+      let v0 = textureLoad(vis0Tex, vec2i(fpx), 0);
+      let v1 = textureLoad(vis1Tex, vec2i(fpx), 0);
+      let cls = classifyPixel(fpx, v0, v1, true);
+      if (cls.hitRefl) {
+        picked = true;
+        pickedSub = sub;
+        break;
+      }
+    }
+    if (!picked) {
+      textureStore(reflRawOut, vec2i(hpx), vec4f(0.0, 0.0, 0.0, -1.0));
+    }
+  }
+
+  var localSlot = 0u;
+  if (picked) {
+    localSlot = atomicAdd(&wgReflCount, 1u);
+  }
+  workgroupBarrier();
+
+  if (lidx == 0u) {
+    let n = atomicLoad(&wgReflCount);
+    if (n > 0u) {
+      let base = atomicAdd(&reflArgsRW.count, n);
+      wgReflBase = base;
+      atomicMax(&reflArgsRW.wgX, (base + n + 63u) >> 6u);
+    } else {
+      wgReflBase = 0u;
+    }
+  }
+  workgroupBarrier();
+
+  if (picked) {
+    let outIdx = wgReflBase + localSlot;
+    if (outIdx < arrayLength(&reflListRW)) {
+      reflListRW[outIdx] = (hpx.x & 0xfffu) | ((hpx.y & 0xfffu) << 12u) | ((pickedSub & 3u) << 24u);
+    }
+  }
+}
+
+// Stage 2: Indirect compacted reflection trace — only full warps of reflective/wet/rough-GGX tiles trace secondary rays.
+@compute @workgroup_size(64, 1, 1)
+fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  if (idx >= reflArgsRO.count) { return; }
+  let packedItem = reflListRO[idx];
+  let hpx = vec2u(packedItem & 0xfffu, (packedItem >> 12u) & 0xfffu);
+  let sub = (packedItem >> 24u) & 3u;
+  let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
+  let fpx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
+  let v0 = textureLoad(vis0Tex, vec2i(fpx), 0);
+  let v1 = textureLoad(vis1Tex, vec2i(fpx), 0);
+  let packed = v0.w;
+  if (((packed >> 23u) & 1u) == 0u || v1.x < 0.0) {
+    textureStore(reflRawOut, vec2i(hpx), vec4f(0.0, 0.0, 0.0, -1.0));
+    return;
+  }
+  let rd = reflRayAt(fpx);
+  let p = g.eye + rd * v1.x;
+  let level = (packed >> 16u) & 15u;
+  let faceIdx = (packed >> 20u) & 7u;
+  let rawStuff = packed & 15u;
+  let seawallWater = rawStuff == 5u && (faceIdx != 3u || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
+  let stuff = select(rawStuff, 7u, seawallWater);
+  let scale = g.level[level].scale;
+  let wide = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
+  var n = unpackFace(faceIdx);
+  if (dot(n, n) < 0.5) { n = -rd; }
+  let polished = (packed & 128u) != 0u;
+  let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
+  let isGlass = stuff == 11u;
+
+  var effRough = looks.material[stuff].rough;
+  if (polished) { effRough = min(effRough, 0.22); }
+  if (isGlass) { effRough = 0.045; }
+  else if (isWater) {
+    effRough = 0.06;
+    let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - vec2f(0.5)
+      + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5)) * 0.5;
+    n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
+  } else if (g.weather.y > 0.01 && faceIdx == 3u) {
+    let wp = evalWetPuddle(p, n, stuff, level, wide);
+    if (wp.localWet > 0.01) {
+      n = wp.rippleN;
+      effRough = mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle);
+    }
+  }
+
+  var back = ggxSampleDir(rd, n, effRough, hpx, rp.state.x);
+  if (isWater && back.y < 0.02) { back = normalize(vec3f(back.x, 0.02, back.z)); }
+  var safe = select(back, vec3f(0.00001), abs(back) < vec3f(0.00001));
+  if (isWater) {
+    safe = vec3f(abs(safe.x) * select(-1.0, 1.0, rd.x > 0.0), safe.y, abs(safe.z) * select(-1.0, 1.0, rd.z > 0.0));
+  }
+
+  let reflectCloud = select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5);
+  let skySeen = reflSky(safe, reflectCloud);
+  let roughTrace = isWater || effRough >= 0.14;
+  let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
+  let stepCap = select(64u, 48u, effRough >= 0.14 && !isWater);
+  let hitR = reflTrace(p + n * (0.06 / scale), safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
+  var seen = skySeen;
+  var outReflT = 60000.0;
+  if (hitR.t >= 0.0) {
+    outReflT = min(hitR.t, 59000.0);
+    let reflCol = air(reflLitHit(p, safe, hitR, rp.state.z * 2u), safe, hitR.t);
+    if (isWater) {
+      let waterFade = (1.0 - smoothstep(1800.0, 5600.0, v1.x)) * (1.0 - smoothstep(2400.0, 7200.0, hitR.t));
+      seen = mix(skySeen, reflCol, waterFade);
+    } else {
+      seen = reflCol;
+    }
+  }
+  textureStore(reflRawOut, vec2i(hpx), vec4f(min(max(seen, vec3f(0.0)), vec3f(60000.0)), outReflT));
+}
+
+// Stage 3: 3x3 visSurfTag plane-ID bilateral spatial filter + virtual-path (hit.t + reflT) temporal accumulation.
+@compute @workgroup_size(8, 8, 1)
+fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
+  let hpx = gid.xy;
+  if (hpx.x >= rp.dims.z || hpx.y >= rp.dims.w) { return; }
+  let rawC = textureLoad(reflRawIn, vec2i(hpx), 0);
+  if (rawC.a < 0.0) {
+    textureStore(reflHistOut, vec2i(hpx), vec4f(0.0, 0.0, 0.0, -1.0));
+    textureStore(reflMetaOut, vec2i(hpx), vec4f(0.0));
+    return;
+  }
+
+  let bayerStart = rp.state.x & 3u;
+  let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
+  var fpx = min(hpx * 2u + bayerSubOffset(bayerStart), maxFull);
+  var v0C = textureLoad(vis0Tex, vec2i(fpx), 0);
+  var v1C = textureLoad(vis1Tex, vec2i(fpx), 0);
+  var clsC = classifyPixel(fpx, v0C, v1C, false);
+  if (!clsC.hitRefl) {
+    for (var s = 1u; s < 4u; s++) {
+      let sub = (bayerStart + s) & 3u;
+      let candPx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
+      let cv0 = textureLoad(vis0Tex, vec2i(candPx), 0);
+      let cv1 = textureLoad(vis1Tex, vec2i(candPx), 0);
+      let ccls = classifyPixel(candPx, cv0, cv1, false);
+      if (ccls.hitRefl) {
+        fpx = candPx; v0C = cv0; v1C = cv1; clsC = ccls;
+        break;
+      }
+    }
+  }
+  let rdC = reflRayAt(fpx);
+  let hitT = max(v1C.x, 0.0);
+  let linZ = max(hitT * dot(rdC, g.forward), 1.0);
+  let curTag = f32(visSurfTag(v0C, true));
+  let effRough = clamp(clsC.effRough, 0.045, 1.0);
+  let isSharp = effRough < 0.08;
+
+  // 3x3 visSurfTag plane-ID + depth spatial filter & variance moments.
+  let maxH = vec2i(i32(rp.dims.z) - 1, i32(rp.dims.w) - 1);
+  let invZSig = 1.0 / max(linZ * 0.08, 1.5);
+  let neighborGain = select(1.0, 0.14, isSharp);
+  var sumCol = rawC.rgb;
+  var sumW = 1.0;
+  var m1 = rawC.rgb;
+  var m2 = rawC.rgb * rawC.rgb;
+  var mW = 1.0;
+
+  for (var oy = -1; oy <= 1; oy++) {
+    for (var ox = -1; ox <= 1; ox++) {
+      if (ox == 0 && oy == 0) { continue; }
+      let nCoord = clamp(vec2i(hpx) + vec2i(ox, oy), vec2i(0), maxH);
+      let nRaw = textureLoad(reflRawIn, nCoord, 0);
+      if (nRaw.a < 0.0) { continue; }
+      let nfpx = min(vec2u(nCoord) * 2u + bayerSubOffset(bayerStart), maxFull);
+      let v0N = textureLoad(vis0Tex, vec2i(nfpx), 0);
+      let planeW = sameVoxelPlane(v0C, v0N);
+      if (planeW <= 0.1) { continue; }
+      let v1N = textureLoad(vis1Tex, vec2i(nfpx), 0);
+      if (v1N.x < 0.0) { continue; }
+      let nLinZ = max(v1N.x * dot(reflRayAt(nfpx), g.forward), 1.0);
+      let dzW = exp(-abs(nLinZ - linZ) * invZSig);
+      let kern = select(0.55, 0.80, ox == 0 || oy == 0);
+      let w = kern * planeW * dzW * neighborGain;
+      sumCol += nRaw.rgb * w;
+      sumW += w;
+      let mw = planeW * dzW;
+      m1 += nRaw.rgb * mw;
+      m2 += (nRaw.rgb * nRaw.rgb) * mw;
+      mW += mw;
+    }
+  }
+  let spatCol = sumCol / max(sumW, 1e-4);
+  let meanCol = m1 / max(mW, 1e-4);
+  let variance = max(m2 / max(mW, 1e-4) - meanCol * meanCol, vec3f(0.0));
+  let sigma = sqrt(variance);
+
+  // Temporal reprojection using virtual reflection path (hit.t + reflT) with surface-point fallback and plane-ID validation.
+  var outCol = spatCol;
+  var outReflT = rawC.a;
+  var outLen = 1.0;
+  if (rp.state.y != 0u && shadeExtra.info.x >= 0.5 && rp.prevDims.x >= 1.0 && rp.prevDims.y >= 1.0) {
+    let prevMax = max(vec2i(rp.prevDims.xy) - vec2i(1), vec2i(0));
+    var histValid = false;
+    var prevHist = vec4f(0.0);
+    var prevMeta = vec4f(0.0);
+
+    // 1. Virtual reflection path (hit.t + reflT) tracks reflected parallax across smooth & moderately glossy planes.
+    let useVirt = rawC.a >= 0.0 && effRough < 0.30;
+    if (useVirt) {
+      let virtDist = select(hitT + 20000.0, hitT + min(rawC.a, 20000.0), rawC.a < 59000.0);
+      let vClip = shadeExtra.prevViewProj * vec4f(g.eye + rdC * virtDist, 1.0);
+      if (vClip.w > 1e-4) {
+        let vNdc = vClip.xy / vClip.w;
+        let vUV = vec2f(vNdc.x * 0.5 + 0.5, 0.5 - vNdc.y * 0.5);
+        if (all(vUV >= vec2f(0.0)) && all(vUV < vec2f(1.0))) {
+          let pCoord = clamp(vec2i(floor(vUV * rp.prevDims.xy)), vec2i(0), prevMax);
+          let hTap = textureLoad(reflHistIn, pCoord, 0);
+          let mTap = textureLoad(reflMetaIn, pCoord, 0);
+          if (hTap.a >= 0.0 && mTap.b > 0.5 && abs(mTap.r - curTag) < 0.5 && abs(mTap.g - linZ) < max(linZ * 0.14, 2.5)) {
+            histValid = true;
+            prevHist = hTap;
+            prevMeta = mTap;
+          }
+        }
+      }
+    }
+    // 2. Fallback to surface-point reprojection for rough GGX lobes or window-edge parallax clips.
+    if (!histValid) {
+      let sClip = shadeExtra.prevViewProj * vec4f(g.eye + rdC * hitT, 1.0);
+      if (sClip.w > 1e-4) {
+        let sNdc = sClip.xy / sClip.w;
+        let sUV = vec2f(sNdc.x * 0.5 + 0.5, 0.5 - sNdc.y * 0.5);
+        if (all(sUV >= vec2f(0.0)) && all(sUV < vec2f(1.0))) {
+          let pCoord = clamp(vec2i(floor(sUV * rp.prevDims.xy)), vec2i(0), prevMax);
+          let hTap = textureLoad(reflHistIn, pCoord, 0);
+          let mTap = textureLoad(reflMetaIn, pCoord, 0);
+          if (hTap.a >= 0.0 && mTap.b > 0.5 && abs(mTap.r - curTag) < 0.5 && abs(mTap.g - linZ) < max(linZ * 0.14, 2.5)) {
+            histValid = true;
+            prevHist = hTap;
+            prevMeta = mTap;
+          }
+        }
+      }
+    }
+
+    if (histValid) {
+      let gamma = mix(1.35, 2.4, smoothstep(0.06, 0.35, effRough));
+      let pad = vec3f(0.025) + meanCol * 0.04;
+      let clamped = clamp(prevHist.rgb, max(meanCol - sigma * gamma - pad, vec3f(0.0)), meanCol + sigma * gamma + pad);
+      let maxLen = mix(4.0, 12.0, smoothstep(0.05, 0.35, effRough));
+      outLen = min(prevMeta.b + 1.0, maxLen);
+      let alpha = 1.0 / outLen;
+      outCol = mix(clamped, spatCol, alpha);
+      if (prevHist.a >= 0.0 && prevHist.a < 59000.0 && rawC.a < 59000.0) {
+        outReflT = mix(prevHist.a, rawC.a, 0.25);
+      }
+    }
+  }
+
+  textureStore(reflHistOut, vec2i(hpx), vec4f(min(max(outCol, vec3f(0.0)), vec3f(60000.0)), outReflT));
+  textureStore(reflMetaOut, vec2i(hpx), vec4f(curTag, min(linZ, 65000.0), outLen, effRough));
 }
 `
 }

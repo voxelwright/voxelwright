@@ -117,6 +117,12 @@ export interface Me {
   canopy: boolean
   /** What its right hand carries (#246, held.ts): boxes on the hand, over whatever a rule's look carries. Undefined for an empty hand. */
   carry: Extra[] | undefined
+  /** Equipped combat weapon visual state (weapon-pose.ts): boxes on handR, optional upper-body move, and aim-facing strafe. */
+  weapon: { carry?: Extra[]; move?: Doing; strafe?: boolean } | null
+  /** Whether the player's own character figure was drawn in third-person on the last prepare. */
+  readonly visible: boolean
+  /** World-space right-hand attachment frame (12 floats: right, up, back, handR origin) from the last figure build, or null when not visible. */
+  readonly handR: Float64Array | null
   /** The figure as it is drawn (people.ts), whether or not it is in view. */
   readonly figure: Person
   /** How far behind the head the eye is now (cells): all the way, or as far as there is room. */
@@ -184,12 +190,14 @@ export function person(o: {
   let downUntil = 0, lying = 0
   let waiting = false, owed = 0, since = 0, awake = true, leave: (() => void) | null = null
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
-  const shown: Person = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true }
+  const shown: Person = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12) }
   // What a rule gave the figure (`world.person`: a look, a move): as presence.ts has it for everyone else's. A new
   // move takes over from the one before, and none brings it to rest from whatever it was in. A move begins when this
   // page hears of it: by the world's clock a strike of half a second told a little late began part way through.
   type Under = { n: number; move: Move; since: number; aim?: [number, number, number] }
   let limbs: Limbs = {}, doing: Under | null = null, before: Under | null = null, carry: Extra[] | undefined, phoneReading = false
+  let weapon: Me['weapon'] = null, visible = false
+  let weaponWas: Doing | undefined, weaponPutAwayAt = -1
   const moved = () => {
     const m = limbs.move, now = performance.now() / 1000
     if (!m) { if (doing && doing.move !== REST) { before = doing; doing = { n: -1, move: REST, since: now } } return }
@@ -202,20 +210,43 @@ export function person(o: {
   const part = (d: Under, now: number): Doing => ({ move: d.move, t: now - d.since, aim: d.aim })
   o.folk.from.push((_view, seconds) => {
     // In the head nobody sees their own figure; on a wall the eye is in the head (below). The figure itself stands by its own up.
-    if (!on || !at || view === 'head' || tilted() || backNow < NEAR) return []
+    if (!on || !at || view === 'head' || tilted() || backNow < NEAR) { visible = false; return [] }
+    visible = true
     const now = performance.now() / 1000, d = turned(frame, [0, -(com[1] + LEG), 0])
     // In the air its limbs are the air's: hung from a canopy, or out to a fall of more than a jump's.
     // (Only one who does not fly, and whom no rule has given a move: theirs are theirs.)
     const air: Under | null = canopy ? { n: -2, move: HUNG, since: airborne } : off && sinking > 60 && can.fly === 0 && (!doing || doing.move === REST) ? { n: -3, move: FALLING, since: airborne } : null
+    const ruleActive = !!doing && doing.move !== REST
+    let moveOut: Doing | undefined = air ? part(air, now) : doing ? part(doing, now) : undefined
+    let wasOut: Doing | undefined = air ? undefined : before && doing ? part(before, now) : undefined
+    if (!air && !ruleActive && !phoneReading && lying < 0.2) {
+      if (weapon?.move) {
+        moveOut = weapon.move
+        wasOut = undefined
+        weaponWas = weapon.move
+        weaponPutAwayAt = -1
+      } else if (weaponWas) {
+        if (weaponPutAwayAt < 0) weaponPutAwayAt = now
+        const elapsed = now - weaponPutAwayAt
+        if (elapsed < 0.2) {
+          moveOut = { move: REST, t: elapsed }
+          wasOut = weaponWas
+        } else {
+          weaponWas = undefined
+          weaponPutAwayAt = -1
+        }
+      }
+    }
     // The canopy is drawn by people.ts (`CHUTE`): it fills from folded to whole over its first half second.
-    Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (performance.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: air ? part(air, now) : doing ? part(doing, now) : undefined, was: air ? undefined : before && doing ? part(before, now) : undefined })
+    Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (performance.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut })
     return [shown]
   })
-  // What it has on: a rule's look, and what its hand carries. Made again only when one of them is another.
+  // What it has on: a rule's look, and what its hand carries (picked-up thing, or equipped weapon). Made again only when one of them is another.
   let worn: { of: Limbs['look']; carry: Extra[] | undefined; look: Limbs['look'] } | null = null
   const dressed = () => {
-    if (worn && worn.of === limbs.look && worn.carry === carry) return worn.look
-    worn = { of: limbs.look, carry, look: carry ? { ...(limbs.look ?? {}), carry } : limbs.look }
+    const heldCarry = carry ?? (!phoneReading ? weapon?.carry : undefined)
+    if (worn && worn.of === limbs.look && worn.carry === heldCarry) return worn.look
+    worn = { of: limbs.look, carry: heldCarry, look: heldCarry ? { ...(limbs.look ?? {}), carry: heldCarry } : limbs.look }
     return worn.look
   }
   const feet = () => { if (!at) return null; const d = turned(frame, [0, -(com[1] + LEG), 0]); return { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]] as [number, number, number], yaw: heading + Math.PI / 2, speed, frame: tilted() ? frame : undefined } }
@@ -228,7 +259,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; asked = false; askedAt = 0; askRetries = 0; aloft = false; off = false; canopy = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; aloft = false; off = false; canopy = false; visible = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -258,6 +289,10 @@ export function person(o: {
     set canopy(to) { if (to) open(); else canopy = false },
     get carry() { return carry },
     set carry(c) { carry = c },
+    get weapon() { return weapon },
+    set weapon(w) { weapon = w },
+    get visible() { return visible },
+    get handR() { return visible && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
     get limbs() { return limbs },
     set limbs(l) { limbs = l; moved() },
     get figure() { return shown },
@@ -275,14 +310,19 @@ export function person(o: {
     set phoneReading(on) { phoneReading = on },
     edit(words) { if (o.own) o.send({ edit: words }) },
     heard(answer, told) {
-      waiting = false
+      if (!o.own || answer.step || answer.failed) waiting = false
       // While the core says a body of its own is awake it is asked on: one in the air told nothing must still come down.
       awake = answer.bodies > 0
-      if (asked && answer.spawned !== undefined && told.figures.length) { id = answer.spawned; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null } tellCan() }
+      const figId = answer.figure ?? (told.figures.length ? answer.spawned : undefined)
+      // A body that could not be made (0) leaves the ask standing (#330), so it is asked again and then given up on.
+      if (asked && figId) { id = figId; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null } tellCan() }
       if (!id) return
-      for (const m of told.moves) if (m.id === id) at = m.pos
+      for (const m of told.moves) if (m.id === id) {
+        if (!at) at = [m.pos[0], m.pos[1], m.pos[2]]
+        else { at[0] = m.pos[0]; at[1] = m.pos[1]; at[2] = m.pos[2] }
+      }
       for (const l of told.live) if (l.id === id) {
-        frame = l.frame
+        frame[0] = l.frame[0]; frame[1] = l.frame[1]; frame[2] = l.frame[2]; frame[3] = l.frame[3]
         if (l.feet === 0 && !off) airborne = performance.now() / 1000
         // Its feet on something, the canopy is done: the air had it and has let it go, or it never took the air at all.
         if (canopy && !l.aloft && (aloft || (l.feet > 0 && performance.now() - opened > 300))) canopy = false
@@ -327,7 +367,7 @@ export function person(o: {
       if (id) {
         // One who flies rises with Space and sinks with C; a canopy only sinks (the air takes what is told to rise: a touch up as it opens).
         const rise = canopy ? (aloft ? -1 : 0.05) : can.fly > 0 ? (held('Space') ? 1 : 0) - (held('KeyC') ? 1 : 0) : 0
-        if (view === 'head' || tilted()) { heading = looks; ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
+        if (view === 'head' || tilted() || (weapon?.strafe && !phoneReading)) { heading = looks; ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
         else { if (long > 0.01) heading = looks + Math.atan2(side, go); ask = { id, heading, go: Math.min(1, long), side: 0, rise, jump } }
       }
       since += dt

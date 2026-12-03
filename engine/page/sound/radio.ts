@@ -1,9 +1,10 @@
-// Procedural & Connected Car Radio + High-Speed Doppler Pass-By Audio (#31):
-// Unifies Voxelwright's 3 zero-asset offline procedural FM stations (`Bay Drive FM`, `Twin Peaks Chill`,
-// `Fillmore Funk`) with pluggable Spotify (OAuth PKCE + Web Playback SDK) and Apple Music (MusicKit JS v3)
-// streaming providers. Handles car exit/re-enter persistence, smooth horn/collision volume ducking across
-// both procedural and external audio, procedural music suppression whenever an external stream plays,
-// upgraded auto-fading `[data-panel="radio-toast"]` notifications, and stereo-panned Doppler pass-by whooshes.
+// Procedural & Connected Radio + High-Speed Doppler Pass-By Audio (#31):
+// Unifies Voxelwright's offline FM stations (`Bay Drive FM`, `Twin Peaks Chill`, `Fillmore Funk`, plus custom
+// workbench stations) with pluggable YouTube Music (IFrame API), Spotify (OAuth PKCE + Web Playback SDK), and
+// Apple Music (MusicKit JS v3) providers. Available everywhere — main landing page, on foot, and while driving —
+// remembering the last station used and resuming from the exact moment where playback stopped, with smooth
+// horn/collision volume ducking, ambient music suppression, auto-fading `[data-panel="radio-toast"]` pills,
+// and driving-only stereo-panned Doppler pass-by whooshes.
 import { BUS, SET, type Sound } from './sound.ts'
 import type { Patch } from './patch.ts'
 import { tagCues } from './ai.ts'
@@ -18,9 +19,11 @@ import {
   enabledProviders,
   type ExternalProviderId,
   type MusicProvider,
+  type PlaybackPosition,
   type PlaylistItem,
   type ProviderId,
   type ProviderSnapshot,
+  type StorageLike,
   type TrackInfo,
   type YouTubeProvider,
 } from './radio-providers.ts'
@@ -34,9 +37,11 @@ export {
   enabledProviders,
   type ExternalProviderId,
   type MusicProvider,
+  type PlaybackPosition,
   type PlaylistItem,
   type ProviderId,
   type ProviderSnapshot,
+  type StorageLike,
   type TrackInfo,
   type YouTubeProvider,
 } from './radio-providers.ts'
@@ -85,8 +90,20 @@ export interface NearMissDetail {
   at?: readonly [number, number, number]
 }
 
+export interface CityBulletin {
+  readonly eventId: string
+  readonly origin: string
+  readonly district: string
+  readonly hops: number
+  readonly headline: string
+  readonly cue: string
+}
+
 export interface RadioState {
+  readonly cityNews: readonly CityBulletin[]
+  readonly djCue: CityBulletin | null
   readonly station: Station
+  readonly lastStation: Station | null
   readonly stations: readonly Station[]
   readonly index: number
   readonly driving: boolean
@@ -95,6 +112,7 @@ export interface RadioState {
   readonly provider: ProviderId
   readonly playlist: PlaylistItem | null
   readonly track: TrackInfo | null
+  readonly positionSec: number
   readonly volume: number
   readonly ducking: number
   readonly whooshes: number
@@ -104,6 +122,7 @@ export interface RadioState {
 }
 
 export interface Radio {
+  receiveBulletin(item: CityBulletin): void
   readonly state: RadioState
   /** Cycle to the next station or active provider's playlist (FM: Off -> Bay Drive -> Twin Peaks -> Fillmore -> Off). */
   cycle(step?: 1 | -1): Station
@@ -148,12 +167,17 @@ export interface Radio {
 const M = 10
 const MIN_WHOOSH_KMH = 70
 const TOAST_MS = 2500
+const POSITION_SAVE_SEC = 1.5
 const PREF_STORAGE_KEY = 'voxelwright.radio.pref'
 
 interface SavedSource {
   provider: ProviderId
+  stationId?: string
   stationIndex: number
   playlist?: PlaylistItem | null
+  playing?: boolean
+  volume?: number
+  positions?: Record<string, PlaybackPosition>
 }
 
 /** Plays a stereo-panned high-speed Doppler pass-by whoosh through the AudioWorklet synth. */
@@ -177,23 +201,190 @@ export function playDopplerWhoosh(voice: Sound, side: number, kmh: number, close
 export function createRadio(
   voice: Sound,
   opts: {
-    /** Ambient place/realm music conductor if `?music=1` is enabled (paused while car radio plays). */
+    /** Ambient place/realm music conductor if `?music=1` is enabled (paused while radio plays). */
     ambient?: ReturnType<typeof conductor> | null
     /** Initial station preference from query params (`?radio=0|1|baydrive|twinpeaks|fillmore`). */
     query?: URLSearchParams
     /** Optional pre-configured streaming providers (for dependency injection / tests). */
     providers?: Partial<Record<ExternalProviderId, MusicProvider>>
+    /** Optional storage adapter for deterministic persistence tests (defaults to localStorage). */
+    storage?: StorageLike | null
   } = {},
 ): Radio {
-  // Default station on first car entry:
+  // Default station & resume policy:
   // - `?radio=0`: Radio Off
-  // - `?radio=<id>` or `?radio=1`: that station (or Bay Drive FM)
-  // - Headless / automated webdriver checks: Radio Off (unless `?radio=...` asks for it)
-  // - Real human player: restores saved station/playlist preference, or starts on Bay Drive FM.
+  // - `?radio=<id>` or `?radio=1`: that station (or Bay Drive FM), ready to play immediately on audio unlock
+  // - Without a query override or saved preference: Radio Off, including on first car entry.
+  // - A saved preference restores the last station/playlist and playback position.
+  //   FM resumes if left playing. Paused sources stand ready at the saved position.
   const qRadio = opts.query?.get('radio')
   const qSoundOff = opts.query?.get('sound') === '0'
   const isWebdriver = typeof navigator !== 'undefined' && navigator.webdriver === true
+  const store: StorageLike | null = opts.storage !== undefined
+    ? opts.storage
+    : (!isWebdriver && typeof window !== 'undefined' && typeof localStorage !== 'undefined' ? localStorage : null)
   let fmStations: Station[] = [...STATIONS]
+
+  const parseStation = (raw: string | null | undefined): number => {
+    if (!raw || raw === '0' || raw === 'off') return 0
+    if (raw === '1' || raw === 'on') return 1
+    const found = fmStations.findIndex((s) => s.id === raw.toLowerCase())
+    return found >= 0 ? found : 1
+  }
+
+  const enabled = enabledProviders(opts.query)
+  const isExternalProvider = (id: string): id is ExternalProviderId => id === 'youtube' || id === 'spotify' || id === 'apple'
+  const sourceKey = (provider: ProviderId, id: string): string => `${provider}:${id}`
+
+  const savedPositions = new Map<string, PlaybackPosition>()
+  const seedAiPositions = (onlyIfNotActive = false) => {
+    if (!voice.ai) return
+    const activeMoods = onlyIfNotActive ? new Set(voice.ai.stats.activeTracks) : null
+    for (const [key, pos] of savedPositions) {
+      if (!key.startsWith('fm:')) continue
+      const mood = key.slice(3)
+      if (activeMoods?.has(mood)) continue
+      voice.ai.setTrackPosition(mood, pos.trackIndex ?? 0, pos.offsetSec)
+    }
+  }
+
+  const findStationIndex = (stationId?: string, fallbackIndex = 1): number => {
+    if (stationId) {
+      if (stationId === 'off') return 0
+      const byId = fmStations.findIndex((s) => s.id === stationId)
+      if (byId >= 0) return byId
+    }
+    if (fallbackIndex <= 0) return 0
+    return fallbackIndex < fmStations.length ? fallbackIndex : 1
+  }
+
+  const initialStation = parseStation(qRadio)
+  // Remember the last tuned source so Play resumes it after the radio is turned off.
+  let lastSource: { provider: ProviderId; stationId?: string; stationIndex: number; playlist: PlaylistItem | null } = {
+    provider: 'fm',
+    stationId: fmStations[initialStation]?.id,
+    stationIndex: initialStation,
+    playlist: null,
+  }
+
+  let cityNews: readonly CityBulletin[] = []
+  let driving = false
+  let current = 0
+  let activeProvider: ProviderId = 'fm'
+  let activePlaylist: PlaylistItem | null = null
+  let pausedByUser = false
+  let explicitlyOff = initialStation === 0
+  let pendingAutoStart = false
+  let autoStartDelay = 0
+  let radioConductor: ReturnType<typeof conductor> | null = null
+  let ambientWasOn = false
+  let baseVolume = 1
+  let hadSavedPref = false
+  let posSaveAcc = 0
+
+  // Restore last saved human preference & playback moments (never overrides explicit `?radio=`).
+  if (qRadio !== null && qRadio !== undefined) {
+    if (initialStation > 0) {
+      current = initialStation
+      pendingAutoStart = !qSoundOff
+      autoStartDelay = 0.05
+    }
+  } else if (store && !qSoundOff) {
+    try {
+      const raw = store.getItem(PREF_STORAGE_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<SavedSource>
+        hadSavedPref = true
+        if (typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)) {
+          baseVolume = Math.max(0, Math.min(1, parsed.volume))
+        }
+        if (parsed.positions && typeof parsed.positions === 'object') {
+          for (const [k, v] of Object.entries(parsed.positions)) {
+            if (!v || typeof v !== 'object') continue
+            const off = typeof v.offsetSec === 'number' && Number.isFinite(v.offsetSec) && v.offsetSec >= 0 ? v.offsetSec : 0
+            const ti = typeof v.trackIndex === 'number' && Number.isFinite(v.trackIndex) && v.trackIndex >= 0 ? Math.floor(v.trackIndex) : undefined
+            savedPositions.set(k, { ...(ti !== undefined ? { trackIndex: ti } : {}), offsetSec: off })
+          }
+          seedAiPositions(false)
+        }
+        if (parsed.provider === 'fm') {
+          const idx = findStationIndex(parsed.stationId, typeof parsed.stationIndex === 'number' ? parsed.stationIndex : 1)
+          const stId = parsed.stationId && parsed.stationId !== 'off' ? parsed.stationId : (fmStations[idx]?.id ?? 'baydrive')
+          if (idx > 0 || (parsed.stationId && parsed.stationId !== 'off')) {
+            lastSource = { provider: 'fm', stationId: stId, stationIndex: idx > 0 ? idx : 1, playlist: null }
+            activeProvider = 'fm'
+            activePlaylist = null
+            current = idx > 0 ? idx : 1
+            if (parsed.playing === false) {
+              pausedByUser = true
+              explicitlyOff = false
+            } else {
+              pausedByUser = false
+              explicitlyOff = false
+              pendingAutoStart = true
+              autoStartDelay = 0.05
+            }
+          } else {
+            current = 0
+            explicitlyOff = true
+          }
+        } else if (parsed.provider && isExternalProvider(parsed.provider) && enabled[parsed.provider] && parsed.playlist?.uri) {
+          lastSource = { provider: parsed.provider, stationId: undefined, stationIndex: 1, playlist: parsed.playlist }
+          activeProvider = parsed.provider
+          activePlaylist = parsed.playlist
+          current = 0
+          // Never auto-load external streaming SDKs on cold page load (YouTube ToS / privacy rule);
+          // stand ready on the user's last playlist & saved moment so one tap on Play resumes cleanly.
+          pausedByUser = true
+          explicitlyOff = parsed.playing === false
+        }
+      }
+    } catch { /* ignore storage errors */ }
+  }
+
+  const snapshotCurrentPosition = () => {
+    if (activeProvider === 'fm' && current > 0) {
+      const st = fmStations[current]
+      if (st?.mood) {
+        const pos = voice.ai?.getTrackPosition(st.mood)
+        if (pos) {
+          savedPositions.set(sourceKey('fm', st.id), {
+            trackIndex: pos.trackIndex,
+            offsetSec: Math.round(pos.offsetSec * 100) / 100,
+          })
+        }
+      }
+    } else if (isExternalProvider(activeProvider) && activePlaylist) {
+      const pos = providerMap[activeProvider].getPosition?.()
+      if (pos) {
+        savedPositions.set(sourceKey(activeProvider, activePlaylist.id), {
+          ...(pos.trackIndex !== undefined ? { trackIndex: pos.trackIndex } : {}),
+          offsetSec: Math.round(pos.offsetSec * 100) / 100,
+        })
+      }
+    }
+  }
+
+  const persistPref = () => {
+    if (!store) return
+    const positionsObj: Record<string, PlaybackPosition> = {}
+    for (const [k, v] of savedPositions) positionsObj[k] = v
+    const wantPlaying = !explicitlyOff && !pausedByUser && (
+      (activeProvider === 'fm' && current > 0) ||
+      (isExternalProvider(activeProvider) && activePlaylist !== null)
+    )
+    const payload: SavedSource = {
+      provider: lastSource.provider,
+      stationId: lastSource.stationId,
+      stationIndex: lastSource.stationIndex,
+      playlist: lastSource.playlist,
+      playing: wantPlaying,
+      volume: Math.round(baseVolume * 1000) / 1000,
+      positions: positionsObj,
+    }
+    try { store.setItem(PREF_STORAGE_KEY, JSON.stringify(payload)) } catch { /* ignore */ }
+  }
+
   const syncStationsFromAi = () => {
     const aiStations = voice.ai?.stations
     if (!aiStations || !aiStations.length) return
@@ -214,63 +405,22 @@ export function createRadio(
     }
     if (next.length > 1) {
       fmStations = next
+      if (lastSource.provider === 'fm' && lastSource.stationId) {
+        const resolved = findStationIndex(lastSource.stationId, lastSource.stationIndex)
+        if (resolved > 0) {
+          lastSource.stationIndex = resolved
+          if (activeProvider === 'fm' && current > 0) current = resolved
+        }
+      }
       if (current >= fmStations.length) current = 0
-      if (remembered.stationIndex >= fmStations.length) remembered.stationIndex = 1
+      if (lastSource.stationIndex >= fmStations.length) lastSource.stationIndex = 1
+      seedAiPositions(true)
       notify()
     }
   }
   if (voice.ai?.ready) {
     void voice.ai.ready.then((ok) => { if (ok) syncStationsFromAi() })
   }
-
-  const parseStation = (raw: string | null | undefined): number => {
-    if (!raw || raw === '0' || raw === 'off') return 0
-    if (raw === '1' || raw === 'on') return 1
-    const found = fmStations.findIndex((s) => s.id === raw.toLowerCase())
-    return found >= 0 ? found : 1
-  }
-
-  let remembered: SavedSource = {
-    provider: 'fm',
-    stationIndex: qRadio !== undefined && qRadio !== null ? parseStation(qRadio) : isWebdriver || qSoundOff ? 0 : 1,
-    playlist: null,
-  }
-
-  const enabled = enabledProviders(opts.query)
-  const isExternalProvider = (id: string): id is ExternalProviderId => id === 'youtube' || id === 'spotify' || id === 'apple'
-
-  // Restore last saved human preference (never overrides explicit `?radio=` or headless webdriver defaults).
-  if (qRadio === null || qRadio === undefined) {
-    if (!isWebdriver && !qSoundOff && typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
-      try {
-        const raw = localStorage.getItem(PREF_STORAGE_KEY)
-        if (raw) {
-          const parsed = JSON.parse(raw) as Partial<SavedSource>
-          if (parsed.provider === 'fm' && typeof parsed.stationIndex === 'number') {
-            remembered = { provider: 'fm', stationIndex: ((parsed.stationIndex % STATIONS.length) + STATIONS.length) % STATIONS.length, playlist: null }
-          } else if (parsed.provider && isExternalProvider(parsed.provider) && enabled[parsed.provider] && parsed.playlist?.uri) {
-            remembered = { provider: parsed.provider, stationIndex: 1, playlist: parsed.playlist }
-          }
-        }
-      } catch { /* ignore storage errors */ }
-    }
-  }
-
-  const persistPref = () => {
-    if (isWebdriver || typeof window === 'undefined' || typeof localStorage === 'undefined') return
-    try { localStorage.setItem(PREF_STORAGE_KEY, JSON.stringify(remembered)) } catch { /* ignore */ }
-  }
-
-  let driving = false
-  let current = 0
-  let activeProvider: ProviderId = 'fm'
-  let activePlaylist: PlaylistItem | null = null
-  let pausedByUser = false
-  let pendingAutoStart = false
-  let autoStartDelay = 0
-  let radioConductor: ReturnType<typeof conductor> | null = null
-  let ambientWasOn = false
-  let baseVolume = 1
 
   // Ducking state: horn + loud collision transient ducking, smoothed cleanly on BOTH procedural `SET.music` and external provider volume.
   let hornHeld = false
@@ -330,7 +480,7 @@ export function createRadio(
   let ytLabelEl: HTMLElement | null = null
 
   const syncYouTubePanel = () => {
-    const showYt = driving && activeProvider === 'youtube' && activePlaylist !== null && !pausedByUser
+    const showYt = activeProvider === 'youtube' && activePlaylist !== null && !pausedByUser
     if (ytPanelEl) {
       ytPanelEl.hidden = !showYt
       if (ytLabelEl && showYt) ytLabelEl.textContent = activePlaylist?.name ?? 'YouTube Music'
@@ -351,13 +501,49 @@ export function createRadio(
     }
   }
 
+  const lastStationView = (): Station | null => {
+    if (lastSource.provider === 'fm') {
+      const idx = findStationIndex(lastSource.stationId, lastSource.stationIndex)
+      return idx > 0 ? (fmStations[idx] ?? null) : null
+    }
+    if (isExternalProvider(lastSource.provider) && lastSource.playlist) {
+      const pl = lastSource.playlist
+      const p = providerMap[lastSource.provider]
+      return { id: lastSource.provider, name: pl.name, freq: '', mood: null, accent: pl.accent ?? p.accent }
+    }
+    return null
+  }
+
+  const currentPositionSec = (): number => {
+    if (activeProvider === 'fm' && current > 0) {
+      const st = fmStations[current]
+      if (st?.mood) {
+        const live = voice.ai?.getTrackPosition(st.mood)
+        if (live) return live.offsetSec
+        return savedPositions.get(sourceKey('fm', st.id))?.offsetSec ?? 0
+      }
+      return 0
+    }
+    if (isExternalProvider(activeProvider) && activePlaylist) {
+      const live = providerMap[activeProvider].getPosition?.()
+      if (live && live.offsetSec > 0) return live.offsetSec
+      return savedPositions.get(sourceKey(activeProvider, activePlaylist.id))?.offsetSec ?? 0
+    }
+    if (lastSource.provider === 'fm' && lastSource.stationId) {
+      return savedPositions.get(sourceKey('fm', lastSource.stationId))?.offsetSec ?? 0
+    }
+    if (isExternalProvider(lastSource.provider) && lastSource.playlist) {
+      return savedPositions.get(sourceKey(lastSource.provider, lastSource.playlist.id))?.offsetSec ?? 0
+    }
+    return 0
+  }
+
   const currentTrackView = (): TrackInfo | null => {
     if (activeProvider === 'fm') {
       if (current <= 0) return null
       const st = fmStations[current] ?? STATIONS[0]
       const curated = CURATED_PLAYLISTS.fm.find((c) => c.id === st.id)
       const aiTrack = voice.ai?.currentRadioTrack(st.id) ?? null
-      const aiBacked = !!voice.ai?.hasTrack(st.id)
       if (aiTrack?.title) {
         return {
           id: aiTrack.id,
@@ -367,7 +553,7 @@ export function createRadio(
       }
       return {
         title: st.name,
-        artist: aiBacked ? `${st.freq} FM · Google AI (Lyria)` : (st.subtitle ?? curated?.subtitle ?? `${st.freq} FM · Live Procedural`),
+        artist: st.subtitle ?? curated?.subtitle ?? `${st.freq} FM`,
       }
     }
     const snap = providerMap[activeProvider].snapshot()
@@ -377,18 +563,20 @@ export function createRadio(
   }
 
   const isSourceActive = (): boolean => {
-    if (!driving) return false
     if (activeProvider === 'fm') return current > 0 && !pausedByUser
     return activePlaylist !== null && !pausedByUser
   }
 
   const getState = (): RadioState => ({
+    cityNews,
+    djCue: driving && isSourceActive() ? cityNews.at(-1) ?? null : null,
     station: currentStationView(),
+    lastStation: lastStationView(),
     stations: fmStations,
     index: activeProvider === 'fm' ? current : -1,
     driving,
     active: isSourceActive(),
-    playing: isSourceActive() && (activeProvider === 'fm' || providerMap[activeProvider].snapshot().playing),
+    playing: isSourceActive() && (activeProvider === 'fm' ? !pendingAutoStart : providerMap[activeProvider].snapshot().playing),
     provider: activeProvider,
     playlist: activeProvider === 'fm'
       ? (CURATED_PLAYLISTS.fm.find((c) => c.id === (fmStations[current]?.id ?? '')) ?? (current > 0 ? {
@@ -405,6 +593,7 @@ export function createRadio(
         } : null))
       : activePlaylist,
     track: currentTrackView(),
+    positionSec: currentPositionSec(),
     volume: baseVolume,
     ducking: 1 - musicGain,
     whooshes: whooshCount,
@@ -432,7 +621,7 @@ export function createRadio(
   }
 
   const showToast = (optsShow?: { station?: Station; provider?: ProviderId; track?: TrackInfo | null }) => {
-    if (!toastEl || !toastNameEl || !toastFreqEl || !toastBarsEl || !driving) return
+    if (!toastEl || !toastNameEl || !toastFreqEl || !toastBarsEl) return
     if (toastTimer) clearTimeout(toastTimer)
     if (toastHideTimer) clearTimeout(toastHideTimer)
     const provider = optsShow?.provider ?? activeProvider
@@ -490,7 +679,7 @@ export function createRadio(
         suppressProcedural()
         syncAmbient(true)
         const tk = snap.track ? `${snap.track.id ?? ''}|${snap.track.title}|${snap.track.artist}` : ''
-        if (driving && tk && tk !== lastToastTrackKey) {
+        if (isSourceActive() && tk && tk !== lastToastTrackKey) {
           lastToastTrackKey = tk
           showToast({ provider: id, track: snap.track })
         }
@@ -530,7 +719,7 @@ export function createRadio(
     if (radioConductor) {
       radioConductor.cut(null)
       radioConductor.on = false
-    } else if (driving) {
+    } else {
       voice.hush(BUS.music)
     }
   }
@@ -563,33 +752,42 @@ export function createRadio(
 
   const applyStation = (idx: number, optsTune: { playSfx: boolean; showUi: boolean }) => {
     const clamped = ((idx % fmStations.length) + fmStations.length) % fmStations.length
+    snapshotCurrentPosition()
     pauseAllExternal()
     activeProvider = 'fm'
     activePlaylist = null
     pausedByUser = false
+    pendingAutoStart = false
     current = clamped
     lastToastTrackKey = ''
-    if (driving) {
-      remembered = { provider: 'fm', stationIndex: clamped, playlist: null }
-      persistPref()
-    }
     const st = fmStations[clamped]
+    if (clamped > 0) {
+      lastSource = { provider: 'fm', stationId: st.id, stationIndex: clamped, playlist: null }
+      explicitlyOff = false
+      hadSavedPref = true
+    } else {
+      explicitlyOff = true
+    }
+    persistPref()
     if (optsTune.playSfx) playTuneClick(!!st.mood)
-    if (st.mood && driving) {
+    if (st.mood) {
+      const saved = savedPositions.get(sourceKey('fm', st.id))
+      if (saved) voice.ai?.setTrackPosition(st.id, saved.trackIndex ?? 0, saved.offsetSec)
       syncAmbient(true)
       const c = ensureConductor()
       if (c) {
         c.on = true
         c.steady = true
         c.drive = 0.72
-        c.cut(st.mood, optsTune.playSfx ? 0.11 : 0.05)
+        c.cut(st.mood, optsTune.playSfx ? 0.11 : 0.05, saved)
       }
       applyVolumeNow()
     } else {
       suppressProcedural()
       syncAmbient(false)
     }
-    if (optsTune.showUi && driving) showToast({ station: st, provider: 'fm', track: null })
+    if (optsTune.showUi) showToast({ station: st, provider: 'fm', track: null })
+    else if (clamped === 0) hideToast()
     notify()
     return st
   }
@@ -602,9 +800,8 @@ export function createRadio(
     if (playlist.provider === 'fm') {
       const idx = fmStations.findIndex((s) => s.id === playlist.id || s.mood === playlist.mood)
       const target = idx >= 0 ? idx : 1
-      if (!driving) {
-        remembered = { provider: 'fm', stationIndex: target, playlist: null }
-        persistPref()
+      if (activeProvider === 'fm' && current === target && !pausedByUser && !pendingAutoStart) {
+        if (showUi) showToast({ station: fmStations[target], provider: 'fm', track: null })
         notify()
         return true
       }
@@ -614,13 +811,8 @@ export function createRadio(
 
     const provider = providerMap[playlist.provider]
     if (qSoundOff || !enabled[playlist.provider]) return false
-    if (!driving) {
-      remembered = { provider: playlist.provider, stationIndex: 0, playlist }
-      persistPref()
-      notify()
-      return true
-    }
 
+    snapshotCurrentPosition()
     if (playSfx) playTuneClick(false)
     // Suppress Voxelwright's procedural music bus & ambient music BEFORE starting external audio so they never clash.
     suppressProcedural()
@@ -631,13 +823,16 @@ export function createRadio(
     activePlaylist = playlist
     current = 0
     pausedByUser = false
-    remembered = { provider: playlist.provider, stationIndex: 0, playlist }
+    explicitlyOff = false
+    hadSavedPref = true
+    lastSource = { provider: playlist.provider, stationId: undefined, stationIndex: lastSource.stationIndex, playlist }
     persistPref()
 
     provider.setVolume(Math.max(0, Math.min(1, baseVolume * musicGain)))
     notify()
-    const ok = await provider.playPlaylist(playlist)
-    if (activeProvider !== playlist.provider || activePlaylist !== playlist || !driving) return false
+    const saved = savedPositions.get(sourceKey(playlist.provider, playlist.id))
+    const ok = await provider.playPlaylist(playlist, saved)
+    if (activeProvider !== playlist.provider || activePlaylist !== playlist || pausedByUser) return false
     if (!ok) {
       // Failed to stream (e.g. disconnected or Dev Mode restriction): release ambient music if nothing plays.
       if (!provider.snapshot().playing) syncAmbient(false)
@@ -646,7 +841,7 @@ export function createRadio(
     }
     const snap = provider.snapshot()
     lastToastTrackKey = snap.track ? `${snap.track.id ?? ''}|${snap.track.title}|${snap.track.artist}` : ''
-    if (showUi && driving) showToast({ provider: playlist.provider, track: snap.track })
+    if (showUi) showToast({ provider: playlist.provider, track: snap.track })
     notify()
     return true
   }
@@ -660,61 +855,48 @@ export function createRadio(
     whooshCoolR = 0
     nearCarCool.clear()
     if (!on) {
-      pendingAutoStart = false
-      autoStartDelay = 0
       hornHeld = false
-      impactDuck = 0
-      impactHold = 0
-      if (musicGainTouched) {
-        musicGain = 1
-        musicGainTouched = false
-        voice.set(SET.music, 1)
+      // Cancel an unstarted car-entry auto-start if radio wasn't actually playing yet.
+      if (pendingAutoStart && !hadSavedPref && current === 0 && !activePlaylist) {
+        pendingAutoStart = false
+        autoStartDelay = 0
       }
-      suppressProcedural()
-      pauseAllExternal()
-      syncAmbient(false)
-      current = 0
-      activeProvider = 'fm'
-      activePlaylist = null
-      pausedByUser = false
-      lastToastTrackKey = ''
-      hideToast()
+      // Keep playing seamlessly on foot! Snapshot current playback moment so reloads resume here too.
+      snapshotCurrentPosition()
+      persistPref()
       notify()
       return
     }
-    // Entering car: remember last station or streaming playlist! Slight delay lets door thump & ignition breathe first.
-    if (remembered.provider === 'fm' && remembered.stationIndex > 0) {
-      pendingAutoStart = true
-      autoStartDelay = 0.42
-    } else if (isExternalProvider(remembered.provider) && remembered.playlist) {
-      const snap = providerMap[remembered.provider].snapshot()
-      if ((snap.status === 'ready' || snap.status === 'connected') && !qSoundOff) {
+    // Entering car: if already playing on foot, continue seamlessly with zero interruption!
+    if (isSourceActive() && !pendingAutoStart) {
+      notify()
+      return
+    }
+    // Otherwise, if not paused or explicitly turned off, auto-start the last used station from where it stopped
+    // (slight delay lets door thump & ignition breathe first).
+    if (!pausedByUser && !explicitlyOff) {
+      if (lastSource.provider === 'fm' && lastSource.stationIndex > 0) {
         pendingAutoStart = true
         autoStartDelay = 0.42
-      } else if (!isWebdriver && !qSoundOff) {
-        // Seamless offline fallback to Bay Drive FM if streaming account is disconnected on re-entry.
-        remembered = { provider: 'fm', stationIndex: 1, playlist: null }
-        pendingAutoStart = true
-        autoStartDelay = 0.42
-      } else {
-        current = 0
+      } else if (isExternalProvider(lastSource.provider) && lastSource.playlist) {
+        const snap = providerMap[lastSource.provider].snapshot()
+        if ((snap.status === 'ready' || snap.status === 'connected') && !qSoundOff) {
+          pendingAutoStart = true
+          autoStartDelay = 0.42
+        } else if (!isWebdriver && !qSoundOff) {
+          // Seamless offline fallback to Bay Drive FM if streaming account is disconnected on car entry.
+          lastSource = { provider: 'fm', stationId: 'baydrive', stationIndex: 1, playlist: null }
+          pendingAutoStart = true
+          autoStartDelay = 0.42
+        }
       }
-    } else {
-      current = 0
     }
     notify()
   }
 
   const cycle = (step: 1 | -1 = 1): Station => {
     pendingAutoStart = false
-    if (!driving) {
-      const nextIdx = ((remembered.stationIndex + step) % fmStations.length + fmStations.length) % fmStations.length
-      remembered = { provider: 'fm', stationIndex: nextIdx, playlist: null }
-      persistPref()
-      notify()
-      return fmStations[nextIdx]
-    }
-    // If streaming on Spotify/Apple, N cycles through that provider's playlists before turning Radio Off.
+    // If streaming on an external provider, N cycles through that provider's playlists before turning Radio Off.
     if (activeProvider !== 'fm' && activePlaylist) {
       const snap = providerMap[activeProvider].snapshot()
       const list = [...CURATED_PLAYLISTS[activeProvider], ...snap.playlists]
@@ -735,51 +917,76 @@ export function createRadio(
     pendingAutoStart = false
     const idx = typeof target === 'number' ? target : fmStations.findIndex((s) => s.id === target)
     if (idx < 0) return currentStationView()
-    if (!driving) {
-      const clamped = ((idx % fmStations.length) + fmStations.length) % fmStations.length
-      remembered = { provider: 'fm', stationIndex: clamped, playlist: null }
-      persistPref()
-      notify()
-      return fmStations[clamped]
-    }
     return applyStation(idx, { playSfx: !silent, showUi: !silent })
   }
 
   const togglePlay = async (): Promise<void> => {
+    if (pendingAutoStart) {
+      pendingAutoStart = false
+      if (lastSource.provider === 'fm') {
+        const target = findStationIndex(lastSource.stationId, lastSource.stationIndex)
+        applyStation(target > 0 ? target : 1, { playSfx: true, showUi: true })
+        return
+      }
+      if (isExternalProvider(lastSource.provider) && lastSource.playlist) {
+        await selectPlaylist(lastSource.playlist, { playSfx: true, showUi: true })
+        return
+      }
+    }
     if (activeProvider === 'fm') {
       if (current === 0) {
-        const target = remembered.stationIndex > 0 ? remembered.stationIndex : 1
-        if (driving) applyStation(target, { playSfx: true, showUi: true })
-        else { remembered = { provider: 'fm', stationIndex: target, playlist: null }; persistPref(); notify() }
+        // Resume the last used station (FM or streaming) from the exact moment where playback stopped.
+        if (isExternalProvider(lastSource.provider) && lastSource.playlist && enabled[lastSource.provider] && !qSoundOff) {
+          await selectPlaylist(lastSource.playlist, { playSfx: true, showUi: true })
+          return
+        }
+        const target = findStationIndex(lastSource.stationId, lastSource.stationIndex)
+        applyStation(target > 0 ? target : 1, { playSfx: true, showUi: true })
         return
       }
       pausedByUser = !pausedByUser
       if (pausedByUser) {
+        snapshotCurrentPosition()
         suppressProcedural()
         syncAmbient(false)
-      } else if (driving) {
+        persistPref()
+      } else {
+        explicitlyOff = false
         const st = fmStations[current]
         if (st?.mood) {
+          const saved = savedPositions.get(sourceKey('fm', st.id))
+          if (saved) voice.ai?.setTrackPosition(st.id, saved.trackIndex ?? 0, saved.offsetSec)
           syncAmbient(true)
           const c = ensureConductor()
-          if (c) { c.on = true; c.steady = true; c.drive = 0.72; c.cut(st.mood, 0.05) }
+          if (c) { c.on = true; c.steady = true; c.drive = 0.72; c.cut(st.mood, 0.05, saved) }
           applyVolumeNow()
         }
+        persistPref()
       }
       notify()
       return
     }
     const provider = providerMap[activeProvider]
-    if (pausedByUser || !provider.snapshot().playing) {
+    if (pausedByUser) {
       pausedByUser = false
+      explicitlyOff = false
       suppressProcedural()
       syncAmbient(true)
       provider.setVolume(Math.max(0, Math.min(1, baseVolume * musicGain)))
-      if (activePlaylist && !provider.snapshot().activePlaylistId) await provider.playPlaylist(activePlaylist)
-      else await provider.resume()
+      if (activePlaylist && provider.snapshot().activePlaylistId !== activePlaylist.id) {
+        const saved = savedPositions.get(sourceKey(activeProvider, activePlaylist.id))
+        await provider.playPlaylist(activePlaylist, saved)
+      } else {
+        await provider.resume()
+      }
+      persistPref()
     } else {
+      snapshotCurrentPosition()
       pausedByUser = true
       await provider.pause()
+      snapshotCurrentPosition()
+      syncAmbient(false)
+      persistPref()
     }
     notify()
   }
@@ -788,7 +995,9 @@ export function createRadio(
     if (activeProvider === 'fm') {
       const st = fmStations[current]
       if (st?.mood && voice.ai?.stepStationTrack(st.mood, 1)) {
-        if (driving) showToast({ station: st, provider: 'fm', track: currentTrackView() })
+        snapshotCurrentPosition()
+        persistPref()
+        showToast({ station: st, provider: 'fm', track: currentTrackView() })
         notify()
         return true
       }
@@ -796,7 +1005,11 @@ export function createRadio(
       return true
     }
     const ok = await providerMap[activeProvider].nextTrack()
-    if (ok && driving) showToast({ provider: activeProvider, track: providerMap[activeProvider].snapshot().track })
+    if (ok) {
+      snapshotCurrentPosition()
+      persistPref()
+      showToast({ provider: activeProvider, track: providerMap[activeProvider].snapshot().track })
+    }
     notify()
     return ok
   }
@@ -805,7 +1018,9 @@ export function createRadio(
     if (activeProvider === 'fm') {
       const st = fmStations[current]
       if (st?.mood && voice.ai?.stepStationTrack(st.mood, -1)) {
-        if (driving) showToast({ station: st, provider: 'fm', track: currentTrackView() })
+        snapshotCurrentPosition()
+        persistPref()
+        showToast({ station: st, provider: 'fm', track: currentTrackView() })
         notify()
         return true
       }
@@ -813,7 +1028,11 @@ export function createRadio(
       return true
     }
     const ok = await providerMap[activeProvider].prevTrack()
-    if (ok && driving) showToast({ provider: activeProvider, track: providerMap[activeProvider].snapshot().track })
+    if (ok) {
+      snapshotCurrentPosition()
+      persistPref()
+      showToast({ provider: activeProvider, track: providerMap[activeProvider].snapshot().track })
+    }
     notify()
     return ok
   }
@@ -821,6 +1040,7 @@ export function createRadio(
   const setVolume = (v: number) => {
     baseVolume = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1
     applyVolumeNow()
+    persistPref()
     notify()
   }
 
@@ -876,7 +1096,18 @@ export function createRadio(
           : 0.9
     whoosh(side, kmh, closeness)
   }
-  if (typeof window !== 'undefined') window.addEventListener('voxelwright:nearmiss', onNearMiss)
+  const saveOnLeave = () => {
+    if (!isSourceActive() && !pausedByUser) return
+    snapshotCurrentPosition()
+    persistPref()
+  }
+  const onVisChange = () => { if (typeof document !== 'undefined' && document.hidden) saveOnLeave() }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('voxelwright:nearmiss', onNearMiss)
+    window.addEventListener('pagehide', saveOnLeave)
+    window.addEventListener('beforeunload', saveOnLeave)
+  }
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisChange)
 
   const frame = (
     at: readonly [number, number, number],
@@ -887,19 +1118,19 @@ export function createRadio(
     nearby?: readonly (readonly [number, number, number])[],
   ) => {
     lastSpeedKmh = speedKmh
-    if (!driving) return
     if (whooshCoolL > 0) whooshCoolL = Math.max(0, whooshCoolL - dt)
     if (whooshCoolR > 0) whooshCoolR = Math.max(0, whooshCoolR - dt)
 
-    // Subtle auto-resume of remembered station or streaming playlist shortly after hopping into the car.
-    if (pendingAutoStart && (voice.running || remembered.provider !== 'fm')) {
+    // Resume remembered station from its saved playback moment once audio unlocks (or shortly after hopping into a car).
+    if (pendingAutoStart && (voice.running || lastSource.provider !== 'fm')) {
       autoStartDelay -= dt
       if (autoStartDelay <= 0) {
         pendingAutoStart = false
-        if (remembered.provider === 'fm' && remembered.stationIndex > 0) {
-          applyStation(remembered.stationIndex, { playSfx: true, showUi: true })
-        } else if (isExternalProvider(remembered.provider) && remembered.playlist) {
-          void selectPlaylist(remembered.playlist, { playSfx: true, showUi: true })
+        if (lastSource.provider === 'fm') {
+          const target = findStationIndex(lastSource.stationId, lastSource.stationIndex)
+          if (target > 0) applyStation(target, { playSfx: driving, showUi: true })
+        } else if (isExternalProvider(lastSource.provider) && lastSource.playlist) {
+          void selectPlaylist(lastSource.playlist, { playSfx: driving, showUi: true })
         }
       }
     }
@@ -909,10 +1140,22 @@ export function createRadio(
       radioConductor.tick()
     }
 
+    // Periodically persist exact playback position so reloads/crashes resume from the moment stopped.
+    const active = isSourceActive()
+    if (active && !pendingAutoStart) {
+      posSaveAcc += dt
+      if (posSaveAcc >= POSITION_SAVE_SEC) {
+        posSaveAcc = 0
+        snapshotCurrentPosition()
+        persistPref()
+      }
+    } else {
+      posSaveAcc = 0
+    }
+
     // Smooth radio ducking on horn & loud impacts — applied identically to procedural FM and external streaming!
     if (impactHold > 0) impactHold = Math.max(0, impactHold - dt)
     else if (impactDuck > 0) impactDuck = Math.max(0, impactDuck - dt * 1.45)
-    const active = isSourceActive()
     const targetGain = active ? Math.max(0.32, 1 - Math.max(hornHeld ? 0.6 : 0, impactDuck)) : 1
     if (Math.abs(targetGain - musicGain) > 0.004) {
       const rate = targetGain < musicGain ? 14 : 3.5
@@ -924,8 +1167,8 @@ export function createRadio(
       applyVolumeNow()
     }
 
-    // High-speed Doppler pass-by detector for close buildings, poles, trees, and other cars at 70+ km/h.
-    if (speedKmh < MIN_WHOOSH_KMH || !voice.running) {
+    // High-speed Doppler pass-by detector (driving only) for close buildings, poles, trees, and other cars at 70+ km/h.
+    if (!driving || speedKmh < MIN_WHOOSH_KMH || !voice.running) {
       wasSolidL = false
       wasSolidR = false
       return
@@ -1002,11 +1245,9 @@ export function createRadio(
       '</span>' +
       '<span class="rt-bars" aria-hidden="true"><i></i><i></i><i></i></span>'
     el.addEventListener('pointerdown', (e) => {
-      if (!driving) return
       e.stopPropagation()
     })
     el.addEventListener('click', (e) => {
-      if (!driving) return
       e.preventDefault()
       e.stopPropagation()
       if (openPickerFn) openPickerFn()
@@ -1026,7 +1267,7 @@ export function createRadio(
     yt.setAttribute('aria-label', 'YouTube Music player')
     yt.innerHTML =
       '<div class="ryt-bar">' +
-        '<span class="ryt-lbl" title="Open Car Radio">YouTube Music</span>' +
+        '<span class="ryt-lbl" title="Open Radio">YouTube Music</span>' +
         '<button class="ryt-stop" type="button" aria-label="Stop YouTube Music">&times;</button>' +
       '</div>' +
       '<div class="ryt-frame"></div>'
@@ -1040,13 +1281,22 @@ export function createRadio(
     if (ytFrameEl && 'mountHost' in providerMap.youtube && typeof (providerMap.youtube as YouTubeProvider).mountHost === 'function') {
       (providerMap.youtube as YouTubeProvider).mountHost(ytFrameEl)
     }
+    syncYouTubePanel()
   }
 
   const dispose = () => {
+    saveOnLeave()
     hideToast()
     if (ytPanelEl) ytPanelEl.hidden = true
-    if (typeof document !== 'undefined') document.documentElement.classList.remove('yt-mini')
-    if (typeof window !== 'undefined') window.removeEventListener('voxelwright:nearmiss', onNearMiss)
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.remove('yt-mini')
+      document.removeEventListener('visibilitychange', onVisChange)
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('voxelwright:nearmiss', onNearMiss)
+      window.removeEventListener('pagehide', saveOnLeave)
+      window.removeEventListener('beforeunload', saveOnLeave)
+    }
     suppressProcedural()
     for (const unsub of providerUnsubs.values()) unsub()
     providerUnsubs.clear()
@@ -1057,6 +1307,11 @@ export function createRadio(
   }
 
   return {
+    receiveBulletin(item) {
+      if (cityNews.some(n => n.eventId === item.eventId && n.district === item.district && n.hops === item.hops)) return
+      cityNews = Object.freeze([...cityNews.slice(-15), Object.freeze({ ...item })])
+      notify()
+    },
     get state(): RadioState { return getState() },
     cycle,
     tune,

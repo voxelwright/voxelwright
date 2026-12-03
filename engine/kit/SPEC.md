@@ -309,7 +309,9 @@ Decide by how often it happens (from the site-craft rules):
   while the tab is hidden.
 - **Less motion** (`prefers-reduced-motion: reduce`): the voxels stay; travel goes. Builds and
   breaks become a 160 ms change of scale in place, the sign does not break (lettering is then
-  plain text to every gesture), springs still give press feedback because that explains a state.
+  plain text to every gesture). A press still shows, because that explains a state: the key sits
+  down, and comes back up, at once (`press.snap`), with no spring's travel or bounce. Every
+  control does this the same way (button, toggle, checkbox, select, slider).
 
 ## 11. The plain version
 

@@ -56,9 +56,11 @@ const look = (page) => page.evaluate(() => {
   // (A kit key's solid stands up and to the left of its face, and a voxel past it all round: 12 px is room for it.)
   const k = box(key), grown = { x0: k.x0 - 12, y0: k.y0 - 12, x1: k.x1 + 4, y1: k.y1 + 4 }
   const meets = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
-  const boards = e.boards.records.map((b) => { const w = e.boards.where(b.id); return w && { id: b.id, x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 } }).filter(Boolean)
-  // What the open panel must leave clear: the EXPLORE board, its tower (the building under it, from the street to its
-  // roof and 30 m either side of its middle, projected as sf-towers.mjs projects the landmarks) and BLOG.
+  // (A neon sign's box is not all sign: the parts of it that are, boards.where `parts`.)
+  const boards = e.boards.records.flatMap((b) => { const w = e.boards.where(b.id); return !w ? [] : (w.parts ?? [{ x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 }]).map((p) => ({ id: b.id, ...p })) })
+  // What the open panel must leave clear: the PLAY sign (the board that leads in), its tower (the building beside it,
+  // from the street up to the sign's point and 30 m either side of its middle, projected as sf-towers.mjs projects
+  // the landmarks; the sign's own box is the rest of it) and BLOG.
   const v = e.view(), rect = document.querySelector('canvas').getBoundingClientRect()
   const on = (c) => { const d = [c[0] - v.eye[0], c[1] - v.eye[1], c[2] - v.eye[2]], far = d[0] * v.forward[0] + d[1] * v.forward[1] + d[2] * v.forward[2]; return { x: (((d[0] * v.right[0] + d[1] * v.right[1] + d[2] * v.right[2]) / (v.tanHalf * (rect.width / rect.height) * far) + 1) / 2) * rect.width, y: ((1 - (d[0] * v.up[0] + d[1] * v.up[1] + d[2] * v.up[2]) / (v.tanHalf * far)) / 2) * rect.height, far } }
   const ex = e.boards.records.find((r) => r.does === 'explore'), foot = ex && on([ex.building[0], 0, ex.building[1]]), roof = ex && on([ex.building[0], ex.at[1], ex.building[1]])
@@ -75,7 +77,7 @@ const look = (page) => page.evaluate(() => {
     key: vis(key), words: key.textContent.trim(), name: key.getAttribute('aria-label'), glyph: key.dataset.vxIcon, covers, cramped, panelAt: [s.left, s.top, s.width, s.height].map(Math.round), keep: keep.map((b) => `${b.id} ${[b.x0, b.y0, b.x1, b.y1].map(Math.round).join(',')}`), at: [Math.round(k.x0), Math.round(k.y0), Math.round(k.x1 - k.x0), Math.round(k.y1 - k.y0)], vw: innerWidth, vh: innerHeight,
     over: boards.filter((b) => meets(grown, b)).map((b) => b.id), credits: !!document.querySelector('#first .credits') && meets(grown, box(document.querySelector('#first .credits'))),
     panel: vis(document.querySelector('#realm .sky')), others,
-    parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .graphics', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
+    parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .graphics', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', radio: '#realm .sky .radio', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
     weather: e.realmControls.sky.weather, preset: e.graphics.preset, resolution: e.graphics.resolution, kept: (() => { try { return localStorage.getItem('village.graphics') } catch { return null } })(),
     checked: document.querySelector('#realm input[name=realm-graphics]:checked')?.value ?? null,
     resAutoShown: vis(document.querySelector('#realm .sky .res-auto')),
@@ -85,7 +87,7 @@ const look = (page) => page.evaluate(() => {
     engaged: e.first.engaged, first: document.documentElement.classList.contains('first'), state: e.explore.state,
   }
 })
-const middle = (page, sel) => page.evaluate((sel) => { const r = document.querySelector(sel).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] }, sel)
+const middle = (page, sel) => page.evaluate((sel) => { const el = document.querySelector(sel); el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] }, sel)
 const press = async (page, phone, x, y) => { if (phone) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y) }
 const label = (name, value) => `input[name=${name}][value=${value}]`
 
@@ -119,30 +121,30 @@ try {
     await page.screenshot({ path: join(shots, `${size}-open.png`) })
     check(open.panel && !open.cramped.length, `every seat's words are inside its key${open.cramped.length ? ` (not ${open.cramped.join(', ')})` : ''}`)
     check(open.panel && !open.covers.length, `the open panel (${open.panelAt.join(', ')}) leaves clear ${open.keep.join('; ')}${open.covers.length ? ` (but covers ${open.covers.join(', ')})` : ''}`)
-    check(open.panel && open.parts.weather && open.parts.graphics && open.parts.credits && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the panel: ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
+    check(open.panel && open.parts.weather && open.parts.graphics && open.parts.credits && open.parts.radio && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the panel: ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
 
     await press(page, phone, ...(await middle(page, `#realm .weather label:has(${label('realm-weather', 'fog')})`)))
     await press(page, phone, ...(await middle(page, `#realm .graphics label:has(${label('realm-graphics', 'low')})`)))
     await page.waitForTimeout(600)
     const used = await look(page)
     check(used.weather === 'fog', `a press on Fog brings fog (${used.weather})`)
-    check(used.preset === 'low' && used.kept === 'low' && used.checked === 'low' && used.resolution.auto === true, `a press on Low draws at Low, keeps it, and leaves Dynamic resolution On (${used.preset}, kept ${used.kept}, checked ${used.checked}, auto ${used.resolution.auto})`)
-    check(!used.focus && !used.engaged && used.state === 'idle', `neither leaves the focus on the control (${used.focus}) nor asks for the way in (${used.state})`)
-    // Where the resolution section is shown (desk and upright phone), Dynamic resolution is On by default with Target FPS
-    // shown and the slider hidden; turning it Off shows the slider and hides Target FPS, without affecting Graphics.
-    if (used.resAutoShown) {
-      check(used.resFpsShown && !used.resManualShown, 'Dynamic resolution On by default shows Target FPS and hides the resolution slider')
-      await press(page, phone, ...(await middle(page, '#realm .sky .res-auto')))
-      await page.waitForTimeout(400)
-      const manual = await look(page)
-      await page.screenshot({ path: join(shots, `${size}-manual-res.png`) })
-      check(!manual.resolution.auto && !manual.resFpsShown && manual.resManualShown && manual.preset === 'low', `turning Dynamic resolution Off shows the slider, hides Target FPS, and keeps Graphics preset (${JSON.stringify({ auto: manual.resolution.auto, fps: manual.resFpsShown, manual: manual.resManualShown, preset: manual.preset })})`)
-      check(!manual.covers.length, `with the resolution slider shown, the open panel still leaves clear ${manual.keep.join('; ')}${manual.covers.length ? ` (but covers ${manual.covers.join(', ')})` : ''}`)
-      await press(page, phone, ...(await middle(page, '#realm .sky .res-auto')))
-      await page.waitForTimeout(400)
-      const backOn = await look(page)
-      check(backOn.resolution.auto && backOn.resFpsShown && !backOn.resManualShown, 'turning Dynamic resolution back On restores Target FPS and hides the slider')
-    }
+    check(used.preset === 'low' && used.kept === 'low' && used.checked === 'low' && used.resolution.auto === false, 'Low keeps the manual resolution preset')
+    check(!used.focus && !used.engaged && used.state === 'idle', 'graphics settings keep the landing view active')
+    const selected = await page.evaluate(() => ({
+      mode: document.querySelector('input[name=realm-upscale]:checked')?.value,
+      preset: document.querySelector('input[name=realm-up-preset]:checked')?.value,
+    }))
+    check(selected.mode === 'tsr' && selected.preset === 'quality' && used.resolution.scale === 0.67, 'fresh landing uses TSR Quality')
+    await page.locator('#realm .upscale-modes label:has(input[value=easu])').click()
+    await page.locator('#realm .res-presets label:has(input[value=balanced])').click()
+    check(await page.evaluate(() => engine.upscaler.mode === 'easu' && engine.upscaler.preset === 'balanced' && !engine.first.engaged), 'Spatial and Balanced apply before entering play')
+    await page.locator('#realm .realm-looks summary').click()
+    await page.locator('#realm input[name=realm-look]').nth(1).check()
+    check(await page.evaluate(() => engine.march.lookTheme === document.querySelector('input[name=realm-look]:checked').value && !engine.first.engaged), 'look themes apply before entering play')
+    await page.locator('#realm .realm-looks summary').click()
+    await page.locator('#realm label.res-auto').click()
+    const dynamic = await look(page)
+    check(dynamic.resolution.auto && dynamic.resFpsShown && !dynamic.resManualShown, 'Dynamic resolution shows Target FPS')
     if (!phone) {
       // The hour's fader dragged and let go over the picture gives the keys back too.
       const [fx, fy] = await middle(page, '#realm .sky .vx-slider')
@@ -159,9 +161,30 @@ try {
     check(!(await look(page)).panel, 'the key folds the panel again')
     await page.screenshot({ path: join(shots, `${size}-fog-low.png`) })
 
+    // Radio is directly available on the main landing page (first view) without engaging into play.
+    await press(page, phone, ...(await middle(page, '#first .corner .first-radio')))
+    const pickerOpened = await until(page, () => document.querySelector('#radio-picker')?.open === true, 5000)
+    check(pickerOpened && !(await look(page)).engaged, 'landing Radio button opens the radio picker on the main landing page without engaging')
+    if (pickerOpened) {
+      await press(page, phone, ...(await middle(page, '#radio-picker .rp-item[data-playlist-id="twinpeaks"]')))
+      await page.waitForTimeout(250)
+      const radioOn = await page.evaluate(() => ({
+        id: globalThis.engine.ears?.radio?.state.station.id,
+        playing: globalThis.engine.ears?.radio?.state.playing,
+        dot: document.querySelector('#first .corner .first-radio')?.classList.contains('playing'),
+        engaged: globalThis.engine.first.engaged,
+      }))
+      check(radioOn.id === 'twinpeaks' && radioOn.playing && radioOn.dot && !radioOn.engaged, `landing radio plays Twin Peaks Chill and lights the landing button (${JSON.stringify(radioOn)})`)
+      await press(page, phone, ...(await middle(page, '#radio-picker .rp-close')))
+      await page.waitForTimeout(200)
+      await page.evaluate(() => globalThis.engine.ears?.radio?.tune('off', true))
+      await page.waitForTimeout(150)
+    }
+
     await page.reload()
     await ready(page)
     const kept = await look(page)
+    check(await page.evaluate(() => engine.upscaler.mode === 'easu' && engine.upscaler.preset === 'auto'), 'saved landing settings survive reload')
     check(kept.preset === 'low' && kept.checked === 'low' && !kept.panel && kept.key, `after a reload Low is still chosen (${kept.preset}, checked ${kept.checked}), the key there and its panel folded`)
     await page.evaluate(() => { try { localStorage.removeItem('village.graphics'); localStorage.removeItem('village.resolution') } catch { /* nothing kept */ } })
 
@@ -189,9 +212,11 @@ try {
     }
     if (size === 'desk') {
       // With no board that leads in, a key ends the first view: on a desk the panel is then open in its corner, as before #506.
+      await page.evaluate(() => localStorage.setItem('village.upscaler', JSON.stringify({ mode: 'off' })))
       await page.goto(`${site.url}/sf/index.html?boards=0`)
       await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.first, null, { timeout: 300_000 })
       await page.waitForTimeout(1000)
+      check(await page.evaluate(() => engine.upscaler.mode === 'off' && engine.upscaler.preset === 'auto'), 'an existing Off preference alone preserves dynamic resolution')
       await page.keyboard.press('KeyW')
       const opened = await until(page, () => globalThis.engine.first.engaged && !document.querySelector('#realm .sky').hidden, 10_000)
       check(opened, 'with ?boards=0, a key goes in and the desk\'s panel is open in its corner, as before')

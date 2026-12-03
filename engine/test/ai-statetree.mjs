@@ -351,6 +351,21 @@ console.log('5. Upgraded Sight (actor<->actor, spatial hash & LOD throttling)')
   check(!s2.get('r2-a')?.has('r2-b'), 'Ring 2 refreshes after 3 * KEPT ms and clears lost sight')
 }
 
+// ── 6. #402 item 4: ReactStimulus preserves pre-set reaction without stimulus & Routine skips unclaimed queue slots ──
+{
+  const reg = createSmartObjectRegistry()
+  reg.register({ id: 'line-only', source: 'city', slots: [{ slotId: 'line-only#0', kind: 'queue', pos: [10, 0, 10], capacity: 1 }] })
+  const npc = createCityNpcTree({ smartSearchRadius: 100 })
+  const ctx = { actorId: 'n1', pos: [10, 0, 10], now: 0, rain: 0, smartObjects: reg }
+  npc.start(ctx, 0)
+  npc.tick({ ...ctx, now: 600 }, 600)
+  check(npc.isIn('Routine'), `Routine does not thrash into SmartActivity for queue-only slot (state=${npc.state})`)
+
+  npc.blackboard.set('reaction', 'flee', { now: 700, ttlMs: 5000, priority: 6 })
+  npc.transitionTo('Flee', { actorId: 'n1', pos: [10, 0, 10], now: 700 }, 700)
+  check(npc.blackboard.get('reaction', 700) === 'flee' && npc.state === 'Flee', `ReactStimulus.enter preserves pre-set reaction when no stimulus is passed (reaction=${npc.blackboard.get('reaction', 700)}, state=${npc.state})`)
+}
+
 if (failures.length) {
   console.error(`\nFAILED (${failures.length}):\n  ${failures.join('\n  ')}`)
   process.exit(1)

@@ -5,7 +5,7 @@
 //   - Instanced 3D voxel street furniture & plaza kits (`neighborhood-props.ts` -> `pieces.ts`)
 //   - Living gathering crowds sitting on benches/patios, chatting in squares, and browsing shops (`folk.from`)
 import type { Target } from '../probe/gpu.ts'
-import type { View } from './march.ts'
+import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import { neighborhoodPropKit, type PropAsset, type PropKit } from './neighborhood-props.ts'
 import type { Person } from './people.ts'
@@ -142,6 +142,7 @@ export interface Neighborhood {
     day: number,
     dull: number,
     faced?: GPUTextureView | null,
+    temporal?: OverlayTemporal,
   ): boolean
   /** Records the prepared storefront & plaza signage into an active `(to.color, to.depth)` render pass. */
   recordSigns(pass: GPURenderPassEncoder): void
@@ -258,6 +259,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   let lastSyncX = -1e9, lastSyncZ = -1e9
   let lastMarketOn = false
   let lastRefreshMs = 0
+  let shopRevalidateCursor = 0
+  const REVALIDATE_SHOPS_PER_REFRESH = 8
   let lastShockCount = 0
 
   const bucketKey = (gx: number, gz: number) => `${gx},${gz}`
@@ -1027,6 +1030,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     activeSignSpecs = []
     signsPass.clear()
     lastSyncX = -1e9
+    shopRevalidateCursor = 0
   }
 
   const refreshAround = (eyeXM: number, eyeZM: number) => {
@@ -1104,24 +1108,46 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
     nearShops.sort((a, b) => a.d - b.d)
     const wantedShops = new Set<string>()
-    for (const { s } of nearShops.slice(0, 56)) {
+    const topShops = nearShops.slice(0, 56)
+    const revalidateStart = topShops.length > 0 ? shopRevalidateCursor % topShops.length : 0
+    let revalidated = 0
+    for (let i = 0; i < topShops.length; i++) {
+      const { s } = topShops[i]
       const k = shopKey(s)
       wantedShops.add(k)
       const existing = activeShops.get(k)
-      const curSig = shopSig(s)
-      if (curSig === null) continue
-      if (!existing || existing.sig !== curSig) {
+      if (!existing) {
         if (buildBudget <= 0) { morePending = true; continue }
-        if (existing) destroyShop(existing)
+        const curSig = shopSig(s)
+        if (curSig === null) continue
         const built = buildShop(s)
         buildBudget--
         if (built) {
           activeShops.set(k, built)
           dirty = true
         }
+        continue
+      }
+      // Re-check already-built shops on shocks or in a small rotating batch so L0 tile refinement
+      // re-seats signage without running `shopSig` on all 56 storefronts every refresh while driving.
+      const offset = (i - revalidateStart + topShops.length) % topShops.length
+      if (!shocked && offset >= REVALIDATE_SHOPS_PER_REFRESH) continue
+      revalidated++
+      const curSig = shopSig(s)
+      if (curSig === null || existing.sig === curSig) continue
+      if (buildBudget <= 0) { morePending = true; continue }
+      destroyShop(existing)
+      const built = buildShop(s)
+      buildBudget--
+      if (built) {
+        activeShops.set(k, built)
+        dirty = true
       }
     }
-    if (morePending) lastRefreshMs = 0
+    if (topShops.length > 0 && !shocked) {
+      shopRevalidateCursor = (revalidateStart + Math.max(revalidated, REVALIDATE_SHOPS_PER_REFRESH)) % topShops.length
+    }
+    if (morePending) lastRefreshMs = now - 390
     for (const [k, b] of activeShops) {
       if (!wantedShops.has(k)) {
         destroyShop(b)
@@ -1264,9 +1290,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (!ready) { loadOnce(); return }
       refreshAround(view.eye[0] / M, view.eye[2] / M)
     },
-    prepareSigns(to, view, sun, day, dull, faced = null) {
+    prepareSigns(to, view, sun, day, dull, faced = null, temporal) {
       if (!enabled || !ready) return false
-      return signsPass.prepare(to, view, sun, day, dull, faced)
+      return signsPass.prepare(to, view, sun, day, dull, faced, temporal)
     },
     recordSigns(pass) {
       if (!enabled || !ready) return

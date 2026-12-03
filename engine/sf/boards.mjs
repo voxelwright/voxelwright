@@ -30,7 +30,7 @@ const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); 
 const has = (name) => process.argv.includes(`--${name}`)
 
 /** What says where a board stands: a board with seats of its own (`roofs`) takes these from the one it is `on`. */
-const SEAT = ['building', 'at', 'facing', 'turn', 'size', 'letters', 'lift', 'stand']
+const SEAT = ['building', 'at', 'facing', 'turn', 'size', 'letters', 'lift', 'stand', 'upright']
 /**
  * The file as the page has it: each board with seats of its own (`"on": "<seat>"`, `"roofs": { "<seat>": { building,
  * at, facing, … } }`) standing on the one it is on, and nothing of the others. Moving such a board back to a roof it
@@ -65,7 +65,8 @@ export function wrong(raw) {
     else if (ids.has(b.id)) say('its id is taken')
     ids.add(b?.id)
     if (typeof b.name !== 'string' || !b.name.trim()) say('it has no name for a link to say')
-    if (!['lettering', 'digital', 'logo'].includes(b.type)) say('its type is lettering, digital or logo')
+    if (!['lettering', 'digital', 'logo', 'neon'].includes(b.type)) say('its type is lettering, digital, logo or neon')
+    if (b.upright !== undefined && b.type !== 'neon') say('only a neon sign stands otherwise in an upright picture')
     if (!whole(b.building) || b.building.length !== 2) say('its building is a point on a roof: [x, z] in cells')
     if (!whole(b.at) || b.at.length !== 3) say('it stands at [x, y, z] in cells')
     if (![0, 1, 2, 3].includes(b.facing)) say('it faces 0 west, 1 north, 2 east or 3 south')
@@ -78,6 +79,17 @@ export function wrong(raw) {
       if (typeof b.to !== 'string' || !/^https:\/\//.test(b.to)) say('a logo leads to an https address')
       continue
     }
+    if (b.type === 'neon') {
+      if (!(b.size > 0 && b.size <= 240)) say('a neon sign\'s size is how tall it is from its arrow\'s top to its point, metres (240 at most)')
+      if (b.turn !== undefined && !Number.isFinite(b.turn)) say('a neon sign\'s turn is where its face looks, degrees clockwise from north')
+      if (typeof b.content?.text !== 'string' || !b.content.text.trim()) say('a neon sign shows { text }: the word down its blade, or the word on its arrow and on a second line the words down its blade')
+      if (b.to !== undefined && (typeof b.to !== 'string' || !b.to.startsWith('/'))) say('it leads to a path of the site, from /')
+      if (b.does !== undefined && (b.does !== 'explore' || b.to !== undefined)) say('only a board that leads nowhere does something, and what it does is explore')
+      if (b.stand !== undefined && !(whole(b.stand) && b.stand.length === 3 && b.does)) say('a board that does something may say where its visitor stands: [x, z] in cells and which way they look, degrees clockwise from north')
+      const up = b.upright
+      if (up !== undefined && !(up && typeof up === 'object' && Object.keys(up).every((k) => ['at', 'size', 'turn'].includes(k)) && (up.at === undefined || (whole(up.at) && up.at.length === 3)) && (up.size === undefined || (up.size > 0 && up.size <= 240)) && (up.turn === undefined || Number.isFinite(up.turn)))) say('a neon sign\'s upright says where it stands in an upright picture: any of at [x, y, z] in cells, size in metres (240 at most) and turn in degrees')
+      continue
+    }
     if (b.type === 'lettering' ? !(b.size > 0 && b.size <= 12) : !(whole(b.size) && b.size.length === 2 && b.size.every((v) => v >= 1.6 && v <= 40))) say('its size is a letter\'s height in metres (lettering) or [wide, high] in metres (digital)')
     if (b.type === 'lettering' ? typeof b.content?.text !== 'string' : typeof b.content?.text !== 'string' && typeof b.content?.image !== 'string') say('lettering shows { text }; a digital board { text } or { image }')
     if (b.colors !== undefined && !(b.type === 'digital' && typeof b.colors?.ink === 'string' && (typeof b.colors.ground === 'string' || (Array.isArray(b.colors.ground) && b.colors.ground.length === 2)))) say('colors are a digital board\'s: { ground: a colour or two, ink: a colour }')
@@ -87,8 +99,24 @@ export function wrong(raw) {
     if (b.stand !== undefined && !(whole(b.stand) && b.stand.length === 3 && b.does)) say('a board that does something may say where its visitor stands: [x, z] in cells and which way they look, degrees clockwise from north')
   }
   const t = file.banner
-  if (t?.upright !== undefined && (typeof t.upright !== 'object' || 'content' in t.upright)) out.push('the banner\'s upright is the round flown where the picture is taller than wide: any of around, radius, bearing, height, rise, speed, size, start')
-  if (t && !(whole(t.around) && (t.radius > 0 || (whole(t.radius) && t.radius.length === 2 && t.radius.every((v) => v > 0))) && t.height > 0 && t.speed > 0 && whole(t.size) && (typeof t.content?.text === 'string' || typeof t.content?.image === 'string'))) out.push('the banner needs content, around [x, z], radius (one, or [half its length, half its breadth] with a bearing), height, speed and size [long, high]')
+  const checkBanner = (b, label, needsContent) => {
+    if (b?.upright !== undefined && (typeof b.upright !== 'object' || 'content' in b.upright)) out.push(`${label}'s upright is the round flown where the picture is taller than wide: any of around, radius, bearing, height, rise, speed, size, start`)
+    if (b?.dir !== undefined && b.dir !== 1 && b.dir !== -1) out.push(`${label}'s dir is 1 or -1`)
+    if (b?.accent !== undefined && (!Number.isInteger(b.accent) || b.accent < 1 || b.accent > 255)) out.push(`${label}'s accent is a palette colour index (1..255)`)
+    const hasContent = !needsContent || typeof b.content?.text === 'string' || typeof b.content?.image === 'string'
+    if (!(whole(b.around) && (b.radius > 0 || (whole(b.radius) && b.radius.length === 2 && b.radius.every((v) => v > 0))) && b.height > 0 && b.speed > 0 && whole(b.size) && hasContent)) out.push(`${label} needs ${needsContent ? 'content, ' : ''}around [x, z], radius (one, or [half its length, half its breadth] with a bearing), height, speed and size [long, high]`)
+  }
+  if (t) checkBanner(t, 'the banner', true)
+  if (file.banners !== undefined) {
+    if (!Array.isArray(file.banners)) out.push('banners is an array of extra banner planes')
+    else for (const [i, extra] of file.banners.entries()) {
+      const label = `extra banner ${i} (${extra?.id ?? 'no id'})`
+      if (typeof extra?.id !== 'string' || !/^[a-z0-9-]+$/.test(extra.id)) out.push(`${label}: its id is lower-case letters, digits and hyphens`)
+      else if (ids.has(extra.id)) out.push(`${label}: its id is taken`)
+      else ids.add(extra.id)
+      if (extra && typeof extra === 'object') checkBanner(extra, label, false)
+    }
+  }
   return out
 }
 

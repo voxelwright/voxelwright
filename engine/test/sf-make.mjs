@@ -95,9 +95,10 @@ const type = async (page, words) => {
     const [sx, sz, yawDeg] = board.stand
     const yaw = (yawDeg * Math.PI) / 180
     e.me.walk(false)
-    Object.assign(e.pose, { x: sx / 10, y: (board.at[1] + 22) / 10, z: sz / 10, yaw, pitch: -0.1 })
+    // (Over every roof: the board's `at` is its own point, which hangs beside the tower, not the roof.)
+    Object.assign(e.pose, { x: sx / 10, y: 300, z: sz / 10, yaw, pitch: -0.1 })
     await new Promise((r) => setTimeout(r, 1500))
-    const foot = e.core ? e.core.feet_at(sx, sz) : (() => { let y = board.at[1] + 40; for (; y > 0 && !e.kind(sx, y, sz); y--); return y + 1 })()
+    const foot = e.core ? e.core.feet_at(sx, sz) : (() => { let y = 3000; for (; y > 0 && !e.kind(sx, y, sz); y--); return y + 1 })()
     Object.assign(e.pose, { x: sx / 10, y: (foot + 18.5) / 10, z: sz / 10, yaw, pitch: -0.1 })
     e.me.view = 'behind'
     e.me.standOff = 1
@@ -120,7 +121,7 @@ const type = async (page, words) => {
     const hz = Math.ceil((across ? t.size[0] : t.size[2]) / 2)
     const cx = t.at[0], cy = t.at[1], cz = t.at[2]
     const topY = cy + t.size[1]
-    // Horizontal clearance from EXPLORE sign box (legs, struts, panels, lamp hoods) in cells.
+    // Horizontal clearance from the PLAY sign's box (its point, beside the tower: boards.box) in cells.
     const gapX = signBox ? Math.max(0, signBox[0] - (cx + hx), (cx - hx) - signBox[3]) : Infinity
     const gapZ = signBox ? Math.max(0, signBox[2] - (cz + hz), (cz - hz) - signBox[5]) : Infinity
     const signClear = Math.hypot(gapX, gapZ)
@@ -202,12 +203,22 @@ const type = async (page, words) => {
   const alive1 = await page.evaluate(() => globalThis.engine.alive.things.length)
   check(car.state === 'there' && alive1 === alive0 + 1, `Enter made it: ${car.state}${car.why ? ` (${car.why})` : ''}, ${car.name}; living things ${alive0} then ${alive1}`)
   const drove = await page.evaluate(async () => {
-    const e = globalThis.engine, t = e.alive.things.at(-1), a = e.alive.where(t)?.at
-    for (let i = 0; i < 30; i++) { e.alive.drive(t, 1, 0, 0); await new Promise((r) => setTimeout(r, 100)) }
-    const b = e.alive.where(t)?.at
-    return a && b ? Math.hypot(b[0] - a[0], b[2] - a[2]) / 10 : -1
+    const e = globalThis.engine, t = e.alive.things.at(-1), start = e.alive.where(t)?.at
+    // Copy `at`: main.ts `writePiecePose` rewrites the piece's double-buffered position array in place each frame (#431).
+    const a = start ? [...start] : null
+    // Drive for 3 s of the page's own play time (capped at 0.1 s/frame as main.ts does), at least 3 s wall and at most 90 s.
+    const held = { frames: 0, seconds: 0 }, t0 = performance.now()
+    const stop = e.watch((gap) => { held.frames++; held.seconds += Math.min(0.1, gap / 1000) })
+    try {
+      while ((held.seconds < 3 || performance.now() - t0 < 3000) && performance.now() - t0 < 90_000) {
+        e.alive.drive(t, 1, 0, 0)
+        await new Promise((r) => setTimeout(r, 100))
+      }
+    } finally { stop() }
+    const end = e.alive.where(t)?.at, b = end ? [...end] : null
+    return { moved: a && b ? Math.hypot(b[0] - a[0], b[2] - a[2]) / 10 : -1, frames: held.frames, seconds: Math.round(held.seconds * 100) / 100, wallS: Math.round((performance.now() - t0) / 100) / 10 }
   })
-  check(drove > 1, `it drives: ${drove.toFixed(2)} m in three seconds`)
+  check(drove.moved > 1, `it drives: ${drove.moved.toFixed(2)} m in ${drove.seconds} s of play (${drove.frames} frames, ${drove.wallS} s on the wall)`)
   await page.screenshot({ path: join(shots, 'car.png') })
 
   // A kept thing of cells: its record, and its cells in the page's own core.
@@ -267,12 +278,12 @@ const type = async (page, words) => {
     const pictured = await e.ask({ wish: 'a fruit stall', typed: true, picture: { type: 'image/png', data: PNG } })
     if (pictured.id) await e.unmake()
     e.making.model = null
-    return { untyped, plain, wild, pictured, asked, ran: globalThis.__ran ?? null, keys: [plainKeys, wildKeys], same: !!plainCells && plainCells.length > 0, cells: [plainCells?.length ?? 0, wildCells?.length ?? 0], alive: e.alive.things.length }
+    return { untyped, plain, wild, pictured, asked, ran: globalThis.__ran ?? null, keys: [plainKeys, wildKeys], same: !!plainCells && plainCells === wildCells, cells: [plainCells?.length ?? 0, wildCells?.length ?? 0], alive: e.alive.things.length }
   }, { plainReply, wildReply, PNG })
   check(modelled.untyped.state === 'refused' && modelled.asked.length === 3, `a wish nobody typed reaches no model (${modelled.untyped.why}); the model was asked ${modelled.asked.length} times for 3 typed wishes`)
   check(modelled.plain.state === 'there' && modelled.asked[0]?.prompt === 'a fruit stall' && modelled.asked[0]?.system > 1000 && modelled.asked[0]?.pictures === 0, `with a stand-in model a new wish is made: ${modelled.plain.state}${modelled.plain.why ? ` (${modelled.plain.why})` : ''}, ${modelled.plain.name}; the model got the brief and the wish`)
   check(modelled.wild.state === 'there' && modelled.ran === null && modelled.keys[0] === modelled.keys[1] && !/script|onload/.test(modelled.keys[1] ?? ''), `a reply with a script and keys of its own: ${modelled.wild.state}, nothing of it ran (${modelled.ran}), the record's keys are the plain one's (${modelled.keys[1]})`)
-  check(modelled.cells[0] > 0 && modelled.cells[0] === modelled.cells[1], `and only its cells could differ: the same ${modelled.cells[0]} cells as the plain reply's, its own part left out`)
+  check(modelled.same && modelled.cells[0] > 0 && modelled.cells[0] === modelled.cells[1], `and only its cells could differ: the same ${modelled.cells[0]} cells as the plain reply's, its own part left out`)
   check(modelled.pictured.state === 'there' && modelled.asked[2]?.pictures === 1, `a picture given goes to the model as a picture (${modelled.asked[2]?.pictures ?? 0}): ${modelled.pictured.state}`)
   await context.close()
 }

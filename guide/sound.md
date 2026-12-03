@@ -143,6 +143,9 @@ There are four buses (`BUS`): `world`, `music`, `play` and `head`. The head bus 
 
 **Beds** are not patches. Rain, wind, fire, surf, the sea overhead, rubble grinding, and the driven vehicle's engine (with its turbo and boost whine), tyres and road roll are code in `dsp.ts` that runs all the time at a level the page sets through `SET`. Every level is clamped to its own range where it is set (`LEAST` and `MOST`).
 
+- **The room and early reflections** (`ACOUSTIC` channels `31..46` and `{ acoustics }` messages in `dsp.ts`): the four-line FDN reverb now takes material-driven high-frequency damping (`ACOUSTIC.roomDamp`, defaulting to `0.55` for exact compatibility with the legacy `0.45` loop filter) alongside a zero-allocation 4-tap fractional-delay early-reflection engine (`erGain`, `erDamp`, `erDelay0..3`, `erGain0..3`, `erPan0..3`) for wall slap-echoes, tunnels, urban canyons, and rooms, plus an architectural `enclosure` channel that shields exterior weather beds inside enclosed buildings.
+- **Voxel-raytraced acoustics** ([acoustics.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/acoustics.ts) + `engine/core/src/acoustics.rs`): `createWasmAcoustics(core)` reads the core's zero-copy 20-float room signature (`acoustics_probe_room`) and 8-float source-to-listener path signature (`acoustics_probe_path`) over the live 10 cm voxel world. Passing an optional `acoustics` probe to `sound()` or `Scene.acoustics` in `world.ts` updates FDN RT60, HF damping, and 4 stereo early-reflection taps as you move or blast walls, and modulates `hear()` gain, low-pass cutoff, and apparent stereo direction through solid masonry or freshly breached doorways and holes.
+
 ```mermaid
 flowchart LR
   V[voices: modes, strings, tones, air] --> LP[each voice's own low-pass and pan]
@@ -152,7 +155,7 @@ flowchart LR
   LP --> RS[room send]
   LP --> HB[head bus]
   B[beds and the driven vehicle] --> WB
-  RS --> RM[room: 12 ms pre-delay, four feedback delay lines] --> WB
+  RS --> RM[room: 12 ms pre-delay, 4-line damped FDN + 4-tap early reflections] --> WB
   WB --> HL[hills: 0.71 s, 1,250 Hz low-pass, 0.34 fed back] --> WB
   WB --> WH[worldHush, then earMuffle low-pass] --> SUM[sum x master]
   MB --> DK[ducked under a loud world, then compressed] --> SUM
@@ -179,7 +182,7 @@ The limiter's look-ahead is why a key on an instrument leaves the synthesiser 3 
 | Time stopped or wound back | the world bus hushed by 0.7 and dulled to 380 Hz for as long as it lasts; on the head bus the `rewind` patch as a deep stroke when time stops, a clock once a second while it stands and up to twelve times a second while it is wound back | `rewind(state, speed)` |
 | A blast landing close | the world bus silent for 50 to 300 ms, the ears dull after (down to 700 Hz) and clearing over a few seconds, and the hills opened so that its boom comes back off them. The page calls it; `blast()` alone does not | `blastHush(strength)` |
 | A blast | a crack for those near and a boom that carries, late by distance. A blast under 8 cells (the hammer) plays nothing here: the hammer is heard through `used()` | `blast()` |
-| The solver's report | a living thing striking something (`told.struck`, with its speed and material): a person bumping a car or wall is silent at walking speed and plays a muted `bodyBump` when running, while vehicle impacts play damped `carBump`, `carCrunch` at speed and `BREAK.glass` on severe crashes (never ringing `HIT.steel`); loose bodies whose speed changed sharply play their five heaviest blows and fold the rest into the rubble's grinding bed | `told()` |
+| The solver's report | a living thing striking something (`told.struck`, with its speed and material): a person bumping a car or wall is silent at walking speed and plays a muted `bodyBump` when running, while vehicle impacts play damped `carBump`, `carCrunch` at speed and `BREAK.glass` on severe crashes (never ringing `HIT.steel`); loose bodies whose speed changed sharply play their five heaviest blows and fold the rest into the rubble's grinding bed; a living body (a driven car, a person) is never read this way, so speeding up and braking make no sound of their own | `told()` |
 | Glass turning to dust | the glass `BREAK` patch | `told()` |
 | Each frame | rain, wind (stronger with height and speed), fire (louder and closer with more flames nearby), surf (the sea looked for in eight directions), the sea overhead | `frame()` |
 | Walking | a step every 75 cm with the eye at head height, hard, soft or loose by the ground's paving | `frame()` |
@@ -222,13 +225,17 @@ Three things change while you drive.
 
 **The cabin.** In the driver's seat (V, offered only when the page is opened with `?seat=1`; see [cameras](/gameplay#cameras)), `world.ts` sets the muffle low-pass to 3,400 Hz instead of 20,000 and the cover to 0.45, so rain, wind and surf play at 55%. Wind is cut by a further 40%. The muffle applies to the synthesized mix, including the FM stations.
 
-**The radio.** `radio.ts` plays four stations in turn on N (`STATIONS`): Radio Off, Bay Drive FM (synthwave, 116 BPM, Dorian), Twin Peaks Chill (Rhodes lo-fi, 86 BPM, Lydian, swung) and Fillmore Funk (funk bass and brass stabs, 108 BPM, Mixolydian). Each is a mood in `RADIO_MOODS`, composed by the same rules and search as the place's music. They are kept out of `MOODS`, which realm rules and the benchmark read, and `resolve()` finds both. The radio has a conductor of its own that plays pieces with no rest between them. A change of station plays a dial click and, on a station, a burst of static, then cuts to the new mood (`cut()` in `conductor.ts`). While a station plays, the place's music is paused.
+**The radio.** `radio.ts` works everywhere — on the main landing page, on foot, and while driving — and plays built-in and custom FM stations in turn on N (`STATIONS`): Radio Off, Bay Drive FM (synthwave, 116 BPM, Dorian), Twin Peaks Chill (Rhodes lo-fi, 86 BPM, Lydian, swung) and Fillmore Funk (funk bass and brass stabs, 108 BPM, Mixolydian). Each is a mood in `RADIO_MOODS`, composed by the same rules and search as the place's music. They are kept out of `MOODS`, which realm rules and the benchmark read, and `resolve()` finds both. The radio has a conductor of its own that plays pieces with no rest between them. A change of station plays a dial click and, on a station, a burst of static, then cuts to the new mood (`cut()` in `conductor.ts`). While a station plays, the place's music is paused.
+
+Bay Drive FM (104.7) carries five original retrowave instrumentals after “Golden Gate Overdrive” in its recorded rotation. “Afterburn on Army” opens the set at 132 BPM, followed by “Saltwater VHS,” “Sutro Afterimage,” “Pacific in Reverse,” and the 140 BPM closer “Last Exit Daybreak.”
 
 - The horn ducks the radio by 60%. A hard landing or a crash ducks it for a moment. It never drops below 32%, and it comes back slowly.
-- Getting out turns it off. Getting back in brings the last station back after 0.42 s.
-- It starts on Bay Drive FM for a person and off when `navigator.webdriver` is set, unless `?radio=` says otherwise.
+- Playback continues seamlessly between the landing page, walking on foot, and getting in or out of a car.
+- The radio remembers the last station or playlist you used and the exact track and timestamp where you stopped (`localStorage` `voxelwright.radio.pref`, with `ai.ts` `getTrackPosition` / `setTrackPosition` and YouTube `getCurrentTime` / `seekTo`), resuming from that moment when you press Play, switch back to that station, or reload the page.
+- The now-playing line and the station toast name the song and the station, never the model or synth that made it; `test/radio.mjs` fails if a generator credit shows.
+- The radio starts off for new players and stays off when they enter a car. Press N or Play to start Bay Drive FM, or choose a station in the Radio picker. A `?radio=` override can set the starting station.
 
-Open the picker with R while driving, the touch Radio button, or Radio in settings. YouTube plays through its embedded player. Spotify and Apple Music are behind `?radio_providers=all` and require provider configuration. The horn and crashes also duck streaming audio. While driving, `pwa.ts` mirrors the active station or streaming track to `navigator.mediaSession` so lock screens, Control Center and hardware media keys control playback and station or track changes.
+Open the picker from the Radio key (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), `Shift+N` (`R` while driving), Radio in settings, or by tapping the station toast. YouTube plays through its embedded player. Spotify and Apple Music are behind `?radio_providers=all` and require provider configuration. The horn and crashes also duck streaming audio. Whenever radio is active, `pwa.ts` mirrors the active station or streaming track to `navigator.mediaSession` so lock screens, Control Center and hardware media keys control playback and station or track changes.
 
 **Pass-by whooshes.** Above 70 km/h, a `whoosh` patch (a band of noise sweeping from 2,800 Hz down to 260 Hz) and a lower `whooshTail` 55 ms later are played on the side something passes. They are triggered three ways:
 
@@ -310,7 +317,7 @@ When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.
   # Preview fal.ai ElevenLabs SFX v3 catalog (~$0.50 for all 16 seamless beds + 101 bespoke SFX)
   node engine/sound/generate-ai-audio.mjs --provider fal --dry-run
 
-  # Generate all beds and SFX via fal.ai (uses FAL_KEY or macOS Keychain `village-fal`)
+  # Generate all beds and SFX via fal.ai (uses FAL_KEY or the OS keyring `village-fal`: macOS Keychain or Linux `secret-tool`)
   node engine/sound/generate-ai-audio.mjs --provider fal
 
   # Generate place music & car radio tracks via Gemini Interactions API (Lyria 3 Clip / Pro)
@@ -394,8 +401,10 @@ node test/judged.mjs    # Node and uv
 node test/heard.mjs     # the installed Chrome
 node test/played.mjs    # the installed Chrome
 node test/sounded.mjs   # the real server and Chrome
+node test/drive-quiet.mjs # the real page and Chrome
 node test/radio.mjs     # Node, then the installed Chrome (--node-only for Node alone)
 node test/sound-combat.mjs # Node only: offline DSP checks for combat, lightsabers, ballistics, and tennis
+node test/acoustics.mjs    # Node only: compiled Wasm core voxel acoustics + Synth early reflections, RT60, breach diffraction & CEILING
 node test/ai-audio.mjs  # Node + Chrome: Lyria 3 CLI/importer/slicer + real Web Audio Google AI playback & ceiling
 node test/audio-workbench.mjs # Node + Chrome: Audio Workbench service, HTTP + stdio MCP, radio CRUD & web UI
 node test/listen.mjs --out clip.webm   # not a check: records picture and sound together
@@ -407,11 +416,13 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 | `audio-workbench` | Audio Workbench catalog & prompt persistence, staged regeneration/upload/URL drafts, A/B waveform analysis, FM radio station & multi-track playlist CRUD, HTTP & stdio `voxelwright-audio` MCP, kit files served same-origin (and on `*.ts.net`) with nothing outside `kit/`, `blocks/` and `probe/`, and the Chrome web UI on kit parts with no part or canvas build-up over 20 cue switches; at 1440×900, 390×844 and 844×390 every view and sub-tab has no sideways scroll, no clipped tabs, selects or key banks, and no tab legend on its indicator, and landscape shows the list beside the detail |
 | `sound` | patches do what their words say (steel rings longer than brick, a bigger piece is lower, strings are in tune), the form refuses what is not a patch, nothing passes the ceiling, and what a block costs |
 | `sound-combat` | every combat, lightsaber, ballistic, and tennis patch validates as strict data, renders non-silent output under `CEILING` with zero NaN/Inf, and hits its spectral/modulation checks (`parryClash` brighter than `bluntHit`/`shockwaveBoom`, `saberUpdate` Doppler pitch/brightness modulation, open vs occluded shockwave, sweet-spot vs rim tennis pop) |
+| `acoustics` | compiled Wasm core 32–64 ray room probes (open sky vs concrete tunnel slap-echo vs concrete/wood/foliage rooms) and live wall-breach diffraction wired into `dsp.ts` `Synth` and `world.ts` `hearing()` at 44.1 and 48 kHz with zero NaNs and strict `CEILING` headroom |
 | `music` | the rules measure what they say, the search beats chance, every note is in the mood's scale, a handover leaves no hole and no click |
 | `judged` | the judge, above |
 | `heard` | the real page with its sound tapped as it leaves the synthesiser: what the page does makes the sound it should, when it should, as loud as it should |
 | `played` | the lab with real keys and touches: a key sounds the right note soon, a held note lasts as long as the key, a piano key let go is damped |
 | `sounded` | a rule's sound on the real server and page: placed where the rule put it, late by distance, and what no rule should send is not heard |
+| `drive-quiet` | a car driven on clear road up to about 55 km/h and braked plays no struck-material sound (a driven car's own speed changes once rang `HIT.steel` a few times a second) |
 | `radio` | each station composes in scale with no gap and stays under the ceiling, the tuning sounds and whooshes are bounded, a whoosh is silent below 70 km/h, pans to its side and sweeps down; in Chrome, N cycles stations, the name shows and fades, the station is remembered, the horn ducks it, and the near-miss event whooshes |
 
 `listen.mjs` records a clip for someone who was not there; it measures nothing. No check can say whether a hammer on brick sounds like one. That is what the lab is for.

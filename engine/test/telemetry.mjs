@@ -17,6 +17,8 @@ import { join } from 'node:path'
 import { chrome, serve, still } from './kit.mjs'
 import { anomalySignature, briefForCluster, classifyFeedback, parseSince, scanInbox } from '../scan.mjs'
 import { replayBundle } from '../replay.mjs'
+import { imagePinFromClick } from '../page/feedback.ts'
+import { createRecorder } from '../page/recorder.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -36,6 +38,45 @@ check(classifyFeedback('the car passed through another car on Market St') === 'v
 check(classifyFeedback("I'm stuck inside a wall") === 'stuck', 'classifyFeedback maps stuck reports')
 check(classifyFeedback('huge fps lag spike when blasting') === 'perf', 'classifyFeedback maps perf reports')
 check(parseSince('30m') === 1_800_000 && parseSince('24h') === 86_400_000 && parseSince('all') === Infinity, 'parseSince parses durations')
+
+// Portrait phone screenshot inside 16:9 contain box maps clicks to exact image [u, v] (#394)
+{
+  const box = { left: 100, top: 50, width: 480, height: 270 }
+  const portrait = { width: 390, height: 844 }
+  // scale = 270 / 844, drawnW = 390 * (270/844) ≈ 124.763, offX = (480 - 124.763) / 2 ≈ 177.618
+  const leftEdge = imagePinFromClick(box, portrait, 100 + 177.62, 50 + 135)
+  const rightEdge = imagePinFromClick(box, portrait, 100 + 302.38, 50 + 135)
+  const mid = imagePinFromClick(box, portrait, 100 + 240, 50 + 135)
+  check(
+    Boolean(leftEdge && rightEdge && mid && leftEdge.u <= 0.01 && rightEdge.u >= 0.99 && Math.abs(mid.u - 0.5) < 0.01 && Math.abs(mid.v - 0.5) < 0.01),
+    `imagePinFromClick maps portrait image inside 16:9 box accurately (left=${leftEdge?.u}, mid=${mid?.u}, right=${rightEdge?.u})`,
+  )
+}
+
+// Cancelled report (submit: false) must NOT log a feedback event; submitFeedback does (#394)
+{
+  const unitRec = createRecorder({
+    build: 'unit', localRealm: null, bay: false,
+    env: () => ({}), release: async () => null, gpuFaults: () => [],
+    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {}, live: () => false, top: 'moving', locked: false, always: () => {}, use: () => {}, hold: () => {}, thumb: null, stickSide: 'left' },
+    pose: { x: 0, y: 10, z: 0, yaw: 0, pitch: 0 }, fov: () => 70,
+    view: () => ({ eye: [0, 100, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }),
+    march: { pick: async () => null }, me: { on: false, feet: null, aloft: false, canopy: false },
+    alive: { riding: null, rider: null, things: [], where: () => null, telemetry: null, damage: () => null, struck: [] },
+    street: () => null, worldStats: () => ({ wanted: 0, stale: 0, ready: 1, poolUsed: 0, poolWords: 100, full: 0, crashed: 0 }),
+    mended: () => ({ movers: 0, makers: 0 }), tileFails: () => 0,
+    perf: () => ({ frameMs: 16, gpuMs: 4, cpuMs: 2, scale: 1, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }),
+    settings: () => ({ hour: 12, rain: 0, fog: 0, graphics: 'high', hud: null }),
+    clock: () => 0, groundAt: () => 0, topAt: () => 6, worldKind: () => 0, whereLabel: () => '',
+    endpointBase: null, storage: null,
+  })
+  const preview = await unitRec.report('', { screenshot: false, submit: false })
+  const fbAfterCancel = unitRec.events.filter((e) => e.kind === 'feedback').length
+  const offlineSend = await unitRec.submitFeedback(preview.payload)
+  const fbAfterSubmit = unitRec.events.filter((e) => e.kind === 'feedback').length
+  check(fbAfterCancel === 0 && fbAfterSubmit === 1 && offlineSend.sent === false && typeof offlineSend.error === 'string', `report(submit:false) logs 0 feedback events; submitFeedback logs 1 and reports offline error (${fbAfterCancel}/${fbAfterSubmit}, ${offlineSend.error})`)
+  unitRec.enabled = false
+}
 
 const sigA = anomalySignature({ kind: 'vehicle_overlap', detail: { a: { model: 'sedan', road: 'Market' }, b: { model: 'bus', road: 'Market' } } })
 const sigB = anomalySignature({ kind: 'vehicle_overlap', detail: { a: { model: 'bus', road: 'Market' }, b: { model: 'sedan', road: 'Market' } } })
@@ -455,8 +496,35 @@ try {
   const hiddenBefore = await page.evaluate(() => document.querySelector('[data-panel="feedback"]')?.hasAttribute('hidden'))
   check(hiddenBefore === true, 'feedback panel is hidden before F8 (zero HUD footprint)')
 
+  // Double F8 during open must never push two input layers and lock keyboard (#394, #383)
+  const doubleF8 = await page.evaluate(async () => {
+    const e = globalThis.engine
+    const topBefore = e.input.top
+    const fbEventsBefore = e.recorder.events.filter((ev) => ev.kind === 'feedback').length
+    await Promise.all([e.feedback.open(), e.feedback.open()])
+    const openState = e.feedback.isOpen
+    const topWhileOpen = e.input.top
+    e.feedback.close()
+    const topAfterClose = e.input.top
+    const fbEventsAfterCancel = e.recorder.events.filter((ev) => ev.kind === 'feedback').length
+    return { topBefore, openState, topWhileOpen, topAfterClose, fbEventsBefore, fbEventsAfterCancel }
+  })
+  check(
+    doubleF8.openState === true && doubleF8.topWhileOpen === 'feedback' && doubleF8.topAfterClose === doubleF8.topBefore && doubleF8.fbEventsAfterCancel === doubleF8.fbEventsBefore,
+    `double F8 open pops cleanly to "${doubleF8.topAfterClose}" without locking input or logging cancelled feedback event`,
+  )
+
+  // Backdrop click keeps draft text for the next F8 open (#384), then Send clears it
   await page.keyboard.press('F8')
   await page.waitForSelector('[data-panel="feedback"]:not([hidden])', { timeout: 5000 })
+  await page.locator('[data-panel="feedback"] input.fb-text').fill('Draft preserved across backdrop click')
+  await page.locator('[data-panel="feedback"]').click({ position: { x: 4, y: 4 } })
+  await page.waitForFunction(() => document.querySelector('[data-panel="feedback"]')?.hasAttribute('hidden'), null, { timeout: 5000 })
+
+  await page.keyboard.press('F8')
+  await page.waitForSelector('[data-panel="feedback"]:not([hidden])', { timeout: 5000 })
+  const draftRestored = await page.locator('[data-panel="feedback"] input.fb-text').inputValue()
+  check(draftRestored === 'Draft preserved across backdrop click', `feedback modal keeps draft text after backdrop close ("${draftRestored}")`)
   await page.waitForFunction(() => {
     const img = document.querySelector('[data-panel="feedback"] .fb-shot')
     return img && img.complete && img.naturalWidth > 0
@@ -474,7 +542,26 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-panel="feedback"]')?.hasAttribute('hidden'), null, { timeout: 8000 })
   check(true, 'F8 feedback modal submitted to /api/feedback and closed cleanly')
 
-  // Verify ask-bar `/bug ...` one-line submission
+  // Offline / failed `/bug` must open F8 dialog with Download button instead of discarding the report (#394)
+  await page.route('**/api/feedback', (route) => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"offline"}' }))
+  await page.evaluate(() => {
+    const input = document.querySelector('#line')
+    input.focus()
+    input.value = '/bug offline report must not be discarded'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))
+  })
+  await page.waitForSelector('[data-panel="feedback"]:not([hidden])', { timeout: 5000 })
+  const offlineDialog = await page.evaluate(() => {
+    const text = document.querySelector('[data-panel="feedback"] input.fb-text')?.value ?? ''
+    const dlVisible = !document.querySelector('[data-panel="feedback"] .fb-row button')?.hasAttribute('hidden')
+    return { text, dlVisible }
+  })
+  check(offlineDialog.text === 'offline report must not be discarded' && offlineDialog.dlVisible, `/bug offline opens F8 dialog with captured text and Download button (${JSON.stringify(offlineDialog)})`)
+  await page.evaluate(() => globalThis.engine.feedback.close())
+  await page.unroute('**/api/feedback')
+
+  // Verify ask-bar `/bug ...` one-line submission when online
   await page.evaluate(() => {
     const input = document.querySelector('#line')
     input.focus()
@@ -500,6 +587,7 @@ try {
   // Verify mover crash/stall recovery replaces worker and on-foot mode still works (#105)
   const recoveryCheck = await page.evaluate(async () => {
     const e = globalThis.engine
+    e.recorder?.tag?.('fault-injection')
     const before = e.mended.movers
     e.patience = 1500
     e.kill('mover')
@@ -557,8 +645,10 @@ try {
       { id: 'n6', t: 600, at: new Date().toISOString(), kind: 'memory_pressure', severity: 'high', summary: 'JS heap grew +90 MB across 3 resets', detail: { reason: 'reset_leak', growthMb: 90 } },
     ],
   }))
-  const scan = scanInbox(inboxDir, { since: 'all' })
-  check(scan.totals.feedbackCount >= 3 && scan.totals.sessionCount >= 2, `scanInbox read ${scan.totals.feedbackCount} feedback(s) and ${scan.totals.sessionCount} session(s)`)
+  const scanDefault = scanInbox(inboxDir, { since: 'all' })
+  check(scanDefault.totals.skippedFaultInjectionSessions >= 1, `scanInbox skips tagged fault-injection session by default (skipped=${scanDefault.totals.skippedFaultInjectionSessions})`)
+  const scan = scanInbox(inboxDir, { since: 'all', includeFaultInjection: true })
+  check(scan.totals.feedbackCount >= 3 && scan.totals.sessionCount >= 2, `scanInbox read ${scan.totals.feedbackCount} feedback(s) and ${scan.totals.sessionCount} session(s) with includeFaultInjection`)
   check(scan.clusters.some((c) => c.kind === 'player_stuck'), 'scanInbox clustered passive player_stuck anomaly')
   for (const kind of ['console_error', 'hud_overlap', 'hud_safe_area', 'pedestrian_glitch', 'input_lockup', 'memory_pressure']) {
     check(scan.clusters.some((c) => c.kind === kind), `scanInbox clustered ${kind} anomaly`)

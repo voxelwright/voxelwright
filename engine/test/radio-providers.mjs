@@ -209,52 +209,90 @@ console.log('Streaming providers & unified radio (Node unit + mocked SDK adapter
     check(ok && played && Math.abs(amVol - 0.42) < 1e-6 && !auth, 'dormant Apple MusicKit JS v3 provider passes configure, authorize, play, volume, and unauthorize')
   }
 
-  // 4. Unified createRadio lifecycle with YouTube Music: suppression, horn ducking, exit/re-enter resume, FM fallback.
+  // 4. Unified createRadio lifecycle: works on foot & driving, suppresses ambient music, ducks on horn,
+  //    continues seamlessly across car enter/exit, and remembers last station + exact playback moment across reload.
   {
     const hushedBuses = []
+    const radioStore = memoryStorage()
+    const fakePositions = new Map()
+    const fakeAi = {
+      stations: [],
+      stats: { activeTracks: [] },
+      getTrackPosition: (mood) => fakePositions.get(mood) ?? null,
+      setTrackPosition: (mood, trackIndex, offsetSec) => { fakePositions.set(mood, { trackIndex, offsetSec }) },
+      currentRadioTrack: () => null,
+      stepStationTrack: () => false,
+    }
     const fakeVoice = {
       running: true,
       context: { currentTime: 0 },
+      ai: fakeAi,
       play: () => true,
       set: () => {},
       hush: (b) => hushedBuses.push(b),
       hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 0 }),
       flush: () => {},
     }
+    const freshStore = memoryStorage()
+    const freshRadio = createRadio(fakeVoice, { storage: freshStore })
+    freshRadio.setDriving(true)
+    for (let i = 0; i < 20; i++) freshRadio.frame([0, 0, 0], 0, 0.03, 0)
+    check(freshRadio.state.station.id === 'off' && !freshRadio.state.active && !freshRadio.state.playing, 'first car entry keeps a fresh radio off after the startup delay')
+    freshRadio.setDriving(false)
+    freshRadio.dispose()
+
+    const untouchedRadio = createRadio(fakeVoice, { storage: freshStore })
+    check(untouchedRadio.state.station.id === 'off', 'reloading after an untuned drive keeps the radio off')
+    await untouchedRadio.togglePlay()
+    check(untouchedRadio.state.station.id === 'baydrive' && untouchedRadio.state.playing, 'pressing Play on a fresh radio starts Bay Drive FM')
+    untouchedRadio.dispose()
+
+    const queryRadio = createRadio(fakeVoice, { query: new URLSearchParams('radio=fillmore') })
+    queryRadio.frame([0, 0, 0], 0, 0.1, 0)
+    check(queryRadio.state.station.id === 'fillmore' && queryRadio.state.playing, 'an explicit radio query starts the requested station')
+    queryRadio.dispose()
+
     const fakeAmbient = { on: true }
-    let ytVol = 100, ytPlaying = false
-    const ytMock = createYouTubeProvider({
+    let ytVol = 100, ytPlaying = false, ytTime = 0, ytLastSeek = 0
+    const makeMockYt = () => createYouTubeProvider({
       storage: memoryStorage(),
       createPlayer: async ({ onReady, onStateChange }) => {
         queueMicrotask(() => onReady())
         return {
           loadVideoById() { ytPlaying = true; onStateChange(1) },
-          loadPlaylist() { ytPlaying = true; onStateChange(1) },
+          loadPlaylist({ startSeconds }) { ytPlaying = true; if (startSeconds) ytLastSeek = startSeconds; onStateChange(1) },
           playVideo() { ytPlaying = true; onStateChange(1) },
           pauseVideo() { ytPlaying = false; onStateChange(2) },
-          nextVideo() { onStateChange(1) },
-          previousVideo() { onStateChange(1) },
+          nextVideo() { ytTime = 0; onStateChange(1) },
+          previousVideo() { ytTime = 0; onStateChange(1) },
           setVolume(v) { ytVol = v },
+          getCurrentTime() { return ytTime },
+          seekTo(sec) { ytLastSeek = sec; ytTime = sec },
           getVideoData() { return { video_id: '4xDzrJKXOOY', title: 'SF Synth Live', author: 'Lofi Girl' } },
           destroy() {},
         }
       },
     })
+    const ytMock = makeMockYt()
     const radio = createRadio(fakeVoice, {
       ambient: fakeAmbient,
       query: new URLSearchParams('radio=0'),
       providers: { youtube: ytMock },
+      storage: radioStore,
     })
+    // Choosing music on foot starts playback immediately and suppresses ambient music!
     await radio.selectPlaylist(CURATED_PLAYLISTS.youtube[0])
-    check(!ytPlaying && fakeAmbient.on, 'choosing music on foot saves it without starting playback')
-    radio.setDriving(true)
-    const starting = radio.selectPlaylist(CURATED_PLAYLISTS.youtube[0])
-    radio.setDriving(false)
-    check(!await starting && !ytPlaying && fakeAmbient.on, 'exiting while the player initializes cancels pending playback')
-    radio.setDriving(true)
-    await radio.selectPlaylist(CURATED_PLAYLISTS.youtube[0])
-    check(radio.state.provider === 'youtube' && radio.state.active && ytPlaying && !fakeAmbient.on && hushedBuses.includes(BUS.music), 'selecting YouTube Music suppresses ambient & procedural music bus cleanly')
+    check(radio.state.provider === 'youtube' && radio.state.active && ytPlaying && !fakeAmbient.on && hushedBuses.includes(BUS.music), 'selecting YouTube Music on foot starts playback and suppresses ambient & procedural music bus cleanly')
 
+    // Pausing while an external stream is initializing cancels pending playback.
+    await radio.togglePlay()
+    const starting = radio.selectPlaylist(CURATED_PLAYLISTS.youtube[1])
+    await radio.togglePlay()
+    check(!await starting && !ytPlaying && fakeAmbient.on, 'pausing while the player initializes cancels pending playback')
+
+    // Enter car, play YouTube, duck on horn, then exit car -> continues seamlessly on foot!
+    radio.setDriving(true)
+    await radio.selectPlaylist(CURATED_PLAYLISTS.youtube[0])
     radio.setHorn(true)
     for (let i = 0; i < 20; i++) radio.frame([0, 0, 0], 0, 0.03, 50)
     const ducked = ytVol
@@ -263,16 +301,47 @@ console.log('Streaming providers & unified radio (Node unit + mocked SDK adapter
     const recovered = ytVol
     check(ducked <= 50 && recovered >= 92, `horn ducks YouTube Music volume smoothly (${ducked}% -> ${recovered}%)`)
 
+    ytTime = 84.5
     radio.setDriving(false)
-    check(!ytPlaying && fakeAmbient.on, 'exiting car pauses YouTube Music and restores ambient music')
-    radio.setDriving(true)
-    for (let i = 0; i < 20; i++) radio.frame([0, 0, 0], 0, 0.03, 0)
-    await new Promise((r) => setTimeout(r, 20))
-    check(radio.state.provider === 'youtube' && radio.state.active && ytPlaying, 're-entering car automatically resumes remembered YouTube Music stream')
+    check(radio.state.provider === 'youtube' && radio.state.active && ytPlaying && !fakeAmbient.on, 'exiting car keeps YouTube Music playing seamlessly on foot')
 
-    radio.tune('baydrive')
-    check(radio.state.provider === 'fm' && radio.state.station.id === 'baydrive' && !ytPlaying, 'tuning back to offline FM pauses YouTube Music cleanly')
+    // Pause YouTube at 84.5s, reload into a fresh createRadio with the same storage -> restores playlist & resumes at 84.5s!
+    await radio.togglePlay()
+    check(!ytPlaying && Math.abs(radio.state.positionSec - 84.5) < 0.1, `pausing YouTube saves exact playback moment (${radio.state.positionSec}s)`)
     radio.dispose()
+
+    ytLastSeek = 0
+    ytTime = 0
+    const reloadedYt = createRadio(fakeVoice, {
+      ambient: fakeAmbient,
+      providers: { youtube: makeMockYt() },
+      storage: radioStore,
+    })
+    check(reloadedYt.state.provider === 'youtube' && reloadedYt.state.playlist?.id === CURATED_PLAYLISTS.youtube[0].id && Math.abs(reloadedYt.state.positionSec - 84.5) < 0.1 && !reloadedYt.state.playing, 'reloading restores last YouTube station & saved moment without auto-loading SDK on cold load')
+    await reloadedYt.togglePlay()
+    check(ytPlaying && Math.abs(ytLastSeek - 84.5) < 0.1, `pressing Play resumes YouTube from the exact saved moment (${ytLastSeek}s)`)
+
+    // Tune FM station Twin Peaks Chill, advance AI track position to track 2 @ 73.2s, turn Radio Off ->
+    // Play & full reload both restore Twin Peaks Chill track 2 at 73.2s!
+    reloadedYt.tune('twinpeaks')
+    check(reloadedYt.state.provider === 'fm' && reloadedYt.state.station.id === 'twinpeaks' && !ytPlaying, 'tuning back to offline FM pauses YouTube Music cleanly')
+    fakePositions.set('twinpeaks', { trackIndex: 2, offsetSec: 73.2 })
+    reloadedYt.tune('off')
+    check(reloadedYt.state.station.id === 'off' && reloadedYt.state.lastStation?.id === 'twinpeaks' && Math.abs(reloadedYt.state.positionSec - 73.2) < 0.1, 'turning Radio Off keeps last station (Twin Peaks Chill) and stopped timestamp (73.2s)')
+    await reloadedYt.togglePlay()
+    const resumedPos = fakePositions.get('twinpeaks')
+    check(reloadedYt.state.station.id === 'twinpeaks' && resumedPos?.trackIndex === 2 && Math.abs((resumedPos?.offsetSec ?? 0) - 73.2) < 0.1, 'Play from Off resumes last FM station from the exact stopped track & moment')
+    reloadedYt.dispose()
+
+    fakePositions.clear()
+    const reloadedFm = createRadio(fakeVoice, {
+      ambient: fakeAmbient,
+      providers: { youtube: makeMockYt() },
+      storage: radioStore,
+    })
+    const seededPos = fakePositions.get('twinpeaks')
+    check(reloadedFm.state.station.id === 'twinpeaks' && seededPos?.trackIndex === 2 && Math.abs((seededPos?.offsetSec ?? 0) - 73.2) < 0.1, 'reloading restores last FM station and seeds saved track & offset (track 2 @ 73.2s)')
+    reloadedFm.dispose()
   }
 }
 
@@ -423,21 +492,21 @@ try {
 
   // Horn smoothly ducks YouTube volume (0..100) and recovers on release.
   await page.keyboard.down('KeyH')
-  await page.waitForTimeout(320)
+  await page.waitForFunction(() => globalThis.__mockYtVol <= 55, null, { timeout: 4000 }).catch(() => {})
   const ytDucked = await page.evaluate(() => globalThis.__mockYtVol)
   await page.keyboard.up('KeyH')
-  await page.waitForTimeout(950)
+  await page.waitForFunction(() => globalThis.__mockYtVol >= 90, null, { timeout: 5000 }).catch(() => {})
   const ytRecovered = await page.evaluate(() => globalThis.__mockYtVol)
   bcheck(ytDucked <= 55 && ytRecovered >= 90, `horn smoothly ducks YouTube Music volume (${ytDucked}% -> ${ytRecovered}%)`)
 
-  // Exit car pauses YouTube & hides mini-player; re-enter resumes YouTube & restores mini-player.
+  // Exit car keeps YouTube playing & mini-player visible on foot; re-entering car keeps playing seamlessly!
   await page.evaluate(() => globalThis.engine.alive.mount(null))
   await page.waitForTimeout(250)
-  const outOk = await page.evaluate(() => !globalThis.__mockYt.snapshot().playing && document.querySelector('[data-panel="radio-yt"]')?.hidden === true)
+  const outOk = await page.evaluate(() => globalThis.__mockYt.snapshot().playing && globalThis.engine.ears.radio.state.provider === 'youtube' && document.querySelector('[data-panel="radio-yt"]')?.hidden === false)
   await page.evaluate(() => { const e = globalThis.engine; e.alive.mount(e.alive.things[0]) })
-  await page.waitForTimeout(750)
+  await page.waitForTimeout(450)
   const backOk = await page.evaluate(() => globalThis.__mockYt.snapshot().playing && globalThis.engine.ears.radio.state.provider === 'youtube' && document.querySelector('[data-panel="radio-yt"]')?.hidden === false)
-  bcheck(outOk && backOk, 'exiting car pauses YouTube & hides mini-player; re-entering car resumes remembered playlist')
+  bcheck(outOk && backOk, 'exiting car keeps YouTube playing on foot with visible mini-player, and re-entering continues seamlessly')
 
   // Switching back to offline FM pauses YouTube & hides mini-player.
   await page.evaluate(() => globalThis.engine.ears.radio.tune('baydrive'))

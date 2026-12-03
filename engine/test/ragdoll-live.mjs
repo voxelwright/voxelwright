@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { read } from '../page/told.ts'
 import { figure } from '../page/people.ts'
+import { strikePedestrians } from '../page/vehicle-pedestrian.ts'
 import { wheels } from '../page/wheels.ts'
 import { RagdollLiveController } from '../page/ragdoll-live.ts'
 import { BONE, BONE_COUNT, POSE_TAG, RAGDOLL_MODE, packPoseWords } from '../page/ragdoll-bridge.ts'
@@ -23,8 +24,9 @@ const vehicle = {
 }
 const view = { eye: [0, 0, 50], forward: [0, 0, -1], up: [0, 1, 0], right: [1, 0, 0], tanHalf: 1 }
 for (let mask = 0; mask < 16; mask++) {
+  // The top four bits are not read (they were panels, #332): set, they change nothing.
   for (let panels = 0; panels < 16; panels++) {
-    const words = Uint32Array.of(11, 12, 21, 0, 3, 4, 0, 0, 0, 7 | (171 << 8) | (127 << 16) | (mask << 24) | (panels << 28), 0, 0, 0, 0)
+    const words = Uint32Array.of(11, 12, 21, 0, 3, 4, 0, 0, 0, 15 | (171 << 8) | (127 << 16) | (mask << 24) | (panels << 28), 0, 0, 0, 0)
     const f = new Float32Array(words.buffer)
     f[3] = 12.5
     f.set([0.75, -0.25, 1], 6)
@@ -32,8 +34,8 @@ for (let mask = 0; mask < 16; mask++) {
     const [live] = read(words).live
     assert.deepEqual(live, {
       id: 21, speed: 12.5, feet: 3, touches: 4, go: 0.75, turn: -0.25, rise: 1,
-      aloft: true, boosting: true, launching: true, boost: 171 / 255, burnout: 127 / 255,
-      frame: [0, 1, 0, 0], detachedWheels: mask, detachedPanels: panels,
+      aloft: true, boosting: true, launching: true, needsRepair: true, boost: 171 / 255, burnout: 127 / 255,
+      frame: [0, 1, 0, 0], detachedWheels: mask,
     })
     vehicle.detachedWheels = live.detachedWheels
     renderer.step(1 / 60, [vehicle], () => 0)
@@ -49,6 +51,30 @@ renderer.prepare({ size: [800, 600] }, view)
 assert.equal(renderer.count, 4)
 renderer.step(1 / 60, [], () => 0)
 assert.equal(renderer.count, 0)
+
+// A 4 m car travels 10 m in one busy step. Neither end pose overlaps the pedestrian in its path.
+const body = { size: [40, 12, 16], com: [16, 5, 8] }
+const level = [0, 0, 0, 1], quarterTurn = [0, Math.SQRT1_2, 0, Math.SQRT1_2]
+const people = [
+  { seed: 1, at: [0, 0, 0] }, { seed: 2, at: [0, 0, 12] },
+  { seed: 3, at: [0, 24, 0] }, { seed: 4, at: [0, -25, 0] },
+]
+function contacts(fromPos, toPos, rot = level, seconds = 0.1) {
+  const hits = new Map()
+  strikePedestrians(body, { fromPos, toPos, fromRot: rot, toRot: rot }, seconds, people, (p, impulse) => hits.set(p.seed, impulse))
+  return hits
+}
+const forward = contacts([-50, 5, 0], [50, 5, 0])
+assert.deepEqual([...forward.keys()], [1], 'both ends miss; sweep hits only the pedestrian in the lane and on its level')
+assert.ok(forward.get(1)[0] > 450 && forward.get(1)[2] === 0)
+assert.ok(contacts([50, 5, 0], [-50, 5, 0]).get(1)[0] < -450, 'reversing pushes backwards')
+assert.deepEqual([...contacts([0, 5, -50], [0, 5, 50]).keys()], [1, 2], 'a sideways skid hits both pedestrians')
+assert.deepEqual([...contacts([-50, 5, 21], [50, 5, 21], quarterTurn).keys()], [1, 2], 'turned nose and offset centre of mass')
+assert.equal(contacts([0, 5, 0], [0, 5, 0]).size, 0, 'parked on the same spot')
+assert.equal(contacts([0, 5, 0], [0.2, 5.4, 0]).size, 0, 'suspension settling')
+assert.equal(contacts([-3000, 5, 0], [0, 5, 0]).size, 0, 'position discontinuity')
+assert.equal(contacts([0, 5, 0], [5, 5, 0], level, 0).size, 0, 'no simulation step')
+console.log('PASS: vehicle sweeps, close passes, stacked roads, reverse and sideways impulses, parked and repositioned cars')
 
 const controller = new RagdollLiveController()
 const calls = [], cues = [], settled = []
@@ -75,6 +101,8 @@ function ingest(missingLimbs, mode, id = 17) {
 }
 
 assert.equal(ingest(0, RAGDOLL_MODE.FullRagdoll, 303), undefined)
+assert.equal(ingest(0, RAGDOLL_MODE.Locomotion), undefined, 'an upright spawn pose can arrive after the hit was posted')
+assert.equal(settled.length, 0)
 const pose = ingest(0, RAGDOLL_MODE.FullRagdoll)
 assert.equal(pose.limbs.length, 13)
 function draw(ragdollPose) {
@@ -101,13 +129,25 @@ assert.equal(ingest(0, RAGDOLL_MODE.Locomotion), undefined)
 assert.equal(settled[0][0], npc)
 assert.equal(controller.detachedFor(npc), undefined)
 
+// Someone no longer drawn limp is forgotten: the mover lets their ragdoll go, and the next blow makes a new one.
+calls.length = 0
+assert.ok(await hit(BONE.Chest))
+assert.ok(ingest(0, RAGDOLL_MODE.FullRagdoll))
+controller.forget(npc)
+assert.equal(controller.poseFor(npc), undefined)
+assert.equal(ingest(0, RAGDOLL_MODE.FullRagdoll), undefined, 'the old ragdoll is no longer theirs')
+assert.ok(await hit(BONE.Chest))
+assert.deepEqual(calls.map(c => c[0]), ['spawn', 'hit', 'spawn', 'hit'])
+controller.forget(npc)
+cues.length = 3
+
 const pending = controller.onHitOrBlast(npc, feet, impulse, BONE.Chest, mover)
 controller.clear()
 assert.equal(await pending, false)
 assert.equal(await controller.onHitOrBlast(npc, feet, impulse, BONE.Chest, { ...mover, ragdollSpawn: () => 0 }), false)
 assert.equal(await controller.onHitOrBlast(npc, feet, impulse, BONE.Chest, { ...mover, ragdollHit: () => false }), false)
 assert.equal(cues.length, 3)
-console.log('PASS: 256 LIVE flag combinations, wheel instance counts, shared spawn, impact audio, 13 articulated bones, severed subtree, stump cap, recovery and reset')
+console.log('PASS: 256 LIVE flag combinations, wheel instance counts, shared spawn, impact audio, 13 articulated bones, severed subtree, stump cap, recovery, forgetting and reset')
 
 // Optional end-to-end solver check after npm --prefix engine run core.
 if (process.argv.includes('--wasm')) {

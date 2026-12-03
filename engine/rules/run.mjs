@@ -6,6 +6,7 @@
 // than the clock allows (its thread is ended, whatever it was doing); its thread dies; or it fails too often.
 // A rule that is ended stays in the world's file and says why (`doing`): putting it again starts it afresh.
 import { Worker } from 'node:worker_threads'
+import { readMiniGameRule } from '../page/realms.ts'
 
 /** The most rules a world may have: each is a thread and an interpreter (about 40 MB at most). */
 export const RULES_MOST = 16
@@ -64,8 +65,8 @@ export function rules({ people, residents = () => [], things = () => [], city = 
   /** The next thing that waits is sent, if the rule is free. */
   const send = (rule) => {
     if (rule.stopped || !rule.listens || rule.at || !rule.waiting.length || still(rule.id)) return
-    const { event, e } = rule.waiting.shift(), now = Date.now()
-    rule.at = { n: ++rule.sent, event }
+    const { event, e, meta } = rule.waiting.shift(), now = Date.now()
+    rule.at = { n: ++rule.sent, event, meta }
     rule.owed = { left: CALL_MOST, why: `stopped: a call (${event}) took over ${CALL_MOST} ms` }
     rule.thread.postMessage({ n: rule.at.n, json: JSON.stringify({ event, e, now: now / 1000, people: people(rule.id), residents: residents(), things: things(rule.id), city: city(rule.id), keep: rule.keep, does: does(), others: others(rule), voiced: voiced(), realm: realm() }) })
   }
@@ -74,7 +75,7 @@ export function rules({ people, residents = () => [], things = () => [], city = 
     if (m.listens) { rule.owed = null; rule.listens = new Set(Array.isArray(m.listens) ? m.listens.filter((n) => typeof n === 'string').slice(0, 32) : []); rule.waiting = rule.waiting.filter((w) => rule.listens.has(w.event)); return send(rule) }
     if (!rule.at || m.n !== rule.at.n) return
     rule.owed = null
-    const took = Number.isFinite(m.ms) ? m.ms : 0, event = rule.at.event
+    const took = Number.isFinite(m.ms) ? m.ms : 0, event = rule.at.event, meta = rule.at.meta
     rule.at = null
     rule.calls++; rule.ms += took; rule.worst = Math.max(rule.worst, took)
     if (m.broken) return stop(rule, String(m.error).slice(0, 300))
@@ -87,7 +88,7 @@ export function rules({ people, residents = () => [], things = () => [], city = 
       else rule.strikes = Math.max(0, rule.strikes - MENDS)
       // What it keeps is its own, and only so much of it: more than that and it keeps what it had.
       if (wants.keep && typeof wants.keep === 'object' && !Array.isArray(wants.keep)) { if (JSON.stringify(wants.keep).length <= KEEP_MOST) rule.keep = wants.keep; else rule.error = `what the rule keeps is over ${KEEP_MOST} characters: it keeps what it had` }
-      if (!rule.stopped && !still(rule.id)) obey(rule, wants.out, event)
+      if (!rule.stopped && !still(rule.id)) obey(rule, wants.out, event, meta)
     }
     send(rule)
   }
@@ -123,13 +124,18 @@ export function rules({ people, residents = () => [], things = () => [], city = 
     /** A rule is taken out. */
     drop(id) { const rule = all.get(id); if (!rule) return; rule.replaced = true; rule.owed = null; void rule.thread?.terminate(); all.delete(id) },
     /** Something happened: every rule that listens for it (or the one rule `only`, if it does) is sent it, when it is free. A tick is not kept for a rule still at work on the last one. */
-    happen(event, e, only, but) {
+    happen(event, e, only, but, meta) {
       for (const rule of all.values()) {
         if ((only !== undefined && rule.id !== only) || (but !== undefined && rule.id === but)) continue
         if (rule.stopped || (rule.listens && !rule.listens.has(event)) || still(rule.id)) continue
         if (event === 'tick' && (rule.at?.event === 'tick' || rule.waiting.some((w) => w.event === 'tick'))) continue
-        if (rule.waiting.length >= WAITING_MOST) { rule.waiting.shift(); rule.error = `more than ${WAITING_MOST} things waited for the rule: the oldest was left out` }
-        rule.waiting.push({ event, e })
+        if (rule.waiting.length >= WAITING_MOST) {
+          const drop = rule.waiting.findIndex((w) => w.event !== 'start')
+          if (drop >= 0) rule.waiting.splice(drop, 1)
+          else rule.waiting.shift()
+          rule.error = `more than ${WAITING_MOST} things waited for the rule: the oldest was left out`
+        }
+        rule.waiting.push({ event, e, meta })
         send(rule)
       }
     },
@@ -138,4 +144,75 @@ export function rules({ people, residents = () => [], things = () => [], city = 
     /** How each rule is doing, for whoever asks. */
     doing: (actors) => [...all.values()].map((r) => ({ id: r.id, name: r.name, by: r.by, ...(r.given ? { given: true } : {}), running: !r.stopped && !!r.listens, listens: [...(r.listens ?? [])], actors: actors(r.id), calls: r.calls, ms: r.calls ? Number((r.ms / r.calls).toFixed(3)) : 0, worst: Number(r.worst.toFixed(3)), error: r.error, errors: r.errors.map((e) => ({ why: e.why, n: e.n, ago: Math.round((Date.now() - e.at) / 1000) })) })),
   }
+}
+
+/** @typedef {{kind: 'risingLava' | 'risingFlood', height: number} | {kind: 'crumble', vehicle: string, x: number, y: number, z: number} | {kind: 'score', points: number} | {kind: 'extract', vehicle: string}} MiniGameEffect */
+
+/**
+ * Start a run from snapshot descriptors. The host supplies simulation time and vehicle ground contacts in metres.
+ * Each tick returns effects to apply in descriptor order. Scoring and extraction are per run, trails per vehicle.
+ * @param {readonly import('../page/realms.ts').MiniGameRule[]} descriptors
+ */
+export function miniGameRun(descriptors) {
+  if (descriptors.length > 64) throw new RangeError('Too many mini-game rules')
+  const active = descriptors.map(rule => ({ rule: readMiniGameRule(rule), contacts: new Map(), extracted: false }))
+  let elapsed = 0
+  return {
+    /** @param {number} dt @param {readonly {id: string, x: number, y: number, z: number}[]} vehicles */
+    tick(dt, vehicles) {
+      if (!Number.isFinite(dt) || dt < 0 || !Number.isFinite(elapsed + dt)) throw new RangeError('Invalid simulation step')
+      const previous = elapsed
+      elapsed += dt
+      /** @type {MiniGameEffect[]} */
+      const effects = []
+      const present = new Set(vehicles.map(v => v.id))
+      for (const state of active) {
+        const r = state.rule
+        switch (r.kind) {
+          case 'risingFlood': case 'risingLava':
+            effects.push({ kind: r.kind, height: r.height + elapsed * r.rate })
+            break
+          case 'crumblingTrail':
+            for (const id of state.contacts.keys()) if (!present.has(id)) state.contacts.delete(id)
+            for (const { id, x, y, z } of vehicles) {
+              const last = state.contacts.get(id)
+              if (last && Math.hypot(x - last.x, z - last.z) < r.spacing) continue
+              if (last) effects.push({ kind: 'crumble', ...last, vehicle: id })
+              state.contacts.set(id, { x, y, z })
+            }
+            break
+          case 'timedScore': {
+            const periods = Math.floor(elapsed / r.interval) - Math.floor(previous / r.interval)
+            if (periods) effects.push({ kind: 'score', points: periods * r.points })
+            break
+          }
+          case 'extraction': {
+            if (state.extracted || elapsed < r.seconds) break
+            const vehicle = vehicles.find(v => Math.hypot(v.x - r.x, v.z - r.z) <= r.radius)
+            if (vehicle) { state.extracted = true; effects.push({ kind: 'extract', vehicle: vehicle.id }) }
+            break
+          }
+        }
+      }
+      return effects
+    },
+    /** @param {number} material Returns the last matching contact override. */
+    material(material) {
+      const match = active.findLast(({ rule }) => rule.kind === 'material' && rule.material === material)?.rule
+      return match?.kind === 'material' ? { bounce: match.bounce, friction: match.friction } : null
+    },
+  }
+}
+
+/**
+ * Entries for the world's existing 'does' map. A spoken rule can ask world.risingLava({height, rate}), etc.
+ * The host owns acceptance, replacement and the per-world rule budget. It receives the originating rule id.
+ * @param {(owner: string, descriptor: import('../page/realms.ts').MiniGameRule) => void} install
+ */
+export function miniGameCommands(install) {
+  const commands = new Map()
+  for (const kind of ['risingLava', 'risingFlood', 'crumblingTrail', 'material', 'timedScore', 'extraction']) {
+    commands.set(kind, (owner, fields) => install(owner.id, readMiniGameRule({ ...fields, kind })))
+  }
+  return commands
 }

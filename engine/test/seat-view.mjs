@@ -20,12 +20,12 @@
 //
 //   node test/seat-view.mjs [--out dir] [--shelf dir]   dir: the seat's pictures, and the street's without the car
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DRIVE_CAM_LABELS, DRIVE_CAM_MODES } from '../page/drive-cam.ts'
 import { car } from '../page/living.ts'
-import { arg, here, start, still } from './kit.mjs'
+import { arg, here, shotBuffer, start, still } from './kit.mjs'
 
 const out = arg('out', '') && resolve(arg('out', ''))
 if (out) mkdirSync(out, { recursive: true })
@@ -61,7 +61,7 @@ try {
   // The realm's parked saloon, as sf/build.mjs keeps it.
   const record = join(shelf, '1cb43f52cfc96e74e974e0a7.json')
   if (existsSync(record)) {
-    const kept = spawnSync(process.execPath, [join(here, 'sf/kept.mjs'), record, join(made, 'kept.json'), '--name', 'grey saloon'], { encoding: 'utf8' })
+    const kept = spawnSync(process.execPath, [join(here, 'sf/kept.mjs'), record, join(made, 'kept.json'), '--name', 'Marconi 3'], { encoding: 'utf8' })
     if (kept.status !== 0) throw new Error(`sf/kept.mjs: ${kept.stderr}`)
     const m = JSON.parse(readFileSync(join(made, 'kept.json'), 'utf8'))
     cars.push({ id: 'kept-saloon', name: m.name, size: m.size, cells: cells(m.body, m.size), motor: m.motor, controls: m.controls, seats: m.seats, eye: m.eye, fine: (m.fine ?? []).map((f) => ({ size: f.size, per: f.per, low: f.low, cells: cells(f, f.size) })) })
@@ -99,7 +99,9 @@ function firstMet(c, eye, side, down) {
 const BAND = { x: [0.38, 0.62], y: [0.28, 0.42] }
 /** The picture as shown, 160 by 90, as brightness 0 to 1: the band's pixels. */
 const band = async (page, path) => {
-  const png = (await page.screenshot(path ? { path } : {})).toString('base64')
+  const buf = await shotBuffer(page)
+  if (path) writeFileSync(path, buf)
+  const png = buf.toString('base64')
   return page.evaluate(async ([png, B]) => {
     const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())
     const paper = new OffscreenCanvas(160, 90).getContext('2d')

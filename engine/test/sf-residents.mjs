@@ -176,6 +176,18 @@ check(
   `custom ring caps enforced cleanly (R1=${tightLod.stats.ring1}, R2=${tightLod.stats.ring2}, R3=${tightLod.stats.ring3}, capped=${tightLod.stats.capped})`,
 )
 
+// Over-cap Ring 1 walkers must demote to Ring 2 (not disappear) when Ring 2 has room (#381).
+const uncappedR1 = serverGraph.query(COLUMBUS, { reach: RING1_RADIUS, t: 4200, hour: 13.0, rain: 0, applyCaps: false })
+const demotedR1 = serverGraph.query(COLUMBUS, { reach: RING1_RADIUS, t: 4200, hour: 13.0, rain: 0, caps: { 1: 2, 2: 100, 3: 100 } })
+check(
+  uncappedR1.people.length >= 4 &&
+    demotedR1.stats.ring1 === 2 &&
+    demotedR1.stats.ring2 === uncappedR1.people.length - 2 &&
+    demotedR1.stats.capped === 0 &&
+    demotedR1.people.length === uncappedR1.people.length,
+  `over-cap Ring 1 walkers demote to Ring 2 instead of popping out (uncapped=${uncappedR1.people.length}, R1=${demotedR1.stats.ring1}, R2=${demotedR1.stats.ring2}, capped=${demotedR1.stats.capped})`,
+)
+
 // Seamless Ring 3 -> Ring 2 -> Ring 1 transition with zero position/yaw jump.
 const macroPed = fullLod.people.find((p) => p.lod === 3)
 let transitionDelta = Infinity, yawDelta = Infinity, ringSeq = []

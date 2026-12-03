@@ -49,15 +49,17 @@ In the game page, `?sound=0` turns sound off, `?audio=ai` (default) or `?audio=s
 To generate or import AI audio assets into `engine/page/sound/ai/` (Google AI Lyria 3 for music/radio + fal.ai ElevenLabs SFX v3 for beds/SFX):
 
 ```sh
-node engine/sound/generate-ai-audio.mjs --provider fal --dry-run
-node engine/sound/generate-ai-audio.mjs --provider fal
-GEMINI_API_KEY=... node engine/sound/generate-ai-audio.mjs --provider gemini --only music,radio
-node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
+cd ../..
+node sound/generate-ai-audio.mjs --provider fal --dry-run
+node sound/generate-ai-audio.mjs --provider fal
+GEMINI_API_KEY=... node sound/generate-ai-audio.mjs --provider gemini --only music,radio
+node sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
 ```
 
 To browse every sound, bed, place music track, and FM radio station interactively — inspect prompts/configs, quickly regenerate with same or tweaked settings, upload local audio files or import from links, audition A/B drafts before saving, and add/remove radio tracks or create new FM stations — launch the local Audio Workbench:
 
 ```sh
+cd ../..
 npm run audio   # opens http://127.0.0.1:5750 (also mounts Streamable HTTP MCP at POST /mcp)
 ```
 

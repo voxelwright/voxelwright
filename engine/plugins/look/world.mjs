@@ -6,10 +6,11 @@ const ID = /^[a-z0-9][a-z0-9-]{0,23}$/
 const MATERIALS = ['air', 'earth', 'rock', 'grass', 'sand', 'water', 'asphalt', 'concrete', 'brick', 'plaster', 'wood', 'glass', 'steel', 'leaves', 'roofing', 'lamp']
 const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west']
 /** The most looks a rule may ask for a second (a look round is eight): each walks up to 800 cells of the world. */
-const LOOKS_A_SECOND = 32, EYES = 16
+const LOOKS_A_SECOND = 32, EYES = 16, LOOK_MOST = 800
 const place = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30)
 
-export default ({ folk, look, hear }) => {
+export default ({ folk, look, hear, lookRange }) => {
+  const limit = lookRange ?? LOOK_MOST
   /** By rule: when its second began and how many looks it has had in it. */
   const looked = new Map()
   /** Where a look is from or to: a place, or the eyes of one of the rule's actors or of someone the world knows by that id. */
@@ -36,8 +37,10 @@ export default ({ folk, look, hear }) => {
         if (!to) return wrong(`look "${w.id}" is to: [x, y, z] or an id as for from; or round: true for the eight ways round`)
         const way = to.map((v, a) => v - from[a]), long = Math.hypot(...way)
         if (!(long > 0)) return wrong(`look "${w.id}" is from and to the same place`)
-        const met = look(from, way), clear = !met.at || met.far >= long - 1
-        hear(rule.id, 'seen', { look: w.id, from: at, to: to.map(Math.floor), clear, far: Math.round(Math.min(met.far, long)), ...(clear ? {} : { at: met.at, material: MATERIALS[met.kind & 15] }) })
+        const met = look(from, way)
+        // `look` walks at most `limit` cells (world.mjs `LOOK`): past that with no hit, visibility is unknown (`clear: null`), not clear.
+        const clear = met.at ? met.far >= long - 1 : long <= limit ? true : null
+        hear(rule.id, 'seen', { look: w.id, from: at, to: to.map(Math.floor), clear, far: Math.round(Math.min(met.far ?? limit, long)), ...(clear === false ? { at: met.at, material: MATERIALS[met.kind & 15] } : {}) })
       },
     },
     dropped: (ruleId) => { looked.delete(ruleId) },

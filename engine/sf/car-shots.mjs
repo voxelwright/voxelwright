@@ -4,7 +4,7 @@
 // front corner, off its back corner, from its side and close up; then ridden: from the driver's seat (V) by day, and
 // at night from behind as it brakes and from in front (X) with its lamps lit.
 //
-//   node sf/car-shots.mjs --out <dir> [--cars finecar,coupe,saloon,suv,hatch,van,truck] [--no-ride] [--lib <a library>] [--lod 2]
+//   node sf/car-shots.mjs --out <dir> [--cars finecar,coupe,saloon,suv,hatch,van,truck] [--no-ride] [--lib <a library>] [--lod 2] [--no-detail]
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -23,6 +23,7 @@ if (!given) {
 }
 // Which of its looks: its own (4 and 8 to a body cell), or with --lod 2 the coarser copy the street draws from 20 m to 90 m.
 const lod = Number(arg('lod', '0'))
+const variant = arg('variant', '')
 /** Runs (sf/cars.mjs `runsOf`) as a grid of kinds, base64 of 16-bit kinds: as a page's look takes its cells. */
 function unrun(runs, palette, n, polish = []) {
   const bytes = Buffer.from(runs, 'base64'), cells = new Uint16Array(n)
@@ -34,9 +35,15 @@ function unrun(runs, palette, n, polish = []) {
 const library = {}
 for (const c of JSON.parse(readFileSync(join(lib, 'index.json'), 'utf8')).cars) {
   const r = JSON.parse(readFileSync(join(lib, c.path), 'utf8')), n = (s) => s[0] * s[1] * s[2]
+  const pick = variant ? r.variants?.find((v) => v.name === variant) : null
+  const bodyPal = pick ? pick.body : r.body.palette
   // Its own looks, not the coarser copies of its outside made for far off: the finest and, for a kept car, its inside.
-  const looks = r.looks.filter((l) => (lod ? l.per === lod && Math.abs(l.low[0]) < 0.5 : l.per >= 4)).map((l) => ({ size: l.size, per: l.per, low: l.low, cells: Buffer.from(unrun(l.runs, l.palette, n(l.size), l.roles.map((x) => x === 'paint')).buffer).toString('base64') }))
-  library[c.id] = { name: r.name, size: r.size, body: [...unrun(r.body.runs, r.body.palette, n(r.size))], motor: r.motor, seats: r.seats, eye: r.eye, fine: looks }
+  const looks = r.looks
+    .map((l, idx) => ({ l, idx }))
+    .filter(({ l }) => (lod ? l.per === lod && Math.abs(l.low[0]) < 0.5 : l.per >= 4))
+    .map(({ l, idx }) => ({ size: l.size, per: l.per, low: l.low, ...(l.surface ? { surface: l.surface } : {}), cells: Buffer.from(unrun(l.runs, pick ? pick.looks[idx] : l.palette, n(l.size), l.roles.map((x) => x === 'paint')).buffer).toString('base64') }))
+  // (With its detail atlas where it has one, sf/detail.mjs: `--no-detail` draws its cells alone.)
+  library[c.id] = { id: c.id, name: r.name, size: r.size, body: [...unrun(r.body.runs, bodyPal, n(r.size))], motor: r.motor, seats: r.seats, eye: r.eye, fine: looks, detail: has('no-detail') ? null : r.detail?.png ?? null }
 }
 if (!given) rmSync(lib, { recursive: true, force: true })
 
@@ -56,6 +63,11 @@ try {
       const e = globalThis.engine
       for (const t of e.alive.things) e.alive.vanish(t)
       const ground = Math.round(e.ground(AT[0] / 10, AT[1] / 10) * 10), low = [AT[0], ground + 5, AT[1]]
+      // Its atlas on its outside look, as the street gives it (street.ts): the picture read as it is stored, premultiplied.
+      if (car?.detail && car.fine[0]) {
+        const bytes = Uint8Array.from(atob(car.detail), (ch) => ch.charCodeAt(0))
+        car.fine[0].detail = e.falling.detail(car.id, await createImageBitmap(new Blob([bytes], { type: 'image/png' }), { premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none' }))
+      }
       const making = car ? { name: car.name, cells: Int32Array.from(car.body), size: car.size, low, controls: 'drive', motor: car.motor, ...(car.seats ? { seats: car.seats } : {}), ...(car.eye ? { eye: car.eye } : {}), fine: car.fine } : e.fineCar(low)
       e.hour = 12.5
       await e.alive.spawn(making)
@@ -76,8 +88,8 @@ try {
       await shot(`${id}-${view}`)
     }
     if (has('no-ride')) continue
-    // Ridden: get on from beside the driver's door.
-    await page.evaluate(() => { const e = globalThis.engine, t = e.alive.things.find((t) => t.alive), w = e.alive.where(t), f = w.front; Object.assign(e.pose, { x: w.at[0] / 10 + f[2] * 2.2, z: w.at[2] / 10 - f[0] * 2.2, y: e.ground(w.at[0] / 10, w.at[2] / 10) + 1.7 }) })
+    // Ridden: get on from beside the driver's door (restoring gameplay 60° FOV after exterior 50° glamour shots).
+    await page.evaluate(() => { const e = globalThis.engine, t = e.alive.things.find((t) => t.alive), w = e.alive.where(t), f = w.front; e.fov = 60; Object.assign(e.pose, { x: w.at[0] / 10 + f[2] * 2.2, z: w.at[2] / 10 - f[0] * 2.2, y: e.ground(w.at[0] / 10, w.at[2] / 10) + 1.7 }) })
     await page.waitForFunction(() => globalThis.engine.alive.near, null, { timeout: 5000 }).catch(() => {})
     await tap('KeyE')
     const rode = await page.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 5000 }).then(() => true, () => false)

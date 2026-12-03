@@ -2,6 +2,7 @@
 // towers under the logos are on the page, and what of each box is lit window by night or the Matrix's rain. For the
 // checks that a landmark is lit, and takes part in what the city's windows show, as the towers round it do
 // (test/sf-boards.mjs, test/sf-eggs.mjs): the owner saw Salesforce Tower dark and out of the Matrix twice.
+import { inflateSync } from 'node:zlib'
 
 /**
  * In a page: each tower's box on the picture (client px) and the boxes of what is not tower there (the signs, the
@@ -24,16 +25,68 @@ export const TOWERS = () => {
   for (const r of e.boards.records) {
     const w = e.boards.where(r.id)
     if (!w) continue
-    signs.push({ x0: w.x - w.wide / 2 - 4, x1: w.x + w.wide / 2 + 4, y0: w.y - w.high / 2 - 4, y1: w.y + w.high / 2 + 10 })
+    // Exclude each solid part of a multi-part neon sign separately so its clear corner does not mask a tower behind it.
+    const boxes = w.parts?.length ? w.parts : [{ x0: w.x - w.wide / 2, y0: w.y - w.high / 2, x1: w.x + w.wide / 2, y1: w.y + w.high / 2 }]
+    for (const p of boxes) signs.push({ x0: p.x0 - 4, x1: p.x1 + 4, y0: p.y0 - 4, y1: p.y1 + 10 })
     if (r.type === 'logo' && w.x > 0 && w.x < rect.width) ordinary[`${r.id}'s tower`] = { x0: Math.round(w.x - w.wide * 0.4), x1: Math.round(w.x + w.wide * 0.4), y0: Math.round(w.y + w.high / 2 + 10), y1: Math.round(w.y + w.high / 2 + 70) }
   }
-  const cloth = e.boards.plane?.box
-  if (cloth) signs.push({ x0: cloth.x0 - 6, x1: cloth.x1 + 6, y0: cloth.y0 - 6, y1: cloth.y1 + 6 })
+  for (const p of e.boards.planes ?? (e.boards.plane ? [e.boards.plane] : [])) {
+    const cloth = p.box
+    if (cloth) signs.push({ x0: cloth.x0 - 6, x1: cloth.x1 + 6, y0: cloth.y0 - 6, y1: cloth.y1 + 6 })
+  }
   return { landmarks, ordinary, signs }
 }
 
-/** A PNG's pixels, read in a page: { w, data }. */
-export const pixelsIn = (page, png) => page.evaluate(async (b64) => { const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob()), c = new OffscreenCanvas(bitmap.width, bitmap.height), g = c.getContext('2d'); g.drawImage(bitmap, 0, 0); return { w: bitmap.width, data: Array.from(g.getImageData(0, 0, bitmap.width, bitmap.height).data) } }, png.toString('base64'))
+/** Pure-Node 8-bit non-interlaced PNG decoder returning `{ w, h, data }` RGBA bytes without browser CDP round-trips. */
+export function decodePng(png) {
+  const buf = Buffer.isBuffer(png) ? png : Buffer.from(png)
+  if (buf.length < 24 || buf.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('not a PNG')
+  let off = 8, w = 0, h = 0, bitDepth = 0, colorType = 0, interlace = 0
+  const idat = []
+  while (off + 12 <= buf.length) {
+    const len = buf.readUInt32BE(off)
+    if (off + 12 + len > buf.length) throw new Error('truncated PNG chunk')
+    const type = buf.subarray(off + 4, off + 8).toString('ascii')
+    const chunk = buf.subarray(off + 8, off + 8 + len)
+    if (type === 'IHDR') {
+      if (len < 13) throw new Error('truncated PNG IHDR')
+      w = chunk.readUInt32BE(0); h = chunk.readUInt32BE(4)
+      bitDepth = chunk[8]; colorType = chunk[9]; interlace = chunk[12]
+    } else if (type === 'IDAT') idat.push(chunk)
+    else if (type === 'IEND') break
+    off += 12 + len
+  }
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 0 ? 1 : 0
+  if (!w || !h || bitDepth !== 8 || !bpp || interlace !== 0) throw new Error(`unsupported PNG ${w}x${h} depth=${bitDepth} colorType=${colorType} interlace=${interlace}`)
+  const stride = w * bpp, raw = inflateSync(Buffer.concat(idat))
+  if (raw.length < h * (stride + 1)) throw new Error(`truncated PNG data (${raw.length} < ${h * (stride + 1)})`)
+  const data = new Uint8Array(w * h * 4)
+  const prev = new Uint8Array(stride), cur = new Uint8Array(stride)
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (stride + 1)], rowOff = y * (stride + 1) + 1
+    for (let i = 0; i < stride; i++) {
+      const x = raw[rowOff + i], a = i >= bpp ? cur[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0
+      if (f === 0) cur[i] = x
+      else if (f === 1) cur[i] = (x + a) & 255
+      else if (f === 2) cur[i] = (x + b) & 255
+      else if (f === 3) cur[i] = (x + ((a + b) >> 1)) & 255
+      else if (f === 4) {
+        const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+        cur[i] = (x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255
+      } else throw new Error(`unknown PNG filter ${f}`)
+    }
+    prev.set(cur)
+    for (let x = 0; x < w; x++) {
+      const s = x * bpp, d = (y * w + x) * 4
+      if (bpp >= 3) { data[d] = cur[s]; data[d + 1] = cur[s + 1]; data[d + 2] = cur[s + 2]; data[d + 3] = bpp === 4 ? cur[s + 3] : 255 }
+      else { data[d] = data[d + 1] = data[d + 2] = cur[s]; data[d + 3] = bpp === 2 ? cur[s + 1] : 255 }
+    }
+  }
+  return { w, h, data }
+}
+
+/** A PNG's pixels: { w, h, data }. */
+export const pixelsIn = (_page, png) => decodePng(png)
 
 /**
  * The towers' part of the page as its own pixels have it: one picture of the box that holds every tower (the whole

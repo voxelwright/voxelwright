@@ -79,6 +79,10 @@ export class Babbler {
     this.noiseBuffer = new AudioBuffer({ length: ctx.sampleRate, sampleRate: ctx.sampleRate, numberOfChannels: 1 })
     const data = this.noiseBuffer.getChannelData(0)
     for (let i = 0; i < data.length; i++) data[i] = rand() * 2 - 1
+    // Pre-build each known voice's wavetable here (while the context is idle/suspended) so the
+    // first spoken word does not pay PeriodicWave's FFT cost on the main thread and miss LEAD.
+    for (const voice of Object.values(VOICES)) this.wave(voice.tilt)
+    this.wave(NEUTRAL.tilt)
   }
 
   /** Sources scheduled or sounding right now. */

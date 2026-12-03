@@ -1,0 +1,445 @@
+// The cabin of a kept shelf car (#257): what the driver sees from the seat. The bench guessed each car's inside look
+// (cells of 1.25 cm) from a top view through its glass roof, and it came out a heap of noise: thin shells for seats,
+// a dash of grey mush, no steering wheel, no screen, door cards of speckle. `cabinOf` keeps what the bench got right
+// (where the seats are, which sf/cars.mjs keeps as `seats` and `eye`, and the colour of a seat) and remakes the rest as
+// smooth solids laid in the inside look's cells, designed to the car's own skin (its outside look, cells of 2.5 cm):
+//
+//   seats     the front two where the record has them, their backs where the bench stood them (21 cm behind the
+//             eye at its height), a cushion, bolsters, a headrest, a pedestal; a rear bench behind them;
+//   dash      one dark form across the car at the foot of the windscreen, its top under the driver's line of sight
+//             from the eye over the windscreen's foot, a face 62 cm before the eye, a vent slot and a trim strip
+//             along it, a knee panel below, the centre stack down to a console between the seats;
+//   wheel     a rim 37 cm across and 4 cm thick, a hub, spokes, on a column into the dash, tilted 22 degrees as a
+//             real one is, before the driver's seat, its top under the sight line;
+//   screens   the Marconi 3's one wide screen standing proud of the dash in the middle (38 x 23 cm); the Richter K3's
+//             instrument binnacle behind the wheel and a display standing on the dash;
+//   doors     a card down each side, from the floor to the window's foot, as far in from the skin's inner face as a
+//             real one stands, with an armrest along it, an insert above, a cap at the sill.
+//
+// What lies within two outside cells of the skin is cut afterwards (sf/sculpt-cars.mjs `clipInteriorToShell`), so
+// everything is laid only where the outside look is the cabin's own air, and runs into the skin rather than short
+// of it. Kinds are plaster in a few flat colours (`material | colour << 8`): plaster, because steel of a grey is the
+// SUV's paint and would be repainted with it (sf/sculpt-cars.mjs `paintOf`). Lengths are metres in the body's frame
+// (x along, front at +x; y up; z across, the driver on the low side). Whole numbers out, fixed order: the same cabin
+// on every machine.
+
+const PLASTER = 9, GLASS = 11
+const k = (colour) => PLASTER | (colour << 8)
+/** A grey: 0 white to 14 black. */
+const grey = (step) => 1 + step
+/** A hue (16 blue) in a tone (0 palest .. 6 dark, 7 to 9 dusty). */
+const hue = (h, tone) => 16 + h * 10 + tone
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v))
+
+/** Each car's own: its colours, its screens, its wheel's spokes. */
+export const CABINS = {
+  // The Marconi 3: white seats (its sheet shows them through the glass roof), a black dash with a strip along it,
+  // one wide screen in the middle, a two-spoke wheel with a lower spoke, white armrests.
+  saloon: {
+    seat: k(grey(2)), bolster: k(grey(3)), seam: k(grey(5)), base: k(grey(13)),
+    dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(8)), slot: k(grey(14)), lower: k(grey(13)),
+    card: k(grey(12)), cap: k(grey(13)), insert: k(grey(3)), armrest: k(grey(3)), floor: k(grey(13)),
+    rim: k(grey(14)), spoke: k(grey(13)), hub: k(grey(13)), accent: k(grey(6)),
+    screen: 'marconi', spokes: 'two', headrest: 'one-piece',
+  },
+  // The Richter K3: black leather, a dark dash with a silver strip, the instrument binnacle behind a three-spoke wheel, a
+  // display standing on the dash.
+  suv: {
+    seat: k(grey(12)), bolster: k(grey(13)), seam: k(grey(10)), base: k(grey(13)),
+    dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(6)), slot: k(grey(14)), lower: k(grey(13)),
+    card: k(grey(12)), cap: k(grey(13)), insert: k(grey(10)), armrest: k(grey(11)), floor: k(grey(13)),
+    rim: k(grey(14)), spoke: k(grey(13)), hub: k(grey(13)), accent: k(grey(6)),
+    screen: 'richter', spokes: 'three', headrest: 'apart',
+  },
+}
+const SCREEN_FACE = k(grey(13)), SCREEN_PANEL = k(grey(12)), SCREEN_DARK = k(grey(14)), SCREEN_LIGHT = k(grey(6))
+const SCREEN_ROAD = k(grey(11)), SCREEN_ROUTE = k(hue(14, 3)), SCREEN_WATER = k(hue(16, 7)), SCREEN_PARK = k(hue(9, 8))
+const BEZEL = k(grey(14)), DIAL = k(grey(4))
+
+function foldNormal(x, y, z) {
+  const s = Math.abs(x) + Math.abs(y) + Math.abs(z) || 1
+  let u = x / s, v = y / s
+  if (z < 0) { const pu = u; u = (1 - Math.abs(v)) * (pu >= 0 ? 1 : -1); v = (1 - Math.abs(pu)) * (v >= 0 ? 1 : -1) }
+  return Math.round((u * 0.5 + 0.5) * 1022) | (Math.round((v * 0.5 + 0.5) * 1022) << 10)
+}
+
+function packWord(nx, ny, nz, mvCells, open5 = 26) {
+  const l = Math.hypot(nx, ny, nz) || 1
+  const q = Math.max(0, Math.min(63, Math.round(clamp(mvCells, -1.45, 1.45) / (3 / 64)) + 32))
+  return (foldNormal(nx / l, ny / l, nz / l) | (q << 20) | ((open5 & 31) << 26) | 0x80000000) >>> 0
+}
+
+/** The outside air of a look by faces from its box's edge, the look's own size. */
+function outsideAirOf(kinds, [w, h, d]) {
+  const air = new Uint8Array(w * h * d), queue = new Int32Array(w * h * d)
+  let tail = 0
+  const push = (x, y, z) => { const i = x + w * (z + d * y); if (!air[i] && !kinds[i]) { air[i] = 1; queue[tail++] = i } }
+  for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if (x === 0 || y === 0 || z === 0 || x === w - 1 || y === h - 1 || z === d - 1) push(x, y, z)
+  for (let head = 0; head < tail; head++) {
+    const i = queue[head], x = i % w, z = Math.floor(i / w) % d, y = Math.floor(i / (w * d))
+    if (x > 0) push(x - 1, y, z); if (x < w - 1) push(x + 1, y, z)
+    if (y > 0) push(x, y - 1, z); if (y < h - 1) push(x, y + 1, z)
+    if (z > 0) push(x, y, z - 1); if (z < d - 1) push(x, y, z + 1)
+  }
+  return air
+}
+
+/**
+ * A kept car's inside look remade as its cabin: `inside` the look to remake ({ kinds, size, per, low }), `outside` its
+ * outside look, `seats` and `eye` the record's (body cells). Returns `{ kinds, laid, foot }`: the new kinds, how many
+ * cells were laid, and where the windscreen's foot was found (metres), or the look's own kinds if the car has no
+ * cabin of its own here (no `CABINS` entry, no eye).
+ */
+export function cabinOf(id, inside, outside, { seats, eye }) {
+  const C = CABINS[id]
+  if (!C || !eye || !seats?.length) return { kinds: inside.kinds, laid: 0, foot: null }
+  const [w, h, d] = inside.size, per = inside.per, lo = inside.low
+  const [W, H, D] = outside.size, P = outside.per, LO = outside.low, OK = outside.kinds
+  const air = outsideAirOf(OK, outside.size)
+  // Metres of a cell's middle, and the outside look's cell a point lies in.
+  const ox = (X) => Math.floor((X * 10 - LO[0]) * P), oy = (Y) => Math.floor((Y * 10 - LO[1]) * P), oz = (Z) => Math.floor((Z * 10 - LO[2]) * P)
+  const shell = (x, y, z) => (x < 0 || y < 0 || z < 0 || x >= W || y >= H || z >= D ? -1 : x + W * (z + D * y))
+  /** Whether a point is the cabin's own air in the outside look: empty, and not reached from outside. */
+  const within = (X, Y, Z) => { const i = shell(ox(X), oy(Y), oz(Z)); return i >= 0 && !OK[i] && !air[i] }
+
+  const [ex, ey, ez] = eye.map((v) => v / 10)
+  const middle = (LO[2] + D / P / 2) / 10
+  const driver = seats.reduce((a, b) => (Math.abs(b[2] / 10 - ez) < Math.abs(a[2] / 10 - ez) ? b : a)).map((v) => v / 10)
+  // Where the eye stands before the driver's seat; the passenger's seat stands as far behind its own.
+  const before = driver[0] - ex
+  const sy = driver[1]
+
+  // The windscreen's foot before the driver: the foremost glass at the driver's z from the eye to 1.6 m before it,
+  // between 45 cm under the eye and 40 cm over it; its lowest cell there. The driver's line of sight over it is the
+  // highest any of the cabin may stand before the eye.
+  let fx = -1, fy = 1e9
+  const zc = oz(ez)
+  for (let x = ox(ex); x < Math.min(W, ox(ex + 1.6)); x++) for (let y = Math.max(0, oy(ey - 0.45)); y < Math.min(H, oy(ey + 0.4)); y++) {
+    const i = shell(x, y, zc)
+    if (i >= 0 && (OK[i] & 15) === GLASS && (x > fx || (x === fx && y < fy))) { if (x > fx) fy = 1e9; fx = x; fy = Math.min(fy, y) }
+  }
+  const footX = fx >= 0 ? (LO[0] + (fx + 0.5) / P) / 10 : ex + 1.0, footY = fx >= 0 ? (LO[1] + fy / P) / 10 : ey - 0.15
+  const slope = (footY - ey) / (footX - ex)
+  const sight = (X) => ey + (X - ex) * slope
+
+  // The skin's inner face on each side, by the outside look's rows (x, y): the first of the cabin's air in from
+  // either side, and whether what stands outside it there is glass (a window) or not (a door, a pillar).
+  const faceLow = new Int16Array(W * H).fill(-1), faceHigh = new Int16Array(W * H).fill(-1), glassLow = new Uint8Array(W * H), glassHigh = new Uint8Array(W * H)
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let hit = false
+    for (let z = 0; z < D; z++) { const i = x + W * (z + D * y); if (OK[i]) hit = true; else if (hit && !air[i]) { faceLow[x + W * y] = z; glassLow[x + W * y] = (OK[i - W] & 15) === GLASS ? 1 : 0; break } }
+    hit = false
+    for (let z = D - 1; z >= 0; z--) { const i = x + W * (z + D * y); if (OK[i]) hit = true; else if (hit && !air[i]) { faceHigh[x + W * y] = z; glassHigh[x + W * y] = (OK[i + W] & 15) === GLASS ? 1 : 0; break } }
+  }
+  // Each side's window foot along the car: the lowest row over the seat's cushion where the side is glass.
+  const beltOf = (glass, face) => {
+    const belt = new Float32Array(W).fill(ey - 0.12)
+    for (let x = 0; x < W; x++) for (let y = Math.max(0, oy(sy + 0.15)); y < H; y++) if (face[x + W * y] >= 0 && glass[x + W * y]) { belt[x] = (LO[1] + y / P) / 10; break }
+    return belt
+  }
+  const beltLow = beltOf(glassLow, faceLow), beltHigh = beltOf(glassHigh, faceHigh)
+  const floorY = Math.max(sy - 0.17, (lo[1] + 2 / per) / 10)
+
+  // (Its pillars are the outside look's own: their inner faces, lined dark (sf/sculpt-cars.mjs `hollowShell`). A bar
+  // of trim laid over them here stood a hand wide in the driver's eye once what lies near the glass was cut.)
+
+  // ── The shapes, each a kind or 0 at a point ──
+  const xf = ex + 0.62
+  const dashTop = (X) => Math.min(ey - 0.215, sight(X) - 0.03)
+  const top0 = dashTop(xf)
+
+  function dash(X, Y, Z) {
+    if (X < xf - 0.06) return 0
+    const t = dashTop(X), mid = Math.abs(Z - middle)
+    if (Y > t) return 0
+    // The upper dash: its face, its edges rounded (5 cm over, 3 cm under).
+    if (Y >= ey - 0.45) {
+      if (X < xf) return 0
+      const r = 0.05
+      if (X < xf + r && Y > t - r && (X - xf - r) ** 2 + (Y - t + r) ** 2 > r * r) return 0
+      const r2 = 0.03, under = ey - 0.45
+      if (X < xf + r2 && Y < under + r2 && (X - xf - r2) ** 2 + (Y - under - r2) ** 2 > r2 * r2 && mid > 0.13) return 0
+      // A vent slot along the face, the trim strip under it.
+      if (Y > t - 0.068 && Y < t - 0.052) return X < xf + 0.022 ? 0 : C.slot
+      if (X < xf + 0.015 && Y > t - (C.screen === 'marconi' ? 0.13 : 0.105) && Y < t - (C.screen === 'marconi' ? 0.08 : 0.088) && (C.screen === 'marconi' || Z > middle + 0.14)) return C.strip
+      return Y > t - 0.02 || X > xf + 0.06 && Y > t - 0.04 ? C.dashTop : C.dashFace
+    }
+    // Under it: the knee panel set back, the centre stack down to the console, the toe board further forward.
+    if (mid < 0.13) return X >= xf + 0.02 ? C.lower : 0
+    if (Y < sy + 0.02) return X >= xf + 0.4 ? C.lower : 0
+    return X >= xf + 0.14 ? C.lower : 0
+  }
+
+  // The steering wheel before the driver: its middle 47 cm before the eye and 33 cm under it, its column leaning 22
+  // degrees from level, so its face looks up at the driver and its top stands furthest off.
+  const lean = (22 * Math.PI) / 180, nrm = [-Math.cos(lean), Math.sin(lean)], up = [Math.sin(lean), Math.cos(lean)]
+  const wx = ex + 0.47, wy = ey - 0.33, R = 0.165, tube = 0.022
+  function wheel(X, Y, Z) {
+    const vx = X - wx, vy = Y - wy, vz = Z - ez
+    if (Math.abs(vz) > 0.25 || vx < -0.15 || vx > 0.45 || Math.abs(vy) > 0.3) return 0
+    const a = vx * nrm[0] + vy * nrm[1], c = vx * up[0] + vy * up[1], b = vz, r = Math.hypot(b, c)
+    if (Math.hypot(r - R, a) <= tube) return C.rim
+    // The hub: a pad, wider than tall.
+    if (Math.abs(a + 0.005) < 0.028 && (b / 0.07) ** 2 + (c / 0.055) ** 2 <= 1) return Math.abs(a + 0.005) > 0.02 && a < 0 ? C.hub : C.spoke
+    // The spokes: to either side, a little under the middle; and down (the Marconi's wider, as its lower bar is).
+    if (Math.abs(a) < 0.014 && r < R) {
+      if (Math.abs(c + 0.012) < 0.02 && Math.abs(b) > 0.05) return Math.abs(c + 0.012) < 0.006 && a < -0.006 && Math.abs(b) < 0.1 ? C.accent : C.spoke
+      if (c < -0.05 && Math.abs(b) < (C.spokes === 'two' ? 0.032 : 0.02)) return C.spoke
+    }
+    // The column: from the hub forward and down into the dash, in a shroud for its far half.
+    const along = -(vx * nrm[0] + vy * nrm[1]), px = vx + along * nrm[0], py = vy + along * nrm[1], off = Math.hypot(px, py, vz)
+    if (along > 0.02 && along < 0.34 && off < (along > 0.12 ? 0.05 : 0.028)) return C.spoke
+    return 0
+  }
+
+  // The Marconi's screen: standing proud of the dash in the middle on its foot, leaning back 12 degrees, 38 by 23 cm,
+  // dark-mode EV UI (left driver card with crisp speed header and road lane; right SF map with bay edge, park block,
+  // and cyan route path; bottom dock bar) framed by a thin black bezel.
+  const sl = (12 * Math.PI) / 180, sn = [-Math.cos(sl), Math.sin(sl)], su = [Math.sin(sl), Math.cos(sl)]
+  const sx0 = xf - 0.02, sh = 0.115, sw = 0.19, sy0 = top0 - 0.015 + sh * Math.cos(sl)
+  function marconiScreen(X, Y, Z) {
+    const vx = X - sx0, vy = Y - sy0, vz = Z - middle
+    const a = vx * sn[0] + vy * sn[1], c = vx * su[0] + vy * su[1]
+    // Its foot: a block under its middle, back into the dash.
+    if (Math.abs(vz) < 0.05 && c < -sh + 0.02 && c > -sh - 0.06 && a < 0.0 && a > -0.07) return BEZEL
+    if (a > 0.012 || a < -0.022 || Math.abs(vz) > sw || Math.abs(c) > sh) return 0
+    // Rounded corners.
+    const cr = 0.02, qz = Math.abs(vz) - (sw - cr), qc = Math.abs(c) - (sh - cr)
+    if (qz > 0 && qc > 0 && qz * qz + qc * qc > cr * cr) return 0
+    if (Math.abs(vz) > sw - 0.014 || Math.abs(c) > sh - 0.014) return BEZEL
+    if (c < -sh + 0.036) return SCREEN_DARK
+    // Left driver status panel (~32% width): speed header + lane bars + dark card.
+    if (vz < -sw * 0.32) {
+      if (c > sh - 0.048 && vz > -sw * 0.86 && vz < -sw * 0.42) return SCREEN_LIGHT
+      if (c > -sh + 0.052 && c < sh - 0.068 && Math.abs(vz + sw * 0.64) < 0.022) return DIAL
+      return SCREEN_PANEL
+    }
+    // Right navigation map (~68% width): clean dark SF bay + park + cyan navigation route.
+    if (vz > sw * 0.48 && c > 0.015) return SCREEN_WATER
+    if (vz > -sw * 0.14 && vz < sw * 0.18 && c > 0.02 && c < 0.075) return SCREEN_PARK
+    // Crisp cyan-blue navigation route curving up the map.
+    const routeZ = 0.018 + (c + 0.04) * 0.35
+    if (c > -0.055 && c < 0.075 && Math.abs(vz - routeZ) < 0.014) return SCREEN_ROUTE
+    if (Math.abs(c + 0.015) < 0.012 && vz > -sw * 0.25 && vz < sw * 0.42) return SCREEN_ROAD
+    return SCREEN_FACE
+  }
+
+  // The Richter's: a binnacle hooded over two dials behind the wheel, and a dark widescreen display standing on the dash.
+  const dl = (14 * Math.PI) / 180, dn = [-Math.cos(dl), Math.sin(dl)], du = [Math.sin(dl), Math.cos(dl)]
+  const dx0 = xf + 0.05, dh = 0.065, dw = 0.15, dy0 = top0 + 0.012 + dh * Math.cos(dl)
+  function richterScreens(X, Y, Z) {
+    // The display.
+    {
+      const vx = X - dx0, vy = Y - dy0, vz = Z - middle, a = vx * dn[0] + vy * dn[1], c = vx * du[0] + vy * du[1]
+      if (a <= 0.01 && a >= -0.025 && Math.abs(vz) <= dw && c >= -dh - 0.03 && c <= dh) {
+        if (c < -dh) return Math.abs(vz) < dw - 0.02 && a < 0 ? BEZEL : 0
+        if (Math.abs(vz) > dw - 0.012 || Math.abs(c) > dh - 0.012) return BEZEL
+        if (vz < -dw * 0.32) return c > 0.012 ? SCREEN_LIGHT : SCREEN_PANEL
+        if (Math.abs(vz - 0.025 - c * 0.4) < 0.014 && Math.abs(c) < dh - 0.02) return SCREEN_ROUTE
+        if (vz > dw * 0.42 && c > 0.0) return SCREEN_WATER
+        return SCREEN_FACE
+      }
+    }
+    // The binnacle: a hood over the dials, its top rounded across.
+    const bz = Z - ez, half = 0.17
+    if (Math.abs(bz) > half || X < xf - 0.07 || X > xf + 0.2) return 0
+    const crown = Math.min(top0 + 0.065 - 0.05 * (bz / half) ** 2, sight(X) - 0.03)
+    if (Y > crown) return 0
+    if (Y > crown - 0.025) return X > xf - 0.07 + 0.02 * (bz / half) ** 2 ? C.dashTop : 0
+    if (Y < top0 - 0.17 || Math.abs(bz) > half - 0.02) return X >= xf - 0.05 ? C.dashFace : 0
+    // Under the hood the dials, set back into it where the wheel's upper half shows them.
+    if (X < xf + 0.05) return 0
+    if (X > xf + 0.065) return C.dashFace
+    for (const s of [-1, 1]) { const q = Math.hypot(bz - s * 0.075, Y - (top0 - 0.085)); if (q < 0.056 && q > 0.044) return DIAL; if (q < 0.005) return DIAL }
+    return SCREEN_FACE
+  }
+
+  // The front seats, where the record has them; the eye is 21 cm before the back at its height, which leans back.
+  function frontSeat(X, Y, Z, s) {
+    const ax = s[0] - before, dz = Z - s[2], adz = Math.abs(dz)
+    if (adz > 0.27 || X < ax - 0.45 || X > ax + 0.4 || Y > ey + 0.12) return 0
+    const backFront = (y) => ax - 0.21 + (ey - y) * 0.22
+    const side = adz > 0.165
+    // The cushion, its front raised and rounded, its sides raised as bolsters.
+    const cushTop = sy + 0.05 + 0.035 * clamp((X - ax) / 0.36) + (side ? 0.035 : 0)
+    const cushBack = backFront(sy + 0.05) - 0.06
+    if (X >= cushBack && X <= ax + 0.36 && Y >= sy - 0.09 && Y <= cushTop && adz <= 0.26) {
+      const rf = 0.045, cx = ax + 0.36 - rf, cy = cushTop - rf
+      if (X > cx && Y > cy && (X - cx) ** 2 + (Y - cy) ** 2 > rf * rf) return 0
+      const rs = 0.03
+      if (adz > 0.26 - rs && Y > cushTop - rs && (adz - 0.26 + rs) ** 2 + (Y - cushTop + rs) ** 2 > rs * rs) return 0
+      return side ? C.bolster : Math.abs(X - ax - 0.12) < 0.006 ? C.seam : C.seat
+    }
+    // The back, its bolsters forward round the shoulders; narrower from the shoulders to a headrest.
+    if (Y >= sy && Y <= ey + 0.1) {
+      const f = backFront(Y), shoulder = ey - 0.17
+      let half = Y < shoulder ? 0.255 - 0.02 * clamp((Y - sy - 0.3) / 0.3) : 0.14
+      if (Y >= shoulder && Y < shoulder + 0.05) half = 0.235 - (0.235 - 0.14) * ((Y - shoulder) / 0.05)
+      if (C.headrest === 'apart' && Y > shoulder + 0.01 && Y < shoulder + 0.055) return Math.abs(Math.abs(dz) - 0.07) < 0.01 && X > f - 0.07 && X < f - 0.04 ? C.base : 0
+      if (adz > half) return 0
+      const top = ey + 0.09
+      if (Y > top - 0.04 && adz > half - 0.04 && (adz - half + 0.04) ** 2 + (Y - top + 0.04) ** 2 > 0.04 * 0.04) return 0
+      if (Y > top) return 0
+      const forward = Y < shoulder && adz > 0.17 ? 0.045 : 0
+      if (X > f + forward || X < f - 0.11) return 0
+      if (Y < shoulder && adz <= 0.17 && Math.abs(Y - (sy + 0.36)) < 0.006) return C.seam
+      return forward || Y >= shoulder + 0.05 && C.headrest === 'apart' ? C.bolster : C.seat
+    }
+    // Its pedestal.
+    if (Y < sy - 0.09 && Y >= floorY && X >= ax - 0.1 && X <= ax + 0.26 && adz < 0.19) return C.base
+    return 0
+  }
+
+  // The rear bench: across the car behind the front seats, its back leaning back under the rear glass.
+  const rearFront = ex - 0.62
+  function rearBench(X, Y, Z) {
+    if (X > rearFront || Math.abs(Z - middle) > 0.72) return 0
+    const cushTop = sy + 0.09 + 0.03 * clamp((X - rearFront + 0.45) / 0.45)
+    const backFront = (y) => rearFront - 0.5 - (y - sy - 0.09) * 0.3
+    if (X >= backFront(sy + 0.09) - 0.05 && Y >= floorY && Y <= cushTop) {
+      const rf = 0.04, cx = rearFront - rf, cy = cushTop - rf
+      if (X > cx && Y > cy && (X - cx) ** 2 + (Y - cy) ** 2 > rf * rf) return 0
+      return Y < sy - 0.06 ? C.base : C.seat
+    }
+    const f = backFront(Y)
+    if (Y > cushTop - 0.02 && Y <= ey - 0.08 && X <= f && X >= f - 0.14) {
+      // Two headrests over the outer places.
+      return C.seat
+    }
+    if (Y > ey - 0.08 && Y <= ey + 0.04 && X <= f && X >= f - 0.1 && Math.abs(Math.abs(Z - middle) - 0.38) < 0.12) return C.bolster
+    return 0
+  }
+
+  // The console between the front seats: an armrest over a bin, then lower forward to meet the centre stack.
+  function console_(X, Y, Z) {
+    const mz = Math.abs(Z - middle)
+    if (mz > 0.11 || Y < floorY || X < ex - 0.3 || X > xf + 0.05) return 0
+    const top = X < ex + 0.08 ? sy + 0.24 : sy + 0.17
+    if (Y > top) return 0
+    const r = 0.03
+    if (mz > 0.11 - r && Y > top - r && (mz - 0.11 + r) ** 2 + (Y - top + r) ** 2 > r * r) return 0
+    return Y > top - 0.02 ? (X < ex + 0.08 ? C.armrest === k(grey(3)) ? C.cap : C.armrest : C.cap) : C.lower
+  }
+
+  // The door cards and the trim over them: by the skin's inner face on the side a point is nearer.
+  function door(X, Y, Z, x, y) {
+    if (x < 0 || x >= W || y < 0 || y >= H || Y < floorY) return 0
+    const low = Z < middle, face = (low ? faceLow : faceHigh)[x + W * y]
+    if (face < 0) return 0
+    const at = (LO[2] + (low ? face : face + 1) / P) / 10, inward = low ? Z - at : at - Z
+    if (inward < 0) return 0
+    const belt = (low ? beltLow : beltHigh)[x]
+    const glass = (low ? glassLow : glassHigh)[x + W * y]
+    if (Y >= belt || glass) {
+      return 0
+    }
+    let deep = 0.035
+    const arm = Y > sy + 0.17 && Y < sy + 0.245
+    if (arm) deep = Y > sy + 0.225 ? 0.085 : 0.1
+    if (Y < sy + 0.02) deep = 0.055
+    if (Y > belt - 0.05) deep = 0.05
+    if (inward > deep) return 0
+    if (Y > belt - 0.05) return C.cap
+    if (arm) return C.armrest
+    if (Y > sy + 0.29 && Y < belt - 0.085) return C.insert
+    return C.card
+  }
+
+  // ── Laid in order: what stands nearest the driver first ──
+  const out = new Uint16Array(w * h * d)
+  let laid = 0
+  for (let y = 0; y < h; y++) {
+    const Y = (lo[1] + (y + 0.5) / per) / 10, sy_ = oy(Y)
+    for (let z = 0; z < d; z++) {
+      const Z = (lo[2] + (z + 0.5) / per) / 10
+      for (let x = 0; x < w; x++) {
+        const X = (lo[0] + (x + 0.5) / per) / 10
+        if (!within(X, Y, Z)) continue
+        let kind = wheel(X, Y, Z)
+        if (!kind) kind = C.screen === 'marconi' ? marconiScreen(X, Y, Z) : richterScreens(X, Y, Z)
+        if (!kind) kind = dash(X, Y, Z)
+        for (const s of seats) if (!kind) kind = frontSeat(X, Y, Z, s.map((v) => v / 10))
+        if (!kind) kind = console_(X, Y, Z)
+        if (!kind) kind = rearBench(X, Y, Z)
+        if (!kind) kind = door(X, Y, Z, ox(X), sy_)
+        if (!kind && Y < floorY) kind = C.floor
+        if (kind) { out[x + w * (z + d * y)] = kind; laid++ }
+      }
+    }
+  }
+  // Analytical true-surface corner words (`encodeSurface`, #262) for thin tilted cabin hero parts (steering wheel
+  // torus/hub/spokes and infotainment display bezel) so `fine.rs`'s thin-wall clamp never leaves voxel teeth on them.
+  const boxSdf = (dx, dy, dz) => Math.hypot(Math.max(dx, 0), Math.max(dy, 0), Math.max(dz, 0)) + Math.min(Math.max(dx, dy, dz), 0)
+  const wheelSdf = (X, Y, Z) => {
+    const vx = X - wx, vy = Y - wy, vz = Z - ez
+    const a = vx * nrm[0] + vy * nrm[1], c = vx * up[0] + vy * up[1], b = vz, r = Math.hypot(b, c)
+    const dTorus = Math.hypot(r - R, a) - tube
+    const dHubXY = (Math.hypot(b / 0.07, c / 0.055) - 1) * 0.06
+    const dHubA = Math.abs(a + 0.005) - 0.028
+    const dHub = Math.hypot(Math.max(dHubXY, 0), Math.max(dHubA, 0)) + Math.min(Math.max(dHubXY, dHubA), 0)
+    const dSpokeH = boxSdf(Math.abs(a) - 0.014, Math.abs(c + 0.012) - 0.02, Math.abs(b) - R)
+    const lowerW = C.spokes === 'two' ? 0.032 : 0.02
+    const dSpokeV = boxSdf(Math.abs(a) - 0.014, Math.abs(c + R * 0.5) - R * 0.5, Math.abs(b) - lowerW)
+    return Math.min(dTorus, dHub, dSpokeH, dSpokeV)
+  }
+  const screenSdf = (X, Y, Z) => {
+    const isM = C.screen === 'marconi'
+    const ox0 = isM ? sx0 : dx0, oy0 = isM ? sy0 : dy0, sW = isM ? sw : dw, sH = isM ? sh : dh
+    const cr = isM ? 0.02 : 0.006, a0 = isM ? -0.022 : -0.025, a1 = isM ? 0.012 : 0.01
+    const nn = isM ? sn : dn, uu = isM ? su : du
+    const vx = X - ox0, vy = Y - oy0, vz = Z - middle
+    const a = vx * nn[0] + vy * nn[1], c = vx * uu[0] + vy * uu[1]
+    const qz = Math.abs(vz) - (sW - cr), qc = Math.abs(c) - (sH - cr)
+    const d2d = Math.hypot(Math.max(qz, 0), Math.max(qc, 0)) + Math.min(Math.max(qz, qc), 0) - cr
+    const da = Math.abs(a - (a0 + a1) * 0.5) - (a1 - a0) * 0.5
+    return Math.hypot(Math.max(d2d, 0), Math.max(da, 0)) + Math.min(Math.max(d2d, da), 0)
+  }
+  const surfaceOf = (kinds) => {
+    const cw = w + 1, cd = d + 1, cellM = 0.1 / per, maxD = 1.55 * cellM, eps = 0.0004
+    const map = new Map()
+    const isSurfaceCorner = (cx, cy, cz) => {
+      let filled = false, empty = false
+      for (let dy = -1; dy <= 0; dy++) for (let dz = -1; dz <= 0; dz++) for (let dx = -1; dx <= 0; dx++) {
+        const x = cx + dx, y = cy + dy, z = cz + dz
+        const k = x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d ? 0 : kinds[x + w * (z + d * y)]
+        if (k) filled = true; else empty = true
+        if (filled && empty) return true
+      }
+      return false
+    }
+    const bakeBox = (x0, x1, y0, y1, z0, z1, sdf, open5) => {
+      const cx0 = Math.max(0, Math.floor((x0 * 10 - lo[0]) * per) - 1), cx1 = Math.min(w, Math.ceil((x1 * 10 - lo[0]) * per) + 1)
+      const cy0 = Math.max(0, Math.floor((y0 * 10 - lo[1]) * per) - 1), cy1 = Math.min(h, Math.ceil((y1 * 10 - lo[1]) * per) + 1)
+      const cz0 = Math.max(0, Math.floor((z0 * 10 - lo[2]) * per) - 1), cz1 = Math.min(d, Math.ceil((z1 * 10 - lo[2]) * per) + 1)
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const Y = (lo[1] + cy / per) / 10
+        for (let cz = cz0; cz <= cz1; cz++) {
+          const Z = (lo[2] + cz / per) / 10
+          for (let cx = cx0; cx <= cx1; cx++) {
+            if (!isSurfaceCorner(cx, cy, cz)) continue
+            const X = (lo[0] + cx / per) / 10
+            const sd = sdf(X, Y, Z)
+            if (Math.abs(sd) > maxD) continue
+            const gx = sdf(X + eps, Y, Z) - sdf(X - eps, Y, Z)
+            const gy = sdf(X, Y + eps, Z) - sdf(X, Y - eps, Z)
+            const gz = sdf(X, Y, Z + eps) - sdf(X, Y, Z - eps)
+            if (gx * gx + gy * gy + gz * gz < 1e-14) continue
+            const idx = (cy * cd + cz) * cw + cx
+            map.set(idx, packWord(gx, gy, gz, -sd / cellM, open5))
+          }
+        }
+      }
+    }
+    bakeBox(wx - 0.14, wx + 0.14, wy - R - 0.04, wy + R + 0.04, ez - R - 0.04, ez + R + 0.04, wheelSdf, 26)
+    if (C.screen === 'marconi') {
+      bakeBox(sx0 - 0.06, sx0 + 0.06, sy0 - sh - 0.02, sy0 + sh + 0.03, middle - sw - 0.02, middle + sw + 0.02, screenSdf, 28)
+    } else {
+      bakeBox(dx0 - 0.05, dx0 + 0.05, dy0 - dh - 0.01, dy0 + dh + 0.03, middle - dw - 0.02, middle + dw + 0.02, screenSdf, 28)
+    }
+    const keys = [...map.keys()].sort((a, b) => a - b)
+    const pairs = new Uint32Array(keys.length * 2)
+    for (let i = 0; i < keys.length; i++) { pairs[i * 2] = keys[i]; pairs[i * 2 + 1] = map.get(keys[i]) }
+    return pairs
+  }
+  return { kinds: out, laid, foot: [+footX.toFixed(3), +footY.toFixed(3)], surfaceOf }
+}

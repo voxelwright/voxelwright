@@ -82,9 +82,15 @@ kept it up and its keys lay on one another. Asked for, the page has the wheel, a
 
 **Direction (owner, November 24):** the wheel is a pie over the middle of the picture, as a game's buy wheel is
 (`engine/page/radial.ts`): a dark disc of wedges, each with a white picture and a name, a ring round the middle, an
-accent arc on the rim over the wedge pointed at. A tap of E (or a click on the held key, or by touch a tap on the tool
-key) leaves it open until a wedge is clicked; held, letting go picks the wedge pointed at, and a click while held
-picks too. It is the same pie on a phone. While it is open it is over the body: rules 1 and 2 hold for everything
+accent arc on the rim over the wedge pointed at. A click on the held key (or by touch a tap on the tool key) leaves it
+open until a wedge is clicked; held, letting go picks the wedge pointed at, and a click while held picks too. It is
+the same pie on a phone.
+
+**Direction (owner, December 1):** the wheel is on Tab, always, as RDR2's is: hold Tab, point, let go. On a desk kin
+tools share a slot (the owner's pick: Hammer, Charge, Big charge and Brick; Cannon and Rocket; Rifle and Laser; the rest alone), and Q / E or the mouse's wheel go through it while it is pointed at; a tap of Tab swaps back to
+the tool held before, and a right click on a slot pins its tool so the tap swaps only among the pinned. E is the
+world's (doors, cars, things) and never opens the wheel. A pad's LB opens it and picks. By touch the pie keeps one
+tool a wedge (no Q, E or mouse wheel there). The realms' wheel moved to Shift+Tab. While it is open it is over the body: rules 1 and 2 hold for everything
 else, and `sf-hud` reports the wheel as a menu.
 
 Each rule says where it comes from. **Fetched** means the page was opened and the fact is from its text.
@@ -125,9 +131,10 @@ source for it. Don't treat an unverified claim as a rule. Measure it in the real
    Voxelwright: the numbers, the arrows and Enter, a click or a tap on a slot, and Escape to leave unchanged.
 6. **Hold to open, and offer a tap that latches.** Holding and releasing is how console wheels work (RDR2:
    hold to open, snippet). GAG asks to "avoid / provide alternatives to requiring buttons to be held down"
-   (fetched, [GAG full list](https://gameaccessibilityguidelines.com/full-list/)). In Voxelwright a tap of E or of
-   the tool key leaves the wheel open, and on release a hold picks the wedge pointed at (pointed at nothing, a
-   hold of over 280 ms puts it away as it was).
+   (fetched, [GAG full list](https://gameaccessibilityguidelines.com/full-list/)). In Voxelwright Tab held 180 ms
+   opens the wheel and letting go picks the wedge pointed at (pointed at nothing, it goes as it was); a tap of Tab
+   is the quick swap, so the latched route is the held tool's key (a click, or Enter on it), the tool key by touch,
+   and a pad's LB, each of which leaves the wheel open.
 7. **Time slowing while a wheel is open is reported, not confirmed.** For GTA V the evidence is a mod page that
    removes the slowdown. Ratchet & Clank comes from snippets, and Tears of the Kingdom is unverified (see
    [sources.md](sources.md)). Voxelwright stops the body (a solid input mode) but not the world.
@@ -157,8 +164,8 @@ source for it. Don't treat an unverified claim as a rule. Measure it in the real
 12. **A minimal mode is a setting, not a loss.** Breath of the Wild and Tears of the Kingdom ship a Pro HUD that
     can be switched any time (snippet, Kotaku). RDR2 lets each HUD piece be switched (snippet). GAG: "Provide an
     option to turn off / hide all non interactive elements" (fetched).
-13. **No source gives fade timings.** Voxelwright's quiet mode hides while the picture holds the pointer and three
-    seconds after the last touch. These are numbers to tune by playing, not rules.
+13. **No source gives fade timings.** Voxelwright's quiet mode hides while the picture holds the pointer and five
+    seconds after the last touch (`play-hud.ts` `idle()`, #459). These are numbers to tune by playing, not rules.
 
 ### Touch
 

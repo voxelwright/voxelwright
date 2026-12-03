@@ -54,7 +54,7 @@ export const DEFAULT_RESTIR_SPATIAL_RADIUS = 18
 export const DEFAULT_RESTIR_SHADOW_BIAS = 0.15
 
 const LIGHT_FLOATS = 16
-const PARAMS_BYTES = 17 * 16 // 17 x vec4 (272 bytes)
+const PARAMS_BYTES = 18 * 16 // 18 x vec4 (288 bytes)
 const POINT_COS_OUTER = -2.0
 const POINT_COS_INNER = -1.0
 
@@ -132,6 +132,10 @@ fn restirCleanRgb(c: vec3f) -> vec3f {
   return select(vec3f(65000.0), nonNeg, nonNeg <= vec3f(65000.0));
 }
 
+fn decodeSurfTagNorm(val: f32) -> u32 {
+  return u32(floor(clamp(val, 0.0, 1.0) * 255.0 + 0.5));
+}
+
 fn restirPackAgeFlags(visible: bool, frameTag: u32, lightHash24: u32) -> u32 {
   return select(0u, 1u, visible) | ((frameTag & 0x7fu) << 1u) | ((lightHash24 & 0x00ffffffu) << 8u);
 }
@@ -148,13 +152,15 @@ fn restirUnpackLightHash24(ageFlags: u32) -> u32 {
   return (ageFlags >> 8u) & 0x00ffffffu;
 }
 
-// 24-bit quantized spatial/radiometric light state hash to detect moving or modified lights.
-fn restirLightHash24(l: ClusterLight) -> u32 {
-  let qPos = vec3i(round(l.posRange.xyz * 2.0));
+// 24-bit quantized spatial/radiometric light state hash to detect moving or modified lights. The position is hashed
+// where it is in the world, not relative to the anchor (#407): anchor2 is the anchor doubled, so the half-cell
+// grid is the world's and a 64-cell anchor hop changes no light's hash. Integer sums wrap the same way on every hop.
+fn restirLightHash24(l: ClusterLight, anchor2: vec3u) -> u32 {
+  let qPos = vec3u(vec3i(round(l.posRange.xyz * 2.0))) + anchor2;
   let qRng = i32(round(l.posRange.w));
   let qDir = vec3i(round(l.dirInner.xyz * 20.0));
   let qLum = i32(round(restirLuma(l.colorType.rgb) * 20.0));
-  var h: u32 = (u32(qPos.x) * 73856093u) ^ (u32(qPos.y) * 19349663u) ^ (u32(qPos.z) * 83492791u);
+  var h: u32 = (qPos.x * 73856093u) ^ (qPos.y * 19349663u) ^ (qPos.z * 83492791u);
   h ^= (u32(qRng) * 2654435761u) ^ (u32(qDir.x) * 2246822519u) ^ (u32(qDir.y) * 3266489917u) ^ (u32(qDir.z) * 668265263u);
   h ^= (u32(qLum) * 374761393u);
   h = (h ^ (h >> 16u)) * 0x45d9f3bu;
@@ -337,7 +343,7 @@ fn restirTargetPdfMode(
 ) -> f32 {
   if (isScene) {
     let ev = evalRestirLightScene(light, worldPos, N, V, roughness, wetSurface, wetness);
-    return restirLuma(ev.diffuse) * 0.55 + ev.specLuma;
+    return restirLuma(ev.diffuse * albedo) * 0.55 + ev.specLuma;
   }
   return restirTargetPdf(light, worldPos, N, V, albedo, roughness, metallic);
 }
@@ -396,6 +402,8 @@ struct RestirParams {
   configU: vec4u,
   // 16: x = clusterX, y = clusterY, z = clusterZ, w = clusterIndexPoolCap
   clusterU: vec4u,
+  // 17: xyz = the anchor doubled (whole cells, wrapped to u32), for light hashes in world space; w = pad
+  anchor2: vec4u,
 }
 
 fn pcgInit(px: vec2u, frameIdx: u32, stageTag: u32) -> u32 {
@@ -509,6 +517,7 @@ ${occlusionWgsl}
 @group(0) @binding(8) var materialTex: texture_2d<f32>;
 @group(0) @binding(9) var<storage, read_write> reservoirOut: array<Reservoir>;
 @group(0) @binding(10) var geomOut: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(11) var surfTagOut: texture_storage_2d<rgba8unorm, write>;
 
 fn depthToClusterZ(linearZ: f32) -> u32 {
   let zNear = params.tuning.z;
@@ -531,6 +540,7 @@ fn cs_ris_initial(@builtin(global_invocation_id) gid: vec3u) {
   let rawDepth = textureLoad(depthTex, px, 0);
   if (rawDepth >= 0.99999) {
     textureStore(geomOut, px, vec4f(0.0, 0.0, 0.0, 0.0));
+    textureStore(surfTagOut, px, vec4f(0.0));
     reservoirOut[idx] = Reservoir(RESTIR_INVALID_LIGHT, bitcast<u32>(0.0), 0u, 0u);
     return;
   }
@@ -555,6 +565,7 @@ fn cs_ris_initial(@builtin(global_invocation_id) gid: vec3u) {
   let nLen = length(rawN);
   if (nLen <= 1e-4) {
     textureStore(geomOut, px, vec4f(0.0, 0.0, 0.0, 0.0));
+    textureStore(surfTagOut, px, vec4f(0.0));
     reservoirOut[idx] = Reservoir(RESTIR_INVALID_LIGHT, bitcast<u32>(0.0), 0u, 0u);
     return;
   }
@@ -568,8 +579,11 @@ fn cs_ris_initial(@builtin(global_invocation_id) gid: vec3u) {
     );
   }
 
-  // Persist reconstructed (worldNormal, linearDepth) for Pass 2 & Pass 3 geometric similarity.
+  // Persist reconstructed (worldNormal, linearDepth) and plane tag for Pass 2 & Pass 3 validation.
   textureStore(geomOut, px, vec4f(N, linearZ));
+  let matLim = max(vec2i(textureDimensions(materialTex, 0)) - vec2i(1), vec2i(0));
+  let mat = textureLoad(materialTex, min(px, matLim), 0);
+  textureStore(surfTagOut, px, vec4f(mat.a, 0.0, 0.0, 1.0));
 
   let lightCount = params.frameU.z;
   if (lightCount == 0u) {
@@ -580,8 +594,9 @@ fn cs_ris_initial(@builtin(global_invocation_id) gid: vec3u) {
   let isScene = (params.configU.w & ${FLAG_SCENE_EVAL}u) != 0u;
   let wetness = params.clusterFloat.y;
   let V = normalize(params.eyeTanHalf.xyz - worldPos);
-  let albedo = select(max(textureLoad(albedoTex, px, 0).rgb, vec3f(0.0)), vec3f(1.0), isScene);
-  let mat = textureLoad(materialTex, px, 0);
+  let albLim = max(vec2i(textureDimensions(albedoTex, 0)) - vec2i(1), vec2i(0));
+  let sampledAlb = textureLoad(albedoTex, min(px, albLim), 0).rgb;
+  let albedo = select(max(sampledAlb, vec3f(0.0)), max(sampledAlb, vec3f(0.04)), isScene);
   let roughness = clamp(mat.r, 0.045, 1.0);
   let metallic = clamp(mat.g, 0.0, 1.0);
   let wetSurface = clamp(mat.b, 0.0, 1.0);
@@ -675,7 +690,7 @@ fn cs_ris_initial(@builtin(global_invocation_id) gid: vec3u) {
   let sampleId = (frameIdx + u32(ignBlueNoise(vec2f(f32(gid.x), f32(gid.y)), frameIdx) * 128.0)) & 0x7fu;
   if (selectedY != RESTIR_INVALID_LIGHT && selectedPHat > RESTIR_PHAT_EPS) {
     let winLight = lights[selectedY];
-    lightHash = restirLightHash24(winLight);
+    lightHash = restirLightHash24(winLight, params.anchor2.xyz);
     W = restirCleanWeight(wSum / (normDivisor * selectedPHat));
     if (W > 0.0) {
       // Trace 1 shadow visibility ray toward the winning light (supporting soft penumbra disk jitter).
@@ -712,6 +727,8 @@ ${occlusionWgsl}
 @group(0) @binding(7) var velTex: texture_2d<f32>;
 @group(0) @binding(8) var albedoTex: texture_2d<f32>;
 @group(0) @binding(9) var materialTex: texture_2d<f32>;
+@group(0) @binding(10) var tagCurrTex: texture_2d<f32>;
+@group(0) @binding(11) var tagPrevTex: texture_2d<f32>;
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
@@ -760,6 +777,12 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
   let geomPrev = textureLoad(geomPrevTex, prevPx, 0);
   let prevZ = geomPrev.w;
   let prevN = geomPrev.xyz;
+  let curTag = decodeSurfTagNorm(textureLoad(tagCurrTex, px, 0).r);
+  let prevTag = decodeSurfTagNorm(textureLoad(tagPrevTex, prevPx, 0).r);
+  if (curTag > 0u && prevTag > 0u && curTag != prevTag) {
+    reservoirOut[idx] = rCur;
+    return;
+  }
 
   let curJitterUV = (vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5) + params.jitterInfo.xy) * params.renderInfo.zw;
   let curWorldPos = reconstructWorldPos(
@@ -805,8 +828,11 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
 
   let isScene = (flags & ${FLAG_SCENE_EVAL}u) != 0u;
   let wetness = params.clusterFloat.y;
-  let albedo = select(max(textureLoad(albedoTex, px, 0).rgb, vec3f(0.0)), vec3f(1.0), isScene);
-  let mat = textureLoad(materialTex, px, 0);
+  let albLim = max(vec2i(textureDimensions(albedoTex, 0)) - vec2i(1), vec2i(0));
+  let sampledAlb = textureLoad(albedoTex, min(px, albLim), 0).rgb;
+  let albedo = select(max(sampledAlb, vec3f(0.0)), max(sampledAlb, vec3f(0.04)), isScene);
+  let matLim = max(vec2i(textureDimensions(materialTex, 0)) - vec2i(1), vec2i(0));
+  let mat = textureLoad(materialTex, min(px, matLim), 0);
   let roughness = clamp(mat.r, 0.045, 1.0);
   let metallic = clamp(mat.g, 0.0, 1.0);
   let wetSurface = clamp(mat.b, 0.0, 1.0);
@@ -828,22 +854,14 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
       reservoirOut[idx] = rCur;
       return;
     }
-    let curHash = restirLightHash24(lights[prevY]);
+    let curHash = restirLightHash24(lights[prevY], params.anchor2.xyz);
     if (curHash != prevLightHash) {
-      // Light moved/changed: re-verify shadow visibility immediately (prevents light bleed) and
-      // tighten temporal confidence equally for lit & occluded draws so shadows track with zero ghosts.
+      // The light at this index moved or changed, or it is another light now (indices shift as lights come and go):
+      // the old weight was made for a light that is not this one, so it is dropped rather than reused (#407).
       prevLightHash = curHash;
-      prevM = min(prevM, 2u);
-      if (prevW > 0.0) {
-        let vis = traceLightVisibility(curWorldPos, curN, lights[prevY], params.tuning.x, prevSampleId, isScene);
-        if (vis <= 0.001) {
-          prevW = 0.0;
-          prevVis = false;
-        } else {
-          prevW = restirCleanWeight(prevW * vis);
-          prevVis = true;
-        }
-      }
+      prevW = 0.0;
+      prevM = 0u;
+      prevVis = false;
     }
   }
 
@@ -975,8 +993,11 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
   );
   let curV = normalize(params.eyeTanHalf.xyz - curWorldPos);
   let wetness = params.clusterFloat.y;
-  let curAlbedo = select(max(textureLoad(albedoTex, px, 0).rgb, vec3f(0.0)), vec3f(1.0), isScene);
-  let curMat = textureLoad(materialTex, px, 0);
+  let albLim = max(vec2i(textureDimensions(albedoTex, 0)) - vec2i(1), vec2i(0));
+  let matLim = max(vec2i(textureDimensions(materialTex, 0)) - vec2i(1), vec2i(0));
+  let curAlbedo = select(max(textureLoad(albedoTex, min(px, albLim), 0).rgb, vec3f(0.0)), max(textureLoad(albedoTex, min(px, albLim), 0).rgb, vec3f(0.04)), isScene);
+  let curMat = textureLoad(materialTex, min(px, matLim), 0);
+  let curTag = decodeSurfTagNorm(curMat.a);
   let curRough = clamp(curMat.r, 0.045, 1.0);
   let curMetal = clamp(curMat.g, 0.0, 1.0);
   let curWet = clamp(curMat.b, 0.0, 1.0);
@@ -1074,9 +1095,10 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
         if (abs(dot(nbWorldPos - curWorldPos, curN)) > maxPlaneDist) {
           slotValid = false;
         } else {
-          nbMat = textureLoad(materialTex, nPx, 0);
+          nbMat = textureLoad(materialTex, min(nPx, matLim), 0);
+          let nbTag = decodeSurfTagNorm(nbMat.a);
           nbRough = clamp(nbMat.r, 0.045, 1.0);
-          if (abs(nbRough - curRough) > 0.35) {
+          if ((curTag > 0u && nbTag > 0u && curTag != nbTag) || abs(nbRough - curRough) > 0.35) {
             slotValid = false;
           }
         }
@@ -1099,7 +1121,7 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
       totalM += rNb.M;
       let ci = f32(rNb.M);
       let nbV = normalize(params.eyeTanHalf.xyz - nbWorldPos);
-      let nbAlbedo = select(max(textureLoad(albedoTex, nPx, 0).rgb, vec3f(0.0)), vec3f(1.0), isScene);
+      let nbAlbedo = select(max(textureLoad(albedoTex, min(nPx, albLim), 0).rgb, vec3f(0.0)), max(textureLoad(albedoTex, min(nPx, albLim), 0).rgb, vec3f(0.04)), isScene);
       let nbMetal = clamp(nbMat.g, 0.0, 1.0);
       let nbWet = clamp(nbMat.b, 0.0, 1.0);
 
@@ -1336,6 +1358,8 @@ ${DEFAULT_OCCLUSION_WGSL}
 @group(0) @binding(4) var geomPrev: texture_2d<f32>;
 @group(0) @binding(5) var velTex: texture_2d<f32>;
 @group(0) @binding(6) var histOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(7) var tagCurrTex: texture_2d<f32>;
+@group(0) @binding(8) var tagPrevTex: texture_2d<f32>;
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
@@ -1351,6 +1375,7 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let curN = gC.xyz;
+  let curTag = decodeSurfTagNorm(textureLoad(tagCurrTex, px, 0).r);
   let rawC = max(textureLoad(rawTex, px, 0), vec4f(0.0));
 
   // Fast 3x3 same-plane neighborhood firefly clamp (kills single-pixel high-weight spikes without losing energy).
@@ -1363,6 +1388,8 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
       if (q.x < 0 || q.y < 0 || q.x >= renderW || q.y >= renderH) { continue; }
       let gQ = textureLoad(geomCurr, q, 0);
       if (gQ.w <= 0.0 || dot(curN, gQ.xyz) < 0.88) { continue; }
+      let qTag = decodeSurfTagNorm(textureLoad(tagCurrTex, q, 0).r);
+      if (curTag > 0u && qTag > 0u && curTag != qTag) { continue; }
       if (abs(gQ.w - curZ) / max(curZ, 1.0) > 0.045) { continue; }
       meanV += max(textureLoad(rawTex, q, 0), vec4f(0.0));
       wMean += 1.0;
@@ -1414,6 +1441,8 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
     if (tc.x < 0 || tc.y < 0 || tc.x >= prevSizeI.x || tc.y >= prevSizeI.y) { continue; }
     let gP = textureLoad(geomPrev, tc, 0);
     if (gP.w <= 0.0 || dot(curN, gP.xyz) < 0.88) { continue; }
+    let pTag = decodeSurfTagNorm(textureLoad(tagPrevTex, tc, 0).r);
+    if (curTag > 0u && pTag > 0u && curTag != pTag) { continue; }
     if (abs(gP.w - curZ) / max(curZ, 1.0) > 0.05) { continue; }
     let w = bW[i];
     sumH += max(textureLoad(histIn, tc, 0), vec4f(0.0)) * w;
@@ -1441,6 +1470,11 @@ struct DenoiseCfg {
 @group(0) @binding(1) var srcTex: texture_2d<f32>;
 @group(0) @binding(2) var geomCurr: texture_2d<f32>;
 @group(0) @binding(3) var dstTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(4) var tagCurrTex: texture_2d<f32>;
+
+fn decodeAtrousTagNorm(val: f32) -> u32 {
+  return u32(floor(clamp(val, 0.0, 1.0) * 255.0 + 0.5));
+}
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_restir_denoise_atrous(@builtin(global_invocation_id) gid: vec3u) {
@@ -1457,6 +1491,7 @@ fn cs_restir_denoise_atrous(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let curN = gC.xyz;
+  let curTag = decodeAtrousTagNorm(textureLoad(tagCurrTex, px, 0).r);
   let invSigZ = 1.0 / max(curZ * 0.025, 1.2);
   let k1d = array<f32, 3>(0.375, 0.25, 0.0625);
 
@@ -1472,6 +1507,8 @@ fn cs_restir_denoise_atrous(@builtin(global_invocation_id) gid: vec3u) {
       if (q.x < 0 || q.y < 0 || q.x >= renderW || q.y >= renderH) { continue; }
       let gQ = textureLoad(geomCurr, q, 0);
       if (gQ.w <= 0.0) { continue; }
+      let qTag = decodeAtrousTagNorm(textureLoad(tagCurrTex, q, 0).r);
+      if (curTag > 0u && qTag > 0u && curTag != qTag) { continue; }
       let nd = dot(curN, gQ.xyz);
       if (nd < 0.85) { continue; }
       let nd2 = nd * nd;
@@ -1758,6 +1795,7 @@ export async function createRestirDI(
       { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
       { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 10, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba32float', viewDimension: '2d' } },
+      { binding: 11, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d' } },
     ],
   })
 
@@ -1774,6 +1812,8 @@ export async function createRestirDI(
       { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
       { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
       { binding: 9, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+      { binding: 10, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+      { binding: 11, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
     ],
   })
 
@@ -1802,6 +1842,8 @@ export async function createRestirDI(
           { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
           { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
           { binding: 6, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
+          { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+          { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
         ],
       })
     : null
@@ -1813,6 +1855,7 @@ export async function createRestirDI(
           { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
           { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
           { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
         ],
       })
     : null
@@ -1895,6 +1938,8 @@ export async function createRestirDI(
     })
   const makeGeomTex = (label: string, w: number, h: number) =>
     device.createTexture({ label, size: [w, h], format: 'rgba32float', usage: GEOM_USAGE })
+  const makeTagTex = (label: string, w: number, h: number) =>
+    device.createTexture({ label, size: [w, h], format: 'rgba8unorm', usage: GEOM_USAGE })
   const makeOutputTex = (w: number, h: number) =>
     device.createTexture({ label: 'restir-output', size: [w, h], format: 'rgba16float', usage: OUTPUT_USAGE })
 
@@ -1906,6 +1951,8 @@ export async function createRestirDI(
   let resSpatial = makeReservoirBuf('restir-res-spatial', capW, capH)
   let geomTex: [GPUTexture, GPUTexture] = [makeGeomTex('restir-geom-0', capW, capH), makeGeomTex('restir-geom-1', capW, capH)]
   let geomView: [GPUTextureView, GPUTextureView] = [geomTex[0].createView(), geomTex[1].createView()]
+  let surfTagTex: [GPUTexture, GPUTexture] = [makeTagTex('restir-tag-0', capW, capH), makeTagTex('restir-tag-1', capW, capH)]
+  let surfTagView: [GPUTextureView, GPUTextureView] = [surfTagTex[0].createView(), surfTagTex[1].createView()]
   let outputTex = makeOutputTex(capW, capH)
   let outputView = outputTex.createView()
   const makeDenoiseTex = (label: string, w: number, h: number) =>
@@ -1984,6 +2031,8 @@ export async function createRestirDI(
     resSpatial.destroy()
     geomTex[0].destroy()
     geomTex[1].destroy()
+    surfTagTex[0].destroy()
+    surfTagTex[1].destroy()
     outputTex.destroy()
     if (denoiseHistTex) { denoiseHistTex[0].destroy(); denoiseHistTex[1].destroy() }
     denoiseTmpTex?.destroy()
@@ -1996,6 +2045,8 @@ export async function createRestirDI(
     resSpatial = makeReservoirBuf('restir-res-spatial', capW, capH)
     geomTex = [makeGeomTex('restir-geom-0', capW, capH), makeGeomTex('restir-geom-1', capW, capH)]
     geomView = [geomTex[0].createView(), geomTex[1].createView()]
+    surfTagTex = [makeTagTex('restir-tag-0', capW, capH), makeTagTex('restir-tag-1', capW, capH)]
+    surfTagView = [surfTagTex[0].createView(), surfTagTex[1].createView()]
     outputTex = makeOutputTex(capW, capH)
     outputView = outputTex.createView()
     if (sceneEval) {
@@ -2058,6 +2109,7 @@ export async function createRestirDI(
           { binding: 8, resource: material },
           { binding: 9, resource: { buffer: resInitial } },
           { binding: 10, resource: geomView[currIdx] },
+          { binding: 11, resource: surfTagView[currIdx] },
         ],
       })
     cachedRis = [make(0), make(1)]
@@ -2099,6 +2151,8 @@ export async function createRestirDI(
           { binding: 7, resource: velocity },
           { binding: 8, resource: albedo },
           { binding: 9, resource: material },
+          { binding: 10, resource: surfTagView[currIdx] },
+          { binding: 11, resource: surfTagView[prevIdx] },
         ],
       })
     }
@@ -2158,6 +2212,8 @@ export async function createRestirDI(
             { binding: 4, resource: geomView[prevIdx] },
             { binding: 5, resource: velocity },
             { binding: 6, resource: denoiseHistView![currIdx] },
+            { binding: 7, resource: surfTagView[currIdx] },
+            { binding: 8, resource: surfTagView[prevIdx] },
           ],
         })
       }
@@ -2173,6 +2229,7 @@ export async function createRestirDI(
             { binding: 1, resource: denoiseHistView![currIdx] },
             { binding: 2, resource: geomView[currIdx] },
             { binding: 3, resource: denoiseTmpView! },
+            { binding: 4, resource: surfTagView[currIdx] },
           ],
         })
       cachedDenoiseA1 = [makeA1(0), makeA1(1)]
@@ -2187,6 +2244,7 @@ export async function createRestirDI(
             { binding: 1, resource: denoiseTmpView! },
             { binding: 2, resource: geomView[currIdx] },
             { binding: 3, resource: denoiseOutView! },
+            { binding: 4, resource: surfTagView[currIdx] },
           ],
         })
       cachedDenoiseA2 = [makeA2(0), makeA2(1)]
@@ -2291,6 +2349,8 @@ export async function createRestirDI(
       paramsU32[56] = lastRenderW; paramsU32[57] = lastRenderH; paramsU32[58] = lightCount; paramsU32[59] = frameIdx
       paramsU32[60] = candidates; paramsU32[61] = maxTemporalM; paramsU32[62] = spatialNeighbors; paramsU32[63] = flags
       paramsU32[64] = clusterX; paramsU32[65] = clusterY; paramsU32[66] = clusterZ; paramsU32[67] = clusterPoolCap
+      // The anchor is whole cells (a multiple of 64 on the page); doubled and wrapped to u32 as the hash's integers are.
+      paramsU32[68] = (Math.round(ax) * 2) >>> 0; paramsU32[69] = (Math.round(ay) * 2) >>> 0; paramsU32[70] = (Math.round(az) * 2) >>> 0; paramsU32[71] = 0
 
       device.queue.writeBuffer(paramsBuffer, 0, paramsRaw)
 
@@ -2424,6 +2484,8 @@ export async function createRestirDI(
       resSpatial.destroy()
       geomTex[0].destroy()
       geomTex[1].destroy()
+      surfTagTex[0].destroy()
+      surfTagTex[1].destroy()
       outputTex.destroy()
       if (denoiseHistTex) { denoiseHistTex[0].destroy(); denoiseHistTex[1].destroy() }
       denoiseTmpTex?.destroy()

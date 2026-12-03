@@ -44,6 +44,8 @@ export interface CarSummon {
   summon(): Promise<Thing | null>
   /** Pre-sculpts and caches the sports coupe off-thread (or on an idle tick) so the first summon has zero stutter. */
   prewarm(): void
+  /** Clears any stale "delivered nearby" notice as soon as the player mounts a vehicle. */
+  sync(): void
   clear(): void
   readonly car: Thing | null
 }
@@ -69,9 +71,10 @@ function assembleCoupe(cells: Uint16Array, size: [number, number, number], bodyK
     motor: {
       front: 0, grip: 1.24, power: 142, top: 590, steer: 0.62,
       hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 420,
+      sport: 0.90, heavy: 0,
       feet: [foot(xr, 1, false), foot(xr, bd - 1, false), foot(xf, 1, true), foot(xf, bd - 1, true)],
     },
-    seats: [[ex * 10 + 0.5, -1.2, ez * 10], [ex * 10 + 0.5, -1.2, bd - ez * 10]],
+    seats: [[ex * 10 + 0.5, 2.3, ez * 10], [ex * 10 + 0.5, 2.3, bd - ez * 10]],
     eye: [ex * 10, ey * 10, ez * 10],
     fine: [{ size, per: GT_COUPE.per, low: [0, 0, 0], cells }],
   }
@@ -89,6 +92,23 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   let active: Thing | null = null
   let busy = false
   let lastAt = 0
+  let clearDeliveredNotice: (() => void) | null = null
+
+  const dismissNotice = () => {
+    clearDeliveredNotice?.()
+    clearDeliveredNotice = null
+  }
+  const isTouch = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+
+  // Clear the delivery prompt synchronously on direct alive.mount() calls without editing living.ts.
+  const aliveObj = opts.alive as unknown as { mount?: (thing: Thing | null) => void }
+  if (typeof aliveObj.mount === 'function') {
+    const origMount = aliveObj.mount
+    aliveObj.mount = function (thing: Thing | null) {
+      if (thing) dismissNotice()
+      return origMount.call(this, thing)
+    }
+  }
 
   const isAsphalt = (px: number, pz: number) => (opts.land.top_at(Math.round(px), Math.round(pz)) & 15) === 6
 
@@ -103,7 +123,16 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     // Reject anything under a building roof, arcade, or upper deck (true street level only!).
     if (opts.land.feet_at(ix, iz) - g0 > 12) return null
 
-    // Avoid spawning directly on top of another living vehicle.
+    // Avoid spawning directly on top of another living vehicle or inside a streetcar / cable-car track envelope (#304).
+    const stTrack = opts.street()
+    if (stTrack?.inTrack) {
+      const hw = size[2] / 2
+      const fxT = Math.cos(heading), fzT = Math.sin(heading)
+      const reach = Math.max(0, size[0] / 2 - hw)
+      if (stTrack.inTrack(cx, cz, hw) || (reach >= 2 && (stTrack.inTrack(cx + fxT * reach, cz + fzT * reach, hw) || stTrack.inTrack(cx - fxT * reach, cz - fzT * reach, hw)))) {
+        return null
+      }
+    }
     for (const t of opts.alive.things) {
       if (!t.alive || t === active) continue
       const w = opts.alive.where(t)
@@ -267,7 +296,11 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   return {
     get car() { return active && active.alive ? active : null },
     prewarm,
+    sync() {
+      if (clearDeliveredNotice && opts.alive.riding) dismissNotice()
+    },
     clear() {
+      dismissNotice()
       if (active && active.alive && opts.alive.riding !== active) opts.alive.vanish(active)
       active = null
     },
@@ -308,7 +341,11 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         const comY = at ? at.at[1] - low[1] : data.size[1] * 0.42
         opts.alive.place(thing, [spot.x, spot.y + comY + 1, spot.z], q)
         active = thing
-        opts.hud.notice('Car delivered nearby: press E to drive', 4000)
+        dismissNotice()
+        if (!opts.alive.riding) {
+          const prompt = isTouch() ? 'Car delivered nearby: tap to drive' : 'Car delivered nearby: press E to drive'
+          clearDeliveredNotice = opts.hud.notice(prompt, 4000) ?? null
+        }
         return thing
       } finally {
         busy = false

@@ -22,7 +22,7 @@ import { STIMULUS_SPECS, createStimulusBus, personalityFromSeed, rayAttenuation 
 import { NOTICED, SIGHT, WIDE, sight } from './sight.mjs'
 import { createMemory, descriptorOf } from './memory.mjs'
 import { createDispatch } from './dispatch.mjs'
-import { createBarkEngine, generateBark } from './barks.mjs'
+import { cityBulletin, createBarkEngine, generateBark } from './barks.mjs'
 import { inferAffordances, validateAffordances } from '../make/affordances.mjs'
 import { BEHAVIOR_NOTES, noted, sanitizeContext } from '../mind/form.mjs'
 import { text } from '../text.mjs'
@@ -165,6 +165,9 @@ export function createLivingCity({
   memoryOptions = {},
   smartObjectOptions = {},
   stimulusOptions = {},
+  sightSample = null,
+  echoPoint = null,
+  onBulletin = null,
 } = {}) {
   const kindFn = typeof kind === 'function' ? kind : () => 0
   const folkMap = folk instanceof Map ? folk : new Map()
@@ -207,6 +210,7 @@ export function createLivingCity({
   const madeThings = new Map()
   /** Bounded ring of recent significant world events for Director telemetry. */
   const recentEvents = []
+  const news = []
   /** Latest cached Sight map from `sightEngine.now()`. */
   let latestSeen = new Map()
 
@@ -220,7 +224,7 @@ export function createLivingCity({
     folkMap.set(npc.id, {
       by: npc.id,
       rule: 'living-city',
-      seat: null,
+      seat: npc.vehicle ?? null,
       at: [npc.pos[0], npc.pos[1], npc.pos[2]],
       yaw: npc.yaw,
       lod: npc.lod,
@@ -247,9 +251,10 @@ export function createLivingCity({
     if (!inCone) return false
     const eye = [viewerPos[0], viewerPos[1] + EYES, viewerPos[2]]
     const head = [targetPos[0], targetPos[1] + HEAD, targetPos[2]]
-    if (!rayAttenuation(eye, head, kindFn, 'visual').visualBlocked) return true
-    const chest = [targetPos[0], targetPos[1] + CHEST, targetPos[2]]
-    return !rayAttenuation(eye, chest, kindFn, 'visual').visualBlocked
+    const visible = target => sightSample
+      ? sightSample(eye, target).visibility * range >= Math.max(1, far)
+      : !rayAttenuation(eye, target, kindFn, 'visual').visualBlocked
+    return visible(head) || visible([targetPos[0], targetPos[1] + CHEST, targetPos[2]])
   }
 
   /** Build the StateTree evaluation context for one NPC at `nowMs`. */
@@ -338,6 +343,46 @@ export function createLivingCity({
     }
     syncNpcFolk(npc)
     return npc
+  }
+
+  function registerCoPlayer(owner, id, options = {}) {
+    const player = players.get(owner)
+    if (!player || !id || folkMap.has(id) || text(id, 48) !== id) return null
+    const npc = registerNpc(id, { pos: player.pos, ...options, archetype: 'co-player' })
+    npc.owner = owner
+    npc.vehicle = null
+    npc.goal = null
+    return npc
+  }
+
+  // Supply the actual passenger seat transform each vehicle step, or null on exit.
+  function seatCoPlayer(owner, id, vehicle, pos, yaw) {
+    const npc = npcs.get(id)
+    if (!players.has(owner) || !npc || npc.owner !== owner || !point(pos) || !Number.isFinite(yaw)) return false
+    npc.vehicle = vehicle
+    updateNpc(id, { pos, yaw })
+    return true
+  }
+
+  function commandCoPlayer(owner, id, action, speech, gaze = null) {
+    const npc = npcs.get(id)
+    if (!players.has(owner) || !npc || npc.owner !== owner || !['wall', 'ramp', 'getaway'].includes(action)) return null
+    const voice = text(speech, 160)
+    if (!voice || (!gaze && action !== 'getaway') || (action === 'getaway' && !npc.vehicle)) return null
+    if (gaze && (!point(gaze.cell) || !gaze.cell.every(Number.isInteger) || !point(gaze.worldPos) ||
+      !Number.isInteger(gaze.faceIdx) || gaze.faceIdx < 1 || gaze.faceIdx > 6 ||
+      !Number.isInteger(gaze.kind) || gaze.kind <= 0 || gaze.kind > 65535 ||
+      kindFn(...gaze.cell) !== gaze.kind)) return null
+    const callout = action === 'getaway' && gaze
+      ? `Next landmark: ${districtNameFor(gaze.worldPos)}. ${Math.round(Math.hypot(
+          gaze.worldPos[0] - npc.pos[0], gaze.worldPos[2] - npc.pos[2]) / 10)} meters away.`
+      : null
+    // Attach new geometry outside the picked face, in fine-cell coordinates.
+    const anchor = gaze && action !== 'getaway' ? [...gaze.cell] : null
+    if (anchor) anchor[(gaze.faceIdx - 1) >> 1] += gaze.faceIdx % 2 ? 1 : -1
+    npc.goal = { action, voice, anchor, callout, gaze: gaze ? { cell: [...gaze.cell], faceIdx: gaze.faceIdx,
+      kind: gaze.kind, worldPos: [...gaze.worldPos] } : null }
+    return structuredClone(npc.goal)
   }
 
   /** Remove an NPC, releasing any claimed Smart Object slots and Sight entry. */
@@ -1145,17 +1190,23 @@ export function createLivingCity({
       if (ctx.lod < 3 && npc.tree.canTick(t)) {
         const perceived = stimulusBus.perceive(
           { id: npc.id, pos: npc.pos, yaw: npc.yaw },
-          { kind: kindFn, now: t, maxResults: 2, ignoreSelf: true }
+          { kind: kindFn, echoPoint, now: t, maxResults: 2, ignoreSelf: true }
         )
         if (perceived.length > 0 && !npc.tree.isIn('ReactStimulus')) {
           ctx.stimulus = perceived[0]
         }
       }
       npc.tree.tick(ctx, t)
-      gossipActors.push({ id: npc.id, pos: npc.pos, state: gossipStateOf(npc) })
+      gossipActors.push({ id: npc.id, pos: npc.pos, district: npc.district, state: gossipStateOf(npc) })
     }
 
-    memory.propagateGossip(gossipActors, tSec)
+    for (const transfer of memory.propagateGossip(gossipActors, tSec)) {
+      const item = cityBulletin(transfer)
+      if (!item || news.some(n => n.eventId === item.eventId && n.district === item.district && n.hops === item.hops)) continue
+      news.push(Object.freeze(item))
+      if (news.length > RECENT_EVENTS_MOST) news.shift()
+      onBulletin?.(item)
+    }
     dispatch.tick(tSec)
 
     return directorSummary(t)
@@ -1172,7 +1223,16 @@ export function createLivingCity({
     folk: folkMap,
 
     // Actor & player management
-    registerNpc,
+    finishSharedGoal(owner, id, eventId, label) {
+      const npc = npcs.get(id)
+      if (!players.has(owner) || !npc?.goal || npc.owner !== owner) return false
+      const kind = npc.goal.action === 'getaway' ? 'stunt' : 'creation'
+      if (!memory.rememberShared(owner, { id: eventId, kind, label, district: npc.district })) return false
+      npc.goal = null
+      return true
+    },
+    registerNpc, registerCoPlayer, commandCoPlayer, seatCoPlayer,
+    cityNews: () => news.slice(),
     updateNpc,
     removeNpc,
     getNpc: (id) => npcs.get(String(id ?? '')) ?? null,
@@ -1201,5 +1261,36 @@ export function createLivingCity({
     // Simulation tick & Director telemetry
     step,
     directorSummary,
+  }
+}
+
+const point = p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)
+
+/** One run on host-selected SF blocks. Time is monotonic simulation ms.
+ * The host resolves collected object IDs and player block from its current world.
+ * Preparation is untimed. Sandbox accepts objectives in any order with no deadline. */
+export function createExtraction({ blocks, exitBlock, objectives, durationMs = 60000, sandbox = false }) {
+  const playArea = new Set(blocks)
+  const remaining = new Set(objectives)
+  if (!playArea.has(exitBlock) || !remaining.size || !Number.isFinite(durationMs) || durationMs <= 0)
+    throw new Error('invalid extraction template')
+  let phase = 'preparing', deadline = null, lastTime = -Infinity
+  const snapshot = () => ({ phase, deadline, remaining: [...remaining] })
+  return {
+    snapshot,
+    advance({ now, block, collected, extract = false }) {
+      if (!Number.isFinite(now) || now < lastTime || phase === 'expired' || phase === 'extracted') return snapshot()
+      lastTime = now
+      if (deadline !== null && now >= deadline) phase = 'expired'
+      else if (playArea.has(block)) {
+        if (remaining.delete(collected) && phase === 'preparing') {
+          phase = 'active'
+          if (!sandbox) deadline = now + durationMs
+        }
+        if (remaining.size === 0) phase = 'ready'
+        if (phase === 'ready' && extract && block === exitBlock) phase = 'extracted'
+      }
+      return snapshot()
+    },
   }
 }

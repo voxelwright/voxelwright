@@ -616,6 +616,9 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // ── Test 1B: 128-Light Unbiased Convergence vs Brute-Force Reference ─────
+    // (The lights are written down as they are added, so Test 4 can add the same ones again from another anchor.)
+    const lights128 = []
+    const keep = (kind, args) => { lights128.push([kind, args]); return kind === 'spot' ? lightStore.addSpot(...args) : lightStore.addPoint(...args) }
     lightStore.beginFrame()
     for (let i = 0; i < 128; i++) {
       const side = i < 64 ? -1 : 1
@@ -629,9 +632,9 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
       const b = warm ? power * 0.42 : power * 1.15
       const range = 110 + rand() * 130
       if (i % 4 === 0) {
-        lightStore.addSpot(px, py, pz, (rand() - 0.5) * 0.5, -1.0, (rand() - 0.5) * 0.5, r * 1.5, g * 1.5, b * 1.5, range, 0.4, 0.8)
+        keep('spot', [px, py, pz, (rand() - 0.5) * 0.5, -1.0, (rand() - 0.5) * 0.5, r * 1.5, g * 1.5, b * 1.5, range, 0.4, 0.8])
       } else {
-        lightStore.addPoint(px, py, pz, r, g, b, range)
+        keep('point', [px, py, pz, r, g, b, range])
       }
     }
     lightStore.upload()
@@ -717,6 +720,41 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
     await device.queue.onSubmittedWorkDone()
     const restir16Out = await readRgba16(restir.outputTexture, W1, H1)
 
+    // ── Test 4: an anchor hop is not a change of light (#407) ────────────────
+    // The page sends every position relative to an anchor that jumps 64 cells when the eye crosses a line. Nothing
+    // in the world moved, so the converged reservoirs must carry over: one more frame from the same anchor and one
+    // from an anchor 64 cells along x (lights, occluders and eye all relative to it) must be as close to the
+    // brute-force reference as each other.
+    const anchorFrame = (anchor, frameIndex) => {
+      lightStore.beginFrame(anchor[0], anchor[1], anchor[2])
+      for (const [kind, args] of lights128) kind === 'spot' ? lightStore.addSpot(...args) : lightStore.addPoint(...args)
+      lightStore.upload()
+      const shifted = new Float32Array(sceneRaw.slice(0))
+      for (let i = 0; i < SCENE_BOXES.length; i++) for (let a = 0; a < 3; a++) {
+        const o = 4 + i * BOX_FLOATS
+        shifted[o + a] = SCENE_BOXES[i].min[a] - anchor[a]
+        shifted[o + 4 + a] = SCENE_BOXES[i].max[a] - anchor[a]
+      }
+      device.queue.writeBuffer(sceneBoxBuf, 0, shifted)
+      const enc = device.createCommandEncoder()
+      restir.dispatch(enc, {
+        depth: gDepthView, normal: gNormView, albedo: gAlbView, material: gMatView, velocity: gVelView,
+        lightsBuffer: lightStore.lightsBuffer, aliasBuffer: lightStore.aliasBuffer, lightCount: lightStore.count,
+        occlusionBindGroup: occBg, camera: mainCam, renderSize: [W1, H1], anchor,
+        initialCandidates: 1, enableTemporal: true, enableSpatial: false, reset: false, frameIndex,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    // (Temporal reuse alone, from one candidate a frame: spatial reuse would hide a history thrown away.)
+    for (let f = 0; f < 24; f++) anchorFrame([0, 0, 0], 216 + f)
+    await device.queue.onSubmittedWorkDone()
+    const stayOut = await readRgba16(restir.outputTexture, W1, H1)
+    anchorFrame([64, 0, 0], 240)
+    await device.queue.onSubmittedWorkDone()
+    const hopOut = await readRgba16(restir.outputTexture, W1, H1)
+    anchorFrame([0, 0, 0], 241)
+    device.queue.writeBuffer(sceneBoxBuf, 0, sceneRaw)
+
     const evalStats = (est, ref) => {
       let sqErr = 0, sumEst = 0, sumRef = 0, count = 0
       for (let i = 0; i < W1 * H1; i++) {
@@ -742,6 +780,7 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
     const statsRaw1 = evalStats(raw1Out.data, ref128.data)
     const statsRis16 = evalStats(ris16Out.data, ref128.data)
     const statsRestir = evalStats(restir16Out.data, ref128.data)
+    const statsStay = evalStats(stayOut.data, ref128.data), statsHop = evalStats(hopOut.data, ref128.data)
     const rmseDropVsRaw1 = 1 - statsRestir.rmse / Math.max(statsRaw1.rmse, 1e-9)
     const rmseDropVsRis16 = 1 - statsRestir.rmse / Math.max(statsRis16.rmse, 1e-9)
 
@@ -786,6 +825,144 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
     clusterMeanL /= W1 * H1
     clusterGridBuf.destroy()
     clusterIdxBuf.destroy()
+
+    // ── Test 1D: Scene Mode Real Albedo PDF (Demodulated Output) & `material.a` Plane-ID Anti-Bleed ──
+    const restirScene = await createRestirDI(device, {
+      maxSize: [W1, H1],
+      initialCandidates: 16,
+      maxTemporalM: 20,
+      spatialNeighbors: 4,
+      spatialRadius: 18,
+      shadowBias: 0.15,
+      evalMode: 'scene',
+      denoise: true,
+      occlusionWgsl: OCCLUSION_WGSL,
+      occlusionBindGroupLayout: occBgl,
+    })
+    const makeSplitRgba8Tex = (splitX, leftRgba, rightRgba) => {
+      const tex = device.createTexture({
+        size: [W1, H1],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      const bytes = new Uint8Array(W1 * H1 * 4)
+      for (let y = 0; y < H1; y++) {
+        for (let x = 0; x < W1; x++) {
+          const i = (y * W1 + x) * 4
+          const src = x < splitX ? leftRgba : rightRgba
+          bytes[i + 0] = src[0]; bytes[i + 1] = src[1]; bytes[i + 2] = src[2]; bytes[i + 3] = src[3]
+        }
+      }
+      device.queue.writeTexture({ texture: tex }, bytes, { bytesPerRow: W1 * 4 }, [W1, H1])
+      return { tex, view: tex.createView() }
+    }
+    const whiteAlb = makeSplitRgba8Tex(W1, [255, 255, 255, 255], [255, 255, 255, 255])
+    const vividAlb = makeSplitRgba8Tex(W1 >> 1, [230, 20, 20, 255], [20, 20, 230, 255])
+    const runScenePass = async (albView, matView) => {
+      for (let f = 0; f < 8; f++) {
+        const enc = device.createCommandEncoder()
+        restirScene.dispatch(enc, {
+          depth: gDepthView,
+          normal: gNormView,
+          albedo: albView,
+          material: matView,
+          velocity: gVelView,
+          lightsBuffer: lightStore.lightsBuffer,
+          aliasBuffer: lightStore.aliasBuffer,
+          lightCount: lightStore.count,
+          occlusionBindGroup: occBg,
+          camera: mainCam,
+          renderSize: [W1, H1],
+          enableTemporal: true,
+          enableSpatial: true,
+          reset: f === 0,
+          frameIndex: 300 + f,
+        })
+        device.queue.submit([enc.finish()])
+      }
+      await device.queue.onSubmittedWorkDone()
+      return readRgba16(restirScene.outputTexture, W1, H1)
+    }
+    const sceneWhiteOut = await runScenePass(whiteAlb.view, gMatView)
+    const sceneVividOut = await runScenePass(vividAlb.view, gMatView)
+    const sceneMeanL = (buf) => {
+      let s = 0, n = 0
+      for (let i = 0; i < W1 * H1; i++) {
+        const o = i * 4
+        const l = buf[o] * 0.2126 + buf[o + 1] * 0.7152 + buf[o + 2] * 0.0722
+        if (l > 0.01) { s += l; n++ }
+      }
+      return n ? s / n : 0
+    }
+    const sceneWhiteMeanL = sceneMeanL(sceneWhiteOut.data)
+    const sceneVividMeanL = sceneMeanL(sceneVividOut.data)
+
+    // Sharp shadow boundary plane-ID check: put 1 bright point light casting a vertical shadow edge onto flat floor,
+    // split `material.a` (tag=10 left, tag=20 right) right along the detected umbra-to-lit column, and verify denoise bleed drops.
+    lightStore.beginFrame()
+    lightStore.addPoint(120, 22, -40, 22000, 18000, 14000, 320)
+    lightStore.upload()
+    const sharpCam = makeCam([28, 70, -40], [38, 0, -40], W1 / H1)
+    {
+      const enc = device.createCommandEncoder()
+      renderGBuffer(enc, sharpCam, sharpCam, W1, H1)
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    // Find shadow edge column near center rows on the floor with uniform tag first.
+    const matUniform = makeSplitRgba8Tex(W1, [153, 0, 0, 255], [153, 0, 0, 255])
+    const probeDenoiseEdge = async (matView) => {
+      for (let f = 0; f < 4; f++) {
+        const enc = device.createCommandEncoder()
+        restirScene.dispatch(enc, {
+          depth: gDepthView,
+          normal: gNormView,
+          albedo: whiteAlb.view,
+          material: matView,
+          velocity: gVelView,
+          lightsBuffer: lightStore.lightsBuffer,
+          aliasBuffer: lightStore.aliasBuffer,
+          lightCount: lightStore.count,
+          occlusionBindGroup: occBg,
+          camera: sharpCam,
+          renderSize: [W1, H1],
+          enableTemporal: false,
+          enableSpatial: false,
+          reset: f === 0,
+          frameIndex: 320 + f,
+        })
+        device.queue.submit([enc.finish()])
+      }
+      await device.queue.onSubmittedWorkDone()
+      return readRgba16(restirScene.outputTexture, W1, H1)
+    }
+    const edgeUniformOut = await probeDenoiseEdge(matUniform.view)
+    const rowMid = H1 >> 1
+    let shadowEdgeX = -1
+    for (let x = 20; x < W1 - 20; x++) {
+      const lPrev = edgeUniformOut.data[(rowMid * W1 + x - 3) * 4]
+      const lNext = edgeUniformOut.data[(rowMid * W1 + x + 3) * 4]
+      if (lPrev < 0.05 && lNext > 0.35) { shadowEdgeX = x; break }
+    }
+    const matSplitTag = makeSplitRgba8Tex(Math.max(1, shadowEdgeX), [153, 0, 0, 10], [153, 0, 0, 20])
+    const edgeSplitOut = await probeDenoiseEdge(matSplitTag.view)
+    const measureStep = (buf) => {
+      if (shadowEdgeX < 4) return { dark: 0, bright: 0, jump: 0 }
+      let dSum = 0, bSum = 0, n = 0
+      for (let y = rowMid - 12; y <= rowMid + 12; y++) {
+        dSum += buf[(y * W1 + shadowEdgeX - 2) * 4]
+        bSum += buf[(y * W1 + shadowEdgeX + 2) * 4]
+        n++
+      }
+      return { dark: dSum / n, bright: bSum / n, jump: (bSum - dSum) / n }
+    }
+    const restirSeamUniform = measureStep(edgeUniformOut.data)
+    const restirSeamSplit = measureStep(edgeSplitOut.data)
+
+    whiteAlb.tex.destroy(); vividAlb.tex.destroy()
+    matUniform.tex.destroy(); matSplitTag.tex.destroy()
+    restirScene.destroy()
+    // Restore lights128 order isn't needed because Test 2A overwrites lightStore right below!
 
     // ── Test 2A: Soft Penumbra from Area Light (`sourceRadius = 9 cells`) ────
     // Camera looks straight down-ish at the left pillar's shadow edge on the floor.
@@ -1163,6 +1340,7 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
       canTime: gpu.canTime,
       faults,
       finalStats,
+      test4: { stay: statsStay, hop: statsHop, nonFinite: stayOut.nonFinite + hopOut.nonFinite },
       test1A: {
         nonFinite: bleedOut.nonFinite,
         leftChamberPixels,
@@ -1180,6 +1358,15 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
       test1C: {
         nonFinite: clusterOut.nonFinite,
         clusterMeanL,
+      },
+      test1D: {
+        nonFinite: sceneWhiteOut.nonFinite + sceneVividOut.nonFinite + edgeUniformOut.nonFinite + edgeSplitOut.nonFinite,
+        sceneWhiteMeanL,
+        sceneVividMeanL,
+        albedoIrrRatio: sceneVividMeanL / Math.max(sceneWhiteMeanL, 1e-6),
+        shadowEdgeX,
+        restirSeamUniform,
+        restirSeamSplit,
       },
       test2: {
         penNonFinite: penOut.nonFinite,
@@ -1205,6 +1392,11 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
 
   console.log(`GPU: ${result.adapter} · capacity ${result.finalStats.capacity.join('x')} · reservoirPool ${(result.finalStats.reservoirBytes / (1024 * 1024)).toFixed(2)} MiB`)
   check(result.faults.length === 0, `zero WebGPU uncaptured errors (${result.faults.join('; ') || 'clean'})`)
+
+  // Test 4: an anchor hop keeps the converged reservoirs (#407)
+  const t4 = result.test4
+  check(t4.nonFinite === 0 && t4.stay.litPixels > 1000 && t4.hop.litPixels === t4.stay.litPixels, `Test 4 anchor hop: ${t4.stay.litPixels} lit pixels both ways, 0 NaN/Inf`)
+  check(t4.hop.rmse <= t4.stay.rmse * 1.15, `Test 4 a 64-cell anchor hop keeps ReSTIR's history: RMSE vs brute force ${t4.hop.rmse.toFixed(4)} after the hop against ${t4.stay.rmse.toFixed(4)} without (x${(t4.hop.rmse / t4.stay.rmse).toFixed(2)}, energy ${t4.hop.energyRatio.toFixed(3)} against ${t4.stay.energyRatio.toFixed(3)})`)
 
   // Test 1A: Zero wall light bleed
   const t1a = result.test1A
@@ -1232,6 +1424,17 @@ fn cs_bruteforce_ref(@builtin(global_invocation_id) gid: vec3u) {
   check(
     result.test1C.nonFinite === 0 && result.test1C.clusterMeanL > 0.01,
     `Test 1C optional 3D cluster grid path: meanL=${result.test1C.clusterMeanL.toFixed(4)}, nonFinite=${result.test1C.nonFinite}`,
+  )
+
+  // Test 1D: Scene-mode albedo-weighted PDF (unbiased demodulated output) + plane-ID denoise anti-bleed
+  const t1d = result.test1D
+  check(
+    t1d.nonFinite === 0 && t1d.sceneWhiteMeanL > 0.05 && Math.abs(t1d.albedoIrrRatio - 1.0) < 0.25,
+    `Test 1D scene-mode real albedo PDF stays demodulated: white=${t1d.sceneWhiteMeanL.toFixed(4)}, vivid=${t1d.sceneVividMeanL.toFixed(4)} (ratio=${t1d.albedoIrrRatio.toFixed(3)})`,
+  )
+  check(
+    t1d.shadowEdgeX > 0 && t1d.restirSeamSplit.jump > t1d.restirSeamUniform.jump && t1d.restirSeamSplit.dark <= t1d.restirSeamUniform.dark,
+    `Test 1D material.a plane-ID denoise anti-bleed (x=${t1d.shadowEdgeX}): split step=${t1d.restirSeamSplit.jump.toFixed(4)} (dark=${t1d.restirSeamSplit.dark.toFixed(4)}) vs uniform=${t1d.restirSeamUniform.jump.toFixed(4)} (dark=${t1d.restirSeamUniform.dark.toFixed(4)})`,
   )
 
   // Test 2: Soft penumbra, moving lights + camera motion vectors, reset: true

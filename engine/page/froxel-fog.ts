@@ -24,13 +24,16 @@ export const DEFAULT_NEAR_DIST = 20
 export const DEFAULT_MAX_DIST = 6000
 /** Maximum simultaneous local volumetric lights evaluated per frame. */
 export const MAX_FROXEL_LIGHTS = 64
+/** Maximum simultaneous dynamic wake tunnels / explosion cavities evaluated per frame. */
+export const MAX_FROXEL_WAKES = 32
 
 const METERS_PER_CELL = 0.1
 const INV_4PI = 1 / (4 * Math.PI)
 const GOLDEN_RATIO_CONJ = 0.6180339887498949
-const INJECT_UNIFORM_BYTES = 384
+const INJECT_UNIFORM_BYTES = 448
 const SAMPLING_UNIFORM_BYTES = 32
 const LIGHTS_BUFFER_BYTES = 16 + MAX_FROXEL_LIGHTS * 64
+const WAKES_BUFFER_BYTES = 16 + MAX_FROXEL_WAKES * 64
 
 /** Exponential depth slice -> linear view depth (cells). Matches WGSL `froxelSliceToDepth`. */
 export function sliceToDepth(
@@ -146,12 +149,20 @@ struct InjectUniforms {
   temporal: vec4f,
   // 14: prevNearDist, prevMaxDist, prevInvLog2Ratio, frameIndex
   prevDepth: vec4f,
-  // 15: lightCount (f32), pad, pad, pad
+  // 15: lightCount (f32), noise origin xyz ((eye - wind * time) * noiseScale, from f64)
   counts: vec4f,
   // 16..19: camera-relative world -> previous clip space
   prevRelViewProj: mat4x4f,
   // 20..23: camera-relative world -> optional sun shadow clip space
   sunShadowProj: mat4x4f,
+  // 24: x=orographicStrength (0..1), y=coastalSlope (cells / 1000 cells), z=crestSpill (0..1), w=buildingWrap (0..1)
+  oroParams0: vec4f,
+  // 25: x=hasTerrainMap (0/1), y=terrainMinY (cells), z=terrainMaxY (cells), w=terrainInvSpanX (1 / cells)
+  oroParams1: vec4f,
+  // 26: x=relTerrainOriginX (cells), y=relTerrainOriginZ (cells), z=terrainInvSpanZ (1 / cells), w=ridgeScale (1 / cells)
+  oroTerrain: vec4f,
+  // 27: xyz=coastalAdvectOrigin ((eye - coastalWind * time) * ridgeScale, f64), w=windShear
+  oroAdvect: vec4f,
 }
 `
 
@@ -174,12 +185,30 @@ struct FroxelLightBuffer {
   items: array<FroxelLight, ${MAX_FROXEL_LIGHTS}>,
 }
 
+struct FroxelWake {
+  // xyz: camera-relative tunnel/cavity center (cells); w: radius (cells)
+  posRadius: vec4f,
+  // xyz: unit axis / travel direction; w: segment half-length (cells, 0 for spherical blast)
+  dirLen: vec4f,
+  // x: carveStrength (0..1); y: swirlStrength (0..2); z: agePhase (rad); w: invRadius (1 / cells)
+  params: vec4f,
+  // x: kind (0=vehicle, 1=explosion, 2=eddy); y: rimScatterBoost; z: rimWidth (0.2..0.8); w: weight (0..1)
+  extra: vec4f,
+}
+
+struct FroxelWakeBuffer {
+  info: vec4u,
+  items: array<FroxelWake, ${MAX_FROXEL_WAKES}>,
+}
+
 @group(0) @binding(0) var<uniform> u: InjectUniforms;
 @group(0) @binding(1) var<storage, read> lights: FroxelLightBuffer;
 @group(0) @binding(2) var prevScatter: texture_3d<f32>;
 @group(0) @binding(3) var linearSamp: sampler;
 @group(0) @binding(4) var sunShadowTex: texture_2d<f32>;
 @group(0) @binding(5) var currScatter: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(6) var<storage, read> wakes: FroxelWakeBuffer;
+@group(0) @binding(7) var terrainHeightTex: texture_2d<f32>;
 
 fn sliceToDepthLocal(sliceIdx: f32, invSlices: f32, nearDist: f32, log2Ratio: f32) -> f32 {
   return nearDist * exp2(clamp(sliceIdx * invSlices, 0.0, 1.0) * log2Ratio);
@@ -229,11 +258,11 @@ fn valueNoise3(p: vec3f) -> f32 {
   return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
 }
 
-fn fbm3(worldPos: vec3f, nearDetail: bool) -> f32 {
-  // Wrap large SF coordinates cleanly before scaling so float32 noise stays crisp everywhere.
-  let wrapped = worldPos - floor(worldPos * (1.0 / 65536.0)) * 65536.0;
-  let drift = u.windScale.xyz * u.upTime.w;
-  let q = (wrapped - drift) * u.windScale.w;
+fn fbm3(relPos: vec3f, nearDetail: bool) -> f32 {
+  // The noise's own coordinates: where the eye is in them (counts.yzw, (eye - wind * time) * noiseScale, worked out in
+  // f64 on the CPU) plus the eye-relative offset. Nothing wraps, so the wisps are a function of the world position
+  // alone, with no seam anywhere (#407: wrapping the eye every 65,536 cells made a wall at x = 524,288).
+  let q = u.counts.yzw + relPos * u.windScale.w;
   if (nearDetail) {
     var acc = valueNoise3(q) * 0.57;
     acc += valueNoise3(q * 2.07 + vec3f(13.7, 5.3, 9.1)) * 0.29;
@@ -245,6 +274,84 @@ fn fbm3(worldPos: vec3f, nearDetail: bool) -> f32 {
 
 fn ign(xy: vec2f) -> f32 {
   return fract(52.9829189 * fract(dot(xy, vec2f(0.06711056, 0.00583715))));
+}
+
+// Orographic elevation + coastal wind advection + skyscraper canyon wrapping.
+// Returns vec4f(ceilingShiftCells, densityMultiplier, warpX, warpZ).
+fn evalOrographic(relPos: vec3f, worldY: f32) -> vec4f {
+  let oroStr = u.oroParams0.x;
+  if (oroStr <= 0.001) {
+    return vec4f(0.0, 1.0, 0.0, 0.0);
+  }
+  let windXZ = u.windScale.xz;
+  let windSpd = length(windXZ);
+  let windDir = select(vec2f(0.96, 0.28), windXZ / max(windSpd, 1e-4), windSpd > 1e-3);
+  let perpWind = vec2f(-windDir.y, windDir.x);
+
+  var groundY = u.heightFog.y;
+  var roofY = groundY;
+  var slopeGrad = vec2f(0.0);
+  var buildingMask = 0.0;
+
+  if (u.oroParams1.x > 0.5) {
+    let tuv = vec2f(
+      (relPos.x - u.oroTerrain.x) * u.oroParams1.w,
+      (relPos.z - u.oroTerrain.y) * u.oroTerrain.z,
+    );
+    if (all(tuv >= vec2f(0.0)) && all(tuv <= vec2f(1.0))) {
+      let texDims = max(vec2f(textureDimensions(terrainHeightTex, 0)), vec2f(1.0));
+      let texel = 1.0 / texDims;
+      let hC = textureSampleLevel(terrainHeightTex, linearSamp, tuv, 0.0);
+      let hR = textureSampleLevel(terrainHeightTex, linearSamp, clamp(tuv + vec2f(texel.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0);
+      let hU = textureSampleLevel(terrainHeightTex, linearSamp, clamp(tuv + vec2f(0.0, texel.y), vec2f(0.0), vec2f(1.0)), 0.0);
+      let ySpan = u.oroParams1.z - u.oroParams1.y;
+      groundY = u.oroParams1.y + hC.r * ySpan;
+      roofY = u.oroParams1.y + max(hC.r, hC.g) * ySpan;
+      let gx = (hR.r - hC.r) * ySpan * texDims.x * u.oroParams1.w;
+      let gz = (hU.r - hC.r) * ySpan * texDims.y * u.oroTerrain.z;
+      slopeGrad = vec2f(gx, gz);
+      let bldHeight = max(roofY - groundY, 0.0);
+      buildingMask = smoothstep(80.0, 320.0, bldHeight) * (1.0 - smoothstep(roofY - 60.0, roofY + 140.0, worldY));
+    }
+  } else {
+    // Analytical SF ridge + canyon model anchored in f64-shifted coordinates (no SF f32 swim).
+    let q = u.oroAdvect.xyz + relPos * u.oroTerrain.w;
+    let ridgeA = valueNoise3(vec3f(q.x * 0.7, 0.25, q.z * 0.7));
+    let ridgeB = valueNoise3(vec3f(q.x * 1.45 + 7.3, 0.65, q.z * 1.45 + 3.1));
+    let hillNorm = clamp(ridgeA * 0.68 + ridgeB * 0.32, 0.0, 1.0);
+    groundY = u.heightFog.y + hillNorm * 420.0;
+    let dEps = 0.08;
+    let ridgeRx = valueNoise3(vec3f((q.x + dEps) * 0.7, 0.25, q.z * 0.7));
+    let ridgeRz = valueNoise3(vec3f(q.x * 0.7, 0.25, (q.z + dEps) * 0.7));
+    slopeGrad = vec2f(ridgeRx - ridgeA, ridgeRz - ridgeA) * (420.0 * u.oroTerrain.w / dEps);
+    // Urban canyon eddy proxy below skyscraper rooflines.
+    let towerNoise = valueNoise3(vec3f(q.x * 3.1 + 19.4, q.y * 0.35, q.z * 3.1 + 11.2));
+    buildingMask = smoothstep(0.54, 0.84, towerNoise) * (1.0 - smoothstep(300.0, 950.0, worldY - u.heightFog.y));
+  }
+
+  // Windward slopes pile marine fog upward; leeward slopes spill mist down the crest.
+  let slopeAlongWind = dot(slopeGrad, windDir);
+  let hillAboveBase = max(groundY - u.heightFog.y, 0.0);
+  let coastalTilt = dot(relPos.xz, windDir) * (u.oroParams0.y * 0.001);
+  let crestLift = hillAboveBase * u.oroParams0.z * 0.62 + max(slopeAlongWind, 0.0) * 160.0;
+  let leeSpill = max(-slopeAlongWind, 0.0) * 120.0 * u.oroParams0.z;
+  let ceilingShift = (crestLift - leeSpill * 0.35 + coastalTilt) * oroStr;
+
+  // Orographic condensation thickens windward ridges & leeward spilling curtains.
+  let densMult = 1.0 + oroStr * (
+    clamp(slopeAlongWind * 1.4, -0.25, 0.45)
+    + smoothstep(80.0, 360.0, hillAboveBase) * u.oroParams0.z * 0.32
+  );
+
+  // Skyscraper canyon wrapping + vertical wind shear curling mist around tower facades.
+  let wrapAmt = u.oroParams0.w * oroStr;
+  let shearH = clamp((worldY - u.heightFog.y) * u.heightFog.w, 0.0, 2.5);
+  let shearVec = windDir * (u.oroAdvect.w * shearH * 38.0 * oroStr);
+  let eddySign = select(-1.0, 1.0, fract(dot(relPos.xz * 0.0031, perpWind)) > 0.5);
+  let wrapVec = perpWind * (eddySign * buildingMask * wrapAmt * 110.0) - windDir * (buildingMask * wrapAmt * 55.0);
+  let warpXZ = shearVec + wrapVec;
+
+  return vec4f(ceilingShift, max(densMult, 0.2), warpXZ.x, warpXZ.y);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -272,33 +379,77 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
   let relPos = rayOffset * dSample;
   let worldPos = u.eyeTan.xyz + relPos;
 
-  // 1. Procedural SF marine-layer height fog + animated 3D FBM wisps + uniform ambient haze.
+  // 0. Dynamic vehicle & explosion wake tunnels (hollowed core + helical swirling rim).
+  var wakeCarve = 1.0;
+  var wakeRimBoost = 0.0;
+  var wakeScatterBoost = 0.0;
+  var wispWarp = vec3f(0.0);
+  let wakeCount = min(wakes.info.x, ${MAX_FROXEL_WAKES}u);
+  for (var wi = 0u; wi < wakeCount; wi++) {
+    let w = wakes.items[wi];
+    let wt = w.extra.w;
+    if (wt <= 0.001) {
+      continue;
+    }
+    let toF = relPos - w.posRadius.xyz;
+    let axis = w.dirLen.xyz;
+    let segHalf = w.dirLen.w;
+    let along = clamp(dot(toF, axis), -segHalf, segHalf);
+    let radVec = toF - axis * along;
+    let radLen = length(radVec);
+    let uNorm = radLen * w.params.w;
+    let rimOuter = 1.0 + max(w.extra.z, 0.25);
+    if (uNorm >= rimOuter) {
+      continue;
+    }
+    let coreMask = 1.0 - smoothstep(0.12, 0.92, uNorm);
+    wakeCarve *= (1.0 - coreMask * clamp(w.params.x, 0.0, 0.98) * wt);
+
+    let rimMask = smoothstep(0.45, 0.95, uNorm) * (1.0 - smoothstep(0.95, rimOuter, uNorm));
+    let swirl = w.params.y * wt;
+    if (rimMask > 0.001 && swirl > 0.001) {
+      let cCross = cross(axis, radVec);
+      let cLen = length(cCross);
+      let tang = select(vec3f(0.0, 1.0, 0.0), cCross / max(cLen, 1e-4), cLen > 1e-4);
+      let helical = sin(w.params.z + along * 0.12 + uNorm * 3.14159);
+      wispWarp += tang * (rimMask * swirl * w.posRadius.w * 0.48) + vec3f(0.0, helical * rimMask * swirl * 8.0, 0.0);
+      wakeRimBoost += rimMask * (0.30 * swirl + 0.20 * w.extra.y * wt);
+      wakeScatterBoost += rimMask * w.extra.y * wt;
+    }
+  }
+
+  // 1. Procedural SF marine-layer height fog + orographic lift/wrap + animated 3D FBM wisps + ambient haze.
   var sigmaT = max(u.depthBase.w, 0.0);
   var crestFactor = 0.5;
   let hDens = u.heightFog.x;
+  let oro = evalOrographic(relPos, worldPos.y);
+  let advectedRelPos = relPos + vec3f(oro.z, 0.0, oro.w) + wispWarp;
   if (hDens > 0.0) {
     let y = worldPos.y;
     let yBase = u.heightFog.y;
-    let yTop = u.heightFog.z;
+    let yTop = u.heightFog.z + oro.x;
     let noiseAmt = u.albedoNoise.w;
     // Skip 3D FBM completely for sky froxels strictly above the maximum wavy ceiling.
-    if (y < yTop + noiseAmt * 140.0) {
+    if (y < yTop + noiseAmt * 140.0 + 40.0) {
       let invFalloff = u.heightFog.w;
       var wisp = 0.5;
       if (noiseAmt > 0.001) {
-        wisp = fbm3(worldPos, gid.z < 28u);
+        wisp = fbm3(advectedRelPos, gid.z < 28u);
       }
-      // Wavy marine-layer ceiling modulated by Pacific-drifted FBM.
+      // Wavy marine-layer ceiling modulated by Pacific-drifted FBM + orographic ridge contour.
       let topMod = yTop + (wisp - 0.5) * noiseAmt * 260.0;
       let span = max(1.0 / max(invFalloff, 1e-6), 1.0);
       let belowCeiling = 1.0 - smoothstep(topMod - span, topMod, y);
       let expDecay = exp(-max(y - yBase, 0.0) * invFalloff * 0.45);
       let wispMod = mix(1.0, 0.35 + 1.3 * wisp, noiseAmt);
-      sigmaT += hDens * belowCeiling * expDecay * wispMod;
+      sigmaT += hDens * belowCeiling * expDecay * wispMod * oro.y;
       crestFactor = smoothstep(topMod - span * 1.4, topMod, y);
     } else {
       crestFactor = 1.0;
     }
+  }
+  if (sigmaT > 0.0) {
+    sigmaT = sigmaT * wakeCarve + (hDens + u.depthBase.w) * wakeRimBoost * 0.45;
   }
   sigmaT *= max(u.fwdScale.w, 0.0);
 
@@ -373,7 +524,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       lightAccum += l.colSpot.xyz * (falloff * cone * lPhase * l.params.z);
     }
 
-    inScatter = albedo * lightAccum * sigmaT;
+    inScatter = albedo * lightAccum * sigmaT * (1.0 + wakeScatterBoost * 0.65);
   }
 
   var result = vec4f(inScatter, sigmaT);
@@ -391,9 +542,11 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       if (all(prevUv >= vec2f(0.0)) && all(prevUv <= vec2f(1.0))) {
         let prevW = depthToSliceLocal(prevClip.w, u.dimsInfo.z, prevNear, u.prevDepth.z) * invSlices;
         let prevVal = textureSampleLevel(prevScatter, linearSamp, vec3f(prevUv, prevW), 0.0);
-        // Clamp to non-negative finite values before EMA blending.
+        // Clamp to non-negative finite values before EMA blending; respond faster inside dynamic wake tunnels.
         let safePrev = max(prevVal, vec4f(0.0));
-        result = mix(safePrev, result, clamp(u.temporal.x, 0.01, 1.0));
+        let wakeAlphaBoost = select(0.0, 0.35, wakeCarve < 0.96 || wakeRimBoost > 0.04);
+        let effAlpha = clamp(max(u.temporal.x, wakeAlphaBoost), 0.01, 1.0);
+        result = mix(safePrev, result, effAlpha);
       }
     }
   }
@@ -623,6 +776,66 @@ export interface FroxelLightInput {
   volumetricScale?: number
 }
 
+export type FroxelWakeKind = 'vehicle' | 'explosion' | 'eddy'
+
+export interface FroxelWakeInput {
+  kind: FroxelWakeKind
+  /** World-space center in cells (stored in f64 on CPU for SF precision). */
+  position: V3
+  /** Unit axis / travel direction (for capsule wakes; ignored/vertical for spherical blasts). */
+  direction?: V3
+  /** Wake radius in cells (default `28` = 2.8 m). */
+  radius?: number
+  /** Tunnel segment half-length in cells (0 = spherical cavity). */
+  halfLength?: number
+  /** How strongly fog density is hollowed inside the core in `[0, 1]` (default `0.82`). */
+  carveStrength?: number
+  /** Helical vortex swirl amplitude around the rim in `[0, 2]` (default `0.9`). */
+  swirlStrength?: number
+  /** Rim compression & scatter boost in `[0, 2]` (default `0.35`). */
+  rimScatterBoost?: number
+  /** Relative rim thickness beyond radius in `[0.2, 0.8]` (default `0.55`). */
+  rimWidth?: number
+  /** Radial expansion speed in cells/s while ageing (default `4` for vehicle, `32` for explosion). */
+  expandRate?: number
+  /** Angular vortex spin speed in rad/s (default `3.5`). */
+  spinRate?: number
+  /** Lifetime in seconds before wake fades out (default `4.5`). */
+  ttl?: number
+  /** Current normalized weight `[0, 1]` (used when passing explicit `wakes` array). */
+  weight?: number
+  /** Optional explicit helical phase in radians. */
+  phase?: number
+}
+
+export interface FroxelOrographicParams {
+  /** Overall topographic elevation & coastal advection modulation strength in `[0, 1]` (default `0` when omitted, `1` when object passed). */
+  strength?: number
+  /** Windward/coastal ceiling tilt in cells per 1,000 cells along wind direction (default `45`). */
+  coastalSlope?: number
+  /** How strongly marine mist climbs ridges and spills down leeward hills in `[0, 1]` (default `0.75`). */
+  crestSpill?: number
+  /** Skyscraper canyon deflection & eddy wrap strength in `[0, 1]` (default `0.65`). */
+  buildingWrap?: number
+  /** Vertical wind shear tilting upper fog crests forward in `[0, 2]` (default `0.55`). */
+  windShear?: number
+  /** Spatial frequency of analytical SF hill/canyon modulation in `1 / cells` (default `1 / 4200`). */
+  ridgeScale?: number
+  /** Optional coastal wind override in cells/s (defaults to main `wind`). */
+  coastalWind?: V3
+  /** Optional 2D heightmap texture (`r` = terrain height, optional `g` = building roof height, normalized `[0, 1]`). */
+  terrainHeightMap?: GPUTextureView | null
+  /** World-space bounds of `terrainHeightMap` in cells (f64 subtracted on CPU). */
+  terrainBounds?: {
+    originX: number
+    originZ: number
+    spanX: number
+    spanZ: number
+    minY: number
+    maxY: number
+  }
+}
+
 export interface FroxelFogUpdateParams {
   /** Scene depth for discontinuity detection, retained for this frame’s composite. */
   depthTex?: GPUTextureView | GPUTexture
@@ -673,6 +886,10 @@ export interface FroxelFogUpdateParams {
   ambientGround?: V3
   /** Local point & spot lights. If omitted, uses lights staged via `beginLights()` / `addPoint()` / `addSpot()`. */
   localLights?: readonly FroxelLightInput[]
+  /** Optional orographic SF elevation modulation, coastal wind advection, and skyscraper wrapping parameters. */
+  orographic?: FroxelOrographicParams
+  /** Optional explicit wake list. If omitted, uploads wakes maintained by the bounded ring buffer (`pushWake` / `pushVehicleWake` / `pushExplosionWake` / `stepWakes`). */
+  wakes?: readonly FroxelWakeInput[]
   /** Temporal EMA blend factor (default `0.10`). */
   temporalAlpha?: number
   /** Enable per-frame Z-slice jitter (default `true`). */
@@ -710,6 +927,7 @@ export interface FroxelFogStats {
   froxels: number
   frame: number
   activeLights: number
+  activeWakes: number
   nearDist: number
   maxDist: number
   historyValid: boolean
@@ -724,6 +942,8 @@ export interface FroxelFogPass {
   readonly integratedView: GPUTextureView
   readonly sampler: GPUSampler
   readonly samplingUniforms: GPUBuffer
+  /** Active dynamic wakes currently alive in the ring buffer. */
+  readonly wakeCount: number
   /** Clears staged zero-GC local lights before adding points/spots for the current frame. */
   beginLights(): void
   /** Zero-GC point light registration (world-space coordinates in cells). */
@@ -740,6 +960,28 @@ export interface FroxelFogPass {
     range: number, cosOuter: number, cosInner: number,
     halfDist?: number, anisotropy?: number, volumetricScale?: number,
   ): void
+  /** Inserts a wake tunnel or blast cavity into the bounded GPU ring buffer (evicting oldest if full). */
+  pushWake(wake: FroxelWakeInput): number
+  /** Convenience helper: carves a swirling trailing capsule tunnel behind a moving vehicle (positions & vel in cells). */
+  pushVehicleWake(
+    pos: V3,
+    vel: V3,
+    radius?: number,
+    length?: number,
+    strength?: number,
+    ttl?: number,
+  ): number
+  /** Convenience helper: carves an expanding shockwave cavity from an explosion blast (cells). */
+  pushExplosionWake(
+    pos: V3,
+    radius: number,
+    strength?: number,
+    ttl?: number,
+  ): number
+  /** Advances wake ring buffer ages, downwind drift, radial expansion, and smooth fade-out (world clock `dt` in s). */
+  stepWakes(dt: number, wind?: V3): void
+  /** Clears all active wakes in the ring buffer (e.g. on realm reset). */
+  clearWakes(): void
   /** Runs `cs_inject` + `cs_integrate` and returns the integrated 3D volume view. */
   update(encoder: GPUCommandEncoder, params: FroxelFogUpdateParams): GPUTextureView
   /** Fullscreen linear-HDR composite pass: `color = color * transmittance + inScatter`. */
@@ -836,6 +1078,8 @@ export async function createFroxelFog(
       { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '3d' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
     ],
   })
 
@@ -930,6 +1174,21 @@ export async function createFroxelFog(
   )
   const dummyShadowView = dummyShadowTex.createView()
 
+  // Default 1x1 flat 2D heightmap when no external terrain/building elevation map is bound.
+  const dummyTerrainTex = device.createTexture({
+    label: 'froxel-terrain-dummy',
+    size: [1, 1],
+    format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  })
+  device.queue.writeTexture(
+    { texture: dummyTerrainTex },
+    new Uint8Array([0, 0, 0, 255]),
+    { bytesPerRow: 4 },
+    [1, 1],
+  )
+  const dummyTerrainView = dummyTerrainTex.createView()
+
   // Default 1x1 zero depth32float texture when no external far-model depth is bound.
   const dummyFarDepthTex = device.createTexture({
     label: 'froxel-far-depth-dummy',
@@ -973,6 +1232,11 @@ export async function createFroxelFog(
     size: LIGHTS_BUFFER_BYTES,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   })
+  const wakesBuffer = device.createBuffer({
+    label: 'froxel-wakes',
+    size: WAKES_BUFFER_BYTES,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  })
   const samplingUniforms = device.createBuffer({
     label: 'froxel-sampling-u',
     size: SAMPLING_UNIFORM_BYTES,
@@ -987,13 +1251,47 @@ export async function createFroxelFog(
   const lightsBuf = new ArrayBuffer(LIGHTS_BUFFER_BYTES)
   const lightsU32 = new Uint32Array(lightsBuf)
   const lightsF32 = new Float32Array(lightsBuf)
+  const wakesBuf = new ArrayBuffer(WAKES_BUFFER_BYTES)
+  const wakesU32 = new Uint32Array(wakesBuf)
+  const wakesF32 = new Float32Array(wakesBuf)
+
+  // Pre-allocated bounded ring buffer for dynamic vehicle/explosion wakes (f64 world coords).
+  interface WakeSlot {
+    active: boolean
+    kind: number // 0=vehicle, 1=explosion, 2=eddy
+    x: number; y: number; z: number
+    dx: number; dy: number; dz: number
+    radius: number
+    halfLen: number
+    carve: number
+    swirl: number
+    rimBoost: number
+    rimWidth: number
+    expandRate: number
+    spinRate: number
+    phase: number
+    age: number
+    ttl: number
+  }
+  const wakeRing: WakeSlot[] = Array.from({ length: MAX_FROXEL_WAKES }, () => ({
+    active: false, kind: 0,
+    x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 1,
+    radius: 28, halfLen: 0, carve: 0.8, swirl: 0.9,
+    rimBoost: 0.35, rimWidth: 0.55, expandRate: 4, spinRate: 3.5,
+    phase: 0, age: 0, ttl: 4,
+  }))
+  let wakeCursor = 0
+  let liveWakes = 0
 
   // Staged world-space local lights (float64 for lossless eye-relative subtraction anywhere in SF).
   // Stride 16 doubles per light: pos(3), range(1), dir(3), cosOuter(1), col(3), cosInner(1), halfDist(1), g(1), scale(1), pad(1)
   const stagedLights = new Float64Array(MAX_FROXEL_LIGHTS * 16)
   let stagedCount = 0
 
-  const makeInjectBinds = (shadowView: GPUTextureView): readonly [GPUBindGroup, GPUBindGroup] => [
+  const makeInjectBinds = (
+    shadowView: GPUTextureView,
+    terrainView: GPUTextureView,
+  ): readonly [GPUBindGroup, GPUBindGroup] => [
     device.createBindGroup({
       label: 'froxel-inject-bg-0',
       layout: injectLayout,
@@ -1004,6 +1302,8 @@ export async function createFroxelFog(
         { binding: 3, resource: sampler },
         { binding: 4, resource: shadowView },
         { binding: 5, resource: scatterViews[0] },
+        { binding: 6, resource: { buffer: wakesBuffer } },
+        { binding: 7, resource: terrainView },
       ],
     }),
     device.createBindGroup({
@@ -1016,12 +1316,15 @@ export async function createFroxelFog(
         { binding: 3, resource: sampler },
         { binding: 4, resource: shadowView },
         { binding: 5, resource: scatterViews[1] },
+        { binding: 6, resource: { buffer: wakesBuffer } },
+        { binding: 7, resource: terrainView },
       ],
     }),
   ]
 
   let cachedShadowView: GPUTextureView = dummyShadowView
-  let injectBinds: readonly [GPUBindGroup, GPUBindGroup] = makeInjectBinds(dummyShadowView)
+  let cachedTerrainView: GPUTextureView = dummyTerrainView
+  let injectBinds: readonly [GPUBindGroup, GPUBindGroup] = makeInjectBinds(dummyShadowView, dummyTerrainView)
 
   const integrateBinds: readonly [GPUBindGroup, GPUBindGroup] = [
     device.createBindGroup({
@@ -1105,10 +1408,57 @@ export async function createFroxelFog(
   let ping = 0
   let frame = 0
   let activeLights = 0
+  let activeWakes = 0
   let destroyed = false
 
   const wgX = Math.ceil(width / 8)
   const wgY = Math.ceil(height / 8)
+
+  const wakeKindNum = (kind: FroxelWakeKind): number =>
+    kind === 'explosion' ? 1 : kind === 'eddy' ? 2 : 0
+
+  const packOneWake = (
+    slot: number,
+    eyeX: number, eyeY: number, eyeZ: number,
+    px: number, py: number, pz: number,
+    dx: number, dy: number, dz: number,
+    radius: number, halfLen: number,
+    carve: number, swirl: number, phase: number,
+    kindNum: number, rimBoost: number, rimWidth: number, weight: number,
+  ): void => {
+    const o = 4 + slot * 16
+    const safeR = Math.max(radius, 1)
+    wakesF32[o + 0] = px - eyeX
+    wakesF32[o + 1] = py - eyeY
+    wakesF32[o + 2] = pz - eyeZ
+    wakesF32[o + 3] = safeR
+    wakesF32[o + 4] = dx
+    wakesF32[o + 5] = dy
+    wakesF32[o + 6] = dz
+    wakesF32[o + 7] = Math.max(0, halfLen)
+    wakesF32[o + 8] = Math.max(0, Math.min(1, carve))
+    wakesF32[o + 9] = Math.max(0, Math.min(2, swirl))
+    wakesF32[o + 10] = phase
+    wakesF32[o + 11] = 1 / safeR
+    wakesF32[o + 12] = kindNum
+    wakesF32[o + 13] = Math.max(0, Math.min(2, rimBoost))
+    wakesF32[o + 14] = Math.max(0.2, Math.min(0.8, rimWidth))
+    wakesF32[o + 15] = Math.max(0, Math.min(1, weight))
+  }
+
+  const allocateWakeSlot = (): number => {
+    for (let i = 0; i < MAX_FROXEL_WAKES; i++) {
+      const idx = (wakeCursor + i) % MAX_FROXEL_WAKES
+      if (!wakeRing[idx].active) {
+        wakeCursor = (idx + 1) % MAX_FROXEL_WAKES
+        liveWakes++
+        return idx
+      }
+    }
+    const idx = wakeCursor
+    wakeCursor = (wakeCursor + 1) % MAX_FROXEL_WAKES
+    return idx
+  }
 
   const packOneLight = (
     slot: number,
@@ -1147,6 +1497,7 @@ export async function createFroxelFog(
     integratedView,
     sampler,
     samplingUniforms,
+    get wakeCount() { return liveWakes },
 
     beginLights() {
       stagedCount = 0
@@ -1197,6 +1548,106 @@ export async function createFroxelFog(
       stagedCount++
     },
 
+    pushWake(wake) {
+      const idx = allocateWakeSlot()
+      const s = wakeRing[idx]
+      const dir = wake.direction ?? [0, 1, 0]
+      const dl = Math.hypot(dir[0], dir[1], dir[2]) || 1
+      s.active = true
+      s.kind = wakeKindNum(wake.kind)
+      s.x = wake.position[0]
+      s.y = wake.position[1]
+      s.z = wake.position[2]
+      s.dx = dir[0] / dl
+      s.dy = dir[1] / dl
+      s.dz = dir[2] / dl
+      s.radius = Math.max(1, wake.radius ?? (wake.kind === 'explosion' ? 60 : 28))
+      s.halfLen = Math.max(0, wake.halfLength ?? (wake.kind === 'vehicle' ? 35 : 0))
+      s.carve = Math.max(0, Math.min(1, wake.carveStrength ?? (wake.kind === 'explosion' ? 0.94 : 0.82)))
+      s.swirl = Math.max(0, Math.min(2, wake.swirlStrength ?? (wake.kind === 'explosion' ? 1.35 : 0.95)))
+      s.rimBoost = Math.max(0, Math.min(2, wake.rimScatterBoost ?? (wake.kind === 'explosion' ? 0.85 : 0.35)))
+      s.rimWidth = Math.max(0.2, Math.min(0.8, wake.rimWidth ?? 0.55))
+      s.expandRate = wake.expandRate ?? (wake.kind === 'explosion' ? 32 : 4)
+      s.spinRate = wake.spinRate ?? (wake.kind === 'explosion' ? 5.0 : 3.5)
+      s.phase = wake.phase ?? (idx * 1.6180339)
+      s.age = 0
+      s.ttl = Math.max(0.1, wake.ttl ?? (wake.kind === 'explosion' ? 3.2 : 4.5))
+      return idx
+    },
+
+    pushVehicleWake(pos, vel, radius = 26, length = 70, strength = 0.85, ttl = 4.2) {
+      const spd = Math.hypot(vel[0], vel[1], vel[2])
+      const dir: V3 = spd > 1e-3 ? [vel[0] / spd, vel[1] / spd, vel[2] / spd] : [0, 0, 1]
+      const speedFactor = Math.min(1.5, Math.max(0.25, spd / 160))
+      const halfLen = Math.max(4, length * 0.5)
+      // Trail center slightly behind the vehicle rear bumper along -dir.
+      const cx = pos[0] - dir[0] * halfLen * 0.65
+      const cy = pos[1] - dir[1] * halfLen * 0.65
+      const cz = pos[2] - dir[2] * halfLen * 0.65
+      return self.pushWake({
+        kind: 'vehicle',
+        position: [cx, cy, cz],
+        direction: dir,
+        radius: radius * (0.85 + 0.25 * speedFactor),
+        halfLength: halfLen,
+        carveStrength: Math.min(0.95, strength * (0.7 + 0.3 * speedFactor)),
+        swirlStrength: Math.min(1.8, 0.75 * speedFactor * strength + 0.25),
+        rimScatterBoost: 0.32 * speedFactor,
+        expandRate: 3.5 + 3.0 * speedFactor,
+        spinRate: 2.5 + 3.0 * speedFactor,
+        ttl,
+      })
+    },
+
+    pushExplosionWake(pos, radius, strength = 0.95, ttl = 3.5) {
+      return self.pushWake({
+        kind: 'explosion',
+        position: [pos[0], pos[1], pos[2]],
+        direction: [0, 1, 0],
+        radius: Math.max(12, radius),
+        halfLength: 0,
+        carveStrength: Math.min(0.98, strength),
+        swirlStrength: 1.45 * strength,
+        rimScatterBoost: 0.95 * strength,
+        rimWidth: 0.65,
+        expandRate: Math.max(16, radius * 0.45),
+        spinRate: 5.5,
+        ttl,
+      })
+    },
+
+    stepWakes(dt, wind) {
+      if (!(dt > 0) || liveWakes === 0) return
+      const h = Math.min(dt, 0.1)
+      const wx = wind ? wind[0] * 0.35 * h : 0
+      const wy = wind ? wind[1] * 0.35 * h : 0
+      const wz = wind ? wind[2] * 0.35 * h : 0
+      let count = 0
+      for (let i = 0; i < MAX_FROXEL_WAKES; i++) {
+        const s = wakeRing[i]
+        if (!s.active) continue
+        s.age += h
+        if (s.age >= s.ttl) {
+          s.active = false
+          continue
+        }
+        s.x += wx
+        s.y += wy
+        s.z += wz
+        s.radius += s.expandRate * h
+        s.phase += s.spinRate * h
+        count++
+      }
+      liveWakes = count
+    },
+
+    clearWakes() {
+      for (let i = 0; i < MAX_FROXEL_WAKES; i++) wakeRing[i].active = false
+      wakeCursor = 0
+      liveWakes = 0
+      activeWakes = 0
+    },
+
     update(encoder, params) {
       if (destroyed) throw new Error('froxel-fog: cannot update after destroy()')
       const { view } = params
@@ -1228,9 +1679,12 @@ export async function createFroxelFog(
       const sunVis = Math.max(0, Math.min(1, params.sunVisibility ?? 1.0))
 
       const shadowView = params.sunShadowMap ?? dummyShadowView
-      if (shadowView !== cachedShadowView) {
+      const oro = params.orographic
+      const terrainView = oro?.terrainHeightMap ?? dummyTerrainView
+      if (shadowView !== cachedShadowView || terrainView !== cachedTerrainView) {
         cachedShadowView = shadowView
-        injectBinds = makeInjectBinds(shadowView)
+        cachedTerrainView = terrainView
+        injectBinds = makeInjectBinds(shadowView, terrainView)
       }
       let shadowModeNum = 0
       if (params.sunShadowMap && params.sunShadowProj) {
@@ -1296,7 +1750,56 @@ export async function createFroxelFog(
       lightsU32[3] = 0
       device.queue.writeBuffer(lightsBuffer, 0, lightsBuf, 0, 16 + count * 64)
 
-      // Pack compute uniform block (384 bytes).
+      // Pack dynamic vehicle & explosion wakes relative to current eye (in f64).
+      let wCount = 0
+      if (params.wakes !== undefined) {
+        const list = params.wakes
+        const wn = Math.min(list.length, MAX_FROXEL_WAKES)
+        for (let i = 0; i < wn; i++) {
+          const w = list[i]
+          const dir = w.direction ?? [0, 1, 0]
+          const dl = Math.hypot(dir[0], dir[1], dir[2]) || 1
+          packOneWake(
+            wCount++, ex, ey, ez,
+            w.position[0], w.position[1], w.position[2],
+            dir[0] / dl, dir[1] / dl, dir[2] / dl,
+            w.radius ?? (w.kind === 'explosion' ? 60 : 28),
+            w.halfLength ?? (w.kind === 'vehicle' ? 35 : 0),
+            w.carveStrength ?? (w.kind === 'explosion' ? 0.94 : 0.82),
+            w.swirlStrength ?? (w.kind === 'explosion' ? 1.35 : 0.95),
+            w.phase ?? (time * (w.spinRate ?? 3.5)),
+            wakeKindNum(w.kind),
+            w.rimScatterBoost ?? (w.kind === 'explosion' ? 0.85 : 0.35),
+            w.rimWidth ?? 0.55,
+            w.weight ?? 1.0,
+          )
+        }
+      } else if (liveWakes > 0) {
+        for (let i = 0; i < MAX_FROXEL_WAKES; i++) {
+          const s = wakeRing[i]
+          if (!s.active) continue
+          const lifeFrac = Math.max(0, Math.min(1, s.age / s.ttl))
+          const fadeOut = 1 - lifeFrac * lifeFrac
+          const weight = fadeOut
+          if (weight <= 0.002) continue
+          packOneWake(
+            wCount++, ex, ey, ez,
+            s.x, s.y, s.z,
+            s.dx, s.dy, s.dz,
+            s.radius, s.halfLen,
+            s.carve, s.swirl, s.phase,
+            s.kind, s.rimBoost, s.rimWidth, weight,
+          )
+        }
+      }
+      activeWakes = wCount
+      wakesU32[0] = wCount
+      wakesU32[1] = 0
+      wakesU32[2] = 0
+      wakesU32[3] = 0
+      device.queue.writeBuffer(wakesBuffer, 0, wakesBuf, 0, 16 + wCount * 64)
+
+      // Pack compute uniform block (448 bytes).
       const jitterPhase = (frame * GOLDEN_RATIO_CONJ) % 1
       injectF32[0] = ex; injectF32[1] = ey; injectF32[2] = ez; injectF32[3] = view.tanHalf
       injectF32[4] = view.right[0]; injectF32[5] = view.right[1]; injectF32[6] = view.right[2]; injectF32[7] = aspect
@@ -1313,7 +1816,12 @@ export async function createFroxelFog(
       injectF32[48] = ambGround[0]; injectF32[49] = ambGround[1]; injectF32[50] = ambGround[2]; injectF32[51] = params.sunShadowBias ?? 0.002
       injectF32[52] = temporalAlpha; injectF32[53] = jitterPhase; injectF32[54] = useHistory ? 1 : 0; injectF32[55] = temporalJitter ? 1 : 0
       injectF32[56] = prevNearDist; injectF32[57] = prevMaxDist; injectF32[58] = prevInvLog2Ratio; injectF32[59] = frame
-      injectF32[60] = count; injectF32[61] = 0; injectF32[62] = 0; injectF32[63] = 0
+      // Where the eye is in the noise's coordinates, in f64: the eye can be 664,000 cells out and the drift grows with
+      // time, so neither is left to the shader's f32.
+      injectF32[60] = count
+      injectF32[61] = (ex - wind[0] * time) * noiseScale
+      injectF32[62] = (ey - wind[1] * time) * noiseScale
+      injectF32[63] = (ez - wind[2] * time) * noiseScale
 
       if (useHistory) {
         writePrevRelViewProj(
@@ -1330,6 +1838,33 @@ export async function createFroxelFog(
       } else {
         injectF32.fill(0, 80, 96)
       }
+
+      // Orographic elevation + coastal wind advection + skyscraper wrap uniforms (floats 96..111).
+      const oroStrength = oro ? Math.max(0, Math.min(1, oro.strength ?? 1)) : 0
+      const coastalSlope = oro?.coastalSlope ?? 45
+      const crestSpill = Math.max(0, Math.min(1, oro?.crestSpill ?? 0.75))
+      const buildingWrap = Math.max(0, Math.min(1, oro?.buildingWrap ?? 0.65))
+      const windShear = Math.max(0, Math.min(2, oro?.windShear ?? 0.55))
+      const ridgeScale = oro?.ridgeScale ?? (1 / 4200)
+      const cWind = oro?.coastalWind ?? wind
+      const tb = oro?.terrainBounds
+      const hasTerrain = Boolean(oro?.terrainHeightMap && tb && tb.spanX > 0 && tb.spanZ > 0)
+      injectF32[96] = oroStrength
+      injectF32[97] = coastalSlope
+      injectF32[98] = crestSpill
+      injectF32[99] = buildingWrap
+      injectF32[100] = hasTerrain ? 1 : 0
+      injectF32[101] = tb ? tb.minY : 0
+      injectF32[102] = tb ? tb.maxY : 1000
+      injectF32[103] = hasTerrain && tb ? 1 / tb.spanX : 0
+      injectF32[104] = hasTerrain && tb ? tb.originX - ex : 0
+      injectF32[105] = hasTerrain && tb ? tb.originZ - ez : 0
+      injectF32[106] = hasTerrain && tb ? 1 / tb.spanZ : 0
+      injectF32[107] = ridgeScale
+      injectF32[108] = (ex - cWind[0] * time) * ridgeScale
+      injectF32[109] = (ey - cWind[1] * time) * ridgeScale
+      injectF32[110] = (ez - cWind[2] * time) * ridgeScale
+      injectF32[111] = windShear
       device.queue.writeBuffer(injectUniforms, 0, injectBuf)
 
       // Keep sampling uniform block in sync for `FROXEL_FOG_WGSL` consumers.
@@ -1449,6 +1984,7 @@ export async function createFroxelFog(
         froxels,
         frame,
         activeLights,
+        activeWakes,
         nearDist: curNearDist,
         maxDist: curMaxDist,
         historyValid,
@@ -1463,9 +1999,11 @@ export async function createFroxelFog(
       scatterTex1.destroy()
       integratedTexture.destroy()
       dummyShadowTex.destroy()
+      dummyTerrainTex.destroy()
       dummyFarDepthTex.destroy()
       injectUniforms.destroy()
       lightsBuffer.destroy()
+      wakesBuffer.destroy()
       samplingUniforms.destroy()
       compViewUniforms.destroy()
       fullViewport.destroy()

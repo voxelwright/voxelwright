@@ -1,0 +1,376 @@
+// Regression checks for WebKit/Safari WebGPU cold-compile and timestamp-readback lifecycle (#431):
+//   1. broadway-wgsl.ts: bwSurface() stays single-exit (<= 1 return) and bwGlyphBits/bwPortalWord avoid
+//      local `var array<...>` dynamic indexing, preventing the 29–73 s Metal AGX compile cliff in WebKit.
+//   2. probe/gpu.ts `readMappedTimestampBuffer`: guards synchronous `getMappedRange()` throws (WebKit
+//      IPC timeout / device loss) without unhandled rejections, always resetting `busy` on live devices.
+//   3. page/march.ts: paces cold `march-shade` pipeline first-draws to one per `onSubmittedWorkDone()`
+//      drain (keeping color attachment count matched) and never overwrites a cached pipeline from an
+//      older async warm.
+//
+//   node engine/test/webkit-gpu-lifecycle.mjs
+import { strict as assert } from 'node:assert'
+
+Object.defineProperty(globalThis, 'navigator', {
+  value: { maxTouchPoints: 0, userAgent: 'Safari' },
+  configurable: true,
+})
+globalThis.screen = { width: 1728, height: 924 }
+globalThis.location = { search: '?gtao=0&sun_compute=0&gi=0' }
+globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+globalThis.GPUMapMode = { READ: 1, WRITE: 2 }
+
+const { BROADWAY_WGSL } = await import('../page/broadway-wgsl.ts')
+const { readMappedTimestampBuffer } = await import('../probe/gpu.ts')
+const { MIRRORS, SHADOWS, marcher } = await import('../page/march.ts')
+
+const failures = []
+const check = (ok, what) => {
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`)
+  if (!ok) failures.push(what)
+}
+
+function extractFn(wgsl, name) {
+  const re = new RegExp(`fn\\s+${name}\\s*\\(`)
+  const m = re.exec(wgsl)
+  assert(m, `missing WGSL function ${name}`)
+  let i = wgsl.indexOf('{', m.index)
+  assert(i >= 0, `missing body for ${name}`)
+  let depth = 0
+  const start = i
+  for (; i < wgsl.length; i++) {
+    if (wgsl[i] === '{') depth++
+    else if (wgsl[i] === '}') {
+      depth--
+      if (depth === 0) return wgsl.slice(start, i + 1)
+    }
+  }
+  throw new Error(`unclosed body for ${name}`)
+}
+
+// ── 1. broadway-wgsl.ts single-exit & zero dynamic local arrays ──────────────────────────────────────────────────────
+console.log('\n1. broadway-wgsl.ts single-exit & zero-alloca guard')
+{
+  const bwSurfaceBody = extractFn(BROADWAY_WGSL, 'bwSurface')
+  const surfaceReturns = (bwSurfaceBody.match(/\breturn\b/g) || []).length
+  check(surfaceReturns === 1, `bwSurface() is single-exit (returns=${surfaceReturns}, expected 1; 19 early returns caused 63 s Metal AGX compile cliff)`)
+
+  const glyphBody = extractFn(BROADWAY_WGSL, 'bwGlyphBits')
+  const wordBody = extractFn(BROADWAY_WGSL, 'bwPortalWord')
+  const localArrays = ((glyphBody + wordBody).match(/\bvar\s+\w+\s*=\s*array</g) || []).length
+  check(localArrays === 0, `bwGlyphBits/bwPortalWord use zero dynamically-indexed local var arrays (found ${localArrays})`)
+
+  // Verify bit-packed BROADWAY / TUNNEL nibbles decode to the exact expected glyph indices.
+  const decodeNibbles = (hex, len) => Array.from({ length: len }, (_, ci) => (hex >>> (ci * 4)) & 15)
+  const broadwayIdx = decodeNibbles(0x63543210, 8)
+  const tunnelIdx = decodeNibbles(0x00ba9987, 6)
+  check(JSON.stringify(broadwayIdx) === JSON.stringify([0, 1, 2, 3, 4, 5, 3, 6]), `BROADWAY nibble packing matches [B,R,O,A,D,W,A,Y] (${JSON.stringify(broadwayIdx)})`)
+  check(JSON.stringify(tunnelIdx) === JSON.stringify([7, 8, 9, 9, 10, 11]), `TUNNEL nibble packing matches [T,U,N,N,E,L] (${JSON.stringify(tunnelIdx)})`)
+}
+
+// ── 2. probe/gpu.ts readMappedTimestampBuffer ────────────────────────────────────────────────────────────────────────
+console.log('\n2. probe/gpu.ts readMappedTimestampBuffer lifecycle & error handling')
+{
+  const neverLost = { lost: new Promise(() => {}) }
+
+  // 2a: Normal live read
+  {
+    const raw = new BigUint64Array([1000n, 2500n, 0n, 0n])
+    let unmapped = 0, done = 0, got = null
+    const faults = []
+    await readMappedTimestampBuffer({
+      buffer: {
+        mapAsync: async () => {},
+        getMappedRange: () => raw.buffer,
+        unmap: () => { unmapped++ },
+      },
+      device: neverLost,
+      isLost: () => false,
+      faults,
+      onDone: () => { done++ },
+      onWords: (w) => { got = w },
+      lostGraceMs: 20,
+    })
+    check(done === 1 && unmapped === 1 && faults.length === 0 && got?.[0] === 1000n && got?.[1] === 2500n,
+      `normal live read copies timestamps, unmaps, clears busy, and records 0 faults (done=${done}, unmapped=${unmapped}, faults=${faults.length})`)
+  }
+
+  // 2b: getMappedRange() throws on live device (WebKit 15 s IPC timeout) — must not reject, must reset busy & log fault
+  {
+    let unmapped = 0, done = 0, wordsCalled = 0
+    const faults = []
+    let threw = false
+    try {
+      await readMappedTimestampBuffer({
+        buffer: {
+          mapAsync: async () => {},
+          getMappedRange: () => { throw new Error('InvalidStateError: getMappedRange failed') },
+          unmap: () => { unmapped++; throw new Error('already unmapped') },
+        },
+        device: neverLost,
+        isLost: () => false,
+        faults,
+        onDone: () => { done++ },
+        onWords: () => { wordsCalled++ },
+        lostGraceMs: 20,
+      })
+      await new Promise((r) => setTimeout(r, 45))
+    } catch {
+      threw = true
+    }
+    check(!threw && done === 1 && unmapped === 1 && wordsCalled === 0 && faults.length === 1 && faults[0].includes('clock getMappedRange:'),
+      `live-device getMappedRange throw does not reject, clears busy, and records fault (threw=${threw}, done=${done}, faults=${JSON.stringify(faults)})`)
+  }
+
+  // 2c: getMappedRange() throws when device.lost resolves within grace window — suppresses duplicate fault
+  {
+    let resolveLost
+    const losingDevice = { lost: new Promise((r) => { resolveLost = r }) }
+    let done = 0
+    const faults = []
+    await readMappedTimestampBuffer({
+      buffer: {
+        mapAsync: async () => {},
+        getMappedRange: () => { throw new Error('Device lost') },
+        unmap: () => {},
+      },
+      device: losingDevice,
+      isLost: () => false,
+      faults,
+      onDone: () => { done++ },
+      onWords: () => {},
+      lostGraceMs: 50,
+    })
+    resolveLost({ reason: 'destroyed', message: '' })
+    await new Promise((r) => setTimeout(r, 70))
+    check(done === 0 && faults.length === 0,
+      `device-loss getMappedRange throw suppresses duplicate fault and keeps busy latched (done=${done}, faults=${JSON.stringify(faults)})`)
+  }
+
+  // 2d: isLost() already true when mapAsync resolves — unmaps without calling getMappedRange
+  {
+    let getRangeCalled = 0, unmapped = 0, done = 0
+    const faults = []
+    await readMappedTimestampBuffer({
+      buffer: {
+        mapAsync: async () => {},
+        getMappedRange: () => { getRangeCalled++; return new ArrayBuffer(32) },
+        unmap: () => { unmapped++ },
+      },
+      device: neverLost,
+      isLost: () => true,
+      faults,
+      onDone: () => { done++ },
+      onWords: () => {},
+      lostGraceMs: 20,
+    })
+    check(getRangeCalled === 0 && unmapped === 1 && done === 0 && faults.length === 0,
+      `already-lost mapAsync resolution skips getMappedRange and unmaps cleanly (getRange=${getRangeCalled}, unmapped=${unmapped})`)
+  }
+
+  // 2e: mapAsync rejects on live device — clears busy and records fault
+  {
+    let done = 0
+    const faults = []
+    await readMappedTimestampBuffer({
+      buffer: {
+        mapAsync: async () => { throw new Error('AbortError') },
+        getMappedRange: () => new ArrayBuffer(32),
+        unmap: () => {},
+      },
+      device: neverLost,
+      isLost: () => false,
+      faults,
+      onDone: () => { done++ },
+      onWords: () => {},
+      lostGraceMs: 20,
+    })
+    await new Promise((r) => setTimeout(r, 45))
+    check(done === 1 && faults.length === 1 && faults[0].includes('clock mapAsync:'),
+      `live-device mapAsync rejection clears busy and records fault (done=${done}, faults=${JSON.stringify(faults)})`)
+  }
+}
+
+// ── 3. march.ts cold-pipeline pacing & non-overwrite of cached pipelines ─────────────────────────────────────────────
+console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
+{
+  let nextPipeId = 1
+  let workDoneResolvers = []
+  const asyncShadeResolvers = []
+  let holdAllAsyncShade = false
+  const drainGpu = async () => {
+    await new Promise((r) => setTimeout(r, 10))
+    for (const r of workDoneResolvers.splice(0)) r()
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  const createdSync = []
+
+  const makeMockTexture = () => ({
+    createView: () => ({ __view: true }),
+    destroy() {},
+  })
+  const makeMockBuffer = (size = 64) => ({
+    size,
+    destroy() {},
+    mapAsync: async () => {},
+    getMappedRange: () => new ArrayBuffer(size),
+    unmap() {},
+  })
+
+  const mockDevice = {
+    features: new Set(['shader-f16']),
+    createShaderModule({ label }) {
+      return { label, async getCompilationInfo() { return { messages: [] } } }
+    },
+    createBuffer(desc) { return makeMockBuffer(desc?.size ?? 64) },
+    createTexture() { return makeMockTexture() },
+    createSampler() { return {} },
+    createBindGroupLayout() { return {} },
+    createPipelineLayout() { return {} },
+    createBindGroup() { return {} },
+    createComputePipeline(desc) { return { __id: nextPipeId++, label: desc?.label ?? 'compute', sync: true } },
+    async createComputePipelineAsync(desc) { return { __id: nextPipeId++, label: desc?.label ?? 'compute', sync: false } },
+    createRenderPipeline(desc) {
+      const p = { __id: nextPipeId++, label: desc?.label ?? 'render', sync: true, targets: desc?.fragment?.targets?.length ?? 1 }
+      createdSync.push(p)
+      return p
+    },
+    createRenderPipelineAsync(desc) {
+      const p = { __id: nextPipeId++, label: desc?.label ?? 'render', sync: false, targets: desc?.fragment?.targets?.length ?? 1 }
+      if (holdAllAsyncShade && desc?.fragment?.entryPoint === 'fs') {
+        return new Promise((resolve) => asyncShadeResolvers.push(() => resolve(p)))
+      }
+      return Promise.resolve(p)
+    },
+    createCommandEncoder() {
+      return {
+        beginRenderPass() {
+          return { setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }
+        },
+        copyBufferToBuffer() {},
+        beginComputePass() {
+          return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }
+        },
+        finish() { return {} },
+      }
+    },
+    queue: {
+      writeBuffer() {},
+      writeTexture() {},
+      submit() {},
+      onSubmittedWorkDone() {
+        return new Promise((resolve) => workDoneResolvers.push(resolve))
+      },
+    },
+  }
+
+  const fakeWorld = {
+    options: { grid: [8, 8, 8], surveyedWalls: true, bricks: true, fineSun: false, fine: 0 },
+    levels: Array.from({ length: 8 }, (_, i) => ({
+      index: i,
+      grid: [8, 8, 8],
+      origin: [0, 0, 0],
+      whole: { low: [0, 0, 0], high: [8, 8, 8] },
+      roof: 1000,
+      roofs: [1000, 1000, 1000, 1000],
+    })),
+    stride: 1024,
+    poolBuffer: makeMockBuffer(4096),
+    topBuffer: makeMockBuffer(4096),
+    flush() {},
+    wholeFrom() { return 0 },
+    info() { return { origin: [0, 0, 0], wrap: [0, 0, 0], roof: 1000, roofs: [1000, 1000, 1000, 1000] } },
+  }
+
+  // deferMirrors = true matches San Francisco release boot.
+  const m = await marcher(mockDevice, 'rg11b10ufloat', fakeWorld, false, true, [440, 755])
+
+  const drawFrame = (flags) => {
+    const shadePasses = []
+    const enc = {
+      copyBufferToBuffer() {},
+      beginComputePass() {
+        return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }
+      },
+      beginRenderPass(desc) {
+        let pipe = null
+        return {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline(p) { pipe = p },
+          setBindGroup() {},
+          draw() {
+            if (pipe && pipe.label?.startsWith('march')) {
+              shadePasses.push({ pipe, attachments: desc.colorAttachments.length })
+            }
+          },
+          end() {},
+        }
+      },
+    }
+    const target = { color: { __view: true }, depth: { __view: true }, size: [440, 755], allocSize: [440, 755], format: 'rg11b10ufloat' }
+    const view = { eye: [100, 50, 100], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.5 }
+    m.draw(enc, target, view, flags, 0)
+    return shadePasses
+  }
+
+  // Frame 1: draws plain (MIRRORS=0) and kicks off async warm for MIRRORS=1.
+  // Because onSubmittedWorkDone() has NOT resolved yet, coldShadePending is true after microtasks!
+  const f1 = drawFrame(SHADOWS | MIRRORS)
+  await new Promise((r) => setTimeout(r, 10)) // flush async warmShade for MIRRORS=1 & queueMicrotask(onSubmittedWorkDone)
+  check(f1.length === 1 && f1[0].attachments === 3 && !m.glassReady,
+    `Frame 1 draws initial plain pipeline (3 attachments, label="${f1[0]?.pipe.label}", glassReady=${m.glassReady})`)
+
+  // Frame 2 (while Frame 1's onSubmittedWorkDone is STILL pending): MIRRORS=1 is ready in shadePipelines,
+  // but cold-pipeline pacing must keep reusing Frame 1's pipeline (3 attachments) instead of stacking a 2nd cold compile!
+  const f2 = drawFrame(SHADOWS | MIRRORS)
+  check(f2.length === 1 && f2[0].pipe === f1[0].pipe && f2[0].attachments === 3 && !m.glassReady,
+    `Frame 2 paces cold switch while Frame 1 GPU drain is pending (samePipe=${f2[0]?.pipe === f1[0]?.pipe}, attachments=${f2[0]?.attachments}, glassReady=${m.glassReady})`)
+
+  // Drain Frame 1's onSubmittedWorkDone(): Frame 3 must now switch immediately to MIRRORS=1 (4 attachments)!
+  await drainGpu()
+  const f3 = drawFrame(SHADOWS | MIRRORS)
+  check(f3.length === 1 && f3[0].pipe !== f1[0].pipe && f3[0].attachments === 4 && m.glassReady,
+    `Frame 3 switches immediately to MIRRORS=1 once Frame 1 drains (label="${f3[0]?.pipe.label}", attachments=${f3[0]?.attachments}, glassReady=${m.glassReady})`)
+
+  // Drain Frame 3's GPU work, then test the exact Part B2 race: when `warmShade` is in flight for key K
+  // (`mirrors=false, night=true`) and `requireShadePipeline` creates key K synchronously before the async warm
+  // resolves, resolving the stale async warm must NOT overwrite the already-cached GPURenderPipeline object.
+  await drainGpu()
+  holdAllAsyncShade = true
+  m.light([0, 1, 0], 0, 1) // sets day=0 -> lightsNow()=1 -> queues warmShade(false,false,true,...) & warmShade(true,false,true,...)
+  holdAllAsyncShade = false
+  check(asyncShadeResolvers.length === 2, `m.light(night) queued 2 held async warms (held=${asyncShadeResolvers.length})`)
+  // Draw night with MIRRORS=0 while async warm is STILL pending -> creates sync pipeline and caches it.
+  const fNight0 = drawFrame(SHADOWS)
+  const nightPlainPipe = fNight0[0].pipe
+  check(nightPlainPipe.sync === true && nightPlainPipe.label.includes('night') && fNight0[0].attachments === 3,
+    `sync fallback created cached night pipeline while async warm was pending (sync=${nightPlainPipe.sync}, label="${nightPlainPipe.label}")`)
+  // Now resolve all held async warms (including the one for `mirrors=false, night=true`) and redraw!
+  await drainGpu()
+  for (const r of asyncShadeResolvers.splice(0)) r()
+  await new Promise((r) => setTimeout(r, 10))
+  const fNight0After = drawFrame(SHADOWS)
+  check(fNight0After[0].pipe === nightPlainPipe,
+    `late async warmShade resolution does NOT overwrite already-cached pipeline (sameIdentity=${fNight0After[0].pipe === nightPlainPipe})`)
+  // Switching to night+mirrors while GPU is drained draws the async-warmed 4-attachment pipeline and paces a subsequent fog variant.
+  const fNight1 = drawFrame(SHADOWS | MIRRORS)
+  const fNight2 = drawFrame(SHADOWS | MIRRORS)
+  check(fNight1[0].pipe === fNight2[0].pipe && fNight1[0].pipe !== nightPlainPipe && fNight1[0].attachments === 4,
+    `night+mirrors pipeline identity stays stable with 4 attachments ("${fNight1[0].pipe.label}")`)
+  // While fNight1's GPU drain is still pending, turning on fog must warm fog async and keep pacing fNight1 until drain completes.
+  m.fog = 0.5
+  const fFogPaced = drawFrame(SHADOWS | MIRRORS)
+  await new Promise((r) => setTimeout(r, 10))
+  const fFogStillPaced = drawFrame(SHADOWS | MIRRORS)
+  check(fFogPaced[0].pipe === fNight1[0].pipe && fFogStillPaced[0].pipe === fNight1[0].pipe,
+    `cold fog variant stays paced behind pending night+mirrors GPU drain (same=${fFogStillPaced[0].pipe === fNight1[0].pipe})`)
+  await drainGpu()
+  const fFogReady = drawFrame(SHADOWS | MIRRORS)
+  check(fFogReady[0].pipe.label.includes('in fog') && fFogReady[0].attachments === 4,
+    `fog+mirrors pipeline activates cleanly once GPU drain completes ("${fFogReady[0].pipe.label}", attachments=${fFogReady[0].attachments})`)
+}
+
+console.log(failures.length ? `\n${failures.length} failed` : '\nall passed')
+process.exit(failures.length ? 1 : 0)

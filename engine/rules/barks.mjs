@@ -341,9 +341,13 @@ export function generateBark({
  * Tracks per-(actor, subject) 3-step social exchange sequences within `escalationWindow` seconds,
  * optionally syncing trust deltas into a `createMemory()` store.
  */
-export function createBarkEngine({ memory = null, escalationWindow = 30 } = {}) {
+export function createBarkEngine({ memory = null, escalationWindow = 30, maxExchanges = 1024 } = {}) {
   /** "actorId|subjectId" -> { mode: 'greet' | 'antagonize' | 'neutral', step: number, lastAt: number } */
   const exchanges = new Map()
+  const pruneExchanges = (now) => {
+    for (const [k, v] of exchanges) if (now - v.lastAt > escalationWindow * 2) exchanges.delete(k)
+    while (exchanges.size > maxExchanges) exchanges.delete(exchanges.keys().next().value)
+  }
 
   return {
     interact({
@@ -358,6 +362,7 @@ export function createBarkEngine({ memory = null, escalationWindow = 30 } = {}) 
       now = 0,
       seed = 0,
     } = {}) {
+      if (exchanges.size > 0) pruneExchanges(now)
       const pairKey = `${actorId}|${subjectId}`
       let ex = exchanges.get(pairKey)
       if (!ex || now - ex.lastAt > escalationWindow) {
@@ -427,4 +432,14 @@ export function createBarkEngine({ memory = null, escalationWindow = 30 } = {}) 
       return ex ? { ...ex } : { mode: 'neutral', step: 0, lastAt: 0 }
     },
   }
+}
+
+/** Preserve attribution while detail gets less specific on the second retelling. */
+export function cityBulletin(transfer) {
+  if (transfer.kind !== 'event' || !transfer.eyewitness || ![1, 2].includes(transfer.hops)) return null
+  const { eventId, eventKind, origin, district, hops } = transfer
+  const report = hops === 1 ? `a witness reported a ${eventKind.replaceAll('_', ' ')}` :
+    'neighbors are talking about a disturbance'
+  return { eventId, district, origin, hops, headline: `In ${origin}, ${report}.`,
+    cue: `Word from ${district}: ${report} in ${origin}.` }
 }

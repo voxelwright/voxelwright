@@ -9,12 +9,50 @@
 // checks set the same things, and every frame what is shown is read back from the page.
 import { OWN_HOUR, skies, UNSET, WEATHERS, type Weather } from './weather.ts'
 import { modes, MODES, type Mode, type ModesPage } from './modes.ts'
-import type { Input } from './input.ts'
+import { bindUseButton, type Input } from './input.ts'
 import type { Marcher } from './march.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
+import type { UpscaleMode, UpscalePreset, UpscalePresetSpec } from './taa.ts'
+import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, prefersReducedMotion, type LookThemeId } from './looks.ts'
 import { legends } from './typeface.ts'
 
-export interface RealmPage {
+export interface RealmLookOptions {
+  onLookTheme?(theme: LookThemeId): void
+  motionBlur?: boolean
+  dof?: boolean
+  frameInterp?: boolean
+  onMotionBlur?(enabled: boolean): void
+  onDof?(enabled: boolean): void
+  onFrameInterp?(enabled: boolean): void
+  photo?(): void
+  snapshot?(): void
+}
+
+const themeLabels: Record<LookThemeId, string> = {
+  natural: 'Natural', spiderverse: 'Spider-Verse', ghibli: 'Ghibli',
+  noir: 'Noir', blueprint: 'Blueprint', retro16: 'Retro 16-Bit',
+}
+
+export function realmLookOptions(selected: LookThemeId) {
+  return LOOK_THEME_IDS.map(id => ({ id, label: themeLabels[id], checked: id === selected }))
+}
+
+export function realmPostFx(options: RealmLookOptions, reduced: boolean) {
+  return [
+    { id: 'motionBlur', label: 'Motion blur', checked: !reduced && (options.motionBlur ?? true), disabled: reduced, change: options.onMotionBlur },
+    { id: 'dof', label: 'Depth of field / bokeh', checked: options.dof ?? false, disabled: false, change: options.onDof },
+    { id: 'frameInterp', label: 'Frame interpolation', checked: options.frameInterp ?? false, disabled: false, change: options.onFrameInterp },
+  ].filter(effect => effect.change)
+}
+
+export function realmCaptureActions(options: RealmLookOptions) {
+  return [
+    { label: 'Cinema photo…', run: options.photo },
+    { label: 'Share snapshot…', run: options.snapshot },
+  ].filter(action => action.run)
+}
+
+export interface RealmPage extends RealmLookOptions {
   march: Marcher
   controls: Input
   /** The hour the page is lit for, or null for its unset light. */
@@ -33,6 +71,15 @@ export interface RealmPage {
     presets: readonly string[]; get(): string; set(preset: string): void
     /** The resolution (main.ts `resolve`): a scale of the screen's pixels, pinned or steered for a frame rate (0: the screen's own). */
     resolution?: { rates: readonly number[]; get(): { scale: number; auto: boolean; target: number; fixed: boolean }; set(to: { scale?: number; auto?: boolean; target?: number }): void }
+    /** Image upscaling engine (taa.ts + main.ts): TSR/FSR temporal, FSR 1 EASU spatial, or Off, plus quality presets & RCAS sharpness. */
+    upscaler?: {
+      modes: readonly UpscaleMode[]
+      presets: readonly UpscalePresetSpec[]
+      get(): { mode: UpscaleMode; preset: UpscalePreset | 'custom'; sharpness: number; available: boolean }
+      setMode(mode: UpscaleMode): void
+      setPreset(preset: UpscalePreset): void
+      setSharpness(sharpness: number): void
+    }
   }
   /** What the unused lower/outer windows show during video Easter eggs (eggs-pictures.ts): Ambilight, Equalizer, or Off. */
   windowEffect?: { modes: readonly WindowEffect[]; get(): WindowEffect; set(mode: WindowEffect): void }
@@ -66,6 +113,13 @@ const WINDOW_FX_TITLES: Record<WindowEffect, string> = {
   equalizer: 'Equalizer: live audio-reactive bars across the windows below video eggs',
   off: 'Off: dim the windows below video eggs',
 }
+const UPSCALE_NAMES: Record<UpscaleMode, string> = { tsr: 'TSR', easu: 'Spatial', off: 'Off' }
+const UPSCALE_TITLES: Record<UpscaleMode, string> = {
+  tsr: 'Temporal Super-Resolution + FSR EASU & RCAS (best image quality)',
+  easu: 'FSR 1 Edge-Adaptive Spatial Upscaling + RCAS (zero temporal history)',
+  off: 'Plain bilinear scaling without upscaling',
+}
+const MANUAL_PRESETS: readonly UpscalePreset[] = ['native', 'quality', 'balanced', 'performance']
 
 const NAMES: Record<Weather, string> = { clear: 'Clear', overcast: 'Overcast', fog: 'Fog', rain: 'Rain' }
 const clock = (h: number) => { const m = Math.round(h * 60) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` }
@@ -115,6 +169,12 @@ const STYLE = /* css */ `
   html:not(.first) #realm .sky .part.acts .foot > .home { flex-basis: auto; }
   html:not(.first) #realm .sky .part.acts .foot > .reset { flex: 0 0 auto; margin-inline-start: auto; }
 }
+#realm .sky:has(.realm-looks) { max-block-size: calc(100dvh - 88px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
+#realm .realm-looks { min-inline-size: 0; }
+#realm .realm-looks summary { cursor: pointer; }
+#realm .realm-looks .themes { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 6px; }
+#realm .themes label { cursor: pointer; padding: 2px 8px; border: 1px solid currentColor; border-radius: 1em; }
+#realm .realm-looks > label { display: block; }
 /* The graphics: three quality tiers across one row, with Medium given extra room so its words stay clear of its walls. */
 #realm .sky .graphics { grid-auto-flow: column; grid-template-columns: 1fr 1.4fr 1fr; }
 #realm .sky .win-fx { display: grid; gap: calc(var(--vx) * 2); }
@@ -122,11 +182,13 @@ const STYLE = /* css */ `
 /* Dynamic resolution: a slide switch on its header row; when on, a bank of Target FPS keys; when off, a resolution fader. */
 #realm .sky .res-auto { display: flex; align-items: center; justify-content: space-between; inline-size: 100%; min-block-size: calc(var(--vx) * 9); gap: calc(var(--vx) * 2); }
 #realm .sky .res-auto .r-title { font: 600 13px/1.2 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
-#realm .sky :is(.res-fps, .res-manual) { display: grid; gap: calc(var(--vx) * 2); }
+#realm .sky :is(.res-fps, .res-manual, .res-upscale) { display: grid; gap: calc(var(--vx) * 2); }
 #realm .sky h3 { margin: 0; font: 600 12px/1 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
 #realm .sky .sub output { font-size: 16px; }
 #realm .sky .rates { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
 #realm .sky .rates > label:last-child { grid-column: 1 / -1; }
+#realm .sky .upscale-modes { grid-auto-flow: column; grid-template-columns: 0.95fr 1.3fr 0.85fr; }
+#realm .sky .res-presets { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
 /* The tools: a bank along the bottom, in the smaller size of the key font (typeface.ts), so that the bank stands clear of
    the place's name in the corner. The kit draws a key's side walls over its padding, the left one the wider: five and a
    half cells before its words and four after, so a word's first figure stands clear of the wall (3 Big charge, #450). */
@@ -212,6 +274,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm .stick.on { opacity: 1; transition: none; }
   #realm .stick .cap { position: absolute; left: 50%; top: 50%; inline-size: 52px; block-size: 52px; margin: -26px 0 0 -26px; min-inline-size: 0; padding: 0; pointer-events: none; }
   #realm .act { position: absolute; right: max(16px, env(safe-area-inset-right)); bottom: calc(max(20px, env(safe-area-inset-bottom)) + 64px); display: grid; grid-template-columns: auto auto; align-items: end; gap: 14px; }
+  #realm .act .vx-button, #realm .fold { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #realm .fly { display: grid; gap: 10px; }
   #realm .fly .vx-button { min-inline-size: 60px; justify-content: center; }
   #realm .use { --vx: 6px; min-inline-size: 96px; min-block-size: 96px; justify-content: center; }
@@ -312,13 +375,22 @@ export function realmControls(page: RealmPage) {
         </div>
       </div>
       <div class="res-manual" hidden>
+        ${page.graphics.upscaler ? `<div class="vx-toggle-group res-presets" role="radiogroup" aria-label="Upscaling quality preset">
+          ${page.graphics.upscaler.presets.filter((p) => MANUAL_PRESETS.includes(p.id)).map((p) => `<label title="${p.label}"><input type="radio" name="realm-up-preset" value="${p.id}">${p.shortLabel}</label>`).join('')}
+        </div>` : ''}
         <header class="sub"><h3>Resolution</h3><output class="res" aria-live="off"></output></header>
-        <span class="vx-slider"><input class="res" type="range" min="30" max="100" step="5" aria-label="Resolution, percent of the screen's pixels"></span>
+        <span class="vx-slider"><input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen's pixels"></span>
       </div>
+      ${page.graphics.upscaler ? `<div class="res-upscale">
+        <header class="sub"><h3>Upscaling</h3></header>
+        <div class="vx-toggle-group upscale-modes" role="radiogroup" aria-label="Upscaling">
+          ${page.graphics.upscaler.modes.map((m) => `<label title="${UPSCALE_TITLES[m]}"><input type="radio" name="realm-upscale" value="${m}">${UPSCALE_NAMES[m]}</label>`).join('')}
+        </div>
+      </div>` : ''}
       </div>` : ''}
       <div class="part acts" role="group" aria-label="Actions">
       <div class="vx-groove" role="separator"></div>
-      <div class="foot">${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="In-car radio &amp; YouTube Music playlists (R while driving)">Radio…</button>' : ''}${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}${page.driveControls ? '<button class="vx-button controls" type="button" aria-haspopup="dialog" title="How a car steers and drives by touch">Controls…</button>' : ''}${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report…</button>' : ''}${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}<button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button><button class="vx-button reset" type="button" data-vx-kind="danger" title="Put the world back as it was (Backspace)">Reset world</button></div>
+      <div class="foot">${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; YouTube Music playlists (N to tune, Shift+N for picker)">Radio…</button>' : ''}${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}${page.driveControls ? '<button class="vx-button controls" type="button" aria-haspopup="dialog" title="How a car steers and drives by touch">Controls…</button>' : ''}${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report…</button>' : ''}${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}<button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button><button class="vx-button reset" type="button" data-vx-kind="danger" title="Put the world back as it was (Backspace)">Reset world</button></div>
       </div>
     </section>
     <div class="vx-toggle-group tools" role="radiogroup" aria-label="Tool">
@@ -326,7 +398,7 @@ export function realmControls(page: RealmPage) {
     </div>
     <div class="thumbs">
       <div class="vx-recess stick" aria-hidden="true"><span class="vx-button cap" tabindex="-1"></span></div>
-      <div class="act">
+      <div class="act" data-play-key>
         <div class="fly">
           <button class="vx-button up" type="button" aria-label="Fly up">Up</button>
           <button class="vx-button down" type="button" aria-label="Fly down">Down</button>
@@ -334,6 +406,67 @@ export function realmControls(page: RealmPage) {
         <button class="vx-button use" type="button" data-vx-kind="main" aria-label="Use the tool">Use</button>
       </div>
     </div>`
+  const looks = document.createElement('details')
+  looks.className = 'realm-looks'
+  const summary = document.createElement('summary')
+  summary.textContent = 'Look theme'
+  const themes = document.createElement('div')
+  themes.className = 'themes'
+  themes.setAttribute('role', 'radiogroup')
+  themes.setAttribute('aria-label', 'Look theme')
+  looks.append(summary, themes)
+  for (const option of realmLookOptions(loadSavedLookTheme())) {
+    const label = document.createElement('label')
+    label.textContent = option.label
+    const radio = document.createElement('input')
+    radio.type = 'radio'
+    radio.name = 'realm-look'
+    radio.value = option.id
+    radio.checked = option.checked
+    radio.addEventListener('change', () => {
+      if (!radio.checked) return
+      saveLookTheme(option.id)
+      page.onLookTheme?.(option.id)
+    })
+    label.prepend(radio)
+    themes.append(label)
+  }
+  for (const effect of realmPostFx(page, prefersReducedMotion())) {
+    const label = document.createElement('label')
+    label.textContent = effect.label
+    const toggle = document.createElement('input')
+    toggle.type = 'checkbox'
+    toggle.checked = effect.checked
+    toggle.disabled = effect.disabled
+    toggle.addEventListener('change', () => effect.change?.(toggle.checked))
+    if (effect.id === 'motionBlur') {
+      const preference = matchMedia('(prefers-reduced-motion: reduce)')
+      const hint = document.createElement('span')
+      hint.textContent = ' (reduced motion)'
+      hint.hidden = !preference.matches
+      label.append(hint)
+      preference.addEventListener('change', event => {
+        hint.hidden = !event.matches
+        toggle.disabled = event.matches
+        if (event.matches && toggle.checked) {
+          toggle.checked = false
+          page.onMotionBlur?.(false)
+        }
+      })
+    }
+    label.prepend(toggle)
+    looks.append(label)
+  }
+  const lookSection = root.querySelector('.part.gfx') ?? root.querySelector('.part.world')!
+  lookSection.append(looks)
+  for (const action of realmCaptureActions(page)) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'vx-button'
+    button.textContent = action.label
+    button.addEventListener('click', () => action.run?.())
+    root.querySelector('.foot .reset')!.before(button)
+  }
   document.body.append(root)
   // The page's own bar of tools, its round button and its plain reset are this one's now.
   for (const id of ['tools', 'boom']) { const old = document.getElementById(id); if (old) old.style.display = 'none' }
@@ -345,8 +478,10 @@ export function realmControls(page: RealmPage) {
   const tools = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-tool]')]
   const graphics = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-graphics]')]
   const windowFx = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-window-fx]')]
-  const res = page.graphics?.resolution, resAuto = root.querySelector<HTMLInputElement>('input.res-auto'), resFps = root.querySelector<HTMLElement>('.res-fps'), resManual = root.querySelector<HTMLElement>('.res-manual'), resIn = root.querySelector<HTMLInputElement>('input.res'), resOut = root.querySelector<HTMLOutputElement>('output.res')
+  const res = page.graphics?.resolution, up = page.graphics?.upscaler, resAuto = root.querySelector<HTMLInputElement>('input.res-auto'), resFps = root.querySelector<HTMLElement>('.res-fps'), resManual = root.querySelector<HTMLElement>('.res-manual'), resIn = root.querySelector<HTMLInputElement>('input.res'), resOut = root.querySelector<HTMLOutputElement>('output.res')
   const rates = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-rate]')]
+  const upscaleModes = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-upscale]')]
+  const upPresets = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-up-preset]')]
   const panel = $<HTMLElement>('.sky'), fold = $<HTMLButtonElement>('.fold')
   const stick = $<HTMLElement>('.stick'), cap = $<HTMLElement>('.stick .cap')
   const coarse = matchMedia('(pointer: coarse)')
@@ -393,25 +528,37 @@ export function realmControls(page: RealmPage) {
   }
   for (const g of graphics) g.addEventListener('change', () => { if (g.checked) page.graphics?.set(g.value) })
   for (const fx of windowFx) fx.addEventListener('change', () => { if (fx.checked) page.windowEffect?.set(fx.value as WindowEffect) })
-  // Dynamic resolution On/Off: On steers resolution to hold Target FPS; Off pins it where the slider stands.
-  let sizing = false, shownRes = ''
+  // Dynamic resolution On/Off: On steers resolution to hold Target FPS; Off pins it where the slider/preset stands.
+  let sizing = false, shownRes = '', shownUp = ''
   const syncRes = () => {
     if (!res || !resAuto || !resFps || !resManual || !resIn || !resOut) return
-    const r = res.get(), at = String(Math.round(r.scale * 100)), key = `${at},${r.auto},${r.target},${r.fixed}`
-    if (key === shownRes) return
-    const toggled = resFps.hidden !== !r.auto
-    shownRes = key
-    resAuto.checked = r.auto
-    resFps.hidden = !r.auto
-    resManual.hidden = r.auto
-    if (!sizing) resIn.value = at
-    resOut.value = `${at}%`
-    for (const el of rates) el.checked = el.value === String(r.target)
-    for (const el of [resAuto, resIn, ...rates]) el.disabled = r.fixed
-    if (toggled && !panel.hidden && kit) {
-      const shown = r.auto ? resFps.querySelector('.rates') : resManual.querySelector('.vx-slider')
-      if (shown) kit.refresh?.(shown)
-      kit.refresh?.(panel)
+    const r = res.get(), at = String(Math.round(r.scale * 100)), u = up?.get()
+    const key = `${at},${r.auto},${r.target},${r.fixed},${u?.preset ?? ''}`
+    if (key !== shownRes) {
+      const toggled = resFps.hidden !== !r.auto
+      shownRes = key
+      resAuto.checked = r.auto
+      resFps.hidden = !r.auto
+      resManual.hidden = r.auto
+      if (!sizing) resIn.value = at
+      resOut.value = `${at}%`
+      for (const el of rates) el.checked = el.value === String(r.target)
+      for (const el of upPresets) el.checked = u?.preset === el.value
+      for (const el of [resAuto, resIn, ...rates, ...upPresets]) el.disabled = r.fixed
+      if (toggled && !panel.hidden && kit) {
+        for (const el of (r.auto ? resFps : resManual).querySelectorAll('.rates, .res-presets, .vx-slider')) kit.refresh?.(el)
+        kit.refresh?.(panel)
+      }
+    }
+    if (u) {
+      const uKey = `${u.mode},${u.available}`
+      if (uKey !== shownUp) {
+        shownUp = uKey
+        for (const el of upscaleModes) {
+          el.checked = el.value === u.mode
+          el.disabled = !u.available && el.value !== 'off'
+        }
+      }
     }
   }
   resIn?.addEventListener('pointerdown', () => { sizing = true })
@@ -419,6 +566,8 @@ export function realmControls(page: RealmPage) {
   resAuto?.addEventListener('change', () => { res?.set({ auto: resAuto.checked }); syncRes() })
   resIn?.addEventListener('input', () => { res?.set({ scale: Number(resIn.value) / 100 }); syncRes() })
   for (const r of rates) r.addEventListener('change', () => { if (r.checked) { res?.set({ target: Number(r.value), auto: true }); syncRes() } })
+  for (const el of upscaleModes) el.addEventListener('change', () => { if (el.checked) { up?.setMode(el.value as UpscaleMode); syncRes() } })
+  for (const el of upPresets) el.addEventListener('change', () => { if (el.checked) { up?.setPreset(el.value as UpscalePreset); syncRes() } })
   // The line opens in the same press, so that a phone brings its keyboard up (Safari does only for a focus the hand made).
   // Where the panel is a drawer behind its key, it is folded first: the line is to be read.
   // (The line was hidden when the kit took up the controls, and is drawn as a card of it once it is shown.)
@@ -426,6 +575,7 @@ export function realmControls(page: RealmPage) {
   // On a phone the panel folds away behind its key.
   const folded = (on: boolean) => {
     const wasOpen = !panel.hidden
+    if (on) delete panel.dataset.padMenu
     panel.hidden = on; fold.setAttribute('aria-expanded', String(!on)); root.classList.toggle('open', !on)
     const isOpen = !panel.hidden
     if (wasOpen !== isOpen) page.onSettings?.(isOpen)
@@ -434,22 +584,47 @@ export function realmControls(page: RealmPage) {
       kit.refresh?.(panel)
     }
   }
-  fold.addEventListener('click', () => folded(!panel.hidden))
+  // Opened by a key (Enter, Space, or a pad's A: a click with no pointer), the focus goes in to its first control; put away
+  // from inside it by Escape or a pad's B, the focus comes back to the gear (#384, game-ux rule 7).
+  const firstControl = () => [...panel.querySelectorAll<HTMLElement>('input:checked, input:not([type=radio]), button, select')].find((el) => !el.closest('[hidden]') && !(el as HTMLInputElement).disabled && el.getClientRects().length > 0)
+  const opened = () => { folded(false); firstControl()?.focus({ focusVisible: true } as FocusOptions) }
+  const putAway = () => { folded(true); fold.focus() }
+  fold.addEventListener('click', (e) => { if (!panel.hidden) folded(true); else if (e.detail === 0) opened(); else folded(false) })
+  panel.addEventListener('keydown', (e) => { if (e.key !== 'Escape' || panel.hidden) return; e.preventDefault(); e.stopPropagation(); putAway() })
+  // A pad's Menu opens it as a menu the pad steers (input.ts: a panel marked `data-pad-menu`), and again puts it away.
+  page.controls.always('PadMenu', () => {
+    if (!panel.hidden && 'padMenu' in panel.dataset) { putAway(); return true }
+    panel.dataset.padMenu = ''
+    opened()
+    return true
+  })
   folded(coarse.matches)
   // The bank of tools stands down the right edge on a phone and lies along the bottom elsewhere.
   const lay = () => { $<HTMLElement>('.tools').dataset.vxWay = coarse.matches ? 'down' : ''; if (!coarse.matches) delete $<HTMLElement>('.tools').dataset.vxWay }
   lay()
   coarse.addEventListener('change', () => { lay(); folded(coarse.matches || root.classList.contains('folds')); kit?.refresh?.($<HTMLElement>('.tools')) })
-  // Up and down are held, as Space and C are; Use does what a tap of the old round key did.
+  // Up and down are held, as Space and C are; Use fires immediately on press and holds for hold-to-use weapons/tools.
   const holding = (el: HTMLElement, code: string) => {
-    const on = (e: PointerEvent) => { e.preventDefault(); el.setPointerCapture(e.pointerId); page.controls.hold(code, true) }
-    const off = () => page.controls.hold(code, false)
+    const pointers = new Set<number>()
+    const on = (e: PointerEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      try { el.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
+      pointers.add(e.pointerId)
+      page.controls.hold(code, true)
+    }
+    const off = (e: PointerEvent) => {
+      if (!pointers.delete(e.pointerId)) return
+      if (pointers.size === 0) page.controls.hold(code, false)
+    }
+    const clear = () => { if (pointers.size) { pointers.clear(); page.controls.hold(code, false) } }
     el.addEventListener('pointerdown', on)
-    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, off)
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) el.addEventListener(t, off)
+    addEventListener('blur', clear)
   }
   holding($('.up'), 'Space')
   holding($('.down'), 'KeyC')
-  $<HTMLButtonElement>('.use').addEventListener('click', () => page.controls.use())
+  bindUseButton($<HTMLButtonElement>('.use'), page.controls)
 
   // Every frame: the sky goes on towards what was asked, and the controls show what the page has.
   let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownMode: Mode | null | undefined, night: boolean | null = null, stickAt = ''

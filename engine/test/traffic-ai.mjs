@@ -9,6 +9,8 @@
 //      and near-misses emit structured cues that trigger visible pedestrian flinch & step-back reactions.
 //
 //   node engine/test/traffic-ai.mjs
+import { readdirSync, readFileSync } from 'node:fs'
+import { createWalkGraph, lightFor, phaseOf, phaseTiming } from '../sf-walks.mjs'
 import {
   SIREN_RANGE,
   createDetourCache,
@@ -21,7 +23,7 @@ import {
   planLocalDetour,
   rainDrivingFactors,
 } from '../page/traffic-ai.ts'
-import { boxGap, street } from '../page/street.ts'
+import { boxGap, street, trafficObstacleGap } from '../page/street.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -198,21 +200,26 @@ async function runHeadlessStreet(opts, fn) {
   const origDocument = globalThis.document
 
   const sq = opts.square ?? buildTestSquare()
-  const saloon = createMockCarModel('saloon', 'car', 44, 18, 15)
-  const suv = createMockCarModel('suv', 'car', 46, 19, 17)
-  const van = createMockCarModel('van', 'van', 50, 19, 20)
+  const cars = {
+    saloon: createMockCarModel('saloon', 'car', 44, 18, 15),
+    suv: createMockCarModel('suv', 'car', 46, 19, 17),
+    van: createMockCarModel('van', 'van', 50, 19, 20),
+  }
+  if (opts.transit) cars.streetcar = createMockCarModel('streetcar', 'tram', 142, 27, 34)
 
-  globalThis.Worker = class { postMessage() {} terminate() {} }
+  globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
   globalThis.matchMedia = () => ({ matches: false })
   globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
   globalThis.fetch = async (url) => {
     const s = String(url)
-    if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '500.0_4250.0': { path: 'sq.json' } } }), { status: 200 })
-    if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(sq), { status: 200 })
-    if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'saloon', kind: 'car' }, { id: 'suv', kind: 'car' }, { id: 'van', kind: 'van' }] }), { status: 200 })
-    if (s.endsWith('cars/saloon.json')) return new Response(JSON.stringify(saloon), { status: 200 })
-    if (s.endsWith('cars/suv.json')) return new Response(JSON.stringify(suv), { status: 200 })
-    if (s.endsWith('cars/van.json')) return new Response(JSON.stringify(van), { status: 200 })
+    if (s.endsWith('life/index.json')) return Response.json({
+      life: { [opts.squareName ?? '500.0_4250.0']: { path: 'sq.json' } },
+      transit: opts.transit && { path: 'transit.json' },
+    })
+    if (s.endsWith('life/sq.json')) return Response.json(sq)
+    if (s.endsWith('life/transit.json')) return Response.json(opts.transit)
+    if (s.endsWith('cars/index.json')) return Response.json({ cars: Object.entries(cars).map(([id, car]) => ({ id, kind: car.kind })) })
+    for (const [id, car] of Object.entries(cars)) if (s.endsWith(`cars/${id}.json`)) return Response.json(car)
     return new Response('{}', { status: 404 })
   }
 
@@ -256,11 +263,11 @@ async function runHeadlessStreet(opts, fn) {
       pieces: noopPieces,
       alive: opts.alive ?? noopAlive,
       hud: noopHud,
-      input: noopInput,
+      input: opts.input ?? noopInput,
       onHorn: (h) => horns.push(h),
     })
 
-    const view = { eye: [650, 80, 250], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    const view = { eye: opts.eye ?? [650, 80, 250], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     // Boot & let mocked async fetches resolve cleanly.
     st.frame(0.05, view)
     await new Promise((r) => setTimeout(r, 30))
@@ -276,6 +283,7 @@ async function runHeadlessStreet(opts, fn) {
       shocks,
       setRain: (v) => { rainVal = v },
       step: (dt = 0.05) => { clockSec += dt; st.frame(dt, view) },
+      setClock: (v) => { clockSec = v },
       getClock: () => clockSec,
     }
     return await fn(ctx)
@@ -757,7 +765,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
     const saloon = createMockCarModel('saloon', 'car', 44, 18, 15)
     const suv = createMockCarModel('suv', 'car', 48, 20, 17)
     const sq = buildVallejoGrantSquare()
-    globalThis.Worker = class { postMessage() {} terminate() {} }
+    globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
     globalThis.matchMedia = () => ({ matches: false })
     globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
     globalThis.fetch = async (url) => {
@@ -903,6 +911,438 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
       sawNoBypass > 0 && stuckEvents.length === 0 && ceilingCatches && realStallCatches,
       `narrow walled 1-lane street behind stopped living car tags obstruction-no-bypass with 0 false vehicle_stuck over 25s while 45s ceiling & normal 12s stalls still fire (noBypassSamples=${sawNoBypass}, stuckAnoms=${stuckEvents.length}, ceiling=${ceilingCatches}, realStall=${realStallCatches})`,
     )
+  })
+}
+
+// ── 9. Stopped, Slowed, and Rewound Time (#379 High) ────────────────────────
+console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_step, and timers')
+{
+  const cap = 512
+  const mem = new WebAssembly.Memory({ initial: 2 })
+  const crowdPtr = 64
+  let crowdStepCalls = 0
+  let crowdStepNonZeroDt = 0
+  const mockCrowdLand = {
+    memory: mem,
+    ground_at: () => 40,
+    feet_at: () => 41,
+    world_kind: (_x, y) => (y < 41 ? 6 : 0),
+    top_at: () => 6,
+    crowd_capacity: () => cap,
+    crowd_agents_ptr: () => crowdPtr,
+    crowd_clear_obstacles() {},
+    crowd_add_obstacle() {},
+    crowd_step(count, dt) {
+      crowdStepCalls++
+      if (dt > 0) crowdStepNonZeroDt++
+      const soa = new Float32Array(mem.buffer, crowdPtr, cap * 10)
+      for (let i = 0; i < count; i++) {
+        const flags = soa[9 * cap + i] | 0
+        if (flags & 1) continue
+        const pvx = soa[5 * cap + i]
+        const pvz = soa[6 * cap + i]
+        soa[3 * cap + i] = pvx
+        soa[4 * cap + i] = pvz
+        soa[0 * cap + i] += pvx * dt
+        soa[1 * cap + i] += pvz * dt
+      }
+      return count
+    },
+  }
+  const walkSeg = [10, 11, 0, 180, 0, 100, 32, 550, 32]
+  let honkKeyHeld = false
+  let playerPos = [320, 41, 16.5]
+  const playerCar = { id: 777, size: [44, 15, 18], controls: 'drive', motor: { front: 0 }, state: { speed: 0 } }
+  const timeAlive = {
+    things: [playerCar],
+    riding: playerCar,
+    where: (th) => (th === playerCar ? { at: playerPos, front: [1, 0, 0] } : null),
+    spawn: async () => ({ alive: false }),
+    place() {}, kick() {}, vanish() {}, hit() {}, mount() {},
+  }
+  await runHeadlessStreet({
+    square: buildTestSquare({ r2Lanes: 2, walk: [walkSeg] }),
+    land: mockCrowdLand,
+    alive: timeAlive,
+    input: { held: (k) => k === 'KeyH' && honkKeyHeld, always: () => () => {}, push: () => () => {} },
+  }, async ({ st, view, step, horns, shocks, getClock, setClock }) => {
+    view.eye = [280, 60, 80]
+    let simSec = 0
+    for (let tick = 0; tick < 40; tick++) {
+      step(0.05)
+      simSec += 0.05
+      st.folk(view, simSec)
+    }
+
+    // Trigger a blast shock so walkers are actively fleeing (vel != 0), trigger a stuck robotaxi, AND schedule a delayed traffic horn response before time stops!
+    const stuckRt = st.robotaxis.triggerStuck('intersection')
+    const rtAgeBeforeStop = st.robotaxis.stuck.find((s) => s.id === stuckRt?.id)?.age ?? -1
+    shocks.push({ at: [250, 41, 32], radius: 20, t: getClock() })
+    for (let tick = 0; tick < 10; tick++) {
+      step(0.05)
+      simSec += 0.05
+      st.folk(view, simSec)
+    }
+    const targetCar = st.snapshot(650, 250, 2200).find((c) => c.kind === 'traffic')
+    if (targetCar) playerPos = [targetCar.x - 60, targetCar.y + 8, targetCar.z]
+    honkKeyHeld = true
+    step(0.05)
+    simSec += 0.05
+    st.folk(view, simSec)
+    honkKeyHeld = false
+
+    const carsBefore = st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic')
+    const carById = new Map(carsBefore.map((c) => [c.id, { x: c.x, z: c.z, v: c.v }]))
+    const folkBefore = st.folk(view, simSec).map((p) => ({ seed: p.seed, x: p.at[0], z: p.at[2] }))
+    const folkBySeed = new Map(folkBefore.map((p) => [p.seed, p]))
+    const rtAgeAtStop = st.robotaxis.stuck.find((s) => s.id === stuckRt?.id)?.age ?? -1
+    const callsBeforeStop = crowdStepCalls
+    const hornsBeforeStop = horns.length
+
+    // Stop time (dt = 0, clock frozen, simSec frozen) across 30 frames & a 520 ms real wall delay (> max 480 ms horn queue delay)
+    for (let tick = 0; tick < 30; tick++) {
+      if (tick === 10) await new Promise((r) => setTimeout(r, 520))
+      st.frame(0, view)
+      st.folk(view, simSec)
+    }
+
+    const rtAgeAfterStop = st.robotaxis.stuck.find((s) => s.id === stuckRt?.id)?.age ?? -1
+    const carsAfter = st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic')
+    let carsMoved = 0
+    for (const c of carsAfter) {
+      const prev = carById.get(c.id)
+      if (!prev) { carsMoved++; continue }
+      if (Math.hypot(c.x - prev.x, c.z - prev.z) > 1e-6 || Math.abs(c.v - prev.v) > 1e-6) carsMoved++
+    }
+    const folkAfter = st.folk(view, simSec)
+    let walkersMoved = 0
+    for (const p of folkAfter) {
+      const prev = folkBySeed.get(p.seed)
+      if (prev && Math.hypot(p.at[0] - prev.x, p.at[2] - prev.z) > 1e-6) walkersMoved++
+    }
+    const crowdStepsWhileStopped = crowdStepCalls - callsBeforeStop
+    const hornsWhileStopped = horns.length - hornsBeforeStop
+
+    // Resume time for 0.60 s so the queued horn fires & robotaxi age advances once sim time resumes
+    for (let tick = 0; tick < 12; tick++) {
+      step(0.05)
+      simSec += 0.05
+      st.folk(view, simSec)
+    }
+    const rtAgeAfterResume = st.robotaxis.stuck.find((s) => s.id === stuckRt?.id)?.age ?? -1
+    const hornsAfterResume = horns.length - hornsBeforeStop - hornsWhileStopped
+
+    check(
+      carsBefore.length >= 2 && carsMoved === 0 && carsAfter.length === carsBefore.length,
+      `stopped time (dt=0, 30 frames) moves 0 traffic cars (cars=${carsBefore.length}->${carsAfter.length}, moved=${carsMoved})`,
+    )
+    check(
+      folkBefore.length >= 2 && walkersMoved === 0 && crowdStepsWhileStopped === 0 && hornsWhileStopped === 0 && hornsAfterResume >= 1,
+      `stopped time (dt=0, 30 frames, +520ms wall) moves 0 walkers, skips crowd_step & holds queued horn until resume (walkers=${folkBefore.length}, moved=${walkersMoved}, crowdSteps=${crowdStepsWhileStopped}, hornsStopped=${hornsWhileStopped}, hornsResumed=${hornsAfterResume})`,
+    )
+    check(
+      !!stuckRt && rtAgeBeforeStop >= 1.0 && rtAgeAtStop === rtAgeAfterStop && rtAgeAfterResume > rtAgeAfterStop + 0.4,
+      `triggered stuck robotaxi age uses simTime, freezes across +520ms wall stop & resumes (age=${rtAgeBeforeStop}->${rtAgeAtStop}->${rtAgeAfterStop}->${rtAgeAfterResume})`,
+    )
+
+    // Rewind time (both simSec and clockSec wind backwards together in 0.05 s steps like main.ts rewind.clock):
+    // walkers must unwind back along their route smoothly instead of staying stuck at post-flee positions.
+    const folkPreRewind = new Map(st.folk(view, simSec).map((p) => [p.seed, { x: p.at[0], z: p.at[2] }]))
+    for (let tick = 0; tick < 16; tick++) {
+      simSec = Math.max(0, simSec - 0.05)
+      setClock(getClock() - 0.05)
+      st.frame(0, view)
+      st.folk(view, simSec)
+    }
+    let maxRewindStep = 0
+    for (const p of st.folk(view, simSec)) {
+      const prev = folkPreRewind.get(p.seed)
+      if (prev) maxRewindStep = Math.max(maxRewindStep, Math.hypot(p.at[0] - prev.x, p.at[2] - prev.z))
+    }
+    check(
+      maxRewindStep > 2.0,
+      `coupled sim+clock rewind unwinds walkers smoothly without wall-clock stall (maxRewindMove=${maxRewindStep.toFixed(1)} cells)`,
+    )
+
+    // Slow motion (0.1x rate): compare distance moved over 10 frames at dt=0.005 vs dt=0.05
+    const beforeSlow = new Map(st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic').map((c) => [c.id, { x: c.x, z: c.z }]))
+    for (let tick = 0; tick < 10; tick++) { step(0.005); simSec += 0.005; st.folk(view, simSec) }
+    let slowDist = 0, slowN = 0
+    for (const c of st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic')) {
+      const p = beforeSlow.get(c.id)
+      if (p) { slowDist += Math.hypot(c.x - p.x, c.z - p.z); slowN++ }
+    }
+    const beforeNormal = new Map(st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic').map((c) => [c.id, { x: c.x, z: c.z }]))
+    for (let tick = 0; tick < 10; tick++) { step(0.05); simSec += 0.05; st.folk(view, simSec) }
+    let normDist = 0, normN = 0
+    for (const c of st.snapshot(650, 250, 2200).filter((c) => c.kind === 'traffic')) {
+      const p = beforeNormal.get(c.id)
+      if (p) { normDist += Math.hypot(c.x - p.x, c.z - p.z); normN++ }
+    }
+    const avgSlow = slowDist / Math.max(1, slowN)
+    const avgNorm = normDist / Math.max(1, normN)
+    check(
+      avgSlow > 0.1 && avgNorm > avgSlow * 4,
+      `0.1x slow-mo scales car travel proportionally (slow=${avgSlow.toFixed(1)} cells vs normal=${avgNorm.toFixed(1)} cells)`,
+    )
+    // Read-only `st.people` and omitted-seconds `st.folk(view)` return the current sim-clock crowd without
+    // injecting a wall-clock jump or rewinding/resetting pedestrians on the next frame (#431).
+    const snapPeople = new Map(st.people.map((p) => [p.seed, [p.at[0], p.at[2]]]))
+    const omittedFolk = new Map(st.folk(view).map((p) => [p.seed, [p.at[0], p.at[2]]]))
+    let maxOmittedDrift = 0
+    let matchedSeeds = 0
+    for (const [seed, [x0, z0]] of snapPeople) {
+      const p1 = omittedFolk.get(seed)
+      if (!p1) continue
+      matchedSeeds++
+      maxOmittedDrift = Math.max(maxOmittedDrift, Math.hypot(p1[0] - x0, p1[1] - z0))
+    }
+    simSec += 0.05
+    st.frame(0.05, view)
+    const nextFolk = new Map(st.folk(view, simSec).map((p) => [p.seed, [p.at[0], p.at[2]]]))
+    let maxNextStep = 0
+    let matchedNext = 0
+    for (const [seed, [x0, z0]] of snapPeople) {
+      const p2 = nextFolk.get(seed)
+      if (!p2) continue
+      matchedNext++
+      maxNextStep = Math.max(maxNextStep, Math.hypot(p2[0] - x0, p2[1] - z0))
+    }
+    check(
+      snapPeople.size > 0 && omittedFolk.size === snapPeople.size && matchedSeeds === snapPeople.size && maxOmittedDrift < 1e-3 && matchedNext >= snapPeople.size - 2 && maxNextStep < 2.5,
+      `street.people and omitted-seconds street.folk(view) preserve live crowd with zero clock jump (n=${snapPeople.size}, drift=${maxOmittedDrift.toFixed(4)}, nextStep=${maxNextStep.toFixed(3)})`,
+    )
+    void honkKeyHeld
+  })
+
+  // Verify main.ts passes scaled `dt * worldRate` (never raw `dt`) to `streetLife?.frame(...)` and
+  // drives solo `folkClock` from sim time rather than wall `Date.now()`.
+  const mainSrc = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+  const rawStreetCalls = mainSrc.match(/streetLife\?\.frame\(\s*dt\s*,/g) ?? []
+  const scaledStreetCalls = mainSrc.match(/streetLife\?\.frame\(\s*dt\s*\*\s*worldRate\s*,/g) ?? []
+  check(
+    rawStreetCalls.length === 0 && scaledStreetCalls.length >= 2,
+    `main.ts passes dt * worldRate to every streetLife?.frame call (raw=${rawStreetCalls.length}, scaled=${scaledStreetCalls.length})`,
+  )
+}
+
+// ── 10. Opposing Overtake Sightline, Multi-Phase Signals & Hold Release (#379 items 2, 4, 5) ──
+console.log('10. Opposing overtake sightline, conflict-free SF signals & unsignalled hold release (#379)')
+{
+  // 10A. Item 2: opposing-lane overtake rejects oncoming cars within ~6 s closing window (> old scanR clip)
+  // and `trafficObstacleGap` checks oncoming vehicles once either car leaves its lane (`offLane: true`).
+  const qBase = {
+    id: 1, x: 0, z: 0, hx: 1, hz: 0, halfL: 22, halfW: 9, v: 60,
+    lateralShift: -33, forwardClear: 120, opposingLane: true, margin: 4,
+  }
+  const oncoming450 = [{ id: 2, x: 450, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 110 }]
+  const oncoming900 = [{ id: 2, x: 900, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 110 }]
+  const oncomingFast = [{ id: 2, x: 2600, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 400 }]
+  const oncomingFar = [{ id: 2, x: 1800, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 110 }]
+  const clear450 = isLaneClear(qBase, oncoming450)
+  const clear900 = isLaneClear(qBase, oncoming900)
+  const clearFast = isLaneClear(qBase, oncomingFast)
+  const clearFar = isLaneClear(qBase, oncomingFar)
+  check(
+    !clear450 && !clear900 && !clearFast && clearFar,
+    `opposing-lane overtake rejects oncoming cars within 6 s (incl. fast v=400 at 2600) and allows far car at 1800 (c450=${clear450}, c900=${clear900}, cFast=${clearFast}, c1800=${clearFar})`,
+  )
+
+  const overtaker = { x: 0, z: -33, hx: 1, hz: 0, halfL: 22, halfW: 9, v: 60, id: 1, offLane: true }
+  const oncoming = { x: 160, z: -33, hx: -1, hz: 0, halfL: 22, halfW: 9, v: 80, id: 2, offLane: false }
+  const gOvertakerSees = trafficObstacleGap(overtaker, { ...oncoming, long: 22, wide: 9 })
+  const gOncomingSees = trafficObstacleGap(oncoming, { ...overtaker, long: 22, wide: 9 })
+  const gNormalLanes = trafficObstacleGap(
+    { ...overtaker, z: 0, offLane: false },
+    { ...oncoming, long: 22, wide: 9, offLane: false },
+  )
+  check(
+    Number.isFinite(gOvertakerSees) && gOvertakerSees > 0 && gOvertakerSees < 140
+      && Number.isFinite(gOncomingSees) && gOncomingSees > 0 && gOncomingSees < 140
+      && gNormalLanes === Infinity,
+    `trafficObstacleGap brakes both cars during off-lane opposing pass while sparing normal opposite lanes (overtaker=${gOvertakerSees}, oncoming=${gOncomingSees}, normal=${gNormalLanes})`,
+  )
+
+  // 10B. Item 4: conflict-free 2-or-3-phase signals across all local SF pilot squares (0 crossing conflicts).
+  const pilotDir = new URL('../sf/pilot-life/', import.meta.url)
+  const sqFiles = readdirSync(pilotDir).filter((f) => f.endsWith('.json') && f !== 'index.json').sort()
+  const graph = createWalkGraph()
+  const roadsToNode = new Map()
+  for (const file of sqFiles) {
+    const data = JSON.parse(readFileSync(new URL(file, pilotDir), 'utf8'))
+    graph.addSquare(file.replace(/\.json$/, ''), data)
+    for (const r of data.roads ?? []) {
+      const [way, a, b, _lanes, flags, _next, ctl] = r
+      if (r.length < 11) continue
+      const x1 = r[r.length - 4], z1 = r[r.length - 3], x2 = r[r.length - 2], z2 = r[r.length - 1]
+      const l = Math.hypot(x2 - x1, z2 - z1)
+      if (l < 1e-6) continue
+      let list = roadsToNode.get(b)
+      if (!list) roadsToNode.set(b, (list = []))
+      list.push({ way, a, ctl, cls: (flags >> 4) & 3, tx: (x2 - x1) / l, tz: (z2 - z1) / l })
+    }
+  }
+  let litBusy = 0, conflicts = 0, threePhaseCount = 0
+  const conflictNodes = []
+  for (const [node, ins] of roadsToNode) {
+    if (ins.length < 3 || !ins.some((r) => r.ctl >= 2)) continue
+    litBusy++
+    const j = graph.junctionOf(node)
+    if (j.phases === 3) threePhaseCount++
+    let bad = false
+    for (let i = 0; i < ins.length && !bad; i++) {
+      for (let k = i + 1; k < ins.length; k++) {
+        const dot = Math.abs(ins[i].tx * ins[k].tx + ins[i].tz * ins[k].tz)
+        if (dot < Math.SQRT1_2 && phaseOf(j, ins[i].tx, ins[i].tz) === phaseOf(j, ins[k].tx, ins[k].tz)) {
+          bad = true; break
+        }
+      }
+    }
+    if (bad) { conflicts++; if (conflictNodes.length < 6) conflictNodes.push(node) }
+  }
+  // Verify 3-phase timing gives every phase green, amber, and red without simultaneous greens.
+  const j3 = graph.junctionOf(65364443)
+  const t3 = phaseTiming(j3)
+  let threePhaseOk = j3.phases === 3 && t3.slot === 20 && t3.green === 16
+  if (threePhaseOk) {
+    for (let sec = 0; sec < 60; sec++) {
+      let greens = 0
+      for (const [ax, az] of j3.axes) if (lightFor(j3, ax, az, sec) === 'green') greens++
+      if (greens > 1) { threePhaseOk = false; break }
+    }
+  }
+  const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
+  const dupPhaseOf = streetSrc.match(/\bconst\s+phaseOf\s*=/g) ?? []
+  check(
+    litBusy >= 100 && conflicts === 0 && threePhaseCount >= 4 && threePhaseOk && dupPhaseOf.length === 0,
+    `all SF pilot lit busy junctions have 0 crossing-phase conflicts & shared sf-walks signal code (litBusy=${litBusy}, conflicts=${conflicts}, 3phase=${threePhaseCount}, j65364443Ok=${threePhaseOk}, dupPhaseOf=${dupPhaseOf.length}${conflictNodes.length ? `, nodes=${conflictNodes.join(',')}` : ''})`,
+  )
+
+  // 10C. Item 5: a car queued behind a pedestrian-stopped lead car (> 40 cells before an unsignalled junction)
+  // has `queued = true` (`stuck` stays 0 forever on old code), starving cross-traffic for 25 s on the parent.
+  // Use `reset()` + a single pedestrian at x=470 on E/W (`5001/100/500`) with only our 3 deterministic cars:
+  //   - ewLead stops for the pedestrian near x=440 (`wait='person'`, drops its own hold after stuck>6 or 2 s).
+  //   - ewTail queues behind ewLead near s=285 (`left=115 > 40`, `wait='queue'`, `stuck=0` forever!).
+  //   - nsCar approaches node 500 on `6001/200/500` after ewTail is queued: on parent it starves > 20 s; on fix it crosses < 8 s!
+  const crossSquare = {
+    walk: [], park: [], rail: [], heads: [],
+    roads: [
+      // E/W road (node 100 -> 500 -> 300), ctl=0 (unsignalled, 1-lane)
+      [5001, 100, 500, 1, 0x30, [5001, 300], 0, 100, 500, 500, 500],
+      [5001, 500, 300, 1, 0x30, [5002, 101], 0, 500, 500, 900, 500],
+      [5002, 300, 101, 1, 0x30, [5003, 102], 0, 900, 500, 900, 900],
+      [5003, 101, 102, 1, 0x30, [5004, 100], 0, 900, 900, 100, 900],
+      [5004, 102, 100, 1, 0x30, [5001, 500], 0, 100, 900, 100, 500],
+      // N/S road (node 200 -> 500 -> 400), ctl=0 (unsignalled, 1-lane)
+      [6001, 200, 500, 1, 0x30, [6001, 400], 0, 500, 100, 500, 500],
+      [6001, 500, 400, 1, 0x30, [6002, 201], 0, 500, 500, 500, 900],
+      [6002, 400, 201, 1, 0x30, [6003, 202], 0, 500, 900, 100, 900],
+      [6003, 201, 202, 1, 0x30, [6004, 200], 0, 100, 900, 100, 100],
+      [6004, 202, 200, 1, 0x30, [6001, 500], 0, 100, 100, 500, 100],
+    ],
+  }
+  const pedHoldBody = [[450, 41, 516.5]]
+  await runHeadlessStreet({
+    square: crossSquare,
+    bodies: pedHoldBody,
+  }, async ({ st, step }) => {
+    // Clear ambient traffic so only our 3 deterministic cars compete for unsignalled junction 500.
+    st.reset()
+    // Spawn ewLead ahead (stops at ped x=450 -> stops near s=320, left=80 > 40, clear of N/S lane x=483.5)
+    // and ewTail behind it (`s=252`, enters `left<150` while queueing behind ewLead with `wait='queue'`, `stuck=0`).
+    const ewLead = st.spawnEmergency({ roadKey: '5001/100/500', s: 310, siren: false })
+    const ewTail = st.spawnEmergency({ roadKey: '5001/100/500', s: 252, siren: false })
+    for (let tick = 0; tick < 60; tick++) step(0.05) // 3 s: ewLead stops for ped, ewTail queues behind ewLead (`wait='queue'`, `stuck=0`)
+    const nsCar = st.spawnEmergency({ roadKey: '6001/200/500', s: 260, siren: false })
+    let nsCrossedAt = -1
+    let sawTailQueued = false
+    let turnWaitSec = 0
+    for (let tick = 1; tick <= 240; tick++) { // 12 s (on parent ewTail keeps holding node 500 for 25 s -> nsCar never crosses within 12 s)
+      step(0.05)
+      const snap = st.snapshot(500, 500, 1200).filter((c) => c.kind === 'traffic')
+      const tail = snap.find((c) => c.id === ewTail?.id)
+      if (tail && tail.wait === 'queue' && tail.stuck === 0 && (400 - tail.s) > 40) sawTailQueued = true
+      const ns = snap.find((c) => c.id === nsCar?.id)
+      if (ns) {
+        if (ns.wait === 'its turn') turnWaitSec += 0.05
+        if (ns.road === '6001/500/400' && nsCrossedAt < 0) nsCrossedAt = tick * 0.05
+      }
+    }
+    check(
+      !!ewLead && !!ewTail && !!nsCar && sawTailQueued && nsCrossedAt > 0 && nsCrossedAt <= 8.0,
+      `queued E/W tail car >40 cells before unsignalled junction does not starve N/S cross-traffic (tailQueued=${sawTailQueued}, crossedAt=${nsCrossedAt.toFixed(1)}s, turnWait=${turnWaitSec.toFixed(1)}s)`,
+    )
+  })
+}
+
+// ── 11. Stuck Robotaxi Sidewalk-Sliding Curb Gather (#431) ───────────────────
+console.log('11. Stuck robotaxi sidewalk-sliding curb gather (#431)')
+{
+  // Two-way 2-lane arterial along z=0: eastbound lane 0 at z=16.5, lane 1 at z=49.5 (outer edge z=66, inLane(7) ends at z=71).
+  // Concrete sidewalk begins at z=75; a walker at z=76 west of a stuck robotaxi at (555, 16.5) has its direct chord
+  // step off the curb onto asphalt (z<75) on the first 4-cell step, so it must slide parallel along the sidewalk.
+  const curbWalk = [20, 21, 0, 240, 0, 260, 76, 540, 76]
+  const sidewalkLand = {
+    ground_at: () => 40,
+    feet_at: () => 41,
+    world_kind: (_x, y, z) => (y < 41 ? (z >= 75 ? 7 : 6) : 0),
+    top_at: (_x, z) => (z >= 75 ? 7 : 6),
+  }
+  await runHeadlessStreet({
+    square: buildTestSquare({ r2Lanes: 2, walk: [curbWalk] }),
+    land: sidewalkLand,
+    startClock: 1_760_000_040,
+  }, async ({ st, view, step }) => {
+    view.eye = [520, 60, 76]
+    let simSec = 0
+    for (let i = 0; i < 30; i++) { simSec += 0.05; step(0.05); st.folk(view, simSec) }
+    const before = new Map(st.people.map((p) => [p.seed, [...p.at]]))
+    const stuck = st.robotaxis.triggerStuck('intersection', 'paymo')
+    let gathered = 0, steppedOnRoad = 0
+    if (stuck) {
+      for (let i = 0; i < 100; i++) { simSec += 0.05; step(0.05); st.folk(view, simSec) } // 5 s of sim time
+      for (const p of st.people) {
+        if (p.robotaxiId !== stuck.id) continue
+        if (p.at[2] < 74.5) steppedOnRoad++
+        const b = before.get(p.seed)
+        if (!b) continue
+        const d0 = Math.hypot(b[0] - stuck.x, b[2] - stuck.z)
+        const d1 = Math.hypot(p.at[0] - stuck.x, p.at[2] - stuck.z)
+        if (d0 >= 80 && d0 - d1 >= 25) gathered++
+      }
+    }
+    check(
+      !!stuck && gathered >= 1 && steppedOnRoad === 0,
+      `sidewalk bystanders slide along curb toward stuck robotaxi without stepping onto asphalt (stuck=${!!stuck}, gathered=${gathered}, onRoad=${steppedOnRoad})`,
+    )
+  })
+}
+
+// Sample both F-line directions through Market and 3rd for longer than a service interval.
+{
+  const routes = JSON.parse(readFileSync(new URL('../sf/pilot-life/transit.json', import.meta.url))).routes.filter((r) => r.ref === 'F')
+  const eye = [525229, 154, 675988]
+  await runHeadlessStreet({
+    transit: { routes }, eye, squareName: '552.4_4182.3', startClock: 1796244580,
+    square: { walk: [], roads: [], park: [], rail: [] },
+  }, ({ st, step }) => {
+    const departures = [new Set(), new Set()]
+    const peak = [0, 0]
+    for (let tick = 0; tick < 7800; tick++) {
+      step(0.1)
+      if (tick % 10 !== 0) continue
+      const count = [0, 0]
+      for (const c of st.snapshot(eye[0], eye[2], 2600)) {
+        if (c.kind !== 'tram') continue
+        const dir = Math.cos(c.heading) > 0 ? 0 : 1
+        departures[dir].add(c.id)
+        count[dir]++
+      }
+      for (let dir = 0; dir < 2; dir++) peak[dir] = Math.max(peak[dir], count[dir])
+    }
+    check(peak.every((n) => n === 1), `Market and 3rd, most simultaneous streetcars within 260 m in each direction: ${peak}`)
+    const trips = departures.map((seen) => seen.size)
+    check(trips.every((n) => n >= 1 && n <= 2), `distinct streetcars serving the block over 13 minutes: ${trips}`)
   })
 }
 

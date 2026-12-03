@@ -86,8 +86,9 @@ html.entry-going #minimap { opacity: 0 !important; pointer-events: none !importa
 html.map-dive #first .corner,
 html.map-dive #realm .fold { opacity: 0 !important; pointer-events: none !important; }
 
-/* Back to the view wraps neatly inside the Sky settings panel footer. */
+/* Back to the view wraps neatly inside the Sky settings panel footer, and keeps a 44 px touch target on coarse pointers. */
 #realm .sky .foot { flex-wrap: wrap; row-gap: calc(var(--vx) * 3); min-inline-size: 0; }
+@media (pointer: coarse) { #realm .sky .foot > .home { min-block-size: 44px; } }
 
 /* Fleeting Vox Zakon arrival title. */
 #entry-title {
@@ -156,8 +157,32 @@ html.map-dive #realm .fold { opacity: 0 !important; pointer-events: none !import
   transition: opacity 0.4s ease-out;
 }
 
+#entry-stage {
+  position: fixed;
+  left: 50%;
+  bottom: max(32px, calc(env(safe-area-inset-bottom, 0px) + 28px));
+  transform: translateX(-50%);
+  z-index: 46;
+  margin: 0;
+  padding: 8px 16px 9px 17px;
+  border-radius: 4px;
+  font: 600 13.5px/1.3 "IBM Plex Sans", var(--vx-font, system-ui, sans-serif);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  color: #f0f4fa;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+  background: rgb(14 18 28 / 0.9);
+  border: 1px solid rgb(94 114 146 / 0.55);
+  box-shadow: inset 2px 0 0 #4e9aff, 0 8px 24px rgb(0 0 0 / 0.42);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  #entry-stage { background: rgb(12 14 18 / 0.96); }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  #entry-title, #entry-still { transition: none !important; scale: 1; }
+  #entry-title, #entry-still, #entry-stage { transition: none !important; scale: 1; }
 }
 `
 
@@ -237,9 +262,6 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   const openPicker = () => {
     if (state !== 'idle' || o.first.engaged) return
-    if ((document.activeElement as HTMLElement | null)?.dataset?.board === board.id) {
-      ;(document.activeElement as HTMLElement).blur()
-    }
     if (!o.map) {
       void enter()
       return
@@ -303,7 +325,18 @@ export function createEntry(o: EntryNeeds): EntryController {
     let walks = ui.root.querySelector<HTMLButtonElement>('.act .walks')
     if (!walks && up) {
       walks = Object.assign(document.createElement('button'), { className: 'vx-button walks', type: 'button', textContent: 'Fly' })
-      walks.addEventListener('click', () => o.me.walk(!o.me.on))
+      let walksSkipClickUntil = 0
+      walks.addEventListener('pointerdown', (e) => {
+        if (e.pointerType !== 'touch') return
+        e.preventDefault()
+        e.stopPropagation()
+        walksSkipClickUntil = performance.now() + 450
+        o.me.walk(!o.me.on)
+      })
+      walks.addEventListener('click', (e) => {
+        if (performance.now() < walksSkipClickUntil) { walksSkipClickUntil = 0; e.preventDefault(); return }
+        o.me.walk(!o.me.on)
+      })
       up.before(walks)
       up.addEventListener('pointerdown', () => { if (o.me.on) dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' })) })
       const said = { up: '', walks: '' }
@@ -339,8 +372,9 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   // ── Shared Streaming, Street Placement, Reduced-Motion & Skip Helpers ──
   const openFov = () => (o.canvas.clientHeight > o.canvas.clientWidth ? LENS.upright : LENS.wide)
+  /** Puts the eye somewhere else: every move of it here is made here, and told (`jumped`: the Cleave is called off, #332). */
   const setPose = (atCells: readonly number[], yaw: number, pitch: number) => {
-    Object.assign(pose, { x: atCells[0] / M, y: atCells[1] / M, z: atCells[2] / M, yaw, pitch })
+    o.jumped(); Object.assign(pose, { x: atCells[0] / M, y: atCells[1] / M, z: atCells[2] / M, yaw, pitch })
   }
   const setGoing = (on: boolean) => document.documentElement.classList.toggle('entry-going', on)
 
@@ -381,7 +415,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     resolvedStand = { x: spot.at[0], z: spot.at[2], yaw: spot.yaw }
     if (spot.onFoot) {
       if (o.me.on) o.me.walk(false)
-      Object.assign(pose, { x: spot.at[0] / M, y: (spot.at[1] + EYES + 2) / M, z: spot.at[2] / M, yaw: spot.yaw, pitch: spot.pitch })
+      setPose([spot.at[0], spot.at[1] + EYES + 2, spot.at[2]], spot.yaw, spot.pitch)
       o.me.view = 'behind'
       o.me.standOff = 0
       o.me.walk(true)
@@ -423,6 +457,9 @@ export function createEntry(o: EntryNeeds): EntryController {
 
   // ── 3D Map-to-Reality Optical Dive (World Entry & Map Visit) ──
   const runMapDive = async (target: EntryTarget, fromMap?: MapCameraSnapshot): Promise<void> => {
+    // The trip is asked for: a Cleave under way is over now, not when the eye lands (#332). The mover's world goes
+    // to the place at once (`warmSpot`), and a strike stepped on during the trip cut where it no longer is.
+    o.jumped()
     cancelRun?.()
     if (o.map?.picking) o.map.closeEntry()
     o.prewarmShared?.()
@@ -439,9 +476,12 @@ export function createEntry(o: EntryNeeds): EntryController {
       o.focus(null)
       o.map?.setDive(null)
       setGoing(false)
-      if (!entering) {
+      if (o.first.engaged) {
         o.setFov(openFov())
         state = 'in'
+      } else {
+        o.setFov(o.home().fov)
+        state = 'idle'
       }
       resolvePending?.()
       resolvePending = null
@@ -459,13 +499,22 @@ export function createEntry(o: EntryNeeds): EntryController {
     const streamP = warmSpot(target.x, target.z)
     const mapReadyP = o.ensureMap()
 
-    // Reduced-motion path: crisp still-frame cross-fade straight onto the street.
+    // Reduced-motion path: crisp still-frame cross-fade straight onto the street, with a stage cue over the still (#385).
     if (still.matches) {
       const held = await captureStill()
       if (cancelled) return
-      document.body.append(held)
-      await Promise.race([streamP, new Promise((r) => setTimeout(r, 4500))])
-      if (cancelled) { held.remove(); return }
+      const stage = Object.assign(document.createElement('p'), { id: 'entry-stage', textContent: `Heading to ${destName}…` })
+      stage.setAttribute('role', 'status')
+      stage.setAttribute('aria-live', 'polite')
+      document.body.append(held, stage)
+      let waitTimer: ReturnType<typeof setTimeout> | undefined
+      const timedOut = new Promise<void>((r) => {
+        waitTimer = setTimeout(r, 4500)
+        stops.push(() => { clearTimeout(waitTimer); r(); stage.remove(); held.remove() })
+      })
+      await Promise.race([streamP, timedOut])
+      clearTimeout(waitTimer)
+      if (cancelled) return
       const spot = findStreetSpot(target.x, target.z, destYaw)
       o.focus(null)
       o.setFov(openFov())
@@ -476,7 +525,14 @@ export function createEntry(o: EntryNeeds): EntryController {
       if (entering) o.first.engage()
       furnishRealm()
       showTitle(destName, entering ? 'San Francisco' : '')
-      await new Promise((r) => setTimeout(r, 180))
+      let fadeTimer: ReturnType<typeof setTimeout> | undefined
+      await new Promise<void>((r) => {
+        fadeTimer = setTimeout(r, 180)
+        stops.push(() => { clearTimeout(fadeTimer); r() })
+      })
+      clearTimeout(fadeTimer)
+      if (cancelled) return
+      stage.remove()
       fadeOutStill(held)
       cancelRun = null
       return
@@ -528,11 +584,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       const { eye } = cameraMatrices(cam, aspect())
       const wantG = sampleGroundM()
       groundM += (wantG - groundM) * 0.12
-      pose.x = eye[0]
-      pose.y = eye[1] + groundM
-      pose.z = eye[2]
-      pose.yaw = cam.yaw
-      pose.pitch = clamp(cam.tilt - Math.PI / 2, -1.48, -0.1)
+      setPose([eye[0] * M, (eye[1] + groundM) * M, eye[2] * M], cam.yaw, clamp(cam.tilt - Math.PI / 2, -1.48, -0.1))
       o.setFov(36)
     }
 
@@ -701,6 +753,9 @@ export function createEntry(o: EntryNeeds): EntryController {
       setPose(homeCells, home.yaw, home.pitch)
       o.setFov(home.fov)
       await new Promise((r) => setTimeout(r, 320))
+      const nowHome = o.home()
+      setPose([nowHome.at[0] * M, nowHome.at[1] * M, nowHome.at[2] * M], nowHome.yaw, nowHome.pitch)
+      o.setFov(nowHome.fov)
       o.focus(null)
       state = 'idle'
       fadeOutStill(held)
