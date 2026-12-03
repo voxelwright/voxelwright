@@ -152,6 +152,7 @@ html:not(:has(#choice:not([hidden]))) #realm.open { z-index: 9; }
 @media (pointer: coarse) { #realm:not(.folds) .sky .deck-done { display: inline-flex; } }
 html.first #realm .sky .part.acts .foot { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #realm .sky .deck-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); inline-size: 100%; }
+#realm .sky .deck-tabs > [role="tab"]:focus-visible { outline: 2px solid #9fdcff; outline-offset: -3px; border-radius: 5px; }
 #realm .sky .deck-tabs > [role="tab"] { min-inline-size: 0; padding-inline: calc(var(--vx) * 2); }
 #realm .sky .part { display: grid; gap: 11px; align-content: start; min-inline-size: 0; }
 #realm .sky .row { display: grid; gap: 9px; min-inline-size: 0; }
@@ -167,7 +168,7 @@ html.first #realm .sky .part.acts .foot { grid-template-columns: repeat(2, minma
 /* Picture: quality three across (Medium a little wider), then dynamic resolution, its frame rates or its fader, and the upscaler. */
 #realm .sky .graphics { grid-auto-flow: column; grid-template-columns: 1fr 1.4fr 1fr; }
 #realm .sky .res-auto { display: flex; align-items: center; justify-content: space-between; inline-size: 100%; min-block-size: calc(var(--vx) * 9); gap: calc(var(--vx) * 2); }
-#realm .sky .vx-toggle > .r-title { font: 600 12px/1.2 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); }
+#realm .sky .vx-toggle > .r-title { font: 400 13px/1.2 var(--vx-font); color: var(--vx-ink); }
 #realm .sky :is(.res-fps, .res-manual, .res-upscale) { display: grid; gap: calc(var(--vx) * 2); }
 #realm .sky .sub output { font-size: 15px; }
 #realm .sky .rates { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -178,10 +179,9 @@ html.first #realm .sky .part.acts .foot { grid-template-columns: repeat(2, minma
 #realm .sky .window-fx { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #realm .sky .effects { display: grid; gap: calc(var(--vx) * 1); }
 #realm .sky .effects .vx-toggle { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--vx) * 2); min-block-size: calc(var(--vx) * 9); }
-#realm .sky .effects .vx-toggle > .r-title { font: 400 13px/1.2 var(--vx-font); letter-spacing: 0; text-transform: none; color: var(--vx-ink); }
 #realm .sky .effects .hint { color: var(--vx-ink-quiet); }
 #realm .sky .capture { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--vx) * 2); }
-#realm .sky .capture > .vx-button { justify-content: center; min-inline-size: 0; white-space: nowrap; }
+#realm .sky .capture > .vx-button { font-family: var(--vx-key-font); justify-content: center; min-inline-size: 0; white-space: nowrap; }
 html.first #realm .sky .capture-row { display: none; }
 /* The keys that act, on every layer: three to a row; the way back the whole row wide, Reset world at the right end. Which
    keys there are depends on the page (Say, Radio, Your AI, Controls, Report, Install are each where it has them). */
@@ -197,7 +197,7 @@ html.first #realm .sky .utility > :not(.sky-credits-link) { display: none; }
 #realm .sky .switch-state { font: 600 12px var(--vx-font); color: var(--vx-ink-quiet); }
 #realm .sky .switch-state::after { content: 'Off'; }
 #realm .sky label:has(input:checked) .switch-state::after { content: 'On'; color: var(--vx-ink); }
-#realm .sky .vx-toggle-group label:has(input:checked) .vx-label { color: var(--vx-ink); text-shadow: 0 0 0.5px currentColor; }
+#realm .sky .vx-toggle-group label:has(input:checked) .vx-label { color: #cef0ff; text-shadow: 0 0 0.5px currentColor; }
 @media (pointer: fine) { html.first #realm .sky { max-inline-size: 310px; } }
 /* Controls… (touch driving, #140) is for a phone: a desk drives by its keys or a pad. */
 @media (pointer: fine) { #realm .sky .part.acts .foot .controls { display: none; } }
@@ -241,7 +241,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
      words are 16 px, under which Safari zooms the page to the field. */
   #realm .egg-line { bottom: auto !important; top: calc(env(safe-area-inset-top, 0px) + 140px) !important; z-index: 2; }
   /* Upright, with the sky's keys, the fader's figures are left out (the clock over it says the hour). */
-  @media (orientation: portrait) { #realm .sky:has(.modes) .ticks { display: none; } }
+  @media (orientation: portrait) { html.first #realm .sky:has(.modes) .ticks { display: none; } }
   @media (orientation: landscape) {
     /* (The Say card no wider than it was when it took its words' width, #255: clear of the tool key in the top right.) */
     #realm .egg-line { inline-size: min(424px, calc(100vw - 240px)) !important; }
@@ -352,15 +352,16 @@ export function realmControls(page: RealmPage) {
             <span class="vx-switch"></span>
           </label>
           <div class="res-fps">
+            <header class="sub"><h3>Target frame rate</h3></header>
             <div class="vx-toggle-group rates" role="radiogroup" aria-label="Target FPS">
               ${page.graphics.resolution.rates.map((r) => `<label title="${r ? `Target ${r} FPS` : 'Target the screen’s max refresh rate'}"><input type="radio" name="realm-rate" value="${r}">${r ? `${r} FPS` : 'Max FPS'}</label>`).join('')}
             </div>
           </div>
           <div class="res-manual" hidden>
+            <header class="sub"><h3>Resolution</h3><output class="res" aria-live="off"></output></header>
             ${page.graphics.upscaler ? `<div class="vx-toggle-group res-presets" role="radiogroup" aria-label="Upscaling quality preset">
               ${page.graphics.upscaler.presets.filter((p) => MANUAL_PRESETS.includes(p.id)).map((p) => `<label title="${p.label}"><input type="radio" name="realm-up-preset" value="${p.id}">${p.shortLabel}</label>`).join('')}
             </div>` : ''}
-            <header class="sub"><h3>Resolution</h3><output class="res" aria-live="off"></output></header>
             <span class="vx-slider"><input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen's pixels"></span>
           </div>
         </div>` : ''}
