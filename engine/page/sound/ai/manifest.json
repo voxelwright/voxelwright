@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T20:08:13.781Z",
+  "generatedAt": "2026-12-03T21:04:27.458Z",
   "music": {
     "town": {
       "file": "music/town.mp3",
@@ -365,10 +365,12 @@
     },
     "turbo": {
       "file": "beds/turbo.mp3",
-      "duration": 5.6,
+      "duration": 5,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "b3171ae73c88da5b"
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Electromagnetic_NOX_SOUND/Electromagnetic_Car_Fan_Sequence_Mono_Elektrousi_01.wav"
+      ]
     },
     "engine_high": {
       "file": "beds/engine_high.mp3",
@@ -395,10 +397,12 @@
     },
     "ev_hum": {
       "file": "beds/ev_hum.mp3",
-      "duration": 7.5,
+      "duration": 5.5,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "c0e96f4f4a39df1a"
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Electromagnetic_NOX_SOUND/Electromagnetic_Car_Dashboard_Loop_Mono_Elektrousi_02.wav"
+      ]
     },
     "ev_motor": {
       "file": "beds/ev_motor.mp3",
@@ -1115,8 +1119,11 @@
       "files": [
         "sfx/delivery_finger_0.mp3"
       ],
-      "duration": 0.52,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.288,
+      "source": "nox",
+      "from": [
+        "nox:Essentials_Series_NOX_SOUND/Vehicle_Essentials_NOX_SOUND/Vehicle_Essential_Car/Vehicle_Car_Horn_Exterior_Mono.wav"
+      ]
     },
     "delivery_cash": {
       "files": [

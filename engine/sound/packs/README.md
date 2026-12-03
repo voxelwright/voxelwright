@@ -44,8 +44,10 @@ hazard foley. City, night, crickets, park, crowd, traffic, falling-water and ind
 the player is. Nox covers steps, weather, vehicles and other effects in the bundled bank. The overlay adds
 urban beds and more vehicle, impact, interface and world effects.
 
-Tennis, ricochet, scooter bell, food crunch, the rude horn, on-road tire squeal, turbo and EV pedestrian alerts
-keep their existing generated sounds. Player instruments, custom patches and speech keep their live sound paths.
+With both packs installed, recordings supply all 152 effects and 24 looping beds. The tennis racket, rim, court
+and net each have a distinct contact. The scooter bell uses a small metal bell tap, the tire loop uses a gravel
+skid, and the vehicle hums use filtered motor and electronic recordings. Player instruments, custom patches
+and speech keep their live sound paths.
 
 ## Other recordings with a place in the game
 

@@ -15,12 +15,12 @@ const families = [
 ]
 const aliases = new Map()
 for (const family of families) for (const word of family.split(' ')) aliases.set(word, family.split(' ')[0])
-const stop = new Set('essentials nox sound series mono stereo audio world combat delivery amb sfx beds the and for vol esm'.split(' '))
+const stop = new Set('essentials nox sound series mono stereo audio world combat delivery amb sfx beds the and for vol esm of on in to at with from during'.split(' '))
 function words(text) {
   const raw = text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z]+/g) || []
   return new Set(raw.filter(w => w.length > 1 && !stop.has(w)).map(w => aliases.get(w) || w))
 }
-// Cues without an authored recorded take: name the physical event and plausible foley substitutes.
+// Describe the intended action as well as the foley used to stand in for it.
 const targets = {
   combat_tennis_net: 'cloth fabric shirt pat flap rustle net',
   combat_tennis_bounce: 'ball bounce volleyball rubber hollow thump',

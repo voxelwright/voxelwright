@@ -307,7 +307,7 @@ supply effects and beds in the bundled game. The dev server and fast San Francis
 Sonniss GDC overlay when it has been built. Each sampled cue records its source and takes in the manifest.
 
 - **Recorded sounds** (`engine/sound/packs/`): `inventory.mjs` catalogs 1,991 source WAVs. `map.mjs` maps them to game cues, and `build.mjs` trims, filters, level-matches and loops the cuts. `verify.mjs` checks for silence, late starts, clipping and loop seams. Footsteps and landings follow the surface. The place changes how much street traffic, birds, crickets, crowds or falling water is heard. Jumps, swimming, thunder, doors, object handling and nearby voices have their own cues.
-- **Generated sounds**: Tennis, ricochet, the scooter bell, food crunch, the rude horn, on-road tire squeal, turbo and pedestrian alerts still use their existing sounds. Other effects use the bundled sound bank or synthesizer when the overlay has no recording.
+- With both packs installed, all 152 effects and 24 beds have recorded sources. Tennis uses different takes for the racket, rim, court and net. Small bell taps ring the scooter bell, and a car dashboard recording supplies the EV hum. Standard release builds use the bundled Nox cuts and existing generated fallbacks for cues supplied only by the local overlay.
 
 - **Powertrain-aware vehicles & autonomous Waymo/PayMo audio**: Driven vehicles route distinct beds, one-shot foley, and horns by powertrain (`SET.engineKind` via `powertrainOf` in [living.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/living.ts)):
   - **Combustion cars**: dual-RPM `engine` + `engine_high` crossfade, `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
@@ -384,7 +384,7 @@ Commands, setup and every file are in the [ears README](https://github.com/voxel
 
 ## Audio Workbench and MCP
 
-For iterating on the pre-generated AI sound effects, ambient/vehicle beds, place music, and FM car radio stations (`engine/page/sound/ai/`), run the local Audio Workbench:
+To browse and change the game's effects, ambient and vehicle loops, place music, and FM car radio stations, run the local Audio Workbench:
 
 ```sh
 npm run audio

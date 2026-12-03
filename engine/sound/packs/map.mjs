@@ -10,10 +10,7 @@
 // level (dBFS of the loudest 50 ms; default is the replaced clip's level from levels.json held to -16..-7).
 // Beds are `{ take, start?, len, cf, rate?, hp?, lp?, level? }` cut into a seamless loop.
 //
-// Where no pack has a fit the cue is left out and keeps its generated clip: the tennis set, the ricochet, the
-// scooter bell, the food crunch, the rude honk, the tyre squeal bed (the packs have skids on gravel only), and the
-// turbo, EV pedestrian-alert and Waymo alert beds (designed tones; the packs' electromagnetic coil takes read as mains
-// buzz, not as a car's alert chord).
+// For events without a literal field recording, shape a related take to fit the in-game action.
 
 const N = 'nox:Essentials_Series_NOX_SOUND/'
 const FS = `${N}Footsteps_Essentials_NOX_SOUND/`
@@ -93,6 +90,7 @@ export const SFX = {
   world_waymo_yield: { n: 2, level: -13, from: [step(S, 'Kalimba 3 Up'), step(S, 'Interface Accept Glassy Snap')] },
   world_scooter_unlock: { n: 2, level: -13, from: [step(S, 'Quadcopter, Toy, Turn On', { at: [[0.0, 0.8]] }), step(S, 'Thermometer_ButtonPress_Beep03', { offset: 0.6, maxDur: 0.6 })] },
   world_scooter_lock: { n: 1, level: -13, from: [step(S, 'Thermometer_Beep11', { rate: 0.8 })] },
+  world_scooter_bell: { n: 1, from: [step(S, 'Shimmer Loop Small Bell Metal Taps', { at: [[2.09, 0.8]], hp: 650, fadeOut: 0.26 })] },
   world_scooter_boost: { n: 2, from: [step(S, 'Quadcopter, Toy, Flying Sustained', { at: [[3.0, 0.7], [9.0, 0.7]] })] },
   world_scooter_thump: { n: 3, from: [step(FS, 'Footsteps_MetalV2_Jump_Land_\\d+', { maxDur: 0.6 })] },
   radio_click: { n: 2, level: -15, from: [step(S, 'Mode Select Wheel', { at: [[0.02, 0.12], [0.54, 0.14]] })] },
@@ -120,6 +118,15 @@ export const SFX = {
   combat_laser_sizzle: { n: 1, from: [step(S, 'ArcDesign15', { rate: 1.3 })] },
   combat_laser_hum: { n: 1, from: [step(EM, 'Electromagnetic_Neon_Light_Loop_Mono_Elektrousi_01', { at: [[1.0, 1.4]], fadeIn: 0.02, fadeOut: 0.02 })] },
   combat_bullet_crack: { n: 2, from: [step(S, 'WHIP Snap Crack', { maxDur: 0.5 }), step(S, 'WHIP Snap Crack', { maxDur: 0.5, rate: 1.2 })] },
+  combat_ricochet: { n: 2, from: [
+    step(S, 'Spring Wire Impact Flick', { at: [[2.75, 0.42]], hp: 650, rate: 1.5, fadeOut: 0.14 }),
+    step(S, 'Metal Old File Impact Tap', { maxDur: 0.34, hp: 800, rate: 1.65 }),
+  ] },
+  // Four distinct contacts: a taut slap, a woody rim knock, a hollow court bounce, and a muffled net.
+  combat_tennis_pop: { n: 2, from: [step(S, 'WashingBasket_Pats&Movement43', { at: [[1.12, 0.15], [0.12, 0.16]], hp: 130, lp: 5600, rate: 1.18 })] },
+  combat_tennis_frame: { n: 3, from: [step(S, 'Spear And Stick Impact', { mode: 'hits', n: 3, maxDur: 0.16, hp: 180, rate: 1.28 })] },
+  combat_tennis_bounce: { n: 1, from: [step(S, 'Organic Connect Dots Fall Bounce', { maxDur: 0.20, lp: 3200, rate: 0.8 })] },
+  combat_tennis_net: { n: 1, from: [step(S, 'SinglePats04', { maxDur: 0.24, lp: 2300, rate: 0.88 })] },
   combat_shockwave_boom: { n: 2, from: [step(S, 'EffectiveTrailer_Booms_Vol2_214', { maxDur: 2.5 }), step(S, 'EffectiveTrailer_Booms_Vol2_011', { maxDur: 2.5 })] },
   combat_shockwave_crack: { n: 2, from: [{ take: 'Fireworks_powerful explosions_multiples in a row_near', mode: 'hits', n: 2, clean: 38, maxDur: 0.6, rate: 1.1 }] },
   combat_shockwave_occluded: { n: 1, from: [step(S, 'Interior Thunder Rumble', { maxDur: 2.0, lp: 900 })] },
@@ -128,6 +135,8 @@ export const SFX = {
   delivery_order: { n: 1, ch: 2, level: -12, from: [step(S, 'Kalimba 3 Up')] },
   delivery_chat: { n: 1, ch: 2, level: -14, from: [step(S, 'Interface Pop High Short')] },
   delivery_tap: { n: 1, ch: 2, level: -16, from: [step(S, 'UI Button Analog Vintage Double Click')] },
+  delivery_eat: { n: 2, ch: 2, from: [step(S, 'Dinosaur Eating Meat', { at: [[16.025, 0.29], [17.92, 0.34]], hp: 130, rate: 1.3 })] },
+  delivery_finger: { n: 1, ch: 2, from: [step(CAR, 'Horn_Exterior', { maxDur: 0.23, rate: 0.80, fadeOut: 0.035 })] },
   delivery_scan: { n: 1, ch: 2, level: -14, from: [step(S, 'Thermometer_Beep11')] },
   delivery_seal: { n: 1, from: [step(S, 'Click Deep Mechanism Latch Button Nearfield Thunk', { rate: 1.3 })] },
   delivery_spill: { n: 1, from: [step(S, 'Water, Liquid Impact, Bubble', { maxDur: 0.8 })] },
@@ -218,6 +227,10 @@ export const BEDS = {
   engine: { take: at(CAR, 'Engine_1000_RPM_Front_Exterior_Loop'), start: 2, len: 8, cf: 0.5, ch: 1 },
   engine_high: { take: at(CAR, 'Engine_2000_RPM_Front_Exterior_Loop'), start: 3, len: 8, cf: 0.5, ch: 1 },
   road: { take: at(S, 'TownDrivingAmbience06'), start: 10, len: 10, cf: 1.0, lp: 2500 },
+  tire: { take: at(S, 'Tire Skids on Gravel'), start: 24.6, len: 2.0, cf: 0.25, hp: 170, ch: 1 },
+  turbo: { take: at(EM, 'Car_Fan_Sequence_Mono_Elektrousi_01'), start: 4, len: 5, cf: 0.6, rate: 1.35, hp: 150, lp: 5800, ch: 1 },
+  ev_hum: { take: at(EM, 'Car_Dashboard_Loop_Mono_Elektrousi_02'), start: 0.5, len: 5.5, cf: 0.6, hp: 45, lp: 1900, level: -16, ch: 1 },
+  waymo_avas: { take: at(S, 'Ship Reactor Synth Layer'), start: 4, len: 7.5, cf: 1.0, rate: 1.2, hp: 140, lp: 1450, ch: 1 },
   ev_motor: { take: at(EM, 'Electromagnetic_Engine_Pool_Loop'), start: 1, len: 8, cf: 0.6, ch: 1 },
   scooter_motor: { take: at(S, 'Quadcopter, Toy, Flying Sustained'), start: 4, len: 6, cf: 0.5, rate: 0.6, ch: 1 },
   scooter_roll: { take: at(S, 'WIR028'), start: 10, len: 8, cf: 0.8, ch: 1 },

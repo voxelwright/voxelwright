@@ -23,6 +23,13 @@ let clips = 0, cues = 0, beds = 0
 
 for (const cue of [...NEW_SFX_CUES]) if (!SFX[cue]) problems.push(`${cue}: new cue has no recipe in map.mjs`)
 for (const cue of [...NEW_BED_CUES]) if (!BEDS[cue]) problems.push(`bed:${cue}: new bed has no recipe in map.mjs`)
+if (!bundledOnly) {
+  for (const kind of ['sfx', 'beds']) for (const [cue, entry] of Object.entries(manifest[kind])) {
+    if (!entry.from?.length || !entry.from.every(id => /^(nox|sonniss):/.test(id))) {
+      problems.push(`${kind}/${cue}: active cue has no source take from the packs`)
+    }
+  }
+}
 
 for (const cue of Object.keys(SFX)) {
   const e = manifest.sfx[cue]
