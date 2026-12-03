@@ -99,13 +99,17 @@ const inspectLowerBand = (page) => page.evaluate(async () => {
 const checkSettingsPanel = (page) => page.evaluate(() => {
   const sky = document.querySelector('#realm .sky')
   const vis = (el) => !!el && !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 2
-  const ctl = [...sky.querySelectorAll('header, .vx-toggle-group > label, .vx-slider, .res-auto, .foot > .vx-button')].filter(vis)
+  const ctl = [...sky.querySelectorAll('.deck-tabs > [role="tab"], header, .vx-toggle-group > label, .vx-slider, .vx-toggle, .capture > .vx-button, .foot > .vx-button')].filter(vis)
   const p = sky.getBoundingClientRect()
   const cell = parseFloat(getComputedStyle(sky).getPropertyValue('--vx')) || 4
+  const scrolls = ['auto', 'scroll'].includes(getComputedStyle(sky).overflowY)
+  const top = scrolls ? p.top - sky.scrollTop : p.top
+  const bottom = scrolls ? top + Math.max(sky.scrollHeight + sky.offsetHeight - sky.clientHeight, p.height) : p.bottom
   const meet = [], out = [], cramped = []
+  if (p.left < -0.5 || p.right > innerWidth + 0.5 || p.top < -0.5 || p.bottom > innerHeight + 0.5) out.push('Settings panel')
   for (let i = 0; i < ctl.length; i++) {
     const a = ctl[i].getBoundingClientRect()
-    if (a.left < p.left - 0.5 || a.right > p.right + 0.5 || a.top < p.top - 0.5 || a.bottom > p.bottom + 0.5 || a.right > innerWidth || a.bottom > innerHeight) out.push(ctl[i].textContent.trim().slice(0, 20))
+    if (a.left < p.left - 0.5 || a.right > p.right + 0.5 || a.top < top - 0.5 || a.bottom > bottom + 0.5 || a.left < -0.5 || a.right > innerWidth + 0.5 || (!scrolls && a.bottom > innerHeight + 0.5)) out.push(ctl[i].textContent.trim().slice(0, 20))
     for (let j = i + 1; j < ctl.length; j++) {
       if (ctl[i].contains(ctl[j]) || ctl[j].contains(ctl[i])) continue
       const b = ctl[j].getBoundingClientRect()
@@ -117,8 +121,16 @@ const checkSettingsPanel = (page) => page.evaluate(() => {
     const w = (l.querySelector('.vx-label') ?? l).getBoundingClientRect(), r = l.getBoundingClientRect()
     if (w.left < r.left + 2 * cell || w.right > r.right - 2 * cell) cramped.push(l.textContent.trim())
   }
-  return { meet, out, cramped, winFxVisible: vis(sky.querySelector('.win-fx')), checked: sky.querySelector('input[name=realm-window-fx]:checked')?.value ?? null }
+  const layer = sky.querySelector('.deck-tabs > [role="tab"][aria-selected="true"]')?.dataset.deckTab ?? null
+  return { layer, meet, out, cramped, winFxVisible: vis(sky.querySelector('.win-fx')), checked: sky.querySelector('input[name=realm-window-fx]:checked')?.value ?? null }
 })
+
+const tapControl = async (page, sel) => {
+  const loc = page.locator(sel)
+  await loc.scrollIntoViewIfNeeded()
+  const box = await loc.boundingBox()
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+}
 
 try {
   // ── 1. Portrait phone (390 x 844, matching IMG_6792.png): Settings toggle + Doom & Rickroll visual + pixel proof ──
@@ -132,14 +144,21 @@ try {
   await phone.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.eggs && globalThis.engine.far?.whole, null, { timeout: 180_000 })
   await phone.waitForTimeout(1200)
 
-  // Open Settings via tap on the gear, verify default 'ambilight', zero cramping/overlap.
+  // Open Settings via tap on the gear: World opens first, then tap Look to verify default 'ambilight' and clean layout.
   const gearBox = await phone.locator('#realm .fold').boundingBox()
   await phone.touchscreen.tap(gearBox.x + gearBox.width / 2, gearBox.y + gearBox.height / 2)
   await phone.waitForTimeout(600)
+  const panelPhoneWorld = await checkSettingsPanel(phone)
+  check(panelPhoneWorld.layer === 'world' && !panelPhoneWorld.winFxVisible && !panelPhoneWorld.meet.length && !panelPhoneWorld.out.length && !panelPhoneWorld.cramped.length,
+    `portrait Settings: World opens first with clean layout (${JSON.stringify(panelPhoneWorld)})`)
+  await tapControl(phone, '#realm-tab-look')
+  await phone.waitForTimeout(350)
   const panelPhone = await checkSettingsPanel(phone)
-  check(panelPhone.winFxVisible && panelPhone.checked === 'ambilight' && !panelPhone.meet.length && !panelPhone.out.length && !panelPhone.cramped.length,
-    `portrait Settings: Window glow visible, default Ambient checked, clean layout (${JSON.stringify(panelPhone)})`)
-  // Close Settings before starting video eggs.
+  check(panelPhone.layer === 'look' && panelPhone.winFxVisible && panelPhone.checked === 'ambilight' && !panelPhone.meet.length && !panelPhone.out.length && !panelPhone.cramped.length,
+    `portrait Settings Look: Window glow visible, default Ambient checked, clean layout (${JSON.stringify(panelPhone)})`)
+  // Return to World and close Settings before starting video eggs.
+  await tapControl(phone, '#realm-tab-world')
+  await phone.waitForTimeout(200)
   await phone.touchscreen.tap(gearBox.x + gearBox.width / 2, gearBox.y + gearBox.height / 2)
   await phone.waitForTimeout(400)
 
@@ -169,12 +188,13 @@ try {
     `Ambilight lights lower windows (mean luma ${ambilightRick.meanLuma} vs off ${offRick.meanLuma}) and fades lamp mask downward (alpha ${ambilightRick.topAlpha} -> ${ambilightRick.botAlpha})`)
   check(offRick.maxLuma - offRick.minLuma <= 2, `Off keeps flat dim outside framing (min ${offRick.minLuma}, max ${offRick.maxLuma})`)
 
-  // Now unhold Rickroll and switch to Equalizer via the real Settings UI tap!
+  // Now unhold Rickroll and switch to Equalizer via the real Settings UI tap on Look!
   await phone.evaluate(() => { globalThis.engine.eggs.hold(null) })
   await phone.touchscreen.tap(gearBox.x + gearBox.width / 2, gearBox.y + gearBox.height / 2)
   await phone.waitForTimeout(450)
-  const eqLabel = await phone.locator('#realm .window-fx label:has(input[value="equalizer"])').boundingBox()
-  await phone.touchscreen.tap(eqLabel.x + eqLabel.width / 2, eqLabel.y + eqLabel.height / 2)
+  await tapControl(phone, '#realm-tab-look')
+  await phone.waitForTimeout(350)
+  await tapControl(phone, '#realm .window-fx label:has(input[value="equalizer"])')
   await phone.waitForTimeout(300)
   const persisted = await phone.evaluate(() => ({ mode: globalThis.engine.windowEffect, stored: localStorage.getItem('village.windowEffect') }))
   check(persisted.mode === 'equalizer' && persisted.stored === 'equalizer', `tapping EQ in Settings switches live and persists (${JSON.stringify(persisted)})`)
@@ -218,11 +238,16 @@ try {
   const sideGear = await side.locator('#realm .fold').boundingBox()
   await side.touchscreen.tap(sideGear.x + sideGear.width / 2, sideGear.y + sideGear.height / 2)
   await side.waitForTimeout(500)
+  const panelSideWorld = await checkSettingsPanel(side)
+  check(panelSideWorld.layer === 'world' && !panelSideWorld.meet.length && !panelSideWorld.out.length && !panelSideWorld.cramped.length,
+    `landscape phone first-view Settings World clean (${JSON.stringify(panelSideWorld)})`)
+  await tapControl(side, '#realm-tab-look')
+  await side.waitForTimeout(350)
   const panelSide = await checkSettingsPanel(side)
-  check(!panelSide.meet.length && !panelSide.out.length && !panelSide.cramped.length,
-    `landscape phone first-view Settings clean (${JSON.stringify(panelSide)})`)
+  check(panelSide.layer === 'look' && panelSide.winFxVisible && panelSide.checked === 'ambilight' && !panelSide.meet.length && !panelSide.out.length && !panelSide.cramped.length,
+    `landscape phone first-view Settings Look clean (${JSON.stringify(panelSide)})`)
   check(sideErrors.length === 0, `no errors on landscape phone`)
-  results.side = { panelSide }
+  results.side = { panelSideWorld, panelSide }
 
   // ── 3. Desktop landscape (1440 x 900): verify Ambilight & Equalizer on 4:3 Rickroll side pillars ──
   console.log('\ndesktop (1440 x 900)')

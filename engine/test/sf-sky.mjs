@@ -9,8 +9,9 @@
 //   - the first view shows the settings key, a gear named "Weather, time of day and graphics", and nothing else of the
 //     realm's (no tools, no thumbs' keys), its panel folded; the key in the top right, clear of every board and of the
 //     credits key, and the banner never under it;
-//   - the key opens the panel: the weather and the graphics, no Say and no Reset world; open, it leaves the EXPLORE
-//     board, its tower (projected from its record) and BLOG clear;
+//   - the key opens the deck on World (no Say and no Reset world); Picture selects graphics/resolution/upscaling, and Look
+//     selects look themes and window glow; open on any layer, it leaves the EXPLORE board, its tower (projected from its
+//     record) and BLOG clear;
 //   - a press on Fog brings fog, and a press on Low draws at Low and keeps it (localStorage), and neither asks for
 //     the way in nor leaves the focus on the control: Enter after it opens the eggs' line, as in the first view;
 //   - the key folds the panel again, and Low is still chosen after a reload;
@@ -72,12 +73,32 @@ const look = (page) => page.evaluate(() => {
   // A seat's words inside its key: clear of its side walls (two cells of the panel's own size each side).
   const cell = parseFloat(getComputedStyle(sky).getPropertyValue('--vx')) || 4
   const cramped = vis(sky) ? [...sky.querySelectorAll('.vx-toggle-group > label')].filter(vis).filter((l) => { const w = (l.querySelector('.vx-label') ?? l).getBoundingClientRect(), r = l.getBoundingClientRect(); return w.left < r.left + 2 * cell || w.right > r.right - 2 * cell }).map((l) => l.textContent.trim()) : []
+  // Controls inside the open deck: none overlapping, none outside horizontal bounds or reachable vertical scroll range.
+  const meet = [], out = []
+  if (vis(sky)) {
+    const scrolls = ['auto', 'scroll'].includes(getComputedStyle(sky).overflowY)
+    const top = scrolls ? s.top - sky.scrollTop : s.top
+    const bottom = scrolls ? top + Math.max(sky.scrollHeight + sky.offsetHeight - sky.clientHeight, s.height) : s.bottom
+    if (s.left < -0.5 || s.right > innerWidth + 0.5 || s.top < -0.5 || s.bottom > innerHeight + 0.5) out.push('Settings panel')
+    const ctl = [...sky.querySelectorAll('.deck-tabs > [role="tab"], header, .vx-toggle-group > label, .vx-slider, .vx-toggle, .capture > .vx-button, .foot > .vx-button')].filter(vis)
+    const labelOf = (el) => (el.textContent.trim() || el.className).slice(0, 24)
+    for (let i = 0; i < ctl.length; i++) {
+      const a = ctl[i].getBoundingClientRect()
+      if (a.left < s.left - 0.5 || a.right > s.right + 0.5 || a.top < top - 0.5 || a.bottom > bottom + 0.5 || a.left < -0.5 || a.right > innerWidth + 0.5 || (!scrolls && a.bottom > innerHeight + 0.5)) out.push(labelOf(ctl[i]))
+      for (let j = i + 1; j < ctl.length; j++) {
+        if (ctl[i].contains(ctl[j]) || ctl[j].contains(ctl[i])) continue
+        const b = ctl[j].getBoundingClientRect()
+        if (a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) meet.push(`${labelOf(ctl[i])} on ${labelOf(ctl[j])}`)
+      }
+    }
+  }
   const others = [...document.querySelectorAll('#realm > *:not(.fold, .sky), #hud, #aim, #where, #over')].filter(vis).map((el) => el.id ? `#${el.id}` : `.${[...el.classList].join('.')}`)
   return {
-    key: vis(key), words: key.textContent.trim(), name: key.getAttribute('aria-label'), glyph: key.dataset.vxIcon, covers, cramped, panelAt: [s.left, s.top, s.width, s.height].map(Math.round), keep: keep.map((b) => `${b.id} ${[b.x0, b.y0, b.x1, b.y1].map(Math.round).join(',')}`), at: [Math.round(k.x0), Math.round(k.y0), Math.round(k.x1 - k.x0), Math.round(k.y1 - k.y0)], vw: innerWidth, vh: innerHeight,
+    key: vis(key), words: key.textContent.trim(), name: key.getAttribute('aria-label'), glyph: key.dataset.vxIcon, covers, cramped, meet, out, panelAt: [s.left, s.top, s.width, s.height].map(Math.round), keep: keep.map((b) => `${b.id} ${[b.x0, b.y0, b.x1, b.y1].map(Math.round).join(',')}`), at: [Math.round(k.x0), Math.round(k.y0), Math.round(k.x1 - k.x0), Math.round(k.y1 - k.y0)], vw: innerWidth, vh: innerHeight,
     over: boards.filter((b) => meets(grown, b)).map((b) => b.id), credits: !!document.querySelector('#first .credits') && meets(grown, box(document.querySelector('#first .credits'))),
     panel: vis(document.querySelector('#realm .sky')), others,
-    parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .graphics', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', radio: '#realm .sky .radio', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
+    layer: sky.querySelector('.deck-tabs > [role="tab"][aria-selected="true"]')?.dataset.deckTab ?? null,
+    parts: Object.fromEntries(Object.entries({ weather: '#realm .sky .weather', graphics: '#realm .sky .graphics', themes: '#realm .sky .themes', winFx: '#realm .sky .window-fx', time: '#realm .sky .vx-slider', credits: '#realm .sky .sky-credits-link', radio: '#realm .sky .radio', say: '#realm .sky .say', reset: '#realm .sky .reset', home: '#realm .sky .home' }).map(([n, s]) => [n, vis(document.querySelector(s))])),
     weather: e.realmControls.sky.weather, preset: e.graphics.preset, resolution: e.graphics.resolution, kept: (() => { try { return localStorage.getItem('village.graphics') } catch { return null } })(),
     checked: document.querySelector('#realm input[name=realm-graphics]:checked')?.value ?? null,
     resAutoShown: vis(document.querySelector('#realm .sky .res-auto')),
@@ -119,11 +140,17 @@ try {
     await page.waitForTimeout(600)
     const open = await look(page)
     await page.screenshot({ path: join(shots, `${size}-open.png`) })
-    check(open.panel && !open.cramped.length, `every seat's words are inside its key${open.cramped.length ? ` (not ${open.cramped.join(', ')})` : ''}`)
-    check(open.panel && !open.covers.length, `the open panel (${open.panelAt.join(', ')}) leaves clear ${open.keep.join('; ')}${open.covers.length ? ` (but covers ${open.covers.join(', ')})` : ''}`)
-    check(open.panel && open.parts.weather && open.parts.graphics && open.parts.credits && open.parts.radio && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the panel: ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
+    check(open.panel && !open.cramped.length && !open.meet.length && !open.out.length, `World layer seats and controls fit cleanly${open.cramped.length ? ` (cramped: ${open.cramped.join(', ')})` : ''}${open.meet.length ? ` (meet: ${open.meet.join('; ')})` : ''}${open.out.length ? ` (out: ${open.out.join(', ')})` : ''}`)
+    check(open.panel && !open.covers.length, `the open World layer (${open.panelAt.join(', ')}) leaves clear ${open.keep.join('; ')}${open.covers.length ? ` (but covers ${open.covers.join(', ')})` : ''}`)
+    check(open.panel && open.layer === 'world' && open.parts.weather && open.parts.time && !open.parts.graphics && !open.parts.themes && open.parts.credits && open.parts.radio && !open.parts.say && !open.parts.reset && !open.parts.home && !open.engaged && open.state === 'idle', `the key opens the World layer: ${Object.entries(open.parts).map(([n, v]) => `${n} ${v ? 'shown' : 'hidden'}`).join(', ')}; nobody in, the board ${open.state}`)
 
     await press(page, phone, ...(await middle(page, `#realm .weather label:has(${label('realm-weather', 'fog')})`)))
+    await page.waitForTimeout(300)
+    await press(page, phone, ...(await middle(page, '#realm-tab-picture')))
+    await page.waitForTimeout(350)
+    const pic = await look(page)
+    check(pic.panel && pic.layer === 'picture' && pic.parts.graphics && !pic.parts.weather && !pic.parts.themes && pic.parts.credits && pic.parts.radio && !pic.cramped.length && !pic.meet.length && !pic.out.length && !pic.covers.length, `Picture tab shows graphics cleanly and leaves boards clear (${JSON.stringify({ layer: pic.layer, cramped: pic.cramped, meet: pic.meet, out: pic.out, covers: pic.covers })})`)
+
     await press(page, phone, ...(await middle(page, `#realm .graphics label:has(${label('realm-graphics', 'low')})`)))
     await page.waitForTimeout(600)
     const used = await look(page)
@@ -135,16 +162,27 @@ try {
       preset: document.querySelector('input[name=realm-up-preset]:checked')?.value,
     }))
     check(selected.mode === 'tsr' && selected.preset === 'quality' && used.resolution.scale === 0.67, 'fresh landing uses TSR Quality')
-    await page.locator('#realm .upscale-modes label:has(input[value=easu])').click()
-    await page.locator('#realm .res-presets label:has(input[value=balanced])').click()
+    await press(page, phone, ...(await middle(page, '#realm .upscale-modes label:has(input[value=easu])')))
+    await page.waitForTimeout(200)
+    await press(page, phone, ...(await middle(page, '#realm .res-presets label:has(input[value=balanced])')))
+    await page.waitForTimeout(200)
     check(await page.evaluate(() => engine.upscaler.mode === 'easu' && engine.upscaler.preset === 'balanced' && !engine.first.engaged), 'Spatial and Balanced apply before entering play')
-    await page.locator('#realm .realm-looks summary').click()
-    await page.locator('#realm input[name=realm-look]').nth(1).check()
-    check(await page.evaluate(() => engine.march.lookTheme === document.querySelector('input[name=realm-look]:checked').value && !engine.first.engaged), 'look themes apply before entering play')
-    await page.locator('#realm .realm-looks summary').click()
-    await page.locator('#realm label.res-auto').click()
+    await press(page, phone, ...(await middle(page, '#realm label.res-auto')))
+    await page.waitForTimeout(250)
     const dynamic = await look(page)
-    check(dynamic.resolution.auto && dynamic.resFpsShown && !dynamic.resManualShown, 'Dynamic resolution shows Target FPS')
+    check(dynamic.resolution.auto && dynamic.resFpsShown && !dynamic.resManualShown && !dynamic.meet.length && !dynamic.out.length, 'Dynamic resolution shows Target FPS cleanly')
+
+    await press(page, phone, ...(await middle(page, '#realm-tab-look')))
+    await page.waitForTimeout(350)
+    const lookLayer = await look(page)
+    check(lookLayer.panel && lookLayer.layer === 'look' && lookLayer.parts.themes && !lookLayer.parts.weather && !lookLayer.parts.graphics && lookLayer.parts.credits && lookLayer.parts.radio && !lookLayer.cramped.length && !lookLayer.meet.length && !lookLayer.out.length && !lookLayer.covers.length, `Look tab shows themes cleanly and leaves boards clear (${JSON.stringify({ layer: lookLayer.layer, cramped: lookLayer.cramped, meet: lookLayer.meet, out: lookLayer.out, covers: lookLayer.covers })})`)
+    await press(page, phone, ...(await middle(page, '#realm .themes > label:nth-of-type(2)')))
+    await page.waitForTimeout(200)
+    check(await page.evaluate(() => engine.march.lookTheme === document.querySelector('input[name=realm-look]:checked')?.value && engine.march.lookTheme !== 'natural' && !engine.first.engaged), 'look themes apply before entering play')
+
+    await press(page, phone, ...(await middle(page, '#realm-tab-world')))
+    await page.waitForTimeout(300)
+    check((await look(page)).layer === 'world', 'World tab returns to the World layer')
     if (!phone) {
       // The hour's fader dragged and let go over the picture gives the keys back too.
       const [fx, fy] = await middle(page, '#realm .sky .vx-slider')
