@@ -79,10 +79,16 @@ const panelLaid = (page) => page.evaluate(() => {
   const parts = [...sky.querySelectorAll(':scope > .part')].filter((p) => getComputedStyle(p).display !== 'none' && [...p.children].some(seen)).map((p) => p.classList[1])
   const ctl = [...sky.querySelectorAll('header, .vx-toggle-group > label, .vx-slider, .res-auto, .foot > .vx-button')].filter(seen)
   const box = (el) => el.getBoundingClientRect(), p = box(sky), name = (el) => (el.textContent.trim() || el.className).slice(0, 24)
+  // The landing gear scrolls. Check the full vertical range reachable by scrolling,
+  // and keep the viewport and horizontal bounds checks for the panel itself.
+  const scrolls = document.documentElement.classList.contains('first') && getComputedStyle(sky).overflowY === 'auto'
+  const top = scrolls ? p.top - sky.scrollTop : p.top
+  const bottom = scrolls ? top + Math.max(sky.scrollHeight + sky.offsetHeight - sky.clientHeight, p.height) : p.bottom
   const meet = [], out = []
+  if (p.top < -0.5 || p.bottom > innerHeight + 0.5) out.push('Settings panel')
   for (let i = 0; i < ctl.length; i++) {
     const a = box(ctl[i])
-    if (a.left < p.left - 0.5 || a.right > p.right + 0.5 || a.top < p.top - 0.5 || a.bottom > p.bottom + 0.5 || a.right > innerWidth || a.bottom > innerHeight) out.push(name(ctl[i]))
+    if (a.left < p.left - 0.5 || a.right > p.right + 0.5 || a.top < top - 0.5 || a.bottom > bottom + 0.5 || a.right > innerWidth || (!scrolls && a.bottom > innerHeight)) out.push(name(ctl[i]))
     for (let j = i + 1; j < ctl.length; j++) { const b = box(ctl[j]); if (ctl[i].contains(ctl[j]) || ctl[j].contains(ctl[i])) continue; if (a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) meet.push(`${name(ctl[i])} on ${name(ctl[j])}`) }
   }
   return { parts, controls: ctl.length, meet, out, bottom: Math.round(p.bottom), height: innerHeight }
@@ -171,6 +177,7 @@ const firstView = async (page, phone, safe) => {
   const banks = await panelBanks(page)
   check(!!banks && banks.kit && banks.ears.length === 0 && banks.offLine.length === 0 && banks.gfxRows === 1 && banks.spill.length === 0, `first view: the Settings panel's keys have no raised ends, their words in one line, Graphics in one row (${JSON.stringify(banks)})`)
   // Open Credits from Settings: Mapillary lives inside Credits and nothing overflows the card box.
+  await page.locator('#realm .sky .sky-credits-link').scrollIntoViewIfNeeded()
   const cr = await page.evaluate(() => { const b = document.querySelector('#realm .sky .sky-credits-link')?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null })
   check(!!cr, 'first view: Credits button is inside Settings')
   if (cr) {

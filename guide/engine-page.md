@@ -7,6 +7,8 @@ description: The browser side of the engine. Sectors live on the GPU, a ray is m
 
 In solo play, `walkin-interiors.ts` fits food and grocery interiors to nearby street frontages after their terrain tiles arrive. Adjacent tenants share a parcel boundary. Only nearby rooms keep their furniture, signs and staff active. When a frontage pin sits inside a block, the pickup waypoint moves to the fitted street door. Delivery pickup and shopping cues use the occupied store’s ID. Shared realms keep their world edits server-owned and open the modular interior when the player walks into its doorway.
 
+On the San Francisco landing view, open the gear to change upscaling before entering play. The realm starts with TSR at Quality (67% render scale per axis). Settings also offers Spatial upscaling, native resolution, dynamic resolution and look effects. Saved choices carry into play and across visits. An explicit `?scale=` pins the resolution.
+
 ## Concepts
 
 - **Box** (`Level` in `engine/page/world.ts`). For each level, a fixed grid of sector slots centred on the eye. Level 0 holds 10 cm cells; each further box has cells twice as large and reaches twice as far. A sector's slot is its position wrapped around the box, so moving the eye fills slots at the edges and moves nothing else.
