@@ -34,7 +34,7 @@ node engine/sound/packs/verify.mjs                      # decode and check the f
 
 ## Choosing recordings in the studio
 
-Run `npm run audio` and open [the Audio Workbench](http://127.0.0.1:5750/). Effects and Beds group active sounds by use and show the source the game plays. The Packs tab suggests alternatives from both packs using the cue’s action, material, category and authored source takes. Choose a cue to inspect its current sources or try a cut from either pack. Edits are saved in the local overlay’s assignments.json file and take precedence over built recipes on the next game load. Restore a cue to remove its assignment. The standard release bank stays separate. A hosted workbench needs the extracted WAVs under `VW_SOUND_PACKS` and a writable `.recorded-sound` beside its custom audio output directory.
+Run `npm run audio` and open [the Audio Workbench](http://127.0.0.1:5750/). The startup banner counts the effects and beds in the active game manifest and shows how many come from packs. Effects and Beds group these sounds by use and show the source the game plays. The Packs tab suggests alternatives from both packs using the cue’s action, material, category and authored source takes. Choose a cue to inspect its current sources or try a cut from either pack. Edits are saved in the local overlay’s assignments.json file and take precedence over built recipes on the next game load. Restore a cue to remove its assignment. The standard release bank stays separate. A hosted workbench needs the extracted WAVs under `VW_SOUND_PACKS` and a writable `.recorded-sound` beside its custom audio output directory.
 
 ## What the game uses
 

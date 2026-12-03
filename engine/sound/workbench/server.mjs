@@ -699,7 +699,7 @@ export async function createAudioWorkbenchServer({
     await new Promise((r) => server.close(() => r()))
   }
 
-  return { server, url: boundUrl, port: addr.port, secret, library, mcp, close }
+  return { server, url: boundUrl, port: addr.port, secret, library, assignments, mcp, close }
 }
 
 async function main() {
@@ -723,8 +723,13 @@ async function main() {
     ...(flag('public-origin', process.env.AUDIO_WORKBENCH_PUBLIC_ORIGIN || null) ? { publicOrigin: flag('public-origin', process.env.AUDIO_WORKBENCH_PUBLIC_ORIGIN || null) } : {}),
   })
   const st = inst.library.getStatus({ serverUrl: inst.url })
+  const cues = inst.assignments.cues()
+  const effects = cues.filter(c => c.id.startsWith('sfx/')).length
+  const beds = cues.filter(c => c.id.startsWith('beds/')).length
+  const recorded = cues.filter(c => c.from.length).length
   console.log(`Voxelwright Audio Workbench (${mode}) running at ${inst.url}`)
-  console.log(`  Library: ${st.counts.sfx} SFX · ${st.counts.beds} beds · ${st.counts.music} music · ${st.counts.radioStations} FM stations (${st.counts.radioTracks} tracks)`)
+  console.log(`  In game: ${effects} effects · ${beds} beds · ${recorded}/${cues.length} from sound packs`)
+  console.log(`  Music:   ${st.counts.music} place tracks · ${st.counts.radioStations} FM stations (${st.counts.radioTracks} radio tracks)`)
   console.log(`  Keys:    fal.ai=${st.providers.falKeyPresent ? 'ready' : 'missing'} · Gemini Lyria=${st.providers.geminiKeyPresent ? 'ready' : 'missing'}`)
   if (mode !== 'hosted') console.log(`  MCP:     POST ${inst.url}/mcp  (and stdio: node engine/sound/workbench/mcp.mjs)`)
 
