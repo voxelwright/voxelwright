@@ -11,8 +11,10 @@ import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
+import { CLUSTER_GOBO_WGSL, clusterGoboBindings } from './lights-cluster.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './dynamic-shadows.ts'
 import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
+import { HOVER_HIGHLIGHT_WGSL } from './wand.ts'
 import { GTAO_WGSL } from './gtao.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 
@@ -41,6 +43,8 @@ export interface ShadeCodeDeps {
   SUN_AROUND: number
   SUN_SIDE: number
   SUN_TILE: number
+  WATER_CAUSTICS_WGSL: string
+  WATER_CAUSTICS_BINDING: string
 }
 
 /**
@@ -89,6 +93,8 @@ struct ShadeExtra {
   patDeep4: vec4f,
   patPuddle: vec4f,
   patRipple: vec4f,
+  // Hover highlight target from wand.ts hoverUniform(hit) (all zeros = disabled).
+  hover: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -111,10 +117,14 @@ ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(7) var reflTex: texture_2d<f32>;
 ${CLUSTER_LIGHTS_WGSL}
 ${clusterLightsBindings(2, 0)}
+${CLUSTER_GOBO_WGSL.replace(/\bmeta\b/g, 'goboMeta')}
+${clusterGoboBindings(2, 4)}
 ${DYNAMIC_SHADOW_WGSL}
 ${dynamicShadowBindings(3, 0)}
 ${SKY_LUT_WGSL}
 ${skyLutBindings(3, 3)}
+${deps.WATER_CAUSTICS_WGSL}
+${deps.WATER_CAUSTICS_BINDING}
 
 override MIRRORS: bool = true;
 override SPLIT_REFL: bool = false;
@@ -124,8 +134,10 @@ override UNDERWATER: bool = false;
 override LOCAL_OCCLUDE: bool = false;
 override USE_GTAO: bool = false;
 override USE_CLUSTER_LIGHTS: bool = false;
+override USE_CLUSTER_GOBO: bool = false;
 override USE_GI: bool = false;
 override USE_RESTIR: bool = false;
+override USE_WATER_CAUSTICS: bool = false;
 override AUTOTILE: bool = true;
 
 const INDOORS = 0.45;
@@ -143,6 +155,7 @@ fn screenOf(at: vec3f) -> vec4f {
 ${treeCommonWgsl(world)}
 ${VIS_PACK_WGSL}
 ${VIS_SURF_TAG_WGSL}
+${HOVER_HIGHLIGHT_WGSL}
 
 // Lean octree ray-march used ONLY by shadow fallback (sunMap miss / K mode) and MIRRORS reflection rays.
 // Strips FAR_MODEL, through, and plain checks so Pass 2 stays tiny and fast to compile on Metal.
@@ -929,6 +942,9 @@ fn evalClusteredLocalLights(
     if (ndl <= -0.04) { continue; }
     let diff = pow(max(ndl, 0.0), 0.72);
     var rad = l.colorType.rgb * (att * spot);
+    if (USE_CLUSTER_GOBO) {
+      rad *= sampleClusterGobo(l, clusterGobos[li], p);
+    }
     if (occOn && l.extra.y > 0.5 && (abs(n.y) < 0.5 || d2 > 10000.0) && d2 > 900.0 && (rad.r + rad.g + rad.b) * max(diff, 0.12) > 0.10) {
       let vis = worldClear(p, n, l.posRange.xyz);
       if (vis <= 0.01) { continue; }
@@ -1223,6 +1239,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide);
   }
   var direct = max(dot(n, g.sun), 0.0);
+  var sunVisOut = 1.0;
   if (shadows > 0u && direct > 0.0) {
     var sunny = -1.0;
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
@@ -1245,6 +1262,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let dynVis = sampleDynamicSunShadow(select(p, at, bwSmooth) + shadeExtra.anchorInfo.xyz, geomN);
       sunVis = min(sunVis, dynVis);
     }
+    sunVisOut = sunVis;
     direct *= sunVis;
   }
   var directOpen = 1.0;
@@ -1296,6 +1314,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }
   ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, direct, directOpen, ambientAo, specAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
   giOverride = vec4f(0.0);
+  if (USE_WATER_CAUSTICS && stuff != 5u && stuff != 15u && (g.flags & (4u | 8u | 16u | 32u)) == 0u) {
+    let causticsIrr = evalWaterCaustics(p, n, sunVisOut, hit.t, max(hit.t, 1.0) * g.pixel);
+    ${useF16 ? 'col += vec3<f16>(min(albedo * causticsIrr, vec3f(60000.0)));' : 'col += albedo * causticsIrr;'}
+  }
   // Cell-thickness backlit subsurface scattering glow on foliage canopies and thin fabric awnings (#601).
   if (g.day > 0.05 && g.sun.y > 0.04) {
     let cLocal = hit.cell - lvh.cells;
@@ -1958,6 +1980,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   }
   if ((g.flags & 8u) != 0u) {
     return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, surfAux, seenThrough, depth);
+  }
+  if (hitValid && (g.flags & (4u | 8u | 16u)) == 0u) {
+    col = hoverHighlight(col, v0, shadeExtra.hover);
   }
   return Drawn(vec4f(max(col, vec3f(0.0)), outAlpha), vel, surfAux, seenThrough, depth);
 }
