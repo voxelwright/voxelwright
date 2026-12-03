@@ -1,0 +1,56 @@
+{
+  "Fine flake": {
+    "source": "irid_flake_paint1_fine",
+    "test_samples": 15731,
+    "grazing_samples": 5174,
+    "all_linear_rmse": 82.86520989206547,
+    "all_log_rmse": 0.36409940863090506,
+    "grazing_linear_rmse": 144.4075290393136,
+    "grazing_log_rmse": 0.4541490670098111
+  },
+  "Pearl flake": {
+    "source": "irid_flake_paint2",
+    "test_samples": 15731,
+    "grazing_samples": 5174,
+    "all_linear_rmse": 7.400303300822825,
+    "all_log_rmse": 0.3900763709493577,
+    "grazing_linear_rmse": 12.804489510132717,
+    "grazing_log_rmse": 0.4779498841949416
+  },
+  "Military green wrap": {
+    "source": "cm_military_green",
+    "test_samples": 15731,
+    "grazing_samples": 5174,
+    "all_linear_rmse": 1.3800557796539044,
+    "all_log_rmse": 0.2251574324671286,
+    "grazing_linear_rmse": 2.3922366990412027,
+    "grazing_log_rmse": 0.3376057151450774
+  },
+  "Brushed alloy": {
+    "source": "aniso_brushed_aluminium_1",
+    "test_samples": 15731,
+    "grazing_samples": 5174,
+    "all_linear_rmse": 94.86712699676856,
+    "all_log_rmse": 1.1305076114788817,
+    "grazing_linear_rmse": 161.585907605173,
+    "grazing_log_rmse": 1.304491994464409
+  },
+  "Solid gloss": {
+    "source": "synthetic",
+    "test_samples": 15731,
+    "grazing_samples": 5174,
+    "all_linear_rmse": 27.300067418767068,
+    "all_log_rmse": 0.15098259553439078,
+    "grazing_linear_rmse": 47.59941918724247,
+    "grazing_log_rmse": 0.2292147636466172
+  },
+  "Chrome": {
+    "source": "synthetic",
+    "test_samples": 15731,
+    "grazing_samples": 5174,
+    "all_linear_rmse": 662.7294185009755,
+    "all_log_rmse": 0.07412728245271133,
+    "grazing_linear_rmse": 1153.1823147392176,
+    "grazing_log_rmse": 0.11751600187990158
+  }
+}
