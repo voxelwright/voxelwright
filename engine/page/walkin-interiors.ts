@@ -782,6 +782,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   let currentInside: HydratedShop | null = null
   let taskBinding: WalkInTaskBinding | null = null
   let scanAcc = 0
+  let lastScanX = NaN
+  let lastScanZ = NaN
   let animTime = 0
   let activeCue: { remove(): void; text: string } | null = null
   let cueKey = ''
@@ -1034,7 +1036,14 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     // 2. Throttled proximity streaming: hydrate nearest street-level storefront, evict distant ones.
     scanAcc += dt
     if (scanAcc >= 0.35) {
+      const elapsed = scanAcc
       scanAcc = 0
+      const speedMps = Number.isFinite(lastScanX)
+        ? Math.hypot(player.x - lastScanX, player.z - lastScanZ) / Math.max(elapsed, 1e-3)
+        : 0
+      lastScanX = player.x
+      lastScanZ = player.z
+      const drivingFast = player.driving && speedMps > 5.0
       const groundHere = sampleLoadedGroundCells(opts.land, player.x, player.z)
       const flyingHigh = groundHere !== null && (player.y - groundHere / M) > 18
 
@@ -1053,14 +1062,21 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       if (!flyingHigh) {
         // Discover shifted doors even when a nearer tenant already occupies the furniture
         // budget. Survey one additional frontage per scan, giving an active pickup first turn.
-        const unknown = candidates.filter(p => !measured.has(p.id) && !unfitIds.has(p.id) &&
-          Math.hypot(p.x - player.x, p.z - player.z) < STREAM_RADIUS_M + 24)
-        unknown.sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z))
-        if (priorityStore && !measured.has(priorityStore.id) && !unfitIds.has(priorityStore.id)) measure(priorityStore)
-        else if (unknown[0]) measure(unknown[0])
+        // Skip carving brand-new interiors while driving fast past retail blocks; resume as soon
+        // as the player slows down (< 5 m/s) or steps out on foot (active delivery priorityStore still hydrates).
+        if (!drivingFast) {
+          const unknown = candidates.filter(p => !measured.has(p.id) && !unfitIds.has(p.id) &&
+            Math.hypot(p.x - player.x, p.z - player.z) < STREAM_RADIUS_M + 24)
+          unknown.sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z))
+          if (priorityStore && !measured.has(priorityStore.id) && !unfitIds.has(priorityStore.id)) measure(priorityStore)
+          else if (unknown[0]) measure(unknown[0])
+        } else if (priorityStore && !measured.has(priorityStore.id) && !unfitIds.has(priorityStore.id)) {
+          measure(priorityStore)
+        }
         const picks = new Map<string, { place: StorePlaceMeta; distance: number; q?: number }>()
         const consider = (place: StorePlaceMeta, radius: number, q?: number) => {
           if (place.nx === undefined || place.nz === undefined || unfitIds.has(place.id)) return
+          if (drivingFast && !carvedMeta.has(place.id) && place.id !== priorityStore?.id) return
           const f = measured.get(place.id)
           const distance = Math.hypot((f?.doorX ?? place.x) - player.x, (f?.doorZ ?? place.z) - player.z)
           if (distance <= radius) picks.set(place.id, { place, distance, q })
