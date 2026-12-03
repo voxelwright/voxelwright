@@ -40,6 +40,8 @@ range(1,0,(_tri,quad) => quad([[17,9,2.875],[17,14,2.875],[24,14,2.875],[24,9,2.
 for (const [layer,sub,x,y] of [[2,8,4,12],[3,0,6,12],[4,1,8,12],[5,0,10,12],[6,6,13,12]]) {
   range(layer,sub,(_tri,quad) => quad([[x,y,2.875],[x,y+2,2.875],[x+1.75,y+2,2.875],[x+1.75,y,2.875]],F))
 }
+range(2,9,(_tri,quad) => quad([[4,5,2.875],[4,7,2.875],[5.75,7,2.875],[5.75,5,2.875]],F))
+range(5,8,(_tri,quad) => quad([[7,5,2.875],[7,7,2.875],[8.75,7,2.875],[8.75,5,2.875]],F))
 const atlas = new Uint8Array(128*128*4)
 for (let i = 0; i < atlas.length; i += 4) atlas.set([128,128,128,217],i)
 const hms = packHeroMesh({
@@ -68,7 +70,7 @@ try {
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
   const results = await page.evaluate(async ({ desc, real, realDent }) => {
-    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS } = await import('/page/hero-mesh.ts')
+    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, OEM_MATERIALS } = await import('/page/hero-mesh.ts')
     const { createWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
     const { createShaderProbeGpu } = await import('/page/shader-probe.ts')
     const { VehicleDeformation, deformPointCpu, packRestDeform } = await import('/page/deform.ts')
@@ -184,6 +186,23 @@ try {
       }
       return { col,surf,vel,probe,coords,silhouette }
     }
+    expect('OEM preset table follows the HMS1 semantic layer order',
+      OEM_MATERIALS.map(p=>p.name).join() === 'BODY_PAINT,GLASS,TRIM_MATTE,CHROME_METAL,LAMP,CABIN_SHELL,BADGE_PLATE'
+      && OEM_MATERIALS.every(p=>p.albedo.length===3 && [...p.albedo,p.rough,p.metal,p.ior,p.reactive].every(Number.isFinite))
+      && vector(OEM_MATERIALS[3].albedo,[.76,.78,.80],0) && OEM_MATERIALS[3].rough===.19)
+    const detail = device.createTexture({ size:[1,1], format:'rgba8unorm',
+      usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST })
+    const detailAtlas = detail.createView()
+    const detailPoints = [[12,7],[8.75,13],[14,13],[4.75,6],[7.75,6]]
+    const noDetail = await draw([pose(skin)],detailPoints,{main:false})
+    const transparentDetail = await draw([pose(skin)],detailPoints,{main:false,view:{detailAtlas}})
+    expect('omitted and transparent detail atlas preserve procedural materials',
+      noDetail.col.every((col,i)=>vector(col,transparentDetail.col[i],0)))
+    device.queue.writeTexture({texture:detail},new Uint8Array([17,235,71,255]),{},[1,1])
+    const opaqueDetail = await draw([pose(skin)],detailPoints,{main:false,view:{detailAtlas}})
+    expect('opaque detail covers four focal zones and leaves bulk paint unchanged',
+      vector(opaqueDetail.col[0],noDetail.col[0],0)
+      && opaqueDetail.col.slice(1).every(col=>vector(col,[17/255,235/255,71/255,1])),opaqueDetail.col)
     const door = [12,7], beside = [21,6], outside = [1,1]
     let r = await draw([pose(skin)], [door,outside,[17.9,10],[4.5,13],[6.5,13],[14,13]])
     expect('birth motion is exact sentinel',vector(r.vel[0],[2,2],0),r.vel[0])
@@ -270,6 +289,12 @@ try {
     expect('CUT_CORE draws front and rear ribbons with an open engine bay',r.probe[0].hero?.layer===7
       && !hit(r.probe[1]) && r.probe[2].hero?.layer===7,r.probe.map(p=>p.hero))
     expect('CUT_CORE is bare steel without exterior atlas colour',r.col[0][0]>.21 && r.col[0][0]<.29 && r.col[0][2]<.31,r.col[0])
+
+    const cutWithDetail = await draw([pose(skin,{live:cutGrid,planes:cut})],[[3.5,7],[6,7],[11.6,7]],
+      {span:17,view:{vp:sideVP,mirrored:false,eye:[-20,9,7],detailAtlas},debug:'material'})
+    expect('opaque detail atlas leaves both CUT_CORE ribbons pixel-identical',
+      cutWithDetail.col.every((col,i)=>vector(col,r.col[i],0)),cutWithDetail.col)
+    detail.destroy()
 
     const repaired = await gpu.loadSkin(1,2,input)
     r = await draw([pose(repaired)],[door,beside])

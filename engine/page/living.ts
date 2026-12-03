@@ -977,6 +977,7 @@ export function living(o: {
     const skin = heroRenderer.forkSkin(parent ?? orig.hero.root, id, ++heroGeneration)
     piece.hero = { skin, original: orig.hero.original, front: orig.front, tint: orig.hero.tint, ejected, planes }
     updateHeroOccupancy(piece, piece.skin, piece.born.size)
+    if (piece.charred) skin.heat.seedBlast(orig.front)
   }
   const loadHero = (thing: Thing, orig: OrigSkin) => {
     const config = thing.hero

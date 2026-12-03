@@ -35,7 +35,7 @@ export function inspectHeroTopology(positions, indices) {
 }
 
 export const HERO_SUBROLE = Object.freeze({
-  GENERIC: 0, LAMP_FL: 1, LAMP_FR: 2, LAMP_RL: 3, LAMP_RR: 4, ROUNDEL: 5, PLATE_FRONT: 6, PLATE_REAR: 7, FRIT: 8, SHUTLINE: 9,
+  GENERIC: 0, LAMP_FL: 1, LAMP_FR: 2, LAMP_RL: 3, LAMP_RR: 4, ROUNDEL: 5, PLATE_FRONT: 6, PLATE_REAR: 7, FRIT: 8, SHUTLINE: 9, COCKPIT_DISPLAY: 8, GRILLE_INTAKE: 9,
 })
 
 const ATLAS_LENGTH = 128 * 128 * 4

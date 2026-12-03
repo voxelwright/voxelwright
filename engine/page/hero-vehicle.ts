@@ -82,6 +82,7 @@ export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, a
   if (axis === 0) x += step
   else if (axis === 1) y += step
   else z += step
+  if (hero.planes.some(p => p[0]*(x+.5) + p[1]*(y+.5) + p[2]*(z+.5) + p[3] < .75)) return true
   // The intact rest grid owns this classification. A face newly exposed by wear stays voxel.
   if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d) return true
   const neighbor = (y * d + z) * w + x
@@ -134,7 +135,7 @@ export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined
   const center = piece.cracks?.[zone]
   return {
     skin: hero.skin, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
-    deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, frontZ: hero.front >= 2,
+    deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     paintTint: hero.tint, lampMask: [(head + running) * mask[0], (head + running) * mask[1], (Math.max(tail, reverse, running) + 0.18 * head) * mask[2], (Math.max(tail, reverse, running) + 0.18 * head) * mask[3]],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,

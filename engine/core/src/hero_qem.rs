@@ -118,6 +118,8 @@ struct Mesh {
     faces: Vec<Option<Face>>,
 }
 
+const CORNER_COS: f32 = 0.573_576_45; // cos(55°)
+
 impl Mesh {
     fn new(points: &[Point], source: &[[u32; 3]], labels: &[u8]) -> Option<Self> {
         let mut mesh = Self {
@@ -147,10 +149,8 @@ impl Mesh {
             let [a, b, c] = ids.map(|id| mesh.vertices[id].p);
             let cross = v_cross(v_sub(b, a), v_sub(c, a));
             let normal = unit(cross)?;
-            let area = f64::from(v_dot(cross, normal)) * 0.5;
             for id in ids {
                 let v = &mut mesh.vertices[id];
-                add_plane(&mut v.q, normal, a, area);
                 v.faces.push(face);
                 v.labels |= 1 << label;
             }
@@ -182,6 +182,35 @@ impl Mesh {
                 boundary[a].push(b);
                 boundary[b].push(a);
             }
+        }
+        // Protect sharp corners on already-resolved edges. Small facets
+        // still need the longer arc estimate after fairing.
+        for (id, neighbors) in boundary.iter().enumerate() {
+            let &[a, b] = neighbors.as_slice() else {
+                continue;
+            };
+            let p = mesh.vertices[id].p;
+            let incoming = v_sub(p, mesh.vertices[a].p);
+            let outgoing = v_sub(mesh.vertices[b].p, p);
+            let span = v_dot(incoming, incoming).min(v_dot(outgoing, outgoing));
+            if span >= 1.0 {
+                mesh.vertices[id].fixed = v_dot(unit(incoming)?, unit(outgoing)?) < CORNER_COS;
+            }
+        }
+        // Fair the source cut before fitting crease planes and locking traced corners.
+        mesh.smooth_semantic_edges(4, 0.10);
+        for face in mesh.faces.iter_mut().flatten() {
+            let [a, b, c] = face.ids.map(|id| mesh.vertices[id].p);
+            let cross = v_cross(v_sub(b, a), v_sub(c, a));
+            face.normal = unit(cross)?;
+            let area = f64::from(v_dot(cross, face.normal)) * 0.5;
+            for id in face.ids {
+                add_plane(&mut mesh.vertices[id].q, face.normal, a, area);
+            }
+        }
+        for &((a, b), [f, g]) in &paired {
+            let [f, g] = [mesh.faces[f]?, mesh.faces[g]?];
+            let semantic = f.label != g.label;
             // A perpendicular plane through a crease penalizes drift without
             // obliging the output to keep every small facet vertex.
             let p = mesh.vertices[a].p;
@@ -213,7 +242,7 @@ impl Mesh {
         }
         for (id, neighbors) in boundary.iter().enumerate() {
             let v = &mesh.vertices[id];
-            mesh.vertices[id].fixed = match neighbors.as_slice() {
+            mesh.vertices[id].fixed = v.fixed || match neighbors.as_slice() {
                 [] => false,
                 &[a, b] if v.labels.count_ones() == 2 => {
                     let point_on_boundary = |mut next: usize| {
@@ -221,7 +250,7 @@ impl Mesh {
                         // tolerance. A turn across one micro-facet is a poor
                         // measure of a corner in the traced feature.
                         let mut previous = id;
-                        let mut remaining = 0.85;
+                        let mut remaining = 2.2;
                         loop {
                             let from = mesh.vertices[previous].p;
                             let to = mesh.vertices[next].p;
@@ -246,7 +275,7 @@ impl Mesh {
                     };
                     let p = unit(v_sub(v.p, point_on_boundary(a)))?;
                     let r = unit(v_sub(point_on_boundary(b), v.p))?;
-                    v_dot(p, r) < 0.766_044_44 // cos(40°)
+                    v_dot(p, r) < CORNER_COS
                 }
                 _ => true,
             };
@@ -324,11 +353,11 @@ impl Mesh {
         result
     }
 
-    fn smooth_semantic_edges(&mut self) {
+    fn smooth_semantic_edges(&mut self, passes: usize, limit: f32) {
         let original: Vec<_> = self.vertices.iter().map(|v| v.p).collect();
         let mut seams = Vec::new();
         for (id, vertex) in self.vertices.iter().enumerate() {
-            if vertex.fixed || vertex.labels.count_ones() != 2 || vertex.labels & 0b111 == 0 {
+            if vertex.fixed || !matches!(vertex.labels, 0b11 | 0b101 | 0b1001 | 0b10001 | 0b110) {
                 continue;
             }
             let mut normal = [0.0; 3];
@@ -354,29 +383,20 @@ impl Mesh {
                 })
                 .collect();
             if let ([a, b], Some(normal)) = (neighbors.as_slice(), unit(normal)) {
-                let paint_glass_or_trim = matches!(vertex.labels, 0b011 | 0b101);
-                seams.push((id, *a, *b, normal, paint_glass_or_trim));
+                seams.push((id, *a, *b, normal));
             }
         }
-        for pass in 0..8 {
+        for pass in 0..passes {
             let previous: Vec<_> = self.vertices.iter().map(|v| v.p).collect();
-            for &(id, a, b, normal, paint_glass_or_trim) in &seams {
-                if pass >= 4 && !paint_glass_or_trim {
-                    continue;
-                }
+            for &(id, a, b, normal) in &seams {
                 let p = previous[id];
-                let mut weight = if pass % 2 == 0 { 0.55 } else { -0.28 };
-                let mut t = 0.5;
-                if paint_glass_or_trim {
-                    weight = if pass % 2 == 0 { 0.70 } else { -0.32 };
-                    // Preserve arc-length parameterization across unequal
-                    // edges so a long QEM edge cannot pull a nearby corner.
-                    let left = v_sub(previous[a], p);
-                    let right = v_sub(previous[b], p);
-                    let length_a = v_dot(left, left).sqrt();
-                    let length_b = v_dot(right, right).sqrt();
-                    t = length_a / (length_a + length_b);
-                }
+                let weight = if pass % 2 == 0 { 0.62 } else { -0.32 };
+                // Weight the chord by the lengths of the two incident edges.
+                let left = v_sub(previous[a], p);
+                let right = v_sub(previous[b], p);
+                let length_a = v_dot(left, left).sqrt();
+                let length_b = v_dot(right, right).sqrt();
+                let t = length_a / (length_a + length_b);
                 let delta = std::array::from_fn(|i| {
                     previous[a][i] + t * (previous[b][i] - previous[a][i]) - p[i]
                 });
@@ -384,17 +404,9 @@ impl Mesh {
                 let drift = std::array::from_fn(|i| {
                     p[i] - original[id][i] + weight * (delta[i] - normal[i] * across)
                 });
-                // Leave room for both QEM and float16 rounding in the
-                // half-cell source envelope checked by the baker.
-                let limit = if paint_glass_or_trim { 0.45 } else { 0.24 };
                 let scale = limit / v_dot(drift, drift).sqrt().max(limit);
                 let target: Point = std::array::from_fn(|i| original[id][i] + drift[i] * scale);
-                let fractions: &[f32] = if paint_glass_or_trim {
-                    &[1.0, 0.5, 0.25]
-                } else {
-                    &[1.0]
-                };
-                for fraction in fractions {
+                for fraction in [1.0, 0.5, 0.25] {
                     let next = std::array::from_fn(|i| p[i] + fraction * (target[i] - p[i]));
                     let valid = self.vertices[id]
                         .faces
@@ -406,7 +418,7 @@ impl Mesh {
                                 .map(|i| if i == id { next } else { self.vertices[i].p });
                             let [x, y, z] = f.ids.map(|i| original[i]);
                             let was = v_cross(v_sub(y, x), v_sub(z, x));
-                            v_dot(v_cross(v_sub(b, a), v_sub(c, a)), was) > 0.25 * v_dot(was, was)
+                            v_dot(v_cross(v_sub(b, a), v_sub(c, a)), was) > 0.08 * v_dot(was, was)
                         });
                     if valid {
                         self.vertices[id].p = next;
@@ -583,7 +595,7 @@ pub(crate) fn reduce(
             }
         }
     }
-    mesh.smooth_semantic_edges();
+    mesh.smooth_semantic_edges(16, 0.48);
     let mut result = Reduced::default();
     let mut remap = vec![u32::MAX; mesh.vertices.len()];
     for f in mesh.faces.into_iter().flatten() {

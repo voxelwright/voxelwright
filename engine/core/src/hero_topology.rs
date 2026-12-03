@@ -459,6 +459,34 @@ fn remove_unseeded_specks(
     }
 }
 
+fn iron_semantic_borders(labels: &mut [u8], seeds: &[u8], edges: &[(Boundary, f64)]) {
+    let mut neighbors = vec![[0; 3]; labels.len()];
+    for _ in 0..5 {
+        neighbors.fill([0; 3]);
+        for &(edge, _) in edges {
+            let [a, b] = edge.faces.map(|face| face as usize);
+            let [left, right] = [labels[a], labels[b]];
+            if left < 3 && right < 3 && left != right {
+                neighbors[a][usize::from(right)] += 1;
+                neighbors[b][usize::from(left)] += 1;
+            }
+        }
+        let mut changed = false;
+        // Count from the previous pass so edge iteration order cannot move the cut.
+        for ((label, &seed), counts) in labels.iter_mut().zip(seeds).zip(&neighbors) {
+            if seed == u8::MAX {
+                if let Some(next) = counts.iter().position(|&count| count >= 2) {
+                    *label = next as u8;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_label_cut() -> usize {
     BUFFERS.with_borrow_mut(|b| {
@@ -522,6 +550,7 @@ pub extern "C" fn hero_label_cut() -> usize {
             .collect();
         b.labels = hero_cut::expand(&unary, &borders, &b.seeds);
         remove_unseeded_specks(&mut b.labels, &b.seeds, &geometry.areas, &geometry.borders);
+        iron_semantic_borders(&mut b.labels, &b.seeds, &geometry.borders);
         b.labels.len()
     })
 }

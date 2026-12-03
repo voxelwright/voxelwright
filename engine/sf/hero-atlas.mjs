@@ -138,7 +138,10 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     let sign = normal[axis] < 0 ? -1 : 1
     let projected
     const centerY = size[1] * 0.45, centerZ = size[2] / 2
-    if (layer === 0 || layer === 2 || layer === 3) {
+    if (layer === 2 && role === HERO_SUBROLE.GRILLE_INTAKE) {
+      axis = 0
+      sign = centroid[0] < size[0] * 0.5 ? -1 : 1
+    } else if (layer === 0 || layer === 2 || layer === 3) {
       const x = centroid[0]
       const end = x < 21 || x > size[0]-20
       if (end) {
@@ -150,7 +153,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
         projected = (p) => [p[0], Math.atan2(p[1]-centerY, (p[2]-centerZ)*sign)]
       }
     }
-    const line = role === HERO_SUBROLE.SHUTLINE ? shutlineBySide.get(sign) : undefined
+    const line = layer === 0 && role === HERO_SUBROLE.SHUTLINE ? shutlineBySide.get(sign) : undefined
     if (line) {
       // Unroll the two door charts around the traced shutline. Their UV
       // center stays on the trace even when a face extends beyond its width.
@@ -291,7 +294,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
   const totalArea = [...charts.values()].reduce((sum,c) => sum + c.area, 0)
   const ordered = [...charts.values()]
   for (const chart of ordered) {
-    if (chart.role === HERO_SUBROLE.SHUTLINE) {
+    if (chart.layer === 0 && chart.role === HERO_SUBROLE.SHUTLINE) {
       const span = Math.max(Math.abs(chart.min[0]),Math.abs(chart.max[0]))
       chart.min[0] = -span
       chart.max[0] = span

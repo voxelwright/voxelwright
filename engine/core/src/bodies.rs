@@ -8672,9 +8672,9 @@ impl Bodies {
                 );
                 hulk.pos = add(whole.pos, own);
                 hulk.rot = whole.rot;
-                // Deliberate explosion upward/tumble blast kick on the intact wreck hulk.
-                let kick_vel = [h_signed(11) * 16.0, 22.0 + h_signed(12).abs() * 14.0, h_signed(13) * 16.0];
-                let kick_spin = [h_signed(14) * 3.6, h_signed(15) * 4.2, h_signed(16) * 3.6];
+                // Lift and yaw the surviving chassis without adding a rollover.
+                let kick_vel = [h_signed(11) * 8.0, 16.0 + h_signed(12).abs() * 3.0, h_signed(13) * 8.0];
+                let kick_spin = [h_signed(14) * 0.25, h_signed(15) * 2.2, h_signed(16) * 0.25];
                 hulk.vel = add(whole.speed_at(own), kick_vel);
                 hulk.spin = add(whole.spin, kick_spin);
                 hulk.broken = whole.broken + 1;

@@ -1,4 +1,4 @@
-import { createHeroRenderer, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
+import { createHeroRenderer, HERO_SOOT, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
 import { heroInstance, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 // The engine's page (#140): a generated city of 10 cm cells, flown through. Raw WebGPU, the
 // core as wasm in workers, nothing else.
@@ -2776,14 +2776,22 @@ async function main() {
         debris.burst(piece.pos, (size[0] + size[2]) / 4, Math.min(10, 1 + Math.round(piece.born.cells / 70)), [c[0], c[1], c[2]], 0.9, 40, 0.45)
       }
     }
-    if (!far || far.live) for (const d of told.dust) {
-      if ((d.kind & 15) === 11) {
-        debris.burst(d.at, 1.5, Math.min(40, Math.max(8, d.amount * 2)), [0.24, 0.30, 0.34], 0.22, 2.6, 0.55, true)
-      } else {
-        const c = hue(d.kind)
-        debris.dust(d.at, d.kind, d.amount, [c[0], c[1], c[2]])
+    if ((!far || far.live) && told.dust.length) {
+      const hulks = alive.chunks().filter(chunk => chunk.cutKind === 4)
+      for (const d of told.dust) {
+        if ((d.kind & 15) === 11) {
+          debris.burst(d.at, 1.5, Math.min(40, Math.max(8, d.amount * 2)), [0.06, 0.08, 0.09], 0.11, 1.6, 0.55)
+        } else {
+          const nearHulk = hulks.some(chunk => {
+            const at = moving.get(chunk.id)?.pos
+            const radius = Math.max(...chunk.size) / chunk.per * .8
+            return at && Math.hypot(d.at[0]-at[0],d.at[1]-at[1],d.at[2]-at[2]) < radius
+          })
+          const c = hue(d.kind)
+          debris.dust(d.at, d.kind, d.amount, nearHulk ? HERO_SOOT : [c[0], c[1], c[2]])
+        }
+        fell.dust += d.amount
       }
-      fell.dust += d.amount
     }
     bodies = answer.bodies
     burning = answer.burning
@@ -3063,7 +3071,7 @@ async function main() {
         if (glass) debris.burst([at[0], at[1] + 0.8, at[2]], 1.0, Math.round(2 + strength * 3), [0.48, 0.55, 0.60], 0.20, 14, 0.09 + strength * 0.06, true)
       },
       shatterGlass: (at, strength) => {
-        debris.burst(at, 1.4, Math.round(14 + strength * 18), [0.68, 0.78, 0.86], 0.16, 6.0, 0.48 + strength * 0.25, true)
+        debris.burst(at, 1.4, Math.round(14 + strength * 18), [0.16, 0.21, 0.24], 0.11, 2.2, 0.48 + strength * 0.25, true)
       },
       engine: (at, level, dt, source) => {
         const hero = source?.hero

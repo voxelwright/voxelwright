@@ -109,7 +109,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     masks: recipe.masks, metadata: { primitives, materials: glb.hero.materials }, overrides: recipe.seeds,
   })
   const state = crashedFrontLeft({ size: bodyCoarse.size, centerOfMass: heroCenterOfMass(bodyCoarse), outside, seats, eye })
-  const reduced = reduceHeroExterior(source.positions, source.indices, labels, 21_880)
+  const reduced = reduceHeroExterior(source.positions, source.indices, labels, 22_680)
   const exterior = quantizeHeroExterior(refineHeroDeformation(reduced, state))
   const silhouette = heroSilhouette(source, exterior, baked.size)
   const deform = heroDeformError({ ...source, labels }, exterior, state)
