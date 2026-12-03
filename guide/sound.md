@@ -143,6 +143,9 @@ There are four buses (`BUS`): `world`, `music`, `play` and `head`. The head bus 
 
 **Beds** are not patches. Rain, wind, fire, surf, the sea overhead, rubble grinding, and the driven vehicle's engine (with its turbo and boost whine), tyres and road roll are code in `dsp.ts` that runs all the time at a level the page sets through `SET`. Every level is clamped to its own range where it is set (`LEAST` and `MOST`).
 
+- **The room and early reflections** (`ACOUSTIC` channels `31..46` and `{ acoustics }` messages in `dsp.ts`): the four-line FDN reverb now takes material-driven high-frequency damping (`ACOUSTIC.roomDamp`, defaulting to `0.55` for exact compatibility with the legacy `0.45` loop filter) alongside a zero-allocation 4-tap fractional-delay early-reflection engine (`erGain`, `erDamp`, `erDelay0..3`, `erGain0..3`, `erPan0..3`) for wall slap-echoes, tunnels, urban canyons, and rooms, plus an architectural `enclosure` channel that shields exterior weather beds inside enclosed buildings.
+- **Voxel-raytraced acoustics** ([acoustics.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/acoustics.ts) + `engine/core/src/acoustics.rs`): `createWasmAcoustics(core)` reads the core's zero-copy 20-float room signature (`acoustics_probe_room`) and 8-float source-to-listener path signature (`acoustics_probe_path`) over the live 10 cm voxel world. Passing an optional `acoustics` probe to `sound()` or `Scene.acoustics` in `world.ts` updates FDN RT60, HF damping, and 4 stereo early-reflection taps as you move or blast walls, and modulates `hear()` gain, low-pass cutoff, and apparent stereo direction through solid masonry or freshly breached doorways and holes.
+
 ```mermaid
 flowchart LR
   V[voices: modes, strings, tones, air] --> LP[each voice's own low-pass and pan]
@@ -152,7 +155,7 @@ flowchart LR
   LP --> RS[room send]
   LP --> HB[head bus]
   B[beds and the driven vehicle] --> WB
-  RS --> RM[room: 12 ms pre-delay, four feedback delay lines] --> WB
+  RS --> RM[room: 12 ms pre-delay, 4-line damped FDN + 4-tap early reflections] --> WB
   WB --> HL[hills: 0.71 s, 1,250 Hz low-pass, 0.34 fed back] --> WB
   WB --> WH[worldHush, then earMuffle low-pass] --> SUM[sum x master]
   MB --> DK[ducked under a loud world, then compressed] --> SUM
@@ -399,6 +402,7 @@ node test/sounded.mjs   # the real server and Chrome
 node test/drive-quiet.mjs # the real page and Chrome
 node test/radio.mjs     # Node, then the installed Chrome (--node-only for Node alone)
 node test/sound-combat.mjs # Node only: offline DSP checks for combat, lightsabers, ballistics, and tennis
+node test/acoustics.mjs    # Node only: compiled Wasm core voxel acoustics + Synth early reflections, RT60, breach diffraction & CEILING
 node test/ai-audio.mjs  # Node + Chrome: Lyria 3 CLI/importer/slicer + real Web Audio Google AI playback & ceiling
 node test/audio-workbench.mjs # Node + Chrome: Audio Workbench service, HTTP + stdio MCP, radio CRUD & web UI
 node test/listen.mjs --out clip.webm   # not a check: records picture and sound together
@@ -410,6 +414,7 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 | `audio-workbench` | Audio Workbench catalog & prompt persistence, staged regeneration/upload/URL drafts, A/B waveform analysis, FM radio station & multi-track playlist CRUD, HTTP & stdio `voxelwright-audio` MCP, kit files served same-origin (and on `*.ts.net`) with nothing outside `kit/`, `blocks/` and `probe/`, and the Chrome web UI on kit parts with no part or canvas build-up over 20 cue switches; at 1440×900, 390×844 and 844×390 every view and sub-tab has no sideways scroll, no clipped tabs, selects or key banks, and no tab legend on its indicator, and landscape shows the list beside the detail |
 | `sound` | patches do what their words say (steel rings longer than brick, a bigger piece is lower, strings are in tune), the form refuses what is not a patch, nothing passes the ceiling, and what a block costs |
 | `sound-combat` | every combat, lightsaber, ballistic, and tennis patch validates as strict data, renders non-silent output under `CEILING` with zero NaN/Inf, and hits its spectral/modulation checks (`parryClash` brighter than `bluntHit`/`shockwaveBoom`, `saberUpdate` Doppler pitch/brightness modulation, open vs occluded shockwave, sweet-spot vs rim tennis pop) |
+| `acoustics` | compiled Wasm core 32–64 ray room probes (open sky vs concrete tunnel slap-echo vs concrete/wood/foliage rooms) and live wall-breach diffraction wired into `dsp.ts` `Synth` and `world.ts` `hearing()` at 44.1 and 48 kHz with zero NaNs and strict `CEILING` headroom |
 | `music` | the rules measure what they say, the search beats chance, every note is in the mood's scale, a handover leaves no hole and no click |
 | `judged` | the judge, above |
 | `heard` | the real page with its sound tapped as it leaves the synthesiser: what the page does makes the sound it should, when it should, as loud as it should |

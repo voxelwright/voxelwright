@@ -6,11 +6,12 @@
 // by the first pointer-up, touch-end, click or key anywhere: a touch going down is not enough for a browser, its
 // coming up is. On an iPhone the ringer switch silences a page's sound unless the page says it is playing something
 // (navigator.audioSession), so it says so.
-import { NOTE, SET, BUS } from './dsp.ts'
+import { ACOUSTIC, NOTE, SET, BUS } from './dsp.ts'
 import { compile, type Patch } from './patch.ts'
 import { createAiAudio, cueOf, makeCeilingCurve, type AiAudio } from './ai.ts'
+import { applyPathToHear, type AcousticProbe, type RoomAcoustics } from './acoustics.ts'
 
-export { SET, BUS }
+export { ACOUSTIC, SET, BUS }
 /** Metres a second. */
 const SPEED = 343
 /** Cells in a metre. */
@@ -80,6 +81,10 @@ export interface Sound {
   readonly out: AudioNode
   /** Google AI (Lyria 3 / Flow Music) audio playback layer (optional for offline test doubles). */
   readonly ai?: AiAudio
+  /** Attaches or clears a live voxel-acoustics probe used by `hear()` for wall occlusion and breach diffraction. */
+  setAcoustics?(probe: AcousticProbe | null): void
+  /** Applies a 20-float Rust `RoomSignature` buffer atomically to the synthesiser's room FDN and early-reflection taps. */
+  acoustics?(room: RoomAcoustics | Float32Array): void
   flush(): void
 }
 
@@ -88,6 +93,8 @@ export interface SoundOpts {
   aiManifestUrl?: string
   /** Initial playback mode ('ai' uses Google AI assets when present; 'synth' forces procedural AudioWorklet). */
   aiMode?: 'ai' | 'synth'
+  /** Optional live voxel-acoustics probe for real-time wall occlusion and breach diffraction. */
+  acoustics?: AcousticProbe | null
 }
 
 export async function sound(opts: SoundOpts = {}): Promise<Sound> {
@@ -128,8 +135,14 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     return n
   }
   const ear = { at: [0, 0, 0] as [number, number, number], right: [1, 0] as [number, number], ahead: [0, -1] as [number, number] }
+  let probe: AcousticProbe | null = opts.acoustics ?? null
+  let roomEnclosure = 0
+  let lastPathX = NaN, lastPathY = NaN, lastPathZ = NaN
+  let lastPathTrans = 1, lastPathOccl = 0, lastPathDiff = 0, lastPathCut = 20000
+  const lastPathDir: [number, number, number] = [0, 0, -1]
   let notes: number[] = [], sets: number[] = [], spent = 0, held = 1
 
+  const clearPathCache = () => { lastPathX = NaN }
   const hear = (at: readonly [number, number, number], reach = 4) => {
     const dx = (at[0] - ear.at[0]) / M, dy = (at[1] - ear.at[1]) / M, dz = (at[2] - ear.at[2]) / M, far = Math.hypot(dx, dy, dz), flat = Math.hypot(dx, dz) || 1
     // Half as loud at its reach, and so on outward; nothing at all past sixty times that, faded so that nothing switches off.
@@ -137,7 +150,25 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     // A thing close by is all round the head: it goes to one side only as it gets some way off. Behind is a little duller.
     const side = ((dx * ear.right[0] + dz * ear.right[1]) / flat) * Math.min(1, far / 1.5) * 0.9, front = (dx * ear.ahead[0] + dz * ear.ahead[1]) / flat
     // Air and the ground between take the top off what is far: half of it by 60 m, nearly all by half a kilometre.
-    return { gain, pan: side, lp: (400 + 19600 * Math.exp(-far / 90)) * (front < 0 ? 0.75 + 0.25 * (1 + front) : 1), late: far / SPEED, far }
+    const base = { gain, pan: side, lp: (400 + 19600 * Math.exp(-far / 90)) * (front < 0 ? 0.75 + 0.25 * (1 + front) : 1), late: far / SPEED, far }
+    if (probe && base.gain >= 0.002 && far > 0.35) {
+      const qx = Math.floor(at[0]), qy = Math.floor(at[1]), qz = Math.floor(at[2])
+      if (qx !== lastPathX || qy !== lastPathY || qz !== lastPathZ) {
+        const p = probe.probePath(at, ear.at, Math.min(most * M, 1200))
+        lastPathX = qx; lastPathY = qy; lastPathZ = qz
+        lastPathTrans = p.transmission; lastPathOccl = p.occlusion; lastPathDiff = p.diffraction; lastPathCut = p.cutoffHz
+        lastPathDir[0] = p.apparentDir[0]; lastPathDir[1] = p.apparentDir[1]; lastPathDir[2] = p.apparentDir[2]
+      }
+      return applyPathToHear(base, {
+        transmission: lastPathTrans,
+        occlusion: lastPathOccl,
+        diffraction: lastPathDiff,
+        cutoffHz: lastPathCut,
+        directTransmission: lastPathTrans,
+        apparentDir: lastPathDir,
+      }, ear.right)
+    }
+    return base
   }
   const flush = () => {
     if (notes.length) { node.port.postMessage({ notes: Float64Array.from(notes) }); notes = [] }
@@ -151,8 +182,8 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       const h = hear(how.at, how.reach)
       if (h.gain < 0.002) return false
       gain = h.gain; pan = h.pan; lp = h.lp; late = how.travels === false ? 0 : h.late
-      // What is far is heard more off the town than straight.
-      send = Math.min(0.5, 0.08 + h.far / 120)
+      // What is far is heard more off the town than straight; enclosed spaces feed more into early reflections and FDN.
+      send = Math.min(0.65, 0.08 + h.far / 120 + roomEnclosure * 0.22)
     }
     const whenSec = (how.when ?? context.currentTime + (how.after ?? 0)) + late
     // One-shot built-in cues use Google AI generated/sliced audio when available; held notes, playable instruments,
@@ -203,9 +234,20 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       ear.at = [eye[0], eye[1], eye[2]]
       ear.right = [Math.cos(yaw), Math.sin(yaw)]
       ear.ahead = [Math.sin(yaw), -Math.cos(yaw)]
+      clearPathCache()
       flush()
     },
+    setAcoustics(next) {
+      probe = next
+      clearPathCache()
+    },
+    acoustics(room) {
+      const raw = room instanceof Float32Array ? room : room.raw
+      if (raw.length >= 1 && Number.isFinite(raw[0])) roomEnclosure = Math.max(0, Math.min(1, raw[0]))
+      node.port.postMessage({ acoustics: raw })
+    },
     set(which, value) {
+      if (which === ACOUSTIC.enclosure && Number.isFinite(value)) roomEnclosure = Math.max(0, Math.min(1, value))
       const handledByAi = ai.set(which, value)
       sets.push(which, handledByAi ? 0 : value)
     },
