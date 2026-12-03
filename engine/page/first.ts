@@ -45,8 +45,7 @@ html.first #realm .sky .part.acts .foot > :not(.utility):not(.radio) { display: 
 /* Keep the scrollable landing settings clear of the PLAY tower and BLOG. Upright phones have
    room on the left. In landscape the panel sits beside the corner keys, whose width is measured. */
 @media (pointer: coarse) and (orientation: portrait) {
-  html.first #realm.folds .sky { top: calc(max(12px, env(safe-area-inset-top)) + 72px); left: max(12px, env(safe-area-inset-left)); right: auto; inline-size: min(calc(100vw - 2 * max(12px, env(safe-area-inset-left)) - 64px), calc(var(--vx) * 76)); }
-  html.first #realm.folds .sky { --vx-key-size: 13px; max-block-size: 64dvh; }
+  html.first #realm.folds .sky { top: calc(max(12px, env(safe-area-inset-top)) + 72px); left: max(12px, env(safe-area-inset-left)); right: auto; inline-size: min(calc(100vw - 2 * max(12px, env(safe-area-inset-left)) - 64px), calc(var(--vx) * 80)); padding-inline: calc(var(--vx) * 3); --vx-key-size: 13px; max-block-size: 64dvh; }
   /* (With the sky's keys, #524, its foot a cell less, so that its solid stands clear of BLOG's top.) */
   html.first #realm.folds .sky:has(.modes) { padding-block-end: calc(var(--vx) * 4); }
 }
