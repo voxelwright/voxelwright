@@ -4055,7 +4055,15 @@ fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
         let pz = ((z - p.gz0) >> PATCH).clamp(0, p.pw - 1);
         for &fi in p.fixtures_near.get((pz * p.pw + px) as usize) {
             let r = p.fixtures[fi as usize];
-            if r[1].max(r[4]) + 4 >= y {
+            let pad = (r[6].max(0) + 9) / 10 + 2;
+            let y_pad = pad.max(4);
+            if y <= r[1].max(r[4]) + y_pad
+                && y >= r[1].min(r[4]) - y_pad
+                && x >= r[0].min(r[3]) - pad
+                && x <= r[0].max(r[3]) + pad
+                && z >= r[2].min(r[5]) - pad
+                && z <= r[2].max(r[5]) + pad
+            {
                 return None;
             }
         }

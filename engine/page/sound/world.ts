@@ -539,7 +539,9 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         const dxr = eye[0] - roomEye[0], dyr = eye[1] - roomEye[1], dzr = eye[2] - roomEye[2]
         const movedSq = dxr * dxr + dyr * dyr + dzr * dzr
         const yawDiff = Math.abs(yaw - roomYaw)
-        if (roomDirty || !Number.isFinite(movedSq) || movedSq > 36 || yawDiff > 0.35 || clock - roomLooked >= 0.1) {
+        const sinceRoom = clock - roomLooked
+        const moved = movedSq > 36 || yawDiff > 0.35
+        if (roomDirty || !Number.isFinite(movedSq) || (moved && sinceRoom >= 0.2) || sinceRoom >= 0.5) {
           roomLooked = clock; roomDirty = false
           roomEye[0] = eye[0]; roomEye[1] = eye[1]; roomEye[2] = eye[2]; roomYaw = yaw
           roomState = scene.acoustics.probeRoom(eye, yaw)
