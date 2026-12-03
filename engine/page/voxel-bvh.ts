@@ -18,7 +18,7 @@ import type { Born, Placed } from './told.ts'
 export type BvhVec3 = readonly [number, number, number]
 export type BvhQuat = readonly [number, number, number, number]
 
-/** Dynamic body category flags packed into `BvhInstance.meta.z`. */
+/** Dynamic body category flags packed into `BvhInstance.instanceInfo.z`. */
 export const BVH_FLAG_CAR = 1 << 0
 export const BVH_FLAG_PERSON = 1 << 1
 export const BVH_FLAG_RUBBLE = 1 << 2
@@ -220,7 +220,7 @@ struct BvhInstance {
   // xyz: body-local center of mass (local voxel units), w: invCellScale (1.0 / cellScale)
   comInvScale: vec4f,
   // x: bodyId, y: blasId, z: category/flags, w: optional uniform kind override (0u = use BLAS voxel kind)
-  meta: vec4u,
+  instanceInfo: vec4u,
 }
 
 struct BlasHeader {
@@ -416,7 +416,7 @@ fn bvhTraceBlas(
       res.hit = true;
       res.tLocal = tEnter;
       res.tOutLocal = tExit;
-      res.kind = select(hdr.uniformKind, inst.meta.w, inst.meta.w != 0u);
+      res.kind = select(hdr.uniformKind, inst.instanceInfo.w, inst.instanceInfo.w != 0u);
       res.nLocal = entryNorm;
       res.localCell = clamp(vec3i(floor(roL + rdL * (tEnter + 1e-4))), vec3i(0), max(dimsI - vec3i(1), vec3i(0)));
     } else if (all(hdr.bricks > vec3u(0u))) {
@@ -442,7 +442,7 @@ fn bvhTraceBlas(
             res.hit = true;
             res.tLocal = tB;
             res.tOutLocal = bExit;
-            res.kind = select(entry & 0xffffu, inst.meta.w, inst.meta.w != 0u);
+            res.kind = select(entry & 0xffffu, inst.instanceInfo.w, inst.instanceInfo.w != 0u);
             res.nLocal = bNorm;
             res.localCell = clamp(vec3i(floor(roL + rdL * (tB + eps))), bc * 4, min(bc * 4 + vec3i(3), dimsI - vec3i(1)));
             break;
@@ -465,9 +465,9 @@ fn bvhTraceBlas(
               res.nLocal = sNorm;
               res.localCell = bBase + sub;
               if (anyHit) {
-                res.kind = select(1u, inst.meta.w, inst.meta.w != 0u);
-              } else if (inst.meta.w != 0u) {
-                res.kind = inst.meta.w;
+                res.kind = select(1u, inst.instanceInfo.w, inst.instanceInfo.w != 0u);
+              } else if (inst.instanceInfo.w != 0u) {
+                res.kind = inst.instanceInfo.w;
               } else {
                 let nth = bvhPopBefore(occLo, occHi, bit);
                 res.kind = (bvhBlasData[entry + 2u + (nth >> 1u)] >> (16u * (nth & 1u))) & 0xffffu;
@@ -555,8 +555,8 @@ fn traceDynamicBvhMask(ro: vec3f, rd: vec3f, tMax: f32, flagMask: u32) -> Dynami
     let endInst = min(firstInst + instCount, instTotal);
     for (var ii = firstInst; ii < endInst; ii++) {
       let inst = bvhInstances[ii];
-      if ((inst.meta.z & flagMask) == 0u) { continue; }
-      let blasId = inst.meta.y;
+      if ((inst.instanceInfo.z & flagMask) == 0u) { continue; }
+      let blasId = inst.instanceInfo.y;
       if (blasId >= blasTotal) { continue; }
       let hdr = bvhBlasHeaders[blasId];
 
@@ -575,9 +575,9 @@ fn traceDynamicBvhMask(ro: vec3f, rd: vec3f, tMax: f32, flagMask: u32) -> Dynami
           best.t = tWorld;
           best.tOut = r.tOutLocal * cellScale;
           best.kind = r.kind;
-          best.bodyId = inst.meta.x;
+          best.bodyId = inst.instanceInfo.x;
           best.blasId = blasId;
-          best.flags = inst.meta.z;
+          best.flags = inst.instanceInfo.z;
           best.n = normalize(bvhRotate(inst.rot, r.nLocal));
           best.localCell = r.localCell;
           best.cellScale = cellScale;
@@ -640,8 +640,8 @@ fn traceDynamicBvhAnyHit(ro: vec3f, rd: vec3f, tMax: f32) -> bool {
     let endInst = min(firstInst + instCount, instTotal);
     for (var ii = firstInst; ii < endInst; ii++) {
       let inst = bvhInstances[ii];
-      if ((inst.meta.z & ${BVH_FLAG_CAST_SHADOW}u) == 0u) { continue; }
-      let blasId = inst.meta.y;
+      if ((inst.instanceInfo.z & ${BVH_FLAG_CAST_SHADOW}u) == 0u) { continue; }
+      let blasId = inst.instanceInfo.y;
       if (blasId >= blasTotal) { continue; }
       let hdr = bvhBlasHeaders[blasId];
       let invScale = inst.comInvScale.w;

@@ -503,15 +503,15 @@ struct ClusterGobo {
   // xyz: world-space projector up axis (orienting headlight cutoff / cinema horizon), w: tanHalfSpread (0 = no gobo)
   upSpread: vec4f,
   // x: gobo atlas layer (1..7, 0 = none), y: aspect (width / height), z: strength (0..1), w: phase rotation (rad)
-  meta: vec4f,
+  projection: vec4f,
 }
 
 // Projects worldPos into the light's oriented gobo plane and returns linear RGB transmittance from clusterGoboAtlas.
 fn sampleClusterGobo(light: ClusterLight, gobo: ClusterGobo, worldPos: vec3f) -> vec3f {
   var tint = vec3f(1.0);
-  let layerF = gobo.meta.x;
+  let layerF = gobo.projection.x;
   let tanHalf = gobo.upSpread.w;
-  let strength = clamp(gobo.meta.z, 0.0, 1.0);
+  let strength = clamp(gobo.projection.z, 0.0, 1.0);
   if (layerF >= 0.5 && tanHalf > 1e-4 && strength > 1e-3) {
     let fromL = worldPos - light.posRange.xyz;
     let d2 = dot(fromL, fromL);
@@ -528,11 +528,11 @@ fn sampleClusterGobo(light: ClusterLight, gobo: ClusterGobo, worldPos: vec3f) ->
         let right = normalize(select(cross(fwd, altUp), rawR, dot(rawR, rawR) > 1e-6));
         let up = cross(right, fwd);
 
-        let aspect = max(gobo.meta.y, 0.1);
+        let aspect = max(gobo.projection.y, 0.1);
         var px = dot(dir, right) / (zProj * tanHalf * aspect);
         var py = dot(dir, up) / (zProj * tanHalf);
 
-        let angle = gobo.meta.w;
+        let angle = gobo.projection.w;
         if (abs(angle) > 1e-4) {
           let ca = cos(angle);
           let sa = sin(angle);
@@ -573,7 +573,7 @@ fn evalClusterLightGoboGGX(
   metallic: f32,
 ) -> vec3f {
   let base = evalClusterLightGGX(light, worldPos, N, V, albedo, roughness, metallic);
-  if (dot(base, vec3f(1.0)) <= 1e-6 || gobo.meta.x < 0.5) {
+  if (dot(base, vec3f(1.0)) <= 1e-6 || gobo.projection.x < 0.5) {
     return base;
   }
   return base * sampleClusterGobo(light, gobo, worldPos);
