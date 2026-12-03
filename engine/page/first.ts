@@ -51,7 +51,7 @@ html.first #realm .sky .part.acts .foot > :not(.sky-credits-link):not(.radio) { 
   html.first #realm.folds .sky:has(.modes) { padding-block-end: calc(var(--vx) * 4); }
 }
 @media (pointer: coarse) and (orientation: landscape) {
-  html.first #realm.folds .sky { top: max(20px, env(safe-area-inset-top)); left: calc(var(--first-corner-right, calc(max(22px, calc(env(safe-area-inset-left) + 16px)) + 78px)) + 14px); right: 43vw; inline-size: auto; padding-inline: calc(var(--vx) * 3); column-gap: calc(var(--vx) * 3); grid-template-columns: minmax(0, 1fr); max-block-size: 58dvh; }
+  html.first #realm.folds .sky { top: max(20px, env(safe-area-inset-top)); left: calc(var(--first-corner-right, calc(max(22px, calc(env(safe-area-inset-left) + 16px)) + 78px)) + 14px); right: 45vw; inline-size: auto; padding-inline: calc(var(--vx) * 3); column-gap: calc(var(--vx) * 3); grid-template-columns: minmax(0, 1fr); max-block-size: 58dvh; }
 }
 /* On narrow landscape phones the panel fits below the corner keys. */
 @media (pointer: coarse) and (orientation: landscape) and (max-width: 759px) {
