@@ -77,7 +77,7 @@ import { before as beforeEye, block, inHand as carried } from './held.ts'
 import { passes as pluginPasses, plugins } from './plugins.ts'
 import { workshop } from './workshop.ts'
 import { createScenarios, type ScenarioEngine } from './scenarios.ts'
-import { LIBRARY, caster, known, type Spell } from './spells.ts'
+import { LIBRARY, POLISHED, caster, known, type Spell } from './spells.ts'
 import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
 import { fog } from './fog.ts'
@@ -4140,6 +4140,24 @@ async function main() {
     if (at !== n) throw new Error('a kept thing whose runs do not fill it')
     return out
   }
+  const decodeKept = async (file: string, m: Kept, paint?: number): Promise<Omit<Making, 'low'>> => {
+    const palette = (r: Runs) => r.palette.map((kind, i) => {
+      if (!kind || r.roles?.[i] !== 'paint') return kind
+      return ((paint ?? kind) & 0xff00) | (kind & 0xff) | POLISHED
+    })
+    const body = paint === undefined ? m.body : { ...m.body, palette: palette(m.body) }
+    const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
+    const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
+    const fine = m.fine ? await Promise.all(m.fine.map(async (f, idx) => {
+      const polished = f.roles ? palette(f) : f.palette
+      // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
+      const decoded = await askSmoother({ runs: f.runs, kinds: polished, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
+      const fineCells = decoded.cells ?? unrun({ palette: polished, runs: f.runs }, f.size[0] * f.size[1] * f.size[2], Uint16Array)
+      await prebakeLook(fineCells, f.size, Boolean(f.surface) || !(idx > 0 && f.per > 4), f.surface).catch(() => null)
+      return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
+    })) : undefined
+    return { ...m, cells, fine }
+  }
   const keptFiles = new Map<string, Promise<Omit<Making, 'low'> | null>>()
   /**
    * Where a thing `size` cells big (its length along x) may stand at a kerb near (x, z), as a parked car does: on
@@ -4221,17 +4239,7 @@ async function main() {
       const spawned = await Promise.all(batch.map(async (k) => {
         if (!keptFiles.has(k.file)) keptFiles.set(k.file, fetch(new URL(k.file, location.href)).then((r) => (r.ok ? r.json() : null)).then(async (m: Kept | null) => {
           if (!m) return null
-          const cells = unrun(m.body, m.size[0] * m.size[1] * m.size[2], Int32Array)
-          const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(k.file, img), () => 0) : 0
-          const fine = m.fine ? await Promise.all(m.fine.map(async (f, idx) => {
-            const polished = f.roles ? f.palette.map((v, p) => (v && f.roles![p] === 'paint' ? v | 128 : v)) : f.palette
-            // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
-            const decoded = await askSmoother({ runs: f.runs, kinds: polished, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
-            const fineCells = decoded.cells ?? unrun({ palette: polished, runs: f.runs }, f.size[0] * f.size[1] * f.size[2], Uint16Array)
-            await prebakeLook(fineCells, f.size, Boolean(f.surface) || !(idx > 0 && f.per > 4), f.surface).catch(() => null)
-            return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
-          })) : undefined
-          return { ...m, cells, fine }
+          return decodeKept(k.file, m)
         }, () => null))
         const making = await keptFiles.get(k.file)
         if (!making || gen !== setDownGen) return null
@@ -4639,6 +4647,12 @@ async function main() {
     origin: () => { const f = me.feet; return f ? { x: f.at[0], z: f.at[2], yaw: f.yaw } : { x: pose.x * M, z: pose.z * M, yaw: pose.yaw } },
     street: () => streetLife,
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
+    loadFleetCar: async (id, paint) => {
+      const url = new URL(`../page/valet/${id}.json`, import.meta.url)
+      const response = await fetch(url)
+      if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
+      return decodeKept(url.href, await response.json() as Kept, paint)
+    },
     bakeCar: async (model, paint) => {
       const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...GT_COUPE, paint } }
       const ans = await askSmoother({ ...sculpt, coarserBy: 4, reach: 5 })

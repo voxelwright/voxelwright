@@ -1,6 +1,7 @@
 // Instant street-level sports car summon (G key on foot): finds the nearest clear street asphalt spot
 // within ~60 m at true street level (never on a building roof) and delivers a high-detail 2.5 cm drivable
 // sports coupe aligned with the road, capping to 1 unmounted summoned car so it never leaks bodies.
+import { fleetModels } from './valet-models.ts'
 import { POLISHED } from './spells.ts'
 import { coarser, GT_COUPE, sculptCoupe, sculptKart } from './car-sculpt.ts'
 import type { Foot, Living, Making, Thing } from './living.ts'
@@ -34,8 +35,10 @@ export interface SummonOptions {
   street(): Street | null
   /** Optional citywide OSM street ways lookup (bay.ts `names`) for all 155 squares of San Francisco. */
   ways?(at: readonly [number, number], radius: number): Promise<{ ways: { line: readonly (readonly [number, number])[] }[] }[]>
-  /** Optional off-thread coupe sculptor + coarsener + smooth face baker (`streetfaces.ts`, #139) so prewarm never stalls the page thread. */
-  bakeCar?(model: CarModel, paint: number): Promise<BakedCar>
+  /** Loads the requested street or courier model with its original handling and cabin. */
+  loadFleetCar(model: keyof typeof fleetModels, paint: number): Promise<Omit<Making, 'low'>>
+  /** Off-thread sculpt and smooth face bake for the coupe and kart. */
+  bakeCar?(model: 'coupe' | 'kart', paint: number): Promise<BakedCar>
   /** Optional hook called once when the sculpted sports coupe data is pre-warmed (lets caller register or pre-build smooth faces off-thread). */
   onPrewarm?(data: Omit<Making, 'low'>, prebaked?: BakedCar): void
 }
@@ -50,7 +53,7 @@ export interface CarSummon {
   readonly car: Thing | null
 }
 
-export const carModels = { coupe: 'Sports coupe', kart: 'Racing kart' } as const
+export const carModels = { ...fleetModels, coupe: 'Sports coupe', kart: 'Racing kart' } as const
 export const carColors = { Red: 20, Blue: 180, Green: 100, White: 1, Silver: 5 } as const
 export type CarModel = keyof typeof carModels
 export interface CarChoice { model: CarModel; color: keyof typeof carColors }
@@ -253,6 +256,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
 
   const buildCar = async (model: CarModel, paint: number): Promise<Omit<Making, 'low'>> => {
+    if (model !== 'coupe' && model !== 'kart') return opts.loadFleetCar(model, paint)
     const baked = await opts.bakeCar?.(model, paint).catch(() => null)
     const { cells, size } = baked ?? (model === 'kart' ? sculptKart({ paint }) : sculptCoupe({ ...GT_COUPE, paint }))
     const body = baked ? { kinds: baked.coarseKinds, size: baked.coarseSize } : coarser(cells, size, 4)
