@@ -2372,7 +2372,15 @@ async function main() {
         debris.burst(piece.pos, (size[0] + size[2]) / 4, Math.min(10, 1 + Math.round(piece.born.cells / 70)), [c[0], c[1], c[2]], 0.9, 40, 0.45)
       }
     }
-    if (!far || far.live) for (const d of told.dust) { const c = hue(d.kind); debris.dust(d.at, d.kind, d.amount, [c[0], c[1], c[2]]); fell.dust += d.amount }
+    if (!far || far.live) for (const d of told.dust) {
+      if ((d.kind & 15) === 11) {
+        debris.burst(d.at, 1.5, Math.min(40, Math.max(8, d.amount * 2)), [0.68, 0.78, 0.86], 0.18, 6.5, 0.55, true)
+      } else {
+        const c = hue(d.kind)
+        debris.dust(d.at, d.kind, d.amount, [c[0], c[1], c[2]])
+      }
+      fell.dust += d.amount
+    }
     bodies = answer.bodies
     burning = answer.burning
     running = answer.flowing || answer.released
@@ -2448,9 +2456,13 @@ async function main() {
       if (born) smoothing.delete(born)
       return
     }
+    const expectedKinds = entry?.kinds
     born.faces = e.data.faces
     born.smooth = e.data.smooth
-    for (const piece of smoothing.get(born) ?? []) falling.refit(piece, e.data.faces, e.data.smooth)
+    for (const piece of smoothing.get(born) ?? []) {
+      if (expectedKinds && piece.skin && piece.skin !== expectedKinds) continue
+      falling.refit(piece, e.data.faces, e.data.smooth)
+    }
     smoothing.delete(born)
   }
   const smootherLent = facePool
@@ -2527,7 +2539,7 @@ async function main() {
   const smoothen = (kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs = 15_000, surface?: Uint32Array) => {
     smoothing.set(born, [])
     const key = ++smoothAsked
-    const entry = { born, timer: undefined as unknown as ReturnType<typeof setTimeout> }
+    const entry = { born, kinds, timer: undefined as unknown as ReturnType<typeof setTimeout> }
     entry.timer = watchSmooth(() => smoothKeys.get(key) === entry, timeoutMs, () => { smoothKeys.delete(key); smoothing.delete(born) }, (t) => { entry.timer = t })
     smoothKeys.set(key, entry)
     const raw = kinds.slice()
@@ -2543,7 +2555,7 @@ async function main() {
     }
   }
   let smoothAsked = 0
-  const smoothKeys = new Map<number, { born: Born; timer: ReturnType<typeof setTimeout> }>()
+  const smoothKeys = new Map<number, { born: Born; kinds?: Uint16Array; timer: ReturnType<typeof setTimeout> }>()
   let fineCarPromise: Promise<{ cells: Uint16Array; size: [number, number, number] }> | null = null
   /** Sculpts and pre-meshes the default `fineCar` coupe off the main thread in `streetfaces.ts` (#255). */
   const bakeFineCar = () => (fineCarPromise ??= askSmoother({ sculptCoupe: FINE_CAR_SPEC, coarserBy: 4, reach: 5 }, 10_000).then((ans) => {
@@ -2598,6 +2610,29 @@ async function main() {
       smoothing.get(born)?.push(piece)
       return piece
     },
+    refitLook: (piece, kinds, size, surface) => {
+      const sizeTuple: [number, number, number] = [size[0], size[1], size[2]]
+      const cached = lookFaces.get(kinds)?.get(sizeTuple.join())
+      piece.born.size = sizeTuple
+      piece.skin = kinds
+      if (cached?.smooth) {
+        piece.born.cells = cached.cells
+        falling.refit(piece, cached.faces, cached.smooth)
+        return
+      }
+      const quick = thing(kinds, sizeTuple)
+      piece.born.cells = quick.cells
+      falling.refit(piece, quick.faces, undefined)
+      const freshBorn: Born = {
+        ...piece.born,
+        size: sizeTuple,
+        com: [...piece.born.com],
+        low: [...piece.born.low],
+        faces: quick.faces,
+      }
+      smoothen(kinds, sizeTuple, freshBorn, 15_000, surface)
+      smoothing.get(freshBorn)?.push(piece)
+    },
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
     world: far, made: () => made,
@@ -2621,7 +2656,10 @@ async function main() {
         debris.burst(at, 1.1, Math.round(1 + strength * 2), [0.06, 0.06, 0.07], 0.30, 15, 0.07 + strength * 0.05, true)
         if (glass) debris.burst([at[0], at[1] + 0.8, at[2]], 1.0, Math.round(2 + strength * 3), [0.48, 0.55, 0.60], 0.20, 14, 0.09 + strength * 0.06, true)
       },
-      engine: (at, level, dt, source) => smoke.engine(engineVent(source, at), level, dt, engineOut(source)),
+      shatterGlass: (at, strength) => {
+        debris.burst(at, 1.4, Math.round(14 + strength * 18), [0.68, 0.78, 0.86], 0.16, 6.0, 0.48 + strength * 0.25, true)
+      },
+      engine: (at, level, dt, source) => source ? smoke.engine(engineVent(source, at), level, dt, engineOut(source)) : smoke.engine(at, level, dt),
       rain: () => march.rain,
       day: () => march.day,
       surface: (x, z) => core.top_at(x, z) & 15,

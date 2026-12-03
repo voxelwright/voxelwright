@@ -36,7 +36,7 @@ export const CHASSIS_KINDS = {
   firewall: k(STEEL, grey(11)),
   pillarCore: k(STEEL, grey(9)),
   // Combustion powertrain
-  engineBlock: k(STEEL, grey(4)),
+  engineBlock: k(STEEL, grey(3)),
   valveCover: k(STEEL, grey(13)),
   valveRib: k(STEEL, grey(6)),
   intake: k(STEEL, grey(5)),
@@ -44,7 +44,7 @@ export const CHASSIS_KINDS = {
   radiatorTank: k(STEEL, grey(12)),
   // Electric powertrain
   frunkTub: k(ROOFING, grey(13)),
-  inverter: k(STEEL, grey(4)),
+  inverter: k(STEEL, grey(3)),
   hvCable: k(PLASTER, hue(2, 4)),
   batteryCase: k(STEEL, grey(11)),
   batteryCell: k(STEEL, grey(8)),
@@ -136,7 +136,18 @@ export function panelBoxesOf(size, per = 4, wells = null) {
  * Returns `{ kinds, added, powertrain, parts, firewallX, rearBulkheadX, underbodyTop }`.
  * Never mutates `outsideKinds`.
  */
-export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'combustion', wells = null, cabin = null } = {}) {
+export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'combustion', wells = null, cabin = null, avoidKind = 0 } = {}) {
+  const safeKind = (kind) => {
+    if (!avoidKind || kind !== avoidKind || (kind & 15) !== STEEL) return kind
+    const pal = (kind >> 8) & 255
+    if (pal >= 1 && pal <= 15) {
+      const step = pal - 1
+      let next = step >= 14 ? step - 1 : step + 1
+      if (next === 4) next = step > 4 ? 3 : 5
+      return k(STEEL, grey(next))
+    }
+    return k(ROOFING, grey(10))
+  }
   const [w, h, d] = size
   const n = w * h * d
   const out = new Uint16Array(n)
@@ -164,7 +175,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
       for (let x = 0; x < w; x++) {
         const k0 = outsideKinds[row + x]
         if ((k0 & 15) !== GLASS) continue
-        if (y < glassMinY) glassMinY = y
+        if (y >= Math.floor(h * 0.40) && y < glassMinY) glassMinY = y
         if (z >= midZ0 && z <= midZ1 && y >= Math.floor(h * 0.35)) {
           if (x > footX || (x === footX && y < footY)) {
             if (x > footX) footY = h
@@ -326,7 +337,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     if (outsideKinds[i] || air[i] || nearGlass[i]) return false
     if (checkCabin && inCabinKeepOut(x, y, z)) return false
     if (out[i] === 0) added++
-    out[i] = kind
+    out[i] = safeKind(kind)
     parts[bucket]++
     return true
   }
@@ -521,7 +532,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     const radX1 = bayX1
     const radX0 = Math.max(bayX0 + 2, radX1 - 2)
     const radY0 = Math.max(railY0 + 1, Math.round(h * 0.17))
-    const radY1 = Math.min(beltY - 3, Math.round(h * 0.46))
+    const radY1 = Math.min(beltY - 2, Math.round(h * 0.48))
     const radZ0 = Math.max(innerZ0, Math.round(midZ - (innerZ1 - innerZ0) * 0.42))
     const radZ1 = Math.min(innerZ1, Math.round(midZ + (innerZ1 - innerZ0) * 0.42))
     for (let y = radY0; y <= radY1; y++) {
@@ -538,8 +549,8 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     const engX0 = bayX0 + 1
     const engX1 = Math.max(engX0 + 4, radX0 - 3)
     const engY0 = railY0 + 1
-    const engY1 = Math.min(beltY - 4, Math.max(engY0 + 5, Math.round(h * 0.42)))
-    const engHalfZ = Math.max(3, Math.min(Math.floor((innerZ1 - innerZ0) * 0.32), Math.round(d * 0.14)))
+    const engY1 = Math.min(beltY - 5, Math.max(engY0 + 8, Math.round(h * 0.48)))
+    const engHalfZ = Math.max(4, Math.min(Math.floor((innerZ1 - innerZ0) * 0.38), Math.round(d * 0.17)))
     const engZ0 = Math.round(midZ - engHalfZ)
     const engZ1 = Math.round(midZ + engHalfZ)
     // Lower oil pan / crankcase (slightly narrower) + upper cylinder block.
@@ -554,7 +565,7 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
 
     // Dark ribbed valve cover crowning the engine block.
     const vcY0 = engY1 + 1
-    const vcY1 = Math.min(beltY - 2, vcY0 + 2)
+    const vcY1 = Math.min(beltY - 1, vcY0 + 2)
     const vcZ0 = engZ0 + 1
     const vcZ1 = engZ1 - 1
     for (let y = vcY0; y <= vcY1; y++) {

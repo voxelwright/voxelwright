@@ -19,6 +19,7 @@ import {
   MAT_ROOFING,
   MAT_STEEL,
   clipFineSkin,
+  panelCoarseBox,
   stripAllGlass,
   stripPanelFromSkin,
   stripWindowGlass,
@@ -564,6 +565,35 @@ console.log('\n6. puffs.ts (3-stage engine steam -> oil smoke -> fire + charred 
   smoke.step(0)
   check(smoke.live === 0, 'engine skips spawning across all 3 stages when worldRate === 0')
   smoke.setRate(1)
+}
+
+console.log('6. panelCoarseBox parity across all 4 front axes:')
+{
+  const fronts = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+  ]
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+  for (let front = 0; front < 4; front++) {
+    const size = front < 2 ? [45, 13, 19] : [19, 13, 45]
+    const fwd = fronts[front]
+    const right = [-fwd[2], 0, fwd[0]]
+    const center = (p) => {
+      const box = panelCoarseBox(size, front, p)
+      for (let a = 0; a < 3; a++) {
+        assert.ok(box[a] < box[a + 3] && box[a + 3] <= size[a], `front=${front} panel=${p} axis=${a} invalid`)
+      }
+      return [(box[0] + box[3]) * 0.5, (box[1] + box[4]) * 0.5, (box[2] + box[5]) * 0.5]
+    }
+    const fb = center(0), rb = center(1), hood = center(2), trunk = center(3), dl = center(4), dr = center(5)
+    check(dot(sub(fb, rb), fwd) > 20, `front=${front} frontBumper ahead of rearBumper`)
+    check(dot(sub(hood, trunk), fwd) > 15, `front=${front} hood ahead of trunk`)
+    check(hood[1] > fb[1], `front=${front} hood above frontBumper`)
+    check(dot(sub(dr, dl), right) > 10, `front=${front} doorR right of doorL`)
+  }
 }
 
 console.log(`\nskin-clip: PASS (${passed} checks)`)

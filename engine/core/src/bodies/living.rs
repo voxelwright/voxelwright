@@ -496,7 +496,7 @@ impl Live {
         // Breakaway body panels for 4-wheel vehicles (`impact_speed > tough * 0.48`, #584).
         let panel_limit = tough * 0.48;
         if self.upright == 0.0 && self.feet.len() >= 4 && impact_speed > panel_limit {
-            let p_excess = (impact_speed - panel_limit) / (tough * 0.55);
+            let p_excess = (impact_speed - panel_limit) / (tough * 0.34);
             let p_damage = (p_excess * p_excess * mass_mod).max(0.0);
             let local_fwd = FRONTS[self.front as usize];
             let local_right = [-local_fwd[2], 0.0, local_fwd[0]];
@@ -2290,11 +2290,14 @@ impl Bodies {
         body.vel = part.vel;
         body.spin = part.spin;
         body.lump = true;
-        // Detached wheels and breakaway panels tumble and collide, then disappear instead of baking litter into roads.
-        body.passing = true;
+        // Detached wheels disappear on rest instead of pouring road litter; breakaway vehicle panels sleep intact in place (#584).
         if part.panel.is_some() {
             body.orig_born = orig_born;
             body.skin_parent = skin_parent;
+            body.passing = false;
+            body.persist_sleep = true;
+        } else {
+            body.passing = true;
         }
         body.limit_points(LUMP_POINTS);
         let id = body.id;
@@ -7631,7 +7634,7 @@ mod handling_307_tests {
         bodies.out.clear();
         let panel_body_id = bodies.spawn_detached_part(id, panel_part).expect("spawn detached frontBumper body");
         let p_body = the(&bodies, panel_body_id);
-        assert!(p_body.passing && p_body.live.is_none());
+        assert!(p_body.persist_sleep && !p_body.passing && p_body.live.is_none());
         assert_eq!(p_body.skin_parent, id);
 
         // Scan `bodies.out` for both SKIN_CLIP (cut_kind = 5) records:

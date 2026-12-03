@@ -6054,6 +6054,10 @@ impl Bodies {
                 self.record(DUST, &[at[0], at[1], at[2], k as u32, island.count as u32]);
                 continue;
             }
+            if is_skinned {
+                island.passing = false;
+                island.persist_sleep = true;
+            }
             island.rouse();
             let faces = carve::rebuild_faces(&island);
             self.emit_born(island.id, island.count, island.size, island.com, island.born, faces);
@@ -8333,7 +8337,8 @@ impl Bodies {
                 hulk.vel = add(whole.speed_at(own), kick_vel);
                 hulk.spin = add(whole.spin, kick_spin);
                 hulk.broken = whole.broken + 1;
-                hulk.passing = true;
+                hulk.passing = false;
+                hulk.persist_sleep = true;
                 hulk.lump = whole.lump || hulk.count < 80;
                 hulk.orig_born = orig_born;
                 hulk.skin_parent = parent_id;
@@ -8467,7 +8472,8 @@ impl Bodies {
                 ),
             );
             panel.broken = whole.broken + 1;
-            panel.passing = true;
+            panel.passing = false;
+            panel.persist_sleep = true;
             panel.lump = true;
             panel.orig_born = orig_born;
             panel.skin_parent = parent_id;
@@ -9346,9 +9352,9 @@ impl Bodies {
             }
             tried_pair[at] = true;
             let (a, b) = (&self.list[i], &self.list[j]);
-            // A detached passing panel/lump copied from a vehicle's own skin must not self-collide with its parent (#584).
-            if (b.passing && b.lump && b.skin_parent != 0 && b.skin_parent == a.id)
-                || (a.passing && a.lump && a.skin_parent != 0 && a.skin_parent == b.id)
+            // A detached panel/lump copied from a vehicle's own skin must not self-collide with its parent (#584).
+            if (b.lump && b.skin_parent != 0 && b.skin_parent == a.id)
+                || (a.lump && a.skin_parent != 0 && a.skin_parent == b.id)
             {
                 continue;
             }
@@ -11524,7 +11530,7 @@ impl Bodies {
         let crossed: Vec<u32> = self
             .list
             .iter()
-            .filter(|b| b.live.is_none() && b.count > 0 && !self.held(b.id))
+            .filter(|b| b.count > 0 && !self.held(b.id) && !b.live.as_ref().is_some_and(|l| l.figure || l.ghost))
             .map(|b| (b, self.origin.told(b.pos)))
             .filter(|(b, at)| dot(n, sub(*at, eye)).abs() <= b.radius + KERF && near.in_wedge(*at, b.radius))
             .map(|(b, _)| b.id)
@@ -12506,20 +12512,23 @@ mod tests {
         bodies.shatter(whole);
         assert!(!bodies.list.is_empty(), "shattered vehicle should spawn tumbling shards");
         for shard in &bodies.list {
-            assert!(shard.passing, "vehicle wreck shards must be marked passing so they never bake into roads");
+            assert!(shard.persist_sleep && !shard.passing, "vehicle wreck pieces must persist_sleep without baking into roads");
             assert!(
                 !shard.cells.iter().any(|&c| material(c) == crate::kinds::LAMP),
                 "vehicle wreck shards must extinguish LAMP voxels"
             );
         }
-        // Advance until all shards come to rest and verify zero permanent road edits were baked.
+        // Advance until all shards come to rest sleeping in place and verify zero permanent road edits were baked.
         for _ in 0..400 {
             bodies.advance(0.05);
-            if bodies.list.is_empty() {
+            if !bodies.list.is_empty() && bodies.list.iter().all(|b| b.asleep) {
                 break;
             }
         }
-        assert!(bodies.list.is_empty(), "passing vehicle shards should settle into dust and clear");
+        assert!(
+            !bodies.list.is_empty() && bodies.list.iter().all(|b| b.asleep),
+            "persistent vehicle wreck pieces should settle asleep intact in place"
+        );
         assert_eq!(
             bodies.ground.edits.len(),
             edits_before,
@@ -19618,7 +19627,7 @@ mod tests {
         let hulk_clip = hulks[0];
         assert_eq!(hulk_clip.1, id, "hulk parent_id must be vehicle id");
         let hulk = bodies.list.iter().find(|b| b.id == hulk_clip.0).expect("hulk body exists");
-        assert!(hulk.passing, "wreck hulk must be passing = true");
+        assert!(hulk.persist_sleep && !hulk.passing, "wreck hulk must persist_sleep in place without passing/vanishing");
         assert_eq!(hulk.count, total_non_glass, "wreck hulk must preserve all non-glass chassis cells intact");
         assert!(!hulk.cells.iter().any(|&c| material(c) == GLASS), "wreck hulk must strip all GLASS cells");
         assert!(!hulk.cells.iter().any(|&c| material(c) == crate::kinds::LAMP), "wreck hulk must extinguish all LAMP cells");
@@ -19636,8 +19645,51 @@ mod tests {
             assert_eq!(seen_panels & (1 << p_idx), 0, "ejected panels must be distinct");
             seen_panels |= 1 << p_idx;
             let p_body = bodies.list.iter().find(|b| b.id == p_clip.0).expect("panel body exists");
-            assert!(p_body.passing, "ejected panel must be passing = true");
+            assert!(p_body.persist_sleep && !p_body.passing, "ejected panel must persist_sleep in place without passing/vanishing");
             assert!(p_body.vel[1] > 15.0, "ejected panel must have upward blast impulse (vy={})", p_body.vel[1]);
         }
+    }
+
+    #[test]
+    fn cleave_wedge_cuts_living_vehicle_and_emits_skin_clips() {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        bodies.advance(0.2);
+
+        let car_world = {
+            let b = bodies.list.iter().find(|b| b.id == id).expect("car alive");
+            bodies.origin.told(b.pos)
+        };
+        // Cast a vertical Cleave wedge across the car mid-body from beside the vehicle.
+        let eye = [car_world[0], car_world[1] + 5.0, car_world[2] - 40.0];
+        let dir1 = [0.0, 0.25, 1.0];
+        let dir2 = [0.0, -0.25, 1.0];
+        let theta = 0.5;
+        let normal = [1.0, 0.0, 0.0];
+        bodies.out.clear();
+        let _ = bodies.cleave_wedge(eye, normal, dir1, dir2, theta, 100.0, [0.0; 3]);
+
+        let clips = collect_skin_clips(&bodies.out);
+        assert!(
+            clips.iter().any(|c| c.4 == SKIN_CUT_PLANE && c.0 == id),
+            "cleave_wedge must emit SKIN_CUT_PLANE for surviving living vehicle (got clips={:?})",
+            clips.iter().map(|c| (c.0, c.1, c.4)).collect::<Vec<_>>()
+        );
+        let split_id = clips
+            .iter()
+            .find(|c| c.4 == SKIN_CUT_PLANE && c.0 != id && c.1 == id)
+            .map(|c| c.0)
+            .expect("cleave_wedge must emit SKIN_CUT_PLANE for split vehicle chunk");
+
+        // Advance past hang + rest settle timeout (3 s): split skinned chunk must sleep in place, never pour/GONE!
+        for _ in 0..180 {
+            bodies.advance(1.0 / 60.0);
+        }
+        let persisted = bodies.list.iter().find(|b| b.id == split_id);
+        assert!(
+            persisted.is_some_and(|b| b.persist_sleep && b.skin_parent == id),
+            "split vehicle chunk must persist_sleep in place after settling instead of pouring into world blocks"
+        );
     }
 }

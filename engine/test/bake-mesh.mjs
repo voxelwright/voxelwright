@@ -474,6 +474,21 @@ try {
     if (l > 170) lampBright++
   }
   assert.ok(lampDark > 40 && lampBright > 20, `headlamp keeps a dark housing and a bright light guide (dark ${lampDark}, bright ${lampBright})`)
+  // Central front grille zone must never be classified as LAMP (no night headlight glow on chrome slats).
+  let centralGrilleLamp = 0
+  for (let y = 0; y < cdH; y++) for (let x = 0; x < cdW; x++) {
+    if (Math.abs(x - cdW * 0.5) < cdW * 0.18 && fv.cls[y * fv.W + x] === LAMP) centralGrilleLamp++
+  }
+  assert.equal(centralGrilleLamp, 0, `central front grille must contain 0 LAMP texels (got ${centralGrilleLamp})`)
+  // Unbadged rear trunk center must have zero opaque dark smudge halo left behind where the source badge sat.
+  let rearHaloTrim = 0
+  const [rcW, rcH] = [clustered.stats.size[2] * 4, clustered.stats.size[1] * 4]
+  for (let y = Math.floor(rcH * 0.46); y <= Math.floor(rcH * 0.51); y++) {
+    for (let x = Math.floor(rcW * 0.46); x <= Math.ceil(rcW * 0.54); x++) {
+      if (unbadged.stats.views.rear.cls[y * unbadged.stats.views.rear.W + x] === TRIM) rearHaloTrim++
+    }
+  }
+  assert.equal(rearHaloTrim, 0, `unbadged rear badge zone must clear entire source emblem + halo to PAINT (got ${rearHaloTrim} TRIM texels)`)
   console.log(`  ok   PBR clusters: pillars, roof rails and rockers are trim, ${lone} lone texels, a ${noseBadge.wide}-texel nose emblem, headlamp dark ${lampDark} / bright ${lampBright}`)
 
   // 8. On the real charcoal GLB, where this machine has it (#262): no texel of the gloss-black or matte clusters is paint,
@@ -497,6 +512,10 @@ try {
       assert.ok(mattePaint <= matte * 0.02, `real ${side}: matte cladding texels made paint ${mattePaint}/${matte}`)
       assert.equal(highGlass, 0, `real ${side}: no glass above the side glass band (roof rails)`)
     }
+    const rf = real.stats.views.front
+    let rfGrilleLamp = 0
+    for (let y = 0; y < rf.H; y++) for (let x = 0; x < rf.W; x++) if (Math.abs(x - rf.W * 0.5) < rf.W * 0.21 && rf.cls[y * rf.W + x] === LAMP) rfGrilleLamp++
+    assert.equal(rfGrilleLamp, 0, `real front kidney grille must have 0 LAMP texels (got ${rfGrilleLamp})`)
     console.log(`  ok   real bmw-views2-colour.glb: gloss-black and matte clusters are not paint, no glass on the roof rails`)
   } else console.log(`  skip real-GLB cluster check: ${realGlb} is not on this machine`)
   console.log('bake-mesh: ok')

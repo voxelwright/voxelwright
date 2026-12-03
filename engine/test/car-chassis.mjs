@@ -279,4 +279,15 @@ test('told.ts SKIN_CLIP = 16 decodes header, signed offsets, float params, and b
   assert.equal(read(badDim).skinClips.length, 0, 'read() stops before invalid SKIN_CLIP')
 })
 
+test('avoidKind shifts any colliding steel chassis cell away from paintKind', () => {
+  for (const avoidKind of [CHASSIS_KINDS.firewall, CHASSIS_KINDS.frameRail, CHASSIS_KINDS.batteryCase]) {
+    const res = buildMechanicalInterior(skin, size, { powertrain: 'electric', wells, avoidKind })
+    let hits = 0
+    for (let i = 0; i < res.kinds.length; i++) {
+      if (!skin[i] && res.kinds[i] === avoidKind) hits++
+    }
+    assert.equal(hits, 0, `interior must contain 0 cells equal to avoidKind=${avoidKind}`)
+  }
+})
+
 console.log(`all ${passed} car-chassis checks passed`)

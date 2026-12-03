@@ -797,3 +797,54 @@ export function stripAllGlass(
     centroids: clusterCentroids(removedIndices, carvedMask, size),
   }
 }
+
+/**
+ * Normalized `[s0, s1, y0, y1, w0, w1]` panel fractions matching Rust `PANEL_ZONES` (#584):
+ * `0=frontBumper, 1=rearBumper, 2=hood, 3=trunk, 4=doorL, 5=doorR`.
+ */
+export const PANEL_ZONES: readonly (readonly [number, number, number, number, number, number])[] = [
+  [0.88, 1.00, 0.10, 0.48, 0.04, 0.96], // 0: frontBumper
+  [0.00, 0.12, 0.10, 0.50, 0.04, 0.96], // 1: rearBumper
+  [0.66, 0.92, 0.42, 0.68, 0.10, 0.90], // 2: hood
+  [0.06, 0.24, 0.44, 0.74, 0.10, 0.90], // 3: trunk
+  [0.29, 0.69, 0.14, 0.66, 0.00, 0.18], // 4: doorL
+  [0.29, 0.69, 0.14, 0.66, 0.82, 1.00], // 5: doorR
+]
+
+/**
+ * Computes the deterministic coarse 10 cm `[x0, y0, z0, x1, y1, z1]` bounding box (inclusive-exclusive)
+ * for breakaway panel `panelIdx` (`0..5`) on a chassis of `size` coarse cells facing `front` (`0=+x, 1=-x, 2=+z, 3=-z`).
+ * Matches Rust `panel_local_box` in `engine/core/src/bodies/living.rs` verbatim (#584).
+ */
+export function panelCoarseBox(
+  size: SkinVec3,
+  front: VehicleFront,
+  panelIdx: number,
+): readonly [number, number, number, number, number, number] {
+  const idx = Math.max(0, Math.min(5, Math.floor(panelIdx)))
+  const zone = PANEL_ZONES[idx]
+  const span = (n: number, f0: number, f1: number): [number, number] => {
+    if (n <= 0) return [0, 0]
+    const a = Math.min(n - 1, Math.max(0, Math.floor(Math.fround(n * Math.fround(f0)))))
+    const b = Math.min(n, Math.max(a + 1, Math.ceil(Math.fround(n * Math.fround(f1)))))
+    return [a, b]
+  }
+  const [s0, s1, y0, y1, w0, w1] = zone
+  const [ya, yb] = span(size[1], y0, y1)
+  const f = front & 3
+  let xa: number, xb: number, za: number, zb: number
+  if (f === 0) {
+    ;[xa, xb] = span(size[0], s0, s1)
+    ;[za, zb] = span(size[2], w0, w1)
+  } else if (f === 1) {
+    ;[xa, xb] = span(size[0], Math.fround(1 - s1), Math.fround(1 - s0))
+    ;[za, zb] = span(size[2], Math.fround(1 - w1), Math.fround(1 - w0))
+  } else if (f === 2) {
+    ;[xa, xb] = span(size[0], Math.fround(1 - w1), Math.fround(1 - w0))
+    ;[za, zb] = span(size[2], s0, s1)
+  } else {
+    ;[xa, xb] = span(size[0], w0, w1)
+    ;[za, zb] = span(size[2], Math.fround(1 - s1), Math.fround(1 - s0))
+  }
+  return [xa, ya, za, xb, yb, zb]
+}

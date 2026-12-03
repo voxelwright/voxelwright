@@ -52,6 +52,12 @@ struct U {
   deform: Deform,
   // Per-window crack origins (#61): front, rear, left, right; each (originX, originY, originZ, strength).
   cracks: array<vec4f, 4>,
+  // Per-corner lamp mask [FL, FR, RL, RR] (0 = dead, 1 = healthy, #584).
+  lampMask: vec4f,
+  // Crop offset into the full-car detail atlas (xyz in fine cells) + charred soot amount (w in 0..1).
+  texOffChar: vec4f,
+  // Original full-car fine grid size (xyz; 0 => use mid*2) + w > 0.5 bypasses detail depth occlusion.
+  detailSpan: vec4f,
 }
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, pad: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16> }
@@ -164,7 +170,7 @@ fn unfold(word: u32) -> vec3f {
   let d = dot(world, u.forward);
   out.pos = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
   out.at = p;
-  out.tex = shaped;
+  out.tex = shaped + u.texOffChar.xyz;
   out.own = lit;
   out.n = n;
   out.seen = world;
@@ -251,27 +257,42 @@ fn behindPane(in: Out) -> vec3f {
   let pane = textureLoad(panes, vec2i(in.pos.xy), 0);
   return select(vec3f(1.0), pane.rgb, pane.a > 0.0 && length(in.seen) > pane.a);
 }
-// Dynamic vehicle lamp emissive (#26): front headlights (warm white, low/high beam), rear tail/brake lamps (crimson,
-// blazing >1.0 HDR into glow.ts when braking/handbraking), and crisp white reverse lamps when gear == -1.
-fn vehicleLamp(in: Out, albedo: vec3f) -> vec3f {
+struct LampFrame { along: f32, across: f32, faceFwd: f32, rightSide: bool }
+fn vehicleLampFrame(in: Out) -> LampFrame {
   let ax = i32(round(u.lampAxis));
   var fwd = vec3f(1.0, 0.0, 0.0);
   if (ax == 2) { fwd = vec3f(-1.0, 0.0, 0.0); }
   else if (ax == 3) { fwd = vec3f(0.0, 0.0, 1.0); }
   else if (ax == 4) { fwd = vec3f(0.0, 0.0, -1.0); }
   let lat = vec3f(-fwd.z, 0.0, fwd.x);
-  let mid = vec3f(u.midX, u.midY, u.midZ);
-  let rel = (in.at - in.n * 0.5) - mid;
+  let mid = select(vec3f(u.midX, u.midY, u.midZ), u.detailSpan.xyz * 0.5, u.detailSpan.x > 0.5);
+  let rel = (in.at + u.texOffChar.xyz - in.n * 0.5) - mid;
   let halfLen = max(abs(dot(mid, fwd)), 1.0);
   let halfWide = max(abs(dot(mid, lat)), 1.0);
-  let along = dot(rel, fwd) / halfLen;
-  let across = abs(dot(rel, lat)) / halfWide;
-  let faceFwd = dot(in.n, fwd);
-  let head = max(u.lampHead, 0.0);
-  let brake = max(u.lampBrake, 0.0);
-  let rev = max(u.lampRev, 0.0);
+  let latCoord = dot(rel, lat);
+  return LampFrame(dot(rel, fwd) / halfLen, abs(latCoord) / halfWide, dot(in.n, fwd), latCoord >= 0.0);
+}
+fn cornerMaskOf(lf: LampFrame) -> f32 {
+  if (lf.along > 0.35 && lf.faceFwd > -0.5) {
+    return select(u.lampMask.x, u.lampMask.y, lf.rightSide);
+  }
+  if (lf.along < -0.35 && lf.faceFwd < 0.5) {
+    let corner = select(u.lampMask.z, u.lampMask.w, lf.rightSide);
+    return select(corner, max(u.lampMask.z, u.lampMask.w), lf.across <= 0.16);
+  }
+  return select(select(u.lampMask.z, u.lampMask.w, lf.rightSide), select(u.lampMask.x, u.lampMask.y, lf.rightSide), lf.along >= 0.0);
+}
+// Dynamic vehicle lamp emissive (#26): front headlights (warm white, low/high beam), rear tail/brake lamps (crimson,
+// blazing >1.0 HDR into glow.ts when braking/handbraking), and crisp white reverse lamps when gear == -1.
+fn vehicleLamp(in: Out, albedo: vec3f, lf: LampFrame, cornerMask: f32) -> vec3f {
+  let along = lf.along;
+  let across = lf.across;
+  let faceFwd = lf.faceFwd;
+  let head = max(u.lampHead, 0.0) * cornerMask;
+  let brake = max(u.lampBrake, 0.0) * cornerMask;
+  let rev = max(u.lampRev, 0.0) * cornerMask;
   // Negative u.lampRev drives 4-way amber hazard blinkers (works in broad daylight even when headlights are off).
-  let hazard = max(-u.lampRev, 0.0);
+  let hazard = max(-u.lampRev, 0.0) * cornerMask;
   // Autonomous sensor status cyan/mint LEDs stay crisply lit regardless of headlight mode.
   let cyan = albedo.b > albedo.r * 1.4 && albedo.g > albedo.r * 1.3;
   if (cyan) { return albedo * (1.45 + min(head, 1.0) * 0.6); }
@@ -336,7 +357,7 @@ fn detailView(at: vec2f, lo: vec2f, span: vec2f, layer: i32, dx: vec2f, dy: vec2
   let q = lo + clamp(at, vec2f(0.5), span - 0.5);
   let lamps = DETAIL_LAMPS + (lo + clamp(at, vec2f(2.0), span - 2.0)) * 0.25;
   let what = textureSampleLevel(detailTex, detailSamp, lamps / DETAIL_LAYER, layer, 0.0);
-  let seen = 1.0 - smoothstep(3.5, 5.5, deep - what.b * 255.0);
+  let seen = select(1.0 - smoothstep(3.5, 5.5, deep - what.b * 255.0), 1.0, u.detailSpan.w > 0.5);
   return array<vec4f, 2>(textureSampleGrad(detailTex, detailSamp, q / DETAIL_LAYER, layer, dx / DETAIL_LAYER, dy / DETAIL_LAYER), vec4f(what.r, what.g, 0.0, seen));
 }
 fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
@@ -351,7 +372,8 @@ fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
   let sum = w.x + w.y + w.z + w.w;
   if (sum < 0.0001) { return Detail(vec4f(0.0), 0.0, 0.0, 0.0); }
   // How deep the face lies in the look from each side, in its finest cells (four texels each).
-  let far = vec3f(u.midX, u.midY, u.midZ) * 2.0 * per;
+  let fullSize = select(vec3f(u.midX, u.midY, u.midZ) * 2.0, u.detailSpan.xyz, u.detailSpan.x > 0.5);
+  let far = fullSize * per;
   var got = vec4f(0.0);
   var what = vec2f(0.0);
   var all = 0.0;
@@ -435,12 +457,25 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   let open = select(in.open, mix(0.38, 1.0, smoothstep(0.0, 0.78, (in.open - 0.38) / 0.62)), soft && polished);
   var coat = 1.0;
   var brokenLamp = 0.0;
-  if (in.hasSmooth != 0u && in.wear.x > 0.001) {
-    if (lamp) {
+  let hasLampAxis = u.lampAxis != 0.0;
+  var lf = LampFrame(0.0, 0.0, 0.0, false);
+  var cornerMask = 1.0;
+  if (hasLampAxis) {
+    lf = vehicleLampFrame(in);
+    cornerMask = cornerMaskOf(lf);
+  }
+  if (lamp) {
+    if (in.hasSmooth != 0u && in.wear.x > 0.001) {
       brokenLamp = deformLamp(in.wear.x);
+    }
+    if (hasLampAxis) {
+      brokenLamp = max(brokenLamp, smoothstep(0.15, 0.02, cornerMask));
+    }
+    if (brokenLamp > 0.001) {
       albedo = mix(albedo, vec3f(0.026, 0.029, 0.034), brokenLamp);
       rough = mix(rough, 0.68, brokenLamp);
-    } else if (polished) {
+    }
+  } else if (in.hasSmooth != 0u && in.wear.x > 0.001 && polished) {
       // Only the closest contact leaves a transfer mark. The strike direction and
       // its sideways tangent give a bent panel the same scar from every camera.
       var nearest = 2.0;
@@ -491,7 +526,17 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
         rough = mix(rough, 0.94, seam);
         coat *= (1.0 - lipBand * 0.82) * (1.0 - seam);
       }
-    }
+  }
+  let ch = clamp(u.texOffChar.w, 0.0, 1.0);
+  if (ch > 0.001) {
+    let sootNoise = deformNoise(in.tex * 0.19) * 0.55 + deformNoise(in.tex * 0.53 + vec3f(7.1, 3.4, 9.2)) * 0.45;
+    let scorchMask = clamp(ch * (0.68 + 0.45 * sootNoise), 0.0, 1.0);
+    let scorchCol = mix(vec3f(0.014, 0.013, 0.015), vec3f(0.052, 0.045, 0.042), sootNoise);
+    albedo = mix(albedo, scorchCol, scorchMask * mix(0.82, 0.96, select(0.0, 1.0, polished)));
+    rough = mix(rough, 0.95, ch);
+    coat *= (1.0 - ch);
+    glazed *= (1.0 - ch);
+    brokenLamp = max(brokenLamp, ch);
   }
   let worldP = in.seen + u.eye;
   var direct = max(dot(n, u.sun), 0.0);
@@ -501,14 +546,14 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
     let sunny = sunlit(worldP, in.facing, 0u);
     if (sunny >= 0.0) { direct *= sunny; }
   }
-  let dynLamp = lamp && u.lampAxis != 0.0;
+  let dynLamp = lamp && hasLampAxis;
   var col = shade(albedo, n, rd, u.sun, direct, open, select(rough, 0.18, dynLamp), select(m.glow * (1.0 - brokenLamp), 0.0, dynLamp));
   // A lamp the picture draws shines as the picture has it: a tail lamp where it is red, brightest where it is.
   // (A red one at a fifth of the strength a lamp of cells has, and two fifths when braking: the whole of a lens
   // shines here and not a few cells of it, and at full strength the picture's tone took a braking car's lamps to
   // white, as its reversing lamps are.)
   if (dynLamp) {
-    var shine = vehicleLamp(in, albedo) * (1.0 - brokenLamp);
+    var shine = vehicleLamp(in, albedo, lf, cornerMask) * (1.0 - brokenLamp);
     if (pictured) { shine *= lens * smoothstep(0.02, 0.22, dot(albedo, vec3f(0.3, 0.6, 0.1))) * select(1.0, select(0.22, 0.42, shine.r > 5.0), shine.g < shine.r * 0.2); }
     col += shine;
   }
@@ -519,7 +564,7 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   // A lamp the picture draws is under a clear polycarbonate cover (#262): it mirrors the street as glass does, strongly
   // at a glance, and takes the sun as a tight hot spot; by day a headlamp's cool white light guides glow a little (not
   // so much as to bloom), its dark reflector housing staying dark.
-  if (pictured && lens > 0.05 && !lining && !fromSeat) {
+  if (pictured && lens > 0.05 && !lining && !fromSeat && ch <= 0.5 && brokenLamp < 0.95) {
     let facingEye = clamp(dot(-rd, n), 0.0, 1.0);
     let fres = 0.06 + 0.56 * pow(1.0 - facingEye, 4.0);
     col = mix(col, streetEnv(reflect(rd, n), open, 0.03), fres * lens * (1.0 - brokenLamp));
@@ -540,7 +585,7 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
     if (townPool > 0.0) { col += albedo * vec3f(1.0, 0.78, 0.48) * townPool * g.weather.z * 1.5; }
   }
   if (localLights.info.x > 0u && !dynLamp) {
-    col += evalLocalLights(worldP, n, rd, albedo, rough, select(0.0, coat, polished), 0.0);
+    col += evalLocalLights(worldP, n, rd, albedo, rough, select(0.0, paintCoat, polished), 0.0);
   }
   let lin = max(col, vec3f(0.0));
   if (u.ghost != 0) {
@@ -815,6 +860,16 @@ export interface Piece {
   deform?: DeformState
   /** Per-window crack origins `[front, rear, left, right]` in this piece's own cells (#61). None: glass is whole. */
   cracks?: (readonly [number, number, number] | null)[]
+  /** Per-corner lamp mask `[FL, FR, RL, RR]` in `0..1` (`0` = dead, `1` = healthy, #584). */
+  lampMask?: readonly [number, number, number, number]
+  /** Offset from cropped skin coordinates back into the full vehicle fine grid (in fine cells, #584). */
+  texOffset?: readonly [number, number, number]
+  /** Full uncropped fine grid size `[w, h, d]` when rendering a cropped skin piece (#584). */
+  detailSpan?: readonly [number, number, number]
+  /** Bypasses detail-atlas depth occlusion for thin detached/cropped panels (#584). */
+  croppedDetail?: boolean
+  /** Charred soot factor in `0..1` for burned vehicle hulks (#584). */
+  charred?: number
   destroy(): void
 }
 
@@ -974,8 +1029,10 @@ function emittersOf(born: Born): readonly PieceEmitter[] {
   return out
 }
 
-/** A piece's own numbers (struct U): twelve rows of four, its dents, then four per-window crack origins. */
-const OWN = 192, DEFORM_AT = OWN / 4, CRACKS_BYTES = 16 * 4, CRACKS_AT = (OWN + DEFORM_BYTES) / 4, UNIFORMS = OWN + DEFORM_BYTES + CRACKS_BYTES
+/** A piece's own numbers (struct U): twelve rows of four, its dents, four window crack origins, lampMask, texOffChar, detailSpan. */
+const OWN = 192, DEFORM_AT = OWN / 4, CRACKS_BYTES = 16 * 4, CRACKS_AT = (OWN + DEFORM_BYTES) / 4
+const LAMP_MASK_AT = CRACKS_AT + 16, TEX_OFF_CHAR_AT = LAMP_MASK_AT + 4, DETAIL_SPAN_AT = TEX_OFF_CHAR_AT + 4
+const UNIFORMS = OWN + DEFORM_BYTES + CRACKS_BYTES + 48 // 512 bytes (fits uniformStride=512)
 
 /**
  * A look's faces as the GPU takes them, six words a face: the solid ones first, then the glass, each with its corners'
@@ -1668,6 +1725,17 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           if (c && strength > 0) { f[o] = c[0]; f[o + 1] = c[1]; f[o + 2] = c[2]; f[o + 3] = strength }
           else { f[o] = 0; f[o + 1] = 0; f[o + 2] = 0; f[o + 3] = 0 }
         }
+        const lm = piece.lampMask, lo = base + LAMP_MASK_AT
+        if (lm) { f[lo] = lm[0]; f[lo + 1] = lm[1]; f[lo + 2] = lm[2]; f[lo + 3] = lm[3] }
+        else { f[lo] = 1; f[lo + 1] = 1; f[lo + 2] = 1; f[lo + 3] = 1 }
+        const to = piece.texOffset, xo = base + TEX_OFF_CHAR_AT
+        if (to) { f[xo] = to[0]; f[xo + 1] = to[1]; f[xo + 2] = to[2] }
+        else { f[xo] = 0; f[xo + 1] = 0; f[xo + 2] = 0 }
+        f[xo + 3] = piece.charred ?? 0
+        const ds = piece.detailSpan, so = base + DETAIL_SPAN_AT
+        if (ds) { f[so] = ds[0]; f[so + 1] = ds[1]; f[so + 2] = ds[2] }
+        else { f[so] = 0; f[so + 1] = 0; f[so + 2] = 0 }
+        f[so + 3] = piece.croppedDetail ? 1 : 0
         const faces = facesOf(piece, true, t0)
         if (faces.glass) { preparedGlass = true; glassPieces++ }
         drawnFaces += faces.count
