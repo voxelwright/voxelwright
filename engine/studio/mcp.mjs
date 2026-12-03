@@ -21,6 +21,38 @@ export const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const MCP_SERVER_INFO = { name: 'voxelwright-game', version: '1.0.0' }
 export const BRIDGE_STATE_PATH = join(homedir(), '.village', 'engine', 'studio', 'bridge-runtime.json')
 
+const bufferFrameSchema = {
+  type: 'object',
+  properties: {
+    width: { type: 'integer', minimum: 1 },
+    height: { type: 'integer', minimum: 1 },
+    samples: { type: 'array', items: { type: 'number' }, description: 'Nine values per pixel: linear RGB, surfaceAux RGBA, velocity XY.' },
+    vis0: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['visSurfTag', 'packed'] },
+        values: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 0xffffffff } },
+      },
+      required: ['kind', 'values'],
+      additionalProperties: false,
+    },
+  },
+  required: ['width', 'height', 'samples'],
+  additionalProperties: false,
+}
+
+const bufferCaptureSchema = {
+  ...bufferFrameSchema,
+  description: 'The capture field returned by bufferCapture.',
+  properties: { ...bufferFrameSchema.properties, previous: bufferFrameSchema },
+}
+
+const bufferLimitSchema = {
+  type: 'object',
+  properties: { rmse: { type: 'number', minimum: 0 }, p99: { type: 'number', minimum: 0 } },
+  additionalProperties: false,
+}
+
 export const CORE_GAME_TOOLS = [
   {
     name: 'game_session_list',
@@ -178,11 +210,21 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_debug',
-    description: 'Control engine debug flags and core hot-reload: pause/resume rendering, step N frames (restoring prior pause state), toggle shadows/mirrors/heat/flags, or hot-swap core.wasm via recoreUrl (reports coreReverted and moverRecored). For plugin reload or full worktree verification, use game_worktree_verify.',
+    description: 'Control engine debug flags and core hot-reload: pause/resume rendering, step N frames (restoring prior pause state), toggle shadows/mirrors/heat/flags, or hot-swap core.wasm via recoreUrl (reports coreReverted and moverRecored). For plugin reload or full worktree verification, use game_worktree_verify. Use action for render buffer QA.',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
+        action: { type: 'string', enum: ['bufferCapture', 'bufferDiff'], description: 'Capture render buffers from a session if available, or compare two captures without a session. Use these actions separately from debug controls.' },
+        baseline: bufferCaptureSchema,
+        candidate: bufferCaptureSchema,
+        mode: { type: 'string', enum: ['comparison', 'adjacent'], description: 'For bufferDiff, compare synchronized captures across runs (default), or consecutive frames within one run.' },
+        limits: {
+          type: 'object',
+          properties: { geometry: bufferLimitSchema, lighting: bufferLimitSchema, 'temporal-flicker': bufferLimitSchema },
+          additionalProperties: false,
+          description: 'Optional bufferDiff thresholds by signal.',
+        },
         paused: { type: 'boolean' },
         stepFrames: { type: 'integer', minimum: 1, maximum: 120 },
         shadows: { type: 'boolean' },
@@ -355,6 +397,19 @@ export function createMcpHandler(hub, { agentId = 'mcp' } = {}) {
       if (name === 'game_worktree_verify') {
         const res = await hub.verifyWorktree(args)
         return jsonContent(res)
+      }
+      if (name === 'game_debug' && args?.action !== undefined) {
+        switch (args.action) {
+          case 'bufferCapture':
+            return jsonContent(await hub.bufferCapture(args.sessionId))
+          case 'bufferDiff': {
+            const { baseline, candidate, mode, limits } = args
+            if (!baseline || !candidate) return errorResult('bufferDiff requires baseline and candidate captures.')
+            return jsonContent(hub.diffBufferCaptures(baseline, candidate, { mode, limits }))
+          }
+          default:
+            return errorResult(`Unknown game_debug action: ${args.action}`)
+        }
       }
 
       // Dynamic StudioExtension tool dispatch (prefer explicit sessionId, never pin to first session #391)
