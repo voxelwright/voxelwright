@@ -1,3 +1,4 @@
+import { heroFaceCovered, type WornHero } from './hero-vehicle.ts'
 // A body on its way (#140, #146). While it moves it is not cells of the world, so the rays do
 // not see it: it is drawn as its outside faces, rows of them merged in the core, over the
 // marched picture and tested against its depth. The faces are sent to the GPU once; each frame
@@ -1396,6 +1397,7 @@ export interface Piece {
   born: Born
   /** A living look keeps its intact fine skin for a local break and repair. */
   skin?: Uint16Array
+  hero?: WornHero
   opening?: CrashOpening
   /** Its middle of mass in the world's finest cells, and its turn (x, y, z, w). */
   pos: [number, number, number]
@@ -1464,7 +1466,7 @@ export interface Pieces {
   /** Gives a piece made unshared new faces (and smooth words) for the same look: its square faces once its smooth ones are made (#38). Nothing for one destroyed. */
   refit(piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>): void
   /** Culls visible pieces (6-plane sphere + tight AABB, zero-GC) and writes per-piece uniform/deformed-mesh buffers before a render pass begins; when `encoder` is supplied, also dispatches `createIndirectCuller` on the GPU. Optional `minYCells` skips pieces below an elevation floor (e.g. outdoor street props while inside a sky-elevated interior). Returns true when at least one piece will draw. */
-  prepare(to: Target, view: View, sun: readonly [number, number, number], mirrors?: boolean, encoder?: GPUCommandEncoder, minYCells?: number, temporal?: OverlayTemporal): boolean
+  prepare(to: Target, view: View, sun: readonly [number, number, number], mirrors?: boolean, encoder?: GPUCommandEncoder, minYCells?: number, temporal?: OverlayTemporal, advanceHistory?: boolean): boolean
   /** Records the prepared solid faces into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   /** Records the prepared glass into the same pass, after everything solid that may be seen through it (people, signs, crumbs): its nearest pane's depth is written. */
@@ -1622,7 +1624,7 @@ export interface SortFacesScratch {
   mask(need: number): Uint8Array<ArrayBuffer>
 }
 
-export function sortFaces(born: Born, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch) {
+export function sortFaces(born: Born, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch, heroPiece?: Piece) {
   const all = born.faces, smooth = born.smooth, total = all.length / 2
   const spheres: number[] = []
   if (deform?.dentCount) {
@@ -1646,9 +1648,10 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
     }
     boxes.push(x0, y0, z0, x1, y1, z1)
   }
-  const hasSplit = spheres.length > 0 || boxes.length > 0
+  const hasSplit = !!heroPiece || spheres.length > 0 || boxes.length > 0
   const needsSplit = (a: number, b: number): boolean => {
     const long = (b & 255) || 1
+    if (heroPiece) return true
     if (long <= 1 && !boxes.length) return false
     const sx = a & 1023, sy = (a >>> 10) & 1023, sz = (a >>> 20) & 1023
     const axis = (b >>> 8) & 3
@@ -1729,6 +1732,7 @@ export function sortFaces(born: Born, deform: DeformState | undefined, openings:
       for (let k = 0; k < long; k++) {
         // Along x for faces that look along y or z, along z for those that look along x (pieces.ts `vs`).
         const start = axis === 0 ? a + (k << 20) : a + k
+        if (heroPiece && heroFaceCovered(heroPiece, start & 1023, (start >>> 10) & 1023, (start >>> 20) & 1023, axis, (b >>> 10) & 1, mat)) continue
         if (openings[0]?.removed.has(start) || openings[1]?.removed.has(start)) continue
         sorted[at * 6] = start >>> 0; sorted[at * 6 + 1] = ((b & ~255) | 1) >>> 0
         if (smooth) {
@@ -1775,14 +1779,14 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   const detailView = () => detailTexture.createView({ dimension: '2d-array' })
   const shared = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: both, buffer: {} }, { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shared] })
-  const drawn = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true) => device.createRenderPipelineAsync({
+  const drawn = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format): GPURenderPipelineDescriptor => ({
     label: `pieces ${entryPoint}`, layout,
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 24, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }, { shaderLocation: 1, offset: 4, format: 'uint32' }, { shaderLocation: 2, offset: 8, format: 'uint32x4' }] }] },
     fragment: {
       module,
       entryPoint,
       targets: [
-        { format, ...(near ? { writeMask: 0 } : glass ? { blend: { color: glass, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } } : {}) },
+        { format: targetFormat, ...(near ? { writeMask: 0 } : glass ? { blend: { color: glass, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } } : {}) },
         ...(writeVel ? [{ format: VELOCITY_FORMAT, ...(velWriteMask ? {} : { writeMask: 0 }) }] : []),
       ],
     },
@@ -1790,19 +1794,22 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     // The glass after everything solid: its nearest pane's depth laid (near), then tinted and lit at that depth only.
     depthStencil: { format: 'depth24plus', depthWriteEnabled: !glass || near, depthCompare: glass && !near ? 'less-equal' : 'less' },
   })
+  const compile = (...args: Parameters<typeof drawn>) => device.createRenderPipelineAsync(drawn(...args))
   const [pipeline, nearest, tint, glint, pipelineVel, nearestVel, tintVel, glintVel, culler] = await Promise.all([
-    drawn('fs'),
-    drawn('fs_near', undefined, true),
-    drawn('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
-    drawn('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
-    drawn('fs_vel', undefined, false, true, true),
-    drawn('fs_near_vel', undefined, true, true, true),
-    drawn('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
-    drawn('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
+    compile('fs'),
+    compile('fs_near', undefined, true),
+    compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
+    compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
+    compile('fs_vel', undefined, false, true, true),
+    compile('fs_near_vel', undefined, true, true, true),
+    compile('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
+    compile('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
     typeof device.createComputePipelineAsync === 'function'
       ? createIndirectCuller(device, { maxInstances: 4096, maxBuckets: 64, defaultVertexCount: 4 }).catch(() => null)
       : Promise.resolve(null),
   ])
+  let alphaPipes: readonly GPURenderPipeline[] | undefined
+  let preparedAlpha = false
   let lit: { panes: GPUTextureView; group: GPUBindGroup } | null = null
   const litFor = (panes: GPUTextureView) => {
     if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: shared, entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }, { binding: 4, resource: { buffer: march.tubeLights.buffer } }, { binding: 5, resource: { buffer: march.knobs.buffer } }] }) }
@@ -1940,7 +1947,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   interface Faces { faces: GPUBuffer; first: number; count: number; glass: number; hasLamp: boolean; slab?: FaceSlab; slabSize?: number }
   interface Shared extends Faces { users: number }
   interface Held extends Piece {
-    bent?: { state: DeformState; revision: number; nose?: CrashOpening; mesh: Faces; usedAt: number }
+    bent?: { state?: DeformState; revision?: number; hero?: WornHero; nose?: CrashOpening; mesh: Faces; usedAt: number }
     faces: GPUBuffer
     first: number
     count: number
@@ -1983,11 +1990,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     },
   }
   /** A look's faces on the GPU: the solid ones first, then the glass, each with its corners' smooth words. */
-  const upload = (born: Born, deform?: DeformState, openings: readonly CrashOpening[] = [], useSlab = false): Faces => {
+  const upload = (born: Born, deform?: DeformState, openings: readonly CrashOpening[] = [], useSlab = false, heroPiece?: Piece): Faces => {
     unpooledMasks.length = 0
     let sorted: Uint32Array<ArrayBuffer> | null = null
     try {
-      const res = sortFaces(born, deform, openings, sortScratch)
+      const res = sortFaces(born, deform, openings, sortScratch, heroPiece)
       sorted = res.sorted
       const { count, glass, hasLamp } = res
       if (useSlab && count > 0 && count <= SLAB_MAX_PIECE) {
@@ -2015,18 +2022,18 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   /** The faces a piece is drawn from now: rows overlapping active dents or torn openings are split to 1 cell, undamaged rows stay merged. */
   const facesOf = (piece: Held, allowUpload = true, nowMs = performance.now()): Faces => {
     const state = piece.deform
-    if (!state?.dentCount) {
+    if (!state?.dentCount && !piece.hero) {
       if (piece.bent) { release(piece.bent.mesh); piece.bent = undefined }
       return piece
     }
-    const nose = state.hoodDamage >= 0.35 ? piece.opening : undefined
-    if (piece.bent && (piece.bent.state !== state || piece.bent.revision !== state.revision || piece.bent.nose !== nose)) {
+    const nose = (state?.hoodDamage ?? 0) >= 0.35 ? piece.opening : undefined
+    if (piece.bent && (piece.bent.state !== state || piece.bent.revision !== state?.revision || piece.bent.nose !== nose || piece.bent.hero !== piece.hero)) {
       release(piece.bent.mesh)
       piece.bent = undefined
     }
     if (!piece.bent) {
       if (!allowUpload) return piece
-      piece.bent = { state, revision: state.revision, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false), usedAt: nowMs }
+      piece.bent = { state, revision: state?.revision, hero: piece.hero, nose, mesh: upload(piece.born, state, nose ? [nose] : [], false, piece.hero ? piece : undefined), usedAt: nowMs }
     } else if (allowUpload) {
       piece.bent.usedAt = nowMs
     }
@@ -2171,6 +2178,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             last.slot = piece.slot
           }
           piece.slot = -1
+          piece.hero?.skin.release()
+          piece.hero = undefined
           piece.skin = undefined
           piece.opening = undefined
           piece.cracks = undefined
@@ -2255,8 +2264,15 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
       return staged
     },
-    prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal) {
+    prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true) {
       const t0 = performance.now()
+      preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
+      if (preparedAlpha && !alphaPipes) alphaPipes = [
+        device.createRenderPipeline(drawn('fs', undefined, false, false, true, 'rgba16float')),
+        device.createRenderPipeline(drawn('fs_near', undefined, true, false, true, 'rgba16float')),
+        device.createRenderPipeline(drawn('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float')),
+        device.createRenderPipeline(drawn('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float')),
+      ]
       visibleCount = 0
       preparedGlass = false
       preparedWriteVel = Boolean(temporal?.writeVelocity)
@@ -2456,7 +2472,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       telemetry.lastStagedCount = staged
       telemetry.lastPrepareMs = performance.now() - t0
 
-      for (let idx = 0; idx < n; idx++) {
+      if (advanceHistory) for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
         if (!piece.cell || !piece.count) { piece.hasPrev = false; continue }
         piece.prevPos[0] = piece.pos[0]; piece.prevPos[1] = piece.pos[1]; piece.prevPos[2] = piece.pos[2]
@@ -2471,7 +2487,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     },
     record(pass) {
       if (!visibleCount || !preparedPanes) return
-      pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
+      pass.setPipeline(preparedAlpha && alphaPipes ? alphaPipes[0] : preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(1, litFor(preparedPanes))
       let boundVbo: GPUBuffer | null = null
       for (let i = 0; i < visibleCount; i++) {
@@ -2494,7 +2510,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       // from its own seat.
       if (preparedGlass) {
         pass.setBindGroup(1, litFor(preparedPanes))
-        const pipes = preparedWriteVel
+        const pipes = preparedAlpha && alphaPipes ? alphaPipes.slice(1, preparedMirrors ? 4 : 3) : preparedWriteVel
           ? (preparedMirrors ? [nearestVel, tintVel, glintVel] : [nearestVel, tintVel])
           : (preparedMirrors ? [nearest, tint, glint] : [nearest, tint])
         for (const panes of pipes) {

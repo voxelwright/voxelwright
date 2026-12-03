@@ -1,3 +1,5 @@
+import { createHeroRenderer, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
+import { heroInstance, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 // The engine's page (#140): a generated city of 10 cm cells, flown through. Raw WebGPU, the
 // core as wasm in workers, nothing else.
 //
@@ -6,7 +8,7 @@
 //   ?at=x,y,z      where to start, metres           ?look=yaw,pitch  degrees
 //   ?fly=1 (on by default at the address /): the flight that measures this device and posts what it found; ?seconds=40 how long it flies
 //   ?shadows=0  ?mirrors=0  ?heat=1 (show how many steps each pixel took)  ?detail=1 (pixels a thing must be wide to be drawn as itself)
-import { offscreen, openGpu, pace, readMappedTimestampBuffer, type Offscreen } from '../probe/gpu.ts'
+import { FAR, NEAR, offscreen, openGpu, pace, readMappedTimestampBuffer, viewProjection, type Offscreen } from '../probe/gpu.ts'
 import { blastCanInk, createInkGate, fxLive, glow, postFx, type BlastFlashState, type GlowSource } from './glow.ts'
 import { createCleave, type Cleave, type CleaveCut } from './cleave.ts'
 import { createRewind, type Rewind } from './rewind.ts'
@@ -51,7 +53,7 @@ import { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader
 import { stunts } from './stunts.ts'
 import { behindAt, person } from './person.ts'
 import { shots } from './shots.ts'
-import { engineOut, engineVent, puffs } from './puffs.ts'
+import { engineOut, engineVent, engineVentRest, puffs } from './puffs.ts'
 import { ball, boxes as boxEdit, clusterBoxes, fineRows, rows, splitWideRemovals, stream, type Edit } from './edits.ts'
 import { people, townsfolk, type Person } from './people.ts'
 import { street as streetOf, type Street } from './street.ts'
@@ -505,6 +507,25 @@ async function main() {
   restirPass = initRestir
   if (restirPass) march.setExternalPasses({ restir: restirPass })
   // Lazy planar wet-floor reflection pass for glossy Studio Podium mode (#630): zero allocations outside podium.
+  let heroRenderer: HeroRenderer | undefined
+  let heroLoading: Promise<HeroRenderer> | undefined
+  const loadHeroRenderer = () => heroLoading ??= createHeroRenderer(device).then(renderer => heroRenderer = renderer)
+  const heroCopies: { texture: GPUTexture; view: GPUTextureView }[][] = [[], []]
+  void device.lost.then(() => { for (const pool of heroCopies) for (const copy of pool) copy.texture.destroy() })
+  const heroSceneCopy = (encoder: GPUCommandEncoder, to: Offscreen, mirrored: boolean, index: number) => {
+    const pool = heroCopies[Number(mirrored)]
+    let copy = pool[index]
+    const [width, height] = to.size
+    if (!copy || copy.texture.width < width || copy.texture.height < height) {
+      const old = copy
+      if (old) void device.queue.onSubmittedWorkDone().then(() => old.texture.destroy(), () => old.texture.destroy())
+      const texture = device.createTexture({ label: 'hero-behind-glass', size: [width, height], format: to.format,
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING })
+      pool[index] = copy = { texture, view: texture.createView() }
+    }
+    encoder.copyTextureToTexture({ texture: to.texture }, { texture: copy.texture }, [width, height])
+    return copy.view
+  }
   const podiumRefl: PodiumReflection = createPodiumReflection(gpu, gpu.sceneFormat)
   // Small Magic (#226) and the live tools (#166): made off the first frame (`spellsReady`), null until they are there.
   let cleave: Cleave | null = null, rewind: Rewind | null = null, grass: Grass | null = null, rubble: AvbdRubble | null = null, combat: CombatTools | null = null
@@ -1610,6 +1631,7 @@ async function main() {
       prevAspect: prevOverlayAspect,
       writeVelocity: taaActive,
     }
+    let heroFrame: HeroFrame | undefined
     let activeProbe: {
       uvs: readonly (readonly [number, number])[]
       scissor: [number, number, number, number]
@@ -1935,22 +1957,67 @@ async function main() {
         grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
       if (!indoors && !off.has('carplay')) carplay?.frame(now, seconds, v.eye)
+      const heroPieces = heroRenderer && !off.has('pieces') && !indoors
+        ? falling.list().filter(p => p.hero && p.cell > 0) : []
+      const prepareHero = (target: Offscreen, camera: View, temporal?: OverlayTemporal, reflected = false) => {
+        if (!heroRenderer || !heroPieces.length) return undefined
+        const origin: [number, number, number] = [Math.floor(camera.eye[0] / 64) * 64, Math.floor(camera.eye[1] / 64) * 64, Math.floor(camera.eye[2] / 64) * 64]
+        const rebase = (c: View): View => ({ ...c, eye: [c.eye[0] - origin[0], c.eye[1] - origin[1], c.eye[2] - origin[2]] })
+        const local = rebase(camera)
+        const instances = heroPieces.flatMap(p => {
+          const radius = Math.hypot(...p.born.size) * p.cell
+          const delta = p.pos.map((n, i) => n - camera.eye[i])
+          const dot = (axis: readonly number[]) => delta[0] * axis[0] + delta[1] * axis[1] + delta[2] * axis[2]
+          const depth = dot(camera.forward)
+          if (depth + radius < NEAR || depth - radius > FAR
+              || Math.abs(dot(camera.up)) > Math.max(0, depth) * camera.tanHalf + radius * 2
+              || Math.abs(dot(camera.right)) > Math.max(0, depth) * camera.tanHalf * target.size[0] / target.size[1] + radius * 2) return []
+          const instance = heroInstance(p, origin)
+          return instance ? [{ instance, depth }] : []
+        }).sort((a, b) => b.depth - a.depth)
+        if (!instances.length) return undefined
+        const frame = heroRenderer.prepare({
+          vp: viewProjection(local, target.size[0] / target.size[1], NEAR, FAR), eye: local.eye, origin,
+          sun: [...march.sun.s, reflected ? 0 : 1], sunColour: march.overlaySun, ambient: march.overlayAmbient,
+          lighting: { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer, reflected },
+          clipBelowY: reflected ? march.tubeLights.stageCenter[1] - origin[1] : undefined,
+          tubeAnchor: [0, 0, 0], tubeLights: march.tubeLights.buffer, knobs: march.knobs.buffer,
+        }, { width: target.size[0], height: target.size[1], format: target.format }, {
+          ndcJitter: temporal?.ndcJitter ?? [0, 0], writeVelocity: temporal?.writeVelocity ?? false,
+          prevVP: temporal?.prevView ? viewProjection(rebase(temporal.prevView), temporal.prevAspect, NEAR, FAR) : undefined,
+          previousOrigin: origin, cameraCut: taaReset, main: !reflected,
+        }, instances.map(({ instance }) => instance), falling.debugView)
+        return { frame, skins: instances.map(({ instance }) => instance.skin) }
+      }
+      const recordHeroGlass = (enc: GPUCommandEncoder, target: Offscreen, prepared: NonNullable<ReturnType<typeof prepareHero>>, reflected: boolean) => {
+        for (const [index, skin] of prepared.skins.entries()) for (const side of [1, 2] as const) {
+          const copy = heroSceneCopy(enc, target, reflected, !reflected && activeProbe ? 2 * index + side - 1 : 0)
+          const colours: GPURenderPassColorAttachment[] = [{ view: target.color, loadOp: 'load', storeOp: 'store' }]
+          if (!reflected && taaActive) colours.push({ view: march.velocityView, loadOp: 'load', storeOp: 'store' })
+          const pass = enc.beginRenderPass({ label: 'hero-glass', colorAttachments: colours,
+            depthStencilAttachment: { view: target.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
+          pass.setViewport(0, 0, target.size[0], target.size[1], 0, 1)
+          prepared.frame.recordGlass(pass, copy, new Set([skin]), side)
+          pass.end()
+        }
+      }
       // Real-time planar wet-floor Studio Podium reflection (#630): render reflected vehicle (pieces + wheels) into a
       // half-res HDR target with an exact det=+1 Y-mirrored camera BEFORE main overlay prepare(), then composite onto
       // the wet concrete floor inside overlay-tbdr so the real car occludes its reflection cleanly.
       let drawPodiumRefl = false
-      if (podiumActive && !indoors && !off.has('pieces') && march.tubeLights.floorGloss > 0.2 && (falling.count > 0 || carWheels.count > 0)) {
+      if (podiumActive && !indoors && !off.has('pieces') && march.tubeLights.floorGloss > 0.2 && (falling.count > 0 || carWheels.count > 0 || heroPieces.length > 0)) {
         const floorY = march.tubeLights.stageCenter[1]
         if (v.eye[1] > floorY + 0.5) {
           const reflView = podiumRefl.mirrorView(v, floorY)
-          const reflTarget = podiumRefl.acquireTarget(to.size)
+          const reflTarget = podiumRefl.acquireTarget(to.size, heroPieces.length > 0)
           const rAx = Math.floor(reflView.eye[0] / 64) * 64
           const rAy = Math.floor(reflView.eye[1] / 64) * 64
           const rAz = Math.floor(reflView.eye[2] / 64) * 64
           march.tubeLights.upload(rAx, rAy, rAz)
-          const rw = !off.has('wheels') && carWheels.prepare(reflTarget, reflView)
-          const rp = falling.prepare(reflTarget, reflView, march.sun.s, (flags & MIRRORS) !== 0)
-          if (rw || rp) {
+          const rw = !off.has('wheels') && carWheels.prepare(reflTarget, reflView, undefined, false)
+          const rp = falling.prepare(reflTarget, reflView, march.sun.s, (flags & MIRRORS) !== 0, undefined, undefined, undefined, false)
+          const reflected = prepareHero(reflTarget, reflView, undefined, true)
+          if (rw || rp || reflected) {
             const reflEnc = device.createCommandEncoder({ label: 'podium-refl' })
             const rpass = reflEnc.beginRenderPass({
               label: 'podium-refl-scene',
@@ -1960,9 +2027,13 @@ async function main() {
             rpass.setViewport(0, 0, reflTarget.size[0], reflTarget.size[1], 0, 1)
             rpass.setScissorRect(0, 0, reflTarget.size[0], reflTarget.size[1])
             if (rw) carWheels.record(rpass)
-            if (rp) { falling.record(rpass); falling.recordGlass(rpass) }
+            if (rp) falling.record(rpass)
+            reflected?.frame.recordOpaque(rpass)
+            if (rp) falling.recordGlass(rpass)
             rpass.end()
+            if (reflected) recordHeroGlass(reflEnc, reflTarget, reflected, true)
             device.queue.submit([reflEnc.finish()])
+            reflected?.frame.submitted()
             drawPodiumRefl = podiumRefl.prepareComposite(
               to.size,
               v,
@@ -1986,6 +2057,9 @@ async function main() {
       const drawTracks = !indoors && !off.has('under') && roadTracks.prepare(to, v, groundUnder, overlayTemporal)
       const drawWheels = !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal)
       const drawPieces = !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal)
+      const mainHero = prepareHero(to, v, overlayTemporal)
+      heroFrame = mainHero?.frame
+      const drawCarplay = () => carplay?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, taaActive ? march.velocityView : null, overlayTemporal)
       const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
       const drawWalkInSigns = !podiumActive && !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       const drawInteriorSigns = !podiumActive && !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
@@ -1998,10 +2072,10 @@ async function main() {
         drawCrumbs = debris.ready
       }
       const drawTubes = !indoors && march.tubeLights.prepare(to.size, v, overlayTemporal)
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0)
       overlayPasses.mask = overlayMask
       overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0)
-      overlayPasses.passes = overlayMask ? 1 : 0
+      overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.skins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + (mainHero && taaActive ? 1 : 0)
       if (overlayMask) {
         if (indoors) {
           // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().
@@ -2026,6 +2100,7 @@ async function main() {
         if (drawTracks) roadTracks.record(pass)
         if (drawWheels) carWheels.record(pass)
         if (drawPieces) falling.record(pass)
+        heroFrame?.recordOpaque(pass)
         if (drawSigns) neighborhood!.recordSigns(pass)
         if (drawWalkInSigns) walkInSys!.recordSigns(pass)
         if (drawInteriorSigns) interiorSys!.recordSigns(pass)
@@ -2033,11 +2108,33 @@ async function main() {
         if (drawCrumbs) debris.record(pass)
         if (drawTubes) march.tubeLights.record(pass)
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
-        if (drawPieces) falling.recordGlass(pass)
+        if (!mainHero && drawPieces) falling.recordGlass(pass)
         pass.end()
+        if (mainHero) {
+          if (!off.has('carplay')) drawCarplay()
+          recordHeroGlass(encoder, to, mainHero, false)
+          if (drawPieces) {
+            const glass = encoder.beginRenderPass({ label: 'overlay-voxel-glass',
+              colorAttachments: taaActive
+                ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: march.velocityView, loadOp: 'load', storeOp: 'store' }]
+                : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+              depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
+            glass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+            falling.recordGlass(glass)
+            glass.end()
+          }
+          if (taaActive) {
+            const aux = encoder.beginRenderPass({ label: 'hero-surface-aux',
+              colorAttachments: [{ view: march.surfaceAuxView, loadOp: 'load', storeOp: 'store' }],
+              depthStencilAttachment: { view: to.depth, depthReadOnly: true } })
+            aux.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+            mainHero.frame.recordAux(aux)
+            aux.end()
+          }
+        }
         // On-demand scissored workbench shader probe pass reading final `to.depth` explicitly so occluded interior faces
         // can never overwrite frontmost visible surface samples regardless of driver early-Z behavior (#584).
-        if (activeProbe && shaderProbeGpu && (drawShade || drawPieces)) {
+        if (activeProbe && shaderProbeGpu && (drawShade || drawPieces || heroFrame)) {
           const probePass = encoder.beginRenderPass({
             label: 'workbench-shader-probe',
             colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
@@ -2050,11 +2147,16 @@ async function main() {
             falling.probeGlass(probePass, shaderProbeGpu.queryBuffer, shaderProbeGpu.outBuffer, to.depth)
           }
           probePass.end()
+          if (heroFrame) {
+            const heroProbe = encoder.beginRenderPass({ label: 'hero-shader-probe',
+              colorAttachments: [{ view: march.surfaceAuxView, loadOp: 'load', storeOp: 'store' }] })
+            heroProbe.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+            heroFrame.recordProbe(heroProbe, shaderProbeGpu, to.depth, activeProbe.scissor)
+            heroProbe.end()
+          }
         }
       }
-      if (!indoors && !off.has('pieces') && !off.has('carplay')) {
-        carplay?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, taaActive ? march.velocityView : null, overlayTemporal)
-      }
+      if (!mainHero && !indoors && !off.has('pieces') && !off.has('carplay')) drawCarplay()
       smoke.billowsEnabled = billowsAsked && !off.has('billows')
       if (!indoors && !off.has('puffs')) smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
       if (combat && !off.has('combat')) combat.draw(encoder, to, v, seconds)
@@ -2210,6 +2312,7 @@ async function main() {
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
+    heroFrame?.submitted()
     if (activeProbe && shaderProbeGpu) {
       const doneProbe = activeProbe
       const srgbSamples: [number, number, number][] = []
@@ -2881,6 +2984,7 @@ async function main() {
   setFineCarLoader(bakeFineCar)
   void firstPicture.then(() => { setTimeout(() => void bakeFineCar().catch(() => {}), 250) })
   const alive = living({
+    heroRenderer: loadHeroRenderer,
     body: () => { const f = me.feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === me.id,
     kind: (x, y, z) => core.world_kind(x, y, z),
@@ -2949,17 +3053,24 @@ async function main() {
       lift: (wheel) => roadTracks.lift(wheel),
       sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5); pillars?.onVehicleSkid([at[0] - 2, at[1], at[2] - 2], [at[0] + 2, at[1], at[2] + 2], [0, 1, 0], Math.min(1, 0.35 + strength * 0.5)) },
       // A hard crash (#37, #62): road dust, tight wreck cluster of painted body chips, dark bumper trim pieces, and glinting glass shards near the impact.
-      crash: (at, strength, kind, glass) => {
+      crash: (at, strength, kind, glass, panel) => {
         const c = hue(kind)
         smoke.crash(at, strength)
-        debris.burst(at, 1.1, Math.round(2 + strength * 2), [c[0] * 0.92, c[1] * 0.92, c[2] * 0.92], 0.26, 15, 0.08 + strength * 0.06, true)
+        if (panel) debris.dust(at, kind, Math.round(6 + strength * 6), [c[0], c[1], c[2]], panel)
+        else debris.burst(at, 1.1, Math.round(2 + strength * 2), [c[0] * 0.92, c[1] * 0.92, c[2] * 0.92], 0.26, 15, 0.08 + strength * 0.06, true)
         debris.burst(at, 1.1, Math.round(1 + strength * 2), [0.06, 0.06, 0.07], 0.30, 15, 0.07 + strength * 0.05, true)
         if (glass) debris.burst([at[0], at[1] + 0.8, at[2]], 1.0, Math.round(2 + strength * 3), [0.48, 0.55, 0.60], 0.20, 14, 0.09 + strength * 0.06, true)
       },
       shatterGlass: (at, strength) => {
         debris.burst(at, 1.4, Math.round(14 + strength * 18), [0.68, 0.78, 0.86], 0.16, 6.0, 0.48 + strength * 0.25, true)
       },
-      engine: (at, level, dt, source) => source ? smoke.engine(engineVent(source, at), level, dt, engineOut(source)) : smoke.engine(at, level, dt),
+      engine: (at, level, dt, source) => {
+        const hero = source?.hero
+        const thermal = source && hero ? { field: hero.skin.heat, rest: engineVentRest(source, at, source.texOffset ?? [0, 0, 0]),
+          bodyLength: Math.max(hero.original.size[0], hero.original.size[2]) } : undefined
+        if (source) smoke.engine(engineVent(source, at), level, dt, engineOut(source), thermal)
+        else smoke.engine(at, level, dt)
+      },
       rain: () => march.rain,
       day: () => march.day,
       surface: (x, z) => core.top_at(x, z) & 15,
@@ -4420,7 +4531,8 @@ async function main() {
   // realm says. Nothing is made: a visitor drives what was kept.
   /** A kept thing as sf/kept.mjs writes it: its body's cells and each part of its look as a palette and runs. */
   type Runs = { palette: number[]; runs: string; roles?: string[] }
-  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; detail?: { png: string }; fine?: (Runs & { size: [number, number, number]; per: number; low: [number, number, number]; surface?: string })[] }
+  type KeptLook = Runs & { size: [number, number, number]; per: number; low: [number, number, number]; surface?: string }
+  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; detail?: { png: string }; fine?: KeptLook[]; looks?: KeptLook[]; heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown }
   /** Runs (a count and which of the palette, each unsigned LEB128, in base64) as `n` cells; throws where they do not fill exactly `n`. */
   const unrun = <T extends Int32Array | Uint16Array>(r: Runs, n: number, As: { new (n: number): T }): T => {
     const bytes = Uint8Array.from(atob(r.runs), (c) => c.charCodeAt(0)), out = new As(n)
@@ -4513,7 +4625,8 @@ async function main() {
           if (!m) return null
           const cells = unrun(m.body, m.size[0] * m.size[1] * m.size[2], Int32Array)
           const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(k.file, img), () => 0) : 0
-          const fine = m.fine ? await Promise.all(m.fine.map(async (f, idx) => {
+          const keptLooks = m.fine ?? (m.heroMesh ? m.looks?.filter(look => look.per >= 4) : undefined)
+          const fine = keptLooks ? await Promise.all(keptLooks.map(async (f, idx) => {
             const polished = f.roles ? f.palette.map((v, p) => (v && f.roles![p] === 'paint' ? v | 128 : v)) : f.palette
             // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
             const decoded = await askSmoother({ runs: f.runs, kinds: polished, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
@@ -4521,7 +4634,10 @@ async function main() {
             await prebakeLook(fineCells, f.size, Boolean(f.surface) || !(idx > 0 && f.per > 4), f.surface).catch(() => null)
             return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
           })) : undefined
-          return { ...m, cells, fine }
+          let hero: VehicleHero | undefined
+          try { hero = vehicleHero(m, k.file) }
+          catch (error) { console.warn(`${k.file}: ${String(error)}`) }
+          return { ...m, cells, fine, hero }
         }, () => null))
         const making = await keptFiles.get(k.file)
         if (!making || gen !== setDownGen) return null

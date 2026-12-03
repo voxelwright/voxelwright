@@ -1,3 +1,5 @@
+import { heroInstance, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { palette } from './march.ts'
 // Vehicle Workbench adapter (#630): specialized vehicle inspection, destruction staging,
 // camera presets, and lighting states built atop the generalized Asset Workbench (`workbench.ts`).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
@@ -42,6 +44,10 @@ interface VehicleAssetDoc {
   seats?: [number, number, number][]
   eye?: [number, number, number]
   detail?: { png?: string }
+  heroMesh?: VehicleHero['descriptor']
+  heroCharts?: VehicleHero['charts']
+  mechanical?: unknown
+  heroWheels?: unknown
   looks?: VehicleLookSpec[]
   fine?: VehicleLookSpec[]
   variants?: { name: string; body: number[]; looks: number[][] }[]
@@ -120,6 +126,7 @@ function buildMakingFromDoc(
   variantIdx: number,
   low: [number, number, number],
   detailId: number,
+  url: string,
 ): { making: Making; primarySurface?: Uint32Array; primaryKinds?: Uint16Array } {
   const variants = doc.variants ?? []
   const variant = variants[variantIdx]
@@ -155,7 +162,19 @@ function buildMakingFromDoc(
     }
   })
 
+  const hero = vehicleHero(doc, url)
+  if (hero && variant && variant.name !== 'white' && primaryKinds) {
+    const counts = new Uint32Array(256)
+    for (const kind of primaryKinds) if (kind & 128) counts[kind >>> 8]++
+    let most = 0
+    for (let i = 1; i < counts.length; i++) if (counts[i] > counts[most]) most = i
+    if (counts[most]) {
+      const rgb = palette()
+      hero.tint = [rgb[most * 4], rgb[most * 4 + 1], rgb[most * 4 + 2], 1]
+    }
+  }
   const making: Making = {
+    hero,
     name: doc.name || doc.id || 'vehicle',
     cells,
     size: [...doc.size] as [number, number, number],
@@ -172,6 +191,19 @@ function buildMakingFromDoc(
 /** Creates the specialized Vehicle Workbench adapter layered on top of `AssetWorkbench`. */
 export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): AssetWorkbenchAdapter {
   const { alive, send, wake } = deps
+
+  const requireHero = async (thing: Thing) => {
+    if (!thing.hero) return
+    const deadline = performance.now() + 10_000
+    while (performance.now() < deadline) {
+      const status = alive.heroStatus(thing)
+      if (status.status === 'ready') return
+      if (status.status === 'failed') throw new Error(status.error)
+      if (!thing.alive) break
+      await sleep(30)
+    }
+    throw new Error(`Hero mesh unavailable for ${thing.name} (${thing.hero.descriptor.sha256})`)
+  }
 
   const spawnDoc = async (
     doc: VehicleAssetDoc,
@@ -198,7 +230,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       Math.round(anchor[2] - doc.size[2] / 2),
     ]
 
-    const { making, primarySurface, primaryKinds } = buildMakingFromDoc(doc, variantIdx, low, detailId)
+    const { making, primarySurface, primaryKinds } = buildMakingFromDoc(doc, variantIdx, low, detailId, spec.url ?? location.href)
     const before = new Set(host.pieces.list())
     const thing = await alive.spawn(making)
     if (!thing.alive || thing.id === 0) throw new Error(`failed to spawn vehicle "${doc.name || spec.id || 'vehicle'}"`)
@@ -232,6 +264,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       }
       lastY = curY
     }
+    try { await requireHero(thing) } catch (error) { alive.vanish(thing); throw error }
     return { thing, primaryPiece, cabinPiece, primarySurface, primaryKinds }
   }
 
@@ -317,7 +350,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         inspectPieces(): readonly InspectablePiece[] {
           const out: InspectablePiece[] = []
           const chunks = alive.chunks().filter((c) => c.parentId === st.thing.id)
-          if (st.primaryPiece && st.thing.alive && !alive.carved(st.thing)) {
+          if (st.primaryPiece && st.thing.alive && (!alive.carved(st.thing) || st.primaryPiece.hero)) {
             const p = st.primaryPiece
             out.push({
               piece: p,
@@ -332,6 +365,11 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
               roleOf: roleOfVehicleKind,
               provenance: st.provenance,
             })
+          }
+          const cabin = st.cabinPiece
+          if (st.thing.hero && st.thing.alive && cabin?.skin) {
+            out.push({ piece: cabin, kinds: cabin.skin, size: cabin.born.size, per: Math.round(1 / (cabin.cell || .125)),
+              low: [0, 0, 0], label: `${id}:cabin`, roleOf: roleOfVehicleKind })
           }
           for (const c of chunks) {
             out.push({
@@ -348,6 +386,13 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
             })
           }
           return out
+        },
+
+        inspectHero() {
+          return [st.primaryPiece, ...alive.chunks().filter(c => c.parentId === st.thing.id).map(c => c.piece)].flatMap(piece => {
+            const instance = piece && heroInstance(piece, [0, 0, 0])
+            return instance ? [instance] : []
+          })
         },
 
         async setVariant(v) {
@@ -381,6 +426,16 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         },
 
         meta: () => ({
+          renderer: handle.inspectHero?.().length ? 'hero-mesh' : 'voxel',
+          ...(doc.heroMesh !== undefined ? { heroMesh: {
+            descriptor: doc.heroMesh, ...alive.heroStatus(st.thing),
+            instances: handle.inspectHero?.().map(h => ({
+              id: h.skin.id, generation: h.skin.generation, size: h.live?.size ?? st.primarySize,
+              bytes: h.skin.bytes, occupancyRevision: h.live?.revision ?? 0,
+              occupancyBytes: h.live?.kinds.length ?? 0,
+              lastDirtyBytes: h.live?.dirty?.size.reduce((a, b) => a * b, 1) ?? h.live?.kinds.length ?? 0,
+            })),
+          } } : {}),
           thingId: st.thing.id,
           alive: st.thing.alive,
           carved: alive.carved(st.thing),
@@ -607,6 +662,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
             lastY = curY
           }
           await nextFrames(3)
+          await requireHero(st.thing)
           return { ok: true, method: 'in-place', alive: st.thing.alive }
         }
         // Respawn cleanly when cleaved/shattered into a non-living wreck — clear all leftover chunks/craters first!

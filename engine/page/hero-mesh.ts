@@ -1,7 +1,8 @@
 // HMS1 exterior skins. Drawn over the authoritative fine core in its original rest coordinates.
 import { DEPTH, shader } from '../probe/gpu.ts'
-import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
-import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, packRestDeform, type DeformState, type DeformVec3 } from './deform.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
+import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, deformPointCpu, packRestDeform, type DeformState, type DeformVec3 } from './deform.ts'
+import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_STRUCT, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_BYTES } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs.ts'
 import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_BYTES, type ShaderProbeGpu } from './shader-probe.ts'
@@ -195,28 +196,57 @@ export interface HeroArchetypeBytes {
 }
 interface Asset {
   readonly mesh: MeshData
+  readonly draws: readonly DrawRange[]
   readonly size: V3
   readonly vertex: GPUBuffer
   readonly index: GPUBuffer
   readonly chart: GPUBuffer
   readonly atlas: GPUTexture
+  readonly backing: Uint8Array<ArrayBuffer>
   readonly baseline: GPUTexture
   readonly bytes: HeroArchetypeBytes
+}
+function resolveDrawCharts(mesh: MeshData, charts: readonly HeroChart[]) {
+  for (const chart of charts) {
+    if (!Array.isArray(chart) || chart.length !== 6 || !chart.every(Number.isFinite)) throw new Error('Invalid hero chart')
+    const [, , u, v, w, h] = chart
+    if (Math.min(u, v) < 0 || Math.min(w, h) <= 0 || u + w > 1 || v + h > 1) throw new Error('Invalid hero chart rectangle')
+  }
+  const indices = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+  const vertices = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const draws: DrawRange[] = []
+  const rects: number[] = []
+  const push = (range: DrawRange, first: number, end: number, chart?: HeroChart) => {
+    draws.push({ ...range, first, count: end - first })
+    rects.push(...(chart ? chart.slice(2) : [0, 0, 1, 1]))
+  }
+  for (const range of mesh.ranges) {
+    const choices = charts.filter(c => c[0] === range.layer && c[1] === range.subrole)
+    const end = range.first + range.count
+    if (choices.length < 2) { push(range, range.first, end, choices[0]); continue }
+    // One semantic subrole can own separate charts, e.g. the two roundels.
+    // HMS1 stores atlas UVs, which identify the chart without changing its format.
+    let first = range.first, previous: HeroChart | undefined
+    for (let i = first; i < end; i += 3) {
+      let u = 0, v = 0
+      for (let j = 0; j < 3; j++) {
+        const offset = indices.getUint16((i + j) * 2, true) * VERTEX_BYTES
+        u += vertices.getUint16(offset + 12, true) / (3 * 65535)
+        v += vertices.getUint16(offset + 14, true) / (3 * 65535)
+      }
+      const chart = choices.find(([, , x, y, w, h]) => u >= x - .00002 && v >= y - .00002 && u <= x + w + .00002 && v <= y + h + .00002)
+      if (!chart) throw new Error('Hero triangle falls outside its detail charts')
+      if (chart !== previous && i > first) { push(range, first, i, previous); first = i }
+      previous = chart
+    }
+    push(range, first, end, previous)
+  }
+  return { draws, rects: Float32Array.from(rects) }
 }
 function uploadAsset(device: GPUDevice, mesh: MeshData, input: HeroAssetInput): Asset {
   const { baseline, charts = [] } = input
   if (extent(device, baseline.size) !== baseline.kinds.length) throw new RangeError('Invalid hero baseline grid')
-  const rects = new Float32Array(mesh.ranges.length * 4)
-  for (const [i, range] of mesh.ranges.entries()) {
-    const chart = charts.find(([layer, role]) => layer === range.layer && role === range.subrole)
-    if (chart) {
-      const [, , u, v, w, h] = chart
-      if (![u, v, w, h].every(Number.isFinite) || Math.min(u, v, w, h) < 0 || u + w > 1 || v + h > 1) {
-        throw new Error('Invalid hero chart rectangle')
-      }
-      rects.set([u, v, w, h], i * 4)
-    } else rects.set([0, 0, 1, 1], i * 4)
-  }
+  const { draws, rects } = resolveDrawCharts(mesh, charts)
   const vertex = uploadBuffer(device, 'hero-vertices', mesh.vertices, GPUBufferUsage.VERTEX)
   const index = uploadBuffer(device, 'hero-indices', mesh.indices, GPUBufferUsage.INDEX)
   const chart = uploadBuffer(device, 'hero-charts', rects, GPUBufferUsage.VERTEX)
@@ -229,9 +259,10 @@ function uploadAsset(device: GPUDevice, mesh: MeshData, input: HeroAssetInput): 
     mipBytes += mip.byteLength
     if (side > 1) mip = atlasMip(mip, side)
   }
-  const baselineTexture = volume(device, baseline.size, 'r8uint', heroSurfaceOccupancy(baseline))
+  const backing = heroSurfaceOccupancy(baseline)
+  const baselineTexture = volume(device, baseline.size, 'r8uint', backing)
   const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: baseline.kinds.length }
-  return { mesh, vertex, index, chart, atlas, baseline: baselineTexture, size: [...baseline.size],
+  return { mesh, draws, vertex, index, chart, atlas, backing, baseline: baselineTexture, size: [...baseline.size],
     bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline } }
 }
 
@@ -337,6 +368,8 @@ ${TUBE_LIGHTS_STRUCT}
 ${TUBE_LIGHTS_EVAL_WGSL}
 ${WORKBENCH_KNOBS_STRUCT}
 ${SHADER_PROBE_STRUCTS_WGSL}
+${GLOBALS}
+${LOCAL_LIGHTS_STRUCT}
 
 struct View {
   vp: mat4x4f, prevVP: mat4x4f, jitterSize: vec4f, eye: vec4f,
@@ -350,6 +383,11 @@ struct Instance {
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> tubeLights: TubeLights;
 @group(0) @binding(2) var<uniform> knobs: WorkbenchKnobs;
+@group(0) @binding(3) var<uniform> g: Globals;
+@group(0) @binding(4) var sunMap: texture_2d_array<f32>;
+@group(0) @binding(5) var<uniform> localLights: LocalLights;
+${SUNLIT}
+${localLightsEval()}
 @group(1) @binding(0) var atlas: texture_2d<f32>;
 @group(1) @binding(1) var atlasSampler: sampler;
 @group(1) @binding(2) var opaqueScene: texture_2d<f32>;
@@ -364,6 +402,8 @@ ${SHADER_PROBE_FIND_WGSL}
 override DEBUG: u32 = 0u;
 override PREVIOUS: bool = false;
 override CAP: bool = false;
+override SCENE_LIGHTING: bool = false;
+override PANE_SIDE: u32 = 0u;
 const CUT_CORE = ${HERO_CUT_CORE}u;
 const PI = 3.14159265;
 
@@ -428,7 +468,9 @@ fn supportedCell(p: vec3f) -> vec3i {
   return best;
 }
 fn covered(in: SurfaceVertex, front: bool) -> bool {
+  if (in.world.y < view.tubeAnchor.w) { return false; }
   let layer = in.tags.x;
+  if (layer == 1u && ((PANE_SIDE == 1u && front) || (PANE_SIDE == 2u && !front))) { return false; }
   if (!front && layer != 1u && layer != 5u && layer != CUT_CORE && (obj.sizeMode.w & 4u) == 0u && (in.tags.y & 4u) == 0u) { return false; }
   for (var i = 0; i < obj.crop.w; i++) {
     if (dot(obj.planes[i], vec4f(in.rest, 1)) < -0.0001) { return false; }
@@ -639,11 +681,11 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let radius = length(uv-.5);
         let rim = aaEdge(radius-.49,aa) - aaEdge(radius-.40,aa);
         let roundel = roundelMark(uv);
-        m.albedo = mix(mix(vec3f(.018,.025,.032),vec3f(.72,.76,.8),roundel),vec3f(.71,.75,.80),rim);
+        m.albedo = mix(mix(vec3f(.022,.041,.09),vec3f(.72,.76,.8),roundel),vec3f(.71,.75,.80),rim);
         m.metal = mix(.24,1,rim);
         m.rough = mix(.24,.19,rim);
       } else if (sub == 6u || sub == 7u) {
-        m.albedo = mix(m.albedo,vec3f(.012,.017,.022),plateMark(uv,aa));
+        m.albedo = mix(vec3f(.72,.75,.70),vec3f(.012,.017,.022),plateMark(vec2f(1.0-uv.x,uv.y),aa));
       }
     }
     default: {
@@ -690,18 +732,36 @@ fn shade(in: SurfaceVertex,m: Material) -> LightTerms {
   let f = clamp(schlick(f0,vh)*knobs.paint1.y,vec3f(0),vec3f(1));
   let coatF = clamp(schlick(vec3f(.04),vh).r*m.coat*knobs.paint1.y,0,1);
   let coatR = clamp(select(.095,knobs.paint0.w,knobs.paint0.w>=0),.045,1);
-  let sun = view.sunColour.rgb * view.sun.w * knobs.lighting0.y * nl;
-  let amb = view.ambient.xyz * knobs.lighting0.z;
+  let studio = 1.0 - min(tubeLights.header.w,1.0)*.90;
+  let anchorP = in.world-view.tubeAnchor.xyz;
+  var visibility = 1.0;
+  if (SCENE_LIGHTING && nl > 0.0 && studio > .11 && view.sun.w > 0.0) {
+    let shadow = sunlit(anchorP,n,0u);
+    visibility = select(shadow,1.0,shadow < 0.0);
+  }
+  let sun = view.sunColour.rgb * view.sun.w * knobs.lighting0.y * nl * studio * visibility;
+  var fill = view.ambient.xyz;
+  if (SCENE_LIGHTING) {
+    let skyLuma = dot(fill,vec3f(.2126,.7152,.0722));
+    fill = mix(fill,vec3f(skyLuma*1.42),smoothstep(.15,.55,view.sunColour.w)*.72);
+  }
+  let amb = fill * knobs.lighting0.z * studio;
   let reflectionDir = reflect(-v,n);
   let horizon = mix(.40,1.75,smoothstep(-.3,.75,reflectionDir.y));
   let zebra = tubeLights.header.w > 1.2;
-  let sky = select(amb*horizon,evalZebraDome(reflectionDir,m.rough*m.rough),zebra)*knobs.lamps0.w;
+  var skyBase = amb*horizon;
+  if (SCENE_LIGHTING) {
+    skyBase = mix(g.skyHorizon.rgb*.13,g.skyZenith.rgb*1.1,smoothstep(-.06,.85,reflectionDir.y))*studio;
+  }
+  let sky = select(skyBase,evalZebraDome(reflectionDir,m.rough*m.rough),zebra)*knobs.lamps0.w;
   let exposure = view.ambient.w * knobs.lighting0.x;
-  let anchorP = in.world-view.tubeAnchor.xyz;
   var diffuse = m.albedo*(1.0-m.metal)*(1.0-coatF)*(sun*(1.0-f)/PI + amb*m.ao)*exposure;
   let coat = sun * specular(coatR,nv,nl,nh)*coatF*exposure;
   var env = ((sun*specular(m.rough,nv,nl,nh)*f+sky*schlick(f0,nv))*(1.0-coatF)
-      + evalTubeLights(anchorP,n,-v,m.albedo,m.rough,m.metal,m.coat,0)*knobs.lighting0.w)*exposure;
+      + evalTubeLights(anchorP,n,-v,m.albedo,m.rough,m.metal,m.coat,0)*knobs.lighting0.w*select(1.0,.32,SCENE_LIGHTING))*exposure;
+  if (SCENE_LIGHTING && studio > .11) {
+    diffuse += evalLocalLights(anchorP,n,-v,m.albedo,m.rough,m.coat,0)*knobs.lighting1.x*exposure;
+  }
   var trans = vec3f(0);
   var opacity = 1.0;
   if (m.optics > 0.5) {
@@ -732,7 +792,16 @@ fn display(in: SurfaceVertex,m: Material) -> vec4f {
     case 3u: { if (CAP) { return vec4f(.22,.23,.24,1); } return heroAtlas(in.uv); }
     case 4u: { return vec4f(m.normal*.5+.5,1); }
     case 5u: { return vec4f(in.supportScuff.w,clamp(length(in.world-(obj.worldMat*vec4f(in.rest,1)).xyz),0,1),0,1); }
-    default: { return vec4f(shade(in,m).hdr,1); }
+    default: {
+      let terms = shade(in,m);
+      if (m.optics == 1.0) {
+        let pixel = clamp(vec2i(in.position.xy),vec2i(0),vec2i(textureDimensions(opaqueScene))-1);
+        let behind = textureLoad(opaqueScene,pixel,0).a;
+        let coverage = max(.06,terms.opacity);
+        return vec4f(terms.hdr,coverage + behind*(1.0-coverage));
+      }
+      return vec4f(terms.hdr,1);
+    }
   }
 }
 struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
@@ -890,6 +959,99 @@ function makeCaps(mesh: MeshData, planes: readonly HeroPlane[], thickness: numbe
 }
 
 /** Per-lineage fine-cell thermal dose. Positions and sigma are in original primary fine cells. */
+export interface HeroHit {
+  triangle: number | null
+  rest: [number, number, number]
+  uv: [number, number]
+  layer: number
+  subrole: number
+  instanceId: HeroSkin['id']
+  distanceCells: number
+}
+
+function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3, maxDistance: number): HeroHit | undefined {
+  const { mesh, backing, size: [w, h, d] } = asset
+  const planes = normalizePlanes(instance.planes ?? [])
+  const restOrigin = instance.deformOrigin ?? [0, 0, 0], scale = instance.deformScale ?? 1
+  const m = instance.worldMat
+  const transform = (p: V3): V3 => {
+    const warped = deformPointCpu(mul(add(p, restOrigin, -1), 1 / scale), [0, 1, 0], instance.deform).pos
+    const [x, y, z] = add(restOrigin, warped, scale)
+    return [m[0]*x + m[4]*y + m[8]*z + m[12], m[1]*x + m[5]*y + m[9]*z + m[13], m[2]*x + m[6]*y + m[10]*z + m[14]]
+  }
+  const backingCell = (p: V3): V3 | undefined => {
+    const [ox, oy, oz] = p.map(Math.floor)
+    let closest: V3 | undefined
+    let best = Infinity
+    for (let y = oy - 1; y <= oy + 1; y++) for (let z = oz - 1; z <= oz + 1; z++) for (let x = ox - 1; x <= ox + 1; x++) {
+      if (x < 0 || x >= w || y < 0 || y >= h || z < 0 || z >= d || !backing[(y*d+z)*w+x]) continue
+      const distance = (x+.5-p[0])**2 + (y+.5-p[1])**2 + (z+.5-p[2])**2
+      if (distance < best) { best = distance; closest = [x, y, z] }
+    }
+    return closest
+  }
+  const cross = (a: V3, b: V3): V3 => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
+  const ray = mul(direction, 1 / (Math.hypot(...direction) || 1))
+  type Vertex = { p: V3; q: V3; n: V3; uv: readonly [number, number]; support: V3; flags: number }
+  let hit: HeroHit | undefined
+  let best = maxDistance
+  const test = (a: Vertex, b: Vertex, c: Vertex, layer: number, subrole: number, triangle: number | null) => {
+    const e = add(b.q, a.q, -1), f = add(c.q, a.q, -1)
+    const perpendicular = cross(ray, f)
+    const det = dot(e, perpendicular)
+    if (Math.abs(det) < 1e-9 || (det < 0 && layer !== 1 && layer !== 5 && layer !== HERO_CUT_CORE && !instance.ejected && !(a.flags & 4))) return
+    const rel = add(eye, a.q, -1), q = cross(rel, e)
+    const u = dot(rel, perpendicular) / det, v = dot(ray, q) / det
+    if (u < 0 || v < 0 || u + v > 1) return
+    const distance = dot(f, q) / det
+    if (distance <= 0 || distance >= best) return
+    const interp = (p: V3, r: V3, s: V3) => add(add(mul(p, 1-u-v), r, u), s, v)
+    const point = interp(a.p, b.p, c.p)
+    if (planes.slice(-4).some(plane => dot(planeNormal(plane), point) + plane[3] < -.0001)) return
+    let cell = backingCell(interp(a.support, b.support, c.support))
+    if (!cell && (layer === 2 || layer === 5)) {
+      const normal = interp(a.n, b.n, c.n)
+      for (const offset of HERO_BACKING_OFFSETS) {
+        cell = backingCell(add(point, normal, offset))
+        if (cell) break
+      }
+    }
+    const live = instance.live
+    if (!cell) return
+    if (live) {
+      const [x, y, z] = add(cell, live.origin, -1), [sx, sy, sz] = live.size
+      if (x < 0 || x >= sx || y < 0 || y >= sy || z < 0 || z >= sz || !live.kinds[(y*sz+z)*sx+x]) return
+    }
+    best = distance
+    hit = { triangle, rest: [...point], uv: [a.uv[0]*(1-u-v)+b.uv[0]*u+c.uv[0]*v, a.uv[1]*(1-u-v)+b.uv[1]*u+c.uv[1]*v],
+      layer, subrole, instanceId: instance.skin.id, distanceCells: distance }
+  }
+  const bytes = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const indices = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+  const vertices: Vertex[] = []
+  for (let i = 0; i < bytes.byteLength; i += VERTEX_BYTES) {
+    const p: V3 = [readHalf(bytes.getUint16(i, true)), readHalf(bytes.getUint16(i+2, true)), readHalf(bytes.getUint16(i+4, true))]
+    let x = Math.max(-1, bytes.getInt16(i+8, true)/32767), y = Math.max(-1, bytes.getInt16(i+10, true)/32767)
+    const z = 1-Math.abs(x)-Math.abs(y)
+    if (z < 0) [x,y] = [(1-Math.abs(y))*Math.sign(x || 1), (1-Math.abs(x))*Math.sign(y || 1)]
+    vertices.push({ p, q: transform(p), support: p, n: mul([x,y,z], 1/Math.hypot(x,y,z)),
+      uv: [bytes.getUint16(i+12, true)/65535, bytes.getUint16(i+14, true)/65535], flags: bytes.getUint8(i+17) })
+  }
+  for (const range of mesh.ranges) for (let i = range.first; i < range.first + range.count; i += 3) {
+    test(vertices[indices.getUint16(i*2, true)], vertices[indices.getUint16(i*2+2, true)], vertices[indices.getUint16(i*2+4, true)],
+      range.layer, range.subrole, i/3)
+  }
+  if (planes.length) {
+    const caps = makeCaps(mesh, planes, Math.max(0, Math.min(1, instance.sheetThickness ?? 1)))
+    const cap = (i: number): Vertex => {
+      const p: V3 = [caps[i], caps[i+1], caps[i+2]]
+      return { p, q: transform(p), support: [caps[i+6], caps[i+7], caps[i+8]], n: [caps[i+3], caps[i+4], caps[i+5]], uv: [0, 0], flags: 0 }
+    }
+    for (let i = 0; i < caps.length; i += 27) test(cap(i), cap(i+9), cap(i+18), HERO_CUT_CORE, 0, null)
+  }
+  return hit
+}
+
 export class HeroHeat {
   readonly size: V3
   private bytes?: Uint8Array<ArrayBuffer>
@@ -948,6 +1110,7 @@ export interface HeroSkin {
   readonly skinParent: number | string
   readonly heat: HeroHeat
   readonly bytes: HeroArchetypeBytes
+  pick(instance: HeroInstance, eye: V3, dir: V3, maxDistance: number): HeroHit | undefined
   release(): void
 }
 export interface HeroInstance {
@@ -979,9 +1142,11 @@ export interface HeroView {
   readonly sunColour: V4
   readonly ambient: V4
   readonly tubeAnchor: V3
+  readonly clipBelowY?: number
   readonly tubeLights: GPUBuffer
   readonly knobs: GPUBuffer
   readonly mirrored?: boolean
+  readonly lighting?: { readonly globals: GPUBuffer; readonly sunMap: GPUTextureView; readonly localLights: GPUBuffer; readonly reflected?: boolean }
 }
 export interface HeroTarget {
   readonly width: number
@@ -1050,7 +1215,7 @@ export interface HeroFrame {
   readonly count: number
   recordOpaque(pass: GPURenderPassEncoder): void
   /** Supply the latest behind-pane copy for layered coloured transmission. */
-  recordGlass(pass: GPURenderPassEncoder, sceneCopy?: GPUTextureView, skins?: ReadonlySet<HeroSkin>): void
+  recordGlass(pass: GPURenderPassEncoder, sceneCopy?: GPUTextureView, skins?: ReadonlySet<HeroSkin>, side?: 0 | 1 | 2): void
   /** Attach surfaceAux with load/store and the final depth attachment as read-only. */
   recordAux(pass: GPURenderPassEncoder): void
   /** Attach a scratch rgba16float colour target, with no depth attachment. */
@@ -1111,6 +1276,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   const module = await shader(device,'hero-mesh',ROUNDEL_WGSL+HERO_SHADER)
   const viewLayout = device.createBindGroupLayout({ label: 'hero-view', entries: [
     uniform(0,HERO_VIEW_BYTES,vStage()), uniform(1,TUBE_LIGHTS_BYTES,fStage()), uniform(2,WORKBENCH_KNOBS_BYTES,fStage()),
+    uniform(3,GLOBALS_BYTES,fStage()), tex(4,'unfilterable-float','2d-array'), uniform(5,LIGHTS_BYTES,fStage()),
   ] })
   const assetLayout = device.createBindGroupLayout({ label: 'hero-asset', entries: [
     tex(0,'float'), { binding: 1, visibility: fStage(), sampler: { type: 'filtering' } }, tex(2,'unfilterable-float'), tex(3,'uint','3d'),
@@ -1130,6 +1296,10 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   const dummyHeat = volume(device,empty,'r8unorm',[0])
   const dummyScene = device.createTexture({ label: 'hero-no-transmission', size: [1,1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
   const dummyOccView = dummyOcc.createView(), dummyHeatView = dummyHeat.createView(), dummySceneView = dummyScene.createView()
+  const dummyGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const dummyLights = device.createBuffer({ size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const dummySun = device.createTexture({ size: [1,1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const dummySunView = dummySun.createView({ dimension: '2d-array' })
   const stride = align(HERO_INSTANCE_BYTES,device.limits.minUniformBufferOffsetAlignment)
   const freeSlots: Slot[] = []
   const pending = new Map<HeroSkin['id'], { generation: number; release(): void }>()
@@ -1141,8 +1311,8 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   function requireAlive() {
     if (dead) throw new Error('Hero renderer is destroyed')
   }
-  function pipe(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView) {
-    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}`
+  function pipe(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView, sceneLighting: boolean, side: number) {
+    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${side}`
     let pipeline = pipes.get(key)
     if (pipeline) return pipeline
     const targets: GPUColorTargetState[] = [{ format, writeMask: kind === 'probe' ? 0 : GPUColorWrite.ALL }]
@@ -1152,7 +1322,8 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       vertex: { module, entryPoint: cap ? 'capVertex' : 'meshVertex', buffers: cap ? capLayout : meshLayout,
         constants: { PREVIOUS: Number(kind === 'colourVel' || kind === 'probe') } },
       fragment: { module, entryPoint: kind, targets,
-        constants: kind === 'colour' || kind === 'colourVel' ? { DEBUG: heroDebugMode(debug), CAP: Number(cap) } : { CAP: Number(cap) } },
+        constants: { CAP: Number(cap), PANE_SIDE: side, ...(kind !== 'aux' ? { SCENE_LIGHTING: Number(sceneLighting) } : {}),
+          ...(kind === 'colour' || kind === 'colourVel' ? { DEBUG: heroDebugMode(debug) } : {}) } },
       primitive: { topology: 'triangle-list', frontFace: mirrored ? 'cw' : 'ccw' },
       depthStencil: kind === 'probe' ? undefined : {
         format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'equal' : 'less',
@@ -1179,7 +1350,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     const old = skins.get(id)
     if (old) dropSkin(old)
     const skin: HeroSkin = { id, generation, skinParent: lineage.value.originId, heat: lineage.value.heat,
-      bytes: lineage.value.asset.bytes, release: () => dropSkin(state) }
+      bytes: lineage.value.asset.bytes, pick: (instance, eye, dir, max) => pickAsset(requireSkin(skin).lineage.value.asset, instance, eye, dir, max), release: () => dropSkin(state) }
     const state: SkinState = { skin, lineage, parent }
     skins.set(id,state)
     return skin
@@ -1202,6 +1373,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     pipes.clear()
     history.clear()
     dummyOcc.destroy(); dummyHeat.destroy(); dummyScene.destroy()
+    dummyGlobals.destroy(); dummySun.destroy(); dummyLights.destroy()
   }
   void device.lost.then(destroy)
 
@@ -1258,7 +1430,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       const poses = new Map<HeroSkin,Pose>()
       const draws: Draw[] = []
       const sceneGroups = new Map<Asset, Map<GPUTextureView,GPUBindGroup>>()
-      const paneCopies = new Map<HeroSkin,GPUTextureView>()
+      const paneCopies = new Map<HeroSkin,Map<number,GPUTextureView>>()
       let ended = false
       const release = () => {
         activeFrames.delete(release)
@@ -1283,11 +1455,14 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       viewWords.set(view.sun,40)
       viewWords.set(view.sunColour,44)
       viewWords.set(view.ambient,48)
-      viewWords.set(view.tubeAnchor,52)
+      viewWords.set([...view.tubeAnchor, view.clipBelowY ?? -1e9],52)
       device.queue.writeBuffer(slot.view,0,viewWords)
       const viewGroup = device.createBindGroup({ layout: viewLayout, entries: [
         { binding: 0, resource: { buffer: slot.view } }, { binding: 1, resource: { buffer: view.tubeLights } },
         { binding: 2, resource: { buffer: view.knobs } },
+        { binding: 3, resource: { buffer: view.lighting?.globals ?? dummyGlobals } },
+        { binding: 4, resource: view.lighting && !view.lighting.reflected ? view.lighting.sunMap : dummySunView },
+        { binding: 5, resource: { buffer: view.lighting && !view.lighting.reflected ? view.lighting.localLights : dummyLights } },
       ] })
 
       const words = new Float32Array(required/4)
@@ -1394,28 +1569,32 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         requireAlive()
         if (ended) throw new Error('Hero frame slot already released')
       }
-      function record(pass: GPURenderPassEncoder, kind: PassKind, glass: boolean, scene?: GPUTextureView, only?: ReadonlySet<HeroSkin>) {
+      function record(pass: GPURenderPassEncoder, kind: PassKind, glass: boolean, scene?: GPUTextureView, only?: ReadonlySet<HeroSkin>, side = 0) {
         requireFrame()
         if (!draws.length) return
         const format = kind === 'aux' || kind === 'probe' ? VIS_NORMAL_FORMAT : target.format
-        pass.setPipeline(pipe(kind,format,mirrored,false,debug))
+        pass.setPipeline(pipe(kind,format,mirrored,false,debug,!!view.lighting,side))
         pass.setBindGroup(0,viewGroup)
         for (const draw of draws) {
           if (only && !only.has(draw.skin)) continue
-          const paneCopy = scene ?? (kind === 'probe' ? paneCopies.get(draw.skin) : undefined)
-          if (glass && scene && kind !== 'probe') paneCopies.set(draw.skin,scene)
+          const paneCopy = scene ?? (kind === 'probe' ? paneCopies.get(draw.skin)?.get(side) : undefined)
+          if (glass && scene && kind !== 'probe') {
+            let copies = paneCopies.get(draw.skin)
+            if (!copies) { copies = new Map(); paneCopies.set(draw.skin,copies) }
+            copies.set(side,scene)
+          }
           pass.setBindGroup(1,glass ? (paneCopy ? groupFor(draw.asset,paneCopy) : draw.glassGroup) : draw.opaqueGroup)
           pass.setBindGroup(2,draw.objectGroup,[draw.offset])
           pass.setVertexBuffer(0,draw.asset.vertex)
           pass.setIndexBuffer(draw.asset.index,'uint16')
-          for (const [k,range] of draw.asset.mesh.ranges.entries()) {
+          for (const [k,range] of draw.asset.draws.entries()) {
             if ((range.layer === 1) !== glass) continue
             pass.setVertexBuffer(1,draw.asset.chart,k*16,16)
             pass.drawIndexed(range.count,1,range.first)
           }
         }
         if (!glass && draws.some(draw => draw.cap)) {
-          pass.setPipeline(pipe(kind,format,mirrored,true,debug))
+          pass.setPipeline(pipe(kind,format,mirrored,true,debug,!!view.lighting,0))
           for (const draw of draws) {
             if (!draw.cap) continue
             pass.setBindGroup(1,draw.opaqueGroup)
@@ -1429,11 +1608,11 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       return {
         count: draws.length,
         recordOpaque(pass) { record(pass,beauty,false) },
-        recordGlass(pass,sceneCopy,only) {
+        recordGlass(pass,sceneCopy,only,side) {
           if (!sceneCopy && !target.opaqueScene && draws.some(d => (!only || only.has(d.skin)) && d.asset.mesh.ranges.some(r => r.layer === 1))) {
             throw new Error('Hero glass requires a distinct behind-pane colour copy')
           }
-          record(pass,beauty,true,sceneCopy,only)
+          record(pass,beauty,true,sceneCopy,only,side)
         },
         recordAux(pass) { record(pass,'aux',false); record(pass,'aux',true) },
         recordProbe(pass,query,finalDepth,scissor) {
@@ -1444,7 +1623,11 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             { binding: 0, resource: { buffer: query.queryBuffer } }, { binding: 1, resource: { buffer: query.outBuffer } },
             { binding: 2, resource: finalDepth },
           ] }))
-          record(pass,'probe',false); record(pass,'probe',true)
+          record(pass,'probe',false)
+          if ([...paneCopies.values()].some(copies => copies.has(1))) {
+            record(pass,'probe',true,undefined,undefined,1)
+            record(pass,'probe',true,undefined,undefined,2)
+          } else record(pass,'probe',true)
         },
         submitted() {
           requireFrame()

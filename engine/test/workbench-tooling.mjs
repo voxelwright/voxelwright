@@ -5,6 +5,7 @@
 //   3. `sf/trim-guard.mjs` (`LINING_KIND` & `TRIM_KIND` exterior seam / detail-atlas leakage guard)
 
 import assert from 'node:assert/strict'
+import { heroFaceCovered, heroInstance, updateHeroOccupancy } from '../page/hero-vehicle.ts'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -817,6 +818,36 @@ try {
     assert.equal(parsedAllowBlank.cmd, 'run')
     assert.equal(parsedAllowBlank.hasFlag('allow-blank'), true)
     console.log('  ok   assertNonBlankFrame rejects solid (1,1,1) / flat frames and accepts real images')
+  }
+
+  {
+    const size = [8, 8, 8], kinds = new Uint16Array(512).fill(12)
+    const original = { size, kinds, mechanical: (x, y, z) => x === 0 && y === 1 && z === 0 }
+    const hero = { skin: {}, original, front: 0, planes: [] }
+    const rot = [0, Math.SQRT1_2, 0, Math.SQRT1_2]
+    const parent = { hero, pos: [5000, 40, -4000], rot, cell: .25, born: { com: [3, 2, 1] } }
+    const chunk = { ...parent, hero: { ...hero }, texOffset: [2, 1, 3], born: { com: [1, 2, 0] },
+      pos: [5000.5, 40.25, -4000] }
+    for (const point of [[3, 3, 4], [5, 2, 3], [6, 3, 7]]) {
+      const base = [4992, 0, -4032]
+      const world = (piece) => {
+        const m = heroInstance(piece, base).worldMat
+        return [0, 1, 2].map(i => point[0]*m[i] + point[1]*m[i+4] + point[2]*m[i+8] + m[i+12])
+      }
+      const a = world(parent), b = world(chunk)
+      assert.ok(a.every((v, i) => Math.abs(v - b[i]) < 1e-9), 'original-rest points stay pinned across a crop and COM change')
+    }
+    assert.equal(heroFaceCovered(parent, 0, 0, 0, 0, 0, 12), true, 'stock exterior face is suppressed')
+    assert.equal(heroFaceCovered(parent, 0, 1, 0, 0, 0, 12), false, 'authored mechanical face is preserved')
+    assert.equal(heroFaceCovered(chunk, 0, 0, 0, 0, 0, 12), false, 'crop exposes a previously internal face')
+    assert.equal(heroFaceCovered(chunk, 0, 0, 0, 0, 0, 11), true, 'glass coverage is owned by hero geometry')
+    const live = new Uint16Array(4 * 4 * 4).fill(12)
+    updateHeroOccupancy(chunk, live, [4, 4, 4])
+    const damaged = live.slice()
+    damaged[(2 * 4 + 3) * 4 + 1] = 0
+    updateHeroOccupancy(chunk, damaged, [4, 4, 4])
+    assert.deepEqual(chunk.hero.live.dirty, { low: [1, 2, 3], size: [1, 1, 1] })
+    console.log('  ok   hero crop pins three rest points, preserves exposed core, and uploads a bounded occupancy change')
   }
 
   console.log('workbench-tooling: ok')

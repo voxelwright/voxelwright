@@ -64,7 +64,8 @@ function tangentFrame(points, uv, n) {
 
 function roleOf(layer, point, size) {
   if (layer === 4) return (point[0] >= size[0] / 2 ? HERO_SUBROLE.LAMP_FL : HERO_SUBROLE.LAMP_RL) + Number(point[2] >= size[2] / 2)
-  if (layer === 6) return point[0] < size[0] / 2 && point[1] < 34 ? HERO_SUBROLE.PLATE_REAR : HERO_SUBROLE.ROUNDEL
+  // The rear plate sits below the hatch roundel in the reviewed rest pose.
+  if (layer === 6) return point[0] < size[0] / 2 && point[1] < size[1] * .57 ? HERO_SUBROLE.PLATE_REAR : HERO_SUBROLE.ROUNDEL
   return 0
 }
 

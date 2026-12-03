@@ -5219,7 +5219,10 @@ export function bakeGlbToCar(opts) {
 
   const mechanical = mech.authored ? packHeroMechanical(mech.authored,baked.size) : null
   const hero = stage1.hero ? bakeReviewedHero({ ...stage1.hero, baked, outside, eye, seats, bodyCoarse, mechanical }) : null
-  if (hero) record.heroCharts = hero.heroCharts
+  if (hero) {
+    record.heroCharts = hero.heroCharts
+    record.heroWheels = hero.heroWheels
+  }
   if (mechanical) record.mechanical = mechanical
   const totalMs = +(performance.now() - t0).toFixed(0)
   const stage2Ms = +(performance.now() - s2Start).toFixed(0)

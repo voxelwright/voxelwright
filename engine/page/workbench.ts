@@ -1,3 +1,5 @@
+import type { HeroHit, HeroInstance } from './hero-mesh.ts'
+import { heroFaceCovered } from './hero-vehicle.ts'
 // Generalized Asset Workbench runtime (#630): hot-swappable inspection, false-color shader views,
 // Pixel-to-Source 3D DDA picking + bake provenance join, and extensible asset-type adapters.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
@@ -171,6 +173,7 @@ export interface AssetPickResult {
     rule: string
     neighbors3x3: string[][]
   } | null
+  hero?: HeroHit
   shader?: ShaderProbeBreakdown | null
 }
 
@@ -222,6 +225,7 @@ export interface LoadedAssetHandle {
   origin: [number, number, number]
   yaw: number
   boundsM: [number, number, number]
+  inspectHero?(): readonly HeroInstance[]
   inspectPieces(): readonly InspectablePiece[]
   setVariant?(v: number | string): Promise<void> | void
   dispose(): Promise<void> | void
@@ -815,14 +819,17 @@ export function pickFinePieces(
     let lastAxis = enterAxis
     let hitT = tEnter
     let hitKind = 0
+    let previousKind = 0
 
     const maxSteps = sx + sy + sz + 8
     for (let s = 0; s < maxSteps; s++) {
       const k = item.kinds[(y * sz + z) * sx + x]
-      if (k !== 0) {
+      if (k !== 0 && (!item.piece.hero || (hitT > 0 && previousKind === 0
+          && !heroFaceCovered(item.piece, x, y, z, lastAxis, ldir[lastAxis] < 0 ? 1 : 0, k)))) {
         hitKind = k
         break
       }
+      previousKind = k
       if (tMaxX < tMaxY) {
         if (tMaxX < tMaxZ) {
           hitT = tMaxX
@@ -1234,16 +1241,25 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     const cam = host.view()
     const aspect = host.canvas.width > 0 && host.canvas.height > 0 ? host.canvas.width / host.canvas.height : 16 / 9
     const inspectList = active ? active.inspectPieces() : []
+    const heroes = active?.inspectHero?.() ?? []
     const rayPickOne = (u: number, v: number): AssetPickResult => {
       const cu = clamp(u, 0, 1)
       const cv = clamp(v, 0, 1)
-      if (!inspectList.length) return { hit: false, u: r4(cu), v: r4(cv) }
+      if (!inspectList.length && !heroes.length) return { hit: false, u: r4(cu), v: r4(cv) }
       const ndcX = cu * 2 - 1
       const ndcY = 1 - cv * 2
       const dx = cam.forward[0] + cam.right[0] * (ndcX * cam.tanHalf * aspect) + cam.up[0] * (ndcY * cam.tanHalf)
       const dy = cam.forward[1] + cam.right[1] * (ndcX * cam.tanHalf * aspect) + cam.up[1] * (ndcY * cam.tanHalf)
       const dz = cam.forward[2] + cam.right[2] * (ndcX * cam.tanHalf * aspect) + cam.up[2] * (ndcY * cam.tanHalf)
-      const res = pickFinePieces(cam.eye, [dx, dy, dz], inspectList)
+      const dir: [number, number, number] = [dx, dy, dz]
+      let res = pickFinePieces(cam.eye, dir, inspectList)
+      for (const instance of heroes) {
+        const hero = instance.skin.pick(instance, cam.eye, dir, (res.distanceM ?? Infinity) * 10)
+        if (!hero) continue
+        const len = Math.hypot(...dir)
+        res = { hit: true, label: hero.layer === 1 ? 'hero-glass' : 'hero-solid', distanceM: hero.distanceCells / 10, hero,
+          worldPos: [cam.eye[0] + dx / len * hero.distanceCells, cam.eye[1] + dy / len * hero.distanceCells, cam.eye[2] + dz / len * hero.distanceCells] }
+      }
       return { ...res, u: r4(cu), v: r4(cv) }
     }
 

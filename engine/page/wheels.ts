@@ -406,7 +406,7 @@ export interface Wheels {
     detachedByVehicle?: ReadonlyMap<number, number>,
   ): void
   /** Culls visible wheels and uploads instance/uniform buffers before a render pass begins; returns true when at least one wheel will draw. */
-  prepare(to: Target, view: View, temporal?: OverlayTemporal): boolean
+  prepare(to: Target, view: View, temporal?: OverlayTemporal, advanceHistory?: boolean): boolean
   /** Records the prepared wheel instances into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   /** Draws all visible active vehicle wheels. No GPU work when none are active/visible. */
@@ -1172,15 +1172,16 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       },
     ],
   }
+  const wheelColour = (targetFormat: GPUTextureFormat): GPURenderPipelineDescriptor => ({
+    label: 'wheels',
+    layout: pipelineLayout,
+    vertex: vertexState,
+    fragment: { module, entryPoint: 'fs', targets: [{ format: targetFormat }] },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+  })
   const [pipeline, pipelineVel] = await Promise.all([
-    device.createRenderPipelineAsync({
-      label: 'wheels',
-      layout: pipelineLayout,
-      vertex: vertexState,
-      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-    }),
+    device.createRenderPipelineAsync(wheelColour(format)),
     device.createRenderPipelineAsync({
       label: 'wheels-vel',
       layout: pipelineLayout,
@@ -1218,6 +1219,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let tick = 0
   let lastCount = 0
   let preparedWriteVel = false
+  let alphaPipeline: GPURenderPipeline | undefined
+  let preparedAlpha = false
   /** Where the eye was when the wheels were last drawn (cells): the nearest vehicles get wheels first. */
   let lastEye: [number, number, number] | null = null
 
@@ -1560,14 +1563,16 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         }
       }
     },
-    prepare(to, view, temporal) {
+    prepare(to, view, temporal, advanceHistory = true) {
+      preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
+      if (preparedAlpha) alphaPipeline ??= device.createRenderPipeline(wheelColour('rgba16float'))
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       if (!active.length) {
         lastCount = 0
         return false
       }
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
-      lastEye = [ex, ey, ez]
+      if (advanceHistory) lastEye = [ex, ey, ez]
       const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
       const ax0 = Math.floor(ex / 64) * 64
       const ay0 = Math.floor(ey / 64) * 64
@@ -1632,7 +1637,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         n++
       }
 
-      for (let i = 0; i < active.length; i++) {
+      if (advanceHistory) for (let i = 0; i < active.length; i++) {
         const w = active[i]
         const ws = w.state
         ws.prevWorld[0] = w.world[0]; ws.prevWorld[1] = w.world[1]; ws.prevWorld[2] = w.world[2]
@@ -1675,7 +1680,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     },
     record(pass) {
       if (!lastCount) return
-      pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
+      pass.setPipeline(preparedAlpha && alphaPipeline ? alphaPipeline : preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, bind)
       pass.setVertexBuffer(1, instBuf)
       for (const r of runs) {

@@ -64,7 +64,7 @@ export function selectHeroBody(glb, baked, recipe) {
   }
   const wheels = envelopes.map(({min,max}) => ({
     x: (max[0]+min[0])*0.5, y: (max[1]+min[1])*0.5, z: (max[2]+min[2])*0.5,
-    r: (max[1]-min[1])*0.5, ground: min[1],
+    r: (max[1]-min[1])*0.5, ground: min[1], width: max[2]-min[2],
   })).sort((a,b) => a.x-b.x || a.z-b.z)
   const axle = ([a,b]) => ({
     x: (a.x+b.x)*0.5, y: (a.y+b.y)*0.5, r: (a.r+b.r)*0.5, ground: Math.min(a.ground,b.ground),
@@ -139,6 +139,10 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   return {
     heroBytes,
     heroCharts: mesh.detailCharts,
+    // The simulation motor lists front left/right first, followed by rear left/right.
+    heroWheels: [...source.wheels.slice(2).sort((a,b) => a.z-b.z), ...source.wheels.slice(0,2).sort((a,b) => a.z-b.z)]
+      .map(wheel => ({ centerLat: wheel.z/4, restHubY: wheel.y/4, minY: wheel.ground/4,
+        radius: wheel.r/4, width: wheel.width/4, maxBump: .85 })),
     stats: {
       byteLength: heroBytes.length, immutableBytes, triangles, vertices: mesh.vertices.length / 8, layers: mesh.layers,
       silhouette, deform, components: source.components, exteriorTriangles: exterior.labels.length,

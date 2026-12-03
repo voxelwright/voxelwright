@@ -1196,6 +1196,8 @@ export interface Marcher {
   letters(data: Float32Array | null): void
   /** Where the light comes from, how much of the day it is (1 day, 0 night) and how low the sun (1 at the horizon). */
   /** `direct` (0 to 1, default 1) scales the sun's own light alone: it is 0 once the sky's sun has set, while `day` still says how much of the day the sky has (#407). */
+  readonly overlaySun: readonly [number, number, number, number]
+  readonly overlayAmbient: readonly [number, number, number, number]
   light(sun: readonly [number, number, number], day: number, low: number, direct?: number): void
   readonly day: number
   /** The air (#450): haze and cloud against the town's own (1), and a sky of its own by day. */
@@ -3249,6 +3251,14 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get day() { return day },
     get moon() { return moon },
     set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || (m.fade ?? 1) !== (moon.fade ?? 1) || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
+    get overlaySun(): readonly [number, number, number, number] {
+      const i = GLOBALS_LIGHT_SUN_F32
+      return [f[i], f[i + 1], f[i + 2], f[i + 3]]
+    },
+    get overlayAmbient(): readonly [number, number, number, number] {
+      const i = GLOBALS_LIGHT_SUN_F32 + 4
+      return [f[i], f[i + 1], f[i + 2], 1]
+    },
     light(sun, isDay, isLow, isDirect = 1) {
       if (Math.abs(isDay - day) > 0.08 || Math.abs(isLow - low) > 0.08 || Math.hypot(sun[0] - sunMaps.s[0], sun[1] - sunMaps.s[1], sun[2] - sunMaps.s[2]) > 0.05) {
         reflNeedsReset = true

@@ -126,7 +126,7 @@ export interface PodiumReflection {
   /** Builds the exact det=+1 Y-mirrored camera view across `floorY` (zero face-culling inversion). */
   mirrorView(view: View, floorY: number): View
   /** Ensures the half-res reflection offscreen target matches `size` and returns it. */
-  acquireTarget(size: readonly [number, number]): Offscreen
+  acquireTarget(size: readonly [number, number], coverage?: boolean): Offscreen
   /** Uploads floor-quad composite uniforms for the current frame. */
   prepareComposite(
     size: readonly [number, number],
@@ -222,11 +222,16 @@ export function createPodiumReflection(gpu: Gpu, sceneFormat: GPUTextureFormat):
       reflUp[2] = -view.up[2]
       return { eye: reflEye, forward: reflFwd, right: reflRight, up: reflUp, tanHalf: view.tanHalf }
     },
-    acquireTarget(size) {
+    acquireTarget(size, coverage = false) {
       const rw = Math.max(2, Math.floor(size[0] * 0.5))
       const rh = Math.max(2, Math.floor(size[1] * 0.5))
+      const format = coverage ? 'rgba16float' : sceneFormat
+      if (target && target.format !== format) {
+        target.destroy()
+        target = null
+      }
       if (!target) {
-        target = offscreen(gpu, [rw, rh], sceneFormat)
+        target = offscreen(gpu, [rw, rh], format)
       } else {
         target.resize([rw, rh])
       }

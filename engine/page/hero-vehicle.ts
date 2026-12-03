@@ -1,0 +1,142 @@
+// Mount a reviewed surface on the same rest grid and pose as the fine voxel skin.
+import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin } from './hero-mesh.ts'
+import type { Piece } from './pieces.ts'
+import type { FootProfile, WheelProfile } from './wheels.ts'
+
+type V3 = readonly [number, number, number]
+export interface VehicleHero {
+  descriptor: HeroDescriptor
+  charts?: readonly HeroChart[]
+  mechanical: unknown
+  wheels?: WheelProfile
+  tint?: HeroInstance['paintTint']
+}
+
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown }, url: string): VehicleHero | undefined {
+  if (doc.heroMesh === undefined) return undefined
+  const descriptor = doc.heroMesh
+  if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
+    throw new Error(`Invalid heroMesh sidecar for ${url}`)
+  }
+  const feet = doc.heroWheels
+  let wheels: WheelProfile | undefined
+  if (feet !== undefined) {
+    if (!Array.isArray(feet) || feet.length !== 4 || feet.some(foot => !foot || typeof foot !== 'object'
+        || ![foot.centerLat, foot.restHubY, foot.minY, foot.radius, foot.width, foot.maxBump].every(Number.isFinite)
+        || foot.radius <= 0 || foot.width <= 0 || foot.maxBump < 0)) throw new Error(`Invalid hero wheel profile for ${url}`)
+    wheels = { feet: feet as FootProfile[] }
+  }
+  return { descriptor: { ...descriptor, url: new URL(descriptor.url, new URL(url, location.href)).href },
+    charts: doc.heroCharts, mechanical: doc.mechanical, wheels }
+}
+
+export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x: number, y: number, z: number) => boolean> {
+  if (!data || typeof data !== 'object') throw new Error('Missing hero mechanical ownership')
+  const { encoding, low, size, bits } = data as { encoding: unknown; low: unknown; size: unknown; bits: unknown }
+  if (encoding !== 'deflate-z-bitset' || typeof bits !== 'string'
+      || !Array.isArray(low) || low.length !== 3 || !Array.isArray(size) || size.length !== 3
+      || low.some((n, i) => !Number.isSafeInteger(n) || n < 0 || !Number.isSafeInteger(size[i]) || size[i] < 1 || n + size[i] > extent[i])) {
+    throw new Error('Invalid hero mechanical ownership')
+  }
+  const stride = Math.ceil(size[2] / 8)
+  const encoded = Uint8Array.from(atob(bits), c => c.charCodeAt(0))
+  const decoded = new Uint8Array(await new Response(new Blob([encoded]).stream()
+    .pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())
+  if (decoded.length !== size[0] * size[1] * stride) throw new Error('Invalid hero mechanical bitset length')
+  return (x, y, z) => {
+    x -= low[0]; y -= low[1]; z -= low[2]
+    return x >= 0 && y >= 0 && z >= 0 && x < size[0] && y < size[1] && z < size[2]
+      && (decoded[(x * size[1] + y) * stride + (z >>> 3)] & (1 << (z & 7))) !== 0
+  }
+}
+
+export interface HeroOwnership {
+  readonly size: V3
+  readonly kinds: Uint16Array
+  readonly exteriorAir?: Uint8Array
+  readonly cabinSill?: number
+  readonly mechanical: (x: number, y: number, z: number) => boolean
+}
+
+export interface WornHero {
+  readonly skin: HeroSkin
+  readonly original: HeroOwnership
+  readonly front: number
+  readonly tint?: HeroInstance['paintTint']
+  readonly ejected?: boolean
+  planes: HeroPlane[]
+  live?: HeroCrop
+}
+
+export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, axis: number, side: number, kind: number): boolean {
+  const hero = piece.hero
+  if (!hero) return false
+  // Stock panes remain in collision and occupancy. The mesh owns the optical surface.
+  if ((kind & 15) === 11) return true
+  const [ox, oy, oz] = piece.texOffset ?? [0, 0, 0]
+  x += ox; y += oy; z += oz
+  const { size: [w, h, d], kinds, exteriorAir, cabinSill, mechanical } = hero.original
+  if (mechanical(x, y, z)) return false
+  if (!kinds[(y * d + z) * w + x]) return false
+  const step = side ? 1 : -1
+  if (axis === 0) x += step
+  else if (axis === 1) y += step
+  else z += step
+  // The intact rest grid owns this classification. A face newly exposed by wear stays voxel.
+  if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d) return true
+  const neighbor = (y * d + z) * w + x
+  if (kinds[neighbor]) return false
+  // Keep the original opaque door and floor lining below the mesh's pane sockets.
+  return !exteriorAir || exteriorAir[neighbor] !== 0 || y >= (cabinSill ?? 0)
+}
+
+export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3) {
+  const hero = piece.hero
+  if (!hero || (!hero.live && kinds === hero.original.kinds)) return
+  const origin = piece.texOffset ?? [0, 0, 0]
+  const prev = hero.live
+  if (prev?.kinds === kinds && prev.origin === origin) return
+  let dirty: HeroCrop['dirty']
+  const before = prev?.kinds
+  if (before && prev.size.every((n, i) => n === size[i]) && prev.origin.every((n, i) => n === origin[i])) {
+    const [w, h, d] = size
+    const low: [number, number, number] = [w, h, d], high: [number, number, number] = [-1, -1, -1]
+    for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
+      const i = (y * d + z) * w + x
+      if (Boolean(kinds[i]) === Boolean(before[i])) continue
+      low[0] = Math.min(low[0], x); low[1] = Math.min(low[1], y); low[2] = Math.min(low[2], z)
+      high[0] = Math.max(high[0], x); high[1] = Math.max(high[1], y); high[2] = Math.max(high[2], z)
+    }
+    if (high[0] < 0) return
+    dirty = { low, size: [high[0] - low[0] + 1, high[1] - low[1] + 1, high[2] - low[2] + 1] }
+  }
+  hero.live = { kinds, size, origin, revision: (prev?.revision ?? 0) + 1, dirty }
+}
+
+export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined {
+  const hero = piece.hero
+  if (!hero || !(piece.cell > 0)) return undefined
+  const [x, y, z, w] = piece.rot
+  const s = piece.cell
+  const a = [(1 - 2*(y*y + z*z))*s, 2*(x*y + w*z)*s, 2*(x*z - w*y)*s]
+  const b = [2*(x*y - w*z)*s, (1 - 2*(x*x + z*z))*s, 2*(y*z + w*x)*s]
+  const c = [2*(x*z + w*y)*s, 2*(y*z - w*x)*s, (1 - 2*(x*x + y*y))*s]
+  const crop: V3 = piece.texOffset ?? [0, 0, 0]
+  const [tx, ty, tz] = piece.born.com.map((n, i) => n + crop[i])
+  const translate = piece.pos.map((n, i) => n - origin[i] - (a[i]*tx + b[i]*ty + c[i]*tz))
+  const lamps = piece.lamps
+  const mask = piece.lampMask ?? [1, 1, 1, 1]
+  const head = lamps?.[2] ?? 0, tail = lamps?.[0] ?? 0, reverse = lamps?.[1] ?? 0
+  const running = piece.charred ? 0 : 0.23
+  let zone = 0
+  const crack = piece.deform?.glassCrack
+  if (crack) for (let i = 1; i < crack.length; i++) if (crack[i] > crack[zone]) zone = i
+  const center = piece.cracks?.[zone]
+  return {
+    skin: hero.skin, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
+    deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, frontZ: hero.front >= 2,
+    paintTint: hero.tint, lampMask: [(head + running) * mask[0], (head + running) * mask[1], (Math.max(tail, reverse, running) + 0.18 * head) * mask[2], (Math.max(tail, reverse, running) + 0.18 * head) * mask[3]],
+    glassCrack: crack?.[zone],
+    crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,
+  }
+}

@@ -519,6 +519,11 @@ for (const k of realm.kept ?? []) {
   if (releaseCar && existsSync(releaseCar)) {
     const c = JSON.parse(readFileSync(releaseCar, 'utf8'))
     const fine = (c.looks ?? []).filter((l) => l.per >= 4)
+    if (c.heroMesh) {
+      const sidecar = c.heroMesh.url
+      if (sidecar !== `${c.heroMesh.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(sidecar)) fail(`Invalid hero sidecar for ${k.file}`)
+      copyFileSync(join(dirname(releaseCar), sidecar), join(out, 'sf', dirname(k.file), sidecar))
+    }
     writeFileSync(join(out, 'sf', k.file), JSON.stringify({
       name: c.name,
       size: c.size,
@@ -528,6 +533,7 @@ for (const k of realm.kept ?? []) {
       ...(c.seats ? { seats: c.seats } : {}),
       ...(c.eye ? { eye: c.eye } : {}),
       ...(c.detail ? { detail: c.detail } : {}),
+      ...(c.heroMesh ? { heroMesh: c.heroMesh, heroCharts: c.heroCharts, mechanical: c.mechanical, heroWheels: c.heroWheels } : {}),
       fine,
     }))
     console.log(`  kept ${k.file}: from release cars/${basename(k.file)} (${c.name}, ${fine.length} fine looks${c.detail ? ', detail atlas' : ''})`)

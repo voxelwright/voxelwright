@@ -1,3 +1,6 @@
+import type { PanelCrumbHeat } from './crumbs.ts'
+import { mechanicalOwnership, updateHeroOccupancy, type VehicleHero, type HeroOwnership } from './hero-vehicle.ts'
+import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
 // bodies/living.rs), that a person can get on and drive. The page decides nothing about how it
 // moves: it says what the keys ask (go, turn, rise, roll, jump) again and again, and the solver's
@@ -19,7 +22,7 @@ import type { Link } from './link.ts'
 import type { Things } from './things.ts'
 import { decodeSurface } from './fine.ts'
 import { carveWheelWells, clearVehicleSteer, rollsOnCarWheels, setVehicleSteer, type WheelProfile } from './wheels.ts'
-import { sculptCoupe } from './car-sculpt.ts'
+import { outsideAir, sculptCoupe } from './car-sculpt.ts'
 import {
   CUT_CAPSULE,
   CUT_NONE,
@@ -177,6 +180,7 @@ export function powertrainOf(thing: { name?: string; powertrain?: Powertrain } |
 export interface Bare { seats: [number, number, number][]; eye?: [number, number, number] }
 export interface Making {
   name: string; cells: Int32Array; size: [number, number, number]; low: [number, number, number]; motor: Motor; controls?: keyof typeof SCHEMES; take?: boolean
+  hero?: VehicleHero
   /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain
   /** Its look in finer cells, drawn riding on the body in place of the body's own cells (until it breaks). */ fine?: Fine[]
   /** Off-thread sculpted look that swaps in over the coarse stand-in body as soon as the worker finishes (#255). */ finePending?: Promise<Fine[]>
@@ -233,6 +237,7 @@ export interface Living {
   /** Sets a thing still at a place (its middle, cells) turned so (a quaternion): one brought to life where it was drawn standing (#450). On this page's own solver only. */
   place(thing: Thing, at: readonly [number, number, number], rot: readonly [number, number, number, number]): void
   /** Takes a thing out of the world at once, leaving nothing (a parked car that is drawn again where it stood, #450). On this page's own solver only. */
+  heroStatus(thing: Thing): { status: string; error?: string }
   vanish(thing: Thing): void
   /** Whether a thing was cut and lives on (#332), as the core said on its last birth: drawn as its own cells, never its look. */
   carved(thing: Thing): boolean
@@ -525,6 +530,7 @@ export function pickAmbientVictim<T extends { alive: boolean; ambient?: boolean 
 export function living(o: {
   /** Optional ambient vehicle cap override (defaults to `BUDGET.maxLiving`, #255). */
   maxAmbient?: number
+  heroRenderer?: () => Promise<HeroRenderer>
   send(ask: Ask): void
   /** Says that something is to move, so that the solver is asked for steps again. */
   wake(): void
@@ -572,7 +578,7 @@ export function living(o: {
     lift(wheel?: number): void
     sparks(at: readonly [number, number, number], strength: number): void
     /** A hard crash (#37): dust, chips of the paint it was struck on (`kind`), and shards of glass if a window cracked. */
-    crash?(at: readonly [number, number, number], strength: number, kind: number, glass: boolean): void
+    crash?(at: readonly [number, number, number], strength: number, kind: number, glass: boolean, panel?: PanelCrumbHeat): void
     /** Reflective window glass shatter shards triggered at real glass cluster centroids (#584). */
     shatterGlass?(at: readonly [number, number, number], strength: number): void
     /** A damaged engine under the bonnet (#37, #584), for one frame of `dt` seconds: steam, then dark smoke, then flames as `level` goes from 0.25 to 1. */
@@ -821,6 +827,9 @@ export function living(o: {
     detail?: number
   }
   interface OrigSkin {
+    hero?: { root: HeroSkin; original: HeroOwnership; tint?: VehicleHero['tint'] }
+    heroGeneration?: number
+    exteriorAir?: Uint8Array
     kinds: Uint16Array
     size: [number, number, number]
     low: [number, number, number]
@@ -846,6 +855,7 @@ export function living(o: {
   interface ChunkSkin {
     parentId: number
     cutKind: number
+    heroPlanes?: HeroPlane[]
     charred: number
     piece: Piece
     cabinPiece?: Piece
@@ -890,6 +900,10 @@ export function living(o: {
   const looks = new Map<Thing, Worn[]>()
   const origBorns = new Map<number, [number, number, number]>()
   const origSkins = new Map<number, OrigSkin>()
+  let heroGeneration = 0
+  let heroRenderer: HeroRenderer | undefined
+  const rootId = (id: number) => `vehicle-root:${id}`
+  const heroStatus = new WeakMap<Thing, { status: 'loading' | 'ready' | 'failed'; error?: string }>()
   const chunkSkins = new Map<number, ChunkSkin>()
   const smolderingWrecks = new Map<number, { age: number; maxAge: number; hoodFromCom: [number, number, number] }>()
   let lampClock = 0, rimSparkAcc = 0
@@ -953,9 +967,65 @@ export function living(o: {
     w.surface = decodeOrigSurface(orig)
     return w.surface
   }
+  const releaseHero = (id: number, orig: OrigSkin | undefined) => {
+    if (orig?.heroGeneration !== undefined) heroRenderer?.releaseSkin(rootId(id), orig.heroGeneration)
+    if (orig) { orig.hero = undefined; orig.heroGeneration = undefined }
+  }
+  const attachHero = (piece: Piece, orig: OrigSkin, id: number, ejected = false, planes: HeroPlane[] = [], parent?: HeroSkin) => {
+    if (!orig.hero || !heroRenderer || !piece.skin) return
+    piece.hero?.skin.release()
+    const skin = heroRenderer.forkSkin(parent ?? orig.hero.root, id, ++heroGeneration)
+    piece.hero = { skin, original: orig.hero.original, front: orig.front, tint: orig.hero.tint, ejected, planes }
+    updateHeroOccupancy(piece, piece.skin, piece.born.size)
+  }
+  const loadHero = (thing: Thing, orig: OrigSkin) => {
+    const config = thing.hero
+    if (!config) return
+    releaseHero(thing.id, orig)
+    const generation = ++heroGeneration
+    orig.heroGeneration = generation
+    heroStatus.set(thing, { status: 'loading' })
+    const current = () => origSkins.get(thing.id) === orig && orig.heroGeneration === generation
+    void (async () => {
+      try {
+        if (!o.heroRenderer) throw new Error('Hero renderer unavailable')
+        const [renderer, mechanical] = await Promise.all([o.heroRenderer(), mechanicalOwnership(config.mechanical, orig.size)])
+        if (!current()) return
+        heroRenderer = renderer
+        const root = await renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline: orig })
+        if (!current()) { root.release(); return }
+        const cabinSill = thing.eye ? (thing.eye[1] - orig.low[1] - 2.5) * orig.per : 0
+        orig.exteriorAir ??= outsideAir(orig.kinds, orig.size)
+        orig.hero = { root, tint: config.tint, original: { kinds: orig.kinds, size: orig.size, mechanical,
+          exteriorAir: orig.exteriorAir, cabinSill } }
+        const worn = looks.get(thing)?.[0]
+        if (config.wheels && orig.motor.feet.length === config.wheels.feet.length) {
+          orig.wheelProfile = config.wheels
+          thing.wheelProfile = config.wheels
+        }
+        if (worn) attachHero(worn.piece, orig, thing.id)
+        for (const [id, chunk] of chunkSkins) if (chunk.parentId === thing.id && !chunk.piece.hero) {
+          attachHero(chunk.piece, orig, id, chunk.cutKind !== 4, chunk.heroPlanes)
+        }
+        heroStatus.set(thing, { status: 'ready' })
+      } catch (error) {
+        if (!current()) return
+        releaseHero(thing.id, orig)
+        const message = `${thing.name} (${config.descriptor.sha256}): ${String(error)}`
+        heroStatus.set(thing, { status: 'failed', error: message })
+        console.warn(message)
+      }
+    })()
+  }
+  const clipHeroPlane = (cutKind: number, params: readonly number[], shift: readonly number[], per: number): HeroPlane | undefined => {
+    if (cutKind !== CUT_PLANE || params[6] > 0) return undefined
+    const [x, y, z, nx, ny, nz] = shiftCutParams(cutKind, params, shift)
+    return Math.hypot(nx, ny, nz) > 1e-8 ? [nx, ny, nz, -per * (x * nx + y * ny + z * nz)] : undefined
+  }
   const maybePruneOrigSkin = (parentId: number) => {
     if (things.some((t) => t.id === parentId)) return
     for (const c of chunkSkins.values()) if (c.parentId === parentId) return
+    releaseHero(parentId, origSkins.get(parentId))
     origSkins.delete(parentId)
     origBorns.delete(parentId)
   }
@@ -985,6 +1055,8 @@ export function living(o: {
       next.detailSpan = current.detailSpan
       next.croppedDetail = current.croppedDetail
       next.charred = current.charred
+      next.hero = current.hero
+      current.hero = undefined
       current.destroy()
       target = next
     }
@@ -995,6 +1067,7 @@ export function living(o: {
       if ('charred' in preserveProps) target.charred = preserveProps.charred
       if ('lampMask' in preserveProps) target.lampMask = preserveProps.lampMask
     }
+    updateHeroOccupancy(target, newKinds, newSize)
     assign(target)
   }
   const remeshWorn = (
@@ -1069,6 +1142,7 @@ export function living(o: {
     })
     const orig = origSkins.get(thing.id)
     const primary = worn?.[0]
+    if (orig && primary?.piece.hero) { primary.piece.hero.skin.release(); primary.piece.hero = undefined }
     if (orig && primary && (primary.kinds !== orig.kinds || primary.shatteredGlass !== 0 || primary.piece.texOffset || primary.piece.charred)) {
       primary.low = [...orig.low]
       primary.shatteredGlass = 0
@@ -1086,6 +1160,7 @@ export function living(o: {
       }
       primary.surface = undefined
     }
+    if (orig && primary && thing.hero) loadHero(thing, orig)
     carvedBodies.delete(thing.id)
     if (thing === riding) syncRepairBtn()
   }
@@ -1160,6 +1235,7 @@ export function living(o: {
       return { piece, kinds, size: f.size, low: f.low, per: f.per, glass: interior ? EMPTY_GLASS : glassOf(kinds, f.size), shatteredGlass: 0, ...(piece.detail !== undefined ? { detail: piece.detail } : {}) }
     }))
     if (primaryOrig && insideOrig) primaryOrig.inside = insideOrig
+    if (primaryOrig && thing.hero) loadHero(thing, primaryOrig)
     // The eye where it sees out (#74) and the cabin envelope where the rider sits: measured once as its look is worn.
     const eye = clearEye(eyeOf(thing), thing.motor.front, parts)
     if (eye) thing.eye = eye
@@ -1259,6 +1335,9 @@ export function living(o: {
       const state = dents.recordImpact(dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin)
       if (!state) return
       w.piece.deform = state
+      if (w.piece.hero && speed > 50) {
+        w.piece.hero.skin.heat.deposit([local[0] / cell, local[1] / cell, local[2] / cell], 3 / cell, 0.06, Math.min(0.4, speed / 200))
+      }
       // Each struck window keeps its own crack origin (#61): a blow on one window does not move another's cracks.
       const prevs = [was0, was1, was2, was3]
       if (w.glass.length) {
@@ -1293,6 +1372,18 @@ export function living(o: {
     if (thing === riding) syncRepairBtn()
   }
   const dent = (thing: Thing, s: Struck, pose: Placed | undefined) => applyDent(thing, s.at, undefined, s.speed, s.push, pose)
+  const panelHeatAt = (thing: Thing, at: readonly [number, number, number]): PanelCrumbHeat | undefined => {
+    const piece = looks.get(thing)?.[0]?.piece
+    if (!piece?.hero || !piece.cell) return undefined
+    const [x, y, z, w] = piece.rot
+    const local = turned([-x, -y, -z, w], at.map((n, i) => n - piece.pos[i]))
+    const crop = piece.texOffset ?? [0, 0, 0]
+    return { field: piece.hero.skin.heat, rest: [
+      local[0] / piece.cell + piece.born.com[0] + crop[0],
+      local[1] / piece.cell + piece.born.com[1] + crop[1],
+      local[2] / piece.cell + piece.born.com[2] + crop[2],
+    ] }
+  }
   const setLamps = (thing: Thing | null, lamps?: [number, number, number, number]) => {
     if (!thing) return
     lampsOf.set(thing, lamps)
@@ -1644,6 +1735,7 @@ export function living(o: {
     }),
     drive: tell,
     kick(thing, speed) { if (o.world) return; o.send({ kick: { id: thing.id, speed: [speed[0], speed[1], speed[2]] } }); o.wake() },
+    heroStatus: (thing) => heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' },
     vanish(thing) {
       if (o.world || !things.includes(thing)) return
       if (riding === thing) mount(null)
@@ -1687,6 +1779,7 @@ export function living(o: {
       carvedBodies.clear()
       for (const c of chunkSkins.values()) { c.piece.destroy(); c.cabinPiece?.destroy() }
       chunkSkins.clear()
+      for (const [id, orig] of origSkins) releaseHero(id, orig)
       origSkins.clear()
       origBorns.clear()
       smolderingWrecks.clear()
@@ -1789,6 +1882,7 @@ export function living(o: {
         const orig = origSkins.get(clip.parentId)
         if (!orig || !o.look) continue
         const shift = fineShiftOf(orig, clip.parentId)
+        const plane = clipHeroPlane(clip.cutKind, clip.params, shift, orig.per)
         if (clip.childId === clip.parentId) {
           const thing = things.find((t) => t.id === clip.childId)
           const w = thing && looks.get(thing)?.[0]
@@ -1816,7 +1910,10 @@ export function living(o: {
               cutParams: shiftCutParams(clip.cutKind, clip.params, shift),
               crop: false,
             })
-            if (res.removedCount > 0) remeshWorn(w, res.kinds, res.size, res.surface)
+            if (res.removedCount > 0) {
+              if (plane && w.piece.hero) w.piece.hero.planes.push(plane)
+              remeshWorn(w, res.kinds, res.size, res.surface)
+            }
           }
           continue
         }
@@ -1856,6 +1953,7 @@ export function living(o: {
           existing.kinds = res.kinds
           existing.size = res.size
           existing.surface = res.surface
+          if (plane) (existing.heroPlanes ??= []).push(plane)
           remeshPiece(existing.piece, res.kinds, res.size, res.surface, (p) => { existing.piece = p }, {
             texOffset: [...existing.texOffset] as [number, number, number],
             detailSpan: [...orig.size] as [number, number, number],
@@ -2024,7 +2122,10 @@ export function living(o: {
             shift[2] + (orig.inside.low[2] - orig.low[2]),
           ]
         }
+        const heroPlanes = plane ? [plane] : []
+        attachHero(piece, orig, clip.childId, clip.cutKind !== 4, heroPlanes, parentWorn?.piece.hero?.skin ?? chunkSkins.get(clip.parentId)?.piece.hero?.skin)
         chunkSkins.set(clip.childId, {
+          heroPlanes,
           parentId: clip.parentId,
           cutKind: clip.cutKind,
           charred,
@@ -2118,7 +2219,7 @@ export function living(o: {
           const hit = Math.min(1, s.speed / 120)
           // The ridden one already threw its sparks above.
           if (thing !== riding) o.fx?.sparks(s.at, hit)
-          o.fx?.crash?.(s.at, hit, s.a === thing.id ? s.kindA : s.kindB, Math.max(...(dents.get(dentId(thing, 0))?.glassCrack ?? [0])) > cracked + 0.05)
+          o.fx?.crash?.(s.at, hit, s.a === thing.id ? s.kindA : s.kindB, Math.max(...(dents.get(dentId(thing, 0))?.glassCrack ?? [0])) > cracked + 0.05, panelHeatAt(thing, s.at))
         }
       }
       if (answer.repaired !== undefined) {
@@ -2134,7 +2235,7 @@ export function living(o: {
       if (speed >= CRASH_FROM && !reducedMotion.matches) {
         const strength = Math.min(1, speed / 120)
         o.fx?.sparks(worldHit, strength)
-        o.fx?.crash?.(worldHit, strength, 12, Math.max(...(dents.get(dentId(thing, 0))?.glassCrack ?? [0])) > cracked + 0.05)
+        o.fx?.crash?.(worldHit, strength, 12, Math.max(...(dents.get(dentId(thing, 0))?.glassCrack ?? [0])) > cracked + 0.05, panelHeatAt(thing, worldHit))
       }
     },
     repair: repairCar,
@@ -2240,7 +2341,8 @@ export function living(o: {
           const at: [number, number, number] = [body.pos[0] + off[0], body.pos[1] + off[1], body.pos[2] + off[2]]
           const level = wreck.age < 15 ? 1.0 : Math.max(0.42, 1.0 - ((wreck.age - 15) / (wreck.maxAge - 15)) * 0.58)
           if (Math.hypot(at[0] - o.pose.x * M, at[1] - o.pose.y * M, at[2] - o.pose.z * M) < ENGINE_SEEN) {
-            o.fx.engine(at, level, reducedMotion.matches ? dt * 0.4 : dt)
+            const wreckPiece = chunkSkins.get(id)?.piece
+            o.fx.engine(at, level, reducedMotion.matches ? dt * 0.4 : dt, wreckPiece?.hero ? wreckPiece : undefined)
           }
         }
       }

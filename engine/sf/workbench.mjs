@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url'
 import { readPng, writePng } from './detail.mjs'
 import {
   DEFAULT_RICHTER_GLB,
+  WORKBENCH_SUITES,
   resolveWorkbenchShot,
   resolveWorkbenchSuite,
 } from './workbench-suites.mjs'
@@ -378,6 +379,7 @@ async function callJson(url, secret, body) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      Connection: 'close',
       ...(secret ? { 'X-Studio-Secret': secret } : {}),
     },
     body: JSON.stringify(body),
@@ -397,6 +399,8 @@ async function invokeTool(st, toolName, toolArgs = {}) {
     agentId: 'workbench-cli',
     access: toolName.endsWith('_pick') || toolName.endsWith('_status') ? 'observe' : 'act',
     op: 'extensionTool',
+    // Changing environments remakes sectors and reloads the asset before the tool completes.
+    ...(toolName.endsWith('_env') || toolName.endsWith('_action') || toolName.endsWith('_load') ? { timeoutMs: 90_000 } : {}),
     params: { name: toolName, args: toolArgs },
   })
   return res.result
@@ -430,6 +434,11 @@ function stageLocalAsset(st, fileOrUrl) {
   }
   const abs = resolve(fileOrUrl)
   if (!existsSync(abs)) throw new Error(`asset file not found: ${abs}`)
+  const { heroMesh } = JSON.parse(readFileSync(abs, 'utf8'))
+  if (heroMesh !== undefined && (!heroMesh || !/^[\da-f]{64}$/.test(heroMesh.sha256)
+      || heroMesh.url !== `${heroMesh.sha256}.hms` || !existsSync(join(dirname(abs), heroMesh.url)))) {
+    throw new Error(`Invalid or missing heroMesh sidecar for ${abs}`)
+  }
   const wbDir = resolve(st.workbenchDir)
   mkdirSync(wbDir, { recursive: true })
   const rel = relative(wbDir, abs)
@@ -437,6 +446,7 @@ function stageLocalAsset(st, fileOrUrl) {
   if (rel.startsWith('..') || !rel || rel.startsWith('/')) {
     const file = basename(abs)
     const dst = join(wbDir, file)
+    if (heroMesh) copyFileSync(join(dirname(abs), heroMesh.url), join(wbDir, heroMesh.url))
     copyFileSync(abs, dst)
     const stemSrc = abs.replace(/\.json$/, '')
     const stemDst = dst.replace(/\.json$/, '')
@@ -900,7 +910,13 @@ async function cmdShot(opts = {}) {
     await invokeTool(st, 'game_ext_workbench_camera', camArgs)
   }
   const mode = opts.debug ?? flag('debug', 'color')
-  const frame = await invokeOp(st, 'frame', { mode }, 'observe')
+  const capture = () => invokeOp(st, 'frame', { mode }, 'observe')
+  const frame = await capture().catch(error => {
+    // Retake a read-only frame if the bridge closed the transport mid-PNG.
+    // The staging operations above may mutate the car and are never replayed.
+    if (error?.cause?.code !== 'UND_ERR_SOCKET') throw error
+    return capture()
+  })
   const b64 = String(frame.imageBase64 ?? '').replace(/^data:image\/png;base64,/, '')
   if (!b64) throw new Error('empty image from warm workbench session')
 
@@ -1103,6 +1119,8 @@ async function cmdCheck() {
     restoreOnReload: true,
   })
   const health = await checkSessionHealth(st, 'check')
+  const asset = (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
+  if (asset?.heroMesh && asset.renderer !== 'hero-mesh') throw new Error(`Hero mesh inactive: ${JSON.stringify(asset.heroMesh)}`)
 
   let staticChecks = null
   if (hasFlag('static')) {
@@ -1130,6 +1148,8 @@ async function cmdCheck() {
     autoReloaded,
     health,
     ...(staticChecks ? { staticChecks } : {}),
+    renderer: asset?.renderer ?? null,
+    heroMesh: asset?.heroMesh ?? null,
     ms: Math.round(performance.now() - t0),
   }
   console.log(JSON.stringify(out, null, 2))
@@ -1177,6 +1197,8 @@ async function cmdRun() {
   }
 
   await cmdLoad({ st, file: assetPath, id: resolved.assetId, hotSwap: false, quiet: true })
+  const expectedHero = JSON.parse(readFileSync(assetPath, 'utf8')).heroMesh
+  if (Object.hasOwn(WORKBENCH_SUITES, resolved.suite) && !expectedHero) throw new Error(`${resolved.suite} requires a heroMesh descriptor. Bake the asset again.`)
 
   if (knobsArg) {
     await cmdKnobs({ st, patch: loadJsonArg(knobsArg), quiet: true })
@@ -1184,6 +1206,26 @@ async function cmdRun() {
 
   mkdirSync(outDir, { recursive: true })
   const rendered = []
+  const saveRun = () => {
+    const manifest = {
+      ok: rendered.length === resolved.shots.length,
+      suite: resolved.suite,
+      assetId: resolved.assetId,
+      assetPath,
+      outDir,
+      autoStarted,
+      autoReloaded,
+      baked: Boolean(bakeInfo),
+      renderer: rendered[0]?.renderer,
+      heroMesh: rendered[0]?.heroMesh ?? null,
+      shotCount: rendered.length,
+      totalMs: Math.round(performance.now() - t0),
+      shots: rendered,
+    }
+    writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2))
+    return manifest
+  }
+  saveRun()
   for (const shot of resolved.shots) {
     const outFile = join(outDir, `${shot.name}.png`)
     if (shot.env && shot.env !== activeEnv) {
@@ -1210,23 +1252,14 @@ async function cmdRun() {
       quiet: true,
     })
     const health = await checkSessionHealth(st, `run:${shot.name}`)
-    rendered.push({ name: shot.name, ...info, health })
+    const asset = (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
+    if (expectedHero && asset?.renderer !== 'hero-mesh') throw new Error(`Hero renderer inactive after ${shot.name}: ${JSON.stringify(asset?.heroMesh)}`)
+    rendered.push({ name: shot.name, ...info, health, renderer: asset?.renderer, heroMesh: asset?.heroMesh })
+    saveRun()
+    console.error(`Captured ${shot.name} (${rendered.length}/${resolved.shots.length})`)
   }
 
-  const manifest = {
-    ok: true,
-    suite: resolved.suite,
-    assetId: resolved.assetId,
-    assetPath,
-    outDir,
-    autoStarted,
-    autoReloaded,
-    baked: Boolean(bakeInfo),
-    shotCount: rendered.length,
-    totalMs: Math.round(performance.now() - t0),
-    shots: rendered,
-  }
-  writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2))
+  const manifest = saveRun()
   console.log(JSON.stringify(manifest, null, 2))
   return manifest
 }
