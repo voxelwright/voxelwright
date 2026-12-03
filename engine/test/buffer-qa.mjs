@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { measureBufferDelta } from '../page/buffer-qa.ts'
 import { diffBufferCaptures } from '../studio/buffer-qa.mjs'
@@ -78,10 +81,12 @@ test('rejects invalid frames, empty overlap and negative limits', () => {
   )
 })
 
-test('game_debug forwards capture requests and diffs the JSON captures', async () => {
-  const hub = new GameSessionHub({ idleMs: 0 })
+test('game_debug persists bounded bufferCapture files and supports file-backed and inline bufferDiff', async () => {
+  const capturesDir = mkdtempSync(join(tmpdir(), 'vw-buffer-qa-'))
+  const hub = new GameSessionHub({ capturesDir, idleMs: 0 })
   const mcp = createMcpHandler(hub)
-  const capture = { ...frame(), previous: frame() }
+  const baselineCap = { ...frame(), previous: frame() }
+  const candidateCap = { ...frame({ rgb: [0.375] }), previous: frame({ rgb: [0.375] }) }
   let result = { available: false, reason: 'The renderer has no buffer capture hook.' }
   const ws = new EventEmitter()
   ws.open = true
@@ -97,22 +102,81 @@ test('game_debug forwards capture requests and diffs the JSON captures', async (
     const unavailable = await mcp.callTool('game_debug', request)
     assert.deepEqual(unavailable.structuredContent, result)
 
-    result = { available: true, capture }
-    const captured = await mcp.callTool('game_debug', request)
-    assert.deepEqual(captured.structuredContent, result)
-    const diff = await mcp.callTool('game_debug', {
+    result = { available: true, capture: baselineCap }
+    const capturedA = await mcp.callTool('game_debug', request)
+    const bodyA = capturedA.structuredContent
+    assert.equal(bodyA.available, true)
+    assert.equal(bodyA.width, 1)
+    assert.equal(bodyA.height, 1)
+    assert.equal(bodyA.hasPrevious, true)
+    assert.equal('capture' in bodyA, false)
+    assert.equal(typeof bodyA.capturePath, 'string')
+    assert.ok(existsSync(bodyA.capturePath), 'capturePath JSON written to capturesDir')
+    assert.ok(JSON.stringify(bodyA).length < 1024, 'bounded stdio response under 1 KB')
+    assert.deepEqual(bodyA.summary, { meanLum: 0.25, nonZeroAlbedo: 1, vis0Hits: 1, sampled: 1 })
+    assert.deepEqual(JSON.parse(readFileSync(bodyA.capturePath, 'utf8')), baselineCap)
+
+    result = { available: true, capture: candidateCap }
+    const capturedB = await mcp.callTool('game_debug', request)
+    const bodyB = capturedB.structuredContent
+    assert.equal(bodyB.available, true)
+    assert.ok(existsSync(bodyB.capturePath), 'second capturePath JSON written to capturesDir')
+
+    // Direct hub file-backed diffBufferCaptures({ baselinePath, candidatePath })
+    const directFileDiff = hub.diffBufferCaptures({
+      baselinePath: bodyA.capturePath,
+      candidatePath: bodyB.capturePath,
+    })
+    assert.equal(directFileDiff.classification, 'lighting')
+    assert.equal(directFileDiff.lighting.rmse, 0.25)
+
+    // MCP file-backed bufferDiff with baselinePath & candidatePath
+    const mcpFileDiff = await mcp.callTool('game_debug', {
       action: 'bufferDiff',
-      baseline: captured.structuredContent.capture,
+      baselinePath: bodyA.capturePath,
+      candidatePath: bodyB.capturePath,
+      mode: 'adjacent',
+      limits: { 'temporal-flicker': { rmse: 0.125, p99: 0.125 } },
+    })
+    assert.equal(mcpFileDiff.isError, undefined)
+    assert.equal(mcpFileDiff.structuredContent.classification, 'clean')
+    assert.equal(mcpFileDiff.structuredContent.mode, 'adjacent')
+
+    // Inline baseline & candidate still work cleanly
+    const inlineDiff = await mcp.callTool('game_debug', {
+      action: 'bufferDiff',
+      baseline: baselineCap,
       candidate: frame({ rgb: [0.375] }),
       mode: 'adjacent',
       limits: { 'temporal-flicker': { rmse: 0.125, p99: 0.125 } },
     })
-    assert.equal(diff.structuredContent.classification, 'clean')
-    assert.equal(diff.structuredContent.mode, 'adjacent')
-    const missing = await mcp.callTool('game_debug', { action: 'bufferDiff', baseline: capture })
+    assert.equal(inlineDiff.structuredContent.classification, 'clean')
+    assert.equal(inlineDiff.structuredContent.mode, 'adjacent')
+
+    // Missing/bad paths fail cleanly
+    const missing = await mcp.callTool('game_debug', { action: 'bufferDiff', baseline: baselineCap })
     assert.equal(missing.isError, true)
     assert.match(missing.content[0].text, /requires baseline and candidate/)
+
+    const notFound = await mcp.callTool('game_debug', {
+      action: 'bufferDiff',
+      baselinePath: join(capturesDir, 'does-not-exist.json'),
+      candidatePath: bodyB.capturePath,
+    })
+    assert.equal(notFound.isError, true)
+    assert.match(notFound.content[0].text, /not found/)
+
+    const badJsonPath = join(capturesDir, 'corrupt.json')
+    writeFileSync(badJsonPath, '{not-json', 'utf8')
+    const badJson = await mcp.callTool('game_debug', {
+      action: 'bufferDiff',
+      baselinePath: badJsonPath,
+      candidatePath: bodyB.capturePath,
+    })
+    assert.equal(badJson.isError, true)
+    assert.match(badJson.content[0].text, /invalid JSON/)
   } finally {
     await hub.closeAll()
+    rmSync(capturesDir, { recursive: true, force: true })
   }
 })

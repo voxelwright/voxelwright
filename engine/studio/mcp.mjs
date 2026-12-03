@@ -218,6 +218,8 @@ export const CORE_GAME_TOOLS = [
         action: { type: 'string', enum: ['bufferCapture', 'bufferDiff'], description: 'Capture render buffers from a session if available, or compare two captures without a session. Use these actions separately from debug controls.' },
         baseline: bufferCaptureSchema,
         candidate: bufferCaptureSchema,
+        baselinePath: { type: 'string', description: 'Path to a baseline bufferCapture JSON file on disk (alternative to inline baseline).' },
+        candidatePath: { type: 'string', description: 'Path to a candidate bufferCapture JSON file on disk (alternative to inline candidate).' },
         mode: { type: 'string', enum: ['comparison', 'adjacent'], description: 'For bufferDiff, compare synchronized captures across runs (default), or consecutive frames within one run.' },
         limits: {
           type: 'object',
@@ -403,9 +405,11 @@ export function createMcpHandler(hub, { agentId = 'mcp' } = {}) {
           case 'bufferCapture':
             return jsonContent(await hub.bufferCapture(args.sessionId))
           case 'bufferDiff': {
-            const { baseline, candidate, mode, limits } = args
-            if (!baseline || !candidate) return errorResult('bufferDiff requires baseline and candidate captures.')
-            return jsonContent(hub.diffBufferCaptures(baseline, candidate, { mode, limits }))
+            const { baseline, candidate, baselinePath, candidatePath, mode, limits } = args
+            if ((!baseline && !baselinePath) || (!candidate && !candidatePath)) {
+              return errorResult('bufferDiff requires baseline and candidate captures (inline or via baselinePath/candidatePath).')
+            }
+            return jsonContent(hub.diffBufferCaptures({ baseline, candidate, baselinePath, candidatePath, mode, limits }))
           }
           default:
             return errorResult(`Unknown game_debug action: ${args.action}`)

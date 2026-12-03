@@ -28,6 +28,7 @@ function cityScanner(st: RadioState) {
   const section = document.createElement('section')
   section.className = 'rp-acct rp-scanner'
   const title = document.createElement('strong')
+  title.className = 'rp-scanner-title'
   title.textContent = 'City Scanner'
   section.append(title)
   if (st.djCue) {
@@ -36,18 +37,29 @@ function cityScanner(st: RadioState) {
     cue.textContent = `Breaking · ${st.djCue.cue || st.djCue.headline}`
     section.append(cue)
   }
-  for (const bulletin of st.cityNews.slice().reverse()) {
-    const item = formatBulletin(bulletin)
-    const row = document.createElement('div')
-    const district = document.createElement('span')
-    district.className = 'rp-pill'
-    district.textContent = item.district
-    const witness = document.createElement('small')
-    witness.textContent = item.witness
-    const headline = document.createElement('p')
-    headline.textContent = item.headline
-    row.append(district, witness, headline)
-    section.append(row)
+  const items = st.cityNews?.slice().reverse() ?? []
+  if (items.length) {
+    const list = document.createElement('div')
+    list.className = 'rp-scanner-list'
+    for (const bulletin of items) {
+      const item = formatBulletin(bulletin)
+      const row = document.createElement('article')
+      row.className = 'rp-scanner-item'
+      const meta = document.createElement('div')
+      meta.className = 'rp-scanner-meta'
+      const district = document.createElement('span')
+      district.className = 'rp-pill'
+      district.textContent = item.district
+      const witness = document.createElement('small')
+      witness.textContent = item.witness
+      meta.append(district, witness)
+      const headline = document.createElement('p')
+      headline.className = 'rp-scanner-headline'
+      headline.textContent = item.headline
+      row.append(meta, headline)
+      list.append(row)
+    }
+    section.append(list)
   }
   return section
 }
@@ -299,6 +311,7 @@ const STYLE = /* css */ `
 
 /* Account card (Spotify / Apple Music) */
 #radio-picker .rp-acct {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -307,10 +320,39 @@ const STYLE = /* css */ `
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
-#radio-picker .rp-scanner { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
-#radio-picker .rp-scanner small { margin-inline-start: 6px; color: var(--rp-muted); }
-#radio-picker .rp-scanner p { margin: 3px 0; }
-#radio-picker .rp-breaking { color: var(--rp-accent); font-weight: 700; }
+#radio-picker .rp-scanner {
+  flex-shrink: 0;
+  gap: 8px;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  background: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+#radio-picker .rp-scanner-title {
+  font: 700 12px/1.2 -apple-system, system-ui, sans-serif;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #fff;
+}
+#radio-picker .rp-scanner-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 15.5rem;
+  overflow-y: auto;
+}
+#radio-picker .rp-scanner-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+#radio-picker .rp-scanner-item:first-child { padding-top: 0; border-top: 0; }
+#radio-picker .rp-scanner-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+#radio-picker .rp-scanner small { color: var(--rp-muted); font-size: 11.5px; line-height: 1.3; }
+#radio-picker .rp-scanner p { margin: 0; color: var(--rp-ink); font: 500 13px/1.4 -apple-system, system-ui, sans-serif; }
+#radio-picker .rp-scanner .rp-breaking { color: #ff8cc2; font-weight: 700; font-size: 12.5px; line-height: 1.35; }
 #radio-picker .rp-acct-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 #radio-picker .rp-acct-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 #radio-picker .rp-acct-title { font: 600 13px/1.25 -apple-system, system-ui, sans-serif; color: #fff; }
