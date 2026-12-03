@@ -22,6 +22,7 @@
 //
 // The panel is the Voxelmorphism kit's dialog (engine/kit), as connect.ts's is: plain HTML first, voxels when the kit
 // draws them.
+import { seatRole, readDirectorCommand, type DirectorCommand, type SeatRole } from './connect.ts'
 import { asked, enter, notice, Refused, type Door, type Stage, type Why } from './door.ts'
 import { where } from './bay.ts'
 import { legends } from './typeface.ts'
@@ -41,7 +42,7 @@ const PEOPLE_EVERY = 4000
 
 type Kit = { adopt(root?: Element): void; refresh?(el: Element): void }
 interface Row { id: string; name: string; about: string; players: number; most: number; locked: boolean; since: number }
-export interface Seam { master: string; hud: Hud; input: Input; door: Door | null }
+export interface Seam { requestedSeat?: SeatRole; master: string; hud: Hud; input: Input; door: Door | null }
 type View = 'list' | 'joining' | 'here' | 'admin' | 'host' | 'out'
 type Key = 'name' | 'players' | 'locked' | 'since'
 
@@ -623,7 +624,7 @@ function list(p: NonNullable<typeof panel>, s: Seam) {
     const players = Number(v.players) || 0, most = Number(v.most) || 0
     if (most && players >= most) return void line(said_, said('full').join(' '), true)
     const shown = plain(v.name, 48) || label || 'that server'
-    try { sessionStorage.setItem(TICKET, JSON.stringify({ master: s.master, lobby, name: name || null, label: shown, at: Date.now() })) } catch {
+    try { sessionStorage.setItem(TICKET, JSON.stringify({ master: s.master, lobby, requestedSeat: seatRole(s.requestedSeat) ?? 'player', name: name || null, label: shown, at: Date.now() })) } catch {
       return void line(said_, 'This window keeps nothing, so it cannot carry the server into the page as it loads again. Open the page in an ordinary window.', true)
     }
     line(said_, `Joining ${shown}: the page loads again to step in…`)
@@ -1073,4 +1074,22 @@ function adminControls(p: NonNullable<typeof panel>, door: Door, srv: { name: st
       setTimeout(() => sec.querySelector<HTMLElement>('.players button, .most-go')?.focus())
     },
   }
+}
+
+/** Bind one reliable, ordered data channel on the host. The host assigns the role when accepting the peer. */
+export function bindLobbySeat(channel: RTCDataChannel, role: SeatRole, handlers: {
+  player(packet: unknown): void
+  director(command: DirectorCommand): void
+}): () => void {
+  if (!seatRole(role)) throw new Error('Unknown lobby seat role')
+  const receive = (event: MessageEvent<unknown>) => {
+    if (typeof event.data !== 'string' || event.data.length > 4096) return
+    let packet: unknown
+    try { packet = JSON.parse(event.data) } catch { return }
+    if (role === 'player') { handlers.player(packet); return }
+    const command = readDirectorCommand(packet)
+    if (command) handlers.director(command)
+  }
+  channel.addEventListener('message', receive)
+  return () => channel.removeEventListener('message', receive)
 }

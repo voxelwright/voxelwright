@@ -373,3 +373,15 @@ export function clusterBoxes<T extends { box: readonly [number, number, number, 
   }
   return clusters
 }
+
+/** Snapshot rows keep the original edit boundaries, including the bounds used for sector invalidation. */
+export function readSnapshotEdit(row: unknown): Edit {
+  if (!Array.isArray(row) || row.length < 8 || !row.every(n => typeof n === 'number' && (n | 0) === n))
+    throw new Error('Invalid snapshot edit words')
+  const [x, y, z, x1, y1, z1, tag, count] = row
+  const length = row.length - 6
+  if (x > x1 || y > y1 || z > z1 || tag < 0 || tag > 5 ||
+      (tag === 0 ? length !== 6 || row[10] < 0 : count < 0 || length !== 2 + count * (tag === 5 ? 7 : 5)))
+    throw new Error('Invalid snapshot edit bounds or length')
+  return { box: [x, y, z, x1, y1, z1], words: Int32Array.from(row.slice(6)) }
+}
