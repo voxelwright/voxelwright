@@ -41,6 +41,11 @@ const AREA_LEAST = 4, AREA_MOST = 256
 export interface Core { memory: WebAssembly.Memory; world_kind(x: number, y: number, z: number): number; feet_at(x: number, z: number): number; edits_room(words: number): number; world_edit(after: number): void }
 
 export interface Wand {
+  /** Wave 2 supplies the hit from the submitted frame for this view. */
+  pickVisibility?: (view: View) => Promise<VisHit | null>
+  readonly hoverHit?: VisHit | null
+  gun?: import('./build-tools.ts').CreationGun | null
+  onGunCast?: (gun: import('./build-tools.ts').CreationGun, hit: VisHit) => void
   /** Whether it is in hand. */
   held: boolean
   mode: Mode
@@ -362,9 +367,27 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
     wanted = { cell: met.cell, normal: met.normal, share }
     going = gather(core, met.cell, met.normal, share)
   }
+  let hoverHit: VisHit | null = null
   const look = async (view: View) => {
     looking = true
     try {
+      if (self.pickVisibility) {
+        const eye = [...view.eye], direction = [...view.forward]
+        const hit = await self.pickVisibility(view)
+        hoverHit = hit
+        met = null
+        if (hit) {
+          const normal: [number, number, number] = [0, 0, 0]
+          if (hit.faceIdx > 0 && hit.faceIdx <= 6) normal[(hit.faceIdx - 1) >> 1] = hit.faceIdx % 2 ? 1 : -1
+          const at = eye.map((e, i) => e + direction[i] * hit.hitT) as [number, number, number]
+          const size = 2 ** hit.level
+          const cell = hit.cell.map((c, i) => Math.max(c * size, Math.min((c+1)*size-1, Math.floor(at[i] - normal[i]*0.01)))) as [number, number, number]
+          met = { cell, at, normal, t: hit.hitT }
+        }
+        choose()
+        return
+      }
+      hoverHit = null
       const hit = await march.pick(view)
       const found = hit && meet(core.world_kind, view.eye, view.forward, hit.t)
       if (!hit) met = null
@@ -373,6 +396,7 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
       else met = { cell: view.eye.map((e, a) => Math.floor(e + view.forward[a] * (hit.t + 0.5))) as unknown as Cell, normal: [0, 1, 0], at: view.eye.map((e, a) => e + view.forward[a] * hit.t) as unknown as Cell, t: hit.t }
       choose()
     } catch {
+      hoverHit = null
       met = null
     } finally {
       looking = false
@@ -409,13 +433,14 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
   }
 
   const self: Wand = {
+    get hoverHit() { return hoverHit },
     get held() { return held },
     set held(v: boolean) {
       if (v === held) return
       held = v
       leave?.()
       leave = v ? keys.push(aiming) : null
-      if (!v) { met = null; forget() }
+      if (!v) { met = null; hoverHit = null; forget() }
       panel.show()
     },
     get mode() { return mode },
@@ -461,7 +486,9 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
     flash() { flash = 1 },
     cast() {
       flash = 1
-      self.oncast?.(target())
+      if (self.gun) {
+        if (hoverHit) self.onGunCast?.(self.gun, hoverHit)
+      } else self.oncast?.(target())
     },
     draw(encoder, to, view, time) {
       const building = held && self.buildPreview ? self.buildPreview : null
@@ -546,3 +573,50 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
   panel.show()
   return self
 }
+
+/** Raw visibility hit. Cell coordinates are in the hit's LOD grid. */
+export interface VisHit {
+  cell: Cell
+  level: number
+  faceIdx: number
+  kind: number
+  hitT: number
+}
+
+/** Read the submitted visibility frame at a render-resolution pixel. Both textures need COPY_SRC. */
+export async function pickVis0(device: GPUDevice, vis0Tex: GPUTexture, vis1Tex: GPUTexture,
+  px: readonly [number, number]): Promise<VisHit | null> {
+  const [x, y] = px
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 ||
+      x >= Math.min(vis0Tex.width, vis1Tex.width) || y >= Math.min(vis0Tex.height, vis1Tex.height)) return null
+  const buffer = device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  try {
+    const encoder = device.createCommandEncoder()
+    encoder.copyTextureToBuffer({ texture: vis0Tex, origin: [x, y] }, { buffer }, [1, 1])
+    encoder.copyTextureToBuffer({ texture: vis1Tex, origin: [x, y] }, { buffer, offset: 16 }, [1, 1])
+    device.queue.submit([encoder.finish()])
+    await buffer.mapAsync(GPUMapMode.READ)
+    const data = buffer.getMappedRange(), words = new Int32Array(data)
+    const flags = words[3]
+    if (!(flags & (1 << 23))) return null
+    return { cell: [words[0], words[1], words[2]], level: (flags >>> 16) & 15, faceIdx: (flags >>> 20) & 7,
+      kind: flags & 65535, hitT: new Float32Array(data)[4] }
+  } finally { buffer.destroy() }
+}
+
+/** Upload as a single vec4u uniform. Zero disables the overlay. */
+export function hoverUniform(hit: VisHit | null): Uint32Array<ArrayBuffer> {
+  return hit ? Uint32Array.of(...hit.cell, hit.kind | hit.level << 16 | hit.faceIdx << 20 | 1 << 23) : new Uint32Array(4)
+}
+
+/** Uses the marcher's VIS_SURF_TAG_WGSL. Compare the source plane as well to reject 8-bit tag collisions. */
+export const HOVER_HIGHLIGHT_WGSL = /* wgsl */ `
+fn hoverHighlight(rgb: vec3f, pixel: vec4u, hover: vec4u) -> vec3f {
+  let face = (hover.w >> 20u) & 7u;
+  if (face == 0u || face > 6u || ((pixel.w ^ hover.w) & 0xff0000u) != 0u ||
+      visSurfTag(pixel, true) != visSurfTag(hover, true)) { return rgb; }
+  let axis = (face - 1u) / 2u;
+  if (pixel[axis] != hover[axis]) { return rgb; }
+  return mix(rgb, vec3f(0.45, 1.05, 1.35), 0.35);
+}
+`
