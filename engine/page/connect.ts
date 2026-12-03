@@ -521,3 +521,37 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
     open: () => void open(),
   }
 }
+
+export type SeatRole = 'player' | 'director-drone'
+export type DirectorCommand =
+  | { kind: 'camera'; x: number; y: number; z: number; yaw: number; pitch: number }
+  | { kind: 'spawn-ramp'; x: number; z: number; yaw: number }
+  | { kind: 'flip-signal'; signal: number }
+  | { kind: 'time-bubble'; x: number; z: number; seconds: number; radius: number }
+  | { kind: 'open-portal-ahead'; metres: number }
+
+export function seatRole(value: unknown): SeatRole | null {
+  return value === 'player' || value === 'director-drone' ? value : null
+}
+
+export function readDirectorCommand(value: unknown): DirectorCommand | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { kind, x, y, z, yaw, pitch, signal, seconds, radius, metres } = value as Record<string, unknown>
+  const within = (v: unknown, low: number, high: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= low && v <= high
+  const coord = (v: unknown): v is number => within(v, -1e6, 1e6)
+  switch (kind) {
+    case 'camera': return coord(x) && coord(y) && coord(z) && within(yaw, -2*Math.PI, 2*Math.PI) && within(pitch, -Math.PI/2, Math.PI/2) ? { kind, x, y, z, yaw, pitch } : null
+    case 'spawn-ramp': return coord(x) && coord(z) && within(yaw, -2*Math.PI, 2*Math.PI) ? { kind, x, z, yaw } : null
+    case 'flip-signal': return within(signal, 0, 0x7fffffff) && Number.isInteger(signal) ? { kind, signal } : null
+    case 'time-bubble': return coord(x) && coord(z) && within(seconds, 0.1, 30) && within(radius, 0.1, 100) ? { kind, x, z, seconds, radius } : null
+    case 'open-portal-ahead': return within(metres, 1, 200) ? { kind, metres } : null
+    default: return null
+  }
+}
+
+export function sendDirectorCommand(channel: RTCDataChannel, input: DirectorCommand): boolean {
+  const command = readDirectorCommand(input)
+  if (!command || channel.readyState !== 'open' || channel.bufferedAmount > 65536) return false
+  channel.send(JSON.stringify(command))
+  return true
+}

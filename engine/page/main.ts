@@ -19,7 +19,16 @@ import { RagdollLiveController, type RagdollMoverCallbacks, type HitOrBlast } fr
 import { BONE } from './ragdoll-bridge.ts'
 import { strikePedestrians } from './vehicle-pedestrian.ts'
 import type { CombatSound } from './sound/combat.ts'
-import { createTaa, haltonJitter, type TaaPass } from './taa.ts'
+import {
+  createTaa,
+  jitterPhaseCount,
+  upscaleJitter,
+  UPSCALE_MODES,
+  UPSCALE_PRESETS,
+  type TaaPass,
+  type UpscaleMode,
+  type UpscalePreset,
+} from './taa.ts'
 import { createDynamicShadows, type DynamicShadows } from './dynamic-shadows.ts'
 import { createSkyLut, type SkyLut } from './sky-lut.ts'
 import { createVolumetricClouds, type VolumetricClouds } from './volumetric-clouds.ts'
@@ -27,7 +36,7 @@ import { createFroxelFog, type FroxelFogPass } from './froxel-fog.ts'
 import { createVoxelGI, type VoxelGIPass } from './gi.ts'
 import { createRestirDI, type RestirDIPass } from './restir.ts'
 import { fill } from '../probe/fill.ts'
-import { COUNT, DEFAULT_SKY_EXPOSURE, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Moon, type View } from './march.ts'
+import { COUNT, DEFAULT_SKY_EXPOSURE, FINE_ASKED, FLAT, HEAT, MAX_LEVELS, MIRRORS, PICK, PLAIN, SHADOWS, SUN_TILES_A_FRAME, WHOLE_MOON, bounded, marcher, materials, palette, type Moon, type OverlayTemporal, type View } from './march.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { Heavens } from './almanac.ts'
 import type { WindowEffect } from './eggs-pictures.ts'
@@ -339,8 +348,11 @@ async function main() {
   ]
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
   const taaAsked = query.get('taa') !== '0'
-  let taaEnabled = taaAsked && hasCompute
-  let taaSharpness = query.has('taa_sharp') ? bounded(query.get('taa_sharp'), 0.25, 0, 1) : (BUDGET.taaSharp ? 0.25 : 0)
+  const upscalePinned = query.has('taa')
+  let upscaleMode: UpscaleMode = hasCompute && taaAsked ? 'tsr' : 'off'
+  let taaEnabled = upscaleMode !== 'off' && hasCompute
+  const sharpPinned = query.has('taa_sharp')
+  let taaSharpness = sharpPinned ? bounded(query.get('taa_sharp'), 0.30, 0, 1) : (BUDGET.taaSharp ? 0.30 : 0)
   const clusterLightsAsked = query.get('cluster_lights') !== '0'
   const dynShadowsAsked = query.get('dyn_shadows') !== '0'
   const skyLutAsked = query.get('sky_lut') !== '0'
@@ -361,7 +373,7 @@ async function main() {
   const [march, blit, taaPass, dynShadows, skyLut, initVolClouds, initFroxelFog, giPass, debris, smoke, water, planet, shade, roadTracks, released] = await Promise.all([
     marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax),
     glow(gpu),
-    taaAsked && hasCompute ? createTaa(device, initMax) : Promise.resolve<TaaPass | null>(null),
+    taaAsked && hasCompute ? createTaa(device, initMax, { depthHistory: BUDGET.taaMeta }) : Promise.resolve<TaaPass | null>(null),
     dynShadowsAsked ? createDynamicShadows(device, BUDGET.dynShadowSize).catch((e) => { console.warn('dynShadows init failed:', e); return null }) : Promise.resolve<DynamicShadows | null>(null),
     skyLutAsked && hasCompute ? createSkyLut(device).catch((e) => { console.warn('skyLut init failed:', e); return null }) : Promise.resolve<SkyLut | null>(null),
     volCloudsAsked && hasCompute ? createVolumetricClouds(device, renderMax).catch((e) => { console.warn('volClouds init failed:', e); return null }) : Promise.resolve<VolumetricClouds | null>(null),
@@ -418,6 +430,19 @@ async function main() {
   let taaPrevFwd: readonly [number, number, number] | null = null
   let taaPrevTanHalf: number | null = null
   let taaPrevFlags = -1, taaPrevMaps = true, taaPrevUnder = false
+  const prevOverlayEye: [number, number, number] = [0, 0, 0]
+  const prevOverlayFwd: [number, number, number] = [0, 0, 1]
+  const prevOverlayRight: [number, number, number] = [1, 0, 0]
+  const prevOverlayUp: [number, number, number] = [0, 1, 0]
+  const prevOverlayView: View = {
+    eye: prevOverlayEye,
+    forward: prevOverlayFwd,
+    right: prevOverlayRight,
+    up: prevOverlayUp,
+    tanHalf: 1,
+  }
+  let prevOverlayValid = false
+  let prevOverlayAspect = 1
   let restirPass: RestirDIPass | null = null
   const resetGi = () => { giNeedsReset = true; giForceFullFrames = 2; giPass?.reset() }
   const resetRestir = () => { restirNeedsReset = true; restirPass?.reset() }
@@ -429,7 +454,7 @@ async function main() {
     resetGi()
     resetRestir()
   }
-  const resetTaa = () => { taaNeedsReset = true; taaPass?.reset(); resetVolumetrics() }
+  const resetTaa = () => { taaNeedsReset = true; prevOverlayValid = false; taaPass?.reset(); resetVolumetrics() }
   const taaGlowSrc: { texture: GPUTexture; color: GPUTextureView; size: [number, number]; allocSize: [number, number] } = {
     texture: null as unknown as GPUTexture,
     color: null as unknown as GPUTextureView,
@@ -942,6 +967,37 @@ async function main() {
   }
   const steered = () => !fixed && held < 1e6
   const keepResolution = () => { try { localStorage.setItem('village.resolution', JSON.stringify({ auto: steered(), scale, target: rate })) } catch { /* this visit only */ } }
+  const keepUpscaler = () => { try { localStorage.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
+  const setUpscaleMode = (next: UpscaleMode, keep = true) => {
+    if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
+    const actual: UpscaleMode = next !== 'off' && !taaPass ? 'off' : next
+    const prev = upscaleMode
+    upscaleMode = actual
+    taaEnabled = actual !== 'off' && !!taaPass
+    if (prev !== actual) {
+      resetTaa()
+      telemetry?.event('upscaler_changed', { from: prev, to: actual })
+    }
+    if (keep) keepUpscaler()
+  }
+  const setUpscaleSharpness = (v: number, keep = true) => {
+    const clamped = Math.round(Math.max(0, Math.min(1, Number(v) || 0)) * 100) / 100
+    taaSharpness = clamped
+    if (keep) keepUpscaler()
+  }
+  const currentUpscalePreset = (): UpscalePreset | 'custom' => {
+    if (steered()) return 'auto'
+    for (const p of UPSCALE_PRESETS) {
+      if (p.scale !== null && Math.abs(scale - p.scale) < 0.015) return p.id
+    }
+    return 'custom'
+  }
+  const setUpscalePreset = (id: UpscalePreset, keep = true) => {
+    const spec = UPSCALE_PRESETS.find((p) => p.id === id)
+    if (!spec) return
+    if (spec.auto) resolve({ auto: true }, keep)
+    else if (spec.scale !== null) resolve({ auto: false, scale: spec.scale }, keep)
+  }
   const draws = (p: Preset, keep = true) => {
     const prev = preset
     preset = p
@@ -950,13 +1006,13 @@ async function main() {
     // (Storage may be refused, a private window: the choice is then this visit's.)
     if (keep) try { localStorage.setItem('village.graphics', p) } catch { /* this visit only */ }
   }
-  /** Dynamic resolution and manual scale: `auto` turns dynamic resolution on or off, `target` is the FPS steered for (0: screen max), `scale` pins a manual scale (0.3 to 1 on steer's 0.05 grid). An address's `?scale=` wins over it. */
+  /** Dynamic resolution and manual scale: `auto` turns dynamic resolution on or off, `target` is the FPS steered for (0: screen max), `scale` pins a manual scale (0.30 to 1.00). An address's `?scale=` wins over it. */
   const resolve = (to: { scale?: number; auto?: boolean; target?: number }, keep = true) => {
     if (fixed) return
     const prevScale = scale, prevAuto = steered(), prevRate = rate
     if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) rate = to.target
     if (to.auto === true) held = 0
-    else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 20) / 20; held = 1e9 }
+    else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; held = 1e9 }
     if (scale !== prevScale || steered() !== prevAuto || rate !== prevRate) {
       telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: rate, manual: true })
     }
@@ -980,11 +1036,28 @@ async function main() {
         }
         resolve(next, false)
       }
+      const up = JSON.parse(localStorage.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
+      if (up && typeof up === 'object') {
+        if (!upscalePinned && typeof up.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(up.mode)) {
+          setUpscaleMode(up.mode as UpscaleMode, false)
+        }
+        if (!sharpPinned && typeof up.sharpness === 'number' && Number.isFinite(up.sharpness)) {
+          setUpscaleSharpness(up.sharpness, false)
+        }
+      }
     } catch { /* nothing kept */ }
   }
   const graphics = {
     presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) draws(p as Preset) },
     resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: rate, fixed }), set: resolve },
+    upscaler: {
+      modes: UPSCALE_MODES,
+      presets: UPSCALE_PRESETS,
+      get: () => ({ mode: upscaleMode, preset: currentUpscalePreset(), sharpness: taaSharpness, available: !!taaPass }),
+      setMode: (m: UpscaleMode) => setUpscaleMode(m),
+      setPreset: (p: UpscalePreset) => setUpscalePreset(p),
+      setSharpness: (s: number) => setUpscaleSharpness(s),
+    },
   }
   own.keys.set('KeyH', () => { flags ^= HEAT })
   own.keys.set('KeyR', () => { march.rain = march.rain > 0 ? 0 : 1 })
@@ -1448,14 +1521,21 @@ async function main() {
     const stateChanged = flags !== taaPrevFlags || march.maps !== taaPrevMaps || march.under !== taaPrevUnder
     const cameraCut = eyeJumpM > 5 || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
     const extView = indoors ? (interiorSys?.exteriorView(v, 1) ?? v) : v
-    const taaActive = Boolean(!indoors && taaPass && taaEnabled && !off.has('taa') && pose.y <= SPACE && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
+    const upscaleActive = Boolean(!indoors && taaPass && taaEnabled && upscaleMode !== 'off' && !off.has('taa') && pose.y <= SPACE && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
+    const taaActive = upscaleActive && upscaleMode === 'tsr'
     let taaReset = false
     let jitter: readonly [number, number] = [0, 0]
     if (taaActive) {
       taaReset = taaNeedsReset || !taaWasActive || cameraCut
-      jitter = haltonJitter(taaFrame, to.size[0], to.size[1])
+      jitter = upscaleJitter(taaFrame, to.size[0], canvas.width)
     } else if (taaWasActive) {
       resetTaa()
+    }
+    const overlayTemporal: OverlayTemporal = {
+      ndcJitter: taaActive ? [(2 * jitter[0]) / to.size[0], -(2 * jitter[1]) / to.size[1]] : [0, 0],
+      prevView: taaActive && !taaReset && prevOverlayValid ? prevOverlayView : null,
+      prevAspect: prevOverlayAspect,
+      writeVelocity: taaActive,
     }
     if (pose.y > SPACE) {
       march.localLights.clear()
@@ -1618,7 +1698,7 @@ async function main() {
       //    using this frame's exact right-hand transform so blades/muzzles stay locked to the figure with zero lag.
       syncWeapon(dt, v, worldRate)
       folkSeen.clear()
-      const drawPeople = !off.has('people') && folk.prepare(to, v, seconds, dynShadowActive)
+      const drawPeople = !off.has('people') && folk.prepare(to, v, seconds, dynShadowActive, overlayTemporal)
       stepFight(dt, v, worldRate)
 
       // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + people -> sampled in march-shade.ts).
@@ -1738,29 +1818,31 @@ async function main() {
         if (!froxelFogActive) marine.draw(encoder, to, farModel.depth, extView, seconds)
       }
       if (!off.has('water')) water.draw(encoder, to, extView, seconds)
-      // Grass over the ground and rubble thrown by what broke (#226): depth-tested into the picture.
+      // Draw loose rubble before patching velocity so its depth writes get marked (2.0, 2.0), then patch far/portal/eggs/rubble BEFORE tracked dynamic overlays.
+      if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
+      if (taaActive) march.patchVelocity(encoder, to, farModel.depth)
+      // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
       if (grass && !indoors && !off.has('grass')) {
         grass.update(v.eye, groundSample, { dt: dt * worldRate, pushPos: me.feet?.at ?? null, forceRefresh: grassNeedsRefresh })
         grassNeedsRefresh = false
-        grass.draw(encoder, to, v)
+        grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
-      if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
       if (!indoors && !off.has('carplay')) carplay?.frame(now, seconds, v.eye)
       // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
-      // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) to avoid 6-7 tile load/store flushes.
-      const drawShade = !indoors && !off.has('under') && alive.things.length > 0 && shade.prepare(to, v, shades(), groundUnder, march.day, march.sun.s)
-      const drawTracks = !indoors && !off.has('under') && roadTracks.prepare(to, v, groundUnder)
-      const drawWheels = !indoors && !off.has('wheels') && carWheels.prepare(to, v)
-      const drawPieces = !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined)
-      const drawSigns = !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth) ?? false)
-      const drawWalkInSigns = !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog)) ?? false)
-      const drawInteriorSigns = !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog)) ?? false)
+      // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) (plus velocityView when TSR is active).
+      const drawShade = !indoors && !off.has('under') && alive.things.length > 0 && shade.prepare(to, v, shades(), groundUnder, march.day, march.sun.s, overlayTemporal)
+      const drawTracks = !indoors && !off.has('under') && roadTracks.prepare(to, v, groundUnder, overlayTemporal)
+      const drawWheels = !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal)
+      const drawPieces = !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal)
+      const drawSigns = !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
+      const drawWalkInSigns = !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
+      const drawInteriorSigns = !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       let drawCrumbs = false
       if (!indoors && !off.has('crumbs')) {
         // (crumbs and sparks bounce off what the picture shows, #166)
         debris.setDepthSource(off.has('crumbdepth') ? null : to.depth)
-        debris.defer()
-        debris.draw(encoder, to, v)
+        debris.defer(overlayTemporal)
+        debris.draw(encoder, to, v, overlayTemporal)
         drawCrumbs = debris.ready
       }
       const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0)
@@ -1777,7 +1859,9 @@ async function main() {
         }
         const pass = encoder.beginRenderPass({
           label: 'overlay-tbdr',
-          colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+          colorAttachments: taaActive
+            ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: march.velocityView, loadOp: 'load', storeOp: 'store' }]
+            : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
           // Indoors, the exterior street backdrop was rendered at ground level into to.color; clear depth so the room
           // geometry at y = 420 m always renders cleanly over it and reveals the street only through storefront glass.
           depthStencilAttachment: { view: to.depth, depthLoadOp: indoors ? 'clear' : 'load', depthClearValue: 1, depthStoreOp: 'store' },
@@ -1798,10 +1882,10 @@ async function main() {
         pass.end()
       }
       if (!indoors && !off.has('pieces') && !off.has('carplay')) {
-        carplay?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth)
+        carplay?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, taaActive ? march.velocityView : null, overlayTemporal)
       }
       smoke.billowsEnabled = billowsAsked && !off.has('billows')
-      if (!indoors && !off.has('puffs')) smoke.draw(encoder, to, v)
+      if (!indoors && !off.has('puffs')) smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
       if (combat && !off.has('combat')) combat.draw(encoder, to, v, seconds)
 
       // 6. 3D Froxel Volumetric Fog (active only during fog/rain/overcast; composited onto linear HDR BEFORE TAA & bloom).
@@ -1889,20 +1973,24 @@ async function main() {
     // The Cleave's seam and point and time's motes, over everything; then what they do to the whole picture (glow.ts).
     const fxNow = drawSpells(encoder, to, v, (now - started) / 1000)
     let blitSrc: GlowSource = to
-    if (taaActive && taaPass) {
-      march.patchVelocity(encoder, to, farModel.depth)
+    if (upscaleActive && taaPass) {
       const resolvedView = taaPass.resolve(
         encoder,
         {
           color: to.color,
           depth: to.depth,
           velocity: march.velocityView,
+          vis0: march.vis0View,
+          vis1: march.vis1View,
+          surfaceAux: march.surfaceAuxView,
+          disableDemod: lastFroxelFogActive,
           renderSize: to.size,
           allocSize: to.allocSize,
           outputSize: [canvas.width, canvas.height],
           jitter,
           reset: taaReset,
           sharpness: taaSharpness,
+          mode: upscaleMode === 'easu' ? 'easu' : 'tsr',
         },
         timedBase ? { querySet: clock.set, beginningOfPassWriteIndex: 8, endOfPassWriteIndex: 9 } : undefined,
       )
@@ -1913,12 +2001,25 @@ async function main() {
       taaGlowSrc.allocSize[0] = cap[0]; taaGlowSrc.allocSize[1] = cap[1]
       blitSrc = taaGlowSrc
       taaRan = true
-      taaFrame++
+      if (taaActive) taaFrame++
       taaNeedsReset = false
+    } else {
+      taaMs = 0
     }
     taaWasActive = taaActive
     taaPrevEye = v.eye; taaPrevFwd = v.forward; taaPrevTanHalf = v.tanHalf
     taaPrevFlags = flags; taaPrevMaps = march.maps; taaPrevUnder = march.under
+    if (indoors || pose.y > SPACE) {
+      prevOverlayValid = false
+    } else {
+      prevOverlayEye[0] = v.eye[0]; prevOverlayEye[1] = v.eye[1]; prevOverlayEye[2] = v.eye[2]
+      prevOverlayFwd[0] = v.forward[0]; prevOverlayFwd[1] = v.forward[1]; prevOverlayFwd[2] = v.forward[2]
+      prevOverlayRight[0] = v.right[0]; prevOverlayRight[1] = v.right[1]; prevOverlayRight[2] = v.right[2]
+      prevOverlayUp[0] = v.up[0]; prevOverlayUp[1] = v.up[1]; prevOverlayUp[2] = v.up[2]
+      prevOverlayView.tanHalf = v.tanHalf
+      prevOverlayAspect = to.size[0] / Math.max(1, to.size[1])
+      prevOverlayValid = true
+    }
     easeMood(Math.min(resting ? gap : frameMs, 100) / 1000, grade)
     const texBegan = performance.now()
     const backbufferView = context.getCurrentTexture().createView()
@@ -3790,7 +3891,7 @@ async function main() {
   }, 'Cast')
 
   // For the checks, and for looking round from the console.
-  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, steps, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; held = 1e9 }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { taaEnabled = !!v && !!taaPass; resetTaa() }, get sharpness() { return taaSharpness }, set sharpness(v: number) { taaSharpness = Math.max(0, Math.min(1, Number(v) || 0)) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high') }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high') }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
+  Object.assign(globalThis, { engine: { world, pose, gpu, input: controls, hud: over, things: made, asker: wishes, ask: wishes.ask, wish, gathering, march, wand: staff, view, feet: (x: number, z: number) => core.feet_at(x, z), /** What the ground's top is made of at a column, by the land's rule (cells). */ top: (x: number, z: number) => core.top_at(Math.round(x), Math.round(z)), /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */ kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), folk, folkClock, paced, steps, quiet, blast, strike, ignite, shoot, cut, place, set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at), pickTool, get tool() { return tools[tool].name }, ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M, pick, debris, smoke, get burning() { return burning }, get flowing() { return running }, water, get others() { return others?.count ?? 0 }, say: (text: string) => others?.say(text), shadowsDiffer, fell, get dropping() { return loose() + lying.length + putting.length }, get bodies() { return bodies }, get leaning() { return leaning() }, get hour() { return hour }, set hour(h: number | null) { setHour(h) }, get rain() { return march.rain }, set rain(v: number) { march.rain = v }, get settling() { return waiting > 0 }, /** Whether the page has stopped drawing (#367): set while another page on the same GPU is being timed (test/paired.mjs). */ get resting() { return paused }, set resting(on: boolean) { paused = on }, get gpuMs() { return gpuMs }, get windowMs() { return windowMs }, get cpuMs() { return cpuMs }, off, overlayPasses, spent, laps, get frameMs() { return frameMs }, get scale() { return scale }, set scale(v: number) { scale = v; held = 1e9 }, get flags() { return flags }, set flags(v: number) { flags = v }, taa: { get enabled() { return taaEnabled }, set enabled(v: boolean) { setUpscaleMode(v ? 'tsr' : 'off', false) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v, false) }, reset: resetTaa, stats: () => taaPass?.stats() ?? null, get ms() { return taaMs } }, upscaler: { get modes() { return UPSCALE_MODES }, get presets() { return UPSCALE_PRESETS }, get mode() { return upscaleMode }, set mode(m: UpscaleMode) { setUpscaleMode(m) }, get preset() { return currentUpscalePreset() }, set preset(p: UpscalePreset | 'custom') { if (p !== 'custom') setUpscalePreset(p) }, get sharpness() { return taaSharpness }, set sharpness(v: number) { setUpscaleSharpness(v) }, get phaseCount() { const rw = taaPass?.stats().renderSize[0] || Math.max(1, Math.round(canvas.width * scale)); return jitterPhaseCount(rw, canvas.width) }, get ms() { return taaMs }, reset: resetTaa, stats: () => taaPass?.stats() ?? null }, gtao: { stats: () => march.gtaoStats, get ms() { return gtaoMs } }, sunCompute: { stats: () => march.sunComputeStats }, clusterLights: { get enabled() { return clusterLightsEnabled }, set enabled(v: boolean) { clusterLightsEnabled = !!v && !!march.localLights.clustered }, get active() { return lastClusterActive }, get count() { return march.localLights.clusterCount }, stats: () => march.localLights.clustered?.stats() ?? null, get ms() { return clusterLightsMs } }, dynShadows: { get enabled() { return dynShadowsEnabled }, set enabled(v: boolean) { dynShadowsEnabled = !!v && !!dynShadows }, get active() { return lastDynShadowActive }, stats: () => dynShadows?.stats() ?? null, get ms() { return dynShadowsMs } }, skyLut: { get enabled() { return skyLutEnabled }, set enabled(v: boolean) { skyLutEnabled = !!v && !!skyLut }, get active() { return lastSkyLutActive }, invalidate: () => skyLut?.invalidate(), stats: () => skyLut?.stats() ?? null }, volClouds: { get enabled() { return volCloudsEnabled }, set enabled(v: boolean) { volCloudsEnabled = !!v && !!volClouds; resetVolumetrics() }, get active() { return lastVolCloudsActive }, reset: () => { volCloudsNeedsReset = true; volClouds?.reset() }, stats: () => volClouds?.stats() ?? null, get ms() { return volCloudsMs } }, froxelFog: { get enabled() { return froxelFogEnabled }, set enabled(v: boolean) { froxelFogEnabled = !!v && !!froxelFog; resetVolumetrics() }, get active() { return lastFroxelFogActive }, reset: () => { froxelFogNeedsReset = true; froxelFog?.reset() }, stats: () => froxelFog?.stats() ?? null, get ms() { return froxelFogMs } }, gi: { get enabled() { return giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high') }, set enabled(v: boolean) { giOverride = !!v && !!giPass; resetGi() }, get active() { return lastGiActive }, get ms() { return giMs }, get cascadeMs() { return giCascadeMs }, get traceMs() { return giTraceMs }, get svgfMs() { return giSvgfMs }, get resets() { return giPass?.stats().resets ?? 0 }, reset: resetGi, stats: () => giPass?.stats() ?? null }, restir: { get enabled() { return restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high') }, set enabled(v: boolean) { restirOverride = !!v && !!restirPass; resetRestir() }, get active() { return lastRestirActive }, get lights() { return lastRestirActive ? march.localLights.clusterCount : 0 }, get resets() { return restirPass?.stats().resets ?? 0 }, reset: resetRestir, stats: () => restirPass?.stats() ?? null } } })
   Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'ears', { get: () => ears })
   if (joined) Object.assign((globalThis as unknown as { engine: object }).engine, { lobby: joined.lobby, arrival })
   // In a lobby: whose server this is in the corner, who is here, what it says, the way out (lobbies.ts).

@@ -4708,6 +4708,15 @@ impl ActiveRagdoll {
     }
 }
 
+/// Upper-floor impact pancaking / heavy detached-chunk crush event (#601).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PancakeEvent {
+    pub pos: [i32; 3],
+    pub stages: usize,
+    pub crushed_cells: usize,
+    pub target_body_id: u32,
+}
+
 pub struct Bodies {
     pub ground: Ground,
     /// Where every place kept here is counted from (#321): moved by `recentre` and `aim`, between steps.
@@ -4803,8 +4812,16 @@ pub struct Bodies {
     /// Opt-in hybrid rest policy: when true, newly released/shattered bodies qualifying under
     /// `Body::qualifies_for_persist_sleep` sleep in place as oriented rigid bodies while brittle rubble pours.
     pub persist_debris: bool,
-    /// 6-DOF joints, hinges, motors, ropes, and winches (`joints.rs`, #166).
+    /// 6-DOF joints, hinges, motors, ropes, winches, cables, thrusters, and sensors (`joints.rs`, #166, #601).
     pub joints: crate::joints::JointSet,
+    /// Drainable structural stress-creak events from `analyze_structural_stress` (#601).
+    stress_creaks: Vec<crate::support::StressCreakEvent>,
+    /// Drainable upper-floor / detached-chunk pancaking crush events (#601).
+    pancake_events: Vec<PancakeEvent>,
+    /// Drainable tension-breakable cable snap/spark events (#601).
+    cable_snaps: Vec<crate::joints::CableSnapEvent>,
+    /// Live electrical wire bindings mapping `(chain_id, node_idx, water_wire_id)` for snapped energized cables (#601).
+    cable_live_wires: Vec<(u32, usize, u32)>,
     /// Active 13-bone articulated ragdolls (`ragdoll.rs`, #166).
     pub ragdolls: Vec<ActiveRagdoll>,
     next_ragdoll: u32,
@@ -4984,6 +5001,10 @@ impl Bodies {
             next_island: 1,
             persist_debris: false,
             joints: crate::joints::JointSet::new(),
+            stress_creaks: Vec::new(),
+            pancake_events: Vec::new(),
+            cable_snaps: Vec::new(),
+            cable_live_wires: Vec::new(),
             ragdolls: Vec::new(),
             next_ragdoll: 1,
             ballistics: crate::ballistics::BallisticSim::new(),
@@ -5368,10 +5389,10 @@ impl Bodies {
         }
     }
 
-    /// Checks all active world-cell joint anchors against `self.ground` and wakes any coupled bodies
+    /// Checks all active world-cell joint & cable anchors against `self.ground` and wakes any coupled bodies
     /// whose joint snapped. Returns the snapped joint IDs.
     pub fn invalidate_joint_world_anchors(&mut self) -> Vec<u32> {
-        if self.joints.active_count() == 0 {
+        if self.joints.active_count() == 0 && self.joints.cables().is_empty() {
             return Vec::new();
         }
         let mut checked: Vec<([i32; 3], bool)> = Vec::new();
@@ -5383,6 +5404,16 @@ impl Bodies {
                 if let crate::joints::VoxelAnchorKind::WorldCell(c) = anchor.kind {
                     if !checked.iter().any(|&(p, _)| p == c) {
                         // (a joint's hold on a cell of the world names the world's own cell)
+                        let solid = self.ground.solid(c[0], c[1], c[2]);
+                        checked.push((c, solid));
+                    }
+                }
+            }
+        }
+        for chain in self.joints.cables() {
+            for n in &chain.nodes {
+                if let crate::joints::VoxelAnchorKind::WorldCell(c) = n.voxel_anchor.kind {
+                    if !checked.iter().any(|&(p, _)| p == c) {
                         let solid = self.ground.solid(c[0], c[1], c[2]);
                         checked.push((c, solid));
                     }
@@ -5552,6 +5583,259 @@ impl Bodies {
         };
         self.wake_body_id(bodies.0);
         self.wake_body_id(bodies.1);
+        true
+    }
+
+    /// Spawns a breakable XPBD overhead cable / trolley wire / awning rope span in world cell coordinates (#601).
+    pub fn add_cable_span(
+        &mut self,
+        start_world: [f32; 3],
+        end_world: [f32; 3],
+        segments: usize,
+        kind: crate::joints::CableKind,
+        anchor_cells: Option<([i32; 3], [i32; 3])>,
+    ) -> u32 {
+        if !start_world.iter().all(|v| v.is_finite()) || !end_world.iter().all(|v| v.is_finite()) {
+            return 0;
+        }
+        let low = [start_world[0].floor() as i32, start_world[1].floor() as i32, start_world[2].floor() as i32];
+        self.aim(low);
+        let a = self.origin.heard(start_world);
+        let b = self.origin.heard(end_world);
+        let (slack, node_mass, max_tension) = match kind {
+            crate::joints::CableKind::TrolleyWire => (1.02, 1.2, 6_500.0),
+            crate::joints::CableKind::PowerLine => (1.04, 1.0, 5_500.0),
+            crate::joints::CableKind::GuyCable => (1.01, 1.5, 11_000.0),
+            crate::joints::CableKind::AwningRope => (1.08, 0.5, 2_200.0),
+        };
+        let mut chain = crate::joints::CableChain::span(0, kind, a, b, segments, slack, node_mass, max_tension);
+        if let Some((start_c, end_c)) = anchor_cells {
+            chain = chain.with_world_anchors(Some(start_c), Some(end_c));
+        }
+        self.joints.add_cable(chain)
+    }
+
+    /// Severs any breakable XPBD cable segments within `radius` of `world_point`, recording snap/spark
+    /// events and registering loose energized tips as live electrical sources in `self.water` (#601).
+    pub fn sever_cables_at(&mut self, world_point: [f32; 3], radius: f32) -> usize {
+        if !world_point.iter().all(|v| v.is_finite()) || !radius.is_finite() || radius <= 0.0 {
+            return 0;
+        }
+        let local_pt = self.origin.heard(world_point);
+        let mut snaps = Vec::new();
+        let mut severed = 0usize;
+        for chain in self.joints.cables_mut() {
+            severed += chain.sever_at_point(local_pt, radius, &mut snaps);
+        }
+        let origin = self.origin;
+        let spark_kind = crate::kinds::kind(crate::kinds::LAMP, crate::kinds::WHITE) as u32;
+        for ev in snaps {
+            let wpos = origin.told(ev.pos);
+            if self.cable_snaps.len() < 64 {
+                self.cable_snaps.push(crate::joints::CableSnapEvent { pos: wpos, ..ev });
+            }
+            if ev.energized {
+                self.record(DUST, &[wpos[0].to_bits(), wpos[1].to_bits(), wpos[2].to_bits(), spark_kind, 6]);
+                if let Some(chain) = self.joints.cables().iter().find(|c| c.id == ev.chain_id) {
+                    let voltage = chain.voltage.max(600.0);
+                    for seg in &chain.segments {
+                        if !seg.snapped {
+                            continue;
+                        }
+                        for tip_idx in [seg.a, seg.b] {
+                            if let Some(node) = chain.nodes.get(tip_idx) {
+                                if node.inv_mass > 0.0
+                                    && !self.cable_live_wires.iter().any(|&(cid, nidx, _)| cid == ev.chain_id && nidx == tip_idx)
+                                {
+                                    let wid = self.water.add_live_wire(origin.told(node.pos), voltage, 4.5);
+                                    if wid != 0 {
+                                        self.cable_live_wires.push((ev.chain_id, tip_idx, wid));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        severed
+    }
+
+    /// Attaches a directional contraption thruster to `body_id` in body-local coordinates (#601).
+    pub fn add_thruster(
+        &mut self,
+        body_id: u32,
+        local_pos: [f32; 3],
+        local_dir: [f32; 3],
+        max_thrust: f32,
+        throttle: f32,
+    ) -> u32 {
+        if body_id == 0 || !self.list.iter().any(|b| b.id == body_id) {
+            return 0;
+        }
+        let thruster = crate::joints::Thruster::new(body_id, local_pos, local_dir, max_thrust)
+            .with_throttle(throttle);
+        let id = self.joints.add_thruster(thruster);
+        if throttle > 0.0 {
+            self.wake_body_id(body_id);
+        }
+        id
+    }
+
+    /// Updates a contraption thruster's throttle (`0..=1`) and wakes its host body when active (#601).
+    pub fn set_thruster_throttle(&mut self, id: u32, throttle: f32) -> bool {
+        let ok = self.joints.set_thruster_throttle(id, throttle);
+        if ok && throttle.is_finite() && throttle > 0.0 {
+            if let Some(bid) = self.joints.thrusters().iter().find(|t| t.id == id).map(|t| t.body_id) {
+                self.wake_body_id(bid);
+            }
+        }
+        ok
+    }
+
+    /// Runs material-weighted vertical/cantilever structural stress analysis over `[low, low + size)` (#601).
+    /// Records over-stressed creak events into `Bodies::drain_stress_creaks`.
+    pub fn analyze_structural_stress(&mut self, low: [i32; 3], size: [usize; 3]) -> crate::support::StressField {
+        let mut region = Region::new(low, size);
+        if size[0] > 0 && size[1] > 0 && size[2] > 0 {
+            let s = SIDE as i32;
+            let sbox = (
+                low.map(|v| v.div_euclid(s)),
+                [
+                    (low[0] + size[0] as i32 - 1).div_euclid(s),
+                    (low[1] + size[1] as i32 - 1).div_euclid(s),
+                    (low[2] + size[2] as i32 - 1).div_euclid(s),
+                ],
+            );
+            let mut last_col: Option<(i32, i32, (i32, i32))> = None;
+            region.sectors(|sx, sy, sz, region| {
+                let _ = self.ground.region_sector(sx, sy, sz, &mut last_col, sbox, false, false, region);
+            });
+        }
+        let field = crate::support::analyze_stress(&region);
+        for ev in &field.creaks {
+            if self.stress_creaks.len() < 128 {
+                self.stress_creaks.push(*ev);
+            }
+        }
+        field
+    }
+
+    /// Evaluates and commits an upper-floor impact pancaking crush cascade downward from `at` (#601).
+    pub fn apply_pancake_crush(&mut self, at: [i32; 3], mass_kg: f32, speed: f32, radius: i32) -> PancakeEvent {
+        let r = radius.clamp(2, 8);
+        let size = [((r * 2 + 12) as usize).min(32), 64usize, ((r * 2 + 12) as usize).min(32)];
+        let low = [at[0] - size[0] as i32 / 2, at[1] - 48, at[2] - size[2] as i32 / 2];
+        let mut region = Region::new(low, size);
+        let s = SIDE as i32;
+        let sbox = (
+            low.map(|v| v.div_euclid(s)),
+            [
+                (low[0] + size[0] as i32 - 1).div_euclid(s),
+                (low[1] + size[1] as i32 - 1).div_euclid(s),
+                (low[2] + size[2] as i32 - 1).div_euclid(s),
+            ],
+        );
+        let mut last_col: Option<(i32, i32, (i32, i32))> = None;
+        region.sectors(|sx, sy, sz, region| {
+            let _ = self.ground.region_sector(sx, sy, sz, &mut last_col, sbox, false, false, region);
+        });
+        let res = crate::support::evaluate_pancake_crush(&mut region, at, mass_kg, speed, r);
+        let ev = PancakeEvent {
+            pos: at,
+            stages: res.stages.len(),
+            crushed_cells: res.total_crushed_cells,
+            target_body_id: 0,
+        };
+        for c in &res.creaks {
+            if self.stress_creaks.len() < 128 {
+                self.stress_creaks.push(*c);
+            }
+        }
+        if !res.released_pieces.is_empty() || !res.dust_runs.is_empty() {
+            self.take(res.released_pieces, res.dust_runs, Some((at, r)), 6);
+        }
+        if ev.stages > 0 && self.pancake_events.len() < 64 {
+            self.pancake_events.push(ev);
+        }
+        ev
+    }
+
+    pub fn drain_stress_creaks(&mut self) -> Vec<crate::support::StressCreakEvent> {
+        std::mem::take(&mut self.stress_creaks)
+    }
+
+    pub fn drain_pancake_events(&mut self) -> Vec<PancakeEvent> {
+        std::mem::take(&mut self.pancake_events)
+    }
+
+    pub fn drain_steam_events(&mut self) -> Vec<crate::fire::SteamEvent> {
+        self.fire.drain_steam_events()
+    }
+
+    pub fn drain_electric_arcs(&mut self) -> Vec<crate::water::ElectricArcEvent> {
+        self.water.drain_electric_arcs()
+    }
+
+    pub fn drain_cable_snaps(&mut self) -> Vec<crate::joints::CableSnapEvent> {
+        std::mem::take(&mut self.cable_snaps)
+    }
+
+    pub fn drain_joint_yields(&mut self) -> Vec<crate::joints::PlasticYieldEvent> {
+        self.joints.drain_yield_events()
+    }
+
+    pub fn drain_joint_creaks(&mut self) -> Vec<crate::joints::JointCreakEvent> {
+        self.joints.drain_creak_events()
+    }
+
+    /// Clusters active fires into deterministic rising thermal updraft columns (#601).
+    pub fn thermal_plumes(&self) -> Vec<crate::fire::ThermalPlume> {
+        self.fire.thermal_plumes()
+    }
+
+    /// Samples the thermal updraft acceleration vector (cells/s^2) at world position `world_pos` (#601).
+    pub fn updraft_at(&self, world_pos: [f32; 3]) -> [f32; 3] {
+        let plumes = self.fire.thermal_plumes();
+        crate::fire::Fire::updraft_at(&plumes, world_pos)
+    }
+
+    /// Enables all four autonomous PD survival reflexes on ragdoll `id` (#601).
+    pub fn ragdoll_enable_reflexes(&mut self, id: u32) -> bool {
+        let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == id) else { return false };
+        active.ragdoll.enable_survival_reflexes();
+        true
+    }
+
+    /// Triggers a PD blast-cover survival pose on ragdoll `id` from world `blast_world` (#601).
+    pub fn ragdoll_blast_cover(&mut self, id: u32, blast_world: [f32; 3], intensity: f32) -> bool {
+        let pos = self.origin.heard(blast_world);
+        let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == id) else { return false };
+        active.ragdoll.trigger_blast_cover(pos, intensity);
+        if active.asleep {
+            active.stir();
+        }
+        true
+    }
+
+    /// Attempts to latch a ragdoll's hand (`ForearmL` or `ForearmR`) to a world grab anchor (#601).
+    pub fn ragdoll_try_grab(&mut self, id: u32, hand: crate::ragdoll::BoneId, anchor_world: [f32; 3]) -> bool {
+        let pos = self.origin.heard(anchor_world);
+        let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == id) else { return false };
+        let ok = active.ragdoll.try_grab_anchor(hand, pos);
+        if ok && active.asleep {
+            active.stir();
+        }
+        ok
+    }
+
+    /// Releases a ragdoll's latched hand anchor (#601).
+    pub fn ragdoll_release_grab(&mut self, id: u32, hand: crate::ragdoll::BoneId) -> bool {
+        let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == id) else { return false };
+        active.ragdoll.release_grab(hand);
+        if active.asleep {
+            active.stir();
+        }
         true
     }
 
@@ -8709,8 +8993,11 @@ impl Bodies {
             }
             self.let_out();
         }
-        // Wake sleeping bodies attached to an active winch or motorized joint before stepping.
-        if self.joints.active_count() > 0 {
+        // Wake sleeping bodies attached to an active winch, motorized joint, thruster, or cable before stepping.
+        if self.joints.active_count() > 0
+            || !self.joints.thrusters().is_empty()
+            || !self.joints.cables().is_empty()
+        {
             let mut wake_ids: Vec<u32> = Vec::new();
             for j in self.joints.joints() {
                 if j.broken {
@@ -8730,6 +9017,11 @@ impl Bodies {
                     if j.body_b != 0 {
                         wake_ids.push(j.body_b);
                     }
+                }
+            }
+            for t in self.joints.thrusters() {
+                if t.active && t.throttle > 0.0 && t.fuel_seconds > 0.0 && t.body_id != 0 {
+                    wake_ids.push(t.body_id);
                 }
             }
             for bid in wake_ids {
@@ -8755,7 +9047,8 @@ impl Bodies {
         self.stir_about_moved();
         let max_steps = most as u32;
         let mut rest_budget = self.rest_budget;
-        while self.owed >= STEP && self.steps < max_steps && self.list.iter().any(|b| !b.asleep) {
+        let has_cables = !self.joints.cables().is_empty();
+        while self.owed >= STEP && self.steps < max_steps && (has_cables || self.list.iter().any(|b| !b.asleep)) {
             self.owed -= STEP;
             self.step(STEP, &mut rest_budget);
             self.steps += 1;
@@ -8764,7 +9057,7 @@ impl Bodies {
         if self.steps == max_steps && self.owed >= STEP {
             self.owed = 0.0;
         }
-        if !self.list.iter().any(|b| !b.asleep) {
+        if !has_cables && !self.list.iter().any(|b| !b.asleep) {
             self.owed = 0.0;
         }
         let any_held = !held.is_empty();
@@ -8853,6 +9146,8 @@ impl Bodies {
             self.fire.step_dynamic_bodies(dt, &views, self.sea_level, &self.water, self.rain_intensity)
         };
         for p in &report.steam_puffs {
+            let evap = self.water.evaporate_at(p[0], p[1], p[2], 0.35);
+            self.fire.record_steam(*p, 0.85, evap);
             self.record(DUST, &[p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), steam_kind, 4]);
         }
         if !report.burnt_out.is_empty() {
@@ -9198,6 +9493,12 @@ impl Bodies {
         self.touches.clear();
         self.parted.clear();
         let water_active = self.sea_level.is_some() || self.water.wet() > 0 || self.water.flowing();
+        let elec_active = !self.water.live_wires().is_empty();
+        let thermal_plumes = if self.fire.burning() > 0 {
+            self.fire.thermal_plumes()
+        } else {
+            Vec::new()
+        };
         let mut found: Vec<(V, V, V, f32)> = Vec::new();
         let mut ploughed: Vec<[i32; 3]> = Vec::new();
         let origin = self.origin;
@@ -9226,8 +9527,9 @@ impl Bodies {
             b.vel[1] -= G * h;
             b.spin = scale(b.spin, 1.0 - 0.4 * h);
             if water_active && b.inv_mass > 0.0 {
+                let wpos = origin.told(b.pos);
                 let buoy = self.water.compute_buoyancy(
-                    self.origin.told(b.pos),
+                    wpos,
                     b.rot,
                     b.com,
                     b.size,
@@ -9251,6 +9553,59 @@ impl Bodies {
                         [0.0; 3]
                     };
                     b.spin = add(b.spin, add(b.turn_resist(scale(other_torque, h)), spin_drag));
+                    // Two-way hydrodynamic splash displacement when a moving body plunges into shallow water (#601).
+                    if self.water.wet() > 0 && (b.vel[1] < -10.0 || dot(b.vel, b.vel) > 256.0) {
+                        let disp = (buoy.submerged_cells as f32 * 0.025).clamp(0.15, 2.0);
+                        let _ = self.water.displace(wpos[0], wpos[1], wpos[2], disp);
+                    }
+                }
+            }
+            // Thermal updraft impulse columns rising above blazing static fires (#601).
+            // Never self-levitate a burning body off its own flames, and keep heavy grounded solids able to settle.
+            if !thermal_plumes.is_empty()
+                && !self.fire.alight.is_empty()
+                && b.inv_mass > 0.0
+                && !b.live.as_ref().is_some_and(|l| l.figure || l.ghost)
+                && !self.fire.dynamic.iter().any(|bf| bf.body_id == b.id)
+                && !(b.apart < 0.1 && b.count >= 16)
+            {
+                let wpos = origin.told(b.pos);
+                let updraft = crate::fire::Fire::updraft_at(&thermal_plumes, wpos);
+                if updraft[1] > 0.0 {
+                    let mat_rho = weighs(b.stuff).max(0.15);
+                    let size_factor = (16.0 / (b.count.max(4) as f32).cbrt()).clamp(0.15, 2.5);
+                    let lift_scale = (0.55 / mat_rho).clamp(0.05, 2.2) * size_factor;
+                    let mut acc = scale(updraft, lift_scale);
+                    // Only very light foliage/small embers can exceed gravity; heavier solid debris feels bounded lift.
+                    let max_ay = if b.stuff == LEAVES && b.count <= 24 { G * 1.6 } else { G * 0.35 };
+                    if acc[1] > max_ay {
+                        let s = max_ay / acc[1];
+                        acc = scale(acc, s);
+                    }
+                    b.vel = add(b.vel, scale(acc, h));
+                }
+            }
+            // Conductive shallow water & live wire electrical hazard stalling rolling vehicles (#601).
+            if elec_active && b.live.as_ref().is_some_and(|l| l.rides()) {
+                let wpos = origin.told(b.pos);
+                let wheel_y = wpos[1] - b.com[1] - 1.5;
+                let s_com = self.water.electricity_sample(wpos[0], wpos[1], wpos[2], self.sea_level);
+                let s_wheel = self.water.electricity_sample(wpos[0], wheel_y, wpos[2], self.sea_level);
+                let (charge, via_water, wire_id) = if s_wheel.0 >= s_com.0 { s_wheel } else { s_com };
+                if charge > 0.15 {
+                    let already_stalled = b.live.as_ref().is_some_and(|l| l.is_stalled());
+                    if let Some(live) = b.live.as_mut() {
+                        live.apply_electrical_shock(charge, 2.5);
+                    }
+                    if !already_stalled {
+                        self.water.record_electric_arc(crate::water::ElectricArcEvent {
+                            source_id: wire_id,
+                            pos: [wpos[0], wheel_y.max(wpos[1] - b.com[1]), wpos[2]],
+                            intensity: charge,
+                            water_conducted: via_water,
+                            target_body_id: b.id,
+                        });
+                    }
                 }
             }
 
@@ -9725,6 +10080,72 @@ impl Bodies {
             self.list[a].pos = add(self.list[a].pos, scale(n, ease * ma / (ma + mb)));
             self.list[b].pos = sub(self.list[b].pos, scale(n, ease * mb / (ma + mb)));
         }
+        // Check parked/sleeping vehicles standing in newly energized floodwater so they stall on contact (#601).
+        if elec_active {
+            for b in &mut self.list {
+                if !b.asleep || !b.live.as_ref().is_some_and(|l| l.rides()) {
+                    continue;
+                }
+                let wpos = origin.told(b.pos);
+                let wheel_y = wpos[1] - b.com[1] - 1.5;
+                let s_com = self.water.electricity_sample(wpos[0], wpos[1], wpos[2], self.sea_level);
+                let s_wheel = self.water.electricity_sample(wpos[0], wheel_y, wpos[2], self.sea_level);
+                let (charge, via_water, wire_id) = if s_wheel.0 >= s_com.0 { s_wheel } else { s_com };
+                if charge > 0.15 {
+                    let already_stalled = b.live.as_ref().is_some_and(|l| l.is_stalled());
+                    if let Some(live) = b.live.as_mut() {
+                        live.apply_electrical_shock(charge, 2.5);
+                    }
+                    if !already_stalled {
+                        self.water.record_electric_arc(crate::water::ElectricArcEvent {
+                            source_id: wire_id,
+                            pos: [wpos[0], wheel_y.max(wpos[1] - b.com[1]), wpos[2]],
+                            intensity: charge,
+                            water_conducted: via_water,
+                            target_body_id: b.id,
+                        });
+                    }
+                }
+            }
+        }
+        // Upper-floor impact pancaking / crush propagation on colliding heavy detached chunks (#601).
+        for t in &self.touches {
+            if t.b == NONE || t.closing > -20.0 || t.n[1].abs() < 0.55 {
+                continue;
+            }
+            let (a, b) = (&self.list[t.a], &self.list[t.b]);
+            if a.live.is_some() || b.live.is_some() {
+                continue;
+            }
+            let (upper_idx, lower_idx) = if a.pos[1] >= b.pos[1] { (t.a, t.b) } else { (t.b, t.a) };
+            let (upper, lower) = (&self.list[upper_idx], &self.list[lower_idx]);
+            if upper.count < 32 || lower.count < 24 || upper.inv_mass <= 0.0 {
+                continue;
+            }
+            let dec = crate::support::evaluate_chunk_pancake(
+                1.0 / upper.inv_mass,
+                -t.closing,
+                if lower.inv_mass > 0.0 { 1.0 / lower.inv_mass } else { 1.0 },
+                lower.stuff,
+                lower.count,
+            );
+            if dec.should_crush {
+                let target_id = self.list[lower_idx].id;
+                let target_pos = origin.cell(self.list[lower_idx].pos);
+                let target_cells = self.list[lower_idx].count;
+                self.list[lower_idx].knock = self.list[lower_idx].knock.max(dec.knock_boost);
+                if self.pancake_events.len() < 64
+                    && !self.pancake_events.iter().any(|e| e.target_body_id == target_id)
+                {
+                    self.pancake_events.push(PancakeEvent {
+                        pos: target_pos,
+                        stages: 1,
+                        crushed_cells: target_cells,
+                        target_body_id: target_id,
+                    });
+                }
+            }
+        }
         // What met hard enough to be told of (living.rs), before anything of it is broken.
         let met = self.meetings();
         // Where a big body struck the standing world hardest, the world breaks too: one such place a step, a few a second.
@@ -9796,62 +10217,164 @@ impl Bodies {
         }
         #[cfg(test)]
         mark(4);
-        // Solve 6-DOF joints velocity phase before integrating positions (`joints.rs`, #166).
+        // Solve 6-DOF joints, contraption sensors/thrusters, and breakable XPBD cables (`joints.rs`, #166, #601).
         let joint_cfg = crate::joints::SolverConfig::default();
         let mut joint_bodies = std::mem::take(&mut self.joint_bodies_buf);
         joint_bodies.clear();
-        if self.joints.active_count() > 0 {
+        let has_joints_work = self.joints.active_count() > 0
+            || !self.joints.thrusters().is_empty()
+            || !self.joints.sensors().is_empty()
+            || !self.joints.cables().is_empty();
+        if has_joints_work {
             self.invalidate_joint_world_anchors();
-            if self.joints.active_count() > 0 {
-                let mut ref_ids: Vec<u32> = Vec::new();
-                for j in self.joints.joints() {
-                    if j.broken {
+            let mut ref_ids: Vec<u32> = Vec::new();
+            for j in self.joints.joints() {
+                if j.broken {
+                    continue;
+                }
+                if j.body_a != 0 && !ref_ids.contains(&j.body_a) {
+                    ref_ids.push(j.body_a);
+                }
+                if j.body_b != 0 && !ref_ids.contains(&j.body_b) {
+                    ref_ids.push(j.body_b);
+                }
+            }
+            for t in self.joints.thrusters() {
+                if t.active && t.body_id != 0 && !ref_ids.contains(&t.body_id) {
+                    ref_ids.push(t.body_id);
+                }
+            }
+            for s in self.joints.sensors() {
+                if s.body_id != 0 && !ref_ids.contains(&s.body_id) {
+                    ref_ids.push(s.body_id);
+                }
+            }
+            for c in self.joints.cables() {
+                for n in &c.nodes {
+                    if n.attached_body != 0 && !ref_ids.contains(&n.attached_body) {
+                        ref_ids.push(n.attached_body);
+                    }
+                }
+            }
+            for &bid in &ref_ids {
+                if let Some(b) = self.list.iter().find(|b| b.id == bid) {
+                    joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
+                        b.id,
+                        b.pos,
+                        b.rot,
+                        b.vel,
+                        b.spin,
+                        b.inv_mass,
+                        b.inv_inertia,
+                        b.asleep,
+                    ));
+                }
+            }
+            if !self.joints.sensors().is_empty() && !joint_bodies.is_empty() {
+                let ground = &mut self.ground;
+                let _ = self.joints.evaluate_sensors(&joint_bodies, |ray_o, ray_d, max_r| {
+                    let steps = (max_r * 2.0).ceil().clamp(1.0, 256.0) as i32;
+                    for k in 1..=steps {
+                        let s = (k as f32 * 0.5).min(max_r);
+                        let c = origin.cell(add(ray_o, scale(ray_d, s)));
+                        if ground.solid(c[0], c[1], c[2]) {
+                            return Some(s);
+                        }
+                    }
+                    None
+                });
+            }
+            if !self.joints.thrusters().is_empty() && !joint_bodies.is_empty() {
+                let _ = self.joints.step_thrusters(&mut joint_bodies, h);
+            }
+            let mut events: Vec<crate::joints::JointEvent> = Vec::new();
+            if !joint_bodies.is_empty() && self.joints.active_count() > 0 {
+                events = self.joints.solve_velocities(&mut joint_bodies, h, &joint_cfg);
+            }
+            if !self.joints.cables().is_empty() {
+                // Allow speeding vehicles & falling debris to snag and tension overhead cables.
+                for b in &self.list {
+                    if b.asleep || b.ghostly() || b.live.as_ref().is_some_and(|l| l.figure) {
                         continue;
                     }
-                    if j.body_a != 0 && !ref_ids.contains(&j.body_a) {
-                        ref_ids.push(j.body_a);
+                    if dot(b.vel, b.vel) < 4.0 {
+                        continue;
                     }
-                    if j.body_b != 0 && !ref_ids.contains(&j.body_b) {
-                        ref_ids.push(j.body_b);
-                    }
-                }
-                for &bid in &ref_ids {
-                    if let Some(b) = self.list.iter().find(|b| b.id == bid) {
-                        joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
-                            b.id,
-                            b.pos,
-                            b.rot,
-                            b.vel,
-                            b.spin,
-                            b.inv_mass,
-                            b.inv_inertia,
-                            b.asleep,
-                        ));
+                    for chain in self.joints.cables_mut() {
+                        chain.collide_sphere(b.pos, b.radius, b.vel);
                     }
                 }
-                if !joint_bodies.is_empty() {
-                    let events = self.joints.solve_velocities(&mut joint_bodies, h, &joint_cfg);
-                    let mut woken_ids: Vec<u32> = Vec::new();
-                    for sb in &joint_bodies {
-                        if let Some(b) = self.list.iter_mut().find(|b| b.id == sb.id) {
-                            let woke = b.asleep && !sb.asleep;
-                            b.vel = sb.vel;
-                            b.spin = sb.spin;
-                            if woke {
-                                woken_ids.push(b.id);
+                let snapped_cables = self.joints.step_cables(&mut joint_bodies, [0.0, -G, 0.0], h, 4);
+                let spark_kind = crate::kinds::kind(crate::kinds::LAMP, crate::kinds::WHITE) as u32;
+                for ev in snapped_cables {
+                    let wpos = origin.told(ev.pos);
+                    if self.cable_snaps.len() < 64 {
+                        self.cable_snaps.push(crate::joints::CableSnapEvent {
+                            pos: wpos,
+                            ..ev
+                        });
+                    }
+                    if ev.energized {
+                        self.record(DUST, &[wpos[0].to_bits(), wpos[1].to_bits(), wpos[2].to_bits(), spark_kind, 6]);
+                        if let Some(chain) = self.joints.cables().iter().find(|c| c.id == ev.chain_id) {
+                            let voltage = chain.voltage.max(600.0);
+                            for seg in &chain.segments {
+                                if !seg.snapped {
+                                    continue;
+                                }
+                                for tip_idx in [seg.a, seg.b] {
+                                    if let Some(node) = chain.nodes.get(tip_idx) {
+                                        if node.inv_mass > 0.0
+                                            && !self.cable_live_wires.iter().any(|&(cid, nidx, _)| cid == ev.chain_id && nidx == tip_idx)
+                                        {
+                                            let wid = self.water.add_live_wire(origin.told(node.pos), voltage, 4.5);
+                                            if wid != 0 {
+                                                self.cable_live_wires.push((ev.chain_id, tip_idx, wid));
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                    for bid in woken_ids {
-                        self.wake_body_id(bid);
+                }
+                // Keep snapped live wire tips synced with swinging XPBD cable endpoints.
+                let mut keep_wires: Vec<(u32, usize, u32)> = Vec::with_capacity(self.cable_live_wires.len());
+                for &(cid, nidx, wid) in &self.cable_live_wires {
+                    if let Some(chain) = self.joints.cables().iter().find(|c| c.id == cid) {
+                        if let Some(node) = chain.nodes.get(nidx) {
+                            self.water.update_live_wire(wid, origin.told(node.pos), true);
+                            keep_wires.push((cid, nidx, wid));
+                        } else {
+                            self.water.remove_live_wire(wid);
+                        }
+                    } else {
+                        self.water.remove_live_wire(wid);
                     }
-                    if !events.is_empty() {
-                        let broken_ids: Vec<u32> = events
-                            .iter()
-                            .map(|&crate::joints::JointEvent::Broken { id, .. }| id)
-                            .collect();
-                        self.wake_joint_bodies(&broken_ids);
+                }
+                self.cable_live_wires = keep_wires;
+            }
+            if !joint_bodies.is_empty() {
+                let mut woken_ids: Vec<u32> = Vec::new();
+                for sb in &joint_bodies {
+                    if let Some(b) = self.list.iter_mut().find(|b| b.id == sb.id) {
+                        let woke = b.asleep && !sb.asleep;
+                        b.vel = sb.vel;
+                        b.spin = sb.spin;
+                        if woke {
+                            woken_ids.push(b.id);
+                        }
                     }
+                }
+                for bid in woken_ids {
+                    self.wake_body_id(bid);
+                }
+                if !events.is_empty() {
+                    let broken_ids: Vec<u32> = events
+                        .iter()
+                        .map(|&crate::joints::JointEvent::Broken { id, .. }| id)
+                        .collect();
+                    self.wake_joint_bodies(&broken_ids);
                 }
             }
         }
@@ -19690,6 +20213,167 @@ mod tests {
         assert!(
             persisted.is_some_and(|b| b.persist_sleep && b.skin_parent == id),
             "split vehicle chunk must persist_sleep in place after settling instead of pouring into world blocks"
+        );
+    }
+
+    #[test]
+    fn snapped_trolley_cable_electrifies_floodwater_and_stalls_vehicle() {
+        use crate::kinds::STEEL;
+        let mut bodies = Bodies::with_unshifted_origin();
+        let (x0, z0) = (700, 4070);
+        let g = city::ground(x0, z0);
+
+        // Flat concrete road basin holding a shallow flood puddle.
+        let mut runs = Vec::new();
+        for z in (z0 - 12)..(z0 + 12) {
+            runs.push(Run { x0: x0 - 10, x1: x0 + 60, y: g + 8, z, kind: kind(CONCRETE, OWN) });
+        }
+        // Low curbs around the flooded street section so shallow water stays pooled.
+        for x in (x0 - 10)..(x0 + 60) {
+            runs.push(Run { x0: x, x1: x + 1, y: g + 9, z: z0 - 12, kind: kind(CONCRETE, OWN) });
+            runs.push(Run { x0: x, x1: x + 1, y: g + 9, z: z0 + 11, kind: kind(CONCRETE, OWN) });
+        }
+        for z in (z0 - 12)..(z0 + 12) {
+            runs.push(Run { x0: x0 - 10, x1: x0 - 9, y: g + 9, z, kind: kind(CONCRETE, OWN) });
+            runs.push(Run { x0: x0 + 59, x1: x0 + 60, y: g + 9, z, kind: kind(CONCRETE, OWN) });
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+
+        // Flood the channel between x0 and x0 + 30.
+        for dx in (0..30).step_by(2) {
+            for dz in (-4..=4).step_by(2) {
+                bodies.water.seed_column(x0 + dx, z0 + dz, (g + 9) as f32, 0.9, [0.0, 0.0]);
+            }
+        }
+
+        // String a 600V energized trolley wire overhead and sever it so its live tips swing down into the flood puddle.
+        let cid = bodies.add_cable_span(
+            [(x0 + 2) as f32, (g + 14) as f32, z0 as f32],
+            [(x0 + 14) as f32, (g + 14) as f32, z0 as f32],
+            6,
+            crate::joints::CableKind::TrolleyWire,
+            None,
+        );
+        assert!(cid > 0);
+        assert!(
+            bodies.sever_cables_at([(x0 + 8) as f32, (g + 14) as f32, z0 as f32], 4.0) > 0,
+            "sever_cables_at must sever the overhead trolley cable in world coordinates"
+        );
+        let snaps = bodies.drain_cable_snaps();
+        assert!(snaps.iter().any(|s| s.energized), "severing trolley wire must emit energized CableSnapEvent");
+        assert!(!bodies.water.live_wires().is_empty(), "severed energized trolley wire must auto-register live wire sources");
+        // Advance briefly so the severed live tip swings down into the flooded street and propagates electricity.
+        for _ in 0..30 {
+            bodies.advance(1.0 / 60.0);
+        }
+        // Spawn a rolling car inside the energized flood channel and command full throttle.
+        let size = [16usize, 6, 8];
+        let cells = vec![kind(STEEL, OWN); size[0] * size[1] * size[2]];
+        let car_id = bodies.spawn(cells, size, [x0 + 10, g + 11, z0 - 4], false);
+        assert!(car_id > 0);
+        let motor = [
+            0.0, 1.2, 140.0, 220.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 400.0,
+            2.0, 1.0, 1.0, 3.0, 0.0, 1.0,
+            2.0, 1.0, 7.0, 3.0, 0.0, 1.0,
+            14.0, 1.0, 1.0, 3.0, 1.0, 0.0,
+            14.0, 1.0, 7.0, 3.0, 1.0, 0.0,
+        ];
+        assert!(bodies.motor(car_id, &motor));
+        bodies.drive(car_id, 1.0, 0.0, 0.0, false, false);
+        for _ in 0..10 {
+            bodies.advance(1.0 / 60.0);
+        }
+
+        let car = bodies.list.iter().find(|b| b.id == car_id).expect("car alive");
+        assert!(
+            car.live.as_ref().unwrap().is_stalled(),
+            "rolling vehicle in energized floodwater must stall"
+        );
+        let arcs = bodies.drain_electric_arcs();
+        assert!(
+            arcs.iter().any(|a| a.target_body_id == car_id && a.water_conducted),
+            "conductive floodwater must emit an ElectricArcEvent targeting the stalled vehicle"
+        );
+    }
+
+    #[test]
+    fn fire_thermal_updraft_lifts_light_debris_and_thruster_accelerates_vehicle() {
+        use crate::kinds::STEEL;
+        let mut bodies = Bodies::with_unshifted_origin();
+        let (x, z) = (740, 4120);
+        let y = city::ground(x, z) + 8;
+        bodies.ground.push(
+            Edit::Runs(vec![Run { x0: x - 4, x1: x + 4, y, z, kind: kind(WOOD, OWN) }]),
+            false,
+            None,
+        );
+        assert!(bodies.ignite([x, y, z], 6, false) > 0);
+        // Spawn a lightweight leaves debris cluster hovering inside the thermal updraft column above the fire.
+        let debris_cells = vec![kind(LEAVES, OWN); 2 * 2 * 2];
+        let mut debris = Body::new(bodies.next, debris_cells, [2, 2, 2], [x - 1, y + 6, z - 1]).seat(bodies.origin);
+        bodies.next += 1;
+        let debris_id = debris.id;
+        debris.vel = [0.0; 3];
+        bodies.list.push(debris);
+
+        // Also test a contraption directional thruster bolted onto a dynamic sled accelerating it along +X.
+        let sled_cells = vec![kind(STEEL, OWN); 4 * 2 * 4];
+        let sled_id = bodies.spawn(sled_cells, [4, 2, 4], [x + 60, y + 10, z], false);
+        let tid = bodies.add_thruster(sled_id, [-2.0, 0.0, 0.0], [1.0, 0.0, 0.0], 60_000.0, 1.0);
+        assert!(tid > 0);
+
+        for _ in 0..20 {
+            bodies.advance(1.0 / 60.0);
+        }
+        let d_body = bodies.list.iter().find(|b| b.id == debris_id).expect("debris alive");
+        // Free-fall over 1/3 s would drop vy to -32.7 cells/s; thermal updraft column lifts leaves strongly upward!
+        assert!(
+            d_body.vel[1] > -5.0,
+            "thermal updraft column above blazing fire must lift light leaves debris: vy={:.2}",
+            d_body.vel[1]
+        );
+        let sled = bodies.list.iter().find(|b| b.id == sled_id).expect("sled alive");
+        assert!(
+            sled.vel[0] > 8.0,
+            "bolted contraption thruster must accelerate host body along +X: vx={:.2}",
+            sled.vel[0]
+        );
+    }
+
+    #[test]
+    fn heavy_detached_chunk_pancakes_lower_brittle_slab_on_impact() {
+        use crate::kinds::STEEL;
+        let mut bodies = Bodies::with_unshifted_origin();
+        let (x, z) = (760, 4160);
+        let g = city::ground(x, z) + 2;
+
+        // Lower brittle brick floor slab resting near ground.
+        let lower_size = [8usize, 2, 8];
+        let lower_cells = vec![kind(BRICK, OWN); lower_size[0] * lower_size[1] * lower_size[2]];
+        let lower = Body::new(bodies.next, lower_cells, lower_size, [x, g + 1, z]).seat(bodies.origin);
+        bodies.next += 1;
+        let lower_id = lower.id;
+        bodies.list.push(lower);
+
+        // Heavy upper concrete/steel storey chunk slamming downward onto the lower slab.
+        let upper_size = [8usize, 4, 8];
+        let upper_cells = vec![kind(STEEL, OWN); upper_size[0] * upper_size[1] * upper_size[2]];
+        let mut upper = Body::new(bodies.next, upper_cells, upper_size, [x, g + 6, z]).seat(bodies.origin);
+        bodies.next += 1;
+        upper.vel = [0.0, -45.0, 0.0];
+        bodies.list.push(upper);
+
+        for _ in 0..20 {
+            bodies.advance(1.0 / 60.0);
+        }
+        let pancakes = bodies.drain_pancake_events();
+        assert!(
+            pancakes.iter().any(|e| e.target_body_id == lower_id),
+            "heavy upper chunk impact must trigger PancakeEvent on lower brittle slab"
+        );
+        assert!(
+            !bodies.list.iter().any(|b| b.id == lower_id),
+            "pancaked lower brittle slab must shatter under heavy upper-floor impact"
         );
     }
 }

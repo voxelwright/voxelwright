@@ -80,6 +80,20 @@ export interface GtaoDispatchOptions {
   halfRes?: boolean
   /** Optional per-pass WebGPU timestamp query writes. */
   timestampWrites?: GtaoTimestampWrites
+  /** Previous-frame unjittered view-projection matrix (anchor-relative, 16 floats) for temporal GTAO. */
+  prevViewProj?: Float32Array | readonly number[] | null
+  /** Current camera eye position relative to the march anchor (cells). */
+  eyeLocal?: readonly [number, number, number]
+  /** Current eye minus previous eye (cells, computed in f64 on CPU) for exact previous linear Z. */
+  eyeDelta?: readonly [number, number, number]
+  /** Previous frame camera forward unit vector. */
+  prevForward?: readonly [number, number, number]
+  /** Reset temporal history on cuts/teleports. */
+  reset?: boolean
+  /** Current full-res sub-pixel Halton jitter offset in pixels (`[-0.5, 0.5]`). Default `[0, 0]`. */
+  jitter?: readonly [number, number]
+  /** When true and `normal` is provided, `.a` holds normalized 8-bit voxel plane tag (`visSurfTag / 255`). */
+  surfTagInNormalAlpha?: boolean
 }
 
 export interface GtaoStats {
@@ -87,6 +101,7 @@ export interface GtaoStats {
   renderSize: readonly [number, number]
   aoSize: readonly [number, number]
   halfRes: boolean
+  temporal: boolean
   reallocs: number
   dispatches: number
   mips: number
@@ -109,7 +124,7 @@ export interface GtaoPass {
   destroy(): void
 }
 
-const UNIFORM_BYTES = 144
+const UNIFORM_BYTES = 272
 const MIP_COUNT = 5
 
 const UNIFORMS_WGSL = /* wgsl */ `
@@ -126,6 +141,15 @@ struct GtaoUniforms {
   camRight: vec4f,
   camUp: vec4f,
   camForward: vec4f,
+  prevViewProj: mat4x4f,
+  // xyz: eyeLocal (anchor-relative cells), w: temporalValid (1 = reproject history, 0 = reset)
+  camEye: vec4f,
+  // xyz: eyeDelta (cells), w: surfTagInNormalAlpha (1 = read .a from inNormal, 0 = off)
+  eyeDelta: vec4f,
+  // xyz: prevForward, w: temporalAllocated (1 = write outHistAo, 0 = off)
+  prevForward: vec4f,
+  // xy: prevAoSize, zw: prevRenderSize
+  prevAoSize: vec4f,
 }
 `
 
@@ -545,7 +569,14 @@ ${UNIFORMS_WGSL}
 
 @group(0) @binding(0) var<uniform> u: GtaoUniforms;
 @group(0) @binding(1) var inRawAo: texture_2d<f32>;
-@group(0) @binding(2) var outDenoisedAo: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(2) var inNormal: texture_2d<f32>;
+@group(0) @binding(3) var inHistAo: texture_2d<f32>;
+@group(0) @binding(4) var outDenoisedAo: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var outHistAo: texture_storage_2d<rgba16float, write>;
+
+fn decodeGtaoTag(val: f32) -> u32 {
+  return u32(floor(clamp(val, 0.0, 1.0) * 255.0 + 0.5));
+}
 
 @compute @workgroup_size(8, 8, 1)
 fn denoiseMain(@builtin(global_invocation_id) gid: vec3u) {
@@ -553,12 +584,24 @@ fn denoiseMain(@builtin(global_invocation_id) gid: vec3u) {
   let aoLim = vec2i(u.aoSize);
   if (aoPx.x >= aoLim.x || aoPx.y >= aoLim.y) { return; }
 
+  let temporalAllocated = u.prevForward.w > 0.5;
+  let temporalValid = temporalAllocated && (u.camEye.w > 0.5) && u.prevAoSize.x > 0.5 && u.prevAoSize.y > 0.5;
+  let surfTagOn = u.eyeDelta.w > 0.5;
+  let halfScale = select(1, 2, u.params1.y != 0u);
+  let renderLim = max(vec2i(u.renderSize) - vec2i(1), vec2i(0));
+
   let center = textureLoad(inRawAo, aoPx, 0);
   let zC = center.y;
   let farZ = u.clipRange.y;
   if (zC >= min(farZ * 0.999, 65400.0)) {
     textureStore(outDenoisedAo, aoPx, vec4f(1.0, zC, 0.0, 0.0));
+    if (temporalAllocated) { textureStore(outHistAo, aoPx, vec4f(1.0, zC, 0.0, 0.0)); }
     return;
+  }
+
+  var curTag = 0u;
+  if (surfTagOn) {
+    curTag = decodeGtaoTag(textureLoad(inNormal, min(aoPx * halfScale, renderLim), 0).a);
   }
 
   let nCxy = center.zw;
@@ -566,18 +609,24 @@ fn denoiseMain(@builtin(global_invocation_id) gid: vec3u) {
   let nC = vec3f(nCxy, nCz);
 
   // Tight depth threshold on front-facing walls, wider on grazing floors so flat slopes smooth cleanly
-  // while silhouettes and depth jumps remain razor sharp.
+  // while silhouettes, depth jumps, and distinct voxel planes remain razor sharp.
   let depthSigma = max(zC * (0.015 + 0.055 * (1.0 - nCz)), 0.2);
   let invDepthSigma = 1.0 / depthSigma;
 
   var aoAcc = center.x;
   var wAcc = 1.0;
-  let maxAo = aoLim - vec2i(1);
+  var minAo = center.x;
+  var maxAo = center.x;
+  let maxAoPx = aoLim - vec2i(1);
 
   for (var dy = -1i; dy <= 1i; dy++) {
     for (var dx = -1i; dx <= 1i; dx++) {
       if (dx == 0i && dy == 0i) { continue; }
-      let tapPx = clamp(aoPx + vec2i(dx, dy), vec2i(0), maxAo);
+      let tapPx = clamp(aoPx + vec2i(dx, dy), vec2i(0), maxAoPx);
+      if (surfTagOn && curTag > 0u) {
+        let tapTag = decodeGtaoTag(textureLoad(inNormal, min(tapPx * halfScale, renderLim), 0).a);
+        if (tapTag > 0u && tapTag != curTag) { continue; }
+      }
       let tap = textureLoad(inRawAo, tapPx, 0);
       let zT = tap.y;
       let dz = (zT - zC) * invDepthSigma;
@@ -592,24 +641,94 @@ fn denoiseMain(@builtin(global_invocation_id) gid: vec3u) {
 
       let wSpatial = select(0.25, 0.5, dx == 0i || dy == 0i);
       let w = wSpatial * wDepth * wNormal;
+      if (wDepth * wNormal > 0.15) {
+        minAo = min(minAo, tap.x);
+        maxAo = max(maxAo, tap.x);
+      }
       aoAcc += tap.x * w;
       wAcc += w;
     }
   }
 
   let aoSmooth = clamp(aoAcc / max(wAcc, 1e-5), 0.0, 1.0);
-  let aoOut = pow(aoSmooth, max(u.params0.y, 0.01));
+  var aoFinal = aoSmooth;
+  var histLen = 1.0;
+
+  if (temporalValid) {
+    let fullPx = vec2f(min(aoPx * halfScale, renderLim)) + vec2f(0.5) + vec2f(u.camRight.w, u.camUp.w);
+    let curUV = fullPx * u.invRenderSize;
+    let ndcX = curUV.x * 2.0 - 1.0;
+    let ndcY = 1.0 - curUV.y * 2.0;
+    let rayStep = u.camForward.xyz + u.camRight.xyz * (ndcX * u.tanHalf.x) + u.camUp.xyz * (ndcY * u.tanHalf.y);
+    let relP = rayStep * zC;
+    let prevClip = u.prevViewProj * vec4f(u.camEye.xyz + relP, 1.0);
+    if (prevClip.w > 1e-4) {
+      let prevNdc = prevClip.xy / prevClip.w;
+      let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+      if (all(prevUV >= vec2f(0.0)) && all(prevUV < vec2f(1.0))) {
+        let expectedPrevZ = dot(relP + u.eyeDelta.xyz, u.prevForward.xyz);
+        if (expectedPrevZ > 0.0) {
+          let prevLimF = u.prevAoSize.xy;
+          let prevLimI = vec2i(prevLimF) - vec2i(1);
+          let prevHalfScale = select(1.0, 2.0, u.prevAoSize.z > u.prevAoSize.x);
+          let prevPos = (prevUV * u.prevAoSize.zw - 0.5) / prevHalfScale;
+          let b0 = vec2i(floor(prevPos));
+          let frac = clamp(prevPos - vec2f(b0), vec2f(0.0), vec2f(1.0));
+          let wArr = array<f32, 4>(
+            (1.0 - frac.x) * (1.0 - frac.y),
+            frac.x * (1.0 - frac.y),
+            (1.0 - frac.x) * frac.y,
+            frac.x * frac.y,
+          );
+          let oArr = array<vec2i, 4>(vec2i(0, 0), vec2i(1, 0), vec2i(0, 1), vec2i(1, 1));
+          var hAoSum = 0.0;
+          var hLenSum = 0.0;
+          var hWSum = 0.0;
+          for (var i = 0u; i < 4u; i++) {
+            let tc = b0 + oArr[i];
+            if (tc.x < 0 || tc.y < 0 || tc.x > prevLimI.x || tc.y > prevLimI.y) { continue; }
+            let hTap = textureLoad(inHistAo, tc, 0);
+            let hZ = hTap.y;
+            if (hZ <= 0.0 || hZ >= min(farZ * 0.999, 65400.0)) { continue; }
+            let relDz = abs(expectedPrevZ - hZ) / max(expectedPrevZ, 1.0);
+            if (relDz > 0.05) { continue; }
+            if (surfTagOn && curTag > 0u) {
+              let hTag = decodeGtaoTag(hTap.z);
+              if (hTag > 0u && hTag != curTag) { continue; }
+            }
+            let hw = wArr[i];
+            hAoSum += hTap.x * hw;
+            hLenSum += hTap.w * hw;
+            hWSum += hw;
+          }
+          if (hWSum > 0.05) {
+            let invHW = 1.0 / hWSum;
+            let histAo = clamp(hAoSum * invHW, max(0.0, minAo - 0.04), min(1.0, maxAo + 0.04));
+            histLen = min(max(hLenSum * invHW, 0.0) + 1.0, 8.0);
+            let alpha = max(1.0 / histLen, 0.14);
+            aoFinal = mix(histAo, aoSmooth, alpha);
+          }
+        }
+      }
+    }
+  }
+
+  let aoOut = pow(clamp(aoFinal, 0.0, 1.0), max(u.params0.y, 0.01));
   textureStore(outDenoisedAo, aoPx, vec4f(aoOut, zC, nCxy.x, nCxy.y));
+  if (temporalAllocated) {
+    textureStore(outHistAo, aoPx, vec4f(aoFinal, zC, f32(curTag) / 255.0, histLen));
+  }
 }
 `
 
 const ceilDiv = (n: number, d: number) => Math.max(1, Math.ceil(n / d))
 
 /** Creates a persistent, zero-GC WebGPU compute GTAO pass allocated once at `maxSize`. When `options.halfRes` is true, AO textures allocate at half `maxSize` (saving 75% VRAM, #255). */
-export async function createGtao(device: GPUDevice, maxSize: readonly [number, number], options?: { halfRes?: boolean }): Promise<GtaoPass> {
+export async function createGtao(device: GPUDevice, maxSize: readonly [number, number], options?: { halfRes?: boolean; temporal?: boolean }): Promise<GtaoPass> {
   const maxW = Math.max(16, Math.floor(maxSize[0]))
   const maxH = Math.max(16, Math.floor(maxSize[1]))
   const halfAlloc = options?.halfRes === true
+  const temporalAlloc = options?.temporal === true
   const aoMaxW = halfAlloc ? Math.max(8, (maxW + 1) >> 1) : maxW
   const aoMaxH = halfAlloc ? Math.max(8, (maxH + 1) >> 1) : maxH
   const reportedMax: readonly [number, number] = [Math.max(1, Math.floor(maxSize[0])), Math.max(1, Math.floor(maxSize[1]))]
@@ -657,7 +776,10 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
     ],
   })
 
@@ -738,6 +860,25 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
   })
   const dummyNormalView = dummyNormal.createView()
 
+  // Temporal history ping-pong (1x1 placeholders when temporal is off -> zero extra phone VRAM).
+  const histW = temporalAlloc ? aoMaxW : 1
+  const histH = temporalAlloc ? aoMaxH : 1
+  const histTextures: [GPUTexture, GPUTexture] = [
+    device.createTexture({
+      label: 'gtao-hist-0',
+      size: [histW, histH, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+    }),
+    device.createTexture({
+      label: 'gtao-hist-1',
+      size: [histW, histH, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+    }),
+  ]
+  const histViews: [GPUTextureView, GPUTextureView] = [histTextures[0].createView(), histTextures[1].createView()]
+
   const prefilter4BindGroup = device.createBindGroup({
     label: 'gtao-prefilter4-bg',
     layout: prefilter4Layout,
@@ -745,16 +886,6 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       { binding: 0, resource: { buffer: uniformBuffer } },
       { binding: 1, resource: depthMipViews[3] },
       { binding: 2, resource: depthMipViews[4] },
-    ],
-  })
-
-  const denoiseBindGroup = device.createBindGroup({
-    label: 'gtao-denoise-bg',
-    layout: denoiseLayout,
-    entries: [
-      { binding: 0, resource: { buffer: uniformBuffer } },
-      { binding: 1, resource: rawView },
-      { binding: 2, resource: denoisedView },
     ],
   })
 
@@ -772,11 +903,18 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
   // WeakMap caches avoid recreating bind groups for persistent depth/normal views across frames/steer.
   const prefilterCache = new WeakMap<GPUTextureView, GPUBindGroup>()
   const horizonCache = new WeakMap<GPUTextureView, GPUBindGroup>()
+  const denoiseCache = new WeakMap<GPUTextureView, [GPUBindGroup, GPUBindGroup]>()
 
   let lastRenderW = reportedMax[0]
   let lastRenderH = reportedMax[1]
   let lastAoW = reportedMax[0]
   let lastAoH = reportedMax[1]
+  let prevAoW = 0
+  let prevAoH = 0
+  let prevRenderW = 0
+  let prevRenderH = 0
+  let histIdx: 0 | 1 = 0
+  let hasHist = false
   let lastHalfRes = false
   let dispatches = 0
   const reallocs = 0
@@ -821,6 +959,30 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
     return bg
   }
 
+  function getDenoiseBindGroup(normalView: GPUTextureView, readHistIdx: 0 | 1): GPUBindGroup {
+    let pair = denoiseCache.get(normalView)
+    if (!pair) {
+      const make = (r: 0 | 1) => {
+        const w: 0 | 1 = r === 0 ? 1 : 0
+        return device.createBindGroup({
+          label: `gtao-denoise-bg-${r}`,
+          layout: denoiseLayout,
+          entries: [
+            { binding: 0, resource: { buffer: uniformBuffer } },
+            { binding: 1, resource: rawView },
+            { binding: 2, resource: normalView },
+            { binding: 3, resource: histViews[r] },
+            { binding: 4, resource: denoisedView },
+            { binding: 5, resource: histViews[w] },
+          ],
+        })
+      }
+      pair = [make(0), make(1)]
+      denoiseCache.set(normalView, pair)
+    }
+    return pair[readHistIdx]
+  }
+
   return {
     texture: denoisedTexture,
     view: denoisedView,
@@ -858,6 +1020,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       const right = projParams.right ?? [1, 0, 0]
       const up = projParams.up ?? [0, 1, 0]
       const forward = projParams.forward ?? [0, 0, -1]
+      const temporalValid = temporalAlloc && hasHist && !options.reset && Boolean(options.prevViewProj)
 
       // Pack uniforms into the pre-allocated staging buffer (zero GC).
       uf[0] = renderW; uf[1] = renderH
@@ -869,9 +1032,32 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       uf[12] = radius; uf[13] = power; uf[14] = falloffRange; uf[15] = maxScreenRadius
       uu[16] = frameIndex; uu[17] = halfRes ? 1 : 0; uu[18] = normalFlags; uu[19] = slices
       uu[20] = steps; uu[21] = MIP_COUNT - 1; uu[22] = mip4W; uu[23] = mip4H
-      uf[24] = right[0]; uf[25] = right[1]; uf[26] = right[2]; uf[27] = 0
-      uf[28] = up[0]; uf[29] = up[1]; uf[30] = up[2]; uf[31] = 0
+      const jit = options.jitter
+      uf[24] = right[0]; uf[25] = right[1]; uf[26] = right[2]; uf[27] = jit ? jit[0] : 0
+      uf[28] = up[0]; uf[29] = up[1]; uf[30] = up[2]; uf[31] = jit ? jit[1] : 0
       uf[32] = forward[0]; uf[33] = forward[1]; uf[34] = forward[2]; uf[35] = 0
+
+      const pvp = options.prevViewProj
+      if (temporalValid && pvp && pvp.length >= 16) {
+        for (let i = 0; i < 16; i++) uf[36 + i] = pvp[i]
+      } else {
+        uf.fill(0, 36, 52)
+      }
+      const eyeL = options.eyeLocal
+      uf[52] = eyeL ? eyeL[0] : 0
+      uf[53] = eyeL ? eyeL[1] : 0
+      uf[54] = eyeL ? eyeL[2] : 0
+      uf[55] = temporalValid ? 1 : 0
+      const eyeD = options.eyeDelta
+      uf[56] = eyeD ? eyeD[0] : 0
+      uf[57] = eyeD ? eyeD[1] : 0
+      uf[58] = eyeD ? eyeD[2] : 0
+      uf[59] = options.surfTagInNormalAlpha && options.normal ? 1 : 0
+      const pFwd = options.prevForward ?? forward
+      uf[60] = pFwd[0]; uf[61] = pFwd[1]; uf[62] = pFwd[2]; uf[63] = temporalAlloc ? 1 : 0
+      uf[64] = prevAoW; uf[65] = prevAoH
+      uf[66] = prevRenderW
+      uf[67] = prevRenderH
 
       device.queue.writeBuffer(uniformBuffer, 0, uu)
 
@@ -904,15 +1090,24 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
         p.end()
       }
 
-      // Pass 3: Edge-preserving 3x3 depth + normal bilateral spatial denoiser.
+      // Pass 3: Edge-preserving 3x3 depth + normal + plane-ID bilateral spatial/temporal denoiser.
+      const readHistIdx = histIdx
       {
         const p = encoder.beginComputePass({ label: 'gtao-denoise', timestampWrites: ts?.denoise })
         p.setPipeline(denoisePipeline)
-        p.setBindGroup(0, denoiseBindGroup)
+        p.setBindGroup(0, getDenoiseBindGroup(options.normal ?? dummyNormalView, readHistIdx))
         p.dispatchWorkgroups(ceilDiv(aoW, 8), ceilDiv(aoH, 8))
         p.end()
       }
 
+      if (temporalAlloc) {
+        histIdx = readHistIdx === 0 ? 1 : 0
+        hasHist = true
+        prevAoW = aoW
+        prevAoH = aoH
+        prevRenderW = renderW
+        prevRenderH = renderH
+      }
       lastRenderW = renderW
       lastRenderH = renderH
       lastAoW = aoW
@@ -928,6 +1123,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
         renderSize: [lastRenderW, lastRenderH],
         aoSize: [lastAoW, lastAoH],
         halfRes: lastHalfRes,
+        temporal: temporalAlloc,
         reallocs,
         dispatches,
         mips: MIP_COUNT,
@@ -941,6 +1137,8 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       depthPyramid.destroy()
       rawTexture.destroy()
       denoisedTexture.destroy()
+      histTextures[0].destroy()
+      histTextures[1].destroy()
       dummyNormal.destroy()
     },
   }

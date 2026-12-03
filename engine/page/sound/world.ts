@@ -5,6 +5,7 @@
 // Body strikes are reported directly by the core (`told.struck` records), and turned into material-specific
 // impact sounds here.
 import { BUS, SET, type Play, type Sound } from './sound.ts'
+import { applyRoomAcoustics, type AcousticProbe, type RoomAcoustics } from './acoustics.ts'
 import { BREAK, HIT, MATERIALS, WORLD } from './kinds.ts'
 import { LIKES } from './likes.ts'
 import { toned, patch as readPatch, type Patch } from './patch.ts'
@@ -49,6 +50,8 @@ export interface Scene {
   driving?(): { at: readonly [number, number, number]; yaw: number; kmh: number; nearby?: readonly (readonly [number, number, number])[] } | null
   /** The made things, the layer over the picture and the keys, once the page has them: for things that sound and are played. */
   seam?(): { things: Things; hud: Hud; input: Input }
+  /** Optional live voxel-acoustics probe (from `createWasmAcoustics`) for dynamic room reverb, early reflections, and wall occlusion/diffraction. */
+  acoustics?: AcousticProbe | null
 }
 /** A body as the page keeps it: how many cells, and a face of it (whose kind says what it is made of). */
 interface Body { born: { cells: number; faces: Uint32Array } }
@@ -88,6 +91,9 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
   let hornIds: number[] = []
   const eye = [0, 0, 0] as [number, number, number]
   let yaw = 0, last = [0, 0, 0], walked = 0, foot = 0, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
+  let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
+  const roomEye = [NaN, NaN, NaN]
+  if (scene.acoustics) voice.setAcoustics?.(scene.acoustics)
   const pendingGrind: { due: number; level: number; pan: number }[] = []
   const audioNow = () => (typeof voice.context?.currentTime === 'number' && voice.context.currentTime > 0 ? voice.context.currentTime : clock)
   /** What it has played: blows heard as themselves, blows folded into the heap's grinding. */
@@ -98,6 +104,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
 
   /** A blast: its crack, for those near, and its boom, which carries. Heard as late as it is far. */
   const blast = (at: readonly [number, number, number], radius: number) => {
+    roomDirty = true
     // The hammer is a small blast to the engine and a blow to the ear: what it struck answers (`used`), nothing explodes.
     if (radius < 8) return
     const reach = 6 * radius
@@ -425,6 +432,10 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
     get things() { return things },
     /** Which place's music is wanted now. */
     get place() { return place },
+    /** Latest probed voxel room acoustics signature, or null when no probe is attached. */
+    get room() { return roomState },
+    /** Forces an immediate acoustic room re-probe on the next frame (e.g. after carving a wall). */
+    markAcousticsDirty() { roomDirty = true },
     /** A tool was used and this is what it met (what the page's tools return): the stuff struck answers. */
     used(tool: string, hit: { at: readonly [number, number, number]; material: number } | null | undefined) {
       if (tool === 'Cannon') { voice.play(WORLD.shot, { force: 0.9, reach: 20 }); return }
@@ -443,6 +454,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       const now = performance.now() / 1000
       count.tellings++; count.moved += told.moves.length
       for (const b of told.bursts) blast(b.at, b.radius)
+      if (told.edits.length > 0 || told.bursts.length > 0) roomDirty = true
       for (const d of told.dust) if ((d.kind & 15) === 11 && d.amount > 2) voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.4 + d.amount / 40), reach: 8 })
       // Real impacts reported by the core for living things (people bumping into cars/walls, or cars hitting walls, kerbs, props, or each other).
       for (const l of told.live) living.set(l.id, now)
@@ -523,6 +535,17 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       voice.set(SET.under, under ? 1 : 0)
       voice.set(SET.muffle, under ? 650 : cabin ? 3400 : 20000)
       voice.set(SET.cover, under ? 1 : cabin ? 0.45 : 0)
+      if (scene.acoustics) {
+        const dxr = eye[0] - roomEye[0], dyr = eye[1] - roomEye[1], dzr = eye[2] - roomEye[2]
+        const movedSq = dxr * dxr + dyr * dyr + dzr * dzr
+        const yawDiff = Math.abs(yaw - roomYaw)
+        if (roomDirty || !Number.isFinite(movedSq) || movedSq > 36 || yawDiff > 0.35 || clock - roomLooked >= 0.1) {
+          roomLooked = clock; roomDirty = false
+          roomEye[0] = eye[0]; roomEye[1] = eye[1]; roomEye[2] = eye[2]; roomYaw = yaw
+          roomState = scene.acoustics.probeRoom(eye, yaw)
+          applyRoomAcoustics(voice.set, roomState, { under, cabin })
+        }
+      }
       voice.set(SET.rain, scene.rain())
       // Wind: a little always, more the higher the ears are over the land and the faster they go through the air.
       voice.set(SET.wind, Math.min(1, 0.06 + high / 400 + speed / 90 + 0.2 * scene.rain()) * (cabin ? 0.6 : 1))

@@ -4,7 +4,7 @@
 // When a voxel solidity sampler is attached (`setSolidSampler`), an internal 32^3 Eulerian
 // `SmokeGrid` advects buoyant indoor smoke beneath solid ceilings and vents it through openings.
 import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
-import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { LIGHT_EXTRA, LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { crashOpening } from './crash-opening.ts'
 import type { Piece } from './pieces.ts'
@@ -389,7 +389,7 @@ export interface Puffs {
   /** Current simulation clock in seconds. */
   readonly clock: number
   step(dt: number): void
-  draw(encoder: GPUCommandEncoder, to: Target, view: View): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
   /** Where the light comes from and how much of the day it is: smoke is lit by it. */
   light(sun: readonly number[], day: number): void
   /** Emits flickering warm firelight from active blasts, burning buildings, crash engine flames, and fireballs. */
@@ -1015,13 +1015,13 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       billowsInst.step(h)
       syncPuffs(billowsInst.clock, h > 0)
     },
-    draw(encoder, to, view) {
+    draw(encoder, to, view, velocityView = null, temporal) {
       if (dirty) syncPuffs(billowsInst.clock, false)
       lastEye[0] = view.eye[0]; lastEye[1] = view.eye[1]; lastEye[2] = view.eye[2]
       hasEye = true
       // Solid depth-tested explosion billows & close-range 3D flame tongues render before transparent puffs.
       if (billowsEnabled && billowsInst.hasWork(view.eye)) {
-        billowsInst.draw(encoder, to, view, sun, day)
+        billowsInst.draw(encoder, to, view, sun, day, velocityView, temporal)
       }
       if (grid && grid.isInitialized && grid.activeCount > 0) {
         const cx = grid.originX + GRID_HALF, cy = grid.originY + GRID_HALF, cz = grid.originZ + GRID_HALF

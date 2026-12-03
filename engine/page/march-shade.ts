@@ -14,7 +14,7 @@ import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localL
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './dynamic-shadows.ts'
 import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
 import { GTAO_WGSL } from './gtao.ts'
-import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL } from './march-trace.ts'
+import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
 const STEP_WALLS = new URLSearchParams(globalThis.location?.search ?? '').get('stepwalls') !== '0'
@@ -135,6 +135,7 @@ fn screenOf(at: vec3f) -> vec4f {
 
 ${treeCommonWgsl(world)}
 ${VIS_PACK_WGSL}
+${VIS_SURF_TAG_WGSL}
 
 // Lean octree ray-march used ONLY by shadow fallback (sunMap miss / K mode) and MIRRORS reflection rays.
 // Strips FAR_MODEL, through, and plain checks so Pass 2 stays tiny and fast to compile on Metal.
@@ -395,35 +396,45 @@ ${deps.sunlitText(!!world.options.fineSun)}
 ${deps.FOG}
 ${GTAO_WGSL}
 
-fn sampleGtao(px: vec2i, linearZ: f32) -> f32 {
+fn sampleGtao(px: vec2i, linearZ: f32, v0Center: vec4u) -> f32 {
   let aoDim = vec2i(shadeExtra.gtaoInfo.xy);
   let maxAo = max(aoDim - vec2i(1), vec2i(0));
   if (shadeExtra.gtaoInfo.z < 0.5) {
     return clamp(textureLoad(gtaoTex, clamp(px, vec2i(0), maxAo), 0).r, 0.0, 1.0);
   }
-  // Half-res texel (ax, ay) sits at full-res pixel (2*ax, 2*ay); 4-tap depth-aware bilateral upsample.
+  // Half-res texel (ax, ay) sits at full-res pixel (2*ax, 2*ay); 4-tap depth + voxel plane-ID bilateral upsample.
+  let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
   let f = vec2f(px) * 0.5;
   let b0 = clamp(vec2i(floor(f)), vec2i(0), maxAo);
   let b1 = min(b0 + vec2i(1), maxAo);
   let frac = clamp(f - vec2f(b0), vec2f(0.0), vec2f(1.0));
-  let t00 = textureLoad(gtaoTex, b0, 0);
-  let t10 = textureLoad(gtaoTex, vec2i(b1.x, b0.y), 0);
-  let t01 = textureLoad(gtaoTex, vec2i(b0.x, b1.y), 0);
-  let t11 = textureLoad(gtaoTex, b1, 0);
+  let c00 = b0;
+  let c10 = vec2i(b1.x, b0.y);
+  let c01 = vec2i(b0.x, b1.y);
+  let c11 = b1;
+  let t00 = textureLoad(gtaoTex, c00, 0);
+  let t10 = textureLoad(gtaoTex, c10, 0);
+  let t01 = textureLoad(gtaoTex, c01, 0);
+  let t11 = textureLoad(gtaoTex, c11, 0);
+  let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c00 * 2, maxFull), 0));
+  let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c10 * 2, maxFull), 0));
+  let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c01 * 2, maxFull), 0));
+  let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c11 * 2, maxFull), 0));
   let invSig = 1.0 / max(linearZ * 0.06, 0.5);
-  let w00 = (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(t00.g - linearZ) * invSig);
-  let w10 = frac.x * (1.0 - frac.y) * exp(-abs(t10.g - linearZ) * invSig);
-  let w01 = (1.0 - frac.x) * frac.y * exp(-abs(t01.g - linearZ) * invSig);
-  let w11 = frac.x * frac.y * exp(-abs(t11.g - linearZ) * invSig);
+  let w00 = (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(t00.g - linearZ) * invSig) * p00;
+  let w10 = frac.x * (1.0 - frac.y) * exp(-abs(t10.g - linearZ) * invSig) * p10;
+  let w01 = (1.0 - frac.x) * frac.y * exp(-abs(t01.g - linearZ) * invSig) * p01;
+  let w11 = frac.x * frac.y * exp(-abs(t11.g - linearZ) * invSig) * p11;
   let wSum = w00 + w10 + w01 + w11;
   if (wSum <= 1e-5) { return clamp(t00.r, 0.0, 1.0); }
   return clamp((t00.r * w00 + t10.r * w10 + t01.r * w01 + t11.r * w11) / wSum, 0.0, 1.0);
 }
 
-// 4-tap depth + normal bilateral upsample from half-res GI / ReSTIR-DI targets using halfGeomTex (normal.xyz, linearZ.w).
-fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32) -> vec4f {
+// 4-tap depth + normal + voxel plane-ID bilateral upsample from half-res GI / ReSTIR-DI targets.
+fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32, v0Center: vec4u) -> vec4f {
   let hDim = vec2i(shadeExtra.moonshotInfo.xy);
   let maxH = max(hDim - vec2i(1), vec2i(0));
+  let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
   let f = vec2f(px) * 0.5;
   let b0 = clamp(vec2i(floor(f)), vec2i(0), maxH);
   let b1 = min(b0 + vec2i(1), maxH);
@@ -436,15 +447,19 @@ fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32) 
   let g10 = textureLoad(halfGeomTex, c10, 0);
   let g01 = textureLoad(halfGeomTex, c01, 0);
   let g11 = textureLoad(halfGeomTex, c11, 0);
+  let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c00 * 2, maxFull), 0));
+  let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c10 * 2, maxFull), 0));
+  let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c01 * 2, maxFull), 0));
+  let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c11 * 2, maxFull), 0));
   let invSig = 1.0 / max(linearZ * 0.08, 1.0);
   let n00 = pow(max(dot(g00.xyz, n), 0.0), 6.0);
   let n10 = pow(max(dot(g10.xyz, n), 0.0), 6.0);
   let n01 = pow(max(dot(g01.xyz, n), 0.0), 6.0);
   let n11 = pow(max(dot(g11.xyz, n), 0.0), 6.0);
-  let w00 = select(0.0, (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(g00.w - linearZ) * invSig) * n00, g00.w > 0.0);
-  let w10 = select(0.0, frac.x * (1.0 - frac.y) * exp(-abs(g10.w - linearZ) * invSig) * n10, g10.w > 0.0);
-  let w01 = select(0.0, (1.0 - frac.x) * frac.y * exp(-abs(g01.w - linearZ) * invSig) * n01, g01.w > 0.0);
-  let w11 = select(0.0, frac.x * frac.y * exp(-abs(g11.w - linearZ) * invSig) * n11, g11.w > 0.0);
+  let w00 = select(0.0, (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(g00.w - linearZ) * invSig) * n00 * p00, g00.w > 0.0);
+  let w10 = select(0.0, frac.x * (1.0 - frac.y) * exp(-abs(g10.w - linearZ) * invSig) * n10 * p10, g10.w > 0.0);
+  let w01 = select(0.0, (1.0 - frac.x) * frac.y * exp(-abs(g01.w - linearZ) * invSig) * n01 * p01, g01.w > 0.0);
+  let w11 = select(0.0, frac.x * frac.y * exp(-abs(g11.w - linearZ) * invSig) * n11 * p11, g11.w > 0.0);
   let wSum = w00 + w10 + w01 + w11;
   let v00 = textureLoad(tex, c00, 0);
   let v10 = textureLoad(tex, c10, 0);
@@ -454,10 +469,10 @@ fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32) 
     return (v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11) / wSum;
   }
   // Fallback to nearest valid-depth half-res tap so silhouettes never pull black sky texels.
-  let d00 = select(1e9, abs(g00.w - linearZ), g00.w > 0.0);
-  let d10 = select(1e9, abs(g10.w - linearZ), g10.w > 0.0);
-  let d01 = select(1e9, abs(g01.w - linearZ), g01.w > 0.0);
-  let d11 = select(1e9, abs(g11.w - linearZ), g11.w > 0.0);
+  let d00 = select(1e9, abs(g00.w - linearZ) + select(50.0, 0.0, p00 > 0.5), g00.w > 0.0);
+  let d10 = select(1e9, abs(g10.w - linearZ) + select(50.0, 0.0, p10 > 0.5), g10.w > 0.0);
+  let d01 = select(1e9, abs(g01.w - linearZ) + select(50.0, 0.0, p01 > 0.5), g01.w > 0.0);
+  let d11 = select(1e9, abs(g11.w - linearZ) + select(50.0, 0.0, p11 > 0.5), g11.w > 0.0);
   var best = v00;
   var bestD = d00;
   if (d10 < bestD) { best = v10; bestD = d10; }
@@ -824,7 +839,7 @@ fn leavingShadow(ro: vec3f, rd: vec3f, hit: Hit) -> f32 {
   return max(min(out.x, min(out.y, out.z)), hit.t) + 0.002 * size / lv.scale;
 }
 
-struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32 }
+struct PrimaryLit { col: vec3f, n: vec3f, rough: f32, alpha: f32, albedo: vec3f }
 
 fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 {
   let sideways = abs(n.x) > abs(n.z);
@@ -853,7 +868,7 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
 
 // Single-site primary surface shading: evaluates paint, slope/diagonal normals, compute GTAO or legacy openness,
 // shadows, GGX Metallic/Roughness PBR, night windows/landmarks, and local lights (with LOCAL_OCCLUDE / 3D clustering).
-fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> PrimaryLit {
+fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u) -> PrimaryLit {
   let rawStuff = hit.kind & 15u;
   let p = ro + rd * hit.t;
   let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
@@ -1002,7 +1017,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (USE_GTAO) {
     if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
       let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-      let ao = select(sampleGtao(px, linZ), bwAo, bwSmooth);
+      let ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
       ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
       specAo = mix(ao, 1.0, 0.25);
     }
@@ -1022,7 +1037,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001) {
     let giMix = 1.0 - smoothstep(3200.0, 3900.0, hit.t);
     if (giMix > 0.001) {
-      let giRaw = sampleHalfBilateral(giTex, px, n, linZPrimary);
+      let giRaw = sampleHalfBilateral(giTex, px, n, linZPrimary, v0Center);
       let giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;
       giOverride = vec4f(min(giIrr, vec3f(60000.0)), giMix);
       // Soften GTAO slightly when combined with 80 cm voxel GI so fine contact creases stay crisp without double-darkening corners.
@@ -1134,7 +1149,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (NIGHT && stuff != 5u) {
     if (USE_RESTIR && !bwSmooth) {
       if (shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0) {
-        let rs = sampleHalfBilateral(restirTex, px, n, linZPrimary);
+        let rs = sampleHalfBilateral(restirTex, px, n, linZPrimary, v0Center);
         let diffIrr = max(rs.rgb, vec3f(0.0));
         let specLum = max(rs.a, 0.0);
         let dLuma = dot(diffIrr, vec3f(0.2126, 0.7152, 0.0722));
@@ -1157,7 +1172,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
     }
   }
-  return PrimaryLit(vec3f(col), n, surfRough, outAlpha);
+  return PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo);
 }
 
 // Lightweight glass-pane own-light evaluator (avoids duplicating litPrimary for the front pane of transparent glass).
@@ -1244,7 +1259,7 @@ fn net(at: vec2f) -> f32 {
   let b = noise2(at * 0.047 + shadeExtra.patDeep0.zw);
   return pow(clamp(1.0 - abs(a - b) * 3.2, 0.0, 1.0), 5.0);
 }
-fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> PrimaryLit {
+fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u) -> PrimaryLit {
   let M = 0.1;
   let down = (g.sea - g.eye.y) * M;
   var out = 1e9;
@@ -1260,7 +1275,7 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> Primar
     far = hit.t;
     let p = g.eye + rd * hit.t;
     let under = max(g.sea - p.y, 0.0);
-    let lp = litPrimary(g.eye, rd, hit, shadows, px, screenUv);
+    let lp = litPrimary(g.eye, rd, hit, shadows, px, screenUv, v0Center);
     outN = lp.n;
     outR = lp.rough;
     col = lp.col * (1.05 + 1.1 * net(p.xz + sun.xz * (under / sun.y)) * (0.15 + 0.85 * max(hit.n.y, 0.0)));
@@ -1288,7 +1303,7 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f) -> Primar
   let gathered = (noise2(round * 9.0 + g.eye.xz * 0.006 + shadeExtra.patDeep4.xy) * 0.7 + noise2(round * 23.0 - vec2f(g.time * 0.04, g.time * 0.06)) * 0.3) * (0.55 + 0.9 * noise2(round * 2.3 - vec2f(g.time * 0.03, 0.0) + vec2f(4.1, 9.2)));
   let shafts = smoothstep(0.42, 0.68, gathered) * (1.0 - exp(-far * M * 0.05)) * smoothstep(-0.35, 0.25, towards) * exp(-down * 0.03) * smoothstep(-0.55, 0.35, rd.y);
   col += g.lightSun.rgb * vec3f(0.25, 0.88, 0.95) * (shafts * 0.62 + pow(max(towards, 0.0), 6.0) * 0.25);
-  return PrimaryLit(col, outN, outR, 1.0);
+  return PrimaryLit(col, outN, outR, 1.0, vec3f(1.0));
 }
 
 // Analytic screen-space motion vector (prevUV - jitUV) from anchor-relative world position (or sky direction when visT < 0).
@@ -1309,14 +1324,14 @@ fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
 }
 
 // MRT layout stays <= 32 bytes/sample (24 B with rg11b10ufloat color):
-//   @location(0) colour    : sceneFormat (rg11b10ufloat / rgba16float / rgba8unorm)
-//   @location(1) velocity  : rg16float (analytic prevUV - jitUV motion vectors)
-//   @location(2) visNormal : rgba16float (world-space normal xyz, roughness w; 0 for sky)
-//   @location(3) panes     : rgba16float (attached only when MIRRORS is true)
+//   @location(0) colour     : sceneFormat (rg11b10ufloat / rgba16float / rgba8unorm)
+//   @location(1) velocity   : rg16float (analytic prevUV - jitUV motion vectors)
+//   @location(2) surfaceAux : rgba16float (demodulation albedo rgb, reactive weight a; shares visNormalView after GTAO)
+//   @location(3) panes      : rgba16float (attached only when MIRRORS is true)
 struct Drawn {
   @location(0) colour: vec4f,
   @location(1) velocity: vec2f,
-  @location(2) visNormal: vec4f,
+  @location(2) surfaceAux: vec4f,
   @location(3) panes: vec4f,
   @builtin(frag_depth) depth: f32,
 }
@@ -1366,14 +1381,15 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       depthT = max((g.sea - g.eye.y) / rd.y, 0.0);
     }
     let d = depthOf(depthT, rd);
-    let dp = deep(rd, hit, shadows, px, jitUV);
+    let dp = deep(rd, hit, shadows, px, jitUV, v0);
     let vel = motionVector(rd, depthT, jitUV);
+    let deepAux = vec4f(1.0, 1.0, 1.0, 0.65);
     if ((g.flags & 4u) != 0u) {
       let h = f32(work) / 128.0;
-      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, vec4f(dp.n, dp.rough), vec4f(0.0), d);
+      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, deepAux, vec4f(0.0), d);
     }
-    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, vec4f(dp.n, dp.rough), vec4f(0.0), d); }
-    return Drawn(vec4f(max(dp.col, vec3f(0.0)), 1.0), vel, vec4f(dp.n, dp.rough), vec4f(0.0), d);
+    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, deepAux, vec4f(0.0), d); }
+    return Drawn(vec4f(max(dp.col, vec3f(0.0)), 1.0), vel, deepAux, vec4f(0.0), d);
   }
 
   // Fast pure-sky early exit (zero material/lighting/reflection work).
@@ -1381,12 +1397,13 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     var col = sky(rd, select(1.0, 0.0, shadeExtra.atmoInfo.y > 0.5));
     if (FOGGY) { col = inFog(col, rd, 1e7); }
     let vel = motionVector(rd, -1.0, jitUV);
+    let skyAux = vec4f(1.0, 1.0, 1.0, 0.0);
     if ((g.flags & 4u) != 0u) {
       let h = f32(work) / 128.0;
-      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, vec4f(0.0), vec4f(0.0), 1.0);
+      return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, skyAux, vec4f(0.0), 1.0);
     }
-    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, vec4f(0.0), vec4f(0.0), 1.0); }
-    return Drawn(vec4f(max(col, vec3f(0.0)), 1.0), vel, vec4f(0.0), vec4f(0.0), 1.0);
+    if ((g.flags & 8u) != 0u) { return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, skyAux, vec4f(0.0), 1.0); }
+    return Drawn(vec4f(max(col, vec3f(0.0)), 1.0), vel, skyAux, vec4f(0.0), 1.0);
   }
 
   let airColour = hazeColour(rd);
@@ -1396,8 +1413,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   var seenThrough = vec4f(0.0);
   var first = hit.t;
   var visT = hit.t;
-  var outN = vec3f(0.0);
-  var outRough = 0.9;
+  var demodAlbedo = vec3f(1.0);
+  var reactive = 0.0;
+  var useReflVel = false;
+  var reflVirtT = -1.0;
   var lights = shadows;
   roomLit = 1.0;
   skyLit = 1.0;
@@ -1450,6 +1469,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     }
     col += add1;
     keep = through1;
+    reactive = max(reactive, clamp(mir1 * 0.55 + 0.25, 0.20, 0.65));
     if (fade1 > 0.0 && max(keep.r, max(keep.g, keep.b)) >= 0.02) {
       seenThrough = vec4f(keep, pane1T);
       lights = shadows * 2u;
@@ -1458,8 +1478,6 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     } else {
       shadeBehind = false;
       visT = pane1T;
-      outN = n1;
-      outRough = looks.material[11u].rough;
     }
   }
 
@@ -1468,7 +1486,6 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     if (hit.t < 0.0) {
       col += keep * sky(rd, select(1.0, 0.35, shadeExtra.atmoInfo.y > 0.5));
       visT = -1.0;
-      outN = vec3f(0.0);
     } else {
       let p = g.eye + rd * hit.t;
       let rawStuff = hit.kind & 15u;
@@ -1477,12 +1494,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let glass = stuff == 11u && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
-      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV);
+      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0);
       var own = lp.col;
       outAlpha = min(outAlpha, lp.alpha);
       var n = lp.n;
-      outN = n;
-      outRough = lp.rough;
       let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
       var mirror = m.mirror;
       var ask = false;
@@ -1513,13 +1528,13 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - 0.5
             + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - 0.5) * 0.5;
           n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
-          outN = n;
         }
         let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
         mirror = clamp(mirror * (0.25 + 0.75 * fresnel), 0.0, 1.0);
         ask = (isWater && hit.t < 6000.0) || (!isWater && across >= 2.0);
       }
       var add = own;
+      var reflT = -1.0;
       if (mirror > 0.0 && MIRRORS) {
         var back = reflect(rd, n);
         if (isWater && back.y < 0.02) { back = normalize(vec3f(back.x, 0.02, back.z)); }
@@ -1533,6 +1548,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let skySeen = sky(safe, reflectCloud);
           seen = skySeen;
           if (far.t >= 0.0) {
+            reflT = far.t;
             let reflCol = air(litReflect(p, safe, far, shadows * 2u), safe, far.t);
             if (isWater) {
               let waterFade = (1.0 - smoothstep(1800.0, 5600.0, hit.t)) * (1.0 - smoothstep(2400.0, 7200.0, far.t));
@@ -1550,6 +1566,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let glint = 0.35 + 1.3 * noise2(p.xz * 0.05 + shadeExtra.patGlint.xy) * noise2(p.zx * 0.21 + shadeExtra.patGlint.zw);
           add += mix(vec3f(0.8, 0.86, 1.0) * 0.25 * shadeExtra.gtaoInfo.w, g.lightSun.rgb * 3.6, g.day) * pow(max(toward, 0.0), 300.0) * exp(-rise * rise * 5.0) * glint;
         }
+        if (glass && !hasPane && mirror > 0.55 && lamp < 0.25) {
+          useReflVel = true;
+          reflVirtT = select(-1.0, hit.t + reflT, reflT >= 0.0);
+        }
       }
       if (glass) {
         let through2 = glassTint(hit.kind, 1.5) * 0.94 * (1.0 - mirror) * (1.0 - lamp);
@@ -1561,6 +1581,28 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       col += keep * add;
       visT = hit.t;
+
+      // Voxel property-driven reactive weight + demodulation albedo for TSR (Pillar C/D).
+      if (isWater) {
+        reactive = max(reactive, 0.70);
+      } else if (stuff == 15u || lamp > 0.15) {
+        reactive = max(reactive, 0.45);
+      } else if (glass) {
+        reactive = max(reactive, select(clamp(mirror * (1.0 - mirror) * 2.4 + 0.12, 0.12, 0.55), 0.15, useReflVel));
+      } else if (stuff == 13u) {
+        reactive = max(reactive, 0.18);
+      } else if (g.weather.y > 0.0 && (stuff == 6u || stuff == 7u) && hit.n.y > 0.5) {
+        reactive = max(reactive, clamp(mirror * 0.50, 0.0, 0.50));
+      }
+
+      let isMetal = stuff == 12u && (((hit.kind & 128u) != 0u) || ((hit.kind >> 8u) & 255u) == 0u);
+      if (!hasPane && !glass && !isWater && !isMetal && stuff != 15u && lamp < 0.05 && mirror < 0.22) {
+        var atmT = haze(rd, first);
+        if (FOGGY) { atmT = clamp(atmT + fogged(rd, first).x, 0.0, 1.0); }
+        let distFade = 1.0 - smoothstep(8000.0, 16000.0, first);
+        let demodMix = (1.0 - smoothstep(0.10, 0.45, atmT)) * (1.0 - smoothstep(0.05, 0.22, mirror)) * distFade;
+        demodAlbedo = mix(vec3f(1.0), clamp(lp.albedo, vec3f(0.25), vec3f(1.0)), demodMix);
+      }
     }
   }
 
@@ -1581,17 +1623,18 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   }
   if (FOGGY) { col = inFog(col, rd, select(1e7, first, first >= 0.0)); }
   let depth = depthOf(visT, rd);
-  let vel = motionVector(rd, visT, jitUV);
-  let visN = select(vec4f(0.0), vec4f(outN, outRough), visT >= 0.0);
+  let velT = select(visT, reflVirtT, useReflVel);
+  let vel = motionVector(rd, velT, jitUV);
+  let surfAux = vec4f(demodAlbedo, clamp(reactive, 0.0, 0.90));
 
   if ((g.flags & 4u) != 0u) {
     let h = f32(work) / 128.0;
-    return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, visN, seenThrough, depth);
+    return Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, surfAux, seenThrough, depth);
   }
   if ((g.flags & 8u) != 0u) {
-    return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, visN, seenThrough, depth);
+    return Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, surfAux, seenThrough, depth);
   }
-  return Drawn(vec4f(max(col, vec3f(0.0)), outAlpha), vel, visN, seenThrough, depth);
+  return Drawn(vec4f(max(col, vec3f(0.0)), outAlpha), vel, surfAux, seenThrough, depth);
 }
 `
 }

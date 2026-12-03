@@ -1,23 +1,24 @@
 // Tire skidmarks drawn over the marched ground. Depth-tested against the scene without writing depth, with zero GPU
 // work when no marks are active. (The vehicle light pools it once had were never called, #414: removed.)
 import { shader, type Target } from '../probe/gpu.ts'
-import type { View } from './march.ts'
+import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 
 const SKID_CODE = /* wgsl */ `
-struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, pad: f32 }
+struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, pad: f32, ndcJitter: vec2f, pad1: vec2f }
 @group(0) @binding(0) var<uniform> u: U;
 struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) col: vec4f }
 const NEAR = 1.0;
 const FAR = 100000.0;
 @vertex fn vs(@location(0) at: vec3f, @location(1) uv: vec2f, @location(2) col: vec4f) -> Out {
   let d = dot(at, u.forward);
+  let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
   var out: Out;
-  out.pos = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+  out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = uv;
   out.col = col;
   return out;
 }
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+fn evalFs(in: Out) -> vec4f {
   // Twin subtle tread ribs across the tire width, soft feathered edges.
   let edge = 1.0 - smoothstep(0.62, 1.0, abs(in.uv.x));
   let rib = 0.86 + 0.14 * cos(in.uv.x * 12.566);
@@ -25,6 +26,13 @@ const FAR = 100000.0;
   if (a < 0.005) { discard; }
   let linA = 1.0 - pow(1.0 - clamp(a, 0.0, 0.95), 1.8);
   return vec4f(pow(max(in.col.rgb, vec3f(0.0)), vec3f(2.2)), linA);
+}
+struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  return evalFs(in);
+}
+@fragment fn fs_vel(in: Out) -> VelOut {
+  return VelOut(evalFs(in), vec2f(0.0));
 }
 `
 
@@ -38,7 +46,7 @@ export interface Tracks {
   /** Clears all marks (e.g. on world reset). */
   clear(): void
   /** Uploads active skidmarks before a render pass begins; returns true when geometry is ready to draw. */
-  prepare(to: Target, view: View, ground: (x: number, y: number, z: number) => number): boolean
+  prepare(to: Target, view: View, ground: (x: number, y: number, z: number) => number, temporal?: OverlayTemporal): boolean
   /** Records the prepared skidmarks into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   /** Draws active skidmarks. */
@@ -72,22 +80,37 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promi
     { shaderLocation: 1, offset: 12, format: 'float32x2' },
     { shaderLocation: 2, offset: 20, format: 'float32x4' },
   ]
-  const skidPipe = await device.createRenderPipelineAsync({
-    label: 'tracks-skid', layout: 'auto',
-    vertex: { module: skidMod, entryPoint: 'vs', buffers: [{ arrayStride: FLOATS * 4, attributes: attrs }] },
-    fragment: { module: skidMod, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
-  })
-  const uniforms = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const bgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
+  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
+  const vertexState: GPUVertexState = { module: skidMod, entryPoint: 'vs', buffers: [{ arrayStride: FLOATS * 4, attributes: attrs }] }
+  const colorTarget: GPUColorTargetState = { format, blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }
+  const [skidPipe, skidPipeVel] = await Promise.all([
+    device.createRenderPipelineAsync({
+      label: 'tracks-skid', layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: { module: skidMod, entryPoint: 'fs', targets: [colorTarget] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'tracks-skid-vel', layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: { module: skidMod, entryPoint: 'fs_vel', targets: [colorTarget, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+    }),
+  ])
+  const uniforms = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const skidBuf = device.createBuffer({ size: MAX_QUADS * 6 * FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const skidBind = device.createBindGroup({ layout: skidPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }] })
+  const skidBind = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
 
   const segs: Seg[] = []
   let writeAt = 0
   const tails = new Map<number, { x: number; y: number; z: number; a: number }>()
   const skidData = new Float32Array(MAX_QUADS * 6 * FLOATS)
+  const uData = new Float32Array(16)
   let preparedSkid = 0
+  let preparedWriteVel = false
 
   const self: Tracks = {
     get count() { return segs.length },
@@ -136,7 +159,8 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promi
       tails.clear()
       preparedSkid = 0
     },
-    prepare(to, view, ground) {
+    prepare(to, view, ground, temporal) {
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
       let nSkid = 0
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
       const quad = (s: Seg, ax: number, ay: number, az: number, bx: number, by: number, bz: number, a0: number, a1: number) => {
@@ -189,13 +213,17 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat): Promi
 
       preparedSkid = nSkid
       if (!nSkid) return false
-      device.queue.writeBuffer(uniforms, 0, Float32Array.from([...view.right, view.tanHalf, ...view.up, to.size[0] / to.size[1], ...view.forward, 0]))
+      uData[0] = view.right[0]; uData[1] = view.right[1]; uData[2] = view.right[2]; uData[3] = view.tanHalf
+      uData[4] = view.up[0]; uData[5] = view.up[1]; uData[6] = view.up[2]; uData[7] = to.size[0] / to.size[1]
+      uData[8] = view.forward[0]; uData[9] = view.forward[1]; uData[10] = view.forward[2]; uData[11] = 0
+      uData[12] = temporal?.ndcJitter[0] ?? 0; uData[13] = temporal?.ndcJitter[1] ?? 0; uData[14] = 0; uData[15] = 0
+      device.queue.writeBuffer(uniforms, 0, uData)
       device.queue.writeBuffer(skidBuf, 0, skidData, 0, nSkid * 6 * FLOATS)
       return true
     },
     record(pass) {
       if (preparedSkid) {
-        pass.setPipeline(skidPipe)
+        pass.setPipeline(preparedWriteVel ? skidPipeVel : skidPipe)
         pass.setBindGroup(0, skidBind)
         pass.setVertexBuffer(0, skidBuf)
         pass.draw(preparedSkid * 6)

@@ -3,6 +3,7 @@
 // `/studio/ws/game`, executes every native MCP Game-Use command directly against `globalThis.engine`
 // & `engine.recorder`, detects live human input for instant `SessionControl` takeover, and maintains
 // an optional rolling WebM video ring buffer for `F10` ("What Just Happened?") & `game_record_*`.
+import type { BufferFrame } from '../buffer-qa.ts'
 import type { PickInfo, VehicleSnap } from '../recorder.ts'
 import type { StudioExtensionRegistry } from './ext.ts'
 import type { GameBookmark, StudioControlState, StudioCtx, StudioEngineHandle } from './types.ts'
@@ -10,6 +11,16 @@ import type { GameBookmark, StudioControlState, StudioCtx, StudioEngineHandle } 
 const HEAT_FLAG = 4 // march.ts HEAT bit
 const SHADOWS_FLAG = 1
 const MIRRORS_FLAG = 2
+const MAX_BRIDGE_FRAME_BYTES = 16 << 20 // engine/studio/ws-server.mjs
+
+function serializeBufferFrame({ width, height, samples, vis0 }: BufferFrame) {
+  return {
+    width,
+    height,
+    samples: Array.from(samples),
+    ...(vis0 ? { vis0: { kind: vis0.kind, values: Array.from(vis0.values) } } : {}),
+  }
+}
 
 /**
  * True when world streaming AND blast replies have both settled (`test/kit.mjs` `still()`):
@@ -557,6 +568,21 @@ export function createAgentBridge(opts: {
         }
       }
 
+      case 'bufferCapture': {
+        if (!engine.captureBuffers) {
+          return { available: false, reason: 'The renderer has no buffer capture hook.' }
+        }
+        const capture = await engine.captureBuffers()
+        if (!capture) return { available: false, reason: 'The renderer has no frame available to capture.' }
+        return {
+          available: true,
+          capture: {
+            ...serializeBufferFrame(capture),
+            ...(capture.previous ? { previous: serializeBufferFrame(capture.previous) } : {}),
+          },
+        }
+      }
+
       case 'pick': {
         const u = typeof params.u === 'number' ? Math.max(0, Math.min(1, params.u)) : 0.5
         const v = typeof params.v === 'number' ? Math.max(0, Math.min(1, params.v)) : 0.5
@@ -973,7 +999,14 @@ export function createAgentBridge(opts: {
       }
       if (msg.type === 'command' && msg.id !== undefined && typeof msg.op === 'string') {
         void executeOp(msg.op, (msg.params as Record<string, unknown>) ?? {})
-          .then((result) => sock.send(JSON.stringify({ type: 'response', id: msg.id, ok: true, result })))
+          .then((result) => {
+            const response = JSON.stringify({ type: 'response', id: msg.id, ok: true, result })
+            // Buffer capture replies contain ASCII only. Keep oversized captures from closing the game socket.
+            if (msg.op === 'bufferCapture' && response.length > MAX_BRIDGE_FRAME_BYTES) {
+              throw new Error('Buffer QA capture exceeds the Studio bridge limit. Try a lower render resolution.')
+            }
+            sock.send(response)
+          })
           .catch((err) => sock.send(JSON.stringify({ type: 'response', id: msg.id, ok: false, error: err instanceof Error ? err.message : String(err) })))
       }
     })

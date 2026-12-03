@@ -2,17 +2,17 @@
 // Draws smooth tyres (rounded shoulders, lettered sidewalls, treaded crowns), alloy rims with shaped spokes in each
 // vehicle's own style, fixed brake calipers, and rotating brake rotors that glow orange-red under sustained hard braking.
 // Zero GPU work when no drivable wheeled vehicle is visible.
-import { shader, type Target } from '../probe/gpu.ts'
+import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { outsideAir } from './car-sculpt.ts'
 import { deformPointCpu, type DeformState } from './deform.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
-import type { View } from './march.ts'
+import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { releaseBuffer } from './wasm.ts'
 
 const MAX_WHEELS = 64
 const VERT_FLOATS = 15 // pos(3), normal(3), color(3), meta(4: spins, glowWeight, metallic, rough), finish(2: kind, along)
-const INST_FLOATS = 16 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4)
+const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), prevCenterValid(4), prevAxPad(4), prevAyPad(4), prevAzPad(4)
 
 /** What a face of the wheel is finished as, which the fragment shader draws its fine detail from (finish.x). */
 const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4
@@ -24,6 +24,8 @@ struct U {
   up: vec3f, day: f32,
   forward: vec3f, pad1: f32,
   sun: vec3f, sunDay: f32,
+  ndcJitter: vec2f, hasPrevCam: f32, pad2: f32,
+  prevViewProj: mat4x4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
 ${LOCAL_LIGHTS_STRUCT}
@@ -39,6 +41,9 @@ struct Out {
   @location(4) local: vec3f,                 // the point on the unit wheel, turning with it: the tread, lettering and machining are drawn from it
   @location(5) finish: vec2f,                // kind (constant on a face), along (0 at the bead to 1 at the shoulder, on a sidewall)
   @location(6) arch: f32,                    // how much of the sky and sun the wheel arch leaves this point
+  @location(7) @interpolate(flat) hasPrev: f32,
+  @location(8) curClip: vec4f,
+  @location(9) prevClip: vec4f,
 }
 
 const NEAR = 1.0;
@@ -55,6 +60,10 @@ const TAU = 6.2831853;
   @location(6) axisYRoll: vec4f,
   @location(7) axisZHeat: vec4f,
   @location(8) finish: vec2f,
+  @location(9) prevCenterValid: vec4f,
+  @location(10) prevAxPad: vec4f,
+  @location(11) prevAyPad: vec4f,
+  @location(12) prevAzPad: vec4f,
 ) -> Out {
   let spinAngle = axisYRoll.w * props.x;
   let cr = cos(spinAngle);
@@ -75,13 +84,19 @@ const TAU = 6.2831853;
   let wn = normalize(ax * (rnx / rad) + ay * (rny / rad) + az * (normal.z / wid));
 
   let d = dot(world, u.forward);
-  var out: Out;
-  out.pos = vec4f(
+  let clip = vec4f(
     dot(world, u.right) / (u.tanHalf * u.aspect),
     dot(world, u.up) / u.tanHalf,
     FAR / (FAR - NEAR) * (d - NEAR),
     d,
   );
+  var out: Out;
+  out.curClip = clip;
+  out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
+  let prevLocal = prevAxPad.xyz * (rx * rad) + prevAyPad.xyz * (ry * rad) + prevAzPad.xyz * (pos.z * wid);
+  let prevWorld = prevCenterValid.xyz + prevLocal;
+  out.prevClip = u.prevViewProj * vec4f(prevWorld, 1.0);
+  out.hasPrev = prevCenterValid.w;
   out.colour = colour;
   out.n = wn;
   out.seen = world;
@@ -105,7 +120,7 @@ fn wheelEnv(r: vec3f) -> vec3f {
   return mix(ground, sky, smoothstep(-0.03, 0.05, r.y)) * mix(0.3, 1.0, u.day);
 }
 
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+fn evalFs(in: Out) -> vec4f {
   let n = normalize(in.n);
   let rd = normalize(in.seen);
   let v = -rd;
@@ -194,6 +209,25 @@ fn wheelEnv(r: vec3f) -> vec3f {
   }
 
   return vec4f(max(col, vec3f(0.0)), 1.0);
+}
+
+struct WheelVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  return evalFs(in);
+}
+
+@fragment fn fs_vel(in: Out) -> WheelVelOut {
+  let col = evalFs(in);
+  if (u.hasPrevCam < 0.5) { return WheelVelOut(col, vec2f(0.0)); }
+  if (in.hasPrev < 0.5 || in.curClip.w <= 1e-4 || in.prevClip.w <= 1e-4) {
+    return WheelVelOut(col, vec2f(2.0, 2.0));
+  }
+  let curNdc = in.curClip.xy / in.curClip.w;
+  let prevNdc = in.prevClip.xy / in.prevClip.w;
+  let curUV = vec2f(curNdc.x * 0.5 + 0.5, 0.5 - curNdc.y * 0.5);
+  let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+  return WheelVelOut(col, prevUV - curUV);
 }
 `
 
@@ -288,7 +322,7 @@ export interface Wheels {
     detachedByVehicle?: ReadonlyMap<number, number>,
   ): void
   /** Culls visible wheels and uploads instance/uniform buffers before a render pass begins; returns true when at least one wheel will draw. */
-  prepare(to: Target, view: View): boolean
+  prepare(to: Target, view: View, temporal?: OverlayTemporal): boolean
   /** Records the prepared wheel instances into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   /** Draws all visible active vehicle wheels. No GPU work when none are active/visible. */
@@ -954,6 +988,11 @@ interface VehicleState {
     tilt: number
     detached: boolean
     init: boolean
+    prevWorld: [number, number, number]
+    prevAx: [number, number, number]
+    prevAy: [number, number, number]
+    prevAz: [number, number, number]
+    prevInit: boolean
   }[]
   lastSeen: number
 }
@@ -968,6 +1007,7 @@ interface ActiveWheel {
   roll: number
   heat: number
   mesh: { buf: GPUBuffer; count: number; order: number }
+  state: VehicleState['wheels'][number]
 }
 
 export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer): Promise<Wheels> {
@@ -997,47 +1037,70 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     ],
   })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindLayout] })
-  const pipeline = await device.createRenderPipelineAsync({
-    label: 'wheels',
-    layout: pipelineLayout,
-    vertex: {
-      module,
-      entryPoint: 'vs',
-      buffers: [
-        {
-          arrayStride: VERT_FLOATS * 4,
-          stepMode: 'vertex',
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x3' },
-            { shaderLocation: 1, offset: 12, format: 'float32x3' },
-            { shaderLocation: 2, offset: 24, format: 'float32x3' },
-            { shaderLocation: 3, offset: 36, format: 'float32x4' },
-            { shaderLocation: 8, offset: 52, format: 'float32x2' },
-          ],
-        },
-        {
-          arrayStride: INST_FLOATS * 4,
-          stepMode: 'instance',
-          attributes: [
-            { shaderLocation: 4, offset: 0, format: 'float32x4' },
-            { shaderLocation: 5, offset: 16, format: 'float32x4' },
-            { shaderLocation: 6, offset: 32, format: 'float32x4' },
-            { shaderLocation: 7, offset: 48, format: 'float32x4' },
-          ],
-        },
-      ],
-    },
-    fragment: { module, entryPoint: 'fs', targets: [{ format }] },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-  })
+  const vertexState: GPUVertexState = {
+    module,
+    entryPoint: 'vs',
+    buffers: [
+      {
+        arrayStride: VERT_FLOATS * 4,
+        stepMode: 'vertex',
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' },
+          { shaderLocation: 2, offset: 24, format: 'float32x3' },
+          { shaderLocation: 3, offset: 36, format: 'float32x4' },
+          { shaderLocation: 8, offset: 52, format: 'float32x2' },
+        ],
+      },
+      {
+        arrayStride: INST_FLOATS * 4,
+        stepMode: 'instance',
+        attributes: [
+          { shaderLocation: 4, offset: 0, format: 'float32x4' },
+          { shaderLocation: 5, offset: 16, format: 'float32x4' },
+          { shaderLocation: 6, offset: 32, format: 'float32x4' },
+          { shaderLocation: 7, offset: 48, format: 'float32x4' },
+          { shaderLocation: 9, offset: 64, format: 'float32x4' },
+          { shaderLocation: 10, offset: 80, format: 'float32x4' },
+          { shaderLocation: 11, offset: 96, format: 'float32x4' },
+          { shaderLocation: 12, offset: 112, format: 'float32x4' },
+        ],
+      },
+    ],
+  }
+  const [pipeline, pipelineVel] = await Promise.all([
+    device.createRenderPipelineAsync({
+      label: 'wheels',
+      layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'wheels-vel',
+      layout: pipelineLayout,
+      vertex: vertexState,
+      fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+  ])
 
   const instBuf = device.createBuffer({ size: MAX_WHEELS * INST_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const uniforms = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const uniforms = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const bind = device.createBindGroup({ layout: bindLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: localLightsBuffer } }] })
 
   const instData = new Float32Array(new ArrayBuffer(MAX_WHEELS * INST_FLOATS * 4))
-  const uniformData = new Float32Array(new ArrayBuffer(80))
+  const uniformData = new Float32Array(new ArrayBuffer(160))
+  const prevCamEye: [number, number, number] = [0, 0, 0]
+  const prevCamWrap = {
+    eye: prevCamEye,
+    forward: [0, 0, 1] as readonly [number, number, number],
+    right: [1, 0, 0] as readonly [number, number, number],
+    up: [0, 1, 0] as readonly [number, number, number],
+    tanHalf: 1,
+  }
   const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
 
   const states = new Map<number, VehicleState>()
@@ -1049,6 +1112,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let sunDay = 1
   let tick = 0
   let lastCount = 0
+  let preparedWriteVel = false
   /** Where the eye was when the wheels were last drawn (cells): the nearest vehicles get wheels first. */
   let lastEye: [number, number, number] | null = null
 
@@ -1087,7 +1151,15 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             prevPos: [v.pos[0], v.pos[1], v.pos[2]],
             deformState: undefined,
             deformRev: -1,
-            wheels: v.feet.map(() => ({ roll: 0, susp: 0, heat: 0, steer: 0, offset: [0, 0, 0] as [number, number, number], camber: 0, toe: 0, tilt: 0, detached: false, init: false })),
+            wheels: v.feet.map(() => ({
+              roll: 0, susp: 0, heat: 0, steer: 0, offset: [0, 0, 0] as [number, number, number],
+              camber: 0, toe: 0, tilt: 0, detached: false, init: false,
+              prevWorld: [0, 0, 0] as [number, number, number],
+              prevAx: [1, 0, 0] as [number, number, number],
+              prevAy: [0, 1, 0] as [number, number, number],
+              prevAz: [0, 0, 1] as [number, number, number],
+              prevInit: false,
+            })),
             lastSeen: tick,
           }
           states.set(v.id, st)
@@ -1105,7 +1177,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
 
         // Estimate forward speed from live telemetry when driven, or from frame-to-frame motion when coasting/parked.
         const movedDist = st.prevPos ? Math.hypot(v.pos[0] - st.prevPos[0], v.pos[1] - st.prevPos[1], v.pos[2] - st.prevPos[2]) : 0
-        if (movedDist > 50) for (const ws of st.wheels) ws.init = false
+        if (movedDist > 50) for (const ws of st.wheels) { ws.init = false; ws.prevInit = false }
         let fwdSpeed = v.fwdSpeed
         if (fwdSpeed === undefined) {
           if (st.prevPos && movedDist <= 50 && clampedDt > 0.001) {
@@ -1153,6 +1225,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             ws.heat = 0
             ws.steer = 0
             ws.init = false
+            ws.prevInit = false
             continue
           }
           ws.detached = false
@@ -1340,6 +1413,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             roll: ws.roll,
             heat: ws.heat,
             mesh: meshOf(v.look),
+            state: ws,
           })
         }
         const hasDeform = !!(v.deform && v.deform.dentCount > 0 && v.fineLow && v.finePer)
@@ -1355,7 +1429,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         }
       }
     },
-    prepare(to, view) {
+    prepare(to, view, temporal) {
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
       if (!active.length) {
         lastCount = 0
         return false
@@ -1379,6 +1454,14 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         if (dist2 > 2600 * 2600) continue
         if (dx * fx + dy * fy + dz * fz < -w.radius * 3) continue
 
+        const ws = w.state
+        const pdx = w.world[0] - ws.prevWorld[0], pdy = w.world[1] - ws.prevWorld[1], pdz = w.world[2] - ws.prevWorld[2]
+        const objValid = ws.prevInit && (pdx * pdx + pdy * pdy + pdz * pdz) <= 200 * 200
+        const pw = objValid ? ws.prevWorld : w.world
+        const pax = objValid ? ws.prevAx : w.ax
+        const pay = objValid ? ws.prevAy : w.ay
+        const paz = objValid ? ws.prevAz : w.az
+
         const o = n * INST_FLOATS
         instData[o + 0] = w.world[0] - ax0
         instData[o + 1] = w.world[1] - ay0
@@ -1396,29 +1479,72 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         instData[o + 13] = w.az[1]
         instData[o + 14] = w.az[2]
         instData[o + 15] = w.heat
+        instData[o + 16] = pw[0] - ax0
+        instData[o + 17] = pw[1] - ay0
+        instData[o + 18] = pw[2] - az0
+        instData[o + 19] = objValid ? 1 : 0
+        instData[o + 20] = pax[0]
+        instData[o + 21] = pax[1]
+        instData[o + 22] = pax[2]
+        instData[o + 23] = 0
+        instData[o + 24] = pay[0]
+        instData[o + 25] = pay[1]
+        instData[o + 26] = pay[2]
+        instData[o + 27] = 0
+        instData[o + 28] = paz[0]
+        instData[o + 29] = paz[1]
+        instData[o + 30] = paz[2]
+        instData[o + 31] = 0
         const last = runs[runs.length - 1]
         if (last && last.mesh === w.mesh) last.count++
         else runs.push({ mesh: w.mesh, first: n, count: 1 })
         n++
       }
 
+      for (let i = 0; i < active.length; i++) {
+        const w = active[i]
+        const ws = w.state
+        ws.prevWorld[0] = w.world[0]; ws.prevWorld[1] = w.world[1]; ws.prevWorld[2] = w.world[2]
+        ws.prevAx[0] = w.ax[0]; ws.prevAx[1] = w.ax[1]; ws.prevAx[2] = w.ax[2]
+        ws.prevAy[0] = w.ay[0]; ws.prevAy[1] = w.ay[1]; ws.prevAy[2] = w.ay[2]
+        ws.prevAz[0] = w.az[0]; ws.prevAz[1] = w.az[1]; ws.prevAz[2] = w.az[2]
+        ws.prevInit = true
+      }
+
       lastCount = n
       if (!n) return false
 
+      const jx = temporal?.ndcJitter[0] ?? 0
+      const jy = temporal?.ndcJitter[1] ?? 0
+      const prevView = temporal?.prevView ?? null
+      const hasPrevCam = prevView !== null
       uniformData.set([
         ex - ax0, ey - ay0, ez - az0, view.tanHalf,
         view.right[0], view.right[1], view.right[2], to.size[0] / to.size[1],
         view.up[0], view.up[1], view.up[2], day,
         fx, fy, fz, 0,
         sun[0] / sunLen, sun[1] / sunLen, sun[2] / sunLen, sunDay,
+        jx, jy, hasPrevCam ? 1 : 0, 0,
       ])
+      if (hasPrevCam) {
+        prevCamEye[0] = prevView.eye[0] - ax0
+        prevCamEye[1] = prevView.eye[1] - ay0
+        prevCamEye[2] = prevView.eye[2] - az0
+        prevCamWrap.forward = prevView.forward
+        prevCamWrap.right = prevView.right
+        prevCamWrap.up = prevView.up
+        prevCamWrap.tanHalf = prevView.tanHalf
+        uniformData.set(viewProjection(prevCamWrap, temporal!.prevAspect, NEAR, FAR), 24)
+      } else {
+        uniformData.fill(0, 24, 40)
+      }
       device.queue.writeBuffer(uniforms, 0, uniformData)
       device.queue.writeBuffer(instBuf, 0, instData, 0, n * INST_FLOATS)
       return true
     },
     record(pass) {
       if (!lastCount) return
-      pass.setPipeline(pipeline)
+      pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, bind)
       pass.setVertexBuffer(1, instBuf)
       for (const r of runs) {

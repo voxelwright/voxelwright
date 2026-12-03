@@ -19,8 +19,9 @@ row) is not repeated here; read the file.
 - Froxel fog: created at start on desktops and tablets, lazily on phones (`ensureFroxelFog`) when fog, rain or
   cloud cover first calls for it. Volumetric clouds draw only while the day fade is at least 0.12, so never at night.
 - Built but unused by the page (only `engine/test/` reaches them): the sky's SH irradiance (`sky-lut.ts`, bound as
-  `skySh`, never read; ambient comes from the CPU's `g.lightFill`), GI's demand passes and `GI_SPECULAR_WGSL`
-  (`setDepthSource` is never called), `lights-cluster.ts` `evalClusterLightGGX`, `gpu-particles.ts`
+  `skySh`, never read; ambient comes from the CPU's `g.lightFill`), GI's demand passes (`cs_inject_worklist`
+  now uses `dispatchWorkgroupsIndirect` via `demandIndirectBuf`, while the live page still does not call
+  `setDepthSource`) and `GI_SPECULAR_WGSL`, `lights-cluster.ts` `evalClusterLightGGX`, `gpu-particles.ts`
   `createGpuParticles` (its culler is used).
 
 ## The frame, in order (`main.ts` `frame`, `march.ts` `draw`)
@@ -76,15 +77,29 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
 
 ## Time and history
 
-- Jitter (16 Halton(2, 3), `taa.ts`) is applied to the march only; raster passes are unjittered.
-- Motion vectors are camera-only. `fs_patch_vel` writes `(2, 2)` wherever the final depth is nearer than the
-  march's, and TAA skips history there. Flowing and brick water (`water.ts`) write no scene depth and blend the same
-  sentinel into the velocity target where they cover a pixel (`march.velocityFor`); anything else that draws without
-  writing depth keeps the vector of the surface behind it.
+- Jitter (scale-adaptive 8–64 Halton(2, 3) via `upscaleJitter` in `taa.ts`, `ceil(8 * (outW / renderW)^2)`) is applied to
+  the march and to `grass.ts`, `pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `under.ts`, `tracks.ts`,
+  `crumbs.ts`, `screens.ts`, and `billows.ts` when `upscaleMode === 'tsr'`.
+- Motion vectors: `march-shade.ts` computes analytic camera + virtual-reflection motion vectors (`hit.t + reflT` when
+  `mirror > 0.55 && !hasPane && lamp < 0.25`) into `march.velocityView`, plus `surfaceAux` (`visNormalView` repurposed
+  post-GTAO as `[0.25, 1.0]`-clamped matte demodulation albedo in `.rgb` and voxel-property reactive weight in `.a`).
+  `grass.ts` and `overlay-tbdr` track per-object motion (`pieces.ts` rigid body, `wheels.ts` hub-frame spin-free,
+  `people.ts` Y-rotation, `storefront-signs.ts` `eyeDelta`) via 2-target `*Vel` pipelines (`writeMask: 0` on transparent
+  glints/shadows/billows); `crumbs`, `screens`, flame tongues, and foreground `farModel` (`march.patchVelocity` via
+  `farDepth < marchDepth` test) write sentinel `(2, 2)`, which `taa.ts` reconstructs with 12-tap FSR 1 EASU in Karis
+  HDR space. Flowing and brick water (`water.ts`) also blend `(2, 2)` via `march.velocityFor`. Desktop/tablet keep
+  `rgba8unorm` `metaTex` (`BUDGET.taaMeta`, disabled on phones) storing 16-bit log-depth, `visSurfTag` plane/face ID,
+  and packed `lock`/`reactive`, and use `0.15` 90° face anti-leak weighting, native 1:1 irradiance demodulation,
+  quadratic `reactFloor = min(0.88, surfReactive^2 * 1.45)`, `clipEps` quantization guard against `rgba16float` zero-span
+  collapse, and 3-stage compacted sparse visibility (`BUDGET.sparseVis`, disabled on phones).
 - Histories and what resets them: TAA (`resetTaa` on hour, sky and own-light jumps; `reset: true` on camera cuts;
   `taa.ts` itself on canvas size, not render scale); GI clipmap and SVGF, ReSTIR (on cuts and hour jumps; both
-  reproject across dynamic render-scale steps via `prevRenderInfo` without resetting); clouds and froxels (`resetVolumetrics`). A world edit resets only GI's
-  SVGF and forces a full voxelise. GTAO keeps no history and relies on TAA.
+  reproject across dynamic render-scale steps via `prevRenderInfo` without resetting and reject cross-plane samples
+  via `visSurfTag` in `halfMatView.a`); GTAO keeps ping-pong `histTextures[2]` (`rgba16float`) on desktop/tablet
+  (`BUDGET.taaMeta`, reset on camera cuts/`resetHistory`, spatial-only on phones) and filters by `visSurfTag`
+  (`visNormal.a`); clouds and froxels (`resetVolumetrics`). A world edit resets only GI's SVGF and forces a full
+  voxelise. `march-shade.ts` `sampleGtao` and `sampleHalfBilateral` share `VIS_SURF_TAG_WGSL` (`sameVoxelPlane`)
+  for plane-ID bilateral upsampling.
 
 ## Shadows and lights
 

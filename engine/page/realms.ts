@@ -3,6 +3,7 @@
 // while this one goes on, and then goes over at once: what this page holds of the old world is put away, the
 // sectors that either world's edits reach are made again (world.ts `swap`), one arrives where the realm says and
 // it looks as the realm says. Nothing here names a realm: each is data the server lists.
+import { readSnapshotEdit, type Edit } from './edits.ts'
 import type { Link, Realm } from './link.ts'
 
 /** A realm as the server lists it. */
@@ -94,4 +95,105 @@ export function realms(o: {
       }
     },
   }
+}
+
+/** Distances in metres, durations in simulation seconds. The order of rules is significant. */
+export type MiniGameRule =
+  | { kind: 'risingLava' | 'risingFlood'; height: number; rate: number }
+  | { kind: 'crumblingTrail'; spacing: number }
+  | { kind: 'material'; material: number; bounce: number; friction: number }
+  | { kind: 'timedScore'; interval: number; points: number }
+  | { kind: 'extraction'; seconds: number; x: number; z: number; radius: number }
+
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected snapshot object')
+  return value as Record<string, unknown>
+}
+function bounded(value: unknown, low: number, high: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < low || value > high) throw new RangeError('Snapshot value out of range')
+  return value
+}
+export function readMiniGameRule(value: unknown): MiniGameRule {
+  const r = record(value), kind = r.kind
+  switch (kind) {
+    case 'risingLava': case 'risingFlood': return { kind, height: bounded(r.height, -1e6, 1e6), rate: bounded(r.rate, 0, 100) }
+    case 'crumblingTrail': return { kind, spacing: bounded(r.spacing, 0.1, 1000) }
+    case 'material': {
+      const material = bounded(r.material, 0, 255)
+      if (!Number.isInteger(material)) throw new Error('Expected integer material')
+      return { kind, material, bounce: bounded(r.bounce, 0, 2), friction: bounded(r.friction, 0, 4) }
+    }
+    case 'timedScore': return { kind, interval: bounded(r.interval, 0.01, 86400), points: bounded(r.points, -1e6, 1e6) }
+    case 'extraction': return { kind, seconds: bounded(r.seconds, 0, 86400), x: bounded(r.x, -1e6, 1e6), z: bounded(r.z, -1e6, 1e6), radius: bounded(r.radius, 0.1, 1000) }
+    default: throw new Error('Unknown mini-game rule')
+  }
+}
+
+export interface WorldSnapshot {
+  edits: readonly Edit[]
+  look: string
+  physics: { gravityScale: number; restitution: number; timeScale: number }
+  rules: readonly MiniGameRule[]
+}
+function settings(value: unknown): Omit<WorldSnapshot, 'edits'> {
+  const s = record(value), physics = record(s.physics)
+  if (typeof s.look !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(s.look) || !Array.isArray(s.rules) || s.rules.length > 64)
+    throw new Error('Invalid snapshot settings')
+  return { look: s.look, physics: { gravityScale: bounded(physics.gravityScale, 0, 16), restitution: bounded(physics.restitution, 0, 2), timeScale: bounded(physics.timeScale, 0, 16) }, rules: s.rules.map(readMiniGameRule) }
+}
+
+// gzip carries its own length and CRC32 trailer. Bound both the wire payload and the expanded JSON.
+const SNAPSHOT_BYTES = 8 << 20
+async function collect(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<Uint8Array<ArrayBuffer>> {
+  const chunks: Uint8Array[] = []
+  let length = 0
+  for (;;) {
+    const part = await reader.read()
+    if (part.done) break
+    length += part.value.length
+    if (length > SNAPSHOT_BYTES) { await reader.cancel(); throw new Error('Snapshot too large') }
+    chunks.push(part.value)
+  }
+  const result = new Uint8Array(length)
+  let offset = 0
+  for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length }
+  return result
+}
+export async function encodeWorldSnapshot(snapshot: WorldSnapshot): Promise<string> {
+  const wire = snapshot.edits.map(edit => {
+    const row = [...edit.box, ...edit.words]
+    readSnapshotEdit(row)
+    return row
+  })
+  const json = new Blob([JSON.stringify({ ...settings(snapshot), edits: wire })])
+  if (json.size > SNAPSHOT_BYTES) throw new Error('Snapshot too large')
+  const bytes = await collect(json.stream().pipeThrough(new CompressionStream('gzip')).getReader())
+  // The gzip modification time and OS header fields have no effect on the data.
+  bytes.fill(0, 4, 8); bytes[9] = 255
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return 'v1.' + btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+}
+export async function decodeWorldSnapshot(payload: string): Promise<WorldSnapshot> {
+  if (payload.length > 3 + Math.ceil(SNAPSHOT_BYTES * 4 / 3) || !/^v1\.[A-Za-z0-9_-]+$/.test(payload)) throw new Error('Invalid snapshot payload or version')
+  const binary = atob(payload.slice(3).replaceAll('-', '+').replaceAll('_', '/'))
+  const bytes = Uint8Array.from(binary, c => c.charCodeAt(0))
+  const json = await collect(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader())
+  const data = record(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(json)))
+  if (!Array.isArray(data.edits)) throw new Error('Missing snapshot edits')
+  return { ...settings(data), edits: data.edits.map(readSnapshotEdit) }
+}
+export const snapshotHash = async (snapshot: WorldSnapshot) => '#world=' + await encodeWorldSnapshot(snapshot)
+export function snapshotFromHash(hash: string) {
+  return hash.startsWith('#world=') ? decodeWorldSnapshot(hash.slice(7)) : null
+}
+
+export interface SnapshotPortal { kind: 'world-snapshot'; payload: string }
+export async function snapshotPortal(snapshot: WorldSnapshot): Promise<SnapshotPortal> {
+  return { kind: 'world-snapshot', payload: await encodeWorldSnapshot(snapshot) }
+}
+export function readSnapshotPortal(value: unknown): Promise<WorldSnapshot> {
+  const portal = record(value)
+  if (portal.kind !== 'world-snapshot' || typeof portal.payload !== 'string') throw new Error('Invalid snapshot portal')
+  return decodeWorldSnapshot(portal.payload)
 }

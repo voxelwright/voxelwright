@@ -1,0 +1,1339 @@
+// Surface-locked stylised Look Themes, McGuire velocity-tile motion blur, and halo-free DoF / anamorphic bokeh
+// shared types, uniform packers, and WGSL shader modules (#601).
+//
+// Operates over Voxelwright's separated deferred/visibility G-buffer:
+//   - `surfaceAux.rgb`: linear matte demodulation albedo (clamped safely on read)
+//   - `surfaceAux.a`:   property reactive / bright-lamp weight (lamps/emitters >= 0.40)
+//   - `vis0` / `vis1`:  voxel cell coordinates, level, face index, hit validity, and `visSurfTag` plane boundaries
+//   - `velocity`:       screen-space motion vectors (`prevUV - curUV`, sentinel `(2, 2)` for untracked)
+//   - `depth`:          standard-Z `depth24plus` (`NEAR = 1`, `FAR = 100000`)
+//
+// All WGSL helpers stay single-exit with zero dynamically-indexed local arrays for fast WebKit/Metal compilation.
+import { NEAR, FAR, GLOWS_OVER } from '../probe/gpu.ts'
+import type { View } from './march.ts'
+import { VIS_SURF_TAG_WGSL } from './march-trace.ts'
+
+export type LookThemeId = 'natural' | 'spiderverse' | 'ghibli' | 'noir' | 'blueprint' | 'retro16'
+
+export const LOOK_THEME_IDS: readonly LookThemeId[] = [
+  'natural',
+  'spiderverse',
+  'ghibli',
+  'noir',
+  'blueprint',
+  'retro16',
+] as const
+
+export interface LookThemeSpec {
+  readonly id: LookThemeId
+  readonly mode: number
+  readonly label: string
+  readonly shortLabel: string
+  readonly description: string
+  /** Quantized lighting bands (`0` = continuous natural lighting). */
+  readonly celSteps: number
+  /** Width of the smooth transition between cel lighting bands. */
+  readonly celSoftness: number
+  /** 1-px architectural ink outline strength on `visSurfTag` plane discontinuities. */
+  readonly inkStrength: number
+  /** Linear/display ink outline colour `[r, g, b]` (`inkBright = true` draws bright technical lines). */
+  readonly inkColor: readonly [number, number, number]
+  readonly inkBright: boolean
+  /** World/velocity-locked comic halftone dot strength (`0..1`). */
+  readonly halftoneStrength: number
+  /** World-locked watercolor paper grain / blueprint grid strength (`0..1`). */
+  readonly paperGrain: number
+  /** Velocity-aligned anime/comic speed-lines strength (`0..1`, suppressed by `reducedMotion`). */
+  readonly speedLines: number
+  /** Retro virtual pixel block size (`0` = native pixels, `2` = 2x2 pixel snap + Bayer dither). */
+  readonly pixelGrid: number
+  /** Shadow tint applied to demodulated lighting in dark bands. */
+  readonly shadowTint: readonly [number, number, number]
+  /** Highlight tint applied to demodulated lighting in sunlit bands. */
+  readonly highlightTint: readonly [number, number, number]
+  /** Display-space saturation multiplier. */
+  readonly saturation: number
+  /** Display-space contrast boost (`0..1`). */
+  readonly contrast: number
+}
+
+export const LOOK_THEMES: readonly LookThemeSpec[] = [
+  {
+    id: 'natural',
+    mode: 0,
+    label: 'Natural AgX',
+    shortLabel: 'Natural',
+    description: 'Physically based linear HDR with AgX tonemapping and albedo-preserving bloom.',
+    celSteps: 0,
+    celSoftness: 0.1,
+    inkStrength: 0,
+    inkColor: [0.04, 0.04, 0.06],
+    inkBright: false,
+    halftoneStrength: 0,
+    paperGrain: 0,
+    speedLines: 0,
+    pixelGrid: 0,
+    shadowTint: [1.0, 1.0, 1.0],
+    highlightTint: [1.0, 1.0, 1.0],
+    saturation: 1.0,
+    contrast: 0.0,
+  },
+  {
+    id: 'spiderverse',
+    mode: 1,
+    label: 'Spider-Verse',
+    shortLabel: 'Comic',
+    description: 'Graphic-novel cel lighting with crisp brick albedo, 1-px plane ink, world-locked halftone dots, and motion speed-lines.',
+    celSteps: 3,
+    celSoftness: 0.07,
+    inkStrength: 0.92,
+    inkColor: [0.035, 0.025, 0.065],
+    inkBright: false,
+    halftoneStrength: 0.55,
+    paperGrain: 0.14,
+    speedLines: 0.58,
+    pixelGrid: 0,
+    shadowTint: [0.74, 0.60, 1.12],
+    highlightTint: [1.16, 1.04, 0.90],
+    saturation: 1.24,
+    contrast: 0.22,
+  },
+  {
+    id: 'ghibli',
+    mode: 2,
+    label: 'Ghibli Painterly',
+    shortLabel: 'Ghibli',
+    description: 'Soft painterly cel washes, warm sunlit cream highlights, sepia plane ink, and 3D building-locked watercolor paper grain.',
+    celSteps: 4,
+    celSoftness: 0.22,
+    inkStrength: 0.66,
+    inkColor: [0.14, 0.10, 0.09],
+    inkBright: false,
+    halftoneStrength: 0,
+    paperGrain: 0.52,
+    speedLines: 0.34,
+    pixelGrid: 0,
+    shadowTint: [0.68, 0.84, 1.12],
+    highlightTint: [1.14, 1.08, 0.92],
+    saturation: 1.16,
+    contrast: 0.08,
+  },
+  {
+    id: 'noir',
+    mode: 3,
+    label: 'Film Noir',
+    shortLabel: 'Noir',
+    description: 'Chiaroscuro monochrome with selective warm crimson/amber accents, crisp plane ink, and world-locked mezzotint grain.',
+    celSteps: 3,
+    celSoftness: 0.09,
+    inkStrength: 0.94,
+    inkColor: [0.015, 0.015, 0.02],
+    inkBright: false,
+    halftoneStrength: 0.34,
+    paperGrain: 0.28,
+    speedLines: 0.20,
+    pixelGrid: 0,
+    shadowTint: [0.58, 0.64, 0.74],
+    highlightTint: [1.18, 1.16, 1.12],
+    saturation: 0.08,
+    contrast: 0.42,
+  },
+  {
+    id: 'blueprint',
+    mode: 4,
+    label: 'Blueprint',
+    shortLabel: 'Blueprint',
+    description: 'Architectural cyanotype drafting view with bright 1-px plane linework and world-locked 1 m / 20 cm surface grids.',
+    celSteps: 2,
+    celSoftness: 0.12,
+    inkStrength: 1.0,
+    inkColor: [0.86, 0.97, 1.0],
+    inkBright: true,
+    halftoneStrength: 0,
+    paperGrain: 0.68,
+    speedLines: 0,
+    pixelGrid: 0,
+    shadowTint: [0.06, 0.20, 0.52],
+    highlightTint: [0.42, 0.80, 1.0],
+    saturation: 1.05,
+    contrast: 0.16,
+  },
+  {
+    id: 'retro16',
+    mode: 5,
+    label: 'Retro 16-Bit',
+    shortLabel: '16-Bit',
+    description: 'Crisp pixel-grid snap, demodulated stepped lighting, 4x4 Bayer ordered dithering, and pixel-locked architectural ink.',
+    celSteps: 5,
+    celSoftness: 0.05,
+    inkStrength: 0.78,
+    inkColor: [0.06, 0.045, 0.10],
+    inkBright: false,
+    halftoneStrength: 0,
+    paperGrain: 0,
+    speedLines: 0.24,
+    pixelGrid: 2.0,
+    shadowTint: [0.82, 0.78, 1.08],
+    highlightTint: [1.10, 1.05, 0.94],
+    saturation: 1.18,
+    contrast: 0.18,
+  },
+] as const
+
+const LOOK_BY_ID = new Map<LookThemeId, LookThemeSpec>(LOOK_THEMES.map((t) => [t.id, t]))
+
+export function getLookTheme(id: LookThemeId | string | null | undefined): LookThemeSpec {
+  if (id && LOOK_BY_ID.has(id as LookThemeId)) return LOOK_BY_ID.get(id as LookThemeId)!
+  return LOOK_THEMES[0]
+}
+
+export function isLookThemeId(value: string): value is LookThemeId {
+  return LOOK_BY_ID.has(value as LookThemeId)
+}
+
+const LOOK_STORAGE_KEY = 'voxelwright.look.theme'
+
+/** Reads the persisted look theme from `localStorage`, failing soft if storage is blocked. */
+export function loadSavedLookTheme(): LookThemeId {
+  try {
+    const raw = globalThis.localStorage?.getItem(LOOK_STORAGE_KEY)
+    if (raw && isLookThemeId(raw)) return raw
+  } catch {
+    // Storage blocked or unavailable (private browsing / sandbox).
+  }
+  return 'natural'
+}
+
+/** Persists the player's look theme in `localStorage`, failing soft if storage is blocked. */
+export function saveLookTheme(theme: LookThemeId): void {
+  try {
+    globalThis.localStorage?.setItem(LOOK_STORAGE_KEY, theme)
+  } catch {
+    // Best-effort persistence.
+  }
+}
+
+/** Safe `prefers-reduced-motion` query that works in browsers, workers, and Node. */
+export function prefersReducedMotion(): boolean {
+  try {
+    return Boolean(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+  } catch {
+    return false
+  }
+}
+
+/** Optional G-buffer, visibility, and velocity textures feeding surface-locked themes, motion blur, and DoF. */
+export interface LookBuffers {
+  /** Primary visibility buffer 0 (`rgba32uint`: cell xyz + packed kind/level/face/hitValid). */
+  readonly vis0?: GPUTextureView | null
+  /** Primary visibility buffer 1 (`rgba32float`: primary t, pane t, paneMeta, depth). */
+  readonly vis1?: GPUTextureView | null
+  /** Surface auxiliary (`rgba16float`: matte linear demodulation albedo in `.rgb`, reactive/lamp weight in `.a`). */
+  readonly surfaceAux?: GPUTextureView | null
+  /** Screen-space motion vectors (`rg16float`: `prevUV - curUV`, sentinel `(2, 2)` for untracked). */
+  readonly velocity?: GPUTextureView | null
+  /** Scene depth buffer (`depth24plus`, 0 = near, 1 = far). */
+  readonly depth?: GPUTextureView | null
+  /** Active rendered pixels `[width, height]` inside the aux buffers (defaults to `from.size`). */
+  readonly renderSize?: readonly [number, number]
+  /** Allocated dimensions `[width, height]` of the aux buffers (defaults to `from.allocSize ?? from.size`). */
+  readonly allocSize?: readonly [number, number]
+}
+
+/** Halo-free Depth of Field + bright-lamp anamorphic bokeh settings (used by Cinema Photo Mode & optional live DoF). */
+export interface DofSettings {
+  readonly enabled: boolean
+  /** Focus distance along the camera forward axis in 10 cm cells (e.g. `120` = 12 m). */
+  readonly focusDepth: number
+  /** Aperture blur scale (max Circle of Confusion in pixels at infinity, e.g. `0..18`). */
+  readonly aperture: number
+  /** Sharp depth deadzone half-width in cells around `focusDepth` (default `focusDepth * 0.08`). */
+  readonly focusRange?: number
+  /** Anamorphic bokeh ratio (`1.0` = circular, `1.8..2.4` = cinema oval bokeh + horizontal lamp streaks). */
+  readonly anamorphicRatio?: number
+  /** Extra luminous bokeh highlight multiplier on bright lamps (`surfaceAux.a >= 0.4` or HDR peaks, default `1.6`). */
+  readonly bokehBoost?: number
+}
+
+/** Optional per-frame Look Themes, McGuire motion blur, and halo-free DoF parameters accepted by `glow.ts`. */
+export interface GlowLookInput {
+  /** Active stylised theme (default `'natural'`). */
+  readonly theme?: LookThemeId
+  /** Optional G-buffer / visibility / velocity textures for surface-locked looks, motion blur, and DoF. */
+  readonly buffers?: LookBuffers | null
+  /** Optional camera view for sub-voxel world coordinates and anamorphic lens projection. */
+  readonly view?: View | null
+  /** Optional viewport aspect (`width / height`, defaults to `srcW / srcH`). */
+  readonly aspect?: number
+  /** Wrapped world anchor phase `[x, y, z]` (mod 2048) so 3D grain/halftone never jumps across 64-cell shifts. */
+  readonly worldAnchor?: readonly [number, number, number]
+  /** McGuire velocity-tile motion blur strength `0..1` (`0` disables; forced to `0` on `reducedMotion` or `cameraCut`). */
+  readonly motionBlur?: number
+  /** Max motion blur radius in pixels (default `24`, clamped `[4, 48]`). */
+  readonly motionBlurMaxPx?: number
+  /** Honours `prefers-reduced-motion`: forces motion blur and anime speed-lines to `0`. */
+  readonly reducedMotion?: boolean
+  /** Camera cut guard: forces motion blur to `0` on cut frames so camera cuts never smear. */
+  readonly cameraCut?: boolean
+  /** Optional halo-free Depth of Field + bright-lamp anamorphic bokeh settings. */
+  readonly dof?: DofSettings | null
+  /** Multiplier on theme ink outline opacity (`0..2`, default `1`). */
+  readonly inkScale?: number
+  /** Exposure offset in EV stops (`-3..+3`, default `0`). */
+  readonly exposureEv?: number
+  /** Albedo-preserving bloom extraction when `surfaceAux` is available (default `true`). */
+  readonly albedoPreserveBloom?: boolean
+  /** Optional cinema widescreen letterbox aspect ratio (`0` = off, e.g. `2.39`). */
+  readonly letterbox?: number
+  /** Optional time in seconds for subtle speed-line animation (stays deterministic when frozen). */
+  readonly time?: number
+}
+
+/** Returns whether any McGuire motion-blur pass should run for this `look` input. */
+export function isMotionBlurActive(look: GlowLookInput | null | undefined): boolean {
+  if (!look) return false
+  if (look.reducedMotion || look.cameraCut) return false
+  if ((look.motionBlur ?? 0) <= 0.001) return false
+  return Boolean(look.buffers?.velocity && look.buffers?.depth)
+}
+
+/** Returns whether the halo-free DoF + anamorphic bokeh pass should run for this `look` input. */
+export function isDofActive(look: GlowLookInput | null | undefined): boolean {
+  if (!look?.dof?.enabled) return false
+  if (look.dof.aperture <= 0.01) return false
+  return Boolean(look.buffers?.depth)
+}
+
+/** Returns whether `glow.ts` should use the stylised `lastLook` composite pass instead of plain `last`. */
+export function isLookCompositeActive(look: GlowLookInput | null | undefined): boolean {
+  if (!look) return false
+  const theme = getLookTheme(look.theme)
+  if (theme.mode !== 0) return true
+  if (Math.abs(look.exposureEv ?? 0) > 1e-4) return true
+  if ((look.letterbox ?? 0) > 0.1) return true
+  return false
+}
+
+// ── Uniform packing constants & helpers ──────────────────────────────────────────────────────────────────────────────
+
+/** Tile width/height K in pixels for McGuire 2012 velocity-tile motion blur (`16x16` workgroup reduction). */
+export const MOTION_TILE_K = 16
+export const LOOK_UNIFORM_FLOATS = 56 // 14 vec4f = 224 bytes
+export const LOOK_UNIFORM_BYTES = LOOK_UNIFORM_FLOATS * 4
+export const MOTION_UNIFORM_FLOATS = 16 // 4 vec4f = 64 bytes
+export const MOTION_UNIFORM_BYTES = MOTION_UNIFORM_FLOATS * 4
+export const DOF_UNIFORM_FLOATS = 20 // 5 vec4f = 80 bytes
+export const DOF_UNIFORM_BYTES = DOF_UNIFORM_FLOATS * 4
+
+/** Packs the `LookU` uniform buffer (14 `vec4f`, zero allocations). */
+export function packLookUniforms(
+  out: Float32Array,
+  look: GlowLookInput,
+  srcW: number,
+  srcH: number,
+  auxW: number,
+  auxH: number,
+  hasVis: boolean,
+  hasSurfAux: boolean,
+  hasVel: boolean,
+  hasDepth: boolean,
+  time: number,
+): void {
+  const spec = getLookTheme(look.theme)
+  const inkScale = Math.max(0, Math.min(2, look.inkScale ?? 1))
+  const reduced = Boolean(look.reducedMotion)
+  const speedLines = reduced ? 0 : spec.speedLines
+  const exposureMul = Math.pow(2, Math.max(-3, Math.min(3, look.exposureEv ?? 0)))
+  const aspect = (look.aspect && look.aspect > 0 ? look.aspect : srcW / Math.max(1, srcH))
+  const view = look.view ?? null
+  const anchor = look.worldAnchor ?? [0, 0, 0]
+
+  // 0: srcSize.xy, auxSize.xy
+  out[0] = srcW
+  out[1] = srcH
+  out[2] = auxW
+  out[3] = auxH
+  // 1: mode, celSteps, celSoftness, inkStrength
+  out[4] = spec.mode
+  out[5] = spec.celSteps
+  out[6] = spec.celSoftness
+  out[7] = spec.inkStrength * inkScale
+  // 2: inkColor.rgb, inkBright (1 = bright technical ink, 0 = dark ink)
+  out[8] = spec.inkColor[0]
+  out[9] = spec.inkColor[1]
+  out[10] = spec.inkColor[2]
+  out[11] = spec.inkBright ? 1 : 0
+  // 3: halftoneStrength, paperGrain, speedLines, pixelGrid
+  out[12] = spec.halftoneStrength
+  out[13] = spec.paperGrain
+  out[14] = speedLines
+  out[15] = spec.pixelGrid
+  // 4: shadowTint.rgb, saturation
+  out[16] = spec.shadowTint[0]
+  out[17] = spec.shadowTint[1]
+  out[18] = spec.shadowTint[2]
+  out[19] = spec.saturation
+  // 5: highlightTint.rgb, contrast
+  out[20] = spec.highlightTint[0]
+  out[21] = spec.highlightTint[1]
+  out[22] = spec.highlightTint[2]
+  out[23] = spec.contrast
+  // 6: flags: hasVis, hasSurfAux, hasVel, hasDepth
+  out[24] = hasVis ? 1 : 0
+  out[25] = hasSurfAux ? 1 : 0
+  out[26] = hasVel ? 1 : 0
+  out[27] = hasDepth ? 1 : 0
+  // 7: time, exposureMul, letterbox, hasView
+  out[28] = time
+  out[29] = exposureMul
+  out[30] = Math.max(0, look.letterbox ?? 0)
+  out[31] = view ? 1 : 0
+  // 8: camF.xyz, tanHalf
+  if (view) {
+    out[32] = view.forward[0]
+    out[33] = view.forward[1]
+    out[34] = view.forward[2]
+    out[35] = view.tanHalf
+    // 9: camR.xyz, aspect
+    out[36] = view.right[0]
+    out[37] = view.right[1]
+    out[38] = view.right[2]
+    out[39] = aspect
+    // 10: camU.xyz, 0
+    out[40] = view.up[0]
+    out[41] = view.up[1]
+    out[42] = view.up[2]
+    out[43] = 0
+    // 11: wrapped world eye (mod 2048 in f64 on CPU so SF coordinates keep crisp f32 phase)
+    const wrap2048 = (v: number) => {
+      const m = ((v % 2048) + 2048) % 2048
+      return m >= 1024 ? m - 2048 : m
+    }
+    out[44] = wrap2048(view.eye[0] + anchor[0])
+    out[45] = wrap2048(view.eye[1] + anchor[1])
+    out[46] = wrap2048(view.eye[2] + anchor[2])
+    out[47] = 0
+  } else {
+    out[32] = 0; out[33] = 0; out[34] = -1; out[35] = 0.7
+    out[36] = 1; out[37] = 0; out[38] = 0; out[39] = aspect
+    out[40] = 0; out[41] = 1; out[42] = 0; out[43] = 0
+    out[44] = anchor[0]; out[45] = anchor[1]; out[46] = anchor[2]; out[47] = 0
+  }
+  // 12..13: reserved (albedoPreserveBloom flag in [48])
+  out[48] = look.albedoPreserveBloom === false ? 0 : 1
+  out[49] = reduced ? 1 : 0
+  out[50] = 0
+  out[51] = 0
+  out[52] = 0
+  out[53] = 0
+  out[54] = 0
+  out[55] = 0
+}
+
+// ── Shared Depth + Surface Helpers for Look, Motion Blur & DoF WGSL ──────────────────────────────────────────────────
+
+const DEPTH_HELPERS_WGSL = /* wgsl */ `
+const LOOK_NEAR = ${NEAR.toFixed(1)};
+const LOOK_FAR = ${FAR.toFixed(1)};
+
+fn lookLinearDepth(d: f32) -> f32 {
+  return LOOK_NEAR / max(1.0e-6, 1.0 - clamp(d, 0.0, 0.999999) * ((LOOK_FAR - LOOK_NEAR) / LOOK_FAR));
+}
+
+fn lookCleanRgb(c: vec3f) -> vec3f {
+  let nonNeg = select(vec3f(0.0), c, c >= vec3f(0.0));
+  return select(vec3f(65000.0), nonNeg, nonNeg <= vec3f(65000.0));
+}
+
+fn lookIsMarched(dScene: f32, dMarch: f32, hasDepth: bool) -> bool {
+  var ok = dMarch < 0.99999;
+  if (ok && hasDepth) {
+    ok = abs(dScene - dMarch) <= 2e-5;
+  }
+  return ok;
+}
+`
+
+// ── 1. Surface-Locked Stylised Look Fragment Shader (extends glow.ts HEAD + TONE) ────────────────────────────────────
+
+export const LOOK_FRAG_WGSL = /* wgsl */ `
+${DEPTH_HELPERS_WGSL}
+${VIS_SURF_TAG_WGSL}
+
+struct LookU {
+  // xy: srcSize (output pixels), zw: auxSize (active renderSize inside aux buffers)
+  sizes: vec4f,
+  // x: mode (0..5), y: celSteps, z: celSoftness, w: inkStrength
+  style0: vec4f,
+  // rgb: inkColor, a: inkBright (1 = bright technical ink, 0 = dark ink)
+  inkCol: vec4f,
+  // x: halftoneStrength, y: paperGrain, z: speedLines, w: pixelGrid
+  style1: vec4f,
+  // rgb: shadowTint, a: saturation
+  shadowSat: vec4f,
+  // rgb: highlightTint, a: contrast
+  hiCon: vec4f,
+  // x: hasVis, y: hasSurfAux, z: hasVel, w: hasDepth
+  flags: vec4f,
+  // x: time, y: exposureMul, z: letterbox, w: hasView
+  misc: vec4f,
+  camF: vec4f,
+  camR: vec4f,
+  camU: vec4f,
+  eyeWrap: vec4f,
+  extra0: vec4f,
+  extra1: vec4f,
+}
+
+@group(1) @binding(0) var<uniform> lk: LookU;
+@group(1) @binding(1) var vis0Tex: texture_2d<u32>;
+@group(1) @binding(2) var vis1Tex: texture_2d<f32>;
+@group(1) @binding(3) var surfAuxTex: texture_2d<f32>;
+@group(1) @binding(4) var velTex: texture_2d<f32>;
+@group(1) @binding(5) var depthTex: texture_depth_2d;
+
+fn lkHash2(p: vec2f) -> f32 {
+  let q = fract(p * vec2f(123.34, 456.21));
+  let d = dot(q, q + 45.32);
+  return fract((q.x + q.y) * d);
+}
+
+fn lkNoise2(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u2 = f * f * (3.0 - 2.0 * f);
+  let a = lkHash2(i);
+  let b = lkHash2(i + vec2f(1.0, 0.0));
+  let c = lkHash2(i + vec2f(0.0, 1.0));
+  let d = lkHash2(i + vec2f(1.0, 1.0));
+  return mix(mix(a, b, u2.x), mix(c, d, u2.x), u2.y);
+}
+
+// 4x4 Bayer ordered dithering threshold in [-0.5, 0.5] (branch-free, zero local var arrays for Metal).
+fn bayer4x4(p: vec2i) -> f32 {
+  let x = u32(p.x) & 3u;
+  let y = u32(p.y) & 3u;
+  let b0 = (((x & 1u) ^ (y & 1u)) << 1u) | (y & 1u);
+  let b1 = ((((x >> 1u) & 1u) ^ ((y >> 1u) & 1u)) << 1u) | ((y >> 1u) & 1u);
+  let v = (b0 << 2u) | b1;
+  return (f32(v) + 0.5) / 16.0 - 0.5;
+}
+
+// Smooth cel quantization operating strictly on scalar illumination (never albedo).
+fn celQuantizeLuma(lum: f32, steps: f32, softness: f32) -> f32 {
+  var outLum = lum;
+  if (steps >= 1.5) {
+    // Compress HDR lighting into perceptual [0, 1) before stepping so sunlit & shadow bands both read cleanly.
+    let comp = lum / (1.0 + lum);
+    let scaled = comp * steps;
+    let band = floor(scaled);
+    let frac = scaled - band;
+    let s = clamp(softness, 0.01, 0.45);
+    let smoothFrac = smoothstep(0.5 - s, 0.5 + s, frac);
+    let qComp = clamp((band + smoothFrac + 0.15) / (steps + 0.15), 0.01, 0.985);
+    outLum = qComp / max(1.0 - qComp, 0.015);
+  }
+  return outLum;
+}
+
+// Computes 3D surface-locked 2D tangent coordinates from vis0 voxel coordinates (and optional ray-hit point)
+// so halftone dots, watercolor paper grain, and blueprint grids stick rigidly to 3D buildings.
+fn surfaceTangentCoord(v0: vec4u, hitT: f32, uv: vec2f, hasView: bool) -> vec2f {
+  let face = (v0.w >> 20u) & 7u;
+  let level = min((v0.w >> 16u) & 15u, 6u);
+  let cellScale = f32(1u << level);
+  let cell = vec3f(bitcast<vec3i>(v0.xyz)) * cellScale;
+  var p3 = cell;
+  if (hasView && hitT > 0.0 && hitT < 50000.0) {
+    let ndc = vec2f(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
+    let rd = normalize(
+      lk.camF.xyz +
+      lk.camR.xyz * (ndc.x * lk.camF.w * lk.camR.w) +
+      lk.camU.xyz * (ndc.y * lk.camF.w)
+    );
+    p3 = lk.eyeWrap.xyz + rd * hitT;
+  }
+  // Wrap modulo 2048 so f32 lattice precision never degrades in San Francisco coordinates.
+  let pw = p3 - floor(p3 / 2048.0) * 2048.0;
+  var st = pw.xy;
+  if (face == 1u || face == 2u) {
+    st = pw.zy;
+  } else if (face == 3u || face == 4u) {
+    st = pw.xz;
+  }
+  return st;
+}
+
+// Reads visSurfTag and linear depth at an aux texel (single-exit).
+struct SurfSample {
+  tag: u32,
+  marched: bool,
+  z: f32,
+}
+
+fn loadSurfSample(px: vec2i, auxMax: vec2i, hasVis: bool, hasDepth: bool) -> SurfSample {
+  let q = clamp(px, vec2i(0), auxMax);
+  var res = SurfSample(0u, false, 1.0e6);
+  if (hasVis) {
+    let v0 = textureLoad(vis0Tex, q, 0);
+    let v1 = textureLoad(vis1Tex, q, 0);
+    let dScene = select(v1.w, textureLoad(depthTex, q, 0), hasDepth);
+    let marched = lookIsMarched(dScene, v1.w, hasDepth);
+    res.marched = marched;
+    res.tag = visSurfTag(v0, marched);
+    res.z = select(1.0e6, lookLinearDepth(dScene), marched);
+  } else if (hasDepth) {
+    let dScene = textureLoad(depthTex, q, 0);
+    res.marched = dScene < 0.99999;
+    res.z = lookLinearDepth(dScene);
+  }
+  return res;
+}
+
+// Strict 1-px architectural ink edge detector on visSurfTag plane/face discontinuities.
+// Draws strictly on the foreground/solid side (with R/D tie-breaker on equal-depth 90-degree corners)
+// so flat brick/signage interiors produce 0.0 ink and every plane edge is exactly 1 px wide.
+fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, hasDepth: bool) -> f32 {
+  var edge = 0.0;
+  if (hasVis && center.marched && center.tag != 0u) {
+    let sL = loadSurfSample(auxPx + vec2i(-1, 0), auxMax, hasVis, hasDepth);
+    let sR = loadSurfSample(auxPx + vec2i( 1, 0), auxMax, hasVis, hasDepth);
+    let sU = loadSurfSample(auxPx + vec2i( 0,-1), auxMax, hasVis, hasDepth);
+    let sD = loadSurfSample(auxPx + vec2i( 0, 1), auxMax, hasVis, hasDepth);
+
+    let zC = center.z;
+    let zNearTol = zC * 0.992;
+    let zEqTol = zC * 0.008 + 0.05;
+
+    // Silhouette against sky/overlay OR closer foreground plane triggers strictly on this nearer solid pixel.
+    let silL = (sL.tag != center.tag) && (!sL.marched || zNearTol < sL.z);
+    let silR = (sR.tag != center.tag) && (!sR.marched || zNearTol < sR.z);
+    let silU = (sU.tag != center.tag) && (!sU.marched || zNearTol < sU.z);
+    let silD = (sD.tag != center.tag) && (!sD.marched || zNearTol < sD.z);
+
+    // Same-depth 90-degree architectural corner: R/D forward tie-breaker keeps the stroke strictly 1 px wide.
+    let corR = (sR.tag != center.tag) && sR.marched && (abs(zC - sR.z) <= zEqTol);
+    let corD = (sD.tag != center.tag) && sD.marched && (abs(zC - sD.z) <= zEqTol);
+
+    if (silL || silR || silU || silD || corR || corD) {
+      // Gentle distance attenuation far out so distant skyline blocks don't clog into solid ink.
+      let distFade = 1.0 - smoothstep(2200.0, 7500.0, zC);
+      edge = max(distFade, 0.25);
+    }
+  }
+  return edge;
+}
+
+@fragment fn lastLook(in: Out) -> @location(0) vec4f {
+  let srcSize = max(lk.sizes.xy, vec2f(1.0));
+  let auxSize = max(lk.sizes.zw, vec2f(1.0));
+  let auxMaxI = vec2i(auxSize) - vec2i(1, 1);
+
+  let mode = u32(lk.style0.x + 0.5);
+  let celSteps = lk.style0.y;
+  let celSoft = lk.style0.z;
+  let inkStrength = lk.style0.w;
+  let halftoneStr = lk.style1.x;
+  let paperGrain = lk.style1.y;
+  let speedLinesStr = lk.style1.z;
+  let pixelGrid = lk.style1.w;
+
+  let hasVis = lk.flags.x > 0.5;
+  let hasSurfAux = lk.flags.y > 0.5;
+  let hasVel = lk.flags.z > 0.5;
+  let hasDepth = lk.flags.w > 0.5;
+  let hasView = lk.misc.w > 0.5;
+
+  // Optional cinema letterbox matte (e.g. 2.39 anamorphic widescreen in Photo Mode).
+  let letterbox = lk.misc.z;
+  var outUv = in.uv;
+  var inBars = false;
+  if (letterbox > 0.5) {
+    let curAspect = srcSize.x / srcSize.y;
+    if (letterbox > curAspect) {
+      let activeFrac = curAspect / letterbox;
+      let margin = (1.0 - activeFrac) * 0.5;
+      if (outUv.y < margin || outUv.y > 1.0 - margin) {
+        inBars = true;
+      }
+    }
+  }
+
+  // Retro 16-bit virtual pixel snapping (snaps both color and aux coords together so ink aligns to pixel blocks).
+  var sampleUv = outUv;
+  if (pixelGrid > 1.0) {
+    let gridPx = floor(outUv * srcSize / pixelGrid) * pixelGrid + pixelGrid * 0.5;
+    sampleUv = clamp(gridPx / srcSize, vec2f(0.0005), vec2f(0.9995));
+  }
+
+  let srcLo = vec2f(0.0005);
+  let srcHi = max(srcLo, u.uvClamp);
+  let sprHi = max(srcLo, u.spreadMax - vec2f(0.001));
+  let picUv = clamp(sampleUv * u.uvMax, srcLo, srcHi);
+  let rawC = lookCleanRgb(textureSampleLevel(picture, smooth_, picUv, 0.0).rgb);
+
+  let auxPx = clamp(vec2i(floor(sampleUv * auxSize)), vec2i(0), auxMaxI);
+  let surfC = loadSurfSample(auxPx, auxMaxI, hasVis, hasDepth);
+
+  var v0 = vec4u(0u);
+  var v1 = vec4f(-1.0, -1.0, 0.0, 1.0);
+  if (hasVis) {
+    v0 = textureLoad(vis0Tex, auxPx, 0);
+    v1 = textureLoad(vis1Tex, auxPx, 0);
+  }
+  var surfAux = vec4f(1.0, 1.0, 1.0, 0.0);
+  if (hasSurfAux) {
+    surfAux = textureLoad(surfAuxTex, auxPx, 0);
+  }
+  var vel = vec2f(0.0);
+  if (hasVel) {
+    let vRaw = textureLoad(velTex, auxPx, 0).xy;
+    if (abs(vRaw.x) < 1.45 && abs(vRaw.y) < 1.45) {
+      vel = vRaw;
+    }
+  }
+
+  // Expose into working linear HDR space (applying optional Photo Mode EV offset).
+  let exposure = u.extra.y * lk.misc.y;
+  var exposed = rawC * exposure;
+
+  // Compute world-locked 2D surface coordinate on marched geometry (falls back smoothly to sky UV).
+  var surfCoord = sampleUv * 120.0;
+  if (hasVis && surfC.marched) {
+    surfCoord = surfaceTangentCoord(v0, v1.x, sampleUv, hasView);
+  }
+
+  // Separated Albedo + Demodulated Lighting Stylisation:
+  // Cel-quantize and tint ONLY the lighting channel (color / albedo) so brick, stucco, and signage albedo stays crisp!
+  let useDemod = hasSurfAux && (!hasVis || surfC.marched);
+  let albedo = select(vec3f(1.0), clamp(surfAux.rgb, vec3f(0.08), vec3f(1.0)), useDemod);
+  let isLamp = surfAux.a >= 0.40;
+
+  if (mode != 0u && celSteps >= 1.5 && (!hasVis || surfC.marched) && !isLamp) {
+    let lighting = exposed / albedo;
+    let lumL = max(luma(lighting), 1.0e-5);
+    let lightHue = lighting / lumL;
+    var qLum = celQuantizeLuma(lumL, celSteps, celSoft);
+
+    // Band tone weight in [0, 1] for shadow/highlight artistic tinting.
+    let bandT = clamp(qLum / (1.0 + qLum), 0.0, 1.0);
+    let themeTint = mix(lk.shadowSat.rgb, lk.hiCon.rgb, smoothstep(0.18, 0.82, bandT));
+
+    // World/velocity-locked comic halftone (Spider-Verse / Noir): dots locked to 3D surface tangent coordinates!
+    if (halftoneStr > 0.001) {
+      // 45-degree rotated Ben-Day dot lattice in 3D surface space (scale ~1.8 cells per dot, subtle velocity shear).
+      let velShift = clamp(vel * auxSize * 0.04, vec2f(-0.35), vec2f(0.35));
+      let st = (surfCoord * 0.42 + velShift);
+      let rot = vec2f(st.x * 0.7071 - st.y * 0.7071, st.x * 0.7071 + st.y * 0.7071);
+      let gv = fract(rot) - 0.5;
+      let dotDist = length(gv);
+      // Darker shadows get larger Ben-Day dots; sunlit surfaces stay clean.
+      let shadowWeight = 1.0 - smoothstep(0.15, 0.62, bandT);
+      let dotRadius = 0.44 * shadowWeight;
+      let dotMask = 1.0 - smoothstep(dotRadius - 0.08, dotRadius + 0.08, dotDist);
+      qLum *= mix(1.0, 0.56, dotMask * halftoneStr * shadowWeight);
+    }
+
+    // World-locked watercolor paper grain (Ghibli) or architectural measurement grid (Blueprint).
+    if (paperGrain > 0.001) {
+      if (mode == 4u) {
+        // Blueprint: 3D world-locked 1 m (10-cell) major + 20 cm (2-cell) minor drafting grid on every surface.
+        let maj = abs(fract(surfCoord * 0.1 + 0.5) - 0.5);
+        let minG = abs(fract(surfCoord * 0.5 + 0.5) - 0.5);
+        let majLine = 1.0 - smoothstep(0.025, 0.055, min(maj.x, maj.y));
+        let minLine = 1.0 - smoothstep(0.045, 0.09, min(minG.x, minG.y));
+        qLum += (majLine * 0.42 + minLine * 0.14) * paperGrain;
+      } else {
+        // Watercolor cold-press paper tooth anchored to 3D building coordinates (zero 2D screen slide!).
+        let g0 = lkNoise2(surfCoord * 0.85);
+        let g1 = lkNoise2(surfCoord * 2.35 + vec2f(17.3, 9.1));
+        let tooth = (g0 * 0.65 + g1 * 0.35) - 0.5;
+        qLum *= 1.0 + tooth * paperGrain * 0.36;
+      }
+    }
+
+    if (mode == 4u) {
+      // Blueprint cyanotype: map demodulated lighting + subtle albedo luminance into Prussian-to-cyan drafting tones.
+      let albLum = clamp(luma(albedo), 0.2, 1.0);
+      let bpVal = clamp((qLum * (0.65 + 0.35 * albLum)) / (1.0 + qLum * 0.7), 0.0, 1.0);
+      exposed = mix(vec3f(0.03, 0.11, 0.32), vec3f(0.24, 0.64, 0.96), bpVal);
+    } else {
+      let styledLighting = lightHue * qLum * themeTint;
+      exposed = styledLighting * albedo;
+    }
+  } else if (mode == 4u && hasVis && !surfC.marched) {
+    // Blueprint sky: deep technical cyanotype backing with subtle drafting grid.
+    let skyGrid = abs(fract(sampleUv * vec2f(24.0, 14.0) + 0.5) - 0.5);
+    let gLine = 1.0 - smoothstep(0.015, 0.035, min(skyGrid.x, skyGrid.y));
+    exposed = mix(vec3f(0.025, 0.085, 0.25), vec3f(0.10, 0.28, 0.56), gLine * 0.45);
+  } else if (mode == 2u && hasVis && !surfC.marched && paperGrain > 0.001) {
+    // Ghibli sky wash: gentle painterly warm lift + subtle sky paper texture.
+    let skyTooth = lkNoise2(sampleUv * 42.0) - 0.5;
+    exposed = exposed * vec3f(1.04, 1.03, 1.08) * (1.0 + skyTooth * paperGrain * 0.08);
+  }
+
+  // Add linear HDR bloom (albedo-preserving bloom buffer when surfaceAux was supplied).
+  let bloom = lookCleanRgb(textureSampleLevel(spread, smooth_, clamp(sampleUv * u.spreadMax, srcLo, sprHi), 0.0).rgb);
+  let bloomScale = select(u.strength, u.strength * 0.45, mode == 4u);
+  exposed += bloom * bloomScale;
+
+  // Lens vignette in linear space (gentle in blueprint so drafting lines stay even across frame).
+  let d = outUv - 0.5;
+  let vigAmt = select(0.42, 0.16, mode == 4u);
+  exposed *= max(0.0, 1.0 - dot(d, d) * vigAmt);
+
+  // Tonemap linear HDR -> sRGB display space (AgX default, ACES optional).
+  var outCol = select(tonemapAgX(exposed), tonemapAces(exposed), u.extra.x > 0.5);
+
+  // Film Noir: selective warm crimson/amber accent preservation over high-contrast monochrome.
+  if (mode == 3u) {
+    let mono = dot(outCol, vec3f(0.299, 0.587, 0.114));
+    let redExcess = (outCol.r - max(outCol.g, outCol.b)) / max(outCol.r, 0.02);
+    let warmKeep = smoothstep(0.28, 0.58, redExcess) * smoothstep(0.12, 0.35, outCol.r);
+    let noirBase = vec3f(mono * 0.96, mono * 0.99, mono * 1.04);
+    outCol = mix(noirBase, outCol * vec3f(1.18, 0.85, 0.80), warmKeep * 0.85);
+  }
+
+  // Theme saturation & contrast + hour grade.
+  let sat = u.step.x * lk.shadowSat.w;
+  outCol = mix(vec3f(dot(outCol, vec3f(0.3, 0.59, 0.11))), outCol, sat);
+  let con = clamp(u.step.y + lk.hiCon.w, 0.0, 1.0);
+  outCol = mix(outCol, outCol * outCol * (3.0 - 2.0 * outCol), con);
+
+  // Retro 16-bit 4x4 Bayer ordered dithering + 5-bit-style palette quantization.
+  if (mode == 5u && pixelGrid > 0.5) {
+    let bPx = vec2i(floor(in.pos.xy / max(pixelGrid, 1.0)));
+    let dith = bayer4x4(bPx) / 20.0;
+    outCol = clamp(floor(clamp(outCol + dith, vec3f(0.0), vec3f(1.0)) * 20.0 + 0.5) / 20.0, vec3f(0.0), vec3f(1.0));
+  }
+
+  // Anime / Comic speed-lines aligned to velocityView (automatically 0 when reducedMotion is active).
+  if (speedLinesStr > 0.001 && hasVel) {
+    let velPx = vel * auxSize;
+    let speed = length(velPx);
+    if (speed > 1.5) {
+      let dir = velPx / speed;
+      let perp = vec2f(-dir.y, dir.x);
+      let screenPx = in.pos.xy;
+      let along = dot(screenPx, dir);
+      let across = dot(screenPx, perp);
+      let lane = floor(across * 0.28);
+      let h = lkHash2(vec2f(lane, floor(lk.misc.x * 12.0) * 0.0 + 7.13));
+      let laneWidth = abs(fract(across * 0.28) - 0.5);
+      let dash = smoothstep(0.15, 0.45, fract(along * 0.018 + h * 9.0));
+      let lineHit = step(0.68, h) * (1.0 - smoothstep(0.08, 0.22, laneWidth)) * dash;
+      let speedGain = smoothstep(1.5, 10.0, speed) * speedLinesStr * 0.48;
+      let edgeBoost = mix(0.45, 1.0, smoothstep(0.15, 0.65, length(d)));
+      let lineColor = select(vec3f(0.96, 0.94, 0.98), vec3f(0.10, 0.08, 0.16), dot(outCol, vec3f(0.3, 0.59, 0.11)) > 0.65);
+      outCol = mix(outCol, lineColor, clamp(lineHit * speedGain * edgeBoost, 0.0, 0.72));
+    }
+  }
+
+  // 1-px architectural ink outlines strictly on visSurfTag plane/face discontinuities.
+  if (inkStrength > 0.001 && hasVis) {
+    let edge = planeInkEdge(auxPx, auxMaxI, surfC, hasVis, hasDepth);
+    if (edge > 0.001) {
+      let k = clamp(edge * inkStrength, 0.0, 1.0);
+      if (lk.inkCol.w > 0.5) {
+        // Bright technical ink (Blueprint): crisp luminous drafting stroke.
+        outCol = mix(outCol, lk.inkCol.rgb, k);
+      } else {
+        outCol = mix(outCol, lk.inkCol.rgb, k);
+      }
+    }
+  }
+
+  // Realm tint + optional cinema letterbox bars.
+  var finalRgb = clamp(outCol * u.tint.rgb, vec3f(0.0), vec3f(1.0));
+  if (inBars) {
+    finalRgb = vec3f(0.0);
+  }
+  return vec4f(finalRgb, 1.0);
+}
+`
+
+// ── 2. Albedo-Preserving Bloom Extraction Fragment Shader (extends glow.ts HEAD) ─────────────────────────────────────
+
+export const BRIGHT_ALBEDO_WGSL = /* wgsl */ `
+${DEPTH_HELPERS_WGSL}
+
+struct BrightAuxU {
+  // xy: auxSize (active renderSize inside surfaceAux/vis), z: flags (bit 0 = hasVis, bit 1 = hasDepth), w: albedoPreserve
+  info: vec4f,
+}
+@group(1) @binding(0) var<uniform> ba: BrightAuxU;
+@group(1) @binding(1) var surfAuxTex: texture_2d<f32>;
+@group(1) @binding(2) var vis1Tex: texture_2d<f32>;
+@group(1) @binding(3) var depthTex: texture_depth_2d;
+
+fn softBloomAlbedo(c: vec3f, threshold: f32, knee: f32) -> vec3f {
+  let br = max(c.r, max(c.g, c.b));
+  let soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
+  let rq = (soft * soft) / max(4.0 * knee, 1e-5);
+  let contrib = max(rq, br - threshold) / max(br, 1e-5);
+  return c * contrib;
+}
+
+// Albedo-preserving Karis-averaged 4-tap bloom extraction:
+// Separates diffuse irradiance from matte surface albedo so brick/signage retains chroma without white-out glare,
+// while bright lamps/emitters (surfaceAux.a >= 0.35 or sky) bloom with preserved hue saturation.
+@fragment fn brightAlbedo(in: Out) -> @location(0) vec4f {
+  let base = in.uv * u.uvMax;
+  let lo = u.step * 0.5;
+  let hi = max(lo, u.uvClamp);
+  let exposure = u.extra.y;
+  let nightMask = min(u.strength * 1.45, 1.0);
+  let threshold = mix(${GLOWS_OVER.toFixed(2)} * 2.35, 1.10, nightMask);
+  let knee = 0.35;
+  let auxSize = max(ba.info.xy, vec2f(1.0));
+  let auxMax = vec2i(auxSize) - vec2i(1, 1);
+  let flags = u32(ba.info.z + 0.5);
+  let hasVis = (flags & 1u) != 0u;
+  let hasDepth = (flags & 2u) != 0u;
+  let preserve = ba.info.w > 0.5;
+
+  var sum = vec3f(0.0);
+  var wSum = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let suv = clamp(base + (vec2f(f32(k & 1), f32(k >> 1)) - 0.5) * u.step * 2.0, lo, hi);
+    let raw = lookCleanRgb(textureSampleLevel(picture, smooth_, suv, 0.0).rgb);
+    let exposed = min(raw * exposure, vec3f(20.0));
+
+    var rawBloom = softBloomAlbedo(exposed, threshold, knee);
+    if (preserve) {
+      let normUv = clamp(suv / max(u.uvMax, vec2f(1e-5)), vec2f(0.0), vec2f(0.9995));
+      let apx = clamp(vec2i(floor(normUv * auxSize)), vec2i(0), auxMax);
+      let aux = textureLoad(surfAuxTex, apx, 0);
+      var isMatte = aux.a < 0.35;
+      if (hasVis && isMatte) {
+        let dMarch = textureLoad(vis1Tex, apx, 0).w;
+        let dScene = select(dMarch, textureLoad(depthTex, apx, 0), hasDepth);
+        isMatte = lookIsMarched(dScene, dMarch, hasDepth);
+      }
+      if (isMatte) {
+        let alb = clamp(aux.rgb, vec3f(0.25), vec3f(1.0));
+        let irrad = exposed / alb;
+        // Extract excess light from demodulated irradiance and re-tint with surface albedo.
+        let excess = softBloomAlbedo(irrad, threshold, knee);
+        rawBloom = excess * alb;
+      } else {
+        // Hue-preserving chromatic bloom for bright emissives/lamps.
+        let peak = max(exposed.r, max(exposed.g, exposed.b));
+        let chroma = exposed / max(peak, 1e-5);
+        let bPeak = max(rawBloom.r, max(rawBloom.g, rawBloom.b));
+        rawBloom = mix(rawBloom, chroma * bPeak, 0.55);
+      }
+    }
+
+    let b = rawBloom / (1.0 + luma(rawBloom) * 0.05);
+    let w = 1.0 / (1.0 + luma(b) * 0.08);
+    sum += b * w;
+    wSum += w;
+  }
+  return vec4f(sum / max(wSum, 1e-5), 1.0);
+}
+`
+
+// ── 3. True McGuire (2012) 2-Stage Velocity-Tile Per-Object Motion Blur Compute Shaders ──────────────────────────────
+
+export const MOTION_BLUR_WGSL = /* wgsl */ `
+${DEPTH_HELPERS_WGSL}
+
+struct MotionU {
+  // xy: srcSize (output pixels), zw: auxSize (velocity/depth active renderSize)
+  sizes: vec4f,
+  // xy: tileDims (ceil(srcSize / 16)), z: strength (0..1), w: maxBlurPx
+  tileInfo: vec4f,
+  // xy: srcUvMax (srcSize / srcAllocSize), zw: invSrcSize
+  uvInfo: vec4f,
+  // x: softZExtent (cells), y: time/frameSeed, z: pad, w: pad
+  extra: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> mu: MotionU;
+@group(0) @binding(1) var velTex: texture_2d<f32>;
+@group(0) @binding(2) var depthTex: texture_depth_2d;
+@group(0) @binding(3) var tileMaxTex: texture_2d<f32>;
+@group(0) @binding(4) var neighborMaxTex: texture_2d<f32>;
+@group(0) @binding(5) var srcColorTex: texture_2d<f32>;
+@group(0) @binding(6) var outStorage: texture_storage_2d<rgba16float, write>;
+
+var<workgroup> sharedTileVel: array<vec2f, 256>;
+
+fn loadVelPx(srcPx: vec2i) -> vec2f {
+  let srcSize = max(mu.sizes.xy, vec2f(1.0));
+  let auxSize = max(mu.sizes.zw, vec2f(1.0));
+  let auxMax = vec2i(auxSize) - vec2i(1, 1);
+  let uv = (vec2f(srcPx) + 0.5) / srcSize;
+  let apx = clamp(vec2i(floor(uv * auxSize)), vec2i(0), auxMax);
+  let raw = textureLoad(velTex, apx, 0).xy;
+  var vPx = vec2f(0.0);
+  // Reject sentinel (2, 2) and non-finite velocity values so overlays/cuts never smear.
+  if (abs(raw.x) < 1.45 && abs(raw.y) < 1.45) {
+    let scaled = raw * srcSize * mu.tileInfo.z;
+    let len = length(scaled);
+    let maxR = max(mu.tileInfo.w, 1.0);
+    if (len > 1e-4) {
+      vPx = scaled * (min(len, maxR) / len);
+    }
+  }
+  return vPx;
+}
+
+fn loadLinearZ(srcPx: vec2i) -> f32 {
+  let srcSize = max(mu.sizes.xy, vec2f(1.0));
+  let auxSize = max(mu.sizes.zw, vec2f(1.0));
+  let auxMax = vec2i(auxSize) - vec2i(1, 1);
+  let uv = (vec2f(srcPx) + 0.5) / srcSize;
+  let apx = clamp(vec2i(floor(uv * auxSize)), vec2i(0), auxMax);
+  return lookLinearDepth(textureLoad(depthTex, apx, 0));
+}
+
+// Stage 1 (McGuire TileMax): exact 16x16 workgroup reduction finding the dominant velocity per tile.
+@compute @workgroup_size(16, 16)
+fn cs_tile_max(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(workgroup_id) wid: vec3u,
+  @builtin(local_invocation_index) lid: u32,
+) {
+  let srcMax = vec2i(mu.sizes.xy) - vec2i(1, 1);
+  let px = vec2i(gid.xy);
+  var v = vec2f(0.0);
+  if (px.x <= srcMax.x && px.y <= srcMax.y) {
+    v = loadVelPx(px);
+  }
+  sharedTileVel[lid] = v;
+  workgroupBarrier();
+
+  var stride = 128u;
+  loop {
+    if (stride == 0u) { break; }
+    if (lid < stride) {
+      let a = sharedTileVel[lid];
+      let b = sharedTileVel[lid + stride];
+      if (dot(b, b) > dot(a, a)) {
+        sharedTileVel[lid] = b;
+      }
+    }
+    workgroupBarrier();
+    stride = stride >> 1u;
+  }
+
+  if (lid == 0u) {
+    let tileMaxI = vec2i(mu.tileInfo.xy);
+    let tpx = vec2i(wid.xy);
+    if (tpx.x < tileMaxI.x && tpx.y < tileMaxI.y) {
+      let best = sharedTileVel[0];
+      textureStore(outStorage, tpx, vec4f(best.x, best.y, length(best), 1.0));
+    }
+  }
+}
+
+// Stage 2 (McGuire NeighborMax): 3x3 tile neighborhood dilation so moving silhouettes smear cleanly across tile borders.
+@compute @workgroup_size(8, 8)
+fn cs_neighbor_max(@builtin(global_invocation_id) gid: vec3u) {
+  let tileDims = vec2i(mu.tileInfo.xy);
+  let tpx = vec2i(gid.xy);
+  if (tpx.x >= tileDims.x || tpx.y >= tileDims.y) { return; }
+
+  let maxTile = tileDims - vec2i(1, 1);
+  var best = vec2f(0.0);
+  var bestLen2 = -1.0;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let q = clamp(tpx + vec2i(dx, dy), vec2i(0), maxTile);
+      let v = textureLoad(tileMaxTex, q, 0).xy;
+      let l2 = dot(v, v);
+      if (l2 > bestLen2) {
+        bestLen2 = l2;
+        best = v;
+      }
+    }
+  }
+  textureStore(outStorage, tpx, vec4f(best.x, best.y, sqrt(max(bestLen2, 0.0)), 1.0));
+}
+
+fn softDepthCompare(za: f32, zb: f32, softExtent: f32) -> f32 {
+  return clamp(1.0 - (za - zb) / max(softExtent, 0.1), 0.0, 1.0);
+}
+
+fn cone(dist: f32, speed: f32) -> f32 {
+  return clamp(1.0 - dist / max(speed, 0.5), 0.0, 1.0);
+}
+
+fn cylinder(dist: f32, speed: f32) -> f32 {
+  return 1.0 - smoothstep(0.95 * speed, 1.05 * speed + 0.5, dist);
+}
+
+fn igNoise(p: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
+}
+
+// Stage 3 (McGuire Soft Depth-Aware Directional Gather):
+// Moving regions smear smoothly along velocityView; static pixels & static foregrounds stay bit-crisp.
+@compute @workgroup_size(8, 8)
+fn cs_motion_blur(@builtin(global_invocation_id) gid: vec3u) {
+  let srcSizeI = vec2i(mu.sizes.xy);
+  let px = vec2i(gid.xy);
+  if (px.x >= srcSizeI.x || px.y >= srcSizeI.y) { return; }
+
+  let srcMax = srcSizeI - vec2i(1, 1);
+  let cX = lookCleanRgb(textureLoad(srcColorTex, px, 0).rgb);
+
+  let tileDims = vec2i(mu.tileInfo.xy);
+  let tpx = clamp(px / vec2i(${MOTION_TILE_K}, ${MOTION_TILE_K}), vec2i(0), tileDims - vec2i(1, 1));
+  let vn = textureLoad(neighborMaxTex, tpx, 0).xy;
+  let vnLen = length(vn);
+
+  // Fast-path: zero blur in static tiles (leaves static pixels 100% untouched).
+  if (vnLen < 0.5) {
+    textureStore(outStorage, px, vec4f(cX, 1.0));
+    return;
+  }
+
+  let vX = loadVelPx(px);
+  let speedX = length(vX);
+  let zX = loadLinearZ(px);
+  let softExtent = max(mu.extra.x, zX * 0.06);
+
+  // Center sample weight (McGuire 2012): large weight when static so static pixels stay sharp unless covered by foreground mover.
+  let wCenter = 1.0 / max(speedX, 0.5);
+  var sum = cX * wCenter;
+  var wSum = wCenter;
+
+  let jitter = (igNoise(vec2f(px) + mu.extra.y) - 0.5) * 0.45;
+  const HALF_TAPS = 5;
+  let invHalf = 1.0 / f32(HALF_TAPS);
+
+  for (var i = -HALF_TAPS; i <= HALF_TAPS; i++) {
+    if (i == 0) { continue; }
+    let t = (f32(i) + jitter) * invHalf;
+    // Sample along dominant tile velocity vn (or center velocity vX on alternating taps for smooth curved motion).
+    let dirVec = select(vn, vX, (abs(i) & 1) == 1 && speedX > 0.75);
+    let yF = vec2f(px) + dirVec * (t * 0.5);
+    let yPx = clamp(vec2i(round(yF)), vec2i(0), srcMax);
+    let dist = length(vec2f(yPx - px));
+
+    let vY = loadVelPx(yPx);
+    let speedY = length(vY);
+    let zY = loadLinearZ(yPx);
+
+    // f = 1 when Y is in front of X; b = 1 when X is in front of Y.
+    let f = softDepthCompare(zY, zX, softExtent);
+    let b = softDepthCompare(zX, zY, softExtent);
+
+    let aY = cone(dist, speedY);
+    let aX = cone(dist, speedX);
+    let cyl = cylinder(dist, speedY) * cylinder(dist, speedX) * 2.0;
+
+    // Strictly zero weight if both X and Y are static, or if Y is moving behind static foreground X.
+    let w = f * aY + b * aX + cyl;
+    if (w > 1e-4) {
+      let cY = lookCleanRgb(textureLoad(srcColorTex, yPx, 0).rgb);
+      sum += cY * w;
+      wSum += w;
+    }
+  }
+
+  let finalCol = lookCleanRgb(sum / max(wSum, 1e-5));
+  textureStore(outStorage, px, vec4f(finalCol, 1.0));
+}
+`
+
+// ── 4. Halo-Free Depth of Field & Bright-Lamp Anamorphic Bokeh Compute Shaders ───────────────────────────────────────
+
+export const DOF_BOKEH_WGSL = /* wgsl */ `
+${DEPTH_HELPERS_WGSL}
+
+struct DofU {
+  // xy: srcSize (output pixels), zw: auxSize (depth/surfaceAux active renderSize)
+  sizes: vec4f,
+  // x: focusDepth (cells), y: aperture (max CoC px), z: focusRange (cells), w: maxCocPx
+  lens: vec4f,
+  // x: anamorphicRatio (>= 1.0), y: bokehBoost, z: hasSurfAux (0/1), w: pad
+  bokeh: vec4f,
+  // reserved
+  extra0: vec4f,
+  extra1: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> du: DofU;
+@group(0) @binding(1) var srcColorTex: texture_2d<f32>;
+@group(0) @binding(2) var depthTex: texture_depth_2d;
+@group(0) @binding(3) var surfAuxTex: texture_2d<f32>;
+@group(0) @binding(4) var cocInTex: texture_2d<f32>;
+@group(0) @binding(5) var outStorage: texture_storage_2d<rgba16float, write>;
+
+fn dofLuma(c: vec3f) -> f32 {
+  return dot(c, vec3f(0.2126, 0.7152, 0.0722));
+}
+
+fn dofAuxPx(srcPx: vec2i) -> vec2i {
+  let srcSize = max(du.sizes.xy, vec2f(1.0));
+  let auxSize = max(du.sizes.zw, vec2f(1.0));
+  let auxMax = vec2i(auxSize) - vec2i(1, 1);
+  let uv = (vec2f(srcPx) + 0.5) / srcSize;
+  return clamp(vec2i(floor(uv * auxSize)), vec2i(0), auxMax);
+}
+
+// Pass 1: Signed Circle of Confusion (negative = near foreground, positive = far background, 0 = in focus)
+// + linear depth + bright-lamp mask packed into rgba16float (r = signedCoc, g = linearZ, b = lampMask, a = 1).
+@compute @workgroup_size(8, 8)
+fn cs_dof_coc(@builtin(global_invocation_id) gid: vec3u) {
+  let srcSizeI = vec2i(du.sizes.xy);
+  let px = vec2i(gid.xy);
+  if (px.x >= srcSizeI.x || px.y >= srcSizeI.y) { return; }
+
+  let apx = dofAuxPx(px);
+  let dRaw = textureLoad(depthTex, apx, 0);
+  let z = lookLinearDepth(dRaw);
+
+  let focusZ = max(du.lens.x, 1.0);
+  let aperture = max(du.lens.y, 0.0);
+  let deadzone = max(du.lens.z, 0.0);
+  let maxCoc = clamp(du.lens.w, 1.0, 24.0);
+
+  let dz = z - focusZ;
+  let effDz = sign(dz) * max(abs(dz) - deadzone, 0.0);
+  let signedCoc = clamp((effDz / max(z, 1.0)) * aperture * 2.0, -maxCoc, maxCoc);
+
+  let c = lookCleanRgb(textureLoad(srcColorTex, px, 0).rgb);
+  let lum = dofLuma(c);
+  var lampMask = smoothstep(2.2, 5.5, lum);
+  if (du.bokeh.z > 0.5) {
+    let auxA = textureLoad(surfAuxTex, apx, 0).a;
+    // march-shade.ts tags lamps/emitters at surfaceAux.a >= 0.45.
+    let auxLamp = smoothstep(0.35, 0.45, auxA) * smoothstep(0.6, 1.8, lum);
+    lampMask = max(lampMask, auxLamp);
+  }
+
+  textureStore(outStorage, px, vec4f(signedCoc, min(z, 60000.0), lampMask, 1.0));
+}
+
+// Pass 2: Halo-Free Depth-Separated Vogel Bokeh Gather + Bright-Lamp Anamorphic Ovals & Streaks.
+// Strictly prevents sharp foreground colours from bleeding into blurred background pixels,
+// and prevents blurred background from bleeding onto in-focus subjects.
+@compute @workgroup_size(8, 8)
+fn cs_dof_gather(@builtin(global_invocation_id) gid: vec3u) {
+  let srcSizeI = vec2i(du.sizes.xy);
+  let px = vec2i(gid.xy);
+  if (px.x >= srcSizeI.x || px.y >= srcSizeI.y) { return; }
+
+  let srcMax = srcSizeI - vec2i(1, 1);
+  let centerCol = lookCleanRgb(textureLoad(srcColorTex, px, 0).rgb);
+  let centerMeta = textureLoad(cocInTex, px, 0);
+  let cocC = centerMeta.x;
+  let zC = centerMeta.y;
+  let absCocC = abs(cocC);
+  let maxCoc = clamp(du.lens.w, 1.0, 24.0);
+  let aniso = clamp(du.bokeh.x, 1.0, 3.0);
+  let bokehBoost = max(du.bokeh.y, 0.0);
+
+  // Anamorphic lens squeeze: oval bokeh discs (taller vertically) + horizontal bright-lamp streaks.
+  let invSqrtAniso = inverseSqrt(aniso);
+  let sqrtAniso = sqrt(aniso);
+  let discScale = vec2f(invSqrtAniso, sqrtAniso);
+
+  // Sample radius covers maxCoc when checking for near-foreground bleed, or absCocC for background blur.
+  let gatherR = max(absCocC, min(maxCoc, du.lens.y));
+  if (gatherR < 0.35) {
+    textureStore(outStorage, px, vec4f(centerCol, 1.0));
+    return;
+  }
+
+  // Depth separation tolerance (relative to center depth).
+  let zEps = max(zC * 0.04, 1.5);
+
+  var bgCol = vec3f(0.0);
+  var bgW = 0.0;
+  var fgCol = vec3f(0.0);
+  var fgW = 0.0;
+
+  // Seed background accumulator with center pixel when center is in-focus or background.
+  if (cocC >= -0.5) {
+    let w0 = 1.0 + centerMeta.z * bokehBoost;
+    bgCol = centerCol * w0;
+    bgW = w0;
+  }
+
+  const TAPS = 28;
+  const GOLDEN_ANGLE = 2.39996323;
+  // Tiny per-pixel angle hash reduces concentric ring artifacts while staying deterministic.
+  let rot0 = fract(sin(dot(vec2f(px), vec2f(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+
+  for (var i = 0; i < TAPS; i++) {
+    let fi = (f32(i) + 0.5) / f32(TAPS);
+    let rNorm = sqrt(fi);
+    let ang = f32(i) * GOLDEN_ANGLE + rot0;
+    let unitOff = vec2f(cos(ang), sin(ang)) * rNorm;
+    let offPx = unitOff * gatherR * discScale;
+    let rPx = rNorm * gatherR;
+
+    let tapPx = clamp(px + vec2i(round(offPx)), vec2i(0), srcMax);
+    let tapMeta = textureLoad(cocInTex, tapPx, 0);
+    let cocY = tapMeta.x;
+    let zY = tapMeta.y;
+    let lampY = tapMeta.z;
+
+    // 1. Background bokeh accumulation (STRICTLY HALO-FREE):
+    //    Reject any tap closer than center (zY < zC - zEps) or sharp foreground (cocY <= 0.5).
+    //    Clamp effective CoC by min(cocY, cocC) so sharp center pixels NEVER absorb background blur!
+    if (cocC > 0.5 && cocY > 0.5 && zY >= zC - zEps) {
+      let effCoc = min(cocY, cocC);
+      if (rPx <= effCoc + 0.5) {
+        let tapCol = lookCleanRgb(textureLoad(srcColorTex, tapPx, 0).rgb);
+        let discW = smoothstep(effCoc + 0.5, max(effCoc - 0.5, 0.0), rPx);
+        let boost = 1.0 + lampY * bokehBoost;
+        let w = discW * boost;
+        bgCol += tapCol * w;
+        bgW += w;
+      }
+    }
+
+    // 2. Near-foreground bokeh feathering (only when tap Y is genuinely out-of-focus foreground: cocY < -0.5).
+    if (cocY < -0.5 && zY <= zC + zEps) {
+      let fgCoc = -cocY;
+      if (rPx <= fgCoc + 0.5) {
+        let tapCol = lookCleanRgb(textureLoad(srcColorTex, tapPx, 0).rgb);
+        let discW = smoothstep(fgCoc + 0.5, max(fgCoc - 0.5, 0.0), rPx);
+        let boost = 1.0 + lampY * bokehBoost;
+        let w = discW * boost;
+        fgCol += tapCol * w;
+        fgW += w;
+      }
+    }
+  }
+
+  var result = select(centerCol, bgCol / max(bgW, 1e-5), bgW > 1e-4);
+  if (fgW > 1e-4) {
+    let fgAlpha = clamp(fgW / (f32(TAPS) * 0.35), 0.0, 1.0);
+    let fgMean = fgCol / fgW;
+    // If center itself is blurred foreground, blend smoothly; if center is behind blurred foreground, feather foreground over it.
+    result = mix(result, fgMean, select(fgAlpha, max(fgAlpha, smoothstep(0.5, 2.5, -cocC)), cocC < -0.5));
+  }
+
+  // Optional horizontal anamorphic bright-lamp streak highlight when anamorphicRatio > 1.05.
+  if (aniso > 1.05 && bokehBoost > 0.01) {
+    let streakLen = min(maxCoc * aniso * 1.4, 32.0);
+    var streak = vec3f(0.0);
+    const STAPS = 6;
+    for (var s = -STAPS; s <= STAPS; s++) {
+      if (s == 0) { continue; }
+      let frac = f32(s) / f32(STAPS);
+      let spx = clamp(px + vec2i(i32(round(frac * streakLen)), 0), vec2i(0), srcMax);
+      let sMeta = textureLoad(cocInTex, spx, 0);
+      // Only bright lamps (lampMask > 0.15) that are not occluded behind a closer sharp wall cast streaks.
+      if (sMeta.z > 0.15 && sMeta.y <= zC + zEps * 4.0) {
+        let sCol = lookCleanRgb(textureLoad(srcColorTex, spx, 0).rgb);
+        let falloff = exp(-abs(frac) * 3.2) * sMeta.z;
+        // Subtle cinema cool-blue anamorphic tint mixed with lamp's own colour.
+        let tinted = mix(sCol, sCol * vec3f(0.65, 0.88, 1.35), 0.38);
+        streak += tinted * falloff;
+      }
+    }
+    result += streak * (0.045 * (aniso - 1.0) * bokehBoost);
+  }
+
+  textureStore(outStorage, px, vec4f(lookCleanRgb(result), 1.0));
+}
+`

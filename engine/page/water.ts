@@ -370,6 +370,15 @@ fn told(c: vec4f) -> Told { return Told(c, vec4f(2.0, 2.0, 0.0, select(0.0, 1.0,
 @fragment fn fsVel(in: Out) -> Told { return told(shadeWater(in)); }
 `
 
+export interface FlowingPoolBounds {
+  readonly active: boolean
+  readonly minX: number
+  readonly minZ: number
+  readonly maxX: number
+  readonly maxZ: number
+  readonly waterY: number
+}
+
 export interface Flowing {
   /** What the core told of the water (the words of a FLOW record). */
   set(words: Uint32Array<ArrayBuffer>): void
@@ -378,6 +387,8 @@ export interface Flowing {
   light(sun: readonly number[], day: number): void
   /** How many columns the last word of it covered: for the checks. */
   readonly columns: number
+  /** Active world-space bounds & mean surface elevation of the flowing water window (for `WaterCausticsInput.pool`). */
+  readonly poolBounds: FlowingPoolBounds
   /** Places where it lands after a fall (the world's finest cells), a few of them: mist rises there. */
   readonly landings: readonly [number, number, number][]
   /** The water the heights cannot show (#226), once `forest()` has been asked for: null until then. */
@@ -500,12 +511,14 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
   let cells = new Uint32Array(0), side = 0
   // The window as last told: its low corner in the world, the base its tops are over, a column's width, the box of wet ones.
   let low = [0, 0], base = 0, col = 2, box = [0, 0, 0, 0], wet = 0
+  const poolBoundsMut = { active: false, minX: 0, minZ: 0, maxX: 0, maxZ: 0, waterY: 0 }
   let landings: [number, number, number][] = []
   let sun: readonly number[] = [0.52, 0.62, 0.59], day = 1
   const block = new ArrayBuffer(144), f = new Float32Array(block), u = new Uint32Array(block)
   let bricks: BrickForest | null = null, growing: Promise<BrickForest> | null = null
   return {
     get columns() { return wet },
+    get poolBounds() { return poolBoundsMut },
     get landings() { return landings },
     get bricks() { return bricks },
     forest() {
@@ -528,10 +541,19 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       low = [i32[0], i32[1]]; col = words[2]; base = i32[4]
       box = [words[5], words[6], words[7], words[8]]
       wet = 0
+      let topSum = 0
       for (let z = 0; z < box[3]; z++) {
         const row = words.subarray(9 + z * box[2], 9 + (z + 1) * box[2])
         cells.set(row, box[0] + side * (box[1] + z))
-        for (const w of row) if (w) wet++
+        for (const w of row) if (w) { wet++; topSum += (w & 0x3ffff) / 8 }
+      }
+      poolBoundsMut.active = wet > 0
+      if (wet > 0) {
+        poolBoundsMut.minX = low[0] + box[0] * col
+        poolBoundsMut.minZ = low[1] + box[1] * col
+        poolBoundsMut.maxX = low[0] + (box[0] + box[2]) * col
+        poolBoundsMut.maxZ = low[1] + (box[1] + box[3]) * col
+        poolBoundsMut.waterY = base + topSum / wet
       }
       device.queue.writeTexture({ texture: texture! }, cells, { bytesPerRow: side * 4 }, [side, side])
       // Where it lands: a wet column three metres or more under a wet one beside it. Every seventh, two dozen at most.
@@ -1113,6 +1135,383 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
       pass.setBindGroup(0, bindFor(to.depth))
       pass.draw(3)
       pass.end()
+    },
+  }
+}
+
+// ── Shimmering Water Caustics WGSL & Zero-GC Uniform Feed (#601) ───────────────────────────────────────────────
+//
+// Projects animated dual-layer Voronoi-cusp optical caustics from shallow water and the San Francisco Bay
+// onto both submerged seabed/stone/pilings (Snell-refracted along the sun with subtle chromatic dispersion)
+// and adjacent vertical stone seawalls / pier undersides above the waterline (reflected up-bounce shimmer).
+//
+// Precision: world-space pattern phases are wrapped in JS f64 modulo the integer lattice period (256)
+// before upload, so moving across 64-cell anchor hops at San Francisco coordinates (~516k, ~664k cells)
+// produces zero jumps, zero seams, and full f32 smoothness.
+
+/** Byte size of `WaterCausticsUniforms` (7 x vec4f = 112 bytes). */
+export const WATER_CAUSTICS_BYTES = 112
+const CAUSTICS_FLOATS = WATER_CAUSTICS_BYTES / 4
+/** Power-of-two lattice period wrapped in f64 on CPU and `& 255` in WGSL. */
+const CAUSTIC_LATTICE = 256
+const CAUSTIC_LAYER1_RATIO = 1.38
+const DEFAULT_CAUSTIC_SCALE = 0.065
+
+export interface WaterCausticsInput {
+  /** Current frame march anchor in world cells (`Math.floor(eye / 64) * 64`). */
+  readonly anchor: readonly [number, number, number]
+  /** Bay / ocean water level in world cells (e.g. `0` in San Francisco). */
+  readonly seaLevelCells: number
+  /** Elapsed simulation time in seconds. */
+  readonly time: number
+  /** Unit direction toward the sun (or moon at night), Y-up world space. */
+  readonly sunDir: readonly [number, number, number]
+  /** Linear HDR caustic light color (e.g. `g.lightSun.rgb` by day, cool moonlight tint at night). */
+  readonly sunColor: readonly [number, number, number]
+  /** Overall submerged caustic intensity gain (default `0.90`). */
+  readonly intensity?: number
+  /** Adjacent seawall / pier underside upward-reflection shimmer gain (default `0.45`). */
+  readonly wallBounceGain?: number
+  /** Max submerged depth (cells) receiving refracted seabed/piling caustics (default `90` = 9 m). */
+  readonly submergedReach?: number
+  /** Max height above waterline (cells) receiving pier/seawall up-bounce shimmer (default `36` = 3.6 m). */
+  readonly wallReach?: number
+  /** World-space caustic pattern frequency in lattice cells per world cell (default `0.065`). */
+  readonly patternScale?: number
+  /** Chromatic RGB dispersion strength in shallow sunlit water `[0..1]` (default `0.18`). */
+  readonly dispersion?: number
+  /** Animation wave speed multiplier (default `1.0`). */
+  readonly waveSpeed?: number
+  /** Weather cloud/overcast damping `[0..1]` where `0` = clear sky, `1` = heavy overcast (default `0`). */
+  readonly overcast?: number
+  /** Max camera distance (cells) before caustics fade out cleanly (default `2200` = 220 m). */
+  readonly maxDist?: number
+  /** Master enable toggle (default `true`). */
+  readonly enabled?: boolean
+  /** Optional elevated flowing-water pool bounds (`Flowing.poolBounds`) projecting local caustics. */
+  readonly pool?: FlowingPoolBounds | null
+}
+
+export interface WaterCausticsFeed {
+  /** Persistent 112-byte uniform buffer matching `WaterCausticsUniforms` in `WATER_CAUSTICS_WGSL`. */
+  readonly buffer: GPUBuffer
+  /** Packs `input` into the internal (or caller-supplied) `Float32Array` using exact f64 phase wrapping. */
+  pack(input: WaterCausticsInput, out?: Float32Array): Float32Array
+  /** Packs and uploads `input` to `buffer` with zero per-frame allocations. */
+  update(input: WaterCausticsInput, queue?: GPUQueue): void
+  /** Releases the owned uniform buffer. */
+  destroy(): void
+}
+
+/**
+ * Generates standard WGSL uniform binding for `WATER_CAUSTICS_WGSL`.
+ * Consumers (`march-shade.ts`, `pieces.ts`, etc.) may call this or bind `waterCaustics` at a custom slot.
+ */
+export function waterCausticsBinding(group = 3, binding = 6): string {
+  return `@group(${group}) @binding(${binding}) var<uniform> waterCaustics: WaterCausticsUniforms;\n`
+}
+
+/**
+ * Reusable WGSL animated shallow-water & Bay wave caustics library ready for drop-in inclusion in
+ * `march-shade.ts` and `pieces.ts` (#601).
+ *
+ * Expects `waterCaustics: WaterCausticsUniforms` (see `waterCausticsBinding()`).
+ * Single-exit helpers keep Metal AGX shader compile fast and register footprint small.
+ *
+ * Provides:
+ *  - `waterCausticWeb(uv0, uv1, time, sharpness) -> f32`
+ *  - `evalWaterCausticsAtLevel(worldPosRel, normal, waterYRel, sunVis, viewDist, pixelWidthCells) -> vec3f`
+ *  - `evalWaterCaustics(worldPosRel, normal, sunVis, viewDist, pixelWidthCells) -> vec3f`
+ */
+export const WATER_CAUSTICS_WGSL = /* wgsl */ `
+struct WaterCausticsUniforms {
+  // x: anchor-relative Bay seaLevel (cells), y: time (s), z: submergedReach (cells), w: wallReach (cells)
+  waterTime: vec4f,
+  // xyz: unit sun/moon direction, w: patternScale (cycles per world cell)
+  sunDirScale: vec4f,
+  // rgb: linear HDR caustic light color, w: intensity
+  sunColorGain: vec4f,
+  // x: wallBounceGain, y: chromaticDispersion, z: waveSpeed, w: overcastDamp (0..1)
+  wallAndDisp: vec4f,
+  // xy: f64-wrapped anchor phase for Layer 0 (mod 256), zw: f64-wrapped anchor phase for rotated Layer 1 (mod 256)
+  phaseA: vec4f,
+  // Optional active flowing-water pool anchor-relative XZ bounds (minX, minZ, maxX, maxZ)
+  poolBounds: vec4f,
+  // x: anchor-relative poolWaterY (cells), y: poolActive (0/1), z: maxDist (cells), w: enabled (0/1)
+  poolInfo: vec4f,
+}
+
+fn causticHash22(cell: vec2i) -> vec2f {
+  let w = vec2u(cell & vec2i(255));
+  var h1 = (w.x * 73856093u) ^ (w.y * 83492791u) ^ 0x9e3779b9u;
+  h1 = (h1 ^ (h1 >> 15u)) * 0x2c1b3c6du;
+  h1 = h1 ^ (h1 >> 13u);
+  var h2 = (w.x * 19349663u) ^ (w.y * 2654435761u) ^ 0x85ebca6bu;
+  h2 = (h2 ^ (h2 >> 15u)) * 0x297a2d39u;
+  h2 = h2 ^ (h2 >> 13u);
+  return vec2f(f32(h1 >> 8u), f32(h2 >> 8u)) * (1.0 / 16777216.0);
+}
+
+// Single animated Voronoi-ridge cusp network on a wrapped 256x256 integer lattice.
+fn causticVoronoiRidge(p: vec2f, t: f32, sharpness: f32) -> f32 {
+  let base = vec2i(floor(p));
+  let frac = fract(p);
+  var d1 = 8.0;
+  var d2 = 8.0;
+  for (var oy = -1; oy <= 1; oy++) {
+    for (var ox = -1; ox <= 1; ox++) {
+      let nOff = vec2i(ox, oy);
+      let h = causticHash22(base + nOff);
+      let phase = h * 6.2831853;
+      let pt = vec2f(f32(ox), f32(oy)) + vec2f(0.5) + vec2f(
+        sin(t * 1.28 + phase.x) * 0.36,
+        cos(t * 1.12 + phase.y) * 0.36,
+      );
+      let delta = pt - frac;
+      let dist = length(delta);
+      if (dist < d1) {
+        d2 = d1;
+        d1 = dist;
+      } else if (dist < d2) {
+        d2 = dist;
+      }
+    }
+  }
+  let ridge = max(d2 - d1, 0.0);
+  return exp(-ridge * sharpness);
+}
+
+// Dual-layer counter-drifting optical wave-caustic web (constructive intersections produce bright caustic cusps).
+fn waterCausticWeb(uv0: vec2f, uv1: vec2f, time: f32, sharpness: f32) -> f32 {
+  let drift0 = vec2f(time * 0.24, time * 0.16);
+  let drift1 = vec2f(-time * 0.19, time * 0.27);
+  let c0 = causticVoronoiRidge(uv0 + drift0, time, sharpness);
+  let c1 = causticVoronoiRidge(uv1 + drift1, time * 1.17 + 1.9, sharpness * 0.92);
+  let cusp = c0 * c1 * 0.90 + min(c0, c1) * 0.45 + (c0 + c1) * 0.22;
+  return clamp(cusp, 0.0, 2.5);
+}
+
+// Evaluates linear HDR water caustic irradiance (multiply by surface albedo) relative to a single water plane.
+// Handles both submerged refraction caustics (dy < 0) and adjacent stone/pier wall reflection shimmer (dy >= 0).
+fn evalWaterCausticsAtLevel(
+  worldPosRel: vec3f,
+  normal: vec3f,
+  waterYRel: f32,
+  sunVis: f32,
+  viewDist: f32,
+  pixelWidthCells: f32,
+) -> vec3f {
+  var outIrr = vec3f(0.0);
+  let enabled = waterCaustics.poolInfo.w;
+  let overcastDamp = waterCaustics.wallAndDisp.w;
+  let maxDist = max(waterCaustics.poolInfo.z, 100.0);
+  let subReach = max(waterCaustics.waterTime.z, 1.0);
+  let wallReach = max(waterCaustics.waterTime.w, 1.0);
+  let dy = worldPosRel.y - waterYRel;
+
+  if (enabled > 0.5 && sunVis > 0.01 && overcastDamp > 0.01 && viewDist < maxDist && dy > -subReach && dy < wallReach) {
+    let scale0 = max(waterCaustics.sunDirScale.w, 1e-4);
+    let scale1 = scale0 * ${CAUSTIC_LAYER1_RATIO};
+    // Nyquist footprint anti-aliasing so distant piers/seabeds never sparkle into sub-pixel noise.
+    let nyquist = 1.0 - smoothstep(0.18, 0.62, max(pixelWidthCells, 0.0) * scale0);
+    let distFade = 1.0 - smoothstep(maxDist * 0.52, maxDist, viewDist);
+    let baseFade = nyquist * distFade * sunVis * overcastDamp;
+
+    if (baseFade > 0.002) {
+      let sunDir = waterCaustics.sunDirScale.xyz;
+      let tAnim = waterCaustics.waterTime.y * waterCaustics.wallAndDisp.z;
+      let n = normalize(normal);
+
+      if (dy < 0.0) {
+        // Submerged seabed, stone seawall base, or pier pilings: Snell-refracted sunlight projection.
+        let subDepth = -dy;
+        let refrSun = normalize(vec3f(sunDir.x * 0.75, max(sunDir.y, 0.24), sunDir.z * 0.75));
+        let projXZ = worldPosRel.xz + refrSun.xz * (subDepth / max(refrSun.y, 0.24));
+        let rotXZ = vec2f(projXZ.x * 0.8 - projXZ.y * 0.6, projXZ.x * 0.6 + projXZ.y * 0.8);
+        let uv0 = projXZ * scale0 + waterCaustics.phaseA.xy;
+        let uv1 = rotXZ * scale1 + waterCaustics.phaseA.zw;
+
+        let shallowRamp = smoothstep(0.0, 2.2, subDepth);
+        let depthFade = exp(-subDepth * (2.6 / subReach)) * (1.0 - smoothstep(subReach * 0.75, subReach, subDepth));
+        let facing = clamp(dot(n, refrSun) * 0.85 + 0.15, 0.0, 1.0);
+        let sharp = mix(7.6, 4.4, clamp(subDepth / subReach, 0.0, 1.0));
+
+        let disp = waterCaustics.wallAndDisp.y * clamp(subDepth * 0.015, 0.0, 0.35) * nyquist;
+        var patRgb = vec3f(0.0);
+        if (disp > 0.015) {
+          let shift = normalize(vec2f(refrSun.x, refrSun.z) + vec2f(0.001, 0.0)) * disp;
+          let rWeb = waterCausticWeb(uv0 + shift, uv1 + shift * 1.2, tAnim, sharp);
+          let gWeb = waterCausticWeb(uv0, uv1, tAnim, sharp);
+          let bWeb = waterCausticWeb(uv0 - shift, uv1 - shift * 1.2, tAnim, sharp);
+          patRgb = vec3f(rWeb, gWeb, bWeb);
+        } else {
+          patRgb = vec3f(waterCausticWeb(uv0, uv1, tAnim, sharp));
+        }
+
+        let waterTint = mix(vec3f(0.86, 0.98, 1.02), vec3f(0.42, 0.86, 0.96), clamp(subDepth / (subReach * 0.65), 0.0, 1.0));
+        let weight = shallowRamp * depthFade * facing * waterCaustics.sunColorGain.w * baseFade;
+        outIrr = waterCaustics.sunColorGain.rgb * waterTint * patRgb * weight;
+      } else {
+        // Adjacent vertical stone seawalls, pier pilings, and pier undersides: reflected wave shimmer.
+        let wallFacing = 1.0 - smoothstep(0.32, 0.85, n.y);
+        let wallGain = waterCaustics.wallAndDisp.x;
+        if (wallFacing > 0.01 && wallGain > 0.001) {
+          let riseRamp = smoothstep(0.0, 1.6, dy);
+          let heightFade = 1.0 - smoothstep(wallReach * 0.15, wallReach, dy);
+          let projXZ = worldPosRel.xz - sunDir.xz * (dy / max(sunDir.y, 0.28)) + vec2f(dy * 0.22, -dy * 0.18);
+          let rotXZ = vec2f(projXZ.x * 0.8 - projXZ.y * 0.6, projXZ.x * 0.6 + projXZ.y * 0.8);
+          let uv0 = projXZ * scale0 + waterCaustics.phaseA.xy;
+          let uv1 = rotXZ * scale1 + waterCaustics.phaseA.zw;
+          let web = waterCausticWeb(uv0, uv1, tAnim * 1.15, 5.2);
+          let bayTint = vec3f(0.76, 0.94, 1.02);
+          let weight = riseRamp * heightFade * wallFacing * wallGain * waterCaustics.sunColorGain.w * baseFade;
+          outIrr = waterCaustics.sunColorGain.rgb * bayTint * (web * weight);
+        }
+      }
+    }
+  }
+  return max(outIrr, vec3f(0.0));
+}
+
+// Primary entry point evaluating Bay/sea caustics plus any active elevated flowing-water pool.
+fn evalWaterCaustics(
+  worldPosRel: vec3f,
+  normal: vec3f,
+  sunVis: f32,
+  viewDist: f32,
+  pixelWidthCells: f32,
+) -> vec3f {
+  var irr = evalWaterCausticsAtLevel(
+    worldPosRel,
+    normal,
+    waterCaustics.waterTime.x,
+    sunVis,
+    viewDist,
+    pixelWidthCells,
+  );
+  if (waterCaustics.poolInfo.y > 0.5) {
+    let pad = max(waterCaustics.waterTime.w, 12.0);
+    if (
+      worldPosRel.x >= waterCaustics.poolBounds.x - pad &&
+      worldPosRel.x <= waterCaustics.poolBounds.z + pad &&
+      worldPosRel.z >= waterCaustics.poolBounds.y - pad &&
+      worldPosRel.z <= waterCaustics.poolBounds.w + pad
+    ) {
+      let poolIrr = evalWaterCausticsAtLevel(
+        worldPosRel,
+        normal,
+        waterCaustics.poolInfo.x,
+        sunVis,
+        viewDist,
+        pixelWidthCells,
+      );
+      irr = max(irr, poolIrr);
+    }
+  }
+  return irr;
+}
+`
+
+function wrapPositiveMod(value: number, period: number): number {
+  const m = value % period
+  return m < 0 ? m + period : m
+}
+
+/**
+ * Packs `WaterCausticsInput` into 28 floats (`WATER_CAUSTICS_BYTES` = 112 bytes),
+ * subtracting the march anchor and wrapping caustic lattice phases in f64 for SF-scale stability.
+ */
+export function packWaterCausticsUniforms(
+  input: WaterCausticsInput,
+  out: Float32Array = new Float32Array(new ArrayBuffer(WATER_CAUSTICS_BYTES)),
+): Float32Array {
+  const [ax, ay, az] = input.anchor
+  const scale0 = Math.max(1e-4, input.patternScale ?? DEFAULT_CAUSTIC_SCALE)
+  const scale1 = scale0 * CAUSTIC_LAYER1_RATIO
+  const sunLen = Math.hypot(input.sunDir[0], input.sunDir[1], input.sunDir[2]) || 1
+  const overcast = Math.max(0, Math.min(1, input.overcast ?? 0))
+  const overcastDamp = Math.max(0, 1 - overcast * 0.85)
+
+  // Wrap lattice phases in f64 so moving across 64-cell anchor hops produces zero caustic jump at SF coords.
+  const ax0 = wrapPositiveMod(ax * scale0, CAUSTIC_LATTICE)
+  const az0 = wrapPositiveMod(az * scale0, CAUSTIC_LATTICE)
+  const rx = ax * 0.8 - az * 0.6
+  const rz = ax * 0.6 + az * 0.8
+  const ax1 = wrapPositiveMod(rx * scale1, CAUSTIC_LATTICE)
+  const az1 = wrapPositiveMod(rz * scale1, CAUSTIC_LATTICE)
+
+  out[0] = input.seaLevelCells - ay
+  out[1] = input.time
+  out[2] = Math.max(1, input.submergedReach ?? 90)
+  out[3] = Math.max(1, input.wallReach ?? 36)
+
+  out[4] = input.sunDir[0] / sunLen
+  out[5] = input.sunDir[1] / sunLen
+  out[6] = input.sunDir[2] / sunLen
+  out[7] = scale0
+
+  out[8] = Math.max(0, input.sunColor[0])
+  out[9] = Math.max(0, input.sunColor[1])
+  out[10] = Math.max(0, input.sunColor[2])
+  out[11] = Math.max(0, input.intensity ?? 0.90)
+
+  out[12] = Math.max(0, input.wallBounceGain ?? 0.45)
+  out[13] = Math.max(0, Math.min(1, input.dispersion ?? 0.18))
+  out[14] = Math.max(0, input.waveSpeed ?? 1.0)
+  out[15] = overcastDamp
+
+  out[16] = ax0
+  out[17] = az0
+  out[18] = ax1
+  out[19] = az1
+
+  const pool = input.pool
+  const poolOn = Boolean(pool && pool.active)
+  if (pool && poolOn) {
+    out[20] = pool.minX - ax
+    out[21] = pool.minZ - az
+    out[22] = pool.maxX - ax
+    out[23] = pool.maxZ - az
+    out[24] = pool.waterY - ay
+    out[25] = 1
+  } else {
+    out[20] = 0
+    out[21] = 0
+    out[22] = 0
+    out[23] = 0
+    out[24] = 0
+    out[25] = 0
+  }
+  out[26] = Math.max(100, input.maxDist ?? 2200)
+  out[27] = (input.enabled ?? true) ? 1 : 0
+  return out
+}
+
+/** Creates a persistent zero-GC GPU uniform buffer controller feeding `WATER_CAUSTICS_WGSL`. */
+export function createWaterCausticsUniforms(device: GPUDevice): WaterCausticsFeed {
+  const buffer = device.createBuffer({
+    label: 'water-caustics-uniforms',
+    size: WATER_CAUSTICS_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  })
+  const stagingRaw = new ArrayBuffer(WATER_CAUSTICS_BYTES)
+  const stagingF32 = new Float32Array(stagingRaw)
+  let destroyed = false
+
+  return {
+    buffer,
+    pack(input, out = stagingF32) {
+      return packWaterCausticsUniforms(input, out)
+    },
+    update(input, queue: GPUQueue = device.queue) {
+      if (destroyed) return
+      packWaterCausticsUniforms(input, stagingF32)
+      queue.writeBuffer(buffer, 0, stagingRaw, 0, CAUSTICS_FLOATS * 4)
+    },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      buffer.destroy()
     },
   }
 }

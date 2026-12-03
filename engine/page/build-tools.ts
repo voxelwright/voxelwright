@@ -473,3 +473,51 @@ export function snapPlacement(hitPoint: Vec3, hitNormal: Vec3, shapeBounds: Vec3
   }
   return { origin: origin as unknown as Vec3, yaw, pitch, roll, basis }
 }
+
+export const PAINT_MATERIALS = ['ice', 'rubber', 'brick', 'glass', 'concrete', 'wood', 'metal'] as const
+export type PaintMaterial = typeof PAINT_MATERIALS[number]
+export type CreationGun = { mode: 'scale'; targetScale: number } | { mode: 'material'; material: PaintMaterial }
+
+/** Multipliers relative to the object's original dimensions and physical properties. dt is in seconds. */
+export function scaleGun(current: number, target: number, dt: number) {
+  if (![current, target, dt].every(Number.isFinite)) throw new RangeError('Scale and time must be finite')
+  const clamp = (s: number) => Math.max(0.15, Math.min(6, s))
+  const scale = clamp(current) + (clamp(target) - clamp(current)) * -Math.expm1(-12 * Math.max(0, dt))
+  return { scale, mass: scale ** 3, inertia: scale ** 5, audioPitch: 1 / scale }
+}
+
+// Ice and rubber carry their surface identity separately from the engine's sixteen base materials.
+const paintKinds: Record<PaintMaterial, number> = {
+  ice: (136 << 8) | 128 | 11, rubber: (14 << 8) | 6, brick: 8, glass: 11, concrete: 7, wood: 10, metal: 12,
+}
+
+/** Four-connected exposed faces of the same kind within a brush radius in finest cells. */
+export function materialPaint(sample: Sample, hit: import('./wand.ts').VisHit, material: PaintMaterial, radius: number) {
+  if (hit.level !== 0) throw new RangeError('Paint needs a finest-level surface hit')
+  if (!Number.isInteger(radius) || radius < 0 || radius > 128) throw new RangeError('Paint radius must be 0..128 cells')
+  const axis = Math.floor((hit.faceIdx - 1) / 2)
+  if (axis < 0 || axis > 2) throw new RangeError('Paint needs a cardinal face')
+  const sign = hit.faceIdx % 2 ? 1 : -1
+  const u = (axis + 1) % 3, v = (axis + 2) % 3
+  const width = 2 * radius + 1, seen = new Uint8Array(width * width)
+  const queue = [radius * width + radius], cells: number[] = []
+  seen[queue[0]] = 1
+  for (let i = 0; i < queue.length; i++) {
+    const index = queue[i], a = index % width - radius, b = Math.floor(index / width) - radius
+    const p: [number, number, number] = [...hit.cell]
+    p[u] += a
+    p[v] += b
+    if (sample(...p) !== hit.kind) continue
+    p[axis] += sign
+    if (sample(...p) !== 0) continue
+    p[axis] -= sign
+    cells.push(...p, paintKinds[material])
+    for (const [du, dv] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if ((a + du) ** 2 + (b + dv) ** 2 > radius ** 2) continue
+      const next = index + du + dv * width
+      if (!seen[next]) { seen[next] = 1; queue.push(next) }
+    }
+  }
+  const runs = runsOf(cells)
+  return { material, runs, edit: rows(runs, boxOf(runs)) }
+}
