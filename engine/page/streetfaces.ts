@@ -4,7 +4,7 @@
 // `cells`, the answer is the look's cells themselves instead, for a car brought to life (decoding them on the page's
 // thread cost a frame when someone got in). Asked with `reach`, its faces come with their smooth words too (#38,
 // fine.ts `facesWithSmooth`): an outside look's, and the kept cars' finer look of their cabin (sf/cabin.mjs).
-import { coarser, sculptCoupe, type CoupeSpec } from './car-sculpt.ts'
+import { coarser, sculptCoupe, sculptKart, type CoupeSpec } from './car-sculpt.ts'
 import { decodeSurface, faces, facesWithSmooth } from './fine.ts'
 import { loadFineCore, wasmSculptCoupeBundle, wasmUnrunAndFaces } from './fine-core.ts'
 import { buildRobotaxiModel } from './robotaxi.ts'
@@ -21,6 +21,7 @@ type AskMsg = {
   size?: [number, number, number]
   cells?: boolean
   reach?: number
+  kartPaint?: number
   sculptCoupe?: CoupeSpec
   coarserBy?: number
   buildRobotaxis?: boolean
@@ -39,15 +40,15 @@ function handle(data: AskMsg) {
     return
   }
   // Off-thread sports coupe sculpt + coarse body + smooth faces in one Wasm pass (#139, summon.ts).
-  if (data.sculptCoupe) {
-    const by = data.coarserBy ?? data.sculptCoupe.per
+  if (data.sculptCoupe || data.kartPaint !== undefined) {
+    const by = data.coarserBy ?? data.sculptCoupe?.per ?? 4
     const reach = data.reach ?? 5
-    const fast = wasmSculptCoupeBundle(data.sculptCoupe, by, reach)
+    const fast = data.sculptCoupe && wasmSculptCoupeBundle(data.sculptCoupe, by, reach)
     if (fast) {
       worker.postMessage({ key, ...fast }, [fast.cells.buffer, fast.coarseKinds.buffer, fast.faces.buffer, fast.smooth.buffer])
       return
     }
-    const { cells, size } = sculptCoupe(data.sculptCoupe)
+    const { cells, size } = data.sculptCoupe ? sculptCoupe(data.sculptCoupe) : sculptKart({ paint: data.kartPaint! })
     const body = coarser(cells, size, by)
     let filled = 0
     for (let i = 0; i < cells.length; i++) if (cells[i]) filled++

@@ -204,6 +204,7 @@ A face is five `u32` words, as the vertex shader in `far.ts` reads them:
 
 | File | Format | Read by |
 | --- | --- | --- |
+| `<out>/page/valet/*.webp` | Portraits rendered from the in-game vehicle models, one per model and paint color | The phone’s Valet app loads the portrait for the current selection. |
 | `<out>/bay/marks.bin` | `int32` words: `MARK` (`0x4b52414d`), square count, segment count, each square as x0, z0, x1, z1, each segment as x0, z0, x1, z1, style | `bay.rs` `marks` and `page/marks.ts`: lane lines, crossings and rails |
 | `<out>/bay/marks-squares.bin` | The same with no segments | Every core, before it makes a sector |
 | `<out>/bay/kerbs.bin` | `KERB` (`0x4252454b`), version 1, polyline and vertex counts, quarter-cell int16-delta oriented kerb polylines | `bay.rs` `kerbs` (`bay_kerbs`): straight block edges and smooth rounded corners at 1.25 cm sub-cell precision. A kerb lays no road on a pavement sample with no road sample within a metre (a paper street's kerbs). Written by `sf/kerbs.mjs`. |

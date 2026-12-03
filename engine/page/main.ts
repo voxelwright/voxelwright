@@ -106,7 +106,9 @@ import type { Patch } from './sound/patch.ts'
 import { buildTownMap, parseMap } from './nav-data.ts'
 import { createMapSystem, type MapSystem } from './minimap.ts'
 import { createCarPlay, type CarPlay } from './carplay.ts'
-import { createCarSummon } from './summon.ts'
+import { GT_COUPE } from './car-sculpt.ts'
+import { createGarageApp } from './garage.ts'
+import { createCarSummon, defaultCar } from './summon.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, steerScale, stepFrameClock, type SteerState } from './steer.ts'
 import { feedbackUi, type FeedbackUi } from './feedback.ts'
@@ -4637,8 +4639,9 @@ async function main() {
     origin: () => { const f = me.feet; return f ? { x: f.at[0], z: f.at[2], yaw: f.yaw } : { x: pose.x * M, z: pose.z * M, yaw: pose.yaw } },
     street: () => streetLife,
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
-    bakeCoupe: async (spec, coarserBy) => {
-      const ans = await askSmoother({ sculptCoupe: spec, coarserBy, reach: 5 })
+    bakeCar: async (model, paint) => {
+      const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...GT_COUPE, paint } }
+      const ans = await askSmoother({ ...sculpt, coarserBy: 4, reach: 5 })
       return {
         cells: ans.cells!, size: ans.size!,
         coarseKinds: ans.coarseKinds!, coarseSize: ans.coarseSize!,
@@ -4665,7 +4668,8 @@ async function main() {
       })
     },
   })
-  const summonCarNow = () => { telemetry?.event('summon'); return carSummon.summon() }
+  const garageChoice = { ...defaultCar }
+  const summonCarNow = () => { telemetry?.event('summon'); return carSummon.summon(garageChoice) }
   watchers.add(() => carSummon.sync())
   own.keys.set('KeyG', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
   // Mobile touch trigger for Summon Car (G): sleek 44x44 slim voxel key beside ✦ Make at bottom-left (play-hud.ts).
@@ -4673,8 +4677,8 @@ async function main() {
   const summonBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button' })
   summonBtn.dataset.vxIcon = 'car'
   summonBtn.setAttribute('data-vx-icon-only', '')
-  summonBtn.setAttribute('aria-label', 'Summon sports car')
-  summonBtn.title = 'Summon sports car (G)'
+  summonBtn.setAttribute('aria-label', 'Summon car')
+  summonBtn.title = 'Summon car (G)'
   summonBtn.addEventListener('click', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
   summonPanel.append(summonBtn)
   // On-foot & desktop HUD trigger for Radio (slim voxel key beside Phone & Settings; touch driving uses `.drive-util`).
@@ -4814,6 +4818,7 @@ async function main() {
     hour: () => hour ?? 12,
     onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true).catch(() => {}) },
   })
+  phoneOs.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null))
   phoneOs.registerApp(createDoorSmashApp(deliveryCtrl))
   if (query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
   Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys, walkIn: walkInSys })
