@@ -85,6 +85,7 @@ let checks = [
   ['keys', 'node', ['test/keys.mjs'], false],
   ['car-glow', 'node', ['test/car-glow.mjs'], false, here, { noCore: true }],
   ['car-glow-ui', 'node', ['test/car-glow-ui.mjs'], false, here, { noCore: true, ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['car-glow-touch', 'node', ['test/car-glow-touch.mjs'], true, here],
   ['input-stack', 'node', ['test/input-stack.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-ui', 'node', ['test/hud-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['radio-ui', 'node', ['test/radio-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],

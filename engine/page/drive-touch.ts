@@ -247,9 +247,9 @@ const STYLE = /* css */ `
 /* Without the play HUD (the city page), the utility keys stand at the top right, clear of the thumbs' clusters. */
 @media (pointer: coarse) {
   html:not([data-hud]).driving [data-panel="living"] { position: fixed; inset: 0; display: block; max-height: none; pointer-events: none; }
-  html:not([data-hud]).driving [data-panel="living"] .drive-util { position: absolute; top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); display: flex; gap: 8px; pointer-events: auto; }
-  /* (Five keys with Glow, #632: sized to their words, they fit a 390 px phone; at 84 px each the first fell off its left edge.) */
-  html:not([data-hud]).driving [data-panel="living"] .drive-util button { min-width: 0; padding-inline: 10px; }
+  html:not([data-hud]).driving [data-panel="living"] .drive-util { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 100px); inset-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; pointer-events: none; }
+  /* Keep the row below the minimap and speedometer. On a narrow screen Repair can wrap when it appears. */
+  html:not([data-hud]).driving [data-panel="living"] .drive-util button { min-width: 44px; padding-inline: 10px; pointer-events: auto; }
 }
 /* The wheel: a recess the thumb turns, and the cap on its rim where the wheel's top is. */
 [data-panel="living"] .dt-cluster .dt-wheel { border-radius: 50%; opacity: var(--dt-alpha, 0.94); }

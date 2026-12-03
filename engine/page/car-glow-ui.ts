@@ -456,13 +456,18 @@ export function createCarGlow(o: {
       emitUnderglow(sink, prefs.glow ? pose() : null, prefs, boostLift)
     },
     frame(dt) {
-      const car = pose()
+      if (!prefs.glow && !prefs.accents) {
+        boostLift = 0
+        if (drawn) draw(null)
+        return
+      }
       const t = o.alive.telemetry, wd = o.alive.wheelDrive
       const boosting = !!t?.boosting
       // The boost lifts the glow over a quarter second each way: a ramp, not a flash.
       const ease = 1 - Math.exp(-Math.max(0, dt) * 8)
       boostLift += ((boosting ? 1 : 0) - boostLift) * ease
       if (!prefs.accents) { if (drawn) draw(null); return }
+      const car = pose()
       sample.driving = !!car && !o.alive.inside
       sample.drifting = !!t?.drifting
       sample.slip = t?.slip ?? 0

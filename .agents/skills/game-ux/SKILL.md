@@ -52,7 +52,7 @@ their source) is not up for challenge.
   or takes up a question that came by itself. No remapping (#440, #459, #469).
 - **Bindings.** Play keys use `KeyboardEvent.code`; dialogs and text use `.key`. `keys.ts` owns letter-key
   ownership (`OWN`, `YIELDED`, `FREE`) and `test/keys.mjs` enforces it; non-letter keys and pad buttons are
-  hard-coded across about ten modules.
+  hard-coded across about ten modules. While driving, U, the Glow touch key and X / Square open the car glow dialog.
 - **Menus.** The wheel (`radial.ts`) and native `<dialog>`s are keyboard-complete; Enter and Space on a focused
   control press it and go no further, and no `always` key runs inside an open dialog (#433). Settings
   (`#realm-sky`), the phone, the map, feedback, Workshop and the Make bar each manage focus differently, and
