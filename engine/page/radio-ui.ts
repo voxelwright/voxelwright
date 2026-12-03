@@ -6,6 +6,7 @@
 import type { Input } from './input.ts'
 import {
   CURATED_PLAYLISTS,
+  type CityBulletin,
   type PlaylistItem,
   type ProviderId,
   type Radio,
@@ -18,6 +19,38 @@ import {
   parseSpotifyPlaylistUri,
   parseYouTubeSource,
 } from './sound/radio-providers.ts'
+
+export function formatBulletin(item: CityBulletin) {
+  return { district: item.district, witness: `${item.hops} witness hop${item.hops === 1 ? '' : 's'}`, headline: item.headline }
+}
+
+function cityScanner(st: RadioState) {
+  const section = document.createElement('section')
+  section.className = 'rp-acct rp-scanner'
+  const title = document.createElement('strong')
+  title.textContent = 'City Scanner'
+  section.append(title)
+  if (st.djCue) {
+    const cue = document.createElement('p')
+    cue.className = 'rp-breaking'
+    cue.textContent = `Breaking · ${st.djCue.cue || st.djCue.headline}`
+    section.append(cue)
+  }
+  for (const bulletin of st.cityNews.slice().reverse()) {
+    const item = formatBulletin(bulletin)
+    const row = document.createElement('div')
+    const district = document.createElement('span')
+    district.className = 'rp-pill'
+    district.textContent = item.district
+    const witness = document.createElement('small')
+    witness.textContent = item.witness
+    const headline = document.createElement('p')
+    headline.textContent = item.headline
+    row.append(district, witness, headline)
+    section.append(row)
+  }
+  return section
+}
 
 export interface RadioPicker {
   open(tab?: ProviderId): void
@@ -274,6 +307,10 @@ const STYLE = /* css */ `
   background: rgba(255, 255, 255, 0.045);
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
+#radio-picker .rp-scanner { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
+#radio-picker .rp-scanner small { margin-inline-start: 6px; color: var(--rp-muted); }
+#radio-picker .rp-scanner p { margin: 3px 0; }
+#radio-picker .rp-breaking { color: var(--rp-accent); font-weight: 700; }
 #radio-picker .rp-acct-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 #radio-picker .rp-acct-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 #radio-picker .rp-acct-title { font: 600 13px/1.25 -apple-system, system-ui, sans-serif; color: #fff; }
@@ -744,6 +781,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
       ? [document.activeElement.selectionStart, document.activeElement.selectionEnd]
       : null
     body.replaceChildren()
+    if (st.cityNews?.length || st.djCue) body.append(cityScanner(st))
 
     if (selectedProvider === 'fm') {
       const note = document.createElement('p')
