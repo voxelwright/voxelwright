@@ -6,16 +6,20 @@ import { fileURLToPath } from 'node:url'
 
 const engine = fileURLToPath(new URL('../../', import.meta.url))
 export const bundledDir = join(engine, 'page/sound/ai')
-export const localDir = join(engine, '.recorded-sound')
+export const localDir = process.env.VW_RECORDED_DIR || join(engine, '.recorded-sound')
 export const clipPath = /^recorded\/(?:sfx|beds)\/[a-z0-9_]+-[a-f0-9]{16}\.mp3$/
 
-export function readOverlay() {
+export function readRecordingManifest(dir, name) {
   try {
-    return JSON.parse(readFileSync(join(localDir, 'manifest.json'), 'utf8'))
+    return JSON.parse(readFileSync(join(dir, name), 'utf8'))
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
     return { sfx: {}, beds: {} }
   }
+}
+
+export function readOverlay(dir = localDir) {
+  return withRecordings(readRecordingManifest(dir, 'manifest.json'), readRecordingManifest(dir, 'assignments.json'))
 }
 
 export function withRecordings(manifest, overlay = readOverlay()) {

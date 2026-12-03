@@ -507,7 +507,7 @@ export async function downloadAudioFromUrl(rawUrl, destDir, { fetchImpl = fetch,
           return { filePath: candidate, filename: basename(urlObj.pathname) || 'imported-link.mp3', contentType: 'audio/mpeg' }
         }
       }
-      throw new Error(`yt-dlp failed to extract audio from URL: ${(run.stderr || run.stdout || '').trim().slice(0, 240)}`)
+      throw new Error(`Could not extract audio from this HTML page. Try a direct audio link. yt-dlp: ${(run.stderr || run.stdout || '').trim().slice(0, 240)}`)
     }
     throw new Error(
       blockPrivate

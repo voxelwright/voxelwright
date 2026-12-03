@@ -8,6 +8,10 @@
 
 import { adopt, release, refresh, toast as vxToast } from '/kit/src/index.js'
 
+import { showCueMap } from './cue-map.js'
+
+const inCueMap = new URLSearchParams(location.search).get('view') === 'cue-map'
+const cueMapHref = id => '/?' + new URLSearchParams({ view: 'cue-map', ...(id ? { cue: id } : {}) })
 const ACCENT_SWATCHES = ['#ff4fa0', '#ffae34', '#35d0ba', '#6c7bff', '#34d399', '#f87171', '#c084fc', '#38bdf8']
 
 const MODEL_OPTIONS = [
@@ -253,7 +257,7 @@ function playAudioUrl(url, { key: k, label, sub = '', loop = false } = {}) {
     return
   }
   state.audio.pause()
-  state.audio.src = `${url}${url.includes('?') ? '&' : '?'}v=${state.cacheBust}`
+  state.audio.src = url.startsWith('blob:') ? url : `${url}${url.includes('?') ? '&' : '?'}v=${state.cacheBust}`
   state.audio.loop = loop || loopOn()
   state.playingUrl = url
   state.playingKey = k || url
@@ -263,6 +267,7 @@ function playAudioUrl(url, { key: k, label, sub = '', loop = false } = {}) {
   setLoop(state.audio.loop)
   playStateChanged()
   void state.audio.play().catch((err) => {
+    if (err.name === 'AbortError' || state.playingUrl !== url) return
     state.isPlaying = false
     playStateChanged()
     toast(`Playback failed: ${err.message}`, 'err')
@@ -279,6 +284,7 @@ function stopAudio() {
 /** What follows a start or a stop: the transport, the rows' play marks and the waveforms. */
 function playStateChanged() {
   updatePlayerBar()
+  if (inCueMap) return
   renderListOnly()
   syncDetailPlayKeys()
   redrawWaveforms()
@@ -327,7 +333,7 @@ pb.toggle.addEventListener('click', () => {
     state.isPlaying = true
     void state.audio.play()
     playStateChanged()
-  } else playSelectedPrimary()
+  } else if (!inCueMap) playSelectedPrimary()
 })
 pb.loop.addEventListener('vx-change', () => { state.audio.loop = loopOn() })
 pb.vol.addEventListener('input', () => {
@@ -668,6 +674,7 @@ function renderLibraryHead() {
   })
 
   mount($('#sidebar-head'),
+    editable && ['sfx', 'bed'].includes(state.tab) ? el('a', { class: 'cm-launch', href: cueMapHref() }, 'Game cue map', el('span', {}, 'Browse & swap recordings →')) : null,
     el('div', { class: 'search-row' }, well(search, { cls: 'search-well' }), unsavedKey),
     el('div', { class: 'filter-row' },
       el('span', { class: 'vx-select' }, cat),
@@ -886,7 +893,9 @@ function renderItemDetail() {
     el('div', { class: 'panel-head' }, workTabs),
     state.inspectorTab === 'ai' ? buildAiRegenForm(item) : state.inspectorTab === 'upload' ? buildUploadForm(item) : buildUrlImportForm(item),
   )
-  mount($('#detail'), head, deck, el('div', { class: 'vx-groove', role: 'separator' }), panel)
+  const cueLink = editable && ['sfx', 'bed'].includes(item.kind)
+    ? el('a', { class: 'cm-launch', href: cueMapHref(item.id) }, 'Inspect game assignment', el('span', {}, 'Swap recording →')) : null
+  mount($('#detail'), head, cueLink, deck, el('div', { class: 'vx-groove', role: 'separator' }), panel)
 }
 
 function costText(v) {
@@ -1742,6 +1751,7 @@ const isTypingTarget = (node) => Boolean(node?.closest?.('input, textarea, selec
 const isControl = (node) => Boolean(node?.closest?.('button, [role="tab"], [role="radio"], [role="button"], a[href], dialog'))
 
 document.addEventListener('keydown', (e) => {
+  if (inCueMap) return
   const focus = document.activeElement
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     if (!canEdit()) return
@@ -1793,8 +1803,31 @@ function connectEvents() {
   }
 }
 
-adopt($('#deck'))
-adopt($('#transport'))
-adopt($('#workspace > .split'))
-adopt($('#mcp-dialog'))
-void loadLibrary({ keepSelection: false })
+if (inCueMap) {
+  const transport = $('#transport')
+  adopt(transport)
+  pb.sub.textContent = 'Space plays or stops the monitor'
+  void showCueMap(el, api, {
+    transport, player: state.audio,
+    play(url, title, loop) {
+      setLoop(loop)
+      playAudioUrl(url, { label: title, loop, sub: 'Space plays or stops the monitor' })
+    },
+    stop() {
+      state.playingUrl = null
+      state.playingLabel = ''
+      state.playingSub = 'Space plays or stops the monitor'
+      stopAudio()
+    },
+    waveform(canvas, info) {
+      waveformRegistry.set(canvas, info)
+      redrawWaveforms()
+    },
+  })
+} else {
+  adopt($('#deck'))
+  adopt($('#transport'))
+  adopt($('#workspace > .split'))
+  adopt($('#mcp-dialog'))
+  void loadLibrary({ keepSelection: false })
+}

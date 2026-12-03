@@ -15,7 +15,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { decode, envelope, findHits, hitLevel, bedLevel, peakOf, db, pathOf, render, renderLoop } from './audio.mjs'
 import { SFX, BEDS } from './map.mjs'
-import { bundledDir, localDir, readOverlay } from './overlay.mjs'
+import { bundledDir, localDir, readRecordingManifest } from './overlay.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const catalog = JSON.parse(readFileSync(join(HERE, 'catalog.json'), 'utf8'))
@@ -216,7 +216,7 @@ function main() {
   const unknown = args.filter((a) => a.startsWith('--') ? a !== '--dry' && a !== '--bundled' : !names.includes(a))
   if (unknown.length) throw new Error(`unknown arguments: ${unknown.join(', ')}`)
   const manifest = JSON.parse(readFileSync(join(bundledDir, 'manifest.json'), 'utf8'))
-  const overlay = readOverlay()
+  const overlay = readRecordingManifest(localDir, 'manifest.json')
   let stage = null
   if (!dry) {
     mkdirSync(localDir, { recursive: true })

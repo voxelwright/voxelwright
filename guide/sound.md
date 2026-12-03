@@ -3,7 +3,7 @@ title: Sound
 description: How the engine makes every sound as it plays, from small data patches and a synthesiser on the audio thread, and how the sound is judged with nobody listening.
 ---
 
-Nothing the engine plays is a recording. Every sound is computed sample by sample while it plays, by one synthesiser that runs in an AudioWorklet. What to play is described by a **patch**: a small JSON object that says what is struck, plucked, blown or rubbed and what the thing is. A model can write one, a rule can send one, and the world's own materials are written the same way.
+The engine plays recorded effects and loops from its sample bank, alongside generated music and radio. An AudioWorklet synthesiser plays instruments, custom patches and fallback sounds. What to play is described by a **patch**: a small JSON object that says what is struck, plucked, blown or rubbed and what the thing is. A model can write one, a rule can send one, and the world's own materials are written the same way.
 
 The code lives in [engine/page/sound/](https://github.com/voxelwright/voxelwright/tree/main/engine/page/sound). The judge that scores how it sounds lives in [engine/ears/](https://github.com/voxelwright/voxelwright/tree/main/engine/ears).
 
@@ -392,6 +392,8 @@ npm run audio
 
 It serves a local studio web app at `http://127.0.0.1:5750` (`engine/sound/workbench/server.mjs`) backed by `engine/sound/workbench/library.mjs` (persisting custom prompt/config edits and stations in a local JSON overrides file beside `engine/sound/ai-catalog.mjs` on save):
 
+- Open **Game cue map** in Effects or Beds to see what plays in the local game. Search for an action or surface, audition the current variations, and expand **Source recordings** to see which takes supply them. The recording search covers both packs and matches words across filenames, libraries, categories and embedded descriptions. Selecting a recording plays the full take and shows the other cues using it.
+- Set a start and length, or seek in the monitor and choose **Start at playhead**. **Preview cut** auditions the rendered one-shot or crossfaded loop. **Assign to cue** replaces the cue's variations in the local game and fast SF build on reload. **Restore original** brings back the underlying bank. The owner can open the map directly at `/?view=cue-map`.
 - Inspect every sound, bed, place music track, and FM radio track alongside its prompt, model, duration, prompt influence, variations, loop/LUFS settings, and waveform.
 - Quickly regenerate any sound with the same or edited settings (`fal-ai/elevenlabs/sound-effects/v3` or Gemini `lyria-3-clip-preview` / `lyria-3-pro-preview`), upload a local audio file, or import from an HTTP(S) audio link into a staged preview draft — A/B compare against the saved audio, then save to `engine/page/sound/ai/` and `manifest.json` or discard.
 - Manage FM car radio stations: create new custom stations, edit metadata, add tracks (by AI generation, file upload, link, or existing library track), reorder playlists, and remove tracks. Custom stations and multi-track playlists load automatically in-car via `manifest.json`.

@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { AudioLibraryService } from '../sound/workbench/library.mjs'
+import { readOverlay, withRecordings } from '../sound/packs/overlay.mjs'
 import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.mjs'
 import { createAudioWorkbenchServer } from '../sound/workbench/server.mjs'
 import * as ears from './ears.mjs'
@@ -174,6 +175,7 @@ try {
   console.log('2. Audio Workbench HTTP Server + Streamable HTTP MCP (`POST /mcp`)')
   wbServer = await createAudioWorkbenchServer({
     port: 0,
+    packRoot: join(work, 'sources'),
     outDir,
     catalogPath,
     stagingDir,
@@ -187,6 +189,29 @@ try {
 
     const evilRes = await fetch(`${wbServer.url}/api/status`, { headers: { Origin: 'https://evil.example' } })
     check(evilRes.status === 403, 'cross-origin request is rejected with HTTP 403')
+
+    const recordings = await fetch(wbServer.url + '/api/packs/catalog').then(r => r.json())
+    const source = recordings.find(e => e.pack === 'nox' && e.dur >= 1)
+    const fixture = join(work, 'sources', source.pack, source.id.slice(source.pack.length + 1))
+    mkdirSync(dirname(fixture), { recursive: true })
+    execFileSync('ffmpeg', ['-v','error','-i',join(work,'toneA.mp3'),fixture])
+    const wav = await fetch(wbServer.url + '/api/packs/source?' + new URLSearchParams({id: source.id}), {headers: {Range:'bytes=0-7'}})
+    check(wav.status === 206 && (await wav.arrayBuffer()).byteLength === 8, 'catalog recording streams with byte ranges from the configured pack root')
+    const allCues = () => fetch(wbServer.url + '/api/packs/cues').then(r => r.json())
+    const original = (await allCues()).find(c => c.id === 'sfx/world_car_horn')
+    const edit = (action, body) => fetch(wbServer.url + '/api/packs/' + action, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
+    const selection = {id:original.id,revision:original.revision,source:source.id,start:0.1,duration:0.5}
+    const preview = await edit('preview',selection)
+    check(preview.ok && preview.headers.get('content-type') === 'audio/mpeg' && (await preview.arrayBuffer()).byteLength > 500 &&
+      (await allCues()).find(c => c.id === original.id).revision === original.revision, 'preview renders the selected cut without changing game playback')
+    const assigned = await edit('assign',selection).then(r => r.json())
+    const effective = withRecordings(lib.loadFullManifest(), readOverlay(join(work,'.recorded-sound')))
+    check(assigned.edited && effective.sfx.world_car_horn.files[0] === assigned.files[0] && effective.sfx.world_car_horn.from[0] === source.id,
+      'assign changes the manifest the local game resolves and records source provenance')
+    check((await edit('assign',selection)).status === 409, 'stale tab cannot overwrite a newer assignment')
+    check((await edit('assign',{...selection,revision:assigned.revision,start:source.dur})).status === 400, 'out-of-range cut is rejected')
+    const restored = await edit('restore',{id:original.id,revision:assigned.revision}).then(r => r.json())
+    check(!restored.edited && restored.revision === original.revision, 'restore recovers the original game variations')
 
     const tsRes = await fetch(`${wbServer.url}/api/status`, {
       headers: { Host: 'mac.tail20c5e9.ts.net:10150', Origin: 'https://mac.tail20c5e9.ts.net:10150' },

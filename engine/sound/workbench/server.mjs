@@ -12,10 +12,11 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { stripTypeScriptTypes } from 'node:module'
-import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { foreign, named } from '../../guard.mjs'
 import {
+  analyzeAudioFile,
   AudioLibraryService,
   DEFAULT_RUNTIME_PATH,
   MAX_UPLOAD_BYTES,
@@ -23,6 +24,8 @@ import {
   sanitizeStationForPublic,
   sanitizeStatusForPublic,
 } from './library.mjs'
+import { bundledDir, localDir } from '../packs/overlay.mjs'
+import { PackAssignments, packEntries } from './packs.mjs'
 import { createAudioMcpHandler } from './mcp.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -210,6 +213,8 @@ export async function createAudioWorkbenchServer({
   host = '127.0.0.1',
   outDir,
   catalogPath,
+  overlayDir,
+  packRoot,
   stagingDir,
   runtimePath = DEFAULT_RUNTIME_PATH,
   writeRuntimeState = true,
@@ -260,6 +265,11 @@ export async function createAudioWorkbenchServer({
     ...(fetchImpl ? { fetchImpl } : {}),
     blockPrivateUrls: hosted,
     onChange: broadcast,
+  })
+
+  const assignments = new PackAssignments({
+    outDir: library.outDir, packRoot,
+    overlayDir: overlayDir || (library.outDir === bundledDir ? localDir : join(dirname(library.outDir), '.recorded-sound')),
   })
 
   let boundUrl = null
@@ -348,7 +358,7 @@ export async function createAudioWorkbenchServer({
           }
           return sendText(res, 200, html, MIME['.html'])
         }
-        if (readable && (path === '/app.js' || path === '/styles.css')) {
+        if (readable && (path === '/app.js' || path === '/cue-map.js' || path === '/styles.css')) {
           const filePath = join(publicDir, path.slice(1))
           if (!existsSync(filePath)) return sendText(res, 404, 'Not found')
           if (method === 'HEAD') {
@@ -361,6 +371,28 @@ export async function createAudioWorkbenchServer({
         if (readable && /^\/(kit|blocks|probe)\//.test(path)) {
           return serveKitFile(res, path)
         }
+      }
+
+      if (path.startsWith('/api/packs/')) {
+        if (!requireOwner()) return
+        if (readable && path === '/api/packs/catalog') return sendJson(res, 200, packEntries)
+        if (readable && path === '/api/packs/cues') return sendJson(res, 200, assignments.cues())
+        if (readable && path === '/api/packs/waveform') {
+          const { path: file } = assignments.source(url.searchParams.get('id'))
+          return sendJson(res, 200, analyzeAudioFile(file))
+        }
+        if (readable && (path === '/api/packs/source' || path === '/api/packs/clip')) {
+          const file = path.endsWith('/source') ? assignments.source(url.searchParams.get('id')).path : assignments.clip(url.searchParams.get('file'))
+          return serveAudioFile(req, res, dirname(file), encodeURIComponent(basename(file)))
+        }
+        const edit = path.match(/^\/api\/packs\/(preview|assign|restore)$/)
+        if (method === 'POST' && edit) {
+          if (!req.headers['content-type']?.startsWith('application/json')) return sendJson(res, 415, { error: 'Expected JSON' })
+          const result = await assignments.edit(await readJson(req, 8192), edit[1])
+          if (edit[1] === 'preview') return sendText(res, 200, result, 'audio/mpeg')
+          return sendJson(res, 200, result)
+        }
+        return sendJson(res, 404, { error: 'Unknown pack operation' })
       }
 
       // ── Audio Files (saved pack + staged drafts) ────────────────────────

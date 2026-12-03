@@ -32,6 +32,10 @@ node engine/sound/packs/build.mjs hit_brick bed:rain     # rebuild selected reci
 node engine/sound/packs/verify.mjs                      # decode and check the finished mix
 ```
 
+## Choosing recordings in the studio
+
+Run `npm run audio` and open [Game cue map](http://127.0.0.1:5750/?view=cue-map). The map searches the catalog in memory and previews WAVs on demand. Choose a cue to inspect its current sources or try a cut from either pack. Edits are saved in the local overlay’s assignments.json file and take precedence over built recipes on the next game load. Restore a cue to remove its assignment. The standard release bank stays separate. A hosted workbench needs the extracted WAVs under `VW_SOUND_PACKS` and a writable `.recorded-sound` beside its custom audio output directory.
+
 ## What the game uses
 
 Eleven footstep surfaces, surface-specific landings, jumps, hard-fall voices, swimming and splashes, thunder,
