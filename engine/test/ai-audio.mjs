@@ -258,6 +258,11 @@ try {
     writeFileSync(join(importDir, 'baydrive.mp3'), readFileSync(radioWav))
     const imp = importLocalAudio(importDir, packDir)
     check(imp.imported === 1 && imp.manifest.radio.baydrive?.source === 'flow-music', 'Flow Music --import processes exported tracks and merges into manifest.json')
+    imp.manifest.radio.baydrive.tracks = [
+      { ...imp.manifest.radio.baydrive, id: 'first' },
+      { ...imp.manifest.music.town, id: 'second' },
+    ]
+    writeFileSync(join(packDir, 'manifest.json'), JSON.stringify(imp.manifest))
     const townDur = probeDuration(join(packDir, imp.manifest.music.town.file))
     const brickDur = probeDuration(join(packDir, imp.manifest.sfx.hit_brick.files[0]))
     check(townDur > 2 && brickDur > 0.15 && brickDur < 0.6, `processed MP3 durations valid (music/town ${townDur.toFixed(2)}s, sfx/hit_brick ${brickDur.toFixed(2)}s)`)
@@ -412,6 +417,18 @@ try {
       const slamAudio = await take(tSlam, tSlam + 0.4)
       const musicPeak = Math.max(ears.peak(slamAudio.l), ears.peak(slamAudio.r))
       check(musicPeak > 0.1 && musicPeak <= CEILING + 0.002, `combined AI music + 12 simultaneous hits stays strictly under -1 dBFS ceiling (peak ${ears.db(musicPeak).toFixed(2)} dB)`)
+
+      await page.evaluate(() => globalThis.__aiTest.v.ai.playTrack('radio', 'baydrive'))
+      for (const [skip, index, id] of [[false, 0, 'first'], [true, 1, 'second'], [true, 0, 'first']]) {
+        if (skip) await page.evaluate(() => globalThis.__aiTest.v.ai.stepStationTrack('baydrive'))
+        await page.waitForFunction((i) => {
+          const pos = globalThis.__aiTest.v.ai.getTrackPosition('baydrive')
+          return pos?.trackIndex === i && pos.offsetSec > 0.05
+        }, index, { timeout: 5000 })
+        const selected = await page.evaluate(() => globalThis.__aiTest.v.ai.currentRadioTrack('baydrive')?.id)
+        check(selected === id, `playing track and selected track agree after tuning or skipping to ${id}`)
+        if (selected !== id) break
+      }
 
       const switched = await page.evaluate(() => {
         const { v, music } = globalThis.__aiTest
