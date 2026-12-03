@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-01T08:45:48.185Z",
+  "updatedAt": "2026-12-03T07:00:34.504Z",
   "items": {
     "radio/baydrive/fog_over_embarcadero": {
       "title": "Fog Over Embarcadero",
@@ -226,6 +226,76 @@
       "crossfadeSec": 0,
       "durationSec": 160.63,
       "updatedAt": "2026-12-01T08:45:48.185Z"
+    },
+    "radio/baydrive/afterburn_on_army": {
+      "title": "Afterburn on Army",
+      "artist": "Voxelwright",
+      "provider": "upload",
+      "model": "original",
+      "prompt": "E minor outrun with a brass hook, octave bass and tom fills.",
+      "bpm": 132,
+      "lufs": -14,
+      "bitrate": "112k",
+      "loop": false,
+      "crossfadeSec": 0,
+      "durationSec": 117.86,
+      "updatedAt": "2026-12-03T07:00:34.504Z"
+    },
+    "radio/baydrive/saltwater_vhs": {
+      "title": "Saltwater VHS",
+      "artist": "Voxelwright",
+      "provider": "upload",
+      "model": "original",
+      "prompt": "Glass FM keys and high chimes over a syncopated coastal groove in F sharp major.",
+      "bpm": 108,
+      "lufs": -14,
+      "bitrate": "112k",
+      "loop": false,
+      "crossfadeSec": 0,
+      "durationSec": 125.94,
+      "updatedAt": "2026-12-03T07:00:34.504Z"
+    },
+    "radio/baydrive/sutro_afterimage": {
+      "title": "Sutro Afterimage",
+      "artist": "Voxelwright",
+      "provider": "upload",
+      "model": "original",
+      "prompt": "D Dorian electro with a clipped sync lead and an answering bass phrase.",
+      "bpm": 124,
+      "lufs": -14,
+      "bitrate": "112k",
+      "loop": false,
+      "crossfadeSec": 0,
+      "durationSec": 125.37,
+      "updatedAt": "2026-12-03T07:00:34.504Z"
+    },
+    "radio/baydrive/pacific_in_reverse": {
+      "title": "Pacific in Reverse",
+      "artist": "Voxelwright",
+      "provider": "upload",
+      "model": "original",
+      "prompt": "A minor half-time drums, a reed synth duet and wide pads.",
+      "bpm": 114,
+      "lufs": -14,
+      "bitrate": "112k",
+      "loop": false,
+      "crossfadeSec": 0,
+      "durationSec": 119.39,
+      "updatedAt": "2026-12-03T07:00:34.504Z"
+    },
+    "radio/baydrive/last_exit_daybreak": {
+      "title": "Last Exit Daybreak",
+      "artist": "Voxelwright",
+      "provider": "upload",
+      "model": "original",
+      "prompt": "E flat minor octave synths over a double-time arpeggio and climbing chorus.",
+      "bpm": 140,
+      "lufs": -14,
+      "bitrate": "112k",
+      "loop": false,
+      "crossfadeSec": 0,
+      "durationSec": 124.93,
+      "updatedAt": "2026-12-03T07:00:34.504Z"
     }
   },
   "stations": [
@@ -313,7 +383,7 @@
           "bpm": 132,
           "loop": false,
           "source": "original",
-          "sha256": "fe10d88fd7fd2afa"
+          "sha256": "ef0b826cc2d63f4e"
         },
         {
           "id": "saltwater_vhs",
@@ -324,7 +394,7 @@
           "bpm": 108,
           "loop": false,
           "source": "original",
-          "sha256": "599a5ceb7616ee93"
+          "sha256": "54d94958d1a03bf9"
         },
         {
           "id": "sutro_afterimage",
@@ -335,7 +405,7 @@
           "bpm": 124,
           "loop": false,
           "source": "original",
-          "sha256": "24e312fd34a06e77"
+          "sha256": "45200fe6e0356f48"
         },
         {
           "id": "pacific_in_reverse",
@@ -346,7 +416,7 @@
           "bpm": 114,
           "loop": false,
           "source": "original",
-          "sha256": "68b921191f0f428e"
+          "sha256": "5419bf3a7b98f7ee"
         },
         {
           "id": "last_exit_daybreak",
@@ -357,7 +427,7 @@
           "bpm": 140,
           "loop": false,
           "source": "original",
-          "sha256": "fd96ca128247e473"
+          "sha256": "ace9bd300e2ae290"
         }
       ]
     },

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-01T08:45:48.026Z",
+  "generatedAt": "2026-12-03T07:00:34.504Z",
   "music": {
     "town": {
       "file": "music/town.mp3",
@@ -143,7 +143,7 @@
           "bpm": 132,
           "loop": false,
           "source": "original",
-          "sha256": "fe10d88fd7fd2afa"
+          "sha256": "ef0b826cc2d63f4e"
         },
         {
           "id": "saltwater_vhs",
@@ -154,7 +154,7 @@
           "bpm": 108,
           "loop": false,
           "source": "original",
-          "sha256": "599a5ceb7616ee93"
+          "sha256": "54d94958d1a03bf9"
         },
         {
           "id": "sutro_afterimage",
@@ -165,7 +165,7 @@
           "bpm": 124,
           "loop": false,
           "source": "original",
-          "sha256": "24e312fd34a06e77"
+          "sha256": "45200fe6e0356f48"
         },
         {
           "id": "pacific_in_reverse",
@@ -176,7 +176,7 @@
           "bpm": 114,
           "loop": false,
           "source": "original",
-          "sha256": "68b921191f0f428e"
+          "sha256": "5419bf3a7b98f7ee"
         },
         {
           "id": "last_exit_daybreak",
@@ -187,7 +187,7 @@
           "bpm": 140,
           "loop": false,
           "source": "original",
-          "sha256": "fd96ca128247e473"
+          "sha256": "ace9bd300e2ae290"
         }
       ]
     },
@@ -1298,7 +1298,7 @@
           "bpm": 132,
           "loop": false,
           "source": "original",
-          "sha256": "fe10d88fd7fd2afa"
+          "sha256": "ef0b826cc2d63f4e"
         },
         {
           "id": "saltwater_vhs",
@@ -1309,7 +1309,7 @@
           "bpm": 108,
           "loop": false,
           "source": "original",
-          "sha256": "599a5ceb7616ee93"
+          "sha256": "54d94958d1a03bf9"
         },
         {
           "id": "sutro_afterimage",
@@ -1320,7 +1320,7 @@
           "bpm": 124,
           "loop": false,
           "source": "original",
-          "sha256": "24e312fd34a06e77"
+          "sha256": "45200fe6e0356f48"
         },
         {
           "id": "pacific_in_reverse",
@@ -1331,7 +1331,7 @@
           "bpm": 114,
           "loop": false,
           "source": "original",
-          "sha256": "68b921191f0f428e"
+          "sha256": "5419bf3a7b98f7ee"
         },
         {
           "id": "last_exit_daybreak",
@@ -1342,7 +1342,7 @@
           "bpm": 140,
           "loop": false,
           "source": "original",
-          "sha256": "fd96ca128247e473"
+          "sha256": "ace9bd300e2ae290"
         }
       ]
     },
