@@ -295,6 +295,11 @@ export class GameSessionHub {
     this.#loadRuntime = loadRuntime
   }
 
+  /** Capture the renderer's QA buffers as JSON-compatible arrays. */
+  bufferCapture(sessionId) {
+    return this.invoke({ sessionId, op: 'bufferCapture', access: 'observe' })
+  }
+
   /** Compare optional QA captures without opening a game session. */
   diffBufferCaptures(...args) {
     return diffBufferCaptures(...args)
