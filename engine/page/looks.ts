@@ -908,7 +908,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   // core is sized in output pixels, even when dynamic resolution coarsens visibility.
   if (mode == 6u && hasVis && surfC.tag != 0u && inkStrength > 0.0) {
     let material = v0.w & 15u;
-    if (material >= 6u && material != 13u) {
+    if (material >= 8u && material != 13u) {
       let sub = fract(sampleUv * auxSize) - 0.5;
       let x = loadSurfSample(auxPx + vec2i(select(-1, 1, sub.x > 0.0), 0), auxMaxI, true, hasDepth);
       let y = loadSurfSample(auxPx + vec2i(0, select(-1, 1, sub.y > 0.0)), auxMaxI, true, hasDepth);
