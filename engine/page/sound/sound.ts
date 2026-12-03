@@ -82,6 +82,7 @@ export interface Sound {
   /** Google AI (Lyria 3 / Flow Music) audio playback layer (optional for offline test doubles). */
   readonly ai?: AiAudio
   /** Attaches or clears a live voxel-acoustics probe used by `hear()` for wall occlusion and breach diffraction. */
+  vehicleAcoustics?(packet: Float32Array, dt: number): void
   setAcoustics?(probe: AcousticProbe | null): void
   /** Applies a 20-float Rust `RoomSignature` buffer atomically to the synthesiser's room FDN and early-reflection taps. */
   acoustics?(room: RoomAcoustics | Float32Array): void
@@ -103,8 +104,9 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   if (session) try { session.type = 'playback' } catch { /* an older Safari: the switch decides */ }
   const context = new AudioContext({ latencyHint: 'interactive' })
   await context.audioWorklet.addModule(new URL('./dsp.ts', import.meta.url))
-  const node = new AudioWorkletNode(context, 'village-voice', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] })
-  const ai = createAiAudio(context, { manifestUrl: opts.aiManifestUrl, initialMode: opts.aiMode })
+  const vehicle = new URLSearchParams(location.search).get('acoustics') === '1'
+  const node = new AudioWorkletNode(context, 'village-voice', { processorOptions: { vehicle }, numberOfInputs: vehicle ? 1 : 0, numberOfOutputs: 1, outputChannelCount: [2] })
+  const ai = createAiAudio(context, { vehicleInput: vehicle ? node : undefined, manifestUrl: opts.aiManifestUrl, initialMode: opts.aiMode })
   // Merge AudioWorklet synth and Google AI sample/music buses into one master ceiling stage (-1 dBFS) -> out -> destination.
   const mix = context.createGain()
   const limiter = context.createWaveShaper()
@@ -117,7 +119,10 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   limiter.connect(out)
   out.connect(context.destination)
   let told: Told | null = null
-  node.port.onmessage = (e: MessageEvent<Told>) => { told = e.data }
+  node.port.onmessage = (e: MessageEvent<Told | 'stats-ready'>) => {
+    if (e.data === 'stats-ready') node.port.postMessage('stats')
+    else told = e.data
+  }
 
   // Any touch or key starts it, and starts it again after a call, a lock or a switch of apps has stopped it.
   let hidden = false
@@ -241,6 +246,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       probe = next
       clearPathCache()
     },
+    vehicleAcoustics(packet, dt) { node.port.postMessage({ vehicle: packet, dt }) },
     acoustics(room) {
       const raw = room instanceof Float32Array ? room : room.raw
       if (raw.length >= 1 && Number.isFinite(raw[0])) roomEnclosure = Math.max(0, Math.min(1, raw[0]))

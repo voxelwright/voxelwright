@@ -310,6 +310,7 @@ export function createAudioBufferCache<T extends AudioBufferLike>(
 export function createAiAudio(
   context: AudioContext,
   opts: {
+    vehicleInput?: AudioNode
     manifestUrl?: string
     initialMode?: 'ai' | 'synth'
     cacheCapBytes?: number
@@ -836,7 +837,9 @@ export function createAiAudio(
     src.connect(filter)
     filter.connect(panner)
     panner.connect(gain)
-    gain.connect(worldInput)
+    const driven = name === 'engine' || name === 'engine_high' || name === 'turbo' || name === 'tire' || name === 'road' ||
+      name === 'ev_hum' || name === 'ev_motor' || name === 'scooter_motor' || name === 'scooter_roll'
+    gain.connect(driven && opts.vehicleInput ? opts.vehicleInput : worldInput)
     src.start(context.currentTime, Math.random() * Math.max(0.01, buf.duration * 0.5))
 
     const bed: ActiveBed = { source: src, gain, panner, filter }
@@ -1116,7 +1119,8 @@ export function createAiAudio(
     panner.connect(gain)
 
     const dest =
-      o.bus === BUS.head ? headBusGain
+      o.bus === BUS.vehicle && opts.vehicleInput ? opts.vehicleInput
+      : o.bus === BUS.head ? headBusGain
       : o.bus === BUS.play ? playBusGain
       : o.bus === BUS.music ? musicInput
       : worldInput

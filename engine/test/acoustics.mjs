@@ -5,7 +5,7 @@
 //
 //   node engine/test/acoustics.mjs
 import { readFileSync } from 'node:fs'
-import { ACOUSTIC, BUS, CEILING, SET, Synth } from '../page/sound/dsp.ts'
+import { ACOUSTIC, BUS, CEILING, SET, Synth, VehicleAcoustics } from '../page/sound/dsp.ts'
 import {
   PATH_FLOATS,
   ROOM_FLOATS,
@@ -13,6 +13,7 @@ import {
   applyRoomAcoustics,
   createWasmAcoustics,
 } from '../page/sound/acoustics.ts'
+import { vehicleProbe } from '../page/sound/vehicle-probe.ts'
 import { compile } from '../page/sound/patch.ts'
 import { HIT, WORLD } from '../page/sound/kinds.ts'
 import { hearing } from '../page/sound/world.ts'
@@ -316,6 +317,77 @@ console.log('Safety, sample-rate independence (44.1 / 48 kHz), CEILING & timing'
   const rMed = roomMs[roomMs.length >> 1]
   const pMed = pathMs[pathMs.length >> 1]
   check(rMed < 2.0 && pMed < 1.0, `Wasm acoustic query speed: room(48 rays) median ${(rMed * 1000).toFixed(1)} us, breach path median ${(pMed * 1000).toFixed(1)} us`)
+}
+
+// Exercise the same five rays against edited Wasm cells and measure the
+// incremental DSP over seven quanta (a conservative 60 Hz frame at 48 kHz).
+{
+  const source = [bx + 0.5, skyY + 300.5, bz + 0.5]
+  const [x,y,z] = source.map(Math.floor)
+  const probe = vehicleProbe(core.world_kind)
+  const extent = (x1,x2,y1,y2,z1,z2,material) => [x+x1,x+x2,y+y1,y+y2,z+z1,z+z2,material]
+  pushBoxes([extent(30,31,-10,36,-100,100,7), extent(-31,-30,-10,36,-100,100,8), extent(-31,31,35,36,-100,100,12)])
+  const sig = probe(source, source, 0, 0, 1).slice()
+  check(sig[1] === 1 && Math.abs(sig[2] - 59/3430) < 1e-6 && sig[4] > 0.99 && sig[8] < -0.99 && sig[9] < sig[5], 'tunnel has bilateral image sources, face-accurate delay and material damping')
+  pushBoxes([extent(30,31,-10,36,-100,100,13)])
+  check(probe(source, source, 0, 0, 0)[1] === 0 && probe(source, source, 0, 0, 0)[3] === 0, 'foliage replacing concrete removes the right reflection and tunnel')
+  const rate = 48000, block = 128
+  const tone = Float32Array.from({length: block}, (_,i) => 0.25 * Math.sin(2 * Math.PI * i / 64))
+  const l = new Float32Array(block), r = l.slice(), fx = new VehicleAcoustics(rate)
+  let previous = 0, jump = 0
+  for (let k = 0; k < 450; k++) {
+    if (k % 50 === 0) {
+      sig[0] = Number(k % 100 === 0)
+      sig[2] = k % 100 === 0 ? 0.013 : 0.09
+      sig[3] = k % 150 === 0 ? 0 : 0.25
+      fx.update(sig)
+    }
+    l.fill(0); r.fill(0)
+    fx.mix(tone,tone,l,r,block)
+    for (const sample of l) {
+      jump = Math.max(jump,Math.abs(sample - previous))
+      previous = sample
+    }
+  }
+  check(jump < 0.05, `camera/window switches, lost wall and 77 ms delay jumps on a 750 Hz tone: largest sample step ${jump.toFixed(4)} FS`)
+
+  // Analyze just the reflection by subtracting the unchanged dry carrier.
+  for (const sign of [-1, 1]) {
+    const moving = new VehicleAcoustics(rate), path = new Float32Array(22)
+    const quantum = 800, samples = Float32Array.from({length:quantum},(_,i) => 0.2*Math.sin(2*Math.PI*i/48))
+    const left = new Float32Array(quantum), right = left.slice()
+    let crossings = 0, last = 0
+    for (let frame = 0; frame < 100; frame++) {
+      path.set([0.08 + sign*frame*0.0005, 0.3, 0, 7000], 2)
+      moving.update(path)
+      for (let i = 0; i < quantum; i++) samples[i] = 0.2*Math.sin(2*Math.PI*(frame*quantum+i)/48)
+      left.fill(0); right.fill(0)
+      moving.mix(samples,samples,left,right,quantum)
+      for (let i = 0; i < quantum; i++) {
+        const wet = left[i] - samples[i]
+        if (frame >= 40 && wet > 0 && last <= 0) crossings++
+        last = wet
+      }
+    }
+    check(Math.abs(crossings - (1000 - 30*sign)) <= 2, `1 kHz moving image, path slope ${sign*0.03}: reflected ${crossings} Hz`)
+  }
+
+  sig.set([0.042,0.16,0.4,7200],10)
+  sig[0] = sig[1] = 1
+  fx.update(sig)
+  const costs = [], scans = []
+  for (let i = 0; i < 1200; i++) {
+    const t = performance.now()
+    probe(source,source,0,0,1)
+    const mid = performance.now()
+    for (let k = 0; k < 7; k++) {
+      l.fill(0); r.fill(0); fx.mix(tone,tone,l,r,block)
+    }
+    if (i >= 200) { costs.push(performance.now()-mid); scans.push(mid-t) }
+  }
+  const p95 = a => a.sort((a,b) => a-b)[Math.floor(a.length*0.95)]
+  const scan = p95(scans), audio = p95(costs)
+  check(scan + audio < 0.5, `vehicle CPU p95 (1000 frames): Wasm scan ${scan.toFixed(3)} ms + 896 DSP samples ${audio.toFixed(3)} ms`)
 }
 
 if (failures.length) {

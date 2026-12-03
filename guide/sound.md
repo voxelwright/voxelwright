@@ -426,3 +426,13 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 `listen.mjs` records a clip for someone who was not there; it measures nothing. No check can say whether a hammer on brick sounds like one. That is what the lab is for.
 
 The [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/game-sound/SKILL.md) holds the sources, measurements and limits behind all of this. The kit's interface cues in `engine/kit/src/core/sound.js` (recorded switch clicks and a few short synthesized cues) are separate from this engine; see [the kit](/kit).
+
+## Vehicle acoustics prototype
+
+Add `acoustics=1` to the realm URL and reload. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Remove the flag and reload for the original mix. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
+
+Five rays read the edited 10 cm world around the driven vehicle each frame. The four horizontal rays reach 12.5 m and the roof ray reaches 6.5 m. Up to four voxel faces return directional echoes whose pitch follows the changing mirror-to-ear distance. Glass, concrete, steel and rock return brighter echoes than brick or plaster. Opposing lateral walls within 10 m and a roof feed the echoes back into a tunnel tail.
+
+Inside an enclosed cockpit, eight nonzero stereo impulse-response taps model arrivals from 1.3 to 41 ms. A damped feedback line extends the decay to a nominal 80 ms RT60. The synthetic response uses a measured cabin decay as its target. Tap placement is approximate. Each window's damage reduces the seal, with full damage opening it. The game currently has no separately operable car window or door. [Kaplanis, figure 7](https://vbn.aau.dk/ws/files/549544266/PHD_Neofytos_Kaplanis_E_pdf.pdf#page=45)
+
+Run `node engine/test/acoustics.mjs` after building the core to check tunnel geometry, Doppler, transition sample steps and CPU on the current machine. The fixed vehicle buffers occupy about 105.2 KiB, including two mix blocks and control data. Browser overhead and whole-tab iPhone memory require a device measurement.
