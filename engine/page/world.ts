@@ -6,7 +6,18 @@
 // words, and tells the shader which part of each box is whole enough to march.
 import { streamForColumn, type Edit } from './edits.ts'
 import { releaseBuffer } from './wasm.ts'
-import type { Answer, Ask } from './worker.ts'
+import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, WorkerAnswer } from './worker.ts'
+import {
+  cableKindToCode,
+  type CableChainPartSpec,
+  type CableSnapRecord,
+  type EqsCandidateRecord,
+  type PancakeEventRecord,
+  type SightSampleRecord,
+  type SteamEventRecord,
+  type StressCreakRecord,
+  type ThrusterPartSpec,
+} from './contraptions.ts'
 import { BAY, share, silent, TIER } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
 
@@ -251,7 +262,7 @@ function holdsFiner(words: Int32Array): boolean {
 }
 
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, whether it is draining to recycle, and how to let it go. */
-interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; wasmBytes: number; retiring: boolean; lose: (failure?: MakerFailure, wait?: number) => void }
+interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; retiring: boolean; lose: (failure?: MakerFailure, wait?: number) => void }
 
 /** Shared zero-run words buffer replacing pruned distant `Runs`/`Rows` edits on phone while preserving each tombstone's `box` so `world.swap([])` and `sun.spoil()` still invalidate every resident GPU sector and shadow tile (#544). */
 const PRUNED_WORDS = Int32Array.of(2, 0)
@@ -287,6 +298,10 @@ export class World {
   private workers: Maker[] = []
   private asks: { level: number; sx: number; sz: number; y0: number; y1: number; rank: number }[] = []
   private nextId = 1
+  private nextPillarId = 1
+  private pillarPending = new Map<number, { resolve: (reply: PillarAnswer) => void; reject: (err: Error) => void }>()
+  /** Optional callback receiving drained systemic physics & chemistry events from workers (#601). */
+  onPillarEvents: ((events: DrainedPillarEvents) => void) | null = null
   private edits: Edit[] = []
   private editsBytes = 0
   /**
@@ -331,37 +346,54 @@ export class World {
   /** A maker of sectors (worker.ts). One that fails is let go and another hired: what it was making is asked again. */
   private hire(): Maker {
     const worker = share(new Worker(new URL(`./worker.ts${BAY}`, import.meta.url), { type: 'module' }))
-    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), wasmBytes: 0, retiring: false, lose: () => {} }
+    const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, retiring: false, lose: () => {} }
     if (this.core) worker.postMessage({ core: this.core })
-    worker.onmessage = (e: MessageEvent<Answer>) => {
-      if (e.data.failed) {
-        this.holdColumn(e.data)
+    const isPillarAnswer = (msg: WorkerAnswer): msg is PillarAnswer => 'kind' in msg && msg.kind === 'pillars'
+    worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
+      if (isPillarAnswer(e.data)) {
+        const reply = e.data
+        slot.pillarIds.delete(reply.id)
+        if (typeof reply.wasmBytes === 'number') slot.wasmBytes = reply.wasmBytes
+        const pending = this.pillarPending.get(reply.id)
+        if (pending) {
+          this.pillarPending.delete(reply.id)
+          if (reply.failed) pending.reject(new Error(reply.failed))
+          else {
+            if (this.onPillarEvents) this.onPillarEvents(reply.events)
+            pending.resolve(reply)
+          }
+        }
+        return
+      }
+      const msg = e.data
+      if (msg.failed) {
+        this.holdColumn(msg)
         if (this.core && ++this.coreFails >= 3) {
           const droppedUrl = this.core
           this.core = null
           this.coreReverted = true
-          this.onCoreReverted?.({ url: droppedUrl, failures: this.coreFails, message: String(e.data.failed) })
+          this.onCoreReverted?.({ url: droppedUrl, failures: this.coreFails, message: String(msg.failed) })
         }
         lose({
           cause: 'failed',
-          message: String(e.data.failed).slice(0, 400),
-          ...(e.data.stack ? { stack: String(e.data.stack).slice(0, 2048) } : {}),
-          level: e.data.level,
-          sx: e.data.sx,
-          sz: e.data.sz,
+          message: String(msg.failed).slice(0, 400),
+          ...(msg.stack ? { stack: String(msg.stack).slice(0, 2048) } : {}),
+          level: msg.level,
+          sx: msg.sx,
+          sz: msg.sz,
         })
         return
       }
-      if (typeof e.data.wasmBytes === 'number') slot.wasmBytes = e.data.wasmBytes
+      if (typeof msg.wasmBytes === 'number') slot.wasmBytes = msg.wasmBytes
       slot.busy = Math.max(0, slot.busy - 1)
-      slot.asked.delete(e.data.id)
-      slot.askedAt.delete(e.data.id)
-      slot.askedInfo.delete(e.data.id)
+      slot.asked.delete(msg.id)
+      slot.askedAt.delete(msg.id)
+      slot.askedInfo.delete(msg.id)
       try {
-        this.take(e.data)
+        this.take(msg)
       } finally {
-        releaseBuffer(e.data.words?.buffer)
-        releaseBuffer(e.data.sizes?.buffer)
+        releaseBuffer(msg.words?.buffer)
+        releaseBuffer(msg.sizes?.buffer)
       }
       // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
       // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
@@ -370,7 +402,7 @@ export class World {
         slot.retiring = true
         this.lastRecycleAt = recycleNow
       }
-      if (slot.retiring && slot.busy === 0) {
+      if (slot.retiring && slot.busy === 0 && slot.pillarIds.size === 0) {
         this.recycle(slot)
       }
     }
@@ -392,6 +424,17 @@ export class World {
     const lose = (slot.lose = (failure?: MakerFailure, wait = 0) => {
       if (!this.workers.includes(slot)) return
       worker.terminate()
+      if (slot.pillarIds.size) {
+        const msg = failure ? `worker lost (${failure.cause}): ${failure.message}` : 'worker terminated'
+        for (const pid of slot.pillarIds) {
+          const pending = this.pillarPending.get(pid)
+          if (pending) {
+            this.pillarPending.delete(pid)
+            pending.reject(new Error(msg))
+          }
+        }
+        slot.pillarIds.clear()
+      }
       this.stats.crashed++
       if (failure) this.stats.lastFailure = failure
       const lost = slot.asked
@@ -822,6 +865,135 @@ export class World {
     return { busy, maxAskMs: Math.round(maxAskMs), wasmBytes: this.workers.map((w) => w.wasmBytes) }
   }
 
+  /** Dispatches one batch of Wave 2C-1 pillar commands to a worker core and returns its typed results & drained events (#601). */
+  runPillars(commands: readonly PillarCommand[], opts: { drain?: boolean } = {}): Promise<PillarAnswer> {
+    let target: Maker | null = null
+    for (const w of this.workers) {
+      if (w.retiring) continue
+      if (!target || w.busy + w.pillarIds.size < target.busy + target.pillarIds.size) target = w
+    }
+    if (!target) return Promise.reject(new Error('no active worker available for pillar commands'))
+    const id = this.nextPillarId++
+    const ask: PillarAsk = { kind: 'pillars', id, commands, ...(opts.drain ? { drain: true } : {}) }
+    return new Promise<PillarAnswer>((resolve, reject) => {
+      this.pillarPending.set(id, { resolve, reject })
+      target!.pillarIds.add(id)
+      target!.worker.postMessage(ask)
+    })
+  }
+
+  /** Drains queued systemic physics & chemistry events (`steam`, `electricArcs`, `cableSnaps`, `creaks`, `pancakes`, `updrafts`) from a worker core (#601). */
+  async drainPillarEvents(): Promise<DrainedPillarEvents> {
+    const reply = await this.runPillars([], { drain: true })
+    return reply.events
+  }
+
+  async addCableSpan(spec: CableChainPartSpec): Promise<number> {
+    const reply = await this.runPillars([{
+      op: 'cableAdd',
+      start: spec.start,
+      end: spec.end,
+      segments: spec.segments,
+      kind: cableKindToCode(spec.cableKind),
+      ...(spec.startCell ? { startCell: spec.startCell } : {}),
+      ...(spec.endCell ? { endCell: spec.endCell } : {}),
+    }])
+    return reply.results[0]?.value ?? 0
+  }
+
+  async severCablesAt(pos: readonly [number, number, number], radius: number): Promise<{ severed: number; snaps: CableSnapRecord[] }> {
+    const reply = await this.runPillars([{ op: 'cableSever', pos, radius }], { drain: true })
+    return { severed: reply.results[0]?.value ?? 0, snaps: reply.events.cableSnaps }
+  }
+
+  async addThruster(spec: ThrusterPartSpec): Promise<number> {
+    const reply = await this.runPillars([{
+      op: 'thrusterAdd',
+      bodyId: spec.bodyId,
+      localPos: spec.localPos,
+      localDir: spec.localDir,
+      maxThrust: spec.maxThrust,
+      throttle: spec.throttle,
+      fuelSeconds: Number.isFinite(spec.fuelSeconds) ? spec.fuelSeconds : 0,
+    }])
+    return reply.results[0]?.value ?? 0
+  }
+
+  async setThrusterThrottle(id: number, throttle: number): Promise<boolean> {
+    const reply = await this.runPillars([{ op: 'thrusterThrottle', id, throttle }])
+    return reply.results[0]?.ok ?? false
+  }
+
+  async addLiveWire(pos: readonly [number, number, number], voltage: number, radius: number): Promise<number> {
+    const reply = await this.runPillars([{ op: 'liveWireAdd', pos, voltage, radius }])
+    return reply.results[0]?.value ?? 0
+  }
+
+  async updateLiveWire(id: number, pos: readonly [number, number, number], active: boolean): Promise<boolean> {
+    const reply = await this.runPillars([{ op: 'liveWireUpdate', id, pos, active }])
+    return reply.results[0]?.ok ?? false
+  }
+
+  async removeLiveWire(id: number): Promise<boolean> {
+    const reply = await this.runPillars([{ op: 'liveWireRemove', id }])
+    return reply.results[0]?.ok ?? false
+  }
+
+  async extinguishFireCoupled(rainIntensity?: number): Promise<{ extinguished: number; steam: SteamEventRecord[] }> {
+    const reply = await this.runPillars([{ op: 'fireExtinguishCoupled', ...(rainIntensity !== undefined ? { rainIntensity } : {}) }], { drain: true })
+    return { extinguished: reply.results[0]?.value ?? 0, steam: reply.events.steam }
+  }
+
+  async queryUpdraft(pos: readonly [number, number, number]): Promise<[number, number, number]> {
+    const reply = await this.runPillars([{ op: 'queryUpdraft', pos }])
+    return reply.results[0]?.updraft ?? [0, 0, 0]
+  }
+
+  async analyzeStructuralStress(low: readonly [number, number, number], size: readonly [number, number, number]): Promise<{ maxStress: number; creaks: StressCreakRecord[] }> {
+    const reply = await this.runPillars([{ op: 'stressAnalyze', low, size }], { drain: true })
+    return { maxStress: reply.results[0]?.value ?? 0, creaks: reply.events.creaks }
+  }
+
+  async triggerPancakeCrush(at: readonly [number, number, number], massKg: number, speed: number, radius: number): Promise<{ stages: number; pancakes: PancakeEventRecord[] }> {
+    const reply = await this.runPillars([{ op: 'pancakeCrush', at, massKg, speed, radius }], { drain: true })
+    return { stages: reply.results[0]?.value ?? 0, pancakes: reply.events.pancakes }
+  }
+
+  async ragdollEnableReflexes(id: number): Promise<boolean> {
+    const reply = await this.runPillars([{ op: 'ragdollEnableReflexes', id }])
+    return reply.results[0]?.ok ?? false
+  }
+
+  async ragdollBlastCover(id: number, blastPos: readonly [number, number, number], intensity: number): Promise<boolean> {
+    const reply = await this.runPillars([{ op: 'ragdollBlastCover', id, blastPos, intensity }])
+    return reply.results[0]?.ok ?? false
+  }
+
+  async ragdollTryGrab(id: number, handBone: number, anchorPos: readonly [number, number, number]): Promise<boolean> {
+    const reply = await this.runPillars([{ op: 'ragdollTryGrab', id, handBone, anchorPos }])
+    return reply.results[0]?.ok ?? false
+  }
+
+  async ragdollReleaseGrab(id: number, handBone: number): Promise<boolean> {
+    const reply = await this.runPillars([{ op: 'ragdollReleaseGrab', id, handBone }])
+    return reply.results[0]?.ok ?? false
+  }
+
+  async ragdollActiveReflex(id: number): Promise<number> {
+    const reply = await this.runPillars([{ op: 'ragdollActiveReflex', id }])
+    return reply.results[0]?.value ?? 0
+  }
+
+  async sampleSight(from: readonly [number, number, number], to: readonly [number, number, number], luminance: number): Promise<SightSampleRecord> {
+    const reply = await this.runPillars([{ op: 'perceptionSampleSight', from, to, luminance }])
+    return reply.results[0]?.sight ?? { visibility: 0, glimpse: null }
+  }
+
+  async findLiveCover(observer: readonly [number, number, number], threat: readonly [number, number, number], radius: number): Promise<EqsCandidateRecord[]> {
+    const reply = await this.runPillars([{ op: 'eqsFindCoverLive', observer, threat, radius }])
+    return reply.results[0]?.cover ?? []
+  }
+
   /** Everything done to the world so far, in order. */
   done(): readonly Edit[] { return this.edits }
 
@@ -872,7 +1044,7 @@ export class World {
     }
     if (this.editsBytes > this.maxEditsBytes) this.pruneEdits()
     for (const w of this.workers) {
-      if (w.retiring && w.busy === 0) this.recycle(w)
+      if (w.retiring && w.busy === 0 && w.pillarIds.size === 0) this.recycle(w)
     }
     const now = performance.now()
     if (this.again.length) this.retry()
@@ -1350,6 +1522,7 @@ export class World {
     this.stats.refused += answer.refused
     this.stats.boxes[answer.level].ms += answer.ms
     this.stats.boxes[answer.level].made += answer.sizes.length
+    if (answer.pillarEvents && this.onPillarEvents) this.onPillarEvents(answer.pillarEvents)
     for (let i = 0; i < answer.sizes.length; i++) {
       const n = answer.sizes[i], sy = answer.y0 + i, from = at
       at += n
