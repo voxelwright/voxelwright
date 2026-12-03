@@ -214,9 +214,9 @@ export function createRadio(
   // Default station & resume policy:
   // - `?radio=0`: Radio Off
   // - `?radio=<id>` or `?radio=1`: that station (or Bay Drive FM), ready to play immediately on audio unlock
-  // - Headless / automated webdriver checks (without explicit storage or `?radio=`): Radio Off
-  // - Real human player: restores the last station/playlist used AND the exact playback moment where they stopped;
-  //   resumes automatically if left playing (FM), or stands ready on that station & timestamp if paused/stopped.
+  // - Without a query override or saved preference: Radio Off, including on first car entry.
+  // - A saved preference restores the last station/playlist and playback position.
+  //   FM resumes if left playing. Paused sources stand ready at the saved position.
   const qRadio = opts.query?.get('radio')
   const qSoundOff = opts.query?.get('sound') === '0'
   const isWebdriver = typeof navigator !== 'undefined' && navigator.webdriver === true
@@ -258,11 +258,12 @@ export function createRadio(
     return fallbackIndex < fmStations.length ? fallbackIndex : 1
   }
 
-  // Last non-off source used by the player (never overwritten by Radio Off so Play resumes where you stopped).
+  const initialStation = parseStation(qRadio)
+  // Remember the last tuned source so Play resumes it after the radio is turned off.
   let lastSource: { provider: ProviderId; stationId?: string; stationIndex: number; playlist: PlaylistItem | null } = {
     provider: 'fm',
-    stationId: qRadio !== undefined && qRadio !== null ? (parseStation(qRadio) > 0 ? fmStations[parseStation(qRadio)]?.id : 'baydrive') : (isWebdriver || qSoundOff) && !opts.storage ? 'off' : 'baydrive',
-    stationIndex: qRadio !== undefined && qRadio !== null ? parseStation(qRadio) : (isWebdriver || qSoundOff) && !opts.storage ? 0 : 1,
+    stationId: fmStations[initialStation]?.id,
+    stationIndex: initialStation,
     playlist: null,
   }
 
@@ -272,7 +273,7 @@ export function createRadio(
   let activeProvider: ProviderId = 'fm'
   let activePlaylist: PlaylistItem | null = null
   let pausedByUser = false
-  let explicitlyOff = (isWebdriver || qSoundOff) && !opts.storage && (qRadio === null || qRadio === undefined)
+  let explicitlyOff = initialStation === 0
   let pendingAutoStart = false
   let autoStartDelay = 0
   let radioConductor: ReturnType<typeof conductor> | null = null
@@ -283,16 +284,10 @@ export function createRadio(
 
   // Restore last saved human preference & playback moments (never overrides explicit `?radio=`).
   if (qRadio !== null && qRadio !== undefined) {
-    const idx = parseStation(qRadio)
-    if (idx > 0) {
-      current = idx
-      activeProvider = 'fm'
-      explicitlyOff = false
+    if (initialStation > 0) {
+      current = initialStation
       pendingAutoStart = !qSoundOff
       autoStartDelay = 0.05
-    } else {
-      current = 0
-      explicitlyOff = true
     }
   } else if (store && !qSoundOff) {
     try {

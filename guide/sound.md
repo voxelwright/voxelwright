@@ -231,7 +231,7 @@ Three things change while you drive.
 - Playback continues seamlessly between the landing page, walking on foot, and getting in or out of a car.
 - The radio remembers the last station or playlist you used and the exact track and timestamp where you stopped (`localStorage` `voxelwright.radio.pref`, with `ai.ts` `getTrackPosition` / `setTrackPosition` and YouTube `getCurrentTime` / `seekTo`), resuming from that moment when you press Play, switch back to that station, or reload the page.
 - The now-playing line and the station toast name the song and the station, never the model or synth that made it; `test/radio.mjs` fails if a generator credit shows.
-- It defaults to Bay Drive FM on first car entry for a person and off when `navigator.webdriver` is set, unless `?radio=` says otherwise.
+- The radio starts off for new players and stays off when they enter a car. Press N or Play to start Bay Drive FM, or choose a station in the Radio picker. A `?radio=` override can set the starting station.
 
 Open the picker from the Radio key (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), `Shift+N` (`R` while driving), Radio in settings, or by tapping the station toast. YouTube plays through its embedded player. Spotify and Apple Music are behind `?radio_providers=all` and require provider configuration. The horn and crashes also duck streaming audio. Whenever radio is active, `pwa.ts` mirrors the active station or streaming track to `navigator.mediaSession` so lock screens, Control Center and hardware media keys control playback and station or track changes.
 
