@@ -80,7 +80,7 @@ const look = (page) => page.evaluate(() => {
     const top = scrolls ? s.top - sky.scrollTop : s.top
     const bottom = scrolls ? top + Math.max(sky.scrollHeight + sky.offsetHeight - sky.clientHeight, s.height) : s.bottom
     if (s.left < -0.5 || s.right > innerWidth + 0.5 || s.top < -0.5 || s.bottom > innerHeight + 0.5) out.push('Settings panel')
-    const ctl = [...sky.querySelectorAll('.deck-tabs > [role="tab"], header, .vx-toggle-group > label, .vx-slider, .vx-toggle, .capture > .vx-button, .foot > .vx-button')].filter(vis)
+    const ctl = [...sky.querySelectorAll('.deck-tabs > [role="tab"], header, .vx-toggle-group > label, .vx-slider, .vx-toggle, .capture > .vx-button, .foot .vx-button')].filter(vis)
     const labelOf = (el) => (el.textContent.trim() || el.className).slice(0, 24)
     for (let i = 0; i < ctl.length; i++) {
       const a = ctl[i].getBoundingClientRect()
@@ -262,6 +262,11 @@ try {
         await firstControl.dispose()
         await page.keyboard.press('Escape')
         check(await panel.isHidden() && await gear.evaluate(el => el === document.activeElement), 'Escape closes Settings and returns focus to its gear')
+        await gear.press('Enter')
+        await panel.locator('.more').click()
+        check(await panel.locator('.reset').isVisible() && await panel.locator('.report').isVisible(), 'More reveals reset and feedback during play')
+        await panel.locator('.deck-done').click()
+        check(await panel.isHidden() && await page.evaluate(() => engine.first.engaged), 'Done closes the menu and stays in play')
         await page.setViewportSize(SIZES.desk.viewport)
       }
       await page.evaluate(() => globalThis.engine.explore.back())

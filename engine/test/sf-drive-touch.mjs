@@ -181,7 +181,9 @@ try {
   check(afterSettings?.throttle === 0, `closed again, auto gas waits for a touch again (${afterSettings?.throttle})`)
   await touch('touchStart', 6, ...fold); await touch('touchEnd', 6); await settle(500)
 
-  // The Controls sheet, from Settings.
+  // The Controls sheet is under More during play.
+  await page.locator('#realm .sky .more').tap()
+  await page.locator('#realm .sky .controls').scrollIntoViewIfNeeded()
   const ctl = await page.evaluate(() => { const b = document.querySelector('#realm .sky .controls'); if (!b || !b.checkVisibility()) return null; const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })
   check(!!ctl, 'Settings has Controls… by touch')
   if (ctl) { await touch('touchStart', 7, ...ctl); await touch('touchEnd', 7) }

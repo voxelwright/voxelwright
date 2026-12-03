@@ -54,7 +54,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Drift (handbrake) | Hold Space | Hold Drift (beside Gas) | A / Cross (analog) |
 | Boost | Hold Shift | Hold Boost (above Gas) | B / Circle |
 | Burnout, then launch | Hold W and Space at a standstill, then let go of Space | Hold Gas and Drift at a standstill, then let go of Drift | RT and A, then let go of A |
-| Change how touch drives | - | Settings, Controls… | - |
+| Change how touch drives | - | Settings → More → Controls… | - |
 | Next camera | C | Cam (top-right utility rail) | RB or D-pad down |
 | Look back | Hold X | - | Hold LB |
 | Headlights | L | - | - |
@@ -83,8 +83,8 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Back to the first view | Backquote (under Esc) | Return to skyline, in settings | - |
 | Hour back or forward 30 minutes | [ and ] | Hour fader, in settings | - |
 | Rain on or off | R | Rain, in settings | - |
-| Reset the world (asks first: Keep playing, or Reset the world; clears smoke, billows, smoke grid, crumbs, grass marks and blast flash, as does switching realms) | Backspace, then 2 | Reset world, in settings | Menu, then Reset world |
-| Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Report, in settings | - |
+| Reset the world (asks first: Keep playing, or Reset the world; clears smoke, billows, smoke grid, crumbs, grass marks and blast flash, as does switching realms) | Backspace, then 2 | Settings → More → Reset world | Menu → More → Reset world |
+| Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Settings → More → Report… | - |
 | Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
 | Mirrors, shadows, traced shadows, heat view | Shift+M, L, K, H (on foot) | - | - |
 | In a [shared world](/multiplayer): pick up, throw, portal, realm wheel | G, T, P, Shift+Tab | - | - |
