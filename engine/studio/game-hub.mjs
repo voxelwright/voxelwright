@@ -10,6 +10,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { diffBufferCaptures } from './buffer-qa.mjs'
 import { GameControlInterruptedError, SessionControl } from './session-control.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -292,6 +293,11 @@ export class GameSessionHub {
     this.#secret = secret
     this.#idleMs = idleMs
     this.#loadRuntime = loadRuntime
+  }
+
+  /** Compare optional QA captures without opening a game session. */
+  diffBufferCaptures(...args) {
+    return diffBufferCaptures(...args)
   }
 
   #isHeadlessDead(record) {
