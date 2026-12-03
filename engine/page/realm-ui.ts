@@ -143,7 +143,7 @@ const STYLE = /* css */ `
    short window puts the keys that act in a second column beside the bank instead of under it. */
 #realm .sky { position: absolute; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); inline-size: min(calc(100vw - 32px), calc(var(--vx) * 118)); box-sizing: border-box; padding: 14px 17px 15px; display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--vx) * 3); align-content: start; max-block-size: calc(100dvh - 88px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
 /* Keep the settings surface above the minimap, street name and entry title. */
-#realm.open { z-index: 9; }
+html:not(:has(#choice:not([hidden]))) #realm.open { z-index: 9; }
 #realm.open .sky { z-index: 1; background-color: var(--vx-chalk); }
 #realm .sky > .deck-heading { align-items: center; min-block-size: 32px; }
 #realm .sky .deck-heading h2 { font: 600 21px/1.15 var(--vx-font); color: var(--vx-ink); letter-spacing: 0; text-transform: none; }
@@ -505,7 +505,10 @@ export function realmControls(page: RealmPage) {
   for (const w of weathers) w.addEventListener('change', () => { if (w.checked) { mode?.release(); sky.set(w.value as Weather) } })
   for (const m of modeKeys) m.addEventListener('change', () => { if (m.checked) mode?.choose(m.value as Mode) })
   for (const t of tools) t.addEventListener('change', () => { if (t.checked) page.pickTool(Number(t.value)) })
-  $<HTMLButtonElement>('.reset').addEventListener('click', () => void page.reset())
+  $<HTMLButtonElement>('.reset').addEventListener('click', () => {
+    if (coarse.matches || root.classList.contains('folds')) folded(true)
+    void page.reset()
+  })
   // (Folded first where the panel is a drawer, as Say… does: the dialog is to be read.)
   root.querySelector('button.lobbies')?.addEventListener('click', () => { if (coarse.matches) folded(true); page.servers?.() })
   root.querySelector('button.ai')?.addEventListener('click', () => { if (coarse.matches || root.classList.contains('folds')) folded(true); page.ai?.() })
@@ -628,6 +631,7 @@ export function realmControls(page: RealmPage) {
     const to = e.key === 'ArrowRight' ? (i + 1) % n : e.key === 'ArrowLeft' ? (i - 1 + n) % n : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : -1
     if (to < 0) return
     e.preventDefault()
+    e.stopImmediatePropagation()
     showLayer(tabs[to].dataset.deckTab as DeckLayer, true)
   })
   // Opened by a key (Enter, Space, or a pad's A: a click with no pointer), the focus goes in to its first control; put away
