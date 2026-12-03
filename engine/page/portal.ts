@@ -5,12 +5,13 @@
 // the time the window takes to open: until every box of it is whole over half its width the window shows light,
 // and grows; then it clears. Walking through, the two worlds change places (world.ts `trade`, sun.ts `trade`):
 // no sector is made, nothing is drawn again, and the window leads back.
-import { offscreen, pace, shader, type Gpu, type Offscreen, type Target } from '../probe/gpu.ts'
+import { offscreen, pace, shader, type Gpu, type Offscreen, type Target, type V3 } from '../probe/gpu.ts'
 import { ball, rows, type Edit } from './edits.ts'
 import type { Held, Link, Realm, Someone } from './link.ts'
 import type { Marcher, View } from './march.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { People, Person } from './people.ts'
+import { quatConj, quatMul, quatNorm, quatRotate, type Quat, type Vec3 } from './ragdoll-bridge.ts'
 import { baseOf, type Pose, type Realms } from './realms.ts'
 import { SUN_SIDE } from './sun.ts'
 import { read } from './told.ts'
@@ -20,6 +21,165 @@ import type { World } from './world.ts'
 export interface Gate { at: [number, number, number]; yaw: number; size: [number, number]; to: [number, number, number] }
 /** How wide and high a window is, in cells: three metres by four, a doorway for a person and what they ride. */
 export const SIZE: [number, number] = [30, 40]
+
+type Rotation = Readonly<Quat>
+const HALF_TURN: Rotation = [0, 1, 0, 0]
+const STILL: V3 = [0, 0, 0]
+const sum = (a: V3, b: V3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+const difference = (a: V3, b: V3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+const scaled = (v: V3, scale: number): Vec3 => [v[0] * scale, v[1] * scale, v[2] * scale]
+const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+const cross = (a: V3, b: V3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+export interface PortalPose {
+  readonly at: V3
+  /** Hamilton [x, y, z, w]. Local X is right, Y up, and +Z is the entrance-side normal. */
+  readonly rotation: Rotation
+  readonly scale: number
+}
+
+interface PortalOpening extends PortalPose {
+  /** Unscaled width and height in cells. Their world dimensions are size × scale. */
+  readonly size: readonly [number, number]
+  /** Look identifier applied when viewing or emerging on this side. */
+  readonly theme?: string
+}
+
+/** Mounted anchors give their pose relative to the body's origin, in unscaled body cells. */
+export type PortalAnchor = PortalOpening & (
+  | { readonly kind: 'world' }
+  | { readonly kind: 'body'; readonly bodyId: string | number }
+)
+
+export interface PortalMotion extends PortalPose {
+  /** Velocity of at in world cells/s, and angular velocity in world rad/s. */
+  readonly velocity: V3
+  readonly spin: V3
+}
+
+export type PortalFrame = PortalOpening & PortalMotion
+
+const positive = (n: number) => Number.isFinite(n) && n > 0
+const validRotation = (q: Rotation) => Math.hypot(...q) > 1e-6 && q.every(Number.isFinite)
+
+/** Read both mounted anchors from the same simulation sample. An absent body suspends its junction. */
+export function resolvePortalAnchor(anchor: PortalAnchor, readBody: (id: string | number) => PortalMotion | null): PortalFrame | null {
+  if (!positive(anchor.scale) || !anchor.size.every(positive) || !anchor.at.every(Number.isFinite) || !validRotation(anchor.rotation)) return null
+  const local = quatNorm(anchor.rotation)
+  if (anchor.kind === 'world') return { at: anchor.at, rotation: local, scale: anchor.scale, size: anchor.size, theme: anchor.theme, velocity: STILL, spin: STILL }
+  const body = readBody(anchor.bodyId)
+  if (!body || !positive(body.scale * anchor.scale) || !validRotation(body.rotation)) return null
+  const rotation = quatNorm(body.rotation)
+  const arm = quatRotate(rotation, scaled(anchor.at, body.scale))
+  return {
+    at: sum(body.at, arm), rotation: quatMul(rotation, local), scale: body.scale * anchor.scale,
+    size: anchor.size, theme: anchor.theme, velocity: sum(body.velocity, cross(body.spin, arm)), spin: body.spin,
+  }
+}
+
+/** A directional light in world cells. Angles/intensity stay with the light when its reach scales. */
+export interface PortalLightCone {
+  readonly at: V3
+  readonly direction: V3
+  readonly range: number
+  readonly dHalf: number
+}
+
+/** Build one transform per ordered pair of resolved frames. Reverse the pair for travel the other way. */
+export function portalJunction(source: PortalFrame, target: PortalFrame) {
+  const scale = target.scale / source.scale
+  if (!positive(source.scale) || !positive(target.scale) || !positive(scale)) throw new RangeError('Portal scales must be finite and positive')
+  const sourceInverse = quatConj(quatNorm(source.rotation))
+  const targetRotation = quatNorm(target.rotation)
+  const rotation = quatMul(quatMul(targetRotation, HALF_TURN), sourceInverse)
+  const direction = (v: V3) => quatRotate(rotation, v)
+  const vector = (v: V3) => scaled(direction(v), scale)
+  const point = (at: V3) => sum(target.at, vector(difference(at, source.at)))
+  const sourceLocal = (at: V3) => quatRotate(sourceInverse, difference(at, source.at))
+  const targetNormal = quatRotate(targetRotation, [0, 0, 1])
+  const clip: [number, number, number, number] = [...targetNormal, dot(targetNormal, target.at)]
+  const orientation = (q: Rotation) => quatNorm(quatMul(rotation, q))
+  const atVelocity = (frame: PortalFrame, point: V3) => sum(frame.velocity, cross(frame.spin, difference(point, frame.at)))
+  const velocity = (at: V3, speed: V3, exit = point(at)) => sum(
+    vector(difference(speed, atVelocity(source, at))), atVelocity(target, exit),
+  )
+  const spin = (angular: V3) => sum(direction(difference(angular, source.spin)), target.spin)
+  const basis = ({ right, up, forward }: Pick<View, 'right' | 'up' | 'forward'>) => ({ right: direction(right), up: direction(up), forward: direction(forward) })
+  const fits = (local: V3, radius: number) => Math.abs(local[0]) + radius <= source.size[0] * source.scale / 2
+    && Math.abs(local[1]) + radius <= source.size[1] * source.scale / 2
+    && Math.abs(local[0]) * scale + radius * scale <= target.size[0] * target.scale / 2
+    && Math.abs(local[1]) * scale + radius * scale <= target.size[1] * target.scale / 2
+  return {
+    source, target, scale, rotation, theme: target.theme,
+    point, direction, vector, orientation, basis, velocity, spin,
+    view(view: View): View { return { eye: point(view.eye), ...basis(view), tanHalf: view.tanHalf } },
+    clip,
+    signedDistance(at: V3): number { return sourceLocal(at)[2] },
+    /** Aperture test for the hit centre and its clearance radius in source-world cells. */
+    fits(at: V3, radius = 0): boolean { return fits(sourceLocal(at), radius) },
+    body(body: PortalMotion): PortalMotion {
+      const at = point(body.at)
+      return { at, rotation: orientation(body.rotation), scale: body.scale * scale, velocity: velocity(body.at, body.velocity, at), spin: spin(body.spin) }
+    },
+    light<T extends PortalLightCone>(cone: T): Omit<T, keyof PortalLightCone> & PortalLightCone {
+      return { ...cone, at: point(cone.at), direction: direction(cone.direction), range: cone.range * scale, dHalf: cone.dHalf * scale }
+    },
+    /** Integrated flood flux vector (cells³/s), in the plane's moving frame. Transform local fluid speed with velocity(). */
+    flux(rate: V3): Vec3 { return scaled(direction(rate), scale ** 3) },
+  }
+}
+
+export type PortalJunction = ReturnType<typeof portalJunction>
+
+/** Find a front-to-back crossing within a solver step, with linearly moving centres and interpolated mount rotation. */
+export function portalCrossing(previous: PortalJunction, current: PortalJunction, start: V3, end: V3, radius = 0) {
+  const from = previous.signedDistance(start), to = current.signedDistance(end)
+  if (!Number.isFinite(radius) || radius < 0 || !(from > 0 && to <= 0)) return null
+  const lerp = (a: V3, b: V3, t: number) => sum(a, scaled(difference(b, a), t))
+  const frameAt = (a: PortalFrame, b: PortalFrame, t: number): PortalFrame => {
+    const q = a.rotation, r = b.rotation
+    const sign = q[0] * r[0] + q[1] * r[1] + q[2] * r[2] + q[3] * r[3] < 0 ? -1 : 1
+    const rotation = quatNorm([
+      q[0] * (1 - t) + r[0] * sign * t, q[1] * (1 - t) + r[1] * sign * t,
+      q[2] * (1 - t) + r[2] * sign * t, q[3] * (1 - t) + r[3] * sign * t,
+    ])
+    return { ...b, at: lerp(a.at, b.at, t), rotation, scale: a.scale + (b.scale - a.scale) * t, velocity: lerp(a.velocity, b.velocity, t), spin: lerp(a.spin, b.spin, t) }
+  }
+  let fraction = from / (from - to)
+  if (previous !== current) {
+    let low = 0, high = 1
+    // Resolve to a fraction of a 120 Hz physics step, including when the plane sweeps over a resting body.
+    for (let iteration = 0; iteration < 18; iteration++) {
+      const t = (low + high) / 2, frame = frameAt(previous.source, current.source, t)
+      const distance = quatRotate(quatConj(frame.rotation), difference(lerp(start, end, t), frame.at))[2]
+      if (distance > 0) low = t
+      else high = t
+    }
+    fraction = (low + high) / 2
+  }
+  const at = lerp(start, end, fraction)
+  const junction = previous === current ? current : portalJunction(frameAt(previous.source, current.source, fraction), frameAt(previous.target, current.target, fraction))
+  return junction.fits(at, radius) ? { fraction, at, exit: junction.point(at), junction } : null
+}
+
+/** Straight acoustic path through both apertures. Use the two segments for occlusion and time of flight. */
+export function portalAcousticPath(junction: PortalJunction, emitter: V3, listener: V3) {
+  const reverse = portalJunction(junction.target, junction.source)
+  const virtualListener = reverse.point(listener), virtualEmitter = junction.point(emitter)
+  const from = junction.signedDistance(emitter), to = junction.signedDistance(virtualListener)
+  if (from <= 0 || to >= 0) return null
+  const entry = sum(emitter, scaled(difference(virtualListener, emitter), from / (from - to)))
+  if (!junction.fits(entry)) return null
+  const exit = junction.point(entry)
+  return { entry, exit, virtualEmitter, virtualListener, distance: Math.hypot(...difference(entry, emitter)) + Math.hypot(...difference(listener, exit)) }
+}
+
+/** The original realm gate preserves world axes and size on both sides. */
+export function realmGateJunction(g: Gate): PortalJunction {
+  const rotation: Rotation = [0, -Math.sin(g.yaw / 2), 0, Math.cos(g.yaw / 2)]
+  const frame = { size: g.size, scale: 1, velocity: STILL, spin: STILL }
+  return portalJunction({ ...frame, at: g.at, rotation }, { ...frame, at: g.to, rotation: quatMul(rotation, HALF_TURN) })
+}
 
 const CODE = /* wgsl */ `
 const NEAR = 1.0;
@@ -427,8 +587,11 @@ export async function portal(o: {
       const g = gate, from = o.realms.here, began = performance.now(), a = across(g)
       // The eye is put two cells past the window there, and everything with it: as far from the place the window leads
       // to as it was from the window. On foot the body, which went through before the eye, is set down where it was seen.
-      const push = side ? before(g, eye()) + 2 : 0, shift = [g.to[0] - g.at[0] + a[2] * side * push, g.to[1] - g.at[1], g.to[2] - g.at[2] - a[0] * side * push]
-      const moved = (p: readonly number[]): Pose => ({ ...o.pose, x: (p[0] + shift[0]) / M, y: (p[1] + shift[1]) / M, z: (p[2] + shift[2]) / M })
+      const push = side ? before(g, eye()) + 2 : 0, junction = realmGateJunction(g)
+      const moved = (p: V3): Pose => {
+        const [x, y, z] = junction.point(p)
+        return { ...o.pose, x: (x + a[2] * side * push) / M, y: y / M, z: (z - a[0] * side * push) / M }
+      }
       const there = moved(eye()), stood = o.feet() ? moved(body()) : undefined
       left.set(from, [g.at[0], g.at[1] - g.size[1] / 2, g.at[2]])
       // The window then stands in the other world, and leads back to where it stood in this one: from the very
