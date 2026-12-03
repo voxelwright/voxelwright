@@ -87,7 +87,7 @@ const look = (page) => page.evaluate(() => {
     engaged: e.first.engaged, first: document.documentElement.classList.contains('first'), state: e.explore.state,
   }
 })
-const middle = (page, sel) => page.evaluate((sel) => { const r = document.querySelector(sel).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] }, sel)
+const middle = (page, sel) => page.evaluate((sel) => { const el = document.querySelector(sel); el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] }, sel)
 const press = async (page, phone, x, y) => { if (phone) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y) }
 const label = (name, value) => `input[name=${name}][value=${value}]`
 
@@ -128,23 +128,23 @@ try {
     await page.waitForTimeout(600)
     const used = await look(page)
     check(used.weather === 'fog', `a press on Fog brings fog (${used.weather})`)
-    check(used.preset === 'low' && used.kept === 'low' && used.checked === 'low' && used.resolution.auto === true, `a press on Low draws at Low, keeps it, and leaves Dynamic resolution On (${used.preset}, kept ${used.kept}, checked ${used.checked}, auto ${used.resolution.auto})`)
-    check(!used.focus && !used.engaged && used.state === 'idle', `neither leaves the focus on the control (${used.focus}) nor asks for the way in (${used.state})`)
-    // Where the resolution section is shown (desk and upright phone), Dynamic resolution is On by default with Target FPS
-    // shown and the slider hidden; turning it Off shows the slider and hides Target FPS, without affecting Graphics.
-    if (used.resAutoShown) {
-      check(used.resFpsShown && !used.resManualShown, 'Dynamic resolution On by default shows Target FPS and hides the resolution slider')
-      await press(page, phone, ...(await middle(page, '#realm .sky .res-auto')))
-      await page.waitForTimeout(400)
-      const manual = await look(page)
-      await page.screenshot({ path: join(shots, `${size}-manual-res.png`) })
-      check(!manual.resolution.auto && !manual.resFpsShown && manual.resManualShown && manual.preset === 'low', `turning Dynamic resolution Off shows the slider, hides Target FPS, and keeps Graphics preset (${JSON.stringify({ auto: manual.resolution.auto, fps: manual.resFpsShown, manual: manual.resManualShown, preset: manual.preset })})`)
-      check(!manual.covers.length, `with the resolution slider shown, the open panel still leaves clear ${manual.keep.join('; ')}${manual.covers.length ? ` (but covers ${manual.covers.join(', ')})` : ''}`)
-      await press(page, phone, ...(await middle(page, '#realm .sky .res-auto')))
-      await page.waitForTimeout(400)
-      const backOn = await look(page)
-      check(backOn.resolution.auto && backOn.resFpsShown && !backOn.resManualShown, 'turning Dynamic resolution back On restores Target FPS and hides the slider')
-    }
+    check(used.preset === 'low' && used.kept === 'low' && used.checked === 'low' && used.resolution.auto === false, 'Low keeps the manual resolution preset')
+    check(!used.focus && !used.engaged && used.state === 'idle', 'graphics settings keep the landing view active')
+    const selected = await page.evaluate(() => ({
+      mode: document.querySelector('input[name=realm-upscale]:checked')?.value,
+      preset: document.querySelector('input[name=realm-up-preset]:checked')?.value,
+    }))
+    check(selected.mode === 'tsr' && selected.preset === 'quality' && used.resolution.scale === 0.67, 'fresh landing uses TSR Quality')
+    await page.locator('#realm .upscale-modes label:has(input[value=easu])').click()
+    await page.locator('#realm .res-presets label:has(input[value=balanced])').click()
+    check(await page.evaluate(() => engine.upscaler.mode === 'easu' && engine.upscaler.preset === 'balanced' && !engine.first.engaged), 'Spatial and Balanced apply before entering play')
+    await page.locator('#realm .realm-looks summary').click()
+    await page.locator('#realm input[name=realm-look]').nth(1).check()
+    check(await page.evaluate(() => engine.march.lookTheme === document.querySelector('input[name=realm-look]:checked').value && !engine.first.engaged), 'look themes apply before entering play')
+    await page.locator('#realm .realm-looks summary').click()
+    await page.locator('#realm label.res-auto').click()
+    const dynamic = await look(page)
+    check(dynamic.resolution.auto && dynamic.resFpsShown && !dynamic.resManualShown, 'Dynamic resolution shows Target FPS')
     if (!phone) {
       // The hour's fader dragged and let go over the picture gives the keys back too.
       const [fx, fy] = await middle(page, '#realm .sky .vx-slider')
@@ -184,6 +184,7 @@ try {
     await page.reload()
     await ready(page)
     const kept = await look(page)
+    check(await page.evaluate(() => engine.upscaler.mode === 'easu' && engine.upscaler.preset === 'auto'), 'saved landing settings survive reload')
     check(kept.preset === 'low' && kept.checked === 'low' && !kept.panel && kept.key, `after a reload Low is still chosen (${kept.preset}, checked ${kept.checked}), the key there and its panel folded`)
     await page.evaluate(() => { try { localStorage.removeItem('village.graphics'); localStorage.removeItem('village.resolution') } catch { /* nothing kept */ } })
 
@@ -211,9 +212,11 @@ try {
     }
     if (size === 'desk') {
       // With no board that leads in, a key ends the first view: on a desk the panel is then open in its corner, as before #506.
+      await page.evaluate(() => localStorage.setItem('village.upscaler', JSON.stringify({ mode: 'off' })))
       await page.goto(`${site.url}/sf/index.html?boards=0`)
       await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine.first, null, { timeout: 300_000 })
       await page.waitForTimeout(1000)
+      check(await page.evaluate(() => engine.upscaler.mode === 'off' && engine.upscaler.preset === 'auto'), 'an existing Off preference alone preserves dynamic resolution')
       await page.keyboard.press('KeyW')
       const opened = await until(page, () => globalThis.engine.first.engaged && !document.querySelector('#realm .sky').hidden, 10_000)
       check(opened, 'with ?boards=0, a key goes in and the desk\'s panel is open in its corner, as before')

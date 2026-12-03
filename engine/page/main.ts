@@ -958,7 +958,7 @@ async function main() {
   type Preset = keyof typeof PRESETS
   const addressed = flags & (SHADOWS | MIRRORS)
   let preset: Preset = 'high'
-  // Dynamic resolution, as the Sky panel's switch, Target FPS bank and manual slider have it: on by default, steering
+  // Dynamic resolution, as the Sky panel's switch, Target FPS bank and manual slider have it: when on, steering
   // the march's scale (`steer`) for a target frame rate (30 or 60 FPS, or the screen's own rate = 0); when off, pinned
   // at the slider's scale. Independent of Graphics presets: neither affects the other.
   let rate = 60
@@ -969,7 +969,7 @@ async function main() {
     if (!WINDOW_EFFECTS.includes(mode)) return
     windowEffect = mode
     if (keep) try { localStorage.setItem('village.windowEffect', mode) } catch { /* this visit only */ }
-    ;(globalThis as unknown as { engine: { eggs?: { wakeAudio?(): void } } }).engine.eggs?.wakeAudio?.()
+    ;(globalThis as unknown as { engine: { eggs?: { wakeAudio?(): void } } }).engine?.eggs?.wakeAudio?.()
   }
   const steered = () => !fixed && held < 1e6
   const keepResolution = () => { try { localStorage.setItem('village.resolution', JSON.stringify({ auto: steered(), scale, target: rate })) } catch { /* this visit only */ } }
@@ -1026,6 +1026,7 @@ async function main() {
   }
   // (Taken up again only where the Sky panel is, which can change it: the realm's page, below.)
   const keptGraphics = () => {
+    let savedResolution = false
     try {
       const kept = localStorage.getItem('village.graphics')
       if (kept && kept in PRESETS) draws(kept as Preset, false)
@@ -1040,6 +1041,7 @@ async function main() {
           next.auto = false
           if (typeof res.scale === 'number') next.scale = res.scale
         }
+        savedResolution = next.auto !== undefined
         resolve(next, false)
       }
       const up = JSON.parse(localStorage.getItem('village.upscaler') ?? 'null') as { mode?: unknown; sharpness?: unknown } | null
@@ -1051,8 +1053,11 @@ async function main() {
           setUpscaleSharpness(up.sharpness, false)
         }
       }
-    } catch { /* nothing kept */ }
+    } catch { /* storage may be unavailable */ }
+    if (!savedResolution && upscaleMode === 'tsr') setUpscalePreset('quality', false)
   }
+  // Apply the landing defaults and saved choices before the first frame is queued.
+  if (LOCAL) keptGraphics()
   const graphics = {
     presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) draws(p as Preset) },
     resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: rate, fixed }), set: resolve },
@@ -4578,7 +4583,6 @@ async function main() {
   if (LOCAL) {
     own.keys.set('Backspace', () => void askReset())
     // The realm's controls (#450, realm-ui.ts): the hour, the weather, the tools, reset, and a phone's thumbs.
-    keptGraphics()
     const windowEffectSetting = { modes: WINDOW_EFFECTS, get: () => windowEffect, set: (m: WindowEffect) => setWindowEffect(m) }
     const realmUi = realmControls({ march, controls, hour: () => hour, setHour, east: () => pose.x * M, tools: tools.map((t) => t.name), tool: () => tool, pickTool, reset: askReset, watch: (each) => void watchers.add(each), graphics, windowEffect: windowEffectSetting, report: () => void feedback?.open(), driveControls: () => alive.touch.open(), install: pwa.install, onSettings: (open) => telemetry?.event(open ? 'settings_opened' : 'settings_closed'), say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
       ...(pillars?.realmLookOptions ?? {}),

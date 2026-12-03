@@ -33,7 +33,9 @@ import type { Hud } from './hud.ts'
 import type { Link } from './link.ts'
 import type { Living } from './living.ts'
 import {
+  getLookTheme,
   isLookThemeId,
+  LOOK_THEME_IDS,
   prefersReducedMotion,
   type DofSettings,
   type GlowLookInput,
@@ -252,6 +254,75 @@ export interface PillarsLoop {
   dispose(): void
 }
 
+/** Returns the next Look Theme in the 6-theme cycle (`natural -> spiderverse -> ghibli -> noir -> blueprint -> retro16 -> natural`). */
+export function nextLookTheme(current: LookThemeId): LookThemeId {
+  const idx = LOOK_THEME_IDS.indexOf(current)
+  return LOOK_THEME_IDS[(idx >= 0 ? idx + 1 : 0) % LOOK_THEME_IDS.length]
+}
+
+function isEditableNode(el: unknown): boolean {
+  if (!el || typeof el !== 'object') return false
+  const node = el as { tagName?: unknown; isContentEditable?: unknown }
+  if (node.isContentEditable === true) return true
+  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : ''
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+}
+
+function isInOpenDialog(el: unknown): boolean {
+  if (!el || typeof el !== 'object') return false
+  const node = el as { tagName?: unknown; open?: unknown; closest?: (selector: string) => unknown }
+  if (typeof node.tagName === 'string' && node.tagName.toUpperCase() === 'DIALOG' && node.open === true) return true
+  return typeof node.closest === 'function' && Boolean(node.closest('dialog[open]'))
+}
+
+/** True when desktop pillar hotkeys must be ignored (focus in text/select/contentEditable or inside/under an open `<dialog>`). */
+export function isPillarHotkeyBlocked(
+  target: EventTarget | null,
+  doc?: Pick<Document, 'activeElement' | 'querySelector'> | null,
+): boolean {
+  const d = doc !== undefined ? doc : (typeof document !== 'undefined' ? document : null)
+  if (isEditableNode(target) || isInOpenDialog(target)) return true
+  if (d) {
+    if (isEditableNode(d.activeElement) || isInOpenDialog(d.activeElement)) return true
+    if (typeof d.querySelector === 'function' && d.querySelector('dialog[open]')) return true
+  }
+  return false
+}
+
+export interface PillarHotkeyActions {
+  cycleLook(): void
+  toggleSnapshots(): void
+  toggleCreationBar(): void
+  capturePhoto(): void
+}
+
+/** Binds desktop `Shift+L / Shift+K / Shift+B / Shift+P` hotkeys in capture phase and returns an unregister function. */
+export function bindPillarHotkeys(
+  actions: PillarHotkeyActions,
+  target?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null,
+  doc?: Pick<Document, 'activeElement' | 'querySelector'> | null,
+): () => void {
+  const host = target !== undefined ? target : (typeof window !== 'undefined' ? window : null)
+  if (!host) return () => {}
+  const onKeyDown = (ev: Event) => {
+    const e = ev as KeyboardEvent
+    if (e.repeat || e.defaultPrevented || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return
+    if (isPillarHotkeyBlocked(e.target, doc)) return
+    let matched = true
+    if (e.code === 'KeyL') actions.cycleLook()
+    else if (e.code === 'KeyK') actions.toggleSnapshots()
+    else if (e.code === 'KeyB') actions.toggleCreationBar()
+    else if (e.code === 'KeyP') actions.capturePhoto()
+    else matched = false
+    if (matched) {
+      e.preventDefault?.()
+      e.stopImmediatePropagation?.()
+    }
+  }
+  host.addEventListener('keydown', onKeyDown, true)
+  return () => { host.removeEventListener('keydown', onKeyDown, true) }
+}
+
 function hasAcousticsExports(core: Partial<AcousticsCore>): core is AcousticsCore {
   return Boolean(
     core.memory &&
@@ -387,7 +458,8 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     if (photoBusy) return null
     photoBusy = true
     const shouldDownload = opts?.download !== false
-    hud.notice('Rendering cinema photo…', 4000)
+    const samples = Math.max(1, Math.min(64, Math.round(opts?.samples ?? (phone ? 8 : 16))))
+    hud.notice(`Rendering ${samples}x cinema photo…`, 4000)
     let ldrTex: GPUTexture | null = null
     let readBuf: GPUBuffer | null = null
     try {
@@ -396,7 +468,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       const maxH = phone ? 720 : 1080
       const w = Math.max(64, Math.min(maxW, Math.round(opts?.width ?? cw)))
       const h = Math.max(64, Math.min(maxH, Math.round(opts?.height ?? ch)))
-      const samples = Math.max(1, Math.min(64, Math.round(opts?.samples ?? (phone ? 8 : 16))))
 
       ldrTex = device.createTexture({
         label: 'pillars-cinema-photo-ldr',
@@ -1029,6 +1100,9 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       snapshotsOpen = false
       syncPillarsUi()
     },
+    selectTool(tool) {
+      setTool(tool)
+    },
   })
 
   // Wire shared-world (`far`) live callbacks for 5A & 6A.
@@ -1098,6 +1172,24 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     snapshotsOpen = false
     syncPillarsUi()
   }
+
+  const unbindHotkeys = bindPillarHotkeys({
+    cycleLook() {
+      const next = nextLookTheme(march.lookTheme)
+      const applied = setLookTheme(next, true)
+      hud.notice(`Look: ${getLookTheme(applied).label}`, 2200)
+    },
+    toggleSnapshots() {
+      if (snapshotsOpen) closeSnapshots()
+      else openSnapshots()
+    },
+    toggleCreationBar() {
+      setTool(activeTool ? null : 'clay')
+    },
+    capturePhoto() {
+      void captureCinemaPhoto({ samples: 32 })
+    },
+  })
 
   const setDirectorChannel = (channel: RTCDataChannel | null) => {
     directorChannel = channel
@@ -1696,6 +1788,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     get lastSnapshotPortal() { return lastSnapshotPortal },
     get uiVisible() { return uiVisible },
     dispose() {
+      unbindHotkeys()
       motionQuery?.removeEventListener?.('change', onReducedMotionChange)
       pillarsUi.dispose()
       feeds?.destroy()

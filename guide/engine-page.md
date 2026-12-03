@@ -7,6 +7,8 @@ description: The browser side of the engine. Sectors live on the GPU, a ray is m
 
 In solo play, `walkin-interiors.ts` fits food and grocery interiors to nearby street frontages after their terrain tiles arrive. Adjacent tenants share a parcel boundary. Only nearby rooms keep their furniture, signs and staff active. When a frontage pin sits inside a block, the pickup waypoint moves to the fitted street door. Delivery pickup and shopping cues use the occupied store’s ID. Shared realms keep their world edits server-owned and open the modular interior when the player walks into its doorway.
 
+On the San Francisco landing view, open the gear to change upscaling before entering play. The realm starts with TSR at Quality (67% render scale per axis). Settings also offers Spatial upscaling, native resolution, dynamic resolution and look effects. Saved choices carry into play and across visits. An explicit `?scale=` pins the resolution.
+
 ## Concepts
 
 - **Box** (`Level` in `engine/page/world.ts`). For each level, a fixed grid of sector slots centred on the eye. Level 0 holds 10 cm cells; each further box has cells twice as large and reaches twice as far. A sector's slot is its position wrapped around the box, so moving the eye fills slots at the edges and moves nothing else.
@@ -57,7 +59,9 @@ sequenceDiagram
   M->>G: march.draw reads trees and boxes
 ```
 
-A worker keeps nothing between asks. Each ask carries every edit that reaches its column, so any worker can answer any ask, and a worker that fails is replaced and its asks sent again (`hire` in `world.ts`). An answer to an older ask for the same slot is dropped.
+Each sector request carries every edit that reaches its column, so any maker can rebuild the column. When a worker fails, the world replaces it and can request the column again (`hire` in `world.ts`). An answer to an older ask for the same slot is dropped.
+
+A column request can carry physics commands in `pillars`. Their results arrive with the sector data, and setting `drainPillars` also returns queued events such as cable snaps and steam bursts. To run commands without rebuilding a column, use `World.runPillars(commands, { drain: true })`. Its standalone request and reply use `kind: 'pillars'` and a matching request ID. Each call goes to the least busy active maker. Physics state and queued events belong to that worker’s core, so batch dependent commands and their event drain in one request. Losing the worker rejects its pending calls.
 
 {/* schema engine/page/worker.ts Ask,Answer */}
 ```ts
@@ -72,6 +76,8 @@ export interface Ask {
     heights: Int32Array;
     fine?: number;
     bricks?: boolean;
+    pillars?: readonly PillarCommand[];
+    drainPillars?: boolean;
 }
 
 export interface Answer {
@@ -88,6 +94,8 @@ export interface Answer {
     failed?: string;
     stack?: string;
     wasmBytes?: number;
+    pillarResults?: PillarResult[];
+    pillarEvents?: DrainedPillarEvents;
 }
 ```
 

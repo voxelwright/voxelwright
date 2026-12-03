@@ -64,24 +64,229 @@ export interface PillarsOptions {
   fork(snapshot: WorldSnapshot): void | Promise<void>
   portal(portal: SnapshotPortal): void | Promise<void>
   closeSnapshots(): void
+  selectTool?(tool: Tool | null): void
 }
 
+const TOOL_TABS: readonly { readonly id: Tool; readonly label: string }[] = [
+  { id: 'clay', label: 'Clay' },
+  { id: 'scale', label: 'Scale' },
+  { id: 'material', label: 'Paint' },
+  { id: 'bubble', label: 'Time bubble' },
+  { id: 'clone', label: 'Time clone' },
+]
+
 const styleText = `
-.pillars [hidden], .pillars[hidden] { display:none !important }
-.pillars section,.pillars dialog { position:fixed; z-index:24; box-sizing:border-box;
- color:#f2f4fa; background:rgba(13, 17, 24, 0.92); border:1px solid #475261; border-radius:10px;
- padding:8px; font:500 13px/1.4 system-ui,sans-serif; color-scheme:dark;
- max-width:calc(100vw - 20px - env(safe-area-inset-left) - env(safe-area-inset-right));
- max-height:45dvh; overflow:auto; overflow-wrap:anywhere }
-.pillars section { right:calc(8px + env(safe-area-inset-right)); top:calc(8px + env(safe-area-inset-top)) }
-.pillars section.tools { right:auto; left:calc(8px + env(safe-area-inset-left)); top:auto; bottom:calc(8px + env(safe-area-inset-bottom)); width:max-content }
-.pillars .group { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
-.pillars label { display:grid; gap:2px }
-.pillars input[type=range] { width:6rem }
-.pillars :is(button,select,input) { font:inherit; min-height:32px }
-.pillars :focus-visible { outline:2px solid #92dfff; outline-offset:2px }
-.pillars dialog::backdrop { background:#07101c88 }
-@media(pointer:coarse){ .pillars :is(button,input,select,summary) { min-height:44px } }
+.pillars {
+  --p-accent: #ff4fa0;
+  --p-bg: rgba(13, 17, 24, 0.94);
+  --p-surface: rgba(255, 255, 255, 0.07);
+  --p-surface-hover: rgba(255, 255, 255, 0.14);
+  --p-border: rgba(255, 255, 255, 0.12);
+  --p-ink: #f2f5fa;
+  --p-muted: rgba(226, 232, 242, 0.72);
+}
+.pillars [hidden], .pillars[hidden] { display: none !important; }
+.pillars * { box-sizing: border-box; }
+.pillars section, .pillars dialog {
+  position: fixed;
+  z-index: 24;
+  box-sizing: border-box;
+  color: var(--p-ink);
+  background: var(--p-bg);
+  border: 1px solid var(--p-border);
+  border-radius: 16px;
+  padding: 12px 14px;
+  font: 500 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  color-scheme: dark;
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  max-height: 45dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pillars section {
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pillars section.tools {
+  right: auto;
+  top: auto;
+  left: 50%;
+  bottom: calc(122px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(720px, calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  padding: 10px 14px;
+  gap: 8px;
+}
+.pillars .pillars-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.pillars .pillars-tab {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--p-muted);
+}
+.pillars .pillars-tab.on {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+.pillars .pillars-close {
+  margin-inline-start: auto;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 16px;
+  line-height: 1;
+}
+.pillars .group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.pillars strong {
+  font: 700 13px/1.2 -apple-system, system-ui, sans-serif;
+  color: #fff;
+  margin-inline-end: 2px;
+}
+.pillars label {
+  display: grid;
+  gap: 3px;
+  font: 600 11px/1.2 -apple-system, system-ui, sans-serif;
+  color: var(--p-muted);
+  text-transform: capitalize;
+}
+.pillars button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 13px;
+  border: 1px solid var(--p-border);
+  border-radius: 10px;
+  background: var(--p-surface);
+  color: var(--p-ink);
+  font: 600 12.5px/1 -apple-system, system-ui, sans-serif;
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+.pillars button:hover:not(:disabled) { background: var(--p-surface-hover); border-color: rgba(255, 255, 255, 0.22); }
+.pillars button:active:not(:disabled) { transform: scale(0.97); }
+.pillars button:disabled { opacity: 0.45; cursor: not-allowed; }
+.pillars button.primary {
+  background: var(--p-accent);
+  border-color: color-mix(in srgb, var(--p-accent) 76%, #fff);
+  color: #0a0d12;
+  font-weight: 700;
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--p-accent) 36%, transparent);
+}
+.pillars button.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--p-accent) 88%, #fff);
+  border-color: color-mix(in srgb, var(--p-accent) 55%, #fff);
+}
+.pillars select {
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: rgba(6, 9, 14, 0.62);
+  color: var(--p-ink);
+  font: 500 12.5px/1.2 -apple-system, system-ui, sans-serif;
+  cursor: pointer;
+}
+.pillars input:not([type="range"]) {
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: rgba(6, 9, 14, 0.6);
+  color: #fff;
+  font: 500 16px/1.3 -apple-system, system-ui, sans-serif;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.pillars input::placeholder { color: var(--p-muted); }
+.pillars input[type="range"] {
+  width: 4.8rem;
+  min-height: 28px;
+  margin: 0;
+  accent-color: var(--p-accent);
+  cursor: pointer;
+}
+.pillars progress {
+  height: 6px;
+  width: 6.5rem;
+  accent-color: var(--p-accent);
+}
+.pillars dialog {
+  inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  margin: auto;
+  width: min(440px, calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  max-height: min(560px, calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
+  padding: 18px 20px;
+}
+.pillars dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pillars dialog h2 {
+  margin: 0;
+  font: 700 16px/1.2 -apple-system, system-ui, sans-serif;
+  letter-spacing: -0.01em;
+  color: #fff;
+}
+.pillars .pillars-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.pillars output {
+  font: 500 12.5px/1.35 -apple-system, system-ui, sans-serif;
+  color: var(--p-muted);
+  min-height: 1.2em;
+}
+.pillars :is(button, select, input, summary):focus:not(:focus-visible) { outline: none; }
+.pillars :is(button, select, input, summary):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--p-accent) 85%, #fff);
+  outline-offset: 2px;
+}
+.pillars dialog::backdrop {
+  background: rgba(6, 9, 14, 0.54);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+@media (pointer: coarse) {
+  .pillars :is(button, input, select, summary) { min-height: 44px; }
+  .pillars .pillars-tab, .pillars .pillars-close { min-height: 44px; min-width: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pillars button { transition: none !important; }
+  .pillars button:active:not(:disabled) { transform: none !important; }
+}
 `
 
 export function createPillarsUi(opts: PillarsOptions) {
@@ -112,12 +317,31 @@ export function createPillarsUi(opts: PillarsOptions) {
   }
   const events = new AbortController()
   const listener = { signal: events.signal }
-  function button(parent: HTMLElement, label: string, action: () => void) {
+  function button(parent: HTMLElement, label: string, action: () => void, primary = false) {
     const el = node('button', label)
     el.type = 'button'
+    if (primary) el.className = 'primary'
     el.addEventListener('click', action, listener)
     parent.append(el)
     return el
+  }
+  const toolTabButtons = new Map<Tool, HTMLButtonElement>()
+  if (opts.selectTool) {
+    const tabs = node('div')
+    tabs.className = 'pillars-tabs'
+    tabs.setAttribute('role', 'tablist')
+    tabs.setAttribute('aria-label', 'Creation and time tools')
+    for (const tab of TOOL_TABS) {
+      const btn = button(tabs, tab.label, () => opts.selectTool?.(tab.id))
+      btn.className = 'pillars-tab'
+      btn.setAttribute('role', 'tab')
+      btn.dataset.tool = tab.id
+      toolTabButtons.set(tab.id, btn)
+    }
+    const closeTools = button(tabs, '×', () => opts.selectTool?.(null))
+    closeTools.className = 'pillars-close'
+    closeTools.setAttribute('aria-label', 'Close creation bar')
+    tools.append(tabs)
   }
   function choice<T extends string>(parent: HTMLElement, label: string, values: readonly T[], change: (v: T) => void) {
     const wrap = node('label', label)
@@ -149,7 +373,7 @@ export function createPillarsUi(opts: PillarsOptions) {
   choice(clay, 'Operation', ['union', 'carve'] as const, operation => brushChange({ operation }))
   for (const key of ['smooth', 'bend', 'twist', 'inflate'] as const)
     slider(clay, key, key === 'smooth' ? 0 : -1, 1, 0, value => brushChange({ [key]: value }))
-  button(clay, 'Bake', () => opts.bake({ ...brush }))
+  button(clay, 'Bake', () => opts.bake({ ...brush }), true)
   slider(group('scale', 'Scale gun'), 'Scale', 0.15, 6, 1, targetScale => opts.gun({ mode: 'scale', targetScale }))
   choice(group('material', 'Paint'), 'Material', PAINT_MATERIALS, material => opts.gun({ mode: 'material', material }))
   const bubble = group('bubble', 'Time bubble')
@@ -170,11 +394,13 @@ export function createPillarsUi(opts: PillarsOptions) {
   link.placeholder = 'Paste snapshot link'
   link.setAttribute('aria-label', 'Snapshot link')
   const notice = node('output')
-  modal.append(node('h2', 'World snapshot'), link)
+  const actionsRow = node('div')
+  actionsRow.className = 'pillars-actions'
+  modal.append(node('h2', 'World snapshot'), link, actionsRow)
   let revision = 0
   let busy = false
-  function snapshotAction(title: string, success: string, act: (active: () => boolean) => Promise<void>) {
-    button(modal, title, async () => {
+  function snapshotAction(title: string, success: string, act: (active: () => boolean) => Promise<void>, primary = false) {
+    button(actionsRow, title, async () => {
       if (busy) return
       busy = true
       const current = revision
@@ -188,7 +414,7 @@ export function createPillarsUi(opts: PillarsOptions) {
       } finally {
         if (active()) busy = false
       }
-    })
+    }, primary)
   }
   snapshotAction('Copy link', 'Copied.', async active => {
     const url = await snapshotUrl(location.href, opts.capture())
@@ -197,7 +423,7 @@ export function createPillarsUi(opts: PillarsOptions) {
       link.select()
       await navigator.clipboard.writeText(url)
     }
-  })
+  }, true)
   snapshotAction('Paste & Fork', 'Forked.', async active => {
     const snapshot = await parseSnapshotUrl(link.value || await navigator.clipboard.readText())
     if (active()) await opts.fork(snapshot)
@@ -205,9 +431,10 @@ export function createPillarsUi(opts: PillarsOptions) {
   snapshotAction('Drop snapshot portal', 'Portal placed.', async active => {
     const portal = await snapshotPortal(opts.capture())
     if (active()) await opts.portal(portal)
-  })
+  }, true)
+  button(actionsRow, 'Close', opts.closeSnapshots)
   modal.append(notice)
-  button(modal, 'Close', opts.closeSnapshots)
+  modal.addEventListener('click', event => { if (event.target === modal) opts.closeSnapshots() }, listener)
   modal.addEventListener('cancel', event => { event.preventDefault(); opts.closeSnapshots() }, listener)
 
   const game = node('div'), extraction = node('div'), dispatch = node('div')
@@ -238,6 +465,11 @@ export function createPillarsUi(opts: PillarsOptions) {
     state = next
     tools.hidden = !state.tool
     for (const [tool, el] of groups) el.hidden = state.tool !== tool
+    for (const [tool, btn] of toolTabButtons) {
+      const on = state.tool === tool
+      btn.classList.toggle('on', on)
+      btn.setAttribute('aria-selected', String(on))
+    }
     chip.hidden = !(state.game || state.extraction || state.director || state.companion)
     root.hidden = tools.hidden && chip.hidden && !state.snapshots
     if (!state.snapshots && modal.open) {
