@@ -41,7 +41,7 @@ html.first :is(#hud, #aim, #where, #over, #realm > :not(.fold, .sky)) { visibili
 html.first:has([data-panel="radio-toast"]:not([hidden]), [data-panel="radio-yt"]:not([hidden])) #over { visibility: visible; opacity: 1; }
 html.first #over > :not([data-panel="radio-toast"]):not([data-panel="radio-yt"]) { visibility: hidden; opacity: 0; }
 /* (Over the first view's own .part display: contents on a phone on its side, below: Credits and Radio show in the first view.) */
-html.first #realm .sky .part.acts .foot > :not(.sky-credits-link):not(.radio) { display: none !important; }
+html.first #realm .sky .part.acts .foot > :not(.utility):not(.radio) { display: none !important; }
 /* Keep the scrollable landing settings clear of the PLAY tower and BLOG. Upright phones have
    room on the left. In landscape the panel sits beside the corner keys, whose width is measured. */
 @media (pointer: coarse) and (orientation: portrait) {

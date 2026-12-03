@@ -301,7 +301,7 @@ When the realm cannot open, `loading.fail()` dims the first view and sets `data-
 
 If the GPU device is lost (`probe/gpu.ts` `onLost`: a reset, a phone short of memory, a long while in the background), the frame loop stops. The pointer is let go and a solid text mode (`lost`) takes the keys from the world. A realm shows a card with a key to reload it, such as **Reload San Francisco**, and tells its host `error` with `fatal: true`. The engine's own pages say so in the status line. `engine/test/sf-lost.mjs` crashes the GPU process with another dialog open, and checks that the card is on top, holds the focus and stays.
 
-While it opens, a loader that has had no step and no progress for 20 seconds (`?stall=` ms changes that) says it is still going and offers **Reload**. With reduced motion the card does not slide in. After a session that ended suddenly, the notice says how to send a report: F8, or Settings → Report….
+While it opens, a loader that has had no step and no progress for 20 seconds (`?stall=` ms changes that) says it is still going and offers **Reload**. With reduced motion the card does not slide in. After a session that ended suddenly, the notice says how to send a report: F8, or Settings → More → Report….
 
 ## Invariants
 

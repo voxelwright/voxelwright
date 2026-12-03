@@ -125,7 +125,7 @@ const MANUAL_PRESETS: readonly UpscalePreset[] = ['native', 'quality', 'balanced
 /** The deck's layers (#631), each one task: the world outside, how the picture is drawn, and how it looks. */
 const DECK = [
   { id: 'world', name: 'World', title: 'Time of day and weather' },
-  { id: 'picture', name: 'Picture', title: 'Quality, resolution and upscaling' },
+  { id: 'picture', name: 'Graphics', title: 'Quality, resolution and upscaling' },
   { id: 'look', name: 'Look', title: 'Look theme, window glow, effects and capture' },
 ] as const
 export type DeckLayer = typeof DECK[number]['id']
@@ -141,11 +141,20 @@ const STYLE = /* css */ `
    which one bank of settings is under the hand, and the keys that act sit below it on every layer, the way back as wide
    as a space bar and Reset world last at the right, like a keyboard's Delete. One column, never wider than the screen; a
    short window puts the keys that act in a second column beside the bank instead of under it. */
-#realm .sky { position: absolute; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); inline-size: min(calc(100vw - 32px), calc(var(--vx) * 118)); box-sizing: border-box; padding: calc(var(--vx) * 3.5) calc(var(--vx) * 4) calc(var(--vx) * 4); display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--vx) * 3); align-content: start; max-block-size: calc(100dvh - 88px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
+#realm .sky { position: absolute; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); inline-size: min(calc(100vw - 32px), calc(var(--vx) * 118)); box-sizing: border-box; padding: 14px 17px 15px; display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--vx) * 3); align-content: start; max-block-size: calc(100dvh - 88px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
+/* Keep the settings surface above the minimap, street name and entry title. */
+#realm.open { z-index: 9; }
+#realm.open .sky { z-index: 1; background-color: var(--vx-chalk); }
+#realm .sky > .deck-heading { align-items: center; min-block-size: 32px; }
+#realm .sky .deck-heading h2 { font: 600 21px/1.15 var(--vx-font); color: var(--vx-ink); letter-spacing: 0; text-transform: none; }
+#realm .sky .deck-done { min-inline-size: 62px; justify-content: center; }
+#realm:not(.folds) .sky .deck-done { display: none; }
+@media (pointer: coarse) { #realm:not(.folds) .sky .deck-done { display: inline-flex; } }
+html.first #realm .sky .part.acts .foot { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #realm .sky .deck-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); inline-size: 100%; }
 #realm .sky .deck-tabs > [role="tab"] { min-inline-size: 0; padding-inline: calc(var(--vx) * 2); }
-#realm .sky .part { display: grid; gap: calc(var(--vx) * 2.5); align-content: start; min-inline-size: 0; }
-#realm .sky .row { display: grid; gap: calc(var(--vx) * 2); min-inline-size: 0; }
+#realm .sky .part { display: grid; gap: 11px; align-content: start; min-inline-size: 0; }
+#realm .sky .row { display: grid; gap: 9px; min-inline-size: 0; }
 #realm .sky header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-inline-size: 0; }
 #realm .sky :is(h2, h3) { margin: 0; font: 600 12px/1 var(--vx-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--vx-ink-quiet); white-space: nowrap; }
 #realm .sky header output { font: 600 18px/1 var(--vx-mono); font-variant-numeric: tabular-nums; color: var(--vx-ink); }
@@ -166,7 +175,7 @@ const STYLE = /* css */ `
 #realm .sky .res-presets { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 /* Look: the themes two across, the window glow, the picture's effects as switches, and the two ways to keep a picture. */
 #realm .sky .themes { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-#realm .sky .window-fx { grid-auto-flow: column; grid-template-columns: 1.45fr 0.8fr 0.85fr; }
+#realm .sky .window-fx { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #realm .sky .effects { display: grid; gap: calc(var(--vx) * 1); }
 #realm .sky .effects .vx-toggle { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--vx) * 2); min-block-size: calc(var(--vx) * 9); }
 #realm .sky .effects .vx-toggle > .r-title { font: 400 13px/1.2 var(--vx-font); letter-spacing: 0; text-transform: none; color: var(--vx-ink); }
@@ -178,11 +187,20 @@ html.first #realm .sky .capture-row { display: none; }
    keys there are depends on the page (Say, Radio, Your AI, Controls, Report, Install are each where it has them). */
 #realm .sky .part.acts { gap: calc(var(--vx) * 2.5); }
 #realm .sky .part.acts .foot { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: calc(var(--vx) * 2); min-inline-size: 0; }
-#realm .sky .part.acts .foot > .vx-button { justify-content: center; min-inline-size: 0; white-space: nowrap; padding-inline: calc(var(--vx) * 2); }
-#realm .sky .part.acts .foot > .home { grid-column: 1 / -1; }
-#realm .sky .part.acts .foot > .reset { grid-column-end: -1; }
+#realm .sky .part.acts .foot .vx-button { justify-content: center; min-inline-size: 0; white-space: nowrap; padding-inline: calc(var(--vx) * 2); }
+#realm .sky .part.acts .foot > .home { grid-column: 1 / -2; }
+#realm .sky .utility { display: none; }
+#realm .sky .more[aria-expanded="true"] ~ .utility { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--vx) * 2); }
+html.first #realm .sky .part.acts .foot > .utility { display: contents; }
+html.first #realm .sky .utility > :not(.sky-credits-link) { display: none; }
+#realm .sky label.vx-toggle .r-title { margin-inline-end: auto; }
+#realm .sky .switch-state { font: 600 12px var(--vx-font); color: var(--vx-ink-quiet); }
+#realm .sky .switch-state::after { content: 'Off'; }
+#realm .sky label:has(input:checked) .switch-state::after { content: 'On'; color: var(--vx-ink); }
+#realm .sky .vx-toggle-group label:has(input:checked) .vx-label { color: var(--vx-ink); text-shadow: 0 0 0.5px currentColor; }
+@media (pointer: fine) { html.first #realm .sky { max-inline-size: 310px; } }
 /* Controls… (touch driving, #140) is for a phone: a desk drives by its keys or a pad. */
-@media (pointer: fine) { #realm .sky .part.acts .foot > .controls { display: none; } }
+@media (pointer: fine) { #realm .sky .part.acts .foot .controls { display: none; } }
 /* The tools: a bank along the bottom, in the smaller size of the key font (typeface.ts), so that the bank stands clear of
    the place's name in the corner. The kit draws a key's side walls over its padding, the left one the wider: five and a
    half cells before its words and four after, so a word's first figure stands clear of the wall (3 Big charge, #450). */
@@ -218,7 +236,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
      key at least 44 px to hit.) */
   #realm .sky { top: calc(max(12px, env(safe-area-inset-top)) + 56px); right: max(12px, env(safe-area-inset-right)); inline-size: min(calc(100vw - 24px), 344px); --vx-key-size: var(--vx-key-small); }
   #realm .sky :is(.deck-tabs > [role="tab"], .vx-toggle-group > label, .vx-button) { min-block-size: 44px; }
-  #realm .sky .vx-toggle { min-block-size: 44px; }
+  #realm .sky :is(.effects .vx-toggle, label.res-auto) { min-block-size: 44px; }
   /* The line to say something on (eggs.ts) stands at the top by touch: the phone's keyboard comes up over the bottom. Its
      words are 16 px, under which Safari zooms the page to the field. */
   #realm .egg-line { bottom: auto !important; top: calc(env(safe-area-inset-top, 0px) + 140px) !important; z-index: 2; }
@@ -268,10 +286,11 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
     gap: calc(var(--vx) * 2);
     column-gap: calc(var(--vx) * 4);
     grid-template-columns: minmax(0, 1fr) minmax(0, 0.72fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
   }
+  html:not(.first) #realm .sky > .deck-heading { grid-column: 1 / -1; }
   html:not(.first) #realm .sky > :is(.deck-tabs, .part:not(.acts)) { grid-column: 1; }
-  html:not(.first) #realm .sky > .part.acts { grid-column: 2; grid-row: 1 / -1; align-self: start; }
+  html:not(.first) #realm .sky > .part.acts { grid-column: 2; grid-row: 2 / -1; align-self: start; }
   html:not(.first) #realm .sky .part.acts > .vx-groove { display: none; }
   html:not(.first) #realm .sky .part.acts .foot { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   html:not(.first) #realm .sky .ticks { display: none; }
@@ -301,6 +320,7 @@ export function realmControls(page: RealmPage) {
     ${page.servers ? '<button class="vx-button lobbies" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers</button>' : ''}
     <button class="vx-button fold" type="button" aria-expanded="false" aria-controls="realm-sky" aria-label="Weather, time of day and graphics" title="Weather, time of day and graphics" data-vx-icon="gear" data-vx-icon-only></button>
     <section class="vx-card sky" id="realm-sky" aria-label="Settings">
+      <header class="deck-heading"><h2>Settings</h2><button type="button" class="vx-button deck-done" data-vx-kind="main" aria-label="Close settings">Done</button></header>
       <div class="vx-tabs deck-tabs" role="tablist" aria-label="Settings" data-vx-size="small">
         ${DECK.filter((d) => d.id !== 'picture' || page.graphics).map((d, i) => `<button type="button" role="tab" id="realm-tab-${d.id}" data-deck-tab="${d.id}" aria-controls="realm-deck-${d.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" title="${d.title}">${d.name}</button>`).join('')}
       </div>
@@ -328,7 +348,7 @@ export function realmControls(page: RealmPage) {
         ${page.graphics.resolution ? `<div class="row res" role="group" aria-label="Resolution">
           <label class="vx-toggle res-auto" title="Dynamic resolution: adjust resolution automatically to hold the target FPS">
             <span class="r-title">Dynamic resolution</span>
-            <input type="checkbox" role="switch" class="res-auto">
+            <span class="switch-state" aria-hidden="true"></span><input type="checkbox" role="switch" class="res-auto">
             <span class="vx-switch"></span>
           </label>
           <div class="res-fps">
@@ -372,7 +392,19 @@ export function realmControls(page: RealmPage) {
       </div>
       <div class="part acts" role="group" aria-label="Actions">
       <div class="vx-groove" role="separator"></div>
-      <div class="foot">${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; YouTube Music playlists (N to tune, Shift+N for picker)">Radio…</button>' : ''}${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}${page.driveControls ? '<button class="vx-button controls" type="button" aria-haspopup="dialog" title="How a car steers and drives by touch">Controls…</button>' : ''}${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report…</button>' : ''}${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}<button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button><button class="vx-button reset" type="button" data-vx-kind="danger" title="Put the world back as it was (Backspace)">Reset world</button></div>
+      <div class="foot">
+        <button class="vx-button more" type="button" aria-expanded="false" aria-controls="realm-more">More</button>
+        ${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}
+        ${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; YouTube Music playlists (N to tune, Shift+N for picker)">Radio…</button>' : ''}
+        ${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}
+        <div class="utility" id="realm-more" role="group" aria-label="More actions">
+          ${page.driveControls ? '<button class="vx-button controls" type="button" aria-haspopup="dialog" title="How a car steers and drives by touch">Controls…</button>' : ''}
+          ${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report…</button>' : ''}
+          ${page.install ? '<button class="vx-button install" type="button" hidden title="Install Voxelwright for fullscreen and offline play">Install app</button>' : ''}
+          <button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button>
+          <button class="vx-button reset" type="button" data-vx-kind="danger" title="Put the world back as it was (Backspace)">Reset world</button>
+        </div>
+      </div>
       </div>
     </section>
     <div class="vx-toggle-group tools" role="radiogroup" aria-label="Tool">
@@ -416,17 +448,19 @@ export function realmControls(page: RealmPage) {
         }
       })
     }
-    label.append(title, toggle, Object.assign(document.createElement('span'), { className: 'vx-switch' }))
+    const state = Object.assign(document.createElement('span'), { className: 'switch-state' })
+    state.setAttribute('aria-hidden', 'true')
+    label.append(title, state, toggle, Object.assign(document.createElement('span'), { className: 'vx-switch' }))
     effects.append(label)
   }
-  if (!effects.childElementCount) effects.remove()
+  effects.hidden = !effects.childElementCount
   const capture = root.querySelector<HTMLElement>('.capture')!
   for (const action of realmCaptureActions(page)) {
     const button = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button', textContent: action.label })
     button.addEventListener('click', () => { if (coarse.matches || root.classList.contains('folds')) folded(true); action.run?.() })
     capture.append(button)
   }
-  capture.parentElement!.hidden = !capture.childElementCount
+  root.querySelector<HTMLElement>('.capture-row')!.hidden = !capture.childElementCount
   document.body.append(root)
   // The page's own bar of tools, its round button and its plain reset are this one's now.
   for (const id of ['tools', 'boom']) { const old = document.getElementById(id); if (old) old.style.display = 'none' }
@@ -448,6 +482,14 @@ export function realmControls(page: RealmPage) {
   // The kit's voxels, once the world is drawing: the page is plain until they come, and stays so with ?kit=plain.
   // Declared before syncInstall() so an early beforeinstallprompt does not hit kit's TDZ on mount.
   let kit: { adopt(root?: Element): void; refresh?(el: Element): void } | null = null
+
+  const more = $<HTMLButtonElement>('.more')
+  more.addEventListener('click', () => {
+    const open = more.getAttribute('aria-expanded') !== 'true'
+    more.setAttribute('aria-expanded', String(open))
+    if (open) for (const key of panel.querySelectorAll('.utility .vx-button')) kit?.refresh?.(key)
+    kit?.refresh?.(panel)
+  })
 
   // A control used by the hand gives the keys back to the world as it is let go: a focused radio or fader would
   // take the letters (input.ts leaves keys typed into a field alone), and W would not walk. By the keyboard (Tab)
@@ -535,7 +577,7 @@ export function realmControls(page: RealmPage) {
   // On a phone the panel folds away behind its key.
   const folded = (on: boolean) => {
     const wasOpen = !panel.hidden
-    if (on) delete panel.dataset.padMenu
+    if (on) { delete panel.dataset.padMenu; more.setAttribute('aria-expanded', 'false') }
     panel.hidden = on; fold.setAttribute('aria-expanded', String(!on)); root.classList.toggle('open', !on)
     const isOpen = !panel.hidden
     if (wasOpen !== isOpen) page.onSettings?.(isOpen)
@@ -571,15 +613,17 @@ export function realmControls(page: RealmPage) {
     }
   }
   // (After the kit's own handler, where it has one: the layer is read back from the tab it marked.)
-  const settle = () => queueMicrotask(() => { const on = tabs.find((t) => t.getAttribute('aria-selected') === 'true'); if (on) showLayer(on.dataset.deckTab as DeckLayer, false, true) })
+  tablist.addEventListener('vx-change', () => {
+    const on = tabs.find(t => t.getAttribute('aria-selected') === 'true')
+    if (on) showLayer(on.dataset.deckTab as DeckLayer, false, true)
+  })
   tablist.addEventListener('click', (e) => {
     const t = (e.target as Element).closest<HTMLButtonElement>('[role=tab]')
     if (!t) return
     if (!tablist.hasAttribute('data-vx-live')) showLayer(t.dataset.deckTab as DeckLayer)
-    else settle()
   })
   tablist.addEventListener('keydown', (e) => {
-    if (tablist.hasAttribute('data-vx-live')) { settle(); return }
+    if (tablist.hasAttribute('data-vx-live') || e.defaultPrevented) return
     const i = tabs.findIndex((t) => t.dataset.deckTab === layer), n = tabs.length
     const to = e.key === 'ArrowRight' ? (i + 1) % n : e.key === 'ArrowLeft' ? (i - 1 + n) % n : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : -1
     if (to < 0) return
@@ -588,11 +632,15 @@ export function realmControls(page: RealmPage) {
   })
   // Opened by a key (Enter, Space, or a pad's A: a click with no pointer), the focus goes in to its first control; put away
   // from inside it by Escape or a pad's B, the focus comes back to the gear (#384, game-ux rule 7).
-  const firstControl = () => [...panel.querySelectorAll<HTMLElement>('[role=tab][aria-selected=true], input:checked, input:not([type=radio]), button:not([role=tab]), select')].find((el) => !el.closest('[hidden]') && !(el as HTMLInputElement).disabled && el.getClientRects().length > 0)
-  const opened = () => { folded(false); firstControl()?.focus({ focusVisible: true } as FocusOptions) }
+  const opened = () => { folded(false); tablist.querySelector<HTMLElement>('[aria-selected=true]')?.focus({ focusVisible: true } as FocusOptions) }
   const putAway = () => { folded(true); fold.focus() }
+  $<HTMLButtonElement>('.deck-done').addEventListener('click', putAway)
   fold.addEventListener('click', (e) => { if (!panel.hidden) folded(true); else if (e.detail === 0) opened(); else folded(false) })
-  panel.addEventListener('keydown', (e) => { if (e.key !== 'Escape' || panel.hidden) return; e.preventDefault(); e.stopPropagation(); putAway() })
+  panel.addEventListener('keydown', (e) => {
+    // Let the focused menu control handle the key before gameplay sees it (Tab also opens the tool wheel).
+    e.stopPropagation()
+    if (e.key === 'Escape' && fold.getClientRects().length) { e.preventDefault(); putAway() }
+  })
   // A pad's Menu opens it as a menu the pad steers (input.ts: a panel marked `data-pad-menu`), and again puts it away.
   page.controls.always('PadMenu', () => {
     if (!panel.hidden && 'padMenu' in panel.dataset) { putAway(); return true }

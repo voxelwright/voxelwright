@@ -313,7 +313,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       backBtn = Object.assign(document.createElement('button'), {
         className: 'vx-button home',
         type: 'button',
-        textContent: 'Back to the view',
+        textContent: 'Return to skyline',
         title: 'Back to the first view (`)',
       })
       backBtn.setAttribute('aria-keyshortcuts', '`')

@@ -546,7 +546,7 @@ export function explore(o: Needs): Explore {
     // (Made once: in again, it is all where it was, and the card that said what the roof is for has said it.)
     if (furnished) return
     furnished = true
-    const leave = Object.assign(document.createElement('button'), { className: 'vx-button home', type: 'button', textContent: 'Back to the view', title: 'Back to the first view (`)' })
+    const leave = Object.assign(document.createElement('button'), { className: 'vx-button home', type: 'button', textContent: 'Return to skyline', title: 'Back to the first view (`)' })
     leave.setAttribute('aria-keyshortcuts', '`')
     leave.addEventListener('click', () => void back())
     ui.root.querySelector('.sky .foot')?.prepend(leave)

@@ -124,7 +124,7 @@ html:not(.first)[data-hud] [data-panel="radio-trigger"] .vx-button {
 html[data-hud] #realm .sky {
   --vx: 3px;
   border-top: 0;
-  --vx-key-size: 13px;
+  --vx-key-size: 15px;
 }
 
 /* The first view's corner (Credits, and the lockers' count beside it): slim keys of the HUD's size. */

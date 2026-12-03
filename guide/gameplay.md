@@ -13,8 +13,8 @@ stateDiagram-v2
   Flying --> OnFoot: B
   OnFoot --> Driving: E beside a car
   Driving --> OnFoot: E
-  OnFoot --> FirstView: Backquote, or Back to the view
-  Flying --> FirstView: Backquote, or Back to the view
+  OnFoot --> FirstView: Backquote, or Return to skyline
+  Flying --> FirstView: Backquote, or Return to skyline
 ```
 
 ## Controls
@@ -80,7 +80,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Open the billboard ahead | O | Tap the board | - |
 | Pull up or stow the smartphone (DoorSmash & apps) | Up Arrow, or P (solo) | Tap the Phone button | - |
 | Enter a store or restaurant, grab aisle item, or deliver | E, at the shelf or drop-off, or within 3.5 m of a store's front while looking at its door (the cue shows only then) | Tap its cue | - |
-| Back to the first view | Backquote (under Esc) | Back to the view, in settings | - |
+| Back to the first view | Backquote (under Esc) | Return to skyline, in settings | - |
 | Hour back or forward 30 minutes | [ and ] | Hour fader, in settings | - |
 | Rain on or off | R | Rain, in settings | - |
 | Reset the world (asks first: Keep playing, or Reset the world; clears smoke, billows, smoke grid, crumbs, grass marks and blast flash, as does switching realms) | Backspace, then 2 | Reset world, in settings | Menu, then Reset world |
@@ -101,7 +101,7 @@ The way in is a neon sign on the corner of 555 California St, the tallest thing 
 
 1. **Click, tap, or press Enter on the PLAY sign**: immediately opens the full-screen 3D WebGPU map of San Francisco (`engine/page/minimap.ts`) with an iconic default scenic spot selected (**North Beach**, Columbus Ave facing the Transamerica Pyramid). As soon as the map opens, location-independent resources (MAP1, citywide far model, road marks, off-thread vehicle smooth faces via `streetLife.prewarm()`, and the sculpted sports coupe via `carSummon.prewarm()`) and the selected spot's tiles, 10 cm voxel sectors and street graph begin preloading in the background. Pick a different starting spot by clicking the map, choosing a landmark or park along the bottom, or searching for a place. Preloading follows your selection. Press Esc or **Back** to return to the first view.
 2. **Play here** starts at the selected spot. On a wide desktop window the button is centered below the initial spawn pin. Press Enter when the button has focus. This runs the 3D Map-to-Reality Optical Dive straight from the current map camera with zero jump, locking the live voxel and far-model camera pixel-for-pixel behind it, optically dissolving the stylized map into 10 cm streets, and swinging behind your body on foot. Any key or tap after 420 ms skips to the end once tiles arrive. With `prefers-reduced-motion` the picture holds a still frame with a stage cue (`Heading to …`) while tiles arrive, then cross-fades straight onto the street.
-3. **Back to the view** (Backquote, or the Back to the view key in Settings) arcs smoothly back to the park. You get off any vehicle first. The world is not reloaded: what you broke stays broken.
+3. **Return to skyline** (Backquote, or the Return to skyline key in Settings) arcs smoothly back to the park. You get off any vehicle first. The world is not reloaded: what you broke stays broken.
 
 A realm with no sign that leads in (`?boards=0`) enters on any key or click on the picture. Wishes made without an explicit wand target (`engine/page/maker.ts`) check overhead clearance and afternoon sunlight so a first wish made on a rooftop (such as the arrival roof of 555 California St, beside the PLAY sign) steps clear of sign legs, panels, and shadows into open sunlit space in view.
 
@@ -270,7 +270,7 @@ No control is laid over the body. The aim's dot (`#aim`) is put away while it wo
 
 ### Touch driving
 
-`engine/page/drive-touch.ts` owns how a phone drives a car. A scheme is one way of steering and one way of driving, never two at once: the left half of the picture turns the head while you drive, and never drives. Settings → **Controls…** (by touch only) opens a sheet that sets the scheme, and the keys behind it change as you choose:
+`engine/page/drive-touch.ts` owns how a phone drives a car. A scheme is one way of steering and one way of driving, never two at once: the left half of the picture turns the head while you drive, and never drives. Settings → **More** → **Controls…** (by touch only) opens a sheet that sets the scheme, and the keys behind it change as you choose:
 
 | Setting | Choices | Default |
 | --- | --- | --- |
@@ -287,13 +287,13 @@ Boost works only while the car is told to go, so with Pedals it is under the ste
 
 While the YouTube Music player shows, it stands at the top left (in the minimap's place on a phone on its side, where the minimap steps aside), and the keys in that corner shrink to fit under it: the steering keys (Boost above short arrows, or beside a smaller wheel), or with the driving keys on the left, a driving cluster only as tall as two short rows. The settings are kept in this browser (`localStorage`, `vw.drive-touch.v1`). Anything kept that is out of range is brought back in range, and anything unknown is the default. Desktop keys and a pad drive as before, and their axes add to the touch keys'.
 
-The **ask bar** (Make) is a slim key in the corner until it is opened. Open, it has a × key before the line; Esc, or a press anywhere on the picture, also puts it away, and the keys of play come straight back. The gameplay HUD has no Back key of its own: Back to the view is in the settings panel, and Backquote on a keyboard.
+The **ask bar** (Make) is a slim key in the corner until it is opened. Open, it has a × key before the line; Esc, or a press anywhere on the picture, also puts it away, and the keys of play come straight back. The gameplay HUD has no Back key of its own: Return to skyline is in the settings panel, and Backquote on a keyboard.
 
-Open the **settings gear** from the landing view or during play. The hour fader and weather keys change the city immediately. Choose **SF now** to follow San Francisco’s time and weather again.
+Open the **settings gear** from the landing view or during play. Choose **World** for the hour fader and weather keys. Changes appear in the city immediately. Choose **SF now** to follow San Francisco’s time and weather again.
 
-Graphics starts with **TSR** at **Quality**. Choose **Spatial** or **Off** to change upscaling. For a fixed render scale, choose a resolution preset or move the fader. Turn on **Dynamic resolution** to target a frame rate. When video eggs are installed, **Window glow** sets what the surrounding windows show during playback. Choose **Ambient** for reflected light, **EQ** for the audio spectrum, or **Off**.
+The **Graphics** tab starts with **TSR** at **Quality**. Choose **Spatial** or **Off** to change upscaling. For a fixed render scale, choose a resolution preset or move the fader. Turn on **Dynamic resolution** to target a frame rate. In **Look**, choose a visual theme or take a cinema photo during play. When video eggs are installed, **Window glow** sets what the surrounding windows show during playback. Choose **Ambient** for reflected light, **EQ** for the audio spectrum, or **Off**.
 
-**Credits** lists the sources used to build the city, their licences and links. It’s available before entering the city and during play.
+During play, **More** opens the driving controls on touch, bug reporting, credits and world reset. **Credits** lists the sources used to build the city, their licences and links. It’s available before entering the city and during play. **Done** closes Settings. **Return to skyline** takes you to the landing view.
 
 ## The minimap, the map and GPS
 
