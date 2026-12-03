@@ -56,6 +56,7 @@ let checks = [
   ['wgsl-dawn-check', 'node', ['test/wgsl-dawn-check.mjs'], true],
   ['split-shade', 'node', ['test/split-shade.mjs'], true],
   ['postfx-themes', 'node', ['test/postfx-themes.mjs'], true],
+  ['retrowave-road', 'node', ['test/retrowave-road.mjs'], true],
   ['pillars-renderer', 'node', ['test/pillars-renderer.mjs'], true],
   ['pillars-live', 'node', ['test/pillars-live.mjs'], true],
   ['almanac', 'node', ['--test', 'test/almanac.mjs'], false, here, { noCore: true }],

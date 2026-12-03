@@ -1023,7 +1023,10 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
         let sheen = 0.22 * (1.0 - smoothstep(0.0, 0.7, abs(ray.y)));
         outCol += sheen * (vec3f(0.16, 0.11, 0.30) + weight * light / (1.0 + light));
       }
-      if (lk.extra1.z > 0.5 && road.w > 0.0) {
+      // Match the procedural city boundary used when stamping and shading lamp heads.
+      let cell = vec3f(bitcast<vec3i>(v0.xyz)) * f32(1u << ((v0.w >> 16u) & 15u));
+      let blockCenter = (floor(cell.xz / vec2f(1280.0, 800.0)) + 0.5) * vec2f(1280.0, 800.0);
+      if (lk.extra1.z > 0.5 && road.w > 0.0 && cell.y >= 0.0 && distance(blockCenter, vec2f(700.0, 4070.0)) < 35000.0) {
         // The city's lamps read lit in this look at any hour, so their pools and wet streaks are always drawn.
         let ray = lookRay(sampleUv);
         let lamp = retroLampLight(ray * road.w, road.xyz, ray);
