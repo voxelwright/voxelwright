@@ -31,7 +31,7 @@ export interface RealmLookOptions {
 
 const themeLabels: Record<LookThemeId, string> = {
   natural: 'Natural', spiderverse: 'Spider-Verse', ghibli: 'Ghibli',
-  noir: 'Noir', blueprint: 'Blueprint', retro16: 'Retro 16-Bit',
+  noir: 'Noir', blueprint: 'Blueprint', retro16: 'Retro 16-Bit', retrowave: 'Retrowave',
 }
 
 export function realmLookOptions(selected: LookThemeId) {

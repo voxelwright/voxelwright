@@ -2,12 +2,12 @@
 // within ~60 m at true street level (never on a building roof) and delivers a high-detail 2.5 cm drivable
 // sports coupe aligned with the road, capping to 1 unmounted summoned car so it never leaks bodies.
 import { POLISHED } from './spells.ts'
-import { coarser, GT_COUPE, sculptCoupe, type CoupeSpec } from './car-sculpt.ts'
+import { coarser, GT_COUPE, sculptCoupe, sculptKart } from './car-sculpt.ts'
 import type { Foot, Living, Making, Thing } from './living.ts'
 import type { Hud } from './hud.ts'
 import type { Street } from './street.ts'
 
-export interface BakedCoupe {
+export interface BakedCar {
   cells: Uint16Array
   size: [number, number, number]
   coarseKinds: Uint16Array
@@ -35,14 +35,14 @@ export interface SummonOptions {
   /** Optional citywide OSM street ways lookup (bay.ts `names`) for all 155 squares of San Francisco. */
   ways?(at: readonly [number, number], radius: number): Promise<{ ways: { line: readonly (readonly [number, number])[] }[] }[]>
   /** Optional off-thread coupe sculptor + coarsener + smooth face baker (`streetfaces.ts`, #139) so prewarm never stalls the page thread. */
-  bakeCoupe?(spec: CoupeSpec, coarserBy: number): Promise<BakedCoupe>
+  bakeCar?(model: CarModel, paint: number): Promise<BakedCar>
   /** Optional hook called once when the sculpted sports coupe data is pre-warmed (lets caller register or pre-build smooth faces off-thread). */
-  onPrewarm?(data: Omit<Making, 'low'>, prebaked?: BakedCoupe): void
+  onPrewarm?(data: Omit<Making, 'low'>, prebaked?: BakedCar): void
 }
 
 export interface CarSummon {
-  summon(): Promise<Thing | null>
-  /** Pre-sculpts and caches the sports coupe off-thread (or on an idle tick) so the first summon has zero stutter. */
+  summon(choice?: CarChoice): Promise<Thing | null>
+  /** Pre-sculpts and caches the sports coupe off-thread (or on an idle tick) for the default selection. */
   prewarm(): void
   /** Clears any stale "delivered nearby" notice as soon as the player mounts a vehicle. */
   sync(): void
@@ -50,13 +50,11 @@ export interface CarSummon {
   readonly car: Thing | null
 }
 
-/** Its paint: red steel (a kind is a material and a colour, kinds.rs), hue 0 at tone 4. */
-const PAINT = 12 | ((16 + 0 * 10 + 4) << 8)
-const COUPE_SPEC: CoupeSpec = { ...GT_COUPE, paint: PAINT | POLISHED }
-
-/** The GT coupe (car-sculpt.ts, the SF library's coupe too) at 2.5 cm, its paint polished, and its 10 cm body made from it; built once. */
-let cachedCoupe: Omit<Making, 'low'> | null = null
-let pendingCoupe: Promise<Omit<Making, 'low'>> | null = null
+export const carModels = { coupe: 'Sports coupe', kart: 'Racing kart' } as const
+export const carColors = { Red: 20, Blue: 180, Green: 100, White: 1, Silver: 5 } as const
+export type CarModel = keyof typeof carModels
+export interface CarChoice { model: CarModel; color: keyof typeof carColors }
+export const defaultCar: CarChoice = { model: 'coupe', color: 'Red' }
 
 function assembleCoupe(cells: Uint16Array, size: [number, number, number], bodyKinds: Uint16Array, bodySize: [number, number, number]): Omit<Making, 'low'> {
   const [, , bd] = bodySize, [ex, ey, ez] = GT_COUPE.eye
@@ -80,18 +78,13 @@ function assembleCoupe(cells: Uint16Array, size: [number, number, number], bodyK
   }
 }
 
-function sportsCoupeDataSync(): Omit<Making, 'low'> {
-  if (cachedCoupe) return cachedCoupe
-  const { cells, size } = sculptCoupe(COUPE_SPEC)
-  const body = coarser(cells, size, GT_COUPE.per)
-  cachedCoupe = assembleCoupe(cells, size, body.kinds, body.size)
-  return cachedCoupe
-}
-
 export function createCarSummon(opts: SummonOptions): CarSummon {
+  // Keep one sculpt, including an in-flight prewarm, regardless of how many paints the player tries.
+  let cached: { key: string; data: Promise<Omit<Making, 'low'>> } | null = null
   let active: Thing | null = null
+  let generation = 0
   let busy = false
-  let lastAt = 0
+  let lastAt = -Infinity
   let clearDeliveredNotice: (() => void) | null = null
 
   const dismissNotice = () => {
@@ -259,23 +252,32 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     return null
   }
 
-  const loadCoupeData = async (): Promise<Omit<Making, 'low'>> => {
-    if (cachedCoupe) return cachedCoupe
-    if (pendingCoupe) return pendingCoupe
-    if (opts.bakeCoupe) {
-      pendingCoupe = opts.bakeCoupe(COUPE_SPEC, GT_COUPE.per).then((baked) => {
-        cachedCoupe = assembleCoupe(baked.cells, baked.size, baked.coarseKinds, baked.coarseSize)
-        opts.onPrewarm?.(cachedCoupe, baked)
-        return cachedCoupe
-      }, () => {
-        const data = sportsCoupeDataSync()
-        opts.onPrewarm?.(data)
-        return data
-      })
-      return pendingCoupe
+  const buildCar = async (model: CarModel, paint: number): Promise<Omit<Making, 'low'>> => {
+    const baked = await opts.bakeCar?.(model, paint).catch(() => null)
+    const { cells, size } = baked ?? (model === 'kart' ? sculptKart({ paint }) : sculptCoupe({ ...GT_COUPE, paint }))
+    const body = baked ? { kinds: baked.coarseKinds, size: baked.coarseSize } : coarser(cells, size, 4)
+    let data: Omit<Making, 'low'>
+    if (model === 'kart') {
+      const foot = (x: number, z: number, front: boolean): Foot => ({ at: [x, 3, z], reach: 6, steers: front, drives: !front })
+      data = {
+        name: 'kart', controls: 'drive', size: body.size, cells: Int32Array.from(body.kinds),
+        seats: [[9, 4, 7]], eye: [9.5, 11, 7], fine: [{ cells, size, per: 4, low: [0, 0, 0] }],
+        motor: { front: 0, grip: 1.6, power: 70, top: 140, steer: 0.7, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 300,
+          feet: [foot(5, 1, false), foot(5, 13, false), foot(19, 1, true), foot(19, 13, true)] },
+      }
+    } else {
+      data = assembleCoupe(cells, size, body.kinds, body.size)
     }
-    const data = sportsCoupeDataSync()
-    opts.onPrewarm?.(data)
+    opts.onPrewarm?.(data, baked ?? undefined)
+    return data
+  }
+
+  const loadCar = ({ model, color }: CarChoice = defaultCar) => {
+    const key = model + color
+    if (cached?.key === key) return cached.data
+    const data = buildCar(model, 12 | (carColors[color] << 8) | POLISHED)
+    cached = { key, data }
+    void data.catch(() => { if (cached?.data === data) cached = null })
     return data
   }
 
@@ -283,11 +285,11 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   const prewarm = () => {
     if (prewarmed) return
     prewarmed = true
-    if (opts.bakeCoupe) {
-      void loadCoupeData()
+    if (opts.bakeCar) {
+      void loadCar().catch(() => {})
       return
     }
-    const run = () => { void loadCoupeData() }
+    const run = () => { void loadCar().catch(() => {}) }
     const ric = (globalThis as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback
     if (ric) ric(run, { timeout: 600 })
     else setTimeout(run, 120)
@@ -300,29 +302,26 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       if (clearDeliveredNotice && opts.alive.riding) dismissNotice()
     },
     clear() {
+      generation++
       dismissNotice()
       if (active && active.alive && opts.alive.riding !== active) opts.alive.vanish(active)
       active = null
     },
-    async summon() {
+    async summon(choice) {
       const now = performance.now()
       if (busy || opts.alive.riding || now - lastAt < 500) return null
+      const request = generation
       busy = true
       lastAt = now
       try {
-        const data = await loadCoupeData()
+        const data = await loadCar(choice)
         const o = opts.origin()
         const spot = await findStreetSpot(o.x, o.z, data.size)
+        if (request !== generation || opts.alive.riding) return null
         if (!spot) {
           opts.hud.notice('No clear street nearby to deliver a car', 3200)
           return null
         }
-        // Cap to 1 unmounted summoned car: replace the previous one cleanly so bodies never leak.
-        if (active && active.alive && opts.alive.riding !== active) {
-          opts.alive.vanish(active)
-        }
-        active = null
-
         const low: [number, number, number] = [
           Math.round(spot.x - data.size[0] / 2),
           spot.y + 3,
@@ -340,6 +339,11 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         const at = opts.alive.where(thing)
         const comY = at ? at.at[1] - low[1] : data.size[1] * 0.42
         opts.alive.place(thing, [spot.x, spot.y + comY + 1, spot.z], q)
+        if (request !== generation || opts.alive.riding) {
+          opts.alive.vanish(thing)
+          return null
+        }
+        if (active?.alive) opts.alive.vanish(active)
         active = thing
         dismissNotice()
         if (!opts.alive.riding) {

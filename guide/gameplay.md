@@ -390,7 +390,7 @@ In realm settings, choose **Share snapshot…** to copy a link carrying the worl
 
 ### Look themes and photos
 
-Realm settings offer Natural, Spider-Verse, Ghibli, Noir, Blueprint and Retro 16-Bit. Motion blur, depth of field and frame interpolation have separate controls. Reduced motion disables the motion-blur control. Use **Cinema photo…** to capture the current view.
+Realm settings offer Natural, Spider-Verse, Ghibli, Noir, Blueprint, Retro 16-Bit and Retrowave. Motion blur, depth of field and frame interpolation have separate controls. Reduced motion disables the motion-blur control. Use **Cinema photo…** to capture the current view.
 
 ## The wand
 
