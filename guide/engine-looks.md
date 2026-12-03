@@ -29,7 +29,7 @@ flowchart LR
 | `noir` | Film Noir | 3-step chiaroscuro monochrome with selective crimson/amber accent | 1 px stark black ink | World-locked mezzotint halftone grain |
 | `blueprint` | Blueprint | 2-step Prussian-to-cyan cyanotype drafting ramp | 1 px luminous cyan-white linework | World-locked 1 m major / 20 cm minor drafting grid |
 | `retro16` | Retro 16-Bit | 5-step demodulated lighting + 4×4 Bayer ordered dither | 1 px pixel-aligned dark ink | 2×2 virtual pixel grid snap |
-| `retrowave` | Retrowave | Indigo shadows, violet midtones and sunset highlights | Cyan contours | Cyan and pink grid projected across asphalt beneath a striped amber sun |
+| `retrowave` | Retrowave | Indigo shadows, rose foliage and coloured lamp cores | Cyan and rose contours follow different building faces | Short cyan and pink inlays mark dark asphalt. They lie on a smooth road fitted through its 10 cm steps, so they run straight up a hill. In the city, every street lamp throws a rose pool and a long wet streak across that road at any hour, because the look draws its lamps lit. Turn from the striped sunset to see a ringed planet above two layers of hills. |
 
 Key invariants:
 

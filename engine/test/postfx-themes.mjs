@@ -532,6 +532,8 @@ struct DvOut {
     }
     const redAt = (pixels, y) => pixels[(y * W + 315) * 4 + cR]
     const sunChange = redAt(retroViews[0], 30) - redAt(retroViews[1], 30)
+    const lamp = (105 * W + 282) * 4
+    const lampRedOverGreen = retroViews[0][lamp + cR] - retroViews[0][lamp + cG]
     const wallChange = redAt(retroViews[0], 56) - redAt(retroViews[1], 56)
 
     // Also verify backward-compat plain glow call (no `look` argument) matches natural cleanly!
@@ -994,7 +996,7 @@ struct DvOut {
     genUbo.destroy(); readBufU8.destroy(); readBufF16.destroy()
 
     return {
-      warmedLook, sunChange, wallChange,
+      warmedLook, sunChange, wallChange, lampRedOverGreen,
       themeLumas,
       minPairDiff,
       minPairNames,
@@ -1023,6 +1025,8 @@ struct DvOut {
     `Test 1 (7 look themes & plain compat): warmed=${report.warmedLook}, minPairDiff=${report.minPairDiff.toFixed(4)} (${report.minPairNames}), lumas=${JSON.stringify(Object.fromEntries(Object.entries(report.themeLumas).map(([k, v]) => [k, Number(v.toFixed(3))])))}`,
   )
 
+  check(report.lampRedOverGreen > 125,
+    `Retrowave preserves the red core of an HDR sign (red minus green=${report.lampRedOverGreen})`)
   check(report.sunChange > 120 && report.wallChange === 0,
     `Retrowave sunset follows the camera bearing and is occluded by the building (sky delta=${report.sunChange}, wall delta=${report.wallChange})`)
 
