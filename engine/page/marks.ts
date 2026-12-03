@@ -200,3 +200,52 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32) -> vec3f {
   return c;
 }
 `
+
+/**
+ * Shared WGSL rain wash-off attenuation & wet-surface sheen helpers (#601).
+ * Used by `decals.ts` and optional road-mark shading paths so wash-off rules have one owner.
+ */
+export const MARK_RAIN_WGSL = /* wgsl */ `
+// Computes rain-attenuated decal/mark opacity. Upward faces wash fastest; sheltered undersides resist.
+fn markRainAtten(baseAlpha: f32, rainWetness: f32, washResist: f32, faceIdx: u32) -> f32 {
+  let exposure = select(select(0.55, 0.15, faceIdx == 4u), 1.0, faceIdx == 3u);
+  let wetFade = clamp(rainWetness * exposure * (1.0 - clamp(washResist, 0.0, 0.98)) * 0.42, 0.0, 0.85);
+  return clamp(baseAlpha * (1.0 - wetFade), 0.0, 1.0);
+}
+
+// Darkens porous paint/soot slightly when rain-soaked while preserving bright markings.
+fn markWetDarken(col: vec3f, rainWetness: f32, porosity: f32) -> vec3f {
+  let damp = 1.0 - clamp(rainWetness, 0.0, 1.0) * clamp(porosity, 0.0, 0.65) * 0.35;
+  return col * damp;
+}
+`
+
+/**
+ * Frame-rate-independent rain wash-off integrator (`1 - (1 - p) * exp(-rate * rain * exposure * dt)`).
+ * Returns updated `washProgress` in `[0, 1]` where `1` means fully washed away.
+ */
+export function rainWashoffStep(
+  washProgress: number,
+  rainIntensity: number,
+  dt: number,
+  washRate: number,
+  upwardExposure = 1.0,
+): number {
+  const p = Math.max(0, Math.min(1, washProgress))
+  if (!(dt > 0) || !(rainIntensity > 0) || !(washRate > 0) || p >= 1) return p
+  const h = Math.min(dt, 0.1)
+  const k = washRate * Math.max(0, Math.min(2, rainIntensity)) * Math.max(0.05, Math.min(1.5, upwardExposure))
+  return Math.min(1, 1 - (1 - p) * Math.exp(-k * h))
+}
+
+/** Converts a world normal into its closest cardinal `faceIdx` (`1=+X, 2=-X, 3=+Y, 4=-Y, 5=+Z, 6=-Z`) and rain exposure. */
+export function surfaceRainExposure(normal: readonly [number, number, number]): { faceIdx: number; exposure: number } {
+  const ax = Math.abs(normal[0])
+  const ay = Math.abs(normal[1])
+  const az = Math.abs(normal[2])
+  if (ax + ay + az < 1e-4) return { faceIdx: 3, exposure: 1.0 }
+  if (ax >= ay && ax >= az) return { faceIdx: normal[0] >= 0 ? 1 : 2, exposure: 0.55 }
+  if (ay >= az) return { faceIdx: normal[1] >= 0 ? 3 : 4, exposure: normal[1] >= 0 ? 1.0 : 0.15 }
+  return { faceIdx: normal[2] >= 0 ? 5 : 6, exposure: 0.55 }
+}
+
