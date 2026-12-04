@@ -111,9 +111,14 @@ node test/all.mjs --only falls,blast
 npm run sf                        # the San Francisco realm from static files, its look, phone memory soaks and its loader
 npm run lobby                     # every check of playing in someone else's server
 npm run typecheck
+# A worktree's shortcuts (the root's scripts):
+npm --prefix .. run check -- --profile=car    # a named slice of these checks (car, render, ai, audio; --profile=fast is the root's static checks); none runs city, blast or falls
+node ../scripts/worktree-link.mjs    # link the main checkout's built engine/dist-sf, engine/node_modules and home/node_modules into this worktree (a real folder is never replaced): network-opt, the SF checks, tsc and --profile=fast then run with no build or npm ci
+node ../scripts/check-remote.mjs --host=<gpu box>   # sync this worktree to a desktop GPU box over ssh, run city, blast and falls there, stream the result (--dry-run prints the plan)
 node test/bench.mjs               # how fast the march is against test/baseline.json
 node test/drive-smooth.mjs --curve    # what going at 0, 60, 120 and 180 km/h costs a frame (--sf <folder> for San Francisco)
 node test/drive-soak.mjs --dist dist-sf --seed 1 --capture-anomalies   # seeded simulated-time downtown drive soak; files full anomalies to inbox (--guard for budget)
+node test/drive-soak.mjs --telemetry --tier phone --fps 60 --out /tmp/drive   # a seeded route for 60 s (the soak's driver, without its deliberate rams and pile-ups, --rams puts the rams back; the path driven still varies a little with frame timing) as one JSON report: frame-time p50/p95/p99, hitches over 1.5x the budget, streaming stall, peak GPU bytes, four keyframe PNGs (--tier desktop|ultra, --fps 30, --replay <bundle>, --dry-run checks the schema with no browser)
 node test/chaos-soak.mjs --dist dist-sf --seeds 3 --minutes 4 --guard  # seeded worst-case chaos soak (--from <scenario>, --minutes 20 for nightly, files to inbox)
 node test/scenarios.mjs --all --dist dist-sf          # 7 pre-seeded downtown SF worst-case scenarios (--run <name> --seed N, files to inbox)
 node test/replay-session.mjs --all --dist dist-sf --guard              # replay anonymized Report JSON & crash fixtures on phone tier

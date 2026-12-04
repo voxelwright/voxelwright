@@ -15,7 +15,11 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `docs-coverage` | ci |  |
 | `docs-mentions` | ci |  |
 | `docs-site` | ci |  |
+| `engine-ai` | local |  |
+| `engine-audio` | local |  |
+| `engine-car` | local |  |
 | `engine-no-page` | ci |  |
+| `engine-render` | local |  |
 | `entries` | local |  |
 | `home-build` | ci |  |
 | `home-typecheck` | ci |  |

@@ -3,13 +3,13 @@
 // Ports: the runner picks free ports for every check and starts one shared dev server for the
 // checks that open a page on one, so nothing depends on a fixed port. Full logs: .check/<name>.log.
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { cpus, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { CHECKS, failureExcerpt } from './checks.mjs'
+import { CHECKS, ENGINE_PROFILES, engineCheckNames, failureExcerpt, PROFILES, profileProblems } from './checks.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { values, positionals } = parseArgs({
@@ -18,6 +18,7 @@ const { values, positionals } = parseArgs({
     help: { type: 'boolean', short: 'h', description: 'Show usage and options.', default: false },
     list: { type: 'boolean', description: 'List the checks and their eligibility.', default: false },
     only: { type: 'boolean', description: 'Run the named checks, including skipped checks when their prerequisites exist.', default: false },
+    profile: { type: 'string', description: 'Run a named slice: fast, car, render, ai or audio.' },
     ci: { type: 'boolean', description: 'Skip local-only checks.', default: false },
     webgl: { type: 'boolean', description: 'Run Chrome with software WebGL2.', default: false },
     jobs: { type: 'string', description: 'Maximum number of checks running at once: 4, or the CPU count if lower.', default: String(Math.min(4, cpus().length)) },
@@ -32,6 +33,9 @@ Options:
   -h, --help         Show this help and exit
   --list             List the checks and their eligibility
   --only <names...>  Run only the named checks (including skipped/local ones if prerequisites exist)
+  --profile <name>   Run one named slice of the checks instead of all of them:
+${Object.entries(PROFILES).map(([n, p]) => `                       ${n.padEnd(7)} ${p.about}`).join('\n')}
+                     No profile includes the world-GPU checks (city, blast, falls). Use --list to see what a profile runs.
   --ci               Skip local-only checks
   --webgl            Run Chrome with software WebGL2
   --jobs <N>         Maximum parallel checks (default: min(4, CPUs))
@@ -52,11 +56,23 @@ if (wanted) {
   process.exit(2)
 }
 
-const status = (c) => (c.needsFile && !existsSync(join(root, c.needsFile)) ? `skip (${c.needsFile} is not in the repo)` : wanted?.includes(c.name) ? null : c.skip ? `skip (${c.skip})` : values.ci && c.local ? `skip (local only: ${c.local})` : null)
+const profile = values.profile ?? null
+if (profile !== null) {
+  if (!(profile in PROFILES)) { console.error(`unknown profile: ${profile}. Profiles: ${Object.keys(PROFILES).join(', ')}.`); process.exit(2) }
+  if (values.only) { console.error('--profile and --only pick checks two ways; use one'); process.exit(2) }
+}
+// A profile's engine check names come from engine/test/all.mjs; one it no longer has fails here, not after a long run.
+const allSource = (() => { try { return readFileSync(join(root, 'engine/test/all.mjs'), 'utf8') } catch { return null } })()
+// Only the profile asked for is checked (a stale `car` list must not stop `--profile=fast`); --list checks them all.
+const checked = profile !== null ? (profile in ENGINE_PROFILES ? { [profile]: ENGINE_PROFILES[profile] } : {}) : ENGINE_PROFILES
+const problems = allSource && (profile !== null || values.list) ? profileProblems(engineCheckNames(allSource), checked) : []
+if (problems.length) { console.error(`check profiles are out of date (scripts/checks.mjs):\n  ${problems.join('\n  ')}`); process.exit(2) }
+
+const status = (c) => (c.needsFile && !existsSync(join(root, c.needsFile)) ? `skip (${c.needsFile} is not in the repo)` : wanted?.includes(c.name) ? null : c.skip ? `skip (${c.skip})` : values.ci && c.local && !c.profileOnly ? `skip (local only: ${c.local})` : null)
 
 if (values.list) {
   const w = Math.max(...CHECKS.map((c) => c.name.length))
-  for (const c of CHECKS) console.log(`${c.name.padEnd(w)}  ${c.cwd.padEnd(4)}  ${c.skip ? 'skip: ' + c.skip : c.local ? 'local-only: ' + c.local : 'ci'}${c.serial ? '  (alone)' : ''}${c.needs ? '  (dev server)' : ''}`)
+  for (const c of CHECKS.filter((c) => !profile || c.profiles?.includes(profile))) console.log(`${c.name.padEnd(w)}  ${c.cwd.padEnd(4)}  ${c.profiles ? `[${c.profiles.join(',')}]`.padEnd(10) : ''.padEnd(10)}${c.skip ? 'skip: ' + c.skip : c.local ? 'local-only: ' + c.local : 'ci'}${c.serial ? '  (alone)' : ''}${c.needs ? '  (dev server)' : ''}`)
   process.exit(0)
 }
 
@@ -118,7 +134,8 @@ const whole = (name, least) => { const n = Number(values[name]); if (!Number.isI
 const jobs = whole('jobs', 1)
 const timeout = whole('timeout', 1)
 
-const todo = CHECKS.filter((c) => !wanted || wanted.includes(c.name))
+// A profile picks its own checks; a plain run leaves the profile-only slices out (they would repeat what the engine runs).
+const todo = CHECKS.filter((c) => (wanted ? wanted.includes(c.name) : profile ? c.profiles?.includes(profile) : !c.profileOnly))
 const results = new Map()
 for (const c of todo) { const s = status(c); if (s) results.set(c.name, { c, state: 'skip', note: s.slice(6, -1), seconds: 0 }) }
 const toRun = todo.filter((c) => !results.has(c.name))
