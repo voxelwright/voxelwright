@@ -545,7 +545,9 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
     // B-pillar: vertical structural center post between front and rear side doors.
     placePillarSlice(bPillarX, 2, railY1, pillarTopY, -0.05)
     // C-pillar: rear sail-panel structural pillar rising behind the rear quarter window.
-    placePillarSlice(cPillarX, 3, railY1, pillarTopY, 0.35)
+    // The hero's smooth cabin returns own the rear aperture above the belt.
+    // Keep the stepped load-bearing core beneath the rear glazing.
+    placePillarSlice(cPillarX, 3, railY1, hero ? beltY : pillarTopY, 0.35)
   }
 
   // ── 9. Powertrain-specific front & underbody hardware ──

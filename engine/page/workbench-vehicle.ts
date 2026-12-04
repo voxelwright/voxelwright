@@ -478,6 +478,20 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       const tall = st.doc.size[1]
       const d = Math.max(len, wide)
       const off = (along: number, up: number, side: number) => orientOffset(fwd, along, up, side)
+      // The Richter front emblem sits on the sloping bonnet, the rear one on the hatch.
+      const badge = (front: boolean) => {
+        const side = front ? 1 : -1
+        const instance = handle.id === 'suv' && st.primaryPiece && heroInstance(st.primaryPiece, [0,0,0])
+        if (!instance) return { offset: off(side * (len * 0.5 + 12),front ? 0.5 : 1.5,0),
+          lookOffset: off(side * len * 0.42,-0.5,0), fov: 35 }
+        // Centers in the reviewed hero mesh's fine-cell coordinate system.
+        const [x,y,z] = front ? [182.25,38.4,46] : [3.64,43.06,46]
+        const matrix = instance.worldMat
+        const center = handle.origin
+        const target: [number,number,number] = [0,1,2].map(i =>
+          matrix[i]*x + matrix[4+i]*y + matrix[8+i]*z + matrix[12+i] - center[i]) as [number,number,number]
+        return { offset: front ? off(6.55,6.55,0) : off(-9.1,0.45,0), lookOffset: target, fov: 23 }
+      }
       return [
         { name: 'three-quarter', offset: off(d * 0.98, tall * 0.22 + 3.0, d * 0.80), lookOffset: [0, -0.5, 0], fov: 46 },
         { name: 'three-quarter-high', offset: off(d * 1.15, tall * 0.9 + 5, d * 0.95), lookOffset: [0, 0, 0], fov: 56 },
@@ -490,8 +504,8 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         { name: 'close-front-left', offset: off(len * 0.5 + 21, 2.2, -(wide * 0.38 + 15)), lookOffset: off(len * 0.22, -0.8, -2.5), fov: 42 },
         { name: 'close-rear', offset: off(-(len * 0.5 + 24), 1.6, -(wide * 0.42 + 15)), lookOffset: off(-len * 0.12, -0.5, 0), fov: 44 },
         { name: 'close-side', offset: off(4, 1, wide * 0.5 + 24), lookOffset: [0, -1, 0], fov: 42 },
-        { name: 'close-badge-front', offset: off(len * 0.5 + 12, 0.5, 0), lookOffset: off(len * 0.42, -0.5, 0), fov: 35 },
-        { name: 'close-badge-rear', offset: off(-(len * 0.5 + 12), 1.5, 0), lookOffset: off(-len * 0.42, -0.5, 0), fov: 35 },
+        { name: 'close-badge-front', ...badge(true) },
+        { name: 'close-badge-rear', ...badge(false) },
         { name: 'close-wheel', offset: off(len * 0.32, -1.5, wide * 0.5 + 16), lookOffset: off(len * 0.3, -4, wide * 0.38), fov: 38 },
         { name: 'engine-bay', offset: off(len * 0.88, tall * 0.44 + 7.5, wide * 0.5 + 15), lookOffset: off(len * 0.24, -1.0, 0), fov: 42 },
         { name: 'wreck-front', offset: off(len * 0.5 + 36, tall * 0.62 + 9, -(wide * 0.5 + 30)), lookOffset: off(len * 0.22, -1.5, 0), fov: 48 },
@@ -720,7 +734,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           case 'night-front':
             await actions.repair(handle, {}, host)
             host.setHour?.(22.5)
-            await actions.setLamps(handle, { brake: 0, head: 1.0, reverse: 0 }, host)
+            await actions.setLamps(handle, { brake: 0, head: 1.3, reverse: 0 }, host)
             return { scenario, ok: true }
           case 'driver-seat':
             await actions.repair(handle, {}, host)

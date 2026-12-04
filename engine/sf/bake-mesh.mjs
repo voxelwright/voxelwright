@@ -5059,16 +5059,18 @@ export function bakeGlbToCar(opts) {
   // Compute cabin seats & driver eye from the baked shell.
   const { seats, eye } = computeCabinSeatsAndEye(outsideKinds, baked.size, per)
 
-  // Build real `per = 8` (1.25 cm) interior cabin from `sf/cabin.mjs` clipped cleanly inside the baked shell.
+  // Clip the cabin to the shell. Use 11 mm cells on the hero for the driver’s close view of the rim.
   const cabX0 = Math.floor(w * 0.22), cabX1 = Math.ceil(w * 0.78)
   const cabY0 = Math.floor(h * 0.14), cabY1 = Math.ceil(h * 0.92)
   const cabZ0 = Math.floor(d * 0.10), cabZ1 = Math.ceil(d * 0.90)
-  const insideSize = [(cabX1 - cabX0) * 2, (cabY1 - cabY0) * 2, (cabZ1 - cabZ0) * 2]
+  const insidePer = stage1.hero ? 9 : 8
+  const cabinScale = insidePer / per
+  const insideSize = [cabX1 - cabX0, cabY1 - cabY0, cabZ1 - cabZ0].map((span) => Math.ceil(span * cabinScale))
   const insideLow = [cabX0 / per, cabY0 / per, cabZ0 / per]
-  const insideEmpty = { kinds: new Uint16Array(insideSize[0] * insideSize[1] * insideSize[2]), size: insideSize, per: 8, low: insideLow }
-  const cab = cabinOf(cabin, insideEmpty, outside, { seats, eye })
-  const clipped = clipInteriorToShell({ kinds: cab.kinds, size: insideSize, per: 8, low: insideLow }, outside)
-  const inside = { kinds: clipped.kinds, size: insideSize, per: 8, low: insideLow }
+  const insideEmpty = { kinds: new Uint16Array(insideSize[0] * insideSize[1] * insideSize[2]), size: insideSize, per: insidePer, low: insideLow }
+  const cab = cabinOf(cabin, insideEmpty, outside, { seats, eye, hero: Boolean(stage1.hero) })
+  const clipped = clipInteriorToShell({ kinds: cab.kinds, size: insideSize, per: insidePer, low: insideLow }, outside)
+  const inside = { kinds: clipped.kinds, size: insideSize, per: insidePer, low: insideLow }
 
   // Inject real internal mechanical chassis, crash beams, firewall, pillars, and powertrain hardware (#584).
   const resolvedPowertrain = opts.powertrain ?? (id === 'saloon' || cabin === 'saloon' ? 'electric' : 'combustion')
@@ -5186,7 +5188,7 @@ export function bakeGlbToCar(opts) {
   const cabSurfaceB64 = cabSurface?.length ? encodeSurface(cabSurface) : ''
   const looks = [
     { size: baked.size, per: 4, low: [0, 0, 0], ...runsOf(outsideKinds), surface: surfaceB64 },
-    ...(cab.laid > 0 ? [{ size: inside.size, per: 8, low: inside.low, ...runsOf(inside.kinds), ...(cabSurfaceB64 ? { surface: cabSurfaceB64 } : {}) }] : []),
+    ...(cab.laid > 0 ? [{ size: inside.size, per: inside.per, low: inside.low, ...runsOf(inside.kinds), ...(cabSurfaceB64 ? { surface: cabSurfaceB64 } : {}) }] : []),
     { size: lod2.size, per: 2, low: [0, 0, 0], ...runsOf(lod2.kinds) },
     { size: lod1.size, per: 1, low: [0, 0, 0], ...runsOf(lod1.kinds) },
   ]

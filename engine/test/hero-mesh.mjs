@@ -236,6 +236,17 @@ function assertRearReflectorsMatchMask(bytes, size) {
   }
 }
 
+test('front air dams and intake bevels are satin trim in the reviewed masks', () => {
+  const dir = new URL('../sf/masks/suv/', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('mask.json', dir)))
+  const mask = (view) => decodeReviewedHeroMask(view, readFileSync(new URL(view+'.png', dir)), manifest.maskSha256[view])
+  const front = mask('front'), left = mask('left'), right = mask('right')
+  const at = ({W,mask}, x,y) => mask[y*W+x]
+  for (const [x,y] of [[67,27],[300,27],[57,61],[309,61]]) assert.equal(at(front,x,y), MASK_ID.TRIM)
+  assert.equal(at(left,677,31), MASK_ID.TRIM)
+  assert.deepEqual(left.mask,right.mask)
+})
+
 const opt = process.argv.indexOf('--glb')
 const path = opt < 0 ? null : process.argv[opt + 1]
 const available = path && existsSync(path)
@@ -248,6 +259,10 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   const { hero } = bake.stats
   t.diagnostic(JSON.stringify(hero))
   validateHeroMesh(bake.heroBytes)
+  const packed = new DataView(bake.heroBytes.buffer, bake.heroBytes.byteOffset, bake.heroBytes.byteLength)
+  const vertices = packed.getUint32(8,true), first = 32 + 16*packed.getUint32(16,true)
+  for (let i=0; i<vertices; i++) assert.equal(packed.getUint8(first + 20*i + 19), 0)
+  assert.ok(bake.record.looks.every(({ palette }) => !palette.includes(1292)), 'all looks avoid the reserved steel kind')
   assertRearReflectorsMatchMask(bake.heroBytes, bake.record.looks[0].size)
   assert.ok(hero.immutableBytes <= MAX_HMS_BYTES)
   assert.ok(hero.triangles >= 12_000 && hero.triangles <= MAX_HMS_TRIANGLES)
@@ -262,13 +277,17 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   assert.ok(hero.cabin.enclosed)
   const roles = new Set(bake.record.heroCharts.map(([, role]) => role))
   for (const role of [1,2,3,4,5,7,8,9]) assert.ok(roles.has(role), `missing HMS1 subrole ${role}`)
-  assert.ok(Object.values(hero.silhouette).every((error) => error <= 0.5), 'five-view silhouette distance')
-  assert.ok(hero.deform.deformedSurface <= 0.5, 'crashed-fl surface distance')
+  assert.ok(Object.values(hero.silhouette).every((error) => error < 0.5), 'five-view silhouette distance')
+  assert.ok(hero.deform.deformedSurface < 0.5, 'crashed-fl surface distance')
+  assert.equal(bake.record.looks[1].per, 9, 'close cockpit uses finer steering rim samples')
   const { encoding, low, size, bits } = bake.record.mechanical
   assert.equal(encoding, 'deflate-z-bitset')
   const owned = inflateRawSync(Buffer.from(bits,'base64'))
   const [w,h,d] = bake.record.looks[0].size
   const cells = unrun(bake.record.looks[0].runs, w*h*d, bake.record.looks[0].palette)
+  for (const [x,y,z] of [[24,55,66],[24,57,65],[21,52,68]]) {
+    assert.notEqual(cells[x + w*(z + d*y)], 2316, 'rear pane sightline clears voxel pillar steel')
+  }
   const row = Math.ceil(size[2]/8)
   assert.equal(owned.length,size[0]*size[1]*row)
   let count = 0

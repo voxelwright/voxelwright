@@ -98,19 +98,18 @@ fn noise2(p: vec2f) -> f32 {
   let blurY = (0.0012 + mottle * 0.0036) * (0.75 + 0.25 * u.floorGloss) * u.knobs.y;
   let blurX = (0.0006 + mottle * 0.0014) * u.knobs.y;
 
-  let uvC = clamp(baseUv + vec2f(ripX, ripY), vec2f(0.002), vec2f(0.998));
-  let uvU1 = clamp(baseUv + vec2f(ripX - blurX * 0.35, ripY + blurY * 0.55), vec2f(0.002), vec2f(0.998));
-  let uvD1 = clamp(baseUv + vec2f(ripX + blurX * 0.35, ripY - blurY * 0.55), vec2f(0.002), vec2f(0.998));
-  let uvU2 = clamp(baseUv + vec2f(ripX + blurX * 0.55, ripY + blurY * 1.15), vec2f(0.002), vec2f(0.998));
-  let uvD2 = clamp(baseUv + vec2f(ripX - blurX * 0.55, ripY - blurY * 1.15), vec2f(0.002), vec2f(0.998));
-
-  let s0 = textureSampleLevel(reflTex, reflSamp, uvC * u.reflUvScale, 0.0);
-  let s1 = textureSampleLevel(reflTex, reflSamp, uvU1 * u.reflUvScale, 0.0);
-  let s2 = textureSampleLevel(reflTex, reflSamp, uvD1 * u.reflUvScale, 0.0);
-  let s3 = textureSampleLevel(reflTex, reflSamp, uvU2 * u.reflUvScale, 0.0);
-  let s4 = textureSampleLevel(reflTex, reflSamp, uvD2 * u.reflUvScale, 0.0);
-  let col = s0.rgb * 0.42 + (s1.rgb + s2.rgb) * 0.21 + (s3.rgb + s4.rgb) * 0.08;
-  let cov = s0.a * 0.42 + (s1.a + s2.a) * 0.21 + (s3.a + s4.a) * 0.08;
+  // Separable binomial weights over a vertically stretched footprint.
+  let center = baseUv + vec2f(ripX,ripY);
+  let weights = array<f32,3>(0.25,0.5,0.25);
+  var filtered = vec4f(0);
+  for (var y = 0u; y < 3u; y++) {
+    for (var x = 0u; x < 3u; x++) {
+      let uv = clamp(center + vec2f((f32(x)-1.0)*blurX,(f32(y)-1.0)*blurY),vec2f(.002),vec2f(.998));
+      filtered += textureSampleLevel(reflTex,reflSamp,uv*u.reflUvScale,0.0)*weights[x]*weights[y];
+    }
+  }
+  let col = filtered.rgb;
+  let cov = filtered.a;
   if (cov <= 0.001 && max(col.r, max(col.g, col.b)) <= 0.0005) { discard; }
 
   let ndv = clamp(-rd.y, 0.0, 1.0);
@@ -223,8 +222,8 @@ export function createPodiumReflection(gpu: Gpu, sceneFormat: GPUTextureFormat):
       return { eye: reflEye, forward: reflFwd, right: reflRight, up: reflUp, tanHalf: view.tanHalf }
     },
     acquireTarget(size, coverage = false) {
-      const rw = Math.max(2, Math.floor(size[0] * 0.5))
-      const rh = Math.max(2, Math.floor(size[1] * 0.5))
+      const rw = Math.max(2, Math.floor(size[0] * 0.75))
+      const rh = Math.max(2, Math.floor(size[1] * 0.75))
       const format = coverage ? 'rgba16float' : sceneFormat
       if (target && target.format !== format) {
         target.destroy()

@@ -153,6 +153,10 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
         projected = (p) => [p[0], Math.atan2(p[1]-centerY, (p[2]-centerZ)*sign)]
       }
     }
+    if (role === HERO_SUBROLE.ROUNDEL && sign > 0) {
+      // The front emblem sits on a sloped boss. Project onto its face.
+      projected = ([x,y,z]) => [z, .84*y - .54*x]
+    }
     const line = layer === 0 && role === HERO_SUBROLE.SHUTLINE ? shutlineBySide.get(sign) : undefined
     if (line) {
       // Unroll the two door charts around the traced shutline. Their UV
@@ -266,6 +270,11 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     fan.transferred = dot(sourceNormal,fan.normal) >= CREASE ? sourceNormal : fan.normal
   }
 
+  const CREASE_FAIR = Math.cos(24 * Math.PI / 180)
+  for (const fan of fans.values()) {
+    if (fan.layer <= 1) fan.transferred = unit(blend([fan.transferred, fan.normal], [0.30, 0.70]))
+  }
+
   // Bilateral smoothing follows each connected paint or glass fan.
   // At a crease, keep the two sides separate and limit smoothing to the
   // interior of each side. Spatial weights keep dense microfacets from
@@ -273,22 +282,38 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
   for (const { fans: corners, chart } of faces) {
     if (chart.layer > 1) continue
     for (const fan of corners) for (const other of corners) {
-      if (fan !== other && dot(fan.normal,other.normal) >= CREASE) fan.neighbors.add(other)
+      if (fan !== other && dot(fan.normal,other.normal) >= CREASE_FAIR) fan.neighbors.add(other)
     }
   }
-  for (let pass = 0; pass < 5; pass++) {
+  for (let pass = 0; pass < 24; pass++) {
     for (const fan of fans.values()) {
       if (!fan.neighbors.size) continue
-      const sum = fan.transferred.map((x) => x * 0.7)
+      const sum = fan.transferred.map((x) => x * 0.35)
       for (const other of fan.neighbors) {
         const cosine = dot(fan.transferred,other.transferred)
-        if (cosine < CREASE) continue
-        const weight = ((cosine-CREASE)/(1-CREASE)) ** 2 / Math.max(0.4,Math.hypot(...difference(fan.p,other.p)))
+        if (cosine < CREASE_FAIR) continue
+        const weight = ((cosine-CREASE_FAIR)/(1-CREASE_FAIR)) ** 2 / Math.max(0.4,Math.hypot(...difference(fan.p,other.p)))
         for (let axis = 0; axis < 3; axis++) sum[axis] += other.transferred[axis] * weight
       }
       fan.next = unit(sum)
     }
     for (const fan of fans.values()) if (fan.next) fan.transferred = fan.next
+  }
+
+  // Match both sides of the roundel seam to the receiving panel. Its
+  // raised source boss has bevel normals that would outline the polygon.
+  const roundelPanels = [
+    { center: [182.65,37.8,46], normal: unit([.38,.925,0]) },
+    { center: [3.64,43.06,46], normal: unit([-.98,-.20,0]) },
+  ]
+  const badgeFans = new Set(faces.filter(({chart}) => chart.role === HERO_SUBROLE.ROUNDEL).flatMap(({fans}) => fans))
+  for (const fan of fans.values()) {
+    if (fan.layer !== 0 && !badgeFans.has(fan)) continue
+    const panel = roundelPanels[Number(fan.p[0] < size[0] * .5)]
+    const radius = Math.hypot(...difference(fan.p,panel.center))
+    const t = Math.min(1, Math.max(0, (5.5 - radius) / 2.7))
+    const weight = badgeFans.has(fan) ? 1 : t*t*(3-2*t)
+    if (weight > 0) fan.transferred = unit(blend([fan.transferred,panel.normal],[1-weight,weight]))
   }
 
   const totalArea = [...charts.values()].reduce((sum,c) => sum + c.area, 0)

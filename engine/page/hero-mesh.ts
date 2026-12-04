@@ -14,7 +14,9 @@ export const HERO_INSTANCE_BYTES = 704
 export const HERO_VIEW_BYTES = 240
 export const HERO_CUT_CORE = 7
 export const HERO_SOOT = [0.022,0.019,0.016] as const
-/** Rest-normal offsets for authored fascia/trim whose primary backing is recessed. */
+// The inward cowl is below and forward of its backing at the windshield foot.
+export const HERO_COWL_BACKING = [-3, 2, 0] as const
+/** Rest-normal offsets for exterior paint, trim, and fascia whose primary backing is recessed. */
 export const HERO_BACKING_OFFSETS = [-.5,-1,-1.5,-2,1,-2.5,2,-3,3,-4] as const
 const SIDE = 128
 const VERTEX_BYTES = 20
@@ -252,26 +254,30 @@ function vertexOcclusion(vertices: Uint8Array<ArrayBuffer>, backing: Uint8Array,
   const result = vertices.slice()
   const v = new DataView(result.buffer)
   const [w,h,d] = size
+  const tilt = 38 * Math.PI / 180
+  const rim = Array.from({length: 6}, (_, i) => {
+    const angle = i * Math.PI / 3
+    return [Math.sin(tilt)*Math.cos(angle), Math.sin(tilt)*Math.sin(angle)] as const
+  })
   for (let i = 0; i < result.length; i += VERTEX_BYTES) {
-    const p = [0,2,4].map(offset => readHalf(v.getUint16(i+offset,true)))
+    const p: V3 = [readHalf(v.getUint16(i,true)),readHalf(v.getUint16(i+2,true)),readHalf(v.getUint16(i+4,true))]
     const n = readNormal(v,i)
-    let blocked = 0, weight = 0
-    for (const axis of [0,1,2]) {
-      const facing = Math.abs(n[axis])
-      if (facing < .05) continue
-      const step = Math.sign(n[axis])
-      const ray = p.map((x,k) => Math.floor(x+n[k]*1.5))
-      weight += facing
-      for (const radius of [2,4,8,12]) {
-        ray[axis] = Math.floor(p[axis] + n[axis]*1.5 + step*radius)
-        const [x,y,z] = ray
+    const t0 = cross(Math.abs(n[1]) < .9 ? [0,1,0] : [1,0,0], n)
+    const t = mul(t0,1/length(t0))
+    const b = cross(n,t)
+    const origin = add(p,n,1.5)
+    const rays = [n, ...rim.map(([x,y]) => add(add(mul(n,Math.cos(tilt)),t,x),b,y))]
+    let blocked = 0
+    for (const dir of rays) {
+      for (const radius of [2,4,7]) {
+        const [x,y,z] = add(origin,dir,radius).map(Math.floor)
         if (x >= 0 && x < w && y >= 0 && y < h && z >= 0 && z < d && backing[(y*d+z)*w+x]) {
-          blocked += facing
+          blocked += 1
           break
         }
       }
     }
-    const ao = 1 - .5*blocked/Math.max(weight,1e-6)
+    const ao = 1 - .35*blocked/rays.length
     // Half-floats on [.5,1] have a uniform step of 1/2048.
     v.setUint16(i+6,0x3800+Math.round((ao-.5)*2048),true)
   }
@@ -578,11 +584,17 @@ fn covered(in: SurfaceVertex, front: bool) -> bool {
   // Rounded inward fascia and recessed trim may sit farther from the primary
   // backing than a plain exterior face. Resolve the backing using the source
   // fan and the immutable grid only.
-  if (cell.x < 0 && (layer == 2u || layer == 5u)) {
+  if (cell.x < 0 && (layer == BODY_PAINT || layer == TRIM_MATTE || layer == CABIN_SHELL)) {
     let offsets = array<f32,${HERO_BACKING_OFFSETS.length}>(${HERO_BACKING_OFFSETS.map(n => n.toFixed(1)).join(',')});
     for (var i = 0u; i < ${HERO_BACKING_OFFSETS.length}u && cell.x < 0; i++) {
       cell = supportedCell(in.rest + in.restNormal*offsets[i]);
     }
+  }
+  if (cell.x < 0 && layer == CABIN_SHELL) {
+    let longitudinal = select(${HERO_COWL_BACKING[0]}.0,${-HERO_COWL_BACKING[0]}.0,(obj.sizeMode.w & 8u) != 0u);
+    let lift = ${HERO_COWL_BACKING[1]}.0;
+    let cowl = select(vec3f(longitudinal,lift,0),vec3f(0,lift,longitudinal),obj.state.w > .5);
+    cell = supportedCell(in.rest + cowl);
   }
   if (cell.x < 0) { return false; }
   if ((obj.sizeMode.w & 1u) == 0u) { return true; }
@@ -705,9 +717,9 @@ fn plateColour(uv: vec2f, footprint: vec2f, paper: vec3f) -> vec3f {
   let border = aaEdge(abs(boxDist(uv-.5,vec2f(.48,.45)))-.012,max(footprint.x,footprint.y));
   return mix(mix(paper,vec3f(.27,.012,.021),header*.75),vec3f(.015,.024,.057),max(ink,border*.46));
 }
-struct Roundel { colour: vec3f, metal: f32 }
+struct Roundel { colour: vec3f, metal: f32, disc: f32 }
 fn roundel(uv: vec2f, aa: f32) -> Roundel {
-  let p = (uv-.5)*2.0;
+  let p = (uv-.5)*2.5;
   let r = length(p);
   let ring = max(aaEdge(abs(r-.89)-.061,aa),aaEdge(abs(r-.745)-.021,aa));
   let crescent = aaEdge(r-.70,aa)*(1.0-aaEdge(length(p+vec2f(.20,.015))-.65,aa));
@@ -717,7 +729,7 @@ fn roundel(uv: vec2f, aa: f32) -> Roundel {
   let spun = .79+.21*(polar.x*polar.x);
   let colour = mix(vec3f(.027,.034,.043),vec3f(.037,.19,.72)*spun,crescent);
   return Roundel(mix(mix(colour,vec3f(.70,.025,.045)*spun,hub),vec3f(.87,.90,.93),ring),
-    mix(.08,.45,ring));
+    mix(.08,.45,ring),aaEdge(r-.955,aa));
 }
 fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
   let r = length(p);
@@ -763,27 +775,32 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   let aa = length(du)+length(dv);
   let mode = obj.sizeMode.w;
   let semantic = min(layer,BADGE_PLATE);
-  let materialId = select(OEM_LAYER_MATERIAL_ID[semantic], (mode >> ${PAINT_MATERIAL_SHIFT}u) & 255u,
-    layer == BODY_PAINT && (mode & ${HAS_PAINT_MATERIAL}u) != 0u);
+  let roundelPaint = layer == BADGE_PLATE && sub == 5u;
+  let painted = layer == BODY_PAINT || roundelPaint;
+  let materialLayer = select(semantic,BODY_PAINT,roundelPaint);
+  let materialId = select(OEM_LAYER_MATERIAL_ID[materialLayer], (mode >> ${PAINT_MATERIAL_SHIFT}u) & 255u,
+    painted && (mode & ${HAS_PAINT_MATERIAL}u) != 0u);
   let preset = OEM_MATERIALS[materialId];
   var coatRough = preset.coatRoughness;
   if (layer == LAMP) { coatRough = OEM_MATERIALS[OEM_LAYER_MATERIAL_ID[GLASS]].coatRoughness; }
-  if (layer == BODY_PAINT && knobs.paint0.w >= 0) { coatRough = clamp(knobs.paint0.w,.03,1); }
+  if (painted && knobs.paint0.w >= 0) { coatRough = clamp(knobs.paint0.w,.03,1); }
   let nx = dpdx(n);
   let ny = dpdy(n);
   let variance = max(dot(nx,nx),dot(ny,ny))*.25;
   let filteredCoat = sqrt(sqrt(coatRough*coatRough*coatRough*coatRough + variance));
   var m = Material(preset.baseColor,vec3f(0),vec3f(0),preset.roughness,preset.metallic,preset.coatWeight,
     1,LAYER_REACTIVE[semantic],0,n,.04,filteredCoat,texel,preset.flopColor,preset.flopPower);
+  if (painted) {
+    if ((mode & ${HAS_PAINT_TINT}u) != 0u) {
+      m.albedo = obj.paintTint.rgb;
+      m.flopColor *= obj.paintTint.rgb / preset.baseColor;
+    }
+    m.rough = preset.roughness*knobs.paint0.x + knobs.paint0.y + in.supportScuff.w*.4;
+    m.metal = clamp(m.metal * knobs.paint1.x,0,1);
+    m.coat = clamp(m.coat * obj.paintTint.w * knobs.paint0.z,0,1);
+  }
   switch layer {
     case BODY_PAINT: {
-      if ((mode & ${HAS_PAINT_TINT}u) != 0u) {
-        m.albedo = obj.paintTint.rgb;
-        m.flopColor *= obj.paintTint.rgb / preset.baseColor;
-      }
-      m.rough = preset.roughness*knobs.paint0.x + knobs.paint0.y + in.supportScuff.w*.4;
-      m.metal = clamp(m.metal * knobs.paint1.x,0,1);
-      m.coat = clamp(m.coat * obj.paintTint.w * knobs.paint0.z,0,1);
       if (sub == 9u) {
         let seam = abs(uv.x-0.5);
         let width = abs(du.x) + abs(dv.x);
@@ -799,7 +816,12 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     }
     case GLASS: {
       m.optics = 1;
-      m.dispersion = vec3f(.84,.91,.89);
+      let size = vec3f(textureDimensions(baseline));
+      let longitudinal = select(in.rest.x/size.x,in.rest.z/size.z,obj.state.w > .5);
+      let towardRear = select(longitudinal,1.0-longitudinal,(mode & 8u) == 0u);
+      let smoked = mix(vec3f(.48,.50,.52),vec3f(.25,.27,.29),smoothstep(.46,.85,towardRear));
+      m.dispersion = select(vec3f(.96,.97,.98),smoked,front);
+      m.dielectric = .048;
       m.dispersion = mix(vec3f(1),m.dispersion,knobs.glass0.x);
       if (obj.state.y > 0.0) {
         let delta = in.rest-obj.crackCenter.xyz;
@@ -870,9 +892,9 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           m.albedo = mix(m.albedo,vec3f(.071,.092,.123),optics.w);
           m.albedo = mix(m.albedo,vec3f(.68,.72,.77),optics.z);
           m.metal = optics.z*.56;
-          let amber = vec3f(2.0,.62,.045)*optics.x;
-          let drl = vec3f(5.6,5.8,6.0)*optics.y*knobs.lamps0.y;
-          let projector = vec3f(2.0,2.2,2.45)*optics.w*smoothstep(.23,1.0,gain);
+          let amber = vec3f(2.8,.82,.07)*optics.x;
+          let drl = vec3f(8.2,8.5,9.0)*optics.y*knobs.lamps0.y;
+          let projector = vec3f(2.0,2.2,2.45)*optics.w*smoothstep(.40,1.0,gain);
           m.emission = (amber+drl)*gain + projector;
         }
       }
@@ -884,9 +906,10 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     case BADGE_PLATE: {
       if (sub == 5u) {
         let mark = roundel(uv,aa);
-        m.albedo = mark.colour;
-        m.metal = mark.metal;
-        m.rough = mix(.30,.19,mark.metal);
+        m.albedo = mix(m.albedo,mark.colour,mark.disc);
+        m.metal = mix(m.metal,mark.metal,mark.disc);
+        m.rough = mix(m.rough,mix(.30,.19,mark.metal),mark.disc);
+        m.flopPower *= 1.0-mark.disc;
       } else if (sub == 6u || sub == 7u) {
         m.albedo = plateColour(vec2f(select(uv.x,1.0-uv.x,sub == 7u),uv.y),abs(du)+abs(dv),vec3f(.76,.78,.75));
         m.metal = 0;
@@ -1067,7 +1090,12 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
       let reflected = clamp(lens*knobs.glass0.z,0,1);
       opacity = clamp(select(reflected,knobs.glass0.y,knobs.glass0.y>=0),0,1);
       let pixel = clamp(vec2i(in.position.xy),vec2i(0),vec2i(textureDimensions(opaqueScene))-1);
-      trans = textureLoad(opaqueScene,pixel,0).rgb * (1.0-opacity) * m.dispersion * knobs.glass0.w;
+      let behind = textureLoad(opaqueScene,pixel,0).rgb;
+      let neutral = vec3f(dot(behind,vec3f(.2126,.7152,.0722)));
+      // The opaque capture can contain a directly aligned tree or sign.
+      // Smoke the transmitted background chroma along with its brightness.
+      let transmitted = mix(behind,neutral,select(0.0,.58,front)*clamp(knobs.glass0.x,0,1));
+      trans = transmitted * (1.0-opacity) * m.dispersion * knobs.glass0.w;
       // The exterior sky lookup represents an unoccluded environment.
       // At a pane's inside face, the reflected hemisphere is the cabin.
       let glassSky = select(vec3f(dot(amb,vec3f(.2126,.7152,.0722)))*.08,sky,front);
@@ -1137,6 +1165,7 @@ struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 const dot = (a: V3, b: V3) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
 const add = (a: V3, b: V3, bScale = 1): V3 => [a[0]+b[0]*bScale,a[1]+b[1]*bScale,a[2]+b[2]*bScale]
 const mul = (a: V3, k: number): V3 => [a[0]*k,a[1]*k,a[2]*k]
+const cross = (a: V3, b: V3): V3 => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
 const length = (a: V3) => Math.hypot(...a)
 const planeNormal = (plane: HeroPlane): V3 => [plane[0],plane[1],plane[2]]
 const distance = (plane: HeroPlane, p: V3) => dot(planeNormal(plane),p)+plane[3]
@@ -1268,7 +1297,6 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     }
     return closest
   }
-  const cross = (a: V3, b: V3): V3 => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
   const ray = mul(direction, 1 / (Math.hypot(...direction) || 1))
   type Vertex = { p: V3; q: V3; n: V3; uv: readonly [number, number]; support: V3; flags: number }
   let hit: HeroHit | undefined
@@ -1287,12 +1315,17 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     const point = interp(a.p, b.p, c.p)
     if (planes.slice(-4).some(plane => dot(planeNormal(plane), point) + plane[3] < -.0001)) return
     let cell = backingCell(interp(a.support, b.support, c.support))
-    if (!cell && (layer === 2 || layer === 5)) {
+    if (!cell && (layer === 0 || layer === 2 || layer === 5)) {
       const normal = interp(a.n, b.n, c.n)
       for (const offset of HERO_BACKING_OFFSETS) {
         cell = backingCell(add(point, normal, offset))
         if (cell) break
       }
+    }
+    if (!cell && layer === 5) {
+      const [back, lift] = HERO_COWL_BACKING
+      const longitudinal = instance.frontNegative ? -back : back
+      cell = backingCell(add(point, instance.frontZ ? [0,lift,longitudinal] : [longitudinal,lift,0]))
     }
     const live = instance.live
     if (!cell) return

@@ -30,6 +30,7 @@ range(0,0,(tri,quad) => {
   // Face split into a fan, making vertex motion visible within a stationary rigid matrix.
   const a = [3,3,3], b = [3,15,3], c = [25,15,3], d = [25,3,3], m = [12,8,3]
   for (const [p,q] of [[a,b],[b,c],[c,d],[d,a]]) tri([p,q,m],F)
+  quad([[21.5,3.5,1],[21.5,5.1,1],[23.8,5.1,1],[23.8,3.5,1]],F)
   quad([[25,3,12],[25,15,12],[3,15,12],[3,3,12]],[0,0,1])
   quad([[3,3,12],[3,15,12],[3,15,3],[3,3,3]],[-1,0,0])
   quad([[25,3,3],[25,15,3],[25,15,12],[25,3,12]],[1,0,0])
@@ -42,6 +43,7 @@ for (const [layer,sub,x,y] of [[2,8,4,12],[3,0,6,12],[4,1,8,12],[5,0,10,12],[6,6
 }
 range(2,9,(_tri,quad) => quad([[4,5,2.875],[4,7,2.875],[5.75,7,2.875],[5.75,5,2.875]],F))
 range(5,8,(_tri,quad) => quad([[7,5,2.875],[7,7,2.875],[8.75,7,2.875],[8.75,5,2.875]],F))
+range(6,5,(_tri,quad) => quad([[10,4,2.875],[10,6,2.875],[12,6,2.875],[12,4,2.875]],F))
 const rearLampLefts = [4,16]
 for (const [i,x] of rearLampLefts.entries()) {
   const y = 9, z = 12.125
@@ -75,7 +77,7 @@ try {
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
   const results = await page.evaluate(async ({ desc, real, realDent, rearLampLefts }) => {
-    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, OEM_MATERIALS, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
+    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, OEM_MATERIALS, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { clipHeroPlane, heroFaceCovered } = await import('/page/hero-vehicle.ts')
     const { CUT_PLANE } = await import('/page/skin-clip.ts')
     const { createWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
@@ -138,7 +140,7 @@ try {
       const make = (label,format,usage) => device.createTexture({ label, size, format, usage })
       const attachment = GPUTextureUsage.RENDER_ATTACHMENT, copied = GPUTextureUsage.COPY_SRC
       const colour = make('scene','rgba16float',attachment|copied)
-      const opaque = make('behind-pane','rgba16float',GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING)
+      const opaque = make('behind-pane','rgba16float',GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING|copied)
       const aux = make('surface-aux','rgba16float',attachment|copied)
       const scratch = make('probe-target','rgba16float',attachment)
       const velocity = make('velocity','rg16float',attachment|copied)
@@ -170,7 +172,7 @@ try {
       frame.recordProbe(pass,query,depthView,scissor); pass.end()
       query.copyForReadback(encoder)
       const readers = [readSamples(encoder,colour,coords,4),readSamples(encoder,aux,coords,4),
-        readSamples(encoder,velocity,coords,2)]
+        readSamples(encoder,velocity,coords,2),readSamples(encoder,opaque,coords,4)]
       let full
       let bytesPerRow
       if (options.silhouette) {
@@ -180,7 +182,7 @@ try {
       }
       device.queue.submit([encoder.finish()])
       frame.submitted()
-      const [col,surf,vel,probe] = await Promise.all([...readers.map(fn=>fn()),query.readback(coords.length,[])])
+      const [col,surf,vel,behind,probe] = await Promise.all([...readers.map(fn=>fn()),query.readback(coords.length,[])])
       for (const texture of [colour,opaque,aux,scratch,velocity,depth]) texture.destroy()
       let silhouette
       if (full) {
@@ -191,7 +193,7 @@ try {
           Number(!near(words.getFloat16(y*bytesPerRow+x*8,true),bg[0]))
         full.destroy()
       }
-      return { col,surf,vel,probe,coords,silhouette }
+      return { col,surf,vel,behind,probe,coords,silhouette }
     }
     const catalog = [
       [.42,.025,.025, 0,.32,1,.05, .42,.025,.025,0],
@@ -323,6 +325,25 @@ try {
       }
       return { origin,size:dim,kinds:cropped,revision }
     }
+    const bumper = [22.5,4]
+    const bumperChild = gpu.forkSkin(skin,'open-bumper',1)
+    const openBumper = pose(bumperChild,{ live:crop([0,0,0],size,(x,y)=>x<20 || y>6,1) })
+    const backed = await draw([pose(skin)],[bumper])
+    const removed = await draw([openBumper],[bumper])
+    const bumperEye = [...bumper,-1]
+    const bumperRay = [0,0,1]
+    expect('recessed paint finds rest backing in GPU coverage and CPU picking, then respects carving',
+      backed.probe[0].hero?.layer===0 && removed.probe[0].source==='none'
+      && skin.pick(pose(skin),bumperEye,bumperRay)?.rest[2]===1
+      && !skin.pick(openBumper,bumperEye,bumperRay),{backed:backed.probe[0],removed:removed.probe[0]})
+    bumperChild.release()
+
+    const tint = [.14,.38,.11,1]
+    const badge = await draw([pose(skin,{paintTint:tint,paintMaterialId:1})],
+      [[10.12,4.12],[11,5]],{size:[480,288],main:false,debug:'material'})
+    expect('roundel corners inherit the selected paint while the disc retains its enamel',
+      vector(badge.col[0],tint) && badge.col[1][0]>.55 && badge.col[1][1]<.07,badge.col)
+
     const carved = (x,y,z) => (x+.5-12)**2+(y+.5-7)**2+(z+.5-3)**2>2.4**2
     const hit = p => p.source === 'hero-solid'
     r = await draw([pose(skin,{live:crop([0,0,0],size,carved,1)})],[door,beside])
@@ -408,8 +429,13 @@ try {
       && vector(emitted[0][3],ash,1e-6) && vector(emitted[1][3],[.8,.81,.82],0),emitted)
 
     const greenCabin = await draw([pose(repaired)],[[18,10]],{debug:'beauty'})
-    expect('glass probe reports coloured transmission from actual opaque capture',
-      greenCabin.probe[0].source==='hero-glass' && greenCabin.probe[0].transmission.rgb.every(v=>v>.1),greenCabin.probe[0])
+    const transmission = greenCabin.probe[0].transmission
+    const behind = greenCabin.behind[0]
+    const neutral = .2126*behind[0]+.7152*behind[1]+.0722*behind[2]
+    const tintRatio = transmission.rgb.map((v,i)=>v/(.42*behind[i]+.58*neutral)/(1-transmission.opacity))
+    expect('glass transmits a neutral smoked view of the actual opaque capture',
+      greenCabin.probe[0].source==='hero-glass' && tintRatio.every(v=>v>.23 && v<.55)
+      && Math.max(...tintRatio)-Math.min(...tintRatio)<.07,tintRatio)
     const copies = await Promise.all(Array.from({length:32},(_,i)=>gpu.loadSkin(100+i,1,input)))
     await draw(copies.map((s,i)=>pose(s,{worldMat:[...identity.slice(0,12),i*31,0,0,1]})),[door])
     const shared = heroCacheStats(device)
@@ -465,7 +491,7 @@ try {
         }
         return false
       }
-      const counts = new Uint32Array(7), misses = new Uint32Array(7)
+      const counts = new Uint32Array(7), misses = new Uint32Array(7), examples = []
       for (let i=0;i<packed.getUint32(12,true);i+=3) {
         const [a,b,c]=[0,1,2].map(k=>packedCorner(i+k))
         const len=(v,w)=>Math.hypot(...v.map((n,j)=>n-w[j]))
@@ -476,11 +502,13 @@ try {
           counts[a.layer]++
           if (hasSupport(p)) continue
           const n=interp('n')
-          if ((a.layer===2||a.layer===5) && HERO_BACKING_OFFSETS.some(t=>hasSupport(p.map((x,k)=>x+n[k]*t)))) continue
+          if ((a.layer===0||a.layer===2||a.layer===5) && HERO_BACKING_OFFSETS.some(t=>hasSupport(p.map((x,k)=>x+n[k]*t)))) continue
+          if (a.layer===5 && hasSupport(p.map((x,k)=>x+HERO_COWL_BACKING[k]))) continue
           misses[a.layer]++
+          if (examples.length < 8) examples.push({p,n,layer:a.layer})
         }
       }
-      expect('reviewed exterior, frit and cabin backing cover every sampled triangle',misses.every(n=>n===0),{counts:[...counts],misses:[...misses]})
+      expect('reviewed exterior, frit and cabin backing cover every sampled triangle',misses.every(n=>n===0),{counts:[...counts],misses:[...misses],examples})
       const { camera, viewProjection } = await import('/probe/gpu.ts')
       const cameraSize = [768,384]
       const eye = [252,79,-105]

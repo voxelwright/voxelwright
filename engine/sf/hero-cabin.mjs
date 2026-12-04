@@ -70,6 +70,21 @@ function resample({ points, normals }, count) {
   })
 }
 
+function fairSocket(samples) {
+  return samples.map(({ p, n }, i) => {
+    const prev = samples[(i + samples.length - 1) % samples.length]
+    const next = samples[(i + 1) % samples.length]
+    const shift = difference(blend([prev.p, next.p], [.5,.5]), p)
+    const depth = dot(n, shift)
+    const tangent = shift.map((v, axis) => v - depth * n[axis])
+    const weight = Math.min(.35, .20 / Math.max(Math.hypot(...tangent), 1e-6))
+    return {
+      p: p.map((v, axis) => v + weight * tangent[axis]),
+      n: unit(blend([prev.n,n,next.n], [.20,.60,.20])),
+    }
+  })
+}
+
 function intersection(origin, target, a, b, c) {
   const motion = difference(target, origin)
   const ab = difference(b, a), ac = difference(c, a)
@@ -89,9 +104,12 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
   if (loops.length < 8) throw new Error(`expected the eight Richter pane sockets, found ${loops.length}`)
   const vertices = [], triangles = [], innerRings = []
   const profiles = [[0.02, 0.15], [0.05, 0.50], [0.20, 1.05], [0.65, 1.65]]
-  const samplesPerLoop = Math.max(16, Math.floor(264 / loops.length))
+  const samplesPerLoop = 48
+  const cowlReach = [0,1.4,3.1,5.2], cowlDrop = [0,-.85,-.4,2.2]
+  const windshield = loops.filter(({centroid}) => Math.abs(centroid[2] - outside.size[2] / 2) < 5)
+    .reduce((front, loop) => !front || loop.centroid[0] > front.centroid[0] ? loop : front, null)
   for (const loop of loops) {
-    const samples = resample(loop, samplesPerLoop)
+    const samples = fairSocket(resample(loop, samplesPerLoop))
     const base = vertices.length
     innerRings.push(samples.map((_,i) => base + i * profiles.length + profiles.length - 1))
     for (let i = 0; i < samples.length; i++) {
@@ -101,12 +119,17 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
       // A lower front return overlaps the dash and upper door trim. Fade
       // the overlap up the pillar to retain the full window opening.
       const overlap = Math.max(0, Math.min(1, -outward[1] * 2, (p[0] - 78) / 20))
-      for (const [across, depth] of profiles) {
-        const apron = Math.max(0, (depth - 0.5) / 1.15) * overlap
+      const lowerCowl = loop === windshield
+        ? Math.max(0, Math.min(1, (loop.centroid[1] - p[1]) / 6, (p[0] - loop.centroid[0]) / 9)) : 0
+      for (const [ring, [across, depth]] of profiles.entries()) {
+        const apron = (1 - lowerCowl) * Math.max(0, (depth - 0.5) / 1.15) * overlap
         // Door-side returns also overlap rearward, where the sloped pillar
         // meets the top of the interior door panel.
         const doorOverlap = 4.3 * apron * Math.abs(n[2])
-        const offset = [doorOverlap, 5.0 * apron, 0]
+        // Follow the windshield foot laterally, then turn in and down to the dash.
+        // The rounded middle lip covers the paint visible through the cowl seam.
+        const offset = [doorOverlap + cowlReach[ring] * lowerCowl,
+          5.0 * apron + cowlDrop[ring] * lowerCowl, 0]
         const position = p.map((x, axis) => Math.f16round(x + across * outward[axis]
           - (depth + 1.7 * apron) * n[axis] - offset[axis]))
         const facing = n.map((x, axis) => -x - outward[axis] * 0.4)

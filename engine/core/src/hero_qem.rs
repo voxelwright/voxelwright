@@ -429,6 +429,69 @@ impl Mesh {
         }
     }
 
+    fn fair_panels(&mut self) {
+        const AGREE: f32 = 0.927_183_87; // cos(22°)
+        const LIMIT: f32 = 0.12; // Cumulative travel, in fine cells.
+        let original: Vec<_> = self.vertices.iter().map(|v| v.p).collect();
+        let mut panels = Vec::new();
+        for (id, vertex) in self.vertices.iter().enumerate() {
+            if vertex.fixed || vertex.faces.is_empty() || !matches!(vertex.labels, 1 | 2) {
+                continue;
+            }
+            let normals: Vec<_> = vertex
+                .faces
+                .iter()
+                .flatten_faces(&self.faces)
+                .map(|f| {
+                    let [a, b, c] = f.ids.map(|i| original[i]);
+                    v_cross(v_sub(b, a), v_sub(c, a))
+                })
+                .collect();
+            let directions: Vec<_> = normals.iter().copied().filter_map(unit).collect();
+            if normals.len() != directions.len()
+                || directions.iter().enumerate().any(|(i, &a)| {
+                    directions[..i].iter().any(|&b| v_dot(a, b) < AGREE)
+                })
+            {
+                continue;
+            }
+            let area = std::array::from_fn(|axis| normals.iter().map(|n| n[axis]).sum());
+            if let Some(normal) = unit(area) {
+                panels.push((id, self.neighbors(id), normal));
+            }
+        }
+        for _ in 0..4 {
+            let previous: Vec<_> = self.vertices.iter().map(|v| v.p).collect();
+            for (id, neighbors, normal) in &panels {
+                let id = *id;
+                let p = previous[id];
+                let delta = std::array::from_fn(|axis| {
+                    neighbors.iter().map(|&i| previous[i][axis] - p[axis]).sum::<f32>()
+                        / neighbors.len() as f32
+                });
+                let across = v_dot(delta, *normal);
+                let drift = std::array::from_fn(|i| {
+                    p[i] - original[id][i] + 0.20 * (delta[i] - normal[i] * across)
+                });
+                let scale = LIMIT / v_dot(drift, drift).sqrt().max(LIMIT);
+                let next = std::array::from_fn(|i| original[id][i] + drift[i] * scale);
+                let valid = self.vertices[id]
+                    .faces
+                    .iter()
+                    .flatten_faces(&self.faces)
+                    .all(|f| {
+                        let [a, b, c] = f.ids.map(|i| if i == id { next } else { self.vertices[i].p });
+                        let [x, y, z] = f.ids.map(|i| original[i]);
+                        let was = v_cross(v_sub(y, x), v_sub(z, x));
+                        v_dot(v_cross(v_sub(b, a), v_sub(c, a)), was) > 0.25 * v_dot(was, was)
+                    });
+                if valid {
+                    self.vertices[id].p = next;
+                }
+            }
+        }
+    }
+
     fn apply(&mut self, c: &Collapse) -> Option<Vec<usize>> {
         let Collapse { a, b, p, .. } = *c;
         let ring_a = self.neighbors(a);
@@ -597,6 +660,7 @@ pub(crate) fn reduce(
     }
     // Keep the late pass inside the remaining error budget after pre-QEM fairing.
     mesh.smooth_semantic_edges(16, 0.12);
+    mesh.fair_panels();
     let mut result = Reduced::default();
     let mut remap = vec![u32::MAX; mesh.vertices.len()];
     for f in mesh.faces.into_iter().flatten() {

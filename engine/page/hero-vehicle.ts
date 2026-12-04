@@ -123,6 +123,9 @@ export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, a
   if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d) return true
   const neighbor = (y * d + z) * w + x
   if (kinds[neighbor]) return false
+  // The modeled dash occupies the view of the hood's inner firewall.
+  // Retain the door and floor lining and any fresh faces uncovered by damage.
+  if (axis === 0 && side === 0 && x >= w*.62 && y >= (cabinSill ?? 0)-4 && z > d*.30 && z < d*.55) return true
   // Keep the original opaque door and floor lining below the mesh's pane sockets.
   return !exteriorAir || exteriorAir[neighbor] !== 0 || y >= (cabinSill ?? 0)
 }
@@ -172,7 +175,7 @@ export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined
   return {
     skin: hero.skin, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
-    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [(head + running) * mask[0], (head + running) * mask[1], (Math.max(tail, reverse, running) + 0.18 * head) * mask[2], (Math.max(tail, reverse, running) + 0.18 * head) * mask[3]],
+    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [(head + 1.65 * running) * mask[0], (head + 1.65 * running) * mask[1], (Math.max(tail, reverse, running) + 0.18 * head) * mask[2], (Math.max(tail, reverse, running) + 0.18 * head) * mask[3]],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,
   }

@@ -113,7 +113,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   const exterior = quantizeHeroExterior(refineHeroDeformation(reduced, state))
   const silhouette = heroSilhouette(source, exterior, baked.size)
   const deform = heroDeformError({ ...source, labels }, exterior, state)
-  if (Object.values(silhouette).some((error) => error > 0.5) || deform.deformedSurface > 0.5) {
+  if (Object.values(silhouette).some((error) => error >= 0.5) || deform.deformedSurface >= 0.5) {
     throw new Error(`Richter geometry exceeds half a fine cell (${JSON.stringify({ silhouette, deform })})`)
   }
   if (exterior.labels.length < 21_000 || exterior.labels.length > 24_000) {

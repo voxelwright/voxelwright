@@ -747,18 +747,18 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const low = Math.min(head, 1.0)
         const range = hi > 0.2 ? 540 : 380
         const dHalf = hi > 0.2 ? 115 : 82
-        const pitchDown = hi > 0.2 ? 0.085 : 0.195
+        const pitchDown = hi > 0.2 ? 0.135 : 0.195
         const d0x = fx - ux * pitchDown, d0y = fy - uy * pitchDown, d0z = fz - uz * pitchDown
         const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
         const dx = d0x * inv0, dy = d0y * inv0, dz = d0z * inv0
         const fwdOff = Math.max(0, halfLen - 2.0)
         const useTwin = frameQuality === 'high' && (player || dist < frameTier.twinReach)
-        const power = (low * 6.4 + hi * 4.2) * (useTwin ? 0.56 : 1.0)
+        const power = (low * 6.4 + hi * 4.2) * (useTwin ? 0.76 : 1.0)
         const cr = 1.0 * power
         const cg = (0.93 + 0.05 * hi) * power
         const cb = (0.82 + 0.14 * hi) * power
-        const cosOuter = hi > 0.2 ? 0.34 : 0.42
-        const cosInner = hi > 0.2 ? 0.88 : 0.84
+        const cosOuter = useTwin ? 0.77 : hi > 0.2 ? 0.34 : 0.42
+        const cosInner = useTwin ? 0.96 : hi > 0.2 ? 0.88 : 0.84
         const spec = hi > 0.2 ? 1.45 : 1.15
         const basePx = bx + fx * fwdOff + ux * lampY
         const basePy = by + fy * fwdOff + uy * lampY
@@ -770,7 +770,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           for (let side = -1; side <= 1; side += 2) {
             const corner = side === -1 ? fl : fr
             if (corner <= 0.02) continue
-            const toe = side * 0.04
+            const toe = side * 0.085
             const sx = dx + rx * toe, sy = dy + ry * toe, sz = dz + rz * toe
             const invS = 1 / (Math.hypot(sx, sy, sz) || 1)
             pushEmit(

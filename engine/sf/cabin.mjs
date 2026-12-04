@@ -46,9 +46,9 @@ export const CABINS = {
   // a three-spoke sport wheel (high-res Ref-1 roundel mounted on hub in carplay.ts), and widescreen dash display.
   suv: {
     seat: k(grey(11)), bolster: k(grey(12)), seam: k(grey(8)), base: k(grey(12)),
-    dashTop: k(grey(11)), dashFace: k(grey(10)), strip: k(grey(3)), slot: k(grey(13)), lower: k(grey(11)),
-    card: k(grey(11)), cap: k(grey(12)), insert: k(grey(9)), armrest: k(grey(10)), floor: k(grey(12)),
-    rim: k(grey(11)), spoke: k(grey(10)), hub: k(grey(11)), accent: k(grey(2)),
+    dashTop: k(grey(13)), dashFace: k(grey(12)), slot: k(grey(14)), lower: k(grey(13)),
+    card: k(grey(13)), cap: k(grey(14)), insert: k(grey(12)), armrest: k(grey(13)), floor: k(grey(13)),
+    rim: k(grey(14)), spoke: k(grey(11)), hub: k(grey(13)), accent: k(grey(2)),
     screen: 'richter', spokes: 'three', headrest: 'apart',
   },
 }
@@ -90,7 +90,7 @@ function outsideAirOf(kinds, [w, h, d]) {
  * cells were laid, and where the windscreen's foot was found (metres), or the look's own kinds if the car has no
  * cabin of its own here (no `CABINS` entry, no eye).
  */
-export function cabinOf(id, inside, outside, { seats, eye }) {
+export function cabinOf(id, inside, outside, { seats, eye, hero = false }) {
   const C = CABINS[id]
   if (!C || !eye || !seats?.length) return { kinds: inside.kinds, laid: 0, foot: null }
   const [w, h, d] = inside.size, per = inside.per, lo = inside.low
@@ -172,7 +172,7 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
       if (C.screen === 'marconi' && Math.abs(Z - ez) <= 0.135 && Y >= top0 - 0.118 && Y <= top0 - 0.018 && X < xf + 0.018) return BEZEL
       // A vent slot along the face, the metallic satin trim strip under it.
       if (Y > t - 0.068 && Y < t - 0.052) return X < xf + 0.022 ? 0 : C.slot
-      if (X < xf + 0.016 && Y > t - (C.screen === 'marconi' ? 0.125 : 0.105) && Y < t - (C.screen === 'marconi' ? 0.084 : 0.086) && (C.screen === 'marconi' || Z > middle + 0.14)) return C.strip
+      if (C.screen === 'marconi' && X < xf + 0.016 && Y > t - 0.125 && Y < t - 0.084) return C.strip
       return Y > t - 0.02 || X > xf + 0.06 && Y > t - 0.04 ? C.dashTop : C.dashFace
     }
     // Under it: the knee panel set back, the centre stack down to the console, the toe board further forward.
@@ -259,6 +259,8 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
     // The binnacle: a hood over the dials, its top rounded across.
     const bz = Z - ez, half = 0.17
     if (Math.abs(bz) > half || X < xf - 0.07 || X > xf + 0.2) return 0
+    // Keep the physical hood out of the digital cluster's sightline.
+    if (hero && X < xf + .025 && Math.abs(bz) < .145) return 0
     const crown = Math.min(top0 + 0.072 - 0.05 * (bz / half) ** 2, sight(X) - 0.03)
     if (Y > crown) return 0
     if (Y > crown - 0.025) return X > xf - 0.07 + 0.02 * (bz / half) ** 2 ? C.dashTop : 0
@@ -340,6 +342,8 @@ export function cabinOf(id, inside, outside, { seats, eye }) {
   // The door cards and the trim over them: by the skin's inner face on the side a point is nearer.
   function door(X, Y, Z, x, y) {
     if (x < 0 || x >= W || y < 0 || y >= H || Y < floorY || X > xf + 0.14) return 0
+    // On the hero, the modeled cowl owns the narrowing shell at the windshield.
+    if (hero && Math.abs(Z - middle) < .50) return 0
     const low = Z < middle, face = (low ? faceLow : faceHigh)[x + W * y]
     if (face < 0) return 0
     const at = (LO[2] + (low ? face : face + 1) / P) / 10, inward = low ? Z - at : at - Z
