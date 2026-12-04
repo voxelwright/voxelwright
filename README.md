@@ -1,3 +1,6 @@
+<img width="896" height="1200" alt="Warning, building in public. Proceed with caution. Things break and change fast." src="https://github.com/user-attachments/assets/cf60c4ba-b487-46e5-a3fc-a7aec8fc0a66" />
+
+
 # Voxelwright
 
 Voxelwright is one systemic, multiplayer world that people make by talking, and the stack that builds it: its own engine (10 cm cells drawn with raw WebGPU, its core in Rust), UI kit (Voxelmorphism), fonts, sound, servers and site generator. Today the world is San Francisco, live at [voxelwright.world](https://voxelwright.world). Pavlo Zahynailo builds it with AI agents.
