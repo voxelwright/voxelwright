@@ -427,9 +427,9 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 
 The [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/game-sound/SKILL.md) holds the sources, measurements and limits behind all of this. The kit's interface cues in `engine/kit/src/core/sound.js` (recorded switch clicks and a few short synthesized cues) are separate from this engine; see [the kit](/kit).
 
-## Vehicle acoustics prototype
+## Vehicle acoustics
 
-Add `acoustics=1` to the realm URL and reload. In landscape, press V while driving to switch views. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Replace the flag with `seat=1` and reload for the original mix with the same seat camera. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
+Vehicle acoustics are enabled by default. In landscape, press V while driving to switch views. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Add `acoustics=0` to the URL and reload for the original mix with the same seat camera. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
 
 Five rays read the edited 10 cm world around the driven vehicle each frame. The four horizontal rays reach 12.5 m and the roof ray reaches 6.5 m. Up to four voxel faces return directional echoes whose pitch follows the changing mirror-to-ear distance. Glass, concrete, steel and rock return brighter echoes than brick or plaster. Opposing lateral walls within 10 m and a roof feed the echoes back into a tunnel tail.
 

@@ -539,7 +539,7 @@ async function main() {
   let firstPictured = () => {}, nearPictured = () => {}
   const firstPicture = new Promise<void>((r) => { firstPictured = r })
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
-  const vehicleAcoustics = query.get('acoustics') === '1'
+  const vehicleAcoustics = query.get('acoustics') !== '0'
   const soundEnabled = query.get('sound') !== '0'
   let ears: ReturnType<typeof rawHearing> | null = null
   let pillars: PillarsLoop | null = null
@@ -2730,7 +2730,7 @@ async function main() {
     ridden: (on) => { if (on) { wasAfoot = me.on; if (wasAfoot) me.walk(false) } else if (wasAfoot) { wasAfoot = false; me.walk(true) } },
     dropped: (id) => moving.delete(id),
     // (The seat view is off unless asked for, #255: see living.ts `seat`.)
-    seat: (query.get('seat') ?? (vehicleAcoustics ? '1' : '0')) === '1',
+    seat: query.get('seat') !== '0',
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { driveFov = fovAdd; driveRoll = rollAdd; driveEnergy = energy; driveDrift = driftBlur },
     rate: () => tempo.rate * spellRate,
     fx: {

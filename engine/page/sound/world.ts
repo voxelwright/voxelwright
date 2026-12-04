@@ -80,7 +80,7 @@ const M = 10, G = 98
 export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }: { music: boolean; query?: URLSearchParams }) {
   const music = withMusic ? conductor(voice) : null
   const radio = createRadio(voice, { ambient: music, query })
-  const probeVehicle = query?.get('acoustics') === '1' ? vehicleProbe(scene.kind) : null
+  const probeVehicle = voice.vehicleAcoustics ? vehicleProbe(scene.kind) : null
   let wasDriving = false
   const combat = combatSound(voice)
   /** How much is going wrong near by, 0 to 1: blasts, things coming down, fire. It dies away over some seconds. */
