@@ -18,11 +18,16 @@ WebAssembly JS API, and the probes below.
 - `engine/core/.cargo/config.toml` turns on `+simd128,+bulk-memory` for the wasm target.
   The probe page found 128-bit SIMD in every browser it met. `fine.rs` uses `core::arch::wasm32`
   SIMD (`i32x4_add`) for 3D prefix sums in `facesWithSmooth`; the rest comes from the compiler.
-- `npm run core` (in `engine/`) builds release wasm and copies it to `engine/page/core.wasm`,
-  which is ignored by git. A fresh checkout needs it before the city page works.
+- `npm run core` (in `engine/`) builds the `fast-wasm` profile (opt-level 2, no LTO, 16 codegen units, incremental:
+  about 5 s a rebuild against 35 s) and copies it to `engine/page/core.wasm`; `npm run core -- --release` builds the
+  production profile, which CI and every deploy use. Without a flag, `CI` set means release.
+  The file is ignored by git. A fresh checkout needs it before the city page works.
 - The build passes `--remap-path-prefix` through `cargo --config`, which adds to the target's flags in
   `.cargo/config.toml`. Do not move it to `RUSTFLAGS`: an environment variable replaces those flags and SIMD goes with them.
-- Release profile: `opt-level 3`, `lto`, one codegen unit, `panic = "abort"`. With SF packs, heroes,
+- Release profile: `opt-level 3`, `lto`, one codegen unit, `panic = "abort"`; `fast-wasm` inherits it with `opt-level 2`,
+  no LTO, 16 codegen units and incremental builds (the wasm is a little bigger and slower; same code, same panic mode).
+- Layouts shared with TypeScript (`RoomSignature`, `PathSignature`, `Deform`, BVH and cluster-light structs) are locked by
+  `core/src/abi_check.rs` (an exported JSON table) and `test/ffi-abi.mjs`; the two Rust/JS mirrors by `test/wasm-parity.mjs`. With SF packs, heroes,
   living vehicles, and `fine.rs` meshing/sculpting, `engine/page/core.wasm` is ~983 kB raw.
 
 ## How it is called

@@ -1,0 +1,99 @@
+// The raw FFI layouts, locked (#653 follow-up). core/src/abi_check.rs writes down the size and field offsets of every
+// struct the core and the page share (RoomSignature and PathSignature as `write_to` lays them out; Deform, BvhTlasNode,
+// BvhInstance and ClusterLight as their WGSL declares them) and exports the table. This reads it back from the built
+// wasm and holds every number against the page's own: the TypeScript byte and float constants, and the WGSL struct text
+// the shaders are compiled from (a layout computed from the text with WGSL's alignment rules). Exact equality, no
+// tolerance: a field added on one side without the other fails here.
+//   node test/ffi-abi.mjs      (after npm run core)
+import { readFile } from 'node:fs/promises'
+import { ROOM_FLOATS, PATH_FLOATS } from '../page/sound/acoustics.ts'
+import { DEFORM_BYTES, DEFORM_STRUCT } from '../page/deform.ts'
+import { BVH_TLAS_NODE_BYTES, BVH_INSTANCE_BYTES, BVH_PARAMS_BYTES, VOXEL_BVH_WGSL } from '../page/voxel-bvh.ts'
+import { CLUSTER_LIGHT_BYTES, CLUSTER_LIGHTS_WGSL } from '../page/lights-cluster.ts'
+import { RESTIR_LIGHT_BYTES, RESTIR_STRUCTS_WGSL } from '../page/restir.ts'
+
+const here = new URL('..', import.meta.url).pathname
+let failures = 0, checked = 0
+const eq = (what, got, want) => {
+  checked++
+  if (got !== want) { failures++; console.error(`FAIL ${what}: got ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`) }
+}
+
+const { instance } = await WebAssembly.instantiate(await readFile(here + 'page/core.wasm'), {})
+const core = instance.exports
+if (typeof core.abi_layout_json_ptr !== 'function') { console.error('FAIL page/core.wasm has no abi_layout_json_ptr: npm run core'); process.exit(1) }
+// Call first, read the buffer after (it moves when the memory grows).
+const len = core.abi_layout_json_len(), ptr = core.abi_layout_json_ptr()
+const table = JSON.parse(new TextDecoder().decode(new Uint8Array(core.memory.buffer, ptr, len))).structs
+const S = (name) => { if (!table[name]) { failures++; console.error(`FAIL the wasm table has no ${name}`); return { size: -1, floats: -1, offsets: {} } } return table[name] }
+
+// ── WGSL struct layouts, from the text (storage/uniform rules for the types these shaders use) ──
+const SCALAR = { f32: [4, 4], u32: [4, 4], i32: [4, 4] }
+const typeLayout = (t) => {
+  t = t.trim()
+  if (SCALAR[t]) return SCALAR[t]
+  let m = /^vec([234])(f|u|i)$/.exec(t) ?? /^vec([234])<(f32|u32|i32)>$/.exec(t)
+  if (m) { const n = +m[1]; return [n === 3 ? 12 : n * 4, n === 2 ? 8 : 16] }
+  m = /^array<(.+),\s*(\d+)>$/.exec(t)
+  if (m) { const [size, align] = typeLayout(m[1]); const stride = Math.ceil(size / align) * align; return [stride * +m[2], align] }
+  throw new Error(`ffi-abi: WGSL type ${t} is not one this check lays out`)
+}
+const wgslStruct = (source, name) => {
+  const m = new RegExp(`struct\\s+${name}\\s*\\{([^}]*)\\}`).exec(source)
+  if (!m) throw new Error(`ffi-abi: struct ${name} not found in the WGSL text`)
+  const body = m[1].replace(/\/\/[^\n]*/g, '')
+  let at = 0, maxAlign = 1
+  const offsets = {}
+  for (const field of body.split(/,(?![^<]*>)/).map((f) => f.trim()).filter(Boolean)) {
+    const [fname, ftype] = field.split(/:(.*)/s)
+    const [size, align] = typeLayout(ftype)
+    at = Math.ceil(at / align) * align
+    offsets[fname.trim()] = at
+    at += size
+    maxAlign = Math.max(maxAlign, align)
+  }
+  return { size: Math.ceil(at / maxAlign) * maxAlign, offsets }
+}
+const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
+
+// ── The Rust structs the core writes: the wire layout against ROOM_FLOATS / PATH_FLOATS ──
+const room = S('RoomSignature'), path = S('PathSignature')
+eq('RoomSignature floats vs ROOM_FLOATS', room.floats, ROOM_FLOATS)
+eq('RoomSignature size vs ROOM_FLOATS * 4', room.size, ROOM_FLOATS * 4)
+const roomOrder = ['enclosure', 'mean_free_path_m', 'rt60_s', 'hf_damping', 'wet_gain', 'er_gain', 'avg_absorption', 'slap_echo']
+roomOrder.forEach((f, i) => eq(`RoomSignature.${f} offset (documented lane [${i}])`, room.offsets[f], i * 4))
+eq('RoomSignature.taps offset (lane [8])', room.offsets.taps, 8 * 4)
+eq('RoomSignature tap stride (3 floats)', room.offsets.tap_stride, 12)
+eq('RoomSignature tap lanes delay_s, gain, pan', [room.offsets.tap_delay_s, room.offsets.tap_gain, room.offsets.tap_pan].join(), '0,4,8')
+eq('RoomSignature taps fill the buffer', room.offsets.taps + room.offsets.tap_count * room.offsets.tap_stride, ROOM_FLOATS * 4)
+eq('PathSignature floats vs PATH_FLOATS', path.floats, PATH_FLOATS)
+eq('PathSignature size vs PATH_FLOATS * 4', path.size, PATH_FLOATS * 4)
+;['transmission', 'occlusion', 'diffraction', 'cutoff_hz', 'direct_transmission', 'apparent_dir'].forEach((f, i) => eq(`PathSignature.${f} offset (documented lane [${i}])`, path.offsets[f], i * 4))
+eq('PathSignature apparent_dir ends the buffer (3 floats)', path.offsets.apparent_dir + 12, PATH_FLOATS * 4)
+
+// ── The GPU structs: Rust mirror, TypeScript constant and WGSL text must all agree ──
+const gpu = [
+  ['Deform', DEFORM_BYTES, 'DEFORM_BYTES', wgslStruct(DEFORM_STRUCT, 'Deform')],
+  ['BvhTlasNode', BVH_TLAS_NODE_BYTES, 'BVH_TLAS_NODE_BYTES', wgslStruct(VOXEL_BVH_WGSL, 'TlasNode')],
+  ['BvhInstance', BVH_INSTANCE_BYTES, 'BVH_INSTANCE_BYTES', wgslStruct(VOXEL_BVH_WGSL, 'BvhInstance')],
+  ['ClusterLight', CLUSTER_LIGHT_BYTES, 'CLUSTER_LIGHT_BYTES', wgslStruct(CLUSTER_LIGHTS_WGSL, 'ClusterLight')],
+]
+for (const [name, bytes, constant, wgsl] of gpu) {
+  const rust = S(name)
+  eq(`${name} size vs ${constant}`, rust.size, bytes)
+  eq(`${name} floats vs ${constant} / 4`, rust.floats, bytes / 4)
+  eq(`${name} WGSL struct size vs ${constant}`, wgsl.size, bytes)
+  const rustFields = Object.keys(rust.offsets).join()
+  eq(`${name} fields: WGSL names vs Rust`, Object.keys(wgsl.offsets).map(snake).join(), rustFields)
+  for (const [field, off] of Object.entries(wgsl.offsets)) eq(`${name}.${field} offset: Rust vs WGSL`, rust.offsets[snake(field)], off)
+}
+// restir.ts reads the same 64-byte records through its own copy of the struct.
+eq('RESTIR_LIGHT_BYTES vs CLUSTER_LIGHT_BYTES', RESTIR_LIGHT_BYTES, CLUSTER_LIGHT_BYTES)
+const restir = wgslStruct(RESTIR_STRUCTS_WGSL, 'ClusterLight'), cluster = wgslStruct(CLUSTER_LIGHTS_WGSL, 'ClusterLight')
+eq('restir ClusterLight WGSL size vs lights-cluster', restir.size, cluster.size)
+eq('restir ClusterLight WGSL offsets vs lights-cluster', JSON.stringify(restir.offsets), JSON.stringify(cluster.offsets))
+// Constants with no Rust mirror still have to match the text they are uploaded as.
+eq('BvhParams WGSL size vs BVH_PARAMS_BYTES', wgslStruct(VOXEL_BVH_WGSL, 'BvhParams').size, BVH_PARAMS_BYTES)
+
+if (failures) { console.error(`ffi-abi: ${failures} of ${checked} checks failed`); process.exit(1) }
+console.log(`ffi-abi: ${checked} of ${checked} layout checks match (${Object.keys(table).length} structs in the wasm table)`)

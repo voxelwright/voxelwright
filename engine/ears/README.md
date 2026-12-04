@@ -91,3 +91,7 @@ The reference recordings and anything rated by people stay on the maintainer's m
 
 - `~/.village/engine/ears/refs/`: the references, in folders named `music`, `sfx`, `beds` and `instruments` (the folder sets each file's kind), with `SOURCES.tsv` giving each file's source and licence. Rebuild the ranges with `uv run python judge.py measure ~/.village/engine/ears/refs` and then `uv run python score.py ranges ~/.village/engine/ears/refs`.
 - `~/.village/engine/ears/musiceval/`: the private calibration that `score.py clips --musiceval` reads (its own ranges, the kept measures and the fit to human ratings). `keep.py` and `people.py fit` write there.
+
+## The racing mix
+
+`race-mix.mjs` renders a fixed ten-second race through the priority ducking matrix of `page/sound/mixer.ts` and prints each tier's loudness (LUFS-S) and ducking depth every half second, then asserts depth, attack and release, the low-pass, the room's tail, clipping and determinism. It reads the synthesiser's own tier stems, not the mixer's numbers. Run `node ears/race-mix.mjs` (`--out dir` keeps a JSON of the curves and the mix as WAV, with and without the matrix). It needs no Python and no GPU, and takes about two seconds. See [the racing mix](../../guide/sound.md#the-racing-mix).

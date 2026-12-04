@@ -6,12 +6,13 @@
 // by the first pointer-up, touch-end, click or key anywhere: a touch going down is not enough for a browser, its
 // coming up is. On an iPhone the ringer switch silences a page's sound unless the page says it is playing something
 // (navigator.audioSession), so it says so.
-import { ACOUSTIC, NOTE, SET, BUS } from './dsp.ts'
+import { ACOUSTIC, DUCK, NOTE, SET, BUS, TIER } from './dsp.ts'
+import { mixer, OPEN_HZ, type Mixer } from './mixer.ts'
 import { compile, type Patch } from './patch.ts'
 import { createAiAudio, cueOf, makeCeilingCurve, type AiAudio } from './ai.ts'
 import { applyPathToHear, type AcousticProbe, type RoomAcoustics } from './acoustics.ts'
 
-export { ACOUSTIC, SET, BUS }
+export { ACOUSTIC, DUCK, SET, BUS, TIER }
 /** Metres a second. */
 const SPEED = 343
 /** Cells in a metre. */
@@ -38,7 +39,7 @@ export interface Play {
   room?: number
   /** Metres at which it is half as loud as close to: a hammer blow 4, a charge 40. */
   reach?: number
-  /** Which bus (BUS): the world's unless said. `BUS.head` is for a spell's own sounds: the world's hush and the ears' dullness (SET.worldHush, SET.earMuffle) do not reach it. */
+  /** Which bus (BUS): the world's unless said. `BUS.head` is for a spell's own sounds: the world's hush and the ears' dullness (SET.worldHush, SET.earMuffle) do not reach it. `BUS.impact` is the player's tier of the racing mix (crashes, horns, pass-bys: never ducked) and `BUS.ambient` the city's (ducked first). */
   bus?: number
   /** -1 to 1, for what is heard in the head. */
   pan?: number
@@ -77,6 +78,8 @@ export interface Sound {
   readonly told: Told | null
   /** What this thread has spent on sound, ms a frame, smoothed. */
   readonly spent: number
+  /** The racing mix: set what the race is doing (`racing`) and the tiers duck and dull as `mixer.ts` says. Optional for offline test doubles. */
+  readonly mixer?: Mixer
   /** A node everything passes, for a meter or a recorder. */
   readonly out: AudioNode
   /** Google AI (Lyria 3 / Flow Music) audio playback layer (optional for offline test doubles). */
@@ -159,6 +162,40 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   let lastPathTrans = 1, lastPathOccl = 0, lastPathDiff = 0, lastPathCut = 20000
   const lastPathDir: [number, number, number] = [0, 0, -1]
   let notes: number[] = [], sets: number[] = [], spent = 0, held = 1
+  // The racing mix. The synthesiser ducks its own tiers from `DUCK` (before the room); the sample layer is told the same
+  // gains by scaling the levels it was asked for, so one mixer rules both and neither is ducked twice (the synthesiser is
+  // given what was asked, the samples what was asked times the tier's gain).
+  const racing = mixer()
+  // The sample layer starts its music bus at 0.95 and nothing may ask for it before the radio does, so the duck starts from there.
+  const raw = new Float32Array(32), seen = Float32Array.of(1, 1, 1, OPEN_HZ, OPEN_HZ, OPEN_HZ), sent = new Float32Array(32)
+  raw[SET.music] = sent[SET.music] = 0.95
+  const tierOf = new Int8Array(32).fill(-1)
+  for (const w of [SET.rain, SET.wind, SET.fire, SET.surf, SET.waymoAvas]) tierOf[w] = TIER.ambience
+  tierOf[SET.rumble] = TIER.world; tierOf[SET.music] = TIER.radio
+  let mixAt = context.currentTime
+  const duckTargets = [DUCK.world, DUCK.radio, DUCK.ambience, DUCK.worldLp, DUCK.radioLp, DUCK.ambienceLp]
+  const mixStep = () => {
+    const t = context.currentTime, dt = t - mixAt
+    mixAt = t
+    if (!(dt > 0)) return
+    racing.step(dt)
+    const g = racing.gain, c = racing.cutoff
+    for (let k = 0; k < 6; k++) {
+      const v = k < 3 ? g[k + 1] : c[k - 2]
+      if (Math.abs(v - seen[k]) > (k < 3 ? 0.002 : 4) || (v === (k < 3 ? 1 : OPEN_HZ) && seen[k] !== v)) {
+        seen[k] = v; sets.push(duckTargets[k], v)
+        // The sample layer is dulled by the same cutoffs: the music bus for the radio, the city's own beds for the ambience.
+        if (k === 4) ai.lowpass('radio', v); else if (k === 5) ai.lowpass('ambience', v)
+      }
+    }
+    // What the sample layer plays is scaled the same way, when the scale moved.
+    for (let w = 0; w < 32; w++) {
+      const tier = tierOf[w]
+      if (tier < 0) continue
+      const v = raw[w] * g[tier]
+      if (Math.abs(v - sent[w]) > 0.002 * Math.max(1, raw[w])) { sent[w] = v; ai.set(w, v) }
+    }
+  }
 
   const clearPathCache = () => { lastPathX = NaN }
   const hear = (at: readonly [number, number, number], reach = 4) => {
@@ -208,12 +245,15 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     // custom realm-rule patches, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
     if (name === 0) {
       const cue = cueOf(patch)
+      const busId = how.bus ?? BUS.world
+      const tier = busId === BUS.world ? TIER.world : busId === BUS.ambient ? TIER.ambience : -1
+      const dull = tier < 0 ? OPEN_HZ : racing.cutoff[tier]
       if (cue && ai.playSfx(cue, {
-        gain,
+        gain: tier < 0 ? gain : gain * racing.gain[tier],
         pan,
-        lp,
+        lp: dull < OPEN_HZ ? (lp > 0 ? Math.min(lp, dull) : dull) : lp,
         when: whenSec,
-        bus: how.bus ?? BUS.world,
+        bus: busId === BUS.impact || busId === BUS.ambient ? BUS.world : busId,
         size: how.size ?? 1,
         force: how.force ?? 0.7,
         dur: how.dur,
@@ -232,7 +272,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     return true
   }
   return {
-    context, out, ai,
+    context, out, ai, mixer: racing,
     get running() { return context.state === 'running' },
     get told() { return told },
     get spent() { return spent },
@@ -253,6 +293,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       ear.right = [Math.cos(yaw), Math.sin(yaw)]
       ear.ahead = [Math.sin(yaw), -Math.cos(yaw)]
       clearPathCache()
+      mixStep()
       flush()
     },
     setAcoustics(next) {
@@ -267,7 +308,11 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     },
     set(which, value) {
       if (which === ACOUSTIC.enclosure && Number.isFinite(value)) roomEnclosure = Math.max(0, Math.min(1, value))
-      const handledByAi = ai.set(which, value)
+      if (which >= 0 && which < raw.length) raw[which] = value
+      const tier = which >= 0 && which < tierOf.length ? tierOf[which] : -1
+      const scaled = tier < 0 ? value : value * racing.gain[tier]
+      if (tier >= 0) sent[which] = scaled
+      const handledByAi = ai.set(which, scaled)
       sets.push(which, handledByAi ? 0 : value)
     },
     hush(bus) {

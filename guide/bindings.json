@@ -1069,5 +1069,12 @@
     "tools/hms1/shader.wgsl": "lines:^struct OemMaterial|^fn oemReflect",
     "tools/hms1/verify.py": "lines:^def acceptance|result\\(\"Alloy held-out log RMSE\"",
     "tools/hms1/results/residuals.json": "lines:all_log_rmse"
+  },
+  "guide/macro-routing.md": {
+    "engine/bay/junction_graph.py": "lines:^J_[A-Z_, ]+ =|^SIMPLIFY =|^VERSION =|^if len\\(sys.argv\\)",
+    "engine/page/junction-graph.ts": "lines:^(weight|escalateAfter|escalation) =|^export const (MACRO_ARCHETYPES|ROUTE_PROFILES)|^(emergency|racer|interceptor): \\{",
+    "engine/page/race-ai.ts": "lines:^export const (RACE_LOOKAHEAD|CLOG_THRESHOLD|REPLAN_COOLDOWN_MS)|^export (function|class) ",
+    "engine/page/traffic-ai.ts": "types:MacroRouteView,MacroRouteCursor",
+    "engine/test/all.mjs": "lines:'junction-graph'"
   }
 }
