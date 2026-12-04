@@ -1347,6 +1347,88 @@ fn cs_vis_edges(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 /**
+ * Generates Pass 1 analytic Studio Podium visibility compute shader WGSL (#584, #630).
+ * Replaces cs_beam + 3D octree cs_vis when rendering the pure flat studio floor (engine/core/src/podium.rs)
+ * with an exact closed-form plane intersection at world y = 256.0 (FLOOR_Y = 255) and identical
+ * turntable / ring / tick material classification.
+ */
+export function visPodiumCode(deps: Pick<TraceCodeDeps, 'GLOBALS'>): string {
+  return /* wgsl */ `
+${deps.GLOBALS}
+${TRACE_PARAMS_WGSL}
+${VIS_PACK_WGSL}
+
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(0) var<uniform> tp: TraceParams;
+@group(1) @binding(2) var vis0Out: texture_storage_2d<rgba32uint, write>;
+@group(1) @binding(3) var vis1Out: texture_storage_2d<rgba32float, write>;
+
+const PODIUM_FLOOR_Y: i32 = 255;
+const PODIUM_TOP_Y: f32 = 256.0;
+const PODIUM_TURNTABLE_R: i32 = 65;
+const PODIUM_RING_INNER_R: i32 = 62;
+const PODIUM_OUTER_FLOOR_KIND: u32 = 2825u;
+const PODIUM_TURNTABLE_KIND: u32 = 3081u;
+const PODIUM_RING_KIND: u32 = 1676u;
+const PODIUM_TICK_KIND: u32 = 2313u;
+
+fn podiumVisWVal(t: f32, rd: vec3f) -> f32 {
+  if ((g.flags & 12u) != 0u) { return select(1.0, 0.0, t < 0.0); }
+  if (t < 0.0) { return 1.0; }
+  return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(t * dot(rd, g.forward), 1.0)), 0.0, 1.0);
+}
+
+fn podiumSurfaceKind(x: i32, z: i32) -> u32 {
+  if (abs(x) > PODIUM_TURNTABLE_R || abs(z) > PODIUM_TURNTABLE_R) {
+    return PODIUM_OUTER_FLOOR_KIND;
+  }
+  let r2 = x * x + z * z;
+  if (r2 > PODIUM_TURNTABLE_R * PODIUM_TURNTABLE_R) {
+    return PODIUM_OUTER_FLOOR_KIND;
+  }
+  if (r2 >= PODIUM_RING_INNER_R * PODIUM_RING_INNER_R) {
+    return PODIUM_RING_KIND;
+  }
+  if ((x == 0 && (z % 10) == 0) || (z == 0 && (x % 10) == 0) || (abs(x) <= 1 && abs(z) <= 1)) {
+    return PODIUM_TICK_KIND;
+  }
+  return PODIUM_TURNTABLE_KIND;
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_vis_podium(@builtin(global_invocation_id) gid: vec3u) {
+  let px = tp.onlyRect.xy + gid.xy;
+  if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
+  let at = vec2f(px) + vec2f(0.5) + tp.jitter.xy;
+  let uv = (at / g.res) * 2.0 - 1.0;
+  let rawRd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
+  let rd = select(rawRd, vec3f(0.00001), abs(rawRd) < vec3f(0.00001));
+  let dy = (PODIUM_TOP_Y + g.sea) - g.eye.y;
+  if (rd.y >= 0.0 || dy >= 0.0) {
+    textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
+    textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, podiumVisWVal(-1.0, rd)));
+    return;
+  }
+  let t = dy / rd.y;
+  let hitWorldXZ = (g.eye.xz + rd.xz * t) + vec2f(g.fog.w, g.fogTint.a);
+  if (tp.jitter.z > 0.0 && length(hitWorldXZ) > tp.jitter.z) {
+    textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
+    textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, podiumVisWVal(-1.0, rd)));
+    return;
+  }
+  let cx = i32(clamp(floor(hitWorldXZ.x), -1e7, 1e7));
+  let cz = i32(clamp(floor(hitWorldXZ.y), -1e7, 1e7));
+  let kind = podiumSurfaceKind(cx, cz);
+  let level = select(0u, 1u, g.levels > 1u);
+  let hitCell = select(vec3i(cx, PODIUM_FLOOR_Y, cz), vec3i(cx >> 1u, PODIUM_FLOOR_Y >> 1u, cz >> 1u), level == 1u);
+  let w = packVis0W(kind, level, 3u, true, false, 0u);
+  textureStore(vis0Out, vec2i(px), vec4u(bitcast<vec3u>(hitCell), w));
+  textureStore(vis1Out, vec2i(px), vec4f(t, -1.0, 0.0, podiumVisWVal(t, rd)));
+}
+`
+}
+
+/**
  * Generates Pass 1.5a — Lightweight depth + normal pre-pass reading `vis0`/`vis1` and writing
  * hardware `depth24plus` + world normals into `aux.visNormal` (`rgba16float`) so screen-space
  * compute GTAO (`gtao.ts`) can run between Pass 1 and Pass 2 without adding any octree walks or

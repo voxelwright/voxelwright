@@ -17,7 +17,7 @@ import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
 import { createTubeLights, type TubeLights } from './tube-lights.ts'
 import { createWorkbenchKnobs, type WorkbenchKnobsGpu } from './workbench-knobs.ts'
-import { beamCode, halfGbufCode, patchVelocityCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
+import { beamCode, halfGbufCode, patchVelocityCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
 import { shadeCode, type ShadeCodeDeps } from './march-shade.ts'
 import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme, type DofSettings, type GlowLookInput, type LookThemeId } from './looks.ts'
 import type { GlowPass, GlowSource, PortalMask, PostFx } from './glow.ts'
@@ -1012,6 +1012,8 @@ export interface MarcherDrawExtra {
   readonly waterCausticsPool?: FlowingPoolBounds | null
   /** Frame delta time in seconds used to step active deferred decal lifetimes/wash-off. */
   readonly dt?: number
+  /** Pure Studio Podium fast-path (#584): replaces 3D octree beam+vis+GTAO+GI+ReSTIR with analytic floor visibility. */
+  readonly podiumActive?: boolean
 }
 
 export interface SkylineRadianceFeed {
@@ -1363,17 +1365,18 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   const buildModules = async (change?: (wgsl: string) => string) => {
     const shadeSrc = shadeCode(world, shadeDepsFor(canF16), canF16)
-    const [shadeMod, sunMod, beamMod, visMod, visDepthMod, halfGbufMod, patchVelMod, reflMod] = await Promise.all([
+    const [shadeMod, sunMod, beamMod, visMod, visPodiumMod, visDepthMod, halfGbufMod, patchVelMod, reflMod] = await Promise.all([
       shader(device, 'march-shade', change ? change(shadeSrc) : shadeSrc),
       shader(device, 'march-sun', sunCode(world, traceDeps)),
       hasCompute ? shader(device, 'march-beam', beamCode(world, traceDeps, behind)) : Promise.resolve(null),
       hasCompute ? shader(device, 'march-vis', visCode(world, traceDeps, behind)) : Promise.resolve(null),
+      hasCompute ? shader(device, 'march-vis-podium', visPodiumCode(traceDeps)) : Promise.resolve(null),
       hasCompute ? shader(device, 'march-vis-depth', visDepthCode(traceDeps)) : Promise.resolve(null),
       hasCompute && !behind ? shader(device, 'march-half-gbuf', halfGbufCode(traceDeps)) : Promise.resolve(null),
       hasCompute ? shader(device, 'march-patch-vel', patchVelocityCode(traceDeps)) : Promise.resolve(null),
       hasCompute && !behind && splitReflOn ? shader(device, 'march-refl', reflCode(world, reflDeps, canF16)) : Promise.resolve(null),
     ])
-    return { shadeMod, sunMod, beamMod, visMod, visDepthMod, halfGbufMod, patchVelMod, reflMod }
+    return { shadeMod, sunMod, beamMod, visMod, visPodiumMod, visDepthMod, halfGbufMod, patchVelMod, reflMod }
   }
 
   const initMods = await buildModules()
@@ -1658,6 +1661,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   })
   const makeBeamPipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute ? device.createComputePipelineAsync({ label: 'march-beam', layout: beamLayout, compute: { module: mod, entryPoint: 'cs_beam' } }) : Promise.resolve(null)
+  const makeVisPodiumPipeline = (mod: GPUShaderModule | null) =>
+    mod && hasCompute ? device.createComputePipelineAsync({ label: 'march-vis-podium', layout: visLayout, compute: { module: mod, entryPoint: 'cs_vis_podium' } }) : Promise.resolve(null)
   const makeVisPipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false) =>
     mod && hasCompute ? device.createComputePipelineAsync(visDesc(mod, mirrors, far, isUnder)) : Promise.resolve(null)
   const makeVisCoarsePipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false) =>
@@ -1796,10 +1801,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   })
 
   const initUseSplitRefl = defaultSplitRefl(true)
-  const [[initMirrors, initPlain], initSun, initBeam, initVisPlain, initVisMirrors, initVisCoarsePlain, initVisFlatPlain, initVisEdgePlain, initVisCoarseMirrors, initVisFlatMirrors, initVisEdgeMirrors, initVisDepth, initHalfGbuf, initPatchVel, initReflClassify, initReflTraceDay, initReflTraceNight, initReflDenoise, initSunUpdater, initGtao, initVoxelizer] = await Promise.all([
+  const [[initMirrors, initPlain], initSun, initBeam, initVisPodium, initVisPlain, initVisMirrors, initVisCoarsePlain, initVisFlatPlain, initVisEdgePlain, initVisCoarseMirrors, initVisFlatMirrors, initVisEdgeMirrors, initVisDepth, initHalfGbuf, initPatchVel, initReflClassify, initReflTraceDay, initReflTraceNight, initReflDenoise, initSunUpdater, initGtao, initVoxelizer] = await Promise.all([
     shading(initMods.shadeMod, deferMirrors, gtaoWanted, initUseSplitRefl),
     sunning(initMods.sunMod),
     makeBeamPipeline(initMods.beamMod),
+    makeVisPodiumPipeline(initMods.visPodiumMod),
     makeVisPipeline(initMods.visMod, false, false, false),
     deferMirrors ? Promise.resolve(null) : makeVisPipeline(initMods.visMod, true, false, false),
     BUDGET.sparseVis ? makeVisCoarsePipeline(initMods.visMod, false, false, false) : Promise.resolve(null),
@@ -1824,6 +1830,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let visModNow = initMods.visMod
   let reflModNow: GPUShaderModule | null = initMods.reflMod
   let beamPipeline = initBeam
+  let visPodiumPipeline = initVisPodium
   let sunPipeline = initSun
   const visDepthPipeline = initVisDepth
   const halfGbufPipeline = initHalfGbuf
@@ -3908,10 +3915,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const compiled = performance.now() - began
       const useGtaoDefault = gtaoPass !== null
       const useSplitDefault = defaultSplitRefl(true)
-      const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPlain, nextVisMirrors, nextReflCls, nextReflDay, nextReflNight, nextReflDen, nextSunUpdater] = await Promise.all([
+      const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPodium, nextVisPlain, nextVisMirrors, nextReflCls, nextReflDay, nextReflNight, nextReflDen, nextSunUpdater] = await Promise.all([
         shading(nextMods.shadeMod, false, useGtaoDefault, useSplitDefault),
         sunning(nextMods.sunMod),
         makeBeamPipeline(nextMods.beamMod),
+        makeVisPodiumPipeline(nextMods.visPodiumMod),
         makeVisPipeline(nextMods.visMod, false, false, false),
         makeVisPipeline(nextMods.visMod, true, false, false),
         makeReflClassifyPipeline(nextMods.reflMod),
@@ -3924,6 +3932,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       visModNow = nextMods.visMod
       reflModNow = nextMods.reflMod
       beamPipeline = nextBeam
+      visPodiumPipeline = nextVisPodium
       sunPipeline = nextSun
       reflClassifyPipe = nextReflCls
       reflTraceDayPipe = nextReflDay
@@ -3964,22 +3973,31 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       // Ensure topBuffer matches any poolBuffer writes that arrived between frames or while paused (#330).
       world.flush()
       const isReadback = (flags & (PICK | COUNT)) !== 0
+      const runCompute = hasCompute && typeof encoder.beginComputePass === 'function'
+      const wantUnder = !isReadback && (under || (flags & UNDER) !== 0)
+      const podiumFast = Boolean(
+        extra?.podiumActive && visPodiumPipeline && fineScale === 1
+        && !isReadback && !wantUnder && !only && runCompute
+        && (flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0,
+      )
+      // On the pure flat Studio Podium, there are zero voxel crevices/corners, so FLAT (bit 32) skips openness()/GTAO/grime
+      // with bit-identical AO=1.0 while letting USE_GTAO=1 dead-code-eliminate openness() from march-shade.
+      const marchFlags = podiumFast ? (flags | FLAT) : flags
       if (!isReadback) froxelsOwnFog = Boolean(extra?.froxelFogActive)
-      const anchor = tell(view, to.size, flags, time, starts)
+      const anchor = tell(view, to.size, marchFlags, time, starts)
       if (!isReadback) tubeLights.upload(anchor[0], anchor[1], anchor[2])
       const targetFormat: GPUTextureFormat = to.format ?? (isReadback ? pickFormat : format)
-      const wantsMirrors = !isReadback && (flags & MIRRORS) !== 0
+      const wantsMirrors = !isReadback && !podiumFast && (flags & MIRRORS) !== 0
       const wantsCluster = !isReadback && Boolean(extra?.clusterActive) && localLights.clustered !== null
       const clusterActiveCount = wantsCluster ? Math.max(localLights.clusterCount, localLights.clustered?.stats().lightCount ?? 0) : 0
       const hasLocal = !extra?.skipLocalLights && (localLights.count > 0 || clusterActiveCount > 0)
       const wantNight = !isReadback && (lightsNow() > 0 || screen.up > 0 || hasLocal)
-      const wantUnder = !isReadback && (under || (flags & UNDER) !== 0)
-      const wantFar = !wantUnder && farMap[3] > 0
-      const wantFog = !isReadback && !wantUnder && fog > 0 && !extra?.froxelFogActive
-      const wantOcc = !wantUnder && wantNight && hasLocal && localLights.stats.quality === 'high'
+      const wantFar = !wantUnder && !podiumFast && farMap[3] > 0
+      const wantFog = !isReadback && !wantUnder && !podiumFast && fog > 0 && !extra?.froxelFogActive
+      const wantOcc = !wantUnder && !podiumFast && wantNight && hasLocal && localLights.stats.quality === 'high'
       const wantClusterShade = wantNight && !wantUnder && wantsCluster
-      const wantClusterGobo = Boolean(wantClusterShade && (localLights.clustered?.stats().goboCount ?? 0) > 0)
-      const wantCaustics = Boolean(!isReadback && !wantUnder && waterCausticsEnabled && waterCausticsFeed !== null && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0)
+      const wantClusterGobo = Boolean(wantClusterShade && !podiumFast && (localLights.clustered?.stats().goboCount ?? 0) > 0)
+      const wantCaustics = Boolean(!isReadback && !wantUnder && !podiumFast && waterCausticsEnabled && waterCausticsFeed !== null && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0)
       // Run the march-neon wash only when an active neon blade emitter's reach can touch marched cells (never by day,
       // never under boards.dark, and not at the park, where 555 California is the far model's: far.ts washes it there).
       let wantNeon = false
@@ -4011,18 +4029,18 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
 
       const allocSize = to.allocSize ?? to.size
       const w = Math.max(1, to.size[0]), h = Math.max(1, to.size[1])
-      const runCompute = hasCompute && typeof encoder.beginComputePass === 'function'
 
       let runGtao = false
-      if (runCompute && gtaoPass && visDepthPipeline && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
+      if (!podiumFast && runCompute && gtaoPass && visDepthPipeline && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
         if (allocSize[0] <= gtaoMax[0] && allocSize[1] <= gtaoMax[1]) runGtao = true
         else ensureGtaoSize(allocSize[0], allocSize[1])
       }
-      // Reuse the leaner USE_GTAO=1 pipeline (which dead-code-eliminates openness()) when shadows are off or FLAT is set.
-      const shadeUseGtao = !isReadback && !wantUnder && (runGtao || (gtaoPass !== null && !only && ((flags & SHADOWS) === 0 || (flags & FLAT) !== 0)))
+      // Reuse the leaner USE_GTAO=1 pipeline (which dead-code-eliminates openness()) when shadows are off or FLAT is set
+      // (including podiumFast, where marchFlags includes FLAT so sampleGtao() is never called at runtime).
+      const shadeUseGtao = !isReadback && !wantUnder && (runGtao || (gtaoPass !== null && !only && ((marchFlags & SHADOWS) === 0 || (marchFlags & FLAT) !== 0)))
 
       const runGi = Boolean(
-        runCompute && extGi && voxelizer && halfGbufPipeline
+        !podiumFast && runCompute && extGi && voxelizer && halfGbufPipeline
         && extra?.giActive
         && !isReadback && !wantUnder && !only
         && (flags & SHADOWS) !== 0
@@ -4030,7 +4048,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && w >= 16 && h >= 16,
       )
       const runRestir = Boolean(
-        runCompute && extRestir && halfGbufPipeline
+        !podiumFast && runCompute && extRestir && halfGbufPipeline
         && extra?.restirActive
         && wantNight && wantsCluster && clusterActiveCount > 0
         && !isReadback && !wantUnder && !only
@@ -4058,6 +4076,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const reflPipesReady = Boolean(reflClassifyPipe && reflDenoisePipe && (wantNight ? reflTraceNightPipe : reflTraceDayPipe))
       const wantSplitRefl = Boolean(
         runCompute && !behind && splitReflOn
+        && !(podiumFast && tubeLights.darkBackdrop > 0.5)
         && !isReadback && !wantUnder && !only
         && w >= 16 && h >= 16
         && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
@@ -4115,6 +4134,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && coldShadePending
         && lastDrawnShade !== null
         && lastDrawnShade.format === targetFormat
+        && lastDrawnShade.useGtao === shadeUseGtao
+        && lastDrawnShade.useSplitRefl === (mirrors && useSplitRefl)
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain so multiple
@@ -4291,7 +4312,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         const oh = only ? only[3] : h
         const beamW = Math.max(1, Math.ceil(w / 4))
         const beamH = Math.max(1, Math.ceil(h / 4))
-        const useBeam = BEAM_ON
+        const useBeam = !podiumFast
+          && BEAM_ON
           && (flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0
           && !under
           && w >= 16 && h >= 16
@@ -4304,9 +4326,31 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         traceParamsU32[0] = ox; traceParamsU32[1] = oy; traceParamsU32[2] = ow; traceParamsU32[3] = oh
         traceParamsU32[4] = bx0; traceParamsU32[5] = by0; traceParamsU32[6] = bx1; traceParamsU32[7] = by1
         traceParamsU32[8] = beamW; traceParamsU32[9] = beamH; traceParamsU32[10] = useBeam ? 1 : 0; traceParamsU32[11] = 0
-        traceParamsF32[12] = jx; traceParamsF32[13] = jy; traceParamsF32[14] = 0; traceParamsF32[15] = 0
+        // When darkBackdrop is full darkroom void on podium, let cs_vis_podium emit sky misses past the voidFade
+        // cutoff radius so march-shade takes its fast pure-sky early exit instead of running 14-tube PBR on black pixels.
+        let podiumVoidCutoff = 0
+        if (podiumFast && tubeLights.darkBackdrop > 0.99) {
+          const rOut = Math.max(tubeLights.fadeRadius, 80)
+          const vfStart = knobs.values.voidFadeStart >= 0 ? knobs.values.voidFadeStart : 0.18
+          const vfEnd = knobs.values.voidFadeEnd >= 0 ? knobs.values.voidFadeEnd : 0.72
+          const stageOff = Math.hypot(tubeLights.stageCenter[0], tubeLights.stageCenter[2])
+          podiumVoidCutoff = rOut * Math.max(vfEnd, vfStart + 0.01) + stageOff + 16
+        }
+        traceParamsF32[12] = jx; traceParamsF32[13] = jy; traceParamsF32[14] = podiumVoidCutoff; traceParamsF32[15] = 0
         device.queue.writeBuffer(traceParams, 0, traceParamsRaw)
 
+        if (podiumFast && visPodiumPipeline && visBind1) {
+          // Analytic Studio Podium fast-path (#584): exact flat-floor intersection at y = 256.0, skipping cs_beam and 3D octree cs_vis.
+          const podiumPass = encoder.beginComputePass({
+            label: 'march-vis-podium',
+            ...(timing?.beginningOfPassWriteIndex !== undefined ? { timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex } } : {}),
+          })
+          podiumPass.setPipeline(visPodiumPipeline)
+          podiumPass.setBindGroup(0, visBind0)
+          podiumPass.setBindGroup(1, visBind1)
+          podiumPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
+          podiumPass.end()
+        } else {
         // Pass 0: 1/4-res conservative cone beam pre-pass.
         if (useBeam && beamPipeline && beamBind1) {
           const beamPass = encoder.beginComputePass({
@@ -4370,6 +4414,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             visPass.dispatchWorkgroups(Math.ceil(ow / 8), Math.ceil(oh / 8), 1)
             visPass.end()
           }
+        }
         }
 
         // Pass 1.5a: Lightweight depth + normal pre-pass -> half-res compute GTAO between Pass 1 and Pass 2 (retires ~3 ms openness()).

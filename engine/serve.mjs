@@ -167,9 +167,12 @@ async function runWorkbenchBake(body) {
   const useProvenance = body.provenance !== false
   const styleKey = String(body.cabin ?? body.style ?? id).toLowerCase()
   const styleDefaults = WORKBENCH_VEHICLE_PRESETS[styleKey] ?? {}
+  const heroOnly = Boolean(body.heroOnly)
   const baked = bakeGlbToCar({
     ...styleDefaults,
     hero: id === 'suv',
+    heroOnly,
+    outDir,
     glbPath: glb,
     id,
     name: typeof body.name === 'string' ? body.name : id,
@@ -187,13 +190,15 @@ async function runWorkbenchBake(body) {
   })
   writeBakedCar(outDir, id, baked.record, { heroBytes: baked.heroBytes })
   if (baked.provenance && useProvenance) writeProvenance(join(outDir, id), baked.provenance)
+  const hasExistingProv = existsSync(join(outDir, `${id}.prov.json`)) && existsSync(join(outDir, `${id}.prov.bin`))
   const relOut = relative(workbenchDir, outDir)
   const prefix = relOut ? `/workbench/asset/${relOut.split(sep).join('/')}` : '/workbench/asset'
   return {
     ok: true,
     id,
+    heroOnly: Boolean(baked.stats.heroOnly),
     assetUrl: `${prefix}/${id}.json`,
-    ...(baked.provenance && useProvenance ? { provenanceUrl: `${prefix}/${id}.json` } : {}),
+    ...((baked.provenance || hasExistingProv) && useProvenance ? { provenanceUrl: `${prefix}/${id}.json` } : {}),
     stats: baked.stats,
     cacheHit: baked.stats.cacheHit,
     stage1Ms: baked.stats.stage1Ms,

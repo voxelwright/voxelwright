@@ -52,6 +52,48 @@ export const RICHTER_SHOTS_BY_NAME = Object.fromEntries(
   WORKBENCH_SUITES['richter-all'].map((s) => [s.name, s]),
 )
 
+export const RICHTER_ROI_REF_SIZE = [1280, 720]
+
+/**
+ * Canonical 4x zoomed ROI crop boxes for Richter K3 Track A + Track B inspection (#584).
+ * Coordinates are defined at 1280x720 and scaled proportionally if the capture viewport differs.
+ */
+export const RICHTER_ROI_CROPS = {
+  'city-day-3q': [{ roi: 'day-bumper', x: 640, y: 440, w: 180, h: 110, scale: 4 }],
+  'podium-white-front': [{ roi: 'front-bumper', x: 350, y: 400, w: 580, h: 190, scale: 4 }],
+  'podium-wheel': [{ roi: 'wheel-corner', x: 620, y: 340, w: 260, h: 170, scale: 4 }],
+  'podium-white-side': [{ roi: 'side-paint', x: 340, y: 270, w: 600, h: 220, scale: 4 }],
+  'podium-white-rear': [{ roi: 'rear-paint', x: 380, y: 200, w: 520, h: 320, scale: 4 }],
+  'podium-neon-rear': [{ roi: 'neon-glass', x: 760, y: 170, w: 200, h: 140, scale: 4 }],
+  'driver-seat': [
+    { roi: 'seat-left', x: 0, y: 120, w: 240, h: 260, scale: 4 },
+    { roi: 'seat-wheel', x: 180, y: 310, w: 460, h: 410, scale: 4 },
+    { roi: 'seat-right', x: 1020, y: 380, w: 260, h: 340, scale: 4 },
+  ],
+  'podium-badge-front': [{ roi: 'badge-front', x: 480, y: 200, w: 320, h: 320, scale: 4 }],
+  'podium-badge-rear': [{ roi: 'badge-rear', x: 480, y: 200, w: 320, h: 320, scale: 4 }],
+  'city-night-front': [{ roi: 'night-road', x: 240, y: 320, w: 800, h: 360, scale: 4 }],
+  'trackb-crashed-fl': [{ roi: 'b-crash', x: 360, y: 220, w: 560, h: 320, scale: 4 }],
+  'trackb-sliced-engine': [{ roi: 'b-slice', x: 340, y: 210, w: 600, h: 320, scale: 4 }],
+  'trackb-wreck-front': [{ roi: 'b-wfront', x: 180, y: 210, w: 920, h: 420, scale: 4 }],
+  'trackb-wreck-rear': [{ roi: 'b-wrear', x: 220, y: 210, w: 860, h: 420, scale: 4 }],
+}
+
+/** Resolves canonical ROI crops for a shot name, proportionally scaled and clamped to `(width, height)`. */
+export function resolveShotRoiCrops(shotName, width = RICHTER_ROI_REF_SIZE[0], height = RICHTER_ROI_REF_SIZE[1]) {
+  const defs = RICHTER_ROI_CROPS[String(shotName)]
+  if (!defs || !defs.length || !(width > 0) || !(height > 0)) return []
+  const sx = width / RICHTER_ROI_REF_SIZE[0]
+  const sy = height / RICHTER_ROI_REF_SIZE[1]
+  return defs.map((d) => {
+    const x = Math.max(0, Math.min(width - 1, Math.round(d.x * sx)))
+    const y = Math.max(0, Math.min(height - 1, Math.round(d.y * sy)))
+    const w = Math.max(1, Math.min(width - x, Math.round(d.w * sx)))
+    const h = Math.max(1, Math.min(height - y, Math.round(d.h * sy)))
+    return { roi: d.roi, x, y, w, h, scale: d.scale ?? 4 }
+  })
+}
+
 export function resolveWorkbenchShot(name) {
   const shot = RICHTER_SHOTS_BY_NAME[String(name)]
   if (!shot) {

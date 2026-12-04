@@ -1681,14 +1681,15 @@ async function main() {
       const camAltKm = Math.max(0.005, (extView.eye[1] / M) * 0.001)
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15
 
+      const podiumDarkroom = podiumActive && march.tubeLights.darkBackdrop > 0.5
       const clusterActive = Boolean(clusterLightsEnabled && march.localLights.clustered && !off.has('lights') && !off.has('clusterLights'))
-      const dynShadowActive = Boolean(!indoors && dynShadowsEnabled && dynShadows && preset !== 'low' && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && shown.direct > 0.01 && march.sun.s[1] > 0.04)
+      const dynShadowActive = Boolean(!indoors && !podiumDarkroom && dynShadowsEnabled && dynShadows && preset !== 'low' && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && shown.direct > 0.01 && march.sun.s[1] > 0.04)
       const skyLutActive = Boolean(skyLutEnabled && skyLut && !isDebugOrPlain && !off.has('skyLut'))
-      const volCloudsActive = Boolean(!indoors && volCloudsEnabled && volClouds && preset !== 'low' && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
-      if (!indoors && froxelFogEnabled && !froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
-      const froxelFogActive = Boolean(!indoors && froxelFogEnabled && froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
+      const volCloudsActive = Boolean(!indoors && !podiumDarkroom && volCloudsEnabled && volClouds && preset !== 'low' && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
+      if (!indoors && !podiumDarkroom && froxelFogEnabled && !froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
+      const froxelFogActive = Boolean(!indoors && !podiumDarkroom && froxelFogEnabled && froxelFog && preset !== 'low' && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
       const giWanted = giOverride !== null ? giOverride : (BUDGET.gi && preset === 'high')
-      const giActive = Boolean(giPass && giWanted && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
+      const giActive = Boolean(!podiumActive && giPass && giWanted && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
       if (!volCloudsActive) volCloudsNeedsReset = true
       if (!froxelFogActive) froxelFogNeedsReset = true
       if (!giActive) { giNeedsReset = true; giMs = 0; giCascadeMs = 0; giTraceMs = 0; giSvgfMs = 0 }
@@ -1701,7 +1702,7 @@ async function main() {
       // 1. Unified local lights + 512-light GPU compute 3D frustum clustering.
       updateLocalLights(v)
       const restirWanted = restirOverride !== null ? restirOverride : (BUDGET.restir && preset === 'high')
-      const restirActive = Boolean(restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && !off.has('restir') && !isDebugOrPlain)
+      const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && !off.has('restir') && !isDebugOrPlain)
       if (!restirActive) restirNeedsReset = true
       if (clusterActive && (march.localLights.clusterCount > 0 || clusterHadLights)) {
         march.localLights.dispatchCluster(
@@ -1855,6 +1856,7 @@ async function main() {
         undefined,
         {
           dt,
+          podiumActive,
           waterCausticsPool: pillarsFrame?.waterCausticsPool ?? null,
           jitter,
           resetHistory: taaReset || cameraCut,
@@ -1925,7 +1927,7 @@ async function main() {
       windowed = portalDraw?.(encoder, to, v, seconds, timed ? { querySet: clock.set, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined) === true
       const studioDarkBackdrop = march.tubeLights.darkBackdrop > 0.01
       if (!march.under) {
-        if (!studioDarkBackdrop) farModel.draw(encoder, to, extView)
+        if (!podiumActive && !studioDarkBackdrop) farModel.draw(encoder, to, extView)
         // Composite volumetric 3D clouds strictly behind marched geometry, farModel skyscrapers, and glass panes.
         if (!indoors && !studioDarkBackdrop && volCloudsActive && volClouds) {
           volClouds.compositeSky(encoder, {
@@ -1943,15 +1945,15 @@ async function main() {
             aspect,
           })
         }
-        if (!indoors && !studioDarkBackdrop) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
-        if (!froxelFogActive && !studioDarkBackdrop) marine.draw(encoder, to, farModel.depth, extView, seconds)
+        if (!indoors && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
+        if (!froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marine.draw(encoder, to, farModel.depth, extView, seconds)
       }
-      if (!off.has('water')) water.draw(encoder, to, extView, seconds)
+      if (!podiumActive && !off.has('water')) water.draw(encoder, to, extView, seconds)
       // Draw loose rubble before patching velocity so its depth writes get marked (2.0, 2.0), then patch far/portal/eggs/rubble BEFORE tracked dynamic overlays.
       if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
       if (taaActive) march.patchVelocity(encoder, to, farModel.depth)
       // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
-      if (grass && !indoors && !off.has('grass')) {
+      if (grass && !podiumActive && !indoors && !off.has('grass')) {
         grass.update(v.eye, groundSample, { dt: dt * worldRate, pushPos: me.feet?.at ?? null, forceRefresh: grassNeedsRefresh })
         grassNeedsRefresh = false
         grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)

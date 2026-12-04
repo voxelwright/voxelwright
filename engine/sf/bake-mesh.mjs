@@ -3779,6 +3779,41 @@ function runsOf(cells) {
   return { palette: kinds, runs: Buffer.from(bytes).toString('base64') }
 }
 
+/** Decodes base64 unsigned-LEB128 palette runs (exact inverse of `runsOf`) into a dense `Uint16Array`. */
+export function decodeRuns(r, expectedLen) {
+  if (!r || typeof r.runs !== 'string' || !Array.isArray(r.palette)) {
+    throw new Error('decodeRuns requires { palette, runs }')
+  }
+  const bytes = Buffer.from(r.runs, 'base64')
+  const out = new Uint16Array(expectedLen)
+  let at = 0
+  let i = 0
+  const readLeb = () => {
+    let v = 0
+    let shift = 1
+    let b = 0
+    do {
+      b = bytes[i++]
+      v += (b & 127) * shift
+      shift *= 128
+    } while ((b & 128) !== 0 && i < bytes.length)
+    return v
+  }
+  while (i < bytes.length) {
+    const count = readLeb()
+    const kind = r.palette[readLeb()]
+    if (at + count > expectedLen || kind === undefined) {
+      throw new Error(`decodeRuns bounds exceeded at ${at}+${count} (expected ${expectedLen})`)
+    }
+    out.fill(kind, at, at + count)
+    at += count
+  }
+  if (at !== expectedLen) {
+    throw new Error(`decodeRuns decoded ${at} cells, expected ${expectedLen}`)
+  }
+  return out
+}
+
 const matOf = (k) => k & 15
 const colOf = (k) => (k >> 8) & 255
 const darkRubber = (k) => matOf(k) === MAT_ROOFING && colOf(k) >= 13 && colOf(k) <= 15
@@ -4036,6 +4071,52 @@ function writeAtomic(filePath, data) {
  * cached on disk by content hash + geometry parameters (`VWBK` binary) so Stage-2 material/mask/cabin edits
  * skip GLB decoding and Wasm mesh baking in ~20 ms.
  */
+function readHeroGeomCache(cachePath) {
+  if (!cachePath || !existsSync(cachePath)) return null
+  try {
+    const buf = readFileSync(cachePath)
+    if (buf.length < 12 || buf.toString('ascii', 0, 4) !== 'VWH1') return null
+    const hdrLen = buf.readUInt32LE(4)
+    if (8 + hdrLen > buf.length) return null
+    const hdr = JSON.parse(buf.toString('utf8', 8, 8 + hdrLen))
+    if (hdr.version !== BAKE_CACHE_VERSION) return null
+    let at = 8 + hdrLen
+    const pvBytes = hdr.posedVertsLen * 4
+    const naBytes = hdr.normalAxesLen * 4
+    if (at + pvBytes + naBytes > buf.length) return null
+    const posedVerts = new Float32Array(hdr.posedVertsLen)
+    Buffer.from(posedVerts.buffer).set(buf.subarray(at, at + pvBytes))
+    at += pvBytes
+    const normalAxes = new Float32Array(hdr.normalAxesLen)
+    Buffer.from(normalAxes.buffer).set(buf.subarray(at, at + naBytes))
+    return { size: hdr.size, metrics: hdr.metrics, posedVerts, normalAxes }
+  } catch {
+    return null
+  }
+}
+
+function writeHeroGeomCache(cachePath, baked) {
+  if (!cachePath || !baked?.posedVerts || !baked?.normalAxes) return
+  const hdrObj = {
+    version: BAKE_CACHE_VERSION,
+    size: baked.size,
+    metrics: baked.metrics,
+    posedVertsLen: baked.posedVerts.length,
+    normalAxesLen: baked.normalAxes.length,
+  }
+  const hdrBuf = Buffer.from(JSON.stringify(hdrObj), 'utf8')
+  const head = Buffer.alloc(8)
+  head.write('VWH1', 0, 4, 'ascii')
+  head.writeUInt32LE(hdrBuf.length, 4)
+  const parts = [
+    head,
+    hdrBuf,
+    Buffer.from(baked.posedVerts.buffer, baked.posedVerts.byteOffset, baked.posedVerts.byteLength),
+    Buffer.from(baked.normalAxes.buffer, baked.normalAxes.byteOffset, baked.normalAxes.byteLength),
+  ]
+  try { writeAtomic(cachePath, Buffer.concat(parts)) } catch { /* best-effort cache */ }
+}
+
 export function bakeGlbGeometryStage(opts) {
   const {
     glbPath,
@@ -4048,12 +4129,55 @@ export function bakeGlbGeometryStage(opts) {
     bilateralIters = 3,
     creaseCos = 0.72,
     needViews = true,
+    heroOnly = false,
     cache = true,
     cacheDir = join(homedir(), '.village', 'engine', 'bake-cache'),
   } = opts
   const s0 = performance.now()
   const glbBytes = readFileSync(glbPath)
   const recipe = opts.hero ? reviewedHeroRecipe(opts.id, glbBytes, { long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos }) : null
+  // Hero posed-GLB geometry depends ONLY on GLB bytes + pose parameters (NOT masks / hero-atlas / hero-cabin / hero-qem),
+  // so hero-only repacks reuse Stage-1 posed vertices even after mask or hero pipeline edits.
+  const heroGeomHash = recipe ? createHash('sha256')
+    .update(`VWH1:${BAKE_CACHE_VERSION}:`)
+    .update(glbBytes)
+    .update(JSON.stringify({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos, largestComponentOnly: true }))
+    .digest('hex') : ''
+  const heroGeomCachePath = cache && recipe ? join(resolve(cacheDir), `${heroGeomHash}.vwhero1.bin`) : ''
+
+  if (heroOnly && recipe) {
+    const glb = readGlb(glbBytes, { hero: true })
+    let baked = readHeroGeomCache(heroGeomCachePath)
+    let cacheHit = Boolean(baked)
+    if (!baked) {
+      baked = wasmBakeMesh(glb.verts, glb.indices, {
+        long,
+        pad,
+        fitTall,
+        fitWide,
+        flipFront,
+        symmetrize,
+        bilateralIters,
+        creaseCos,
+        largestComponentOnly: true,
+      })
+      if (!baked) throw new Error('wasmBakeMesh failed (core.wasm not loaded or invalid mesh)')
+      writeHeroGeomCache(heroGeomCachePath, baked)
+      cacheHit = false
+    }
+    const source = selectHeroBody(glb, baked, recipe)
+    return {
+      baked,
+      views: null,
+      hasMR: !!glb.mrTex,
+      hasBaseTex: !!glb.baseTex,
+      cacheHit,
+      hero: { source, glb, recipe },
+      cacheKey: heroGeomHash,
+      stage1Ms: +(performance.now() - s0).toFixed(0),
+    }
+  }
+
   const hash = createHash('sha256')
     .update(`VWBK:${BAKE_CACHE_VERSION}:`)
     .update(glbBytes)
@@ -4112,6 +4236,7 @@ export function bakeGlbGeometryStage(opts) {
     largestComponentOnly: Boolean(recipe),
   })
   if (!baked) throw new Error('wasmBakeMesh failed (core.wasm not loaded or invalid mesh)')
+  if (recipe && heroGeomCachePath) writeHeroGeomCache(heroGeomCachePath, baked)
 
   const source = recipe ? selectHeroBody(glb, baked, recipe) : null
   if (source) {
@@ -4285,9 +4410,100 @@ export function bakeGlbToCar(opts) {
     semanticMasks = null,
     exportMasksDir = '',
     provenance: wantProvenance = false,
+    heroOnly = false,
+    outDir = '',
+    existingJsonPath = '',
+    existingRecord = null,
   } = opts
 
   const t0 = performance.now()
+  if (heroOnly && opts.hero) {
+    let prev = existingRecord
+    if (!prev) {
+      const candPath = existingJsonPath
+        ? resolve(existingJsonPath)
+        : (outDir ? join(resolve(outDir), `${id}.json`) : '')
+      if (candPath && existsSync(candPath)) {
+        try { prev = JSON.parse(readFileSync(candPath, 'utf8')) } catch { prev = null }
+      }
+    }
+    const look0 = prev?.looks?.[0]
+    const hasUsableExisting = Boolean(
+      prev
+      && look0?.runs && Array.isArray(look0.palette) && Array.isArray(look0.size) && look0.size.length === 3
+      && prev.body?.runs && Array.isArray(prev.body.palette) && Array.isArray(prev.size) && prev.size.length === 3
+      && Array.isArray(prev.eye) && prev.eye.length === 3
+      && Array.isArray(prev.seats) && prev.seats.length > 0
+      && prev.mechanical,
+    )
+    if (hasUsableExisting) {
+      const stage1 = bakeGlbGeometryStage({
+        glbPath,
+        long,
+        pad,
+        fitTall,
+        fitWide,
+        flipFront,
+        symmetrize,
+        bilateralIters,
+        creaseCos,
+        needViews: false,
+        heroOnly: true,
+        id,
+        hero: opts.hero,
+        cache,
+        cacheDir,
+      })
+      if (stage1.hero) {
+        const s2Start = performance.now()
+        const [lw, lh, ld] = look0.size
+        const [bw, bh, bd] = prev.size
+        const outside = {
+          kinds: decodeRuns(look0, lw * lh * ld),
+          size: look0.size,
+          per: look0.per ?? 4,
+          low: look0.low ?? [0, 0, 0],
+        }
+        const bodyCoarse = {
+          kinds: decodeRuns(prev.body, bw * bh * bd),
+          size: prev.size,
+        }
+        const hero = bakeReviewedHero({
+          ...stage1.hero,
+          baked: stage1.baked,
+          outside,
+          eye: prev.eye,
+          seats: prev.seats,
+          bodyCoarse,
+          mechanical: prev.mechanical,
+        })
+        const record = {
+          ...prev,
+          heroCharts: hero.heroCharts,
+          heroWheels: hero.heroWheels,
+        }
+        const totalMs = +(performance.now() - t0).toFixed(0)
+        const stage2Ms = +(performance.now() - s2Start).toFixed(0)
+        return {
+          record,
+          heroBytes: hero.heroBytes,
+          stats: {
+            ms: totalMs,
+            stage1Ms: stage1.stage1Ms,
+            stage2Ms,
+            heroOnly: true,
+            cacheHit: stage1.cacheHit,
+            cacheKey: stage1.cacheKey,
+            size: stage1.baked.size,
+            bodySize: bodyCoarse.size,
+            metrics: stage1.baked.metrics,
+            hero: hero.stats,
+          },
+        }
+      }
+    }
+  }
+
   const extSheetReady = Boolean(sheetPath && matsPath && existsSync(sheetPath) && existsSync(matsPath))
   const stage1 = bakeGlbGeometryStage({
     glbPath,
@@ -5311,7 +5527,7 @@ if (isMain) {
   const outDir = arg('out')
   const id = arg('id', 'car')
   if (!glbPath || !outDir) {
-    console.error('usage: node sf/bake-mesh.mjs --glb <file.glb> --out <lib-dir> --id <id> [--name "..."] [--long 184] [--tall 0.307] [--wide 0.435] [--cabin saloon|suv] [--sheet <png> --mats <png>] [--masks <dir>] [--export-masks <dir>] [--provenance] [--no-cache]')
+    console.error('usage: node sf/bake-mesh.mjs --glb <file.glb> --out <lib-dir> --id <id> [--name "..."] [--long 184] [--tall 0.307] [--wide 0.435] [--cabin saloon|suv] [--sheet <png> --mats <png>] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--provenance] [--no-cache]')
     process.exit(1)
   }
   const outAbs = resolve(outDir)
@@ -5319,6 +5535,8 @@ if (isMain) {
     glbPath: resolve(glbPath),
     id,
     hero: id === 'suv',
+    heroOnly: flag('hero-only'),
+    outDir: outAbs,
     name: arg('name', id),
     long: Number(arg('long', '184')),
     fitTall: Number(arg('tall', '0')),

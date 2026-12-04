@@ -23,7 +23,9 @@ import { fileURLToPath } from 'node:url'
 import { readPng, writePng } from './detail.mjs'
 import {
   DEFAULT_RICHTER_GLB,
+  RICHTER_ROI_CROPS,
   WORKBENCH_SUITES,
+  resolveShotRoiCrops,
   resolveWorkbenchShot,
   resolveWorkbenchSuite,
 } from './workbench-suites.mjs'
@@ -49,6 +51,9 @@ const BOOL_FLAGS = new Set([
   'reset',
   'get',
   'bake',
+  'bake-hero',
+  'hero-only',
+  'crops',
   'no-reload',
   'static',
   'primary-only',
@@ -80,13 +85,13 @@ export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
 export function formatUsage() {
   return [
     'Usage: node engine/sf/workbench.mjs <command> [args]',
-    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--knobs <json|@file>] [--no-reload] [--allow-blank]',
+    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake|--bake-hero] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--knobs <json|@file>] [--no-reload] [--allow-blank]',
     '  check [--static] [--no-reload] [--state <file>]',
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
-    '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--no-cache] [--no-provenance] [--swap]',
+    '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--baseline <dir|png>] [--allow-blank]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -161,6 +166,194 @@ export function cropRgbaImage(img, rect) {
     out.set(img.data.subarray(srcOff, srcOff + w * 4), row * w * 4)
   }
   return { width: w, height: h, data: out }
+}
+
+/** Exact integer nearest-neighbor magnification (`scale >= 1`) with zero blurring/interpolation. */
+export function upscaleNearestRgba(img, scale = 4) {
+  const s = Math.max(1, Math.round(Number(scale) || 1))
+  if (s === 1) return { width: img.width, height: img.height, data: Uint8Array.from(img.data) }
+  const outW = img.width * s
+  const outH = img.height * s
+  const out = new Uint8Array(outW * outH * 4)
+  const src = img.data
+  for (let y = 0; y < img.height; y++) {
+    const rowOut = new Uint8Array(outW * 4)
+    for (let x = 0; x < img.width; x++) {
+      const si = (y * img.width + x) * 4
+      const r = src[si], g = src[si + 1], b = src[si + 2], a = src[si + 3]
+      const base = x * s * 4
+      for (let k = 0; k < s; k++) {
+        const di = base + k * 4
+        rowOut[di] = r; rowOut[di + 1] = g; rowOut[di + 2] = b; rowOut[di + 3] = a
+      }
+    }
+    for (let dy = 0; dy < s; dy++) {
+      out.set(rowOut, (y * s + dy) * outW * 4)
+    }
+  }
+  return { width: outW, height: outH, data: out }
+}
+
+const FONT_5X7 = {
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01111', '10000', '10000', '10000', '10000', '10000', '01111'],
+  D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01111', '10000', '10000', '10111', '10001', '10001', '01110'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  I: ['01110', '00100', '00100', '00100', '00100', '00100', '01110'],
+  J: ['00111', '00010', '00010', '00010', '10010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  0: ['01110', '10011', '10101', '10101', '11001', '10001', '01110'],
+  1: ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+  2: ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
+  3: ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  4: ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  5: ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+  6: ['01110', '10000', '11110', '10001', '10001', '10001', '01110'],
+  7: ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  8: ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  9: ['01110', '10001', '10001', '01111', '00001', '00001', '01110'],
+  '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  '_': ['00000', '00000', '00000', '00000', '00000', '00000', '11111'],
+  ':': ['00000', '00100', '00100', '00000', '00100', '00100', '00000'],
+  '.': ['00000', '00000', '00000', '00000', '00000', '00100', '00100'],
+  '/': ['00001', '00010', '00010', '00100', '01000', '01000', '10000'],
+  '(': ['00010', '00100', '01000', '01000', '01000', '00100', '00010'],
+  ')': ['01000', '00100', '00010', '00010', '00010', '00100', '01000'],
+  ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
+}
+
+function drawBitmapText(buf, W, H, x0, y0, text, color = [242, 246, 255], scale = 2) {
+  const s = Math.max(1, scale | 0)
+  let cx = x0
+  const up = String(text ?? '').toUpperCase()
+  for (let i = 0; i < up.length; i++) {
+    const glyph = FONT_5X7[up[i]] ?? FONT_5X7[' ']
+    for (let gy = 0; gy < 7; gy++) {
+      const row = glyph[gy]
+      for (let gx = 0; gx < 5; gx++) {
+        if (row[gx] !== '1') continue
+        for (let dy = 0; dy < s; dy++) {
+          const py = y0 + gy * s + dy
+          if (py < 0 || py >= H) continue
+          for (let dx = 0; dx < s; dx++) {
+            const px = cx + gx * s + dx
+            if (px < 0 || px >= W) continue
+            const o = (py * W + px) * 4
+            buf[o] = color[0]; buf[o + 1] = color[1]; buf[o + 2] = color[2]; buf[o + 3] = 255
+          }
+        }
+      }
+    }
+    cx += 6 * s
+  }
+}
+
+/**
+ * Builds a labeled, bordered RGBA contact sheet from an array of `{ label, img: { width, height, data } }` tiles
+ * with zero resampling/blurring (every tile pixel is copied verbatim).
+ */
+export function buildContactSheetRgba(tiles, { cols, gap = 16, pad = 16, headerH = 28, border = 2 } = {}) {
+  if (!Array.isArray(tiles) || !tiles.length) return null
+  const numCols = Math.max(1, cols ?? (tiles.length === 1 ? 1 : tiles.length <= 4 ? 2 : 3))
+  const rows = []
+  for (let i = 0; i < tiles.length; i += numCols) {
+    rows.push(tiles.slice(i, i + numCols))
+  }
+  const rowMetrics = rows.map((row) => {
+    const totalW = row.reduce((sum, t) => sum + t.img.width + border * 2, 0) + gap * Math.max(0, row.length - 1)
+    const maxH = row.reduce((m, t) => Math.max(m, t.img.height + headerH + border * 2), 0)
+    return { totalW, maxH }
+  })
+  const sheetW = pad * 2 + rowMetrics.reduce((m, r) => Math.max(m, r.totalW), 0)
+  const sheetH = pad * 2 + rowMetrics.reduce((s, r) => s + r.maxH, 0) + gap * Math.max(0, rows.length - 1)
+  const out = new Uint8Array(sheetW * sheetH * 4)
+  // Dark neutral studio slate background.
+  for (let i = 0; i < sheetW * sheetH; i++) {
+    const o = i * 4
+    out[o] = 18; out[o + 1] = 20; out[o + 2] = 26; out[o + 3] = 255
+  }
+
+  const fillRect = (rx, ry, rw, rh, rgb) => {
+    const x0 = Math.max(0, rx), y0 = Math.max(0, ry)
+    const x1 = Math.min(sheetW, rx + rw), y1 = Math.min(sheetH, ry + rh)
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const o = (y * sheetW + x) * 4
+        out[o] = rgb[0]; out[o + 1] = rgb[1]; out[o + 2] = rgb[2]; out[o + 3] = 255
+      }
+    }
+  }
+
+  let curY = pad
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r]
+    let curX = pad
+    for (const tile of row) {
+      const boxW = tile.img.width + border * 2
+      const boxH = tile.img.height + headerH + border * 2
+      // Crisp 2px border frame + dark header bar.
+      fillRect(curX, curY, boxW, boxH, [72, 82, 100])
+      fillRect(curX + border, curY + border, tile.img.width, headerH, [28, 32, 42])
+      drawBitmapText(out, sheetW, sheetH, curX + border + 8, curY + border + Math.max(2, Math.floor((headerH - 14) / 2)), tile.label, [242, 246, 255], 2)
+      const imgX = curX + border
+      const imgY = curY + border + headerH
+      for (let y = 0; y < tile.img.height; y++) {
+        const srcOff = y * tile.img.width * 4
+        const dstOff = ((imgY + y) * sheetW + imgX) * 4
+        out.set(tile.img.data.subarray(srcOff, srcOff + tile.img.width * 4), dstOff)
+      }
+      curX += boxW + gap
+    }
+    curY += rowMetrics[r].maxH + gap
+  }
+  return { width: sheetW, height: sheetH, data: out }
+}
+
+/**
+ * Extracts all canonical `RICHTER_ROI_CROPS` matching `shotName`, upscales each 4x with exact nearest-neighbor,
+ * writes `<cropsDir>/<roi>.png`, and returns generated tile metadata + RGBA buffers.
+ */
+export function extractAndWriteShotRoiCrops(decodedImg, shotName, cropsDir) {
+  const rois = resolveShotRoiCrops(shotName, decodedImg.width, decodedImg.height)
+  if (!rois.length) return []
+  mkdirSync(cropsDir, { recursive: true })
+  const tiles = []
+  for (const r of rois) {
+    const cropped = cropRgbaImage(decodedImg, r)
+    const up = upscaleNearestRgba(cropped, r.scale)
+    const outPath = join(cropsDir, `${r.roi}.png`)
+    writeFileSync(outPath, writePng(up.width, up.height, up.data))
+    tiles.push({
+      roi: r.roi,
+      shot: shotName,
+      rect: { x: r.x, y: r.y, w: r.w, h: r.h },
+      scale: r.scale,
+      size: [up.width, up.height],
+      path: outPath,
+      label: `${r.roi} (${r.scale}x)`,
+      img: up,
+    })
+  }
+  return tiles
 }
 
 /**
@@ -399,8 +592,8 @@ async function invokeTool(st, toolName, toolArgs = {}) {
     agentId: 'workbench-cli',
     access: toolName.endsWith('_pick') || toolName.endsWith('_status') ? 'observe' : 'act',
     op: 'extensionTool',
-    // Changing environments remakes sectors and reloads the asset before the tool completes.
-    ...(toolName.endsWith('_env') || toolName.endsWith('_action') || toolName.endsWith('_load') ? { timeoutMs: 90_000 } : {}),
+    // Changing environments, staging shots, or loading assets remakes sectors/reloads before the tool completes.
+    ...(toolName.endsWith('_env') || toolName.endsWith('_action') || toolName.endsWith('_load') || toolName.endsWith('_stage_shot') ? { timeoutMs: 90_000 } : {}),
     params: { name: toolName, args: toolArgs },
   })
   return res.result
@@ -673,12 +866,14 @@ async function cmdBake(opts = {}) {
   if (!glb || !id) throw new Error('bake requires <glb> --id <id>')
   const maskDir = opts.masks ?? flag('masks')
   const exportMasksDir = opts.exportMasks ?? flag('export-masks')
+  const heroOnly = Boolean(opts.heroOnly ?? hasFlag('hero-only'))
   const body = {
     glb,
     id,
     ...(opts.type ?? flag('type') ? { type: opts.type ?? flag('type') } : {}),
     ...(maskDir ? { maskDir: resolve(maskDir) } : {}),
     ...(exportMasksDir ? { exportMasksDir: resolve(exportMasksDir) } : {}),
+    ...(heroOnly ? { heroOnly: true } : {}),
     cache: opts.cache ?? !hasFlag('no-cache'),
     provenance: opts.provenance ?? !hasFlag('no-provenance'),
     ...(opts.targetLen !== undefined || flag('target-len') !== undefined ? { targetLen: Number(opts.targetLen ?? flag('target-len')) } : {}),
@@ -714,6 +909,8 @@ async function cmdBake(opts = {}) {
     ...(body.style ? { cabin: body.style } : {}),
     ...(body.maskDir ? { maskDir: body.maskDir } : {}),
     ...(body.exportMasksDir ? { exportMasksDir: body.exportMasksDir } : {}),
+    heroOnly,
+    outDir,
     cache: body.cache,
     provenance: body.provenance,
   })
@@ -860,34 +1057,57 @@ function resolveBaselinePng(baselineArg, shotFileName) {
   return existsSync(cand) ? cand : null
 }
 
+async function stageShotWithFallback(st, stageArgs) {
+  const keys = Object.keys(stageArgs)
+  if (!keys.length) return null
+  try {
+    return await invokeTool(st, 'game_ext_workbench_stage_shot', stageArgs)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (!/unknown.*tool|not found|unsupported|invalid.*tool/i.test(msg)) throw err
+    // Graceful fallback for older pages without `game_ext_workbench_stage_shot`.
+    if (stageArgs.variant !== undefined) {
+      await invokeOp(st, 'eval', { expression: `engine.workbench.setVariant(${JSON.stringify(stageArgs.variant)})` }, 'act')
+    }
+    if (stageArgs.env) {
+      const cur = await invokeTool(st, 'game_ext_workbench_status', {})
+      if (cur?.environment !== stageArgs.env) {
+        await invokeTool(st, 'game_ext_workbench_env', { environment: stageArgs.env })
+      }
+    }
+    if (stageArgs.scenario) {
+      await invokeTool(st, 'game_ext_workbench_action', { action: 'stageScenario', params: { scenario: stageArgs.scenario } })
+    }
+    if (stageArgs.light || stageArgs.rigYawDeg !== undefined || stageArgs.hour !== undefined) {
+      await invokeTool(st, 'game_ext_workbench_lighting', {
+        ...(stageArgs.light ? { preset: stageArgs.light } : {}),
+        ...(stageArgs.rigYawDeg !== undefined ? { rigYawDeg: stageArgs.rigYawDeg } : {}),
+        ...(stageArgs.hour !== undefined ? { hour: stageArgs.hour } : {}),
+      })
+    }
+    if (stageArgs.preset || stageArgs.at || stageArgs.look || stageArgs.fov !== undefined) {
+      await invokeTool(st, 'game_ext_workbench_camera', {
+        ...(stageArgs.preset ? { preset: stageArgs.preset } : {}),
+        ...(stageArgs.at ? { at: stageArgs.at } : {}),
+        ...(stageArgs.look ? { look: stageArgs.look } : {}),
+        ...(stageArgs.fov !== undefined ? { fov: stageArgs.fov } : {}),
+      })
+    }
+    return null
+  }
+}
+
 async function cmdShot(opts = {}) {
   const st = opts.st ?? readDaemonState()
   const outFile = resolve(opts.out ?? positionals[1] ?? '')
   if (!outFile) throw new Error('shot requires <out.png>')
   const t0 = performance.now()
   const variant = opts.variant ?? flag('variant')
-  if (variant !== undefined) {
-    await invokeOp(st, 'eval', { expression: `engine.workbench.setVariant(${JSON.stringify(variant)})` }, 'act')
-  }
   const env = opts.env ?? flag('env')
-  if (env) {
-    const cur = await invokeTool(st, 'game_ext_workbench_status', {})
-    if (cur?.environment !== env) {
-      await invokeTool(st, 'game_ext_workbench_env', { environment: env })
-    }
-  }
   const scenario = opts.scenario ?? flag('scenario')
-  if (scenario) await invokeTool(st, 'game_ext_workbench_action', { action: 'stageScenario', params: { scenario } })
   const lightPreset = opts.light ?? flag('light')
   const rigYaw = opts.rigYawDeg ?? flag('rig-yaw')
   const hour = opts.hour ?? flag('hour')
-  if (lightPreset || rigYaw !== undefined || hour !== undefined) {
-    await invokeTool(st, 'game_ext_workbench_lighting', {
-      ...(lightPreset ? { preset: lightPreset } : {}),
-      ...(rigYaw !== undefined ? { rigYawDeg: Number(rigYaw) } : {}),
-      ...(hour !== undefined ? { hour: Number(hour) } : {}),
-    })
-  }
   const SCENARIO_DEFAULT_PRESET = {
     'night-front': 'night-front',
     'night-braking': 'night-braking',
@@ -900,15 +1120,19 @@ async function cmdShot(opts = {}) {
   const atRaw = opts.at ?? flag('at')
   const lookRaw = opts.look ?? flag('look')
   const fov = opts.fov ?? flag('fov')
-  if (preset || atRaw || lookRaw || fov !== undefined) {
-    const camArgs = {
-      ...(preset ? { preset } : {}),
-      ...(atRaw ? { at: Array.isArray(atRaw) ? atRaw : String(atRaw).split(',').map(Number) } : {}),
-      ...(lookRaw ? { look: Array.isArray(lookRaw) ? lookRaw : String(lookRaw).split(',').map(Number) } : {}),
-      ...(fov !== undefined ? { fov: Number(fov) } : {}),
-    }
-    await invokeTool(st, 'game_ext_workbench_camera', camArgs)
+  const stageArgs = {
+    ...(variant !== undefined ? { variant } : {}),
+    ...(env ? { env } : {}),
+    ...(scenario ? { scenario } : {}),
+    ...(lightPreset ? { light: lightPreset } : {}),
+    ...(rigYaw !== undefined ? { rigYawDeg: Number(rigYaw) } : {}),
+    ...(hour !== undefined ? { hour: Number(hour) } : {}),
+    ...(preset ? { preset } : {}),
+    ...(atRaw ? { at: Array.isArray(atRaw) ? atRaw : String(atRaw).split(',').map(Number) } : {}),
+    ...(lookRaw ? { look: Array.isArray(lookRaw) ? lookRaw : String(lookRaw).split(',').map(Number) } : {}),
+    ...(fov !== undefined ? { fov: Number(fov) } : {}),
   }
+  const stagedStatus = await stageShotWithFallback(st, stageArgs)
   const mode = opts.debug ?? flag('debug', 'color')
   const capture = () => invokeOp(st, 'frame', { mode }, 'observe')
   const frame = await capture().catch(error => {
@@ -924,7 +1148,8 @@ async function cmdShot(opts = {}) {
   let outSize = [frame.width, frame.height]
   const cropSpec = opts.crop ?? flag('crop')
   let cropRect = null
-  let afterDecoded = readPng(pngBuf)
+  const fullDecoded = readPng(pngBuf)
+  let afterDecoded = fullDecoded
   if (cropSpec) {
     cropRect = parseCropRect(cropSpec, afterDecoded.width, afterDecoded.height)
     afterDecoded = cropRgbaImage(afterDecoded, cropRect)
@@ -938,6 +1163,25 @@ async function cmdShot(opts = {}) {
   const shotName = opts.shotName ?? opts.name ?? basename(outFile, extname(outFile))
   const allowBlank = Boolean(opts.allowBlank ?? hasFlag('allow-blank'))
   const luma = assertNonBlankFrame(afterDecoded, { shotName, allowBlank })
+
+  const wantAutoCrops = Boolean(opts.crops ?? hasFlag('crops'))
+  let roiTiles = []
+  let cropsMap = null
+  let contactSheetPath = null
+  if (wantAutoCrops) {
+    const cropsDir = resolve(opts.cropsDir ?? join(dirname(outFile), 'crops'))
+    roiTiles = extractAndWriteShotRoiCrops(fullDecoded, shotName, cropsDir)
+    if (roiTiles.length) {
+      cropsMap = Object.fromEntries(roiTiles.map((t) => [t.roi, t.path]))
+      if (!opts.deferContactSheet) {
+        const sheet = buildContactSheetRgba(roiTiles)
+        if (sheet) {
+          contactSheetPath = join(cropsDir, 'contact-sheet.png')
+          writeFileSync(contactSheetPath, writePng(sheet.width, sheet.height, sheet.data))
+        }
+      }
+    }
+  }
 
   const baselineArg = opts.baseline ?? flag('baseline')
   let diffInfo = null
@@ -976,7 +1220,10 @@ async function cmdShot(opts = {}) {
     size: outSize,
     luma,
     ...(cropRect ? { crop: cropRect } : {}),
+    ...(cropsMap ? { crops: cropsMap } : {}),
+    ...(contactSheetPath ? { contactSheet: contactSheetPath } : {}),
     ...(diffInfo ? { diff: diffInfo } : {}),
+    ...(opts.returnRoiTiles ? { _roiTiles: roiTiles, _stagedAsset: stagedStatus?.asset ?? null } : {}),
     ms,
   }
   if (!opts.quiet) console.log(JSON.stringify(info))
@@ -1063,19 +1310,14 @@ async function cmdSweep(opts = {}) {
   const t0 = performance.now()
   const results = []
   try {
-    // Stage shot environment/scenario/lighting/camera once before sweeping knob values.
-    if (shotSpec.env) {
-      const cur = await invokeTool(st, 'game_ext_workbench_status', {})
-      if (cur?.environment !== shotSpec.env) await invokeTool(st, 'game_ext_workbench_env', { environment: shotSpec.env })
-    }
-    if (shotSpec.scenario) await invokeTool(st, 'game_ext_workbench_action', { action: 'stageScenario', params: { scenario: shotSpec.scenario } })
-    if (shotSpec.light || shotSpec.hour !== undefined) {
-      await invokeTool(st, 'game_ext_workbench_lighting', {
-        ...(shotSpec.light ? { preset: shotSpec.light } : {}),
-        ...(shotSpec.hour !== undefined ? { hour: Number(shotSpec.hour) } : {}),
-      })
-    }
-    if (shotSpec.preset) await invokeTool(st, 'game_ext_workbench_camera', { preset: shotSpec.preset })
+    // Stage shot environment/scenario/lighting/camera once in one batched call before sweeping knob values.
+    await stageShotWithFallback(st, {
+      ...(shotSpec.env ? { env: shotSpec.env } : {}),
+      ...(shotSpec.scenario ? { scenario: shotSpec.scenario } : {}),
+      ...(shotSpec.light ? { light: shotSpec.light } : {}),
+      ...(shotSpec.hour !== undefined ? { hour: Number(shotSpec.hour) } : {}),
+      ...(shotSpec.preset ? { preset: shotSpec.preset } : {}),
+    })
 
     let baselinePath = null
     for (let i = 0; i < values.length; i++) {
@@ -1163,6 +1405,8 @@ async function cmdRun() {
   const resolved = resolveWorkbenchSuite(suiteArg, shotFilter)
   const outDir = resolve(flag('out', join(DEFAULT_RENDERS_DIR, `${resolved.suite}-${Date.now()}`)))
   const wantBake = hasFlag('bake')
+  const wantBakeHero = hasFlag('bake-hero')
+  const wantAutoCrops = hasFlag('crops')
   const glbPath = resolve(flag('glb', resolved.glb || DEFAULT_RICHTER_GLB))
   const baselineArg = flag('baseline')
   const cropSpec = flag('crop')
@@ -1176,11 +1420,13 @@ async function cmdRun() {
   const provBinPath = join(assetDir, `${resolved.assetId}.prov.bin`)
 
   let bakeInfo = null
-  if (wantBake || !existsSync(assetPath) || !existsSync(provJsonPath) || !existsSync(provBinPath)) {
+  const needFullBake = wantBake || !existsSync(assetPath) || (!wantBakeHero && (!existsSync(provJsonPath) || !existsSync(provBinPath)))
+  if (needFullBake || wantBakeHero) {
     bakeInfo = await cmdBake({
       glb: glbPath,
       id: resolved.assetId,
       outDir: assetDir,
+      heroOnly: wantBakeHero && !needFullBake,
       provenance: true,
       cache: !hasFlag('no-cache'),
       swap: false,
@@ -1189,11 +1435,12 @@ async function cmdRun() {
   }
 
   const allowBlankRun = hasFlag('allow-blank')
-  let activeEnv = (await invokeTool(st, 'game_ext_workbench_status', {}))?.environment ?? 'podium'
   const firstEnv = resolved.shots[0]?.env
-  if (firstEnv && firstEnv !== activeEnv) {
-    await invokeTool(st, 'game_ext_workbench_env', { environment: firstEnv })
-    activeEnv = firstEnv
+  if (firstEnv) {
+    const activeEnv = (await invokeTool(st, 'game_ext_workbench_status', {}))?.environment ?? 'podium'
+    if (firstEnv !== activeEnv) {
+      await invokeTool(st, 'game_ext_workbench_env', { environment: firstEnv })
+    }
   }
 
   await cmdLoad({ st, file: assetPath, id: resolved.assetId, hotSwap: false, quiet: true })
@@ -1205,6 +1452,10 @@ async function cmdRun() {
   }
 
   mkdirSync(outDir, { recursive: true })
+  const cropsDir = join(outDir, 'crops')
+  const allRoiTiles = []
+  const allCropsMap = {}
+  let contactSheetPath = null
   const rendered = []
   const saveRun = () => {
     const manifest = {
@@ -1216,9 +1467,11 @@ async function cmdRun() {
       autoStarted,
       autoReloaded,
       baked: Boolean(bakeInfo),
+      ...(bakeInfo?.heroOnly ? { heroOnlyBake: true } : {}),
       renderer: rendered[0]?.renderer,
       heroMesh: rendered[0]?.heroMesh ?? null,
       shotCount: rendered.length,
+      ...(wantAutoCrops ? { crops: allCropsMap, contactSheet: contactSheetPath } : {}),
       totalMs: Math.round(performance.now() - t0),
       shots: rendered,
     }
@@ -1228,11 +1481,7 @@ async function cmdRun() {
   saveRun()
   for (const shot of resolved.shots) {
     const outFile = join(outDir, `${shot.name}.png`)
-    if (shot.env && shot.env !== activeEnv) {
-      await invokeTool(st, 'game_ext_workbench_env', { environment: shot.env })
-      activeEnv = shot.env
-    }
-    const info = await cmdShot({
+    const { _roiTiles, _stagedAsset, ...info } = await cmdShot({
       st,
       out: outFile,
       shotName: shot.name,
@@ -1248,15 +1497,34 @@ async function cmdRun() {
       variant: shot.variant,
       debug: shot.debug,
       crop: shot.crop ?? cropSpec,
+      crops: wantAutoCrops,
+      cropsDir,
+      deferContactSheet: true,
+      returnRoiTiles: true,
       baseline: baselineArg,
       quiet: true,
     })
+    if (Array.isArray(_roiTiles) && _roiTiles.length) {
+      for (const t of _roiTiles) {
+        allRoiTiles.push(t)
+        allCropsMap[t.roi] = t.path
+      }
+    }
     const health = await checkSessionHealth(st, `run:${shot.name}`)
-    const asset = (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
+    const asset = _stagedAsset ?? (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
     if (expectedHero && asset?.renderer !== 'hero-mesh') throw new Error(`Hero renderer inactive after ${shot.name}: ${JSON.stringify(asset?.heroMesh)}`)
     rendered.push({ name: shot.name, ...info, health, renderer: asset?.renderer, heroMesh: asset?.heroMesh })
     saveRun()
     console.error(`Captured ${shot.name} (${rendered.length}/${resolved.shots.length})`)
+  }
+
+  if (wantAutoCrops && allRoiTiles.length) {
+    const sheet = buildContactSheetRgba(allRoiTiles)
+    if (sheet) {
+      mkdirSync(cropsDir, { recursive: true })
+      contactSheetPath = join(cropsDir, 'contact-sheet.png')
+      writeFileSync(contactSheetPath, writePng(sheet.width, sheet.height, sheet.data))
+    }
   }
 
   const manifest = saveRun()

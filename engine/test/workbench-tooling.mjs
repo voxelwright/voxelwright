@@ -5,9 +5,10 @@
 //   3. `sf/trim-guard.mjs` (`LINING_KIND` & `TRIM_KIND` exterior seam / detail-atlas leakage guard)
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { heroFaceCovered, heroInstance, updateHeroOccupancy } from '../page/hero-vehicle.ts'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,9 +19,12 @@ import {
   parseCarsArgs,
 } from '../sf/cars.mjs'
 import {
+  bakeGlbToCar,
+  decodeRuns,
   readProvenance,
   VOXEL_RULE_ID,
   VOXEL_RULE_NAMES,
+  writeBakedCar,
   writeProvenance,
 } from '../sf/bake-mesh.mjs'
 import { readPng, writePng } from '../sf/detail.mjs'
@@ -36,6 +40,7 @@ import {
 import {
   assertNonBlankFrame,
   assertZeroSessionErrors,
+  buildContactSheetRgba,
   buildReloadUrl,
   compareAndBuildDiffPng,
   computeImageLumaStats,
@@ -44,13 +49,18 @@ import {
   DEFAULT_LOG,
   DEFAULT_RENDERS_DIR,
   DEFAULT_STATE,
+  extractAndWriteShotRoiCrops,
   formatUsage,
   parseCropRect,
   parseWorkbenchArgs,
+  upscaleNearestRgba,
   WORKBENCH_ROOT,
   WORKTREE_ROOT,
 } from '../sf/workbench.mjs'
 import {
+  DEFAULT_RICHTER_GLB,
+  RICHTER_ROI_CROPS,
+  resolveShotRoiCrops,
   resolveWorkbenchShot,
   resolveWorkbenchSuite,
   WORKBENCH_SUITES,
@@ -70,6 +80,7 @@ import {
 } from '../page/shader-probe.ts'
 import {
   buildBoxSampleGrid,
+  createAssetWorkbench,
   summarizeBoxPick,
 } from '../page/workbench.ts'
 
@@ -848,6 +859,232 @@ try {
     updateHeroOccupancy(chunk, damaged, [4, 4, 4])
     assert.deepEqual(chunk.hero.live.dirty, { low: [1, 2, 3], size: [1, 1, 1] })
     console.log('  ok   hero crop pins three rest points, preserves exposed core, and uploads a bounded occupancy change')
+  }
+
+  // ── 11. RICHTER_ROI_CROPS, 4x nearest-neighbor upscaling, contact sheet, and new CLI flags ──
+  {
+    const expectedShotKeys = [
+      'city-day-3q',
+      'podium-white-front',
+      'podium-wheel',
+      'podium-white-side',
+      'podium-white-rear',
+      'podium-neon-rear',
+      'driver-seat',
+      'podium-badge-front',
+      'podium-badge-rear',
+      'city-night-front',
+      'trackb-crashed-fl',
+      'trackb-sliced-engine',
+      'trackb-wreck-front',
+      'trackb-wreck-rear',
+    ]
+    assert.deepEqual(Object.keys(RICHTER_ROI_CROPS), expectedShotKeys, 'RICHTER_ROI_CROPS defines all 14 canonical shots')
+    assert.equal(RICHTER_ROI_CROPS['driver-seat'].length, 3, 'driver-seat has 3 ROIs (seat-left, seat-wheel, seat-right)')
+    assert.deepEqual(RICHTER_ROI_CROPS['driver-seat'].map((r) => r.roi), ['seat-left', 'seat-wheel', 'seat-right'])
+
+    // Proportional scaling when viewport differs from 1280x720.
+    const scaled = resolveShotRoiCrops('podium-neon-rear', 640, 360)
+    assert.equal(scaled.length, 1)
+    assert.deepEqual(scaled[0], { roi: 'neon-glass', x: 380, y: 85, w: 100, h: 70, scale: 4 })
+    assert.deepEqual(resolveShotRoiCrops('podium-white-3q', 1280, 720), [], 'unlisted shot returns empty ROI list')
+
+    // Nearest-neighbor 4x upscaling: exact pixel blocks with zero blurring.
+    const srcW = 4, srcH = 3
+    const srcData = new Uint8Array(srcW * srcH * 4)
+    for (let y = 0; y < srcH; y++) {
+      for (let x = 0; x < srcW; x++) {
+        const o = (y * srcW + x) * 4
+        srcData[o] = x * 60 + 10
+        srcData[o + 1] = y * 80 + 20
+        srcData[o + 2] = (x + y) * 30
+        srcData[o + 3] = 255
+      }
+    }
+    const up = upscaleNearestRgba({ width: srcW, height: srcH, data: srcData }, 4)
+    assert.equal(up.width, srcW * 4, '4x nearest-neighbor width')
+    assert.equal(up.height, srcH * 4, '4x nearest-neighbor height')
+    for (let y = 0; y < srcH; y++) {
+      for (let x = 0; x < srcW; x++) {
+        const si = (y * srcW + x) * 4
+        const expected = [...srcData.subarray(si, si + 4)]
+        for (let dy = 0; dy < 4; dy++) {
+          for (let dx = 0; dx < 4; dx++) {
+            const di = ((y * 4 + dy) * up.width + (x * 4 + dx)) * 4
+            assert.deepEqual([...up.data.subarray(di, di + 4)], expected, `exact nearest-neighbor block at (${x},${y})+(${dx},${dy})`)
+          }
+        }
+      }
+    }
+
+    // Extract & write shot ROI crops + build labeled bordered contact sheet on a 320x180 synthetic frame.
+    const frameW = 320, frameH = 180
+    const frameData = new Uint8Array(frameW * frameH * 4)
+    for (let y = 0; y < frameH; y++) {
+      for (let x = 0; x < frameW; x++) {
+        const o = (y * frameW + x) * 4
+        frameData[o] = (x * 2) & 255
+        frameData[o + 1] = (y * 2) & 255
+        frameData[o + 2] = 96
+        frameData[o + 3] = 255
+      }
+    }
+    const cropsDir = join(tmp, 'roi-crops')
+    const tiles = extractAndWriteShotRoiCrops({ width: frameW, height: frameH, data: frameData }, 'driver-seat', cropsDir)
+    assert.equal(tiles.length, 3, 'driver-seat extracts 3 upscaled crop PNGs')
+    for (const t of tiles) {
+      assert.equal(existsSync(t.path), true, `crop PNG written: ${t.roi}`)
+      const dec = readPng(readFileSync(t.path))
+      assert.equal(dec.width, t.rect.w * 4, `${t.roi} width is exact 4x`)
+      assert.equal(dec.height, t.rect.h * 4, `${t.roi} height is exact 4x`)
+    }
+    const sheet = buildContactSheetRgba(tiles)
+    assert.ok(sheet && sheet.width > 0 && sheet.height > 0, 'contact sheet builds non-empty RGBA image')
+    const sheetPng = writePng(sheet.width, sheet.height, sheet.data)
+    const sheetDec = readPng(sheetPng)
+    assert.equal(sheetDec.width, sheet.width)
+    assert.equal(sheetDec.height, sheet.height)
+
+    // CLI boolean flag parsing: --crops, --bake-hero, --hero-only must not swallow positional arguments.
+    const pRun = parseWorkbenchArgs(['run', '--bake-hero', '--crops', 'richter-podium', '--shots', 'podium-white-3q'])
+    assert.equal(pRun.cmd, 'run')
+    assert.equal(pRun.positionals[1], 'richter-podium', '--bake-hero/--crops do not swallow suite positional')
+    assert.equal(pRun.hasFlag('bake-hero'), true)
+    assert.equal(pRun.hasFlag('crops'), true)
+
+    const pBake = parseWorkbenchArgs(['bake', '--hero-only', '--swap', 'car.glb', '--id', 'suv'])
+    assert.equal(pBake.cmd, 'bake')
+    assert.equal(pBake.positionals[1], 'car.glb', '--hero-only/--swap do not swallow glb positional')
+    assert.equal(pBake.hasFlag('hero-only'), true)
+    assert.equal(pBake.hasFlag('swap'), true)
+    assert.match(formatUsage(), /--bake-hero/, 'usage mentions --bake-hero')
+    assert.match(formatUsage(), /--hero-only/, 'usage mentions --hero-only')
+    assert.match(formatUsage(), /--crops/, 'usage mentions --crops')
+    console.log('  ok   RICHTER_ROI_CROPS, nearest-neighbor 4x upscaling, contact sheet, and --crops/--bake-hero/--hero-only CLI parsing')
+  }
+
+  // ── 12. Batched stageShot skips redundant env/pristine, never skips reset after wreck/night ──
+  {
+    const prevRaf = globalThis.requestAnimationFrame
+    let rafCount = 0
+    globalThis.requestAnimationFrame = (cb) => { rafCount++; queueMicrotask(() => cb(rafCount * 16)); return rafCount }
+    try {
+      let curEnv = 'podium'
+      let envCalls = 0
+      let scenarioCalls = []
+      let fakeMeta = { alive: true, carved: false, riding: false, inside: false, needsRepair: false, dentCount: 0, hoodDamage: 0, chunkCount: 0 }
+      const fakeHost = {
+        pieces: { debugView: 'beauty' },
+        pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+        canvas: { width: 1280, height: 720 },
+        view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+        getEnvironment: () => curEnv,
+        setEnvironment: async (e) => { envCalls++; curEnv = e },
+        setHour: () => {},
+        setSunAngles: () => {},
+        setCloud: () => {},
+        setRain: () => {},
+        setFog: () => {},
+        setFov: () => {},
+        resetTaa: () => {},
+      }
+      const wb = createAssetWorkbench(fakeHost)
+      wb.registerAdapter({
+        type: 'vehicle',
+        presets: () => [{ name: 'three-quarter', offset: [30, 10, 30], lookOffset: [0, 0, 0], fov: 46 }],
+        async load() {
+          fakeMeta = { alive: true, carved: false, riding: false, inside: false, needsRepair: false, dentCount: 0, hoodDamage: 0, chunkCount: 0 }
+          return {
+            type: 'vehicle',
+            id: 'suv',
+            variant: 0,
+            variants: ['white', 'black'],
+            origin: [0, 256, 0],
+            yaw: 0,
+            boundsM: [4.6, 1.7, 2.0],
+            inspectPieces: () => [],
+            dispose: () => {},
+            meta: () => ({ ...fakeMeta }),
+          }
+        },
+        actions: {
+          async stageScenario(_h, params) {
+            const sc = String(params.scenario)
+            scenarioCalls.push(sc)
+            if (sc === 'wreck') fakeMeta = { ...fakeMeta, alive: false, carved: true, chunkCount: 3 }
+            else if (sc === 'crashed-fl') fakeMeta = { ...fakeMeta, dentCount: 2, hoodDamage: 0.42 }
+            else if (sc === 'pristine') fakeMeta = { alive: true, carved: false, riding: false, inside: false, needsRepair: false, dentCount: 0, hoodDamage: 0, chunkCount: 0 }
+            return { scenario: sc, ok: true }
+          },
+        },
+      })
+      await wb.load({ type: 'vehicle', id: 'suv' })
+      rafCount = 0
+      const r1 = await wb.stageShot({ env: 'podium', scenario: 'pristine', light: 'nfs-white', preset: 'three-quarter' })
+      assert.equal(envCalls, 0, 'skips redundant setEnvironment when already in podium')
+      assert.equal(scenarioCalls.length, 0, 'skips redundant stageScenario(pristine) on fresh pristine vehicle')
+      assert.equal(r1.staged.skippedPristine, true)
+      assert.equal(rafCount, 2, 'performs exactly ONE final nextFrames(2) settle')
+
+      // Transition to night-front (lamps on, no damage) -> resetting back to pristine MUST NOT be skipped!
+      await wb.stageShot({ env: 'podium', scenario: 'night-front', preset: 'three-quarter' })
+      assert.deepEqual(scenarioCalls, ['night-front'])
+      const rAfterNight = await wb.stageShot({ env: 'podium', scenario: 'pristine', light: 'nfs-white', preset: 'three-quarter' })
+      assert.deepEqual(scenarioCalls, ['night-front', 'pristine'], 'pristine after night-front is never skipped')
+      assert.equal(rAfterNight.staged.skippedPristine, false)
+
+      // Transition to wreck -> resetting back to pristine MUST NOT be skipped!
+      await wb.stageShot({ env: 'podium', scenario: 'wreck', preset: 'three-quarter' })
+      const rAfterWreck = await wb.stageShot({ env: 'podium', scenario: 'pristine', preset: 'three-quarter' })
+      assert.deepEqual(scenarioCalls, ['night-front', 'pristine', 'wreck', 'pristine'], 'pristine after wreck is never skipped')
+      assert.equal(rAfterWreck.staged.skippedPristine, false)
+    } finally {
+      globalThis.requestAnimationFrame = prevRaf
+    }
+    console.log('  ok   batched stageShot skips redundant env/pristine and never skips reset after night/wreck')
+  }
+
+  // ── 13. decodeRuns inverse + --hero-only SHA-256 identity parity ──
+  {
+    const sample = Uint16Array.from([0, 0, 12, 12, 12, 3081, 0, 1676, 1676])
+    const enc = encodeRuns(sample)
+    assert.deepEqual([...decodeRuns(enc, sample.length)], [...sample], 'decodeRuns is exact inverse of encodeRuns')
+
+    if (existsSync(DEFAULT_RICHTER_GLB)) {
+      const heroDir = join(tmp, 'hero-only-parity')
+      mkdirSync(heroDir, { recursive: true })
+      const suvOpts = {
+        glbPath: DEFAULT_RICHTER_GLB,
+        id: 'suv',
+        name: 'Richter K3',
+        kind: 'car',
+        long: 184,
+        hero: true,
+        fitTall: 0.357,
+        fitWide: 0.4013,
+        bilateralIters: 5,
+        panoramicRoof: false,
+        tail: 'loop',
+        cabin: 'suv',
+        colours: ['white', 'black', 'green', 'beige', 'navy'],
+        cache: true,
+        outDir: heroDir,
+      }
+      const full = bakeGlbToCar(suvOpts)
+      writeBakedCar(heroDir, 'suv', full.record, { heroBytes: full.heroBytes })
+      const fullSha = createHash('sha256').update(full.heroBytes).digest('hex')
+
+      const repack = bakeGlbToCar({ ...suvOpts, heroOnly: true })
+      assert.equal(repack.stats.heroOnly, true, '--hero-only takes fast repack path when suv.json exists')
+      assert.equal(repack.stats.cacheHit, true, '--hero-only hits Stage-1 hero geometry cache')
+      const repackSha = createHash('sha256').update(repack.heroBytes).digest('hex')
+      assert.equal(repackSha, fullSha, '--hero-only produces byte-for-byte identical .hms SHA-256')
+      assert.deepEqual(repack.record.heroCharts, full.record.heroCharts, '--hero-only preserves identical heroCharts')
+      assert.deepEqual(repack.record.heroWheels, full.record.heroWheels, '--hero-only preserves identical heroWheels')
+      console.log(`  ok   --hero-only SHA-256 identity parity (${repackSha.slice(0, 12)}..., full=${full.stats.ms}ms, heroOnly=${repack.stats.ms}ms)`)
+    } else {
+      console.log('  ok   decodeRuns round-trip verified (skipping Richter GLB --hero-only parity; GLB absent)')
+    }
   }
 
   console.log('workbench-tooling: ok')
