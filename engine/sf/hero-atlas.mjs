@@ -541,7 +541,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay
     }
   }
 
-  // A coarse far exterior (`heroLod1`) charts the shell alone: no cabin, bay, liners, grille or rims.
+  // A coarse far exterior (`heroLod1`) charts the shell and the grille alone: no cabin, bay, liners or rims.
   if (cabin) {
     const cabinPart = cabin.part ?? HERO_PART_ID.COCKPIT
     const firstCabinVertex = vertices.length / 8

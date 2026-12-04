@@ -391,8 +391,10 @@ export function heroInstance(piece: Piece, origin: V3, lod?: HeroLodOptions): He
   const crack = piece.deform?.glassCrack
   if (crack) for (let i = 1; i < crack.length; i++) if (crack[i] > crack[zone]) zone = i
   const center = piece.cracks?.[zone]
+  const skin = lod ? selectHeroSkin(hero, lod) : hero.skin
   return {
-    skin: lod ? selectHeroSkin(hero, lod) : hero.skin, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
+    // The coarse skin has no cabin behind its panes: they draw as opaque smoked glass, never see-through.
+    skin, opaqueGlass: skin === hero.lod1, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, Math.max(tail, reverse, running) + 0.18 * head), lampOut(3, Math.max(tail, reverse, running) + 0.18 * head)],
     glassCrack: crack?.[zone],

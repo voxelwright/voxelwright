@@ -313,6 +313,11 @@ test('selectHeroSkin draws the coarse far exterior only for an intact car seen f
   assert.equal(heroInstance(piece, [0, 0, 0]).skin.id, 'full', 'no options: full')
   assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 300 }).skin.id, 'far')
   assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 100 }).skin.id, 'full')
+  // The coarse skin has no cabin behind its panes, so it draws them as opaque smoked glass (no see-through pop).
+  assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 275 }).opaqueGlass, true, 'coarse skin: opaque glass')
+  assert.ok(!heroInstance(piece, [0, 0, 0], { cameraDistCells: 245 }).opaqueGlass, 'full skin: real glass')
+  assert.ok(!heroInstance(piece, [0, 0, 0]).opaqueGlass, 'no options: real glass')
+  assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 10, forceLod: 1 }).opaqueGlass, true, 'forced coarse skin: opaque glass')
   const subs = (lod) => heroSubMeshInstances(piece, [0, 0, 0], lod).map((i) => i.skin.id)
   assert.deepEqual(subs({ cameraDistCells: 100 }), ['dash'])
   assert.deepEqual(subs({ cameraDistCells: 300 }), [], 'the coarse skin carries no sub-meshes')

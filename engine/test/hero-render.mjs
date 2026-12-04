@@ -691,6 +691,35 @@ try {
     expect('glass transmits a neutral smoked view of the actual opaque capture',
       greenCabin.probe[0].source==='hero-glass' && tintRatio.every(v=>v>.23 && v<.55)
       && Math.max(...tintRatio)-Math.min(...tintRatio)<.07,tintRatio)
+    // A coarse far skin has no cabin behind its panes (#584): opaqueGlass draws them in the opaque pass as dark
+    // smoked privacy glass, so the bright paint behind the pane never shows, and the glass pass leaves them alone.
+    const paneAt = [[20,11]]
+    const seeThrough = await draw([pose(repaired)],paneAt,{debug:'beauty'})
+    const smokedPane = await draw([pose(repaired,{opaqueGlass:true})],paneAt,{debug:'beauty'})
+    const paneLuma = (c) => .2126*c[0] + .7152*c[1] + .0722*c[2]
+    const guardThrows = (more) => {
+      const tex = device.createTexture({ size:[8,8],format:'rgba16float',usage:GPUTextureUsage.RENDER_ATTACHMENT })
+      const dep = device.createTexture({ size:[8,8],format:'depth24plus',usage:GPUTextureUsage.RENDER_ATTACHMENT })
+      const frame = gpu.prepare(baseView,{ width:8,height:8,format:'rgba16float' },{ ndcJitter:[0,0],writeVelocity:false,main:false },
+        [pose(repaired,more)],'beauty')
+      const enc = device.createCommandEncoder()
+      const pass = enc.beginRenderPass({ colorAttachments:[{ view:tex.createView(),loadOp:'clear',storeOp:'store' }],
+        depthStencilAttachment:{ view:dep.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store' } })
+      let threw = false
+      try { frame.recordGlass(pass) } catch { threw = true }
+      pass.end()
+      device.queue.submit([enc.finish()])
+      frame.submitted()
+      tex.destroy(); dep.destroy()
+      return threw
+    }
+    const paneEvidence = { seeThrough: { col: seeThrough.col[0], behind: seeThrough.behind[0] },
+      smoked: { col: smokedPane.col[0], behind: smokedPane.behind[0] } }
+    expect('opaqueGlass draws a pane as dark smoked glass in the opaque pass, hiding the bright paint behind it, and never in the glass pass',
+      paneLuma(seeThrough.behind[0]) > .3 && paneLuma(smokedPane.behind[0]) < paneLuma(seeThrough.behind[0]) * .25
+        && vector(smokedPane.col[0],smokedPane.behind[0],1e-3) && !vector(seeThrough.col[0],seeThrough.behind[0],1e-3)
+        && guardThrows({}) && !guardThrows({ opaqueGlass:true }),
+      paneEvidence)
     const copies = await Promise.all(Array.from({length:32},(_,i)=>gpu.loadSkin(100+i,1,input)))
     await draw(copies.map((s,i)=>pose(s,{worldMat:[...identity.slice(0,12),i*31,0,0,1]})),[door])
     const shared = heroCacheStats(device)

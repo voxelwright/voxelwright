@@ -178,20 +178,23 @@ export function bakeHeroModules(modules, { eye }) {
 export const HERO_LOD1_TARGET = 8_500
 
 /**
- * The coarse far exterior (`heroLod1`, #584): the reduced shell alone, reduced again with no part locks so panel
- * shut-line seams collapse freely (label borders still hold, so lamps, glass and trim keep their outlines), charted
- * and packed with no cabin, engine bay, wheel-arch liners, grille or panel rims. It draws only for an intact car far
- * from the eye, so it carries one part (BODY) and its own detail charts for the lamps, badges and plates.
+ * The coarse far exterior (`heroLod1`, #584): the reduced shell, reduced again with no part locks so panel
+ * shut-line seams collapse freely (label borders still hold, so lamps, glass and trim keep their outlines), plus the
+ * procedural grille (`grille`, without exhaust tips) over its recessed cavity, so a chrome kidney surround stays
+ * chrome across the switch. No cabin, engine bay, wheel-arch liners or panel rims. It draws only for an intact car
+ * far from the eye: the shell is one part (BODY), the grille FRONT_BUMPER, with its own detail charts for the lamps,
+ * badges and plates. Its panes draw as opaque smoked glass (`HeroInstance.opaqueGlass`), since no cabin is behind them.
  */
-export function bakeHeroLod1({ reduced, source, labels, glb, baked, recipe, cutSpec, vehicleId = 'vehicle' }) {
+export function bakeHeroLod1({ reduced, source, labels, glb, baked, recipe, cutSpec, grille = null, vehicleId = 'vehicle' }) {
   const target = cutSpec.lod1Target ?? HERO_LOD1_TARGET
-  const coarse = quantizeHeroExterior(reduceHeroExterior(reduced.positions, reduced.indices, reduced.labels, target))
+  const coarseShell = quantizeHeroExterior(reduceHeroExterior(reduced.positions, reduced.indices, reduced.labels, target))
+  const coarse = grille ? recessGrilleCavity(coarseShell, cutSpec.grille) : coarseShell
   const roles = markRoles(coarse, baked.size, recipe.marks)
   const mesh = chartHeroMesh({
     source: { ...source, labels },
     exterior: coarse,
     roles,
-    cabin: null, engineBay: null, wheelLiners: null, grille: null, panelRims: null,
+    cabin: null, engineBay: null, wheelLiners: null, grille, panelRims: null,
     glb,
     normalAxes: baked.normalAxes,
     size: baked.size,
@@ -208,6 +211,9 @@ export function bakeHeroLod1({ reduced, source, labels, glb, baked, recipe, cutS
     if (layer === HERO_LAYER.CABIN_SHELL || part === HERO_PART_ID.ENGINE_BAY || part === HERO_PART_ID.COCKPIT || (flags & HERO_FLAG_DOUBLE_SIDED)) {
       throw new Error(`Hero "${vehicleId}" lod1 vertex ${v / 4} is not exterior shell (layer ${layer}, flags ${flags}, part ${part})`)
     }
+  }
+  if (grille && !mesh.layers[HERO_LAYER.CHROME_METAL].triangles) {
+    throw new Error(`Hero "${vehicleId}" lod1 lost its chrome grille`)
   }
   const bytes = packHeroMesh(mesh)
   if (bytes.length > MAX_HMS_BYTES) throw new Error(`Hero "${vehicleId}" lod1 exceeds the byte budget (${bytes.length})`)
@@ -315,7 +321,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   if (immutableBytes > MAX_HMS_BYTES) {
     throw new Error(`Hero "${vehicleId}" mesh, detail charts and mechanical ownership exceed the byte budget (${immutableBytes})`)
   }
-  const lod1 = bakeHeroLod1({ reduced, source, labels: rawLabels, glb, baked, recipe, cutSpec: resolvedCutSpec, vehicleId })
+  const lod1 = bakeHeroLod1({ reduced, source, labels: rawLabels, glb, baked, recipe, cutSpec: resolvedCutSpec, grille: grilleOnly, vehicleId })
   const tEnd = performance.now()
   return {
     heroBytes,

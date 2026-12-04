@@ -2023,10 +2023,11 @@ async function main() {
           prevVP: temporal?.prevView ? viewProjection(rebase(temporal.prevView), temporal.prevAspect, NEAR, FAR) : undefined,
           previousOrigin: origin, cameraCut: taaReset, main: !reflected,
         }, instances.map(({ instance }) => instance), falling.debugView)
-        return { frame, skins: instances.map(({ instance }) => instance.skin) }
+        // Coarse far skins draw opaque glass (`opaqueGlass`): no behind-pane copy and no hero-glass pass for them.
+        return { frame, glassSkins: instances.filter(({ instance }) => !instance.opaqueGlass).map(({ instance }) => instance.skin) }
       }
       const recordHeroGlass = (enc: GPUCommandEncoder, target: Offscreen, prepared: NonNullable<ReturnType<typeof prepareHero>>, reflected: boolean) => {
-        for (const [index, skin] of prepared.skins.entries()) for (const side of [1, 2] as const) {
+        for (const [index, skin] of prepared.glassSkins.entries()) for (const side of [1, 2] as const) {
           const copy = heroSceneCopy(enc, target, reflected, !reflected && activeProbe ? 2 * index + side - 1 : 0)
           const colours: GPURenderPassColorAttachment[] = [{ view: target.color, loadOp: 'load', storeOp: 'store' }]
           if (!reflected && taaActive) colours.push({ view: march.velocityView, loadOp: 'load', storeOp: 'store' })
@@ -2111,7 +2112,7 @@ async function main() {
       const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0)
       overlayPasses.mask = overlayMask
       overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0)
-      overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.skins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + (mainHero && taaActive ? 1 : 0)
+      overlayPasses.passes = (overlayMask ? 1 : 0) + 2 * (mainHero?.glassSkins.length ?? 0) + (mainHero && drawPieces ? 1 : 0) + (mainHero && taaActive ? 1 : 0)
       if (overlayMask) {
         if (indoors) {
           // Clear street-level world glass panes so exterior buildings never tint interior walls or NPCs via behindPane().

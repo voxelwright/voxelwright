@@ -529,13 +529,17 @@ function assertHeroLod1(t, bake) {
   assert.deepEqual([triangles, vertices, bake.heroLod1Bytes.length], [lod1.triangles, lod1.vertices, lod1.byteLength])
   assert.ok(triangles > 0 && triangles <= MAX_HERO_LOD1_TRIANGLES, `lod1 has ${triangles} triangles`)
   assert.ok(bake.heroLod1Bytes.length <= MAX_HMS_BYTES)
+  let chrome = 0
   for (let i = 0; i < vertices; i++) {
     const at = first + 20 * i
     const [layer, flags, part] = [packed.getUint8(at + 16), packed.getUint8(at + 17), packed.getUint8(at + 19)]
     assert.notEqual(layer, HERO_LAYER.CABIN_SHELL, `lod1 vertex ${i} is cabin shell`)
     assert.ok(part !== HERO_PART_ID.ENGINE_BAY && part !== HERO_PART_ID.COCKPIT, `lod1 vertex ${i} is part ${part}`)
     assert.equal(flags & HERO_FLAG_DOUBLE_SIDED, 0, `lod1 vertex ${i} is a liner or rim flange`)
+    if (layer === HERO_LAYER.CHROME_METAL) chrome++
   }
+  // The K3's chrome is all procedural grille: without it the kidneys turn flat black across the 26 m switch.
+  assert.ok(chrome > 0 && lod1.layers[HERO_LAYER.CHROME_METAL].triangles > 0, `lod1 keeps the chrome grille (${chrome} chrome vertices)`)
   assert.ok(bake.record.heroLod1Charts.length > 0, 'lamps, badges and plates keep their own charts')
   const dir = mkdtempSync(join(tmpdir(), 'vw-k3-lod1-'))
   try {

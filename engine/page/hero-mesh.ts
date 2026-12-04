@@ -509,6 +509,8 @@ const PAINT_MATERIAL_SHIFT = 8
 const HAS_PAINT_TINT = 1 << 5
 /** Instance mode bit: the drawn mesh is a textured sub-mesh whose atlas holds albedo + roughness. */
 const HAS_ALBEDO_ATLAS = 1 << 6
+/** Instance mode bit: GLASS draws in the opaque pass as dark smoked privacy glass (`HeroInstance.opaqueGlass`). */
+const OPAQUE_GLASS = 1 << 7
 
 const hexU32 = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}u`
 
@@ -1146,31 +1148,37 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       }
     }
     case GLASS: {
-      m.optics = 1;
-      let size = vec3f(textureDimensions(baseline));
-      let longitudinal = select(in.rest.x/size.x,in.rest.z/size.z,obj.state.w > .5);
-      let towardRear = select(longitudinal,1.0-longitudinal,(mode & 8u) == 0u);
-      let smoked = mix(vec3f(.48,.50,.52),vec3f(.25,.27,.29),smoothstep(.46,.85,towardRear));
-      m.dispersion = select(vec3f(.96,.97,.98),smoked,front);
-      // Raked windshield reads as laminated glass with a stronger sky sheen than the side panes.
-      let axialN = select(in.restNormal.x,in.restNormal.z,obj.state.w > .5);
-      let forwardN = select(axialN,-axialN,(mode & 8u) != 0u);
-      m.dielectric = mix(.048,.072,smoothstep(.28,.5,forwardN));
-      m.dispersion = mix(vec3f(1),m.dispersion,knobs.glass0.x);
-      if (obj.state.y > 0.0) {
-        let delta = in.rest-obj.crackCenter.xyz;
-        let g00 = dot(localX,localX);
-        let g11 = dot(localY,localY);
-        let g01 = dot(localX,localY);
-        let uvImpact = mat2x2f(du,dv) * (mat2x2f(vec2f(g11,-g01),vec2f(-g01,g00))
-            * vec2f(dot(delta,localX),dot(delta,localY)) / max(g00*g11-g01*g01,1e-12));
-        let crackP = select(delta.xy*0.065, uvImpact, g00*g11-g01*g01 > 1e-12 && abs(determinant) > 1e-9);
-        let crack = crackMask(crackP,obj.state.y,obj.crackCenter.w,aa);
-        m.albedo = mix(m.albedo,vec3f(.84,.88,.92),crack*.90);
-        m.dispersion *= (1.0-0.84*crack);
-        m.rough = clamp(m.rough + crack*.52, .04, .92);
-        m.emission = vec3f(.44,.47,.51)*crack;
-        m.reactive = .90;
+      if ((mode & ${OPAQUE_GLASS}u) != 0u) {
+        // A coarse far skin has no cabin behind its panes: dark smoked privacy glass that only reflects.
+        m.optics = 0.0; m.albedo = vec3f(0.014, 0.017, 0.022); m.flopColor = m.albedo; m.flopPower = 0.0;
+        m.rough = 0.04; m.metal = 0.0; m.coat = 1.0; m.coatRough = 0.03; m.dielectric = 0.06;
+      } else {
+        m.optics = 1;
+        let size = vec3f(textureDimensions(baseline));
+        let longitudinal = select(in.rest.x/size.x,in.rest.z/size.z,obj.state.w > .5);
+        let towardRear = select(longitudinal,1.0-longitudinal,(mode & 8u) == 0u);
+        let smoked = mix(vec3f(.48,.50,.52),vec3f(.25,.27,.29),smoothstep(.46,.85,towardRear));
+        m.dispersion = select(vec3f(.96,.97,.98),smoked,front);
+        // Raked windshield reads as laminated glass with a stronger sky sheen than the side panes.
+        let axialN = select(in.restNormal.x,in.restNormal.z,obj.state.w > .5);
+        let forwardN = select(axialN,-axialN,(mode & 8u) != 0u);
+        m.dielectric = mix(.048,.072,smoothstep(.28,.5,forwardN));
+        m.dispersion = mix(vec3f(1),m.dispersion,knobs.glass0.x);
+        if (obj.state.y > 0.0) {
+          let delta = in.rest-obj.crackCenter.xyz;
+          let g00 = dot(localX,localX);
+          let g11 = dot(localY,localY);
+          let g01 = dot(localX,localY);
+          let uvImpact = mat2x2f(du,dv) * (mat2x2f(vec2f(g11,-g01),vec2f(-g01,g00))
+              * vec2f(dot(delta,localX),dot(delta,localY)) / max(g00*g11-g01*g01,1e-12));
+          let crackP = select(delta.xy*0.065, uvImpact, g00*g11-g01*g01 > 1e-12 && abs(determinant) > 1e-9);
+          let crack = crackMask(crackP,obj.state.y,obj.crackCenter.w,aa);
+          m.albedo = mix(m.albedo,vec3f(.84,.88,.92),crack*.90);
+          m.dispersion *= (1.0-0.84*crack);
+          m.rough = clamp(m.rough + crack*.52, .04, .92);
+          m.emission = vec3f(.44,.47,.51)*crack;
+          m.reactive = .90;
+        }
       }
     }
     case TRIM_MATTE: {
@@ -2249,6 +2257,8 @@ export interface HeroInstance {
   readonly heatGain?: number
   /** Bit `p` shows triangles whose vertex byte 19 is part `p`. Defaults to every part. */
   readonly partMask?: number
+  /** Draw GLASS in the opaque pass as dark smoked glass, never in `recordGlass` (a coarse skin with no cabin). */
+  readonly opaqueGlass?: boolean
 }
 export interface HeroView {
   readonly vp: ArrayLike<number>
@@ -2338,6 +2348,7 @@ interface Draw {
   readonly objectGroup: GPUBindGroup
   readonly offset: number
   readonly cap: GPUBuffer | null
+  readonly opaqueGlass: boolean
 }
 interface Slot {
   readonly view: GPUBuffer
@@ -2701,6 +2712,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             | (materialId === undefined ? 0 : HAS_PAINT_MATERIAL | (materialId << PAINT_MATERIAL_SHIFT))
             | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
             | (asset.mesh.hasAlbedoAtlas ? HAS_ALBEDO_ATLAS : 0)
+            | (instance.opaqueGlass ? OPAQUE_GLASS : 0)
           uints.set([...(live?.size ?? empty),mode],base+168)
           words.set(instance.crackCenter ?? [0,0,0,0],base+172)
           const partMask = instance.partMask ?? HERO_ALL_PARTS
@@ -2722,7 +2734,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
             { binding: 2, resource: heatGpu?.value.createView() ?? dummyHeatView },
           ] })
           draws.push({ asset, skin: instance.skin, opaqueGroup: groupFor(asset,dummySceneView), glassGroup: groupFor(asset,target.opaqueScene ?? dummySceneView),
-            objectGroup, offset, cap: cap?.value ?? null })
+            objectGroup, offset, cap: cap?.value ?? null, opaqueGlass: !!instance.opaqueGlass })
         }
         if (draws.length) device.queue.writeBuffer(slot.instances,0,words)
       } catch (error) {
@@ -2744,6 +2756,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         pass.setBindGroup(0,viewGroup)
         for (const draw of draws) {
           if (only && !only.has(draw.skin)) continue
+          if (glass && draw.opaqueGlass) continue
           const paneCopy = scene ?? (kind === 'probe' ? paneCopies.get(draw.skin)?.get(side) : undefined)
           if (glass && scene && kind !== 'probe') {
             let copies = paneCopies.get(draw.skin)
@@ -2755,7 +2768,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           pass.setVertexBuffer(0,draw.asset.vertex)
           pass.setIndexBuffer(draw.asset.index,'uint16')
           for (const [k,range] of draw.asset.draws.entries()) {
-            if ((range.layer === 1) !== glass) continue
+            if ((range.layer === 1 && !draw.opaqueGlass) !== glass) continue
             pass.setVertexBuffer(1,draw.asset.chart,k*16,16)
             pass.drawIndexed(range.count,1,range.first)
           }
@@ -2776,7 +2789,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         count: draws.length,
         recordOpaque(pass) { record(pass,beauty,false) },
         recordGlass(pass,sceneCopy,only,side) {
-          if (!sceneCopy && !target.opaqueScene && draws.some(d => (!only || only.has(d.skin)) && d.asset.mesh.ranges.some(r => r.layer === 1))) {
+          if (!sceneCopy && !target.opaqueScene && draws.some(d => (!only || only.has(d.skin)) && !d.opaqueGlass && d.asset.mesh.ranges.some(r => r.layer === 1))) {
             throw new Error('Hero glass requires a distinct behind-pane colour copy')
           }
           record(pass,beauty,true,sceneCopy,only,side)
