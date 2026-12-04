@@ -1,5 +1,7 @@
 use super::*;
 
+/// A sector all of one kind is still there to read when 4,096 others have been asked about since the last
+/// clearing out: the clearing out dropped the very sector that was being read (#264).
 #[test]
 fn a_sector_asked_for_after_thousands_is_read() {
     let mut b = Bodies::new();
