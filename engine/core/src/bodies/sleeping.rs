@@ -1831,64 +1831,51 @@ fn propagate_wakes_wakes_all_partners_past_32_islands() {
 }
 
 /// Flag 5 (#477 review): a T-shaped body resting by its top flange on two ledges (contacts above COM) reads as held
-/// (`asleep_unsupported == 0`), while a body touching only a ceiling still reports `asleep_unsupported == 1`.
+/// (`asleep_unsupported == 0`). That a body touching only a ceiling is still reported is held by
+/// `detector_catches_mutual_support_unjudged_gaps_and_ceiling_only_while_keeping_buried_held` (3a).
 #[test]
-fn top_flange_ledge_sleeper_is_held_while_ceiling_only_stays_unsupported() {
-    // Part A: T-shaped concrete/steel block hanging by its top flange on two ledges, COM well below ledge top.
-    {
-        let mut bodies = Bodies::new();
-        level(&mut bodies);
-        let mut ledges = Vec::new();
-        for y in ROAD + 18..ROAD + 20 {
-            for z in Z - 4..Z + 12 {
-                ledges.push(Run { x0: X - 4, x1: X + 3, y, z, kind: kind(CONCRETE, OWN) });
-                ledges.push(Run { x0: X + 9, x1: X + 16, y, z, kind: kind(CONCRETE, OWN) });
-            }
+fn top_flange_ledge_sleeper_is_held() {
+    let mut bodies = Bodies::new();
+    level(&mut bodies);
+    let mut ledges = Vec::new();
+    for y in ROAD + 18..ROAD + 20 {
+        for z in Z - 4..Z + 12 {
+            ledges.push(Run { x0: X - 4, x1: X + 3, y, z, kind: kind(CONCRETE, OWN) });
+            ledges.push(Run { x0: X + 9, x1: X + 16, y, z, kind: kind(CONCRETE, OWN) });
         }
-        bodies.ground.push(Edit::Runs(ledges), false, None);
-        let size = [12, 10, 4];
-        let mut cells = vec![0u16; size[0] * size[1] * size[2]];
-        for y in 0..size[1] {
-            for z in 0..size[2] {
-                for x in 0..size[0] {
-                    let k = if y >= 8 {
-                        kind(CONCRETE, OWN)
-                    } else if x >= 4 && x < 8 {
-                        kind(STEEL, OWN)
-                    } else {
-                        0
-                    };
-                    cells[x + size[0] * (y + size[1] * z)] = k;
-                }
-            }
-        }
-        let id = bodies.next;
-        bodies.next += 1;
-        let mut b = Body::new(id, cells, size, [X, ROAD + 12, Z]).seat(bodies.origin);
-        b.persist_sleep = true;
-        bodies.list.push(b);
-        for _ in 0..600 {
-            bodies.out.clear();
-            bodies.advance(STEP);
-            if bodies.busy() == 0 {
-                break;
-            }
-        }
-        assert!(the(&bodies, id).asleep, "T-shaped ledge body sleeps");
-        assert!(spot(&bodies, id)[1] < (ROAD + 19) as f32, "COM sits below the ledges ({:.2})", spot(&bodies, id)[1]);
-        assert_eq!(bodies.asleep_unsupported(), 0, "top-flange ledge support must not false-positive");
     }
-
-    // Part B: ceiling-only contact (air below) still reports 1 unsupported.
-    {
-        let mut bodies = Bodies::new();
-        level(&mut bodies);
-        let ceiling: Vec<Run> = (ROAD + 44..ROAD + 46).flat_map(|y| (Z - 2..Z + 8).map(move |z| Run { x0: X - 2, x1: X + 8, y, z, kind: kind(CONCRETE, OWN) })).collect();
-        bodies.ground.push(Edit::Runs(ceiling), false, None);
-        let c = body(&mut bodies, [4, 4, 4], STEEL, [X, ROAD + 40, Z]);
-        of(&mut bodies, c).asleep = true;
-        assert_eq!(bodies.asleep_unsupported(), 1, "ceiling-only contact must still be reported");
+    bodies.ground.push(Edit::Runs(ledges), false, None);
+    let size = [12, 10, 4];
+    let mut cells = vec![0u16; size[0] * size[1] * size[2]];
+    for y in 0..size[1] {
+        for z in 0..size[2] {
+            for x in 0..size[0] {
+                let k = if y >= 8 {
+                    kind(CONCRETE, OWN)
+                } else if x >= 4 && x < 8 {
+                    kind(STEEL, OWN)
+                } else {
+                    0
+                };
+                cells[x + size[0] * (y + size[1] * z)] = k;
+            }
+        }
     }
+    let id = bodies.next;
+    bodies.next += 1;
+    let mut b = Body::new(id, cells, size, [X, ROAD + 12, Z]).seat(bodies.origin);
+    b.persist_sleep = true;
+    bodies.list.push(b);
+    for _ in 0..600 {
+        bodies.out.clear();
+        bodies.advance(STEP);
+        if bodies.busy() == 0 {
+            break;
+        }
+    }
+    assert!(the(&bodies, id).asleep, "T-shaped ledge body sleeps");
+    assert!(spot(&bodies, id)[1] < (ROAD + 19) as f32, "COM sits below the ledges ({:.2})", spot(&bodies, id)[1]);
+    assert_eq!(bodies.asleep_unsupported(), 0, "top-flange ledge support must not false-positive");
 }
 
 /// Flag 6 (#477 review): (a) a body hanging on a taut rope from a wall hook resting still against the wall sleeps
