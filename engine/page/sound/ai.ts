@@ -310,6 +310,7 @@ export function createAudioBufferCache<T extends AudioBufferLike>(
 export function createAiAudio(
   context: AudioContext,
   opts: {
+    vehicleInput?: AudioNode
     manifestUrl?: string
     initialMode?: 'ai' | 'synth'
     cacheCapBytes?: number
@@ -607,8 +608,8 @@ export function createAiAudio(
     stationPositions.set(mood, { trackIndex: idx, offsetSec: off })
   }
 
-  const stopTrackNode = (track: ActiveTrack, fadeSec = 0.6) => {
-    recordTrackPosition(track)
+  const stopTrackNode = (track: ActiveTrack, fadeSec = 0.6, rememberPosition = true) => {
+    if (rememberPosition) recordTrackPosition(track)
     const now = context.currentTime
     const fade = Math.max(0.02, fadeSec)
     track.source.onended = null
@@ -708,7 +709,8 @@ export function createAiAudio(
       if (!latest || latest.token !== myToken || mode !== 'ai') return
       const prev = activeTracks.get(channel)
       if (prev) {
-        stopTrackNode(prev, fadeSec)
+        // A skip within one station already selected the incoming song and its offset.
+        stopTrackNode(prev, fadeSec, prev.mood !== mood)
         activeTracks.delete(channel)
       }
       const src = context.createBufferSource()
@@ -835,7 +837,9 @@ export function createAiAudio(
     src.connect(filter)
     filter.connect(panner)
     panner.connect(gain)
-    gain.connect(worldInput)
+    const driven = name === 'engine' || name === 'engine_high' || name === 'turbo' || name === 'tire' || name === 'road' ||
+      name === 'ev_hum' || name === 'ev_motor' || name === 'scooter_motor' || name === 'scooter_roll'
+    gain.connect(driven && opts.vehicleInput ? opts.vehicleInput : worldInput)
     src.start(context.currentTime, Math.random() * Math.max(0.01, buf.duration * 0.5))
 
     const bed: ActiveBed = { source: src, gain, panner, filter }
@@ -1115,7 +1119,8 @@ export function createAiAudio(
     panner.connect(gain)
 
     const dest =
-      o.bus === BUS.head ? headBusGain
+      o.bus === BUS.vehicle && opts.vehicleInput ? opts.vehicleInput
+      : o.bus === BUS.head ? headBusGain
       : o.bus === BUS.play ? playBusGain
       : o.bus === BUS.music ? musicInput
       : worldInput

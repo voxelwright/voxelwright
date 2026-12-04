@@ -112,12 +112,12 @@ pub trait VoxelQuery {
 impl VoxelQuery for Ground {
     #[inline]
     fn is_solid_fast(&mut self, x: i32, y: i32, z: i32) -> bool {
-        Ground::solid(self, x, y, z)
+        Ground::solid_no_alloc(self, x, y, z)
     }
 
     #[inline]
     fn voxel_kind(&mut self, x: i32, y: i32, z: i32) -> Kind {
-        Ground::kind(self, x, y, z)
+        Ground::kind_no_alloc(self, x, y, z)
     }
 
     #[inline]

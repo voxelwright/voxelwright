@@ -87,7 +87,8 @@ export interface CarPlay {
 
 const M = 10
 const GLASS = 11
-const PAINT_INTERVAL_MS = 50 // ~20 Hz smooth animation with sub-0.1 ms amortized frame cost
+const PAINT_INTERVAL_MS = 50 // ~20 Hz smooth animation inside cabin
+const EXTERIOR_PAINT_INTERVAL_MS = 250 // ~4 Hz when viewed from exterior chase camera through cabin glass
 const EXTERIOR_MAX_DIST_CELLS = 260 // 26 m — visible through cabin glass up close, hidden when far away
 const FRONTS: readonly (readonly [number, number, number])[] = [
   [1, 0, 0],
@@ -1405,9 +1406,11 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       const route = mm?.route ?? null
       const prog = mm?.progress ?? null
 
-      // Repaint immediately on discrete UI state changes (radio, gear, destination, profile), or at ~20 Hz for smooth map & equalizer.
-      const sig = `${spec.profile}|${gearLabel}|${dest?.name ?? ''}|${radioState?.provider ?? ''}:${radioState?.station?.id ?? ''}:${radioState?.track?.title ?? ''}:${radioState?.playing ? 1 : 0}`
-      if (sig === lastSignature && nowMs - lastPaintMs < PAINT_INTERVAL_MS) return
+      // Repaint immediately on discrete UI state changes (radio, gear, destination, profile, cabin view),
+      // at ~20 Hz inside the cabin, or ~4 Hz when seen from the exterior chase camera.
+      const sig = `${inside ? 1 : 0}|${spec.profile}|${gearLabel}|${dest?.name ?? ''}|${radioState?.provider ?? ''}:${radioState?.station?.id ?? ''}:${radioState?.track?.title ?? ''}:${radioState?.playing ? 1 : 0}`
+      const paintIntervalMs = inside ? PAINT_INTERVAL_MS : EXTERIOR_PAINT_INTERVAL_MS
+      if (sig === lastSignature && nowMs - lastPaintMs < paintIntervalMs) return
       lastSignature = sig
       lastPaintMs = nowMs
 

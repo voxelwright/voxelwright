@@ -79,7 +79,7 @@ import { before as beforeEye, block, inHand as carried } from './held.ts'
 import { passes as pluginPasses, plugins } from './plugins.ts'
 import { workshop } from './workshop.ts'
 import { createScenarios, type ScenarioEngine } from './scenarios.ts'
-import { LIBRARY, caster, known, type Spell } from './spells.ts'
+import { LIBRARY, POLISHED, caster, known, type Spell } from './spells.ts'
 import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
 import { fog } from './fog.ts'
@@ -108,7 +108,9 @@ import type { Patch } from './sound/patch.ts'
 import { buildTownMap, parseMap } from './nav-data.ts'
 import { createMapSystem, type MapSystem } from './minimap.ts'
 import { createCarPlay, type CarPlay } from './carplay.ts'
-import { createCarSummon } from './summon.ts'
+import { GT_COUPE } from './car-sculpt.ts'
+import { createGarageApp } from './garage.ts'
+import { createCarSummon, defaultCar } from './summon.ts'
 import { createRecorder, type Recorder } from './recorder.ts'
 import { createFrameClock, steerScale, stepFrameClock, type SteerState } from './steer.ts'
 import { feedbackUi, type FeedbackUi } from './feedback.ts'
@@ -568,6 +570,7 @@ async function main() {
   let firstPictured = () => {}, nearPictured = () => {}
   const firstPicture = new Promise<void>((r) => { firstPictured = r })
   const nearPicture = new Promise<void>((r) => { nearPictured = r })
+  const vehicleAcoustics = query.get('acoustics') !== '0'
   const soundEnabled = query.get('sound') !== '0'
   let ears: ReturnType<typeof rawHearing> | null = null
   let pillars: PillarsLoop | null = null
@@ -581,8 +584,14 @@ async function main() {
   const startSound = (): Promise<ReturnType<typeof hearing> | null> => {
     if (!soundEnabled) return Promise.resolve(null)
     if (soundPromise) return soundPromise
-    soundPromise = sound().then((voice) => {
-      ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query })
+    soundPromise = sound({ vehicleAcoustics }).then((voice) => {
+      const cabinSeal = () => {
+        const car = alive.riding
+        if (!alive.inside || !car?.cabin?.enclosed) return 0
+        const glass = alive.damage(car)?.glassCrack
+        return glass ? 1 - Math.max(...glass) : 1
+      }
+      ears = hearing(voice, { ground: core.ground_at, paving: core.paving_at, rain: () => march.rain, under: () => march.under, flames: () => flames, bodies: () => bodies, hour: () => hour ?? 12, making: () => wishes.busy > 0, kind: core.world_kind, riding: () => !!alive.riding, inside: () => alive.inside, cabinSeal, person: (id) => id !== 0 && id === me.id, driving: () => { const r = alive.riding; if (!r || (r.controls ?? 'drive') !== 'drive') return null; const w = alive.where(r); if (!w) return null; const nearby: [number, number, number][] = []; for (const t of alive.things) { if (t === r || !t.alive) continue; const tw = alive.where(t); if (tw) nearby.push(tw.at) } return { at: w.at, yaw: Math.atan2(w.front[0], -w.front[2]), kmh: alive.telemetry?.kmh ?? 0, nearby } }, seam: () => ({ things: made, hud: over, input: controls }), who: (id) => { if (far && id === far.me) return 'here'; const o = others?.where(id); if (o) return [o[0], o[1] + 12, o[2]]; const t = alive.things.find((t) => t.alive && t.ref === id), w = t && alive.where(t); return w ? w.at : null } }, { music: query.get('music') === '1', query })
       ears.radio.onOpenPicker((tab) => openRadioPicker(tab))
       ears.radio.subscribe((st) => {
         first?.syncRadio(st)
@@ -2311,7 +2320,7 @@ async function main() {
           uvClamp: [Math.max(0.5 / to.allocSize[0], (to.size[0] - 0.5) / to.allocSize[0]), Math.max(0.5 / to.allocSize[1], (to.size[1] - 0.5) / to.allocSize[1])] as const,
         }
       : null
-    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), rainTime, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask, pillars?.glowLookForFrame((now - started) / 1000) ?? null)
+    blit(encoder, blitSrc, backbufferView, indoors || march.under || pose.y > SPACE ? 0 : march.rain * (0.35 + 0.65 * march.day) * (alive.inside ? 0.45 : 1), rainTime, march.under ? [1.25, 0.35] : realmLook.grade ?? grade, march.under || pose.y > SPACE ? 0 : 1 - march.day, realmLook.tint, driveEnergy, driveDrift, fxNow, fxNow ? to.depth : null, portalMask, pillars?.glowLookForFrame((now - started) / 1000) ?? null, march.day, worldRate, shown.low)
     if (timed) { encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0); encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144) }
     const subBegan = performance.now()
     device.queue.submit([encoder.finish()])
@@ -3054,7 +3063,7 @@ async function main() {
     ridden: (on) => { if (on) { wasAfoot = me.on; if (wasAfoot) me.walk(false) } else if (wasAfoot) { wasAfoot = false; me.walk(true) } },
     dropped: (id) => moving.delete(id),
     // (The seat view is off unless asked for, #255: see living.ts `seat`.)
-    seat: query.get('seat') === '1',
+    seat: query.get('seat') !== '0',
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => { driveFov = fovAdd; driveRoll = rollAdd; driveEnergy = energy; driveDrift = driftBlur },
     rate: () => tempo.rate * spellRate,
     fx: {
@@ -4553,6 +4562,28 @@ async function main() {
     if (at !== n) throw new Error('a kept thing whose runs do not fill it')
     return out
   }
+  const decodeKept = async (file: string, m: Kept, paint?: number): Promise<Omit<Making, 'low'>> => {
+    const palette = (r: Runs) => r.palette.map((kind, i) => {
+      if (!kind || r.roles?.[i] !== 'paint') return kind
+      return ((paint ?? kind) & 0xff00) | (kind & 0xff) | POLISHED
+    })
+    const body = paint === undefined ? m.body : { ...m.body, palette: palette(m.body) }
+    const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
+    const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
+    const keptLooks = m.fine ?? (m.heroMesh ? m.looks?.filter(look => look.per >= 4) : undefined)
+    const fine = keptLooks ? await Promise.all(keptLooks.map(async (f, idx) => {
+      const polished = f.roles ? palette(f) : f.palette
+      // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
+      const decoded = await askSmoother({ runs: f.runs, kinds: polished, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
+      const fineCells = decoded.cells ?? unrun({ palette: polished, runs: f.runs }, f.size[0] * f.size[1] * f.size[2], Uint16Array)
+      await prebakeLook(fineCells, f.size, Boolean(f.surface) || !(idx > 0 && f.per > 4), f.surface).catch(() => null)
+      return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
+    })) : undefined
+    let hero: VehicleHero | undefined
+    try { hero = vehicleHero(m, file) }
+    catch (error) { console.warn(`${file}: ${String(error)}`) }
+    return { ...m, cells, fine, hero }
+  }
   const keptFiles = new Map<string, Promise<Omit<Making, 'low'> | null>>()
   /**
    * Where a thing `size` cells big (its length along x) may stand at a kerb near (x, z), as a parked car does: on
@@ -4634,21 +4665,7 @@ async function main() {
       const spawned = await Promise.all(batch.map(async (k) => {
         if (!keptFiles.has(k.file)) keptFiles.set(k.file, fetch(new URL(k.file, location.href)).then((r) => (r.ok ? r.json() : null)).then(async (m: Kept | null) => {
           if (!m) return null
-          const cells = unrun(m.body, m.size[0] * m.size[1] * m.size[2], Int32Array)
-          const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(k.file, img), () => 0) : 0
-          const keptLooks = m.fine ?? (m.heroMesh ? m.looks?.filter(look => look.per >= 4) : undefined)
-          const fine = keptLooks ? await Promise.all(keptLooks.map(async (f, idx) => {
-            const polished = f.roles ? f.palette.map((v, p) => (v && f.roles![p] === 'paint' ? v | 128 : v)) : f.palette
-            // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
-            const decoded = await askSmoother({ runs: f.runs, kinds: polished, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
-            const fineCells = decoded.cells ?? unrun({ palette: polished, runs: f.runs }, f.size[0] * f.size[1] * f.size[2], Uint16Array)
-            await prebakeLook(fineCells, f.size, Boolean(f.surface) || !(idx > 0 && f.per > 4), f.surface).catch(() => null)
-            return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
-          })) : undefined
-          let hero: VehicleHero | undefined
-          try { hero = vehicleHero(m, k.file) }
-          catch (error) { console.warn(`${k.file}: ${String(error)}`) }
-          return { ...m, cells, fine, hero }
+          return decodeKept(k.file, m)
         }, () => null))
         const making = await keptFiles.get(k.file)
         if (!making || gen !== setDownGen) return null
@@ -5056,8 +5073,15 @@ async function main() {
     origin: () => { const f = me.feet; return f ? { x: f.at[0], z: f.at[2], yaw: f.yaw } : { x: pose.x * M, z: pose.z * M, yaw: pose.yaw } },
     street: () => streetLife,
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
-    bakeCoupe: async (spec, coarserBy) => {
-      const ans = await askSmoother({ sculptCoupe: spec, coarserBy, reach: 5 })
+    loadFleetCar: async (id, paint) => {
+      const url = new URL(`../page/valet/${id}.json`, import.meta.url)
+      const response = await fetch(url)
+      if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
+      return decodeKept(url.href, await response.json() as Kept, paint)
+    },
+    bakeCar: async (model, paint) => {
+      const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...GT_COUPE, paint } }
+      const ans = await askSmoother({ ...sculpt, coarserBy: 4, reach: 5 })
       return {
         cells: ans.cells!, size: ans.size!,
         coarseKinds: ans.coarseKinds!, coarseSize: ans.coarseSize!,
@@ -5084,7 +5108,8 @@ async function main() {
       })
     },
   })
-  const summonCarNow = () => { telemetry?.event('summon'); return carSummon.summon() }
+  const garageChoice = { ...defaultCar }
+  const summonCarNow = () => { telemetry?.event('summon'); return carSummon.summon(garageChoice) }
   watchers.add(() => carSummon.sync())
   own.keys.set('KeyG', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
   // Mobile touch trigger for Summon Car (G): sleek 44x44 slim voxel key beside ✦ Make at bottom-left (play-hud.ts).
@@ -5092,8 +5117,8 @@ async function main() {
   const summonBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button' })
   summonBtn.dataset.vxIcon = 'car'
   summonBtn.setAttribute('data-vx-icon-only', '')
-  summonBtn.setAttribute('aria-label', 'Summon sports car')
-  summonBtn.title = 'Summon sports car (G)'
+  summonBtn.setAttribute('aria-label', 'Summon car')
+  summonBtn.title = 'Summon car (G)'
   summonBtn.addEventListener('click', () => { if (!alive.riding && !(first && !first.engaged) && !far) void summonCarNow() })
   summonPanel.append(summonBtn)
   // On-foot & desktop HUD trigger for Radio (slim voxel key beside Phone & Settings; touch driving uses `.drive-util`).
@@ -5233,6 +5258,7 @@ async function main() {
     hour: () => hour ?? 12,
     onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true).catch(() => {}) },
   })
+  phoneOs.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null))
   phoneOs.registerApp(createDoorSmashApp(deliveryCtrl))
   if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
   Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys, walkIn: walkInSys })

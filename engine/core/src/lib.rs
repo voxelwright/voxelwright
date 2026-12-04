@@ -1497,7 +1497,7 @@ pub extern "C" fn world_kind(x: i32, y: i32, z: i32) -> u32 {
         if i.last_focus_xz.is_none() {
             i.last_focus_xz = Some([x, z]);
         }
-        moving(i).ground.kind(x, y, z) as u32
+        moving(i).ground.kind_no_alloc(x, y, z) as u32
     })
 }
 
@@ -1508,7 +1508,7 @@ pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {
         if i.last_focus_xz.is_none() {
             i.last_focus_xz = Some([x, z]);
         }
-        moving(i).ground.solid(x, y, z) as u32
+        moving(i).ground.solid_no_alloc(x, y, z) as u32
     })
 }
 

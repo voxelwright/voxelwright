@@ -233,6 +233,25 @@ console.log('Streaming providers & unified radio (Node unit + mocked SDK adapter
       hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 0 }),
       flush: () => {},
     }
+    const freshStore = memoryStorage()
+    const freshRadio = createRadio(fakeVoice, { storage: freshStore })
+    freshRadio.setDriving(true)
+    for (let i = 0; i < 20; i++) freshRadio.frame([0, 0, 0], 0, 0.03, 0)
+    check(freshRadio.state.station.id === 'off' && !freshRadio.state.active && !freshRadio.state.playing, 'first car entry keeps a fresh radio off after the startup delay')
+    freshRadio.setDriving(false)
+    freshRadio.dispose()
+
+    const untouchedRadio = createRadio(fakeVoice, { storage: freshStore })
+    check(untouchedRadio.state.station.id === 'off', 'reloading after an untuned drive keeps the radio off')
+    await untouchedRadio.togglePlay()
+    check(untouchedRadio.state.station.id === 'baydrive' && untouchedRadio.state.playing, 'pressing Play on a fresh radio starts Bay Drive FM')
+    untouchedRadio.dispose()
+
+    const queryRadio = createRadio(fakeVoice, { query: new URLSearchParams('radio=fillmore') })
+    queryRadio.frame([0, 0, 0], 0, 0.1, 0)
+    check(queryRadio.state.station.id === 'fillmore' && queryRadio.state.playing, 'an explicit radio query starts the requested station')
+    queryRadio.dispose()
+
     const fakeAmbient = { on: true }
     let ytVol = 100, ytPlaying = false, ytTime = 0, ytLastSeek = 0
     const makeMockYt = () => createYouTubeProvider({

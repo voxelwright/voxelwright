@@ -13,7 +13,7 @@ import { NEAR, FAR, GLOWS_OVER } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import { VIS_SURF_TAG_WGSL } from './march-trace.ts'
 
-export type LookThemeId = 'natural' | 'spiderverse' | 'ghibli' | 'noir' | 'blueprint' | 'retro16'
+export type LookThemeId = 'natural' | 'spiderverse' | 'ghibli' | 'noir' | 'blueprint' | 'retro16' | 'retrowave'
 
 export const LOOK_THEME_IDS: readonly LookThemeId[] = [
   'natural',
@@ -22,6 +22,7 @@ export const LOOK_THEME_IDS: readonly LookThemeId[] = [
   'noir',
   'blueprint',
   'retro16',
+  'retrowave',
 ] as const
 
 export interface LookThemeSpec {
@@ -61,9 +62,9 @@ export const LOOK_THEMES: readonly LookThemeSpec[] = [
   {
     id: 'natural',
     mode: 0,
-    label: 'Natural AgX',
+    label: 'Natural',
     shortLabel: 'Natural',
-    description: 'Physically based linear HDR with AgX tonemapping and albedo-preserving bloom.',
+    description: 'Physically based linear HDR with the selected tone mapping and albedo-preserving bloom.',
     celSteps: 0,
     celSoftness: 0.1,
     inkStrength: 0,
@@ -178,6 +179,26 @@ export const LOOK_THEMES: readonly LookThemeSpec[] = [
     saturation: 1.18,
     contrast: 0.18,
   },
+  {
+    id: 'retrowave',
+    mode: 6,
+    label: 'Retrowave',
+    shortLabel: 'Retrowave',
+    description: 'A striped sunset and ringed planet over violet hills, two-tone neon architecture and dark, gridded streets.',
+    celSteps: 0,
+    celSoftness: 0,
+    inkStrength: 0.9,
+    inkColor: [0.12, 0.88, 1.0],
+    inkBright: true,
+    halftoneStrength: 0,
+    paperGrain: 0,
+    speedLines: 0,
+    pixelGrid: 0,
+    shadowTint: [1, 1, 1],
+    highlightTint: [1, 1, 1],
+    saturation: 1,
+    contrast: 0,
+  },
 ] as const
 
 const LOOK_BY_ID = new Map<LookThemeId, LookThemeSpec>(LOOK_THEMES.map((t) => [t.id, t]))
@@ -287,6 +308,8 @@ export interface GlowLookInput {
   readonly letterbox?: number
   /** Optional time in seconds for subtle speed-line animation (stays deterministic when frozen). */
   readonly time?: number
+  /** Whether the world's street lamps stand on the procedural city's lamp lattice (Retrowave lights the road under them). */
+  readonly cityLamps?: boolean
 }
 
 /** Returns whether any McGuire motion-blur pass should run for this `look` input. */
@@ -424,9 +447,10 @@ export function packLookUniforms(
   out[49] = reduced ? 1 : 0
   out[50] = 0
   out[51] = 0
-  out[52] = 0
-  out[53] = 0
-  out[54] = 0
+  // 13: the eye's phase in the city's 1280 x 800 lamp lattice (f64 on CPU), and whether that lattice holds
+  out[52] = view ? ((view.eye[0] % 1280) + 1280) % 1280 : 0
+  out[53] = view ? ((view.eye[2] % 800) + 800) % 800 : 0
+  out[54] = view && look.cityLamps ? 1 : 0
   out[55] = 0
 }
 
@@ -463,7 +487,7 @@ ${VIS_SURF_TAG_WGSL}
 struct LookU {
   // xy: srcSize (output pixels), zw: auxSize (active renderSize inside aux buffers)
   sizes: vec4f,
-  // x: mode (0..5), y: celSteps, z: celSoftness, w: inkStrength
+  // x: mode (0..6), y: celSteps, z: celSoftness, w: inkStrength
   style0: vec4f,
   // rgb: inkColor, a: inkBright (1 = bright technical ink, 0 = dark ink)
   inkCol: vec4f,
@@ -536,6 +560,168 @@ fn celQuantizeLuma(lum: f32, steps: f32, softness: f32) -> f32 {
   return outLum;
 }
 
+fn lookRay(uv: vec2f) -> vec3f {
+  let ndc = vec2f(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
+  return normalize(
+    lk.camF.xyz +
+    lk.camR.xyz * (ndc.x * lk.camF.w * lk.camR.w) +
+    lk.camU.xyz * (ndc.y * lk.camF.w)
+  );
+}
+
+// Retrowave's smooth road: a voxel street climbs in 10 cm risers, and a line painted on the steps jogs sideways at
+// each one. Fit y = a + b x + c z by least squares through asphalt hits on two world-locked rings around this hit,
+// then move along the eye ray onto that plane. xyz: the plane's normal, w: eye distance to it along the ray.
+fn retroRoadFit(uv: vec2f, hitT: f32, auxSize: vec2f, auxMax: vec2i) -> vec4f {
+  let rd = lookRay(uv);
+  let c = rd * hitT;
+  // Weighted sums for the normal equations: s.x = 1, s.y = x, s.z = z; m = xx, zz, xz; r = y, xy, zy.
+  // The hit itself is left out: it sits on one step, and weighing it would pull the plane back onto that step.
+  var s = vec3f(0.0);
+  var m = vec3f(0.0);
+  var r = vec3f(0.0);
+  for (var k = 0; k < 24; k++) {
+    // A golden-angle spiral, 1.6 to 9 m out, so samples fall at every phase of the treads they cross.
+    let ang = f32(k) * 2.3999632;
+    let q = c + vec3f(cos(ang), 0.0, sin(ang)) * (16.0 + 74.0 * sqrt((f32(k) + 0.5) / 24.0));
+    let f = dot(q, lk.camF.xyz);
+    if (f <= 2.0) { continue; }
+    let quv = 0.5 + vec2f(dot(q, lk.camR.xyz) / lk.camR.w, -dot(q, lk.camU.xyz)) / (2.0 * lk.camF.w * f);
+    // Off the frame's edge, take the nearest edge pixel's hit instead: still a true road point, and it keeps
+    // the samples from all lying on one side of a hit near the bottom of the frame.
+    let px = clamp(vec2i(floor(quv * auxSize)), vec2i(0), auxMax);
+    let t = textureLoad(vis1Tex, px, 0).x;
+    if ((textureLoad(vis0Tex, px, 0).w & 15u) != 6u || t <= 0.0 || t >= 50000.0) { continue; }
+    let h = lookRay((vec2f(px) + 0.5) / auxSize) * t - c;
+    if (abs(h.y) > 30.0 || dot(h.xz, h.xz) > 90.0 * 90.0) { continue; }
+    // Taper with distance so a sample crossing a riser nudges the plane rather than jolting it.
+    let w = 1.0 - dot(h.xz, h.xz) / (90.0 * 90.0);
+    s += w * vec3f(1.0, h.x, h.z);
+    m += w * vec3f(h.x * h.x, h.z * h.z, h.x * h.z);
+    r += w * h.y * vec3f(1.0, h.x, h.z);
+  }
+  // Solve [s.x s.y s.z; s.y m.x m.z; s.z m.z m.y] (a b c) = r by Cramer; a flat plane through the mean if degenerate.
+  let det = s.x * (m.x * m.y - m.z * m.z) - s.y * (s.y * m.y - m.z * s.z) + s.z * (s.y * m.z - m.x * s.z);
+  var a = r.x / max(s.x, 1.0e-3);
+  var slope = vec2f(0.0);
+  if (s.x > 4.0 && abs(det) > 1.0e-3 * s.x * s.x * s.x * 400.0) {
+    a = (r.x * (m.x * m.y - m.z * m.z) - s.y * (r.y * m.y - m.z * r.z) + s.z * (r.y * m.z - m.x * r.z)) / det;
+    slope = vec2f(
+      s.x * (r.y * m.y - m.z * r.z) - r.x * (s.y * m.y - m.z * s.z) + s.z * (s.y * r.z - r.y * s.z),
+      s.x * (m.x * r.z - r.y * m.z) - s.y * (s.y * r.z - r.y * s.z) + r.x * (s.y * m.z - m.x * s.z)) / det;
+    slope = clamp(slope, vec2f(-0.35), vec2f(0.35));
+  }
+  a = clamp(a, -8.0, 8.0);
+  let denom = rd.y - slope.x * rd.x - slope.y * rd.z;
+  let dt = select(0.0, clamp(a / denom, -300.0, 300.0), abs(denom) > 0.004 && s.x > 2.0);
+  return vec4f(normalize(vec3f(-slope.x, 1.0, -slope.y)), max(hitT + dt, 1.0));
+}
+
+// The procedural city's lamp heads in each 1280 x 800 block, fine cells (core city.rs stamp_lamp; the march's
+// own pools read the same nine places). Each head hangs about 69 cells over the kerb it stands on.
+fn retroCityLamp(k: i32) -> vec2f {
+  return array<vec2f, 9>(vec2f(23.0, 9.0), vec2f(131.0, 23.0), vec2f(9.0, 117.0), vec2f(117.0, 131.0), vec2f(369.0, 35.0), vec2f(673.0, 105.0), vec2f(977.0, 35.0), vec2f(35.0, 361.0), vec2f(105.0, 581.0))[k];
+}
+
+// Light from the city's street lamps on wet asphalt at eye-relative point p with normal n: a diffuse pool under
+// each head (downward luminaire, inverse square from its real height) and the head's mirror image stretched along
+// the view into a streak by rough water. x: pool, y: streak, both in units of the pool straight under a lamp.
+fn retroLampLight(p: vec3f, n: vec3f, rd: vec3f) -> vec2f {
+  let at = lk.extra1.xy + p.xz;
+  let back = reflect(rd, n);
+  let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));
+  var pool = 0.0;
+  var streak = 0.0;
+  for (var k = 0; k < 9; k++) {
+    var to = retroCityLamp(k) - at;
+    to -= round(to / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
+    let d2 = dot(to, to);
+    if (d2 > 520.0 * 520.0) { continue; }
+    // Height over this point of the smooth road: the head's 69 cells plus the climb of the road toward it.
+    let rise = 69.0 - (n.x * to.x + n.z * to.y) / max(n.y, 0.5);
+    let L = vec3f(to.x, rise, to.y);
+    let dist = length(L);
+    let l = L / dist;
+    let ndl = max(dot(n, l), 0.0);
+    // A shaded head throws most of its light down: cos^2 from straight below, inverse square, unit right under it.
+    let down = rise / dist;
+    pool += ndl * down * down * (69.0 * 69.0) / (dist * dist);
+    // Mirror direction off by \`off\`: tight across the view, long along it, as rain-dark asphalt draws a lamp.
+    let off = back - l;
+    let across = dot(off.xz, side);
+    let along2 = max(dot(off, off) - across * across, 0.0);
+    streak += exp(-across * across * 900.0 - along2 * 5.0) / (1.0 + d2 / (260.0 * 260.0));
+  }
+  return vec2f(pool, streak);
+}
+
+// The ring plane intersects the sphere. Its nearer arc crosses the lit face and
+// its farther arc disappears behind the planet. Coordinates are angular, so
+// both remain at the same bearing through camera turns and photo captures.
+fn retroPlanet(sky: vec3f, ray: vec3f, pixelAngle: f32) -> vec3f {
+  let bearing = normalize(vec3f(-0.32, 0.51, 1.0));
+  let east = normalize(cross(vec3f(0.0, 1.0, 0.0), bearing));
+  let north = cross(bearing, east);
+  var col = sky;
+  if (dot(ray, bearing) > 0.70) {
+    let p = vec2f(dot(ray, east), dot(ray, north)) / 0.27;
+    let radius = length(p);
+    let aa = max(pixelAngle / 0.27, 0.002);
+    let normal = vec3f(p, sqrt(max(0.0, 1.0 - dot(p, p))));
+    let light = smoothstep(-0.18, 0.82, dot(normal, normalize(vec3f(-0.86, 0.4, 0.12))));
+    let latitude = p.y + 0.22 * p.x + 0.08 * normal.z;
+    let bands = 0.5 + 0.5 * sin(18.0 * latitude + 2.4 * sin(4.0 * p.x + latitude));
+    let wisps = lkNoise2(vec2f(p.x * 12.0, latitude * 54.0));
+    let surface = mix(vec3f(0.045, 0.028, 0.095), mix(vec3f(0.25, 0.13, 0.39), vec3f(0.54, 0.36, 0.68), bands * 0.8 + wisps * 0.2), light);
+    let limb = exp(-18.0 * abs(radius - 1.0)) * light;
+    col = mix(col, surface, 1.0 - smoothstep(1.0 - aa, 1.0 + aa, radius));
+    col += vec3f(0.44, 0.28, 0.55) * limb;
+    let ringPlane = vec2f(0.96 * p.x + 0.28 * p.y, -0.28 * p.x + 0.96 * p.y);
+    let ringR = length(vec2f(ringPlane.x, ringPlane.y / 0.22));
+    let ringAA = aa / 0.22;
+    let ring = smoothstep(1.24 - ringAA, 1.29 + ringAA, ringR) * (1.0 - smoothstep(1.72 - ringAA, 1.75 + ringAA, ringR));
+    let visible = select(smoothstep(1.0 - aa, 1.0 + aa, radius), 1.0, ringPlane.y < 0.0);
+    let division = smoothstep(0.015, 0.04 + ringAA, abs(ringR - 1.53));
+    col = mix(col, vec3f(0.52, 0.38, 0.68), ring * visible * (0.12 + 0.50 * division));
+  }
+  return col;
+}
+
+// Angular coordinates keep the sunset at a fixed bearing as the player looks around.
+fn retrowaveSky(ray: vec3f, pixelAngle: f32) -> vec3f {
+  let sun = normalize(vec3f(0.27, 0.18, -1.0));
+  let radius = 0.105;
+  let r = length(ray - sun) / radius;
+  let h = (ray.y - sun.y) / radius;
+  let aa = clamp(pixelAngle / radius, 0.002, 0.16);
+  let disc = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r);
+  let slot = abs(fract(h * 4.6 + 0.5) - 0.5);
+  let cut = (1.0 - smoothstep(0.02, 0.15, h)) *
+    (1.0 - smoothstep(0.05 - aa, 0.05 + aa + 0.14 * max(-h, 0.0), slot));
+  let horizon = exp(-7.0 * abs(ray.y));
+  let dusk = smoothstep(-0.25, 0.98, dot(ray, sun));
+  let horizonColor = mix(vec3f(0.22, 0.115, 0.37), vec3f(0.94, 0.28, 0.43), dusk);
+  let skyUv = ray.xz / max(1.0 + ray.y, 0.5);
+  let stars = skyUv * 78.0;
+  let seed = lkHash2(floor(stars));
+  let offset = vec2f(fract(seed * 73.0), fract(seed * 139.0)) * 0.6 + 0.2;
+  let dist = length(fract(stars) - offset);
+  let width = clamp(pixelAngle * 45.0, 0.07, 0.17);
+  let star = exp(-2.0 * dist * dist / (width * width)) * min(1.0, 0.012 / (width * width)) *
+    smoothstep(0.84, 0.99, seed) * smoothstep(0.035, 0.28, ray.y);
+  var sky = mix(vec3f(0.028, 0.023, 0.098), horizonColor, horizon);
+  sky += vec3f(0.63, 0.25, 0.10) * exp(-0.58 * r * r) + star * vec3f(0.64, 0.76, 1.0);
+  sky = retroPlanet(sky, ray, pixelAngle);
+  let ember = mix(vec3f(1.0, 0.19, 0.34), vec3f(1.0, 0.90, 0.52), smoothstep(-0.9, 0.75, h));
+  sky = mix(sky, ember, disc * (1.0 - cut));
+
+  // Two distant ridge lines share a continuous profile across the yaw seam.
+  let farY = 0.03 + 0.055 * lkNoise2(ray.xz * 7.0) + 0.019 * lkNoise2(ray.xz * 28.0);
+  let nearY = 0.004 + 0.042 * lkNoise2(ray.xz * 12.0 + 19.0);
+  sky = mix(mix(vec3f(0.15, 0.085, 0.23), vec3f(0.39, 0.15, 0.29), dusk), sky, smoothstep(farY - pixelAngle, farY + pixelAngle, ray.y));
+  return mix(vec3f(0.072, 0.049, 0.14), sky, smoothstep(nearY - pixelAngle, nearY + pixelAngle, ray.y));
+}
+
 // Computes 3D surface-locked 2D tangent coordinates from vis0 voxel coordinates (and optional ray-hit point)
 // so halftone dots, watercolor paper grain, and blueprint grids stick rigidly to 3D buildings.
 fn surfaceTangentCoord(v0: vec4u, hitT: f32, uv: vec2f, hasView: bool) -> vec2f {
@@ -545,12 +731,7 @@ fn surfaceTangentCoord(v0: vec4u, hitT: f32, uv: vec2f, hasView: bool) -> vec2f 
   let cell = vec3f(bitcast<vec3i>(v0.xyz)) * cellScale;
   var p3 = cell;
   if (hasView && hitT > 0.0 && hitT < 50000.0) {
-    let ndc = vec2f(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
-    let rd = normalize(
-      lk.camF.xyz +
-      lk.camR.xyz * (ndc.x * lk.camF.w * lk.camR.w) +
-      lk.camU.xyz * (ndc.y * lk.camF.w)
-    );
+    let rd = lookRay(uv);
     p3 = lk.eyeWrap.xyz + rd * hitT;
   }
   // Wrap modulo 2048 so f32 lattice precision never degrades in San Francisco coordinates.
@@ -700,7 +881,10 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   // Compute world-locked 2D surface coordinate on marched geometry (falls back smoothly to sky UV).
   var surfCoord = sampleUv * 120.0;
   if (hasVis && surfC.marched) {
-    surfCoord = surfaceTangentCoord(v0, v1.x, sampleUv, hasView);
+    // Project asphalt onto XZ on both the treads and the short risers of voxel hills.
+    let asphalt = mode == 6u && (v0.w & 15u) == 6u;
+    let plane = select(v0.w, (v0.w & ~(7u << 20u)) | (3u << 20u), asphalt);
+    surfCoord = surfaceTangentCoord(vec4u(v0.xyz, plane), v1.x, sampleUv, hasView);
   }
 
   // Separated Albedo + Demodulated Lighting Stylisation:
@@ -782,8 +966,88 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   let vigAmt = select(0.42, 0.16, mode == 4u);
   exposed *= max(0.0, 1.0 - dot(d, d) * vigAmt);
 
-  // Tonemap linear HDR -> sRGB display space (AgX default, ACES optional).
-  var outCol = select(tonemapAgX(exposed), tonemapAces(exposed), u.extra.x > 0.5);
+  // Tonemap linear HDR -> sRGB display space.
+  var outCol = displayColor(exposed);
+
+  let frontPane = mode == 6u && (v0.w & (1u << 24u)) != 0u && v1.y > 0.0 &&
+    (!hasDepth || v1.y * dot(lookRay(sampleUv), lk.camF.xyz) <= lookLinearDepth(textureLoad(depthTex, auxPx, 0)) * 1.015);
+  if (mode == 6u) {
+    let value = clamp(luma(outCol), 0.0, 1.0);
+    let warmth = smoothstep(-0.10, 0.18, outCol.r - outCol.b);
+    let mid = mix(vec3f(0.12, 0.18, 0.38), vec3f(0.40, 0.18, 0.34), warmth);
+    let high = mix(vec3f(0.47, 0.81, 0.94), vec3f(1.0, 0.66, 0.48), warmth);
+    let shade = mix(vec3f(0.028, 0.023, 0.075), mid, smoothstep(0.015, 0.60, value));
+    outCol = mix(shade, high, smoothstep(0.52, 1.0, value));
+    let material = v0.w & 15u;
+    let peak = max(rawC.r, max(rawC.g, rawC.b)) * exposure;
+    let hot = smoothstep(0.85, 3.2, peak);
+    // Keep brake lights red and headlights pale; diffuse facades keep their colour.
+    let sourceHue = rawC / max(max(rawC.r, rawC.g), max(rawC.b, 0.001));
+    outCol = mix(outCol, mix(sourceHue, vec3f(1.0), 0.13), hot * 0.90);
+    if (surfC.tag != 0u && material == 13u) {
+      outCol = mix(vec3f(0.048, 0.03, 0.11), vec3f(0.71, 0.18, 0.57), smoothstep(0.08, 0.91, value));
+    }
+    // A narrow filament and softer shoulder on a 64-cell street lattice.
+    // Both axes fade independently before the lines crowd into a solid band.
+    // On asphalt the lattice lives on the smooth road through the voxel steps, so a line keeps straight over risers.
+    var grid = surfCoord / 64.0;
+    var road = vec4f(0.0, 1.0, 0.0, -1.0);
+    if (hasView && hasVis && surfC.marched && material == 6u && v1.x > 0.0 && v1.x < 50000.0) {
+      road = retroRoadFit(sampleUv, v1.x, auxSize, auxMaxI);
+      let rp = lk.eyeWrap.xyz + lookRay(sampleUv) * road.w;
+      grid = (rp.xz - floor(rp.xz / 2048.0) * 2048.0) / 64.0;
+    }
+    let footprint = max(fwidth(grid), vec2f(0.001));
+
+    let dist = abs(fract(grid + 0.5) - 0.5);
+    let fade = 1.0 - smoothstep(vec2f(0.045), vec2f(0.18), footprint);
+    let core = (1.0 - smoothstep(vec2f(0.002), vec2f(0.007) + footprint * 0.55, dist)) * fade;
+    let spill = (1.0 - smoothstep(vec2f(0.005), vec2f(0.045) + footprint, dist)) * fade;
+    if (hasVis && surfC.marched && material == 6u && !frontPane) {
+      outCol *= vec3f(0.57, 0.50, 0.74);
+      // Broken inlays leave asphalt visible between each pair of lights.
+      let mark = 1.0 - smoothstep(vec2f(0.055), vec2f(0.12) + footprint.yx, abs(fract(grid.yx + 0.25) - 0.5));
+      outCol += vec3f(0.09, 0.50, 0.59) * (core.x + spill.x * 0.48) * mark.x +
+                vec3f(0.46, 0.07, 0.38) * (core.y + spill.y * 0.34) * mark.y;
+      if (hasView) {
+        // A grazing wet-road sheen samples the blurred incident light above
+        // the horizon. Fade out at the screen boundaries before clamping UV.
+        let ray = lookRay(sampleUv);
+        let reflected = reflect(ray, vec3f(0.0, 1.0, 0.0));
+        let forward = dot(reflected, lk.camF.xyz);
+        let uv = 0.5 + vec2f(dot(reflected, lk.camR.xyz) / lk.camR.w, -dot(reflected, lk.camU.xyz)) /
+          (2.0 * lk.camF.w * max(forward, 0.01));
+        let edge = min(uv, 1.0 - uv);
+        let weight = smoothstep(0.0, 0.09, min(edge.x, edge.y)) * smoothstep(0.05, 0.3, forward);
+        let light = textureSampleLevel(spread, smooth_, clamp(uv * u.spreadMax, srcLo, sprHi), 0.0).rgb;
+        let sheen = 0.22 * (1.0 - smoothstep(0.0, 0.7, abs(ray.y)));
+        outCol += sheen * (vec3f(0.16, 0.11, 0.30) + weight * light / (1.0 + light));
+      }
+      // Match the procedural city boundary used when stamping and shading lamp heads.
+      let cell = vec3f(bitcast<vec3i>(v0.xyz)) * f32(1u << ((v0.w >> 16u) & 15u));
+      let blockCenter = (floor(cell.xz / vec2f(1280.0, 800.0)) + 0.5) * vec2f(1280.0, 800.0);
+      if (lk.extra1.z > 0.5 && road.w > 0.0 && cell.y >= 0.0 && distance(blockCenter, vec2f(700.0, 4070.0)) < 35000.0) {
+        // The city's lamps read lit in this look at any hour, so their pools and wet streaks are always drawn.
+        let ray = lookRay(sampleUv);
+        let lamp = retroLampLight(ray * road.w, road.xyz, ray);
+        let pool = lamp.x / (1.0 + lamp.x);
+        let streak = lamp.y / (1.0 + 0.6 * lamp.y);
+        // The heads' warm sodium (march.ts pools) washed toward this look's rose, with a white-hot streak core.
+        outCol += vec3f(0.62, 0.36, 0.42) * pool * 0.55 +
+                  mix(vec3f(1.0, 0.50, 0.62), vec3f(1.0, 0.90, 0.80), smoothstep(0.4, 1.2, streak)) * streak * 0.85;
+      }
+    }
+    if (frontPane || (surfC.marched && material == 11u)) {
+      let face = select((v0.w >> 20u) & 7u, (u32(v1.z) >> 12u) & 7u, frontPane);
+      let ray = lookRay(sampleUv);
+      let facing = select(abs(ray.z), abs(ray.x), face == 1u || face == 2u);
+      let sheen = mix(vec3f(0.075, 0.10, 0.19), vec3f(0.27, 0.17, 0.34), 1.0 - facing);
+      outCol = mix(outCol, sheen, 0.42 * (1.0 - hot));
+    }
+    if (hasView && hasDepth && textureLoad(depthTex, auxPx, 0) >= 1.0 && !surfC.marched && v1.y <= 0.0) {
+      outCol = retrowaveSky(lookRay(sampleUv), 2.0 * lk.camF.w / srcSize.y);
+    }
+  }
 
   // Film Noir: selective warm crimson/amber accent preservation over high-contrast monochrome.
   if (mode == 3u) {
@@ -829,8 +1093,29 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     }
   }
 
+  // Sample across the nearest horizontal and vertical texel boundaries. The tube
+  // core is sized in output pixels, even when dynamic resolution coarsens visibility.
+  if (mode == 6u && hasVis && surfC.tag != 0u && inkStrength > 0.0) {
+    let material = v0.w & 15u;
+    if (material >= 8u && material != 11u && material != 13u && !frontPane) {
+      let sub = fract(sampleUv * auxSize) - 0.5;
+      let x = loadSurfSample(auxPx + vec2i(select(-1, 1, sub.x > 0.0), 0), auxMaxI, true, hasDepth);
+      let y = loadSurfSample(auxPx + vec2i(0, select(-1, 1, sub.y > 0.0)), auxMaxI, true, hasDepth);
+      let gap = (0.5 - abs(sub)) * srcSize / auxSize;
+      let rim = min(select(5.0, gap.x, x.tag != surfC.tag && x.z >= surfC.z * 0.992),
+                    select(5.0, gap.y, y.tag != surfC.tag && y.z >= surfC.z * 0.992));
+      let near = 1.0 - smoothstep(135.0, 850.0, surfC.z);
+      let core = 1.0 - smoothstep(0.1, 0.85, rim);
+      let glow = exp(-1.8 * rim * rim);
+      let face = (v0.w >> 20u) & 7u;
+      let tube = mix(lk.inkCol.rgb, vec3f(0.95, 0.25, 0.59), select(0.0, 0.82, face == 1u || face == 2u));
+      let stroke = (glow * 0.25 + core * 0.50) * near * inkStrength;
+      outCol = mix(outCol, tube, stroke);
+    }
+  }
+
   // 1-px architectural ink outlines strictly on visSurfTag plane/face discontinuities.
-  if (inkStrength > 0.001 && hasVis) {
+  if (mode != 6u && inkStrength > 0.001 && hasVis) {
     let edge = planeInkEdge(auxPx, auxMaxI, surfC, hasVis, hasDepth);
     if (edge > 0.001) {
       let k = clamp(edge * inkStrength, 0.0, 1.0);

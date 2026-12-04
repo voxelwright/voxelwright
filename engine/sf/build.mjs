@@ -111,6 +111,7 @@ while (todo.length) {
 }
 // The maker in the page (page/maker.ts) must reach nothing of Node: a module that imports it would not load there.
 for (const path of modules) if (path.endsWith('.mjs') && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
+cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
 if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core')
 
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')

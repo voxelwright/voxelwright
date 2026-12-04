@@ -1878,7 +1878,20 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d')!
       ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(image, 0, 0, image.width, image.height, 0, 0, image.width >> level, image.height >> level)
-      device.queue.copyExternalImageToTexture({ source: canvas }, { texture: detailTexture, mipLevel: level, origin: [0, 0, layer], premultipliedAlpha: true }, [w, h])
+      const target: GPUCopyExternalImageDestInfo = { texture: detailTexture, mipLevel: level, origin: [0, 0, layer], premultipliedAlpha: true }
+      try {
+        device.queue.copyExternalImageToTexture({ source: canvas }, target, [w, h])
+      } catch {
+        // Some WebGPU adapters cannot import a canvas. Upload the same premultiplied atlas bytes.
+        const pixels = ctx.getImageData(0, 0, w, h).data
+        for (let i = 0; i < pixels.length; i += 4) {
+          const alpha = pixels[i + 3] / 255
+          pixels[i] *= alpha
+          pixels[i + 1] *= alpha
+          pixels[i + 2] *= alpha
+        }
+        device.queue.writeTexture(target, pixels, { bytesPerRow: w * 4 }, [w, h])
+      }
     }
   }
   let uniformStage = new ArrayBuffer(uniformCap * uniformStride)

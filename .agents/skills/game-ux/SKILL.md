@@ -64,8 +64,8 @@ their source) is not up for challenge.
 - **Comfort.** `prefers-reduced-motion` is honoured widely (camera shake, FOV kick, blur, rumble, dives), but
   there is no in-game switch for any of it, no text size, no colour-vision option and no captions.
 - **Checks that exist.** `test/sf-hud.mjs` (three sizes with real safe insets: body box, overlaps, 4.5:1 quiet
-  keys), `test/drive-touch.mjs` (four screens, every scheme), `test/keys.mjs`, the kit's `tools/feel.mjs` and
-  `tools/select.mjs`, and the flight recorder's `hud_overlap` / `hud_safe_area` anomalies (`recorder.ts`).
+  keys), `test/drive-touch.mjs` (four screens, every scheme), `test/keys.mjs`, the kit's `engine/kit/tools/feel.mjs` and
+  `engine/kit/tools/select.mjs`, and the flight recorder's `hud_overlap` / `hud_safe_area` anomalies (`recorder.ts`).
 
 ## Rules
 
