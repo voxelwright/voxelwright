@@ -89,6 +89,8 @@ export function engineVentRest(piece: Piece, bonnet: readonly [number,number,num
 
 export interface EngineVentHeat {
   readonly field: HeroHeat
+  /** The same car's coarse far skin (`heroLod1`), scorched alongside so it matches at racing distance. */
+  readonly mirror?: HeroHeat
   readonly rest: readonly [number,number,number]
   readonly bodyLength: number
 }
@@ -993,7 +995,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       // Stage 3 (level >= 0.78): roaring multi-tongue engine-bay fire + layered, billowing volumetric charcoal smoke
       // with fire-underlit lower billows grading smoothly into softer translucent upper smoke and bright rising embers.
       const s3 = Math.max(0, Math.min(1, (level - 0.78) / 0.22))
-      if (thermal) thermal.field.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+      if (thermal) {
+        thermal.field.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+        thermal.mirror?.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
+      }
       const rx = hasOut ? -oz : 0.85, rz = hasOut ? ox : 0.45
       const curl = Math.sin(flamePhase * 0.45) * 2.2
       const smokeDrift: readonly [number, number, number] = [

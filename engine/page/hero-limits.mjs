@@ -2,6 +2,9 @@
 // 60K tris fit u16 indices (<= 65,536 vertices); 2.0 MB covers 20-byte vertices + indices + atlas.
 export const MAX_HMS_BYTES = 2_000_000
 export const MAX_HMS_TRIANGLES = 60_000
+/** Coarse far exterior (`record.heroLod1`, #584): exterior shell only, no cabin, bay, liners, grille or rims, so
+ * 8-12 rival and police cars fit a race's budget beyond `HERO_LOD1_DIST`. */
+export const MAX_HERO_LOD1_TRIANGLES = 10_000
 /** Square RGBA8 atlas sides (header words 20 and 24, equal). Exteriors and detail look-ups use 128; a large
  * albedo-atlas sub-mesh (#584) may use 256 for up to 16,384 2x2 blocks. `hero_format.rs` keeps the same list. */
 export const HMS1_ATLAS_SIDES = Object.freeze([128, 256])

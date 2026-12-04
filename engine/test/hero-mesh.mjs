@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { inflateRawSync } from 'node:zlib'
 import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
-import { HERO_PART_ID, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
+import { vehicleHero } from '../page/hero-vehicle.ts'
 import { HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID, MASK_VIEWS } from '../sf/asset-masks.mjs'
@@ -516,6 +517,40 @@ test('reviewedHeroRecipe loads arbitrary vehicle id folders and returns null cle
   }
 })
 
+/** The coarse far exterior (#584): <= 10K shell triangles, nothing from the cabin, bay, liners or rims, published
+ * beside heroMesh and resolved by the page. */
+function assertHeroLod1(t, bake) {
+  const { lod1 } = bake.stats.hero
+  t.diagnostic(`lod1=${JSON.stringify(lod1)}`)
+  assert.ok(bake.heroLod1Bytes instanceof Uint8Array, 'the hero bake publishes a coarse far exterior')
+  validateHeroMesh(bake.heroLod1Bytes)
+  const packed = new DataView(bake.heroLod1Bytes.buffer, bake.heroLod1Bytes.byteOffset, bake.heroLod1Bytes.byteLength)
+  const vertices = packed.getUint32(8, true), triangles = packed.getUint32(12, true) / 3, first = 32 + 16 * packed.getUint32(16, true)
+  assert.deepEqual([triangles, vertices, bake.heroLod1Bytes.length], [lod1.triangles, lod1.vertices, lod1.byteLength])
+  assert.ok(triangles > 0 && triangles <= MAX_HERO_LOD1_TRIANGLES, `lod1 has ${triangles} triangles`)
+  assert.ok(bake.heroLod1Bytes.length <= MAX_HMS_BYTES)
+  for (let i = 0; i < vertices; i++) {
+    const at = first + 20 * i
+    const [layer, flags, part] = [packed.getUint8(at + 16), packed.getUint8(at + 17), packed.getUint8(at + 19)]
+    assert.notEqual(layer, HERO_LAYER.CABIN_SHELL, `lod1 vertex ${i} is cabin shell`)
+    assert.ok(part !== HERO_PART_ID.ENGINE_BAY && part !== HERO_PART_ID.COCKPIT, `lod1 vertex ${i} is part ${part}`)
+    assert.equal(flags & HERO_FLAG_DOUBLE_SIDED, 0, `lod1 vertex ${i} is a liner or rim flange`)
+  }
+  assert.ok(bake.record.heroLod1Charts.length > 0, 'lamps, badges and plates keep their own charts')
+  const dir = mkdtempSync(join(tmpdir(), 'vw-k3-lod1-'))
+  try {
+    writeBakedCar(dir, 'suv', bake.record, { heroBytes: bake.heroBytes, heroSubMeshes: bake.heroSubMeshes ?? null, heroLod1Bytes: bake.heroLod1Bytes })
+    const record = JSON.parse(readFileSync(join(dir, 'suv.json')))
+    assert.deepEqual(readFileSync(join(dir, record.heroLod1.url)), Buffer.from(bake.heroLod1Bytes))
+    globalThis.location ??= { href: 'http://localhost/' }
+    const hero = vehicleHero(record, 'http://localhost/cars/suv.json')
+    assert.equal(hero.lod1.sha256, record.heroLod1.sha256)
+    assert.deepEqual(hero.lod1Charts, bake.record.heroLod1Charts)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 const opt = process.argv.indexOf('--glb')
 const path = opt < 0 ? (existsSync(DEFAULT_RICHTER_GLB) ? DEFAULT_RICHTER_GLB : null) : process.argv[opt + 1]
 const available = Boolean(path && existsSync(path))
@@ -583,6 +618,7 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
       )
     }
   }
+  assertHeroLod1(t, bake)
   assert.equal(bake.record.looks[1].per, 9, 'close cockpit uses finer steering rim samples')
   const { encoding, low, size, bits } = bake.record.mechanical
   assert.equal(encoding, 'deflate-z-bitset')

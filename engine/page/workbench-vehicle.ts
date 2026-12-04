@@ -50,6 +50,8 @@ interface VehicleAssetDoc {
   heroWheels?: unknown
   heroSubMeshes?: unknown
   heroCockpit?: unknown
+  heroLod1?: unknown
+  heroLod1Charts?: unknown
   looks?: VehicleLookSpec[]
   fine?: VehicleLookSpec[]
   variants?: { name: string; body: number[]; looks: number[][] }[]
@@ -402,9 +404,13 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         },
 
         inspectHero() {
+          // The skins main.ts draws from the current eye: the coarse far exterior at HERO_LOD1_DIST or more (#584).
+          const eye = host.view().eye
+          const insideCabin = alive.inside && alive.riding === st.thing
           return [st.primaryPiece, ...alive.chunks().filter(c => c.parentId === st.thing.id).map(c => c.piece)].flatMap(piece => {
-            const instance = piece && heroInstance(piece, [0, 0, 0])
-            return instance ? [instance, ...heroSubMeshInstances(piece, [0, 0, 0], { insideCabin: alive.inside && alive.riding === st.thing })] : []
+            const cameraDistCells = piece ? Math.hypot(piece.pos[0] - eye[0], piece.pos[1] - eye[1], piece.pos[2] - eye[2]) : 0
+            const instance = piece && heroInstance(piece, [0, 0, 0], { cameraDistCells, insideCabin })
+            return instance ? [instance, ...heroSubMeshInstances(piece, [0, 0, 0], { cameraDistCells, insideCabin })] : []
           })
         },
 
@@ -441,7 +447,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         meta: () => ({
           renderer: handle.inspectHero?.().length ? 'hero-mesh' : 'voxel',
           ...(doc.heroMesh !== undefined ? { heroMesh: {
-            descriptor: doc.heroMesh, ...alive.heroStatus(st.thing),
+            descriptor: doc.heroMesh, ...(doc.heroLod1 !== undefined ? { lod1: doc.heroLod1 } : {}), ...alive.heroStatus(st.thing),
             instances: handle.inspectHero?.().map(h => ({
               id: h.skin.id, generation: h.skin.generation, size: h.live?.size ?? st.primarySize,
               bytes: h.skin.bytes, occupancyRevision: h.live?.revision ?? 0,

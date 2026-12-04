@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
 import { buildWheelMesh, decodeRimMesh } from '../page/wheels.ts'
-import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, heroFaceCovered, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, vehicleHero } from '../page/hero-vehicle.ts'
+import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, HERO_LOD1_DIST, heroFaceCovered, heroInstance, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, selectHeroSkin, vehicleHero } from '../page/hero-vehicle.ts'
 import { anchoredPixels, computeCarPlayScreenLocal } from '../page/carplay.ts'
 import { writeBakedCar } from '../sf/bake-mesh.mjs'
 import { writePng } from '../sf/detail.mjs'
@@ -276,6 +276,84 @@ test('computeHeroSubMeshVisible and heroSubMeshInstances follow the LOD rules an
   assert.deepEqual(at([100, 10, 101]), [], 'a flying door never draws the cockpit')
   releaseWornHero(piece.hero)
   assert.deepEqual(released, ['body', 'dash', 'engine'])
+})
+
+test('selectHeroSkin draws the coarse far exterior only for an intact car seen from outside at HERO_LOD1_DIST', () => {
+  assert.equal(HERO_LOD1_DIST, 260)
+  const skin = (id) => ({ id, release() {} })
+  const full = skin('full'), far = skin('far')
+  const hero = (more = {}) => ({ skin: full, lod1: far, planes: [], partMask: HERO_ALL_PARTS, ...more })
+  const pick = (h, opts) => selectHeroSkin(h, opts).id
+  assert.equal(pick(hero(), {}), 'full', 'no distance: full')
+  assert.equal(pick(hero(), { cameraDistCells: 259.9 }), 'full', 'close: full')
+  assert.equal(pick(hero(), { cameraDistCells: 260 }), 'far', 'far and intact: coarse')
+  assert.equal(pick(hero({ partMask: undefined }), { cameraDistCells: 400 }), 'far', 'an unset mask is intact')
+  assert.equal(pick(hero({ partMask: -1 }), { cameraDistCells: 400 }), 'far', 'a signed all-parts mask is intact')
+  assert.equal(pick(hero(), { cameraDistCells: 400, insideCabin: true }), 'full', 'inside the cabin: full')
+  assert.equal(pick(hero({ planes: [[1, 0, 0, -3]] }), { cameraDistCells: 400 }), 'full', 'sliced: full')
+  assert.equal(pick(hero({ hulk: true }), { cameraDistCells: 400 }), 'full', 'a wreck hulk: full')
+  assert.equal(pick(hero({ ejected: true }), { cameraDistCells: 400 }), 'full', 'an ejected chunk: full')
+  assert.equal(pick(hero({ partMask: (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.DOOR_FL)) >>> 0 }), { cameraDistCells: 400 }), 'full', 'a detached panel: full')
+  assert.equal(pick(hero(), { cameraDistCells: 10, forceLod: 1 }), 'far', 'forceLod 1 draws the coarse skin up close')
+  assert.equal(pick(hero({ hulk: true }), { forceLod: 1 }), 'far', 'forceLod 1 overrides damage too')
+  assert.equal(pick(hero(), { cameraDistCells: 400, forceLod: 0 }), 'full', 'forceLod 0 keeps the full skin')
+  assert.equal(pick(hero({ lod1: undefined }), { cameraDistCells: 400, forceLod: 1 }), 'full', 'no coarse skin: full')
+
+  // heroInstance picks the same skin; without options it keeps the full one. Sub-meshes go with the coarse skin.
+  const piece = {
+    cell: 0.25, rot: [0, 0, 0, 1], pos: [100, 10, 100], born: { com: [0, 0, 0], size: [10, 10, 10] }, deform: { dentCount: 0 },
+    hero: { ...hero(), subs: [{ sub: { slot: 'cockpit', id: 'dash' }, skin: skin('dash') }], original: {}, front: 0 },
+  }
+  assert.equal(heroInstance(piece, [0, 0, 0]).skin.id, 'full', 'no options: full')
+  assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 300 }).skin.id, 'far')
+  assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 100 }).skin.id, 'full')
+  const subs = (lod) => heroSubMeshInstances(piece, [0, 0, 0], lod).map((i) => i.skin.id)
+  assert.deepEqual(subs({ cameraDistCells: 100 }), ['dash'])
+  assert.deepEqual(subs({ cameraDistCells: 300 }), [], 'the coarse skin carries no sub-meshes')
+  assert.deepEqual(subs({ eye: [100, 10, 400] }), [], 'from the eye distance as well')
+  assert.deepEqual(subs({ cameraDistCells: 300, insideCabin: true }), ['dash'], 'inside, the full skin and its cabin stay')
+  assert.deepEqual(subs({ cameraDistCells: 10, forceLod: 1 }), [], 'forceLod 1 drops them up close')
+  assert.deepEqual(subs({ cameraDistCells: 300, forceLod: 0 }), ['dash'], 'forceLod 0 keeps them')
+  const released = []
+  releaseWornHero({ skin: { release: () => released.push('full') }, lod1: { release: () => released.push('far') }, subs: [{ skin: { release: () => released.push('dash') } }] })
+  assert.deepEqual(released, ['full', 'far', 'dash'], 'releasing a worn hero releases its coarse skin with the rest')
+})
+
+test('writeBakedCar publishes heroLod1 beside heroMesh, drops a stale one and vehicleHero resolves it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-lod1-'))
+  try {
+    const tri = (part) => ({ vertices: Float32Array.of(0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1),
+      ranges: Uint32Array.of(0, 3, 0, 0), tags: Uint8Array.of(0, 0, 0, part, 0, 0, 0, part, 0, 0, 0, part), indices: Uint16Array.of(0, 1, 2), atlas: new Uint8Array(128 * 128 * 4) })
+    const heroBytes = packHeroMesh(tri(HERO_PART_ID.HOOD)), heroLod1Bytes = packHeroMesh(tri(HERO_PART_ID.BODY))
+    const charts = [[4, 1, 0.1, 0.1, 0.2, 0.2]]
+    assert.throws(() => writeBakedCar(dir, 'car', { name: 'Fixture', variants: [] }, { heroBytes, heroLod1Bytes }), /heroLod1Charts/)
+    writeBakedCar(dir, 'car', { name: 'Fixture', variants: [], heroLod1Charts: charts }, { heroBytes, heroLod1Bytes })
+    const record = JSON.parse(readFileSync(join(dir, 'car.json')))
+    const sha = createHash('sha256').update(heroLod1Bytes).digest('hex')
+    assert.deepEqual(record.heroLod1, { version: 1, url: `${sha}.hms`, sha256: sha, byteLength: heroLod1Bytes.length })
+    assert.notEqual(record.heroLod1.sha256, record.heroMesh.sha256)
+    validateHeroMesh(readFileSync(join(dir, record.heroLod1.url)))
+    writeBakedCar(dir, 'car', record)
+    assert.throws(() => writeBakedCar(dir, 'car', { ...record, heroLod1: { ...record.heroLod1, byteLength: 3 } }), /does not match/)
+    assert.throws(() => writeBakedCar(dir, 'car', { ...record, heroLod1Charts: undefined }), /heroLod1Charts/)
+    // A new LOD0 without a coarse skin drops the old one: a far skin never outlives the mesh it was baked with.
+    writeBakedCar(dir, 'car2', record, { heroBytes })
+    const fresh = JSON.parse(readFileSync(join(dir, 'car2.json')))
+    assert.equal(fresh.heroLod1, undefined)
+    assert.equal(fresh.heroLod1Charts, undefined)
+
+    globalThis.location ??= { href: 'http://localhost/' }
+    const hero = vehicleHero(record, 'http://localhost/cars/car.json')
+    assert.equal(hero.lod1.url, `http://localhost/cars/${sha}.hms`)
+    assert.deepEqual(hero.lod1Charts, charts)
+    assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/car.json').lod1, undefined)
+    for (const bad of [{ heroLod1: { ...record.heroLod1, url: 'x.hms' } }, { heroLod1: record.heroLod1, heroLod1Charts: undefined },
+      { heroLod1: record.heroLod1, heroLod1Charts: [[1, 2]] }, { heroLod1: null }]) {
+      assert.throws(() => vehicleHero({ ...record, heroLod1Charts: charts, ...bad }, 'car.json'), /Invalid heroLod1/)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('bakeHeroRimCenter packs a wheel rim centre that replaces only the procedural spokes', () => {

@@ -115,7 +115,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null }) {
+export function chartHeroMesh({ source, exterior, roles, cabin = null, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -541,13 +541,16 @@ export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null
     }
   }
 
-  const cabinPart = cabin.part ?? HERO_PART_ID.COCKPIT
-  const firstCabinVertex = vertices.length / 8
-  for (const { p,n } of cabin.vertices) {
-    vertices.push(...p,...n,0,0)
-    tags.push(cabin.layer,0,0,cabinPart)
+  // A coarse far exterior (`heroLod1`) charts the shell alone: no cabin, bay, liners, grille or rims.
+  if (cabin) {
+    const cabinPart = cabin.part ?? HERO_PART_ID.COCKPIT
+    const firstCabinVertex = vertices.length / 8
+    for (const { p,n } of cabin.vertices) {
+      vertices.push(...p,...n,0,0)
+      tags.push(cabin.layer,0,0,cabinPart)
+    }
+    groups.set(cabin.layer*10, cabin.triangles.flatMap((face) => face.map((id) => id+firstCabinVertex)))
   }
-  groups.set(cabin.layer*10, cabin.triangles.flatMap((face) => face.map((id) => id+firstCabinVertex)))
 
   // Continuous wheel-house arch liners (double-sided flag=4 so solid from every low angle), 3D engine bay, and parametric 3D grille.
   appendExtra(wheelLiners, 4)

@@ -129,6 +129,17 @@ const albedoMesh = (() => {
   return packHeroMesh({ vertices: Float32Array.from(v), tags: Uint8Array.from(t),
     ranges: Uint32Array.of(0, 6, 2, 0), indices: Uint16Array.of(0, 1, 2, 0, 2, 3), atlas: big })
 })()
+// A coarse far exterior (`heroLod1`, #584): one BODY_PAINT part-0 quad over the left of the fixture's front face
+// only, so a sample right of it tells which skin drew.
+const lod1Mesh = (() => {
+  const v = [], t = []
+  for (const [p, uv] of [[[3,3,3],[0,0]], [[3,15,3],[0,1]], [[14,15,3],[1,1]], [[14,3,3],[1,0]]]) {
+    v.push(...p, 0, 0, -1, ...uv)
+    t.push(0, 0, 0, 0)
+  }
+  return packHeroMesh({ vertices: Float32Array.from(v), tags: Uint8Array.from(t),
+    ranges: Uint32Array.of(0, 6, 0, 0), indices: Uint16Array.of(0, 1, 2, 0, 2, 3), atlas })
+})()
 const badPartMesh = Uint8Array.from(partMesh)
 badPartMesh[32 + 16 + 19] = 32
 const descriptor = (bytes, url) => ({ version: 1, sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length, url })
@@ -155,14 +166,15 @@ try {
   await page.route('**/hero-bad-part.hms',route => route.fulfill({ body: Buffer.from(badPartMesh) }))
   await page.route('**/hero-sub.hms',route => route.fulfill({ body: Buffer.from(subMesh) }))
   await page.route('**/hero-albedo.hms',route => route.fulfill({ body: Buffer.from(albedoMesh) }))
+  await page.route('**/hero-lod1.hms',route => route.fulfill({ body: Buffer.from(lod1Mesh) }))
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
-  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, albedoDesc, albedoSrgb, real, realDent, rearLampLefts }) => {
+  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, albedoDesc, lod1Desc, albedoSrgb, real, realDent, rearLampLefts }) => {
     const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, HERO_SHADER, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { createEnvProbe, cubeFaceDirCpu, ENV_PROBE_CUBEMAP_BYTES, ENV_PROBE_VRAM_BYTES } = await import('/page/env-probe.ts')
     const { GLOBALS_BYTES } = await import('/page/march.ts')
     const { LIGHTS_BYTES } = await import('/page/lights.ts')
-    const { clipHeroPlane, heroFaceCovered, heroInstance, heroSubMeshInstances, releaseWornHero } = await import('/page/hero-vehicle.ts')
+    const { clipHeroPlane, heroFaceCovered, heroInstance, heroSubMeshInstances, releaseWornHero, HERO_LOD1_DIST } = await import('/page/hero-vehicle.ts')
     const { CUT_PLANE } = await import('/page/skin-clip.ts')
     const { createWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
     const { createShaderProbeGpu } = await import('/page/shader-probe.ts')
@@ -762,6 +774,26 @@ try {
     const releasedSkin = (skin) => { try { skin.pick(pose(skin), [0,0,0], [0,0,1], 1); return false } catch { return true } }
     expect('releasing a worn hero releases its exterior and sub-mesh skins together', releasedSkin(bodySkin) && releasedSkin(subSkin))
 
+    // A coarse far exterior (`heroLod1`): heroInstance draws it from HERO_LOD1_DIST on, through the same renderer,
+    // in the same paint as the full skin, and the full skin up close; releasing the worn hero releases both.
+    const lodFull = await gpu.loadSkin('lod-full', 1, input)
+    const lodFar = await gpu.loadSkin('lod-far', 1, { descriptor: lod1Desc, baseline, charts: [] })
+    const lodPiece = { cell: 1, rot: [0,0,0,1], pos: [0,0,0], born: { com: [0,0,0], size },
+      hero: { skin: lodFull, lod1: lodFar, original: {}, front: 0, planes: [] } }
+    const lodAt = [[8, 9], [22, 6]]
+    const drawLod = (lod) => draw([heroInstance(lodPiece, [0,0,0], lod)], lodAt, { debug: 'material' })
+    const lodClose = await drawLod({ cameraDistCells: HERO_LOD1_DIST - 1 })
+    const lodFarDraw = await drawLod({ cameraDistCells: HERO_LOD1_DIST })
+    const lodForced = await drawLod({ cameraDistCells: 0, forceLod: 1 })
+    const drawn = (r) => r.col.map(c => !isBg(c))
+    expect('an HMS1 heroLod1 skin draws from HERO_LOD1_DIST in the full skin\'s paint, and the full skin draws up close',
+      heroInstance(lodPiece, [0,0,0], { cameraDistCells: HERO_LOD1_DIST }).skin === lodFar
+        && drawn(lodClose).join() === 'true,true' && drawn(lodFarDraw).join() === 'true,false' && drawn(lodForced).join() === 'true,false'
+        && vector(lodFarDraw.col[0], lodClose.col[0], .01),
+      { close: lodClose.col, far: lodFarDraw.col, forced: lodForced.col })
+    releaseWornHero(lodPiece.hero)
+    expect('releasing a worn hero releases its coarse far skin with the full one', releasedSkin(lodFull) && releasedSkin(lodFar))
+
     // A 256 x 256 albedo-atlas cockpit sub-mesh: it samples its own block, stays drawn from the driver's seat
     // however far the pose's origin is (insideCabin beats maxDistCells), and a blast chars it like the shell.
     const albedoParent = await gpu.loadSkin('albedo-parent', 1, input)
@@ -867,7 +899,7 @@ try {
     nextDevice.destroy()
     return report
 
-  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), albedoDesc: descriptor(albedoMesh,'/hero-albedo.hms'), albedoSrgb: ALBEDO_SRGB, coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
+  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), albedoDesc: descriptor(albedoMesh,'/hero-albedo.hms'), lod1Desc: descriptor(lod1Mesh,'/hero-lod1.hms'), albedoSrgb: ALBEDO_SRGB, coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
   for (const { name, passed, evidence } of results) {
     const measure = !passed || /real archetype|sampled triangle|crashed-fl/.test(name)
     check(passed,measure ? name+' '+JSON.stringify(evidence) : name)

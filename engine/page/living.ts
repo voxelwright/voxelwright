@@ -832,7 +832,7 @@ export function living(o: {
     detail?: number
   }
   interface OrigSkin {
-    hero?: { root: HeroSkin; subs: { sub: HeroSubMeshDescriptor; root: HeroSkin }[]; original: HeroOwnership; paint: Pick<VehicleHero, 'tint' | 'paintMaterialId'> }
+    hero?: { root: HeroSkin; subs: { sub: HeroSubMeshDescriptor; root: HeroSkin }[]; lod1?: HeroSkin; original: HeroOwnership; paint: Pick<VehicleHero, 'tint' | 'paintMaterialId'> }
     heroGeneration?: number
     /** Renderer ids of the sub-mesh roots loading or loaded under `heroGeneration`, so a release cancels them too. */
     heroSubIds?: string[]
@@ -914,6 +914,9 @@ export function living(o: {
   // Sub-mesh skins get their own ids: roots per thing and sub index, forks per piece and sub index.
   const subRootId = (id: number, index: number) => `${rootId(id)}:sub:${index}`
   const subPieceId = (id: number, index: number) => `vehicle-sub:${id}:${index}`
+  // The coarse far exterior (`heroLod1`) likewise: one root per thing, one fork per piece.
+  const lod1RootId = (id: number) => `${rootId(id)}:lod1`
+  const lod1PieceId = (id: number) => `vehicle-lod1:${id}`
   const heroStatus = new WeakMap<Thing, { status: 'loading' | 'ready' | 'failed'; error?: string }>()
   const chunkSkins = new Map<number, ChunkSkin>()
   const smolderingWrecks = new Map<number, { age: number; maxAge: number; hoodFromCom: [number, number, number] }>()
@@ -981,6 +984,7 @@ export function living(o: {
   const releaseHero = (id: number, orig: OrigSkin | undefined) => {
     if (orig?.heroGeneration !== undefined) {
       heroRenderer?.releaseSkin(rootId(id), orig.heroGeneration)
+      heroRenderer?.releaseSkin(lod1RootId(id), orig.heroGeneration)
       for (const subId of orig.heroSubIds ?? []) heroRenderer?.releaseSkin(subId, orig.heroGeneration)
     }
     if (orig) { orig.hero = undefined; orig.heroGeneration = undefined; orig.heroSubIds = undefined }
@@ -1003,7 +1007,9 @@ export function living(o: {
     // Each sub-mesh forks beside the exterior with the same generation lifecycle (#584).
     const subs = orig.hero.subs.map(({ sub, root }, i) => ({ sub,
       skin: renderer.forkSkin(parent?.subs?.find(s => s.sub.id === sub.id)?.skin ?? root, subPieceId(id, i), ++heroGeneration) }))
-    piece.hero = { skin, ...(subs.length ? { subs } : {}), original: orig.hero.original, front: orig.front, ...orig.hero.paint, ejected, hulk, partMask, planes }
+    const lod1Root = parent?.lod1 ?? orig.hero.lod1
+    const lod1 = lod1Root ? renderer.forkSkin(lod1Root, lod1PieceId(id), ++heroGeneration) : undefined
+    piece.hero = { skin, ...(subs.length ? { subs } : {}), ...(lod1 ? { lod1 } : {}), original: orig.hero.original, front: orig.front, ...orig.hero.paint, ejected, hulk, partMask, planes }
     // Burned wreck hulks use explicit HMS1 partMask (stripping GLASS_FIXED + detached panels along authored
     // curve-sliced seams), so skip coarse occupancy cropping on initial hulk creation.
     if (!hulk) updateHeroOccupancy(piece, piece.skin, piece.born.size)
@@ -1011,6 +1017,8 @@ export function living(o: {
       skin.heat.seedBlast(orig.front)
       // Sub-mesh skins keep their own heat fields: scorch the cockpit and engine bay with the shell.
       for (const s of subs) s.skin.heat.seedBlast(orig.front)
+      // The coarse far skin has its own heat field too: a burning car stays burnt at racing distance.
+      lod1?.heat.seedBlast(orig.front)
     }
   }
   const loadHero = (thing: Thing, orig: OrigSkin) => {
@@ -1031,9 +1039,12 @@ export function living(o: {
         if (!current()) return
         heroRenderer = renderer
         // Sub-mesh buffers share the parent's fine rest grid, so the parent baseline sizes their heat and occupancy.
+        // The coarse far exterior loads last, so the sub roots keep their places.
+        const lod1Config = config.lod1
         const settled = await Promise.allSettled([
           renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline: orig }),
           ...subConfigs.map((sub, i) => renderer.loadSkin(subRootId(thing.id, i), generation, { descriptor: sub.descriptor, baseline: orig })),
+          ...(lod1Config ? [renderer.loadSkin(lod1RootId(thing.id), generation, { descriptor: lod1Config, charts: config.lod1Charts, baseline: orig })] : []),
         ])
         const loaded = settled.flatMap(r => r.status === 'fulfilled' ? [r.value] : [])
         const failed = settled.find(r => r.status === 'rejected')
@@ -1042,10 +1053,11 @@ export function living(o: {
           if (failed) throw failed.reason
           return
         }
+        const lod1 = lod1Config ? loaded.pop() : undefined
         const [root, ...subRoots] = loaded
         const cabinSill = thing.eye ? (thing.eye[1] - orig.low[1] - 2.5) * orig.per : 0
         orig.exteriorAir ??= outsideAir(orig.kinds, orig.size)
-        orig.hero = { root, subs: subConfigs.map((sub, i) => ({ sub, root: subRoots[i] })), paint: { tint: config.tint, paintMaterialId: config.paintMaterialId }, original: { kinds: orig.kinds, size: orig.size, mechanical,
+        orig.hero = { root, subs: subConfigs.map((sub, i) => ({ sub, root: subRoots[i] })), ...(lod1 ? { lod1 } : {}), paint: { tint: config.tint, paintMaterialId: config.paintMaterialId }, original: { kinds: orig.kinds, size: orig.size, mechanical,
           exteriorAir: orig.exteriorAir, cabinSill } }
         const worn = looks.get(thing)?.[0]
         if (config.wheels && orig.motor.feet.length === config.wheels.feet.length) {
@@ -1384,6 +1396,7 @@ export function living(o: {
         w.piece.hero.skin.heat.deposit(at, 3 / cell, 0.06, heat)
         // Sub-meshes share the parent's rest grid, so the same deposit lands on the cockpit and bay beneath.
         for (const s of w.piece.hero.subs ?? []) s.skin.heat.deposit(at, 3 / cell, 0.06, heat)
+        w.piece.hero.lod1?.heat.deposit(at, 3 / cell, 0.06, heat)
       }
       // Each struck window keeps its own crack origin (#61): a blow on one window does not move another's cracks.
       const prevs = [was0, was1, was2, was3]

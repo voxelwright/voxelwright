@@ -12,10 +12,10 @@ import { buildHeroGrille, recessGrilleCavity } from './hero-grille.mjs'
 import { deriveGenericVehicleCuts, detectVehicleLandmarks } from './hero-landmarks.mjs'
 import {
   HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, buildHeroPanelRims, inspectHeroTopology,
-  packHeroMesh, prepareAndReduceHeroExterior, quantizeHeroExterior,
+  packHeroMesh, prepareAndReduceHeroExterior, quantizeHeroExterior, reduceHeroExterior,
 } from './hero-mesh.mjs'
-import { heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
-import { HERO_PART_ID, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_LAYER, heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
+import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { buildRichterK3Cuts, richterK3Modules } from './cars/richter-k3-cuts.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
 
@@ -174,6 +174,50 @@ export function bakeHeroModules(modules, { eye }) {
   }
 }
 
+/** Default QEM target of the coarse far exterior; a cut spec may set its own `lod1Target`. */
+export const HERO_LOD1_TARGET = 8_500
+
+/**
+ * The coarse far exterior (`heroLod1`, #584): the reduced shell alone, reduced again with no part locks so panel
+ * shut-line seams collapse freely (label borders still hold, so lamps, glass and trim keep their outlines), charted
+ * and packed with no cabin, engine bay, wheel-arch liners, grille or panel rims. It draws only for an intact car far
+ * from the eye, so it carries one part (BODY) and its own detail charts for the lamps, badges and plates.
+ */
+export function bakeHeroLod1({ reduced, source, labels, glb, baked, recipe, cutSpec, vehicleId = 'vehicle' }) {
+  const target = cutSpec.lod1Target ?? HERO_LOD1_TARGET
+  const coarse = quantizeHeroExterior(reduceHeroExterior(reduced.positions, reduced.indices, reduced.labels, target))
+  const roles = markRoles(coarse, baked.size, recipe.marks)
+  const mesh = chartHeroMesh({
+    source: { ...source, labels },
+    exterior: coarse,
+    roles,
+    cabin: null, engineBay: null, wheelLiners: null, grille: null, panelRims: null,
+    glb,
+    normalAxes: baked.normalAxes,
+    size: baked.size,
+    marks: recipe.marks ?? [],
+    normalSmoothZones: cutSpec.normalSmoothZones,
+    badges: cutSpec.badges,
+  })
+  const triangles = mesh.indices.length / 3
+  if (!(triangles > 0 && triangles <= MAX_HERO_LOD1_TRIANGLES)) {
+    throw new Error(`Hero "${vehicleId}" lod1 has ${triangles} triangles (1..${MAX_HERO_LOD1_TRIANGLES}; target ${target})`)
+  }
+  for (let v = 0; v < mesh.tags.length; v += 4) {
+    const [layer, flags, , part] = mesh.tags.subarray(v, v + 4)
+    if (layer === HERO_LAYER.CABIN_SHELL || part === HERO_PART_ID.ENGINE_BAY || part === HERO_PART_ID.COCKPIT || (flags & HERO_FLAG_DOUBLE_SIDED)) {
+      throw new Error(`Hero "${vehicleId}" lod1 vertex ${v / 4} is not exterior shell (layer ${layer}, flags ${flags}, part ${part})`)
+    }
+  }
+  const bytes = packHeroMesh(mesh)
+  if (bytes.length > MAX_HMS_BYTES) throw new Error(`Hero "${vehicleId}" lod1 exceeds the byte budget (${bytes.length})`)
+  return {
+    bytes,
+    charts: mesh.detailCharts,
+    stats: { triangles, vertices: mesh.vertices.length / 8, byteLength: bytes.length, target, layers: mesh.layers },
+  }
+}
+
 /**
  * Resolves the cut specification for any vehicle `id` from detected landmarks:
  * supports static specs, `(landmarks) => spec` factories registered in `CUT_SPECS`,
@@ -271,10 +315,13 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   if (immutableBytes > MAX_HMS_BYTES) {
     throw new Error(`Hero "${vehicleId}" mesh, detail charts and mechanical ownership exceed the byte budget (${immutableBytes})`)
   }
+  const lod1 = bakeHeroLod1({ reduced, source, labels: rawLabels, glb, baked, recipe, cutSpec: resolvedCutSpec, vehicleId })
   const tEnd = performance.now()
   return {
     heroBytes,
     heroCharts: mesh.detailCharts,
+    heroLod1Bytes: lod1.bytes,
+    heroLod1Charts: lod1.charts,
     // The simulation motor lists front left/right first, followed by rear left/right.
     heroWheels: [...source.wheels.slice(2).sort((a, b) => a.z - b.z), ...source.wheels.slice(0, 2).sort((a, b) => a.z - b.z)]
       .map(wheel => ({
@@ -303,6 +350,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
       grilleTriangles: grille?.triangles.length ?? 0,
       panelRimTriangles: panelRims?.triangles.length ?? 0,
       panelRimVertices: panelRims?.vertices.length ?? 0,
+      lod1: lod1.stats,
       cabin: {
         clear: cabin.clear, rays: cabin.rays,
         clear40Cm: cabin.clear40Cm, rays40Cm: cabin.rays40Cm,

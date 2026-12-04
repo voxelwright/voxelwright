@@ -71,6 +71,9 @@ export interface VehicleHero {
   subMeshes?: readonly HeroSubMeshDescriptor[]
   /** Live screen anchors over a modular cockpit GLB (`record.heroCockpit`). */
   cockpit?: HeroCockpitAnchors
+  /** The coarse far exterior (`record.heroLod1`, <= 10K triangles, shell only) and its detail charts. */
+  lod1?: HeroDescriptor
+  lod1Charts?: readonly HeroChart[]
 }
 
 const SUB_SLOTS: readonly string[] = ['cockpit', 'engineBay', 'rim', 'boltOn'] satisfies readonly HeroSubMeshSlot[]
@@ -109,7 +112,10 @@ export function parseHeroSubMeshes(raw: unknown, base: URL, url: string): HeroSu
   })
 }
 
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown }, url: string): VehicleHero | undefined {
+const validCharts = (raw: unknown): raw is HeroChart[] => Array.isArray(raw)
+  && raw.every(c => Array.isArray(c) && c.length === 6 && c.every(Number.isFinite))
+
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown }, url: string): VehicleHero | undefined {
   if (doc.heroMesh === undefined) return undefined
   const descriptor = doc.heroMesh
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
@@ -126,8 +132,14 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
   const base = new URL(url, location.href)
   const subMeshes = parseHeroSubMeshes(doc.heroSubMeshes, base, url)
   const cockpit = parseHeroCockpit(doc.heroCockpit, url)
+  let lod1: HeroDescriptor | undefined
+  if (doc.heroLod1 !== undefined) {
+    if (!validHeroDescriptor(doc.heroLod1) || !validCharts(doc.heroLod1Charts)) throw new Error(`Invalid heroLod1 sidecar for ${url}`)
+    lod1 = { ...doc.heroLod1, url: new URL(doc.heroLod1.url, base).href }
+  }
   return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href },
-    charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}) }
+    charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}),
+    ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }
 }
 
 export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x: number, y: number, z: number) => boolean> {
@@ -189,6 +201,8 @@ export interface WornHero {
   readonly skin: HeroSkin
   /** Forked sub-mesh skins (#584). Release them with `releaseWornHero`, never one by one. */
   readonly subs?: readonly WornHeroSub[]
+  /** The forked coarse far exterior (`selectHeroSkin`); released with the rest by `releaseWornHero`. */
+  readonly lod1?: HeroSkin
   readonly original: HeroOwnership
   readonly front: number
   readonly tint?: HeroInstance['paintTint']
@@ -218,7 +232,33 @@ export function hasHeroCockpit(hero: Pick<WornHero, 'subs'> | undefined): boolea
 export function releaseWornHero(hero: WornHero | undefined) {
   if (!hero) return
   hero.skin.release()
+  hero.lod1?.release()
   for (const { skin } of hero.subs ?? []) skin.release()
+}
+
+/** Eye distance (world cells, 26 m) from which an intact hero car draws its coarse far exterior. */
+export const HERO_LOD1_DIST = 260
+
+export interface HeroLodOptions {
+  /** Eye to the vehicle's centre of mass, in world cells. */
+  readonly cameraDistCells?: number
+  readonly insideCabin?: boolean
+  /** 0 always draws the full skin, 1 the coarse one when the piece has it (workbench and tests). */
+  readonly forceLod?: 0 | 1
+}
+
+/**
+ * Pure LOD rule for a worn hero's exterior: the coarse far skin only when the piece has one and it is intact (no
+ * cleave plane, wreck, ejection or missing panel) and seen from outside at `HERO_LOD1_DIST` or more, since the
+ * coarse skin has no cabin, bay or panel parts to show. `forceLod` overrides the distance and damage rule.
+ */
+export function selectHeroSkin(hero: Pick<WornHero, 'skin' | 'lod1' | 'hulk' | 'ejected' | 'planes' | 'partMask'>, opts: HeroLodOptions = {}): HeroSkin {
+  const { lod1 } = hero
+  if (!lod1 || opts.forceLod === 0) return hero.skin
+  if (opts.forceLod === 1) return lod1
+  const intact = !hero.hulk && !hero.ejected && hero.planes.length === 0
+    && (hero.partMask === undefined || hero.partMask >>> 0 === HERO_ALL_PARTS >>> 0)
+  return intact && !opts.insideCabin && (opts.cameraDistCells ?? 0) >= HERO_LOD1_DIST ? lod1 : hero.skin
 }
 
 /** Convert an island's coarse slit to an inward plane in the original fine rest grid. */
@@ -314,7 +354,8 @@ export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3) 
   hero.live = { kinds, size, origin, revision: (prev?.revision ?? 0) + 1, dirty }
 }
 
-export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined {
+/** The piece's hero pose; `lod` picks the skin (`selectHeroSkin`), the full one when omitted. */
+export function heroInstance(piece: Piece, origin: V3, lod?: HeroLodOptions): HeroInstance | undefined {
   const hero = piece.hero
   if (!hero || !(piece.cell > 0)) return undefined
   const [x, y, z, w] = piece.rot
@@ -336,7 +377,7 @@ export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined
   if (crack) for (let i = 1; i < crack.length; i++) if (crack[i] > crack[zone]) zone = i
   const center = piece.cracks?.[zone]
   return {
-    skin: hero.skin, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
+    skin: lod ? selectHeroSkin(hero, lod) : hero.skin, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, Math.max(tail, reverse, running) + 0.18 * head), lampOut(3, Math.max(tail, reverse, running) + 0.18 * head)],
     glassCrack: crack?.[zone],
@@ -382,20 +423,23 @@ function mul4(a: ArrayLike<number>, b: readonly number[]): number[] {
  * parent's cleave planes, dents and paint, and every part shown. A detached breakaway panel (a subset part mask)
  * and a blasted-off chunk with no cleave plane (sphere or capsule cut, cropped only by live occupancy, which
  * sub-meshes are exempt from) carry none, so a flying door or crumb never draws the whole cockpit. Unset LOD fields come from the piece: the eye distance
- * from `eye` (world cells), the hood and doors from the parent's hidden parts, and slicing from its planes.
+ * from `eye` (world cells), the hood and doors from the parent's hidden parts, and slicing from its planes. While the
+ * exterior draws its coarse far skin (`selectHeroSkin` with the same distance, cabin and `forceLod`) it carries none.
  */
 export function heroSubMeshInstances(piece: Piece, origin: V3,
-  lodState: Partial<HeroSubMeshLod> & { readonly eye?: V3 } = {}): HeroInstance[] {
+  lodState: Partial<HeroSubMeshLod> & { readonly eye?: V3; readonly forceLod?: 0 | 1 } = {}): HeroInstance[] {
   const hero = piece.hero
   if (!hero?.subs?.length) return []
   const mask = (hero.partMask ?? HERO_ALL_PARTS) >>> 0
   if (hero.ejected && (mask !== HERO_ALL_PARTS >>> 0 || hero.planes.length === 0)) return []
+  const eye = lodState.eye
+  const cameraDistCells = lodState.cameraDistCells
+    ?? (eye ? Math.hypot(piece.pos[0] - eye[0], piece.pos[1] - eye[1], piece.pos[2] - eye[2]) : 0)
+  if (hero.lod1 && selectHeroSkin(hero, { cameraDistCells, insideCabin: lodState.insideCabin, forceLod: lodState.forceLod }) === hero.lod1) return []
   const parent = heroInstance(piece, origin)
   if (!parent) return []
-  const eye = lodState.eye
   const lod: HeroSubMeshLod = {
-    cameraDistCells: lodState.cameraDistCells
-      ?? (eye ? Math.hypot(piece.pos[0] - eye[0], piece.pos[1] - eye[1], piece.pos[2] - eye[2]) : 0),
+    cameraDistCells,
     insideCabin: lodState.insideCabin ?? false,
     hoodOpen: lodState.hoodOpen ?? (mask & HOOD_BIT) === 0,
     doorsOpen: lodState.doorsOpen ?? (mask & DOOR_BITS) !== DOOR_BITS,

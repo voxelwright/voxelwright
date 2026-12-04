@@ -4135,6 +4135,15 @@ function withHeroModules(record, hero) {
   }
 }
 
+/**
+ * The coarse far exterior (`heroLod1`, #584) beside a fresh LOD0: its charts ride the record and `writeBakedCar`
+ * publishes its sidecar descriptor. Any earlier `heroLod1` is dropped, so a stale one never sits beside a new LOD0.
+ */
+function withHeroLod1(record, hero) {
+  const { heroLod1: _descriptor, heroLod1Charts: _charts, ...rest } = record
+  return hero.heroLod1Bytes ? { ...rest, heroLod1Charts: hero.heroLod1Charts } : rest
+}
+
 export function bakeGlbGeometryStage(opts) {
   const {
     glbPath,
@@ -4497,16 +4506,17 @@ export function bakeGlbToCar(opts) {
           modules: resolveHeroModules(id, opts.heroModulesDir),
         })
         // The cabin look is reused as it was baked: a pack added since needs a full bake to drop the voxel cockpit.
-        const record = withHeroModules({
+        const record = withHeroLod1(withHeroModules({
           ...prev,
           heroCharts: hero.heroCharts,
           heroWheels: hero.heroWheels,
-        }, hero)
+        }, hero), hero)
         const totalMs = +(performance.now() - t0).toFixed(0)
         const stage2Ms = +(performance.now() - s2Start).toFixed(0)
         return {
           record,
           heroBytes: hero.heroBytes,
+          ...(hero.heroLod1Bytes ? { heroLod1Bytes: hero.heroLod1Bytes } : {}),
           ...(hero.heroSubMeshes ? { heroSubMeshes: hero.heroSubMeshes } : {}),
           stats: {
             ms: totalMs,
@@ -5464,6 +5474,7 @@ export function bakeGlbToCar(opts) {
     record.heroCharts = hero.heroCharts
     record.heroWheels = hero.heroWheels
     Object.assign(record, withHeroModules(record, hero))
+    if (hero.heroLod1Bytes) record.heroLod1Charts = hero.heroLod1Charts
   }
   if (mechanical) record.mechanical = mechanical
   const totalMs = +(performance.now() - t0).toFixed(0)
@@ -5472,6 +5483,7 @@ export function bakeGlbToCar(opts) {
   return {
     record,
     ...(hero ? { heroBytes: hero.heroBytes } : {}),
+    ...(hero?.heroLod1Bytes ? { heroLod1Bytes: hero.heroLod1Bytes } : {}),
     ...(hero?.heroSubMeshes ? { heroSubMeshes: hero.heroSubMeshes } : {}),
     ...(builtProvenance ? { provenance: builtProvenance } : {}),
     ...(builtClassified ? { classified: builtClassified } : {}),
@@ -5536,9 +5548,11 @@ function writeHmsSidecar(outDir, bytes) {
  * Publish a baked car: `<id>.json` plus its content-addressed HMS1 sidecars. `heroSubMeshes`
  * (`bakeHeroSubMesh` results: `{ slot, id, bytes, transform?, maxDistCells?, visibility? }`) are
  * independent buffers, each in its own 65,535-vertex space; the field is omitted when empty.
+ * `heroLod1Bytes` is the coarse far exterior (`record.heroLod1`, charts in `record.heroLod1Charts`): a new
+ * `heroBytes` without it drops any earlier `heroLod1`, so a far skin never outlives the LOD0 it was baked with.
  * Merges/updates `index.json` in `outDir`.
  */
-export function writeBakedCar(outDir, id, record, { heroBytes = null, heroSubMeshes = null } = {}) {
+export function writeBakedCar(outDir, id, record, { heroBytes = null, heroSubMeshes = null, heroLod1Bytes = null } = {}) {
   let published = record
   if (heroSubMeshes) {
     if (!Array.isArray(heroSubMeshes)) throw new Error('heroSubMeshes must be an array')
@@ -5568,6 +5582,17 @@ export function writeBakedCar(outDir, id, record, { heroBytes = null, heroSubMes
     published = { ...published, heroMesh: writeHmsSidecar(outDir, heroBytes) }
   } else if (record.heroMesh) {
     checkHmsSidecar(outDir, record.heroMesh)
+  }
+  if (heroLod1Bytes) {
+    if (!heroBytes && !record.heroMesh) throw new Error('a hero lod1 needs a hero mesh')
+    if (!Array.isArray(published.heroLod1Charts)) throw new Error('a hero lod1 needs heroLod1Charts')
+    published = { ...published, heroLod1: writeHmsSidecar(outDir, heroLod1Bytes) }
+  } else if (heroBytes) {
+    const { heroLod1: _descriptor, heroLod1Charts: _charts, ...rest } = published
+    published = rest
+  } else if (record.heroLod1 !== undefined) {
+    if (!Array.isArray(record.heroLod1Charts)) throw new Error('a hero lod1 needs heroLod1Charts')
+    checkHmsSidecar(outDir, record.heroLod1)
   }
   const body = JSON.stringify(published)
   writeAtomic(join(outDir, `${id}.json`), body)
@@ -5607,7 +5632,7 @@ if (isMain) {
     process.exit(1)
   }
   const outAbs = resolve(outDir)
-  const { record, provenance, stats, heroBytes, heroSubMeshes } = bakeGlbToCar({
+  const { record, provenance, stats, heroBytes, heroSubMeshes, heroLod1Bytes } = bakeGlbToCar({
     glbPath: resolve(glbPath),
     id,
     hero: id === 'suv',
@@ -5633,7 +5658,7 @@ if (isMain) {
     ...(arg('export-masks') ? { exportMasksDir: resolve(arg('export-masks')) } : {}),
     provenance: !flag('no-provenance'),
   })
-  const entry = writeBakedCar(outAbs, id, record, { heroBytes, heroSubMeshes })
+  const entry = writeBakedCar(outAbs, id, record, { heroBytes, heroSubMeshes, heroLod1Bytes })
   if (provenance) writeProvenance(join(outAbs, id), provenance)
   console.log(`baked ${id} (${record.name}) in ${stats.ms} ms (${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms) -> ${join(outAbs, entry.path)} (${(entry.bytes / 1024).toFixed(0)} KB)`)
   if (!stats.heroOnly) {
@@ -5645,5 +5670,6 @@ if (isMain) {
   if (stats.hero) {
     const h = stats.hero
     console.log(`  hero (${h.source ?? 'legacy'}): ${h.triangles} tris (${h.vertices} verts), ${(h.byteLength / 1024).toFixed(1)} KB hms (${(h.immutableBytes / 1024).toFixed(1)} KB total), deform=${h.deform?.deformedSurface?.toFixed(3) ?? '?'}, cabin=${h.cabin?.clear}/${h.cabin?.rays} (${h.ms} ms)`)
+    if (h.lod1) console.log(`  hero lod1: ${h.lod1.triangles} tris (${h.lod1.vertices} verts), ${(h.lod1.byteLength / 1024).toFixed(1)} KB hms`)
   }
 }

@@ -2000,11 +2000,14 @@ async function main() {
           if (depth + radius < NEAR || depth - radius > FAR
               || Math.abs(dot(camera.up)) > Math.max(0, depth) * camera.tanHalf + radius * 2
               || Math.abs(dot(camera.right)) > Math.max(0, depth) * camera.tanHalf * target.size[0] / target.size[1] + radius * 2) return []
-          const instance = heroInstance(p, origin)
+          // An intact car seen from outside at HERO_LOD1_DIST or more draws its coarse far exterior alone (#584);
+          // both calls get the same distance so the exterior and its sub-meshes agree.
+          const insideCabin = riddenAt !== undefined && Math.hypot(p.pos[0] - riddenAt[0], p.pos[1] - riddenAt[1], p.pos[2] - riddenAt[2]) < radius
+          const cameraDistCells = Math.hypot(delta[0], delta[1], delta[2])
+          const instance = heroInstance(p, origin, { cameraDistCells, insideCabin })
           if (!instance) return []
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
-          const insideCabin = riddenAt !== undefined && Math.hypot(p.pos[0] - riddenAt[0], p.pos[1] - riddenAt[1], p.pos[2] - riddenAt[2]) < radius
-          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye, insideCabin })].map(instance => ({ instance, depth }))
+          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye, cameraDistCells, insideCabin })].map(instance => ({ instance, depth }))
         }).sort((a, b) => b.depth - a.depth)
         if (!instances.length) return undefined
         const frame = heroRenderer.prepare({
@@ -3107,7 +3110,7 @@ async function main() {
       },
       engine: (at, level, dt, source) => {
         const hero = source?.hero
-        const thermal = source && hero ? { field: hero.skin.heat, rest: engineVentRest(source, at, source.texOffset ?? [0, 0, 0]),
+        const thermal = source && hero ? { field: hero.skin.heat, mirror: hero.lod1?.heat, rest: engineVentRest(source, at, source.texOffset ?? [0, 0, 0]),
           bodyLength: Math.max(hero.original.size[0], hero.original.size[2]) } : undefined
         // A burned-out hulk burns from its engine bay (the bonnet point over it), not from the nose face a crash vents through.
         if (source) smoke.engine((source.charred ?? 0) >= 0.9 ? at : engineVent(source, at), level, dt, engineOut(source), thermal)
@@ -4575,7 +4578,7 @@ async function main() {
   /** A kept thing as sf/kept.mjs writes it: its body's cells and each part of its look as a palette and runs. */
   type Runs = { palette: number[]; runs: string; roles?: string[] }
   type KeptLook = Runs & { size: [number, number, number]; per: number; low: [number, number, number]; surface?: string }
-  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; detail?: { png: string }; fine?: KeptLook[]; looks?: KeptLook[]; heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown }
+  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; detail?: { png: string }; fine?: KeptLook[]; looks?: KeptLook[]; heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: VehicleHero['lod1']; heroLod1Charts?: VehicleHero['lod1Charts'] }
   /** Runs (a count and which of the palette, each unsigned LEB128, in base64) as `n` cells; throws where they do not fill exactly `n`. */
   const unrun = <T extends Int32Array | Uint16Array>(r: Runs, n: number, As: { new (n: number): T }): T => {
     const bytes = Uint8Array.from(atob(r.runs), (c) => c.charCodeAt(0)), out = new As(n)

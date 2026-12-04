@@ -795,11 +795,12 @@ function stageLocalAsset(st, fileOrUrl) {
   }
   const abs = resolve(fileOrUrl)
   if (!existsSync(abs)) throw new Error(`asset file not found: ${abs}`)
-  const { heroMesh, heroSubMeshes } = JSON.parse(readFileSync(abs, 'utf8'))
+  const { heroMesh, heroSubMeshes, heroLod1 } = JSON.parse(readFileSync(abs, 'utf8'))
   const sidecarOk = (d) => d && /^[\da-f]{64}$/.test(d.sha256) && d.url === `${d.sha256}.hms` && existsSync(join(dirname(abs), d.url))
   if (heroMesh !== undefined && !sidecarOk(heroMesh)) {
     throw new Error(`Invalid or missing heroMesh sidecar for ${abs}`)
   }
+  if (heroLod1 !== undefined && !sidecarOk(heroLod1)) throw new Error(`Invalid or missing heroLod1 sidecar for ${abs}`)
   const subSidecars = (Array.isArray(heroSubMeshes) ? heroSubMeshes : []).map((sub) => sub?.descriptor)
   if (subSidecars.some((d) => !sidecarOk(d))) throw new Error(`Invalid or missing heroSubMeshes sidecar for ${abs}`)
   const wbDir = resolve(st.workbenchDir)
@@ -809,7 +810,7 @@ function stageLocalAsset(st, fileOrUrl) {
   if (rel.startsWith('..') || !rel || rel.startsWith('/')) {
     const file = basename(abs)
     const dst = join(wbDir, file)
-    for (const d of [heroMesh, ...subSidecars]) if (d) copyFileSync(join(dirname(abs), d.url), join(wbDir, d.url))
+    for (const d of [heroMesh, heroLod1, ...subSidecars]) if (d) copyFileSync(join(dirname(abs), d.url), join(wbDir, d.url))
     copyFileSync(abs, dst)
     const stemSrc = abs.replace(/\.json$/, '')
     const stemDst = dst.replace(/\.json$/, '')
@@ -1105,7 +1106,7 @@ async function cmdBake(opts = {}) {
     cache: body.cache,
     provenance: body.provenance,
   })
-  writeBakedCar(outDir, id, baked.record, { heroBytes: baked.heroBytes, heroSubMeshes: baked.heroSubMeshes ?? null })
+  writeBakedCar(outDir, id, baked.record, { heroBytes: baked.heroBytes, heroSubMeshes: baked.heroSubMeshes ?? null, heroLod1Bytes: baked.heroLod1Bytes ?? null })
   const prov = baked.provenance && body.provenance ? writeProvenance(join(outDir, id), baked.provenance) : null
   const out = { ok: true, id, outDir, jsonPath: join(outDir, `${id}.json`), prov, stats: baked.stats }
   if (!opts.quiet) console.log(JSON.stringify(out, null, 2))
