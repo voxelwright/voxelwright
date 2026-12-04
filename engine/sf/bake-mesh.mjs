@@ -144,7 +144,7 @@ const COLOURS = {
 
 export const WHEEL_PRESETS = {
   saloon: { spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 },
-  suv: { spokes: 5, paired: true, rim: [0.66, 0.68, 0.72], caliper: [0.08, 0.34, 0.88], cap: [0.58, 0.12, 0.16], size: 0.72 },
+  suv: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16], size: 0.72 },
 }
 
 // ── Zero-dependency GLB v2 reader ──

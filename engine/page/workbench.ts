@@ -283,6 +283,7 @@ export interface WorkbenchStageShotOptions {
   rigYawDeg?: number
   hour?: number | null
   fog?: number
+  rain?: number
   preset?: string
   at?: readonly [number, number, number]
   look?: readonly [number, number]
@@ -1699,12 +1700,13 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
           lastScenario = scenario
         }
       }
-      if (opts.light !== undefined || opts.rigYawDeg !== undefined || opts.hour !== undefined || opts.fog !== undefined) {
+      if (opts.light !== undefined || opts.rigYawDeg !== undefined || opts.hour !== undefined || opts.fog !== undefined || opts.rain !== undefined) {
         applyLightingPatch({
           ...(opts.light !== undefined ? { preset: opts.light } : {}),
           ...(opts.rigYawDeg !== undefined ? { rigYawDeg: opts.rigYawDeg } : {}),
           ...(opts.hour !== undefined ? { hour: opts.hour } : {}),
           ...(opts.fog !== undefined ? { fog: opts.fog } : {}),
+          ...(opts.rain !== undefined ? { rain: opts.rain } : {}),
         })
       }
       if (opts.preset !== undefined || opts.at !== undefined || opts.look !== undefined || opts.lookAt !== undefined || opts.fov !== undefined) {

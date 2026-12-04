@@ -46,9 +46,9 @@ export const CABINS = {
   // a three-spoke sport wheel (high-res Ref-1 roundel mounted on hub in carplay.ts), and widescreen dash display.
   suv: {
     seat: k(grey(11)), bolster: k(grey(12)), seam: k(grey(8)), base: k(grey(12)),
-    dashTop: k(grey(13)), dashFace: k(grey(12)), slot: k(grey(14)), lower: k(grey(13)),
+    dashTop: k(grey(13)), dashFace: k(grey(12)), strip: k(grey(6)), slot: k(grey(14)), lower: k(grey(13)),
     card: k(grey(13)), cap: k(grey(14)), insert: k(grey(12)), armrest: k(grey(13)), floor: k(grey(13)),
-    rim: k(grey(14)), spoke: k(grey(11)), hub: k(grey(13)), accent: k(grey(2)),
+    rim: k(grey(14)), spoke: k(grey(11)), hub: k(grey(13)), accent: k(grey(6)),
     screen: 'richter', spokes: 'three', headrest: 'apart',
   },
 }
@@ -173,6 +173,20 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false }) {
       // A vent slot along the face, the metallic satin trim strip under it.
       if (Y > t - 0.068 && Y < t - 0.052) return X < xf + 0.022 ? 0 : C.slot
       if (C.screen === 'marconi' && X < xf + 0.016 && Y > t - 0.125 && Y < t - 0.084) return C.strip
+      if (C.screen === 'richter' && X < xf + 0.018) {
+        // G01: a brushed aluminium strip across the dash face and chrome-framed HVAC vents, two flanking the
+        // display low in the centre and one at each outer end; slats are dark inside the bright frame.
+        const vent = (zc, hw, y0, y1) => {
+          const dz = Math.abs(Z - zc), inside = dz < hw && Y > y0 && Y < y1
+          if (!inside) return 0
+          if (dz > hw - 0.012 || Y < y0 + 0.012 || Y > y1 - 0.012) return C.strip
+          return Math.abs(((Y - y0) / 0.018) % 1 - 0.5) < 0.18 ? C.strip : C.slot
+        }
+        const v = vent(middle - 0.21, 0.06, t - 0.16, t - 0.095) || vent(middle + 0.21, 0.06, t - 0.16, t - 0.095)
+          || (mid > 0.52 ? vent(middle + Math.sign(Z - middle) * 0.64, 0.08, t - 0.15, t - 0.085) : 0)
+        if (v) return v
+        if (Y > t - 0.088 && Y < t - 0.074) return C.strip
+      }
       return Y > t - 0.02 || X > xf + 0.06 && Y > t - 0.04 ? C.dashTop : C.dashFace
     }
     // Under it: the knee panel set back, the centre stack down to the console, the toe board further forward.
@@ -186,7 +200,7 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false }) {
   // thumb controls, center brand emblem, and column stalks read crisply in first-person seat view (#262).
   const lean = (22 * Math.PI) / 180, nrm = [-Math.cos(lean), Math.sin(lean)], up = [Math.sin(lean), Math.cos(lean)]
   const isMarconi = C.screen === 'marconi'
-  const wx = ex + (isMarconi ? 0.43 : 0.46), wy = ey - (isMarconi ? 0.295 : 0.272), R = isMarconi ? 0.148 : 0.156, tube = isMarconi ? 0.020 : 0.022
+  const wx = ex + (isMarconi ? 0.43 : 0.46), wy = ey - (isMarconi ? 0.295 : 0.272), R = isMarconi ? 0.148 : 0.156, tube = isMarconi ? 0.020 : 0.018
   const EMBLEM_RED = k(hue(0, 4)), EMBLEM_BLUE = k(hue(16, 4))
   function wheel(X, Y, Z) {
     const vx = X - wx, vy = Y - wy, vz = Z - ez
@@ -211,11 +225,17 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false }) {
         if (a > 0.003 && Math.abs(b) >= 0.072 && Math.abs(b) <= 0.105 && Math.abs(c + 0.008) < 0.011) return C.accent
         return C.spoke
       }
-      if (c < -0.044 && Math.abs(b) < (C.spokes === 'two' ? 0.030 : 0.022)) {
+      if (!isMarconi && c < -0.044) {
+        // M sport wheel: a silver lower spoke split into two arms that spread toward the rim.
+        const spread = 0.012 + 0.010 * clamp((-c - 0.044) / (R - 0.044))
+        if (Math.abs(Math.abs(b) - spread) < 0.0075) return a > 0.002 ? C.accent : C.spoke
+      } else if (c < -0.044 && Math.abs(b) < (C.spokes === 'two' ? 0.030 : 0.022)) {
         if (a > 0.003 && Math.abs(b) < 0.010 && c < -0.058) return C.accent
         return C.spoke
       }
     }
+    // Aluminium shift paddles behind the rim at three and nine o'clock.
+    if (!isMarconi && a < -0.018 && a > -0.030 && Math.abs(c - 0.01) < 0.024 && Math.abs(b) > R - 0.012 && Math.abs(b) < R + 0.03) return C.accent
     // Turn-signal & wiper stalks behind the steering wheel (`a` in -0.06..-0.035).
     if (a < -0.035 && a > -0.060 && Math.abs(c - 0.015) < 0.011 && Math.abs(b) > 0.055 && Math.abs(b) < 0.145) return C.spoke
     // The column: from the hub forward and down into the dash, in a shroud for its far half.
@@ -399,11 +419,16 @@ export function cabinOf(id, inside, outside, { seats, eye, hero = false }) {
     const dHub = Math.hypot(Math.max(dHubXY, 0), Math.max(dHubA, 0)) + Math.min(Math.max(dHubXY, dHubA), 0)
     const dSpokeH = boxSdf(Math.abs(a) - 0.014, Math.abs(c + 0.012) - 0.02, Math.abs(b) - R)
     const lowerW = C.spokes === 'two' ? 0.032 : 0.02
-    const dSpokeV = boxSdf(Math.abs(a) - 0.014, Math.abs(c + R * 0.5) - R * 0.5, Math.abs(b) - lowerW)
+    const dSpokeV = isMarconi
+      ? boxSdf(Math.abs(a) - 0.014, Math.abs(c + R * 0.5) - R * 0.5, Math.abs(b) - lowerW)
+      : boxSdf(Math.abs(a) - 0.014, Math.abs(c + (R + 0.044) * 0.5) - (R - 0.044) * 0.5,
+        Math.abs(Math.abs(b) - (0.012 + 0.010 * clamp((-c - 0.044) / (R - 0.044)))) - 0.0075)
+    const dPaddle = isMarconi ? Infinity
+      : boxSdf(Math.abs(a + 0.024) - 0.006, Math.abs(c - 0.01) - 0.024, Math.abs(Math.abs(b) - (R + 0.009)) - 0.021)
     const dStalk = boxSdf(Math.abs(a + 0.0475) - 0.0125, Math.abs(c - 0.015) - 0.011, Math.abs(Math.abs(b) - 0.10) - 0.045)
     const along = -a, colOff = Math.hypot(c, b), colR = along > 0.12 ? 0.05 : 0.028
     const dCol = Math.max(colOff - colR, Math.max(0.02 - along, along - 0.34))
-    return Math.min(dTorus, dHub, dSpokeH, dSpokeV, dStalk, dCol)
+    return Math.min(dTorus, dHub, dSpokeH, dSpokeV, dStalk, dCol, dPaddle)
   }
   const screenSdf = (X, Y, Z) => {
     const isM = C.screen === 'marconi'

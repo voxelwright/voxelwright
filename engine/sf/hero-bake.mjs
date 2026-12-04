@@ -6,7 +6,7 @@ import { decodeSemanticMask, MASK_VIEWS } from './asset-masks.mjs'
 import { chartHeroMesh } from './hero-atlas.mjs'
 import { crashedFrontLeft, heroCenterOfMass, heroDeformError, heroSilhouette, refineHeroDeformation } from './hero-check.mjs'
 import { buildHeroCabin } from './hero-cabin.mjs'
-import { buildHeroEngineBay, buildHeroWheelArchLiners } from './hero-engine-bay.mjs'
+import { buildHeroEngineBay, buildHeroExhaustTips, buildHeroWheelArchLiners, mergeHeroExtras } from './hero-engine-bay.mjs'
 import { buildHeroGrille, recessGrilleCavity } from './hero-grille.mjs'
 import {
   HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology,
@@ -17,8 +17,8 @@ import { HERO_PART_ID, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { RICHTER_K3_CUTS } from './cars/richter-k3-cuts.mjs'
 
 const masksDir = new URL('./masks/suv/', import.meta.url)
-const reviewedSource = '44a229d88dec44b25fbde8c3665f98aecba5af4f321f3d17739b1a6f15852573'
-const recipeVersion = 'richter-hero:9:curve-sliced:hms1'
+const reviewedSource = '564c527be19a6bf902994db45b53c2b260d05e00787ad465623f4dcaf0b9b4a9'
+const recipeVersion = 'richter-hero:10:lci-curve-sliced:hms1'
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 export function decodeReviewedHeroMask(name, png, expectedDigest) {
@@ -138,12 +138,14 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
 
   const cabin = buildHeroCabin(exterior, { outside, eye, seats })
   if (cabin.clear !== cabin.rays || cabin.panesClear !== cabin.panes || cabin.joined !== cabin.panes - 1 || !cabin.enclosed) {
-    throw new Error(`Richter cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed})`)
+    throw new Error(`Richter cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, eye ${JSON.stringify(eye)})`)
   }
   const engineBay = buildHeroEngineBay(cutSpec.engineBay)
   const wheelLiners = buildHeroWheelArchLiners({ wells: source.wells, ...cutSpec.wheelArchLiners })
-  const grille = cutSpec.grille ? buildHeroGrille(cutSpec.grille) : null
-  const exteriorClean = grille ? recessGrilleCavity(exterior, cutSpec.grille) : exterior
+  const grilleOnly = cutSpec.grille ? buildHeroGrille(cutSpec.grille) : null
+  const exteriorClean = grilleOnly ? recessGrilleCavity(exterior, cutSpec.grille) : exterior
+  // Procedural trim (grille, exhaust tips) shares one draw path through the atlas.
+  const grille = mergeHeroExtras(grilleOnly, cutSpec.exhaustTips ? buildHeroExhaustTips(cutSpec.exhaustTips) : null)
 
   const roles = markRoles(exteriorClean, baked.size, recipe.marks)
   const mesh = chartHeroMesh({
@@ -159,6 +161,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     size: baked.size,
     marks: recipe.marks,
     normalSmoothZones: cutSpec.normalSmoothZones,
+    badges: cutSpec.badges,
   })
   const triangles = mesh.indices.length / 3
   if (triangles < 12000 || triangles > MAX_HMS_TRIANGLES || mesh.layers.some((layer) => !layer.triangles)) {

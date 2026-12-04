@@ -229,7 +229,7 @@ try {
       OEM_MATERIALS[2].coatTint[1] > OEM_MATERIALS[2].coatTint[0] && OEM_MATERIALS[2].coatTint[1] > OEM_MATERIALS[2].coatTint[2] &&
       OEM_MATERIALS[3].anisotropy > 0.9 &&
       near(OEM_MATERIALS[4].roughness, 0.16204336, 1e-4) &&
-      near(OEM_MATERIALS[5].roughness, 0.074839145, 1e-4) && OEM_MATERIALS[5].metallic === 1 &&
+      near(OEM_MATERIALS[5].roughness, 0.16, 1e-4) && OEM_MATERIALS[5].metallic === 1 &&
       JSON.stringify(OEM_LAYER_MATERIAL_ID) === JSON.stringify({
         BODY_PAINT: 4, GLASS: 9, TRIM_MATTE: 7, CHROME_METAL: 5, LAMP: 7, CABIN_SHELL: 8, BADGE_PLATE: 3,
       }), { OEM_LAYER_MATERIAL_ID, m0: OEM_MATERIALS[0], m2: OEM_MATERIALS[2], m4: OEM_MATERIALS[4], m5: OEM_MATERIALS[5] })
@@ -494,7 +494,7 @@ try {
       badge.col[2][2]>.45 && badge.col[2][2]>badge.col[2][0]*4 &&
       badge.col[3][2]<.10 && badge.col[3][0]<.10 &&
       badge.col[4][0]>.75 && badge.col[4][1]>.78 && badge.col[4][2]>.80 &&
-      near(badge.probe[4].roughness, 0.14, 0.02),
+      near(badge.probe[4].roughness, 0.10, 0.02),
       { col: badge.col, ringRough: badge.probe[4].roughness })
 
     const carved = (x,y,z) => (x+.5-12)**2+(y+.5-7)**2+(z+.5-3)**2>2.4**2

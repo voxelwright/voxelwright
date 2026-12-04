@@ -5,6 +5,8 @@ import { HERO_PART_ID } from '../page/hero-limits.mjs'
 
 const TRIM_MATTE = 2
 const CHROME_METAL = 3
+// Engine bay sub-roles read by hero-mesh.ts's ENGINE_BAY shading (0 stays deep undercoat black).
+export const BAY_COVER = 1, BAY_CAP = 2, BAY_FRAME = 3, BAY_TANK = 4
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
 const add = (a, b, s = 1) => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s]
@@ -47,7 +49,7 @@ function spline3(pts, step = 1.2) {
 function createBuilder() {
   const vertices = []
   const triangles = []
-  const gridPatch = (nu, nv, fn, { layer, part, closedU = false, flip = false }) => {
+  const gridPatch = (nu, nv, fn, { layer, part, closedU = false, flip = false, sub: role = 0 }) => {
     const cols = closedU ? nu : nu + 1
     const base = vertices.length
     for (let j = 0; j <= nv; j++) {
@@ -58,6 +60,12 @@ function createBuilder() {
           n: norm(n),
           layer,
           part,
+          sub: role,
+          // Sub-role ranges must carry non-degenerate UVs (HMS1 packing); an oblique planar projection suffices.
+          ...(role ? { uv: [
+            clamp(((p[0] - 130) / 52) * 0.72 + ((p[2] - 15) / 64) * 0.26, 0, 1),
+            clamp(((p[1] - 10) / 32) * 0.66 + ((p[2] - 15) / 64) * 0.22 + ((p[0] - 130) / 52) * 0.1, 0, 1),
+          ] } : {}),
         })
       }
     }
@@ -68,15 +76,22 @@ function createBuilder() {
         const b = base + j * cols + i1
         const c = base + (j + 1) * cols + i1
         const d = base + (j + 1) * cols + i
-        if (flip) {
-          triangles.push({ ids: [a, c, b], layer, part }, { ids: [a, d, c], layer, part })
-        } else {
-          triangles.push({ ids: [a, b, c], layer, part }, { ids: [a, c, d], layer, part })
+        const quad = flip ? [[a, c, b], [a, d, c]] : [[a, b, c], [a, c, d]]
+        for (const ids of quad) {
+          // Collapsed pole rows of the rounded boxes make zero-area slivers; skip them.
+          const [p0, p1, p2] = ids.map((id) => vertices[id].p)
+          if (Math.hypot(...cross(sub(p1, p0), sub(p2, p0))) < 1e-4) continue
+          if (role) {
+            // f16 slivers on the flat faces can still collapse in 16-bit UV; HMS1 rejects those for sub-roles.
+            const [u0, u1, u2] = ids.map((id) => vertices[id].uv.map((x) => Math.round(x * 65535)))
+            if ((u1[0] - u0[0]) * (u2[1] - u0[1]) === (u1[1] - u0[1]) * (u2[0] - u0[0])) continue
+          }
+          triangles.push({ ids, layer, part, sub: role })
         }
       }
     }
   }
-  const sweep = (path, profile, { layer, part, up = [0, 1, 0] }) => {
+  const sweep = (path, profile, { layer, part, up = [0, 1, 0], sub: role = 0 }) => {
     const m = profile.length
     gridPatch(m, path.length - 1, (u, v) => {
       const idx = Math.round(v * (path.length - 1))
@@ -92,7 +107,7 @@ function createBuilder() {
       const pos = add(add(p, side, pu), bin, pv)
       const n = norm(add(side.map((x) => x * pu), bin, pv))
       return { p: pos, n }
-    }, { layer, part, closedU: true })
+    }, { layer, part, closedU: true, sub: role })
   }
   return { vertices, triangles, gridPatch, sweep }
 }
@@ -119,7 +134,7 @@ export function buildHeroEngineBay({
   const ry = (y) => y0 + (y - 15.5) * sy
   const rz = (dz) => mid + dz * sz
 
-  const box = (lo, hi, layer, r = 0.6) => {
+  const box = (lo, hi, layer, r = 0.6, role = 0) => {
     const a = [rx(lo[0]), ry(lo[1]), rz(lo[2])]
     const d = [rx(hi[0]), ry(hi[1]), rz(hi[2])]
     const c = [0, 1, 2].map((i) => (a[i] + d[i]) * 0.5)
@@ -130,14 +145,17 @@ export function buildHeroEngineBay({
       const th = i * Math.PI * 2, ph = -Math.PI / 2 + j * Math.PI
       const dir = [sg(Math.cos(ph)) * sg(Math.cos(th)), sg(Math.sin(ph)), sg(Math.cos(ph)) * sg(Math.sin(th))]
       return { p: c.map((v, k) => v + h[k] * dir[k]), n: norm(dir.map((v, k) => v / h[k])) }
-    }, { layer, part, closedU: true })
+    }, { layer, part, closedU: true, sub: role })
   }
 
   // Inline-6 block, sump, ribbed valve cover, 6 curved intake runners, and plenum.
   box([147, 17.5, -9.5], [167, 30, 6], TRIM_MATTE, 0.35)
   box([146.5, 15.5, -8], [168, 18, 5], TRIM_MATTE, 0.3)
-  box([148, 29.6, -8.2], [166.5, 32.6, 4.6], CHROME_METAL, 0.3)
-  for (let x = 150; x < 166; x += 4.8) box([x, 32.2, -7.4], [x + 0.6, 33.0, 3.8], CHROME_METAL, 0.6)
+  // B58-style satin graphite engine cover with twin raised ridges, oil filler and dipstick caps in yellow.
+  box([148, 29.6, -8.2], [166.5, 33.4, 4.6], TRIM_MATTE, 0.3, BAY_COVER)
+  for (const dz of [-5.4, 1.8]) box([149.5, 33.0, dz], [165, 34.2, dz + 1.2], TRIM_MATTE, 0.5, BAY_COVER)
+  box([150.8, 33.4, -3.0], [153.8, 35.4, 0.0], TRIM_MATTE, 1, BAY_CAP)
+  box([160.6, 33.2, 6.4], [161.6, 34.6, 7.4], TRIM_MATTE, 1, BAY_CAP)
   for (let k = 0; k < 6; k++) {
     const x = rx(149.6 + k * 2.9)
     const runner = spline2([[0, 0], [2.2, 2.6], [5.6, 2.8], [8.6, 0.8]], 1.4)
@@ -145,6 +163,14 @@ export function buildHeroEngineBay({
     b.sweep(runner, [[0.55 * sx, 0], [0, 0.55 * sy], [-0.55 * sx, 0], [0, -0.55 * sy]], { layer: CHROME_METAL, part, up: [1, 0, 0] })
   }
   box([147, 25, 13.6], [167, 31, 18.4], TRIM_MATTE, 0.4)
+  // Turbo charge pipe from the hot side up and forward into the intercooler run.
+  b.sweep(spline3([[rx(158), ry(23.5), rz(-10.5)], [rx(163), ry(26.5), rz(-14.5)], [rx(168), ry(30.5), rz(-16.5)], [rx(171), ry(31.5), rz(-18.5)]], 1.5),
+    [[1.1 * sx, 0], [0, 1.1 * sy], [-1.1 * sx, 0], [0, -1.1 * sy]], { layer: CHROME_METAL, part, up: [0, 0, 1] })
+  // Translucent coolant expansion tank and brake fluid reservoir, each with a yellow cap.
+  box([167.6, 27.4, 12.6], [172.6, 33.2, 20.2], TRIM_MATTE, 0.35, BAY_TANK)
+  box([168.8, 32.8, 14.8], [171.6, 35.0, 18.0], TRIM_MATTE, 1, BAY_CAP)
+  box([140.2, 33.0, -14.2], [143.6, 36.4, -9.6], TRIM_MATTE, 0.35, BAY_TANK)
+  box([141.0, 36.2, -12.8], [142.8, 37.4, -11.0], TRIM_MATTE, 1, BAY_CAP)
 
   // Twin strut towers and cross-bay strut brace.
   for (const dz of [-22.5, 22.5]) {
@@ -171,7 +197,7 @@ export function buildHeroEngineBay({
     box([175.1, ry - 0.35, -19.2], [176.1, ry + 0.35, 19.2], TRIM_MATTE, 0.35)
   }
   box([175.0, 17.2, -1.0], [176.3, 32.6, 1.0], TRIM_MATTE, 0.25)
-  // Twin recessed cooling fan shroud rings inside the radiator bay.
+  // Twin cooling fan shroud rings sit behind the radiator core, where a fan belongs.
   for (const dz of [-9.6, 9.6]) {
     const zc = rz(dz)
     const yc = ry(24.9)
@@ -179,19 +205,23 @@ export function buildHeroEngineBay({
       const a = i * Math.PI * 2
       const rad = (5.6 - j * 1.1) * Math.min(sy, sz)
       return {
-        p: [rx(175.2 + (1 - j) * 0.7), yc + Math.sin(a) * rad, zc + Math.cos(a) * rad],
+        p: [rx(172.2 + (1 - j) * 0.7), yc + Math.sin(a) * rad, zc + Math.cos(a) * rad],
         n: [0.85, Math.sin(a) * 0.5, Math.cos(a) * 0.5],
       }
     }, { layer: TRIM_MATTE, part, closedU: true })
   }
   // Battery, airbox, hoses, firewall, and inner fender aprons.
   box([139.4, 31, 15], [145.4, 38, 24], TRIM_MATTE, 0.3)
-  box([167.5, 29, -24], [174, 36, -13], TRIM_MATTE, 0.45)
+  box([167.5, 29, -24], [174, 36, -13], TRIM_MATTE, 0.45, BAY_COVER)
   b.sweep(spline3([[rx(173.5), ry(22), rz(-12)], [rx(170), ry(20), rz(-10)], [rx(167), ry(21), rz(-8.6)]], 1.4),
     [[0.8, 0], [0, 0.8], [-0.8, 0], [0, -0.8]], { layer: TRIM_MATTE, part, up: [0, 1, 0] })
   b.sweep(spline3([[rx(173.5), ry(31), rz(12)], [rx(170.5), ry(33), rz(9)], [rx(167.5), ry(31.5), rz(6.2)]], 1.4),
     [[0.8, 0], [0, 0.8], [-0.8, 0], [0, -0.8]], { layer: TRIM_MATTE, part, up: [0, 1, 0] })
-  b.gridPatch(4, 3, (i, j) => ({ p: [rx(138.6), ry(16 + 21 * j), rz(-25 + 50 * i)], n: [1, 0, 0] }), { layer: TRIM_MATTE, part })
+  // Firewall bulkhead with a raked cowl lip, body-grey like the frame rails.
+  b.gridPatch(4, 3, (i, j) => ({ p: [rx(138.6), ry(16 + 18 * j), rz(-25 + 50 * i)], n: [1, 0, 0] }), { layer: TRIM_MATTE, part, sub: BAY_FRAME })
+  b.gridPatch(4, 1, (i, j) => ({ p: [rx(138.6 + 3.2 * j), ry(34 + 3.4 * j), rz(-25 + 50 * i)], n: [0.73, 0.68, 0] }), { layer: TRIM_MATTE, part, sub: BAY_FRAME })
+  // Longitudinal frame rails along the bay floor, outboard of the engine.
+  for (const side of [-1, 1]) box([140, 15.4, side * 23.6 - 1.6], [176.4, 19.6, side * 23.6 + 1.6], TRIM_MATTE, 0.2, BAY_FRAME)
   // Dark lower chassis subframe crossmember beneath the inline-6 so cleaved engine bays sit on solid framing.
   box([141.5, 14.2, -23.5], [174.5, 16.0, 23.5], TRIM_MATTE, 0.2)
   // Double-sided dark inner fender aprons tucked strictly inside the exterior hood & fender envelope.
@@ -258,4 +288,44 @@ export function buildHeroWheelArchLiners({
     }
   }
   return { vertices: b.vertices, triangles: b.triangles }
+}
+
+/**
+ * Symmetric chrome exhaust tips: an outer sleeve, a bright front lip and a dark bore, one per `tips` entry and its
+ * mirror across `mid`. Built procedurally because reducing the source rings left one tip with 12% more chrome.
+ * `x` is the lip's rearmost face (fine cells, rear at 0); the sleeve and bore run forward into the bumper by `depth`.
+ */
+export function buildHeroExhaustTips({ tips, x, depth = 1.6, mid, segments = 16, part = HERO_PART_ID.REAR_BUMPER }) {
+  const b = createBuilder()
+  for (const { z, y, r, rIn } of tips) {
+    for (const side of [-1, 1]) {
+      const zc = mid + side * Math.abs(z - mid)
+      const ring = (radius, xr) => (u) => {
+        const a = u * Math.PI * 2
+        return [xr, y + Math.sin(a) * radius, zc + Math.cos(a) * radius]
+      }
+      const strip = (inner, outer, normal, layer) => b.gridPatch(segments, 1, (u, v) => {
+        const p = v === 0 ? inner(u) : outer(u)
+        const a = u * Math.PI * 2
+        return { p, n: normal(a) }
+      }, { layer, part, closedU: true })
+      // Sleeve (outward-facing), lip (rear-facing), bore (inward-facing, dark).
+      strip(ring(r, x + depth), ring(r, x), (a) => [0, Math.sin(a), Math.cos(a)], CHROME_METAL)
+      strip(ring(r, x), ring(rIn, x), () => [-1, 0, 0], CHROME_METAL)
+      strip(ring(rIn, x), ring(rIn, x + depth), (a) => [0, -Math.sin(a), -Math.cos(a)], TRIM_MATTE)
+    }
+  }
+  return { vertices: b.vertices, triangles: b.triangles }
+}
+
+/** Concatenate procedural extras (each `{ vertices, triangles }` with local ids) into one. */
+export function mergeHeroExtras(...extras) {
+  const vertices = [], triangles = []
+  for (const extra of extras) {
+    if (!extra) continue
+    const base = vertices.length
+    vertices.push(...extra.vertices)
+    for (const t of extra.triangles) triangles.push({ ...t, ids: t.ids.map((id) => id + base) })
+  }
+  return vertices.length ? { vertices, triangles } : null
 }

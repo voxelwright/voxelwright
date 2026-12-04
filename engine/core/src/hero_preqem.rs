@@ -1084,12 +1084,14 @@ impl PreMesh {
         }
 
         // Lock vertices on semantic/panel boundaries, sharp creases (> crease_deg),
-        // or high-detail material labels (CHROME=3, LAMP=4, BADGE_PLATE=6).
+        // or high-detail material labels (CHROME=3, BADGE_PLATE=6). Interior LAMP (4)
+        // vertices fair like paint so lenses read as smooth sculpted glass; their
+        // borders stay locked because they touch a second label.
         let mut locked = vec![false; v_count];
         for v in 0..v_count {
             if v_labels[v].count_ones() != 1
                 || v_parts[v].count_ones() != 1
-                || (v_labels[v] & ((1 << 3) | (1 << 4) | (1 << 6))) != 0
+                || (v_labels[v] & ((1 << 3) | (1 << 6))) != 0
             {
                 locked[v] = true;
             }

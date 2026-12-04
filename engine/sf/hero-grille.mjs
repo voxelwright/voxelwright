@@ -58,6 +58,14 @@ function kidneyOuterProfile(spec) {
   ]
 }
 
+/**
+ * The kidney aperture outline in `(dz, y)` fine cells, grown outward by `grow` (negative shrinks), so masks and
+ * label cuts can follow the exact parametric surround instead of a rectangle that peeks out past its corners.
+ */
+export function kidneyApertureLoop(spec, grow = 0) {
+  return insetLoop2D(kidneyOuterProfile(spec), -grow)
+}
+
 /** Insets a closed 2D `(dz, y)` clockwise loop inward by `amount` along smoothed miter normals. */
 function insetLoop2D(pts, amount) {
   const n = pts.length
@@ -309,11 +317,12 @@ export function buildHeroGrille(spec) {
   // ── 2. Connected one-piece pearl-chrome center bridge + gloss-black camera accent ──
   const h = spec.yTop - spec.yBot
   const brHalfZ = spec.innerZ + 0.12
-  const camHalfZ = Math.min(0.62, spec.innerZ * 0.46)
+  // G01 LCI: a slim bright one-piece bridge joins the kidneys; the camera is only a tiny dark dot in it.
+  const camHalfZ = Math.min(0.22, spec.innerZ * 0.34)
   const bridgeTopY = spec.yTop - h * 0.11
   const bridgeBotY = spec.yBot + h * 0.13
-  const camTopY = spec.yTop - h * 0.24
-  const camBotY = spec.yBot + h * 0.25
+  const camTopY = spec.yTop - h * 0.42
+  const camBotY = spec.yBot + h * 0.47
 
   const bridgeFrontQuad = (z0, z1, y0, y1, proudOffset, layer) => {
     const p0 = [grilleNoseX(spec, y0, Math.abs(z0)) + proudOffset, y0, mid + z0]

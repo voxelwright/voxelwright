@@ -273,10 +273,12 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
       }
     }
   }
-  const panesClear = loops.filter(({ centroid }) => !hits(eyeFine, centroid)).length
+  const blocked = loops.filter(({ centroid }) => hits(eyeFine, centroid))
+  const panesClear = loops.length - blocked.length
   return {
     layer: CABIN_SHELL, part: HERO_PART_ID.COCKPIT, vertices, triangles,
     panesClear, panes: loops.length, clear, rays, clear40Cm, rays40Cm,
     clearEye: clear - clear40Cm, raysEye: rays - rays40Cm, joined, enclosed: fit.enclosed,
+    blockedPanes: blocked.map(({ centroid }) => centroid.map((x) => +x.toFixed(1))),
   }
 }

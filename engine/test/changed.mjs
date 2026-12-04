@@ -106,6 +106,7 @@ export const OUTSIDE_RUNNERS = {
   // Standalone GPU / static-player checks (run directly on a GPU host)
   'avbd-rubble.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU compute check for avbd-rubble.ts' },
   'combat-tools.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU combat/sports pass check' },
+  'hero-render.mjs': { kind: 'gpu-standalone', reason: 'offscreen WebGPU proof of the HMS1 hero renderer (car materials and lighting)' },
   'dynamic-shadows.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for dynamic-shadows.ts' },
   'froxel-fog.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for froxel-fog.ts' },
   'gi.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU check for gi.ts' },

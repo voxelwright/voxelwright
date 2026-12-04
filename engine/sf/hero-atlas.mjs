@@ -115,7 +115,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null, wheelLiners = null, grille = null, glb, normalAxes, size, marks, normalSmoothZones = [] }) {
+export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null, wheelLiners = null, grille = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -277,9 +277,12 @@ export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null
     fan.transferred = dot(sourceNormal,fan.normal) >= CREASE ? sourceNormal : fan.normal
   }
 
-  const CREASE_FAIR = Math.cos(24 * Math.PI / 180)
+  // Smooth layers: paint, glass and lamp lenses. Their transferred source normals carry AI-GLB
+  // micro-noise, so they keep only a light share of it before the multi-pass fairing below.
+  const SMOOTH_LAYER = (layer) => layer <= 1 || layer === 4
+  const CREASE_FAIR = Math.cos(32 * Math.PI / 180)
   for (const fan of fans.values()) {
-    if (fan.layer <= 1) fan.transferred = unit(blend([fan.transferred, fan.normal], [0.30, 0.70]))
+    if (SMOOTH_LAYER(fan.layer)) fan.transferred = unit(blend([fan.transferred, fan.normal], [0.18, 0.82]))
   }
 
   // Bilateral smoothing follows each connected paint or glass fan.
@@ -287,12 +290,12 @@ export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null
   // interior of each side. Spatial weights keep dense microfacets from
   // pulling the highlights away from larger nearby panels.
   for (const { fans: corners, chart } of faces) {
-    if (chart.layer > 1) continue
+    if (!SMOOTH_LAYER(chart.layer)) continue
     for (const fan of corners) for (const other of corners) {
       if (fan !== other && dot(fan.normal,other.normal) >= CREASE_FAIR) fan.neighbors.add(other)
     }
   }
-  for (let pass = 0; pass < 24; pass++) {
+  for (let pass = 0; pass < 52; pass++) {
     for (const fan of fans.values()) {
       if (!fan.neighbors.size) continue
       const sum = fan.transferred.map((x) => x * 0.35)
@@ -359,8 +362,8 @@ export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null
   // Match both sides of the roundel seam to the receiving panel. Its
   // raised source boss has bevel normals that would outline the polygon.
   const roundelPanels = [
-    { center: [182.65,37.8,46], normal: unit([.38,.925,0]) },
-    { center: [3.64,43.06,46], normal: unit([-.98,-.20,0]) },
+    { center: badges?.front?.centre ?? [182.65,37.8,46], normal: unit(badges?.front?.normal ?? [.38,.925,0]) },
+    { center: badges?.rear?.centre ?? [3.64,43.06,46], normal: unit(badges?.rear?.normal ?? [-.98,-.20,0]) },
   ]
   const badgeFans = new Set(faces.filter(({chart}) => chart.role === HERO_SUBROLE.ROUNDEL).flatMap(({fans}) => fans))
   for (const fan of fans.values()) {

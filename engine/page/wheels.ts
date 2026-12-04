@@ -591,7 +591,8 @@ function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
   const M_DUST: Meta = [0, 0, 0.25, 0.78]
   const M_ROTOR: Meta = [1, 1, 0.85, 0.42]
   const M_HAT: Meta = [1, 0.6, 0.4, 0.6]
-  const M_CALIPER: Meta = [0, 0.14, 0.56, 0.18]
+  // Anodised calipers never glow: heat glow belongs to the rotor alone.
+  const M_CALIPER: Meta = [0, 0, 0.28, 0.36]
   const M_CAP: Meta = [1, 0, 0.62, 0.22]
 
   // How much of the wheel the rim is (0.64 a tall tyre; 0.72 a low one): the bead seat's radius.
@@ -1516,7 +1517,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           let wreckCamber = 0
           let wreckToe = 0
           const axScale = isWrecked ? 1.06 : 1.0
-          const ayScale = isWrecked ? 0.80 : 1.0
+          const ayScale = isWrecked ? 0.86 : 1.0
           const effR = radius * ayScale
           if (isWrecked) {
             const camPattern = [0.12, -0.10, -0.09, 0.11]
@@ -1525,7 +1526,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             wreckToe = toePattern[i & 3] ?? 0
             // Drop every deflated melted tire cleanly onto groundY so all 4 corners visibly meet the asphalt and support the hulk!
             const wreckSusp = (groundY + effR + 0.06 - restW[1]) / Math.max(0.35, bodyUp[1])
-            ws.susp = Math.max(-2.85, Math.min(maxBump * 0.95, wreckSusp))
+            ws.susp = Math.max(-1.25, Math.min(maxBump * 0.95, wreckSusp))
           }
           const wheelSteer = (foot.steers ? targetSteer : 0) + toe + wreckToe
           ws.steer = wheelSteer

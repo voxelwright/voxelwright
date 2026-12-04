@@ -1059,6 +1059,20 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           cover: 0.34 + 0.07 * s3, late: 0.0, wind: 0.74, drift: smokeDrift,
         })
       }
+      if (Math.random() < wdt * (5 + 3 * s3)) {
+        // Upper layer: the column cools into broad, paler grey smoke above the charcoal core, so the plume reads in layers.
+        const ash = rnd(0.27, 0.36)
+        puff([
+          at[0] + ox * 0.2 + (Math.random() - 0.5) * 3.0,
+          at[1] + 3.2,
+          at[2] + oz * 0.2 + (Math.random() - 0.5) * 3.0,
+        ], 1.6, rnd(2.0, 4.2), rnd(8, 12), {
+          size: rnd(3.4, 4.6), grow: rnd(5.8, 7.8), life: rnd(3.0, 4.2),
+          heat: 0, cool: 0, rise: 12, drag: 1.45,
+          colour: [ash * 1.02, ash, ash * 0.97],
+          cover: 0.20 + 0.05 * s3, late: 0.12, wind: 0.86, drift: smokeDrift,
+        })
+      }
       // Redraw 6 asymmetrically positioned, varied-height flickering flame tongues rooted in the open engine bay
       // (`cover: 0.24, heat >= 0.82` on the primary tongue drives `lights()` firelight), bridging smoothly into the underlit billows.
       puff([at[0], at[1] - 0.10, at[2]], 0, 0, 0, {

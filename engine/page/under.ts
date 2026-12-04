@@ -156,7 +156,7 @@ ${SHADER_PROBE_FIND_WGSL}
         // Dark under a thing on the ground, none for one a couple of metres up; a little wider than the thing.
         const dark = isScorch
           ? Math.min(0.92, s.scorch! * scorchScale) * Math.max(0, 1 - s.lift / 28)
-          : Math.min(0.95, 0.6 * light * contactScale) * Math.max(0, 1 - s.lift / 20)
+          : Math.min(0.95, 0.82 * light * contactScale) * Math.max(0, 1 - s.lift / 20)
         if (dark <= 0.01) continue
         // Moved a little the way the sun's shadow falls (`sun` is towards the sun), as far as half its height would throw it.
         // In night or darkroom studio lighting (`sun[1] <= 0.05`), center the contact occlusion shadow directly under the chassis & tires!

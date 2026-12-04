@@ -3099,7 +3099,8 @@ async function main() {
         const hero = source?.hero
         const thermal = source && hero ? { field: hero.skin.heat, rest: engineVentRest(source, at, source.texOffset ?? [0, 0, 0]),
           bodyLength: Math.max(hero.original.size[0], hero.original.size[2]) } : undefined
-        if (source) smoke.engine(engineVent(source, at), level, dt, engineOut(source), thermal)
+        // A burned-out hulk burns from its engine bay (the bonnet point over it), not from the nose face a crash vents through.
+        if (source) smoke.engine((source.charred ?? 0) >= 0.9 ? at : engineVent(source, at), level, dt, engineOut(source), thermal)
         else smoke.engine(at, level, dt)
       },
       rain: () => march.rain,

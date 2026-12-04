@@ -10,9 +10,9 @@ export const DEFAULT_RICHTER_GLB = join(
   '.village',
   'engine',
   'asset-bench',
-  '2026-11-28-kill-test',
-  'fal-out',
-  'bmw-views2-colour.glb',
+  'richter-k3-v2',
+  'out',
+  'richter-k3-lci.glb',
 )
 
 export const RICHTER_PODIUM_SHOTS = [

@@ -494,7 +494,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         if (!instance) return { offset: off(side * (len * 0.5 + 12),front ? 0.5 : 1.5,0),
           lookOffset: off(side * len * 0.42,-0.5,0), fov: 35 }
         // Centers in the reviewed real-GLB hero mesh's fine-cell coordinate system.
-        const [x,y,z] = front ? [182.25,38.4,46] : [3.64,43.06,46]
+        const [x,y,z] = front ? [182.2,36.1,45] : [5.6,43.55,45]
         const matrix = instance.worldMat
         const center = handle.origin
         const target: [number,number,number] = [0,1,2].map(i =>
@@ -720,8 +720,10 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
             // Calibrated FL corner + hood-lip impact: unmistakable 3D crumpled sheet-metal buckling (popped FL hood
             // corner crease, crushed FL fender flare, dark shattered FL headlamp recess, bold spiderweb windshield
             // crack < 0.72, planted tilted FL wheel, and Stage-1 crisp white radiator steam hoodDamage ~0.46).
-            await actions.setDamage(handle, { corner: 'fl', speed: 108, push: 9200, count: 1 }, host)
-            await actions.setDamage(handle, { corner: 'fl-hood', speed: 94, push: 6800, up: 2.6, count: 1 }, host)
+            await actions.setDamage(handle, { corner: 'fl', speed: 116, push: 10200, count: 1 }, host)
+            await actions.setDamage(handle, { corner: 'fl-hood', speed: 98, push: 7400, up: 2.6, count: 1 }, host)
+            // A low bumper-corner blow drives the crush back into the fender and sheds plastic and paint shards.
+            await actions.setDamage(handle, { corner: 'fl', speed: 104, push: 8400, up: -3.2, count: 1 }, host)
             await sleep(1450)
             await nextFrames(4)
             return { scenario, ok: true }

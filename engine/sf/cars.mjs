@@ -217,7 +217,7 @@ const mostOf = (kinds, paint) => { const n = new Map(); for (const k of kinds) i
 /** Real-world proportions & GLB presets for `--baked <dir>` true-surface GLB baking (#262). */
 const BAKED_SPECS = {
   saloon: { glbs: ['marconi-3.glb', 'saloon.glb', 'tesla-views2-colour.glb'], fitTall: 0.307, fitWide: 0.3945, panoramicRoof: true, bilateralIters: 3 },
-  suv: { glbs: ['richter-k3.glb', 'suv.glb', 'bmw-views2-colour.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5, hero: true },
+  suv: { glbs: ['richter-k3-lci.glb', 'richter-k3.glb', 'suv.glb', 'bmw-views2-colour.glb', 'bmw-views2.glb'], fitTall: 0.357, fitWide: 0.4013, panoramicRoof: false, bilateralIters: 5, hero: true },
 }
 
 function runCli(argv = process.argv.slice(2)) {
@@ -396,11 +396,11 @@ function runCli(argv = process.argv.slice(2)) {
     }
     let motor = tuneMotor(id, t.living.motor)
     // Their drawn wheels as the reference photos show the cars' own (page/wheels.ts): the Marconi 3's silver
-    // twenty-inch turbine wheels on low tyres with red calipers, the Richter K3's dark grey double-spoke Y wheels
+    // twenty-inch turbine wheels on low tyres with red calipers, the Richter K3's bright machined double-spoke Y wheels with cobalt calipers
     // with crimson epicenter centre caps.
     const WHEELS = {
       saloon: { spokes: 10, swept: 0.4, wide: 0.085, rim: [0.76, 0.77, 0.8], caliper: [0.66, 0.07, 0.05], cap: [0.16, 0.16, 0.17], size: 0.72 },
-      suv: { spokes: 5, paired: true, rim: [0.42, 0.42, 0.44], caliper: [0.08, 0.34, 0.88], cap: [0.58, 0.12, 0.16], size: 0.7 },
+      suv: { spokes: 5, paired: true, rim: [0.60, 0.62, 0.66], caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16], size: 0.72 },
     }
     if (motor && WHEELS[id]) motor = { ...motor, wheels: WHEELS[id] }
     let eye = t.living.eye
@@ -421,7 +421,7 @@ function runCli(argv = process.argv.slice(2)) {
     wrote(id, skipCabin ? mergePrimaryWithExistingCabin(builtRecord, existingCabin) : builtRecord)
   }
   kept('saloon', join(shelf, '1cb43f52cfc96e74e974e0a7.json'), 'Marconi 3', 'car', ['white', 'black', 'red', 'navy', 'silver'])
-  kept('suv', join(shelf, '3fa7e950af55009f59480a4c.json'), 'Richter K3', 'car', ['white', 'black', 'green', 'beige', 'navy'])
+  kept('suv', join(shelf, '3fa7e950af55009f59480a4c.json'), 'Richter K3', 'car', ['white', 'black', 'green', 'beige', 'navy', 'red'])
   kept('hatch', join(root, 'make/kept/0782ba87f3267813204077d0.json'), 'blue saloon', 'car', ['red', 'silver', 'white', 'taxi', 'green'])
 
   // ── The fleet, written by hand (sf/fleet.mjs): what no kept record has ──

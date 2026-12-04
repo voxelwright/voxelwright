@@ -445,8 +445,8 @@ export const OEM_MATERIALS_PACKED = [
   { baseColor: [0.985822, 0.98200816, 0.939524], roughness: 0.17416704, opticalLength: 400.0, coatRoughness: 0.40363684, metalCoat: 0x398d3b6a, flopRG: 0x377f37af, flopBPower: 0x387e376e, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x3b6e3e00 },
   // [4] Solid gloss
   { baseColor: [0.28685722, 0.013863142, 0.009200673], roughness: 0.16204336, opticalLength: 400.0, coatRoughness: 0.1582081, metalCoat: 0x2cd70000, flopRG: 0x23193497, flopBPower: 0x3c0020b6, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
-  // [5] Chrome (Johnson & Christy Cr)
-  { baseColor: [0.5331187, 0.5359886, 0.54059434], roughness: 0.074839145, opticalLength: 400.0, coatRoughness: 0.18, metalCoat: 0x00003c00, flopRG: 0x384a3844, flopBPower: 0x3c003853, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [5] Bright brushed pearl chrome (kidney surrounds, badge rings, exhaust tips)
+  { baseColor: [0.92, 0.93, 0.95], roughness: 0.16, opticalLength: 400.0, coatRoughness: 0.18, metalCoat: 0x00003c00, flopRG: 0x384a3844, flopBPower: 0x3c003853, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
   // [6] Tire rubber
   { baseColor: [0.024, 0.022, 0.021], roughness: 0.82, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x25a22625, flopBPower: 0x3c002560, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
   // [7] Black trim
@@ -850,9 +850,10 @@ fn frontOptics(uv: vec2f, outward: f32, parallax: vec2f, footprint: vec2f) -> Fr
   let dOuter = min(min(min(dOut0, dOut1), min(dOut2, dOut3)), dOut4);
 
   let dDrl = min(dInner, dOuter);
-  let drl = aaEdge(dDrl - 0.027, frontAA);
-  let drlCore = aaEdge(dDrl - 0.012, frontAA);
-  let drlGlow = exp(-max(dDrl - 0.027, 0.0) * 30.0) * (1.0 - visor);
+  // Crisp light-guide blades: narrow body, hot core, short halo (the two L shapes stay separate).
+  let drl = aaEdge(dDrl - 0.022, frontAA);
+  let drlCore = aaEdge(dDrl - 0.010, frontAA);
+  let drlGlow = exp(-max(dDrl - 0.022, 0.0) * 42.0) * (1.0 - visor);
 
   // View-dependent interior parallax planes recessed behind the outer polycarbonate coat.
   let shelfUV = vec2f(x, y) - parallax * 0.050;
@@ -958,8 +959,8 @@ struct Roundel { colour: vec3f, metal: f32, rough: f32, ring: f32, disc: f32 }
 fn roundel(uv: vec2f, aa: f32) -> Roundel {
   let p = (uv - .5) * 2.5;
   let r = length(p);
-  let outerRing = aaEdge(abs(r - .905) - .046, aa);
-  let innerRing = aaEdge(abs(r - .755) - .022, aa);
+  let outerRing = aaEdge(abs(r - .900) - .056, aa);
+  let innerRing = aaEdge(abs(r - .755) - .026, aa);
   let ring = max(outerRing, innerRing);
   let bevelGroove = max(
     aaEdge(abs(r - .845) - .016, aa),
@@ -972,15 +973,15 @@ fn roundel(uv: vec2f, aa: f32) -> Roundel {
   // Radial CNC machining sheen across the anodized enamel and concentric brushed chrome rings.
   let polar = p / max(r, .01);
   let spun = .76 + .24 * (polar.x * polar.x);
-  let lathe = .84 + .16 * abs(polar.y * .75 + polar.x * .66);
+  let lathe = .90 + .10 * abs(polar.y * .75 + polar.x * .66);
   let darkAnod = vec3f(.024, .030, .038) * (1.0 - .45 * bevelGroove);
   let cobalt = vec3f(.038, .21, .78) * spun;
   let ruby = vec3f(.74, .028, .048) * spun;
-  let chrome = vec3f(.92, .95, .98) * lathe;
+  let chrome = vec3f(.97, .98, 1.0) * lathe;
   var colour = mix(darkAnod, cobalt, crescent);
   colour = mix(colour, ruby, hub);
   colour = mix(colour, chrome, ring);
-  return Roundel(colour, mix(.14, .95, ring), mix(.26, .14, ring), ring, aaEdge(r - .955, aa));
+  return Roundel(colour, mix(.14, .97, ring), mix(.26, .10, ring), ring, aaEdge(r - .955, aa));
 }
 fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
   let q = p * 0.72;
@@ -1073,11 +1074,13 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let width = abs(du.x) + abs(dv.x);
         let shut = aaEdge(seam-.018,width);
         let bevel = sign(uv.x-0.5)*(aaEdge(seam-.035,width)-shut);
-        let darkening = 1.0 - clamp(.26 * knobs.paint1.z,0,.9) * shut;
+        // A panel gap reads as a thin dark line; a strong bevel tilt lit it up as a pale stripe instead.
+        let darkening = 1.0 - clamp(.62 * knobs.paint1.z,0,.9) * shut;
         m.albedo *= darkening;
         m.flopColor *= darkening;
-        m.ao -= .10 * shut;
-        m.normal = normalize(n + .12*bevel*t*inverseSqrt(max(dot(t,t),1e-14)));
+        m.ao -= .22 * shut;
+        m.coat *= 1.0 - .7 * shut;
+        m.normal = normalize(n + .05*bevel*t*inverseSqrt(max(dot(t,t),1e-14)));
       }
       if (front && in.supportScuff.w > 0.12) {
         let foldAmt = smoothstep(0.10, 0.52, in.supportScuff.w);
@@ -1127,7 +1130,10 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       let towardRear = select(longitudinal,1.0-longitudinal,(mode & 8u) == 0u);
       let smoked = mix(vec3f(.48,.50,.52),vec3f(.25,.27,.29),smoothstep(.46,.85,towardRear));
       m.dispersion = select(vec3f(.96,.97,.98),smoked,front);
-      m.dielectric = .048;
+      // Raked windshield reads as laminated glass with a stronger sky sheen than the side panes.
+      let axialN = select(in.restNormal.x,in.restNormal.z,obj.state.w > .5);
+      let forwardN = select(axialN,-axialN,(mode & 8u) != 0u);
+      m.dielectric = mix(.048,.072,smoothstep(.28,.5,forwardN));
       m.dispersion = mix(vec3f(1),m.dispersion,knobs.glass0.x);
       if (obj.state.y > 0.0) {
         let delta = in.rest-obj.crackCenter.xyz;
@@ -1164,9 +1170,11 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           // Deep recessed dark horizontal radiator / active shutter slats behind 3D kidney bars.
           let slatPhase = fract(in.rest.y * 0.85);
           let slatFace = smoothstep(0.14, 0.30, slatPhase) * (1.0 - smoothstep(0.68, 0.84, slatPhase));
+          // Matte black plastic, as on the real grille: no coat, so the studio tubes do not streak across the slats.
           m.albedo = mix(vec3f(0.005, 0.006, 0.008), vec3f(0.015, 0.017, 0.021), slatFace);
-          m.rough = mix(0.74, 0.36, slatFace);
-          m.metal = 0.06;
+          m.rough = mix(0.88, 0.72, slatFace);
+          m.metal = 0.02;
+          m.coat = 0.0;
           m.ao *= mix(0.45, 0.85, slatFace);
         } else if (isCenterLower) {
           // Recessed M-Sport lower center honeycomb mesh + crisp horizontal structural splitter bar.
@@ -1210,6 +1218,32 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           m.albedo = mix(vec3f(0.009, 0.010, 0.012), vec3f(0.030, 0.032, 0.036), coreVal);
           m.rough = mix(0.94, 0.64, coreVal);
           m.metal = mix(0.04, 0.22, coreVal);
+        }
+        if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u) {
+          if (sub == 1u) {
+            // Satin graphite engine cover and airbox with a faint cast grain.
+            let grain = deformNoise(in.rest * 1.7);
+            m.albedo = mix(vec3f(0.050, 0.052, 0.056), vec3f(0.072, 0.074, 0.079), grain);
+            m.rough = 0.46;
+            m.coat = 0.0;
+            m.dielectric = 0.04;
+          } else if (sub == 2u) {
+            // Service caps: oil filler, dipstick, coolant and brake fluid in OEM yellow.
+            m.albedo = vec3f(0.78, 0.55, 0.04);
+            m.rough = 0.38;
+            m.metal = 0.0;
+            m.dielectric = 0.045;
+          } else if (sub == 3u) {
+            // Firewall, cowl lip and frame rails in body-shell grey primer.
+            m.albedo = vec3f(0.11, 0.112, 0.118);
+            m.rough = 0.62;
+            m.dielectric = 0.04;
+          } else if (sub == 4u) {
+            // Translucent off-white fluid reservoirs.
+            m.albedo = vec3f(0.50, 0.49, 0.45);
+            m.rough = 0.34;
+            m.dielectric = 0.045;
+          }
         }
       }
     }
@@ -1306,10 +1340,10 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           // Recessed dark bi-LED projector domes.
           housingCol = mix(housingCol, vec3f(0.012, 0.016, 0.028), optics.projDome);
           housingRough = mix(housingRough, 0.08, optics.projDome);
-          // Dark brushed-gunmetal internal reflector shelves & projector shrouds (deep smoked look).
-          housingCol = mix(housingCol, vec3f(0.20, 0.23, 0.28), optics.shelf);
-          housingMetal = mix(housingMetal, 0.80, optics.shelf);
-          housingRough = mix(housingRough, 0.26, optics.shelf);
+          // Bright vacuum-metallised silver reflector shelves & projector shrouds behind the smoked lens.
+          housingCol = mix(housingCol, vec3f(0.62, 0.65, 0.70), optics.shelf);
+          housingMetal = mix(housingMetal, 0.94, optics.shelf);
+          housingRough = mix(housingRough, 0.16, optics.shelf);
           // Subtle Adaptive LED cobalt-blue accent strips.
           housingCol = mix(housingCol, vec3f(0.05, 0.26, 0.85), optics.blueAccent);
           housingMetal = mix(housingMetal, 0.65, optics.blueAccent);
@@ -1602,7 +1636,9 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
     // Engine bay components and rubberized inner wheel-arch aprons sit deep inside shadowed cavities,
     // occluded from open blue sky IBL so cleaved fenders never show bright sky-blue reflections.
     let bayLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
-    sky = mix(sky, vec3f(bayLum), 0.78) * 0.18;
+    // Chrome/metal bay parts (caps, brace, pipes) keep a soft bright highlight instead of turning to soot.
+    let bayMetal = select(select(0.18, 0.42, in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u && in.tags.z != 0u), 0.62, m.metal > 0.5);
+    sky = mix(sky, vec3f(bayLum), 0.78) * bayMetal;
     skyCoat *= 0.12;
   }
   if (tubeLights.header.w > 1.2) {

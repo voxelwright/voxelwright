@@ -257,8 +257,9 @@ test('front air dams and intake bevels are satin trim in the reviewed masks', ()
   const mask = (view) => decodeReviewedHeroMask(view, readFileSync(new URL(view+'.png', dir)), manifest.maskSha256[view])
   const front = mask('front'), left = mask('left'), right = mask('right')
   const at = ({W,mask}, x,y) => mask[y*W+x]
-  for (const [x,y] of [[67,27],[300,27],[57,61],[309,61]]) assert.equal(at(front,x,y), MASK_ID.TRIM)
-  assert.equal(at(left,677,31), MASK_ID.TRIM)
+  // Air curtains, lower intake corners and the centre intake (mirrored pairs), and the curtain seen from the side.
+  for (const [x,y] of [[56,80],[303,80],[57,61],[302,61],[140,60],[219,60]]) assert.equal(at(front,x,y), MASK_ID.TRIM)
+  assert.equal(at(left,705,80), MASK_ID.TRIM)
   assert.deepEqual(left.mask,right.mask)
 })
 
@@ -396,7 +397,7 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   assert.ok(hero.immutableBytes <= MAX_HMS_BYTES)
   assert.ok(hero.triangles >= 12_000 && hero.triangles <= MAX_HMS_TRIANGLES)
   assert.ok(hero.layers.every(({ triangles }) => triangles > 0))
-  assert.deepEqual(hero.components.map(({ triangles }) => triangles), [330002, 43360, 42188, 42188, 42174])
+  assert.deepEqual(hero.components.map(({ triangles }) => triangles), [321786, 140, 140, 140, 140])
   assert.ok(hero.components.every(({ invalidEdges }) => invalidEdges === 0))
   assert.equal(hero.cabin.rays, 234)
   assert.equal(hero.cabin.clear, hero.cabin.rays)

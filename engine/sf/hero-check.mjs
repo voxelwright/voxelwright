@@ -210,14 +210,18 @@ export function heroDeformError(source, reduced, state) {
     query.push(...p,0,0,0,source.labels[f])
   }
   const matches = lookup(Float32Array.from(query))
-  let displacement = 0, deformedSurface = 0
+  let displacement = 0, deformedSurface = 0, worst = null
   for (let i=0; i<samples.length; i++) {
     const [face,a,b,c] = matches.subarray(i*5,i*5+5)
     if (face < 0) return { displacement: Infinity, deformedSurface: Infinity, samples: samples.length }
     const points = Array.from(reduced.indices.subarray(face*3,face*3+3), (id) => pointAt(reduced.positions,id))
     const p = blend(points,[a,b,c]), moved = blend(points.map((v) => warp(v,state)),[a,b,c])
     displacement = Math.max(displacement, Math.hypot(...difference(difference(samples[i].moved,samples[i].p),difference(moved,p))))
-    deformedSurface = Math.max(deformedSurface, Math.hypot(...difference(samples[i].moved,moved)))
+    const surface = Math.hypot(...difference(samples[i].moved,moved))
+    if (surface > deformedSurface) {
+      deformedSurface = surface
+      worst = { at: samples[i].p.map((x) => +x.toFixed(2)), label: query[i*7+6] }
+    }
   }
-  return { displacement, deformedSurface, samples: samples.length }
+  return { displacement, deformedSurface, samples: samples.length, worst }
 }

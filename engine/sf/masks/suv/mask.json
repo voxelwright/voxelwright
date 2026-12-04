@@ -6,11 +6,11 @@
   "yAxis": "bottom-up (matches detailAtlas tx,ty)",
   "views": {
     "front": {
-      "W": 368,
+      "W": 360,
       "H": 280
     },
     "rear": {
-      "W": 368,
+      "W": 360,
       "H": 280
     },
     "left": {
@@ -23,7 +23,7 @@
     },
     "top": {
       "W": 752,
-      "H": 368
+      "H": 360
     }
   },
   "classes": {
@@ -142,15 +142,15 @@
     }
   },
   "review": "Corrected orthographic traces for spoiler lip, mirror caps, windshield header, rocker ends, rear diffuser and side windows. Front air dams and fog-intake bevels are satin trim.",
-  "sourceSha256": "44a229d88dec44b25fbde8c3665f98aecba5af4f321f3d17739b1a6f15852573",
+  "sourceSha256": "564c527be19a6bf902994db45b53c2b260d05e00787ad465623f4dcaf0b9b4a9",
   "components": [
-    330002,
-    43360,
-    42188,
-    42188,
-    42174
+    321786,
+    140,
+    140,
+    140,
+    140
   ],
-  "componentSha256": "2e06b6a6ec138ae756b18f758f836a090bb2b231d6a114eaf0139933de0b7fdb",
+  "componentSha256": "c0eaeb7b4d522c89f4323b424647617677500b4d8b58fe09c70a4c0d78ea247f",
   "projection": {
     "pose": {
       "long": 184,
@@ -170,16 +170,16 @@
     "size": [
       188,
       70,
-      92
+      90
     ],
     "component": 0
   },
   "maskSha256": {
-    "front": "f9c534ea1bf8f4c49c2d5b8ef3dabc5ce0c31bd77aeac9f4b47f2a1c36e3ea57",
-    "rear": "a7c256a3fa04a59c55c5671140e1db19c678d7fe97169fd9ac1427ce810b373d",
-    "left": "28689fb83cd90b92782faf641eba0825d1fde15b4b32d7cefbb8b69fa0c349c4",
-    "right": "28689fb83cd90b92782faf641eba0825d1fde15b4b32d7cefbb8b69fa0c349c4",
-    "top": "f81ed80e9bca5e8479140aad38d5e3c9f20528c7c41e3212a4b06187d4c38ba8"
+    "front": "62eb7a8c5e1aea559a58701dc3c586918d635c4e2a31b1884467b8f4b2c8779d",
+    "rear": "a4a89b890db347ea4f6af63f900e63d2b8fb3e1d16b0d5b88d2ca1d1b60fea16",
+    "left": "2de595f2731ce2474610db46621a88916fc782fb4aceb403fd6999f517fee35b",
+    "right": "2de595f2731ce2474610db46621a88916fc782fb4aceb403fd6999f517fee35b",
+    "top": "1b19d53a53625a7ee09f009abba023dafbcc083859e59730a519d7dd9300173d"
   },
   "seeds": [],
   "marks": [
@@ -189,28 +189,28 @@
       "role": "FRIT",
       "line": [
         [
-          75,
-          212
+          76,
+          224
         ],
         [
-          83,
-          225
+          84,
+          233
         ],
         [
-          96,
-          230
+          98,
+          238
         ],
         [
-          260,
-          230
+          262,
+          238
         ],
         [
-          279,
-          226
+          276,
+          233
         ],
         [
-          290,
-          214
+          284,
+          224
         ]
       ],
       "radius": 1.25
@@ -221,23 +221,27 @@
       "role": "SHUTLINE",
       "line": [
         [
-          511,
-          144
+          514,
+          166
         ],
         [
           513,
-          122
+          140
         ],
         [
-          513,
-          97
+          512,
+          114
+        ],
+        [
+          510,
+          90
         ],
         [
           509,
-          73
+          70
         ]
       ],
-      "radius": 1
+      "radius": 0.75
     },
     {
       "view": "right",
@@ -245,23 +249,27 @@
       "role": "SHUTLINE",
       "line": [
         [
-          511,
-          144
+          514,
+          166
         ],
         [
           513,
-          122
+          140
         ],
         [
-          513,
-          97
+          512,
+          114
+        ],
+        [
+          510,
+          90
         ],
         [
           509,
-          73
+          70
         ]
       ],
-      "radius": 1
+      "radius": 0.75
     }
   ]
 }

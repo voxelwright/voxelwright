@@ -2,16 +2,46 @@
 // Consumed generically by `hero-bake.mjs` and Rust/Wasm `hero_preqem.rs` so Cars #2-#11 only
 // author their own `*-cuts.mjs` specification with zero bespoke surface-fitter code.
 import { HERO_PART_ID } from '../../page/hero-limits.mjs'
+import { kidneyApertureLoop } from '../hero-grille.mjs'
 
-export const MID = 46
+export const MID = 45
 
 const ALL_EXTERIOR = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 6)
 const BODY_PANELS = (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6)
 const PAINT_BADGE = (1 << 0) | (1 << 6)
 
+// The parametric twin-kidney grille; the aperture label cut below follows its exact outline.
+const GRILLE = Object.freeze({
+  style: 'twin-kidney',
+  mid: MID,
+  x0: 184.0,
+  yRef: 29.5,
+  rake: -0.10,
+  zCurve: 0.0050,
+  yBot: 23.85,
+  yTop: 35.2,
+  innerZ: 0.65,
+  outerZ: 16.9,
+  frameW: 0.92,
+  frameProud: 0.42,
+  skirtDepth: 1.05,
+  slatCount: 7,
+  slatFaceW: 0.34,
+  slatRecess: 0.16,
+  slatDepth: 1.95,
+  backDepth: 2.25,
+  centerCamera: true,
+  part: HERO_PART_ID.FRONT_BUMPER,
+})
+const KIDNEY_LOOP = kidneyApertureLoop(GRILLE, 0.12).map(([dz, y]) => [MID - dz, y])
+const BRIDGE_H = GRILLE.yTop - GRILLE.yBot
+// Exhaust tip outline (left side; the cut mirrors it) at z 22.5, y 16.5 in fine cells.
+const EXHAUST_RING = (r) => Array.from({ length: 16 }, (_, i) => [22.5 + r * Math.cos(i * Math.PI / 8), 16.5 + r * Math.sin(i * Math.PI / 8)])
+
 /**
- * Richter K3 cut spec in fine cells of the reviewed `[188, 70, 92]` pose
- * (`x` length rear->front, `y` height ground->roof, `z` width left->right, `MID = 46`).
+ * Richter K3 cut spec in fine cells of the reviewed `richter-k3-lci.glb` `[188, 70, 90]` pose
+ * (`x` length rear->front, `y` height ground->roof, `z` width left->right, `MID = 45`).
+ * Every coordinate below was measured on the posed source (5-view probe of surface hits).
  */
 export const RICHTER_K3_CUTS = Object.freeze({
   id: 'suv',
@@ -20,8 +50,9 @@ export const RICHTER_K3_CUTS = Object.freeze({
   minIslandTris: 16,
   // Smooth-SDF semantic border Taubin passes (C1 contours eliminating raw triangle sawteeth).
   semanticPasses: 6,
-  // Subtle physical panel gap recess along paint-to-paint partId boundaries (1.4 mm = 0.055 fine cells).
-  panelRecessCells: 0.055,
+  // No physical panel recess: bending normals along door and fender seams read as false shading
+  // steps in reflections. Thin shut lines come from the SHUTLINE subrole and seam shading instead.
+  panelRecessCells: 0.0,
   // Feature-preserving bilateral normal fairing: keeps > 18 deg creases crisp, hard-clamped <= 0.38 <= 0.45 cells.
   fairing: Object.freeze({
     normalIters: 6,
@@ -30,15 +61,15 @@ export const RICHTER_K3_CUTS = Object.freeze({
     maxDispCells: 0.38,
   }),
   // Target exterior triangle budget before cabin, liners, grille, and engine bay are appended.
-  reduceTarget: 21_100,
+  reduceTarget: 19_800,
 
   // Undertray flap clip zones: [x0, x1, z0, z1, yFloor, featherX, featherZ, labelOverride (2 = TRIM_MATTE)].
-  // Cleanly lifts the front tire air-dam tear (y=6.7..9.8) and behind-wheel mudflap (y=7.9..9.4) flush to belly.
+  // Lifts the two front air-dam tabs (x 172-176, y down to 6.6) and the small rocker tabs flush to the belly.
   undertrayClips: Object.freeze([
-    [164.0, 175.5, 66.0, 79.0, 9.8, 2.0, 2.0, 2],
-    [164.0, 175.5, 13.0, 26.0, 9.8, 2.0, 2.0, 2],
-    [128.0, 137.0, 66.0, 79.0, 9.4, 2.0, 2.0, 2],
-    [128.0, 137.0, 13.0, 26.0, 9.4, 2.0, 2.0, 2],
+    [170.5, 177.0, 10.5, 25.0, 9.3, 1.6, 1.6, 2],
+    [170.5, 177.0, 65.0, 79.5, 9.3, 1.6, 1.6, 2],
+    [129.0, 134.5, 6.5, 12.5, 9.2, 1.2, 1.2, 2],
+    [129.0, 134.5, 77.5, 83.5, 9.2, 1.2, 1.2, 2],
   ]),
 
   // Declarative 2D-polygon + 3D-slab semantic refinements and panel shut-line cuts.
@@ -48,300 +79,259 @@ export const RICHTER_K3_CUTS = Object.freeze({
   //   targetType: 'part' (0) | 'label' (1)
   cuts: Object.freeze([
     // --- Semantic border refinements ---
-    // Crisp symmetric rear license plate rectangle (eliminates top-left paint bite on 8VXL415).
+    // Crisp symmetric rear licence plate rectangle (plate face x 6.6-7.7, z 33.6-56.5, y 34.9-39.4).
     {
       name: 'rear-plate-rect',
       plane: 'ZY',
-      bounds: [4.0, 8.5, 32.8, 38.2, 36.8, 55.2],
+      bounds: [4.0, 10.0, 34.6, 39.8, 33.0, 57.0],
       labelMask: PAINT_BADGE,
       targetType: 'label',
       target: 6, // BADGE_PLATE
       poly: [
-        [37.4, 33.4], [54.6, 33.4], [54.6, 37.45], [37.4, 37.45],
+        [33.6, 35.0], [56.4, 35.0], [56.4, 39.45], [33.6, 39.45],
       ],
     },
-    // Razor-straight rear window lower border & wiper pivot (eliminates white spike & under-wiper wedge).
+    // Exhaust tips: the source rings go dark; `exhaustTips` below lays symmetric procedural chrome over them
+    // (reducing the source rings left one tip with 12% more chrome than the other).
     {
-      name: 'rear-wiper-edge',
+      name: 'rear-exhaust-tip-dark',
       plane: 'ZY',
-      bounds: [4.0, 13.0, 45.8, 50.8, 25.5, 66.5],
+      bounds: [0.0, 6.5, 13.0, 20.0, 19.0, 26.0],
+      labelMask: 1 << 3,
+      targetType: 'label',
+      target: 2,
+      mirrorZ: MID,
+      mirrorTarget: 2,
+      poly: EXHAUST_RING(3.35),
+    },
+    // Razor-straight rear window lower frit edge (hides the asymmetric wiper arm; glass starts at y 48.6).
+    {
+      name: 'rear-window-lower-frit',
+      plane: 'ZY',
+      bounds: [6.0, 16.0, 46.6, 48.7, 20.5, 69.5],
       labelMask: 1 << 0, // BODY_PAINT only
       targetType: 'label',
       target: 2, // TRIM_MATTE
       poly: [
-        [26.5, 45.95], [65.5, 45.95], [65.5, 50.5], [26.5, 50.5],
+        [20.8, 46.8], [69.2, 46.8], [69.2, 48.6], [20.8, 48.6],
       ],
     },
-    // Clean symmetric rear diffuser top contour (eliminates left/right corner notch).
+    // Tall M-Sport diffuser top contour seen from the side (rear face y 21.3 sweeping to 12.6 at the arch).
     {
       name: 'rear-diffuser-below',
       plane: 'XY',
-      bounds: [0.0, 26.5, 10.0, 25.5, 58.0, 92.0],
-      labelMask: 1 << 0, // BODY_PAINT -> TRIM_MATTE below smooth diffuser line
+      bounds: [0.0, 26.0, 8.0, 21.6, 57.0, 90.0],
+      labelMask: 1 << 0, // BODY_PAINT -> TRIM_MATTE below the diffuser line
       targetType: 'label',
       target: 2,
       mirrorZ: MID,
       mirrorTarget: 2,
       poly: [
-        [0.0, 10.0], [26.0, 10.0], [26.0, 19.3], [22.0, 19.6],
-        [18.0, 20.1], [14.0, 20.8], [10.0, 21.8], [6.0, 23.2], [0.0, 24.4],
+        [0.0, 8.0], [25.5, 8.0], [25.5, 10.4], [20.0, 11.0], [14.0, 12.6], [12.5, 14.4],
+        [11.0, 16.2], [9.5, 18.0], [8.0, 19.5], [6.5, 20.5], [4.0, 21.0], [0.0, 21.3],
       ],
     },
     {
       name: 'rear-diffuser-above',
       plane: 'XY',
-      bounds: [6.0, 26.0, 18.0, 26.0, 62.0, 92.0],
-      labelMask: 1 << 2, // stray TRIM_MATTE above diffuser line -> BODY_PAINT
+      bounds: [0.0, 22.0, 12.4, 24.5, 57.0, 90.0],
+      labelMask: 1 << 2, // stray TRIM_MATTE above the diffuser line -> BODY_PAINT
       targetType: 'label',
       target: 0,
       mirrorZ: MID,
       mirrorTarget: 0,
       poly: [
-        [6.0, 23.2], [10.0, 21.8], [14.0, 20.8], [18.0, 20.1],
-        [22.0, 19.6], [26.0, 19.3], [26.0, 25.5], [6.0, 25.5],
+        [0.0, 21.3], [4.0, 21.0], [6.5, 20.5], [8.0, 19.5], [9.5, 18.0], [11.0, 16.2],
+        [12.5, 14.4], [14.0, 12.6], [22.0, 12.6], [22.0, 24.5], [0.0, 24.5],
       ],
     },
-    // Clean upper windshield header outer corners (eliminates dark trim flecks on roof header).
+    // G01 LCI twin kidneys: the source frame and slats are hidden behind the parametric 3D grille, so
+    // the whole aperture (frame included, z 28.1-61.9, y 23.8-35.2) is matte; no chrome remnants survive.
     {
-      name: 'windshield-header-corners',
-      plane: 'XY',
-      bounds: [106.5, 114.5, 58.6, 62.5, 64.0, 72.5],
-      labelMask: 1 << 2, // TRIM_MATTE -> BODY_PAINT
+      name: 'front-grille-kidney-clean',
+      plane: 'ZY',
+      bounds: [179.5, 186.5, GRILLE.yBot - 0.4, GRILLE.yTop + 0.4, MID - GRILLE.outerZ - 0.4, MID],
+      labelMask: (1 << 0) | (1 << 3), // BODY_PAINT & CHROME_METAL -> TRIM_MATTE inside the surround only
       targetType: 'label',
-      target: 0,
-      mirrorZ: MID,
-      mirrorTarget: 0,
-      poly: [
-        [106.5, 58.65], [114.2, 58.65], [114.2, 62.2], [106.5, 62.2],
-      ],
-    },
-    // Smooth side daylight opening upper trim arch (eliminates white paint flecks along upper window surround).
-    {
-      name: 'side-dlo-upper-arch',
-      plane: 'XY',
-      bounds: [38.5, 110.5, 53.5, 61.0, 68.0, 82.0],
-      labelMask: 1 << 0, // BODY_PAINT only (never touches GLASS)
-      targetType: 'label',
-      target: 2, // TRIM_MATTE
+      target: 2,
       mirrorZ: MID,
       mirrorTarget: 2,
-      poly: [
-        [39.5, 53.5], [109.5, 53.5], [109.5, 55.1], [106.0, 56.6],
-        [100.0, 58.3], [92.0, 59.7], [82.0, 60.2], [70.0, 60.2],
-        [60.0, 59.8], [52.0, 59.1], [44.0, 57.6], [39.5, 56.2],
-      ],
+      poly: KIDNEY_LOOP,
     },
-    // Clean old AI-GLB twin-kidney cavity: clear asymmetric chrome slat stripes & stray paint behind the 3D grille.
     {
-      name: 'front-grille-cavity-clean',
+      // Under the slim chrome bridge between the kidneys.
+      name: 'front-grille-bridge-clean',
       plane: 'ZY',
-      bounds: [179.0, 187.5, 26.2, 36.8, 30.8, 61.2],
-      labelMask: (1 << 0) | (1 << 3), // BODY_PAINT & CHROME_METAL -> TRIM_MATTE
+      bounds: [179.5, 186.5, GRILLE.yBot + BRIDGE_H * 0.12, GRILLE.yTop - BRIDGE_H * 0.08, MID - GRILLE.innerZ - 0.3, MID + GRILLE.innerZ + 0.3],
+      labelMask: (1 << 0) | (1 << 3),
       targetType: 'label',
       target: 2,
       poly: [
-        [31.4, 26.6], [60.6, 26.6], [60.8, 34.4], [58.0, 36.2],
-        [46.0, 35.6], [34.0, 36.2], [31.2, 34.4],
+        [MID - GRILLE.innerZ - 0.3, GRILLE.yBot + BRIDGE_H * 0.12], [MID + GRILLE.innerZ + 0.3, GRILLE.yBot + BRIDGE_H * 0.12],
+        [MID + GRILLE.innerZ + 0.3, GRILLE.yTop - BRIDGE_H * 0.08], [MID - GRILLE.innerZ - 0.3, GRILLE.yTop - BRIDGE_H * 0.08],
       ],
     },
-    // Clean symmetric painted bumper crossbar between twin kidneys and lower center intake.
-    {
-      name: 'front-lower-bar-clean',
-      plane: 'ZY',
-      bounds: [179.0, 187.5, 20.6, 26.5, 27.5, 64.5],
-      labelMask: (1 << 2) | (1 << 3), // stray TRIM_MATTE / CHROME_METAL flecks -> BODY_PAINT
-      targetType: 'label',
-      target: 0,
-      poly: [
-        [28.0, 20.8], [64.0, 20.8], [62.5, 26.3], [29.5, 26.3],
-      ],
-    },
-    // Clean symmetric lower M-Sport center intake contour (eliminates jagged top/bottom edges).
+    // Satin-black lower centre intake and chin lip (zero silver: brushed chrome is reserved for the grille).
     {
       name: 'front-lower-center-intake',
       plane: 'ZY',
-      bounds: [178.0, 187.5, 14.8, 21.0, 26.0, 66.0],
+      bounds: [160.0, 187.0, 8.0, 23.3, 21.0, 69.0],
       labelMask: (1 << 0) | (1 << 3), // stray PAINT/CHROME -> TRIM_MATTE
       targetType: 'label',
       target: 2,
       poly: [
-        [27.2, 15.2], [64.8, 15.2], [63.8, 20.75], [28.2, 20.75],
+        [25.1, 23.05], [64.9, 23.05], [68.0, 20.1], [68.4, 19.1], [65.75, 16.4], [62.4, 12.75],
+        [62.4, 11.5], [61.5, 8.5], [28.5, 8.5], [27.6, 11.5], [27.6, 12.75], [24.25, 16.4],
+        [21.6, 19.1], [22.0, 20.1],
       ],
     },
-    // Clean symmetric M-Sport corner air-curtain intakes (eliminates white corner bites & jagged lips).
+    // Slim vertical triangular M-Sport air curtains (z 11.9-20.4, y 14.3-25.6, mirrored).
     {
-      name: 'front-corner-intakes',
+      name: 'front-air-curtains',
       plane: 'ZY',
-      bounds: [166.0, 187.0, 13.0, 27.0, 63.5, 80.5],
-      labelMask: (1 << 0) | (1 << 3), // stray white corner bites -> TRIM_MATTE
+      bounds: [170.0, 182.0, 13.8, 26.0, 69.0, 79.0],
+      labelMask: (1 << 0) | (1 << 3), // stray white bites -> TRIM_MATTE
       targetType: 'label',
       target: 2,
       mirrorZ: MID,
       mirrorTarget: 2,
       poly: [
-        [64.8, 14.4], [76.8, 14.4], [78.6, 20.5], [77.6, 25.8],
-        [69.4, 25.8], [65.4, 21.6], [64.2, 16.2],
+        [78.0, 25.6], [74.4, 25.4], [73.9, 21.5], [73.25, 19.4], [70.0, 15.25], [69.6, 14.25],
+        [75.0, 14.4], [77.5, 15.4], [78.1, 17.0],
       ],
     },
-    // Symmetric brushed lower chin splitter strip across MID = 46.
-    {
-      name: 'front-chin-skid-sym',
-      plane: 'ZY',
-      bounds: [177.0, 187.5, 11.4, 15.4, 29.0, 63.0],
-      labelMask: (1 << 0) | (1 << 2), // unify asymmetric center skid bar -> CHROME_METAL
-      targetType: 'label',
-      target: 3,
-      poly: [
-        [31.0, 12.2], [61.0, 12.2], [62.2, 14.9], [29.8, 14.9],
-      ],
-    },
-    // Symmetric G01 LCI front headlight lower & upper bezel contours (eliminates L/R mask sag).
+    // Slim G01 LCI headlight lens: clear LAMP spill below the lower and above the upper eyelid.
     {
       name: 'front-headlight-lower-clean',
       plane: 'ZY',
-      bounds: [160.0, 185.0, 29.5, 34.5, 61.5, 81.5],
-      labelMask: 1 << 4, // LAMP spill below lower eyelid -> BODY_PAINT
+      bounds: [158.0, 182.0, 28.0, 33.2, 61.5, 81.5],
+      labelMask: 1 << 4, // LAMP spill -> BODY_PAINT
       targetType: 'label',
       target: 0,
       mirrorZ: MID,
       mirrorTarget: 0,
       poly: [
-        [62.0, 29.5], [81.0, 29.5], [81.0, 34.2], [79.0, 32.3],
-        [77.0, 31.1], [74.0, 30.85], [71.5, 31.2], [69.0, 31.7],
-        [66.5, 32.1], [64.0, 32.4], [62.0, 32.6],
+        [62.0, 28.0], [81.0, 28.0], [81.0, 31.9], [79.0, 31.6], [77.5, 30.65], [75.0, 30.55],
+        [70.0, 30.3], [66.0, 30.45], [63.5, 31.6], [62.6, 33.0], [62.0, 33.0],
       ],
     },
     {
       name: 'front-headlight-upper-clean',
       plane: 'ZY',
-      bounds: [160.0, 185.0, 35.0, 39.5, 61.5, 81.5],
-      labelMask: 1 << 4, // LAMP spill above upper eyelid -> BODY_PAINT
+      bounds: [158.0, 182.0, 33.2, 39.5, 61.5, 81.5],
+      labelMask: 1 << 4, // LAMP spill -> BODY_PAINT
       targetType: 'label',
       target: 0,
       mirrorZ: MID,
       mirrorTarget: 0,
       poly: [
-        [62.0, 35.8], [64.0, 36.0], [66.0, 36.3], [68.0, 36.7],
-        [70.0, 37.1], [72.0, 37.6], [74.0, 38.0], [76.5, 38.3],
-        [78.5, 37.7], [80.5, 36.8], [80.5, 39.5], [62.0, 39.5],
-      ],
-    },
-    // Symmetric rear lower diffuser brushed-aluminum skid trim across MID = 46.
-    {
-      name: 'rear-diffuser-skid-sym',
-      plane: 'ZY',
-      bounds: [0.0, 10.5, 14.3, 19.6, 29.0, 63.0],
-      labelMask: 1 << 2, // patchy TRIM_MATTE holes in skid trim -> CHROME_METAL
-      targetType: 'label',
-      target: 3,
-      poly: [
-        [30.5, 14.7], [61.5, 14.7], [60.2, 19.1], [31.8, 19.1],
+        [62.0, 33.3], [63.1, 33.3], [65.0, 34.1], [70.0, 35.3], [75.0, 36.6], [78.5, 37.2],
+        [79.4, 36.2], [79.8, 34.5], [81.0, 34.5], [81.0, 39.5], [62.0, 39.5],
       ],
     },
 
     // --- Exterior vehicle panel shut-line cuts (partId) ---
-    // 1. Front bumper fascia, kidneys, lower intakes, and front chin.
+    // 1. Front bumper fascia, kidneys, lower intakes and chin (seam from the arch up to the headlight foot).
     {
       name: 'front-bumper',
       plane: 'XY',
-      bounds: [163.5, 190.0, 0.0, 38.5, 0.0, 92.0],
+      bounds: [164.5, 190.0, 0.0, 36.0, 0.0, 90.0],
       labelMask: ALL_EXTERIOR,
       targetType: 'part',
       target: HERO_PART_ID.FRONT_BUMPER,
       poly: [
-        [164.5, 0.0], [190.0, 0.0], [190.0, 37.2], [181.2, 36.6],
-        [174.0, 34.4], [166.5, 32.5], [164.5, 22.0],
+        [166.8, 0.0], [190.0, 0.0], [190.0, 35.6], [183.0, 35.4], [180.5, 33.0],
+        [174.0, 31.0], [167.0, 30.6], [165.5, 24.0], [166.8, 16.0],
       ],
     },
 
-    // 2. Rear bumper fascia, tall M-Sport diffuser, exhaust surrounds, and rear reflectors.
+    // 2. Rear bumper with the tall diffuser, reflectors and exhaust tips (seam behind the rear arch).
     {
       name: 'rear-bumper',
       plane: 'XY',
-      bounds: [0.0, 29.0, 0.0, 28.0, 0.0, 92.0],
+      bounds: [0.0, 26.0, 0.0, 36.0, 0.0, 90.0],
       labelMask: ALL_EXTERIOR,
       targetType: 'part',
       target: HERO_PART_ID.REAR_BUMPER,
       poly: [
-        [0.0, 0.0], [28.6, 0.0], [28.6, 21.8], [24.0, 25.8], [14.0, 26.8], [0.0, 26.8],
+        [0.0, 0.0], [25.5, 0.0], [25.5, 12.5], [23.5, 19.0], [19.0, 24.5], [15.0, 30.0],
+        [13.0, 35.5], [0.0, 35.5],
       ],
     },
 
-    // 3. Front fenders (FR + mirrored FL), bounded by front bumper seam and reviewed door hinge seam (x ~ 127.8).
+    // 3. Front fenders (FR + mirrored FL), from the bumper seam to the door hinge shut line (x ~ 128.7).
     {
       name: 'front-fenders',
       plane: 'XY',
-      bounds: [126.5, 173.0, 12.0, 46.5, 65.0, 92.0],
+      bounds: [127.5, 175.0, 12.0, 46.0, 64.0, 90.0],
       labelMask: BODY_PANELS,
       targetType: 'part',
       target: HERO_PART_ID.FENDER_FR,
       mirrorZ: MID,
       mirrorTarget: HERO_PART_ID.FENDER_FL,
       poly: [
-        [127.2, 13.8], [165.0, 13.8], [166.5, 32.5], [172.0, 36.0],
-        [160.0, 41.8], [134.0, 45.8], [128.2, 44.6], [128.2, 28.0],
+        [128.0, 13.5], [166.5, 13.5], [165.5, 24.0], [167.0, 30.6], [174.0, 31.0],
+        [171.0, 36.5], [160.0, 41.5], [140.0, 44.8], [129.0, 45.2], [128.7, 28.0],
       ],
     },
 
-    // 4. Hood clamshell (centered XZ contour above kidneys/headlamps, including front roundel).
+    // 4. Hood (cowl at x ~ 137 behind the windshield frit, nose above the kidneys at x ~ 183.5).
     {
       name: 'hood',
       plane: 'XZ',
-      bounds: [132.5, 185.5, 36.4, 52.0, 16.0, 76.0],
+      bounds: [136.0, 186.0, 35.4, 52.0, 15.0, 75.0],
       labelMask: PAINT_BADGE,
       targetType: 'part',
       target: HERO_PART_ID.HOOD,
       poly: [
-        [133.5, 19.2], [146.0, 18.0], [160.0, 19.0], [171.5, 22.0],
-        [179.0, 28.2], [184.6, 34.0], [184.6, 58.0], [179.0, 63.8],
-        [171.5, 70.0], [160.0, 73.0], [146.0, 74.0], [133.5, 72.8],
+        [137.0, 17.0], [150.0, 16.5], [165.0, 18.5], [175.0, 22.0], [181.0, 27.5], [183.6, 33.0],
+        [183.6, 57.0], [181.0, 62.5], [175.0, 68.0], [165.0, 71.5], [150.0, 73.5], [137.0, 73.0],
       ],
     },
 
-    // 5. Tailgate / rear hatch (centered ZY contour from bumper top over plate cove, roundel, and spoiler).
+    // 5. Tailgate (bottom shut line y 26.75 over the plate cove up to the roof spoiler).
     {
       name: 'tailgate',
       plane: 'ZY',
-      bounds: [0.0, 24.0, 26.8, 65.0, 18.0, 74.0],
+      bounds: [0.0, 24.0, 26.5, 65.0, 18.0, 72.0],
       labelMask: BODY_PANELS,
       targetType: 'part',
       target: HERO_PART_ID.TAILGATE,
       poly: [
-        [24.5, 26.8], [67.5, 26.8], [71.2, 32.0], [71.8, 44.5],
-        [69.8, 56.0], [66.8, 64.2], [25.2, 64.2], [22.2, 56.0],
-        [20.2, 44.5], [20.8, 32.0],
+        [24.5, 26.75], [65.5, 26.75], [68.5, 28.0], [69.8, 30.5], [70.2, 36.0], [70.8, 44.5],
+        [69.0, 56.0], [66.0, 63.5], [24.0, 63.5], [21.0, 56.0], [19.2, 44.5], [19.8, 36.0],
+        [20.2, 30.5], [21.5, 28.0],
       ],
     },
 
-    // 6. Front doors (FR + mirrored FL), aligned to the reviewed x ~ 127.8 front hinge shut line and B-pillar x ~ 85.8.
+    // 6. Front doors (FR + mirrored FL): hinge shut line x ~ 128.7, door-to-door shut line x ~ 87.
     {
       name: 'front-doors',
       plane: 'XY',
-      bounds: [84.5, 129.0, 13.8, 46.5, 65.0, 92.0],
+      bounds: [85.5, 130.0, 13.5, 46.5, 64.0, 90.0],
       labelMask: BODY_PANELS,
       targetType: 'part',
       target: HERO_PART_ID.DOOR_FR,
       mirrorZ: MID,
       mirrorTarget: HERO_PART_ID.DOOR_FL,
       poly: [
-        [85.6, 14.2], [127.2, 14.2], [128.2, 28.0], [128.2, 44.6],
-        [116.0, 45.4], [86.0, 45.8],
+        [87.0, 14.0], [128.0, 14.0], [128.7, 28.0], [129.0, 45.2], [116.0, 45.6], [86.2, 46.0],
       ],
     },
 
-    // 7. Rear doors (RR + mirrored RL), from B-pillar back to rear wheel-arch wrap and C-pillar.
+    // 7. Rear doors (RR + mirrored RL), from the B-pillar shut line back around the rear arch to the C-pillar.
     {
       name: 'rear-doors',
       plane: 'XY',
-      bounds: [43.0, 86.5, 13.8, 48.0, 65.0, 92.0],
+      bounds: [42.5, 88.0, 13.5, 48.5, 64.0, 90.0],
       labelMask: BODY_PANELS,
       targetType: 'part',
       target: HERO_PART_ID.DOOR_RR,
       mirrorZ: MID,
       mirrorTarget: HERO_PART_ID.DOOR_RL,
       poly: [
-        [56.5, 14.2], [85.6, 14.2], [86.0, 45.8], [44.2, 47.2],
-        [45.2, 35.0], [51.5, 28.5], [55.5, 22.0],
+        [55.8, 14.0], [87.0, 14.0], [86.2, 46.0], [44.0, 47.4], [43.7, 34.0], [47.0, 30.5],
+        [51.5, 27.0], [54.8, 21.5],
       ],
     },
 
@@ -349,7 +339,7 @@ export const RICHTER_K3_CUTS = Object.freeze({
     {
       name: 'glass-fixed',
       plane: 'XY',
-      bounds: [0.0, 190.0, 0.0, 72.0, 0.0, 92.0],
+      bounds: [0.0, 190.0, 0.0, 72.0, 0.0, 90.0],
       labelMask: 1 << 1, // GLASS
       targetType: 'part',
       target: HERO_PART_ID.GLASS_FIXED,
@@ -359,7 +349,7 @@ export const RICHTER_K3_CUTS = Object.freeze({
     {
       name: 'lamps-front',
       plane: 'XY',
-      bounds: [94.0, 190.0, 0.0, 72.0, 0.0, 92.0],
+      bounds: [94.0, 190.0, 0.0, 72.0, 0.0, 90.0],
       labelMask: 1 << 4, // LAMP
       targetType: 'part',
       target: HERO_PART_ID.LAMPS_FRONT,
@@ -369,7 +359,7 @@ export const RICHTER_K3_CUTS = Object.freeze({
     {
       name: 'lamps-rear',
       plane: 'XY',
-      bounds: [0.0, 94.0, 0.0, 72.0, 0.0, 92.0],
+      bounds: [0.0, 94.0, 0.0, 72.0, 0.0, 90.0],
       labelMask: 1 << 4, // LAMP
       targetType: 'part',
       target: HERO_PART_ID.LAMPS_REAR,
@@ -378,61 +368,41 @@ export const RICHTER_K3_CUTS = Object.freeze({
     },
   ]),
 
-  // Declarative parametric 3D twin-kidney grille specification (`engine/sf/hero-grille.mjs`).
+  // Declarative parametric 3D twin-kidney grille specification (`engine/sf/hero-grille.mjs`), measured on the
+  // source frame: front face x ~ 184.0 at the centre, receding 1.1 cells by |dz| = 16 and 1 cell over its height.
   // Tagged HERO_PART_ID.FRONT_BUMPER so the entire 3D grille detaches cleanly with the bumper.
-  grille: Object.freeze({
-    style: 'twin-kidney',
-    mid: MID,
-    x0: 185.20,
-    yRef: 31.2,
-    rake: -0.085,
-    zCurve: 0.0082,
-    yBot: 26.6,
-    yTop: 36.1,
-    innerZ: 1.35,
-    outerZ: 14.35,
-    frameW: 0.92,
-    frameProud: 0.42,
-    skirtDepth: 1.05,
-    slatCount: 7,
-    slatFaceW: 0.34,
-    slatRecess: 0.16,
-    slatDepth: 1.95,
-    backDepth: 2.25,
-    centerCamera: true,
-    part: HERO_PART_ID.FRONT_BUMPER,
-  }),
+  grille: GRILLE,
+  exhaustTips: Object.freeze({ tips: [{ z: 22.5, y: 16.5, r: 2.95, rIn: 2.2 }], x: 1.85, depth: 1.6, mid: MID }),
 
-  // Procedural 3D engine bay parameters (`HERO_PART_ID.ENGINE_BAY = 9`), tucked strictly
-  // beneath the sculpted hood and behind the headlamp housings.
+  // Procedural 3D engine bay parameters (`HERO_PART_ID.ENGINE_BAY = 9`), tucked strictly beneath the hood
+  // (cowl x ~ 137, nose x ~ 183.6) and between the front wheel inner faces (z 19.6 / 70.4).
   engineBay: Object.freeze({
     x0: 138.6,
     x1: 173.5,
-    y0: 15.5,
-    y1: 35.8,
+    y0: 15.2,
+    y1: 35.6,
     mid: MID,
-    halfW: 24.0,
+    halfW: 23.6,
   }),
 
-  // Wheel-house arch liner parameters (tucked strictly inside the fender arch lips).
+  // Wheel-house arch liners (wheels at z 14.2 / 75.4, 10.8 wide; tucked inside the fender arch lips).
   wheelArchLiners: Object.freeze({
     mid: MID,
-    innerOffset: 21.5,
-    outerOffset: 31.8,
+    innerOffset: 21.0,
+    outerOffset: 32.6,
     archPad: 0.95,
   }),
 
-  // Verified real-GLB badge anchors (fine cells of `[188, 70, 92]` pose).
+  // Measured real-GLB badge anchors and receiving-panel normals (fine cells of the `[188, 70, 90]` pose).
   badges: Object.freeze({
-    front: Object.freeze({ centre: [182.25, 38.4, 46] }),
-    rear: Object.freeze({ centre: [3.64, 43.06, 46] }),
+    front: Object.freeze({ centre: [182.2, 36.1, 45], normal: Object.freeze([0.38, 0.925, 0]) }),
+    rear: Object.freeze({ centre: [5.6, 43.55, 45], normal: Object.freeze([-0.98, -0.2, 0]) }),
   }),
 
-  // Localized normal-smoothing zones for gently fairing broad painted fascia bars
-  // without softening nearby chrome or matte intake creases.
+  // Localized normal-smoothing zones: the slim painted bar between the kidneys and the lower intake.
   normalSmoothZones: Object.freeze([
     Object.freeze({
-      bounds: [181.5, 187.5, 14.8, 23.4, 32.0, 60.0],
+      bounds: [182.5, 186.5, 20.8, 24.2, 24.0, 66.0],
       layer: 0,
       passes: 14,
       targetBlend: 0.45,

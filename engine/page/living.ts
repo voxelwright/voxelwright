@@ -2085,8 +2085,8 @@ export function living(o: {
         // lose electrical power immediately (`lampMask = [0,0,0,0]`) so severed headlights never stay lit!
         piece.lampMask = [0, 0, 0, 0]
         if (isHulk) {
-          // Clone any prior crash dents AND add authentic blast roof/pillar buckling dents so fatal wrecks visibly
-          // collapse their greenhouse & quarter panels instead of remaining a rigid undeformed box (#584).
+          // Clone any prior crash dents AND add shallow blast roof/pillar buckling dents: the greenhouse visibly buckles
+          // but the wreck keeps its own silhouette (an SUV stays an SUV, never a flattened box) (#584).
           const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset) : undefined
           const [rw, rh, rd] = res.size
           const blastDents = [
@@ -2094,13 +2094,13 @@ export function living(o: {
               center: new Float64Array([rw * 0.56, rh * 0.94, rd * 0.36]),
               radius: Math.max(12, rw * 0.24),
               dir: new Float64Array([0.12, -0.96, 0.24]),
-              depth: Math.max(4.5, rh * 0.14),
+              depth: Math.min(2.2, Math.max(1.6, rh * 0.032)),
             },
             {
               center: new Float64Array([rw * 0.28, rh * 0.90, rd * 0.68]),
               radius: Math.max(10, rw * 0.21),
               dir: new Float64Array([-0.14, -0.92, -0.34]),
-              depth: Math.max(4.0, rh * 0.12),
+              depth: Math.min(2.0, Math.max(1.6, rh * 0.026)),
             },
           ]
           if (baseDef) {
@@ -2111,7 +2111,7 @@ export function living(o: {
               dentCount: combined.length,
               revision: baseDef.revision + 1,
               cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
-              maxCrushCells: Math.max(baseDef.maxCrushCells, rh * 0.22),
+              maxCrushCells: Math.max(baseDef.maxCrushCells, rh * 0.10),
             }
           } else {
             piece.deform = {
@@ -2125,7 +2125,7 @@ export function living(o: {
               cornerDamage: new Float32Array([1, 1, 1, 1]),
               scuff: 1,
               cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
-              maxCrushCells: Math.max(6, rh * 0.22),
+              maxCrushCells: Math.max(4, rh * 0.10),
             }
           }
         }
