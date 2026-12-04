@@ -1426,17 +1426,17 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             // Bent control arm camber (top tilts inward when pushed in) + vertical dent gradient, and impact toe-in/out.
             let rawCamber = ((latBot - Math.min(latTop, latFwdTop, latAftTop)) / Math.max(1, radius * 1.4)) * 0.70 + Math.max(0, -latShift) * 0.12
             let rawToe = (((latFwd - latAft) * sideSign) / Math.max(1, radius * 1.4)) * 0.85
-            // High cornerDamage (> 0.45) adds unmistakable broken-suspension negative camber (~12-16 deg),
-            // suspension slump, and rearward axle setback so crashed corners visibly look broken and displaced.
+            // High cornerDamage (> 0.45) adds unmistakable broken-suspension negative camber (~8-11 deg),
+            // modest suspension slump, and slight rearward setback while staying strictly clear of the rear arch lip.
             const cornerIdx = (foot.steers ? 0 : 2) + (sideSign > 0 ? 1 : 0)
             const cDmg = v.deform!.cornerDamage[cornerIdx] ?? 0
             if (cDmg > 0.45) {
               const cd = Math.min(1, (cDmg - 0.45) / 0.55)
-              rawCamber = Math.max(rawCamber, 0.21 + 0.06 * cd)
-              rawToe += sideSign * (0.08 + 0.06 * cd)
-              longShift -= longSign * (0.35 + 0.28 * cd)
-              latShift -= 0.05 + 0.05 * cd
-              vertShift += 0.18 + 0.15 * cd
+              rawCamber = Math.max(rawCamber, 0.14 + 0.04 * cd)
+              rawToe += sideSign * (0.05 + 0.04 * cd)
+              longShift -= longSign * (0.12 + 0.10 * cd)
+              latShift -= 0.14 + 0.08 * cd
+              vertShift += 0.08 + 0.06 * cd
             }
             bendX = alongX ? longShift : latShift * outLocalLat
             bendY = vertShift

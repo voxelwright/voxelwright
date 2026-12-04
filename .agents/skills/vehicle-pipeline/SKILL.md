@@ -1,0 +1,64 @@
+---
+name: vehicle-pipeline
+description: "Load before building, polishing, baking, or reviewing any hero vehicle in engine/sf/ (cars/*-cuts.mjs, hero-grille.mjs, hero-engine-bay.mjs, hero-cabin.mjs, hero-bake.mjs, hero-atlas.mjs, workbench.mjs, workbench-suites.mjs) or engine/page/hero-mesh.ts. Codifies Voxelwright's 5-stage scalable vehicle pipeline: Reference Pack -> Curve-Sliced Multi-Part HMS1 + Parametric Builders -> Programmatic Gates -> Warm Workbench Capture (--crops --refs) -> Fresh Unanchored 10-Zone Visual Critic."
+---
+
+# Scalable Hero Vehicle Pipeline
+
+Version 1, 2026-12-03 (#584). One shared recipe for Richter K3 and Cars #2-#11 so every vehicle ships with studio-grade fascia, optics, breakaway destruction, and repeatable checks instead of one-off hacks.
+
+## Stage 1: Reference Pack (`manifest.json`)
+
+Every vehicle starts with a local reference pack outside the repository (`~/.village/engine/asset-bench/<vehicle>-refs/`) containing:
+- `web/`: licensed real-world photos (front 3/4, rear 3/4, close optics, cockpit) plus `web/credits.json`.
+- `generated/`: clean studio orthographic/front-fascia and side-profile renders (Nano Banana / fal).
+- `manifest.json`: maps canonical workbench shot names and 4x ROI crop names (`podium-white-front`, `grille`, `headlight-l`, `taillight-l`, `podium-white-side`, `podium-white-3q`, `podium-white-rear`, `driver-seat`, badges) to relative paths (`"rel.jpg"` or `{ "primary": "...", "secondary": "..." }`).
+
+**Privacy invariant:** Never read or copy personal user attachments from `.user_uploaded/` or `attachments/`; use only the curated `~/.village/engine/asset-bench/<vehicle>-refs/` directory.
+
+## Stage 2: Curve-Sliced Multi-Part `HMS1` & Parametric Builders
+
+Do not write bespoke surface-fitter code per vehicle. Author one declarative spec in `engine/sf/cars/<vehicle>-cuts.mjs` consumed generically by `engine/sf/hero-bake.mjs` and Rust/Wasm `engine/core/src/hero_preqem.rs`:
+
+1. **Pre-QEM & QEM (`hero_preqem.rs` + `hero_qem.rs`)**:
+   - Semantic island despeckling (`minIslandTris`), undertray flap clipping (`undertrayClips`), smooth-SDF semantic borders (`semanticPasses`), declarative 2D/3D panel shut-line & semantic contour cuts (`cuts`), subtle 1.4 mm panel recesses (`panelRecessCells`), bilateral normal fairing (`fairing`, hard-clamped `<= 0.45` cells), and `(label, partId)`-preserving QEM reduction (`reduceTarget`, tuned so final packed `HMS1` stays under caps).
+2. **Parametric Reusable Builders** (shared across all vehicles, tagged with explicit `HERO_PART_ID`):
+   - `engine/sf/hero-grille.mjs`: declarative 3D grille surround, beveled slats, radiator backing (`HERO_PART_ID.FRONT_BUMPER`), plus `recessGrilleCavity` to push old mushy GLB grille triangles behind the backing plate with zero z-fighting.
+   - `engine/sf/hero-engine-bay.mjs`: recessed dark finned radiator core, twin fan shroud rings, inline engine block, strut towers, subframe (`HERO_PART_ID.ENGINE_BAY`), and rubberized inner wheel-arch liners (`flags = 4`).
+   - `engine/sf/hero-cabin.mjs`: airtight glass socket returns, pillar joins, A-pillar sill baffles, and interior D-pillar trim baffles (`HERO_PART_ID.COCKPIT`).
+3. **Procedural Shader Optics (`engine/page/hero-mesh.ts`)**:
+   - Procedural `LAMP` subroles (`1..4`) and front intakes (`TRIM_MATTE sub == 9`) NEVER sample `detailAtlas` (prevents blurry AI-GLB ghosting).
+   - Front headlights use deep gloss-black smoked housings (`vec3f(0.008, 0.010, 0.014)`), tangent-space view-dependent parallax for recessed projectors & chrome shelves, crisp DRL blades, and smooth continuous amber eyebrows.
+   - `makeCaps` caps exterior body shells only (skips `ENGINE_BAY` and `flags & 4` wheel liners).
+
+**Hard Budgets & Invariants:**
+- Packed `HMS1`: `<= 28,000` triangles, `<= 750,000` raw and immutable bytes, `partId in 0..=31`.
+- Never emit reserved voxel kind `1292` (`k(STEEL, grey(4))`).
+- `CUT_CORE` stays bare sheared steel; strictly erasable TS; no backticks in WGSL template strings.
+
+## Stage 3: Programmatic Regression Gates
+
+Before trusting any render, run and report exact commands + pass counts:
+1. **Non-bypassable 5-view silhouette fidelity gate** (`engine/test/hero-mesh.mjs`): `maxSilhouetteErr <= 0.5` fine cells against source views; `deformedSurface <= 0.5`.
+2. **Front/Rear Left-Right Material Symmetry Gate** (`engine/test/hero-mesh.mjs`): left-vs-right face area across `MID` for `CHROME_METAL`, `TRIM_MATTE`, and `LAMP` on front (`x > 0.78 * w`) and rear (`x < 0.22 * w`) faces must have `<= 8%` relative imbalance.
+3. **Procedural Optics Clean-Housing Gate** (`engine/test/hero-render.mjs`): WGSL never blends `detailAtlas` over `LAMP` subroles `1..4`; rendered front-headlight smoked housing stays `< 0.12` luma while DRL blades shine `> 0.70` luma.
+4. **Cabin & Vehicle Suites**: `234/234` CarPlay ray clearances, `8/8` panes clear, `enclosed = true`, plus `car-chassis.mjs`, `car-destruction.mjs`, `carplay.mjs`, `crash-opening.mjs`, `deform.mjs --cpu-only`, `bake-mesh.mjs`, `asset-workbench.mjs`, `workbench-tooling.mjs`, and `npm --prefix engine run typecheck`.
+
+## Stage 4: Warm Workbench Capture (`--crops --refs`)
+
+Use `engine/sf/workbench.mjs` to capture the full suite with zero console, page, HTTP, or GPU errors:
+```bash
+node engine/sf/workbench.mjs run <suite|spec.json> \
+  --out .voxelwright/workbench/renders/<tag> \
+  --crops --refs ~/.village/engine/asset-bench/<vehicle>-refs
+```
+- Canonical 4x ROI crops (`engine/sf/workbench-suites.mjs`) always include `headlight-l`, `headlight-l-3q`, `grille`, `taillight-l`, un-sliced `front-bumper`, badges, cabin sightlines, and all Track B damage crops (`b-crash`, `b-slice`, `b-wfront`, `b-wrear`).
+- `--refs <dir>` automatically emits a 2-column `crops/ref-compare.png` (`REFERENCE | RENDERED`, aspect-preserved) for direct side-by-side inspection.
+- Stop daemons (`node engine/sf/workbench.mjs stop`) and verify `pgrep -af "workbench.mjs|serve.mjs"` is empty before handoff.
+
+## Stage 5: Mandatory Fresh Unanchored 10-Zone Visual Critic
+
+Per `AGENTS.md` (Quality) and `.agents/skills/agentic-development/SKILL.md`:
+- Open `crops/ref-compare.png`, key 4x crops (`headlight-l.png`, `grille.png`, `taillight-l.png`, `b-crash.png`, `b-slice.png`, `b-wfront.png`), and full-size frames before scoring.
+- Hand only the frames and reference pack to a fresh reviewer (never the builder's reasoning or suspected causes) to audit all 10 zones: front fascia/grille, headlights, lower intakes, side profile/DLO, rear/taillights, wheels/brakes, badges/plates, interior cockpit, crash/cleave deformation, and charred wreck hulk.
+- Any visible defect blocks acceptance and becomes a programmatic gate that fails on the old output.

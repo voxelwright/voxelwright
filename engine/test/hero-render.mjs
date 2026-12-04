@@ -99,7 +99,7 @@ try {
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
   const results = await page.evaluate(async ({ desc, partsDesc, badPartDesc, real, realDent, rearLampLefts }) => {
-    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
+    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, HERO_SHADER, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { createEnvProbe, cubeFaceDirCpu, ENV_PROBE_CUBEMAP_BYTES, ENV_PROBE_VRAM_BYTES } = await import('/page/env-probe.ts')
     const { GLOBALS_BYTES } = await import('/page/march.ts')
     const { LIGHTS_BYTES } = await import('/page/lights.ts')
@@ -382,9 +382,40 @@ try {
       noDetail.col.every((col,i)=>vector(col,transparentDetail.col[i],0)))
     device.queue.writeTexture({texture:detail},new Uint8Array([17,235,71,255]),{},[1,1])
     const opaqueDetail = await draw([pose(skin)],detailPoints,{main:false,view:{detailAtlas}})
-    expect('opaque detail covers four focal zones and leaves bulk paint unchanged',
+    expect('opaque detail covers plate/display zones and NEVER ghosts over procedural lamps, intakes, or bulk paint',
       vector(opaqueDetail.col[0],noDetail.col[0],0)
-      && opaqueDetail.col.slice(1).every(col=>vector(col,[17/255,235/255,71/255,1])),opaqueDetail.col)
+      && vector(opaqueDetail.col[1],noDetail.col[1],0)
+      && vector(opaqueDetail.col[3],noDetail.col[3],0)
+      && vector(opaqueDetail.col[2],[17/255,235/255,71/255,1])
+      && vector(opaqueDetail.col[4],[17/255,235/255,71/255,1]),opaqueDetail.col)
+    // Procedural Optics Clean-Housing Gate: WGSL never blends detailAtlas over LAMP subroles 1..4,
+    // and rendered front-headlight housing stays deep smoked black (< 0.12 luma) while DRL blades shine crisp white (> 0.70 luma).
+    const detailBlockStart = HERO_SHADER.indexOf('if (DETAIL_ATLAS')
+    const detailBlock = detailBlockStart >= 0 ? HERO_SHADER.slice(detailBlockStart, detailBlockStart + 900) : ''
+    const noLampDetailBlend = detailBlock.length > 0 && !/layer\s*==\s*LAMP/.test(detailBlock)
+    // Front LAMP_FL quad sits at x=[8, 9.75], y=[12, 14] with quad() assigning
+    // uv=(0,0) at (8,12), (1,0) at (8,14), (1,1) at (9.75,14), (0,1) at (9.75,12)
+    // so u runs along +y (outward = 1 - u) and v runs along +x.
+    // Sample dark smoked housing background pixels, inner/outer DRL blades, and continuous amber upper eyebrow.
+    const frontLampCoord = (outward, v) => [8 + 1.75 * v, 12 + 2 * (1 - outward)]
+    const frontLampPts = [
+      frontLampCoord(0.50, 0.63), // dark smoked housing gap above DRL tips and below amber brow
+      frontLampCoord(0.14, 0.45), // dark smoked housing inner pocket
+      frontLampCoord(0.32, 0.185), // inner DRL blade bottom bar
+      frontLampCoord(0.69, 0.25), // outer DRL blade bottom bar
+      frontLampCoord(0.50, 0.755), // continuous amber upper eyebrow
+    ]
+    const frontLampLit = await draw([pose(skin, { lampMask: [1, 1, 0, 0] })], frontLampPts, { size: [480, 288], main: false, debug: 'beauty' })
+    const lumaOf = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    const housingLumas = [lumaOf(frontLampLit.col[0]), lumaOf(frontLampLit.col[1])]
+    const drlLumas = [lumaOf(frontLampLit.col[2]), lumaOf(frontLampLit.col[3])]
+    const amberCol = frontLampLit.col[4]
+    expect('procedural optics clean-housing gate: no detailAtlas on LAMP, deep smoked housing (<0.12), bright white DRL (>0.70), smooth amber brow',
+      noLampDetailBlend
+      && housingLumas.every((l) => l < 0.12)
+      && drlLumas.every((l) => l > 0.70)
+      && amberCol[0] > 1.5 && amberCol[0] > amberCol[1] * 2.0 && amberCol[1] > amberCol[2] * 4.0,
+      { noLampDetailBlend, housingLumas, drlLumas, amberCol })
     const door = [12,7], beside = [21,6], outside = [1,1]
     let r = await draw([pose(skin)], [door,outside,[17.9,10],[4.5,13],[6.5,13],[14,13]])
     expect('birth motion is exact sentinel',vector(r.vel[0],[2,2],0),r.vel[0])

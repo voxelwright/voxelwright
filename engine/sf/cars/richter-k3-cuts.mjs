@@ -29,8 +29,8 @@ export const RICHTER_K3_CUTS = Object.freeze({
     creaseDeg: 18.0,
     maxDispCells: 0.38,
   }),
-  // Target exterior triangle budget before cabin, liners, and engine bay are appended.
-  reduceTarget: 22_000,
+  // Target exterior triangle budget before cabin, liners, grille, and engine bay are appended.
+  reduceTarget: 21_100,
 
   // Undertray flap clip zones: [x0, x1, z0, z1, yFloor, featherX, featherZ, labelOverride (2 = TRIM_MATTE)].
   // Cleanly lifts the front tire air-dam tear (y=6.7..9.8) and behind-wheel mudflap (y=7.9..9.4) flush to belly.
@@ -129,6 +129,113 @@ export const RICHTER_K3_CUTS = Object.freeze({
         [39.5, 53.5], [109.5, 53.5], [109.5, 55.1], [106.0, 56.6],
         [100.0, 58.3], [92.0, 59.7], [82.0, 60.2], [70.0, 60.2],
         [60.0, 59.8], [52.0, 59.1], [44.0, 57.6], [39.5, 56.2],
+      ],
+    },
+    // Clean old AI-GLB twin-kidney cavity: clear asymmetric chrome slat stripes & stray paint behind the 3D grille.
+    {
+      name: 'front-grille-cavity-clean',
+      plane: 'ZY',
+      bounds: [179.0, 187.5, 26.2, 36.8, 30.8, 61.2],
+      labelMask: (1 << 0) | (1 << 3), // BODY_PAINT & CHROME_METAL -> TRIM_MATTE
+      targetType: 'label',
+      target: 2,
+      poly: [
+        [31.4, 26.6], [60.6, 26.6], [60.8, 34.4], [58.0, 36.2],
+        [46.0, 35.6], [34.0, 36.2], [31.2, 34.4],
+      ],
+    },
+    // Clean symmetric painted bumper crossbar between twin kidneys and lower center intake.
+    {
+      name: 'front-lower-bar-clean',
+      plane: 'ZY',
+      bounds: [179.0, 187.5, 20.6, 26.5, 27.5, 64.5],
+      labelMask: (1 << 2) | (1 << 3), // stray TRIM_MATTE / CHROME_METAL flecks -> BODY_PAINT
+      targetType: 'label',
+      target: 0,
+      poly: [
+        [28.0, 20.8], [64.0, 20.8], [62.5, 26.3], [29.5, 26.3],
+      ],
+    },
+    // Clean symmetric lower M-Sport center intake contour (eliminates jagged top/bottom edges).
+    {
+      name: 'front-lower-center-intake',
+      plane: 'ZY',
+      bounds: [178.0, 187.5, 14.8, 21.0, 26.0, 66.0],
+      labelMask: (1 << 0) | (1 << 3), // stray PAINT/CHROME -> TRIM_MATTE
+      targetType: 'label',
+      target: 2,
+      poly: [
+        [27.2, 15.2], [64.8, 15.2], [63.8, 20.75], [28.2, 20.75],
+      ],
+    },
+    // Clean symmetric M-Sport corner air-curtain intakes (eliminates white corner bites & jagged lips).
+    {
+      name: 'front-corner-intakes',
+      plane: 'ZY',
+      bounds: [166.0, 187.0, 13.0, 27.0, 63.5, 80.5],
+      labelMask: (1 << 0) | (1 << 3), // stray white corner bites -> TRIM_MATTE
+      targetType: 'label',
+      target: 2,
+      mirrorZ: MID,
+      mirrorTarget: 2,
+      poly: [
+        [64.8, 14.4], [76.8, 14.4], [78.6, 20.5], [77.6, 25.8],
+        [69.4, 25.8], [65.4, 21.6], [64.2, 16.2],
+      ],
+    },
+    // Symmetric brushed lower chin splitter strip across MID = 46.
+    {
+      name: 'front-chin-skid-sym',
+      plane: 'ZY',
+      bounds: [177.0, 187.5, 11.4, 15.4, 29.0, 63.0],
+      labelMask: (1 << 0) | (1 << 2), // unify asymmetric center skid bar -> CHROME_METAL
+      targetType: 'label',
+      target: 3,
+      poly: [
+        [31.0, 12.2], [61.0, 12.2], [62.2, 14.9], [29.8, 14.9],
+      ],
+    },
+    // Symmetric G01 LCI front headlight lower & upper bezel contours (eliminates L/R mask sag).
+    {
+      name: 'front-headlight-lower-clean',
+      plane: 'ZY',
+      bounds: [160.0, 185.0, 29.5, 34.5, 61.5, 81.5],
+      labelMask: 1 << 4, // LAMP spill below lower eyelid -> BODY_PAINT
+      targetType: 'label',
+      target: 0,
+      mirrorZ: MID,
+      mirrorTarget: 0,
+      poly: [
+        [62.0, 29.5], [81.0, 29.5], [81.0, 34.2], [79.0, 32.3],
+        [77.0, 31.1], [74.0, 30.85], [71.5, 31.2], [69.0, 31.7],
+        [66.5, 32.1], [64.0, 32.4], [62.0, 32.6],
+      ],
+    },
+    {
+      name: 'front-headlight-upper-clean',
+      plane: 'ZY',
+      bounds: [160.0, 185.0, 35.0, 39.5, 61.5, 81.5],
+      labelMask: 1 << 4, // LAMP spill above upper eyelid -> BODY_PAINT
+      targetType: 'label',
+      target: 0,
+      mirrorZ: MID,
+      mirrorTarget: 0,
+      poly: [
+        [62.0, 35.8], [64.0, 36.0], [66.0, 36.3], [68.0, 36.7],
+        [70.0, 37.1], [72.0, 37.6], [74.0, 38.0], [76.5, 38.3],
+        [78.5, 37.7], [80.5, 36.8], [80.5, 39.5], [62.0, 39.5],
+      ],
+    },
+    // Symmetric rear lower diffuser brushed-aluminum skid trim across MID = 46.
+    {
+      name: 'rear-diffuser-skid-sym',
+      plane: 'ZY',
+      bounds: [0.0, 10.5, 14.3, 19.6, 29.0, 63.0],
+      labelMask: 1 << 2, // patchy TRIM_MATTE holes in skid trim -> CHROME_METAL
+      targetType: 'label',
+      target: 3,
+      poly: [
+        [30.5, 14.7], [61.5, 14.7], [60.2, 19.1], [31.8, 19.1],
       ],
     },
 
@@ -270,6 +377,31 @@ export const RICHTER_K3_CUTS = Object.freeze({
       poly: [[0, 0], [94, 0], [94, 72], [0, 72]],
     },
   ]),
+
+  // Declarative parametric 3D twin-kidney grille specification (`engine/sf/hero-grille.mjs`).
+  // Tagged HERO_PART_ID.FRONT_BUMPER so the entire 3D grille detaches cleanly with the bumper.
+  grille: Object.freeze({
+    style: 'twin-kidney',
+    mid: MID,
+    x0: 185.20,
+    yRef: 31.2,
+    rake: -0.085,
+    zCurve: 0.0082,
+    yBot: 26.6,
+    yTop: 36.1,
+    innerZ: 1.35,
+    outerZ: 14.35,
+    frameW: 0.92,
+    frameProud: 0.42,
+    skirtDepth: 1.05,
+    slatCount: 7,
+    slatFaceW: 0.34,
+    slatRecess: 0.16,
+    slatDepth: 1.95,
+    backDepth: 2.25,
+    centerCamera: true,
+    part: HERO_PART_ID.FRONT_BUMPER,
+  }),
 
   // Procedural 3D engine bay parameters (`HERO_PART_ID.ENGINE_BAY = 9`), tucked strictly
   // beneath the sculpted hood and behind the headlamp housings.

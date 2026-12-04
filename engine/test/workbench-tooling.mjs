@@ -41,16 +41,20 @@ import {
   assertNonBlankFrame,
   assertZeroSessionErrors,
   buildContactSheetRgba,
+  buildRefCompareRgba,
   buildReloadUrl,
   compareAndBuildDiffPng,
   computeImageLumaStats,
   cropRgbaImage,
+  decodeImageFileRgba,
   DEFAULT_ASSETS_DIR,
   DEFAULT_LOG,
   DEFAULT_RENDERS_DIR,
   DEFAULT_STATE,
   extractAndWriteShotRoiCrops,
+  fitImageIntoBoxRgba,
   formatUsage,
+  generateRefCompareFromDir,
   parseCropRect,
   parseWorkbenchArgs,
   upscaleNearestRgba,
@@ -866,6 +870,7 @@ try {
     const expectedShotKeys = [
       'city-day-3q',
       'podium-white-front',
+      'podium-headlight',
       'podium-wheel',
       'podium-white-side',
       'podium-white-rear',
@@ -879,7 +884,7 @@ try {
       'trackb-wreck-front',
       'trackb-wreck-rear',
     ]
-    assert.deepEqual(Object.keys(RICHTER_ROI_CROPS), expectedShotKeys, 'RICHTER_ROI_CROPS defines all 14 canonical shots')
+    assert.deepEqual(Object.keys(RICHTER_ROI_CROPS), expectedShotKeys, 'RICHTER_ROI_CROPS defines all 15 canonical shots')
     assert.equal(RICHTER_ROI_CROPS['driver-seat'].length, 3, 'driver-seat has 3 ROIs (seat-left, seat-wheel, seat-right)')
     assert.deepEqual(RICHTER_ROI_CROPS['driver-seat'].map((r) => r.roi), ['seat-left', 'seat-wheel', 'seat-right'])
 
@@ -1085,6 +1090,64 @@ try {
     } else {
       console.log('  ok   decodeRuns round-trip verified (skipping Richter GLB --hero-only parity; GLB absent)')
     }
+  }
+
+  // ── 14. Expanded focal ROI crops (headlight-l, grille, taillight-l) + --refs ref-compare.png generator ──
+  {
+    const frontRois = resolveShotRoiCrops('podium-white-front', 1280, 720).map((r) => r.roi)
+    assert.ok(frontRois.includes('headlight-l'), 'podium-white-front includes headlight-l crop')
+    assert.ok(frontRois.includes('grille'), 'podium-white-front includes grille crop')
+    assert.ok(frontRois.includes('front-bumper'), 'podium-white-front includes front-bumper crop')
+    const frontBumper = resolveShotRoiCrops('podium-white-front', 1280, 720).find((r) => r.roi === 'front-bumper')
+    assert.ok(frontBumper.y <= 350 && frontBumper.y + frontBumper.h >= 600, 'front-bumper encompasses full headlights + grille without slicing')
+    const hl3qRois = resolveShotRoiCrops('podium-headlight', 1280, 720).map((r) => r.roi)
+    assert.ok(hl3qRois.includes('headlight-l-3q'), 'podium-headlight includes headlight-l-3q crop')
+    const rearRois = resolveShotRoiCrops('podium-white-rear', 1280, 720).map((r) => r.roi)
+    assert.ok(rearRois.includes('taillight-l'), 'podium-white-rear includes taillight-l crop')
+
+    const parsedRefs = parseWorkbenchArgs(['run', 'richter-all', '--crops', '--refs', join(tmp, 'refs')])
+    assert.equal(parsedRefs.cmd, 'run')
+    assert.equal(parsedRefs.flag('refs'), join(tmp, 'refs'), '--refs parses directory value cleanly')
+    assert.match(formatUsage(), /--refs <dir>/, 'usage documents --refs <dir>')
+
+    const refDir = join(tmp, 'mock-refs')
+    const outDir = join(tmp, 'mock-out')
+    const cropsDir = join(outDir, 'crops')
+    mkdirSync(refDir, { recursive: true })
+    mkdirSync(cropsDir, { recursive: true })
+    const makeSolidPng = (w, h, rgba) => {
+      const data = new Uint8Array(w * h * 4)
+      for (let i = 0; i < w * h; i++) data.set(rgba, i * 4)
+      return writePng(w, h, data)
+    }
+    writeFileSync(join(refDir, 'front-ref.png'), makeSolidPng(80, 45, [220, 40, 40, 255]))
+    writeFileSync(join(refDir, 'hl-ref.png'), makeSolidPng(60, 40, [40, 220, 40, 255]))
+    writeFileSync(join(refDir, 'manifest.json'), JSON.stringify({
+      vehicle: 'suv',
+      refs: {
+        'podium-white-front': 'front-ref.png',
+        'headlight-l': { primary: 'hl-ref.png' },
+        'missing-shot': 'front-ref.png',
+      },
+    }))
+    writeFileSync(join(outDir, 'podium-white-front.png'), makeSolidPng(160, 90, [40, 40, 220, 255]))
+    writeFileSync(join(cropsDir, 'headlight-l.png'), makeSolidPng(120, 80, [220, 220, 40, 255]))
+
+    const fitted = fitImageIntoBoxRgba({ width: 80, height: 40, data: new Uint8Array(80 * 40 * 4).fill(200) }, 100, 100)
+    assert.equal(fitted.width, 100)
+    assert.equal(fitted.height, 100)
+    const cmp = generateRefCompareFromDir(refDir, outDir, cropsDir)
+    assert.equal(cmp.pairs.length, 2, 'pairs both full shot and 4x crop while skipping missing shot')
+    assert.ok(cmp.path && existsSync(cmp.path), 'writes crops/ref-compare.png')
+    const decodedSheet = readPng(readFileSync(cmp.path))
+    assert.ok(decodedSheet.width > 1280 && decodedSheet.height > 720, `2-column ref-compare sheet has valid dimensions (${decodedSheet.width}x${decodedSheet.height})`)
+    const manualSheet = buildRefCompareRgba([{
+      name: 'test',
+      refImg: decodeImageFileRgba(join(refDir, 'front-ref.png')),
+      renderedImg: readPng(readFileSync(join(outDir, 'podium-white-front.png'))),
+    }], { cellW: 160, cellH: 90 })
+    assert.ok(manualSheet && manualSheet.width > 320 && manualSheet.height > 90)
+    console.log(`  ok   expanded focal ROI crops + --refs ref-compare.png generator (${decodedSheet.width}x${decodedSheet.height}, ${cmp.pairs.length} pairs)`)
   }
 
   console.log('workbench-tooling: ok')

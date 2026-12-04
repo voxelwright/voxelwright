@@ -11,6 +11,8 @@ import { HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, pa
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID } from '../sf/asset-masks.mjs'
 import { decodeReviewedHeroMask } from '../sf/hero-bake.mjs'
+import { heroSilhouette } from '../sf/hero-check.mjs'
+import { DEFAULT_RICHTER_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 
@@ -260,9 +262,112 @@ test('front air dams and intake bevels are satin trim in the reviewed masks', ()
   assert.deepEqual(left.mask,right.mask)
 })
 
+/**
+ * Measures left-vs-right face area across `MID = size[2] * 0.5` for `CHROME_METAL` (3),
+ * `TRIM_MATTE` (2), and `LAMP` (4) on front (`x > 0.78 * w`) and rear (`x < 0.22 * w`) faces.
+ */
+function measureLeftRightMaterialSymmetry(bytes, size) {
+  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const verts = data.getUint32(8, true)
+  const idxCount = data.getUint32(12, true)
+  const vertexStart = 32 + 16 * data.getUint32(16, true)
+  const indexStart = vertexStart + 20 * verts
+  const midZ = size[2] * 0.5
+  const frontCut = size[0] * 0.78
+  const rearCut = size[0] * 0.22
+  const tracked = [HERO_LAYER.TRIM_MATTE, HERO_LAYER.CHROME_METAL, HERO_LAYER.LAMP]
+  const names = { [HERO_LAYER.TRIM_MATTE]: 'TRIM_MATTE', [HERO_LAYER.CHROME_METAL]: 'CHROME_METAL', [HERO_LAYER.LAMP]: 'LAMP' }
+  const area = {
+    front: Object.fromEntries(tracked.map((l) => [names[l], { left: 0, right: 0 }])),
+    rear: Object.fromEntries(tracked.map((l) => [names[l], { left: 0, right: 0 }])),
+  }
+  const pos = (vIdx) => {
+    const o = vertexStart + 20 * vIdx
+    return [data.getFloat16(o, true), data.getFloat16(o + 2, true), data.getFloat16(o + 4, true)]
+  }
+  for (let i = 0; i < idxCount; i += 3) {
+    const i0 = data.getUint16(indexStart + 2 * i, true)
+    const i1 = data.getUint16(indexStart + 2 * (i + 1), true)
+    const i2 = data.getUint16(indexStart + 2 * (i + 2), true)
+    const o0 = vertexStart + 20 * i0
+    const layer = data.getUint8(o0 + 16)
+    const part = data.getUint8(o0 + 19)
+    if (!names[layer] || part === HERO_PART_ID.ENGINE_BAY || part === HERO_PART_ID.COCKPIT) continue
+    const a = pos(i0), b = pos(i1), c = pos(i2)
+    const cx = (a[0] + b[0] + c[0]) / 3
+    const zone = cx > frontCut ? 'front' : cx < rearCut ? 'rear' : null
+    if (!zone) continue
+    const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+    const e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]
+    const triArea = 0.5 * Math.hypot(
+      e1[1] * e2[2] - e1[2] * e2[1],
+      e1[2] * e2[0] - e1[0] * e2[2],
+      e1[0] * e2[1] - e1[1] * e2[0],
+    )
+    if (!(triArea > 0)) continue
+    const cz = (a[2] + b[2] + c[2]) / 3
+    const bucket = area[zone][names[layer]]
+    if (Math.abs(cz - midZ) < 0.05) {
+      bucket.left += triArea * 0.5
+      bucket.right += triArea * 0.5
+    } else if (cz < midZ) {
+      bucket.left += triArea
+    } else {
+      bucket.right += triArea
+    }
+  }
+  const summary = {}
+  for (const zone of ['front', 'rear']) {
+    summary[zone] = {}
+    for (const key of Object.keys(area[zone])) {
+      const { left, right } = area[zone][key]
+      const peak = Math.max(left, right)
+      const imbalance = peak > 1e-6 ? Math.abs(left - right) / peak : 0
+      summary[zone][key] = { left: +left.toFixed(2), right: +right.toFixed(2), imbalance: +imbalance.toFixed(4) }
+    }
+  }
+  return summary
+}
+
+test('non-bypassable 5-view silhouette fidelity and front/rear material symmetry gates reject defects', () => {
+  // 1. Silhouette gate must pass exact match (0.0 <= 0.5) and fail a > 0.5 cell protrusion.
+  const boxVerts = Float32Array.of(
+    2, 2, 2, 10, 2, 2, 10, 10, 2, 2, 10, 2,
+    2, 2, 10, 10, 2, 10, 10, 10, 10, 2, 10, 10,
+  )
+  const boxIdx = Uint32Array.of(
+    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6,
+    0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+  )
+  const exactSil = heroSilhouette({ positions: boxVerts, indices: boxIdx }, { positions: boxVerts, indices: boxIdx }, [12, 12, 12])
+  assert.ok(Object.values(exactSil).every((e) => e <= 0.5), `exact silhouette passes: ${JSON.stringify(exactSil)}`)
+  const shifted = Float32Array.from(boxVerts)
+  for (let i = 0; i < shifted.length; i += 3) if (shifted[i] === 10) shifted[i] = 11.2
+  const badSil = heroSilhouette({ positions: boxVerts, indices: boxIdx }, { positions: shifted, indices: boxIdx }, [12, 12, 12])
+  assert.ok(Math.max(...Object.values(badSil)) > 0.5, `> 0.5-cell protrusion fails silhouette gate: ${JSON.stringify(badSil)}`)
+
+  // 2. Symmetry gate must pass balanced front chrome and reject a one-sided asymmetric chrome slat (> 8%).
+  const makePair = (rightSpan) => {
+    const v = Float32Array.of(
+      // Left front chrome quad (x=18, z=2..4)
+      18, 4, 2, 1, 0, 0, 0, 0,  18, 8, 2, 1, 0, 0, 0, 1,  18, 8, 4, 1, 0, 0, 1, 1,  18, 4, 4, 1, 0, 0, 1, 0,
+      // Right front chrome quad (x=18, z=6..6+rightSpan)
+      18, 4, 6, 1, 0, 0, 0, 0,  18, 8, 6, 1, 0, 0, 0, 1,  18, 8, 6 + rightSpan, 1, 0, 0, 1, 1,  18, 4, 6 + rightSpan, 1, 0, 0, 1, 0,
+    )
+    const t = Uint8Array.from({ length: 8 * 4 }, (_, k) => (k % 4 === 0 ? HERO_LAYER.CHROME_METAL : 0))
+    const idx = Uint16Array.of(0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7)
+    return packHeroMesh({ vertices: v, tags: t, ranges: Uint32Array.of(0, idx.length, HERO_LAYER.CHROME_METAL, 0), indices: idx, atlas: new Uint8Array(128 * 128 * 4) })
+  }
+  const sym = measureLeftRightMaterialSymmetry(makePair(2), [20, 12, 10])
+  assert.ok(sym.front.CHROME_METAL.imbalance <= 0.08, `symmetric pair passes: ${JSON.stringify(sym.front.CHROME_METAL)}`)
+  const asym = measureLeftRightMaterialSymmetry(makePair(3.2), [20, 12, 10])
+  assert.ok(asym.front.CHROME_METAL.imbalance > 0.08, `asymmetric chrome slat fails gate: ${JSON.stringify(asym.front.CHROME_METAL)}`)
+})
+
 const opt = process.argv.indexOf('--glb')
-const path = opt < 0 ? null : process.argv[opt + 1]
-const available = path && existsSync(path)
+const path = opt < 0 ? (existsSync(DEFAULT_RICHTER_GLB) ? DEFAULT_RICHTER_GLB : null) : process.argv[opt + 1]
+const available = Boolean(path && existsSync(path))
 test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels', { skip: available ? false : 'real-asset check unavailable without --glb' }, (t) => {
   const bake = bakeGlbToCar({
     glbPath: path, id: 'suv', hero: true, cabin: 'suv', long: 184, pad: 2,
@@ -302,8 +407,21 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   assert.ok(hero.cabin.enclosed)
   const roles = new Set(bake.record.heroCharts.map(([, role]) => role))
   for (const role of [1,2,3,4,5,7,8,9]) assert.ok(roles.has(role), `missing HMS1 subrole ${role}`)
-  assert.ok(Object.values(hero.silhouette).every((error) => error < 0.5), 'five-view silhouette distance')
-  assert.ok(hero.deform.deformedSurface < 0.5, 'crashed-fl surface distance')
+  const maxSilErr = Math.max(...Object.values(hero.silhouette))
+  assert.ok(maxSilErr <= 0.5, `five-view silhouette distance ${maxSilErr} exceeds 0.5 (${JSON.stringify(hero.silhouette)})`)
+  assert.ok(hero.deform.deformedSurface <= 0.5, 'crashed-fl surface distance')
+  // Front/Rear Left-Right Material Symmetry Gate (<= 8% relative imbalance across MID).
+  const symmetry = measureLeftRightMaterialSymmetry(bake.heroBytes, bake.record.looks[0].size)
+  t.diagnostic(`symmetry=${JSON.stringify(symmetry)}`)
+  for (const zone of ['front', 'rear']) {
+    for (const mat of ['CHROME_METAL', 'TRIM_MATTE', 'LAMP']) {
+      const m = symmetry[zone][mat]
+      assert.ok(
+        m.imbalance <= 0.08,
+        `${zone} ${mat} left/right imbalance ${(m.imbalance * 100).toFixed(2)}% exceeds 8% (left=${m.left}, right=${m.right})`,
+      )
+    }
+  }
   assert.equal(bake.record.looks[1].per, 9, 'close cockpit uses finer steering rim samples')
   const { encoding, low, size, bits } = bake.record.mechanical
   assert.equal(encoding, 'deflate-z-bitset')

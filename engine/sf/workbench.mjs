@@ -85,7 +85,7 @@ export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
 export function formatUsage() {
   return [
     'Usage: node engine/sf/workbench.mjs <command> [args]',
-    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake|--bake-hero] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--knobs <json|@file>] [--no-reload] [--allow-blank]',
+    '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--bake|--bake-hero] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--refs <dir>] [--knobs <json|@file>] [--no-reload] [--allow-blank]',
     '  check [--static] [--no-reload] [--state <file>]',
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
@@ -354,6 +354,154 @@ export function extractAndWriteShotRoiCrops(decodedImg, shotName, cropsDir) {
     })
   }
   return tiles
+}
+
+/** Decodes a local `.png` or `.jpg`/`.jpeg` file into `{ width, height, data }` (RGBA Uint8Array) with zero network calls. */
+export function decodeImageFileRgba(filePath) {
+  const abs = resolve(filePath)
+  if (!existsSync(abs)) throw new Error(`Reference image not found: ${abs}`)
+  const ext = extname(abs).toLowerCase()
+  if (ext === '.png') return readPng(readFileSync(abs))
+  if (ext === '.jpg' || ext === '.jpeg') {
+    const dj = spawnSync('djpeg', ['-rgb', abs], { maxBuffer: 64 * 1024 * 1024 })
+    if (dj.status === 0 && dj.stdout && dj.stdout.length > 16) {
+      const buf = dj.stdout
+      let i = 0
+      const nextToken = () => {
+        while (i < buf.length) {
+          const c = buf[i]
+          if (c === 35) { while (i < buf.length && buf[i] !== 10) i++; continue } // '#' comment
+          if (c <= 32) { i++; continue }
+          break
+        }
+        const start = i
+        while (i < buf.length && buf[i] > 32 && buf[i] !== 35) i++
+        return buf.subarray(start, i).toString('ascii')
+      }
+      const magic = nextToken()
+      const width = Number(nextToken())
+      const height = Number(nextToken())
+      const maxVal = Number(nextToken())
+      if (magic === 'P6' && width > 0 && height > 0 && maxVal === 255) {
+        if (i < buf.length && buf[i] <= 32) i++
+        const rgbLen = width * height * 3
+        if (buf.length - i >= rgbLen) {
+          const data = new Uint8Array(width * height * 4)
+          for (let p = 0, s = i, d = 0; p < width * height; p++, s += 3, d += 4) {
+            data[d] = buf[s]; data[d + 1] = buf[s + 1]; data[d + 2] = buf[s + 2]; data[d + 3] = 255
+          }
+          return { width, height, data }
+        }
+      }
+    }
+    const ff = spawnSync('ffmpeg', ['-v', 'error', '-i', abs, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-'], { maxBuffer: 64 * 1024 * 1024 })
+    if (ff.status === 0 && ff.stdout && ff.stdout.length > 16) {
+      return readPng(ff.stdout)
+    }
+    throw new Error(`Failed to decode JPEG reference "${abs}" (tried djpeg and ffmpeg)`)
+  }
+  throw new Error(`Unsupported reference image extension "${ext}" for ${abs}`)
+}
+
+/** Scales an RGBA image cleanly with bilinear filtering to fit aspect-preserved inside `boxW x boxH`. */
+export function fitImageIntoBoxRgba(img, boxW, boxH, bgRgb = [16, 18, 24]) {
+  const out = new Uint8Array(boxW * boxH * 4)
+  for (let i = 0; i < boxW * boxH; i++) {
+    const o = i * 4
+    out[o] = bgRgb[0]; out[o + 1] = bgRgb[1]; out[o + 2] = bgRgb[2]; out[o + 3] = 255
+  }
+  const scale = Math.min(boxW / Math.max(1, img.width), boxH / Math.max(1, img.height))
+  const dstW = Math.max(1, Math.min(boxW, Math.round(img.width * scale)))
+  const dstH = Math.max(1, Math.min(boxH, Math.round(img.height * scale)))
+  const offX = Math.floor((boxW - dstW) / 2)
+  const offY = Math.floor((boxH - dstH) / 2)
+  const src = img.data
+  const sw = img.width
+  const sh = img.height
+  for (let y = 0; y < dstH; y++) {
+    const fy = (y + 0.5) * sh / dstH - 0.5
+    const y0 = Math.max(0, Math.min(sh - 1, Math.floor(fy)))
+    const y1 = Math.max(0, Math.min(sh - 1, y0 + 1))
+    const ty = Math.max(0, Math.min(1, fy - y0))
+    for (let x = 0; x < dstW; x++) {
+      const fx = (x + 0.5) * sw / dstW - 0.5
+      const x0 = Math.max(0, Math.min(sw - 1, Math.floor(fx)))
+      const x1 = Math.max(0, Math.min(sw - 1, x0 + 1))
+      const tx = Math.max(0, Math.min(1, fx - x0))
+      const i00 = (y0 * sw + x0) * 4
+      const i10 = (y0 * sw + x1) * 4
+      const i01 = (y1 * sw + x0) * 4
+      const i11 = (y1 * sw + x1) * 4
+      const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty
+      const d = ((offY + y) * boxW + (offX + x)) * 4
+      out[d] = Math.round(src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11)
+      out[d + 1] = Math.round(src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11)
+      out[d + 2] = Math.round(src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11)
+      out[d + 3] = 255
+    }
+  }
+  return { width: boxW, height: boxH, data: out }
+}
+
+/**
+ * Builds a 2-column side-by-side (`REFERENCE | RENDERED`) comparison sheet RGBA image.
+ * Each pair is `{ name, refLabel, refImg, renderedImg }`.
+ */
+export function buildRefCompareRgba(pairs, { cellW = 640, cellH = 360, gap = 14, pad = 16, headerH = 28, border = 2 } = {}) {
+  if (!Array.isArray(pairs) || !pairs.length) return null
+  const tiles = []
+  for (const pair of pairs) {
+    tiles.push({
+      label: `REF ${pair.name}`,
+      img: fitImageIntoBoxRgba(pair.refImg, cellW, cellH),
+    })
+    tiles.push({
+      label: `RENDER ${pair.name}`,
+      img: fitImageIntoBoxRgba(pair.renderedImg, cellW, cellH),
+    })
+  }
+  return buildContactSheetRgba(tiles, { cols: 2, gap, pad, headerH, border })
+}
+
+/**
+ * Reads `<refsDir>/manifest.json`, pairs matched rendered full shots and 4x focal crops against
+ * their reference photos, and writes `<cropsDir>/ref-compare.png`.
+ */
+export function generateRefCompareFromDir(refsDir, outDir, cropsDir = join(outDir, 'crops')) {
+  const absRefs = resolve(refsDir)
+  const manifestPath = join(absRefs, 'manifest.json')
+  if (!existsSync(manifestPath)) {
+    throw new Error(`Reference manifest not found: ${manifestPath}`)
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  const refs = manifest?.refs
+  if (!refs || typeof refs !== 'object') {
+    throw new Error(`Invalid reference manifest (missing refs map): ${manifestPath}`)
+  }
+  const pairs = []
+  const matched = []
+  for (const [name, entry] of Object.entries(refs)) {
+    const relRef = typeof entry === 'string' ? entry : entry?.primary
+    if (!relRef) continue
+    const refPath = resolve(absRefs, relRef)
+    if (!existsSync(refPath)) continue
+    // Prefer 4x focal crop if it exists, otherwise match full rendered shot PNG.
+    const cropCandidate = join(cropsDir, `${name}.png`)
+    const shotCandidate = join(outDir, `${name}.png`)
+    const renderedPath = existsSync(cropCandidate) ? cropCandidate : existsSync(shotCandidate) ? shotCandidate : null
+    if (!renderedPath) continue
+    const refImg = decodeImageFileRgba(refPath)
+    const renderedImg = readPng(readFileSync(renderedPath))
+    pairs.push({ name, refLabel: relRef, refImg, renderedImg })
+    matched.push({ name, ref: refPath, rendered: renderedPath })
+  }
+  if (!pairs.length) return { path: null, pairs: [] }
+  const sheet = buildRefCompareRgba(pairs)
+  if (!sheet) return { path: null, pairs: [] }
+  mkdirSync(cropsDir, { recursive: true })
+  const outPath = join(cropsDir, 'ref-compare.png')
+  writeFileSync(outPath, writePng(sheet.width, sheet.height, sheet.data))
+  return { path: outPath, width: sheet.width, height: sheet.height, pairs: matched }
 }
 
 /**
@@ -1409,6 +1557,7 @@ async function cmdRun() {
   const wantBake = hasFlag('bake')
   const wantBakeHero = hasFlag('bake-hero')
   const wantAutoCrops = hasFlag('crops')
+  const refsArg = flag('refs')
   const glbPath = resolve(flag('glb', resolved.glb || DEFAULT_RICHTER_GLB))
   const baselineArg = flag('baseline')
   const cropSpec = flag('crop')
@@ -1458,6 +1607,7 @@ async function cmdRun() {
   const allRoiTiles = []
   const allCropsMap = {}
   let contactSheetPath = null
+  let refCompareInfo = null
   const rendered = []
   const saveRun = () => {
     const manifest = {
@@ -1474,6 +1624,7 @@ async function cmdRun() {
       heroMesh: rendered[0]?.heroMesh ?? null,
       shotCount: rendered.length,
       ...(wantAutoCrops ? { crops: allCropsMap, contactSheet: contactSheetPath } : {}),
+      ...(refCompareInfo?.path ? { refCompare: refCompareInfo.path, refComparePairs: refCompareInfo.pairs.length } : {}),
       totalMs: Math.round(performance.now() - t0),
       shots: rendered,
     }
@@ -1539,6 +1690,10 @@ async function cmdRun() {
       contactSheetPath = join(cropsDir, 'contact-sheet.png')
       writeFileSync(contactSheetPath, writePng(sheet.width, sheet.height, sheet.data))
     }
+  }
+
+  if (refsArg) {
+    refCompareInfo = generateRefCompareFromDir(refsArg, outDir, cropsDir)
   }
 
   const manifest = saveRun()

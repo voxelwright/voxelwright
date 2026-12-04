@@ -88,8 +88,55 @@ export function packHeroMesh({ vertices, tags, ranges, indices, atlas }) {
   }
   bytes.set(atlas, offset)
   const length = core.hms_pack(vertexCount, indices.length, rangeCount)
-  if (!length || length > MAX_HMS_BYTES) throw new Error('HMS1 packing rejected the mesh or byte budget')
+  if (!length || length > MAX_HMS_BYTES) {
+    const estBytes = 32 + rangeCount * 16 + vertexCount * 20 + Math.ceil((indices.length * 2) / 4) * 4 + atlas.length
+    const reason = diagnoseHmsRejection({ vertices, tags, ranges, indices, vertexCount, rangeCount, estBytes })
+    throw new Error(`HMS1 packing rejected the mesh or byte budget (verts=${vertexCount}, tris=${indices.length / 3}, ranges=${rangeCount}, estBytes=${estBytes}, reason=${reason})`)
+  }
   return new Uint8Array(core.memory.buffer, core.hms_output_ptr(), length).slice()
+}
+
+function diagnoseHmsRejection({ vertices, tags, ranges, indices, vertexCount, rangeCount, estBytes }) {
+  if (estBytes > MAX_HMS_BYTES) return `estBytes>${MAX_HMS_BYTES}`
+  if (indices.length / 3 > 28_000) return 'tris>28000'
+  for (let v = 0; v < vertexCount; v++) {
+    const o = v * 8
+    for (let k = 0; k < 3; k++) {
+      if (!Number.isFinite(vertices[o + k]) || Math.abs(vertices[o + k]) > 65504) return `badPos@${v}`
+    }
+    const nl = Math.abs(vertices[o + 3]) + Math.abs(vertices[o + 4]) + Math.abs(vertices[o + 5])
+    if (!Number.isFinite(nl) || nl === 0) return `badNormal@${v}`
+    for (let k = 6; k < 8; k++) {
+      const u = vertices[o + k]
+      if (!Number.isFinite(u) || u < 0 || u > 1) return `badUV@${v}=${u}`
+    }
+    const t = v * 4
+    if (tags[t] > 6) return `badLayer@${v}=${tags[t]}`
+    if ((tags[t + 1] & ~7) !== 0) return `badFlags@${v}=${tags[t + 1]}`
+    if (tags[t + 2] > 9) return `badSubrole@${v}=${tags[t + 2]}`
+    if (tags[t + 3] > 31) return `badPart@${v}=${tags[t + 3]}`
+  }
+  let next = 0
+  for (let r = 0; r < rangeCount; r++) {
+    const first = ranges[r * 4], len = ranges[r * 4 + 1], layer = ranges[r * 4 + 2], sub = ranges[r * 4 + 3]
+    if (first !== next || !len || len % 3 || layer > 6 || sub > 9) return `badRange@${r}`
+    for (let i = first; i < first + len; i += 3) {
+      const a = indices[i], b = indices[i + 1], c = indices[i + 2]
+      if (a === b || a === c || b === c) return `dupIdx@r${r}:${i}`
+      for (const id of [a, b, c]) {
+        if (id >= vertexCount) return `oobIdx@${id}`
+        if (tags[id * 4] !== layer || tags[id * 4 + 2] !== sub) return `tagMismatch@r${r}:id${id}(${tags[id * 4]}/${tags[id * 4 + 2]}!=${layer}/${sub})`
+      }
+      if (sub !== 0) {
+        const ua = Math.round(vertices[a * 8 + 6] * 65535), va = Math.round(vertices[a * 8 + 7] * 65535)
+        const ub = Math.round(vertices[b * 8 + 6] * 65535), vb = Math.round(vertices[b * 8 + 7] * 65535)
+        const uc = Math.round(vertices[c * 8 + 6] * 65535), vc = Math.round(vertices[c * 8 + 7] * 65535)
+        if ((ub - ua) * (vc - va) === (vb - va) * (uc - ua)) return `degenSubUV@r${r}(layer=${layer},sub=${sub}):i${i}`
+      }
+    }
+    next += len
+  }
+  return next !== indices.length ? 'rangeEndMismatch' : 'unknown'
 }
 
 const PLANE_ID = { XY: 0, XZ: 1, ZY: 2 }

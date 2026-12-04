@@ -158,9 +158,33 @@ export function buildHeroEngineBay({
     [[0.7 * sx, 0.4 * sy], [-0.7 * sx, 0.4 * sy], [-0.7 * sx, -0.4 * sy], [0.7 * sx, -0.4 * sy]],
     { layer: CHROME_METAL, part, up: [0, 1, 0] })
 
-  // Radiator core (dark anodized aluminum fins), fan shroud, battery, airbox, hoses, firewall, and inner fender aprons.
-  box([175.2, 15.5, -22], [177.2, 34, 22], TRIM_MATTE, 0.15)
-  box([172.2, 16.5, -19], [175, 33, 19], TRIM_MATTE, 0.25)
+  // Recessed dark finned radiator core + outer header/side tanks + twin fan shroud ribs + front subframe crossmember.
+  // Recessed core sits cleanly behind the outer header rails so wrecks show structural radiator detail (never a flat box wall).
+  box([173.8, 17.4, -19.2], [175.3, 32.4, 19.2], TRIM_MATTE, 0.25)
+  // Upper radiator support rail, lower front subframe crossmember, and left/right vertical side tanks.
+  box([175.0, 32.2, -22.2], [177.0, 34.0, 22.2], TRIM_MATTE, 0.20)
+  box([175.0, 15.2, -23.0], [177.0, 17.6, 23.0], TRIM_MATTE, 0.20)
+  box([174.8, 17.0, -22.2], [176.6, 32.8, -19.0], TRIM_MATTE, 0.22)
+  box([174.8, 17.0, 19.0], [176.6, 32.8, 22.2], TRIM_MATTE, 0.22)
+  // Horizontal radiator louver ribs & central vertical tie-bar across the recessed front core face.
+  for (let ry = 19.6; ry <= 30.2; ry += 2.65) {
+    box([175.1, ry - 0.35, -19.2], [176.1, ry + 0.35, 19.2], TRIM_MATTE, 0.35)
+  }
+  box([175.0, 17.2, -1.0], [176.3, 32.6, 1.0], TRIM_MATTE, 0.25)
+  // Twin recessed cooling fan shroud rings inside the radiator bay.
+  for (const dz of [-9.6, 9.6]) {
+    const zc = rz(dz)
+    const yc = ry(24.9)
+    b.gridPatch(10, 1, (i, j) => {
+      const a = i * Math.PI * 2
+      const rad = (5.6 - j * 1.1) * Math.min(sy, sz)
+      return {
+        p: [rx(175.2 + (1 - j) * 0.7), yc + Math.sin(a) * rad, zc + Math.cos(a) * rad],
+        n: [0.85, Math.sin(a) * 0.5, Math.cos(a) * 0.5],
+      }
+    }, { layer: TRIM_MATTE, part, closedU: true })
+  }
+  // Battery, airbox, hoses, firewall, and inner fender aprons.
   box([139.4, 31, 15], [145.4, 38, 24], TRIM_MATTE, 0.3)
   box([167.5, 29, -24], [174, 36, -13], TRIM_MATTE, 0.45)
   b.sweep(spline3([[rx(173.5), ry(22), rz(-12)], [rx(170), ry(20), rz(-10)], [rx(167), ry(21), rz(-8.6)]], 1.4),

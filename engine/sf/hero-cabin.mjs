@@ -224,6 +224,29 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
       if (side < 0) triangles.push([a, c, b], [b, c, d])
       else triangles.push([a, b, c], [b, d, c])
     }
+    // Opaque interior D-pillar trim baffle tucked behind the rear quarter window Hofmeister kink
+    // so studio lights behind the rear hatch never leak as a bright white sliver along the quarter glass edge.
+    const dBase = vertices.length
+    const dNorm = unit([0.65, -0.15, -side * 0.74])
+    const dTop = [
+      [36.5, 56.8, midZ + side * 23.0],
+      [28.5, 56.4, midZ + side * 22.0],
+      [19.5, 55.6, midZ + side * 20.2],
+    ]
+    const dBot = [
+      [36.0, 47.0, midZ + side * 24.8],
+      [28.0, 46.8, midZ + side * 24.0],
+      [19.2, 46.6, midZ + side * 22.8],
+    ]
+    for (let i = 0; i < dTop.length; i++) {
+      vertices.push({ p: dTop[i].map(Math.f16round), n: dNorm })
+      vertices.push({ p: dBot[i].map(Math.f16round), n: dNorm })
+    }
+    for (let i = 0; i < dTop.length - 1; i++) {
+      const a = dBase + i * 2, b = dBase + i * 2 + 1, c = dBase + (i + 1) * 2, d = dBase + (i + 1) * 2 + 1
+      if (side < 0) triangles.push([a, c, b], [b, c, d])
+      else triangles.push([a, b, c], [b, d, c])
+    }
   }
   const size = outside.size.map((v) => v / outside.per)
   const fit = fitCabin(size,0,seats,eye,[outside])

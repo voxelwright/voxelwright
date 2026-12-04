@@ -60,10 +60,20 @@ export const RICHTER_ROI_REF_SIZE = [1280, 720]
  */
 export const RICHTER_ROI_CROPS = {
   'city-day-3q': [{ roi: 'day-bumper', x: 640, y: 440, w: 180, h: 110, scale: 4 }],
-  'podium-white-front': [{ roi: 'front-bumper', x: 350, y: 400, w: 580, h: 190, scale: 4 }],
+  'podium-white-front': [
+    { roi: 'front-bumper', x: 335, y: 335, w: 610, h: 285, scale: 4 },
+    { roi: 'headlight-l', x: 345, y: 350, w: 155, h: 105, scale: 4 },
+    { roi: 'grille', x: 475, y: 375, w: 330, h: 130, scale: 4 },
+  ],
+  'podium-headlight': [
+    { roi: 'headlight-l-3q', x: 470, y: 295, w: 175, h: 90, scale: 4 },
+  ],
   'podium-wheel': [{ roi: 'wheel-corner', x: 620, y: 340, w: 260, h: 170, scale: 4 }],
   'podium-white-side': [{ roi: 'side-paint', x: 340, y: 270, w: 600, h: 220, scale: 4 }],
-  'podium-white-rear': [{ roi: 'rear-paint', x: 380, y: 200, w: 520, h: 320, scale: 4 }],
+  'podium-white-rear': [
+    { roi: 'rear-paint', x: 380, y: 200, w: 520, h: 320, scale: 4 },
+    { roi: 'taillight-l', x: 295, y: 290, w: 210, h: 105, scale: 4 },
+  ],
   'podium-neon-rear': [{ roi: 'neon-glass', x: 760, y: 170, w: 200, h: 140, scale: 4 }],
   'driver-seat': [
     { roi: 'seat-left', x: 0, y: 120, w: 240, h: 260, scale: 4 },

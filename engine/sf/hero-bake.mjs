@@ -7,6 +7,7 @@ import { chartHeroMesh } from './hero-atlas.mjs'
 import { crashedFrontLeft, heroCenterOfMass, heroDeformError, heroSilhouette, refineHeroDeformation } from './hero-check.mjs'
 import { buildHeroCabin } from './hero-cabin.mjs'
 import { buildHeroEngineBay, buildHeroWheelArchLiners } from './hero-engine-bay.mjs'
+import { buildHeroGrille, recessGrilleCavity } from './hero-grille.mjs'
 import {
   HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology,
   packHeroMesh, prepareAndReduceHeroExterior, quantizeHeroExterior,
@@ -141,15 +142,18 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   }
   const engineBay = buildHeroEngineBay(cutSpec.engineBay)
   const wheelLiners = buildHeroWheelArchLiners({ wells: source.wells, ...cutSpec.wheelArchLiners })
+  const grille = cutSpec.grille ? buildHeroGrille(cutSpec.grille) : null
+  const exteriorClean = grille ? recessGrilleCavity(exterior, cutSpec.grille) : exterior
 
-  const roles = markRoles(exterior, baked.size, recipe.marks)
+  const roles = markRoles(exteriorClean, baked.size, recipe.marks)
   const mesh = chartHeroMesh({
     source: { ...source, labels: rawLabels },
-    exterior,
+    exterior: exteriorClean,
     roles,
     cabin,
     engineBay,
     wheelLiners,
+    grille,
     glb,
     normalAxes: baked.normalAxes,
     size: baked.size,
@@ -197,6 +201,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
       preFairTriangles: preFair.labels.length,
       engineBayTriangles: engineBay.triangles.length,
       wheelLinerTriangles: wheelLiners.triangles.length,
+      grilleTriangles: grille?.triangles.length ?? 0,
       cabin: {
         clear: cabin.clear, rays: cabin.rays,
         clear40Cm: cabin.clear40Cm, rays40Cm: cabin.rays40Cm,

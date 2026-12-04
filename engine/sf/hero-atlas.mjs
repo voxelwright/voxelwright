@@ -65,6 +65,8 @@ function tangentFrame(points, uv, n) {
 
 function roleOf(layer, point, size) {
   if (layer === 4) return (point[0] >= size[0] / 2 ? HERO_SUBROLE.LAMP_FL : HERO_SUBROLE.LAMP_RL) + Number(point[2] >= size[2] / 2)
+  // Front lower intakes use procedural louver/honeycomb shading without detailAtlas smear.
+  if (layer === 2 && point[0] > size[0] - 20 && point[1] < 26.5) return HERO_SUBROLE.GRILLE_INTAKE
   // The rear plate sits below the hatch roundel in the reviewed rest pose.
   if (layer === 6) return point[0] < size[0] / 2 && point[1] < size[1] * .57 ? HERO_SUBROLE.PLATE_REAR : HERO_SUBROLE.ROUNDEL
   return 0
@@ -113,7 +115,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null, wheelLiners = null, glb, normalAxes, size, marks, normalSmoothZones = [] }) {
+export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null, wheelLiners = null, grille = null, glb, normalAxes, size, marks, normalSmoothZones = [] }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -250,7 +252,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null
     }
   }
   for (const fan of fans.values()) {
-    fan.normal = unit(fan.sum)
+    fan.normal = dot(fan.sum, fan.sum) > 1e-12 ? unit(fan.sum) : [1, 0, 0]
     fan.crease = byVertex.get(fan.vertex) > 1
     samples.push(...fan.p, ...fan.normal, fan.layer)
   }
@@ -524,11 +526,13 @@ export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null
     if (!extra || !extra.triangles?.length) return
     const base = vertices.length / 8
     for (const v of extra.vertices) {
-      vertices.push(...v.p, ...v.n, 0, 0)
-      tags.push(v.layer, v.flags ?? defaultFlags, 0, v.part)
+      const uv = v.uv ?? [0, 0]
+      vertices.push(...v.p, ...v.n, uv[0], uv[1])
+      tags.push(v.layer, v.flags ?? defaultFlags, v.sub ?? 0, v.part)
     }
     for (const tri of extra.triangles) {
-      const key = tri.layer * 10
+      const sub = tri.sub ?? 0
+      const key = tri.layer * 10 + sub
       if (!groups.has(key)) groups.set(key, [])
       groups.get(key).push(tri.ids[0] + base, tri.ids[1] + base, tri.ids[2] + base)
     }
@@ -542,9 +546,10 @@ export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null
   }
   groups.set(cabin.layer*10, cabin.triangles.flatMap((face) => face.map((id) => id+firstCabinVertex)))
 
-  // Continuous wheel-house arch liners (double-sided flag=4 so solid from every low angle) and 3D engine bay.
+  // Continuous wheel-house arch liners (double-sided flag=4 so solid from every low angle), 3D engine bay, and parametric 3D grille.
   appendExtra(wheelLiners, 4)
   appendExtra(engineBay, 0)
+  appendExtra(grille, 0)
 
   const ranges = [], indices = [], layers = Array.from({ length: 7 }, () => ({ triangles: 0, vertices: 0 }))
   const parts = new Array(MAX_HERO_PART_ID + 1).fill(0)

@@ -579,7 +579,7 @@ const OEM_MATERIALS = array<OemMaterial, 10>(
 );
 `
 
-const HERO_SHADER = /* wgsl */ `
+export const HERO_SHADER = /* wgsl */ `
 ${DEFORM_STRUCT}
 ${DEFORM_WGSL}
 ${DEFORM_SMOOTH_WGSL}
@@ -795,26 +795,94 @@ fn lineDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
   let d = b-a;
   return length(p-a-d*clamp(dot(p-a,d)/max(dot(d,d),1e-7),0,1));
 }
-fn hexU(p: vec2f) -> f32 {
-  let q = vec2f(abs(p.x), p.y);
-  return min(lineDist(q, vec2f(0,-0.19), vec2f(0.12,-0.19)),
-    min(lineDist(q, vec2f(0.12,-0.19), vec2f(0.20,-0.05)),
-        lineDist(q, vec2f(0.20,-0.05), vec2f(0.15,0.16))));
+const FRONT_ASPECT = vec2f(2.15, 1.0);
+fn frontSegment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  return lineDist(p, a * FRONT_ASPECT, b * FRONT_ASPECT);
 }
-// The refractor sits behind the brow. Its elliptical projector rim stays
-// metallic even with electrical power off.
-fn frontOptics(uv: vec2f, outward: f32, aa: f32) -> vec4f {
+struct FrontOptics {
+  visor: f32,
+  visorRib: f32,
+  brow: f32,
+  browCore: f32,
+  drl: f32,
+  drlCore: f32,
+  drlGlow: f32,
+  shelf: f32,
+  projDome: f32,
+  blueAccent: f32,
+  gasket: f32,
+}
+// BMW G01 LCI Adaptive LED optics: dual asymmetric angular L/U DRL blades,
+// continuous smooth amber upper eyebrow beneath a finely ribbed matte-black visor,
+// and tangent-space parallax recessed bi-LED projectors with chrome shelves.
+fn frontOptics(uv: vec2f, outward: f32, parallax: vec2f, footprint: vec2f) -> FrontOptics {
   let x = outward;
   let y = uv.y;
-  let browY = .81 + .12*x - .10*x*x;
-  let slats = mix(.50,1.0,smoothstep(0.16,0.36,abs(fract(x*29.0)-.5)));
-  let brow = aaEdge(boxDist(vec2f(x-.5,y-browY),vec2f(.435,.023)),aa)*slats;
-  let opticsP = vec2f(abs(x-.5)-.21,(y-(.47+.17*x))*.56);
-  let drl = aaEdge(hexU(opticsP*vec2f(1.08,1.55))-.018,aa);
-  let r = length((opticsP-vec2f(0,.009))*vec2f(1,1.5));
-  let ring = aaEdge(abs(r-.110)-.014,aa);
-  let lens = aaEdge(r-.080,aa);
-  return vec4f(brow,drl,ring,lens);
+  let frontAA = max(footprint.x * FRONT_ASPECT.x, footprint.y);
+  let p = vec2f(x, y) * FRONT_ASPECT;
+
+  // Continuous smooth amber upper eyebrow following the upper eyelid slope (no dashes).
+  let browY = 0.63 + 0.27 * x - 0.04 * x * x;
+  let browSpan = smoothstep(0.055, 0.105, x) * (1.0 - smoothstep(0.895, 0.945, x));
+  let browDy = abs(y - browY);
+  let brow = aaEdge(browDy - 0.023, footprint.y) * browSpan;
+  let browCore = aaEdge(browDy - 0.010, footprint.y) * browSpan;
+
+  // Finely ribbed matte-black louvered upper visor tucked above the amber eyebrow.
+  let visor = smoothstep(browY + 0.020, browY + 0.042, y) * smoothstep(0.04, 0.12, x);
+  let visorRib = 0.5 + 0.5 * sin(x * 112.0 - y * 34.0);
+
+  // Inner angular L/J DRL blade kicking cleanly inward toward the kidney grille,
+  // stopping at outward=0.455 so a crisp dark vertical divider separates it from the outer blade.
+  let dIn0 = frontSegment(p, vec2f(0.09, 0.24), vec2f(0.19, 0.17));
+  let dIn1 = frontSegment(p, vec2f(0.19, 0.17), vec2f(0.40, 0.20));
+  let dIn2 = frontSegment(p, vec2f(0.40, 0.20), vec2f(0.455, 0.35));
+  let dIn3 = frontSegment(p, vec2f(0.455, 0.35), vec2f(0.42, 0.51));
+  let dInner = min(min(dIn0, dIn1), min(dIn2, dIn3));
+
+  // Outer angular U/L DRL cradle wrapping the outer projector and sweeping high toward the fender,
+  // starting at outward=0.555 (0.10 outward / 0.215 aspect gap from inner blade — zero X-crossing).
+  let dOut0 = frontSegment(p, vec2f(0.585, 0.54), vec2f(0.555, 0.38));
+  let dOut1 = frontSegment(p, vec2f(0.555, 0.38), vec2f(0.60, 0.23));
+  let dOut2 = frontSegment(p, vec2f(0.60, 0.23), vec2f(0.80, 0.27));
+  let dOut3 = frontSegment(p, vec2f(0.80, 0.27), vec2f(0.90, 0.46));
+  let dOut4 = frontSegment(p, vec2f(0.90, 0.46), vec2f(0.85, 0.68));
+  let dOuter = min(min(min(dOut0, dOut1), min(dOut2, dOut3)), dOut4);
+
+  let dDrl = min(dInner, dOuter);
+  let drl = aaEdge(dDrl - 0.027, frontAA);
+  let drlCore = aaEdge(dDrl - 0.012, frontAA);
+  let drlGlow = exp(-max(dDrl - 0.027, 0.0) * 30.0) * (1.0 - visor);
+
+  // View-dependent interior parallax planes recessed behind the outer polycarbonate coat.
+  let shelfUV = vec2f(x, y) - parallax * 0.050;
+  let deepUV = vec2f(x, y) - parallax * 0.068;
+  let pShelf = shelfUV * FRONT_ASPECT;
+  let pDeep = deepUV * FRONT_ASPECT;
+
+  // Dual recessed dark bi-LED projector domes tucked strictly inside each DRL cradle.
+  let rIn = length((pDeep - vec2f(0.29, 0.37) * FRONT_ASPECT) * vec2f(1.02, 1.24));
+  let rOut = length((pDeep - vec2f(0.72, 0.44) * FRONT_ASPECT) * vec2f(0.98, 1.18));
+  let projDome = max(aaEdge(rIn - 0.115, frontAA), aaEdge(rOut - 0.125, frontAA)) * (1.0 - visor) * (1.0 - drl);
+
+  // Dark brushed-gunmetal internal reflector shelves & projector shrouds tucked strictly inside each cradle.
+  let shelfIn = aaEdge(boxDist(pShelf - vec2f(0.29, 0.30) * FRONT_ASPECT, vec2f(0.15, 0.020)), frontAA);
+  let shelfOut = aaEdge(boxDist(pShelf - vec2f(0.72, 0.37) * FRONT_ASPECT, vec2f(0.16, 0.022)), frontAA);
+  let shroudIn = aaEdge(abs(rIn - 0.125) - 0.012, frontAA) * step(0.30, deepUV.y);
+  let shroudOut = aaEdge(abs(rOut - 0.135) - 0.012, frontAA) * step(0.37, deepUV.y);
+  let midTab = aaEdge(boxDist(pShelf - vec2f(0.505, 0.36) * FRONT_ASPECT, vec2f(0.016, 0.095)), frontAA);
+  let shelf = max(max(max(shelfIn, shelfOut), max(shroudIn, shroudOut)), midTab) * (1.0 - visor) * (1.0 - drl);
+
+  // Subtle BMW Adaptive LED / Laserlight cobalt-blue horizontal accent strips tucked beside the shelves.
+  let blueIn = aaEdge(boxDist(pShelf - vec2f(0.29, 0.335) * FRONT_ASPECT, vec2f(0.11, 0.010)), frontAA);
+  let blueOut = aaEdge(boxDist(pShelf - vec2f(0.72, 0.410) * FRONT_ASPECT, vec2f(0.12, 0.011)), frontAA);
+  let blueAccent = max(blueIn, blueOut) * (1.0 - visor) * (1.0 - drl);
+
+  // Clean dark perimeter rubber gasket framing the lens bezel.
+  let edgeD = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  let gasket = aaEdge(edgeD - 0.032, max(footprint.x, footprint.y));
+
+  return FrontOptics(visor, visorRib, brow, browCore, drl, drlCore, drlGlow, shelf, projDome, blueAccent, gasket);
 }
 const REAR_ASPECT = vec2f(2.2,1);
 fn rearSegment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
@@ -1020,31 +1088,31 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let tLen = inverseSqrt(max(dot(t, t), 1e-12));
         let bLen = inverseSqrt(max(dot(b, b), 1e-12));
         m.normal = normalize(m.normal + (t * tLen * (crinkleA * 0.62 + ridge * 0.24 + crinkleB * 0.22) + b * bLen * (crinkleB * 0.42 - crinkleA * 0.34)) * foldAmt);
-        // Subtle localized bare-metal scrape & crisp paint-chip edge only in the deepest crushed core (zero blurry stripes).
-        let scrapeCore = smoothstep(0.46, 0.84, in.supportScuff.w);
+        // Directional horizontal scrape streaks + tight folded impact crease (zero polka-dot spots).
+        let scrapeCore = smoothstep(0.54, 0.88, in.supportScuff.w);
         if (scrapeCore > 0.001) {
-          let chipCoord = in.rest * vec3f(0.36, 0.56, 0.46);
-          let chipA = deformNoise(chipCoord + vec3f(1.3, 0.7, 2.9));
-          let chipB = deformNoise(chipCoord * 2.3 + vec3f(7.1, 3.4, 5.2));
-          let chipField = chipA * 0.64 + chipB * 0.36;
-          let primerEdge = smoothstep(0.66, 0.73, chipField) * scrapeCore * 0.52;
-          let steelChip = smoothstep(0.73, 0.79, chipField) * smoothstep(0.54, 0.86, in.supportScuff.w) * 0.82;
-          let creaseShadow = smoothstep(0.68, 0.90, abs(crinkleA * 2.0)) * scrapeCore * 0.26;
-          let primerCol = vec3f(0.18, 0.19, 0.20);
-          let bareSteel = mix(vec3f(0.52, 0.55, 0.60), vec3f(0.68, 0.71, 0.76), chipB);
-          m.albedo = mix(m.albedo, primerCol, primerEdge);
-          m.albedo = mix(m.albedo, bareSteel, steelChip);
+          let streakCoord = in.rest * vec3f(0.085, 1.40, 0.72);
+          let streakA = deformNoise(streakCoord + vec3f(1.3, 0.7, 2.9));
+          let streakB = deformNoise(streakCoord * vec3f(1.6, 2.8, 1.9) + vec3f(7.1, 3.4, 5.2));
+          let streakField = streakA * 0.62 + streakB * 0.38;
+          let primerStreak = smoothstep(0.66, 0.74, streakField) * scrapeCore * 0.56;
+          let steelStreak = smoothstep(0.75, 0.82, streakField) * smoothstep(0.62, 0.90, in.supportScuff.w) * 0.84;
+          let creaseShadow = smoothstep(0.62, 0.88, abs(crinkleA * 2.0)) * scrapeCore * 0.36;
+          let primerCol = vec3f(0.16, 0.17, 0.19);
+          let bareSteel = mix(vec3f(0.50, 0.53, 0.58), vec3f(0.68, 0.71, 0.76), streakB);
+          m.albedo = mix(m.albedo, primerCol, primerStreak);
+          m.albedo = mix(m.albedo, bareSteel, steelStreak);
           m.albedo *= (1.0 - creaseShadow);
-          m.flopColor = mix(m.flopColor, primerCol, primerEdge);
-          m.flopColor = mix(m.flopColor, bareSteel, steelChip);
-          m.rough = mix(m.rough, 0.62, primerEdge);
-          m.rough = mix(m.rough, 0.26, steelChip);
-          m.metal = mix(m.metal, 0.14, primerEdge);
-          m.metal = mix(m.metal, 0.86, steelChip);
-          m.coat *= (1.0 - max(primerEdge * 0.85, steelChip));
-          m.iridescence *= (1.0 - max(primerEdge, steelChip));
-          m.coatTint = mix(m.coatTint, vec3f(1.0), max(primerEdge, steelChip));
-          m.ao *= (1.0 - creaseShadow * 0.40);
+          m.flopColor = mix(m.flopColor, primerCol, primerStreak);
+          m.flopColor = mix(m.flopColor, bareSteel, steelStreak);
+          m.rough = mix(m.rough, 0.64, primerStreak);
+          m.rough = mix(m.rough, 0.28, steelStreak);
+          m.metal = mix(m.metal, 0.14, primerStreak);
+          m.metal = mix(m.metal, 0.84, steelStreak);
+          m.coat *= (1.0 - max(primerStreak * 0.85, steelStreak));
+          m.iridescence *= (1.0 - max(primerStreak, steelStreak));
+          m.coatTint = mix(m.coatTint, vec3f(1.0), max(primerStreak, steelStreak));
+          m.ao *= (1.0 - creaseShadow * 0.45);
         }
       }
       if (!front) {
@@ -1084,6 +1152,65 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let frit = max(aaEdge(edge-0.32,aa),aaEdge(edge-0.45,aa)*dots);
         m.albedo = mix(m.albedo,vec3f(.009,.011,.013),frit);
         m.rough = mix(preset.roughness,.29,frit);
+      } else if (sub == 9u) {
+        // Crisp procedural dark recessed M-Sport horizontal louver / honeycomb shading for front intakes & grille shutters.
+        let halfW = f32(textureDimensions(baseline).z) * 0.5;
+        let dz = abs(in.rest.z - halfW);
+        let isUpperGrille = in.rest.y >= 24.8 && dz < 16.5;
+        let isCenterLower = dz < 17.5 && in.rest.y < 23.0;
+        let tLen = inverseSqrt(max(dot(t, t), 1e-12));
+        let bLen = inverseSqrt(max(dot(b, b), 1e-12));
+        if (isUpperGrille) {
+          // Deep recessed dark horizontal radiator / active shutter slats behind 3D kidney bars.
+          let slatPhase = fract(in.rest.y * 0.85);
+          let slatFace = smoothstep(0.14, 0.30, slatPhase) * (1.0 - smoothstep(0.68, 0.84, slatPhase));
+          m.albedo = mix(vec3f(0.005, 0.006, 0.008), vec3f(0.015, 0.017, 0.021), slatFace);
+          m.rough = mix(0.74, 0.36, slatFace);
+          m.metal = 0.06;
+          m.ao *= mix(0.45, 0.85, slatFace);
+        } else if (isCenterLower) {
+          // Recessed M-Sport lower center honeycomb mesh + crisp horizontal structural splitter bar.
+          let hp = vec2f(in.rest.z * 0.72, in.rest.y * 1.15);
+          let rowShift = floor(hp.y) * 0.5;
+          let cell = abs(fract(vec2f(hp.x + rowShift, hp.y)) - vec2f(0.5));
+          let hexD = max(cell.x * 1.15 + cell.y * 0.55, cell.y);
+          let rib = smoothstep(0.32, 0.42, hexD);
+          let hBar = 1.0 - smoothstep(0.35, 0.58, abs(in.rest.y - 18.2));
+          let solid = max(rib, hBar);
+          m.albedo = mix(vec3f(0.005, 0.006, 0.008), vec3f(0.018, 0.020, 0.024), solid);
+          m.rough = mix(0.82, 0.24, solid);
+          m.metal = 0.04;
+          m.coat = 0.35 * solid;
+          m.ao *= mix(0.42, 0.90, solid);
+          m.normal = normalize(n + b * bLen * (0.14 * hBar));
+        } else {
+          // Corner M-Sport air-curtain intakes: gloss-black outer frame + crisp dark recessed horizontal louver fins.
+          let louverP = fract(in.rest.y * 0.52);
+          let finLip = smoothstep(0.16, 0.28, louverP) * (1.0 - smoothstep(0.54, 0.68, louverP));
+          let finTilt = (louverP - 0.38) * finLip;
+          m.albedo = mix(vec3f(0.007, 0.008, 0.011), vec3f(0.022, 0.024, 0.029), finLip);
+          m.rough = mix(0.68, 0.20, finLip);
+          m.metal = 0.04;
+          m.coat = 0.45 * finLip;
+          m.ao *= mix(0.55, 0.92, finLip);
+          m.normal = normalize(n + (b * bLen * (0.18 * finTilt) + t * tLen * 0.04));
+        }
+      } else if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || (in.tags.y & 4u) != 0u) {
+        // Dark matte rubberized undercoating for inner wheel-arch aprons & engine bay cavities (zero blue sky gloss).
+        m.albedo = vec3f(0.020, 0.022, 0.025);
+        m.rough = 0.90;
+        m.metal = 0.04;
+        m.coat = 0.0;
+        m.dielectric = 0.02;
+        if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u && in.rest.x > 171.5 && abs(n.x) > 0.62) {
+          // Recessed dark anodized horizontal aluminum radiator cooling fins.
+          let fin = smoothstep(0.22, 0.72, abs(fract(in.rest.y * 2.2) - 0.5) * 2.0);
+          let rib = 1.0 - smoothstep(0.08, 0.16, abs(fract(in.rest.z * 0.18) - 0.5));
+          let coreVal = max(fin * 0.85, rib);
+          m.albedo = mix(vec3f(0.009, 0.010, 0.012), vec3f(0.030, 0.032, 0.036), coreVal);
+          m.rough = mix(0.94, 0.64, coreVal);
+          m.metal = mix(0.04, 0.22, coreVal);
+        }
       }
     }
     case CHROME_METAL: {}
@@ -1165,14 +1292,52 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           m.emission = ((guide+vec3f(scatter,.01*scatter,.01*scatter))*panel
             + vec3f(.48,.013,.009)*wrap)*gain;
         } else {
-          let optics = frontOptics(uv,outward,lampAA);
-          m.albedo = mix(m.albedo,vec3f(.071,.092,.123),optics.w);
-          m.albedo = mix(m.albedo,vec3f(.68,.72,.77),optics.z);
-          m.metal = optics.z*.56;
-          let amber = vec3f(2.8,.82,.07)*optics.x;
-          let drl = vec3f(8.2,8.5,9.0)*optics.y*knobs.lamps0.y;
-          let projector = vec3f(2.0,2.2,2.45)*optics.w*smoothstep(.40,1.0,gain);
-          m.emission = (amber+drl)*gain + projector;
+          // Deep gloss-black smoked polycarbonate headlight housing matching rear LCI depth.
+          let vDir = normalize(view.eye.xyz - in.world);
+          let tUnit = t * inverseSqrt(max(dot(t, t), 1e-12));
+          let bUnit = b * inverseSqrt(max(dot(b, b), 1e-12));
+          let outDir = select(tUnit, -tUnit, sub == 1u);
+          let vz = max(dot(vDir, n), 0.32);
+          let parallax = clamp(vec2f(dot(vDir, outDir), dot(vDir, bUnit)) / vz, vec2f(-0.75), vec2f(0.75));
+          let optics = frontOptics(uv, outward, parallax, footprint);
+          var housingCol = vec3f(0.008, 0.010, 0.014);
+          var housingRough = 0.14;
+          var housingMetal = 0.0;
+          // Recessed dark bi-LED projector domes.
+          housingCol = mix(housingCol, vec3f(0.012, 0.016, 0.028), optics.projDome);
+          housingRough = mix(housingRough, 0.08, optics.projDome);
+          // Dark brushed-gunmetal internal reflector shelves & projector shrouds (deep smoked look).
+          housingCol = mix(housingCol, vec3f(0.20, 0.23, 0.28), optics.shelf);
+          housingMetal = mix(housingMetal, 0.80, optics.shelf);
+          housingRough = mix(housingRough, 0.26, optics.shelf);
+          // Subtle Adaptive LED cobalt-blue accent strips.
+          housingCol = mix(housingCol, vec3f(0.05, 0.26, 0.85), optics.blueAccent);
+          housingMetal = mix(housingMetal, 0.65, optics.blueAccent);
+          // Finely ribbed matte-black louvered upper visor above the amber bar.
+          let visorCol = mix(vec3f(0.012, 0.014, 0.018), vec3f(0.036, 0.040, 0.046), optics.visorRib);
+          housingCol = mix(housingCol, visorCol, optics.visor);
+          housingRough = mix(housingRough, 0.56, optics.visor);
+          housingMetal *= (1.0 - optics.visor);
+          // Frosted acrylic white DRL light-guide body (visible even when unpowered).
+          housingCol = mix(housingCol, vec3f(0.76, 0.80, 0.86), optics.drl * 0.82);
+          housingRough = mix(housingRough, 0.24, optics.drl);
+          // Clean dark perimeter rubber bezel gasket.
+          housingCol = mix(housingCol, vec3f(0.004, 0.005, 0.007), optics.gasket);
+          housingRough = mix(housingRough, 0.42, optics.gasket);
+          housingMetal *= (1.0 - optics.gasket);
+          m.albedo = housingCol;
+          m.flopColor = housingCol;
+          m.rough = housingRough;
+          m.metal = housingMetal;
+          m.coat = 1.0 - optics.gasket * 0.65;
+          let coatRough2 = 0.032 * 0.032;
+          m.coatRough = sqrt(sqrt(coatRough2 * coatRough2 + variance));
+          let amber = mix(vec3f(3.8, 1.15, 0.09), vec3f(5.4, 2.05, 0.22), optics.browCore) * optics.brow;
+          let drlEmit = (vec3f(8.2, 8.7, 9.5) * optics.drl
+            + vec3f(1.8, 2.0, 2.3) * optics.drlCore
+            + vec3f(0.16, 0.19, 0.24) * optics.drlGlow * (1.0 - optics.drl)) * knobs.lamps0.y;
+          let projector = vec3f(0.95, 1.05, 1.25) * optics.projDome * smoothstep(0.65, 1.0, gain);
+          m.emission = (amber + drlEmit) * gain + projector;
         }
       }
       if (dot(m.emission,m.emission)>1e-6) { m.reactive = .90; }
@@ -1215,20 +1380,14 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     }
   }
   if (DETAIL_ATLAS && !CAP && layer != CUT_CORE) {
-    // v0 uses four quadrants. Lamps and plates divide their quadrants by subrole.
+    // Procedural LAMP optics (sub 1..4) and procedural front intakes (TRIM_MATTE sub 9)
+    // NEVER sample detailAtlas so blurry AI-GLB textures cannot ghost underneath them.
     var zone = vec2f(0);
     var tile = vec2f(0);
     var scale = vec2f(.5);
     var focal = false;
-    if (layer == LAMP && sub >= 1u && sub <= 4u) {
-      tile = vec2f(f32((sub-1u)%2u),f32((sub-1u)/2u))*.25;
-      scale = vec2f(.25);
-      focal = true;
-    } else if (layer == CABIN_SHELL && sub == 8u) {
+    if (layer == CABIN_SHELL && sub == 8u) {
       zone = vec2f(.5,0);
-      focal = true;
-    } else if (layer == TRIM_MATTE && sub == 9u) {
-      zone = vec2f(0,.5);
       focal = true;
     } else if (layer == BADGE_PLATE && (sub == 6u || sub == 7u)) {
       zone = vec2f(.5,.5);
@@ -1261,9 +1420,14 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     if (darkPart) {
       // Dark trim, cabin liner, wheel arches, and recessed engine bay char to deep blackened soot
       // (never brightened to pale grey/beige under firelight).
-      charCol = mix(vec3f(0.020, 0.021, 0.024), vec3f(0.048, 0.047, 0.046), tone);
-      charMetal = mix(0.06, 0.14, fineN);
-      charRough = mix(0.84, 0.94, 1.0 - midN);
+      let isBay = in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
+      charCol = select(
+        mix(vec3f(0.020, 0.021, 0.024), vec3f(0.048, 0.047, 0.046), tone),
+        mix(vec3f(0.014, 0.015, 0.017), vec3f(0.036, 0.035, 0.034), tone),
+        isBay,
+      );
+      charMetal = select(mix(0.06, 0.14, fineN), mix(0.04, 0.09, fineN), isBay);
+      charRough = select(mix(0.84, 0.94, 1.0 - midN), mix(0.90, 0.96, 1.0 - midN), isBay);
     }
     m.albedo = mix(m.albedo, charCol, char);
     m.flopColor = mix(m.flopColor, charCol, char);
@@ -1434,11 +1598,12 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
     let skyLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
     sky = mix(sky, vec3f(skyLum), 0.72 * smoothstep(0.5, 0.9, m.charAmt));
   }
-  if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u && in.tags.x != CUT_CORE) {
-    // Engine bay components sit deep inside the shadowed hood cavity, occluded from open blue sky IBL.
+  if ((in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || (in.tags.y & 4u) != 0u) && in.tags.x != CUT_CORE) {
+    // Engine bay components and rubberized inner wheel-arch aprons sit deep inside shadowed cavities,
+    // occluded from open blue sky IBL so cleaved fenders never show bright sky-blue reflections.
     let bayLum = dot(sky, vec3f(0.2126, 0.7152, 0.0722));
-    sky = mix(sky, vec3f(bayLum), 0.65) * 0.24;
-    skyCoat *= 0.24;
+    sky = mix(sky, vec3f(bayLum), 0.78) * 0.18;
+    skyCoat *= 0.12;
   }
   if (tubeLights.header.w > 1.2) {
     sky = evalZebraDome(reflectionDir,rough2)*environmentGain;
@@ -1665,10 +1830,15 @@ function makeCaps(mesh: MeshData, planes: readonly HeroPlane[], thickness: numbe
     const segments = new Map<string,readonly [Junction,Junction]>()
     const keyFor = (p: V3) => p.map(x => Math.round(x*10000)).join(',')
     // Charts and smooth fans duplicate vertices. Weld the intersections in rest space.
+    // Only cap exterior body shells along the cleave plane (skip thin interior ENGINE_BAY boxes & wheel liners).
     for (const range of mesh.ranges) {
       if (range.layer === 1 || range.layer === 5 || range.layer === 6) continue
       for (let i = range.first; i < range.first+range.count; i += 3) {
         const ids = [0,1,2].map(k => indices.getUint16((i+k)*2,true))
+        const v0Off = ids[0] * VERTEX_BYTES
+        const part0 = v.getUint8(v0Off + 19)
+        const flags0 = v.getUint8(v0Off + 17)
+        if (part0 === HERO_PART_ID.ENGINE_BAY || (flags0 & 4) !== 0) continue
         const ds = ids.map(id => distance(plane,positions[id]))
         if (ds.every(d => d >= 0) || ds.every(d => d < 0)) continue
         const edge: { key: string; joint: Junction }[] = []
