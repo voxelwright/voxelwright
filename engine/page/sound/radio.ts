@@ -5,7 +5,7 @@
 // remembering the last station used and resuming from the exact moment where playback stopped, with smooth
 // horn/collision volume ducking, ambient music suppression, auto-fading `[data-panel="radio-toast"]` pills,
 // and driving-only stereo-panned Doppler pass-by whooshes.
-import { BUS, SET, type Sound } from './sound.ts'
+import { BUS, SET, TIER, type Sound } from './sound.ts'
 import type { Patch } from './patch.ts'
 import { tagCues } from './ai.ts'
 import { conductor } from './music/conductor.ts'
@@ -191,9 +191,9 @@ export function playDopplerWhoosh(voice: Sound, side: number, kmh: number, close
   const size = Math.max(0.62, 1.08 - speedFrac * 0.42)
   const force = Math.min(1, (0.72 + speedFrac * 0.28) * (0.75 + close * 0.25))
   const gain = Math.min(1, (0.78 + speedFrac * 0.22) * (0.78 + close * 0.22))
-  voice.play(RADIO_PATCHES.whoosh, { bus: BUS.world, pan, size, force, gain, room: 0.05 })
+  voice.play(RADIO_PATCHES.whoosh, { bus: BUS.impact, pan, size, force, gain, room: 0.05 })
   // Receding wake ~55 ms later, drifting slightly toward center for stereo movement across the ears.
-  voice.play(RADIO_PATCHES.whooshTail, { bus: BUS.world, pan: pan * 0.62, size: size * 1.08, force: force * 0.88, gain: gain * 0.82, after: 0.055, room: 0.07 })
+  voice.play(RADIO_PATCHES.whooshTail, { bus: BUS.impact, pan: pan * 0.62, size: size * 1.08, force: force * 0.88, gain: gain * 0.82, after: 0.055, room: 0.07 })
   if (typeof voice.flush === 'function') voice.flush()
   return true
 }
@@ -428,6 +428,8 @@ export function createRadio(
   let impactHold = 0
   let musicGain = 1
   let musicGainTouched = false
+  /** The racing mix's radio gain last given to an external stream (the synthesiser and the sample layer take theirs from `sound.ts`). */
+  let tierSent = 1
 
   // Doppler pass-by state (rising-edge per side + cooldown so geometry/cars trigger clean individual whooshes).
   let whooshCount = 0
@@ -738,7 +740,10 @@ export function createRadio(
       voice.set(SET.music, effective)
       musicGainTouched = effective !== 1
     } else {
-      providerMap[activeProvider].setVolume(effective)
+      // An external stream is outside the audio graph: the racing mix's radio tier is applied to its volume here.
+      const tier = voice.mixer?.gain[TIER.radio] ?? 1
+      tierSent = tier
+      providerMap[activeProvider].setVolume(effective * tier)
     }
   }
 
@@ -1157,6 +1162,7 @@ export function createRadio(
     if (impactHold > 0) impactHold = Math.max(0, impactHold - dt)
     else if (impactDuck > 0) impactDuck = Math.max(0, impactDuck - dt * 1.45)
     const targetGain = active ? Math.max(0.32, 1 - Math.max(hornHeld ? 0.6 : 0, impactDuck)) : 1
+    if (active && activeProvider !== 'fm' && Math.abs((voice.mixer?.gain[TIER.radio] ?? 1) - tierSent) > 0.01) applyVolumeNow()
     if (Math.abs(targetGain - musicGain) > 0.004) {
       const rate = targetGain < musicGain ? 14 : 3.5
       musicGain += (targetGain - musicGain) * Math.min(1, dt * rate)

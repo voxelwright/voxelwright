@@ -15,6 +15,7 @@ The concepts, the patch form, the signal chain and how sound is judged are in [g
 | `sound.ts` | `sound()`: the audio context, the unlock on the first gesture, `play()`, `hold()`, `hear()`, and the shared `-1 dBFS` master ceiling merging `dsp.ts` and `ai.ts` |
 | `ai.ts` | Google AI (Lyria 3 / Flow Music) asset loader and Web Audio mixer: replaces place music, car radio FM stations, ambient/vehicle beds, and built-in SFX when `ai/manifest.json` is present, with seamless fallback to `dsp.ts` |
 | `world.ts` | `hearing()`: turns what the page knows (tools, blasts, the solver's report, weather, steps, the driven vehicle, rules' sounds) into plays and bed levels each frame, and picks the place's music |
+| `mixer.ts` | the racing mix: four priority tiers (player, world, radio, city) ducked and dulled by five race flags, with attack and release; pure numbers, no allocation, handed to `dsp.ts` (`DUCK`) and the sample layer by `sound.ts`. Checked by `ears/race-mix.mjs` |
 | `radio.ts` | the car radio's stations, ducking and station memory, and the pass-by whooshes heard driving fast |
 | `kinds.ts` | the world's own patches: `HIT` and `BREAK` for each of the core's materials, `WORLD` for steps, blasts, tools, vehicle foley, and damped body/car impacts (`bodyBump`, `carBump`, `carCrunch`) |
 | `likes.ts` | `LIKES`: the small kept set of sounds a rule can ask for by a word (`bell`, `drum`, `horn` and others) |
