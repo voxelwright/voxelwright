@@ -16,6 +16,7 @@ import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './dynamic-shadows.ts
 import { SKY_LUT_WGSL, skyLutBindings } from './sky-lut.ts'
 import { HOVER_HIGHLIGHT_WGSL } from './wand.ts'
 import { GTAO_WGSL } from './gtao.ts'
+import { NIGHT_SURFACE_WGSL } from './restir.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
@@ -141,6 +142,12 @@ override USE_WATER_CAUSTICS: bool = false;
 override AUTOTILE: bool = true;
 
 const INDOORS = 0.45;
+// Retroreflective sheeting's return over a white diffuse surface under the same light, inside its cone (gameplay value:
+// real sheeting is ~100x at 0.2 degrees; a chase camera sits further off the headlights' line than a driver).
+const RETRO_GAIN = 24.0;
+// Beaded white paint's share of that: about 20 times a white diffuse surface's light under a headlight 0.75 m up and
+// 20 m off (R_L about 200 mcd per m2 per lx against 9.5 for white at that slant), less the march's grazing boost.
+const RETRO_PAINT = 0.04;
 const NEAR = 1.0;
 const FAR = 100000.0;
 
@@ -883,6 +890,7 @@ fn worldClear(p: vec3f, n: vec3f, lPos: vec3f) -> f32 {
   return max(vis, 0.0);
 }
 ${localLightsEval({ withOcclusion: true, withWet: true })}
+${NIGHT_SURFACE_WGSL}
 
 // 512-light 3D frustum-clustered local-light evaluator calibrated identically to PR #192/#208 HDR GGX
 // (lights.ts scales cluster radiance by dHalf^2 and stores dHalf in extra.x, shadow in extra.y, focus in extra.w).
@@ -966,16 +974,51 @@ fn evalClusteredLocalLights(
         sum += rad * spec * specBoost;
       }
       if (wet > 0.02) {
-        let off = back - L;
-        let across = dot(off.xz, side);
-        let streak = exp(-across * across * 420.0 - max(dot(off, off) - across * across, 0.0) * 6.5);
-        let sheen = pow(ndh, 24.0) * 0.22 + streak * 0.52;
-        sum += rad * sheen * wet * specBoost * 0.65;
+        sum += rad * (wetLightSheen(back, side, L, ndh, wet) * specBoost);
       }
     }
   }
   let peak = max(sum.r, max(sum.g, sum.b));
   return sum / (1.0 + max(peak - 0.12, 0.0) * 1.55);
+}
+
+// Light the clustered local lights send back along -rd off a retroreflective surface (lane paint, sign sheeting):
+// retro is the surface's share of a sign's sheeting (RETRO_PAINT for paint). Only retroreflective pixels run it, in both
+// the ReSTIR and the clustered paths, so it is the same with ReSTIR on or off. No occlusion: what a headlight
+// reaches straight back along the look is in view. Softly limited apart from the diffuse sum so a sign can outshine it.
+fn retroLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, retro: f32, screenUv: vec2f, linDepth: f32) -> vec3f {
+  if (clusterParams.counts.x == 0u || linDepth >= clusterParams.upFar.w) { return vec3f(0.0); }
+  let cIdx = clusterIndexFor(screenUv, linDepth);
+  if (cIdx >= clusterParams.counts.w) { return vec3f(0.0); }
+  let cell = clusterGrid[cIdx];
+  var sum = vec3f(0.0);
+  let lim = min(cell.count, clusterParams.counts.y);
+  for (var i = 0u; i < lim; i = i + 1u) {
+    let slot = cell.offset + i;
+    if (slot >= clusterParams.counts.z) { break; }
+    let li = clusterLightIndices[slot];
+    if (li >= clusterParams.counts.x) { continue; }
+    let l = clusterLights[li];
+    let toL = l.posRange.xyz - p;
+    let d2 = dot(toL, toL);
+    let range = max(l.posRange.w, 1e-4);
+    if (d2 >= range * range || d2 <= 1e-6) { continue; }
+    let L = toL * inverseSqrt(d2);
+    let back = retroReturn(L, rd, n);
+    if (back < 0.004) { continue; }
+    var spot = 1.0;
+    if (l.colorType.w > -1.5) {
+      let u = clamp((dot(-L, l.dirInner.xyz) - l.colorType.w) / max(l.dirInner.w - l.colorType.w, 0.001), 0.0, 1.0);
+      spot = u * u * (3.0 - 2.0 * u);
+    }
+    let norm2 = d2 / (range * range);
+    let win = 1.0 - norm2 * norm2;
+    let srcR = max(l.extra.x, 1.0);
+    sum += l.colorType.rgb * (win * win / (srcR * srcR + d2) * spot * back);
+  }
+  let ret = albedo * sum * (RETRO_GAIN * retro);
+  let peak = max(ret.r, max(ret.g, ret.b));
+  return ret / (1.0 + max(peak - 2.0, 0.0) * 0.6);
 }
 
 fn openness(p: vec3f, n: vec3f, hit: Hit, ground: bool) -> f32 {
@@ -1226,12 +1269,22 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var bwSmooth = false;
   var bwAo = 1.0;
   var bwEmit = 0.0;
+  // Retroreflection share (see retroLocalLights): 1 for sign sheeting, RETRO_PAINT for beaded lane paint.
+  var retro = 0.0;
   ${world.options.surveyedWalls ? `let bw = bwSurface(albedo, n, stuff, ro, rd, hit.t, p.y - g.sea, hit.level);
   albedo = bw.albedo;
   if (bw.smoothed) { n = bw.n; face = n; slope = true; at = p + n * (1.5 / lvh.scale); bwSmooth = true; bwAo = bw.ao; }
   bwRough = bw.rough;
   bwEmit = bw.emit;
-  if (stuff == 6u && !bw.skipMarks) { albedo = marked(albedo, ro, rd, hit.t); }` : ''}
+  // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
+  if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
+  if (stuff == 6u && !bw.skipMarks) {
+    let bare = albedo;
+    albedo = marked(albedo, ro, rd, hit.t);
+    // Paint is the share of the pixel the mark brightened; beads flooded by rain return less.
+    let paint = clamp(dot(albedo - bare, vec3f(0.2126, 0.7152, 0.0722)) * 6.0, 0.0, 1.0);
+    retro = RETRO_PAINT * paint * (1.0 - 0.6 * g.weather.y);
+  }` : ''}
   let wide = 1.0 / (lvh.scale * max(hit.t, 1.0) * g.pixel);
   let geomN = face;
   let canBevel = stuff == 2u || stuff == 6u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
@@ -1479,6 +1532,11 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
       let localAdd = evalLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t);
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
+    }
+    // One call site for both the ReSTIR and the clustered paths (both keep the cluster lists current).
+    if (USE_CLUSTER_LIGHTS && retro > 0.004 && shadeExtra.anchorInfo.w < 0.5 && hit.t < 4000.0) {
+      let retroAdd = retroLocalLights(select(p, at, bwSmooth), n, rd, albedo, retro, screenUv, max(hit.t * dot(rd, g.forward), NEAR));
+      ${useF16 ? 'col += vec3<f16>(min(max(retroAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += retroAdd;'}
     }
   }
   return PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo, surfMet);

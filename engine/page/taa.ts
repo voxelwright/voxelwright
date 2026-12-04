@@ -32,6 +32,69 @@ export const HALTON_COUNT = 16
 /** Maximum adaptive Halton(2, 3) phase count for aggressive upscaling ratios (FSR 2/3 formula). */
 export const MAX_HALTON_COUNT = 64
 
+// ── Wall-clock history blending (shared by TAA, ReSTIR and froxel fog) ──
+// Every history in the engine was tuned as "keep this much of last frame" at 60 Hz. Applied per frame, that makes a
+// headlight's trail twice as long in wall-clock time at 30 fps and half as long at 120 fps. Each constant is kept as
+// its 60 Hz value and turned into a time constant `tau`, and each frame blends by `1 - exp(-dt / tau)`, so a history
+// settles in the same number of milliseconds at any frame rate and is unchanged at exactly 60 Hz.
+//
+// The passes take `dt` from their caller and treat a missing one as a 60 Hz frame: a pass that timed itself would see
+// a test or a bench that dispatches frames back to back as 240 Hz, and an offline capture as a hitch.
+
+/** The frame rate the engine's per-frame history constants were tuned at (Hz). */
+export const TEMPORAL_REF_HZ = 60
+/** The shortest frame a history blend believes (s): above 240 Hz the blend stops shrinking. */
+export const TEMPORAL_DT_MIN = 1 / 240
+/** The longest frame a history blend believes (s): a hitch or a hidden tab must not wipe history in one frame. */
+export const TEMPORAL_DT_MAX = 1 / 15
+
+/** A frame time clamped to `[TEMPORAL_DT_MIN, TEMPORAL_DT_MAX]`; anything not finite and positive counts as 60 Hz. */
+export function clampFrameDt(dt: number): number {
+  if (!(dt > 0) || !Number.isFinite(dt)) return 1 / TEMPORAL_REF_HZ
+  return Math.min(TEMPORAL_DT_MAX, Math.max(TEMPORAL_DT_MIN, dt))
+}
+
+/** How many 60 Hz frames this frame stands for (`dt * 60`, clamped): the exponent the shaders raise keep-factors to. */
+export function frameRatio(dt: number): number {
+  return clampFrameDt(dt) * TEMPORAL_REF_HZ
+}
+
+/** The time constant (s) of a blend that takes `alpha60` of the new value each 60 Hz frame. */
+export function blendTau(alpha60: number): number {
+  const a = Math.min(1, Math.max(0, alpha60))
+  if (a >= 1) return 0
+  if (a <= 0) return Infinity
+  return -1 / (TEMPORAL_REF_HZ * Math.log(1 - a))
+}
+
+/** `1 - exp(-dt / tau)` for the `tau` that gives `alpha60` at 60 Hz: the new-value weight for a frame of `dt` seconds. */
+export function dtBlendAlpha(alpha60: number, dt: number): number {
+  const a = Math.min(1, Math.max(0, alpha60))
+  if (a >= 1 || a <= 0) return a
+  return 1 - Math.pow(1 - a, frameRatio(dt))
+}
+
+/** A cap of `n60` accumulated frames at 60 Hz as the same wall-clock window at this frame time (`1 / alpha`). */
+export function dtSampleCap(n60: number, dt: number): number {
+  return n60 <= 1 ? 1 : 1 / dtBlendAlpha(1 / n60, dt)
+}
+
+/**
+ * WGSL twins of `dtBlendAlpha` / `dtSampleCap` for shaders whose uniforms carry `ratio = frameRatio(dt)`. A keep-factor
+ * `k60` (the share of history kept per 60 Hz frame) becomes `pow(k60, ratio)`.
+ */
+export const DT_BLEND_WGSL = /* wgsl */ `
+fn dtKeep(k60: f32, ratio: f32) -> f32 {
+  return pow(clamp(k60, 1e-6, 1.0), ratio);
+}
+fn dtAlpha(a60: f32, ratio: f32) -> f32 {
+  return 1.0 - dtKeep(1.0 - a60, ratio);
+}
+fn dtCap(n60: f32, ratio: f32) -> f32 {
+  return 1.0 / max(dtAlpha(1.0 / max(n60, 1.0), ratio), 1e-3);
+}
+`
+
 export type UpscaleMode = 'tsr' | 'easu' | 'off'
 export type UpscalePreset = 'auto' | 'native' | 'quality' | 'balanced' | 'performance' | 'ultra'
 
@@ -190,6 +253,8 @@ export interface TaaInput {
   disableDemod?: boolean
   /** Hard history reset on teleport, camera cut, or realm switch. */
   reset?: boolean
+  /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. History settles in the same time at any frame rate. */
+  dt?: number
   /** Optional perceptual FSR RCAS sharpening strength in `[0, 1]` (default `0.30`; `0` skips sharpening). */
   sharpness?: number
   /** Upscaling pipeline mode: `'tsr'` (temporal FSR/TSR + EASU, default) or `'easu'` (spatial FSR 1 EASU only). */
@@ -262,17 +327,18 @@ export interface TaaPass {
 }
 
 const DEFAULT_SHARPNESS = 0.30
-const PARAMS_FLOATS = 24
+const PARAMS_FLOATS = 28
 const PARAMS_BYTES = PARAMS_FLOATS * 4
 const RESOLVE_PASS_DESC: GPUComputePassDescriptor = { label: 'taa-resolve' }
 const EASU_PASS_DESC: GPUComputePassDescriptor = { label: 'fsr-easu' }
 const SHARPEN_PASS_DESC: GPUComputePassDescriptor = { label: 'fsr-rcas' }
-const HISTORY_USAGE =
+// Functions, not constants: `GPUTextureUsage` exists only in a browser, and Node imports this module for its dt helpers.
+const historyUsage = () =>
   GPUTextureUsage.TEXTURE_BINDING |
   GPUTextureUsage.STORAGE_BINDING |
   GPUTextureUsage.RENDER_ATTACHMENT |
   GPUTextureUsage.COPY_SRC
-const META_USAGE =
+const metaUsage = () =>
   GPUTextureUsage.TEXTURE_BINDING |
   GPUTextureUsage.STORAGE_BINDING
 
@@ -290,7 +356,10 @@ struct TaaParams {
   jitterFlags: vec4f,
   // x: hasMeta (1 = depth/plane/luma history active, 0 = off), y: hasVis (vis0/vis1 bound), z: hasSurfAux (surfaceAux bound), w: demodMode (1 = native 1:1 irradiance demodulation active)
   metaFlags: vec4f,
+  // x: frame ratio (dt * 60, clamped [0.25, 4]): every per-frame keep-factor below is raised to it; yzw: pad
+  timeInfo: vec4f,
 }
+${DT_BLEND_WGSL}
 
 // Replace NaN/Inf/negative values so corrupt inputs can never poison history.
 fn cleanRgb(c: vec3f) -> vec3f {
@@ -888,7 +957,11 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
 
   // Max effective sample capacity scales with upscaling area to match adaptive Halton phase coverage.
   let upscaleArea = clamp(scaleRatio.x * scaleRatio.y, 1.0, 9.0);
-  let maxSamples = mix(10.0, 18.0, clamp((upscaleArea - 1.0) / 5.0, 0.0, 1.0));
+  // Caps are tuned as frames at 60 Hz. Above 60 Hz the static cap grows to the same wall-clock window; below, it keeps
+  // its 60 Hz count, because a still picture has nothing to ghost and fewer samples would only alias more at 30 fps.
+  let fr = params.timeInfo.x;
+  let cap60 = mix(10.0, 18.0, clamp((upscaleArea - 1.0) / 5.0, 0.0, 1.0));
+  let maxSamples = max(cap60, dtCap(cap60, fr));
 
   if (resetFlag > 0.5 || offScreen) {
     let resetKaris = select(mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.5), curKaris, demodMode);
@@ -1003,7 +1076,9 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
 
   // Confidence-driven spatial-temporal accumulation:
   var hPrev = histConf * maxSamples;
-  let motionCap = mix(maxSamples, 5.5, motionT);
+  // Under motion history is held to the same time window at any rate. Rejection (clip, disocclusion, reactive) stays per
+  // frame: a wrong history is wrong whenever it is seen, and spreading its rejection over time would ghost at 120 Hz.
+  let motionCap = mix(maxSamples, dtCap(5.5, fr), motionT);
   hPrev = min(hPrev, motionCap);
   hPrev *= (1.0 - 0.72 * clipped.amount);
   hPrev *= (1.0 - 0.94 * disocc);
@@ -1015,7 +1090,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   wFloor = max(wFloor, surfReactive * 0.65);
   let wIn = max(sharpW, wFloor);
 
-  let reactFloor = min(0.88, surfReactive * surfReactive * 1.45);
+  let reactFloor = dtAlpha(min(0.88, surfReactive * surfReactive * 1.45), fr);
   let alpha = max(clamp(wIn / max(hPrev + wIn, 1e-4), 0.005, 1.0), reactFloor);
   let resolvedKaris = mix(clippedKaris, incomingKaris, alpha);
   let hNew = min(hPrev + wIn, maxSamples);
@@ -1025,8 +1100,8 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let lHist = ycocgLuma(hist.rgb);
   let lRelDiff = abs(lCur - lHist) / max(0.08, max(lCur, lHist));
   let stableNow = (1.0 - smoothstep(0.08, 0.25, lRelDiff)) * (1.0 - motionT) * (1.0 - disocc) * (1.0 - clipped.amount) * (1.0 - surfReactive);
-  let newLock = clamp(mix(prevLock * 0.92, stableNow, select(0.32, 0.70, stableNow < prevLock)), 0.0, 1.0);
-  let newReactive = clamp(max(max(disocc, surfReactive), prevReactive * 0.5), 0.0, 1.0);
+  let newLock = clamp(mix(prevLock * dtKeep(0.92, fr), stableNow, dtAlpha(select(0.32, 0.70, stableNow < prevLock), fr)), 0.0, 1.0);
+  let newReactive = clamp(max(max(disocc, surfReactive), prevReactive * dtKeep(0.5, fr)), 0.0, 1.0);
 
   textureStore(historyOut, px, vec4f(karisInv(resolvedKaris), clamp(hNew / maxSamples, 0.01, 1.0)));
   storeMeta(px, hasMeta, minDepthNorm, centerTag, newLock, newReactive);
@@ -1422,9 +1497,9 @@ export async function createTaa(
   let capH = Math.max(1, Math.round(maxOutputSize[1]))
 
   const makeTarget = (label: string, w: number, h: number) =>
-    device.createTexture({ label, size: [w, h], format: 'rgba16float', usage: HISTORY_USAGE })
+    device.createTexture({ label, size: [w, h], format: 'rgba16float', usage: historyUsage() })
   const makeMeta = (label: string, w: number, h: number) =>
-    device.createTexture({ label, size: [w, h], format: 'rgba8unorm', usage: META_USAGE })
+    device.createTexture({ label, size: [w, h], format: 'rgba8unorm', usage: metaUsage() })
 
   let histTex: [GPUTexture, GPUTexture] = [makeTarget('taa-hist-0', capW, capH), makeTarget('taa-hist-1', capW, capH)]
   let histView: [GPUTextureView, GPUTextureView] = [histTex[0].createView(), histTex[1].createView()]
@@ -1802,6 +1877,7 @@ export async function createTaa(
       uniformF32[21] = hasVis ? 1 : 0
       uniformF32[22] = hasSurfAux ? 1 : 0
       uniformF32[23] = demodMode ? 1 : 0
+      uniformF32[24] = frameRatio(input.dt ?? 0)
       device.queue.writeBuffer(uniformBuffer, 0, uniformRaw)
 
       const vis0 = input.vis0 ?? dummyVis0View

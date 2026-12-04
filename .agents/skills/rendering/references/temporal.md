@@ -62,7 +62,7 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
 | SVGF | α = 0.2; disocclusion found by "reprojected depths, normals and mesh IDs"; if no tap is consistent, "discard the temporal history"; for < 4 frames of history, estimate variance spatially; σz = 1, σn = 128, σl = 4; five à-trous levels (Schied 2017) | 3 à-trous passes, σz 1.5, σl 4, normal power 64, `maxHistory = 32`, `visSurfTag` (`halfMatView.a`) temporal & à-trous plane-ID rejection; a world edit resets it |
 | ReSTIR | temporal M "can in theory grow unbounded", so clamp it to "at most 20× of the current frame's"; reject neighbours whose depth differs by more than 10 % or normal by more than 25°; the biased form gives "over-darkening near geometric discontinuities" (Bitterli 2020) | `maxTemporalM: 20`; reprojects by half-size velocity with depth, normal, and `visSurfTag` (`material.a`) plane-ID rejection across temporal/spatial/denoise; `evalMode: 'scene'` weights target PDF by `halfAlbedoView` while outputting demodulated irradiance |
 | Clouds | update 1 pixel in 16 a frame, reproject, and fall back to a low-res buffer "where we could not reproject, like the edge of the screen" (Schneider) | the same Bayer pattern; traced pixels `mix(clampedHist, fresh, 0.90)` with a 3 × 3 clamp |
-| Froxels | 3D textures low-pass the volume and remove flicker; temporal reprojection and jitter as future work (Wronski 2014) | EMA with `temporalAlpha = 0.10`, no neighbourhood clamp |
+| Froxels | 3D textures low-pass the volume and remove flicker; temporal reprojection and jitter as future work (Wronski 2014) | EMA with `temporalAlpha = 0.10` at 60 Hz, as `1 - exp(-dt / tau)` per frame when the caller passes `dt` (#662), no neighbourhood clamp |
 | GI clipmap | feedback from the previous frame's radiance | feedback 0.85 (header says ≤ 0.65); scrolled with the eye; full revoxelise after an edit |
 
 Questions to ask of any history:
@@ -82,3 +82,5 @@ Questions to ask of any history:
   `?taa=0`, or behind a car that got the sentinel).
 - A pass that changes resolution (`steer`) without resetting or rescaling its history samples the wrong pixel for
   one frame: one frame of ghosted edges each time the GPU is busy.
+
+Every history tuned in 60 Hz frames (TAA's motion cap, lock and reactive decay, ReSTIR's denoise EMA and `M_max`, froxels) takes `dt` and blends by `1 - exp(-dt / tau)` through `taa.ts` `dtBlendAlpha` / `DT_BLEND_WGSL` (#662). Static sample caps keep their 60 Hz count below 60 Hz, and rejections stay per frame. A pass given no `dt` behaves as at 60 Hz. Do not let a pass time itself, because a test or an offline capture would then change its behaviour.
