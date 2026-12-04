@@ -1,0 +1,69 @@
+{
+  "schema": "voxelwright.corridor-views/1",
+  "about": "Six fixed cameras along San Francisco's race corridors, photographed before and after a change by sf/corridor-shots.mjs. camera is [x, y, z, yaw, pitch, fov]: x, z and y in world metres as engine.pose has them on the SF realm (x east of UTM zone 10's middle meridian less 500 km, z counted south from northing 4250 km, y above the datum; the frame of sf/landmark-views.json), yaw in degrees clockwise from north, pitch in degrees (up is positive), fov the vertical field in degrees. anchor is where the view stands on a map (WGS84): the check refuses a camera that is not within radiusM of it, which catches a swapped axis, a wrong unit or a wrong frame. y is groundM + eyeM; groundM is the road's height (the tunnel's from the bore's own floor in page/broadway-wgsl.ts, the rest from city elevation maps, good to a few metres), so the first capture of each view should be looked at.",
+  "frame": "10n4250",
+  "bounds": { "lat": [37.7, 37.835], "lon": [-122.53, -122.34], "y": [-5, 400] },
+  "size": [1280, 720],
+  "views": [
+    {
+      "id": "broadway-tunnel-mouth",
+      "title": "Broadway Tunnel mouth",
+      "corridor": "Broadway Tunnel, westbound bore, 35 m before the east portal, looking in",
+      "camera": [51864.1, 41.6, 66507.7, -99.6, -1.0, 62],
+      "groundM": 39.5,
+      "eyeM": 2.1,
+      "scene": { "hour": 16.5, "weather": "clear", "fog": 0, "rain": 0 },
+      "anchor": { "name": "Broadway Tunnel east portal", "lat": 37.7975, "lon": -122.411, "radiusM": 150 }
+    },
+    {
+      "id": "chinatown-wet-neon-night",
+      "title": "Chinatown, wet neon night",
+      "corridor": "Grant Avenue northbound at Washington Street, rain on the road, the signs lit",
+      "camera": [52311.9, 19.2, 66825.3, -9, -2, 70],
+      "groundM": 16,
+      "eyeM": 3.2,
+      "scene": { "hour": 22, "weather": "rain", "fog": 0.1, "rain": 0.9 },
+      "anchor": { "name": "Grant Avenue and Washington Street", "lat": 37.7948, "lon": -122.4059, "radiusM": 150 }
+    },
+    {
+      "id": "russian-hill-crest",
+      "title": "Russian Hill crest",
+      "corridor": "Hyde Street northbound at the Lombard Street crest, the road falling away to the bay",
+      "camera": [51187.7, 86.4, 66013.2, -15, -3, 58],
+      "groundM": 84,
+      "eyeM": 2.4,
+      "scene": { "hour": 8, "weather": "clear", "fog": 0, "rain": 0 },
+      "anchor": { "name": "Hyde and Lombard Streets", "lat": 37.802, "lon": -122.4186, "radiusM": 150 }
+    },
+    {
+      "id": "embarcadero-dusk",
+      "title": "Embarcadero dusk",
+      "corridor": "The Embarcadero's bay-side roadway at the Ferry Building, southbound toward the Bay Bridge",
+      "camera": [53484.6, 6.4, 66656.1, 133, -1.5, 68],
+      "groundM": 3,
+      "eyeM": 3.4,
+      "scene": { "hour": 18, "weather": "clear", "fog": 0, "rain": 0 },
+      "anchor": { "name": "Embarcadero at the Ferry Building", "lat": 37.7959, "lon": -122.3925, "radiusM": 150 }
+    },
+    {
+      "id": "market-street-traffic-pack",
+      "title": "Market Street traffic pack",
+      "corridor": "Market Street northeast-bound at Fifth Street from bus-roof height, the evening pack ahead",
+      "camera": [52148.5, 11.5, 68025.2, 53, -3, 64],
+      "groundM": 8,
+      "eyeM": 3.5,
+      "scene": { "hour": 17, "weather": "clear", "fog": 0, "rain": 0 },
+      "anchor": { "name": "Market and Fifth Streets", "lat": 37.7838, "lon": -122.4075, "radiusM": 150 }
+    },
+    {
+      "id": "golden-gate-fog",
+      "title": "Golden Gate fog",
+      "corridor": "Golden Gate Bridge deck northbound between the south tower and mid-span, fog on the strait",
+      "camera": [45973.5, 70, 64915.2, -5.1, 1.5, 66],
+      "groundM": 67,
+      "eyeM": 3,
+      "scene": { "hour": 7, "weather": "fog", "fog": 0.85, "rain": 0 },
+      "anchor": { "name": "Golden Gate Bridge, south tower", "lat": 37.8105, "lon": -122.4783, "radiusM": 300 }
+    }
+  ]
+}
