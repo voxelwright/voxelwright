@@ -226,6 +226,7 @@ let checks = [
   ['ped-stuck-sunk', 'node', ['test/ped-stuck-sunk.mjs'], false],
   ['traffic-ai', 'node', ['test/traffic-ai.mjs'], false],
   ['traffic-dead-end', 'node', ['test/traffic-dead-end.mjs'], false],
+  ['junction-graph', 'node', ['test/junction-graph.mjs', '--pilot-if-missing'], false],
   ['map-search', 'node', ['test/map-search.mjs'], false],
   ['made-cars', 'node', ['test/made-cars.mjs'], true],
   ['drawn', 'node', ['test/drawn.mjs'], true],

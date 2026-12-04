@@ -4,9 +4,13 @@
 // - Budgeted local junction detour planner around craters and stalled robotaxis (cached per road + blocked set)
 // - Emergency vehicle acoustic siren cone & kerb-pulling yield solver + roof flasher light emission
 // - Pedestrian-vehicle coupling: caution/rain-aware crosswalk yielding & near-miss reaction cues
+// - Macro route handoff: a city-wide junction-graph route (junction-graph.ts) steers each junction choice, and a blocked
+//   or congested next road falls back to the local detour planner and asks the route's owner to replan
 import type { LocalLightSink } from './lights.ts'
 
-export type DriverArchetype = 'cautious' | 'commuter' | 'assertive' | 'hurried' | 'delivery' | 'emergency'
+export type DriverArchetype = 'cautious' | 'commuter' | 'assertive' | 'hurried' | 'delivery' | 'emergency' | 'racer' | 'interceptor'
+/** Roles that are never drawn from a seed: a race or a chase assigns them. */
+export type DriverRole = 'racer' | 'interceptor'
 export type EmergencyKind = 'police' | 'ambulance'
 
 export interface DriverProfile {
@@ -206,9 +210,10 @@ export function obbGap2D(
 /**
  * Derives a deterministic individualized driver profile from `(seed, kind, emergency)`.
  * Produces distinct speed biases, caution/aggression ranges, rain braking elongation,
- * horn impatience, lane-change willingness, and following gaps.
+ * horn impatience, lane-change willingness, and following gaps. `role` makes a rival racer or a police interceptor
+ * (opt-in only: without it every seed keeps the profile it always had).
  */
-export function driverProfile(seed: number, kind: string, emergency?: EmergencyKind): DriverProfile {
+export function driverProfile(seed: number, kind: string, emergency?: EmergencyKind, role?: DriverRole): DriverProfile {
   const r0 = hash01(seed, 101)
   const r1 = hash01(seed, 102)
   const r2 = hash01(seed, 103)
@@ -218,7 +223,9 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
   const r6 = hash01(seed, 107)
 
   let archetype: DriverArchetype
-  if (emergency) {
+  if (role) {
+    archetype = role
+  } else if (emergency) {
     archetype = 'emergency'
   } else if (kind === 'van' || kind === 'truck') {
     archetype = 'delivery'
@@ -229,6 +236,28 @@ export function driverProfile(seed: number, kind: string, emergency?: EmergencyK
   }
 
   switch (archetype) {
+    case 'racer':
+      return {
+        archetype,
+        caution: lerp(0.40, 0.52, r1),
+        aggression: lerp(0.88, 1.00, r2),
+        speedBias: lerp(1.16, 1.22, r3),
+        rainBrakeScale: lerp(1.15, 1.26, r4),
+        hornImpatience: lerp(0.50, 0.90, r5),
+        laneChangeWillingness: lerp(0.94, 0.99, r6),
+        followGapCells: lerp(16, 20, r1),
+      }
+    case 'interceptor':
+      return {
+        archetype,
+        caution: lerp(0.42, 0.58, r1),
+        aggression: lerp(0.84, 0.98, r2),
+        speedBias: lerp(1.14, 1.22, r3),
+        rainBrakeScale: lerp(1.15, 1.24, r4),
+        hornImpatience: lerp(0.55, 0.90, r5),
+        laneChangeWillingness: lerp(0.92, 0.99, r6),
+        followGapCells: lerp(17, 22, r1),
+      }
     case 'emergency':
       return {
         archetype,
@@ -679,6 +708,85 @@ export function planLocalDetour(
 
   if (opts.cache) storeCache(opts.cache, cacheKey, result)
   return result
+}
+
+// ── 3B. Macro Route Handoff (junction graph -> local driving) ───────────────────────────────────────────────────
+
+/** What `macroHandoff` needs of a junction-graph router (`JunctionRouter` in junction-graph.ts fits it). */
+export interface MacroRouteView {
+  readonly graph: { readonly edgeFrom: ArrayLike<number>; readonly edgeTo: ArrayLike<number> }
+  /** Junction index of an OSM node, or -1 where the node lies inside a macro edge. */
+  junctionOf(node: number): number
+  /** The `way/a/b` road a car turns onto to begin macro edge e. */
+  entryKey(edge: number): string
+  /** The macro edge arriving at junction j whose last road is `way` from node `a`, or -1. */
+  arrivingEdge(junction: number, way: number, a: number): number
+}
+
+/** A car's place on a macro route: route[index] is the next macro edge to turn onto. */
+export interface MacroRouteCursor {
+  readonly route: Int32Array
+  length: number
+  index: number
+  /** Set when the route no longer matches what the car can drive; the route's owner replans (race-ai.ts does). */
+  replan: boolean
+}
+
+/**
+ * The road a car on `road` should take at its end to follow its macro route, or null to let the local chooser drive
+ * (inside a macro edge there is only one way on; off the route or at its goal the owner decides). When the route's
+ * next road is blocked by a crater or congested, the local detour planner picks the way round and the cursor asks
+ * for a replan from wherever the detour leads, so lane changes and crater detours stay local and the route catches up.
+ */
+export function macroHandoff(
+  graph: DetourGraph,
+  road: TrafficRoad,
+  cursor: MacroRouteCursor,
+  view: MacroRouteView,
+  congested: ReadonlySet<string>,
+  opts: { kind?: string; cache?: DetourCache; blockedSignature?: string } = {},
+): string | null {
+  const j = view.junctionOf(road.b)
+  if (j < 0) return null
+  let i = cursor.index
+  while (i < cursor.length && view.graph.edgeFrom[cursor.route[i]] !== j) i++
+  if (i >= cursor.length) {
+    // At the goal (the last edge ended here) or off the route.
+    if (!(cursor.length > 0 && cursor.index >= cursor.length && view.graph.edgeTo[cursor.route[cursor.length - 1]] === j)) cursor.replan = true
+    return null
+  }
+  const key = view.entryKey(cursor.route[i])
+  const next = graph.getRoad(key)
+  if (!next) return null // not streamed in yet: drive on locally; the next junction shows whether we are still on it
+  // The route only leaves by a turn `next` lacks where every allowed way on is cratered (it turns the car round or
+  // takes another open exit, as the anti-deadlock code would), so any open road from this junction is followed.
+  if (!next.blocked && !congested.has(key) && (!graph.isOpen || graph.isOpen(next)) && next.a === road.b) {
+    cursor.index = i + 1
+    return key
+  }
+  cursor.replan = true
+  const detour = planLocalDetour(graph, road, congested, opts)
+  return detour ? detour.nextKey : null
+}
+
+/**
+ * The macro edge a car on `road` is driving (the one that ends at the next junction ahead), or -1 when it cannot be
+ * told within `maxHops` roads (an unstreamed square, or a dead end). Start a route with it as `afterEdge`.
+ */
+export function macroEdgeOfRoad(graph: DetourGraph, road: TrafficRoad, view: MacroRouteView, maxHops = 64): number {
+  let r: TrafficRoad = road
+  for (let hops = 0; hops < maxHops; hops++) {
+    const j = view.junctionOf(r.b)
+    if (j >= 0) return view.arrivingEdge(j, r.way, r.a)
+    let on: TrafficRoad | undefined
+    for (let k = 0; k < r.next.length; k++) {
+      const n = graph.getRoad(r.next[k])
+      if (n && !(n.way === r.way && n.b === r.a)) { on = n; break }
+    }
+    if (!on) return -1
+    r = on
+  }
+  return -1
 }
 
 function storeCache(cache: DetourCache, key: string, value: DetourResult | null): void {
