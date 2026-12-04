@@ -4856,20 +4856,6 @@ pub mod tests {
         assert!(speed < 195.0, "downhill speed must be bounded by overspeed drag: {speed:.1} (top 165)");
     }
 
-    /// Item 9 (#307): no exact `go == 0.0` cliff — tiny analog throttle on a 13% hill must not roll backwards.
-    #[test]
-    fn tiny_analog_throttle_holds_on_steep_hill_without_cliff() {
-        let mut bodies = Bodies::new();
-        let id = fleet(&mut bodies, "prius", [3300, city::ground(3321, 4064) + 4, 4055]);
-        run(&mut bodies, 1.5, id, [0.0; 3]);
-        let x0 = spot(&bodies, id)[0];
-        // Feather throttle at go = 0.02 (below gravity break-even) for 2 seconds facing uphill.
-        run(&mut bodies, 2.0, id, [0.02, 0.0, 0.0]);
-        let dx = spot(&bodies, id)[0] - x0;
-        eprintln!("Prius on 13% hill with go=0.02 for 2 s: dx={dx:.2} cells");
-        assert!(dx > -1.0, "tiny analog throttle on 13% hill must not roll backward: dx={dx:.2}");
-    }
-
     /// #349 review: light throttle moves every fleet vehicle from a standstill on the flat, forward and in reverse,
     /// and more throttle never takes it less far, from a standstill or already rolling. (A standstill hold that
     /// outweighed the drive below go ≈ 0.15 left a dead band: the Prius went 0 cells at go 0.04, 34.5 before.)

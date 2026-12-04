@@ -5002,6 +5002,24 @@ pub extern "C" fn eqs_find_cover_live(
     })
 }
 
+/// Test-only: `f` over every item on every core, the answers in the items' order. For the long sweeps over the
+/// town (#677), so the one test does not hold back the run. A panic in `f` is the test's panic.
+#[cfg(test)]
+pub(crate) fn on_every_core<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let n = std::thread::available_parallelism().map_or(4, |n| n.get()).min(items.len()).max(1);
+    let mut out: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+    std::thread::scope(|s| {
+        let f = &f;
+        let handles: Vec<_> = (0..n).map(|t| s.spawn(move || items.iter().enumerate().skip(t).step_by(n).map(|(i, x)| (i, f(x))).collect::<Vec<_>>())).collect();
+        for h in handles {
+            for (i, r) in h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)) {
+                out[i] = Some(r);
+            }
+        }
+    });
+    out.into_iter().map(|r| r.expect("every item has its answer")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

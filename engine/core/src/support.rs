@@ -6774,7 +6774,7 @@ mod tests {
     fn the_untouched_city_is_at_rest() {
         // Somewhere in a block of each sort that is built on, and at a crossing with its lamps: nothing may fall.
         let mut seen = std::collections::BTreeSet::new();
-        let mut fell: Vec<String> = Vec::new();
+        let mut places = Vec::new();
         for bz in -12..12 {
             for bx in -12..12 {
                 let sort = block(bx, bz);
@@ -6783,35 +6783,41 @@ mod tests {
                 }
                 seen.insert(sort as u8);
                 for (dx, dz) in [(400, 250), (70, 70), (700, 150), (1000, 600), (475, 510)] {
-                    let mut r = city_at(bx * BLOCK_X + dx, bz * BLOCK_Z + dz);
-                    // Nothing is loose where it stands (a thing may be loose and not fall, if it lies on something)...
-                    let unheld = loose(&r);
-                    // A few specks of leaf at a crown's ragged edge hang on nothing: they are dust the first time anything is asked there.
-                    let specks = (0..r.cells.len()).filter(|&i| unheld[i]).all(|i| material(r.cells[i]) == LEAVES) && unheld.iter().filter(|&&l| l).count() <= 16;
-                    // Only the yard's things are held to this: in some houses a floor is, by these counts, more than its joins
-                    // carry, and lies where it is until something near it is disturbed.
-                    if unheld.iter().any(|&l| l) && !specks && sort == Block::Yard {
-                        let mut kinds: Vec<u8> = (0..r.cells.len()).filter(|&i| unheld[i]).map(|i| material(r.cells[i])).collect();
-                        kinds.sort_unstable();
-                        kinds.dedup();
-                        fell.push(format!("{sort:?} block {bx} {bz} at {dx} {dz}: {} cells of materials {kinds:?} are not held", unheld.iter().filter(|&&l| l).count()));
-                    }
-                    // ...and nothing is out of balance.
-                    let mut none = vec![false; r.cells.len()];
-                    topple(&r, &mut none);
-                    if none.iter().any(|&l| l) {
-                        fell.push(format!("{sort:?} block {bx} {bz} at {dx} {dz}: {} cells are out of balance", none.iter().filter(|&&l| l).count()));
-                    }
-                    let done = settle(&mut r, 3);
-                    for m in &done.moves {
-                        let mut kinds: Vec<u8> = m.runs.iter().map(|run| material(run.kind)).collect();
-                        kinds.sort_unstable();
-                        kinds.dedup();
-                        fell.push(format!("{sort:?} block {bx} {bz} at {dx} {dz}: {} cells of materials {kinds:?} dropped {} from {:?} to {:?}", m.cells, m.drop, m.low, m.high));
-                    }
+                    places.push((sort, bx, bz, dx, dz));
                 }
             }
         }
+        assert_eq!(places.len(), 525, "the places looked at");
+        let fell: Vec<String> = crate::on_every_core(&places, |&(sort, bx, bz, dx, dz)| {
+            let mut fell = Vec::new();
+            let mut r = city_at(bx * BLOCK_X + dx, bz * BLOCK_Z + dz);
+            // Nothing is loose where it stands (a thing may be loose and not fall, if it lies on something)...
+            let unheld = loose(&r);
+            // A few specks of leaf at a crown's ragged edge hang on nothing: they are dust the first time anything is asked there.
+            let specks = (0..r.cells.len()).filter(|&i| unheld[i]).all(|i| material(r.cells[i]) == LEAVES) && unheld.iter().filter(|&&l| l).count() <= 16;
+            // Only the yard's things are held to this: in some houses a floor is, by these counts, more than its joins
+            // carry, and lies where it is until something near it is disturbed.
+            if unheld.iter().any(|&l| l) && !specks && sort == Block::Yard {
+                let mut kinds: Vec<u8> = (0..r.cells.len()).filter(|&i| unheld[i]).map(|i| material(r.cells[i])).collect();
+                kinds.sort_unstable();
+                kinds.dedup();
+                fell.push(format!("{sort:?} block {bx} {bz} at {dx} {dz}: {} cells of materials {kinds:?} are not held", unheld.iter().filter(|&&l| l).count()));
+            }
+            // ...and nothing is out of balance.
+            let mut none = vec![false; r.cells.len()];
+            topple(&r, &mut none);
+            if none.iter().any(|&l| l) {
+                fell.push(format!("{sort:?} block {bx} {bz} at {dx} {dz}: {} cells are out of balance", none.iter().filter(|&&l| l).count()));
+            }
+            let done = settle(&mut r, 3);
+            for m in &done.moves {
+                let mut kinds: Vec<u8> = m.runs.iter().map(|run| material(run.kind)).collect();
+                kinds.sort_unstable();
+                kinds.dedup();
+                fell.push(format!("{sort:?} block {bx} {bz} at {dx} {dz}: {} cells of materials {kinds:?} dropped {} from {:?} to {:?}", m.cells, m.drop, m.low, m.high));
+            }
+            fell
+        }).concat();
         assert!(fell.is_empty(), "{} pieces fell in the untouched city:\n{}", fell.len(), fell[..fell.len().min(12)].join("\n"));
         assert!(seen.len() >= 4, "homes, towers, a park and a yard were all looked at");
     }
@@ -6822,10 +6828,8 @@ mod tests {
         // the telling (a scar at the box's middle, a metre and a half up, and no cell emptied). By the blocks' counts
         // a few things in the town as made are loose; none of them may be taken unless the charge reached it, and
         // what it reached and takes may not be much.
-        let mut fell: Vec<String> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        let mut s = Scratch::new();
-        let (mut asked, mut most) = (0, 0);
+        let mut places = Vec::new();
         for bz in -12..12 {
             for bx in -12..12 {
                 let sort = block(bx, bz);
@@ -6834,23 +6838,28 @@ mod tests {
                 }
                 seen.insert(sort as u8);
                 for (dx, dz) in [(400, 250), (70, 70), (700, 150), (1000, 600), (475, 510)] {
-                    let (x, z) = (bx * BLOCK_X + dx, bz * BLOCK_Z + dz);
-                    let low = [(x - WIDE[0] as i32 / 2).div_euclid(64) * 64, (ground(x, z) - 64).div_euclid(64) * 64, (z - WIDE[2] as i32 / 2).div_euclid(64) * 64];
-                    let r = Region::gather(low, WIDE, &[], &mut s);
-                    let blocks = Blocks::of(&r, BLOCK);
-                    let loose = far_loose(&blocks, &[([x, ground(x, z) + 15, z], 32)]);
-                    asked += 1;
-                    let Some((lo, hi)) = far_box(&blocks, &loose) else { continue };
-                    let mut part = Region::gather(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize], &[], &mut s);
-                    let (pieces, _) = release_far(&mut part, &blocks, &loose, |_| true);
-                    let cells: usize = pieces.iter().map(|p| p.cells).sum();
-                    most = most.max(cells);
-                    if cells > 600 {
-                        fell.push(format!("{sort:?} block {bx} {bz} at {dx} {dz}: {cells} cells in {} pieces, the biggest {:?}", pieces.len(), pieces.iter().map(|p| (p.cells, p.low, p.high)).max()));
-                    }
+                    places.push((sort, bx, bz, dx, dz));
                 }
             }
         }
+        let asked = places.len();
+        // Each place: how many cells the charge took there, and what is said of it when that is too many.
+        let took = crate::on_every_core(&places, |&(sort, bx, bz, dx, dz)| {
+            let mut s = Scratch::new();
+            let (x, z) = (bx * BLOCK_X + dx, bz * BLOCK_Z + dz);
+            let low = [(x - WIDE[0] as i32 / 2).div_euclid(64) * 64, (ground(x, z) - 64).div_euclid(64) * 64, (z - WIDE[2] as i32 / 2).div_euclid(64) * 64];
+            let r = Region::gather(low, WIDE, &[], &mut s);
+            let blocks = Blocks::of(&r, BLOCK);
+            let loose = far_loose(&blocks, &[([x, ground(x, z) + 15, z], 32)]);
+            let Some((lo, hi)) = far_box(&blocks, &loose) else { return (0, None) };
+            let mut part = Region::gather(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize], &[], &mut s);
+            let (pieces, _) = release_far(&mut part, &blocks, &loose, |_| true);
+            let cells: usize = pieces.iter().map(|p| p.cells).sum();
+            (cells, (cells > 600).then(|| format!("{sort:?} block {bx} {bz} at {dx} {dz}: {cells} cells in {} pieces, the biggest {:?}", pieces.len(), pieces.iter().map(|p| (p.cells, p.low, p.high)).max())))
+        });
+        let most = took.iter().map(|t| t.0).max().unwrap_or(0);
+        let fell: Vec<String> = took.into_iter().filter_map(|t| t.1).collect();
+        assert_eq!(asked, 380, "the places looked at");
         assert!(asked > 100, "{asked} boxes were asked about");
         // One box of 380 does (November 12): a house built out over a steep slope, which the blocks' counts call loose
         // as it was made, loses 9,232 cells to a charge set right beside it. Such houses are the town's to mend.

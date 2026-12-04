@@ -28,6 +28,8 @@ export interface DriveCamDeps {
   stands(x: number, y: number, z: number): boolean
   /** Dynamic camera lens offsets: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed drift/yaw lateral blur (-1..1). */
   lens?(fovAdd: number, rollAdd: number, energy: number, driftBlur?: number): void
+  /** The Race Tuner's chase knobs, read live (living.ts `DriveTune`): `chaseSpring` multiplies how fast the chase eye follows the heading, `chaseFov` adds degrees to its field of view. */
+  tune?: { readonly chaseSpring: number; readonly chaseFov: number }
 }
 
 export interface DriveCamInput {
@@ -452,7 +454,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         slipRad = wrap(velYaw - carYaw)
         targetYaw = wrap(carYaw + slipRad * (drifting ? 0.72 : 0.38))
       }
-      const yawStiff = mode === 'hood' || mode === 'bumper' ? 18 : drifting ? 2.4 : 5.2 + speedFrac * 3.8
+      const yawStiff = mode === 'hood' || mode === 'bumper' ? 18 : (drifting ? 2.4 : 5.2 + speedFrac * 3.8) * (deps.tune?.chaseSpring ?? 1)
       chaseYaw = wrap(chaseYaw + wrap(targetYaw - chaseYaw) * Math.min(1, dt * yawStiff))
 
       // Impact / landing shake + subtle bumper road micro-vibration.
@@ -686,7 +688,9 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Dynamic speed FOV, corner roll, radial speed-energy, and rotational/lateral drift blur.
       const speedFovBoost = mode === 'bumper' ? 1.25 : mode === 'hood' ? 1.12 : 1
       const dynFov = motion * (Math.min(15, speedFrac * speedFrac * 12.5 + speedFrac * 2.8) * speedFovBoost + clamp(longAcc * 0.016, -2.2, 2.5))
-      const targetFov = curFovBias + dynFov
+      // The tuner's chase FOV is the chase eyes' own (close and far), never the hood's or the bumper's.
+      const chaseFov = mode === 'close' || mode === 'far' ? deps.tune?.chaseFov ?? 0 : 0
+      const targetFov = curFovBias + dynFov + chaseFov
       camFov += (targetFov - camFov) * Math.min(1, dt * 6.5)
 
       const chassisRoll = (mode === 'hood' || mode === 'bumper') ? (lookBackBlend > 0.5 ? -carRoll : carRoll) * (mode === 'bumper' ? 0.85 : 0.72) : 0

@@ -84,7 +84,7 @@ import { SIDE, World } from './world.ts'
 import { far as farOf, samePath } from './far.ts'
 import { fog } from './fog.ts'
 import { eggSky } from './eggs-sky.ts'
-import { BAY, BUDGET, DEVICE, HOLD, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
+import { BAY, BUDGET, budgetTierFor, DEVICE, HOLD, TIER, trackEye, holds, heroes as landmarksOf, mapData, place as placeOf, placesData, releasePlacesData, names as streets, ON as BAY_ON, START as BAY_START, STREAM, TIER_CODE, dropped, end, lists, marks as roadMarks, memory, near, need, open, share, silent, setTaken, streetLamps, tally, underfoot, warm, water as seaAsked, where, whereabouts, WORLD } from './bay.ts'
 import { flight } from './flight.ts'
 import { input, type Mode } from './input.ts'
 import { hud } from './hud.ts'
@@ -118,7 +118,8 @@ import { createSocial, type SocialCandidate, type SocialController } from './soc
 import { createPhone, type PhoneOS } from './phone.ts'
 import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
-import { FeatureRegistry, type FeatureFrame } from './feature-registry.ts'
+import { emptyFrame, FeatureRegistry, type DrivingFrame } from './feature-registry.ts'
+import type { StudioExtension } from './studio/types.ts'
 import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
@@ -299,10 +300,12 @@ async function main() {
   setTaken((c, x0, z0, size) => (c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96))
   // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, L1 ±200 m, no L2) so
   // `wasmPage` never holds 9+ simultaneous downtown packs in linear memory (#255).
-  const nearMain = (c: object, x: number, z: number): Promise<boolean> =>
+  // A phone keeps to the eye's own tiles (its whole budget is the 4 round it), whatever its speed; a bigger device is
+  // also given the place ahead of a fast eye (`velocity`, cells a second).
+  const nearMain = (c: object, x: number, z: number, velocity?: readonly [number, number]): Promise<boolean> =>
     TIER_CODE === 2
       ? Promise.all([need(c, x - 1000, z - 1000, x + 1000, z + 1000, 1), need(c, x - 2000, z - 2000, x + 2000, z + 2000, 16)]).then((w) => w.every(Boolean))
-      : near(c, x, z)
+      : near(c, x, z, undefined, velocity)
   // Start on land, a little above a street — resolve arrival coordinates early so tile & release fetches overlap GPU pipeline creation (#83).
   const upright = innerHeight > innerWidth && !query.has('look') ? LOCAL?.upright : undefined
   const directLL = query.has('ll') && !!BAY_START
@@ -839,9 +842,29 @@ async function main() {
   let interiorSys: InteriorSystem | null = null
   let walkInSys: WalkInManager | null = null
   // The optional features (#661, features/index.ts): started where they used to be made, ticked at one point of the frame.
-  const features = new FeatureRegistry(FEATURES)
-  const featureFrame: FeatureFrame = { now: 0, seconds: 0 }
+  // One frame object, rewritten in place each frame (feature-registry.ts `EngineFrame`); the profile is pacing's.
+  const engineFrame = emptyFrame()
+  const features: FeatureRegistry<typeof FEATURES> = new FeatureRegistry(FEATURES, { frame: engineFrame, get perf() { return features.get('pacing') } })
   const delivery = features.get('delivery')
+  const tireRubber = features.get('tireRubber'), racingMix = features.get('racingMix'), raceTuner = features.get('raceTuner')
+  // The frame rate and motion blur (#659, features/pacing.ts) on the tier the hardware (or `?tier=`, or the saved
+  // choice) gives: it locks drawing at the Settings' Frame rate (`resolve` below sets it), runs the fixed sim step and
+  // sets the blur, which the Motion blur switch turns off.
+  const pacing = features.start('pacing', {
+    tier: budgetTierFor(TIER, { adapterInfo: (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info, limits: gpu.adapter.limits }),
+    blur: (strength, maxPx) => march.setMotionBlur(strength, maxPx),
+    reducedMotion: () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches,
+  })
+  /** The eye's ground velocity (cells a second) for streaming ahead of it (#651): bay `near`, the mover and street life read it. */
+  const eyeTrack = trackEye()
+  const drivingNow: DrivingFrame = { kmh: 0, slip: 0, drifting: false }
+  /** Studio tools a feature offers before the Studio has booted (or when it never does): registered once it is up. */
+  const studioWaiting: StudioExtension[] = []
+  const registerStudio = (ext: StudioExtension) => {
+    const studio = (globalThis as unknown as { engine?: { studio?: { registerExtension(e: StudioExtension): () => void } } }).engine?.studio
+    if (studio) return studio.registerExtension(ext)
+    studioWaiting.push(ext)
+  }
   let cachedPlaces: PlacesPayload | null = null
   const EMPTY_PEOPLE: readonly Person[] = []
   const observeNpcFolk = (src: (v: View, s: number) => readonly Person[], outdoorOnly = false) => (v: View, s: number) => {
@@ -1010,10 +1033,10 @@ async function main() {
   type Preset = keyof typeof PRESETS
   const addressed = flags & (SHADOWS | MIRRORS)
   let preset: Preset = 'high'
-  // Dynamic resolution, as the Sky panel's switch, Target FPS bank and manual slider have it: when on, steering
-  // the march's scale (`steer`) for a target frame rate (30 or 60 FPS, or the screen's own rate = 0); when off, pinned
-  // at the slider's scale. Independent of Graphics presets: neither affects the other.
-  let rate = 60
+  // The frame rate and dynamic resolution, as the Sky panel's Frame rate bank, switch and manual slider have them: the
+  // frame rate (30 or 60 FPS, or the screen's own rate = 0) is what drawing is locked at (`pacing.rate`) and, with
+  // dynamic resolution on, what the march's scale is steered for (`steer`); with it off, the scale is pinned at the
+  // slider's. Independent of Graphics presets: neither affects the other.
   const RATES = [30, 60, 0] as const
   const WINDOW_EFFECTS: readonly WindowEffect[] = ['ambilight', 'equalizer', 'off']
   let windowEffect: WindowEffect = 'ambilight'
@@ -1024,7 +1047,7 @@ async function main() {
     ;(globalThis as unknown as { engine: { eggs?: { wakeAudio?(): void } } }).engine?.eggs?.wakeAudio?.()
   }
   const steered = () => !fixed && held < 1e6
-  const keepResolution = () => { try { localStorage.setItem('village.resolution', JSON.stringify({ auto: steered(), scale, target: rate })) } catch { /* this visit only */ } }
+  const keepResolution = () => { try { localStorage.setItem('village.resolution', JSON.stringify({ auto: steered(), scale, target: pacing.rate })) } catch { /* this visit only */ } }
   const keepUpscaler = () => { try { localStorage.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
@@ -1067,12 +1090,12 @@ async function main() {
   /** Dynamic resolution and manual scale: `auto` turns dynamic resolution on or off, `target` is the FPS steered for (0: screen max), `scale` pins a manual scale (0.30 to 1.00). An address's `?scale=` wins over it. */
   const resolve = (to: { scale?: number; auto?: boolean; target?: number }, keep = true) => {
     if (fixed) return
-    const prevScale = scale, prevAuto = steered(), prevRate = rate
-    if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) rate = to.target
+    const prevScale = scale, prevAuto = steered(), prevRate = pacing.rate
+    if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) pacing.setRate(to.target)
     if (to.auto === true) held = 0
     else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; held = 1e9 }
-    if (scale !== prevScale || steered() !== prevAuto || rate !== prevRate) {
-      telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: rate, manual: true })
+    if (scale !== prevScale || steered() !== prevAuto || pacing.rate !== prevRate) {
+      telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: pacing.rate, manual: true })
     }
     if (keep) keepResolution()
   }
@@ -1110,9 +1133,12 @@ async function main() {
   }
   // Apply the landing defaults and saved choices before the first frame is queued.
   if (LOCAL) keptGraphics()
+  // (`?mode=quality` locks at the tier's Quality rate, `?mode=performance` draws every refresh: for this visit, over the kept rate.)
+  if (query.get('mode') === 'quality' || query.get('mode') === 'performance') pacing.setMode(query.get('mode') as 'quality' | 'performance')
   const graphics = {
     presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) draws(p as Preset) },
-    resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: rate, fixed }), set: resolve },
+    resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: pacing.rate, fixed }), set: resolve },
+    motionBlur: { get: () => pacing.motionBlur, set: (on: boolean) => pacing.setMotionBlur(on) },
     upscaler: {
       modes: UPSCALE_MODES,
       presets: UPSCALE_PRESETS,
@@ -1430,7 +1456,7 @@ async function main() {
     march.localLights.beginFrame(v, ancX, ancY, ancZ, preset, march.lights, march.rain)
     if (interiorSys?.active) {
       // Indoors at y = 420 m: only interior room lights (ceiling lamps, pizza oven glow) affect the room.
-      if (!podiumActive) delivery.ctrl?.lights(march.localLights, (performance.now() - started) / 1000)
+      if (!podiumActive) features.lights(march.localLights)
       march.localLights.finishFrame()
       return
     }
@@ -1440,7 +1466,7 @@ async function main() {
     smoke.lights(march.localLights)
     portalLights?.(march.localLights)
     workbenchLights?.(march.localLights)
-    if (!podiumActive) delivery.ctrl?.lights(march.localLights, (performance.now() - started) / 1000)
+    if (!podiumActive) features.lights(march.localLights)
     emitPlacedLamps(march.localLights)
     emitTunnelLights(march.localLights, v)
     // Localized flickering amber-orange firelight tightly centered in the burning wreck's front engine bay (#584):
@@ -1498,6 +1524,8 @@ async function main() {
     const wasResting = resting
     resting = restful(now)
     if (resting && now - frameClock.last < REST_MS - 2) return
+    // Quality mode's lock (features/pacing.ts): a refresh between two locked frames is let go by, as the rest above is.
+    if (!pacing.due(now)) return
     const began = mark = performance.now()
     const rawGap = Math.max(0, now - frameClock.last)
     // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
@@ -1529,6 +1557,8 @@ async function main() {
       return
     }
     const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, resting, wasResting)
+    if (discontinuity) pacing.resetClock()
+    pacing.advance(gap, engineFrame)
     frameMs = frameClock.frameMs; screenMs = frameClock.screenMs; fastestMs = frameClock.fastestMs
     for (const each of watchers) each(gap)
     telemetry?.frame(dt, gap, now)
@@ -1539,17 +1569,25 @@ async function main() {
     if (!resetInProgress && !interiorSys?.frame(dt) && !alive.frame(dt) && !me.frame(dt)) walk(dt)
     stuntHud.frame(dt)
     phoneOs?.frame(dt)
-    featureFrame.now = now
-    featureFrame.seconds = (now - started) / 1000
-    // The darkroom podium stage holds the page's features (the delivery shift) still, as it did before the registry (#584).
-    if (!podiumActive) features.tick(dt, featureFrame)
     shot?.after(dt)
-    const budget = rate ? Math.max(1000 / rate, screenMs) : fastestMs
+    const budget = pacing.rate ? Math.max(1000 / pacing.rate, screenMs) : fastestMs
     if (!discontinuity) steer(budget, gap, resting)
     // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
     stepSpells(dt)
     /** How fast the world goes this frame: its own pace (a shared world's), times the spells'. */
     const worldRate = tempo.rate * spellRate
+    // The features' frame (feature-registry.ts): written in place, then each feature's fixed steps and tick.
+    {
+      const f = engineFrame, tel = alive.telemetry
+      f.now = now; f.seconds = (now - started) / 1000; f.dt = dt; f.worldRate = worldRate
+      f.eye[0] = pose.x * M; f.eye[1] = pose.y * M; f.eye[2] = pose.z * M
+      const ev = discontinuity ? (eyeTrack.reset(), eyeTrack.update(f.eye[0], f.eye[2], now)) : eyeTrack.update(f.eye[0], f.eye[2], now)
+      f.eyeVelocity[0] = ev[0]; f.eyeVelocity[1] = ev[1]
+      if (tel) { drivingNow.kmh = tel.kmh; drivingNow.slip = tel.slip; drivingNow.drifting = tel.drifting; f.driving = drivingNow } else f.driving = null
+      f.rain = march.rain; f.dark = march.lights; f.indoors = Boolean(interiorSys?.active)
+      // The darkroom podium stage holds the page's features (the delivery shift, racing) still, as it did before the registry (#584).
+      if (!podiumActive) features.tick()
+    }
     if (rewind) {
       if (rewindPrevClock !== null) soloSimTime += rewind.clock - rewindPrevClock
       rewindPrevClock = rewind.clock
@@ -1915,6 +1953,7 @@ async function main() {
           restirActive,
           restirReset: restirDoReset,
           restirFrame,
+          restirDt: dt,
           // (ReSTIR is not timed, #255: with timestamps written on its passes, a Mac busy with other work lost the
           // device in the first frames with a lamp in view, about one boot in ten. Metal failed the frame's command buffer
           // as "Insufficient Memory", though almost nothing was held. test/sf-device-loss.mjs counts it.)
@@ -2259,6 +2298,7 @@ async function main() {
           ambientSky: fAmbSky,
           ambientGround: fAmbGnd,
           temporalAlpha: 0.10,
+          dt,
           temporalJitter: true,
           reset: taaReset || froxelFogNeedsReset,
           injectTimestampWrites: timedBase ? { querySet: clock.set, beginningOfPassWriteIndex: 16 } : undefined,
@@ -2303,6 +2343,7 @@ async function main() {
           outputSize: [canvas.width, canvas.height],
           jitter,
           reset: taaReset,
+          dt,
           sharpness: taaSharpness,
           mode: upscaleMode === 'easu' ? 'easu' : 'tsr',
         },
@@ -2438,6 +2479,7 @@ async function main() {
     if (!seen.near && world.stats.stale === 0 && world.stats.made > 0 && (farModel.ready || pose.y > SPACE) && nearLevels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2))) { seen.near = performance.now(); farModel.shown(); nearPictured() }
     leaveLanding()
     if (!seen.whole && world.stats.wanted === 0 && world.stats.stale === 0 && world.stats.made > 0) seen.whole = performance.now()
+    features.overlay()
     const frameCpuMs = performance.now() - began
     const workMs = Math.max(0, frameCpuMs - presentMs)
     cpuMs += (frameCpuMs - cpuMs) * 0.05
@@ -2544,7 +2586,9 @@ async function main() {
   /** In a shared world: whose ask each answer that is still to come answers, in order (true for this page's own). */
   const asked: boolean[] = []
   // The Bay in tiles (#373): this page's core and the one that moves things hold what is round the eye, asked again as it moves.
-  if (STREAM) { const tell = () => { const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M); void nearMain(inner, x, z); mover.postMessage({ bay: [x, z] } as never) }; tell(); setInterval(tell, 500) }
+  // Moving fast, the tiles ahead are asked for too (#651, bay.ts `near`): the eye's velocity goes with it (not while
+  // flying to a place: `ahead` is already where it is going).
+  if (STREAM) { const tell = () => { const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M), vel: [number, number] | undefined = ahead ? undefined : [engineFrame.eyeVelocity[0], engineFrame.eyeVelocity[1]]; void nearMain(inner, x, z, vel); mover.postMessage({ bay: [x, z], ...(vel ? { vel } : {}) } as never) }; tell(); setInterval(tell, 500) }
   const moving = new Map<number, Piece>()
   // ── Where a moving thing is drawn (#73) ──
   // The mover is asked once a frame to move things on by the time the last frame took, and what it answers is what the
@@ -3096,9 +3140,12 @@ async function main() {
       exhaust: (at, dir, pop, boost) => smoke.exhaust(at, dir, pop, boost),
       track: (wheel, at, strength, colour) => roadTracks.mark(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], strength, colour),
       lift: (wheel) => roadTracks.lift(wheel),
+      rubber: (wheel, at, slip) => tireRubber.lay(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], slip),
+      rubberLift: (wheel) => tireRubber.lift(wheel),
       sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5); pillars?.onVehicleSkid([at[0] - 2, at[1], at[2] - 2], [at[0] + 2, at[1], at[2] + 2], [0, 1, 0], Math.min(1, 0.35 + strength * 0.5)) },
       // A hard crash (#37, #62): road dust, tight wreck cluster of painted body chips, dark bumper trim pieces, and glinting glass shards near the impact.
       crash: (at, strength, kind, glass, panel) => {
+        racingMix.crash(strength)
         const c = hue(kind)
         smoke.crash(at, strength)
         if (panel) debris.dust(at, kind, Math.round(6 + strength * 6), [c[0], c[1], c[2]], panel)
@@ -4734,6 +4781,11 @@ async function main() {
       faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
       facePool,
       robotaxis,
+      // Street life loads and keeps the squares ahead of a fast eye too (#651), and routes the cars the game steers on
+      // the city's junction graph (#669, guide/macro-routing.md) when `?junctions=` names one (engine/bay/junction_graph.py
+      // makes it): the release does not carry the file yet, so by default routing is off and nothing is fetched.
+      velocity: () => engineFrame.eyeVelocity,
+      junctions: query.get('junctions') ? () => fetch(new URL(query.get('junctions')!, location.href)).then((r) => (r.ok ? r.arrayBuffer() : null), () => null) : undefined,
       onNearMiss: (info) => {
         const intensity = Math.min(1, Math.max(0.35, (info.speedKmh - 55) / 110) * (1.2 - info.clearance * 0.25))
         ears?.voice.play(nearMissWhoosh, { at: info.at, force: intensity, size: 1.15, reach: 16, travels: false })
@@ -5401,6 +5453,35 @@ async function main() {
   }
   // Native in-game T3 Studio & Asset Workbench (#98, #630): local dev only; computed URLs keep them out of static sf/build.mjs deploys.
   const studioWanted = query.get('studio') !== '0' && (query.get('studio') === '1' || /(?:^|#|&)studio=/.test(location.hash) || (!navigator.webdriver && !!document.querySelector('meta[name="vw-studio"]')))
+  // Racing (features/): rubber that lasts lap after lap where the driven car slides, what the race does to the mix,
+  // and the Race Tuner (F7), each knob reaching the engine.
+  features.start('tireRubber', { stamp: (st) => pillars?.onTireSkid(st) })
+  features.start('racingMix', { mixer: () => ears?.mixer, pursuit: () => (streetLife?.trafficAiStats().activeEmergency ?? 0) > 0 })
+  features.start('raceTuner', {
+    apply: {
+      tireGrip: (v) => { alive.tune.tireGrip = v },
+      driftBias: (v) => { alive.tune.driftBias = v },
+      steerCurve: (v) => { alive.tune.steerCurve = v },
+      chaseSpring: (v) => { alive.tune.chaseSpring = v },
+      chaseFov: (v) => { alive.tune.chaseFov = v },
+      // (The player's Motion blur switch, off, wins over the knob.)
+      motionBlur: (v) => march.setMotionBlur(pacing.motionBlur ? v : 0),
+      neonIntensity: (v) => { march.neonGain = v },
+      duckGain: (v) => { racingMix.duckScale = v },
+    },
+    register: registerStudio,
+  })
+  controls.always('F7', (e) => { if (!e.repeat) raceTuner.toggle(); return true })
+  Object.assign((globalThis as unknown as { engine: object }).engine, {
+    features,
+    raceTuner,
+    perf: {
+      get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) }, get profile() { return pacing.profile },
+      get rate() { return pacing.rate }, set rate(fps: number) { graphics.resolution.set({ target: fps }) },
+      get motionBlur() { return pacing.motionBlur }, set motionBlur(on: boolean) { pacing.setMotionBlur(on) },
+    },
+    rubber: { get stamped() { return tireRubber.stamped } },
+  })
   if (!LOCAL && (stageWorkbench || studioWanted)) {
     const wbMod = ['./workbench', 'ts'].join('.')
     const wbVehMod = ['./workbench-vehicle', 'ts'].join('.')
@@ -5546,7 +5627,8 @@ async function main() {
       const studioEntry = ['./studio', 'index.ts'].join('/')
       void wbReady.then(() => import(studioEntry)).then((m: { bootStudio: (o: { engine: unknown; canvas: HTMLCanvasElement }) => Promise<unknown> }) =>
         m.bootStudio({ engine: (globalThis as unknown as { engine: unknown }).engine, canvas }),
-      ).catch((e: unknown) => console.warn(`studio: ${e instanceof Error ? e.message : String(e)}`))
+      ).then(() => { for (const ext of studioWaiting.splice(0)) registerStudio(ext) })
+        .catch((e: unknown) => console.warn(`studio: ${e instanceof Error ? e.message : String(e)}`))
     }
   }
   // The portal (#264, portal.ts), an experiment: a second world like this one, marched into a window.

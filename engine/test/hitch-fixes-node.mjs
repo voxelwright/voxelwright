@@ -109,7 +109,6 @@ console.log('7a. sf-walks.mjs ingesting cleanup on throw & addSquare while stage
   // Staging a valid square and calling addSquare(name) before the stepper finishes must commit instead of returning false.
   const g2 = createWalkGraph()
   const staged = g2.beginSquare('staged-sq', VALID_SQUARE)
-  check(typeof staged === 'function', 'beginSquare returns stepper for staged-sq')
   const addedWhileStaged = g2.addSquare('staged-sq', VALID_SQUARE)
   const walksAfterAdd = g2.walkCount
   // Stepping the superseded stepper afterwards must be a safe no-op and not duplicate walks.

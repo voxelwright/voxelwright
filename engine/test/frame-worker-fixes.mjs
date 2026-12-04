@@ -582,7 +582,6 @@ await check('F4: mover.ts { forget } waits for the tiles of a jump before later 
 // ── D5: world.take() defers pool.give() until flush() writes topBuffer, and flush() is public ─
 await check('D5: world.take() defers pool.give() until flush() writes topBuffer; flush() is public', async () => {
   await withMockWorld({ poolWords: 4096, levels: 1 }, async ({ world, workers, writes }) => {
-    assert.equal(typeof world.flush, 'function', 'world.flush() must be public')
     world.update([0, 0, 0])
     const w = workers[0]
     const ask1 = w.sent.find((m) => m.level === 0)
@@ -631,8 +630,6 @@ await check('D6: World.resetWatchdog prevents stale wall-clock kill after tab sl
 
 // ── D7: FrameClock clamps negative gap, skips discontinuity frames, and uses percentile screenMs ─
 await check('D7: FrameClock clamps gap>=0, ignores 60 s hidden discontinuity, and resists 4 ms rAF jitter', async () => {
-  assert.equal(typeof steerMod.createFrameClock, 'function', 'steer.ts exports createFrameClock')
-  assert.equal(typeof steerMod.stepFrameClock, 'function', 'steer.ts exports stepFrameClock')
   const clock = steerMod.createFrameClock(1000)
   // Negative rAF timestamp (now < last) must clamp to 0.
   const neg = steerMod.stepFrameClock(clock, 995, false, false)
@@ -847,7 +844,6 @@ await check('D13: World.update()/flush() idle desktop scan (9x2048=18432 slots) 
 
 // ── D14: drawAhead clamps k <= 2 and requires took >= 4 ms; rewind records solver poses ───────
 await check('D14: extrapolatePose clamps k<=2 & took>=4ms and rewind.record uses solver pose', async () => {
-  assert.equal(typeof toldMod.extrapolatePose, 'function', 'told.ts exports extrapolatePose')
   const outPos = [0, 0, 0], outRot = [0, 0, 0, 1]
   // Sub-4ms step must not extrapolate.
   assert.equal(toldMod.extrapolatePose([0, 0, 0], [0, 0, 0, 1], [1, 0, 0], [0, 0, 0, 1], 0.05, 0.002, outPos, outRot), false, 'skips took < 4 ms')
@@ -972,8 +968,6 @@ await check('D18: World backs off deterministic { failed } column with cap while
 
 // ── D19: told.ts readInto reuses Placed objects & pos/rot tuples across calls ─────────────────
 await check('D19: told.ts readInto reuses Placed objects and tuples with zero per-call move allocations', async () => {
-  assert.equal(typeof toldMod.createToldScratch, 'function', 'told.ts exports createToldScratch')
-  assert.equal(typeof toldMod.readInto, 'function', 'told.ts exports readInto')
   const f32 = (v) => new Uint32Array(new Float32Array([v]).buffer)[0]
   const N = 320
   const words = new Uint32Array(2 + N * 8)
@@ -1096,7 +1090,6 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
 })
 
 await check('D20: edits.ts clusterBoxes splits distant rubble while merging nearby rubble', async () => {
-  assert.equal(typeof editsMod.clusterBoxes, 'function', 'edits.ts exports clusterBoxes')
   const items = [
     { id: 'a', box: [0, 0, 0, 10, 10, 10] },
     { id: 'b', box: [1000, 0, 0, 1010, 10, 10] },

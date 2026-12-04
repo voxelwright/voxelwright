@@ -133,4 +133,6 @@ npm --prefix engine run core                                   # build core.wasm
 npm --prefix engine run check                                  # the engine's checks
 ```
 
+CI's `engine-core` job runs the unit tests twice, as they are and with every origin shifted (`PROBE_SHIFT=37,-23`), split over ten shards by `scripts/core-tests.mjs`. Each shard builds once without debug info, incremental compilation or ThinLTO. Each test and pass runs in exactly one shard, and the wall-clock tests named in `CORE_TIMING_TESTS` (`engine/test/kit.mjs`) run alone, one at a time. When `engine/core`'s sources, the toolchain and the workflow match a run that passed, the job skips the build and the tests. To run one shard locally, build with `cargo test --locked --lib --no-run` in `engine/core`, then run `node scripts/core-tests.mjs --shard 2/10`. Add `--list` to see what that shard runs. A plain `cargo test` in `engine/core` still runs the shifted pass itself, through `tests/probe_shift.rs`.
+
 A core can be swapped into a running server without a restart: build it, then `POST /core/look`. Each world process starts the new module and replays the kept edits. Bodies in flight are lost.

@@ -6953,13 +6953,34 @@ mod tests {
 
     #[test]
     fn measured_asphalt_reads_darker_than_pavement() {
-        // The aerial's brightest road (4) and its darkest (11), as the column draws them: darker than the concrete of
-        // a pavement, and darkest for the darkest.
-        let pale = 8 + ((4u8 - 4) * 4 + 3) / 7;
-        let dark = 8 + ((11u8 - 4) * 4 + 3) / 7;
-        assert_eq!((pale, dark), (8, 12));
-        // Palette grey 8 is 0.86 - 7/14 * 0.8 = 0.46 of white; the concrete material is #a9a69f, 0.66 (march.ts).
-        assert!(0.86 - (pale as f32 - 1.0) / 14.0 * 0.8 < 0.66 * 0.75);
+        // The aerial's brightest road (4) and its darkest (11), as the column and the sector draw them (#450): palette
+        // greys 8 and 12, darkest for the darkest. Grey 8 is 0.86 - 7/14 * 0.8 = 0.46 of white, darker than the 0.66
+        // of a pavement's concrete (#a9a69f, march.ts); read as its own colour the aerial made streets as pale as that.
+        let mut bytes = pack();
+        let classes = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+        let tints = classes + 128 * 128;
+        // The pack's road (z under 100) measured: its tint is 4 west of x 320 and 11 east of it.
+        for j in 0..20 {
+            for i in 0..128 {
+                bytes[classes + j * 128 + i] = ROAD | 128;
+                bytes[tints + j * 128 + i] = if i < 64 { 4 } else { 11 };
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+        let drawn = |x: i32, z: i32| {
+            let g = ground(x, z);
+            let mut s = Scratch::new();
+            s.start(x.div_euclid(64), g.div_euclid(64), z.div_euclid(64), 0);
+            make(&mut s);
+            (top(x, z), s.cells[at(x.rem_euclid(64) as usize, g.rem_euclid(64) as usize, z.rem_euclid(64) as usize)])
+        };
+        for (x, grey) in [(100, 8), (500, 12)] {
+            let (column, sector) = drawn(x, 50);
+            assert_eq!((material(column), (column >> 8) as u8), (ASPHALT, grey), "the column's road at x {x}");
+            assert_eq!((material(sector), (sector >> 8) as u8), (ASPHALT, grey), "the sector's road at x {x}");
+        }
+        clear();
     }
 
     #[test]

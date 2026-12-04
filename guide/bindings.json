@@ -1089,6 +1089,7 @@
     "engine/page/junction-graph.ts": "lines:^(weight|escalateAfter|escalation) =|^export const (MACRO_ARCHETYPES|ROUTE_PROFILES)|^(emergency|racer|interceptor): \\{",
     "engine/page/race-ai.ts": "lines:^export const (RACE_LOOKAHEAD|CLOG_THRESHOLD|REPLAN_COOLDOWN_MS)|^export (function|class) ",
     "engine/page/traffic-ai.ts": "types:MacroRouteView,MacroRouteCursor",
+    "engine/page/street.ts": "lines:^const MACRO_[A-Z_]+ =|^export (class StreetMacro|function acceptMacroRoad)|^  (junctions|velocity)\\?:",
     "engine/test/all.mjs": "lines:'junction-graph'"
   }
 }

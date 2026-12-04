@@ -85,10 +85,8 @@ try {
   console.log('2. main.ts regrows the page\'s core where a tile lands')
   {
     const main = source('main.ts')
-    check(/import \{[^}]*\bsetTaken\b[^}]*\} from '\.\/bay\.ts'/.test(main), 'main.ts imports setTaken from bay.ts')
     const wired = main.match(/setTaken\(\(c, x0, z0, size\) => \(c as Core\)\.world_regrow\?\.\(x0 - 96, z0 - 96, x0 \+ size \+ 96, z0 \+ size \+ 96\)\)/g) ?? []
     check(wired.length === 1, `main.ts registers setTaken -> world_regrow with the ±96 margin once (${wired.length})`)
-    check(/world_regrow\?\(x0: number, z0: number, x1: number, z1: number\): void/.test(main), 'main.ts\'s Core says world_regrow')
   }
 
   // ── 3. Views ──

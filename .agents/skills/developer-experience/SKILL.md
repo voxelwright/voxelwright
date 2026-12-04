@@ -36,7 +36,8 @@ Read [references/facts.md](references/facts.md) first. The load-bearing ones:
 - **Two different `npm run check`s.** At the root: `scripts/check.mjs`, the docs gate plus 60 checks of the paused
   `home/`, `host/` and `street/` (18 run in CI), and the local `sf-carriageway` and `sf-steps` checks of a built `engine/dist-sf`. In `engine/`: `test/all.mjs`, `cargo test`, `tsc` and about 150
   check scripts, about 100 of which open the real page in Chrome. CI runs none of those scripts (nor `npm run sf`
-  or `npm run lobby`); for the engine it runs only `cargo test` and `tsc`.
+  or `npm run lobby`); for the engine it runs only the core's lib tests (ten shards, as is and shifted, skipped
+  when `engine/core` matches a run that passed) and `tsc`.
 - **Worktrees: scope the run, share the build, borrow a GPU.** `node scripts/check.mjs --profile=fast|car|render|ai|audio`
   runs one slice (`fast`: the root's static checks, about 3 s; the others hand `engine/test/all.mjs` a fixed `--only`
   list, and `profileProblems` in `scripts/checks.mjs` fails a list naming a check `all.mjs` lacks or `city`, `blast`

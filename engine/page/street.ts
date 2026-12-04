@@ -32,7 +32,7 @@ import { POLISHED } from './spells.ts'
 import { faces as facesOf } from './fine.ts'
 import { wasmView } from './wasm.ts'
 import { lent, type SharedLent } from './lent.ts'
-import { BUDGET, DEVICE } from './bay.ts'
+import { BUDGET, DEVICE, streamCentre } from './bay.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
 import { buildLidarDomeBorns, buildRobotaxiModel, buildStationBorns, ROBOTAXI_SERVICES, type RobotaxiModel, type RobotaxiService, type StationBorns } from './robotaxi.ts'
@@ -48,9 +48,12 @@ import {
   isClosedTunnelApproach,
   isDeadEndApproach,
   isLaneClear,
+  macroEdgeOfRoad,
+  macroHandoff,
   planLocalDetour,
   rainDrivingFactors,
   stepLateralShift,
+  type DetourCache,
   type DetourGraph,
   type DriverProfile,
   type EmergencyEmitter,
@@ -58,7 +61,10 @@ import {
   type ObstacleBox,
   type PedestrianNearMissCue,
   type TrafficAiStats,
+  type TrafficRoad,
 } from './traffic-ai.ts'
+import { JunctionRouter, readJunctionGraph, type MacroArchetype } from './junction-graph.ts'
+import { createRival, REPLAN_COOLDOWN_MS, RIVAL_REPLANNED, RIVAL_STRANDED, updateRival, type RivalState } from './race-ai.ts'
 
 /** What street life asks of the land (the core's exports). */
 export interface Ground {
@@ -192,6 +198,8 @@ interface Car {
   pedBlockedTime?: number
   /** Sim-time cooldown timestamp before another lane change or overtake maneuver. */
   laneChangeCoolAt?: number
+  /** Its city route, when the game routes it (`macro.route`): the junction graph picks its road at each junction. */
+  macro?: MacroCar
 }
 /** A piece of a bus route in these squares: its roads in order, and its stops as [road index, cells along that road]. */
 interface BusPiece { keys: string[]; stops: [number, number][]; seed: number; apart: number; kind: 'bus' | 'trolley'; hours: [number, number]; ref: string }
@@ -574,6 +582,20 @@ export interface Street {
   snapshot(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; name: string; x: number; y: number; z: number; heading: number; v: number; long: number; wide: number; road: string; lane: number; s: number; wait: string; waitReason?: 'obstruction-no-bypass'; stuck: number; blocked: boolean; living: boolean; emergency?: EmergencyKind; archetype?: string; laneShift?: number; sirenYieldShift?: number }[]
   /** Traffic AI telemetry counters (#164 Phase 3A). */
   trafficAiStats(): TrafficAiStats
+  /**
+   * City routing for traffic the game steers (guide/macro-routing.md): off until `o.junctions` gives a junction graph.
+   * `route` sends a traffic car (an id from `spawnEmergency` or `cars`) to the junction nearest a place (cells), planning
+   * as `archetype` (default `emergency` for an emergency vehicle, else `commuter`; police chasing use `interceptor`);
+   * false when routing is off, the car is not driving here or there is no way. Calling it again re-aims the car. The
+   * car follows the route at junctions and is replanned round craters, clogs and detours; at the goal local driving has
+   * it again. `clear` hands it back at once.
+   */
+  readonly macro: {
+    readonly ready: boolean
+    route(carId: number, toX: number, toZ: number, archetype?: MacroArchetype): boolean
+    clear(carId: number): void
+    stats(): StreetMacroStats
+  }
   /** Crowd AI telemetry counters (WASM ORCA/RVO2, panic flow fields, divergent roles & rain shelter, #164). */
   crowdAiStats(): CrowdAiStats
   /** Spawns an emergency vehicle (`police` | `ambulance`) with active siren cone and roof flashers (#164 Phase 3A). */
@@ -642,6 +664,298 @@ export function farSquaresToEvict(
     }
   }
   return out
+}
+
+/** A street-life square's box in cells, `[x0, z0, x1, z1]`, from its name (`<east km>_<north km>`, UTM). */
+export function lifeSquareBox(name: string): [number, number, number, number] {
+  const [e, n] = name.split('_').map((v) => Number(v) * 1000)
+  return [(e - 500000) * 10, (4250000 - n - 1000) * 10, (e + 1000 - 500000) * 10, (4250000 - n) * 10]
+}
+
+/**
+ * How far (cells) a street-life square is from where streaming looks: the nearer of the eye and the stream centre ahead
+ * of a moving eye (bay.ts `streamCentre`, #651). Standing, the centre is the eye and this is the plain distance from it.
+ * Loading and eviction both measure with it, so a square ahead of a fast car is fetched early and kept.
+ */
+export function streamSquareDistance(box: readonly number[], eyeX: number, eyeZ: number, aheadX: number, aheadZ: number): number {
+  const de = Math.hypot(Math.max(box[0] - eyeX, 0, eyeX - box[2]), Math.max(box[1] - eyeZ, 0, eyeZ - box[3]))
+  if (aheadX === eyeX && aheadZ === eyeZ) return de
+  return Math.min(de, Math.hypot(Math.max(box[0] - aheadX, 0, aheadX - box[2]), Math.max(box[1] - aheadZ, 0, aheadZ - box[3])))
+}
+
+/** What a tier lets street life hold: `BUDGET`'s load radius and square cap. */
+export interface StreetStreamBudget { readonly streetRadius: number; readonly maxStreetSquares: number }
+
+/**
+ * The street-life squares to load, nearest first: those not yet held within `streetRadius` of the eye or of the stream
+ * centre ahead (`streamSquareDistance`).
+ */
+export function streetSquaresToLoad(names: Iterable<string>, held: (name: string) => boolean, eyeX: number, eyeZ: number, aheadX: number, aheadZ: number, budget: StreetStreamBudget): { name: string; d: number }[] {
+  const near: { name: string; d: number }[] = []
+  for (const name of names) {
+    if (held(name)) continue
+    const d = streamSquareDistance(lifeSquareBox(name), eyeX, eyeZ, aheadX, aheadZ)
+    if (d <= budget.streetRadius) near.push({ name, d })
+  }
+  return near.sort((a, b) => a.d - b.d)
+}
+
+/**
+ * The held street-life squares to let go (`farSquaresToEvict`), measured as `streamSquareDistance`: past the load
+ * radius plus 150 m always, and the furthest past the cap. Over the cap a square is never dropped while it is inside the
+ * load radius, so a square kept for the centre ahead is not evicted and fetched again in turn. Standing, no more than
+ * the cap ever lie inside the load radius on any tier, so this is the old rule (`DRAWN + 500` cells) unchanged there.
+ */
+export function streetSquaresToEvict(names: Iterable<string>, eyeX: number, eyeZ: number, aheadX: number, aheadZ: number, budget: StreetStreamBudget): string[] {
+  if (!Number.isFinite(budget.maxStreetSquares)) return []
+  const measured: { name: string; d: number }[] = []
+  for (const name of names) measured.push({ name, d: streamSquareDistance(lifeSquareBox(name), eyeX, eyeZ, aheadX, aheadZ) })
+  return farSquaresToEvict(measured, { cap: budget.maxStreetSquares, keepMargin: budget.streetRadius + 1500, minEvictDist: Math.max(DRAWN + 500, budget.streetRadius) })
+}
+
+// ── City routing handed to local driving (#670, guide/macro-routing.md) ──
+
+/** A car the game routes across the city: race-ai.ts's rival state (its route cursor, goal junction, the edge it drives
+ * and its replan clock) and the driver it plans as. */
+export interface MacroCar {
+  readonly rival: RivalState
+  archetype: MacroArchetype
+  /** Reached its goal junction: local driving has it from there until it is routed again. */
+  arrived: boolean
+}
+
+/** What city routing has done since it loaded. */
+export interface StreetMacroStats {
+  /** `off`: no junction graph given (or it was null); `loading`; `ready`; `failed`: it could not be read. */
+  state: 'off' | 'loading' | 'ready' | 'failed'
+  /** Traffic cars routed now. */
+  routed: number
+  /** Routes planned by `route`, and replans after a crater, a clog or a detour. */
+  routes: number
+  replans: number
+  /** Routes or replans that found no way to the goal. */
+  stranded: number
+  /** Junctions where the route chose the road, and those of them whose road is not in the street's own next-road list. */
+  handoffs: number
+  escapes: number
+  /** Junctions where the route had no drivable road (not streamed here, or none open), so the local chooser drove. */
+  fallbacks: number
+  arrivals: number
+  /** Craters fed to the router, and edges it holds as congested. */
+  craters: number
+  congestedEdges: number
+}
+
+/**
+ * The road local driving takes for a city route at the end of `road`, or null to let the local chooser drive: the road
+ * must be held here, start where `road` ends, be open and not cratered. It need not be one of `road.next`: at an escape
+ * (junction-graph.ts `escape`) the route turns round or leaves by an exit the street's own list lacks, and that is
+ * taken when the road itself can be driven.
+ */
+export function acceptMacroRoad(graph: DetourGraph, road: TrafficRoad, key: string | null): TrafficRoad | null {
+  if (!key) return null
+  const n = graph.getRoad(key)
+  if (!n || n.a !== road.b || n.blocked) return null
+  if (graph.isOpen && !graph.isOpen(n)) return null
+  return n
+}
+
+/** How near (cells) a goal must be to a junction-graph edge to be routed to. */
+const MACRO_GOAL_SNAP = 1500
+/** A street crater closes edges within its own radius and slows those within this much more (cells) by up to `MACRO_RUBBLE_SECONDS`. */
+const MACRO_CRATER_REACH = 150
+const MACRO_RUBBLE_SECONDS = 6
+/** How often (ms) the street's congested roads are folded into the router's per-edge congestion. */
+const MACRO_CONGESTION_MS = 250
+/** Congested edges tracked at once. */
+const MACRO_MAX_CONGESTED = 2048
+
+/**
+ * City routes for street traffic: plans a car's route on the junction graph, hands it to local driving at each
+ * junction (traffic-ai.ts `macroHandoff`), replans it after a detour, a crater or a clog ahead (race-ai.ts
+ * `updateRival`, at most every `REPLAN_COOLDOWN_MS` unless the way is blocked), and keeps the router's live costs (rain,
+ * craters, congestion) in step with the street. Allocation-free per frame once warm, apart from a crater coming or going.
+ */
+export class StreetMacro {
+  readonly router: JunctionRouter
+  readonly stats: Omit<StreetMacroStats, 'state' | 'routed'> = { routes: 0, replans: 0, stranded: 0, handoffs: 0, escapes: 0, fallbacks: 0, arrivals: 0, craters: 0, congestedEdges: 0 }
+  private readonly graph: DetourGraph
+  private readonly congested: ReadonlySet<string>
+  private readonly handoffOpts: { kind: string; cache?: DetourCache; blockedSignature: string }
+  private readonly craterSlot = new Map<object, number>()
+  private readonly edgeOfKey = new Map<string, number>()
+  private readonly congestedLen: Float32Array
+  private readonly edgeStamp: Uint32Array
+  private stamp = 0
+  private current: Int32Array
+  private previous: Int32Array
+  private currentCount = 0
+  private previousCount = 0
+  private nextCongestionAt = -Infinity
+  private readonly addCongested = (key: string): void => {
+    const e = this.edgeOf(key)
+    if (e < 0) return
+    if (this.edgeStamp[e] !== this.stamp) {
+      if (this.currentCount >= this.current.length) return
+      this.edgeStamp[e] = this.stamp
+      this.congestedLen[e] = 0
+      this.current[this.currentCount++] = e
+    }
+    const r = this.graph.getRoad(key)
+    if (r) this.congestedLen[e] += r.len
+  }
+
+  /** `graph` is the street's roads, `congested` the keys of its blocked and congested roads (read each frame), `cache` its detour cache. */
+  constructor(router: JunctionRouter, graph: DetourGraph, congested: ReadonlySet<string>, cache?: DetourCache) {
+    this.router = router
+    this.graph = graph
+    this.congested = congested
+    this.handoffOpts = { kind: 'car', cache, blockedSignature: '' }
+    const edges = router.graph.edgeCount
+    this.congestedLen = new Float32Array(edges)
+    this.edgeStamp = new Uint32Array(edges)
+    this.current = new Int32Array(MACRO_MAX_CONGESTED)
+    this.previous = new Int32Array(MACRO_MAX_CONGESTED)
+  }
+
+  /**
+   * Routes a car on `road` to the junction nearest (`toX`, `toZ`), reusing `car`'s state when it has one. Null when
+   * the goal is off the graph, the car's own edge cannot be told (its road ahead is not streamed) or no route exists.
+   */
+  plan(car: MacroCar | undefined, id: number, road: TrafficRoad, toX: number, toZ: number, archetype: MacroArchetype, nowMs: number): MacroCar | null {
+    const r = this.router, g = r.graph
+    const e = r.nearest(toX, toZ, MACRO_GOAL_SNAP)
+    if (e < 0) return null
+    const goal = r.nearT < 0.5 ? g.edgeFrom[e] : g.edgeTo[e]
+    const start = macroEdgeOfRoad(this.graph, road, r)
+    if (start < 0) return null
+    const m = car ?? { rival: createRival(id, id), archetype, arrived: false }
+    const rv = m.rival
+    m.archetype = archetype
+    m.arrived = false
+    rv.goal = goal; rv.edge = start; rv.replan = false; rv.line = -1; rv.index = 0
+    rv.readyAt = nowMs + REPLAN_COOLDOWN_MS
+    const n = r.route(-1, goal, archetype, rv.route, start)
+    if (n < 0) { rv.length = 0; this.stats.stranded++; return null }
+    rv.length = n
+    if (n === 0) m.arrived = true
+    this.stats.routes++
+    return m
+  }
+
+  /**
+   * The road `car` takes at the end of `road`, or null for the local chooser. Inside an edge that is the one way on;
+   * at a junction it is the route's next road, or the local detour's when that road is cratered or congested (and the
+   * route is replanned from where the detour leads).
+   */
+  next(car: MacroCar, road: TrafficRoad, nowMs: number, kind: string, blockedSignature: string): TrafficRoad | null {
+    const r = this.router, rv = car.rival
+    const j = r.junctionOf(road.b)
+    if (j < 0) return this.onward(road)
+    if (car.arrived) return null
+    const here = r.arrivingEdge(j, road.way, road.a)
+    // Replan when asked, or when the way ahead is cratered or clogs.
+    if (here >= 0) this.update(car, here, nowMs)
+    const opts = this.handoffOpts
+    opts.kind = kind
+    opts.blockedSignature = blockedSignature
+    let key = macroHandoff(this.graph, road, rv, r, this.congested, opts)
+    if (rv.replan) {
+      // Off the route, or its next road is blocked: replan from the edge the car is about to drive (the detour's, or
+      // this junction's when the detour planner found nothing), then, from here, ask the fresh route for the road.
+      const via = key ? this.graph.getRoad(key) : undefined
+      this.update(car, via ? macroEdgeOfRoad(this.graph, via, r) : here, nowMs)
+      if (!key && !rv.replan && rv.length > 0) key = macroHandoff(this.graph, road, rv, r, this.congested, opts)
+    } else if (!key && rv.length > 0 && rv.index >= rv.length && r.graph.edgeTo[rv.route[rv.length - 1]] === j) {
+      car.arrived = true
+      this.stats.arrivals++
+      return null
+    }
+    const n = acceptMacroRoad(this.graph, road, key)
+    if (!n) { this.stats.fallbacks++; return null }
+    this.stats.handoffs++
+    if (road.next.indexOf(n.key) < 0) this.stats.escapes++
+    return n
+  }
+
+  /** The car left the road the route gave it (a local detour before the junction): replan at the next junction. */
+  detoured(car: MacroCar): void {
+    car.rival.replan = true
+  }
+
+  /** Folds the street's weather, craters and congested roads into the router's costs; call once a frame. */
+  tick(nowMs: number, rain: number, craters: readonly { readonly x: number; readonly z: number; readonly r: number }[]): void {
+    this.router.rain = rain < 0 ? 0 : rain > 1 ? 1 : rain
+    this.syncCraters(craters)
+    if (nowMs >= this.nextCongestionAt) {
+      this.nextCongestionAt = nowMs + MACRO_CONGESTION_MS
+      this.syncCongestion()
+    }
+  }
+
+  private update(car: MacroCar, edge: number, nowMs: number): void {
+    const res = updateRival(this.router, car.rival, edge, nowMs, car.archetype)
+    if (res === RIVAL_REPLANNED) this.stats.replans++
+    else if (res === RIVAL_STRANDED) this.stats.stranded++
+  }
+
+  /** Inside a macro edge: the one road on that is not back the way it came, if it can be driven. */
+  private onward(road: TrafficRoad): TrafficRoad | null {
+    const g = this.graph
+    for (let k = 0; k < road.next.length; k++) {
+      const n = g.getRoad(road.next[k])
+      if (!n || (n.way === road.way && n.b === road.a)) continue
+      return n.blocked || (g.isOpen && !g.isOpen(n)) ? null : n
+    }
+    return null
+  }
+
+  /** Each street crater is a router crater for as long as it is in the list (it leaves with its square or a reset). */
+  private syncCraters(craters: readonly { readonly x: number; readonly z: number; readonly r: number }[]): void {
+    const slots = this.craterSlot
+    for (let i = 0; i < craters.length; i++) {
+      const c = craters[i]
+      if (!slots.has(c)) slots.set(c, this.router.addCrater(c.x, c.z, c.r, c.r + MACRO_CRATER_REACH, MACRO_RUBBLE_SECONDS))
+    }
+    if (slots.size > craters.length) {
+      const live = new Set<object>(craters)
+      for (const [c, slot] of slots) if (!live.has(c)) { this.router.removeCrater(slot); slots.delete(c) }
+    }
+    this.stats.craters = slots.size
+  }
+
+  /** Each edge holding a congested road is congested by at least half, more the more of its length is. */
+  private syncCongestion(): void {
+    const r = this.router, len = r.graph.edgeLen
+    this.stamp = (this.stamp + 1) >>> 0 || 1
+    const swap = this.previous
+    this.previous = this.current; this.previousCount = this.currentCount
+    this.current = swap; this.currentCount = 0
+    this.congested.forEach(this.addCongested)
+    for (let i = 0; i < this.previousCount; i++) {
+      const e = this.previous[i]
+      if (this.edgeStamp[e] !== this.stamp) r.setCongestion(e, 0)
+    }
+    for (let i = 0; i < this.currentCount; i++) {
+      const e = this.current[i]
+      r.setCongestion(e, 0.5 + this.congestedLen[e] / Math.max(1, len[e]))
+    }
+    this.stats.congestedEdges = this.currentCount
+  }
+
+  /** The macro edge a street road lies on (kept: the graph does not change), or -1 while the roads ahead are not streamed. */
+  private edgeOf(key: string): number {
+    const known = this.edgeOfKey.get(key)
+    if (known !== undefined) return known
+    const road = this.graph.getRoad(key)
+    if (!road) return -1
+    const e = macroEdgeOfRoad(this.graph, road, this.router)
+    if (e >= 0) {
+      if (this.edgeOfKey.size >= 8192) this.edgeOfKey.clear()
+      this.edgeOfKey.set(key, e)
+    }
+    return e
+  }
 }
 
 /** Stable identity for a kerb parking slot across 1 km street-life square evictions and reloads (#255). */
@@ -766,6 +1080,12 @@ export function street(o: {
   onWaymoNear?: (info: { at: [number, number, number]; speed: number; stuck: boolean } | null) => void
   /** Optional shared `streetfaces.ts` lent worker pool (used on phones so two Wasm face workers never coexist, #255). */
   facePool?: SharedLent | null
+  /** The eye's velocity in cells a second (x, z; bay.ts `trackEye`): street-life squares ahead of a fast eye load early and
+   * are kept (#651). Without it streaming centres on the eye alone. */
+  velocity?: () => readonly [number, number]
+  /** The city's junction graph (a `.vjg`, guide/macro-routing.md), asked for once when street life first wakes: cars the
+   * game routes (`macro.route`) follow it at junctions. Null or a failure leaves city routing off, quietly. */
+  junctions?: () => Promise<ArrayBuffer | Uint8Array | null>
 }): Street {
   // ── The graph, a square at a time ──
   const walkGraph: WalkGraph = createWalkGraph()
@@ -1034,7 +1354,7 @@ export function street(o: {
     }
     rebuildTrackGrid()
   }
-  const squareOf = (name: string) => { const [e, n] = name.split('_').map((v) => Number(v) * 1000); return [(e - 500000) * 10, (4250000 - n - 1000) * 10, (e + 1000 - 500000) * 10, (4250000 - n) * 10] }
+  const squareOf = lifeSquareBox
   /** Life files on their way: at most `LIFE_AT_ONCE` (#81), the nearest the eye first, so a jump across the city does not ask for a dozen at once. */
   let lifeComing = 0
   const LIFE_AT_ONCE = 3
@@ -1047,18 +1367,10 @@ export function street(o: {
     }
     return fetch(new URL(relPath, o.life)).then((r) => (r.ok ? (r.json() as Promise<T>) : null), () => null)
   }
-  /** Evicts 1 km street-life squares behind the player (`> keepMargin`) and past `BUDGET.maxStreetSquares` so plain driving stays O(1) in JS heap (#255). Distances are in 0.1 m world cells (`4_500 = 450 m`, `6_000 = 600 m` on phones). */
-  const evictFarSquares = (eye: readonly number[]) => {
-    const cap = BUDGET.maxStreetSquares
-    if (!Number.isFinite(cap) || squareRecords.size === 0) return
-    const keepMargin = BUDGET.streetRadius + 1500
-    const measured: { name: string; d: number }[] = []
-    for (const name of squareRecords.keys()) {
-      const [x0, z0, x1, z1] = squareOf(name)
-      const d = Math.hypot(Math.max(x0 - eye[0], 0, eye[0] - x1), Math.max(z0 - eye[2], 0, eye[2] - z1))
-      measured.push({ name, d })
-    }
-    const drop = farSquaresToEvict(measured, { cap, keepMargin, minEvictDist: DRAWN + 500 })
+  /** Evicts 1 km street-life squares behind the player (`> keepMargin`) and past `BUDGET.maxStreetSquares` so plain driving stays O(1) in JS heap (#255), measured from the nearer of the eye and the stream centre ahead (`streetSquaresToEvict`, #651). Distances are in 0.1 m world cells (`4_500 = 450 m`, `6_000 = 600 m` on phones). */
+  const evictFarSquares = (eye: readonly number[], aheadX: number, aheadZ: number) => {
+    if (!Number.isFinite(BUDGET.maxStreetSquares) || squareRecords.size === 0) return
+    const drop = streetSquaresToEvict(squareRecords.keys(), eye[0], eye[2], aheadX, aheadZ, BUDGET)
     if (!drop.length) return
     for (const name of drop) {
       const rec = squareRecords.get(name)
@@ -1159,22 +1471,23 @@ export function street(o: {
       }
     }
   }
-  let wantedEyeX = Infinity, wantedEyeZ = Infinity, wantedAt = -Infinity
+  let wantedEyeX = Infinity, wantedEyeZ = Infinity, wantedAheadX = Infinity, wantedAheadZ = Infinity, wantedAt = -Infinity
+  const isHeld = (name: string) => squares.has(name)
+  /** Slower than this (cells a second) the stream centre is the eye (perf-mode.ts `lookahead` biases from 6 m/s), so a walk costs no `streamCentre`. */
+  const STREAM_BIAS_FROM = 60
   const wanted = (eye: readonly number[]) => {
     if (!index) return
+    // The stream centre ahead of a moving eye (#651): squares near it load early and are kept with the eye's own.
+    let aheadX = eye[0], aheadZ = eye[2]
+    const v = o.velocity?.()
+    if (v && v[0] * v[0] + v[1] * v[1] > STREAM_BIAS_FROM * STREAM_BIAS_FROM) { const c = streamCentre(eye[0], eye[2], v[0], v[1]); aheadX = c.x; aheadZ = c.z }
     const now = performance.now()
-    if (squares.size > 0 && Math.hypot(eye[0] - wantedEyeX, eye[2] - wantedEyeZ) < 100 && now - wantedAt < 250) return
-    wantedEyeX = eye[0]; wantedEyeZ = eye[2]; wantedAt = now
-    evictFarSquares(eye)
+    // Unmoved eye and centre within 250 ms: nothing new to ask (a car speeding up moves its centre with the eye still).
+    if (squares.size > 0 && Math.hypot(eye[0] - wantedEyeX, eye[2] - wantedEyeZ) < 100 && Math.hypot(aheadX - wantedAheadX, aheadZ - wantedAheadZ) < 100 && now - wantedAt < 250) return
+    wantedEyeX = eye[0]; wantedEyeZ = eye[2]; wantedAheadX = aheadX; wantedAheadZ = aheadZ; wantedAt = now
+    evictFarSquares(eye, aheadX, aheadZ)
     if (lifeComing >= LIFE_AT_ONCE) return
-    const radius = BUDGET.streetRadius
-    const near: { name: string; d: number }[] = []
-    for (const name of Object.keys(index.life)) {
-      if (squares.has(name)) continue
-      const [x0, z0, x1, z1] = squareOf(name), dx = Math.max(x0 - eye[0], 0, eye[0] - x1), dz = Math.max(z0 - eye[2], 0, eye[2] - z1), d = Math.hypot(dx, dz)
-      if (d <= radius) near.push({ name, d })
-    }
-    near.sort((a, b) => a.d - b.d)
+    const near = streetSquaresToLoad(Object.keys(index.life), isHeld, eye[0], eye[2], aheadX, aheadZ, BUDGET)
     for (const { name } of near.slice(0, LIFE_AT_ONCE - lifeComing)) {
       squares.set(name, 'asked')
       lifeComing++
@@ -1189,9 +1502,26 @@ export function street(o: {
    */
   let pendingWarm: readonly [number, number, number] | null = null
   let lifeAsked = false
+  /** City routing (`macro`): the junction graph is asked for with the life files, and read once it comes. */
+  let streetMacro: StreetMacro | null = null
+  let macroState: StreetMacroStats['state'] = 'off'
+  const askJunctions = () => {
+    if (!o.junctions) return
+    macroState = 'loading'
+    let coming: Promise<ArrayBuffer | Uint8Array | null>
+    try { coming = o.junctions() } catch { macroState = 'failed'; return }
+    void Promise.resolve(coming).then((buf) => {
+      if (!buf) { macroState = 'off'; return }
+      try {
+        streetMacro = new StreetMacro(new JunctionRouter(readJunctionGraph(buf)), detourGraph, activeCongested, detourCache)
+        macroState = 'ready'
+      } catch { macroState = 'failed' }
+    }, () => { macroState = 'failed' })
+  }
   const askLife = () => {
     if (lifeAsked) return
     lifeAsked = true
+    askJunctions()
     const metaPack = lifePacks?.lifeMeta ? new URL(lifePacks.lifeMeta, lifeReleaseRoot).href : null
     void lifeJson<typeof index>('index.json', metaPack).then((i) => {
       if (!i) return
@@ -1437,6 +1767,8 @@ export function street(o: {
   const nearPeds: [number, number][] = []
   /** Living City Traffic AI state (#164 Phase 3A): sim clock, stats, detour cache, & pedestrian near-miss reaction cues. */
   let simTime = 0
+  /** The sim clock in whole milliseconds (race-ai.ts takes an integer so it stays unboxed). */
+  const simMs = () => Math.floor(simTime * 1000)
   const aiStats: TrafficAiStats = { laneChanges: 0, detours: 0, sirenYields: 0, activeEmergency: 0, deadlocksResolved: 0 }
   const detourCache = createDetourCache(256)
   const nearMissCues: PedestrianNearMissCue[] = []
@@ -3886,6 +4218,12 @@ export function street(o: {
   }
   /** The road a vehicle takes next: a bus its route's next road (detouring if blocked/congested), anything else as `choose` likes. */
   const nextOf = (c: Car, r: Road): Road | null => {
+    if (c.macro && streetMacro) {
+      // A routed car is one of a few: it may look at the clearance of its route's road even when this frame's probes are spent.
+      probes = Math.max(probes, 2)
+      const n = streetMacro.next(c.macro, r, simMs(), c.model.kind, activeBlockedSig)
+      if (n) return n as Road
+    }
     if (!c.route) return choose(r, c.model.kind)
     const n = roads.get(c.route.piece.keys[c.route.i + 1] ?? '')
     if (n && n.a === r.b && !n.blocked && !activeCongested.has(n.key) && open(n)) return n
@@ -4558,6 +4896,7 @@ export function street(o: {
     }
     activeBlockedSig = blockedSetKey(activeCongested)
     aiStats.activeEmergency = emitters.length
+    streetMacro?.tick(simMs(), rainNow, craters)
 
     for (const c of depotCars) {
       const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
@@ -4779,6 +5118,7 @@ export function street(o: {
           if (alt && alt !== c.next) {
             c.next = alt
             if (c.route) c.route = undefined
+            if (c.macro && streetMacro) streetMacro.detoured(c.macro)
             c.resolvingBlock = true
             aiStats.detours++
           }
@@ -6485,6 +6825,29 @@ export function street(o: {
       for (const c of cables) push(c)
       for (const c of trams) push(c)
       return out
+    },
+    macro: {
+      get ready() { return streetMacro !== null },
+      route(carId, toX, toZ, archetype) {
+        const c = streetMacro ? traffic.find((t) => t.id === carId) : undefined
+        if (!streetMacro || !c || !c.road) return false
+        const m = streetMacro.plan(c.macro, carId, c.road, toX, toZ, archetype ?? (c.emergency ? 'emergency' : 'commuter'), simMs())
+        c.macro = m ?? undefined
+        // Far enough from the junction ahead to turn the way the route says there: the drive picks its road again in
+        // the frame (`open` spends that frame's clearance probes, so it is not asked here).
+        if (m && c.road.len - (c.s ?? 0) > 60) c.next = null
+        return m !== null
+      },
+      clear(carId) {
+        const c = traffic.find((t) => t.id === carId)
+        if (c) c.macro = undefined
+      },
+      stats() {
+        let routed = 0
+        for (const c of traffic) if (c.macro) routed++
+        const z = { routes: 0, replans: 0, stranded: 0, handoffs: 0, escapes: 0, fallbacks: 0, arrivals: 0, craters: 0, congestedEdges: 0 }
+        return { state: macroState, routed, ...(streetMacro?.stats ?? z) }
+      },
     },
     trafficAiStats() {
       return {

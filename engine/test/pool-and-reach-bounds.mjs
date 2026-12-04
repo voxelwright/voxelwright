@@ -5,7 +5,7 @@
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { BUDGETS, releasePlacesData } from '../page/bay.ts'
+import { BUDGETS } from '../page/bay.ts'
 import { ball, boxes, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
 import { sortFaces } from '../page/pieces.ts'
 import { releaseBuffer, wasmView } from '../page/wasm.ts'
@@ -1048,8 +1048,8 @@ await check('#544j: streamForColumn & splitWideRemovals bound World.send() edit 
   assert.equal(unsplit.length, 1, 'mixed non-zero runs must stay unsplit to preserve exact ordering')
 })
 
-// ── 15. #544k: pieces.ts sortFaces bounded scratch reuse (zero stale smooth words/mask) & bay.ts releasePlacesData ─
-await check('#544k: pieces.ts sortFaces reuses words+mask scratch cleanly and bay.ts releases placesCache', async () => {
+// ── 15. #544k: pieces.ts sortFaces bounded scratch reuse (zero stale smooth words/mask) & the phone packCache budget ─
+await check('#544k: pieces.ts sortFaces reuses words+mask scratch cleanly and the phone packCache stays 8', async () => {
   let wordsAlloc = 0
   let maskAlloc = 0
   let wordsBuf = new Uint32Array(0)
@@ -1107,7 +1107,6 @@ await check('#544k: pieces.ts sortFaces reuses words+mask scratch cleanly and ba
   assert.equal(r4.count, 3, 'reused mask clears stale split bits so non-overlapping long=2 face stays unsplit')
   assert.deepEqual(r4.sorted.subarray(0, r4.count * 6), r3Snap, 'reused mask produces identical sorted output')
 
-  assert.equal(typeof releasePlacesData, 'function', 'bay.ts exports releasePlacesData to free raw places.json buffer')
   assert.equal(BUDGETS.phone.packCache, 8, 'phone packCache allows 8 small packs within 16 MiB packBytes cap')
 })
 

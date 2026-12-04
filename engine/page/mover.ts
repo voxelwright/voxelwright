@@ -178,6 +178,8 @@ const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
 let here: Promise<void> = Promise.resolve()
 /** Last tile center told to this mover; nearby streaming updates run serialized and coalesced without overlapping `need()` pins (#544). */
 let bayAt: [number, number] | null = null
+/** The eye's last told ground velocity (cells a second, #651): off a phone, the tiles ahead of a fast eye are held too (bay.ts `near`). */
+let bayVel: [number, number] | null = null
 let bayLoading = false
 let pendingBay: { target: [number, number]; onStart?: () => void; onDone?: () => void } | null = null
 const loadBayFor = (core: Core, target: [number, number]) => {
@@ -188,7 +190,7 @@ const loadBayFor = (core: Core, target: [number, number]) => {
         need(core, target[0] - 1100, target[1] - 1100, target[0] + 1100, target[1] + 1100, 1, 8000),
         need(core, target[0] - 1000, target[1] - 1000, target[0] + 1000, target[1] + 1000, 16, 8000),
       ])
-    : near(core, target[0], target[1], 8000)
+    : near(core, target[0], target[1], 8000, bayVel ?? undefined)
   return load.then(() => { reportMem(core) }).then(() => {}, () => {})
 }
 const pumpBay = (target: [number, number], gateMs?: number): Promise<void> => {
@@ -283,6 +285,8 @@ async function handle(data: Ask): Promise<void> {
   }
   const bay = (data as unknown as { bay?: [number, number] }).bay
   if (bay) {
+    const vel = (data as unknown as { vel?: [number, number] }).vel
+    bayVel = vel && Number.isFinite(vel[0]) && Number.isFinite(vel[1]) ? [vel[0], vel[1]] : null
     const jumped = !bayAt || Math.hypot(bay[0] - bayAt[0], bay[1] - bayAt[1]) > 1500
     bayAt = [bay[0], bay[1]]
     const p = pumpBay([bay[0], bay[1]], jumped ? 3000 : undefined)
