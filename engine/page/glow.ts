@@ -1,5 +1,5 @@
 // The last pass (#163, #165): Linear HDR bloom (Karis-averaged luminance extraction into persistent
-// quarter/sixteenth float targets) + Troy Sobotka AgX post-tonemapping + lens vignette, grade, tint, and rain.
+// quarter/sixteenth float targets) + calibrated GT7 SDR mapping + lens vignette, grade, tint, and rain.
 // Backing bloom targets grow-only so dynamic resolution (`steer`) causes zero GPU texture reallocations.
 //
 // The spells' own finishing (#226, after Small Magic's page.js, MIT): what the Cleave, a blast, a singularity and
@@ -27,9 +27,12 @@ import {
 } from './looks.ts'
 export type { DofSettings, GlowLookInput, LookBuffers, LookThemeId, LookThemeSpec } from './looks.ts'
 
-/** Diagnostic tonemap override: `?tonemap=aces` selects Narkowicz ACES; default is AgX. */
-const TONEMAP_ACES = typeof location !== 'undefined' && new URLSearchParams(location.search).get('tonemap') === 'aces'
-/** Base scene exposure before AgX tonemapping: keeps midday asphalt/shadows deep while holding sunlit whites & clouds crisp. */
+const query = typeof location === 'undefined' ? null : new URLSearchParams(location.search)
+const tonemap = query?.get('tonemap')
+const TONEMAP_ACES = tonemap === 'aces'
+const GT7 = tonemap !== 'agx' && !TONEMAP_ACES
+const ADAPT = query?.get('adapt') === '1'
+/** Base scene exposure before display mapping: keeps midday asphalt/shadows deep while holding sunlit whites & clouds crisp. */
 const DAY_EXPOSURE = 1.08
 const NIGHT_EXPOSURE = 0.70
 
@@ -45,7 +48,7 @@ struct U {
   uvMax: vec2f,     // active sub-rect UV extent of picture
   uvClamp: vec2f,   // max safe sample UV inside picture's active sub-rect
   spreadMax: vec2f, // active sub-rect UV extent of spread (last)
-  extra: vec2f,     // x = tonemap mode (0=AgX, 1=ACES), y = exposure
+  extra: vec2f,     // x = reserved, y = exposure
 }
 @group(0) @binding(3) var<uniform> u: U;
 struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
@@ -109,6 +112,41 @@ fn tonemapAces(color: vec3f) -> vec3f {
 
 `
 
+// SDR variant of Polyphony Digital's SIGGRAPH 2025 Color Volume Mapping (license in NOTICE).
+// Linear sRGB -> cube-root LMS, where Oklab is a linear transform. The neutral axis is (L,L,L):
+// scaling both opponent channels equally therefore needs neither the a/b rows nor their inverse.
+const GT7_WGSL = /* wgsl */ `
+fn rootLms(rgb: vec3f) -> vec3f {
+  let lms = mat3x3f(vec3f(.41222147,.21190350,.08830246),
+                    vec3f(.53633254,.68069955,.28171884),
+                    vec3f(.05144599,.10739696,.62997870)) * rgb;
+  return pow(lms, vec3f(1.0/3.0));
+}
+fn tonemapGt7(rgb: vec3f) -> vec3f {
+  let x = max(rgb, vec3f(0));
+  const mid = 0.538;
+  const linearEnd = 0.444;
+  const k = (1.0-linearEnd) / (1.0-0.25);
+  let toeX = min(x, vec3f(mid));
+  let toe = mix(mid * pow(toeX / mid, vec3f(1.28)), toeX, smoothstep(vec3f(0), vec3f(mid), toeX));
+  let shoulder = linearEnd + k * (1.0 - exp((linearEnd - x) / k));
+  let skew = select(toe, shoulder, x >= vec3f(linearEnd));
+  let src = rootLms(x);
+  const lightness = vec3f(.21045426,.79361779,-.00407205);
+  let L = dot(src, lightness);
+  let mappedL = dot(rootLms(skew), lightness);
+  let roots = mappedL + (src - L) * (1.0 - smoothstep(.98, 1.16, L));
+  let scaled = mat3x3f(vec3f(4.07674166,-1.268438,.00419609),
+                       vec3f(-3.30771159,2.6097574,-.70341861),
+                       vec3f(.23096993,-.34131940,1.69906252)) * (roots * roots * roots);
+  let y = clamp(mix(skew, scaled, .6), vec3f(0), vec3f(1));
+  return select(12.92*y, 1.055*pow(y,vec3f(1.0/2.4))-.055, y > vec3f(.0031308));
+}
+`
+const DISPLAY = TONE + (GT7 ? GT7_WGSL : '') + `
+fn displayColor(x: vec3f) -> vec3f { return ${GT7 ? 'tonemapGt7' : TONEMAP_ACES ? 'tonemapAces' : 'tonemapAgX'}(x); }
+`
+
 const LAST_RGB = /* wgsl */ `
 fn lastRgb(in: Out) -> vec3f {
   let d = in.uv - 0.5;
@@ -166,8 +204,8 @@ fn lastRgb(in: Out) -> vec3f {
   // Lens vignette in linear space (tightens subtly at high speed/drift).
   exposed *= max(0.0, 1.0 - dot(d, d) * (0.42 + max(energy, driftMag * 0.85) * 0.20));
 
-  // Tonemap linear HDR -> sRGB display space (AgX default, ACES optional via ?tonemap=aces).
-  var outCol = select(tonemapAgX(exposed), tonemapAces(exposed), u.extra.x > 0.5);
+  // Tonemap linear HDR -> sRGB display space.
+  var outCol = displayColor(exposed);
 
   // Hour-dependent subtle colour/contrast grade and realm tint.
   outCol = mix(vec3f(dot(outCol, vec3f(0.3, 0.59, 0.11))), outCol, u.step.x);
@@ -176,7 +214,7 @@ fn lastRgb(in: Out) -> vec3f {
 }
 `
 
-const PORTAL_CODE = /* wgsl */ `${HEAD}${TONE}${LAST_RGB}
+const PORTAL_CODE = /* wgsl */ `${HEAD}${DISPLAY}${LAST_RGB}
 @group(1) @binding(0) var maskTex: texture_2d<f32>;
 @group(1) @binding(1) var<uniform> maskU: vec4f;
 @fragment fn lastPortal(in: Out) -> @location(0) vec4f {
@@ -267,7 +305,7 @@ fn softBloom(c: vec3f, threshold: f32, knee: f32) -> vec3f {
   return vec4f(sum, 1.0);`}
 }
 
-${TONE}${LAST_RGB}@fragment fn last(in: Out) -> @location(0) vec4f {
+${DISPLAY}${LAST_RGB}@fragment fn last(in: Out) -> @location(0) vec4f {
   return vec4f(lastRgb(in), 1.0);
 }
 `
@@ -743,7 +781,7 @@ fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l)
   // Seen: the lens, the screen's range and the hour's grade, as the plain pass has them.
   let d = in.uv - 0.5;
   c *= max(0.0, 1.0 - dot(d, d) * (0.42 + max(energy, driftMag * 0.85) * 0.20));
-  var o = select(tonemapAgX(c), tonemapAces(c), u.extra.x > 0.5);
+  var o = displayColor(c);
   o = mix(vec3f(dot(o, vec3f(0.3, 0.59, 0.11))), o, u.step.x);
   o = mix(o, o * o * (3.0 - 2.0 * o), u.step.y);
 
@@ -1137,6 +1175,12 @@ type GlowDraw = (
   portal?: PortalMask | null,
   /** Optional surface-locked Look Theme, McGuire velocity-tile motion blur, halo-free DoF/anamorphic bokeh, and albedo-preserving bloom (#601). */
   look?: GlowLookInput | null,
+  /** Solar daylight fraction before weather and indoor overrides. */
+  skyDay?: number,
+  /** Simulated seconds per wall-clock second. */
+  gameRate?: number,
+  /** Low-sun lighting weight, reaching one at the horizon. */
+  lowSun?: number,
 ) => void
 /** The last pass, plus async pre-warm hooks for spells (`warmFx`) and stylised looks/motion-blur/DoF (`warmLook`). */
 export type GlowPass = GlowDraw & {
@@ -1145,7 +1189,7 @@ export type GlowPass = GlowDraw & {
   destroy(): void
 }
 
-/** Draws Linear HDR `from` to swapchain `to` with Karis-averaged luminance bloom, AgX tonemapping, and optional rain. */
+/** Draws Linear HDR `from` to swapchain `to` with Karis-averaged luminance bloom, SDR tone mapping, and optional rain. */
 export async function glow(gpu: Gpu): Promise<GlowPass> {
   const { device } = gpu
   const [module, portalModule, rainModule] = await Promise.all([shader(device, 'glow', codeOf(gpu.canF16)), shader(device, 'glow portal', PORTAL_CODE), shader(device, 'rain', RAIN)])
@@ -1183,18 +1227,44 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   const rainBind = device.createBindGroup({ layout: wet, entries: [{ binding: 0, resource: { buffer: rainBlock } }] })
 
   const blocks = Array.from({ length: 8 }, () => device.createBuffer({ size: UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }))
+  // One invocation meters the active HDR image. The exposure is copied into the existing
+  // bright and composite uniforms on the same encoder, including the look and spell variants.
+  const meter = ADAPT ? await device.createComputePipelineAsync({
+    label: 'eye adaptation', layout: 'auto', compute: {
+      module: await shader(device, 'eye adaptation', HEAD + /* wgsl */ `
+@group(0) @binding(4) var<storage, read_write> eye: f32;
+@compute @workgroup_size(1) fn meterEye() {
+  var sum = 0.0;
+  let size = vec2f(textureDimensions(picture)) * u.uvMax;
+  for (var i = 0u; i < 16u; i++) {
+    let uv = (vec2f(f32(i % 4u), f32(i / 4u)) + 0.5) * 0.25;
+    let c = textureLoad(picture, vec2i(size * uv), 0).rgb;
+    sum += log2(clamp(luma(c), 0.005, 16.0));
+  }
+  let correction = exp2(0.35 * (log2(0.18) - sum / 16.0));
+  let bounds = u.tint.zw;
+  let goalExposure = clamp(u.tint.y * correction, bounds.x, bounds.y);
+  let previous = select(eye, u.extra.y, eye <= 0.0);
+  eye = clamp(mix(previous, goalExposure, u.tint.x), bounds.x, bounds.y);
+}`), entryPoint: 'meterEye',
+    },
+  }) : null
+  const eye = meter ? device.createBuffer({ label: 'eye exposure', size: 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }) : null
+  const meterGroups = new WeakMap<GPUTextureView, GPUBindGroup>()
+  let lastEyeTime = -1
+  let slowExposure = 0
   const scratch = new Float32Array(16)
   const writeU = (
     idx: number,
     stepX: number, stepY: number, strength: number, pad: number,
     tr: number, tg: number, tb: number, ta: number,
     uvMaxX: number, uvMaxY: number, uvClampX: number, uvClampY: number,
-    spreadMaxX = 1, spreadMaxY = 1, extraX = 0, extraY = DAY_EXPOSURE,
+    spreadMaxX = 1, spreadMaxY = 1, exposure = DAY_EXPOSURE,
   ) => {
     scratch[0] = stepX; scratch[1] = stepY; scratch[2] = strength; scratch[3] = pad
     scratch[4] = tr; scratch[5] = tg; scratch[6] = tb; scratch[7] = ta
     scratch[8] = uvMaxX; scratch[9] = uvMaxY; scratch[10] = uvClampX; scratch[11] = uvClampY
-    scratch[12] = spreadMaxX; scratch[13] = spreadMaxY; scratch[14] = extraX; scratch[15] = extraY
+    scratch[12] = spreadMaxX; scratch[13] = spreadMaxY; scratch[14] = 0; scratch[15] = exposure
     device.queue.writeBuffer(blocks[idx], 0, scratch)
   }
 
@@ -1254,7 +1324,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   let fxPass: FxPass | null = null, fxBuilding: Promise<boolean> | null = null
   const fxData = new Float32Array(FX_VEC4S * 4)
   const buildFx = async (): Promise<boolean> => {
-    const fxModule = await shader(device, 'glow fx', `${HEAD}${TONE}${FX}`)
+    const fxModule = await shader(device, 'glow fx', `${HEAD}${DISPLAY}${FX}`)
     const fxLayout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
@@ -1499,7 +1569,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   const buildLookAsync = async (): Promise<boolean> => {
     if (lookState) return true
     const [lookMod, brightMod, motionMod, dofMod] = await Promise.all([
-      shader(device, 'glow look', `${HEAD}${TONE}${LOOK_FRAG_WGSL}`),
+      shader(device, 'glow look', `${HEAD}${DISPLAY}${LOOK_FRAG_WGSL}`),
       shader(device, 'glow bright-albedo', `${HEAD}${BRIGHT_ALBEDO_WGSL}`),
       shader(device, 'glow motion-blur', MOTION_BLUR_WGSL),
       shader(device, 'glow dof-bokeh', DOF_BOKEH_WGSL),
@@ -1539,7 +1609,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
 
   const ensureLookSync = (): LookState => {
     if (lookState) return lookState
-    const lookMod = device.createShaderModule({ label: 'glow look', code: `${HEAD}${TONE}${LOOK_FRAG_WGSL}` })
+    const lookMod = device.createShaderModule({ label: 'glow look', code: `${HEAD}${DISPLAY}${LOOK_FRAG_WGSL}` })
     const brightMod = device.createShaderModule({ label: 'glow bright-albedo', code: `${HEAD}${BRIGHT_ALBEDO_WGSL}` })
     const motionMod = device.createShaderModule({ label: 'glow motion-blur', code: MOTION_BLUR_WGSL })
     const dofMod = device.createShaderModule({ label: 'glow dof-bokeh', code: DOF_BOKEH_WGSL })
@@ -1611,7 +1681,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
 
   const draw: GlowDraw = (
     encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1],
-    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null,
+    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0,
   ) => {
     const wantMotion = isMotionBlurActive(look)
     const wantDof = isDofActive(look)
@@ -1772,17 +1842,52 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const qActive: readonly [number, number] = [qW, qH]
 
     const dayCurve = Math.pow(Math.max(0, 1 - night), 1.8)
-    const exposure = TONEMAP_ACES ? 0.43 : NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve
+    // Match the brighter GT7 midtones at noon. Fade out before twilight so the red lamp shoulder stays intact.
+    const highSun = Math.max(0, 1 - lowSun)
+    const noonScale = GT7 ? 1 - 0.20 * skyDay * highSun * highSun : 1
+    const exposure = TONEMAP_ACES ? 0.43 : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve) * noonScale
     const nightBloom = Math.min(1, night * 1.45)
     const bloomGain = 0.42 + nightBloom * 1.45
 
+    let fastWeight = 1, lower = exposure, upper = exposure
+    if (meter) {
+      const now = performance.now() * 0.001
+      const dt = lastEyeTime < 0 ? 0 : Math.min(now - lastEyeTime, 1)
+      lastEyeTime = now
+      const day = Math.max(0, Math.min(1, skyDay))
+      const base = TONEMAP_ACES ? exposure : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * day ** 1.8) * noonScale
+      lower = base * 0.78
+      upper = base * (1.12 + 0.38 * day)
+      slowExposure ||= base
+      slowExposure += (base - slowExposure) * -Math.expm1(-dt * Math.max(0, gameRate) / 25)
+      fastWeight = -Math.expm1(-dt / 0.85)
+    }
+
     // 0: bright extraction (Karis average; albedo-preserving when surfaceAux is bound) -> quarter[0]
-    writeU(0, srcStepX, srcStepY, night, 0, 1, 1, 1, 1, srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5), 1, 1, 0, exposure)
+    writeU(0, srcStepX, srcStepY, night, 0, fastWeight, slowExposure, lower, upper, srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5), 1, 1, exposure)
     // 1, 2: separable blur on quarter[0] <-> quarter[1]
     writeU(1, qStepX, 0, 0, 0, 1, 1, 1, 1, qUvX, qUvY, Math.max(qStepX * 0.5, qUvX - qStepX * 0.5), Math.max(qStepY * 0.5, qUvY - qStepY * 0.5))
     writeU(2, 0, qStepY, 0, 0, 1, 1, 1, 1, qUvX, qUvY, Math.max(qStepX * 0.5, qUvX - qStepX * 0.5), Math.max(qStepY * 0.5, qUvY - qStepY * 0.5))
-    // 3: final composite + AgX tonemap -> swapchain
-    writeU(3, grade[0], grade[1], bloomGain, Math.max(0, Math.min(1, drive)), tint[0], tint[1], tint[2], Math.max(-1, Math.min(1, drift)), srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5), qUvX, qUvY, TONEMAP_ACES ? 1 : 0, exposure)
+    // 3: final composite + display transform -> swapchain
+    writeU(3, grade[0], grade[1], bloomGain, Math.max(0, Math.min(1, drive)), tint[0], tint[1], tint[2], Math.max(-1, Math.min(1, drift)), srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5), qUvX, qUvY, exposure)
+
+    if (meter && eye) {
+      let group = meterGroups.get(workSrc.color)
+      if (!group) {
+        group = device.createBindGroup({ layout: meter.getBindGroupLayout(0), entries: [
+          { binding: 0, resource: workSrc.color }, { binding: 3, resource: { buffer: blocks[0] } },
+          { binding: 4, resource: { buffer: eye } },
+        ] })
+        meterGroups.set(workSrc.color, group)
+      }
+      const metering = encoder.beginComputePass()
+      metering.setPipeline(meter)
+      metering.setBindGroup(0, group)
+      metering.dispatchWorkgroups(1)
+      metering.end()
+      encoder.copyBufferToBuffer(eye, 0, blocks[0], UNIFORM_BYTES - 4, 4)
+      encoder.copyBufferToBuffer(eye, 0, blocks[3], UNIFORM_BYTES - 4, 4)
+    }
 
     if (ls && wantAlbedoBloom && buffers?.surfaceAux) {
       const baFlags = (buffers.vis1 ? 1 : 0) | (effDepth ? 2 : 0)
@@ -1891,6 +1996,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     for (const t of kept?.textures ?? []) t.destroy()
     kept = null
     for (const b of blocks) b.destroy()
+    eye?.destroy()
     portalBlock.destroy()
     rainBlock.destroy()
     if (lookState) {

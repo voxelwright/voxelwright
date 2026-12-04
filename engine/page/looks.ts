@@ -62,9 +62,9 @@ export const LOOK_THEMES: readonly LookThemeSpec[] = [
   {
     id: 'natural',
     mode: 0,
-    label: 'Natural AgX',
+    label: 'Natural',
     shortLabel: 'Natural',
-    description: 'Physically based linear HDR with AgX tonemapping and albedo-preserving bloom.',
+    description: 'Physically based linear HDR with the selected tone mapping and albedo-preserving bloom.',
     celSteps: 0,
     celSoftness: 0.1,
     inkStrength: 0,
@@ -966,8 +966,8 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   let vigAmt = select(0.42, 0.16, mode == 4u);
   exposed *= max(0.0, 1.0 - dot(d, d) * vigAmt);
 
-  // Tonemap linear HDR -> sRGB display space (AgX default, ACES optional).
-  var outCol = select(tonemapAgX(exposed), tonemapAces(exposed), u.extra.x > 0.5);
+  // Tonemap linear HDR -> sRGB display space.
+  var outCol = displayColor(exposed);
 
   let frontPane = mode == 6u && (v0.w & (1u << 24u)) != 0u && v1.y > 0.0 &&
     (!hasDepth || v1.y * dot(lookRay(sampleUv), lk.camF.xyz) <= lookLinearDepth(textureLoad(depthTex, auxPx, 0)) * 1.015);

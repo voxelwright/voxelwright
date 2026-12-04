@@ -478,6 +478,24 @@ struct DvOut {
 
     // ── Test 1: All Look Themes render cleanly (0 faults/NaNs) & produce distinct outputs ────────
     renderScene(0, { velPx: 8 })
+    // Re-import with the player URL flag, then compare four renders of the same HDR texture.
+    const priorUrl = location.href
+    history.replaceState(null, '', '?tonemap=gt7')
+    const gt7 = await (await import('/page/glow.ts?calibration')).glow(gpu)
+    history.replaceState(null, '', priorUrl)
+    const captureGt7 = async (day, lowSun, pass = gt7) => {
+      const enc = device.createCommandEncoder()
+      pass(enc, srcA, outView, 0, 0, [1, 0], 1 - day, undefined, 0, 0, null, null, null, null, day, 1, lowSun)
+      device.queue.submit([enc.finish()])
+      return readRgba8(outTex)
+    }
+    const noon = await captureGt7(1, 0), horizon = await captureGt7(1, 1)
+    const midnight = await captureGt7(0, 0), moon = await captureGt7(0, 1)
+    const daylightDrop = horizon.reduce((sum, value, i) => sum + value - noon[i], 0) / (W * H * 3)
+    const nightEqual = midnight.every((v, i) => v === moon[i])
+    const defaultNoon = await captureGt7(1, 0, blit)
+    const defaultIsGt7 = noon.every((v, i) => v === defaultNoon[i])
+    gt7.destroy()
     /** @type {Record<string, Uint8Array>} */
     const themePixels = {}
     const themeLumas = {}
@@ -996,7 +1014,7 @@ struct DvOut {
     genUbo.destroy(); readBufU8.destroy(); readBufF16.destroy()
 
     return {
-      warmedLook, sunChange, wallChange, lampRedOverGreen,
+      defaultIsGt7, daylightDrop, nightEqual, warmedLook, sunChange, wallChange, lampRedOverGreen,
       themeLumas,
       minPairDiff,
       minPairNames,
@@ -1025,6 +1043,9 @@ struct DvOut {
     `Test 1 (7 look themes & plain compat): warmed=${report.warmedLook}, minPairDiff=${report.minPairDiff.toFixed(4)} (${report.minPairNames}), lumas=${JSON.stringify(Object.fromEntries(Object.entries(report.themeLumas).map(([k, v]) => [k, Number(v.toFixed(3))])))}`,
   )
 
+  check(report.defaultIsGt7, 'Default composite matches explicit calibrated GT7 pixel for pixel')
+  check(report.daylightDrop > 1 && report.nightEqual,
+    `GT7 daylight calibration darkens the fixture by ${report.daylightDrop.toFixed(2)} code values and preserves midnight: ${report.nightEqual}`)
   check(report.lampRedOverGreen > 125,
     `Retrowave preserves the red core of an HDR sign (red minus green=${report.lampRedOverGreen})`)
   check(report.sunChange > 120 && report.wallChange === 0,
