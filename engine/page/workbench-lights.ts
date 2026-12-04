@@ -298,7 +298,7 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
         sunElevationDeg: 44,
         overcast: 0.92,
         rain: 0,
-        fog: 0.14,
+        fog: 0.82,
         darkBackdrop: 0,
         floorGloss: 0.08,
         envDim: 0,

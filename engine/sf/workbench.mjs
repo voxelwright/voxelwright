@@ -1108,6 +1108,7 @@ async function cmdShot(opts = {}) {
   const lightPreset = opts.light ?? flag('light')
   const rigYaw = opts.rigYawDeg ?? flag('rig-yaw')
   const hour = opts.hour ?? flag('hour')
+  const fogVal = opts.fog ?? flag('fog')
   const SCENARIO_DEFAULT_PRESET = {
     'night-front': 'night-front',
     'night-braking': 'night-braking',
@@ -1127,6 +1128,7 @@ async function cmdShot(opts = {}) {
     ...(lightPreset ? { light: lightPreset } : {}),
     ...(rigYaw !== undefined ? { rigYawDeg: Number(rigYaw) } : {}),
     ...(hour !== undefined ? { hour: Number(hour) } : {}),
+    ...(fogVal !== undefined ? { fog: Number(fogVal) } : {}),
     ...(preset ? { preset } : {}),
     ...(atRaw ? { at: Array.isArray(atRaw) ? atRaw : String(atRaw).split(',').map(Number) } : {}),
     ...(lookRaw ? { look: Array.isArray(lookRaw) ? lookRaw : String(lookRaw).split(',').map(Number) } : {}),
@@ -1489,6 +1491,7 @@ async function cmdRun() {
       env: shot.env,
       light: shot.light,
       hour: shot.hour,
+      fog: shot.fog,
       scenario: shot.scenario,
       preset: shot.preset,
       at: shot.at,
@@ -1596,6 +1599,7 @@ async function cmdLight(opts = {}) {
   const gloss = opts.floorGloss ?? flag('gloss')
   const darkVoid = opts.darkBackdrop ?? flag('void')
   const overcast = opts.overcast ?? flag('overcast')
+  const fogVal = opts.fog ?? flag('fog')
   const hour = opts.hour ?? flag('hour')
   if (rigYaw !== undefined) patch.rigYawDeg = Number(rigYaw)
   if (sunAz !== undefined) patch.sunAzimuthDeg = Number(sunAz)
@@ -1603,6 +1607,7 @@ async function cmdLight(opts = {}) {
   if (gloss !== undefined) patch.floorGloss = Number(gloss)
   if (darkVoid !== undefined) { patch.darkBackdrop = Number(darkVoid); patch.envDim = Number(darkVoid) }
   if (overcast !== undefined) patch.overcast = Number(overcast)
+  if (fogVal !== undefined) patch.fog = Number(fogVal)
   if (hour !== undefined) patch.hour = Number(hour)
   const res = await invokeTool(st, 'game_ext_workbench_lighting', patch)
   console.log(JSON.stringify(res, null, 2))

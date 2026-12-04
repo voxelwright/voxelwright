@@ -11,7 +11,7 @@ import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_B
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
 
 export const HERO_INSTANCE_BYTES = 704
-export const HERO_VIEW_BYTES = 240
+export const HERO_VIEW_BYTES = 256
 export const HERO_CUT_CORE = 7
 export const HERO_SOOT = [0.082,0.084,0.090] as const
 // The inward cowl is below and forward of its backing at the windshield foot.
@@ -400,7 +400,20 @@ export function heroCacheStats(device: GPUDevice) {
   return [...(deviceAssets.get(device) ?? [])].map(([sha256, entry]) => ({ sha256, refs: entry.refs, bytes: entry.asset?.bytes }))
 }
 
-// Linear sRGB reflectance (conductor F0 for bare metals) and perceptual GGX roughness.
+// EPFL RGL dual-lobe GGX automotive material catalog (tools/hms1/results/oem.wgsl, 48-byte packed stride).
+export interface OemMaterialPacked {
+  readonly baseColor: V3
+  readonly roughness: number
+  readonly opticalLength: number
+  readonly coatRoughness: number
+  readonly metalCoat: number
+  readonly flopRG: number
+  readonly flopBPower: number
+  readonly tintRG: number
+  readonly tintBIridescence: number
+  readonly iorAnisotropy: number
+}
+
 export interface OemMaterial {
   readonly baseColor: V3
   readonly metallic: number
@@ -409,32 +422,65 @@ export interface OemMaterial {
   readonly coatRoughness: number
   readonly flopColor: V3
   readonly flopPower: number
+  readonly coatTint: V3
+  readonly iridescence: number
+  readonly iridescenceThicknessNm: number
+  readonly iridescenceIor: number
+  readonly anisotropy: number
+  readonly gratingPeriodNm: number
 }
 
-export const OEM_MATERIALS = [
-  // Solid gloss OEM paint (Crimson)
-  { baseColor: [0.42, 0.025, 0.025], metallic: 0, roughness: 0.32, coatWeight: 1, coatRoughness: 0.05, flopColor: [0.42, 0.025, 0.025], flopPower: 0 },
-  // Metallic flake OEM paint (Titanium Silver)
-  { baseColor: [0.62, 0.64, 0.66], metallic: 0.82, roughness: 0.28, coatWeight: 1, coatRoughness: 0.05, flopColor: [0.24, 0.26, 0.29], flopPower: 2.5 },
-  // Deep pearl metallic (Pacific Blue)
-  { baseColor: [0.05, 0.16, 0.42], metallic: 0.75, roughness: 0.26, coatWeight: 1, coatRoughness: 0.045, flopColor: [0.015, 0.045, 0.14], flopPower: 3 },
-  // Satin wrap (Military Olive)
-  { baseColor: [0.055, 0.075, 0.045], metallic: 0.15, roughness: 0.38, coatWeight: 0.65, coatRoughness: 0.24, flopColor: [0.035, 0.05, 0.03], flopPower: 1.5 },
-  // Bare chrome
-  { baseColor: [0.55, 0.56, 0.56], metallic: 1, roughness: 0.04, coatWeight: 0, coatRoughness: 0.04, flopColor: [0.55, 0.56, 0.56], flopPower: 0 },
-  // Machined alloy
-  { baseColor: [0.91, 0.92, 0.92], metallic: 1, roughness: 0.24, coatWeight: 0.5, coatRoughness: 0.08, flopColor: [0.91, 0.92, 0.92], flopPower: 0 },
-  // Tire rubber
-  { baseColor: [0.032, 0.033, 0.035], metallic: 0, roughness: 0.78, coatWeight: 0, coatRoughness: 0.5, flopColor: [0.032, 0.033, 0.035], flopPower: 0 },
-  // Matte exterior trim
-  { baseColor: [0.04, 0.042, 0.045], metallic: 0, roughness: 0.58, coatWeight: 0, coatRoughness: 0.4, flopColor: [0.04, 0.042, 0.045], flopPower: 0 },
-  // Dark cabin liner
-  { baseColor: [0.035, 0.037, 0.04], metallic: 0, roughness: 0.72, coatWeight: 0, coatRoughness: 0.5, flopColor: [0.035, 0.037, 0.04], flopPower: 0 },
-  // Tinted automotive glass
-  { baseColor: [0.02, 0.032, 0.03], metallic: 0, roughness: 0.04, coatWeight: 1, coatRoughness: 0.03, flopColor: [0.02, 0.032, 0.03], flopPower: 0 },
-] as const satisfies readonly OemMaterial[]
+export const OEM_MATERIALS_PACKED = [
+  // [0] Fine flake (irid_flake_paint1_fine)
+  { baseColor: [0.06937244, 0.07987791, 0.084306665], roughness: 0.5647695, opticalLength: -642.92896, coatRoughness: 0.12215141, metalCoat: 0x3bbb3c00, flopRG: 0x2d1d2c71, flopBPower: 0x3c002d65, tintRG: 0x3c003c00, tintBIridescence: 0x3c003c00, iorAnisotropy: 0x00003ce6 },
+  // [1] Pearl flake (irid_flake_paint2)
+  { baseColor: [0.29474327, 0.25271955, 0.22069892], roughness: 0.58362573, opticalLength: -631.6051, coatRoughness: 0.18090585, metalCoat: 0x3c003c00, flopRG: 0x340b34b7, flopBPower: 0x3c003310, tintRG: 0x3c003c00, tintBIridescence: 0x3c003c00, iorAnisotropy: 0x00004066 },
+  // [2] Military green wrap (cm_military_green)
+  { baseColor: [0.13772994, 0.1051301, 0.26482302], roughness: 0.8844984, opticalLength: 400.0, coatRoughness: 0.3312119, metalCoat: 0x3b100000, flopRG: 0x2eba3068, flopBPower: 0x3c00343d, tintRG: 0x38bb35d5, tintBIridescence: 0x0000339f, iorAnisotropy: 0x00003e00 },
+  // [3] Brushed alloy (aniso_brushed_aluminium_1)
+  { baseColor: [0.985822, 0.98200816, 0.939524], roughness: 0.17416704, opticalLength: 400.0, coatRoughness: 0.40363684, metalCoat: 0x398d3b6a, flopRG: 0x377f37af, flopBPower: 0x387e376e, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x3b6e3e00 },
+  // [4] Solid gloss
+  { baseColor: [0.28685722, 0.013863142, 0.009200673], roughness: 0.16204336, opticalLength: 400.0, coatRoughness: 0.1582081, metalCoat: 0x2cd70000, flopRG: 0x23193497, flopBPower: 0x3c0020b6, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [5] Chrome (Johnson & Christy Cr)
+  { baseColor: [0.5331187, 0.5359886, 0.54059434], roughness: 0.074839145, opticalLength: 400.0, coatRoughness: 0.18, metalCoat: 0x00003c00, flopRG: 0x384a3844, flopBPower: 0x3c003853, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [6] Tire rubber
+  { baseColor: [0.024, 0.022, 0.021], roughness: 0.82, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x25a22625, flopBPower: 0x3c002560, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [7] Black trim
+  { baseColor: [0.032, 0.032, 0.032], roughness: 0.65, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x28192819, flopBPower: 0x3c002819, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [8] Cabin liner
+  { baseColor: [0.016, 0.014, 0.012], roughness: 0.96, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x232b2419, flopBPower: 0x3c002225, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [9] Glass reflection
+  { baseColor: [0.0, 0.0, 0.0], roughness: 0.07, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x00000000, flopBPower: 0x3c000000, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+] as const satisfies readonly OemMaterialPacked[]
+
+function unpackOemMaterial(m: OemMaterialPacked): OemMaterial {
+  const u2 = (w: number): readonly [number, number] => [readHalf(w & 0xffff), readHalf((w >>> 16) & 0xffff)]
+  const [metallic, coatWeight] = u2(m.metalCoat)
+  const [flopR, flopG] = u2(m.flopRG)
+  const [flopB, flopPower] = u2(m.flopBPower)
+  const [tintR, tintG] = u2(m.tintRG)
+  const [tintB, iridescence] = u2(m.tintBIridescence)
+  const [iridescenceIor, anisotropy] = u2(m.iorAnisotropy)
+  return {
+    baseColor: m.baseColor,
+    metallic,
+    roughness: m.roughness,
+    coatWeight,
+    coatRoughness: m.coatRoughness,
+    flopColor: [flopR, flopG, flopB],
+    flopPower,
+    coatTint: [tintR, tintG, tintB],
+    iridescence,
+    iridescenceThicknessNm: Math.max(m.opticalLength, 0),
+    iridescenceIor,
+    anisotropy,
+    gratingPeriodNm: Math.max(-m.opticalLength, 0),
+  }
+}
+
+export const OEM_MATERIALS: readonly OemMaterial[] = OEM_MATERIALS_PACKED.map(unpackOemMaterial)
 export const OEM_LAYER_MATERIAL_ID = {
-  BODY_PAINT: 0, GLASS: 9, TRIM_MATTE: 7, CHROME_METAL: 4, LAMP: 7, CABIN_SHELL: 8, BADGE_PLATE: 5,
+  BODY_PAINT: 4, GLASS: 9, TRIM_MATTE: 7, CHROME_METAL: 5, LAMP: 7, CABIN_SHELL: 8, BADGE_PLATE: 3,
 } as const
 const LAYER_REACTIVE = [.55,.85,.10,.80,.25,.10,.35] as const
 const ALPINE_WHITE: V4 = [.80,.81,.82,1]
@@ -442,17 +488,90 @@ const HAS_PAINT_MATERIAL = 1 << 4
 const PAINT_MATERIAL_SHIFT = 8
 const HAS_PAINT_TINT = 1 << 5
 
+const hexU32 = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}u`
+
 const OEM_MATERIAL_WGSL = /* wgsl */ `
+// Catalog storage stride 48 bytes. Unpack once before evaluating lights (tools/hms1/results/oem.wgsl).
 struct OemMaterial {
-  baseColor: vec3f, metallic: f32, roughness: f32, coatWeight: f32,
-  coatRoughness: f32, flopColor: vec3f, flopPower: f32,
+  baseColor: vec3f, roughness: f32,
+  opticalLength: f32, coatRoughness: f32, metalCoat: u32, flopRG: u32,
+  flopBPower: u32, tintRG: u32, tintBIridescence: u32, iorAnisotropy: u32,
+}
+struct OemMaterialPreset {
+  baseColor: vec3f, metallic: f32, roughness: f32,
+  coatWeight: f32, coatRoughness: f32, flopColor: vec3f, flopPower: f32,
+  coatTint: vec3f, iridescence: f32, iridescenceThicknessNm: f32,
+  iridescenceIor: f32, anisotropy: f32, gratingPeriodNm: f32,
+}
+fn unpackOem(m: OemMaterial) -> OemMaterialPreset {
+  let mc = unpack2x16float(m.metalCoat);
+  let bp = unpack2x16float(m.flopBPower);
+  let bi = unpack2x16float(m.tintBIridescence);
+  let ia = unpack2x16float(m.iorAnisotropy);
+  return OemMaterialPreset(m.baseColor, mc.x, m.roughness, mc.y, m.coatRoughness,
+    vec3f(unpack2x16float(m.flopRG), bp.x), bp.y,
+    vec3f(unpack2x16float(m.tintRG), bi.x), bi.y, max(m.opticalLength, 0.0),
+    ia.x, ia.y, max(-m.opticalLength, 0.0));
+}
+fn oemF(c: f32, f0: vec3f) -> vec3f {
+  return f0 + (1.0 - f0) * pow(clamp(1.0 - c, 0.0, 1.0), 5.0);
+}
+fn oemAxes(r: f32, a: f32) -> vec2f {
+  let aspect = sqrt(1.0 - 0.995 * abs(a));
+  let axes = r * r * vec2f(1.0 / aspect, aspect);
+  return select(axes.yx, axes, a >= 0.0);
+}
+fn oemGgx(v: vec3f, l: vec3f, h: vec3f, axes: vec2f) -> f32 {
+  let slope = vec3f(h.xy / axes, h.z);
+  let s = dot(slope, slope);
+  let sv = v.z + length(vec3f(v.xy * axes, v.z));
+  let sl = l.z + length(vec3f(l.xy * axes, l.z));
+  return l.z / (3.14159265 * axes.x * axes.y * s * s * sv * sl);
+}
+fn oemInterference(opd: f32, ior: f32, f0: vec3f) -> vec3f {
+  let w = 0.00628318531 * opd;
+  let s = cos(w * vec4f(1.6810, 1.7953, 2.2084, 2.2399))
+        * exp(-w * w * vec4f(0.0043278, 0.0093046, 0.0066121, 0.0045282));
+  let xyz = vec3f(dot(s.xw, vec2f(0.8463, 0.1537)), s.yz);
+  let fringe = vec3f(dot(xyz, vec3f(3.24045, -1.53714, -0.49853)) / 1.20478,
+                     dot(xyz, vec3f(-0.96927, 1.87601, 0.04156)) / 0.94830,
+                     dot(xyz, vec3f(0.05564, -0.20403, 1.05723)) / 0.90884);
+  let r = (ior - 1.0) / (ior + 1.0);
+  let n = (1.0 + sqrt(f0)) / (1.0 - sqrt(min(f0, vec3f(0.9999))));
+  let amp = (1.0 - r * r) * (n - ior) / (n + ior);
+  return clamp(r * r + amp * amp + 2.0 * r * amp * fringe, vec3f(0), vec3f(1));
+}
+// Local +X follows the tangent of the material, +Z the surface normal.
+// Returns BRDF * N.L. Multiply by linear incident radiance.
+fn oemReflect(m: OemMaterialPreset, v: vec3f, l: vec3f) -> vec3f {
+  if (min(v.z, l.z) <= 0.0) { return vec3f(0); }
+  let h = normalize(v + l);
+  let vh = clamp(dot(v, h), 0.0, 1.0);
+  let color = mix(m.baseColor, m.flopColor, pow(1.0 - vh, m.flopPower));
+  let f0 = mix(vec3f(0.04), color, m.metallic);
+  var f = oemF(vh, f0);
+  if (m.iridescence > 0.0) {
+    var opd = 2.0 * m.iridescenceThicknessNm * sqrt(m.iridescenceIor * m.iridescenceIor - 1.0 + vh * vh);
+    if (m.gratingPeriodNm > 0.0) { opd = 2.0 * m.gratingPeriodNm * vh * length(h.xy); }
+    f = mix(f, oemF(vh, oemInterference(opd, m.iridescenceIor, f0)), m.iridescence);
+  }
+  let base = oemGgx(v, l, h, oemAxes(m.roughness, m.anisotropy)) * f
+    + (1.0 - f) * (1.0 - m.metallic) * color * (l.z / 3.14159265);
+  if (m.coatWeight == 0.0) { return base; }
+  let dielectric = vec3f(0.04);
+  var t = (1.0 - m.coatWeight * oemF(v.z, dielectric)) * (1.0 - m.coatWeight * oemF(l.z, dielectric));
+  if (any(m.coatTint != vec3f(1))) {
+    let path = 1.5 * inverseSqrt(1.25 + v.z * v.z) + 1.5 * inverseSqrt(1.25 + l.z * l.z);
+    t *= pow(max(m.coatTint, vec3f(0.001)), vec3f(path * m.coatWeight));
+  }
+  return t * base + m.coatWeight * oemF(vh, dielectric) * oemGgx(v, l, h, vec2f(m.coatRoughness * m.coatRoughness));
 }
 ${Object.keys(OEM_LAYER_MATERIAL_ID).map((name, layer) => `const ${name} = ${layer}u;`).join('\n')}
 const OEM_LAYER_MATERIAL_ID = array<u32, 7>(${Object.values(OEM_LAYER_MATERIAL_ID).map(id => `${id}u`).join(',')});
 const LAYER_REACTIVE = array<f32, 7>(${LAYER_REACTIVE.join(',')});
 const OEM_MATERIALS = array<OemMaterial, 10>(
-  ${OEM_MATERIALS.map(({ baseColor, metallic, roughness, coatWeight, coatRoughness, flopColor, flopPower }) =>
-    `OemMaterial(vec3f(${baseColor.join(',')}), ${metallic}, ${roughness}, ${coatWeight}, ${coatRoughness}, vec3f(${flopColor.join(',')}), ${flopPower})`).join(',\n  ')}
+  ${OEM_MATERIALS_PACKED.map(({ baseColor, roughness, opticalLength, coatRoughness, metalCoat, flopRG, flopBPower, tintRG, tintBIridescence, iorAnisotropy }) =>
+    `OemMaterial(vec3f(${baseColor.join(',')}), ${roughness}, ${opticalLength}, ${coatRoughness}, ${hexU32(metalCoat)}, ${hexU32(flopRG)}, ${hexU32(flopBPower)}, ${hexU32(tintRG)}, ${hexU32(tintBIridescence)}, ${hexU32(iorAnisotropy)})`).join(',\n  ')}
 );
 `
 
@@ -471,6 +590,7 @@ ${OEM_MATERIAL_WGSL}
 struct View {
   vp: mat4x4f, prevVP: mat4x4f, jitterSize: vec4f, eye: vec4f,
   sun: vec4f, sunColour: vec4f, ambient: vec4f, tubeAnchor: vec4f, skySunExposure: vec4f,
+  envProbe: vec4f,
 }
 struct Instance {
   worldMat: mat4x4f, prevWorldMat: mat4x4f, planes: array<vec4f,4>,
@@ -487,6 +607,8 @@ struct Instance {
 @group(0) @binding(7) var skyViewSampler: sampler;
 @group(0) @binding(8) var<uniform> skySh: array<vec4f,9>;
 @group(0) @binding(9) var detailAtlas: texture_2d<f32>;
+@group(0) @binding(10) var envProbeTex: texture_cube<f32>;
+@group(0) @binding(11) var envProbeSampler: sampler;
 ${SKY_VIEW_SAMPLE_WGSL}
 ${SKY_IRRADIANCE_WGSL}
 ${SUNLIT}
@@ -722,27 +844,40 @@ fn plateGlyph(p: vec2f, letter: i32) -> f32 {
   }
 }
 fn plateColour(uv: vec2f, footprint: vec2f, paper: vec3f) -> vec3f {
-  let x = (uv.x-.095)*7.0/.81;
-  let aa = max(footprint.x*7.0/.81,footprint.y*1.85);
-  let ink = aaEdge(plateGlyph(vec2f(fract(x)-.5,(uv.y-.40)*1.85),i32(floor(x)))-.040,aa)
-    * step(0.0,x)*step(x,7.0);
-  let header = aaEdge(boxDist(uv-vec2f(.50,.83),vec2f(.18,.043)),footprint.y);
-  let border = aaEdge(abs(boxDist(uv-.5,vec2f(.48,.45)))-.012,max(footprint.x,footprint.y));
-  return mix(mix(paper,vec3f(.27,.012,.021),header*.75),vec3f(.015,.024,.057),max(ink,border*.46));
+  let x = (uv.x - .095) * 7.0 / .81;
+  let aa = max(footprint.x * 7.0 / .81, footprint.y * 1.85);
+  let ink = aaEdge(plateGlyph(vec2f(fract(x) - .5, (uv.y - .46) * 1.85), i32(floor(x))) - .040, aa)
+    * step(0.0, x) * step(x, 7.0);
+  let border = aaEdge(abs(boxDist(uv - .5, vec2f(.48, .45))) - .012, max(footprint.x, footprint.y));
+  return mix(paper, vec3f(.015, .024, .057), max(ink, border * .46));
 }
-struct Roundel { colour: vec3f, metal: f32, disc: f32 }
+struct Roundel { colour: vec3f, metal: f32, rough: f32, ring: f32, disc: f32 }
 fn roundel(uv: vec2f, aa: f32) -> Roundel {
-  let p = (uv-.5)*2.5;
+  let p = (uv - .5) * 2.5;
   let r = length(p);
-  let ring = max(aaEdge(abs(r-.89)-.061,aa),aaEdge(abs(r-.745)-.021,aa));
-  let crescent = aaEdge(r-.70,aa)*(1.0-aaEdge(length(p+vec2f(.20,.015))-.65,aa));
-  let hub = aaEdge(r-.29,aa);
-  // Radial machining changes reflectance subtly across the enamel faces.
-  let polar = p / max(r,.01);
-  let spun = .79+.21*(polar.x*polar.x);
-  let colour = mix(vec3f(.027,.034,.043),vec3f(.037,.19,.72)*spun,crescent);
-  return Roundel(mix(mix(colour,vec3f(.70,.025,.045)*spun,hub),vec3f(.87,.90,.93),ring),
-    mix(.08,.45,ring),aaEdge(r-.955,aa));
+  let outerRing = aaEdge(abs(r - .905) - .046, aa);
+  let innerRing = aaEdge(abs(r - .755) - .022, aa);
+  let ring = max(outerRing, innerRing);
+  let bevelGroove = max(
+    aaEdge(abs(r - .845) - .016, aa),
+    max(aaEdge(abs(r - .718) - .014, aa), aaEdge(abs(r - .305) - .014, aa)),
+  );
+  // Both front hood and rear hatch badge charts have +u pointing screen-left; placing the cutout at +p.x
+  // puts the thick cobalt crescent on screen-right and opens to screen-left (matching Ref-1).
+  let crescent = aaEdge(r - .70, aa) * (1.0 - aaEdge(length(p + vec2f(-.20, .015)) - .65, aa));
+  let hub = aaEdge(r - .29, aa);
+  // Radial CNC machining sheen across the anodized enamel and concentric brushed chrome rings.
+  let polar = p / max(r, .01);
+  let spun = .76 + .24 * (polar.x * polar.x);
+  let lathe = .84 + .16 * abs(polar.y * .75 + polar.x * .66);
+  let darkAnod = vec3f(.024, .030, .038) * (1.0 - .45 * bevelGroove);
+  let cobalt = vec3f(.038, .21, .78) * spun;
+  let ruby = vec3f(.74, .028, .048) * spun;
+  let chrome = vec3f(.92, .95, .98) * lathe;
+  var colour = mix(darkAnod, cobalt, crescent);
+  colour = mix(colour, ruby, hub);
+  colour = mix(colour, chrome, ring);
+  return Roundel(colour, mix(.14, .95, ring), mix(.26, .14, ring), ring, aaEdge(r - .955, aa));
 }
 fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
   let q = p * 0.72;
@@ -762,8 +897,9 @@ fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
 
 struct Material {
   albedo: vec3f, emission: vec3f, dispersion: vec3f, rough: f32, metal: f32,
-  coat: f32, ao: f32, reactive: f32, optics: f32, normal: vec3f, dielectric: f32, coatRough: f32, atlasSample: vec4f,
+  coat: f32, ao: f32, reactive: f32, optics: f32, normal: vec3f, tangent: vec3f, dielectric: f32, coatRough: f32, atlasSample: vec4f,
   flopColor: vec3f, flopPower: f32,
+  coatTint: vec3f, iridescence: f32, iridescenceThicknessNm: f32, iridescenceIor: f32, anisotropy: f32, gratingPeriodNm: f32,
 }
 fn heroAtlas(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
   // Keep footprints within the two-texel base chart gutters.
@@ -799,20 +935,28 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   let materialLayer = select(semantic,BODY_PAINT,roundelPaint);
   let materialId = select(OEM_LAYER_MATERIAL_ID[materialLayer], (mode >> ${PAINT_MATERIAL_SHIFT}u) & 255u,
     painted && (mode & ${HAS_PAINT_MATERIAL}u) != 0u);
-  let preset = OEM_MATERIALS[materialId];
+  let preset = unpackOem(OEM_MATERIALS[materialId]);
   var coatRough = preset.coatRoughness;
-  if (layer == LAMP) { coatRough = OEM_MATERIALS[OEM_LAYER_MATERIAL_ID[GLASS]].coatRoughness; }
+  if (layer == LAMP) { coatRough = OEM_MATERIALS[OEM_LAYER_MATERIAL_ID[GLASS]].roughness; }
   if (painted && knobs.paint0.w >= 0) { coatRough = clamp(knobs.paint0.w,.03,1); }
   let nx = dpdx(n);
   let ny = dpdy(n);
   let variance = max(dot(nx,nx),dot(ny,ny))*.25;
   let filteredCoat = sqrt(sqrt(coatRough*coatRough*coatRough*coatRough + variance));
   var m = Material(preset.baseColor,vec3f(0),vec3f(0),preset.roughness,preset.metallic,preset.coatWeight,
-    1,LAYER_REACTIVE[semantic],0,n,.04,filteredCoat,texel,preset.flopColor,preset.flopPower);
+    1,LAYER_REACTIVE[semantic],0,n,t,.04,filteredCoat,texel,preset.flopColor,preset.flopPower,
+    preset.coatTint,preset.iridescence,preset.iridescenceThicknessNm,preset.iridescenceIor,preset.anisotropy,preset.gratingPeriodNm);
   if (painted) {
     if ((mode & ${HAS_PAINT_TINT}u) != 0u) {
+      let ratio = obj.paintTint.rgb / max(preset.baseColor, vec3f(0.0001));
       m.albedo = obj.paintTint.rgb;
-      m.flopColor *= obj.paintTint.rgb / preset.baseColor;
+      m.flopColor = clamp(preset.flopColor * ratio, vec3f(0.0), vec3f(1.0));
+      // Custom-tinted metallic pearl keeps subtle pearlescence without overpowering the chosen OEM hue with rainbow shift.
+      if (preset.iridescence > 0.0) {
+        m.iridescence *= 0.18;
+        m.flopColor = obj.paintTint.rgb * vec3f(0.30, 0.35, 0.52);
+        m.flopPower = 2.4;
+      }
     }
     m.rough = preset.roughness*knobs.paint0.x + knobs.paint0.y + in.supportScuff.w*.4;
     m.metal = clamp(m.metal * knobs.paint1.x,0,1);
@@ -862,10 +1006,15 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
           m.metal = mix(m.metal, 0.12, primerMask);
           m.metal = mix(m.metal, 0.84, steelMask);
           m.coat *= (1.0 - max(primerMask * 0.90, steelMask));
+          m.iridescence *= (1.0 - max(primerMask, steelMask));
+          m.coatTint = mix(m.coatTint, vec3f(1.0), max(primerMask, steelMask));
           m.ao *= (1.0 - creaseShadow * 0.45);
         }
       }
-      if (!front) { m.albedo = vec3f(.16,.17,.18); m.metal = .78; m.rough = .46; m.coat = 0; m.flopPower = 0; }
+      if (!front) {
+        m.albedo = vec3f(.16,.17,.18); m.flopColor = m.albedo; m.metal = .78; m.rough = .46;
+        m.coat = 0; m.flopPower = 0; m.coatTint = vec3f(1.0); m.iridescence = 0; m.anisotropy = 0;
+      }
     }
     case GLASS: {
       m.optics = 1;
@@ -999,21 +1148,31 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       if (sub == 5u) {
         let mark = roundel(uv,aa);
         m.albedo = mix(m.albedo,mark.colour,mark.disc);
+        m.flopColor = mix(m.flopColor,mark.colour,mark.disc);
         m.metal = mix(m.metal,mark.metal,mark.disc);
-        m.rough = mix(m.rough,mix(.30,.19,mark.metal),mark.disc);
+        m.rough = mix(m.rough,mark.rough,mark.disc);
+        m.coat = mix(m.coat,mix(.82,.25,mark.ring),mark.disc);
+        m.coatTint = mix(m.coatTint,vec3f(1.0),mark.disc);
+        m.iridescence *= 1.0-mark.disc;
+        m.anisotropy *= 1.0-mark.disc;
         m.flopPower *= 1.0-mark.disc;
       } else if (sub == 6u || sub == 7u) {
         m.albedo = plateColour(vec2f(select(uv.x,1.0-uv.x,sub == 7u),uv.y),abs(du)+abs(dv),vec3f(.76,.78,.75));
+        m.flopColor = m.albedo;
         m.metal = 0;
         m.rough = .38;
         m.coat = 0;
+        m.coatTint = vec3f(1.0);
+        m.iridescence = 0;
+        m.anisotropy = 0;
       }
     }
     default: {
       // CUT_CORE is generated geometry. Its material never takes an atlas or exterior projection.
       let shear = 0.07 * (deformNoise(in.rest * vec3f(4.0, 22.0, 4.0)) - 0.5);
       let steelCol = clamp(vec3f(0.56, 0.59, 0.63) + vec3f(shear), vec3f(0.46), vec3f(0.70));
-      m = Material(steelCol,vec3f(0),vec3f(0),.30,.78,0,1.0,.90,0,n,.04,1,vec4f(steelCol,1),vec3f(0),0);
+      m = Material(steelCol,vec3f(0),vec3f(0),.30,.78,0,1.0,.90,0,n,t,.04,1,vec4f(steelCol,1),steelCol,0,
+        vec3f(1.0),0,400.0,1.5,0,0);
     }
   }
   if (DETAIL_ATLAS && !CAP && layer != CUT_CORE) {
@@ -1064,6 +1223,9 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     m.rough = clamp(mix(m.rough, charRough, char), 0.04, 1.0);
     m.metal = mix(m.metal, charMetal, char);
     m.coat *= 1.0 - char;
+    m.coatTint = mix(m.coatTint, vec3f(1.0), char);
+    m.iridescence *= 1.0 - char;
+    m.anisotropy *= 1.0 - char;
     m.emission *= 1.0 - char;
     m.dispersion *= 1.0 - char;
   }
@@ -1100,14 +1262,26 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
   let nv = max(dot(n,v),.001);
   let nh = clamp(dot(n,h),0,1);
   let vh = max(dot(v,h),0.0);
+
+  // Orthonormal material tangent frame (+X tangent, +Z normal) for EPFL RGL dual-lobe GGX evaluator.
+  let tRaw = m.tangent - n * dot(n, m.tangent);
+  let tLen2 = dot(tRaw, tRaw);
+  let fallbackRef = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.92);
+  let T = select(normalize(cross(fallbackRef, n)), tRaw * inverseSqrt(tLen2), tLen2 > 1e-8);
+  let B = cross(n, T);
+  let vTan = vec3f(dot(v, T), dot(v, B), nv);
+  let lTan = vec3f(dot(l, T), dot(l, B), dot(l, n));
+
+  let coatR = max(m.coatRough, 0.03);
+  let oemP = OemMaterialPreset(
+    m.albedo, m.metal, max(m.rough, 0.03), m.coat, coatR,
+    m.flopColor, m.flopPower, m.coatTint, m.iridescence,
+    m.iridescenceThicknessNm, m.iridescenceIor, m.anisotropy, m.gratingPeriodNm,
+  );
   let flop = select(0.0, pow(clamp(1.0 - nv, 0.0, 1.0), m.flopPower), m.flopPower > 0.0);
   let baseCol = mix(m.albedo, m.flopColor, flop);
-  let f0 = mix(vec3f(m.dielectric),baseCol,m.metal);
+  let f0 = mix(vec3f(m.dielectric), baseCol, m.metal);
   let reflectGain = knobs.paint1.y;
-  let f = schlick(f0,vh);
-  let coatF = schlick(vec3f(.04),vh).r;
-  let coatR = m.coatRough;
-  let coatWeight = m.coat * coatF;
   let studio = 1.0 - min(tubeLights.header.w,1.0)*.90;
   let anchorP = in.world-view.tubeAnchor.xyz;
   var visibility = 1.0;
@@ -1118,7 +1292,7 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
   // The scene supplies the overlay sun in diffuse-light units. GGX and
   // Lambert here use incident irradiance, so undo the diffuse 1/pi.
   let solar = view.sunColour.rgb * view.sun.w * knobs.lighting0.y * PI;
-  let sun = solar * nl * studio * visibility;
+  let sunIrrad = solar * studio * visibility;
   let reflectionDir = reflect(-v,n);
   let rough2 = m.rough*m.rough;
   var fill = view.ambient.xyz;
@@ -1142,16 +1316,35 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
       skyDiffuse = mix(skyDiffuse,evalSkyIrradianceSH(n)*(skyExposure/PI),blend);
     }
     let height = in.rest.y / f32(textureDimensions(baseline).y);
-    let chassisVisibility = select(mix(.40,1.0,smoothstep(.12,.68,height)), 0.92, in.tags.x == CUT_CORE);
+    let hasProbe = view.envProbe.x > 0.01;
+    let chassisVisibility = select(
+      mix(select(.40, .62, hasProbe), 1.0, smoothstep(select(.12, .04, hasProbe), select(.68, .32, hasProbe), height)),
+      0.92,
+      in.tags.x == CUT_CORE,
+    );
     let aoEff = clamp(in.bakedAO*m.ao*chassisVisibility,0.0,1.0);
-    specAO = specularOcclusion(nv,aoEff,m.rough);
-    coatAO = specularOcclusion(nv,aoEff,coatR);
+    let rawSpecAO = specularOcclusion(nv,aoEff,m.rough);
+    let rawCoatAO = specularOcclusion(nv,aoEff,coatR);
+    specAO = select(rawSpecAO, mix(.50, 1.0, rawSpecAO), hasProbe);
+    coatAO = select(rawCoatAO, mix(.68, 1.0, rawCoatAO), hasProbe);
     let ground = groundAlbedo*(skyUp + solar*max(l.y,0.0)/PI);
     let building = .18*(skyUp*.50 + solar*(.35+.20*length(l.xz))/PI);
     fill = skyDiffuse + ground*(1.0-hemi) + building*(1.0-abs(n.y))*.40;
     reflectedSky = select(ground, max(ground, skyUp * 0.42 + building * 0.35), in.tags.x == CUT_CORE);
     reflectedCoat = ground;
-    if (reflectionDir.y >= 0.0) {
+    if (hasProbe) {
+      let probeWeight = clamp(view.envProbe.x, 0.0, 1.0);
+      let maxMip = view.envProbe.y;
+      let probeExpo = view.envProbe.z;
+      let baseMip = clamp(m.rough * maxMip, 0.0, maxMip);
+      let coatMip = clamp(coatR * maxMip, 0.0, maxMip);
+      let probeBase = textureSampleLevel(envProbeTex, envProbeSampler, reflectionDir, baseMip).rgb * probeExpo;
+      let probeCoat = textureSampleLevel(envProbeTex, envProbeSampler, reflectionDir, coatMip).rgb * probeExpo;
+      let probeDiff = textureSampleLevel(envProbeTex, envProbeSampler, n, maxMip).rgb * probeExpo;
+      reflectedSky = mix(reflectedSky, probeBase, probeWeight);
+      reflectedCoat = mix(reflectedCoat, probeCoat, probeWeight);
+      fill = mix(fill, probeDiff * 0.65 + fill * 0.35, probeWeight * 0.45);
+    } else if (reflectionDir.y >= 0.0) {
       var radiance = view.ambient.xyz;
       if (blend > 0.0) {
         radiance = mix(radiance,sampleSkyView(reflectionDir,view.skySunExposure.xyz)*skyExposure,blend);
@@ -1171,23 +1364,92 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
   if (tubeLights.header.w > 1.2) {
     sky = evalZebraDome(reflectionDir,rough2)*environmentGain;
     skyCoat = evalZebraDome(reflectionDir,coatR*coatR)*environmentGain;
+  } else if (tubeLights.header.y > 0.15) {
+    let sbGain = view.envProbe.w * environmentGain * knobs.lighting0.w;
+    let sbBase = evalStudioSoftboxes(anchorP, reflectionDir, m.rough) * sbGain;
+    let sbCoat = evalStudioSoftboxes(anchorP, reflectionDir, coatR) * sbGain;
+    sky += sbBase * mix(0.65, 1.0, specAO);
+    skyCoat += sbCoat * mix(0.75, 1.0, coatAO);
   }
   let exposure = view.ambient.w * knobs.lighting0.x;
-  let baseF = schlick(f0,nv);
-  let coatV = schlick(vec3f(.04),nv).r*m.coat;
-  var diffuse = baseCol*(1.0-m.metal) *
-    (sun*(1.0-f)*(1.0-coatWeight)/PI + amb*m.ao*(1.0-baseF)*(1.0-coatV))*exposure;
-  var env = (sun*specular(m.rough,nv,nl,nh)*f*(1.0-coatWeight) +
-    sky*baseF*(1.0-coatV))*reflectGain*exposure;
-  env += evalTubeLights(anchorP,n,-v,baseCol,m.rough,m.metal,0,0) *
-    (1.0-coatV)*knobs.lighting0.w*select(1.0,.32,SCENE_LIGHTING)*exposure;
-  var coat = vec3f(0);
+
+  // Dual-lobe RGL environment IBL Fresnel, iridescence, and Beer clearcoat transmittance.
+  var baseF = oemF(nv, f0);
+  if (oemP.iridescence > 0.0) {
+    var opdIbl = 2.0 * oemP.iridescenceThicknessNm * sqrt(oemP.iridescenceIor * oemP.iridescenceIor - 1.0 + nv * nv);
+    if (oemP.gratingPeriodNm > 0.0) {
+      opdIbl = 2.0 * oemP.gratingPeriodNm * nv * sqrt(max(0.0, 1.0 - nv * nv));
+    }
+    baseF = mix(baseF, oemF(nv, oemInterference(opdIbl, oemP.iridescenceIor, f0)), oemP.iridescence);
+  }
+  let dielectricCoat = vec3f(0.04);
+  let coatV = oemF(nv, dielectricCoat).r * m.coat;
+  var coatTransSpec = vec3f(1.0);
+  var coatTransDiff = vec3f(1.0);
   if (m.coat > 0.0) {
-    let studioCoat = evalTubeGlass(anchorP,n,-v,coatV)*knobs.lighting0.w;
-    coat = (sun*specular(coatR,nv,nl,nh)*coatWeight + skyCoat*coatV + studioCoat)*reflectGain*exposure;
+    let exitT = 1.0 - coatV;
+    let entryTDiff = 1.0 - m.coat * oemF(0.7, dielectricCoat).r;
+    coatTransSpec = vec3f(exitT * exitT);
+    coatTransDiff = vec3f(exitT * entryTDiff);
+    if (any(oemP.coatTint != vec3f(1.0))) {
+      let pathSpec = 3.0 * inverseSqrt(1.25 + nv * nv);
+      let pathDiff = 1.5 * inverseSqrt(1.25 + nv * nv) + 1.5 * inverseSqrt(1.25 + 0.49);
+      let safeTint = max(oemP.coatTint, vec3f(0.001));
+      coatTransSpec *= pow(safeTint, vec3f(pathSpec * m.coat));
+      coatTransDiff *= pow(safeTint, vec3f(pathDiff * m.coat));
+    }
+  }
+
+  // Direct sunlight via exact EPFL RGL dual-lobe GGX oemReflect(), cleanly split for shader probe inspection.
+  var directDiff = vec3f(0.0);
+  var directBaseSpec = vec3f(0.0);
+  var directCoat = vec3f(0.0);
+  if (lTan.z > 0.0 && any(sunIrrad > vec3f(0.0))) {
+    let oemTotal = oemReflect(oemP, vTan, lTan);
+    let hTan = normalize(vTan + lTan);
+    let vhTan = clamp(dot(vTan, hTan), 0.0, 1.0);
+    if (oemP.coatWeight > 0.0) {
+      directCoat = oemP.coatWeight * oemF(vhTan, dielectricCoat) * oemGgx(vTan, lTan, hTan, vec2f(coatR * coatR));
+    }
+    let directBase = max(oemTotal - directCoat, vec3f(0.0));
+    let sunCol = mix(oemP.baseColor, oemP.flopColor, pow(1.0 - vhTan, oemP.flopPower));
+    let sunF0 = mix(dielectricCoat, sunCol, oemP.metallic);
+    var sunF = oemF(vhTan, sunF0);
+    if (oemP.iridescence > 0.0) {
+      var opdD = 2.0 * oemP.iridescenceThicknessNm * sqrt(oemP.iridescenceIor * oemP.iridescenceIor - 1.0 + vhTan * vhTan);
+      if (oemP.gratingPeriodNm > 0.0) { opdD = 2.0 * oemP.gratingPeriodNm * vhTan * length(hTan.xy); }
+      sunF = mix(sunF, oemF(vhTan, oemInterference(opdD, oemP.iridescenceIor, sunF0)), oemP.iridescence);
+    }
+    var tDir = vec3f(1.0);
+    if (oemP.coatWeight > 0.0) {
+      tDir = vec3f((1.0 - oemP.coatWeight * oemF(vTan.z, dielectricCoat).r) * (1.0 - oemP.coatWeight * oemF(lTan.z, dielectricCoat).r));
+      if (any(oemP.coatTint != vec3f(1.0))) {
+        let pathD = 1.5 * inverseSqrt(1.25 + vTan.z * vTan.z) + 1.5 * inverseSqrt(1.25 + lTan.z * lTan.z);
+        tDir *= pow(max(oemP.coatTint, vec3f(0.001)), vec3f(pathD * oemP.coatWeight));
+      }
+    }
+    let rawDiff = tDir * (1.0 - sunF) * (1.0 - oemP.metallic) * sunCol * (lTan.z / PI);
+    directDiff = min(rawDiff, directBase) * sunIrrad;
+    directBaseSpec = (directBase - min(rawDiff, directBase)) * sunIrrad;
+    directCoat *= sunIrrad;
+  }
+
+  var diffuse = (directDiff + baseCol * (1.0 - m.metal) * amb * m.ao * (1.0 - baseF) * coatTransDiff) * exposure;
+  var env = (directBaseSpec + sky * baseF * coatTransSpec) * reflectGain * exposure;
+  env += evalTubeLights(anchorP, n, -v, baseCol, m.rough, m.metal, 0.0, 0.0)
+    * coatTransDiff * knobs.lighting0.w * select(1.0, .32, SCENE_LIGHTING) * exposure;
+  var coat = vec3f(0.0);
+  // Coated paints (m.coat > 0) and glossy dielectric lacquers (Solid gloss) catch crisp studio tube ribbons,
+  // with gentle highlight taming on bright white paint so studio contours never clip.
+  let albedoLum = dot(baseCol, vec3f(0.2126, 0.7152, 0.0722));
+  let glossLacquerRibbon = oemF(nv, dielectricCoat).r * (1.0 - m.coat) * (1.0 - m.metal)
+    * (1.0 - smoothstep(0.14, 0.26, m.rough)) * mix(0.85, 0.42, smoothstep(0.35, 0.85, albedoLum));
+  if (m.coat > 0.0 || glossLacquerRibbon > 0.001) {
+    let studioCoat = evalTubeGlass(anchorP, n, -v, coatV + glossLacquerRibbon) * knobs.lighting0.w;
+    coat = (directCoat + skyCoat * (coatV + glossLacquerRibbon * 0.45) + studioCoat) * reflectGain * exposure;
   }
   if (SCENE_LIGHTING && studio > .11) {
-    diffuse += evalLocalLights(anchorP,n,-v,baseCol,m.rough,m.metal,0)*(1.0-coatV)*knobs.lighting1.x*exposure;
+    diffuse += evalLocalLights(anchorP, n, -v, baseCol, m.rough, m.metal, 0.0) * coatTransDiff * knobs.lighting1.x * exposure;
   }
   var trans = vec3f(0);
   var opacity = 1.0;
@@ -1203,14 +1465,13 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
       // Smoke the transmitted background chroma along with its brightness.
       let transmitted = mix(behind,neutral,select(0.0,.58,front)*clamp(knobs.glass0.x,0,1));
       trans = transmitted * (1.0-opacity) * m.dispersion * knobs.glass0.w;
-      // The exterior sky lookup represents an unoccluded environment.
-      // At a pane's inside face, the reflected hemisphere is the cabin.
-      let glassSky = select(vec3f(dot(amb,vec3f(.2126,.7152,.0722)))*.08,sky,front);
-      let sunGlint = sun*specular(m.rough,nv,nl,nh)*f*knobs.glass0.z;
+      // Front glass reflects crisp city cubemap or broad studio softboxes; inside face reflects cabin.
+      let glassSky = select(vec3f(dot(amb,vec3f(.2126,.7152,.0722)))*.08,skyCoat,front);
+      let sunGlint = sunIrrad*nl*specular(m.rough,nv,nl,nh)*schlick(f0,vh)*knobs.glass0.z;
       env = (sunGlint + glassSky*reflected + evalTubeGlass(anchorP,n,-v,reflected)*knobs.lighting0.w)*exposure;
       diffuse = m.albedo*amb*(1.0-max(max(m.dispersion.r,m.dispersion.g),m.dispersion.b))*exposure;
     } else {
-      env = env*(1.0-lens) + (sky+evalTubeGlass(anchorP,n,-v,1.0)*knobs.lighting0.w)*lens*knobs.lamps0.z*exposure;
+      env = env*(1.0-lens) + (skyCoat+evalTubeGlass(anchorP,n,-v,1.0)*knobs.lighting0.w)*lens*knobs.lamps0.z*exposure;
     }
   }
   return LightTerms(diffuse+coat+env+trans+m.emission*exposure,diffuse,coat,env,trans,opacity);
@@ -1607,6 +1868,14 @@ export interface HeroView {
     readonly exposure: number
     readonly blend: number
   }
+  readonly envProbe?: {
+    readonly texture: GPUTextureView
+    readonly sampler: GPUSampler
+    readonly weight: number
+    readonly maxMip: number
+    readonly exposureScale?: number
+    readonly softboxGain?: number
+  }
   readonly lighting?: { readonly globals: GPUBuffer; readonly sunMap: GPUTextureView; readonly localLights: GPUBuffer; readonly reflected?: boolean }
 }
 export interface HeroTarget {
@@ -1740,6 +2009,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     uniform(3,GLOBALS_BYTES,fStage()), tex(4,'unfilterable-float','2d-array'), uniform(5,LIGHTS_BYTES,fStage()),
     tex(6,'float'), { binding: 7, visibility: fStage(), sampler: { type: 'filtering' } },
     uniform(8,SKY_LUT_DIMS.shBytes,fStage()), tex(9,'float'),
+    tex(10,'float','cube'), { binding: 11, visibility: fStage(), sampler: { type: 'filtering' } },
   ] })
   const assetLayout = device.createBindGroupLayout({ label: 'hero-asset', entries: [
     tex(0,'float'), { binding: 1, visibility: fStage(), sampler: { type: 'filtering' } }, tex(2,'unfilterable-float'), tex(3,'uint','3d'),
@@ -1767,6 +2037,8 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
   const dummySun = device.createTexture({ size: [1,1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
   const dummySkySh = device.createBuffer({ size: SKY_LUT_DIMS.shBytes, usage: GPUBufferUsage.UNIFORM })
   const dummySunView = dummySun.createView({ dimension: '2d-array' })
+  const dummyEnvProbe = device.createTexture({ label: 'hero-no-env-probe', size: [1,1,6], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const dummyEnvProbeView = dummyEnvProbe.createView({ dimension: 'cube' })
   const stride = align(HERO_INSTANCE_BYTES,device.limits.minUniformBufferOffsetAlignment)
   const freeSlots: Slot[] = []
   const pending = new Map<HeroSkin['id'], { generation: number; release(): void }>()
@@ -1840,7 +2112,7 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
     pipes.clear()
     history.clear()
     dummyOcc.destroy(); dummyHeat.destroy(); dummyScene.destroy(); dummyDetail.destroy()
-    dummyGlobals.destroy(); dummySun.destroy(); dummyLights.destroy(); dummySkySh.destroy()
+    dummyGlobals.destroy(); dummySun.destroy(); dummyLights.destroy(); dummySkySh.destroy(); dummyEnvProbe.destroy()
   }
   void device.lost.then(destroy)
 
@@ -1924,6 +2196,9 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
       viewWords.set(view.ambient,48)
       viewWords.set([...view.tubeAnchor, view.clipBelowY ?? -1e9],52)
       viewWords.set(view.sky ? [...view.sky.sun,view.sky.exposure] : [1,0,0,0],56)
+      viewWords.set(view.envProbe
+        ? [view.envProbe.weight,view.envProbe.maxMip,view.envProbe.exposureScale ?? 1,view.envProbe.softboxGain ?? 1]
+        : [0,4,1,1],60)
       device.queue.writeBuffer(slot.view,0,viewWords)
       const viewGroup = device.createBindGroup({ layout: viewLayout, entries: [
         { binding: 0, resource: { buffer: slot.view } }, { binding: 1, resource: { buffer: view.tubeLights } },
@@ -1935,6 +2210,8 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
         { binding: 7, resource: view.sky?.lut.skyViewSampler ?? sampler },
         { binding: 8, resource: { buffer: view.sky?.lut.shBuffer ?? dummySkySh } },
         { binding: 9, resource: view.detailAtlas ?? dummyDetailView },
+        { binding: 10, resource: view.envProbe?.texture ?? dummyEnvProbeView },
+        { binding: 11, resource: view.envProbe?.sampler ?? sampler },
       ] })
 
       const words = new Float32Array(required/4)

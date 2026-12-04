@@ -92,14 +92,12 @@ fn noise2(p: vec2f) -> f32 {
 
   let screenUv = in.pos.xy / u.screenSize;
   let baseUv = vec2f(screenUv.x, 1.0 - screenUv.y);
-  // Subtle micro-ripple + tight coherent vertical wet-concrete streak blur (never doubles/ghosts wheel silhouettes!).
-  let ripX = ((m1 - 0.5) * 0.0011 + (m2 - 0.5) * 0.0007) * (0.35 + 0.65 * mottle);
-  let ripY = ((m2 - 0.5) * 0.0014 + (m0 - 0.5) * 0.0010) * (0.35 + 0.65 * mottle);
+  // Zero UV ripple distortion (eliminates floor lightning squiggles); keep smooth vertical roughness-stretched blur only.
   let blurY = (0.0012 + mottle * 0.0036) * (0.75 + 0.25 * u.floorGloss) * u.knobs.y;
   let blurX = (0.0006 + mottle * 0.0014) * u.knobs.y;
 
   // Separable binomial weights over a vertically stretched footprint.
-  let center = baseUv + vec2f(ripX,ripY);
+  let center = baseUv;
   let weights = array<f32,3>(0.25,0.5,0.25);
   var filtered = vec4f(0);
   for (var y = 0u; y < 3u; y++) {

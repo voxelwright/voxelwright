@@ -1598,9 +1598,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       tubeCoat = studioGloss * mix(0.88, 0.16, mottle);
       ${probe ? 'probeRoughVal = tubeRough; probeCoatFactor = tubeCoat;' : ''}
       tubeMet = select(max(surfMet, select(0.0, 0.25, stuff == 12u)), 0.0, studioDark > 0.5);
-      let bx = ((m1 - 0.5) * 0.012 + (m2 - 0.5) * 0.014) * studioGloss;
-      let bz = ((m2 - 0.5) * 0.012 + (m0 - 0.5) * 0.010) * studioGloss;
-      tubeN = normalize(vec3f(bx, 1.0, bz));
+      // Keep the studio floor normal perfectly flat (no normal-bump squiggles); modulate wet/dry sheen via smooth roughness mottle only.
+      tubeN = n;
     }
     if (tubeLights.header.x > 0.5) {
       var tubeAdd = evalTubeLights(p, tubeN, rd, tubeAlbedo, tubeRough, tubeMet, tubeCoat, 0.0);

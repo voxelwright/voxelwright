@@ -15,6 +15,7 @@ import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
 import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
+import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_MIPS, ENV_PROBE_PARAMS_BYTES, ENV_PROBE_SIZE, type EnvProbe, type EnvProbeStats } from './env-probe.ts'
 import { createTubeLights, type TubeLights } from './tube-lights.ts'
 import { createWorkbenchKnobs, type WorkbenchKnobsGpu } from './workbench-knobs.ts'
 import { beamCode, halfGbufCode, patchVelocityCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
@@ -1304,6 +1305,16 @@ export interface Marcher {
   renderAuxView(encoder: GPUCommandEncoder, to: Target, view: View, flags?: number, time?: number, options?: AuxViewOptions): void
   /** Reads back linear scene color, `surfaceAux`, `velocityView`, and packed `vis0` via `buffer-qa.ts` (`captureBufferFrame`). */
   captureBuffers(options?: BufferCaptureOptions): Promise<BufferFrame>
+  /** Updates the 64x64x6 HDR environment reflection cubemap around `worldPos` (lifted +12 fine cells = +1.2 m). Returns null in darkroom studio or when unavailable. */
+  updateEnvProbe(
+    encoder: GPUCommandEncoder,
+    worldPos: readonly [number, number, number],
+    opts?: { cameraCut?: boolean; fog?: number; shadows?: boolean; podiumDarkroom?: boolean; timing?: GPUComputePassTimestampWrites },
+  ): { readonly texture: GPUTextureView; readonly sampler: GPUSampler; readonly maxMip: number; readonly stats: EnvProbeStats } | null
+  /** Current 64x64x6 HDR environment reflection cubemap stats, or null if unavailable. */
+  readonly envProbeStats: EnvProbeStats | null
+  /** Forces a synchronous 6-face warmup on the next env probe update. */
+  invalidateEnvProbe(): void
 }
 
 export interface Moon {
@@ -1580,6 +1591,15 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const reflClassifyLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, reflClassifyLayout1] })
   const reflTraceLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, reflTraceLayout1, reflSkyLayout2] })
   const reflDenoiseLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, reflDenoiseLayout1] })
+  const envProbeLayout1 = device.createBindGroupLayout({
+    label: 'march-env-probe-bgl1',
+    entries: [
+      { binding: 1, visibility: C, buffer: {} },
+      { binding: 14, visibility: C, buffer: { type: 'uniform', minBindingSize: ENV_PROBE_PARAMS_BYTES } },
+      { binding: 15, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' } },
+    ],
+  })
+  const envProbeLayout = device.createPipelineLayout({ bindGroupLayouts: [reflWorldLayout0, envProbeLayout1, reflSkyLayout2] })
   // @group(2): 512-light 3D frustum-clustered light buffers (0..3) + textured gobo projection atlas (4..6, lights-cluster.ts).
   const shadeLayout2 = device.createBindGroupLayout({
     label: 'march-shade-cluster-bgl',
@@ -1721,6 +1741,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     mod && hasCompute
       ? device.createComputePipelineAsync({ label: 'march-refl-denoise', layout: reflDenoiseLayout, compute: { module: mod, entryPoint: 'cs_refl_denoise' } })
       : Promise.resolve(null)
+  const makeEnvProbePipeline = (mod: GPUShaderModule | null, night: boolean) =>
+    mod && hasCompute
+      ? device.createComputePipelineAsync({ label: `march-env-probe${night ? ' night' : ''}`, layout: envProbeLayout, compute: { module: mod, entryPoint: 'cs_env_probe', constants: { NIGHT: night ? 1 : 0 } } })
+      : Promise.resolve(null)
   const makeSunUpdater = () =>
     hasCompute && SUN_COMPUTE_ON
       ? createComputeSunUpdater(device, {
@@ -1801,7 +1825,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   })
 
   const initUseSplitRefl = defaultSplitRefl(true)
-  const [[initMirrors, initPlain], initSun, initBeam, initVisPodium, initVisPlain, initVisMirrors, initVisCoarsePlain, initVisFlatPlain, initVisEdgePlain, initVisCoarseMirrors, initVisFlatMirrors, initVisEdgeMirrors, initVisDepth, initHalfGbuf, initPatchVel, initReflClassify, initReflTraceDay, initReflTraceNight, initReflDenoise, initSunUpdater, initGtao, initVoxelizer] = await Promise.all([
+  const [[initMirrors, initPlain], initSun, initBeam, initVisPodium, initVisPlain, initVisMirrors, initVisCoarsePlain, initVisFlatPlain, initVisEdgePlain, initVisCoarseMirrors, initVisFlatMirrors, initVisEdgeMirrors, initVisDepth, initHalfGbuf, initPatchVel, initReflClassify, initReflTraceDay, initReflTraceNight, initReflDenoise, initEnvProbeDay, initEnvProbeNight, initEnvProbe, initSunUpdater, initGtao, initVoxelizer] = await Promise.all([
     shading(initMods.shadeMod, deferMirrors, gtaoWanted, initUseSplitRefl),
     sunning(initMods.sunMod),
     makeBeamPipeline(initMods.beamMod),
@@ -1821,6 +1845,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     makeReflTracePipeline(initMods.reflMod, false),
     makeReflTracePipeline(initMods.reflMod, true),
     makeReflDenoisePipeline(initMods.reflMod),
+    makeEnvProbePipeline(initMods.reflMod, false),
+    makeEnvProbePipeline(initMods.reflMod, true),
+    initMods.reflMod && hasCompute ? createEnvProbe(device) : Promise.resolve<EnvProbe | null>(null),
     makeSunUpdater(),
     gtaoWanted ? createGtao(device, gtaoMax, { halfRes: true, temporal: BUDGET.taaMeta }) : Promise.resolve<GtaoPass | null>(null),
     makeVoxelizer(),
@@ -1839,6 +1866,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let reflTraceDayPipe: GPUComputePipeline | null = initReflTraceDay
   let reflTraceNightPipe: GPUComputePipeline | null = initReflTraceNight
   let reflDenoisePipe: GPUComputePipeline | null = initReflDenoise
+  let envProbeDayPipe: GPUComputePipeline | null = initEnvProbeDay
+  let envProbeNightPipe: GPUComputePipeline | null = initEnvProbeNight
+  const envProbe: EnvProbe | null = initEnvProbe
+  let envProbeBind1: GPUBindGroup | null = null
+  const lastDrawAnchor: [number, number, number] = [0, 0, 0]
   let reflLoading: Promise<void> | null = null
   const ensureReflPipelines = () => {
     if (!hasCompute || behind || !splitReflOn) return
@@ -3920,7 +3952,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const compiled = performance.now() - began
       const useGtaoDefault = gtaoPass !== null
       const useSplitDefault = defaultSplitRefl(true)
-      const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPodium, nextVisPlain, nextVisMirrors, nextReflCls, nextReflDay, nextReflNight, nextReflDen, nextSunUpdater] = await Promise.all([
+      const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPodium, nextVisPlain, nextVisMirrors, nextReflCls, nextReflDay, nextReflNight, nextReflDen, nextEnvDay, nextEnvNight, nextSunUpdater] = await Promise.all([
         shading(nextMods.shadeMod, false, useGtaoDefault, useSplitDefault),
         sunning(nextMods.sunMod),
         makeBeamPipeline(nextMods.beamMod),
@@ -3931,6 +3963,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         makeReflTracePipeline(nextMods.reflMod, false),
         makeReflTracePipeline(nextMods.reflMod, true),
         makeReflDenoisePipeline(nextMods.reflMod),
+        makeEnvProbePipeline(nextMods.reflMod, false),
+        makeEnvProbePipeline(nextMods.reflMod, true),
         makeSunUpdater(),
       ])
       shadeModNow = nextMods.shadeMod
@@ -3943,6 +3977,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       reflTraceDayPipe = nextReflDay
       reflTraceNightPipe = nextReflNight
       reflDenoisePipe = nextReflDen
+      envProbeDayPipe = nextEnvDay
+      envProbeNightPipe = nextEnvNight
+      envProbe?.invalidate()
       reflNeedsReset = true
       if (nextSunUpdater) { sunUpdater?.destroy(); sunUpdater = nextSunUpdater }
       visPipelines.clear()
@@ -3990,6 +4027,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const marchFlags = podiumFast ? (flags | FLAT) : flags
       if (!isReadback) froxelsOwnFog = Boolean(extra?.froxelFogActive)
       const anchor = tell(view, to.size, marchFlags, time, starts)
+      if (!isReadback) {
+        lastDrawAnchor[0] = anchor[0]
+        lastDrawAnchor[1] = anchor[1]
+        lastDrawAnchor[2] = anchor[2]
+      }
       if (!isReadback) tubeLights.upload(anchor[0], anchor[1], anchor[2])
       const targetFormat: GPUTextureFormat = to.format ?? (isReadback ? pickFormat : format)
       const wantsMirrors = !isReadback && !podiumFast && (flags & MIRRORS) !== 0
@@ -4846,6 +4888,52 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         prevAspect = w / h
         hasPrevView = true
       }
+    },
+    get envProbeStats() { return envProbe?.stats ?? null },
+    invalidateEnvProbe() { envProbe?.invalidate() },
+    updateEnvProbe(encoder, worldPos, opts) {
+      if (opts?.podiumDarkroom || !envProbe || !hasCompute) return null
+      const useNight = lightsNow() > 0 || screen.up > 0
+      const pipe = useNight ? envProbeNightPipe : envProbeDayPipe
+      if (!pipe) return null
+      if (!reflWorldBind0) reflWorldBind0 = makeReflWorldBind0()
+      if (!reflSkyBind2) reflSkyBind2 = makeReflSkyBind2()
+      if (!envProbeBind1) {
+        envProbeBind1 = device.createBindGroup({
+          label: 'march-env-probe-bg1',
+          layout: envProbeLayout1,
+          entries: [
+            { binding: 1, resource: { buffer: shadeExtra } },
+            { binding: 14, resource: { buffer: envProbe.paramsBuffer } },
+            { binding: 15, resource: envProbe.mip0StorageView },
+          ],
+        })
+      }
+      const fogLvl = Math.max(fog, opts?.fog ?? 0)
+      const liftedPos: [number, number, number] = [worldPos[0], worldPos[1] + ENV_PROBE_LIFT_CELLS, worldPos[2]]
+      const plan = envProbe.plan({
+        worldPos: liftedPos,
+        anchor: lastDrawAnchor,
+        fineScale,
+        cameraCut: Boolean(opts?.cameraCut),
+        sunDir: sunMaps.s,
+        day,
+        fog: fogLvl,
+        rain,
+        cloud,
+      })
+      const fogLit = 0.16 + 0.84 * day
+      const fogTint: [number, number, number] = [0.68 * fogLit, 0.74 * fogLit, 0.82 * fogLit]
+      envProbe.writeParams(plan.originAnchorRel, plan.faceStart, plan.faceCount, opts?.shadows !== false, fogLvl, fogTint)
+      const pass = encoder.beginComputePass({ label: 'march-env-probe-trace', timestampWrites: opts?.timing })
+      pass.setPipeline(pipe)
+      pass.setBindGroup(0, reflWorldBind0)
+      pass.setBindGroup(1, envProbeBind1)
+      pass.setBindGroup(2, reflSkyBind2)
+      pass.dispatchWorkgroups(ENV_PROBE_SIZE >> 3, ENV_PROBE_SIZE >> 3, plan.faceCount)
+      pass.end()
+      envProbe.prefilterMips(encoder)
+      return { texture: envProbe.cubeView, sampler: envProbe.sampler, maxMip: ENV_PROBE_MIPS - 1, stats: envProbe.stats }
     },
   }
   return self

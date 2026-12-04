@@ -163,9 +163,18 @@ function buildMakingFromDoc(
   })
 
   const hero = vehicleHero(doc, url)
-  if (hero && variant?.name === 'navy') hero.paintMaterialId = 2
-  else if (hero && variant?.name === 'green') hero.paintMaterialId = 3
-  else if (hero && variant && variant.name !== 'white' && primaryKinds) {
+  if (hero && variant?.name === 'navy') {
+    // Pacific Blue Pearl metallic (EPFL RGL [1] Pearl flake tinted to Pacific Blue)
+    hero.paintMaterialId = 1
+    hero.tint = [0.05, 0.16, 0.42, 1]
+  } else if (hero && variant?.name === 'green') {
+    // Military Olive Satin wrap (EPFL RGL [2] Military green wrap with native Beer coatTint)
+    hero.paintMaterialId = 2
+  } else if (hero && variant?.name === 'black') {
+    // Jet Black deep obsidian gloss (EPFL RGL [4] Solid gloss + obsidian tint)
+    hero.paintMaterialId = 4
+    hero.tint = [0.014, 0.015, 0.018, 1]
+  } else if (hero && variant && variant.name !== 'white' && primaryKinds) {
     const counts = new Uint32Array(256)
     for (const kind of primaryKinds) if (kind & 128) counts[kind >>> 8]++
     let most = 0
@@ -493,16 +502,16 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         return { offset: front ? off(6.55,6.55,0) : off(-9.1,0.45,0), lookOffset: target, fov: 23 }
       }
       return [
-        { name: 'three-quarter', offset: off(d * 0.98, tall * 0.22 + 3.0, d * 0.80), lookOffset: [0, -0.5, 0], fov: 46 },
+        { name: 'three-quarter', offset: off(d * 0.80, tall * 0.18 + 2.4, d * 0.66), lookOffset: [0, -0.5, 0], fov: 41 },
         { name: 'three-quarter-high', offset: off(d * 1.15, tall * 0.9 + 5, d * 0.95), lookOffset: [0, 0, 0], fov: 56 },
-        { name: 'front', offset: off(len * 0.5 + 32, tall * 0.25 + 2, 0), lookOffset: [0, 0, 0], fov: 48 },
-        { name: 'rear', offset: off(-(len * 0.5 + 32), tall * 0.25 + 2, 0), lookOffset: [0, 0, 0], fov: 48 },
-        { name: 'side', offset: off(0, tall * 0.22 + 2, wide * 0.5 + 36), lookOffset: [0, 0, 0], fov: 48 },
+        { name: 'front', offset: off(len * 0.5 + 22, tall * 0.18 + 1.4, 0), lookOffset: [0, -0.3, 0], fov: 40 },
+        { name: 'rear', offset: off(-(len * 0.5 + 22), tall * 0.18 + 1.4, 0), lookOffset: [0, -0.3, 0], fov: 40 },
+        { name: 'side', offset: off(0, tall * 0.16 + 1.4, wide * 0.5 + 37), lookOffset: [0, -0.4, 0], fov: 41 },
         { name: 'top', offset: off(0, tall + d * 1.25, 2), lookOffset: [0, 0, 0], fov: 54 },
         { name: 'close', offset: off(d * 0.78, tall * 0.25 + 2.5, d * 0.62), lookOffset: [0, -0.4, 0], fov: 42 },
-        { name: 'close-front', offset: off(len * 0.5 + 22, 1.5, wide * 0.35 + 14), lookOffset: off(len * 0.25, -0.8, 0), fov: 42 },
+        { name: 'close-front', offset: off(len * 0.5 + 18, 1.4, wide * 0.35 + 11.5), lookOffset: off(len * 0.25, -0.8, 0), fov: 40 },
         { name: 'close-front-left', offset: off(len * 0.5 + 21, 2.2, -(wide * 0.38 + 15)), lookOffset: off(len * 0.22, -0.8, -2.5), fov: 42 },
-        { name: 'close-rear', offset: off(-(len * 0.5 + 24), 1.6, -(wide * 0.42 + 15)), lookOffset: off(-len * 0.12, -0.5, 0), fov: 44 },
+        { name: 'close-rear', offset: off(-(len * 0.5 + 19), 1.4, -(wide * 0.40 + 12)), lookOffset: off(-len * 0.12, -0.5, 0), fov: 40 },
         { name: 'close-side', offset: off(4, 1, wide * 0.5 + 24), lookOffset: [0, -1, 0], fov: 42 },
         { name: 'close-badge-front', ...badge(true) },
         { name: 'close-badge-rear', ...badge(false) },

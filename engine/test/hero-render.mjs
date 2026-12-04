@@ -77,7 +77,10 @@ try {
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
   const results = await page.evaluate(async ({ desc, real, realDent, rearLampLefts }) => {
-    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, OEM_MATERIALS, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
+    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
+    const { createEnvProbe, cubeFaceDirCpu, ENV_PROBE_CUBEMAP_BYTES, ENV_PROBE_VRAM_BYTES } = await import('/page/env-probe.ts')
+    const { GLOBALS_BYTES } = await import('/page/march.ts')
+    const { LIGHTS_BYTES } = await import('/page/lights.ts')
     const { clipHeroPlane, heroFaceCovered } = await import('/page/hero-vehicle.ts')
     const { CUT_PLANE } = await import('/page/skin-clip.ts')
     const { createWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
@@ -195,47 +198,135 @@ try {
       }
       return { col,surf,vel,behind,probe,coords,silhouette }
     }
-    const catalog = [
-      [.42,.025,.025, 0,.32,1,.05, .42,.025,.025,0],
-      [.62,.64,.66, .82,.28,1,.05, .24,.26,.29,2.5],
-      [.05,.16,.42, .75,.26,1,.045, .015,.045,.14,3],
-      [.055,.075,.045, .15,.38,.65,.24, .035,.05,.03,1.5],
-      [.55,.56,.56, 1,.04,0,.04, .55,.56,.56,0],
-      [.91,.92,.92, 1,.24,.5,.08, .91,.92,.92,0],
-      [.032,.033,.035, 0,.78,0,.50, .032,.033,.035,0],
-      [.040,.042,.045, 0,.58,0,.40, .040,.042,.045,0],
-      [.035,.037,.040, 0,.72,0,.50, .035,.037,.040,0],
-      [.02,.032,.030, 0,.04,1,.03, .02,.032,.030,0],
-    ]
-    expect('exact ten-entry OEM material catalog and independent HMS1 mapping',
-      OEM_MATERIALS.length === catalog.length &&
-      OEM_MATERIALS.every((m,i)=>vector([...m.baseColor,m.metallic,m.roughness,m.coatWeight,
-        m.coatRoughness,...m.flopColor,m.flopPower],catalog[i],0)) &&
+    // Verify the upgraded 10-entry EPFL RGL dual-lobe GGX catalog (tools/hms1/results/oem.wgsl) and layer mapping.
+    expect('exact ten-entry EPFL RGL OEM material catalog and independent HMS1 mapping',
+      OEM_MATERIALS.length === 10 &&
+      OEM_MATERIALS_PACKED.length === 10 &&
+      near(OEM_MATERIALS[0].gratingPeriodNm, 642.92896, 1e-3) && OEM_MATERIALS[0].iridescence === 1 &&
+      near(OEM_MATERIALS[1].gratingPeriodNm, 631.6051, 1e-3) && OEM_MATERIALS[1].iridescence === 1 &&
+      OEM_MATERIALS[2].coatTint[1] > OEM_MATERIALS[2].coatTint[0] && OEM_MATERIALS[2].coatTint[1] > OEM_MATERIALS[2].coatTint[2] &&
+      OEM_MATERIALS[3].anisotropy > 0.9 &&
+      near(OEM_MATERIALS[4].roughness, 0.16204336, 1e-4) &&
+      near(OEM_MATERIALS[5].roughness, 0.074839145, 1e-4) && OEM_MATERIALS[5].metallic === 1 &&
       JSON.stringify(OEM_LAYER_MATERIAL_ID) === JSON.stringify({
-        BODY_PAINT:0,GLASS:9,TRIM_MATTE:7,CHROME_METAL:4,LAMP:7,CABIN_SHELL:8,BADGE_PLATE:5,
-      }))
-    for (let id=0; id<=3; id++) {
+        BODY_PAINT: 4, GLASS: 9, TRIM_MATTE: 7, CHROME_METAL: 5, LAMP: 7, CABIN_SHELL: 8, BADGE_PLATE: 3,
+      }), { OEM_LAYER_MATERIAL_ID, m0: OEM_MATERIALS[0], m2: OEM_MATERIALS[2], m4: OEM_MATERIALS[4], m5: OEM_MATERIALS[5] })
+    const oemInterfCpu = (opd, ior, f0) => {
+      const w = 0.00628318531 * opd
+      const s = [1.6810, 1.7953, 2.2084, 2.2399].map((c, k) => Math.cos(w * c) * Math.exp(-w * w * [0.0043278, 0.0093046, 0.0066121, 0.0045282][k]))
+      const xyz = [s[0] * 0.8463 + s[3] * 0.1537, s[1], s[2]]
+      const fringe = [
+        (xyz[0] * 3.24045 - xyz[1] * 1.53714 - xyz[2] * 0.49853) / 1.20478,
+        (-xyz[0] * 0.96927 + xyz[1] * 1.87601 + xyz[2] * 0.04156) / 0.94830,
+        (xyz[0] * 0.05564 - xyz[1] * 0.20403 + xyz[2] * 1.05723) / 0.90884,
+      ]
+      const r = (ior - 1) / (ior + 1)
+      return f0.map((v, c) => {
+        const n = (1 + Math.sqrt(v)) / (1 - Math.sqrt(Math.min(v, 0.9999)))
+        const amp = (1 - r * r) * (n - ior) / (n + ior)
+        return Math.max(0, Math.min(1, r * r + amp * amp + 2 * r * amp * fringe[c]))
+      })
+    }
+    for (const id of [0, 1, 2, 4]) {
       const view = { eye:[140,7,0] }
       const { col, probe:[sample], coords } = await draw([pose(skin,{paintMaterialId:id,paintTint:id===2?[1,1,1,1]:undefined})],[[12,7]],
         { main:false, view })
-      const [r,g,b,metal,rough,coat,,fr,fg,fb,power] = catalog[id]
+      const m = OEM_MATERIALS[id]
       const [x,y] = coords[0]
       const nv = 3/Math.hypot(view.eye[0]-(x+.5)*30/128,view.eye[1]-(1-(y+.5)/96)*18,3)
-      const flop = power > 0 ? (1-nv)**power : 0
+      const flop = m.flopPower > 0 ? (1-nv)**m.flopPower : 0
       const schlick = f0 => f0+(1-f0)*(1-nv)**5
-      const env = [r,g,b].map((c,i)=>{
-        const base = c + ([fr,fg,fb][i]-c)*flop
-        return .42 * schlick(.04*(1-metal)+base*metal) * (1-schlick(.04)*coat)
-      })
-      expect('GPU selects OEM catalog '+id+' with its grazing BRDF', vector(col[0],[r,g,b,1]) &&
-        near(sample.roughness,rough) && near(sample.clearcoat.factor,coat) &&
-        vector(sample.env,env), {col,sample,env})
+      const baseCol = m.baseColor.map((c,i) => c + (m.flopColor[i]-c)*flop)
+      const f0 = baseCol.map(c => 0.04*(1-m.metallic) + c*m.metallic)
+      let baseF = f0.map(schlick)
+      if (m.iridescence > 0) {
+        const opd = m.gratingPeriodNm > 0
+          ? 2 * m.gratingPeriodNm * nv * Math.sqrt(Math.max(0, 1 - nv * nv))
+          : 2 * m.iridescenceThicknessNm * Math.sqrt(m.iridescenceIor * m.iridescenceIor - 1 + nv * nv)
+        const iridF = oemInterfCpu(opd, m.iridescenceIor, f0).map(schlick)
+        baseF = baseF.map((v,i) => v*(1-m.iridescence) + iridF[i]*m.iridescence)
+      }
+      const exitT = 1 - schlick(0.04) * m.coatWeight
+      let coatTrans = [exitT * exitT, exitT * exitT, exitT * exitT]
+      if (m.coatWeight > 0 && m.coatTint.some(v => v !== 1)) {
+        const pathSpec = 3 / Math.sqrt(1.25 + nv * nv)
+        coatTrans = coatTrans.map((v,i) => v * Math.max(m.coatTint[i], 0.001) ** (pathSpec * m.coatWeight))
+      }
+      const env = baseF.map((f,i) => 0.42 * f * coatTrans[i])
+      expect('GPU selects RGL OEM catalog '+id+' with dual-lobe BRDF, iridescence & Beer coatTint',
+        vector(col[0],[...m.baseColor,1]) &&
+        near(sample.roughness,m.roughness) && near(sample.clearcoat.factor,m.coatWeight) &&
+        vector(sample.env,env,0.004), {col,sample,env})
     }
-    const tinted = await draw([pose(skin,{paintMaterialId:0,paintTint:[.80,.81,.82,1]})],
+    const tinted = await draw([pose(skin,{paintMaterialId:4,paintTint:[.80,.81,.82,1]})],
       [[12,7],[6.5,13]],{ main:false })
-    expect('custom Alpine White keeps the gloss BRDF and does not change chrome',
-      vector(tinted.col[0],[.80,.81,.82,1]) && near(tinted.probe[0].roughness,.32) &&
-      vector(tinted.col[1],[.55,.56,.56,1]) && near(tinted.probe[1].roughness,.04),tinted.probe)
+    expect('custom Alpine White keeps the RGL Solid Gloss BRDF and does not change Chrome',
+      vector(tinted.col[0],[.80,.81,.82,1]) && near(tinted.probe[0].roughness,OEM_MATERIALS[4].roughness) &&
+      vector(tinted.col[1],[...OEM_MATERIALS[5].baseColor,1]) && near(tinted.probe[1].roughness,OEM_MATERIALS[5].roughness),tinted.probe)
+
+    // Verify 64x64x6 HDR cubemap face orientations (+X,-X,+Y,-Y,+Z,-Z), mip prefilter, and hero-mesh envProbeTex sampling.
+    const envProbe = await createEnvProbe(device)
+    const faceColors = [
+      [1.0, 0.1, 0.1, 1.0], // +X red
+      [0.1, 1.0, 0.1, 1.0], // -X green
+      [0.1, 0.2, 1.0, 1.0], // +Y blue
+      [0.9, 0.8, 0.1, 1.0], // -Y yellow
+      [0.1, 0.9, 0.9, 1.0], // +Z cyan
+      [0.9, 0.1, 0.9, 1.0], // -Z magenta
+    ]
+    const f32ToF16 = (val) => {
+      const f32 = new Float32Array([val])
+      const u32 = new Uint32Array(f32.buffer)[0]
+      const sign = (u32 >>> 16) & 0x8000
+      let exp = ((u32 >>> 23) & 0xff) - 112
+      let mant = (u32 >>> 13) & 0x3ff
+      if (exp <= 0) return sign
+      if (exp >= 31) return sign | 0x7c00
+      return sign | (exp << 10) | mant
+    }
+    for (let face = 0; face < 6; face++) {
+      const [r, g, b, a] = faceColors[face]
+      const texels = new Uint16Array(64 * 64 * 4)
+      const hr = f32ToF16(r), hg = f32ToF16(g), hb = f32ToF16(b), ha = f32ToF16(a)
+      for (let i = 0; i < 64 * 64; i++) {
+        texels[i*4] = hr; texels[i*4+1] = hg; texels[i*4+2] = hb; texels[i*4+3] = ha
+      }
+      device.queue.writeTexture(
+        { texture: envProbe.cubeTexture, mipLevel: 0, origin: [0, 0, face] },
+        texels,
+        { bytesPerRow: 64 * 8, rowsPerImage: 64 },
+        [64, 64, 1],
+      )
+    }
+    const pfEnc = device.createCommandEncoder()
+    envProbe.prefilterMips(pfEnc)
+    device.queue.submit([pfEnc.finish()])
+    await device.queue.onSubmittedWorkDone()
+    // Sample envProbeTex on a Chrome surface (layer 3 -> material 5, normal [0,0,-1], reflectionDir [0,0,-1] -> -Z magenta face!).
+    const dummyG = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })
+    const dummyL = device.createBuffer({ size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
+    const dummyS = device.createTexture({ size: [1,1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
+    const probeLighting = { globals: dummyG, sunMap: dummyS.createView({ dimension: '2d-array' }), localLights: dummyL }
+    const noProbe = await draw([pose(skin)], [[6.5, 13]], { main: false, debug: 'beauty', view: { lighting: probeLighting } })
+    const withProbe = await draw([pose(skin)], [[6.5, 13]], {
+      main: false, debug: 'beauty',
+      view: {
+        lighting: probeLighting,
+        envProbe: { texture: envProbe.cubeView, sampler: envProbe.sampler, weight: 1, maxMip: 4, exposureScale: 1, softboxGain: 0 },
+      },
+    })
+    // Verify cubeFaceDirCpu maps all 6 cardinal centers cleanly and -Z face (magenta: high R & B, low G) reflects strongly on Chrome!
+    const dirsOk = [
+      [1,0,0], [-1,0,0], [0,1,0], [0,-1,0], [0,0,1], [0,0,-1],
+    ].every((exp, face) => vector(cubeFaceDirCpu(face, 0.5, 0.5), exp, 1e-5))
+    expect('envProbeTex cubemap orientation, mip prefilter & colored hero-mesh reflection',
+      dirsOk && ENV_PROBE_CUBEMAP_BYTES === 261888 && ENV_PROBE_VRAM_BYTES === 327168 &&
+      withProbe.probe[0].env[0] > noProbe.probe[0].env[0] + 0.12 &&
+      withProbe.probe[0].env[2] > noProbe.probe[0].env[2] + 0.12 &&
+      withProbe.probe[0].env[0] > withProbe.probe[0].env[1] * 2.5 &&
+      withProbe.probe[0].env[2] > withProbe.probe[0].env[1] * 2.5,
+      { dirsOk, noProbe: noProbe.probe[0].env, withProbe: withProbe.probe[0].env })
+    dummyG.destroy(); dummyL.destroy(); dummyS.destroy(); envProbe.destroy()
     const guides = [[.32,.592],[.32,.365],[.74,.87],[.74,.17],[.90,.50]]
     const dark = [[.35,.482],[.68,.52],[.82,.52],[.555,.655]]
     const guidePoints = rearLampLefts.flatMap((x,i) => [...guides,...dark].map(([outward,y]) =>
@@ -339,10 +430,19 @@ try {
     bumperChild.release()
 
     const tint = [.14,.38,.11,1]
+    // Quad [[10,4],[10,6],[12,6],[12,4]] maps +Y -> +u and +X -> +v:
+    // (11,5) -> u=0.5,v=0.5 (ruby hub); (11,4.56) -> u=0.28,v=0.5 (p.x=-0.55, thick cobalt crescent);
+    // (11,5.44) -> u=0.72,v=0.5 (p.x=+0.55, open dark anodized side); (10.28,5) -> r=0.90 (brushed chrome CNC ring).
     const badge = await draw([pose(skin,{paintTint:tint,paintMaterialId:1})],
-      [[10.12,4.12],[11,5]],{size:[480,288],main:false,debug:'material'})
-    expect('roundel corners inherit the selected paint while the disc retains its enamel',
-      vector(badge.col[0],tint) && badge.col[1][0]>.55 && badge.col[1][1]<.07,badge.col)
+      [[10.12,4.12],[11,5],[11,4.56],[11,5.44],[10.28,5]],{size:[480,288],main:false,debug:'material'})
+    expect('roundel corners inherit paint, hub is ruby, un-mirrored blue crescent sits on u<0.5 with dark opening on u>0.5, and CNC ring is gleaming chrome',
+      vector(badge.col[0],tint) &&
+      badge.col[1][0]>.55 && badge.col[1][1]<.07 &&
+      badge.col[2][2]>.45 && badge.col[2][2]>badge.col[2][0]*4 &&
+      badge.col[3][2]<.10 && badge.col[3][0]<.10 &&
+      badge.col[4][0]>.75 && badge.col[4][1]>.78 && badge.col[4][2]>.80 &&
+      near(badge.probe[4].roughness, 0.14, 0.02),
+      { col: badge.col, ringRough: badge.probe[4].roughness })
 
     const carved = (x,y,z) => (x+.5-12)**2+(y+.5-7)**2+(z+.5-3)**2>2.4**2
     const hit = p => p.source === 'hero-solid'

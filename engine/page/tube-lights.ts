@@ -280,6 +280,100 @@ fn evalZebraDome(rVec: vec3f, nSpread: f32) -> vec3f {
   let band = smoothstep(-edge, edge, sin(phase));
   return mix(vec3f(0.014, 0.016, 0.020), vec3f(1.38, 1.42, 1.48), band);
 }
+
+// Smooth feathered rectangular softbox panel evaluator on a 2D plane.
+fn softboxRect(uv: vec2f, halfSize: vec2f, feather: f32) -> f32 {
+  let d = abs(uv) - halfSize;
+  let edge = max(d.x, d.y);
+  return 1.0 - smoothstep(-feather * 0.35, feather, edge);
+}
+
+// Analytic broad rectangular studio softbox IBL (overhead scrim, left/right flank walls with floor rolloff,
+// and front/rear fill panels tinted by the active studio rig). Active when darkBackdrop > 0.15 and not zebra-tunnel.
+fn evalStudioSoftboxes(p: vec3f, rVec: vec3f, rough: f32) -> vec3f {
+  let dark = tubeLights.header.y;
+  if (dark <= 0.15 || tubeLights.header.w > 1.2) { return vec3f(0.0); }
+  let nTubes = u32(tubeLights.header.x + 0.5);
+  let stage = tubeLights.stage.xyz;
+
+  // Derive directional rig tints directly from the active studio tubes so nfs-white, nfs-neon, and nfs-cyber
+  // automatically tint the overhead scrim, left/right flank walls, and front/rear fill panels cleanly.
+  var avgCol = vec3f(0.0);
+  var avgW = 0.0;
+  var leftCol = vec3f(0.0);
+  var leftW = 0.0;
+  var rightCol = vec3f(0.0);
+  var rightW = 0.0;
+  var topCol = vec3f(0.0);
+  var topW = 0.0;
+  for (var i = 0u; i < nTubes; i++) {
+    let tl = tubeLights.tubes[i];
+    if (tl.col.w <= 0.0 || tl.b.w <= 0.0) { continue; }
+    let w = min(tl.b.w, 4.0);
+    let mid = (tl.a.xyz + tl.b.xyz) * 0.5 - stage;
+    avgCol += tl.col.xyz * w;
+    avgW += w;
+    if (mid.z < -6.0) { leftCol += tl.col.xyz * w; leftW += w; }
+    else if (mid.z > 6.0) { rightCol += tl.col.xyz * w; rightW += w; }
+    if (mid.y > 20.0) { topCol += tl.col.xyz * w; topW += w; }
+  }
+  let baseTint = select(vec3f(0.94, 0.97, 1.0), avgCol / max(avgW, 1e-4), avgW > 0.01);
+  let leftTint = select(baseTint, leftCol / max(leftW, 1e-4), leftW > 0.01);
+  let rightTint = select(baseTint, rightCol / max(rightW, 1e-4), rightW > 0.01);
+  let topTint = select(baseTint, topCol / max(topW, 1e-4), topW > 0.01);
+
+  let lp = p - stage;
+  let r = clamp(rough, 0.02, 0.95);
+  let feather = mix(3.2, 26.0, r);
+  let roughGain = mix(1.0, 0.72, r);
+  var col = baseTint * (0.014 + 0.022 * clamp(rVec.y * 0.5 + 0.5, 0.0, 1.0));
+
+  // 1. Large Overhead Studio Softbox Scrim (y = 42.0 = 4.2 m above studio floor)
+  if (rVec.y > 0.04) {
+    let tTop = (42.0 - lp.y) / rVec.y;
+    if (tTop > 0.0 && tTop < 260.0) {
+      let hit = lp + rVec * tTop;
+      let rect = softboxRect(hit.xz, vec2f(44.0, 30.0), feather);
+      let scrimGrad = 0.76 + 0.24 * (1.0 - smoothstep(0.0, 32.0, abs(hit.z)));
+      let distAtten = 1.0 / (1.0 + tTop * tTop * 0.000018);
+      col += topTint * (rect * scrimGrad * distAtten * 0.48 * roughGain);
+    }
+  }
+
+  // 2. Left (-Z) & Right (+Z) Broad Studio Flank Light Walls (smooth vertical luminance rolloff toward floor)
+  if (abs(rVec.z) > 0.04) {
+    let sideSign = select(-1.0, 1.0, rVec.z > 0.0);
+    let wallZ = sideSign * 54.0;
+    let tSide = (wallZ - lp.z) / rVec.z;
+    if (tSide > 0.0 && tSide < 280.0) {
+      let hit = lp + rVec * tSide;
+      let rect = softboxRect(vec2f(hit.x, hit.y - 21.5), vec2f(52.0, 16.5), feather);
+      let floorRolloff = smoothstep(3.5, 16.5, hit.y) * (1.0 - smoothstep(32.0, 44.0, hit.y) * 0.30);
+      let horizonRibbon = 0.72 + 0.28 * exp(-pow((hit.y - 19.0) * 0.095, 2.0));
+      let distAtten = 1.0 / (1.0 + tSide * tSide * 0.000016);
+      let wallTint = select(leftTint, rightTint, sideSign > 0.0);
+      col += wallTint * (rect * floorRolloff * horizonRibbon * distAtten * 0.44 * roughGain);
+    }
+  }
+
+  // 3. Front (+X) & Rear (-X) Studio Fill Softboxes (catches rear glass, windshield, tailgate & bumper contours)
+  if (abs(rVec.x) > 0.04) {
+    let endSign = select(-1.0, 1.0, rVec.x > 0.0);
+    let wallX = endSign * 58.0;
+    let tEnd = (wallX - lp.x) / rVec.x;
+    if (tEnd > 0.0 && tEnd < 280.0) {
+      let hit = lp + rVec * tEnd;
+      let rect = softboxRect(vec2f(hit.z, hit.y - 20.5), vec2f(38.0, 15.5), feather);
+      let floorRolloff = smoothstep(3.5, 16.0, hit.y) * (1.0 - smoothstep(31.0, 42.0, hit.y) * 0.30);
+      let distAtten = 1.0 / (1.0 + tEnd * tEnd * 0.000016);
+      col += baseTint * (rect * floorRolloff * distAtten * 0.38 * roughGain);
+    }
+  }
+
+  // Smooth blend with darkBackdrop strength so transitions into/out of darkroom studio stay continuous.
+  let mask = smoothstep(0.15, 0.55, dark);
+  return col * mask;
+}
 `
 
 const TUBE_MESH_WGSL = /* wgsl */ `
