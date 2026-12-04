@@ -42,7 +42,7 @@ Or step by step:
 
 ```sh
 npm ci --prefix site && npm ci --prefix deploy
-npm --prefix engine run core && node engine/sf/build.mjs
+npm --prefix engine run core -- --release && node engine/sf/build.mjs
 npm --prefix site run build && node deploy/assemble.mjs
 (cd deploy && npx cf deploy --mode world)     # voxelwright.world from dist-world
 (cd deploy && npx cf deploy)                  # zahynailo.dev from dist

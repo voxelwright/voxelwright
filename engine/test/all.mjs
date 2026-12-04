@@ -49,6 +49,8 @@ let checks = [
   ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
   ['acoustics', 'node', ['test/acoustics.mjs'], false],
   ['wasm-pillars-ffi', 'node', ['test/wasm-pillars-ffi.mjs'], false],
+  ['ffi-abi', 'node', ['test/ffi-abi.mjs'], false],
+  ['wasm-parity', 'node', ['test/wasm-parity.mjs'], false],
   ['buffer-qa', 'node', ['--test', 'test/buffer-qa.mjs'], false, here, { noCore: true }],
   ['race-tuner', 'node', ['test/race-tuner.mjs'], false, here, { noCore: true }],
   ['pillars-ui', 'node', ['--test', 'test/pillars-ui.mjs'], false, here, { noCore: true }],
