@@ -1,6 +1,6 @@
 import { deflateRawSync } from 'node:zlib'
 import { getFineCore } from '../page/fine-core.ts'
-import { HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
+import { HERO_PART_ID, HMS1_ATLAS_SIDES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
 export { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
 
 export function stageHeroGeometry(positions, indices) {
@@ -38,7 +38,7 @@ export const HERO_SUBROLE = Object.freeze({
   GENERIC: 0, LAMP_FL: 1, LAMP_FR: 2, LAMP_RL: 3, LAMP_RR: 4, ROUNDEL: 5, PLATE_FRONT: 6, PLATE_REAR: 7, FRIT: 8, SHUTLINE: 9, COCKPIT_DISPLAY: 8, GRILLE_INTAKE: 9,
 })
 
-const ATLAS_LENGTH = 128 * 128 * 4
+const ATLAS_LENGTHS = HMS1_ATLAS_SIDES.map((side) => side * side * 4)
 
 function hmsInput(length) {
   const core = getFineCore()
@@ -56,12 +56,13 @@ export function validateHeroMesh(data) {
   if (!core.hms_validate()) throw new Error('invalid HMS1 payload')
 }
 
-/** Pack eight float attributes (xyz, normal, uv) plus four byte tags per vertex. */
+/** Pack eight float attributes (xyz, normal, uv) plus four byte tags per vertex, and one square RGBA8 atlas whose
+ * side is one of HMS1_ATLAS_SIDES (128 x 128 unless a sub-mesh's albedo blocks need 256 x 256). */
 export function packHeroMesh({ vertices, tags, ranges, indices, atlas }) {
   const vertexCount = vertices.length / 8
   const rangeCount = ranges.length / 4
   if (!Number.isInteger(vertexCount) || tags.length !== vertexCount * 4
-    || !Number.isInteger(rangeCount) || atlas.length !== ATLAS_LENGTH
+    || !Number.isInteger(rangeCount) || !ATLAS_LENGTHS.includes(atlas.length)
     || !(vertices instanceof Float32Array) || !(ranges instanceof Uint32Array)
     || !(indices instanceof Uint16Array) || !(tags instanceof Uint8Array) || !(atlas instanceof Uint8Array)) {
     throw new Error('HMS1 input arrays have inconsistent types or lengths')

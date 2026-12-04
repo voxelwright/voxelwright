@@ -103,6 +103,17 @@ const SUV_PIXELS: readonly [number, number] = [1024, 480]
 const CLUSTER_PIXELS: readonly [number, number] = [512, 220]
 const HUB_BADGE_PIXELS: readonly [number, number] = [192, 192]
 
+/**
+ * Canvas pixels for a baked display quad of `aspect` (width / height): `height` rows and as many columns, in
+ * steps of 16 within [minWidth, maxWidth], so a 3.3:1 modular-cockpit display paints square pixels (1600 x 480)
+ * instead of stretching a 2.13:1 canvas across it.
+ */
+export function anchoredPixels(aspect: number, height: number, minWidth: number, maxWidth: number): readonly [number, number] {
+  const wide = Number.isFinite(aspect) && aspect > 0 ? Math.round((height * aspect) / 16) * 16 : minWidth
+  return [Math.max(minWidth, Math.min(maxWidth, wide)), height]
+}
+const anchorAspect = (anchor: CockpitQuadAnchor) => anchor.halfW / anchor.halfH
+
 /** One live screen quad from a baked anchor, oriented like `computeCarPlayScreenLocal` for the vehicle's front. */
 export function cockpitQuadSpec(profile: CarPlayProfile, anchor: CockpitQuadAnchor, front: number | undefined, pixels: readonly [number, number]): CarPlayScreenSpec {
   const lean = (anchor.leanDeg * Math.PI) / 180, cosL = Math.cos(lean), sinL = Math.sin(lean)
@@ -156,7 +167,10 @@ export function computeCarPlayScreenLocal(
     anchor?: CockpitQuadAnchor
   },
 ): CarPlayScreenSpec {
-  if (opts.anchor) return cockpitQuadSpec(profile, opts.anchor, opts.front, profile === 'saloon' ? SALOON_PIXELS : SUV_PIXELS)
+  if (opts.anchor) {
+    const base = profile === 'saloon' ? SALOON_PIXELS : SUV_PIXELS
+    return cockpitQuadSpec(profile, opts.anchor, opts.front, anchoredPixels(anchorAspect(opts.anchor), base[1], 768, 1600))
+  }
   const [ex, ey, ez] = [opts.eye[0] / M, opts.eye[1] / M, opts.eye[2] / M]
   const out = opts.outside
   const middle = (out.low[2] + out.size[2] / out.per / 2) / M
@@ -854,8 +868,9 @@ export function paintCarPlay(
   h: number,
   state: CarPlayPaintState,
 ): { mapBlitted: boolean } {
-  const lw = 512
   const lh = state.profile === 'saloon' ? 300 : 240
+  // The SUV layout keeps square logical pixels on a wider anchored canvas: the live map takes the extra width.
+  const lw = state.profile === 'saloon' ? 512 : Math.max(512, Math.round((lh * w) / h))
   const sx = w / lw, sy = h / lh
   const outerR = (state.profile === 'saloon' ? 16 : 12) * Math.min(sx, sy)
   const media = radioDisplayOf(state.radio)
@@ -1081,10 +1096,9 @@ export function paintCarPlay(
       }
     }
   } else {
-    // ── SUV WIDESCREEN LAYOUT (logical 512 × 240 @ 1024×480): Bold Split (Live Map | Telemetry + Radio) ──
-    mapBlitted = drawLiveMapCard(ctx, 6, 6, 286, lh - 12, 11, state, true)
-
-    const rx = 298, rw = lw - rx - 6
+    // ── SUV WIDESCREEN LAYOUT (logical 512+ × 240 @ 1024×480 or wider): Bold Split (Live Map | Telemetry + Radio) ──
+    const rx = lw - 214, rw = lw - rx - 6
+    mapBlitted = drawLiveMapCard(ctx, 6, 6, rx - 12, lh - 12, 11, state, true)
 
     // Top telemetry strip: Speed + Gear Pill + Bold SF Clock (no tiny signal bar clutter).
     ctx.fillStyle = '#111827'
@@ -1239,13 +1253,27 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   const scr: Screens = await screensOf(opts.device, opts.format)
   const style = { ground: '#0a0d14', ink: '#f8fafc', glows: true, glow: 0.35, dim: 0.92 }
   const hubStyle = { ground: 'transparent', ink: '#ffffff', glows: false, least: 0.34 }
-  const saloonScreen: Screen = scr.add({ pixels: [SALOON_PIXELS[0], SALOON_PIXELS[1]], both: false, style })
-  const suvScreen: Screen = scr.add({ pixels: [SUV_PIXELS[0], SUV_PIXELS[1]], both: false, style })
-  const clusterScreen: Screen = scr.add({ pixels: [CLUSTER_PIXELS[0], CLUSTER_PIXELS[1]], both: false, style })
+  // A screen's texture size is fixed when it is added, so each (role, pixel size) gets its own screen: the stock
+  // saloon, SUV and cluster sizes up front, and an anchored modular-cockpit size the first time one is driven.
+  const pool = new Map<string, Screen>()
+  const screenOf = (role: 'main' | 'cluster', pixels: readonly [number, number]): Screen => {
+    const key = `${role}:${pixels[0]}x${pixels[1]}`
+    let screen = pool.get(key)
+    if (!screen) {
+      screen = scr.add({ pixels: [pixels[0], pixels[1]], both: false, style })
+      screen.hidden = true
+      pool.set(key, screen)
+    }
+    return screen
+  }
+  /** Hide every screen of `role` except `keep`. */
+  const hideRole = (role: 'main' | 'cluster', keep: Screen | null = null) => {
+    for (const [key, screen] of pool) if (key.startsWith(`${role}:`) && screen !== keep) screen.hidden = true
+  }
+  screenOf('main', SALOON_PIXELS)
+  screenOf('main', SUV_PIXELS)
+  screenOf('cluster', CLUSTER_PIXELS)
   const hubBadgeScreen: Screen = scr.add({ pixels: [HUB_BADGE_PIXELS[0], HUB_BADGE_PIXELS[1]], both: false, style: hubStyle })
-  saloonScreen.hidden = true
-  suvScreen.hidden = true
-  clusterScreen.hidden = true
   hubBadgeScreen.hidden = true
   let hubBadgePainted = false
 
@@ -1266,6 +1294,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
   let active = false
   let visible = false
   let docked = false
+  let activePixels: readonly [number, number] | null = null
   let activeProfile: CarPlayProfile | null = null
   let vehicleName: string | null = null
   let paints = 0
@@ -1292,7 +1321,9 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     const cockpit = thing.hero?.cockpit
     const front = thing.motor.front
     const spec = computeCarPlayScreenLocal(profile, { eye, outside, front, ...(cockpit?.screen ? { anchor: cockpit.screen } : {}) })
-    const clusterSpec = cockpit?.cluster ? cockpitQuadSpec(profile, cockpit.cluster, front, CLUSTER_PIXELS) : computeClusterLocal(profile, { eye, outside, front })
+    const clusterSpec = cockpit?.cluster
+      ? cockpitQuadSpec(profile, cockpit.cluster, front, anchoredPixels(anchorAspect(cockpit.cluster), CLUSTER_PIXELS[1], 384, 800))
+      : computeClusterLocal(profile, { eye, outside, front })
     const hubBadgeSpec = cockpit?.hub === null ? undefined
       : cockpit?.hub ? cockpitQuadSpec(profile, cockpit.hub, front, HUB_BADGE_PIXELS) : computeHubBadgeLocal(profile, { eye, front })
     const next = { eyeKey, spec, clusterSpec, hubBadgeSpec }
@@ -1312,7 +1343,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     cameraViews() {
       const kind = displayCamera()
       if (!cameraVehicle || !kind) return []
-      const [w, h] = activeProfile === 'suv' ? SUV_PIXELS : SALOON_PIXELS
+      const [w, h] = activePixels ?? (activeProfile === 'suv' ? SUV_PIXELS : SALOON_PIXELS)
       return [{ ...carPlayCameraView(kind, cameraVehicle.thing, cameraVehicle.part), aspect: w / h }]
     },
     get state(): CarPlayStatus {
@@ -1327,7 +1358,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         at: [curAt[0], curAt[1], curAt[2]],
         hu: [curHu[0], curHu[1], curHu[2]],
         hv: [curHv[0], curHv[1], curHv[2]],
-        pixels: activeProfile === 'saloon' ? SALOON_PIXELS : activeProfile === 'suv' ? SUV_PIXELS : null,
+        pixels: activePixels,
       }
     },
     frame(nowMs, timeSec, viewEye) {
@@ -1341,10 +1372,10 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         active = false
         visible = false
         activeProfile = null
+        activePixels = null
         vehicleName = null
-        saloonScreen.hidden = true
-        suvScreen.hidden = true
-        clusterScreen.hidden = true
+        hideRole('main')
+        hideRole('cluster')
         hubBadgeScreen.hidden = true
         syncDock(false, mm)
         return
@@ -1356,10 +1387,10 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         active = false
         visible = false
         activeProfile = null
+        activePixels = null
         vehicleName = null
-        saloonScreen.hidden = true
-        suvScreen.hidden = true
-        clusterScreen.hidden = true
+        hideRole('main')
+        hideRole('cluster')
         hubBadgeScreen.hidden = true
         syncDock(false, mm)
         return
@@ -1371,6 +1402,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
 
       active = true
       activeProfile = spec.profile
+      activePixels = spec.pixels
       vehicleName = riding.name
 
       const inside = opts.living.inside
@@ -1386,9 +1418,8 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       }
       visible = show && !mapOpen
 
-      const targetScreen = spec.profile === 'saloon' ? saloonScreen : suvScreen
-      const otherScreen = spec.profile === 'saloon' ? suvScreen : saloonScreen
-      otherScreen.hidden = true
+      const targetScreen = screenOf('main', spec.pixels)
+      hideRole('main', targetScreen)
       targetScreen.hidden = !visible
       if (visible) cameraScreen = targetScreen
       targetScreen.at[0] = curAt[0]; targetScreen.at[1] = curAt[1]; targetScreen.at[2] = curAt[2]
@@ -1396,8 +1427,10 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       targetScreen.hv[0] = curHv[0]; targetScreen.hv[1] = curHv[1]; targetScreen.hv[2] = curHv[2]
 
       const showCluster = Boolean(visible && inside && clusterSpec)
-      clusterScreen.hidden = !showCluster
-      if (showCluster && clusterSpec) {
+      const clusterScreen = clusterSpec ? screenOf('cluster', clusterSpec.pixels) : null
+      hideRole('cluster', clusterScreen)
+      if (clusterScreen) clusterScreen.hidden = !showCluster
+      if (showCluster && clusterSpec && clusterScreen) {
         transformCarPlayScreenWorld(clusterSpec, p0, clAt, clHu, clHv)
         clusterScreen.at[0] = clAt[0]; clusterScreen.at[1] = clAt[1]; clusterScreen.at[2] = clAt[2]
         clusterScreen.hu[0] = clHu[0]; clusterScreen.hu[1] = clHu[1]; clusterScreen.hu[2] = clHu[2]
@@ -1434,7 +1467,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
 
       // Repaint immediately on discrete UI state changes (radio, gear, destination, profile, cabin view),
       // at ~20 Hz inside the cabin, or ~4 Hz when seen from the exterior chase camera.
-      const sig = `${inside ? 1 : 0}|${spec.profile}|${gearLabel}|${dest?.name ?? ''}|${radioState?.provider ?? ''}:${radioState?.station?.id ?? ''}:${radioState?.track?.title ?? ''}:${radioState?.playing ? 1 : 0}`
+      const sig = `${inside ? 1 : 0}|${spec.profile}|${spec.pixels[0]}x${spec.pixels[1]}|${gearLabel}|${dest?.name ?? ''}|${radioState?.provider ?? ''}:${radioState?.station?.id ?? ''}:${radioState?.track?.title ?? ''}:${radioState?.playing ? 1 : 0}`
       const paintIntervalMs = inside ? PAINT_INTERVAL_MS : EXTERIOR_PAINT_INTERVAL_MS
       if (sig === lastSignature && nowMs - lastPaintMs < paintIntervalMs) return
       lastSignature = sig
@@ -1469,7 +1502,7 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
         const res = paintCarPlay(pen, pw, ph, paintState)
         mapBlitted = res.mapBlitted
       })
-      if (showCluster) {
+      if (showCluster && clusterScreen) {
         clusterScreen.paint((pen, pw, ph) => {
           paintRichterCluster(pen, pw, ph, paintState)
         })
@@ -1484,9 +1517,8 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     },
     destroy() {
       syncDock(false, opts.minimap())
-      saloonScreen.destroy()
-      suvScreen.destroy()
-      clusterScreen.destroy()
+      for (const screen of pool.values()) screen.destroy()
+      pool.clear()
       hubBadgeScreen.destroy()
       active = false
       visible = false

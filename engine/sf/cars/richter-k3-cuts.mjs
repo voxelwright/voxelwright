@@ -304,7 +304,7 @@ export function richterK3Modules(dir = RICHTER_K3_MODULES_DIR) {
   const subs = []
   if (dash) {
     subs.push({ file: dash, opts: {
-      slot: 'cockpit', id: 'cockpit-dash', part: HERO_PART_ID.COCKPIT, visibility: 'cabin', targetTris: 8000, rotateY: -90,
+      slot: 'cockpit', id: 'cockpit-dash', part: HERO_PART_ID.COCKPIT, visibility: 'cabin', targetTris: 16_000, rotateY: -90,
       anchor: { from: [...DASH_HOOD_GLB], to: [...DASH_HOOD] }, scale: DASH_SCALE,
       warp: [
         { axis: 'x', points: [[125.6, 125.6], [141, 127.5]] },
@@ -316,7 +316,7 @@ export function richterK3Modules(dir = RICHTER_K3_MODULES_DIR) {
   if (wheel) {
     // The GLB's rim already leans 14.7 degrees (top toward -z, its column side); 7.3 more makes cabin.mjs's 22.
     subs.push({ file: wheel, opts: {
-      slot: 'cockpit', id: 'steering-wheel', part: HERO_PART_ID.COCKPIT, visibility: 'cabin', targetTris: 7000, rotateY: -90, rotateZ: WHEEL_TILT - 14.7,
+      slot: 'cockpit', id: 'steering-wheel', part: HERO_PART_ID.COCKPIT, visibility: 'cabin', targetTris: 12_000, rotateY: -90, rotateZ: WHEEL_TILT - 14.7,
       anchor: { from: [0, 0.505, 0.038], to: [...WHEEL_CENTRE] }, scale: 14.2,
     } })
   }
@@ -324,7 +324,7 @@ export function richterK3Modules(dir = RICHTER_K3_MODULES_DIR) {
     // Seat back's front at 0.7 GLB units up stands where cabin.mjs put it; narrower than the GLB (the K3's seats
     // are 24 cells apart), and its rails reach the floor.
     const opts = {
-      slot: 'cockpit', part: HERO_PART_ID.COCKPIT, visibility: 'cabin', targetTris: 5500, rotateY: 90,
+      slot: 'cockpit', part: HERO_PART_ID.COCKPIT, visibility: 'cabin', targetTris: 7_500, rotateY: 90,
       anchor: { from: [-0.043, 0.7, -0.22], to: [93.2, 44.6, 32.92] }, scale: [38, 38, 24],
       warp: [{ axis: 'y', points: [[18, 16.2], [20, 20]] }],
     }
@@ -332,14 +332,14 @@ export function richterK3Modules(dir = RICHTER_K3_MODULES_DIR) {
   }
   if (engine) {
     subs.push({ file: engine, opts: {
-      slot: 'engineBay', id: 'engine-i6', part: HERO_PART_ID.ENGINE_BAY, visibility: 'engineBay', targetTris: 8000, rotateY: 90,
+      slot: 'engineBay', id: 'engine-i6', part: HERO_PART_ID.ENGINE_BAY, visibility: 'engineBay', targetTris: 12_000, rotateY: 90,
       box: [136.5, 180.5, 15.5, 38.5, 21.5, 68.5],
     } })
   }
   if (!subs.length && !rim) return null
   return {
     subs,
-    ...(rim ? { rim: { file: rim, opts: { targetTris: 1800, rimRadius: 0.705, faceZ0: -0.22, faceZ1: 0.45 } } } : {}),
+    ...(rim ? { rim: { file: rim, opts: { targetTris: 3_200, rimRadius: 0.705, faceZ0: -0.22, faceZ1: 0.45 } } } : {}),
     ...(dash || wheel ? { cockpit: cockpitAnchors({ dash, wheel }) } : {}),
   }
 }

@@ -6,12 +6,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
-  HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, MAX_HMS_TRIANGLES, MODULAR_PART_START, MAX_HERO_PART_ID,
+  HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HMS1_ATLAS_SIDES, MAX_HMS_TRIANGLES, MODULAR_PART_START, MAX_HERO_PART_ID,
 } from '../page/hero-limits.mjs'
 import { readGlb } from './bake-mesh.mjs'
 import { heroSurface, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from './hero-mesh.mjs'
 
-const ATLAS_SIDE = 128
+// The detail look-up atlas of an untextured sub-mesh stays 128 x 128; an albedo atlas takes the smallest allowed
+// side (HMS1_ATLAS_SIDES) whose 2x2 blocks hold every reduced triangle pair.
+const ATLAS_SIDE = HMS1_ATLAS_SIDES[0]
 const LAYER = Object.freeze({ PAINT: 0, GLASS: 1, TRIM_MATTE: 2, CHROME_METAL: 3, LAMP: 4 })
 const SLOTS = new Set(['cockpit', 'engineBay', 'rim', 'boltOn'])
 const VISIBILITY = new Set(['always', 'cabin', 'engineBay', 'wheel'])
@@ -22,7 +24,7 @@ const f16 = Math.f16round ?? ((x) => x)
 
 export const DEFAULT_MODULE_CACHE = join(homedir(), '.village', 'engine', 'bake-cache')
 // Bumped by hand for changes outside this file that alter a bake; this file's own source is hashed in too.
-const CACHE_VERSION = 'hero-modules:3'
+const CACHE_VERSION = 'hero-modules:4'
 let selfDigest = null
 const digests = new Map()
 
@@ -144,7 +146,11 @@ function bounds(positions) {
   return { min, max }
 }
 
-function dropDegenerate(positions, indices, keep = null) {
+// Rust's source surface (`hero_surface.rs`) rejects only triangles whose f32 cross product is zero.
+const ZERO_AREA = 1e-30
+
+/** Drop triangles with a repeated corner or a squared cross product at or below `minCross2`; `kept` maps back. */
+function dropDegenerate(positions, indices, keep = null, minCross2 = 1e-14) {
   const out = [], kept = []
   for (let f = 0; f < indices.length / 3; f++) {
     const [a, b, c] = [0, 1, 2].map((k) => indices[f * 3 + k])
@@ -153,7 +159,7 @@ function dropDegenerate(positions, indices, keep = null) {
     const [pa, pb, pc] = [p(a), p(b), p(c)]
     const e = pb.map((x, i) => x - pa[i]), g = pc.map((x, i) => x - pa[i])
     const n = [e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]]
-    if (!(n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > 1e-14)) continue
+    if (!(n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > minCross2)) continue
     out.push(a, b, c)
     kept.push(keep ? keep[f] : f)
   }
@@ -206,18 +212,46 @@ export function clusterDecimate(positions, indices, labels, target) {
   return { positions: pos, indices: clean.indices, labels: Uint8Array.from(clean.kept, (f) => labelOf.get(f)), source: clean.kept, resolution: best.res }
 }
 
-/** Reduce to at most `target` triangles: QEM when the soup is closed and manifold, cluster decimation otherwise. */
-function reduceSoup(positions, indices, labels, target) {
+// Rust's topology and QEM weld corners on a 0.001-unit grid. A 14-cell steering wheel or the 0.72-radius unit rim
+// has real bevel corners closer than that, so welding there collapses edges and makes a sound mesh look open.
+// Reduction runs in a uniform frame where the soup's largest extent is QEM_SPAN units.
+const QEM_SPAN = 100
+
+function qemFrame(positions) {
+  const { min, max } = bounds(positions)
+  const centre = min.map((x, i) => (x + max[i]) / 2)
+  return { centre, scale: QEM_SPAN / Math.max(1e-9, ...max.map((x, i) => x - min[i])) }
+}
+const intoFrame = (positions, { centre, scale }) => Float32Array.from(positions, (x, i) => (x - centre[i % 3]) * scale)
+const outOfFrame = (positions, { centre, scale }) => Float32Array.from(positions, (x, i) => x / scale + centre[i % 3])
+
+/**
+ * Reduce to at most `target` triangles: QEM in the QEM_SPAN frame when the soup is closed and manifold there, else
+ * deterministic cluster decimation of its non-degenerate triangles. `source` (cluster only) and `fallback` (why QEM
+ * did not run) are in terms of the input triangles.
+ */
+export function reduceSoup(positions, indices, labels, target) {
   if (indices.length / 3 <= target) return { positions, indices, labels, method: 'none' }
+  const frame = qemFrame(positions)
+  let fallback
   try {
-    const { components } = inspectHeroTopology(positions, indices)
-    if (components.every((c) => c.invalidEdges === 0)) {
-      const reduced = reduceHeroExterior(positions, indices, labels, target)
-      if (reduced.indices.length / 3 <= target) return { ...reduced, method: 'qem' }
+    const framed = intoFrame(positions, frame)
+    const invalid = inspectHeroTopology(framed, indices).components.reduce((n, c) => n + c.invalidEdges, 0)
+    if (invalid) fallback = `${invalid} open or non-manifold edges`
+    else {
+      const reduced = reduceHeroExterior(framed, indices, labels, target)
+      if (reduced.indices.length / 3 <= target) return { ...reduced, positions: outOfFrame(reduced.positions, frame), method: 'qem' }
+      fallback = `QEM stopped at ${reduced.indices.length / 3} triangles`
     }
-  } catch { /* non-manifold, degenerate or open: the cluster fallback below handles any soup */ }
-  const cluster = clusterDecimate(positions, indices, labels, target)
-  return { positions: cluster.positions, indices: cluster.indices, labels: cluster.labels, source: cluster.source, method: 'cluster', resolution: cluster.resolution }
+  } catch (error) {
+    fallback = error instanceof Error ? error.message : String(error)
+  }
+  const clean = dropDegenerate(positions, indices)
+  const cluster = clusterDecimate(positions, clean.indices, Uint8Array.from(clean.kept, (f) => labels[f]), target)
+  return {
+    positions: cluster.positions, indices: cluster.indices, labels: cluster.labels, source: cluster.source.map((f) => clean.kept[f]),
+    method: 'cluster', resolution: cluster.resolution, fallback,
+  }
 }
 
 /** Area-weighted smooth normals per vertex. */
@@ -238,11 +272,13 @@ function vertexNormals(positions, indices) {
   return normals
 }
 
-/** Transfer each reduced triangle's look from the closest source triangle (QEM output has no source ids). */
-function sourceTriangles(src, reduced) {
+/**
+ * The input triangle each reduced triangle takes its look from: cluster output carries it, an unreduced mesh is the
+ * identity, and QEM output asks `lookup` (a `heroSurface` over `surface`, whose `kept` maps back to the input).
+ */
+function sourceTriangles(surface, lookup, reduced) {
   if (reduced.source) return reduced.source
   if (reduced.method === 'none') return Array.from({ length: reduced.indices.length / 3 }, (_, f) => f)
-  const lookup = heroSurface(src.positions, src.indices, src.labels)
   const queries = new Float32Array(reduced.indices.length / 3 * 7)
   for (let f = 0; f < reduced.indices.length / 3; f++) {
     const c = [0, 1, 2].map((k) => (reduced.positions[reduced.indices[f * 3] * 3 + k]
@@ -250,7 +286,7 @@ function sourceTriangles(src, reduced) {
     queries.set([...c, 0, 0, 0, reduced.labels[f]], f * 7)
   }
   const hits = lookup(queries, -1)
-  return Array.from({ length: reduced.indices.length / 3 }, (_, f) => Math.max(0, hits[f * 5]))
+  return Array.from({ length: reduced.indices.length / 3 }, (_, f) => surface.kept[Math.max(0, hits[f * 5])])
 }
 
 /** Turn `deg` about +Y (x' = cos x + sin z), then tilt `tiltDeg` about +Z with positive tipping +Y toward +X. */
@@ -325,7 +361,8 @@ function sampleAlbedo(glb, u, v, radius) {
  * block holding the four corner colours sampled from the source surface; corner UVs sit on the block's texel
  * centres, so bilinear filtering at mip 0 is exactly a per-vertex (Gouraud) blend and never reads another block.
  * A lone triangle stores c10 + c01 - c00 in its fourth texel, which makes the bilinear blend exactly linear.
- * Returns null when the triangles need more than the atlas's 4096 blocks.
+ * The atlas takes the smallest HMS1 side whose (side / 2)^2 blocks hold them all (128: 4,096; 256: 16,384) and
+ * returns null when even the largest is full.
  */
 function albedoBlocks(triangles, vertexRgba) {
   const edgeOwner = new Map(), paired = new Int32Array(triangles.length).fill(-1)
@@ -347,13 +384,14 @@ function albedoBlocks(triangles, vertexRgba) {
     const s = triangles[mate].find((v) => v !== p && v !== q)
     blocks.push({ t, mate, corners: [r, p, q, s] })
   }
-  if (blocks.length > (ATLAS_SIDE / 2) ** 2) return null
-  const atlas = new Uint8Array(ATLAS_SIDE * ATLAS_SIDE * 4)
+  const side = HMS1_ATLAS_SIDES.find((n) => blocks.length <= (n / 2) ** 2)
+  if (side === undefined) return null
+  const atlas = new Uint8Array(side * side * 4)
   const uvOf = [] // per output triangle: [[vertex, u, v] x3]
-  const texel = (bx, by, i, j) => [(2 * bx + i + 0.5) / ATLAS_SIDE, (2 * by + j + 0.5) / ATLAS_SIDE]
+  const texel = (bx, by, i, j) => [(2 * bx + i + 0.5) / side, (2 * by + j + 0.5) / side]
   blocks.forEach(({ t, mate, corners }, k) => {
-    const bx = k % (ATLAS_SIDE / 2), by = Math.floor(k / (ATLAS_SIDE / 2))
-    const put = (i, j, rgba) => atlas.set(rgba.map((x) => Math.max(0, Math.min(255, Math.round(x)))), ((2 * by + j) * ATLAS_SIDE + 2 * bx + i) * 4)
+    const bx = k % (side / 2), by = Math.floor(k / (side / 2))
+    const put = (i, j, rgba) => atlas.set(rgba.map((x) => Math.max(0, Math.min(255, Math.round(x)))), ((2 * by + j) * side + 2 * bx + i) * 4)
     if (mate === undefined) {
       const [a, b, c] = corners.map((v) => vertexRgba[v])
       put(0, 0, a); put(1, 0, b); put(0, 1, c); put(1, 1, b.map((x, i) => x + c[i] - a[i]))
@@ -366,7 +404,7 @@ function albedoBlocks(triangles, vertexRgba) {
     uvOf[t] = triangles[t].map((v) => [v, ...at[v]])
     uvOf[mate] = triangles[mate].map((v) => [v, ...at[v]])
   })
-  return { atlas, uvOf, blocks: blocks.length, pairs: blocks.filter((b) => b.mate !== undefined).length }
+  return { atlas, side, uvOf, blocks: blocks.length, pairs: blocks.filter((b) => b.mate !== undefined).length }
 }
 
 /** Place the GLB in the parent's fine rest grid: anchor + scale (+ warp), else uniform box fit. */
@@ -444,7 +482,7 @@ function bakeHeroSubMeshFresh(glb, {
   if (!triangles) throw new Error(`hero sub-mesh "${id}" GLB has no triangles`)
 
   const positions = placeSub(id, glb, { box, anchor, scale, warp, rotateY, rotateZ })
-  let indices = Uint32Array.from(glb.indices)
+  const indices = Uint32Array.from(glb.indices)
   if (mirrorZ !== null) {
     if (!Number.isFinite(mirrorZ)) throw new Error(`hero sub-mesh "${id}" mirrorZ must be finite`)
     for (let i = 2; i < positions.length; i += 3) positions[i] = 2 * mirrorZ - positions[i]
@@ -454,15 +492,16 @@ function bakeHeroSubMeshFresh(glb, {
   // Classify each source triangle once; its look and layer ride through the reduction.
   const looks = Array.from({ length: triangles }, (_, f) => lookAt(glb, ...centroidUv(glb, f)))
   const sourceLabels = Uint8Array.from(looks, (look, f) => classifyLayer(glb, f, look, defaultLayer))
-  const clean = dropDegenerate(positions, indices)
-  indices = clean.indices
-  const labels = Uint8Array.from(clean.kept, (f) => sourceLabels[f])
-  const src = { positions, indices, labels }
+  // Every source triangle goes to the reduction (dropping "tiny" ones in fine cells punched holes in sound bevels and
+  // forced cluster decimation). The look-up surface leaves out only exact zero-area triangles, which Rust rejects.
+  const surfaceTris = dropDegenerate(positions, indices, null, ZERO_AREA)
+  const surface = { positions, indices: surfaceTris.indices, labels: Uint8Array.from(surfaceTris.kept, (f) => sourceLabels[f]), kept: surfaceTris.kept }
   let target = Math.max(4, Math.min(MAX_HMS_TRIANGLES, Math.floor(targetTris)))
-  let lookup = null
   for (;;) {
-    const reduced = reduceSoup(positions, indices, labels, target)
-    const fromSource = sourceTriangles(src, reduced).map((f) => clean.kept[f] ?? f)
+    const reduced = reduceSoup(positions, indices, sourceLabels, target)
+    // Built after the reduction: staging any geometry in the core replaces its one source surface.
+    const lookup = heroSurface(surface.positions, surface.indices, surface.labels)
+    const fromSource = sourceTriangles(surface, lookup, reduced)
 
     // Split vertices per layer, round to float16 and drop anything that collapsed there.
     const vertexOf = new Map(), outPositions = [], outLabels = [], outTris = [], outLooks = []
@@ -492,7 +531,6 @@ function bakeHeroSubMeshFresh(glb, {
     let atlas, corners, atlasStats = null
     if (albedo) {
       // Each welded vertex samples the source surface (same layer) where it lies: source triangle + barycentrics -> UV.
-      lookup ??= heroSurface(src.positions, src.indices, src.labels)
       const count = packedPositions.length / 3
       const queries = new Float32Array(count * 7)
       for (let v = 0; v < count; v++) queries.set([...packedPositions.subarray(v * 3, v * 3 + 3), 0, 0, 0, outLabels[v]], v * 7)
@@ -500,7 +538,7 @@ function bakeHeroSubMeshFresh(glb, {
       const vertexRgba = Array.from({ length: count }, (_, v) => {
         const face = hits[v * 5]
         if (!(face >= 0)) return [128, 128, 128, 153]
-        const tri = clean.kept[face]
+        const tri = surface.kept[face]
         let u = 0, w = 0
         for (let k = 0; k < 3; k++) {
           const c = glb.indices[tri * 3 + k], b = hits[v * 5 + 1 + k]
@@ -512,7 +550,7 @@ function bakeHeroSubMeshFresh(glb, {
       if (!packed) { target = Math.floor(target * 0.88); continue }
       atlas = packed.atlas
       corners = packed.uvOf
-      atlasStats = { blocks: packed.blocks, pairs: packed.pairs }
+      atlasStats = { side: packed.side, blocks: packed.blocks, pairs: packed.pairs }
     }
 
     // Vertex records: welded (detail look-up UVs) or one per (triangle corner, atlas block) for the albedo atlas.
@@ -586,7 +624,8 @@ function bakeHeroSubMeshFresh(glb, {
       ...(visibility ? { visibility } : {}),
       transform: undefined,
       stats: {
-        sourceTriangles: triangles, triangles: packedIndices.length / 3, vertices: records.length, method: reduced.method, layers,
+        sourceTriangles: triangles, triangles: packedIndices.length / 3, vertices: records.length, method: reduced.method,
+        ...(reduced.fallback ? { fallback: reduced.fallback } : {}), layers,
         byteLength: bytes.length, flags, ...(atlasStats ? { atlas: atlasStats } : {}),
         bounds: { min: min.map((x) => +x.toFixed(2)), max: max.map((x) => +x.toFixed(2)) },
       },
@@ -647,8 +686,11 @@ function bakeHeroRimCenterFresh(glb, { targetTris = 1800, rimRadius = 0.72, face
   const flip = odd !== (faceSign < 0)
   const indices = Uint32Array.from(glb.indices)
   if (flip) for (let f = 0; f < indices.length; f += 3) [indices[f + 1], indices[f + 2]] = [indices[f + 2], indices[f + 1]]
-  const clean = dropDegenerate(positions, indices)
-  const reduced = reduceSoup(positions, clean.indices, new Uint8Array(clean.indices.length / 3), Math.max(4, Math.floor(targetTris)))
+  // The whole rim reduces (QEM in its own 100-unit frame); only exact zero-area triangles stay out of the look-up.
+  // One uniform label: TRIM_MATTE, because QEM caps BODY_PAINT (0) edges at 10 units and fairs paint vertices.
+  const rimLabel = (count) => new Uint8Array(count).fill(LAYER.TRIM_MATTE)
+  const reduced = reduceSoup(positions, indices, rimLabel(indices.length / 3), Math.max(4, Math.floor(targetTris)))
+  const surface = dropDegenerate(positions, indices, null, ZERO_AREA)
   // QEM may place a vertex a little past the source hull: fit the reduced rim back inside its radius and face span.
   if (reduced.method !== 'none') {
     const fitted = Float32Array.from(reduced.positions)
@@ -662,40 +704,71 @@ function bakeHeroRimCenterFresh(glb, { targetTris = 1800, rimRadius = 0.72, face
     reduced.positions = fitted
   }
 
-  // Per reduced vertex: average the sampled looks of the source vertices nearest to it.
-  const reducedVerts = reduced.positions.length / 3
-  const acc = new Float64Array(reducedVerts * 6)
+  // Per triangle corner (the wheel layout is unindexed): normals smooth only across faces within CREASE of each
+  // other, and the look sampled a quarter of the way in from the corner on a source facet facing the same way, so
+  // a narrow machined spoke face keeps its own bright colour against the dark pocket beside it.
+  const faceCount = reduced.indices.length / 3
+  const faceNormals = new Float64Array(faceCount * 3)
+  const facesOf = Array.from({ length: reduced.positions.length / 3 }, () => [])
+  for (let f = 0; f < faceCount; f++) {
+    const [a, b, c] = [0, 1, 2].map((k) => reduced.indices[f * 3 + k])
+    const e = [0, 1, 2].map((k) => reduced.positions[b * 3 + k] - reduced.positions[a * 3 + k])
+    const g = [0, 1, 2].map((k) => reduced.positions[c * 3 + k] - reduced.positions[a * 3 + k])
+    faceNormals.set([e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]], f * 3)
+    for (const v of [a, b, c]) facesOf[v].push(f)
+  }
+  const unitNormal = (f) => {
+    const n = faceNormals.subarray(f * 3, f * 3 + 3), len = Math.hypot(n[0], n[1], n[2])
+    return len > 1e-20 ? [n[0] / len, n[1] / len, n[2] / len] : [0, 0, 1]
+  }
+  const CREASE = Math.cos(40 * Math.PI / 180)
+  const corner = new Float64Array(reduced.indices.length * 8) // normal xyz, colour rgb, metallic, rough
+  const queries = new Float32Array(reduced.indices.length * 7)
+  for (let f = 0; f < faceCount; f++) {
+    const own = unitNormal(f)
+    const ids = [0, 1, 2].map((k) => reduced.indices[f * 3 + k])
+    const centroid = [0, 1, 2].map((k) => ids.reduce((sum, v) => sum + reduced.positions[v * 3 + k], 0) / 3)
+    ids.forEach((v, k) => {
+      const n = [0, 0, 0]
+      for (const g of facesOf[v]) {
+        const u = unitNormal(g)
+        if (u[0] * own[0] + u[1] * own[1] + u[2] * own[2] < CREASE) continue
+        for (let j = 0; j < 3; j++) n[j] += faceNormals[g * 3 + j]
+      }
+      const len = Math.hypot(...n)
+      corner.set(len > 1e-20 ? n.map((x) => x / len) : own, (f * 3 + k) * 8)
+      const at = [0, 1, 2].map((j) => reduced.positions[v * 3 + j] * 0.75 + centroid[j] * 0.25)
+      queries.set([...at, ...own, LAYER.TRIM_MATTE], (f * 3 + k) * 7)
+    })
+  }
   if (reduced.method === 'none') {
-    for (let v = 0; v < reducedVerts; v++) {
-      const l = looks[v]
-      acc.set([...l.colour, l.metallic, l.rough, 1], v * 6)
+    for (let i = 0; i < reduced.indices.length; i++) {
+      const l = looks[reduced.indices[i]]
+      corner.set([...l.colour, l.metallic, l.rough], i * 8 + 3)
     }
   } else {
-    const lookup = heroSurface(positions, clean.indices, new Uint8Array(clean.indices.length / 3))
-    const queries = new Float32Array(reducedVerts * 7)
-    for (let v = 0; v < reducedVerts; v++) queries.set([...reduced.positions.subarray(v * 3, v * 3 + 3), 0, 0, 0, 0], v * 7)
-    const hits = lookup(queries, -1)
-    for (let v = 0; v < reducedVerts; v++) {
-      const face = hits[v * 5]
-      const bary = face >= 0 ? [hits[v * 5 + 1], hits[v * 5 + 2], hits[v * 5 + 3]] : [1, 0, 0]
-      const corners = face >= 0 ? [0, 1, 2].map((k) => clean.indices[face * 3 + k]) : [0, 0, 0]
-      const out = [0, 0, 0, 0, 0, 1]
-      corners.forEach((c, k) => {
+    const lookup = heroSurface(positions, surface.indices, rimLabel(surface.indices.length / 3))
+    const hits = lookup(queries, 0.5)
+    for (let i = 0; i < reduced.indices.length; i++) {
+      const face = hits[i * 5]
+      const bary = face >= 0 ? [hits[i * 5 + 1], hits[i * 5 + 2], hits[i * 5 + 3]] : [1, 0, 0]
+      const ids = face >= 0 ? [0, 1, 2].map((k) => surface.indices[face * 3 + k]) : [0, 0, 0]
+      const out = [0, 0, 0, 0, 0]
+      ids.forEach((c, k) => {
         const l = looks[c]
         for (let j = 0; j < 3; j++) out[j] += l.colour[j] * bary[k]
         out[3] += l.metallic * bary[k]; out[4] += l.rough * bary[k]
       })
-      acc.set(out, v * 6)
+      corner.set(out, i * 8 + 3)
     }
   }
-  const normals = vertexNormals(reduced.positions, reduced.indices)
   const data = new Float32Array(reduced.indices.length * WHEEL_VERT_FLOATS)
   for (let i = 0; i < reduced.indices.length; i++) {
-    const v = reduced.indices[i]
-    const metallic = clamp01(acc[v * 6 + 3]), rough = clamp01(acc[v * 6 + 4])
+    const v = reduced.indices[i], c = corner.subarray(i * 8, i * 8 + 8)
+    const metallic = clamp01(c[6]), rough = clamp01(c[7])
     data.set([
-      ...reduced.positions.subarray(v * 3, v * 3 + 3), ...normals.subarray(v * 3, v * 3 + 3),
-      acc[v * 6], acc[v * 6 + 1], acc[v * 6 + 2],
+      ...reduced.positions.subarray(v * 3, v * 3 + 3), c[0], c[1], c[2],
+      c[3], c[4], c[5],
       1, 0, metallic, rough,
       metallic > 0.5 && rough < 0.4 ? FINISH_MACHINED : FINISH_PLAIN, 0,
     ], i * WHEEL_VERT_FLOATS)
@@ -704,7 +777,10 @@ function bakeHeroRimCenterFresh(glb, { targetTris = 1800, rimRadius = 0.72, face
   return {
     count: reduced.indices.length,
     dataB64: bytes.toString('base64'),
-    stats: { sourceTriangles: triangles, triangles: reduced.indices.length / 3, method: reduced.method, axle: 'xyz'[axle], faceSign },
+    stats: {
+      sourceTriangles: triangles, triangles: reduced.indices.length / 3, method: reduced.method,
+      ...(reduced.fallback ? { fallback: reduced.fallback } : {}), axle: 'xyz'[axle], faceSign,
+    },
   }
 }
 

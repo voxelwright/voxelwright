@@ -1,5 +1,5 @@
 // HMS1 exterior skins. Drawn over the authoritative fine core in its original rest coordinates.
-import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, HMS1_ATLAS_SIDES, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
 import { DEPTH, shader } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, deformPointCpu, packRestDeform, type DeformState, type DeformVec3 } from './deform.ts'
@@ -18,10 +18,7 @@ export const HERO_SOOT = [0.082,0.084,0.090] as const
 export const HERO_COWL_BACKING = [-3, 2, 0] as const
 /** Rest-normal offsets for exterior paint, trim, and fascia whose primary backing is recessed. */
 export const HERO_BACKING_OFFSETS = [-.5,-1,-1.5,-2,1,-2.5,2,-3,3,-4] as const
-const SIDE = 128
 const VERTEX_BYTES = 20
-const ATLAS_BYTES = SIDE * SIDE * 4
-const MIPS = 8
 const CAP_VERTEX_BYTES = 36
 const align = (bytes: number, step: number) => Math.ceil(bytes / step) * step
 type V3 = readonly [number, number, number]
@@ -65,6 +62,8 @@ interface MeshData {
   readonly vertices: Uint8Array<ArrayBuffer>
   readonly indices: Uint8Array<ArrayBuffer>
   readonly atlas: Uint8Array<ArrayBuffer>
+  /** Square atlas side: 128, or 256 for a large albedo-atlas sub-mesh (HMS1_ATLAS_SIDES). */
+  readonly atlasSide: number
   readonly ranges: readonly DrawRange[]
   readonly hasEngineBay: boolean
   /**
@@ -79,14 +78,15 @@ export function decodeMesh(buffer: ArrayBuffer): MeshData {
   const word = (at: number) => words.getUint32(at, true)
   const fail = () => new Error('Invalid HMS1 payload')
   if (buffer.byteLength < 32 || buffer.byteLength > MAX_HMS_BYTES || word(0) !== 0x31534d48
-      || word(4) !== buffer.byteLength || word(20) !== SIDE || word(24) !== SIDE || word(28) !== 0) throw fail()
+      || word(4) !== buffer.byteLength || !HMS1_ATLAS_SIDES.includes(word(20)) || word(24) !== word(20) || word(28) !== 0) throw fail()
+  const atlasSide = word(20), atlasBytes = atlasSide * atlasSide * 4
   const vertexCount = word(8), indexCount = word(12), rangeCount = word(16)
   const vertexOffset = 32 + rangeCount * 16
   const indexOffset = vertexOffset + vertexCount * VERTEX_BYTES
   const indexEnd = indexOffset + indexCount * 2
   const atlasOffset = align(indexEnd, 4)
   if (!vertexCount || vertexCount > 65_536 || !indexCount || indexCount % 3
-      || indexCount / 3 > MAX_HMS_TRIANGLES || !rangeCount || rangeCount > indexCount / 3 || atlasOffset + ATLAS_BYTES !== buffer.byteLength) throw fail()
+      || indexCount / 3 > MAX_HMS_TRIANGLES || !rangeCount || rangeCount > indexCount / 3 || atlasOffset + atlasBytes !== buffer.byteLength) throw fail()
   const vertices = new Uint8Array(buffer, vertexOffset, indexOffset - vertexOffset)
   const indices = new Uint8Array(buffer, indexOffset, atlasOffset - indexOffset)
   const half = (at: number) => words.getUint16(at, true)
@@ -121,7 +121,7 @@ export function decodeMesh(buffer: ArrayBuffer): MeshData {
     next += count
   }
   if (next !== indexCount) throw fail()
-  return { vertices, indices, atlas: new Uint8Array(buffer, atlasOffset, ATLAS_BYTES), ranges, hasEngineBay, hasAlbedoAtlas }
+  return { vertices, indices, atlas: new Uint8Array(buffer, atlasOffset, atlasBytes), atlasSide, ranges, hasEngineBay, hasAlbedoAtlas }
 }
 
 function uploadBuffer(device: GPUDevice, label: string, data: Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer>, usage: GPUBufferUsageFlags) {
@@ -310,11 +310,12 @@ function uploadAsset(device: GPUDevice, mesh: MeshData, input: HeroAssetInput): 
   const vertex = uploadBuffer(device, 'hero-vertices', vertexOcclusion(mesh.vertices,backing,baseline.size), GPUBufferUsage.VERTEX)
   const index = uploadBuffer(device, 'hero-indices', mesh.indices, GPUBufferUsage.INDEX)
   const chart = uploadBuffer(device, 'hero-charts', rects, GPUBufferUsage.VERTEX)
-  const atlas = device.createTexture({ label: 'hero-atlas', size: [SIDE, SIDE], mipLevelCount: MIPS,
+  const mips = Math.log2(mesh.atlasSide) + 1
+  const atlas = device.createTexture({ label: 'hero-atlas', size: [mesh.atlasSide, mesh.atlasSide], mipLevelCount: mips,
     format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   let mip = mesh.atlas, mipBytes = 0
-  for (let level = 0; level < MIPS; level++) {
-    const side = SIDE >> level
+  for (let level = 0; level < mips; level++) {
+    const side = mesh.atlasSide >> level
     device.queue.writeTexture({ texture: atlas, mipLevel: level }, mip, { bytesPerRow: side * 4 }, [side, side])
     mipBytes += mip.byteLength
     if (side > 1) mip = atlasMip(mip, side, mesh.hasAlbedoAtlas)
@@ -1028,8 +1029,8 @@ struct Material {
   charAmt: f32,
 }
 fn heroAtlas(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
-  // Keep footprints within the two-texel base chart gutters.
-  let scale = min(1.0, (2.0/128.0) / max(max(length(x),length(y)),1e-7));
+  // Keep footprints within the two-texel base chart gutters, at this atlas's own side (128 or 256).
+  let scale = min(1.0, (2.0/f32(textureDimensions(atlas).x)) / max(max(length(x),length(y)),1e-7));
   return textureSampleGrad(atlas,atlasSampler,uv,x*scale,y*scale);
 }
 fn material(in: SurfaceVertex, front: bool) -> Material {

@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
 import { buildWheelMesh, decodeRimMesh } from '../page/wheels.ts'
-import { computeHeroSubMeshVisible, hasHeroEngineBay, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, vehicleHero } from '../page/hero-vehicle.ts'
+import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, heroFaceCovered, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, vehicleHero } from '../page/hero-vehicle.ts'
+import { anchoredPixels, computeCarPlayScreenLocal } from '../page/carplay.ts'
 import { writeBakedCar } from '../sf/bake-mesh.mjs'
 import { writePng } from '../sf/detail.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, clusterDecimate, cockpitScreenClearance, heroMeshTriangles } from '../sf/hero-modules.mjs'
@@ -322,11 +323,12 @@ function readHmsAtlas(bytes) {
   const first = 32 + ranges * 16
   const atlasAt = Math.ceil((first + vertices * 20 + indexCount * 2) / 4) * 4
   const uv = Array.from({ length: vertices }, (_, i) => [12, 14].map((k) => view.getUint16(first + i * 20 + k, true) / 65535))
+  const side = view.getUint32(20, true)
   const texel = ([u, v]) => {
-    const at = atlasAt + (Math.floor(v * 128) * 128 + Math.floor(u * 128)) * 4
+    const at = atlasAt + (Math.floor(v * side) * side + Math.floor(u * side)) * 4
     return [0, 1, 2, 3].map((k) => bytes[at + k])
   }
-  return { uv, texel }
+  return { uv, texel, side, atlasAt }
 }
 
 test('bakeHeroSubMesh bakes a textured GLB into a true-colour albedo + roughness block atlas', () => {
@@ -460,4 +462,125 @@ test('the albedo atlas is a whole-mesh mode, never read from one vertex: the ext
   assert.equal(decodeMesh(copy(bakeHeroSubMesh(glb(box), { slot: 'cockpit', id: 'b', box: SEAT_BOX, targetTris: 200 }).bytes)).hasAlbedoAtlas, false)
   assert.ok(!/tags\.y & 1u|tags\.y & \(?1\)?u\)/.test(HERO_SHADER), 'the shader never tests vertex flag bit 1')
   assert.ok(HERO_SHADER.includes('obj.sizeMode.w & 64u'), 'the shader reads the per-instance albedo bit')
+})
+
+test('QEM runs in a 100-unit frame: a watertight steering-wheel-sized mesh with sub-millimetre bevels reduces by QEM', () => {
+  // A 2-unit box placed at 7 cells per unit (14 cells, a steering wheel's size) with one corner of each face split
+  // 7e-5 units (5e-4 cells) from the corner: Rust's 0.001-unit weld merged those corners in fine cells, called the
+  // sound mesh open and sent it to blotchy cluster decimation.
+  const box = closedBox(12, 2)
+  const positions = [...box.positions], indices = []
+  for (let f = 0; f < box.indices.length; f += 3) {
+    const [a, b, c] = box.indices.slice(f, f + 3)
+    if (f % 48 !== 0) { indices.push(a, b, c); continue }
+    const at = (i) => positions.slice(i * 3, i * 3 + 3)
+    const [pa, pb, pc] = [a, b, c].map(at)
+    const p = pa.map((x, k) => x + 7e-5 * ((pb[k] - x) + (pc[k] - x)) / Math.hypot(...pb.map((y, j) => y - pa[j] + pc[j] - pa[j])))
+    const id = positions.length / 3
+    positions.push(...p)
+    indices.push(a, b, id, b, c, id, c, a, id)
+  }
+  const wheel = bakeHeroSubMesh(glb({ positions, indices }), {
+    slot: 'cockpit', id: 'steering-wheel', anchor: { from: [0, 0, 0], to: [150, 40, 30] }, scale: 7, targetTris: 600,
+  })
+  assert.equal(wheel.stats.method, 'qem', JSON.stringify(wheel.stats))
+  assert.equal(wheel.stats.fallback, undefined)
+  assert.ok(wheel.stats.triangles <= 600 && wheel.stats.triangles > 200, JSON.stringify(wheel.stats))
+  const { verts } = readHms(wheel.bytes)
+  for (let k = 0; k < 3; k++) {
+    const values = verts.map((v) => v.p[k]), centre = [150, 40, 30][k]
+    assert.ok(Math.abs(Math.min(...values) - (centre - 7)) < 0.05 && Math.abs(Math.max(...values) - (centre + 7)) < 0.05, `unscaled back to 14 cells on axis ${k}`)
+  }
+  // The rim's unit-wheel space (radius 0.72) gets the same frame.
+  const rim = bakeHeroRimCenter(glb({ positions: positions.map((x, i) => i % 3 === 2 ? x * 0.2 : x), indices }), { targetTris: 600 })
+  assert.equal(rim.stats.method, 'qem', JSON.stringify(rim.stats))
+})
+
+test('a large albedo sub-mesh packs a 256 x 256 HMS1 atlas; small ones and exteriors keep 128 x 128', () => {
+  const box = closedBox(40, 2)
+  const uvs = []
+  for (let i = 0; i < box.positions.length; i += 3) uvs.push(box.positions[i] < 0 ? 0.25 : 0.75, 0.5)
+  const base = writePng(64, 64, Uint8Array.from({ length: 64 * 64 * 4 }, (_, i) => ((i >> 2) % 64 < 32 ? [220, 30, 30, 255] : [30, 30, 220, 255])[i % 4]))
+  const bytes = glb({ positions: box.positions, indices: box.indices, uvs, base })
+  const big = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'cockpit-dash', box: SEAT_BOX, targetTris: 12_000, cacheDir: null })
+  assert.equal(big.stats.method, 'qem')
+  assert.equal(big.stats.atlas.side, 256, JSON.stringify(big.stats))
+  assert.ok(big.stats.atlas.blocks > 4096 && big.stats.triangles > 11_000, 'no 0.88x retreat to fit 4,096 blocks')
+  validateHeroMesh(big.bytes)
+  const view = new DataView(big.bytes.buffer, big.bytes.byteOffset, big.bytes.byteLength)
+  assert.deepEqual([view.getUint32(20, true), view.getUint32(24, true)], [256, 256])
+  const copy = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)
+  const decoded = decodeMesh(copy(big.bytes))
+  assert.equal(decoded.atlasSide, 256)
+  assert.equal(decoded.atlas.length, 256 * 256 * 4)
+  assert.equal(decoded.hasAlbedoAtlas, true)
+  const { uv, texel, side } = readHmsAtlas(big.bytes)
+  assert.equal(side, 256)
+  const h = readHms(big.bytes)
+  const reds = h.verts.filter((v, i) => v.p[0] < 106 && texel(uv[i])[0] > 180).length
+  assert.ok(reds > 100, `${reds} red vertices read back from the 256 atlas`)
+  // A small textured bake and the untextured detail look-up stay at 128.
+  const small = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'seat-fl', box: SEAT_BOX, targetTris: 1000, cacheDir: null })
+  assert.equal(small.stats.atlas.side, 128)
+  assert.equal(new DataView(small.bytes.buffer, small.bytes.byteOffset).getUint32(20, true), 128)
+  assert.equal(decodeMesh(copy(small.bytes)).atlasSide, 128)
+  const plain = bakeHeroSubMesh(glb(box), { slot: 'cockpit', id: 'x', box: SEAT_BOX, targetTris: 12_000, cacheDir: null })
+  assert.equal(new DataView(plain.bytes.buffer, plain.bytes.byteOffset).getUint32(20, true), 128)
+  // The packer takes exactly the allowed sides; a decoder rejects a non-square header.
+  const one = { vertices: Float32Array.of(0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 1, 1),
+    tags: new Uint8Array(12), ranges: Uint32Array.of(0, 3, 0, 0), indices: Uint16Array.of(0, 1, 2) }
+  for (const n of [128, 256]) validateHeroMesh(packHeroMesh({ ...one, atlas: new Uint8Array(n * n * 4) }))
+  assert.throws(() => packHeroMesh({ ...one, atlas: new Uint8Array(64 * 64 * 4) }), /inconsistent/)
+  const skewed = Uint8Array.from(big.bytes)
+  new DataView(skewed.buffer).setUint32(24, 128, true)
+  assert.throws(() => decodeMesh(copy(skewed)), /Invalid HMS1/)
+  assert.throws(() => validateHeroMesh(skewed), /invalid HMS1/)
+})
+
+test('a modular cockpit hides the firewall faces across both footwells at knee height; door and floor lining stay', () => {
+  const [w, h, d] = [188, 70, 90]
+  const kinds = new Uint16Array(w * h * d), exteriorAir = new Uint8Array(w * h * d)
+  const at = (x, y, z) => (y * d + z) * w + x
+  const piece = (subs) => ({
+    hero: {
+      skin: { hasEngineBay: false }, subs, planes: [], front: 0,
+      original: { size: [w, h, d], kinds, exteriorAir, cabinSill: 36, mechanical: () => false },
+    },
+  })
+  const cockpit = piece([{ sub: { slot: 'cockpit', id: 'cockpit-dash' }, skin: {} }])
+  const procedural = piece(undefined)
+  const bayOnly = piece([{ sub: { slot: 'engineBay', id: 'engine-i6' }, skin: {} }])
+  assert.equal(hasHeroCockpit(cockpit.hero), true)
+  assert.equal(hasHeroCockpit(bayOnly.hero), false)
+  assert.equal(hasHeroCockpit(undefined), false)
+  // A firewall cell whose rear (-x) face looks into interior cabin air, below the sill, at each knee zone.
+  const firewall = (z, y = 20) => {
+    kinds[at(130, y, z)] = 3
+    return [130, y, z]
+  }
+  const left = firewall(Math.round(0.22 * d)), right = firewall(Math.round(0.78 * d)), middle = firewall(Math.round(0.42 * d))
+  const rear = (p, hero) => heroFaceCovered(hero, ...p, 0, 0, 3)
+  assert.equal(rear(left, cockpit), true, 'left knee slab hidden behind the modular dash')
+  assert.equal(rear(right, cockpit), true, 'right knee slab hidden behind the modular dash')
+  assert.equal(rear(middle, cockpit), true)
+  assert.equal(rear(left, procedural), false, 'the procedural dash keeps its own footwell firewall')
+  assert.equal(rear(right, bayOnly), false)
+  // Door (z) and floor (y) lining at the same cell, and the firewall below knee height, stay drawn.
+  assert.equal(heroFaceCovered(cockpit, ...left, 2, 0, 3), false, 'door lining')
+  assert.equal(heroFaceCovered(cockpit, ...left, 1, 1, 3), false, 'floor carpet')
+  assert.equal(rear(firewall(Math.round(0.22 * d), 8), cockpit), false, 'below knee height')
+  assert.equal(rear(firewall(Math.round(0.05 * d)), cockpit), false, 'outside the cabin width')
+})
+
+test('an anchored modular-cockpit display paints square pixels at its own aspect', () => {
+  assert.deepEqual(anchoredPixels(0.0935 / 0.028, 480, 768, 1600), [1600, 480])
+  assert.deepEqual(anchoredPixels(2.5, 480, 768, 1600), [1200, 480])
+  assert.deepEqual(anchoredPixels(0.07 / 0.024, 220, 384, 800), [640, 220])
+  assert.deepEqual(anchoredPixels(Number.NaN, 480, 768, 1600), [768, 480])
+  const anchor = { center: [30, 9, 9], halfW: 0.0935 * 22 / 4, halfH: 0.028 * 22 / 4, leanDeg: 12.7 }
+  const outside = { low: [0, 0, 0], size: [188, 70, 90], per: 4 }
+  const spec = computeCarPlayScreenLocal('suv', { eye: [25, 11, 6.4], outside, anchor })
+  const quadAspect = spec.widthM / spec.heightM, pixelAspect = spec.pixels[0] / spec.pixels[1]
+  assert.ok(Math.abs(pixelAspect / quadAspect - 1) < 0.02, `pixels ${spec.pixels.join('x')} on a ${quadAspect.toFixed(2)}:1 quad`)
+  assert.deepEqual(computeCarPlayScreenLocal('suv', { eye: [25.025, 10.994, 6.461], outside: { low: [0, -2, 0], size: [188, 71, 87], per: 4 } }).pixels, [1024, 480])
 })

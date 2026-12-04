@@ -209,6 +209,11 @@ export function hasHeroEngineBay(hero: Pick<WornHero, 'skin' | 'subs'> | undefin
   return Boolean(hero.skin?.hasEngineBay || hero.subs?.some(s => s.sub.slot === 'engineBay' || s.skin.hasEngineBay))
 }
 
+/** Whether a modular cockpit GLB (a `cockpit` sub-mesh) sits in the cabin, replacing the voxel dash. */
+export function hasHeroCockpit(hero: Pick<WornHero, 'subs'> | undefined): boolean {
+  return Boolean(hero?.subs?.some(s => s.sub.slot === 'cockpit'))
+}
+
 /** Release a piece's exterior skin and every sub-mesh skin forked with it. */
 export function releaseWornHero(hero: WornHero | undefined) {
   if (!hero) return
@@ -276,9 +281,12 @@ export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, a
   // Treat intact glass neighbors as open exterior space so shattering a side window
   // never exposes chunky coarse voxel blocks at the mirror/door/A-pillar junction.
   if (kinds[neighbor] && (kinds[neighbor] & 15) !== 11) return false
-  // The modeled dash occupies the view of the hood's inner firewall.
-  // Retain the door and floor lining and any fresh faces uncovered by damage.
-  if (axis === 0 && side === 0 && x >= w*.62 && y >= (cabinSill ?? 0)-4 && z > d*.30 && z < d*.55) return true
+  // The modeled dash occupies the view of the hood's inner firewall. A modular cockpit spans the whole cabin
+  // width, so the firewall's rear faces go from knee height across the footwells; the procedural dash covers
+  // only its middle strip. Door (z) and floor (y) lining and fresh faces uncovered by damage stay.
+  if (axis === 0 && side === 0 && x >= w*.62) {
+    if (hasHeroCockpit(hero) ? y >= 12 && z > d*.14 && z < d*.86 : y >= (cabinSill ?? 0)-4 && z > d*.30 && z < d*.55) return true
+  }
   // Keep the original opaque door and floor lining below the mesh's pane sockets.
   return !exteriorAir || exteriorAir[neighbor] !== 0 || y >= (cabinSill ?? 0)
 }

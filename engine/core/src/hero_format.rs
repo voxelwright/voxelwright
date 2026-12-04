@@ -1,8 +1,14 @@
 //! HMS1 packing and validation for the offline hero baker.
 use std::cell::RefCell;
 
-const ATLAS_SIDE: u32 = 128;
-const ATLAS_LEN: usize = 128 * 128 * 4;
+/// Square RGBA8 atlas sides (header words 20 and 24). Exteriors use 128; a large albedo-atlas sub-mesh may use
+/// 256. `engine/page/hero-limits.mjs` `HMS1_ATLAS_SIDES` keeps the same list.
+const ATLAS_SIDES: [u32; 2] = [128, 256];
+
+/// Bytes of a square RGBA8 atlas of `side`, when `side` is an allowed HMS1 side.
+fn atlas_len(side: u32) -> Option<usize> {
+    ATLAS_SIDES.contains(&side).then(|| side as usize * side as usize * 4)
+}
 const MAX_LEN: usize = 2_000_000;
 const MAX_TRIANGLES: usize = 60_000;
 const HEADER: usize = 32;
@@ -75,7 +81,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(v: usize, i: usize, r: usize) -> Option<Self> {
+    fn new(v: usize, i: usize, r: usize, atlas_len: usize) -> Option<Self> {
         if v == 0
             || v > 65_536
             || i == 0
@@ -89,7 +95,7 @@ impl Layout {
         let vertices = HEADER.checked_add(r.checked_mul(RANGE_STRIDE)?)?;
         let indices = vertices.checked_add(v.checked_mul(VERTEX_STRIDE)?)?;
         let atlas = indices.checked_add(i.checked_mul(2)?)?.checked_add(3)? & !3;
-        let end = atlas.checked_add(ATLAS_LEN)?;
+        let end = atlas.checked_add(atlas_len)?;
         (end <= MAX_LEN).then_some(Self {
             vertices,
             indices,
@@ -100,10 +106,10 @@ impl Layout {
 }
 
 fn check(bytes: &[u8]) -> Option<()> {
+    let side = word(bytes, 20)?;
     if bytes.get(..4)? != b"HMS1"
         || word(bytes, 4)? as usize != bytes.len()
-        || word(bytes, 20)? != ATLAS_SIDE
-        || word(bytes, 24)? != ATLAS_SIDE
+        || word(bytes, 24)? != side
         || word(bytes, 28)? != 0
     {
         return None;
@@ -111,7 +117,7 @@ fn check(bytes: &[u8]) -> Option<()> {
     let vc = word(bytes, 8)? as usize;
     let ic = word(bytes, 12)? as usize;
     let rc = word(bytes, 16)? as usize;
-    let layout = Layout::new(vc, ic, rc)?;
+    let layout = Layout::new(vc, ic, rc, atlas_len(side)?)?;
     if layout.end != bytes.len()
         || bytes
             .get(layout.indices + ic * 2..layout.atlas)?
@@ -180,13 +186,17 @@ fn check(bytes: &[u8]) -> Option<()> {
     (next == ic).then_some(())
 }
 
+/// Pack staged input whose tail is one square atlas; its side is whichever allowed side matches the tail length.
 fn pack(input: &[u8], vc: usize, ic: usize, rc: usize) -> Option<Vec<u8>> {
-    let layout = Layout::new(vc, ic, rc)?;
-    let indices_start = rc * RANGE_STRIDE + vc * INPUT_STRIDE;
-    let atlas_start = indices_start + ic * 2;
-    if input.len() != atlas_start + ATLAS_LEN {
-        return None;
-    }
+    let indices_start = rc
+        .checked_mul(RANGE_STRIDE)?
+        .checked_add(vc.checked_mul(INPUT_STRIDE)?)?;
+    let atlas_start = indices_start.checked_add(ic.checked_mul(2)?)?;
+    let tail = input.len().checked_sub(atlas_start)?;
+    let side = ATLAS_SIDES
+        .into_iter()
+        .find(|&side| atlas_len(side) == Some(tail))?;
+    let layout = Layout::new(vc, ic, rc, tail)?;
     let mut out = Vec::with_capacity(layout.end);
     out.extend(b"HMS1");
     for v in [
@@ -194,8 +204,8 @@ fn pack(input: &[u8], vc: usize, ic: usize, rc: usize) -> Option<Vec<u8>> {
         vc as u32,
         ic as u32,
         rc as u32,
-        ATLAS_SIDE,
-        ATLAS_SIDE,
+        side,
+        side,
         0,
     ] {
         push_word(&mut out, v);
@@ -368,8 +378,12 @@ pub extern "C" fn hero_mechanical_ptr() -> *const u8 {
 mod tests {
     use super::*;
 
-    /// One textured triangle with the given part byte on every corner.
+    /// One textured triangle with the given part byte on every corner and a 128 x 128 atlas.
     fn triangle_input(part: u8) -> Vec<u8> {
+        triangle_input_with_atlas(part, atlas_len(128).unwrap())
+    }
+
+    fn triangle_input_with_atlas(part: u8, atlas: usize) -> Vec<u8> {
         let mut input = Vec::new();
         for value in [0u32, 3, 0, 0] {
             push_word(&mut input, value);
@@ -384,7 +398,7 @@ mod tests {
         for index in [0u16, 1, 2] {
             push_halfword(&mut input, index);
         }
-        input.resize(input.len() + ATLAS_LEN, 0);
+        input.resize(input.len() + atlas, 0);
         input
     }
 
@@ -404,6 +418,32 @@ mod tests {
         packed[HEADER + RANGE_STRIDE + VERTEX_STRIDE + 19] = 32;
         assert!(check(&packed).is_none());
         packed[HEADER + RANGE_STRIDE + VERTEX_STRIDE + 19] = 255;
+        assert!(check(&packed).is_none());
+    }
+
+    #[test]
+    fn atlas_side_is_128_or_256_and_square() {
+        for side in ATLAS_SIDES {
+            let len = atlas_len(side).unwrap();
+            let packed = pack(&triangle_input_with_atlas(3, len), 3, 3, 1).expect("allowed side");
+            assert_eq!(word(&packed, 20), Some(side));
+            assert_eq!(word(&packed, 24), Some(side));
+            assert_eq!(packed.len() % 4, 0);
+            assert!(packed.ends_with(&vec![0u8; len]));
+            assert!(check(&packed).is_some());
+        }
+        // Any other tail length is not an atlas.
+        for len in [64 * 64 * 4, 128 * 128 * 4 + 4, 512 * 512 * 4] {
+            assert!(pack(&triangle_input_with_atlas(3, len), 3, 3, 1).is_none());
+        }
+        // Mixed width and height, or a side the header does not allow, fail validation.
+        let mut packed = pack(&triangle_input(3), 3, 3, 1).unwrap();
+        packed[24..28].copy_from_slice(&256u32.to_le_bytes());
+        assert!(check(&packed).is_none());
+        packed[20..24].copy_from_slice(&256u32.to_le_bytes());
+        assert!(check(&packed).is_none(), "a 256 header over a 128 atlas has the wrong length");
+        let mut packed = pack(&triangle_input(3), 3, 3, 1).unwrap();
+        packed[20..28].copy_from_slice(&[64, 0, 0, 0, 64, 0, 0, 0]);
         assert!(check(&packed).is_none());
     }
 }

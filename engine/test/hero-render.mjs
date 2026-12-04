@@ -113,6 +113,22 @@ const subMesh = (() => {
   return packHeroMesh({ vertices: Float32Array.from(v), tags: Uint8Array.from(t),
     ranges: Uint32Array.of(0, 6, 2, 0), indices: Uint16Array.of(0, 1, 2, 0, 2, 3), atlas })
 })()
+// A true-colour albedo-atlas sub-mesh (#584) with a 256 x 256 atlas: one COCKPIT quad whose every vertex carries
+// HERO_FLAG_ALBEDO_ATLAS, its corners on the shared corner of a 2x2 block at texels (200..201, 10..11), a spot a
+// 128 x 128 atlas does not have.
+const ALBEDO_SRGB = [230, 150, 60]
+const albedoMesh = (() => {
+  const side = 256, big = new Uint8Array(side * side * 4)
+  for (let i = 0; i < big.length; i += 4) big.set([40, 40, 40, 128], i)
+  for (const [x, y] of [[200, 10], [201, 10], [200, 11], [201, 11]]) big.set([...ALBEDO_SRGB, 128], (y * side + x) * 4)
+  const v = [], t = []
+  for (const p of [[26,10,2], [26,14,2], [29,14,2], [29,10,2]]) {
+    v.push(...p, 0, 0, -1, 201 / side, 11 / side)
+    t.push(2, 5, 0, 10)
+  }
+  return packHeroMesh({ vertices: Float32Array.from(v), tags: Uint8Array.from(t),
+    ranges: Uint32Array.of(0, 6, 2, 0), indices: Uint16Array.of(0, 1, 2, 0, 2, 3), atlas: big })
+})()
 const badPartMesh = Uint8Array.from(partMesh)
 badPartMesh[32 + 16 + 19] = 32
 const descriptor = (bytes, url) => ({ version: 1, sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length, url })
@@ -138,9 +154,10 @@ try {
   await page.route('**/hero-cover.hms',route => route.fulfill({ body: Buffer.from(coverMesh) }))
   await page.route('**/hero-bad-part.hms',route => route.fulfill({ body: Buffer.from(badPartMesh) }))
   await page.route('**/hero-sub.hms',route => route.fulfill({ body: Buffer.from(subMesh) }))
+  await page.route('**/hero-albedo.hms',route => route.fulfill({ body: Buffer.from(albedoMesh) }))
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
-  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, real, realDent, rearLampLefts }) => {
+  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, albedoDesc, albedoSrgb, real, realDent, rearLampLefts }) => {
     const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, HERO_SHADER, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { createEnvProbe, cubeFaceDirCpu, ENV_PROBE_CUBEMAP_BYTES, ENV_PROBE_VRAM_BYTES } = await import('/page/env-probe.ts')
     const { GLOBALS_BYTES } = await import('/page/march.ts')
@@ -745,6 +762,38 @@ try {
     const releasedSkin = (skin) => { try { skin.pick(pose(skin), [0,0,0], [0,0,1], 1); return false } catch { return true } }
     expect('releasing a worn hero releases its exterior and sub-mesh skins together', releasedSkin(bodySkin) && releasedSkin(subSkin))
 
+    // A 256 x 256 albedo-atlas cockpit sub-mesh: it samples its own block, stays drawn from the driver's seat
+    // however far the pose's origin is (insideCabin beats maxDistCells), and a blast chars it like the shell.
+    const albedoParent = await gpu.loadSkin('albedo-parent', 1, input)
+    const mounted = async (id, blast) => {
+      const skin = await gpu.loadSkin(id, 1, { descriptor: albedoDesc, baseline })
+      if (blast) skin.heat.seedBlast(0)
+      return { cell: 1, rot: [0,0,0,1], pos: [0,0,0], born: { com: [0,0,0], size },
+        hero: { skin: albedoParent, subs: [{ sub: { slot: 'cockpit', id, visibility: 'cabin', maxDistCells: 40 }, skin }], original: {}, front: 0, planes: [] } }
+    }
+    const albedoAt = [[27.5, 12]]
+    const far = [15, 9, -300]
+    const drawSubs = (piece, lod, debug) => draw(heroSubMeshInstances(piece, [0,0,0], { eye: far, ...lod }), albedoAt, { debug })
+    const cleanCab = await mounted('albedo-clean', false)
+    const cleanMaterial = await drawSubs(cleanCab, { insideCabin: true }, 'material')
+    const cleanBeauty = await drawSubs(cleanCab, { insideCabin: true }, 'beauty')
+    const outsideFar = await drawSubs(cleanCab, {}, 'material')
+    const burntCab = await mounted('albedo-burnt', true)
+    const burntBeauty = await drawSubs(burntCab, { insideCabin: true }, 'beauty')
+    const luma = (c) => .2126*c[0] + .7152*c[1] + .0722*c[2]
+    const expectedAlbedo = albedoSrgb.map((v) => (v / 255) ** 2.2)
+    const albedoSkin = cleanCab.hero.subs[0].skin
+    expect('a 256 x 256 albedo-atlas sub-mesh uploads its full mip chain and samples its own texel block',
+      albedoSkin.bytes.atlas > 256*256*4 && vector(cleanMaterial.col[0], [...expectedAlbedo, 1], .02),
+      { atlasBytes: albedoSkin.bytes.atlas, col: cleanMaterial.col[0], expectedAlbedo })
+    expect('insideCabin keeps a cabin sub-mesh drawn beyond its maxDistCells; outside, the same distance hides it',
+      !isBg(cleanMaterial.col[0]) && isBg(outsideFar.col[0]), { inside: cleanMaterial.col[0], outside: outsideFar.col[0] })
+    expect('seedBlast chars a mounted albedo-atlas sub-mesh to soot (luma falls below a third)',
+      !isBg(burntBeauty.col[0]) && luma(burntBeauty.col[0]) < luma(cleanBeauty.col[0]) / 3,
+      { clean: cleanBeauty.col[0], burnt: burntBeauty.col[0], heat: burntCab.hero.subs[0].skin.heat.at([27.5, 12, 2]) })
+    releaseWornHero(cleanCab.hero)
+    burntCab.hero.subs[0].skin.release()
+
     if (real) {
       const fine = real.looks?.[0]
       if (!fine?.runs || !fine?.size) throw new Error('Reviewed asset needs a primary fine record')
@@ -818,7 +867,7 @@ try {
     nextDevice.destroy()
     return report
 
-  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
+  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), albedoDesc: descriptor(albedoMesh,'/hero-albedo.hms'), albedoSrgb: ALBEDO_SRGB, coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
   for (const { name, passed, evidence } of results) {
     const measure = !passed || /real archetype|sampled triangle|crashed-fl/.test(name)
     check(passed,measure ? name+' '+JSON.stringify(evidence) : name)
