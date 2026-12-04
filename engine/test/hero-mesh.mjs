@@ -272,7 +272,7 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   const { hero } = bake.stats
   t.diagnostic(JSON.stringify(hero))
   validateHeroMesh(bake.heroBytes)
-  assert.equal(hero.source, 'multipart')
+  assert.equal(hero.source, 'curve-sliced')
   const packed = new DataView(bake.heroBytes.buffer, bake.heroBytes.byteOffset, bake.heroBytes.byteLength)
   const vertices = packed.getUint32(8,true), first = 32 + 16*packed.getUint32(16,true)
   const seenParts = new Set()
@@ -281,7 +281,7 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
     assert.ok(part >= 0 && part <= MAX_HERO_PART_ID, `vertex ${i} part ${part} outside 0..${MAX_HERO_PART_ID}`)
     seenParts.add(part)
   }
-  for (let part = 0; part <= HERO_PART_ID.LAMPS_REAR; part++) {
+  for (let part = 0; part <= HERO_PART_ID.FENDER_FR; part++) {
     assert.ok(seenParts.has(part), `missing authored partId ${part}`)
     assert.ok(hero.parts[part] > 0, `empty triangle count for partId ${part}`)
   }
@@ -295,11 +295,14 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   assert.ok(hero.components.every(({ invalidEdges }) => invalidEdges === 0))
   assert.equal(hero.cabin.rays, 234)
   assert.equal(hero.cabin.clear, hero.cabin.rays)
+  assert.equal(hero.cabin.panesClear, 8)
+  assert.equal(hero.cabin.joins, 7)
   assert.deepEqual([hero.cabin.clear40Cm, hero.cabin.rays40Cm], [117,117])
   assert.deepEqual([hero.cabin.clearEye, hero.cabin.raysEye], [117,117])
   assert.ok(hero.cabin.enclosed)
   const roles = new Set(bake.record.heroCharts.map(([, role]) => role))
   for (const role of [1,2,3,4,5,7,8,9]) assert.ok(roles.has(role), `missing HMS1 subrole ${role}`)
+  assert.ok(Object.values(hero.silhouette).every((error) => error < 0.5), 'five-view silhouette distance')
   assert.ok(hero.deform.deformedSurface < 0.5, 'crashed-fl surface distance')
   assert.equal(bake.record.looks[1].per, 9, 'close cockpit uses finer steering rim samples')
   const { encoding, low, size, bits } = bake.record.mechanical

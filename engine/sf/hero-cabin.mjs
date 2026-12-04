@@ -1,5 +1,6 @@
 import { fitCabin } from '../page/living.ts'
 import { computeCarPlayScreenLocal } from '../page/carplay.ts'
+import { HERO_PART_ID } from '../page/hero-limits.mjs'
 import { blend, cross, difference, dot, pointAt, unit } from './hero-mesh.mjs'
 
 const GLASS = 1
@@ -116,22 +117,26 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
       const { p, n } = samples[i]
       const tangent = unit(difference(samples[(i + 1) % samples.length].p, samples[(i + samples.length - 1) % samples.length].p))
       const outward = unit(cross(tangent, n))
-      // A lower front return overlaps the dash and upper door trim. Fade
-      // the overlap up the pillar to retain the full window opening.
-      const overlap = Math.max(0, Math.min(1, -outward[1] * 2, (p[0] - 78) / 20))
+      // A lower front return overlaps the dash and upper door trim. Extend the
+      // overlap around the lower A-pillar/beltline junction so zero sidewalk or
+      // sky slit peeks between the A-pillar bolster, dash endcap, and door card.
+      const cornerApron = loop !== windshield && p[0] > 102 && p[1] < 49.5
+        ? Math.max(0, Math.min(1, (49.5 - p[1]) / 4.5, (p[0] - 102) / 8))
+        : 0
+      const overlap = Math.max(cornerApron, Math.max(0, Math.min(1, -outward[1] * 2, (p[0] - 78) / 20)))
       const lowerCowl = loop === windshield
         ? Math.max(0, Math.min(1, (loop.centroid[1] - p[1]) / 6, (p[0] - loop.centroid[0]) / 9)) : 0
       for (const [ring, [across, depth]] of profiles.entries()) {
         const apron = (1 - lowerCowl) * Math.max(0, (depth - 0.5) / 1.15) * overlap
         // Door-side returns also overlap rearward, where the sloped pillar
         // meets the top of the interior door panel.
-        const doorOverlap = 4.3 * apron * Math.abs(n[2])
+        const doorOverlap = 4.8 * apron * Math.abs(n[2])
         // Follow the windshield foot laterally, then turn in and down to the dash.
         // The rounded middle lip covers the paint visible through the cowl seam.
         const offset = [doorOverlap + cowlReach[ring] * lowerCowl,
-          5.0 * apron + cowlDrop[ring] * lowerCowl, 0]
+          5.8 * apron + cowlDrop[ring] * lowerCowl, 0]
         const position = p.map((x, axis) => Math.f16round(x + across * outward[axis]
-          - (depth + 1.7 * apron) * n[axis] - offset[axis]))
+          - (depth + 1.9 * apron) * n[axis] - offset[axis]))
         const facing = n.map((x, axis) => -x - outward[axis] * 0.4)
         if (apron > 0) facing[1] -= 0.75 * apron
         vertices.push({ p: position, n: unit(facing) })
@@ -178,6 +183,37 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
     joined++
     triangles.push([a,b,c], [a,c,d])
   }
+  // Seal the lower-left and lower-right A-pillar / door-card / sill corners down
+  // behind the dash endcaps so the driver camera never sees a bright street slit.
+  // Strictly tucked >= 2.8 fine cells INSIDE the exterior door skin (outer z ~ MID +/- 34.6).
+  const midZ = outside.size[2] * 0.5
+  for (const side of [-1, 1]) {
+    const nIn = unit([-0.32, 0.12, -side * 0.94])
+    const base = vertices.length
+    const cols = [
+      [130.0, 45.2, midZ + side * 24.5],
+      [125.0, 45.2, midZ + side * 29.2],
+      [115.0, 44.8, midZ + side * 31.6],
+      [98.0, 44.4, midZ + side * 32.0],
+      [80.0, 44.2, midZ + side * 32.0],
+    ]
+    const bots = [
+      [129.0, 33.0, midZ + side * 24.5],
+      [124.0, 33.0, midZ + side * 29.0],
+      [114.5, 33.0, midZ + side * 31.4],
+      [98.0, 33.0, midZ + side * 31.8],
+      [80.0, 33.0, midZ + side * 31.8],
+    ]
+    for (let i = 0; i < cols.length; i++) {
+      vertices.push({ p: cols[i].map(Math.f16round), n: nIn })
+      vertices.push({ p: bots[i].map(Math.f16round), n: nIn })
+    }
+    for (let i = 0; i < cols.length - 1; i++) {
+      const a = base + i * 2, b = base + i * 2 + 1, c = base + (i + 1) * 2, d = base + (i + 1) * 2 + 1
+      if (side < 0) triangles.push([a, c, b], [b, c, d])
+      else triangles.push([a, b, c], [b, d, c])
+    }
+  }
   const size = outside.size.map((v) => v / outside.per)
   const fit = fitCabin(size,0,seats,eye,[outside])
   const per = outside.per
@@ -204,5 +240,9 @@ export function buildHeroCabin(exterior, { eye, outside, seats }) {
     }
   }
   const panesClear = loops.filter(({ centroid }) => !hits(eyeFine, centroid)).length
-  return { layer: CABIN_SHELL, vertices, triangles, panesClear, panes: loops.length, clear, rays, clear40Cm, rays40Cm, joined, enclosed: fit.enclosed }
+  return {
+    layer: CABIN_SHELL, part: HERO_PART_ID.COCKPIT, vertices, triangles,
+    panesClear, panes: loops.length, clear, rays, clear40Cm, rays40Cm,
+    clearEye: clear - clear40Cm, raysEye: rays - rays40Cm, joined, enclosed: fit.enclosed,
+  }
 }

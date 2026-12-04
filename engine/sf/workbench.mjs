@@ -1481,6 +1481,17 @@ async function cmdRun() {
     return manifest
   }
   saveRun()
+  // Isolate paint variants across sequential suite shots: shots that omit `variant`
+  // reset cleanly to `'white'` (or the asset's default variant) instead of inheriting
+  // an adjacent black/navy/green shot's paint.
+  let suiteDefaultVariant
+  try {
+    const cur = await invokeTool(st, 'game_ext_workbench_status', {})
+    const vars = cur?.asset?.variants
+    if (Array.isArray(vars) && vars.length) {
+      suiteDefaultVariant = vars.includes('white') ? 'white' : vars[0]
+    }
+  } catch { /* non-variant asset */ }
   for (const shot of resolved.shots) {
     const outFile = join(outDir, `${shot.name}.png`)
     const { _roiTiles, _stagedAsset, ...info } = await cmdShot({
@@ -1497,7 +1508,7 @@ async function cmdRun() {
       at: shot.at,
       look: shot.look,
       fov: shot.fov,
-      variant: shot.variant,
+      variant: shot.variant ?? suiteDefaultVariant,
       debug: shot.debug,
       crop: shot.crop ?? cropSpec,
       crops: wantAutoCrops,

@@ -28,11 +28,9 @@ import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
 import { getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
 import { palette } from '../page/march.ts'
-import { bakeMultipartHero, bakeReviewedHero, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
+import { bakeReviewedHero, reviewedHeroRecipe, selectHeroBody } from './hero-bake.mjs'
 
-// Richter K3's skin is authored as Class-A parts (#584). `legacyHero` keeps the
-// reduced source skin available for comparison.
-const bakeHero = (opts, input) => (opts.legacyHero ? bakeReviewedHero : bakeMultipartHero)(input)
+const bakeHero = (_opts, input) => bakeReviewedHero(input)
 import { packHeroMechanical, validateHeroMesh } from './hero-mesh.mjs'
 import { MASK_ID, readSemanticMasks, writeSemanticMasks } from './asset-masks.mjs'
 import { brandForCar, loadBadge, stampAtlasBadge } from './badges.mjs'

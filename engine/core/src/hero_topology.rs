@@ -240,6 +240,8 @@ struct Buffers {
     views: Vec<u8>,
     votes: Vec<f32>,
     seeds: Vec<u8>,
+    parts: Vec<u8>,
+    params: Vec<f32>,
     labels: Vec<u8>,
     reduced: crate::hero_qem::Reduced,
     source: Option<crate::hero_surface::Surface>,
@@ -268,6 +270,8 @@ pub extern "C" fn hero_topology_room(vertices: usize, triangles: usize) -> *mut 
         b.positions.resize(vertices * 3, 0.0);
         b.indices.resize(triangles * 3, 0);
         b.seeds.resize(triangles, u8::MAX);
+        b.parts.clear();
+        b.parts.resize(triangles, 0);
         b.positions.as_mut_ptr()
     })
 }
@@ -409,6 +413,153 @@ pub extern "C" fn hero_mask_votes_ptr() -> *const f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_seeds_ptr() -> *mut u8 {
     BUFFERS.with_borrow_mut(|b| b.seeds.as_mut_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_parts_ptr() -> *mut u8 {
+    BUFFERS.with_borrow_mut(|b| b.parts.as_mut_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_param_room(len: usize) -> *mut f32 {
+    if !(1..=4_000_000).contains(&len) {
+        return std::ptr::null_mut();
+    }
+    BUFFERS.with_borrow_mut(|b| {
+        b.params.resize(len, 0.0);
+        b.params.as_mut_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_mesh_vertices() -> usize {
+    BUFFERS.with_borrow(|b| b.positions.len() / 3)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_mesh_triangles() -> usize {
+    BUFFERS.with_borrow(|b| b.indices.len() / 3)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_mesh_positions() -> *const f32 {
+    BUFFERS.with_borrow(|b| b.positions.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_mesh_indices() -> *const u32 {
+    BUFFERS.with_borrow(|b| b.indices.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_mesh_labels() -> *const u8 {
+    BUFFERS.with_borrow(|b| b.seeds.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_mesh_parts() -> *const u8 {
+    BUFFERS.with_borrow(|b| b.parts.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_despeckle(min_island_tris: usize) -> usize {
+    BUFFERS.with_borrow_mut(|b| {
+        let Some(mut mesh) =
+            crate::hero_preqem::PreMesh::from_raw(&b.positions, &b.indices, &b.seeds, &b.parts)
+        else {
+            return 0;
+        };
+        let _ = mesh.despeckle(min_island_tris);
+        let (positions, indices, labels, parts) = mesh.into_raw();
+        b.positions = positions;
+        b.indices = indices;
+        b.seeds = labels;
+        b.parts = parts;
+        b.seeds.len()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_clip_undertray(zone_count: usize) -> usize {
+    BUFFERS.with_borrow_mut(|b| {
+        if zone_count == 0 || b.params.len() < zone_count * 8 {
+            return 0;
+        }
+        let Some(mut mesh) =
+            crate::hero_preqem::PreMesh::from_raw(&b.positions, &b.indices, &b.seeds, &b.parts)
+        else {
+            return 0;
+        };
+        let (zones, _) = b.params[..zone_count * 8].as_chunks::<8>();
+        let _ = mesh.clip_undertray(zones);
+        let (positions, indices, labels, parts) = mesh.into_raw();
+        b.positions = positions;
+        b.indices = indices;
+        b.seeds = labels;
+        b.parts = parts;
+        b.seeds.len()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_slice_semantic(passes: usize) -> usize {
+    BUFFERS.with_borrow_mut(|b| {
+        let Some(mut mesh) =
+            crate::hero_preqem::PreMesh::from_raw(&b.positions, &b.indices, &b.seeds, &b.parts)
+        else {
+            return 0;
+        };
+        let _ = mesh.slice_semantic_borders(passes);
+        let (positions, indices, labels, parts) = mesh.into_raw();
+        b.positions = positions;
+        b.indices = indices;
+        b.seeds = labels;
+        b.parts = parts;
+        b.seeds.len()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_slice_cuts(cut_count: usize, recess_depth: f32) -> usize {
+    BUFFERS.with_borrow_mut(|b| {
+        let Some(mut mesh) =
+            crate::hero_preqem::PreMesh::from_raw(&b.positions, &b.indices, &b.seeds, &b.parts)
+        else {
+            return 0;
+        };
+        if mesh.slice_cuts(&b.params, cut_count, recess_depth).is_none() {
+            return 0;
+        }
+        let (positions, indices, labels, parts) = mesh.into_raw();
+        b.positions = positions;
+        b.indices = indices;
+        b.seeds = labels;
+        b.parts = parts;
+        b.seeds.len()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_bilateral_fair(
+    normal_iters: usize,
+    vertex_iters: usize,
+    crease_deg: f32,
+    max_disp: f32,
+) -> usize {
+    BUFFERS.with_borrow_mut(|b| {
+        let Some(mut mesh) =
+            crate::hero_preqem::PreMesh::from_raw(&b.positions, &b.indices, &b.seeds, &b.parts)
+        else {
+            return 0;
+        };
+        let _ = mesh.bilateral_fair(normal_iters, vertex_iters, crease_deg, max_disp);
+        let (positions, indices, labels, parts) = mesh.into_raw();
+        b.positions = positions;
+        b.indices = indices;
+        b.seeds = labels;
+        b.parts = parts;
+        b.positions.len() / 3
+    })
 }
 
 fn median(mut values: Vec<f64>) -> Option<f64> {
@@ -638,7 +789,11 @@ pub extern "C" fn hero_reduce(target: usize) -> usize {
     BUFFERS.with_borrow_mut(|b| {
         let (points, _) = b.positions.as_chunks::<3>();
         let (faces, _) = b.indices.as_chunks::<3>();
-        b.reduced = crate::hero_qem::reduce(points, faces, &b.seeds, target).unwrap_or_default();
+        if b.parts.len() != faces.len() {
+            b.parts.resize(faces.len(), 0);
+        }
+        b.reduced =
+            crate::hero_qem::reduce(points, faces, &b.seeds, &b.parts, target).unwrap_or_default();
         b.reduced.faces.len()
     })
 }
@@ -661,6 +816,11 @@ pub extern "C" fn hero_reduced_indices() -> *const [u32; 3] {
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_reduced_labels() -> *const u8 {
     BUFFERS.with_borrow(|b| b.reduced.labels.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_reduced_parts() -> *const u8 {
+    BUFFERS.with_borrow(|b| b.reduced.parts.as_ptr())
 }
 
 #[unsafe(no_mangle)]

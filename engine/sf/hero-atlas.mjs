@@ -1,4 +1,5 @@
 // HMS1 attribute seams and texture transfer for the reviewed Richter exterior.
+import { HERO_PART_ID, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { HERO_SUBROLE, blend, cross, difference, dot, heroSurface, pointAt, unit } from './hero-mesh.mjs'
 
 const SIZE = 128
@@ -112,11 +113,12 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes, size, marks }) {
+export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null, wheelLiners = null, glb, normalAxes, size, marks }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
   const patchNormals = new Map()
+  const exteriorParts = exterior.parts ?? new Uint8Array(exterior.labels.length)
   for (let face = 0; face < exterior.labels.length; face++) {
     const ids = Array.from(exterior.indices.subarray(face * 3, face * 3 + 3))
     const [a,b,c] = ids.map((id) => pointAt(exterior.positions, id))
@@ -184,6 +186,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     const n = geometricNormals[face]
     const normal = unitNormals[face]
     const layer = exterior.labels[face]
+    const part = exteriorParts[face]
     const centroid = blend(points, [1/3,1/3,1/3])
     const role = layer === 4 ? lensRoles[face] : roles[face] || roleOf(layer, centroid, size)
     const region = role || layer === 4
@@ -195,11 +198,12 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
       chart.min[i] = Math.min(chart.min[i], value)
       chart.max[i] = Math.max(chart.max[i], value)
     }
-    faces.push({ ids, points, normal, chart, fans: [] })
+    faces.push({ ids, points, normal, chart, part, fans: [] })
   }
 
-  // Join corners only across same-layer edges below the crease threshold.
-  // The same fan is shared by every atlas chart that uses that corner.
+  // Join corners only across same-(layer, part) edges below the crease threshold.
+  // Keeping partId distinct per fan guarantees every vertex corner carries the
+  // exact partId of its triangles (corner[19] in 0..=31) for per-part culling.
   const parent = Int32Array.from({ length: faces.length * 3 }, (_, i) => i)
   const root = (i) => {
     while (parent[i] !== i) {
@@ -211,7 +215,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
   const vertexCount = exterior.positions.length / 3
   const edges = new Map()
   for (let f = 0; f < faces.length; f++) {
-    const { ids, chart, normal } = faces[f]
+    const { ids, chart, part, normal } = faces[f]
     for (let i = 0; i < 3; i++) {
       const j = (i + 1) % 3
       const key = Math.min(ids[i],ids[j]) * vertexCount + Math.max(ids[i],ids[j])
@@ -221,7 +225,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
         continue
       }
       const other = faces[edge.f]
-      if (other.chart.layer !== chart.layer || dot(other.normal,normal) < CREASE) continue
+      if (other.chart.layer !== chart.layer || other.part !== part || dot(other.normal,normal) < CREASE) continue
       parent[root(3*f+i)] = root(3*edge.f+edge.j)
       parent[root(3*f+j)] = root(3*edge.f+edge.i)
     }
@@ -230,12 +234,13 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
   for (let f = 0; f < faces.length; f++) {
     const face = faces[f]
     const layer = face.chart.layer
+    const part = face.part
     for (let i = 0; i < 3; i++) {
       const key = root(3*f+i)
       let fan = fans.get(key)
       if (!fan) {
-        const vertex = face.ids[i] * 8 + layer
-        fan = { p: face.points[i], layer, vertex, sum: [0,0,0], charts: new Map(), neighbors: new Set() }
+        const vertex = (face.ids[i] * 8 + layer) * 32 + part
+        fan = { p: face.points[i], layer, part, vertex, sum: [0,0,0], charts: new Map(), neighbors: new Set() }
         fans.set(key, fan)
         byVertex.set(vertex, (byVertex.get(vertex) ?? 0) + 1)
       }
@@ -336,7 +341,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
   const texelSamples = []
   const unmarked = new Map()
 
-  for (const { points, normal, chart, fans: corners } of faces) {
+  for (const { points, normal, chart, part, fans: corners } of faces) {
     const { layer, role } = chart
     const uv = points.map((p) => paintChart(chart,p))
     const indices = corners.map((fan, i) => {
@@ -344,7 +349,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
       if (index === undefined) {
         index = vertices.length / 8
         vertices.push(...points[i], ...fan.transferred, ...uv[i])
-        tags.push(layer, Number(fan.crease), role, 0)
+        tags.push(layer, Number(fan.crease), role, part)
         if (fan.charts.size) {
           tags[index * 4 + 1] |= 2
           for (const other of fan.charts.values()) tags[other * 4 + 1] |= 2
@@ -363,7 +368,7 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
         if (index === undefined) {
           index = vertices.length / 8
           vertices.push(...vertices.slice(original * 8, original * 8 + 8))
-          tags.push(layer, 2, resolvedRole, 0)
+          tags.push(layer, 2, resolvedRole, part)
           unmarked.set(original,index)
         }
         indices[i] = index
@@ -466,19 +471,43 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     }
   }
 
+  const appendExtra = (extra, defaultFlags = 0) => {
+    if (!extra || !extra.triangles?.length) return
+    const base = vertices.length / 8
+    for (const v of extra.vertices) {
+      vertices.push(...v.p, ...v.n, 0, 0)
+      tags.push(v.layer, v.flags ?? defaultFlags, 0, v.part)
+    }
+    for (const tri of extra.triangles) {
+      const key = tri.layer * 10
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(tri.ids[0] + base, tri.ids[1] + base, tri.ids[2] + base)
+    }
+  }
+
+  const cabinPart = cabin.part ?? HERO_PART_ID.COCKPIT
   const firstCabinVertex = vertices.length / 8
   for (const { p,n } of cabin.vertices) {
     vertices.push(...p,...n,0,0)
-    tags.push(cabin.layer,0,0,0)
+    tags.push(cabin.layer,0,0,cabinPart)
   }
   groups.set(cabin.layer*10, cabin.triangles.flatMap((face) => face.map((id) => id+firstCabinVertex)))
 
+  // Continuous wheel-house arch liners (double-sided flag=4 so solid from every low angle) and 3D engine bay.
+  appendExtra(wheelLiners, 4)
+  appendExtra(engineBay, 0)
+
   const ranges = [], indices = [], layers = Array.from({ length: 7 }, () => ({ triangles: 0, vertices: 0 }))
+  const parts = new Array(MAX_HERO_PART_ID + 1).fill(0)
   for (const [key, group] of [...groups].sort(([a],[b]) => a-b)) {
     const layer = Math.floor(key / 10)
     layers[layer].triangles += group.length / 3
     ranges.push(indices.length,group.length,layer,key%10)
-    for (const i of group) indices.push(i)
+    for (let i = 0; i < group.length; i += 3) {
+      const a = group[i], b = group[i + 1], c = group[i + 2]
+      indices.push(a, b, c)
+      parts[tags[a * 4 + 3]]++
+    }
   }
   for (let i=0; i<tags.length; i+=4) layers[tags[i]].vertices++
   if (vertices.length / 8 > 65535) throw new Error('hero mesh exceeds 16-bit indices')
@@ -492,6 +521,6 @@ export function chartHeroMesh({ source, exterior, roles, cabin, glb, normalAxes,
     tags: Uint8Array.from(tags),
     ranges: Uint32Array.from(ranges),
     indices: Uint16Array.from(indices),
-    atlas, layers,
+    atlas, layers, parts,
   }
 }

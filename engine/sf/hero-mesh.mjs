@@ -92,19 +92,148 @@ export function packHeroMesh({ vertices, tags, ranges, indices, atlas }) {
   return new Uint8Array(core.memory.buffer, core.hms_output_ptr(), length).slice()
 }
 
+const PLANE_ID = { XY: 0, XZ: 1, ZY: 2 }
+
+function packCutOps(cuts) {
+  const out = []
+  for (const cut of cuts) {
+    const plane = typeof cut.plane === 'number' ? cut.plane : PLANE_ID[cut.plane]
+    if (plane === undefined || !cut.bounds || cut.bounds.length !== 6 || !cut.poly || cut.poly.length < 3) {
+      throw new Error(`invalid hero cut spec "${cut.name ?? '?'}"`)
+    }
+    const targetType = cut.targetType === 'label' || cut.targetType === 1 ? 1 : 0
+    const flags = (cut.invert ? 1 : 0) | (cut.noSlice ? 2 : 0)
+    out.push(
+      plane,
+      cut.bounds[0], cut.bounds[1], cut.bounds[2], cut.bounds[3], cut.bounds[4], cut.bounds[5],
+      cut.labelMask ?? 0x7f,
+      targetType,
+      cut.target,
+      cut.mirrorZ ?? 0,
+      cut.mirrorTarget ?? cut.target,
+      flags,
+      cut.poly.length,
+    )
+    for (const [u, v] of cut.poly) out.push(u, v)
+  }
+  return Float32Array.from(out)
+}
+
+function readStagedHeroMesh(core) {
+  const verts = core.hero_mesh_vertices()
+  const tris = core.hero_mesh_triangles()
+  const posPtr = core.hero_mesh_positions()
+  const idxPtr = core.hero_mesh_indices()
+  const lblPtr = core.hero_mesh_labels()
+  const prtPtr = core.hero_mesh_parts()
+  return {
+    positions: new Float32Array(core.memory.buffer, posPtr, verts * 3).slice(),
+    indices: new Uint32Array(core.memory.buffer, idxPtr, tris * 3).slice(),
+    labels: new Uint8Array(core.memory.buffer, lblPtr, tris).slice(),
+    parts: new Uint8Array(core.memory.buffer, prtPtr, tris).slice(),
+  }
+}
+
+/**
+ * Run the zero-copy Rust/Wasm pre-QEM pipeline (despeckle -> undertray clip ->
+ * smooth-SDF semantic border slicing -> declarative panel shut-line cuts + 2-3 mm
+ * recess -> feature-preserving bilateral fairing) followed by `(label, partId)` QEM.
+ */
+export function prepareAndReduceHeroExterior(positions, indices, labels, spec) {
+  if (labels.length * 3 !== indices.length) throw new Error('invalid hero pre-QEM input')
+  const core = stageHeroGeometry(positions, indices)
+  if (!core.hero_despeckle || !core.hero_slice_semantic || !core.hero_slice_cuts || !core.hero_bilateral_fair) {
+    throw new Error('curve-sliced hero pipeline requires a fresh npm --prefix engine run core')
+  }
+  new Uint8Array(core.memory.buffer, core.hero_seeds_ptr(), labels.length).set(labels)
+
+  const minIsland = spec.minIslandTris ?? 16
+  if (minIsland > 1) {
+    if (!core.hero_despeckle(minIsland)) throw new Error('hero despeckle rejected the geometry')
+  }
+
+  const clips = spec.undertrayClips ?? []
+  if (clips.length) {
+    const flat = Float32Array.from(clips.flat())
+    const ptr = core.hero_param_room(flat.length)
+    if (!ptr) throw new Error('hero undertray clip params exceed core limits')
+    new Float32Array(core.memory.buffer, ptr, flat.length).set(flat)
+    if (!core.hero_clip_undertray(clips.length)) throw new Error('hero undertray clip failed')
+  }
+
+  const semanticPasses = spec.semanticPasses ?? 6
+  if (semanticPasses > 0) {
+    if (!core.hero_slice_semantic(semanticPasses)) throw new Error('hero semantic border slicing failed')
+  }
+
+  const cuts = spec.cuts ?? []
+  if (cuts.length) {
+    const packed = packCutOps(cuts)
+    const ptr = core.hero_param_room(packed.length)
+    if (!ptr) throw new Error('hero panel cut params exceed core limits')
+    new Float32Array(core.memory.buffer, ptr, packed.length).set(packed)
+    const recess = spec.panelRecessCells ?? 0.09
+    if (!core.hero_slice_cuts(cuts.length, recess)) throw new Error('hero panel cut slicing failed')
+  }
+
+  // Snapshot the clean clipped & sliced pre-QEM source BEFORE fairing & QEM for silhouette/deform checks.
+  const preFair = readStagedHeroMesh(core)
+
+  const fair = spec.fairing
+  if (fair && fair.normalIters > 0 && fair.vertexIters > 0) {
+    const vCount = core.hero_bilateral_fair(
+      fair.normalIters,
+      fair.vertexIters,
+      fair.creaseDeg ?? 18.0,
+      fair.maxDispCells ?? 0.38,
+    )
+    if (!vCount) throw new Error('hero bilateral fairing failed')
+  }
+
+  const target = spec.reduceTarget ?? 21_400
+  const count = core.hero_reduce(target)
+  if (!count) throw new Error('hero (label, partId) QEM reduction failed')
+  const rVerts = core.hero_reduced_vertices()
+  const posPtr = core.hero_reduced_positions()
+  const idxPtr = core.hero_reduced_indices()
+  const lblPtr = core.hero_reduced_labels()
+  const prtPtr = core.hero_reduced_parts()
+  return {
+    preFair,
+    reduced: {
+      positions: new Float32Array(core.memory.buffer, posPtr, rVerts * 3).slice(),
+      indices: new Uint32Array(core.memory.buffer, idxPtr, count * 3).slice(),
+      labels: new Uint8Array(core.memory.buffer, lblPtr, count).slice(),
+      parts: new Uint8Array(core.memory.buffer, prtPtr, count).slice(),
+    },
+  }
+}
+
 /** Simplify welded exterior geometry in the core's shared fine-grid pose. */
-export function reduceHeroExterior(positions, indices, labels, target) {
+export function reduceHeroExterior(positions, indices, labels, target, parts = null) {
   if (labels.length * 3 !== indices.length || !Number.isInteger(target) || target < 4) {
     throw new Error('invalid hero reduction input')
   }
+  if (parts && parts.length !== labels.length) {
+    throw new Error('invalid hero reduction part array length')
+  }
   const core = stageHeroGeometry(positions, indices)
   new Uint8Array(core.memory.buffer, core.hero_seeds_ptr(), labels.length).set(labels)
+  if (parts) {
+    new Uint8Array(core.memory.buffer, core.hero_parts_ptr(), parts.length).set(parts)
+  }
   const count = core.hero_reduce(target)
   if (!count) throw new Error('hero reduction requires closed, oriented geometry')
+  const rVerts = core.hero_reduced_vertices()
+  const posPtr = core.hero_reduced_positions()
+  const idxPtr = core.hero_reduced_indices()
+  const lblPtr = core.hero_reduced_labels()
+  const prtPtr = core.hero_reduced_parts ? core.hero_reduced_parts() : 0
   return {
-    positions: new Float32Array(core.memory.buffer, core.hero_reduced_positions(), core.hero_reduced_vertices() * 3).slice(),
-    indices: new Uint32Array(core.memory.buffer, core.hero_reduced_indices(), count * 3).slice(),
-    labels: new Uint8Array(core.memory.buffer, core.hero_reduced_labels(), count).slice(),
+    positions: new Float32Array(core.memory.buffer, posPtr, rVerts * 3).slice(),
+    indices: new Uint32Array(core.memory.buffer, idxPtr, count * 3).slice(),
+    labels: new Uint8Array(core.memory.buffer, lblPtr, count).slice(),
+    ...(parts && prtPtr ? { parts: new Uint8Array(core.memory.buffer, prtPtr, count).slice() } : {}),
   }
 }
 

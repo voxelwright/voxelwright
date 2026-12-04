@@ -1,0 +1,227 @@
+// Declarative curve-sliced multi-part cut specification for Richter K3 (BMW G01 LCI X3, #584).
+// Consumed generically by `hero-bake.mjs` and Rust/Wasm `hero_preqem.rs` so Cars #2-#11 only
+// author their own `*-cuts.mjs` specification with zero bespoke surface-fitter code.
+import { HERO_PART_ID } from '../../page/hero-limits.mjs'
+
+export const MID = 46
+
+const ALL_EXTERIOR = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 6)
+const BODY_PANELS = (1 << 0) | (1 << 2) | (1 << 3) | (1 << 6)
+const PAINT_BADGE = (1 << 0) | (1 << 6)
+
+/**
+ * Richter K3 cut spec in fine cells of the reviewed `[188, 70, 92]` pose
+ * (`x` length rear->front, `y` height ground->roof, `z` width left->right, `MID = 46`).
+ */
+export const RICHTER_K3_CUTS = Object.freeze({
+  id: 'suv',
+  mid: MID,
+  // Semantic island despeckling threshold (< 16 triangles merged into dominant neighbor).
+  minIslandTris: 16,
+  // Smooth-SDF semantic border Taubin passes (C1 contours eliminating raw triangle sawteeth).
+  semanticPasses: 6,
+  // Subtle physical panel gap recess along paint-to-paint partId boundaries (2.25 mm = 0.09 fine cells).
+  panelRecessCells: 0.09,
+  // Feature-preserving bilateral normal fairing: keeps > 18 deg creases crisp, hard-clamped <= 0.38 <= 0.45 cells.
+  fairing: Object.freeze({
+    normalIters: 6,
+    vertexIters: 8,
+    creaseDeg: 18.0,
+    maxDispCells: 0.38,
+  }),
+  // Target exterior triangle budget before cabin, liners, and engine bay are appended.
+  reduceTarget: 22_000,
+
+  // Undertray flap clip zones: [x0, x1, z0, z1, yFloor, featherX, featherZ, labelOverride (2 = TRIM_MATTE)].
+  // Cleanly lifts the front tire air-dam tear (y=6.7..9.8) and behind-wheel mudflap (y=7.9..9.4) flush to belly.
+  undertrayClips: Object.freeze([
+    [164.0, 175.5, 66.0, 79.0, 9.8, 2.0, 2.0, 2],
+    [164.0, 175.5, 13.0, 26.0, 9.8, 2.0, 2.0, 2],
+    [128.0, 137.0, 66.0, 79.0, 9.4, 2.0, 2.0, 2],
+    [128.0, 137.0, 13.0, 26.0, 9.4, 2.0, 2.0, 2],
+  ]),
+
+  // Declarative 2D-polygon + 3D-slab semantic refinements and panel shut-line cuts.
+  // Executed in order inside Rust/Wasm `hero_slice_cuts`:
+  //   plane: 'XY' (0), 'XZ' (1), 'ZY' (2)
+  //   bounds: [x0, x1, y0, y1, z0, z1]
+  //   targetType: 'part' (0) | 'label' (1)
+  cuts: Object.freeze([
+    // --- Semantic border refinements ---
+    // Crisp symmetric rear license plate rectangle (eliminates top-left paint bite on 8VXL415).
+    {
+      name: 'rear-plate-rect',
+      plane: 'ZY',
+      bounds: [4.0, 8.5, 32.8, 38.2, 36.8, 55.2],
+      labelMask: PAINT_BADGE,
+      targetType: 'label',
+      target: 6, // BADGE_PLATE
+      poly: [
+        [37.4, 33.4], [54.6, 33.4], [54.6, 37.45], [37.4, 37.45],
+      ],
+    },
+
+    // --- Exterior vehicle panel shut-line cuts (partId) ---
+    // 1. Front bumper fascia, kidneys, lower intakes, and front chin.
+    {
+      name: 'front-bumper',
+      plane: 'XY',
+      bounds: [163.5, 190.0, 0.0, 38.5, 0.0, 92.0],
+      labelMask: ALL_EXTERIOR,
+      targetType: 'part',
+      target: HERO_PART_ID.FRONT_BUMPER,
+      poly: [
+        [164.5, 0.0], [190.0, 0.0], [190.0, 37.2], [181.2, 36.6],
+        [174.0, 34.4], [166.5, 32.5], [164.5, 22.0],
+      ],
+    },
+
+    // 2. Rear bumper fascia, tall M-Sport diffuser, exhaust surrounds, and rear reflectors.
+    {
+      name: 'rear-bumper',
+      plane: 'XY',
+      bounds: [0.0, 29.0, 0.0, 28.0, 0.0, 92.0],
+      labelMask: ALL_EXTERIOR,
+      targetType: 'part',
+      target: HERO_PART_ID.REAR_BUMPER,
+      poly: [
+        [0.0, 0.0], [28.6, 0.0], [28.6, 21.8], [24.0, 25.8], [14.0, 26.8], [0.0, 26.8],
+      ],
+    },
+
+    // 3. Front fenders (FR + mirrored FL), bounded by front bumper seam and reviewed door hinge seam (x ~ 127.8).
+    {
+      name: 'front-fenders',
+      plane: 'XY',
+      bounds: [126.5, 173.0, 12.0, 46.5, 65.0, 92.0],
+      labelMask: BODY_PANELS,
+      targetType: 'part',
+      target: HERO_PART_ID.FENDER_FR,
+      mirrorZ: MID,
+      mirrorTarget: HERO_PART_ID.FENDER_FL,
+      poly: [
+        [127.2, 13.8], [165.0, 13.8], [166.5, 32.5], [172.0, 36.0],
+        [160.0, 41.8], [134.0, 45.8], [128.2, 44.6], [128.2, 28.0],
+      ],
+    },
+
+    // 4. Hood clamshell (centered XZ contour above kidneys/headlamps, including front roundel).
+    {
+      name: 'hood',
+      plane: 'XZ',
+      bounds: [132.5, 185.5, 36.4, 52.0, 16.0, 76.0],
+      labelMask: PAINT_BADGE,
+      targetType: 'part',
+      target: HERO_PART_ID.HOOD,
+      poly: [
+        [133.5, 19.2], [146.0, 18.0], [160.0, 19.0], [171.5, 22.0],
+        [179.0, 28.2], [184.6, 34.0], [184.6, 58.0], [179.0, 63.8],
+        [171.5, 70.0], [160.0, 73.0], [146.0, 74.0], [133.5, 72.8],
+      ],
+    },
+
+    // 5. Tailgate / rear hatch (centered ZY contour from bumper top over plate cove, roundel, and spoiler).
+    {
+      name: 'tailgate',
+      plane: 'ZY',
+      bounds: [0.0, 24.0, 26.8, 65.0, 18.0, 74.0],
+      labelMask: BODY_PANELS,
+      targetType: 'part',
+      target: HERO_PART_ID.TAILGATE,
+      poly: [
+        [24.5, 26.8], [67.5, 26.8], [71.2, 32.0], [71.8, 44.5],
+        [69.8, 56.0], [66.8, 64.2], [25.2, 64.2], [22.2, 56.0],
+        [20.2, 44.5], [20.8, 32.0],
+      ],
+    },
+
+    // 6. Front doors (FR + mirrored FL), aligned to the reviewed x ~ 127.8 front hinge shut line and B-pillar x ~ 85.8.
+    {
+      name: 'front-doors',
+      plane: 'XY',
+      bounds: [84.5, 129.0, 13.8, 46.5, 65.0, 92.0],
+      labelMask: BODY_PANELS,
+      targetType: 'part',
+      target: HERO_PART_ID.DOOR_FR,
+      mirrorZ: MID,
+      mirrorTarget: HERO_PART_ID.DOOR_FL,
+      poly: [
+        [85.6, 14.2], [127.2, 14.2], [128.2, 28.0], [128.2, 44.6],
+        [116.0, 45.4], [86.0, 45.8],
+      ],
+    },
+
+    // 7. Rear doors (RR + mirrored RL), from B-pillar back to rear wheel-arch wrap and C-pillar.
+    {
+      name: 'rear-doors',
+      plane: 'XY',
+      bounds: [43.0, 86.5, 13.8, 48.0, 65.0, 92.0],
+      labelMask: BODY_PANELS,
+      targetType: 'part',
+      target: HERO_PART_ID.DOOR_RR,
+      mirrorZ: MID,
+      mirrorTarget: HERO_PART_ID.DOOR_RL,
+      poly: [
+        [56.5, 14.2], [85.6, 14.2], [86.0, 45.8], [44.2, 47.2],
+        [45.2, 35.0], [51.5, 28.5], [55.5, 22.0],
+      ],
+    },
+
+    // 8. Fixed glass, front headlamps, and rear LCI taillights (already smooth-SDF sliced; tag without re-slicing).
+    {
+      name: 'glass-fixed',
+      plane: 'XY',
+      bounds: [0.0, 190.0, 0.0, 72.0, 0.0, 92.0],
+      labelMask: 1 << 1, // GLASS
+      targetType: 'part',
+      target: HERO_PART_ID.GLASS_FIXED,
+      noSlice: true,
+      poly: [[0, 0], [190, 0], [190, 72], [0, 72]],
+    },
+    {
+      name: 'lamps-front',
+      plane: 'XY',
+      bounds: [94.0, 190.0, 0.0, 72.0, 0.0, 92.0],
+      labelMask: 1 << 4, // LAMP
+      targetType: 'part',
+      target: HERO_PART_ID.LAMPS_FRONT,
+      noSlice: true,
+      poly: [[94, 0], [190, 0], [190, 72], [94, 72]],
+    },
+    {
+      name: 'lamps-rear',
+      plane: 'XY',
+      bounds: [0.0, 94.0, 0.0, 72.0, 0.0, 92.0],
+      labelMask: 1 << 4, // LAMP
+      targetType: 'part',
+      target: HERO_PART_ID.LAMPS_REAR,
+      noSlice: true,
+      poly: [[0, 0], [94, 0], [94, 72], [0, 72]],
+    },
+  ]),
+
+  // Procedural 3D engine bay parameters (`HERO_PART_ID.ENGINE_BAY = 9`), tucked strictly
+  // beneath the sculpted hood and behind the headlamp housings.
+  engineBay: Object.freeze({
+    x0: 138.6,
+    x1: 173.5,
+    y0: 15.5,
+    y1: 35.8,
+    mid: MID,
+    halfW: 24.0,
+  }),
+
+  // Wheel-house arch liner parameters (tucked strictly inside the fender arch lips).
+  wheelArchLiners: Object.freeze({
+    mid: MID,
+    innerOffset: 21.5,
+    outerOffset: 31.8,
+    archPad: 0.95,
+  }),
+
+  // Verified real-GLB badge anchors (fine cells of `[188, 70, 92]` pose).
+  badges: Object.freeze({
+    front: Object.freeze({ centre: [182.25, 38.4, 46] }),
+    rear: Object.freeze({ centre: [3.64, 43.06, 46] }),
+  }),
+})

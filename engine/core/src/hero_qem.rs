@@ -71,6 +71,7 @@ struct Vertex {
     q: Quadric,
     faces: Vec<usize>,
     labels: u16,
+    parts: u32,
     fixed: bool,
     generation: u32,
 }
@@ -79,7 +80,56 @@ struct Vertex {
 struct Face {
     ids: [usize; 3],
     label: u8,
+    part: u8,
     normal: Point,
+}
+
+#[inline]
+fn face_tag(label: u8, part: u8) -> u8 {
+    (part << 3) | (label & 7)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TagSet {
+    items: [u8; 8],
+    len: u8,
+    overflow: bool,
+}
+
+impl TagSet {
+    fn new() -> Self {
+        Self {
+            items: [0; 8],
+            len: 0,
+            overflow: false,
+        }
+    }
+
+    fn insert(&mut self, tag: u8) {
+        let n = usize::from(self.len);
+        if self.items[..n].contains(&tag) {
+            return;
+        }
+        if n < self.items.len() {
+            self.items[n] = tag;
+            self.len += 1;
+            self.items[..n + 1].sort_unstable();
+        } else {
+            self.overflow = true;
+        }
+    }
+
+    fn contains(&self, tag: u8) -> bool {
+        self.items[..usize::from(self.len)].contains(&tag)
+    }
+
+    fn is_subset_of(&self, other: &Self) -> bool {
+        !self.overflow
+            && !other.overflow
+            && self.items[..usize::from(self.len)]
+                .iter()
+                .all(|&t| other.contains(t))
+    }
 }
 
 struct Collapse {
@@ -121,7 +171,7 @@ struct Mesh {
 const CORNER_COS: f32 = 0.573_576_45; // cos(55°)
 
 impl Mesh {
-    fn new(points: &[Point], source: &[[u32; 3]], labels: &[u8]) -> Option<Self> {
+    fn new(points: &[Point], source: &[[u32; 3]], labels: &[u8], parts: &[u8]) -> Option<Self> {
         let mut mesh = Self {
             vertices: Vec::new(),
             faces: Vec::with_capacity(source.len()),
@@ -129,7 +179,7 @@ impl Mesh {
         let mut weld = HashMap::new();
         let mut edges = HashMap::<_, (usize, bool)>::new();
         let mut paired = Vec::with_capacity(source.len() * 3 / 2);
-        for (face, (&raw, &label)) in source.iter().zip(labels).enumerate() {
+        for (face, ((&raw, &label), &part)) in source.iter().zip(labels).zip(parts).enumerate() {
             let mut ids = [0; 3];
             for (id, raw) in ids.iter_mut().zip(raw) {
                 let p = *points.get(raw as usize)?;
@@ -153,8 +203,14 @@ impl Mesh {
                 let v = &mut mesh.vertices[id];
                 v.faces.push(face);
                 v.labels |= 1 << label;
+                v.parts |= 1u32 << part;
             }
-            mesh.faces.push(Some(Face { ids, normal, label }));
+            mesh.faces.push(Some(Face {
+                ids,
+                normal,
+                label,
+                part,
+            }));
             for (a, b) in [(ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])] {
                 let edge = (a.min(b), a.max(b));
                 if let Some((other, forward)) = edges.remove(&edge) {
@@ -177,7 +233,7 @@ impl Mesh {
         let mut boundary = vec![Vec::new(); mesh.vertices.len()];
         for &((a, b), [f, g]) in &paired {
             let [f, g] = [mesh.faces[f]?, mesh.faces[g]?];
-            let semantic = f.label != g.label;
+            let semantic = f.label != g.label || f.part != g.part;
             if semantic {
                 boundary[a].push(b);
                 boundary[b].push(a);
@@ -210,7 +266,7 @@ impl Mesh {
         }
         for &((a, b), [f, g]) in &paired {
             let [f, g] = [mesh.faces[f]?, mesh.faces[g]?];
-            let semantic = f.label != g.label;
+            let semantic = f.label != g.label || f.part != g.part;
             // A perpendicular plane through a crease penalizes drift without
             // obliging the output to keep every small facet vertex.
             let p = mesh.vertices[a].p;
@@ -242,9 +298,10 @@ impl Mesh {
         }
         for (id, neighbors) in boundary.iter().enumerate() {
             let v = &mesh.vertices[id];
+            let v_tags = mesh.vertex_tags(id);
             mesh.vertices[id].fixed = v.fixed || match neighbors.as_slice() {
                 [] => false,
-                &[a, b] if v.labels.count_ones() == 2 => {
+                &[a, b] if v_tags.len == 2 && !v_tags.overflow => {
                     let point_on_boundary = |mut next: usize| {
                         // Estimate each tangent over the distance of the review
                         // tolerance. A turn across one micro-facet is a poor
@@ -283,30 +340,51 @@ impl Mesh {
         Some(mesh)
     }
 
+    fn vertex_tags(&self, id: usize) -> TagSet {
+        let mut set = TagSet::new();
+        for f in self.vertices[id].faces.iter().flatten_faces(&self.faces) {
+            set.insert(face_tag(f.label, f.part));
+        }
+        set
+    }
+
     fn candidate(&self, a: usize, b: usize) -> Option<Collapse> {
         let [u, v] = [&self.vertices[a], &self.vertices[b]];
-        if u.faces.is_empty() || v.faces.is_empty() || v.fixed {
+        if u.faces.is_empty() || v.faces.is_empty() {
             return None;
         }
-        let interior = v.labels.count_ones() == 1;
-        if (interior && u.labels & v.labels == 0) || (!interior && u.labels & v.labels != v.labels)
-        {
+        let edge_vec = v_sub(u.p, v.p);
+        let micro_edge = v_dot(edge_vec, edge_vec) < 0.15 * 0.15;
+        if v.fixed && !micro_edge {
             return None;
         }
-        let mut edge_labels = 0;
+        let interior = v.labels.count_ones() == 1 && v.parts.count_ones() == 1;
+        if interior {
+            if (u.labels & v.labels) == 0 || (u.parts & v.parts) == 0 {
+                return None;
+            }
+        } else if (u.labels & v.labels) != v.labels || (u.parts & v.parts) != v.parts {
+            return None;
+        }
+        let u_tags = self.vertex_tags(a);
+        let v_tags = self.vertex_tags(b);
+        if !v_tags.is_subset_of(&u_tags) {
+            return None;
+        }
+        let mut edge_tags = TagSet::new();
         for &i in &v.faces {
             let f = self.faces[i]?;
             if f.ids.contains(&a) {
-                edge_labels |= 1 << f.label;
+                edge_tags.insert(face_tag(f.label, f.part));
             }
         }
-        if edge_labels != v.labels {
+        if edge_tags != v_tags {
             return None;
         }
 
         let q = std::array::from_fn(|i| u.q[i] + v.q[i]);
         let middle = std::array::from_fn(|i| (u.p[i] + v.p[i]) * 0.5);
-        let stationary = u.fixed || u.labels != v.labels;
+        let stationary = u.fixed || u_tags != v_tags;
         let options = [
             Some(u.p),
             (!stationary).then_some(v.p),
@@ -357,7 +435,15 @@ impl Mesh {
         let original: Vec<_> = self.vertices.iter().map(|v| v.p).collect();
         let mut seams = Vec::new();
         for (id, vertex) in self.vertices.iter().enumerate() {
-            if vertex.fixed || !matches!(vertex.labels, 0b11 | 0b101 | 0b1001 | 0b10001 | 0b10010 | 0b10100 | 0b110) {
+            if vertex.fixed {
+                continue;
+            }
+            let tags = self.vertex_tags(id);
+            if tags.len != 2 || tags.overflow {
+                continue;
+            }
+            // Skip badge/plate boundaries so exact badge/plate shapes stay sharp.
+            if (vertex.labels & (1 << 6)) != 0 {
                 continue;
             }
             let mut normal = [0.0; 3];
@@ -368,8 +454,9 @@ impl Mesh {
                 for axis in 0..3 {
                     normal[axis] += area_normal[axis];
                 }
+                let tag = face_tag(face.label, face.part);
                 for other in face.ids.into_iter().filter(|&other| other != id) {
-                    edges.push((other, face.label));
+                    edges.push((other, tag));
                 }
             }
             edges.sort_unstable();
@@ -435,7 +522,11 @@ impl Mesh {
         let original: Vec<_> = self.vertices.iter().map(|v| v.p).collect();
         let mut panels = Vec::new();
         for (id, vertex) in self.vertices.iter().enumerate() {
-            if vertex.fixed || vertex.faces.is_empty() || !matches!(vertex.labels, 1 | 2) {
+            if vertex.fixed
+                || vertex.faces.is_empty()
+                || vertex.parts.count_ones() != 1
+                || !matches!(vertex.labels, 1 | 2)
+            {
                 continue;
             }
             let normals: Vec<_> = vertex
@@ -521,12 +612,13 @@ impl Mesh {
             .collect();
         let mut replacements = Vec::with_capacity(affected.len());
         let mut keys = HashSet::new();
-        let mut surviving_edge_labels = 0;
+        let mut surviving_edge_tags = TagSet::new();
+        let v_tags = self.vertex_tags(b);
         let max_edge_sq = 10.0 * 10.0;
         for i in affected {
             let mut f = self.faces[i]?;
             if f.ids.contains(&a) && f.ids.contains(&b) {
-                surviving_edge_labels |= 1 << f.label;
+                surviving_edge_tags.insert(face_tag(f.label, f.part));
                 replacements.push((i, None));
                 continue;
             }
@@ -555,7 +647,7 @@ impl Mesh {
             }
             replacements.push((i, Some(f)));
         }
-        if surviving_edge_labels != self.vertices[b].labels {
+        if surviving_edge_tags != v_tags {
             return None;
         }
         self.vertices[a].p = p;
@@ -601,18 +693,25 @@ pub(crate) struct Reduced {
     pub points: Vec<Point>,
     pub faces: Vec<[u32; 3]>,
     pub labels: Vec<u8>,
+    pub parts: Vec<u8>,
 }
 
 pub(crate) fn reduce(
     points: &[Point],
     faces: &[[u32; 3]],
     labels: &[u8],
+    parts: &[u8],
     target: usize,
 ) -> Option<Reduced> {
-    if labels.len() != faces.len() || labels.iter().any(|&l| l > 6 || l == 5) || target < 4 {
+    if labels.len() != faces.len()
+        || parts.len() != faces.len()
+        || labels.iter().any(|&l| l > 6 || l == 5)
+        || parts.iter().any(|&p| p > crate::hero_preqem::MAX_PART_ID)
+        || target < 4
+    {
         return None;
     }
-    let mut mesh = Mesh::new(points, faces, labels)?;
+    let mut mesh = Mesh::new(points, faces, labels, parts)?;
     let mut heap = BinaryHeap::new();
     // Consider both directions since a protected endpoint may only survive.
     for a in 0..mesh.vertices.len() {
@@ -673,6 +772,7 @@ pub(crate) fn reduce(
         });
         result.faces.push(ids);
         result.labels.push(f.label);
+        result.parts.push(f.part);
     }
     Some(result)
 }
@@ -793,4 +893,119 @@ pub(crate) fn quantize(points: &[Point], faces: &[[u32; 3]]) -> Option<Vec<Point
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Closed subdivided cube on `[0, n]^3` split into distinct `(label, partId)` panels.
+    fn multi_part_box(n: usize) -> (Vec<Point>, Vec<[u32; 3]>, Vec<u8>, Vec<u8>) {
+        let mut points = Vec::new();
+        let mut vert_map = HashMap::<(usize, usize, usize), u32>::new();
+        let mut v_id = |x: usize, y: usize, z: usize, pts: &mut Vec<Point>| -> u32 {
+            *vert_map.entry((x, y, z)).or_insert_with(|| {
+                let id = pts.len() as u32;
+                pts.push([x as f32, y as f32, z as f32]);
+                id
+            })
+        };
+        let mut faces = Vec::new();
+        let mut labels = Vec::new();
+        let mut parts = Vec::new();
+        let mut emit = |a: u32, b: u32, c: u32, d: u32, label: u8, part: u8| {
+            faces.push([a, b, c]);
+            faces.push([a, c, d]);
+            labels.extend([label, label]);
+            parts.extend([part, part]);
+        };
+        for i in 0..n {
+            for j in 0..n {
+                // +Y top face: split paint (label=0) into HOOD (part=3) for x>=n/2 vs BODY (part=0) for x<n/2
+                let a = v_id(i, n, j, &mut points);
+                let b = v_id(i, n, j + 1, &mut points);
+                let c = v_id(i + 1, n, j + 1, &mut points);
+                let d = v_id(i + 1, n, j, &mut points);
+                emit(a, b, c, d, 0, if i >= n / 2 { 3 } else { 0 });
+                // -Y bottom face: trim (label=2, part=0)
+                let a = v_id(i, 0, j, &mut points);
+                let b = v_id(i + 1, 0, j, &mut points);
+                let c = v_id(i + 1, 0, j + 1, &mut points);
+                let d = v_id(i, 0, j + 1, &mut points);
+                emit(a, b, c, d, 2, 0);
+                // +Z side: paint DOOR_FR (part=6) for x>=n/2 vs BODY (part=0)
+                let a = v_id(i, j, n, &mut points);
+                let b = v_id(i + 1, j, n, &mut points);
+                let c = v_id(i + 1, j + 1, n, &mut points);
+                let d = v_id(i, j + 1, n, &mut points);
+                emit(a, b, c, d, 0, if i >= n / 2 { 6 } else { 0 });
+                // -Z side: paint DOOR_FL (part=5) for x>=n/2 vs BODY (part=0)
+                let a = v_id(i, j, 0, &mut points);
+                let b = v_id(i, j + 1, 0, &mut points);
+                let c = v_id(i + 1, j + 1, 0, &mut points);
+                let d = v_id(i + 1, j, 0, &mut points);
+                emit(a, b, c, d, 0, if i >= n / 2 { 5 } else { 0 });
+                // +X front: FRONT_BUMPER (part=1), GLASS (label=1, part=11) on upper half
+                let a = v_id(n, i, j, &mut points);
+                let b = v_id(n, i + 1, j, &mut points);
+                let c = v_id(n, i + 1, j + 1, &mut points);
+                let d = v_id(n, i, j + 1, &mut points);
+                if i >= n / 2 {
+                    emit(a, b, c, d, 1, 11);
+                } else {
+                    emit(a, b, c, d, 0, 1);
+                }
+                // -X rear: TAILGATE (part=4)
+                let a = v_id(0, i, j, &mut points);
+                let b = v_id(0, i, j + 1, &mut points);
+                let c = v_id(0, i + 1, j + 1, &mut points);
+                let d = v_id(0, i + 1, j, &mut points);
+                emit(a, b, c, d, 0, 4);
+            }
+        }
+        (points, faces, labels, parts)
+    }
+
+    #[test]
+    fn qem_preserves_label_and_part_boundaries_without_bleed() {
+        let (points, faces, labels, parts) = multi_part_box(6);
+        let reduced = reduce(&points, &faces, &labels, &parts, 48).expect("qem succeeds");
+        assert!(reduced.faces.len() < faces.len());
+        assert_eq!(reduced.faces.len(), reduced.labels.len());
+        assert_eq!(reduced.faces.len(), reduced.parts.len());
+
+        // Every original `(label, part)` region must survive and stay strictly within its domain.
+        let mut seen = HashSet::new();
+        for (f, &[a, b, c]) in reduced.faces.iter().enumerate() {
+            let l = reduced.labels[f];
+            let p = reduced.parts[f];
+            assert!(p <= crate::hero_preqem::MAX_PART_ID);
+            seen.insert((l, p));
+            let pa = reduced.points[a as usize];
+            let pb = reduced.points[b as usize];
+            let pc = reduced.points[c as usize];
+            let cx = (pa[0] + pb[0] + pc[0]) / 3.0;
+            let cy = (pa[1] + pb[1] + pc[1]) / 3.0;
+            // HOOD (part=3) sits strictly on x >= 3.0, y == 6.0; never bleeds into x < 3.0.
+            if p == 3 {
+                assert!(cx >= 2.95 && cy >= 5.95, "HOOD bled to ({cx}, {cy})");
+            }
+            // DOOR_FR (part=6) sits strictly on x >= 3.0.
+            if p == 6 {
+                assert!(cx >= 2.95, "DOOR_FR bled to x={cx}");
+            }
+            // GLASS_FIXED (label=1, part=11) stays strictly on y >= 3.0.
+            if p == 11 {
+                assert_eq!(l, 1);
+                assert!(cy >= 2.95, "GLASS_FIXED bled to y={cy}");
+            }
+        }
+        for pair in [(0, 0), (0, 1), (0, 3), (0, 4), (0, 5), (0, 6), (1, 11), (2, 0)] {
+            assert!(seen.contains(&pair), "missing reduced (label, part) pair {pair:?}");
+        }
+        // Invalid partId (> 31) must be rejected without panicking.
+        let mut bad_parts = parts;
+        bad_parts[0] = 32;
+        assert!(reduce(&points, &faces, &labels, &bad_parts, 48).is_none());
+    }
 }
