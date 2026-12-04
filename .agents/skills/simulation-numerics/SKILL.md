@@ -45,14 +45,14 @@ for coupled dynamics.
 
   | Quantity | Core unit | Real equivalent |
   |---|---|---|
-  | Gravity `G` (`bodies.rs`) | `98.0` cells/s² | `9.8 m/s²` |
-  | Solver step `STEP` (`bodies.rs`) | `1/120` s (`8.333 ms`) | 120 Hz fixed step |
+  | Gravity `G` (`bodies/mod.rs`) | `98.0` cells/s² | `9.8 m/s²` |
+  | Solver step `STEP` (`bodies/mod.rs`) | `1/120` s (`8.333 ms`) | 120 Hz fixed step |
   | Water step `TICK` (`water.rs`) | `1/60` s (`16.667 ms`) | 60 Hz shallow-water pipe step |
   | Fire step `TICK` (`fire.rs`) | `0.1` s (`100 ms`) | 10 Hz cellular spread |
-  | Contact slop (`bodies.rs`) | `0.05` cells | `5 mm` |
+  | Contact slop (`bodies/solver_step.rs`) | `0.05` cells | `5 mm` |
 
 - **Where the clocks and steppers live.**
-  - `engine/core/src/bodies.rs`: `Bodies::advance(dt)` is the single owner of the simulation step cap: it guards non-finite/negative `dt`, delegates `dt == 0` to `Bodies::flush()` (`bodies_flush`, emitting pending poses/events without pumping queues), caps `world_dt = dt.min(STEP * most)` (`most = STEPS = 3` → 25 ms when `> MANY = 48` awake, else `FEW_STEPS = 12` → 100 ms), records `last_dt` (`bodies_last_dt`), and feeds that same `world_dt` to every coupled subsystem (rigid bodies at `STEP = 1/120 s` bounded to `most` steps/call, 60 Hz `QUEUE_TICK` queue slices, at most `QUEUE_SLICES = 2` a call so 30 FPS keeps pace, with what is owed beyond that carried up to `QUEUE_BACKLOG = 0.5 s` and `rest_budget` refilled per slice, ragdolls, ballistics, beams, fire, and water). Cleave gathering (`lift_step`/`cleave_box`) runs on the wall clock in `Bodies::hang_tick(real_dt)` (`bodies_hang_tick`, the same slices: at most 2 a call, the rest carried, preserving emitted words into the next `bodies_advance`/`bodies_flush` response). `Bodies::step(STEP, ...)` runs semi-implicit Euler, 8 PGS contact rounds, positional ease, and `joints.rs` TGS-Soft/XPBD passes.
+  - `engine/core/src/bodies/solver_step.rs`: `Bodies::advance(dt)` is the single owner of the simulation step cap: it guards non-finite/negative `dt`, delegates `dt == 0` to `Bodies::flush()` (`bodies_flush`, emitting pending poses/events without pumping queues), caps `world_dt = dt.min(STEP * most)` (`most = STEPS = 3` → 25 ms when `> MANY = 48` awake, else `FEW_STEPS = 12` → 100 ms), records `last_dt` (`bodies_last_dt`), and feeds that same `world_dt` to every coupled subsystem (rigid bodies at `STEP = 1/120 s` bounded to `most` steps/call, 60 Hz `QUEUE_TICK` queue slices, at most `QUEUE_SLICES = 2` a call so 30 FPS keeps pace, with what is owed beyond that carried up to `QUEUE_BACKLOG = 0.5 s` and `rest_budget` refilled per slice, ragdolls, ballistics, beams, fire, and water). Cleave gathering (`lift_step`/`cleave_box`) runs on the wall clock in `Bodies::hang_tick(real_dt)` (`bodies_hang_tick`, the same slices: at most 2 a call, the rest carried, preserving emitted words into the next `bodies_advance`/`bodies_flush` response). `Bodies::step(STEP, ...)` runs semi-implicit Euler, 8 PGS contact rounds, positional ease, and `joints.rs` TGS-Soft/XPBD passes.
   - `engine/core/src/joints.rs`: Erin Catto TGS-Soft (`Softness::coeffs`, with `Softness::RIGID` at 50 Hz,
     `CABLE` at 40 Hz and `MOTOR` at 8 Hz, all ζ = 1) and XPBD position projection. Contacts are not soft:
     `engine/core/src/solver.rs` holds only the warm-start cache (`ManifoldCache`). `joints::quat_integrate` uses exact SO(3) `exp` when `|ω|·dt ≥ 1e-6`; `wrap_pi` is O(1) and guards non-finite inputs; XPBD position projection recomputes `inv_inertia_world` from `inv_inertia_local` after every rotation change.
@@ -110,7 +110,7 @@ Each rule: the mechanism, the chain of bugs when broken, how to spot it, and whe
    effective) with local contact anchor updates, reusing the broadphase across substeps. *Broken:* raising PGS
    iterations past 20 to fix sagging chains or heavy stacks burns CPU while barely reducing stretch. *Spot:* high
    iteration counts (`> 8`) paired with a single coarse step when substeps are feasible. *Does not apply:* when
-   collision detection cannot be amortized across substeps and broadphase/voxel queries dominate (`bodies.rs`
+   collision detection cannot be amortized across substeps and broadphase/voxel queries dominate (`bodies/solver_step.rs`
    re-queries ground voxels every `1/120` s step).
 
 5. **Damping, smoothing and decay must be rate-independent.** Use `x * exp(-k·dt)` and
@@ -142,7 +142,7 @@ Each rule: the mechanism, the chain of bugs when broken, how to spot it, and whe
    every unit test at `(0, 0, 0)`. *Spot:* `(pos - prev_pos) / h` on world coordinates; small `f32` increments added
    to world `pos` at 120–240 Hz; tests spawning only at the origin. *Does not apply:* values already shifted to
    body-local or sector-local coordinates.
-   Since #321 `Bodies` keeps what it steps as offsets from `Origin` (`engine/core/src/bodies.rs`), near what is
+   Since #321 `Bodies` keeps what it steps as offsets from `Origin` (`engine/core/src/bodies/mod.rs`), near what is
    awake: new solver state belongs in that frame, converted only through `Origin`'s calls. What is still in world
    cells is listed in [references/floating-point-at-scale.md](references/floating-point-at-scale.md).
 

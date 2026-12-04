@@ -187,7 +187,7 @@ across: what stood on it comes loose), brick (a ball of brick; with nothing unde
 falls). The cutter and the brick are edits of the page's own, told to the solver with
 `world_edit`, which is then asked what they left unheld. `test/tools.mjs` uses each.
 
-## Bodies: what comes loose and moves (`core/src/bodies.rs`)
+## Bodies: what comes loose and moves (`core/src/bodies/`)
 
 - A body is a small box of cells with a place, a turn, a speed and a spin. Lengths are cells,
   times seconds, a step 1/120 s, at most three steps a call: when the solver cannot keep up
@@ -338,7 +338,7 @@ did not move. The picture is a new texture whenever its size changes, so what th
 it is thrown away and made again then. Corners in the world are darker too (`open` squared), the
 sky's fill is a fifth less, and a blast leaves a thicker, darker column of smoke.
 
-## Coming down into heaps (#160, `bodies.rs`: `sitting`, `lumps`; `page/sun.ts`; `page/world.ts`)
+## Coming down into heaps (#160, `bodies/settle.rs`: `sitting`; `bodies/breakup.rs`: `lumps`; `page/sun.ts`; `page/world.ts`)
 
 Counted first (`cargo test --release where_the_stuff_goes -- --ignored --nocapture`, `SPARKS=1`
 for fire too): where the cells go when the board's rubble and ruin rows are acted. What it found,
@@ -827,7 +827,7 @@ off, with fire off. Crumbs were not it. With fire on the houses are still coming
 bodies moving, 7,586 cells burning) and the still is of a collapse. With fire off all is at rest, and what lies
 there is tilted slabs in house colours, not a heap. The row is now shot without fire; the heap is the next lever.
 
-## Rubble lies as heaps (`bodies.rs`: `pour`, `heap`; November 12)
+## Rubble lies as heaps (`bodies/settle.rs`: `pour`, `heap`; November 12)
 
 A body that stopped askew used to be cut along the world's cells: a slab of stairs with holes in it, in house
 colours. And most of what a charge emptied was nothing: its middle, lumps under three cells, and everything once
@@ -1393,7 +1393,7 @@ Not done, and known:
 - A wide box's sides are ground too: a thing wider than 32 m, or cut by the box of the last charge, can stand on them.
 - When cells leave a block, what it is of is not looked for again until none are left (it may be taken for stronger).
 
-## What goes up when hit (`kinds.rs` `CHARGED`, bit 5; `bodies.rs` `go_up`; #160, November 12)
+## What goes up when hit (`kinds.rs` `CHARGED`, bit 5; `bodies/breakup.rs` `go_up`; #160, November 12)
 
 Bit 5 of a kind (32) says the cell goes up when hit. Bits 6 and 7 are still free; bit 4 is rubble, the material the low
 four, the colour the high byte. Nothing in the town is made of it: placing such things changes the town's sum and is the
@@ -1872,7 +1872,7 @@ the plain page first every round (as `--bricks` once was) this form read 2% high
 - **The handover** (`engine.fineRest`, `fine.ts` `restedRows`): a thing drawn beside the world, lying turned, becomes
   finer cells of the world where it lies: every finer cell whose middle lies in one of the thing's cells takes its
   kind. A piano tipped 112 degrees: 53,795 cells from 53,764, 5,862 rows, 62 kB. It is the page's doing: the solver's
-  bodies are 10 cm cells and put down as such (`bodies.rs`), so a thing that falls by the solver is not yet this.
+  bodies are 10 cm cells and put down as such (`bodies/`), so a thing that falls by the solver is not yet this.
 - **The phone's settings in Chrome on the Mac** (not a phone; 1170 x 2532, 8 x 8 x 8 sectors a box, 8 boxes, a
   128 MB pool; `finesun=0`): nothing fine, 0.98 to 0.99 of a plain page, rays and all; the piano 5 m off, rays 1.21,
   all 1.15. `engine.steps` fails at that width (a row of 1170 pixels is not a multiple of 256 bytes).
@@ -2849,7 +2849,7 @@ rule out puts back what they replaced. What cost time, and what to keep:
   for everything it can say (height, water, what the top is made of, which part of the town) and read cells only
   for what stands there, last, on the few places that passed.
 - **The core dropped the sector it had just stored** when more than 4,096 were kept and that one was all of one
-  kind (`bodies.rs` `store`: `retain` kept only sectors with cells), and the read that followed failed inside the
+  kind (`bodies/ground.rs` `store`: `retain` kept only sectors with cells), and the read that followed failed inside the
   core. Anything that asks about many places far apart meets it. Mended, with a test.
 - **The sea is not cells.** It lies wherever the ground is under the sea's level (`city.rs` `SEA`, -1): a rule is
   told the bed's height there, and that the surface is at 0. Rivers and lakes are the same water, so "shore" asks

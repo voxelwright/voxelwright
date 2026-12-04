@@ -1,0 +1,2075 @@
+//! Bodies (#146): pieces of the world that have come loose and move. A body is a small box of
+//! cells with a place, a turn, a speed and a spin. It falls, strikes the standing world and other
+//! bodies, slides and tips, and when it has lain still for a moment it is cells of the world
+//! again, as it lies. That last step is what keeps a ruin cheap: a heap is the world, not a
+//! thousand bodies, and the next thing to fall lands on it.
+//!
+//! Lengths are in the finest cells (10 cm) and times in seconds. A body meets things at points:
+//! corners of its own cells, a few hundred at most, tried against whatever is solid where they
+//! are. Each touch pushes along the way out of the solid and rubs across it; a handful of
+//! touches a body, the ones furthest out each way, is enough for it to stand, lean or lie.
+//! This is not exact, and it is not the same on every machine to the last bit: what a world
+//! process decides is what everyone sees.
+
+use crate::broadphase::{Aabb, Broadphase, IslandSolver};
+use crate::hash::hash3;
+use crate::kinds::{ASPHALT, BRICK, CONCRETE, EARTH, GLASS, GRASS, LEAVES, PLASTER, ROCK, ROOFING, SAND, WATER, WOOD, breaks_at, burns, charged, material, rubble, weighs};
+use crate::scratch::{BoxRun, Run, Scratch};
+use crate::support::{self, Region};
+use crate::tree::{CELLS, Kind, SIDE, at, at as at_cell};
+use crate::{Edit, SETTLE, WIDE, city, fill_of};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+pub mod carve;
+mod hull;
+mod living;
+mod sleep;
+#[cfg(test)]
+mod contacts;
+#[cfg(test)]
+mod pileup;
+#[cfg(test)]
+mod sleeping;
+mod breakup;
+mod cleave;
+mod far;
+mod ground;
+mod queries;
+mod release;
+mod settle;
+mod solver_step;
+mod systems;
+mod vehicle;
+use breakup::*;
+use cleave::*;
+use settle::*;
+use vehicle::*;
+pub use living::{Foot, Live, Struck};
+
+/// How fast things fall faster: cells a second, each second.
+pub const G: f32 = 98.0;
+/// One step of the solver, seconds. A cell is 10 cm, so a step is short.
+pub const STEP: f32 = 1.0 / 120.0;
+/// Fixed 60 Hz cadence (`2 * STEP`) for time-sliced queues in `Bodies::advance` and the Cleave's gathering in
+/// `Bodies::hang_tick` (#334).
+const QUEUE_TICK: f32 = 1.0 / 60.0;
+/// The most `QUEUE_TICK` slices of queued work one call runs. Two keep pace at 30 frames a second; what a slower or
+/// sped-up call owes beyond them is carried to the next call rather than dropped (#334).
+const QUEUE_SLICES: u32 = 2;
+/// The most queued time carried from call to call, seconds: past this, what is owed is let go.
+const QUEUE_BACKLOG: f32 = 0.5;
+/// The most points a body meets things at.
+const POINTS: usize = 160;
+/// And for a lump that a blast threw out.
+const LUMP_POINTS: usize = 36;
+/// A body under this many cells does not meet other small bodies: lumps and shards land on the world and on big
+/// things, and a heap of them is the world, not bodies on bodies. There is a lot of rubble.
+const SMALL: usize = 160;
+/// Brittle masonry rubble under this cell count pours back into world cells even when hybrid persistent sleeping
+/// debris is enabled (#166).
+pub const MASONRY_POUR_THRESHOLD: usize = 250;
+/// Number of 120 Hz substeps a recent body-body contact stays linked in the island graph (0.125 s), preventing
+/// momentary contact micro-chatter from splitting a resting stack into separate sleeping islands.
+const CONTACT_TTL: u8 = 15;
+/// The most steps one call takes: when the solver cannot keep up, things move slower, they do not pile up work.
+const STEPS: f32 = 3.0;
+/// With no more bodies awake than `MANY`, a call takes as many steps as a tenth of a second holds.
+const FEW_STEPS: f32 = 12.0;
+const MANY: usize = 48;
+/// How still, for how long, before a body is cells again.
+const STILL_SPEED: f32 = 4.0;
+const STILL_SPIN: f32 = 0.35;
+const STILL_FOR: f32 = 0.3;
+/// A body that has not come to rest by now is put down where it is.
+const OLD: f32 = 8.0;
+/// Past this many loose bodies, new small fragments are dust. Living things do not spend this budget.
+const DEBRIS: usize = 120;
+/// At most this many rigid fragments from one crush, including newly unsupported pieces.
+const CRASH_LUMPS: usize = 3;
+/// A body under this many cells does not break further.
+const WHOLE: usize = 12;
+/// How hard a body must strike the standing world to break it: its weight times the speed it loses. A lump of fifty
+/// cells of brick falling three metres does; a crumb does not.
+const HARD: f32 = 8000.0;
+/// A blast this big or bigger is asked about again in a wide box, this many seconds on.
+const FAR_FROM: i32 = 12;
+const FAR_AFTER: f32 = 0.25;
+
+/// How far what is awake may be from where places are counted from (`Origin`), in cells, before they are counted
+/// from nearer: within it and a little past, a place holds a ten-thousandth of a cell.
+const NEAR: f32 = 512.0;
+
+type V = [f32; 3];
+type Q = [f32; 4];
+
+#[inline]
+fn add(a: V, b: V) -> V { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+#[inline]
+fn sub(a: V, b: V) -> V { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+#[inline]
+fn scale(a: V, k: f32) -> V { [a[0] * k, a[1] * k, a[2] * k] }
+#[inline]
+fn dot(a: V, b: V) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+#[inline]
+fn cross(a: V, b: V) -> V { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+#[inline]
+fn unit(a: V) -> V { let l = dot(a, a).sqrt(); if l > 1e-6 { scale(a, 1.0 / l) } else { [0.0, 1.0, 0.0] } }
+/// Turns a vector by a quaternion (x, y, z, w).
+#[inline]
+fn turn(q: Q, v: V) -> V {
+    let u = [q[0], q[1], q[2]];
+    let t = scale(cross(u, v), 2.0);
+    add(add(v, scale(t, q[3])), cross(u, t))
+}
+#[inline]
+fn back(q: Q, v: V) -> V { turn([-q[0], -q[1], -q[2], q[3]], v) }
+fn mul(m: &[V; 3], v: V) -> V { [dot(m[0], v), dot(m[1], v), dot(m[2], v)] }
+
+/// Where what moves is counted from (#321): a whole cell of the world, along x and z. The places a `Bodies` steps
+/// (a body's middle, a joint's hold on the world, a ragdoll's bones, what is hung or held) are kept as `f32`s so far
+/// from this cell, and every cell it keeps as whole numbers is a cell of the world. Counted from the world's first cell, a place in San
+/// Francisco, half a million cells out, held a sixteenth of a cell and no finer: a step of anything slower than 3.75
+/// cells a second was rounded away. The origin is kept near what is awake (`Bodies::recentre`), so a place holds a
+/// ten-thousandth of a cell wherever the city is. Heights are small and are counted as they are.
+///
+/// What is not stepped slowly keeps the world's own cells in its `f32`s, as coarse as they are out there: shots and
+/// shockwaves (ballistics.rs), beams (beams.rs), the fire on bodies (fire.rs) and the Cleave's sheets. Where one of
+/// those meets a body, the body's place is `told` to it and the place it answers with is `heard`.
+///
+/// Its calls are the only way between the two: a place is never added to the origin's cell as an `f32`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub x: i32,
+    pub z: i32,
+}
+
+/// Test-only origin shift hook (`PROBE_SHIFT=dx,dz`, #350): shifts every automatic origin (`Bodies::new`, `recentre`,
+/// `aim`) by `(dx, dz)` so CI and tests catch any step whose outcome depends on where places are counted from.
+#[cfg(test)]
+fn probe_shift(o: Origin) -> Origin {
+    static SHIFT: std::sync::OnceLock<Option<(i32, i32)>> = std::sync::OnceLock::new();
+    let shift = *SHIFT.get_or_init(|| {
+        let v = std::env::var("PROBE_SHIFT").ok()?;
+        let mut parts = v.split(',');
+        let dx: i32 = parts.next()?.trim().parse().ok()?;
+        let dz: i32 = parts.next()?.trim().parse().ok()?;
+        Some((dx, dz))
+    });
+    match shift {
+        Some((dx, dz)) => Origin { x: o.x.wrapping_add(dx), z: o.z.wrapping_add(dz) },
+        None => o,
+    }
+}
+
+#[cfg(not(test))]
+#[inline]
+fn probe_shift(o: Origin) -> Origin {
+    o
+}
+
+/// Whether this test run shifts its origins (`PROBE_SHIFT`). The few tests whose outcome still turns on where places
+/// are counted from return early under it, saying why; they run unshifted as before (#350).
+#[cfg(test)]
+pub(crate) fn probe_shifted(why: &str) -> bool {
+    let shifted = probe_shift(Origin::default()) != Origin::default();
+    if shifted {
+        eprintln!("skipped under PROBE_SHIFT: {why}");
+    }
+    shifted
+}
+
+impl Origin {
+    /// The cell of the world a place is in.
+    #[inline]
+    pub fn cell(self, p: V) -> [i32; 3] { self.out([p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32]) }
+    /// A cell counted from the origin, as a cell of the world; and back.
+    #[inline]
+    pub fn out(self, c: [i32; 3]) -> [i32; 3] { [c[0].wrapping_add(self.x), c[1], c[2].wrapping_add(self.z)] }
+    #[inline]
+    pub fn within(self, c: [i32; 3]) -> [i32; 3] { [c[0].wrapping_sub(self.x), c[1], c[2].wrapping_sub(self.z)] }
+    /// The low corner of a cell of the world, as a place; and its middle.
+    #[inline]
+    pub fn corner(self, c: [i32; 3]) -> V { let c = self.within(c); [c[0] as f32, c[1] as f32, c[2] as f32] }
+    #[inline]
+    pub fn middle(self, c: [i32; 3]) -> V { add(self.corner(c), [0.5; 3]) }
+    /// A place in the world's own cells, to all the places an `f64` holds; and back.
+    #[inline]
+    pub fn world(self, p: V) -> [f64; 3] { [p[0] as f64 + self.x as f64, p[1] as f64, p[2] as f64 + self.z as f64] }
+    #[inline]
+    pub fn local(self, p: [f64; 3]) -> V { [(p[0] - self.x as f64) as f32, p[1] as f32, (p[2] - self.z as f64) as f32] }
+    /// A place as whoever is outside the solver says it and hears it: the world's cells in an `f32`, which is what the
+    /// words hold (told.ts). It is as coarse out there as it ever was; nothing is worked out from it in here.
+    #[inline]
+    pub fn told(self, p: V) -> V { self.world(p).map(|v| v as f32) }
+    #[inline]
+    pub fn heard(self, p: V) -> V { self.local(p.map(|v| v as f64)) }
+    /// The same as the words hold it.
+    #[inline]
+    pub fn words(self, p: V) -> [u32; 3] { self.told(p).map(f32::to_bits) }
+    /// Where a body is, as the words hold it: its id, its middle of mass and its turn.
+    fn placed(self, b: &Body) -> [u32; 8] {
+        let (p, q) = (self.words(b.pos), b.rot.map(f32::to_bits));
+        [b.id, p[0], p[1], p[2], q[0], q[1], q[2], q[3]]
+    }
+}
+
+/// A hasher for sector places: the standard one is safe against strangers, which these keys are not.
+#[derive(Default, Clone, Copy)]
+pub struct Mix(u64);
+impl Hasher for Mix {
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, bytes: &[u8]) { for &b in bytes { self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3) } }
+    fn write_i32(&mut self, v: i32) { self.0 = (self.0.rotate_left(23) ^ v as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
+}
+pub(crate) type Map<K, T> = HashMap<K, T, BuildHasherDefault<Mix>>;
+
+/// A sector kept whole: all of one kind (air, or the ground far down), or its cells.
+enum Kept {
+    Same(Kind),
+    Cells(Box<[Kind]>),
+}
+
+/// How many sectors are kept as cells (half a megabyte each): a wide box is a hundred, and many of those are air.
+const KEEPS: usize = 112;
+
+enum Sector {
+    Air,
+    Solid,
+    /// A bit a cell for whether it is solid, and a bit a cell for whether it can burn; and the sector in blocks.
+    Bits(Box<[u64; CELLS / 64]>, Box<[u64; CELLS / 64]>, Box<Coarse>),
+}
+
+/// How many blocks a sector is across, and how many it holds (support.rs `BLOCK`, `Blocks`).
+const ACROSS: usize = SIDE / support::BLOCK;
+const BLOCKS: usize = ACROSS * ACROSS * ACROSS;
+
+/// A sector in blocks, kept as the sector changes, for asking what stands over a box too wide to gather cell by
+/// cell (`Bodies::far`): the strongest stuff in each block, how many of its cells are built, and a bit a cell for
+/// whether it is built (solid, and not the ground). When cells leave a block, what it is of is not looked for again
+/// until none are left: it may be taken for stronger than it is, never for weaker.
+struct Coarse {
+    /// Which of the four stuffs that burn a cell is of, in two bits (`FUELS`): a fire asks it of every neighbour.
+    sort: [[u64; CELLS / 64]; 2],
+    built: [u64; CELLS / 64],
+    kind: [Kind; BLOCKS],
+    count: [u8; BLOCKS],
+}
+
+/// The stuffs that burn (kinds.rs `burns`), as `Coarse::sort` numbers them.
+const FUELS: [u8; 4] = [LEAVES, GRASS, WOOD, ROOFING];
+
+impl Coarse {
+    #[inline]
+    fn sorted(&mut self, i: usize, material: u8) {
+        let n = FUELS.iter().position(|&f| f == material).unwrap_or(0) as u64;
+        for (bit, plane) in self.sort.iter_mut().enumerate() {
+            plane[i >> 6] = plane[i >> 6] & !(1 << (i & 63)) | (n >> bit & 1) << (i & 63);
+        }
+    }
+    fn new(kind: Kind) -> Box<Coarse> {
+        Box::new(Coarse { sort: [[0; CELLS / 64]; 2], built: [0; CELLS / 64], kind: [kind; BLOCKS], count: [0; BLOCKS] })
+    }
+    #[inline]
+    fn block(i: usize) -> usize {
+        let (x, y, z) = (i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE);
+        x / support::BLOCK + ACROSS * (z / support::BLOCK + ACROSS * (y / support::BLOCK))
+    }
+}
+
+/// Explicit device memory tier passed from `bay.ts` (`TIER_CODE`, #255) so Rust never guesses tier from `keep_limit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Tier {
+    Desktop = 0,
+    Tablet = 1,
+    Phone = 2,
+}
+
+impl Tier {
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            2 => Tier::Phone,
+            1 => Tier::Tablet,
+            _ => Tier::Desktop,
+        }
+    }
+}
+
+/// Maximum recent `Ground` mutations retained for `SupportJob` gather seam repair and finish revalidation.
+/// If a job spans more mutations than this cap, `dropped_mutation_gen` advances and the job falls back to
+/// full live revalidation / full-box re-gather (#259).
+const MUTATION_LOG_CAP: usize = 512;
+
+/// Returns `true` when an edit can add solid cells or overwrite an existing solid cell's kind.
+#[inline]
+fn edit_is_fill(e: &Edit) -> bool {
+    match e {
+        Edit::Ball { kind: 0, .. } => false,
+        Edit::Runs(runs) | Edit::Rows(runs) if runs.iter().all(|r| r.kind == 0) => false,
+        Edit::Boxes(boxes) if boxes.iter().all(|bx| bx.kind == 0) => false,
+        _ => true,
+    }
+}
+
+/// Per-edit lookup accelerator for `Edit::Runs` / `Edit::Rows` single-cell queries.
+/// Keeps `world_kind` / `world_solid` / `world_under` / `acoustics_probe_room` O(log N) inside
+/// large walk-in or carved edits without building 262,144-cell sectors or linearly scanning 20k+ runs.
+enum RunIndex {
+    /// Non-runs edit or small (`<= 16` runs): reverse linear scan is cheaper than binary search.
+    None,
+    /// `runs` is already monotonically ordered by `(y, z)`: binary-search `runs` directly (0 heap bytes).
+    Direct,
+    /// `runs` is out of `(y, z)` order: indices sorted by `(runs[i].y, runs[i].z, i)` so reverse scan
+    /// over the matching `(y, z)` slice preserves exact last-writer-wins order.
+    Sorted(Vec<u32>),
+}
+
+impl RunIndex {
+    fn build(edit: &Edit) -> Self {
+        let (Edit::Runs(runs) | Edit::Rows(runs)) = edit else {
+            return RunIndex::None;
+        };
+        if runs.len() <= 16 || runs.len() > u32::MAX as usize {
+            return RunIndex::None;
+        }
+        if runs.windows(2).all(|w| (w[0].y, w[0].z) <= (w[1].y, w[1].z)) {
+            return RunIndex::Direct;
+        }
+        let mut order: Vec<u32> = (0..runs.len() as u32).collect();
+        order.sort_unstable_by_key(|&idx| {
+            let r = &runs[idx as usize];
+            (r.y, r.z, idx)
+        });
+        RunIndex::Sorted(order)
+    }
+
+    #[inline]
+    fn find(&self, runs: &[crate::scratch::Run], cx: i32, cy: i32, cz: i32) -> Option<Kind> {
+        match self {
+            RunIndex::None => runs
+                .iter()
+                .rev()
+                .find(|r| r.y == cy && r.z == cz && r.x0 <= cx && cx < r.x1)
+                .map(|r| crate::scratch::plain(r.kind)),
+            RunIndex::Direct => {
+                let lo = runs.partition_point(|r| (r.y, r.z) < (cy, cz));
+                if lo >= runs.len() {
+                    return None;
+                }
+                let hi = lo + runs[lo..].partition_point(|r| (r.y, r.z) == (cy, cz));
+                runs[lo..hi]
+                    .iter()
+                    .rev()
+                    .find(|r| r.x0 <= cx && cx < r.x1)
+                    .map(|r| crate::scratch::plain(r.kind))
+            }
+            RunIndex::Sorted(order) => {
+                let lo = order.partition_point(|&idx| {
+                    let r = &runs[idx as usize];
+                    (r.y, r.z) < (cy, cz)
+                });
+                if lo >= order.len() {
+                    return None;
+                }
+                let hi = lo
+                    + order[lo..].partition_point(|&idx| {
+                        let r = &runs[idx as usize];
+                        (r.y, r.z) == (cy, cz)
+                    });
+                order[lo..hi].iter().rev().find_map(|&idx| {
+                    let r = &runs[idx as usize];
+                    (r.x0 <= cx && cx < r.x1).then_some(crate::scratch::plain(r.kind))
+                })
+            }
+        }
+    }
+
+    #[inline]
+    fn heap_bytes(&self) -> usize {
+        match self {
+            RunIndex::Sorted(v) => v.capacity() * std::mem::size_of::<u32>(),
+            _ => 0,
+        }
+    }
+}
+
+/// The standing world as a body meets it: solid or not at any cell. Sectors are made when first asked for (the
+/// city's rules, then every edit, as everywhere) and kept as one bit a cell.
+pub struct Ground {
+    pub(crate) edits: Vec<Edit>,
+    /// Monotonic generation incremented on every mutation to `Ground` (every edit regardless of insertion
+    /// index, `undo`, `forget_columns`, `forget_all`) so deferred `SupportJob`s never miss middle-inserted
+    /// edits or pack reloads (#259).
+    pub(crate) edit_gen: u64,
+    /// Bounded log of recent mutations `(gen, is_fill, lo, hi)` for `SupportJob` seam repair and finish
+    /// revalidation, pruned once older than every active job's tracked generation.
+    recent_mutations: std::collections::VecDeque<(u64, bool, [i32; 3], [i32; 3])>,
+    /// Highest mutation generation evicted or pruned from the front of `recent_mutations`. Any job with
+    /// `since_gen >= dropped_mutation_gen` has complete history in `recent_mutations`.
+    dropped_mutation_gen: u64,
+    /// Which edits this solver made itself (pieces taken out, bodies put down), and the box each edit reaches.
+    ours: Vec<bool>,
+    boxes: Vec<([i32; 3], [i32; 3])>,
+    /// Parallel `(y, z)` run-lookup index for each entry in `self.edits`.
+    run_index: Vec<RunIndex>,
+    /// Indices into `self.edits` overlapping each 64³ sector (sorted ascending), for O(1) lookup in `keep`/`make`.
+    sector_edits: Map<[i32; 3], Vec<u32>>,
+    /// Indices into `self.edits` overlapping each 64×64 `(sx, sz)` sector column, for fast `box_hits_col`.
+    col_edits: Map<[i32; 2], Vec<u32>>,
+    /// The sectors made, by where each is kept in `slots`; the one last asked about is remembered, for a body's points
+    /// are asked about one after another and lie together.
+    sectors: Map<[i32; 3], u32>,
+    slots: Vec<Sector>,
+    sector_stamps: Vec<u32>,
+    spare: Vec<u32>,
+    last: ([i32; 3], u32),
+    /// Sector-key bounding box `(lo_s, hi_s)` inclusive pinned while `ready`/`blocks` builds a wide box (#255).
+    pinned_box: Option<([i32; 3], [i32; 3])>,
+    /// Sorted, deduplicated sector keys currently under or touching live bodies (#255).
+    pinned_body_sectors: Vec<[i32; 3]>,
+    pub(crate) scratch: Scratch,
+    /// Sectors kept whole, as cells, with when each was last asked for: the ones the solver is at work in. What the
+    /// solver does itself (cells out, cells back, a blast put last) changes them where they are, so that a box of
+    /// the world is copied out of them and not made again from every edit there has been. Made so, a box 5 m across
+    /// took up to 293 ms once a street had burnt and fallen (tens of thousands of edits).
+    kept: Map<[i32; 3], (Kept, u32)>,
+    keep_limit: usize,
+    asked: u32,
+    /// How many times a sector's cells were made again from its edits to be kept whole (`keep`): what a cache too
+    /// small for the work thrashes on. For measuring.
+    pub(crate) fills: u64,
+    /// Whether any cell that goes up when hit (kinds.rs `CHARGED`) has been seen in the world: a fire need not look
+    /// for one beside it until then.
+    pub(crate) charged: bool,
+    /// The boxes of the edits made since the water last asked (water.rs): what flows goes by what stands.
+    pub(crate) latest: std::collections::VecDeque<([i32; 3], [i32; 3])>,
+}
+
+/// The box an edit can change (high corner exclusive). A blast reaches as far as the weakest material gives: under three radii.
+/// Whatever numbers the edit holds, the box is worked out without running over: it stops at the ends of the numbers.
+pub(crate) fn reach(e: &Edit) -> ([i32; 3], [i32; 3]) {
+    match e {
+        Edit::Ball { centre, radius, kind } => {
+            let r = if *kind == 0 { radius.saturating_mul(3).saturating_add(2) } else { radius.saturating_add(1) };
+            (centre.map(|c| c.saturating_sub(r)), centre.map(|c| c.saturating_add(r).saturating_add(1)))
+        }
+        Edit::Runs(runs) | Edit::Rows(runs) => {
+            let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for r in runs {
+                lo = [lo[0].min(r.x0), lo[1].min(r.y), lo[2].min(r.z)];
+                hi = [hi[0].max(r.x1), hi[1].max(r.y.saturating_add(1)), hi[2].max(r.z.saturating_add(1))];
+            }
+            (lo, hi)
+        }
+        Edit::Boxes(boxes) => {
+            let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for b in boxes {
+                lo = [lo[0].min(b.x0), lo[1].min(b.y0), lo[2].min(b.z0)];
+                hi = [hi[0].max(b.x1), hi[1].max(b.y1), hi[2].max(b.z1)];
+            }
+            (lo, hi)
+        }
+        // Rows of quarter cells (#259): the solver is not told of them yet; this is only the box they would reach.
+        Edit::Fine(runs, shift) => {
+            let (mut lo, mut hi, s) = ([i32::MAX; 3], [i32::MIN; 3], (*shift).min(31));
+            for r in runs {
+                lo = [lo[0].min(r.x0 >> s), lo[1].min(r.y >> s), lo[2].min(r.z >> s)];
+                hi = [hi[0].max(((r.x1 as i64 + (1i64 << s) - 1) >> s) as i32), hi[1].max((r.y >> s).saturating_add(1)), hi[2].max((r.z >> s).saturating_add(1))];
+            }
+            (lo, hi)
+        }
+    }
+}
+
+pub struct Body {
+    pub id: u32,
+    pub size: [usize; 3],
+    /// Its cells, laid out flat from its own low corner: x + across * (z + deep * y).
+    pub cells: Vec<Kind>,
+    pub count: usize,
+    pub(crate) inv_mass: f32,
+    /// Its middle of mass, from its own low corner.
+    pub com: V,
+    /// What resists its turning, inverted, in its own axes.
+    pub(crate) inv_inertia: [V; 3],
+    /// Where its middle of mass is, counted from the `Origin` of the `Bodies` it is in, and how it is turned.
+    pub pos: V,
+    pub rot: Q,
+    pub vel: V,
+    pub spin: V,
+    /// Where it meets things: corners of its cells, from its middle of mass.
+    pub(crate) points: Vec<V>,
+    /// The same as they are turned in this step, from its middle.
+    pub(crate) turned: Vec<V>,
+    pub(crate) radius: f32,
+    pub(crate) still: f32,
+    pub(crate) age: f32,
+    /// How long since it last touched anything.
+    pub(crate) apart: f32,
+    /// The stretch its touches cover this step, from its middle of mass: least and most along x and z.
+    pub(crate) footing: [f32; 4],
+    /// The hardest single knock it took in the last step, as a change of speed; and how many times it has broken already.
+    pub(crate) knock: f32,
+    pub(crate) broken: u8,
+    /// Rolling chassis damage, accumulated from substantial impacts; one means structural collapse.
+    pub(crate) wear: f32,
+    /// What most of it is made of.
+    pub(crate) stuff: u8,
+    /// Whether it is a lump a blast threw out: these are many, and are not tried against each other however big.
+    pub(crate) lump: bool,
+    /// Whether a blast threw it (and not merely let it go).
+    pub(crate) thrown: bool,
+    /// Whether it passes: come to rest it is gone, and is cells of nothing. A shot is not litter in the street.
+    pub passing: bool,
+    /// Where its low corner was in the world when it came loose: its cells keep the shades they had.
+    pub born: [i32; 3],
+    /// What makes it a living thing (living.rs), if it is one: it is then never put down as cells for lying still.
+    pub live: Option<Box<Live>>,
+    /// Whether it sleeps: a living thing or persistent rigid body left alone is not stepped until something stirs it.
+    pub asleep: bool,
+    /// When true, this body sleeps in place as an oriented rigid body at rest (0 CPU cost until disturbed) instead
+    /// of pouring/snapping back into world cells (#166).
+    pub persist_sleep: bool,
+    /// Non-zero id of the sleeping simulation island this body belongs to (`0` while awake or unassigned).
+    island_id: u32,
+    /// How many touches it had in the last step it took.
+    pub(crate) touched: u32,
+    /// What holds it up (sleep.rs).
+    pub(crate) hold: sleep::Hold,
+}
+
+impl Body {
+    #[inline]
+    fn at(&self, x: usize, y: usize, z: usize) -> usize { x + self.size[0] * (z + self.size[2] * y) }
+
+    #[inline]
+    fn solid(&self, c: [i32; 3]) -> bool {
+        (0..3).all(|a| c[a] >= 0 && (c[a] as usize) < self.size[a]) && self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)] != 0
+    }
+
+    /// Enclosed cabin air cells for upright hull buoyancy (shared between `step` and `sleep::wake_in_water`).
+    #[inline]
+    pub(crate) fn enclosed_air(&self) -> usize {
+        if self.live.as_ref().is_some_and(|live| live.hull.is_some()) {
+            let hollow = (self.size[0] * self.size[1] * self.size[2]).saturating_sub(self.count);
+            (hollow / 3).min(self.count * 2)
+        } else {
+            0
+        }
+    }
+
+    /// Keep collision samples distributed over the whole fragment, not just its first face.
+    pub(crate) fn limit_points(&mut self, limit: usize) {
+        if self.points.len() > limit {
+            let all = std::mem::take(&mut self.points);
+            self.points = (0..limit).map(|k| all[k * all.len() / limit]).collect();
+        }
+    }
+
+    /// Rebuilds the vehicle collision hull (`bodies/hull.rs`) after in-place cell edits.
+    pub(crate) fn refresh_hull(&mut self) {
+        let has_hull = self.live.as_ref().is_some_and(|live| live.hull.is_some());
+        if has_hull {
+            let next_hull = (self.count > 0).then(|| Box::new(hull::Hull::of(self)));
+            self.live.as_mut().unwrap().hull = next_hull;
+        }
+    }
+
+    /// A chassis crumples before it fails. `tough` still scales both wear and the catastrophic limit.
+    /// Ignore suspension/curb chatter below 50% of tough; repeated substantial blows consume the reserve.
+    fn crumple(&mut self, knock: f32, tough: f32) -> bool {
+        let severe = ((knock / tough - 0.5) / 0.7).max(0.0);
+        self.wear = (self.wear + severe * severe * 0.25).min(1.0);
+        knock > tough * 1.2 || self.wear >= 1.0
+    }
+
+    /// A body from a box of cells whose low corner is at `low` in the world, placed as counted from the world's first
+    /// cell: `seat` counts it from another.
+    /// Single-pass mass, CoM, dominant material, and inertia via the Parallel Axis Theorem.
+    pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
+        let mut b = Body {
+            id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(),
+        };
+        let (sx, sy, sz) = (size[0], size[1], size[2]);
+        let layer = sx * sz;
+        let mut mat_counts = [0u32; 16];
+        // Mass, CoM, and dominant material in one pass (exact f32 arithmetic for deterministic rigid-body physics).
+        let (mut mass, mut sum) = (0.0f32, [0.0f32; 3]);
+        for y in 0..sy {
+            let py = y as f32 + 0.5;
+            let y_off = y * layer;
+            for z in 0..sz {
+                let pz = z as f32 + 0.5;
+                let row = y_off + z * sx;
+                for x in 0..sx {
+                    let kind = b.cells[row + x];
+                    if kind != 0 {
+                        let mat = (material(kind) & 15) as usize;
+                        mat_counts[mat] += 1;
+                        let m = weighs(mat as u8);
+                        mass += m;
+                        sum = add(sum, scale([x as f32 + 0.5, py, pz], m));
+                        b.count += 1;
+                    }
+                }
+            }
+        }
+        b.stuff = made_of(&mat_counts);
+        b.com = scale(sum, 1.0 / mass);
+        b.inv_mass = 1.0 / mass;
+        let mut inertia = [[0.0f32; 3]; 3];
+        for y in 0..sy {
+            let py = y as f32 + 0.5 - b.com[1];
+            let y_off = y * layer;
+            for z in 0..sz {
+                let pz = z as f32 + 0.5 - b.com[2];
+                let row = y_off + z * sx;
+                for x in 0..sx {
+                    let kind = b.cells[row + x];
+                    if kind != 0 {
+                        let m = weighs(material(kind));
+                        let r = [x as f32 + 0.5 - b.com[0], py, pz];
+                        let rr = dot(r, r);
+                        for a in 0..3 {
+                            for c in 0..3 {
+                                inertia[a][c] += m * (if a == c { rr + 1.0 / 6.0 } else { 0.0 } - r[a] * r[c]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        b.inv_inertia = invert(&inertia);
+        b.pos = add([low[0] as f32, low[1] as f32, low[2] as f32], b.com);
+        // Where it meets things. Accumulate 8-corner solid counts in one pass over solid cells instead of 8*(sx+1)*(sy+1)*(sz+1) lookups.
+        let (vx, vy, vz) = (sx + 1, sy + 1, sz + 1);
+        let v_layer = vx * vz;
+        let mut corners = vec![0u8; vx * vy * vz];
+        for y in 0..sy {
+            let y_off = y * layer;
+            let vy0 = y * v_layer;
+            let vy1 = vy0 + v_layer;
+            for z in 0..sz {
+                let row = y_off + z * sx;
+                let vz0 = z * vx;
+                let vz1 = vz0 + vx;
+                for x in 0..sx {
+                    if b.cells[row + x] != 0 {
+                        corners[vy0 + vz0 + x] += 1;
+                        corners[vy0 + vz0 + x + 1] += 1;
+                        corners[vy0 + vz1 + x] += 1;
+                        corners[vy0 + vz1 + x + 1] += 1;
+                        corners[vy1 + vz0 + x] += 1;
+                        corners[vy1 + vz0 + x + 1] += 1;
+                        corners[vy1 + vz1 + x] += 1;
+                        corners[vy1 + vz1 + x + 1] += 1;
+                    }
+                }
+            }
+        }
+        let (mut sharp, mut flat): (Vec<V>, Vec<V>) = (Vec::new(), Vec::new());
+        let mut max_r2 = 0.0f32;
+        for y in 0..vy {
+            let py = y as f32 - b.com[1];
+            let py2 = py * py;
+            let vy_off = y * v_layer;
+            for z in 0..vz {
+                let pz = z as f32 - b.com[2];
+                let pyz2 = py2 + pz * pz;
+                let vr_off = vy_off + z * vx;
+                for x in 0..vx {
+                    let n = corners[vr_off + x];
+                    if n == 0 || n == 8 {
+                        continue;
+                    }
+                    let px = x as f32 - b.com[0];
+                    let r2 = pyz2 + px * px;
+                    if r2 > max_r2 {
+                        max_r2 = r2;
+                    }
+                    let p = [px, py, pz];
+                    if n == 1 { sharp.push(p) } else { flat.push(p) }
+                }
+            }
+        }
+        b.radius = max_r2.sqrt();
+        let thin = |from: &[V], most: usize, to: &mut Vec<V>| {
+            if from.len() <= most {
+                to.extend_from_slice(from);
+            } else {
+                for k in 0..most {
+                    to.push(from[k * from.len() / most]);
+                }
+            }
+        };
+        let most = (12 + b.count).min(POINTS);
+        thin(&sharp, most * 5 / 8, &mut b.points);
+        let room = most - b.points.len();
+        thin(&flat, room, &mut b.points);
+        b
+    }
+
+    #[inline]
+    /// Puts it where it was born, counted from `origin`.
+    pub(crate) fn seat(mut self, origin: Origin) -> Body {
+        self.pos = add(origin.corner(self.born), self.com);
+        self
+    }
+
+    fn turn_resist(&self, v: V) -> V {
+        turn(self.rot, mul(&self.inv_inertia, back(self.rot, v)))
+    }
+
+    /// Over how many places a push on one of its faces is carried, for how hard a knock that push is (`step`): one
+    /// for a blow on a corner, `EDGE` for one along a whole edge, and `FLAT` for one spread over a whole face. `n` is the
+    /// way the face pushes and `at` where its touches are, from the body's middle. It goes by how much of the
+    /// body's breadth the touches span, along its own two ways across the face, and not by how many they are: that
+    /// is how many of its points were tried and kept (`keep`), which is nothing to do with the blow.
+    fn carried(&self, n: V, at: impl Iterator<Item = V>) -> f32 {
+        // The body's own axis that lies most across the face, and the way square to it and to the face (as `keep`).
+        let flat = |v: V| sub(v, scale(n, dot(v, n)));
+        let t1 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v| flat(turn(self.rot, v))).into_iter().max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
+        let t1 = unit(t1);
+        let ways = [t1, cross(n, t1)];
+        let mut span = [[f32::MAX, f32::MIN]; 2];
+        for r in at {
+            for k in 0..2 {
+                let along = dot(r, ways[k]);
+                span[k] = [span[k][0].min(along), span[k][1].max(along)];
+            }
+        }
+        // How much of its breadth along each way: none for a point, all of it for a face from side to side.
+        let covers = [0, 1].map(|k| {
+            let own = back(self.rot, ways[k]);
+            let breadth = own[0].abs() * self.size[0] as f32 + own[1].abs() * self.size[1] as f32 + own[2].abs() * self.size[2] as f32;
+            ((span[k][1] - span[k][0]) / breadth).clamp(0.0, 1.0)
+        });
+        1.0 + (EDGE - 1.0) * (covers[0] + covers[1]) + (FLAT - 2.0 * EDGE + 1.0) * covers[0] * covers[1]
+    }
+
+    /// How fast a point of the body moves, `r` from its middle.
+    #[inline]
+    fn speed_at(&self, r: V) -> V { add(self.vel, cross(self.spin, r)) }
+
+    /// A place (counted as the body's is) as the body's own cell, if it is in one.
+    #[inline]
+    fn cell_at(&self, world: V) -> ([i32; 3], V) {
+        let q = add(back(self.rot, sub(world, self.pos)), self.com);
+        ([q[0].floor() as i32, q[1].floor() as i32, q[2].floor() as i32], q)
+    }
+
+    /// Marches a ray `(origin, dir)` (in `Origin`-relative cells, with unit `dir`) through this body's local voxel
+    /// grid over `[t_min, t_max]`. Returns `(t, cell, kind, world_normal)` for the first solid cell hit, or `None`
+    /// when the ray passes only through empty cells (such as a bored tunnel or carved cavity, #356).
+    fn ray_cell(&self, origin: V, dir: V, t_min: f32, t_max: f32) -> Option<(f32, [i32; 3], Kind, V)> {
+        if self.count == 0 || self.size[0] == 0 || self.size[1] == 0 || self.size[2] == 0 {
+            return None;
+        }
+        let d_raw = back(self.rot, dir);
+        let d_len2 = dot(d_raw, d_raw);
+        if !(d_len2 > 1e-12) || !d_len2.is_finite() {
+            return None;
+        }
+        let rd = scale(d_raw, 1.0 / d_len2.sqrt());
+        let ro = add(back(self.rot, sub(origin, self.pos)), self.com);
+        if !ro[0].is_finite() || !ro[1].is_finite() || !ro[2].is_finite() {
+            return None;
+        }
+
+        // Slab intersection against the body's local grid box [0, size].
+        let mut t_enter = f32::NEG_INFINITY;
+        let mut t_exit = t_max;
+        let mut enter_n = [0.0f32; 3];
+        for a in 0..3 {
+            let hi = self.size[a] as f32;
+            if rd[a].abs() < 1e-12 {
+                if ro[a] < 0.0 || ro[a] > hi {
+                    return None;
+                }
+            } else {
+                let inv = 1.0 / rd[a];
+                let mut t0 = -ro[a] * inv;
+                let mut t1 = (hi - ro[a]) * inv;
+                let mut n_sign = -1.0f32;
+                if t0 > t1 {
+                    core::mem::swap(&mut t0, &mut t1);
+                    n_sign = 1.0;
+                }
+                if t0 > t_enter {
+                    t_enter = t0;
+                    enter_n = [0.0; 3];
+                    enter_n[a] = n_sign;
+                }
+                if t1 < t_exit {
+                    t_exit = t1;
+                }
+                if t_enter > t_exit {
+                    return None;
+                }
+            }
+        }
+        if t_exit <= t_min || t_enter > t_max {
+            return None;
+        }
+
+        let (t_start, mut hit_n) = if t_enter >= t_min {
+            (t_enter, enter_n)
+        } else {
+            let (ax, ay, az) = (rd[0].abs(), rd[1].abs(), rd[2].abs());
+            let n = if ax >= ay && ax >= az {
+                [if rd[0] >= 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0]
+            } else if ay >= az {
+                [0.0, if rd[1] >= 0.0 { -1.0 } else { 1.0 }, 0.0]
+            } else {
+                [0.0, 0.0, if rd[2] >= 0.0 { -1.0 } else { 1.0 }]
+            };
+            (t_min, n)
+        };
+        let t_end = t_exit.min(t_max);
+        let p = add(ro, scale(rd, t_start));
+
+        let mut c = [0i32; 3];
+        let mut step = [0i32; 3];
+        let mut next = [f32::INFINITY; 3];
+        let mut each = [f32::INFINITY; 3];
+        for a in 0..3 {
+            let max_c = self.size[a] as i32 - 1;
+            let ci = (p[a].floor() as i32).clamp(0, max_c);
+            c[a] = ci;
+            if rd[a] > 1e-12 {
+                let inv = 1.0 / rd[a];
+                step[a] = 1;
+                next[a] = t_start + ((ci as f32 + 1.0) - p[a]) * inv;
+                each[a] = inv;
+            } else if rd[a] < -1e-12 {
+                let inv = 1.0 / rd[a];
+                step[a] = -1;
+                next[a] = t_start + (ci as f32 - p[a]) * inv;
+                each[a] = -inv;
+            }
+        }
+
+        let mut t_cur = t_start;
+        let max_steps = self.size[0] + self.size[1] + self.size[2] + 4;
+        for _ in 0..max_steps {
+            let k = self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)];
+            if k != 0 {
+                let wn = turn(self.rot, hit_n);
+                let wl = dot(wn, wn).sqrt();
+                let world_n = if wl > 1e-6 { scale(wn, 1.0 / wl) } else { scale(dir, -1.0) };
+                return Some((t_cur.max(t_min), c, k, world_n));
+            }
+            let a = if next[0] <= next[1] && next[0] <= next[2] {
+                0
+            } else if next[1] <= next[2] {
+                1
+            } else {
+                2
+            };
+            t_cur = next[a];
+            if t_cur > t_end {
+                return None;
+            }
+            c[a] += step[a];
+            if c[a] < 0 || (c[a] as usize) >= self.size[a] {
+                return None;
+            }
+            next[a] += each[a];
+            hit_n = [0.0; 3];
+            hit_n[a] = -step[a] as f32;
+        }
+        None
+    }
+
+    /// Whether this body qualifies for Teardown-style persistent rigid sleeping under the hybrid rest policy:
+    /// non-lump structural/prop bodies with `count >= SMALL`, not `passing`, and not small brittle masonry rubble
+    /// under `MASONRY_POUR_THRESHOLD` (250) cells.
+    #[inline]
+    pub fn qualifies_for_persist_sleep(&self) -> bool {
+        !self.lump
+            && !self.passing
+            && self.count >= SMALL
+            && !(brittle(self.stuff) && self.count < MASONRY_POUR_THRESHOLD)
+    }
+
+    /// Conservative AABB enclosing every solid cell and hull point of this oriented body, counted as its
+    /// place is.
+    #[inline]
+    pub fn aabb(&self) -> Aabb {
+        let half = [self.size[0] as f32 * 0.5, self.size[1] as f32 * 0.5, self.size[2] as f32 * 0.5];
+        let local_mid = [half[0] - self.com[0], half[1] - self.com[1], half[2] - self.com[2]];
+        let mid = add(self.pos, turn(self.rot, local_mid));
+        let ax = turn(self.rot, [half[0], 0.0, 0.0]);
+        let ay = turn(self.rot, [0.0, half[1], 0.0]);
+        let az = turn(self.rot, [0.0, 0.0, half[2]]);
+        let ext = [
+            ax[0].abs() + ay[0].abs() + az[0].abs() + 0.05,
+            ax[1].abs() + ay[1].abs() + az[1].abs() + 0.05,
+            ax[2].abs() + ay[2].abs() + az[2].abs() + 0.05,
+        ];
+        Aabb::new(
+            [mid[0] - ext[0], mid[1] - ext[1], mid[2] - ext[2]],
+            [mid[0] + ext[0], mid[1] + ext[1], mid[2] + ext[2]],
+        )
+    }
+}
+
+fn invert(m: &[V; 3]) -> [V; 3] {
+    let c = [cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1])];
+    let det = dot(m[0], c[0]);
+    let k = if det.abs() > 1e-9 { 1.0 / det } else { 0.0 };
+    [[c[0][0] * k, c[1][0] * k, c[2][0] * k], [c[0][1] * k, c[1][1] * k, c[2][1] * k], [c[0][2] * k, c[1][2] * k, c[2][2] * k]]
+}
+
+/// A touch between a body and the standing world (`b` is NONE) or another body.
+struct Touch {
+    a: usize,
+    b: usize,
+    ra: V,
+    rb: V,
+    /// The way `a` is pushed.
+    n: V,
+    depth: f32,
+    pushed: f32,
+    rubbed: [f32; 2],
+    /// How fast the two were closing along `n` before anything was pushed (under zero when they close).
+    closing: f32,
+}
+const NONE: usize = usize::MAX;
+/// For a touch: its three ways (the way it pushes and two across it), how hard each is to push along, and the spin a
+/// push of one along each gives its two bodies.
+type Way = ([V; 3], [f32; 3], [V; 3], [V; 3]);
+/// How many times over the touches of a step are pushed; how many times more those of vehicles that met are, at
+/// most; and the change of speed in a round (cells a second) under which they have settled.
+const ROUNDS: usize = 8;
+const PILE_ROUNDS: usize = 56;
+const SETTLED: f32 = 0.05;
+/// How many pushes of a touch the rounds more for vehicles that met may make in a step, all told. Three cars in a
+/// row have 17 touches, and all 56 rounds; 32 driven into one another have 290, and three rounds or four. Without
+/// it those 32 cost five times what the eight rounds do, a millisecond a frame and more (pileup.rs
+/// `what_a_pile_of_cars_costs`); with it, two fifths more. A car struck between two others needs two rounds more to
+/// stay in its lane (with one it ends 95 cells out of it): a pile of more than 512 touches, some 56 cars or fewer
+/// with rubble among them, no longer gets those.
+const PILE_WORK: usize = 1024;
+
+/// Over how many places the push on a whole face is carried, and that along a whole edge, for the knock it gives
+/// (`Body::carried`). Set by how fast masonry has to land to break (`breaks_at` times this, over the speed it lands
+/// at and an eighth more for the bounce): flat, 15 m/s for brick and 22 for concrete, and on an edge 11 and 16. That
+/// is what the solver did before #335, when a face's knock was whatever its first touches took in the first round,
+/// between a quarter and two fifths of the blow.
+const FLAT: f32 = 3.5;
+const EDGE: f32 = 2.5;
+/// A push that changes a body's speed by less than this (cells a second) is no knock: less than glass takes.
+const FAINT: f32 = 12.0;
+
+/// How many touches a pair may have and all be kept; and, of more, how many faces they are sorted into at most, and
+/// how many are kept of each face when there are one or two faces, and when there are more.
+const KEPT: usize = 16;
+const FACES: usize = 6;
+const OF_A_FACE: [usize; 2] = [9, 5];
+
+/// Of the touches found between one pair, the few that matter. More than `KEPT` are sorted by the way each pushes
+/// (its normal) into faces, and of each face the deepest is kept and the furthest out along the ways across that
+/// face: the corners first, then the middles of its edges. Every face that was touched keeps its support, however
+/// few its touches: picked by lever arm alone, a wide body's many touches on the floor took every place and the few
+/// on a post or a kerb were dropped, so it slid through (#335); and of two cars' touches, all pushed one way, those
+/// kept lay to one side, which turned both cars. A tie between touches as far out goes to the one nearest the
+/// middle of the face, whichever was found first: what is kept of a face that is the same either side is so too.
+/// `frame` is how the first body is turned: the ways across a face are its own, so a box's corners are its corners
+/// however it stands.
+fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut Vec<Touch>) {
+    if found.is_empty() {
+        return;
+    }
+    let mut push = |f: &(V, V, V, f32)| out.push(Touch { a, b, ra: f.0, rb: f.1, n: f.2, depth: f.3, pushed: 0.0, rubbed: [0.0; 2], closing: 0.0 });
+    if found.len() <= KEPT {
+        found.iter().for_each(&mut push);
+        found.clear();
+        return;
+    }
+    // The faces: each touch joins the first whose way is within 37 degrees of its own, or the nearest when there
+    // are `FACES` already. For each, its way, the sum of its touches' places, and how many they are.
+    let mut faces = [([0.0f32; 3], [0.0f32; 3], 0usize); FACES];
+    let mut count = 0;
+    let mut of: Vec<u8> = Vec::with_capacity(found.len());
+    for f in found.iter() {
+        let (mut best, mut near) = (usize::MAX, 0.8);
+        for (k, face) in faces[..count].iter().enumerate() {
+            let d = dot(face.0, f.2);
+            if d >= near {
+                (best, near) = (k, d + 1e-6);
+            }
+        }
+        if best == usize::MAX {
+            if count < FACES {
+                faces[count].0 = f.2;
+                best = count;
+                count += 1;
+            } else {
+                best = (0..FACES).max_by(|&x, &y| dot(faces[x].0, f.2).total_cmp(&dot(faces[y].0, f.2))).unwrap();
+            }
+        }
+        faces[best].1 = add(faces[best].1, f.0);
+        faces[best].2 += 1;
+        of.push(best as u8);
+    }
+    let most = OF_A_FACE[(count > 2) as usize];
+    let axes = [turn(frame, [1.0, 0.0, 0.0]), turn(frame, [0.0, 1.0, 0.0]), turn(frame, [0.0, 0.0, 1.0])];
+    for (k, &(n, sum, many)) in faces[..count].iter().enumerate() {
+        let mine = |i: usize| of[i] == k as u8;
+        if many <= most {
+            (0..found.len()).filter(|&i| mine(i)).for_each(|i| push(&found[i]));
+            continue;
+        }
+        let mid = scale(sum, 1.0 / many as f32);
+        // Two ways across the face: the body's own axis that lies most across it, and the one square to both.
+        let flat = |v: V| sub(v, scale(n, dot(v, n)));
+        let t1 = axes.iter().map(|&v| flat(v)).max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
+        let t1 = unit(t1);
+        let t2 = cross(n, t1);
+        let mut picked = [usize::MAX; 9];
+        let mut picks = 0;
+        let mut pick = |i: usize| { if !picked[..picks].contains(&i) && picks < most { picked[picks] = i; picks += 1; } };
+        // The deepest: it is what the pair is eased apart by. (Two vehicles' touches are all as deep, hull.rs.)
+        let (mut deep, mut off) = (usize::MAX, f32::MAX);
+        for i in (0..found.len()).filter(|&i| mine(i)) {
+            let r = sub(found[i].0, mid);
+            let aside = dot(r, r);
+            if deep == usize::MAX || found[i].3 > found[deep].3 + 1e-4 || (found[i].3 > found[deep].3 - 1e-4 && aside < off) {
+                (deep, off) = (i, aside);
+            }
+        }
+        pick(deep);
+        for (u, v) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let (w, side) = (add(scale(t1, u), scale(t2, v)), sub(scale(t2, u), scale(t1, v)));
+            let (mut best, mut far, mut off) = (usize::MAX, f32::MIN, f32::MAX);
+            for i in (0..found.len()).filter(|&i| mine(i)) {
+                let r = sub(found[i].0, mid);
+                let (along, aside) = (dot(r, w), dot(r, side).abs());
+                if along > far + 0.01 || (along > far - 0.01 && aside < off) {
+                    (best, far, off) = (i, far.max(along), aside);
+                }
+            }
+            pick(best);
+        }
+        picked[..picks].iter().for_each(|&i| push(&found[i]));
+    }
+    found.clear();
+}
+
+// What the steps of this thread's tests spent, for those that measure: seconds in each part of a step (0 to 5), how
+// many touches there were (6), and of the rounds more for vehicles that met: the rounds in all (7), the most in a
+// step (8), the steps that had any (9) and the most pushes in a step (10).
+#[cfg(test)]
+thread_local! { pub static SPENT: std::cell::RefCell<[f64; 11]> = const { std::cell::RefCell::new([0.0; 11]) }; }
+
+/// What the solver tells whoever draws: a stream of records, each a tag, how many words follow, and the words.
+pub const EDIT: u32 = 1; // low corner (3), high corner (3), then rows of x0, x1, y, z, kind
+pub const BORN: u32 = 2; // id, cells (its top bit set: a living thing cut, `Live::carved`, #332), size (3), middle of mass (3, as floats), where it was (3), then faces (two words each)
+pub const GONE: u32 = 3; // id
+pub const DUST: u32 = 4; // where (3, as floats), kind, how much
+pub const MOVES: u32 = 5; // for each body: id, place (3 floats), turn (4 floats)
+pub const FIRE: u32 = 7; // how many cells are alight, then where some of them are (3 floats each)
+pub const BROKE: u32 = 6; // id: the body is no more, and the pieces it broke into have been born
+pub const FLOW: u32 = 8; // water that flows, as heights over a window of columns (water.rs `tell`)
+pub const STRUCK: u32 = 10; // what struck what (living.rs `Struck`): a, b or 0 for the world, where (3 floats), closing speed, push, a's kind, b's kind, flags
+pub const LIVE: u32 = 11; // for each living thing awake: id, speed along its front (float), feet on the ground, how many touches it had in the last step, what it is told (go, turn, rise as floats), flags (1 aloft, 2 boosting, 4 launching, bits 8..15 boost fuel 0..255, bits 16..23 burnout charge 0..255), and its frame (4 floats: the turn from its own upright to the world's, when its down is not the world's)
+pub const FIGURE: u32 = 12; // someone's body is born (living.rs `figure`): id, size (3), middle of mass (3 floats). It is in MOVES as every body is, and is drawn by whoever draws people
+pub const TOOK: u32 = 13; // a ghost was struck (living.rs `ghost`): id, the speed the blow would have given it (3 floats, cells a second)
+pub const EDIT_BOXES: u32 = 15; // low corner (3), high corner (3), then boxes of x0, x1, y0, y1, z0, z1, kind
+pub const BURST: u32 = 9; // where (3, as floats), radius: a blast the solver set off itself (something went up), for its fire and smoke
+pub const POSE: u32 = 14; // ragdoll pose: ragdoll_id, followed by 17 u32 words packing the 67-byte ragdoll::pack_pose buffer (padded to 68 bytes)
+
+/// High-bit tag identifying a ragdoll bone target in `ballistics::DynamicTarget` / `beams::BeamTarget`.
+const RAGDOLL_TARGET_BIT: u32 = 1 << 31;
+
+/// What a beam's held heat in a limb is reckoned against while it cools (`BeamSystem::targets`): the least a joint
+/// takes to cut (`ragdoll.rs` sever thresholds run 55 to 120).
+const LIMB_CUT: f32 = 55.0;
+
+#[inline]
+fn encode_ragdoll_target(ragdoll_id: u32, bone: crate::ragdoll::BoneId) -> u32 {
+    RAGDOLL_TARGET_BIT | ((ragdoll_id & 0x07FF_FFFF) << 4) | (bone.index() as u32 & 0xF)
+}
+
+#[inline]
+fn decode_ragdoll_target(target_id: u32) -> Option<(u32, crate::ragdoll::BoneId)> {
+    if target_id & RAGDOLL_TARGET_BIT == 0 {
+        return None;
+    }
+    let rid = (target_id & !RAGDOLL_TARGET_BIT) >> 4;
+    let bone = crate::ragdoll::BoneId::from_index((target_id & 0xF) as usize)?;
+    Some((rid, bone))
+}
+
+#[inline]
+fn pack_pose_words(active: &ActiveRagdoll, alpha: f32, origin: Origin) -> [u32; 18] {
+    let curr_pel = active.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+    let interp = !active.asleep && alpha < 1.0 - 1e-5;
+    let (bytes, pel) = if interp {
+        let a = alpha.clamp(0.0, 1.0);
+        let b = 1.0 - a;
+        let pel = [
+            active.prev_pelvis[0] * b + curr_pel[0] * a,
+            active.prev_pelvis[1] * b + curr_pel[1] * a,
+            active.prev_pelvis[2] * b + curr_pel[2] * a,
+        ];
+        (active.ragdoll.pack_pose_interp(active.prev_pelvis, &active.prev_rots, a), pel)
+    } else {
+        (active.ragdoll.pack_pose(), curr_pel)
+    };
+    let mut padded = [0u8; 68];
+    padded[..crate::ragdoll::POSE_WIRE_BYTES].copy_from_slice(&bytes);
+    let mut words = [0u32; 18];
+    words[0] = active.id;
+    for k in 0..17 {
+        let o = k * 4;
+        words[1 + k] = u32::from_le_bytes([padded[o], padded[o + 1], padded[o + 2], padded[o + 3]]);
+    }
+    // The pose begins with where the pelvis is (ragdoll.rs `pack_pose`): told as the world's cells.
+    words[1..4].copy_from_slice(&origin.words(pel));
+    words
+}
+
+#[inline]
+fn face_tag(n: V) -> u8 {
+    let (ax, ay, az) = (n[0].abs(), n[1].abs(), n[2].abs());
+    if ax >= ay && ax >= az {
+        if n[0] >= 0.0 { 0 } else { 1 }
+    } else if ay >= az {
+        if n[1] >= 0.0 { 2 } else { 3 }
+    } else if n[2] >= 0.0 {
+        4
+    } else {
+        5
+    }
+}
+
+#[inline]
+fn contact_feature_key(local_ra: V, n: V) -> u64 {
+    let qx = (local_ra[0] * 2.0).round() as i32;
+    let qy = (local_ra[1] * 2.0).round() as i32;
+    let qz = (local_ra[2] * 2.0).round() as i32;
+    let pt_hash = hash3(qx, qy, qz, 0x4D41_4E49);
+    crate::solver::make_feature_key(pt_hash, face_tag(n))
+}
+
+/// One active articulated ragdoll tracked by `Bodies` with its stable non-zero ID
+/// and any severed independent limbs (`ragdoll::DetachedLimb`).
+/// What the Cleave lifted off its cut (`Bodies::cleave_wedge`): carried up off the cut by `lift_vec` over `snap_dur`
+/// seconds of real time (eased out, `1 - (1 - t)^3`), held there still until `snap_dur + hang_dur`, then let go
+/// with `release_vel` and `release_spin` (`Bodies::hang_tick`). While it hangs the solver neither pulls nor
+/// touches it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CleaveHang {
+    pub elapsed: f32,
+    pub snap_dur: f32,
+    pub hang_dur: f32,
+    pub start_pos: V,
+    pub lift_vec: V,
+    pub release_vel: V,
+    pub release_spin: V,
+}
+
+impl CleaveHang {
+    /// A hang from `start_pos`, lifted by `lift_vec`, with Small Magic's timing (0.2 s up, 1.0 s held).
+    pub fn new(start_pos: V, lift_vec: V, release_vel: V, release_spin: V) -> Self {
+        CleaveHang { elapsed: 0.0, snap_dur: 0.2, hang_dur: 1.0, start_pos, lift_vec, release_vel, release_spin }
+    }
+}
+
+/// A Cleave's sheet as it was cut (`Bodies::cleave_wedge`), kept for the last few cuts. Questions asked of the world in
+/// blocks (four or eight cells a side) would otherwise join across its kerf, which is thinner than a block: a block that
+/// straddles the cut still counts as built, and what stood over the cut stood on it (#254).
+#[derive(Clone, Copy, Debug)]
+struct CleavePlane {
+    eye: V,
+    /// The sheet's normal, facing up: what is on its positive side is over the cut.
+    up: V,
+    e1: V,
+    e2: V,
+    theta: f32,
+    /// The cosine and sine of `theta`, so that no sine is asked per block.
+    ct: f32,
+    st: f32,
+    reach: f32,
+    /// When it was cut (`Bodies::cleave_clock`), and how what it lifts goes: lifted by `lift`, let go sliding along
+    /// `slide` and turning at `spin`.
+    at: f32,
+    lift: V,
+    slide: V,
+    spin: V,
+    /// Where the sheet was cut, in it: round each thing it was drawn across (`Bodies::cleave_targets`), the box of
+    /// that thing's cells along `e1` and `e2` from the eye, a block wider each way. Only there do questions asked in
+    /// blocks part across it: what the stroke passed by, or hid behind what it struck, was not cut.
+    boxes: [[f32; 4]; CLEAVE_TARGETS],
+    nbox: u8,
+}
+
+impl CleavePlane {
+    /// How far over the sheet a point is.
+    #[inline]
+    fn side(&self, p: V) -> f32 {
+        dot(self.up, sub(p, self.eye))
+    }
+
+    /// Whether a point lies in the wedge, `slack` cells either side of its edges (half-planes, no angles).
+    #[inline]
+    fn in_wedge(&self, p: V, slack: f32) -> bool {
+        let v = sub(p, self.eye);
+        let r = self.reach + slack;
+        if dot(v, v) > r * r {
+            return false;
+        }
+        let (x, y) = (dot(v, self.e1), dot(v, self.e2));
+        let past_start = y >= -slack;
+        let before_end = x * self.st - y * self.ct >= -slack;
+        if self.theta <= std::f32::consts::PI { past_start && before_end } else { past_start || before_end }
+    }
+
+    /// Whether a point lies where the sheet was cut through something (`boxes`), `slack` cells either side.
+    #[inline]
+    fn in_cut(&self, p: V, slack: f32) -> bool {
+        let v = sub(p, self.eye);
+        let (x, y) = (dot(v, self.e1), dot(v, self.e2));
+        self.boxes[..self.nbox as usize].iter().any(|b| x >= b[0] - slack && x <= b[1] + slack && y >= b[2] - slack && y <= b[3] + slack)
+    }
+
+    /// Whether the cut lies between the middles of two neighbouring blocks `a` and `b`: they are either side of the
+    /// sheet, and the sheet was cut there.
+    #[inline]
+    fn parts(&self, a: V, b: V, slack: f32) -> bool {
+        let (sa, sb) = (self.side(a), self.side(b));
+        (sa > 0.0) != (sb > 0.0) && self.in_cut(scale(add(a, b), 0.5), slack)
+    }
+
+    /// Whether a block `by` cells a side with its middle at `mid` straddles the kerf: some of its cells are either side.
+    #[inline]
+    fn straddles(&self, mid: V, by: f32) -> bool {
+        let half = by * 0.5 * (self.up[0].abs() + self.up[1].abs() + self.up[2].abs());
+        self.side(mid).abs() <= half + KERF && self.in_cut(mid, by)
+    }
+}
+
+/// A piece the Cleave left on nothing (`Bodies::cleave_flood`), gathered out of the world a few sectors a call and
+/// then let go a few parts a call, as bodies held in the air with what the cut lifted (`Bodies::lift_step`, #254).
+struct Lifting {
+    /// The sheets near it when it was found: which side of each its cells are on decides whether they are its.
+    planes: Vec<CleavePlane>,
+    /// The cut that freed it, of `planes`.
+    plane: usize,
+    /// Its blocks, by sector: each with the sheet whose kerf it straddles, if one does, and which side of it the
+    /// piece is on. The blocks across a kerf whose cells over it are the piece's are among them.
+    sectors: Vec<([i32; 3], Vec<([i32; 3], Option<(u8, bool)>)>)>,
+    next: usize,
+    /// What is gathered, by the part each block's middle is nearest (`LIFT_PART` apart), and the box round all of it.
+    parts: Map<[i32; 3], Vec<([i32; 3], Kind)>>,
+    vor: VoronoiGrid,
+    cells: usize,
+    low: [i32; 3],
+    high: [i32; 3],
+    /// Once all is gathered, the parts still to be let go (the last first); and how many edits the world had when
+    /// they were gathered (a part an edit has reached since is asked of the world again).
+    ready: Vec<Vec<([i32; 3], Kind)>>,
+    edits_at: usize,
+    /// The middle of what of it lies on the cut: all its parts turn about it as one when let go.
+    pivot: Option<V>,
+}
+
+/// How many blocks a flood from a cut may cross for one piece (a phone, then other machines), and in all for one cut:
+/// past that a piece is the skyscraper collapse's (`TallFar`).
+const LIFT_BLOCKS: [usize; 2] = [120_000, 320_000];
+const FLOOD_BLOCKS: [usize; 2] = [240_000, 800_000];
+/// A piece that stands more than this over its cut (cells) comes down as a skyscraper does, in waves (`TallFar`), not
+/// as a hundred and more bodies held in the air at once.
+const LIFT_TALL: i32 = 360;
+/// How many sectors a call gathers of what a cut freed, and how many of its cells it lets go as bodies (a phone, then
+/// other machines; in the cut's own call, then in each of `advance`): the top of a building let go in one call was 170
+/// bodies, 200 ms and a megabyte and a half told to the page at once.
+const LIFT_SECTORS: [[usize; 2]; 2] = [[6, 3], [24, 6]];
+const LIFT_CELLS: [[usize; 2]; 2] = [[40_000, 60_000], [200_000, 200_000]];
+/// How far apart the middles of the parts a lifted piece comes away in are (cells): wider than a wide box's (`PART`),
+/// since all of them are let go at the same moment, and the solver pays for every one.
+const LIFT_PART: i32 = 64;
+/// How many fine boxes (`support::release`) a cut asks at once (a phone, then other machines), and how wide they are
+/// on a phone: the rest wait, one a call of `advance`.
+const CLEAVE_NOW: [usize; 2] = [2, 4];
+const CLEAVE_PHONE_SIDE: usize = 112;
+
+/// A body something has taken hold of (`Bodies::capture_orbit`): carried round `center` by hand, out of the solver,
+/// until it is flung (`Bodies::capture_fling`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptureOrbit {
+    pub center: V,
+    /// How far out it goes round, and its height over the middle.
+    pub dist: f32,
+    pub height: f32,
+    pub angle: f32,
+    /// Where it was taken from, and how long it has been held (it is eased onto its round).
+    pub from: V,
+    pub t: f32,
+    pub spin: V,
+}
+
+/// The most bodies held in orbit at once, and the most let go in one call of `advance`: with thousands taken and
+/// given back in one frame, the solver paid 33 ms a frame for it (Small Magic's `HOLD` and `OUT`).
+pub const HOLD: usize = 1000;
+pub const OUT: usize = 150;
+/// How long a captured body takes to be eased onto its round, and its speed round it (cells a second).
+const ORBIT_EASE: f32 = 0.6;
+const ORBIT_SPEED: f32 = 60.0;
+/// The Cleave's kerf: cells whose middle is this near the cut's sheet are cut (2.5 cells across).
+const KERF: f32 = 1.25;
+/// How far a cut reaches at most (cells): what the stroke was drawn across is looked for this far off and cut through
+/// whole, wherever it ends.
+const CLEAVE_REACH: f32 = 1024.0;
+/// How far from the eye the ground under a stroke is cut (cells): a seam in the road before what was struck, as far
+/// as a cut walked every sector of its wedge before it looked for what it was drawn across.
+const CLEAVE_GROUND: f32 = 450.0;
+/// How many things one cut is drawn across at most (more are merged into the last's box), and how many cells of
+/// their slices it cuts in all (a phone, then other machines).
+const CLEAVE_TARGETS: usize = 8;
+/// (A level cut through a solid block 50 m on a side is 520,000 cells: about 0.3 s native.)
+const CLEAVE_SLICE: [usize; 2] = [700_000, 2_000_000];
+/// A thing the stroke passed over is one it was drawn across if the stroke crossed at least this share of it as the
+/// eye sees it, or the middle third of the stroke lay over it: one it only touched with its end is left whole.
+const CLEAVE_SHARE: f32 = 0.3;
+/// What is lifted off a cut is lifted this far straight off it (cells, scaled down for a steep cut), slides off at
+/// this speed (cells a second) with this much lift, and tips over at this rate (radians a second).
+const CLEAVE_LIFT: f32 = 24.0;
+const CLEAVE_SLIDE: f32 = 6.5;
+const CLEAVE_HOP: f32 = 9.0;
+const CLEAVE_TIP: f32 = 0.32;
+
+/// How a ragdoll comes to rest (#321). Its bones never stop stirring (its muscles' tone works against the ground at a
+/// few tenths of a cell a second), so it is watched over `RAGDOLL_LOOK`: when no bone has gone further than
+/// `RAGDOLL_STIRS` in one look, for `RAGDOLL_STILL_FOR`, it may rest. One that keeps stirring may rest anyway
+/// `RAGDOLL_QUIET_MOST` after it was last struck or woken, unless a bone went further than `RAGDOLL_GOES` in the last
+/// look: then it is falling or sliding, not stirring, and is not stopped where it is. Ragdolls that touch rest
+/// together, or not at all.
+const RAGDOLL_LOOK: f32 = 0.5;
+const RAGDOLL_STIRS: f32 = 1.0;
+const RAGDOLL_GOES: f32 = 4.0;
+const RAGDOLL_STILL_FOR: f32 = 1.0;
+const RAGDOLL_QUIET_MOST: f32 = 20.0;
+/// A ragdoll is let go this long after it was last struck. The page draws someone as their ragdoll lies for 25 s
+/// at most (main.ts `LIMP_LONGEST`), and strikes them afresh after that.
+const RAGDOLL_RETIRE: f32 = 30.0;
+
+pub struct ActiveRagdoll {
+    pub id: u32,
+    pub ragdoll: crate::ragdoll::Ragdoll,
+    pub detached: Vec<crate::ragdoll::DetachedLimb>,
+    /// Previous 240 Hz substep pelvis position and bone rotations for smooth pose interpolation (#334).
+    prev_pelvis: V,
+    prev_rots: [Q; crate::ragdoll::BONE_COUNT],
+    /// Whether it is at rest: it is not stepped, and does not keep the origin near it, as a body asleep does not.
+    asleep: bool,
+    /// How long it has been still (`RAGDOLL_STIRS`), how long since it was woken, struck or made, how long since it
+    /// was struck or made, and where its bones were when it was last looked at, and how long ago that was.
+    still: f32,
+    quiet: f32,
+    since_struck: f32,
+    marks: Vec<V>,
+    marked: f32,
+    /// How far its furthest bone went in the last look.
+    went: f32,
+}
+
+impl ActiveRagdoll {
+    fn new(id: u32, ragdoll: crate::ragdoll::Ragdoll) -> Self {
+        let prev_pelvis = ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+        let prev_rots = std::array::from_fn(|i| ragdoll.bones[i].rot);
+        Self { id, ragdoll, detached: Vec::new(), prev_pelvis, prev_rots, asleep: false, still: 0.0, quiet: 0.0, since_struck: 0.0, marks: Vec::new(), marked: 0.0, went: 0.0 }
+    }
+
+    fn snapshot_prev(&mut self) {
+        self.prev_pelvis = self.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+        for i in 0..crate::ragdoll::BONE_COUNT {
+            self.prev_rots[i] = self.ragdoll.bones[i].rot;
+        }
+    }
+
+    pub fn resting(&self) -> bool {
+        self.asleep
+    }
+
+    /// Whether it may rest. A blow's reaction and a getting up never may: their clocks have to run.
+    fn ready(&self) -> bool {
+        use crate::ragdoll::RagdollMode::{GetUp, HitReaction};
+        !matches!(self.ragdoll.mode, HitReaction | GetUp) && (self.still >= RAGDOLL_STILL_FOR || (self.quiet >= RAGDOLL_QUIET_MOST && self.went <= RAGDOLL_GOES))
+    }
+
+    /// Something awake touched it, or what it lies on changed: it wakes, and is watched afresh.
+    fn stir(&mut self) {
+        self.asleep = false;
+        self.still = 0.0;
+        self.quiet = 0.0;
+        self.marks.clear();
+        self.marked = 0.0;
+        self.snapshot_prev();
+    }
+
+    /// A blow on a bone (`Ragdoll::apply_hit`): what it cuts off is kept, and it is struck as of now. A blow on a bone
+    /// already cut off is no blow: it neither wakes it nor puts off its being let go (a shockwave aims at the chest,
+    /// which a blade has often taken).
+    fn hit(&mut self, bone: crate::ragdoll::BoneId, at: V, impulse: V, cut: f32, edged: bool) -> bool {
+        let res = self.ragdoll.apply_hit(bone, at, impulse, cut, edged);
+        if let Some(limb) = res.detached {
+            self.detached.push(limb);
+        }
+        if res.applied {
+            self.stir();
+            self.since_struck = 0.0;
+        }
+        res.applied
+    }
+
+    /// The box round all of it: its body and every limb cut from it.
+    fn bounds(&self) -> (V, V) {
+        let (mut lo, mut hi) = self.ragdoll.aabb();
+        for (blo, bhi) in self.detached.iter().flat_map(|l| l.bones.iter()).map(|b| b.aabb()) {
+            (lo, hi) = (std::array::from_fn(|a| lo[a].min(blo[a])), std::array::from_fn(|a| hi[a].max(bhi[a])));
+        }
+        (lo, hi)
+    }
+
+    /// Every place it keeps, for whoever counts places from somewhere else (`Origin`).
+    fn each_place(&mut self, mut f: impl FnMut(&mut V)) {
+        self.ragdoll.each_place(&mut f);
+        f(&mut self.prev_pelvis);
+        for limb in &mut self.detached {
+            limb.each_place(&mut f);
+        }
+        self.marks.iter_mut().for_each(&mut f);
+    }
+
+    /// After it is stepped `dt`: every `RAGDOLL_LOOK`, how far its bones went since the last look.
+    fn watch(&mut self, dt: f32) {
+        self.marked += dt;
+        if self.marked < RAGDOLL_LOOK {
+            return;
+        }
+        let now: Vec<V> = self.ragdoll.bones.iter().chain(self.detached.iter().flat_map(|l| l.bones.iter())).map(|b| b.pos).collect();
+        self.went = if now.len() == self.marks.len() { now.iter().zip(&self.marks).map(|(a, b)| crate::ragdoll::v_len(sub(*a, *b))).fold(0.0, f32::max) } else { f32::INFINITY };
+        let stirred = self.went > RAGDOLL_STIRS;
+        self.still = if stirred { 0.0 } else { self.still + self.marked };
+        self.marks = now;
+        self.marked = 0.0;
+    }
+}
+
+/// Upper-floor impact pancaking / heavy detached-chunk crush event (#601).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PancakeEvent {
+    pub pos: [i32; 3],
+    pub stages: usize,
+    pub crushed_cells: usize,
+    pub target_body_id: u32,
+}
+
+pub struct Bodies {
+    pub ground: Ground,
+    /// Where every place kept here is counted from (#321): moved by `recentre` and `aim`, between steps.
+    pub origin: Origin,
+    /// Whether a step is being taken: the origin stays where it is until it is done.
+    stepping: bool,
+    /// Whether the origin is left where it is, whatever is awake (`recentre_on` still moves it). It is free, as it
+    /// ships, in this crate's tests too, which read places as the world's cells (`place_of`, `origin.world`); a test
+    /// about the origin itself sets it. (`ORIGIN_HELD=1 cargo test` holds it at the world's first cell in every other test,
+    /// as they once ran.)
+    pub fixed: bool,
+    pub list: Vec<Body>,
+    next: u32,
+    pub out: Vec<u32>,
+    touches: Vec<Touch>,
+    /// The pairs of vehicles that touch this step, each eased apart as one (hull.rs): the two, the way the first is
+    /// pushed, and how far they are into each other.
+    parted: Vec<(usize, usize, V, f32)>,
+    /// Time owed to the solver that was not a whole step.
+    owed: f32,
+    /// Fixed 240 Hz ragdoll ceil-accumulator (`ragdoll::RAGDOLL_STEP`, in `(-H, 0.0]` after each call, #334).
+    ragdoll_owed: f32,
+    /// Fixed 60 Hz accumulator for per-step queue budgets (`far`, `tall_far`, `fuses`, `let_out`, `rest_budget`, #334).
+    queue_owed: f32,
+    /// Fractional 60 Hz accumulator for time-sliced `support_jobs` slices (follows `dt.min(STEP * FEW_STEPS)`,
+    /// reset to `0.0` when `support_jobs` is empty, #259).
+    support_owed: f32,
+    /// Wall-clock 60 Hz accumulator for Cleave gather work (`lift_step`, `cleave_box`, #334).
+    hang_queue_owed: f32,
+    /// Persistent per-queue-tick body rest budget carried across frames so slow-motion high-Hz steps never lose it (#334).
+    rest_budget: usize,
+    /// Clamped simulation `dt` stepped by the last `advance` call (`0.0` after `flush`), for host clock parity (#334).
+    pub last_dt: f32,
+    /// How many steps the last call took, and what was counted in them: for measuring.
+    pub steps: u32,
+    pub tried: u32,
+    pub paired: u32,
+    pub crushes: u32,
+    /// How old each body was when it came to rest, in tenths of a second: for measuring.
+    pub rested: Vec<u32>,
+    /// Cells that came loose at rest and could not be bodies again (`sitting`), waiting to be laid as rubble
+    /// (`lay_spilt`): where each was, and its kind.
+    spilt: Vec<([i32; 3], Kind)>,
+    /// Seconds since a landing last broke the world.
+    since_crush: f32,
+    /// What burns (fire.rs).
+    pub fire: crate::fire::Fire,
+    /// What flows (water.rs).
+    pub water: crate::water::Water,
+    /// Wide boxes waiting to be asked about: see `far`.
+    far: Vec<Far>,
+    /// Coarse 64 m skyscraper collapse boxes (`by = 8` blocks, with vertical overburden): see `tall_far_step`.
+    tall_far: Vec<TallFar>,
+    /// The last charges, each a place and a radius: a wide box lets go only of what one of them reached.
+    scars: Vec<([i32; 3], i32)>,
+    /// Blasts that are to go off of themselves: where, how big, and in how many seconds (`go_up`).
+    fuses: Vec<([i32; 3], i32, f32)>,
+    /// Seconds since the fire was last asked whether it has reached something that goes up.
+    since_lit: f32,
+    /// What struck what since it was last told (living.rs).
+    struck: Vec<Struck>,
+    /// The id of the living thing last made, 0 if the last asked for could not be.
+    pub spawned: u32,
+    /// Spatial broadphase (`SpatialHash` + flat `DynamicBvh`) over active and sleeping bodies (#166).
+    broadphase: Broadphase,
+    broadphase_stale: bool,
+    pairs: Vec<(usize, usize)>,
+    query_buf: Vec<usize>,
+    /// For the rounds more that vehicles that met are pushed for (`step`): which bodies are of their piles, and
+    /// which touches are pushed again. Kept from step to step, so that a step makes neither anew.
+    piled: Vec<bool>,
+    again: Vec<u32>,
+    /// How many pushes of a touch those rounds may make in a step, all told (`PILE_WORK`).
+    pile_work: usize,
+    /// Union-Find simulation island solver and persistent contact-graph memory for island sleeping.
+    islands: IslandSolver,
+    recent_contacts: Map<(u32, u32), u8>,
+    id_to_idx: Map<u32, usize>,
+    /// Who is held, as `settle` last found it (kept between steps for its room).
+    held_buf: Vec<bool>,
+    /// The ghosts put somewhere else since the last call of `advance`, each with its swept pose and boxes (sleep.rs).
+    ghosts_moved: Vec<sleep::GhostMove>,
+    /// The first body `asleep_unsupported` last found asleep with nothing under it, and where it is in the world.
+    pub unsupported_at: Option<(u32, [f64; 3])>,
+    /// How many sleepers it could not judge (sleep.rs): on a joint that may or may not be at rest, or over a column
+    /// of the Bay whose fine pack is not held.
+    pub unjudged: usize,
+    /// Where a look at a few sleepers at a time has got to (`asleep_unsupported_some`).
+    watch: sleep::Watch,
+    /// Reusable scratch buffers for `sleep.rs` (wake queues, `lies`, and O(V+E) `asleep_unsupported` search).
+    sleep_scratch: sleep::SleepScratch,
+    next_island: u32,
+    /// Opt-in hybrid rest policy: when true, newly released/shattered bodies qualifying under
+    /// `Body::qualifies_for_persist_sleep` sleep in place as oriented rigid bodies while brittle rubble pours.
+    pub persist_debris: bool,
+    /// 6-DOF joints, hinges, motors, ropes, winches, cables, thrusters, and sensors (`joints.rs`, #166, #601).
+    pub joints: crate::joints::JointSet,
+    /// Drainable structural stress-creak events from `analyze_structural_stress` (#601).
+    stress_creaks: Vec<crate::support::StressCreakEvent>,
+    /// Drainable upper-floor / detached-chunk pancaking crush events (#601).
+    pancake_events: Vec<PancakeEvent>,
+    /// Drainable tension-breakable cable snap/spark events (#601).
+    cable_snaps: Vec<crate::joints::CableSnapEvent>,
+    /// Live electrical wire bindings mapping `(chain_id, node_idx, water_wire_id)` for snapped energized cables (#601).
+    cable_live_wires: Vec<(u32, usize, u32)>,
+    /// Active 13-bone articulated ragdolls (`ragdoll.rs`, #166).
+    pub ragdolls: Vec<ActiveRagdoll>,
+    next_ragdoll: u32,
+    /// Active ballistic projectiles and guided shaped-charge rockets (`ballistics.rs`, #166).
+    pub ballistics: crate::ballistics::BallisticSim,
+    /// Active occluded blast shockwaves and directional shrapnel (`ballistics.rs`, #166).
+    pub shockwaves: crate::ballistics::ShockwaveQueue,
+    /// Continuous multi-bounce thermal laser/beam system (`beams.rs`, #166).
+    pub beams: crate::beams::BeamSystem,
+    /// Last traced beam result (segments, events, thermal glows) from `beams_fire`.
+    pub last_beam: crate::beams::BeamResult,
+    /// Incremental time-sliced structural support jobs (`support.rs`, #166).
+    pub support_jobs: Vec<crate::support::SupportJob>,
+    /// Active rain intensity in `0.0..=1.0` for extinguishing static and dynamic flames.
+    pub rain_intensity: f32,
+    /// Optional global sea-level plane Y in cells (`None` by default so dry-town tests are unaffected).
+    pub sea_level: Option<f32>,
+    /// Persistent contact manifold impulse cache for warm-starting resting rigid contacts (`solver.rs`, #166).
+    pub manifold_cache: crate::solver::ManifoldCache,
+    solver_step: u64,
+    /// Reusable per-step scratch buffers for joint and ballistic coupling.
+    joint_bodies_buf: Vec<crate::joints::SolverBody>,
+    ballistic_targets_buf: Vec<crate::ballistics::DynamicTarget>,
+    shock_targets_buf: Vec<crate::ballistics::DynamicTarget>,
+    ballistic_events_buf: Vec<crate::ballistics::BallisticEvent>,
+    /// What the Cleave holds in the air, by body id (`cleave_wedge`, `hang_tick`).
+    hangs: Vec<(u32, CleaveHang)>,
+    /// What is held in orbit, by body id (`capture_orbit`).
+    orbits: Vec<(u32, CaptureOrbit)>,
+    /// Flung bodies still held, waiting to be let go `OUT` a call: id, velocity, spin, distance out. The outermost is
+    /// last, and goes first.
+    outgoing: Vec<(u32, V, V, f32)>,
+    /// The last few Cleaves' sheets (`CleavePlane`), and the clock on the wall they are timed by (`hang_tick`).
+    cleaves: Vec<CleavePlane>,
+    cleave_clock: f32,
+    /// What cuts freed that is still being gathered out of the world (`lift_step`).
+    lifting: Vec<Lifting>,
+    /// Fine boxes a cut asked about that wait their turn (`cleave_box`): low corner, size, and the cut's `at`.
+    cleave_boxes: Vec<([i32; 3], [usize; 3], f32)>,
+    /// How many things the stroke's middle met that were too big to cut (`CLEAVE_SLICE`), since made.
+    #[cfg(test)]
+    cleave_too_big: usize,
+    /// How many fine boxes the last cut asked in its own call: for measuring.
+    pub cleave_fine_boxes: usize,
+    /// How many cells the last cut freed, by the blocks it flooded (whether lifted now, later, or brought down as a
+    /// skyscraper): how hard it lands (#254, the page's `stats.much`).
+    pub cleft_cells: usize,
+    /// Explicit device tier and play caps passed from `bay.ts` via `world_budget` (#255).
+    pub(crate) tier: Tier,
+    pub(crate) max_bodies: usize,
+    pub(crate) max_fires: usize,
+    /// While one cut is under way (`cleave_wedge`): every body it has cut or made, none of which is retired to make
+    /// room for another (`retire_oldest_debris_but`). Each body's own cut spared only its own pieces (#332).
+    cutting: Option<Vec<u32>>,
+    /// The shift a test gives every origin this counts places from, in place of `PROBE_SHIFT`'s: `(0, 0)` for the
+    /// few tests that set and assert the origin itself, or any other to sweep origins in one process (#350).
+    #[cfg(test)]
+    test_shift: Option<(i32, i32)>,
+}
+
+/// A wide box that is to be asked what stands in it (`Bodies::far`): its low corner, how many seconds it still
+/// waits, and, once it has been asked, what came loose and is being gathered.
+struct Far {
+    low: [i32; 3],
+    wait: f32,
+    blocks: Option<support::Blocks>,
+    next_sector: usize,
+    edit_gen: u64,
+    repair_sectors: Vec<u16>,
+    repair_next: usize,
+    repair_rounds: u8,
+    found: Option<Found>,
+}
+
+impl Far {
+    fn new(low: [i32; 3], wait: f32) -> Self {
+        Self {
+            low,
+            wait,
+            blocks: None,
+            next_sector: 0,
+            edit_gen: 0,
+            repair_sectors: Vec::new(),
+            repair_next: 0,
+            repair_rounds: 0,
+            found: None,
+        }
+    }
+}
+
+/// What a wide box said is loose: the blocks, which of them, and the cells of the box round them, gathered a few
+/// sectors a step (the sectors still to come are `keys` from `next` on).
+struct Found {
+    blocks: support::Blocks,
+    loose: Vec<bool>,
+    part: Region,
+    keys: Vec<[i32; 3]>,
+    next: usize,
+    clamped_top: bool,
+}
+
+/// A 76.8 m x 25.6 m x 76.8 m coarse skyscraper collapse job (`by = 8` blocks, `96x32x96`).
+/// Samples sectors incrementally without allocating 400 `Sector::Bits`, then clears loose slabs in bounded
+/// 8 m waves and spawns tumbling facade chunks so 50-60 m x 260 m skyscrapers collapse smoothly to the ground.
+const TALL_WIDE: [usize; 3] = [768, 256, 768];
+const TALL_BLOCK: usize = 8;
+
+struct TallFar {
+    low: [i32; 3],
+    wait: f32,
+    blocks: Option<support::Blocks>,
+    next_col: usize,
+    next_sy: usize,
+    recheck: bool,
+    /// Updated horizontal center from later blasts while this job is mid-scan, applied if `recheck` re-queues it.
+    recheck_low: Option<[i32; 3]>,
+    /// True for upward progressive-collapse cascade waves so new base blasts never hijack or reset them.
+    cascade: bool,
+    /// The Cleave that started it, if one did (#254): its kerf parts the blocks either side, only what stands in the
+    /// cut piece's own footprint (`x0, z0, x1, z1`, cells) is let go, and the waves go on up while what is loose
+    /// reaches the box's top, whatever the city's own plan says stands over it.
+    cleave: Option<(CleavePlane, [i32; 4])>,
+}
+
+impl Bodies {
+    pub fn new() -> Self {
+        let fixed = cfg!(test) && std::env::var_os("ORIGIN_HELD").is_some();
+        Bodies {
+            ground: Ground::new(),
+            origin: if fixed { Origin::default() } else { probe_shift(Origin::default()) },
+            stepping: false,
+            fixed,
+            list: Vec::new(),
+            next: 1,
+            out: Vec::new(),
+            touches: Vec::new(),
+            parted: Vec::new(),
+            owed: 0.0,
+            ragdoll_owed: 0.0,
+            queue_owed: 0.0,
+            support_owed: 0.0,
+            hang_queue_owed: 0.0,
+            rest_budget: 0,
+            last_dt: 0.0,
+            steps: 0,
+            tried: 0,
+            paired: 0,
+            crushes: 0,
+            rested: Vec::new(),
+            spilt: Vec::new(),
+            since_crush: 1.0,
+            fire: crate::fire::Fire::default(),
+            water: crate::water::Water::default(),
+            far: Vec::new(),
+            tall_far: Vec::new(),
+            scars: Vec::new(),
+            fuses: Vec::new(),
+            since_lit: 0.0,
+            struck: Vec::new(),
+            spawned: 0,
+            broadphase: Broadphase::new(),
+            broadphase_stale: true,
+            pairs: Vec::new(),
+            query_buf: Vec::new(),
+            piled: Vec::new(),
+            again: Vec::new(),
+            pile_work: PILE_WORK,
+            islands: IslandSolver::new(),
+            recent_contacts: Map::default(),
+            id_to_idx: Map::default(),
+            held_buf: Vec::new(),
+            ghosts_moved: Vec::new(),
+            unsupported_at: None,
+            unjudged: 0,
+            watch: sleep::Watch::default(),
+            sleep_scratch: sleep::SleepScratch::default(),
+            next_island: 1,
+            persist_debris: false,
+            joints: crate::joints::JointSet::new(),
+            stress_creaks: Vec::new(),
+            pancake_events: Vec::new(),
+            cable_snaps: Vec::new(),
+            cable_live_wires: Vec::new(),
+            ragdolls: Vec::new(),
+            next_ragdoll: 1,
+            ballistics: crate::ballistics::BallisticSim::new(),
+            shockwaves: crate::ballistics::ShockwaveQueue::new(),
+            beams: crate::beams::BeamSystem::new(),
+            last_beam: crate::beams::BeamResult::default(),
+            support_jobs: Vec::new(),
+            rain_intensity: 0.0,
+            sea_level: None,
+            manifold_cache: crate::solver::ManifoldCache::new(),
+            solver_step: 0,
+            joint_bodies_buf: Vec::new(),
+            ballistic_targets_buf: Vec::new(),
+            shock_targets_buf: Vec::new(),
+            ballistic_events_buf: Vec::new(),
+            hangs: Vec::new(),
+            orbits: Vec::new(),
+            outgoing: Vec::new(),
+            cleaves: Vec::new(),
+            cleave_clock: 0.0,
+            lifting: Vec::new(),
+            cleave_boxes: Vec::new(),
+            #[cfg(test)]
+            cleave_too_big: 0,
+            cleave_fine_boxes: 0,
+            cleft_cells: 0,
+            tier: Tier::Desktop,
+            max_bodies: 320,
+            max_fires: crate::fire::MOST,
+            cutting: None,
+            #[cfg(test)]
+            test_shift: None,
+        }
+    }
+
+    /// Test-only constructor for tests that explicitly set or assert `origin` itself and therefore opt out of `PROBE_SHIFT` (#350).
+    #[cfg(test)]
+    pub(crate) fn with_unshifted_origin() -> Self {
+        Self::with_origin_shift(0, 0)
+    }
+
+    /// Test-only: every origin this counts places from is shifted by `(dx, dz)` cells, whatever `PROBE_SHIFT` says, so
+    /// one test can run a scene from several origins at once (#350).
+    #[cfg(test)]
+    pub(crate) fn with_origin_shift(dx: i32, dz: i32) -> Self {
+        let mut b = Self::new();
+        b.test_shift = Some((dx, dz));
+        b.origin = if b.fixed { Origin::default() } else { Origin { x: dx, z: dz } };
+        b
+    }
+
+    /// Where an origin this counts from is moved to by a test's shift (`PROBE_SHIFT`, or `with_origin_shift`).
+    #[cfg(test)]
+    fn shift(&self, o: Origin) -> Origin {
+        match self.test_shift {
+            Some((dx, dz)) => Origin { x: o.x.wrapping_add(dx), z: o.z.wrapping_add(dz) },
+            None => probe_shift(o),
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline]
+    fn shift(&self, o: Origin) -> Origin {
+        o
+    }
+
+    /// Sets the explicit device tier, sector cache budget, loose body cap, and static fire cap (#255).
+    pub fn set_budget(&mut self, tier: Tier, keeps: usize, max_bodies: usize, max_fires: usize) {
+        self.ground.set_keep_limit(keeps);
+        self.tier = tier;
+        let is_phone = tier == Tier::Phone;
+        for job in &mut self.support_jobs {
+            job.set_phone(is_phone);
+        }
+        if is_phone {
+            crate::support::trim_phone_scratch();
+        }
+        self.max_bodies = if max_bodies > 0 {
+            max_bodies
+        } else {
+            match tier {
+                Tier::Phone => 48,
+                Tier::Tablet => 240,
+                Tier::Desktop => 320,
+            }
+        };
+        self.max_fires = if max_fires > 0 {
+            max_fires
+        } else {
+            match tier {
+                Tier::Phone => 1_200,
+                Tier::Tablet => 12_000,
+                Tier::Desktop => crate::fire::MOST,
+            }
+        };
+    }
+
+    /// Approximate heap footprint of live/sleeping bodies in `self.list` (#541).
+    pub fn list_heap_bytes(&self) -> usize {
+        let base = self.list.capacity() * std::mem::size_of::<Body>();
+        let inner: usize = self
+            .list
+            .iter()
+            .map(|b| {
+                b.cells.capacity() * std::mem::size_of::<Kind>()
+                    + b.points.capacity() * std::mem::size_of::<V>()
+            })
+            .sum();
+        base + inner
+    }
+
+    /// Approximate heap footprint of solver queues, output buffers, and deferred collapse jobs (#541).
+    pub fn queues_heap_bytes(&self) -> usize {
+        let support_jobs: usize = self.support_jobs.capacity() * std::mem::size_of::<crate::support::SupportJob>()
+            + self.support_jobs.iter().map(|j| j.heap_bytes()).sum::<usize>();
+        let far: usize = self.far.capacity() * std::mem::size_of::<Far>()
+            + self
+                .far
+                .iter()
+                .map(|f| {
+                    let gathering = f.blocks.as_ref().map_or(0, |b| {
+                        b.region.cells.capacity() * std::mem::size_of::<Kind>() + b.count.capacity()
+                    }) + f.repair_sectors.capacity() * std::mem::size_of::<u16>();
+                    let found = f.found.as_ref().map_or(0, |fd| {
+                        fd.blocks.region.cells.capacity() * std::mem::size_of::<Kind>()
+                            + fd.blocks.count.capacity()
+                            + fd.loose.capacity()
+                            + fd.part.cells.capacity() * std::mem::size_of::<Kind>()
+                            + fd.keys.capacity() * 12
+                    });
+                    gathering + found
+                })
+                .sum::<usize>();
+        let tall_far: usize = self.tall_far.capacity() * std::mem::size_of::<TallFar>()
+            + self
+                .tall_far
+                .iter()
+                .filter_map(|t| t.blocks.as_ref())
+                .map(|b| b.region.cells.capacity() * std::mem::size_of::<Kind>() + b.count.capacity())
+                .sum::<usize>();
+        support_jobs
+            + far
+            + tall_far
+            + self.out.capacity() * 4
+            + self.touches.capacity() * std::mem::size_of::<Touch>()
+            + self.spilt.capacity() * std::mem::size_of::<([i32; 3], Kind)>()
+            + self.rested.capacity() * 4
+            + self.scars.capacity() * 16
+            + self.fuses.capacity() * 20
+            + self.pairs.capacity() * 16
+            + self.query_buf.capacity() * std::mem::size_of::<usize>()
+    }
+
+    /// Approximate heap footprint of auxiliary solver subsystems (fire, water, contacts, ragdolls, ballistics, #541).
+    pub fn subsystems_heap_bytes(&self) -> usize {
+        let fire = self.fire.alight.capacity() * 24
+            + self.fire.dynamic.capacity() * std::mem::size_of::<crate::fire::BodyFire>()
+            + self.fire.dynamic.iter().map(|bf| bf.cells.capacity() * 32).sum::<usize>()
+            + self.fire.dynamic_flames.capacity() * 12
+            + self.fire.settled.capacity() * 12
+            + self.fire.laying.capacity() * 12;
+        let contacts = self.recent_contacts.capacity() * 16
+            + self.id_to_idx.capacity() * 16
+            + self.manifold_cache.len() * 64;
+        let ragdolls = self.ragdolls.capacity() * std::mem::size_of::<ActiveRagdoll>();
+        let ballistics = self.ballistics.projectiles.capacity() * std::mem::size_of::<crate::ballistics::Projectile>()
+            + self.ballistics.events.capacity() * std::mem::size_of::<crate::ballistics::BallisticEvent>();
+        fire + contacts + ragdolls + ballistics
+    }
+
+    /// Rebuilds both the spatial hash and flat BVH over all bodies in `self.list`.
+    pub fn rebuild_broadphase(&mut self) {
+        self.broadphase.clear();
+        for (i, b) in self.list.iter().enumerate() {
+            self.broadphase.insert(i, b.aabb());
+        }
+        self.broadphase.rebuild();
+        self.broadphase_stale = false;
+    }
+
+    /// Fast O(N) spatial-hash-only rebuild used inside 120 Hz physics substeps.
+    fn rebuild_broadphase_hash(&mut self) {
+        self.broadphase.clear_hash_only();
+        for (i, b) in self.list.iter().enumerate() {
+            self.broadphase.insert_hash_only(i, b.aabb());
+        }
+        self.broadphase.rebuild_hash();
+    }
+
+    /// Queries the broadphase for all body indices whose world AABB intersects `aabb` (sorted, deduplicated).
+    pub fn broadphase_query_aabb(&self, aabb: Aabb, out: &mut Vec<usize>) {
+        if !self.broadphase_stale && self.broadphase.len() == self.list.len() {
+            self.broadphase.query_aabb(aabb, out);
+        } else {
+            out.clear();
+            for (i, b) in self.list.iter().enumerate() {
+                if b.aabb().intersects(&aabb) {
+                    out.push(i);
+                }
+            }
+        }
+    }
+
+    /// Raycasts against all body world AABBs via the broadphase BVH (sorted, deduplicated indices).
+    pub fn broadphase_raycast(&self, origin: [f32; 3], inv_dir: [f32; 3], max_t: f32, out: &mut Vec<usize>) {
+        if !self.broadphase_stale && self.broadphase.len() == self.list.len() {
+            self.broadphase.raycast(origin, inv_dir, max_t, out);
+        } else {
+            out.clear();
+            for (i, b) in self.list.iter().enumerate() {
+                if b.aabb().ray_hit(origin, inv_dir, max_t).is_some() {
+                    out.push(i);
+                }
+            }
+        }
+    }
+
+    /// Where a body's middle of mass is in the world's own cells, to all the places an `f64` holds.
+    pub fn place_of(&self, body: &Body) -> [f64; 3] {
+        self.origin.world(body.pos)
+    }
+
+    /// Counts every place kept here from `to` instead: each is moved by the whole cells between the two, which loses
+    /// nothing of a place that ends nearer the origin than it began. What sleeps far off is left as coarse as an
+    /// `f32` holds it out there, and is no coarser for being counted from somewhere else again.
+    pub fn recentre_on(&mut self, to: Origin) {
+        let to = if self.fixed { to } else { self.shift(to) };
+        let (dx, dz) = (to.x as f64 - self.origin.x as f64, to.z as f64 - self.origin.z as f64);
+        if (dx == 0.0 && dz == 0.0) || self.stepping {
+            return;
+        }
+        self.origin = to;
+        let moved = |p: &mut V| *p = [(p[0] as f64 - dx) as f32, p[1], (p[2] as f64 - dz) as f32];
+        for b in &mut self.list {
+            moved(&mut b.pos);
+        }
+        // And what sleep.rs keeps of where ghosts were (#370): where each last woke anything, and the boxes they left.
+        self.each_place_a_ghost_was(moved);
+        self.joints.each_hold_on_the_world(moved);
+        for r in &mut self.ragdolls {
+            r.each_place(moved);
+        }
+        for (_, h) in &mut self.hangs {
+            moved(&mut h.start_pos);
+        }
+        for (_, o) in &mut self.orbits {
+            moved(&mut o.center);
+            moved(&mut o.from);
+        }
+        for s in &mut self.struck {
+            moved(&mut s.at);
+        }
+        self.broadphase_stale = true;
+    }
+
+    /// Keeps the origin near what is awake: when the middle of it is more than `NEAR` away, places are counted from
+    /// there. Asked before a call's steps, never in one. With things awake far apart (a world process with people
+    /// across the city) the origin is between them, and each is as coarse as its distance from it makes it.
+    fn recentre(&mut self) {
+        if self.fixed {
+            return;
+        }
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        let awake = self.list.iter().filter(|b| !b.asleep).map(|b| b.pos);
+        let limp = self.ragdolls.iter().filter(|r| !r.resting()).map(|r| r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos);
+        for p in awake.chain(limp).filter(|p| p[0].is_finite() && p[2].is_finite()) {
+            (lo, hi) = ([lo[0].min(p[0]), lo[1].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[2])]);
+        }
+        if lo[0] > hi[0] {
+            return;
+        }
+        let mid = [lo[0] * 0.5 + hi[0] * 0.5, 0.0, lo[1] * 0.5 + hi[1] * 0.5];
+        if mid[0].abs() > NEAR || mid[2].abs() > NEAR {
+            let at = self.origin.cell(mid);
+            self.recentre_on(Origin { x: at[0], z: at[2] });
+        }
+    }
+
+    /// Before something is made at a cell of the world: with nothing awake, places are counted from there, so that
+    /// what is made is placed as finely as it can be.
+    pub(crate) fn aim(&mut self, at: [i32; 3]) {
+        if self.fixed || self.list.iter().any(|b| !b.asleep) || self.ragdolls.iter().any(|r| !r.resting()) {
+            return;
+        }
+        let far = |a: i32, b: i32| (a as i64 - b as i64).abs() as f32 > NEAR;
+        if far(at[0], self.origin.x) || far(at[2], self.origin.z) {
+            self.recentre_on(Origin { x: at[0], z: at[2] });
+        }
+    }
+
+    /// How many bodies move, and wide boxes/jobs/ragdolls/projectiles still active: while it is not nothing the solver
+    /// is to be called on, for what a charge left standing may yet come loose.
+    pub fn busy(&self) -> usize {
+        // A body alight (asleep or not) burns on, and what a beam heated cools, only while the solver is called (#334).
+        // (A ghost put somewhere else is not counted: asked from outside, what it may have woken is woken first and
+        // counted for itself, `busy_now` in sleep.rs.)
+        self.list.iter().filter(|b| !b.asleep).count()
+            + usize::from(!self.spilt.is_empty())
+            + self.fire.dynamic.len()
+            + self.beams.warm()
+            + self.far.len()
+            + self.tall_far.len()
+            + self.fuses.len()
+            + self.support_jobs.len()
+            + self.ragdolls.iter().filter(|r| !r.resting()).count()
+            + self.ballistics.projectiles.len()
+            + self.ballistics.shockwaves.active_waves()
+            + self.ballistics.shockwaves.active_shrapnel()
+            + self.shockwaves.active_waves()
+            + self.shockwaves.active_shrapnel()
+    }
+}
+
+#[cfg(test)]
+mod tests;

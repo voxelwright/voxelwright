@@ -65,7 +65,7 @@ from TypeScript to `engine/core/src/fine.rs` gave 3.6× to 7.5× speedups with b
   intermediate grids inside Wasm linear memory eliminates repeated JS typed-array allocations
   and JS↔Wasm marshaling copies.
 - **Deterministic world, tree, and simulation rules** shared across browser Web Workers and
-  Node (`city.rs`, `bay.rs`, `tree.rs`, `support.rs`, `bodies.rs`).
+  Node (`city.rs`, `bay.rs`, `tree.rs`, `support.rs`, `bodies/`).
 
 **Keep in TypeScript (or WGSL) instead of reflexively porting:**
 
