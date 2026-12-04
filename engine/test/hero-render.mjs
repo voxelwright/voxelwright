@@ -70,7 +70,9 @@ try {
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
   const results = await page.evaluate(async ({ desc, real, realDent }) => {
-    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, OEM_MATERIALS } = await import('/page/hero-mesh.ts')
+    const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, OEM_MATERIALS, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
+    const { clipHeroPlane, heroFaceCovered } = await import('/page/hero-vehicle.ts')
+    const { CUT_PLANE } = await import('/page/skin-clip.ts')
     const { createWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
     const { createShaderProbeGpu } = await import('/page/shader-probe.ts')
     const { VehicleDeformation, deformPointCpu, packRestDeform } = await import('/page/deform.ts')
@@ -186,10 +188,47 @@ try {
       }
       return { col,surf,vel,probe,coords,silhouette }
     }
-    expect('OEM preset table follows the HMS1 semantic layer order',
-      OEM_MATERIALS.map(p=>p.name).join() === 'BODY_PAINT,GLASS,TRIM_MATTE,CHROME_METAL,LAMP,CABIN_SHELL,BADGE_PLATE'
-      && OEM_MATERIALS.every(p=>p.albedo.length===3 && [...p.albedo,p.rough,p.metal,p.ior,p.reactive].every(Number.isFinite))
-      && vector(OEM_MATERIALS[3].albedo,[.76,.78,.80],0) && OEM_MATERIALS[3].rough===.19)
+    const catalog = [
+      [.42,.025,.025, 0,.32,1,.05, .42,.025,.025,0],
+      [.62,.64,.66, .82,.28,1,.05, .24,.26,.29,2.5],
+      [.05,.16,.42, .75,.26,1,.045, .015,.045,.14,3],
+      [.055,.075,.045, .15,.38,.65,.24, .035,.05,.03,1.5],
+      [.55,.56,.56, 1,.04,0,.04, .55,.56,.56,0],
+      [.91,.92,.92, 1,.24,.5,.08, .91,.92,.92,0],
+      [.032,.033,.035, 0,.78,0,.50, .032,.033,.035,0],
+      [.040,.042,.045, 0,.58,0,.40, .040,.042,.045,0],
+      [.035,.037,.040, 0,.72,0,.50, .035,.037,.040,0],
+      [.02,.032,.030, 0,.04,1,.03, .02,.032,.030,0],
+    ]
+    expect('exact ten-entry OEM material catalog and independent HMS1 mapping',
+      OEM_MATERIALS.length === catalog.length &&
+      OEM_MATERIALS.every((m,i)=>vector([...m.baseColor,m.metallic,m.roughness,m.coatWeight,
+        m.coatRoughness,...m.flopColor,m.flopPower],catalog[i],0)) &&
+      JSON.stringify(OEM_LAYER_MATERIAL_ID) === JSON.stringify({
+        BODY_PAINT:0,GLASS:9,TRIM_MATTE:7,CHROME_METAL:4,LAMP:7,CABIN_SHELL:8,BADGE_PLATE:5,
+      }))
+    for (let id=0; id<=3; id++) {
+      const view = { eye:[140,7,0] }
+      const { col, probe:[sample], coords } = await draw([pose(skin,{paintMaterialId:id,paintTint:id===2?[1,1,1,1]:undefined})],[[12,7]],
+        { main:false, view })
+      const [r,g,b,metal,rough,coat,,fr,fg,fb,power] = catalog[id]
+      const [x,y] = coords[0]
+      const nv = 3/Math.hypot(view.eye[0]-(x+.5)*30/128,view.eye[1]-(1-(y+.5)/96)*18,3)
+      const flop = power > 0 ? (1-nv)**power : 0
+      const schlick = f0 => f0+(1-f0)*(1-nv)**5
+      const env = [r,g,b].map((c,i)=>{
+        const base = c + ([fr,fg,fb][i]-c)*flop
+        return .42 * schlick(.04*(1-metal)+base*metal) * (1-schlick(.04)*coat)
+      })
+      expect('GPU selects OEM catalog '+id+' with its grazing BRDF', vector(col[0],[r,g,b,1]) &&
+        near(sample.roughness,rough) && near(sample.clearcoat.factor,coat) &&
+        vector(sample.env,env), {col,sample,env})
+    }
+    const tinted = await draw([pose(skin,{paintMaterialId:0,paintTint:[.80,.81,.82,1]})],
+      [[12,7],[6.5,13]],{ main:false })
+    expect('custom Alpine White keeps the gloss BRDF and does not change chrome',
+      vector(tinted.col[0],[.80,.81,.82,1]) && near(tinted.probe[0].roughness,.32) &&
+      vector(tinted.col[1],[.55,.56,.56,1]) && near(tinted.probe[1].roughness,.04),tinted.probe)
     const detail = device.createTexture({ size:[1,1], format:'rgba8unorm',
       usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST })
     const detailAtlas = detail.createView()
@@ -282,8 +321,26 @@ try {
     r = await draw([pose(skin,{ live:five,planes })],[[6,7],[9,7],[18,4.4]])
     expect('fifth plane leaves the first cut enforced by occupancy',!hit(r.probe[0])&&hit(r.probe[1])&&!hit(r.probe[2]),r.probe.map(p=>p.hero))
 
-    const cut = [[1,0,0,-12]]
+    const slit = { cutKind:CUT_PLANE, params:[4.25,0,0,2,0,0,.25,0] }
+    const cut = [clipHeroPlane({...slit,off:[5,0,0],size:[3,1,1],mask:new Uint32Array([7])},[1.5,0,0],4)]
+    const otherCut = [clipHeroPlane({...slit,off:[2,0,0],size:[2,1,1],mask:new Uint32Array([3])},[1.5,0,0],4)]
+    expect('positive kerf generates opposing inward planes in the same fine rest frame',
+      vector(cut[0],[1,0,0,-12],0) && vector(otherCut[0],[-1,0,0,10],0),[cut,otherCut])
+    const shell = planes => ({hero:{planes,original:{size,kinds,mechanical:(_x,y)=>y===8}}})
+    expect('both cut sides cull shell voxels and retain mechanical cells',
+      heroFaceCovered(shell(cut),12,7,6,0,0,12) &&
+      heroFaceCovered(shell(otherCut),9,7,6,0,1,12) &&
+      !heroFaceCovered(shell(cut),12,8,6,0,0,12) &&
+      !heroFaceCovered(shell(otherCut),9,8,6,0,1,12))
     const cutGrid = crop([12,2,2],[15,14,12],x=>x>=12,4)
+    const otherGrid = crop([2,2,2],[8,14,12],x=>x<10,4)
+    const otherSideVP = [0,0,-1/35,0,0,2/18,0,0,-2/17,0,0,0,1,-1,1,1]
+    const rearCut = await draw([pose(right,{live:otherGrid,planes:otherCut,ejected:true})],
+      [[17-3.5,7],[17-6,7],[17-11.6,7]],
+      {span:17,view:{vp:otherSideVP,mirrored:false,eye:[44,9,7]},debug:'material'})
+    expect('detached side of the positive kerf has CUT_CORE ribbons and an open bay',
+      rearCut.probe[0].hero?.layer===7 && rearCut.probe[1].hero?.depth > .9 &&
+      rearCut.probe[2].hero?.layer===7,rearCut.probe.map(p=>p.hero))
     r = await draw([pose(skin,{live:cutGrid,planes:cut})],[[3.5,7],[6,7],[11.6,7]],
       {span:17,view:{vp:sideVP,mirrored:false,eye:[-20,9,7]},debug:'material'})
     expect('CUT_CORE draws front and rear ribbons with an open engine bay',r.probe[0].hero?.layer===7

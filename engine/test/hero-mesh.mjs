@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { inflateRawSync } from 'node:zlib'
 import { bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
-import { MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
+import { HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
 import { heroMaterialLayer, heroViewEvidence, segmentHeroMesh, HERO_LAYER, HERO_UNKNOWN } from '../sf/hero-segment.mjs'
 import { MASK_CLASSES, MASK_ID } from '../sf/asset-masks.mjs'
 import { decodeReviewedHeroMask } from '../sf/hero-bake.mjs'
@@ -208,6 +208,34 @@ test('reviewed full-size masks reject a glass and trim swap', () => {
   }
 })
 
+function assertRearReflectorsMatchMask(bytes, size) {
+  const dir = new URL('../sf/masks/suv/', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('mask.json', dir)))
+  const { mask, W, H } = decodeReviewedHeroMask('rear', readFileSync(new URL('rear.png', dir)), manifest.maskSha256.rear)
+  const firstLamp = Math.floor(mask.indexOf(MASK_ID.LAMP) / W)
+  assert.ok(firstLamp >= 0, 'reviewed rear mask contains the reflector strip')
+  let aboveStrip = firstLamp
+  while (aboveStrip < H && mask.subarray(aboveStrip*W,(aboveStrip+1)*W).includes(MASK_ID.LAMP)) aboveStrip++
+
+  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const verts = data.getUint32(8,true)
+  const vertexStart = 32 + 16*data.getUint32(16,true)
+  const indexStart = vertexStart + 20*verts
+  const positions = Float32Array.from({length:verts*3},(_,i) =>
+    data.getFloat16(vertexStart + 20*Math.floor(i/3) + 2*(i%3),true))
+  const indices = Uint32Array.from({length:data.getUint32(12,true)},(_,i) => data.getUint16(indexStart+2*i,true))
+  const { views: { rear } } = heroViewEvidence(positions, indices, size, manifest.projection.scale)
+  for (let row = aboveStrip; row < H && !mask.subarray(row*W,(row+1)*W).includes(MASK_ID.LAMP); row++) {
+    for (let pixel = row*W; pixel < (row+1)*W; pixel++) {
+      const face = rear.ids[pixel]
+      if (face === 0xffffffff || mask[pixel] !== MASK_ID.PAINT) continue
+      const corner = vertexStart + 20*indices[3*face]
+      assert.ok(data.getUint8(corner+16) !== HERO_LAYER.LAMP || data.getUint8(corner+18) !== HERO_SUBROLE.GENERIC,
+        `Rear reflector extends onto paint at (${pixel%W}, ${row})`)
+    }
+  }
+}
+
 const opt = process.argv.indexOf('--glb')
 const path = opt < 0 ? null : process.argv[opt + 1]
 const available = path && existsSync(path)
@@ -220,6 +248,7 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   const { hero } = bake.stats
   t.diagnostic(JSON.stringify(hero))
   validateHeroMesh(bake.heroBytes)
+  assertRearReflectorsMatchMask(bake.heroBytes, bake.record.looks[0].size)
   assert.ok(hero.immutableBytes <= MAX_HMS_BYTES)
   assert.ok(hero.triangles >= 12_000 && hero.triangles <= MAX_HMS_TRIANGLES)
   assert.ok(hero.layers.every(({ triangles }) => triangles > 0))

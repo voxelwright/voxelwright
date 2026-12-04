@@ -198,7 +198,7 @@ impl Mesh {
             }
         }
         // Fair the source cut before fitting crease planes and locking traced corners.
-        mesh.smooth_semantic_edges(4, 0.10);
+        mesh.smooth_semantic_edges(8, 0.28);
         for face in mesh.faces.iter_mut().flatten() {
             let [a, b, c] = face.ids.map(|id| mesh.vertices[id].p);
             let cross = v_cross(v_sub(b, a), v_sub(c, a));
@@ -357,7 +357,7 @@ impl Mesh {
         let original: Vec<_> = self.vertices.iter().map(|v| v.p).collect();
         let mut seams = Vec::new();
         for (id, vertex) in self.vertices.iter().enumerate() {
-            if vertex.fixed || !matches!(vertex.labels, 0b11 | 0b101 | 0b1001 | 0b10001 | 0b110) {
+            if vertex.fixed || !matches!(vertex.labels, 0b11 | 0b101 | 0b1001 | 0b10001 | 0b10010 | 0b10100 | 0b110) {
                 continue;
             }
             let mut normal = [0.0; 3];
@@ -595,7 +595,8 @@ pub(crate) fn reduce(
             }
         }
     }
-    mesh.smooth_semantic_edges(16, 0.48);
+    // Keep the late pass inside the remaining error budget after pre-QEM fairing.
+    mesh.smooth_semantic_edges(16, 0.12);
     let mut result = Reduced::default();
     let mut remap = vec![u32::MAX; mesh.vertices.len()];
     for f in mesh.faces.into_iter().flatten() {

@@ -372,19 +372,28 @@ pub extern "C" fn hero_mask_votes() -> usize {
         votes.clear();
         votes.resize(faces.len() * LAYERS, 0.0);
         let pixel_area = 1.0 / (*scale * *scale) as f32;
-        for (v, &(w, h)) in sizes.iter().enumerate() {
+        // Resolve the vertical views before adding the top projection.
+        for v in [0, 1, 3, 4, 2] {
+            let (w, h) = sizes[v];
             let [axis, reverse] = [[2, 0], [2, 1], [1, 0], [0, 0], [0, 1]][v];
-            let direction = if reverse == 1 {
-                -pixel_area
-            } else {
-                pixel_area
-            };
+            let direction = if reverse == 1 { -1.0 } else { 1.0 };
             let range = offsets[v]..offsets[v] + w * h;
             for (&face, &layer) in visible[range.clone()].iter().zip(&views[range]) {
                 if face != u32::MAX && usize::from(layer) < LAYERS && layer != 5 {
                     let id = face as usize;
-                    votes[id * LAYERS + usize::from(layer)] +=
-                        (direction * normals[id][axis]).max(0.0);
+                    let row = &mut votes[id * LAYERS..(id + 1) * LAYERS];
+                    // A top silhouette can project bumper optics onto paint.
+                    // Keep direct paint evidence when no vertical view sees a lamp.
+                    if axis == 1 && layer == 4 && row[0] > 0.0 && row[4] == 0.0 {
+                        continue;
+                    }
+                    let cosine = (direction * normals[id][axis]).max(0.0);
+                    let grazing = if axis == 1 && matches!(layer, 2 | 4) {
+                        cosine
+                    } else {
+                        1.0
+                    };
+                    row[usize::from(layer)] += pixel_area * cosine * grazing;
                 }
             }
         }
@@ -459,30 +468,93 @@ fn remove_unseeded_specks(
     }
 }
 
-fn iron_semantic_borders(labels: &mut [u8], seeds: &[u8], edges: &[(Boundary, f64)]) {
-    let mut neighbors = vec![[0; 3]; labels.len()];
+fn iron_semantic_borders(
+    labels: &mut [u8],
+    seeds: &[u8],
+    edges: &[(Boundary, f64)],
+) {
+    let polishable = |label| matches!(label, 0 | 1 | 2 | 4);
+    let mut adjacent = vec![Vec::new(); labels.len()];
+    for &(edge, _) in edges {
+        let [a, b] = edge.faces.map(|face| face as usize);
+        adjacent[a].push(b);
+        adjacent[b].push(a);
+    }
+    let mut next = labels.to_vec();
     for _ in 0..5 {
-        neighbors.fill([0; 3]);
-        for &(edge, _) in edges {
-            let [a, b] = edge.faces.map(|face| face as usize);
-            let [left, right] = [labels[a], labels[b]];
-            if left < 3 && right < 3 && left != right {
-                neighbors[a][usize::from(right)] += 1;
-                neighbors[b][usize::from(left)] += 1;
+        for (face, neighbors) in adjacent.iter().enumerate() {
+            let label = labels[face];
+            if seeds[face] != u8::MAX || !polishable(label) || neighbors.len() != 3 {
+                continue;
             }
-        }
-        let mut changed = false;
-        // Count from the previous pass so edge iteration order cannot move the cut.
-        for ((label, &seed), counts) in labels.iter_mut().zip(seeds).zip(&neighbors) {
-            if seed == u8::MAX {
-                if let Some(next) = counts.iter().position(|&count| count >= 2) {
-                    *label = next as u8;
-                    changed = true;
+            let mut counts = [0; 5];
+            for &other in neighbors {
+                let candidate = labels[other];
+                if polishable(candidate) && candidate != label {
+                    counts[usize::from(candidate)] += 1;
+                }
+            }
+            if let Some(candidate) = counts.iter().position(|&count| count >= 2) {
+                next[face] = candidate as u8;
+                continue;
+            }
+            // Also remove a two-face tip where its root has only one
+            // attachment to the region and both outer edges border one label.
+            for &tip in neighbors {
+                if labels[tip] != label || seeds[tip] != u8::MAX || adjacent[tip].len() != 3 {
+                    continue;
+                }
+                let mut tip_border = adjacent[tip].iter().copied().filter(|&id| id != face);
+                let Some(first) = tip_border.next() else { continue };
+                let candidate = labels[first];
+                if candidate != label && polishable(candidate)
+                    && tip_border.all(|id| labels[id] == candidate)
+                    && counts[usize::from(candidate)] == 1
+                {
+                    next[face] = candidate;
+                    break;
                 }
             }
         }
-        if !changed {
+        if labels == next {
             break;
+        }
+        labels.copy_from_slice(&next);
+    }
+}
+
+// A recessed bumper crease can have many triangles behind one rear mask
+// pixel. Weak lamp evidence on that crease should follow nearby painted
+// backing in the rear view instead of extending the reflector up the recess.
+fn polish_rear_lamp_edges(b: &mut Buffers) {
+    let (sizes, offsets, _) = crate::bake::view_layout(b.dims, b.scale);
+    let (width, height) = sizes[4];
+    let scale = b.scale as f32;
+    let pixel_area = 1.0 / (scale * scale);
+    let (points, _) = b.positions.as_chunks::<3>();
+    let (faces, _) = b.indices.as_chunks::<3>();
+    let (votes, _) = b.votes.as_chunks::<7>();
+    for (id, label) in b.labels.iter_mut().enumerate() {
+        if *label != 4 || b.seeds[id] != u8::MAX || votes[id][4] > pixel_area {
+            continue;
+        }
+        let corners = faces[id].map(|i| points[i as usize]);
+        let [x, y, z] = std::array::from_fn(|axis| {
+            (corners[0][axis] + corners[1][axis] + corners[2][axis]) / 3.0
+        });
+        let [u, v] = [(z * scale).floor() as usize, (y * scale).floor() as usize];
+        if y < 0.0 || z < 0.0 || u >= width || v >= height {
+            continue;
+        }
+        let pixel = offsets[4] + v * width + u;
+        let Some(&covered) = faces.get(b.visible[pixel] as usize) else {
+            continue;
+        };
+        let backed = covered.map(|i| points[i as usize][0])
+            .into_iter()
+            .fold(f32::NEG_INFINITY, f32::max);
+        if b.views[pixel] == 0 && (x - backed).abs() <= 2.0 {
+            *label = 0;
         }
     }
 }
@@ -551,6 +623,7 @@ pub extern "C" fn hero_label_cut() -> usize {
         b.labels = hero_cut::expand(&unary, &borders, &b.seeds);
         remove_unseeded_specks(&mut b.labels, &b.seeds, &geometry.areas, &geometry.borders);
         iron_semantic_borders(&mut b.labels, &b.seeds, &geometry.borders);
+        polish_rear_lamp_edges(b);
         b.labels.len()
     })
 }

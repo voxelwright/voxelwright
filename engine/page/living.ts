@@ -1,5 +1,5 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
-import { mechanicalOwnership, updateHeroOccupancy, type VehicleHero, type HeroOwnership } from './hero-vehicle.ts'
+import { clipHeroPlane, mechanicalOwnership, updateHeroOccupancy, type VehicleHero, type HeroOwnership } from './hero-vehicle.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
 // bodies/living.rs), that a person can get on and drive. The page decides nothing about how it
@@ -823,11 +823,12 @@ export function living(o: {
     per: number
     glass: Int16Array
     surface?: Uint32Array
+    heroPlanes?: HeroPlane[]
     shatteredGlass: number
     detail?: number
   }
   interface OrigSkin {
-    hero?: { root: HeroSkin; original: HeroOwnership; tint?: VehicleHero['tint'] }
+    hero?: { root: HeroSkin; original: HeroOwnership; paint: Pick<VehicleHero, 'tint' | 'paintMaterialId'> }
     heroGeneration?: number
     exteriorAir?: Uint8Array
     kinds: Uint16Array
@@ -975,7 +976,7 @@ export function living(o: {
     if (!orig.hero || !heroRenderer || !piece.skin) return
     piece.hero?.skin.release()
     const skin = heroRenderer.forkSkin(parent ?? orig.hero.root, id, ++heroGeneration)
-    piece.hero = { skin, original: orig.hero.original, front: orig.front, tint: orig.hero.tint, ejected, planes }
+    piece.hero = { skin, original: orig.hero.original, front: orig.front, ...orig.hero.paint, ejected, planes }
     updateHeroOccupancy(piece, piece.skin, piece.born.size)
     if (piece.charred) skin.heat.seedBlast(orig.front)
   }
@@ -997,14 +998,14 @@ export function living(o: {
         if (!current()) { root.release(); return }
         const cabinSill = thing.eye ? (thing.eye[1] - orig.low[1] - 2.5) * orig.per : 0
         orig.exteriorAir ??= outsideAir(orig.kinds, orig.size)
-        orig.hero = { root, tint: config.tint, original: { kinds: orig.kinds, size: orig.size, mechanical,
+        orig.hero = { root, paint: { tint: config.tint, paintMaterialId: config.paintMaterialId }, original: { kinds: orig.kinds, size: orig.size, mechanical,
           exteriorAir: orig.exteriorAir, cabinSill } }
         const worn = looks.get(thing)?.[0]
         if (config.wheels && orig.motor.feet.length === config.wheels.feet.length) {
           orig.wheelProfile = config.wheels
           thing.wheelProfile = config.wheels
         }
-        if (worn) attachHero(worn.piece, orig, thing.id)
+        if (worn) attachHero(worn.piece, orig, thing.id, false, worn.heroPlanes ??= [])
         for (const [id, chunk] of chunkSkins) if (chunk.parentId === thing.id && !chunk.piece.hero) {
           attachHero(chunk.piece, orig, id, chunk.cutKind !== 4, chunk.heroPlanes)
         }
@@ -1017,11 +1018,6 @@ export function living(o: {
         console.warn(message)
       }
     })()
-  }
-  const clipHeroPlane = (cutKind: number, params: readonly number[], shift: readonly number[], per: number): HeroPlane | undefined => {
-    if (cutKind !== CUT_PLANE || params[6] > 0) return undefined
-    const [x, y, z, nx, ny, nz] = shiftCutParams(cutKind, params, shift)
-    return Math.hypot(nx, ny, nz) > 1e-8 ? [nx, ny, nz, -per * (x * nx + y * ny + z * nz)] : undefined
   }
   const maybePruneOrigSkin = (parentId: number) => {
     if (things.some((t) => t.id === parentId)) return
@@ -1883,7 +1879,7 @@ export function living(o: {
         const orig = origSkins.get(clip.parentId)
         if (!orig || !o.look) continue
         const shift = fineShiftOf(orig, clip.parentId)
-        const plane = clipHeroPlane(clip.cutKind, clip.params, shift, orig.per)
+        const plane = clipHeroPlane(clip, shift, orig.per)
         if (clip.childId === clip.parentId) {
           const thing = things.find((t) => t.id === clip.childId)
           const w = thing && looks.get(thing)?.[0]
@@ -1912,7 +1908,7 @@ export function living(o: {
               crop: false,
             })
             if (res.removedCount > 0) {
-              if (plane && w.piece.hero) w.piece.hero.planes.push(plane)
+              if (plane) (w.heroPlanes ??= []).push(plane)
               remeshWorn(w, res.kinds, res.size, res.surface)
             }
           }
@@ -2124,6 +2120,8 @@ export function living(o: {
           ]
         }
         const heroPlanes = plane ? [plane] : []
+        // look() creates the stock mesh. The renderer sorts hero-filtered
+        // faces lazily on first draw, after the rest offset and planes are set.
         attachHero(piece, orig, clip.childId, clip.cutKind !== 4, heroPlanes, parentWorn?.piece.hero?.skin ?? chunkSkins.get(clip.parentId)?.piece.hero?.skin)
         chunkSkins.set(clip.childId, {
           heroPlanes,

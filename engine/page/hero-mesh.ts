@@ -394,31 +394,59 @@ export function heroCacheStats(device: GPUDevice) {
   return [...(deviceAssets.get(device) ?? [])].map(([sha256, entry]) => ({ sha256, refs: entry.refs, bytes: entry.asset?.bytes }))
 }
 
-// Linear reflectances and perceptual roughness for the HMS1 semantic layers.
-export interface OemMaterialPreset {
-  readonly name: string
-  readonly albedo: V3
-  readonly rough: number
-  readonly metal: number
-  readonly ior: number
-  readonly reactive: number
+// Linear sRGB reflectance (conductor F0 for bare metals) and perceptual GGX roughness.
+export interface OemMaterial {
+  readonly baseColor: V3
+  readonly metallic: number
+  readonly roughness: number
+  readonly coatWeight: number
+  readonly coatRoughness: number
+  readonly flopColor: V3
+  readonly flopPower: number
 }
 
 export const OEM_MATERIALS = [
-  { name: 'BODY_PAINT',  albedo: [.80,.81,.82], rough: .29, metal: .09, ior: 1.50, reactive: .55 },
-  { name: 'GLASS',       albedo: [.04,.04,.04], rough: .065, metal: 0, ior: 1.52, reactive: .85 },
-  { name: 'TRIM_MATTE',  albedo: [.024,.026,.028], rough: .76, metal: 0, ior: 1.47, reactive: .10 },
-  { name: 'CHROME_METAL',albedo: [.76,.78,.80], rough: .19, metal: 1, ior: 1.50, reactive: .80 },
-  { name: 'LAMP',        albedo: [.014,.016,.020], rough: .21, metal: 0, ior: 1.58, reactive: .25 },
-  { name: 'CABIN_SHELL', albedo: [.047,.044,.042], rough: .82, metal: 0, ior: 1.46, reactive: .10 },
-  { name: 'BADGE_PLATE', albedo: [.76,.78,.75], rough: .38, metal: 0, ior: 1.50, reactive: .35 },
-] as const satisfies readonly OemMaterialPreset[]
+  // Solid gloss OEM paint (Crimson)
+  { baseColor: [0.42, 0.025, 0.025], metallic: 0, roughness: 0.32, coatWeight: 1, coatRoughness: 0.05, flopColor: [0.42, 0.025, 0.025], flopPower: 0 },
+  // Metallic flake OEM paint (Titanium Silver)
+  { baseColor: [0.62, 0.64, 0.66], metallic: 0.82, roughness: 0.28, coatWeight: 1, coatRoughness: 0.05, flopColor: [0.24, 0.26, 0.29], flopPower: 2.5 },
+  // Deep pearl metallic (Pacific Blue)
+  { baseColor: [0.05, 0.16, 0.42], metallic: 0.75, roughness: 0.26, coatWeight: 1, coatRoughness: 0.045, flopColor: [0.015, 0.045, 0.14], flopPower: 3 },
+  // Satin wrap (Military Olive)
+  { baseColor: [0.055, 0.075, 0.045], metallic: 0.15, roughness: 0.38, coatWeight: 0.65, coatRoughness: 0.24, flopColor: [0.035, 0.05, 0.03], flopPower: 1.5 },
+  // Bare chrome
+  { baseColor: [0.55, 0.56, 0.56], metallic: 1, roughness: 0.04, coatWeight: 0, coatRoughness: 0.04, flopColor: [0.55, 0.56, 0.56], flopPower: 0 },
+  // Machined alloy
+  { baseColor: [0.91, 0.92, 0.92], metallic: 1, roughness: 0.24, coatWeight: 0.5, coatRoughness: 0.08, flopColor: [0.91, 0.92, 0.92], flopPower: 0 },
+  // Tire rubber
+  { baseColor: [0.032, 0.033, 0.035], metallic: 0, roughness: 0.78, coatWeight: 0, coatRoughness: 0.5, flopColor: [0.032, 0.033, 0.035], flopPower: 0 },
+  // Matte exterior trim
+  { baseColor: [0.04, 0.042, 0.045], metallic: 0, roughness: 0.58, coatWeight: 0, coatRoughness: 0.4, flopColor: [0.04, 0.042, 0.045], flopPower: 0 },
+  // Dark cabin liner
+  { baseColor: [0.035, 0.037, 0.04], metallic: 0, roughness: 0.72, coatWeight: 0, coatRoughness: 0.5, flopColor: [0.035, 0.037, 0.04], flopPower: 0 },
+  // Tinted automotive glass
+  { baseColor: [0.02, 0.032, 0.03], metallic: 0, roughness: 0.04, coatWeight: 1, coatRoughness: 0.03, flopColor: [0.02, 0.032, 0.03], flopPower: 0 },
+] as const satisfies readonly OemMaterial[]
+export const OEM_LAYER_MATERIAL_ID = {
+  BODY_PAINT: 0, GLASS: 9, TRIM_MATTE: 7, CHROME_METAL: 4, LAMP: 7, CABIN_SHELL: 8, BADGE_PLATE: 5,
+} as const
+const LAYER_REACTIVE = [.55,.85,.10,.80,.25,.10,.35] as const
+const ALPINE_WHITE: V4 = [.80,.81,.82,1]
+const HAS_PAINT_MATERIAL = 1 << 4
+const PAINT_MATERIAL_SHIFT = 8
+const HAS_PAINT_TINT = 1 << 5
+
 const OEM_MATERIAL_WGSL = /* wgsl */ `
-struct OemPreset { albedo: vec3f, rough: f32, metal: f32, dielectric: f32, reactive: f32 }
-${OEM_MATERIALS.map(({ name }, layer) => `const ${name} = ${layer}u;`).join('\n')}
-const OEM_MATERIAL = array(
-  ${OEM_MATERIALS.map(({ albedo, rough, metal, ior, reactive }) =>
-    `OemPreset(vec3f(${albedo.join(',')}), ${rough}, ${metal}, ${((ior-1)/(ior+1))**2}, ${reactive})`).join(',\n  ')}
+struct OemMaterial {
+  baseColor: vec3f, metallic: f32, roughness: f32, coatWeight: f32,
+  coatRoughness: f32, flopColor: vec3f, flopPower: f32,
+}
+${Object.keys(OEM_LAYER_MATERIAL_ID).map((name, layer) => `const ${name} = ${layer}u;`).join('\n')}
+const OEM_LAYER_MATERIAL_ID = array<u32, 7>(${Object.values(OEM_LAYER_MATERIAL_ID).map(id => `${id}u`).join(',')});
+const LAYER_REACTIVE = array<f32, 7>(${LAYER_REACTIVE.join(',')});
+const OEM_MATERIALS = array<OemMaterial, 10>(
+  ${OEM_MATERIALS.map(({ baseColor, metallic, roughness, coatWeight, coatRoughness, flopColor, flopPower }) =>
+    `OemMaterial(vec3f(${baseColor.join(',')}), ${metallic}, ${roughness}, ${coatWeight}, ${coatRoughness}, vec3f(${flopColor.join(',')}), ${flopPower})`).join(',\n  ')}
 );
 `
 
@@ -687,6 +715,7 @@ fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
 struct Material {
   albedo: vec3f, emission: vec3f, dispersion: vec3f, rough: f32, metal: f32,
   coat: f32, ao: f32, reactive: f32, optics: f32, normal: vec3f, dielectric: f32, coatRough: f32, atlasSample: vec4f,
+  flopColor: vec3f, flopPower: f32,
 }
 fn heroAtlas(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
   // Keep footprints within the two-texel base chart gutters.
@@ -715,29 +744,41 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   let localX = dpdx(in.rest);
   let localY = dpdy(in.rest);
   let aa = length(du)+length(dv);
-  let preset = OEM_MATERIAL[min(layer,BADGE_PLATE)];
-  let coatRough = clamp(select(.064,knobs.paint0.w,knobs.paint0.w>=0),.045,1);
+  let mode = obj.sizeMode.w;
+  let semantic = min(layer,BADGE_PLATE);
+  let materialId = select(OEM_LAYER_MATERIAL_ID[semantic], (mode >> ${PAINT_MATERIAL_SHIFT}u) & 255u,
+    layer == BODY_PAINT && (mode & ${HAS_PAINT_MATERIAL}u) != 0u);
+  let preset = OEM_MATERIALS[materialId];
+  var coatRough = preset.coatRoughness;
+  if (layer == LAMP) { coatRough = OEM_MATERIALS[OEM_LAYER_MATERIAL_ID[GLASS]].coatRoughness; }
+  if (layer == BODY_PAINT && knobs.paint0.w >= 0) { coatRough = clamp(knobs.paint0.w,.03,1); }
   let nx = dpdx(n);
   let ny = dpdy(n);
   let variance = max(dot(nx,nx),dot(ny,ny))*.25;
   let filteredCoat = sqrt(sqrt(coatRough*coatRough*coatRough*coatRough + variance));
-  var m = Material(preset.albedo,vec3f(0),vec3f(0),preset.rough,preset.metal,0,1,preset.reactive,0,n,preset.dielectric,filteredCoat,texel);
+  var m = Material(preset.baseColor,vec3f(0),vec3f(0),preset.roughness,preset.metallic,preset.coatWeight,
+    1,LAYER_REACTIVE[semantic],0,n,.04,filteredCoat,texel,preset.flopColor,preset.flopPower);
   switch layer {
     case BODY_PAINT: {
-      m.albedo *= obj.paintTint.rgb;
-      m.rough = preset.rough*knobs.paint0.x + knobs.paint0.y + in.supportScuff.w*.4;
+      if ((mode & ${HAS_PAINT_TINT}u) != 0u) {
+        m.albedo = obj.paintTint.rgb;
+        m.flopColor *= obj.paintTint.rgb / preset.baseColor;
+      }
+      m.rough = preset.roughness*knobs.paint0.x + knobs.paint0.y + in.supportScuff.w*.4;
       m.metal = clamp(m.metal * knobs.paint1.x,0,1);
-      m.coat = clamp(obj.paintTint.w * knobs.paint0.z,0,1);
+      m.coat = clamp(m.coat * obj.paintTint.w * knobs.paint0.z,0,1);
       if (sub == 9u) {
         let seam = abs(uv.x-0.5);
         let width = abs(du.x) + abs(dv.x);
         let shut = aaEdge(seam-.018,width);
         let bevel = sign(uv.x-0.5)*(aaEdge(seam-.035,width)-shut);
-        m.albedo *= 1.0 - clamp(.26 * knobs.paint1.z,0,.9) * shut;
+        let darkening = 1.0 - clamp(.26 * knobs.paint1.z,0,.9) * shut;
+        m.albedo *= darkening;
+        m.flopColor *= darkening;
         m.ao -= .10 * shut;
         m.normal = normalize(n + .12*bevel*t*inverseSqrt(max(dot(t,t),1e-14)));
       }
-      if (!front) { m.albedo = vec3f(.16,.17,.18); m.metal = .78; m.rough = .46; m.coat = 0; }
+      if (!front) { m.albedo = vec3f(.16,.17,.18); m.metal = .78; m.rough = .46; m.coat = 0; m.flopPower = 0; }
     }
     case GLASS: {
       m.optics = 1;
@@ -764,12 +805,14 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let dots = aaEdge(length(fract(uv*vec2f(19,23))-.5)-.20,aa*23.0);
         let frit = max(aaEdge(edge-0.32,aa),aaEdge(edge-0.45,aa)*dots);
         m.albedo = mix(m.albedo,vec3f(.009,.011,.013),frit);
-        m.rough = mix(preset.rough,.29,frit);
+        m.rough = mix(preset.roughness,.29,frit);
       }
     }
     case CHROME_METAL: {}
     case LAMP: {
       m.optics = 2;
+      m.dielectric = .05054;
+      m.coat = 1;
       let rear = sub >= 3u;
       let outward = select(uv.x,1.0-uv.x,sub == 1u || sub == 4u);
       let footprint = abs(du)+abs(dv);
@@ -810,13 +853,16 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.metal = mark.metal;
         m.rough = mix(.30,.19,mark.metal);
       } else if (sub == 6u || sub == 7u) {
-        m.albedo = plateColour(vec2f(select(uv.x,1.0-uv.x,sub == 7u),uv.y),abs(du)+abs(dv),m.albedo);
+        m.albedo = plateColour(vec2f(select(uv.x,1.0-uv.x,sub == 7u),uv.y),abs(du)+abs(dv),vec3f(.76,.78,.75));
+        m.metal = 0;
+        m.rough = .38;
+        m.coat = 0;
       }
     }
     default: {
       // CUT_CORE is generated geometry. Its material never takes an atlas or exterior projection.
       let shear = .06 * deformNoise(in.rest * vec3f(4,19,4));
-      m = Material(vec3f(.22,.23,.24)+shear,vec3f(0),vec3f(0),.49,.79,0,.78,.90,0,n,.04,1,vec4f(.22,.23,.24,1));
+      m = Material(vec3f(.22,.23,.24)+shear,vec3f(0),vec3f(0),.49,.79,0,.78,.90,0,n,.04,1,vec4f(.22,.23,.24,1),vec3f(0),0);
     }
   }
   if (DETAIL_ATLAS && !CAP && layer != CUT_CORE) {
@@ -850,7 +896,8 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
   }
   let char = charAt(in.rest);
   m.albedo = mix(m.albedo,vec3f(${HERO_SOOT.join(',')}),char);
-  m.rough = clamp(mix(m.rough,.90,char),.045,1);
+  m.flopColor = mix(m.flopColor,vec3f(${HERO_SOOT.join(',')}),char);
+  m.rough = clamp(mix(m.rough,.90,char),.04,1);
   m.coat *= 1.0-char;
   m.emission *= 1.0-char;
   m.dispersion *= 1.0-char;
@@ -888,7 +935,9 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
   let nv = max(dot(n,v),.001);
   let nh = clamp(dot(n,h),0,1);
   let vh = max(dot(v,h),0.0);
-  let f0 = mix(vec3f(m.dielectric),m.albedo,m.metal);
+  let flop = select(0.0, pow(clamp(1.0 - nv, 0.0, 1.0), m.flopPower), m.flopPower > 0.0);
+  let baseCol = mix(m.albedo, m.flopColor, flop);
+  let f0 = mix(vec3f(m.dielectric),baseCol,m.metal);
   let reflectGain = knobs.paint1.y;
   let f = schlick(f0,vh);
   let coatF = schlick(vec3f(.04),vh).r;
@@ -961,11 +1010,11 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
   let exposure = view.ambient.w * knobs.lighting0.x;
   let baseF = schlick(f0,nv);
   let coatV = schlick(vec3f(.04),nv).r*m.coat;
-  var diffuse = m.albedo*(1.0-m.metal) *
+  var diffuse = baseCol*(1.0-m.metal) *
     (sun*(1.0-f)*(1.0-coatWeight)/PI + amb*m.ao*(1.0-baseF)*(1.0-coatV))*exposure;
   var env = (sun*specular(m.rough,nv,nl,nh)*f*(1.0-coatWeight) +
     sky*baseF*(1.0-coatV))*reflectGain*exposure;
-  env += evalTubeLights(anchorP,n,-v,m.albedo,m.rough,m.metal,0,0) *
+  env += evalTubeLights(anchorP,n,-v,baseCol,m.rough,m.metal,0,0) *
     (1.0-coatV)*knobs.lighting0.w*select(1.0,.32,SCENE_LIGHTING)*exposure;
   var coat = vec3f(0);
   if (m.coat > 0.0) {
@@ -973,7 +1022,7 @@ fn shade(in: SurfaceVertex,m: Material,front: bool) -> LightTerms {
     coat = (sun*specular(coatR,nv,nl,nh)*coatWeight + skyCoat*coatV + studioCoat)*reflectGain*exposure;
   }
   if (SCENE_LIGHTING && studio > .11) {
-    diffuse += evalLocalLights(anchorP,n,-v,m.albedo,m.rough,0,0)*(1.0-coatV)*knobs.lighting1.x*exposure;
+    diffuse += evalLocalLights(anchorP,n,-v,baseCol,m.rough,0,0)*(1.0-coatV)*knobs.lighting1.x*exposure;
   }
   var trans = vec3f(0);
   var opacity = 1.0;
@@ -1341,7 +1390,9 @@ export interface HeroInstance {
   readonly ejected?: boolean
   readonly frontZ?: boolean
   readonly frontNegative?: boolean
+  /** Custom linear RGB paint colour and coat multiplier. Unit RGB preserves the selected paint. */
   readonly paintTint?: V4
+  readonly paintMaterialId?: number
   /** Per-corner emission after running, brake, indicator, and damage state. */
   readonly lampMask?: V4
   readonly glassCrack?: number
@@ -1766,12 +1817,22 @@ export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = 
           const planes = allPlanes.slice(-4)
           for (const [k, plane] of planes.entries()) words.set(plane,base+32+k*4)
           packRestDeform(instance.deform,words,base+48,instance.deformScale,instance.deformOrigin)
-          words.set(instance.paintTint ?? [1,1,1,1],base+152)
+          const materialId = instance.paintMaterialId
+          if (materialId !== undefined && (!Number.isInteger(materialId) || materialId < 0 || materialId >= OEM_MATERIALS.length)) {
+            throw new RangeError('Hero paint material ID is outside the OEM catalog')
+          }
+          const tint = instance.paintTint ?? [1,1,1,1]
+          const customColour = tint[0] !== 1 || tint[1] !== 1 || tint[2] !== 1
+          const paintColour = materialId === undefined && !customColour ? ALPINE_WHITE : tint
+          words.set([paintColour[0],paintColour[1],paintColour[2],tint[3]],base+152)
           words.set(lamps,base+156)
           const status = previous ? (lamps.some((value,k) => value !== previous.lamps[k]) ? 2 : 1) : 0
           words.set([status,instance.glassCrack ?? 0,instance.heatGain ?? 1,Number(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))],base+160)
           ints.set([...(live?.origin ?? [0,0,0]),planes.length],base+164)
-          uints.set([...(live?.size ?? empty),Number(!!live) | (Number(heat.revision > 0)<<1) | (Number(!!instance.ejected)<<2) | (Number(!!instance.frontNegative)<<3)],base+168)
+          const mode = Number(!!live) | (Number(heat.revision > 0)<<1) | (Number(!!instance.ejected)<<2) | (Number(!!instance.frontNegative)<<3)
+            | (materialId === undefined ? 0 : HAS_PAINT_MATERIAL | (materialId << PAINT_MATERIAL_SHIFT))
+            | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
+          uints.set([...(live?.size ?? empty),mode],base+168)
           words.set(instance.crackCenter ?? [0,0,0,0],base+172)
           poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
             origin: [...origin], lamps: [...lamps] })

@@ -1,5 +1,7 @@
 // Mount a reviewed surface on the same rest grid and pose as the fine voxel skin.
 import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin } from './hero-mesh.ts'
+import { CUT_PLANE } from './skin-clip.ts'
+import type { SkinClip } from './told.ts'
 import type { Piece } from './pieces.ts'
 import type { FootProfile, WheelProfile } from './wheels.ts'
 
@@ -10,6 +12,7 @@ export interface VehicleHero {
   mechanical: unknown
   wheels?: WheelProfile
   tint?: HeroInstance['paintTint']
+  paintMaterialId?: number
 }
 
 export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown }, url: string): VehicleHero | undefined {
@@ -63,26 +66,59 @@ export interface WornHero {
   readonly original: HeroOwnership
   readonly front: number
   readonly tint?: HeroInstance['paintTint']
+  readonly paintMaterialId?: number
   readonly ejected?: boolean
   planes: HeroPlane[]
   live?: HeroCrop
 }
 
+/** Convert an island's coarse slit to an inward plane in the original fine rest grid. */
+export function clipHeroPlane(clip: SkinClip, shift: V3, per: number): HeroPlane | undefined {
+  if (clip.cutKind !== CUT_PLANE) return undefined
+  const [x, y, z, nx, ny, nz] = clip.params
+  const length = Math.hypot(nx, ny, nz)
+  if (!Number.isFinite(x + y + z + length) || length <= 1e-8) return undefined
+  const ux = nx / length, uy = ny / length, uz = nz / length
+  const half = Math.max(0, clip.params[6] ?? 0)
+  let side = 1
+  if (half > 0) {
+    // An oblique cut can leave an island whose bounding box straddles
+    // the slit. Use occupied coarse cell centers to find its side.
+    const [w, , d] = clip.size
+    const [ox, oy, oz] = clip.off
+    const offset = (ox + .5 - x)*ux + (oy + .5 - y)*uy + (oz + .5 - z)*uz
+    let signedSum = 0
+    for (let word = 0; word < clip.mask.length; word++) {
+      let bits = clip.mask[word]
+      while (bits !== 0) {
+        const i = word * 32 + 31 - Math.clz32(bits & -bits)
+        signedSum += offset + (i % w)*ux + Math.floor(i / (w*d))*uy + (Math.floor(i/w) % d)*uz
+        bits &= bits - 1
+      }
+    }
+    if (signedSum < 0) side = -1
+  }
+  return [side*ux, side*uy, side*uz,
+    -per * (side * ((x-shift[0])*ux + (y-shift[1])*uy + (z-shift[2])*uz) + half)]
+}
+
 export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, axis: number, side: number, kind: number): boolean {
   const hero = piece.hero
   if (!hero) return false
-  // Stock panes remain in collision and occupancy. The mesh owns the optical surface.
-  if ((kind & 15) === 11) return true
   const [ox, oy, oz] = piece.texOffset ?? [0, 0, 0]
   x += ox; y += oy; z += oz
   const { size: [w, h, d], kinds, exteriorAir, cabinSill, mechanical } = hero.original
   if (mechanical(x, y, z)) return false
+  // Stock panes remain in collision and occupancy. The mesh owns the optical surface.
+  if ((kind & 15) === 11) return true
   if (!kinds[(y * d + z) * w + x]) return false
   const step = side ? 1 : -1
   if (axis === 0) x += step
   else if (axis === 1) y += step
   else z += step
-  if (hero.planes.some(p => p[0]*(x+.5) + p[1]*(y+.5) + p[2]*(z+.5) + p[3] < .75)) return true
+  // The exposed neighbor is one cell beyond the face. Let the sheared
+  // ribbon own the cut wall and its adjacent stair steps.
+  if (hero.planes.some(p => p[0]*(x+.5) + p[1]*(y+.5) + p[2]*(z+.5) + p[3] < 1.25)) return true
   // The intact rest grid owns this classification. A face newly exposed by wear stays voxel.
   if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d) return true
   const neighbor = (y * d + z) * w + x
@@ -136,7 +172,7 @@ export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined
   return {
     skin: hero.skin, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
-    paintTint: hero.tint, lampMask: [(head + running) * mask[0], (head + running) * mask[1], (Math.max(tail, reverse, running) + 0.18 * head) * mask[2], (Math.max(tail, reverse, running) + 0.18 * head) * mask[3]],
+    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [(head + running) * mask[0], (head + running) * mask[1], (Math.max(tail, reverse, running) + 0.18 * head) * mask[2], (Math.max(tail, reverse, running) + 0.18 * head) * mask[3]],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,
   }

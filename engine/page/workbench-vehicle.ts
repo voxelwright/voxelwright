@@ -163,7 +163,9 @@ function buildMakingFromDoc(
   })
 
   const hero = vehicleHero(doc, url)
-  if (hero && variant && variant.name !== 'white' && primaryKinds) {
+  if (hero && variant?.name === 'navy') hero.paintMaterialId = 2
+  else if (hero && variant?.name === 'green') hero.paintMaterialId = 3
+  else if (hero && variant && variant.name !== 'white' && primaryKinds) {
     const counts = new Uint32Array(256)
     for (const kind of primaryKinds) if (kind & 128) counts[kind >>> 8]++
     let most = 0
