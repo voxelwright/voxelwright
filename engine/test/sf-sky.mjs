@@ -144,7 +144,7 @@ try {
     await page.locator('#realm .realm-looks summary').click()
     await page.locator('#realm label.res-auto').click()
     const dynamic = await look(page)
-    check(dynamic.resolution.auto && dynamic.resFpsShown && !dynamic.resManualShown, 'Dynamic resolution shows Target FPS')
+    check(dynamic.resolution.auto && dynamic.resFpsShown && !dynamic.resManualShown, 'Dynamic resolution on: the Frame rate shows, the fader does not')
     if (!phone) {
       // The hour's fader dragged and let go over the picture gives the keys back too.
       const [fx, fy] = await middle(page, '#realm .sky .vx-slider')

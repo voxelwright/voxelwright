@@ -52,13 +52,30 @@ The router allocates nothing once it is warm: no objects, no strings and no boxe
 
 `macroHandoff` in [traffic-ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/traffic-ai.ts) gives local driving the road to take at each junction on the route. Inside an edge it returns nothing, because there is only one way on. When the route's next road is cratered or congested, it hands the junction to the existing local detour planner and marks the route for a replan from wherever the detour leads. `macroEdgeOfRoad` finds the edge a car is on, so a replan can start from it.
 
-At an escape the next road can be one that is not in the current road's own list of next roads. Whoever wires the handoff into a car's driving (not done yet) has to accept that.
+Street traffic takes routes through `macro` on the street ([street.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/street.ts)). The page passes `street({ junctions })`, a loader for the `.vjg`. The street asks for it when street life first wakes. If the loader gives null or fails, routing stays off and nothing is logged.
+
+```ts
+street.macro.route(carId, x, z, 'interceptor') // false when routing is off, the car is not driving here, or there is no way
+street.macro.clear(carId)                      // local driving only, at once
+street.macro.stats()                           // state, routed cars, handoffs, escapes, replans, arrivals, craters, ...
+```
+
+`route` sends a traffic car, such as a police car from `spawnEmergency`, to the junction nearest a place. The default driver is `emergency` for an emergency vehicle and `commuter` for anything else. Calling it again re-aims the car, which costs one route. `StreetMacro` then picks the car's road at each junction:
+
+- Inside an edge the car takes the one road on.
+- At a junction it takes the route's road. When that road is cratered or congested, it takes the local detour's road instead and replans from the edge the detour leads onto.
+- It takes a road only when the street holds it, it starts where the car's road ends, it is open and it is not cratered. At an escape the road need not be in the current road's own list of next roads. Anything else goes back to the local chooser.
+- Before each junction, `updateRival` replans when asked, when an edge ahead is cratered or when one clogs, at most every 750 ms unless the way is blocked.
+- At the goal the car is local traffic again.
+
+The street keeps the router's live costs in step every frame. Rain is copied across. Each street crater (a blast's, or one a car drives into) is a router crater until it leaves the list, with its square or on a reset. Every 250 ms, each edge holding a congested or blocked road is set to 0.5 congested plus the share of its length those roads cover, up to 1. None of this allocates once warm.
 
 ## Checks
 
 ```sh
 uvx pytest engine/bay/test_junction_graph.py
 node engine/test/junction-graph.mjs
+node engine/test/street-macro.mjs
 ```
 
 The Python test checks the folding rules on a hand-made square, and connectivity and size on the pilot squares and, where it is staged, the whole release. The node check runs on the whole pinned release and fails if it is not staged. It needs:
@@ -67,5 +84,7 @@ The Python test checks the folding rules on a hand-made square, and connectivity
 - routes equal to Dijkstra's at weight 1, and within the weight above it;
 - every reroute round a crater valid, police fronts sent exactly when Dijkstra says a unit can make it, and local driving reaching the goal on the release's real roads;
 - no garbage collection in a 1 MB young generation over 20,000 routes and the rest.
+
+`street-macro.mjs` runs on the pilot squares. It checks which handed-off roads are taken, including escapes. It checks that routed cars reach their goal, and that a crater on the route is driven round and replanned. It checks that rain, craters and congestion reach the router and leave it again, with no allocation once warm. It also runs a police car from `spawnEmergency` to its goal inside `street()`, and checks that a missing graph leaves routing off without an error.
 
 `--pilot` runs the same check on the six pilot squares, which proves no whole-city timing. [all.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/all.mjs) runs it with `--pilot-if-missing`, which falls back to the pilot squares where the release is not staged.

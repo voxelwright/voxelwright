@@ -262,6 +262,8 @@ export interface RaceTunerMountOptions {
   readonly doc?: Document
   /** `KeyboardEvent.code` that opens and closes the drawer (default F8); `null` leaves it to the tab. */
   readonly toggleKey?: string | null
+  /** Whether the closed drawer leaves its Tune tab on the screen's edge (default true). The game passes false and opens it by key, so play keeps a clear edge. */
+  readonly tab?: boolean
   /** The kit, to give the sliders and keys their voxels; 'auto' loads it unless the page says `?kit=plain`; null is plain. */
   readonly kit?: { adopt(root?: Element): void } | 'auto' | null
   /** Where Export Preset JSON goes: a file save, and a copy to the clipboard. The defaults use the browser. */
@@ -367,7 +369,7 @@ export function mountRaceTuner(options: RaceTunerMountOptions): RaceTunerMount {
     open = on
     panel.setAttribute('data-open', String(on))
     if (on) panel.removeAttribute('inert'); else panel.setAttribute('inert', '')
-    tab.hidden = on
+    tab.hidden = on || options.tab === false
   }
 
   const saveFile = options.save ?? ((filename: string, text: string) => {
@@ -399,6 +401,7 @@ export function mountRaceTuner(options: RaceTunerMountOptions): RaceTunerMount {
   const unsubscribe = tuner.subscribe(() => { for (const fn of sync) fn(); (nameInput as HTMLInputElement).value = tuner.get().name })
   for (const fn of sync) fn()
 
+  tab.hidden = options.tab === false
   parent.append(panel, tab)
 
   const g = globalThis as Record<string, unknown>

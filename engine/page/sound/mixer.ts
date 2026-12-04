@@ -99,6 +99,12 @@ export interface Mixer {
   step(dt: number): boolean
   /** Whether every tier is at full level and fully open. */
   readonly neutral: boolean
+  /**
+   * How far the matrix is applied, 0 to 2 (the Race Tuner's Audio ducking, race-tuner.ts `duckGain`): every depth is
+   * multiplied by it and every dulling goes that much of its way (up to all of it). 1 is the matrix as written, 0 never
+   * ducks. The floor (`FLOOR_DB`) holds whatever it is.
+   */
+  scale: number
 }
 
 export function mixer(matrix: Readonly<Record<RacingFlag, Row>> = MATRIX): Mixer {
@@ -111,10 +117,12 @@ export function mixer(matrix: Readonly<Record<RacingFlag, Row>> = MATRIX): Mixer
   // The row's numbers once, as the log of the cutoff, so a step is multiplies and one exp each.
   const lnCut = Float64Array.from(rows.flatMap((r) => r.cut.map((c) => Math.log(Math.max(40, Math.min(OPEN_HZ, c))))))
   const dB = Float64Array.from(rows.flatMap((r) => [...r.depth]))
-  let neutral = true
+  let neutral = true, scale = 1
   return {
     racing, gain, cutoff, level,
     get neutral() { return neutral },
+    get scale() { return scale },
+    set scale(v: number) { scale = Number.isFinite(v) ? Math.max(0, Math.min(2, v)) : 1 },
     set(flag, on) { const k = index[flag]; state[k] = on ? 1 : 0; held[k] = 0; racing[flag] = on },
     pulse(flag, seconds) { const k = index[flag]; held[k] = Math.max(held[k], seconds ?? rows[k].hold); racing[flag] = true },
     step(dt) {
@@ -134,8 +142,8 @@ export function mixer(matrix: Readonly<Record<RacingFlag, Row>> = MATRIX): Mixer
         for (let k = 0; k < NF; k++) {
           const a = level[k]
           if (a === 0) continue
-          db += a * dB[k * 3 + t - 1]
-          const l = LN_OPEN + a * (lnCut[k * 3 + t - 1] - LN_OPEN)
+          db += a * scale * dB[k * 3 + t - 1]
+          const l = LN_OPEN + Math.min(1, a * scale) * (lnCut[k * 3 + t - 1] - LN_OPEN)
           if (l < ln) ln = l
         }
         db = db < FLOOR_DB ? FLOOR_DB : db

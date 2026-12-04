@@ -195,6 +195,47 @@ export interface CabinFit {
 
 export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile }
 
+/**
+ * The Race Tuner's handling and camera knobs (race-tuner.ts `KNOBS`) as the driven car takes them. The defaults change
+ * nothing. Read live each frame; `tireGrip` reaches the core as new motor numbers when it or the car changes.
+ */
+export interface DriveTune {
+  /** Multiplies the motor's grip. */
+  tireGrip: number
+  /** -1 softens the handbrake at speed (plants the rear), +1 adds a little automatic handbrake in hard turns (the rear steps out early). */
+  driftBias: number
+  /** Exponent on the steering input's size. */
+  steerCurve: number
+  /** Multiplies how fast the chase eye follows the car's heading. */
+  chaseSpring: number
+  /** Degrees added to the chase eye's field of view. */
+  chaseFov: number
+}
+export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = { tireGrip: 1, driftBias: 0, steerCurve: 1, chaseSpring: 1, chaseFov: 0 }
+
+/** The steering input shaped by the tuner's curve: `sign(turn) * |turn|^curve`. */
+export const curveSteer = (turn: number, curve: number): number =>
+  turn === 0 || curve === 1 ? turn : Math.sign(turn) * Math.abs(turn) ** curve
+
+/**
+ * The handbrake (`rise`) the tuner's drift bias leaves (the core reads `rise` 0..1 as the rear axle's handbrake, living.rs).
+ * Positive: in a hard turn (|turn| past 0.35) on the throttle above 45 km/h, a light handbrake up to `0.4 * bias` unlocks
+ * the rear early. Negative: above 25 km/h the player's own handbrake is softened by up to 60 %, so a slide is harder to
+ * start (a standing burnout is untouched). Zero returns `rise` as it is.
+ */
+export function driftRise(rise: number, turn: number, go: number, kmh: number, bias: number): number {
+  if (bias > 0) {
+    const a = Math.abs(turn)
+    if (kmh > 45 && go > 0.2 && a > 0.35) return Math.max(rise, Math.min(1, bias * 0.4 * Math.min(1, (a - 0.35) / 0.45)))
+    return rise
+  }
+  if (bias < 0 && rise > 0 && kmh > 25) return rise * (1 + 0.6 * bias)
+  return rise
+}
+
+/** Lateral slip at which a tyre lays rubber that lasts (decals.ts `tireSkid`): the slide's own slip, not burnout or lock-up. */
+export const RUBBER_SLIP = 0.18
+
 export interface Living {
   /** Brings a thing to life. Resolves when the solver has made it; its id is 0 if it could not. */
   spawn(making: Making): Promise<Thing>
@@ -234,6 +275,8 @@ export interface Living {
   where(thing: Thing): { at: [number, number, number]; rot: [number, number, number, number]; front: [number, number, number] } | null
   /** The eight corners of a thing's own box where they are now (cells), or null: what the controls keep off while it is ridden (play-hud.ts). */
   corners(thing: Thing): [number, number, number][] | null
+  /** The Race Tuner's handling and chase-camera knobs (race-tuner.ts), read live; the defaults change nothing. */
+  readonly tune: DriveTune
   /** Live driving telemetry while driving a wheeled vehicle, or null. */
   readonly telemetry: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null
   /** First-person cockpit immersion state (inertia, windshield rain/wipers, night dash glow). */
@@ -542,6 +585,10 @@ export function living(o: {
     exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
     track(wheel: number, at: readonly [number, number, number], strength: number, colour?: readonly [number, number, number]): void
     lift(wheel?: number): void
+    /** Rubber that lasts lap after lap (decals.ts `tireSkid`), laid by a wheel sliding sideways past `RUBBER_SLIP` on a paved road; `slip` is its lateral slip 0..1. */
+    rubber?(wheel: number, at: readonly [number, number, number], slip: number): void
+    /** The wheel's rubber stops (it gripped again or left the ground): the next mark starts afresh. */
+    rubberLift?(wheel: number): void
     sparks(at: readonly [number, number, number], strength: number): void
     /** A hard crash (#37): dust, chips of the paint it was struck on (`kind`), and shards of glass if a window cracked. */
     crash?(at: readonly [number, number, number], strength: number, kind: number, glass: boolean): void
@@ -568,7 +615,21 @@ export function living(o: {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   // Cinematic driving camera suite (drive-cam.ts), 6-speed gearbox, drift & audio/FX telemetry state.
   let seatRoll = 0, boostFovPunch = 0, boostEnergyPunch = 0
+  const tune: DriveTune = { ...DEFAULT_DRIVE_TUNE }
+  /** The car whose motor was last told a tuned grip, and by how much (1: as built). */
+  let gripTold: Thing | null = null, gripToldK = 1
+  const tellGrip = (thing: Thing, k: number) => { if (!o.world && thing.alive) o.send({ motor: { id: thing.id, numbers: numbers({ ...thing.motor, grip: thing.motor.grip * k }) } }) }
+  /** Keeps the tuned grip on the car being driven and gives a car that is left its own back. */
+  const syncGrip = () => {
+    const car = riding && (riding.controls ?? 'drive') === 'drive' ? riding : null
+    const k = car ? tune.tireGrip : 1
+    if (car === gripTold && k === gripToldK) return
+    if (gripTold && gripTold !== car && gripToldK !== 1) tellGrip(gripTold, 1)
+    if (car && (k !== 1 || (gripTold === car && gripToldK !== 1))) tellGrip(car, k)
+    gripTold = car; gripToldK = k
+  }
   const cam = createDriveCam({
+    tune,
     pose: o.pose, ground: o.ground, stands,
     lens: o.lens ? (fovAdd, rollAdd, energy, driftBlur = 0) => o.lens!(fovAdd + boostFovPunch, inside ? seatRoll : rollAdd, Math.min(1, energy + boostEnergyPunch), driftBlur) : undefined,
   })
@@ -1240,6 +1301,7 @@ export function living(o: {
     },
     get riding() { return riding },
     get inside() { return inside && !!riding },
+    tune,
     get telemetry() { return telemetryNow },
     get cockpit() { return cabin.state },
     get wheelDrive() { return wheelDriveNow },
@@ -1492,6 +1554,7 @@ export function living(o: {
     },
     frame(dt) {
       follow()
+      syncGrip()
       const rawRate = o.rate ? o.rate() : 1
       const worldRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0
       const worldDt = dt * worldRate
@@ -1548,6 +1611,10 @@ export function living(o: {
         axes.go = Math.max(-1, Math.min(1, axes.go - stick[1]))
         axes.turn = Math.max(-1, Math.min(1, axes.turn + stick[0]))
         axes.rise = Math.max(-1, Math.min(1, axes.rise + held.rise))
+      }
+      if (isDrive) {
+        axes.turn = curveSteer(axes.turn, tune.steerCurve)
+        axes.rise = driftRise(axes.rise, axes.turn, axes.go, telemetryNow?.kmh ?? 0, tune.driftBias)
       }
       const asked = once
       once = undefined
@@ -1780,13 +1847,17 @@ export function living(o: {
           const trackCol: readonly [number, number, number] = paved ? (wet ? [0.025, 0.035, 0.05] : [0.03, 0.03, 0.035]) : [0.16, 0.11, 0.07]
           for (let i = 0; i < wheels.length; i++) {
             const f = wheels[i], p = placeOf(riding, [f.at[0], f.at[1] - f.reach * 0.72, f.at[2]])
-            if (!p || !grounded) { o.fx.lift(i); continue }
+            if (!p || !grounded) { o.fx.lift(i); o.fx.rubberLift?.(i); continue }
             // While the core holds a burnout it locks the steering (front) wheels and spins only the rear ones (#333);
             // as the burnout look fades (charge decay, partial handbrake) the fronts keep only their own slip.
             const wheelSlip = !f.steers ? slipAmt : pinned ? 0 : slipFront
             const markStrength = wheelSlip > 0.14 ? Math.min(1, wheelSlip * 1.12) : 0
             if (markStrength > 0) o.fx.track(i, p, markStrength, trackCol)
             else o.fx.lift(i)
+            // Rubber that outlasts the lap: only a sideways slide on a paved road lays it, not a burnout on the spot.
+            const lateral = Math.max(0, Math.min(1, slideSlip))
+            if (paved && lateral >= RUBBER_SLIP && horizSpeed > 20) o.fx.rubber?.(i, p, lateral)
+            else o.fx.rubberLift?.(i)
             const puffLevel = Math.max(wheelSlip, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
             // The chase eye rises over the cloud a slide lays (#333): the slip that smokes, not spray or dust at speed.
             if (!f.steers && wheelSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, wheelSlip)

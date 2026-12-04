@@ -121,12 +121,12 @@ export const HEAVY_WORLD_GPU = ['city', 'blast', 'falls']
 export const ENGINE_PROFILES = {
   car: {
     about: 'driving, cars and their input: no GPU',
-    checks: ['drive-touch', 'drive-cam', 'riding', 'fleet-handling', 'turns', 'driver-headroom', 'coupe-liner', 'car-detail', 'car-cabin', 'sculpt-cars', 'robotaxi-shape', 'seated-rider', 'keys', 'gamepad'],
+    checks: ['drive-touch', 'drive-cam', 'riding', 'fleet-handling', 'turns', 'driver-headroom', 'coupe-liner', 'car-detail', 'car-cabin', 'sculpt-cars', 'robotaxi-shape', 'seated-rider', 'keys', 'gamepad', 'feature-registry'],
     seconds: 40,
   },
   render: {
     about: 'shaders, post effects and lighting, one GPU turn each; shadows, glass and effects-clock (each over a minute and starved on a shared iGPU) and effects-reset-flash are left to engine/test/all.mjs or check-remote',
-    checks: ['wgsl-dawn-check', 'split-shade', 'postfx-themes', 'retrowave-road', 'main-lighting', 'effects-compositing', 'froxel-seam'],
+    checks: ['wgsl-dawn-check', 'split-shade', 'postfx-themes', 'retrowave-road', 'main-lighting', 'effects-compositing', 'froxel-seam', 'night-racing-shade'],
     seconds: 180,
   },
   ai: {
