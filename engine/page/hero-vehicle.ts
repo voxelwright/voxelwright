@@ -240,7 +240,7 @@ export function releaseWornHero(hero: WornHero | undefined) {
 export const HERO_LOD1_DIST = 260
 
 export interface HeroLodOptions {
-  /** Eye to the vehicle's centre of mass, in world cells. */
+  /** Eye to the centre of the vehicle's box (`heroEyeDist`), in world cells. */
   readonly cameraDistCells?: number
   readonly insideCabin?: boolean
   /** 0 always draws the full skin, 1 the coarse one when the piece has it (workbench and tests). */
@@ -354,6 +354,21 @@ export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3) 
   hero.live = { kinds, size, origin, revision: (prev?.revision ?? 0) + 1, dirty }
 }
 
+/**
+ * Eye to the centre of the piece's box, in world cells: the distance the hero LOD rules read. A worn look's `pos` is
+ * its box's min corner (`born.com` is zero), so measuring to `pos` would move the switch by up to half the
+ * car's diagonal with its heading.
+ */
+export function heroEyeDist(piece: Piece, eye: V3): number {
+  const [x, y, z, w] = piece.rot
+  const s = piece.cell
+  const [hx, hy, hz] = piece.born.size.map((n, i) => n / 2 - piece.born.com[i])
+  const cx = ((1 - 2*(y*y + z*z))*hx + 2*(x*y - w*z)*hy + 2*(x*z + w*y)*hz) * s
+  const cy = (2*(x*y + w*z)*hx + (1 - 2*(x*x + z*z))*hy + 2*(y*z - w*x)*hz) * s
+  const cz = (2*(x*z - w*y)*hx + 2*(y*z + w*x)*hy + (1 - 2*(x*x + y*y))*hz) * s
+  return Math.hypot(piece.pos[0] + cx - eye[0], piece.pos[1] + cy - eye[1], piece.pos[2] + cz - eye[2])
+}
+
 /** The piece's hero pose; `lod` picks the skin (`selectHeroSkin`), the full one when omitted. */
 export function heroInstance(piece: Piece, origin: V3, lod?: HeroLodOptions): HeroInstance | undefined {
   const hero = piece.hero
@@ -386,7 +401,7 @@ export function heroInstance(piece: Piece, origin: V3, lod?: HeroLodOptions): He
 }
 
 export interface HeroSubMeshLod {
-  /** Eye to the vehicle's centre of mass, in world cells. */
+  /** Eye to the centre of the vehicle's box (`heroEyeDist`), in world cells. */
   readonly cameraDistCells: number
   readonly insideCabin: boolean
   readonly hoodOpen: boolean
@@ -433,8 +448,7 @@ export function heroSubMeshInstances(piece: Piece, origin: V3,
   const mask = (hero.partMask ?? HERO_ALL_PARTS) >>> 0
   if (hero.ejected && (mask !== HERO_ALL_PARTS >>> 0 || hero.planes.length === 0)) return []
   const eye = lodState.eye
-  const cameraDistCells = lodState.cameraDistCells
-    ?? (eye ? Math.hypot(piece.pos[0] - eye[0], piece.pos[1] - eye[1], piece.pos[2] - eye[2]) : 0)
+  const cameraDistCells = lodState.cameraDistCells ?? (eye ? heroEyeDist(piece, eye) : 0)
   if (hero.lod1 && selectHeroSkin(hero, { cameraDistCells, insideCabin: lodState.insideCabin, forceLod: lodState.forceLod }) === hero.lod1) return []
   const parent = heroInstance(piece, origin)
   if (!parent) return []

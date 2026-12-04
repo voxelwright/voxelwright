@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
 import { buildWheelMesh, decodeRimMesh } from '../page/wheels.ts'
-import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, HERO_LOD1_DIST, heroFaceCovered, heroInstance, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, selectHeroSkin, vehicleHero } from '../page/hero-vehicle.ts'
+import { computeHeroSubMeshVisible, hasHeroCockpit, hasHeroEngineBay, HERO_LOD1_DIST, heroEyeDist, heroFaceCovered, heroInstance, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, selectHeroSkin, vehicleHero } from '../page/hero-vehicle.ts'
 import { anchoredPixels, computeCarPlayScreenLocal } from '../page/carplay.ts'
 import { writeBakedCar } from '../sf/bake-mesh.mjs'
 import { writePng } from '../sf/detail.mjs'
@@ -298,6 +298,12 @@ test('selectHeroSkin draws the coarse far exterior only for an intact car seen f
   assert.equal(pick(hero({ hulk: true }), { forceLod: 1 }), 'far', 'forceLod 1 overrides damage too')
   assert.equal(pick(hero(), { cameraDistCells: 400, forceLod: 0 }), 'full', 'forceLod 0 keeps the full skin')
   assert.equal(pick(hero({ lod1: undefined }), { cameraDistCells: 400, forceLod: 1 }), 'full', 'no coarse skin: full')
+
+  // The LOD distance runs to the centre of the piece's box, whose `pos` is the min corner, at any heading.
+  const boxed = (rot) => ({ cell: 0.25, rot, pos: [100, 10, 100], born: { com: [0, 0, 0], size: [10, 10, 10] } })
+  assert.ok(heroEyeDist(boxed([0, 0, 0, 1]), [101.25, 11.25, 101.25]) < 1e-9)
+  assert.ok(heroEyeDist(boxed([0, Math.SQRT1_2, 0, Math.SQRT1_2]), [101.25, 11.25, 98.75]) < 1e-9, 'a quarter turn about y swings +x to -z')
+  assert.ok(Math.abs(heroEyeDist({ ...boxed([0, 0, 0, 1]), born: { com: [5, 5, 5], size: [10, 10, 10] } }, [100, 10, 400]) - 300) < 1e-9, 'a centred com')
 
   // heroInstance picks the same skin; without options it keeps the full one. Sub-meshes go with the coarse skin.
   const piece = {

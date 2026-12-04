@@ -1,5 +1,5 @@
 import { createHeroRenderer, HERO_SOOT, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
-import { heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 // The engine's page (#140): a generated city of 10 cm cells, flown through. Raw WebGPU, the
 // core as wasm in workers, nothing else.
 //
@@ -2003,7 +2003,7 @@ async function main() {
           // An intact car seen from outside at HERO_LOD1_DIST or more draws its coarse far exterior alone (#584);
           // both calls get the same distance so the exterior and its sub-meshes agree.
           const insideCabin = riddenAt !== undefined && Math.hypot(p.pos[0] - riddenAt[0], p.pos[1] - riddenAt[1], p.pos[2] - riddenAt[2]) < radius
-          const cameraDistCells = Math.hypot(delta[0], delta[1], delta[2])
+          const cameraDistCells = heroEyeDist(p, camera.eye)
           const instance = heroInstance(p, origin, { cameraDistCells, insideCabin })
           if (!instance) return []
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
