@@ -227,8 +227,6 @@ Three things change while you drive.
 
 **The radio.** `radio.ts` works everywhere — on the main landing page, on foot, and while driving — and plays built-in and custom FM stations in turn on N (`STATIONS`): Radio Off, Bay Drive FM (synthwave, 116 BPM, Dorian), Twin Peaks Chill (Rhodes lo-fi, 86 BPM, Lydian, swung) and Fillmore Funk (funk bass and brass stabs, 108 BPM, Mixolydian). Each is a mood in `RADIO_MOODS`, composed by the same rules and search as the place's music. They are kept out of `MOODS`, which realm rules and the benchmark read, and `resolve()` finds both. The radio has a conductor of its own that plays pieces with no rest between them. A change of station plays a dial click and, on a station, a burst of static, then cuts to the new mood (`cut()` in `conductor.ts`). While a station plays, the place's music is paused.
 
-Bay Drive FM (104.7) carries five original retrowave instrumentals after “Golden Gate Overdrive” in its recorded rotation. “Afterburn on Army” opens the set at 132 BPM, followed by “Saltwater VHS,” “Sutro Afterimage,” “Pacific in Reverse,” and the 140 BPM closer “Last Exit Daybreak.”
-
 - The horn ducks the radio by 60%. A hard landing or a crash ducks it for a moment. It never drops below 32%, and it comes back slowly.
 - Playback continues seamlessly between the landing page, walking on foot, and getting in or out of a car.
 - The radio remembers the last station or playlist you used and the exact track and timestamp where you stopped (`localStorage` `voxelwright.radio.pref`, with `ai.ts` `getTrackPosition` / `setTrackPosition` and YouTube `getCurrentTime` / `seekTo`), resuming from that moment when you press Play, switch back to that station, or reload the page.
@@ -428,3 +426,13 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 `listen.mjs` records a clip for someone who was not there; it measures nothing. No check can say whether a hammer on brick sounds like one. That is what the lab is for.
 
 The [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/game-sound/SKILL.md) holds the sources, measurements and limits behind all of this. The kit's interface cues in `engine/kit/src/core/sound.js` (recorded switch clicks and a few short synthesized cues) are separate from this engine; see [the kit](/kit).
+
+## Vehicle acoustics
+
+Vehicle acoustics are enabled by default. In landscape, press V while driving to switch views. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Add `acoustics=0` to the URL and reload for the original mix with the same seat camera. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
+
+Five rays read the edited 10 cm world around the driven vehicle each frame. The four horizontal rays reach 12.5 m and the roof ray reaches 6.5 m. Up to four voxel faces return directional echoes whose pitch follows the changing mirror-to-ear distance. Glass, concrete, steel and rock return brighter echoes than brick or plaster. Opposing lateral walls within 10 m and a roof feed the echoes back into a tunnel tail.
+
+Inside an enclosed cockpit, eight nonzero stereo impulse-response taps model arrivals from 1.3 to 41 ms. A damped feedback line extends the decay to a nominal 80 ms RT60. The synthetic response uses a measured cabin decay as its target. Tap placement is approximate. Each window's damage reduces the seal, with full damage opening it. The game currently has no separately operable car window or door. [Kaplanis, figure 7](https://vbn.aau.dk/ws/files/549544266/PHD_Neofytos_Kaplanis_E_pdf.pdf#page=45)
+
+Run `node engine/test/acoustics.mjs` after building the core to check tunnel geometry, Doppler, transition sample steps and CPU on the current machine. The fixed vehicle buffers occupy about 75.4 KiB at 48 kHz (at most 105.3 KiB at higher rates), including two mix blocks and control data. Browser overhead and whole-tab iPhone memory require a device measurement.

@@ -40,10 +40,10 @@ our code where it is wrong and change this file. What does not bend: float spaci
 - **Depth.** `depth24plus`, standard (not reversed) Z, `NEAR = 1`, `FAR = 100000` cells. Only `far.ts` keeps a
   reversed-Z `depth32float`. A 24-bit step at distance d is about d² × 6e-8 cells: 0.06 cells at 100 m, 1.5 cells at
   500 m (where the far model takes over), 6 cells at 1 km. That is arithmetic, not a measurement.
-- **Light scale.** No physical units and no auto-exposure. Exposure is fixed: `DAY_EXPOSURE = 1.08`,
+- **Light scale.** No physical units. Static exposure is the default; `?adapt=1` enables bounded eye adaptation. Base exposure: `DAY_EXPOSURE = 1.08`,
   `NIGHT_EXPOSURE = 0.70`. The march scales the direct sun by 3.6, the sky LUT has `sunIlluminance` 20 and its own
   `skyExposure`, GI injects sun at `7.2 + 4.8 * day` and replaces the 34 % `ROOM_LIGHT` + outdoor floor with `nightFill + GI_FLOOR` (`0.042`) while scaling `envSpec` by `giOpenness` (#407), and lamps and headlights are numbers tuned by eye.
-- **Colour.** Linear HDR (`rg11b10ufloat` or `rgba16float`), bloom, then AgX (ACES on `?tonemap=aces`), then grade and
+- **Colour.** Linear HDR (`rg11b10ufloat` or `rgba16float`), bloom, then calibrated GT7 (AgX on `?tonemap=agx`, ACES on `?tonemap=aces`), then grade and
   tint in display space, written to a non-sRGB swapchain with no dither. Rain streaks go on after the tone map.
 - **Time.** 16-sample Halton(2, 3) jitter on the march only. Motion vectors are camera-only; anything drawn by
   raster in front of the march gets the sentinel `(2, 2)` and skips TAA history. GI, SVGF, ReSTIR, clouds and froxels

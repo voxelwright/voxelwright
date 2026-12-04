@@ -1,0 +1,69 @@
+// Every drivable model in Valet reaches the living body and fine paint through the real game.
+import assert from 'node:assert/strict'
+import { chrome, serve } from './kit.mjs'
+
+// Measure the two visible alloy rims in the finished portrait. A high camera tilts the
+// axle line across the frame. Orthographic projection makes the two rims equal in size.
+function rimMeasurements(img) {
+  const w = img.naturalWidth, h = img.naturalHeight
+  const ctx = new OffscreenCanvas(w, h).getContext('2d')
+  ctx.drawImage(img, 0, 0)
+  const pixels = ctx.getImageData(0, 0, w, h).data
+  const rims = [[0.07, 0.32], [0.38, 0.71]].map(([left, right]) => {
+    let count = 0, sumX = 0, sumY = 0
+    for (let y = Math.floor(h * 0.46); y < h * 0.87; y++) {
+      for (let x = Math.floor(w * left); x < w * right; x++) {
+        const i = 4 * (y * w + x), r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
+        if (Math.min(r, g, b) <= 82 || Math.max(r, g, b) - Math.min(r, g, b) >= 12) continue
+        count++
+        sumX += x
+        sumY += y
+      }
+    }
+    return { count, x: sumX / count, y: sumY / count }
+  })
+  const [rear, front] = rims
+  return { slope: (front.y - rear.y) / (front.x - rear.x), ratio: front.count / rear.count }
+}
+
+const server = await serve()
+try {
+  const browser = await chrome()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
+    await page.goto(server.url + '/city?people=0', { waitUntil: 'domcontentloaded' })
+    await page.waitForFunction(() => globalThis.engine?.phone, null, { timeout: 60000 })
+    await page.evaluate(() => { globalThis.engine.first?.engage(); globalThis.engine.phone.openPhone() })
+    await page.locator('[data-app-id="garage"]').click()
+    const fleet = {
+      saloon: 'Marconi 3', suv: 'Richter K3', hatch: 'blue saloon', paymo: 'PayMo',
+      van: 'delivery van', truck: 'box truck', prius: 'Pious Hybrid', turbo: 'Apex Courier RS',
+      kart: 'kart', coupe: 'sports coupe',
+    }
+    const menu = page.getByLabel('Model', { exact: true })
+    assert.deepEqual(await menu.locator('option').evaluateAll(options => options.map(o => o.value).sort()), Object.keys(fleet).sort())
+    for (const [index, [model, name]] of Object.entries(fleet).entries()) {
+      const [color, paint] = index % 2 === 0 ? ['Blue', 180] : ['Green', 100]
+      await menu.selectOption(model)
+      await page.getByRole('radio', { name: color, exact: true }).check()
+      const portrait = page.locator('.garage img')
+      await portrait.evaluate(img => img.decode())
+      assert.ok((await portrait.getAttribute('src')).endsWith(`/${model}-${color}.webp`))
+      if (model === 'coupe' || model === 'kart') {
+        const { slope, ratio } = await portrait.evaluate(rimMeasurements)
+        assert.ok(slope > 0 && slope < 0.125 && ratio > 1.28, `${model} portrait: axle slope ${slope}, near/far rim area ${ratio}`)
+      }
+      await page.locator('.garage').getByRole('button', { name: 'Request vehicle', exact: true }).click()
+      await page.waitForFunction(() => document.querySelector('.garage output')?.value.includes('parked'))
+      const bodies = await page.evaluate(names => globalThis.engine.alive.things.filter(t => t.alive && names.includes(t.name)).map(t => ({
+        name: t.name, drive: t.controls, colors: Array.from(new Set(t.fine[0].cells)).map(k => k >> 8),
+      })), Object.values(fleet))
+      assert.equal(bodies.length, 1)
+      assert.equal(bodies[0].name, name)
+      assert.equal(bodies[0].drive, 'drive')
+      assert.ok(bodies[0].colors.includes(paint))
+      console.log('Delivered', color, name)
+      await page.waitForTimeout(550)
+    }
+  } finally { await browser.close() }
+} finally { server.stop() }

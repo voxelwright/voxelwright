@@ -1,0 +1,116 @@
+// Vehicle portraits load when the phone app opens. The same choice powers the on-foot quick summon.
+import type { PhoneApp } from './phone.ts'
+import { carColors, carModels, type CarChoice } from './summon.ts'
+
+const finishes = {
+  Red: { name: 'Garnet', chip: '#922d37' },
+  Blue: { name: 'Midnight blue', chip: '#345991' },
+  Green: { name: 'Racing green', chip: '#32634e' },
+  White: { name: 'Porcelain', chip: '#f5f1e7' },
+  Silver: { name: 'Sterling', chip: '#a6a9ac' },
+} satisfies Record<CarChoice['color'], { name: string; chip: string }>
+
+export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown>, unavailable: () => string | null): PhoneApp {
+  return {
+    id: 'garage', name: 'Valet', accent: 'linear-gradient(140deg,#384239,#121713)', order: 20,
+    iconSvg: '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="m4 7 8 1 6 13-2 5z" fill="#e1c599"/><path d="m22 8 6-1-10 17z" fill="#b99b69"/></svg>',
+    mount(container) {
+      container.innerHTML = `
+        <div class="garage">
+          <header><i aria-hidden="true">V</i><h2>Valet</h2></header>
+          <div class="garage-hero"><img alt=""></div>
+          <main>
+            <label class="garage-model"><span>Your vehicle · ${Object.keys(carModels).length} models</span><select aria-label="Model"></select></label>
+            <fieldset><legend>Finish <strong></strong></legend><div class="garage-colors"></div></fieldset>
+            <button type="button" class="garage-call"><span>Request vehicle</span><b aria-hidden="true">→</b></button>
+            <output aria-live="polite"></output>
+          </main>
+        </div>
+        <style>
+          .garage { --gold:#d8c199; flex:1; min-height:0; overflow:auto; color:#f3efe5; background:#151817; font:500 13px/1.3 system-ui,sans-serif; }
+          .garage * { box-sizing:border-box; }
+          .garage header { height:44px; display:flex; align-items:center; gap:9px; padding:0 16px; background:#131614; border-bottom:1px solid #36372f; }
+          .garage header i { color:var(--gold); font:italic 25px/1 Georgia,serif; }
+          .garage h2 { margin:0; font:600 12px/1 system-ui,sans-serif; letter-spacing:.21em; text-transform:uppercase; }
+          .garage-hero { background:#151412; }
+          .garage-hero img { display:block; width:100%; aspect-ratio:780/355; object-fit:cover; }
+          .garage main { padding:14px 16px 10px; }
+          .garage-model { position:relative; display:block; border-bottom:1px solid #3d4039; }
+          .garage-model span,.garage legend { font:600 10px/1.4 system-ui,sans-serif; text-transform:uppercase; letter-spacing:.13em; color:#bcb8a9; }
+          .garage-model select { appearance:none; display:block; padding:0 28px 4px 0; width:100%; min-height:44px; border:none; border-radius:0; color:#f4eee0; background:transparent; font:normal 29px/1.15 Georgia,serif; }
+          .garage-model select option { background:#191d1a; color:#fff; font:16px system-ui; }
+          .garage-model::after { content:''; pointer-events:none; position:absolute; right:6px; bottom:20px; width:7px; height:7px; border:solid var(--gold); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); }
+          .garage fieldset { margin:13px 0 9px; padding:0; border:0; min-width:0; }
+          .garage legend { display:block; width:100%; padding:0; }
+          .garage legend strong { float:right; color:#ebe6d9; font:500 12px/1.2 system-ui,sans-serif; text-transform:none; letter-spacing:0; }
+          .garage-colors { display:flex; justify-content:space-between; }
+          .garage-swatch { position:relative; display:grid; place-items:center; width:44px; height:44px; cursor:pointer; }
+          .garage-swatch input { position:absolute; inset:0; opacity:0; margin:0; width:100%; height:100%; cursor:pointer; }
+          .garage-swatch i { width:22px; height:22px; border-radius:50%; background:linear-gradient(155deg,#ffffff55,transparent 48%,#0003),var(--paint); box-shadow:inset 0 0 0 1px #ffffff38; }
+          .garage-swatch input:checked+i { outline:1px solid var(--gold); outline-offset:4px; }
+          .garage-swatch input:focus-visible+i,.garage :is(select,button):focus-visible { outline:2px solid white; outline-offset:3px; }
+          .garage-call { width:100%; min-height:46px; color:#201f19; background:linear-gradient(110deg,#efe3c9,#d8c39b); border:1px solid #f7ebd355; border-radius:5px; display:flex; align-items:center; justify-content:space-between; padding:0 15px; font:650 14px/1 system-ui,sans-serif; cursor:pointer; }
+          .garage-call b { font:400 22px/1 system-ui; }
+          .garage-call:disabled { opacity:.62; }
+          .garage output { display:block; color:#e3d6bb; font-size:12px; }
+          .garage output:not(:empty) { margin-top:8px; }
+        </style>`
+      const model = container.querySelector('select')!
+      const colors = container.querySelector('fieldset')!
+      const chips = colors.querySelector('.garage-colors')!
+      const finish = colors.querySelector('strong')!
+      const portrait = container.querySelector('img')!
+      const button = container.querySelector('button')!
+      const action = button.querySelector('span')!
+      const status = container.querySelector('output')!
+      for (const [id, label] of Object.entries(carModels)) model.add(new Option(label, id))
+      for (const key of Object.keys(carColors) as CarChoice['color'][]) {
+        const label = document.createElement('label')
+        label.className = 'garage-swatch'
+        label.style.setProperty('--paint', finishes[key].chip)
+        label.title = finishes[key].name
+        const radio = document.createElement('input')
+        radio.type = 'radio'
+        radio.name = 'valet-finish'
+        radio.setAttribute('aria-label', key)
+        radio.checked = choice.color === key
+        radio.onchange = () => { choice.color = key; updateVehicle() }
+        label.append(radio, document.createElement('i'))
+        chips.append(label)
+      }
+      model.value = choice.model
+      const updateVehicle = () => {
+        const paint = finishes[choice.color]
+        finish.textContent = paint.name
+        portrait.src = new URL(`../page/valet/${choice.model}-${choice.color}.webp`, import.meta.url).href
+        portrait.alt = `${carModels[choice.model]} in ${paint.name}`
+        status.value = ''
+      }
+      model.onchange = () => { choice.model = model.value as CarChoice['model']; updateVehicle() }
+      updateVehicle()
+      let busy = false
+      const refresh = () => {
+        const reason = unavailable()
+        const disabled = busy || !!reason
+        if (button.disabled !== disabled) button.disabled = disabled
+        const label = busy ? 'Requesting…' : reason ?? 'Request vehicle'
+        if (action.textContent !== label) action.textContent = label
+      }
+      button.onclick = async () => {
+        if (busy || unavailable()) return
+        busy = model.disabled = colors.disabled = true
+        status.value = ''
+        refresh()
+        try {
+          status.value = await summon() ? 'Your vehicle is parked nearby.' : 'Couldn’t deliver your vehicle. Try again.'
+        } catch {
+          status.value = 'Delivery failed. Try again.'
+        } finally {
+          busy = model.disabled = colors.disabled = false
+          refresh()
+        }
+      }
+      return { onShow: refresh, onTick: refresh }
+    },
+  }
+}

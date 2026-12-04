@@ -400,7 +400,7 @@ fn shadeFar(in: Out) -> vec4f {
     col = inFog(col, rd, dist);
     if (outAlpha < 1.0) { outAlpha = mix(outAlpha, 1.0, fogged(rd, dist).x * 0.65); }
   }
-  // Linear HDR radiance directly; glow.ts handles bloom and AgX tonemapping.
+  // Linear HDR radiance directly; glow.ts handles bloom and display mapping.
   return vec4f(max(col, vec3f(0.0)), outAlpha);
 }
 @fragment fn fs(in: Out) -> Drawn {

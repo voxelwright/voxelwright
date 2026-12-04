@@ -39,13 +39,109 @@ const SETS = 47
 /** The least and the most each may be set to: a level is 0 to 1 whoever asks. */
 const LEAST = [0, 0, 0, -1, 40, 0, -1, 0, 0, -1, 40, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0, -1, 0.05, 0, 0, 0.05, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1, 0.004, 0, -1], MOST = [1, 1, 1, 1, 20000, 1, 1, 1, 1, 1, 20000, 8, 1, 1.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 20000, 1, 2, 1, 1, 0.95, 1, 1, 0.95, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1, 0.24, 1, 1]
 /** `head` is heard inside the head: it is not hushed, dulled or muffled with the world, and nothing of the world or the music takes its voices. */
-export const BUS = { world: 0, music: 1, play: 2, head: 3 } as const
+export const BUS = { world: 0, music: 1, play: 2, head: 3, vehicle: 4 } as const
 /** The hills: how late they answer (s), where their answer loses its top (Hz), how much of it they answer again, and how loud it comes back. */
 const HILL_LATE = 0.71, HILL_DARK = 1250, HILL_AGAIN = 0.34, HILL_BACK = 0.85
 const BLOCK = 128
 const MV = 64, MM = 12, SV = 16, TV = 16, AV = 24, GV = 40, PENDING = 4096
 
+// One shared history for all image sources. A moving fractional read head
+// shifts pitch by 1 - d(path length)/dt / 343, including listener motion.
+export class VehicleAcoustics {
+  private history = new Float32Array(16384)
+  private cabin: Float32Array
+  private cabinMask: number
+  private tail: Float32Array
+  private taps: Int32Array
+  private tailLength: number
+  private feedback: number
+  private smooth: number
+  private pos = 0
+  private tailPos = 0
+  private seal = 0
+  private tailLow = 0
+  private tunnel = 0
+  private target = new Float32Array(22)
+  private paths = Array.from({ length: 5 }, () => ({ delay: 0, slope: 0, gain: 0, low: 0, pan: 0, cutoff: 0, replacing: false }))
+  readonly rate: number
+
+  constructor(rate: number) {
+    this.rate = rate
+    this.smooth = 1 - Math.exp(-1 / (0.009 * rate))
+    // Sparse FIR delays in ms at the driver's two ears. Longest tap is
+    // 1,968 samples at 48 kHz. Tail loop has an 80 ms low-frequency RT60.
+    this.taps = Int32Array.from([1.3, 3.8, 8.2, 31, 2.1, 5.2, 10.7, 41], ms => Math.min(8191, Math.round(rate * ms / 1000)))
+    this.tailLength = Math.min(2048, Math.round(rate * 0.0113))
+    this.cabin = new Float32Array(2 ** Math.ceil(Math.log2(this.taps[7] + 1)))
+    this.cabinMask = this.cabin.length - 1
+    this.tail = new Float32Array(this.tailLength)
+    this.feedback = 0.001 ** (this.tailLength / (rate * 0.08))
+  }
+
+  update(packet: Float32Array, frameSeconds = 1 / 60) {
+    if (packet.length !== 22) return
+    for (let i = 0; i < packet.length; i++) if (!Number.isFinite(packet[i])) return
+    this.target.set(packet)
+    for (let j = 0; j < 5; j++) {
+      const p = 2 + j * 4, path = this.paths[j]
+      this.target[p] *= this.rate
+      if (this.target[p] >= 16383) this.target[p + 1] = 0
+      if (this.target[p + 1] && Math.abs(this.target[p] - path.delay) > this.rate * 0.009) path.replacing = true
+      path.slope = Math.min(0.35, Math.abs(this.target[p] - path.delay) / (this.rate * Math.max(0.004, Math.min(frameSeconds, 0.1))))
+      if (packet[p + 1] > 0) path.cutoff = 1 - Math.exp(-TAU * packet[p + 3] / this.rate)
+    }
+  }
+
+  clear() {
+    this.history.fill(0)
+    this.cabin.fill(0)
+    this.tail.fill(0)
+    this.tailLow = 0
+    for (let j = 0; j < this.paths.length; j++) this.paths[j].low = 0
+  }
+
+  mix(l: Float32Array, r: Float32Array, wl: Float32Array, wr: Float32Array, len: number) {
+    const c = this.cabin, h = this.history, t = this.taps, s = this.smooth
+    for (let i = 0; i < len; i++) {
+      const pos = this.pos, mono = (l[i] + r[i]) * 0.5
+      this.seal += s * (this.target[0] - this.seal)
+      this.tunnel += s * (this.target[1] - this.tunnel)
+      c[pos & this.cabinMask] = mono
+      const left = 0.23 * c[(pos - t[0]) & this.cabinMask] - 0.16 * c[(pos - t[1]) & this.cabinMask] + 0.09 * c[(pos - t[2]) & this.cabinMask] + 0.04 * c[(pos - t[3]) & this.cabinMask]
+      const right = 0.22 * c[(pos - t[4]) & this.cabinMask] - 0.15 * c[(pos - t[5]) & this.cabinMask] + 0.1 * c[(pos - t[6]) & this.cabinMask] + 0.03 * c[(pos - t[7]) & this.cabinMask]
+      this.tailLow += 0.35 * (this.tail[this.tailPos] - this.tailLow)
+      this.tail[this.tailPos] = (left + right) * 0.5 + this.tailLow * this.feedback
+      if (++this.tailPos >= this.tailLength) this.tailPos = 0
+      let wallL = 0, wallR = 0
+      for (let j = 0; j < 5; j++) {
+        const path = this.paths[j], p = 2 + j * 4
+        const gain = this.target[p + 1]
+        if (path.gain < 0.0001 && (!gain || path.replacing)) {
+          path.gain = 0
+          path.low = 0
+          path.replacing = false
+          path.delay = this.target[p]
+          if (!gain) continue
+        }
+        path.gain += s * ((path.replacing ? 0 : gain) - path.gain)
+        path.pan += s * (this.target[p + 2] - path.pan)
+        if (gain && !path.replacing) path.delay += Math.max(-path.slope, Math.min(path.slope, this.target[p] - path.delay))
+        const read = pos - Math.max(1, path.delay), index = Math.floor(read)
+        const sample = h[index & 16383] + (read - index) * (h[(index + 1) & 16383] - h[index & 16383])
+        path.low += path.cutoff * (sample - path.low)
+        wallL += path.low * path.gain * (1 - 0.8 * path.pan)
+        wallR += path.low * path.gain * (1 + 0.8 * path.pan)
+      }
+      h[pos] = mono + (wallL + wallR) * 0.22 * this.tunnel
+      wl[i] += l[i] + this.seal * (left + this.tailLow * 0.35 - 0.3 * l[i]) + wallL * (1 - 0.6 * this.seal)
+      wr[i] += r[i] + this.seal * (right + this.tailLow * 0.35 - 0.3 * r[i]) + wallR * (1 - 0.6 * this.seal)
+      this.pos = (pos + 1) & 16383
+    }
+  }
+}
+
 export class Synth {
+  readonly vehicle: VehicleAcoustics | null
   readonly sr: number
   frame = 0
   /** What it has done: voices sounding now, voices cut short for a newer one, the loudest sample out, the most the limiter held back (1 is none), notes dropped for want of room, blocks silenced for a bad number. */
@@ -101,7 +197,9 @@ export class Synth {
   // The ceiling.
   private look: number; private lBuf: Float32Array[]; private lAt = 0; private lEnv = 0; private lGain = 1; private mfl = new Float32Array(4); private duck = 0; private dc = new Float64Array(4); private glue = 0
 
-  constructor(sr: number) {
+  constructor(sr: number, vehicle = false) {
+    this.vehicle = vehicle ? new VehicleAcoustics(sr) : null
+    if (vehicle) this.bus.push(new Float32Array(BLOCK), new Float32Array(BLOCK))
     this.sr = sr
     this.c80 = 1 - Math.exp((-TAU * 80) / sr)
     this.c300 = 1 - Math.exp((-TAU * 300) / sr)
@@ -200,11 +298,11 @@ export class Synth {
   private lpCoef(hz: number) { return hz >= 18000 ? 1 : 1 - Math.exp((-TAU * Math.max(40, hz)) / this.sr) }
 
   /** Fills `n` frames of left and right. */
-  render(L: Float32Array, R: Float32Array, n = L.length) {
-    for (let at = 0; at < n; at += BLOCK) this.block(L, R, at, Math.min(BLOCK, n - at))
+  render(L: Float32Array, R: Float32Array, n = L.length, input?: Float32Array[]) {
+    for (let at = 0; at < n; at += BLOCK) this.block(L, R, at, Math.min(BLOCK, n - at), input)
   }
 
-  private block(L: Float32Array, R: Float32Array, at: number, len: number) {
+  private block(L: Float32Array, R: Float32Array, at: number, len: number, input?: Float32Array[]) {
     const end = this.frame + len
     for (let i = this.waiting - 1; i >= 0; i--) {
       if (this.pending[i * NOTE] >= end) continue
@@ -214,7 +312,14 @@ export class Synth {
       this.waiting--
     }
     for (let i = 0; i < SETS; i++) this.now[i] += (this.target[i] - this.now[i]) * 0.035
-    for (const b of this.bus) b.fill(0, 0, len)
+    for (let i = 0; i < this.bus.length; i++) this.bus[i].fill(0, 0, len)
+    if (this.vehicle && input?.[0]) {
+      const left = input[0], right = input[1] ?? left
+      for (let i = 0; i < len; i++) {
+        this.bus[8][i] = left[at+i]
+        this.bus[9][i] = right[at+i]
+      }
+    }
     this.send.fill(0, 0, len)
     let voices = 0
     for (let v = 0; v < MV; v++) if (this.mOn[v]) { voices++; this.modes(v, len) }
@@ -222,6 +327,7 @@ export class Synth {
     for (let v = 0; v < TV; v++) if (this.tOn[v]) { voices++; this.tone(v, len) }
     for (let v = 0; v < AV; v++) if (this.aOn[v]) { voices++; this.air(v, len) }
     this.beds(len)
+    this.vehicle?.mix(this.bus[8], this.bus[9], this.bus[0], this.bus[1], len)
     this.stats.voices = voices
     this.out(L, R, at, len)
     this.frame = end
@@ -233,7 +339,7 @@ export class Synth {
     if (!p) return
     const wait = Math.max(0, Math.round(q[i] - this.frame)), size = Math.min(8, Math.max(0.125, q[i + 3] || 1)), force = Math.min(1, Math.max(0.02, q[i + 4])), piece = q[i + 11] === 1, id = q[i + 11] >= 2 ? q[i + 11] | 0 : 0
     const pitch = Math.min(0.45 * this.sr, Math.max(16, q[i + 2] > 0 ? q[i + 2] : p.pitch / size))
-    const gl = Math.min(1, Math.max(0, q[i + 6])), gr = Math.min(1, Math.max(0, q[i + 7])), lp = q[i + 8] > 0 ? q[i + 8] : 20000, send = Math.min(1, Math.max(0, q[i + 9])), bus = q[i + 10] === 1 ? 1 : q[i + 10] === 2 ? 2 : q[i + 10] === 3 ? 3 : 0
+    const gl = Math.min(1, Math.max(0, q[i + 6])), gr = Math.min(1, Math.max(0, q[i + 7])), lp = q[i + 8] > 0 ? q[i + 8] : 20000, send = Math.min(1, Math.max(0, q[i + 9])), bus = this.vehicle && q[i + 10] === BUS.vehicle ? BUS.vehicle : q[i + 10] === 1 ? 1 : q[i + 10] === 2 ? 2 : q[i + 10] === 3 ? 3 : 0
     const gain = Math.min(1, Math.max(0, p.gain)) * force ** 1.2 * (piece ? 0.5 : 1)
     const v = p.strung ? this.pluck(p, wait, pitch, force, gain, id ? 0 : q[i + 5], gl, gr, lp, send, bus) : p.tone ? this.hold(p, wait, pitch, force, gain, id ? 1e6 : q[i + 5], gl, gr, lp, send, bus) : this.strike(p, wait, pitch, force, gain, p.how === 3 ? Math.max(0.02, id ? 30 : q[i + 5] || 0.3) : 0, piece, gl, gr, lp, send, bus)
     if (v < 0) { this.stats.dropped++; return }
@@ -259,7 +365,7 @@ export class Synth {
     for (let v = 0; v < n; v++) {
       if (!on[v]) return v
       // What is played by hand is never cut short for the world or the music, nor is what is heard in the head.
-      if ((buses[v] === 2 && bus !== 2) || (buses[v] === 3 && bus < 2)) continue
+      if ((buses[v] === 2 && bus !== 2) || (buses[v] === 3 && (bus < 2 || bus === BUS.vehicle))) continue
       const l = loud ? loud[v] : v
       if (l < least) { least = l; best = v }
     }
@@ -292,7 +398,7 @@ export class Synth {
     // The body of a blow on a thing that rings: the two meeting push the air once, low and short, under the ring (the
     // thump of a hammer on steel, of a clapper in a bell). Without it a ringing thing is a tone with no weight. Dull
     // stuff is its own thump. In the world only: a played note has none.
-    if (bus === 0 && !rub && !piece && !(p.pieces > 0) && p.ring > 0.2 && n < MM && this.mF[at] > 150) {
+    if ((bus === BUS.world || bus === BUS.vehicle) && !rub && !piece && !(p.pieces > 0) && p.ring > 0.2 && n < MM && this.mF[at] > 150) {
       const f = Math.min(150, Math.max(65, this.mF[at] * 0.3)), t60 = 0.09, r = Math.exp(-6.908 / (t60 * sr)), w = (TAU * f) / sr
       this.mF[at + n] = f; this.mR[at + n] = r; this.mA1[at + n] = 2 * r * Math.cos(w); this.mA2[at + n] = -r * r
       this.mB[at + n] = 0.4 * Math.sin(w); this.mY1[at + n] = 0; this.mY2[at + n] = 0
@@ -342,7 +448,7 @@ export class Synth {
 
   private hold(p: Compiled, wait: number, pitch: number, force: number, gain: number, dur: number, gl: number, gr: number, lp: number, send: number, bus: number) {
     let v = -1, oldest = -1
-    for (let k = 0; k < TV; k++) { if (!this.tOn[k]) { v = k; oldest = -1; break } if (((this.tBus[k] === 2 || this.tId[k]) && bus !== 2) || (this.tBus[k] === 3 && bus < 2)) continue; if (this.tAge[k] > oldest) { oldest = this.tAge[k]; v = k } }
+    for (let k = 0; k < TV; k++) { if (!this.tOn[k]) { v = k; oldest = -1; break } if (((this.tBus[k] === 2 || this.tId[k]) && bus !== 2) || (this.tBus[k] === 3 && (bus < 2 || bus === BUS.vehicle))) continue; if (this.tAge[k] > oldest) { oldest = this.tAge[k]; v = k } }
     if (v < 0) return -1
     if (oldest >= 0) this.stats.stolen++
     const sr = this.sr
@@ -698,6 +804,7 @@ export class Synth {
       S[44] = a; S[45] = b; S[46] = c
       for (let k = 30 * rumble * dt; k > 0; k--) if (this.rand() < k) this.grain(180 + 1400 * this.rand() ** 2, 0.004 + 0.02 * this.rand(), rumble * (0.05 + 0.2 * this.rand() ** 2), -0.2, Math.max(-1, Math.min(1, pan + (this.rand() - 0.5) * 0.6)))
     }
+    const vehicleL = this.bus[8] ?? l, vehicleR = this.bus[9] ?? r
     // Driven vehicle: combustion engine growl (`engineKind = 0`), electric car AVAS + inverter whine (`engineKind = 1`),
     // or electric scooter brushless hub-motor whirr (`engineKind = 2`), plus tire screech and surface-aware road roll.
     const rpm = now[SET.engineRpm], load = now[SET.engineLoad], tone = now[SET.engineTone], boost = now[SET.turboBoost]
@@ -720,7 +827,7 @@ export class Synth {
           const nz = this.rand() * 2 - 1
           air += c1200 * (nz - air)
           const y = aSig + iSig + air * 0.015 * (load + boost) * fade
-          l[i] += y * 0.98; r[i] += y * 1.02
+          vehicleL[i] += y * 0.98; vehicleR[i] += y * 1.02
         }
         S[50] = phA; S[52] = phI; S[55] = air
       } else if (engineKind === 2) {
@@ -733,7 +840,7 @@ export class Synth {
           phH += incH; if (phH >= 1) phH -= 1
           phB += incB; if (phB >= 1) phB -= 1
           const y = (0.65 * Math.sin(TAU * phH) + 0.22 * Math.sin(TAU * phH * 2) + 0.14 * Math.sin(TAU * phB)) * amp
-          l[i] += y; r[i] += y
+          vehicleL[i] += y; vehicleR[i] += y
         }
         S[50] = phH; S[52] = phB
       } else {
@@ -761,7 +868,7 @@ export class Synth {
           z1 = 2 * v1 - z1; z2 = 2 * v2 - z2
           const spool = Math.sin(TAU * tph) * turboOn * 0.046 * fade + (boost > 0.01 ? (Math.sin(TAU * tph * 1.5) * 0.45 + air * 0.9) * boost * 0.055 * fade : 0)
           const y = (v2 * 0.85 + v1 * 0.22 * load) * amp + spool
-          l[i] += y * 0.96; r[i] += y * 1.04
+          vehicleL[i] += y * 0.96; vehicleR[i] += y * 1.04
         }
         S[50] = ph; S[51] = sub; S[52] = tph; S[53] = z1; S[54] = z2; S[55] = air
       }
@@ -797,7 +904,7 @@ export class Synth {
         scL += c1200 * (n1 - scL); scR += c1200 * (n2 - scR)
         const sL = Math.tanh((v1 * 1.1 + w1 * 0.55) * 0.45) * sqAmp + scL * scrubAmp
         const sR = Math.tanh((w1 * 1.1 + v1 * 0.55) * 0.45) * sqAmp + scR * scrubAmp
-        l[i] += sL; r[i] += sR
+        vehicleL[i] += sL; vehicleR[i] += sR
       }
       S[61] = x1; S[62] = x2; S[63] = y1; S[64] = y2; S[65] = scL; S[66] = scR
       if (rough > 0.25) for (let k = 45 * slip * rough * dt; k > 0; k--) if (this.rand() < k) this.grain(400 + 2400 * this.rand() ** 2, 0.003 + 0.012 * this.rand(), 0.08 * slip * rough, -0.35, this.rand() * 2 - 1)
@@ -810,7 +917,7 @@ export class Synth {
         const n1 = this.rand() * 2 - 1, n2 = this.rand() * 2 - 1
         r1 += c80 * (n1 - r1); r2 += c300 * (n2 - r2); r3 += c1200 * (n1 - r3)
         const lo = r1 * 1.6 + r2 * 0.55, hi = (r3 - r2) * 0.22
-        l[i] += (lo + hi) * amp; r[i] += (lo - hi * 0.6) * amp
+        vehicleL[i] += (lo + hi) * amp; vehicleR[i] += (lo - hi * 0.6) * amp
       }
       S[70] = r1; S[71] = r2; S[72] = r3
       if (rough > 0.3) for (let k = 28 * roll * rough * dt; k > 0; k--) if (this.rand() < k) this.grain(260 + 1800 * this.rand() ** 2, 0.003 + 0.01 * this.rand(), 0.05 * roll * rough, -0.25, this.rand() * 2 - 1)
@@ -984,9 +1091,13 @@ export class Synth {
 
   /** Everything stops and is forgotten: after a number that is not a number, which nothing should ever make. */
   silence() {
+    this.vehicle?.clear()
     this.stats.reset++
-    for (const on of [this.mOn, this.sOn, this.tOn, this.aOn, this.gOn]) on.fill(0)
-    for (const b of [...this.rBuf, ...this.lBuf, ...this.hBuf, this.rPre, this.rZ, this.erBuf, this.erZ, this.mfl, this.sBuf]) b.fill(0)
+    this.mOn.fill(0); this.sOn.fill(0); this.tOn.fill(0); this.aOn.fill(0); this.gOn.fill(0)
+    for (let i = 0; i < this.rBuf.length; i++) this.rBuf[i].fill(0)
+    for (let i = 0; i < this.lBuf.length; i++) this.lBuf[i].fill(0)
+    for (let i = 0; i < this.hBuf.length; i++) this.hBuf[i].fill(0)
+    this.rPre.fill(0); this.rZ.fill(0); this.erBuf.fill(0); this.erZ.fill(0); this.mfl.fill(0); this.sBuf.fill(0)
     this.bed.fill(0); this.dc.fill(0); this.hZ.fill(0); this.ear.fill(0); this.hLive = 0; this.erLive = 0; this.glue = 0; this.duck = 0; this.lEnv = 0; this.lGain = 1
   }
 }
@@ -1001,12 +1112,23 @@ declare const currentFrame: number
 if (typeof AudioWorkletProcessor !== 'undefined') {
   const clock = typeof performance !== 'undefined' ? () => performance.now() : () => Date.now()
   class Voice extends AudioWorkletProcessor {
-    synth = new Synth(sampleRate)
+    synth: Synth
     told = 0; spent = 0; worst = 0; blocks = 0
-    constructor() {
+    constructor(options?: AudioWorkletNodeOptions) {
       super()
+      this.synth = new Synth(sampleRate, options?.processorOptions?.vehicle === true)
       this.port.onmessage = (e: MessageEvent) => {
         const m = e.data
+        if (m === 'stats') {
+          this.port.postMessage({ ...this.synth.stats, named: this.synth.named(), frame: currentFrame, ms: this.spent / this.blocks, worst: this.worst, blocks: this.blocks })
+          this.spent = 0; this.worst = 0; this.blocks = 0
+          this.synth.stats.peak = 0; this.synth.stats.held = 1
+          return
+        }
+        if (m.vehicle) {
+          this.synth.vehicle?.update(m.vehicle, m.dt)
+          this.port.postMessage('vehicle-ready')
+        }
         if (m.define) this.synth.define(m.define[0], m.define[1])
         if (m.notes) this.synth.notes(m.notes)
         if (m.set) for (let i = 0; i + 1 < m.set.length; i += 2) this.synth.set(m.set[i], m.set[i + 1])
@@ -1017,17 +1139,16 @@ if (typeof AudioWorkletProcessor !== 'undefined') {
         if (m.acoustics) this.synth.acoustics(m.acoustics)
       }
     }
-    process(_: Float32Array[][], outputs: Float32Array[][]) {
+    process(inputs: Float32Array[][], outputs: Float32Array[][]) {
       const out = outputs[0], t0 = clock()
       this.synth.frame = currentFrame
-      this.synth.render(out[0], out[1] ?? out[0], out[0].length)
+      this.synth.render(out[0], out[1] ?? out[0], out[0].length, inputs[0])
       const ms = clock() - t0
       this.spent += ms; this.blocks++
       if (ms > this.worst) this.worst = ms
       if (currentFrame - this.told >= sampleRate) {
-        this.port.postMessage({ ...this.synth.stats, named: this.synth.named(), frame: currentFrame, ms: this.spent / this.blocks, worst: this.worst, blocks: this.blocks })
-        this.told = currentFrame; this.spent = 0; this.worst = 0; this.blocks = 0
-        this.synth.stats.peak = 0; this.synth.stats.held = 1
+        this.port.postMessage('stats-ready')
+        this.told = currentFrame
       }
       return true
     }

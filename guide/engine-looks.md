@@ -19,16 +19,17 @@ flowchart LR
 
 ## Surface-locked look themes
 
-`engine/page/looks.ts` defines six hot-swappable themes (`LOOK_THEME_IDS`, `LOOK_THEMES`):
+`engine/page/looks.ts` defines seven hot-swappable themes (`LOOK_THEME_IDS`, `LOOK_THEMES`):
 
 | Theme ID | Look | Lighting & Albedo | Plane Ink (`visSurfTag`) | 3D Surface Pattern |
 | --- | --- | --- | --- | --- |
-| `natural` | Natural AgX | Continuous linear HDR + AgX | Off | None |
+| `natural` | Natural | Continuous linear HDR + calibrated GT7 by default | Off | None |
 | `spiderverse` | Spider-Verse | 3-step crisp cel on demodulated lighting (`color / surfaceAux.rgb`) | 1 px deep indigo-black ink | World/velocity-locked 45° Ben-Day halftone + velocity speed-lines |
 | `ghibli` | Ghibli Painterly | 4-step soft painterly cel washes on demodulated lighting | 1 px warm sepia-charcoal ink | 3D building-locked cold-press watercolor paper grain + subtle wind lines |
 | `noir` | Film Noir | 3-step chiaroscuro monochrome with selective crimson/amber accent | 1 px stark black ink | World-locked mezzotint halftone grain |
 | `blueprint` | Blueprint | 2-step Prussian-to-cyan cyanotype drafting ramp | 1 px luminous cyan-white linework | World-locked 1 m major / 20 cm minor drafting grid |
 | `retro16` | Retro 16-Bit | 5-step demodulated lighting + 4×4 Bayer ordered dither | 1 px pixel-aligned dark ink | 2×2 virtual pixel grid snap |
+| `retrowave` | Retrowave | Indigo shadows, rose foliage and coloured lamp cores | Cyan and rose contours follow different building faces | Short cyan and pink inlays mark dark asphalt. They lie on a smooth road fitted through its 10 cm steps, so they run straight up a hill. In the city, every street lamp throws a rose pool and a long wet streak across that road at any hour, because the look draws its lamps lit. Turn from the striped sunset to see a ringed planet above two layers of hills. |
 
 Key invariants:
 

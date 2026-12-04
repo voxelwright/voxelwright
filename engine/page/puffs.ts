@@ -337,8 +337,9 @@ fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
   let hasBody = step(0.01, in.colour.a);
   let fireOpac = hasBody * in.colour.a * body * fade * softFade * 0.72 * smoothstep(0.08, 0.50, heat);
   let outAlpha = clamp(cover + fireOpac, 0.0, 0.88);
-  let emitGain = mix(0.95 + pureJet * 0.85, 0.52, hasBody);
-  let glow = flame * smoothstep(0.0, 0.22, heat) * (0.35 + billow * 1.15) * body * fade * emitGain * softFade;
+  // A covered puff emits in proportion to its optical thickness; dense stacks converge to flame colour.
+  let additive = body * fade * softFade * (0.95 + pureJet * 0.85);
+  let glow = flame * smoothstep(0.0, 0.22, heat) * (0.35 + billow * 1.15) * mix(additive, fireOpac, hasBody);
   return vec4f(smoke * cover + glow, outAlpha);
 }
 `

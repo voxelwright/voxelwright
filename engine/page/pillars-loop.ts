@@ -254,7 +254,7 @@ export interface PillarsLoop {
   dispose(): void
 }
 
-/** Returns the next Look Theme in the 6-theme cycle (`natural -> spiderverse -> ghibli -> noir -> blueprint -> retro16 -> natural`). */
+/** Returns the next Look Theme in picker order, wrapping at the end. */
 export function nextLookTheme(current: LookThemeId): LookThemeId {
   const idx = LOOK_THEME_IDS.indexOf(current)
   return LOOK_THEME_IDS[(idx >= 0 ? idx + 1 : 0) % LOOK_THEME_IDS.length]

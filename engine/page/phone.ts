@@ -747,7 +747,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
             <div class="ph-widget">
               <div class="ph-widget-kicker">San Francisco · BayOS 6</div>
               <div class="ph-widget-big">Ready to roll</div>
-              <div class="ph-widget-sub">Tap DoorSmash to accept deliveries or install future apps.</div>
+              <div class="ph-widget-sub">Choose an app.</div>
             </div>
             <div class="ph-grid"></div>
           </div>
@@ -1058,7 +1058,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   const onKeyDown = (e: KeyboardEvent) => {
     if (!opts.engaged() || opts.blocked()) return
     const target = e.target as HTMLElement | null
-    const inText = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+    const inText = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
     if (inText) {
       if (isOpen && e.code === 'Escape') {
         ;(target as HTMLElement).blur()

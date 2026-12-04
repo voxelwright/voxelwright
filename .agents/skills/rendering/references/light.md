@@ -17,7 +17,7 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
 
 ## Tone mapping and colour
 
-- AgX is our default; the Blender 4.0 release notes (read as a search summary, not opened) describe it as
+- AgX is available on `?tonemap=agx`; the Blender 4.0 release notes (read as a search summary, not opened) describe it as
   handling over-exposed areas better than Filmic, with bright colours moving toward white. Ours applies it in
   `glow.ts` and then a saturation and S-curve grade in display space.
 - Hex colours are decoded with a 2.2 power, close to but not the sRGB curve; fine for albedo, visible in very dark

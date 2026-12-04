@@ -1212,7 +1212,7 @@ export interface Marcher {
   readonly reducedMotion: boolean
   /** Whether the most recent frame was a camera cut / history reset. */
   readonly cameraCut: boolean
-  /** Switches active stylised look theme (`'natural' | 'spiderverse' | 'ghibli' | 'noir' | 'blueprint' | 'retro16'`). */
+  /** Switches active stylised look theme. */
   setLookTheme(theme: LookThemeId, persist?: boolean): LookThemeId
   /** Sets McGuire motion-blur strength `[0, 1]` and optional max blur radius `[4, 48]` px. */
   setMotionBlur(strength: number, maxPx?: number): void
@@ -3369,6 +3369,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         reducedMotion: extra?.reducedMotion ?? reducedMotion,
         cameraCut: extra?.cameraCut ?? lastCameraCut,
         time: extra?.time ?? lastTime,
+        cityLamps: !world.options.surveyedWalls,
         ...(extra?.inkScale !== undefined ? { inkScale: extra.inkScale } : {}),
         ...(extra?.exposureEv !== undefined ? { exposureEv: extra.exposureEv } : {}),
         ...(extra?.albedoPreserveBloom !== undefined ? { albedoPreserveBloom: extra.albedoPreserveBloom } : {}),
@@ -3415,6 +3416,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         opts?.depth !== undefined ? opts.depth : lastDepthView,
         opts?.portal ?? null,
         look,
+        day,
+        1,
+        low,
       )
       return true
     },
@@ -3500,11 +3504,12 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             reducedMotion,
             cameraCut: true,
             time: photoTime,
+            cityLamps: !world.options.surveyedWalls,
           },
         )
         if (options?.presentTo && extGlow) {
           const presentEnc = device.createCommandEncoder({ label: 'march-photo-present' })
-          extGlow(presentEnc, photoPass.source, options.presentTo, rain, photoTime, undefined, lightsNow(), undefined, 0, 0, null, renderTarget.depth, null, photoLook)
+          extGlow(presentEnc, photoPass.source, options.presentTo, rain, photoTime, undefined, lightsNow(), undefined, 0, 0, null, renderTarget.depth, null, photoLook, day, 1, low)
           device.queue.submit([presentEnc.finish()])
         }
         return {

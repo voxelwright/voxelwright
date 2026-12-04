@@ -51,6 +51,7 @@ while (todo.length) {
   reach(path, text)
   put(path.replace(/\.ts$/, '.js'), js(text))
 }
+cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
 if (!existsSync(join(root, 'page/core.wasm'))) { console.error('page/core.wasm is not built: npm run core'); process.exit(1) }
 cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
 cpSync(join(root, 'player/scenes'), join(out, 'player/scenes'), { recursive: true })
