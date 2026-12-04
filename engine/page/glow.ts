@@ -1,5 +1,5 @@
 // The last pass (#163, #165): Linear HDR bloom (Karis-averaged luminance extraction into persistent
-// quarter/sixteenth float targets) + Troy Sobotka AgX post-tonemapping + lens vignette, grade, tint, and rain.
+// quarter/sixteenth float targets) + calibrated GT7 SDR mapping + lens vignette, grade, tint, and rain.
 // Backing bloom targets grow-only so dynamic resolution (`steer`) causes zero GPU texture reallocations.
 //
 // The spells' own finishing (#226, after Small Magic's page.js, MIT): what the Cleave, a blast, a singularity and
@@ -28,10 +28,11 @@ import {
 export type { DofSettings, GlowLookInput, LookBuffers, LookThemeId, LookThemeSpec } from './looks.ts'
 
 const query = typeof location === 'undefined' ? null : new URLSearchParams(location.search)
-const TONEMAP_ACES = query?.get('tonemap') === 'aces'
-const GT7 = query?.get('tonemap') === 'gt7'
+const tonemap = query?.get('tonemap')
+const TONEMAP_ACES = tonemap === 'aces'
+const GT7 = tonemap !== 'agx' && !TONEMAP_ACES
 const ADAPT = query?.get('adapt') === '1'
-/** Base scene exposure before AgX tonemapping: keeps midday asphalt/shadows deep while holding sunlit whites & clouds crisp. */
+/** Base scene exposure before display mapping: keeps midday asphalt/shadows deep while holding sunlit whites & clouds crisp. */
 const DAY_EXPOSURE = 1.08
 const NIGHT_EXPOSURE = 0.70
 
@@ -1188,7 +1189,7 @@ export type GlowPass = GlowDraw & {
   destroy(): void
 }
 
-/** Draws Linear HDR `from` to swapchain `to` with Karis-averaged luminance bloom, AgX tonemapping, and optional rain. */
+/** Draws Linear HDR `from` to swapchain `to` with Karis-averaged luminance bloom, SDR tone mapping, and optional rain. */
 export async function glow(gpu: Gpu): Promise<GlowPass> {
   const { device } = gpu
   const [module, portalModule, rainModule] = await Promise.all([shader(device, 'glow', codeOf(gpu.canF16)), shader(device, 'glow portal', PORTAL_CODE), shader(device, 'rain', RAIN)])

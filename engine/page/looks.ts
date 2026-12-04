@@ -62,9 +62,9 @@ export const LOOK_THEMES: readonly LookThemeSpec[] = [
   {
     id: 'natural',
     mode: 0,
-    label: 'Natural AgX',
+    label: 'Natural',
     shortLabel: 'Natural',
-    description: 'Physically based linear HDR with AgX tonemapping and albedo-preserving bloom.',
+    description: 'Physically based linear HDR with the selected tone mapping and albedo-preserving bloom.',
     celSteps: 0,
     celSoftness: 0.1,
     inkStrength: 0,

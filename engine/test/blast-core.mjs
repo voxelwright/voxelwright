@@ -1,5 +1,5 @@
 // A blast's core keeps sculpted folds and dark contrast (#414): ~0.77 s after a full-page city blast
-// (with billows, puffs, flames, debris, bloom and AgX tone mapping), the fireball core must not blow out
+// (with billows, puffs, flames, debris, bloom and the default SDR tone mapping), the fireball core must not blow out
 // into flat clipped white-yellow that washes out its folds and foreground debris cubes.
 //
 //   node engine/test/blast-core.mjs          (BLAST_FRAMES=<dir> [BLAST_TAG=<tag>] writes <dir>/blast-core-<tag>.png)

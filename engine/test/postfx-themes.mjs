@@ -483,9 +483,9 @@ struct DvOut {
     history.replaceState(null, '', '?tonemap=gt7')
     const gt7 = await (await import('/page/glow.ts?calibration')).glow(gpu)
     history.replaceState(null, '', priorUrl)
-    const captureGt7 = async (day, lowSun) => {
+    const captureGt7 = async (day, lowSun, pass = gt7) => {
       const enc = device.createCommandEncoder()
-      gt7(enc, srcA, outView, 0, 0, [1, 0], 1 - day, undefined, 0, 0, null, null, null, null, day, 1, lowSun)
+      pass(enc, srcA, outView, 0, 0, [1, 0], 1 - day, undefined, 0, 0, null, null, null, null, day, 1, lowSun)
       device.queue.submit([enc.finish()])
       return readRgba8(outTex)
     }
@@ -493,6 +493,8 @@ struct DvOut {
     const midnight = await captureGt7(0, 0), moon = await captureGt7(0, 1)
     const daylightDrop = horizon.reduce((sum, value, i) => sum + value - noon[i], 0) / (W * H * 3)
     const nightEqual = midnight.every((v, i) => v === moon[i])
+    const defaultNoon = await captureGt7(1, 0, blit)
+    const defaultIsGt7 = noon.every((v, i) => v === defaultNoon[i])
     gt7.destroy()
     /** @type {Record<string, Uint8Array>} */
     const themePixels = {}
@@ -1012,7 +1014,7 @@ struct DvOut {
     genUbo.destroy(); readBufU8.destroy(); readBufF16.destroy()
 
     return {
-      daylightDrop, nightEqual, warmedLook, sunChange, wallChange, lampRedOverGreen,
+      defaultIsGt7, daylightDrop, nightEqual, warmedLook, sunChange, wallChange, lampRedOverGreen,
       themeLumas,
       minPairDiff,
       minPairNames,
@@ -1041,6 +1043,7 @@ struct DvOut {
     `Test 1 (7 look themes & plain compat): warmed=${report.warmedLook}, minPairDiff=${report.minPairDiff.toFixed(4)} (${report.minPairNames}), lumas=${JSON.stringify(Object.fromEntries(Object.entries(report.themeLumas).map(([k, v]) => [k, Number(v.toFixed(3))])))}`,
   )
 
+  check(report.defaultIsGt7, 'Default composite matches explicit calibrated GT7 pixel for pixel')
   check(report.daylightDrop > 1 && report.nightEqual,
     `GT7 daylight calibration darkens the fixture by ${report.daylightDrop.toFixed(2)} code values and preserves midnight: ${report.nightEqual}`)
   check(report.lampRedOverGreen > 125,

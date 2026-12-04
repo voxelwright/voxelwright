@@ -23,7 +23,7 @@ flowchart LR
 
 | Theme ID | Look | Lighting & Albedo | Plane Ink (`visSurfTag`) | 3D Surface Pattern |
 | --- | --- | --- | --- | --- |
-| `natural` | Natural AgX | Continuous linear HDR + AgX | Off | None |
+| `natural` | Natural | Continuous linear HDR + calibrated GT7 by default | Off | None |
 | `spiderverse` | Spider-Verse | 3-step crisp cel on demodulated lighting (`color / surfaceAux.rgb`) | 1 px deep indigo-black ink | World/velocity-locked 45° Ben-Day halftone + velocity speed-lines |
 | `ghibli` | Ghibli Painterly | 4-step soft painterly cel washes on demodulated lighting | 1 px warm sepia-charcoal ink | 3D building-locked cold-press watercolor paper grain + subtle wind lines |
 | `noir` | Film Noir | 3-step chiaroscuro monochrome with selective crimson/amber accent | 1 px stark black ink | World-locked mezzotint halftone grain |
