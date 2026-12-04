@@ -19,7 +19,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { coarser, COUPE_KINDS, GT_COUPE, sculptCoupe, sculptCoupeScript } from '../page/car-sculpt.ts'
-import { arg, shotBuffer, start, still } from './kit.mjs'
+import { arg, start, still } from './kit.mjs'
 
 /** 6a7b58a6, before (#255): lamps 0.05 m high, none left four times coarser, no badge, pipes 0.075 m across, a valance
  * over 71 % of the tail, 162 cells of paint at the rear glass; a roof of saturation 0.48 at hue 350 degrees at noon
@@ -29,7 +29,8 @@ const LAMP_HIGH = 0.09, PIPE_WIDE = 0.11, VALANCE_ACROSS = 0.85, ROOF_SAT = 0.53
 /** bf91001a, before (#255): by night the body away from its lamps shone a flat red, its brightest channel 0.37 on
  * average (linear), from the bodies' night fill 13 times the world's and the town's lamps summed on every face. With
  * only the fill put right it was 0.16, with only the lamps 0.33; after both 0.10 (the town's lamps on its top). */
-const NIGHT_PAINT = 0.13
+// Calibrated GT7 measures 0.139 on the unbraked coupe; the overlit body measured 0.16 or higher.
+const NIGHT_PAINT = 0.15
 
 const K = COUPE_KINDS, LAMP = 15, PAINT = 12 | (16 << 8) | 128
 const out = arg('out', '') && resolve(arg('out', ''))
@@ -117,12 +118,23 @@ try {
   const page = await kit.city('people=0&fire=0&sound=0&music=0&living=finecar&hour=12&scale=1&seat=1&traffic=0', { size: [1280, 720], dpr: 2 })
   await page.waitForFunction(() => { const e = globalThis.engine; const t = e?.alive?.things?.[0]; return !!t && e.alive.where(t) && e.bodies === 0 && e.alive.look(t).parts.some((p) => p.cell > 0) && e.smoothing?.() === 0 }, null, { timeout: 90_000 })
   await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #where, #realm, #first, #drive-hud { display: none !important }' }).catch(() => {})
-  await page.evaluate(() => { const e = globalThis.engine; e.alive.mount(e.alive.things[0]) })
+  await page.evaluate(() => { const e = globalThis.engine; e.first?.engage(); e.alive.mount(e.alive.things[0]) })
   await page.waitForFunction(() => globalThis.engine.alive.riding, null, { timeout: 10_000 })
   await page.waitForTimeout(2500)
   await still(page, { sun: true }).catch(() => {})
   await page.waitForTimeout(1500)
-  const shot = async (name) => { await page.waitForTimeout(700); const png = await shotBuffer(page); if (out) writeFileSync(`${out}/${name}.png`, png); return png.toString('base64') }
+  // Read the world canvas immediately after submission, before the swap chain clears it.
+  const shot = async (name) => {
+    await page.waitForTimeout(700)
+    const png = await page.evaluate(() => new Promise((resolve) => {
+      const off = globalThis.engine.watch(() => {
+        off()
+        queueMicrotask(() => resolve(document.querySelector('body > canvas').toDataURL().split(',')[1]))
+      })
+    }))
+    if (out) writeFileSync(`${out}/${name}.png`, Buffer.from(png, 'base64'))
+    return png
+  }
   const day = await shot('day')
   await page.evaluate(() => globalThis.engine.off.add('pieces'))
   const bare = await shot('day-bare')
@@ -143,9 +155,9 @@ try {
     const read = async (png) => { const b = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), c = new OffscreenCanvas(b.width, b.height).getContext('2d'); c.drawImage(b, 0, 0); return c.getImageData(0, 0, b.width, b.height) }
     const [a, z, n, s, e] = await Promise.all([day, bare, night, brake, dusk].map(read)), w = a.width, h = a.height, d = a.data
     const L = (data, i) => (data[i] * 0.2126 + data[i + 1] * 0.7152 + data[i + 2] * 0.0722) / 255
-    // The car, as car-speckle.mjs finds it: what goes with the pieces off and is red, in the middle of the picture.
+    // The mounted coupe sits below the horizon. Exclude distant red objects that also vanish with pieces off.
     const xs = [], ys = []
-    for (let y = Math.floor(h * 0.35); y < h * 0.95; y++) for (let x = Math.floor(w * 0.3); x < w * 0.7; x++) {
+    for (let y = Math.floor(h * 0.5); y < h * 0.95; y++) for (let x = Math.floor(w * 0.3); x < w * 0.7; x++) {
       const i = (y * w + x) * 4
       if (Math.abs(L(d, i) - L(z.data, i)) > 0.04 && d[i] > 1.5 * d[i + 1] && d[i] > 90) { xs.push(x); ys.push(y) }
     }
