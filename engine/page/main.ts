@@ -816,11 +816,11 @@ async function main() {
   const features: FeatureRegistry<typeof FEATURES> = new FeatureRegistry(FEATURES, { frame: engineFrame, get perf() { return features.get('pacing') } })
   const delivery = features.get('delivery')
   const tireRubber = features.get('tireRubber'), racingMix = features.get('racingMix'), raceTuner = features.get('raceTuner')
-  // Quality or Performance (#659, features/pacing.ts): the tier the hardware (or `?tier=`, or the saved choice) gives,
-  // the mode `?mode=` or the saved choice gives; it locks quality's frame rate, runs the fixed sim step and sets the blur.
+  // The frame rate and motion blur (#659, features/pacing.ts) on the tier the hardware (or `?tier=`, or the saved
+  // choice) gives: it locks drawing at the Settings' Frame rate (`resolve` below sets it), runs the fixed sim step and
+  // sets the blur, which the Motion blur switch turns off.
   const pacing = features.start('pacing', {
     tier: budgetTierFor(TIER, { adapterInfo: (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info, limits: gpu.adapter.limits }),
-    asked: query.get('mode'),
     blur: (strength, maxPx) => march.setMotionBlur(strength, maxPx),
     reducedMotion: () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches,
   })
@@ -992,10 +992,10 @@ async function main() {
   type Preset = keyof typeof PRESETS
   const addressed = flags & (SHADOWS | MIRRORS)
   let preset: Preset = 'high'
-  // Dynamic resolution, as the Sky panel's switch, Target FPS bank and manual slider have it: when on, steering
-  // the march's scale (`steer`) for a target frame rate (30 or 60 FPS, or the screen's own rate = 0); when off, pinned
-  // at the slider's scale. Independent of Graphics presets: neither affects the other.
-  let rate = 60
+  // The frame rate and dynamic resolution, as the Sky panel's Frame rate bank, switch and manual slider have them: the
+  // frame rate (30 or 60 FPS, or the screen's own rate = 0) is what drawing is locked at (`pacing.rate`) and, with
+  // dynamic resolution on, what the march's scale is steered for (`steer`); with it off, the scale is pinned at the
+  // slider's. Independent of Graphics presets: neither affects the other.
   const RATES = [30, 60, 0] as const
   const WINDOW_EFFECTS: readonly WindowEffect[] = ['ambilight', 'equalizer', 'off']
   let windowEffect: WindowEffect = 'ambilight'
@@ -1006,7 +1006,7 @@ async function main() {
     ;(globalThis as unknown as { engine: { eggs?: { wakeAudio?(): void } } }).engine?.eggs?.wakeAudio?.()
   }
   const steered = () => !fixed && held < 1e6
-  const keepResolution = () => { try { localStorage.setItem('village.resolution', JSON.stringify({ auto: steered(), scale, target: rate })) } catch { /* this visit only */ } }
+  const keepResolution = () => { try { localStorage.setItem('village.resolution', JSON.stringify({ auto: steered(), scale, target: pacing.rate })) } catch { /* this visit only */ } }
   const keepUpscaler = () => { try { localStorage.setItem('village.upscaler', JSON.stringify({ mode: upscaleMode, sharpness: taaSharpness })) } catch { /* this visit only */ } }
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
@@ -1049,12 +1049,12 @@ async function main() {
   /** Dynamic resolution and manual scale: `auto` turns dynamic resolution on or off, `target` is the FPS steered for (0: screen max), `scale` pins a manual scale (0.30 to 1.00). An address's `?scale=` wins over it. */
   const resolve = (to: { scale?: number; auto?: boolean; target?: number }, keep = true) => {
     if (fixed) return
-    const prevScale = scale, prevAuto = steered(), prevRate = rate
-    if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) rate = to.target
+    const prevScale = scale, prevAuto = steered(), prevRate = pacing.rate
+    if (to.target !== undefined && (RATES as readonly number[]).includes(to.target)) pacing.setRate(to.target)
     if (to.auto === true) held = 0
     else if (to.auto === false || to.scale !== undefined) { scale = Math.round(Math.max(0.3, Math.min(1, to.scale ?? scale)) * 100) / 100; held = 1e9 }
-    if (scale !== prevScale || steered() !== prevAuto || rate !== prevRate) {
-      telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: rate, manual: true })
+    if (scale !== prevScale || steered() !== prevAuto || pacing.rate !== prevRate) {
+      telemetry?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: pacing.rate, manual: true })
     }
     if (keep) keepResolution()
   }
@@ -1092,9 +1092,12 @@ async function main() {
   }
   // Apply the landing defaults and saved choices before the first frame is queued.
   if (LOCAL) keptGraphics()
+  // (`?mode=quality` locks at the tier's Quality rate, `?mode=performance` draws every refresh: for this visit, over the kept rate.)
+  if (query.get('mode') === 'quality' || query.get('mode') === 'performance') pacing.setMode(query.get('mode') as 'quality' | 'performance')
   const graphics = {
     presets: Object.keys(PRESETS) as Preset[], get: () => preset, set: (p: string) => { if (p in PRESETS) draws(p as Preset) },
-    resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: rate, fixed }), set: resolve },
+    resolution: { rates: RATES, get: () => ({ scale, auto: steered(), target: pacing.rate, fixed }), set: resolve },
+    motionBlur: { get: () => pacing.motionBlur, set: (on: boolean) => pacing.setMotionBlur(on) },
     upscaler: {
       modes: UPSCALE_MODES,
       presets: UPSCALE_PRESETS,
@@ -1485,7 +1488,7 @@ async function main() {
     stuntHud.frame(dt)
     phoneOs?.frame(dt)
     shot?.after(dt)
-    const budget = rate ? Math.max(1000 / rate, screenMs) : fastestMs
+    const budget = pacing.rate ? Math.max(1000 / pacing.rate, screenMs) : fastestMs
     if (!discontinuity) steer(budget, gap, resting)
     // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
     stepSpells(dt)
@@ -5019,7 +5022,8 @@ async function main() {
       steerCurve: (v) => { alive.tune.steerCurve = v },
       chaseSpring: (v) => { alive.tune.chaseSpring = v },
       chaseFov: (v) => { alive.tune.chaseFov = v },
-      motionBlur: (v) => march.setMotionBlur(v),
+      // (The player's Motion blur switch, off, wins over the knob.)
+      motionBlur: (v) => march.setMotionBlur(pacing.motionBlur ? v : 0),
       neonIntensity: (v) => { march.neonGain = v },
       duckGain: (v) => { racingMix.duckScale = v },
     },
@@ -5029,7 +5033,11 @@ async function main() {
   Object.assign((globalThis as unknown as { engine: object }).engine, {
     features,
     raceTuner,
-    perf: { get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) }, get profile() { return pacing.profile } },
+    perf: {
+      get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) }, get profile() { return pacing.profile },
+      get rate() { return pacing.rate }, set rate(fps: number) { graphics.resolution.set({ target: fps }) },
+      get motionBlur() { return pacing.motionBlur }, set motionBlur(on: boolean) { pacing.setMotionBlur(on) },
+    },
     rubber: { get stamped() { return tireRubber.stamped } },
   })
   if (!LOCAL && studioWanted) {

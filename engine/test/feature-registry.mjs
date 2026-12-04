@@ -4,8 +4,8 @@
 //
 //   1. Phases: a feature lands only in the phases it defines; each phase runs in manifest order; fixed steps run
 //      `frame.steps` times before the ticks; start twice throws; destroy runs in reverse and survives a throw.
-//   2. Pacing: `quality` locks a 60 Hz display to 30 drawn frames a second and sets the 180 degree blur; `performance`
-//      draws every refresh; reduced motion holds the blur at zero; the fixed step writes 120 Hz steps on a desktop.
+//   2. Pacing: the Frame rate locks drawing (60 by default, 30 is Quality with the 180 degree blur, 0 every refresh);
+//      Motion blur is its own kept switch; reduced motion holds the blur at zero; the fixed step writes 120 Hz steps.
 //   3. Tyre rubber: a slide is stamped in pieces of STEP cells, a jump or a pause starts afresh, a lift stops it.
 //   4. Racing mix: the Zone follows the world rate with a gap; a hard crash at speed with a siren on is a smash, not
 //      without one; the tuner's Audio ducking scales the mixer's depth (0 never ducks).
@@ -56,34 +56,40 @@ ok('phases run in manifest order, only for features that define them', () => {
   assert.throws(() => new FeatureRegistry([a, a], { frame, perf: null }), /twice/)
 })
 
-ok('quality locks a 60 Hz display at 30 and sets the 180 degree blur; performance draws every refresh', () => {
+ok('the frame rate locks drawing and sets the mode; motion blur is its own kept switch', () => {
   const blur = []
   const store = new Map()
   const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }
-  pacingFeature.init({ tier: 'desktop', asked: 'quality', blur: (s, px) => blur.push([s, px]), storage })
+  const drawnOf = (hz) => { let drawn = 0; for (let i = 0; i < hz * 2; i++) if (pacingFeature.due(i * (1000 / hz))) drawn++; return drawn }
+  pacingFeature.init({ tier: 'desktop', blur: (s, px) => blur.push([s, px]), storage })
+  assert.equal(pacingFeature.rate, 60, '60 by default')
+  assert.equal(pacingFeature.mode, 'performance')
+  assert.deepEqual(blur.at(-1), [0.25, 20], 'a 90 degree shutter above 30')
+  assert.equal(drawnOf(120), 120, 'a 120 Hz screen at 60 draws every other refresh')
+  pacingFeature.setRate(30)
   assert.equal(pacingFeature.mode, 'quality')
   assert.equal(pacingFeature.profile.targetFps, 30)
-  assert.deepEqual(blur.at(-1), [0.5, 32])
-  let drawn = 0
-  for (let i = 0; i < 120; i++) if (pacingFeature.due(i * (1000 / 60))) drawn++
-  assert.equal(drawn, 60, '120 refreshes at 60 Hz, 60 drawn')
+  assert.deepEqual(blur.at(-1), [0.5, 32], 'a 180 degree shutter at 30')
+  assert.equal(drawnOf(60), 60, '120 refreshes at 60 Hz, 60 drawn')
   const frame = emptyFrame()
   pacingFeature.advance(1000 / 30, frame)
   assert.equal(frame.steps, 4, 'a desktop sim runs 120 Hz: 4 steps in a 30 fps frame')
   assert.ok(Math.abs(frame.stepDt - 1 / 120) < 1e-12)
-  pacingFeature.setMode('performance')
-  assert.equal(store.get('vw.perfmode'), 'performance', 'the choice is kept')
-  assert.deepEqual(blur.at(-1), [0.25, 20])
-  drawn = 0
-  for (let i = 0; i < 120; i++) if (pacingFeature.due(i * (1000 / 60))) drawn++
-  assert.equal(drawn, 120)
+  pacingFeature.setMotionBlur(false)
+  assert.equal(blur.at(-1)[0], 0, 'Motion blur off')
+  assert.equal(store.get('vw.motionblur'), 'off', 'the switch is kept')
+  pacingFeature.setRate(0)
+  assert.equal(pacingFeature.mode, 'performance')
+  assert.equal(blur.at(-1)[0], 0, 'off stays off across a rate change')
+  assert.equal(drawnOf(60), 120, 'Max draws every refresh')
+  pacingFeature.setMode('quality')
+  assert.equal(pacingFeature.rate, 30, '?mode=quality is the Quality rate')
   pacingFeature.destroy()
-  pacingFeature.init({ tier: 'phone', asked: null, blur: (s, px) => blur.push([s, px]), reducedMotion: () => true, storage })
-  assert.equal(pacingFeature.mode, 'performance', 'the kept choice')
-  assert.equal(blur.at(-1)[0], 0, 'reduced motion: no blur')
-  pacingFeature.setMode('quality', false)
-  assert.equal(blur.at(-1)[0], 0, 'reduced motion holds in quality too')
-  assert.equal(store.get('vw.perfmode'), 'performance', 'keep=false does not store')
+  pacingFeature.init({ tier: 'phone', rate: 60, blur: (s, px) => blur.push([s, px]), reducedMotion: () => true, storage })
+  assert.equal(pacingFeature.motionBlur, false, 'the kept switch')
+  pacingFeature.setMotionBlur(true, false)
+  assert.equal(blur.at(-1)[0], 0, 'reduced motion holds the blur at zero with the switch on')
+  assert.equal(store.get('vw.motionblur'), 'off', 'keep=false does not store')
   pacingFeature.destroy()
 })
 
