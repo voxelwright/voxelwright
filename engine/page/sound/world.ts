@@ -17,6 +17,7 @@ import { createRadio } from './radio.ts'
 import { combatSound } from './combat.ts'
 import { speak, type Way } from './voice.ts'
 import type { Things } from '../things.ts'
+import { vehicleProbe } from './vehicle-probe.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 
@@ -44,6 +45,7 @@ export interface Scene {
   riding?(): boolean
   /** Whether the listener is sitting inside an enclosed vehicle cabin (warms cabin acoustics and softens exterior weather). */
   inside?(): boolean
+  cabinSeal?(): number
   /** Whether a solver body id belongs to a person on foot (so bumps sound like a soft body thud, not a car crash). */
   person?(id: number): boolean
   /** Live driven car pose, speed (km/h), and nearby vehicles for car radio and Doppler pass-by whooshes. */
@@ -78,6 +80,8 @@ const M = 10, G = 98
 export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }: { music: boolean; query?: URLSearchParams }) {
   const music = withMusic ? conductor(voice) : null
   const radio = createRadio(voice, { ambient: music, query })
+  const probeVehicle = voice.vehicleAcoustics ? vehicleProbe(scene.kind) : null
+  let wasDriving = false
   const combat = combatSound(voice)
   /** How much is going wrong near by, 0 to 1: blasts, things coming down, fire. It dies away over some seconds. */
   let threat = 0, snow = false, snowLooked = -9, place = ''
@@ -357,7 +361,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         patch = map[kind]
       }
       if (!patch) return
-      voice.play(patch, { force: f, size: sz, gain: 0.75, room: 0.12 })
+      voice.play(patch, { force: f, size: sz, gain: 0.75, room: 0.12, bus: probeVehicle && kind === 'pop' ? BUS.vehicle : BUS.world })
       if (kind === 'thump' && force > 0.55) radio.duck(force * 0.45, 0.2)
     },
     /** Plays a damped vehicle impact/crash at a world position (chassis thud, sheet-metal crunch at speed, glass shatter when severe). */
@@ -531,10 +535,16 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
       clock += dt
       const under = scene.under(), ground = scene.ground(Math.round(eye[0]), Math.round(eye[2])), high = Math.max(0, (eye[1] - Math.max(ground, 0)) / M)
       const speed = Math.hypot(eye[0] - last[0], eye[1] - last[1], eye[2] - last[2]) / M / Math.max(dt, 1e-3)
-      const cabin = !under && !!scene.inside?.()
+      const driving = scene.driving?.()
+      const seal = probeVehicle && driving && !under ? scene.cabinSeal?.() ?? 0 : 0
+      if (probeVehicle && voice.running && (driving || wasDriving)) {
+        voice.vehicleAcoustics?.(probeVehicle(driving?.at ?? null, eye, yaw, driving?.yaw ?? 0, seal), dt)
+        wasDriving = !!driving
+      }
+      const cabin = probeVehicle ? seal > 0 : !under && !!scene.inside?.()
       voice.set(SET.under, under ? 1 : 0)
-      voice.set(SET.muffle, under ? 650 : cabin ? 3400 : 20000)
-      voice.set(SET.cover, under ? 1 : cabin ? 0.45 : 0)
+      voice.set(SET.muffle, under ? 650 : cabin ? 20000 - 16600 * (probeVehicle ? seal : 1) : 20000)
+      voice.set(SET.cover, under ? 1 : cabin ? 0.45 * (probeVehicle ? seal : 1) : 0)
       if (scene.acoustics) {
         const dxr = eye[0] - roomEye[0], dyr = eye[1] - roomEye[1], dzr = eye[2] - roomEye[2]
         const movedSq = dxr * dxr + dyr * dyr + dzr * dzr
@@ -625,7 +635,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query }:
         music.tick()
       }
       if (scene.driving) {
-        const d = scene.driving()
+        const d = driving
         radio.setDriving(!!d)
         if (d) radio.frame(d.at, d.yaw, dt, d.kmh, scene.kind, d.nearby)
         else radio.frame(eye, yaw, dt, 0, scene.kind)
