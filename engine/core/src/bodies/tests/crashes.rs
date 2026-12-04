@@ -243,8 +243,6 @@ fn car_crash_step_time_stays_within_60fps_budget() {
     assert!(p95 < 5.0 && max < 16.0, "crash advance exceeded the 60 FPS budget");
 }
 
-/// A sector all of one kind is still there to read when 4,096 others have been asked about since the last
-/// clearing out: the clearing out dropped the very sector that was being read (#264).
 /// Where a body's middle of mass is in the world, to more places than an `f32` of the world's cells holds.
 fn place(bodies: &Bodies, id: u32) -> [f64; 3] {
     bodies.place_of(bodies.list.iter().find(|b| b.id == id).unwrap())
