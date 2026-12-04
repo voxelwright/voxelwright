@@ -235,18 +235,25 @@ fn evalFs(in: Out) -> vec4f {
     rough = mix(0.22, 0.11, rings);
   }
 
-  // Negative in.fx.x sentinel (-1.0) marks an exploded charred wreck wheel: deeply burnt soot matte alloy/rubber on ALL 4 corners!
+  // Negative in.fx.x sentinel (-1.0) marks an exploded charred wreck wheel: legible oxidized alloy rim/rotor + charred deflated rubber on ALL 4 corners!
   let charred = in.fx.x < -0.5;
   if (charred) {
-    let luma = dot(albedo, vec3f(0.299, 0.587, 0.114));
-    let ashSpeck = smoothstep(0.35, 0.72, fract(sin(dot(in.local.xy * 19.3, vec2f(12.9898, 78.233))) * 43758.5453));
-    albedo = mix(
-      vec3f(luma * 0.032 + 0.005, luma * 0.029 + 0.005, luma * 0.026 + 0.004),
-      vec3f(0.068, 0.052, 0.044),
-      ashSpeck * 0.24 * (1.0 - smoothstep(0.62, 0.78, length(in.local.xy))),
-    );
-    metal = 0.0;
-    rough = 0.98;
+    let ashSpeck = smoothstep(0.32, 0.74, fract(sin(dot(in.local.xy * 19.3, vec2f(12.9898, 78.233))) * 43758.5453));
+    let isRubber = kind == ${TREAD}u || kind == ${SIDEWALL}u;
+    let isRotor = kind == ${ROTOR}u;
+    if (isRubber) {
+      albedo = mix(vec3f(0.052, 0.051, 0.054), vec3f(0.095, 0.092, 0.090), ashSpeck * 0.32);
+      metal = 0.0;
+      rough = 0.88;
+    } else if (isRotor) {
+      albedo = mix(vec3f(0.115, 0.110, 0.106), vec3f(0.165, 0.155, 0.148), ashSpeck * 0.38);
+      metal = 0.48;
+      rough = 0.62;
+    } else {
+      albedo = mix(vec3f(0.175, 0.170, 0.165), vec3f(0.245, 0.238, 0.230), ashSpeck * 0.42);
+      metal = 0.46;
+      rough = 0.54;
+    }
   }
 
   // Light: the sun and the sky on the colour, and on the coat or metal a reflection of both (Schlick, Blinn).
@@ -257,7 +264,7 @@ fn evalFs(in: Out) -> vec4f {
   // (At night as much light as the street gives the body, so the wheels do not fall into holes beside it.)
   let skyAmb = mix(vec3f(0.10, 0.095, 0.09), vec3f(0.30, 0.38, 0.50), above) * mix(0.35, 1.0, u.day) * mix(0.4, 1.0, in.arch);
   let f0 = mix(vec3f(0.04), albedo, metal);
-  let fres = (f0 + (vec3f(1.0) - f0) * pow(1.0 - nv, 5.0)) * select(1.0, 0.12, charred);
+  let fres = (f0 + (vec3f(1.0) - f0) * pow(1.0 - nv, 5.0)) * select(1.0, 0.60, charred);
   let a2 = max(rough * rough * rough * rough, 0.0006);
   let shininess = 2.0 / a2 - 2.0;
   let h = normalize(u.sun + v);
@@ -1409,20 +1416,33 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             const latAftTop = dAftTop[latAxis] * outLocalLat
             // Track the crushed fender/arch inward without swallowing the wheel deep inside the engine bay (keeps bent wheel planted & visible!).
             const rawLat = Math.min(latHub, latOut, latTop, latFwd, latAft, latFwdTop, latAftTop)
-            const latShift = Math.max(-width * 0.34, Math.min(width * 0.20, rawLat * 0.65))
+            let latShift = Math.max(-width * 0.34, Math.min(width * 0.20, rawLat * 0.65))
             let longShiftRaw = dHub[longAxis]
             for (const d of [dOut, dTop, dFwd, dAft, dFwdTop, dAftTop]) {
               if (Math.abs(d[longAxis]) > Math.abs(longShiftRaw)) longShiftRaw = d[longAxis]
             }
-            const longShift = Math.max(-radius * 0.28, Math.min(radius * 0.28, longShiftRaw * 0.55))
-            const vertShift = Math.max(-0.25, Math.min(0.35, dHub[1]))
+            let longShift = Math.max(-radius * 0.28, Math.min(radius * 0.28, longShiftRaw * 0.55))
+            let vertShift = Math.max(-0.25, Math.min(0.35, dHub[1]))
+            // Bent control arm camber (top tilts inward when pushed in) + vertical dent gradient, and impact toe-in/out.
+            let rawCamber = ((latBot - Math.min(latTop, latFwdTop, latAftTop)) / Math.max(1, radius * 1.4)) * 0.70 + Math.max(0, -latShift) * 0.12
+            let rawToe = (((latFwd - latAft) * sideSign) / Math.max(1, radius * 1.4)) * 0.85
+            // High cornerDamage (> 0.45) adds unmistakable broken-suspension negative camber (~12-16 deg),
+            // suspension slump, and rearward axle setback so crashed corners visibly look broken and displaced.
+            const cornerIdx = (foot.steers ? 0 : 2) + (sideSign > 0 ? 1 : 0)
+            const cDmg = v.deform!.cornerDamage[cornerIdx] ?? 0
+            if (cDmg > 0.45) {
+              const cd = Math.min(1, (cDmg - 0.45) / 0.55)
+              rawCamber = Math.max(rawCamber, 0.21 + 0.06 * cd)
+              rawToe += sideSign * (0.08 + 0.06 * cd)
+              longShift -= longSign * (0.35 + 0.28 * cd)
+              latShift -= 0.05 + 0.05 * cd
+              vertShift += 0.18 + 0.15 * cd
+            }
             bendX = alongX ? longShift : latShift * outLocalLat
             bendY = vertShift
             bendZ = alongX ? latShift * outLocalLat : longShift
-            // Bent control arm camber (top tilts inward when pushed in) + vertical dent gradient, and impact toe-in/out.
-            const rawCamber = ((latBot - Math.min(latTop, latFwdTop, latAftTop)) / Math.max(1, radius * 1.4)) * 0.70 + Math.max(0, -latShift) * 0.12
-            camber = Math.max(-0.24, Math.min(0.24, rawCamber))
-            toe = Math.max(-0.26, Math.min(0.26, (((latFwd - latAft) * sideSign) / Math.max(1, radius * 1.4)) * 0.85))
+            camber = Math.max(-0.34, Math.min(0.34, rawCamber))
+            toe = Math.max(-0.30, Math.min(0.30, rawToe))
             ws.offset[0] = bendX; ws.offset[1] = bendY; ws.offset[2] = bendZ
             ws.camber = camber; ws.toe = toe
             ws.tilt = Math.hypot(camber, toe)
@@ -1495,17 +1515,17 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           const isWrecked = !!v.wrecked
           let wreckCamber = 0
           let wreckToe = 0
-          const axScale = isWrecked ? 1.12 : 1.0
-          const ayScale = isWrecked ? 0.58 : 1.0
+          const axScale = isWrecked ? 1.08 : 1.0
+          const ayScale = isWrecked ? 0.72 : 1.0
           const effR = radius * ayScale
           if (isWrecked) {
-            const camPattern = [0.11, -0.12, -0.09, 0.10]
-            const toePattern = [0.12, -0.09, -0.04, 0.05]
+            const camPattern = [0.12, -0.10, -0.09, 0.11]
+            const toePattern = [0.11, -0.08, -0.04, 0.05]
             wreckCamber = camPattern[i & 3] ?? 0.09
             wreckToe = toePattern[i & 3] ?? 0
-            // Drop every deflated melted tire cleanly onto groundY so tilted rear corners never hover empty above asphalt!
-            const wreckSusp = (groundY + effR + 0.08 - restW[1]) / Math.max(0.35, bodyUp[1])
-            ws.susp = Math.max(-1.55, Math.min(maxBump * 0.92, wreckSusp))
+            // Drop every deflated melted tire cleanly onto groundY so all 4 corners visibly meet the asphalt and support the hulk!
+            const wreckSusp = (groundY + effR + 0.06 - restW[1]) / Math.max(0.35, bodyUp[1])
+            ws.susp = Math.max(-2.85, Math.min(maxBump * 0.95, wreckSusp))
           }
           const wheelSteer = (foot.steers ? targetSteer : 0) + toe + wreckToe
           ws.steer = wheelSteer

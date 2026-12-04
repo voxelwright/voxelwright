@@ -394,7 +394,8 @@ try {
       {span:17,view:{vp:sideVP,mirrored:false,eye:[-20,9,7]},debug:'material'})
     expect('CUT_CORE draws front and rear ribbons with an open engine bay',r.probe[0].hero?.layer===7
       && !hit(r.probe[1]) && r.probe[2].hero?.layer===7,r.probe.map(p=>p.hero))
-    expect('CUT_CORE is bare steel without exterior atlas colour',r.col[0][0]>.21 && r.col[0][0]<.29 && r.col[0][2]<.31,r.col[0])
+    expect('CUT_CORE is bright brushed bare steel without exterior atlas colour',
+      r.col[0][0]>.46 && r.col[0][0]<.72 && r.col[0][1]>.48 && r.col[0][2]>.50 && Math.abs(r.col[0][2]-r.col[0][0])<.10,r.col[0])
 
     const cutWithDetail = await draw([pose(skin,{live:cutGrid,planes:cut})],[[3.5,7],[6,7],[11.6,7]],
       {span:17,view:{vp:sideVP,mirrored:false,eye:[-20,9,7],detailAtlas},debug:'material'})
@@ -408,16 +409,37 @@ try {
     expect('repair uses the pristine grid and a fresh generation',hit(r.probe[0])&&vector(r.vel[0],[2,2],0))
     repaired.heat.deposit([12.5,7.5,3.5],2,4)
     r = await draw([pose(repaired)],[door,beside])
-    expect('local heat chars paint and preserves unheated paint within one output byte',
-      vector(r.col[0],[.022,.019,.016],.012)&&vector(r.col[1],healthy,1/255),r.col)
+    expect('local heat chars paint to oxidized charcoal-steel and preserves unheated paint within one output byte',
+      r.col[0].slice(0,3).every(v=>v>.05 && v<.18) && vector(r.col[1],healthy,1/255),r.col)
     const hotChild = gpu.forkSkin(repaired,6,1)
     const thin = crop([10,5,3],[7,5,1],()=>true,1)
     r = await draw([pose(hotChild,{live:thin,ejected:true})],[[18,7],[14,7]],
       {view:{vp:backVP,eye:[15,9,30]}})
-    expect('ejected panel back face inherits heat and shades as soot',vector(r.col[0],[.022,.019,.016],.012),r.col)
+    expect('ejected panel back face inherits heat and shades as oxidized charcoal-steel',
+      r.col[0].slice(0,3).every(v=>v>.05 && v<.18),r.col)
     const ash = panelCrumbColour([.8,.81,.82],hotChild.heat.at([12.5,7.5,3.5]))
-    expect('burning flakes inherit dark ash and cold paint retains its colour',
-      vector(ash,[.022,.019,.016],1e-6)&&vector(panelCrumbColour([.8,.81,.82],0),[.8,.81,.82],0),ash)
+    expect('burning flakes inherit oxidized charcoal ash and cold paint retains its colour',
+      vector(ash,[.082,.084,.090],1e-6)&&vector(panelCrumbColour([.8,.81,.82],0),[.8,.81,.82],0),ash)
+    // B1 regression: negative lampMask sentinel (-1) renders a shattered hollow dark headlight cavity (no intact optics/emission).
+    const lampPt = [[8.8,13]]
+    const intactLamp = await draw([pose(repaired,{lampMask:[1,1,0,0]})],lampPt,{debug:'beauty'})
+    const brokenLamp = await draw([pose(repaired,{lampMask:[-1,1,0,0]})],lampPt,{debug:'beauty'})
+    const intactLuma = intactLamp.col[0][0]+intactLamp.col[0][1]+intactLamp.col[0][2]
+    const brokenLuma = brokenLamp.col[0][0]+brokenLamp.col[0][1]+brokenLamp.col[0][2]
+    expect('shattered front headlight (-1 sentinel) replaces intact glowing lens with dark smashed cavity',
+      brokenLuma < intactLuma * 0.5 && brokenLamp.probe[0].hero?.layer===4,[intactLamp.col[0],brokenLamp.col[0]])
+    // B2 regression: seedBlast() enforces continuous >= 0.85 char floor across the full rest grid including boundary corners.
+    const blastSkin = await gpu.loadSkin(99,1,input)
+    blastSkin.heat.seedBlast(0)
+    const minCornerHeat = Math.min(
+      blastSkin.heat.at([0,0,0]), blastSkin.heat.at([size[0]-1,0,0]),
+      blastSkin.heat.at([0,size[1]-1,size[2]-1]), blastSkin.heat.at([size[0]-1,size[1]-1,size[2]-1]),
+    )
+    const blastDraw = await draw([pose(blastSkin)],[door,beside])
+    expect('seedBlast enforces continuous >= 0.85 full-body char floor with zero uncharred paint islands',
+      minCornerHeat >= 0.85 && blastDraw.col[0].slice(0,3).every(v=>v>.05 && v<.19) && blastDraw.col[1].slice(0,3).every(v=>v>.05 && v<.19),
+      { minCornerHeat, col: blastDraw.col })
+    blastSkin.release()
 
     const fx = await crumbs(device,'rgba16float')
     const emitted = []

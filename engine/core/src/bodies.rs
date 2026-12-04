@@ -9010,20 +9010,67 @@ impl Bodies {
             );
             panel.pos = add(whole.pos, own);
             panel.rot = whole.rot;
+            let local_fwd: [f32; 3] = match front {
+                0 => [1.0, 0.0, 0.0],
+                1 => [-1.0, 0.0, 0.0],
+                2 => [0.0, 0.0, 1.0],
+                _ => [0.0, 0.0, -1.0],
+            };
+            let fwd_raw = turn(whole.rot, local_fwd);
+            let fwd_h = [fwd_raw[0], 0.0, fwd_raw[2]];
+            let fwd_w = if dot(fwd_h, fwd_h) > 1e-4 { unit(fwd_h) } else { [1.0, 0.0, 0.0] };
+            let right_w = [-fwd_w[2], 0.0, fwd_w[0]];
             let out_horiz = [own[0], 0.0, own[2]];
-            let out_dir = if dot(out_horiz, out_horiz) > 1e-4 { unit(out_horiz) } else if dot(own, own) > 1e-4 { unit(own) } else { [0.0, 1.0, 0.0] };
+            let base_dir = if dot(out_horiz, out_horiz) > 1e-4 { unit(out_horiz) } else if dot(own, own) > 1e-4 { unit(own) } else { [0.0, 1.0, 0.0] };
+            // Break centerline symmetry for front/rear bumpers, hood, and trunk so ejected panels scatter off-axis
+            // to opposite sides (zero collinear "stretched car" line!), and add strong pitch/roll tumble on tall narrow
+            // bumpers and doors so they land flopped flat/tilted rather than balancing vertically like planks.
+            let skew = match panel_idx {
+                0 => scale(right_w, -0.82), // frontBumper: clear left-front
+                1 => scale(right_w, -0.78), // rearBumper: clear left-rear
+                2 => scale(right_w, 0.92),  // hood: opposite right-front
+                3 => scale(right_w, 0.85),  // trunk: opposite right-rear
+                4 => scale(fwd_w, -0.35),   // doorL: angled slightly aft
+                _ => scale(fwd_w, 0.30),    // doorR: angled slightly forward
+            };
+            let skewed = add(base_dir, skew);
+            let out_dir = if dot(skewed, skewed) > 1e-4 { unit(skewed) } else { base_dir };
             let salt = 40 + (pi as u32) * 7;
             // Deliberate outward + upward explosion impulse on each ejected breakaway panel,
-            // tuned so ejected hoods/bumpers/doors scatter 2-4m and settle flat on asphalt cleanly.
-            let eject_out = 24.0 + h_signed(salt).abs() * 12.0;
-            let eject_up = 16.0 + h_signed(salt + 1).abs() * 8.0;
+            // tuned so ejected hoods/bumpers/doors scatter off-axis 2-4m and flop cleanly onto asphalt.
+            let speed_mul = match panel_idx {
+                0 | 2 => 1.18,
+                1 => 1.38, // rearBumper: fly clear past the rear corner so it flops flat on asphalt instead of leaning on the tail
+                3 => 1.15,
+                _ => 1.0,
+            };
+            let eject_out = (24.0 + h_signed(salt).abs() * 12.0) * speed_mul;
+            let eject_up = (17.0 + if panel_idx == 1 { 4.0 } else { 0.0 }) + h_signed(salt + 1).abs() * 8.0;
             panel.vel = add(whole.speed_at(own), add(scale(out_dir, eject_out), [0.0, eject_up, 0.0]));
             let tumble_axis = unit(cross(out_dir, [0.0, 1.0, 0.0]));
+            let flop_spin = match panel_idx {
+                // Tall narrow bumpers (0, 1): strong pitch+roll tumble so they flop flat/tilted, never stand vertically!
+                0 => add(
+                    scale(right_w, 10.2 + h_signed(salt + 2) * 2.2),
+                    scale(fwd_w, -4.8),
+                ),
+                1 => add(
+                    scale(right_w, -13.5 + h_signed(salt + 2) * 2.2),
+                    scale(fwd_w, 6.2),
+                ),
+                // Doors (4, 5): strong roll tumble around longitudinal axis so doors lay flat on asphalt.
+                4 | 5 => add(
+                    scale(fwd_w, if panel_idx == 4 { -8.8 } else { 8.8 } + h_signed(salt + 2) * 2.0),
+                    scale(right_w, h_signed(salt + 3) * 2.4),
+                ),
+                // Hood / trunk (2, 3): tumbling pitch + slight roll.
+                _ => scale(tumble_axis, 5.5 + h_signed(salt + 2).abs() * 3.5),
+            };
             panel.spin = add(
                 whole.spin,
                 add(
-                    scale(tumble_axis, 4.0 + h_signed(salt + 2).abs() * 3.0),
-                    [h_signed(salt + 3) * 1.5, h_signed(salt + 4) * 2.2, h_signed(salt + 5) * 1.5],
+                    flop_spin,
+                    [h_signed(salt + 3) * 1.5, h_signed(salt + 4) * 2.4, h_signed(salt + 5) * 1.5],
                 ),
             );
             panel.broken = whole.broken + 1;

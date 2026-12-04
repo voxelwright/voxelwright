@@ -748,16 +748,19 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       }
       if (!nc) return
       const flicker = 0.88 + 0.16 * Math.sin(flamePhase * 1.7)
-      const dayScale = 0.54 + 0.46 * Math.min(1, sink.dark * 1.4)
+      // Keep midday firelight a subtle warm edge glint on charred metal so bright sun doesn't paint fenders flat orange;
+      // at dusk and night (sink.dark -> 1), ramp up to full roaring firelight.
+      const dayScale = 0.20 + 0.80 * Math.min(1, sink.dark * 1.4)
       for (let c = 0; c < nc; c++) {
         const inv = 1 / fireW[c]
         const h = fireHeat[c]
         const s = fireSize[c]
         // Keep localized car engine fires warm right inside the bay/bumper instead of flooding daytime asphalt/cabins orange.
-        const sizeScale = s < 5.5 ? Math.min(0.75, 0.28 + s * 0.10) : Math.min(1.55, 0.70 + s * 0.08)
+        const isCarFire = s < 9.5
+        const sizeScale = isCarFire ? Math.min(0.68, 0.24 + s * 0.06) : Math.min(1.55, 0.70 + s * 0.08)
         const power = Math.min(5.2, (1.0 + h * 2.6) * sizeScale) * flicker * dayScale
-        const range = s < 5.5 ? Math.min(72, Math.max(32, 26 + s * 8)) : Math.min(260, Math.max(95, 75 + s * 10))
-        const dHalf = s < 5.5 ? 7.5 : range * 0.28
+        const range = isCarFire ? Math.min(64, Math.max(30, 24 + s * 5)) : Math.min(260, Math.max(95, 75 + s * 10))
+        const dHalf = isCarFire ? 6.5 : range * 0.28
         sink.addPoint(
           fireX[c] * inv, fireY[c] * inv + 1.4, fireZ[c] * inv,
           1.0 * power, (0.36 + 0.32 * h) * power, (0.06 + 0.20 * h * h) * power,
@@ -947,14 +950,14 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       if (level < 0.52) {
         const frac = Math.max(0, Math.min(1, (level - 0.25) / 0.27))
         const origin: readonly [number, number, number] = hasOut
-          ? [at[0] + ox * 0.70 + (Math.random() - 0.5) * 0.85, at[1] + 0.95, at[2] + oz * 0.70 + (Math.random() - 0.5) * 0.85]
+          ? [at[0] + ox * 0.55 + (Math.random() - 0.5) * 0.70, at[1] + 0.85, at[2] + oz * 0.55 + (Math.random() - 0.5) * 0.70]
           : at
-        if (Math.random() < wdt * (32 + 16 * frac)) {
-          puff(origin, 0.52, rnd(1.6, 3.4), rnd(10, 15), {
-            size: rnd(0.95, 1.55), grow: rnd(2.2, 3.2), life: rnd(1.35, 1.9),
-            heat: 0, cool: 0, rise: 17 + 4 * frac, drag: 1.55,
-            colour: [0.99, 0.995, 1.0],
-            cover: 0.64 + 0.18 * frac, late: 0.08, wind: 0.26, drift: forward(rnd(0.25, 0.60)),
+        if (Math.random() < wdt * (42 + 18 * frac)) {
+          puff(origin, 0.45, rnd(1.4, 3.0), rnd(11, 16), {
+            size: rnd(1.05, 1.70), grow: rnd(2.2, 3.3), life: rnd(1.35, 1.95),
+            heat: 0, cool: 0, rise: 18 + 4 * frac, drag: 1.5,
+            colour: [0.995, 0.998, 1.0],
+            cover: 0.74 + 0.18 * frac, late: 0.06, wind: 0.24, drift: forward(rnd(0.20, 0.55)),
           })
         }
         return
@@ -987,77 +990,76 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         return
       }
 
-      // Stage 3 (level >= 0.78): roaring multi-tongue engine-bay fire + volumetric sunlit billowing dark-charcoal smoke plume
-      // with warm fire-underlit orange-amber smoke billows directly above the flames (never flat pure-black ink!).
+      // Stage 3 (level >= 0.78): roaring multi-tongue engine-bay fire + dense billowing black/charcoal smoke plume
+      // anchored directly at the flame tips (zero vertical gap between flames and smoke, calibrated for GT7!).
       const s3 = Math.max(0, Math.min(1, (level - 0.78) / 0.22))
       if (thermal) thermal.field.deposit(thermal.rest,thermal.bodyLength*.18,wdt,.85+.15*s3)
       const rx = hasOut ? -oz : 0.85, rz = hasOut ? ox : 0.45
-      const smokeAt: readonly [number, number, number] = [at[0] + ox * 0.45 + (Math.random() - 0.5) * 1.2, at[1] + 2.2, at[2] + oz * 0.45 + (Math.random() - 0.5) * 1.2]
-      if (Math.random() < wdt * 12) {
-        const wisp = rnd(0.20, 0.32)
-        puff(smokeAt, 0.95, rnd(1.5, 3.4), rnd(11, 16), {
-          size: rnd(1.6, 2.5), grow: rnd(3.0, 4.4), life: rnd(2.2, 3.2),
-          heat: 0, cool: 0, rise: 15.0, drag: 1.5,
+      const smokeAt: readonly [number, number, number] = [at[0] + ox * 0.35 + (Math.random() - 0.5) * 1.15, at[1] + 1.15, at[2] + oz * 0.35 + (Math.random() - 0.5) * 1.15]
+      if (Math.random() < wdt * 18) {
+        const wisp = rnd(0.10, 0.18)
+        puff(smokeAt, 0.85, rnd(1.4, 3.2), rnd(11, 16), {
+          size: rnd(2.0, 2.9), grow: rnd(3.2, 4.8), life: rnd(2.2, 3.4),
+          heat: 0, cool: 0, rise: 15.0, drag: 1.45,
           colour: [wisp * 1.03, wisp * 1.00, wisp * 0.98],
-          cover: 0.26, late: 0.02, wind: 0.42, drift: forward(rnd(0.6, 1.6)),
+          cover: 0.44 + 0.08 * s3, late: 0.0, wind: 0.38, drift: forward(rnd(0.5, 1.4)),
         })
       }
-      if (Math.random() < wdt * (16 + 10 * s3)) {
-        // Warm fire-underlit smoke billow right above the flame tips so engine fire illuminates the rising plume.
-        const warmBase = rnd(0.22, 0.30)
-        const glowAt: readonly [number, number, number] = [at[0] + ox * 0.25 + (Math.random() - 0.5) * 1.4, at[1] + 1.45, at[2] + oz * 0.25 + (Math.random() - 0.5) * 1.4]
-        puff(glowAt, 0.65, rnd(1.2, 2.8), rnd(10, 16), {
-          size: rnd(1.4, 2.2), grow: rnd(2.4, 3.6), life: rnd(1.1, 1.8),
-          heat: 0.30 + 0.12 * s3, cool: 0.88, rise: 14.5, drag: 1.6,
+      if (Math.random() < wdt * (22 + 12 * s3)) {
+        // Warm fire-underlit smoke billow anchored right inside the upper flame tips so fire feeds continuously into black smoke.
+        const warmBase = rnd(0.14, 0.22)
+        const glowAt: readonly [number, number, number] = [at[0] + ox * 0.20 + (Math.random() - 0.5) * 1.35, at[1] + 0.85, at[2] + oz * 0.20 + (Math.random() - 0.5) * 1.35]
+        puff(glowAt, 0.60, rnd(1.0, 2.6), rnd(10, 16), {
+          size: rnd(1.8, 2.7), grow: rnd(2.6, 4.0), life: rnd(1.2, 1.9),
+          heat: 0.36 + 0.14 * s3, cool: 0.92, rise: 14.5, drag: 1.55,
           colour: [warmBase * 1.08, warmBase * 0.96, warmBase * 0.90],
-          cover: 0.24, late: 0.0, wind: 0.36, drift: forward(rnd(0.5, 1.3)),
+          cover: 0.38, late: 0.0, wind: 0.34, drift: forward(rnd(0.4, 1.1)),
         })
       }
-      if (Math.random() < wdt * (18 + 14 * s3)) {
-        const emberAt: readonly [number, number, number] = [at[0] + ox * 0.35 + (Math.random() - 0.5) * 1.6, at[1] + 0.85, at[2] + oz * 0.35 + (Math.random() - 0.5) * 1.6]
+      if (Math.random() < wdt * (20 + 14 * s3)) {
+        const emberAt: readonly [number, number, number] = [at[0] + ox * 0.30 + (Math.random() - 0.5) * 1.6, at[1] + 0.65, at[2] + oz * 0.30 + (Math.random() - 0.5) * 1.6]
         puff(emberAt, 0.55, rnd(1.2, 3.0), rnd(12, 22), {
-          size: rnd(0.55, 0.95), grow: rnd(0.4, 0.9), life: rnd(0.36, 0.65),
-          heat: 0.82 + 0.18 * s3, cool: 1.4, rise: 26, drag: 1.8,
-          colour: [0.16, 0.10, 0.06], cover: 0.12, late: 0.0, wind: 0.28, drift: forward(rnd(0.4, 1.0)),
+          size: rnd(0.65, 1.10), grow: rnd(0.4, 0.9), life: rnd(0.38, 0.68),
+          heat: 0.86 + 0.14 * s3, cool: 1.35, rise: 26, drag: 1.75,
+          colour: [0.16, 0.10, 0.06], cover: 0.14, late: 0.0, wind: 0.28, drift: forward(rnd(0.4, 1.0)),
         })
       }
       smokeAcc = Math.min(smokeAcc + wdt, 0.28)
-      while (smokeAcc >= 0.055) {
-        smokeAcc -= 0.055
-        const soot = rnd(0.16, 0.28)
-        puff([at[0] + ox * 0.45 + (Math.random() - 0.5) * 1.5, at[1] + 2.5, at[2] + oz * 0.45 + (Math.random() - 0.5) * 1.5], 1.15, rnd(1.8, 3.8), rnd(11, 17), {
-          size: rnd(1.8, 2.7), grow: rnd(3.6, 5.4), life: rnd(2.4, 3.5),
-          heat: 0, cool: 0, rise: 15.5, drag: 1.45,
+      while (smokeAcc >= 0.038) {
+        smokeAcc -= 0.038
+        const soot = rnd(0.08, 0.16)
+        puff([at[0] + ox * 0.35 + (Math.random() - 0.5) * 1.35, at[1] + 1.35, at[2] + oz * 0.35 + (Math.random() - 0.5) * 1.35], 1.05, rnd(1.6, 3.6), rnd(11, 17), {
+          size: rnd(2.2, 3.2), grow: rnd(3.8, 5.6), life: rnd(2.4, 3.6),
+          heat: 0, cool: 0, rise: 15.5, drag: 1.4,
           colour: [soot * 1.04, soot * 1.00, soot * 0.98],
-          cover: 0.30 + 0.08 * s3, late: 0.0, wind: 0.44, drift: forward(rnd(0.7, 1.6)),
+          cover: 0.48 + 0.10 * s3, late: 0.0, wind: 0.40, drift: forward(rnd(0.6, 1.4)),
         })
       }
-      // Redraw 5 asymmetrically positioned, varied-scale flame tongues rooted low in the open engine bay
-      // (`cover: 0.22, heat >= 0.78` on the primary tongue drives `lights()` firelight), plus buoyant rising flame licks
-      // so static freeze frames never collapse into a flat 2D teardrop (#584).
-      puff([at[0], at[1] - 0.25, at[2]], 0, 0, 0, {
-        size: 3.1 + 0.45 * s3 + 0.35 * Math.sin(flamePhase), grow: 0, life: 2,
-        heat: 0.88 + 0.12 * s3, cool: 0, rise: 0, drag: 0,
-        colour: [0.06, 0.05, 0.04], cover: 0.22, late: -1 - flamePhase,
+      // Redraw 5 asymmetrically positioned, varied-scale roaring flame tongues rooted in the open engine bay
+      // (`cover: 0.24, heat >= 0.82` on the primary tongue drives `lights()` firelight), bridging straight into the smoke base.
+      puff([at[0], at[1] - 0.15, at[2]], 0, 0, 0, {
+        size: 4.1 + 0.55 * s3 + 0.42 * Math.sin(flamePhase), grow: 0, life: 2,
+        heat: 0.90 + 0.10 * s3, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.24, late: -1 - flamePhase,
       })
-      puff([at[0] - rx * 1.35 + ox * 0.45, at[1] - 0.10, at[2] - rz * 1.35 + oz * 0.45], 0, 0, 0, {
-        size: 2.75 + 0.35 * s3 + 0.32 * Math.sin(flamePhase * 1.2 + 1.7), grow: 0, life: 2,
-        heat: 0.74, cool: 0, rise: 0, drag: 0,
-        colour: [0.06, 0.05, 0.04], cover: 0.16, late: -1 - flamePhase * 1.1 - 1.3,
+      puff([at[0] - rx * 1.45 + ox * 0.45, at[1] + 0.05, at[2] - rz * 1.45 + oz * 0.45], 0, 0, 0, {
+        size: 3.55 + 0.45 * s3 + 0.36 * Math.sin(flamePhase * 1.2 + 1.7), grow: 0, life: 2,
+        heat: 0.78, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.18, late: -1 - flamePhase * 1.1 - 1.3,
       })
-      puff([at[0] + rx * 1.25 - ox * 0.25, at[1] + 0.10, at[2] + rz * 1.25 - oz * 0.25], 0, 0, 0, {
-        size: 2.4 + 0.35 * s3 + 0.30 * Math.sin(flamePhase * 0.9 + 3.1), grow: 0, life: 2,
-        heat: 0.72, cool: 0, rise: 0, drag: 0,
-        colour: [0.06, 0.05, 0.04], cover: 0.16, late: -1 - flamePhase * 0.9 - 2.6,
+      puff([at[0] + rx * 1.35 - ox * 0.25, at[1] + 0.25, at[2] + rz * 1.35 - oz * 0.25], 0, 0, 0, {
+        size: 3.15 + 0.42 * s3 + 0.34 * Math.sin(flamePhase * 0.9 + 3.1), grow: 0, life: 2,
+        heat: 0.76, cool: 0, rise: 0, drag: 0,
+        colour: [0.06, 0.05, 0.04], cover: 0.18, late: -1 - flamePhase * 0.9 - 2.6,
       })
-      puff([at[0] - ox * 0.55 - rx * 0.45, at[1] + 0.25, at[2] - oz * 0.55 - rz * 0.45], 0, 0, 0, {
-        size: 2.0 + 0.30 * s3 + 0.26 * Math.cos(flamePhase * 1.35 + 0.8), grow: 0, life: 2,
+      puff([at[0] - ox * 0.55 - rx * 0.45, at[1] + 0.45, at[2] - oz * 0.55 - rz * 0.45], 0, 0, 0, {
+        size: 2.75 + 0.38 * s3 + 0.30 * Math.cos(flamePhase * 1.35 + 0.8), grow: 0, life: 2,
         heat: 0.94 + 0.06 * s3, cool: 0, rise: 0, drag: 0,
-        colour: [0.06, 0.05, 0.04], cover: 0.20, late: -1 - flamePhase * 1.3 - 0.7,
+        colour: [0.06, 0.05, 0.04], cover: 0.22, late: -1 - flamePhase * 1.3 - 0.7,
       })
-      puff([at[0] + ox * 0.65 + rx * 0.55, at[1] - 0.15, at[2] + oz * 0.65 + rz * 0.55], 0, 0, 0, {
-        size: 1.9 + 0.28 * s3 + 0.24 * Math.sin(flamePhase * 1.6 + 2.2), grow: 0, life: 2,
-        heat: 0.84, cool: 0, rise: 0, drag: 0,
+      puff([at[0] + ox * 0.65 + rx * 0.55, at[1] + 0.0, at[2] + oz * 0.65 + rz * 0.55], 0, 0, 0, {
+        size: 2.55 + 0.34 * s3 + 0.28 * Math.sin(flamePhase * 1.6 + 2.2), grow: 0, life: 2,
+        heat: 0.86, cool: 0, rise: 0, drag: 0,
         colour: [0.06, 0.05, 0.04], cover: 0.18, late: -1 - flamePhase * 1.5 - 1.9,
       })
       if (Math.random() < wdt * (18 + 12 * s3)) {

@@ -36,26 +36,30 @@ export const CHASSIS_KINDS = {
   strutTower: k(STEEL, grey(5)),
   firewall: k(STEEL, grey(7)),
   pillarCore: k(STEEL, grey(8)),
-  // Combustion powertrain: cast iron/gunmetal block, satin machined alloy head/intake, anodized motorsport crimson alloy valve cover
+  // Combustion powertrain: cast gunmetal block, brushed machined aluminum head/intake/brace,
+  // dark magnesium twin-cam valve cover with bright silver fins, heat-tarnished metallic headers,
+  // matte black rubber hoses & fan shroud (zero toy red/blue; never grey(4) = 1292).
   engineBlock: k(STEEL, grey(9)),
+  engineRib: k(STEEL, grey(6)),
   cylinderHead: k(STEEL, grey(5)),
   sump: k(STEEL, grey(11)),
   cylinderBore: k(STEEL, grey(10)),
   piston: k(STEEL, grey(3)),
-  valveCover: k(STEEL, hue(0, 4)),
+  valveCover: k(STEEL, grey(10)),
   valveRib: k(STEEL, grey(3)),
   intake: k(STEEL, grey(3)),
-  exhaust: k(STEEL, hue(2, 4)),
+  exhaust: k(STEEL, grey(7)),
   pulley: k(STEEL, grey(3)),
   belt: k(ROOFING, grey(13)),
-  coolantHose: k(PLASTER, hue(16, 4)),
-  coolantTank: k(STEEL, grey(3)),
+  coolantHose: k(ROOFING, grey(13)),
+  hoseClamp: k(STEEL, grey(3)),
+  coolantTank: k(ROOFING, grey(11)),
   coilSpring: k(STEEL, grey(7)),
-  battery: k(ROOFING, grey(11)),
-  batteryPos: k(PLASTER, hue(0, 4)),
-  apron: k(STEEL, grey(7)),
+  battery: k(ROOFING, grey(12)),
+  batteryPos: k(STEEL, grey(3)),
+  apron: k(STEEL, grey(8)),
   radiatorFin: k(STEEL, grey(5)),
-  radiatorTank: k(STEEL, grey(9)),
+  radiatorTank: k(STEEL, grey(10)),
   // Electric powertrain
   frunkTub: k(ROOFING, grey(12)),
   inverter: k(STEEL, grey(3)),
@@ -695,37 +699,47 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
       }
     }
 
-    // Sculpted cast-aluminum engine block & cylinder head centered in the open engine bay, positioned so the protruding
-    // 3D front pulley/belt/alternator drive, intake runners, copper headers, blue hoses, battery & yellow coolant tank
-    // all stay proudly visible inside the main bay even on a `xFrac = 0.33` nose cleave!
+    // Sculpted ribbed gunmetal engine block & brushed aluminum cylinder head centered in the open engine bay
+    // with real dark recessed air gaps between components, machined side cooling fins, protruding front pulley/belt/
+    // alternator drive, curved brushed aluminum intake runners, metallic headers, black rubber hoses, and strut brace.
     const engX0 = bayX0 + 1
-    const engX1 = Math.max(engX0 + 7, Math.min(radX0 - 5, Math.round(bayX0 + (bayX1 - bayX0) * 0.48)))
+    const engX1 = Math.max(engX0 + 7, Math.min(radX0 - 6, Math.round(bayX0 + (bayX1 - bayX0) * 0.46)))
     const engY0 = railY0 + 1
-    const engY1 = Math.min(beltY - 4, Math.max(engY0 + 10, Math.round(h * 0.48)))
-    const engHalfZ = Math.max(3, Math.min(Math.floor((innerZ1 - innerZ0) * 0.24), Math.round(d * 0.11)))
+    const engY1 = Math.min(beltY - 4, Math.max(engY0 + 10, Math.round(h * 0.46)))
+    const engHalfZ = Math.max(3, Math.min(Math.floor((innerZ1 - innerZ0) * 0.21), Math.round(d * 0.095)))
     const engZ0 = Math.round(midZ - engHalfZ)
     const engZ1 = Math.round(midZ + engHalfZ)
     const engSpanX = Math.max(4, engX1 - engX0 + 1)
     for (let y = engY0; y <= engY1; y++) {
       const isSump = y < engY0 + 3
       const isHead = y >= engY1 - 3
+      const isHeadSeam = y === engY1 - 4
       const narrow = shaped ? (isSump ? Math.max(1, engY0 + 3 - y) : isHead ? 1 : 0) : isSump ? 1 : 0
       const endInset = shaped && (y === engY0 || y === engY1) ? 1 : 0
       for (let z = engZ0 + narrow; z <= engZ1 - narrow; z++) {
         const dzMid = Math.abs(z - midZ)
+        const isFlank = z === engZ0 + narrow || z === engZ1 - narrow
         for (let x = engX0 + endInset; x <= engX1 - endInset; x++) {
-          let kind = isSump ? CHASSIS_KINDS.sump : isHead ? CHASSIS_KINDS.cylinderHead : CHASSIS_KINDS.engineBlock
+          // Carve horizontal crankcase cooling ribs and a recessed head-gasket groove along the outer block flanks
+          // so the engine reads as cast machined machinery rather than a flat solid box.
+          if (shaped && !isSump && isFlank) {
+            if (isHeadSeam) continue
+            if (!isHead && ((y - engY0) & 1) === 1 && ((x - engX0) & 1) === 0) continue
+          }
+          let kind = isSump
+            ? CHASSIS_KINDS.sump
+            : isHead
+              ? CHASSIS_KINDS.cylinderHead
+              : (isFlank && ((y - engY0) & 1) === 0 ? CHASSIS_KINDS.engineRib : CHASSIS_KINDS.engineBlock)
           if (!shaped && !isSump && dzMid <= Math.max(2, engHalfZ - 1.3) && y >= engY0 + 4) {
-            // 4 hollow inline cylinder bore chambers with gleaming steel piston crowns & deep cutaway cavities
-            // so any vertical slice through the engine block reveals unmistakable 3D mechanical depth!
             const phase = ((x - engX0) * 4) / engSpanX
             const inBore = Math.abs(phase - Math.floor(phase) - 0.5) < 0.36
             if (inBore) {
-              if (y >= engY1 - 4 && y <= engY1 - 2 && dzMid <= Math.max(1.2, engHalfZ - 2.1)) continue // hollow upper combustion chamber!
+              if (y >= engY1 - 4 && y <= engY1 - 2 && dzMid <= Math.max(1.2, engHalfZ - 2.1)) continue
               if (y >= engY1 - 6 && y <= engY1 - 5) {
                 kind = CHASSIS_KINDS.piston
               } else if (y < engY1 - 6 && dzMid > 0.8 && dzMid <= Math.max(1.5, engHalfZ - 1.8)) {
-                continue // recessed crankcase pocket flanking steel connecting-rod journal!
+                continue
               } else {
                 kind = CHASSIS_KINDS.cylinderBore
               }
@@ -748,28 +762,33 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
       }
     }
 
-    // Protruding 3D front accessory drive (stepped crank, alternator & water-pump pulleys + dark serpentine belt)
-    // standing 1-2 cells proud of the front of the engine block inside the open bay!
+    // Protruding 3D front accessory drive (stepped crank, alternator & water-pump pulleys + matte black serpentine belt
+    // + ribbed aluminum alternator housing) standing 1-3 cells proud of the front of the engine block with dark air clearance!
     for (let y = engY0 + 2; y <= engY1; y++) {
-      for (let z = engZ0 - 1; z <= engZ1 + 1; z++) {
+      for (let z = engZ0 - 2; z <= engZ1 + 2; z++) {
         const dCrank = Math.hypot(y - (engY0 + 4.5), z - midZ)
-        const dAlt = Math.hypot(y - (engY1 - 2.0), z - (midZ + Math.max(2.5, engHalfZ)))
-        const dWp = Math.hypot(y - (engY1 - 3.0), z - (midZ - Math.max(2.0, engHalfZ - 0.5)))
+        const dAlt = Math.hypot(y - (engY1 - 2.0), z - (midZ + Math.max(2.5, engHalfZ + 0.5)))
+        const dWp = Math.hypot(y - (engY1 - 3.0), z - (midZ - Math.max(2.0, engHalfZ)))
         if (dCrank <= 2.4 || dAlt <= 1.9 || dWp <= 1.9) {
           setCell(engX1 + 1, y, z, CHASSIS_KINDS.pulley, 'engine')
-          if (dCrank <= 1.2 || dAlt <= 1.0 || dWp <= 1.0) setCell(engX1 + 2, y, z, CHASSIS_KINDS.valveRib, 'engine')
-        } else if (Math.abs(z - midZ) <= engHalfZ + 0.5 && y >= engY0 + 4 && y <= engY1 - 2) {
+          if (dCrank <= 1.3 || dAlt <= 1.1 || dWp <= 1.1) setCell(engX1 + 2, y, z, CHASSIS_KINDS.engineRib, 'engine')
+        } else if (Math.abs(z - midZ) <= engHalfZ + 0.8 && y >= engY0 + 4 && y <= engY1 - 2) {
           // Thin triangular serpentine belt edges connecting crank to upper pulleys
-          const leftBeltZ = midZ - (engHalfZ - 0.5) * ((y - (engY0 + 4)) / Math.max(1, engY1 - engY0 - 6))
-          const rightBeltZ = midZ + engHalfZ * ((y - (engY0 + 4)) / Math.max(1, engY1 - engY0 - 6))
-          if (Math.abs(z - leftBeltZ) < 0.9 || Math.abs(z - rightBeltZ) < 0.9) {
+          const leftBeltZ = midZ - (engHalfZ - 0.3) * ((y - (engY0 + 4)) / Math.max(1, engY1 - engY0 - 6))
+          const rightBeltZ = midZ + (engHalfZ + 0.4) * ((y - (engY0 + 4)) / Math.max(1, engY1 - engY0 - 6))
+          if (Math.abs(z - leftBeltZ) < 0.85 || Math.abs(z - rightBeltZ) < 0.85) {
             setCell(engX1 + 1, y, z, CHASSIS_KINDS.belt, 'engine')
           }
         }
       }
     }
+    // Finned aluminum alternator cylinder tucked beside the front right of the engine block
+    const altZ0 = Math.min(innerZ1 - 2, engZ1 + 1)
+    const altZ1 = Math.min(innerZ1 - 1, altZ0 + 2)
+    fillBox(engX1 - 3, engX1, Math.max(engY0 + 5, engY1 - 4), engY1 - 1, altZ0, altZ1, CHASSIS_KINDS.cylinderHead, 'engine')
 
-    // Sculpted twin-cam crimson performance valve cover + 4 distinct raised silver ignition coil packs & twin cam ribs.
+    // Sculpted dark charcoal-magnesium twin-cam valve cover with chamfered shoulders, recessed central valley,
+    // 4 raised brushed-aluminum ignition coil packs & twin longitudinal machined silver cam ribs (zero toy colors!).
     const vcY0 = engY1 + 1
     const vcY1 = Math.min(beltY, vcY0 + 4)
     const vcZ0 = engZ0
@@ -779,36 +798,38 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
         const dz = Math.abs(z - midZ)
         for (let x = engX0 + 1; x <= engX1 - 1; x++) {
           const phase = ((x - engX0) * 4) / engSpanX
-          const inCoil = Math.abs(phase - Math.floor(phase) - 0.5) < 0.24
-          // Central recessed valley between twin cam covers holding 4 raised silver ignition coil packs!
-          if (y >= vcY1 - 1 && dz < 1.1) {
+          const inCoil = Math.abs(phase - Math.floor(phase) - 0.5) < 0.22
+          // Central recessed valley between twin cam covers holding 4 raised brushed-silver ignition coil packs!
+          if (y >= vcY1 - 1 && dz < 1.2) {
             if (inCoil) setCell(x, y, z, CHASSIS_KINDS.intake, 'valveCover')
             else if (y === vcY1 - 1) setCell(x, y, z, CHASSIS_KINDS.belt, 'valveCover')
             continue
           }
-          // Outer bevel taper on top row so valve cover has sculpted chamfered twin-cam lobes
-          if (y === vcY1 && (dz > engHalfZ - 0.8)) continue
-          const camRib = y === vcY1 && dz >= 1.6 && dz <= 2.6
+          // Outer bevel taper on top row + longitudinal machined cooling grooves between cam lobes
+          if (y === vcY1 && dz > engHalfZ - 0.9) continue
+          if (y === vcY1 && Math.abs(dz - 1.45) < 0.4) continue
+          const camRib = (y === vcY1 && dz >= 1.8 && dz <= 2.7) || (y === vcY1 - 1 && (x === engX0 + 1 || x === engX1 - 1))
           setCell(x, y, z, camRib ? CHASSIS_KINDS.valveRib : CHASSIS_KINDS.valveCover, 'valveCover')
         }
       }
     }
 
-    // 4 distinct curved bright-aluminum intake runners (+z side) arcing into a side plenum with dark air gaps between tubes!
-    const plenZ0 = Math.min(innerZ1 - 2, vcZ1 + 4)
-    const plenZ1 = Math.min(innerZ1 - 1, plenZ0 + 2)
-    fillBox(engX0 + 1, engX1 - 1, engY1 - 2, vcY0 + 1, plenZ0, plenZ1, CHASSIS_KINDS.intake, 'intake')
+    // 4 distinct curved satin-aluminum intake manifold runners (+z side) arcing across real dark air gaps
+    // into a tubular side plenum with clear open shadows between every runner!
+    const plenZ0 = Math.min(innerZ1 - 2, vcZ1 + 5)
+    const plenZ1 = Math.min(innerZ1 - 1, plenZ0 + 1)
+    fillBox(engX0 + 1, engX1 - 1, engY1 - 1, vcY0 + 1, plenZ0, plenZ1, CHASSIS_KINDS.cylinderHead, 'intake')
     for (let c = 0; c < 4; c++) {
       const rx = Math.round(engX0 + 1.5 + ((c + 0.5) / 4) * (engSpanX - 3))
       for (let z = vcZ1 + 1; z <= plenZ0; z++) {
         const t = (z - vcZ1) / Math.max(1, plenZ0 - vcZ1)
-        const arcY = Math.round(vcY0 + 1 + Math.sin(t * Math.PI) * 1.8 - t * 1.2)
-        fillBox(rx, Math.min(engX1 - 1, rx + 1), arcY, arcY + 1, z, z, CHASSIS_KINDS.intake, 'intake')
+        const arcY = Math.round(vcY0 + 1 + Math.sin(t * Math.PI) * 2.1 - t * 1.1)
+        fillBox(rx, rx, arcY, arcY + 1, z, z, CHASSIS_KINDS.intake, 'intake')
       }
     }
 
-    // 4 distinct curved copper-bronze exhaust header tubes (-z side) sweeping down to a lower collector pipe with air gaps!
-    const colZ1 = Math.max(innerZ0 + 1, vcZ0 - 4)
+    // 4 distinct curved heat-tarnished metallic exhaust header tubes (-z side) sweeping down across air gaps into a lower collector pipe!
+    const colZ1 = Math.max(innerZ0 + 1, vcZ0 - 5)
     const colZ0 = Math.max(innerZ0 + 1, colZ1 - 1)
     fillBox(engX0, engX1 - 1, engY0 + 2, engY0 + 4, colZ0, colZ1, CHASSIS_KINDS.exhaust, 'intake')
     for (let c = 0; c < 4; c++) {
@@ -820,24 +841,30 @@ export function buildMechanicalInterior(outsideKinds, size, { powertrain = 'comb
       }
     }
 
-    // Arched upper blue silicone coolant hoses linking cylinder head forward into radiator top tank + bright yellow
-    // translucent coolant expansion reservoir tank & 12V battery with red positive terminal cover (clearly visible on cleave!).
+    // Matte black rubber radiator hoses with bright silver hose-clamp bands linking cylinder head forward to radiator top tank
+    // (carved cleanly across open dark air space — zero toy blue blocks!).
     const hoseZ = Math.round(midZ - Math.max(2, engHalfZ - 1))
-    fillBox(engX1, radX0, vcY0 + 1, Math.min(beltY - 1, vcY0 + 2), hoseZ, hoseZ + 1, CHASSIS_KINDS.coolantHose, 'radiator')
-    const hoseZ2 = Math.round(midZ + Math.max(2, engHalfZ - 1))
-    fillBox(engX1, radX0, engY1 - 2, engY1 - 1, hoseZ2, hoseZ2 + 1, CHASSIS_KINDS.coolantHose, 'radiator')
-
-    // Translucent yellow coolant expansion reservoir (+z wing) & 12V battery with red positive cap (-z wing).
-    const airX0 = Math.max(engX0 + 2, engX1 - 3), airX1 = Math.min(radX0 - 1, engX1 + 3)
-    if (innerZ1 - plenZ1 >= 2) {
-      fillBox(airX0, airX1, engY0 + 4, Math.min(beltY - 2, engY0 + 10), Math.max(plenZ0, innerZ1 - 6), innerZ1 - 1, CHASSIS_KINDS.coolantTank, 'intake')
-      fillBox(airX0 + 1, airX0 + 2, Math.min(beltY - 1, engY0 + 11), Math.min(beltY - 1, engY0 + 11), Math.max(plenZ0 + 1, innerZ1 - 4), Math.max(plenZ0 + 2, innerZ1 - 3), CHASSIS_KINDS.belt, 'intake')
+    for (let x = engX1; x <= radX0; x++) {
+      const isClamp = x === engX1 + 1 || x === radX0 - 1
+      fillBox(x, x, vcY0, Math.min(beltY - 1, vcY0 + 1), hoseZ, hoseZ + 1, isClamp ? CHASSIS_KINDS.hoseClamp : CHASSIS_KINDS.coolantHose, 'radiator')
     }
-    const batX0 = bayX0 + 1, batX1 = Math.min(engX1, batX0 + 6)
+    const hoseZ2 = Math.round(midZ + Math.max(2, engHalfZ - 1))
+    for (let x = engX1; x <= radX0; x++) {
+      const isClamp = x === engX1 + 1 || x === radX0 - 1
+      fillBox(x, x, engY1 - 2, engY1 - 1, hoseZ2, hoseZ2 + 1, isClamp ? CHASSIS_KINDS.hoseClamp : CHASSIS_KINDS.coolantHose, 'radiator')
+    }
+
+    // Matte dark coolant expansion reservoir (+z wing) & matte black 12V battery with metallic terminals (-z wing).
+    const airX0 = Math.max(engX0 + 2, engX1 - 3), airX1 = Math.min(radX0 - 2, engX1 + 2)
+    if (innerZ1 - plenZ1 >= 2) {
+      fillBox(airX0, airX1, engY0 + 4, Math.min(beltY - 2, engY0 + 9), Math.max(plenZ0 + 1, innerZ1 - 5), innerZ1 - 1, CHASSIS_KINDS.coolantTank, 'intake')
+      fillBox(airX0 + 1, airX0 + 2, Math.min(beltY - 1, engY0 + 10), Math.min(beltY - 1, engY0 + 10), Math.max(plenZ0 + 2, innerZ1 - 4), Math.max(plenZ0 + 3, innerZ1 - 3), CHASSIS_KINDS.belt, 'intake')
+    }
+    const batX0 = bayX0 + 1, batX1 = Math.min(engX1 - 1, batX0 + 5)
     if (colZ0 - innerZ0 >= 2) {
-      const batY1 = Math.min(beltY - 2, engY0 + 9)
-      fillBox(batX0, batX1, engY0 + 2, batY1, innerZ0 + 1, Math.min(colZ0 - 1, innerZ0 + 6), CHASSIS_KINDS.battery, 'intake')
-      fillBox(batX0 + 1, batX0 + 3, batY1 + 1, batY1 + 1, innerZ0 + 2, innerZ0 + 3, CHASSIS_KINDS.batteryPos, 'intake')
+      const batY1 = Math.min(beltY - 2, engY0 + 8)
+      fillBox(batX0, batX1, engY0 + 2, batY1, innerZ0 + 1, Math.min(colZ0 - 1, innerZ0 + 5), CHASSIS_KINDS.battery, 'intake')
+      fillBox(batX0 + 1, batX0 + 2, batY1 + 1, batY1 + 1, innerZ0 + 2, innerZ0 + 3, CHASSIS_KINDS.batteryPos, 'intake')
       fillBox(batX1 - 2, batX1 - 1, batY1 + 1, batY1 + 1, innerZ0 + 2, innerZ0 + 3, CHASSIS_KINDS.intake, 'intake')
     }
   }

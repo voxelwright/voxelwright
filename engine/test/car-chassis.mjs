@@ -150,6 +150,8 @@ test('hero combustion owns only newly authored internal cells and varies engine 
     if (!res.authored[i]) continue
     authored++
     assert.notEqual(res.kinds[i], 1292)
+    assert.notEqual(res.kinds[i], k(STEEL, 16 + 0 * 10 + 4), 'combustion bay must not use toy red valve cover')
+    assert.notEqual(res.kinds[i], k(PLASTER, 16 + 16 * 10 + 4), 'combustion bay must not use toy blue hoses')
     if (![CHASSIS_KINDS.sump, CHASSIS_KINDS.engineBlock, CHASSIS_KINDS.cylinderHead].includes(res.kinds[i])) continue
     const section = sections.get(y) ?? new Set()
     section.add(x + w * z)

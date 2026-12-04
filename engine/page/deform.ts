@@ -57,8 +57,8 @@ function distanceToCabin(p: ArrayLike<number>, box: Float64Array) {
   return Math.hypot(Math.max(box[0] - p[0], 0, p[0] - box[3]), Math.max(box[1] - p[1], 0, p[1] - box[4]), Math.max(box[2] - p[2], 0, p[2] - box[5]))
 }
 /** No moving support ball, even after displacement, can enter the survival box:
- * radius <= .8 * distance, depth <= .2 * radius, displacement <= depth (the 1.18 factor is conservative). Thus
- * radius + 1.18 * depth < distance. Composition preserves this for all six dents.
+ * radius <= .65 * distance, depth <= .36 * radius, displacement <= depth (the 1.18 factor is conservative). Thus
+ * radius + 1.18 * depth <= 0.926 * distance < distance. Composition preserves this for all six dents.
  * At this depth the compression and the lower-panel drop both preserve orientation.
  * This deliberately gives up crumpling right against/inside the cabin, without
  * needing extra uniform fields. Supply the seat/head envelope INCLUDING camera travel.
@@ -69,8 +69,8 @@ function protect(d: Dent, s: DeformState) {
   // Cosmetic-only impacts keep their footprint: a windshield can crack without
   // moving any glass/metal into the seat. status supplies aggregate wear intensity.
   if (distance < 0.0001) { d.depth = 0; return }
-  d.radius = Math.min(d.radius, distance * 0.8)
-  d.depth = Math.min(d.depth, d.radius * 0.2)
+  d.radius = Math.min(d.radius, distance * 0.65)
+  d.depth = Math.min(d.depth, d.radius * 0.36)
 }
 /** Budget only connected swept supports. Disjoint panels retain their full budget.
  * If a new dent joins two damaged regions, redistribute their depth to preserve the

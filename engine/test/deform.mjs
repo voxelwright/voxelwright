@@ -114,7 +114,7 @@ function safe(s) {
   for (let i = 0; i < s.dentCount; i++) {
     const d = s.dents[i], distance = distBox([...d.center], s.cabin)
     if (d.depth > 0) assert.ok(d.radius + 1.18 * d.depth <= distance + 1e-8)
-    assert.ok(d.depth <= d.radius * 0.2 + 1e-10)
+    assert.ok(d.depth <= d.radius * 0.36 + 1e-10)
     total += d.depth
   }
   // Independent graph traversal of swept supports: each connected component

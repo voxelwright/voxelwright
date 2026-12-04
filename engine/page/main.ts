@@ -1447,7 +1447,7 @@ async function main() {
     {
       const tSec = (performance.now() - started) * 0.001
       const flicker = 0.84 + 0.16 * Math.sin(tSec * 19.3) * Math.cos(tSec * 11.7)
-      const dayMul = 0.58 + 0.42 * march.lights
+      const dayMul = 0.14 + 0.86 * march.lights
       for (const ch of alive.chunks()) {
         if (ch.cutKind !== 4) continue
         const p = moving.get(ch.id)
@@ -1463,7 +1463,7 @@ async function main() {
         const fwdZ = fLocal[2] + qw * tz + (qx * ty - qy * tx)
         const fx = p.pos[0] + fwdX * 15, fy = p.pos[1] + fwdY * 15 + 4.8, fz = p.pos[2] + fwdZ * 15
         const pwr = dayMul * flicker
-        march.localLights.addPoint(fx, fy, fz, 9.2 * pwr, 2.85 * pwr, 0.34 * pwr, 38, 11, 0.96, 130, LIGHT_EXTRA)
+        march.localLights.addPoint(fx, fy, fz, 3.6 * pwr, 1.35 * pwr, 0.24 * pwr, 22, 5.5, 0.85, 130, LIGHT_EXTRA)
       }
     }
     if (BAY_ON && march.lights > 0.02) {
@@ -3116,18 +3116,19 @@ async function main() {
       const p = ch.piece
       if (!p?.pos) continue
       const q = p.rot
-      const invPer = 1 / Math.max(1, ch.per)
-      const hx = (ch.size[0] * invPer) * 0.5, hy = (ch.size[1] * invPer) * 0.5, hz = (ch.size[2] * invPer) * 0.5
-      // Transform local box center [hx, hy, hz] by piece quaternion to world coordinates.
+      const cell = p.cell > 0 ? p.cell : 1 / Math.max(1, ch.per)
+      const hx = (ch.size[0] * cell) * 0.5, hy = (ch.size[1] * cell) * 0.5, hz = (ch.size[2] * cell) * 0.5
+      // World-space OBB center = p.pos + rot * ((boxCenter - born.com) * cell).
+      const lx = (ch.size[0] * 0.5 - p.born.com[0]) * cell
+      const ly = (ch.size[1] * 0.5 - p.born.com[1]) * cell
+      const lz = (ch.size[2] * 0.5 - p.born.com[2]) * cell
       const [qx, qy, qz, qw] = q
-      const tx = 2 * (qy * hz - qz * hy), ty = 2 * (qz * hx - qx * hz), tz = 2 * (qx * hy - qy * hx)
-      const cx = p.pos[0] + hx + qw * tx + (qy * tz - qz * ty)
-      const cy = p.pos[1] + hy + qw * ty + (qz * tx - qx * tz)
-      const cz = p.pos[2] + hz + qw * tz + (qx * ty - qy * tx)
-      // World-space horizontal extent of the rotated chunk OBB so flipped hoods/doors cast an accurate footprint.
       const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qz * qw), r02 = 2 * (qx * qz + qy * qw)
       const r10 = 2 * (qx * qy + qz * qw), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz - qx * qw)
       const r20 = 2 * (qx * qz - qy * qw), r21 = 2 * (qy * qz + qx * qw), r22 = 1 - 2 * (qx * qx + qy * qy)
+      const cx = p.pos[0] + r00 * lx + r01 * ly + r02 * lz
+      const cy = p.pos[1] + r10 * lx + r11 * ly + r12 * lz
+      const cz = p.pos[2] + r20 * lx + r21 * ly + r22 * lz
       const halfY = Math.abs(r10) * hx + Math.abs(r11) * hy + Math.abs(r12) * hz
       const top = groundUnder(cx, cy + 4, cz)
       const lift = Math.max(0, cy - halfY - top)
@@ -3142,8 +3143,8 @@ async function main() {
       } else if (ch.cutKind === 2) {
         out.push({ at: [cx, cy, cz], yaw, half: [hx, hz] as const, high: halfY * 2, lift })
       } else {
-        // Detached breakaway panel (hood, door, bumper): use world-axis horizontal footprint when rolled/flipped.
-        out.push({ at: [cx, cy, cz], yaw: 0, half: [flatHalfX * 0.92, flatHalfZ * 0.92] as const, high: Math.max(3, halfY * 2), lift })
+        // Detached breakaway panel (hood, door, bumper): grounded contact shadow directly beneath the world-axis OBB footprint.
+        out.push({ at: [cx, cy, cz], yaw: 0, half: [flatHalfX * 0.96, flatHalfZ * 0.96] as const, high: Math.max(2, halfY * 2), lift })
       }
     }
     return out
@@ -3170,11 +3171,11 @@ async function main() {
         ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),
       })
     }
-    // Charred wreck hulks (`cutKind === 4`) keep dark scorched wheels seated cleanly in their wheel wells (#584).
+    // Charred wreck hulks (`cutKind === 4`) keep legible oxidized scorched wheels seated cleanly in their wheel wells (#584).
     const burntLook = {
-      rim: [0.09, 0.085, 0.08] as [number, number, number],
-      caliper: [0.06, 0.055, 0.05] as [number, number, number],
-      cap: [0.03, 0.03, 0.03] as [number, number, number],
+      rim: [0.18, 0.175, 0.17] as [number, number, number],
+      caliper: [0.11, 0.10, 0.095] as [number, number, number],
+      cap: [0.09, 0.088, 0.086] as [number, number, number],
     }
     for (const ch of alive.chunks()) {
       if (ch.cutKind !== 4 || !ch.hulkWheels) continue

@@ -823,26 +823,23 @@ fn evalSolid(in: Out) -> vec4f {
   }
   let ch = clamp(u.texOffChar.w * select(1.0, wbKnobs.fx1.x, wbKnobs.fx1.y > 0.5), 0.0, 1.0);
   if (ch > 0.001) {
-    // Variegated heat-blistered automotive wreck surface: deep carbon soot, pale heat-calcined ash-white roof/hood
-    // blisters, oxidized rust-orange heat rings around the burned engine bay, and exposed scorched bare steel edges!
-    let macroN = deformNoise(in.tex * 0.075);
-    let midN = deformNoise(in.tex * 0.21 + vec3f(4.3, 1.7, 6.2));
-    let fineN = deformNoise(in.tex * 0.58 + vec3f(11.1, 7.4, 3.9));
-    let sootN = macroN * 0.50 + midN * 0.35 + fineN * 0.15;
-    let ashPatch = smoothstep(0.58, 0.80, macroN * 0.65 + midN * 0.35) * smoothstep(0.25, 0.72, max(n.y, 0.0) * 0.75 + 0.25);
-    let rustPatch = smoothstep(0.58, 0.82, deformNoise(in.tex * 0.14 + vec3f(19.2, 5.1, 2.8))) * (1.0 - ashPatch * 0.8);
-    let bareEdge = smoothstep(0.68, 0.86, fineN * 0.6 + midN * 0.4) * select(0.25, 0.85, polished);
-    var scorchCol = mix(vec3f(0.008, 0.008, 0.010), vec3f(0.030, 0.029, 0.028), sootN);
-    scorchCol = mix(scorchCol, vec3f(0.090, 0.028, 0.010), rustPatch * 0.30);
-    scorchCol = mix(scorchCol, vec3f(0.155, 0.150, 0.145), ashPatch * 0.64);
-    scorchCol = mix(scorchCol, vec3f(0.125, 0.130, 0.140), bareEdge * 0.48);
-    let scorchMask = clamp(ch * (0.90 + 0.14 * sootN), 0.0, 1.0);
-    albedo = mix(albedo, vec3f(dot(albedo, vec3f(0.3, 0.6, 0.1))), clamp(ch * 1.15, 0.0, 1.0));
-    albedo = mix(albedo, scorchCol, scorchMask * mix(0.95, 0.98, select(0.0, 1.0, polished)));
-    rough = mix(rough, mix(0.94, 0.44, bareEdge * 0.75), ch);
-    coat *= (1.0 - ch);
-    glazed *= clamp(1.0 - ch * 3.0, 0.0, 1.0);
-    brokenLamp = max(brokenLamp, ch);
+    // Variegated oxidized charcoal-steel burnt wreck surface matched with hero-mesh.ts:
+    // legible dark charcoal-steel, subtle heat-blued temper sheen, and matte pale calcined ash on upward faces.
+    let macroN = deformNoise(in.tex * 0.08);
+    let midN = deformNoise(in.tex * 0.24 + vec3f(4.3, 1.7, 6.2));
+    let fineN = deformNoise(in.tex * 0.65 + vec3f(11.1, 7.4, 3.9));
+    let tone = macroN * 0.50 + midN * 0.35 + fineN * 0.15;
+    let bluePatch = smoothstep(0.48, 0.78, midN);
+    let ashPatch = smoothstep(0.58, 0.82, macroN * 0.65 + midN * 0.35) * smoothstep(0.15, 0.65, max(n.y, 0.0));
+    var scorchCol = mix(vec3f(0.064, 0.066, 0.072), vec3f(0.132, 0.136, 0.144), tone);
+    scorchCol = mix(scorchCol, vec3f(0.082, 0.094, 0.122), bluePatch * 0.36);
+    scorchCol = mix(scorchCol, vec3f(0.158, 0.154, 0.150), ashPatch * 0.54);
+    let charEff = max(ch, select(0.0, 0.88, ch > 0.5));
+    albedo = mix(albedo, scorchCol, charEff);
+    rough = mix(rough, mix(mix(0.48, 0.68, 1.0 - midN), 0.86, ashPatch), charEff);
+    coat *= (1.0 - charEff);
+    glazed *= clamp(1.0 - charEff * 3.0, 0.0, 1.0);
+    brokenLamp = max(brokenLamp, charEff);
   }
   let dbg = (u32(u.ghost) >> 1u) & 7u;
   if (dbg != 0u) {
@@ -1004,7 +1001,7 @@ fn evalSolid(in: Out) -> vec4f {
     }
   }
   if (localLights.info.x > 0u) {
-    let charDamp = select(1.0, 1.0 - ch * 0.12, ch > 0.25);
+    let charDamp = select(1.0, 1.0 - ch * 0.52, ch > 0.25);
     let ptGain = select(1.0, wbKnobs.lighting1.x, wbKnobs.fx1.y > 0.5);
     let localAdd = evalLocalLights(worldP, n, rd, albedo, rough, select(0.0, paintCoat, polished), 0.0) * (charDamp * ptGain);
     col += localAdd;

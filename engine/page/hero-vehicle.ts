@@ -168,6 +168,8 @@ export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined
   const mask = piece.lampMask ?? [1, 1, 1, 1]
   const head = lamps?.[2] ?? 0, tail = lamps?.[0] ?? 0, reverse = lamps?.[1] ?? 0
   const running = piece.charred ? 0 : 0.23
+  const damaged = !piece.charred && (piece.deform?.dentCount ?? 0) > 0
+  const lampOut = (idx: number, base: number) => (damaged && mask[idx] < 0.05 ? -1.0 : base * mask[idx])
   let zone = 0
   const crack = piece.deform?.glassCrack
   if (crack) for (let i = 1; i < crack.length; i++) if (crack[i] > crack[zone]) zone = i
@@ -175,7 +177,7 @@ export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined
   return {
     skin: hero.skin, worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
-    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [(head + 1.65 * running) * mask[0], (head + 1.65 * running) * mask[1], (Math.max(tail, reverse, running) + 0.18 * head) * mask[2], (Math.max(tail, reverse, running) + 0.18 * head) * mask[3]],
+    paintTint: hero.tint, paintMaterialId: hero.paintMaterialId, lampMask: [lampOut(0, head + 1.65 * running), lampOut(1, head + 1.65 * running), lampOut(2, Math.max(tail, reverse, running) + 0.18 * head), lampOut(3, Math.max(tail, reverse, running) + 0.18 * head)],
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,
   }
