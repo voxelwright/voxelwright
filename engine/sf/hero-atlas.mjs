@@ -115,7 +115,7 @@ function lensComponents(exterior, roles, size, geometricNormals) {
   return lampRoles.map((role,face) => role && root(face) === dominant[role] ? role : 0)
 }
 
-export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null, wheelLiners = null, grille = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null }) {
+export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null, wheelLiners = null, grille = null, panelRims = null, glb, normalAxes, size, marks, normalSmoothZones = [], badges = null }) {
   const charts = new Map(), vertices = [], tags = []
   const faces = [], groups = new Map()
   const geometricNormals = [], unitNormals = []
@@ -553,6 +553,8 @@ export function chartHeroMesh({ source, exterior, roles, cabin, engineBay = null
   appendExtra(wheelLiners, 4)
   appendExtra(engineBay, 0)
   appendExtra(grille, 0)
+  // Panel rim return flanges: double-sided (flags = 4) TRIM_MATTE walls tucked under each panel border.
+  appendExtra(panelRims, 4)
 
   const ranges = [], indices = [], layers = Array.from({ length: 7 }, () => ({ triangles: 0, vertices: 0 }))
   const parts = new Array(MAX_HERO_PART_ID + 1).fill(0)

@@ -7,6 +7,24 @@ import type { Piece } from './pieces.ts'
 import type { FootProfile, WheelProfile } from './wheels.ts'
 
 type V3 = readonly [number, number, number]
+export type HeroSubMeshSlot = 'cockpit' | 'engineBay' | 'rim' | 'boltOn'
+export type HeroSubMeshVisibility = 'always' | 'cabin' | 'engineBay' | 'wheel'
+/**
+ * An independent HMS1 buffer mounted on a hero vehicle (#584): a big assembly (cockpit, engine bay, hero rim)
+ * with its own 65,535-vertex u16 space instead of crowding the exterior buffer. Its vertices are baked in the
+ * parent's fine rest grid, so the parent's cleave planes and dents (both evaluated in rest space) line up with
+ * it. `transform` (16 floats, column-major, identity when omitted) maps sub rest space into parent rest space:
+ * the instance draws with `parentWorld · transform`. Planes still test the untransformed sub rest position, so
+ * keep it near identity for anything a cleave can cut.
+ */
+export interface HeroSubMeshDescriptor {
+  readonly slot: HeroSubMeshSlot
+  readonly id: string
+  readonly descriptor: HeroDescriptor
+  readonly transform?: readonly number[]
+  readonly maxDistCells?: number
+  readonly visibility?: HeroSubMeshVisibility
+}
 export interface VehicleHero {
   descriptor: HeroDescriptor
   charts?: readonly HeroChart[]
@@ -14,9 +32,46 @@ export interface VehicleHero {
   wheels?: WheelProfile
   tint?: HeroInstance['paintTint']
   paintMaterialId?: number
+  subMeshes?: readonly HeroSubMeshDescriptor[]
 }
 
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown }, url: string): VehicleHero | undefined {
+const SUB_SLOTS: readonly string[] = ['cockpit', 'engineBay', 'rim', 'boltOn'] satisfies readonly HeroSubMeshSlot[]
+const SUB_VISIBILITY: readonly string[] = ['always', 'cabin', 'engineBay', 'wheel'] satisfies readonly HeroSubMeshVisibility[]
+
+function validHeroDescriptor(d: unknown): d is HeroDescriptor {
+  if (!d || typeof d !== 'object') return false
+  const { version, url, sha256, byteLength } = d as Record<string, unknown>
+  return version === 1 && typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256)
+    && url === `${sha256}.hms` && Number.isSafeInteger(byteLength) && (byteLength as number) > 0
+}
+
+/** Validate `doc.heroSubMeshes` and resolve each sidecar beside the record at `base`. */
+export function parseHeroSubMeshes(raw: unknown, base: URL, url: string): HeroSubMeshDescriptor[] | undefined {
+  if (raw === undefined) return undefined
+  const fail = (why: string) => new Error(`Invalid heroSubMeshes for ${url}: ${why}`)
+  if (!Array.isArray(raw)) throw fail('not an array')
+  const ids = new Set<string>()
+  return raw.map((entry: unknown, i) => {
+    if (!entry || typeof entry !== 'object') throw fail(`entry ${i} is not an object`)
+    const { slot, id, descriptor, transform, maxDistCells, visibility } = entry as Record<string, unknown>
+    if (typeof slot !== 'string' || !SUB_SLOTS.includes(slot)) throw fail(`entry ${i} slot`)
+    if (typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(id) || ids.has(id)) throw fail(`entry ${i} id`)
+    ids.add(id)
+    if (!validHeroDescriptor(descriptor)) throw fail(`entry ${i} descriptor`)
+    if (transform !== undefined && (!Array.isArray(transform) || transform.length !== 16 || !transform.every(Number.isFinite))) throw fail(`entry ${i} transform`)
+    if (maxDistCells !== undefined && !(typeof maxDistCells === 'number' && maxDistCells > 0)) throw fail(`entry ${i} maxDistCells`)
+    if (visibility !== undefined && (typeof visibility !== 'string' || !SUB_VISIBILITY.includes(visibility))) throw fail(`entry ${i} visibility`)
+    return {
+      slot: slot as HeroSubMeshSlot, id,
+      descriptor: { ...descriptor, url: new URL(descriptor.url, base).href },
+      ...(transform ? { transform: [...transform as number[]] } : {}),
+      ...(maxDistCells !== undefined ? { maxDistCells } : {}),
+      ...(visibility ? { visibility: visibility as HeroSubMeshVisibility } : {}),
+    }
+  })
+}
+
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown }, url: string): VehicleHero | undefined {
   if (doc.heroMesh === undefined) return undefined
   const descriptor = doc.heroMesh
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
@@ -30,8 +85,10 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
         || foot.radius <= 0 || foot.width <= 0 || foot.maxBump < 0)) throw new Error(`Invalid hero wheel profile for ${url}`)
     wheels = { feet: feet as FootProfile[] }
   }
-  return { descriptor: { ...descriptor, url: new URL(descriptor.url, new URL(url, location.href)).href },
-    charts: doc.heroCharts, mechanical: doc.mechanical, wheels }
+  const base = new URL(url, location.href)
+  const subMeshes = parseHeroSubMeshes(doc.heroSubMeshes, base, url)
+  return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href },
+    charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}) }
 }
 
 export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x: number, y: number, z: number) => boolean> {
@@ -84,8 +141,15 @@ export function detachedPanelsPartMask(detachedBits: number): number {
   return mask >>> 0
 }
 
+/** A sub-mesh skin forked for one piece, beside the piece's exterior skin. */
+export interface WornHeroSub {
+  readonly sub: HeroSubMeshDescriptor
+  readonly skin: HeroSkin
+}
 export interface WornHero {
   readonly skin: HeroSkin
+  /** Forked sub-mesh skins (#584). Release them with `releaseWornHero`, never one by one. */
+  readonly subs?: readonly WornHeroSub[]
   readonly original: HeroOwnership
   readonly front: number
   readonly tint?: HeroInstance['paintTint']
@@ -95,6 +159,13 @@ export interface WornHero {
   partMask?: number
   planes: HeroPlane[]
   live?: HeroCrop
+}
+
+/** Release a piece's exterior skin and every sub-mesh skin forked with it. */
+export function releaseWornHero(hero: WornHero | undefined) {
+  if (!hero) return
+  hero.skin.release()
+  for (const { skin } of hero.subs ?? []) skin.release()
 }
 
 /** Convert an island's coarse slit to an inward plane in the original fine rest grid. */
@@ -214,4 +285,70 @@ export function heroInstance(piece: Piece, origin: V3): HeroInstance | undefined
     glassCrack: crack?.[zone],
     crackCenter: center ? [center[0] + crop[0], center[1] + crop[1], center[2] + crop[2], 1] : undefined,
   }
+}
+
+export interface HeroSubMeshLod {
+  /** Eye to the vehicle's centre of mass, in world cells. */
+  readonly cameraDistCells: number
+  readonly insideCabin: boolean
+  readonly hoodOpen: boolean
+  readonly doorsOpen: boolean
+  readonly slicedOrWreck: boolean
+}
+
+/** Default distance (world cells) inside which a cabin assembly shows through closed windows. */
+export const HERO_CABIN_SUB_DIST = 90
+
+/** Pure LOD rule for one mounted sub-mesh. */
+export function computeHeroSubMeshVisible(sub: Pick<HeroSubMeshDescriptor, 'visibility' | 'maxDistCells'>, lod: HeroSubMeshLod): boolean {
+  switch (sub.visibility ?? 'always') {
+    case 'engineBay': return lod.hoodOpen || lod.slicedOrWreck
+    case 'cabin': return lod.insideCabin || lod.doorsOpen || lod.cameraDistCells <= (sub.maxDistCells ?? HERO_CABIN_SUB_DIST)
+    case 'always':
+    case 'wheel': return lod.cameraDistCells <= (sub.maxDistCells ?? Infinity)
+  }
+}
+
+const HOOD_BIT = 1 << HERO_PART_ID.HOOD
+const DOOR_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RL) | (1 << HERO_PART_ID.DOOR_RR)
+
+function mul4(a: ArrayLike<number>, b: readonly number[]): number[] {
+  const out = new Array<number>(16)
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    out[c*4 + r] = a[r]*b[c*4] + a[4 + r]*b[c*4 + 1] + a[8 + r]*b[c*4 + 2] + a[12 + r]*b[c*4 + 3]
+  }
+  return out
+}
+
+/**
+ * Instances for every visible sub-mesh mounted on `piece`: the parent pose times the sub's transform, with the
+ * parent's cleave planes, dents and paint, and every part shown. A detached breakaway panel (a subset part mask)
+ * and a blasted-off chunk with no cleave plane (sphere or capsule cut, cropped only by live occupancy, which
+ * sub-meshes are exempt from) carry none, so a flying door or crumb never draws the whole cockpit. Unset LOD fields come from the piece: the eye distance
+ * from `eye` (world cells), the hood and doors from the parent's hidden parts, and slicing from its planes.
+ */
+export function heroSubMeshInstances(piece: Piece, origin: V3,
+  lodState: Partial<HeroSubMeshLod> & { readonly eye?: V3 } = {}): HeroInstance[] {
+  const hero = piece.hero
+  if (!hero?.subs?.length) return []
+  const mask = (hero.partMask ?? HERO_ALL_PARTS) >>> 0
+  if (hero.ejected && (mask !== HERO_ALL_PARTS >>> 0 || hero.planes.length === 0)) return []
+  const parent = heroInstance(piece, origin)
+  if (!parent) return []
+  const eye = lodState.eye
+  const lod: HeroSubMeshLod = {
+    cameraDistCells: lodState.cameraDistCells
+      ?? (eye ? Math.hypot(piece.pos[0] - eye[0], piece.pos[1] - eye[1], piece.pos[2] - eye[2]) : 0),
+    insideCabin: lodState.insideCabin ?? false,
+    hoodOpen: lodState.hoodOpen ?? (mask & HOOD_BIT) === 0,
+    doorsOpen: lodState.doorsOpen ?? (mask & DOOR_BITS) !== DOOR_BITS,
+    slicedOrWreck: lodState.slicedOrWreck ?? (Boolean(hero.hulk) || hero.planes.length > 0 || (piece.charred ?? 0) > 0),
+  }
+  const out: HeroInstance[] = []
+  for (const { sub, skin } of hero.subs) {
+    if (!computeHeroSubMeshVisible(sub, lod)) continue
+    out.push({ ...parent, skin, live: undefined, partMask: HERO_ALL_PARTS,
+      worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat })
+  }
+  return out
 }

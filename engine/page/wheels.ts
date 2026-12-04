@@ -562,7 +562,20 @@ function spoke(m: MeshBuilder, at: (t: number) => readonly [number, number], hal
  *   its cap and five lug nuts.
  * - A brake disc behind the spokes (glows orange-red when hot) and a caliper that does not turn.
  */
-function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
+/** Decode a baked hero rim centre (`bakeHeroRimCenter`): `count` vertices of VERT_FLOATS little-endian f32. */
+export function decodeRimMesh(rim: NonNullable<WheelLook['rimMesh']>): Float32Array<ArrayBuffer> {
+  const binary = atob(rim.dataB64)
+  if (!Number.isSafeInteger(rim.count) || rim.count <= 0 || rim.count % 3 || binary.length !== rim.count * VERT_FLOATS * 4) {
+    throw new Error('Invalid wheel rimMesh')
+  }
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length))
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  const out = new Float32Array(bytes.buffer)
+  if (!out.every(Number.isFinite)) throw new Error('Invalid wheel rimMesh')
+  return out
+}
+
+export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
   const m = makeMeshBuilder()
   const TAU = Math.PI * 2
   const lin = (c: readonly number[]): V3 => [c[0] ** 2.2, c[1] ** 2.2, c[2] ** 2.2]
@@ -679,12 +692,14 @@ function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
   }
 
   // 5. Spokes, dished out towards the lip, wider at the rim than at the hub; a paired look is a V of two arms.
+  // A baked hero rim centre replaces only these procedural spokes; tyre, lip, barrel, rotor and caliper stay.
+  const rimCentre = look.rimMesh ? decodeRimMesh(look.rimMesh) : undefined
   const SPOKES = look.spokes ?? 5
   const r0 = 0.2 * R, r1 = R - 0.03
   const face = (t: number) => 0.398 + 0.057 * t
   const deep = (t: number) => 0.11 - 0.05 * t
   const bend = look.swept ?? 0
-  for (let s = 0; s < SPOKES; s++) {
+  for (let s = 0; s < (rimCentre ? 0 : SPOKES); s++) {
     const ang = (s / SPOKES) * TAU
     if (look.paired) {
       for (const [k, drop] of [[-1, 0], [1, 0.004]] as const) {
@@ -733,7 +748,12 @@ function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
     }
   }
 
-  return m.build()
+  const built = m.build()
+  if (!rimCentre) return built
+  const out = new Float32Array(new ArrayBuffer((built.length + rimCentre.length) * 4))
+  out.set(built)
+  out.set(rimCentre, built.length)
+  return out
 }
 
 // ── Static Wheel-Well Carving for Fine Looks ────────────────────────────────
@@ -1125,8 +1145,19 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   const module = await shader(device, 'wheels', CODE)
   // One mesh a look of wheel (the stock one, and each vehicle's own that it asks for), made the first time it is seen.
   const meshes = new Map<string, { buf: GPUBuffer; count: number; order: number }>()
+  // A baked rim centre is keyed by identity, so its base64 payload is never stringified per frame.
+  const rimKeys = new WeakMap<object, number>()
+  let rimCount = 0
+  const keyOf = (look?: WheelLook) => {
+    if (!look) return ''
+    const { rimMesh, ...rest } = look
+    if (!rimMesh) return JSON.stringify(rest)
+    let rim = rimKeys.get(rimMesh)
+    if (rim === undefined) rimKeys.set(rimMesh, rim = ++rimCount)
+    return `${JSON.stringify(rest)}#rim${rim}`
+  }
   const meshOf = (look?: WheelLook) => {
-    const key = look ? JSON.stringify(look) : ''
+    const key = keyOf(look)
     let m = meshes.get(key)
     if (!m) {
       const mesh = buildWheelMesh(look)

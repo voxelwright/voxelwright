@@ -546,6 +546,9 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   assert.ok(hero.byteLength <= MAX_HMS_BYTES)
   assert.ok(hero.immutableBytes <= MAX_HMS_BYTES)
   assert.ok(hero.triangles >= 12_000 && hero.triangles <= MAX_HMS_TRIANGLES)
+  // Bake-time panel rim flanges ride beside the exterior without crowding the u16 vertex space.
+  assert.ok(hero.panelRimTriangles > 0, 'opening/breakaway panels get rim flanges')
+  assert.ok(hero.vertices <= 63_000, `packed vertices ${hero.vertices} exceed 63,000`)
   assert.ok(hero.layers.every(({ triangles }) => triangles > 0))
   assert.deepEqual(hero.components.map(({ triangles }) => triangles), [321786, 140, 140, 140, 140])
   assert.ok(hero.components.every(({ invalidEdges }) => invalidEdges === 0))

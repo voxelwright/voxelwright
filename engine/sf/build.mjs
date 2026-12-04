@@ -524,6 +524,11 @@ for (const k of realm.kept ?? []) {
       const sidecar = c.heroMesh.url
       if (sidecar !== `${c.heroMesh.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(sidecar)) fail(`Invalid hero sidecar for ${k.file}`)
       copyFileSync(join(dirname(releaseCar), sidecar), join(out, 'sf', dirname(k.file), sidecar))
+      for (const sub of c.heroSubMeshes ?? []) {
+        const url = sub?.descriptor?.url
+        if (url !== `${sub.descriptor.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(url)) fail(`Invalid hero sub-mesh sidecar for ${k.file}`)
+        copyFileSync(join(dirname(releaseCar), url), join(out, 'sf', dirname(k.file), url))
+      }
     }
     writeFileSync(join(out, 'sf', k.file), JSON.stringify({
       name: c.name,
@@ -534,7 +539,7 @@ for (const k of realm.kept ?? []) {
       ...(c.seats ? { seats: c.seats } : {}),
       ...(c.eye ? { eye: c.eye } : {}),
       ...(c.detail ? { detail: c.detail } : {}),
-      ...(c.heroMesh ? { heroMesh: c.heroMesh, heroCharts: c.heroCharts, mechanical: c.mechanical, heroWheels: c.heroWheels } : {}),
+      ...(c.heroMesh ? { heroMesh: c.heroMesh, heroCharts: c.heroCharts, mechanical: c.mechanical, heroWheels: c.heroWheels, ...(c.heroSubMeshes ? { heroSubMeshes: c.heroSubMeshes } : {}) } : {}),
       fine,
     }))
     console.log(`  kept ${k.file}: from release cars/${basename(k.file)} (${c.name}, ${fine.length} fine looks${c.detail ? ', detail atlas' : ''})`)

@@ -11,7 +11,7 @@ import { buildHeroEngineBay, buildHeroExhaustTips, buildHeroWheelArchLiners, mer
 import { buildHeroGrille, recessGrilleCavity } from './hero-grille.mjs'
 import { deriveGenericVehicleCuts, detectVehicleLandmarks } from './hero-landmarks.mjs'
 import {
-  HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology,
+  HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, buildHeroPanelRims, inspectHeroTopology,
   packHeroMesh, prepareAndReduceHeroExterior, quantizeHeroExterior,
 } from './hero-mesh.mjs'
 import { heroViewEvidence, segmentHeroMesh } from './hero-segment.mjs'
@@ -174,6 +174,9 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   const wheelLiners = buildHeroWheelArchLiners({ wells: source.wells, ...resolvedCutSpec.wheelArchLiners })
   const grilleOnly = resolvedCutSpec.grille ? buildHeroGrille(resolvedCutSpec.grille) : null
   const exteriorClean = grilleOnly ? recessGrilleCavity(exterior, resolvedCutSpec.grille) : exterior
+  // Solid inward return flanges along every opening/breakaway panel border (separate double-sided extra).
+  const rimSpec = resolvedCutSpec.panelRims
+  const panelRims = rimSpec === false ? null : buildHeroPanelRims(exteriorClean, rimSpec ?? {})
   // Procedural trim (grille, exhaust tips) shares one draw path through the atlas.
   const grille = mergeHeroExtras(grilleOnly, resolvedCutSpec.exhaustTips ? buildHeroExhaustTips(resolvedCutSpec.exhaustTips) : null)
 
@@ -186,6 +189,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     engineBay,
     wheelLiners,
     grille,
+    panelRims,
     glb,
     normalAxes: baked.normalAxes,
     size: baked.size,
@@ -236,6 +240,8 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
       engineBayTriangles: engineBay.triangles.length,
       wheelLinerTriangles: wheelLiners.triangles.length,
       grilleTriangles: grille?.triangles.length ?? 0,
+      panelRimTriangles: panelRims?.triangles.length ?? 0,
+      panelRimVertices: panelRims?.vertices.length ?? 0,
       cabin: {
         clear: cabin.clear, rays: cabin.rays,
         clear40Cm: cabin.clear40Cm, rays40Cm: cabin.rays40Cm,

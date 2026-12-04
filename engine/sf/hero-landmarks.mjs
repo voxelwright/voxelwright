@@ -445,6 +445,8 @@ export function deriveGenericVehicleCuts(landmarks, overrides = {}) {
     panelRecessCells: overrides.panelRecessCells ?? 0.0,
     fairing: overrides.fairing ? Object.freeze({ ...defaultFairing, ...overrides.fairing }) : defaultFairing,
     reduceTarget: overrides.reduceTarget ?? 42_000,
+    // Every car gets solid rimmed opening/breakaway panels; `false` turns the flanges off.
+    panelRims: overrides.panelRims === false ? false : Object.freeze({ depth: 0.55, inset: 0.08, ...(overrides.panelRims ?? {}) }),
     undertrayClips: Object.freeze([...(overrides.undertrayClips ?? [])]),
     cuts,
     grille: overrides.grille ?? null,

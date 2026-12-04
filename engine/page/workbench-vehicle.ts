@@ -1,4 +1,4 @@
-import { heroInstance, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 import { palette } from './march.ts'
 // Vehicle Workbench adapter (#630): specialized vehicle inspection, destruction staging,
 // camera presets, and lighting states built atop the generalized Asset Workbench (`workbench.ts`).
@@ -48,6 +48,7 @@ interface VehicleAssetDoc {
   heroCharts?: VehicleHero['charts']
   mechanical?: unknown
   heroWheels?: unknown
+  heroSubMeshes?: unknown
   looks?: VehicleLookSpec[]
   fine?: VehicleLookSpec[]
   variants?: { name: string; body: number[]; looks: number[][] }[]
@@ -402,7 +403,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         inspectHero() {
           return [st.primaryPiece, ...alive.chunks().filter(c => c.parentId === st.thing.id).map(c => c.piece)].flatMap(piece => {
             const instance = piece && heroInstance(piece, [0, 0, 0])
-            return instance ? [instance] : []
+            return instance ? [instance, ...heroSubMeshInstances(piece, [0, 0, 0])] : []
           })
         },
 

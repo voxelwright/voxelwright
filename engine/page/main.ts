@@ -1,5 +1,5 @@
 import { createHeroRenderer, HERO_SOOT, type HeroFrame, type HeroRenderer } from './hero-mesh.ts'
-import { heroInstance, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 // The engine's page (#140): a generated city of 10 cm cells, flown through. Raw WebGPU, the
 // core as wasm in workers, nothing else.
 //
@@ -1994,7 +1994,9 @@ async function main() {
               || Math.abs(dot(camera.up)) > Math.max(0, depth) * camera.tanHalf + radius * 2
               || Math.abs(dot(camera.right)) > Math.max(0, depth) * camera.tanHalf * target.size[0] / target.size[1] + radius * 2) return []
           const instance = heroInstance(p, origin)
-          return instance ? [{ instance, depth }] : []
+          if (!instance) return []
+          // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
+          return [instance, ...heroSubMeshInstances(p, origin, { eye: camera.eye })].map(instance => ({ instance, depth }))
         }).sort((a, b) => b.depth - a.depth)
         if (!instances.length) return undefined
         const frame = heroRenderer.prepare({
@@ -4565,7 +4567,7 @@ async function main() {
   /** A kept thing as sf/kept.mjs writes it: its body's cells and each part of its look as a palette and runs. */
   type Runs = { palette: number[]; runs: string; roles?: string[] }
   type KeptLook = Runs & { size: [number, number, number]; per: number; low: [number, number, number]; surface?: string }
-  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; detail?: { png: string }; fine?: KeptLook[]; looks?: KeptLook[]; heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown }
+  type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & { body: Runs; detail?: { png: string }; fine?: KeptLook[]; looks?: KeptLook[]; heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown }
   /** Runs (a count and which of the palette, each unsigned LEB128, in base64) as `n` cells; throws where they do not fill exactly `n`. */
   const unrun = <T extends Int32Array | Uint16Array>(r: Runs, n: number, As: { new (n: number): T }): T => {
     const bytes = Uint8Array.from(atob(r.runs), (c) => c.charCodeAt(0)), out = new As(n)

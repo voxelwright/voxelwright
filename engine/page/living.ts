@@ -1,6 +1,6 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
-import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, updateHeroOccupancy, type VehicleHero, type HeroOwnership } from './hero-vehicle.ts'
+import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, updateHeroOccupancy, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
 // bodies/living.rs), that a person can get on and drive. The page decides nothing about how it
@@ -57,7 +57,9 @@ export interface Motor { front: number; grip: number; power: number; top: number
  * of its middle, of the wheel's radius: a swept one is a blade, narrow at the hub), their colour and the brake caliper's (sRGB, 0 to 1), the hub cap's, and how much of the
  * wheel the rim is (0.64 a tall tyre; 0.72 a low one). Left out, the stock five silver spokes and red calipers.
  */
-export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; wide?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number }
+export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; wide?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number
+  /** One baked hero rim centre (`bakeHeroRimCenter`, VERT_FLOATS = 15 per vertex, base64 little-endian f32) drawn on all four wheels in place of the procedural spokes. */
+  rimMesh?: { count: number; dataB64: string } }
 /** The motor's numbers in the order the core reads them (with optional trailing `[sport, heavy]` traits). */
 export const numbers = (m: Motor) => Float32Array.from([
   m.front, m.grip, m.power, m.top, m.steer, m.hover, m.lift, m.upright, m.turns, m.jump, m.tough,
@@ -830,8 +832,10 @@ export function living(o: {
     detail?: number
   }
   interface OrigSkin {
-    hero?: { root: HeroSkin; original: HeroOwnership; paint: Pick<VehicleHero, 'tint' | 'paintMaterialId'> }
+    hero?: { root: HeroSkin; subs: { sub: HeroSubMeshDescriptor; root: HeroSkin }[]; original: HeroOwnership; paint: Pick<VehicleHero, 'tint' | 'paintMaterialId'> }
     heroGeneration?: number
+    /** Renderer ids of the sub-mesh roots loading or loaded under `heroGeneration`, so a release cancels them too. */
+    heroSubIds?: string[]
     exteriorAir?: Uint8Array
     kinds: Uint16Array
     size: [number, number, number]
@@ -907,6 +911,9 @@ export function living(o: {
   let heroGeneration = 0
   let heroRenderer: HeroRenderer | undefined
   const rootId = (id: number) => `vehicle-root:${id}`
+  // Sub-mesh skins get their own ids: roots per thing and sub index, forks per piece and sub index.
+  const subRootId = (id: number, index: number) => `${rootId(id)}:sub:${index}`
+  const subPieceId = (id: number, index: number) => `vehicle-sub:${id}:${index}`
   const heroStatus = new WeakMap<Thing, { status: 'loading' | 'ready' | 'failed'; error?: string }>()
   const chunkSkins = new Map<number, ChunkSkin>()
   const smolderingWrecks = new Map<number, { age: number; maxAge: number; hoodFromCom: [number, number, number] }>()
@@ -972,8 +979,11 @@ export function living(o: {
     return w.surface
   }
   const releaseHero = (id: number, orig: OrigSkin | undefined) => {
-    if (orig?.heroGeneration !== undefined) heroRenderer?.releaseSkin(rootId(id), orig.heroGeneration)
-    if (orig) { orig.hero = undefined; orig.heroGeneration = undefined }
+    if (orig?.heroGeneration !== undefined) {
+      heroRenderer?.releaseSkin(rootId(id), orig.heroGeneration)
+      for (const subId of orig.heroSubIds ?? []) heroRenderer?.releaseSkin(subId, orig.heroGeneration)
+    }
+    if (orig) { orig.hero = undefined; orig.heroGeneration = undefined; orig.heroSubIds = undefined }
   }
   const attachHero = (
     piece: Piece,
@@ -981,14 +991,19 @@ export function living(o: {
     id: number,
     ejected = false,
     planes: HeroPlane[] = [],
-    parent?: HeroSkin,
+    parent?: WornHero,
     partMask?: number,
     hulk = false,
   ) => {
     if (!orig.hero || !heroRenderer || !piece.skin) return
-    piece.hero?.skin.release()
-    const skin = heroRenderer.forkSkin(parent ?? orig.hero.root, id, ++heroGeneration)
-    piece.hero = { skin, original: orig.hero.original, front: orig.front, ...orig.hero.paint, ejected, hulk, partMask, planes }
+    releaseWornHero(piece.hero)
+    piece.hero = undefined
+    const renderer = heroRenderer
+    const skin = renderer.forkSkin(parent?.skin ?? orig.hero.root, id, ++heroGeneration)
+    // Each sub-mesh forks beside the exterior with the same generation lifecycle (#584).
+    const subs = orig.hero.subs.map(({ sub, root }, i) => ({ sub,
+      skin: renderer.forkSkin(parent?.subs?.find(s => s.sub.id === sub.id)?.skin ?? root, subPieceId(id, i), ++heroGeneration) }))
+    piece.hero = { skin, ...(subs.length ? { subs } : {}), original: orig.hero.original, front: orig.front, ...orig.hero.paint, ejected, hulk, partMask, planes }
     // Burned wreck hulks use explicit HMS1 partMask (stripping GLASS_FIXED + detached panels along authored
     // curve-sliced seams), so skip coarse occupancy cropping on initial hulk creation.
     if (!hulk) updateHeroOccupancy(piece, piece.skin, piece.born.size)
@@ -1000,6 +1015,9 @@ export function living(o: {
     releaseHero(thing.id, orig)
     const generation = ++heroGeneration
     orig.heroGeneration = generation
+    // Rims draw through the wheel mesh (`WheelLook.rimMesh`), not as HMS1 sub-skins.
+    const subConfigs = (config.subMeshes ?? []).filter(sub => sub.slot !== 'rim')
+    orig.heroSubIds = subConfigs.map((_, i) => subRootId(thing.id, i))
     heroStatus.set(thing, { status: 'loading' })
     const current = () => origSkins.get(thing.id) === orig && orig.heroGeneration === generation
     void (async () => {
@@ -1008,11 +1026,22 @@ export function living(o: {
         const [renderer, mechanical] = await Promise.all([o.heroRenderer(), mechanicalOwnership(config.mechanical, orig.size)])
         if (!current()) return
         heroRenderer = renderer
-        const root = await renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline: orig })
-        if (!current()) { root.release(); return }
+        // Sub-mesh buffers share the parent's fine rest grid, so the parent baseline sizes their heat and occupancy.
+        const settled = await Promise.allSettled([
+          renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline: orig }),
+          ...subConfigs.map((sub, i) => renderer.loadSkin(subRootId(thing.id, i), generation, { descriptor: sub.descriptor, baseline: orig })),
+        ])
+        const loaded = settled.flatMap(r => r.status === 'fulfilled' ? [r.value] : [])
+        const failed = settled.find(r => r.status === 'rejected')
+        if (!current() || failed) {
+          for (const skin of loaded) skin.release()
+          if (failed) throw failed.reason
+          return
+        }
+        const [root, ...subRoots] = loaded
         const cabinSill = thing.eye ? (thing.eye[1] - orig.low[1] - 2.5) * orig.per : 0
         orig.exteriorAir ??= outsideAir(orig.kinds, orig.size)
-        orig.hero = { root, paint: { tint: config.tint, paintMaterialId: config.paintMaterialId }, original: { kinds: orig.kinds, size: orig.size, mechanical,
+        orig.hero = { root, subs: subConfigs.map((sub, i) => ({ sub, root: subRoots[i] })), paint: { tint: config.tint, paintMaterialId: config.paintMaterialId }, original: { kinds: orig.kinds, size: orig.size, mechanical,
           exteriorAir: orig.exteriorAir, cabinSill } }
         const worn = looks.get(thing)?.[0]
         if (config.wheels && orig.motor.feet.length === config.wheels.feet.length) {
@@ -1153,7 +1182,7 @@ export function living(o: {
     })
     const orig = origSkins.get(thing.id)
     const primary = worn?.[0]
-    if (orig && primary?.piece.hero) { primary.piece.hero.skin.release(); primary.piece.hero = undefined }
+    if (orig && primary?.piece.hero) { releaseWornHero(primary.piece.hero); primary.piece.hero = undefined }
     if (orig && primary && (primary.kinds !== orig.kinds || primary.shatteredGlass !== 0 || primary.piece.texOffset || primary.piece.charred)) {
       primary.low = [...orig.low]
       primary.shatteredGlass = 0
@@ -2155,7 +2184,7 @@ export function living(o: {
         const heroPlanes = plane ? [plane] : []
         // look() creates the stock mesh. The renderer sorts hero-filtered
         // faces lazily on first draw, after the rest offset and planes are set.
-        attachHero(piece, orig, clip.childId, clip.cutKind !== 4, heroPlanes, parentWorn?.piece.hero?.skin ?? chunkSkins.get(clip.parentId)?.piece.hero?.skin, heroPartMask, isHulk)
+        attachHero(piece, orig, clip.childId, clip.cutKind !== 4, heroPlanes, parentWorn?.piece.hero ?? chunkSkins.get(clip.parentId)?.piece.hero, heroPartMask, isHulk)
         chunkSkins.set(clip.childId, {
           heroPlanes,
           heroPartMask,

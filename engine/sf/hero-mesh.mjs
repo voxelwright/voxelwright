@@ -1,6 +1,6 @@
 import { deflateRawSync } from 'node:zlib'
 import { getFineCore } from '../page/fine-core.ts'
-import { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
+import { HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
 export { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
 
 export function stageHeroGeometry(positions, indices) {
@@ -254,6 +254,43 @@ export function prepareAndReduceHeroExterior(positions, indices, labels, spec) {
       parts: new Uint8Array(core.memory.buffer, prtPtr, count).slice(),
     },
   }
+}
+
+/** Opening and breakaway panels whose borders get a rim flange by default. */
+export const HERO_RIM_PART_MASK = [
+  'FRONT_BUMPER', 'REAR_BUMPER', 'HOOD', 'TAILGATE', 'DOOR_FL', 'DOOR_FR', 'DOOR_RL', 'DOOR_RR', 'FENDER_FL', 'FENDER_FR',
+].reduce((mask, name) => (mask | (1 << HERO_PART_ID[name])) >>> 0, 0)
+const TRIM_MATTE = 2
+
+/**
+ * Bake-time panel rim flanges (#584): for every border edge of a masked panel (its twin half-edge
+ * belongs to another part, or it has none), the Rust core emits an inward return-flange quad between
+ * `inset` and `depth` fine cells under the surface, along smoothed per-part vertex normals. The
+ * exterior is only read, so its topology, euler and silhouette are unchanged. Returns an HMS1 extra
+ * (`TRIM_MATTE`, `flags = 4` double-sided and exempt from exterior support culling) or null.
+ */
+export function buildHeroPanelRims(exterior, { depth = 0.55, inset = 0.08, partMask = HERO_RIM_PART_MASK } = {}) {
+  const parts = exterior.parts
+  if (!parts || parts.length * 3 !== exterior.indices.length) throw new Error('hero panel rims need per-face parts')
+  const core = stageHeroGeometry(exterior.positions, exterior.indices)
+  if (!core.hero_panel_rims) throw new Error('hero panel rims require a fresh npm --prefix engine run core')
+  new Uint8Array(core.memory.buffer, core.hero_parts_ptr(), parts.length).set(parts)
+  const count = core.hero_panel_rims(depth, inset, partMask >>> 0) >>> 0
+  if (count === 0xffffffff) throw new Error('hero panel rims rejected the staged exterior or parameters')
+  if (!count) return null
+  const verts = core.hero_rims_vertices()
+  const positions = new Float32Array(core.memory.buffer, core.hero_rims_positions(), verts * 3).slice()
+  const normals = new Float32Array(core.memory.buffer, core.hero_rims_normals(), verts * 3).slice()
+  const indices = new Uint32Array(core.memory.buffer, core.hero_rims_indices(), count * 3).slice()
+  const faceParts = new Uint8Array(core.memory.buffer, core.hero_rims_parts(), count).slice()
+  const vertexPart = new Uint8Array(verts)
+  for (let f = 0; f < count; f++) for (let k = 0; k < 3; k++) vertexPart[indices[f * 3 + k]] = faceParts[f]
+  const vertices = Array.from({ length: verts }, (_, i) => ({
+    p: Array.from(positions.subarray(i * 3, i * 3 + 3)), n: Array.from(normals.subarray(i * 3, i * 3 + 3)),
+    layer: TRIM_MATTE, flags: 4, part: vertexPart[i],
+  }))
+  const triangles = Array.from({ length: count }, (_, f) => ({ ids: Array.from(indices.subarray(f * 3, f * 3 + 3)), layer: TRIM_MATTE }))
+  return { vertices, triangles }
 }
 
 /** Simplify welded exterior geometry in the core's shared fine-grid pose. */

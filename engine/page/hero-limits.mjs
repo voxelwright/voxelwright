@@ -10,10 +10,11 @@ export const HERO_PART_ID = Object.freeze({
   DOOR_FL: 5, DOOR_FR: 6, DOOR_RL: 7, DOOR_RR: 8,
   ENGINE_BAY: 9, COCKPIT: 10, GLASS_FIXED: 11, LAMPS_FRONT: 12, LAMPS_REAR: 13,
   FENDER_FL: 14, FENDER_FR: 15,
-  // Modular standalone sub-mesh slots (cockpit kit, engine bay insert, hero rims, mirrors).
-  MOD_COCKPIT_DASH: 16, MOD_STEERING_WHEEL: 17, MOD_SEAT_FL: 18, MOD_SEAT_FR: 19,
-  MOD_ENGINE_BAY: 20, MOD_RIM: 21, MOD_MIRROR_L: 22, MOD_MIRROR_R: 23,
+  // Tiny exterior bolt-ons only. Big assemblies (cockpit, engine bay, hero rim) are independent
+  // `heroSubMeshes` HMS1 buffers with their own u16 vertex space, never packed into the exterior.
+  BOLT_MIRROR_L: 16, BOLT_MIRROR_R: 17, BOLT_SPOILER: 18, BOLT_ROOF_RAIL_L: 19,
+  BOLT_ROOF_RAIL_R: 20, BOLT_ANTENNA: 21, BOLT_EXHAUST: 22, BOLT_BADGE: 23,
 })
-/** First modular part id. Ids 16..=31 are standalone sub-meshes, never exterior shell. */
+/** First modular part id. Ids 16..=31 never belong to the exterior shell (16..=23 are bolt-ons). */
 export const MODULAR_PART_START = 16
 export const HERO_ALL_PARTS = 0xffffffff

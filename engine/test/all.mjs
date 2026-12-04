@@ -140,6 +140,7 @@ let checks = [
   ['car-destruction', 'node', ['test/car-destruction.mjs'], false],
   ['bake-mesh', 'node', ['test/bake-mesh.mjs'], false],
   ['hero-mesh', 'node', ['test/hero-mesh.mjs'], false],
+  ['hero-modules', 'node', ['test/hero-modules.mjs'], false],
   ['generate-car-glb', 'node', ['test/generate-car-glb.mjs'], false],
   ['workbench-tooling', 'node', ['test/workbench-tooling.mjs'], false],
   ['seated-rider', 'node', ['test/seated-rider.mjs'], false],

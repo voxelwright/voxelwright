@@ -1,4 +1,4 @@
-import { heroFaceCovered, type WornHero } from './hero-vehicle.ts'
+import { heroFaceCovered, releaseWornHero, type WornHero } from './hero-vehicle.ts'
 // A body on its way (#140, #146). While it moves it is not cells of the world, so the rays do
 // not see it: it is drawn as its outside faces, rows of them merged in the core, over the
 // marched picture and tested against its depth. The faces are sent to the GPU once; each frame
@@ -2188,7 +2188,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
             last.slot = piece.slot
           }
           piece.slot = -1
-          piece.hero?.skin.release()
+          releaseWornHero(piece.hero)
           piece.hero = undefined
           piece.skin = undefined
           piece.opening = undefined

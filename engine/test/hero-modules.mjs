@@ -1,0 +1,313 @@
+// Independent hero sub-mesh buffers, LOD rules, the hero rim centre and bake-time panel rim flanges (#584).
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { HERO_ALL_PARTS, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
+import { buildWheelMesh, decodeRimMesh } from '../page/wheels.ts'
+import { computeHeroSubMeshVisible, heroSubMeshInstances, parseHeroSubMeshes, releaseWornHero, vehicleHero } from '../page/hero-vehicle.ts'
+import { writeBakedCar } from '../sf/bake-mesh.mjs'
+import { writePng } from '../sf/detail.mjs'
+import { bakeHeroRimCenter, bakeHeroSubMesh, clusterDecimate } from '../sf/hero-modules.mjs'
+import { buildHeroPanelRims, HERO_RIM_PART_MASK, inspectHeroTopology, packHeroMesh, validateHeroMesh } from '../sf/hero-mesh.mjs'
+
+/** Minimal GLB: one mesh, one primitive per material range, optional UVs and base / metal-rough PNGs. */
+function glb({ positions, indices, uvs = null, materials = [{ name: 'Leather' }], ranges = null, base = null, mr = null }) {
+  const chunks = [], views = [], accessors = []
+  const add = (bytes, accessor) => {
+    const offset = chunks.reduce((n, b) => n + b.length, 0)
+    const padded = Buffer.concat([bytes, Buffer.alloc((4 - bytes.length % 4) % 4)])
+    chunks.push(padded)
+    views.push({ buffer: 0, byteOffset: offset, byteLength: bytes.length })
+    if (accessor) accessors.push({ bufferView: views.length - 1, ...accessor })
+    return accessors.length - 1
+  }
+  const pos = add(Buffer.from(Float32Array.from(positions).buffer), { type: 'VEC3', componentType: 5126, count: positions.length / 3 })
+  const uv = uvs ? add(Buffer.from(Float32Array.from(uvs).buffer), { type: 'VEC2', componentType: 5126, count: uvs.length / 2 }) : undefined
+  const spans = ranges ?? [[0, indices.length / 3, 0]]
+  const primitives = spans.map(([first, count, material]) => ({
+    attributes: { POSITION: pos, ...(uv !== undefined ? { TEXCOORD_0: uv } : {}) },
+    indices: add(Buffer.from(Uint32Array.from(indices.slice(first * 3, (first + count) * 3)).buffer), { type: 'SCALAR', componentType: 5125, count: count * 3 }),
+    material,
+  }))
+  const images = [], textures = []
+  for (const png of [base, mr]) {
+    if (!png) continue
+    add(png)
+    images.push({ bufferView: views.length - 1, mimeType: 'image/png' })
+    textures.push({ source: images.length - 1 })
+  }
+  const pbr = {}
+  if (base) pbr.baseColorTexture = { index: 0 }
+  if (mr) pbr.metallicRoughnessTexture = { index: base ? 1 : 0 }
+  const bin = Buffer.concat(chunks)
+  const doc = {
+    asset: { version: '2.0' }, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }], meshes: [{ primitives }],
+    materials: materials.map((m, i) => ({ ...m, ...(i === 0 ? { pbrMetallicRoughness: pbr } : {}) })),
+    buffers: [{ byteLength: bin.length }], bufferViews: views, accessors, images, textures,
+  }
+  const json = Buffer.from(JSON.stringify(doc).padEnd(Math.ceil(Buffer.byteLength(JSON.stringify(doc)) / 4) * 4))
+  const head = Buffer.alloc(20)
+  head.write('glTF'); head.writeUInt32LE(2, 4); head.writeUInt32LE(28 + json.length + bin.length, 8)
+  head.writeUInt32LE(json.length, 12); head.write('JSON', 16)
+  const binHead = Buffer.alloc(8)
+  binHead.writeUInt32LE(bin.length); binHead.write('BIN\0', 4)
+  return Buffer.concat([head, json, binHead, bin])
+}
+
+/** Closed, welded, outward-wound subdivided box of side `size` centred on the origin. */
+function closedBox(n, size = 2) {
+  const positions = [], indices = [], ids = new Map()
+  const vid = (x, y, z) => {
+    const key = `${x},${y},${z}`
+    if (!ids.has(key)) { ids.set(key, positions.length / 3); positions.push((x / n - 0.5) * size, (y / n - 0.5) * size, (z / n - 0.5) * size) }
+    return ids.get(key)
+  }
+  const quad = (a, b, c, d) => indices.push(a, b, c, a, c, d)
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    quad(vid(i, j, n), vid(i + 1, j, n), vid(i + 1, j + 1, n), vid(i, j + 1, n))
+    quad(vid(i, j, 0), vid(i, j + 1, 0), vid(i + 1, j + 1, 0), vid(i + 1, j, 0))
+    quad(vid(i, n, j), vid(i, n, j + 1), vid(i + 1, n, j + 1), vid(i + 1, n, j))
+    quad(vid(i, 0, j), vid(i + 1, 0, j), vid(i + 1, 0, j + 1), vid(i, 0, j + 1))
+    quad(vid(n, i, j), vid(n, i + 1, j), vid(n, i + 1, j + 1), vid(n, i, j + 1))
+    quad(vid(0, i, j), vid(0, i, j + 1), vid(0, i + 1, j + 1), vid(0, i + 1, j))
+  }
+  return { positions, indices }
+}
+
+/** Decode the parts of an HMS1 payload the tests check: per-vertex positions and tags, and its triangles. */
+function readHms(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const vertices = view.getUint32(8, true), indexCount = view.getUint32(12, true), ranges = view.getUint32(16, true)
+  const first = 32 + ranges * 16, indexAt = first + vertices * 20
+  const verts = Array.from({ length: vertices }, (_, i) => ({
+    p: [0, 2, 4].map((k) => view.getFloat16(first + i * 20 + k, true)),
+    tags: [16, 17, 18, 19].map((k) => view.getUint8(first + i * 20 + k)),
+  }))
+  const tris = Array.from({ length: indexCount / 3 }, (_, t) => [0, 1, 2].map((k) => view.getUint16(indexAt + (t * 3 + k) * 2, true)))
+  return { verts, tris }
+}
+
+const triNormal = (verts, [a, b, c]) => {
+  const [pa, pb, pc] = [a, b, c].map((i) => verts[i].p)
+  const e = pb.map((x, i) => x - pa[i]), g = pc.map((x, i) => x - pa[i])
+  return [e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]]
+}
+
+test('buildHeroPanelRims emits double-sided TRIM_MATTE flanges on masked panel borders only', () => {
+  const { positions, indices } = closedBox(4, 8)
+  const exterior = { positions: Float32Array.from(positions), indices: Uint32Array.from(indices) }
+  // The left half (x < 0) is the hood; the rest is body.
+  exterior.parts = Uint8Array.from({ length: indices.length / 3 }, (_, f) => {
+    const cx = [0, 1, 2].reduce((s, k) => s + positions[indices[f * 3 + k] * 3], 0) / 3
+    return cx < 0 ? HERO_PART_ID.HOOD : HERO_PART_ID.BODY
+  })
+  const before = Buffer.from(exterior.positions.buffer).toString('hex')
+  const rims = buildHeroPanelRims(exterior)
+  assert.equal(Buffer.from(exterior.positions.buffer).toString('hex'), before, 'the exterior is only read')
+  assert.equal(inspectHeroTopology(exterior.positions, exterior.indices).components[0].euler, 2)
+  assert.equal(rims.triangles.length, 32, '16 seam edges, two triangles each')
+  assert.equal(rims.vertices.length, 32, 'ring vertices shared per (vertex, part)')
+  assert.ok(rims.vertices.every((v) => v.layer === 2 && v.flags === 4 && v.part === HERO_PART_ID.HOOD))
+  for (const { ids } of rims.triangles) {
+    const n = triNormal(rims.vertices, ids)
+    assert.ok(n[0] > 0, 'each flange faces away from the hood, toward the body')
+  }
+  assert.ok(rims.vertices.every((v) => v.p.every((c) => Math.abs(c) < 4)), 'flanges tuck under the surface')
+  assert.deepEqual(buildHeroPanelRims(exterior), rims, 'deterministic')
+  assert.equal(buildHeroPanelRims(exterior, { partMask: 1 << HERO_PART_ID.DOOR_FL }), null)
+  assert.throws(() => buildHeroPanelRims(exterior, { depth: 0.01, inset: 0.08 }), /rejected/)
+  assert.throws(() => buildHeroPanelRims({ ...exterior, parts: undefined }), /per-face parts/)
+  assert.ok((HERO_RIM_PART_MASK & (1 << HERO_PART_ID.BODY)) === 0 && (HERO_RIM_PART_MASK & (1 << HERO_PART_ID.FENDER_FR)) !== 0)
+})
+
+const SEAT_BOX = [100, 120, 10, 30, 10, 26]
+
+test('bakeHeroSubMesh packs an independent HMS1 buffer, reduces by QEM and mirrors across z', () => {
+  const box = closedBox(24, 2)
+  // Translate so the model is off-centre in z, which a mirror must reflect.
+  const bytes = glb({ ...box, materials: [{ name: 'Leather' }] })
+  const left = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'seat-fl', box: SEAT_BOX, targetTris: 1200, visibility: 'cabin', maxDistCells: 80 })
+  const right = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'seat-fr', box: SEAT_BOX, targetTris: 1200, mirrorZ: 45, visibility: 'cabin' })
+  assert.equal(box.indices.length / 3, 6912)
+  assert.equal(left.stats.method, 'qem')
+  assert.ok(left.stats.triangles <= 1200 && left.stats.triangles > 100, JSON.stringify(left.stats))
+  validateHeroMesh(left.bytes)
+  validateHeroMesh(right.bytes)
+  assert.deepEqual([left.slot, left.id, left.visibility, left.maxDistCells], ['cockpit', 'seat-fl', 'cabin', 80])
+  const l = readHms(left.bytes), r = readHms(right.bytes)
+  assert.ok(l.verts.every(({ tags }) => tags[0] === 2 && tags[1] === 4 && tags[2] === 0 && tags[3] === MODULAR_PART_START))
+  const zs = (h) => h.verts.map((v) => v.p[2])
+  const ys = (h) => h.verts.map((v) => v.p[1])
+  assert.ok(Math.min(...zs(l)) >= SEAT_BOX[4] - 0.05 && Math.max(...zs(l)) <= SEAT_BOX[5] + 0.05, 'fits the box in z')
+  assert.ok(Math.abs(Math.min(...ys(l)) - SEAT_BOX[2]) < 0.05, 'rests on y0')
+  assert.ok(Math.abs(Math.min(...zs(r)) - (90 - SEAT_BOX[5])) < 0.06 && Math.abs(Math.max(...zs(r)) - (90 - SEAT_BOX[4])) < 0.06, 'reflected across z = 45')
+  // Winding stays outward after the reflection: every face normal points away from the box centre.
+  for (const h of [l, r]) {
+    const centre = [0, 1, 2].map((k) => h.verts.reduce((s, v) => s + v.p[k], 0) / h.verts.length)
+    const outward = h.tris.filter((t) => {
+      const n = triNormal(h.verts, t)
+      const c = [0, 1, 2].map((k) => t.reduce((s, i) => s + h.verts[i].p[k], 0) / 3 - centre[k])
+      return n[0] * c[0] + n[1] * c[1] + n[2] * c[2] > 0
+    }).length
+    assert.ok(outward / h.tris.length > 0.98, `outward winding ${outward}/${h.tris.length}`)
+  }
+  assert.deepEqual(bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'seat-fl', box: SEAT_BOX, targetTris: 1200 }).bytes, left.bytes, 'deterministic')
+  assert.throws(() => bakeHeroSubMesh(bytes, { slot: 'wing', id: 'x', box: SEAT_BOX }), /slot/)
+  assert.throws(() => bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'x', box: [1, 0, 0, 1, 0, 1] }), /box/)
+})
+
+test('bakeHeroSubMesh falls back to cluster decimation on a non-manifold soup and classifies layers by material', () => {
+  // A fan of 3000 intersecting, duplicated and open strips: no QEM can take it.
+  const positions = [], indices = []
+  for (let i = 0; i < 1500; i++) {
+    const a = i * 0.004, base = positions.length / 3
+    positions.push(Math.cos(a), 0, Math.sin(a), Math.cos(a), 1, Math.sin(a), Math.cos(a + 0.5) * 0.5, 0.5, Math.sin(a + 0.5) * 0.5, 0, 0.5, 0)
+    indices.push(base, base + 1, base + 2, base, base + 3, base + 1)
+  }
+  const bytes = glb({ positions, indices, materials: [{ name: 'Dash plastic' }, { name: 'Chrome trim' }], ranges: [[0, 2000, 0], [2000, 1000, 1]] })
+  const dash = bakeHeroSubMesh(bytes, { slot: 'cockpit', id: 'dash', box: [140, 160, 20, 40, 20, 70], targetTris: 600 })
+  assert.equal(dash.stats.method, 'cluster')
+  assert.ok(dash.stats.triangles <= 600 && dash.stats.triangles > 50, JSON.stringify(dash.stats))
+  validateHeroMesh(dash.bytes)
+  const layers = new Set(readHms(dash.bytes).verts.map((v) => v.tags[0]))
+  assert.deepEqual([...layers].sort(), [2, 3], 'matte dash and chrome trim survive as their own layers')
+  const cluster = clusterDecimate(Float32Array.from(positions), Uint32Array.from(indices), new Uint8Array(indices.length / 3), 200)
+  assert.ok(cluster.indices.length / 3 <= 200)
+  assert.deepEqual(clusterDecimate(Float32Array.from(positions), Uint32Array.from(indices), new Uint8Array(indices.length / 3), 200), cluster)
+})
+
+test('writeBakedCar publishes heroSubMeshes sidecars, omits an empty list and checks existing ones', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-sub-'))
+  try {
+    const box = closedBox(4, 2)
+    const sub = bakeHeroSubMesh(glb(box), { slot: 'engineBay', id: 'engine-i6', box: [150, 175, 14, 30, 30, 60], visibility: 'engineBay' })
+    const mesh = { vertices: Float32Array.of(0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1),
+      ranges: Uint32Array.of(0, 3, 6, 5), tags: Uint8Array.of(6, 0, 5, 0, 6, 0, 5, 0, 6, 0, 5, 0), indices: Uint16Array.of(0, 1, 2), atlas: new Uint8Array(128 * 128 * 4) }
+    const heroBytes = packHeroMesh(mesh)
+    const transform = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 1]
+    writeBakedCar(dir, 'car', { name: 'Fixture', variants: [] }, { heroBytes, heroSubMeshes: [{ ...sub, transform }] })
+    const record = JSON.parse(readFileSync(join(dir, 'car.json')))
+    assert.equal(record.heroSubMeshes.length, 1)
+    const [entry] = record.heroSubMeshes
+    assert.deepEqual([entry.slot, entry.id, entry.visibility, entry.transform], ['engineBay', 'engine-i6', 'engineBay', transform])
+    const sha = createHash('sha256').update(sub.bytes).digest('hex')
+    assert.deepEqual(entry.descriptor, { version: 1, url: `${sha}.hms`, sha256: sha, byteLength: sub.bytes.length })
+    assert.deepEqual(readFileSync(join(dir, entry.descriptor.url)), Buffer.from(sub.bytes))
+    assert.notEqual(entry.descriptor.sha256, record.heroMesh.sha256, 'independent of the exterior buffer')
+    writeBakedCar(dir, 'car', record)
+    assert.throws(() => writeBakedCar(dir, 'car', { ...record, heroSubMeshes: [{ ...entry, descriptor: { ...entry.descriptor, byteLength: 3 } }] }), /does not match/)
+    assert.throws(() => writeBakedCar(dir, 'car2', { name: 'x', variants: [] }, { heroBytes, heroSubMeshes: [sub, sub] }), /duplicate/)
+    writeBakedCar(dir, 'car3', { name: 'x', variants: [], heroSubMeshes: [entry] }, { heroBytes, heroSubMeshes: [] })
+    assert.equal(JSON.parse(readFileSync(join(dir, 'car3.json'))).heroSubMeshes, undefined, 'an empty list is omitted')
+
+    // The page resolves each sidecar beside the record and refuses malformed entries.
+    globalThis.location ??= { href: 'http://localhost/' }
+    const hero = vehicleHero(record, 'http://localhost/cars/car.json')
+    assert.equal(hero.subMeshes[0].descriptor.url, `http://localhost/cars/${sha}.hms`)
+    assert.deepEqual(hero.subMeshes[0].transform, transform)
+    assert.equal(vehicleHero({ heroMesh: record.heroMesh }, 'http://localhost/cars/car.json').subMeshes, undefined)
+    const base = new URL('http://localhost/cars/car.json')
+    for (const bad of [{}, [{ ...entry, slot: 'roof' }], [{ ...entry, transform: [1, 2] }], [{ ...entry, descriptor: { ...entry.descriptor, url: 'x.hms' } }], [entry, entry], [{ ...entry, maxDistCells: -1 }]]) {
+      assert.throws(() => parseHeroSubMeshes(bad, base, 'car.json'), /Invalid heroSubMeshes/)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('computeHeroSubMeshVisible and heroSubMeshInstances follow the LOD rules and the parent pose', () => {
+  const lod = { cameraDistCells: 200, insideCabin: false, hoodOpen: false, doorsOpen: false, slicedOrWreck: false }
+  const bay = { visibility: 'engineBay' }, cabin = { visibility: 'cabin' }, always = {}, far = { maxDistCells: 150 }
+  assert.equal(computeHeroSubMeshVisible(bay, lod), false)
+  assert.equal(computeHeroSubMeshVisible(bay, { ...lod, cameraDistCells: 1 }), false, 'distance never opens the bay')
+  assert.equal(computeHeroSubMeshVisible(bay, { ...lod, hoodOpen: true }), true)
+  assert.equal(computeHeroSubMeshVisible(bay, { ...lod, slicedOrWreck: true }), true)
+  assert.equal(computeHeroSubMeshVisible(cabin, lod), false)
+  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, cameraDistCells: 90 }), true)
+  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, cameraDistCells: 91 }), false)
+  assert.equal(computeHeroSubMeshVisible({ ...cabin, maxDistCells: 120 }, { ...lod, cameraDistCells: 110 }), true)
+  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, insideCabin: true }), true)
+  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, doorsOpen: true }), true)
+  assert.equal(computeHeroSubMeshVisible(always, { ...lod, cameraDistCells: 1e6 }), true)
+  assert.equal(computeHeroSubMeshVisible(far, lod), false)
+  assert.equal(computeHeroSubMeshVisible(far, { ...lod, cameraDistCells: 150 }), true)
+
+  const released = []
+  const skin = (id) => ({ id, release: () => released.push(id) })
+  const subs = [
+    { sub: { slot: 'cockpit', id: 'dash', visibility: 'cabin' }, skin: skin('dash') },
+    { sub: { slot: 'engineBay', id: 'engine', visibility: 'engineBay', transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1] }, skin: skin('engine') },
+  ]
+  const planes = []
+  const piece = {
+    cell: 0.25, rot: [0, 0, 0, 1], pos: [100, 10, 100], born: { com: [0, 0, 0], size: [10, 10, 10] },
+    deform: { dentCount: 0 },
+    hero: { skin: skin('body'), subs, original: {}, front: 0, planes, tint: [1, 0, 0, 1], partMask: HERO_ALL_PARTS },
+  }
+  const at = (eye, more = {}) => heroSubMeshInstances(piece, [0, 0, 0], { eye, ...more })
+  assert.deepEqual(at([100, 10, 300]).map((i) => i.skin.id), [], 'far away, closed: nothing')
+  const near = at([100, 10, 120])
+  assert.deepEqual(near.map((i) => i.skin.id), ['dash'])
+  assert.equal(near[0].planes, planes)
+  assert.equal(near[0].partMask, HERO_ALL_PARTS)
+  assert.deepEqual(near[0].paintTint, [1, 0, 0, 1])
+  assert.equal(near[0].worldMat[12], 100)
+  planes.push([1, 0, 0, -3])
+  assert.deepEqual(at([100, 10, 300]).map((i) => i.skin.id), ['engine'], 'a cleave opens the bay')
+  assert.deepEqual(at([100, 10, 300])[0].planes, [[1, 0, 0, -3]], 'cleave planes follow the parent')
+  planes.length = 0
+  piece.hero.partMask = (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.HOOD)) >>> 0
+  const open = at([100, 10, 300])
+  assert.deepEqual(open.map((i) => i.skin.id), ['engine'], 'a detached hood opens the bay')
+  assert.equal(open[0].worldMat[12], 100 + 5 * 0.25, 'parentWorld · transform')
+  piece.hero.ejected = true
+  assert.deepEqual(at([100, 10, 101]), [], 'a blasted-off chunk with no cleave plane carries no sub-meshes')
+  planes.push([1, 0, 0, -3])
+  piece.hero.partMask = HERO_ALL_PARTS
+  assert.deepEqual(at([100, 10, 101]).map((i) => i.skin.id), ['dash', 'engine'], 'a cleaved half keeps its clipped sub-meshes')
+  piece.hero.partMask = 1 << HERO_PART_ID.DOOR_FL
+  assert.deepEqual(at([100, 10, 101]), [], 'a flying door never draws the cockpit')
+  releaseWornHero(piece.hero)
+  assert.deepEqual(released, ['body', 'dash', 'engine'])
+})
+
+test('bakeHeroRimCenter packs a wheel rim centre that replaces only the procedural spokes', () => {
+  // A 64-segment disc 0.2 thick along x (the thinnest axis becomes the axle).
+  const positions = [], indices = [], uvs = []
+  const seg = 64
+  for (const x of [0, 0.2]) {
+    positions.push(x, 0, 0); uvs.push(0.25, 0.25)
+    for (let i = 0; i < seg; i++) { positions.push(x, 2 * Math.cos(i / seg * 2 * Math.PI), 2 * Math.sin(i / seg * 2 * Math.PI)); uvs.push(0.25, 0.25) }
+  }
+  for (let i = 0; i < seg; i++) {
+    const j = (i + 1) % seg
+    indices.push(0, 1 + j, 1 + i)
+    indices.push(seg + 1, seg + 2 + i, seg + 2 + j)
+    indices.push(1 + i, 1 + j, seg + 2 + j, 1 + i, seg + 2 + j, seg + 2 + i)
+  }
+  const solid = (r, g, b) => writePng(4, 4, Uint8Array.from({ length: 64 }, (_, i) => [r, g, b, 255][i % 4]))
+  const bytes = glb({ positions, indices, uvs, base: solid(200, 200, 210), mr: solid(0, 60, 255) })
+  const rim = bakeHeroRimCenter(bytes, { targetTris: 120 })
+  assert.equal(rim.stats.axle, 'x')
+  assert.ok(rim.count % 3 === 0 && rim.count / 3 <= 120 && rim.count > 0, JSON.stringify(rim.stats))
+  const data = decodeRimMesh(rim)
+  for (let v = 0; v < rim.count; v++) {
+    const o = v * 15
+    assert.ok(Math.hypot(data[o], data[o + 1]) <= 0.72 + 1e-4, 'radial extent within rimRadius')
+    assert.ok(data[o + 2] >= -0.18 - 1e-4 && data[o + 2] <= 0.44 + 1e-4, 'axial depth within the face span')
+    assert.equal(data[o + 9], 1, 'spins with the wheel')
+    assert.ok(Math.abs(data[o + 11] - 1) < 0.01 && data[o + 12] < 0.4, 'metal-rough sampled')
+    assert.equal(data[o + 13], 3, 'machined finish')
+    assert.equal(data[o + 14], 0)
+  }
+  const stock = buildWheelMesh({})
+  const withRim = buildWheelMesh({ rimMesh: { count: rim.count, dataB64: rim.dataB64 } })
+  const base = withRim.length - rim.count * 15
+  assert.ok(base < stock.length, 'procedural spokes are gone')
+  assert.deepEqual(withRim.subarray(base), data, 'the rim centre is appended verbatim')
+  assert.deepEqual(withRim.subarray(0, 100), stock.subarray(0, 100), 'tyre and barrel unchanged')
+  assert.throws(() => decodeRimMesh({ count: 3, dataB64: rim.dataB64 }), /Invalid wheel rimMesh/)
+})

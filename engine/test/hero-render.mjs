@@ -78,7 +78,7 @@ const partMesh = (() => {
 // ones (engine bay, cockpit, modular ids >= 16, grille backing, wheel liner) and cull the plain door.
 const coverQuads = [
   { name: 'ENGINE_BAY', tag: [0, 0, 0, 9], keep: true }, { name: 'COCKPIT', tag: [0, 0, 0, 10], keep: true },
-  { name: 'MOD_COCKPIT_DASH', tag: [0, 0, 0, 16], keep: true }, { name: 'modular 31', tag: [0, 0, 0, 31], keep: true },
+  { name: 'BOLT_MIRROR_L', tag: [0, 0, 0, 16], keep: true }, { name: 'modular 31', tag: [0, 0, 0, 31], keep: true },
   { name: 'liner flags&4', tag: [0, 4, 0, 5], keep: true }, { name: 'exterior door', tag: [0, 0, 0, 5], keep: false },
   { name: 'GRILLE_INTAKE', tag: [2, 0, 9, 0], keep: true },
 ]
@@ -102,6 +102,17 @@ const coverMesh = (() => {
   })
 })()
 const coverCentres = coverQuads.map((_, i) => [1 + 3.5 * i + 1.5, 9])
+// An independent sub-mesh HMS1 buffer (#584): one TRIM_MATTE quad (flags 4, part 16) beside the fixture body,
+// mounted on a piece through heroSubMeshInstances.
+const subMesh = (() => {
+  const v = [], t = []
+  for (const [p, uv] of [[[26,4,2],[0,0]], [[26,8,2],[0,1]], [[29,8,2],[1,1]], [[29,4,2],[1,0]]]) {
+    v.push(...p, 0, 0, -1, ...uv)
+    t.push(2, 4, 0, 16)
+  }
+  return packHeroMesh({ vertices: Float32Array.from(v), tags: Uint8Array.from(t),
+    ranges: Uint32Array.of(0, 6, 2, 0), indices: Uint16Array.of(0, 1, 2, 0, 2, 3), atlas })
+})()
 const badPartMesh = Uint8Array.from(partMesh)
 badPartMesh[32 + 16 + 19] = 32
 const descriptor = (bytes, url) => ({ version: 1, sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length, url })
@@ -126,14 +137,15 @@ try {
   await page.route('**/hero-parts.hms',route => route.fulfill({ body: Buffer.from(partMesh) }))
   await page.route('**/hero-cover.hms',route => route.fulfill({ body: Buffer.from(coverMesh) }))
   await page.route('**/hero-bad-part.hms',route => route.fulfill({ body: Buffer.from(badPartMesh) }))
+  await page.route('**/hero-sub.hms',route => route.fulfill({ body: Buffer.from(subMesh) }))
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
-  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, real, realDent, rearLampLefts }) => {
+  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, real, realDent, rearLampLefts }) => {
     const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, HERO_SHADER, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { createEnvProbe, cubeFaceDirCpu, ENV_PROBE_CUBEMAP_BYTES, ENV_PROBE_VRAM_BYTES } = await import('/page/env-probe.ts')
     const { GLOBALS_BYTES } = await import('/page/march.ts')
     const { LIGHTS_BYTES } = await import('/page/lights.ts')
-    const { clipHeroPlane, heroFaceCovered } = await import('/page/hero-vehicle.ts')
+    const { clipHeroPlane, heroFaceCovered, heroInstance, heroSubMeshInstances, releaseWornHero } = await import('/page/hero-vehicle.ts')
     const { CUT_PLANE } = await import('/page/skin-clip.ts')
     const { createWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
     const { createShaderProbeGpu } = await import('/page/shader-probe.ts')
@@ -712,6 +724,27 @@ try {
       coverClipped.every((on, i) => on === (i >= 3 && coverQuads[i].keep)), coverClipped)
     coverSkin.release()
 
+    // An attached heroSubMesh draws through its own buffer beside the exterior, follows its LOD rule,
+    // and its transform composes after the parent pose.
+    const bodySkin = await gpu.loadSkin('sub-parent', 1, input)
+    const subSkin = await gpu.loadSkin('sub-child', 1, { descriptor: subDesc, baseline })
+    const subPiece = (visibility, more = {}) => ({ cell: 1, rot: [0,0,0,1], pos: [0,0,0], born: { com: [0,0,0], size },
+      hero: { skin: bodySkin, subs: [{ sub: { slot: 'engineBay', id: 'bay', visibility, ...more }, skin: subSkin }], original: {}, front: 0, planes: [] } })
+    const subAt = [[27.5, 6], [8, 9], [27.5, 12]]
+    const drawPiece = async (piece) => (await draw([heroInstance(piece, [0,0,0]), ...heroSubMeshInstances(piece, [0,0,0], { eye: [15,9,-30] })], subAt, { debug: 'material' })).col.map(c => !isBg(c))
+    const subShown = await drawPiece(subPiece('always'))
+    const subHidden = await drawPiece(subPiece('engineBay'))
+    const subMoved = await drawPiece(subPiece('always', { transform: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,6,0,1] }))
+    const hoodOpen = subPiece('engineBay')
+    hoodOpen.hero.partMask = (0xffffffff & ~(1 << 3)) >>> 0
+    const subOpened = await drawPiece(hoodOpen)
+    expect('attached heroSubMesh draws from its own HMS1 buffer, hides behind a closed hood, shows once the hood is gone, and its transform composes after the parent pose',
+      subShown[0] && subShown[1] && !subShown[2] && !subHidden[0] && subHidden[1] && subOpened[0] && !subMoved[0] && subMoved[2],
+      { subShown, subHidden, subOpened, subMoved })
+    releaseWornHero(subPiece('always').hero)
+    const releasedSkin = (skin) => { try { skin.pick(pose(skin), [0,0,0], [0,0,1], 1); return false } catch { return true } }
+    expect('releasing a worn hero releases its exterior and sub-mesh skins together', releasedSkin(bodySkin) && releasedSkin(subSkin))
+
     if (real) {
       const fine = real.looks?.[0]
       if (!fine?.runs || !fine?.size) throw new Error('Reviewed asset needs a primary fine record')
@@ -785,7 +818,7 @@ try {
     nextDevice.destroy()
     return report
 
-  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
+  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
   for (const { name, passed, evidence } of results) {
     const measure = !passed || /real archetype|sampled triangle|crashed-fl/.test(name)
     check(passed,measure ? name+' '+JSON.stringify(evidence) : name)

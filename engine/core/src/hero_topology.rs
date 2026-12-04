@@ -255,6 +255,12 @@ thread_local! {
     static BUFFERS: RefCell<Buffers> = RefCell::new(Buffers::default());
 }
 
+/// Read-only view of the staged positions, indices and per-face parts for
+/// kernels that build extra geometry beside the exterior (`hero_panel_rims`).
+pub(crate) fn with_staged<R>(f: impl FnOnce(&[f32], &[u32], &[u8]) -> R) -> R {
+    BUFFERS.with_borrow(|b| f(&b.positions, &b.indices, &b.parts))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_topology_room(vertices: usize, triangles: usize) -> *mut f32 {
     if !(3..=2_000_000).contains(&vertices) || !(1..=4_000_000).contains(&triangles) {

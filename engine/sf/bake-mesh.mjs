@@ -5475,25 +5475,76 @@ export function bakeGlbToCar(opts) {
   }
 }
 
-/** Writes a baked car JSON and merges/updates `index.json` in `outDir`. */
-export function writeBakedCar(outDir, id, record, { heroBytes = null } = {}) {
+const SUB_MESH_SLOTS = new Set(['cockpit', 'engineBay', 'rim', 'boltOn'])
+const SUB_MESH_VISIBILITY = new Set(['always', 'cabin', 'engineBay', 'wheel'])
+
+function checkSubMeshFields({ slot, id, transform, maxDistCells, visibility }) {
+  if (!SUB_MESH_SLOTS.has(slot) || typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(id)
+      || (transform !== undefined && (!Array.isArray(transform) || transform.length !== 16 || !transform.every(Number.isFinite)))
+      || (maxDistCells !== undefined && !(typeof maxDistCells === 'number' && maxDistCells > 0))
+      || (visibility !== undefined && !SUB_MESH_VISIBILITY.has(visibility))) {
+    throw new Error(`invalid hero sub-mesh "${id}"`)
+  }
+}
+
+/** Validate one existing sidecar against its descriptor (`<sha256>.hms` beside the record). */
+function checkHmsSidecar(outDir, descriptor) {
+  const { version, url, sha256, byteLength } = descriptor ?? {}
+  if (version !== 1 || !/^[\da-f]{64}$/.test(sha256) || url !== `${sha256}.hms`) {
+    throw new Error('invalid HMS1 descriptor')
+  }
+  const bytes = readFileSync(join(outDir, url))
+  if (bytes.byteLength !== byteLength || createHash('sha256').update(bytes).digest('hex') !== sha256) {
+    throw new Error('HMS1 descriptor does not match the local sidecar')
+  }
+  validateHeroMesh(bytes)
+}
+
+/** Validate and write one HMS1 payload as `<sha256>.hms`, returning its descriptor. */
+function writeHmsSidecar(outDir, bytes) {
+  validateHeroMesh(bytes)
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const url = `${sha256}.hms`
+  writeAtomic(join(outDir, url), bytes)
+  return { version: 1, url, sha256, byteLength: bytes.byteLength }
+}
+
+/**
+ * Publish a baked car: `<id>.json` plus its content-addressed HMS1 sidecars. `heroSubMeshes`
+ * (`bakeHeroSubMesh` results: `{ slot, id, bytes, transform?, maxDistCells?, visibility? }`) are
+ * independent buffers, each in its own 65,535-vertex space; the field is omitted when empty.
+ * Merges/updates `index.json` in `outDir`.
+ */
+export function writeBakedCar(outDir, id, record, { heroBytes = null, heroSubMeshes = null } = {}) {
   let published = record
+  if (heroSubMeshes) {
+    if (!Array.isArray(heroSubMeshes)) throw new Error('heroSubMeshes must be an array')
+    const ids = new Set()
+    const subs = heroSubMeshes.map((sub) => {
+      checkSubMeshFields(sub)
+      if (ids.has(sub.id)) throw new Error(`duplicate hero sub-mesh "${sub.id}"`)
+      ids.add(sub.id)
+      if (!(sub.bytes instanceof Uint8Array)) throw new Error(`hero sub-mesh "${sub.id}" has no HMS1 bytes`)
+      return {
+        slot: sub.slot, id: sub.id, descriptor: writeHmsSidecar(outDir, sub.bytes),
+        ...(sub.transform ? { transform: [...sub.transform] } : {}),
+        ...(sub.maxDistCells !== undefined ? { maxDistCells: sub.maxDistCells } : {}),
+        ...(sub.visibility ? { visibility: sub.visibility } : {}),
+      }
+    })
+    const { heroSubMeshes: _old, ...rest } = published
+    published = subs.length ? { ...rest, heroSubMeshes: subs } : rest
+  } else if (record.heroSubMeshes !== undefined) {
+    if (!Array.isArray(record.heroSubMeshes)) throw new Error('heroSubMeshes must be an array')
+    for (const sub of record.heroSubMeshes) {
+      checkSubMeshFields(sub)
+      checkHmsSidecar(outDir, sub.descriptor)
+    }
+  }
   if (heroBytes) {
-    validateHeroMesh(heroBytes)
-    const sha256 = createHash('sha256').update(heroBytes).digest('hex')
-    const url = `${sha256}.hms`
-    writeAtomic(join(outDir, url), heroBytes)
-    published = { ...record, heroMesh: { version: 1, url, sha256, byteLength: heroBytes.byteLength } }
+    published = { ...published, heroMesh: writeHmsSidecar(outDir, heroBytes) }
   } else if (record.heroMesh) {
-    const { version, url, sha256, byteLength } = record.heroMesh
-    if (version !== 1 || !/^[\da-f]{64}$/.test(sha256) || url !== `${sha256}.hms`) {
-      throw new Error('invalid HMS1 descriptor')
-    }
-    const bytes = readFileSync(join(outDir, url))
-    if (bytes.byteLength !== byteLength || createHash('sha256').update(bytes).digest('hex') !== sha256) {
-      throw new Error('HMS1 descriptor does not match the local sidecar')
-    }
-    validateHeroMesh(bytes)
+    checkHmsSidecar(outDir, record.heroMesh)
   }
   const body = JSON.stringify(published)
   writeAtomic(join(outDir, `${id}.json`), body)

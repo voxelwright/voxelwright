@@ -1302,6 +1302,201 @@ fn signed_dist_poly(p: [f32; 2], poly: &[[f32; 2]]) -> f32 {
     if inside { -d } else { d }
 }
 
+/// Bake-time panel rim flanges (#584): an inward return wall along every
+/// opening/breakaway panel border, emitted as a separate double-sided mesh so
+/// the reduced exterior's manifold topology, euler and silhouette are untouched.
+#[derive(Default)]
+pub(crate) struct PanelRims {
+    pub points: Vec<Point>,
+    pub normals: Vec<Point>,
+    pub faces: Vec<[u32; 3]>,
+    pub parts: Vec<u8>,
+}
+
+/// Returns `None` for invalid input (bad lengths, out-of-range indices or
+/// parts, non-finite or inverted depths); `Some` with no faces means the mask
+/// selected no panel border. Output order follows face order, so the packed
+/// bytes are deterministic (the map below is only used for lookups).
+pub(crate) fn panel_rims(
+    positions: &[f32],
+    indices: &[u32],
+    parts: &[u8],
+    depth: f32,
+    inset: f32,
+    part_mask: u32,
+) -> Option<PanelRims> {
+    let (points, rem_p) = positions.as_chunks::<3>();
+    let (faces, rem_i) = indices.as_chunks::<3>();
+    if !rem_p.is_empty()
+        || !rem_i.is_empty()
+        || parts.len() != faces.len()
+        || !(inset.is_finite() && depth.is_finite() && inset >= 0.0 && depth > inset)
+        || parts.iter().any(|&p| p > MAX_PART_ID)
+        || faces.iter().flatten().any(|&i| i as usize >= points.len())
+        || points.iter().flatten().any(|c| !c.is_finite())
+    {
+        return None;
+    }
+    let mut out = PanelRims::default();
+    if part_mask == 0 || faces.is_empty() {
+        return Some(out);
+    }
+    let selected = |part: u8| (part_mask >> part) & 1 != 0;
+    let face_normal = |f: &[u32; 3]| {
+        let [a, b, c] = f.map(|i| points[i as usize]);
+        v_cross(v_sub(b, a), v_sub(c, a))
+    };
+    // Directed half-edge -> owning face.
+    let mut half = HashMap::<(u32, u32), u32>::with_capacity(faces.len() * 3);
+    for (fi, f) in faces.iter().enumerate() {
+        for k in 0..3 {
+            half.entry((f[k], f[(k + 1) % 3])).or_insert(fi as u32);
+        }
+    }
+    // Area-weighted per-(vertex, part) normals and the border edges, both in face order.
+    let mut ring = HashMap::<(u32, u8), u32>::new();
+    let mut ring_normal: Vec<Point> = Vec::new();
+    let mut ring_edge: Vec<Point> = Vec::new();
+    let mut borders: Vec<(u32, u32, u8, Point)> = Vec::new();
+    for (fi, f) in faces.iter().enumerate() {
+        let part = parts[fi];
+        if !selected(part) {
+            continue;
+        }
+        let n = face_normal(f);
+        let Some(nf) = unit(n) else { continue };
+        for k in 0..3 {
+            let (a, b) = (f[k], f[(k + 1) % 3]);
+            let border = match half.get(&(b, a)) {
+                Some(&other) => parts[other as usize] != part,
+                None => true,
+            };
+            if !border {
+                continue;
+            }
+            let e = v_sub(points[b as usize], points[a as usize]);
+            if v_dot(e, e) < 1e-8 {
+                continue;
+            }
+            let Some(outward) = unit(v_cross(e, nf)) else { continue };
+            borders.push((a, b, part, outward));
+        }
+    }
+    if borders.is_empty() {
+        return Some(out);
+    }
+    for (fi, f) in faces.iter().enumerate() {
+        let part = parts[fi];
+        if !selected(part) {
+            continue;
+        }
+        let n = face_normal(f);
+        for &v in f {
+            let next = ring_normal.len() as u32;
+            let s = *ring.entry((v, part)).or_insert(next) as usize;
+            if s == ring_normal.len() {
+                ring_normal.push([0.0; 3]);
+                ring_edge.push([0.0; 3]);
+            }
+            let acc = &mut ring_normal[s];
+            *acc = [acc[0] + n[0], acc[1] + n[1], acc[2] + n[2]];
+        }
+    }
+    for &(a, b, part, outward) in &borders {
+        for v in [a, b] {
+            if let Some(&s) = ring.get(&(v, part)) {
+                let acc = &mut ring_edge[s as usize];
+                *acc = [acc[0] + outward[0], acc[1] + outward[1], acc[2] + outward[2]];
+            }
+        }
+    }
+    // Two ring vertices (lip start, flange back) per border (vertex, part), created on first use.
+    let mut emitted = vec![u32::MAX; ring_normal.len()];
+    let mut ring_vertex = |v: u32, part: u8, out: &mut PanelRims| -> Option<u32> {
+        let s = *ring.get(&(v, part))? as usize;
+        if emitted[s] != u32::MAX {
+            return Some(emitted[s]);
+        }
+        let n = unit(ring_normal[s])?;
+        let side = unit(ring_edge[s]).unwrap_or(n);
+        let p = points[v as usize];
+        let base = out.points.len() as u32;
+        out.points.push([p[0] - n[0] * inset, p[1] - n[1] * inset, p[2] - n[2] * inset]);
+        out.points.push([p[0] - n[0] * depth, p[1] - n[1] * depth, p[2] - n[2] * depth]);
+        out.normals.push(side);
+        out.normals.push(side);
+        emitted[s] = base;
+        Some(base)
+    };
+    for &(a, b, part, outward) in &borders {
+        let (Some(ra), Some(rb)) = (ring_vertex(a, part, &mut out), ring_vertex(b, part, &mut out)) else {
+            continue;
+        };
+        let (a_start, a_back, b_start, b_back) = (ra, ra + 1, rb, rb + 1);
+        for tri in [[a_start, b_start, b_back], [a_start, b_back, a_back]] {
+            let [p0, p1, p2] = tri.map(|i| out.points[i as usize]);
+            let n = v_cross(v_sub(p1, p0), v_sub(p2, p0));
+            let len2 = v_dot(n, n);
+            if !(len2 > 1e-12 && len2.is_finite()) {
+                continue;
+            }
+            // Wind each triangle so its geometric normal faces away from the owning panel.
+            out.faces.push(if v_dot(n, outward) >= 0.0 { tri } else { [tri[0], tri[2], tri[1]] });
+            out.parts.push(part);
+        }
+    }
+    Some(out)
+}
+
+thread_local! {
+    static RIMS: std::cell::RefCell<PanelRims> = std::cell::RefCell::new(PanelRims::default());
+}
+
+/// Build rim flanges on the staged exterior (`hero_topology_room` positions and
+/// indices, `hero_parts_ptr` parts). Leaves the staged exterior untouched.
+/// Returns the rim triangle count, or `usize::MAX` when the staged input is invalid.
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_panel_rims(depth: f32, inset: f32, part_mask: u32) -> usize {
+    let built = crate::hero_topology::with_staged(|positions, indices, parts| {
+        panel_rims(positions, indices, parts, depth, inset, part_mask)
+    });
+    RIMS.with_borrow_mut(|r| match built {
+        Some(rims) => {
+            *r = rims;
+            r.faces.len()
+        }
+        None => {
+            *r = PanelRims::default();
+            usize::MAX
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_rims_vertices() -> usize {
+    RIMS.with_borrow(|r| r.points.len())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_rims_positions() -> *const Point {
+    RIMS.with_borrow(|r| r.points.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_rims_normals() -> *const Point {
+    RIMS.with_borrow(|r| r.normals.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_rims_indices() -> *const [u32; 3] {
+    RIMS.with_borrow(|r| r.faces.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_rims_parts() -> *const u8 {
+    RIMS.with_borrow(|r| r.parts.as_ptr())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1527,5 +1722,69 @@ mod tests {
         assert_watertight_manifold(&mesh);
         let min_y = mesh.points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
         assert!(min_y >= -0.05, "hanging flap not lifted: min_y={min_y}");
+    }
+
+    fn split_box(n: usize, part: u8) -> (Vec<f32>, Vec<u32>, Vec<u8>) {
+        let mesh = closed_grid_box(n);
+        let half = n as f32 * 0.5;
+        let parts = mesh
+            .faces
+            .iter()
+            .map(|f| {
+                let cx = f.iter().map(|&i| mesh.points[i as usize][0]).sum::<f32>() / 3.0;
+                if cx < half { part } else { 0 }
+            })
+            .collect();
+        (mesh.points.concat(), mesh.faces.concat(), parts)
+    }
+
+    #[test]
+    fn panel_rims_follow_part_border_inward_and_face_away_from_the_panel() {
+        let n = 4;
+        let (positions, indices, parts) = split_box(n, 3);
+        let before = (positions.clone(), indices.clone());
+        let rims = panel_rims(&positions, &indices, &parts, 0.55, 0.08, 1 << 3).expect("valid input");
+        // The x = 2 seam crosses four box faces, four unit edges each: 16 border edges, two triangles each.
+        assert_eq!(rims.faces.len(), 32);
+        // Ring vertices are shared per (vertex, part): 16 seam vertices, two rings each.
+        assert_eq!(rims.points.len(), 32);
+        assert!(rims.parts.iter().all(|&p| p == 3));
+        assert_eq!((positions, indices), before, "the staged exterior must not change");
+        let size = n as f32;
+        for p in &rims.points {
+            assert!(p.iter().all(|&c| c > 0.0 && c < size), "rim vertex {p:?} is not tucked inside");
+        }
+        for f in &rims.faces {
+            let [a, b, c] = f.map(|i| rims.points[i as usize]);
+            let normal = v_cross(v_sub(b, a), v_sub(c, a));
+            // The hood occupies x < 2, so its border flange faces +x, toward the neighbouring part.
+            assert!(normal[0] > 0.0, "flange winding faces back into the panel: {normal:?}");
+        }
+        for n in &rims.normals {
+            assert!(n[0] > 0.5, "shared edge normal {n:?} should point away from the panel");
+        }
+    }
+
+    #[test]
+    fn panel_rims_empty_mask_or_borderless_part_and_invalid_input() {
+        let (positions, indices, parts) = split_box(3, 3);
+        assert!(panel_rims(&positions, &indices, &parts, 0.55, 0.08, 0).unwrap().faces.is_empty());
+        // Mask selects a part absent from the mesh.
+        assert!(panel_rims(&positions, &indices, &parts, 0.55, 0.08, 1 << 5).unwrap().faces.is_empty());
+        // A closed single-part mesh has no border at all.
+        let whole = vec![3u8; parts.len()];
+        assert!(panel_rims(&positions, &indices, &whole, 0.55, 0.08, 1 << 3).unwrap().faces.is_empty());
+        // Both sides selected: each part gets its own flange along the shared seam.
+        let both = panel_rims(&positions, &indices, &parts, 0.55, 0.08, (1 << 3) | 1).unwrap();
+        assert_eq!(both.faces.len(), 2 * panel_rims(&positions, &indices, &parts, 0.55, 0.08, 1 << 3).unwrap().faces.len());
+        let mut bad = indices.clone();
+        bad[0] = u32::MAX;
+        assert!(panel_rims(&positions, &bad, &parts, 0.55, 0.08, 1 << 3).is_none());
+        assert!(panel_rims(&positions, &indices, &parts[1..], 0.55, 0.08, 1 << 3).is_none());
+        assert!(panel_rims(&positions, &indices, &parts, 0.05, 0.08, 1 << 3).is_none());
+        assert!(panel_rims(&positions, &indices, &parts, f32::NAN, 0.08, 1 << 3).is_none());
+        let mut high = parts.clone();
+        high[0] = 32;
+        assert!(panel_rims(&positions, &indices, &high, 0.55, 0.08, 1 << 3).is_none());
     }
 }
