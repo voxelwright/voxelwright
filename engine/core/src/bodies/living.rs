@@ -169,6 +169,13 @@ fn crush_depth_for_impact(closing_speed: f32, push: f32) -> f32 {
     (0.08 + 2.5 * severity) * 0.9
 }
 
+/// [`crush_depth_for_impact`] for `test/wasm-parity.mjs`, which holds it against the page's `recordImpact` curve
+/// (`deform.ts`). It stays here because `living` is private to `bodies`; an export is reachable from anywhere.
+#[unsafe(no_mangle)]
+pub extern "C" fn crush_depth_for_impact_export(closing_speed: f32, push: f32) -> f32 {
+    crush_depth_for_impact(closing_speed, push)
+}
+
 /// A foot: where the ray starts (from the body's own low corner, in cells), how far down it reaches, and whether it
 /// steers and drives. `pressed` and `spun` are how far it is pushed in and how far it has rolled, for drawing a wheel.
 pub struct Foot {

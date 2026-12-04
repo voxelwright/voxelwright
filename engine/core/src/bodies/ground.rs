@@ -1,0 +1,1938 @@
+use super::*;
+
+impl Ground {
+    pub fn new() -> Self {
+        Ground {
+            edits: Vec::new(),
+            edit_gen: 0,
+            recent_mutations: std::collections::VecDeque::new(),
+            dropped_mutation_gen: 0,
+            ours: Vec::new(),
+            boxes: Vec::new(),
+            run_index: Vec::new(),
+            sector_edits: Map::default(),
+            col_edits: Map::default(),
+            sectors: Map::default(),
+            slots: Vec::new(),
+            sector_stamps: Vec::new(),
+            spare: Vec::new(),
+            last: ([i32::MIN; 3], 0),
+            pinned_box: None,
+            pinned_body_sectors: Vec::new(),
+            scratch: { let mut s = Scratch::new(); s.fine_detail = false; s },
+            kept: Map::default(),
+            keep_limit: KEEPS,
+            fills: 0,
+            asked: 0,
+            charged: false,
+            latest: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// Inserts an edit into the parallel metadata vectors (`edits`, `ours`, `boxes`, `run_index`) and spatial indices.
+    pub(super) fn insert_edit_record(&mut self, at: usize, edit: Edit, ours: bool, b: ([i32; 3], [i32; 3])) {
+        let idx = RunIndex::build(&edit);
+        self.edits.insert(at, edit);
+        self.ours.insert(at, ours);
+        self.boxes.insert(at, b);
+        self.run_index.insert(at, idx);
+        self.index_edit(at);
+    }
+
+    /// Indexes edit `at` into `sector_edits` and `col_edits`. Handles both O(1) appends and rare middle inserts.
+    pub(super) fn index_edit(&mut self, at: usize) {
+        let last = at + 1 == self.edits.len();
+        if !last {
+            let cut = at as u32;
+            for list in self.sector_edits.values_mut() {
+                for idx in list.iter_mut() {
+                    if *idx >= cut {
+                        *idx += 1;
+                    }
+                }
+            }
+            for list in self.col_edits.values_mut() {
+                for idx in list.iter_mut() {
+                    if *idx >= cut {
+                        *idx += 1;
+                    }
+                }
+            }
+        }
+        let (lo, hi) = self.boxes[at];
+        if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+            return;
+        }
+        let s = SIDE as i32;
+        let sx0 = lo[0].div_euclid(s);
+        let sx1 = (hi[0] - 1).div_euclid(s);
+        let sy0 = lo[1].div_euclid(s);
+        let sy1 = (hi[1] - 1).div_euclid(s);
+        let sz0 = lo[2].div_euclid(s);
+        let sz1 = (hi[2] - 1).div_euclid(s);
+        let vol = (sx1 as i64 - sx0 as i64 + 1)
+            .saturating_mul(sy1 as i64 - sy0 as i64 + 1)
+            .saturating_mul(sz1 as i64 - sz0 as i64 + 1);
+        let idx = at as u32;
+        let insert_sorted = |list: &mut Vec<u32>, val: u32| {
+            if last {
+                if list.last() != Some(&val) {
+                    list.push(val);
+                }
+            } else {
+                let pos = list.partition_point(|&v| v < val);
+                if list.get(pos) != Some(&val) {
+                    list.insert(pos, val);
+                }
+            }
+        };
+        match &self.edits[at] {
+            Edit::Runs(runs) | Edit::Rows(runs) if vol > 512 => {
+                for r in runs {
+                    let sy = r.y >> 6;
+                    let sz = r.z >> 6;
+                    for sx in r.x0 >> 6..=(r.x1 - 1) >> 6 {
+                        insert_sorted(self.sector_edits.entry([sx, sy, sz]).or_default(), idx);
+                        insert_sorted(self.col_edits.entry([sx, sz]).or_default(), idx);
+                    }
+                }
+            }
+            _ => {
+                for sz in sz0..=sz1 {
+                    for sx in sx0..=sx1 {
+                        insert_sorted(self.col_edits.entry([sx, sz]).or_default(), idx);
+                        for sy in sy0..=sy1 {
+                            insert_sorted(self.sector_edits.entry([sx, sy, sz]).or_default(), idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Empties a `Runs`/`Rows` edit payload in place (preserving `edits`/`boxes`/`ours` index alignment) while
+    /// removing its stale references from `sector_edits`/`col_edits`, clearing `boxes[at]` to empty, forgetting
+    /// cached `sectors`/`kept` over `(lo, hi)`, and bumping `edit_gen` via `record_mutation` so `solid`/`kind`/
+    /// `under`/`live_kind_no_alloc`, `living`'s `surf_gen`, and in-flight `SupportJob`/`Far` stay consistent (#541).
+    /// Returns `(freed_bytes, old_box)` where `old_box` is `Some((lo, hi))` when the cleared edit had a non-empty box.
+    pub(crate) fn clear_runs_edit(&mut self, at: usize) -> (usize, Option<([i32; 3], [i32; 3])>) {
+        let is_nonempty_runs = matches!(
+            self.edits.get(at),
+            Some(Edit::Runs(r) | Edit::Rows(r)) if !r.is_empty()
+        );
+        if !is_nonempty_runs {
+            return (0, None);
+        }
+        let (lo, hi) = self.boxes[at];
+        let valid_box = lo[0] < hi[0] && lo[1] < hi[1] && lo[2] < hi[2];
+        if valid_box {
+            let s = SIDE as i32;
+            let sx0 = lo[0].div_euclid(s);
+            let sx1 = (hi[0] - 1).div_euclid(s);
+            let sy0 = lo[1].div_euclid(s);
+            let sy1 = (hi[1] - 1).div_euclid(s);
+            let sz0 = lo[2].div_euclid(s);
+            let sz1 = (hi[2] - 1).div_euclid(s);
+            let vol = (sx1 as i64 - sx0 as i64 + 1)
+                .saturating_mul(sy1 as i64 - sy0 as i64 + 1)
+                .saturating_mul(sz1 as i64 - sz0 as i64 + 1);
+            let idx = at as u32;
+            fn remove_idx<K: Eq + std::hash::Hash>(map: &mut Map<K, Vec<u32>>, key: &K, idx: u32) {
+                let empty = if let Some(list) = map.get_mut(key) {
+                    if let Ok(pos) = list.binary_search(&idx) {
+                        list.remove(pos);
+                    }
+                    if !list.is_empty() && list.capacity() > list.len().saturating_mul(4).max(16) {
+                        list.shrink_to(list.len().max(4));
+                    }
+                    list.is_empty()
+                } else {
+                    false
+                };
+                if empty {
+                    map.remove(key);
+                }
+            }
+            match &self.edits[at] {
+                Edit::Runs(runs) | Edit::Rows(runs) if vol > 512 => {
+                    for r in runs {
+                        let sy = r.y >> 6;
+                        let sz = r.z >> 6;
+                        for sx in r.x0 >> 6..=(r.x1 - 1) >> 6 {
+                            remove_idx(&mut self.sector_edits, &[sx, sy, sz], idx);
+                            remove_idx(&mut self.col_edits, &[sx, sz], idx);
+                        }
+                    }
+                }
+                _ => {
+                    for sz in sz0..=sz1 {
+                        for sx in sx0..=sx1 {
+                            remove_idx(&mut self.col_edits, &[sx, sz], idx);
+                            for sy in sy0..=sy1 {
+                                remove_idx(&mut self.sector_edits, &[sx, sy, sz], idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut freed = match &mut self.edits[at] {
+            Edit::Runs(r) | Edit::Rows(r) => {
+                let bytes = r.capacity() * std::mem::size_of::<crate::scratch::Run>();
+                *r = Vec::new();
+                bytes
+            }
+            _ => 0,
+        };
+        freed += self.run_index[at].heap_bytes();
+        self.run_index[at] = RunIndex::None;
+        self.boxes[at] = ([i32::MAX; 3], [i32::MIN; 3]);
+        if valid_box {
+            self.forget((lo, hi));
+            let s = SIDE as i32;
+            self.kept.retain(|k, _| (0..3).any(|a| (k[a] + 1) * s <= lo[a] || k[a] * s >= hi[a]));
+            self.record_mutation(true, (lo, hi));
+            (freed, Some((lo, hi)))
+        } else {
+            (freed, None)
+        }
+    }
+
+    /// Reclaims excess hash-table capacity in `sector_edits` and `col_edits` after phone edit pruning (#541).
+    pub(crate) fn shrink_edit_indices(&mut self) {
+        if self.sector_edits.capacity() > self.sector_edits.len().saturating_mul(4).max(128) {
+            self.sector_edits.shrink_to(self.sector_edits.len().max(64));
+        }
+        if self.col_edits.capacity() > self.col_edits.len().saturating_mul(4).max(64) {
+            self.col_edits.shrink_to(self.col_edits.len().max(32));
+        }
+    }
+
+    /// Records a modified world-cell AABB for `Water::flowed()` in a bounded 512-entry ring so non-stepping
+    /// page cores that never call `bodies_advance` cannot grow `latest` without bound, while always keeping
+    /// the most recent 512 exact individual boxes intact for `Water::changed` tank-breach detection (#541).
+    pub(super) fn push_latest(&mut self, b: ([i32; 3], [i32; 3])) {
+        if b.0[0] >= b.1[0] || b.0[1] >= b.1[1] || b.0[2] >= b.1[2] {
+            return;
+        }
+        const LATEST_CAP: usize = 512;
+        if self.latest.len() >= LATEST_CAP {
+            self.latest.pop_front();
+        }
+        self.latest.push_back(b);
+    }
+
+    #[cfg(test)]
+    pub(super) fn rebuild_edit_index(&mut self) {
+        self.sector_edits.clear();
+        self.col_edits.clear();
+        let len = self.edits.len();
+        for at in 0..len {
+            let (lo, hi) = self.boxes[at];
+            if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+                continue;
+            }
+            let s = SIDE as i32;
+            let idx = at as u32;
+            for sz in lo[2].div_euclid(s)..=(hi[2] - 1).div_euclid(s) {
+                for sx in lo[0].div_euclid(s)..=(hi[0] - 1).div_euclid(s) {
+                    self.col_edits.entry([sx, sz]).or_default().push(idx);
+                    for sy in lo[1].div_euclid(s)..=(hi[1] - 1).div_euclid(s) {
+                        self.sector_edits.entry([sx, sy, sz]).or_default().push(idx);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sets how many full 64³ sectors (`Kept::Cells`, 512 KB each) this `Ground` keeps hot in memory,
+    /// immediately evicting any excess kept sectors and `Sector::Bits` slots.
+    pub fn set_keep_limit(&mut self, limit: usize) {
+        self.keep_limit = limit.clamp(4, 256);
+        self.evict_kept(None, None);
+        self.evict_sectors(None);
+    }
+
+    #[inline]
+    pub fn keep_limit(&self) -> usize {
+        self.keep_limit
+    }
+
+    #[inline]
+    pub fn kept_cells_count(&self) -> usize {
+        self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count()
+    }
+
+    pub(super) fn evict_kept(&mut self, protect: Option<[i32; 3]>, protect_box: Option<([i32; 3], [i32; 3])>) {
+        let in_box = |k: &[i32; 3]| {
+            protect_box.is_some_and(|(lo, hi)| {
+                k[0] >= lo[0] && k[0] <= hi[0] && k[1] >= lo[1] && k[1] <= hi[1] && k[2] >= lo[2] && k[2] <= hi[2]
+            })
+        };
+        while self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count() > self.keep_limit {
+            let victim = self
+                .kept
+                .iter()
+                .filter(|(k, v)| Some(**k) != protect && !in_box(k) && matches!(v.0, Kept::Cells(_)))
+                .min_by_key(|(_, v)| v.1)
+                .or_else(|| {
+                    self.kept
+                        .iter()
+                        .filter(|(k, v)| Some(**k) != protect && matches!(v.0, Kept::Cells(_)))
+                        .min_by_key(|(_, v)| v.1)
+                })
+                .map(|(&k, _)| k);
+            let Some(oldest) = victim else { break };
+            self.kept.remove(&oldest);
+        }
+        // Also bound uniform entries so driving across kilometers never grows `self.kept` without bound (#255).
+        let uniform_limit = self.keep_limit.saturating_mul(8).max(64);
+        while self.kept.len() > uniform_limit {
+            let Some(oldest) = self
+                .kept
+                .iter()
+                .filter(|(k, v)| Some(**k) != protect && !in_box(k) && !matches!(v.0, Kept::Cells(_)))
+                .min_by_key(|(_, v)| v.1)
+                .map(|(&k, _)| k)
+            else {
+                break;
+            };
+            self.kept.remove(&oldest);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn sector_bits_limit(&self) -> usize {
+        if self.keep_limit <= 16 {
+            32
+        } else {
+            self.keep_limit.saturating_mul(4).clamp(128, 320)
+        }
+    }
+
+    /// Diagnostic breakdown of `Ground` memory usage (#255): `(edits_bytes, bits_sectors, kept_cells, total_sectors)`.
+    pub fn mem_stats(&self) -> (usize, usize, usize, usize) {
+        let mut edits_bytes = self.edits.capacity() * std::mem::size_of::<Edit>()
+            + self.boxes.capacity() * 24
+            + self.latest.capacity() * 24;
+        for e in &self.edits {
+            match e {
+                Edit::Runs(r) | Edit::Rows(r) | Edit::Fine(r, _) => {
+                    edits_bytes += r.capacity() * std::mem::size_of::<crate::scratch::Run>();
+                }
+                Edit::Boxes(b) => {
+                    edits_bytes += b.capacity() * std::mem::size_of::<crate::scratch::BoxRun>();
+                }
+                Edit::Ball { .. } => {}
+            }
+        }
+        let bits = self
+            .sectors
+            .values()
+            .filter(|&&slot| matches!(self.slots[slot as usize], Sector::Bits(_, _, _)))
+            .count();
+        let kept_cells = self.kept_cells_count();
+        (edits_bytes, bits, kept_cells, self.sectors.len())
+    }
+
+    /// Heap footprint of the spatial edit indices (`sector_edits`, `col_edits`, `ours`, `recent_mutations`, #541).
+    pub fn edit_index_bytes(&self) -> usize {
+        let sec_table = self.sector_edits.capacity() * (std::mem::size_of::<([i32; 3], Vec<u32>)>() + 8);
+        let sec_vecs: usize = self.sector_edits.values().map(|v| v.capacity() * 4).sum();
+        let col_table = self.col_edits.capacity() * (std::mem::size_of::<([i32; 2], Vec<u32>)>() + 8);
+        let col_vecs: usize = self.col_edits.values().map(|v| v.capacity() * 4).sum();
+        let ours = self.ours.capacity();
+        let run_idx = self.run_index.capacity() * std::mem::size_of::<RunIndex>()
+            + self.run_index.iter().map(RunIndex::heap_bytes).sum::<usize>();
+        let muts = self.recent_mutations.capacity() * std::mem::size_of::<(u64, bool, [i32; 3], [i32; 3])>();
+        sec_table + sec_vecs + col_table + col_vecs + ours + run_idx + muts
+    }
+
+    /// Number of keys currently stored across `sector_edits` and `col_edits` (#541).
+    #[inline]
+    pub fn edit_index_keys(&self) -> usize {
+        self.sector_edits.len() + self.col_edits.len()
+    }
+
+    /// Heap footprint of `sectors`, `slots` (`Sector::Bits`), `sector_stamps`, `spare`, and `pinned_body_sectors` (#541).
+    pub fn sectors_heap_bytes(&self) -> usize {
+        let bits_bytes: usize = self
+            .slots
+            .iter()
+            .filter(|s| matches!(s, Sector::Bits(_, _, _)))
+            .count()
+            * (2 * (CELLS / 64) * 8 + std::mem::size_of::<Coarse>());
+        let map_bytes = self.sectors.capacity() * (std::mem::size_of::<([i32; 3], u32)>() + 4);
+        let vecs = self.slots.capacity() * std::mem::size_of::<Sector>()
+            + self.sector_stamps.capacity() * 4
+            + self.spare.capacity() * 4
+            + self.pinned_body_sectors.capacity() * 12;
+        bits_bytes + map_bytes + vecs
+    }
+
+    /// Heap footprint of `kept` (`Kept::Cells` + map table) and `Ground::scratch` (#541).
+    pub fn kept_heap_bytes(&self) -> usize {
+        let cells_bytes = self.kept_cells_count() * CELLS * std::mem::size_of::<Kind>();
+        let map_bytes = self.kept.capacity() * (std::mem::size_of::<([i32; 3], (Kept, u32))>() + 8);
+        let scratch_bytes = self.scratch.cells.capacity() * std::mem::size_of::<Kind>()
+            + self.scratch.fine.capacity() * std::mem::size_of::<[Kind; 512]>()
+            + self.scratch.fine_of.capacity() * 16;
+        cells_bytes + map_bytes + scratch_bytes
+    }
+
+    /// Total number of entries in `Ground::kept` (both `Kept::Cells` and `Kept::Same`, #541).
+    #[inline]
+    pub fn kept_entries_count(&self) -> usize {
+        self.kept.len()
+    }
+
+    #[inline]
+    pub(super) fn sector_box_of(low: [i32; 3], size: [usize; 3]) -> ([i32; 3], [i32; 3]) {
+        let s = SIDE as i32;
+        (
+            [low[0].div_euclid(s), low[1].div_euclid(s), low[2].div_euclid(s)],
+            [
+                (low[0] + size[0].max(1) as i32 - 1).div_euclid(s),
+                (low[1] + size[1].max(1) as i32 - 1).div_euclid(s),
+                (low[2] + size[2].max(1) as i32 - 1).div_euclid(s),
+            ],
+        )
+    }
+
+    #[inline]
+    pub(super) fn is_sector_pinned(&self, k: &[i32; 3]) -> bool {
+        if let Some((lo, hi)) = self.pinned_box {
+            if k[0] >= lo[0] && k[0] <= hi[0] && k[1] >= lo[1] && k[1] <= hi[1] && k[2] >= lo[2] && k[2] <= hi[2] {
+                return true;
+            }
+        }
+        !self.pinned_body_sectors.is_empty() && self.pinned_body_sectors.binary_search(k).is_ok()
+    }
+
+    pub(super) fn unpin_box(&mut self) {
+        if self.pinned_box.take().is_some() {
+            self.evict_sectors(None);
+        }
+    }
+
+    pub(super) fn unpin_box_if(&mut self, low: [i32; 3], size: [usize; 3]) {
+        if self.pinned_box == Some(Self::sector_box_of(low, size)) {
+            self.pinned_box = None;
+            self.evict_sectors(None);
+        }
+    }
+
+    pub(super) fn pin_body_sectors(&mut self, bodies: &[Body], origin: Origin) {
+        self.pinned_body_sectors.clear();
+        let s = SIDE as i32;
+        for b in bodies {
+            let aabb = b.aabb();
+            if !(aabb.min[0].is_finite()
+                && aabb.min[1].is_finite()
+                && aabb.min[2].is_finite()
+                && aabb.max[0].is_finite()
+                && aabb.max[1].is_finite()
+                && aabb.max[2].is_finite())
+            {
+                continue;
+            }
+            let (lo, hi) = (origin.cell(aabb.min), origin.cell(aabb.max));
+            let sx0 = (lo[0] - 1).div_euclid(s);
+            let sx1 = (hi[0] + 2).div_euclid(s);
+            // Include 16 cells (1.6 m) below each body so wheel suspension rays and landing footing stay pinned.
+            let sy0 = (lo[1] - 16).div_euclid(s);
+            let sy1 = (hi[1] + 2).div_euclid(s);
+            let sz0 = (lo[2] - 1).div_euclid(s);
+            let sz1 = (hi[2] + 2).div_euclid(s);
+            let vol = (sx1 as i64 - sx0 as i64 + 1)
+                .saturating_mul(sy1 as i64 - sy0 as i64 + 1)
+                .saturating_mul(sz1 as i64 - sz0 as i64 + 1);
+            if vol <= 0 || vol > 64 {
+                continue;
+            }
+            for sy in sy0..=sy1 {
+                for sz in sz0..=sz1 {
+                    for sx in sx0..=sx1 {
+                        self.pinned_body_sectors.push([sx, sy, sz]);
+                    }
+                }
+            }
+        }
+        self.pinned_body_sectors.sort_unstable();
+        self.pinned_body_sectors.dedup();
+    }
+
+    pub(super) fn evict_sectors(&mut self, protect: Option<[i32; 3]>) {
+        // Keep enough `Sector::Bits` slots for local physics (`32` on phone keep<=16, `128..320` on tablet/desktop),
+        // while never evicting sectors pinned by an active `ready`/`blocks` box or live bodies (#255, #544).
+        let sector_limit = self.sector_bits_limit();
+        let mut bits_count = self
+            .sectors
+            .values()
+            .filter(|&&slot| matches!(self.slots[slot as usize], Sector::Bits(_, _, _)))
+            .count();
+        while bits_count > sector_limit {
+            let Some((&oldest_key, &oldest_slot)) = self
+                .sectors
+                .iter()
+                .filter(|(k, slot)| {
+                    Some(**k) != protect
+                        && !self.is_sector_pinned(k)
+                        && matches!(self.slots[**slot as usize], Sector::Bits(_, _, _))
+                })
+                .min_by_key(|(_, slot)| self.sector_stamps[**slot as usize])
+            else {
+                break;
+            };
+            self.sectors.remove(&oldest_key);
+            self.slots[oldest_slot as usize] = Sector::Air;
+            self.spare.push(oldest_slot);
+            if self.last.0 == oldest_key {
+                self.last.0 = [i32::MIN; 3];
+            }
+            bits_count -= 1;
+        }
+        let total_limit = sector_limit.saturating_mul(8);
+        while self.sectors.len() > total_limit {
+            let Some((&oldest_key, &oldest_slot)) = self
+                .sectors
+                .iter()
+                .filter(|(k, slot)| {
+                    Some(**k) != protect
+                        && !self.is_sector_pinned(k)
+                        && !matches!(self.slots[**slot as usize], Sector::Bits(_, _, _))
+                })
+                .min_by_key(|(_, slot)| self.sector_stamps[**slot as usize])
+            else {
+                break;
+            };
+            self.sectors.remove(&oldest_key);
+            self.slots[oldest_slot as usize] = Sector::Air;
+            self.spare.push(oldest_slot);
+            if self.last.0 == oldest_key {
+                self.last.0 = [i32::MIN; 3];
+            }
+        }
+    }
+
+    /// Records a mutation to `Ground` (edit push/insert, `undo`, `forget_columns`, `forget_all`) with its
+    /// world-cell AABB `(lo, hi)` (high exclusive). `is_fill` is true when cells may have been added,
+    /// changed kind, or regenerated by a pack reload / middle-inserted edit.
+    pub(crate) fn record_mutation(&mut self, is_fill: bool, (lo, hi): ([i32; 3], [i32; 3])) {
+        if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+            return;
+        }
+        self.edit_gen = self.edit_gen.saturating_add(1);
+        if self.recent_mutations.len() >= MUTATION_LOG_CAP {
+            if let Some((evicted_gen, _, _, _)) = self.recent_mutations.pop_front() {
+                self.dropped_mutation_gen = self.dropped_mutation_gen.max(evicted_gen);
+            }
+        }
+        self.recent_mutations.push_back((self.edit_gen, is_fill, lo, hi));
+    }
+
+    /// Drops mutation log entries with `gen <= min_gen` once no active `SupportJob` needs them.
+    pub(crate) fn prune_mutations_before(&mut self, min_gen: u64) {
+        while let Some(&(mgen, _, _, _)) = self.recent_mutations.front() {
+            if mgen <= min_gen {
+                self.recent_mutations.pop_front();
+                self.dropped_mutation_gen = self.dropped_mutation_gen.max(mgen);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Collects the deduplicated column-major `(sz, sx, sy)` sector keys inside `[low, low + size)` that
+    /// overlapped any mutation (fill or clear) with `gen > since_gen` (or all sectors in the box if the log
+    /// overflowed past `since_gen`), so multi-slice `SupportJob` gathering never tears edits across seams.
+    pub(crate) fn collect_fill_repair_sectors(
+        &self,
+        since_gen: u64,
+        low: [i32; 3],
+        size: [usize; 3],
+        out: &mut Vec<[i32; 3]>,
+    ) {
+        if self.edit_gen == since_gen || size[0] == 0 || size[1] == 0 || size[2] == 0 {
+            return;
+        }
+        let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        let s = SIDE as i32;
+        if since_gen < self.dropped_mutation_gen {
+            let sx0 = low[0].div_euclid(s);
+            let sx1 = (hi[0] - 1).div_euclid(s);
+            let sy0 = low[1].div_euclid(s);
+            let sy1 = (hi[1] - 1).div_euclid(s);
+            let sz0 = low[2].div_euclid(s);
+            let sz1 = (hi[2] - 1).div_euclid(s);
+            for sz in sz0..=sz1 {
+                for sx in sx0..=sx1 {
+                    for sy in sy0..=sy1 {
+                        out.push([sx, sy, sz]);
+                    }
+                }
+            }
+            return;
+        }
+        for &(mgen, is_fill, mlo, mhi) in &self.recent_mutations {
+            if mgen <= since_gen {
+                continue;
+            }
+            let ix0 = mlo[0].max(low[0]);
+            let iy0 = mlo[1].max(low[1]);
+            let iz0 = mlo[2].max(low[2]);
+            let ix1 = mhi[0].min(hi[0]);
+            let iy1 = mhi[1].min(hi[1]);
+            let iz1 = mhi[2].min(hi[2]);
+            if ix0 >= ix1 || iy0 >= iy1 || iz0 >= iz1 {
+                continue;
+            }
+            let sx0 = ix0.div_euclid(s);
+            let sx1 = (ix1 - 1).div_euclid(s);
+            let sy0 = iy0.div_euclid(s);
+            let sy1 = (iy1 - 1).div_euclid(s);
+            let sz0 = iz0.div_euclid(s);
+            let sz1 = (iz1 - 1).div_euclid(s);
+            // A clear (`!is_fill`) strictly inside a single sector cannot tear a sector seam (and `revalidate_loose`
+            // already drops any cleared cells before spawning); only re-gather clears that straddle a sector boundary.
+            if !is_fill && sx0 == sx1 && sy0 == sy1 && sz0 == sz1 {
+                continue;
+            }
+            for sz in sz0..=sz1 {
+                for sx in sx0..=sx1 {
+                    for sy in sy0..=sy1 {
+                        out.push([sx, sy, sz]);
+                    }
+                }
+            }
+        }
+        if out.len() > 1 {
+            out.sort_unstable_by_key(|k| (k[2], k[0], k[1]));
+            out.dedup();
+        }
+    }
+
+    /// Collects linear sector indices (`< sampled_end`) inside the `Far` box `[low, low + [nx, ny, nz] * SIDE)`
+    /// that overlapped ANY mutation (both fills/pack reloads AND support-removing clears) with `gen > since_gen`,
+    /// or all `0..sampled_end` if `recent_mutations` overflowed past `since_gen` (#541).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn collect_far_repair_sectors(
+        &self,
+        since_gen: u64,
+        low: [i32; 3],
+        nx_sec: usize,
+        ny_sec: usize,
+        nz_sec: usize,
+        sampled_end: usize,
+        out: &mut Vec<u16>,
+    ) {
+        if self.edit_gen == since_gen || sampled_end == 0 {
+            return;
+        }
+        if since_gen < self.dropped_mutation_gen {
+            out.extend((0..sampled_end).map(|i| i as u16));
+            return;
+        }
+        let s = SIDE as i32;
+        let base = [low[0].div_euclid(s), low[1].div_euclid(s), low[2].div_euclid(s)];
+        let hi = [
+            low[0].saturating_add((nx_sec * SIDE) as i32),
+            low[1].saturating_add((ny_sec * SIDE) as i32),
+            low[2].saturating_add((nz_sec * SIDE) as i32),
+        ];
+        for &(mgen, _is_fill, mlo, mhi) in &self.recent_mutations {
+            if mgen <= since_gen {
+                continue;
+            }
+            let ix0 = mlo[0].max(low[0]);
+            let iy0 = mlo[1].max(low[1]);
+            let iz0 = mlo[2].max(low[2]);
+            let ix1 = mhi[0].min(hi[0]);
+            let iy1 = mhi[1].min(hi[1]);
+            let iz1 = mhi[2].min(hi[2]);
+            if ix0 >= ix1 || iy0 >= iy1 || iz0 >= iz1 {
+                continue;
+            }
+            let sx0 = (ix0.div_euclid(s) - base[0]).clamp(0, nx_sec as i32 - 1) as usize;
+            let sx1 = ((ix1 - 1).div_euclid(s) - base[0]).clamp(0, nx_sec as i32 - 1) as usize;
+            let sy0 = (iy0.div_euclid(s) - base[1]).clamp(0, ny_sec as i32 - 1) as usize;
+            let sy1 = ((iy1 - 1).div_euclid(s) - base[1]).clamp(0, ny_sec as i32 - 1) as usize;
+            let sz0 = (iz0.div_euclid(s) - base[2]).clamp(0, nz_sec as i32 - 1) as usize;
+            let sz1 = ((iz1 - 1).div_euclid(s) - base[2]).clamp(0, nz_sec as i32 - 1) as usize;
+            for sy in sy0..=sy1 {
+                for sz in sz0..=sz1 {
+                    let row = (sy * nz_sec + sz) * nx_sec;
+                    for sx in sx0..=sx1 {
+                        let lin = row + sx;
+                        if lin < sampled_end {
+                            out.push(lin as u16);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// How many edits of this solver's own are in the world.
+    pub fn own(&self) -> usize {
+        self.ours.iter().filter(|&&o| o).count()
+    }
+
+    /// Adds an edit. One of the solver's own goes last. Anyone else's goes where its maker put it: after the first
+    /// `after` of the solver's own edits (the ones its maker had heard of), so that the page, its workers and
+    /// this solver all apply the same edits in the same order.
+    pub fn push(&mut self, e: Edit, ours: bool, after: Option<usize>) {
+        let mut at = self.edits.len();
+        if let (false, Some(k)) = (ours, after) {
+            let mut seen = 0;
+            for (i, &o) in self.ours.iter().enumerate() {
+                if o {
+                    if seen == k {
+                        at = i;
+                        break;
+                    }
+                    seen += 1;
+                }
+            }
+        }
+        let b = reach(&e);
+        let last = at == self.edits.len();
+        match (&e, last) {
+            // Rows and boxes put last change the sectors already made in place.
+            (Edit::Runs(runs) | Edit::Rows(runs), true) => self.rows(runs),
+            (Edit::Boxes(boxes), true) => self.boxes_update(boxes),
+            _ => self.forget(b),
+        }
+        let s = SIDE as i32;
+        match (&e, last) {
+            // Rows put last change the sectors kept whole in place too (O(R) direct lookup instead of O(K*R)).
+            (Edit::Runs(runs) | Edit::Rows(runs), true) => {
+                if !self.kept.is_empty() {
+                    let mut upgraded = false;
+                    for r in runs {
+                        let sy = r.y >> 6;
+                        let sz = r.z >> 6;
+                        let ly = (r.y & 63) as usize;
+                        let lz = (r.z & 63) as usize;
+                        for sx in r.x0 >> 6..=(r.x1 - 1) >> 6 {
+                            let Some((kept, _)) = self.kept.get_mut(&[sx, sy, sz]) else { continue };
+                            let (x0, x1) = (r.x0.max(sx * s), r.x1.min((sx + 1) * s));
+                            if x0 >= x1 {
+                                continue;
+                            }
+                            if let Kept::Same(kind) = *kept {
+                                if kind == r.kind {
+                                    continue;
+                                }
+                                *kept = Kept::Cells(vec![kind; CELLS].into_boxed_slice());
+                                upgraded = true;
+                            }
+                            let Kept::Cells(cells) = kept else { unreachable!() };
+                            let i = at_cell((x0 & 63) as usize, ly, lz);
+                            cells[i..i + (x1 - x0) as usize].fill(r.kind);
+                        }
+                    }
+                    if upgraded {
+                        self.evict_kept(None, None);
+                    }
+                }
+            }
+            (Edit::Boxes(boxes), true) => {
+                if !self.kept.is_empty() {
+                    let mut upgraded = false;
+                    for bx in boxes {
+                        if bx.x0 >= bx.x1 || bx.y0 >= bx.y1 || bx.z0 >= bx.z1 {
+                            continue;
+                        }
+                        for sy in bx.y0 >> 6..=(bx.y1 - 1) >> 6 {
+                            let y0 = (bx.y0.max(sy * s) & 63) as usize;
+                            let y1 = (bx.y1.min((sy + 1) * s) - sy * s) as usize;
+                            for sz in bx.z0 >> 6..=(bx.z1 - 1) >> 6 {
+                                let z0 = (bx.z0.max(sz * s) & 63) as usize;
+                                let z1 = (bx.z1.min((sz + 1) * s) - sz * s) as usize;
+                                for sx in bx.x0 >> 6..=(bx.x1 - 1) >> 6 {
+                                    let Some((kept, _)) = self.kept.get_mut(&[sx, sy, sz]) else { continue };
+                                    let x0 = (bx.x0.max(sx * s) & 63) as usize;
+                                    let x1 = (bx.x1.min((sx + 1) * s) - sx * s) as usize;
+                                    if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                                        continue;
+                                    }
+                                    if x0 == 0 && x1 == SIDE && y0 == 0 && y1 == SIDE && z0 == 0 && z1 == SIDE {
+                                        *kept = Kept::Same(bx.kind);
+                                        continue;
+                                    }
+                                    if let Kept::Same(kind) = *kept {
+                                        if kind == bx.kind {
+                                            continue;
+                                        }
+                                        *kept = Kept::Cells(vec![kind; CELLS].into_boxed_slice());
+                                        upgraded = true;
+                                    }
+                                    let Kept::Cells(cells) = kept else { unreachable!() };
+                                    for ly in y0..y1 {
+                                        for lz in z0..z1 {
+                                            let i = at_cell(x0, ly, lz);
+                                            cells[i..i + (x1 - x0)].fill(bx.kind);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if upgraded {
+                        self.evict_kept(None, None);
+                    }
+                }
+            }
+            // A ball or blast put last updates already-kept sectors in place too, avoiding O(N²) rebuilds
+            // when repeated charges hit the same building on the main thread (`world_edit(-1)`).
+            (Edit::Ball { centre, radius, kind }, true) => {
+                let plain_kind = crate::scratch::plain(*kind);
+                let seed = crate::hash::hash(centre[0], centre[2], centre[1] as u32);
+                let touched: Vec<[i32; 3]> = self
+                    .kept
+                    .iter()
+                    .filter_map(|(&k, (kept, _))| {
+                        if (0..3).any(|a| (k[a] + 1) * s <= b.0[a] || k[a] * s >= b.1[a]) {
+                            return None;
+                        }
+                        if *kind == 0 && matches!(kept, Kept::Same(0)) {
+                            return None;
+                        }
+                        if *kind != 0 && matches!(kept, Kept::Same(k0) if *k0 == plain_kind) {
+                            return None;
+                        }
+                        Some(k)
+                    })
+                    .collect();
+                for k in touched {
+                    self.scratch.start_raw(k[0], k[1], k[2], 0);
+                    match &self.kept[&k].0 {
+                        Kept::Same(k0) => self.scratch.cells.fill(*k0),
+                        Kept::Cells(cells) => self.scratch.cells.copy_from_slice(cells),
+                    }
+                    if *kind == 0 {
+                        self.scratch.blast(*centre, *radius, seed);
+                    } else {
+                        self.scratch.ball(*centre, *radius, plain_kind, 0, 0, None);
+                    }
+                    self.store(k);
+                }
+            }
+            // Kept sectors any other edit reaches are forgotten: asked for again, they are made with it.
+            _ => self.kept.retain(|k, _| (0..3).any(|a| (k[a] + 1) * s <= b.0[a] || k[a] * s >= b.1[a])),
+        }
+        let is_fill = !last || edit_is_fill(&e);
+        self.insert_edit_record(at, e, ours, b);
+        self.push_latest(b);
+        self.record_mutation(is_fill, b);
+    }
+
+    /// Takes back the last edit: the sectors it reached are forgotten again.
+    #[cfg(test)]
+    pub(super) fn undo(&mut self) {
+        if let (Some(_), Some(_), Some(b), Some(_)) =
+            (self.edits.pop(), self.ours.pop(), self.boxes.pop(), self.run_index.pop())
+        {
+            self.rebuild_edit_index();
+            self.forget(b);
+            let s = SIDE as i32;
+            self.kept.retain(|k, _| (0..3).any(|a| (k[a] + 1) * s <= b.0[a] || k[a] * s >= b.1[a]));
+            self.record_mutation(true, b);
+        }
+    }
+
+    /// Every sector made is forgotten: asked for again, each is made from the edits as they are now read.
+    pub(crate) fn forget_all(&mut self) {
+        self.forget(([i32::MIN; 3], [i32::MAX; 3]));
+        self.kept.clear();
+        self.record_mutation(true, ([i32::MIN; 3], [i32::MAX; 3]));
+    }
+
+    /// What was made of the columns from (x0, z0) to (x1, z1) is forgotten (#526: a pack of the Bay came there after
+    /// it was asked about, when it was water): asked for again, it is made from the packs and the edits as they are now.
+    pub(crate) fn forget_columns(&mut self, x0: i32, z0: i32, x1: i32, z1: i32) {
+        let (lo, hi) = ([x0, i32::MIN, z0], [x1, i32::MAX, z1]);
+        self.forget((lo, hi));
+        let s = SIDE as i32;
+        self.kept.retain(|k, _| (0..3).any(|a| (k[a] + 1) * s <= lo[a] || k[a] * s >= hi[a]));
+        self.record_mutation(true, (lo, hi));
+    }
+
+    pub(super) fn forget(&mut self, (lo, hi): ([i32; 3], [i32; 3])) {
+        let s = SIDE as i32;
+        let spare = &mut self.spare;
+        let slots = &mut self.slots;
+        self.sectors.retain(|k, slot| {
+            let keeps = (0..3).any(|a| (k[a] + 1) * s <= lo[a] || k[a] * s >= hi[a]);
+            if !keeps {
+                // Release `Sector::Bits` heap buffers (~172 KB each) immediately when forgotten.
+                slots[*slot as usize] = Sector::Air;
+                spare.push(*slot);
+            }
+            keeps
+        });
+        self.last.0 = [i32::MIN; 3];
+    }
+
+    /// Marks a sector known to be 100% air (e.g. cleared by a skyscraper collapse wave) as `Kept::Same(0)` and
+    /// `Sector::Air` (zero heap memory) so falling chunks tumbling through emptied sky never trigger `fill_of`.
+    pub(super) fn mark_air(&mut self, key: [i32; 3]) {
+        self.asked = self.asked.wrapping_add(1);
+        let stamp = self.asked;
+        self.kept.insert(key, (Kept::Same(0), stamp));
+        if self.kept.len() > self.keep_limit.saturating_mul(8).max(64) {
+            self.evict_kept(Some(key), None);
+        }
+        match self.sectors.get(&key).copied() {
+            Some(slot) => {
+                self.slots[slot as usize] = Sector::Air;
+                self.sector_stamps[slot as usize] = stamp;
+            }
+            None => {
+                let slot = match self.spare.pop() {
+                    Some(slot) => {
+                        self.slots[slot as usize] = Sector::Air;
+                        self.sector_stamps[slot as usize] = stamp;
+                        slot
+                    }
+                    None => {
+                        self.slots.push(Sector::Air);
+                        self.sector_stamps.push(stamp);
+                        self.slots.len() as u32 - 1
+                    }
+                };
+                self.sectors.insert(key, slot);
+                if self.sectors.len() > self.sector_bits_limit().saturating_mul(8) {
+                    self.evict_sectors(Some(key));
+                }
+            }
+        }
+    }
+
+    pub(super) fn rows(&mut self, runs: &[Run]) {
+        let s = SIDE as i32;
+        let mut expanded = false;
+        let mut cached_key = [i32::MIN; 3];
+        let mut cached_slot: Option<usize> = None;
+        for r in runs {
+            let sy = r.y >> 6;
+            let sz = r.z >> 6;
+            let ly = (r.y & 63) as usize;
+            let lz = (r.z & 63) as usize;
+            let word_idx = ly * 64 + lz;
+            for sx in r.x0 >> 6..=(r.x1 - 1) >> 6 {
+                let key = [sx, sy, sz];
+                let slot = if key == cached_key {
+                    let Some(sl) = cached_slot else { continue };
+                    sl
+                } else {
+                    cached_key = key;
+                    cached_slot = self.sectors.get(&key).map(|&sl| sl as usize);
+                    let Some(sl) = cached_slot else { continue };
+                    sl
+                };
+                let sector = &mut self.slots[slot];
+                if let Sector::Air | Sector::Solid = sector {
+                    if matches!(sector, Sector::Air) && r.kind == 0 {
+                        continue;
+                    }
+                    let solid = matches!(sector, Sector::Solid);
+                    *sector = Sector::Bits(Box::new([if solid { u64::MAX } else { 0 }; CELLS / 64]), Box::new([0; CELLS / 64]), Coarse::new(if solid { EARTH as Kind } else { 0 }));
+                    expanded = true;
+                }
+                let Sector::Bits(bits, fuel, coarse) = sector else { unreachable!() };
+                let x0 = (r.x0.max(sx * s) & 63) as usize;
+                let x1 = (r.x1.min((sx + 1) * s) - sx * s) as usize;
+                if x0 >= x1 {
+                    continue;
+                }
+                if r.kind == 0 {
+                    // Word-parallel clearing (64x faster on large building collapse waves):
+                    // all 64 X cells of `(ly, lz)` live in one contiguous `u64` word!
+                    let len = x1 - x0;
+                    let mask = if len >= 64 { u64::MAX } else { ((1u64 << len) - 1) << x0 };
+                    bits[word_idx] &= !mask;
+                    fuel[word_idx] &= !mask;
+                    let removed = coarse.built[word_idx] & mask;
+                    if removed != 0 {
+                        coarse.built[word_idx] &= !mask;
+                        let by = ly >> 2;
+                        let bz = lz >> 2;
+                        let b_row = ACROSS * (bz + ACROSS * by);
+                        let bx0 = x0 >> 2;
+                        let bx1 = (x1 - 1) >> 2;
+                        for bx in bx0..=bx1 {
+                            let nib = ((removed >> (bx * 4)) & 0xF) as u32;
+                            if nib != 0 {
+                                let b = b_row + bx;
+                                coarse.count[b] = coarse.count[b].saturating_sub(nib.count_ones() as u8);
+                                if coarse.count[b] == 0 {
+                                    let (by0, bz0) = (by * 4, bz * 4);
+                                    let shift = bx * 4;
+                                    let mut any = false;
+                                    'scan: for dy in 0..4 {
+                                        for dz in 0..4 {
+                                            if ((bits[(by0 + dy) * 64 + (bz0 + dz)] >> shift) & 0xF) != 0 {
+                                                any = true;
+                                                break 'scan;
+                                            }
+                                        }
+                                    }
+                                    coarse.kind[b] = if any { EARTH as Kind } else { 0 };
+                                }
+                            }
+                        }
+                    } else if bits[word_idx] == 0 {
+                        // Ground-only cells may have been cleared in blocks whose `count` was already 0.
+                        let by = ly >> 2;
+                        let bz = lz >> 2;
+                        let b_row = ACROSS * (bz + ACROSS * by);
+                        for bx in (x0 >> 2)..=((x1 - 1) >> 2) {
+                            let b = b_row + bx;
+                            if coarse.count[b] == 0 && coarse.kind[b] != 0 {
+                                let (by0, bz0) = (by * 4, bz * 4);
+                                let shift = bx * 4;
+                                let mut any = false;
+                                'scan2: for dy in 0..4 {
+                                    for dz in 0..4 {
+                                        if ((bits[(by0 + dy) * 64 + (bz0 + dz)] >> shift) & 0xF) != 0 {
+                                            any = true;
+                                            break 'scan2;
+                                        }
+                                    }
+                                }
+                                if !any {
+                                    coarse.kind[b] = 0;
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let burns = burns(material(r.kind)).0 != 0;
+                let built = !support::is_ground(r.kind);
+                for x in r.x0.max(sx * s)..r.x1.min((sx + 1) * s) {
+                    let i = at((x & 63) as usize, ly, lz);
+                    bits[i >> 6] |= 1 << (i & 63);
+                    if burns { fuel[i >> 6] |= 1 << (i & 63) } else { fuel[i >> 6] &= !(1 << (i & 63)) }
+                    if burns {
+                        coarse.sorted(i, material(r.kind));
+                    }
+                    // The same cell in the sector's blocks.
+                    let b = Coarse::block(i);
+                    let was = coarse.built[i >> 6] >> (i & 63) & 1 != 0;
+                    if built { coarse.built[i >> 6] |= 1 << (i & 63) } else { coarse.built[i >> 6] &= !(1 << (i & 63)) }
+                    coarse.count[b] = coarse.count[b] + built as u8 - was as u8;
+                    if coarse.kind[b] == 0 || support::rank(r.kind) > support::rank(coarse.kind[b]) {
+                        coarse.kind[b] = r.kind;
+                    }
+                }
+            }
+        }
+        if expanded {
+            self.evict_sectors(None);
+        }
+    }
+
+    /// Applies `Edit::Boxes` directly to resident `self.sectors` using word-parallel 64-bit masks.
+    pub(super) fn boxes_update(&mut self, boxes: &[BoxRun]) {
+        let s = SIDE as i32;
+        let mut expanded = false;
+        for bx in boxes {
+            if bx.x0 >= bx.x1 || bx.y0 >= bx.y1 || bx.z0 >= bx.z1 {
+                continue;
+            }
+            for sy in bx.y0 >> 6..=(bx.y1 - 1) >> 6 {
+                let y0 = (bx.y0.max(sy * s) & 63) as usize;
+                let y1 = (bx.y1.min((sy + 1) * s) - sy * s) as usize;
+                for sz in bx.z0 >> 6..=(bx.z1 - 1) >> 6 {
+                    let z0 = (bx.z0.max(sz * s) & 63) as usize;
+                    let z1 = (bx.z1.min((sz + 1) * s) - sz * s) as usize;
+                    for sx in bx.x0 >> 6..=(bx.x1 - 1) >> 6 {
+                        let Some(&slot) = self.sectors.get(&[sx, sy, sz]) else { continue };
+                        let x0 = (bx.x0.max(sx * s) & 63) as usize;
+                        let x1 = (bx.x1.min((sx + 1) * s) - sx * s) as usize;
+                        if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                            continue;
+                        }
+                        let sector = &mut self.slots[slot as usize];
+                        if bx.kind == 0 && x0 == 0 && x1 == SIDE && y0 == 0 && y1 == SIDE && z0 == 0 && z1 == SIDE {
+                            *sector = Sector::Air;
+                            continue;
+                        }
+                        if let Sector::Air | Sector::Solid = sector {
+                            if matches!(sector, Sector::Air) && bx.kind == 0 {
+                                continue;
+                            }
+                            let solid = matches!(sector, Sector::Solid);
+                            *sector = Sector::Bits(Box::new([if solid { u64::MAX } else { 0 }; CELLS / 64]), Box::new([0; CELLS / 64]), Coarse::new(if solid { EARTH as Kind } else { 0 }));
+                            expanded = true;
+                        }
+                        let Sector::Bits(bits, fuel, coarse) = sector else { unreachable!() };
+                        if bx.kind == 0 {
+                            let len = x1 - x0;
+                            let mask = if len >= 64 { u64::MAX } else { ((1u64 << len) - 1) << x0 };
+                            let bx0_4 = x0 >> 2;
+                            let bx1_4 = (x1 - 1) >> 2;
+                            for ly in y0..y1 {
+                                let by = ly >> 2;
+                                let by0 = by * 4;
+                                for lz in z0..z1 {
+                                    let word_idx = ly * 64 + lz;
+                                    bits[word_idx] &= !mask;
+                                    fuel[word_idx] &= !mask;
+                                    let removed = coarse.built[word_idx] & mask;
+                                    let bz = lz >> 2;
+                                    let bz0 = bz * 4;
+                                    let b_row = ACROSS * (bz + ACROSS * by);
+                                    if removed != 0 {
+                                        coarse.built[word_idx] &= !mask;
+                                        for bx4 in bx0_4..=bx1_4 {
+                                            let nib = ((removed >> (bx4 * 4)) & 0xF) as u32;
+                                            if nib != 0 {
+                                                let b = b_row + bx4;
+                                                coarse.count[b] = coarse.count[b].saturating_sub(nib.count_ones() as u8);
+                                                if coarse.count[b] == 0 {
+                                                    let shift = bx4 * 4;
+                                                    let mut any = false;
+                                                    'scan_b: for dy in 0..4 {
+                                                        for dz in 0..4 {
+                                                            if ((bits[(by0 + dy) * 64 + (bz0 + dz)] >> shift) & 0xF) != 0 {
+                                                                any = true;
+                                                                break 'scan_b;
+                                                            }
+                                                        }
+                                                    }
+                                                    coarse.kind[b] = if any { EARTH as Kind } else { 0 };
+                                                }
+                                            }
+                                        }
+                                    } else if bits[word_idx] == 0 {
+                                        for bx4 in bx0_4..=bx1_4 {
+                                            let b = b_row + bx4;
+                                            if coarse.count[b] == 0 && coarse.kind[b] != 0 {
+                                                let shift = bx4 * 4;
+                                                let mut any = false;
+                                                'scan_b2: for dy in 0..4 {
+                                                    for dz in 0..4 {
+                                                        if ((bits[(by0 + dy) * 64 + (bz0 + dz)] >> shift) & 0xF) != 0 {
+                                                            any = true;
+                                                            break 'scan_b2;
+                                                        }
+                                                    }
+                                                }
+                                                if !any {
+                                                    coarse.kind[b] = 0;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            let is_burn = burns(material(bx.kind)).0 != 0;
+                            let built = !support::is_ground(bx.kind);
+                            for ly in y0..y1 {
+                                for lz in z0..z1 {
+                                    for lx in x0..x1 {
+                                        let i = at(lx, ly, lz);
+                                        bits[i >> 6] |= 1 << (i & 63);
+                                        if is_burn {
+                                            fuel[i >> 6] |= 1 << (i & 63);
+                                            coarse.sorted(i, material(bx.kind));
+                                        } else {
+                                            fuel[i >> 6] &= !(1 << (i & 63));
+                                        }
+                                        let b = Coarse::block(i);
+                                        let was = coarse.built[i >> 6] >> (i & 63) & 1 != 0;
+                                        if built { coarse.built[i >> 6] |= 1 << (i & 63) } else { coarse.built[i >> 6] &= !(1 << (i & 63)) }
+                                        coarse.count[b] = coarse.count[b] + built as u8 - was as u8;
+                                        if coarse.kind[b] == 0 || support::rank(bx.kind) > support::rank(coarse.kind[b]) {
+                                            coarse.kind[b] = bx.kind;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if expanded {
+            self.evict_sectors(None);
+        }
+    }
+
+    /// Has a sector kept whole: as the world stands, the city's rules and then the edits that reach it, if it is not
+    /// kept already. Uses the per-sector edit index for O(1) lookup instead of scanning all historical edits.
+    pub(super) fn keep(&mut self, key: [i32; 3]) {
+        self.keep_with_protect(key, None);
+    }
+
+    pub(super) fn keep_with_protect(&mut self, key: [i32; 3], protect_box: Option<([i32; 3], [i32; 3])>) {
+        self.asked += 1;
+        if let Some(kept) = self.kept.get_mut(&key) {
+            kept.1 = self.asked;
+            return;
+        }
+        self.fills += 1;
+        let edits = &self.edits;
+        if let Some(indices) = self.sector_edits.get(&key) {
+            fill_of(&mut self.scratch, key[0], key[1], key[2], 0, indices.iter().map(|&i| &edits[i as usize]));
+        } else {
+            fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
+        }
+        self.store_with_protect(key, protect_box);
+    }
+
+    /// Keeps what the scratch holds as a sector's cells. The longest unasked for of those kept as cells make room.
+    pub(super) fn store(&mut self, key: [i32; 3]) {
+        self.store_with_protect(key, None);
+    }
+
+    pub(super) fn store_with_protect(&mut self, key: [i32; 3], protect_box: Option<([i32; 3], [i32; 3])>) {
+        let first = self.scratch.cells[0];
+        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        let uniform = self.scratch.cells.iter().all(|&k| k == first);
+        if !uniform {
+            if let Some((Kept::Cells(existing), stamp)) = self.kept.get_mut(&key) {
+                existing.copy_from_slice(&self.scratch.cells);
+                *stamp = self.asked;
+                return;
+            }
+        }
+        let kept = if uniform { Kept::Same(first) } else { Kept::Cells(self.scratch.cells.clone().into_boxed_slice()) };
+        self.kept.insert(key, (kept, self.asked));
+        self.evict_kept(Some(key), protect_box);
+        if self.kept.len() > 4096 {
+            // The one just stored stays, whatever it is: whoever asked for it reads it next (a sector all of one
+            // kind, asked for after 4,096 others, was dropped here and the read then failed: #264, a survey).
+            self.kept.retain(|k, kept| *k == key || matches!(kept.0, Kept::Cells(_)));
+        }
+    }
+
+    /// One sector as the world stands, in the scratch.
+    pub(super) fn fill(&mut self, key: [i32; 3]) {
+        self.keep(key);
+        self.scratch.start_raw(key[0], key[1], key[2], 0);
+        match &self.kept[&key].0 {
+            Kept::Same(kind) => self.scratch.cells.fill(*kind),
+            Kept::Cells(cells) => self.scratch.cells.copy_from_slice(cells),
+        }
+    }
+
+    /// Fills one sector `(sx, sy, sz)` into `region`, returning `true` if a cold `fill_of` ran and `false` on a
+    /// `kept` cache hit or unedited `city::span` sky/earth fast-skip.
+    ///
+    /// Callers iterate `(sz, sx)` outer, `sy` inner and pass a per-column `last_col` slot so `city::span(sx, sz, 0)`
+    /// is computed lazily only on unedited `kept` cache misses and reused across vertical `sy` slices in the same
+    /// column (zero `city::span` calls on warm `kept` hits or edited sectors).
+    /// When `regather` is true, all-air sectors explicitly clear their previous cells in `region`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn region_sector(
+        &mut self,
+        sx: i32,
+        sy: i32,
+        sz: i32,
+        last_col: &mut Option<(i32, i32, (i32, i32))>,
+        sbox: ([i32; 3], [i32; 3]),
+        avoid_evict: bool,
+        regather: bool,
+        region: &mut Region,
+    ) -> bool {
+        let key = [sx, sy, sz];
+        self.asked += 1;
+        if let Some(kept) = self.kept.get_mut(&key) {
+            kept.1 = self.asked;
+            match &kept.0 {
+                Kept::Same(0) => {
+                    if regather {
+                        region.take_cells(None, 0, sx, sy, sz);
+                    }
+                }
+                Kept::Same(kind) => region.take_cells(None, *kind, sx, sy, sz),
+                Kept::Cells(cells) => region.take_cells(Some(cells), 0, sx, sy, sz),
+            }
+            return false;
+        }
+        let edits = &self.edits;
+        if let Some(indices) = self.sector_edits.get(&key) {
+            fill_of(&mut self.scratch, sx, sy, sz, 0, indices.iter().map(|&i| &edits[i as usize]));
+        } else {
+            let span = match *last_col {
+                Some((cx, cz, sp)) if cx == sx && cz == sz => sp,
+                _ => {
+                    #[cfg(test)]
+                    tests::REGION_SPAN_CALLS.with(|c| c.set(c.get() + 1));
+                    let sp = city::span(sx, sz, 0);
+                    *last_col = Some((sx, sz, sp));
+                    sp
+                }
+            };
+            if sy > span.1 {
+                if regather {
+                    region.take_cells(None, 0, sx, sy, sz);
+                }
+                return false;
+            }
+            if sy < span.0 {
+                region.take_cells(None, crate::kinds::kind(EARTH, crate::kinds::OWN), sx, sy, sz);
+                return false;
+            }
+            fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+        }
+        let first = self.scratch.cells[0];
+        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        if self.scratch.cells.iter().all(|&c| c == first) {
+            self.kept.insert(key, (Kept::Same(first), self.asked));
+            if self.kept.len() > self.keep_limit.saturating_mul(8).max(64) {
+                self.evict_kept(Some(key), Some(sbox));
+            }
+            if first != 0 || regather {
+                region.take_cells(None, first, sx, sy, sz);
+            }
+            return true;
+        }
+        let in_sbox = |k: &[i32; 3]| {
+            k[0] >= sbox.0[0] && k[0] <= sbox.1[0]
+                && k[1] >= sbox.0[1] && k[1] <= sbox.1[1]
+                && k[2] >= sbox.0[2] && k[2] <= sbox.1[2]
+        };
+        // If the cache is already full of sectors belonging to THIS region (`sbox`), or while another
+        // queued support job (`avoid_evict`) is waiting to read sectors `blast_stream` just warmed,
+        // copy straight from `self.scratch.cells` instead of evicting hot sectors and thrashing `kept`.
+        let cells_in_kept = self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count();
+        let can_store = cells_in_kept < self.keep_limit
+            || (!avoid_evict && self.kept.iter().any(|(k, v)| !in_sbox(k) && matches!(v.0, Kept::Cells(_))));
+        if can_store {
+            self.kept.insert(key, (Kept::Cells(self.scratch.cells.clone().into_boxed_slice()), self.asked));
+            self.evict_kept(Some(key), Some(sbox));
+            if let Some((Kept::Cells(cells), _)) = self.kept.get(&key) {
+                region.take_cells(Some(cells), 0, sx, sy, sz);
+            }
+        } else {
+            region.take_cells(Some(&self.scratch.cells), 0, sx, sy, sz);
+        }
+        true
+    }
+
+    /// The world as it stands in a box (see `Region::gather`).
+    pub(crate) fn region(&mut self, low: [i32; 3], size: [usize; 3]) -> Region {
+        let mut region = Region::new(low, size);
+        if size[0] == 0 || size[1] == 0 || size[2] == 0 {
+            return region;
+        }
+        let s = SIDE as i32;
+        let sbox = (
+            low.map(|v| v.div_euclid(s)),
+            [
+                (low[0] + size[0] as i32 - 1).div_euclid(s),
+                (low[1] + size[1] as i32 - 1).div_euclid(s),
+                (low[2] + size[2] as i32 - 1).div_euclid(s),
+            ],
+        );
+        let mut last_col: Option<(i32, i32, (i32, i32))> = None;
+        region.sectors(|sx, sy, sz, region| {
+            self.region_sector(sx, sy, sz, &mut last_col, sbox, false, false, region);
+        });
+        region
+    }
+
+    /// Returns `true` if an identical blast already exists in `self.edits` with no subsequent filling edit
+    /// overlapping `(lo, hi)`, meaning a repeated blast at the exact same spot cannot empty any cell.
+    pub(super) fn is_duplicate_blast(&self, at: [i32; 3], radius: i32, (lo, hi): ([i32; 3], [i32; 3])) -> bool {
+        let Some(prev) = self.edits.iter().rposition(|e| {
+            matches!(e, Edit::Ball { centre, radius: r, kind: 0 } if *centre == at && *r == radius)
+        }) else {
+            return false;
+        };
+        for i in prev + 1..self.edits.len() {
+            let (a, b) = self.boxes[i];
+            if (0..3).any(|k| a[k] >= hi[k] || b[k] <= lo[k]) {
+                continue;
+            }
+            match &self.edits[i] {
+                Edit::Ball { kind: 0, .. } => {}
+                Edit::Runs(runs) | Edit::Rows(runs) if runs.iter().all(|r| r.kind == 0) => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Updates a resident `Sector::Bits` in-place after cells in `key` were cleared to air (`0`),
+    /// avoiding `forget()` + full `make()` rebuilds during physics steps and `far()`.
+    pub(super) fn sync_sector_after_clear(&mut self, key: [i32; 3], cells: &[Kind], x0: usize, x1: usize, y0: usize, y1: usize, z0: usize, z1: usize) {
+        let Some(&slot) = self.sectors.get(&key) else { return };
+        match &mut self.slots[slot as usize] {
+            Sector::Air => {}
+            Sector::Solid => {
+                // Rare transition from uniform solid ground to carved sector: drop just this one slot so `make` rebuilds it lazily.
+                self.sectors.remove(&key);
+                self.slots[slot as usize] = Sector::Air;
+                self.spare.push(slot);
+                if self.last.0 == key {
+                    self.last.0 = [i32::MIN; 3];
+                }
+            }
+            Sector::Bits(bits, fuel, coarse) => {
+                let mut dirty_blocks = [0u64; BLOCKS / 64];
+                for y in y0..y1 {
+                    for z in z0..z1 {
+                        let row = at_cell(0, y, z);
+                        for x in x0..x1 {
+                            let i = row + x;
+                            if cells[i] == 0 && (bits[i >> 6] >> (i & 63)) & 1 != 0 {
+                                bits[i >> 6] &= !(1u64 << (i & 63));
+                                fuel[i >> 6] &= !(1u64 << (i & 63));
+                                if (coarse.built[i >> 6] >> (i & 63)) & 1 != 0 {
+                                    coarse.built[i >> 6] &= !(1u64 << (i & 63));
+                                    let b = Coarse::block(i);
+                                    coarse.count[b] = coarse.count[b].saturating_sub(1);
+                                }
+                                let b = Coarse::block(i);
+                                dirty_blocks[b >> 6] |= 1u64 << (b & 63);
+                            }
+                        }
+                    }
+                }
+                for (w_idx, &word) in dirty_blocks.iter().enumerate() {
+                    let mut m = word;
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let b = (w_idx << 6) + bit;
+                        let bx = (b % ACROSS) * support::BLOCK;
+                        let bz = ((b / ACROSS) % ACROSS) * support::BLOCK;
+                        let by = (b / (ACROSS * ACROSS)) * support::BLOCK;
+                        let mut best: Kind = 0;
+                        let mut best_rank = 0u32;
+                        for dy in 0..support::BLOCK {
+                            for dz in 0..support::BLOCK {
+                                let row = at_cell(bx, by + dy, bz + dz);
+                                for dx in 0..support::BLOCK {
+                                    let k = cells[row + dx];
+                                    if k != 0 {
+                                        let rk = support::rank(k);
+                                        if best == 0 || rk > best_rank {
+                                            best = k;
+                                            best_rank = rk;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        coarse.kind[b] = best;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Streams a blast directly across intersecting sectors WITHOUT allocating a 15 MB `before: Region` or 1 MB
+    /// `emptied` bitset. Blasts cached `Kept::Cells` in-place, skips corner/air sectors, syncs resident `Sector::Bits`
+    /// in-place, protects `protect_box` from cache eviction, and feeds every emptied cell directly into `on_hit`.
+    /// When `record_at` is `Some(idx)`, inserts the `Edit::Ball` at `idx` and keeps affected sectors up to date.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn blast_stream(
+        &mut self,
+        at: [i32; 3],
+        radius: i32,
+        record_at: Option<usize>,
+        protect_box: Option<([i32; 3], [i32; 3])>,
+        skip_glass_only: bool,
+        mut on_charged: impl FnMut([i32; 3]),
+        mut on_emptied: impl FnMut([i32; 3], Kind, i64),
+    ) {
+        if radius <= 0 {
+            if let Some(insert_at) = record_at {
+                let edit = Edit::Ball { centre: at, radius, kind: 0 };
+                let b = reach(&edit);
+                let last = insert_at == self.edits.len();
+                self.insert_edit_record(insert_at, edit, false, b);
+                self.push_latest(b);
+                self.record_mutation(!last, b);
+            }
+            return;
+        }
+        let seed = crate::hash::hash(at[0], at[2], at[1] as u32);
+        let bb = crate::scratch::BlastBounds::new(at, radius, seed);
+        let edit = Edit::Ball { centre: at, radius, kind: 0 };
+        let (lo, hi) = reach(&edit);
+        let s = SIDE as i32;
+        let r2_charged = (radius as i64).saturating_mul(radius as i64);
+        let check_charged_r = radius as i64;
+        // `Bodies::blast` ignores GLASS in `on_emptied` and records `Edit::Ball` in `self.edits`: uncached outer sectors
+        // where only GLASS can break (beyond `max_non_glass_r2`) need zero `fill_of` work (100% bit-exact!).
+        let max_non_glass_r2 = (0..crate::kinds::MATERIALS as usize)
+            .filter(|&m| m != GLASS as usize)
+            .map(|m| bb.max_r2[m])
+            .max()
+            .unwrap_or(0)
+            .max(r2_charged);
+        let sx0 = lo[0].div_euclid(s);
+        let sx1 = (hi[0] - 1).div_euclid(s);
+        let sy0 = lo[1].div_euclid(s);
+        let sy1 = (hi[1] - 1).div_euclid(s);
+        let sz0 = lo[2].div_euclid(s);
+        let sz1 = (hi[2] - 1).div_euclid(s);
+
+        let in_protect = |k: [i32; 3]| {
+            protect_box.is_some_and(|(plo, phi)| {
+                k[0] >= plo[0] && k[0] <= phi[0] && k[1] >= plo[1] && k[1] <= phi[1] && k[2] >= plo[2] && k[2] <= phi[2]
+            })
+        };
+
+        for sy in sy0..=sy1 {
+            let y_base = sy * s;
+            let y0 = (lo[1] - y_base).clamp(0, s) as usize;
+            let y1 = (hi[1] - y_base).clamp(0, s) as usize;
+            let dy_box = if at[1] < y_base {
+                (y_base - at[1]) as i64
+            } else if at[1] > y_base + s - 1 {
+                (at[1] - (y_base + s - 1)) as i64
+            } else {
+                0
+            };
+            let dy_box2 = dy_box * dy_box;
+            if dy_box2 > bb.max_reach2 {
+                continue;
+            }
+            for sz in sz0..=sz1 {
+                let z_base = sz * s;
+                let z0 = (lo[2] - z_base).clamp(0, s) as usize;
+                let z1 = (hi[2] - z_base).clamp(0, s) as usize;
+                let dz_box = if at[2] < z_base {
+                    (z_base - at[2]) as i64
+                } else if at[2] > z_base + s - 1 {
+                    (at[2] - (z_base + s - 1)) as i64
+                } else {
+                    0
+                };
+                let dyz_box2 = dy_box2 + dz_box * dz_box;
+                if dyz_box2 > bb.max_reach2 {
+                    continue;
+                }
+                for sx in sx0..=sx1 {
+                    let x_base = sx * s;
+                    let dx_box = if at[0] < x_base {
+                        (x_base - at[0]) as i64
+                    } else if at[0] > x_base + s - 1 {
+                        (at[0] - (x_base + s - 1)) as i64
+                    } else {
+                        0
+                    };
+                    let d2_box = dyz_box2 + dx_box * dx_box;
+                    if d2_box > bb.max_reach2 {
+                        continue;
+                    }
+                    let key = [sx, sy, sz];
+                    let x0 = (lo[0] - x_base).clamp(0, s) as usize;
+                    let x1 = (hi[0] - x_base).clamp(0, s) as usize;
+                    if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                        continue;
+                    }
+
+                    // Fast skip for known air or uniform out-of-range sectors.
+                    if let Some((kept, _)) = self.kept.get(&key) {
+                        match *kept {
+                            Kept::Same(0) => continue,
+                            Kept::Same(k0) => {
+                                let m = material(k0) as usize;
+                                if d2_box > bb.max_r2[m] && (!charged(k0) || d2_box > r2_charged) {
+                                    continue;
+                                }
+                            }
+                            Kept::Cells(_) => {}
+                        }
+                    } else if skip_glass_only && d2_box > max_non_glass_r2 && !self.sectors.contains_key(&key) {
+                        continue;
+                    } else if !self.sector_edits.contains_key(&key) {
+                        let (first, last) = city::span(sx, sz, 0);
+                        if sy > last {
+                            continue;
+                        }
+                        if sy < first && d2_box > bb.max_r2[ROCK as usize].max(bb.max_r2[EARTH as usize]) {
+                            continue;
+                        }
+                    }
+
+                    // Fast path: sector is already `Kept::Cells` -> blast IN-PLACE without copying 512 KB to/from scratch!
+                    let already_cells = matches!(self.kept.get(&key), Some((Kept::Cells(_), _)));
+                    if already_cells && record_at.is_some() {
+                        self.asked += 1;
+                        let stamp = self.asked;
+                        let mut changed = false;
+                        if let Some((Kept::Cells(cells), st)) = self.kept.get_mut(&key) {
+                            *st = stamp;
+                            for y in y0..y1 {
+                                let wy = (y_base + y as i32) as i64;
+                                let dy = wy - bb.centre[1];
+                                let dy2 = dy * dy;
+                                if dy2 > bb.max_reach2 {
+                                    continue;
+                                }
+                                for z in z0..z1 {
+                                    let wz = (z_base + z as i32) as i64;
+                                    let dz = wz - bb.centre[2];
+                                    let dyz2 = dy2 + dz * dz;
+                                    if dyz2 > bb.max_reach2 {
+                                        continue;
+                                    }
+                                    let row = at_cell(0, y, z);
+                                    for x in x0..x1 {
+                                        let kind = cells[row + x];
+                                        if kind == 0 {
+                                            continue;
+                                        }
+                                        let wx = (x_base + x as i32) as i64;
+                                        let dx = wx - bb.centre[0];
+                                        let d2 = dyz2 + dx * dx;
+                                        if charged(kind) && d2 <= r2_charged {
+                                            on_charged([wx as i32, wy as i32, wz as i32]);
+                                        }
+                                        if bb.hits(wx, wy, wz, d2, kind) {
+                                            cells[row + x] = 0;
+                                            changed = true;
+                                            on_emptied([wx as i32, wy as i32, wz as i32], kind, d2);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if changed {
+                            if let Some((Kept::Cells(cells), _)) = self.kept.get(&key) {
+                                // Sync resident Sector::Bits without cloning 512 KB (borrow cells via raw slice copy? No, split borrow!).
+                                let all_air = cells.iter().all(|&k| k == 0);
+                                if all_air {
+                                    self.kept.insert(key, (Kept::Same(0), stamp));
+                                    if let Some(&slot) = self.sectors.get(&key) {
+                                        self.slots[slot as usize] = Sector::Air;
+                                    }
+                                } else if self.sectors.contains_key(&key) {
+                                    self.scratch.cells.copy_from_slice(cells);
+                                    let cells_tmp = std::mem::take(&mut self.scratch.cells);
+                                    self.sync_sector_after_clear(key, &cells_tmp, x0, x1, y0, y1, z0, z1);
+                                    self.scratch.cells = cells_tmp;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Otherwise populate `self.scratch.cells` from `kept` or `fill_of`.
+                    let was_kept = self.kept.contains_key(&key);
+                    if let Some((kept, st)) = self.kept.get_mut(&key) {
+                        self.asked += 1;
+                        *st = self.asked;
+                        self.scratch.start_raw(sx, sy, sz, 0);
+                        match kept {
+                            Kept::Same(k0) => self.scratch.cells.fill(*k0),
+                            Kept::Cells(cells) => self.scratch.cells.copy_from_slice(cells),
+                        }
+                    } else {
+                        let edits = &self.edits;
+                        if let Some(indices) = self.sector_edits.get(&key) {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, indices.iter().map(|&i| &edits[i as usize]));
+                        } else {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+                        }
+                        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+                    }
+
+                    let mut changed = false;
+                    for y in y0..y1 {
+                        let wy = (y_base + y as i32) as i64;
+                        let dy = wy - bb.centre[1];
+                        let dy2 = dy * dy;
+                        if dy2 > bb.max_reach2 {
+                            continue;
+                        }
+                        let check_y_ch = dy.abs() <= check_charged_r;
+                        for z in z0..z1 {
+                            let wz = (z_base + z as i32) as i64;
+                            let dz = wz - bb.centre[2];
+                            let dyz2 = dy2 + dz * dz;
+                            if dyz2 > bb.max_reach2 {
+                                continue;
+                            }
+                            let row = at_cell(0, y, z);
+                            for x in x0..x1 {
+                                let kind = self.scratch.cells[row + x];
+                                if kind == 0 {
+                                    continue;
+                                }
+                                let wx = (x_base + x as i32) as i64;
+                                let dx = wx - bb.centre[0];
+                                let d2 = dyz2 + dx * dx;
+                                if check_y_ch && charged(kind) && d2 <= r2_charged {
+                                    on_charged([wx as i32, wy as i32, wz as i32]);
+                                }
+                                if bb.hits(wx, wy, wz, d2, kind) {
+                                    if record_at.is_some() {
+                                        self.scratch.cells[row + x] = 0;
+                                    }
+                                    changed = true;
+                                    on_emptied([wx as i32, wy as i32, wz as i32], kind, d2);
+                                }
+                            }
+                        }
+                    }
+
+                    if record_at.is_some() {
+                        if changed {
+                            // Only store in `kept` if already kept, uniform, or inside the upcoming `release_in` box,
+                            // so outer glass-only sectors never evict hot inner sectors on phone (`keep_limit = 16`).
+                            let first = self.scratch.cells[0];
+                            let uniform = self.scratch.cells.iter().all(|&k| k == first);
+                            if uniform || was_kept || in_protect(key) {
+                                self.store_with_protect(key, protect_box);
+                            }
+                            if self.sectors.contains_key(&key) {
+                                let cells_tmp = std::mem::take(&mut self.scratch.cells);
+                                self.sync_sector_after_clear(key, &cells_tmp, x0, x1, y0, y1, z0, z1);
+                                self.scratch.cells = cells_tmp;
+                            }
+                        } else if !was_kept {
+                            // Cache uniform (zero-cost) or protected release-box sectors so `release_in` gets cache hits.
+                            let first = self.scratch.cells[0];
+                            let uniform = self.scratch.cells.iter().all(|&k| k == first);
+                            if uniform || in_protect(key) {
+                                self.store_with_protect(key, protect_box);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(insert_at) = record_at {
+            let last = insert_at == self.edits.len();
+            self.insert_edit_record(insert_at, edit, false, (lo, hi));
+            self.push_latest((lo, hi));
+            self.record_mutation(!last, (lo, hi));
+        }
+    }
+
+    /// Slow-path blast when an earlier `after` overlaps subsequent solver edits: diffs one 512 KB sector at a time
+    /// instead of allocating two simultaneous 15.3 MB `Region`s, skips corner/air sectors, uses a single-pass
+    /// fast-path on sectors with no post-`insert_at` edits, and keeps `protect_box` sectors cached for `release_in`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn blast_stream_overlap(
+        &mut self,
+        at: [i32; 3],
+        radius: i32,
+        after: Option<usize>,
+        protect_box: Option<([i32; 3], [i32; 3])>,
+        mut on_charged: impl FnMut([i32; 3]),
+        mut on_emptied: impl FnMut([i32; 3], Kind, i64),
+    ) {
+        let seed = crate::hash::hash(at[0], at[2], at[1] as u32);
+        let bb = crate::scratch::BlastBounds::new(at, radius, seed);
+        let edit = Edit::Ball { centre: at, radius, kind: 0 };
+        let (lo, hi) = reach(&edit);
+        let s = SIDE as i32;
+        let r2_charged = (radius as i64).saturating_mul(radius as i64);
+        let max_non_glass_r2 = (0..16)
+            .filter(|&m| m != GLASS as usize)
+            .map(|m| bb.max_r2[m])
+            .max()
+            .unwrap_or(0);
+        let sx0 = lo[0].div_euclid(s);
+        let sx1 = (hi[0] - 1).div_euclid(s);
+        let sy0 = lo[1].div_euclid(s);
+        let sy1 = (hi[1] - 1).div_euclid(s);
+        let sz0 = lo[2].div_euclid(s);
+        let sz1 = (hi[2] - 1).div_euclid(s);
+
+        let mut insert_at = self.edits.len();
+        if let Some(k) = after {
+            let mut seen = 0;
+            for (i, &o) in self.ours.iter().enumerate() {
+                if o {
+                    if seen == k {
+                        insert_at = i;
+                        break;
+                    }
+                    seen += 1;
+                }
+            }
+        }
+        let in_protect = |k: [i32; 3]| {
+            protect_box.is_some_and(|(plo, phi)| {
+                k[0] >= plo[0] && k[0] <= phi[0] && k[1] >= plo[1] && k[1] <= phi[1] && k[2] >= plo[2] && k[2] <= phi[2]
+            })
+        };
+
+        self.push(edit, false, after);
+        let mut before_cells: Vec<Kind> = Vec::new();
+        for sy in sy0..=sy1 {
+            let y_base = sy * s;
+            let y0 = (lo[1] - y_base).clamp(0, s) as usize;
+            let y1 = (hi[1] - y_base).clamp(0, s) as usize;
+            let dy_box = if at[1] < y_base { (y_base - at[1]) as i64 } else if at[1] > y_base + s - 1 { (at[1] - (y_base + s - 1)) as i64 } else { 0 };
+            let dy_box2 = dy_box * dy_box;
+            if dy_box2 > bb.max_reach2 {
+                continue;
+            }
+            for sz in sz0..=sz1 {
+                let z_base = sz * s;
+                let z0 = (lo[2] - z_base).clamp(0, s) as usize;
+                let z1 = (hi[2] - z_base).clamp(0, s) as usize;
+                let dz_box = if at[2] < z_base { (z_base - at[2]) as i64 } else if at[2] > z_base + s - 1 { (at[2] - (z_base + s - 1)) as i64 } else { 0 };
+                let dyz_box2 = dy_box2 + dz_box * dz_box;
+                if dyz_box2 > bb.max_reach2 {
+                    continue;
+                }
+                for sx in sx0..=sx1 {
+                    let x_base = sx * s;
+                    let dx_box = if at[0] < x_base { (x_base - at[0]) as i64 } else if at[0] > x_base + s - 1 { (at[0] - (x_base + s - 1)) as i64 } else { 0 };
+                    let d2_box = dyz_box2 + dx_box * dx_box;
+                    if d2_box > bb.max_reach2 {
+                        continue;
+                    }
+                    let x0 = (lo[0] - x_base).clamp(0, s) as usize;
+                    let x1 = (hi[0] - x_base).clamp(0, s) as usize;
+                    if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                        continue;
+                    }
+                    let key = [sx, sy, sz];
+                    // Skip uncached outer sectors where only glass is in blast reach (`Bodies::blast` ignores glass lumps).
+                    if d2_box > max_non_glass_r2
+                        && d2_box > r2_charged
+                        && !self.kept.contains_key(&key)
+                        && !self.sectors.contains_key(&key)
+                    {
+                        continue;
+                    }
+                    let has_later = self
+                        .sector_edits
+                        .get(&key)
+                        .is_some_and(|indices| indices.iter().any(|&i| i as usize > insert_at));
+                    let has_other_edits = self
+                        .sector_edits
+                        .get(&key)
+                        .is_some_and(|indices| indices.iter().any(|&i| i as usize != insert_at));
+                    if !has_other_edits {
+                        let (first, last) = city::span(sx, sz, 0);
+                        if sy > last {
+                            continue;
+                        }
+                        if sy < first && d2_box > bb.max_r2[ROCK as usize].max(bb.max_r2[EARTH as usize]) {
+                            continue;
+                        }
+                    }
+
+                    if !has_later {
+                        // Sector has no edits after `insert_at`: one single fill_of + direct BlastBounds pass!
+                        let edits = &self.edits;
+                        if let Some(indices) = self.sector_edits.get(&key) {
+                            fill_of(
+                                &mut self.scratch,
+                                sx,
+                                sy,
+                                sz,
+                                0,
+                                indices.iter().filter(|&&i| i as usize != insert_at).map(|&i| &edits[i as usize]),
+                            );
+                        } else {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+                        }
+                        for y in y0..y1 {
+                            let wy = (y_base + y as i32) as i64;
+                            let dy = wy - bb.centre[1];
+                            let dy2 = dy * dy;
+                            if dy2 > bb.max_reach2 { continue; }
+                            for z in z0..z1 {
+                                let wz = (z_base + z as i32) as i64;
+                                let dz = wz - bb.centre[2];
+                                let dyz2 = dy2 + dz * dz;
+                                if dyz2 > bb.max_reach2 { continue; }
+                                let row = at_cell(0, y, z);
+                                for x in x0..x1 {
+                                    let kind = self.scratch.cells[row + x];
+                                    if kind == 0 { continue; }
+                                    let wx = (x_base + x as i32) as i64;
+                                    let dx = wx - bb.centre[0];
+                                    let d2 = dyz2 + dx * dx;
+                                    if charged(kind) && d2 <= r2_charged {
+                                        on_charged([wx as i32, wy as i32, wz as i32]);
+                                    }
+                                    if bb.hits(wx, wy, wz, d2, kind) {
+                                        self.scratch.cells[row + x] = 0;
+                                        on_emptied([wx as i32, wy as i32, wz as i32], kind, d2);
+                                    }
+                                }
+                            }
+                        }
+                        if in_protect(key) {
+                            self.store_with_protect(key, protect_box);
+                        }
+                        continue;
+                    }
+
+                    // Sector genuinely has later edits overlapping `insert_at`: diff pre-push vs post-push once.
+                    if before_cells.len() != CELLS {
+                        before_cells.resize(CELLS, 0);
+                    }
+                    {
+                        let edits = &self.edits;
+                        if let Some(indices) = self.sector_edits.get(&key) {
+                            fill_of(
+                                &mut self.scratch,
+                                sx,
+                                sy,
+                                sz,
+                                0,
+                                indices.iter().filter(|&&i| i as usize != insert_at).map(|&i| &edits[i as usize]),
+                            );
+                        } else {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+                        }
+                        before_cells.copy_from_slice(&self.scratch.cells);
+                    }
+                    {
+                        let edits = &self.edits;
+                        if let Some(indices) = self.sector_edits.get(&key) {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, indices.iter().map(|&i| &edits[i as usize]));
+                        } else {
+                            fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
+                        }
+                    }
+                    for y in y0..y1 {
+                        let wy = (y_base + y as i32) as i64;
+                        let dy = wy - bb.centre[1];
+                        let dy2 = dy * dy;
+                        if dy2 > bb.max_reach2 { continue; }
+                        for z in z0..z1 {
+                            let wz = (z_base + z as i32) as i64;
+                            let dz = wz - bb.centre[2];
+                            let dyz2 = dy2 + dz * dz;
+                            if dyz2 > bb.max_reach2 { continue; }
+                            let row = at_cell(0, y, z);
+                            for x in x0..x1 {
+                                let kind = before_cells[row + x];
+                                if kind == 0 {
+                                    continue;
+                                }
+                                let wx = (x_base + x as i32) as i64;
+                                let dx = wx - bb.centre[0];
+                                let d2 = dyz2 + dx * dx;
+                                if charged(kind) && d2 <= r2_charged {
+                                    on_charged([wx as i32, wy as i32, wz as i32]);
+                                }
+                                if self.scratch.cells[row + x] == 0 {
+                                    on_emptied([wx as i32, wy as i32, wz as i32], kind, d2);
+                                }
+                            }
+                        }
+                    }
+                    if in_protect(key) {
+                        self.store_with_protect(key, protect_box);
+                    }
+                }
+            }
+        }
+    }
+}

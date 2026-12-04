@@ -18,6 +18,11 @@
  * Clear on GONE/BROKE/respawn; repair resets existing state in place.
  */
 export const MAX_DENTS = 6
+/** 0..1 for how hard a hit was, from how fast it closed (cells a second) and its impulse. Core `living.rs` `crush_depth_for_impact` follows this curve (test/wasm-parity.mjs holds the two together). */
+export const impactSeverity = (closingSpeed: number, push: number): number =>
+  Math.min(1, Math.max(0, (closingSpeed - 18) / 110)) * (0.85 + 0.15 * push / (push + 8000))
+/** How far a hit pushes the skin in, in cells, before the cell size divides it. The core's hull crush is 0.9 of this above 35 cells a second. */
+export const crushDepthForImpact = (closingSpeed: number, push: number): number => 0.08 + 2.5 * impactSeverity(closingSpeed, push)
 export const DEFORM_BYTES = 16 * 13
 export type DeformVec3 = readonly [number, number, number]
 export interface BodyState {
@@ -160,7 +165,7 @@ export class VehicleDeformation {
     s.maxCrushCells = initial ? limit : Math.min(s.maxCrushCells, limit)
     for (let i = 0; i < s.dentCount; i++) protect(s.dents[i], s)
     // Impulse is mass-dependent, so it modulates rather than overrides closing speed.
-    const severity = clamp((closingSpeed - 18) / 110) * (0.85 + 0.15 * push / (push + 8000))
+    const severity = impactSeverity(closingSpeed, push)
     // Local and deep enough to read without over-stretching fender stairs: 25 cm for a knock, up to 1.3 m for a heavy hit.
     const radius = Math.min((2.5 + 10.5 * Math.sqrt(severity)) / body.cell, Math.max(size[0], size[2]) * 0.45)
     let slot = -1, smallest = 0, nearest = Infinity
@@ -175,7 +180,7 @@ export class VehicleDeformation {
     if (!merged) { d.center[0] = px; d.center[1] = py; d.center[2] = pz; d.dir[0] = dx; d.dir[1] = dy; d.dir[2] = dz; d.depth = 0; d.radius = radius }
     else d.radius = Math.min(Math.max(radius, d.radius) + nearest * 0.3, Math.max(size[0], size[2]) * 0.45)
     // Fixed center/direction on merge avoids moving old damage through the protected box.
-    d.depth += (0.08 + 2.5 * severity) / body.cell
+    d.depth += crushDepthForImpact(closingSpeed, push) / body.cell
     protect(d, s)
     limitConnected(s)
     s.health = Math.max(0, s.health - (0.002 + severity * severity * 0.3))

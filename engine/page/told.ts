@@ -45,7 +45,7 @@ export interface Told {
   skinClips: SkinClip[]
 }
 /**
- * Fine-skin clip record emitted by `bodies.rs` (`SKIN_CLIP = 16`, #584):
+ * Fine-skin clip record emitted by `bodies/mod.rs` (`SKIN_CLIP = 16`, #584):
  * fixed 17-word header `[childId, parentId, offX, offY, offZ, sx, sy, sz, cutKind, p0..p7]`
  * followed by `ceil((sx * sy * sz) / 32)` packed occupancy mask words (bit `x + sx * (z + sz * y)` = 1 when solid).
  * `cutKind`: `0 = mask_only`, `1 = sphere(cx, cy, cz, r)`, `2 = plane(px, py, pz, nx, ny, nz, halfThick)`,

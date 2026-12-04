@@ -1,0 +1,71 @@
+---
+title: City routing for racers and police
+description: How rival racers and police plan a route across all of San Francisco in under a millisecond, round craters, rain and traffic, and hand it to the cars' local driving.
+---
+
+A rival racer or a police car needs a route across the whole city, often several times a second. Searching the street graph's every bend would be too slow, so the city's roads are folded into a graph of junctions alone, and the route is planned on that. The car's own local driving still steers, changes lanes and goes round a crater it meets. The route only tells it which way to turn at each junction.
+
+For how cars drive locally, see [living things and people](/living). For where the street graph comes from, see [the city pipeline](/city-pipeline).
+
+## The junction graph
+
+[junction_graph.py](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/junction_graph.py) reads the per-square street graphs and folds each run of road segments with one way on and one way off into one directed edge between two junctions. It needs only Python's standard library:
+
+```sh
+python3 engine/bay/junction_graph.py <folder of square graphs> <out.vjg>
+```
+
+Each edge keeps its length, its narrowest lane count, a speed class from service road (0) to motorway (7), the turns allowed at its end, and its first and last road (so a route step names the `way/a/b` road a car drives). It also keeps a line simplified to within 1.5 m, so a crater can be placed against it and a car snapped onto it. Its flags mark tunnels, bridges, alleys, one-way roads and destructible shortcuts. A destructible shortcut is a car-free carriageway, such as Market Street or a busway, or a pedestrian plaza: a road a racer or police car can force through and a civilian never takes. A car may turn round only at a dead end.
+
+Over the 155 squares of the pinned release, 191,971 road segments fold into 19,343 junctions and 47,514 edges, a file of 3.79 MB that the page reads in about 220 ms. With turn restrictions obeyed and closed tunnels left out, 94% of edges can reach one another. The file is `VJG1`, little-endian, with every section padded to 8 bytes. Its layout is written at the top of the Python file.
+
+## The router
+
+`JunctionRouter` in [junction-graph.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/junction-graph.ts) plans routes with A*. It is guided by distance bounds to 16 landmarks, which never overestimate. It searches edge by edge, so turn restrictions hold. Costs are live:
+
+| Input | How it is set | Effect |
+| --- | --- | --- |
+| Congestion | `setCongestion(edge, 0..1)` | A fully congested edge costs up to five times its free time, weighted by driver |
+| Rain | `rain`, 0 to 1 | Slower on steep, narrow and unpaved roads |
+| Craters and rubble | `addCrater` and `removeCrater`, or `block(edge, closed)` | Roads in the radius are closed; the rim adds seconds |
+| Driver | the archetype passed to `route` | Speed, class preferences, turn costs, and whether shortcuts are allowed |
+
+The archetypes are those of [traffic-ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/traffic-ai.ts) (`cautious` to `emergency`) plus `racer` and `interceptor`. Only `emergency`, `racer` and `interceptor` take shortcuts. Racers, interceptors and emergency vehicles get landmark tables of their own by default, so their searches are tightest; other drivers share one table.
+
+A search uses weight 1.15: a route is at most 1.15 times slower than the fastest, and found sooner. A search that has not arrived after 1,200 edges restarts at 2.5 times that weight. This bounds the slowest searches, such as those congestion hides from the landmarks. On the release with rain, congestion and 24 craters live, routes come out 8% slower than the fastest on average, never more than 1.66 times in the test, and never more than 2.9 times by construction.
+
+Where every allowed way on from an edge is closed, whether by a crater, a closed tunnel or a shortcut the driver may not take, the route turns round or takes any open exit, as the local traffic's anti-deadlock does. With no craters this happened on 8 of about 13,700 random routes, all of them turning round before a closed tunnel.
+
+<Note>
+The router allocates nothing once it is warm: no objects, no strings and no boxed numbers in the search. Results come back in typed arrays and in getters (`cost`, `nearX`, `nearZ`). Keep new code in the search that way: pass integers to calls that are not inlined, and use `Math.sqrt` rather than `Math.hypot`.
+</Note>
+
+## Racers and police
+
+[race-ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/race-ai.ts) uses the router for both.
+
+- `planRivalLines` plans up to three distinct racing lines between two junctions and spreads a pack of rivals over them by seed, so the pack splits at the first fork. A second line shares at most 80% of its length with the first.
+- `updateRival` replans a rival's route when it is asked to, when a road ahead is cratered, or when one of its next four edges is more than 55% congested, at most once every 750 ms. Round a clog, a racer drives about three times as much of its route on alleys and shortcuts as a commuter.
+- `InterceptPlanner` predicts the player's path from the straightest, bigger-road continuation at each junction. It sends a front unit to a junction ahead that the unit can reach at least 1.5 s before the player, a flank unit to the player's likely escape, and the rest to chase.
+
+## Handing a route to local driving
+
+`macroHandoff` in [traffic-ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/traffic-ai.ts) gives local driving the road to take at each junction on the route. Inside an edge it returns nothing, because there is only one way on. When the route's next road is cratered or congested, it hands the junction to the existing local detour planner and marks the route for a replan from wherever the detour leads. `macroEdgeOfRoad` finds the edge a car is on, so a replan can start from it.
+
+At an escape the next road can be one that is not in the current road's own list of next roads. Whoever wires the handoff into a car's driving (not done yet) has to accept that.
+
+## Checks
+
+```sh
+uvx pytest engine/bay/test_junction_graph.py
+node engine/test/junction-graph.mjs
+```
+
+The Python test checks the folding rules on a hand-made square, and connectivity and size on the pilot squares and, where it is staged, the whole release. The node check runs on the whole pinned release and fails if it is not staged. It needs:
+
+- p99 under 1 ms for racer, interceptor and emergency routes with rain, congestion and craters live, and for a new crater plus the reroute round it;
+- routes equal to Dijkstra's at weight 1, and within the weight above it;
+- every reroute round a crater valid, police fronts sent exactly when Dijkstra says a unit can make it, and local driving reaching the goal on the release's real roads;
+- no garbage collection in a 1 MB young generation over 20,000 routes and the rest.
+
+`--pilot` runs the same check on the six pilot squares, which proves no whole-city timing. [all.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/test/all.mjs) runs it with `--pilot-if-missing`, which falls back to the pilot squares where the release is not staged.

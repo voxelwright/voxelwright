@@ -338,7 +338,7 @@ SF now also asks `/weather` every 10 minutes. On the public site a Worker answer
 
 `engine/page/weather.ts` eases between weathers: rain over 5 s, cloud over 6 s, fog over 12 s. Fog rolls in from the west as a bank whose top is 140 m up. Rain, fog and cloud turn more windows and lamps on.
 
-The panel also has an hour fader, weather buttons, graphics presets (Low, Medium, High), a dynamic resolution switch with a target frame rate, Reset world, and a Report… key beside Credits that opens the F8 feedback dialog. Moving the fader, choosing a weather or pressing [ or ] takes the sky out of its mode. The choice is kept in the browser. `?hour=` or `?rain=` pins the sky instead.
+The panel also has an hour fader, weather buttons, graphics presets (Low, Medium, High), a dynamic resolution switch with a target frame rate, Reset world, and a Report… key beside Credits that opens the F8 feedback dialog. Moving the fader, choosing a weather or pressing [ or ] takes the sky out of its mode. The choice is kept in the browser. `?hour=` or `?rain=` pins the sky instead. `?tier=phone|tablet|desktop|ultra|xr` (QA) forces the device class the page budgets for, over a saved choice and over detection; `?tier=auto` ignores the saved choice (`engine/page/bay.ts` `budgetTierFor`).
 
 ## Signs and the banner planes
 

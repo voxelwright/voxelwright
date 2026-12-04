@@ -107,7 +107,6 @@ import { hearing as rawHearing } from './sound/world.ts'
 import type { Patch } from './sound/patch.ts'
 import { buildTownMap, parseMap } from './nav-data.ts'
 import { createMapSystem, type MapSystem } from './minimap.ts'
-import { createCarPlay, type CarPlay } from './carplay.ts'
 import { GT_COUPE } from './car-sculpt.ts'
 import { createGarageApp } from './garage.ts'
 import { createCarSummon, defaultCar } from './summon.ts'
@@ -119,8 +118,8 @@ import { createSocial, type SocialCandidate, type SocialController } from './soc
 import { createPhone, type PhoneOS } from './phone.ts'
 import { createInteriorSystem, type InteriorSystem } from './interiors.ts'
 import { createWalkInManager, type WalkInManager } from './walkin-interiors.ts'
-import { createDeliveryEngine, type DeliveryController } from './delivery.ts'
-import { createDoorSmashApp } from './delivery-ui.ts'
+import { FeatureRegistry, type FeatureFrame } from './feature-registry.ts'
+import { FEATURES } from './features/index.ts'
 import { createPillarsLoop, type PillarsLoop } from './pillars-loop.ts'
 import { createPodiumReflection, type PodiumReflection } from './podium-refl.ts'
 import { createShaderProbeGpu, type ShaderProbeBreakdown, type ShaderProbeGpu } from './shader-probe.ts'
@@ -839,7 +838,10 @@ async function main() {
   let phoneOs: PhoneOS | null = null
   let interiorSys: InteriorSystem | null = null
   let walkInSys: WalkInManager | null = null
-  let deliveryCtrl: DeliveryController | null = null
+  // The optional features (#661, features/index.ts): started where they used to be made, ticked at one point of the frame.
+  const features = new FeatureRegistry(FEATURES)
+  const featureFrame: FeatureFrame = { now: 0, seconds: 0 }
+  const delivery = features.get('delivery')
   let cachedPlaces: PlacesPayload | null = null
   const EMPTY_PEOPLE: readonly Person[] = []
   const observeNpcFolk = (src: (v: View, s: number) => readonly Person[], outdoorOnly = false) => (v: View, s: number) => {
@@ -1196,7 +1198,7 @@ async function main() {
 
   const watchers = new Set<(gap: number) => void>()
   let mapSys: MapSystem | null = null
-  let carplay: CarPlay | null = null
+  const carplay = features.get('carplay')
   let feedback: FeedbackUi | null = null
   let realmUiRef: { readonly settingsOpen: boolean } | null = null
   let paused = false, saying = ''
@@ -1428,7 +1430,7 @@ async function main() {
     march.localLights.beginFrame(v, ancX, ancY, ancZ, preset, march.lights, march.rain)
     if (interiorSys?.active) {
       // Indoors at y = 420 m: only interior room lights (ceiling lamps, pizza oven glow) affect the room.
-      if (!podiumActive) deliveryCtrl?.lights(march.localLights, (performance.now() - started) / 1000)
+      if (!podiumActive) delivery.ctrl?.lights(march.localLights, (performance.now() - started) / 1000)
       march.localLights.finishFrame()
       return
     }
@@ -1438,7 +1440,7 @@ async function main() {
     smoke.lights(march.localLights)
     portalLights?.(march.localLights)
     workbenchLights?.(march.localLights)
-    if (!podiumActive) deliveryCtrl?.lights(march.localLights, (performance.now() - started) / 1000)
+    if (!podiumActive) delivery.ctrl?.lights(march.localLights, (performance.now() - started) / 1000)
     emitPlacedLamps(march.localLights)
     emitTunnelLights(march.localLights, v)
     // Localized flickering amber-orange firelight tightly centered in the burning wreck's front engine bay (#584):
@@ -1522,7 +1524,7 @@ async function main() {
       telemetry?.frame(dtMap, rawGap, now)
       // While the fullscreen entry map is open, keep background WASM sector workers building the chosen landing spot!
       if (ahead) world.update(eyeFine(ahead))
-      carplay?.frame(now, (now - started) / 1000)
+      carplay.unit?.frame(now, (now - started) / 1000)
       frameClock.last = now
       return
     }
@@ -1537,7 +1539,10 @@ async function main() {
     if (!resetInProgress && !interiorSys?.frame(dt) && !alive.frame(dt) && !me.frame(dt)) walk(dt)
     stuntHud.frame(dt)
     phoneOs?.frame(dt)
-    if (!podiumActive) deliveryCtrl?.frame(dt, (now - started) / 1000)
+    featureFrame.now = now
+    featureFrame.seconds = (now - started) / 1000
+    // The darkroom podium stage holds the page's features (the delivery shift) still, as it did before the registry (#584).
+    if (!podiumActive) features.tick(dt, featureFrame)
     shot?.after(dt)
     const budget = rate ? Math.max(1000 / rate, screenMs) : fastestMs
     if (!discontinuity) steer(budget, gap, resting)
@@ -1967,7 +1972,7 @@ async function main() {
         grassNeedsRefresh = false
         grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
-      if (!indoors && !off.has('carplay')) carplay?.frame(now, seconds, v.eye)
+      if (!indoors && !off.has('carplay')) carplay.unit?.frame(now, seconds, v.eye)
       const heroPieces = heroRenderer && !off.has('pieces') && !indoors
         ? falling.list().filter(p => p.hero && p.cell > 0) : []
       // Update 64x64x6 HDR city environment reflection cubemap around the active hero vehicle (+1.2 m).
@@ -2087,7 +2092,7 @@ async function main() {
       const drawPieces = !off.has('pieces') && falling.prepare(to, v, march.sun.s, (flags & MIRRORS) !== 0, undefined, indoors ? 3800 : undefined, overlayTemporal)
       const mainHero = prepareHero(to, v, overlayTemporal)
       heroFrame = mainHero?.frame
-      const drawCarplay = () => carplay?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, taaActive ? march.velocityView : null, overlayTemporal)
+      const drawCarplay = () => carplay.unit?.draw(encoder, to, v, seconds, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, taaActive ? march.velocityView : null, overlayTemporal)
       const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
       const drawWalkInSigns = !podiumActive && !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
       const drawInteriorSigns = !podiumActive && !off.has('signs') && (interiorSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)
@@ -3570,14 +3575,14 @@ async function main() {
     },
     interior: () => interiorSys?.indoorMapState() ?? walkInSys?.indoorMapState() ?? null,
   })
-  void createCarPlay({
+  features.start('carplay', {
     device, format: gpu.sceneFormat, living: alive,
     minimap: () => mapSys,
     radio: () => ears?.radio.state ?? null,
     hour: () => hour ?? 12,
     district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
     cameraFeed: (id) => pillars?.cameraFeed(id) ?? null,
-  }).then((cp) => { carplay = cp }, (e: unknown) => { console.warn('carplay init failed:', e) })
+  })
   watchers.add((gap) => {
     mapSys?.frame(gap / 1000)
     if (!BAY_ON && townCenter && Math.hypot(pose.x - townCenter[0], pose.z - townCenter[1]) > 650) {
@@ -3843,7 +3848,7 @@ async function main() {
     ragdolls, limbs, folkSeen, pose, tempo, query, phone, bayOn: BAY_ON, far, view,
     canvasSize: () => [canvas.width, canvas.height],
     getEars: () => ears,
-    getCarPlay: () => carplay,
+    getCarPlay: () => carplay.unit,
     getFlames: () => flames,
     getPortalToggle: () => portalToggle,
     jumpEye,
@@ -5241,7 +5246,7 @@ async function main() {
     pushPlayer: (vx, vz) => { if (me.on && !alive.riding) me.push([vx, 0, vz]) },
     onSfx: (k) => { void import('./delivery-sound.ts').then((m) => m.playDeliverySfx(ears?.voice, k)) },
   }) : null
-  deliveryCtrl = createDeliveryEngine({
+  features.start('delivery', {
     townFront: BAY_ON ? undefined : (x, z, shop) => {
       const ptr = core.town_shop_front(Math.round(x * M), Math.round(z * M), shop)
       if (!ptr) return null
@@ -5277,7 +5282,8 @@ async function main() {
     onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true).catch(() => {}) },
   })
   phoneOs.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null))
-  phoneOs.registerApp(createDoorSmashApp(deliveryCtrl))
+  const deliveryCtrl = delivery.ctrl!
+  phoneOs.registerApp(delivery.phoneApp())
   if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
   Object.assign((globalThis as unknown as { engine: object }).engine, { phone: phoneOs, delivery: deliveryCtrl, interiors: interiorSys, walkIn: walkInSys })
   if (!far) {
@@ -5374,7 +5380,7 @@ async function main() {
   feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
   // Living things, on a line of their own: every lane adds to the line above.
   Object.assign((globalThis as unknown as { engine: object }).engine, { alive, stunts: stuntHud, social, car, fineCar, me, tempo, shots: streaks, map: mapSys, summonCar: summonCarNow, wheels: carWheels, smoothing: () => smoothing.size, recorder: telemetry, feedback, gpuLedger: () => gpu.ledger.snapshot(), coreMem: () => typeof inner.core_mem_stat === 'function' ? { packs: inner.core_mem_stat(0), packsBytes: inner.core_mem_stat(1), editsScratchBytes: inner.core_mem_stat(2), groundEditsBytes: inner.core_mem_stat(3), groundBitsSectors: inner.core_mem_stat(4), groundKeptCells: inner.core_mem_stat(5), groundTotalSectors: inner.core_mem_stat(6), fineBufBytes: inner.core_mem_stat(7), wasmBytes: inner.memory.buffer.byteLength } : null, bridgeY: (x: number, z: number, layer = 1) => core.bay_bridge_y?.(Math.round(x), Math.round(z), layer) ?? -1_000_000_000, tunnelY: (x: number, z: number) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000, set: (at: [number, number, number], radius: number, kind: number) => { if (resetInProgress) return; telemetry?.edit({ op: 'set', at, radius, kind }); make(ball(at[0], at[1], at[2], radius, kind), at) }, replayEdit: (e: { op: string; at?: [number, number, number]; radius?: number; spark?: boolean; kind?: number; from?: [number, number, number]; speed?: [number, number, number] }) => { if (resetInProgress) return; if (e.op === 'strike' && e.at) strike(e.at, e.radius ?? force, e.spark ?? sparks); else if (e.op === 'ignite' && e.at) { mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) } else if (e.op === 'shoot' && e.from && e.speed) { mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask); bodies = Math.max(bodies, 1) } else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44); else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at); else if (e.op === 'set' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? 0), e.at); else if (e.op === 'reset') void reset() } })
-  Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'carplay', { get: () => carplay?.state ?? null, enumerable: true })
+  Object.defineProperty((globalThis as unknown as { engine: object }).engine, 'carplay', { get: () => carplay.unit?.state ?? null, enumerable: true })
   const scenariosApi = createScenarios((globalThis as unknown as { engine: ScenarioEngine }).engine)
   Object.assign((globalThis as unknown as { engine: object }).engine, { scenarios: scenariosApi })
   if (scenarioAsked) {

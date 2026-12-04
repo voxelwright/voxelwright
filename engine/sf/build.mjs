@@ -2,7 +2,7 @@
 // the realm's record (sf/realm.json) in the page, a pinned release of the city's tiles beside it (sf/release.md), and
 // its kept living things. Any host of plain files serves it: no page server, no world's process, no helper.
 //
-//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--fast [--reuse <an earlier build>]]
+//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--fast [--reuse <an earlier build>]]
 //
 // `--fast` is for local QA and Studio sessions, never a release: the release's objects (tiles, far, names, graphs,
 // street life) are linked from the staged release rather than cloned (the city's 12k files and 6.6 GB), or with
@@ -610,7 +610,11 @@ if (fast) {
 // about 0.4 s a tile; parallel workers keep a full-city cold cache build to a few minutes).
 const CACHE = join(VILLAGE, 'sf', 'br')
 mkdirSync(CACHE, { recursive: true })
-const allFiles = files(out).filter((f) => !f.endsWith('.br'))
+// --br-only releases/,bay/ writes Brotli only for files under those folders (paths as the host serves them, sf/ dropped):
+// a deploy keeps no other .br (deploy/assemble.mjs drops them), so compressing the rest is wasted work.
+const brOnly = arg('br-only', null)?.split(',').filter(Boolean)
+const wantsBr = (f) => !brOnly || brOnly.some((prefix) => relative(out, f).split(sep).join('/').replace(/^sf\//, '').startsWith(prefix))
+const allFiles = files(out).filter((f) => !f.endsWith('.br') && wantsBr(f))
 const uncached = []
 const entries = []
 for (const file of allFiles) {

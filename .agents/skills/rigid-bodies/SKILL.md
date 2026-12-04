@@ -44,7 +44,7 @@ seconds and kilograms.
   the hull from the surviving cells, and backs the car clear of any wall the restored face would penetrate.
 
 - **Units.** A cell is 10 cm; times are seconds. `G = 98.0` cells/s² and `STEP = 1/120` s in
-  `engine/core/src/bodies.rs`. A cell is a litre, and `weighs` in `engine/core/src/kinds.rs` is its mass against
+  `engine/core/src/bodies/`. A cell is a litre, and `weighs` in `engine/core/src/kinds.rs` is its mass against
   water, so masses are kilograms (a steel cell 7.8 kg). Inertia is kg·cell², impulses kg·cells/s.
 
   | Real | Ours |
@@ -72,7 +72,7 @@ seconds and kilograms.
 
   | What | Where | Step | Method |
   |---|---|---|---|
-  | Debris, props, cars, people (bodies) | `Bodies::step`, `bodies.rs` | `STEP`, fixed | Sequential impulses, 8 rounds (up to 56 more for a pile of vehicles, within `PILE_WORK`), warm start for non-living pairs |
+  | Debris, props, cars, people (bodies) | `Bodies::step`, `bodies/solver_step.rs` | `STEP`, fixed | Sequential impulses, 8 rounds (up to 56 more for a pile of vehicles, within `PILE_WORK`), warm start for non-living pairs |
   | Joints, ropes, winches, welds | `joints.rs` `solve_velocities` after contacts, `solve_positions` after integration | `STEP` | Soft-step coefficients (Catto) and XPBD-style projection |
   | Ragdolls | `ragdoll.rs`, from `step_ragdolls` | fixed 240 Hz accumulator (`RAGDOLL_STEP = 1/240 s`); inter-ragdoll collisions and sleep checks every 4th substep (60 Hz) | Its own XPBD solver |
   | Projectiles | `ballistics.rs`, from `step_ballistics` | shared capped `world_dt`, substeps | Swept rays |
@@ -102,7 +102,7 @@ seconds and kilograms.
   Budgets: `max_bodies` by tier (`set_budget`), `DEBRIS` (by tier in `debris_small_limit`), `MOST`,
   `CRASH_LUMPS`, `WHOLE`, `OLD`.
 - **Who is believed.** In a shared world `engine/world.mjs` runs the one core everyone sees; pages apply its
-  records (`MOVES`, `BORN`, `GONE`, `EDIT`). The `bodies.rs` header says motion "is not the same on every machine
+  records (`MOVES`, `BORN`, `GONE`, `EDIT`). The `bodies/mod.rs` header says motion "is not the same on every machine
   to the last bit"; the `support.rs` header says what stands is decided "in whole numbers, the same on every
   machine".
 
