@@ -7,6 +7,12 @@ description: "Load before building, polishing, baking, or reviewing any hero veh
 
 Version 1, 2026-12-03 (#584). One shared recipe for Richter K3 and Cars #2-#11 so every vehicle ships with studio-grade fascia, optics, breakaway destruction, and repeatable checks instead of one-off hacks.
 
+## Stage 0: Synthetic Studio Orthos -> Clean 5-Component GLB (`generate-car-glb.mjs` & Colab)
+
+Every new vehicle's clean source GLB is produced from consistent synthetic studio orthographic/3Q views (`image-generator`, never personal user photos):
+- **GLB generation & inspection (`engine/sf/generate-car-glb.mjs`)**: submits studio views to fal.ai queue endpoints (`hunyuan3d-pro` via `fal-ai/hunyuan-3d/v3.1/pro/image-to-3d`, `rodin-v2` via `fal-ai/hyper3d/rodin/v2`, or `tripo-h31` via `tripo3d/h3.1/multiview-to-3d`) with `X-Fal-Store-IO: 0` and cross-session OS keyring `village-fal` (`FAL_KEY`), normalizes GLB textures to 8-bit RGBA PNG (`KHR_texture_webp` lifted), and emits `--inspect` topology/bounds reports plus 5-view color & normal sheets.
+- **Headless Blender 4.2 wheel-arch carve & 5-component split (`tools/vehicle-colab/`)**: uses `google-colab-cli` (`colab new/upload/exec --timeout 0/download/stop`) with `tools/vehicle-colab/split_wheels_glb.py`, `colab_setup_and_run.py`, and `clean_car_glb.ipynb` (`export_image_format='AUTO'`) to run stepped D-arch Exact Booleans, prune scrap/pinch/degenerate geometry down to a single watertight body manifold (`0` invalid edges, `0` collapsed edges under 1/1000-cell welding), emit 4 independent watertight wheel components, and splice the original 4K PNG PBR textures verbatim so `generate-car-glb.mjs --inspect` reports `heroReady5Comp: true`. Always verify `colab sessions` is empty after downloading.
+
 ## Stage 1: Reference Pack (`manifest.json`)
 
 Every vehicle starts with a local reference pack outside the repository (`~/.village/engine/asset-bench/<vehicle>-refs/`) containing:
